@@ -18,7 +18,10 @@ import type { Kysely } from 'kysely'
 import { parse } from 'pg-connection-string'
 import { type Auth, createAuth } from '../auth/auth.ts'
 import { readApiEnv } from '../config.ts'
+import { DUPLICATE_SCAN_QUEUE } from '../duplicates/queue.ts'
+import { WEBHOOK_FANOUT_QUEUE } from '../events/queue.ts'
 import { startEventQueue } from '../jobs/jobs.ts'
+import { drainSeedJobs } from '../seed/drain.ts'
 import { writeIntake } from '../seed/intake-store.ts'
 import { buildSeedPlan } from '../seed/plan.ts'
 import { findSeedProject, resetProjects, writeProject } from '../seed/store.ts'
@@ -228,7 +231,8 @@ export async function runSeed(deps: SeedDeps, args: string[]): Promise<number> {
     (k) => !plan.projects.some((p) => p.code === k.project),
   )
   // Роль приложения и очередь pg-boss: приём регистраций и слияние ставят задачи событий и
-  // поиска дублей той же транзакцией (обрабатывает их потом фоновый процесс API).
+  // поиска дублей той же транзакцией. Выполняет их сам seed в конце (seed/drain.ts): фоновый
+  // процесс API берёт задачу очереди раз в опрос, и хвост seed задержал бы живые вебхуки.
   const appDb = createDb(deps.appDatabaseUrl)
   const queue = await startEventQueue(deps.appDatabaseUrl)
   try {
@@ -249,6 +253,12 @@ export async function runSeed(deps: SeedDeps, args: string[]): Promise<number> {
         `«${project.name}»: создано источников ${c.sources}, регистраций ${c.registrations}, строк журнала входящих ${c.inbound}, слияний ${c.merges}; пар дублей в проекте ${c.pairs}`,
       )
     }
+    // До остановки очереди событий: рассылка ставит через неё доставки адресам проекта.
+    const drained = await drainSeedJobs(deps.appDatabaseUrl, appDb)
+    out.log(
+      `Фоновые задачи seed выполнены: рассылок событий ${drained.done[WEBHOOK_FANOUT_QUEUE]}, поисков дублей ${drained.done[DUPLICATE_SCAN_QUEUE]}` +
+        (drained.failed > 0 ? `; с ошибкой ${drained.failed} (повторит фоновый процесс API)` : ''),
+    )
   } finally {
     await queue.stop()
     await appDb.destroy()

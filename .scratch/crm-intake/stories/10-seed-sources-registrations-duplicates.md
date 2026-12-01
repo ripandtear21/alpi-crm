@@ -53,42 +53,51 @@ Code: `apps/api/src/seed/intake-plan.ts:486-518` · key lines: 488, 492, 495, 50
 
 ## 3. Функции приложения — ролью приложения со своей очередью
 
-Code: `apps/api/src/cli/seed.ts:230-255` · key lines: 232, 233, 243
+Code: `apps/api/src/cli/seed.ts:233-238` · key lines: 236, 237
 ```ts
   // Роль приложения и очередь pg-boss: приём регистраций и слияние ставят задачи событий и
-  // поиска дублей той же транзакцией (обрабатывает их потом фоновый процесс API).
+  // поиска дублей той же транзакцией. Выполняет их сам seed в конце (seed/drain.ts): фоновый
+  // процесс API берёт задачу очереди раз в опрос, и хвост seed задержал бы живые вебхуки.
   const appDb = createDb(deps.appDatabaseUrl)
   const queue = await startEventQueue(deps.appDatabaseUrl)
   try {
-    for (const project of plan.projects) {
-      const counts = await writeProject(deps.serviceDb, project, users.ids, plan.adminKey)
-      out.log(
-        `«${project.name}»: создано товаров ${counts.products}, организаций ${counts.organizations}, контактов ${counts.contacts}, сделок ${counts.deals}` +
-          (counts.skippedDeals > 0
-            ? `; пропущено сделок ${counts.skippedDeals} (у человека уже есть открытая сделка в воронке)`
-            : ''),
-      )
-      const intake = await writeIntake(deps.serviceDb, appDb, project, adminId, knownKeys)
-      sourceKeys = [...sourceKeys, ...intake.keys]
-      // Ключи — в файл сразу: при сбое следующего проекта ключи этого не теряются.
-      await writeSourceKeys(credentialsFile, sourceKeys)
-      const c = intake.counts
-      out.log(
-        `«${project.name}»: создано источников ${c.sources}, регистраций ${c.registrations}, строк журнала входящих ${c.inbound}, слияний ${c.merges}; пар дублей в проекте ${c.pairs}`,
-      )
-    }
-  } finally {
-    await queue.stop()
-    await appDb.destroy()
-  }
 ```
 - Что делает: приём регистраций, слияние и проход надсмотрщика идут подключением ролью приложения (`DATABASE_URL`, как у API). Задачи событий и поиска дублей ставит своя очередь pg-boss на время запуска.
 - Почему здесь: служебная роль — владелец таблиц, на неё row-level security не действует. Первая версия этого PR работала служебной ролью: проход надсмотрщика по проекту «Франч» нашёл пары «ALPI» и записал их в «Франч». Повторный запуск давал на 8 пар больше. Это поймали тест повторного запуска и тест изоляции.
 - Без него: пары дублей и поиск контакта при приёме видели бы чужой проект. Без очереди приём падал бы с «очередь поиска дублей не подключена», и строка журнала была бы ошибкой 500.
 - Требование: [Done when](../issues/10-seed-sources-registrations-duplicates.md#done-when)
-- Риски и пробелы test-ов: `SeedDeps` получил обязательный `appDatabaseUrl` — вызовы обновлены в приёмочном тесте API и в `e2e/support/stack.ts`. e2e в этом PR не запускался.
+- Риски и пробелы test-ов: `SeedDeps` получил обязательный `appDatabaseUrl` — вызовы обновлены в приёмочном тесте API и в `e2e/support/stack.ts`.
 
-## 4. Журнал входящих — через функции приёма, ответ сверяется
+## 4. Свои фоновые задачи seed выполняет сам (доработка после красного e2e)
+
+Code: `apps/api/src/seed/drain.ts:90-107` · key lines: 91, 96, 99, 105
+```ts
+  for (;;) {
+    const jobs = await boss.fetch<T>(name, { batchSize: BATCH })
+    if (jobs.length === 0) return { done, failed }
+    const completed: string[] = []
+    for (const job of jobs) {
+      try {
+        await handle(job)
+        completed.push(job.id)
+      } catch (error) {
+        await boss.fail(name, job.id, {
+          message: error instanceof Error ? error.message : String(error),
+        })
+        failed++
+      }
+    }
+    if (completed.length > 0) await boss.complete(name, completed)
+    done += completed.length
+  }
+```
+- Что делает: после всех проектов seed (`apps/api/src/cli/seed.ts:256-261`, до остановки своей очереди) выбирает из pg-boss ждущие задачи `webhook-fanout` и `duplicate-scan` порциями по 200 и выполняет их теми же обработчиками, что фоновый процесс API: `fanoutEvent` и `scanDuplicates`. Выполненные помечаются завершёнными. Задача, чей обработчик упал, отдаётся pg-boss как проваленная: её повторит API по настройкам очереди. Число задач печатается строкой «Фоновые задачи seed выполнены».
+- Почему здесь: CI-задание «e2e (Playwright)» упало на шаге 5–6 `e2e/crm-api-acceptance.spec.ts`: вебхук о созданной сделке не пришёл за 15 с. Причина: приём регистраций и слияния seed ставят тысячи задач рассылки событий и поиска дублей, а фоновый процесс API берёт задачу очереди по одной за опрос (pg-boss: `batchSize` 1, пауза опроса 2 с). Живое событие стояло в очереди за хвостом seed. Тикет разрешает править только `apps/api/src/seed/**` и `apps/api/src/cli/**` (и intake, merge, duplicates): поэтому фоновые задачи API и очередь событий не менялись, а хвост убирает сам seed.
+- Без него: API на базе после `pnpm seed` доставлял бы вебхуки с задержкой в минуты: e2e-сценарий приёмки crm-api красный, владелец на своей базе видит то же.
+- Требование: [Что сделать](../issues/10-seed-sources-registrations-duplicates.md#что-сделать)
+- Риски и пробелы test-ов: полный объём seed стал дольше примерно на 18 с (24 с → 42 с в `seed-nightly.test.ts`): обработчики идут по одному, как у API — параллельный поиск дублей никогда не проверялся. Задачи берутся `fetch` pg-boss (`SKIP LOCKED`): API на той же базе не получит задачу, которую выполняет seed. Если seed оборвётся посреди порции, её задачи останутся «в работе» до срока очереди (5 минут), потом их повторит API — оба обработчика повторяемы. Доставки (`webhook-deliver`) seed не отправляет: это запросы наружу, их делает API. Тест `drain.test.ts` проверяет рассылку с доставкой адресу, поиск дублей, повтор упавшей задачи и конец прохода; тест seed — что после запуска в очередях нет ждущих задач. Оба красные на мутантах (без вызова обработчика, без прохода, с пробросом ошибки вместо `fail`).
+
+## 5. Журнал входящих — через функции приёма, ответ сверяется
 
 Code: `apps/api/src/seed/intake-store.ts:376-384` · key lines: 378, 380
 ```ts
@@ -108,7 +117,7 @@ Code: `apps/api/src/seed/intake-store.ts:376-384` · key lines: 378, 380
 - Требование: [Что сделать](../issues/10-seed-sources-registrations-duplicates.md#что-сделать)
 - Риски и пробелы test-ов: регистрации сделок плана не проходят поиск контакта и правила приёма — только правила базы (сделка и контакт своего проекта, единственность `event_id`). Это проверяет тест изоляции.
 
-## 5. Слияния — функцией слияния, старое сдвигается в прошлое
+## 6. Слияния — функцией слияния, старое сдвигается в прошлое
 
 Code: `apps/api/src/seed/intake-store.ts:327-356` · key lines: 329, 348, 355
 ```ts
@@ -149,7 +158,7 @@ Code: `apps/api/src/seed/intake-store.ts:327-356` · key lines: 329, 348, 355
 - Требование: [Что сделать](../issues/10-seed-sources-registrations-duplicates.md#что-сделать)
 - Риски и пробелы test-ов: сдвиг времени не пишет историю изменений — в истории контакта слияние останется сегодняшним.
 
-## 6. --reset: слитые записи seed удаляются проходами
+## 7. --reset: слитые записи seed удаляются проходами
 
 Code: `apps/api/src/seed/store.ts:676-686` · key lines: 681, 685
 ```ts
@@ -171,7 +180,7 @@ Code: `apps/api/src/seed/store.ts:676-686` · key lines: 681, 685
 - Требование: [Что сделать](../issues/10-seed-sources-registrations-duplicates.md#что-сделать)
 - Риски и пробелы test-ов: регистрация, внесённая руками через ключ источника seed, удаляется вместе с источником; её контакт и сделка остаются. Отдельного теста на этот случай нет.
 
-## 7. Ключи источников — только в файле учётных данных
+## 8. Ключи источников — только в файле учётных данных
 
 Code: `apps/api/src/seed/users.ts:65-77` · key lines: 67, 76
 ```ts
@@ -195,22 +204,27 @@ export async function writeSourceKeys(file: string, sources: SourceKey[]): Promi
 - Требование: [Done when](../issues/10-seed-sources-registrations-duplicates.md#done-when)
 - Риски и пробелы test-ов: тест ловит вывод команды и `console.*` процесса и не находит в них ни префикса `alpi_src_`, ни тела ключа. Журнал настоящего сервера (stdout API) не проверяется: seed запускается отдельным процессом.
 
-## 8. Что сознательно не меняли
+## 9. Что сознательно не меняли
 
 Экран «Джерела» и журнал входящих (тикет 07), регистрации в карточках (тикет 09) — их кода в main нет. Seed создаёт для них данные на схеме и сервисах main, но открыть экраны на данных seed этот PR не может. Скорость ночного прохода надсмотрщика (тикет 05) не трогали: на полном объёме seed он укладывается в порог.
 
-## 9. Как проверено
+## 10. Как проверено
 
 `pnpm vitest run apps/api/src/cli apps/api/src/acceptance` — exit 0, 34 теста. `pnpm vitest run apps/api/src/cli/seed-nightly.test.ts --silent=false` — exit 0: полный объём seed (4513 контактов, 5423 сделки, 7046 регистраций), ночной проход 19160 мс при пороге 300 000 мс. `pnpm verify` — exit 0. `gate fast` — exit 0. Тесты идут на локальной базе в WIN1251: кириллица seed записывается в ней без ошибок.
+
+Доработка после красного e2e: `pnpm e2e e2e/crm-api-acceptance.spec.ts` до правки — шаг 5–6 красный, как в CI; после — exit 0, 4 теста. `pnpm vitest run apps/api/src/cli apps/api/src/acceptance apps/api/src/seed` — exit 0, 37 тестов. `pnpm vitest run apps/api/src/cli/seed-nightly.test.ts --silent=false` — exit 0, ночной проход 17890 мс, seed 42017 мс.
 
 ## Проверить себя
 
 1. Почему приём, слияние и надсмотрщик в seed идут не служебным подключением, которое у seed уже есть?
    - Ответ: на владельца таблиц row-level security не действует. Надсмотрщик и поиск контакта видели бы другой проект, а пары «ALPI» записывались бы в «Франч».
-   - Строки: `apps/api/src/cli/seed.ts:230-255`
+   - Строки: `apps/api/src/cli/seed.ts:233-238`
 2. Что случится, если функция приёма ответит не так, как ожидает план журнала?
    - Ответ: seed остановится с ошибкой, а не оставит строку журнала 500 вместо принятой регистрации.
    - Строки: `apps/api/src/seed/intake-store.ts:376-384`
 3. Почему `--reset` удаляет сделки и контакты seed в цикле?
    - Ответ: скрытая слитая запись держит оставшуюся. Первый проход удаляет скрытые, следующий — оставшиеся, пока проход что-то удаляет.
    - Строки: `apps/api/src/seed/store.ts:676-686`
+4. Почему seed выполняет задачи рассылки и поиска дублей сам, а не оставляет их фоновому процессу API?
+   - Ответ: API берёт задачу очереди по одной за опрос, и живой вебхук ждал бы за тысячами задач seed. Seed выполняет их теми же обработчиками, и API стартует с пустыми очередями; упавшую задачу seed отдаёт pg-boss в повтор.
+   - Строки: `apps/api/src/seed/drain.ts:90-107`

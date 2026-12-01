@@ -12,6 +12,8 @@ import {
 import { type SqlBool, sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { DUPLICATE_REASONS } from '../duplicates/finder.ts'
+import { DUPLICATE_SCAN_QUEUE } from '../duplicates/queue.ts'
+import { WEBHOOK_FANOUT_QUEUE } from '../events/queue.ts'
 import { hashIntakeKey } from '../intake/key.ts'
 import { buildSeedPlan, FRANCH_PRICED_FROM_STAGE } from '../seed/plan.ts'
 import { SEED_SOURCE } from '../seed/store.ts'
@@ -413,6 +415,23 @@ describe('pnpm seed', () => {
     },
     SLOW,
   )
+
+  it('свои фоновые задачи seed выполнил сам: API стартует с пустыми очередями рассылки и поиска дублей', async () => {
+    // Фоновый процесс API берёт задачу очереди раз в опрос: хвост seed задержал бы живые вебхуки
+    // (красный e2e crm-api-acceptance, шаг 5–6).
+    const { rows } = await sql<{ name: string; state: string; n: number }>`
+      select name, state::text as state, count(*)::int as n from pgboss.job
+      where name in (${WEBHOOK_FANOUT_QUEUE}, ${DUPLICATE_SCAN_QUEUE})
+      group by name, state order by name, state
+    `.execute(h.owner)
+    expect(rows.filter((r) => r.state !== 'completed')).toEqual([])
+    // Задачи были — и выполнены обработчиками, а не удалены.
+    expect(rows.map((r) => r.name)).toEqual([DUPLICATE_SCAN_QUEUE, WEBHOOK_FANOUT_QUEUE])
+    expect(rows.every((r) => r.n > 0)).toBe(true)
+    expect(firstRunOutput.join('\n')).toMatch(
+      /Фоновые задачи seed выполнены: рассылок событий [1-9]\d*, поисков дублей [1-9]\d*$/m,
+    )
+  })
 
   it('ни у одного контакта нет двух открытых неархивных сделок в воронке; email только example.com, телефоны тестовые', async () => {
     const { rows: doubles } = await sql<{ n: number }>`
