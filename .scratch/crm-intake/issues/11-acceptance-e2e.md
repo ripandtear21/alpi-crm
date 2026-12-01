@@ -29,7 +29,10 @@ Source: .scratch/crm-build/issues/07-intake-epic-scope.md (Ответы влад
 
 ## Where in code
 
-apps/api/src/acceptance/** (сценарий и тестовый источник), e2e/** (Playwright), при необходимости apps/api/src/seed/**; playwright.config.ts (новый проект Playwright `crm-intake` для прогона экранов — свой стенд и своя база, как у проекта `crm-api`).
+- `apps/api/src/acceptance/**` — сценарий и тестовый источник
+- `e2e/**` — Playwright
+- `playwright.config.ts` — новый проект Playwright `crm-intake` для прогона экранов: свой стенд и своя база, как у проекта `crm-api`
+- `apps/api/src/seed/**` — при необходимости
 
 ## Done when
 
