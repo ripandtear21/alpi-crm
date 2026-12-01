@@ -228,3 +228,26 @@ export async function writeSourceKeys(file: string, sources: SourceKey[]): Promi
 4. Почему seed выполняет задачи рассылки и поиска дублей сам, а не оставляет их фоновому процессу API?
    - Ответ: API берёт задачу очереди по одной за опрос, и живой вебхук ждал бы за тысячами задач seed. Seed выполняет их теми же обработчиками, и API стартует с пустыми очередями; упавшую задачу seed отдаёт pg-boss в повтор.
    - Строки: `apps/api/src/seed/drain.ts:90-107`
+
+## 11. Что нашёл review и что осталось
+
+> VERIFIED; debt: в Code story осталась устаревшая после rebase фраза про тикеты 07 и 09; файл seed.test.ts длиннее 1000 строк
+> Noted: .scratch/crm-intake/stories/10-seed-sources-registrations-duplicates.md:209 — [low] фраза «их кода в main нет» про тикеты 07 и 09 неверна после rebase на 4abd404; apps/api/src/cli/seed.test.ts:419 — [low] файл 1229 строк, новый тест стоит вынести в отдельный файл
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 56613
+>
+> Второй круг: проверена доработка 22c9234..40af9f7 (seed сам выполняет свои задачи рассылки событий и поиска дублей, чтобы не задерживать живые вебхуки). CI на 40af9f7 зелёный, gate fast зелёный, мутант без boss.complete ловят 3 теста.
+>
+> Не проверил (could not verify): `pnpm e2e` и время seed-nightly сам не запускал — для e2e опираюсь на зелёный CI на 40af9f7; обрыв seed посреди порции задач и seed одновременно с живым API — тестов на эти случаи нет.
+
+Code: `.scratch/crm-intake/stories/10-seed-sources-registrations-duplicates.md:209-209` · key lines: 209
+
+```md
+Экран «Джерела» и журнал входящих (тикет 07), регистрации в карточках (тикет 09) — их кода в main нет. Seed создаёт для них данные на схеме и сервисах main, но открыть экраны на данных seed этот PR не может. Скорость ночного прохода надсмотрщика (тикет 05) не трогали: на полном объёме seed он укладывается в порог.
+```
+
+Code: `apps/api/src/cli/seed.test.ts:419-419` · key lines: 419
+
+```ts
+  it('свои фоновые задачи seed выполнил сам: API стартует с пустыми очередями рассылки и поиска дублей', async () => {
+```
