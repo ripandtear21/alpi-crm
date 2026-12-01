@@ -1,7 +1,8 @@
 # Тестовые данные: источники, регистрации, журнал и готовые дубли
 
 Type: task
-Status: open
+Status: done 2026-12-01T23:07Z
+PR: #49
 Blocked by: 04, 05, 06
 Source: .scratch/crm-build/issues/07-intake-epic-scope.md (Ответы владельца, пункты 21, 32, 35); .scratch/crm-build/map.md («В каждом эпике — команда заполнения локальной базы правдоподобными данными»); .scratch/crm-intake/spec.md («Приёмка владельцем»)
 
@@ -29,19 +30,30 @@ apps/api/src/seed/**, apps/api/src/cli/** (команда `pnpm seed`), при �
 - [ ] Тест: `pnpm seed` на чистой базе создаёт источники, регистрации, журнал, дубли и слияния всех видов из списка; второй запуск с тем же зерном даёт те же данные.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/cli apps/api/src/acceptance` exit 0 · windows - · 7ab4004cf57c6daae1860c0caaeb6bb850699544
   - evidence: test-run pass · `pnpm vitest run apps/api/src/cli apps/api/src/acceptance apps/api/src/seed` exit 0 · mac - · d24cb0f27dbc7e4578bcfead4b12b50dc1f4b167
+  - evidence: review pass · PR #49 · - - · 40af9f787a5512a6e487aa4fe2d7539759dc34f6
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/46765209038 · ci - · 40af9f787a5512a6e487aa4fe2d7539759dc34f6
 - [ ] Тест изоляции: данные каждого проекта — только в своём проекте; регистрация не ссылается на сделку другого проекта.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/cli apps/api/src/acceptance` exit 0 · windows - · 7ab4004cf57c6daae1860c0caaeb6bb850699544
   - evidence: test-run pass · `pnpm vitest run apps/api/src/cli apps/api/src/acceptance apps/api/src/seed` exit 0 · mac - · d24cb0f27dbc7e4578bcfead4b12b50dc1f4b167
+  - evidence: review pass · PR #49 · - - · 40af9f787a5512a6e487aa4fe2d7539759dc34f6
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/46765209038 · ci - · 40af9f787a5512a6e487aa4fe2d7539759dc34f6
 - [ ] Тест: экран «Дублі» на данных `pnpm seed` показывает группы каждого правила; одно свежее слияние откатывается, старое — нет.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/cli apps/api/src/acceptance` exit 0 · windows - · 7ab4004cf57c6daae1860c0caaeb6bb850699544
   - evidence: test-run pass · `pnpm vitest run apps/api/src/cli apps/api/src/acceptance apps/api/src/seed` exit 0 · mac - · d24cb0f27dbc7e4578bcfead4b12b50dc1f4b167
+  - evidence: review pass · PR #49 · - - · 40af9f787a5512a6e487aa4fe2d7539759dc34f6
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/46765209038 · ci - · 40af9f787a5512a6e487aa4fe2d7539759dc34f6
 - [ ] Ночной проход надсмотрщика на данных `pnpm seed` полного объёма — время в отчёте (порог тикета 05).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/cli/seed-nightly.test.ts --silent=false` exit 0, full seed volume (4513 contacts, 5423 deals, 7046 registrations): nightly pass 19160 ms, limit 300000 ms · windows - · 7ab4004cf57c6daae1860c0caaeb6bb850699544
   - evidence: test-run pass · `pnpm vitest run apps/api/src/cli/seed-nightly.test.ts --silent=false` exit 0, full seed volume with seed draining its own jobs: nightly pass 17890 ms, seed 42017 ms, limit 300000 ms · mac - · d24cb0f27dbc7e4578bcfead4b12b50dc1f4b167
+  - evidence: review pass · PR #49 · - - · 40af9f787a5512a6e487aa4fe2d7539759dc34f6
 - [ ] Ключи источников не попадают в вывод команды и в журнал сервера.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/cli apps/api/src/acceptance` exit 0 · windows - · 7ab4004cf57c6daae1860c0caaeb6bb850699544
   - evidence: test-run pass · `pnpm vitest run apps/api/src/cli apps/api/src/acceptance apps/api/src/seed` exit 0 · mac - · d24cb0f27dbc7e4578bcfead4b12b50dc1f4b167
+  - evidence: review pass · PR #49 · - - · 40af9f787a5512a6e487aa4fe2d7539759dc34f6
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/46765209038 · ci - · 40af9f787a5512a6e487aa4fe2d7539759dc34f6
 - [ ] `pnpm verify` зелёный.
   - evidence: test-run pass · `pnpm verify` exit 0 · windows - · 7ab4004cf57c6daae1860c0caaeb6bb850699544
   - evidence: gate pass · `gate fast` exit 0 · windows - · 7ab4004cf57c6daae1860c0caaeb6bb850699544
   - evidence: gate pass · `gate fast` exit 0 · mac - · d24cb0f27dbc7e4578bcfead4b12b50dc1f4b167
+  - evidence: review pass · PR #49 · - - · 40af9f787a5512a6e487aa4fe2d7539759dc34f6
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/46765209038 · ci - · 40af9f787a5512a6e487aa4fe2d7539759dc34f6
