@@ -1,7 +1,8 @@
 # Приёмка: регистрация, повтор, просмотр, слияние с откатом и объединение с экрана «Дублі»
 
 Type: task
-Status: open
+Status: claimed 2026-12-01T23:15Z
+Branch: crm-intake/11
 Blocked by: 01, 02, 03, 04, 05, 06, 07, 08, 09, 10
 Source: .scratch/crm-build/issues/07-intake-epic-scope.md (Ответы владельца, пункты 21, 35); .scratch/crm-intake/spec.md («Приёмка владельцем»); .scratch/crm-api/issues/08-acceptance-e2e.md (образец)
 
