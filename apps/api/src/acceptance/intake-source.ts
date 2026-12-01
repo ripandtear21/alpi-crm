@@ -12,10 +12,19 @@ import type { RegistrationAccepted, WebinarViewAccepted } from '@alpi/shared'
 // Все данные — выдуманные: телефоны из диапазона +380 70 (код абонентам не выдан), email на
 // example.com.
 
-/** Ответ CRM источнику: код и тело как есть (у ошибки — RFC 9457 с `code`). */
+/** Тело ответа с ошибкой: RFC 9457 с кодом (apps/api/src/http/problem.ts). */
+export interface IntakeProblem {
+  type: string
+  title: string
+  status: number
+  code: string
+  [field: string]: unknown
+}
+
+/** Ответ CRM источнику: код и тело как есть — при 2xx `T`, иначе ошибка RFC 9457. */
 export interface IntakeAnswer<T> {
   status: number
-  body: T
+  body: T | IntakeProblem
 }
 
 /** Тело регистрации: ключи заметки Pipedrive в snake_case (REGISTRATION_BODY_FIELDS) и лишние. */
@@ -36,9 +45,19 @@ export interface TestSource {
  * сам API (`http://127.0.0.1:<порт>`) или стенд за прокси (`http://127.0.0.1:<порт>/api`).
  */
 export function testSource(base: string, key: string): TestSource {
-  void base
-  void key
-  throw new Error('not implemented')
+  async function send<T>(path: string, body: unknown): Promise<IntakeAnswer<T>> {
+    const res = await fetch(`${base}${path}`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    const text = await res.text()
+    return { status: res.status, body: JSON.parse(text) as T | IntakeProblem }
+  }
+  return {
+    register: (body) => send('/intake/registrations', body),
+    view: (body) => send('/intake/webinar-views', body),
+  }
 }
 
 /** Выдуманный человек: имя, телефон в E.164 из +380 70 9…, email на example.com. */

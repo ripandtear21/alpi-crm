@@ -35,6 +35,7 @@ import { NO_TRASH_PURGERS } from '../trash/purge.ts'
 import {
   type FakePerson,
   fakePerson,
+  type IntakeAnswer,
   type RegistrationBody,
   type TestSource,
   testSource,
@@ -188,11 +189,15 @@ describe('приёмка crm-intake: регистрация, повтор, пр�
     }
   }
 
+  /** Тело ответа источнику с ожидаемым кодом успеха: проверенный код — тело не ошибка. */
+  function success<T>(answer: IntakeAnswer<T>, status: number): T {
+    expect(answer.status, JSON.stringify(answer.body)).toBe(status)
+    return answer.body as T
+  }
+
   /** Регистрация через источник: ответ с ожидаемым кодом, тело — id регистрации, контакта, сделки. */
   async function registered(body: RegistrationBody, status = 201) {
-    const answer = await n8n.register(body)
-    expect(answer.status, JSON.stringify(answer.body)).toBe(status)
-    return answer.body
+    return success(await n8n.register(body), status)
   }
 
   async function registration(id: string): Promise<RegistrationView> {
@@ -575,17 +580,19 @@ describe('приёмка crm-intake: регистрация, повтор, пр�
   it('5. просмотр вебинара по тому же телефону — в регистрации «начал смотреть», «вышел», «минут просмотрено»; незнакомый телефон — matched: false, контакт не создан', async () => {
     const startedAt = new Date(Date.now() - 90 * 60_000).toISOString()
     const finishedAt = new Date(Date.now() - 20 * 60_000).toISOString()
-    const viewed = await n8n.view({
-      event_id: eventId('view'),
-      phone: personA.phone,
-      webinar: WEBINAR,
-      started_at: startedAt,
-      finished_at: finishedAt,
-      minutes: 64,
-    })
-    expect(viewed.status, JSON.stringify(viewed.body)).toBe(200)
-    expect(viewed.body).toMatchObject({ matched: true })
-    const viewedRegistration = viewed.body.registration_id ?? ''
+    const viewed = success(
+      await n8n.view({
+        event_id: eventId('view'),
+        phone: personA.phone,
+        webinar: WEBINAR,
+        started_at: startedAt,
+        finished_at: finishedAt,
+        minutes: 64,
+      }),
+      200,
+    )
+    expect(viewed).toMatchObject({ matched: true })
+    const viewedRegistration = viewed.registration_id ?? ''
     expect([registrationA, registrationA2]).toContain(viewedRegistration)
     expect((await registration(viewedRegistration)).view).toMatchObject({
       startedAt,
@@ -595,14 +602,16 @@ describe('приёмка crm-intake: регистрация, повтор, пр�
 
     const stranger = fakePerson('Незнайомий Глядач')
     const before = await totals()
-    const unmatched = await n8n.view({
-      event_id: eventId('view-stranger'),
-      phone: stranger.phone,
-      webinar: WEBINAR,
-      minutes: 5,
-    })
-    expect(unmatched.status, JSON.stringify(unmatched.body)).toBe(200)
-    expect(unmatched.body).toMatchObject({ registration_id: null, matched: false })
+    const unmatched = success(
+      await n8n.view({
+        event_id: eventId('view-stranger'),
+        phone: stranger.phone,
+        webinar: WEBINAR,
+        minutes: 5,
+      }),
+      200,
+    )
+    expect(unmatched).toEqual({ registration_id: null, matched: false })
     expect(await totals()).toEqual(before)
     const strangerPhones = await h.owner
       .selectFrom('contact_phone')
