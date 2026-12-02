@@ -2,15 +2,17 @@ import { createServer, type IncomingHttpHeaders, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { Webhook } from 'standardwebhooks'
 
-// Только для тестов: внешняя автоматизация приёмки эпика crm-history (тикет crm-history/10;
-// .scratch/crm-history/spec.md, «Приёмка владельцем»), как её делает владелец в n8n.
+// Только для тестов: внешняя автоматизация приёмки эпика crm-history (тикеты crm-history/10 и
+// 14; .scratch/crm-history/spec.md, «Приёмка владельцем»), как её делает владелец в n8n.
 //
 // - `keyAutomation` — HTTP-узел n8n с ключом API: настоящий HTTP-запрос (`fetch`), заголовки —
-//   только `Authorization: Bearer <секрет ключа>` и `Content-Type: application/json`, без cookie,
-//   Origin и X-Project-Id. Секрет ей «вписывает» администратор — тот, что экран показал один раз.
+//   только `Authorization: Bearer <секрет ключа>` и `Content-Type: application/json` (у DELETE
+//   без тела — без него), без cookie, Origin и X-Project-Id. Секрет ей «вписывает» администратор — тот, что экран показал один раз.
+//   Второй ключ API (шаг 7а) — вторая такая автоматизация со своим секретом.
 // - `startTestWebhook` — узел Webhook n8n: HTTP-сервер на 127.0.0.1, проверяет подпись каждого
 //   события пакетом standardwebhooks (неверную — 400), повтор того же webhook-id не записывает
 //   второй раз и складывает тела событий по порядку прихода.
+// - Источник регистраций шага 7а — `testSource` приёмки crm-intake (./intake-source.ts).
 //
 // Им пользуются сценарий apps/api/src/acceptance/crm-history.acceptance.test.ts (API на своём
 // порту) и экраны e2e/crm-history-acceptance.spec.ts (через прокси стенда, `<адрес>/api`).
@@ -49,11 +51,11 @@ export interface KeyNote {
   [field: string]: unknown
 }
 
-/** Новая сделка с новым контактом: только выдуманные имя и фамилия. */
+/** Новая сделка с новым контактом: только выдуманные имя, фамилия и телефон (+380 70). */
 export interface KeyDealInput {
   title: string
   pipelineId: string
-  contact: { firstName: string; lastName: string }
+  contact: { firstName: string; lastName: string; phones?: string[] }
 }
 
 export interface KeyAutomation {
@@ -63,6 +65,10 @@ export interface KeyAutomation {
   addNote(dealId: string, text: string): Promise<KeyAnswer<KeyNote>>
   /** `POST <base>/v1/deals/:id/stage` с `Idempotency-Key`, как повторяемый узел n8n. */
   moveStage(dealId: string, stageId: string): Promise<KeyAnswer<KeyDeal>>
+  /** `PATCH <base>/v1/deals/:id/notes/:noteId` — новый текст своей заметки. */
+  editNote(dealId: string, noteId: string, text: string): Promise<KeyAnswer<KeyNote>>
+  /** `DELETE <base>/v1/deals/:id/notes/:noteId` — своя заметка уходит в корзину; ответ 204 без тела. */
+  deleteNote(dealId: string, noteId: string): Promise<KeyAnswer<null>>
 }
 
 /**
@@ -71,32 +77,38 @@ export interface KeyAutomation {
  */
 export function keyAutomation(base: string, secret: string): KeyAutomation {
   let counter = 0
+  /** Запрос `method` с телом JSON (`undefined` — без тела); ответ без тела (204) — `null`. */
   async function send<T>(
+    method: 'POST' | 'PATCH' | 'DELETE',
     path: string,
     body: unknown,
     headers: Record<string, string> = {},
   ): Promise<KeyAnswer<T>> {
     const res = await fetch(`${base}${path}`, {
-      method: 'POST',
+      method,
       headers: {
         authorization: `Bearer ${secret}`,
-        'content-type': 'application/json',
+        ...(body === undefined ? {} : { 'content-type': 'application/json' }),
         ...headers,
       },
-      body: JSON.stringify(body),
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     })
     const text = await res.text()
-    return { status: res.status, body: JSON.parse(text) as T | KeyProblem }
+    return { status: res.status, body: (text === '' ? null : JSON.parse(text)) as T | KeyProblem }
   }
+  const note = (dealId: string, noteId: string) => `/v1/deals/${dealId}/notes/${noteId}`
   return {
-    createDeal: (input) => send('/v1/deals', input),
-    addNote: (dealId, text) => send(`/v1/deals/${dealId}/notes`, { text }),
+    createDeal: (input) => send('POST', '/v1/deals', input),
+    addNote: (dealId, text) => send('POST', `/v1/deals/${dealId}/notes`, { text }),
     moveStage: (dealId, stageId) =>
       send(
+        'POST',
         `/v1/deals/${dealId}/stage`,
         { stageId },
         { 'idempotency-key': `n8n-stage-${dealId}-${++counter}` },
       ),
+    editNote: (dealId, noteId, text) => send('PATCH', note(dealId, noteId), { text }),
+    deleteNote: (dealId, noteId) => send('DELETE', note(dealId, noteId), undefined),
   }
 }
 

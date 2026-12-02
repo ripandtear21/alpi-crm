@@ -497,12 +497,31 @@ async function ensureApiKey(
   return { project, name, apiKeyId: inserted.id, secret: issued.secret }
 }
 
-/** Метод, путь и тело запроса ключа; что считать записью запроса (для поиска его операции). */
+/** Заметка, которую ключ написал запросом `noteKey`: id и сделка. */
+interface KeyNoteTarget {
+  id: string
+  dealId: string
+}
+
+/** Запрос ключа к приложению: метод (по умолчанию POST), путь, тело и ожидаемый код. */
+interface KeyRequestCall {
+  method?: 'PATCH' | 'DELETE'
+  path: string
+  /** undefined — без тела. */
+  body: unknown
+  expected: number
+}
+
+/**
+ * Запрос ключа `request`; null — его сделки или заметки больше нет. `note` — заметка правки или
+ * удаления (keyNoteOf).
+ */
 function requestOf(
   ctx: Ctx,
   request: PlannedKeyRequest,
   created: ReadonlyMap<string, string>,
-): { path: string; body: unknown; expected: number } | null {
+  note: KeyNoteTarget | null,
+): KeyRequestCall | null {
   const deal = (target: { dealKey: string } | { requestKey: string }) =>
     'dealKey' in target ? ctx.dealIds.get(target.dealKey) : created.get(target.requestKey)
   const contact = (c: { firstName: string; lastName: string; email: string }) => ({
@@ -550,27 +569,66 @@ function requestOf(
           }
         : null
     }
+    case 'note-edit':
+      return note
+        ? {
+            method: 'PATCH',
+            path: `/v1/deals/${note.dealId}/notes/${note.id}`,
+            body: { text: request.text },
+            expected: 200,
+          }
+        : null
+    case 'note-delete':
+      return note
+        ? {
+            method: 'DELETE',
+            path: `/v1/deals/${note.dealId}/notes/${note.id}`,
+            body: undefined,
+            expected: 204,
+          }
+        : null
   }
 }
 
-/** Ответ запроса ключа: код и тело JSON. */
+/**
+ * Заметка, которую ключ написал запросом `noteKey`, — по созданному операцией этого запроса
+ * (`ops` — операции запросов по ключу плана); и при повторном запуске seed, когда сам запрос
+ * пропущен. null — запроса или заметки нет.
+ */
+async function keyNoteOf(
+  ctx: Ctx,
+  ops: ReadonlyMap<string, string>,
+  noteKey: string,
+): Promise<KeyNoteTarget | null> {
+  const operationId = ops.get(noteKey)
+  if (!operationId) return null
+  const row = await ctx.serviceDb
+    .selectFrom('history_operation_created as c')
+    .innerJoin('note as n', 'n.id', 'c.entity_id')
+    .select(['n.id', 'n.deal_id'])
+    .where('c.operation_id', '=', operationId)
+    .where('c.entity_type', '=', 'note')
+    .executeTakeFirst()
+  return row?.deal_id ? { id: row.id, dealId: row.deal_id } : null
+}
+
+/** Ответ запроса ключа: код и тело JSON (без тела — `{}`). */
 async function keyCall(
   app: AppTarget,
   origin: string,
   key: ApiKeySecret,
   idempotencyKey: string,
-  path: string,
-  body: unknown,
+  call: KeyRequestCall,
 ): Promise<{ status: number; json: Record<string, unknown> }> {
-  const res = await app.request(path, {
-    method: 'POST',
+  const res = await app.request(call.path, {
+    method: call.method ?? 'POST',
     headers: {
       origin,
       authorization: `Bearer ${key.secret}`,
-      'content-type': 'application/json',
+      ...(call.body === undefined ? {} : { 'content-type': 'application/json' }),
       [IDEMPOTENCY_KEY_HEADER]: idempotencyKey,
     },
-    body: JSON.stringify(body),
+    ...(call.body === undefined ? {} : { body: JSON.stringify(call.body) }),
   })
   const text = await res.text()
   let json: Record<string, unknown> = {}
@@ -598,16 +656,13 @@ async function writeKeyRequest(
 ): Promise<void> {
   const ops = await service(ctx, (trx) => seededIds(trx, ctx.pid, 'history_operation'))
   if (ops.has(request.key)) return
-  const call = requestOf(ctx, request, created)
+  const note =
+    request.kind === 'note-edit' || request.kind === 'note-delete'
+      ? await keyNoteOf(ctx, ops, request.noteKey)
+      : null
+  const call = requestOf(ctx, request, created, note)
   if (!call) return
-  const answer = await keyCall(
-    app,
-    origin,
-    key,
-    `seed:${ctx.plan.code}:${request.key}`,
-    call.path,
-    call.body,
-  )
+  const answer = await keyCall(app, origin, key, `seed:${ctx.plan.code}:${request.key}`, call)
   if (answer.status !== call.expected) {
     // В тексте — только код ответа и код ошибки: секрета ключа в нём нет.
     throw new Error(
@@ -617,7 +672,9 @@ async function writeKeyRequest(
   const recordId =
     request.kind === 'stage' || request.kind === 'owner'
       ? ctx.dealIds.get(request.dealKey)
-      : (answer.json.id as string | undefined)
+      : request.kind === 'note-edit' || request.kind === 'note-delete'
+        ? note?.id
+        : (answer.json.id as string | undefined)
   if (!recordId) throw new Error(`запрос тестового ключа ${request.key}: в ответе нет id`)
   // Операция запроса — по записи, которую он создал или изменил: и для нового ответа, и для
   // повтора сохранённого (Idempotency-Key).
@@ -659,6 +716,15 @@ async function writeKeyRequest(
           select entity_id from history_operation_created
           where operation_id = ${operation.id} and entity_type = ${table}
         )
+      `.execute(trx)
+    }
+    // Правка и удаление заметки — тогда же, когда запрос.
+    if (request.kind === 'note-edit' || request.kind === 'note-delete') {
+      await sql`
+        update note set deleted_at = deleted_at - ${shift},
+          updated_at = case when updated_at >= ${startedAt} then updated_at - ${shift}
+            else updated_at end
+        where id = ${recordId}
       `.execute(trx)
     }
     await sql`

@@ -247,6 +247,24 @@ describe('pnpm seed', () => {
         'deals.trash',
       ])
       expect(project.history.apiKey.requests.length).toBeGreaterThan(0)
+      // Правка и удаление заметки ключом (тикет crm-history/14) — последними в серии, у двух
+      // разных заметок, которые ключ раньше в той же серии написал к первой своей сделке
+      // (сделки плана для заметок в маленьком проекте может не хватить).
+      const requests = project.history.apiKey.requests
+      const noteChanges = requests.flatMap((r) =>
+        r.kind === 'note-edit' || r.kind === 'note-delete' ? [r] : [],
+      )
+      expect(noteChanges.map((r) => r.kind)).toEqual(['note-edit', 'note-delete'])
+      expect(requests.slice(-2)).toEqual(noteChanges)
+      expect(new Set(noteChanges.map((r) => r.noteKey)).size).toBe(2)
+      for (const change of noteChanges) {
+        const note = requests.find((r) => r.key === change.noteKey)
+        expect(note, change.key).toMatchObject({
+          kind: 'note',
+          deal: { requestKey: 'key-deal-1' },
+        })
+        expect(note?.hoursAgo ?? 0).toBeGreaterThan(change.hoursAgo)
+      }
     }
     expect(buildSeedPlan({ scale: 0.05, now, seed: 1 }).projects[0]?.history).not.toEqual(
       a.projects[0]?.history,
@@ -914,6 +932,25 @@ describe('pnpm seed', () => {
           .where('actor_api_key_id', '=', key.id)
           .execute()
         expect(fields.map((f) => f.field)).toEqual(expect.arrayContaining(['stageId', 'ownerId']))
+        // Правка и удаление заметки ключом (тикет crm-history/14): строки истории заметки `text`
+        // и `deletedAt` от запросов ключа; удалённая ключом заметка — в корзине, удалена тогда
+        // же, когда запрос (не в последний час).
+        const noteFields = await h.owner
+          .selectFrom('change_log')
+          .select('field')
+          .distinct()
+          .where('operation_id', 'in', opIds)
+          .where('entity_type', '=', 'note')
+          .execute()
+        expect(noteFields.map((f) => f.field).sort(), code).toEqual(['deletedAt', 'text'])
+        const keyTrashed = await h.owner
+          .selectFrom('note')
+          .select('deleted_at')
+          .where('project_id', '=', pid)
+          .where('deleted_by_api_key_id', '=', key.id)
+          .execute()
+        expect(keyTrashed, code).toHaveLength(1)
+        expect(new Date(keyTrashed[0]?.deleted_at ?? 0).getTime()).toBeLessThan(now - HOUR)
         // У части — ручные правки после ключа: и у изменённой сделки, и у созданной.
         let later = 0
         for (const id of opIds) later += await handEditsAfter(id)
@@ -1734,5 +1771,56 @@ describe('pnpm seed', () => {
       expect(log.join('\n')).toMatch(/Оставлены записи seed[^\n]*контактов [1-9]/)
     },
     SLOW,
+  )
+
+  it(
+    '--reset и seed дважды подряд — та же серия изменений тестового ключа, с правкой и удалением заметки',
+    async () => {
+      /**
+       * Серия запросов тестового ключа каждого проекта по порядку времени: ключ запроса в плане,
+       * поля строк истории его операции и виды созданного (id между запусками разные).
+       */
+      const series = async () => {
+        const { rows } = await sql<{
+          project: string
+          request: string
+          fields: string
+          created: string
+        }>`
+          select p.code as project, l.external_id as request,
+            coalesce((
+              select string_agg(distinct c.entity_type || '.' || coalesce(c.field, '-'), ','
+                order by c.entity_type || '.' || coalesce(c.field, '-'))
+              from change_log c where c.operation_id = o.id
+            ), '') as fields,
+            coalesce((
+              select string_agg(distinct cr.entity_type, ',' order by cr.entity_type)
+              from history_operation_created cr where cr.operation_id = o.id
+            ), '') as created
+          from history_operation o
+          join project p on p.id = o.project_id
+          join api_key k on k.id = o.api_key_id
+          join external_link l on l.entity_type = 'history_operation'
+            and l.entity_id = o.id::text and l.source = ${SEED_SOURCE}
+          where k.name = ${SEED_API_KEY_NAME}
+          order by p.code, o.started_at
+        `.execute(h.owner)
+        return rows
+      }
+      await freshSeed()
+      const first = await series()
+      // Правка и удаление заметки ключом (тикет crm-history/14) — в серии каждого проекта.
+      for (const project of ['alpi', 'franch']) {
+        expect(first.filter((r) => r.project === project).slice(-2), project).toEqual([
+          { project, request: 'key-note-edit', fields: 'note.text', created: '' },
+          { project, request: 'key-note-delete', fields: 'note.deletedAt', created: '' },
+        ])
+      }
+
+      expect(await runSeed(deps, ['--reset'])).toBe(0)
+      expect(await runSeed(deps, SCALE)).toBe(0)
+      expect(await series()).toEqual(first)
+    },
+    2 * SLOW,
   )
 })

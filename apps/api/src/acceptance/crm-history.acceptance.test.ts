@@ -7,6 +7,7 @@ import path from 'node:path'
 import type {
   ApiKeyWithSecret,
   AuditPage,
+  IntakeSourceWithKey,
   RoleSummary,
   UndoCounts,
   UndoReportItem,
@@ -52,8 +53,9 @@ import {
   startTestWebhook,
   type TestWebhook,
 } from './history-automation.ts'
+import { fakePerson, testSource } from './intake-source.ts'
 
-// Приёмка эпика crm-history (тикет crm-history/10; .scratch/crm-history/spec.md, «Приёмка
+// Приёмка эпика crm-history (тикеты crm-history/10 и 14; .scratch/crm-history/spec.md, «Приёмка
 // владельцем»): сквозной сценарий на настоящем API и обработчике фоновых задач (pg-boss:
 // массовая операция, откат, рассылка и доставка событий) поверх embedded PostgreSQL с данными
 // `pnpm seed` (runSeed, 1/20 объёма — как стенд e2e).
@@ -68,11 +70,21 @@ import {
 // одна операция истории. Остальные данные — выдуманные.
 //
 // Шаги идут по порядку на одних данных: каждый следующий опирается на записи предыдущего.
+// Номера шагов автотеста сдвинуты на один от шагов spec: шаг spec 7 — шаг 8 автотеста, spec 7а —
+// 8а, spec 8 — 9, spec 8а — 9а (ответы владельца 2026-12-02, тикет 14), spec 9 — 10.
+//
+// Шаги 8а и 9а: созданное ключом защищает любая правка после него — второго ключа и источника
+// регистраций (ответ 1); правки и удаления заметок ключом откатываются (ответ 2). Заметки, которые
+// ключ переписывает и удаляет, он создал до начала периода отката: период шага 9 начинается сразу
+// после них (`periodFrom`), иначе откат положил бы их в корзину как созданные ключом.
 
 const SLOW = 180_000
 const BULK_SIZE = 20
 const TAG = `Відкат-${randomBytes(3).toString('hex')}`
 const KEY_NAME = 'Автоматизація відкату (тест)'
+/** Второй ключ API шага 8а: меняет этап сделки, созданной первым. */
+const SECOND_KEY_NAME = 'Інша автоматизація (тест)'
+const SOURCE_NAME = 'Реєстрації відкату (тест)'
 /** События, на которые подписан тестовый вебхук. */
 const SUBSCRIBED = ['deal.unarchived', 'deal.stage_changed', 'operation.undone'] as const
 
@@ -120,6 +132,17 @@ describe('приёмка crm-history: откат массового архива
   let createdNote: KeyNote
   let keyDeals: [string, string]
   let keyUndoId: string
+  /** Начало периода отката ключа: сразу после старых заметок ключа (шаг 8). */
+  let periodFrom: string
+  /** Сделка seed со старыми заметками ключа и сами заметки с первоначальными текстами. */
+  let notesDeal: string
+  let oldNotes: KeyNote[]
+
+  /** Шаги 8а и 9а: второй ключ, источник, сделка ключа с контактом и отчёт отката ключа. */
+  let secondKey: { id: string; secret: string }
+  let sourceId: string
+  let keyDeal2: KeyDeal
+  let keyReport: UndoProgress
 
   async function json<T>(res: Response, status = 200): Promise<T> {
     const text = await res.text()
@@ -648,7 +671,8 @@ describe('приёмка crm-history: откат массового архива
       // Администратор вписывает секрет ключа в автоматизацию.
       n8n = keyAutomation(apiBase, key.secret)
 
-      // Две открытые сделки seed на первом этапе ALPI, которых не трогала ни одна операция.
+      // Три открытые сделки seed на первом этапе ALPI, которых не трогала ни одна операция: две —
+      // для смены этапа, третья — для старых заметок ключа.
       const untouched = await h.owner
         .selectFrom('deal as d')
         .select('d.id')
@@ -670,10 +694,23 @@ describe('приёмка crm-history: откат массового архива
           ),
         )
         .orderBy('d.created_at')
-        .limit(2)
+        .limit(3)
         .execute()
-      expect(untouched).toHaveLength(2)
+      expect(untouched).toHaveLength(3)
       keyDeals = [untouched[0]?.id ?? '', untouched[1]?.id ?? '']
+      notesDeal = untouched[2]?.id ?? ''
+
+      // До начала периода: ключ пишет четыре заметки (шаг 8а две перепишет и две удалит).
+      oldNotes = []
+      for (let i = 1; i <= 4; i++) {
+        oldNotes.push(
+          success(await n8n.addNote(notesDeal, `${TAG}: стара нотатка автоматизації ${i}`), 201),
+        )
+      }
+      // Время в ответе — до миллисекунды, в базе — до микросекунды: пауза, чтобы начало периода
+      // было строго позже последней заметки.
+      await new Promise((done) => setTimeout(done, 20))
+      periodFrom = new Date().toISOString()
 
       createdDeal = success(
         await n8n.createDeal({
@@ -704,29 +741,116 @@ describe('приёмка crm-history: откат массового архива
   )
 
   it(
-    '9. администратор откатывает изменения ключа за последний час: сделка и заметка — в корзине; этап первой сделки вернулся; вторая и поправленный контакт — в отчёте; operation.undone с id ключа',
+    '8а. шаг spec 7а: ключом — ещё сделка с контактом; второй ключ меняет её этап; источник присылает регистрацию с телефоном контакта; ключ переписывает две старые заметки и удаляет две; администратор возвращает одну из корзины',
     async () => {
-      const to = new Date()
-      const period = {
-        from: new Date(to.getTime() - 60 * 60 * 1000).toISOString(),
-        to: to.toISOString(),
+      const roles = await json<RoleSummary[]>(await admin.api('GET', '/roles'))
+      const head = roles.find((r) => r.templateKey === 'head')
+      const second = await json<ApiKeyWithSecret>(
+        await admin.api('POST', '/v1/api-keys', {
+          body: { name: SECOND_KEY_NAME, roleId: head?.id },
+        }),
+        201,
+      )
+      secondKey = { id: second.key.id, secret: second.secret }
+      const otherN8n = keyAutomation(apiBase, secondKey.secret)
+
+      // Тестовый ключ создаёт сделку с новым контактом (выдуманный телефон +380 70).
+      const person = fakePerson(`Реєстрація ${TAG}`)
+      keyDeal2 = success(
+        await n8n.createDeal({
+          title: `${TAG}: друга угода з автоматизації`,
+          pipelineId,
+          contact: { firstName: 'Ключовий', lastName: `Контакт ${TAG}`, phones: [person.phone] },
+        }),
+        201,
+      )
+      // Второй ключ меняет её этап.
+      expect(success(await otherN8n.moveStage(keyDeal2.id, stages[1] ?? '')).stageId).toBe(
+        stages[1],
+      )
+
+      // Источник регистраций с другой воронкой ALPI присылает регистрацию с телефоном контакта:
+      // регистрация привязывается к контакту, сделка источника — новая, в его воронке, а не
+      // сделка ключа (сделку ключа защищает только правка второго ключа).
+      const platform = await h.owner
+        .selectFrom('pipeline')
+        .select('id')
+        .where('project_id', '=', projectId)
+        .where('code', '=', 'platform')
+        .executeTakeFirstOrThrow()
+      const source = await json<IntakeSourceWithKey>(
+        await admin.api('POST', '/v1/intake-sources', {
+          body: { name: SOURCE_NAME, pipelineId: platform.id },
+        }),
+        201,
+      )
+      sourceId = source.source.id
+      const registered = success(
+        await testSource(apiBase, source.key).register({
+          event_id: `${TAG}-registration-1`,
+          name: person.name,
+          phone: person.phoneRaw,
+          email: person.email,
+        }),
+        201,
+      )
+      expect(registered.contact_id).toBe(keyDeal2.primaryContactId)
+      expect(registered.deal_id).not.toBe(keyDeal2.id)
+
+      // Ключ переписывает две свои старые заметки и удаляет две (они уходят в корзину).
+      const [rewritten1, rewritten2, deleted1, deleted2] = oldNotes
+      if (!rewritten1 || !rewritten2 || !deleted1 || !deleted2) throw new Error('нет заметок')
+      for (const [i, note] of [rewritten1, rewritten2].entries()) {
+        const text = `${TAG}: переписано автоматизацією ${i + 1}`
+        expect(success(await n8n.editNote(notesDeal, note.id, text)).text).toBe(text)
       }
+      for (const note of [deleted1, deleted2]) {
+        expect((await n8n.deleteNote(notesDeal, note.id)).status).toBe(204)
+      }
+      // Администратор руками возвращает из корзины вторую удалённую.
+      await json(await admin.api('POST', `/v1/deals/${notesDeal}/notes/${deleted2.id}/restore`))
+
+      const notes = await h.owner
+        .selectFrom('note')
+        .select(['id', 'text', 'deleted_at'])
+        .where(
+          'id',
+          'in',
+          oldNotes.map((n) => n.id),
+        )
+        .execute()
+      const byId = new Map(notes.map((n) => [n.id, n]))
+      expect(byId.get(rewritten1.id)?.text).toBe(`${TAG}: переписано автоматизацією 1`)
+      expect(byId.get(deleted1.id)?.deleted_at).not.toBeNull()
+      expect(byId.get(deleted2.id)?.deleted_at).toBeNull()
+    },
+    SLOW,
+  )
+
+  it(
+    '9. администратор откатывает изменения ключа за период после старых заметок: сделка и заметка — в корзине; этап первой сделки вернулся; вторая и поправленный контакт — в отчёте; operation.undone с id ключа',
+    async () => {
+      const period = { from: periodFrom, to: new Date().toISOString() }
       const preview = await json<UndoCounts>(
         await admin.api('POST', `/v1/api-keys/${key.id}/undo/preview`, { body: period }),
       )
-      // Вернутся: созданная сделка, заметка, этап первой сделки; пропущены: вторая сделка и
-      // поправленный контакт.
-      expect(preview.records).toEqual({ reverted: 3, skipped: 2 })
-      expect(preview.skipped).toMatchObject({ CHANGED_AFTER: 1, CHANGED_AFTER_CREATE: 1 })
-
       const started = await json<UndoStartedResponse>(
         await admin.api('POST', `/v1/api-keys/${key.id}/undo`, { body: period }),
         202,
       )
       keyUndoId = started.undoId
+      // Отчёт — до проверок чисел: шаг 9а проверяет его строки, даже если числа здесь разошлись.
       const report = await finishedUndo(admin, keyUndoId)
+      keyReport = report
+
+      // Вернутся: созданная сделка, заметка, этап первой сделки (шаг 8), тексты двух переписанных
+      // заметок и удалённая заметка (шаг 8а). Пропущены: вторая сделка и поправленный контакт
+      // (шаг 8), сделка второго ключа, контакт с регистрацией и заметка, которую вернул
+      // администратор (шаг 8а).
+      expect(preview.records).toEqual({ reverted: 6, skipped: 5 })
+      expect(preview.skipped).toMatchObject({ CHANGED_AFTER: 2, CHANGED_AFTER_CREATE: 3 })
       expect(report).toMatchObject({ actorId: admin.id, target: { apiKeyId: key.id } })
-      expect(report.counts.records).toEqual({ reverted: 3, skipped: 2 })
+      expect(report.counts.records).toEqual({ reverted: 6, skipped: 5 })
 
       const [created, first, second] = [
         await dealRow(createdDeal.id),
@@ -783,8 +907,8 @@ describe('приёмка crm-history: откат массового архива
         api_key_id: key.id,
         period_from: period.from,
         period_to: period.to,
-        reverted: 3,
-        skipped: 2,
+        reverted: 6,
+        skipped: 5,
         actor: { type: 'user', id: admin.id },
       })
       expect(undoEvents('deal.stage_changed', keyUndoId)[0]?.data.reason).toEqual({
@@ -792,6 +916,85 @@ describe('приёмка crm-history: откат массового архива
         operation_id: null,
         undo_id: keyUndoId,
       })
+    },
+    SLOW,
+  )
+
+  it(
+    '9а. шаг spec 8а, тот же отчёт: сделка второго ключа и контакт с регистрацией — «змінено після створення» с автором и не в корзине; тексты переписанных заметок — прежние; удалённая ключом заметка снова в ленте; возвращённая администратором — «змінено після операції»',
+    async () => {
+      const report = keyReport
+      expect(report.status).toBe('done')
+
+      // Созданную ключом сделку менял второй ключ: остаётся, этап — второго ключа.
+      expect(await dealRow(keyDeal2.id)).toMatchObject({ deleted_at: null, stage_id: stages[1] })
+      expect(itemOf(report.items, keyDeal2.id, null)).toMatchObject([
+        {
+          entityType: 'deal',
+          outcome: 'skipped',
+          reason: 'CHANGED_AFTER_CREATE',
+          laterEdit: { actorId: null, apiKeyId: secondKey.id, intakeSourceId: null },
+        },
+      ])
+
+      // Созданный ключом контакт получил регистрацию источника: остаётся.
+      const contact = await h.owner
+        .selectFrom('contact')
+        .select('deleted_at')
+        .where('id', '=', keyDeal2.primaryContactId)
+        .executeTakeFirstOrThrow()
+      expect(contact.deleted_at).toBeNull()
+      expect(itemOf(report.items, keyDeal2.primaryContactId, null)).toMatchObject([
+        {
+          entityType: 'contact',
+          outcome: 'skipped',
+          reason: 'CHANGED_AFTER_CREATE',
+          laterEdit: { actorId: null, apiKeyId: null, intakeSourceId: sourceId },
+        },
+      ])
+
+      const [rewritten1, rewritten2, deleted1, deleted2] = oldNotes
+      if (!rewritten1 || !rewritten2 || !deleted1 || !deleted2) throw new Error('нет заметок')
+      const notes = await h.owner
+        .selectFrom('note')
+        .select(['id', 'text', 'deleted_at'])
+        .where(
+          'id',
+          'in',
+          oldNotes.map((n) => n.id),
+        )
+        .execute()
+      const byId = new Map(notes.map((n) => [n.id, n]))
+
+      // Переписанные заметки — с прежним текстом.
+      for (const note of [rewritten1, rewritten2]) {
+        expect(byId.get(note.id)).toMatchObject({ text: note.text, deleted_at: null })
+        expect(itemOf(report.items, note.id, 'text')).toMatchObject([
+          { entityType: 'note', outcome: 'reverted', reason: null },
+        ])
+      }
+      // Удалённая ключом заметка вернулась из корзины.
+      expect(byId.get(deleted1.id)).toMatchObject({ text: deleted1.text, deleted_at: null })
+      expect(itemOf(report.items, deleted1.id, 'deletedAt')).toMatchObject([
+        { entityType: 'note', outcome: 'reverted', reason: null },
+      ])
+      // Заметку, которую вернул администратор, откат не трогает: «змінено після операції».
+      expect(byId.get(deleted2.id)?.deleted_at).toBeNull()
+      expect(itemOf(report.items, deleted2.id, 'deletedAt')).toMatchObject([
+        {
+          entityType: 'note',
+          outcome: 'skipped',
+          reason: 'CHANGED_AFTER',
+          laterEdit: { actorId: admin.id, apiKeyId: null },
+        },
+      ])
+
+      // Все четыре заметки — в ленте сделки, с первоначальными текстами.
+      const feed = await json<TimelinePage>(
+        await admin.api('GET', `/v1/deals/${notesDeal}/timeline?type=note&limit=100`),
+      )
+      const texts = new Map(feed.data.map((i) => [i.id, i.note?.text]))
+      for (const note of oldNotes) expect(texts.get(note.id), note.id).toBe(note.text)
     },
     SLOW,
   )
