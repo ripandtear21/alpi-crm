@@ -3,7 +3,7 @@
 Labels: wayfinder:grilling
 Type: grilling
 Status: open
-Blocked by: 08
+Blocked by: 08, 12
 Map: [Карта: план реализации MVP после фундамента](../map.md)
 
 ## Question

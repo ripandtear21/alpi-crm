@@ -3,7 +3,7 @@
 Labels: wayfinder:task
 Type: task
 Status: open
-Blocked by: 05
+Blocked by: 05, 12
 Map: [Карта: план реализации MVP после фундамента](../map.md)
 
 ## Question
