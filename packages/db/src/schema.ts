@@ -514,6 +514,24 @@ export interface HistoryUndoItemTable {
   created_at: ColumnType<Date, never, never>
 }
 
+/** Откуда курс: 'nbu' — загружен из НБУ, 'seed' — выдуманный курс `pnpm seed`. */
+export type ExchangeRateSource = 'nbu' | 'seed'
+
+/**
+ * Курс НБУ на дату (migrations/0035_exchange_rate.ts): гривен за единицу валюты. Общая для
+ * проектов, без RLS; роль приложения читает, добавляет и уточняет строки, но не удаляет.
+ */
+export interface ExchangeRateTable {
+  /** date: читать как текст (to_char), иначе драйвер сдвинет её часовым поясом. */
+  rate_date: string
+  /** 'EUR' | 'USD'. */
+  currency: string
+  /** numeric(18, 6): читается строкой, пишется числом или строкой. */
+  rate: ColumnType<string, number | string, number | string>
+  source: ColumnType<ExchangeRateSource, ExchangeRateSource | undefined, ExchangeRateSource>
+  fetched_at: Timestamp
+}
+
 /**
  * Сделка (migrations/0010_deals.ts). Видна только в контексте своего проекта. `owner_id`
  * null — сделка в общей очереди; `archived_at` — отметка архива (не статус); `deleted_at` — в
@@ -1146,4 +1164,5 @@ export interface Database {
   history_operation_created: HistoryOperationCreatedTable
   history_operation_record: HistoryOperationRecordTable
   history_undo_item: HistoryUndoItemTable
+  exchange_rate: ExchangeRateTable
 }

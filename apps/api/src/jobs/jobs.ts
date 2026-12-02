@@ -106,6 +106,8 @@ export const QUEUES = {
    */
   inboundReplayDead: 'inbound-replay-dead',
   duplicateNightly: 'duplicate-nightly',
+  /** Курсы НБУ по датам (rates/load.ts, тикет crm-rates/01): дважды в день по расписанию. */
+  ratesNbu: 'rates-nbu',
 } as const
 
 /** Время расписания — киевское: ночью, когда в CRM никто не работает. */
@@ -162,6 +164,11 @@ export interface JobsOptions {
   webhooks?: WebhookDeliveryOptions
   /** Повторы доставки; по умолчанию WEBHOOK_DELIVER_QUEUE_OPTIONS. Тесты укорачивают паузы. */
   webhookQueue?: DeliverQueueOptions
+  /**
+   * fetch загрузки курсов НБУ (задача rates-nbu); по умолчанию глобальный. Тесты подставляют свой:
+   * сеть в тестах не ходит.
+   */
+  ratesFetch?: typeof fetch
 }
 
 export interface Jobs {

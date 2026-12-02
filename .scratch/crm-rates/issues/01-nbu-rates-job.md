@@ -1,7 +1,8 @@
 # Курсы НБУ: таблица по датам и ежедневная загрузка фоновой задачей
 
 Type: task
-Status: open
+Status: claimed 2026-12-02T20:48Z
+Branch: crm-rates/01
 Blocked by: —
 Source: .scratch/crm-build/issues/08-payments-epic-scope.md (Ответы владельца (2026-12-02), пункты 2, 5); .scratch/crm-rates/spec.md («Модель», «Решено без владельца — подтвердить»)
 
