@@ -905,6 +905,36 @@ describe('карточка сделки: слияние (тикет crm-intake/0
     expect(marks).toHaveLength(1)
     expect(marks[0]?.parentElement?.textContent).toContain('Назва: Стара → Нова (зі злитої угоди)')
   })
+  it('изменение отката в ленте — автор «кто откатил» и пометка «скасування операції» со ссылкой (тикет crm-history/07)', async () => {
+    const undone: TimelineItem = {
+      kind: 'change',
+      id: '00000000-0000-4000-9300-100000000010',
+      occurredAt: '2026-11-07T10:00:00.000Z',
+      actorId: 'user-2',
+      actorName: 'Олена',
+      change: {
+        field: 'title',
+        before: 'Нова',
+        after: 'Стара',
+        operation: {
+          id: '00000000-0000-4000-9700-000000000001',
+          kind: 'undo',
+          undoOf: { id: '00000000-0000-4000-9500-000000000001', action: 'deals.archive' },
+        },
+      },
+    }
+    await renderCard({ timeline: fakeTimelineApi([...timelineItems(), undone]) })
+    const all = await historyList()
+    await waitFor(() => expect(within(all).getAllByRole('listitem')).toHaveLength(5))
+    const [item] = within(all).getAllByRole('listitem')
+    expect(item?.textContent).toContain('Олена')
+    const mark = within(item as HTMLElement).getByRole('link', {
+      name: 'скасування операції «Архівування угод»',
+    })
+    expect(mark.getAttribute('href')).toMatch(/\/p\/alpi\/settings\/history$/)
+    // Обычное изменение — без пометки.
+    expect(within(all).getAllByRole('link', { name: /скасування операції/ })).toHaveLength(1)
+  })
 })
 
 describe('карточка сделки: регистрации (тикет crm-intake/09)', () => {

@@ -1,0 +1,259 @@
+import type { UndoReportItem } from '@alpi/shared'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { I18nextProvider } from 'react-i18next'
+import { describe, expect, it } from 'vitest'
+import {
+  fakeProjectsApi,
+  PROJECT_ALPI,
+} from '../../../components/project-switcher/fake-projects-api.ts'
+import { createI18n, type Language } from '../../../i18n/index.ts'
+import { createAppRouter } from '../../../router.tsx'
+import { fakeAuthApi } from '../../auth/fake-auth-api.ts'
+import { type FakeHistoryApi, fakeHistoryApi, fakeOperation } from './fake-history-api.ts'
+import { HistoryApiProvider } from './history-api.tsx'
+
+// «Налаштування → Історія операцій» и окно отката (тикет crm-history/07) в настоящем дереве
+// маршрутов: вошедший пользователь, подставной клиент истории. Имена и данные — выдуманные.
+
+const ARCHIVE = '00000000-0000-4000-9500-000000000101'
+const STAGE = '00000000-0000-4000-9500-000000000102'
+const TRASH = '00000000-0000-4000-9500-000000000103'
+const UNDO = '00000000-0000-4000-9700-000000000104'
+const DEAL_A = 'a1000000-0000-4000-9100-000000000001'
+const DEAL_B = 'b2000000-0000-4000-9100-000000000002'
+const DEAL_C = 'c3000000-0000-4000-9100-000000000003'
+
+function operations() {
+  return [
+    // Свежий архив коллеги (администратор видит чужие) — можно откатить.
+    fakeOperation({ id: ARCHIVE, initiatorId: 'user-2', createdAt: '2026-11-20T09:00:00.000Z' }),
+    // Откат корзины — без кнопки, с пометкой, что он откатывает.
+    fakeOperation({
+      id: UNDO,
+      kind: 'undo',
+      action: 'history.undo',
+      createdAt: '2026-11-19T12:00:00.000Z',
+      undoOf: TRASH,
+      undoable: false,
+      reason: 'UNDO_NOT_UNDOABLE',
+    }),
+    fakeOperation({
+      id: TRASH,
+      action: 'deals.trash',
+      createdAt: '2026-11-19T10:00:00.000Z',
+      undoneBy: UNDO,
+      undoable: false,
+      reason: 'OPERATION_ALREADY_UNDONE',
+    }),
+    // Срок отката истёк — причина вместо кнопки.
+    fakeOperation({
+      id: STAGE,
+      action: 'deals.stage',
+      total: 12,
+      processed: 12,
+      createdAt: '2026-10-25T10:00:00.000Z',
+      undoable: false,
+      reason: 'UNDO_EXPIRED',
+    }),
+  ]
+}
+
+/** Отчёт: две сделки вернулись, третью после операции менял коллега. */
+function report(): UndoReportItem[] {
+  const item = (entityId: string, rest: Partial<UndoReportItem> = {}): UndoReportItem => ({
+    entityType: 'deal',
+    entityId,
+    field: 'archivedAt',
+    outcome: 'reverted',
+    reason: null,
+    detail: null,
+    laterEdit: null,
+    mergedIntoId: null,
+    ...rest,
+  })
+  return [
+    item(DEAL_A),
+    item(DEAL_B),
+    item(DEAL_C, {
+      outcome: 'skipped',
+      reason: 'CHANGED_AFTER',
+      laterEdit: {
+        at: '2026-11-20T15:30:00.000Z',
+        actorId: 'user-2',
+        apiKeyId: null,
+        intakeSourceId: null,
+      },
+    }),
+  ]
+}
+
+async function renderAt(history: FakeHistoryApi, language: Language = 'uk') {
+  history.members = [
+    { id: 'user-1', name: 'Власник' },
+    { id: 'user-2', name: 'Олена' },
+  ]
+  const queryClient = new QueryClient()
+  const router = createAppRouter({
+    history: createMemoryHistory({ initialEntries: ['/settings/history'] }),
+    auth: fakeAuthApi(),
+    projects: fakeProjectsApi(),
+    queryClient,
+  })
+  render(
+    <I18nextProvider i18n={createI18n(language)}>
+      <QueryClientProvider client={queryClient}>
+        <HistoryApiProvider api={history}>
+          <RouterProvider router={router} />
+        </HistoryApiProvider>
+      </QueryClientProvider>
+    </I18nextProvider>,
+  )
+  await screen.findByRole('heading', {
+    level: 1,
+    name: language === 'uk' ? 'Історія операцій' : 'История операций',
+  })
+  return history
+}
+
+async function rows(): Promise<HTMLElement[]> {
+  const list = await screen.findByRole('list', { name: 'Операції за 30 днів' })
+  return within(list).getAllByRole('listitem')
+}
+
+function rowWith(all: HTMLElement[], text: string): HTMLElement {
+  const found = all.find((row) => row.textContent?.includes(text))
+  if (!found) throw new Error(`нет строки с «${text}»`)
+  return found
+}
+
+describe('история операций', () => {
+  it('список: действие, кто, сколько, статус; у отката — пометка без кнопки; у истёкшей — причина', async () => {
+    await renderAt(fakeHistoryApi(operations()))
+    const all = await rows()
+    expect(all).toHaveLength(4)
+
+    const archive = rowWith(all, 'Архівування угод')
+    expect(archive.textContent).toContain('Олена')
+    expect(archive.textContent).toContain('записів: 3')
+    expect(archive.textContent).toContain('Завершено')
+    expect(within(archive).getByRole('button', { name: /^Скасувати/ })).toBeTruthy()
+
+    const undo = rowWith(all, 'Скасовує: Видалення угод у кошик')
+    expect(undo.textContent).toContain('ви')
+    expect(within(undo).queryByRole('button', { name: /^Скасувати/ })).toBeNull()
+
+    const trashed = rowWith(all, 'Видалення угод у кошик')
+    expect(trashed).not.toBe(undo)
+    expect(trashed.textContent).toContain('Уже скасовано')
+    expect(within(trashed).queryByRole('button', { name: /^Скасувати/ })).toBeNull()
+
+    const expired = rowWith(all, 'Зміна етапу')
+    expect(expired.textContent).toContain('записів: 12')
+    expect(expired.textContent).toContain('Минуло 30 днів — скасувати вже не можна')
+    expect(within(expired).queryByRole('button', { name: /^Скасувати/ })).toBeNull()
+  })
+
+  it('«Скасувати» → предпросмотр → прогресс → отчёт с пропущенной сделкой и причиной', async () => {
+    const history = await renderAt(fakeHistoryApi(operations(), report()))
+    history.undoSteps = 2
+    const archive = rowWith(await rows(), 'Архівування угод')
+    fireEvent.click(within(archive).getByRole('button', { name: /^Скасувати/ }))
+
+    const dialog = await screen.findByRole('dialog', { name: /Архівування угод/ })
+    expect(await within(dialog).findByText('Повернеться записів: 2. Пропущено: 1.')).toBeTruthy()
+    expect(within(dialog).getByText('Змінено після операції: 1')).toBeTruthy()
+    expect(history.calls.find((c) => c.method === 'preview')?.args).toEqual([
+      PROJECT_ALPI.id,
+      ARCHIVE,
+    ])
+    expect(history.calls.some((c) => c.method === 'start')).toBe(false)
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Скасувати операцію' }))
+    expect(await within(dialog).findByRole('progressbar', { name: 'Хід скасування' })).toBeTruthy()
+    expect(history.calls.find((c) => c.method === 'start')?.args).toEqual([
+      PROJECT_ALPI.id,
+      ARCHIVE,
+    ])
+
+    expect(
+      await within(dialog).findByText('Готово: повернули 2, пропустили 1.', {}, { timeout: 5000 }),
+    ).toBeTruthy()
+    const skipped = within(dialog).getByRole('region', { name: 'Пропустили' })
+    const [entry] = within(skipped).getAllByRole('listitem')
+    const link = within(entry as HTMLElement).getByRole('link')
+    expect(link.getAttribute('href')).toContain(`/deals/${DEAL_C}`)
+    expect(entry?.textContent).toContain('Змінено після операції')
+    expect(entry?.textContent).toContain('Олена')
+    const reverted = within(dialog).getByRole('region', { name: 'Повернули' })
+    expect(
+      within(reverted)
+        .getAllByRole('link')
+        .map((a) => a.getAttribute('href')),
+    ).toEqual([
+      expect.stringContaining(`/deals/${DEAL_A}`),
+      expect.stringContaining(`/deals/${DEAL_B}`),
+    ])
+
+    // После закрытия список обновлён: архив уже откачен, откат — сверху без кнопки.
+    fireEvent.click(
+      within(dialog).getAllByRole('button', { name: 'Закрити' }).at(-1) as HTMLElement,
+    )
+    await waitFor(async () =>
+      expect(rowWith(await rows(), 'Архівування угод').textContent).toContain('Уже скасовано'),
+    )
+  }, 15000)
+
+  it('отказ предпросмотра — текст причины, без кнопки подтверждения', async () => {
+    const history = fakeHistoryApi(operations(), report())
+    history.refuse[ARCHIVE] = 'UNDO_FORBIDDEN'
+    await renderAt(history)
+    fireEvent.click(
+      within(rowWith(await rows(), 'Архівування угод')).getByRole('button', { name: /^Скасувати/ }),
+    )
+    const dialog = await screen.findByRole('dialog', { name: /Архівування угод/ })
+    expect((await within(dialog).findByRole('alert')).textContent).toBe(
+      'Скасувати може ініціатор операції з правом «масові операції» або адміністратор.',
+    )
+    expect(within(dialog).queryByRole('button', { name: 'Скасувати операцію' })).toBeNull()
+  })
+
+  it('по-русски: заголовок, причина и кнопка', async () => {
+    await renderAt(fakeHistoryApi(operations()), 'ru')
+    const list = await screen.findByRole('list', { name: 'Операции за 30 дней' })
+    const items = within(list).getAllByRole('listitem')
+    expect(rowWith(items, 'Смена этапа').textContent).toContain(
+      'Прошло 30 дней — отменить уже нельзя',
+    )
+    expect(
+      within(rowWith(items, 'Архивирование сделок')).getByRole('button', { name: /^Отменить/ }),
+    ).toBeTruthy()
+  })
+
+  it('пустой список — объяснение', async () => {
+    await renderAt(fakeHistoryApi())
+    expect(await screen.findByText('За 30 днів масових операцій не було.')).toBeTruthy()
+  })
+
+  it('пункт меню настроек ведёт на экран', async () => {
+    const queryClient = new QueryClient()
+    const router = createAppRouter({
+      history: createMemoryHistory({ initialEntries: ['/settings'] }),
+      auth: fakeAuthApi(),
+      projects: fakeProjectsApi(),
+      queryClient,
+    })
+    render(
+      <I18nextProvider i18n={createI18n('uk')}>
+        <QueryClientProvider client={queryClient}>
+          <HistoryApiProvider api={fakeHistoryApi()}>
+            <RouterProvider router={router} />
+          </HistoryApiProvider>
+        </QueryClientProvider>
+      </I18nextProvider>,
+    )
+    const link = await screen.findByRole('link', { name: 'Історія операцій' })
+    expect(link.getAttribute('href')).toMatch(/\/settings\/history$/)
+  })
+})

@@ -52,6 +52,7 @@ import {
   type FieldsSettingsApi,
 } from './routes/settings/fields/fields-api.ts'
 import { FieldsPage } from './routes/settings/fields/fields-page.tsx'
+import { HistoryPage } from './routes/settings/history/history-page.tsx'
 import {
   createIntakeSourcesApi,
   type IntakeSourcesApi,
@@ -471,6 +472,16 @@ const fieldsSettingsRoute = createRoute({
   },
 })
 
+// Налаштування → Історія операцій (тикет crm-history/07): клиент — из HistoryApiProvider.
+const historyRoute = createRoute({
+  getParentRoute: () => projectRoute,
+  path: 'settings/history',
+  component: function HistoryRoute() {
+    const { session } = historyRoute.useRouteContext()
+    return <HistoryPage user={session.user} />
+  },
+})
+
 const trashRoute = createRoute({
   getParentRoute: () => projectRoute,
   path: 'settings/trash',
@@ -556,6 +567,7 @@ const routeTree = rootRoute.addChildren([
       apiKeysRoute,
       webhooksRoute,
       intakeSourcesRoute,
+      historyRoute,
       trashRoute,
       dealCardRoute,
       contactCardRoute,

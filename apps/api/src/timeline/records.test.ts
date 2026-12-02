@@ -1,4 +1,4 @@
-import { randomInt } from 'node:crypto'
+import { randomInt, randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -6,6 +6,7 @@ import { withProject } from '@alpi/db'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createApp } from '../app.ts'
 import { type FileView, MAX_FILE_BYTES } from '../files/files.ts'
+import { describeOperation } from '../history/operation.ts'
 import type { NoteView } from '../notes/notes.ts'
 import { localDiskStorage } from '../storage/storage.ts'
 import {
@@ -507,6 +508,81 @@ describe('заметки, файлы и лента', () => {
           bad,
         ).toBe(400)
       }
+    })
+    it('изменение отката — с операцией: вид, откаченная операция и её действие (тикет crm-history/07)', async () => {
+      const { deal } = await createDeal(projectA, manager1.id)
+      const job = await h.owner
+        .insertInto('bulk_job')
+        .values({
+          project_id: projectA,
+          initiator_id: manager1.id,
+          action: 'deals.archive',
+          selection: JSON.stringify({ ids: [deal] }),
+          status: 'done',
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      const bulkId = randomUUID()
+      const undoId = randomUUID()
+      const change = (actorId: string, before: string | null, after: string | null) => ({
+        project_id: projectA,
+        entity_type: 'deal',
+        entity_id: deal,
+        actor_id: actorId,
+        field: 'archivedAt',
+        before: JSON.stringify(before),
+        after: JSON.stringify(after),
+      })
+      // Массовый архив, затем его откат: строки истории получают operation_id триггером из
+      // описания операции в транзакции.
+      await withProject(h.appDb, projectA, async (trx) => {
+        await describeOperation(trx, {
+          kind: 'bulk',
+          id: bulkId,
+          bulkJobId: job.id,
+          actorId: manager1.id,
+        })
+        await trx
+          .insertInto('change_log')
+          .values(change(manager1.id, null, '2026-11-01T10:00:00.000Z'))
+          .execute()
+      })
+      await withProject(h.appDb, projectA, async (trx) => {
+        await describeOperation(trx, {
+          kind: 'undo',
+          id: undoId,
+          actorId: head.id,
+          bulkJobId: null,
+          target: { operationId: bulkId },
+        })
+        await trx
+          .insertInto('change_log')
+          .values(change(head.id, '2026-11-01T10:00:00.000Z', null))
+          .execute()
+      })
+      // Ручная правка — без операции.
+      await h.owner
+        .insertInto('change_log')
+        .values(change(manager1.id, null, null))
+        .execute()
+
+      const res = await call(manager1, 'GET', `/v1/deals/${deal}/timeline?type=change`, projectA)
+      expect(res.status).toBe(200)
+      const { data } = (await res.json()) as TimelinePage
+      const undone = data.find((i) => i.change?.operation?.kind === 'undo')
+      expect(undone).toMatchObject({
+        actorId: head.id,
+        change: {
+          field: 'archivedAt',
+          operation: { id: undoId, kind: 'undo', undoOf: { id: bulkId, action: 'deals.archive' } },
+        },
+      })
+      expect(data.find((i) => i.change?.operation?.kind === 'bulk')?.change?.operation).toEqual({
+        id: bulkId,
+        kind: 'bulk',
+        undoOf: null,
+      })
+      expect(data.filter((i) => i.change?.operation === undefined)).toHaveLength(1)
     })
   })
 })

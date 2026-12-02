@@ -1,7 +1,8 @@
 # Экран «Історія операцій» и «Скасувати» после массовой операции
 
 Type: task
-Status: open
+Status: claimed 2026-12-02T06:34Z
+Branch: crm-history/07
 Blocked by: 02, 04
 Source: .scratch/crm-build/issues/15-history-undo-epic-scope.md (Ответы владельца (2026-12-02), пункты 5, 6, 7, 9); .scratch/crm-history/spec.md («Экраны»)
 

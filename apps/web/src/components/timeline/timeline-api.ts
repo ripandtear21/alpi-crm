@@ -15,6 +15,17 @@ export type TimelineKind = (typeof TIMELINE_KINDS)[number]
 /** Наибольший файл — как в API (apps/api/src/files/files.ts, MAX_FILE_BYTES). */
 export const MAX_FILE_BYTES = 25 * 1024 * 1024
 
+/**
+ * Операция истории строки изменения (apps/api/src/timeline/timeline.ts, TimelineOperation):
+ * изменения отката лента помечает «скасування операції X» со ссылкой на «Історію операцій».
+ */
+export interface TimelineOperation {
+  id: string
+  kind: 'bulk' | 'api_key_request' | 'undo'
+  /** У отката одной операции — она и её действие (`deals.archive`…; null — не массовая). */
+  undoOf: { id: string; action: string | null } | null
+}
+
 /** Строка ленты, как её отдаёт API: поля вида — в `change`, `note` или `file`. */
 export interface TimelineItem {
   kind: TimelineKind
@@ -25,7 +36,8 @@ export interface TimelineItem {
   /** Сделал ключ API (тикет crm-api/04): `actorName` — название ключа. */
   actorApiKeyId?: string | null
   actorName: string | null
-  change?: { field: string; before: unknown; after: unknown }
+  /** `operation` — операция истории, которой сделано изменение (тикет crm-history/07). */
+  change?: { field: string; before: unknown; after: unknown; operation?: TimelineOperation }
   note?: { text: string; updatedAt: string }
   file?: { name: string; contentType: string; size: number }
 }

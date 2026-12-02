@@ -49,10 +49,32 @@ export interface TimelineItem {
   /** Сделал ключ API (тикет crm-api/04): тогда `actorName` — название ключа. */
   actorApiKeyId: string | null
   actorName: string | null
-  /** `mergedDealId` — изменение сделки, слитой в эту (тикет crm-intake/02); нет — своё. */
-  change?: { field: string; before: unknown; after: unknown; mergedDealId?: string }
+  /**
+   * `mergedDealId` — изменение сделки, слитой в эту (тикет crm-intake/02); нет — своё.
+   * `operation` — операция истории, которой сделано изменение (тикет crm-history/07); нет —
+   * ручная правка, приём регистраций или система.
+   */
+  change?: {
+    field: string
+    before: unknown
+    after: unknown
+    mergedDealId?: string
+    operation?: TimelineOperation
+  }
   note?: { text: string; updatedAt: string }
   file?: { name: string; contentType: string; size: number }
+}
+
+/**
+ * Операция истории строки изменения (history_operation): лента помечает изменения отката
+ * «скасування операції X» со ссылкой на экран «Історія операцій».
+ */
+export interface TimelineOperation {
+  id: string
+  /** Вид операции (history_operation.kind). */
+  kind: 'bulk' | 'api_key_request' | 'undo'
+  /** У отката одной операции — она и её действие (`deals.archive`…; null — не массовая). */
+  undoOf: { id: string; action: string | null } | null
 }
 
 /** Страница выдачи `/api/v1` (packages/shared, Page). */
