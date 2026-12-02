@@ -1,7 +1,9 @@
 # Движок отката: конфликты, корзина, пропуски, права и отчёт
 
 Type: task
-Status: open
+Status: blocked 2026-12-02T03:35Z
+Blocked reason: max-review REJECTED, PR #57: custom.<код> не проходит CHECK отчёта (0032:41) — запись падает в REFUSED; конфликт по occurred_at = начало транзакции (engine.ts:394) — параллельная правка затирается молча
+Waits: owner
 Risk: high
 Blocked by: 01
 Source: .scratch/crm-build/issues/15-history-undo-epic-scope.md (Ответы владельца (2026-12-02), пункты 2, 3, 4, 6, 7, 9); docs/adr/0006-zashchita-ot-poteri-dannykh.md; docs/adr/0003-crm-ne-menyaet-sdelki-sama.md; .scratch/crm-history/spec.md («Как идёт откат», «Права»); docs/product/critic/crm-history-2026-12-02.md (возражение 3)
