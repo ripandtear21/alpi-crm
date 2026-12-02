@@ -19,6 +19,7 @@ import {
   type HistoryApi,
   HistoryApiError,
   type HistoryPerson,
+  MERGE_SECTION_ENTITY,
   type UndoProgress,
   useHistoryApi,
 } from './history-api.tsx'
@@ -28,7 +29,8 @@ import './history.css'
 // причинам, подтверждение, прогресс фоновой задачи и итоговый отчёт по записям со ссылками на
 // карточки. Окно не знает, что откатывается: предпросмотр и запуск приходят пропсом `actions`
 // (массовая операция — operationUndo ниже; ключ API за период — тикет 09), прогресс и отчёт —
-// общий `GET /history/undos/:id`.
+// общий `GET /history/undos/:id`. Строки раздела слияний (откат ключа) в списки отчёта не идут:
+// их показывает `reportSection` того, кто открыл окно (тикет crm-history/09).
 
 /** Предпросмотр и запуск отката одной цели. Отказ — HistoryApiError с кодом RFC 9457. */
 export interface UndoActions {
@@ -43,6 +45,8 @@ export type UndoDialogProps = {
   onClose: () => void
   /** Откат закончился (готово или остановлен): экран обновляет свои списки. */
   onFinished?: () => void
+  /** Свой раздел отчёта после списков — по всем загруженным строкам (слияния ключа API). */
+  reportSection?: (items: UndoReportItem[]) => ReactNode
 } & (
   | {
       /** Предпросмотр, подтверждение, прогресс и отчёт. */
@@ -154,6 +158,7 @@ export function UndoDialog(props: UndoDialogProps) {
   })
   const first = progress.data?.pages[0]
   const done = finished(first)
+  const items = progress.data?.pages.flatMap((page) => page.items) ?? []
 
   // Сообщить родителю о конце отката один раз.
   const onFinished = useRef(props.onFinished)
@@ -222,12 +227,8 @@ export function UndoDialog(props: UndoDialogProps) {
           ) : (
             <RunState progress={first} />
           )}
-          {done && (
-            <Report
-              projectId={projectId}
-              items={progress.data?.pages.flatMap((page) => page.items) ?? []}
-            />
-          )}
+          {done && <Report projectId={projectId} items={items} />}
+          {done && props.reportSection?.(items)}
           {done && progress.hasNextPage && (
             <Button
               size="sm"
@@ -328,8 +329,9 @@ function Report({ projectId, items }: { projectId: string; items: UndoReportItem
   const { t } = useTranslation('history')
   const name = usePersonName(projectId)
   const when = useFormatWhen()
-  const reverted = items.filter((item) => item.outcome === 'reverted')
-  const skipped = items.filter((item) => item.outcome === 'skipped')
+  const records = items.filter((item) => item.entityType !== MERGE_SECTION_ENTITY)
+  const reverted = records.filter((item) => item.outcome === 'reverted')
+  const skipped = records.filter((item) => item.outcome === 'skipped')
   return (
     <>
       {skipped.length > 0 && (

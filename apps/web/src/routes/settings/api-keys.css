@@ -28,3 +28,38 @@
   width: 100%;
   font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
 }
+
+/* Окно отката ключа за период (тикет crm-history/09): «з — по» в две колонки, на телефоне
+   (375 px) — друг под другом; поле даты и времени не шире окна. */
+.api-keys__period {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+  gap: var(--s-3);
+}
+
+.api-keys__period .ui-input {
+  width: 100%;
+  min-width: 0;
+}
+
+/* Раздел слияний в отчёте: текст, кнопка и подтверждение переносятся, а не уходят вбок. */
+.api-keys__merges {
+  display: grid;
+  gap: var(--s-2);
+  margin: 0;
+  padding-left: var(--s-4);
+  overflow-wrap: anywhere;
+}
+
+.api-keys__merge,
+.api-keys__merge-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-1) var(--s-2);
+}
+
+.api-keys__merge-error {
+  flex-basis: 100%;
+  color: var(--danger);
+}

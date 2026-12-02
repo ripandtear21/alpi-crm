@@ -4,17 +4,30 @@ import {
   ROLE_TEMPLATES,
   type RoleSummary,
 } from '@alpi/shared'
-import type { ApiKeysApi } from './api-keys-api.ts'
+import type { ApiKeysApi, KeyUndoPeriod } from './api-keys-api.ts'
+import type { FakeHistoryApi } from './history/fake-history-api.ts'
+import { HistoryApiError } from './history/history-api.tsx'
 import { RolesApiError } from './roles-api.ts'
 
 // Подставной клиент ключей API для тестов: ключи и роли-шаблоны в памяти, секреты выдуманные.
 // `deny` — список отвечает 403, как без права «интеграции: смотреть»; `failNextWith` —
 // следующее изменение отклоняется с этим кодом (409); `calls` — что вызывали.
+// Откат ключа за период (тикет crm-history/09): `admin` — пользователь администратор проекта;
+// предпросмотр и запуск идут в подставной клиент истории `history` (его отчёт и прогресс), id
+// операции — id ключа; `refuseUndo` — предпросмотр и запуск отклоняются с этим кодом.
 
 export interface FakeApiKeysApi extends ApiKeysApi {
   keys: ApiKeySummary[]
-  calls: { method: 'create' | 'reissue' | 'revoke'; keyId?: string }[]
+  calls: {
+    method: 'create' | 'reissue' | 'revoke' | 'undoPreview' | 'undoStart' | 'undoMerge'
+    keyId?: string
+    period?: KeyUndoPeriod
+    mergeId?: string
+  }[]
   failNextWith: string | null
+  refuseUndo: { status: number; code: string } | null
+  /** Сколько раз экран спрашивал, администратор ли пользователь. */
+  adminChecks: number
 }
 
 let counter = 0
@@ -39,7 +52,15 @@ const ROLES: RoleSummary[] = ROLE_TEMPLATES.map((template, index) => ({
 }))
 
 /** Один действующий ключ «n8n» с ролью «Керівник». */
-export function fakeApiKeysApi({ deny = false }: { deny?: boolean } = {}): FakeApiKeysApi {
+export function fakeApiKeysApi({
+  deny = false,
+  admin = true,
+  history,
+}: {
+  deny?: boolean
+  admin?: boolean
+  history?: FakeHistoryApi
+} = {}): FakeApiKeysApi {
   const head = ROLES.find((r) => r.templateKey === 'head') as RoleSummary
 
   function failIfAsked() {
@@ -54,6 +75,12 @@ export function fakeApiKeysApi({ deny = false }: { deny?: boolean } = {}): FakeA
     const found = api.keys.find((k) => k.id === id)
     if (!found) throw new RolesApiError(404, 'API_KEY_NOT_FOUND')
     return found
+  }
+
+  function undoRefused() {
+    if (api.refuseUndo) throw new HistoryApiError(api.refuseUndo.status, api.refuseUndo.code)
+    if (!history) throw new Error('fakeApiKeysApi: для отката нужен history')
+    return history
   }
 
   function withSecret(found: ApiKeySummary): ApiKeyWithSecret {
@@ -78,6 +105,8 @@ export function fakeApiKeysApi({ deny = false }: { deny?: boolean } = {}): FakeA
     ],
     calls: [],
     failNextWith: null,
+    refuseUndo: null,
+    adminChecks: 0,
     async list() {
       if (deny) throw new RolesApiError(403, 'PERMISSION_DENIED')
       return structuredClone(api.keys)
@@ -115,6 +144,23 @@ export function fakeApiKeysApi({ deny = false }: { deny?: boolean } = {}): FakeA
       const found = key(keyId)
       found.revokedAt = new Date().toISOString()
       return structuredClone(found)
+    },
+    async isAdmin() {
+      api.adminChecks += 1
+      return admin
+    },
+    async undoPreview(projectId, keyId, period) {
+      api.calls.push({ method: 'undoPreview', keyId, period })
+      return undoRefused().preview(projectId, keyId)
+    },
+    async undoStart(projectId, keyId, period) {
+      api.calls.push({ method: 'undoStart', keyId, period })
+      const { undoId } = await undoRefused().start(projectId, keyId)
+      return { undoId }
+    },
+    async undoMerge(_projectId, mergeId) {
+      api.calls.push({ method: 'undoMerge', mergeId })
+      failIfAsked()
     },
   }
   return api
