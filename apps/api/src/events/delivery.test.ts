@@ -445,8 +445,21 @@ describe('доставка событий', () => {
 
   it('410 отключает адрес сразу, ожидающие доставки — cancelled; журнал и предупреждение администратору, не менеджеру', async () => {
     replies.set('/gone', () => ({ status: 410 }))
+    // Ожидающая доставка — до первой попытки по адресу: событие раньше адреса (рассылка его на
+    // адрес не отправит) и строка доставки с повтором через час, без задачи. Раньше вторым было
+    // ещё одно событие, и тест зависел от гонки: рассылка второго события после отключения адреса
+    // ответом 410 доставку уже не создаёт (fanout.ts: только активные адреса).
+    const earlier = await contactEvent()
     const gone = await endpoint('/gone')
-    await contactEvent()
+    await h.owner
+      .insertInto('webhook_delivery')
+      .values({
+        project_id: projectA,
+        event_id: earlier,
+        endpoint_id: gone.endpoint.id,
+        next_attempt_at: sql<Date>`now() + interval '1 hour'`,
+      })
+      .execute()
     await contactEvent()
     await until(async () => {
       expect(await endpointRow(gone.endpoint.id)).toEqual({
