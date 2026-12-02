@@ -12,7 +12,7 @@ import type { Viewer } from '../../roles/scope.ts'
 //
 // Обработчик вида собирается из частей (UndoHandlerPart, buildUndoRegistry): основа записи с
 // корзиной — records.ts (состояние, права, «в корзину», восстановление `deletedAt`); поля сделок
-// массовых действий — часть тикета 04, правки человеком у созданного — часть тикета 05. Части
+// массовых действий — часть тикета 04, правки у созданного — часть тикетов 05 и 11. Части
 // одного вида объединяются: поля — объединением, `revert` — по полю (своя часть каждому полю).
 // Список частей — в index.ts.
 
@@ -99,13 +99,16 @@ export interface UndoEntityHandler {
    */
   trash?(trx: Transaction<Database>, id: string, ctx: UndoContext): Promise<void>
   /**
-   * Правка человеком после `since` сверх строк истории записи (их движок смотрит сам): у сделки —
-   * добавленные им заметки, файлы, строки товаров (тикет 05). null — нет.
+   * Самая поздняя правка созданной записи после `since` сверх строк истории записи (их движок
+   * смотрит сам): у сделки — добавленные к ней заметки, файлы и регистрации, у контакта —
+   * регистрации, у строки товаров — строки истории `products` её сделки (тикеты 05, 11). Автор —
+   * любой, кроме операций `operationIds` (откатываемые и сам откат). null — правки нет.
    */
-  humanEditAfter?(
+  editAfter?(
     trx: Transaction<Database>,
     id: string,
     since: Date,
+    operationIds: readonly string[],
   ): Promise<UndoLaterEdit | null>
   /**
    * Изменённая (не созданная) запись вида — в отчёте одной строкой NOT_UNDOABLE на всю запись, без
@@ -121,7 +124,7 @@ export type UndoRegistry = ReadonlyMap<string, UndoEntityHandler>
 /**
  * Часть обработчика вида `entityType`. Ровно одна часть вида даёт `states` и `inScope` (основа
  * записи); `trash` — не больше одной; поле — не больше одной части (вместе с её `revert`);
- * `humanEditAfter` — любые части (берётся самая поздняя правка).
+ * `editAfter` — любые части (берётся самая поздняя правка).
  */
 export interface UndoHandlerPart {
   entityType: string
@@ -130,7 +133,7 @@ export interface UndoHandlerPart {
   inScope?: UndoEntityHandler['inScope']
   revert?: UndoEntityHandler['revert']
   trash?: UndoEntityHandler['trash']
-  humanEditAfter?: UndoEntityHandler['humanEditAfter']
+  editAfter?: UndoEntityHandler['editAfter']
   /** Запись вида в отчёте — целиком (UndoEntityHandler.wholeRecord); любая часть. */
   wholeRecord?: boolean
 }
@@ -186,7 +189,7 @@ function mergeParts(type: string, parts: readonly UndoHandlerPart[]): UndoEntity
       owners.set(field, part)
     }
   }
-  const editors = parts.flatMap((p) => (p.humanEditAfter ? [p.humanEditAfter] : []))
+  const editors = parts.flatMap((p) => (p.editAfter ? [p.editAfter] : []))
   const handler: UndoEntityHandler = {
     fields: new Set(owners.keys()),
     states,
@@ -205,10 +208,10 @@ function mergeParts(type: string, parts: readonly UndoHandlerPart[]): UndoEntity
     }
   }
   if (editors.length > 0) {
-    handler.humanEditAfter = async (trx, id, since) => {
+    handler.editAfter = async (trx, id, since, operationIds) => {
       let latest: UndoLaterEdit | null = null
       for (const editor of editors) {
-        const edit = await editor(trx, id, since)
+        const edit = await editor(trx, id, since, operationIds)
         if (edit && (latest === null || edit.at > latest.at)) latest = edit
       }
       return latest

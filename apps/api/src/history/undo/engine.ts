@@ -37,8 +37,11 @@ import { countItems, type PlannedItem, writeItems } from './report.ts'
 // - Запись целиком: нет строки — PURGED, а удалённая окончательно самими откатываемыми операциями
 //   (строка истории `deleted`, заметка ключа) — NOT_UNDOABLE; вне прав — NO_PERMISSION; слита —
 //   MERGED; в корзине не из-за откатываемых операций — TRASHED_AFTER. Созданная операцией — в
-//   корзину, если после создания её не правил человек (пользователь по сессии вне массовой
-//   операции: строка истории с `actor_id` и без `operation_id`); иначе CHANGED_AFTER_CREATE.
+//   корзину, если после создания её никто не правил: ни строки истории записи, ни правки сверх
+//   истории (обработчик, editAfter) не от откатываемых операций и не от самого отката — от
+//   человека, другого ключа, того же ключа вне периода, источника регистраций, массовой
+//   операции, другого отката, системы (ответ владельца 1 от 2026-12-02, тикет 11); иначе
+//   CHANGED_AFTER_CREATE с автором и временем самой поздней правки.
 //   Изменённая запись вида с отметкой `wholeRecord` (заметка) — NOT_UNDOABLE целиком.
 // - Предпросмотр и откат считают одной функцией (planRecords): числа совпадают на неизменённых
 //   данных; откат ещё пишет отчёт и выполняет план в точке сохранения на запись — отказ одной
@@ -466,10 +469,12 @@ async function planGroup(
     conflicts.set(row.entity_id, fields)
   }
 
-  // Созданное: самая поздняя правка человеком после создания (по сессии, вне операции). «После» —
-  // по времени вставки строки правки: created_at — начало транзакции создания, а правка из
-  // транзакции, начатой раньше создания, записана всё равно после него.
-  const human = new Map<string, LaterRow>()
+  // Созданное: самая поздняя правка после создания от любого автора, кроме откатываемых операций
+  // и самого отката (строка `products`, которую пишет удаление строки товаров откатом, — не
+  // правка сделки). «После» — по времени вставки строки правки: created_at — начало транзакции
+  // создания, а правка из транзакции, начатой раньше создания, записана всё равно после него.
+  const ownIds = [...operationIds, ctx.undoId]
+  const edited = new Map<string, LaterRow>()
   if (createdIds.length > 0) {
     const rows = await sql<LaterRow>`
       select distinct on (c.entity_id) c.id, c.entity_id, c.field, ${at('c.')} as occurred_at,
@@ -479,10 +484,11 @@ async function planGroup(
         on h.entity_type = c.entity_type and h.entity_id = c.entity_id
           and ${anyOf('h.operation_id', operationIds)}
       where c.entity_type = ${type} and c.entity_id in (${sql.join(createdIds)})
-        and c.actor_id is not null and c.operation_id is null and ${at('c.')} > h.created_at
+        and (c.operation_id is null or not ${anyOf('c.operation_id', ownIds)})
+        and ${at('c.')} > h.created_at
       order by c.entity_id, ${at('c.')} desc
     `.execute(trx)
-    for (const row of rows.rows) human.set(row.entity_id, row)
+    for (const row of rows.rows) edited.set(row.entity_id, row)
   }
 
   const plans: RecordPlan[] = []
@@ -514,9 +520,9 @@ async function planGroup(
       continue
     }
     if (createdAt) {
-      const row = human.get(id)
+      const row = edited.get(id)
       let edit = row ? laterEdit(row) : null
-      const extra = await handler.humanEditAfter?.(trx, id, createdAt)
+      const extra = await handler.editAfter?.(trx, id, createdAt, ownIds)
       if (extra && (edit === null || extra.at > edit.at)) edit = extra
       if (edit) {
         plans.push(

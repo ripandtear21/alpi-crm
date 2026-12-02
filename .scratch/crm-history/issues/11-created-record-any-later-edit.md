@@ -1,7 +1,8 @@
 # Созданное ключом защищает любая правка после него
 
 Type: task
-Status: open
+Status: claimed 2026-12-02T15:21Z
+Branch: crm-history/11
 Risk: high
 Blocked by: 05
 Source: .scratch/crm-history/spec.md («Ответы владельца (2026-12-02)», ответ 1; «Как идёт откат»; «Откат изменений ключа за период»); .scratch/crm-build/issues/15-history-undo-epic-scope.md (Ответы владельца (2026-12-02), пункты 2, 13)
@@ -25,6 +26,7 @@ Source: .scratch/crm-history/spec.md («Ответы владельца (2026-12
 - `apps/api/src/history/undo/registry.ts` — метод обработчика и его сборка из частей (`:101-110`, `:120-135`, `:189`, `:207-215`)
 - `apps/api/src/history/key-undo/parts.ts` — правки сделки, контакта и строки товаров от любого автора, кроме откатываемых операций; регистрации; комментарий в начале файла (`:23-40`)
 - `apps/api/src/history/undo/undo.test.ts`, `apps/api/src/history/key-undo/key-undo.test.ts` — новые тесты и перевёрнутые ожидания
+- `apps/api/src/history/undo/registry.test.ts` — только переименование метода `humanEditAfter` → `editAfter` и новый аргумент вызова (добавлено с разрешения оркестратора)
 
 ## Done when
 

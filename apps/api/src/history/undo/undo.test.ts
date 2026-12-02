@@ -812,7 +812,7 @@ describe('движок отката операций', () => {
   })
 
   describe('созданные операцией записи', () => {
-    it('созданная ключом сделка, которую потом руками менял человек, не тронута и в отчёте; которую менял только другой ключ — в корзине', async () => {
+    it('созданную ключом сделку потом менял человек или другой ключ — не тронута и в отчёте с автором; без правок после создания — в корзине', async () => {
       // Свой ключ: период захватывает только операции этого теста.
       const creator = await createApiKey(h, admin, projectA, fullRoleA)
       const from = new Date(Date.now() - 60_000)
@@ -826,6 +826,10 @@ describe('движок отката операций', () => {
         201,
       )
       const keyEdited = await json<DealView>(
+        await creator.api('POST', '/v1/deals', { body: body() }),
+        201,
+      )
+      const untouched = await json<DealView>(
         await creator.api('POST', '/v1/deals', { body: body() }),
         201,
       )
@@ -866,8 +870,20 @@ describe('движок отката операций', () => {
           laterEdit: expect.objectContaining({ actorId: head.id, at: expect.any(String) }),
         }),
       ])
-      expect((await deal(keyEdited.id))?.deleted_at).not.toBeNull()
+      // Правка другим ключом защищает так же, как правка человеком (ответ владельца 1 от
+      // 2026-12-02): автор в отчёте — ключ.
+      expect((await deal(keyEdited.id))?.deleted_at).toBeNull()
       expect(itemsOf(run.items, keyEdited.id)).toEqual([
+        expect.objectContaining({
+          entityType: 'deal',
+          field: null,
+          outcome: 'skipped',
+          reason: 'CHANGED_AFTER_CREATE',
+          laterEdit: expect.objectContaining({ actorId: null, apiKeyId: otherKeyA.id }),
+        }),
+      ])
+      expect((await deal(untouched.id))?.deleted_at).not.toBeNull()
+      expect(itemsOf(run.items, untouched.id)).toEqual([
         expect.objectContaining({
           entityType: 'deal',
           field: null,
@@ -875,12 +891,12 @@ describe('движок отката операций', () => {
           reason: null,
         }),
       ])
-      // Контакт и организация без правок — в корзине; контакт сделки, которую защитил человек,
-      // не тронут: у него живая сделка (отказ модуля контактов, а не удаление сделки с ним).
+      // Контакт и организация без правок — в корзине; контакты защищённых сделок не тронуты: у
+      // них живая сделка (отказ модуля контактов, а не удаление сделки с ним).
       for (const [table, id] of [
         ['contact', contact.id],
         ['organization', organization.id],
-        ['contact', keyEdited.primaryContactId],
+        ['contact', untouched.primaryContactId],
       ] as const) {
         const row = await h.owner
           .selectFrom(table)
@@ -889,14 +905,16 @@ describe('движок отката операций', () => {
           .executeTakeFirstOrThrow()
         expect(row.deleted_at, `${table} ${id}`).not.toBeNull()
       }
-      expect(itemsOf(run.items, humanEdited.primaryContactId)).toEqual([
-        expect.objectContaining({ field: null, reason: 'REFUSED', detail: 'CONTACT_HAS_DEALS' }),
-      ])
+      for (const id of [humanEdited.primaryContactId, keyEdited.primaryContactId]) {
+        expect(itemsOf(run.items, id)).toEqual([
+          expect.objectContaining({ field: null, reason: 'REFUSED', detail: 'CONTACT_HAS_DEALS' }),
+        ])
+      }
       // Строки истории «в корзину» — от имени откатившего, с операцией отката.
       const trashRows = await h.owner
         .selectFrom('change_log')
         .select(['actor_id', 'operation_id'])
-        .where('entity_id', 'in', [keyEdited.id, contact.id, organization.id])
+        .where('entity_id', 'in', [untouched.id, contact.id, organization.id])
         .where('field', '=', 'deletedAt')
         .execute()
       expect(trashRows).toHaveLength(3)
