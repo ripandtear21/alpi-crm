@@ -13,6 +13,7 @@ import type {
   WebhookEndpointWithSecret,
 } from '@alpi/shared'
 import { serve } from '@hono/node-server'
+import { sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createApp } from '../app.ts'
 import type { BulkActionRegistry } from '../bulk/registry.ts'
@@ -72,6 +73,8 @@ const SLOW = 180_000
 const BULK_SIZE = 20
 const TAG = `Відкат-${randomBytes(3).toString('hex')}`
 const KEY_NAME = 'Автоматизація відкату (тест)'
+/** События, на которые подписан тестовый вебхук. */
+const SUBSCRIBED = ['deal.unarchived', 'deal.stage_changed', 'operation.undone'] as const
 
 /** Клиент с сессией пользователя seed: запросы — к приложению этого теста. */
 interface Session {
@@ -87,6 +90,8 @@ describe('приёмка crm-history: откат массового архива
   /** Адрес API этого теста: на него шлёт тестовая автоматизация. */
   let apiBase: string
   let webhook: TestWebhook
+  /** Вебхук CRM, который шлёт события на тестовый приёмник. */
+  let endpointId: string
   let admin: Session
   /** Менеджер ALPI — инициатор массовой операции и её отката. */
   let manager: Session
@@ -211,6 +216,45 @@ describe('приёмка crm-history: откат массового архива
   const operationUndone = (undo: string) =>
     webhook.events.filter((e) => e.type === 'operation.undone' && e.data.undo_id === undo)
 
+  /**
+   * Ждёт, пока CRM закончит доставку всех событий отката `undo` на тестовый вебхук: у каждого
+   * события журнала (с причиной «откат» `undo` или operation.undone этого отката) — доставка на
+   * этот адрес в состоянии succeeded, ожидающих и упавших нет. Возвращает число событий: после
+   * этого приёмник получил все, и новых от отката не будет.
+   */
+  async function deliveredAll(undo: string): Promise<number> {
+    let count = 0
+    await until(async () => {
+      const rows = await h.owner
+        .selectFrom('webhook_event as e')
+        .leftJoin('webhook_delivery as d', (join) =>
+          join.onRef('d.event_id', '=', 'e.id').on('d.endpoint_id', '=', endpointId),
+        )
+        .select(['e.id', 'd.state'])
+        .where('e.project_id', '=', projectId)
+        .where('e.type', 'in', [...SUBSCRIBED])
+        .where((eb) =>
+          eb.or([
+            sql<boolean>`e.body->'data'->>'undo_id' = ${undo}`,
+            sql<boolean>`e.body->'data'->'reason'->>'undo_id' = ${undo}`,
+          ]),
+        )
+        .execute()
+      expect(rows.length).toBeGreaterThan(0)
+      expect(rows.filter((r) => r.state !== 'succeeded')).toEqual([])
+      count = rows.length
+    })
+    return count
+  }
+
+  /** Все события отката `undo`, которые получил тестовый вебхук. */
+  const receivedOf = (undo: string) =>
+    webhook.events.filter(
+      (e) =>
+        e.data.undo_id === undo ||
+        (e.data.reason as { undo_id?: string } | undefined)?.undo_id === undo,
+    )
+
   const itemOf = (items: UndoReportItem[], entityId: string, field: string | null) =>
     items.filter((i) => i.entityId === entityId && i.field === field)
 
@@ -333,11 +377,12 @@ describe('приёмка crm-history: откат массового архива
         body: {
           url: webhook.url,
           description: 'Відкат (тест)',
-          eventTypes: ['deal.unarchived', 'deal.stage_changed', 'operation.undone'],
+          eventTypes: [...SUBSCRIBED],
         },
       }),
       201,
     )
+    endpointId = endpoint.endpoint.id
     webhook.configure(endpoint.secret)
   }, SLOW)
 
@@ -524,6 +569,9 @@ describe('приёмка crm-history: откат массового архива
         )
         expect(operationUndone(undoId)).toHaveLength(1)
       })
+      // Первое operation.undone не значит, что второго не будет: ждём конца всех доставок отката.
+      expect(receivedOf(undoId)).toHaveLength(await deliveredAll(undoId))
+      expect(operationUndone(undoId)).toHaveLength(1)
       for (const event of undoEvents('deal.unarchived', undoId)) {
         expect(event.data).toMatchObject({
           actor: { type: 'user', id: manager.id },
@@ -727,6 +775,8 @@ describe('приёмка crm-history: откат массового архива
           keyDeals[0],
         ])
       })
+      expect(receivedOf(keyUndoId)).toHaveLength(await deliveredAll(keyUndoId))
+      expect(operationUndone(keyUndoId)).toHaveLength(1)
       expect(operationUndone(keyUndoId)[0]?.data).toMatchObject({
         operation_id: null,
         kind: 'api_key',
@@ -769,5 +819,6 @@ describe('приёмка crm-history: откат массового архива
       body: JSON.stringify(period),
     })
     expect(own.status).toBe(403)
+    expect(((await own.json()) as { code: string }).code).toBe('API_KEY_NOT_ALLOWED')
   })
 })
