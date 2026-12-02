@@ -5,6 +5,8 @@ import { useTranslation } from 'react-i18next'
 import { projectQueryKey } from '../../components/project-switcher/current-project.tsx'
 import { Button } from '../../ui/button.tsx'
 import { Dialog } from '../../ui/dialog.tsx'
+import { useHistoryApi } from './history/history-api.tsx'
+import { operationUndo, UndoDialog } from './history/undo-dialog.tsx'
 import { type MembersApi, MembersApiError } from './members-api.ts'
 
 // Диалог «Передать сделки» на экране участников (тикет crm-deals/09): кому — участнику проекта
@@ -15,11 +17,17 @@ import { type MembersApi, MembersApiError } from './members-api.ts'
 // Диалог модальный (showModal): пока он открыт, страница за ним недоступна, и передачу другого
 // участника не начать поверх недоконченной. Экран участников вдобавок пересоздаёт диалог на
 // каждого участника (key), чтобы ход чужой операции не достался следующему.
+//
+// После передачи — «Скасувати»: вместо диалога открывается окно отката передачи (тикет
+// crm-history/07, undo-dialog.tsx); сделки возвращаются прежнему ответственному.
 
 /** Как часто спрашивать ход операции, мс. */
 const POLL_MS = 1000
 
-type Step = { kind: 'choose' } | { kind: 'running'; jobId: string }
+type Step =
+  | { kind: 'choose' }
+  | { kind: 'running'; jobId: string }
+  | { kind: 'undo'; jobId: string }
 
 export function TransferDealsDialog({
   api,
@@ -43,6 +51,8 @@ export function TransferDealsDialog({
   onDisabled: (userId: string) => void
 }) {
   const { t } = useTranslation('settings')
+  const { t: tHistory } = useTranslation('history')
+  const history = useHistoryApi()
   const [step, setStep] = useState<Step>({ kind: 'choose' })
   const [message, setMessage] = useState<string | null>(null)
   const [pending, setPending] = useState(false)
@@ -95,6 +105,18 @@ export function TransferDealsDialog({
   }
 
   const progress = job.data
+  if (step.kind === 'undo') {
+    return (
+      <UndoDialog
+        projectId={projectId}
+        title={tHistory('dialog.titleOf', { action: tHistory('actions.deals.transfer') })}
+        actions={operationUndo(history, projectId, { bulkJobId: step.jobId })}
+        onClose={onClose}
+      />
+    )
+  }
+  const undoable =
+    finished(progress) && progress !== undefined && progress.processed > progress.failed
   return (
     <Dialog
       // Открыт всё время, пока смонтирован: экран участников монтирует диалог на участника.
@@ -139,10 +161,31 @@ export function TransferDealsDialog({
           ) : (
             <Progress job={progress} />
           )}
-          {progress?.status === 'done' && (
-            <Button size="sm" type="button" variant="danger" disabled={pending} onClick={disable}>
-              {t('members.disable', { name: who })}
-            </Button>
+          {(progress?.status === 'done' || undoable) && (
+            <>
+              {progress?.status === 'done' && (
+                <Button
+                  size="sm"
+                  type="button"
+                  variant="danger"
+                  disabled={pending}
+                  onClick={disable}
+                >
+                  {t('members.disable', { name: who })}
+                </Button>
+              )}
+              {undoable && (
+                <Button
+                  size="sm"
+                  type="button"
+                  variant="secondary"
+                  disabled={pending}
+                  onClick={() => setStep({ kind: 'undo', jobId: step.jobId })}
+                >
+                  {tHistory('undo')}
+                </Button>
+              )}
+            </>
           )}
         </div>
       )}

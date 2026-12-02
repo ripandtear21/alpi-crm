@@ -11,12 +11,15 @@ import { Button } from '../../../ui/button.tsx'
 import { Dialog } from '../../../ui/dialog.tsx'
 import { Notice, Progress } from '../../../ui/feedback.tsx'
 import { Field, Select } from '../../../ui/field.tsx'
+import { useHistoryApi } from '../../settings/history/history-api.tsx'
+import { operationUndo, UndoDialog } from '../../settings/history/undo-dialog.tsx'
 import { type BulkJob, type ListOwner, type ListsApi, ListsApiError } from './lists-api.ts'
 import './lists.css'
 
 // Массовая дія над вибраними угодами або над усім результатом фільтра (тикет crm-deals/12):
 // дію виконує сервер фоновою задачею (каркас тикета 04), діалог показує прогрес і журнал
 // записів з помилкою. Кнопки дій без права приховані; перевіряє кожен запит усе одно сервер.
+// Після завершення — «Скасувати»: вікно відкату операції (тикет crm-history/07) замість цього.
 
 export const BULK_ACTIONS = [
   'deals.archive',
@@ -65,6 +68,8 @@ export function BulkDialog({
   onFinished: () => void
 }) {
   const { t } = useTranslation('lists')
+  const { t: tHistory } = useTranslation('history')
+  const history = useHistoryApi()
   const code = useProjectCode()
   const [action, setAction] = useState<BulkActionCode>(actions[0] ?? 'deals.archive')
   const [owner, setOwner] = useState('')
@@ -72,6 +77,7 @@ export function BulkDialog({
   const [jobId, setJobId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [undoing, setUndoing] = useState(false)
 
   const job = useQuery({
     queryKey: ['bulk-job', projectId, jobId],
@@ -120,6 +126,22 @@ export function BulkDialog({
 
   const current = job.data
   const finished = current?.status === 'done' || current?.status === 'failed'
+  // Откатывать есть что, только если хоть одна запись изменена.
+  const undoable = finished && current !== undefined && current.processed > current.failed
+
+  if (undoing && jobId !== null) {
+    return (
+      <UndoDialog
+        projectId={projectId}
+        title={tHistory('dialog.titleOf', {
+          action: tHistory(`actions.${action}`),
+        })}
+        actions={operationUndo(history, projectId, { bulkJobId: jobId })}
+        onClose={onClose}
+        onFinished={onFinished}
+      />
+    )
+  }
 
   return (
     <Dialog
@@ -137,9 +159,16 @@ export function BulkDialog({
             </Button>
           </>
         ) : (
-          <Button variant={finished ? 'primary' : 'quiet'} onClick={onClose}>
-            {t('bulk.close')}
-          </Button>
+          <>
+            {undoable && (
+              <Button variant="secondary" onClick={() => setUndoing(true)}>
+                {tHistory('undo')}
+              </Button>
+            )}
+            <Button variant={finished ? 'primary' : 'quiet'} onClick={onClose}>
+              {t('bulk.close')}
+            </Button>
+          </>
         )
       }
     >

@@ -30,6 +30,10 @@ import {
 //
 // Заметки и файлы в корзине (тикет crm-history/02) в ленту не попадают.
 //
+// У изменения, сделанного операцией истории (массовая операция, запрос ключа API, откат), —
+// `change.operation`: её вид и, у отката одной операции, откаченная операция с действием её
+// массовой операции (тикет crm-history/07): экран помечает «скасування операції X».
+//
 // Порядок — (время, id) по убыванию; курсор — эта пара у последней строки страницы, время с
 // точностью базы (микросекунды): следующая страница начинается строго после неё, без повторов и
 // пропусков, даже если у нескольких строк одно время.
@@ -98,6 +102,10 @@ interface TimelineRow {
   content_type: string | null
   size: string | null
   merged_deal_id: string | null
+  operation_id: string | null
+  operation_kind: TimelineOperation['kind'] | null
+  undo_of_id: string | null
+  undo_of_action: string | null
 }
 
 /**
@@ -132,7 +140,8 @@ function branch(
           l.field, l.before, l.after,
           null::text as text, null::timestamptz as updated_at, null::text as name,
           null::text as content_type, null::bigint as size,
-          case when l.entity_id = ${id}::uuid then null else l.entity_id end as merged_deal_id
+          case when l.entity_id = ${id}::uuid then null else l.entity_id end as merged_deal_id,
+          l.operation_id
         from change_log l
         where l.entity_type = ${type}
           and l.entity_id = any(${[id, ...mergedIds]}::uuid[])
@@ -143,7 +152,7 @@ function branch(
         select 'note'::text as kind, n.id, n.created_at as occurred_at, n.author_id as actor_id,
           n.author_api_key_id as actor_api_key_id, null::text as field, null::jsonb as before, null::jsonb as after, n.text, n.updated_at,
           null::text as name, null::text as content_type, null::bigint as size,
-          null::uuid as merged_deal_id
+          null::uuid as merged_deal_id, null::uuid as operation_id
         from note n
         where ${sql.ref(`n.${ENTITY_COLUMN[type]}`)} = ${id} and n.deleted_at is null`
     case 'file':
@@ -151,7 +160,7 @@ function branch(
         select 'file'::text as kind, f.id, f.created_at as occurred_at, f.author_id as actor_id,
           null::uuid as actor_api_key_id, null::text as field, null::jsonb as before, null::jsonb as after, null::text as text,
           null::timestamptz as updated_at, f.name, f.content_type, f.size,
-          null::uuid as merged_deal_id
+          null::uuid as merged_deal_id, null::uuid as operation_id
         from file f
         where ${sql.ref(`f.${ENTITY_COLUMN[type]}`)} = ${id} and f.deleted_at is null`
   }
@@ -175,6 +184,18 @@ function item(row: TimelineRow): TimelineItem {
           before: row.before,
           after: row.after,
           ...(row.merged_deal_id === null ? {} : { mergedDealId: row.merged_deal_id }),
+          ...(row.operation_id === null || row.operation_kind === null
+            ? {}
+            : {
+                operation: {
+                  id: row.operation_id,
+                  kind: row.operation_kind,
+                  undoOf:
+                    row.undo_of_id === null
+                      ? null
+                      : { id: row.undo_of_id, action: row.undo_of_action },
+                },
+              }),
         },
       }
     case 'note':
@@ -220,6 +241,7 @@ async function timeline(
       : []
   const { rows } = await sql<TimelineRow>`
     select t.*, coalesce(u.name, k.name) as actor_name,
+      o.kind as operation_kind, o.undo_of_id, uj.action as undo_of_action,
       to_char(t.occurred_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as cursor_at
     from (${sql.join(
       kinds.map((kind) => branch(kind, type, entity.value.id, customFields, mergedIds)),
@@ -227,6 +249,9 @@ async function timeline(
     )}) t
     left join "user" u on u.id = t.actor_id
     left join api_key k on k.id = t.actor_api_key_id
+    left join history_operation o on o.id = t.operation_id
+    left join history_operation uo on uo.id = o.undo_of_id
+    left join bulk_job uj on uj.id = uo.bulk_job_id
     where ${after}
     order by t.occurred_at desc, t.id desc
     limit ${limit + 1}

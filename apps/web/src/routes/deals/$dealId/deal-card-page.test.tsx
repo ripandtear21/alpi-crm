@@ -923,17 +923,36 @@ describe('карточка сделки: слияние (тикет crm-intake/0
         },
       },
     }
-    await renderCard({ timeline: fakeTimelineApi([...timelineItems(), undone]) })
+    // Изменение самой массовой операции — без пометки отката.
+    const bulk: TimelineItem = {
+      kind: 'change',
+      id: '00000000-0000-4000-9300-100000000011',
+      occurredAt: '2026-11-06T12:00:00.000Z',
+      actorId: USER_ID,
+      actorName: 'Власник',
+      change: {
+        field: 'title',
+        before: 'Стара',
+        after: 'Нова',
+        operation: { id: '00000000-0000-4000-9500-000000000001', kind: 'bulk', undoOf: null },
+      },
+    }
+    await renderCard({ timeline: fakeTimelineApi([...timelineItems(), undone, bulk]) })
     const all = await historyList()
-    await waitFor(() => expect(within(all).getAllByRole('listitem')).toHaveLength(5))
+    await waitFor(() => expect(within(all).getAllByRole('listitem')).toHaveLength(6))
     const [item] = within(all).getAllByRole('listitem')
     expect(item?.textContent).toContain('Олена')
     const mark = within(item as HTMLElement).getByRole('link', {
       name: 'скасування операції «Архівування угод»',
     })
     expect(mark.getAttribute('href')).toMatch(/\/p\/alpi\/settings\/history$/)
-    // Обычное изменение — без пометки.
-    expect(within(all).getAllByRole('link', { name: /скасування операції/ })).toHaveLength(1)
+    // Изменение массовой операции и обычные строки — без пометки.
+    expect(within(all).getAllByRole('link', { name: /скасування/ })).toHaveLength(1)
+    const bulkRow = within(all)
+      .getAllByRole('listitem')
+      .find((row) => row.textContent?.includes('Стара → Нова'))
+    expect(bulkRow).toBeDefined()
+    expect(within(bulkRow as HTMLElement).queryByRole('link')).toBeNull()
   })
 })
 

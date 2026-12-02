@@ -11,6 +11,7 @@ import {
 import { createI18n, type Language } from '../../../i18n/index.ts'
 import { createAppRouter } from '../../../router.tsx'
 import { fakeAuthApi } from '../../auth/fake-auth-api.ts'
+import { fakeFieldsApi } from '../fields/fake-fields-api.ts'
 import { type FakeHistoryApi, fakeHistoryApi, fakeOperation } from './fake-history-api.ts'
 import { HistoryApiProvider } from './history-api.tsx'
 
@@ -46,6 +47,18 @@ function operations() {
       undoneBy: UNDO,
       undoable: false,
       reason: 'OPERATION_ALREADY_UNDONE',
+    }),
+    // Откат операции, которой уже нет в списке (старше 30 дней), запущен участником, чьего имени
+    // экран не знает (отключён или вне видимости).
+    fakeOperation({
+      id: '00000000-0000-4000-9700-000000000105',
+      kind: 'undo',
+      action: 'history.undo',
+      initiatorId: 'user-9',
+      createdAt: '2026-11-01T12:00:00.000Z',
+      undoOf: '00000000-0000-4000-9500-000000000999',
+      undoable: false,
+      reason: 'UNDO_NOT_UNDOABLE',
     }),
     // Срок отката истёк — причина вместо кнопки.
     fakeOperation({
@@ -132,7 +145,7 @@ describe('история операций', () => {
   it('список: действие, кто, сколько, статус; у отката — пометка без кнопки; у истёкшей — причина', async () => {
     await renderAt(fakeHistoryApi(operations()))
     const all = await rows()
-    expect(all).toHaveLength(4)
+    expect(all).toHaveLength(5)
 
     const archive = rowWith(all, 'Архівування угод')
     expect(archive.textContent).toContain('Олена')
@@ -140,14 +153,21 @@ describe('история операций', () => {
     expect(archive.textContent).toContain('Завершено')
     expect(within(archive).getByRole('button', { name: /^Скасувати/ })).toBeTruthy()
 
+    // Откат: что он откатывает, кто откатил (свой — с пометкой «ви»), без кнопки.
     const undo = rowWith(all, 'Скасовує: Видалення угод у кошик')
-    expect(undo.textContent).toContain('ви')
+    expect(undo.textContent).toContain('Власник (ви)')
     expect(within(undo).queryByRole('button', { name: /^Скасувати/ })).toBeNull()
+    expect(within(undo).getByRole('button', { name: 'Звіт' })).toBeTruthy()
 
-    const trashed = rowWith(all, 'Видалення угод у кошик')
+    const trashed = rowWith(all, 'Уже скасовано')
     expect(trashed).not.toBe(undo)
-    expect(trashed.textContent).toContain('Уже скасовано')
+    expect(trashed.textContent).toContain('Видалення угод у кошик')
     expect(within(trashed).queryByRole('button', { name: /^Скасувати/ })).toBeNull()
+
+    // Откат операции вне списка — без названия операции; имя автора неизвестно.
+    const unknown = rowWith(all, 'Скасовує масову операцію')
+    expect(unknown.textContent).toContain('інший користувач')
+    expect(within(unknown).queryByRole('button', { name: /^Скасувати/ })).toBeNull()
 
     const expired = rowWith(all, 'Зміна етапу')
     expect(expired.textContent).toContain('записів: 12')
@@ -185,7 +205,12 @@ describe('история операций', () => {
     const link = within(entry as HTMLElement).getByRole('link')
     expect(link.getAttribute('href')).toContain(`/deals/${DEAL_C}`)
     expect(entry?.textContent).toContain('Змінено після операції')
-    expect(entry?.textContent).toContain('Олена')
+    // Кто и когда менял после операции.
+    const laterAt = new Intl.DateTimeFormat('uk', {
+      dateStyle: 'short',
+      timeStyle: 'short',
+    }).format(new Date('2026-11-20T15:30:00.000Z'))
+    expect(entry?.textContent).toContain(`(Олена, ${laterAt})`)
     const reverted = within(dialog).getByRole('region', { name: 'Повернули' })
     expect(
       within(reverted)
@@ -200,9 +225,17 @@ describe('история операций', () => {
     fireEvent.click(
       within(dialog).getAllByRole('button', { name: 'Закрити' }).at(-1) as HTMLElement,
     )
-    await waitFor(async () =>
-      expect(rowWith(await rows(), 'Архівування угод').textContent).toContain('Уже скасовано'),
-    )
+    await waitFor(async () => {
+      const all = await rows()
+      const undone = all.filter(
+        (row) =>
+          row.textContent?.includes('Архівування угод') &&
+          !row.textContent.includes('Скасовує') &&
+          row.textContent.includes('Уже скасовано'),
+      )
+      expect(undone).toHaveLength(1)
+      expect(all[0]?.textContent).toContain('Скасовує: Архівування угод')
+    })
   }, 15000)
 
   it('отказ предпросмотра — текст причины, без кнопки подтверждения', async () => {
@@ -217,6 +250,30 @@ describe('история операций', () => {
       'Скасувати може ініціатор операції з правом «масові операції» або адміністратор.',
     )
     expect(within(dialog).queryByRole('button', { name: 'Скасувати операцію' })).toBeNull()
+  })
+
+  it('предпросмотр без возвращаемых записей — объяснение, подтверждение недоступно', async () => {
+    const skippedOnly = report().map((item) => ({
+      ...item,
+      outcome: 'skipped' as const,
+      reason: 'TRASHED_AFTER' as const,
+    }))
+    const history = await renderAt(fakeHistoryApi(operations(), skippedOnly))
+    fireEvent.click(
+      within(rowWith(await rows(), 'Архівування угод')).getByRole('button', { name: /^Скасувати/ }),
+    )
+    const dialog = await screen.findByRole('dialog', { name: /Архівування угод/ })
+    expect(await within(dialog).findByText('Повернеться записів: 0. Пропущено: 3.')).toBeTruthy()
+    expect(within(dialog).getByText('Видалено після операції: 3')).toBeTruthy()
+    expect(
+      within(dialog).getByText(
+        'Повертати нічого: усі записи змінено після операції або недоступні.',
+      ),
+    ).toBeTruthy()
+    const confirm = within(dialog).getByRole('button', { name: 'Скасувати операцію' })
+    expect((confirm as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(confirm)
+    expect(history.calls.some((c) => c.method === 'start')).toBe(false)
   })
 
   it('по-русски: заголовок, причина и кнопка', async () => {
@@ -242,6 +299,7 @@ describe('история операций', () => {
       history: createMemoryHistory({ initialEntries: ['/settings'] }),
       auth: fakeAuthApi(),
       projects: fakeProjectsApi(),
+      fields: fakeFieldsApi(),
       queryClient,
     })
     render(

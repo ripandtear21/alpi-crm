@@ -14,7 +14,8 @@ import {
 
 // Подставной клиент «Історії операцій» для тестов: список в памяти, предпросмотр по строкам
 // отчёта, откат, который завершается за `undoSteps` опросов. Операция задачи, которой нет в
-// списке, появляется при первом вопросе о ней: так окно массовой операции находит свою.
+// списке, появляется при первом вопросе о ней: так окно массовой операции находит свою (с
+// `jobsWithoutOperation` — строка без операции истории, откатывать нечего).
 
 export interface FakeHistoryCall {
   method: keyof HistoryApi
@@ -30,6 +31,11 @@ export interface FakeHistoryApi extends HistoryApi {
   undoSteps: number
   /** Отказ предпросмотра и запуска по id операции. */
   refuse: Record<string, UndoErrorCode>
+  /**
+   * Задачи без операции истории (ничего не записали, до выкладки эпика): поиск операции по
+   * задаче отдаёт строку с `id: null` и причиной NOTHING_TO_UNDO, как список API.
+   */
+  jobsWithoutOperation: boolean
   calls: FakeHistoryCall[]
 }
 
@@ -38,10 +44,12 @@ const DAY_MS = 24 * 60 * 60 * 1000
 /** Массовая операция для списка: по умолчанию — завершённый архив, который можно откатить. */
 export function fakeOperation(overrides: Partial<HistoryOperation> = {}): HistoryOperation {
   const createdAt = overrides.createdAt ?? '2026-11-20T09:00:00.000Z'
+  const id = overrides.id === undefined ? '00000000-0000-4000-9500-000000000001' : overrides.id
   return {
-    id: '00000000-0000-4000-9500-000000000001',
+    id,
     kind: 'bulk',
-    bulkJobId: '00000000-0000-4000-9600-000000000001',
+    // У каждой операции своя задача: экран различает строки по ней.
+    bulkJobId: `job-${id ?? createdAt}`,
     action: 'deals.archive',
     initiatorId: 'user-1',
     status: 'done',
@@ -98,6 +106,7 @@ export function fakeHistoryApi(
     report: structuredClone(report),
     undoSteps: 1,
     refuse: {},
+    jobsWithoutOperation: false,
     calls: [],
     async operations(projectId, cursor) {
       api.calls.push({ method: 'operations', args: [projectId, cursor ?? null] })
@@ -108,9 +117,12 @@ export function fakeHistoryApi(
       let found = api.list.find((item) => item.bulkJobId === bulkJobId)
       if (!found) {
         found = fakeOperation({
-          id: nextId('9500'),
+          id: api.jobsWithoutOperation ? null : nextId('9500'),
           bulkJobId,
           createdAt: new Date().toISOString(),
+          ...(api.jobsWithoutOperation
+            ? { undoable: false, reason: 'NOTHING_TO_UNDO' as const, undoUntil: null }
+            : {}),
         })
         api.list.unshift(found)
       }

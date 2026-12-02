@@ -1,0 +1,124 @@
+/*
+ * «Історія операцій» и окно отката (тикет crm-history/07): список операций карточками — на
+ * телефоне (375 px) кнопка уходит под текст; отчёт отката — списком с переносом длинных строк.
+ * Только токены из styles/tokens.css.
+ */
+.history {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-4);
+  max-width: var(--content-w);
+}
+
+.history > h1 {
+  margin-bottom: 0;
+}
+
+.history__intro {
+  margin: 0;
+  color: var(--ink-2);
+}
+
+.history > .ui-button {
+  align-self: flex-start;
+}
+
+.history__list {
+  display: grid;
+  gap: var(--s-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.history__item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-3) var(--s-5);
+  padding: var(--s-4) var(--s-5);
+  border-radius: var(--r-block);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.history__main {
+  display: grid;
+  flex: 1 1 18rem;
+  gap: var(--s-2);
+  min-width: 0;
+}
+
+.history__action {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--fs-ui);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.history__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-1) var(--s-3);
+  margin: 0;
+  color: var(--ink-2);
+  font-size: var(--fs-small);
+}
+
+.history__side {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2) var(--s-3);
+}
+
+.history__reason {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: var(--fs-small);
+}
+
+.undo-dialog__body {
+  display: grid;
+  gap: var(--s-3);
+}
+
+.undo-dialog__body p {
+  margin: 0;
+}
+
+.undo-dialog__hint {
+  color: var(--ink-2);
+  font-size: var(--fs-small);
+}
+
+.undo-dialog__subtitle {
+  margin: 0 0 var(--s-2);
+  font-size: var(--fs-ui);
+}
+
+.undo-dialog__reasons,
+.undo-dialog__report {
+  display: grid;
+  gap: var(--s-1);
+  margin: 0;
+  padding-left: var(--s-4);
+  overflow-wrap: anywhere;
+}
+
+.undo-dialog__report {
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.undo-dialog__field,
+.undo-dialog__reason {
+  color: var(--ink-2);
+}

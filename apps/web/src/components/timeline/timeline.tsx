@@ -1,4 +1,5 @@
 import { type QueryKey, useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import { type ChangeEvent, type FormEvent, type ReactNode, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '../../ui/button.tsx'
@@ -6,7 +7,7 @@ import { cx } from '../../ui/cx.ts'
 import { Progress } from '../../ui/feedback.tsx'
 import { Field, Input, Textarea } from '../../ui/field.tsx'
 import { Tabs } from '../../ui/tabs.tsx'
-import { projectQueryKey } from '../project-switcher/current-project.tsx'
+import { projectQueryKey, useProjectCode } from '../project-switcher/current-project.tsx'
 import {
   MAX_FILE_BYTES,
   type TimelineApi,
@@ -14,6 +15,7 @@ import {
   type TimelineEntity,
   type TimelineItem,
   type TimelineKind,
+  type TimelineOperation,
 } from './timeline-api.ts'
 import './timeline.css'
 
@@ -24,6 +26,9 @@ import './timeline.css'
 // Права приходят пропсами — их считает экран записи: менять запись (добавлять, менять и удалять
 // свои заметки и файлы) и «удалять» эту часть системы (чужие). Сервер проверяет каждый запрос
 // сам; кнопки без права просто не показываются.
+//
+// Изменение, сделанное откатом операции (тикет crm-history/07), помечено «скасування операції X»
+// со ссылкой на «Налаштування → Історія операцій»; автор строки — тот, кто откатил.
 
 /** Корень ключей кэша ленты записи: экран сбрасывает его после своих изменений записи. */
 export function timelineQueryKey(projectId: string, entity: TimelineEntity, id: string): QueryKey {
@@ -282,6 +287,9 @@ function TimelineRow(props: TimelineProps & { item: TimelineItem; onChanged: () 
             {props.describeChange?.(item.change) ?? <RawChange {...item.change} />}
           </p>
         )}
+        {item.kind === 'change' && item.change?.operation?.kind === 'undo' && (
+          <UndoMark operation={item.change.operation} />
+        )}
         <p className="timeline__meta">
           <time dateTime={item.occurredAt}>{when}</time>
           <span>
@@ -292,6 +300,29 @@ function TimelineRow(props: TimelineProps & { item: TimelineItem; onChanged: () 
         </p>
       </article>
     </li>
+  )
+}
+
+/** Пометка изменения отката: что откачено, ссылкой на экран истории операций. */
+function UndoMark({ operation }: { operation: TimelineOperation }) {
+  const { t } = useTranslation('timeline')
+  const { t: tHistory } = useTranslation('history')
+  const code = useProjectCode()
+  const action = operation.undoOf?.action
+  return (
+    <p className="timeline__undo">
+      <Link to="/p/$code/settings/history" params={{ code }}>
+        {action
+          ? t('undo.mark', {
+              action: tHistory(`actions.${action}` as 'actions.deals.archive', {
+                defaultValue: action,
+              }),
+            })
+          : operation.undoOf
+            ? t('undo.generic')
+            : t('undo.key')}
+      </Link>
+    </p>
   )
 }
 

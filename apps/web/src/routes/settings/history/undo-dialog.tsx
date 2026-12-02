@@ -1,6 +1,28 @@
-import type { UndoCounts } from '@alpi/shared'
-import type { ReactNode } from 'react'
-import type { HistoryApi } from './history-api.tsx'
+import {
+  UNDO_SKIP_REASONS,
+  type UndoCounts,
+  type UndoLaterEdit,
+  type UndoReportItem,
+} from '@alpi/shared'
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
+import { type ReactNode, useEffect, useId, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import {
+  projectQueryKey,
+  useProjectCode,
+} from '../../../components/project-switcher/current-project.tsx'
+import { Button } from '../../../ui/button.tsx'
+import { Dialog } from '../../../ui/dialog.tsx'
+import { Notice, Progress } from '../../../ui/feedback.tsx'
+import {
+  type HistoryApi,
+  HistoryApiError,
+  type HistoryPerson,
+  type UndoProgress,
+  useHistoryApi,
+} from './history-api.tsx'
+import './history.css'
 
 // Окно отката (тикет crm-history/07): предпросмотр «повернеться N, пропущено M» с разбивкой по
 // причинам, подтверждение, прогресс фоновой задачи и итоговый отчёт по записям со ссылками на
@@ -32,18 +54,399 @@ export type UndoDialogProps = {
     }
 )
 
-export function UndoDialog(_props: UndoDialogProps): ReactNode {
-  throw new Error('not implemented')
-}
+/** Как часто спрашивать прогресс отката, мс. */
+const POLL_MS = 1000
 
 /**
  * Откат массовой операции: id операции истории — `operationId` или, если известна только
- * фоновая задача (окно массовой операции, передача сделок), — найденный по `bulkJobId`.
+ * фоновая задача (окно массовой операции, передача сделок), — найденный по `bulkJobId`. Задача
+ * без операции истории (ничего не записала или сделана до выкладки эпика) — отказ
+ * NOTHING_TO_UNDO (у идущей — OPERATION_IN_PROGRESS), как ответил бы API.
  */
 export function operationUndo(
-  _api: HistoryApi,
-  _projectId: string,
-  _target: { operationId: string } | { bulkJobId: string },
+  api: HistoryApi,
+  projectId: string,
+  target: { operationId: string } | { bulkJobId: string },
 ): UndoActions {
-  throw new Error('not implemented')
+  let resolved = 'operationId' in target ? target.operationId : null
+  async function operationId(): Promise<string> {
+    if (resolved !== null) return resolved
+    const found =
+      'bulkJobId' in target ? await api.operationOfJob(projectId, target.bulkJobId) : null
+    if (!found?.id) throw new HistoryApiError(409, found?.reason ?? 'NOTHING_TO_UNDO')
+    resolved = found.id
+    return resolved
+  }
+  return {
+    preview: async () => api.preview(projectId, await operationId()),
+    start: async () => api.start(projectId, await operationId()),
+  }
+}
+
+/**
+ * Имя участника по id: из `GET /deals/owners`. shortcut: участники вне видимости менеджера
+ * («свои») и отключённые там не отдаются — у них «інший користувач»; заменить, когда у API
+ * появится справочник имён участников проекта без ограничения охватом.
+ */
+export function usePersonName(projectId: string): (id: string | null) => string | null {
+  const api = useHistoryApi()
+  const people = useQuery({
+    queryKey: projectQueryKey(projectId, 'history-people'),
+    queryFn: () => api.people(projectId),
+    enabled: projectId !== '',
+    retry: false,
+    staleTime: 60_000,
+  })
+  const byId = new Map((people.data ?? []).map((p: HistoryPerson) => [p.id, p.name]))
+  return (id) => (id === null ? null : (byId.get(id) ?? null))
+}
+
+/** Дата и время по-местному. */
+export function useFormatWhen(): (iso: string) => string {
+  const { i18n } = useTranslation()
+  const format = new Intl.DateTimeFormat(i18n.language, { dateStyle: 'short', timeStyle: 'short' })
+  return (iso) => format.format(new Date(iso))
+}
+
+/** Текст отказа API отката. */
+function useErrorText(): (error: unknown) => string {
+  const { t } = useTranslation('history')
+  return (error) =>
+    error instanceof HistoryApiError && error.code !== ''
+      ? t(`dialog.errors.${error.code}` as 'dialog.errors.unknown', {
+          defaultValue: t('dialog.errors.unknown'),
+        })
+      : t('dialog.errors.unknown')
+}
+
+const finished = (progress: UndoProgress | undefined) =>
+  progress?.status === 'done' || progress?.status === 'failed'
+
+export function UndoDialog(props: UndoDialogProps) {
+  const { projectId, title, onClose } = props
+  const { t } = useTranslation('history')
+  const api = useHistoryApi()
+  const errorText = useErrorText()
+  const key = useId()
+  // Действия — из первого рендера: родитель может создавать их заново на каждый.
+  const [actions] = useState(() => ('actions' in props ? props.actions : null))
+  const [undoId, setUndoId] = useState<string | null>('undoId' in props ? props.undoId : null)
+  const [startError, setStartError] = useState<string | null>(null)
+  const [pending, setPending] = useState(false)
+
+  const preview = useQuery({
+    queryKey: projectQueryKey(projectId, 'undo-preview', key),
+    queryFn: () => (actions ? actions.preview() : Promise.reject(new Error('no actions'))),
+    enabled: actions !== null && undoId === null,
+    retry: false,
+    staleTime: Number.POSITIVE_INFINITY,
+    gcTime: 0,
+  })
+
+  const progress = useInfiniteQuery({
+    queryKey: projectQueryKey(projectId, 'undo', undoId),
+    queryFn: ({ pageParam }) => api.undo(projectId, undoId ?? '', pageParam),
+    initialPageParam: null as string | null,
+    getNextPageParam: (last) => last.nextCursor,
+    enabled: undoId !== null,
+    retry: false,
+    refetchInterval: (query) => (finished(query.state.data?.pages[0]) ? false : POLL_MS),
+  })
+  const first = progress.data?.pages[0]
+  const done = finished(first)
+
+  // Сообщить родителю о конце отката один раз.
+  const onFinished = useRef(props.onFinished)
+  onFinished.current = props.onFinished
+  const reported = useRef(false)
+  useEffect(() => {
+    if (done && !reported.current) {
+      reported.current = true
+      onFinished.current?.()
+    }
+  }, [done])
+
+  async function start() {
+    if (!actions) return
+    setPending(true)
+    setStartError(null)
+    try {
+      const started = await actions.start()
+      setUndoId(started.undoId)
+    } catch (error) {
+      setStartError(errorText(error))
+    } finally {
+      setPending(false)
+    }
+  }
+
+  const canConfirm =
+    undoId === null && preview.data !== undefined && preview.data.records.reverted > 0 && !pending
+
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      title={title}
+      className="undo-dialog"
+      footer={
+        undoId === null ? (
+          <>
+            <Button variant="quiet" onClick={onClose}>
+              {t('dialog.close')}
+            </Button>
+            {preview.data && (
+              <Button variant="danger" disabled={!canConfirm} onClick={() => void start()}>
+                {t('dialog.confirm')}
+              </Button>
+            )}
+          </>
+        ) : (
+          <Button variant={done ? 'primary' : 'quiet'} onClick={onClose}>
+            {t('dialog.close')}
+          </Button>
+        )
+      }
+    >
+      {undoId === null ? (
+        <div className="undo-dialog__body">
+          {preview.isPending && <p role="status">{t('dialog.previewLoading')}</p>}
+          {preview.isError && <Notice kind="alert">{errorText(preview.error)}</Notice>}
+          {preview.data && <PreviewCounts counts={preview.data} />}
+          {startError && <Notice kind="alert">{startError}</Notice>}
+        </div>
+      ) : (
+        <div className="undo-dialog__body">
+          {progress.isError ? (
+            <Notice kind="alert">{errorText(progress.error)}</Notice>
+          ) : (
+            <RunState progress={first} />
+          )}
+          {done && (
+            <Report
+              projectId={projectId}
+              items={progress.data?.pages.flatMap((page) => page.items) ?? []}
+            />
+          )}
+          {done && progress.hasNextPage && (
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={progress.isFetchingNextPage}
+              onClick={() => void progress.fetchNextPage()}
+            >
+              {t('dialog.more')}
+            </Button>
+          )}
+        </div>
+      )}
+    </Dialog>
+  )
+}
+
+/** Предпросмотр: сколько записей вернётся и почему остальные пропущены. */
+function PreviewCounts({ counts }: { counts: UndoCounts }) {
+  const { t } = useTranslation('history')
+  const reasons = UNDO_SKIP_REASONS.filter((reason) => counts.skipped[reason] > 0)
+  const fields = counts.fields.reverted + counts.fields.skipped
+  return (
+    <>
+      <p>
+        {t('dialog.preview', {
+          reverted: counts.records.reverted,
+          skipped: counts.records.skipped,
+        })}
+      </p>
+      {fields > 0 && (
+        <p className="undo-dialog__hint">
+          {t('dialog.previewFields', {
+            reverted: counts.fields.reverted,
+            skipped: counts.fields.skipped,
+          })}
+        </p>
+      )}
+      {reasons.length > 0 && (
+        <section aria-label={t('dialog.skippedTitle')}>
+          <h3 className="undo-dialog__subtitle">{t('dialog.skippedTitle')}</h3>
+          <ul className="undo-dialog__reasons">
+            {reasons.map((reason) => (
+              <li key={reason}>
+                {t('dialog.skippedCount', {
+                  reason: t(`dialog.skipReasons.${reason}`),
+                  count: counts.skipped[reason],
+                })}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {counts.records.reverted === 0 ? (
+        <Notice kind="status">{t('dialog.nothingToRevert')}</Notice>
+      ) : (
+        <p className="undo-dialog__hint">{t('dialog.warning')}</p>
+      )}
+    </>
+  )
+}
+
+/** Ход отката и итог. */
+function RunState({ progress }: { progress: UndoProgress | undefined }) {
+  const { t } = useTranslation('history')
+  const known = progress?.total !== null && progress?.total !== undefined
+  return (
+    <>
+      <Progress
+        label={t('dialog.progressLabel')}
+        {...(known && progress
+          ? { value: progress.processed, max: Math.max(progress.total ?? 0, 1) }
+          : {})}
+      />
+      {(!progress || progress.status === 'queued' || progress.status === 'running') && (
+        <p role="status">
+          {known && progress
+            ? t('dialog.running', { processed: progress.processed, total: progress.total })
+            : t('dialog.preparing')}
+        </p>
+      )}
+      {progress?.status === 'done' && (
+        <Notice kind="status">
+          {t('dialog.done', {
+            reverted: progress.counts.records.reverted,
+            skipped: progress.counts.records.skipped,
+          })}
+        </Notice>
+      )}
+      {progress?.status === 'failed' && (
+        <Notice kind="alert">{t('dialog.failed', { reason: progress.failure ?? '' })}</Notice>
+      )}
+    </>
+  )
+}
+
+/** Отчёт: что вернулось и что пропущено, по записям со ссылками на карточки. */
+function Report({ projectId, items }: { projectId: string; items: UndoReportItem[] }) {
+  const { t } = useTranslation('history')
+  const name = usePersonName(projectId)
+  const when = useFormatWhen()
+  const reverted = items.filter((item) => item.outcome === 'reverted')
+  const skipped = items.filter((item) => item.outcome === 'skipped')
+  return (
+    <>
+      {skipped.length > 0 && (
+        <section aria-label={t('dialog.skippedListTitle')}>
+          <h3 className="undo-dialog__subtitle">{t('dialog.skippedListTitle')}</h3>
+          <ul className="undo-dialog__report">
+            {skipped.map((item) => (
+              <ReportRow key={rowKey(item)} item={item} name={name} when={when} />
+            ))}
+          </ul>
+        </section>
+      )}
+      {reverted.length > 0 && (
+        <section aria-label={t('dialog.revertedTitle')}>
+          <h3 className="undo-dialog__subtitle">{t('dialog.revertedTitle')}</h3>
+          <ul className="undo-dialog__report">
+            {reverted.map((item) => (
+              <ReportRow key={rowKey(item)} item={item} name={name} when={when} />
+            ))}
+          </ul>
+        </section>
+      )}
+    </>
+  )
+}
+
+const rowKey = (item: UndoReportItem) => `${item.entityType}:${item.entityId}:${item.field ?? ''}`
+
+function ReportRow({
+  item,
+  name,
+  when,
+}: {
+  item: UndoReportItem
+  name: (id: string | null) => string | null
+  when: (iso: string) => string
+}) {
+  const { t } = useTranslation('history')
+  const label = `${t(`dialog.entity.${item.entityType}` as 'dialog.entity.deal', {
+    defaultValue: item.entityType,
+  })} ${item.entityId.slice(0, 8)}`
+  return (
+    <li>
+      <EntityLink type={item.entityType} id={item.entityId}>
+        {label}
+      </EntityLink>
+      {item.field !== null && (
+        <span className="undo-dialog__field">
+          {' · '}
+          {t(`dialog.fields.${item.field}` as 'dialog.fields.stageId', {
+            defaultValue: item.field,
+          })}
+        </span>
+      )}
+      {item.reason !== null && (
+        <span className="undo-dialog__reason">
+          {' — '}
+          {t(`dialog.skipReasons.${item.reason}`)}
+          {item.reason === 'REFUSED' &&
+            item.detail !== null &&
+            `: ${t(`dialog.refused.${item.detail}` as 'dialog.refused.STAGE_DELETED', {
+              defaultValue: item.detail,
+            })}`}
+          {item.laterEdit !== null &&
+            ` (${t('dialog.laterEdit', {
+              who: laterWho(item.laterEdit, name, t),
+              when: when(item.laterEdit.at),
+            })})`}
+          {item.reason === 'MERGED' && item.mergedIntoId !== null && (
+            <>
+              {' · '}
+              <EntityLink type={item.entityType} id={item.mergedIntoId}>
+                {t('dialog.mergedInto')}
+              </EntityLink>
+            </>
+          )}
+        </span>
+      )}
+    </li>
+  )
+}
+
+/** Кто менял после операции: участник, ключ API, источник регистраций или система. */
+function laterWho(
+  edit: UndoLaterEdit,
+  name: (id: string | null) => string | null,
+  t: ReturnType<typeof useTranslation<'history'>>['t'],
+): string {
+  if (edit.actorId !== null) return name(edit.actorId) ?? t('dialog.laterWho.unknown')
+  if (edit.apiKeyId !== null) return t('dialog.laterWho.apiKey')
+  if (edit.intakeSourceId !== null) return t('dialog.laterWho.intakeSource')
+  return t('dialog.laterWho.system')
+}
+
+/** Ссылка на карточку сделки, контакта или организации; у остальных видов — просто текст. */
+function EntityLink({ type, id, children }: { type: string; id: string; children: ReactNode }) {
+  const code = useProjectCode()
+  switch (type) {
+    case 'deal':
+      return (
+        <Link to="/p/$code/deals/$dealId" params={{ code, dealId: id }}>
+          {children}
+        </Link>
+      )
+    case 'contact':
+      return (
+        <Link to="/p/$code/contacts/$contactId" params={{ code, contactId: id }}>
+          {children}
+        </Link>
+      )
+    case 'organization':
+      return (
+        <Link to="/p/$code/organizations/$organizationId" params={{ code, organizationId: id }}>
+          {children}
+        </Link>
+      )
+    default:
+      return <span>{children}</span>
+  }
 }

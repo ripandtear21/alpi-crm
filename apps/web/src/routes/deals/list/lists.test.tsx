@@ -252,6 +252,29 @@ describe('список сделок', () => {
     expect(history.calls.some((c) => c.method === 'preview')).toBe(true)
   }, 15000)
 
+  it('у задачи без операции истории «Скасувати» объясняет, что откатывать нечего', async () => {
+    const api = fakeListsApi({ deals: [fakeDealRow({ title: 'Угода 0' })] })
+    const history = fakeHistoryApi()
+    history.jobsWithoutOperation = true
+    await renderAt('/deals/list', api, fakeDealsApi(), history)
+    await waitFor(async () => expect(await titles()).toHaveLength(1))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Вибрати всі на сторінці' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Масова дія' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Масова дія' })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Запустити' }))
+    expect(
+      await within(dialog).findByText('Готово: оброблено 1, з помилкою 0.', {}, { timeout: 5000 }),
+    ).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Скасувати' }))
+
+    const undo = await screen.findByRole('dialog', { name: /Архівування угод/ })
+    expect((await within(undo).findByRole('alert')).textContent).toBe(
+      'Операція не змінила нічого, що можна повернути.',
+    )
+    expect(within(undo).queryByRole('button', { name: 'Скасувати операцію' })).toBeNull()
+    expect(history.calls.some((c) => c.method === 'preview')).toBe(false)
+  }, 15000)
+
   it('«Передати» в массовом действии только с правом «передача угод»', async () => {
     await renderAt(
       '/deals/list',
