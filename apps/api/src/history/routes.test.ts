@@ -1,6 +1,6 @@
 import type { Database } from '@alpi/db'
 import { fullPermissions, type UndoCounts } from '@alpi/shared'
-import type { Transaction } from 'kysely'
+import { sql, type Transaction } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createApp } from '../app.ts'
 import type { BulkActionRegistry } from '../bulk/registry.ts'
@@ -9,7 +9,7 @@ import { type BulkJobMessage, runBulkJob } from '../bulk/runner.ts'
 import { DEAL_BULK_REGISTRY } from '../deals/bulk.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
 import { createApiKey, createRole, type KeyClient } from '../testing/api-key.ts'
-import { DEAL_BULK_UNDO_PARTS } from './bulk-undo/deal-fields.ts'
+import { UNDO_REGISTRY } from './bulk-undo/registry.ts'
 import type {
   HistoryOperationItem,
   HistoryOperationsPage,
@@ -17,14 +17,11 @@ import type {
   UndoStartedResponse,
 } from './routes.ts'
 import { HISTORY_UNDO_ACTION, undoBulkAction } from './undo/action.ts'
-import { RECORD_UNDO_PARTS } from './undo/records.ts'
-import { buildUndoRegistry, type UndoRegistry } from './undo/registry.ts'
 
 // Маршруты истории операций и отката массовой операции (тикет crm-history/04): список с правами
 // и курсором, предпросмотр, запуск, прогресс и отчёт с курсором; права на откат чужой операции и
-// закрытость маршрутов для ключа API. Названия и имена — выдуманные.
-
-const REGISTRY: UndoRegistry = buildUndoRegistry([...RECORD_UNDO_PARTS, ...DEAL_BULK_UNDO_PARTS])
+// закрытость маршрутов для ключа API. Названия и имена — выдуманные. Реестр отката — общий
+// UNDO_REGISTRY: у действия явно, у маршрутов — по умолчанию createApp, как в index.ts.
 
 describe('маршруты /v1/history', () => {
   let h: ApiHarness
@@ -46,8 +43,8 @@ describe('маршруты /v1/history', () => {
 
   beforeAll(async () => {
     h = await startApiHarness('alpi_test_history_routes')
-    actions = new Map([...DEAL_BULK_REGISTRY, [HISTORY_UNDO_ACTION, undoBulkAction(REGISTRY)]])
-    app = createApp({ auth: h.auth, db: h.appDb, bulk: { actions, enqueue }, undo: REGISTRY })
+    actions = new Map([...DEAL_BULK_REGISTRY, [HISTORY_UNDO_ACTION, undoBulkAction(UNDO_REGISTRY)]])
+    app = createApp({ auth: h.auth, db: h.appDb, bulk: { actions, enqueue } })
     admin = await h.signIn('owner')
     projectA = (await h.createProject(admin, 'Історія А')).id
     projectB = (await h.createProject(admin, 'Історія Б')).id
@@ -140,6 +137,19 @@ describe('маршруты /v1/history', () => {
       .where('bulk_job_id', '=', job.id)
       .executeTakeFirstOrThrow()
     return { ids, bulkJobId: job.id, operationId: op.id }
+  }
+
+  /** Операция закончилась 31 день назад: срок отката (720 часов после конца) прошёл. */
+  async function expireOperation(operationId: string): Promise<void> {
+    await h.owner
+      .updateTable('history_operation')
+      .set({
+        started_at: sql`now() - interval '31 days 1 minute'`,
+        finished_at: sql`now() - interval '31 days'`,
+        undo_until: sql`now() - interval '31 days' + interval '720 hours'`,
+      })
+      .where('id', '=', operationId)
+      .execute()
   }
 
   const undoPath = (operationId: string) => `/v1/history/operations/${operationId}/undo`
@@ -242,12 +252,21 @@ describe('маршруты /v1/history', () => {
 
     it('операция другого проекта и запрос ключа — 404 OPERATION_NOT_FOUND', async () => {
       const { operationId } = await archive(head, 1)
+      for (const path of [`${undoPath(operationId)}/preview`, undoPath(operationId)]) {
+        expect(await problem(await admin.call(app, 'POST', path, { project: projectB }), 404)).toBe(
+          'OPERATION_NOT_FOUND',
+        )
+      }
+      // Отчёт отката проекта A из контекста B — как несуществующий.
+      const started = await startUndo(admin, operationId)
       expect(
         await problem(
-          await admin.call(app, 'POST', `${undoPath(operationId)}/preview`, { project: projectB }),
+          await admin.call(app, 'GET', `/v1/history/undos/${started.undoId}`, {
+            project: projectB,
+          }),
           404,
         ),
-      ).toBe('OPERATION_NOT_FOUND')
+      ).toBe('UNDO_NOT_FOUND')
 
       // Изменение по ключу — тоже операция истории, но откатывается только за период (тикет 05).
       const [dealId] = await seedDeals(1)
@@ -284,6 +303,14 @@ describe('маршруты /v1/history', () => {
         .where('undo_of_id', '=', operationId)
         .execute()
       expect(undos).toEqual([])
+
+      // С Idempotency-Key запрос после предпросмотра дописывает свою строку: транзакция не
+      // осталась только на чтение.
+      const keyed = await head.call(app, 'POST', `${undoPath(operationId)}/preview`, {
+        project: projectA,
+        headers: { 'Idempotency-Key': `preview-${operationId}` },
+      })
+      expect(await json<UndoCounts>(keyed)).toEqual(counts)
 
       const started = await startUndo(head, operationId)
       expect(started.preview).toEqual(counts)
@@ -351,6 +378,27 @@ describe('маршруты /v1/history', () => {
   })
 
   describe('список операций', () => {
+    it('операция, закончившаяся больше 30 дней назад, не в списке и не откатывается (409 UNDO_EXPIRED)', async () => {
+      const old = await archive(head, 1)
+      await h.owner
+        .updateTable('bulk_job')
+        .set({
+          created_at: sql`now() - interval '31 days 1 minute'`,
+          finished_at: sql`now() - interval '31 days'`,
+        })
+        .where('id', '=', old.bulkJobId)
+        .execute()
+      await expireOperation(old.operationId)
+
+      expect((await list(admin)).map((op) => op.bulkJobId)).not.toContain(old.bulkJobId)
+      expect(
+        await problem(
+          await head.call(app, 'POST', undoPath(old.operationId), { project: projectA }),
+          409,
+        ),
+      ).toBe('UNDO_EXPIRED')
+    })
+
     it('не-администратор видит только свои, администратор — все; новые сверху; курсор', async () => {
       const own = await archive(head, 1)
       const other = await archive(colleague, 1)
@@ -381,11 +429,8 @@ describe('маршруты /v1/history', () => {
       const undone = await archive(head, 1)
       const expired = await archive(head, 1)
       const started = await startUndo(head, undone.operationId)
-      await h.owner
-        .updateTable('history_operation')
-        .set({ undo_until: new Date(Date.now() - 1000) })
-        .where('id', '=', expired.operationId)
-        .execute()
+      // Операция истории закончилась 31 день назад, а задача — в списке (за 30 дней).
+      await expireOperation(expired.operationId)
       // Операция до выкладки эпика: задача есть, операции истории нет.
       const old = await h.owner
         .insertInto('bulk_job')

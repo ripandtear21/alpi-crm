@@ -24,6 +24,7 @@ import { fieldsRoutes } from './fields/fields.ts'
 import { fieldGroupsRoutes } from './fields/groups.ts'
 import { isFileUpload } from './files/files.ts'
 import { savedFiltersRoutes } from './filters/saved.ts'
+import { UNDO_REGISTRY } from './history/bulk-undo/registry.ts'
 import { historyRoutes } from './history/routes.ts'
 import type { UndoRegistry } from './history/undo/registry.ts'
 import { idempotency } from './http/idempotency.ts'
@@ -115,14 +116,12 @@ export interface AppDeps {
   inbound?: InboundDeps
   /**
    * Обработчики отката операций истории (тикет crm-history/03, history/undo/registry.ts) — тот же
-   * реестр, что у действия `history.undo` в `bulk.actions`; без него у видов записей нет
-   * обработчиков (всё — NOT_UNDOABLE). Запуск отката ставит задачу очередью `bulk.enqueue`.
+   * реестр, что у действия `history.undo` в `bulk.actions`; по умолчанию — общий реестр
+   * приложения UNDO_REGISTRY (history/bulk-undo/registry.ts, его же берёт index.ts). Запуск
+   * отката ставит задачу очередью `bulk.enqueue`.
    */
   undo?: UndoRegistry
 }
-
-/** Без обработчиков отката: предпросмотр и откат ничего не возвращают (NOT_UNDOABLE). */
-const NO_UNDO_HANDLERS: UndoRegistry = new Map()
 
 /** Код ошибки ответа на HTTPException (её бросают промежуточные слои Hono и @hono/zod-openapi). */
 const HTTP_EXCEPTION_CODES: Partial<Record<number, string>> = {
@@ -230,7 +229,7 @@ export function createApp({
   rateLimit,
   webhooks = NO_WEBHOOKS,
   inbound = NO_INBOUND,
-  undo = NO_UNDO_HANDLERS,
+  undo = UNDO_REGISTRY,
 }: AppDeps) {
   const jsonBodyLimit = bodyLimit({
     maxSize: MAX_BODY_BYTES,

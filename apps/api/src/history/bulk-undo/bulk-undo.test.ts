@@ -1,6 +1,6 @@
 import type { Database } from '@alpi/db'
 import { withProject } from '@alpi/db'
-import type { UndoReportItem } from '@alpi/shared'
+import { ROLE_TEMPLATES, type RolePermissions, type UndoReportItem } from '@alpi/shared'
 import type { Transaction } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createApp } from '../../app.ts'
@@ -10,20 +10,28 @@ import { type BulkJobMessage, failBulkJob, runBulkJob } from '../../bulk/runner.
 import { DEAL_BULK_REGISTRY } from '../../deals/bulk.ts'
 import { TRANSFER_DEALS_ACTION, transferDeals } from '../../deals/transfer.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../../testing/api-harness.ts'
+import { createRole } from '../../testing/api-key.ts'
 import type { UndoProgress, UndoStartedResponse } from '../routes.ts'
 import { HISTORY_UNDO_ACTION, undoBulkAction } from '../undo/action.ts'
-import { RECORD_UNDO_PARTS } from '../undo/records.ts'
-import { buildUndoRegistry, type UndoRegistry } from '../undo/registry.ts'
-import { DEAL_BULK_UNDO_PARTS } from './deal-fields.ts'
+import { UNDO_REGISTRY } from './registry.ts'
 
 // Откат массовых операций со сделками (тикет crm-history/04) на настоящем PostgreSQL: операция
 // запускается маршрутом /v1/bulk-jobs (или передачей сделок участника), откат — маршрутами
 // /v1/history, обе фоновые задачи выполняет исполнитель массовых операций. Инициатор операций —
 // руководитель, откатывает — администратор: автор изменений отката отличим от инициатора.
 // Названия и имена — выдуманные.
+//
+// Реестр — общий реестр приложения UNDO_REGISTRY, как в index.ts: действие history.undo
+// получает его явно, маршруты — по умолчанию createApp (поле undo не передаётся).
 
-/** Реестр отката: основы записей с корзиной (тикет 03) и поля массовых действий (тикет 04). */
-const REGISTRY: UndoRegistry = buildUndoRegistry([...RECORD_UNDO_PARTS, ...DEAL_BULK_UNDO_PARTS])
+it('общий реестр отката знает поля всех массовых действий сделок', () => {
+  expect([...(UNDO_REGISTRY.get('deal')?.fields ?? [])].sort()).toEqual([
+    'archivedAt',
+    'deletedAt',
+    'ownerId',
+    'stageId',
+  ])
+})
 
 interface Pipeline {
   id: string
@@ -50,9 +58,10 @@ describe('откат массовой операции со сделками', (
     actions = new Map([
       [TRANSFER_DEALS_ACTION, transferDeals],
       ...DEAL_BULK_REGISTRY,
-      [HISTORY_UNDO_ACTION, undoBulkAction(REGISTRY)],
+      [HISTORY_UNDO_ACTION, undoBulkAction(UNDO_REGISTRY)],
     ])
-    app = createApp({ auth: h.auth, db: h.appDb, bulk: { actions, enqueue }, undo: REGISTRY })
+    // Без поля undo: маршруты берут реестр по умолчанию — тот же UNDO_REGISTRY.
+    app = createApp({ auth: h.auth, db: h.appDb, bulk: { actions, enqueue } })
     admin = await h.signIn('owner')
     projectA = (await h.createProject(admin, 'Відкат масових')).id
     pipelineA = await createPipeline(projectA)
@@ -94,8 +103,9 @@ describe('откат массовой операции со сделками', (
   /** `count` сделок служебным подключением (у каждой свой контакт): операций не оставляют. */
   async function seedDeals(
     count: number,
-    options: { ownerId?: string; archived?: boolean } = {},
+    options: { ownerId?: string | null; archived?: boolean; pipeline?: Pipeline } = {},
   ): Promise<{ id: string; contactId: string }[]> {
+    const pipeline = options.pipeline ?? pipelineA
     const contacts = await h.owner
       .insertInto('contact')
       .values(
@@ -113,9 +123,9 @@ describe('откат массовой операции со сделками', (
         contacts.map((contact) => ({
           project_id: projectA,
           title: `Угода ${++counter}`,
-          pipeline_id: pipelineA.id,
-          stage_id: pipelineA.stages[0] ?? '',
-          owner_id: options.ownerId ?? head.id,
+          pipeline_id: pipeline.id,
+          stage_id: pipeline.stages[0] ?? '',
+          owner_id: options.ownerId === undefined ? head.id : options.ownerId,
           primary_contact_id: contact.id,
           ...(options.archived ? { archived_at: new Date('2026-11-20T10:00:00.000Z') } : {}),
         })),
@@ -123,6 +133,42 @@ describe('откат массовой операции со сделками', (
       .returning(['id', 'primary_contact_id'])
       .execute()
     return rows.map((row) => ({ id: row.id, contactId: row.primary_contact_id }))
+  }
+
+  /** Сменить роль участника проекта A служебным подключением. */
+  async function setRole(userId: string, roleId: string): Promise<void> {
+    await h.owner
+      .updateTable('project_member')
+      .set({ role_id: roleId })
+      .where('project_id', '=', projectA)
+      .where('user_id', '=', userId)
+      .execute()
+  }
+
+  /**
+   * Откат `operationId` руководителем с изменённой на время отката ролью (права шаблона «керівник»,
+   * поправленные `change`); роль потом возвращается.
+   */
+  async function undoWithHeadRole(
+    operationId: string,
+    change: (permissions: RolePermissions) => void,
+  ): Promise<UndoProgress> {
+    const template = ROLE_TEMPLATES.find((t) => t.key === 'head')
+    const permissions = structuredClone(template?.permissions) as RolePermissions
+    change(permissions)
+    const roleId = await createRole(h, projectA, permissions)
+    const current = await h.owner
+      .selectFrom('project_member')
+      .select('role_id')
+      .where('project_id', '=', projectA)
+      .where('user_id', '=', head.id)
+      .executeTakeFirstOrThrow()
+    await setRole(head.id, roleId)
+    try {
+      return await undo(head, operationId)
+    } finally {
+      await setRole(head.id, current.role_id)
+    }
   }
 
   /** Выполнить поставленную в очередь задачу `bulkJobId` до конца (порции по 4). */
@@ -340,6 +386,114 @@ describe('откат массовой операции со сделками', (
       expect((await deals(ids)).every((d) => d.deleted_at === null)).toBe(true)
       expect(sorted(reverted(report.items, 'deletedAt'))).toEqual(sorted(ids))
       await expectHistory(report.id, ids, 'deletedAt')
+      // Корзина событий не даёт (в каталоге событий сделки нет «удалена» и «восстановлена»):
+      // ни массовое удаление, ни восстановление из корзины их не пишут.
+      const any = await h.owner
+        .selectFrom('webhook_event')
+        .select('type')
+        .where('entity_id', 'in', ids)
+        .execute()
+      expect(any).toEqual([])
+    })
+  })
+
+  describe('ответственный: права и общая очередь', () => {
+    it('прежний ответственный null — сделки вернулись в общую очередь', async () => {
+      const ids = (await seedDeals(3, { ownerId: null })).map((d) => d.id)
+      const op = await bulk(head, 'deals.assign', ids, { ownerId: colleague.id })
+
+      const report = await undo(admin, op)
+
+      expect((await deals(ids)).every((d) => d.owner_id === null)).toBe(true)
+      expect(sorted(reverted(report.items, 'ownerId'))).toEqual(sorted(ids))
+      expect(await events('deal.owner_changed', ids, admin.id)).toHaveLength(3)
+    })
+
+    it('инициатор без права «передача сделок» откатывает свою передачу — NO_PERMISSION, сделки не тронуты', async () => {
+      const ids = (await seedDeals(3)).map((d) => d.id)
+      const op = await bulk(head, 'deals.assign', ids, { ownerId: colleague.id })
+      // Роль руководителя без «передачи сделок»: «массовые операции» остались — откат запускается.
+      const report = await undoWithHeadRole(op, (permissions) => {
+        permissions.standalone = permissions.standalone.filter((p) => p !== 'transfer_deals')
+      })
+
+      expect((await deals(ids)).every((d) => d.owner_id === colleague.id)).toBe(true)
+      expect(report.items).toEqual(
+        ids.map(() => expect.objectContaining({ field: null, reason: 'NO_PERMISSION' })),
+      )
+      expect(report.counts.records).toEqual({ reverted: 0, skipped: 3 })
+    })
+
+    it('прежний ответственный вне охвата изменения того, кто откатывает, — NO_PERMISSION', async () => {
+      // Сделки коллеги руководитель передал в общую очередь, потом его охват сделок стал «свои»:
+      // сделки общей очереди он менять может, а вернуть их коллеге — нет.
+      const ids = (await seedDeals(3, { ownerId: colleague.id })).map((d) => d.id)
+      const op = await bulk(head, 'deals.assign', ids, { ownerId: null })
+      const report = await undoWithHeadRole(op, (permissions) => {
+        permissions.scopes.deals = { read: 'own', write: 'own' }
+      })
+
+      expect((await deals(ids)).every((d) => d.owner_id === null)).toBe(true)
+      expect(report.items).toEqual(
+        ids.map(() => expect.objectContaining({ field: null, reason: 'NO_PERMISSION' })),
+      )
+    })
+  })
+
+  describe('этап: без проверки обязательных полей; удалённый этап', () => {
+    it('откат на этап с обязательным полем проходит, хотя поле пусто', async () => {
+      const pipeline = await createPipeline(projectA)
+      const ids = (await seedDeals(3, { pipeline })).map((d) => d.id)
+      const op = await bulk(head, 'deals.stage', ids, { stageId: pipeline.stages[1] })
+      // После операции поле стало обязательным с первого этапа воронки (и для всех следующих).
+      const group = await json<{ id: string }>(
+        await admin.call(app, 'POST', '/v1/field-groups', {
+          project: projectA,
+          body: { entity: 'deal', nameUk: `Група ${++counter}` },
+        }),
+        201,
+      )
+      await json(
+        await admin.call(app, 'POST', '/v1/fields', {
+          project: projectA,
+          body: {
+            groupId: group.id,
+            nameUk: 'Бюджет',
+            code: `budget_${++counter}`,
+            type: 'text',
+            required: {
+              mode: 'stages',
+              stages: [{ pipelineId: pipeline.id, stageId: pipeline.stages[0] }],
+            },
+          },
+        }),
+        201,
+      )
+
+      const report = await undo(admin, op)
+
+      expect((await deals(ids)).every((d) => d.stage_id === pipeline.stages[0])).toBe(true)
+      expect(sorted(reverted(report.items, 'stageId'))).toEqual(sorted(ids))
+    })
+
+    it('прежний этап удалён — сделки пропущены с REFUSED STAGE_DELETED', async () => {
+      const pipeline = await createPipeline(projectA)
+      const ids = (await seedDeals(2, { pipeline })).map((d) => d.id)
+      const op = await bulk(head, 'deals.stage', ids, { stageId: pipeline.stages[1] })
+      await h.owner
+        .updateTable('stage')
+        .set({ deleted_at: new Date() })
+        .where('id', '=', pipeline.stages[0] ?? '')
+        .execute()
+
+      const report = await undo(admin, op)
+
+      expect((await deals(ids)).every((d) => d.stage_id === pipeline.stages[1])).toBe(true)
+      expect(report.items).toEqual(
+        ids.map(() =>
+          expect.objectContaining({ field: null, reason: 'REFUSED', detail: 'STAGE_DELETED' }),
+        ),
+      )
     })
   })
 
