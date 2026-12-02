@@ -131,6 +131,13 @@
   overflow-wrap: anywhere;
 }
 
+/* Пометка изменения отката (тикет crm-history/07): ссылка на «Історію операцій». */
+.timeline__undo {
+  margin: 0 0 var(--s-2);
+  font-size: var(--fs-small);
+  overflow-wrap: anywhere;
+}
+
 .timeline__file {
   display: flex;
   align-items: center;

@@ -905,6 +905,55 @@ describe('карточка сделки: слияние (тикет crm-intake/0
     expect(marks).toHaveLength(1)
     expect(marks[0]?.parentElement?.textContent).toContain('Назва: Стара → Нова (зі злитої угоди)')
   })
+  it('изменение отката в ленте — автор «кто откатил» и пометка «скасування операції» со ссылкой (тикет crm-history/07)', async () => {
+    const undone: TimelineItem = {
+      kind: 'change',
+      id: '00000000-0000-4000-9300-100000000010',
+      occurredAt: '2026-11-07T10:00:00.000Z',
+      actorId: 'user-2',
+      actorName: 'Олена',
+      change: {
+        field: 'title',
+        before: 'Нова',
+        after: 'Стара',
+        operation: {
+          id: '00000000-0000-4000-9700-000000000001',
+          kind: 'undo',
+          undoOf: { id: '00000000-0000-4000-9500-000000000001', action: 'deals.archive' },
+        },
+      },
+    }
+    // Изменение самой массовой операции — без пометки отката.
+    const bulk: TimelineItem = {
+      kind: 'change',
+      id: '00000000-0000-4000-9300-100000000011',
+      occurredAt: '2026-11-06T12:00:00.000Z',
+      actorId: USER_ID,
+      actorName: 'Власник',
+      change: {
+        field: 'title',
+        before: 'Стара',
+        after: 'Нова',
+        operation: { id: '00000000-0000-4000-9500-000000000001', kind: 'bulk', undoOf: null },
+      },
+    }
+    await renderCard({ timeline: fakeTimelineApi([...timelineItems(), undone, bulk]) })
+    const all = await historyList()
+    await waitFor(() => expect(within(all).getAllByRole('listitem')).toHaveLength(6))
+    const [item] = within(all).getAllByRole('listitem')
+    expect(item?.textContent).toContain('Олена')
+    const mark = within(item as HTMLElement).getByRole('link', {
+      name: 'скасування операції «Архівування угод»',
+    })
+    expect(mark.getAttribute('href')).toMatch(/\/p\/alpi\/settings\/history$/)
+    // Изменение массовой операции и обычные строки — без пометки.
+    expect(within(all).getAllByRole('link', { name: /скасування/ })).toHaveLength(1)
+    const bulkRow = within(all)
+      .getAllByRole('listitem')
+      .find((row) => row.textContent?.includes('Стара → Нова'))
+    expect(bulkRow).toBeDefined()
+    expect(within(bulkRow as HTMLElement).queryByRole('link')).toBeNull()
+  })
 })
 
 describe('карточка сделки: регистрации (тикет crm-intake/09)', () => {

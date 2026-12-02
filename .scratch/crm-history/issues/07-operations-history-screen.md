@@ -1,7 +1,8 @@
 # Экран «Історія операцій» и «Скасувати» после массовой операции
 
 Type: task
-Status: open
+Status: claimed 2026-12-02T06:34Z
+Branch: crm-history/07
 Blocked by: 02, 04
 Source: .scratch/crm-build/issues/15-history-undo-epic-scope.md (Ответы владельца (2026-12-02), пункты 5, 6, 7, 9); .scratch/crm-history/spec.md («Экраны»)
 
@@ -30,8 +31,21 @@ Source: .scratch/crm-build/issues/15-history-undo-epic-scope.md (Ответы в
 ## Done when
 
 - [ ] Тест экрана: список операций, «Скасувати» → предпросмотр → прогресс → отчёт с пропущенной сделкой и причиной; у отката нет кнопки; у операции старше 30 дней — причина вместо кнопки.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/settings/history/history-page.test.tsx` exit 0 · mac - · 6d6f9a29f2f4be8624ce5d3a762fdabf9df6d0e9
 - [ ] Тест: окно массовой операции после завершения показывает «Скасувати»; окно передачи сделок — тоже.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/lists.test.tsx apps/web/src/routes/settings/members-page.test.tsx` exit 0 · mac - · 6d6f9a29f2f4be8624ce5d3a762fdabf9df6d0e9
 - [ ] Тест ленты: изменение отката показано с автором и пометкой «скасування операції».
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/$dealId/deal-card-page.test.tsx apps/api/src/timeline/records.test.ts` exit 0 · mac - · 6d6f9a29f2f4be8624ce5d3a762fdabf9df6d0e9
 - [ ] Менеджер видит только свои операции; администратор — все.
+  - evidence: test-run pass · `pnpm verify` exit 0 (apps/api/src/history/routes.test.ts:402) · mac - · 6d6f9a29f2f4be8624ce5d3a762fdabf9df6d0e9
 - [ ] Тексты uk и ru; экран и окно работают на 375 px.
 - [ ] `pnpm verify` зелёный.
+  - evidence: test-run pass · `pnpm verify` exit 0 · mac - · 6d6f9a29f2f4be8624ce5d3a762fdabf9df6d0e9
+
+## Результат
+
+- Экран — `apps/web/src/routes/settings/history/history-page.tsx`, маршрут `/p/<код>/settings/history`, пункт «Історія операцій» в настройках. Кого показывать, решает API тикета 04: менеджеру — свои операции, администратору — все (`apps/api/src/history/routes.test.ts:402`).
+- Окно отката — `UndoDialog` в `apps/web/src/routes/settings/history/undo-dialog.tsx`, не зависит от вида операции: предпросмотр и запуск приходят пропсом `actions`, прогресс и отчёт — общий `GET /history/undos/:id`. Массовая операция — `operationUndo`; тикет 09 передаст свои `actions` для ключа API за период.
+- Окна массовой операции и передачи сделок находят операцию истории по id фоновой задачи в `GET /history/operations` (первые 5 страниц); задача без операции истории — «нечего откатывать» (NOTHING_TO_UNDO).
+- Лента: `apps/api/src/timeline/timeline.ts` отдаёт у изменения `change.operation` (id, вид, у отката — откаченная операция и её действие); лента показывает пометку «скасування операції X» ссылкой на экран истории.
+- Ограничение: имена авторов операций и поздних правок берутся из `GET /deals/owners`. Менеджеру с видимостью «свои» и для отключённых участников имя не приходит — показывается «інший користувач». Заменить, когда у API появится справочник имён участников проекта без ограничения охватом.

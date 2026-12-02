@@ -8,6 +8,8 @@ import { fakeProjectsApi } from '../../../components/project-switcher/fake-proje
 import { createI18n } from '../../../i18n/index.ts'
 import { createAppRouter } from '../../../router.tsx'
 import { fakeAuthApi } from '../../auth/fake-auth-api.ts'
+import { type FakeHistoryApi, fakeHistoryApi } from '../../settings/history/fake-history-api.ts'
+import { HistoryApiProvider } from '../../settings/history/history-api.tsx'
 import { fakeDeal, fakeDealsApi } from '../fake-deals-api.ts'
 import {
   type FakeListsApi,
@@ -23,7 +25,12 @@ import { createListsApi, ListsApiError, type TrashItem } from './lists-api.ts'
 // Списки сделок, контактов и организаций, фильтр, массовые действия и корзина (тикет
 // crm-deals/12) в настоящем дереве маршрутов: вошедший пользователь, подставные API.
 
-async function renderAt(path: string, api: FakeListsApi, deals = fakeDealsApi()) {
+async function renderAt(
+  path: string,
+  api: FakeListsApi,
+  deals = fakeDealsApi(),
+  history: FakeHistoryApi = fakeHistoryApi(),
+) {
   const queryClient = new QueryClient()
   const router = createAppRouter({
     history: createMemoryHistory({ initialEntries: [path] }),
@@ -36,7 +43,9 @@ async function renderAt(path: string, api: FakeListsApi, deals = fakeDealsApi())
   render(
     <I18nextProvider i18n={createI18n('uk')}>
       <QueryClientProvider client={queryClient}>
-        <RouterProvider router={router} />
+        <HistoryApiProvider api={history}>
+          <RouterProvider router={router} />
+        </HistoryApiProvider>
       </QueryClientProvider>
     </I18nextProvider>,
   )
@@ -213,6 +222,58 @@ describe('список сделок', () => {
     expect(await screen.findByText('Вибрано: 1')).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Масова дія' })).toBeNull()
   })
+
+  it('после завершения массовой операции — «Скасувати»: окно отката с предпросмотром (тикет crm-history/07)', async () => {
+    const api = fakeListsApi({
+      deals: Array.from({ length: 3 }, (_, i) => fakeDealRow({ title: `Угода ${i}` })),
+    })
+    const history = fakeHistoryApi()
+    const started = vi.spyOn(api, 'startBulk')
+    await renderAt('/deals/list', api, fakeDealsApi(), history)
+    await waitFor(async () => expect(await titles()).toHaveLength(3))
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Вибрати всі на сторінці' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Масова дія' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Масова дія' })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Запустити' }))
+    expect(
+      await within(dialog).findByText('Готово: оброблено 3, з помилкою 0.', {}, { timeout: 5000 }),
+    ).toBeTruthy()
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Скасувати' }))
+    const undo = await screen.findByRole('dialog', { name: /Архівування угод/ })
+    expect(await within(undo).findByText(/^Повернеться записів:/)).toBeTruthy()
+    expect(within(undo).getByRole('button', { name: 'Скасувати операцію' })).toBeTruthy()
+    const job = await started.mock.results[0]?.value
+    expect(history.calls.find((c) => c.method === 'operationOfJob')?.args).toEqual([
+      expect.any(String),
+      job.id,
+    ])
+    expect(history.calls.some((c) => c.method === 'preview')).toBe(true)
+  }, 15000)
+
+  it('у задачи без операции истории «Скасувати» объясняет, что откатывать нечего', async () => {
+    const api = fakeListsApi({ deals: [fakeDealRow({ title: 'Угода 0' })] })
+    const history = fakeHistoryApi()
+    history.jobsWithoutOperation = true
+    await renderAt('/deals/list', api, fakeDealsApi(), history)
+    await waitFor(async () => expect(await titles()).toHaveLength(1))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Вибрати всі на сторінці' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Масова дія' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Масова дія' })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Запустити' }))
+    expect(
+      await within(dialog).findByText('Готово: оброблено 1, з помилкою 0.', {}, { timeout: 5000 }),
+    ).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Скасувати' }))
+
+    const undo = await screen.findByRole('dialog', { name: /Архівування угод/ })
+    expect((await within(undo).findByRole('alert')).textContent).toBe(
+      'Операція не змінила нічого, що можна повернути.',
+    )
+    expect(within(undo).queryByRole('button', { name: 'Скасувати операцію' })).toBeNull()
+    expect(history.calls.some((c) => c.method === 'preview')).toBe(false)
+  }, 15000)
 
   it('«Передати» в массовом действии только с правом «передача угод»', async () => {
     await renderAt(

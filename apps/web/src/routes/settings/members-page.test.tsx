@@ -14,6 +14,8 @@ import {
   TEAMLEAD_ROLE_ID,
 } from './fake-members-api.ts'
 import { fakeRolesApi } from './fake-roles-api.ts'
+import { type FakeHistoryApi, fakeHistoryApi } from './history/fake-history-api.ts'
+import { HistoryApiProvider } from './history/history-api.tsx'
 
 // Экраны «Настройки → пользователи» и «Настройки → команды» в настоящем дереве маршрутов
 // (вошедший пользователь, подставные API).
@@ -22,6 +24,7 @@ async function renderAt(
   path: '/settings/users' | '/settings/teams',
   language: Language = 'uk',
   members: FakeMembersApi = fakeMembersApi(),
+  history: FakeHistoryApi = fakeHistoryApi(),
 ) {
   const queryClient = new QueryClient()
   const router = createAppRouter({
@@ -35,7 +38,9 @@ async function renderAt(
   render(
     <I18nextProvider i18n={createI18n(language)}>
       <QueryClientProvider client={queryClient}>
-        <RouterProvider router={router} />
+        <HistoryApiProvider api={history}>
+          <RouterProvider router={router} />
+        </HistoryApiProvider>
       </QueryClientProvider>
     </I18nextProvider>,
   )
@@ -141,6 +146,25 @@ describe('экран пользователей', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Отключить Олена' }))
     expect(await screen.findByRole('button', { name: 'Включить Олена' })).toBeTruthy()
     expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('после передачи сделок — «Скасувати»: окно отката передачи (тикет crm-history/07)', async () => {
+    const api = fakeMembersApi()
+    api.openDeals['user-2'] = 3
+    const history = fakeHistoryApi()
+    await renderAt('/settings/users', 'uk', api, history)
+    fireEvent.click(await screen.findByRole('button', { name: 'Передати угоди Олена' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Передати угоди: Олена' })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Передати' }))
+    expect(await within(dialog).findByText('Готово: передано 3 з 3.')).toBeTruthy()
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Скасувати' }))
+    const undo = await screen.findByRole('dialog', { name: /Передача угод/ })
+    expect(await within(undo).findByText(/^Повернеться записів:/)).toBeTruthy()
+    expect(history.calls.find((c) => c.method === 'operationOfJob')?.args).toEqual([
+      expect.any(String),
+      'job-1',
+    ])
   })
 
   it('диалог передачи модальный; Escape (событие close) закрывает его', async () => {
