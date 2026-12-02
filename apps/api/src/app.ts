@@ -24,6 +24,8 @@ import { fieldsRoutes } from './fields/fields.ts'
 import { fieldGroupsRoutes } from './fields/groups.ts'
 import { isFileUpload } from './files/files.ts'
 import { savedFiltersRoutes } from './filters/saved.ts'
+import { historyRoutes } from './history/routes.ts'
+import type { UndoRegistry } from './history/undo/registry.ts'
 import { idempotency } from './http/idempotency.ts'
 import { problem } from './http/problem.ts'
 import { createRateLimiter, type RateLimitOptions } from './http/rate-limit.ts'
@@ -111,7 +113,16 @@ export interface AppDeps {
    * 500.
    */
   inbound?: InboundDeps
+  /**
+   * Обработчики отката операций истории (тикет crm-history/03, history/undo/registry.ts) — тот же
+   * реестр, что у действия `history.undo` в `bulk.actions`; без него у видов записей нет
+   * обработчиков (всё — NOT_UNDOABLE). Запуск отката ставит задачу очередью `bulk.enqueue`.
+   */
+  undo?: UndoRegistry
 }
+
+/** Без обработчиков отката: предпросмотр и откат ничего не возвращают (NOT_UNDOABLE). */
+const NO_UNDO_HANDLERS: UndoRegistry = new Map()
 
 /** Код ошибки ответа на HTTPException (её бросают промежуточные слои Hono и @hono/zod-openapi). */
 const HTTP_EXCEPTION_CODES: Partial<Record<number, string>> = {
@@ -219,6 +230,7 @@ export function createApp({
   rateLimit,
   webhooks = NO_WEBHOOKS,
   inbound = NO_INBOUND,
+  undo = NO_UNDO_HANDLERS,
 }: AppDeps) {
   const jsonBodyLimit = bodyLimit({
     maxSize: MAX_BODY_BYTES,
@@ -277,6 +289,8 @@ export function createApp({
       // Idempotency-Key у POST и PATCH (http/idempotency.ts) — в транзакции проекта.
       .use('/v1/*', idempotency())
       .route('/v1/bulk-jobs', bulkRoutes(bulk))
+      // История операций и откат массовой операции (тикет crm-history/04): только по сессии.
+      .route('/v1/history', historyRoutes({ undo, enqueue: bulk.enqueue }))
       .route('/v1/members', memberTransferRoutes(bulk))
       // «Провести заново входящие» (тикет crm-intake/06): только сессия администратора проекта.
       .route('/v1/inbound', inboundRoutes(inbound))

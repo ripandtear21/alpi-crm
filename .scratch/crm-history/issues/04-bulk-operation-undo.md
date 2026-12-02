@@ -1,7 +1,8 @@
 # Откат массовой операции со сделками
 
 Type: task
-Status: open
+Status: claimed 2026-12-02T04:51Z
+Branch: crm-history/04
 Blocked by: 03
 Source: .scratch/crm-build/issues/15-history-undo-epic-scope.md (Ответы владельца (2026-12-02), пункты 1, 3, 4, 5, 6, 9); docs/adr/0006-zashchita-ot-poteri-dannykh.md; .scratch/crm-history/spec.md («Откат массовой операции», «API и события»)
 
