@@ -285,3 +285,10 @@ export const NOTE_UNDO_BASE: UndoHandlerPart = {
 5. Почему удаление заметки ключом записано отдельным полем `deleted`, а не только отметкой «затронута»?
    - Ответ: после удаления строки заметки нет. Без строки `deleted` движок не отличил бы удаление ключом в периоде от окончательного удаления позже, например из корзины. Первое — «не відкочується», второе — «видалено остаточно».
    - Строки: `apps/api/src/history/undo/engine.ts:492-497`
+
+## 15. Что нашёл review и что осталось
+
+> VERIFIED; debt: [low] apps/api/src/history/key-undo/key-undo.test.ts вырос до 1208 строк — разделить по разделам отчёта
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 60410
+> could not verify: полный pnpm verify (опора на зелёный CI на dffd5fe); мутанты R3 и R4 исполнителя не повторялись.

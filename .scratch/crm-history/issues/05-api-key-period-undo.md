@@ -1,7 +1,8 @@
 # Откат изменений ключа API за период
 
 Type: task
-Status: claimed 2026-12-02T07:56Z
+Status: done 2026-12-02T08:43Z
+PR: #65
 Branch: crm-history/05
 Risk: high
 Blocked by: 02, 03
@@ -35,20 +36,29 @@ Source: .scratch/crm-build/issues/15-history-undo-epic-scope.md (Ответы в
 
 - [ ] Тест изоляции: откат ключа проекта A из контекста B — `404`; операции ключа проекта A не попадают в откат того же периода в проекте B.
   - evidence: test-run pass · `pnpm verify` exit 0 · mac - · a2c68052a620fd91d0a50356229020f10a17e1d5
+  - evidence: review pass · PR #65 · - - · dffd5fe5a454f2d4108a3050e3496a22810b1243
 - [ ] Тест: ключ за период создал сделку, контакт и заметку и поменял этап двум сделкам; одну из них потом поменял человек → созданное в корзине, этап первой вернулся, вторая — в отчёте.
   - evidence: test-run pass · `pnpm verify` exit 0 · mac - · a2c68052a620fd91d0a50356229020f10a17e1d5
+  - evidence: review pass · PR #65 · - - · dffd5fe5a454f2d4108a3050e3496a22810b1243
 - [ ] Тест: созданная ключом сделка, которую потом поменял человек или в которую он добавил заметку, не удалена — «змінено після створення»; сделка, которую потом поменял только другой ключ, — в корзине.
   - evidence: test-run pass · `pnpm verify` exit 0 · mac - · a2c68052a620fd91d0a50356229020f10a17e1d5
+  - evidence: review pass · PR #65 · - - · dffd5fe5a454f2d4108a3050e3496a22810b1243
 - [ ] Тест: поле, которое ключ менял трижды за период, вернулось к значению до первого изменения; изменение того же ключа после периода — конфликт.
   - evidence: test-run pass · `pnpm verify` exit 0 · mac - · a2c68052a620fd91d0a50356229020f10a17e1d5
+  - evidence: review pass · PR #65 · - - · dffd5fe5a454f2d4108a3050e3496a22810b1243
 - [ ] Тест: созданная ключом заметка — в корзине тикета 02; подготовленные созданный файл и строка товаров — файл в корзине, строка удалена.
   - evidence: test-run pass · `pnpm verify` exit 0 · mac - · a2c68052a620fd91d0a50356229020f10a17e1d5
+  - evidence: review pass · PR #65 · - - · dffd5fe5a454f2d4108a3050e3496a22810b1243
 - [ ] Тест: подготовленное слияние с автором-ключом — в разделе слияний отчёта со ссылкой на откат слияния, сами записи не разъединены.
   - evidence: test-run pass · `pnpm verify` exit 0 · mac - · a2c68052a620fd91d0a50356229020f10a17e1d5
+  - evidence: review pass · PR #65 · - - · dffd5fe5a454f2d4108a3050e3496a22810b1243
 - [ ] Тест прав: не-администратор — `403`; ключ API — `403 API_KEY_NOT_ALLOWED`; ключ источника не выбирается (`404`).
   - evidence: test-run pass · `pnpm verify` exit 0 · mac - · a2c68052a620fd91d0a50356229020f10a17e1d5
+  - evidence: review pass · PR #65 · - - · dffd5fe5a454f2d4108a3050e3496a22810b1243
 - [ ] `pnpm verify` зелёный.
   - evidence: test-run pass · `pnpm verify` exit 0 · mac - · a2c68052a620fd91d0a50356229020f10a17e1d5
+  - evidence: review pass · PR #65 · - - · dffd5fe5a454f2d4108a3050e3496a22810b1243
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/46841272130 · ci - · dffd5fe5a454f2d4108a3050e3496a22810b1243
 
 Проверка: нужна линза безопасности (`security`) — удаление чужих данных по выбору периода.
 
