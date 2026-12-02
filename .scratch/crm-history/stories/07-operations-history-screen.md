@@ -177,3 +177,28 @@ function UndoMark({ operation }: { operation: TimelineOperation }) {
 3. Откуда в ленте берётся название откаченной операции?
    - Ответ: из действия `bulk_job` откатываемой операции: запрос ленты соединяет операцию строки, её `undo_of_id` и задачу той операции.
    - Строки: `apps/api/src/timeline/timeline.ts:243-254`
+
+## 10. Что нашёл review и что осталось
+
+> VERIFIED
+> Consider: подпись записи в отчёте отката — вид и 8 знаков id вместо названия сделки (apps/web/src/routes/settings/history/undo-dialog.tsx:371-373); двойной заголовок окна отчёта для строки отката «Звіт скасування: Скасовує: …» (apps/web/src/routes/settings/history/history-page.tsx:132-134)
+> Noted: после «Скасувати» в окне передачи сделок кнопки «Вимкнути» нет — сценарий не ломается, кнопка отключения остаётся в строке участника (members-page.tsx:309)
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 120990
+> could not verify: полный pnpm verify локально (CI verify и build на ae18327 — SUCCESS); окно передачи сделок не снято скриншотом (покрыто тестом); имя другого автора на реальных данных не показано.
+
+Code: `apps/web/src/routes/settings/history/undo-dialog.tsx:371-373` · key lines: 371
+
+```tsx
+  const label = `${t(`dialog.entity.${item.entityType}` as 'dialog.entity.deal', {
+    defaultValue: item.entityType,
+  })} ${item.entityId.slice(0, 8)}`
+```
+
+Code: `apps/web/src/routes/settings/history/history-page.tsx:132-134` · key lines: 132
+
+```tsx
+                          title: `${t('dialog.reportTitle')}: ${
+                            operation.kind === 'undo' ? undoes(operation) : action(operation.action)
+                          }`,
+```

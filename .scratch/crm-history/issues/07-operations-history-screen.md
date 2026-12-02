@@ -1,7 +1,8 @@
 # Экран «Історія операцій» и «Скасувати» после массовой операции
 
 Type: task
-Status: claimed 2026-12-02T06:34Z
+Status: done 2026-12-02T07:32Z
+PR: #66
 Branch: crm-history/07
 Blocked by: 02, 04
 Source: .scratch/crm-build/issues/15-history-undo-epic-scope.md (Ответы владельца (2026-12-02), пункты 5, 6, 7, 9); .scratch/crm-history/spec.md («Экраны»)
@@ -32,15 +33,22 @@ Source: .scratch/crm-build/issues/15-history-undo-epic-scope.md (Ответы в
 
 - [ ] Тест экрана: список операций, «Скасувати» → предпросмотр → прогресс → отчёт с пропущенной сделкой и причиной; у отката нет кнопки; у операции старше 30 дней — причина вместо кнопки.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/settings/history/history-page.test.tsx` exit 0 · mac - · 6d6f9a29f2f4be8624ce5d3a762fdabf9df6d0e9
+  - evidence: review pass · PR #66 · - - · ae18327facc9dbe74cd20785531f158111ef64fd
 - [ ] Тест: окно массовой операции после завершения показывает «Скасувати»; окно передачи сделок — тоже.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/lists.test.tsx apps/web/src/routes/settings/members-page.test.tsx` exit 0 · mac - · 6d6f9a29f2f4be8624ce5d3a762fdabf9df6d0e9
+  - evidence: review pass · PR #66 · - - · ae18327facc9dbe74cd20785531f158111ef64fd
 - [ ] Тест ленты: изменение отката показано с автором и пометкой «скасування операції».
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/$dealId/deal-card-page.test.tsx apps/api/src/timeline/records.test.ts` exit 0 · mac - · 6d6f9a29f2f4be8624ce5d3a762fdabf9df6d0e9
+  - evidence: review pass · PR #66 · - - · ae18327facc9dbe74cd20785531f158111ef64fd
 - [ ] Менеджер видит только свои операции; администратор — все.
   - evidence: test-run pass · `pnpm verify` exit 0 (apps/api/src/history/routes.test.ts:402) · mac - · 6d6f9a29f2f4be8624ce5d3a762fdabf9df6d0e9
+  - evidence: review pass · PR #66 · - - · ae18327facc9dbe74cd20785531f158111ef64fd
 - [ ] Тексты uk и ru; экран и окно работают на 375 px.
+  - evidence: review pass · PR #66 · - - · ae18327facc9dbe74cd20785531f158111ef64fd
 - [ ] `pnpm verify` зелёный.
   - evidence: test-run pass · `pnpm verify` exit 0 · mac - · 6d6f9a29f2f4be8624ce5d3a762fdabf9df6d0e9
+  - evidence: review pass · PR #66 · - - · ae18327facc9dbe74cd20785531f158111ef64fd
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/46829016737 · ci - · ae18327facc9dbe74cd20785531f158111ef64fd
 
 ## Результат
 
