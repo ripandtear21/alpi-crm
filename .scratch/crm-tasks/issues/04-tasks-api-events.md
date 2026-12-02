@@ -15,8 +15,9 @@ Source: .scratch/crm-build/issues/09-tasks-epic-scope.md (Ответы влад�
    - Все маршруты — `apiKeyRoute` (`apps/api/src/middleware/api-key.ts:49`) и с `Idempotency-Key`; ошибки RFC 9457 с `code`.
 2. Изменения — `recordChanges` (`apps/api/src/change-log/record.ts`) с `entity_type = 'task'`, автор — пользователь или ключ.
 3. События: `task.created`, `task.updated`, `task.completed`, `task.deleted` — в `EVENT_CATALOG` (`packages/shared/src/events/index.ts:74`), сущность `task` в `EventEntity` (строка 56), названия в `EVENT_TYPE_TITLES` (`packages/shared/src/events/webhooks.ts:36`), схемы в `apps/api/src/openapi/events.ts`, отправка `emitEvent` (`apps/api/src/events/emit.ts:68`) в той же транзакции; модуль `apps/api/src/events/task-events.ts` по образцу `deal-events.ts`. Тонкие: id задачи, сделки, ответственного, автор изменения. `reopen` — `task.updated`.
-4. Корзина: удалённая задача — в «Кошику» с восстановлением и окончательным удалением (`apps/api/src/trash/routes.ts`, `purgers.ts`).
+4. Корзина: удалённая задача — в «Кошику» с восстановлением и окончательным удалением: API — `apps/api/src/trash/routes.ts`, `purgers.ts`; экран — вкладка «Задачі» в `apps/web/src/routes/settings/trash-page.tsx` (`TYPES`, строка 39), переводы `apps/web/src/locales/{uk,ru}/lists.json`.
 5. Подключить в `apps/api/src/app.ts` (разделы проекта, строки 165-210).
+6. `GET /v1/tasks/owners?for=write|filter`: `write` — пользователи, которых я могу назначить ответственным (`taskOwnerAllowed`, тикет 03), `filter` — пользователи, чьи задачи я вижу (охват чтения задач). Сессией и ключом. Им пользуются форма (тикет 05), «Передати» и фильтр списка (09), фильтр календаря (10); `GET /v1/deals/owners` для задач не годится — там охват чтения сделок.
 
 ## Where in code
 
@@ -25,6 +26,7 @@ Source: .scratch/crm-build/issues/09-tasks-epic-scope.md (Ответы влад�
 - `apps/api/src/events/task-events.ts` — новое; `apps/api/src/openapi/events.ts`, `apps/api/src/openapi/openapi.ts`
 - `packages/shared/src/events/index.ts`, `packages/shared/src/events/webhooks.ts`
 - `apps/api/src/trash/**`
+- `apps/web/src/routes/settings/trash-page.tsx`, `apps/web/src/locales/{uk,ru}/lists.json` — вкладка «Задачі» в «Кошику»
 - `apps/web/src/routes/settings/webhooks/**` — только если выбор событий не берёт новые типы сам
 - тесты рядом; тест ключа — по образцу `apps/api/src/deals/api-key.test.ts`
 
@@ -36,6 +38,8 @@ Source: .scratch/crm-build/issues/09-tasks-epic-scope.md (Ответы влад�
 - [ ] Тест изоляции: задача проекта A из контекста B — `404`, в списке её нет.
 - [ ] Тест фильтров: период пересекает задачу на несколько дней; `overdue` и `done` дают верные наборы; курсор не теряет и не дублирует строки.
 - [ ] Тест красный на мутанте: если `GET /v1/tasks/:id` не проверяет охват, тест `own` падает (проверено один раз, результат в «Результат»).
+- [ ] Тест `GET /v1/tasks/owners`: менеджер `own` в режиме `write` получает только себя, тимлид `team` — участников своих команд; режим `filter` — по охвату чтения задач, а не сделок.
+- [ ] Тест экрана «Кошик»: вкладка «Задачі» показывает удалённую задачу, «Відновити» возвращает её.
 - [ ] `GET /v1/openapi.json` описывает маршруты задач и события.
 - [ ] `pnpm verify` зелёный.
 
