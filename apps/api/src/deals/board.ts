@@ -19,6 +19,8 @@ import {
   timeKey,
 } from '../filters/page.ts'
 import { loadCardFields } from '../pipelines/card-fields.ts'
+import { type IsoDate, todayIn } from '../rates/dates.ts'
+import { rateOn } from '../rates/store.ts'
 import { dealInScope, ownerInScope } from './scope.ts'
 import type { DealContext, DealCurrency, DealStatus, DealsErrorCode } from './store.ts'
 
@@ -53,6 +55,11 @@ import type { DealContext, DealCurrency, DealStatus, DealsErrorCode } from './st
 // `GET /v1/pipelines/:id/aggregates` — по каждому этапу воронки число сделок и суммы по каждой
 // валюте отдельно, с тем же охватом и фильтрами (owner, status, archived), что у выдачи, —
 // считает база, а не загруженные карточки. Этап без сделок в ответ не попадает.
+// Итог этапа в гривнах (тикет crm-rates/02) — суммы по валютам × курс НБУ на «сегодня» в
+// часовом поясе проекта; `rateDate` — дата курса, null — курсов нет (тогда итога нет).
+//
+// `GET /v1/deals/totals` (deals/list-routes.ts) — итог списка по всем сделкам фильтра, не по
+// странице: число, суммы по валютам и итог в гривнах тем же расчётом, что у колонки канбана.
 //
 // Охват — как у карточки сделки (deals/scope.ts): ответственный в охвате чтения или общая
 // очередь. Сделки в корзине не показываются никогда. Дополнительное условие WHERE
@@ -90,15 +97,32 @@ export interface BoardDeal {
 /** Страница выдачи `/api/v1` (packages/shared, Page). */
 export type DealsPage = Page<BoardDeal>
 
+/** Суммы по валютам: только валюты, где сделки есть. */
+export type CurrencySums = Partial<Record<DealCurrency, number>>
+
 /** Колонка канбана: число сделок и суммы по валютам (только валюты, где сделки есть). */
 export interface StageAggregate {
   stageId: string
   count: number
-  sums: Partial<Record<DealCurrency, number>>
+  sums: CurrencySums
+  /** Итог в гривнах по курсу НБУ на `rateDate`, до копеек; нет — курсов нет. */
+  totalUah?: number
 }
 
 export interface PipelineAggregates {
   stages: StageAggregate[]
+  /** Дата курса НБУ, по которому посчитан `totalUah` этапов; null — курсов нет. */
+  rateDate: IsoDate | null
+}
+
+/** Итог списка сделок по фильтру (`GET /v1/deals/totals`): все сделки фильтра, не страница. */
+export interface DealTotals {
+  count: number
+  sums: CurrencySums
+  /** Итог в гривнах по курсу НБУ на `rateDate`, до копеек; нет — курсов нет. */
+  totalUah?: number
+  /** Дата курса НБУ; null — курсов нет. */
+  rateDate: IsoDate | null
 }
 
 /** Возможный ответственный для фильтра канбана: участник проекта в охвате пользователя. */
@@ -522,10 +546,71 @@ export async function countDeals(c: Ctx, ctx: DealContext): Promise<Result<ListC
 
 // ---- Агрегаты -------------------------------------------------------------------------------
 
-/** Число и суммы по валютам по этапам воронки `pipelineId` для `filters` и `extra`. */
+/**
+ * «Сегодня» проекта — дата в его часовом поясе (`project.timezone`). Считает обработчик
+ * маршрута и передаёт параметром в итоги: `current_date` базы не используется.
+ */
+export async function projectToday(ctx: Pick<DealContext, 'db' | 'projectId'>): Promise<IsoDate> {
+  const project = await ctx.db
+    .selectFrom('project')
+    .select('timezone')
+    .where('id', '=', ctx.projectId)
+    .executeTakeFirstOrThrow()
+  return todayIn(project.timezone)
+}
+
+/** Курсы НБУ для итога в гривнах: гривен за единицу и дата курса. */
+interface UahRates {
+  EUR: number
+  USD: number
+  rateDate: IsoDate
+}
+
+/**
+ * Курсы EUR и USD на `today` (rateOn: последний курс не позже даты). Нет хотя бы одного — null:
+ * итог в гривнах не считается. Даты курсов разошлись (НБУ не дал одну валюту) — `rateDate`
+ * раньшая из двух.
+ */
+async function uahRates(ctx: Pick<DealContext, 'db'>, today: IsoDate): Promise<UahRates | null> {
+  const eur = await rateOn(ctx.db, 'EUR', today)
+  const usd = await rateOn(ctx.db, 'USD', today)
+  if (!eur || !usd) return null
+  const rateDate = eur.rateDate.localeCompare(usd.rateDate) <= 0 ? eur.rateDate : usd.rateDate
+  return { EUR: eur.rate, USD: usd.rate, rateDate }
+}
+
+/** Десятичная строка базы («1250.10», «-3.5») — целое в единицах 10^-scale. */
+function scaled(value: string, scale: number): bigint {
+  const negative = value.startsWith('-')
+  const [whole = '0', fraction = ''] = (negative ? value.slice(1) : value).split('.')
+  const units = BigInt(whole + fraction.padEnd(scale, '0').slice(0, scale))
+  return negative ? -units : units
+}
+
+/**
+ * Итог в гривнах: Σ сумма валюты × курс, округление до копеек один раз в конце (половина
+ * копейки — от нуля). Целые числа: копейки × миллионные доли курса (numeric(18,6)), без ошибок
+ * двоичных дробей. `sums` — суммы по валютам строками базы.
+ */
+function uahTotal(sums: readonly (readonly [DealCurrency, string])[], rates: UahRates): number {
+  const MICRO = 1_000_000n
+  let total = 0n
+  for (const [currency, sum] of sums) {
+    const rate = currency === 'UAH' ? MICRO : BigInt(Math.round(rates[currency] * 1e6))
+    total += scaled(sum, 2) * rate
+  }
+  const half = total < 0n ? -MICRO / 2n : MICRO / 2n
+  return Number((total + half) / MICRO) / 100
+}
+
+/**
+ * Число и суммы по валютам по этапам воронки `pipelineId` для `filters` и `extra`; итог этапа в
+ * гривнах — по курсу НБУ на `today`.
+ */
 export async function pipelineAggregates(
   ctx: DealContext,
   filters: DealFilters,
+  today: IsoDate,
   extra?: DealCondition,
 ): Promise<PipelineAggregates> {
   // Суммы — в базе (numeric): без ошибок округления дробей двоичных чисел.
@@ -539,21 +624,34 @@ export async function pipelineAggregates(
     .orderBy('deal.stage_id')
     .orderBy('deal.currency')
     .execute()
+  const rates = await uahRates(ctx, today)
   const stages = new Map<string, StageAggregate>()
+  const exact = new Map<string, [DealCurrency, string][]>()
   for (const row of rows) {
+    const currency = row.currency as DealCurrency
     const stage = stages.get(row.stage_id) ?? { stageId: row.stage_id, count: 0, sums: {} }
     stage.count += Number(row.count)
-    stage.sums[row.currency as DealCurrency] = Number(row.sum)
+    stage.sums[currency] = Number(row.sum)
     stages.set(row.stage_id, stage)
+    exact.set(row.stage_id, [...(exact.get(row.stage_id) ?? []), [currency, row.sum]])
   }
-  return { stages: [...stages.values()] }
+  if (rates) {
+    for (const stage of stages.values()) {
+      stage.totalUah = uahTotal(exact.get(stage.stageId) ?? [], rates)
+    }
+  }
+  return { stages: [...stages.values()], rateDate: rates?.rateDate ?? null }
 }
 
-/** `GET /v1/pipelines/:id/aggregates`: воронка проекта (иначе 404) и фильтры запроса. */
+/**
+ * `GET /v1/pipelines/:id/aggregates`: воронка проекта (иначе 404) и фильтры запроса; `today` —
+ * «сегодня» проекта (projectToday).
+ */
 export async function dealAggregates(
   c: Ctx,
   ctx: DealContext,
   pipelineId: string,
+  today: IsoDate,
 ): Promise<Result<PipelineAggregates>> {
   const pipeline = UUID.test(pipelineId)
     ? await ctx.db
@@ -565,7 +663,43 @@ export async function dealAggregates(
   if (!pipeline) return refuse(404, 'PIPELINE_NOT_FOUND')
   const filters = await readFilters(c, ctx)
   if (!filters.ok) return filters
-  return ok(await pipelineAggregates(ctx, { ...filters.value, pipelineId: pipeline.id }))
+  return ok(await pipelineAggregates(ctx, { ...filters.value, pipelineId: pipeline.id }, today))
+}
+
+/**
+ * `GET /v1/deals/totals`: итог списка по фильтрам и охвату выдачи `GET /v1/deals` — число, суммы
+ * по валютам и итог в гривнах по курсу НБУ на `today` (projectToday).
+ */
+export async function dealTotals(
+  c: Ctx,
+  ctx: DealContext,
+  today: IsoDate,
+): Promise<Result<DealTotals>> {
+  const filters = await readFilters(c, ctx)
+  if (!filters.ok) return filters
+  // Тот же расчёт, что у колонки канбана: суммы по валютам в базе, курс — один на все сделки.
+  const rows = await ctx.db
+    .selectFrom('deal')
+    .select('deal.currency')
+    .select(sql<string>`count(*)`.as('count'))
+    .select(sql<string>`sum(deal.amount)`.as('sum'))
+    .where((eb) => dealsWhere(eb, ctx, filters.value, undefined))
+    .groupBy('deal.currency')
+    .orderBy('deal.currency')
+    .execute()
+  const rates = await uahRates(ctx, today)
+  const totals: DealTotals = { count: 0, sums: {}, rateDate: rates?.rateDate ?? null }
+  for (const row of rows) {
+    totals.count += Number(row.count)
+    totals.sums[row.currency as DealCurrency] = Number(row.sum)
+  }
+  if (rates) {
+    totals.totalUah = uahTotal(
+      rows.map((row) => [row.currency as DealCurrency, row.sum] as const),
+      rates,
+    )
+  }
+  return ok(totals)
 }
 
 // ---- Ответственные --------------------------------------------------------------------------

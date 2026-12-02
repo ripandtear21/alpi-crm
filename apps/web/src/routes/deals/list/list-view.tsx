@@ -109,6 +109,7 @@ export function ListView<E extends FilterEntity>({
   rowTitle,
   selectable = false,
   renderSelection,
+  footer,
 }: {
   entity: E
   api: ListsApi
@@ -125,6 +126,8 @@ export function ListView<E extends FilterEntity>({
   rowTitle: (row: ListRows[E]) => string
   selectable?: boolean
   renderSelection?: (actions: SelectionActions, access: ProjectAccess) => ReactNode
+  /** Строка под таблицей по текущему фильтру (итог сделок, тикет crm-rates/02). */
+  footer?: (filter: FilterGroup) => ReactNode
 }) {
   const { t, i18n } = useTranslation('lists')
   const queryClient = useQueryClient()
@@ -447,6 +450,7 @@ export function ListView<E extends FilterEntity>({
           </table>
         </div>
       )}
+      {footer?.(filter)}
       {page.hasNextPage && (
         <Button
           size="sm"

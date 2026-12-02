@@ -101,6 +101,70 @@ describe('список сделок', () => {
     await waitFor(async () => expect(await titles()).toEqual(['Велика', 'Середня', 'Мала']))
   })
 
+  describe('строка итогов в гривнах (тикет crm-rates/02)', () => {
+    const rows = () => [
+      fakeDealRow({ title: 'Євро', amount: 100, currency: 'EUR' }),
+      fakeDealRow({ title: 'Долар', amount: 20, currency: 'USD' }),
+      fakeDealRow({ title: 'Гривня', amount: 250, currency: 'UAH' }),
+      fakeDealRow({ title: 'На дзвінку', amount: 10, currency: 'EUR', stageId: LIST_STAGE_CALL }),
+      fakeDealRow({ title: 'Архівна', amount: 999, archivedAt: '2026-11-02T10:00:00.000Z' }),
+    ]
+    const totals = () => screen.findByRole('status', { name: 'Підсумок за фільтром' })
+
+    it('число сделок фильтра, «≈ N ₴» и подсказка с валютами и датой; перечитывается при смене фильтра', async () => {
+      const api = fakeListsApi({ deals: rows() })
+      api.rates = { date: '2026-11-27', EUR: 45.5, USD: 41.25 }
+      await renderAt('/deals/list', api)
+      // 110 × 45.5 + 20 × 41.25 + 250 = 6080; архивная не в счёт.
+      await waitFor(async () => expect((await totals()).textContent).toMatch(/4 угоди/))
+      const row = await totals()
+      expect(row.textContent).toMatch(/≈\s*6\s080\s*₴/)
+      const total = within(row).getByTitle(/курс НБУ на 27\.11\.2026/)
+      expect(total.getAttribute('title')).toMatch(/110\s*€/)
+      expect(total.getAttribute('title')).toMatch(/20\s*\$/)
+      expect(total.getAttribute('title')).toMatch(/250\s*₴/)
+
+      fireEvent.click(screen.getByRole('button', { name: 'Фільтр' }))
+      const panel = await screen.findByRole('dialog', { name: 'Фільтр' })
+      fireEvent.click(
+        within(panel).getAllByRole('button', { name: 'Додати умову' })[0] as HTMLElement,
+      )
+      fireEvent.change(within(panel).getByLabelText('Поле'), { target: { value: 'currency' } })
+      fireEvent.change(within(panel).getByLabelText('Значення'), { target: { value: 'EUR' } })
+      fireEvent.click(within(panel).getByRole('button', { name: 'Застосувати' }))
+      // Только EUR: 110 × 45.5 = 5005.
+      await waitFor(async () => expect((await totals()).textContent).toMatch(/2 угоди/))
+      expect((await totals()).textContent).toMatch(/≈\s*5\s005\s*₴/)
+    })
+
+    it('без курса: суммы по валютам и пометка «курс НБУ недоступний»', async () => {
+      await renderAt('/deals/list', fakeListsApi({ deals: rows() }))
+      await waitFor(async () => expect((await totals()).textContent).toMatch(/4 угоди/))
+      const text = (await totals()).textContent ?? ''
+      expect(text).toMatch(/110[^0-9]*€/)
+      expect(text).toMatch(/20[^0-9]*\$/)
+      expect(text).toMatch(/250[^0-9]*₴/)
+      expect(text).toMatch(/курс НБУ недоступний/)
+      expect(text).not.toMatch(/≈/)
+    })
+
+    it('клиент API: итог — `/deals/totals` с теми же параметрами, что у счётчика', async () => {
+      const fetchImpl = vi.fn(
+        async (_input: RequestInfo | URL, _init?: RequestInit) =>
+          new Response(JSON.stringify({ count: 0, sums: {}, rateDate: null }), { status: 200 }),
+      )
+      const filter = { and: [{ field: 'stage', op: 'eq' as const, value: LIST_STAGE_CALL }] }
+      await createListsApi(fetchImpl).dealTotals('project-1', filter)
+      const url = new URL(String(fetchImpl.mock.calls[0]?.[0]), 'http://localhost')
+      expect(url.pathname).toBe('/api/v1/deals/totals')
+      expect(Object.fromEntries(url.searchParams)).toEqual({
+        status: 'any',
+        archived: 'any',
+        filter: JSON.stringify(filter),
+      })
+    })
+  })
+
   it('«Показати ще» подгружает следующую страницу по курсору', async () => {
     const api = fakeListsApi({
       deals: Array.from({ length: 5 }, (_, i) => fakeDealRow({ title: `Угода ${i}`, amount: i })),

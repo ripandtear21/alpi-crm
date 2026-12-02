@@ -1,4 +1,4 @@
-import type { PipelineSummary, ProjectAccess } from '@alpi/shared'
+import type { FilterGroup, PipelineSummary, ProjectAccess } from '@alpi/shared'
 import {
   type QueryClient,
   QueryClientProvider,
@@ -19,6 +19,7 @@ import { allowedBulkActions, BulkDialog } from './bulk-dialog.tsx'
 import { dealFilterFromSearch, dealFilterOptions } from './filter-options.ts'
 import { type ListColumnDef, ListView, type SelectionActions } from './list-view.tsx'
 import type { DealRow, ListOwner, ListsApi } from './lists-api.ts'
+import { UahTotal } from './uah-total.tsx'
 
 // Экран «Угоди — список» (тикет crm-deals/12): та же выдача API, что у канбана, со всеми
 // статусами; фильтр, сортировка, выбор колонок, выгрузка и массовые действия.
@@ -200,6 +201,7 @@ function DealsListBody({
       options={options}
       rowTitle={(row) => row.title}
       selectable
+      footer={(filter) => <DealTotalsRow api={api} projectId={projectId} filter={filter} />}
       renderSelection={(selection, access) => (
         <DealBulk
           api={api}
@@ -211,6 +213,36 @@ function DealsListBody({
         />
       )}
     />
+  )
+}
+
+/**
+ * Строка итогов под списком (тикет crm-rates/02): число сделок фильтра (всех, не только
+ * загруженных) и итог в гривнах по курсу НБУ; перечитывается при смене фильтра.
+ */
+function DealTotalsRow({
+  api,
+  projectId,
+  filter,
+}: {
+  api: ListsApi
+  projectId: string
+  filter: FilterGroup
+}) {
+  const { t } = useTranslation('deals')
+  const totals = useQuery({
+    // Под ключом списка сделок: после массовой операции итог перечитывается вместе со списком.
+    queryKey: [...projectQueryKey(projectId, 'lists', 'deals'), 'totals', JSON.stringify(filter)],
+    queryFn: () => api.dealTotals(projectId, filter),
+    retry: false,
+  })
+  if (!totals.data) return null
+  const { count, sums, totalUah, rateDate } = totals.data
+  return (
+    <p className="list-totals" role="status" aria-label={t('totals.label')}>
+      <span>{t('count', { count })}</span>
+      {count > 0 && <UahTotal sums={sums} totalUah={totalUah} rateDate={rateDate} />}
+    </p>
   )
 }
 

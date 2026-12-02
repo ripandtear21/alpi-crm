@@ -48,10 +48,14 @@ export interface StageAggregate {
   stageId: string
   count: number
   sums: Partial<Record<DealCurrency, number>>
+  /** Итог в гривнах по курсу НБУ на `rateDate` (тикет crm-rates/02); нет — курсов нет. */
+  totalUah?: number
 }
 
 export interface PipelineAggregates {
   stages: StageAggregate[]
+  /** Дата курса НБУ (ГГГГ-ММ-ДД), по которому посчитан `totalUah`; null — курсов нет. */
+  rateDate: string | null
 }
 
 export interface DealOwner {
