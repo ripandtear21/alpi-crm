@@ -3,7 +3,7 @@ import {
   readPage,
   type UndoCounts,
   type UndoErrorCode,
-  type UndoReportItem,
+  type UndoReportRow,
 } from '@alpi/shared'
 import { createContext, type ReactNode, useContext, useState } from 'react'
 import { projectHeaders } from '../../../components/project-switcher/projects-api.ts'
@@ -81,7 +81,7 @@ export interface UndoProgress {
   startedAt: string | null
   finishedAt: string | null
   counts: UndoCounts
-  items: UndoReportItem[]
+  items: UndoReportRow[]
   nextCursor: string | null
 }
 

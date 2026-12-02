@@ -89,7 +89,7 @@ export function noteRoutes(type: EntityType) {
       tags,
       summary: `Добавить заметку ${record}`,
       description:
-        'Автор заметки — ключ запроса. Нужно право «изменять» и запись в охвате изменения.',
+        'Автор заметки — ключ запроса. Нужно право «изменять» и запись в охвате изменения. Заметку ключом создают только этим маршрутом, у своей записи: общего `POST /v1/notes` для ключа нет — 403 `API_KEY_NOT_ALLOWED`.',
       middleware: [requirePermission(resource, 'edit')],
       request: { params: RecordParams, ...jsonBody(NoteBody, { text: NOTE_EXAMPLE.text }) },
       responses: noteResponse(201, 'Заметка создана'),

@@ -3,6 +3,7 @@ import {
   type UndoCounts,
   type UndoErrorCode,
   type UndoReportItem,
+  type UndoReportRow,
 } from '@alpi/shared'
 import {
   type HistoryApi,
@@ -23,11 +24,14 @@ export interface FakeHistoryCall {
   args: unknown[]
 }
 
+/** Строка отчёта подставного клиента: без `title` — запись без названия (null в ответе). */
+export type FakeReportItem = UndoReportItem & { title?: string | null }
+
 export interface FakeHistoryApi extends HistoryApi {
   list: HistoryOperation[]
   members: HistoryPerson[]
   /** Строки отчёта отката: из них же считаются предпросмотр и итог. */
-  report: UndoReportItem[]
+  report: FakeReportItem[]
   /** Сколько опросов прогресса откат идёт, прежде чем закончиться. */
   undoSteps: number
   /** Отказ предпросмотра и запуска по id операции. */
@@ -94,7 +98,7 @@ const nextId = (prefix: string) => {
 
 export function fakeHistoryApi(
   list: HistoryOperation[] = [],
-  report: UndoReportItem[] = [],
+  report: FakeReportItem[] = [],
 ): FakeHistoryApi {
   const undos = new Map<string, { polls: number; operationId: string; bulkJobId: string }>()
 
@@ -188,7 +192,9 @@ export function fakeHistoryApi(
         startedAt: '2026-11-21T09:00:00.000Z',
         finishedAt: done ? '2026-11-21T09:01:00.000Z' : null,
         counts: countReport(items),
-        items: structuredClone(items),
+        items: items.map(
+          (item): UndoReportRow => ({ ...structuredClone(item), title: item.title ?? null }),
+        ),
         nextCursor: null,
       }
       if (done) {

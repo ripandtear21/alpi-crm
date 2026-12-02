@@ -85,7 +85,7 @@ describe('маршруты /v1/history', () => {
     return body.code
   }
 
-  async function seedDeals(count: number): Promise<string[]> {
+  async function seedDeals(count: number, ownerId = head.id): Promise<string[]> {
     const contacts = await h.owner
       .insertInto('contact')
       .values(
@@ -105,7 +105,7 @@ describe('маршруты /v1/history', () => {
           title: `Угода ${++counter}`,
           pipeline_id: pipelineId,
           stage_id: stages[0] ?? '',
-          owner_id: head.id,
+          owner_id: ownerId,
           primary_contact_id: contact.id,
         })),
       )
@@ -121,8 +121,8 @@ describe('маршруты /v1/history', () => {
   }
 
   /** Массовый архив `count` новых сделок от имени `who`; операция и её задача. */
-  async function archive(who: SignedInUser, count = 2) {
-    const ids = await seedDeals(count)
+  async function archive(who: SignedInUser, count = 2, ownerId = head.id) {
+    const ids = await seedDeals(count, ownerId)
     const job = await json<BulkJobSummary>(
       await who.call(app, 'POST', '/v1/bulk-jobs', {
         project: projectA,
@@ -374,6 +374,137 @@ describe('маршруты /v1/history', () => {
           404,
         ),
       ).toBe('UNDO_NOT_FOUND')
+    })
+
+    // Тикет crm-build/16: отчёт называет записи названиями, но только те, что смотрящий видит
+    // сам; запись вне охвата, без права «смотреть» и удалённая окончательно — title null.
+    it('строки отчёта — с названием записи; без доступа и удалённая окончательно — null', async () => {
+      const own = fullPermissions()
+      own.scopes.deals = { read: 'own', write: 'own' }
+      own.scopes.contacts = { read: 'own', write: 'own' }
+      // Без права «организации: смотреть» названия организаций нет.
+      own.actions.organizations = []
+      const roleId = await createRole(h, projectA, own)
+      const narrow = await h.signIn('user')
+      await h.addMember(projectA, narrow.id, 'head')
+      await h.owner
+        .updateTable('project_member')
+        .set({ role_id: roleId })
+        .where('project_id', '=', projectA)
+        .where('user_id', '=', narrow.id)
+        .execute()
+
+      const { ids, operationId } = await archive(narrow, 4, narrow.id)
+      const [visible, foreign, purged, merged] = ids as [string, string, string, string]
+      const started = await startUndo(narrow, operationId)
+      await run(started.bulkJobId)
+
+      const titleOf = async (id: string) =>
+        (
+          await h.owner
+            .selectFrom('deal')
+            .select('title')
+            .where('id', '=', id)
+            .executeTakeFirstOrThrow()
+        ).title
+      const visibleTitle = await titleOf(visible)
+      // Сделка перешла к коллеге — вне охвата «свои»; другая удалена окончательно.
+      await h.owner
+        .updateTable('deal')
+        .set({ owner_id: colleague.id })
+        .where('id', '=', foreign)
+        .execute()
+      const { primary_contact_id: visibleContact } = await h.owner
+        .selectFrom('deal')
+        .select('primary_contact_id')
+        .where('id', '=', visible)
+        .executeTakeFirstOrThrow()
+      await h.owner.deleteFrom('deal').where('id', '=', purged).execute()
+      // Слитая сделка скрыта для всех (тикет crm-intake/02) — и её название тоже.
+      await h.owner
+        .updateTable('deal')
+        .set({ merged_into_id: visible, merged_at: sql`now()` })
+        .where('id', '=', merged)
+        .execute()
+
+      // Контакт сделки в охвате, контакт без сделок и автора (вне охвата «свои»), организация и
+      // удалённая организация — строки отчёта того же отката.
+      const stray = await h.owner
+        .insertInto('contact')
+        .values({ project_id: projectA, first_name: 'Чужий', last_name: 'Контакт' })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      const organization = await h.owner
+        .insertInto('organization')
+        .values({ project_id: projectA, name: 'ТОВ Вигадана' })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      const goneOrganization = '00000000-0000-4000-9300-0000000000ff'
+      const extra: [string, string][] = [
+        ['contact', visibleContact ?? ''],
+        ['contact', stray.id],
+        ['organization', organization.id],
+        ['organization', goneOrganization],
+      ]
+      await h.owner
+        .insertInto('history_undo_item')
+        .values(
+          extra.map(([entityType, entityId]) => ({
+            project_id: projectA,
+            undo_id: started.undoId,
+            entity_type: entityType,
+            entity_id: entityId,
+            field: null,
+            outcome: 'reverted' as const,
+          })),
+        )
+        .execute()
+
+      const report = await json<UndoProgress>(
+        await narrow.call(app, 'GET', `/v1/history/undos/${started.undoId}`, { project: projectA }),
+      )
+      const titles = Object.fromEntries(
+        report.items.map((item) => [`${item.entityType}:${item.entityId}`, item.title]),
+      )
+      const contactName = await h.owner
+        .selectFrom('contact')
+        .select(['first_name', 'last_name'])
+        .where('id', '=', visibleContact ?? '')
+        .executeTakeFirstOrThrow()
+      expect(titles).toEqual({
+        [`deal:${visible}`]: visibleTitle,
+        [`deal:${foreign}`]: null,
+        [`deal:${purged}`]: null,
+        [`deal:${merged}`]: null,
+        [`contact:${visibleContact}`]: `${contactName.first_name} ${contactName.last_name}`,
+        [`contact:${stray.id}`]: null,
+        [`organization:${organization.id}`]: null,
+        [`organization:${goneOrganization}`]: null,
+      })
+
+      // Администратор видит всё: сделка коллеги и организация у него — с названием.
+      const asAdmin = await json<UndoProgress>(
+        await admin.call(app, 'GET', `/v1/history/undos/${started.undoId}`, { project: projectA }),
+      )
+      const adminTitle = (id: string) => asAdmin.items.find((item) => item.entityId === id)?.title
+      expect(adminTitle(foreign)).toBe(await titleOf(foreign))
+      expect(adminTitle(organization.id)).toBe('ТОВ Вигадана')
+      expect(adminTitle(purged)).toBeNull()
+      expect(adminTitle(merged)).toBeNull()
+
+      // Роль потеряла «смотреть» сделки и контакты — названий нет, хотя охват прежний.
+      const blind = structuredClone(own)
+      blind.actions.deals = []
+      blind.actions.contacts = []
+      await h.owner
+        .updateTable('role')
+        .set({ permissions: JSON.stringify(blind) })
+        .where('id', '=', roleId)
+        .execute()
+      const afterLoss = await json<UndoProgress>(
+        await narrow.call(app, 'GET', `/v1/history/undos/${started.undoId}`, { project: projectA }),
+      )
+      expect(afterLoss.items.map((item) => item.title)).toEqual(afterLoss.items.map(() => null))
     })
   })
 

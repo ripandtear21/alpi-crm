@@ -935,5 +935,51 @@ describe('запросы сделок по ключу API', () => {
       }
       expect(routes.sort()).toEqual([...OPEN_DEAL_ROUTES].sort())
     })
+
+    // Замечания владельца после ручной приёмки (тикет crm-build/16, пункты 3 и 4): описание
+    // говорит то, что API делает.
+    type Described = {
+      description?: string
+      requestBody?: {
+        content: Record<
+          string,
+          { schema: { properties: Record<string, { description?: string }> } }
+        >
+      }
+    }
+    async function document() {
+      const app = createApp({ auth: h.auth, db: h.appDb })
+      return json<{
+        info: { description: string }
+        paths: Record<string, Record<string, Described>>
+      }>(await app.request('http://localhost/v1/openapi.json'))
+    }
+
+    it('amount в PATCH /deals/{id} — только число: так сказано в описании, строка — 400', async () => {
+      const doc = await document()
+      const amount =
+        doc.paths['/deals/{id}']?.patch?.requestBody?.content['application/json']?.schema.properties
+          .amount
+      expect(amount?.description).toMatch(/числом/)
+      expect(amount?.description).toContain('"1500.00"')
+      expect(amount?.description).toContain('400')
+
+      const deal = await seedDeal()
+      const res = await full.api('PATCH', `/v1/deals/${deal}`, { body: { amount: '1500.00' } })
+      expect(res.status).toBe(400)
+    })
+
+    it('заметки ключом — POST /deals/{id}/notes; POST /v1/notes ключом — 403 API_KEY_NOT_ALLOWED', async () => {
+      const doc = await document()
+      const create = doc.paths['/deals/{id}/notes']?.post?.description ?? ''
+      expect(create).toContain('POST /v1/notes')
+      expect(create).toContain('API_KEY_NOT_ALLOWED')
+      expect(doc.info.description).toContain('POST /v1/notes')
+      expect(doc.info.description).toContain('API_KEY_NOT_ALLOWED')
+      expect(doc.info.description).toContain('POST /v1/deals/{id}/notes')
+
+      const res = await full.api('POST', '/v1/notes', { body: { text: 'Передзвонити' } })
+      expect([res.status, (await problemOf(res)).code]).toEqual([403, 'API_KEY_NOT_ALLOWED'])
+    })
   })
 })

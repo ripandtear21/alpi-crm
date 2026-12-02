@@ -181,7 +181,8 @@ test.describe
       const skipped = dialog.getByRole('region', { name: 'Пропустили' })
       await expect(skipped.getByRole('listitem')).toHaveCount(1)
       await expect(skipped).toContainText(
-        `Угода ${edited.slice(0, 8)} · архів — Змінено після операції`,
+        // Запись — названием, а не началом id (тикет crm-build/16).
+        `Угода «${TAG}: угода 1» · архів — Змінено після операції`,
       )
       await expect(
         dialog.getByRole('region', { name: 'Повернули' }).getByRole('listitem'),
@@ -295,14 +296,15 @@ test.describe
       })
       const skipped = dialog.getByRole('region', { name: 'Пропустили' })
       await expect(skipped).toContainText(
-        `Угода ${second.slice(0, 8)} · етап — Змінено після операції`,
+        `Угода «${TAG}: угода для ключа 2» · етап — Змінено після операції`,
       )
       await expect(skipped).toContainText(
-        `Контакт ${createdDeal.primaryContactId.slice(0, 8)} — Змінено після створення`,
+        `Контакт «Автоматичний Виправлений ${TAG}» — Змінено після створення`,
       )
       const reverted = dialog.getByRole('region', { name: 'Повернули' })
-      await expect(reverted).toContainText(`Угода ${createdDeal.id.slice(0, 8)}`)
-      await expect(reverted).toContainText(`Угода ${first.slice(0, 8)} · етап`)
+      // Созданная ключом сделка после отката в корзине — название видно, как в списке корзины.
+      await expect(reverted).toContainText(`Угода «${TAG}: угода з автоматизації»`)
+      await expect(reverted).toContainText(`Угода «${TAG}: угода для ключа 1» · етап`)
       await expect(reverted).toContainText('Нотатка')
 
       // Созданная ключом сделка — в корзине, этап первой сделки вернулся.

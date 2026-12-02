@@ -221,7 +221,7 @@ export const validationHook: Hook<any, any, any, any> = (result, c) => {
 
 const DESCRIPTION = `API Alpi CRM для внешней автоматизации (n8n, Make, свой сервис).
 
-- **Доступ** — ключ API проекта: \`Authorization: Bearer <секрет>\`. Ключ действует в своём проекте с правами своей роли.
+- **Доступ** — ключ API проекта: \`Authorization: Bearer <секрет>\`. Ключ действует в своём проекте с правами своей роли. Ключу открыты только маршруты этого описания; любой другой отвечает ключу 403 \`API_KEY_NOT_ALLOWED\` при любой роли. Например, \`POST /v1/notes\` ключу закрыт: заметку ключом создают у записи — \`POST /v1/deals/{id}/notes\` (так же у контактов и организаций).
 - **Формат** — JSON, \`application/json; charset=utf-8\`; время — ISO 8601 в UTC. В \`/api/v1\` изменения только добавляют поля и маршруты.
 - **Ошибки** — RFC 9457 (\`application/problem+json\`): \`type\`, \`title\`, \`status\`, \`code\` (машинный код), \`errors\` (ошибки полей: \`field\` — путь в теле, \`code\`, \`message\`). Ответ 500 подробностей не раскрывает: \`code: INTERNAL\`.
 - **Списки** — курсорные: \`?limit=\` (1–${PAGE_LIMIT_MAX}, по умолчанию ${PAGE_LIMIT_DEFAULT}) и \`?cursor=\`; ответ \`{ "data": [...], "next_cursor": "…" | null }\`. Курсор непрозрачный; неверный курсор — 400.

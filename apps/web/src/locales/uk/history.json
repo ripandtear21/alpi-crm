@@ -87,6 +87,7 @@
       "CONTACT_IN_TRASH": "основний контакт у кошику",
       "DEAL_NOT_FOUND": "угоду не знайдено"
     },
+    "titled": "{{entity}} «{{title}}»",
     "entity": {
       "deal": "Угода",
       "contact": "Контакт",
