@@ -1107,6 +1107,72 @@ export interface NotDuplicateTable {
   marked_at: ColumnType<Date, Date | string | undefined, never>
 }
 
+/**
+ * Тип задачи (migrations/0036_tasks.ts) — справочник проекта. Не удаляется: `archived_at`;
+ * архивный тип остаётся у старых задач. Название уникально без учёта регистра среди
+ * неархивных типов проекта.
+ */
+export interface TaskTypeTable {
+  id: Generated<string>
+  project_id: string
+  name: string
+  /** Ключ значка из TASK_TYPE_ICONS (@alpi/shared). */
+  icon: string
+  sort: ColumnType<number, number | undefined, number>
+  archived_at: Date | string | null
+  created_at: ColumnType<Date, Date | string | undefined, never>
+}
+
+/**
+ * Задача (migrations/0036_tasks.ts). Видна только в контексте своего проекта. Тип, ответственный,
+ * сделка, организация и ключ API — того же проекта (составные внешние ключи). Дата и время — в
+ * часовом поясе проекта; без `start_time` — задача на день. `deleted_at` — в корзине.
+ */
+export interface TaskTable {
+  id: Generated<string>
+  project_id: string
+  type_id: string
+  subject: string
+  /** date: читать как текст (to_char), иначе драйвер сдвинет её часовым поясом. */
+  start_date: string
+  /** time без пояса, 'HH:MM:SS'; null — задача на день. */
+  start_time: string | null
+  /** date, не раньше start_date. */
+  end_date: string
+  /** time без пояса; только вместе с `start_time`. */
+  end_time: string | null
+  /** TaskPriority (@alpi/shared); null — не задана. */
+  priority: string | null
+  /** TaskBusy (@alpi/shared). */
+  busy: ColumnType<string, string | undefined, string>
+  note: string | null
+  owner_id: string
+  deal_id: string | null
+  organization_id: string | null
+  done_at: Date | string | null
+  /** Кто отметил выполненной — пользователь; только вместе с `done_at`. */
+  done_by: string | null
+  /** TaskResult (@alpi/shared); только у выполненной. */
+  result: string | null
+  /** Автор — пользователь или ключ API: ровно одно из двух. */
+  created_by: ColumnType<string | null, string | null | undefined, never>
+  api_key_id: ColumnType<string | null, string | null | undefined, never>
+  created_at: ColumnType<Date, Date | string | undefined, never>
+  updated_at: Timestamp
+  deleted_at: Date | string | null
+  /** Кто положил в корзину: пользователь… */
+  deleted_by: string | null
+  /** …или ключ API; не вместе с `deleted_by`, только с `deleted_at`. */
+  deleted_by_api_key_id: string | null
+}
+
+/** Человек (контакт), привязанный к задаче; строки заменяются удалением и вставкой. */
+export interface TaskContactTable {
+  project_id: string
+  task_id: string
+  contact_id: string
+}
+
 export interface Database {
   project: ProjectTable
   project_member: ProjectMemberTable
@@ -1165,4 +1231,7 @@ export interface Database {
   history_operation_record: HistoryOperationRecordTable
   history_undo_item: HistoryUndoItemTable
   exchange_rate: ExchangeRateTable
+  task_type: TaskTypeTable
+  task: TaskTable
+  task_contact: TaskContactTable
 }

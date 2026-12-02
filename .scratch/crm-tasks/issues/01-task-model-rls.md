@@ -1,7 +1,8 @@
 # Таблицы задач и типов задач с изоляцией проектов
 
 Type: task
-Status: open
+Status: claimed 2026-12-02T23:14Z
+Branch: crm-tasks/01
 Risk: high
 Blocked by: —
 Source: .scratch/crm-build/issues/09-tasks-epic-scope.md (Ответы владельца (2026-12-02), пункты 2, 3, 13); .scratch/crm-tasks/spec.md («Модель данных», «Решено без владельца — подтвердить»); .scratch/crm-mvp/issues/08-activities.md
