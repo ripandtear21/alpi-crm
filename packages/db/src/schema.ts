@@ -408,6 +408,11 @@ export interface ChangeLogTable {
    * (apps/api/src/history): при вставке не передаётся, не меняется.
    */
   operation_id: ColumnType<string | null, never, never>
+  /**
+   * Время вставки строки (clock_timestamp(), migrations/0032_history_undo.ts), а не начала
+   * транзакции, как `occurred_at`: по нему откат упорядочивает правки поля. У строк до 0032 — null.
+   */
+  recorded_at: ColumnType<Date | null, never, never>
 }
 
 /** Вид операции: массовая операция, изменяющий запрос ключа API, откат. */
@@ -433,8 +438,11 @@ export interface HistoryOperationTable {
   finished_at: ColumnType<Date | null, never, Date | string>
   /** До какого момента операцию можно откатить: конец + 30 дней. */
   undo_until: ColumnType<Date | null, never, Date | string>
-  /** Откат, который её отменил (внешний ключ — только на операцию вида `undo`). */
-  undone_by: ColumnType<string | null, never, string>
+  /**
+   * Откат, который её отменил (внешний ключ — только на операцию вида `undo`); снимается, если
+   * этот откат остановлен целиком (apps/api/src/bulk/runner.ts, failBulkJob).
+   */
+  undone_by: ColumnType<string | null, never, string | null>
   /** 'undo' при `undone_by`, иначе null: вычисляемый столбец для внешнего ключа. */
   undone_by_kind: ColumnType<'undo' | null, never, never>
   /** Что откатывает откат: операция… */
@@ -471,6 +479,39 @@ export interface HistoryOperationRecordTable {
   operation_id: string
   entity_type: string
   entity_id: string
+}
+
+/** Итог по записи или полю в отчёте отката. */
+export type HistoryUndoOutcome = 'reverted' | 'skipped'
+
+/**
+ * Строка отчёта отката (migrations/0032_history_undo.ts): запись (`field` null) или поле, итог,
+ * причина пропуска (коды — packages/shared/src/history). Только добавляется, хранится без срока.
+ */
+export interface HistoryUndoItemTable {
+  id: Generated<string>
+  project_id: string
+  /** Откат: операция вида `undo`. */
+  undo_id: string
+  undo_kind: ColumnType<'undo', never, never>
+  entity_type: string
+  entity_id: string
+  /** Поле в именах API; null — вся запись. */
+  field: string | null
+  outcome: HistoryUndoOutcome
+  /** Причина пропуска (UNDO_SKIP_REASONS); null у вернувшегося. */
+  reason: string | null
+  /** Код отказа у REFUSED. */
+  detail: string | null
+  /** Более поздняя правка (CHANGED_AFTER, CHANGED_AFTER_CREATE): строка истории, время, автор. */
+  later_change_id: string | null
+  later_at: Date | string | null
+  later_actor_id: string | null
+  later_api_key_id: string | null
+  later_intake_source_id: string | null
+  /** Оставшаяся запись после слияния (MERGED). */
+  merged_into_id: string | null
+  created_at: ColumnType<Date, never, never>
 }
 
 /**
@@ -1092,4 +1133,5 @@ export interface Database {
   history_operation: HistoryOperationTable
   history_operation_created: HistoryOperationCreatedTable
   history_operation_record: HistoryOperationRecordTable
+  history_undo_item: HistoryUndoItemTable
 }

@@ -6,6 +6,9 @@ import type { BulkActionRegistry } from './bulk/registry.ts'
 import { readApiEnv } from './config.ts'
 import { DEAL_BULK_REGISTRY } from './deals/bulk.ts'
 import { TRANSFER_DEALS_ACTION, transferDeals } from './deals/transfer.ts'
+import { HISTORY_UNDO_ACTION, undoBulkAction } from './history/undo/action.ts'
+import { RECORD_UNDO_PARTS } from './history/undo/records.ts'
+import { buildUndoRegistry } from './history/undo/registry.ts'
 import { startJobs } from './jobs/jobs.ts'
 import { stopApi } from './jobs/shutdown.ts'
 import { localDiskStorage } from './storage/storage.ts'
@@ -28,9 +31,16 @@ const auth = createAuth({
 // Фоновые задачи — в процессе API, той же ролью приложения (apps/api/src/jobs/jobs.ts).
 // Реестр массовых действий (bulk/registry.ts): код «раздел.действие» → действие.
 // Действия списка сделок (тикет 12) — deals/bulk.ts.
+// Обработчики отката операций истории (тикет crm-history/03, history/undo/registry.ts): части
+// по видам записей. Первыми — основы записей с корзиной (records.ts); сюда же добавляют свои
+// части тикет crm-history/04 (поля сделок массовых действий, history/bulk-undo/) и тикет
+// crm-history/05 (созданное ключом, history/key-undo/).
+const undoHandlers = buildUndoRegistry([...RECORD_UNDO_PARTS])
 const bulkActions: BulkActionRegistry = new Map([
   [TRANSFER_DEALS_ACTION, transferDeals],
   ...DEAL_BULK_REGISTRY,
+  // Откат — внутреннее действие: запускает движок отката, не POST /v1/bulk-jobs.
+  [HISTORY_UNDO_ACTION, undoBulkAction(undoHandlers)],
 ])
 // Доставка событий на адреса автоматизации (тикет crm-api/06): ключ шифрования секретов подписи
 // и разрешение http/localhost (только тесты; в production API с ним не запускается, config.ts).

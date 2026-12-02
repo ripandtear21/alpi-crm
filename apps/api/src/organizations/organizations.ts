@@ -124,7 +124,7 @@ function parseInput(body: Record<string, unknown>, create: boolean): Result<Orga
   return ok(input)
 }
 
-interface OrganizationContext extends ChangeAuthor {
+export interface OrganizationContext extends ChangeAuthor {
   ip: string | null
   /** Права роли: какие группы полей видны и меняются (fields/access.ts). */
   permissions: RolePermissions
@@ -214,7 +214,11 @@ async function updateOrganization(
   return ok(after)
 }
 
-async function trashOrganization(ctx: OrganizationContext, id: string): Promise<Result<null>> {
+/** В корзину. Зовут маршрут и движок отката (history/undo/records.ts). */
+export async function trashOrganization(
+  ctx: OrganizationContext,
+  id: string,
+): Promise<Result<null>> {
   const row = await lockOrganization(ctx.db, id)
   if (!row || row.deleted_at !== null) return refuse(404, 'ORGANIZATION_NOT_FOUND')
   const { deleted_at } = await ctx.db

@@ -7,6 +7,7 @@ import {
   type BulkAction,
   type BulkActionRegistry,
   type BulkContext,
+  type BulkJobInfo,
   BulkRecordError,
   BulkSelectionError,
   bulkAllowed,
@@ -20,6 +21,10 @@ import {
 // Операция истории (тикет crm-history/01): каждая порция кладёт описание операции `bulk` с одним
 // id на всю массовую операцию; строки истории и созданное в порции получают этот id (триггеры
 // migrations/0031). Конец операции ставится вместе с концом массовой операции (`done`, `failed`).
+//
+// Откат операций (тикет crm-history/03, history/undo/action.ts) — тоже массовое действие: оно
+// описывает себя операцией `undo` (`operation`), отклонённые по правам записи пишет в свой отчёт
+// (`denied`) и после последней порции пишет итог в журнал (`finish`).
 
 /** Сообщение очереди: какая операция какого проекта. */
 export interface BulkJobMessage {
@@ -89,19 +94,39 @@ export async function runBulkJob(
 /**
  * Останавливает операцию целиком; законченную (`done`, `failed`) не трогает. Операция истории,
  * если порции успели что-то записать, закрывается: откатить можно то, что успели сделать.
+ *
+ * Остановленный откат (тикет crm-history/03, `history.undo`) снимает свою пометку `undone_by` с
+ * откатываемых операций: их можно откатить снова и доделать. Что первый откат успел вернуть,
+ * повторный увидит как более позднюю правку другой операции и не тронет (решено без владельца —
+ * подтвердить). Пометка снимается под блокировкой строк операций: одновременный новый запуск
+ * отката ждёт и видит уже снятую.
  */
 export async function failBulkJob(
   trx: Transaction<Database>,
   bulkJobId: string,
   failure: BulkJobFailure,
 ): Promise<void> {
-  await trx
+  const stopped = await trx
     .updateTable('bulk_job')
     .set({ status: 'failed', failure, finished_at: sql`now()` })
     .where('id', '=', bulkJobId)
     .where('status', 'in', ['queued', 'running'])
-    .execute()
+    .returning('id')
+    .executeTakeFirst()
   await closeOperation(trx, { bulkJobId })
+  if (stopped) {
+    await trx
+      .updateTable('history_operation')
+      .set({ undone_by: null })
+      .where('undone_by', 'in', (eb) =>
+        eb
+          .selectFrom('history_operation as undo')
+          .select('undo.id')
+          .where('undo.bulk_job_id', '=', bulkJobId)
+          .where('undo.kind', '=', 'undo'),
+      )
+      .execute()
+  }
 }
 
 /** Разворачивает выбор в список записей при первом запуске; null — делать нечего. */
@@ -194,12 +219,24 @@ async function runPortion(
     await failBulkJob(trx, job.id, 'INITIATOR_BANNED')
     return false
   }
-  await describeOperation(trx, {
-    kind: 'bulk',
-    id: await bulkOperationId(trx, job.id),
+  const info: BulkJobInfo = {
     bulkJobId: job.id,
-    actorId: job.initiator_id,
-  })
+    projectId: job.project_id,
+    initiatorId: job.initiator_id,
+    params: job.params,
+  }
+  // Откат (тикет crm-history/03) описывает себя операцией `undo`, остальные — `bulk`.
+  await describeOperation(
+    trx,
+    action.operation
+      ? await action.operation(trx, info)
+      : {
+          kind: 'bulk',
+          id: await bulkOperationId(trx, job.id),
+          bulkJobId: job.id,
+          actorId: job.initiator_id,
+        },
+  )
   const portion = job.portion ?? []
   const errors: { position: number; record_id: string; code: string; message: string | null }[] = []
   const fail = (index: number, code: string, message: string | null = null) => {
@@ -217,16 +254,22 @@ async function runPortion(
 
   // Права — по текущей роли инициатора: роль могли сменить или участие отключить.
   const access = await loadMemberAccess(trx, job.initiator_id)
+  // Отклонённые записи действие с `denied` записывает само (откат — в свой отчёт).
   if (!access || !allowed(access, action)) {
-    portion.forEach((_, i) => {
-      fail(i, 'PERMISSION_DENIED')
-    })
+    if (action.denied) await action.denied(trx, portion, 'PERMISSION_DENIED', info)
+    else {
+      portion.forEach((_, i) => {
+        fail(i, 'PERMISSION_DENIED')
+      })
+    }
   } else {
     const ctx = await context(trx, job, access)
     const inScope = await action.inScope(trx, portion, ctx)
+    const outOfScope: string[] = []
     for (const [i, id] of portion.entries()) {
       if (!inScope.has(id)) {
-        fail(i, 'OUT_OF_SCOPE')
+        if (action.denied) outOfScope.push(id)
+        else fail(i, 'OUT_OF_SCOPE')
         continue
       }
       // Точка сохранения на запись: ошибка откатывает только её изменения.
@@ -245,6 +288,7 @@ async function runPortion(
       }
       await sql`release savepoint bulk_record`.execute(trx)
     }
+    if (outOfScope.length > 0) await action.denied?.(trx, outOfScope, 'OUT_OF_SCOPE', info)
   }
 
   if (errors.length > 0) {
@@ -264,7 +308,10 @@ async function runPortion(
     }))
     .where('id', '=', job.id)
     .execute()
-  if (finished) await closeOperation(trx, { bulkJobId: job.id })
+  if (finished) {
+    await action.finish?.(trx, info)
+    await closeOperation(trx, { bulkJobId: job.id })
+  }
   return !finished
 }
 

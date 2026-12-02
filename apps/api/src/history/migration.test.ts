@@ -22,7 +22,7 @@ describe('миграция 0031_history_operation', () => {
 
   it('применяется на чистую базу и откатывается: таблиц, столбца, функций и триггеров не остаётся', async () => {
     const applied = await migrateToLatest(db)
-    expect(applied.at(-1)?.migrationName).toBe('0031_history_operation')
+    expect(applied.map((r) => r.migrationName)).toContain('0031_history_operation')
     expect(await historyObjects(db)).toEqual({
       tables: ['history_operation', 'history_operation_created', 'history_operation_record'],
       column: true,
@@ -42,10 +42,13 @@ describe('миграция 0031_history_operation', () => {
       ],
     })
 
+    // Сначала откатываются более поздние миграции (0032 — отчёт отката, тикет crm-history/03).
     const down = await createMigrator(db).migrateTo('0030_webinar_views')
     expect(down.error).toBeUndefined()
-    expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
-      ['0031_history_operation', 'Down', 'Success'],
+    expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toContainEqual([
+      '0031_history_operation',
+      'Down',
+      'Success',
     ])
     expect(await historyObjects(db)).toEqual({
       tables: [],
@@ -55,8 +58,9 @@ describe('миграция 0031_history_operation', () => {
     })
 
     const again = await migrateToLatest(db)
-    expect(again.map((r) => [r.migrationName, r.status])).toEqual([
-      ['0031_history_operation', 'Success'],
+    expect(again.map((r) => [r.migrationName, r.status])).toContainEqual([
+      '0031_history_operation',
+      'Success',
     ])
   })
 })

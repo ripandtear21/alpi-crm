@@ -724,9 +724,10 @@ function confirmed(records: DependentRecord[], confirm: readonly string[] | null
 /**
  * В корзину: контакт и то, что удаляется вместе с ним (ContactDependents). Есть зависимые
  * записи — нужен `confirm` с их id; без него — 409 CONTACT_HAS_DEALS со списком, ничего не
- * удаляется. Зависимые, которые пользователь удалить не может, — 403.
+ * удаляется. Зависимые, которые пользователь удалить не может, — 403. Зовут маршрут и движок
+ * отката (history/undo/records.ts, без `confirm`: контакт с живыми сделками не трогается).
  */
-async function trashContact(
+export async function trashContact(
   ctx: ContactContext,
   id: string,
   confirm: readonly string[] | null,
