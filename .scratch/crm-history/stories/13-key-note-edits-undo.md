@@ -132,3 +132,43 @@ Code: `apps/web/src/locales/uk/history.json:99-104` · key lines: 104
 3. Какое право нужно, чтобы откат вернул заметку из корзины, и откуда оно берётся?
    - Ответ: «изменять» запись заметки в охвате — его проверяет `inScope` движка. И ещё «корзина: изменять» — его проверяет сам обработчик, как маршрут restore. Без второго права откат отказывает с `PERMISSION_DENIED`, в отчёте это `NO_PERMISSION`.
    - Строки: `apps/api/src/history/key-undo/parts.ts:192-193`
+
+## 9. Что нашёл review и что осталось
+
+> VERIFIED
+> Consider: none
+> Noted: [low] правило «создано и убрано в корзину самими откатываемыми операциями → reverted без действия» (apps/api/src/history/undo/engine.ts:516-527) действует для всех видов записей, отдельного теста на сделку нет; [low] отдельного теста изоляции проектов для отката заметок нет — защиту даёт RLS (packages/db/migrations/0012_notes_files.ts:81-87), PR её не меняет
+> Dismissed: none
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 42651 + 84166 = 126817
+>
+> Could not verify: полный pnpm test сам не запускал (подтверждает CI 46946770546); мутанты engine.ts:520 и parts.ts:192 не повторял; запуски CI pull_request 46947244674 (отменён) и 46947955093 (идёт) не оценивал.
+
+Code: `apps/api/src/history/undo/engine.ts:516-527` · key lines: 516
+
+```ts
+    // В корзине из-за самих откатываемых операций: `deletedAt` есть в их строках, и после них по
+    // нему никто не правил. Изменённой записи поле вернёт обработчик; созданная уже там, куда её
+    // убрал бы откат, — «повернуто» без действия (тикет crm-history/13).
+    const trashedByOps = fields.has('deletedAt') && !fieldConflicts.has('deletedAt')
+    if (state.kind === 'trashed' && !trashedByOps) {
+      plans.push(none([skipWhole(ref, 'TRASHED_AFTER')]))
+      continue
+    }
+    if (createdAt && state.kind === 'trashed') {
+      plans.push(none([item(ref, null, { outcome: 'reverted', reason: null })]))
+      continue
+    }
+```
+
+Code: `packages/db/migrations/0012_notes_files.ts:81-87` · key lines: 81
+
+```ts
+  for (const table of projectTables) {
+    await sql`alter table ${sql.table(table)} enable row level security`.execute(db)
+    await sql`
+      create policy project_isolation on ${sql.table(table)}
+        using (project_id = nullif(current_setting('app.project_id', true), '')::uuid)
+        with check (project_id = nullif(current_setting('app.project_id', true), '')::uuid)
+    `.execute(db)
+```

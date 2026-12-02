@@ -1,7 +1,8 @@
 # Откат правок и удалений заметок ключом за период
 
 Type: task
-Status: claimed 2026-12-02T18:29Z
+Status: done 2026-12-02T19:22Z
+PR: #89
 Branch: crm-history/13
 Risk: high
 Blocked by: 11, 12
@@ -31,20 +32,28 @@ Source: .scratch/crm-history/spec.md («Ответы владельца (2026-12
 
 - [ ] Тест: ключ в периоде дважды переписал свою старую заметку — после отката текст до первой правки, в истории заметки строка `text` с автором-администратором и `operation_id` отката.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/key-undo/key-undo.test.ts` exit 0 · mac - · 55082f5
+  - evidence: review pass · PR #89 · - - · 5d5b9bebf0d012830195d6a0022d2b9d1471acb5
 - [ ] Тест: ключ в периоде удалил свою старую заметку — после отката она снова в ленте записи, не в корзине; в истории `deletedAt` от отката.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/key-undo/key-undo.test.ts` exit 0 · mac - · 55082f5
+  - evidence: review pass · PR #89 · - - · 5d5b9bebf0d012830195d6a0022d2b9d1471acb5
 - [ ] Тест «после меняли — не трогаем»: (а) заметку, которую ключ удалил в периоде, человек вернул из корзины — `deletedAt` «змінено після операції» с автором-пользователем; (б) заметку, которую ключ переписал в периоде, тот же ключ переписал после конца периода — текст не тронут, «змінено після операції»; (в) переписанную ключом заметку потом удалили по сессии — «видалено остаточно».
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/key-undo/key-undo.test.ts` exit 0 · mac - · 55082f5
+  - evidence: review pass · PR #89 · - - · 5d5b9bebf0d012830195d6a0022d2b9d1471acb5
 - [ ] Тест: заметку ключ создал и потом переписал в периоде — откат кладёт её в корзину, одна строка `reverted` без строк полей; созданную в периоде и переписанную после периода — «змінено після створення» (правило тикета 11).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/key-undo/key-undo.test.ts` exit 0 · mac - · 55082f5
+  - evidence: review pass · PR #89 · - - · 5d5b9bebf0d012830195d6a0022d2b9d1471acb5
 - [ ] Тест (`key-undo.test.ts:684` без временного ожидания тикета 12): заметку ключ создал и удалил в периоде — одна строка `{ field: null, outcome: 'reverted', reason: null }`, заметка в корзине, отказа обработчика нет; в предпросмотре и итоге она среди вернувшихся, не среди пропущенных. Красный на мутанте: если вернуть условие `createdAt ||` в проверке корзины (`engine.ts:509-513`), тест даёт `TRASHED_AFTER` и падает (проверено один раз, результат записан в «Результат»).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/key-undo/key-undo.test.ts` exit 0, на мутанте createdAt exit 1 · mac - · 55082f5
+  - evidence: review pass · PR #89 · - - · 5d5b9bebf0d012830195d6a0022d2b9d1471acb5
 - [ ] Тест прав: у откатывающего нет права на запись заметки — `NO_PERMISSION`, текст и корзина не тронуты.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/key-undo/key-undo.test.ts` exit 0 · mac - · 55082f5
+  - evidence: review pass · PR #89 · - - · 5d5b9bebf0d012830195d6a0022d2b9d1471acb5
 - [ ] Тест красный на мутанте защиты: если откат перестаёт проверять правки после операции у заметки (конфликт поля не учитывается), тест (а) и (б) падают (проверено один раз, результат записан в «Результат»).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/key-undo/key-undo.test.ts` exit 0, на мутанте конфликта поля exit 1 на (а) и (б) · mac - · 55082f5
+  - evidence: review pass · PR #89 · - - · 5d5b9bebf0d012830195d6a0022d2b9d1471acb5
 - [ ] `pnpm verify` зелёный.
   - evidence: test-run pass · `pnpm test` exit 0 (1581 tests), `biome check .` exit 0, `gate fast` (lint, typecheck) exit 0 · mac - · 55082f5
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/46947955093 · ci - · 5d5b9bebf0d012830195d6a0022d2b9d1471acb5
 
 Проверка: нужна линза безопасности (`security`) — откат меняет текст чужих заметок по выбору периода.
 
