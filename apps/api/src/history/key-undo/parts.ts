@@ -20,24 +20,26 @@ import {
   UndoRefusal,
 } from '../undo/registry.ts'
 
-// Части обработчиков движка отката для отката ключа за период (тикет crm-history/05;
+// Части обработчиков движка отката для отката ключа за период (тикеты crm-history/05, 11;
 // .scratch/crm-history/spec.md, «Как идёт откат», «Откат изменений ключа за период»; пункты 2,
-// 13 решений владельца). Движок (history/undo/engine.ts) сам решает, что созданное операциями
-// ключа убрать, а что не трогать; части дают ему виды записей, которых нет в основе
-// (undo/records.ts):
+// 13 решений владельца и ответ 1 от 2026-12-02). Движок (history/undo/engine.ts) сам решает, что
+// созданное операциями ключа убрать, а что не трогать; части дают ему виды записей, которых нет в
+// основе (undo/records.ts), и правки созданного сверх его строк истории (editAfter). Правка —
+// от любого автора (человек, другой ключ, тот же ключ вне периода, источник регистраций, массовая
+// операция, другой откат), кроме откатываемых операций и самого отката:
 //
 // - заметка и файл — в корзину тикета 02 (trash/attached.ts); право — право на запись, к которой
 //   они прикреплены, для того же действия (убрать — «удалять», как удаление чужой заметки);
 // - строка товаров — удаляется, как удаление строки руками (deals/lines.ts, removeLine): с
 //   историей `products` сделки от имени того, кто откатывает; право — «сделки: изменять» и
-//   охват сделки; правка человеком — строка истории `products` этой сделки с его авторством
-//   (решено без владельца — подтвердить);
-// - сделка — правка человеком после создания сверх её строк истории: заметка или файл,
-//   добавленные человеком (строки товаров — уже строки истории `products` сделки).
+//   охват сделки; правка — строка истории `products` этой сделки (решено без владельца —
+//   подтвердить);
+// - сделка, контакт, организация — заметка или файл, добавленные к ним после создания (строки
+//   товаров сделки — уже строки истории `products`); сделка и контакт — ещё регистрация,
+//   привязанная к ним: приём регистраций (intake/process.ts) пишет её без строки истории записи.
 //
-// Заметку, созданную ключом, человек править не может: менять заметку может только её автор
-// (notes/notes.ts, ownedBy), а автор здесь — ключ. Поэтому правки человеком у заметки не ищутся
-// (правило «текст правили по сессии после создания» — решено без владельца, подтвердить).
+// Заметку, созданную ключом, может менять только её автор (notes/notes.ts, ownedBy) — сам ключ;
+// его правка после периода — строка истории заметки, её движок видит сам.
 //
 // Блокировки — как у маршрутов: строка записи (сделки, контакта, организации) до строки
 // заметки, файла или строки товаров (notes/notes.ts, ownNote; слияние держит записи FOR UPDATE и
@@ -168,31 +170,50 @@ function dealContext(trx: Transaction<Database>, ctx: UndoContext): DealContext 
   }
 }
 
-/** Самая поздняя строка истории `products` сделки `dealId` от человека после `since`. */
-async function humanLinesEdit(
+/** Правка из запроса: время и автор — пользователь, ключ API или источник регистраций. */
+interface EditRow {
+  at: Date
+  actor_id: string | null
+  api_key_id: string | null
+  intake_source_id: string | null
+}
+
+const laterEdit = (row: EditRow | undefined): UndoLaterEdit | null =>
+  row
+    ? {
+        at: new Date(row.at).toISOString(),
+        actorId: row.actor_id,
+        apiKeyId: row.api_key_id,
+        intakeSourceId: row.intake_source_id,
+      }
+    : null
+
+/** Операция `column` — не из `operationIds` (null — правка вне операции: по сессии, приём). */
+const notAmong = (column: string, operationIds: readonly string[]) =>
+  sql<boolean>`(${sql.ref(column)} is null or not ${sql.ref(column)} = any(${[...operationIds]}::uuid[]))`
+
+/**
+ * Самая поздняя строка истории `products` сделки `dealId` после `since` от любого автора, кроме
+ * операций `operationIds`.
+ */
+async function linesEdit(
   trx: Transaction<Database>,
   dealId: string,
   since: Date,
+  operationIds: readonly string[],
 ): Promise<UndoLaterEdit | null> {
   // «После» — по времени вставки строки истории, как у движка (engine.ts, planGroup).
-  const { rows } = await sql<{ at: Date; actor_id: string }>`
-    select coalesce(recorded_at, occurred_at) as at, actor_id
+  const { rows } = await sql<EditRow>`
+    select coalesce(recorded_at, occurred_at) as at, actor_id,
+      actor_api_key_id as api_key_id, actor_intake_source_id as intake_source_id
     from change_log
     where entity_type = 'deal' and entity_id = ${dealId} and field = 'products'
-      and actor_id is not null and operation_id is null
+      and ${notAmong('operation_id', operationIds)}
       and coalesce(recorded_at, occurred_at) > ${since}
     order by coalesce(recorded_at, occurred_at) desc
     limit 1
   `.execute(trx)
-  const row = rows[0]
-  return row
-    ? {
-        at: new Date(row.at).toISOString(),
-        actorId: row.actor_id,
-        apiKeyId: null,
-        intakeSourceId: null,
-      }
-    : null
+  return laterEdit(rows[0])
 }
 
 export const DEAL_PRODUCT_UNDO_BASE: UndoHandlerPart = {
@@ -224,45 +245,57 @@ export const DEAL_PRODUCT_UNDO_BASE: UndoHandlerPart = {
     if (!line) throw new UndoRefusal('LINE_NOT_FOUND')
     refused(await removeLine(dealContext(trx, ctx), line.deal_id, id))
   },
-  async humanEditAfter(trx, id, since) {
+  async editAfter(trx, id, since, operationIds) {
     const line = await lineRows(trx, [id]).executeTakeFirst()
-    return line ? humanLinesEdit(trx, line.deal_id, since) : null
+    return line ? linesEdit(trx, line.deal_id, since, operationIds) : null
   },
 }
 
 /**
- * Сделка: самая поздняя заметка или файл, добавленные к ней человеком (автор-пользователь, не
- * созданные операцией — массовой, ключа, откатом). Без отсечки по времени: вложение к сделке,
- * созданной операцией, появилось только после неё, даже если его транзакция началась раньше.
+ * Записи вида `type` — самая поздняя правка сверх её строк истории: заметка или файл, добавленные
+ * к ней кем угодно, кроме операций `operationIds` (их созданное — в history_operation_created), и
+ * у сделки и контакта — привязанная к ним регистрация (приём регистраций пишет её без строки
+ * истории записи и без операции). Без отсечки по времени: вложение к записи, созданной операцией,
+ * появилось только после неё, даже если его транзакция началась раньше; перенесённое слиянием —
+ * тоже чужое.
  */
-export const DEAL_HUMAN_EDITS: UndoHandlerPart = {
-  entityType: 'deal',
-  async humanEditAfter(trx, id) {
-    const { rows } = await sql<{ at: Date; actor_id: string }>`
-      select a.created_at as at, a.author_id as actor_id
-      from (
-        select 'note' as kind, id, created_at, author_id from note
-          where deal_id = ${id} and author_id is not null
-        union all
-        select 'file' as kind, id, created_at, author_id from file where deal_id = ${id}
-      ) a
-      where not exists (
+function attachedEdits(type: EntityType): UndoHandlerPart {
+  const column = ENTITY_COLUMN[type]
+  return {
+    entityType: type,
+    async editAfter(trx, id, _since, operationIds) {
+      const ops = sql`${[...operationIds]}::uuid[]`
+      const notCreatedBy = (kind: AttachedType, alias: string) => sql`not exists (
         select 1 from history_operation_created h
-        where h.entity_type = a.kind and h.entity_id = a.id
-      )
-      order by a.created_at desc
-      limit 1
-    `.execute(trx)
-    const row = rows[0]
-    return row
-      ? {
-          at: new Date(row.at).toISOString(),
-          actorId: row.actor_id,
-          apiKeyId: null,
-          intakeSourceId: null,
-        }
-      : null
-  },
+        where h.entity_type = ${kind} and h.entity_id = ${sql.ref(`${alias}.id`)}
+          and h.operation_id = any(${ops})
+      )`
+      // Регистрации — только у сделки и контакта: у организации их нет.
+      const registrations =
+        type === 'organization'
+          ? sql``
+          : sql`union all
+            select r.created_at, null, null, r.intake_source_id::text
+            from registration r where ${sql.ref(`r.${column}`)} = ${id}`
+      const { rows } = await sql<EditRow>`
+        select a.at, a.actor_id, a.api_key_id, a.intake_source_id
+        from (
+          select n.created_at as at, n.author_id::text as actor_id,
+            n.author_api_key_id::text as api_key_id, null::text as intake_source_id
+          from note n
+          where ${sql.ref(`n.${column}`)} = ${id} and ${notCreatedBy('note', 'n')}
+          union all
+          select f.created_at, f.author_id::text, null, null
+          from file f
+          where ${sql.ref(`f.${column}`)} = ${id} and ${notCreatedBy('file', 'f')}
+          ${registrations}
+        ) a
+        order by a.at desc
+        limit 1
+      `.execute(trx)
+      return laterEdit(rows[0])
+    },
+  }
 }
 
 /** Части отката ключа за период: в общий реестр приложения (bulk-undo/registry.ts). */
@@ -270,5 +303,5 @@ export const KEY_UNDO_PARTS: readonly UndoHandlerPart[] = [
   NOTE_UNDO_BASE,
   FILE_UNDO_BASE,
   DEAL_PRODUCT_UNDO_BASE,
-  DEAL_HUMAN_EDITS,
+  ...ENTITY_TYPES.map(attachedEdits),
 ]

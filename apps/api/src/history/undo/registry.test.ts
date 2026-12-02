@@ -38,7 +38,7 @@ function fieldsPart(
     },
     ...(humanAt
       ? {
-          humanEditAfter: async () => ({
+          editAfter: async () => ({
             at: humanAt,
             actorId: `u-${humanAt}`,
             apiKeyId: null,
@@ -86,7 +86,7 @@ describe('сборка реестра обработчиков отката', ()
       fieldsPart(['a'], [], '2026-01-01T00:00:00.000Z'),
       fieldsPart(['b'], [], '2026-02-01T00:00:00.000Z'),
     ])
-    const edit = await registry.get('deal')?.humanEditAfter?.(trx, 'id', new Date(0))
+    const edit = await registry.get('deal')?.editAfter?.(trx, 'id', new Date(0), [])
     expect(edit?.actorId).toBe('u-2026-02-01T00:00:00.000Z')
   })
 
