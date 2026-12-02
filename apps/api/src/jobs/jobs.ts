@@ -27,6 +27,8 @@ import { FIELD_PURGE_BATCH_SIZE, type FieldPurgeMessage, purgeField } from '../f
 import { FIELD_RETYPE_BATCH_SIZE, type FieldRetypeMessage, retypeField } from '../fields/retype.ts'
 import { type InboundReplayMessage, replayInbound } from '../intake/replay.ts'
 import { failInboundReplay } from '../intake/replay-status.ts'
+import { todayIn } from '../rates/dates.ts'
+import { loadNbuRates } from '../rates/load.ts'
 import { purgeTrash, type TrashRegistry } from '../trash/purge.ts'
 import {
   buildFieldIndex,
@@ -75,9 +77,12 @@ import { purgeWebhookLog } from './webhook-purge.ts'
 //   задачу ставит изменение записи той же транзакцией (duplicates/queue.ts);
 // - duplicate-nightly — ежедневно: все пары дублей каждого проекта заново (duplicates/finder.ts).
 //   Надсмотрщик пишет только пары дублей.
+// - rates-nbu — дважды в день: курсы НБУ по датам (rates/load.ts, тикет crm-rates/01), от
+//   последней загруженной даты до завтра. Общий справочник, без withProject; сбой НБУ — ошибка
+//   задачи, pg-boss повторяет.
 // Обработчики событий и доставки работают в withProject проекта из задачи.
 // Задачи по расписанию трогают только корзину, журнал входов, ответы Idempotency-Key, журнал
-// доставки, журнал входящих и пары дублей и никогда не меняют сделки (ADR 0003).
+// доставки, журнал входящих, пары дублей и курсы НБУ и никогда не меняют сделки (ADR 0003).
 
 /** Схема таблиц pg-boss; та же константа — в packages/db/migrations/0007_jobs_bulk.ts. */
 export const PGBOSS_SCHEMA = 'pgboss'
@@ -106,9 +111,11 @@ export const QUEUES = {
    */
   inboundReplayDead: 'inbound-replay-dead',
   duplicateNightly: 'duplicate-nightly',
+  /** Курсы НБУ по датам (rates/load.ts, тикет crm-rates/01): дважды в день по расписанию. */
+  ratesNbu: 'rates-nbu',
 } as const
 
-/** Время расписания — киевское: ночью, когда в CRM никто не работает. */
+/** Время расписания — киевское; очистки — ночью, когда в CRM никто не работает. */
 const TIMEZONE = 'Europe/Kyiv'
 const TRASH_PURGE_CRON = '0 3 * * *'
 const SIGN_IN_PURGE_CRON = '30 3 * * *'
@@ -116,6 +123,14 @@ const IDEMPOTENCY_PURGE_CRON = '45 3 * * *'
 const WEBHOOK_PURGE_CRON = '0 4 * * *'
 const INBOUND_PURGE_CRON = '15 4 * * *'
 const DUPLICATE_NIGHTLY_CRON = '30 4 * * *'
+/**
+ * Курсы НБУ: в 16:30 — после того как НБУ установил курс на следующий рабочий день, в 09:00 —
+ * повтор, если вчерашняя загрузка не удалась. Два расписания одной очереди различает ключ.
+ */
+const RATES_NBU_SCHEDULES = [
+  { key: 'afternoon', cron: '30 16 * * *' },
+  { key: 'morning', cron: '0 9 * * *' },
+] as const
 
 /**
  * Доставок одновременно в процессе: медленный адрес (до 15 с на попытку) не задерживает
@@ -162,6 +177,11 @@ export interface JobsOptions {
   webhooks?: WebhookDeliveryOptions
   /** Повторы доставки; по умолчанию WEBHOOK_DELIVER_QUEUE_OPTIONS. Тесты укорачивают паузы. */
   webhookQueue?: DeliverQueueOptions
+  /**
+   * fetch загрузки курсов НБУ (задача rates-nbu); по умолчанию глобальный. Тесты подставляют свой:
+   * сеть в тестах не ходит.
+   */
+  ratesFetch?: typeof fetch
 }
 
 export interface Jobs {
@@ -240,6 +260,12 @@ export async function startJobs(options: JobsOptions): Promise<Jobs> {
   })
   // Очереди событий: рассылку ставит запись события (events/emit.ts), доставки — рассылка и
   // ручной повтор. Очередь поиска дублей ставят изменения контактов, приём и слияние.
+  // До 64 запросов по 10 с в первый запуск (32 даты × 2 валюты) — полчаса с запасом.
+  await boss.createQueue(QUEUES.ratesNbu, {
+    retryLimit: 3,
+    retryDelay: 15 * 60,
+    expireInSeconds: 30 * 60,
+  })
   await attachEventQueue(boss, options.webhookQueue ?? WEBHOOK_DELIVER_QUEUE_OPTIONS)
   await attachDuplicateQueue(boss)
   const webhooks: WebhookDeliveryOptions = options.webhooks ?? {
@@ -340,6 +366,16 @@ export async function startJobs(options: JobsOptions): Promise<Jobs> {
   await boss.work(QUEUES.duplicateNightly, polling, async () => {
     await scanAllDuplicates(options.db)
   })
+  const ratesFetch = options.ratesFetch ?? fetch
+  await boss.work(QUEUES.ratesNbu, polling, async (batch) => {
+    for (const job of batch) {
+      await loadNbuRates(options.db, {
+        fetch: ratesFetch,
+        today: todayIn(TIMEZONE),
+        signal: job.signal,
+      })
+    }
+  })
   for (const message of await pendingFieldIndexes(options.db)) {
     await boss.send(QUEUES.fieldIndex, message, { singletonKey: message.fieldId })
   }
@@ -350,6 +386,9 @@ export async function startJobs(options: JobsOptions): Promise<Jobs> {
     await boss.schedule(QUEUES.webhookPurge, WEBHOOK_PURGE_CRON, null, { tz: TIMEZONE })
     await boss.schedule(QUEUES.inboundPurge, INBOUND_PURGE_CRON, null, { tz: TIMEZONE })
     await boss.schedule(QUEUES.duplicateNightly, DUPLICATE_NIGHTLY_CRON, null, { tz: TIMEZONE })
+    for (const { key, cron } of RATES_NBU_SCHEDULES) {
+      await boss.schedule(QUEUES.ratesNbu, cron, null, { tz: TIMEZONE, key })
+    }
   }
 
   return {

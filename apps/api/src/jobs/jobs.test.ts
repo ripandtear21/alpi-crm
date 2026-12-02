@@ -4,6 +4,7 @@ import { type Generated, type Kysely, sql } from 'kysely'
 import { getConstructionPlans } from 'pg-boss'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { NO_BULK_ACTIONS } from '../bulk/registry.ts'
+import { addDays, todayIn } from '../rates/dates.ts'
 import { type ApiHarness, startApiHarness } from '../testing/api-harness.ts'
 import { purgeProjectTrash, TRASH_RETENTION_DAYS, type TrashRegistry } from '../trash/purge.ts'
 import { type Jobs, QUEUES, startJobs } from './jobs.ts'
@@ -15,6 +16,16 @@ interface ProbeDb {
   trash_probe: { id: Generated<string>; project_id: string; deleted_at: Date | null; label: string }
 }
 const probe = (db: unknown) => db as Kysely<ProbeDb>
+
+/**
+ * Подставной НБУ задачи rates-nbu: сеть в тестах не ходит. `answer` меняет тест; по умолчанию —
+ * сбой, чтобы случайный запуск по расписанию ничего не записал.
+ */
+let nbuAnswer: (valcode: string, raw: string) => Response = () => new Response('', { status: 503 })
+const nbuFetch = (async (input: string | URL | Request) => {
+  const url = new URL(String(input))
+  return nbuAnswer(url.searchParams.get('valcode') ?? '', url.searchParams.get('date') ?? '')
+}) as typeof fetch
 
 /** Тестовая запись корзины: окончательно удаляет пролежавшее дольше срока, без фильтра проекта. */
 const TRASH: TrashRegistry = new Map([
@@ -62,6 +73,7 @@ describe('фоновые задачи по расписанию', () => {
       bulkActions: NO_BULK_ACTIONS,
       trashPurgers: TRASH,
       pollingIntervalSeconds: 0.5,
+      ratesFetch: nbuFetch,
     })
     const owner = await h.signIn('owner')
     projectA = (await h.createProject(owner, 'Кошик А')).id
@@ -103,7 +115,7 @@ describe('фоновые задачи по расписанию', () => {
     expect(
       schedules
         .map((s) => ({ name: s.name, cron: s.cron, tz: s.options?.tz }))
-        .sort((a, b) => a.name.localeCompare(b.name)),
+        .sort((a, b) => a.name.localeCompare(b.name) || a.cron.localeCompare(b.cron)),
     ).toEqual([
       // Пары дублей заново, все проекты (тикет crm-intake/05).
       { name: QUEUES.duplicateNightly, cron: '30 4 * * *', tz: 'Europe/Kyiv' },
@@ -111,6 +123,9 @@ describe('фоновые задачи по расписанию', () => {
       { name: QUEUES.idempotencyPurge, cron: '45 3 * * *', tz: 'Europe/Kyiv' },
       // Журнал входящих старше 30 дней (тикет crm-intake/06).
       { name: QUEUES.inboundPurge, cron: '15 4 * * *', tz: 'Europe/Kyiv' },
+      // Курсы НБУ (тикет crm-rates/01): после установки курса на завтра и повтор утром.
+      { name: QUEUES.ratesNbu, cron: '0 9 * * *', tz: 'Europe/Kyiv' },
+      { name: QUEUES.ratesNbu, cron: '30 16 * * *', tz: 'Europe/Kyiv' },
       { name: QUEUES.trashPurge, cron: '0 3 * * *', tz: 'Europe/Kyiv' },
       // Журнал доставки событий старше 30 дней (тикет crm-api/06).
       { name: QUEUES.webhookPurge, cron: '0 4 * * *', tz: 'Europe/Kyiv' },
@@ -153,6 +168,53 @@ describe('фоновые задачи по расписанию', () => {
         timeout: 20_000,
         interval: 200,
       })
+    })
+  })
+
+  describe('курсы НБУ (тикет crm-rates/01)', () => {
+    const rateRows = () =>
+      h.owner
+        .selectFrom('exchange_rate')
+        .select([sql<string>`to_char(rate_date, 'YYYY-MM-DD')`.as('date'), 'currency', 'source'])
+        .orderBy('rate_date')
+        .orderBy('currency')
+        .execute()
+
+    it('сбой НБУ — ошибка задачи: pg-boss её повторит, курсов нет', async () => {
+      nbuAnswer = () => new Response('', { status: 503 })
+      const id = await jobs.boss.send(QUEUES.ratesNbu)
+      if (id === null) throw new Error('задача rates-nbu не поставлена')
+      await vi.waitFor(
+        async () => expect((await jobs.boss.getJobById(QUEUES.ratesNbu, id))?.state).toBe('retry'),
+        { timeout: 20_000, interval: 200 },
+      )
+      const job = await jobs.boss.getJobById(QUEUES.ratesNbu, id)
+      expect(JSON.stringify(job?.output)).toMatch(/503/)
+      expect(await rateRows()).toEqual([])
+    })
+
+    it('задача догружает курсы EUR и USD от 30 дней назад до завтра по Киеву', async () => {
+      nbuAnswer = (valcode, raw) =>
+        new Response(
+          JSON.stringify([
+            {
+              r030: valcode === 'EUR' ? 978 : 840,
+              txt: valcode,
+              rate: valcode === 'EUR' ? 47.5 : 41.5,
+              cc: valcode,
+              exchangedate: `${raw.slice(6, 8)}.${raw.slice(4, 6)}.${raw.slice(0, 4)}`,
+            },
+          ]),
+        )
+      await jobs.boss.send(QUEUES.ratesNbu)
+      const today = todayIn('Europe/Kyiv')
+      await vi.waitFor(async () => expect(await rateRows()).toHaveLength(32 * 2), {
+        timeout: 20_000,
+        interval: 200,
+      })
+      const saved = await rateRows()
+      expect(saved[0]).toEqual({ date: addDays(today, -30), currency: 'EUR', source: 'nbu' })
+      expect(saved.at(-1)).toEqual({ date: addDays(today, 1), currency: 'USD', source: 'nbu' })
     })
   })
 
