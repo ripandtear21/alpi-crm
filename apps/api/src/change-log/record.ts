@@ -14,7 +14,9 @@ import { type Kysely, sql } from 'kysely'
 /**
  * Чья история: тип сущности в change_log.entity_type. 'registration' — просмотры вебинара
  * (тикет crm-intake/08); удаляется вместе с регистрацией (триггер миграции 0030). 'note' — правка
- * и удаление заметки ключом API (тикет crm-history/05, notes/notes.ts): без текста заметки.
+ * текста (`text`, с прежним текстом) и удаление в корзину ключом API, возврат из корзины
+ * (`deletedAt`; тикет crm-history/12, notes/notes.ts); удаляется вместе с заметкой (триггер
+ * миграции 0034). Строки `updatedAt` и `deleted` без текста — от тикета crm-history/05.
  */
 export type ChangeLogEntity = 'contact' | 'organization' | 'deal' | 'registration' | 'note'
 

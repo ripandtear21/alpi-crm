@@ -3,9 +3,10 @@ import { type Kysely, sql } from 'kysely'
 import { UUID } from '../contacts/http.ts'
 
 // Корзина заметок и файлов (тикет crm-history/02; migrations/0033_note_file_trash.ts). В корзину их
-// кладёт только откат операции (движок — apps/api/src/history/undo, тикеты 03 и 05): обычное
-// удаление руками и ключом стирает сразу (notes/notes.ts, files/files.ts). В корзине заметка и
-// файл не видны в ленте, в списках и по id (404), файл не скачивается. Вернуть и стереть
+// кладёт откат операции (движок — apps/api/src/history/undo, тикеты 03 и 05) и удаление заметки
+// ключом (notes/notes.ts, тикет crm-history/12; кто положил — note.deleted_by_api_key_id,
+// migrations/0034); удаление руками стирает сразу (notes/notes.ts, files/files.ts). В корзине
+// заметка и файл не видны в ленте, в списках и по id (404), файл не скачивается. Вернуть и стереть
 // окончательно — маршруты записи (`/v1/<раздел>/:id/notes/:noteId/restore` и `…/permanent`, то же
 // у файлов), через 30 дней стирает задача очистки (trash/purgers.ts).
 
@@ -43,12 +44,16 @@ export async function trashAttached(
   deletedBy: TrashedBy,
 ): Promise<Date | null> {
   if (!UUID.test(id)) return null
-  if (typeof deletedBy === 'object' && deletedBy !== null) {
-    throw new Error('not implemented: заметка в корзину от имени ключа (тикет crm-history/12)')
-  }
-  const row = await db
-    .updateTable(type)
-    .set({ deleted_at: sql`now()`, deleted_by: deletedBy })
+  const byKey = typeof deletedBy === 'object' && deletedBy !== null
+  if (byKey && type !== 'note') throw new Error('от имени ключа в корзину кладётся только заметка')
+  const query = byKey
+    ? db.updateTable('note').set({
+        deleted_at: sql`now()`,
+        deleted_by: null,
+        deleted_by_api_key_id: deletedBy.apiKeyId,
+      })
+    : db.updateTable(type).set({ deleted_at: sql`now()`, deleted_by: deletedBy })
+  const row = await query
     .where('id', '=', id.toLowerCase())
     .where('deleted_at', 'is', null)
     .returning('deleted_at')

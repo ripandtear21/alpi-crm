@@ -628,9 +628,15 @@ describe('контакты, организации, заметки и справ
       expect(
         (await full.api('DELETE', `/v1/contacts/${contactA}/notes/${created.id}`)).status,
       ).toBe(204)
+      // Удаление ключом кладёт заметку в корзину (тикет crm-history/12).
       expect(
-        await h.owner.selectFrom('note').select('id').where('id', '=', created.id).execute(),
-      ).toEqual([])
+        await h.owner
+          .selectFrom('note')
+          .select('deleted_by_api_key_id')
+          .where('id', '=', created.id)
+          .where('deleted_at', 'is not', null)
+          .execute(),
+      ).toEqual([{ deleted_by_api_key_id: full.id }])
     })
 
     it('заметки организации и сделки по ключу; файлы ключу закрыты; чужой проект — 404', async () => {

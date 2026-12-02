@@ -50,7 +50,10 @@ export interface TrashItem {
   /** Название сделки, имя контакта, название организации. */
   title: string
   deletedAt: string
-  /** Кто удалил; null — неизвестно (удалена вместе с контактом системой и т. п.). */
+  /**
+   * Кто удалил: имя пользователя или название ключа API (заметку, тикет crm-history/12); null —
+   * неизвестно (удалена вместе с контактом системой и т. п.).
+   */
   deletedByName: string | null
   /** Когда запись удалится окончательно. */
   purgeAt: string
@@ -74,6 +77,8 @@ interface Row {
   title: string
   deleted_at: string
   deleted_by: string | null
+  /** Название ключа API, положившего заметку в корзину (тикет crm-history/12); у прочих нет. */
+  deleted_by_key_name?: string | null
   /** Ссылки заметки и файла на запись; у записей их нет. */
   deal_id?: string | null
   contact_id?: string | null
@@ -107,6 +112,12 @@ async function attachedRows(
       ).as('title'),
     )
     .select(key.text.as('deleted_at'))
+    .select(
+      (type === 'note'
+        ? sql<string | null>`(select k.name from api_key k where k.id = a.deleted_by_api_key_id)`
+        : sql<string | null>`null`
+      ).as('deleted_by_key_name'),
+    )
     .where('a.deleted_at', 'is not', null)
     .where((eb) =>
       eb.or([
@@ -263,7 +274,9 @@ async function listTrash(c: Ctx): Promise<Result<TrashPage>> {
       id: row.id,
       title: row.title,
       deletedAt: row.deleted_at,
-      deletedByName: row.deleted_by === null ? null : (names.get(row.deleted_by) ?? null),
+      deletedByName:
+        row.deleted_by_key_name ??
+        (row.deleted_by === null ? null : (names.get(row.deleted_by) ?? null)),
       purgeAt: new Date(
         new Date(row.deleted_at).getTime() + TRASH_RETENTION_DAYS * DAY_MS,
       ).toISOString(),
