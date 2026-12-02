@@ -1,7 +1,8 @@
 # Итоги канбана и списка сделок в гривнах по курсу НБУ
 
 Type: task
-Status: claimed 2026-12-02T21:41Z
+Status: done 2026-12-02T22:20Z
+PR: #97
 Branch: crm-rates/02
 Blocked by: 01
 Source: .scratch/crm-build/issues/08-payments-epic-scope.md (Ответы владельца (2026-12-02), пункты 3, 4, 5); .scratch/crm-rates/spec.md («Итоги»); .scratch/crm-mvp/issues/09-mvp-screens.md (пункт 3 — подсказка с разбивкой по валютам)
@@ -31,18 +32,25 @@ Source: .scratch/crm-build/issues/08-payments-epic-scope.md (Ответы вла
 
 - [ ] Тест API: этап с EUR-, USD- и UAH-сделками — `totalUah` равен сумме по курсам; `sums` по валютам не изменились; `rateDate` — дата курса.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/board.test.ts` exit 0 · mac - · e6ca6ef00f40d52c84401be8b72ca12ef7789034
+  - evidence: review pass · PR #97 · - - · 6f8a8f835e475b3cdaca011809d1ed1a96380b5c
 - [ ] Тест правила выходных через API: «сегодня» — суббота, курс есть только на пятницу — итог по пятничному курсу.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/board.test.ts` exit 0 · mac - · e6ca6ef00f40d52c84401be8b72ca12ef7789034
+  - evidence: review pass · PR #97 · - - · 6f8a8f835e475b3cdaca011809d1ed1a96380b5c
 - [ ] Тест без курсов: `totalUah` нет, `rateDate: null`, ответ `200`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/board.test.ts` exit 0 · mac - · e6ca6ef00f40d52c84401be8b72ca12ef7789034
+  - evidence: review pass · PR #97 · - - · 6f8a8f835e475b3cdaca011809d1ed1a96380b5c
 - [ ] Тест итога списка: совпадает с итогом колонки канбана того же этапа и фильтра; сделки вне охвата роли (`own`) в итог не входят.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/board.test.ts` exit 0 · mac - · e6ca6ef00f40d52c84401be8b72ca12ef7789034
+  - evidence: review pass · PR #97 · - - · 6f8a8f835e475b3cdaca011809d1ed1a96380b5c
 - [ ] Тест красный на мутанте: если итог списка считается без фильтра охвата, тест охвата падает (проверено один раз, результат в «Результат»).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/board.test.ts` exit 1 на мутанте охвата all в board.ts:686, exit 0 без него · mac - · 0d40ce4
+  - evidence: review pass · PR #97 · - - · 6f8a8f835e475b3cdaca011809d1ed1a96380b5c
 - [ ] Тесты экрана: шапка колонки и строка итогов списка показывают «≈ N ₴» и подсказку с валютами и датой; без курса — суммы по валютам и пометка.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/kanban-page.test.tsx apps/web/src/routes/deals/list/lists.test.tsx` exit 0 · mac - · 0d40ce4
+  - evidence: review pass · PR #97 · - - · 6f8a8f835e475b3cdaca011809d1ed1a96380b5c
 - [ ] `pnpm verify` зелёный.
   - evidence: test-run pass · `pnpm test` exit 0 (1621 тест), lint и typecheck — `gate fast` exit 0 · mac - · 0d40ce4
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/46980456629 · ci - · 6f8a8f835e475b3cdaca011809d1ed1a96380b5c
 
 ## Результат
 
