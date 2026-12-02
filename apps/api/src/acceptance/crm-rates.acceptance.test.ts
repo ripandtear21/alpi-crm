@@ -143,8 +143,6 @@ describe('приёмка crm-rates: итоги канбана и списка в
   let stageId: string
   /** EUR-сделка шага 3. */
   let eurDeal: BoardDeal
-  /** Колонка и итог списка после шага 3: от них считает шаг 4. */
-  let stageDealsAfter: BoardDeal[]
 
   async function json<T>(res: Response, status = 200): Promise<T> {
     const text = await res.text()
@@ -356,8 +354,7 @@ describe('приёмка crm-rates: итоги канбана и списка в
     expect(cents(after.stage.totalUah) - cents(before.stage.totalUah)).toBe(cents(diff))
     expect(cents(listAfter.totalUah) - cents(listBefore.totalUah)).toBe(cents(diff))
     expect(listAfter.totalUah).toBe(after.stage.totalUah)
-    stageDealsAfter = await stageDeals()
-    expect(after.stage.totalUah).toBe(uahOf(stageDealsAfter, rates))
+    expect(after.stage.totalUah).toBe(uahOf(await stageDeals(), rates))
   })
 
   it('4. «сегодня» — суббота: итог канбана и списка по курсу пятницы', async () => {
@@ -380,7 +377,7 @@ describe('приёмка crm-rates: итоги канбана и списка в
       const totals = await listTotals()
 
       expect(rateDate).toBe(friday)
-      expect(stage.totalUah).toBe(uahOf(stageDealsAfter, fridayRates))
+      expect(stage.totalUah).toBe(uahOf(await stageDeals(), fridayRates))
       expect(totals.rateDate).toBe(friday)
       expect(totals.totalUah).toBe(stage.totalUah)
     } finally {
@@ -477,7 +474,7 @@ describe('приёмка crm-rates: итоги канбана и списка в
       expect(seedLeft).toEqual([])
       const { stage, rateDate } = await column()
       expect(rateDate).toBe(today)
-      expect(stage.totalUah).toBe(uahOf(stageDealsAfter, await ratesOn(today, 'nbu')))
+      expect(stage.totalUah).toBe(uahOf(await stageDeals(), await ratesOn(today, 'nbu')))
     },
     SLOW,
   )
