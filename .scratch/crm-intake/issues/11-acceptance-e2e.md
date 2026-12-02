@@ -1,7 +1,8 @@
 # Приёмка: регистрация, повтор, просмотр, слияние с откатом и объединение с экрана «Дублі»
 
 Type: task
-Status: open
+Status: claimed 2026-12-01T23:15Z
+Branch: crm-intake/11
 Blocked by: 01, 02, 03, 04, 05, 06, 07, 08, 09, 10
 Source: .scratch/crm-build/issues/07-intake-epic-scope.md (Ответы владельца, пункты 21, 35); .scratch/crm-intake/spec.md («Приёмка владельцем»); .scratch/crm-api/issues/08-acceptance-e2e.md (образец)
 
@@ -37,8 +38,29 @@ Source: .scratch/crm-build/issues/07-intake-epic-scope.md (Ответы влад
 ## Done when
 
 - [ ] Автотест проходит локально все 11 шагов; вывод с кодом выхода приложен к отчёту.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/acceptance/crm-intake.acceptance.test.ts` exit 0 · mac - · c84070b37748676191c4e2c13388c07fda3ae5d4
 - [ ] `pnpm e2e` проходит прогон экранов локально; вывод с кодом выхода приложен к отчёту.
+  - evidence: test-run pass · `pnpm e2e` exit 0 (26 passed, из них 5 проекта crm-intake) · mac - · 247570d87aa72e4b6bd6c7486684af031bf612f4
 - [ ] Тест падает, если сломать защиту: если убрать уникальность `event_id` в пределах источника, шаг 3 становится красным; если откат не возвращает сделки, шаг 9 становится красным (проверено один раз, результат записан в отчёт).
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/acceptance/crm-intake.acceptance.test.ts` на двух мутантах exit 1 (шаг 3 и шаг 9 красные) · mac - · c84070b37748676191c4e2c13388c07fda3ae5d4
 - [ ] Задание CI зелёное на ветке (ссылка на запуск).
 - [ ] (manual) Владелец прошёл сценарий руками на `pnpm seed` с регистрацией через `curl` или n8n и подтвердил приёмку (отметка с датой в этом тикете).
 - [ ] `pnpm verify` зелёный.
+  - evidence: test-run pass · `pnpm verify` exit 0 · mac - · c84070b37748676191c4e2c13388c07fda3ae5d4
+  - evidence: test-run pass · `pnpm verify` exit 0 · mac - · 247570d87aa72e4b6bd6c7486684af031bf612f4
+
+## Результат
+
+Ветка `crm-intake/11`. Поведение приложения не менялось: сценарий прошёл на коде `main` без правок.
+
+- `apps/api/src/acceptance/crm-intake.acceptance.test.ts` — 11 шагов сценария на настоящем API (`createApp` с очередью «провести заново») и обработчике фоновых задач (`startJobs`, pg-boss, опрос 0,5 с: поиск дублей после регистрации и слияния, «провести заново») поверх embedded PostgreSQL. Данные — `runSeed` (код `pnpm seed`, 1/20 объёма), вход администратора seed паролем и кодом 2FA. Группа «один телефон в разной записи» шага 7 — готовый дубль seed `dup-phone` (тикет 10); перед слиянием второму контакту источник присылает регистрацию по его email (с ней — новая сделка), а администратор добавляет заметку. Запрос по id слитого контакта — ключом API с ролью «Керівник».
+- `apps/api/src/acceptance/intake-source.ts` — тестовый источник: настоящий HTTP-запрос (`fetch`) только с `Authorization: Bearer <ключ источника>` и `Content-Type`, как HTTP-узел n8n; API в тесте поднят на `127.0.0.1` через `@hono/node-server`. Там же `fakePerson` — выдуманные телефоны `+38070 9…` (код абонентам не выдан) и email на `example.com`.
+- `e2e/crm-intake-acceptance.spec.ts` (проект Playwright `crm-intake`, свой стенд и своя база): создание источника и ключ один раз (шаг 1), журнал источника с приёмом и повтором (шаги 2–3), две регистрации в карточке сделки и просмотр вебинара (шаги 4–5), «Дублі» — объединение группы `dup-phone` и «Контакт об'єднано» по ссылке на второй (шаг 7), окно «Об'єднати контакти» с блоком «Угоди, які теж буде об'єднано» и «Скасувати об'єднання» в карточке (шаги 8–9). Регистрации шлёт тот же тестовый источник через прокси стенда (`<адрес>/api/intake/…`) ключом, скопированным с экрана.
+- `playwright.config.ts` — проект `crm-intake` (`testMatch: 'crm-intake-acceptance.spec.ts'`, 1440×900): spec входит в `pnpm e2e` и в задание CI. `pnpm e2e` — exit 0, 26 тестов всех проектов, из них 5 — `crm-intake`.
+
+Проверка защиты (мутанты на копии, по одному прогону, файлы возвращены; `pnpm vitest run apps/api/src/acceptance/crm-intake.acceptance.test.ts`):
+
+- уникальность `event_id` в пределах источника убрана: в `apps/api/src/intake/process.ts` выключен возврат повтора `if (!claimed) return repeated(…)`. Сверка итогов журнала seed (`apps/api/src/seed/intake-store.ts`, `if (answer.status !== entry.expected.status …)`) в копии тоже выключена — иначе seed падает раньше теста на своём же повторе `inbound-repeat-1`. Итог — exit 1: шаг 3 красный (ответ `500 INTERNAL` вместо `200`), шаг 10 красный (повторное проведение дало `error`);
+- откат не возвращает сделки: в `apps/api/src/merge/contacts.ts` (`undoLocked`) убран откат слияний сделок, сделанных вместе с контактами. Итог — exit 1: шаг 9 красный (у сделки второго контакта остался `merged_into_id`), остальные зелёные.
+
+Мелочь вне тикета: в описании OpenAPI поля регистрации `phoneRaw` сказано «как прислан, если не разобран», а приём хранит и отдаёт присланную запись всегда (`packages/shared/src/intake/registration.ts`, `parseRegistration`). Поведение не менялось.
