@@ -311,9 +311,8 @@ describe('схема и изоляция проектов', () => {
           removed.push((await note({ author_api_key_id: apiKeyId })).id)
         }
 
-        // Откат до 0021: сначала 0034, 0033, 0032, 0031, 0030, 0029, 0028, 0027, 0026, 0025 и 0024
-        // (история и корзина заметок, просмотры, дубли, приём регистраций, слияния, источники и
-        // доставка событий — данных в них нет), затем 0023.
+        // Откат до 0021: сначала 0034–0024 (история и корзина заметок, просмотры, дубли, приём
+        // регистраций, слияния, источники, доставка событий — данных в них нет), затем 0023.
         const down = await createMigrator(scratch).migrateTo('0021_webhook_events')
         expect(down.error).toBeUndefined()
         expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
