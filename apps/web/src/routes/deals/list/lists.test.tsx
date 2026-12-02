@@ -18,7 +18,7 @@ import {
   LIST_PIPELINE,
   LIST_STAGE_CALL,
 } from './fake-lists-api.ts'
-import { ListsApiError } from './lists-api.ts'
+import { createListsApi, ListsApiError, type TrashItem } from './lists-api.ts'
 
 // Списки сделок, контактов и организаций, фильтр, массовые действия и корзина (тикет
 // crm-deals/12) в настоящем дереве маршрутов: вошедший пользователь, подставные API.
@@ -366,6 +366,27 @@ describe('корзина', () => {
     deletedAt: '2026-11-20T10:00:00.000Z',
     deletedByName: 'Власник',
     purgeAt: '2026-12-20T10:00:00.000Z',
+    record: null,
+  }
+  const dealId = '00000000-0000-4000-9b00-0000000000d1'
+  const contactId = '00000000-0000-4000-9b00-0000000000c1'
+  const trashedNote: TrashItem = {
+    type: 'note',
+    id: '00000000-0000-4000-9b00-000000000002',
+    title: 'Передзвонити після 18:00',
+    deletedAt: '2026-11-21T10:00:00.000Z',
+    deletedByName: 'Власник',
+    purgeAt: '2026-12-21T10:00:00.000Z',
+    record: { type: 'deal', id: dealId },
+  }
+  const trashedFile: TrashItem = {
+    type: 'file',
+    id: '00000000-0000-4000-9b00-000000000003',
+    title: 'договір.pdf',
+    deletedAt: '2026-11-22T10:00:00.000Z',
+    deletedByName: null,
+    purgeAt: '2026-12-22T10:00:00.000Z',
+    record: { type: 'contact', id: contactId },
   }
 
   it('восстановление с конфликтом открытой сделки: понятная подсказка, запись на месте', async () => {
@@ -401,5 +422,53 @@ describe('корзина', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Видалити остаточно' }))
     expect(await screen.findByText('«Ірина — вебінар» видалено остаточно.')).toBeTruthy()
     expect(api.calls.at(-1)).toMatchObject({ method: 'purge', entity: 'deal', value: trashed.id })
+  })
+
+  it('заметки и файлы — свои вкладки, ссылка на запись, восстановление и удаление', async () => {
+    const api = fakeListsApi()
+    api.trashItems = [trashed, trashedNote, trashedFile]
+    await renderAt('/settings/trash', api)
+
+    fireEvent.click(await screen.findByRole('tab', { name: 'Нотатки' }))
+    expect(await screen.findByRole('cell', { name: /Передзвонити після 18:00/ })).toBeTruthy()
+    const dealLink = screen.getByRole('link', { name: 'Угода' })
+    expect(dealLink.getAttribute('href')).toMatch(new RegExp(`/deals/${dealId}$`))
+    fireEvent.click(screen.getByRole('button', { name: 'Відновити' }))
+    expect(await screen.findByText('«Передзвонити після 18:00» відновлено.')).toBeTruthy()
+    expect(api.calls.at(-1)).toMatchObject({
+      method: 'restore',
+      entity: 'note',
+      value: trashedNote.id,
+    })
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Файли' }))
+    expect(await screen.findByRole('cell', { name: /договір\.pdf/ })).toBeTruthy()
+    const contactLink = screen.getByRole('link', { name: 'Контакт' })
+    expect(contactLink.getAttribute('href')).toMatch(new RegExp(`/contacts/${contactId}$`))
+    fireEvent.click(screen.getByRole('button', { name: 'Видалити остаточно' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Видалити остаточно' })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Видалити остаточно' }))
+    expect(await screen.findByText('«договір.pdf» видалено остаточно.')).toBeTruthy()
+    expect(api.calls.at(-1)).toMatchObject({
+      method: 'purge',
+      entity: 'file',
+      value: trashedFile.id,
+    })
+  })
+
+  it('клиент API: заметка и файл восстанавливаются и удаляются по пути своей записи', async () => {
+    const requests: string[] = []
+    const client = createListsApi(async (input, init) => {
+      requests.push(`${init?.method} ${String(input)}`)
+      return new Response(null, { status: 204 })
+    })
+    await client.restore('project-1', trashedNote)
+    await client.purge('project-1', trashedFile)
+    await client.restore('project-1', trashed)
+    expect(requests).toEqual([
+      `POST /api/v1/deals/${dealId}/notes/${trashedNote.id}/restore`,
+      `DELETE /api/v1/contacts/${contactId}/files/${trashedFile.id}/permanent`,
+      `POST /api/v1/deals/${trashed.id}/restore`,
+    ])
   })
 })

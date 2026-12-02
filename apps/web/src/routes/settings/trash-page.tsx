@@ -142,8 +142,8 @@ function TrashTab({
   async function act(item: TrashItem, action: 'restore' | 'purge') {
     setNotice(null)
     try {
-      if (action === 'restore') await api.restore(projectId, type, item.id)
-      else await api.purge(projectId, type, item.id)
+      if (action === 'restore') await api.restore(projectId, item)
+      else await api.purge(projectId, item)
       setNotice({
         kind: 'status',
         text: t(action === 'restore' ? 'trash.restored' : 'trash.purged', { title: item.title }),

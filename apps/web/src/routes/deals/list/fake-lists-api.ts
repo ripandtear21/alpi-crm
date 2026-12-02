@@ -387,7 +387,7 @@ export function fakeListsApi(
     async trash(_projectId, type) {
       return { items: api.trashItems.filter((item) => item.type === type), nextCursor: null }
     },
-    async restore(_projectId, type, id) {
+    async restore(_projectId, { type, id }) {
       api.calls.push({ method: 'restore', entity: type, value: id })
       if (api.failNext) {
         const error = api.failNext
@@ -396,7 +396,7 @@ export function fakeListsApi(
       }
       api.trashItems = api.trashItems.filter((item) => item.id !== id)
     },
-    async purge(_projectId, type, id) {
+    async purge(_projectId, { type, id }) {
       api.calls.push({ method: 'purge', entity: type, value: id })
       api.trashItems = api.trashItems.filter((item) => item.id !== id)
     },

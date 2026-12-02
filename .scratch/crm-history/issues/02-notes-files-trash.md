@@ -23,7 +23,7 @@ Source: .scratch/crm-build/issues/15-history-undo-epic-scope.md (Ответы в
 
 ## Where in code
 
-- `packages/db/migrations/*_note_file_trash.ts` — новая миграция: корзина заметок и файлов, ветки `note` и `file` окончательного удаления
+- `packages/db/migrations/*_note_file_trash.ts` — новая миграция: корзина заметок и файлов. Окончательное удаление — обычный `DELETE` роли приложения (право с `0012`), веток `note` и `file` в `purge_from_trash` нет: истории «было → стало», которую стирает эта функция, у заметок и файлов нет
 - `packages/db/src/schema.ts` — `deleted_at`, `deleted_by` в `NoteTable` и `FileTable`
 - `apps/api/src/notes/**` — заметки в корзине не видны, функция «в корзину»
 - `apps/api/src/files/**` — файлы в корзине не видны и не отдаются, функция «в корзину»
@@ -31,6 +31,11 @@ Source: .scratch/crm-build/issues/15-history-undo-epic-scope.md (Ответы в
 - `apps/api/src/trash/**` — типы `note` и `file`, восстановление, окончательное удаление с объектом хранилища
 - `apps/web/src/routes/settings/trash-page.tsx` — заметки и файлы в корзине
 - `apps/web/src/locales/{uk,ru}/lists.json` — подписи корзины
+- `apps/api/src/index.ts` — хранилище в переменной; задаче очистки корзины — `trashPurgers(storage)` (решение оркестратора, early review)
+- `apps/web/src/routes/deals/list/lists-api.ts` — типы `note` и `file` корзины, ссылка на запись, пути восстановления и удаления внутри записи (решение оркестратора)
+- `apps/web/src/routes/deals/list/fake-lists-api.ts` — тестовая заглушка клиента списков под новую подпись `restore` и `purge` (решение оркестратора)
+- `apps/web/src/routes/deals/list/lists.test.tsx` — тест экрана корзины с заметками и файлами (решение оркестратора)
+- `packages/db/src/project-isolation.test.ts` — миграция 0033 в списке миграций и в откате до 0021 (разрешено брифом)
 
 ## Done when
 
