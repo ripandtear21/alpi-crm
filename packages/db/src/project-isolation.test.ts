@@ -42,6 +42,7 @@ const migrationNames = [
   '0028_registration_intake',
   '0029_duplicates',
   '0030_webinar_views',
+  '0031_history_operation',
 ]
 
 const tablesOfMigration = [
@@ -118,6 +119,10 @@ const tablesOfMigration = [
   // 0029_duplicates
   'duplicate_pair',
   'not_duplicate',
+  // 0031_history_operation
+  'history_operation',
+  'history_operation_created',
+  'history_operation_record',
 ]
 
 describe('схема и изоляция проектов', () => {
@@ -301,12 +306,13 @@ describe('схема и изоляция проектов', () => {
           removed.push((await note({ author_api_key_id: apiKeyId })).id)
         }
 
-        // Откат до 0021: сначала 0030, 0029, 0028, 0027, 0026, 0025 и 0024 (просмотры, дубли,
+        // Откат до 0021: сначала 0031, 0030, 0029, 0028, 0027, 0026, 0025 и 0024 (просмотры, дубли,
         // приём регистраций, слияния, источники и доставка событий — данных в них нет), затем
         // 0023.
         const down = await createMigrator(scratch).migrateTo('0021_webhook_events')
         expect(down.error).toBeUndefined()
         expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
+          ['0031_history_operation', 'Down', 'Success'],
           ['0030_webinar_views', 'Down', 'Success'],
           ['0029_duplicates', 'Down', 'Success'],
           ['0028_registration_intake', 'Down', 'Success'],
@@ -339,6 +345,7 @@ describe('схема и изоляция проектов', () => {
           ['0028_registration_intake', 'Success'],
           ['0029_duplicates', 'Success'],
           ['0030_webinar_views', 'Success'],
+          ['0031_history_operation', 'Success'],
         ])
       } finally {
         await scratch.destroy()
@@ -473,6 +480,9 @@ describe('схема и изоляция проектов', () => {
         { table: 'field_pipeline', rls: true, policies: 1 },
         { table: 'field_required_stage', rls: true, policies: 1 },
         { table: 'file', rls: true, policies: 1 },
+        { table: 'history_operation', rls: true, policies: 1 },
+        { table: 'history_operation_created', rls: true, policies: 1 },
+        { table: 'history_operation_record', rls: true, policies: 1 },
         { table: 'idempotency_record', rls: true, policies: 1 },
         { table: 'inbound_request', rls: true, policies: 1 },
         { table: 'intake_event', rls: true, policies: 1 },

@@ -1,5 +1,6 @@
 import { type Database, withProject } from '@alpi/db'
 import { type Kysely, sql, type Transaction } from 'kysely'
+import { bulkOperationId, closeOperation, describeOperation } from '../history/operation.ts'
 import { loadMemberAccess, type MemberAccess } from '../roles/access.ts'
 import { PROJECT_TEAMS, resolveViewer } from '../roles/scope.ts'
 import {
@@ -15,6 +16,10 @@ import {
 // (apps/api/src/jobs/jobs.ts); каждая порция — своя транзакция проекта (withProject), поэтому
 // прогресс виден по мере работы, а повтор задачи после сбоя продолжает с первой
 // необработанной записи: изменения порции и её прогресс фиксируются вместе.
+//
+// Операция истории (тикет crm-history/01): каждая порция кладёт описание операции `bulk` с одним
+// id на всю массовую операцию; строки истории и созданное в порции получают этот id (триггеры
+// migrations/0031). Конец операции ставится вместе с концом массовой операции (`done`, `failed`).
 
 /** Сообщение очереди: какая операция какого проекта. */
 export interface BulkJobMessage {
@@ -81,7 +86,10 @@ export async function runBulkJob(
   }
 }
 
-/** Останавливает операцию целиком; законченную (`done`, `failed`) не трогает. */
+/**
+ * Останавливает операцию целиком; законченную (`done`, `failed`) не трогает. Операция истории,
+ * если порции успели что-то записать, закрывается: откатить можно то, что успели сделать.
+ */
 export async function failBulkJob(
   trx: Transaction<Database>,
   bulkJobId: string,
@@ -93,6 +101,7 @@ export async function failBulkJob(
     .where('id', '=', bulkJobId)
     .where('status', 'in', ['queued', 'running'])
     .execute()
+  await closeOperation(trx, { bulkJobId })
 }
 
 /** Разворачивает выбор в список записей при первом запуске; null — делать нечего. */
@@ -185,6 +194,12 @@ async function runPortion(
     await failBulkJob(trx, job.id, 'INITIATOR_BANNED')
     return false
   }
+  await describeOperation(trx, {
+    kind: 'bulk',
+    id: await bulkOperationId(trx, job.id),
+    bulkJobId: job.id,
+    actorId: job.initiator_id,
+  })
   const portion = job.portion ?? []
   const errors: { position: number; record_id: string; code: string; message: string | null }[] = []
   const fail = (index: number, code: string, message: string | null = null) => {
@@ -249,6 +264,7 @@ async function runPortion(
     }))
     .where('id', '=', job.id)
     .execute()
+  if (finished) await closeOperation(trx, { bulkJobId: job.id })
   return !finished
 }
 
