@@ -86,6 +86,16 @@ export interface UndoStarted {
 /** Ставит фоновую задачу в очередь в той же транзакции (как `enqueue` маршрутов массовых операций). */
 export type EnqueueUndo = (trx: Transaction<Database>, message: BulkJobMessage) => Promise<void>
 
+/**
+ * Отдельные разделы отчёта сверх записей (слияния ключа — тикет 05): строки по откатываемым
+ * операциям `operationIds` (заблокированы запуском). Пишутся в отчёт при запуске, до журнала;
+ * в числа не входят (report.ts, countItems).
+ */
+export type UndoSections = (
+  trx: Transaction<Database>,
+  operationIds: readonly string[],
+) => Promise<PlannedItem[]>
+
 /** Запись, которую трогала операция. */
 export interface RecordRef {
   entityType: string
@@ -596,15 +606,16 @@ function targetDetails(target: UndoTarget): Record<string, unknown> {
 /**
  * Запуск отката в транзакции проекта: проверки (404, 403, 409), строка операции отката
  * (history_undo_begin), `undone_by` у откатываемых операций, фоновая задача `history.undo` с id
- * отката в `params` и списком записей в выборе, запись `history.undo_started` в журнал опасных
- * действий. Откатываемые операции заблокированы до конца транзакции: второй одновременный
- * запуск ждёт и получает 409.
+ * отката в `params` и списком записей в выборе, строки отдельных разделов отчёта (`sections`),
+ * запись `history.undo_started` в журнал опасных действий. Откатываемые операции заблокированы
+ * до конца транзакции: второй одновременный запуск ждёт и получает 409.
  */
 export async function startUndo(
   trx: Transaction<Database>,
   registry: UndoRegistry,
   request: UndoRequest,
   enqueue: EnqueueUndo,
+  { sections }: { sections?: UndoSections } = {},
 ): Promise<UndoResult<UndoStarted>> {
   const access = await loadMemberAccess(trx, request.actorId)
   const resolved = await resolveTarget(trx, request, access, { lock: true })
@@ -637,6 +648,8 @@ export async function startUndo(
     target: request.target,
   })
   await sql`select history_undo_begin()`.execute(trx)
+  const sectionItems = sections ? await sections(trx, operationIds) : []
+  await writeItems(trx, ctx.projectId, undoId, sectionItems)
   const marked = await trx
     .updateTable('history_operation')
     .set({ undone_by: undoId })
@@ -658,6 +671,7 @@ export async function startUndo(
       operations: operationIds.length,
       bulkJobId: job.id,
       preview,
+      sections: sectionItems.length,
     },
   })
   await enqueue(trx, { projectId: ctx.projectId, bulkJobId: job.id })

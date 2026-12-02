@@ -543,8 +543,12 @@ describe('откат изменений ключа API за период', () =>
   })
 
   describe('слияния', () => {
-    it('подготовленное слияние с автором-ключом — в разделе слияний со ссылкой на слияние; записи не разъединены', async () => {
-      const key = await newKey()
+    /**
+     * Подготовленное слияние двух новых контактов, как его записала бы служба слияния
+     * (merge/contacts.ts): строка слияния, отметка у слитого контакта, история обоих.
+     */
+    /** Два новых контакта служебным подключением: оставшийся и слитый. */
+    async function contactPair(): Promise<{ survivor: string; merged: string }> {
       const contacts = await h.owner
         .insertInto('contact')
         .values([
@@ -553,36 +557,76 @@ describe('откат изменений ключа API за период', () =>
         ])
         .returning('id')
         .execute()
-      const survivor = contacts[0]?.id ?? ''
-      const merged = contacts[1]?.id ?? ''
-      let mergeId = ''
+      return { survivor: contacts[0]?.id ?? '', merged: contacts[1]?.id ?? '' }
+    }
+
+    async function prepareMerge(
+      trx: Transaction<Database>,
+      author: ChangeAuthor,
+      pair?: { survivor: string; merged: string },
+    ): Promise<{ mergeId: string; survivor: string; merged: string }> {
+      const { survivor, merged } = pair ?? (await contactPair())
+      const { id: mergeId } = await trx
+        .insertInto('merge_record')
+        .values({
+          project_id: projectA,
+          entity_type: 'contact',
+          survivor_id: survivor,
+          merged_id: merged,
+          merged_by: admin.id,
+          merged_at: sql<Date>`clock_timestamp()`,
+          undo_until: sql<Date>`now() + interval '30 days'`,
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      await trx
+        .updateTable('contact')
+        .set({ merged_into_id: survivor, merged_at: sql`clock_timestamp()` })
+        .where('id', '=', merged)
+        .execute()
+      await recordChanges(author, { type: 'contact', id: survivor }, [
+        { field: 'mergedContactId', before: null, after: merged },
+      ])
+      await recordChanges(author, { type: 'contact', id: merged }, [
+        { field: 'mergedIntoId', before: null, after: survivor },
+      ])
+      return { mergeId, survivor, merged }
+    }
+
+    it('слияние с автором-ключом — в разделе слияний со ссылкой на слияние, записи не разъединены; слияние человека за тот же период — нет; раздел не входит в числа, журнал запуска совпадает с ответом', async () => {
+      const key = await newKey()
+      const otherKey = await newKey()
       const from = new Date(Date.now() - 1000)
+      // Ту же пару раньше слил человек и откатил слияние: это слияние не ключа.
+      const pair = await contactPair()
+      const { id: earlier } = await h.owner
+        .insertInto('merge_record')
+        .values({
+          project_id: projectA,
+          entity_type: 'contact',
+          survivor_id: pair.survivor,
+          merged_id: pair.merged,
+          merged_by: admin.id,
+          undo_until: sql<Date>`now() + interval '30 days'`,
+          undone_by: admin.id,
+          undone_at: sql<Date>`now()`,
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow()
       // Слияние ключу пока закрыто (merge_record.merged_by — только пользователь): подготовленное
-      // слияние в операции ключа, как его записала бы служба слияния (merge/contacts.ts).
+      // слияние в операции ключа.
+      let byKey = { mergeId: '', survivor: '', merged: '' }
       await keyOperation(key.id, async (trx, author) => {
-        ;({ id: mergeId } = await trx
-          .insertInto('merge_record')
-          .values({
-            project_id: projectA,
-            entity_type: 'contact',
-            survivor_id: survivor,
-            merged_id: merged,
-            merged_by: admin.id,
-            undo_until: sql<Date>`now() + interval '30 days'`,
-          })
-          .returning('id')
-          .executeTakeFirstOrThrow())
-        await trx
-          .updateTable('contact')
-          .set({ merged_into_id: survivor, merged_at: sql`clock_timestamp()` })
-          .where('id', '=', merged)
-          .execute()
-        await recordChanges(author, { type: 'contact', id: survivor }, [
-          { field: 'mergedContactId', before: null, after: merged },
-        ])
-        await recordChanges(author, { type: 'contact', id: merged }, [
-          { field: 'mergedIntoId', before: null, after: survivor },
-        ])
+        byKey = await prepareMerge(trx, author, pair)
+      })
+      // Слияние человека в том же периоде — своей транзакцией, без операции; другого ключа — в
+      // его операции.
+      const byHuman = await withProject(h.appDb, projectA, (trx) =>
+        prepareMerge(trx, { db: trx, projectId: projectA, actorId: admin.id }),
+      )
+      let byOtherKey = { mergeId: '' }
+      await keyOperation(otherKey.id, async (trx, author) => {
+        byOtherKey = await prepareMerge(trx, author)
       })
       const to = after()
       const counts = await preview(key.id, from, to)
@@ -592,29 +636,56 @@ describe('откат изменений ключа API за период', () =>
       expect(report.items.filter((i) => i.entityType === MERGE_ENTITY)).toEqual([
         {
           entityType: MERGE_ENTITY,
-          entityId: mergeId,
+          entityId: byKey.mergeId,
           field: null,
           outcome: 'skipped',
           reason: 'MERGED',
           detail: null,
           laterEdit: null,
-          mergedIntoId: survivor,
+          mergedIntoId: byKey.survivor,
         },
       ])
-      const contact = await h.owner
+      for (const id of [earlier, byHuman.mergeId, byOtherKey.mergeId]) {
+        expect(report.items.map((i) => i.entityId)).not.toContain(id)
+      }
+      const contacts = await h.owner
         .selectFrom('contact')
-        .select('merged_into_id')
-        .where('id', '=', merged)
-        .executeTakeFirstOrThrow()
-      expect(contact.merged_into_id).toBe(survivor)
-      const record = await h.owner
+        .select(['id', 'merged_into_id'])
+        .where('id', 'in', [byKey.merged, byHuman.merged])
+        .execute()
+      expect(new Map(contacts.map((c) => [c.id, c.merged_into_id]))).toEqual(
+        new Map([
+          [byKey.merged, byKey.survivor],
+          [byHuman.merged, byHuman.survivor],
+        ]),
+      )
+      const records = await h.owner
         .selectFrom('merge_record')
         .select('undone_at')
-        .where('id', '=', mergeId)
-        .executeTakeFirstOrThrow()
-      expect(record.undone_at).toBeNull()
+        .where('id', 'in', [byKey.mergeId, byHuman.mergeId])
+        .execute()
+      expect(records).toEqual([{ undone_at: null }, { undone_at: null }])
+      // Записи ключа: слитый контакт — MERGED, оставшийся — поле без отката. Строка раздела
+      // слияний в числа не входит: одно слияние — один пропуск MERGED, а не два.
+      expect(counts.records).toEqual({ reverted: 0, skipped: 2 })
+      expect(counts.skipped.MERGED).toBe(1)
       expect(report.counts).toEqual(counts)
       expect(report.started.preview).toEqual(counts)
+      const audit = await h.owner
+        .selectFrom('audit_log')
+        .select('details')
+        .where('action', '=', 'history.undo_started')
+        .where('entity_id', '=', report.id)
+        .executeTakeFirstOrThrow()
+      expect(audit.details).toMatchObject({ preview: report.started.preview, sections: 1 })
+      // Итог в журнале (и в событии operation.undone) — те же числа, без раздела слияний.
+      const done = await h.owner
+        .selectFrom('audit_log')
+        .select('details')
+        .where('action', '=', 'history.undone')
+        .where('entity_id', '=', report.id)
+        .executeTakeFirstOrThrow()
+      expect(done.details).toMatchObject({ counts: report.counts })
     })
   })
 

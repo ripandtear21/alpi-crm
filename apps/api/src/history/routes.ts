@@ -33,6 +33,7 @@ import {
   type UndoStarted,
 } from './undo/engine.ts'
 import type { UndoRegistry } from './undo/registry.ts'
+import { MERGE_SECTION_ENTITY } from './undo/report.ts'
 
 // Маршруты отката массовых операций (тикет crm-history/04; .scratch/crm-history/spec.md, «API и
 // события»): `/api/v1/history/...` (API видит путь без /api). Только по сессии — ключ API
@@ -293,7 +294,10 @@ async function isKeyRequest(db: Kysely<Database>, id: string): Promise<boolean> 
 
 const notFoundOperation = (c: Ctx) => problem(c, 404, 'OPERATION_NOT_FOUND' satisfies UndoErrorCode)
 
-/** Итоги отчёта отката `undoId` подсчётом в базе (тот же смысл, что report.ts, countItems). */
+/**
+ * Итоги отчёта отката `undoId` подсчётом в базе (тот же смысл, что report.ts, countItems: раздел
+ * слияний в числа не входит).
+ */
 async function reportCounts(db: Kysely<Database>, undoId: string): Promise<UndoCounts> {
   const counts = emptyUndoCounts()
   const groups = await db
@@ -305,6 +309,7 @@ async function reportCounts(db: Kysely<Database>, undoId: string): Promise<UndoC
       sql<number>`count(*)::int`.as('n'),
     ])
     .where('undo_id', '=', undoId)
+    .where('entity_type', '<>', MERGE_SECTION_ENTITY)
     .groupBy([sql`field is null`, 'outcome', 'reason'])
     .execute()
   for (const g of groups) {
@@ -317,7 +322,7 @@ async function reportCounts(db: Kysely<Database>, undoId: string): Promise<UndoC
     select count(*) filter (where r)::int as reverted, count(*) filter (where not r)::int as skipped
     from (
       select bool_or(outcome = 'reverted') as r from history_undo_item
-      where undo_id = ${undoId}
+      where undo_id = ${undoId} and entity_type <> ${MERGE_SECTION_ENTITY}
       group by entity_type, entity_id
     ) as records
   `.execute(db)

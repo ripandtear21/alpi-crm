@@ -333,8 +333,7 @@ export function apiKeyUndoRoutes({ undo, enqueue }: ApiKeyUndoDeps) {
       await sql`savepoint key_undo_preview`.execute(db)
       const result = await previewKeyUndo(db, undo, {
         actorId: userOf(c),
-        apiKeyId: c.req.param('id'),
-        ...period,
+        target: { apiKeyId: c.req.param('id'), ...period },
       })
       await sql`rollback to savepoint key_undo_preview`.execute(db)
       await sql`release savepoint key_undo_preview`.execute(db)
@@ -346,7 +345,11 @@ export function apiKeyUndoRoutes({ undo, enqueue }: ApiKeyUndoDeps) {
       const result = await startKeyUndo(
         c.get('db'),
         undo,
-        { actorId: userOf(c), apiKeyId: c.req.param('id'), ...period, ip: c.get('clientIp') },
+        {
+          actorId: userOf(c),
+          target: { apiKeyId: c.req.param('id'), ...period },
+          ip: c.get('clientIp'),
+        },
         enqueue,
       )
       return result.ok ? c.json<UndoStarted>(result.value, 202) : refused(c, result)
