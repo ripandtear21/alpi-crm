@@ -234,9 +234,18 @@
     "types": {
       "deal": "Сделки",
       "contact": "Контакты",
-      "organization": "Организации"
+      "organization": "Организации",
+      "note": "Заметки",
+      "file": "Файлы"
     },
     "name": "Запись",
+    "record": "К записи",
+    "attachedName": { "note": "Заметка", "file": "Файл" },
+    "recordTypes": {
+      "deal": "Сделка",
+      "contact": "Контакт",
+      "organization": "Организация"
+    },
     "deletedAt": "Удалено",
     "deletedBy": "Кто удалил",
     "purgeAt": "Окончательное удаление",

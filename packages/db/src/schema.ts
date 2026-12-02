@@ -611,6 +611,9 @@ export interface NoteTable {
   author_api_key_id: string | null
   created_at: Timestamp
   updated_at: Timestamp
+  /** В корзине (migrations/0033): кладёт только откат операции; через 30 дней — стирается. */
+  deleted_at: Date | string | null
+  deleted_by: string | null
 }
 
 /**
@@ -631,6 +634,9 @@ export interface FileTable {
   storage_key: string
   author_id: string
   created_at: Timestamp
+  /** В корзине (migrations/0033), как у заметки. */
+  deleted_at: Date | string | null
+  deleted_by: string | null
 }
 
 /**

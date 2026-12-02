@@ -126,15 +126,21 @@ export interface BulkStart {
   params?: Record<string, unknown>
 }
 
-export type TrashType = 'deal' | 'contact' | 'organization'
+/** Запись с корзиной: сделка, контакт, организация. */
+export type TrashRecordType = 'deal' | 'contact' | 'organization'
+/** Вкладки корзины: записи, а ещё заметки и файлы (тикет crm-history/02). */
+export type TrashType = TrashRecordType | 'note' | 'file'
 
 export interface TrashItem {
   type: TrashType
   id: string
+  /** Название записи; у заметки — начало текста, у файла — имя. */
   title: string
   deletedAt: string
   deletedByName: string | null
   purgeAt: string
+  /** Заметка и файл: запись, к которой они относятся. У записей — null. */
+  record: { type: TrashRecordType; id: string } | null
 }
 
 export class ListsApiError extends Error {
@@ -171,8 +177,8 @@ export interface ListsApi {
   startBulk(projectId: string, input: BulkStart): Promise<BulkJob>
   bulkJob(projectId: string, id: string): Promise<BulkJob>
   trash(projectId: string, type: TrashType, cursor?: string): Promise<ListPage<TrashItem>>
-  restore(projectId: string, type: TrashType, id: string): Promise<void>
-  purge(projectId: string, type: TrashType, id: string): Promise<void>
+  restore(projectId: string, item: TrashItem): Promise<void>
+  purge(projectId: string, item: TrashItem): Promise<void>
 }
 
 /** Размер страницы списка. */
@@ -194,10 +200,21 @@ const EXPORT_PATH: Record<FilterEntity, string> = {
   contacts: '/contacts/export.csv',
   organizations: '/organizations/export.csv',
 }
-const TRASH_PATH: Record<TrashType, string> = {
+const RECORD_PATH: Record<TrashRecordType, string> = {
   deal: '/deals',
   contact: '/contacts',
   organization: '/organizations',
+}
+
+/**
+ * Путь записи корзины в `/api/v1`: у записи — `/deals/<id>`; у заметки и файла — внутри их
+ * записи, `/deals/<id записи>/notes/<id>` (маршруты API заметок и файлов, тикет crm-history/02).
+ */
+export function trashItemPath(item: TrashItem): string {
+  if (item.type !== 'note' && item.type !== 'file') return `${RECORD_PATH[item.type]}/${item.id}`
+  if (!item.record) throw new Error(`у ${item.type} ${item.id} в корзине нет записи`)
+  const kind = item.type === 'note' ? 'notes' : 'files'
+  return `${RECORD_PATH[item.record.type]}/${item.record.id}/${kind}/${item.id}`
 }
 
 /** Параметры статуса и архива сделок: в списке их решает фильтр (архивные скрыты по умолчанию). */
@@ -306,11 +323,11 @@ export function createListsApi(fetchImpl: typeof fetch = (...args) => fetch(...a
           `/trash?${search({ type, cursor, limit: String(LIST_PAGE_SIZE) })}`,
         ),
       ),
-    restore: async (projectId, type, id) => {
-      await request(projectId, 'POST', `${TRASH_PATH[type]}/${id}/restore`, {})
+    restore: async (projectId, item) => {
+      await request(projectId, 'POST', `${trashItemPath(item)}/restore`, {})
     },
-    purge: async (projectId, type, id) => {
-      await request(projectId, 'DELETE', `${TRASH_PATH[type]}/${id}/permanent`)
+    purge: async (projectId, item) => {
+      await request(projectId, 'DELETE', `${trashItemPath(item)}/permanent`)
     },
   }
 }

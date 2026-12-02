@@ -1,7 +1,8 @@
 # Корзина заметок и файлов
 
 Type: task
-Status: open
+Status: claimed 2026-12-02T04:51Z
+Branch: crm-history/02
 Blocked by: 03
 Source: .scratch/crm-build/issues/15-history-undo-epic-scope.md (Ответы владельца (2026-12-02), пункт 13); GLOSSARY.md («Корзина»); .scratch/crm-history/spec.md («Откат изменений ключа за период»); docs/product/critic/crm-history-2026-12-02.md (возражение 1)
 
@@ -22,7 +23,7 @@ Source: .scratch/crm-build/issues/15-history-undo-epic-scope.md (Ответы в
 
 ## Where in code
 
-- `packages/db/migrations/*_note_file_trash.ts` — новая миграция: корзина заметок и файлов, ветки `note` и `file` окончательного удаления
+- `packages/db/migrations/*_note_file_trash.ts` — новая миграция: корзина заметок и файлов. Окончательное удаление — обычный `DELETE` роли приложения (право с `0012`), веток `note` и `file` в `purge_from_trash` нет: истории «было → стало», которую стирает эта функция, у заметок и файлов нет
 - `packages/db/src/schema.ts` — `deleted_at`, `deleted_by` в `NoteTable` и `FileTable`
 - `apps/api/src/notes/**` — заметки в корзине не видны, функция «в корзину»
 - `apps/api/src/files/**` — файлы в корзине не видны и не отдаются, функция «в корзину»
@@ -30,14 +31,27 @@ Source: .scratch/crm-build/issues/15-history-undo-epic-scope.md (Ответы в
 - `apps/api/src/trash/**` — типы `note` и `file`, восстановление, окончательное удаление с объектом хранилища
 - `apps/web/src/routes/settings/trash-page.tsx` — заметки и файлы в корзине
 - `apps/web/src/locales/{uk,ru}/lists.json` — подписи корзины
+- `apps/api/src/index.ts` — хранилище в переменной; задаче очистки корзины — `trashPurgers(storage)` (решение оркестратора, early review)
+- `apps/web/src/routes/deals/list/lists-api.ts` — типы `note` и `file` корзины, ссылка на запись, пути восстановления и удаления внутри записи (решение оркестратора)
+- `apps/web/src/routes/deals/list/fake-lists-api.ts` — тестовая заглушка клиента списков под новую подпись `restore` и `purge` (решение оркестратора)
+- `apps/web/src/routes/deals/list/lists.test.tsx` — тест экрана корзины с заметками и файлами (решение оркестратора)
+- `packages/db/src/project-isolation.test.ts` — миграция 0033 в списке миграций и в откате до 0021 (разрешено брифом)
+- `apps/api/src/history/undo/migration.test.ts` — одна строка: 0033 первой в ожидаемом откате до 0031 (решение оркестратора)
 
 ## Done when
 
 - [ ] Миграция применяется на чистую базу и откатывается.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/trash/migration.test.ts packages/db/src/project-isolation.test.ts apps/api/src/history/undo/migration.test.ts` exit 0 · mac - · 32ff7d44a32e28809efa37ba58686af532353dd1
 - [ ] Тест изоляции: заметки и файлы корзины проекта A не видны в корзине и ленте B без фильтра в коде; восстановить заметку проекта A из контекста B — `404`.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/trash/attached.test.ts` exit 0 · mac - · 32ff7d44a32e28809efa37ba58686af532353dd1
 - [ ] Тест: заметка в корзине не видна в ленте и списке ключа, восстанавливается и снова видна; через 30 дней удаляется окончательно.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/trash/attached.test.ts apps/api/src/trash/wiring.test.ts` exit 0 · mac - · 32ff7d44a32e28809efa37ba58686af532353dd1
 - [ ] Тест: файл в корзине не скачивается; окончательное удаление убирает и объект хранилища.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/trash/attached.test.ts apps/api/src/trash/wiring.test.ts` exit 0 · mac - · 32ff7d44a32e28809efa37ba58686af532353dd1
 - [ ] Тест прав: без «корзина: изменять» восстановить нельзя; заметка сделки вне охвата не видна в корзине.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/trash/attached.test.ts` exit 0 · mac - · 32ff7d44a32e28809efa37ba58686af532353dd1
 - [ ] Тест: обычное удаление заметки руками и ключом стирает сразу, как раньше.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/trash/attached.test.ts` exit 0 · mac - · 32ff7d44a32e28809efa37ba58686af532353dd1
 - [ ] Экран корзины показывает заметки и файлы; тексты uk и ru; работает на 375 px.
 - [ ] `pnpm verify` зелёный.
+  - evidence: test-run pass · `pnpm verify` exit 0 · mac - · 32ff7d44a32e28809efa37ba58686af532353dd1

@@ -14,6 +14,8 @@ import {
 } from '../filters/page.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { PROJECT_TEAMS, resolveViewer } from '../roles/scope.ts'
+import type { EntityRef } from '../timeline/entity.ts'
+import type { AttachedType } from './attached.ts'
 import { TRASH_RETENTION_DAYS } from './purge.ts'
 
 // Корзина (тикет crm-deals/12; spec.md MVP, раздел 5.5): `GET /v1/trash?type=deal|contact|
@@ -23,11 +25,19 @@ import { TRASH_RETENTION_DAYS } from './purge.ts'
 // вне охвата чтения не показываются. Восстановить — POST /v1/<раздел>/:id/restore (право
 // «корзина: изменять»), удалить окончательно — DELETE /v1/<раздел>/:id/permanent («корзина:
 // удалять»): маршруты разделов.
+//
+// Заметки и файлы (`type=note|file`, тикет crm-history/02; в корзину их кладёт только откат) видны
+// тому, кто видит их запись: право «смотреть» её часть системы, запись в охвате чтения и не в
+// корзине (вложения записи из корзины уходят и возвращаются вместе с ней). У каждого — ссылка на
+// запись (`record`). Восстановить и удалить — маршруты записи: `/v1/<раздел>/:id/notes/:noteId/
+// restore` и `…/permanent`, то же у files.
 
-export const TRASH_TYPES = ['deal', 'contact', 'organization'] as const
+export const TRASH_TYPES = ['deal', 'contact', 'organization', 'note', 'file'] as const
 export type TrashType = (typeof TRASH_TYPES)[number]
 
-const RESOURCE: Record<TrashType, Resource> = {
+type RecordTrashType = Exclude<TrashType, AttachedType>
+
+const RESOURCE: Record<RecordTrashType, Resource> = {
   deal: 'deals',
   contact: 'contacts',
   organization: 'organizations',
@@ -44,6 +54,11 @@ export interface TrashItem {
   deletedByName: string | null
   /** Когда запись удалится окончательно. */
   purgeAt: string
+  /**
+   * Заметка и файл (тикет crm-history/02): запись, к которой они относятся, — ссылка на экране
+   * корзины и путь восстановления (`/v1/<раздел>/:id/notes/:noteId/restore`). У записей — null.
+   */
+  record: EntityRef | null
 }
 
 /** Страница выдачи `/api/v1` (packages/shared, Page). */
@@ -59,6 +74,91 @@ interface Row {
   title: string
   deleted_at: string
   deleted_by: string | null
+  /** Ссылки заметки и файла на запись; у записей их нет. */
+  deal_id?: string | null
+  contact_id?: string | null
+  organization_id?: string | null
+}
+
+/** Начало текста заметки — её название в корзине. */
+const NOTE_TITLE_LENGTH = 120
+
+/** Заметки или файлы в корзине, чья запись видна автору запроса. */
+async function attachedRows(
+  c: Ctx,
+  type: AttachedType,
+  cursor: PagePosition | undefined,
+  limit: number,
+): Promise<Row[]> {
+  const db = c.get('db') as Kysely<Database>
+  const { permissions } = c.get('access')
+  const viewer = await resolveViewer(db, c.get('session').user.id, PROJECT_TEAMS)
+  const key = timeKey('a.deleted_at')
+  // Столбцы ссылок, корзины и id у note и file одинаковые: запрос пишется один раз, а
+  // различается только название (начало текста заметки или имя файла).
+  const table = `${type} as a` as 'note as a'
+  let query = db
+    .selectFrom(table)
+    .select(['a.id', 'a.deleted_by', 'a.deal_id', 'a.contact_id', 'a.organization_id'])
+    .select(
+      (type === 'note'
+        ? sql<string>`left(regexp_replace(a.text, '\\s+', ' ', 'g'), ${NOTE_TITLE_LENGTH})`
+        : sql<string>`a.name`
+      ).as('title'),
+    )
+    .select(key.text.as('deleted_at'))
+    .where('a.deleted_at', 'is not', null)
+    .where((eb) =>
+      eb.or([
+        can(permissions, 'deals', 'view')
+          ? eb.exists(
+              eb
+                .selectFrom('deal')
+                .select('deal.id')
+                .whereRef('deal.id', '=', 'a.deal_id')
+                .where('deal.deleted_at', 'is', null)
+                .where('deal.merged_into_id', 'is', null)
+                .where(
+                  dealInScope(sql.ref('deal.owner_id'), permissions.scopes.deals.read, viewer),
+                ),
+            )
+          : sql<boolean>`false`,
+        can(permissions, 'contacts', 'view')
+          ? eb.exists(
+              eb
+                .selectFrom('contact')
+                .select('contact.id')
+                .whereRef('contact.id', '=', 'a.contact_id')
+                .where('contact.deleted_at', 'is', null)
+                .where((inner) =>
+                  contactScopePredicate(inner, permissions.scopes.contacts.read, viewer),
+                ),
+            )
+          : sql<boolean>`false`,
+        can(permissions, 'organizations', 'view')
+          ? eb.exists(
+              eb
+                .selectFrom('organization')
+                .select('organization.id')
+                .whereRef('organization.id', '=', 'a.organization_id')
+                .where('organization.deleted_at', 'is', null),
+            )
+          : sql<boolean>`false`,
+      ]),
+    )
+    .orderBy('a.deleted_at', 'desc')
+    .orderBy('a.id', 'desc')
+    .limit(limit + 1)
+  if (cursor) query = query.where(afterPosition(key, 'desc', 'a.id', cursor))
+  return (await query.execute()) as Row[]
+}
+
+/** Запись, к которой относится заметка или файл. */
+function recordOf(row: Row): EntityRef | null {
+  if (row.deal_id) return { type: 'deal', id: row.deal_id }
+  if (row.contact_id) return { type: 'contact', id: row.contact_id }
+  if (row.organization_id) return { type: 'organization', id: row.organization_id }
+  return null
 }
 
 async function trashRows(
@@ -117,13 +217,20 @@ async function trashRows(
       if (cursor) query = query.where(afterPosition(key, 'desc', 'organization.id', cursor))
       return (await query.execute()) as Row[]
     }
+    case 'note':
+    case 'file':
+      return attachedRows(c, type, cursor, limit)
   }
 }
 
 async function listTrash(c: Ctx): Promise<Result<TrashPage>> {
   const type = TRASH_TYPES.find((value) => value === c.req.query('type'))
   if (!type) return refuse(400, 'INVALID_TRASH_QUERY', { path: 'type' })
-  if (!can(c.get('access').permissions, RESOURCE[type], 'view')) {
+  if (
+    type !== 'note' &&
+    type !== 'file' &&
+    !can(c.get('access').permissions, RESOURCE[type], 'view')
+  ) {
     return refuse(403, 'PERMISSION_DENIED')
   }
   const limit = readLimit(c.req.query('limit'))
@@ -160,6 +267,7 @@ async function listTrash(c: Ctx): Promise<Result<TrashPage>> {
       purgeAt: new Date(
         new Date(row.deleted_at).getTime() + TRASH_RETENTION_DAYS * DAY_MS,
       ).toISOString(),
+      record: recordOf(row),
     })),
     next_cursor:
       rows.length > limit && last

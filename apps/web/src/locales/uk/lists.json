@@ -234,9 +234,18 @@
     "types": {
       "deal": "Угоди",
       "contact": "Контакти",
-      "organization": "Організації"
+      "organization": "Організації",
+      "note": "Нотатки",
+      "file": "Файли"
     },
     "name": "Запис",
+    "record": "До запису",
+    "attachedName": { "note": "Нотатка", "file": "Файл" },
+    "recordTypes": {
+      "deal": "Угода",
+      "contact": "Контакт",
+      "organization": "Організація"
+    },
     "deletedAt": "Видалено",
     "deletedBy": "Хто видалив",
     "purgeAt": "Остаточне видалення",

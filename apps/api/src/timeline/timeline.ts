@@ -28,6 +28,8 @@ import {
 // не переносятся — таблица только добавляется): у таких строк `mergedDealId`, экран помечает их
 // «зі злитої угоди». После отката слияния — снова только свои.
 //
+// Заметки и файлы в корзине (тикет crm-history/02) в ленту не попадают.
+//
 // Порядок — (время, id) по убыванию; курсор — эта пара у последней строки страницы, время с
 // точностью базы (микросекунды): следующая страница начинается строго после неё, без повторов и
 // пропусков, даже если у нескольких строк одно время.
@@ -121,7 +123,7 @@ function branch(
           null::text as name, null::text as content_type, null::bigint as size,
           null::uuid as merged_deal_id
         from note n
-        where ${sql.ref(`n.${ENTITY_COLUMN[type]}`)} = ${id}`
+        where ${sql.ref(`n.${ENTITY_COLUMN[type]}`)} = ${id} and n.deleted_at is null`
     case 'file':
       return sql`
         select 'file'::text as kind, f.id, f.created_at as occurred_at, f.author_id as actor_id,
@@ -129,7 +131,7 @@ function branch(
           null::timestamptz as updated_at, f.name, f.content_type, f.size,
           null::uuid as merged_deal_id
         from file f
-        where ${sql.ref(`f.${ENTITY_COLUMN[type]}`)} = ${id}`
+        where ${sql.ref(`f.${ENTITY_COLUMN[type]}`)} = ${id} and f.deleted_at is null`
   }
 }
 
