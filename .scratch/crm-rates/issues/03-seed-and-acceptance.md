@@ -1,7 +1,8 @@
 # Приёмка: тестовые курсы в pnpm seed, итоги в гривнах в канбане и списке
 
 Type: task
-Status: open
+Status: claimed 2026-12-02T22:27Z
+Branch: crm-rates/03
 Blocked by: 01, 02
 Source: .scratch/crm-build/issues/08-payments-epic-scope.md (Ответы владельца (2026-12-02)); .scratch/crm-rates/spec.md («Приёмка владельцем»); .scratch/crm-history/issues/10-acceptance-e2e.md (образец)
 

@@ -67,5 +67,12 @@ export default defineConfig({
       testMatch: 'crm-history-acceptance.spec.ts',
       use: { viewport: { width: 1440, height: 900 } },
     },
+    {
+      // Экраны сценария приёмки crm-rates (тикет crm-rates/03): итог в гривнах в шапке колонки
+      // канбана и в строке итогов списка по курсам pnpm seed. Свой стенд и своя база.
+      name: 'crm-rates',
+      testMatch: 'crm-rates-acceptance.spec.ts',
+      use: { viewport: { width: 1440, height: 900 } },
+    },
   ],
 })
