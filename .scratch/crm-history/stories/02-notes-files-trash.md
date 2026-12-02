@@ -215,3 +215,13 @@ export function trashItemPath(item: TrashItem): string {
 3. Почему `trashPurgers` стал функцией, а не константой, как `TRASH_PURGERS`?
    - Ответ: очистке файлов нужно хранилище, чтобы удалить объект. Его создаёт рабочий запуск и передаёт одно и то же задаче и маршрутам.
    - Строки: `apps/api/src/trash/purgers.ts:202-209`
+
+## 12. Что нашёл review и что осталось
+
+> VERIFIED
+> Noted: [low] 0033_note_file_trash.ts:30 — право UPDATE только на deleted_at/deleted_by не закреплено тестом (migration.test.ts:65-70 смотрит только эти два столбца); [low] пункт «375 px» без evidence (по скриншотам проверяющего работает); [low] в описании PR «9 мутантов» вместо 8.
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 112797
+>
+> - .scratch/crm-history/issues/02-notes-files-trash.md (пункт «Экран корзины… 375 px»): [low] нет ни evidence:, ни not verified:; по скриншотам проверяющего экран на 375 px работает.
+> - could not verify: одновременные восстановление и окончательное удаление одной заметки; скриншоты в русской локали не снимались.

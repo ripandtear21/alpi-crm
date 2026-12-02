@@ -1,7 +1,8 @@
 # События отката для внешней автоматизации
 
 Type: task
-Status: claimed 2026-12-02T04:51Z
+Status: done 2026-12-02T06:26Z
+PR: #61
 Branch: crm-history/06
 Blocked by: 03
 Source: .scratch/crm-build/issues/15-history-undo-epic-scope.md (Ответы владельца (2026-12-02), пункт 8); docs/adr/0004-dostavka-sobytiy-vebhukami.md; .scratch/crm-history/spec.md («API и события»)
@@ -34,13 +35,20 @@ Source: .scratch/crm-build/issues/15-history-undo-epic-scope.md (Ответы в
 
 - [ ] Тест: откат массового архива пишет `deal.unarchived` по каждой вернувшейся сделке с `reason.operation_id` откатываемой операции и одно `operation.undone` с числами; тела проходят схему каталога.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/events apps/api/src/history packages/shared/src/events` exit 0 · mac - · 324cb83e3b098ef94a1a81975e818c3592201354
+  - evidence: review pass · PR #61 · - - · 816a40ed8e9aa704be77afb1d952d57f85bad705
 - [ ] Тест: обычное снятие архива руками — событие без поля `reason`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/events apps/api/src/history packages/shared/src/events` exit 0 · mac - · 324cb83e3b098ef94a1a81975e818c3592201354
+  - evidence: review pass · PR #61 · - - · 816a40ed8e9aa704be77afb1d952d57f85bad705
 - [ ] Тест: откат ключа за период — одно `operation.undone` с id ключа и периодом.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/events apps/api/src/history packages/shared/src/events` exit 0 · mac - · 324cb83e3b098ef94a1a81975e818c3592201354
+  - evidence: review pass · PR #61 · - - · 816a40ed8e9aa704be77afb1d952d57f85bad705
 - [ ] Тест: вебхук, подписанный на `operation.undone`, получает его доставкой (`apps/api/src/events/deliver.ts`).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/events apps/api/src/history packages/shared/src/events` exit 0 · mac - · 324cb83e3b098ef94a1a81975e818c3592201354
+  - evidence: review pass · PR #61 · - - · 816a40ed8e9aa704be77afb1d952d57f85bad705
 - [ ] `/api/v1/openapi.json` описывает `operation.undone` и поле `reason`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/events apps/api/src/history packages/shared/src/events` exit 0 · mac - · 324cb83e3b098ef94a1a81975e818c3592201354
+  - evidence: review pass · PR #61 · - - · 816a40ed8e9aa704be77afb1d952d57f85bad705
 - [ ] `pnpm verify` зелёный.
   - evidence: test-run pass · `pnpm verify` exit 0 · mac - · 324cb83e3b098ef94a1a81975e818c3592201354
+  - evidence: review pass · PR #61 · - - · 816a40ed8e9aa704be77afb1d952d57f85bad705
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/46823594691 · ci - · 816a40ed8e9aa704be77afb1d952d57f85bad705

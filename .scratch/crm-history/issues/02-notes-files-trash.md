@@ -1,7 +1,8 @@
 # Корзина заметок и файлов
 
 Type: task
-Status: claimed 2026-12-02T04:51Z
+Status: done 2026-12-02T06:26Z
+PR: #62
 Branch: crm-history/02
 Blocked by: 03
 Source: .scratch/crm-build/issues/15-history-undo-epic-scope.md (Ответы владельца (2026-12-02), пункт 13); GLOSSARY.md («Корзина»); .scratch/crm-history/spec.md («Откат изменений ключа за период»); docs/product/critic/crm-history-2026-12-02.md (возражение 1)
@@ -42,16 +43,25 @@ Source: .scratch/crm-build/issues/15-history-undo-epic-scope.md (Ответы в
 
 - [ ] Миграция применяется на чистую базу и откатывается.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/trash/migration.test.ts packages/db/src/project-isolation.test.ts apps/api/src/history/undo/migration.test.ts` exit 0 · mac - · 32ff7d44a32e28809efa37ba58686af532353dd1
+  - evidence: review pass · PR #62 · - - · f65998834653cdf8cdf1258986c5c030e40a0a66
 - [ ] Тест изоляции: заметки и файлы корзины проекта A не видны в корзине и ленте B без фильтра в коде; восстановить заметку проекта A из контекста B — `404`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/trash/attached.test.ts` exit 0 · mac - · 32ff7d44a32e28809efa37ba58686af532353dd1
+  - evidence: review pass · PR #62 · - - · f65998834653cdf8cdf1258986c5c030e40a0a66
 - [ ] Тест: заметка в корзине не видна в ленте и списке ключа, восстанавливается и снова видна; через 30 дней удаляется окончательно.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/trash/attached.test.ts apps/api/src/trash/wiring.test.ts` exit 0 · mac - · 32ff7d44a32e28809efa37ba58686af532353dd1
+  - evidence: review pass · PR #62 · - - · f65998834653cdf8cdf1258986c5c030e40a0a66
 - [ ] Тест: файл в корзине не скачивается; окончательное удаление убирает и объект хранилища.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/trash/attached.test.ts apps/api/src/trash/wiring.test.ts` exit 0 · mac - · 32ff7d44a32e28809efa37ba58686af532353dd1
+  - evidence: review pass · PR #62 · - - · f65998834653cdf8cdf1258986c5c030e40a0a66
 - [ ] Тест прав: без «корзина: изменять» восстановить нельзя; заметка сделки вне охвата не видна в корзине.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/trash/attached.test.ts` exit 0 · mac - · 32ff7d44a32e28809efa37ba58686af532353dd1
+  - evidence: review pass · PR #62 · - - · f65998834653cdf8cdf1258986c5c030e40a0a66
 - [ ] Тест: обычное удаление заметки руками и ключом стирает сразу, как раньше.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/trash/attached.test.ts` exit 0 · mac - · 32ff7d44a32e28809efa37ba58686af532353dd1
+  - evidence: review pass · PR #62 · - - · f65998834653cdf8cdf1258986c5c030e40a0a66
 - [ ] Экран корзины показывает заметки и файлы; тексты uk и ru; работает на 375 px.
+  - evidence: review pass · PR #62 · - - · f65998834653cdf8cdf1258986c5c030e40a0a66
 - [ ] `pnpm verify` зелёный.
   - evidence: test-run pass · `pnpm verify` exit 0 · mac - · 32ff7d44a32e28809efa37ba58686af532353dd1
+  - evidence: review pass · PR #62 · - - · f65998834653cdf8cdf1258986c5c030e40a0a66
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/46816633186 · ci - · f65998834653cdf8cdf1258986c5c030e40a0a66

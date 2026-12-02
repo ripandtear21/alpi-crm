@@ -1,7 +1,8 @@
 # Откат массовой операции со сделками
 
 Type: task
-Status: claimed 2026-12-02T04:51Z
+Status: done 2026-12-02T06:26Z
+PR: #63
 Branch: crm-history/04
 Blocked by: 03
 Source: .scratch/crm-build/issues/15-history-undo-epic-scope.md (Ответы владельца (2026-12-02), пункты 1, 3, 4, 5, 6, 9); docs/adr/0006-zashchita-ot-poteri-dannykh.md; .scratch/crm-history/spec.md («Откат массовой операции», «API и события»)
@@ -50,16 +51,24 @@ Source: .scratch/crm-build/issues/15-history-undo-epic-scope.md (Ответы в
 
 - [ ] Тест на каждое действие из таблицы: массовая операция на 10 сделках → откат → все 10 вернулись; события сделки записаны с автором «кто откатил».
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/bulk-undo/bulk-undo.test.ts` exit 0 · mac - · 9e5989cfa0bfb3f109c17690c7742677720aecb1
+  - evidence: review pass · PR #63 · - - · c53808a693c7137c3e2fd1d06afd8dc3c0b891d8
 - [ ] Тест: снятие архива упирается в `deal_one_open_per_contact` (после архива у контакта появилась новая открытая сделка в той же воронке) — эта сделка пропущена с причиной, остальные вернулись.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/bulk-undo/bulk-undo.test.ts` exit 0 · mac - · 9e5989cfa0bfb3f109c17690c7742677720aecb1
+  - evidence: review pass · PR #63 · - - · c53808a693c7137c3e2fd1d06afd8dc3c0b891d8
 - [ ] Тест: восстановление из корзины сделки, окончательно удалённой после операции, — «остаточно видалено».
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/bulk-undo/bulk-undo.test.ts` exit 0 · mac - · 9e5989cfa0bfb3f109c17690c7742677720aecb1
+  - evidence: review pass · PR #63 · - - · c53808a693c7137c3e2fd1d06afd8dc3c0b891d8
 - [ ] Тест: операция, остановленная с ошибкой на половине, откатывает только сделанное.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/bulk-undo/bulk-undo.test.ts` exit 0 · mac - · 9e5989cfa0bfb3f109c17690c7742677720aecb1
+  - evidence: review pass · PR #63 · - - · c53808a693c7137c3e2fd1d06afd8dc3c0b891d8
 - [ ] Тест прав: инициатор и администратор откатывают; другой менеджер — `403`; список не-администратора — только свои операции.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/routes.test.ts` exit 0 · mac - · 9e5989cfa0bfb3f109c17690c7742677720aecb1
+  - evidence: review pass · PR #63 · - - · c53808a693c7137c3e2fd1d06afd8dc3c0b891d8
 - [ ] Тест: ключ API на `/api/v1/history/**` — `403 API_KEY_NOT_ALLOWED`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/routes.test.ts` exit 0 · mac - · 9e5989cfa0bfb3f109c17690c7742677720aecb1
+  - evidence: review pass · PR #63 · - - · c53808a693c7137c3e2fd1d06afd8dc3c0b891d8
 - [ ] `pnpm verify` зелёный.
+  - evidence: review pass · PR #63 · - - · c53808a693c7137c3e2fd1d06afd8dc3c0b891d8
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/46818586748 · ci - · c53808a693c7137c3e2fd1d06afd8dc3c0b891d8
 
 Проверка: нужна линза безопасности (`security`) — права на откат чужой операции.
