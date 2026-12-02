@@ -9,8 +9,9 @@ import {
   type EventReason,
   type EventType,
   eventBodyProblem,
+  eventEntityFact,
 } from '@alpi/shared'
-import type { Kysely } from 'kysely'
+import { type Kysely, sql } from 'kysely'
 import type { ChangeAuthor } from '../change-log/record.ts'
 import { enqueueFanout } from './queue.ts'
 
@@ -22,6 +23,8 @@ import { enqueueFanout } from './queue.ts'
 // - Тело — тонкое событие из каталога (packages/shared/src/events): тип, время, id события и
 //   проекта, факты изменения, автор (тип и id). Тело не прошло схему своего типа или больше
 //   20 КБ — ошибка, и изменение откатывается вместе с ним.
+// - Событие, записанное транзакцией отката (операция вида `undo`, тикет crm-history/06), получает
+//   в `data` поле `reason` — откатываемая операция и откат; у остальных поля нет.
 // - Только сообщает (ADR 0003): ни одно событие внутри CRM ничего не меняет.
 //
 // Зовут функции изменения сразу после записи изменения — после проверок и отказов, чтобы
@@ -44,8 +47,17 @@ export function eventActor(author: ChangeAuthor): EventActor {
  * операция вида `undo` — `{ type: 'undo', operation_id, undo_id }`, иначе null (поля `reason` в
  * событии нет).
  */
-export async function undoReason(_db: Kysely<Database>): Promise<EventReason | null> {
-  throw new Error('undoReason: не сделано (тикет crm-history/06)')
+export async function undoReason(db: Kysely<Database>): Promise<EventReason | null> {
+  // Описание операции — локальная настройка транзакции `app.history_operation`
+  // (history/operation.ts, describeOperation): у отката `id` — сам откат, `undo_of_id` —
+  // откатываемая операция (нет — откат ключа за период). Вне транзакции — пустая строка.
+  const { rows } = await sql<{ kind: string | null; id: string | null; of: string | null }>`
+    select o ->> 'kind' as kind, o ->> 'id' as id, o ->> 'undo_of_id' as of
+    from (select nullif(current_setting('app.history_operation', true), '')::jsonb as o) s
+  `.execute(db)
+  const operation = rows[0]
+  if (operation?.kind !== 'undo' || !operation.id) return null
+  return { type: 'undo', operation_id: operation.of ?? null, undo_id: operation.id }
 }
 
 /**
@@ -61,16 +73,24 @@ export async function emitEvent<T extends EventType>(
   const id = `${EVENT_ID_PREFIX}${randomUUID()}`
   const occurredAt = new Date()
   const actor = eventActor(author)
+  const reason = await undoReason(author.db)
   const body = {
     type,
     timestamp: occurredAt.toISOString(),
-    data: { event_id: id, project_id: author.projectId, ...facts, actor },
+    data: {
+      event_id: id,
+      project_id: author.projectId,
+      ...facts,
+      actor,
+      ...(reason ? { reason } : {}),
+    },
   } as EventBody<T>
   const problem = eventBodyProblem(body)
   if (problem !== null) throw new Error(`событие ${type}: ${problem}`)
   const entity = EVENT_CATALOG[type].entity
-  const entityId = (facts as Record<string, unknown>)[`${entity}_id`]
-  if (typeof entityId !== 'string') throw new Error(`событие ${type}: нет ${entity}_id`)
+  const entityFact: string = eventEntityFact(type)
+  const entityId = (facts as Record<string, unknown>)[entityFact]
+  if (typeof entityId !== 'string') throw new Error(`событие ${type}: нет ${entityFact}`)
   await author.db
     .insertInto('webhook_event')
     .values({

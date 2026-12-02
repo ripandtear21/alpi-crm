@@ -20,6 +20,7 @@ import {
   type UndoSubject,
   undoContext,
 } from './engine.ts'
+import { emitOperationUndone } from './events.ts'
 import type { UndoContext, UndoRegistry } from './registry.ts'
 import { type PlannedItem, undoCounts, writeItems } from './report.ts'
 
@@ -185,13 +186,16 @@ export function undoBulkAction(registry: UndoRegistry): BulkAction {
     },
     async finish(trx, job) {
       const undoId = undoIdOf(job.params)
+      const counts = await undoCounts(trx, undoId)
       await audit.record(trx, job.projectId, {
         action: 'history.undone',
         actorId: job.initiatorId,
         ip: null,
         entity: { type: 'history_operation', id: undoId },
-        details: { bulkJobId: job.bulkJobId, counts: await undoCounts(trx, undoId) },
+        details: { bulkJobId: job.bulkJobId, counts },
       })
+      // Внешней автоматизации — одно событие в конце отката той же транзакцией (тикет 06).
+      await emitOperationUndone(trx, job, undoId, counts)
     },
   }
 }

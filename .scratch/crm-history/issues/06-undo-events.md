@@ -15,6 +15,14 @@ Source: .scratch/crm-build/issues/15-history-undo-epic-scope.md (Ответы в
 - Каталог, описание в `/api/v1/openapi.json` (раздел `webhooks`) и выбор типа события на экране вебхуков — из одного каталога; подписи uk и ru.
 - Откат, упавший целиком, `operation.undone` не пишет.
 
+Решено при реализации, без владельца — подтвердить:
+
+- **`reason` с `undo_id`.** Поле — `reason: { type: "undo", operation_id, undo_id }`: `undo_id` — сам откат, тот же, что в его `operation.undone`; по нему автоматизация связывает изменения отката с итогом. При откате изменений ключа за период `operation_id` — `null`: откатываются все операции ключа за период, одной откатываемой операции нет (ключ и период — в `operation.undone`). Отказались от `operation_id` каждой записи: поле могли менять несколько операций ключа.
+- **Сущность `operation.undone` — сам откат.** `webhook_event.entity_id` — `undo_id` (в каталоге `entityFact: 'undo_id'`): при откате ключа за период `operation_id` — `null`, а `entity_id` обязателен.
+- **`reason` есть и у `operation.undone`.** Правило одно: у каждого события, записанного транзакцией отката, есть `reason`.
+- **Факты `operation.undone`:** `undo_id`, `operation_id` (null — откат ключа за период), `kind` (`bulk` — массовая операция, `api_key` — запрос ключа или изменения ключа за период), `api_key_id` (у `api_key`), `period_from` и `period_to` (у отката за период), `reverted` и `skipped` — числа записей (не полей) из отчёта отката.
+- **Четыре новых вида факта:** `count` (целое от 0), `uuid_or_null`, `time_or_null` (ISO 8601 в UTC или null), `operation_kind` (`bulk` или `api_key`).
+
 ## Where in code
 
 - `packages/shared/src/events/**` — поле причины, тип события «операция откачена», сущность `operation`, вид факта «число»

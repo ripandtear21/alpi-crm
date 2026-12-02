@@ -61,7 +61,8 @@ export interface EventDefinition {
   entity: EventEntity
   /**
    * Факт с id сущности, если он называется не `<entity>_id`: у `operation.undone` сущность —
-   * откат (`undo_id`), а `operation_id` — откаченная операция, как в `reason`.
+   * откат (`undo_id`), а `operation_id` — откаченная операция, как в `reason`. Только один из
+   * фактов `facts` этого типа вида `uuid` (проверка при сборке — EventEntityFactsChecked).
    */
   entityFact?: string
   /** Когда событие пишется — для описания API. */
@@ -179,6 +180,37 @@ export const EVENT_CATALOG = {
 } as const satisfies Record<string, EventDefinition>
 
 export type EventType = keyof typeof EVENT_CATALOG
+
+/** Имя факта с id сущности события `T`: `entityFact` из каталога, иначе `<entity>_id`. */
+export type EventEntityFact<T extends EventType> = (typeof EVENT_CATALOG)[T] extends {
+  entityFact: infer F extends string
+}
+  ? F
+  : `${(typeof EVENT_CATALOG)[T]['entity']}_id`
+
+/** Только `true`: иначе — ошибка сборки в EventEntityFactsChecked. */
+type AssertTrue<Ok extends true> = Ok
+
+/**
+ * Проверка каталога при сборке: факт сущности каждого типа — его факт вида `uuid` (id сущности
+ * пишется в webhook_event.entity_id). Опечатка в `entityFact` — ошибка tsc здесь.
+ */
+export type EventEntityFactsChecked = AssertTrue<
+  {
+    [T in EventType]: EventEntityFact<T> extends infer F extends
+      keyof (typeof EVENT_CATALOG)[T]['facts']
+      ? (typeof EVENT_CATALOG)[T]['facts'][F] extends 'uuid'
+        ? true
+        : false
+      : false
+  }[EventType]
+>
+
+/** Имя факта с id сущности события `type` (EventEntityFact). */
+export function eventEntityFact<T extends EventType>(type: T): EventEntityFact<T> {
+  const definition: EventDefinition = EVENT_CATALOG[type]
+  return (definition.entityFact ?? `${definition.entity}_id`) as EventEntityFact<T>
+}
 
 export const EVENT_TYPES = Object.keys(EVENT_CATALOG) as EventType[]
 
@@ -302,11 +334,31 @@ function factProblem(kind: EventFactKind, value: unknown, path: string): string 
     case 'boolean':
       return typeof value === 'boolean' ? null : `${path}: ожидается true или false`
     case 'uuid_or_null':
+      return value === null || isUuid(value) ? null : `${path}: ожидается uuid или null`
     case 'time_or_null':
+      return value === null || (typeof value === 'string' && ISO_UTC.test(value))
+        ? null
+        : `${path}: ожидается время ISO 8601 в UTC или null`
     case 'count':
+      return Number.isSafeInteger(value) && (value as number) >= 0
+        ? null
+        : `${path}: ожидается целое число от 0`
     case 'operation_kind':
-      throw new Error(`${path}: не сделано (тикет crm-history/06)`)
+      return EVENT_OPERATION_KINDS.includes(value as EventOperationKind)
+        ? null
+        : `${path}: ожидается ${EVENT_OPERATION_KINDS.join(' или ')}`
   }
+}
+
+/** Причина изменения (EventReason): ровно type, operation_id и undo_id. */
+function reasonProblem(value: unknown): string | null {
+  if (!isObject(value)) return 'data.reason: ожидается { type, operation_id, undo_id }'
+  return (
+    keysProblem(value, ['type', 'operation_id', 'undo_id'], 'data.reason') ??
+    (value.type === 'undo' ? null : 'data.reason.type: ожидается undo') ??
+    factProblem('uuid_or_null', value.operation_id, 'data.reason.operation_id') ??
+    factProblem('uuid', value.undo_id, 'data.reason.undo_id')
+  )
 }
 
 function actorProblem(value: unknown): string | null {
@@ -340,7 +392,13 @@ export function eventBodyProblem(body: unknown): string | null {
   const data = body.data
   if (!isObject(data)) return 'data: ожидается объект'
   const factNames = Object.keys(definition.facts)
-  const dataKeys = keysProblem(data, ['event_id', 'project_id', ...factNames, 'actor'], 'data')
+  // reason — необязательное поле любого типа: есть только у событий, записанных откатом.
+  const reasonKeys = 'reason' in data ? ['reason'] : []
+  const dataKeys = keysProblem(
+    data,
+    ['event_id', 'project_id', ...factNames, 'actor', ...reasonKeys],
+    'data',
+  )
   if (dataKeys) return dataKeys
   if (typeof data.event_id !== 'string' || !EVENT_ID.test(data.event_id)) {
     return 'data.event_id: ожидается evt_ и uuid'
@@ -352,6 +410,10 @@ export function eventBodyProblem(body: unknown): string | null {
   }
   const actor = actorProblem(data.actor)
   if (actor) return actor
+  if ('reason' in data) {
+    const reason = reasonProblem(data.reason)
+    if (reason) return reason
+  }
   const size = utf8Length(JSON.stringify(body))
   return size <= EVENT_BODY_MAX_BYTES ? null : `тело: ${size} байт, больше ${EVENT_BODY_MAX_BYTES}`
 }
@@ -448,6 +510,7 @@ export function eventBodySchema(type: EventType, actorSchema: JsonSchema = EVENT
           project_id: UUID_SCHEMA,
           ...Object.fromEntries(facts.map(([name, kind]) => [name, factSchema(kind)])),
           actor: actorSchema,
+          reason: EVENT_REASON_SCHEMA,
         },
       },
     },

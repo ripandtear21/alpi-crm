@@ -6,6 +6,7 @@ import {
   EVENT_TYPES,
   eventBodyProblem,
   eventBodySchema,
+  eventEntityFact,
 } from './index.ts'
 
 // Каталог событий (тикет crm-api/05): проверка тела по схеме типа и схема для описания API.
@@ -177,6 +178,16 @@ describe('события отката', () => {
     expect(problem({ api_key_id: 'k' })).toBe('data.api_key_id: ожидается uuid или null')
     expect(problem({ undo_id: null })).toBe('data.undo_id: ожидается uuid')
     expect(problem({ name: 'Вигаданий' })).toBe('data.name: лишнее поле')
+  })
+
+  it('факт сущности каждого типа — его факт uuid: у operation.undone — undo_id, у остальных — <entity>_id', () => {
+    for (const type of EVENT_TYPES) {
+      const fact = eventEntityFact(type)
+      const facts: Record<string, string> = EVENT_CATALOG[type].facts
+      expect(facts[fact], type).toBe('uuid')
+    }
+    expect(eventEntityFact('operation.undone')).toBe('undo_id')
+    expect(eventEntityFact('deal.won')).toBe('deal_id')
   })
 
   it('схема operation.undone для описания API: числа, вид, время и id', () => {
