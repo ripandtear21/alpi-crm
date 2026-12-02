@@ -2,7 +2,7 @@
 
 Type: task
 Status: open
-Blocked by: 04
+Blocked by: 02, 04
 Source: .scratch/crm-build/issues/15-history-undo-epic-scope.md (Ответы владельца (2026-12-02), пункты 5, 6, 7, 9); .scratch/crm-history/spec.md («Экраны»)
 
 ## Что сделать

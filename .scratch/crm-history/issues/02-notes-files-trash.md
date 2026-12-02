@@ -2,7 +2,7 @@
 
 Type: task
 Status: open
-Blocked by: —
+Blocked by: 03
 Source: .scratch/crm-build/issues/15-history-undo-epic-scope.md (Ответы владельца (2026-12-02), пункт 13); GLOSSARY.md («Корзина»); .scratch/crm-history/spec.md («Откат изменений ключа за период»); docs/product/critic/crm-history-2026-12-02.md (возражение 1)
 
 ## Что сделать
@@ -18,7 +18,7 @@ Source: .scratch/crm-build/issues/15-history-undo-epic-scope.md (Ответы в
 
 Ключу API сейчас закрыто создание файлов (в `apps/api/src/files/` нет `keyRoute`): откат ключа за период файлов пока не встретит. Корзина файлов делается по решению владельца (пункт 13) на будущее — когда эпик платежей или задач откроет файлы ключу, откат сработает без новой работы.
 
-Тикет идёт в волне 1 вместе с тикетом 01: общий файл — только `packages/db/src/schema.ts` (здесь — `NoteTable` и `FileTable`, там — новые таблицы и `ChangeLogTable`); миграции — разные файлы.
+Тикет идёт в волне 3, после тикетов 01 и 03: с тикетом 01 он делит `packages/db/src/schema.ts` и номер миграции, с движком 03 — функции «в корзину», которыми движок пользуется. С тикетами своей волны (04, 06) общих файлов нет.
 
 ## Where in code
 
