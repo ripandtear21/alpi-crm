@@ -5,7 +5,7 @@ import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { HTTPException } from 'hono/http-exception'
 import type { Kysely } from 'kysely'
-import { apiKeysRoutes } from './api-keys/routes.ts'
+import { apiKeysRoutes, apiKeyUndoRoutes } from './api-keys/routes.ts'
 import { auditRoutes, systemAuditRoutes } from './audit/routes.ts'
 import { type AccessEnv, accessGuard } from './auth/access-guard.ts'
 import { AUTH_BASE_PATH, type Auth } from './auth/auth.ts'
@@ -121,6 +121,11 @@ export interface AppDeps {
    * отката ставит задачу очередью `bulk.enqueue`.
    */
   undo?: UndoRegistry
+  /**
+   * Предел операций отката ключа за период (тикет crm-history/05); по умолчанию
+   * KEY_UNDO_MAX_OPERATIONS (history/key-undo/key-undo.ts). Меньше — только в тестах.
+   */
+  keyUndoMaxOperations?: number
 }
 
 /** Код ошибки ответа на HTTPException (её бросают промежуточные слои Hono и @hono/zod-openapi). */
@@ -230,6 +235,7 @@ export function createApp({
   webhooks = NO_WEBHOOKS,
   inbound = NO_INBOUND,
   undo = UNDO_REGISTRY,
+  keyUndoMaxOperations,
 }: AppDeps) {
   const jsonBodyLimit = bodyLimit({
     maxSize: MAX_BODY_BYTES,
@@ -290,6 +296,12 @@ export function createApp({
       .route('/v1/bulk-jobs', bulkRoutes(bulk))
       // История операций и откат массовой операции (тикет crm-history/04): только по сессии.
       .route('/v1/history', historyRoutes({ undo, enqueue: bulk.enqueue }))
+      // Откат изменений ключа API за период (тикет crm-history/05): только по сессии; остальные
+      // маршруты ключей — в v1 ниже.
+      .route(
+        '/v1/api-keys',
+        apiKeyUndoRoutes({ undo, enqueue: bulk.enqueue, maxOperations: keyUndoMaxOperations }),
+      )
       .route('/v1/members', memberTransferRoutes(bulk))
       // «Провести заново входящие» (тикет crm-intake/06): только сессия администратора проекта.
       .route('/v1/inbound', inboundRoutes(inbound))

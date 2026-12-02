@@ -10,6 +10,7 @@ import {
 import { type Kysely, sql, type Transaction } from 'kysely'
 import { audit } from '../../audit/record.ts'
 import type { BulkJobMessage } from '../../bulk/runner.ts'
+import { DELETED_FIELD } from '../../change-log/record.ts'
 import { loadMemberAccess, type MemberAccess } from '../../roles/access.ts'
 import { PROJECT_TEAMS, resolveViewer } from '../../roles/scope.ts'
 import { describeOperation, type UndoTarget } from '../operation.ts'
@@ -33,10 +34,12 @@ import { countItems, type PlannedItem, writeItems } from './report.ts'
 //   последней строки по этому полю нет строк других операций или ручных правок; иначе —
 //   CHANGED_AFTER с автором и временем самой поздней такой строки (по истории, а не сравнением
 //   значений — решено без владельца, подтвердить).
-// - Запись целиком: нет строки — PURGED; вне прав — NO_PERMISSION; слита — MERGED; в корзине не
-//   из-за откатываемых операций — TRASHED_AFTER. Созданная операцией — в корзину, если после
-//   создания её не правил человек (пользователь по сессии вне массовой операции: строка истории с
-//   `actor_id` и без `operation_id`); иначе CHANGED_AFTER_CREATE.
+// - Запись целиком: нет строки — PURGED, а удалённая окончательно самими откатываемыми операциями
+//   (строка истории `deleted`, заметка ключа) — NOT_UNDOABLE; вне прав — NO_PERMISSION; слита —
+//   MERGED; в корзине не из-за откатываемых операций — TRASHED_AFTER. Созданная операцией — в
+//   корзину, если после создания её не правил человек (пользователь по сессии вне массовой
+//   операции: строка истории с `actor_id` и без `operation_id`); иначе CHANGED_AFTER_CREATE.
+//   Изменённая запись вида с отметкой `wholeRecord` (заметка) — NOT_UNDOABLE целиком.
 // - Предпросмотр и откат считают одной функцией (planRecords): числа совпадают на неизменённых
 //   данных; откат ещё пишет отчёт и выполняет план в точке сохранения на запись — отказ одной
 //   записи (REFUSED) не останавливает остальные.
@@ -72,6 +75,16 @@ export interface UndoFailure {
   ok: false
   status: 400 | 403 | 404 | 409
   code: UndoErrorCode
+  /** Подробности для `details` ответа (UNDO_TOO_LARGE — предел и число операций). */
+  details?: Record<string, unknown>
+}
+
+/**
+ * Настройки предпросмотра и запуска. `maxOperations` — предел операций цели «ключ за период»:
+ * больше — 409 UNDO_TOO_LARGE до построения плана и блокировок (тикет 05).
+ */
+export interface UndoOptions {
+  maxOperations?: number | undefined
 }
 
 export type UndoResult<T> = { ok: true; value: T } | UndoFailure
@@ -85,6 +98,16 @@ export interface UndoStarted {
 
 /** Ставит фоновую задачу в очередь в той же транзакции (как `enqueue` маршрутов массовых операций). */
 export type EnqueueUndo = (trx: Transaction<Database>, message: BulkJobMessage) => Promise<void>
+
+/**
+ * Отдельные разделы отчёта сверх записей (слияния ключа — тикет 05): строки по откатываемым
+ * операциям `operationIds` (заблокированы запуском). Пишутся в отчёт при запуске, до журнала;
+ * в числа не входят (report.ts, countItems).
+ */
+export type UndoSections = (
+  trx: Transaction<Database>,
+  operationIds: readonly string[],
+) => Promise<PlannedItem[]>
 
 /** Запись, которую трогала операция. */
 export interface RecordRef {
@@ -155,7 +178,7 @@ async function resolveTarget(
   trx: Transaction<Database>,
   request: UndoRequest,
   access: MemberAccess | null,
-  { lock }: { lock: boolean },
+  { lock, maxOperations }: { lock: boolean } & UndoOptions,
 ): Promise<UndoResult<{ operationIds: string[]; subject: UndoSubject }>> {
   const { target, actorId } = request
   if ('operationId' in target) {
@@ -200,9 +223,8 @@ async function resolveTarget(
     select ${from}::timestamptz < now() - make_interval(days => ${UNDO_WINDOW_DAYS}) as early
   `.execute(trx)
   if (rows[0]?.early) return fail(409, 'UNDO_EXPIRED')
-  const query = trx
+  const period = trx
     .selectFrom('history_operation')
-    .select('id')
     .where('kind', '=', 'api_key_request')
     .where('api_key_id', '=', apiKeyId)
     .where('started_at', '>=', from)
@@ -210,7 +232,17 @@ async function resolveTarget(
     .where('finished_at', 'is not', null)
     .where('undone_by', 'is', null)
     .where('undo_until', '>=', sql<Date>`now()`)
-    .orderBy('started_at')
+  if (maxOperations !== undefined) {
+    // Дешёвый подсчёт до блокировок и плана: слишком большой период не держит строки и не
+    // строит план в запросе.
+    const { operations } = await period
+      .select(sql<number>`count(*)::int`.as('operations'))
+      .executeTakeFirstOrThrow()
+    if (operations > maxOperations) {
+      return { ...fail(409, 'UNDO_TOO_LARGE'), details: { limit: maxOperations, operations } }
+    }
+  }
+  const query = period.select('id').orderBy('started_at')
   const ops = await (lock ? query.forUpdate() : query).execute()
   if (ops.length === 0) return fail(409, 'NOTHING_TO_UNDO')
   return { ok: true, value: { operationIds: ops.map((o) => o.id), subject } }
@@ -458,8 +490,9 @@ async function planGroup(
     const id = ref.entityId
     const none = (items: PlannedItem[]): RecordPlan => ({ ref, items, action: { kind: 'none' } })
     const state = states.get(id)
+    const fields = targetFields.get(id) ?? new Map<string, unknown>()
     if (!state) {
-      plans.push(none([skipWhole(ref, 'PURGED')]))
+      plans.push(none([skipWhole(ref, fields.has(DELETED_FIELD) ? 'NOT_UNDOABLE' : 'PURGED')]))
       continue
     }
     const createdAt = created.get(id)
@@ -471,7 +504,6 @@ async function planGroup(
       plans.push(none([skipWhole(ref, 'MERGED', { mergedIntoId: state.intoId })]))
       continue
     }
-    const fields = targetFields.get(id) ?? new Map<string, unknown>()
     const fieldConflicts = conflicts.get(id) ?? new Map<string, LaterRow>()
     // В корзине из-за самих откатываемых операций — поле `deletedAt` вернёт обработчик.
     if (
@@ -506,7 +538,7 @@ async function planGroup(
       }
       continue
     }
-    if (fields.size === 0) {
+    if (fields.size === 0 || handler.wholeRecord) {
       plans.push(none([skipWhole(ref, 'NOT_UNDOABLE')]))
       continue
     }
@@ -570,10 +602,11 @@ export async function previewUndo(
   trx: Transaction<Database>,
   registry: UndoRegistry,
   request: UndoRequest,
+  options: UndoOptions = {},
 ): Promise<UndoResult<UndoCounts>> {
   await sql`set transaction read only`.execute(trx)
   const access = await loadMemberAccess(trx, request.actorId)
-  const resolved = await resolveTarget(trx, request, access, { lock: false })
+  const resolved = await resolveTarget(trx, request, access, { ...options, lock: false })
   if (!resolved.ok) return resolved
   const ctx = await undoContext(trx, randomUUID(), request.actorId, access as MemberAccess)
   const { operationIds } = resolved.value
@@ -596,18 +629,19 @@ function targetDetails(target: UndoTarget): Record<string, unknown> {
 /**
  * Запуск отката в транзакции проекта: проверки (404, 403, 409), строка операции отката
  * (history_undo_begin), `undone_by` у откатываемых операций, фоновая задача `history.undo` с id
- * отката в `params` и списком записей в выборе, запись `history.undo_started` в журнал опасных
- * действий. Откатываемые операции заблокированы до конца транзакции: второй одновременный
- * запуск ждёт и получает 409.
+ * отката в `params` и списком записей в выборе, строки отдельных разделов отчёта (`sections`),
+ * запись `history.undo_started` в журнал опасных действий. Откатываемые операции заблокированы
+ * до конца транзакции: второй одновременный запуск ждёт и получает 409.
  */
 export async function startUndo(
   trx: Transaction<Database>,
   registry: UndoRegistry,
   request: UndoRequest,
   enqueue: EnqueueUndo,
+  { sections, maxOperations }: { sections?: UndoSections } & UndoOptions = {},
 ): Promise<UndoResult<UndoStarted>> {
   const access = await loadMemberAccess(trx, request.actorId)
-  const resolved = await resolveTarget(trx, request, access, { lock: true })
+  const resolved = await resolveTarget(trx, request, access, { lock: true, maxOperations })
   if (!resolved.ok) return resolved
   const { operationIds } = resolved.value
   const undoId = randomUUID()
@@ -637,6 +671,8 @@ export async function startUndo(
     target: request.target,
   })
   await sql`select history_undo_begin()`.execute(trx)
+  const sectionItems = sections ? await sections(trx, operationIds) : []
+  await writeItems(trx, ctx.projectId, undoId, sectionItems)
   const marked = await trx
     .updateTable('history_operation')
     .set({ undone_by: undoId })
@@ -658,6 +694,7 @@ export async function startUndo(
       operations: operationIds.length,
       bulkJobId: job.id,
       preview,
+      sections: sectionItems.length,
     },
   })
   await enqueue(trx, { projectId: ctx.projectId, bulkJobId: job.id })

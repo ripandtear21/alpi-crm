@@ -16,11 +16,19 @@ export interface PlannedItem extends UndoReportItem {
   laterChangeId: string | null
 }
 
+/**
+ * Вид записи строк раздела слияний отчёта (откат ключа за период, тикет 05): id — слияние
+ * (`merge_record.id`). Отдельный раздел, а не записи отката: в числа не входит (решено без
+ * владельца — подтвердить).
+ */
+export const MERGE_SECTION_ENTITY = 'merge'
+
 /** Числа по строкам отчёта (одной функцией — предпросмотр и итог считаются одинаково). */
 export function countItems(items: readonly UndoReportItem[]): UndoCounts {
   const counts = emptyUndoCounts()
   const records = new Map<string, boolean>()
   for (const item of items) {
+    if (item.entityType === MERGE_SECTION_ENTITY) continue
     const key = `${item.entityType}:${item.entityId}`
     const reverted = item.outcome === 'reverted'
     records.set(key, (records.get(key) ?? false) || reverted)

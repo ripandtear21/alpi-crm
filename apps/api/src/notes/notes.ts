@@ -2,6 +2,8 @@ import type { Database } from '@alpi/db'
 import type { Page } from '@alpi/shared'
 import { OpenAPIHono } from '@hono/zod-openapi'
 import { type Selectable, sql } from 'kysely'
+import { requestAuthor } from '../api-keys/actor.ts'
+import { DELETED_FIELD, type FieldChange, recordChanges } from '../change-log/record.ts'
 import {
   type Ctx,
   fail,
@@ -38,6 +40,13 @@ import { MAX_NOTE_LENGTH, noteRoutes } from './openapi.ts'
 // заметки ключа — сам ключ (note.author_api_key_id), имя автора — название ключа. Менять и
 // удалять ключ может только свою заметку, чужую — нет даже с правом «удалять» (решено без
 // владельца — подтвердить). PUT — только сессия (apps/web).
+//
+// Правка и удаление заметки ключом пишутся в историю (change_log, вид 'note') без текста:
+// `updatedAt` «было → стало» и `deleted` `false → true`. Так запрос ключа становится операцией
+// истории, а заметка — затронутой ею записью (триггер change_log_operation, миграция 0031):
+// откат ключа за период показывает её «не відкочується» (тикет crm-history/05; прежний текст не
+// хранится — вопрос владельцу в .scratch/crm-history/spec.md). Правки по сессии не пишутся:
+// операции у них нет, а историю заметки никто не читает.
 
 export { MAX_NOTE_LENGTH }
 
@@ -206,18 +215,35 @@ async function ownNote(
   return ok({ entity: entity.value, note })
 }
 
+/** Правка или удаление заметки ключом API — в историю той же транзакцией (без текста). */
+async function recordKeyNoteChange(c: Ctx, id: string, change: FieldChange): Promise<void> {
+  const actor = c.get('actor')
+  if (actor.type !== 'api_key') return
+  await recordChanges(
+    { db: c.get('db'), projectId: c.get('projectId'), ...requestAuthor(actor) },
+    { type: 'note', id },
+    [change],
+  )
+}
+
 async function updateNote(c: Ctx, type: EntityType): Promise<Result<NoteView>> {
   const text = await readText(c)
   if (!text.ok) return text
   const found = await ownNote(c, type, 'edit')
   if (!found.ok) return found
   const { entity, note } = found.value
+  const updatedAt = new Date()
   await c
     .get('db')
     .updateTable('note')
-    .set({ text: text.value, updated_at: new Date() })
+    .set({ text: text.value, updated_at: updatedAt })
     .where('id', '=', note.id)
     .execute()
+  await recordKeyNoteChange(c, note.id, {
+    field: 'updatedAt',
+    before: iso(note.updated_at),
+    after: updatedAt.toISOString(),
+  })
   return ok(
     view(await selectNotes(c, entity).where('note.id', '=', note.id).executeTakeFirstOrThrow()),
   )
@@ -226,7 +252,9 @@ async function updateNote(c: Ctx, type: EntityType): Promise<Result<NoteView>> {
 async function deleteNote(c: Ctx, type: EntityType): Promise<Result<null>> {
   const found = await ownNote(c, type, 'delete')
   if (!found.ok) return found
-  await c.get('db').deleteFrom('note').where('id', '=', found.value.note.id).execute()
+  const { id } = found.value.note
+  await c.get('db').deleteFrom('note').where('id', '=', id).execute()
+  await recordKeyNoteChange(c, id, { field: DELETED_FIELD, before: false, after: true })
   return ok(null)
 }
 

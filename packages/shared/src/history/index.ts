@@ -50,7 +50,9 @@ export type UndoOutcome = (typeof UNDO_OUTCOMES)[number]
  * - 409 OPERATION_IN_PROGRESS — операция ещё не закончилась;
  * - 409 UNDO_EXPIRED — прошло больше `UNDO_WINDOW_DAYS` дней после конца операции (у ключа —
  *   начало периода раньше, чем `UNDO_WINDOW_DAYS` дней назад);
- * - 409 NOTHING_TO_UNDO — у ключа за период нет операций, которые можно откатить.
+ * - 409 NOTHING_TO_UNDO — у ключа за период нет операций, которые можно откатить;
+ * - 409 UNDO_TOO_LARGE — у ключа за период больше операций, чем откатывается за раз
+ *   (`details.limit` — предел, `details.operations` — сколько их; тикет crm-history/05).
  */
 export const UNDO_ERROR_CODES = [
   'OPERATION_NOT_FOUND',
@@ -62,6 +64,7 @@ export const UNDO_ERROR_CODES = [
   'OPERATION_IN_PROGRESS',
   'UNDO_EXPIRED',
   'NOTHING_TO_UNDO',
+  'UNDO_TOO_LARGE',
 ] as const
 export type UndoErrorCode = (typeof UNDO_ERROR_CODES)[number]
 
