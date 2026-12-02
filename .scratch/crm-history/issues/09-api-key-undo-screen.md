@@ -28,9 +28,12 @@ Source: .scratch/crm-build/issues/15-history-undo-epic-scope.md (Ответы в
 ## Done when
 
 - [ ] Тест экрана: администратор выбирает период, видит предпросмотр, запускает и видит отчёт с вернувшимися, пропущенными и разделом слияний.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/settings/api-keys-page.test.tsx apps/web/src/routes/settings/history` exit 0 · mac - · a49f0fe86a74be755a1f3b57c0605db4a19ed674
 - [ ] Тест: не-администратор кнопки не видит; начало периода раньше 30 дней выбрать нельзя.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/settings/api-keys-page.test.tsx apps/web/src/routes/settings/history` exit 0 · mac - · a49f0fe86a74be755a1f3b57c0605db4a19ed674
 - [ ] Тексты uk и ru; окно работает на 375 px.
 - [ ] `pnpm verify` зелёный.
+  - evidence: gate pass · `gate fast` exit 0 · mac - · a49f0fe86a74be755a1f3b57c0605db4a19ed674
 
 Проверка: нужна линза безопасности (`security`) — кнопка удаления данных только администратору.
 
