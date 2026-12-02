@@ -34,21 +34,21 @@ Source: .scratch/crm-build/issues/15-history-undo-epic-scope.md (Ответы в
 ## Done when
 
 - [ ] Тест изоляции: откат ключа проекта A из контекста B — `404`; операции ключа проекта A не попадают в откат того же периода в проекте B.
-  - evidence: test-run pass · `pnpm verify` exit 0 · mac - · bcc8f443e059d7b2f541991a8fd263daee772b13
+  - evidence: test-run pass · `pnpm verify` exit 0 · mac - · 03f5ecf43dd946495979e2e6bc76c7bf7006d6d3
 - [ ] Тест: ключ за период создал сделку, контакт и заметку и поменял этап двум сделкам; одну из них потом поменял человек → созданное в корзине, этап первой вернулся, вторая — в отчёте.
-  - evidence: test-run pass · `pnpm verify` exit 0 · mac - · bcc8f443e059d7b2f541991a8fd263daee772b13
+  - evidence: test-run pass · `pnpm verify` exit 0 · mac - · 03f5ecf43dd946495979e2e6bc76c7bf7006d6d3
 - [ ] Тест: созданная ключом сделка, которую потом поменял человек или в которую он добавил заметку, не удалена — «змінено після створення»; сделка, которую потом поменял только другой ключ, — в корзине.
-  - evidence: test-run pass · `pnpm verify` exit 0 · mac - · bcc8f443e059d7b2f541991a8fd263daee772b13
+  - evidence: test-run pass · `pnpm verify` exit 0 · mac - · 03f5ecf43dd946495979e2e6bc76c7bf7006d6d3
 - [ ] Тест: поле, которое ключ менял трижды за период, вернулось к значению до первого изменения; изменение того же ключа после периода — конфликт.
-  - evidence: test-run pass · `pnpm verify` exit 0 · mac - · bcc8f443e059d7b2f541991a8fd263daee772b13
+  - evidence: test-run pass · `pnpm verify` exit 0 · mac - · 03f5ecf43dd946495979e2e6bc76c7bf7006d6d3
 - [ ] Тест: созданная ключом заметка — в корзине тикета 02; подготовленные созданный файл и строка товаров — файл в корзине, строка удалена.
-  - evidence: test-run pass · `pnpm verify` exit 0 · mac - · bcc8f443e059d7b2f541991a8fd263daee772b13
+  - evidence: test-run pass · `pnpm verify` exit 0 · mac - · 03f5ecf43dd946495979e2e6bc76c7bf7006d6d3
 - [ ] Тест: подготовленное слияние с автором-ключом — в разделе слияний отчёта со ссылкой на откат слияния, сами записи не разъединены.
-  - evidence: test-run pass · `pnpm verify` exit 0 · mac - · bcc8f443e059d7b2f541991a8fd263daee772b13
+  - evidence: test-run pass · `pnpm verify` exit 0 · mac - · 03f5ecf43dd946495979e2e6bc76c7bf7006d6d3
 - [ ] Тест прав: не-администратор — `403`; ключ API — `403 API_KEY_NOT_ALLOWED`; ключ источника не выбирается (`404`).
-  - evidence: test-run pass · `pnpm verify` exit 0 · mac - · bcc8f443e059d7b2f541991a8fd263daee772b13
+  - evidence: test-run pass · `pnpm verify` exit 0 · mac - · 03f5ecf43dd946495979e2e6bc76c7bf7006d6d3
 - [ ] `pnpm verify` зелёный.
-  - evidence: test-run pass · `pnpm verify` exit 0 · mac - · bcc8f443e059d7b2f541991a8fd263daee772b13
+  - evidence: test-run pass · `pnpm verify` exit 0 · mac - · 03f5ecf43dd946495979e2e6bc76c7bf7006d6d3
 
 Проверка: нужна линза безопасности (`security`) — удаление чужих данных по выбору периода.
 
