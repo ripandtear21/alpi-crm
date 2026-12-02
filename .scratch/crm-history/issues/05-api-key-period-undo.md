@@ -1,7 +1,9 @@
 # Откат изменений ключа API за период
 
 Type: task
-Status: open
+Status: blocked 2026-12-02T07:43Z
+Blocked reason: max-review REJECTED, PR #65: правки и удаления заметок ключом не попадают в отчёт отката как «не відкочується» (notes.ts:217, :229 не пишут history_operation_record) — доработать или слить, решает владелец
+Waits: owner
 Risk: high
 Blocked by: 02, 03
 Source: .scratch/crm-build/issues/15-history-undo-epic-scope.md (Ответы владельца (2026-12-02), пункты 1, 2, 3, 4, 9, 11, 12, 13); docs/adr/0006-zashchita-ot-poteri-dannykh.md; docs/adr/0005-sliyanie-s-otkatom.md; GLOSSARY.md («Корзина», «Ключ API»); .scratch/crm-history/spec.md («Откат изменений ключа за период»); docs/product/critic/crm-history-2026-12-02.md (возражение 1)
