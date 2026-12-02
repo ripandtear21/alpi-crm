@@ -1,7 +1,8 @@
 # Корзина заметок и файлов
 
 Type: task
-Status: open
+Status: claimed 2026-12-02T04:51Z
+Branch: crm-history/02
 Blocked by: 03
 Source: .scratch/crm-build/issues/15-history-undo-epic-scope.md (Ответы владельца (2026-12-02), пункт 13); GLOSSARY.md («Корзина»); .scratch/crm-history/spec.md («Откат изменений ключа за период»); docs/product/critic/crm-history-2026-12-02.md (возражение 1)
 
