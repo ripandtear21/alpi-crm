@@ -20,6 +20,7 @@ import {
 } from '../filters/page.ts'
 import { loadCardFields } from '../pipelines/card-fields.ts'
 import { type IsoDate, todayIn } from '../rates/dates.ts'
+import { rateOn } from '../rates/store.ts'
 import { dealInScope, ownerInScope } from './scope.ts'
 import type { DealContext, DealCurrency, DealStatus, DealsErrorCode } from './store.ts'
 
@@ -558,6 +559,50 @@ export async function projectToday(ctx: Pick<DealContext, 'db' | 'projectId'>): 
   return todayIn(project.timezone)
 }
 
+/** Курсы НБУ для итога в гривнах: гривен за единицу и дата курса. */
+interface UahRates {
+  EUR: number
+  USD: number
+  rateDate: IsoDate
+}
+
+/**
+ * Курсы EUR и USD на `today` (rateOn: последний курс не позже даты). Нет хотя бы одного — null:
+ * итог в гривнах не считается. Даты курсов разошлись (НБУ не дал одну валюту) — `rateDate`
+ * раньшая из двух.
+ */
+async function uahRates(ctx: Pick<DealContext, 'db'>, today: IsoDate): Promise<UahRates | null> {
+  const eur = await rateOn(ctx.db, 'EUR', today)
+  const usd = await rateOn(ctx.db, 'USD', today)
+  if (!eur || !usd) return null
+  const rateDate = eur.rateDate.localeCompare(usd.rateDate) <= 0 ? eur.rateDate : usd.rateDate
+  return { EUR: eur.rate, USD: usd.rate, rateDate }
+}
+
+/** Десятичная строка базы («1250.10», «-3.5») — целое в единицах 10^-scale. */
+function scaled(value: string, scale: number): bigint {
+  const negative = value.startsWith('-')
+  const [whole = '0', fraction = ''] = (negative ? value.slice(1) : value).split('.')
+  const units = BigInt(whole + fraction.padEnd(scale, '0').slice(0, scale))
+  return negative ? -units : units
+}
+
+/**
+ * Итог в гривнах: Σ сумма валюты × курс, округление до копеек один раз в конце (половина
+ * копейки — от нуля). Целые числа: копейки × миллионные доли курса (numeric(18,6)), без ошибок
+ * двоичных дробей. `sums` — суммы по валютам строками базы.
+ */
+function uahTotal(sums: readonly (readonly [DealCurrency, string])[], rates: UahRates): number {
+  const MICRO = 1_000_000n
+  let total = 0n
+  for (const [currency, sum] of sums) {
+    const rate = currency === 'UAH' ? MICRO : BigInt(Math.round(rates[currency] * 1e6))
+    total += scaled(sum, 2) * rate
+  }
+  const half = total < 0n ? -MICRO / 2n : MICRO / 2n
+  return Number((total + half) / MICRO) / 100
+}
+
 /**
  * Число и суммы по валютам по этапам воронки `pipelineId` для `filters` и `extra`; итог этапа в
  * гривнах — по курсу НБУ на `today`.
@@ -568,8 +613,6 @@ export async function pipelineAggregates(
   today: IsoDate,
   extra?: DealCondition,
 ): Promise<PipelineAggregates> {
-  // Заглушка до раннего ревью тестов и интерфейса (crm-rates/02): итога в гривнах ещё нет.
-  void today
   // Суммы — в базе (numeric): без ошибок округления дробей двоичных чисел.
   const rows = await ctx.db
     .selectFrom('deal')
@@ -581,14 +624,23 @@ export async function pipelineAggregates(
     .orderBy('deal.stage_id')
     .orderBy('deal.currency')
     .execute()
+  const rates = await uahRates(ctx, today)
   const stages = new Map<string, StageAggregate>()
+  const exact = new Map<string, [DealCurrency, string][]>()
   for (const row of rows) {
+    const currency = row.currency as DealCurrency
     const stage = stages.get(row.stage_id) ?? { stageId: row.stage_id, count: 0, sums: {} }
     stage.count += Number(row.count)
-    stage.sums[row.currency as DealCurrency] = Number(row.sum)
+    stage.sums[currency] = Number(row.sum)
     stages.set(row.stage_id, stage)
+    exact.set(row.stage_id, [...(exact.get(row.stage_id) ?? []), [currency, row.sum]])
   }
-  return { stages: [...stages.values()], rateDate: null }
+  if (rates) {
+    for (const stage of stages.values()) {
+      stage.totalUah = uahTotal(exact.get(stage.stageId) ?? [], rates)
+    }
+  }
+  return { stages: [...stages.values()], rateDate: rates?.rateDate ?? null }
 }
 
 /**
@@ -623,9 +675,31 @@ export async function dealTotals(
   ctx: DealContext,
   today: IsoDate,
 ): Promise<Result<DealTotals>> {
-  // Заглушка до раннего ревью тестов и интерфейса (crm-rates/02).
-  void [c, ctx, today]
-  throw new Error('не реализовано (crm-rates/02)')
+  const filters = await readFilters(c, ctx)
+  if (!filters.ok) return filters
+  // Тот же расчёт, что у колонки канбана: суммы по валютам в базе, курс — один на все сделки.
+  const rows = await ctx.db
+    .selectFrom('deal')
+    .select('deal.currency')
+    .select(sql<string>`count(*)`.as('count'))
+    .select(sql<string>`sum(deal.amount)`.as('sum'))
+    .where((eb) => dealsWhere(eb, ctx, filters.value, undefined))
+    .groupBy('deal.currency')
+    .orderBy('deal.currency')
+    .execute()
+  const rates = await uahRates(ctx, today)
+  const totals: DealTotals = { count: 0, sums: {}, rateDate: rates?.rateDate ?? null }
+  for (const row of rows) {
+    totals.count += Number(row.count)
+    totals.sums[row.currency as DealCurrency] = Number(row.sum)
+  }
+  if (rates) {
+    totals.totalUah = uahTotal(
+      rows.map((row) => [row.currency as DealCurrency, row.sum] as const),
+      rates,
+    )
+  }
+  return ok(totals)
 }
 
 // ---- Ответственные --------------------------------------------------------------------------

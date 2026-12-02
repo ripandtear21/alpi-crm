@@ -125,7 +125,10 @@ export interface FakeRates {
   USD: number
 }
 
-/** Итог в гривнах по курсам `rates`, до копеек, — как считает API (deals/board.ts). */
+/**
+ * Итог в гривнах по курсам `rates`, до копеек. Формула — как у API (deals/board.ts, uahTotal), но
+ * в двоичных дробях: подставным суммам тестов хватает, точный расчёт в копейках — только в API.
+ */
 export function fakeUahTotal(
   sums: Partial<Record<DealCurrency, number>>,
   rates: FakeRates,
@@ -327,11 +330,14 @@ export function fakeListsApi(
       return { count: page.items.length, approximate: false }
     },
     async dealTotals(projectId, filter) {
+      // Размер страницы возвращается сразу, до await: тело page синхронно, а параллельный
+      // запрос страницы списка не должен застать «бесконечную» страницу.
       const size = api.pageSize
       api.pageSize = Number.MAX_SAFE_INTEGER
-      const page = await api.page(projectId, 'deals', { filter, sort: 'id:asc' })
+      const pending = api.page(projectId, 'deals', { filter, sort: 'id:asc' })
       api.pageSize = size
       api.calls.pop()
+      const page = await pending
       const sums: Partial<Record<DealCurrency, number>> = {}
       for (const row of page.items) {
         const currency = row.currency as DealCurrency

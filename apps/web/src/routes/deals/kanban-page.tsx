@@ -22,7 +22,7 @@ import {
   RequiredFieldsDialog,
   useMissingFieldsText,
 } from '../../components/custom-fields/required-fields-form.tsx'
-import { DealCard, formatMoney } from '../../components/deal-card/deal-card.tsx'
+import { DealCard } from '../../components/deal-card/deal-card.tsx'
 import {
   projectHref,
   projectQueryKey,
@@ -52,6 +52,7 @@ import {
 } from './list/custom-values.ts'
 import { conditionCount, FilterEditor } from './list/filter-editor.tsx'
 import { dealFilterOptions } from './list/filter-options.ts'
+import { UahTotal } from './list/uah-total.tsx'
 import { LostDialog } from './lost-dialog.tsx'
 import { NewDealDialog } from './new-deal-dialog.tsx'
 import './kanban.css'
@@ -537,6 +538,7 @@ function Board({
       owner={owner}
       filter={filter}
       aggregate={aggregateOf(stage.id)}
+      rateDate={aggregates.data?.rateDate ?? null}
       phone={phone}
       dragged={dragged}
       onDragStart={setDragged}
@@ -692,6 +694,7 @@ function StageColumn({
   owner,
   filter,
   aggregate,
+  rateDate,
   phone,
   dragged,
   onDragStart,
@@ -710,6 +713,8 @@ function StageColumn({
   owner: OwnerFilter | undefined
   filter: FilterGroup
   aggregate: StageAggregate | undefined
+  /** Дата курса НБУ итогов колонок (тикет crm-rates/02); null — курсов нет. */
+  rateDate: string | null
   phone: boolean
   dragged: BoardDeal | null
   onDragStart: (deal: BoardDeal) => void
@@ -721,7 +726,7 @@ function StageColumn({
   cardFields: readonly FieldDefinitionSummary[]
   cardFormat: CustomFormat
 }) {
-  const { t, i18n } = useTranslation('deals')
+  const { t } = useTranslation('deals')
   const [over, setOver] = useState(false)
   const deals = useInfiniteQuery({
     queryKey: boardKey(
@@ -787,11 +792,15 @@ function StageColumn({
           <span className="kanban-col__count">{count}</span>
         </div>
         <div className="kanban-col__sums">
-          {sums.length === 0
-            ? t('kanban.noSums')
-            : sums.map(([currency, amount]) => (
-                <span key={currency}>{formatMoney(amount ?? 0, currency, i18n.language)}</span>
-              ))}
+          {sums.length === 0 ? (
+            t('kanban.noSums')
+          ) : (
+            <UahTotal
+              sums={aggregate?.sums ?? {}}
+              totalUah={aggregate?.totalUah}
+              rateDate={rateDate}
+            />
+          )}
         </div>
       </header>
       <div className="kanban-col__cards">
