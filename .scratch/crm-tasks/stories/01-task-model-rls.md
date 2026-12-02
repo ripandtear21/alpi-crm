@@ -152,3 +152,12 @@ API, экраны и стартовый набор типов — тикеты 0
 3. Что станет с историей задачи, если окончательно удалить сделку, к которой она привязана?
    - Ответ: задача уйдёт каскадом по `task_deal_fkey`, а триггер `task_history_purge` после удаления строки сотрёт её строки `change_log`.
    - Строки: `packages/db/migrations/0036_tasks.ts:162-163`, `packages/db/migrations/0036_tasks.ts:222-225`
+
+## 9. Что нашёл review и что осталось
+
+> VERIFIED
+> Noted: none
+> Dismissed: none
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 86243
+> could not verify: мутанты самопроверки «чужой вид в условии триггера» и «простой ключ у сделки и контакта» не повторялись; счёт «7 красных» для мутанта «RLS без политики» не перепроверен.

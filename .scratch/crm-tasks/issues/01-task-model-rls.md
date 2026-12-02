@@ -1,7 +1,8 @@
 # Таблицы задач и типов задач с изоляцией проектов
 
 Type: task
-Status: claimed 2026-12-02T23:14Z
+Status: done 2026-12-02T23:58Z
+PR: #102
 Branch: crm-tasks/01
 Risk: high
 Blocked by: —
@@ -32,14 +33,20 @@ Source: .scratch/crm-build/issues/09-tasks-epic-scope.md (Ответы влад�
 
 - [ ] Миграция применяется на чистую базу и откатывается.
   - evidence: test-run pass · `pnpm vitest run packages/db/src/project-isolation.test.ts` exit 0 · mac - · 45f611881a3c35390b188665efa1d28fa95f8b9e
+  - evidence: review pass · PR #102 · - - · fd2183a6ffa758380b238ce01e89b7987c116f5a
 - [ ] Тест изоляции: задача, тип и связь с контактом проекта A не видны в контексте B без фильтра в коде; вставка задачи проекта B со сделкой, типом или ответственным проекта A отклоняется базой.
   - evidence: test-run pass · `pnpm vitest run packages/db/src/project-isolation.test.ts` exit 0 · mac - · 45f611881a3c35390b188665efa1d28fa95f8b9e
+  - evidence: review pass · PR #102 · - - · fd2183a6ffa758380b238ce01e89b7987c116f5a
 - [ ] Тест ограничений: конец раньше начала, `end_time` без `start_time`, `result` у невыполненной, неизвестный `priority` — отказ базы.
   - evidence: test-run pass · `pnpm vitest run packages/db/src/project-isolation.test.ts` exit 0 · mac - · 45f611881a3c35390b188665efa1d28fa95f8b9e
+  - evidence: review pass · PR #102 · - - · fd2183a6ffa758380b238ce01e89b7987c116f5a
 - [ ] Тест красный на мутанте: если у `task` снять политику RLS, тест изоляции падает (проверено один раз, результат в «Результат»).
   - evidence: test-run pass · mutant without RLS on task: `pnpm vitest run packages/db/src/project-isolation.test.ts` exit 1, 3 tests red · mac - · 45f611881a3c35390b188665efa1d28fa95f8b9e
+  - evidence: review pass · PR #102 · - - · fd2183a6ffa758380b238ce01e89b7987c116f5a
 - [ ] `pnpm verify` зелёный.
   - evidence: test-run pass · `pnpm verify` exit 0 · mac - · 45f611881a3c35390b188665efa1d28fa95f8b9e
+  - evidence: review pass · PR #102 · - - · fd2183a6ffa758380b238ce01e89b7987c116f5a
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/46996440982 · ci - · fd2183a6ffa758380b238ce01e89b7987c116f5a
 
 ## Результат
 
