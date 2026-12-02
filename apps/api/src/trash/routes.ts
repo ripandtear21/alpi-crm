@@ -14,6 +14,8 @@ import {
 } from '../filters/page.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { PROJECT_TEAMS, resolveViewer } from '../roles/scope.ts'
+import type { EntityRef } from '../timeline/entity.ts'
+import type { AttachedType } from './attached.ts'
 import { TRASH_RETENTION_DAYS } from './purge.ts'
 
 // Корзина (тикет crm-deals/12; spec.md MVP, раздел 5.5): `GET /v1/trash?type=deal|contact|
@@ -24,10 +26,12 @@ import { TRASH_RETENTION_DAYS } from './purge.ts'
 // «корзина: изменять»), удалить окончательно — DELETE /v1/<раздел>/:id/permanent («корзина:
 // удалять»): маршруты разделов.
 
-export const TRASH_TYPES = ['deal', 'contact', 'organization'] as const
+export const TRASH_TYPES = ['deal', 'contact', 'organization', 'note', 'file'] as const
 export type TrashType = (typeof TRASH_TYPES)[number]
 
-const RESOURCE: Record<TrashType, Resource> = {
+type RecordTrashType = Exclude<TrashType, AttachedType>
+
+const RESOURCE: Record<RecordTrashType, Resource> = {
   deal: 'deals',
   contact: 'contacts',
   organization: 'organizations',
@@ -44,6 +48,11 @@ export interface TrashItem {
   deletedByName: string | null
   /** Когда запись удалится окончательно. */
   purgeAt: string
+  /**
+   * Заметка и файл (тикет crm-history/02): запись, к которой они относятся, — ссылка на экране
+   * корзины и путь восстановления (`/v1/<раздел>/:id/notes/:noteId/restore`). У записей — null.
+   */
+  record: EntityRef | null
 }
 
 /** Страница выдачи `/api/v1` (packages/shared, Page). */
@@ -117,13 +126,20 @@ async function trashRows(
       if (cursor) query = query.where(afterPosition(key, 'desc', 'organization.id', cursor))
       return (await query.execute()) as Row[]
     }
+    case 'note':
+    case 'file':
+      throw new Error('не сделано: тикет crm-history/02')
   }
 }
 
 async function listTrash(c: Ctx): Promise<Result<TrashPage>> {
   const type = TRASH_TYPES.find((value) => value === c.req.query('type'))
   if (!type) return refuse(400, 'INVALID_TRASH_QUERY', { path: 'type' })
-  if (!can(c.get('access').permissions, RESOURCE[type], 'view')) {
+  if (
+    type !== 'note' &&
+    type !== 'file' &&
+    !can(c.get('access').permissions, RESOURCE[type], 'view')
+  ) {
     return refuse(403, 'PERMISSION_DENIED')
   }
   const limit = readLimit(c.req.query('limit'))
@@ -160,6 +176,7 @@ async function listTrash(c: Ctx): Promise<Result<TrashPage>> {
       purgeAt: new Date(
         new Date(row.deleted_at).getTime() + TRASH_RETENTION_DAYS * DAY_MS,
       ).toISOString(),
+      record: null,
     })),
     next_cursor:
       rows.length > limit && last

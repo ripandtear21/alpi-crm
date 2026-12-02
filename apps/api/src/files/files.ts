@@ -306,6 +306,22 @@ async function deleteFile(c: Ctx, type: EntityType, storage: FileStorage): Promi
   return ok(null)
 }
 
+/**
+ * Файл из корзины (тикет crm-history/02) обратно к записи: право «корзина: изменять» (маршрут) и
+ * запись в охвате изменения. Файла нет в корзине этой записи — 404.
+ */
+async function restoreFile(_c: Ctx, _type: EntityType): Promise<Result<FileView>> {
+  throw new Error('не сделано: тикет crm-history/02')
+}
+
+/**
+ * Файл из корзины — окончательно, вместе с объектом в хранилище: право «корзина: удалять» и
+ * запись в охвате изменения.
+ */
+async function purgeFile(_c: Ctx, _type: EntityType, _storage: FileStorage): Promise<Result<null>> {
+  throw new Error('не сделано: тикет crm-history/02')
+}
+
 /** Маршруты файлов записи вида `type`; монтируются на путь раздела (`/v1/deals`…). */
 export function filesRoutes(type: EntityType, storage: FileStorage) {
   const resource = ENTITY_RESOURCE[type]
@@ -322,6 +338,15 @@ export function filesRoutes(type: EntityType, storage: FileStorage) {
       // Свой файл удаляется с правом «изменять», чужой — с правом «удалять»: проверка в deleteFile.
       .delete('/:id/files/:fileId', requirePermission(resource, 'view'), async (c) => {
         const outcome = await deleteFile(c, type, storage)
+        return outcome.ok ? c.body(null, 204) : fail(c, outcome)
+      })
+      // Корзина (тикет crm-history/02): вернуть и стереть окончательно.
+      .post('/:id/files/:fileId/restore', requirePermission('trash', 'edit'), async (c) => {
+        const outcome = await restoreFile(c, type)
+        return outcome.ok ? c.json<FileView>(outcome.value) : fail(c, outcome)
+      })
+      .delete('/:id/files/:fileId/permanent', requirePermission('trash', 'delete'), async (c) => {
+        const outcome = await purgeFile(c, type, storage)
         return outcome.ok ? c.body(null, 204) : fail(c, outcome)
       })
   )

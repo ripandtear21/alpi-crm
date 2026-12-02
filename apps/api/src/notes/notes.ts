@@ -226,6 +226,19 @@ async function deleteNote(c: Ctx, type: EntityType): Promise<Result<null>> {
   return ok(null)
 }
 
+/**
+ * Заметка из корзины (тикет crm-history/02) обратно к записи: право «корзина: изменять» (маршрут)
+ * и запись в охвате изменения. Заметки нет в корзине этой записи — 404.
+ */
+async function restoreNote(_c: Ctx, _type: EntityType): Promise<Result<NoteView>> {
+  throw new Error('не сделано: тикет crm-history/02')
+}
+
+/** Заметка из корзины — окончательно: право «корзина: удалять» и запись в охвате изменения. */
+async function purgeNote(_c: Ctx, _type: EntityType): Promise<Result<null>> {
+  throw new Error('не сделано: тикет crm-history/02')
+}
+
 /** Маршруты заметок записи вида `type`; монтируются на путь раздела (`/v1/deals`…). */
 export function notesRoutes(type: EntityType) {
   const resource = ENTITY_RESOURCE[type]
@@ -247,7 +260,16 @@ export function notesRoutes(type: EntityType) {
     hook,
   )
   // Карточка записи apps/web — PUT с теми же правилами, что PATCH; ключу закрыт.
-  return app.put('/:id/notes/:noteId', requirePermission(resource, 'edit'), async (c) =>
-    respond(c, await updateNote(c, type)),
-  )
+  // Корзина (тикет crm-history/02): только по сессии, как у сделок и контактов.
+  return app
+    .put('/:id/notes/:noteId', requirePermission(resource, 'edit'), async (c) =>
+      respond(c, await updateNote(c, type)),
+    )
+    .post('/:id/notes/:noteId/restore', requirePermission('trash', 'edit'), async (c) =>
+      respond(c, await restoreNote(c, type)),
+    )
+    .delete('/:id/notes/:noteId/permanent', requirePermission('trash', 'delete'), async (c) => {
+      const outcome = await purgeNote(c, type)
+      return outcome.ok ? c.body(null, 204) : fail(c, outcome)
+    })
 }

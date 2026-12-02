@@ -3,6 +3,7 @@ import { sql, type Transaction } from 'kysely'
 import { recordChanges } from '../change-log/record.ts'
 import { purgeDealsLeft } from '../deals/dependents.ts'
 import { lockDealChains } from '../deals/store.ts'
+import type { FileStorage } from '../storage/storage.ts'
 import type { TrashPurger, TrashRegistry } from './purge.ts'
 
 // Окончательное удаление сделок, контактов и организаций из корзины через 30 дней (тикет
@@ -157,9 +158,34 @@ export const ORGANIZATION_PURGER: TrashPurger = {
   },
 }
 
-/** Реестр корзины API: сделки, контакты, организации — в этом порядке. */
+/** Заметки в корзине (тикет crm-history/02): строки стираются обычным DELETE роли приложения. */
+export const NOTE_PURGER: TrashPurger = {
+  async purgeExpired() {
+    throw new Error('не сделано: тикет crm-history/02')
+  },
+}
+
+/** Файлы в корзине (тикет crm-history/02): строка и объект в хранилище `storage`. */
+export function filePurger(_storage: FileStorage): TrashPurger {
+  return {
+    async purgeExpired() {
+      throw new Error('не сделано: тикет crm-history/02')
+    },
+  }
+}
+
+/** Записи в корзине: сделки, контакты, организации — в этом порядке. */
 export const TRASH_PURGERS: TrashRegistry = new Map([
   ['deal', DEAL_PURGER],
   ['contact', CONTACT_PURGER],
   ['organization', ORGANIZATION_PURGER],
 ])
+
+/**
+ * Реестр корзины API: заметки и файлы (тикет crm-history/02), потом записи (TRASH_PURGERS).
+ * Вложения — раньше записей: файл из корзины уходит вместе с объектом хранилища, а каскад от
+ * окончательно удалённой записи объекты не трогает (migrations/0012).
+ */
+export function trashPurgers(storage: FileStorage): TrashRegistry {
+  return new Map([['note', NOTE_PURGER], ['file', filePurger(storage)], ...TRASH_PURGERS])
+}
