@@ -30,11 +30,25 @@ Source: .scratch/crm-build/issues/08-payments-epic-scope.md (Ответы вла
 ## Done when
 
 - [ ] Тест API: этап с EUR-, USD- и UAH-сделками — `totalUah` равен сумме по курсам; `sums` по валютам не изменились; `rateDate` — дата курса.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/board.test.ts` exit 0 · mac - · e6ca6ef00f40d52c84401be8b72ca12ef7789034
 - [ ] Тест правила выходных через API: «сегодня» — суббота, курс есть только на пятницу — итог по пятничному курсу.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/board.test.ts` exit 0 · mac - · e6ca6ef00f40d52c84401be8b72ca12ef7789034
 - [ ] Тест без курсов: `totalUah` нет, `rateDate: null`, ответ `200`.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/board.test.ts` exit 0 · mac - · e6ca6ef00f40d52c84401be8b72ca12ef7789034
 - [ ] Тест итога списка: совпадает с итогом колонки канбана того же этапа и фильтра; сделки вне охвата роли (`own`) в итог не входят.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/board.test.ts` exit 0 · mac - · e6ca6ef00f40d52c84401be8b72ca12ef7789034
 - [ ] Тест красный на мутанте: если итог списка считается без фильтра охвата, тест охвата падает (проверено один раз, результат в «Результат»).
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/board.test.ts` exit 1 на мутанте охвата all в board.ts:686, exit 0 без него · mac - · 0d40ce4
 - [ ] Тесты экрана: шапка колонки и строка итогов списка показывают «≈ N ₴» и подсказку с валютами и датой; без курса — суммы по валютам и пометка.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/kanban-page.test.tsx apps/web/src/routes/deals/list/lists.test.tsx` exit 0 · mac - · 0d40ce4
 - [ ] `pnpm verify` зелёный.
+  - evidence: test-run pass · `pnpm test` exit 0 (1621 тест), lint и typecheck — `gate fast` exit 0 · mac - · 0d40ce4
 
 ## Результат
+
+- API: `apps/api/src/deals/board.ts` — `projectToday` (дата в `project.timezone`), `uahRates` (курсы EUR и USD через `rateOn`), `uahTotal` (точный расчёт в копейках, половина копейки — от нуля), `StageAggregate.totalUah` и `PipelineAggregates.rateDate` в агрегатах канбана, `dealTotals` — итог списка. Маршрут `GET /v1/deals/totals` — `apps/api/src/deals/list-routes.ts`, ответ `{ count, sums, totalUah?, rateDate }`. «Сегодня» оба обработчика считают сами и передают параметром.
+- Итога в гривнах нет, если на «сегодня» нет хотя бы одного из курсов EUR и USD: тогда `rateDate: null` у всего ответа. Если даты курсов EUR и USD разошлись, `rateDate` — более ранняя из двух.
+- Экран: компонент `UahTotal` (`apps/web/src/routes/deals/list/uah-total.tsx`) — в шапке колонки канбана и в строке итогов под списком сделок (`DealTotalsRow` в `deals-list-page.tsx`, проп `footer` у `ListView`). Подсказка — атрибут `title` и тот же текст скрыто для скринридера. Переводы — ключи `totals.*` в `apps/web/src/locales/{uk,ru}/deals.json`.
+- Схему OpenAPI не описывали: маршруты `/v1/pipelines/:id/aggregates` и `/v1/deals/totals` работают только по сессии и в `/v1/openapi.json` не входят, а курсы через `/v1` не отдаются (спецификация, «Решено без владельца»). Решение оркестратора на раннем ревью 2026-12-02.
+- Правка вне списка файлов: `apps/web/src/routes/deals/fake-deals-api.ts` (подставной API канбана для тестов) — поле `rates`, `rateDate` и `totalUah` в агрегатах. Принята оркестратором на раннем ревью.
+- Мутант (проверено 2026-12-02, один прогон): в `apps/api/src/deals/board.ts:686` охват роли в `dealTotals` заменён на «все» (`dealsWhere(eb, { ...ctx, scope: { ...ctx.scope, read: 'all' } }, …)`). `pnpm vitest run apps/api/src/deals/board.test.ts` завершился с кодом 1: упал ровно тест «менеджер "свои": сделки коллеги в итог списка не входят» (`expected { count: 5, … } to deeply equal { count: 3, … }`). Остальные 20 тестов файла зелёные; мутант откачен.
