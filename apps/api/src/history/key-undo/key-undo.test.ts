@@ -991,7 +991,9 @@ describe('откат изменений ключа API за период', () =>
       expect.objectContaining({ field: null, outcome: 'skipped', reason: 'NOT_UNDOABLE' }),
     ]
 
-    it('ключ в периоде переписал свою старую заметку и удалил другую — обе «не відкочується», откат их не трогает', async () => {
+    // Тикет crm-history/12: удаление заметки ключом кладёт её в корзину, правка пишет прежний
+    // текст. Движок пока не откатывает ни то, ни другое (тикет crm-history/13).
+    it('ключ в периоде переписал свою старую заметку и удалил другую — обе «не відкочується», откат их не трогает: удалённая остаётся в корзине', async () => {
       const key = await newKey()
       const [dealId = ''] = await seedDeals(1)
       const edited = await addNote(key, dealId)
@@ -1015,10 +1017,13 @@ describe('откат изменений ключа API за период', () =>
       expect(itemsOf(report.items, removed)).toEqual(notUndoable)
       expect(report.items).toHaveLength(2)
       expect(await noteRow(edited)).toEqual({ text: 'Переписано ключем', deleted_at: null })
-      expect(await noteRow(removed)).toBeUndefined()
+      expect(await noteRow(removed)).toEqual({
+        text: expect.stringMatching(/^Дзвінок \d+$/),
+        deleted_at: expect.any(Date),
+      })
     })
 
-    it('заметку ключ создал и удалил в периоде — «не відкочується»; созданная и переписанная им — в корзине', async () => {
+    it('заметку ключ создал и удалил в периоде — пока «видалено після операції», остаётся в корзине; созданная и переписанная им — в корзине', async () => {
       const key = await newKey()
       const [dealId = ''] = await seedDeals(1)
       const from = new Date(Date.now() - 1000)
@@ -1030,7 +1035,13 @@ describe('откат изменений ключа API за период', () =>
 
       const report = await undoKey(key.id, from, to)
 
-      expect(itemsOf(report.items, gone)).toEqual(notUndoable)
+      // временно, чинит тикет 13: удалённая ключом заметка лежит в корзине, а движок даёт любой
+      // созданной записи в корзине TRASHED_AFTER (history/undo/engine.ts). Правильно — «повернуто»
+      // без действия: заметка и так в корзине.
+      expect(itemsOf(report.items, gone)).toEqual([
+        expect.objectContaining({ field: null, outcome: 'skipped', reason: 'TRASHED_AFTER' }),
+      ])
+      expect((await noteRow(gone))?.deleted_at).not.toBeNull()
       expect(itemsOf(report.items, kept)).toEqual([
         expect.objectContaining({ field: null, outcome: 'reverted', reason: null }),
       ])

@@ -1,7 +1,8 @@
 # История заметок: прежний текст и удаление ключом в корзину
 
 Type: task
-Status: open
+Status: claimed 2026-12-02T16:24Z
+Branch: crm-history/12
 Risk: high
 Blocked by: 11
 Source: .scratch/crm-history/spec.md («Ответы владельца (2026-12-02)», ответ 2; «Корзина заметок и файлов»); .scratch/crm-history/issues/02-notes-files-trash.md; .scratch/crm-history/issues/05-api-key-period-undo.md («Результат»)

@@ -13,25 +13,45 @@ import { UUID } from '../contacts/http.ts'
 export const ATTACHED_TYPES = ['note', 'file'] as const
 export type AttachedType = (typeof ATTACHED_TYPES)[number]
 
+/** Кто кладёт в корзину: пользователь (`user.id`; null — неизвестно) или ключ API — только заметку. */
+export type TrashedBy = string | null | { apiKeyId: string }
+
 /**
- * Кладёт заметку или файл `id` в корзину от имени `deletedBy` (пользователь; null — неизвестно).
+ * Кладёт заметку или файл `id` в корзину от имени `deletedBy`: пользователь (null — неизвестно)
+ * или, только заметку, ключ API (удаление заметки ключом, notes/notes.ts; тикет crm-history/12).
  * `db` — транзакция проекта: RLS показывает только его строки. Охват и права проверяет
- * вызывающий (движок отката), он же блокирует запись до вложения. true — положено; false — такой
- * живой заметки или файла нет (уже в корзине, стёрта, другой проект).
+ * вызывающий (движок отката, маршрут заметки), он же блокирует запись до вложения. Время
+ * корзины — положено; null — такой живой заметки или файла нет (уже в корзине, стёрта, другой
+ * проект).
  */
+export async function trashAttached(
+  db: Kysely<Database>,
+  type: 'note',
+  id: string,
+  deletedBy: TrashedBy,
+): Promise<Date | null>
 export async function trashAttached(
   db: Kysely<Database>,
   type: AttachedType,
   id: string,
   deletedBy: string | null,
-): Promise<boolean> {
-  if (!UUID.test(id)) return false
+): Promise<Date | null>
+export async function trashAttached(
+  db: Kysely<Database>,
+  type: AttachedType,
+  id: string,
+  deletedBy: TrashedBy,
+): Promise<Date | null> {
+  if (!UUID.test(id)) return null
+  if (typeof deletedBy === 'object' && deletedBy !== null) {
+    throw new Error('not implemented: заметка в корзину от имени ключа (тикет crm-history/12)')
+  }
   const row = await db
     .updateTable(type)
     .set({ deleted_at: sql`now()`, deleted_by: deletedBy })
     .where('id', '=', id.toLowerCase())
     .where('deleted_at', 'is', null)
-    .returning('id')
+    .returning('deleted_at')
     .executeTakeFirst()
-  return row !== undefined
+  return row?.deleted_at ? new Date(row.deleted_at) : null
 }

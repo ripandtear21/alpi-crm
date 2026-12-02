@@ -611,9 +611,15 @@ export interface NoteTable {
   author_api_key_id: string | null
   created_at: Timestamp
   updated_at: Timestamp
-  /** В корзине (migrations/0033): кладёт только откат операции; через 30 дней — стирается. */
+  /**
+   * В корзине (migrations/0033): кладут откат операции и удаление заметки ключом
+   * (migrations/0034); через 30 дней — стирается.
+   */
   deleted_at: Date | string | null
+  /** Кто положил в корзину: пользователь… */
   deleted_by: string | null
+  /** …или ключ API (migrations/0034); не вместе с `deleted_by`, только с `deleted_at`. */
+  deleted_by_api_key_id: ColumnType<string | null, string | null | undefined, string | null>
 }
 
 /**

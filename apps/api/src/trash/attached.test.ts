@@ -24,12 +24,14 @@ import { purgeProjectTrash, TRASH_RETENTION_DAYS } from './purge.ts'
 import { trashPurgers } from './purgers.ts'
 import type { TrashPage } from './routes.ts'
 
-// Корзина заметок и файлов (тикет crm-history/02): в корзину кладёт только откат (здесь — прямо
-// функцией trashAttached, как движок отката), в корзине их не видно в ленте, списках и по id,
-// файл не скачивается; корзина показывает их тому, кто видит запись; вернуть — «корзина:
-// изменять», стереть — «корзина: удалять» (файл — вместе с объектом хранилища), через 30 дней
-// стирает задача очистки. Обычное удаление руками и ключом стирает сразу. Настоящий PostgreSQL
-// (API ходит ролью приложения) и настоящий каталог хранилища. Имена — вымышленные.
+// Корзина заметок и файлов (тикет crm-history/02): в корзину кладёт откат (здесь — прямо
+// функцией trashAttached, как движок отката) и удаление заметки ключом (тикет crm-history/12), в
+// корзине их не видно в ленте, списках и по id, файл не скачивается; корзина показывает их тому,
+// кто видит запись, с автором удаления — пользователем или ключом; вернуть — «корзина: изменять»
+// (со строкой истории `deletedAt`), стереть — «корзина: удалять» (файл — вместе с объектом
+// хранилища), через 30 дней стирает задача очистки. Удаление руками стирает сразу. Строки истории
+// заметки стирает триггер базы вместе с заметкой. Настоящий PostgreSQL (API ходит ролью
+// приложения) и настоящий каталог хранилища. Имена — вымышленные.
 
 const DAY_MS = 24 * 60 * 60 * 1000
 const text = (value: string) => new TextEncoder().encode(value)
@@ -51,6 +53,9 @@ describe('корзина заметок и файлов', () => {
   /** Своя роль: сделки «свои», корзина — смотреть и изменять. */
   let ownTrash: SignedInUser
   let key: KeyClient
+  let keyName: string
+  /** Ключ проекта B: внешний ключ корзины не принимает его для заметки A. */
+  let keyB: KeyClient
   let stageA: { pipeline: string; stage: string }
   let stageB: { pipeline: string; stage: string }
 
@@ -145,7 +150,8 @@ describe('корзина заметок и файлов', () => {
     id: string,
     project = projectA,
     by: string | null = admin.id,
-  ) => withProject(h.appDb, project, (trx) => trashAttached(trx, type, id, by))
+  ) =>
+    withProject(h.appDb, project, async (trx) => (await trashAttached(trx, type, id, by)) !== null)
 
   async function trashIds(user: SignedInUser, type: 'note' | 'file', project = projectA) {
     const page = await json<TrashPage>(
@@ -171,6 +177,43 @@ describe('корзина заметок и файлов', () => {
   const rowExists = async (table: 'note' | 'file', id: string) =>
     (await h.owner.selectFrom(table).select('id').where('id', '=', id).executeTakeFirst()) !==
     undefined
+
+  /** Строки истории заметки `id` (служебным подключением, мимо RLS). */
+  const noteHistory = (id: string) =>
+    h.owner
+      .selectFrom('change_log')
+      .select(['field', 'before', 'after', 'actor_id', 'actor_api_key_id'])
+      .where('entity_type', '=', 'note')
+      .where('entity_id', '=', id)
+      .orderBy('recorded_at')
+      .execute()
+
+  /** Операции, затронувшие заметку `id` (history_operation_record, тикет crm-history/01). */
+  const noteOperations = async (id: string) =>
+    (
+      await h.owner
+        .selectFrom('history_operation_record')
+        .select('operation_id')
+        .where('entity_type', '=', 'note')
+        .where('entity_id', '=', id)
+        .execute()
+    )
+      .map((row) => row.operation_id)
+      .sort()
+
+  /** Ключ правит свою заметку `noteId` сделки `dealId`. */
+  async function keyEdit(dealId: string, noteId: string, text: string) {
+    const res = await key.call(app, 'PATCH', `/v1/deals/${dealId}/notes/${noteId}`, {
+      body: { text },
+    })
+    expect(res.status, await res.text()).toBe(200)
+  }
+
+  /** Ключ удаляет свою заметку: 204, как прежде. */
+  async function keyDelete(dealId: string, noteId: string) {
+    const res = await key.call(app, 'DELETE', `/v1/deals/${dealId}/notes/${noteId}`)
+    expect(res.status, await res.text()).toBe(204)
+  }
 
   beforeAll(async () => {
     h = await startApiHarness('alpi_test_note_file_trash')
@@ -200,6 +243,14 @@ describe('корзина заметок и файлов', () => {
     own.actions.trash = ['view', 'edit']
     ownTrash = await memberWithRole(projectA, own)
     key = await createApiKey(h, admin, projectA, await createRole(h, projectA, fullPermissions()))
+    keyName = (
+      await h.owner
+        .selectFrom('api_key')
+        .select('name')
+        .where('id', '=', key.id)
+        .executeTakeFirstOrThrow()
+    ).name
+    keyB = await createApiKey(h, admin, projectB, await createRole(h, projectB, fullPermissions()))
   })
 
   afterAll(async () => {
@@ -250,6 +301,44 @@ describe('корзина заметок и файлов', () => {
         (await call(admin, 'POST', `/v1/deals/${dealB}/files/${file.id}/restore`, projectB)).status,
       ).toBe(404)
       expect(await trashIds(admin, 'note')).toContain(note.id)
+    })
+
+    it('история заметки и ключ, положивший её в корзину, в контексте B не видны без фильтра в коде; ключ B заметке A не подставить', async () => {
+      const dealA = await createDeal(projectA, null)
+      const note = await addNote(dealA, key)
+      await keyEdit(dealA, note.id, 'Секрет проєкту А')
+      await keyDelete(dealA, note.id)
+      expect((await noteHistory(note.id)).map((row) => row.field)).toEqual(['text', 'deletedAt'])
+
+      // RLS: запросы без условия на проект.
+      const seen = await withProject(h.appDb, projectB, (trx) =>
+        Promise.all([
+          trx.selectFrom('change_log').select('id').where('entity_type', '=', 'note').execute(),
+          trx
+            .selectFrom('note')
+            .select('id')
+            .where('deleted_by_api_key_id', 'is not', null)
+            .execute(),
+        ]),
+      )
+      expect(seen).toEqual([[], []])
+      const inA = await withProject(h.appDb, projectA, (trx) =>
+        trx
+          .selectFrom('note')
+          .select('deleted_by_api_key_id')
+          .where('id', '=', note.id)
+          .executeTakeFirst(),
+      )
+      expect(inA).toEqual({ deleted_by_api_key_id: key.id })
+
+      // Составной внешний ключ: ключ другого проекта автором удаления не записать.
+      await expect(
+        h.owner
+          .updateTable('note')
+          .set({ deleted_by_api_key_id: keyB.id })
+          .where('id', '=', note.id)
+          .execute(),
+      ).rejects.toThrow(/note_deleted_by_api_key_fkey/)
     })
   })
 
@@ -445,17 +534,167 @@ describe('корзина заметок и файлов', () => {
     })
   })
 
+  describe('удаление заметки ключом — в корзину (тикет crm-history/12)', () => {
+    it('ключ удаляет свою заметку: 204, заметка в корзине с ключом-автором удаления, не видна в списке и ленте, в истории `deletedAt`; корзина показывает имя ключа', async () => {
+      const deal = await createDeal(projectA, null)
+      const note = await addNote(deal, key)
+
+      await keyDelete(deal, note.id)
+
+      const row = await h.owner
+        .selectFrom('note')
+        .select(['deleted_at', 'deleted_by', 'deleted_by_api_key_id'])
+        .where('id', '=', note.id)
+        .executeTakeFirstOrThrow()
+      expect(row.deleted_at).not.toBeNull()
+      expect(row).toMatchObject({ deleted_by: null, deleted_by_api_key_id: key.id })
+      const listed = await json<{ data: NoteView[] }>(
+        await key.call(app, 'GET', `/v1/deals/${deal}/notes`),
+      )
+      expect(listed.data.map((n) => n.id)).not.toContain(note.id)
+      expect(await timelineIds(deal)).not.toContain(note.id)
+      // Второе удаление той же заметки — её уже не видно.
+      expect((await key.call(app, 'DELETE', `/v1/deals/${deal}/notes/${note.id}`)).status).toBe(404)
+
+      expect(await noteHistory(note.id)).toEqual([
+        {
+          field: 'deletedAt',
+          before: null,
+          after: new Date(row.deleted_at ?? 0).toISOString(),
+          actor_id: null,
+          actor_api_key_id: key.id,
+        },
+      ])
+      const page = await json<TrashPage>(await call(admin, 'GET', '/v1/trash?type=note&limit=200'))
+      expect(page.data.find((i) => i.id === note.id)).toMatchObject({
+        type: 'note',
+        title: 'Від ключа',
+        deletedByName: keyName,
+        record: { type: 'deal', id: deal },
+      })
+    })
+  })
+
+  describe('восстановление заметки — в историю', () => {
+    it('возврат удалённой ключом заметки пишет `deletedAt` «время → null» с автором-пользователем и снимает ключ-автора удаления', async () => {
+      const deal = await createDeal(projectA, null)
+      const note = await addNote(deal, key)
+      await keyDelete(deal, note.id)
+      const deletedAt = (await noteHistory(note.id))[0]?.after
+
+      const res = await call(admin, 'POST', `/v1/deals/${deal}/notes/${note.id}/restore`)
+      expect(await json<NoteView>(res)).toMatchObject({ id: note.id })
+
+      expect(await noteHistory(note.id)).toEqual([
+        expect.objectContaining({ field: 'deletedAt', actor_api_key_id: key.id }),
+        {
+          field: 'deletedAt',
+          before: deletedAt,
+          after: null,
+          actor_id: admin.id,
+          actor_api_key_id: null,
+        },
+      ])
+      expect(
+        await h.owner
+          .selectFrom('note')
+          .select(['deleted_at', 'deleted_by', 'deleted_by_api_key_id'])
+          .where('id', '=', note.id)
+          .executeTakeFirstOrThrow(),
+      ).toEqual({ deleted_at: null, deleted_by: null, deleted_by_api_key_id: null })
+    })
+
+    it('возврат заметки, которую положил откат, тоже пишет `deletedAt` «время → null»', async () => {
+      const deal = await createDeal(projectA, null)
+      const note = await addNote(deal)
+      expect(await toTrash('note', note.id)).toBe(true)
+      const { deleted_at } = await h.owner
+        .selectFrom('note')
+        .select('deleted_at')
+        .where('id', '=', note.id)
+        .executeTakeFirstOrThrow()
+
+      expect((await call(head, 'POST', `/v1/deals/${deal}/notes/${note.id}/restore`)).status).toBe(
+        200,
+      )
+
+      expect(await noteHistory(note.id)).toEqual([
+        {
+          field: 'deletedAt',
+          before: new Date(deleted_at ?? 0).toISOString(),
+          after: null,
+          actor_id: head.id,
+          actor_api_key_id: null,
+        },
+      ])
+    })
+  })
+
+  describe('текст не живёт дольше заметки', () => {
+    /** Заметка ключа с правкой: в истории — строка `text` с прежним текстом. */
+    async function editedKeyNote(deal: string) {
+      const note = await addNote(deal, key)
+      await keyEdit(deal, note.id, 'Новий текст ключа')
+      expect(await noteHistory(note.id)).toEqual([
+        expect.objectContaining({ field: 'text', before: 'Від ключа', after: 'Новий текст ключа' }),
+      ])
+      // Запросы ключа: создание и правка.
+      const operations = await noteOperations(note.id)
+      expect(operations).toHaveLength(2)
+      return { note, operations }
+    }
+
+    it('окончательное удаление из корзины стирает строки истории заметки; операции, затронувшие её, остаются', async () => {
+      const deal = await createDeal(projectA, null)
+      const { note, operations } = await editedKeyNote(deal)
+      await keyDelete(deal, note.id)
+      const withDelete = await noteOperations(note.id)
+      expect(withDelete).toEqual(expect.arrayContaining(operations))
+      expect(withDelete).toHaveLength(3)
+
+      const res = await call(admin, 'DELETE', `/v1/deals/${deal}/notes/${note.id}/permanent`)
+      expect(res.status, await res.text()).toBe(204)
+
+      expect(await rowExists('note', note.id)).toBe(false)
+      expect(await noteHistory(note.id)).toEqual([])
+      expect(await noteOperations(note.id)).toEqual(withDelete)
+    })
+
+    it('удаление заметки по сессии стирает её историю; операция остаётся', async () => {
+      const deal = await createDeal(projectA, null)
+      const { note, operations } = await editedKeyNote(deal)
+
+      expect((await call(admin, 'DELETE', `/v1/deals/${deal}/notes/${note.id}`)).status).toBe(204)
+
+      expect(await rowExists('note', note.id)).toBe(false)
+      expect(await noteHistory(note.id)).toEqual([])
+      expect(await noteOperations(note.id)).toEqual(operations)
+    })
+
+    it('окончательное удаление сделки с заметкой стирает историю заметки; операция остаётся', async () => {
+      const deal = await createDeal(projectA, null)
+      const { note, operations } = await editedKeyNote(deal)
+
+      expect((await call(admin, 'DELETE', `/v1/deals/${deal}`)).status).toBe(204)
+      expect((await call(admin, 'DELETE', `/v1/deals/${deal}/permanent`)).status).toBe(204)
+
+      expect(await rowExists('note', note.id)).toBe(false)
+      expect(await noteHistory(note.id)).toEqual([])
+      expect(await noteOperations(note.id)).toEqual(operations)
+    })
+  })
+
   describe('обычное удаление', () => {
-    it('заметка руками и ключом, файл руками — стираются сразу, в корзину не попадают', async () => {
+    it('заметка руками (своя и чужая заметка ключа), файл руками — стираются сразу, в корзину не попадают', async () => {
       const deal = await createDeal(projectA, null)
       const byUser = await addNote(deal)
       const byKey = await addNote(deal, key)
       const file = await addFile(deal)
 
       expect((await call(admin, 'DELETE', `/v1/deals/${deal}/notes/${byUser.id}`)).status).toBe(204)
-      expect((await key.call(app, 'DELETE', `/v1/deals/${deal}/notes/${byKey.id}`)).status).toBe(
-        204,
-      )
+      // Чужую заметку ключа пользователь с правом «удалять» стирает сразу: в корзину кладёт
+      // только удаление ключом.
+      expect((await call(admin, 'DELETE', `/v1/deals/${deal}/notes/${byKey.id}`)).status).toBe(204)
       expect((await call(admin, 'DELETE', `/v1/deals/${deal}/files/${file.id}`)).status).toBe(204)
 
       expect(await rowExists('note', byUser.id)).toBe(false)

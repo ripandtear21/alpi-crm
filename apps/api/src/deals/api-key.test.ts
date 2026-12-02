@@ -881,6 +881,73 @@ describe('запросы сделок по ключу API', () => {
     })
   })
 
+  describe('правка заметки ключом — прежний текст в истории (тикет crm-history/12)', () => {
+    const noteHistory = (id: string) =>
+      h.owner
+        .selectFrom('change_log')
+        .select(['field', 'before', 'after', 'actor_id', 'actor_api_key_id', 'operation_id'])
+        .where('entity_type', '=', 'note')
+        .where('entity_id', '=', id)
+        .execute()
+
+    it('ключ правит текст своей заметки — строка `text` «прежний → новый», автор — ключ, операция — этот запрос ключа; строки `updatedAt` нет', async () => {
+      const deal = await seedDeal()
+      const note = await json<{ id: string }>(
+        await full.api('POST', `/v1/deals/${deal}/notes`, { body: { text: 'Перший текст' } }),
+        201,
+      )
+      const res = await full.api('PATCH', `/v1/deals/${deal}/notes/${note.id}`, {
+        body: { text: 'Другий текст' },
+      })
+      expect(await json<{ text: string }>(res)).toMatchObject({ text: 'Другий текст' })
+
+      const rows = await noteHistory(note.id)
+      expect(rows).toEqual([
+        {
+          field: 'text',
+          before: 'Перший текст',
+          after: 'Другий текст',
+          actor_id: null,
+          actor_api_key_id: full.id,
+          operation_id: expect.any(String),
+        },
+      ])
+      const operation = await h.owner
+        .selectFrom('history_operation')
+        .select(['kind', 'api_key_id', 'actor_id'])
+        .where('id', '=', rows[0]?.operation_id ?? '')
+        .executeTakeFirstOrThrow()
+      expect(operation).toEqual({ kind: 'api_key_request', api_key_id: full.id, actor_id: null })
+      // Создание заметки — другая операция того же ключа.
+      const created = await h.owner
+        .selectFrom('history_operation_created')
+        .select('operation_id')
+        .where('entity_type', '=', 'note')
+        .where('entity_id', '=', note.id)
+        .executeTakeFirstOrThrow()
+      expect(created.operation_id).not.toBe(rows[0]?.operation_id)
+    })
+
+    it('правка заметки по сессии строку истории не пишет', async () => {
+      const deal = await seedDeal()
+      const note = await json<{ id: string }>(
+        await admin.api('POST', `/v1/deals/${deal}/notes`, {
+          project: projectA,
+          body: { text: 'Від людини' },
+        }),
+        201,
+      )
+      for (const method of ['PATCH', 'PUT'] as const) {
+        const res = await admin.api(method, `/v1/deals/${deal}/notes/${note.id}`, {
+          project: projectA,
+          body: { text: `Переписано ${method}` },
+        })
+        expect(res.status, await res.text()).toBe(200)
+      }
+      expect(await noteHistory(note.id)).toEqual([])
+    })
+  })
+
   describe('описание OpenAPI', () => {
     const OPEN_DEAL_ROUTES = [
       'get /deals',

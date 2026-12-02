@@ -45,6 +45,7 @@ const migrationNames = [
   '0031_history_operation',
   '0032_history_undo',
   '0033_note_file_trash',
+  '0034_note_history_text',
 ]
 
 const tablesOfMigration = [
@@ -310,12 +311,13 @@ describe('схема и изоляция проектов', () => {
           removed.push((await note({ author_api_key_id: apiKeyId })).id)
         }
 
-        // Откат до 0021: сначала 0033, 0032, 0031, 0030, 0029, 0028, 0027, 0026, 0025 и 0024 (просмотры, дубли,
-        // приём регистраций, слияния, источники и доставка событий — данных в них нет), затем
-        // 0023.
+        // Откат до 0021: сначала 0034, 0033, 0032, 0031, 0030, 0029, 0028, 0027, 0026, 0025 и 0024
+        // (история и корзина заметок, просмотры, дубли, приём регистраций, слияния, источники и
+        // доставка событий — данных в них нет), затем 0023.
         const down = await createMigrator(scratch).migrateTo('0021_webhook_events')
         expect(down.error).toBeUndefined()
         expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
+          ['0034_note_history_text', 'Down', 'Success'],
           ['0033_note_file_trash', 'Down', 'Success'],
           ['0032_history_undo', 'Down', 'Success'],
           ['0031_history_operation', 'Down', 'Success'],
@@ -354,6 +356,7 @@ describe('схема и изоляция проектов', () => {
           ['0031_history_operation', 'Success'],
           ['0032_history_undo', 'Success'],
           ['0033_note_file_trash', 'Success'],
+          ['0034_note_history_text', 'Success'],
         ])
       } finally {
         await scratch.destroy()
