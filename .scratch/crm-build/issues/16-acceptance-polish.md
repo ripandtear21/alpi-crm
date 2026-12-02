@@ -27,12 +27,12 @@ Source: замечания владельца при ручной приёмке
 ## Done when
 
 - [ ] «Журнал змін» контакта не показывает технических имён полей; тест компонента это проверяет.
-  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/timeline/timeline.test.tsx` exit 0 · mac - · 2abcc8274b4c6994bbe025277248931c268eb87e
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/timeline/timeline.test.tsx` exit 0 · mac - · 30a590ab3e72046dea1280b0bdc9467b188e9e8f
 - [ ] Отчёт отката показывает названия записей; тест проверяет название и запасной короткий id для удалённой записи.
-  - evidence: test-run pass · `pnpm vitest run apps/api/src/history/routes.test.ts apps/web/src/routes/settings/history/history-page.test.tsx` exit 0; `pnpm e2e e2e/crm-history-acceptance.spec.ts` exit 0 · mac - · 2abcc8274b4c6994bbe025277248931c268eb87e
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/history/routes.test.ts apps/web/src/routes/settings/history/history-page.test.tsx` exit 0; `pnpm e2e e2e/crm-history-acceptance.spec.ts` exit 0 · mac - · 30a590ab3e72046dea1280b0bdc9467b188e9e8f
 - [ ] Описание OpenAPI говорит, что `amount` — число, и где создавать заметки ключом API.
-  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/api-key.test.ts -t "описание OpenAPI"` exit 0 · mac - · 2abcc8274b4c6994bbe025277248931c268eb87e
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/api-key.test.ts -t "описание OpenAPI"` exit 0 · mac - · 30a590ab3e72046dea1280b0bdc9467b188e9e8f
 - [ ] `pnpm verify` зелёный.
-  - evidence: test-run pass · `pnpm verify` exit 0 · mac - · 2abcc8274b4c6994bbe025277248931c268eb87e
+  - evidence: test-run pass · `pnpm verify` exit 0 · mac - · 30a590ab3e72046dea1280b0bdc9467b188e9e8f
 
 ## Результат

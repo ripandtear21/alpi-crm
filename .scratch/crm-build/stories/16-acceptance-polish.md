@@ -1,6 +1,6 @@
 # Code story — crm-build 16: Полировка после ручной приёмки crm-intake, crm-api и crm-history
 
-Kind: pr · Epic: crm-build · Ticket: 16 · PR: - · Language: ru
+Kind: pr · Epic: crm-build · Ticket: 16 · PR: #80 · Language: ru
 
 ## 1. Что было не так
 
