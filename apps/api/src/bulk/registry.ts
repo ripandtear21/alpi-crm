@@ -56,8 +56,21 @@ export class BulkSelectionError extends Error {
 
 /** Массовое действие. Все методы получают транзакцию проекта: RLS показывает только его строки. */
 export interface BulkAction {
-  /** Право части системы, без которого действие не запускается и не продолжается. */
-  requires: { resource: Resource; action: Action }
+  /**
+   * Право части системы, без которого действие не запускается и не продолжается. Нет его и нет
+   * `authorize` — действие не разрешено никому.
+   */
+  requires?: { resource: Resource; action: Action }
+  /**
+   * Своя проверка права на запуск и продолжение вместо `requires`, `standalone` и `alsoRequires`:
+   * откат (тикет crm-history/03) откатывает записи разных видов, право на каждую проверяет сам.
+   */
+  authorize?(permissions: RolePermissions): boolean
+  /**
+   * Только внутреннее: запускает свой модуль (откат — движок отката), общий маршрут
+   * `POST /v1/bulk-jobs` такого действия «не знает» (UNKNOWN_ACTION).
+   */
+  internal?: true
   /**
    * Отдельное право вместо «массовых операций» (`bulk_operations`) — при запуске и на каждой
    * порции. Передаче сделок участника хватает «передачи сделок» (тикет 09): у тимлида нет
@@ -102,6 +115,17 @@ export interface BulkAction {
   operation?(trx: Transaction<Database>, job: BulkJobInfo): Promise<OperationDescription>
   /** После последней порции (`done`), в её транзакции: итог действия (откат — журнал). */
   finish?(trx: Transaction<Database>, job: BulkJobInfo): Promise<void>
+  /**
+   * Записи порции, которые каркас не дал менять (`PERMISSION_DENIED` — у инициатора нет права на
+   * действие или участия, `OUT_OF_SCOPE` — вне `inScope`): действие записывает их само (откат —
+   * в свой отчёт с NO_PERMISSION), и в журнал ошибок операции они не идут. Нет метода — журнал.
+   */
+  denied?(
+    trx: Transaction<Database>,
+    ids: readonly string[],
+    code: 'PERMISSION_DENIED' | 'OUT_OF_SCOPE',
+    job: BulkJobInfo,
+  ): Promise<void>
 }
 
 /** Массовая операция для `operation` и `finish`. */
@@ -114,7 +138,9 @@ export interface BulkJobInfo {
 
 /** Разрешено ли действие правами `permissions`: отдельное право, право части системы, ещё одно. */
 export function bulkAllowed(permissions: RolePermissions, action: BulkAction): boolean {
+  if (action.authorize) return action.authorize(permissions)
   return (
+    action.requires !== undefined &&
     hasStandalone(permissions, action.standalone ?? 'bulk_operations') &&
     (action.alsoRequires === undefined || hasStandalone(permissions, action.alsoRequires)) &&
     can(permissions, action.requires.resource, action.requires.action)

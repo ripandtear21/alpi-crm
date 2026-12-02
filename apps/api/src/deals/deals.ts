@@ -1019,7 +1019,11 @@ function deletedAtChange(before: Date | string | null, after: Date | string | nu
   return { field: 'deletedAt', before: iso(before), after: iso(after) }
 }
 
-async function trashDeal(ctx: DealContext, id: string): Promise<Result<null>> {
+/**
+ * В корзину: права и охват — по `ctx`. Зовут маршрут `DELETE /v1/deals/:id` и движок отката
+ * (history/undo/records.ts) с правами того, кто откатывает.
+ */
+export async function trashDeal(ctx: DealContext, id: string): Promise<Result<null>> {
   const found = await writableDeal(ctx, id)
   if (!found.ok) return found
   const { deleted_at } = await ctx.db
@@ -1035,8 +1039,9 @@ async function trashDeal(ctx: DealContext, id: string): Promise<Result<null>> {
 /**
  * Восстановление из корзины: основной контакт не в корзине (иначе 409 CONTACT_IN_TRASH —
  * сначала контакт), этап открытой сделки действует, «одна открытая сделка» — как при создании.
+ * Зовут маршрут восстановления и движок отката (history/undo/records.ts).
  */
-async function restoreDeal(ctx: DealContext, id: string): Promise<Result<DealView>> {
+export async function restoreDeal(ctx: DealContext, id: string): Promise<Result<DealView>> {
   // Основной контакт — до строки сделки (тикет crm-intake/12, deals/store.ts, lockDealContacts).
   if (UUID.test(id)) await lockDealContacts(ctx.db, [id.toLowerCase()])
   const found = await writableDeal(ctx, id, { inTrash: true })

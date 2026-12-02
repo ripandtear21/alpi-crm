@@ -9,40 +9,46 @@ import {
 } from '@alpi/shared'
 import { type Kysely, sql, type Transaction } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { createApp } from '../../app.ts'
 import type { BulkActionRegistry } from '../../bulk/registry.ts'
+import type { BulkJobSummary } from '../../bulk/routes.ts'
 import { type BulkJobMessage, runBulkJob } from '../../bulk/runner.ts'
 import { recordChanges } from '../../change-log/record.ts'
+import { DEAL_BULK_REGISTRY } from '../../deals/bulk.ts'
 import type { DealView } from '../../deals/store.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../../testing/api-harness.ts'
 import { createApiKey, createRole, type KeyClient } from '../../testing/api-key.ts'
 import { closeOperation, describeOperation, type UndoTarget } from '../operation.ts'
 import { HISTORY_UNDO_ACTION, undoBulkAction } from './action.ts'
 import { previewUndo, startUndo, type UndoResult, type UndoStarted } from './engine.ts'
-import { DEAL_UNDO, UNDO_HANDLERS } from './records.ts'
-import type { UndoEntityHandler, UndoFieldValue, UndoRegistry } from './registry.ts'
+import { RECORD_UNDO_PARTS } from './records.ts'
+import {
+  buildUndoRegistry,
+  type UndoFieldValue,
+  type UndoHandlerPart,
+  type UndoRegistry,
+} from './registry.ts'
 import { undoCounts, undoItems } from './report.ts'
 
 // Движок отката (тикет crm-history/03) на настоящем PostgreSQL: движок и исполнитель массовых
 // операций ходят ролью приложения (член alpi_app, без BYPASSRLS), проверки — служебным
 // подключением. Названия и имена — выдуманные.
 //
-// Тестовый обработчик — сделка с корзиной и восстановлением из records.ts плюс поля `title` и
-// `expectedCloseDate` (их движок тикета 03 не знает: поля массовых действий — тикет 04).
+// Тестовый обработчик — основа сделки из records.ts (корзина, восстановление, права) плюс
+// тестовая часть с полями `title` и `expectedCloseDate` (поля массовых действий — тикет 04).
 
-/** Поля тестового обработчика: имя в API → столбец сделки. */
+/** Поля тестовой части: имя в API → столбец сделки. */
 const TEST_FIELDS = { title: 'title', expectedCloseDate: 'expected_close_date' } as const
 type TestField = keyof typeof TEST_FIELDS
 
-const TEST_DEAL: UndoEntityHandler = {
-  ...DEAL_UNDO,
-  fields: new Set([...DEAL_UNDO.fields, ...Object.keys(TEST_FIELDS)]),
+/** Тестовая часть обработчика сделки: два поля, история — от имени откатывающего. */
+const TEST_DEAL_FIELDS: UndoHandlerPart = {
+  entityType: 'deal',
+  fields: new Set(Object.keys(TEST_FIELDS)),
   async revert(trx, id, values, ctx) {
     const own = values.filter(
       (v): v is UndoFieldValue & { field: TestField } => v.field in TEST_FIELDS,
     )
-    const rest = values.filter((v) => !(v.field in TEST_FIELDS))
-    if (rest.length > 0) await DEAL_UNDO.revert?.(trx, id, rest, ctx)
-    if (own.length === 0) return
     const before = await trx
       .selectFrom('deal')
       .select(['title', 'expected_close_date'])
@@ -65,8 +71,8 @@ const TEST_DEAL: UndoEntityHandler = {
   },
 }
 
-/** Реестр тестов: записи с корзиной из records.ts, сделка — с тестовыми полями. */
-const REGISTRY: UndoRegistry = new Map([...UNDO_HANDLERS, ['deal', TEST_DEAL]])
+/** Реестр тестов: основы записей с корзиной из records.ts и тестовая часть сделки. */
+const REGISTRY: UndoRegistry = buildUndoRegistry([...RECORD_UNDO_PARTS, TEST_DEAL_FIELDS])
 
 interface Pipeline {
   id: string
@@ -95,10 +101,13 @@ describe('движок отката операций', () => {
   let projectA: string
   let projectB: string
   let pipelineA: Pipeline
+  let fullRoleA: string
   let keyA: KeyClient
   let otherKeyA: KeyClient
   let intakeSourceA: string
   let actions: BulkActionRegistry
+  /** Приложение с исполнителем массовых операций: действия сделок и откат. */
+  let app: ReturnType<typeof createApp>
   let counter = 0
   const queued: BulkJobMessage[] = []
   const enqueue = async (_trx: Transaction<Database>, message: BulkJobMessage) => {
@@ -107,15 +116,16 @@ describe('движок отката операций', () => {
 
   beforeAll(async () => {
     h = await startApiHarness('alpi_test_history_undo')
-    actions = new Map([[HISTORY_UNDO_ACTION, undoBulkAction(REGISTRY)]])
+    actions = new Map([...DEAL_BULK_REGISTRY, [HISTORY_UNDO_ACTION, undoBulkAction(REGISTRY)]])
+    app = createApp({ auth: h.auth, db: h.appDb, bulk: { actions, enqueue } })
     admin = await h.signIn('owner')
     projectA = (await h.createProject(admin, 'Відкат А')).id
     projectB = (await h.createProject(admin, 'Відкат Б')).id
     pipelineA = await createPipeline(projectA)
     await createPipeline(projectB)
-    const fullRole = await createRole(h, projectA, fullPermissions())
-    keyA = await createApiKey(h, admin, projectA, fullRole)
-    otherKeyA = await createApiKey(h, admin, projectA, fullRole)
+    fullRoleA = await createRole(h, projectA, fullPermissions())
+    keyA = await createApiKey(h, admin, projectA, fullRoleA)
+    otherKeyA = await createApiKey(h, admin, projectA, fullRoleA)
     head = await h.signIn('user')
     await h.addMember(projectA, head.id, 'head')
     const source = await h.owner
@@ -440,6 +450,8 @@ describe('движок отката операций', () => {
 
   describe('созданные операцией записи', () => {
     it('созданная ключом сделка, которую потом руками менял человек, не тронута и в отчёте; которую менял только другой ключ — в корзине', async () => {
+      // Свой ключ: период захватывает только операции этого теста.
+      const creator = await createApiKey(h, admin, projectA, fullRoleA)
       const from = new Date(Date.now() - 60_000)
       const body = () => ({
         title: `Від автоматизації ${++counter}`,
@@ -447,11 +459,23 @@ describe('движок отката операций', () => {
         contact: { firstName: `Новий клієнт ${counter}` },
       })
       const humanEdited = await json<DealView>(
-        await keyA.api('POST', '/v1/deals', { body: body() }),
+        await creator.api('POST', '/v1/deals', { body: body() }),
         201,
       )
       const keyEdited = await json<DealView>(
-        await keyA.api('POST', '/v1/deals', { body: body() }),
+        await creator.api('POST', '/v1/deals', { body: body() }),
+        201,
+      )
+      const contact = await json<{ id: string }>(
+        await creator.api('POST', '/v1/contacts', {
+          body: { firstName: `Окремий ${++counter}`, lastName: 'Вигаданий' },
+        }),
+        201,
+      )
+      const organization = await json<{ id: string }>(
+        await creator.api('POST', '/v1/organizations', {
+          body: { name: `ТОВ Вигадка ${++counter}` },
+        }),
         201,
       )
       await json<DealView>(
@@ -467,7 +491,7 @@ describe('движок отката операций', () => {
       )
       const to = new Date(Date.now() + 60_000)
 
-      const run = await undo(admin.id, { apiKeyId: keyA.id, from, to })
+      const run = await undo(admin.id, { apiKeyId: creator.id, from, to })
 
       expect((await deal(humanEdited.id))?.deleted_at).toBeNull()
       expect(itemsOf(run.items, humanEdited.id)).toEqual([
@@ -488,6 +512,34 @@ describe('движок отката операций', () => {
           reason: null,
         }),
       ])
+      // Контакт и организация без правок — в корзине; контакт сделки, которую защитил человек,
+      // не тронут: у него живая сделка (отказ модуля контактов, а не удаление сделки с ним).
+      for (const [table, id] of [
+        ['contact', contact.id],
+        ['organization', organization.id],
+        ['contact', keyEdited.primaryContactId],
+      ] as const) {
+        const row = await h.owner
+          .selectFrom(table)
+          .select('deleted_at')
+          .where('id', '=', id)
+          .executeTakeFirstOrThrow()
+        expect(row.deleted_at, `${table} ${id}`).not.toBeNull()
+      }
+      expect(itemsOf(run.items, humanEdited.primaryContactId)).toEqual([
+        expect.objectContaining({ field: null, reason: 'REFUSED', detail: 'CONTACT_HAS_DEALS' }),
+      ])
+      // Строки истории «в корзину» — от имени откатившего, с операцией отката.
+      const trashRows = await h.owner
+        .selectFrom('change_log')
+        .select(['actor_id', 'operation_id'])
+        .where('entity_id', 'in', [keyEdited.id, contact.id, organization.id])
+        .where('field', '=', 'deletedAt')
+        .execute()
+      expect(trashRows).toHaveLength(3)
+      expect(trashRows.every((r) => r.actor_id === admin.id && r.operation_id === run.undoId)).toBe(
+        true,
+      )
     })
   })
 
@@ -545,7 +597,13 @@ describe('движок отката операций', () => {
         { field: null, outcome: 'skipped', reason: 'MERGED', mergedIntoId: survivor?.id },
       ])
       expect(itemsOf(run.items, refused?.id ?? '')).toEqual([
-        expect.objectContaining({ field: null, outcome: 'skipped', reason: 'REFUSED' }),
+        expect.objectContaining({
+          field: null,
+          outcome: 'skipped',
+          reason: 'REFUSED',
+          // NOT NULL столбца title: SQLSTATE 23502.
+          detail: 'DB_23502',
+        }),
       ])
       expect((await deal(refused?.id ?? ''))?.title).toBe(`Ключ: ${refused?.title}`)
       expect(whole(fine?.id)).toEqual([
@@ -780,6 +838,167 @@ describe('движок отката операций', () => {
       ])
       expect(audit[0]?.details).toMatchObject({ operationId: op, preview: run.preview })
       expect(audit[1]?.details).toMatchObject({ counts: run.counts })
+    })
+  })
+  describe('массовая операция корзины', () => {
+    it('откат deals.trash возвращает сделки из корзины; восстановленную человеком не трогает', async () => {
+      const [first, restoredByHuman] = (await seedDeals(2)).map((d) => d?.id ?? '')
+      const job = await json<BulkJobSummary>(
+        await admin.call(app, 'POST', '/v1/bulk-jobs', {
+          project: projectA,
+          body: { action: 'deals.trash', selection: { ids: [first, restoredByHuman] } },
+        }),
+        202,
+      )
+      const message = queued.find((m) => m.bulkJobId === job.id)
+      await runBulkJob(h.appDb, actions, message as BulkJobMessage)
+      const op = await h.owner
+        .selectFrom('history_operation')
+        .select('id')
+        .where('bulk_job_id', '=', job.id)
+        .executeTakeFirstOrThrow()
+      await json(
+        await admin.api('POST', `/v1/deals/${restoredByHuman}/restore`, { project: projectA }),
+      )
+      await noContent(
+        await admin.api('DELETE', `/v1/deals/${restoredByHuman}`, { project: projectA }),
+      )
+
+      const run = await undo(admin.id, { operationId: op.id })
+
+      expect((await deal(first ?? ''))?.deleted_at).toBeNull()
+      expect(itemsOf(run.items, first ?? '')).toEqual([
+        expect.objectContaining({ field: 'deletedAt', outcome: 'reverted' }),
+      ])
+      // Человек вернул из корзины и снова удалил: корзина уже не операции — пропуск целиком.
+      expect((await deal(restoredByHuman ?? ''))?.deleted_at).not.toBeNull()
+      expect(itemsOf(run.items, restoredByHuman ?? '')).toEqual([
+        expect.objectContaining({ field: null, reason: 'TRASHED_AFTER' }),
+      ])
+    })
+  })
+
+  describe('права на порцию', () => {
+    it('после запуска отняли право на откат или участие — записи порции в отчёте с NO_PERMISSION, журнал ошибок операции пуст', async () => {
+      for (const take of ['bulk_operations', 'membership'] as const) {
+        const { user, roleId } = await memberWithRole(headPermissions())
+        const deals = await seedDeals(3, user.id)
+        const op = await changeDeals(
+          { actorId: user.id },
+          deals.map((d) => ({
+            dealId: d?.id ?? '',
+            field: 'title' as const,
+            before: d?.title ?? '',
+            after: 'Масово',
+          })),
+          { bulkJobId: await bulkJob(user.id) },
+        )
+        const run = started(await start(projectA, user.id, { operationId: op ?? '' }))
+        if (take === 'bulk_operations') {
+          const without = headPermissions()
+          without.standalone = without.standalone.filter((p) => p !== 'bulk_operations')
+          await h.owner
+            .updateTable('role')
+            .set({ permissions: JSON.stringify(without) })
+            .where('id', '=', roleId)
+            .execute()
+        } else {
+          await h.owner
+            .updateTable('project_member')
+            .set({ disabled_at: sql`now()` })
+            .where('user_id', '=', user.id)
+            .execute()
+        }
+        const message = queued.find((m) => m.bulkJobId === run.bulkJobId)
+        await runBulkJob(h.appDb, actions, message as BulkJobMessage, { batchSize: 2 })
+
+        const items = await withProject(h.appDb, projectA, (trx) => undoItems(trx, run.undoId))
+        expect(items.map((i) => [i.entityId, i.field, i.reason]).sort(), take).toEqual(
+          deals.map((d) => [d?.id, null, 'NO_PERMISSION']).sort(),
+        )
+        const errors = await h.owner
+          .selectFrom('bulk_job_error')
+          .select('code')
+          .where('bulk_job_id', '=', run.bulkJobId)
+          .execute()
+        expect(errors, take).toEqual([])
+        for (const d of deals) expect((await deal(d?.id ?? ''))?.title).toBe('Масово')
+      }
+    })
+  })
+
+  describe('запуск только движком', () => {
+    it('POST /v1/bulk-jobs не запускает history.undo: 400 UNKNOWN_ACTION, строки bulk_job нет', async () => {
+      const [d] = await seedDeals(1)
+      const jobs = () =>
+        h.owner
+          .selectFrom('bulk_job')
+          .select('id')
+          .where('action', '=', HISTORY_UNDO_ACTION)
+          .execute()
+      const before = await jobs()
+      const res = await admin.call(app, 'POST', '/v1/bulk-jobs', {
+        project: projectA,
+        body: {
+          action: HISTORY_UNDO_ACTION,
+          selection: { ids: [`deal:${d?.id}`] },
+          params: { undoId: randomUUID() },
+        },
+      })
+      expect(res.status).toBe(400)
+      expect(await res.json()).toMatchObject({ code: 'UNKNOWN_ACTION' })
+      expect(await jobs()).toEqual(before)
+    })
+
+    it('history_undo_begin() без описания отката или с описанием bulk — отказ 42501, операции нет', async () => {
+      const before = await h.owner
+        .selectFrom('history_operation')
+        .select((eb) => eb.fn.countAll<string>().as('n'))
+        .executeTakeFirstOrThrow()
+      await expect(
+        withProject(h.appDb, projectA, (trx) => sql`select history_undo_begin()`.execute(trx)),
+      ).rejects.toMatchObject({ code: '42501' })
+      const job = await bulkJob(admin.id)
+      await expect(
+        withProject(h.appDb, projectA, async (trx) => {
+          await describeOperation(trx, {
+            kind: 'bulk',
+            id: randomUUID(),
+            bulkJobId: job,
+            actorId: admin.id,
+          })
+          await sql`select history_undo_begin()`.execute(trx)
+        }),
+      ).rejects.toMatchObject({ code: '42501' })
+      const after = await h.owner
+        .selectFrom('history_operation')
+        .select((eb) => eb.fn.countAll<string>().as('n'))
+        .executeTakeFirstOrThrow()
+      expect(after.n).toBe(before.n)
+    })
+
+    it('два одновременных запуска отката одной операции: один запущен, второй — 409 OPERATION_ALREADY_UNDONE', async () => {
+      const [d] = await seedDeals(1)
+      const op = await changeDeals(
+        { apiKeyId: keyA.id },
+        [{ dealId: d?.id ?? '', field: 'title', before: d?.title ?? '', after: 'Гонка' }],
+        'api_key_request',
+      )
+      const target = { operationId: op ?? '' }
+      const results = await Promise.all([
+        start(projectA, admin.id, target),
+        start(projectA, admin.id, target),
+      ])
+      expect(results.filter((r) => r.ok)).toHaveLength(1)
+      expect(results.filter((r) => !r.ok)).toEqual([
+        { ok: false, status: 409, code: 'OPERATION_ALREADY_UNDONE' },
+      ])
+      const undos = await h.owner
+        .selectFrom('history_operation')
+        .select('id')
+        .where('undo_of_id', '=', op ?? '')
+        .execute()
+      expect(undos).toHaveLength(1)
     })
   })
 })

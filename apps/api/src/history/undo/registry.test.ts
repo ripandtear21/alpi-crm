@@ -1,0 +1,107 @@
+import type { Database } from '@alpi/db'
+import type { Transaction } from 'kysely'
+import { describe, expect, it } from 'vitest'
+import {
+  buildUndoRegistry,
+  type UndoContext,
+  type UndoFieldValue,
+  type UndoHandlerPart,
+  UndoRegistryError,
+} from './registry.ts'
+
+// Сборка реестра обработчиков отката из частей (тикет crm-history/03): основа записи и части
+// тикетов 04 и 05 для одного вида записи не затирают друг друга. Без базы: обработчики — заглушки.
+
+const trx = {} as Transaction<Database>
+const ctx = {} as UndoContext
+
+/** Основа вида `deal`: состояние и права. */
+const base: UndoHandlerPart = {
+  entityType: 'deal',
+  states: async () => new Map(),
+  inScope: async () => new Set(),
+}
+
+/** Часть с полями `fields`, которая запоминает, какие значения ей дали. */
+function fieldsPart(
+  fields: string[],
+  calls: UndoFieldValue[][],
+  humanAt?: string,
+): UndoHandlerPart {
+  return {
+    entityType: 'deal',
+    fields: new Set(fields),
+    async revert(_trx, _id, values) {
+      calls.push([...values])
+    },
+    ...(humanAt
+      ? {
+          humanEditAfter: async () => ({
+            at: humanAt,
+            actorId: `u-${humanAt}`,
+            apiKeyId: null,
+            intakeSourceId: null,
+          }),
+        }
+      : {}),
+  }
+}
+
+describe('сборка реестра обработчиков отката', () => {
+  it('две части одного вида: поля объединены, revert раздаёт значения по частям полей', async () => {
+    const bulkCalls: UndoFieldValue[][] = []
+    const keyCalls: UndoFieldValue[][] = []
+    const registry = buildUndoRegistry([
+      base,
+      fieldsPart(['archivedAt', 'ownerId'], bulkCalls),
+      fieldsPart(['title'], keyCalls),
+    ])
+    const deal = registry.get('deal')
+    expect([...(deal?.fields ?? [])].sort()).toEqual(['archivedAt', 'ownerId', 'title'])
+
+    await deal?.revert?.(
+      trx,
+      'id',
+      [
+        { field: 'title', value: 'Було' },
+        { field: 'ownerId', value: null },
+      ],
+      ctx,
+    )
+    expect(bulkCalls).toEqual([[{ field: 'ownerId', value: null }]])
+    expect(keyCalls).toEqual([[{ field: 'title', value: 'Було' }]])
+
+    // Поле без части — ошибка до любого изменения.
+    await expect(
+      deal?.revert?.(trx, 'id', [{ field: 'stageId', value: 'x' }], ctx),
+    ).rejects.toThrow(/stageId/)
+    expect(bulkCalls).toHaveLength(1)
+  })
+
+  it('правка человеком — самая поздняя из частей', async () => {
+    const registry = buildUndoRegistry([
+      base,
+      fieldsPart(['a'], [], '2026-01-01T00:00:00.000Z'),
+      fieldsPart(['b'], [], '2026-02-01T00:00:00.000Z'),
+    ])
+    const edit = await registry.get('deal')?.humanEditAfter?.(trx, 'id', new Date(0))
+    expect(edit?.actorId).toBe('u-2026-02-01T00:00:00.000Z')
+  })
+
+  it('противоречия частей — ошибка сборки', () => {
+    expect(() => buildUndoRegistry([base, base])).toThrow(UndoRegistryError)
+    expect(() =>
+      buildUndoRegistry([base, fieldsPart(['title'], []), fieldsPart(['title'], [])]),
+    ).toThrow(/title/)
+    expect(() => buildUndoRegistry([fieldsPart(['title'], [])])).toThrow(/основы/)
+    expect(() =>
+      buildUndoRegistry([base, { entityType: 'deal', fields: new Set(['title']) }]),
+    ).toThrow(/revert/)
+    expect(() =>
+      buildUndoRegistry([
+        { ...base, trash: async () => {} },
+        { entityType: 'deal', trash: async () => {} },
+      ]),
+    ).toThrow(/trash/)
+  })
+})

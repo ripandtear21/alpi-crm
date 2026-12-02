@@ -9,8 +9,12 @@ import type { Viewer } from '../../roles/scope.ts'
 // откатывать: какие записи трогали откатываемые операции (history_operation_record), к какому
 // значению вернуть поле, где конфликт, какую запись пропустить целиком. Обработчик знает только
 // свой вид записи: её состояние, права на неё и как вернуть поле или убрать созданную в корзину.
-// Сделки, контакты, организации (корзина и восстановление) — records.ts; поля сделок массовых
-// действий — тикет 04, созданное ключом — тикет 05.
+//
+// Обработчик вида собирается из частей (UndoHandlerPart, buildUndoRegistry): основа записи с
+// корзиной — records.ts (состояние, права, «в корзину», восстановление `deletedAt`); поля сделок
+// массовых действий — часть тикета 04, правки человеком у созданного — часть тикета 05. Части
+// одного вида объединяются: поля — объединением, `revert` — по полю (своя часть каждому полю).
+// Список частей — в index.ts.
 
 /** Кто откатывает и в каком откате: права — на момент текущей порции. */
 export interface UndoContext {
@@ -107,3 +111,99 @@ export interface UndoEntityHandler {
 
 /** Вид записи → обработчик. */
 export type UndoRegistry = ReadonlyMap<string, UndoEntityHandler>
+
+/**
+ * Часть обработчика вида `entityType`. Ровно одна часть вида даёт `states` и `inScope` (основа
+ * записи); `trash` — не больше одной; поле — не больше одной части (вместе с её `revert`);
+ * `humanEditAfter` — любые части (берётся самая поздняя правка).
+ */
+export interface UndoHandlerPart {
+  entityType: string
+  fields?: ReadonlySet<string>
+  states?: UndoEntityHandler['states']
+  inScope?: UndoEntityHandler['inScope']
+  revert?: UndoEntityHandler['revert']
+  trash?: UndoEntityHandler['trash']
+  humanEditAfter?: UndoEntityHandler['humanEditAfter']
+}
+
+/** Части реестра противоречат друг другу: ошибка сборки приложения, а не отката. */
+export class UndoRegistryError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'UndoRegistryError'
+  }
+}
+
+/**
+ * Реестр из частей. `revert` собранного обработчика делит значения по частям полей и зовёт части
+ * в порядке списка (основа с корзиной — первой: запись сначала возвращается из корзины).
+ */
+export function buildUndoRegistry(parts: readonly UndoHandlerPart[]): UndoRegistry {
+  const byType = new Map<string, UndoHandlerPart[]>()
+  for (const part of parts) {
+    byType.set(part.entityType, [...(byType.get(part.entityType) ?? []), part])
+  }
+  const registry = new Map<string, UndoEntityHandler>()
+  for (const [type, list] of byType) registry.set(type, mergeParts(type, list))
+  return registry
+}
+
+function only<K extends 'states' | 'inScope' | 'trash'>(
+  type: string,
+  parts: readonly UndoHandlerPart[],
+  key: K,
+): UndoHandlerPart[K] | undefined {
+  const found = parts.filter((p) => p[key] !== undefined)
+  if (found.length > 1) throw new UndoRegistryError(`откат «${type}»: «${key}» в двух частях`)
+  return found[0]?.[key]
+}
+
+function mergeParts(type: string, parts: readonly UndoHandlerPart[]): UndoEntityHandler {
+  const states = only(type, parts, 'states')
+  const inScope = only(type, parts, 'inScope')
+  const trash = only(type, parts, 'trash')
+  if (!states || !inScope) {
+    throw new UndoRegistryError(`откат «${type}»: нет основы записи (states и inScope)`)
+  }
+  /** Поле → часть, которая его возвращает. */
+  const owners = new Map<string, UndoHandlerPart>()
+  for (const part of parts) {
+    if ((part.fields?.size ?? 0) > 0 && !part.revert) {
+      throw new UndoRegistryError(`откат «${type}»: поля без revert`)
+    }
+    for (const field of part.fields ?? []) {
+      if (owners.has(field))
+        throw new UndoRegistryError(`откат «${type}»: поле ${field} в двух частях`)
+      owners.set(field, part)
+    }
+  }
+  const editors = parts.flatMap((p) => (p.humanEditAfter ? [p.humanEditAfter] : []))
+  const handler: UndoEntityHandler = {
+    fields: new Set(owners.keys()),
+    states,
+    inScope,
+    ...(trash ? { trash } : {}),
+  }
+  if (owners.size > 0) {
+    handler.revert = async (trx, id, values, ctx) => {
+      const unknown = values.find((v) => !owners.has(v.field))
+      if (unknown) throw new Error(`откат «${type}»: поле ${unknown.field} без обработчика`)
+      for (const part of parts) {
+        const own = values.filter((v) => owners.get(v.field) === part)
+        if (own.length > 0) await part.revert?.(trx, id, own, ctx)
+      }
+    }
+  }
+  if (editors.length > 0) {
+    handler.humanEditAfter = async (trx, id, since) => {
+      let latest: UndoLaterEdit | null = null
+      for (const editor of editors) {
+        const edit = await editor(trx, id, since)
+        if (edit && (latest === null || edit.at > latest.at)) latest = edit
+      }
+      return latest
+    }
+  }
+  return handler
+}

@@ -1,20 +1,64 @@
+import { randomUUID } from 'node:crypto'
 import type { Database } from '@alpi/db'
-import type { UndoCounts, UndoErrorCode } from '@alpi/shared'
-import type { Transaction } from 'kysely'
+import {
+  hasStandalone,
+  UNDO_WINDOW_DAYS,
+  type UndoCounts,
+  type UndoErrorCode,
+  type UndoLaterEdit,
+} from '@alpi/shared'
+import { type Kysely, sql, type Transaction } from 'kysely'
+import { audit } from '../../audit/record.ts'
 import type { BulkJobMessage } from '../../bulk/runner.ts'
-import type { UndoTarget } from '../operation.ts'
-import type { UndoRegistry } from './registry.ts'
+import { loadMemberAccess, type MemberAccess } from '../../roles/access.ts'
+import { PROJECT_TEAMS, resolveViewer } from '../../roles/scope.ts'
+import { describeOperation, type UndoTarget } from '../operation.ts'
+import {
+  type UndoContext,
+  type UndoEntityHandler,
+  type UndoFieldValue,
+  UndoRefusal,
+  type UndoRegistry,
+} from './registry.ts'
+import { countItems, type PlannedItem, writeItems } from './report.ts'
 
 // Движок отката операций истории (тикет crm-history/03; .scratch/crm-history/spec.md, «Как идёт
 // откат», «Права»; ADR 0003, 0006). Получает, что откатить (операцию или ключ и период) и кто
 // откатывает; отдаёт предпросмотр или запускает откат фоновой задачей исполнителя массовых
 // операций (действие `history.undo`, action.ts). Маршруты — тикеты 04 и 05.
+//
+// - Какие записи — из history_operation_record откатываемых операций (не из change_log:
+//   окончательное удаление стирает историю записи, а затронутое остаётся).
+// - Поле возвращается к `before` первой строки истории откатываемых операций, если после их
+//   последней строки по этому полю нет строк других операций или ручных правок; иначе —
+//   CHANGED_AFTER с автором и временем самой поздней такой строки (по истории, а не сравнением
+//   значений — решено без владельца, подтвердить).
+// - Запись целиком: нет строки — PURGED; вне прав — NO_PERMISSION; слита — MERGED; в корзине не
+//   из-за откатываемых операций — TRASHED_AFTER. Созданная операцией — в корзину, если после
+//   создания её не правил человек (пользователь по сессии вне массовой операции: строка истории с
+//   `actor_id` и без `operation_id`); иначе CHANGED_AFTER_CREATE.
+// - Предпросмотр и откат считают одной функцией (planRecords): числа совпадают на неизменённых
+//   данных; откат ещё пишет отчёт и выполняет план в точке сохранения на запись — отказ одной
+//   записи (REFUSED) не останавливает остальные.
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/**
+ * Порядок видов записей при откате: сначала то, что лежит внутри сделки, потом сделки, потом
+ * контакты и организации — созданный операцией контакт уходит в корзину после её сделок.
+ */
+const ENTITY_ORDER = ['deal_product', 'note', 'file', 'deal', 'contact', 'organization']
+
+/** Записей в одном расчёте предпросмотра (как порция отката). */
+const PLAN_BATCH = 100
 
 /** Что откатить и кто откатывает. */
 export interface UndoRequest {
   /** Кто откатывает (`user.id`, по сессии). */
   actorId: string
   target: UndoTarget
+  /** Адрес клиента для журнала опасных действий. */
+  ip?: string | null
 }
 
 /** Отказ запуска или предпросмотра: статус ответа и код RFC 9457. */
@@ -36,29 +80,591 @@ export interface UndoStarted {
 /** Ставит фоновую задачу в очередь в той же транзакции (как `enqueue` маршрутов массовых операций). */
 export type EnqueueUndo = (trx: Transaction<Database>, message: BulkJobMessage) => Promise<void>
 
+/** Запись, которую трогала операция. */
+export interface RecordRef {
+  entityType: string
+  entityId: string
+}
+
+/** Запись в `bulk_job.record_ids`: «вид:id». */
+export const recordKey = (ref: RecordRef) => `${ref.entityType}:${ref.entityId}`
+
+export function parseRecordKey(key: string): RecordRef | null {
+  const at = key.indexOf(':')
+  const entityType = key.slice(0, at)
+  const entityId = key.slice(at + 1)
+  return at > 0 && /^[a-z][a-z_]*$/.test(entityType) && UUID.test(entityId)
+    ? { entityType, entityId }
+    : null
+}
+
+/** План по одной записи: строки отчёта и что сделать. */
+export interface RecordPlan {
+  ref: RecordRef
+  items: PlannedItem[]
+  action: { kind: 'none' } | { kind: 'revert'; values: UndoFieldValue[] } | { kind: 'trash' }
+}
+
+const fail = (status: UndoFailure['status'], code: UndoErrorCode): UndoFailure => ({
+  ok: false,
+  status,
+  code,
+})
+
+/** Чью операцию откатывают: массовую (её инициатор) или ключа API. */
+export type UndoSubject = { kind: 'bulk'; initiatorId: string } | { kind: 'api_key' }
+
 /**
- * Предпросмотр: тот же расчёт, что у отката, без записи — сколько записей и полей вернётся и
- * сколько пропущено по каждой причине. `trx` — транзакция проекта; после вызова она только на
- * чтение (SET TRANSACTION READ ONLY): предпросмотр ничего не пишет.
+ * Право начать (и продолжать на каждой порции) откат: массовую операцию — её инициатор с
+ * правом «массовые операции» или администратор проекта; изменения ключа — только
+ * администратор (пункт 4). Инициатор без «массовых операций» — нет (решено без владельца —
+ * подтвердить).
  */
-export async function previewUndo(
-  _trx: Transaction<Database>,
-  _registry: UndoRegistry,
-  _request: UndoRequest,
-): Promise<UndoResult<UndoCounts>> {
-  throw new Error('not implemented')
+export function mayUndo(
+  access: MemberAccess | null,
+  actorId: string,
+  subject: UndoSubject,
+): boolean {
+  if (!access) return false
+  if (access.isAdmin) return true
+  return (
+    subject.kind === 'bulk' &&
+    subject.initiatorId === actorId &&
+    hasStandalone(access.permissions, 'bulk_operations')
+  )
+}
+
+/** Проект текущей транзакции (withProject). */
+async function currentProject(trx: Kysely<Database>): Promise<string> {
+  const { rows } = await sql<{ id: string | null }>`
+    select nullif(current_setting('app.project_id', true), '') as id
+  `.execute(trx)
+  const id = rows[0]?.id
+  if (!id) throw new Error('откат вне транзакции проекта')
+  return id
+}
+
+/** Откатываемые операции и чьи они; или отказ. `lock` — заблокировать их строки (запуск). */
+async function resolveTarget(
+  trx: Transaction<Database>,
+  request: UndoRequest,
+  access: MemberAccess | null,
+  { lock }: { lock: boolean },
+): Promise<UndoResult<{ operationIds: string[]; subject: UndoSubject }>> {
+  const { target, actorId } = request
+  if ('operationId' in target) {
+    if (!UUID.test(target.operationId)) return fail(404, 'OPERATION_NOT_FOUND')
+    const query = trx
+      .selectFrom('history_operation')
+      .select([
+        'id',
+        'kind',
+        'actor_id',
+        'undone_by',
+        'finished_at',
+        sql<boolean>`undo_until < now()`.as('expired'),
+      ])
+      .where('id', '=', target.operationId)
+    const op = await (lock ? query.forUpdate() : query).executeTakeFirst()
+    if (!op) return fail(404, 'OPERATION_NOT_FOUND')
+    if (op.kind === 'undo') return fail(409, 'UNDO_NOT_UNDOABLE')
+    const subject: UndoSubject =
+      op.kind === 'bulk' ? { kind: 'bulk', initiatorId: op.actor_id ?? '' } : { kind: 'api_key' }
+    if (!mayUndo(access, actorId, subject)) return fail(403, 'UNDO_FORBIDDEN')
+    if (op.undone_by !== null) return fail(409, 'OPERATION_ALREADY_UNDONE')
+    if (op.finished_at === null) return fail(409, 'OPERATION_IN_PROGRESS')
+    if (op.expired) return fail(409, 'UNDO_EXPIRED')
+    return { ok: true, value: { operationIds: [op.id], subject } }
+  }
+
+  const { apiKeyId, from, to } = target
+  if (!UUID.test(apiKeyId)) return fail(404, 'API_KEY_NOT_FOUND')
+  if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime()) || !(from < to)) {
+    return fail(400, 'INVALID_PERIOD')
+  }
+  const key = await trx
+    .selectFrom('api_key')
+    .select('id')
+    .where('id', '=', apiKeyId)
+    .executeTakeFirst()
+  if (!key) return fail(404, 'API_KEY_NOT_FOUND')
+  const subject: UndoSubject = { kind: 'api_key' }
+  if (!mayUndo(access, actorId, subject)) return fail(403, 'UNDO_FORBIDDEN')
+  const { rows } = await sql<{ early: boolean }>`
+    select ${from}::timestamptz < now() - make_interval(days => ${UNDO_WINDOW_DAYS}) as early
+  `.execute(trx)
+  if (rows[0]?.early) return fail(409, 'UNDO_EXPIRED')
+  const query = trx
+    .selectFrom('history_operation')
+    .select('id')
+    .where('kind', '=', 'api_key_request')
+    .where('api_key_id', '=', apiKeyId)
+    .where('started_at', '>=', from)
+    .where('started_at', '<=', to)
+    .where('finished_at', 'is not', null)
+    .where('undone_by', 'is', null)
+    .where('undo_until', '>=', sql<Date>`now()`)
+    .orderBy('started_at')
+  const ops = await (lock ? query.forUpdate() : query).execute()
+  if (ops.length === 0) return fail(409, 'NOTHING_TO_UNDO')
+  return { ok: true, value: { operationIds: ops.map((o) => o.id), subject } }
+}
+
+/** Записи, которые трогали операции `operationIds`, в порядке отката. */
+export async function touchedRecords(
+  trx: Kysely<Database>,
+  operationIds: readonly string[],
+): Promise<RecordRef[]> {
+  if (operationIds.length === 0) return []
+  const rows = await trx
+    .selectFrom('history_operation_record')
+    .select(['entity_type', 'entity_id'])
+    .distinct()
+    .where('operation_id', 'in', [...operationIds])
+    .execute()
+  const rank = (type: string) => {
+    const index = ENTITY_ORDER.indexOf(type)
+    return index === -1 ? ENTITY_ORDER.length : index
+  }
+  return rows
+    .map((r) => ({ entityType: r.entity_type, entityId: r.entity_id }))
+    .sort(
+      (a, b) =>
+        rank(a.entityType) - rank(b.entityType) ||
+        a.entityType.localeCompare(b.entityType) ||
+        a.entityId.localeCompare(b.entityId),
+    )
+}
+
+/** Контекст обработчиков: кто откатывает, его права и охват сейчас. */
+export async function undoContext(
+  trx: Transaction<Database>,
+  undoId: string,
+  actorId: string,
+  access: MemberAccess,
+): Promise<UndoContext> {
+  return {
+    projectId: await currentProject(trx),
+    undoId,
+    actorId,
+    access,
+    viewer: await resolveViewer(trx, actorId, PROJECT_TEAMS),
+  }
+}
+
+/** Строка истории в плане: более поздняя правка. */
+interface LaterRow {
+  id: string
+  entity_id: string
+  field: string
+  occurred_at: Date
+  actor_id: string | null
+  actor_api_key_id: string | null
+  actor_intake_source_id: string | null
+}
+
+const laterEdit = (row: LaterRow): UndoLaterEdit => ({
+  at: new Date(row.occurred_at).toISOString(),
+  actorId: row.actor_id,
+  apiKeyId: row.actor_api_key_id,
+  intakeSourceId: row.actor_intake_source_id,
+})
+
+function item(
+  ref: RecordRef,
+  field: string | null,
+  extra: Partial<PlannedItem> & Pick<PlannedItem, 'outcome' | 'reason'>,
+): PlannedItem {
+  return {
+    entityType: ref.entityType,
+    entityId: ref.entityId,
+    field,
+    detail: null,
+    laterEdit: null,
+    laterChangeId: null,
+    mergedIntoId: null,
+    ...extra,
+  }
+}
+
+const skipWhole = (
+  ref: RecordRef,
+  reason: PlannedItem['reason'],
+  extra: Partial<PlannedItem> = {},
+) => item(ref, null, { outcome: 'skipped', reason, ...extra })
+
+/**
+ * План по записям `refs` (запись в отчёт и изменения не делаются): одна функция для предпросмотра
+ * и отката. `lock` — заблокировать строки записей до конца транзакции (откат).
+ */
+export async function planRecords(
+  trx: Transaction<Database>,
+  registry: UndoRegistry,
+  ctx: UndoContext,
+  operationIds: readonly string[],
+  refs: readonly RecordRef[],
+  { lock }: { lock: boolean },
+): Promise<RecordPlan[]> {
+  const plans = new Map<string, RecordPlan>()
+  const types = [...new Set(refs.map((r) => r.entityType))]
+  for (const type of types) {
+    const group = refs.filter((r) => r.entityType === type)
+    const handler = registry.get(type)
+    if (!handler) {
+      for (const ref of group) {
+        plans.set(recordKey(ref), {
+          ref,
+          items: [skipWhole(ref, 'NOT_UNDOABLE')],
+          action: { kind: 'none' },
+        })
+      }
+      continue
+    }
+    for (const plan of await planGroup(trx, handler, ctx, operationIds, type, group, lock)) {
+      plans.set(recordKey(plan.ref), plan)
+    }
+  }
+  return refs.map((ref) => plans.get(recordKey(ref)) as RecordPlan)
+}
+
+async function planGroup(
+  trx: Transaction<Database>,
+  handler: UndoEntityHandler,
+  ctx: UndoContext,
+  operationIds: readonly string[],
+  type: string,
+  group: readonly RecordRef[],
+  lock: boolean,
+): Promise<RecordPlan[]> {
+  const ids = group.map((r) => r.entityId)
+  const ops = sql.join([...operationIds])
+  const inIds = sql.join(ids)
+  const states = await handler.states(trx, ids, { lock })
+
+  // Созданное откатываемыми операциями: id → время создания.
+  const created = new Map<string, Date>()
+  const createdRows = await trx
+    .selectFrom('history_operation_created')
+    .select(['entity_id', 'created_at'])
+    .where('entity_type', '=', type as never)
+    .where('entity_id', 'in', ids)
+    .where('operation_id', 'in', [...operationIds])
+    .execute()
+  for (const row of createdRows) created.set(row.entity_id, new Date(row.created_at))
+
+  const createdIds = ids.filter((id) => created.has(id))
+  const changedIds = ids.filter((id) => !created.has(id))
+  const scope = {
+    trash: await handler.inScope(trx, createdIds, ctx, 'trash'),
+    revert: await handler.inScope(trx, changedIds, ctx, 'revert'),
+  }
+
+  // Поле → значение до первой строки откатываемых операций.
+  const firsts = await sql<{ entity_id: string; field: string; before: unknown }>`
+    select distinct on (entity_id, field) entity_id, field, before
+    from change_log
+    where entity_type = ${type} and entity_id in (${inIds}) and operation_id in (${ops})
+    order by entity_id, field, occurred_at
+  `.execute(trx)
+  const targetFields = new Map<string, Map<string, unknown>>()
+  for (const row of firsts.rows) {
+    const fields = targetFields.get(row.entity_id) ?? new Map<string, unknown>()
+    fields.set(row.field, row.before)
+    targetFields.set(row.entity_id, fields)
+  }
+
+  // Поле → самая поздняя строка другой операции или ручной правки не раньше последней строки
+  // откатываемых операций (одна транзакция — одна операция, поэтому равное время — тоже чужое).
+  const later = await sql<LaterRow>`
+    select distinct on (c.entity_id, c.field) c.id, c.entity_id, c.field, c.occurred_at,
+      c.actor_id, c.actor_api_key_id, c.actor_intake_source_id
+    from change_log c
+    join (
+      select entity_id, field, max(occurred_at) as last_at
+      from change_log
+      where entity_type = ${type} and entity_id in (${inIds}) and operation_id in (${ops})
+      group by entity_id, field
+    ) t on t.entity_id = c.entity_id and t.field = c.field
+    where c.entity_type = ${type} and c.occurred_at >= t.last_at
+      and (c.operation_id is null or c.operation_id not in (${ops}))
+    order by c.entity_id, c.field, c.occurred_at desc
+  `.execute(trx)
+  const conflicts = new Map<string, Map<string, LaterRow>>()
+  for (const row of later.rows) {
+    const fields = conflicts.get(row.entity_id) ?? new Map<string, LaterRow>()
+    fields.set(row.field, row)
+    conflicts.set(row.entity_id, fields)
+  }
+
+  // Созданное: самая поздняя правка человеком после создания (по сессии, вне операции).
+  const human = new Map<string, LaterRow>()
+  if (createdIds.length > 0) {
+    const rows = await sql<LaterRow>`
+      select distinct on (c.entity_id) c.id, c.entity_id, c.field, c.occurred_at, c.actor_id,
+        c.actor_api_key_id, c.actor_intake_source_id
+      from change_log c
+      join history_operation_created h
+        on h.entity_type = c.entity_type and h.entity_id = c.entity_id
+          and h.operation_id in (${ops})
+      where c.entity_type = ${type} and c.entity_id in (${sql.join(createdIds)})
+        and c.actor_id is not null and c.operation_id is null and c.occurred_at > h.created_at
+      order by c.entity_id, c.occurred_at desc
+    `.execute(trx)
+    for (const row of rows.rows) human.set(row.entity_id, row)
+  }
+
+  const plans: RecordPlan[] = []
+  for (const ref of group) {
+    const id = ref.entityId
+    const none = (items: PlannedItem[]): RecordPlan => ({ ref, items, action: { kind: 'none' } })
+    const state = states.get(id)
+    if (!state) {
+      plans.push(none([skipWhole(ref, 'PURGED')]))
+      continue
+    }
+    const createdAt = created.get(id)
+    if (!(createdAt ? scope.trash : scope.revert).has(id)) {
+      plans.push(none([skipWhole(ref, 'NO_PERMISSION')]))
+      continue
+    }
+    if (state.kind === 'merged') {
+      plans.push(none([skipWhole(ref, 'MERGED', { mergedIntoId: state.intoId })]))
+      continue
+    }
+    const fields = targetFields.get(id) ?? new Map<string, unknown>()
+    const fieldConflicts = conflicts.get(id) ?? new Map<string, LaterRow>()
+    // В корзине из-за самих откатываемых операций — поле `deletedAt` вернёт обработчик.
+    if (
+      state.kind === 'trashed' &&
+      (createdAt || !fields.has('deletedAt') || fieldConflicts.has('deletedAt'))
+    ) {
+      plans.push(none([skipWhole(ref, 'TRASHED_AFTER')]))
+      continue
+    }
+    if (createdAt) {
+      const row = human.get(id)
+      let edit = row ? laterEdit(row) : null
+      const extra = await handler.humanEditAfter?.(trx, id, createdAt)
+      if (extra && (edit === null || extra.at > edit.at)) edit = extra
+      if (edit) {
+        plans.push(
+          none([
+            skipWhole(ref, 'CHANGED_AFTER_CREATE', {
+              laterEdit: edit,
+              laterChangeId: edit === extra ? null : (row?.id ?? null),
+            }),
+          ]),
+        )
+      } else if (!handler.trash) {
+        plans.push(none([skipWhole(ref, 'NOT_UNDOABLE')]))
+      } else {
+        plans.push({
+          ref,
+          items: [item(ref, null, { outcome: 'reverted', reason: null })],
+          action: { kind: 'trash' },
+        })
+      }
+      continue
+    }
+    if (fields.size === 0) {
+      plans.push(none([skipWhole(ref, 'NOT_UNDOABLE')]))
+      continue
+    }
+    const items: PlannedItem[] = []
+    const values: UndoFieldValue[] = []
+    for (const [field, before] of [...fields].sort(([a], [b]) => a.localeCompare(b))) {
+      const conflict = fieldConflicts.get(field)
+      if (conflict) {
+        items.push(
+          item(ref, field, {
+            outcome: 'skipped',
+            reason: 'CHANGED_AFTER',
+            laterEdit: laterEdit(conflict),
+            laterChangeId: conflict.id,
+          }),
+        )
+      } else if (!handler.revert || !handler.fields.has(field)) {
+        items.push(item(ref, field, { outcome: 'skipped', reason: 'NOT_UNDOABLE' }))
+      } else {
+        items.push(item(ref, field, { outcome: 'reverted', reason: null }))
+        values.push({ field, value: before })
+      }
+    }
+    plans.push({
+      ref,
+      items,
+      action: values.length > 0 ? { kind: 'revert', values } : { kind: 'none' },
+    })
+  }
+  return plans
+}
+
+/** План записей `refs` операций `operationIds` порциями по PLAN_BATCH. */
+async function planAll(
+  trx: Transaction<Database>,
+  registry: UndoRegistry,
+  ctx: UndoContext,
+  operationIds: readonly string[],
+  refs: readonly RecordRef[],
+): Promise<RecordPlan[]> {
+  const plans: RecordPlan[] = []
+  for (let i = 0; i < refs.length; i += PLAN_BATCH) {
+    plans.push(
+      ...(await planRecords(trx, registry, ctx, operationIds, refs.slice(i, i + PLAN_BATCH), {
+        lock: false,
+      })),
+    )
+  }
+  return plans
 }
 
 /**
- * Запуск отката в транзакции проекта: проверки (404, 403, 409), строка операции отката,
- * `undone_by` у откатываемых операций, фоновая задача `history.undo` с id отката в `params`,
- * запись `history.undo_started` в журнал опасных действий.
+ * Предпросмотр: тот же расчёт, что у отката, без записи — сколько записей и полей вернётся и
+ * сколько пропущено по каждой причине. `trx` — транзакция проекта; после вызова она только на
+ * чтение (SET TRANSACTION READ ONLY): предпросмотр ничего не пишет. Отказы базы при выполнении
+ * (REFUSED) предпросмотр не предсказывает.
+ */
+export async function previewUndo(
+  trx: Transaction<Database>,
+  registry: UndoRegistry,
+  request: UndoRequest,
+): Promise<UndoResult<UndoCounts>> {
+  await sql`set transaction read only`.execute(trx)
+  const access = await loadMemberAccess(trx, request.actorId)
+  const resolved = await resolveTarget(trx, request, access, { lock: false })
+  if (!resolved.ok) return resolved
+  const ctx = await undoContext(trx, randomUUID(), request.actorId, access as MemberAccess)
+  const { operationIds } = resolved.value
+  const refs = await touchedRecords(trx, operationIds)
+  const plans = await planAll(trx, registry, ctx, operationIds, refs)
+  return { ok: true, value: countItems(plans.flatMap((p) => p.items)) }
+}
+
+/** Что откатывается — в подробности журнала. */
+function targetDetails(target: UndoTarget): Record<string, unknown> {
+  return 'operationId' in target
+    ? { operationId: target.operationId }
+    : {
+        apiKeyId: target.apiKeyId,
+        from: target.from.toISOString(),
+        to: target.to.toISOString(),
+      }
+}
+
+/**
+ * Запуск отката в транзакции проекта: проверки (404, 403, 409), строка операции отката
+ * (history_undo_begin), `undone_by` у откатываемых операций, фоновая задача `history.undo` с id
+ * отката в `params` и списком записей в выборе, запись `history.undo_started` в журнал опасных
+ * действий. Откатываемые операции заблокированы до конца транзакции: второй одновременный
+ * запуск ждёт и получает 409.
  */
 export async function startUndo(
-  _trx: Transaction<Database>,
-  _registry: UndoRegistry,
-  _request: UndoRequest,
-  _enqueue: EnqueueUndo,
+  trx: Transaction<Database>,
+  registry: UndoRegistry,
+  request: UndoRequest,
+  enqueue: EnqueueUndo,
 ): Promise<UndoResult<UndoStarted>> {
-  throw new Error('not implemented')
+  const access = await loadMemberAccess(trx, request.actorId)
+  const resolved = await resolveTarget(trx, request, access, { lock: true })
+  if (!resolved.ok) return resolved
+  const { operationIds } = resolved.value
+  const undoId = randomUUID()
+  const ctx = await undoContext(trx, undoId, request.actorId, access as MemberAccess)
+  const refs = await touchedRecords(trx, operationIds)
+  const preview = countItems(
+    (await planAll(trx, registry, ctx, operationIds, refs)).flatMap((p) => p.items),
+  )
+
+  const job = await trx
+    .insertInto('bulk_job')
+    .values({
+      project_id: ctx.projectId,
+      initiator_id: request.actorId,
+      action: HISTORY_UNDO_ACTION,
+      selection: JSON.stringify({ ids: refs.map(recordKey) }),
+      params: JSON.stringify({ undoId }),
+      total: refs.length,
+    })
+    .returning('id')
+    .executeTakeFirstOrThrow()
+  await describeOperation(trx, {
+    kind: 'undo',
+    id: undoId,
+    actorId: request.actorId,
+    bulkJobId: job.id,
+    target: request.target,
+  })
+  await sql`select history_undo_begin()`.execute(trx)
+  const marked = await trx
+    .updateTable('history_operation')
+    .set({ undone_by: undoId })
+    .where('id', 'in', operationIds)
+    .where('undone_by', 'is', null)
+    .returning('id')
+    .execute()
+  // Строки заблокированы с проверки (resolveTarget): расхождение — ошибка, транзакция откатится.
+  if (marked.length !== operationIds.length) {
+    throw new Error('откат: откатываемую операцию пометили одновременно')
+  }
+  await audit.record(trx, ctx.projectId, {
+    action: 'history.undo_started',
+    actorId: request.actorId,
+    ip: request.ip ?? null,
+    entity: { type: 'history_operation', id: undoId },
+    details: {
+      ...targetDetails(request.target),
+      operations: operationIds.length,
+      bulkJobId: job.id,
+      preview,
+    },
+  })
+  await enqueue(trx, { projectId: ctx.projectId, bulkJobId: job.id })
+  return { ok: true, value: { undoId, bulkJobId: job.id, preview } }
 }
+
+/** Код отказа записи: UndoRefusal — его код, ошибка базы — DB_<SQLSTATE>, прочее — FAILED. */
+export function refusalCode(error: unknown): string {
+  if (error instanceof UndoRefusal && /^[A-Z][A-Z0-9_]{0,59}$/.test(error.code)) return error.code
+  const state = (error as { code?: unknown } | null)?.code
+  if (typeof state === 'string' && /^[0-9A-Z]{5}$/.test(state)) return `DB_${state}`
+  return 'FAILED'
+}
+
+/**
+ * Выполнить план записи и записать её строки отчёта. Изменение — в своей точке сохранения:
+ * отказ откатывает только эту запись, она идёт в отчёт целиком с REFUSED (или NO_PERMISSION,
+ * если модуль отказал по правам); пропуски полей из плана остаются в отчёте.
+ */
+export async function executePlan(
+  trx: Transaction<Database>,
+  registry: UndoRegistry,
+  ctx: UndoContext,
+  plan: RecordPlan,
+): Promise<void> {
+  const handler = registry.get(plan.ref.entityType)
+  let items = plan.items
+  if (plan.action.kind !== 'none' && handler) {
+    await sql`savepoint undo_record`.execute(trx)
+    try {
+      if (plan.action.kind === 'trash') await handler.trash?.(trx, plan.ref.entityId, ctx)
+      else await handler.revert?.(trx, plan.ref.entityId, plan.action.values, ctx)
+      await sql`release savepoint undo_record`.execute(trx)
+    } catch (error) {
+      await sql`rollback to savepoint undo_record`.execute(trx)
+      await sql`release savepoint undo_record`.execute(trx)
+      const code = refusalCode(error)
+      if (!(error instanceof UndoRefusal)) {
+        console.error(`откат ${ctx.undoId}: ${recordKey(plan.ref)}`, error)
+      }
+      const whole =
+        code === 'PERMISSION_DENIED'
+          ? skipWhole(plan.ref, 'NO_PERMISSION')
+          : skipWhole(plan.ref, 'REFUSED', { detail: code })
+      items = [...items.filter((i) => i.outcome === 'skipped'), whole]
+    }
+  }
+  await writeItems(trx, ctx.projectId, ctx.undoId, items)
+}
+
+// Код действия — здесь, а не в action.ts: движок ставит задачу, action.ts её выполняет.
+export const HISTORY_UNDO_ACTION = 'history.undo'

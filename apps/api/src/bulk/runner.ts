@@ -7,6 +7,7 @@ import {
   type BulkAction,
   type BulkActionRegistry,
   type BulkContext,
+  type BulkJobInfo,
   BulkRecordError,
   BulkSelectionError,
   bulkAllowed,
@@ -194,12 +195,24 @@ async function runPortion(
     await failBulkJob(trx, job.id, 'INITIATOR_BANNED')
     return false
   }
-  await describeOperation(trx, {
-    kind: 'bulk',
-    id: await bulkOperationId(trx, job.id),
+  const info: BulkJobInfo = {
     bulkJobId: job.id,
-    actorId: job.initiator_id,
-  })
+    projectId: job.project_id,
+    initiatorId: job.initiator_id,
+    params: job.params,
+  }
+  // Откат (тикет crm-history/03) описывает себя операцией `undo`, остальные — `bulk`.
+  await describeOperation(
+    trx,
+    action.operation
+      ? await action.operation(trx, info)
+      : {
+          kind: 'bulk',
+          id: await bulkOperationId(trx, job.id),
+          bulkJobId: job.id,
+          actorId: job.initiator_id,
+        },
+  )
   const portion = job.portion ?? []
   const errors: { position: number; record_id: string; code: string; message: string | null }[] = []
   const fail = (index: number, code: string, message: string | null = null) => {
@@ -217,16 +230,22 @@ async function runPortion(
 
   // Права — по текущей роли инициатора: роль могли сменить или участие отключить.
   const access = await loadMemberAccess(trx, job.initiator_id)
+  // Отклонённые записи действие с `denied` записывает само (откат — в свой отчёт).
   if (!access || !allowed(access, action)) {
-    portion.forEach((_, i) => {
-      fail(i, 'PERMISSION_DENIED')
-    })
+    if (action.denied) await action.denied(trx, portion, 'PERMISSION_DENIED', info)
+    else {
+      portion.forEach((_, i) => {
+        fail(i, 'PERMISSION_DENIED')
+      })
+    }
   } else {
     const ctx = await context(trx, job, access)
     const inScope = await action.inScope(trx, portion, ctx)
+    const outOfScope: string[] = []
     for (const [i, id] of portion.entries()) {
       if (!inScope.has(id)) {
-        fail(i, 'OUT_OF_SCOPE')
+        if (action.denied) outOfScope.push(id)
+        else fail(i, 'OUT_OF_SCOPE')
         continue
       }
       // Точка сохранения на запись: ошибка откатывает только её изменения.
@@ -245,6 +264,7 @@ async function runPortion(
       }
       await sql`release savepoint bulk_record`.execute(trx)
     }
+    if (outOfScope.length > 0) await action.denied?.(trx, outOfScope, 'OUT_OF_SCOPE', info)
   }
 
   if (errors.length > 0) {
@@ -264,7 +284,10 @@ async function runPortion(
     }))
     .where('id', '=', job.id)
     .execute()
-  if (finished) await closeOperation(trx, { bulkJobId: job.id })
+  if (finished) {
+    await action.finish?.(trx, info)
+    await closeOperation(trx, { bulkJobId: job.id })
+  }
   return !finished
 }
 

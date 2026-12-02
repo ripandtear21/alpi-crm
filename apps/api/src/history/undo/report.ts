@@ -1,16 +1,97 @@
 import type { Database } from '@alpi/db'
-import type { UndoCounts, UndoReportItem } from '@alpi/shared'
+import {
+  emptyUndoCounts,
+  type UndoCounts,
+  type UndoReportItem,
+  type UndoSkipReason,
+} from '@alpi/shared'
 import type { Kysely } from 'kysely'
 
-// Отчёт отката (тикет crm-history/03; таблица history_undo_item — migrations/0032): числа для
-// журнала опасных действий и прогресса, строки — для маршрута отчёта (тикет 04, с курсором).
+// Отчёт отката (тикет crm-history/03; таблица history_undo_item — migrations/0032): запись строк,
+// числа для журнала опасных действий и прогресса, строки — для маршрута отчёта (тикет 04, с
+// курсором).
 
-/** Числа отчёта отката `undoId` (то же, что предпросмотр, по записанным строкам). */
-export async function undoCounts(_db: Kysely<Database>, _undoId: string): Promise<UndoCounts> {
-  throw new Error('not implemented')
+/** Строка отчёта до записи: ещё id строки истории более поздней правки (в ответ API не идёт). */
+export interface PlannedItem extends UndoReportItem {
+  laterChangeId: string | null
+}
+
+/** Числа по строкам отчёта (одной функцией — предпросмотр и итог считаются одинаково). */
+export function countItems(items: readonly UndoReportItem[]): UndoCounts {
+  const counts = emptyUndoCounts()
+  const records = new Map<string, boolean>()
+  for (const item of items) {
+    const key = `${item.entityType}:${item.entityId}`
+    const reverted = item.outcome === 'reverted'
+    records.set(key, (records.get(key) ?? false) || reverted)
+    if (item.field !== null) counts.fields[item.outcome] += 1
+    if (item.reason !== null) counts.skipped[item.reason] += 1
+  }
+  for (const reverted of records.values()) counts.records[reverted ? 'reverted' : 'skipped'] += 1
+  return counts
+}
+
+/** Записать строки отчёта отката `undoId` (транзакция проекта). */
+export async function writeItems(
+  db: Kysely<Database>,
+  projectId: string,
+  undoId: string,
+  items: readonly PlannedItem[],
+): Promise<void> {
+  if (items.length === 0) return
+  await db
+    .insertInto('history_undo_item')
+    .values(
+      items.map((item) => ({
+        project_id: projectId,
+        undo_id: undoId,
+        entity_type: item.entityType,
+        entity_id: item.entityId,
+        field: item.field,
+        outcome: item.outcome,
+        reason: item.reason,
+        detail: item.detail,
+        later_change_id: item.laterChangeId,
+        later_at: item.laterEdit?.at ?? null,
+        later_actor_id: item.laterEdit?.actorId ?? null,
+        later_api_key_id: item.laterEdit?.apiKeyId ?? null,
+        later_intake_source_id: item.laterEdit?.intakeSourceId ?? null,
+        merged_into_id: item.mergedIntoId,
+      })),
+    )
+    .execute()
 }
 
 /** Строки отчёта отката `undoId` в порядке записи. */
-export async function undoItems(_db: Kysely<Database>, _undoId: string): Promise<UndoReportItem[]> {
-  throw new Error('not implemented')
+export async function undoItems(db: Kysely<Database>, undoId: string): Promise<UndoReportItem[]> {
+  const rows = await db
+    .selectFrom('history_undo_item')
+    .selectAll()
+    .where('undo_id', '=', undoId)
+    .orderBy('created_at')
+    .orderBy('id')
+    .execute()
+  return rows.map((row) => ({
+    entityType: row.entity_type,
+    entityId: row.entity_id,
+    field: row.field,
+    outcome: row.outcome,
+    reason: row.reason as UndoSkipReason | null,
+    detail: row.detail,
+    laterEdit:
+      row.later_at === null
+        ? null
+        : {
+            at: new Date(row.later_at).toISOString(),
+            actorId: row.later_actor_id,
+            apiKeyId: row.later_api_key_id,
+            intakeSourceId: row.later_intake_source_id,
+          },
+    mergedIntoId: row.merged_into_id,
+  }))
+}
+
+/** Числа отчёта отката `undoId` (то же, что предпросмотр, по записанным строкам). */
+export async function undoCounts(db: Kysely<Database>, undoId: string): Promise<UndoCounts> {
+  return countItems(await undoItems(db, undoId))
 }

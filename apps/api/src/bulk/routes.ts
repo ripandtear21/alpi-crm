@@ -208,7 +208,10 @@ export function bulkRoutes({ actions, enqueue }: BulkDeps) {
       const { permissions } = access
       const body = (await c.req.json().catch(() => null)) as unknown
       if (!isObject(body)) return fail(400, 'INVALID_SELECTION')
-      const action = typeof body.action === 'string' ? actions.get(body.action) : undefined
+      // Внутреннее действие (откат операций, тикет crm-history/03) запускает только свой модуль:
+      // для этого маршрута его нет — как неизвестного.
+      const found = typeof body.action === 'string' ? actions.get(body.action) : undefined
+      const action = found?.internal ? undefined : found
       if (!action || typeof body.action !== 'string') {
         // Без права «массовые операции» — 403, как и раньше: ответ не выдаёт, какие действия есть.
         return hasStandalone(permissions, 'bulk_operations')

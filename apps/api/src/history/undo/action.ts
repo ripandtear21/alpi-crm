@@ -1,27 +1,192 @@
-import type { BulkAction } from '../../bulk/registry.ts'
-import type { UndoRegistry } from './registry.ts'
+import type { Database } from '@alpi/db'
+import type { Kysely, Transaction } from 'kysely'
+import { audit } from '../../audit/record.ts'
+import {
+  type BulkAction,
+  type BulkContext,
+  type BulkJobInfo,
+  BulkRecordError,
+} from '../../bulk/registry.ts'
+import type { OperationDescription } from '../operation.ts'
+import {
+  executePlan,
+  HISTORY_UNDO_ACTION,
+  mayUndo,
+  parseRecordKey,
+  planRecords,
+  recordKey,
+  touchedRecords,
+  type UndoSubject,
+  undoContext,
+} from './engine.ts'
+import type { UndoContext, UndoRegistry } from './registry.ts'
+import { undoCounts, writeItems } from './report.ts'
 
 // Действие исполнителя массовых операций `history.undo` (тикет crm-history/03): откат идёт
-// фоновой задачей bulk_job с id отката в `params.undoId`, порциями и с прогрессом, как массовая
-// операция. Запускает его только движок (engine.ts, startUndo): общий маршрут запуска массовых
-// операций (`POST /v1/bulk-jobs`) действие отклоняет в `validate`.
+// фоновой задачей bulk_job с id отката в `params.undoId` и записями «вид:id» в выборе, порциями
+// и с прогрессом, как массовая операция. Запускает его только движок (engine.ts, startUndo):
+// действие внутреннее, общий маршрут `POST /v1/bulk-jobs` его не знает.
+//
+// Права: каркас проверяет только участие откатывающего (authorize); на каждой порции действие
+// заново проверяет право на откат (инициатор с «массовыми операциями» или администратор; ключ —
+// администратор), на каждой записи — право и охват по её виду (обработчик). Всё, что не
+// откатилось по правам, — в отчёт с NO_PERMISSION, а не в журнал ошибок операции.
 
-/** Код действия отката в реестре массовых операций. */
-export const HISTORY_UNDO_ACTION = 'history.undo'
+export { HISTORY_UNDO_ACTION }
 
-const notImplemented = (): never => {
-  throw new Error('not implemented')
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/** id отката из параметров задачи. */
+function undoIdOf(params: Record<string, unknown>): string {
+  const { undoId } = params
+  if (typeof undoId !== 'string' || !UUID.test(undoId)) {
+    throw new Error('откат: в параметрах задачи нет undoId')
+  }
+  return undoId
+}
+
+/** Откат задачи `job`: строка операции `undo` именно этой задачи и этого инициатора. */
+async function undoOf(trx: Kysely<Database>, job: Omit<BulkJobInfo, 'projectId'>) {
+  const undoId = undoIdOf(job.params)
+  const undo = await trx
+    .selectFrom('history_operation')
+    .select([
+      'id',
+      'kind',
+      'actor_id',
+      'bulk_job_id',
+      'undo_of_id',
+      'undo_api_key_id',
+      'undo_from',
+      'undo_to',
+    ])
+    .where('id', '=', undoId)
+    .executeTakeFirst()
+  if (
+    !undo ||
+    undo.kind !== 'undo' ||
+    undo.bulk_job_id !== job.bulkJobId ||
+    undo.actor_id !== job.initiatorId
+  ) {
+    throw new Error(`откат ${undoId}: операция отката не принадлежит задаче ${job.bulkJobId}`)
+  }
+  return undo
+}
+
+/** Откатываемые операции отката `undoId` (помечены при запуске). */
+async function targetsOf(trx: Kysely<Database>, undoId: string): Promise<string[]> {
+  const rows = await trx
+    .selectFrom('history_operation')
+    .select('id')
+    .where('undone_by', '=', undoId)
+    .execute()
+  return rows.map((r) => r.id)
+}
+
+/** Состояние порции: считается один раз на порцию (каркас создаёт контекст на каждую порцию). */
+interface PortionState {
+  ctx: UndoContext
+  operationIds: string[]
+  /** Право на откат у откатывающего сейчас. */
+  allowed: boolean
 }
 
 /** Действие отката с обработчиками видов записей `registry`. */
-export function undoBulkAction(_registry: UndoRegistry): BulkAction {
+export function undoBulkAction(registry: UndoRegistry): BulkAction {
+  const portions = new WeakMap<BulkContext, Promise<PortionState>>()
+
+  async function portionState(trx: Transaction<Database>, bulk: BulkContext) {
+    const undo = await undoOf(trx, bulk)
+    const operationIds = await targetsOf(trx, undo.id)
+    let subject: UndoSubject = { kind: 'api_key' }
+    if (undo.undo_of_id) {
+      const target = await trx
+        .selectFrom('history_operation')
+        .select(['kind', 'actor_id'])
+        .where('id', '=', undo.undo_of_id)
+        .executeTakeFirstOrThrow()
+      if (target.kind === 'bulk') subject = { kind: 'bulk', initiatorId: target.actor_id ?? '' }
+    }
+    return {
+      ctx: await undoContext(trx, undo.id, bulk.initiatorId, bulk.access),
+      operationIds,
+      allowed: mayUndo(bulk.access, bulk.initiatorId, subject),
+    }
+  }
+
   return {
-    requires: { resource: 'deals', action: 'view' },
-    validate: notImplemented,
-    select: notImplemented,
-    inScope: notImplemented,
-    apply: notImplemented,
-    operation: notImplemented,
-    finish: notImplemented,
+    internal: true,
+    // Каркас проверяет участие и блокировку; право на откат и на записи — само действие.
+    authorize: () => true,
+    validate: () => 'откат запускается только маршрутами отката',
+    async select(trx, _filter, ctx) {
+      const undo = await undoOf(trx, ctx)
+      return (await touchedRecords(trx, await targetsOf(trx, undo.id))).map(recordKey)
+    },
+    // Записи вне прав не отдаются каркасу: они идут в отчёт отката (apply).
+    async inScope(_trx, ids) {
+      return new Set(ids)
+    },
+    async apply(trx, key, bulk) {
+      const ref = parseRecordKey(key)
+      if (!ref) throw new BulkRecordError('INVALID_RECORD', `запись отката: ${key}`)
+      let state = portions.get(bulk)
+      if (!state) {
+        state = portionState(trx, bulk)
+        portions.set(bulk, state)
+      }
+      const { ctx, operationIds, allowed } = await state
+      if (!allowed) {
+        await writeItems(trx, ctx.projectId, ctx.undoId, [noPermission(ref)])
+        return
+      }
+      const [plan] = await planRecords(trx, registry, ctx, operationIds, [ref], { lock: true })
+      if (plan) await executePlan(trx, registry, ctx, plan)
+    },
+    async operation(trx, job): Promise<OperationDescription> {
+      const undo = await undoOf(trx, job)
+      return {
+        kind: 'undo',
+        id: undo.id,
+        actorId: job.initiatorId,
+        bulkJobId: job.bulkJobId,
+        target: undo.undo_of_id
+          ? { operationId: undo.undo_of_id }
+          : {
+              apiKeyId: undo.undo_api_key_id ?? '',
+              from: new Date(undo.undo_from ?? 0),
+              to: new Date(undo.undo_to ?? 0),
+            },
+      }
+    },
+    async denied(trx, ids, _code, job) {
+      const undoId = undoIdOf(job.params)
+      const refs = ids.map(parseRecordKey).filter((r) => r !== null)
+      await writeItems(trx, job.projectId, undoId, refs.map(noPermission))
+    },
+    async finish(trx, job) {
+      const undoId = undoIdOf(job.params)
+      await audit.record(trx, job.projectId, {
+        action: 'history.undone',
+        actorId: job.initiatorId,
+        ip: null,
+        entity: { type: 'history_operation', id: undoId },
+        details: { bulkJobId: job.bulkJobId, counts: await undoCounts(trx, undoId) },
+      })
+    },
+  }
+}
+
+function noPermission(ref: { entityType: string; entityId: string }) {
+  return {
+    entityType: ref.entityType,
+    entityId: ref.entityId,
+    field: null,
+    outcome: 'skipped' as const,
+    reason: 'NO_PERMISSION' as const,
+    detail: null,
+    laterEdit: null,
+    laterChangeId: null,
+    mergedIntoId: null,
   }
 }
