@@ -204,3 +204,15 @@ Code: `apps/api/src/history/key-undo/key-undo.test.ts:1038-1044` · key lines: 1
 3. Что сломалось бы при восстановлении, если не обнулить `deleted_by_api_key_id`?
    - Ответ: проверка `note_deleted_by_api_key_in_trash` пускает ключ только при `deleted_at is not null`. `UPDATE` с `deleted_at = null` и оставленным ключом упал бы с ошибкой базы.
    - Строки: `packages/db/migrations/0034_note_history_text.ts:28-29`, `apps/api/src/notes/notes.ts:283`
+
+## 10. Что нашёл review и что осталось
+
+> VERIFIED
+> Consider: [low] apps/api/src/deals/api-key.test.ts вырос до 1052 строк (предупреждение gate «file over 1000 lines») — вынести describe «правка заметки ключом — прежний текст в истории» в отдельный файл.
+> Noted: [low] вне «Where in code» изменены ещё apps/api/src/history/undo/migration.test.ts, apps/api/src/trash/migration.test.ts, packages/db/src/project-isolation.test.ts (0034 в списках миграций) — правки нужные, отчёт их не назвал. Не проверено: каскад при окончательном удалении контакта и организации с заметкой (держит тот же триггер), повтор нестабильного webhook-endpoints/catch-up.test.ts.
+> Dismissed: none
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 75479
+>
+> could not verify: окончательное удаление контакта или организации с заметкой — отдельного теста нет, держит тот же триггер.
+> could not verify: повтор нестабильного webhook-endpoints/catch-up.test.ts — в прогоне проверяющего прошёл.

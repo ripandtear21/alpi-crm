@@ -1,7 +1,8 @@
 # История заметок: прежний текст и удаление ключом в корзину
 
 Type: task
-Status: claimed 2026-12-02T16:24Z
+Status: done 2026-12-02T17:31Z
+PR: #87
 Branch: crm-history/12
 Risk: high
 Blocked by: 11
@@ -34,22 +35,32 @@ Source: .scratch/crm-history/spec.md («Ответы владельца (2026-12
 
 - [ ] Тест: ключ правит текст своей заметки — в истории строка `text` с прежним и новым текстом, автор — ключ, операция — запрос ключа; правка по сессии строку не пишет.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/api-key.test.ts` exit 0 · mac - · 7bc42bc
+  - evidence: review pass · PR #87 · - - · 377154103c3b6f1a73a7916f19bd8c8ccfdcc8e8
 - [ ] Тест: ключ удаляет свою заметку — `204`, заметка в корзине записи (`deleted_at`, `deleted_by_api_key_id`), в ленте и списке не видна, в истории `deletedAt`; корзина показывает имя ключа.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/trash/attached.test.ts` exit 0 · mac - · 7bc42bc
+  - evidence: review pass · PR #87 · - - · 377154103c3b6f1a73a7916f19bd8c8ccfdcc8e8
 - [ ] Тест: восстановление заметки из корзины пишет `deletedAt` «время → null» с автором-пользователем.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/trash/attached.test.ts` exit 0 · mac - · 7bc42bc
+  - evidence: review pass · PR #87 · - - · 377154103c3b6f1a73a7916f19bd8c8ccfdcc8e8
 - [ ] Тест: окончательное удаление заметки из корзины, удаление по сессии и окончательное удаление сделки с заметкой стирают строки истории заметки (текста в `change_log` не остаётся); `history_operation_record` заметки остаётся.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/trash/attached.test.ts` exit 0 · mac - · 7bc42bc
+  - evidence: review pass · PR #87 · - - · 377154103c3b6f1a73a7916f19bd8c8ccfdcc8e8
 - [ ] Тест изоляции: строки истории заметки и `deleted_by_api_key_id` проекта A не видны в контексте B без фильтра в коде.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/trash/attached.test.ts` exit 0 · mac - · 7bc42bc
+  - evidence: review pass · PR #87 · - - · 377154103c3b6f1a73a7916f19bd8c8ccfdcc8e8
 - [ ] Тест миграции: `up` и `down` проходят на базе с данными; роль приложения по-прежнему не может `UPDATE` и `DELETE` на `change_log`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/notes/migration.test.ts` exit 0 · mac - · 7bc42bc
+  - evidence: review pass · PR #87 · - - · 377154103c3b6f1a73a7916f19bd8c8ccfdcc8e8
 - [ ] Тест красный на мутанте: если правка ключом снова пишет `updatedAt` без текста, тест строки `text` падает (проверено один раз, результат записан в «Результат»).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/api-key.test.ts -t "прежний текст в истории"` exit 1 на мутанте updatedAt, без мутанта exit 0 · mac - · 7bc42bc
+  - evidence: review pass · PR #87 · - - · 377154103c3b6f1a73a7916f19bd8c8ccfdcc8e8
 - [ ] Тест красный на мутанте: если новая миграция не создаёт триггер стирания истории заметки, тест «окончательное удаление … стирают строки истории заметки» падает — текст остаётся в `change_log` (проверено один раз, результат записан в «Результат»).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/trash/attached.test.ts -t "текст не живёт дольше заметки"` exit 1 на мутанте без триггера, без мутанта exit 0 · mac - · 7bc42bc
+  - evidence: review pass · PR #87 · - - · 377154103c3b6f1a73a7916f19bd8c8ccfdcc8e8
 - [ ] `pnpm verify` зелёный.
   - evidence: test-run pass · `pnpm verify` exit 0 · mac - · 94baa22a0250f021cd30c272437458f8c2a8deda
+  - evidence: review pass · PR #87 · - - · 377154103c3b6f1a73a7916f19bd8c8ccfdcc8e8
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/46931573278 · ci - · 377154103c3b6f1a73a7916f19bd8c8ccfdcc8e8
 
 Проверка: нужна линза безопасности (`security`) — текст заметок в истории, стирание истории триггером базы.
 
