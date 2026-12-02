@@ -279,7 +279,7 @@ describe('канбан: выдача, агрегаты, требования э�
         )
       })
 
-    // 2024-03-14 — четверг, 15 — пятница, 16–17 — выходные, 18 — понедельник.
+    // 2024-03-14 — четверг, 15 — пятница, 16–17 — выходные, 18 — понедельник, 19 — вторник.
     // Полдень по Киеву (UTC+2 до 31 марта).
     const FRIDAY_NOON = '2024-03-15T10:00:00Z'
     const SATURDAY_NOON = '2024-03-16T10:00:00Z'
@@ -309,6 +309,9 @@ describe('канбан: выдача, агрегаты, требования э�
           { rate_date: '2024-03-15', currency: 'USD', rate: 38.123456 },
           { rate_date: '2024-03-18', currency: 'EUR', rate: 42.5 },
           { rate_date: '2024-03-18', currency: 'USD', rate: 39.5 },
+          // Только EUR: 10 января (курса USD до 14 марта нет) и 19 марта (USD — от 18-го).
+          { rate_date: '2024-01-10', currency: 'EUR', rate: 39 },
+          { rate_date: '2024-03-19', currency: 'EUR', rate: 42.75 },
         ])
         .execute()
     })
@@ -354,6 +357,18 @@ describe('канбан: выдача, агрегаты, требования э�
         sums: { EUR: 1250.1, UAH: 1234.56, USD: 400.49 },
         rateDate: null,
       })
+    })
+
+    it('курс есть только у EUR — итога нет; даты курсов разошлись — rateDate раньшая', async () => {
+      const [r1 = ''] = pipeline.stages
+      const onlyEur = await aggregatesAt(admin, '2024-01-11T10:00:00Z')
+      expect(onlyEur.rateDate).toBeNull()
+      expect(onlyEur.stages.find((s) => s.stageId === r1)?.totalUah).toBeUndefined()
+      // Вторник 19 марта: EUR на 19-е, USD — последний на 18-е.
+      // 1250.10 × 42.75 + 400.49 × 39.5 + 1234.56 = 70495.69.
+      const tuesday = await aggregatesAt(admin, '2024-03-19T10:00:00Z')
+      expect(tuesday.rateDate).toBe('2024-03-18')
+      expect(tuesday.stages.find((s) => s.stageId === r1)?.totalUah).toBe(70495.69)
     })
 
     it('итог списка совпадает с колонкой канбана того же этапа и фильтра', async () => {
