@@ -141,10 +141,18 @@ async function parentScope(
   return ids.length === 0 ? new Set() : inScope(trx, ids, ctx, purpose)
 }
 
+/**
+ * Заметка: основа вложения и поля истории тикета 12 — `text` (прежний текст) и `deletedAt`
+ * (корзина, куда её положил ключ). Право — «изменять» запись, к которой она прикреплена
+ * (`inScope` с целью `revert`); вернуть из корзины — ещё «корзина: изменять», как маршрут
+ * `…/notes/:noteId/restore`.
+ */
 export const NOTE_UNDO_BASE: UndoHandlerPart = {
   ...attachedBase('note', 'NOTE_NOT_FOUND'),
-  // Правку и удаление заметки ключом не вернуть (прежний текст не хранится): запись целиком.
-  wholeRecord: true,
+  fields: new Set(['deletedAt', 'text']),
+  async revert() {
+    throw new Error('not implemented')
+  },
 }
 
 export const FILE_UNDO_BASE: UndoHandlerPart = attachedBase('file', 'FILE_NOT_FOUND')

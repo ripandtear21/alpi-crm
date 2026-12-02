@@ -544,7 +544,7 @@ async function planGroup(
       }
       continue
     }
-    if (fields.size === 0 || handler.wholeRecord) {
+    if (fields.size === 0) {
       plans.push(none([skipWhole(ref, 'NOT_UNDOABLE')]))
       continue
     }

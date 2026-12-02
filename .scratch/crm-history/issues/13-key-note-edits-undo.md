@@ -1,7 +1,8 @@
 # Откат правок и удалений заметок ключом за период
 
 Type: task
-Status: open
+Status: claimed 2026-12-02T18:29Z
+Branch: crm-history/13
 Risk: high
 Blocked by: 11, 12
 Source: .scratch/crm-history/spec.md («Ответы владельца (2026-12-02)», ответ 2; «Откат изменений ключа за период»); .scratch/crm-build/issues/15-history-undo-epic-scope.md (Ответы владельца (2026-12-02), пункты 3, 13)
