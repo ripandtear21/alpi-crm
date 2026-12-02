@@ -6,11 +6,13 @@ import {
   useQuery,
   useQueryClient,
 } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   projectQueryKey,
   useCurrentProject,
+  useProjectCode,
 } from '../../components/project-switcher/current-project.tsx'
 import { Button } from '../../ui/button.tsx'
 import { Dialog } from '../../ui/dialog.tsx'
@@ -20,6 +22,7 @@ import {
   type ListsApi,
   ListsApiError,
   type TrashItem,
+  type TrashRecordType,
   type TrashType,
 } from '../deals/list/lists-api.ts'
 import '../deals/list/lists.css'
@@ -28,8 +31,19 @@ import '../deals/list/lists.css'
 // вкладкам; восстановить (право «Кошик: змінювати») и удалить окончательно (право «Кошик:
 // видаляти»). Охват роли соблюдает сервер; кнопки без права скрыты. Через 30 дней запись
 // удаляется сама — колонка «Остаточне видалення» показывает когда.
+//
+// Заметки и файлы (тикет crm-history/02; в корзину их кладёт только откат операции) — свои
+// вкладки со ссылкой на запись, к которой они относятся. Вкладки видны, если роль видит хотя бы
+// один вид записей; какие именно заметки и файлы показать, решает сервер по их записи.
 
-const TYPES: TrashType[] = ['deal', 'contact', 'organization']
+const TYPES: TrashType[] = ['deal', 'contact', 'organization', 'note', 'file']
+
+const RESOURCE_OF = {
+  deal: 'deals',
+  contact: 'contacts',
+  organization: 'organizations',
+} as const satisfies Record<TrashRecordType, string>
+const RECORD_TYPES = Object.keys(RESOURCE_OF) as TrashRecordType[]
 
 export function TrashPage({ api, queryClient }: { api: ListsApi; queryClient: QueryClient }) {
   return (
@@ -77,8 +91,10 @@ function TrashBody({ api, projectId }: { api: ListsApi; projectId: string }) {
       </section>
     )
   }
-  const resourceOf = { deal: 'deals', contact: 'contacts', organization: 'organizations' } as const
-  const visible = TYPES.filter((type) => can(permissions, resourceOf[type], 'view'))
+  const sees = (type: TrashRecordType) => can(permissions, RESOURCE_OF[type], 'view')
+  const visible = TYPES.filter((type) =>
+    type === 'note' || type === 'file' ? RECORD_TYPES.some(sees) : sees(type),
+  )
   return (
     <section>
       <h1>{t('trash.title')}</h1>
@@ -130,6 +146,7 @@ function TrashTab({
   const date = new Intl.DateTimeFormat(i18n.language, { dateStyle: 'short', timeStyle: 'short' })
   const day = new Intl.DateTimeFormat(i18n.language, { dateStyle: 'short' })
   const rows = items.data?.pages.flatMap((page) => page.items) ?? []
+  const attached = type === 'note' || type === 'file'
 
   function failure(error: unknown): string {
     if (!(error instanceof ListsApiError)) return t('trash.errors.unknown')
@@ -171,7 +188,8 @@ function TrashTab({
             </caption>
             <thead>
               <tr>
-                <th scope="col">{t('trash.name')}</th>
+                <th scope="col">{attached ? t(`trash.attachedName.${type}`) : t('trash.name')}</th>
+                {attached && <th scope="col">{t('trash.record')}</th>}
                 <th scope="col">{t('trash.deletedAt')}</th>
                 <th scope="col">{t('trash.deletedBy')}</th>
                 <th scope="col">{t('trash.purgeAt')}</th>
@@ -182,6 +200,7 @@ function TrashTab({
               {rows.map((item) => (
                 <tr key={item.id}>
                   <td>{item.title}</td>
+                  {attached && <td>{item.record && <RecordLink record={item.record} />}</td>}
                   <td>{date.format(new Date(item.deletedAt))}</td>
                   <td>{item.deletedByName ?? ''}</td>
                   <td>{day.format(new Date(item.purgeAt))}</td>
@@ -242,4 +261,34 @@ function TrashTab({
       )}
     </div>
   )
+}
+
+/** Ссылка на карточку записи, к которой относятся заметка или файл. */
+function RecordLink({ record }: { record: NonNullable<TrashItem['record']> }) {
+  const { t } = useTranslation('lists')
+  const code = useProjectCode()
+  const label = t(`trash.recordTypes.${record.type}`)
+  switch (record.type) {
+    case 'deal':
+      return (
+        <Link to="/p/$code/deals/$dealId" params={{ code, dealId: record.id }}>
+          {label}
+        </Link>
+      )
+    case 'contact':
+      return (
+        <Link to="/p/$code/contacts/$contactId" params={{ code, contactId: record.id }}>
+          {label}
+        </Link>
+      )
+    case 'organization':
+      return (
+        <Link
+          to="/p/$code/organizations/$organizationId"
+          params={{ code, organizationId: record.id }}
+        >
+          {label}
+        </Link>
+      )
+  }
 }

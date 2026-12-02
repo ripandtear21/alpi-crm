@@ -14,6 +14,9 @@ import type { TrashPurger, TrashRegistry } from './purge.ts'
 // окончательно удалённой организацией — её обнуляет внешний ключ, а здесь она пишется в
 // историю контакта, как при удалении из корзины вручную.
 //
+// Заметки и файлы в корзине (тикет crm-history/02) стираются обычным DELETE роли приложения, файл —
+// вместе с объектом хранилища; их функции — первыми в реестре (trashPurgers).
+//
 // Порядок блокировок (тикет crm-intake/12) — контакт, потом его сделки, как у окончательного
 // удаления контакта вручную (contacts/contacts.ts, purgeContact: контакт FOR UPDATE, потом
 // сделки — deals/dependents.ts): очистка, взявшая сделку раньше контакта, сцепилась бы с ним
@@ -160,16 +163,31 @@ export const ORGANIZATION_PURGER: TrashPurger = {
 
 /** Заметки в корзине (тикет crm-history/02): строки стираются обычным DELETE роли приложения. */
 export const NOTE_PURGER: TrashPurger = {
-  async purgeExpired() {
-    throw new Error('не сделано: тикет crm-history/02')
+  async purgeExpired(trx, cutoff) {
+    const rows = await trx
+      .deleteFrom('note')
+      .where('deleted_at', '<', cutoff)
+      .returning('id')
+      .execute()
+    return rows.length
   },
 }
 
 /** Файлы в корзине (тикет crm-history/02): строка и объект в хранилище `storage`. */
-export function filePurger(_storage: FileStorage): TrashPurger {
+export function filePurger(storage: FileStorage): TrashPurger {
   return {
-    async purgeExpired() {
-      throw new Error('не сделано: тикет crm-history/02')
+    async purgeExpired(trx, cutoff) {
+      const rows = await trx
+        .deleteFrom('file')
+        .where('deleted_at', '<', cutoff)
+        .returning('storage_key')
+        .execute()
+      // shortcut: объекты удаляются до фиксации транзакции очистки; если фиксация сорвётся,
+      // файлы останутся в корзине без содержимого (вернуть такой — скачивание 500), а следующий
+      // запуск сотрёт строки (удаление объекта повторять можно). Перенести на «после фиксации»,
+      // когда у транзакции проекта (withProject) появится такой крючок — как у files.ts, deleteFile.
+      for (const row of rows) await storage.delete(row.storage_key)
+      return rows.length
     },
   }
 }

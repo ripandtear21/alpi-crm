@@ -36,6 +36,7 @@ Source: .scratch/crm-build/issues/15-history-undo-epic-scope.md (Ответы в
 - `apps/web/src/routes/deals/list/fake-lists-api.ts` — тестовая заглушка клиента списков под новую подпись `restore` и `purge` (решение оркестратора)
 - `apps/web/src/routes/deals/list/lists.test.tsx` — тест экрана корзины с заметками и файлами (решение оркестратора)
 - `packages/db/src/project-isolation.test.ts` — миграция 0033 в списке миграций и в откате до 0021 (разрешено брифом)
+- `apps/api/src/history/undo/migration.test.ts` — одна строка: 0033 первой в ожидаемом откате до 0031 (решение оркестратора)
 
 ## Done when
 

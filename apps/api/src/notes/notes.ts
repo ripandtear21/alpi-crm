@@ -82,8 +82,11 @@ function view(row: NoteRow): NoteView {
   }
 }
 
-/** Заметки записи с именем автора (пользователя или ключа); `noteId` — одна заметка. */
-function selectNotes(c: Ctx, entity: EntityRef) {
+/**
+ * Заметки записи с именем автора (пользователя или ключа). Заметки в корзине (тикет
+ * crm-history/02) не видны нигде, кроме восстановления и окончательного удаления (`trashed`).
+ */
+function selectNotes(c: Ctx, entity: EntityRef, { trashed = false } = {}) {
   return c
     .get('db')
     .selectFrom('note')
@@ -93,6 +96,7 @@ function selectNotes(c: Ctx, entity: EntityRef) {
     .select(sql<string | null>`coalesce("user".name, api_key.name)`.as('author_name'))
     .select(isoMicros('note.created_at').as('cursor_at'))
     .where(ENTITY_COLUMN[entity.type], '=', entity.id)
+    .where('note.deleted_at', trashed ? 'is not' : 'is', null)
 }
 
 /** Автор запроса — автор заметки `note`: тот же пользователь или тот же ключ. */
@@ -230,13 +234,45 @@ async function deleteNote(c: Ctx, type: EntityType): Promise<Result<null>> {
  * Заметка из корзины (тикет crm-history/02) обратно к записи: право «корзина: изменять» (маршрут)
  * и запись в охвате изменения. Заметки нет в корзине этой записи — 404.
  */
-async function restoreNote(_c: Ctx, _type: EntityType): Promise<Result<NoteView>> {
-  throw new Error('не сделано: тикет crm-history/02')
+async function restoreNote(c: Ctx, type: EntityType): Promise<Result<NoteView>> {
+  const found = await trashedNote(c, type)
+  if (!found.ok) return found
+  const { entity, id } = found.value
+  await c
+    .get('db')
+    .updateTable('note')
+    .set({ deleted_at: null, deleted_by: null })
+    .where('id', '=', id)
+    .execute()
+  return ok(view(await selectNotes(c, entity).where('note.id', '=', id).executeTakeFirstOrThrow()))
 }
 
 /** Заметка из корзины — окончательно: право «корзина: удалять» и запись в охвате изменения. */
-async function purgeNote(_c: Ctx, _type: EntityType): Promise<Result<null>> {
-  throw new Error('не сделано: тикет crm-history/02')
+async function purgeNote(c: Ctx, type: EntityType): Promise<Result<null>> {
+  const found = await trashedNote(c, type)
+  if (!found.ok) return found
+  await c.get('db').deleteFrom('note').where('id', '=', found.value.id).execute()
+  return ok(null)
+}
+
+/**
+ * Заметка `:noteId` в корзине записи `:id`, которую автор запроса может менять; строка записи
+ * (FOR SHARE, entityFor) — до строки заметки (FOR UPDATE), как в ownNote.
+ */
+async function trashedNote(
+  c: Ctx,
+  type: EntityType,
+): Promise<Result<{ entity: EntityRef; id: string }>> {
+  const entity = await entityFor(c, type, c.req.param('id') ?? '', 'write')
+  if (!entity.ok) return entity
+  const noteId = c.req.param('noteId') ?? ''
+  const note = UUID.test(noteId)
+    ? await selectNotes(c, entity.value, { trashed: true })
+        .where('note.id', '=', noteId)
+        .forUpdate('note')
+        .executeTakeFirst()
+    : undefined
+  return note ? ok({ entity: entity.value, id: note.id }) : refuse(404, 'NOTE_NOT_FOUND')
 }
 
 /** Маршруты заметок записи вида `type`; монтируются на путь раздела (`/v1/deals`…). */

@@ -35,6 +35,7 @@ describe('миграция 0032_history_undo', () => {
     const down = await createMigrator(db).migrateTo('0031_history_operation')
     expect(down.error).toBeUndefined()
     expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
+      ['0033_note_file_trash', 'Down', 'Success'],
       ['0032_history_undo', 'Down', 'Success'],
     ])
     expect(await undoObjects(db)).toEqual({
@@ -49,6 +50,7 @@ describe('миграция 0032_history_undo', () => {
     const again = await migrateToLatest(db)
     expect(again.map((r) => [r.migrationName, r.status])).toEqual([
       ['0032_history_undo', 'Success'],
+      ['0033_note_file_trash', 'Success'],
     ])
   })
 })

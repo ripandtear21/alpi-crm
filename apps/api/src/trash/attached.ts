@@ -1,5 +1,6 @@
 import type { Database } from '@alpi/db'
-import type { Kysely } from 'kysely'
+import { type Kysely, sql } from 'kysely'
+import { UUID } from '../contacts/http.ts'
 
 // Корзина заметок и файлов (тикет crm-history/02; migrations/0033_note_file_trash.ts). В корзину их
 // кладёт только откат операции (движок — apps/api/src/history/undo, тикеты 03 и 05): обычное
@@ -19,10 +20,18 @@ export type AttachedType = (typeof ATTACHED_TYPES)[number]
  * живой заметки или файла нет (уже в корзине, стёрта, другой проект).
  */
 export async function trashAttached(
-  _db: Kysely<Database>,
-  _type: AttachedType,
-  _id: string,
-  _deletedBy: string | null,
+  db: Kysely<Database>,
+  type: AttachedType,
+  id: string,
+  deletedBy: string | null,
 ): Promise<boolean> {
-  throw new Error('не сделано: тикет crm-history/02')
+  if (!UUID.test(id)) return false
+  const row = await db
+    .updateTable(type)
+    .set({ deleted_at: sql`now()`, deleted_by: deletedBy })
+    .where('id', '=', id.toLowerCase())
+    .where('deleted_at', 'is', null)
+    .returning('id')
+    .executeTakeFirst()
+  return row !== undefined
 }

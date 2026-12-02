@@ -12,7 +12,7 @@ import { buildUndoRegistry } from './history/undo/registry.ts'
 import { startJobs } from './jobs/jobs.ts'
 import { stopApi } from './jobs/shutdown.ts'
 import { localDiskStorage } from './storage/storage.ts'
-import { TRASH_PURGERS } from './trash/purgers.ts'
+import { trashPurgers } from './trash/purgers.ts'
 
 const env = readApiEnv()
 const port = Number(process.env.PORT ?? 3000)
@@ -48,6 +48,8 @@ const webhooks = {
   secretKey: env.webhookSecretKey,
   allowInsecureUrls: env.webhookAllowInsecureUrls,
 }
+// Содержимое файлов: одно хранилище у маршрутов файлов и у очистки корзины.
+const storage = localDiskStorage(env.storageDir)
 if (webhooks.secretKey === null) {
   console.warn('WEBHOOK_SECRET_KEY не задана: адреса событий не создаются, события не отправляются')
 }
@@ -56,8 +58,9 @@ const jobs = await startJobs({
   db,
   bulkActions,
   webhooks,
-  // Корзина: сделки, контакты и организации через 30 дней (тикет 12) — trash/purgers.ts.
-  trashPurgers: TRASH_PURGERS,
+  // Корзина через 30 дней — trash/purgers.ts: заметки и файлы с объектами хранилища (тикет
+  // crm-history/02), сделки, контакты и организации (тикет 12).
+  trashPurgers: trashPurgers(storage),
 })
 const app = createApp({
   auth,
@@ -71,7 +74,7 @@ const app = createApp({
     enqueueIndex: jobs.enqueueFieldIndex,
     now: () => new Date(),
   },
-  storage: localDiskStorage(env.storageDir),
+  storage,
   webhooks,
   // «Провести заново входящие» — фоновая задача (intake/replay.ts).
   inbound: { enqueueReplay: jobs.enqueueInboundReplay },

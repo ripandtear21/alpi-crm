@@ -76,7 +76,11 @@ function view(row: FileRow): FileView {
   }
 }
 
-function selectFiles(c: Ctx, entity: EntityRef) {
+/**
+ * Файлы записи с именем автора. Файлы в корзине (тикет crm-history/02) не видны и не скачиваются;
+ * `trashed` — только они: для восстановления и окончательного удаления.
+ */
+function selectFiles(c: Ctx, entity: EntityRef, { trashed = false } = {}) {
   return c
     .get('db')
     .selectFrom('file')
@@ -84,6 +88,7 @@ function selectFiles(c: Ctx, entity: EntityRef) {
     .selectAll('file')
     .select('user.name as author_name')
     .where(ENTITY_COLUMN[entity.type], '=', entity.id)
+    .where('file.deleted_at', trashed ? 'is not' : 'is', null)
 }
 
 /** Загрузка файла: POST `/v1/<раздел>/<id>/files` — у неё свой предел тела, не общий JSON. */
@@ -285,8 +290,8 @@ async function downloadFile(c: Ctx, type: EntityType, storage: FileStorage): Pro
 }
 
 async function deleteFile(c: Ctx, type: EntityType, storage: FileStorage): Promise<Result<null>> {
-  // Без блокировки строки (у роли приложения нет UPDATE на file): одновременное второе удаление
-  // не найдёт строку, а удаление объекта повторять можно.
+  // Без блокировки строки: одновременное второе удаление не найдёт строку, а удаление объекта
+  // повторять можно.
   const found = await findFile(c, type)
   if (!found.ok) return found
   const { entity, file } = found.value
@@ -310,16 +315,54 @@ async function deleteFile(c: Ctx, type: EntityType, storage: FileStorage): Promi
  * Файл из корзины (тикет crm-history/02) обратно к записи: право «корзина: изменять» (маршрут) и
  * запись в охвате изменения. Файла нет в корзине этой записи — 404.
  */
-async function restoreFile(_c: Ctx, _type: EntityType): Promise<Result<FileView>> {
-  throw new Error('не сделано: тикет crm-history/02')
+async function restoreFile(c: Ctx, type: EntityType): Promise<Result<FileView>> {
+  const found = await trashedFile(c, type)
+  if (!found.ok) return found
+  const { entity, file } = found.value
+  await c
+    .get('db')
+    .updateTable('file')
+    .set({ deleted_at: null, deleted_by: null })
+    .where('id', '=', file.id)
+    .execute()
+  return ok(
+    view(await selectFiles(c, entity).where('file.id', '=', file.id).executeTakeFirstOrThrow()),
+  )
 }
 
 /**
  * Файл из корзины — окончательно, вместе с объектом в хранилище: право «корзина: удалять» и
  * запись в охвате изменения.
  */
-async function purgeFile(_c: Ctx, _type: EntityType, _storage: FileStorage): Promise<Result<null>> {
-  throw new Error('не сделано: тикет crm-history/02')
+async function purgeFile(c: Ctx, type: EntityType, storage: FileStorage): Promise<Result<null>> {
+  const found = await trashedFile(c, type)
+  if (!found.ok) return found
+  const { file } = found.value
+  await c.get('db').deleteFrom('file').where('id', '=', file.id).execute()
+  // shortcut: объект удаляется до фиксации транзакции запроса, как в deleteFile; перенести на
+  // «после фиксации» вместе с ним, когда у контекста проекта появится такой крючок.
+  await storage.delete(file.storage_key)
+  return ok(null)
+}
+
+/**
+ * Файл `:fileId` в корзине записи `:id`, которую автор запроса может менять; строка записи
+ * (FOR SHARE, entityFor) — до строки файла (FOR UPDATE: право UPDATE на столбцы корзины).
+ */
+async function trashedFile(
+  c: Ctx,
+  type: EntityType,
+): Promise<Result<{ entity: EntityRef; file: FileRow }>> {
+  const entity = await entityFor(c, type, c.req.param('id') ?? '', 'write')
+  if (!entity.ok) return entity
+  const fileId = c.req.param('fileId') ?? ''
+  const file = UUID.test(fileId)
+    ? await selectFiles(c, entity.value, { trashed: true })
+        .where('file.id', '=', fileId)
+        .forUpdate('file')
+        .executeTakeFirst()
+    : undefined
+  return file ? ok({ entity: entity.value, file }) : refuse(404, 'FILE_NOT_FOUND')
 }
 
 /** Маршруты файлов записи вида `type`; монтируются на путь раздела (`/v1/deals`…). */
