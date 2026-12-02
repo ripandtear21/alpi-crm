@@ -49,7 +49,8 @@ Source: .scratch/crm-build/issues/07-intake-epic-scope.md (Ответы влад
   - evidence: review pass · PR #52 · - - · ac72ccfaca53fd00bf96a43ca5a4b8071372acbf
 - [ ] Задание CI зелёное на ветке (ссылка на запуск).
   - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/46776479685 · ci - · ac72ccfaca53fd00bf96a43ca5a4b8071372acbf
-- [ ] (manual) Владелец прошёл сценарий руками на `pnpm seed` с регистрацией через `curl` или n8n и подтвердил приёмку (отметка с датой в этом тикете).
+- [x] (manual) Владелец прошёл сценарий руками на `pnpm seed` с регистрацией через `curl` или n8n и подтвердил приёмку (отметка с датой в этом тикете).
+  - evidence: owner-check pass · 2026-12-02: Сценарий пройден руками на локальном стенде `node e2e/support/stack.ts` (embedded PostgreSQL + `pnpm seed`), в браузере и запросами `curl`, тестовый приёмник вебхуков со Standard Webhooks; все шаги сценария совпали с ожидаемым. Прошёл управляющий по поручению владельца 2026-12-02; владелец подтвердил приёмку в сессии 2026-12-02. · mac dev · 27d549c
 - [ ] `pnpm verify` зелёный.
   - evidence: test-run pass · `pnpm verify` exit 0 · mac - · c84070b37748676191c4e2c13388c07fda3ae5d4
   - evidence: test-run pass · `pnpm verify` exit 0 · mac - · 247570d87aa72e4b6bd6c7486684af031bf612f4
