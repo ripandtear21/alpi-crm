@@ -31,11 +31,16 @@ Source: .scratch/crm-build/issues/15-history-undo-epic-scope.md (Ответы в
 ## Done when
 
 - [ ] Тест экрана: список операций, «Скасувати» → предпросмотр → прогресс → отчёт с пропущенной сделкой и причиной; у отката нет кнопки; у операции старше 30 дней — причина вместо кнопки.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/settings/history/history-page.test.tsx` exit 0 · mac - · 6d6f9a29f2f4be8624ce5d3a762fdabf9df6d0e9
 - [ ] Тест: окно массовой операции после завершения показывает «Скасувати»; окно передачи сделок — тоже.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/lists.test.tsx apps/web/src/routes/settings/members-page.test.tsx` exit 0 · mac - · 6d6f9a29f2f4be8624ce5d3a762fdabf9df6d0e9
 - [ ] Тест ленты: изменение отката показано с автором и пометкой «скасування операції».
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/$dealId/deal-card-page.test.tsx apps/api/src/timeline/records.test.ts` exit 0 · mac - · 6d6f9a29f2f4be8624ce5d3a762fdabf9df6d0e9
 - [ ] Менеджер видит только свои операции; администратор — все.
+  - evidence: test-run pass · `pnpm verify` exit 0 (apps/api/src/history/routes.test.ts:402) · mac - · 6d6f9a29f2f4be8624ce5d3a762fdabf9df6d0e9
 - [ ] Тексты uk и ru; экран и окно работают на 375 px.
 - [ ] `pnpm verify` зелёный.
+  - evidence: test-run pass · `pnpm verify` exit 0 · mac - · 6d6f9a29f2f4be8624ce5d3a762fdabf9df6d0e9
 
 ## Результат
 
