@@ -25,6 +25,7 @@ Source: .scratch/crm-build/issues/08-payments-epic-scope.md (Ответы вла
 - `apps/api/src/jobs/jobs.test.ts` — очередь в списке зарегистрированных
 - `packages/db/src/project-isolation.test.ts` — новая миграция и таблица в жёстких списках миграций, таблиц и отката (добавлено оркестратором после ранней проверки)
 - `apps/api/src/bulk/bulk.test.ts` — `schedule: false` у `startJobs`: расписание `rates-nbu` не должно ходить в настоящий НБУ из теста (добавлено оркестратором после ранней проверки)
+- `apps/api/src/notes/migration.test.ts`, `apps/api/src/trash/migration.test.ts`, `apps/api/src/history/undo/migration.test.ts` — `0035_exchange_rate` в жёстких списках наката и отката (найдено полным `pnpm test`; та же правка, что в `project-isolation.test.ts`, ждёт подтверждения оркестратора)
 
 ## Done when
 
