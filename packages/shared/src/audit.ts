@@ -117,6 +117,10 @@ export const PROJECT_AUDIT_ACTIONS = [
   // until; у итога ещё — сколько принято, повторов и ошибок).
   'inbound.replay_started',
   'inbound.replay_finished',
+  // Тикет crm-history/03: откат операции (entity — history_operation отката; details — что
+  // откатывается и числа предпросмотра, у итога — числа отчёта).
+  'history.undo_started',
+  'history.undone',
 ] as const
 export type ProjectAuditAction = (typeof PROJECT_AUDIT_ACTIONS)[number]
 

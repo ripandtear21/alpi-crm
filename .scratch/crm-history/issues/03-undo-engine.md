@@ -1,7 +1,7 @@
 # Движок отката: конфликты, корзина, пропуски, права и отчёт
 
 Type: task
-Status: claimed 2026-12-02T03:48Z
+Status: claimed 2026-12-02T02:25Z
 Branch: crm-history/03
 Risk: high
 Blocked by: 01

@@ -473,6 +473,39 @@ export interface HistoryOperationRecordTable {
   entity_id: string
 }
 
+/** Итог по записи или полю в отчёте отката. */
+export type HistoryUndoOutcome = 'reverted' | 'skipped'
+
+/**
+ * Строка отчёта отката (migrations/0032_history_undo.ts): запись (`field` null) или поле, итог,
+ * причина пропуска (коды — packages/shared/src/history). Только добавляется, хранится без срока.
+ */
+export interface HistoryUndoItemTable {
+  id: Generated<string>
+  project_id: string
+  /** Откат: операция вида `undo`. */
+  undo_id: string
+  undo_kind: ColumnType<'undo', never, never>
+  entity_type: string
+  entity_id: string
+  /** Поле в именах API; null — вся запись. */
+  field: string | null
+  outcome: HistoryUndoOutcome
+  /** Причина пропуска (UNDO_SKIP_REASONS); null у вернувшегося. */
+  reason: string | null
+  /** Код отказа у REFUSED. */
+  detail: string | null
+  /** Более поздняя правка (CHANGED_AFTER, CHANGED_AFTER_CREATE): строка истории, время, автор. */
+  later_change_id: string | null
+  later_at: Date | string | null
+  later_actor_id: string | null
+  later_api_key_id: string | null
+  later_intake_source_id: string | null
+  /** Оставшаяся запись после слияния (MERGED). */
+  merged_into_id: string | null
+  created_at: ColumnType<Date, never, never>
+}
+
 /**
  * Сделка (migrations/0010_deals.ts). Видна только в контексте своего проекта. `owner_id`
  * null — сделка в общей очереди; `archived_at` — отметка архива (не статус); `deleted_at` — в
@@ -1092,4 +1125,5 @@ export interface Database {
   history_operation: HistoryOperationTable
   history_operation_created: HistoryOperationCreatedTable
   history_operation_record: HistoryOperationRecordTable
+  history_undo_item: HistoryUndoItemTable
 }

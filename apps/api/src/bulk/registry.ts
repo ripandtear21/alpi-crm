@@ -8,6 +8,7 @@ import {
   type StandalonePermission,
 } from '@alpi/shared'
 import type { Kysely, Transaction } from 'kysely'
+import type { OperationDescription } from '../history/operation.ts'
 import type { MemberAccess } from '../roles/access.ts'
 import type { Viewer } from '../roles/scope.ts'
 
@@ -94,6 +95,21 @@ export interface BulkAction {
   ): Promise<ReadonlySet<string>>
   /** Изменить одну запись. Исключение откатывает только эту запись, остальные идут дальше. */
   apply(trx: Transaction<Database>, id: string, ctx: BulkContext): Promise<void>
+  /**
+   * Описание операции истории для порции (тикет crm-history/03): откат описывает себя операцией
+   * `undo`. Нет метода — операция `bulk` с одним id на всю массовую операцию.
+   */
+  operation?(trx: Transaction<Database>, job: BulkJobInfo): Promise<OperationDescription>
+  /** После последней порции (`done`), в её транзакции: итог действия (откат — журнал). */
+  finish?(trx: Transaction<Database>, job: BulkJobInfo): Promise<void>
+}
+
+/** Массовая операция для `operation` и `finish`. */
+export interface BulkJobInfo {
+  bulkJobId: string
+  projectId: string
+  initiatorId: string
+  params: Record<string, unknown>
 }
 
 /** Разрешено ли действие правами `permissions`: отдельное право, право части системы, ещё одно. */

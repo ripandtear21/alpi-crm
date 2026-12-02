@@ -278,6 +278,10 @@ function useSummary() {
           // Тикет crm-intake/08: просмотры вебинара без регистрации; в записях до 08 поля нет — 0.
           unmatched: count(entry.details.unmatched ?? 0),
         })
+      // Тикет crm-history/03: откат операции — запуск и итог; краткое описание — экраны отката.
+      case 'history.undo_started':
+      case 'history.undone':
+        return ''
     }
   }
 }
