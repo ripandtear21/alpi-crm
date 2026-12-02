@@ -402,6 +402,72 @@ export interface ChangeLogTable {
   /** Было и стало: значения JSON. Читаются значением, пишутся строкой JSON. */
   before: ColumnType<unknown, string | null, never>
   after: ColumnType<unknown, string | null, never>
+  /**
+   * Операция, которой сделано изменение (migrations/0031_history_operation.ts); null — ручная
+   * правка, приём регистраций, система. Ставит триггер из описания операции в транзакции
+   * (apps/api/src/history): при вставке не передаётся, не меняется.
+   */
+  operation_id: ColumnType<string | null, never, never>
+}
+
+/** Вид операции: массовая операция, изменяющий запрос ключа API, откат. */
+export type HistoryOperationKind = 'bulk' | 'api_key_request' | 'undo'
+
+/**
+ * Операция (migrations/0031_history_operation.ts): то, что откатывается целиком. Создаёт её
+ * триггер базы при первой записи истории или созданного в транзакции с описанием операции;
+ * роль приложения меняет только `finished_at`, `undo_until` и `undone_by`.
+ */
+export interface HistoryOperationTable {
+  id: string
+  project_id: string
+  kind: ColumnType<HistoryOperationKind, HistoryOperationKind, never>
+  /** Массовая операция (`kind = 'bulk'`; у отката — его фоновая задача, если есть). */
+  bulk_job_id: ColumnType<string | null, string | null | undefined, never>
+  /** Ключ API — ссылка и автор (`kind = 'api_key_request'`); не вместе с `actor_id`. */
+  api_key_id: ColumnType<string | null, string | null | undefined, never>
+  /** Автор-пользователь (`user.id`); не вместе с `api_key_id`. */
+  actor_id: ColumnType<string | null, string | null | undefined, never>
+  started_at: ColumnType<Date, Date | string | undefined, never>
+  finished_at: ColumnType<Date | null, never, Date | string>
+  /** До какого момента операцию можно откатить: конец + 30 дней. */
+  undo_until: ColumnType<Date | null, never, Date | string>
+  /** Откат, который её отменил. */
+  undone_by: ColumnType<string | null, never, string>
+  /** Что откатывает откат: операция… */
+  undo_of_id: ColumnType<string | null, string | null | undefined, never>
+  /** …или ключ и период `undo_from`–`undo_to`. */
+  undo_api_key_id: ColumnType<string | null, string | null | undefined, never>
+  undo_from: ColumnType<Date | null, Date | string | null | undefined, never>
+  undo_to: ColumnType<Date | null, Date | string | null | undefined, never>
+}
+
+/** Что создала операция. Только добавление (триггеры `after insert` на этих таблицах). */
+export type HistoryCreatedKind =
+  | 'deal'
+  | 'contact'
+  | 'organization'
+  | 'note'
+  | 'file'
+  | 'deal_product'
+
+export interface HistoryOperationCreatedTable {
+  project_id: string
+  operation_id: string
+  entity_type: HistoryCreatedKind
+  entity_id: string
+  created_at: Timestamp
+}
+
+/**
+ * Какие записи операция затронула: одна строка на пару «операция — запись». Только добавление;
+ * не удаляется при окончательном удалении записи из корзины.
+ */
+export interface HistoryOperationRecordTable {
+  project_id: string
+  operation_id: string
+  entity_type: string
+  entity_id: string
 }
 
 /**
@@ -1020,4 +1086,7 @@ export interface Database {
   inbound_request: InboundRequestTable
   duplicate_pair: DuplicatePairTable
   not_duplicate: NotDuplicateTable
+  history_operation: HistoryOperationTable
+  history_operation_created: HistoryOperationCreatedTable
+  history_operation_record: HistoryOperationRecordTable
 }
