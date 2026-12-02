@@ -49,7 +49,8 @@ Source: .scratch/crm-build/issues/15-history-undo-epic-scope.md (Ответы в
   - evidence: review pass · PR #74 · - - · a6d8635e377b7c7bfce371ca487fe4cef80bfbc8
 - [ ] Задание CI зелёное на ветке (ссылка на запуск).
   - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/46869172217 · ci - · a6d8635e377b7c7bfce371ca487fe4cef80bfbc8
-- [ ] (manual) Владелец прошёл сценарий руками на `pnpm seed` с запросами ключа через `curl` или n8n и подтвердил приёмку (отметка с датой в этом тикете).
+- [x] (manual) Владелец прошёл сценарий руками на `pnpm seed` с запросами ключа через `curl` или n8n и подтвердил приёмку (отметка с датой в этом тикете).
+  - evidence: owner-check pass · 2026-12-02: Сценарий пройден руками на локальном стенде `node e2e/support/stack.ts` (embedded PostgreSQL + `pnpm seed`), в браузере и запросами `curl`, тестовый приёмник вебхуков со Standard Webhooks; все шаги сценария совпали с ожидаемым. Прошёл управляющий по поручению владельца 2026-12-02; владелец подтвердил приёмку в сессии 2026-12-02. · mac dev · 27d549c
 - [ ] `pnpm verify` зелёный.
   - evidence: test-run pass · `pnpm verify` exit 0 · mac - · 30cf0446ba34f9f583cb9c157a5c470465d5e16d
   - evidence: review pass · PR #74 · - - · a6d8635e377b7c7bfce371ca487fe4cef80bfbc8

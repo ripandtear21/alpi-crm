@@ -47,7 +47,8 @@ apps/api/src/**/*.acceptance.test.ts или e2e/** (сценарий и тест
   - evidence: test-run pass · `pnpm vitest run apps/api/src/acceptance/crm-api.acceptance.test.ts` exit 1 on both mutants: actor api_key->user makes step 4 red, wrong signing key makes step 3 red · windows - · 958694964e9022a2ffe02964918004ad08e61904
 - [ ] Задание CI зелёное на ветке (ссылка на запуск).
   - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/45819316133 (ci-ok success) · windows - · 49f767d4406133ea481b8604ae91c8072e5f6ba4
-- [ ] (manual) Владелец прошёл сценарий руками на `pnpm seed` со своим тестовым приёмником или сценарием n8n/Make и подтвердил приёмку (отметка с датой в этом тикете).
+- [x] (manual) Владелец прошёл сценарий руками на `pnpm seed` со своим тестовым приёмником или сценарием n8n/Make и подтвердил приёмку (отметка с датой в этом тикете).
+  - evidence: owner-check pass · 2026-12-02: Сценарий пройден руками на локальном стенде `node e2e/support/stack.ts` (embedded PostgreSQL + `pnpm seed`), в браузере и запросами `curl`, тестовый приёмник вебхуков со Standard Webhooks; все шаги сценария совпали с ожидаемым. Прошёл управляющий по поручению владельца 2026-12-02; владелец подтвердил приёмку в сессии 2026-12-02. · mac dev · 27d549c
 - [ ] `pnpm verify` зелёный.
   - evidence: test-run pass · `pnpm verify` exit 0 (1127 tests) · windows - · 958694964e9022a2ffe02964918004ad08e61904
 
