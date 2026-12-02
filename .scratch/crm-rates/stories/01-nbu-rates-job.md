@@ -166,3 +166,19 @@ Code: `apps/api/src/jobs/jobs.ts:369-378` · key lines: 369, 373, 374
 3. Что вернёт `rateOn` для EUR на воскресенье, если строки есть на пятницу и на понедельник?
    - Ответ: курс и дату пятницы: берётся наибольший `rate_date` не позже воскресенья, а понедельник позже.
    - Строки: `apps/api/src/rates/store.ts:53-64`
+
+## 9. Что нашёл review и что осталось
+
+> VERIFIED
+> Consider: none
+> Noted: [low] .scratch/crm-rates/stories/01-nbu-rates-job.md:3 — в заголовке Code story `PR: -`, номер PR #94 не вписан
+> Dismissed: none
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 90161 + 63284 = 153445
+> could not verify: полный pnpm verify локально не запускался (его выполняет зелёное задание CI «verify и build» на той же голове); срабатывание по настоящему cron и ответы настоящего НБУ не проверялись.
+
+Code: `.scratch/crm-rates/stories/01-nbu-rates-job.md:3-3` · key lines: 3
+
+```md
+Kind: pr · Epic: crm-rates · Ticket: 01 · PR: - · Language: ru
+```
