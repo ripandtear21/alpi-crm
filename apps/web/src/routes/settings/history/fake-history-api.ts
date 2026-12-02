@@ -9,6 +9,7 @@ import {
   HistoryApiError,
   type HistoryOperation,
   type HistoryPerson,
+  MERGE_SECTION_ENTITY,
   type UndoProgress,
 } from './history-api.tsx'
 
@@ -72,6 +73,8 @@ export function countReport(items: UndoReportItem[]): UndoCounts {
   const counts = emptyUndoCounts()
   const records = new Map<string, boolean>()
   for (const item of items) {
+    // Раздел слияний (откат ключа за период) в числа не входит, как в API.
+    if (item.entityType === MERGE_SECTION_ENTITY) continue
     if (item.field !== null) counts.fields[item.outcome] += 1
     if (item.reason) counts.skipped[item.reason] += 1
     const key = `${item.entityType}:${item.entityId}`
@@ -165,7 +168,11 @@ export function fakeHistoryApi(
       const run = undos.get(undoId)
       if (!run) throw new HistoryApiError(404, 'UNDO_NOT_FOUND')
       run.polls += 1
-      const total = new Set(api.report.map((item) => `${item.entityType}:${item.entityId}`)).size
+      const total = new Set(
+        api.report
+          .filter((item) => item.entityType !== MERGE_SECTION_ENTITY)
+          .map((item) => `${item.entityType}:${item.entityId}`),
+      ).size
       const done = run.polls > api.undoSteps
       const processed = done ? total : Math.min(total, run.polls)
       const items = done ? api.report : []

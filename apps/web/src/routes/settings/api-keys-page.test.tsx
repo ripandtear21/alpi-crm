@@ -1,3 +1,4 @@
+import type { UndoReportItem } from '@alpi/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -8,14 +9,21 @@ import { createI18n, type Language } from '../../i18n/index.ts'
 import { createAppRouter } from '../../router.tsx'
 import { fakeAuthApi } from '../auth/fake-auth-api.ts'
 import { type FakeApiKeysApi, fakeApiKeysApi } from './fake-api-keys-api.ts'
+import { type FakeHistoryApi, fakeHistoryApi } from './history/fake-history-api.ts'
+import { HistoryApiProvider } from './history/history-api.tsx'
 
 // Экран «Налаштування → Ключі API» (тикет crm-api/01) в настоящем дереве маршрутов (вошедший
 // пользователь, подставные API): секрет показывается один раз, перевыпуск и отзыв — с
-// подтверждением, тексты uk и ru.
+// подтверждением, тексты uk и ru. Откат изменений ключа за период (тикет crm-history/09) — только
+// администратору, через общее окно отката и подставной клиент истории.
 
 async function renderAt(
   path: '/settings' | '/settings/api-keys',
-  { language = 'uk', api = fakeApiKeysApi() }: { language?: Language; api?: FakeApiKeysApi } = {},
+  {
+    language = 'uk',
+    history = fakeHistoryApi(),
+    api = fakeApiKeysApi({ history }),
+  }: { language?: Language; api?: FakeApiKeysApi; history?: FakeHistoryApi } = {},
 ) {
   const queryClient = new QueryClient()
   const router = createAppRouter({
@@ -28,7 +36,9 @@ async function renderAt(
   render(
     <I18nextProvider i18n={createI18n(language)}>
       <QueryClientProvider client={queryClient}>
-        <RouterProvider router={router} />
+        <HistoryApiProvider api={history}>
+          <RouterProvider router={router} />
+        </HistoryApiProvider>
       </QueryClientProvider>
     </I18nextProvider>,
   )
@@ -174,5 +184,202 @@ describe('экран ключей API', () => {
     expect(within(card).getByRole('button', { name: 'Отозвать' })).toBeTruthy()
     expect(within(card).getByRole('button', { name: 'Перевыпустить' })).toBeTruthy()
     expect(card.textContent).toContain('бессрочно')
+  })
+})
+
+const DEAL_A = 'a1000000-0000-4000-9100-000000000001'
+const DEAL_B = 'b2000000-0000-4000-9100-000000000002'
+const NOTE = 'c3000000-0000-4000-9100-000000000003'
+const MERGE = 'd4000000-0000-4000-9300-000000000004'
+const SURVIVOR = 'e5000000-0000-4000-9100-000000000005'
+const MINUTE = 60_000
+const DAY = 24 * 60 * MINUTE
+
+/**
+ * Отчёт отката ключа: этап сделки A вернулся, сделку B после ключа менял человек, правка заметки
+ * ключом не откатывается, одно слияние ключа — в разделе слияний (в числа не входит).
+ */
+function keyReport(): UndoReportItem[] {
+  const item = (entityId: string, rest: Partial<UndoReportItem> = {}): UndoReportItem => ({
+    entityType: 'deal',
+    entityId,
+    field: 'stageId',
+    outcome: 'reverted',
+    reason: null,
+    detail: null,
+    laterEdit: null,
+    mergedIntoId: null,
+    ...rest,
+  })
+  return [
+    item(MERGE, {
+      entityType: 'merge',
+      field: null,
+      outcome: 'skipped',
+      reason: 'MERGED',
+      mergedIntoId: SURVIVOR,
+    }),
+    item(DEAL_A),
+    item(DEAL_B, {
+      outcome: 'skipped',
+      reason: 'CHANGED_AFTER',
+      laterEdit: {
+        at: '2026-11-20T15:30:00.000Z',
+        actorId: 'user-1',
+        apiKeyId: null,
+        intakeSourceId: null,
+      },
+    }),
+    item(NOTE, { entityType: 'note', field: null, outcome: 'skipped', reason: 'NOT_UNDOABLE' }),
+  ]
+}
+
+/** Значение поля `datetime-local` по местному времени. */
+function localInput(ms: number): string {
+  const d = new Date(ms)
+  const two = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}T${two(d.getHours())}:${two(d.getMinutes())}`
+}
+
+async function openPeriod(name = 'Скасувати зміни за період…') {
+  const card = await screen.findByRole('article', { name: 'n8n' })
+  fireEvent.click(await within(card).findByRole('button', { name }))
+  return screen.findByRole('dialog', { name: /«n8n»/ })
+}
+
+describe('откат изменений ключа за период (тикет crm-history/09)', () => {
+  it('администратор выбирает период, видит предпросмотр, запускает и видит отчёт с разделом слияний', async () => {
+    const history = fakeHistoryApi([], keyReport())
+    history.undoSteps = 0
+    const api = await renderAt('/settings/api-keys', { history })
+    const period = await openPeriod()
+    expect(within(period).getByRole('heading').textContent).toBe('Скасувати зміни ключа «n8n»')
+
+    // По умолчанию — последний час до текущей минуты; поле не предлагает начало раньше 30 дней.
+    const from = within(period).getByLabelText('З') as HTMLInputElement
+    const to = within(period).getByLabelText('По') as HTMLInputElement
+    const span = new Date(to.value).getTime() - new Date(from.value).getTime()
+    expect(span).toBeGreaterThanOrEqual(60 * MINUTE)
+    expect(span).toBeLessThanOrEqual(61 * MINUTE)
+    expect(Math.abs(new Date(to.value).getTime() - Date.now())).toBeLessThan(2 * MINUTE)
+    expect(Math.abs(new Date(from.min).getTime() - (Date.now() - 30 * DAY))).toBeLessThan(
+      2 * MINUTE,
+    )
+
+    fireEvent.click(within(period).getByRole('button', { name: 'Переглянути' }))
+    const dialog = await screen.findByRole('dialog', { name: /^Зміни ключа «n8n»/ })
+    expect(await within(dialog).findByText('Повернеться записів: 1. Пропущено: 2.')).toBeTruthy()
+    const chosen = {
+      from: new Date(from.value).toISOString(),
+      to: new Date(to.value).toISOString(),
+    }
+    expect(api.calls).toEqual([{ method: 'undoPreview', keyId: api.keys[0]?.id, period: chosen }])
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Скасувати операцію' }))
+    expect(await within(dialog).findByText('Готово: повернули 1, пропустили 2.')).toBeTruthy()
+    expect(api.calls.at(-1)).toEqual({
+      method: 'undoStart',
+      keyId: api.keys[0]?.id,
+      period: chosen,
+    })
+
+    const reverted = within(dialog).getByRole('region', { name: 'Повернули' })
+    expect(
+      within(reverted)
+        .getAllByRole('listitem')
+        .map((li) => li.textContent),
+    ).toEqual(['Угода a1000000 · етап'])
+    const skipped = within(dialog).getByRole('region', { name: 'Пропустили' })
+    const skippedRows = within(skipped)
+      .getAllByRole('listitem')
+      .map((li) => li.textContent)
+    expect(skippedRows).toHaveLength(2)
+    expect(skippedRows[0]).toContain('Угода b2000000 · етап — Змінено після операції')
+    expect(skippedRows[1]).toBe('Нотатка c3000000 — Не скасовується')
+    // Слияние — не в списках, а в своём разделе с «Скасувати об'єднання».
+    expect(skipped.textContent).not.toContain('d4000000')
+
+    const merges = within(dialog).getByRole('region', { name: "Об'єднання, зроблені ключем" })
+    expect(merges.textContent).toContain("Об'єднання d4000000 — залишився запис e5000000")
+    fireEvent.click(within(merges).getByRole('button', { name: "Скасувати об'єднання" }))
+    // Слияние откатывается только после подтверждения.
+    expect(api.calls.at(-1)?.method).toBe('undoStart')
+    fireEvent.click(within(merges).getByRole('button', { name: 'Так, скасувати' }))
+    expect((await within(merges).findByRole('status')).textContent).toBe("Об'єднання скасовано.")
+    expect(api.calls.at(-1)).toEqual({ method: 'undoMerge', mergeId: MERGE })
+  })
+
+  it('у отозванного ключа кнопка тоже есть', async () => {
+    const api = fakeApiKeysApi({ history: fakeHistoryApi() })
+    const first = api.keys[0]
+    if (first) first.revokedAt = '2026-11-30T10:00:00.000Z'
+    await renderAt('/settings/api-keys', { api })
+    const card = await screen.findByRole('article', { name: 'n8n' })
+    expect(
+      await within(card).findByRole('button', { name: 'Скасувати зміни за період…' }),
+    ).toBeTruthy()
+    expect(within(card).queryByRole('button', { name: 'Відкликати' })).toBeNull()
+  })
+
+  it('не-администратор кнопки не видит — ни у действующего, ни у отозванного ключа', async () => {
+    const api = fakeApiKeysApi({ admin: false, history: fakeHistoryApi() })
+    const first = api.keys[0]
+    if (first) {
+      api.keys.push({
+        ...structuredClone(first),
+        id: '00000000-0000-4000-9200-999999999999',
+        name: 'old',
+        revokedAt: '2026-11-30T10:00:00.000Z',
+      })
+    }
+    await renderAt('/settings/api-keys', { api })
+    await screen.findByRole('article', { name: 'old' })
+    // Ответ «не администратор» уже пришёл и отрисован — кнопки так и нет.
+    await waitFor(() => expect(api.adminChecks).toBe(1))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(screen.queryByRole('button', { name: 'Скасувати зміни за період…' })).toBeNull()
+  })
+
+  it('начало раньше 30 дней выбрать нельзя: ошибка у поля, запроса нет', async () => {
+    const api = await renderAt('/settings/api-keys')
+    const period = await openPeriod()
+    fireEvent.change(within(period).getByLabelText('З'), {
+      target: { value: localInput(Date.now() - 31 * DAY) },
+    })
+    fireEvent.click(within(period).getByRole('button', { name: 'Переглянути' }))
+    expect((await within(period).findByRole('alert')).textContent).toBe(
+      'Початок — не раніше ніж 30 днів тому.',
+    )
+    // Конец раньше начала — тоже ошибка без запроса.
+    fireEvent.change(within(period).getByLabelText('З'), {
+      target: { value: localInput(Date.now() - 2 * DAY) },
+    })
+    fireEvent.change(within(period).getByLabelText('По'), {
+      target: { value: localInput(Date.now() - 3 * DAY) },
+    })
+    fireEvent.click(within(period).getByRole('button', { name: 'Переглянути' }))
+    expect((await within(period).findByRole('alert')).textContent).toBe(
+      'Кінець має бути пізніше за початок.',
+    )
+    expect(api.calls).toEqual([])
+  })
+
+  it('отказ предпросмотра — текстом в окне периода, период можно поправить; тексты на русском', async () => {
+    const api = fakeApiKeysApi({ history: fakeHistoryApi() })
+    api.refuseUndo = { status: 409, code: 'NOTHING_TO_UNDO' }
+    await renderAt('/settings/api-keys', { api, language: 'ru' })
+    const period = await openPeriod('Отменить изменения за период…')
+    expect(within(period).getByRole('heading').textContent).toBe('Отменить изменения ключа «n8n»')
+    expect(within(period).getByLabelText('С')).toBeTruthy()
+    fireEvent.click(within(period).getByRole('button', { name: 'Посмотреть' }))
+    expect((await within(period).findByRole('alert')).textContent).toBe(
+      'За этот период ключ не изменил ничего, что можно вернуть.',
+    )
+    api.refuseUndo = { status: 409, code: 'UNDO_TOO_LARGE' }
+    fireEvent.click(within(period).getByRole('button', { name: 'Посмотреть' }))
+    await waitFor(() =>
+      expect(within(period).getByRole('alert').textContent).toContain('Выберите период короче.'),
+    )
+    expect(screen.getByRole('dialog', { name: /«n8n»/ })).toBe(period)
   })
 })

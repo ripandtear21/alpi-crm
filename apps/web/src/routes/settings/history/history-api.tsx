@@ -16,6 +16,13 @@ import { projectHeaders } from '../../../components/project-switcher/projects-ap
 // Клиент берётся из HistoryApiProvider (тесты подставляют свой); без провайдера — настоящий:
 // окна массовой операции и передачи сделок открывают откат, не зная о дереве маршрутов.
 
+/**
+ * Вид записи строк раздела слияний в отчёте отката ключа за период (MERGE_SECTION_ENTITY в
+ * apps/api/src/history/undo/report.ts, тикет crm-history/05): id — слияние, `mergedIntoId` —
+ * оставшаяся запись. Это не записи отката: в числа и в списки «вернули / пропустили» не входят.
+ */
+export const MERGE_SECTION_ENTITY = 'merge'
+
 /** Состояние фоновой задачи (bulk_job.status). */
 export type BulkJobStatus = 'queued' | 'running' | 'done' | 'failed'
 
