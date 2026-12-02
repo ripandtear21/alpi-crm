@@ -2,22 +2,35 @@ import { existsSync } from 'node:fs'
 import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { createProject, PROJECT_PRESETS } from '@alpi/db'
+import { createProject, type Database, PROJECT_PRESETS, withProject } from '@alpi/db'
 import {
+  API_KEY_SECRET_PREFIX,
   type FieldType,
   INTAKE_KEY_PREFIX,
   normalizeFieldValue,
   normalizePhone,
+  type UndoCounts,
 } from '@alpi/shared'
-import { type SqlBool, sql } from 'kysely'
+import { type SqlBool, sql, type Transaction } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { hashApiKeySecret } from '../api-keys/secret.ts'
+import { createApp } from '../app.ts'
+import type { BulkActionRegistry } from '../bulk/registry.ts'
+import { type BulkJobMessage, runBulkJob } from '../bulk/runner.ts'
+import { DEAL_BULK_REGISTRY } from '../deals/bulk.ts'
+import { TRANSFER_DEALS_ACTION, transferDeals } from '../deals/transfer.ts'
 import { DUPLICATE_REASONS } from '../duplicates/finder.ts'
 import { DUPLICATE_SCAN_QUEUE } from '../duplicates/queue.ts'
 import { WEBHOOK_FANOUT_QUEUE } from '../events/queue.ts'
+import { UNDO_REGISTRY } from '../history/bulk-undo/registry.ts'
+import type { HistoryOperationItem, UndoProgress } from '../history/routes.ts'
+import { HISTORY_UNDO_ACTION, undoBulkAction } from '../history/undo/action.ts'
+import type { UndoStarted } from '../history/undo/engine.ts'
 import { hashIntakeKey } from '../intake/key.ts'
+import { SEED_API_KEY_NAME } from '../seed/history-plan.ts'
 import { buildSeedPlan, FRANCH_PRICED_FROM_STAGE } from '../seed/plan.ts'
 import { SEED_SOURCE } from '../seed/store.ts'
-import { readCredentials, readSourceKeys } from '../seed/users.ts'
+import { readApiKeySecrets, readCredentials, readSourceKeys } from '../seed/users.ts'
 import { type ApiHarness, ORIGIN, startApiHarness } from '../testing/api-harness.ts'
 import { totp } from '../testing/totp.ts'
 import { refusal, runSeed, type SeedDeps } from './seed.ts'
@@ -26,7 +39,12 @@ import { refusal, runSeed, type SeedDeps } from './seed.ts'
 // правила базы, повторный запуск, --reset, отказ на проде и чтение созданного через API под
 // менеджером. Данные эпика crm-intake (тикет crm-intake/10): источники, регистрации, журнал
 // входящих, дубли каждого правила и слияния; экран «Дублі» и откат — через API под
-// администратором seed.
+// администратором seed. Данные эпика crm-history (тикет crm-history/08): массовые операции,
+// выполненный откат, тестовый ключ API и серия его запросов; откат на них — через API.
+//
+// Тесты --reset независимы друг от друга и от тестов выше: каждый начинает с чистой базы и
+// нового seed (freshSeed), записи для проверки выбирает по ключу плана (`deal-…`, `contact-…`),
+// а не по случайному id: сделка приёма, слитая или удалённая в корзину туда не попадает.
 
 const SCALE = ['--scale', '0.1']
 const SLOW = 180_000
@@ -82,6 +100,15 @@ describe('pnpm seed', () => {
     'merge_moved_item',
     'duplicate_pair',
     'not_duplicate',
+    'bulk_job',
+    'bulk_job_error',
+    'api_key',
+    'note',
+    'change_log',
+    'history_operation',
+    'history_operation_created',
+    'history_operation_record',
+    'history_undo_item',
   ] as const
 
   /** Вывод первого запуска seed: команды и консоли процесса (журнал сервера). */
@@ -120,6 +147,65 @@ describe('pnpm seed', () => {
     return new Set(rows.map((r) => r.entity_id))
   }
 
+  /**
+   * Чистая база и новый seed: тест не зависит от того, что оставили тесты до него (ручные
+   * записи, удалённые проекты, упавший на середине тест). Проекты удаляются целиком (каскадом),
+   * пользователи seed остаются — их пароли в файле учётных данных.
+   */
+  async function freshSeed() {
+    await h.owner.deleteFrom('project').execute()
+    expect(await runSeed(deps, SCALE)).toBe(0)
+  }
+
+  /** Операции seed проекта: задача массовой операции и её операция истории. */
+  async function seedJobs(project: string) {
+    const { rows } = await sql<{
+      key: string
+      job_id: string
+      action: string
+      status: string
+      initiator_id: string
+      op_id: string | null
+      finished_at: Date | null
+      undo_until: Date | null
+      undone_by: string | null
+    }>`
+      select l.external_id as key, j.id as job_id, j.action, j.status, j.initiator_id,
+        o.id as op_id, o.finished_at, o.undo_until, o.undone_by
+      from bulk_job j
+      join external_link l on l.entity_id = j.id::text and l.entity_type = 'bulk_job'
+        and l.source = ${SEED_SOURCE} and l.project_id = j.project_id
+      left join history_operation o on o.bulk_job_id = j.id
+      where j.project_id = ${project}
+      order by l.external_id
+    `.execute(h.owner)
+    return rows
+  }
+
+  /** Приложение с массовыми действиями, как в index.ts; задачи выполняет сам тест. */
+  function appWithBulk() {
+    const actions: BulkActionRegistry = new Map([
+      [TRANSFER_DEALS_ACTION, transferDeals],
+      ...DEAL_BULK_REGISTRY,
+      [HISTORY_UNDO_ACTION, undoBulkAction(UNDO_REGISTRY)],
+    ])
+    const queued: BulkJobMessage[] = []
+    const app = createApp({
+      auth: h.auth,
+      db: h.appDb,
+      bulk: {
+        actions,
+        enqueue: async (_trx: Transaction<Database>, message: BulkJobMessage) => {
+          queued.push(message)
+        },
+      },
+    })
+    const runQueued = async () => {
+      for (const message of queued.splice(0)) await runBulkJob(h.appDb, actions, message)
+    }
+    return { app, runQueued }
+  }
+
   /** Вход пользователем seed роли `role` паролем и кодом 2FA из файла учётных данных. */
   async function signInSeed(role: 'admin' | 'manager') {
     const credential = (await readCredentials(credentialsFile)).find((c) => c.role === role)
@@ -149,6 +235,21 @@ describe('pnpm seed', () => {
     expect(a.projects[0]?.intake.registrations.length).toBeGreaterThan(0)
     expect(buildSeedPlan({ scale: 0.05, now, seed: 1 }).projects[0]?.intake).not.toEqual(
       a.projects[0]?.intake,
+    )
+    // Данные истории и отката (тикет crm-history/08) — тоже: операции всех действий и запросы
+    // ключа в каждом проекте, другое зерно — другие сделки операций.
+    for (const project of a.projects) {
+      expect(project.history.operations.map((o) => o.action).sort()).toEqual([
+        'deals.archive',
+        'deals.assign',
+        'deals.stage',
+        'deals.transfer',
+        'deals.trash',
+      ])
+      expect(project.history.apiKey.requests.length).toBeGreaterThan(0)
+    }
+    expect(buildSeedPlan({ scale: 0.05, now, seed: 1 }).projects[0]?.history).not.toEqual(
+      a.projects[0]?.history,
     )
   })
 
@@ -681,9 +782,351 @@ describe('pnpm seed', () => {
     async () => {
       const before = await counts()
       const keys = await readSourceKeys(credentialsFile)
+      const apiKeys = await readApiKeySecrets(credentialsFile)
+      const links = () =>
+        h.owner
+          .selectFrom('external_link')
+          .select(['project_id', 'entity_type', 'entity_id', 'external_id'])
+          .where('source', '=', SEED_SOURCE)
+          .orderBy('project_id')
+          .orderBy('entity_type')
+          .orderBy('external_id')
+          .execute()
+      const linked = await links()
       expect(await runSeed(deps, SCALE)).toBe(0)
       expect(await counts()).toEqual(before)
       expect(await readSourceKeys(credentialsFile)).toEqual(keys)
+      // Те же записи seed, тот же секрет ключа: второй запуск ничего не повторил.
+      expect(await links()).toEqual(linked)
+      expect(await readApiKeySecrets(credentialsFile)).toEqual(apiKeys)
+    },
+    SLOW,
+  )
+
+  it(
+    'массовые операции (свежие и старше 30 дней), выполненный откат и серия изменений тестового ключа — в каждом проекте',
+    async () => {
+      const now = Date.now()
+      const HOUR = 3_600_000
+      for (const code of ['alpi', 'franch']) {
+        const pid = await projectId(code)
+        if (!pid) throw new Error('нет проекта')
+        const jobs = await seedJobs(pid)
+        expect(jobs.map((j) => j.action).sort(), code).toEqual([
+          'deals.archive',
+          'deals.assign',
+          'deals.stage',
+          'deals.transfer',
+          'deals.trash',
+        ])
+        expect(jobs.every((j) => j.status === 'done' && j.op_id !== null)).toBe(true)
+        const job = (key: string) => {
+          const found = jobs.find((j) => j.key === key)
+          if (!found?.op_id || !found.undo_until || !found.finished_at) {
+            throw new Error(`нет операции ${key}`)
+          }
+          return { ...found, op_id: found.op_id }
+        }
+        // Свежие — откат доступен; передача и смена ответственного — старше 30 дней.
+        for (const key of ['history-archive', 'history-stage', 'history-trash']) {
+          expect(new Date(job(key).undo_until ?? 0).getTime(), key).toBeGreaterThan(now)
+        }
+        for (const key of ['history-assign', 'history-transfer']) {
+          expect(new Date(job(key).finished_at ?? 0).getTime(), key).toBeLessThan(
+            now - 30 * 24 * HOUR,
+          )
+          expect(new Date(job(key).undo_until ?? 0).getTime(), key).toBeLessThan(now)
+        }
+        // Строки истории старой операции — тогда же, когда операция.
+        const { rows: oldRows } = await sql<{ n: number; late: number }>`
+          select count(*)::int as n,
+            count(*) filter (where recorded_at > now() - interval '30 days')::int as late
+          from change_log where operation_id = ${job('history-assign').op_id}
+        `.execute(h.owner)
+        expect(oldRows[0]?.n).toBeGreaterThan(0)
+        expect(oldRows[0]?.late).toBe(0)
+
+        /** Ручные правки (человек, без операции) записей операции после её конца. */
+        const handEditsAfter = async (operationId: string, field?: string) => {
+          const { rows } = await sql<{ n: number }>`
+            select count(*)::int as n from change_log c
+            join history_operation_record r on r.entity_type = c.entity_type
+              and r.entity_id = c.entity_id and r.operation_id = ${operationId}
+            join history_operation o on o.id = r.operation_id
+            where c.actor_id is not null and c.operation_id is null
+              and c.recorded_at > o.finished_at
+              and (${field ?? null}::text is null or c.field = ${field ?? null})
+          `.execute(h.owner)
+          return rows[0]?.n ?? 0
+        }
+        // Архив ждёт отката владельцем: после него руками снят и снова поставлен архив.
+        const archive = job('history-archive')
+        expect(archive.undone_by).toBeNull()
+        expect(await handEditsAfter(archive.op_id, 'archivedAt')).toBeGreaterThan(0)
+        // Смена этапа уже откачена: отчёт — и вернувшиеся, и пропущенные из-за ручной правки.
+        const stage = job('history-stage')
+        expect(stage.undone_by).not.toBeNull()
+        expect(await handEditsAfter(stage.op_id, 'stageId')).toBeGreaterThan(0)
+        const { rows: report } = await sql<{ outcome: string; reason: string | null; n: number }>`
+          select outcome, reason, count(*)::int as n from history_undo_item
+          where undo_id = ${stage.undone_by} group by outcome, reason order by outcome, reason
+        `.execute(h.owner)
+        expect(report.find((r) => r.outcome === 'reverted')?.n ?? 0).toBeGreaterThan(0)
+        expect(report.find((r) => r.reason === 'CHANGED_AFTER')?.n ?? 0).toBeGreaterThan(0)
+        const { rows: undoJob } = await sql<{ status: string }>`
+          select j.status from history_operation u join bulk_job j on j.id = u.bulk_job_id
+          where u.id = ${stage.undone_by}
+        `.execute(h.owner)
+        expect(undoJob).toEqual([{ status: 'done' }])
+
+        // Тестовый ключ и его запросы за последние сутки (не за последний час).
+        const key = await h.owner
+          .selectFrom('api_key')
+          .select(['id', 'revoked_at'])
+          .where('project_id', '=', pid)
+          .where('name', '=', SEED_API_KEY_NAME)
+          .executeTakeFirstOrThrow()
+        expect(key.revoked_at).toBeNull()
+        const ops = await h.owner
+          .selectFrom('history_operation')
+          .select(['id', 'started_at', 'finished_at'])
+          .where('api_key_id', '=', key.id)
+          .execute()
+        expect(ops.length).toBeGreaterThanOrEqual(6)
+        for (const op of ops) {
+          const at = new Date(op.started_at).getTime()
+          expect(at).toBeGreaterThan(now - 24 * HOUR)
+          expect(at).toBeLessThan(now - HOUR)
+        }
+        const opIds = ops.map((o) => o.id)
+        const created = await h.owner
+          .selectFrom('history_operation_created')
+          .select('entity_type')
+          .distinct()
+          .where('operation_id', 'in', opIds)
+          .execute()
+        expect(created.map((c) => c.entity_type).sort()).toEqual(['contact', 'deal', 'note'])
+        const fields = await h.owner
+          .selectFrom('change_log')
+          .select('field')
+          .distinct()
+          .where('operation_id', 'in', opIds)
+          .where('actor_api_key_id', '=', key.id)
+          .execute()
+        expect(fields.map((f) => f.field)).toEqual(expect.arrayContaining(['stageId', 'ownerId']))
+        // У части — ручные правки после ключа: и у изменённой сделки, и у созданной.
+        let later = 0
+        for (const id of opIds) later += await handEditsAfter(id)
+        expect(later).toBeGreaterThanOrEqual(2)
+      }
+    },
+    SLOW,
+  )
+
+  it('изоляция: операции, откаты, ключ и его записи — только в своём проекте', async () => {
+    const { rows } = await sql<{ name: string; n: number }>`
+      select 'операция - задача' as name, count(*)::int as n
+        from history_operation o join bulk_job j on j.id = o.bulk_job_id
+        where j.project_id <> o.project_id
+      union all select 'операция - ключ', count(*)::int
+        from history_operation o join api_key k on k.id in (o.api_key_id, o.undo_api_key_id)
+        where k.project_id <> o.project_id
+      union all select 'затронутая сделка', count(*)::int
+        from history_operation_record r join deal d on d.id = r.entity_id
+        where r.entity_type = 'deal' and d.project_id <> r.project_id
+      union all select 'созданное', count(*)::int
+        from history_operation_created c
+        left join deal d on c.entity_type = 'deal' and d.id = c.entity_id
+        left join contact k on c.entity_type = 'contact' and k.id = c.entity_id
+        left join note n on c.entity_type = 'note' and n.id = c.entity_id
+        where coalesce(d.project_id, k.project_id, n.project_id) <> c.project_id
+      union all select 'строка истории - операция', count(*)::int
+        from change_log c join history_operation o on o.id = c.operation_id
+        where o.project_id <> c.project_id
+      union all select 'отчёт отката - сделка', count(*)::int
+        from history_undo_item i join deal d on d.id = i.entity_id
+        where i.entity_type = 'deal' and d.project_id <> i.project_id
+      union all select 'заметка ключа - сделка', count(*)::int
+        from note n join deal d on d.id = n.deal_id
+        where n.author_api_key_id is not null and d.project_id <> n.project_id
+      union all select 'задача - инициатор не участник', count(*)::int
+        from bulk_job j
+        where not exists (
+          select 1 from project_member m where m.project_id = j.project_id and m.user_id = j.initiator_id
+        )
+    `.execute(h.owner)
+    expect(rows).toHaveLength(8)
+    expect(rows.filter((r) => r.n !== 0)).toEqual([])
+    // У каждого проекта — свой ключ и свои операции; ролью приложения в контексте одного
+    // проекта операции, ключи и отчёты другого не видны.
+    const alpi = await projectId('alpi')
+    const franch = await projectId('franch')
+    if (!alpi || !franch) throw new Error('нет проекта')
+    const keys = await h.owner
+      .selectFrom('api_key')
+      .select('project_id')
+      .where('name', '=', SEED_API_KEY_NAME)
+      .execute()
+    expect(keys.map((k) => k.project_id).sort()).toEqual([alpi, franch].sort())
+    for (const [own, other] of [
+      [alpi, franch],
+      [franch, alpi],
+    ] as const) {
+      const seen = await withProject(h.appDb, own, async (trx) => ({
+        ops: await trx.selectFrom('history_operation').select('project_id').distinct().execute(),
+        keys: await trx.selectFrom('api_key').select('project_id').distinct().execute(),
+        undo: await trx.selectFrom('history_undo_item').select('project_id').distinct().execute(),
+        jobs: await trx.selectFrom('bulk_job').select('project_id').distinct().execute(),
+      }))
+      for (const found of Object.values(seen)) {
+        expect(found.map((r) => r.project_id)).toEqual([own])
+        expect(found.map((r) => r.project_id)).not.toContain(other)
+      }
+    }
+  })
+
+  it('секрет тестового ключа — только в файле учётных данных: не в выводе команды и не в консоли процесса', async () => {
+    const secrets = await readApiKeySecrets(credentialsFile)
+    expect(secrets.map((k) => k.project).sort()).toEqual(['alpi', 'franch'])
+    const output = firstRunOutput.join('\n')
+    expect(output).toContain('Секрет тестового ключа API')
+    for (const { apiKeyId, secret, name } of secrets) {
+      expect(name).toBe(SEED_API_KEY_NAME)
+      // Секрет из файла — секрет ключа в базе (по нему ключ и работает).
+      const row = await h.owner
+        .selectFrom('api_key')
+        .select('secret_hash')
+        .where('id', '=', apiKeyId)
+        .executeTakeFirstOrThrow()
+      expect(row.secret_hash).toBe(hashApiKeySecret(secret))
+      expect(output).not.toContain(secret)
+      expect(output).not.toContain(secret.slice(API_KEY_SECRET_PREFIX.length))
+    }
+  })
+
+  it(
+    'на данных seed: свежая операция откатывается с пропусками в отчёте, старая — нет; откат ключа за сутки даёт непустой отчёт',
+    async () => {
+      const { app, runQueued } = appWithBulk()
+      // Администратор seed — администратор обоих проектов.
+      const { browser } = await signInSeed('admin')
+      for (const code of ['alpi', 'franch']) {
+        const pid = await projectId(code)
+        if (!pid) throw new Error('нет проекта')
+        const call = (path: string, body?: unknown) =>
+          browser.call(app, body === undefined ? 'GET' : 'POST', path, {
+            project: pid,
+            ...(body === undefined ? {} : { body }),
+          })
+        const json = async <T>(res: Response, status: number): Promise<T> => {
+          const text = await res.text()
+          expect(res.status, text).toBe(status)
+          return JSON.parse(text) as T
+        }
+        const jobs = await seedJobs(pid)
+        const opOf = (key: string) => {
+          const id = jobs.find((j) => j.key === key)?.op_id
+          if (!id) throw new Error(`нет операции ${key}`)
+          return id
+        }
+
+        // Экран «Історія операцій»: свежий архив можно отменить, откаченную смену этапа — нет;
+        // откат seed — в том же списке; старых операций в списке за 30 дней нет.
+        const list = await json<{ data: HistoryOperationItem[] }>(
+          await call('/v1/history/operations?limit=100'),
+          200,
+        )
+        const item = (id: string) => list.data.find((i) => i.id === id)
+        expect(item(opOf('history-archive'))).toMatchObject({ undoable: true, reason: null })
+        expect(item(opOf('history-stage'))).toMatchObject({
+          undoable: false,
+          reason: 'OPERATION_ALREADY_UNDONE',
+        })
+        expect(list.data.some((i) => i.kind === 'undo')).toBe(true)
+        expect(item(opOf('history-assign'))).toBeUndefined()
+
+        // Старая операция — отказ: срок отката прошёл.
+        for (const key of ['history-assign', 'history-transfer']) {
+          const refused = await call(`/v1/history/operations/${opOf(key)}/undo/preview`, {})
+          expect(await json<{ code: string }>(refused, 409)).toMatchObject({ code: 'UNDO_EXPIRED' })
+        }
+
+        // Свежий архив: предпросмотр и отчёт — вернулись все, кроме сделки с ручной правкой.
+        const archive = opOf('history-archive')
+        const preview = await json<UndoCounts>(
+          await call(`/v1/history/operations/${archive}/undo/preview`, {}),
+          200,
+        )
+        expect(preview.records.reverted).toBeGreaterThan(0)
+        expect(preview.skipped.CHANGED_AFTER).toBeGreaterThan(0)
+        const started = await json<UndoStarted>(
+          await call(`/v1/history/operations/${archive}/undo`, {}),
+          202,
+        )
+        await runQueued()
+        const report = await json<UndoProgress>(
+          await call(`/v1/history/undos/${started.undoId}`),
+          200,
+        )
+        expect(report.status).toBe('done')
+        expect(report.counts.records).toEqual(preview.records)
+        expect(report.counts.skipped.CHANGED_AFTER).toBe(preview.skipped.CHANGED_AFTER)
+
+        // Откат тестового ключа за последние сутки: созданное — в корзину, этап и ответственный
+        // — назад, сделки с ручной правкой после ключа — в отчёте пропущенными.
+        const key = await h.owner
+          .selectFrom('api_key')
+          .select('id')
+          .where('project_id', '=', pid)
+          .where('name', '=', SEED_API_KEY_NAME)
+          .executeTakeFirstOrThrow()
+        const period = {
+          from: new Date(Date.now() - 24 * 3_600_000).toISOString(),
+          to: new Date().toISOString(),
+        }
+        const keyPreview = await json<UndoCounts>(
+          await call(`/v1/api-keys/${key.id}/undo/preview`, period),
+          200,
+        )
+        expect(keyPreview.records.reverted).toBeGreaterThan(0)
+        expect(
+          keyPreview.skipped.CHANGED_AFTER + keyPreview.skipped.CHANGED_AFTER_CREATE,
+        ).toBeGreaterThan(0)
+        const keyStarted = await json<UndoStarted>(
+          await call(`/v1/api-keys/${key.id}/undo`, period),
+          202,
+        )
+        await runQueued()
+        const keyReport = await json<UndoProgress>(
+          await call(`/v1/history/undos/${keyStarted.undoId}?limit=200`),
+          200,
+        )
+        expect(keyReport.status).toBe('done')
+        expect(keyReport.items.length).toBeGreaterThan(0)
+        // Те же записи, что в предпросмотре; отказ базы (контакт сделки, которую человек менял
+        // после ключа, в корзину не уходит) предпросмотр не видит — запись уходит в пропуски.
+        expect(keyReport.counts.records.reverted).toBeGreaterThan(0)
+        expect(keyReport.counts.records.reverted + keyReport.counts.records.skipped).toBe(
+          keyPreview.records.reverted + keyPreview.records.skipped,
+        )
+        const trashed = await h.owner
+          .selectFrom('deal')
+          .select('id')
+          .where('project_id', '=', pid)
+          .where('deleted_at', 'is not', null)
+          .where(
+            'id',
+            'in',
+            keyReport.items
+              .filter(
+                (i) => i.entityType === 'deal' && i.field === null && i.outcome === 'reverted',
+              )
+              .map((i) => i.entityId)
+              .concat('00000000-0000-0000-0000-000000000000'),
+          )
+          .execute()
+        expect(trashed.length).toBeGreaterThan(0)
+      }
     },
     SLOW,
   )
@@ -777,10 +1220,13 @@ describe('pnpm seed', () => {
       })
       expect(verified.status).toBe(200)
 
+      // Сделки на месте: удалённая в корзину (операция seed) и слитая отвечают 404 и владельцу.
       const deals = await h.owner
         .selectFrom('deal')
         .select(['id', 'owner_id'])
         .where('project_id', '=', alpi)
+        .where('deleted_at', 'is', null)
+        .where('merged_into_id', 'is', null)
         .orderBy('id')
         .execute()
       const own = deals.filter((d) => d.owner_id === manager.id).slice(0, 15)
@@ -802,23 +1248,49 @@ describe('pnpm seed', () => {
   it(
     '--reset удаляет созданное командой и не трогает записи, созданные руками',
     async () => {
+      await freshSeed()
       const alpi = await projectId('alpi')
       if (!alpi) throw new Error('нет проекта')
       const author = await h.auth.api
         .createUser({
-          body: { email: 'hand@example.test', password: 'ручний-пароль-1', name: 'Ручний' },
+          body: {
+            email: `hand-${crypto.randomUUID()}@example.test`,
+            password: 'ручний-пароль-1',
+            name: 'Ручний',
+          },
         })
         .then((r) => r.user)
+      // Сделки плана (`deal-…`) по порядку ключа: не сделки приёма, не слитые и не в корзине,
+      // у контакта плана, который не участвует в слиянии. Выбор по случайному id попадал на
+      // слитую сделку: сброс оставлял и её оставшуюся сделку, тест падал.
       const seededDeals = await h.owner
         .selectFrom('deal as d')
         .innerJoin('pipeline as p', 'p.id', 'd.pipeline_id')
         .innerJoin('external_link as l', (join) =>
-          join.on('l.entity_type', '=', 'deal').on(sql<SqlBool>`l.entity_id = d.id::text`),
+          join
+            .onRef('l.project_id', '=', 'd.project_id')
+            .on('l.source', '=', SEED_SOURCE)
+            .on('l.entity_type', '=', 'deal')
+            .on(sql<SqlBool>`l.entity_id = d.id::text`),
+        )
+        .innerJoin('external_link as cl', (join) =>
+          join
+            .onRef('cl.project_id', '=', 'd.project_id')
+            .on('cl.source', '=', SEED_SOURCE)
+            .on('cl.entity_type', '=', 'contact')
+            .on(sql<SqlBool>`cl.entity_id = d.primary_contact_id::text`),
         )
         .select(['d.id', 'd.primary_contact_id', 'd.status', 'd.archived_at'])
         .where('d.project_id', '=', alpi)
         .where('p.code', '=', 'alpi')
-        .orderBy('d.id')
+        .where('l.external_id', 'like', 'deal-%')
+        .where('cl.external_id', 'like', 'contact-%')
+        .where('d.merged_into_id', 'is', null)
+        .where('d.deleted_at', 'is', null)
+        .where(sql<SqlBool>`not exists (
+          select 1 from merge_record m where d.primary_contact_id in (m.survivor_id, m.merged_id)
+        )`)
+        .orderBy('l.external_id')
         .execute()
       // C1 — контакт открытой неархивной сделки seed: на нём ручные заметка и файл, а позже —
       // ручная открытая сделка в той же воронке.
@@ -908,13 +1380,23 @@ describe('pnpm seed', () => {
         .insertInto('file')
         .values([fileRow({ deal_id: d1.id }), fileRow({ contact_id: c1 })])
         .execute()
+      // Контакт плана без сделки в «Автовебінарах» — тоже по ключу плана, не слитый.
       const seededAutoContact = await h.owner
         .selectFrom('contact as c')
         .innerJoin('external_link as l', (join) =>
-          join.on('l.entity_type', '=', 'contact').on(sql<SqlBool>`l.entity_id = c.id::text`),
+          join
+            .onRef('l.project_id', '=', 'c.project_id')
+            .on('l.source', '=', SEED_SOURCE)
+            .on('l.entity_type', '=', 'contact')
+            .on(sql<SqlBool>`l.entity_id = c.id::text`),
         )
         .select('c.id')
         .where('c.project_id', '=', alpi)
+        .where('l.external_id', 'like', 'contact-%')
+        .where('c.merged_into_id', 'is', null)
+        .where(sql<SqlBool>`not exists (
+          select 1 from merge_record m where c.id in (m.survivor_id, m.merged_id)
+        )`)
         .where('c.id', 'not in', [
           c1,
           d1.primary_contact_id,
@@ -931,6 +1413,7 @@ describe('pnpm seed', () => {
             ),
           ),
         )
+        .orderBy('l.external_id')
         .executeTakeFirstOrThrow()
       const handDeal = await h.owner
         .insertInto('deal')
@@ -986,6 +1469,22 @@ describe('pnpm seed', () => {
       )
       expect(await ids('note')).toHaveLength(2)
       expect(await ids('file')).toHaveLength(2)
+      // Данные эпика crm-history: операции, откаты, тестовый ключ и его заметки — удалены.
+      for (const table of ['bulk_job', 'history_operation', 'api_key'] as const) {
+        expect(
+          await h.owner.selectFrom(table).select('id').where('project_id', '=', alpi).execute(),
+          table,
+        ).toEqual([])
+      }
+      expect(
+        await h.owner
+          .selectFrom('change_log')
+          .select('id')
+          .where('project_id', '=', alpi)
+          .where('operation_id', 'is not', null)
+          .execute(),
+      ).toEqual([])
+      expect(await readApiKeySecrets(credentialsFile)).toEqual([])
       expect(
         await h.owner
           .selectFrom('deal_product')
@@ -1040,20 +1539,19 @@ describe('pnpm seed', () => {
           and external_id like 'deal-%'
       `.execute(h.owner)
       expect(seededNow).toEqual([{ n: 499 }])
+    },
+    SLOW,
+  )
 
-      // Ручные записи убраны — --reset удаляет проекты и пользователей целиком.
-      await h.owner.deleteFrom('deal').where('project_id', '=', alpi).execute()
-      await h.owner.deleteFrom('note').where('project_id', '=', alpi).execute()
-      await h.owner.deleteFrom('file').where('project_id', '=', alpi).execute()
-      await h.owner
-        .deleteFrom('contact')
-        .where('id', 'in', [handContact.id, handParticipant.id])
-        .execute()
-      await h.owner.deleteFrom('organization').where('id', '=', handOrg.id).execute()
-      await h.owner
-        .deleteFrom('product')
-        .where('id', 'in', [handProduct.id, lonelyProduct.id])
-        .execute()
+  // Отдельный тест, а не продолжение предыдущего: в одном тесте было три запуска seed и три
+  // сброса, и под нагрузкой параллельных файлов тест выходил за SLOW.
+  it(
+    '--reset без ручных записей удаляет проекты seed и их пользователей целиком; потом seed создаёт всё заново',
+    async () => {
+      await freshSeed()
+      const alpi = await projectId('alpi')
+      if (!alpi) throw new Error('нет проекта')
+      const other = await createProject(h.owner, { code: 'hand-made', name: 'Ручний' })
       // Поле, заведённое руками, держит проект seed, как воронка не из настройки.
       const dealGroup = await h.owner
         .selectFrom('field_group')
@@ -1107,16 +1605,26 @@ describe('pnpm seed', () => {
   it(
     '--reset оставляет сделку seed, в которую слили ручную сделку, — сброс проекта не срывается',
     async () => {
+      await freshSeed()
       const alpi = await projectId('alpi')
       if (!alpi) throw new Error('нет проекта')
+      // Первая по ключу плана сделка, которая сама не слита и в которую ничего не слито: иначе
+      // сброс оставил бы и её пару (случайный id попадал на слитую сделку — тест падал).
       const survivor = await h.owner
         .selectFrom('deal as d')
         .innerJoin('external_link as l', (join) =>
-          join.on('l.entity_type', '=', 'deal').on(sql<SqlBool>`l.entity_id = d.id::text`),
+          join
+            .onRef('l.project_id', '=', 'd.project_id')
+            .on('l.source', '=', SEED_SOURCE)
+            .on('l.entity_type', '=', 'deal')
+            .on(sql<SqlBool>`l.entity_id = d.id::text`),
         )
         .select(['d.id', 'd.pipeline_id', 'd.stage_id', 'd.primary_contact_id'])
         .where('d.project_id', '=', alpi)
-        .orderBy('d.id')
+        .where('l.external_id', 'like', 'deal-%')
+        .where('d.merged_into_id', 'is', null)
+        .where(sql<SqlBool>`not exists (select 1 from deal h where h.merged_into_id = d.id)`)
+        .orderBy('l.external_id')
         .executeTakeFirstOrThrow()
       const handContact = await h.owner
         .insertInto('contact')
@@ -1166,9 +1674,10 @@ describe('pnpm seed', () => {
   it(
     '--reset оставляет контакт seed, в который слили ручной контакт, — сброс проекта не срывается',
     async () => {
+      await freshSeed()
       const alpi = await projectId('alpi')
       if (!alpi) throw new Error('нет проекта')
-      // Прошлые сбросы уже удалили свободные контакты seed: два контакта с меткой seed — здесь.
+      // Два контакта с меткой seed без сделок — здесь: сброс решает по ним, а не по данным плана.
       const seedContact = async (name: string) => {
         const row = await h.owner
           .insertInto('contact')

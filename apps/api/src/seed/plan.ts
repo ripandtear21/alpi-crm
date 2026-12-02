@@ -1,6 +1,13 @@
 import { type FieldPreset, PROJECT_PRESETS, type PresetKey } from '@alpi/db'
 import type { ProductCurrency } from '@alpi/shared'
 import {
+  addHistory,
+  alpiHistory,
+  emptyHistory,
+  franchHistory,
+  type HistoryPlan,
+} from './history-plan.ts'
+import {
   ALPI_INTAKE,
   addIntake,
   emptyIntake,
@@ -31,6 +38,9 @@ import { createRandom, type Random } from './random.ts'
 //
 // Данные эпика crm-intake (тикет crm-intake/10) — источники, регистрации, журнал, готовые дубли
 // и слияния — строит intake-plan.ts своим генератором после людей и сделок.
+//
+// Данные эпика crm-history (тикет crm-history/08) — массовые операции, откат, тестовый ключ API
+// и серия его запросов — строит history-plan.ts своим генератором после данных приёма.
 
 /** Зерно по умолчанию: менять — значит получить других людей при следующем запуске. */
 export const DEFAULT_SEED = 20261123
@@ -128,6 +138,7 @@ export interface ProjectPlan {
   contacts: PlannedContact[]
   deals: PlannedDeal[]
   intake: IntakePlan
+  history: HistoryPlan
 }
 
 export interface SeedPlan {
@@ -220,6 +231,11 @@ export function buildSeedPlan(options: PlanOptions = {}): SeedPlan {
     ownerKeys: franchManagers,
     profile: FRANCH_INTAKE,
   })
+
+  // Данные истории и отката — своим генератором: люди, сделки и приём при том же зерне не меняются.
+  const historyRandom = createRandom((options.seed ?? DEFAULT_SEED) + HISTORY_SEED_OFFSET)
+  addHistory(alpi, historyRandom, alpiHistory(adminKey))
+  addHistory(franch, historyRandom, franchHistory(adminKey))
 
   return { users, adminKey, projects: [alpi, franch] }
 }
@@ -461,6 +477,7 @@ function alpiPlan(
     contacts,
     deals,
     intake: emptyIntake(),
+    history: emptyHistory(),
   }
 }
 
@@ -468,6 +485,8 @@ function alpiPlan(
 const FIELD_SEED_OFFSET = 8
 /** Сдвиг зерна генератора данных приёма (тикет crm-intake/10). */
 const INTAKE_SEED_OFFSET = 10
+/** Сдвиг зерна генератора данных истории и отката (тикет crm-history/08). */
+const HISTORY_SEED_OFFSET = 12
 /** Доля сделок на первом этапе (лид ещё не обработан) с заполненными полями. */
 const UNTOUCHED_FILLED = 0.1
 /** Вероятность, что необязательное поле обработанной сделки заполнено. */
@@ -660,5 +679,6 @@ function franchPlan(
     contacts,
     deals,
     intake: emptyIntake(),
+    history: emptyHistory(),
   }
 }
