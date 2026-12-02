@@ -208,3 +208,13 @@ Code: `e2e/crm-history-acceptance.spec.ts:401-403` · key lines: 402, 403
 3. Что сломалось бы в seed при повторном запуске, если бы заметку для правки брали из ответа на запрос заметки?
    - Ответ: при повторном запуске запрос заметки пропускается, ответа нет. Правка и удаление не нашли бы свою заметку; поэтому её ищут по операции, помеченной ключом плана.
    - Строки: `apps/api/src/seed/history-store.ts:598-613`
+
+## 12. Что нашёл review и что осталось
+
+> VERIFIED
+> Consider: none
+> Noted: [low] нет теста на случай, когда заметку seed для правки или удаления ключом стёрли руками до повторного запуска (keyNoteOf → null, запрос пропускается) — записано в Code story, шаг 7
+> Dismissed: none
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 83828 + 52803 = 136631
+> could not verify: мутант (а) engine.ts:489 и мутант seed history-store.ts:724 не повторялись; pnpm e2e и полный pnpm test локально не запускались — их покрывает зелёный CI на dffc199.
