@@ -23,6 +23,8 @@ Source: решение владельца 2026-12-02 по находке рев�
 ## Done when
 
 - [ ] Тест журнала проверяет, что номера телефонов показаны через `formatPhone`, а невалидное значение — как есть; тест красный на мутанте без форматирования.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/timeline/timeline.test.tsx` exit 0 (до правки — 2 failed) · mac - · 8abccc4a020399c20202052e8e7a4787090e683a
 - [ ] `pnpm verify` зелёный.
+  - evidence: test-run pass · `pnpm verify` exit 0 · mac - · 8abccc4a020399c20202052e8e7a4787090e683a
 
 ## Результат
