@@ -49,11 +49,17 @@ Source: .scratch/crm-build/issues/15-history-undo-epic-scope.md (Ответы в
 ## Done when
 
 - [ ] Тест на каждое действие из таблицы: массовая операция на 10 сделках → откат → все 10 вернулись; события сделки записаны с автором «кто откатил».
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/history/bulk-undo/bulk-undo.test.ts` exit 0 · mac - · 9e5989cfa0bfb3f109c17690c7742677720aecb1
 - [ ] Тест: снятие архива упирается в `deal_one_open_per_contact` (после архива у контакта появилась новая открытая сделка в той же воронке) — эта сделка пропущена с причиной, остальные вернулись.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/history/bulk-undo/bulk-undo.test.ts` exit 0 · mac - · 9e5989cfa0bfb3f109c17690c7742677720aecb1
 - [ ] Тест: восстановление из корзины сделки, окончательно удалённой после операции, — «остаточно видалено».
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/history/bulk-undo/bulk-undo.test.ts` exit 0 · mac - · 9e5989cfa0bfb3f109c17690c7742677720aecb1
 - [ ] Тест: операция, остановленная с ошибкой на половине, откатывает только сделанное.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/history/bulk-undo/bulk-undo.test.ts` exit 0 · mac - · 9e5989cfa0bfb3f109c17690c7742677720aecb1
 - [ ] Тест прав: инициатор и администратор откатывают; другой менеджер — `403`; список не-администратора — только свои операции.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/history/routes.test.ts` exit 0 · mac - · 9e5989cfa0bfb3f109c17690c7742677720aecb1
 - [ ] Тест: ключ API на `/api/v1/history/**` — `403 API_KEY_NOT_ALLOWED`.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/history/routes.test.ts` exit 0 · mac - · 9e5989cfa0bfb3f109c17690c7742677720aecb1
 - [ ] `pnpm verify` зелёный.
 
 Проверка: нужна линза безопасности (`security`) — права на откат чужой операции.
