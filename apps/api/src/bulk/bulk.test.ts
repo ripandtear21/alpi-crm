@@ -138,6 +138,7 @@ describe('массовые операции', () => {
       // Без повторов: задача, провалившая попытку, сразу уходит в очередь мёртвых задач.
       bulkRetryLimit: 0,
       pollingIntervalSeconds: 0.5,
+      schedule: false,
     })
     app = createApp({
       auth: h.auth,

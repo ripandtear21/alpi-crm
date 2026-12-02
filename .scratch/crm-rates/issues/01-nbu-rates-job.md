@@ -23,6 +23,8 @@ Source: .scratch/crm-build/issues/08-payments-epic-scope.md (Ответы вла
 - `apps/api/src/rates/**` — новое: загрузка, сохранение, `rateOn`, тесты
 - `apps/api/src/jobs/jobs.ts` — очередь, обработчик, расписание (`QUEUES` — строка 85, `boss.schedule` — 346-352)
 - `apps/api/src/jobs/jobs.test.ts` — очередь в списке зарегистрированных
+- `packages/db/src/project-isolation.test.ts` — новая миграция и таблица в жёстких списках миграций, таблиц и отката (добавлено оркестратором после ранней проверки)
+- `apps/api/src/bulk/bulk.test.ts` — `schedule: false` у `startJobs`: расписание `rates-nbu` не должно ходить в настоящий НБУ из теста (добавлено оркестратором после ранней проверки)
 
 ## Done when
 
@@ -34,3 +36,8 @@ Source: .scratch/crm-build/issues/08-payments-epic-scope.md (Ответы вла
 - [ ] `pnpm verify` зелёный.
 
 ## Результат
+
+- Таблица `exchange_rate` — миграция `packages/db/migrations/0035_exchange_rate.ts`, тип `ExchangeRateTable` в `packages/db/src/schema.ts`.
+- Модуль `apps/api/src/rates/`: `nbu.ts` (`fetchNbuRates`, таймаут `NBU_TIMEOUT_MS` = 10 000 мс), `store.ts` (`saveRates`, `rateOn`), `dates.ts` (`todayIn`, `addDays`), `load.ts` (`loadNbuRates`, окно догрузки, `NBU_BACKFILL_DAYS` = 30). Начало окна — день после последней строки `nbu` той валюты, что отстаёт: если на завтра пришёл только EUR, следующий запуск запросит завтра снова.
+- Задача `rates-nbu` в `apps/api/src/jobs/jobs.ts`: два расписания одной очереди с ключами `afternoon` (`30 16 * * *`) и `morning` (`0 9 * * *`) по `Europe/Kyiv`; повторов 3 через 15 минут. Ошибка несёт валюту, дату и код ответа НБУ, без тела ответа.
+- Мутант (проверено 2026-12-02, один прогон): в `apps/api/src/rates/store.ts:59` `.where('rate_date', '<=', date)` заменено на `'='` — `pnpm vitest run apps/api/src/rates/rates.test.ts` завершился с кодом 1: упал ровно тест «курсы на пятницу, нет на субботу и воскресенье…» (`AssertionError: expected null to deeply equal { rate: 47.1234, … }` — суббота без строки). Остальные 10 тестов файла зелёные; мутант откачен.

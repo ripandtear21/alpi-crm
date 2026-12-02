@@ -38,6 +38,17 @@ describe('миграция 0035_exchange_rate', () => {
     return rows.map((r) => r.grant)
   }
 
+  /** Права alpi_app на столбцы схемы public: «таблица.столбец: ПРАВО» по порядку. */
+  async function appColumnGrants(): Promise<string[]> {
+    const { rows } = await sql<{ grant: string }>`
+      select table_name || '.' || column_name || ': ' || privilege_type as grant
+      from information_schema.role_column_grants
+      where table_schema = 'public' and grantee = 'alpi_app'
+      order by 1
+    `.execute(db)
+    return rows.map((r) => r.grant)
+  }
+
   const tableExists = async () =>
     (
       await sql<{
@@ -49,6 +60,8 @@ describe('миграция 0035_exchange_rate', () => {
     const toBefore = await createMigrator(db).migrateTo(BEFORE)
     expect(toBefore.error).toBeUndefined()
     const grantsBefore = await appGrants()
+    const columnGrantsBefore = await appColumnGrants()
+    expect(columnGrantsBefore.length).toBeGreaterThan(0)
     expect(await tableExists()).toBeNull()
 
     const up = await createMigrator(db).migrateTo(THIS)
@@ -65,6 +78,12 @@ describe('миграция 0035_exchange_rate', () => {
       'exchange_rate: UPDATE',
     ])
     expect(grantsBefore.filter((g) => !grantsAfter.includes(g))).toEqual([])
+    // Права на столбцы: новые — только у столбцов exchange_rate, прежние на месте.
+    const columnGrantsAfter = await appColumnGrants()
+    const columnAdded = columnGrantsAfter.filter((g) => !columnGrantsBefore.includes(g))
+    expect(columnAdded.length).toBeGreaterThan(0)
+    expect(columnAdded.filter((g) => !g.startsWith('exchange_rate.'))).toEqual([])
+    expect(columnGrantsBefore.filter((g) => !columnGrantsAfter.includes(g))).toEqual([])
 
     const down = await createMigrator(db).migrateTo(BEFORE)
     expect(down.error).toBeUndefined()
@@ -73,6 +92,7 @@ describe('миграция 0035_exchange_rate', () => {
     ])
     expect(await tableExists()).toBeNull()
     expect(await appGrants()).toEqual(grantsBefore)
+    expect(await appColumnGrants()).toEqual(columnGrantsBefore)
 
     const again = await createMigrator(db).migrateTo(THIS)
     expect(again.error).toBeUndefined()

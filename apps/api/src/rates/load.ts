@@ -1,6 +1,8 @@
 import type { Database } from '@alpi/db'
-import type { Kysely } from 'kysely'
-import type { IsoDate } from './dates.ts'
+import { type Kysely, sql } from 'kysely'
+import { addDays, type IsoDate } from './dates.ts'
+import { fetchNbuRates, RATE_CURRENCIES } from './nbu.ts'
+import { saveRates } from './store.ts'
 
 // Догрузка курсов НБУ фоновой задачей rates-nbu (тикет crm-rates/01; apps/api/src/jobs/jobs.ts).
 // Окно — от даты после последней строки 'nbu' (по той валюте, что отстаёт) или от 30 дней назад,
@@ -33,7 +35,31 @@ export async function loadNbuRates(
   db: Kysely<Database>,
   options: LoadNbuRatesOptions,
 ): Promise<LoadNbuRatesResult> {
-  void db
-  void options
-  throw new Error('not implemented')
+  const last = await db
+    .selectFrom('exchange_rate')
+    .select(['currency', sql<string>`to_char(max(rate_date), 'YYYY-MM-DD')`.as('day')])
+    .where('source', '=', 'nbu')
+    .groupBy('currency')
+    .execute()
+  const lastByCurrency = new Map(last.map((r) => [r.currency, r.day]))
+  const starts = RATE_CURRENCIES.map((currency) => {
+    const day = lastByCurrency.get(currency)
+    return day === undefined ? addDays(options.today, -NBU_BACKFILL_DAYS) : addDays(day, 1)
+  }).sort()
+  const to = addDays(options.today, 1)
+
+  const dates: IsoDate[] = []
+  let saved = 0
+  for (let date = starts[0] ?? to; date <= to; date = addDays(date, 1)) {
+    const rates = await fetchNbuRates(date, {
+      fetch: options.fetch,
+      ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+      ...(options.signal === undefined ? {} : { signal: options.signal }),
+    })
+    // Каждая дата — сразу в базу: повтор после сбоя продолжит с первой несохранённой.
+    await saveRates(db, rates)
+    dates.push(date)
+    saved += rates.length
+  }
+  return { dates, saved }
 }

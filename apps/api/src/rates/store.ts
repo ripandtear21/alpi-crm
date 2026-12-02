@@ -1,5 +1,5 @@
 import type { Database } from '@alpi/db'
-import type { Kysely } from 'kysely'
+import { type Kysely, sql } from 'kysely'
 import type { IsoDate } from './dates.ts'
 import type { NbuRate, RateCurrency } from './nbu.ts'
 
@@ -20,9 +20,25 @@ export interface RateOnDate {
  * `source = 'nbu'` (НБУ может уточнить курс; выдуманная строка seed заменяется настоящей).
  */
 export async function saveRates(db: Kysely<Database>, rates: readonly NbuRate[]): Promise<void> {
-  void db
-  void rates
-  throw new Error('not implemented')
+  if (rates.length === 0) return
+  await db
+    .insertInto('exchange_rate')
+    .values(
+      rates.map((r) => ({
+        rate_date: r.rateDate,
+        currency: r.currency,
+        rate: r.rate,
+        source: 'nbu' as const,
+      })),
+    )
+    .onConflict((oc) =>
+      oc.columns(['rate_date', 'currency']).doUpdateSet({
+        rate: (eb) => eb.ref('excluded.rate'),
+        source: 'nbu',
+        fetched_at: sql<Date>`now()`,
+      }),
+    )
+    .execute()
 }
 
 /**
@@ -35,8 +51,14 @@ export async function rateOn(
   currency: RateQueryCurrency,
   date: IsoDate,
 ): Promise<RateOnDate | null> {
-  void db
-  void currency
-  void date
-  throw new Error('not implemented')
+  if (currency === 'UAH') return { rate: 1, rateDate: date }
+  const row = await db
+    .selectFrom('exchange_rate')
+    .select([sql<string>`to_char(rate_date, 'YYYY-MM-DD')`.as('day'), 'rate'])
+    .where('currency', '=', currency)
+    .where('rate_date', '<=', date)
+    .orderBy('rate_date', 'desc')
+    .limit(1)
+    .executeTakeFirst()
+  return row ? { rate: Number(row.rate), rateDate: row.day } : null
 }

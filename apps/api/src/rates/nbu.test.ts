@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
-import { describe, expect, it } from 'vitest'
-import { fetchNbuRates, NBU_EXCHANGE_URL } from './nbu.ts'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { fetchNbuRates, NBU_EXCHANGE_URL, NBU_TIMEOUT_MS } from './nbu.ts'
 
 // Разбор ответа НБУ (тикет crm-rates/01). Сеть не ходит: fetch подменён, ответы — записанные
 // образцы формата НБУ с выдуманными числами (fixtures/).
@@ -60,20 +60,42 @@ describe('fetchNbuRates', () => {
     expect(String((error as Error).message)).not.toMatch(/secret-body/)
   })
 
-  it('таймаут — исключение: запрос, который не отвечает, обрывается', async () => {
-    let aborted = false
+  /** fetch, который не отвечает, пока его не оборвут; `aborted` — оборван ли. */
+  function silentFetch() {
+    const state = { aborted: false }
     const fetch = ((_input: string | URL | Request, init?: RequestInit) =>
       new Promise<Response>((_resolve, reject) => {
         init?.signal?.addEventListener('abort', () => {
-          aborted = true
+          state.aborted = true
           reject(init.signal?.reason)
         })
       })) as typeof globalThis.fetch
+    return { fetch, state }
+  }
 
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('таймаут — исключение: запрос, который не отвечает, обрывается', async () => {
+    const { fetch, state } = silentFetch()
     await expect(fetchNbuRates('2026-11-27', { fetch, timeoutMs: 50 })).rejects.toThrow(
       /НБУ не ответил/,
     )
-    expect(aborted).toBe(true)
+    expect(state.aborted).toBe(true)
+  })
+
+  it('таймаут по умолчанию — 10 с: в 9,999 с запрос ещё ждёт, в 10 с обрывается', async () => {
+    expect(NBU_TIMEOUT_MS).toBe(10_000)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { fetch, state } = silentFetch()
+    const result = fetchNbuRates('2026-11-27', { fetch }).catch((e: unknown) => e)
+
+    await vi.advanceTimersByTimeAsync(9_999)
+    expect(state.aborted).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(state.aborted).toBe(true)
+    expect(String(await result)).toMatch(/НБУ не ответил за 10 с: курс EUR на 2026-11-27/)
   })
 
   it('непонятный ответ — исключение: не JSON, чужая валюта, курс не больше нуля, дата не ДД.ММ.РРРР', async () => {
