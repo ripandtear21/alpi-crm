@@ -1,7 +1,8 @@
 # История заметок: прежний текст и удаление ключом в корзину
 
 Type: task
-Status: open
+Status: claimed 2026-12-02T16:24Z
+Branch: crm-history/12
 Risk: high
 Blocked by: 11
 Source: .scratch/crm-history/spec.md («Ответы владельца (2026-12-02)», ответ 2; «Корзина заметок и файлов»); .scratch/crm-history/issues/02-notes-files-trash.md; .scratch/crm-history/issues/05-api-key-period-undo.md («Результат»)
@@ -32,15 +33,35 @@ Source: .scratch/crm-history/spec.md («Ответы владельца (2026-12
 ## Done when
 
 - [ ] Тест: ключ правит текст своей заметки — в истории строка `text` с прежним и новым текстом, автор — ключ, операция — запрос ключа; правка по сессии строку не пишет.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/api-key.test.ts` exit 0 · mac - · 7bc42bc
 - [ ] Тест: ключ удаляет свою заметку — `204`, заметка в корзине записи (`deleted_at`, `deleted_by_api_key_id`), в ленте и списке не видна, в истории `deletedAt`; корзина показывает имя ключа.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/trash/attached.test.ts` exit 0 · mac - · 7bc42bc
 - [ ] Тест: восстановление заметки из корзины пишет `deletedAt` «время → null» с автором-пользователем.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/trash/attached.test.ts` exit 0 · mac - · 7bc42bc
 - [ ] Тест: окончательное удаление заметки из корзины, удаление по сессии и окончательное удаление сделки с заметкой стирают строки истории заметки (текста в `change_log` не остаётся); `history_operation_record` заметки остаётся.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/trash/attached.test.ts` exit 0 · mac - · 7bc42bc
 - [ ] Тест изоляции: строки истории заметки и `deleted_by_api_key_id` проекта A не видны в контексте B без фильтра в коде.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/trash/attached.test.ts` exit 0 · mac - · 7bc42bc
 - [ ] Тест миграции: `up` и `down` проходят на базе с данными; роль приложения по-прежнему не может `UPDATE` и `DELETE` на `change_log`.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/notes/migration.test.ts` exit 0 · mac - · 7bc42bc
 - [ ] Тест красный на мутанте: если правка ключом снова пишет `updatedAt` без текста, тест строки `text` падает (проверено один раз, результат записан в «Результат»).
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/api-key.test.ts -t "прежний текст в истории"` exit 1 на мутанте updatedAt, без мутанта exit 0 · mac - · 7bc42bc
 - [ ] Тест красный на мутанте: если новая миграция не создаёт триггер стирания истории заметки, тест «окончательное удаление … стирают строки истории заметки» падает — текст остаётся в `change_log` (проверено один раз, результат записан в «Результат»).
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/trash/attached.test.ts -t "текст не живёт дольше заметки"` exit 1 на мутанте без триггера, без мутанта exit 0 · mac - · 7bc42bc
 - [ ] `pnpm verify` зелёный.
+  - evidence: test-run pass · `pnpm verify` exit 0 · mac - · 94baa22a0250f021cd30c272437458f8c2a8deda
 
 Проверка: нужна линза безопасности (`security`) — текст заметок в истории, стирание истории триггером базы.
 
 ## Результат
+
+- Миграция `packages/db/migrations/0034_note_history_text.ts`. Она добавляет столбец `note.deleted_by_api_key_id`: составной внешний ключ на `api_key (project_id, id)`. Проверка `note_deleted_by_api_key_in_trash` пускает значение в столбец только у заметки в корзине и только без `deleted_by`. Это строже тикета: решено без владельца — подтвердить. Роль приложения получает `UPDATE` на столбец. Триггер `note_history_purge` (`after delete on note`) стирает строки `change_log` вида `note`. `down` убирает триггер, функцию и столбец и стирает строки истории `text`, чтобы после отката текст не пережил заметку.
+- `apps/api/src/notes/notes.ts`:
+  - правка ключом пишет `text` «прежний → новый»; если текст не изменился, строки нет;
+  - удаление ключом кладёт заметку в корзину через `trashAttached(…, { apiKeyId })` и пишет `deletedAt` `null → время`;
+  - восстановление пишет `deletedAt` «время → null» от автора запроса и обнуляет `deleted_by_api_key_id`.
+- `apps/api/src/trash/routes.ts`: для заметки, которую удалил ключ, `deletedByName` — название ключа.
+- Движок отката не менялся. В `apps/api/src/history/key-undo/key-undo.test.ts` заметка, которую ключ создал и удалил, пока ждёт `TRASHED_AFTER` с пометкой «временно, чинит тикет 13».
+- Комментарий `NOTE_UNDO_BASE` в `apps/api/src/history/key-undo/parts.ts` («прежний текст не хранится») устарел. Файл не в списке тикета, его правит тикет 13.
+- Мутант пункта 7: в `updateNote` вместо строки `text` снова пишется `updatedAt` без текста. Тест `apps/api/src/deals/api-key.test.ts` «ключ правит текст своей заметки…» падает: `expected [ { field: 'updatedAt', … } ] to deeply equal [ { field: 'text', … } ]`, exit 1. Без мутанта — exit 0.
+- Мутант пункта 8: из миграции 0034 убраны `create trigger note_history_purge` и его `drop`. Падают все три теста «текст не живёт дольше заметки» в `apps/api/src/trash/attached.test.ts` — окончательное удаление из корзины, удаление по сессии, окончательное удаление сделки: `expected [ { field: 'text', … } ] to deeply equal []`, exit 1. Без мутанта — exit 0.
