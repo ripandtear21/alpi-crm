@@ -41,10 +41,17 @@ Source: .scratch/crm-build/issues/15-history-undo-epic-scope.md (Ответы в
 ## Done when
 
 - [ ] Миграция применяется на чистую базу и откатывается.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/trash/migration.test.ts packages/db/src/project-isolation.test.ts apps/api/src/history/undo/migration.test.ts` exit 0 · mac - · 32ff7d44a32e28809efa37ba58686af532353dd1
 - [ ] Тест изоляции: заметки и файлы корзины проекта A не видны в корзине и ленте B без фильтра в коде; восстановить заметку проекта A из контекста B — `404`.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/trash/attached.test.ts` exit 0 · mac - · 32ff7d44a32e28809efa37ba58686af532353dd1
 - [ ] Тест: заметка в корзине не видна в ленте и списке ключа, восстанавливается и снова видна; через 30 дней удаляется окончательно.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/trash/attached.test.ts apps/api/src/trash/wiring.test.ts` exit 0 · mac - · 32ff7d44a32e28809efa37ba58686af532353dd1
 - [ ] Тест: файл в корзине не скачивается; окончательное удаление убирает и объект хранилища.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/trash/attached.test.ts apps/api/src/trash/wiring.test.ts` exit 0 · mac - · 32ff7d44a32e28809efa37ba58686af532353dd1
 - [ ] Тест прав: без «корзина: изменять» восстановить нельзя; заметка сделки вне охвата не видна в корзине.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/trash/attached.test.ts` exit 0 · mac - · 32ff7d44a32e28809efa37ba58686af532353dd1
 - [ ] Тест: обычное удаление заметки руками и ключом стирает сразу, как раньше.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/trash/attached.test.ts` exit 0 · mac - · 32ff7d44a32e28809efa37ba58686af532353dd1
 - [ ] Экран корзины показывает заметки и файлы; тексты uk и ru; работает на 375 px.
 - [ ] `pnpm verify` зелёный.
+  - evidence: test-run pass · `pnpm verify` exit 0 · mac - · 32ff7d44a32e28809efa37ba58686af532353dd1
