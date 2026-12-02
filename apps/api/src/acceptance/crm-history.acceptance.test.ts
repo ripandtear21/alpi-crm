@@ -834,20 +834,21 @@ describe('приёмка crm-history: откат массового архива
       const preview = await json<UndoCounts>(
         await admin.api('POST', `/v1/api-keys/${key.id}/undo/preview`, { body: period }),
       )
+      const started = await json<UndoStartedResponse>(
+        await admin.api('POST', `/v1/api-keys/${key.id}/undo`, { body: period }),
+        202,
+      )
+      keyUndoId = started.undoId
+      // Отчёт — до проверок чисел: шаг 9а проверяет его строки, даже если числа здесь разошлись.
+      const report = await finishedUndo(admin, keyUndoId)
+      keyReport = report
+
       // Вернутся: созданная сделка, заметка, этап первой сделки (шаг 8), тексты двух переписанных
       // заметок и удалённая заметка (шаг 8а). Пропущены: вторая сделка и поправленный контакт
       // (шаг 8), сделка второго ключа, контакт с регистрацией и заметка, которую вернул
       // администратор (шаг 8а).
       expect(preview.records).toEqual({ reverted: 6, skipped: 5 })
       expect(preview.skipped).toMatchObject({ CHANGED_AFTER: 2, CHANGED_AFTER_CREATE: 3 })
-
-      const started = await json<UndoStartedResponse>(
-        await admin.api('POST', `/v1/api-keys/${key.id}/undo`, { body: period }),
-        202,
-      )
-      keyUndoId = started.undoId
-      const report = await finishedUndo(admin, keyUndoId)
-      keyReport = report
       expect(report).toMatchObject({ actorId: admin.id, target: { apiKeyId: key.id } })
       expect(report.counts.records).toEqual({ reverted: 6, skipped: 5 })
 

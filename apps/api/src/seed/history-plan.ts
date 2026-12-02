@@ -11,8 +11,10 @@ import type { Random } from './random.ts'
 //   архива — ручные правки части сделок (предпросмотр отката показывает пропуски), после смены
 //   этапа — тоже, и её seed сразу откатывает: готовый откат с отчётом «вернули и пропустили».
 // - Тестовый ключ API «Автоматизація (тестові дані)» и серия его запросов за последние сутки: контакты,
-//   сделки с новым контактом, заметки, смена этапа и ответственного. Потом — ручные правки части
-//   записей: откат ключа за период показывает и возврат, и пропуски.
+//   сделки с новым контактом, заметки, смена этапа и ответственного; последними — правка одной
+//   своей заметки и удаление другой (тикет crm-history/14): откат ключа за период, начатый после
+//   этих заметок, возвращает текст и заметку из корзины. Потом — ручные правки части записей:
+//   откат ключа за период показывает и возврат, и пропуски.
 //
 // Сделки операций — только из сделок плана людей и сделок (`deal-…` у контакта `contact-…`):
 // открытые, не в архиве, на первом этапе основной воронки, с ответственным (ручную правку делает
@@ -195,6 +197,10 @@ const ASSIGN_AGE_DAYS = 35
 const KEY_FIRST_HOURS_AGO = 22
 const KEY_LAST_HOURS_AGO = 2
 
+/** Новый текст заметки key-note-1 (правка ключом) и текст заметки, которую ключ потом удалит. */
+const NOTE_EDIT_TEXT = 'Автоматизація: клієнт передзвонив сам, розмову перенесено на завтра'
+const NOTE_REMOVED_TEXT = 'Автоматизація: повідомлення надіслано двічі — дубль'
+
 const NOTE_TEXTS = [
   'Автоматизація: клієнт заповнив форму на сайті, передзвонити протягом дня',
   'Автоматизація: лист із програмою курсу надіслано',
@@ -338,6 +344,14 @@ export function addHistory(project: ProjectPlan, random: Random, profile: Histor
       deal: { requestKey: 'key-deal-1' },
       text: noteText(0),
     })
+    // Её ключ удалит в конце серии.
+    requests.push({
+      key: 'key-note-removed',
+      hoursAgo: 0,
+      kind: 'note',
+      deal: { requestKey: 'key-deal-1' },
+      text: NOTE_REMOVED_TEXT,
+    })
   }
   for (const [i, deal] of keyNoted.entries()) {
     requests.push({
@@ -365,6 +379,20 @@ export function addHistory(project: ProjectPlan, random: Random, profile: Histor
       dealKey: deal.key,
       ownerKey: profile.keyOwnerTo,
     })
+  }
+  if (sizes.keyDeals > 0) {
+    // Последними: правка и удаление своих заметок (у заметок к сделке плана в маленьком проекте
+    // может не хватить сделок — заметки к первой сделке ключа).
+    requests.push(
+      {
+        key: 'key-note-edit',
+        hoursAgo: 0,
+        kind: 'note-edit',
+        noteKey: 'key-note-1',
+        text: NOTE_EDIT_TEXT,
+      },
+      { key: 'key-note-delete', hoursAgo: 0, kind: 'note-delete', noteKey: 'key-note-removed' },
+    )
   }
   // Время — равномерно от KEY_FIRST_HOURS_AGO до KEY_LAST_HOURS_AGO часов назад.
   const span = KEY_FIRST_HOURS_AGO - KEY_LAST_HOURS_AGO
