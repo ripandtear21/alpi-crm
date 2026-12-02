@@ -1,9 +1,10 @@
-import { Kysely, PostgresDialect, sql } from 'kysely'
+import { type Insertable, Kysely, PostgresDialect, sql, type Updateable } from 'kysely'
 import { NO_MIGRATIONS } from 'kysely/migration'
 import pg from 'pg'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createDb, createProject, type Database, withProject } from './index.ts'
 import { createMigrator, migrateToLatest } from './migrate.ts'
+import type { TaskTable } from './schema.ts'
 import { startTestDatabase, type TestDatabase } from './testing/index.ts'
 
 // Настоящие миграции из packages/db/migrations и row-level security на embedded PostgreSQL.
@@ -47,6 +48,40 @@ const migrationNames = [
   '0033_note_file_trash',
   '0034_note_history_text',
   '0035_exchange_rate',
+  '0036_tasks',
+]
+
+/**
+ * Ключи значков типа задачи, которые пускает task_type_icon_values (0036_tasks). Тот же список —
+ * TASK_TYPE_ICONS в packages/shared/src/tasks: @alpi/db от @alpi/shared не зависит, поэтому список
+ * повторён здесь и сверяется с проверкой таблицы.
+ */
+const TASK_TYPE_ICON_KEYS = [
+  'call',
+  'meeting',
+  'task',
+  'deadline',
+  'email',
+  'lunch',
+  'bell',
+  'tool',
+  'finish',
+  'suitcase',
+  'bubble',
+  'linegraph',
+]
+
+/** Значения task.priority, task.busy и task.result — как TASK_PRIORITIES, TASK_BUSY_VALUES, TASK_RESULTS. */
+const TASK_PRIORITY_KEYS = ['low', 'medium', 'high']
+const TASK_BUSY_KEYS = ['busy', 'free']
+const TASK_RESULT_KEYS = [
+  'connected',
+  'voicemail',
+  'no_answer',
+  'completed',
+  'rescheduled',
+  'no_show',
+  'cancelled',
 ]
 
 const tablesOfMigration = [
@@ -131,6 +166,10 @@ const tablesOfMigration = [
   'history_undo_item',
   // 0035_exchange_rate
   'exchange_rate',
+  // 0036_tasks
+  'task_type',
+  'task',
+  'task_contact',
 ]
 
 describe('схема и изоляция проектов', () => {
@@ -314,11 +353,13 @@ describe('схема и изоляция проектов', () => {
           removed.push((await note({ author_api_key_id: apiKeyId })).id)
         }
 
-        // Откат до 0021: сначала 0035–0024 (курсы НБУ, история и корзина заметок, просмотры, дубли,
-        // приём регистраций, слияния, источники, доставка событий — данных в них нет), затем 0023.
+        // Откат до 0021: сначала 0036–0024 (задачи, курсы НБУ, история и корзина заметок,
+        // просмотры, дубли, приём регистраций, слияния, источники, доставка событий — данных в них
+        // нет), затем 0023.
         const down = await createMigrator(scratch).migrateTo('0021_webhook_events')
         expect(down.error).toBeUndefined()
         expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
+          ['0036_tasks', 'Down', 'Success'],
           ['0035_exchange_rate', 'Down', 'Success'],
           ['0034_note_history_text', 'Down', 'Success'],
           ['0033_note_file_trash', 'Down', 'Success'],
@@ -361,6 +402,7 @@ describe('схема и изоляция проектов', () => {
           ['0033_note_file_trash', 'Success'],
           ['0034_note_history_text', 'Success'],
           ['0035_exchange_rate', 'Success'],
+          ['0036_tasks', 'Success'],
         ])
       } finally {
         await scratch.destroy()
@@ -518,6 +560,9 @@ describe('схема и изоляция проектов', () => {
         { table: 'role', rls: true, policies: 1 },
         { table: 'saved_filter', rls: true, policies: 1 },
         { table: 'stage', rls: true, policies: 1 },
+        { table: 'task', rls: true, policies: 1 },
+        { table: 'task_contact', rls: true, policies: 1 },
+        { table: 'task_type', rls: true, policies: 1 },
         { table: 'team', rls: true, policies: 1 },
         { table: 'webhook_delivery', rls: true, policies: 1 },
         { table: 'webhook_delivery_attempt', rls: true, policies: 1 },
@@ -823,6 +868,714 @@ describe('схема и изоляция проектов', () => {
           table,
         ).rejects.toThrow(new RegExp(`${table}_custom_object`))
       }
+    })
+  })
+
+  // Задачи (0036_tasks, тикет crm-tasks/01): типы задач, задачи и люди задачи под RLS; тип,
+  // ответственный, сделка, организация, контакт и ключ API — только своего проекта (составные
+  // внешние ключи); проверки времени, результата и значений — в самой базе.
+  describe('задачи для роли приложения', () => {
+    const taskTables = ['task_type', 'task', 'task_contact'] as const
+
+    /** Записи проекта, на которые ссылаются задачи. */
+    interface TaskWorld {
+      typeId: string
+      taskId: string
+      dealId: string
+      organizationId: string
+      contactId: string
+      apiKeyId: string
+      /** Участник только этого проекта. */
+      ownerId: string
+    }
+    const world = new Map<string, TaskWorld>()
+    const of = (projectId: string): TaskWorld => {
+      const found = world.get(projectId)
+      if (!found) throw new Error('мир задач проекта не создан')
+      return found
+    }
+
+    /** Тип, сделка, организация, контакт, ключ API, задача и её контакт — служебной ролью. */
+    async function seedTasks(projectId: string, ownerId: string, n: number): Promise<TaskWorld> {
+      const organization = await owner
+        .insertInto('organization')
+        .values({ project_id: projectId, name: 'Задачі Тов' })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      const contact = await owner
+        .insertInto('contact')
+        .values({ project_id: projectId, first_name: 'Задача', last_name: 'Вигадана' })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      const pipeline = await owner
+        .insertInto('pipeline')
+        .values({ project_id: projectId, code: 'tasks_iso', name: 'Задачі', position: 1 })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      const stage = await owner
+        .insertInto('stage')
+        .values({ project_id: projectId, pipeline_id: pipeline.id, name: 'Новий', position: 1 })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      const deal = await owner
+        .insertInto('deal')
+        .values({
+          project_id: projectId,
+          title: 'Угода із задачею',
+          pipeline_id: pipeline.id,
+          stage_id: stage.id,
+          primary_contact_id: contact.id,
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      const apiKey = await owner
+        .insertInto('api_key')
+        .values({
+          project_id: projectId,
+          name: 'Ключ задач',
+          secret_hash: String.fromCharCode(97 + n).repeat(64),
+          secret_prefix: `tasks00${n}`,
+          created_by: 'user-1',
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      const type = await owner
+        .insertInto('task_type')
+        .values({ project_id: projectId, name: 'Звонок 📞', icon: 'call', sort: 1 })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      const task = await owner
+        .insertInto('task')
+        .values({
+          project_id: projectId,
+          type_id: type.id,
+          subject: 'Подзвонити',
+          start_date: '2026-12-10',
+          start_time: '10:00',
+          end_date: '2026-12-10',
+          end_time: '10:30',
+          owner_id: ownerId,
+          deal_id: deal.id,
+          organization_id: organization.id,
+          created_by: 'user-1',
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      await owner
+        .insertInto('task_contact')
+        .values({ project_id: projectId, task_id: task.id, contact_id: contact.id })
+        .execute()
+      return {
+        typeId: type.id,
+        taskId: task.id,
+        dealId: deal.id,
+        organizationId: organization.id,
+        contactId: contact.id,
+        apiKeyId: apiKey.id,
+        ownerId,
+      }
+    }
+
+    beforeAll(async () => {
+      // Участник только проекта A (user-1 — в обоих, user-2 — только в B).
+      await owner
+        .insertInto('user')
+        .values({ id: 'task-user-a', name: 'Тільки A', email: 'task-user-a@example.test' })
+        .execute()
+      await owner
+        .insertInto('project_member')
+        .values({ project_id: projectA, user_id: 'task-user-a', role_id: adminRoleOf(projectA) })
+        .execute()
+      world.set(projectA, await seedTasks(projectA, 'task-user-a', 0))
+      world.set(projectB, await seedTasks(projectB, 'user-2', 1))
+    })
+
+    /** Задача проекта B со своими ссылками; `overrides` меняет поля. */
+    function taskOfB(overrides: Partial<Insertable<TaskTable>> = {}): Insertable<TaskTable> {
+      const b = of(projectB)
+      return {
+        project_id: projectB,
+        type_id: b.typeId,
+        subject: 'Зустріч',
+        start_date: '2026-12-11',
+        end_date: '2026-12-11',
+        owner_id: b.ownerId,
+        created_by: 'user-2',
+        ...overrides,
+      }
+    }
+
+    /** Значения, которые пускает проверка `constraint` вида `column in (...)`, по алфавиту. */
+    async function checkValues(table: string, constraint: string): Promise<string[]> {
+      const { rows } = await sql<{ definition: string }>`
+        select pg_get_constraintdef(oid) as definition from pg_constraint
+        where conname = ${constraint} and conrelid = ${`public.${table}`}::regclass
+      `.execute(owner)
+      expect(rows, constraint).toHaveLength(1)
+      return [...(rows[0]?.definition ?? '').matchAll(/'([a-z_]+)'::text/g)]
+        .map((m) => m[1] ?? '')
+        .sort()
+    }
+
+    /** Вставка задачи под ролью приложения внутри withProject(B). */
+    const insertTaskInB = (overrides: Partial<Insertable<TaskTable>> = {}) =>
+      withProject(app, projectB, (trx) =>
+        trx.insertInto('task').values(taskOfB(overrides)).returning('id').executeTakeFirstOrThrow(),
+      )
+
+    it('select * без where: внутри withProject(A) — только строки A, внутри B — только B, без проекта — ноль', async () => {
+      for (const [projectId, other] of [
+        [projectA, projectB],
+        [projectB, projectA],
+      ] as const) {
+        for (const table of taskTables) {
+          const { rows } = await withProject(app, projectId, (trx) =>
+            sql<{ project_id: string }>`select * from ${sql.table(table)}`.execute(trx),
+          )
+          expect({ table, count: rows.length }).toEqual({ table, count: 1 })
+          expect({ table, foreign: rows.filter((r) => r.project_id === other).length }).toEqual({
+            table,
+            foreign: 0,
+          })
+        }
+      }
+      for (const table of taskTables) {
+        const outside = await sql`select * from ${sql.table(table)}`.execute(app)
+        expect({ table, count: outside.rows.length }).toEqual({ table, count: 0 })
+      }
+      // Задачу A по её id в контексте B не найти.
+      const byId = await withProject(app, projectB, (trx) =>
+        trx.selectFrom('task').select('id').where('id', '=', of(projectA).taskId).execute(),
+      )
+      expect(byId).toEqual([])
+    })
+
+    it('внутри withProject(B) задача с типом, ответственным, сделкой, организацией или ключом проекта A — отказ базы', async () => {
+      const a = of(projectA)
+      const cases: [Partial<Insertable<TaskTable>>, string][] = [
+        [{ type_id: a.typeId }, 'task_type_fkey'],
+        [{ owner_id: a.ownerId }, 'task_owner_fkey'],
+        [{ deal_id: a.dealId }, 'task_deal_fkey'],
+        [{ organization_id: a.organizationId }, 'task_organization_fkey'],
+        [{ created_by: null, api_key_id: a.apiKeyId }, 'task_api_key_fkey'],
+      ]
+      for (const [overrides, constraint] of cases) {
+        await expect(insertTaskInB(overrides), constraint).rejects.toThrow(
+          new RegExp(`violates foreign key constraint "${constraint}"`),
+        )
+      }
+      // Те же поля из своего проекта принимаются.
+      const b = of(projectB)
+      await expect(
+        insertTaskInB({ deal_id: b.dealId, organization_id: b.organizationId }),
+      ).resolves.toMatchObject({ id: expect.any(String) })
+      await expect(
+        insertTaskInB({ created_by: null, api_key_id: b.apiKeyId }),
+      ).resolves.toMatchObject({ id: expect.any(String) })
+    })
+
+    it('внутри withProject(B) правка задачи на тип, ответственного, сделку, организацию или ключ корзины проекта A — отказ базы', async () => {
+      const a = of(projectA)
+      const b = of(projectB)
+      const updates: [Updateable<TaskTable>, string][] = [
+        [{ type_id: a.typeId }, 'task_type_fkey'],
+        [{ owner_id: a.ownerId }, 'task_owner_fkey'],
+        [{ deal_id: a.dealId }, 'task_deal_fkey'],
+        [{ organization_id: a.organizationId }, 'task_organization_fkey'],
+        [
+          { deleted_at: new Date(), deleted_by_api_key_id: a.apiKeyId },
+          'task_deleted_by_api_key_fkey',
+        ],
+      ]
+      for (const [set, constraint] of updates) {
+        await expect(
+          withProject(app, projectB, (trx) =>
+            trx.updateTable('task').set(set).where('id', '=', b.taskId).execute(),
+          ),
+          constraint,
+        ).rejects.toThrow(new RegExp(`violates foreign key constraint "${constraint}"`))
+      }
+      // Ключ своего проекта в корзине принимается.
+      const trashed = await insertTaskInB({ subject: 'У кошик' })
+      await withProject(app, projectB, (trx) =>
+        trx
+          .updateTable('task')
+          .set({ deleted_at: new Date(), deleted_by_api_key_id: b.apiKeyId })
+          .where('id', '=', trashed.id)
+          .execute(),
+      )
+      const inTrash = await owner
+        .selectFrom('task')
+        .select('deleted_by_api_key_id')
+        .where('id', '=', trashed.id)
+        .executeTakeFirstOrThrow()
+      expect(inTrash.deleted_by_api_key_id).toBe(b.apiKeyId)
+    })
+
+    it('task_contact: повтор пары (задача, контакт) — отказ первичного ключа', async () => {
+      const b = of(projectB)
+      await expect(
+        withProject(app, projectB, (trx) =>
+          trx
+            .insertInto('task_contact')
+            .values({ project_id: projectB, task_id: b.taskId, contact_id: b.contactId })
+            .execute(),
+        ),
+      ).rejects.toThrow(/duplicate key value violates unique constraint "task_contact_pkey"/)
+    })
+
+    it('task_contact: контакт проекта A к задаче B и задача A под проектом B — отказ базы', async () => {
+      const a = of(projectA)
+      const b = of(projectB)
+      await expect(
+        withProject(app, projectB, (trx) =>
+          trx
+            .insertInto('task_contact')
+            .values({ project_id: projectB, task_id: b.taskId, contact_id: a.contactId })
+            .execute(),
+        ),
+      ).rejects.toThrow(/violates foreign key constraint "task_contact_contact_fkey"/)
+      await expect(
+        withProject(app, projectB, (trx) =>
+          trx
+            .insertInto('task_contact')
+            .values({ project_id: projectB, task_id: a.taskId, contact_id: b.contactId })
+            .execute(),
+        ),
+      ).rejects.toThrow(/violates foreign key constraint "task_contact_task_fkey"/)
+    })
+
+    it('внутри withProject(A) нельзя записать строку задач в проект B; чужие строки не меняются и не удаляются', async () => {
+      const b = of(projectB)
+      await expect(
+        withProject(app, projectA, (trx) =>
+          trx
+            .insertInto('task_type')
+            .values({ project_id: projectB, name: 'Чужий', icon: 'task' })
+            .execute(),
+        ),
+      ).rejects.toThrow(/row-level security/)
+      await expect(
+        withProject(app, projectA, (trx) => trx.insertInto('task').values(taskOfB()).execute()),
+      ).rejects.toThrow(/row-level security/)
+      await expect(
+        withProject(app, projectA, (trx) =>
+          trx
+            .insertInto('task_contact')
+            .values({ project_id: projectB, task_id: b.taskId, contact_id: b.contactId })
+            .execute(),
+        ),
+      ).rejects.toThrow(/row-level security/)
+
+      const touched = await withProject(app, projectA, async (trx) => ({
+        updated: (
+          await trx
+            .updateTable('task')
+            .set({ subject: 'Чуже' })
+            .where('id', '=', b.taskId)
+            .executeTakeFirst()
+        ).numUpdatedRows,
+        deleted: (await trx.deleteFrom('task').where('id', '=', b.taskId).executeTakeFirst())
+          .numDeletedRows,
+        unlinked: (
+          await trx.deleteFrom('task_contact').where('task_id', '=', b.taskId).executeTakeFirst()
+        ).numDeletedRows,
+      }))
+      expect(touched).toEqual({ updated: 0n, deleted: 0n, unlinked: 0n })
+      const kept = await owner
+        .selectFrom('task')
+        .select('subject')
+        .where('id', '=', b.taskId)
+        .executeTakeFirstOrThrow()
+      expect(kept.subject).toBe('Подзвонити')
+    })
+
+    it('проверки задачи: конец раньше начала, end_time без start_time, result у невыполненной, чужие значения — отказ базы', async () => {
+      const refused: [string, Partial<Insertable<TaskTable>>, string][] = [
+        [
+          'конец днём раньше',
+          { start_date: '2026-12-11', end_date: '2026-12-10' },
+          'task_end_after_start',
+        ],
+        [
+          'конец раньше в тот же день',
+          { start_time: '10:00', end_time: '09:59' },
+          'task_end_after_start',
+        ],
+        ['end_time без start_time', { end_time: '10:00' }, 'task_end_time_needs_start_time'],
+        ['result у невыполненной', { result: 'connected' }, 'task_result_only_done'],
+        ['done_by у невыполненной', { done_by: 'user-2' }, 'task_done_by_only_done'],
+        ['неизвестный priority', { priority: 'urgent' }, 'task_priority_values'],
+        ['неизвестный busy', { busy: 'maybe' }, 'task_busy_values'],
+        [
+          'неизвестный result',
+          { done_at: '2026-12-11T10:00:00Z', result: 'won' },
+          'task_result_values',
+        ],
+        ['пустая тема', { subject: '   ' }, 'task_subject_valid'],
+        ['тема длиннее 255', { subject: 'т'.repeat(256) }, 'task_subject_valid'],
+        ['ни пользователя, ни ключа', { created_by: null }, 'task_one_creator'],
+        ['и пользователь, и ключ', { api_key_id: of(projectB).apiKeyId }, 'task_one_creator'],
+      ]
+      for (const [why, overrides, constraint] of refused) {
+        await expect(insertTaskInB(overrides), why).rejects.toThrow(
+          new RegExp(`violates check constraint "${constraint}"`),
+        )
+      }
+      // Кто положил в корзину — только у задачи в корзине и не вместе: пользователь или ключ.
+      // Вставить эти столбцы роль приложения не может, поэтому проверки — правкой.
+      const target = await insertTaskInB({ subject: 'Корзина' })
+      const trashUpdates: [string, Updateable<TaskTable>, string][] = [
+        ['удалил — вне корзины', { deleted_by: 'user-2' }, 'task_deleted_by_in_trash'],
+        [
+          'удалил ключ — вне корзины',
+          { deleted_by_api_key_id: of(projectB).apiKeyId },
+          'task_deleted_by_api_key_in_trash',
+        ],
+        [
+          'удалили и пользователь, и ключ',
+          {
+            deleted_at: new Date(),
+            deleted_by: 'user-2',
+            deleted_by_api_key_id: of(projectB).apiKeyId,
+          },
+          'task_deleted_by_api_key_in_trash',
+        ],
+      ]
+      for (const [why, set, constraint] of trashUpdates) {
+        await expect(
+          withProject(app, projectB, (trx) =>
+            trx.updateTable('task').set(set).where('id', '=', target.id).execute(),
+          ),
+          why,
+        ).rejects.toThrow(new RegExp(`violates check constraint "${constraint}"`))
+      }
+
+      // Граничные случаи, которые база принимает.
+      const accepted: [string, Partial<Insertable<TaskTable>>][] = [
+        ['на день без времени', {}],
+        ['со временем начала без конца', { start_time: '09:00' }],
+        ['нулевой длительности', { start_time: '09:00', end_time: '09:00' }],
+        [
+          'на несколько дней, конец по часам раньше начала',
+          {
+            start_date: '2026-12-11',
+            start_time: '18:00',
+            end_date: '2026-12-12',
+            end_time: '09:00',
+          },
+        ],
+        [
+          'выполненная с результатом и важностью',
+          {
+            done_at: '2026-12-11T10:00:00Z',
+            done_by: 'user-2',
+            result: 'no_answer',
+            priority: 'high',
+            busy: 'free',
+          },
+        ],
+        ['тема ровно 255', { subject: 'т'.repeat(255) }],
+      ]
+      for (const [why, overrides] of accepted) {
+        await expect(insertTaskInB(overrides), why).resolves.toMatchObject({
+          id: expect.any(String),
+        })
+      }
+      // Каждое значение списков принимается, и проверки пускают ровно эти списки — не больше.
+      for (const priority of TASK_PRIORITY_KEYS) {
+        await expect(insertTaskInB({ priority }), priority).resolves.toMatchObject({
+          id: expect.any(String),
+        })
+      }
+      for (const busy of TASK_BUSY_KEYS) {
+        await expect(insertTaskInB({ busy }), busy).resolves.toMatchObject({
+          id: expect.any(String),
+        })
+      }
+      for (const result of TASK_RESULT_KEYS) {
+        await expect(
+          insertTaskInB({ done_at: '2026-12-11T10:00:00Z', result }),
+          result,
+        ).resolves.toMatchObject({ id: expect.any(String) })
+      }
+      expect(await checkValues('task', 'task_priority_values')).toEqual(
+        [...TASK_PRIORITY_KEYS].sort(),
+      )
+      expect(await checkValues('task', 'task_busy_values')).toEqual([...TASK_BUSY_KEYS].sort())
+      expect(await checkValues('task', 'task_result_values')).toEqual([...TASK_RESULT_KEYS].sort())
+
+      const fresh = await withProject(app, projectB, async (trx) => {
+        const { id } = await trx
+          .insertInto('task')
+          .values(taskOfB())
+          .returning('id')
+          .executeTakeFirstOrThrow()
+        return trx
+          .selectFrom('task')
+          .select(['busy', 'priority', 'result', 'done_at', 'deleted_at'])
+          .where('id', '=', id)
+          .executeTakeFirstOrThrow()
+      })
+      expect(fresh).toEqual({
+        busy: 'busy',
+        priority: null,
+        result: null,
+        done_at: null,
+        deleted_at: null,
+      })
+    })
+
+    it('проверки типа задачи: название 1–80, значок из набора, название уникально среди неархивных проекта', async () => {
+      const insertType = (projectId: string, name: string, icon = 'task') =>
+        withProject(app, projectId, (trx) =>
+          trx
+            .insertInto('task_type')
+            .values({ project_id: projectId, name, icon })
+            .returning('id')
+            .executeTakeFirstOrThrow(),
+        )
+      await expect(insertType(projectB, '  ')).rejects.toThrow(
+        /violates check constraint "task_type_name_valid"/,
+      )
+      await expect(insertType(projectB, 'н'.repeat(81))).rejects.toThrow(
+        /violates check constraint "task_type_name_valid"/,
+      )
+      await expect(insertType(projectB, 'н'.repeat(80))).resolves.toMatchObject({
+        id: expect.any(String),
+      })
+      await expect(insertType(projectB, 'Обід', 'pizza')).rejects.toThrow(
+        /violates check constraint "task_type_icon_values"/,
+      )
+      // Проверка пускает ровно этот набор ключей — не больше.
+      expect(await checkValues('task_type', 'task_type_icon_values')).toEqual(
+        [...TASK_TYPE_ICON_KEYS].sort(),
+      )
+      for (const icon of TASK_TYPE_ICON_KEYS) {
+        await expect(insertType(projectB, `Значок ${icon}`, icon), icon).resolves.toMatchObject({
+          id: expect.any(String),
+        })
+      }
+
+      // Дубль действующего названия (без учёта регистра) — отказ; в другом проекте — можно.
+      await expect(insertType(projectB, 'звонок 📞')).rejects.toThrow(
+        /duplicate key value violates unique constraint "task_type_name_active"/,
+      )
+      await expect(insertType(projectA, 'Дожим')).resolves.toMatchObject({ id: expect.any(String) })
+      await expect(insertType(projectB, 'Дожим')).resolves.toMatchObject({ id: expect.any(String) })
+      // После архива название свободно.
+      await withProject(app, projectB, (trx) =>
+        trx
+          .updateTable('task_type')
+          .set({ archived_at: new Date() })
+          .where('name', '=', 'Дожим')
+          .execute(),
+      )
+      await expect(insertType(projectB, 'Дожим')).resolves.toMatchObject({ id: expect.any(String) })
+    })
+
+    it("change_log принимает entity_type 'task'; удаление задачи стирает её историю, и только её", async () => {
+      const b = of(projectB)
+      const removed = await insertTaskInB({ subject: 'Видалити' })
+      const log = (entityId: string) =>
+        withProject(app, projectB, (trx) =>
+          trx
+            .insertInto('change_log')
+            .values({
+              project_id: projectB,
+              actor_id: 'user-2',
+              entity_type: 'task',
+              entity_id: entityId,
+              field: 'subject',
+              before: JSON.stringify(null),
+              after: JSON.stringify('Видалити'),
+            })
+            .execute(),
+        )
+      await log(removed.id)
+      await log(b.taskId)
+      const historyOf = async (entityId: string) =>
+        (
+          await owner
+            .selectFrom('change_log')
+            .select('field')
+            .where('entity_type', '=', 'task')
+            .where('entity_id', '=', entityId)
+            .execute()
+        ).length
+      expect(await historyOf(removed.id)).toBe(1)
+
+      await withProject(app, projectB, (trx) =>
+        trx.deleteFrom('task').where('id', '=', removed.id).execute(),
+      )
+      expect(await historyOf(removed.id)).toBe(0)
+      expect(await historyOf(b.taskId)).toBe(1)
+    })
+
+    it('окончательное удаление сделки уносит её задачи с их людьми; организации и контакта — только отвязывает', async () => {
+      const b = of(projectB)
+      // Отдельная сделка со своей задачей: общий мир проекта B не трогаем.
+      const deal = await owner
+        .selectFrom('deal')
+        .select(['pipeline_id', 'stage_id', 'primary_contact_id'])
+        .where('id', '=', b.dealId)
+        .executeTakeFirstOrThrow()
+      const contact = await owner
+        .insertInto('contact')
+        .values({ project_id: projectB, first_name: 'Тимчасовий' })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      const organization = await owner
+        .insertInto('organization')
+        .values({ project_id: projectB, name: 'Тимчасова' })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      const doomedDeal = await owner
+        .insertInto('deal')
+        .values({
+          project_id: projectB,
+          title: 'Угода на видалення',
+          pipeline_id: deal.pipeline_id,
+          stage_id: deal.stage_id,
+          primary_contact_id: contact.id,
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      const ofDeal = await insertTaskInB({ deal_id: doomedDeal.id })
+      const ofOrganization = await insertTaskInB({ organization_id: organization.id })
+      await owner
+        .insertInto('task_contact')
+        .values([
+          { project_id: projectB, task_id: ofDeal.id, contact_id: b.contactId },
+          { project_id: projectB, task_id: ofOrganization.id, contact_id: contact.id },
+        ])
+        .execute()
+
+      await owner.deleteFrom('deal').where('id', '=', doomedDeal.id).execute()
+      await owner.deleteFrom('organization').where('id', '=', organization.id).execute()
+      await owner.deleteFrom('contact').where('id', '=', contact.id).execute()
+
+      const left = await owner
+        .selectFrom('task')
+        .select(['id', 'organization_id'])
+        .where('id', 'in', [ofDeal.id, ofOrganization.id])
+        .execute()
+      expect(left).toEqual([{ id: ofOrganization.id, organization_id: null }])
+      const links = await owner
+        .selectFrom('task_contact')
+        .select('task_id')
+        .where('task_id', 'in', [ofDeal.id, ofOrganization.id])
+        .execute()
+      expect(links).toEqual([])
+    })
+
+    it('права роли приложения: тип — без удаления, задача — вставка и правка по списку столбцов, люди задачи — заменяются', async () => {
+      const tableGrants = async (table: string) =>
+        (
+          await sql<{ privilege: string }>`
+            select p.privilege_type as privilege
+            from pg_class c, aclexplode(c.relacl) p
+            where c.oid = ${`public.${table}`}::regclass and p.grantee = 'alpi_app'::regrole
+          `.execute(owner)
+        ).rows
+          .map((r) => r.privilege)
+          .sort()
+      const columnGrants = async (table: string) =>
+        (
+          await sql<{ grant: string }>`
+            select a.attname || ': ' || p.privilege_type as grant
+            from pg_attribute a, aclexplode(a.attacl) p
+            where a.attrelid = ${`public.${table}`}::regclass and p.grantee = 'alpi_app'::regrole
+          `.execute(owner)
+        ).rows
+          .map((r) => r.grant)
+          .sort()
+      const grantsOf = (privilege: string, columns: string[]) =>
+        columns.map((column) => `${column}: ${privilege}`)
+
+      expect(await tableGrants('task_type')).toEqual(['SELECT'])
+      expect(await columnGrants('task_type')).toEqual(
+        [
+          ...grantsOf('INSERT', ['project_id', 'name', 'icon', 'sort']),
+          ...grantsOf('UPDATE', ['name', 'icon', 'sort', 'archived_at']),
+        ].sort(),
+      )
+
+      const taskData = [
+        'type_id',
+        'subject',
+        'start_date',
+        'start_time',
+        'end_date',
+        'end_time',
+        'priority',
+        'busy',
+        'note',
+        'owner_id',
+        'deal_id',
+        'organization_id',
+        'done_at',
+        'done_by',
+        'result',
+      ]
+      expect(await tableGrants('task')).toEqual(['DELETE', 'SELECT'])
+      expect(await columnGrants('task')).toEqual(
+        [
+          ...grantsOf('INSERT', ['project_id', ...taskData, 'created_by', 'api_key_id']),
+          ...grantsOf('UPDATE', [
+            ...taskData,
+            'updated_at',
+            'deleted_at',
+            'deleted_by',
+            'deleted_by_api_key_id',
+          ]),
+        ].sort(),
+      )
+
+      expect(await tableGrants('task_contact')).toEqual(['DELETE', 'INSERT', 'SELECT'])
+      expect(await columnGrants('task_contact')).toEqual([])
+
+      // Сменить id, проект или автора задачи роль приложения не может.
+      for (const set of [
+        { project_id: projectA },
+        { created_by: 'user-1' },
+        { created_at: new Date() },
+      ] as const) {
+        await expect(
+          withProject(app, projectB, (trx) =>
+            sql`update task set ${sql.ref(Object.keys(set)[0] ?? '')} = ${Object.values(set)[0]}`.execute(
+              trx,
+            ),
+          ),
+        ).rejects.toThrow(/permission denied for table task/)
+      }
+    })
+
+    it('индексы: задачи ответственного по дате, открытые задачи сделки, корзина, задачи контакта', async () => {
+      const { rows } = await sql<{ name: string; definition: string }>`
+        select indexname as name, indexdef as definition from pg_indexes
+        where schemaname = 'public' and tablename in ('task', 'task_contact')
+          and indexname in (
+            'task_owner_start_idx', 'task_deal_open_idx', 'task_trash_idx', 'task_contact_contact_idx'
+          )
+        order by indexname
+      `.execute(owner)
+      expect(rows.map((r) => r.name)).toEqual([
+        'task_contact_contact_idx',
+        'task_deal_open_idx',
+        'task_owner_start_idx',
+        'task_trash_idx',
+      ])
+      const definition = (name: string) => rows.find((r) => r.name === name)?.definition ?? ''
+      expect(definition('task_owner_start_idx')).toMatch(/\(project_id, owner_id, start_date\)$/)
+      expect(definition('task_deal_open_idx')).toMatch(
+        /\(project_id, deal_id\) WHERE \(\(done_at IS NULL\) AND \(deleted_at IS NULL\)\)$/,
+      )
+      expect(definition('task_contact_contact_idx')).toMatch(/\(project_id, contact_id\)$/)
+      // Корзина — как note_trash_idx (0033_note_file_trash).
+      expect(definition('task_trash_idx')).toMatch(
+        /\(project_id, deleted_at DESC, id DESC\) WHERE \(deleted_at IS NOT NULL\)$/,
+      )
     })
   })
 
