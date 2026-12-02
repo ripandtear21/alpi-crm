@@ -1,7 +1,8 @@
 # Приёмка: откат массового архива с ручной правкой и откат ключа за период
 
 Type: task
-Status: claimed 2026-12-02T10:49Z
+Status: done 2026-12-02T11:29Z
+PR: #74
 Branch: crm-history/10
 Blocked by: 01, 02, 03, 04, 05, 06, 07, 08, 09
 Source: .scratch/crm-build/issues/15-history-undo-epic-scope.md (Ответы владельца (2026-12-02), пункт 10); .scratch/crm-history/spec.md («Приёмка владельцем»); .scratch/crm-intake/issues/11-acceptance-e2e.md (образец)
@@ -38,14 +39,21 @@ Source: .scratch/crm-build/issues/15-history-undo-epic-scope.md (Ответы в
 
 - [ ] Автотест проходит локально все 10 шагов; вывод с кодом выхода приложен к отчёту.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/acceptance/crm-history.acceptance.test.ts` exit 0 · mac - · 30cf0446ba34f9f583cb9c157a5c470465d5e16d
+  - evidence: review pass · PR #74 · - - · a6d8635e377b7c7bfce371ca487fe4cef80bfbc8
 - [ ] `pnpm e2e` проходит прогон экранов локально; вывод с кодом выхода приложен к отчёту.
   - evidence: test-run pass · `pnpm e2e` exit 0 · mac - · 30cf0446ba34f9f583cb9c157a5c470465d5e16d
+  - evidence: review pass · PR #74 · - - · a6d8635e377b7c7bfce371ca487fe4cef80bfbc8
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/46869172217 · ci - · a6d8635e377b7c7bfce371ca487fe4cef80bfbc8
 - [ ] Тест падает, если сломать защиту: если откат перестаёт проверять правки после операции, шаг 4 становится красным; если откат ключа удаляет изменённую после создания запись, шаг 9 становится красным (проверено один раз, результат записан в отчёт).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/acceptance/crm-history.acceptance.test.ts` exit 1 on both mutants of engine.ts, see Результат · mac - · 30cf0446ba34f9f583cb9c157a5c470465d5e16d
+  - evidence: review pass · PR #74 · - - · a6d8635e377b7c7bfce371ca487fe4cef80bfbc8
 - [ ] Задание CI зелёное на ветке (ссылка на запуск).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/46869172217 · ci - · a6d8635e377b7c7bfce371ca487fe4cef80bfbc8
 - [ ] (manual) Владелец прошёл сценарий руками на `pnpm seed` с запросами ключа через `curl` или n8n и подтвердил приёмку (отметка с датой в этом тикете).
 - [ ] `pnpm verify` зелёный.
   - evidence: test-run pass · `pnpm verify` exit 0 · mac - · 30cf0446ba34f9f583cb9c157a5c470465d5e16d
+  - evidence: review pass · PR #74 · - - · a6d8635e377b7c7bfce371ca487fe4cef80bfbc8
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/46869172217 · ci - · a6d8635e377b7c7bfce371ca487fe4cef80bfbc8
 
 ## Результат
 

@@ -199,3 +199,13 @@ Code: `e2e/crm-history-acceptance.spec.ts:148-169` · key lines: 148, 151, 166, 
 3. Что сделало бы шаг 9 бесполезным против мутанта «удалять созданное и изменённое человеком»?
    - Ответ: сценарий без правки человеком записи, созданной ключом. Поэтому администратор правит фамилию созданного контакта, и отчёт ждёт его как «змінено після створення».
    - Строки: `apps/api/src/acceptance/crm-history.acceptance.test.ts:691-701`
+
+## 10. Что нашёл review и что осталось
+
+> VERIFIED
+> Consider: none
+> Noted: none
+> Dismissed: none
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 54208
+> could not verify: `pnpm verify` целиком локально не запускал — его покрывают зелёный `gate fast` (lint и typecheck) и зелёное задание CI «verify и build» на head a6d8635; первый мутант (`engine.ts:548`) не повторял, второй (`engine.ts:521`) на копии — exit 1, красный только шаг 9.
