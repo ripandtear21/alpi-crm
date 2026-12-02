@@ -32,8 +32,10 @@ Source: .scratch/crm-build/issues/15-history-undo-epic-scope.md (Ответы в
 - [ ] Тест: не-администратор кнопки не видит; начало периода раньше 30 дней выбрать нельзя.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/settings/api-keys-page.test.tsx apps/web/src/routes/settings/history` exit 0 · mac - · a49f0fe86a74be755a1f3b57c0605db4a19ed674
 - [ ] Тексты uk и ru; окно работает на 375 px.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/settings/api-keys-page.test.tsx` exit 0 (тексты uk во всех тестах, ru — тест «отказ предпросмотра… тексты на русском») · mac - · c0290d1b4745c149950b585b966d8e8dbbd3ef0f
+  - evidence: test-run pass · `node impl-09/shots/run.mjs` (Playwright, сборка ветки, стенд e2e/support/stack-process.ts, 375x812: окно периода, предпросмотр, отчёт с разделом слияний — страница и окно не шире экрана) exit 0 · mac dev · c0290d1b4745c149950b585b966d8e8dbbd3ef0f
 - [ ] `pnpm verify` зелёный.
-  - evidence: gate pass · `gate fast` exit 0 · mac - · a49f0fe86a74be755a1f3b57c0605db4a19ed674
+  - evidence: test-run pass · `pnpm verify` exit 0 (1540 тестов в 115 файлах) · mac - · c0290d1b4745c149950b585b966d8e8dbbd3ef0f
 
 Проверка: нужна линза безопасности (`security`) — кнопка удаления данных только администратору.
 
