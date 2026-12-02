@@ -1,7 +1,8 @@
 # «Скасувати зміни за період…» на экране ключей API
 
 Type: task
-Status: claimed 2026-12-02T08:51Z
+Status: done 2026-12-02T10:42Z
+PR: #71
 Branch: crm-history/09
 Blocked by: 05, 07
 Source: .scratch/crm-build/issues/15-history-undo-epic-scope.md (Ответы владельца (2026-12-02), пункты 4, 5, 11); .scratch/crm-history/spec.md («Экраны»)
@@ -29,13 +30,17 @@ Source: .scratch/crm-build/issues/15-history-undo-epic-scope.md (Ответы в
 
 - [ ] Тест экрана: администратор выбирает период, видит предпросмотр, запускает и видит отчёт с вернувшимися, пропущенными и разделом слияний.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/settings/api-keys-page.test.tsx apps/web/src/routes/settings/history` exit 0 · mac - · a49f0fe86a74be755a1f3b57c0605db4a19ed674
+  - evidence: review pass · PR #71 · - - · fc7c93f95eb87bee0b156bb0637a36c854a442e8
 - [ ] Тест: не-администратор кнопки не видит; начало периода раньше 30 дней выбрать нельзя.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/settings/api-keys-page.test.tsx apps/web/src/routes/settings/history` exit 0 · mac - · a49f0fe86a74be755a1f3b57c0605db4a19ed674
+  - evidence: review pass · PR #71 · - - · fc7c93f95eb87bee0b156bb0637a36c854a442e8
 - [ ] Тексты uk и ru; окно работает на 375 px.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/settings/api-keys-page.test.tsx` exit 0 (тексты uk во всех тестах, ru — тест «отказ предпросмотра… тексты на русском») · mac - · c0290d1b4745c149950b585b966d8e8dbbd3ef0f
   - evidence: test-run pass · `node impl-09/shots/run.mjs` (Playwright, сборка ветки, стенд e2e/support/stack-process.ts, 375x812: окно периода, предпросмотр, отчёт с разделом слияний — страница и окно не шире экрана) exit 0 · mac dev · c0290d1b4745c149950b585b966d8e8dbbd3ef0f
+  - evidence: review pass · PR #71 · - - · fc7c93f95eb87bee0b156bb0637a36c854a442e8
 - [ ] `pnpm verify` зелёный.
   - evidence: test-run pass · `pnpm verify` exit 0 (1540 тестов в 115 файлах) · mac - · c0290d1b4745c149950b585b966d8e8dbbd3ef0f
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/46850670317 · ci - · fc7c93f95eb87bee0b156bb0637a36c854a442e8
 
 Проверка: нужна линза безопасности (`security`) — кнопка удаления данных только администратору.
 

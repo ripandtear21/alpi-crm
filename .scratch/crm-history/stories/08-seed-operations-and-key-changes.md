@@ -215,3 +215,18 @@ export const SEED_API_KEY_NAME = 'Автоматизація (тестові д�
 3. Какой откат `--reset` оставит, хотя он ссылается на операции seed?
    - Ответ: откат ключа за период, который отменил и операции, сделанные не seed; вместе с ним остаётся ключ.
    - Строки: `apps/api/src/seed/store.ts:793-813`
+
+## 11. Что нашёл review и что осталось
+
+> VERIFIED
+> Noted: [low] отчёт исполнителя ссылается на мутанты по строкам apps/api/src/cli/seed.test.ts:821 и :1119 из состояния до разделения теста; на голове выбор записей — :1293 и :1627; ни от чего не зависит
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 89495
+>
+> could not verify: e2e не запускался (шаги 7-8 e2e/acceptance.spec.ts и приёмка crm-api проверены чтением кода); «не в журнале сервера» проверено только через консоль процесса seed
+
+Code: `apps/api/src/cli/seed.test.ts:821-821` · key lines: 821
+
+```ts
+        ])
+```
