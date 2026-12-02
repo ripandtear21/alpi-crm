@@ -1107,7 +1107,7 @@ describe('откат изменений ключа API за период', () =>
 
       const report = await undoKey(key.id, from, to)
 
-      expect(itemsOf(report.items, restored)).toEqual([
+      expect.soft(itemsOf(report.items, restored)).toEqual([
         expect.objectContaining({
           field: 'deletedAt',
           outcome: 'skipped',
@@ -1120,8 +1120,8 @@ describe('откат изменений ключа API за период', () =>
           },
         }),
       ])
-      expect((await noteRow(restored))?.deleted_at).toBeNull()
-      expect(itemsOf(report.items, rewritten)).toEqual([
+      expect.soft((await noteRow(restored))?.deleted_at).toBeNull()
+      expect.soft(itemsOf(report.items, rewritten)).toEqual([
         expect.objectContaining({
           field: 'text',
           outcome: 'skipped',
@@ -1134,7 +1134,7 @@ describe('откат изменений ключа API за период', () =>
           },
         }),
       ])
-      expect(await noteRow(rewritten)).toEqual({ text: 'Правка після періоду', deleted_at: null })
+      expect.soft(await noteRow(rewritten)).toEqual({ text: 'Правка після періоду', deleted_at: null })
       expect(itemsOf(report.items, erased)).toEqual([
         expect.objectContaining({ field: null, outcome: 'skipped', reason: 'PURGED' }),
       ])
