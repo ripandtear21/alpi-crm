@@ -1,7 +1,12 @@
 import { randomInt } from 'node:crypto'
 import type { WebhookEventTable } from '@alpi/db'
 import { withProject } from '@alpi/db'
-import { type ApiKeyWithSecret, type EventType, eventBodyProblem } from '@alpi/shared'
+import {
+  type ApiKeyWithSecret,
+  EVENT_REASON_SCHEMA,
+  type EventType,
+  eventBodyProblem,
+} from '@alpi/shared'
 import { type Selectable, sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { requestAuthor } from '../api-keys/actor.ts'
@@ -415,7 +420,10 @@ describe('события', () => {
       await json(await call(manager, 'POST', `/v1/deals/${deal.id}/archive`))
       expect((await single('deal.archived')).facts).toEqual({ deal_id: deal.id })
       await json(await call(manager, 'POST', `/v1/deals/${deal.id}/unarchive`))
-      expect((await single('deal.unarchived')).facts).toEqual({ deal_id: deal.id })
+      const unarchived = await single('deal.unarchived')
+      expect(unarchived.facts).toEqual({ deal_id: deal.id })
+      // Снятие архива руками, не откатом (тикет crm-history/06): поля reason нет.
+      expect((unarchived.event.body as { data: Data }).data).not.toHaveProperty('reason')
     })
 
     it('сумма, название, пользовательские поля, корзина — без событий', async () => {
@@ -616,17 +624,40 @@ describe('события', () => {
         'deal.unmerged',
         'deal.won',
         'registration.created',
+        'operation.undone',
       ].sort(),
     )
     for (const [type, webhook] of Object.entries(document.webhooks)) {
       const ref = webhook.post.requestBody.content['application/json']?.schema.$ref ?? ''
       const schema = document.components.schemas[ref.replace('#/components/schemas/', '')] as {
-        properties: { type: { const: string }; data: { required: string[] } }
+        properties: {
+          type: { const: string }
+          data: { required: string[]; properties: Record<string, unknown> }
+        }
       }
       expect(schema.properties.type.const).toBe(type)
       expect(schema.properties.data.required).toContain('actor')
+      // Причина «откат» (тикет crm-history/06) — необязательное поле data любого типа.
+      expect(schema.properties.data.required).not.toContain('reason')
+      expect(schema.properties.data.properties.reason).toEqual(EVENT_REASON_SCHEMA)
       expect(document.components.schemas.EventActor).toBeDefined()
     }
+    const undone = document.components.schemas.EventOperationUndone as {
+      properties: { data: { required: string[] } }
+    }
+    expect(undone.properties.data.required).toEqual([
+      'event_id',
+      'project_id',
+      'undo_id',
+      'operation_id',
+      'kind',
+      'api_key_id',
+      'period_from',
+      'period_to',
+      'reverted',
+      'skipped',
+      'actor',
+    ])
   })
 
   // Последним: тела всех событий прогона.

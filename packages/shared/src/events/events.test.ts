@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { EVENT_CATALOG, EVENT_TYPES, eventBodyProblem, eventBodySchema } from './index.ts'
+import {
+  EVENT_CATALOG,
+  EVENT_REASON_SCHEMA,
+  EVENT_TYPE_TITLES,
+  EVENT_TYPES,
+  eventBodyProblem,
+  eventBodySchema,
+  eventEntityFact,
+} from './index.ts'
 
 // Каталог событий (тикет crm-api/05): проверка тела по схеме типа и схема для описания API.
 
@@ -65,7 +73,7 @@ describe('каталог событий', () => {
     expect(owner('', null)).toBe('data.from_user_id: ожидается id пользователя или null')
   })
 
-  it('схема для описания API называет каждое поле data из каталога', () => {
+  it('схема для описания API называет каждое поле data из каталога; reason — необязательное', () => {
     for (const type of EVENT_TYPES) {
       const schema = eventBodySchema(type)
       const data = schema.properties.data
@@ -75,8 +83,123 @@ describe('каталог событий', () => {
         ...Object.keys(EVENT_CATALOG[type].facts),
         'actor',
       ])
-      expect(Object.keys(data.properties)).toEqual(data.required)
+      expect(Object.keys(data.properties)).toEqual([...data.required, 'reason'])
+      expect((data.properties as Record<string, unknown>).reason).toEqual(EVENT_REASON_SCHEMA)
       expect(schema.properties.type.const).toBe(type)
     }
+  })
+})
+
+// Тикет crm-history/06: причина «откат» в обычных событиях и событие «операция откачена».
+describe('события отката', () => {
+  const undoReason = (operationId: string | null = ID) => ({
+    type: 'undo',
+    operation_id: operationId,
+    undo_id: OTHER,
+  })
+
+  /** Факты operation.undone: откат массовой операции, 3 вернулись, 1 пропущена. */
+  const undone = (extra: Record<string, unknown> = {}) => ({
+    undo_id: OTHER,
+    operation_id: ID,
+    kind: 'bulk',
+    api_key_id: null,
+    period_from: null,
+    period_to: null,
+    reverted: 3,
+    skipped: 1,
+    ...extra,
+  })
+
+  it('reason { type: undo, operation_id, undo_id } в data любого типа проходит схему; без reason — тоже', () => {
+    const unarchived = body('deal.unarchived', { deal_id: ID })
+    expect(eventBodyProblem(unarchived)).toBeNull()
+    expect(
+      eventBodyProblem({ ...unarchived, data: { ...unarchived.data, reason: undoReason() } }),
+    ).toBeNull()
+    // Откат ключа за период: операций много — operation_id null.
+    const stage = body('deal.stage_changed', {
+      deal_id: ID,
+      from: { pipeline_id: ID, stage_id: OTHER },
+      to: { pipeline_id: OTHER, stage_id: ID },
+    })
+    expect(
+      eventBodyProblem({ ...stage, data: { ...stage.data, reason: undoReason(null) } }),
+    ).toBeNull()
+  })
+
+  it('reason: другой тип, лишнее или недостающее поле, не uuid — ошибка', () => {
+    const withReason = (reason: unknown) => {
+      const unarchived = body('deal.unarchived', { deal_id: ID })
+      return eventBodyProblem({ ...unarchived, data: { ...unarchived.data, reason } })
+    }
+    expect(withReason({ ...undoReason(), type: 'merge' })).toBe('data.reason.type: ожидается undo')
+    expect(withReason({ ...undoReason(), note: 'Вигадана' })).toBe('data.reason.note: лишнее поле')
+    expect(withReason({ type: 'undo', operation_id: ID })).toBe('data.reason.undo_id: нет поля')
+    expect(withReason({ ...undoReason('x') })).toBe(
+      'data.reason.operation_id: ожидается uuid или null',
+    )
+    expect(withReason({ ...undoReason(), undo_id: null })).toBe(
+      'data.reason.undo_id: ожидается uuid',
+    )
+    expect(withReason('undo')).toBe('data.reason: ожидается { type, operation_id, undo_id }')
+  })
+
+  it('operation.undone: откат массовой операции и откат ключа за период проходят схему', () => {
+    expect(eventBodyProblem(body('operation.undone', undone()))).toBeNull()
+    const key = undone({
+      operation_id: null,
+      kind: 'api_key',
+      api_key_id: ID,
+      period_from: '2026-11-30T08:00:00.000Z',
+      period_to: '2026-11-30T09:00:00.000Z',
+      reverted: 0,
+      skipped: 0,
+    })
+    expect(eventBodyProblem(body('operation.undone', key))).toBeNull()
+    expect(EVENT_CATALOG['operation.undone'].entity).toBe('operation')
+    expect(EVENT_CATALOG['operation.undone'].entityFact).toBe('undo_id')
+    expect(EVENT_TYPE_TITLES['operation.undone']).toEqual({
+      uk: 'Операцію скасовано',
+      ru: 'Операция отменена',
+    })
+  })
+
+  it('operation.undone: число — целое не меньше нуля, вид — bulk или api_key, время — ISO UTC или null', () => {
+    const problem = (extra: Record<string, unknown>) =>
+      eventBodyProblem(body('operation.undone', undone(extra)))
+    expect(problem({ reverted: -1 })).toBe('data.reverted: ожидается целое число от 0')
+    expect(problem({ skipped: 1.5 })).toBe('data.skipped: ожидается целое число от 0')
+    expect(problem({ skipped: '2' })).toBe('data.skipped: ожидается целое число от 0')
+    expect(problem({ kind: 'trash' })).toBe('data.kind: ожидается bulk или api_key')
+    expect(problem({ period_from: '30.11.2026' })).toBe(
+      'data.period_from: ожидается время ISO 8601 в UTC или null',
+    )
+    expect(problem({ api_key_id: 'k' })).toBe('data.api_key_id: ожидается uuid или null')
+    expect(problem({ undo_id: null })).toBe('data.undo_id: ожидается uuid')
+    expect(problem({ name: 'Вигаданий' })).toBe('data.name: лишнее поле')
+  })
+
+  it('факт сущности каждого типа — его факт uuid: у operation.undone — undo_id, у остальных — <entity>_id', () => {
+    for (const type of EVENT_TYPES) {
+      const fact = eventEntityFact(type)
+      const facts: Record<string, string> = EVENT_CATALOG[type].facts
+      expect(facts[fact], type).toBe('uuid')
+    }
+    expect(eventEntityFact('operation.undone')).toBe('undo_id')
+    expect(eventEntityFact('deal.won')).toBe('deal_id')
+  })
+
+  it('схема operation.undone для описания API: числа, вид, время и id', () => {
+    const facts = eventBodySchema('operation.undone').properties.data.properties as Record<
+      string,
+      unknown
+    >
+    expect(facts.reverted).toEqual({ type: 'integer', minimum: 0 })
+    expect(facts.skipped).toEqual({ type: 'integer', minimum: 0 })
+    expect(facts.kind).toEqual({ type: 'string', enum: ['bulk', 'api_key'] })
+    expect(facts.period_from).toEqual({ type: ['string', 'null'], format: 'date-time' })
+    expect(facts.operation_id).toEqual({ type: ['string', 'null'], format: 'uuid' })
+    expect(facts.undo_id).toEqual({ type: 'string', format: 'uuid' })
   })
 })

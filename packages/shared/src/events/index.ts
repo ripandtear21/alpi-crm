@@ -24,20 +24,47 @@ export const EVENT_ID_PREFIX = 'evt_'
  * - `placement` — воронка и этап: `{ pipeline_id, stage_id }`;
  * - `text_or_null` — короткая строка (до EVENT_TEXT_MAX_LENGTH символов) или null: например,
  *   форма регистрации; не имя, не телефон и не email;
- * - `boolean` — да/нет.
+ * - `boolean` — да/нет;
+ * - `uuid_or_null` — id записи CRM или null;
+ * - `time_or_null` — время ISO 8601 в UTC или null;
+ * - `count` — число: целое, не меньше нуля (тикет crm-history/06: сколько записей вернулось);
+ * - `operation_kind` — чью операцию откатили: `bulk` — массовую, `api_key` — изменения ключа API.
  */
-export type EventFactKind = 'uuid' | 'user_or_null' | 'placement' | 'text_or_null' | 'boolean'
+export type EventFactKind =
+  | 'uuid'
+  | 'user_or_null'
+  | 'placement'
+  | 'text_or_null'
+  | 'boolean'
+  | 'uuid_or_null'
+  | 'time_or_null'
+  | 'count'
+  | 'operation_kind'
+
+/** Вид откаченной операции в событии `operation.undone`. */
+export type EventOperationKind = 'bulk' | 'api_key'
+
+export const EVENT_OPERATION_KINDS: readonly EventOperationKind[] = ['bulk', 'api_key']
 
 /** Наибольшая длина факта `text_or_null`. */
 export const EVENT_TEXT_MAX_LENGTH = 2000
 
-/** Тип сущности события. */
-export type EventEntity = 'deal' | 'contact' | 'registration'
+/**
+ * Тип сущности события. `operation` — операция истории изменений (тикет crm-history/06): у
+ * `operation.undone` это откат.
+ */
+export type EventEntity = 'deal' | 'contact' | 'registration' | 'operation'
 
 /** Описание типа события в каталоге. */
 export interface EventDefinition {
-  /** Тип сущности; её id в `data` — факт `<entity>_id`. */
+  /** Тип сущности; её id в `data` — факт `entityFact` (по умолчанию `<entity>_id`). */
   entity: EventEntity
+  /**
+   * Факт с id сущности, если он называется не `<entity>_id`: у `operation.undone` сущность —
+   * откат (`undo_id`), а `operation_id` — откаченная операция, как в `reason`. Только один из
+   * фактов `facts` этого типа вида `uuid` (проверка при сборке — EventEntityFactsChecked).
+   */
+  entityFact?: string
   /** Когда событие пишется — для описания API. */
   summary: string
   /** Факты изменения в `data`, по порядку. */
@@ -134,9 +161,56 @@ export const EVENT_CATALOG = {
       contact_created: 'boolean',
     },
   },
+  'operation.undone': {
+    entity: 'operation',
+    entityFact: 'undo_id',
+    summary:
+      'Откат операции закончен (тикет crm-history/06): одно событие в конце отката, той же транзакцией. undo_id — откат; operation_id — откаченная операция (null — откат всех изменений ключа за период); kind — bulk (массовая операция) или api_key (изменения ключа API: api_key_id, при откате за период — period_from и period_to); reverted и skipped — сколько записей вернулось и сколько пропущено. Изменения отката приходят обычными событиями с полем reason',
+    facts: {
+      undo_id: 'uuid',
+      operation_id: 'uuid_or_null',
+      kind: 'operation_kind',
+      api_key_id: 'uuid_or_null',
+      period_from: 'time_or_null',
+      period_to: 'time_or_null',
+      reverted: 'count',
+      skipped: 'count',
+    },
+  },
 } as const satisfies Record<string, EventDefinition>
 
 export type EventType = keyof typeof EVENT_CATALOG
+
+/** Имя факта с id сущности события `T`: `entityFact` из каталога, иначе `<entity>_id`. */
+export type EventEntityFact<T extends EventType> = (typeof EVENT_CATALOG)[T] extends {
+  entityFact: infer F extends string
+}
+  ? F
+  : `${(typeof EVENT_CATALOG)[T]['entity']}_id`
+
+/** Только `true`: иначе — ошибка сборки в EventEntityFactsChecked. */
+type AssertTrue<Ok extends true> = Ok
+
+/**
+ * Проверка каталога при сборке: факт сущности каждого типа — его факт вида `uuid` (id сущности
+ * пишется в webhook_event.entity_id). Опечатка в `entityFact` — ошибка tsc здесь.
+ */
+export type EventEntityFactsChecked = AssertTrue<
+  {
+    [T in EventType]: EventEntityFact<T> extends infer F extends
+      keyof (typeof EVENT_CATALOG)[T]['facts']
+      ? (typeof EVENT_CATALOG)[T]['facts'][F] extends 'uuid'
+        ? true
+        : false
+      : false
+  }[EventType]
+>
+
+/** Имя факта с id сущности события `type` (EventEntityFact). */
+export function eventEntityFact<T extends EventType>(type: T): EventEntityFact<T> {
+  const definition: EventDefinition = EVENT_CATALOG[type]
+  return (definition.entityFact ?? `${definition.entity}_id`) as EventEntityFact<T>
+}
 
 export const EVENT_TYPES = Object.keys(EVENT_CATALOG) as EventType[]
 
@@ -156,7 +230,15 @@ type FactValue<K> = K extends 'uuid'
         ? string | null
         : K extends 'boolean'
           ? boolean
-          : never
+          : K extends 'uuid_or_null'
+            ? string | null
+            : K extends 'time_or_null'
+              ? string | null
+              : K extends 'count'
+                ? number
+                : K extends 'operation_kind'
+                  ? EventOperationKind
+                  : never
 
 /** Факты изменения события `T` — то, что передаёт вызывающий. */
 export type EventFacts<T extends EventType> = {
@@ -174,12 +256,27 @@ export interface EventActor {
   id: string
 }
 
+/**
+ * Причина изменения (тикет crm-history/06): есть только у событий, записанных откатом операции
+ * истории изменений; у остальных поля `reason` в `data` нет. `operation_id` — откатываемая
+ * операция, null — откат всех изменений ключа API за период (операций много: ключ и период — в
+ * `operation.undone`); `undo_id` — сам откат, тот же, что в его `operation.undone`.
+ */
+export interface EventReason {
+  type: 'undo'
+  operation_id: string | null
+  undo_id: string
+}
+
 /** Тело события, как его получает адрес автоматизации. */
 export interface EventBody<T extends EventType = EventType> {
   type: T
   /** Время события, ISO 8601 в UTC. */
   timestamp: string
-  data: { event_id: string; project_id: string } & EventFacts<T> & { actor: EventActor }
+  data: { event_id: string; project_id: string } & EventFacts<T> & {
+      actor: EventActor
+      reason?: EventReason
+    }
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
@@ -236,7 +333,32 @@ function factProblem(kind: EventFactKind, value: unknown, path: string): string 
         : `${path}: ожидается строка до ${EVENT_TEXT_MAX_LENGTH} символов или null`
     case 'boolean':
       return typeof value === 'boolean' ? null : `${path}: ожидается true или false`
+    case 'uuid_or_null':
+      return value === null || isUuid(value) ? null : `${path}: ожидается uuid или null`
+    case 'time_or_null':
+      return value === null || (typeof value === 'string' && ISO_UTC.test(value))
+        ? null
+        : `${path}: ожидается время ISO 8601 в UTC или null`
+    case 'count':
+      return Number.isSafeInteger(value) && (value as number) >= 0
+        ? null
+        : `${path}: ожидается целое число от 0`
+    case 'operation_kind':
+      return EVENT_OPERATION_KINDS.includes(value as EventOperationKind)
+        ? null
+        : `${path}: ожидается ${EVENT_OPERATION_KINDS.join(' или ')}`
   }
+}
+
+/** Причина изменения (EventReason): ровно type, operation_id и undo_id. */
+function reasonProblem(value: unknown): string | null {
+  if (!isObject(value)) return 'data.reason: ожидается { type, operation_id, undo_id }'
+  return (
+    keysProblem(value, ['type', 'operation_id', 'undo_id'], 'data.reason') ??
+    (value.type === 'undo' ? null : 'data.reason.type: ожидается undo') ??
+    factProblem('uuid_or_null', value.operation_id, 'data.reason.operation_id') ??
+    factProblem('uuid', value.undo_id, 'data.reason.undo_id')
+  )
 }
 
 function actorProblem(value: unknown): string | null {
@@ -270,7 +392,13 @@ export function eventBodyProblem(body: unknown): string | null {
   const data = body.data
   if (!isObject(data)) return 'data: ожидается объект'
   const factNames = Object.keys(definition.facts)
-  const dataKeys = keysProblem(data, ['event_id', 'project_id', ...factNames, 'actor'], 'data')
+  // reason — необязательное поле любого типа: есть только у событий, записанных откатом.
+  const reasonKeys = 'reason' in data ? ['reason'] : []
+  const dataKeys = keysProblem(
+    data,
+    ['event_id', 'project_id', ...factNames, 'actor', ...reasonKeys],
+    'data',
+  )
   if (dataKeys) return dataKeys
   if (typeof data.event_id !== 'string' || !EVENT_ID.test(data.event_id)) {
     return 'data.event_id: ожидается evt_ и uuid'
@@ -282,6 +410,10 @@ export function eventBodyProblem(body: unknown): string | null {
   }
   const actor = actorProblem(data.actor)
   if (actor) return actor
+  if ('reason' in data) {
+    const reason = reasonProblem(data.reason)
+    if (reason) return reason
+  }
   const size = utf8Length(JSON.stringify(body))
   return size <= EVENT_BODY_MAX_BYTES ? null : `тело: ${size} байт, больше ${EVENT_BODY_MAX_BYTES}`
 }
@@ -309,7 +441,31 @@ function factSchema(kind: EventFactKind): JsonSchema {
       return { type: ['string', 'null'], maxLength: EVENT_TEXT_MAX_LENGTH }
     case 'boolean':
       return { type: 'boolean' }
+    case 'uuid_or_null':
+      return { type: ['string', 'null'], format: 'uuid' }
+    case 'time_or_null':
+      return { type: ['string', 'null'], format: 'date-time' }
+    case 'count':
+      return { type: 'integer', minimum: 0 }
+    case 'operation_kind':
+      return { type: 'string', enum: [...EVENT_OPERATION_KINDS] }
   }
+}
+
+/**
+ * Схема причины изменения `data.reason` (EventReason) — общая для всех типов; поле
+ * необязательное: есть только у событий, записанных откатом.
+ */
+export const EVENT_REASON_SCHEMA: JsonSchema = {
+  type: 'object',
+  description:
+    'Причина изменения: есть только у событий, записанных откатом операции истории изменений. operation_id — откатываемая операция (null — откат всех изменений ключа API за период); undo_id — откат, тот же, что в его событии operation.undone',
+  required: ['type', 'operation_id', 'undo_id'],
+  properties: {
+    type: { type: 'string', const: 'undo' },
+    operation_id: { type: ['string', 'null'], format: 'uuid' },
+    undo_id: UUID_SCHEMA,
+  },
 }
 
 /** Схема автора события — общая для всех типов. */
@@ -354,6 +510,7 @@ export function eventBodySchema(type: EventType, actorSchema: JsonSchema = EVENT
           project_id: UUID_SCHEMA,
           ...Object.fromEntries(facts.map(([name, kind]) => [name, factSchema(kind)])),
           actor: actorSchema,
+          reason: EVENT_REASON_SCHEMA,
         },
       },
     },

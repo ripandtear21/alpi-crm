@@ -58,6 +58,7 @@ export const EVENT_TYPE_TITLES: Record<EventType, { uk: string; ru: string }> = 
   'contact.merged': { uk: "Контакти об'єднано", ru: 'Контакты объединены' },
   'contact.unmerged': { uk: "Об'єднання контактів скасовано", ru: 'Слияние контактов отменено' },
   'registration.created': { uk: 'Реєстрацію прийнято', ru: 'Регистрация принята' },
+  'operation.undone': { uk: 'Операцію скасовано', ru: 'Операция отменена' },
 }
 
 /** Тип события в ответе `GET /api/v1/webhook-endpoints/event-types`. */
