@@ -307,6 +307,17 @@ describe('корзина заметок и файлов', () => {
       expect((await call(admin, 'POST', `${url}/restore`)).status).toBe(404)
     })
 
+    it('название в корзине — начало текста заметки в одну строку, до 120 символов', async () => {
+      const deal = await createDeal(projectA, null)
+      const long = `Статус:\n  дзвінок   о 18:00\tsss ${'х'.repeat(200)}`
+      const res = await call(admin, 'POST', `/v1/deals/${deal}/notes`, projectA, { text: long })
+      const note = await json<NoteView>(res, 201)
+      expect(await toTrash('note', note.id)).toBe(true)
+      const page = await json<TrashPage>(await call(admin, 'GET', '/v1/trash?type=note&limit=200'))
+      const expected = `Статус: дзвінок о 18:00 sss ${'х'.repeat(200)}`.slice(0, 120)
+      expect(page.data.find((i) => i.id === note.id)?.title).toBe(expected)
+    })
+
     it('через 30 дней задача очистки стирает заметку окончательно, раньше — нет', async () => {
       const deal = await createDeal(projectA, null)
       const note = await addNote(deal)

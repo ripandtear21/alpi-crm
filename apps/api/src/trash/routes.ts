@@ -102,7 +102,7 @@ async function attachedRows(
     .select(['a.id', 'a.deleted_by', 'a.deal_id', 'a.contact_id', 'a.organization_id'])
     .select(
       (type === 'note'
-        ? sql<string>`left(regexp_replace(a.text, '\s+', ' ', 'g'), ${NOTE_TITLE_LENGTH})`
+        ? sql<string>`left(regexp_replace(a.text, '\\s+', ' ', 'g'), ${NOTE_TITLE_LENGTH})`
         : sql<string>`a.name`
       ).as('title'),
     )
