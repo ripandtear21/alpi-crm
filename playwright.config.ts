@@ -51,5 +51,13 @@ export default defineConfig({
       testMatch: 'crm-api-acceptance.spec.ts',
       use: { viewport: { width: 1440, height: 900 } },
     },
+    {
+      // Экраны сценария приёмки crm-intake (тикет crm-intake/11): источник и ключ, журнал
+      // источника, регистрации в карточке, «Дублі», слияние с конфликтующими сделками и откат.
+      // Свой стенд и своя база, тестовый источник — в самом файле.
+      name: 'crm-intake',
+      testMatch: 'crm-intake-acceptance.spec.ts',
+      use: { viewport: { width: 1440, height: 900 } },
+    },
   ],
 })
