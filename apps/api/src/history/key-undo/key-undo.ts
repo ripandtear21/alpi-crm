@@ -6,6 +6,7 @@ import {
   type EnqueueUndo,
   previewUndo,
   startUndo,
+  type UndoOptions,
   type UndoRequest,
   type UndoResult,
   type UndoStarted,
@@ -28,6 +29,27 @@ import { MERGE_SECTION_ENTITY, type PlannedItem } from '../undo/report.ts'
 
 /** Вид записи строки отчёта о слиянии ключа: отдельный раздел отчёта. */
 export const MERGE_ENTITY = MERGE_SECTION_ENTITY
+
+/**
+ * Предел операций ключа за период: больше — 409 UNDO_TOO_LARGE, период выбирают короче. План
+ * строится в самом запросе предпросмотра и запуска, а ключ с лимитом 600 запросов в минуту за
+ * 30 дней даёт миллионы операций (решено без владельца — подтвердить).
+ */
+export const KEY_UNDO_MAX_OPERATIONS = 10_000
+
+/**
+ * Предел одной команды базы в транзакции предпросмотра и запуска (локально, до конца
+ * транзакции): тяжёлый план не держит соединение и блокировки без конца (решено без
+ * владельца — подтвердить).
+ */
+export const KEY_UNDO_STATEMENT_TIMEOUT = '30s'
+
+/** Предел команды — до первого запроса плана; локально: только эта транзакция. */
+async function limitStatements(trx: Transaction<Database>): Promise<void> {
+  await sql`select set_config('statement_timeout', ${KEY_UNDO_STATEMENT_TIMEOUT}, true)`.execute(
+    trx,
+  )
+}
 
 /** Цель отката ключа: ключ API и период. */
 export type KeyUndoTarget = Extract<UndoTarget, { apiKeyId: string }>
@@ -78,26 +100,32 @@ export async function keyMerges(
 }
 
 /**
- * Предпросмотр отката ключа за период — предпросмотр движка (раздел слияний в числа не входит).
- * `trx` после вызова — только на чтение: вызывающий оборачивает его в точку сохранения.
+ * Предпросмотр отката ключа за период — предпросмотр движка (раздел слияний в числа не входит)
+ * с пределом операций и команд. `trx` после вызова — только на чтение: вызывающий оборачивает
+ * его в точку сохранения.
  */
-export function previewKeyUndo(
+export async function previewKeyUndo(
   trx: Transaction<Database>,
   registry: UndoRegistry,
   request: KeyUndoRequest,
+  { maxOperations = KEY_UNDO_MAX_OPERATIONS }: UndoOptions = {},
 ): Promise<UndoResult<UndoCounts>> {
-  return previewUndo(trx, registry, request)
+  await limitStatements(trx)
+  return previewUndo(trx, registry, request, { maxOperations })
 }
 
 /**
  * Запуск отката ключа за период: движок (проверки, операция отката, фоновая задача, журнал) и
- * раздел слияний — по операциям, которые запуск заблокировал и пометил.
+ * раздел слияний — по операциям, которые запуск заблокировал и пометил; с пределом операций и
+ * команд.
  */
-export function startKeyUndo(
+export async function startKeyUndo(
   trx: Transaction<Database>,
   registry: UndoRegistry,
   request: KeyUndoRequest,
   enqueue: EnqueueUndo,
+  { maxOperations = KEY_UNDO_MAX_OPERATIONS }: UndoOptions = {},
 ): Promise<UndoResult<UndoStarted>> {
-  return startUndo(trx, registry, request, enqueue, { sections: keyMerges })
+  await limitStatements(trx)
+  return startUndo(trx, registry, request, enqueue, { sections: keyMerges, maxOperations })
 }

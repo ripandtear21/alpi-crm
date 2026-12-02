@@ -72,6 +72,16 @@ export interface UndoFailure {
   ok: false
   status: 400 | 403 | 404 | 409
   code: UndoErrorCode
+  /** Подробности для `details` ответа (UNDO_TOO_LARGE — предел и число операций). */
+  details?: Record<string, unknown>
+}
+
+/**
+ * Настройки предпросмотра и запуска. `maxOperations` — предел операций цели «ключ за период»:
+ * больше — 409 UNDO_TOO_LARGE до построения плана и блокировок (тикет 05).
+ */
+export interface UndoOptions {
+  maxOperations?: number | undefined
 }
 
 export type UndoResult<T> = { ok: true; value: T } | UndoFailure
@@ -165,7 +175,7 @@ async function resolveTarget(
   trx: Transaction<Database>,
   request: UndoRequest,
   access: MemberAccess | null,
-  { lock }: { lock: boolean },
+  { lock, maxOperations }: { lock: boolean } & UndoOptions,
 ): Promise<UndoResult<{ operationIds: string[]; subject: UndoSubject }>> {
   const { target, actorId } = request
   if ('operationId' in target) {
@@ -210,9 +220,8 @@ async function resolveTarget(
     select ${from}::timestamptz < now() - make_interval(days => ${UNDO_WINDOW_DAYS}) as early
   `.execute(trx)
   if (rows[0]?.early) return fail(409, 'UNDO_EXPIRED')
-  const query = trx
+  const period = trx
     .selectFrom('history_operation')
-    .select('id')
     .where('kind', '=', 'api_key_request')
     .where('api_key_id', '=', apiKeyId)
     .where('started_at', '>=', from)
@@ -220,7 +229,17 @@ async function resolveTarget(
     .where('finished_at', 'is not', null)
     .where('undone_by', 'is', null)
     .where('undo_until', '>=', sql<Date>`now()`)
-    .orderBy('started_at')
+  if (maxOperations !== undefined) {
+    // Дешёвый подсчёт до блокировок и плана: слишком большой период не держит строки и не
+    // строит план в запросе.
+    const { operations } = await period
+      .select(sql<number>`count(*)::int`.as('operations'))
+      .executeTakeFirstOrThrow()
+    if (operations > maxOperations) {
+      return { ...fail(409, 'UNDO_TOO_LARGE'), details: { limit: maxOperations, operations } }
+    }
+  }
+  const query = period.select('id').orderBy('started_at')
   const ops = await (lock ? query.forUpdate() : query).execute()
   if (ops.length === 0) return fail(409, 'NOTHING_TO_UNDO')
   return { ok: true, value: { operationIds: ops.map((o) => o.id), subject } }
@@ -580,10 +599,11 @@ export async function previewUndo(
   trx: Transaction<Database>,
   registry: UndoRegistry,
   request: UndoRequest,
+  options: UndoOptions = {},
 ): Promise<UndoResult<UndoCounts>> {
   await sql`set transaction read only`.execute(trx)
   const access = await loadMemberAccess(trx, request.actorId)
-  const resolved = await resolveTarget(trx, request, access, { lock: false })
+  const resolved = await resolveTarget(trx, request, access, { ...options, lock: false })
   if (!resolved.ok) return resolved
   const ctx = await undoContext(trx, randomUUID(), request.actorId, access as MemberAccess)
   const { operationIds } = resolved.value
@@ -615,10 +635,10 @@ export async function startUndo(
   registry: UndoRegistry,
   request: UndoRequest,
   enqueue: EnqueueUndo,
-  { sections }: { sections?: UndoSections } = {},
+  { sections, maxOperations }: { sections?: UndoSections } & UndoOptions = {},
 ): Promise<UndoResult<UndoStarted>> {
   const access = await loadMemberAccess(trx, request.actorId)
-  const resolved = await resolveTarget(trx, request, access, { lock: true })
+  const resolved = await resolveTarget(trx, request, access, { lock: true, maxOperations })
   if (!resolved.ok) return resolved
   const { operationIds } = resolved.value
   const undoId = randomUUID()

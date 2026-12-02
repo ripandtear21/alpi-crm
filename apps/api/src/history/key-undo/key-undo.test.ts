@@ -14,14 +14,20 @@ import { type BulkJobMessage, runBulkJob } from '../../bulk/runner.ts'
 import { type ChangeAuthor, recordChanges } from '../../change-log/record.ts'
 import { DEAL_BULK_REGISTRY } from '../../deals/bulk.ts'
 import type { DealView } from '../../deals/store.ts'
+import { loadMemberAccess } from '../../roles/access.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../../testing/api-harness.ts'
 import { createApiKey, createRole, type KeyClient } from '../../testing/api-key.ts'
 import { UNDO_REGISTRY } from '../bulk-undo/registry.ts'
 import { closeOperation, describeOperation } from '../operation.ts'
 import type { UndoProgress } from '../routes.ts'
 import { HISTORY_UNDO_ACTION, undoBulkAction } from '../undo/action.ts'
-import type { UndoStarted } from '../undo/engine.ts'
-import { MERGE_ENTITY } from './key-undo.ts'
+import { planRecords, type UndoStarted, undoContext } from '../undo/engine.ts'
+import {
+  KEY_UNDO_STATEMENT_TIMEOUT,
+  MERGE_ENTITY,
+  previewKeyUndo,
+  startKeyUndo,
+} from './key-undo.ts'
 
 // Откат изменений ключа API за период (тикет crm-history/05) через маршруты
 // `/v1/api-keys/:id/undo/preview` и `/v1/api-keys/:id/undo`, исполнитель массовых операций и
@@ -356,12 +362,13 @@ describe('откат изменений ключа API за период', () =>
   })
 
   describe('созданное и правки человеком', () => {
-    it('сделку ключа поменял человек или добавил к ней заметку — «змінено після створення»; сделку поменял только другой ключ — в корзине', async () => {
+    it('сделку ключа поменял человек или добавил к ней заметку или файл — «змінено після створення»; сделку поменял только другой ключ — в корзине', async () => {
       const key = await newKey()
       const otherKey = await newKey()
       const from = new Date(Date.now() - 1000)
       const edited = await keyDeal(key)
       const withNote = await keyDeal(key)
+      const withFile = await keyDeal(key)
       const byOtherKey = await keyDeal(key)
       const res = await admin.call(app, 'PATCH', `/v1/deals/${edited}`, {
         project: projectA,
@@ -369,6 +376,23 @@ describe('откат изменений ключа API за период', () =>
       })
       expect(res.status, await res.text()).toBe(200)
       await addNote(admin, withNote)
+      // Файл человека — строкой, как её пишет загрузка по сессии (files/files.ts), без операции.
+      const fileId = randomUUID()
+      await withProject(h.appDb, projectA, (trx) =>
+        trx
+          .insertInto('file')
+          .values({
+            id: fileId,
+            project_id: projectA,
+            deal_id: withFile,
+            name: 'договір.pdf',
+            content_type: 'application/pdf',
+            size: 10,
+            storage_key: `${projectA}/${fileId}`,
+            author_id: admin.id,
+          })
+          .execute(),
+      )
       const other = await otherKey.call(app, 'PATCH', `/v1/deals/${byOtherKey}`, {
         body: { title: 'Інший ключ змінив' },
       })
@@ -377,7 +401,7 @@ describe('откат изменений ключа API за период', () =>
 
       const report = await undoKey(key.id, from, to)
 
-      for (const id of [edited, withNote]) {
+      for (const id of [edited, withNote, withFile]) {
         expect((await dealRow(id)).deleted_at).toBeNull()
         expect(itemsOf(report.items, id)).toEqual([
           expect.objectContaining({
@@ -756,6 +780,250 @@ describe('откат изменений ключа API за период', () =>
       await undoKey(key.id, from, to)
 
       expect((await dealRow(dealId ?? '')).stage_id).toBe(stage(pipelineA, 0))
+    })
+  })
+
+  describe('права на заметки, файлы и строки товаров', () => {
+    /** Заметка ключа (через API), подготовленные файл и строка товаров ключа к сделке `dealId`. */
+    async function keyAttachments(key: KeyClient, dealId: string) {
+      const product = await h.owner
+        .insertInto('product')
+        .values({ project_id: projectA, name: `Курс ${++counter}`, price_eur: 10 })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      const note = await addNote(key, dealId)
+      const fileId = randomUUID()
+      let lineId = ''
+      await keyOperation(key.id, async (trx) => {
+        await trx
+          .insertInto('file')
+          .values({
+            id: fileId,
+            project_id: projectA,
+            deal_id: dealId,
+            name: 'рахунок.pdf',
+            content_type: 'application/pdf',
+            size: 10,
+            storage_key: `${projectA}/${fileId}`,
+            author_id: admin.id,
+          })
+          .execute()
+        ;({ id: lineId } = await trx
+          .insertInto('deal_product')
+          .values({
+            project_id: projectA,
+            deal_id: dealId,
+            product_id: product.id,
+            quantity: 1,
+            unit_price: 10,
+            created_by: null,
+          })
+          .returning('id')
+          .executeTakeFirstOrThrow())
+      })
+      return [
+        { entityType: 'note', entityId: note },
+        { entityType: 'file', entityId: fileId },
+        { entityType: 'deal_product', entityId: lineId },
+      ]
+    }
+
+    /** Заметка, файл и строка товаров на месте: не в корзине, строка не удалена. */
+    async function untouched(refs: readonly { entityType: string; entityId: string }[]) {
+      const [note, file, line] = refs.map((r) => r.entityId)
+      expect(await deletedAt('note', note ?? '')).toBeNull()
+      expect(await deletedAt('file', file ?? '')).toBeNull()
+      const row = await h.owner
+        .selectFrom('deal_product')
+        .select('id')
+        .where('id', '=', line ?? '')
+        .executeTakeFirst()
+      expect(row).toEqual({ id: line })
+    }
+
+    it('вне права и охвата того, кто откатывает, — пропуск NO_PERMISSION; администратору — в корзину и удалить', async () => {
+      const key = await newKey()
+      const [dealId] = await seedDeals(1)
+      const refs = await keyAttachments(key, dealId ?? '')
+      // Менеджер: сделки без «удалять», охват — свои; сделка — администратора.
+      const manager = await h.signIn('user')
+      await h.addMember(projectA, manager.id, 'manager')
+      const ops = await h.owner
+        .selectFrom('history_operation')
+        .select('id')
+        .where('api_key_id', '=', key.id)
+        .execute()
+      const plansOf = (userId: string) =>
+        withProject(h.appDb, projectA, async (trx) => {
+          const access = await loadMemberAccess(trx, userId)
+          if (!access) throw new Error('не участник проекта')
+          const ctx = await undoContext(trx, randomUUID(), userId, access)
+          return planRecords(
+            trx,
+            UNDO_REGISTRY,
+            ctx,
+            ops.map((o) => o.id),
+            refs,
+            { lock: false },
+          )
+        })
+
+      const denied = await plansOf(manager.id)
+      const allowed = await plansOf(admin.id)
+
+      expect(
+        denied.map((p) => [p.ref.entityType, p.action.kind, p.items.map((i) => i.reason)]),
+      ).toEqual([
+        ['note', 'none', ['NO_PERMISSION']],
+        ['file', 'none', ['NO_PERMISSION']],
+        ['deal_product', 'none', ['NO_PERMISSION']],
+      ])
+      expect(allowed.map((p) => [p.ref.entityType, p.action.kind])).toEqual([
+        ['note', 'trash'],
+        ['file', 'trash'],
+        ['deal_product', 'trash'],
+      ])
+    })
+
+    it('после запуска у откатывающего отняли роль администратора — заметка, файл и строка товаров ключа не тронуты, в отчёте NO_PERMISSION', async () => {
+      const key = await newKey()
+      const [dealId] = await seedDeals(1)
+      const from = new Date(Date.now() - 1000)
+      const refs = await keyAttachments(key, dealId ?? '')
+      const to = after()
+      const second = await h.signIn('user')
+      await h.addMember(projectA, second.id, 'admin')
+      const started = await json<UndoStarted>(
+        await second.call(app, 'POST', `/v1/api-keys/${key.id}/undo`, {
+          project: projectA,
+          body: period(from, to),
+        }),
+        202,
+      )
+      await h.owner
+        .updateTable('project_member')
+        .set({
+          role_id: h.owner
+            .selectFrom('role')
+            .select('id')
+            .where('project_id', '=', projectA)
+            .where('template_key', '=', 'manager'),
+        })
+        .where('project_id', '=', projectA)
+        .where('user_id', '=', second.id)
+        .execute()
+
+      await run(started.bulkJobId)
+
+      await untouched(refs)
+      const report = await json<UndoProgress>(
+        await second.call(app, 'GET', `/v1/history/undos/${started.undoId}?limit=200`, {
+          project: projectA,
+        }),
+      )
+      for (const ref of refs) {
+        expect(itemsOf(report.items, ref.entityId)).toEqual([
+          expect.objectContaining({ field: null, outcome: 'skipped', reason: 'NO_PERMISSION' }),
+        ])
+      }
+      const errors = await h.owner
+        .selectFrom('bulk_job_error')
+        .select('code')
+        .where('bulk_job_id', '=', started.bulkJobId)
+        .execute()
+      expect(errors).toEqual([])
+    })
+  })
+
+  describe('объём', () => {
+    it('операций ключа за период больше предела — 409 UNDO_TOO_LARGE с пределом, ничего не создано и не помечено; ровно предел — откатывается', async () => {
+      const limited = (maxOperations: number) =>
+        createApp({
+          auth: h.auth,
+          db: h.appDb,
+          bulk: { actions, enqueue },
+          keyUndoMaxOperations: maxOperations,
+        })
+      const two = limited(2)
+      const key = await newKey()
+      const [dealId] = await seedDeals(1)
+      const from = new Date(Date.now() - 1000)
+      await changeStage(key, dealId ?? '', stage(pipelineA, 1))
+      await changeStage(key, dealId ?? '', stage(pipelineA, 2))
+      await changeStage(key, dealId ?? '', stage(pipelineA, 1))
+      const to = after()
+      const jobsBefore = await h.owner
+        .selectFrom('bulk_job')
+        .select(sql<number>`count(*)::int`.as('n'))
+        .where('project_id', '=', projectA)
+        .executeTakeFirstOrThrow()
+
+      for (const path of [`/v1/api-keys/${key.id}/undo/preview`, `/v1/api-keys/${key.id}/undo`]) {
+        const body = await json<{ code: string; details: unknown }>(
+          await admin.call(two, 'POST', path, { project: projectA, body: period(from, to) }),
+          409,
+        )
+        expect(body).toMatchObject({
+          code: 'UNDO_TOO_LARGE' satisfies UndoErrorCode,
+          details: { limit: 2, operations: 3 },
+        })
+      }
+      const ops = await h.owner
+        .selectFrom('history_operation')
+        .select('undone_by')
+        .where('api_key_id', '=', key.id)
+        .execute()
+      expect(ops).toEqual([{ undone_by: null }, { undone_by: null }, { undone_by: null }])
+      const undos = await h.owner
+        .selectFrom('history_operation')
+        .select('id')
+        .where('kind', '=', 'undo')
+        .where('undo_api_key_id', '=', key.id)
+        .execute()
+      expect(undos).toEqual([])
+      const jobsAfter = await h.owner
+        .selectFrom('bulk_job')
+        .select(sql<number>`count(*)::int`.as('n'))
+        .where('project_id', '=', projectA)
+        .executeTakeFirstOrThrow()
+      expect(jobsAfter.n).toBe(jobsBefore.n)
+
+      const started = await json<UndoStarted>(
+        await admin.call(limited(3), 'POST', `/v1/api-keys/${key.id}/undo`, {
+          project: projectA,
+          body: period(from, to),
+        }),
+        202,
+      )
+      await run(started.bulkJobId)
+      expect((await dealRow(dealId ?? '')).stage_id).toBe(stage(pipelineA, 0))
+    })
+
+    it('предпросмотр и запуск ставят предел команды базы на свою транзакцию', async () => {
+      const key = await newKey()
+      const [dealId] = await seedDeals(1)
+      const from = new Date(Date.now() - 1000)
+      await changeStage(key, dealId ?? '', stage(pipelineA, 1))
+      const request = {
+        actorId: admin.id,
+        target: { apiKeyId: key.id, from, to: after() },
+      }
+      const timeout = (trx: Transaction<Database>) =>
+        sql<{ t: string }>`select current_setting('statement_timeout') as t`.execute(trx)
+
+      const afterPreview = await withProject(h.appDb, projectA, async (trx) => {
+        const result = await previewKeyUndo(trx, UNDO_REGISTRY, request)
+        expect(result.ok).toBe(true)
+        return (await timeout(trx)).rows[0]?.t
+      })
+      const afterStart = await withProject(h.appDb, projectA, async (trx) => {
+        const result = await startKeyUndo(trx, UNDO_REGISTRY, request, enqueue)
+        expect(result.ok).toBe(true)
+        return (await timeout(trx)).rows[0]?.t
+      })
+
+      expect(afterPreview).toBe(KEY_UNDO_STATEMENT_TIMEOUT)
+      expect(afterStart).toBe(KEY_UNDO_STATEMENT_TIMEOUT)
     })
   })
 })

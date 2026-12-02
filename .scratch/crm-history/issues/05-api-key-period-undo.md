@@ -27,25 +27,18 @@ Source: .scratch/crm-build/issues/15-history-undo-epic-scope.md (Ответы в
 - `apps/api/src/history/bulk-undo/registry.ts` — части отката ключа в общий реестр отката приложения
 - `apps/api/src/history/undo/engine.ts` — `startUndo` пишет строки отдельных разделов отчёта (слияния ключа) до записи `history.undo_started` в журнал
 - `apps/api/src/history/undo/report.ts`, `apps/api/src/history/routes.ts` — строки раздела слияний не входят в числа отчёта
+- `apps/api/src/history/undo/engine.ts`, `packages/shared/src/history/index.ts` — предел операций цели «ключ за период»: 409 `UNDO_TOO_LARGE` с пределом в `details` (подсчёт до плана и блокировок)
 
 ## Done when
 
 - [ ] Тест изоляции: откат ключа проекта A из контекста B — `404`; операции ключа проекта A не попадают в откат того же периода в проекте B.
-  - evidence: test-run pass · `pnpm vitest run apps/api/src/history/key-undo` exit 0 · mac - · 19a6b02c6e57824e0e763a32b40fef5db19dab4b
 - [ ] Тест: ключ за период создал сделку, контакт и заметку и поменял этап двум сделкам; одну из них потом поменял человек → созданное в корзине, этап первой вернулся, вторая — в отчёте.
-  - evidence: test-run pass · `pnpm vitest run apps/api/src/history/key-undo` exit 0 · mac - · 19a6b02c6e57824e0e763a32b40fef5db19dab4b
 - [ ] Тест: созданная ключом сделка, которую потом поменял человек или в которую он добавил заметку, не удалена — «змінено після створення»; сделка, которую потом поменял только другой ключ, — в корзине.
-  - evidence: test-run pass · `pnpm vitest run apps/api/src/history/key-undo` exit 0 · mac - · 19a6b02c6e57824e0e763a32b40fef5db19dab4b
 - [ ] Тест: поле, которое ключ менял трижды за период, вернулось к значению до первого изменения; изменение того же ключа после периода — конфликт.
-  - evidence: test-run pass · `pnpm vitest run apps/api/src/history/key-undo` exit 0 · mac - · 19a6b02c6e57824e0e763a32b40fef5db19dab4b
 - [ ] Тест: созданная ключом заметка — в корзине тикета 02; подготовленные созданный файл и строка товаров — файл в корзине, строка удалена.
-  - evidence: test-run pass · `pnpm vitest run apps/api/src/history/key-undo` exit 0 · mac - · 19a6b02c6e57824e0e763a32b40fef5db19dab4b
 - [ ] Тест: подготовленное слияние с автором-ключом — в разделе слияний отчёта со ссылкой на откат слияния, сами записи не разъединены.
-  - evidence: test-run pass · `pnpm vitest run apps/api/src/history/key-undo` exit 0 · mac - · 19a6b02c6e57824e0e763a32b40fef5db19dab4b
 - [ ] Тест прав: не-администратор — `403`; ключ API — `403 API_KEY_NOT_ALLOWED`; ключ источника не выбирается (`404`).
-  - evidence: test-run pass · `pnpm vitest run apps/api/src/history/key-undo` exit 0 · mac - · 19a6b02c6e57824e0e763a32b40fef5db19dab4b
 - [ ] `pnpm verify` зелёный.
-  - evidence: gate pass · `gate fast` exit 0 · mac - · 19a6b02c6e57824e0e763a32b40fef5db19dab4b
 
 Проверка: нужна линза безопасности (`security`) — удаление чужих данных по выбору периода.
 
@@ -60,4 +53,5 @@ Source: .scratch/crm-build/issues/15-history-undo-epic-scope.md (Ответы в
 - Сделку ключа защищают заметки и файлы, добавленные к ней человеком (автор-пользователь, не созданные операцией), без отсечки по времени: вложение к сделке появилось только после её создания.
 - Строку товаров ключа защищает строка истории `products` её сделки от человека после создания строки; право убрать строку — «сделки: изменять» в охвате сделки, как у удаления строки руками.
 - Заметка и файл ключа уходят в корзину с правом на запись, к которой они прикреплены, для удаления (как удаление чужой заметки).
+- Предел отката ключа за период — 10 000 операций (`KEY_UNDO_MAX_OPERATIONS`): больше — предпросмотр и запуск отвечают 409 `UNDO_TOO_LARGE` с `details.limit` и `details.operations`, период выбирают короче. Подсчёт — до построения плана и до блокировки операций; ничего не создаётся и не помечается. На транзакции предпросмотра и запуска — `statement_timeout` 30 секунд (`KEY_UNDO_STATEMENT_TIMEOUT`, только эта транзакция). Предел и время — решение оркестратора после линзы безопасности: план строится в самом запросе, а ключ с лимитом 600 запросов в минуту за 30 дней даёт миллионы операций.
 

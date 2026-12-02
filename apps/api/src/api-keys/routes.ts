@@ -293,6 +293,8 @@ export interface ApiKeyUndoDeps {
   undo: UndoRegistry
   /** Очередь массовых операций (bulk/routes.ts, BulkDeps.enqueue). */
   enqueue: EnqueueUndo
+  /** Предел операций ключа за период; по умолчанию KEY_UNDO_MAX_OPERATIONS (тесты — меньше). */
+  maxOperations?: number | undefined
 }
 
 /** Период отката из тела `{ from, to }`: время ISO 8601; иначе null. */
@@ -311,11 +313,14 @@ function readPeriod(body: Record<string, unknown> | null): { from: Date; to: Dat
  * события»): `/v1/api-keys/:id/undo/preview` и `/v1/api-keys/:id/undo` с `{ from, to }`. Только по
  * сессии (без apiKeyRoute: ключ получает 403 API_KEY_NOT_ALLOWED) и только администратор проекта
  * (403 UNDO_FORBIDDEN); ключ другого проекта и ключ источника регистраций — 404
- * API_KEY_NOT_FOUND; отозванный ключ выбирается. Запуск — 202 с id отката; прогресс и отчёт —
+ * API_KEY_NOT_FOUND; отозванный ключ выбирается; больше KEY_UNDO_MAX_OPERATIONS операций за период —
+ * 409 UNDO_TOO_LARGE с пределом в `details`. Запуск — 202 с id отката; прогресс и отчёт —
  * GET /v1/history/undos/:id (history/routes.ts). Проверки и откат — history/key-undo.
  */
-export function apiKeyUndoRoutes({ undo, enqueue }: ApiKeyUndoDeps) {
-  const refused = (c: Ctx, failure: UndoFailure) => problem(c, failure.status, failure.code)
+export function apiKeyUndoRoutes({ undo, enqueue, maxOperations }: ApiKeyUndoDeps) {
+  const refused = (c: Ctx, failure: UndoFailure) =>
+    problem(c, failure.status, failure.code, failure.details ? { details: failure.details } : {})
+  const options = { maxOperations }
   const invalidPeriod = (c: Ctx) => problem(c, 400, 'INVALID_PERIOD' satisfies UndoErrorCode)
   /** Кто откатывает: пользователь по сессии (ключ сюда не доходит). */
   const userOf = (c: Ctx) => {
@@ -331,10 +336,15 @@ export function apiKeyUndoRoutes({ undo, enqueue }: ApiKeyUndoDeps) {
       // Предпросмотр делает транзакцию только на чтение: в точке сохранения, чтобы после него
       // запрос мог дописать своё (строку Idempotency-Key, http/idempotency.ts).
       await sql`savepoint key_undo_preview`.execute(db)
-      const result = await previewKeyUndo(db, undo, {
-        actorId: userOf(c),
-        target: { apiKeyId: c.req.param('id'), ...period },
-      })
+      const result = await previewKeyUndo(
+        db,
+        undo,
+        {
+          actorId: userOf(c),
+          target: { apiKeyId: c.req.param('id'), ...period },
+        },
+        options,
+      )
       await sql`rollback to savepoint key_undo_preview`.execute(db)
       await sql`release savepoint key_undo_preview`.execute(db)
       return result.ok ? c.json<UndoCounts>(result.value) : refused(c, result)
@@ -351,6 +361,7 @@ export function apiKeyUndoRoutes({ undo, enqueue }: ApiKeyUndoDeps) {
           ip: c.get('clientIp'),
         },
         enqueue,
+        options,
       )
       return result.ok ? c.json<UndoStarted>(result.value, 202) : refused(c, result)
     })
