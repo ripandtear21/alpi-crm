@@ -1,6 +1,7 @@
 import type { Database } from '@alpi/db'
-import type { UndoLaterEdit } from '@alpi/shared'
+import { can, type UndoLaterEdit } from '@alpi/shared'
 import { sql, type Transaction } from 'kysely'
+import { recordChanges } from '../../change-log/record.ts'
 import { removeLine } from '../../deals/lines.ts'
 import type { DealContext } from '../../deals/store.ts'
 import { ENTITY_COLUMN, ENTITY_TYPES, type EntityType } from '../../timeline/entity.ts'
@@ -40,6 +41,14 @@ import {
 //
 // Заметку, созданную ключом, может менять только её автор (notes/notes.ts, ownedBy) — сам ключ;
 // его правка после периода — строка истории заметки, её движок видит сам.
+//
+// Правку и удаление ключом старой заметки (тикеты 12, 13; ответ владельца 2 от 2026-12-02)
+// движок откатывает по полям, как у сделок: `text` — текст до первой правки ключом в периоде,
+// `deletedAt` — вернуть из корзины, куда её положил ключ. Право — «изменять» запись, к которой
+// прикреплена заметка, в охвате (`inScope` с целью `revert`), а вернуть из корзины — ещё
+// «корзина: изменять», как маршрут `…/notes/:noteId/restore` (решено без владельца —
+// подтвердить). Изменения отката — в историю заметки от имени того, кто откатывает (операцию
+// отката ставит триггер базы).
 //
 // Блокировки — как у маршрутов: строка записи (сделки, контакта, организации) до строки
 // заметки, файла или строки товаров (notes/notes.ts, ownNote; слияние держит записи FOR UPDATE и
@@ -141,10 +150,60 @@ async function parentScope(
   return ids.length === 0 ? new Set() : inScope(trx, ids, ctx, purpose)
 }
 
+/**
+ * Заметка: основа вложения и поля истории тикета 12 — `text` (прежний текст) и `deletedAt`
+ * (корзина, куда её положил ключ). Право — «изменять» запись, к которой она прикреплена
+ * (`inScope` с целью `revert`); вернуть из корзины — ещё «корзина: изменять», как маршрут
+ * `…/notes/:noteId/restore`.
+ */
 export const NOTE_UNDO_BASE: UndoHandlerPart = {
   ...attachedBase('note', 'NOTE_NOT_FOUND'),
-  // Правку и удаление заметки ключом не вернуть (прежний текст не хранится): запись целиком.
-  wholeRecord: true,
+  fields: new Set(['deletedAt', 'text']),
+  async revert(trx, id, values, ctx) {
+    const author = { db: trx, projectId: ctx.projectId, actorId: ctx.actorId }
+    // Сначала корзина, потом текст: заметка, которую ключ переписал и удалил, возвращается целиком.
+    const ordered = [...values].sort(
+      (a, b) => Number(a.field !== 'deletedAt') - Number(b.field !== 'deletedAt'),
+    )
+    for (const { field, value } of ordered) {
+      // Строка заметки заблокирована планом (states, FOR UPDATE).
+      const note = await trx
+        .selectFrom('note')
+        .select(['text', 'deleted_at'])
+        .where('id', '=', id)
+        .executeTakeFirst()
+      if (!note) throw new UndoRefusal('NOTE_NOT_FOUND')
+      if (field === 'text') {
+        if (typeof value !== 'string') throw new UndoRefusal('INVALID_VALUE')
+        if (note.text === value) continue
+        await trx
+          .updateTable('note')
+          .set({ text: value, updated_at: new Date() })
+          .where('id', '=', id)
+          .execute()
+        await recordChanges(author, { type: 'note', id }, [
+          { field: 'text', before: note.text, after: value },
+        ])
+      } else if (field === 'deletedAt') {
+        // Ключ заметку только кладёт в корзину (null → время); вернуть из корзины может лишь
+        // человек, а его правки откатом ключа не откатываются.
+        if (value !== null) throw new UndoRefusal('INVALID_VALUE')
+        if (note.deleted_at === null) continue
+        if (!can(ctx.access.permissions, 'trash', 'edit'))
+          throw new UndoRefusal('PERMISSION_DENIED')
+        await trx
+          .updateTable('note')
+          .set({ deleted_at: null, deleted_by: null, deleted_by_api_key_id: null })
+          .where('id', '=', id)
+          .execute()
+        await recordChanges(author, { type: 'note', id }, [
+          { field: 'deletedAt', before: new Date(note.deleted_at).toISOString(), after: null },
+        ])
+      } else {
+        throw new Error(`откат заметки: поле ${field} без обработчика`)
+      }
+    }
+  },
 }
 
 export const FILE_UNDO_BASE: UndoHandlerPart = attachedBase('file', 'FILE_NOT_FOUND')

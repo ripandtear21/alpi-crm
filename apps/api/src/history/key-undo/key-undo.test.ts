@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { type Database, withProject } from '@alpi/db'
 import {
   fullPermissions,
+  type Page,
   type UndoCounts,
   type UndoErrorCode,
   type UndoReportItem,
@@ -987,13 +988,257 @@ describe('откат изменений ключа API за период', () =>
       expect(res.status, await res.text()).toBe(204)
     }
 
-    const notUndoable = [
-      expect.objectContaining({ field: null, outcome: 'skipped', reason: 'NOT_UNDOABLE' }),
-    ]
+    /** Строки истории заметки `id`, записанные откатом `undoId`. */
+    const undoRows = (id: string, undoId: string) =>
+      h.owner
+        .selectFrom('change_log')
+        .select(['field', 'before', 'after', 'actor_id', 'actor_api_key_id'])
+        .where('entity_type', '=', 'note')
+        .where('entity_id', '=', id)
+        .where('operation_id', '=', undoId)
+        .execute()
 
-    // Тикет crm-history/12: удаление заметки ключом кладёт её в корзину, правка пишет прежний
-    // текст. Движок пока не откатывает ни то, ни другое (тикет crm-history/13).
-    it('ключ в периоде переписал свою старую заметку и удалил другую — обе «не відкочується», откат их не трогает: удалённая остаётся в корзине', async () => {
+    /** Заметки в ленте сделки `dealId` (не в корзине). */
+    const feed = async (dealId: string) =>
+      (
+        await json<Page<{ id: string }>>(
+          await admin.call(app, 'GET', `/v1/deals/${dealId}/notes`, { project: projectA }),
+        )
+      ).data.map((note) => note.id)
+
+    // Тикет crm-history/12 пишет прежний текст заметки и кладёт удалённую ключом заметку в
+    // корзину; откат возвращает поля `text` и `deletedAt` по правилу «после меняли — не трогаем»
+    // (тикет crm-history/13).
+    it('ключ в периоде дважды переписал свою старую заметку — текст до первой правки; в истории заметки строка `text` от администратора с операцией отката', async () => {
+      const key = await newKey()
+      const [dealId = ''] = await seedDeals(1)
+      const note = await addNote(key, dealId)
+      const original = (await noteRow(note))?.text
+      await pause()
+      const from = new Date()
+      await pause()
+      await editNote(key, dealId, note, 'Перша правка ключем')
+      await editNote(key, dealId, note, 'Друга правка ключем')
+      const to = after()
+
+      const counts = await preview(key.id, from, to)
+      expect(counts.records).toEqual({ reverted: 1, skipped: 0 })
+      expect(counts.fields).toEqual({ reverted: 1, skipped: 0 })
+
+      const report = await undoKey(key.id, from, to)
+
+      expect(await noteRow(note)).toEqual({ text: original, deleted_at: null })
+      expect(itemsOf(report.items, note)).toEqual([
+        expect.objectContaining({ field: 'text', outcome: 'reverted', reason: null }),
+      ])
+      expect(await undoRows(note, report.started.undoId)).toEqual([
+        {
+          field: 'text',
+          before: 'Друга правка ключем',
+          after: original,
+          actor_id: admin.id,
+          actor_api_key_id: null,
+        },
+      ])
+    })
+
+    it('ключ в периоде удалил свою старую заметку — после отката она снова в ленте записи, не в корзине; в истории `deletedAt` от отката', async () => {
+      const key = await newKey()
+      const [dealId = ''] = await seedDeals(1)
+      const note = await addNote(key, dealId)
+      await pause()
+      const from = new Date()
+      await pause()
+      await removeNote(key, dealId, note)
+      const to = after()
+      expect(await feed(dealId)).not.toContain(note)
+
+      const report = await undoKey(key.id, from, to)
+
+      expect(itemsOf(report.items, note)).toEqual([
+        expect.objectContaining({ field: 'deletedAt', outcome: 'reverted', reason: null }),
+      ])
+      expect(
+        await h.owner
+          .selectFrom('note')
+          .select(['deleted_at', 'deleted_by', 'deleted_by_api_key_id'])
+          .where('id', '=', note)
+          .executeTakeFirst(),
+      ).toEqual({ deleted_at: null, deleted_by: null, deleted_by_api_key_id: null })
+      expect(await feed(dealId)).toContain(note)
+      expect(await undoRows(note, report.started.undoId)).toEqual([
+        {
+          field: 'deletedAt',
+          before: expect.any(String),
+          after: null,
+          actor_id: admin.id,
+          actor_api_key_id: null,
+        },
+      ])
+    })
+
+    it('после меняли — не трогаем, по полям: удалённую ключом заметку человек вернул из корзины, переписанную тот же ключ переписал после периода — «змінено після операції» с автором; переписанную потом удалили по сессии — «видалено остаточно»', async () => {
+      const key = await newKey()
+      const [dealId = ''] = await seedDeals(1)
+      const restored = await addNote(key, dealId)
+      const rewritten = await addNote(key, dealId)
+      const erased = await addNote(key, dealId)
+      await pause()
+      const from = new Date()
+      await pause()
+      await removeNote(key, dealId, restored)
+      await editNote(key, dealId, rewritten, 'Правка в періоді')
+      await editNote(key, dealId, erased, 'Правка перед видаленням')
+      await pause()
+      const to = new Date()
+      await pause()
+      // (а) Человек вернул заметку из корзины.
+      const back = await admin.call(app, 'POST', `/v1/deals/${dealId}/notes/${restored}/restore`, {
+        project: projectA,
+      })
+      expect(back.status, await back.text()).toBe(200)
+      // (б) Тот же ключ переписал заметку после периода.
+      await editNote(key, dealId, rewritten, 'Правка після періоду')
+      // (в) Удаление по сессии стирает заметку вместе с её историей.
+      const del = await admin.call(app, 'DELETE', `/v1/deals/${dealId}/notes/${erased}`, {
+        project: projectA,
+      })
+      expect(del.status, await del.text()).toBe(204)
+
+      const report = await undoKey(key.id, from, to)
+
+      expect.soft(itemsOf(report.items, restored)).toEqual([
+        expect.objectContaining({
+          field: 'deletedAt',
+          outcome: 'skipped',
+          reason: 'CHANGED_AFTER',
+          laterEdit: {
+            actorId: admin.id,
+            apiKeyId: null,
+            intakeSourceId: null,
+            at: expect.any(String),
+          },
+        }),
+      ])
+      expect.soft((await noteRow(restored))?.deleted_at).toBeNull()
+      expect.soft(itemsOf(report.items, rewritten)).toEqual([
+        expect.objectContaining({
+          field: 'text',
+          outcome: 'skipped',
+          reason: 'CHANGED_AFTER',
+          laterEdit: {
+            actorId: null,
+            apiKeyId: key.id,
+            intakeSourceId: null,
+            at: expect.any(String),
+          },
+        }),
+      ])
+      expect
+        .soft(await noteRow(rewritten))
+        .toEqual({ text: 'Правка після періоду', deleted_at: null })
+      expect(itemsOf(report.items, erased)).toEqual([
+        expect.objectContaining({ field: null, outcome: 'skipped', reason: 'PURGED' }),
+      ])
+      expect(await noteRow(erased)).toBeUndefined()
+      for (const id of [restored, rewritten]) {
+        expect(await undoRows(id, report.started.undoId)).toEqual([])
+      }
+    })
+
+    it('заметку ключ создал и переписал в периоде — в корзине, одна строка «повернуто» без строк полей; созданную в периоде и переписанную после периода — «змінено після створення»', async () => {
+      const key = await newKey()
+      const [dealId = ''] = await seedDeals(1)
+      await pause()
+      const from = new Date()
+      await pause()
+      const kept = await addNote(key, dealId)
+      await editNote(key, dealId, kept, 'Уточнено ключем')
+      const later = await addNote(key, dealId)
+      await pause()
+      const to = new Date()
+      await pause()
+      await editNote(key, dealId, later, 'Уточнено після періоду')
+
+      const report = await undoKey(key.id, from, to)
+
+      expect(itemsOf(report.items, kept)).toEqual([
+        expect.objectContaining({ field: null, outcome: 'reverted', reason: null }),
+      ])
+      expect((await noteRow(kept))?.deleted_at).not.toBeNull()
+      expect(itemsOf(report.items, later)).toEqual([
+        expect.objectContaining({
+          field: null,
+          outcome: 'skipped',
+          reason: 'CHANGED_AFTER_CREATE',
+          laterEdit: {
+            actorId: null,
+            apiKeyId: key.id,
+            intakeSourceId: null,
+            at: expect.any(String),
+          },
+        }),
+      ])
+      expect(await noteRow(later)).toEqual({ text: 'Уточнено після періоду', deleted_at: null })
+    })
+
+    it('заметку ключ создал и удалил в периоде — «повернуто» без действия: она в корзине, отказа обработчика нет; в предпросмотре и итоге — среди вернувшихся', async () => {
+      const key = await newKey()
+      const [dealId = ''] = await seedDeals(1)
+      const from = new Date(Date.now() - 1000)
+      const gone = await addNote(key, dealId)
+      await removeNote(key, dealId, gone)
+      const to = after()
+
+      const counts = await preview(key.id, from, to)
+      expect(counts.records).toEqual({ reverted: 1, skipped: 0 })
+      expect(counts.skipped.TRASHED_AFTER).toBe(0)
+
+      const report = await undoKey(key.id, from, to)
+
+      expect(
+        itemsOf(report.items, gone).map(({ field, outcome, reason }) => ({
+          field,
+          outcome,
+          reason,
+        })),
+      ).toEqual([{ field: null, outcome: 'reverted', reason: null }])
+      expect(report.counts.records).toEqual({ reverted: 1, skipped: 0 })
+      expect(report.counts.skipped.TRASHED_AFTER).toBe(0)
+      expect((await noteRow(gone))?.deleted_at).not.toBeNull()
+      const errors = await h.owner
+        .selectFrom('bulk_job_error')
+        .select('code')
+        .where('bulk_job_id', '=', report.started.bulkJobId)
+        .execute()
+      expect(errors).toEqual([])
+    })
+
+    it('прежние строки `updatedAt` заметки (до тикета 12, без текста) — «не відкочується» на поле, заметка не тронута', async () => {
+      const key = await newKey()
+      const [dealId = ''] = await seedDeals(1)
+      const note = await addNote(key, dealId)
+      const before = await noteRow(note)
+      await pause()
+      const from = new Date()
+      await pause()
+      // Так правку заметки ключом записывал тикет crm-history/05: время правки, без текста.
+      await keyOperation(key.id, (_trx, author) =>
+        recordChanges(author, { type: 'note', id: note }, [
+          { field: 'updatedAt', before: null, after: new Date().toISOString() },
+        ]),
+      )
+      const to = after()
+
+      const report = await undoKey(key.id, from, to)
+
+      expect(itemsOf(report.items, note)).toEqual([
+        expect.objectContaining({ field: 'updatedAt', outcome: 'skipped', reason: 'NOT_UNDOABLE' }),
+      ])
+      expect(await noteRow(note)).toEqual(before)
+    })
+
+    it('у откатывающего после запуска нет права на сделку заметки — «немає прав», текст и корзина не тронуты', async () => {
       const key = await newKey()
       const [dealId = ''] = await seedDeals(1)
       const edited = await addNote(key, dealId)
@@ -1001,51 +1246,80 @@ describe('откат изменений ключа API за период', () =>
       await pause()
       const from = new Date()
       await pause()
-      // Запросы ключа только с правкой или удалением заметки — тоже операции ключа.
       await editNote(key, dealId, edited, 'Переписано ключем')
       await removeNote(key, dealId, removed)
       const to = after()
+      const second = await h.signIn('user')
+      await h.addMember(projectA, second.id, 'admin')
+      const started = await json<UndoStarted>(
+        await second.call(app, 'POST', `/v1/api-keys/${key.id}/undo`, {
+          project: projectA,
+          body: period(from, to),
+        }),
+        202,
+      )
+      // Менеджер: охват сделок — свои; сделка — администратора.
+      await h.owner
+        .updateTable('project_member')
+        .set({
+          role_id: h.owner
+            .selectFrom('role')
+            .select('id')
+            .where('project_id', '=', projectA)
+            .where('template_key', '=', 'manager'),
+        })
+        .where('project_id', '=', projectA)
+        .where('user_id', '=', second.id)
+        .execute()
 
-      const counts = await preview(key.id, from, to)
-      expect(counts.records).toEqual({ reverted: 0, skipped: 2 })
-      expect(counts.skipped.NOT_UNDOABLE).toBe(2)
-      expect(counts.skipped.PURGED).toBe(0)
+      await run(started.bulkJobId)
 
-      const report = await undoKey(key.id, from, to)
-
-      expect(itemsOf(report.items, edited)).toEqual(notUndoable)
-      expect(itemsOf(report.items, removed)).toEqual(notUndoable)
-      expect(report.items).toHaveLength(2)
+      const report = await json<UndoProgress>(
+        await second.call(app, 'GET', `/v1/history/undos/${started.undoId}?limit=200`, {
+          project: projectA,
+        }),
+      )
+      for (const id of [edited, removed]) {
+        expect(itemsOf(report.items, id)).toEqual([
+          expect.objectContaining({ field: null, outcome: 'skipped', reason: 'NO_PERMISSION' }),
+        ])
+        expect(await undoRows(id, started.undoId)).toEqual([])
+      }
       expect(await noteRow(edited)).toEqual({ text: 'Переписано ключем', deleted_at: null })
-      expect(await noteRow(removed)).toEqual({
-        text: expect.stringMatching(/^Дзвінок \d+$/),
-        deleted_at: expect.any(Date),
-      })
+      expect((await noteRow(removed))?.deleted_at).not.toBeNull()
     })
 
-    it('заметку ключ создал и удалил в периоде — пока «видалено після операції», остаётся в корзине; созданная и переписанная им — в корзине', async () => {
+    it('вернуть заметку из корзины без права «корзина: изменять» — отказ PERMISSION_DENIED («немає прав»), заметка остаётся в корзине', async () => {
       const key = await newKey()
       const [dealId = ''] = await seedDeals(1)
-      const from = new Date(Date.now() - 1000)
-      const gone = await addNote(key, dealId)
-      await removeNote(key, dealId, gone)
-      const kept = await addNote(key, dealId)
-      await editNote(key, dealId, kept, 'Уточнено ключем')
-      const to = after()
+      const note = await addNote(key, dealId)
+      await removeNote(key, dealId, note)
+      // Сделки — все права и охват «все», корзина — только смотреть.
+      const full = fullPermissions()
+      const roleId = await createRole(h, projectA, {
+        ...full,
+        actions: { ...full.actions, trash: ['view'] },
+      })
+      const user = await h.signIn('user')
+      await h.addMember(projectA, user.id, 'manager')
+      await h.owner
+        .updateTable('project_member')
+        .set({ role_id: roleId })
+        .where('project_id', '=', projectA)
+        .where('user_id', '=', user.id)
+        .execute()
+      const handler = UNDO_REGISTRY.get('note')
 
-      const report = await undoKey(key.id, from, to)
+      const outcome = withProject(h.appDb, projectA, async (trx) => {
+        const access = await loadMemberAccess(trx, user.id)
+        if (!access) throw new Error('не участник проекта')
+        const ctx = await undoContext(trx, randomUUID(), user.id, access)
+        await handler?.states(trx, [note], { lock: true })
+        await handler?.revert?.(trx, note, [{ field: 'deletedAt', value: null }], ctx)
+      })
 
-      // временно, чинит тикет 13: удалённая ключом заметка лежит в корзине, а движок даёт любой
-      // созданной записи в корзине TRASHED_AFTER (history/undo/engine.ts). Правильно — «повернуто»
-      // без действия: заметка и так в корзине.
-      expect(itemsOf(report.items, gone)).toEqual([
-        expect.objectContaining({ field: null, outcome: 'skipped', reason: 'TRASHED_AFTER' }),
-      ])
-      expect((await noteRow(gone))?.deleted_at).not.toBeNull()
-      expect(itemsOf(report.items, kept)).toEqual([
-        expect.objectContaining({ field: null, outcome: 'reverted', reason: null }),
-      ])
-      expect((await noteRow(kept))?.deleted_at).not.toBeNull()
+      await expect(outcome).rejects.toMatchObject({ code: 'PERMISSION_DENIED' })
+      expect((await noteRow(note))?.deleted_at).not.toBeNull()
     })
 
     it('заметку ключа стёрли окончательно не им — «видалено остаточно», не «не відкочується»', async () => {
