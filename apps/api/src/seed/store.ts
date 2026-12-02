@@ -44,6 +44,12 @@ type SeedTable =
   | 'intake_source'
   | 'inbound_request'
   | 'merge_record'
+  // Данные эпика crm-history (тикет crm-history/08): массовые операции, тестовый ключ API,
+  // операции его запросов и откаты, ручные правки (строка истории).
+  | 'bulk_job'
+  | 'api_key'
+  | 'history_operation'
+  | 'change_log'
 
 /** Помеченные записи, которые --reset удаляет сам (остальное уходит с проектом). */
 const RESET_TABLES = [
@@ -640,6 +646,10 @@ export async function resetProjects(serviceDb: Db): Promise<ResetOutcome> {
         where project_id = ${pid} and actor_intake_source_id in ${seedSources}
       `.execute(db)
 
+      // Операции seed (тикет crm-history/08) — до сделок: заметки тестового ключа держали бы
+      // сделки seed, строки истории и операции — ключ.
+      const keys = await deleteSeedHistory(db, pid)
+
       // Сделка seed остаётся, если к ней руками добавили заметку, файл, строку товара или
       // участника: иначе они ушли бы каскадом вместе со сделкой. Сделка, в которую слита другая
       // (тикет crm-intake/02), тоже остаётся: скрытая ссылается на неё без каскада
@@ -725,12 +735,17 @@ export async function resetProjects(serviceDb: Db): Promise<ResetOutcome> {
           .where('entity_id', 'in', goneIds)
           .execute()
       }
+      await deleteSeedApiKeys(db, pid, keys)
       // Ссылки на удалённые записи (и на строки и участников, ушедших каскадом со сделками).
       for (const table of [
         ...RESET_TABLES,
         'intake_source',
         'inbound_request',
         'merge_record',
+        'bulk_job',
+        'api_key',
+        'history_operation',
+        'change_log',
       ] as const) {
         await sql`
           delete from external_link l
@@ -759,6 +774,116 @@ export async function resetProjects(serviceDb: Db): Promise<ResetOutcome> {
     })
   }
   return outcome
+}
+
+/**
+ * Операции seed (тикет crm-history/08) и всё, что от них зависит: строки истории и отчёты
+ * откатов, созданное и затронутое, задачи массовых операций, заметки тестового ключа, ручные
+ * правки seed и записи журнала о задачах и откатах. Операции seed — помеченные (запросы
+ * тестового ключа, откат seed) и операции помеченных задач; к ним — откаты, которые отменяют
+ * только операции seed (их мог запустить и человек: без операций они не нужны). Откат, который
+ * задел и чужие операции, остаётся — вместе с ключом, на который он ссылается.
+ * Возвращает id ключей seed — их удаляет deleteSeedApiKeys после сделок и контактов.
+ */
+async function deleteSeedHistory(db: Trx, pid: string): Promise<string[]> {
+  const marked = (table: SeedTable) => sql`(
+    select l.entity_id::uuid from external_link l
+    where l.project_id = ${pid} and l.source = ${SEED_SOURCE} and l.entity_type = ${table}
+  )`
+  const base = await sql<{ id: string }>`
+    select o.id from history_operation o
+    where o.project_id = ${pid}
+      and (o.id in ${marked('history_operation')} or o.bulk_job_id in ${marked('bulk_job')})
+  `.execute(db)
+  const baseIds = base.rows.map((r) => r.id)
+  const keys = (
+    await sql<{ id: string }>`select id from api_key where id in ${marked('api_key')}`.execute(db)
+  ).rows.map((r) => r.id)
+  const none = '00000000-0000-0000-0000-000000000000'
+  const inList = (ids: string[]) => sql`(${sql.join([...ids, none])})`
+  const undos = await sql<{ id: string }>`
+    select u.id from history_operation u
+    where u.project_id = ${pid} and u.kind = 'undo' and not (u.id = any(${[...baseIds, none]}::uuid[]))
+      and (u.undo_of_id in ${inList(baseIds)} or u.undo_api_key_id in ${inList(keys)})
+      and not exists (
+        select 1 from history_operation t
+        where t.undone_by = u.id and not (t.id = any(${[...baseIds, none]}::uuid[]))
+      )
+  `.execute(db)
+  const ops = [...baseIds, ...undos.rows.map((r) => r.id)]
+  // Ручные правки seed: строки истории без операции, помеченные ссылкой.
+  await sql`delete from change_log where project_id = ${pid} and id in ${marked('change_log')}`.execute(
+    db,
+  )
+  if (ops.length === 0) return keys
+  const opsList = inList(ops)
+  const jobs = await sql<{ id: string }>`
+    select bulk_job_id as id from history_operation where id in ${opsList} and bulk_job_id is not null
+    union select id from bulk_job where id in ${marked('bulk_job')}
+  `.execute(db)
+  // Заметки, созданные операциями seed (запросами тестового ключа): к ним не привязано ничего.
+  await sql`
+    delete from note where project_id = ${pid} and id in (
+      select entity_id from history_operation_created
+      where operation_id in ${opsList} and entity_type = 'note'
+    )
+  `.execute(db)
+  await sql`delete from history_undo_item where undo_id in ${opsList}`.execute(db)
+  await sql`delete from history_operation_created where operation_id in ${opsList}`.execute(db)
+  await sql`delete from history_operation_record where operation_id in ${opsList}`.execute(db)
+  await sql`delete from change_log where operation_id in ${opsList}`.execute(db)
+  await sql`update history_operation set undone_by = null where undone_by in ${opsList}`.execute(db)
+  await sql`
+    delete from audit_log
+    where project_id = ${pid} and entity_type = 'history_operation' and entity_id in (
+      select id::text from history_operation where id in ${opsList}
+    )
+  `.execute(db)
+  // Сначала откаты (ссылаются на откатываемые), затем остальные.
+  await sql`delete from history_operation where id in ${opsList} and kind = 'undo'`.execute(db)
+  await sql`delete from history_operation where id in ${opsList}`.execute(db)
+  const jobIds = jobs.rows.map((r) => r.id)
+  if (jobIds.length > 0) {
+    await sql`
+      delete from audit_log
+      where project_id = ${pid} and entity_type = 'bulk_job' and entity_id in (
+        select id::text from bulk_job where id in ${inList(jobIds)}
+      )
+    `.execute(db)
+    // Задача, на которую осталась ссылка (операция, которую seed не удалил), остаётся.
+    await sql`
+      delete from bulk_job b where b.id in ${inList(jobIds)}
+        and not exists (select 1 from history_operation o where o.bulk_job_id = b.id)
+    `.execute(db)
+  }
+  return keys
+}
+
+/**
+ * Тестовые ключи seed, на которые больше ничего не ссылается (операции, заметки, контакты,
+ * строки истории), — вместе с их записями в журнале. Ключ, которым руками что-то сделали,
+ * остаётся.
+ */
+async function deleteSeedApiKeys(db: Trx, pid: string, keys: string[]): Promise<void> {
+  if (keys.length === 0) return
+  const free = await sql<{ id: string }>`
+    select k.id from api_key k
+    where k.project_id = ${pid} and k.id = any(${keys}::uuid[])
+      and not exists (
+        select 1 from history_operation o where o.api_key_id = k.id or o.undo_api_key_id = k.id
+      )
+      and not exists (select 1 from note n where n.author_api_key_id = k.id)
+      and not exists (select 1 from contact c where c.created_by_api_key_id = k.id)
+      and not exists (select 1 from change_log c where c.actor_api_key_id = k.id)
+  `.execute(db)
+  const ids = free.rows.map((r) => r.id)
+  if (ids.length === 0) return
+  await sql`
+    delete from audit_log
+    where project_id = ${pid}
+      and (actor_api_key_id = any(${ids}::uuid[]) or (entity_type = 'api_key' and entity_id = any(${ids}::text[])))
+  `.execute(db)
+  await sql`delete from api_key where id = any(${ids}::uuid[])`.execute(db)
 }
 
 /**

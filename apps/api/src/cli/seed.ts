@@ -8,7 +8,11 @@
 // приложения (приём регистраций, слияние, надсмотрщик) — ролью приложения из DATABASE_URL, как
 // API: изоляцию проектов в них держит row-level security. Данные эпика
 // crm-intake (тикет crm-intake/10): источники регистраций, регистрации, журнал входящих, готовые
-// дубли и слияния; ключи источников — только в том же файле, в вывод не печатаются.
+// дубли и слияния; ключи источников — только в том же файле, в вывод не печатаются. Данные эпика
+// crm-history (тикет crm-history/08): массовые операции (свежие и старше 30 дней), выполненный
+// откат, тестовый ключ API «Автоматизація (тест)» и серия его запросов за последние сутки — через
+// исполнитель массовых операций, движок отката и запросы ключа к приложению (createApp); секрет
+// ключа — только в том же файле.
 // На проде не запускается: NODE_ENV=production — отказ; нелокальная база — только с
 // --allow-remote.
 import { realpathSync } from 'node:fs'
@@ -16,22 +20,28 @@ import { fileURLToPath } from 'node:url'
 import { createDb, type Database } from '@alpi/db'
 import type { Kysely } from 'kysely'
 import { parse } from 'pg-connection-string'
+import { createApp } from '../app.ts'
 import { type Auth, createAuth } from '../auth/auth.ts'
 import { readApiEnv } from '../config.ts'
 import { DUPLICATE_SCAN_QUEUE } from '../duplicates/queue.ts'
 import { WEBHOOK_FANOUT_QUEUE } from '../events/queue.ts'
 import { startEventQueue } from '../jobs/jobs.ts'
 import { drainSeedJobs } from '../seed/drain.ts'
+import { SEED_API_KEY_NAME } from '../seed/history-plan.ts'
+import { writeHistory } from '../seed/history-store.ts'
 import { writeIntake } from '../seed/intake-store.ts'
 import { buildSeedPlan } from '../seed/plan.ts'
 import { findSeedProject, resetProjects, writeProject } from '../seed/store.ts'
 import {
+  type ApiKeySecret,
   deleteSeedUsers,
   ensureUsers,
+  readApiKeySecrets,
   readCredentials,
   readSourceKeys,
   type SeedCredential,
   type SourceKey,
+  writeApiKeySecrets,
   writeCredentials,
   writeSourceKeys,
 } from '../seed/users.ts'
@@ -180,6 +190,28 @@ export async function runSeed(deps: SeedDeps, args: string[]): Promise<number> {
       credentialsFile,
       keys.filter((k) => left.has(k.sourceId)),
     )
+    // И секреты удалённых тестовых ключей API.
+    const apiKeys = await readApiKeySecrets(credentialsFile)
+    const keptKeys =
+      apiKeys.length === 0
+        ? new Set<string>()
+        : new Set(
+            (
+              await deps.serviceDb
+                .selectFrom('api_key')
+                .select('id')
+                .where(
+                  'id',
+                  'in',
+                  apiKeys.map((k) => k.apiKeyId),
+                )
+                .execute()
+            ).map((r) => r.id),
+          )
+    await writeApiKeySecrets(
+      credentialsFile,
+      apiKeys.filter((k) => keptKeys.has(k.apiKeyId)),
+    )
     const d = projects.deleted
     out.log(
       `Удалено: сделок ${d.deals}, контактов ${d.contacts}, организаций ${d.organizations}, товаров ${d.products}, пользователей ${users.deleted.length}`,
@@ -230,11 +262,17 @@ export async function runSeed(deps: SeedDeps, args: string[]): Promise<number> {
   let sourceKeys: SourceKey[] = knownKeys.filter(
     (k) => !plan.projects.some((p) => p.code === k.project),
   )
+  const knownApiKeys = await readApiKeySecrets(credentialsFile)
+  let apiKeys: ApiKeySecret[] = knownApiKeys.filter(
+    (k) => !plan.projects.some((p) => p.code === k.project),
+  )
   // Роль приложения и очередь pg-boss: приём регистраций и слияние ставят задачи событий и
   // поиска дублей той же транзакцией. Выполняет их сам seed в конце (seed/drain.ts): фоновый
   // процесс API берёт задачу очереди раз в опрос, и хвост seed задержал бы живые вебхуки.
   const appDb = createDb(deps.appDatabaseUrl)
   const queue = await startEventQueue(deps.appDatabaseUrl)
+  // Приложение API в процессе seed: запросы тестового ключа идут тем же путём, что снаружи.
+  const app = createApp({ auth: deps.auth, db: appDb })
   try {
     for (const project of plan.projects) {
       const counts = await writeProject(deps.serviceDb, project, users.ids, plan.adminKey)
@@ -252,6 +290,26 @@ export async function runSeed(deps: SeedDeps, args: string[]): Promise<number> {
       out.log(
         `«${project.name}»: создано источников ${c.sources}, регистраций ${c.registrations}, строк журнала входящих ${c.inbound}, слияний ${c.merges}; пар дублей в проекте ${c.pairs}`,
       )
+      const history = await writeHistory(
+        deps.serviceDb,
+        appDb,
+        app,
+        project,
+        users.ids,
+        adminId,
+        deps.authUrl,
+        knownApiKeys,
+      )
+      if (history.key) apiKeys = [...apiKeys, history.key]
+      // Секрет — в файл сразу: при сбое следующего проекта секрет этого не теряется.
+      await writeApiKeySecrets(credentialsFile, apiKeys)
+      const hc = history.counts
+      out.log(
+        `«${project.name}»: создано массовых операций ${hc.operations}, откатов ${hc.undos}, ручных правок ${hc.edits}, запросов тестового ключа API ${hc.keyRequests}` +
+          (history.key
+            ? ''
+            : `; ключ «${SEED_API_KEY_NAME}» уже создан не командой seed — его запросы пропущены`),
+      )
     }
     // До остановки очереди событий: рассылка ставит через неё доставки адресам проекта.
     const drained = await drainSeedJobs(deps.appDatabaseUrl, appDb)
@@ -266,6 +324,9 @@ export async function runSeed(deps: SeedDeps, args: string[]): Promise<number> {
 
   printCredentials(out, users.credentials, credentialsFile)
   out.log(`Ключи источников регистраций — только в ${credentialsFile} (в вывод не печатаются)`)
+  out.log(
+    `Секрет тестового ключа API «${SEED_API_KEY_NAME}» — только в ${credentialsFile} (в вывод не печатается)`,
+  )
   if (users.unknown.length > 0) {
     out.log(
       `Пароль неизвестен (нет в ${credentialsFile}): ${users.unknown.join(', ')} — pnpm seed --reset и заново`,

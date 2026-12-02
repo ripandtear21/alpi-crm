@@ -33,9 +33,22 @@ export interface SourceKey {
   key: string
 }
 
+/**
+ * Секрет тестового ключа API seed (тикет crm-history/08): как ключ источника — только в файле
+ * учётных данных, в вывод команды и журнал сервера не попадает. В базе — лишь его отпечаток.
+ */
+export interface ApiKeySecret {
+  /** Код проекта. */
+  project: string
+  name: string
+  apiKeyId: string
+  secret: string
+}
+
 interface CredentialsFile {
   users: SeedCredential[]
   sources?: SourceKey[]
+  apiKeys?: ApiKeySecret[]
 }
 
 async function readFileOf(file: string): Promise<CredentialsFile> {
@@ -47,14 +60,19 @@ async function readFileOf(file: string): Promise<CredentialsFile> {
   }
 }
 
-/** Пишет файл; пустой (ни пользователей, ни ключей) — удаляет. */
+/** Пишет файл; пустой (ни пользователей, ни ключей) — удаляет. Пустые списки ключей не пишутся. */
 async function writeFileOf(file: string, content: CredentialsFile): Promise<void> {
   const sources = content.sources ?? []
-  if (content.users.length === 0 && sources.length === 0) {
+  const apiKeys = content.apiKeys ?? []
+  if (content.users.length === 0 && sources.length === 0 && apiKeys.length === 0) {
     await rm(file, { force: true })
     return
   }
-  const body: CredentialsFile = sources.length > 0 ? content : { users: content.users }
+  const body: CredentialsFile = {
+    users: content.users,
+    ...(sources.length > 0 ? { sources } : {}),
+    ...(apiKeys.length > 0 ? { apiKeys } : {}),
+  }
   await writeFile(file, `${JSON.stringify(body, null, 2)}\n`, { mode: 0o600 })
 }
 
@@ -62,18 +80,27 @@ export async function readCredentials(file: string): Promise<SeedCredential[]> {
   return (await readFileOf(file)).users
 }
 
-/** Пользователи файла; ключи источников остаются как были. */
+/** Пользователи файла; ключи источников и ключи API остаются как были. */
 export async function writeCredentials(file: string, users: SeedCredential[]): Promise<void> {
-  await writeFileOf(file, { users, sources: (await readFileOf(file)).sources ?? [] })
+  await writeFileOf(file, { ...(await readFileOf(file)), users })
 }
 
 export async function readSourceKeys(file: string): Promise<SourceKey[]> {
   return (await readFileOf(file)).sources ?? []
 }
 
-/** Ключи источников файла; пользователи остаются как были. */
+/** Ключи источников файла; остальное остаётся как было. */
 export async function writeSourceKeys(file: string, sources: SourceKey[]): Promise<void> {
-  await writeFileOf(file, { users: (await readFileOf(file)).users, sources })
+  await writeFileOf(file, { ...(await readFileOf(file)), sources })
+}
+
+export async function readApiKeySecrets(file: string): Promise<ApiKeySecret[]> {
+  return (await readFileOf(file)).apiKeys ?? []
+}
+
+/** Секреты ключей API файла; остальное остаётся как было. */
+export async function writeApiKeySecrets(file: string, apiKeys: ApiKeySecret[]): Promise<void> {
+  await writeFileOf(file, { ...(await readFileOf(file)), apiKeys })
 }
 
 export interface EnsuredUsers {
