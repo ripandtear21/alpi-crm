@@ -1,3 +1,4 @@
+import { formatPhone } from '@alpi/shared'
 import { type QueryKey, useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { type ChangeEvent, type FormEvent, type ReactNode, useState } from 'react'
@@ -367,6 +368,10 @@ function RawChange({ field, before, after }: NonNullable<TimelineItem['change']>
       case 'possibleDuplicate':
         return value ? t('values.yes') : t('values.no')
       case 'phones':
+        // Как в карточке контакта: formatPhone; не номер он возвращает как есть.
+        return Array.isArray(value)
+          ? value.map((phone) => formatPhone(String(phone))).join(', ') || '—'
+          : formatPhone(String(value))
       case 'emails':
         return Array.isArray(value) ? value.join(', ') || '—' : String(value)
       case 'language':

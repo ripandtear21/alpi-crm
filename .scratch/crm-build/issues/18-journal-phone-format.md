@@ -1,7 +1,8 @@
 # Телефон в журнале изменений — как в карточке
 
 Type: task
-Status: open
+Status: claimed 2026-12-02T14:32Z
+Branch: crm-build/18
 Blocked by: None — can start immediately
 Source: решение владельца 2026-12-02 по находке ревью PR #80 (`apps/web/src/components/timeline/timeline.tsx:369` — телефоны в «Журнал змін» показываются как хранятся в базе)
 
