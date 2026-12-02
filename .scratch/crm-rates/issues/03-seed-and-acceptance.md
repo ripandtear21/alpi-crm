@@ -1,7 +1,8 @@
 # Приёмка: тестовые курсы в pnpm seed, итоги в гривнах в канбане и списке
 
 Type: task
-Status: claimed 2026-12-02T22:27Z
+Status: done 2026-12-02T23:01Z
+PR: #99
 Branch: crm-rates/03
 Blocked by: 01, 02
 Source: .scratch/crm-build/issues/08-payments-epic-scope.md (Ответы владельца (2026-12-02)); .scratch/crm-rates/spec.md («Приёмка владельцем»); .scratch/crm-history/issues/10-acceptance-e2e.md (образец)
@@ -30,16 +31,23 @@ Source: .scratch/crm-build/issues/08-payments-epic-scope.md (Ответы вла
 
 - [ ] Тест seed: курсы seed помечены `seed`, `--reset` удаляет только их, строки `nbu` остаются.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/seed/rates.test.ts apps/api/src/acceptance/crm-rates.acceptance.test.ts apps/api/src/cli/seed.test.ts` exit 0 · mac - · 572e7a72cf2a288119271563cd4ddfd5c730cafc
+  - evidence: review pass · PR #99 · - - · aad5f962145b539b49b9d00a13b489d47f9b469a
 - [ ] Автотест проходит все 5 шагов локально; вывод с кодом выхода приложен к отчёту.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/acceptance/crm-rates.acceptance.test.ts` exit 0 (5 шагов) · mac - · 572e7a72cf2a288119271563cd4ddfd5c730cafc
+  - evidence: review pass · PR #99 · - - · aad5f962145b539b49b9d00a13b489d47f9b469a
 - [ ] `pnpm e2e` проходит прогон экранов локально; вывод с кодом выхода приложен к отчёту.
   - evidence: test-run pass · `pnpm e2e e2e/crm-rates-acceptance.spec.ts` exit 0 (2 passed) · mac - · 572e7a72cf2a288119271563cd4ddfd5c730cafc
+  - evidence: review pass · PR #99 · - - · aad5f962145b539b49b9d00a13b489d47f9b469a
 - [ ] Тест падает, если сломать защиту: если правило выходных заменить на «курс ровно на дату», шаг 4 красный (проверено один раз, результат в «Результат»).
   - evidence: test-run pass · мутант rate_date = date в apps/api/src/rates/store.ts:59: `pnpm vitest run apps/api/src/acceptance/crm-rates.acceptance.test.ts` exit 1, красный только шаг 4 · mac - · 572e7a72cf2a288119271563cd4ddfd5c730cafc
+  - evidence: review pass · PR #99 · - - · aad5f962145b539b49b9d00a13b489d47f9b469a
 - [ ] Задание CI зелёное на ветке (ссылка на запуск).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/46988069854 · ci - · aad5f962145b539b49b9d00a13b489d47f9b469a
 - [ ] (manual) Владелец прошёл сценарий «Приёмка владельцем» из `spec.md` руками на `pnpm seed` и подтвердил приёмку (отметка с датой в этом тикете).
 - [ ] `pnpm verify` зелёный.
   - evidence: test-run pass · `pnpm verify` exit 0 (1632 теста) · mac - · 572e7a72cf2a288119271563cd4ddfd5c730cafc
+  - evidence: review pass · PR #99 · - - · aad5f962145b539b49b9d00a13b489d47f9b469a
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/46988069854 · ci - · aad5f962145b539b49b9d00a13b489d47f9b469a
 
 ## Результат
 
