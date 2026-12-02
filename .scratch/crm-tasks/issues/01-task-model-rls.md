@@ -31,10 +31,15 @@ Source: .scratch/crm-build/issues/09-tasks-epic-scope.md (Ответы влад�
 ## Done when
 
 - [ ] Миграция применяется на чистую базу и откатывается.
+  - evidence: test-run pass · `pnpm vitest run packages/db/src/project-isolation.test.ts` exit 0 · mac - · 45f611881a3c35390b188665efa1d28fa95f8b9e
 - [ ] Тест изоляции: задача, тип и связь с контактом проекта A не видны в контексте B без фильтра в коде; вставка задачи проекта B со сделкой, типом или ответственным проекта A отклоняется базой.
+  - evidence: test-run pass · `pnpm vitest run packages/db/src/project-isolation.test.ts` exit 0 · mac - · 45f611881a3c35390b188665efa1d28fa95f8b9e
 - [ ] Тест ограничений: конец раньше начала, `end_time` без `start_time`, `result` у невыполненной, неизвестный `priority` — отказ базы.
+  - evidence: test-run pass · `pnpm vitest run packages/db/src/project-isolation.test.ts` exit 0 · mac - · 45f611881a3c35390b188665efa1d28fa95f8b9e
 - [ ] Тест красный на мутанте: если у `task` снять политику RLS, тест изоляции падает (проверено один раз, результат в «Результат»).
+  - evidence: test-run pass · mutant without RLS on task: `pnpm vitest run packages/db/src/project-isolation.test.ts` exit 1, 3 tests red · mac - · 45f611881a3c35390b188665efa1d28fa95f8b9e
 - [ ] `pnpm verify` зелёный.
+  - evidence: test-run pass · `pnpm verify` exit 0 · mac - · 45f611881a3c35390b188665efa1d28fa95f8b9e
 
 ## Результат
 
