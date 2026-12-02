@@ -59,5 +59,13 @@ export default defineConfig({
       testMatch: 'crm-intake-acceptance.spec.ts',
       use: { viewport: { width: 1440, height: 900 } },
     },
+    {
+      // Экраны сценария приёмки crm-history (тикет crm-history/10): «Скасувати» в окне массовой
+      // операции с предпросмотром и отчётом, «Історія операцій», откат изменений ключа за период
+      // на экране ключей API. Свой стенд и своя база, автоматизация с ключом — в самом файле.
+      name: 'crm-history',
+      testMatch: 'crm-history-acceptance.spec.ts',
+      use: { viewport: { width: 1440, height: 900 } },
+    },
   ],
 })
