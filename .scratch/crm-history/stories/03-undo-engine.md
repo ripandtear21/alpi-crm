@@ -281,3 +281,17 @@ Code: `apps/api/src/history/undo/engine.ts:387-403` · key lines: 388, 394, 401
 3. Почему правка, сделанная после операции в ту же миллисекунду, всё равно считается конфликтом?
    - Ответ: сравнение `occurred_at >= last_at` делается в базе с микросекундами, а равное время у строк разных транзакций считается чужой правкой: одна транзакция пишет только одну операцию.
    - Строки: `apps/api/src/history/undo/engine.ts:382-397`
+
+## 14. Что нашёл review и что осталось
+
+> VERIFIED; debt: apps/api/src/history/undo/engine.ts:223 — anyOf(column: string) принимает любую строку, опечатка в имени столбца видна только при выполнении; перечислить имена в типе
+> Noted: [low] debt engine.ts:223 — тип column у anyOf
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 69205
+> could not verify: полный pnpm test не запускал (зелёный ci-ok на 49b1b3d); мутанты реализатора M29–M34, M27 по номерам не повторял — вместо них свои M1–M3 на те же правила.
+
+Code: `apps/api/src/history/undo/engine.ts:223-223` · key lines: 223
+
+```ts
+function anyOf(column: string, ids: readonly string[]) {
+```

@@ -1,7 +1,8 @@
 # Движок отката: конфликты, корзина, пропуски, права и отчёт
 
 Type: task
-Status: claimed 2026-12-02T03:47Z
+Status: done 2026-12-02T04:42Z
+PR: #57
 Branch: crm-history/03
 Risk: high
 Blocked by: 01
@@ -41,24 +42,35 @@ Source: .scratch/crm-build/issues/15-history-undo-epic-scope.md (Ответы в
 
 - [ ] Миграция применяется на чистую базу и откатывается.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/undo` exit 0 · mac - · 8281c096220c5eb2dbb59856c270042cbc2f54e5
+  - evidence: review pass · PR #57 · - - · 49b1b3dee0da091bf2a7c52a69836f5687db4aa0
 - [ ] Тест изоляции: `history_undo_item` проекта A не виден в контексте B; откат операции проекта A из контекста B — `404`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/undo` exit 0 · mac - · 8281c096220c5eb2dbb59856c270042cbc2f54e5
+  - evidence: review pass · PR #57 · - - · 49b1b3dee0da091bf2a7c52a69836f5687db4aa0
 - [ ] Тест конфликтов на тестовом обработчике: поле, изменённое после операции человеком, другим ключом или источником, не тронуто и в отчёте с автором; остальные поля вернулись.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/undo` exit 0 · mac - · 8281c096220c5eb2dbb59856c270042cbc2f54e5
+  - evidence: review pass · PR #57 · - - · 49b1b3dee0da091bf2a7c52a69836f5687db4aa0
 - [ ] Тест созданного: созданная операцией запись, которую потом руками менял человек, не тронута и в отчёте; запись, которую потом менял только другой ключ, — в корзине.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/undo` exit 0 · mac - · 8281c096220c5eb2dbb59856c270042cbc2f54e5
+  - evidence: review pass · PR #57 · - - · 49b1b3dee0da091bf2a7c52a69836f5687db4aa0
 - [ ] Тест пропусков: запись в корзине, окончательно удалённая (её история стёрта, строка в `history_operation_record` осталась) и слитая пропущены с верной причиной и ссылкой; отказ базы на одной записи не остановил остальные.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/undo` exit 0 · mac - · 8281c096220c5eb2dbb59856c270042cbc2f54e5
+  - evidence: review pass · PR #57 · - - · 49b1b3dee0da091bf2a7c52a69836f5687db4aa0
 - [ ] Тест прав: без права на запись — «немає прав»; чужую массовую операцию не-администратор — `403`; изменения ключа не-администратор — `403`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/undo` exit 0 · mac - · 8281c096220c5eb2dbb59856c270042cbc2f54e5
+  - evidence: review pass · PR #57 · - - · 49b1b3dee0da091bf2a7c52a69836f5687db4aa0
 - [ ] Тест: второй откат — `409 OPERATION_ALREADY_UNDONE`; откат отката — `409 UNDO_NOT_UNDOABLE`; через 31 день — `409 UNDO_EXPIRED`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/undo` exit 0 · mac - · 8281c096220c5eb2dbb59856c270042cbc2f54e5
+  - evidence: review pass · PR #57 · - - · 49b1b3dee0da091bf2a7c52a69836f5687db4aa0
 - [ ] Тест: предпросмотр ничего не пишет и даёт те же числа, что итог отката на неизменённых данных.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/undo` exit 0 · mac - · 8281c096220c5eb2dbb59856c270042cbc2f54e5
+  - evidence: review pass · PR #57 · - - · 49b1b3dee0da091bf2a7c52a69836f5687db4aa0
 - [ ] Тест: строки истории отката — с автором «кто откатил» и `operation_id` отката; в журнале — `history.undo_started` и `history.undone`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/undo` exit 0 · mac - · 8281c096220c5eb2dbb59856c270042cbc2f54e5
+  - evidence: review pass · PR #57 · - - · 49b1b3dee0da091bf2a7c52a69836f5687db4aa0
 - [ ] `pnpm verify` зелёный.
   - evidence: test-run pass · `pnpm test` exit 0, `pnpm lint` и `pnpm typecheck` в `gate fast` exit 0 · mac - · 8281c096220c5eb2dbb59856c270042cbc2f54e5
+  - evidence: review pass · PR #57 · - - · 49b1b3dee0da091bf2a7c52a69836f5687db4aa0
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/46809420499 · ci - · 49b1b3dee0da091bf2a7c52a69836f5687db4aa0
 
 Проверка: нужна линза безопасности (`security`) — права на откат и на каждую запись.
 
