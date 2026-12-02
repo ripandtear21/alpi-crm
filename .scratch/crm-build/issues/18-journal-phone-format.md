@@ -1,7 +1,8 @@
 # Телефон в журнале изменений — как в карточке
 
 Type: task
-Status: claimed 2026-12-02T14:32Z
+Status: done 2026-12-02T14:47Z
+PR: #82
 Branch: crm-build/18
 Blocked by: None — can start immediately
 Source: решение владельца 2026-12-02 по находке ревью PR #80 (`apps/web/src/components/timeline/timeline.tsx:369` — телефоны в «Журнал змін» показываются как хранятся в базе)
@@ -24,7 +25,10 @@ Source: решение владельца 2026-12-02 по находке рев�
 
 - [ ] Тест журнала проверяет, что номера телефонов показаны через `formatPhone`, а невалидное значение — как есть; тест красный на мутанте без форматирования.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/timeline/timeline.test.tsx` exit 0 (до правки — 2 failed) · mac - · 8abccc4a020399c20202052e8e7a4787090e683a
+  - evidence: review pass · PR #82 · - - · bbcf5858ce683bb90e60835ca2d61e867c6b31ba
 - [ ] `pnpm verify` зелёный.
   - evidence: test-run pass · `pnpm verify` exit 0 · mac - · 8abccc4a020399c20202052e8e7a4787090e683a
+  - evidence: review pass · PR #82 · - - · bbcf5858ce683bb90e60835ca2d61e867c6b31ba
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/46904850931 · ci - · bbcf5858ce683bb90e60835ca2d61e867c6b31ba
 
 ## Результат
