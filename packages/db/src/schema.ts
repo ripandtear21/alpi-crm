@@ -433,8 +433,11 @@ export interface HistoryOperationTable {
   finished_at: ColumnType<Date | null, never, Date | string>
   /** До какого момента операцию можно откатить: конец + 30 дней. */
   undo_until: ColumnType<Date | null, never, Date | string>
-  /** Откат, который её отменил (внешний ключ — только на операцию вида `undo`). */
-  undone_by: ColumnType<string | null, never, string>
+  /**
+   * Откат, который её отменил (внешний ключ — только на операцию вида `undo`); снимается, если
+   * этот откат остановлен целиком (apps/api/src/bulk/runner.ts, failBulkJob).
+   */
+  undone_by: ColumnType<string | null, never, string | null>
   /** 'undo' при `undone_by`, иначе null: вычисляемый столбец для внешнего ключа. */
   undone_by_kind: ColumnType<'undo' | null, never, never>
   /** Что откатывает откат: операция… */

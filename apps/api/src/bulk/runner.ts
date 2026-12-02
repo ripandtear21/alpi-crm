@@ -94,19 +94,39 @@ export async function runBulkJob(
 /**
  * Останавливает операцию целиком; законченную (`done`, `failed`) не трогает. Операция истории,
  * если порции успели что-то записать, закрывается: откатить можно то, что успели сделать.
+ *
+ * Остановленный откат (тикет crm-history/03, `history.undo`) снимает свою пометку `undone_by` с
+ * откатываемых операций: их можно откатить снова и доделать. Что первый откат успел вернуть,
+ * повторный увидит как более позднюю правку другой операции и не тронет (решено без владельца —
+ * подтвердить). Пометка снимается под блокировкой строк операций: одновременный новый запуск
+ * отката ждёт и видит уже снятую.
  */
 export async function failBulkJob(
   trx: Transaction<Database>,
   bulkJobId: string,
   failure: BulkJobFailure,
 ): Promise<void> {
-  await trx
+  const stopped = await trx
     .updateTable('bulk_job')
     .set({ status: 'failed', failure, finished_at: sql`now()` })
     .where('id', '=', bulkJobId)
     .where('status', 'in', ['queued', 'running'])
-    .execute()
+    .returning('id')
+    .executeTakeFirst()
   await closeOperation(trx, { bulkJobId })
+  if (stopped) {
+    await trx
+      .updateTable('history_operation')
+      .set({ undone_by: null })
+      .where('undone_by', 'in', (eb) =>
+        eb
+          .selectFrom('history_operation as undo')
+          .select('undo.id')
+          .where('undo.bulk_job_id', '=', bulkJobId)
+          .where('undo.kind', '=', 'undo'),
+      )
+      .execute()
+  }
 }
 
 /** Разворачивает выбор в список записей при первом запуске; null — делать нечего. */

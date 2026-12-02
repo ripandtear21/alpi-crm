@@ -1,5 +1,5 @@
 import type { Database } from '@alpi/db'
-import type { Kysely, Transaction } from 'kysely'
+import { type Kysely, sql, type Transaction } from 'kysely'
 import { audit } from '../../audit/record.ts'
 import {
   type BulkAction,
@@ -15,12 +15,13 @@ import {
   parseRecordKey,
   planRecords,
   recordKey,
+  refusalCode,
   touchedRecords,
   type UndoSubject,
   undoContext,
 } from './engine.ts'
 import type { UndoContext, UndoRegistry } from './registry.ts'
-import { undoCounts, writeItems } from './report.ts'
+import { type PlannedItem, undoCounts, writeItems } from './report.ts'
 
 // Действие исполнителя массовых операций `history.undo` (тикет crm-history/03): откат идёт
 // фоновой задачей bulk_job с id отката в `params.undoId` и записями «вид:id» в выборе, порциями
@@ -137,11 +138,24 @@ export function undoBulkAction(registry: UndoRegistry): BulkAction {
       }
       const { ctx, operationIds, allowed } = await state
       if (!allowed) {
-        await writeItems(trx, ctx.projectId, ctx.undoId, [noPermission(ref)])
+        await writeItems(trx, ctx.projectId, ctx.undoId, [wholeSkip(ref, 'NO_PERMISSION')])
         return
       }
-      const [plan] = await planRecords(trx, registry, ctx, operationIds, [ref], { lock: true })
-      if (plan) await executePlan(trx, registry, ctx, plan)
+      // Ошибка базы вне точки сохранения executePlan (взаимная блокировка на FOR UPDATE в
+      // planRecords, отказ чтения) — тоже отказ записи в отчёте, а не FAILED в журнале операции.
+      await sql`savepoint undo_apply`.execute(trx)
+      try {
+        const [plan] = await planRecords(trx, registry, ctx, operationIds, [ref], { lock: true })
+        if (plan) await executePlan(trx, registry, ctx, plan)
+        await sql`release savepoint undo_apply`.execute(trx)
+      } catch (error) {
+        await sql`rollback to savepoint undo_apply`.execute(trx)
+        await sql`release savepoint undo_apply`.execute(trx)
+        console.error(`откат ${ctx.undoId}: ${key}`, error)
+        await writeItems(trx, ctx.projectId, ctx.undoId, [
+          wholeSkip(ref, 'REFUSED', refusalCode(error)),
+        ])
+      }
     },
     async operation(trx, job): Promise<OperationDescription> {
       const undo = await undoOf(trx, job)
@@ -162,7 +176,12 @@ export function undoBulkAction(registry: UndoRegistry): BulkAction {
     async denied(trx, ids, _code, job) {
       const undoId = undoIdOf(job.params)
       const refs = ids.map(parseRecordKey).filter((r) => r !== null)
-      await writeItems(trx, job.projectId, undoId, refs.map(noPermission))
+      await writeItems(
+        trx,
+        job.projectId,
+        undoId,
+        refs.map((ref) => wholeSkip(ref, 'NO_PERMISSION')),
+      )
     },
     async finish(trx, job) {
       const undoId = undoIdOf(job.params)
@@ -177,14 +196,19 @@ export function undoBulkAction(registry: UndoRegistry): BulkAction {
   }
 }
 
-function noPermission(ref: { entityType: string; entityId: string }) {
+/** Пропуск записи целиком: вне прав (NO_PERMISSION) или отказ (REFUSED с кодом). */
+function wholeSkip(
+  ref: { entityType: string; entityId: string },
+  reason: 'NO_PERMISSION' | 'REFUSED',
+  detail: string | null = null,
+): PlannedItem {
   return {
     entityType: ref.entityType,
     entityId: ref.entityId,
     field: null,
-    outcome: 'skipped' as const,
-    reason: 'NO_PERMISSION' as const,
-    detail: null,
+    outcome: 'skipped',
+    reason,
+    detail,
     laterEdit: null,
     laterChangeId: null,
     mergedIntoId: null,

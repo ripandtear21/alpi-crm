@@ -12,7 +12,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createApp } from '../../app.ts'
 import type { BulkActionRegistry } from '../../bulk/registry.ts'
 import type { BulkJobSummary } from '../../bulk/routes.ts'
-import { type BulkJobMessage, runBulkJob } from '../../bulk/runner.ts'
+import { type BulkJobMessage, failBulkJob, runBulkJob } from '../../bulk/runner.ts'
 import { recordChanges } from '../../change-log/record.ts'
 import { DEAL_BULK_REGISTRY } from '../../deals/bulk.ts'
 import type { DealView } from '../../deals/store.ts'
@@ -21,7 +21,12 @@ import { createApiKey, createRole, type KeyClient } from '../../testing/api-key.
 import { closeOperation, describeOperation, type UndoTarget } from '../operation.ts'
 import { HISTORY_UNDO_ACTION, undoBulkAction } from './action.ts'
 import { previewUndo, startUndo, type UndoResult, type UndoStarted } from './engine.ts'
-import { RECORD_UNDO_PARTS } from './records.ts'
+import {
+  CONTACT_UNDO_BASE,
+  DEAL_UNDO_BASE,
+  ORGANIZATION_UNDO_BASE,
+  RECORD_UNDO_PARTS,
+} from './records.ts'
 import {
   buildUndoRegistry,
   type UndoFieldValue,
@@ -320,6 +325,18 @@ describe('движок отката операций', () => {
       await undoCounts(trx, run.undoId),
     ])
     return { ...run, items: items as UndoReportItem[], counts: counts as UndoCounts }
+  }
+
+  /** Ждать (до 2 с), пока какой-то запрос базы не встанет в ожидание блокировки. */
+  async function waitForLock(): Promise<void> {
+    for (let i = 0; i < 100; i++) {
+      const { rows } = await sql<{ n: number }>`
+        select count(*)::int as n from pg_stat_activity
+        where wait_event_type = 'Lock' and datname = current_database()
+      `.execute(h.owner)
+      if ((rows[0]?.n ?? 0) > 0) return
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
   }
 
   const itemsOf = (items: UndoReportItem[], entityId: string) =>
@@ -956,6 +973,159 @@ describe('движок отката операций', () => {
     })
   })
 
+  describe('остановленный откат', () => {
+    it('откат, остановленный целиком посреди порций, снимает undone_by; повторный откат доделывает, уже возвращённое не трогает и не дублирует', async () => {
+      const deals = (await seedDeals(3)).map((d) => d ?? { id: '', title: '' })
+      const op = await changeDeals(
+        { apiKeyId: keyA.id },
+        deals.map((d) => ({
+          dealId: d.id,
+          field: 'title' as const,
+          before: d.title,
+          after: 'Ключ',
+        })),
+        'api_key_request',
+      )
+      const first = started(await start(projectA, admin.id, { operationId: op ?? '' }))
+      // Одна порция по одной записи — и обработчик остановлен; потом очередь мёртвых задач
+      // останавливает откат целиком.
+      const stop = new AbortController()
+      stop.abort()
+      await expect(
+        runBulkJob(
+          h.appDb,
+          actions,
+          { projectId: projectA, bulkJobId: first.bulkJobId },
+          { batchSize: 1, signal: stop.signal },
+        ),
+      ).rejects.toThrow(/обработчик остановлен/)
+      const done = await withProject(h.appDb, projectA, (trx) => undoItems(trx, first.undoId))
+      expect(done).toHaveLength(1)
+      const [already] = done
+
+      // Гонка: остановка ещё не зафиксирована, а новый откат уже запускают. Он ждёт блокировку
+      // строки операции и видит снятую пометку — а не 409 и не вторую пометку поверх первой.
+      let release = () => {}
+      const gate = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      let failed = () => {}
+      const failedInTransaction = new Promise<void>((resolve) => {
+        failed = resolve
+      })
+      const stopping = withProject(h.appDb, projectA, async (trx) => {
+        await failBulkJob(trx, first.bulkJobId, 'PROCESSING_FAILED')
+        failed()
+        await gate
+      })
+      await failedInTransaction
+      const restart = start(projectA, admin.id, { operationId: op ?? '' })
+      await waitForLock()
+      release()
+      await stopping
+      const again = started(await restart)
+      const message = queued.find((m) => m.bulkJobId === again.bulkJobId)
+      await runBulkJob(h.appDb, actions, message as BulkJobMessage)
+      const second = {
+        ...again,
+        items: await withProject(h.appDb, projectA, (trx) => undoItems(trx, again.undoId)),
+        counts: await withProject(h.appDb, projectA, (trx) => undoCounts(trx, again.undoId)),
+      }
+
+      for (const d of deals) expect((await deal(d.id))?.title).toBe(d.title)
+      expect(itemsOf(second.items, already?.entityId ?? '')).toEqual([
+        expect.objectContaining({
+          field: 'title',
+          reason: 'CHANGED_AFTER',
+          laterEdit: expect.objectContaining({ actorId: admin.id }),
+        }),
+      ])
+      expect(second.counts.fields).toEqual({ reverted: 2, skipped: 1 })
+      const rows = await h.owner
+        .selectFrom('change_log')
+        .select('entity_id')
+        .where('field', '=', 'title')
+        .where('operation_id', 'in', [first.undoId, second.undoId])
+        .execute()
+      expect(rows.map((r) => r.entity_id).sort()).toEqual(deals.map((d) => d.id).sort())
+
+      // Законченный откат поздний вызов остановки не трогает: пометка остаётся.
+      await withProject(h.appDb, projectA, (trx) =>
+        failBulkJob(trx, second.bulkJobId, 'PROCESSING_FAILED'),
+      )
+      const kept = await h.owner
+        .selectFrom('history_operation')
+        .select('undone_by')
+        .where('id', '=', op ?? '')
+        .executeTakeFirstOrThrow()
+      expect(kept.undone_by).toBe(second.undoId)
+    })
+
+    it('ошибка базы при расчёте записи (вне точки сохранения выполнения) — REFUSED с кодом в отчёте, журнал ошибок операции пуст, остальные записи вернулись', async () => {
+      // Основа организации, у которой чтение под блокировкой падает ошибкой базы (деление на ноль):
+      // так же ведёт себя взаимная блокировка на FOR UPDATE.
+      const failingOrganization: UndoHandlerPart = {
+        ...ORGANIZATION_UNDO_BASE,
+        async states(trx, ids, options) {
+          if (options.lock) await sql`select 1 / 0`.execute(trx)
+          return (await ORGANIZATION_UNDO_BASE.states?.(trx, ids, options)) ?? new Map()
+        },
+      }
+      const registry = buildUndoRegistry([
+        DEAL_UNDO_BASE,
+        CONTACT_UNDO_BASE,
+        failingOrganization,
+        TEST_DEAL_FIELDS,
+      ])
+      const failingActions: BulkActionRegistry = new Map([
+        [HISTORY_UNDO_ACTION, undoBulkAction(registry)],
+      ])
+      const [d] = await seedDeals(1)
+      const organization = await h.owner
+        .insertInto('organization')
+        .values({ project_id: projectA, name: `ТОВ Збій ${++counter}` })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      const op = randomUUID()
+      await withProject(h.appDb, projectA, async (trx) => {
+        await describeOperation(trx, { kind: 'api_key_request', id: op, apiKeyId: keyA.id })
+        const author = { db: trx, projectId: projectA, actorId: null, actorApiKeyId: keyA.id }
+        await trx
+          .updateTable('deal')
+          .set({ title: 'Ключ' })
+          .where('id', '=', d?.id ?? '')
+          .execute()
+        await recordChanges(author, { type: 'deal', id: d?.id ?? '' }, [
+          { field: 'title', before: d?.title, after: 'Ключ' },
+        ])
+        await recordChanges(author, { type: 'organization', id: organization.id }, [
+          { field: 'website', before: null, after: 'https://example.com' },
+        ])
+        await closeOperation(trx, { id: op })
+      })
+      const run = await withProject(h.appDb, projectA, (trx) =>
+        startUndo(trx, registry, { actorId: admin.id, target: { operationId: op } }, enqueue),
+      )
+      const { undoId, bulkJobId } = started(run)
+      await runBulkJob(h.appDb, failingActions, { projectId: projectA, bulkJobId })
+
+      const items = await withProject(h.appDb, projectA, (trx) => undoItems(trx, undoId))
+      expect(itemsOf(items, organization.id)).toEqual([
+        expect.objectContaining({ field: null, reason: 'REFUSED', detail: 'DB_22012' }),
+      ])
+      expect(itemsOf(items, d?.id ?? '')).toEqual([
+        expect.objectContaining({ field: 'title', outcome: 'reverted' }),
+      ])
+      expect((await deal(d?.id ?? ''))?.title).toBe(d?.title)
+      const errors = await h.owner
+        .selectFrom('bulk_job_error')
+        .select('code')
+        .where('bulk_job_id', '=', bulkJobId)
+        .execute()
+      expect(errors).toEqual([])
+    })
+  })
+
   describe('запуск только движком', () => {
     it('POST /v1/bulk-jobs не запускает history.undo: 400 UNKNOWN_ACTION, строки bulk_job нет', async () => {
       const [d] = await seedDeals(1)
@@ -1070,14 +1240,7 @@ describe('движок отката операций', () => {
       await firstDone
       const second = start(projectA, admin.id, target)
       // Второй ждёт блокировку строки операции (или её пометки), а не видит «ещё не откачена».
-      for (let i = 0; i < 100; i++) {
-        const { rows } = await sql<{ n: number }>`
-          select count(*)::int as n from pg_stat_activity
-          where wait_event_type = 'Lock' and datname = current_database()
-        `.execute(h.owner)
-        if ((rows[0]?.n ?? 0) > 0) break
-        await new Promise((resolve) => setTimeout(resolve, 20))
-      }
+      await waitForLock()
       release()
       const results = await Promise.all([first, second])
       expect(results[0].ok).toBe(true)
