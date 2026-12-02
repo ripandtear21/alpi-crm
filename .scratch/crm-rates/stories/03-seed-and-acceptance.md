@@ -160,3 +160,19 @@ Code: `apps/api/src/acceptance/crm-rates.acceptance.test.ts:360-386` · key line
 3. Почему шаг 4 подменяет часы процесса, а не передаёт дату в функцию итогов?
    - Ответ: «сегодня» считает сам обработчик маршрута в часовом поясе проекта. Чтобы проверить настоящий API, тест подменяет `Date`, и только его: таймеры и сеть остаются настоящими.
    - Строки: `apps/api/src/acceptance/crm-rates.acceptance.test.ts:372-385`
+
+## 8. Что нашёл review и что осталось
+
+> VERIFIED
+> Consider: apps/api/src/acceptance/crm-rates.acceptance.test.ts:269 [low] — «сегодня» теста и runSeed считаются двумя вызовами new Date(): у полуночи по Киеву (воскресенье → понедельник) шаг 1 может не найти курс seed; исправление — один today, переданный в seed через deps.now.
+> Noted: none
+> Dismissed: none
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 72053
+> Could not verify: приёмка с подменённым «сегодня» (суббота, понедельник, смена месяца) не прогонялась; устойчивость к дате выведена из чтения кода.
+
+Code: `apps/api/src/acceptance/crm-rates.acceptance.test.ts:269-269` · key lines: 269
+
+```ts
+    today = dateIn(KYIV, new Date())
+```
