@@ -1,7 +1,8 @@
 # Тестовые данные: массовые операции, откаты и серия изменений тестового ключа
 
 Type: task
-Status: claimed 2026-12-02T08:51Z
+Status: done 2026-12-02T10:42Z
+PR: #72
 Branch: crm-history/08
 Blocked by: 04, 05
 Source: .scratch/crm-build/issues/15-history-undo-epic-scope.md (Ответы владельца (2026-12-02), пункт 10); .scratch/crm-build/map.md («В каждом эпике — команда заполнения локальной базы правдоподобными данными»); .scratch/crm-history/spec.md («Приёмка владельцем»)
@@ -27,17 +28,23 @@ Source: .scratch/crm-build/issues/15-history-undo-epic-scope.md (Ответы в
 
 - [ ] Тест: `pnpm seed` на чистой базе создаёт операции, откат и серию изменений ключа из списка; второй запуск с тем же зерном даёт те же данные.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/cli/seed.test.ts` exit 0 (10 прогонов подряд) · mac - · b4ab6dfc7d9353698f26af0422d2affb9296d89d
+  - evidence: review pass · PR #72 · - - · 70c9a032cee7b3f1f93aecb35c2ac1291b930e5c
 - [ ] Тест изоляции: операции, откаты и ключ каждого проекта — только в своём проекте.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/cli/seed.test.ts` exit 0 (10 прогонов подряд) · mac - · b4ab6dfc7d9353698f26af0422d2affb9296d89d
+  - evidence: review pass · PR #72 · - - · 70c9a032cee7b3f1f93aecb35c2ac1291b930e5c
 - [ ] Тест: на данных `pnpm seed` свежая операция откатывается с пропусками в отчёте, старая — нет; откат ключа за сутки даёт непустой отчёт.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/cli/seed.test.ts` exit 0 (10 прогонов подряд) · mac - · b4ab6dfc7d9353698f26af0422d2affb9296d89d
+  - evidence: review pass · PR #72 · - - · 70c9a032cee7b3f1f93aecb35c2ac1291b930e5c
 - [ ] Секрет тестового ключа не попадает в вывод команды и журнал сервера.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/cli/seed.test.ts` exit 0 (10 прогонов подряд) · mac - · b4ab6dfc7d9353698f26af0422d2affb9296d89d
+  - evidence: review pass · PR #72 · - - · 70c9a032cee7b3f1f93aecb35c2ac1291b930e5c
 - [ ] Дополнение владельца (2026-12-02): тесты `apps/api/src/cli/seed.test.ts` «--reset удаляет созданное командой…» и «--reset оставляет сделку seed…» стабильны (роняли CI на PR #68 и #69). Записи для проверки выбираются детерминированно — по ключу плана, без слитых сделок и сделок приёма, — и тесты не зависят друг от друга и от тестов выше. Доказательство: красный мутант, воспроизводящий неверный выбор, и 10 прогонов `seed.test.ts` подряд, все зелёные.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/cli/seed.test.ts` exit 0 x10 подряд и `pnpm vitest run --project api` exit 0 x10 подряд; мутант выбора по UUID красный · mac - · b4ab6dfc7d9353698f26af0422d2affb9296d89d
+  - evidence: review pass · PR #72 · - - · 70c9a032cee7b3f1f93aecb35c2ac1291b930e5c
 - [ ] `pnpm verify` зелёный.
   - evidence: test-run pass · `pnpm verify` exit 0 · mac - · b4ab6dfc7d9353698f26af0422d2affb9296d89d
   - evidence: gate pass · `gate fast` exit 0 · mac - · b4ab6dfc7d9353698f26af0422d2affb9296d89d
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/46860544477 · ci - · 70c9a032cee7b3f1f93aecb35c2ac1291b930e5c
 
 ## Результат
 

@@ -119,3 +119,24 @@ Code: `apps/web/src/routes/settings/history/undo-dialog.tsx:332-334` · key line
 3. Почему строки слияний отсеиваются в общем окне, а не на экране ключей?
    - Ответ: списки «вернули / пропустили» рисует общее окно; экран ключей получает только свой раздел после них. Без отсева в окне слияние попало бы и в «Пропустили», и в раздел.
    - Строки: `apps/web/src/routes/settings/history/undo-dialog.tsx:332-334`
+
+## 8. Что нашёл review и что осталось
+
+> VERIFIED; debt: [low] .scratch/crm-history/issues/09-api-key-undo-screen.md:36 — доказательство 375 px ссылается на скрипт Playwright во временной папке сессии (impl-09/shots/run.mjs), его нет в репозитории; скрипт подставляет выдуманную строку слияния — перенести проверку в e2e/ отдельным тикетом или дописать оговорку
+> Consider: [low] apps/web/src/routes/settings/history/undo-dialog.tsx:332 — отчёт отката ключа, открытый из «Історія операцій» (без reportSection), не показывает слияния; сегодня ключ сливать не может, раздел пуст
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 38305
+>
+> could not verify: скрипт 375 px не запускался повторно (прочитаны run.mjs, shoot.mjs, логи и два скриншота из восьми)
+
+Code: `.scratch/crm-history/issues/09-api-key-undo-screen.md:36-36` · key lines: 36
+
+```md
+  - evidence: test-run pass · `node impl-09/shots/run.mjs` (Playwright, сборка ветки, стенд e2e/support/stack-process.ts, 375x812: окно периода, предпросмотр, отчёт с разделом слияний — страница и окно не шире экрана) exit 0 · mac dev · c0290d1b4745c149950b585b966d8e8dbbd3ef0f
+```
+
+Code: `apps/web/src/routes/settings/history/undo-dialog.tsx:332-332` · key lines: 332
+
+```tsx
+  const records = items.filter((item) => item.entityType !== MERGE_SECTION_ENTITY)
+```
