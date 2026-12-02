@@ -1134,7 +1134,9 @@ describe('откат изменений ключа API за период', () =>
           },
         }),
       ])
-      expect.soft(await noteRow(rewritten)).toEqual({ text: 'Правка після періоду', deleted_at: null })
+      expect
+        .soft(await noteRow(rewritten))
+        .toEqual({ text: 'Правка після періоду', deleted_at: null })
       expect(itemsOf(report.items, erased)).toEqual([
         expect.objectContaining({ field: null, outcome: 'skipped', reason: 'PURGED' }),
       ])
