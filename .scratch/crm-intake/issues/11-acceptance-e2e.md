@@ -40,12 +40,14 @@ Source: .scratch/crm-build/issues/07-intake-epic-scope.md (Ответы влад
 - [ ] Автотест проходит локально все 11 шагов; вывод с кодом выхода приложен к отчёту.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/acceptance/crm-intake.acceptance.test.ts` exit 0 · mac - · c84070b37748676191c4e2c13388c07fda3ae5d4
 - [ ] `pnpm e2e` проходит прогон экранов локально; вывод с кодом выхода приложен к отчёту.
+  - evidence: test-run pass · `pnpm e2e` exit 0 (26 passed, из них 5 проекта crm-intake) · mac - · 247570d87aa72e4b6bd6c7486684af031bf612f4
 - [ ] Тест падает, если сломать защиту: если убрать уникальность `event_id` в пределах источника, шаг 3 становится красным; если откат не возвращает сделки, шаг 9 становится красным (проверено один раз, результат записан в отчёт).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/acceptance/crm-intake.acceptance.test.ts` на двух мутантах exit 1 (шаг 3 и шаг 9 красные) · mac - · c84070b37748676191c4e2c13388c07fda3ae5d4
 - [ ] Задание CI зелёное на ветке (ссылка на запуск).
 - [ ] (manual) Владелец прошёл сценарий руками на `pnpm seed` с регистрацией через `curl` или n8n и подтвердил приёмку (отметка с датой в этом тикете).
 - [ ] `pnpm verify` зелёный.
   - evidence: test-run pass · `pnpm verify` exit 0 · mac - · c84070b37748676191c4e2c13388c07fda3ae5d4
+  - evidence: test-run pass · `pnpm verify` exit 0 · mac - · 247570d87aa72e4b6bd6c7486684af031bf612f4
 
 ## Результат
 
