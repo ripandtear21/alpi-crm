@@ -1,7 +1,8 @@
 # Полировка после ручной приёмки crm-intake, crm-api и crm-history
 
 Type: task
-Status: open 2026-12-02T13:04Z
+Status: claimed 2026-12-02T13:40Z
+Branch: crm-build/16
 Blocked by: None — can start immediately
 Source: замечания владельца при ручной приёмке 2026-12-02 (crm-intake/11, crm-api/08, crm-history/10, пункт 5); приёмку прошёл управляющий по поручению владельца, владелец подтвердил её в сессии 2026-12-02; решение владельца 2026-12-02 — полировку взять в работу
 
@@ -18,6 +19,8 @@ Source: замечания владельца при ручной приёмке
 
 - `apps/web/src/components/timeline/timeline.tsx`, `apps/web/src/locales/uk/timeline.json`, `apps/web/src/locales/ru/timeline.json` — подписи полей журнала (пункт 1)
 - `apps/web/src/routes/settings/history/undo-dialog.tsx`, `apps/web/src/locales/uk/history.json`, `apps/web/src/locales/ru/history.json`; отчёт отката в API — `apps/api/src/history/**` (пункт 2)
+- `packages/shared/src/history/index.ts`, `apps/web/src/routes/settings/history/history-api.tsx`, `apps/web/src/routes/settings/history/fake-history-api.ts` — пункт 2: тип строки отчёта с названием
+- `e2e/crm-history-acceptance.spec.ts` — пункт 2: только ожидания строк отчёта (название вместо начала id)
 - `apps/api/src/openapi/**`, `apps/api/src/deals/**`, `apps/api/src/notes/**` — описания маршрутов (пункты 3–4)
 - тесты рядом с изменёнными файлами
 

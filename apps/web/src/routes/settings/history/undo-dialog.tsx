@@ -3,6 +3,7 @@ import {
   type UndoCounts,
   type UndoLaterEdit,
   type UndoReportItem,
+  type UndoReportRow,
 } from '@alpi/shared'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
@@ -325,7 +326,7 @@ function RunState({ progress }: { progress: UndoProgress | undefined }) {
 }
 
 /** Отчёт: что вернулось и что пропущено, по записям со ссылками на карточки. */
-function Report({ projectId, items }: { projectId: string; items: UndoReportItem[] }) {
+function Report({ projectId, items }: { projectId: string; items: UndoReportRow[] }) {
   const { t } = useTranslation('history')
   const name = usePersonName(projectId)
   const when = useFormatWhen()
@@ -365,14 +366,20 @@ function ReportRow({
   name,
   when,
 }: {
-  item: UndoReportItem
+  item: UndoReportRow
   name: (id: string | null) => string | null
   when: (iso: string) => string
 }) {
   const { t } = useTranslation('history')
-  const label = `${t(`dialog.entity.${item.entityType}` as 'dialog.entity.deal', {
+  const entity = t(`dialog.entity.${item.entityType}` as 'dialog.entity.deal', {
     defaultValue: item.entityType,
-  })} ${item.entityId.slice(0, 8)}`
+  })
+  // Название — только то, что API отдал смотрящему (тикет crm-build/16); нет названия (удалена
+  // окончательно, вне доступа, заметка или файл) — начало id, как раньше.
+  const label =
+    item.title !== null
+      ? t('dialog.titled', { entity, title: item.title })
+      : `${entity} ${item.entityId.slice(0, 8)}`
   return (
     <li>
       <EntityLink type={item.entityType} id={item.entityId}>

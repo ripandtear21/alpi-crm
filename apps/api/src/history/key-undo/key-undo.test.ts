@@ -838,6 +838,8 @@ describe('откат изменений ключа API за период', () =>
         {
           entityType: MERGE_ENTITY,
           entityId: byKey.mergeId,
+          // У слияния названия нет (тикет crm-build/16).
+          title: null,
           field: null,
           outcome: 'skipped',
           reason: 'MERGED',

@@ -50,8 +50,8 @@ export interface TimelineProps {
   /** Право «удалять» эту часть системы: чужие заметки и файлы. */
   canDeleteOthers: boolean
   /**
-   * Текст изменения поля записи; без него или если он вернул null — «поле: было → стало» как
-   * есть.
+   * Текст изменения поля записи; без него или если он вернул null — «поле: было → стало»
+   * подписями ленты (RawChange), незнакомое поле — как есть.
    */
   describeChange?: (change: NonNullable<TimelineItem['change']>) => ReactNode
   /** Блок между панелью ввода и историей («Фокус» карточки). */
@@ -326,11 +326,70 @@ function UndoMark({ operation }: { operation: TimelineOperation }) {
   )
 }
 
+// Поля контакта и организации, которые пишет API (LOGGED_FIELDS в apps/api/src/contacts и
+// organizations, слияние и дубли), — подписью и значением по-человечески; у сделки свой текст
+// (deal-changes.tsx). Поле, которого лента не знает, показывается как есть.
+const KNOWN_FIELDS = [
+  'firstName',
+  'lastName',
+  'language',
+  'organizationId',
+  'possibleDuplicate',
+  'phones',
+  'emails',
+  'name',
+  'address',
+  'website',
+  'archivedAt',
+  'deletedAt',
+  'mergedContactId',
+  'mergedIntoId',
+  'notDuplicateOf',
+] as const
+type KnownField = (typeof KNOWN_FIELDS)[number]
+
+const isKnown = (field: string): field is KnownField =>
+  KNOWN_FIELDS.some((known) => known === field)
+
 function RawChange({ field, before, after }: NonNullable<TimelineItem['change']>) {
-  const shown = (value: unknown) => (value === null || value === undefined ? '—' : String(value))
+  const { t, i18n } = useTranslation('timeline')
+  const raw = (value: unknown) => (value === null || value === undefined ? '—' : String(value))
+  if (!isKnown(field)) {
+    return (
+      <>
+        {field}: <b>{raw(before)}</b> → <b>{raw(after)}</b>
+      </>
+    )
+  }
+  const shown = (value: unknown): string => {
+    if (value === null || value === undefined || value === '') return '—'
+    switch (field) {
+      case 'possibleDuplicate':
+        return value ? t('values.yes') : t('values.no')
+      case 'phones':
+      case 'emails':
+        return Array.isArray(value) ? value.join(', ') || '—' : String(value)
+      case 'language':
+        return value === 'uk' || value === 'ru' ? t(`values.languages.${value}`) : String(value)
+      case 'organizationId':
+        return t('values.organization')
+      case 'mergedContactId':
+      case 'mergedIntoId':
+      case 'notDuplicateOf':
+        return t('values.contact')
+      case 'archivedAt':
+      case 'deletedAt':
+        return new Intl.DateTimeFormat(i18n.language, {
+          dateStyle: 'short',
+          timeStyle: 'short',
+        }).format(new Date(String(value)))
+      default:
+        return String(value)
+    }
+  }
   return (
     <>
-      {field}: <b>{shown(before)}</b> → <b>{shown(after)}</b>
+      {t(`fields.${field}`)}: <b>{shown(before)}</b> → <b>{shown(after)}</b>
     </>
   )
 }

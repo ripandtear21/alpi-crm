@@ -106,6 +106,15 @@ export interface UndoReportItem {
   mergedIntoId: string | null
 }
 
+/**
+ * Строка отчёта в ответе `GET /history/undos/:id`: ещё название записи (тикет crm-build/16).
+ * `title` — название сделки или организации, имя контакта; null — у вида записи названия нет,
+ * запись удалена окончательно или у смотрящего нет к ней доступа (тогда показывают начало id).
+ */
+export interface UndoReportRow extends UndoReportItem {
+  title: string | null
+}
+
 /** Нулевые числа: основа для подсчёта. */
 export function emptyUndoCounts(): UndoCounts {
   return {

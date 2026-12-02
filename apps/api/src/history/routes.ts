@@ -6,7 +6,7 @@ import {
   UNDO_WINDOW_DAYS,
   type UndoCounts,
   type UndoErrorCode,
-  type UndoReportItem,
+  type UndoReportRow,
   type UndoSkipReason,
 } from '@alpi/shared'
 import { Hono } from 'hono'
@@ -23,6 +23,7 @@ import {
 import { problem } from '../http/problem.ts'
 import type { PermissionsEnv } from '../middleware/permissions.ts'
 import { loadMemberAccess, type MemberAccess } from '../roles/access.ts'
+import { recordTitles, titleKey } from './titles.ts'
 import {
   type EnqueueUndo,
   HISTORY_UNDO_ACTION,
@@ -116,7 +117,7 @@ export interface UndoProgress {
   /** Итоги по уже записанным строкам отчёта (тот же подсчёт, что предпросмотр). */
   counts: UndoCounts
   /** Строки отчёта — страница с курсором `?cursor=&limit=`. */
-  items: UndoReportItem[]
+  items: UndoReportRow[]
   next_cursor: string | null
 }
 
@@ -378,6 +379,10 @@ async function undoProgress(c: Ctx) {
   const rows = await items.execute()
   const page = rows.slice(0, limit)
   const last = page.at(-1)
+  const titles = await recordTitles(
+    c,
+    page.map((row) => ({ entityType: row.entity_type, entityId: row.entity_id })),
+  )
   return c.json<UndoProgress>({
     id: undo.id,
     actorId: undo.actor_id ?? '',
@@ -399,6 +404,7 @@ async function undoProgress(c: Ctx) {
     items: page.map((row) => ({
       entityType: row.entity_type,
       entityId: row.entity_id,
+      title: titles.get(titleKey(row.entity_type, row.entity_id)) ?? null,
       field: row.field,
       outcome: row.outcome,
       reason: row.reason as UndoSkipReason | null,

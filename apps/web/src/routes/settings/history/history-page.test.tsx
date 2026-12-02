@@ -1,4 +1,3 @@
-import type { UndoReportItem } from '@alpi/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -12,7 +11,12 @@ import { createI18n, type Language } from '../../../i18n/index.ts'
 import { createAppRouter } from '../../../router.tsx'
 import { fakeAuthApi } from '../../auth/fake-auth-api.ts'
 import { fakeFieldsApi } from '../fields/fake-fields-api.ts'
-import { type FakeHistoryApi, fakeHistoryApi, fakeOperation } from './fake-history-api.ts'
+import {
+  type FakeHistoryApi,
+  type FakeReportItem,
+  fakeHistoryApi,
+  fakeOperation,
+} from './fake-history-api.ts'
 import { HistoryApiProvider } from './history-api.tsx'
 
 // «Налаштування → Історія операцій» и окно отката (тикет crm-history/07) в настоящем дереве
@@ -73,9 +77,9 @@ function operations() {
   ]
 }
 
-/** Отчёт: две сделки вернулись, третью после операции менял коллега. */
-function report(): UndoReportItem[] {
-  const item = (entityId: string, rest: Partial<UndoReportItem> = {}): UndoReportItem => ({
+/** Отчёт: две сделки вернулись (у второй названия нет — удалена), третью менял коллега. */
+function report(): FakeReportItem[] {
+  const item = (entityId: string, rest: Partial<FakeReportItem> = {}): FakeReportItem => ({
     entityType: 'deal',
     entityId,
     field: 'archivedAt',
@@ -87,9 +91,10 @@ function report(): UndoReportItem[] {
     ...rest,
   })
   return [
-    item(DEAL_A),
+    item(DEAL_A, { title: 'Ремонт офісу' }),
     item(DEAL_B),
     item(DEAL_C, {
+      title: 'Поставка меблів',
       outcome: 'skipped',
       reason: 'CHANGED_AFTER',
       laterEdit: {
@@ -204,6 +209,8 @@ describe('история операций', () => {
     const [entry] = within(skipped).getAllByRole('listitem')
     const link = within(entry as HTMLElement).getByRole('link')
     expect(link.getAttribute('href')).toContain(`/deals/${DEAL_C}`)
+    // Запись названа названием (тикет crm-build/16), а не началом id.
+    expect(link.textContent).toBe('Угода «Поставка меблів»')
     expect(entry?.textContent).toContain('Змінено після операції')
     // Кто и когда менял после операции.
     const laterAt = new Intl.DateTimeFormat('uk', {
@@ -220,6 +227,12 @@ describe('история операций', () => {
       expect.stringContaining(`/deals/${DEAL_A}`),
       expect.stringContaining(`/deals/${DEAL_B}`),
     ])
+    // Без названия (удалена окончательно или вне доступа) — как раньше, начало id.
+    expect(
+      within(reverted)
+        .getAllByRole('link')
+        .map((a) => a.textContent),
+    ).toEqual(['Угода «Ремонт офісу»', 'Угода b2000000'])
 
     // После закрытия список обновлён: архив уже откачен, откат — сверху без кнопки.
     fireEvent.click(

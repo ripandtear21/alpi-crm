@@ -87,6 +87,7 @@
       "CONTACT_IN_TRASH": "основной контакт в корзине",
       "DEAL_NOT_FOUND": "сделка не найдена"
     },
+    "titled": "{{entity}} «{{title}}»",
     "entity": {
       "deal": "Сделка",
       "contact": "Контакт",

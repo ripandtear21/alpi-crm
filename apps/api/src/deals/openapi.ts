@@ -105,7 +105,8 @@ const IsoTime = z.string().openapi({ format: 'date-time' })
 const Currency = z.enum(DEAL_CURRENCIES)
 const Title = z.string().trim().min(1).max(MAX_TITLE_LENGTH)
 const Amount = z.number().min(0).max(MAX_AMOUNT).openapi({
-  description: 'Сумма сделки, не больше двух знаков после запятой',
+  description:
+    'Сумма сделки числом JSON (например `1500.5`), не больше двух знаков после запятой. Строка, даже `"1500.00"`, не принимается — 400',
 })
 const CloseDate = z.string().regex(DATE).nullable().openapi({
   format: 'date',

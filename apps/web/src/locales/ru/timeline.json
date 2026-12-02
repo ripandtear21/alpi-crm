@@ -24,6 +24,33 @@
     "file": "Файл",
     "change": "Изменение"
   },
+  "fields": {
+    "firstName": "Имя",
+    "lastName": "Фамилия",
+    "language": "Язык общения",
+    "organizationId": "Организация",
+    "possibleDuplicate": "Возможный дубль",
+    "phones": "Телефоны",
+    "emails": "Email",
+    "name": "Название",
+    "address": "Адрес",
+    "website": "Сайт",
+    "archivedAt": "Архив",
+    "deletedAt": "Корзина",
+    "mergedContactId": "Объединён с контактом",
+    "mergedIntoId": "Объединён в контакт",
+    "notDuplicateOf": "Не дубль контакта"
+  },
+  "values": {
+    "yes": "да",
+    "no": "нет",
+    "contact": "другой контакт",
+    "organization": "другая организация",
+    "languages": {
+      "uk": "Украинский",
+      "ru": "Русский"
+    }
+  },
   "composer": {
     "label": "Добавить в историю",
     "note": "Заметка",

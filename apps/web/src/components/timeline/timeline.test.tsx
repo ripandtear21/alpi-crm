@@ -1,0 +1,79 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { render, screen, within } from '@testing-library/react'
+import { I18nextProvider } from 'react-i18next'
+import { describe, expect, it } from 'vitest'
+import { createI18n, type Language } from '../../i18n/index.ts'
+import { fakeTimelineApi } from './fake-timeline-api.ts'
+import { Timeline } from './timeline.tsx'
+import type { TimelineItem } from './timeline-api.ts'
+
+// «Журнал змін» записи без описания изменений от экрана (карточка контакта и организации,
+// тикет crm-build/16): поля — подписями на языке интерфейса, а не именами API.
+
+const OTHER_ID = '00000000-0000-4000-9300-000000000077'
+
+function change(n: number, field: string, before: unknown, after: unknown): TimelineItem {
+  return {
+    kind: 'change',
+    id: `00000000-0000-4000-9300-3000000000${String(n).padStart(2, '0')}`,
+    occurredAt: `2026-11-${String(n).padStart(2, '0')}T10:00:00.000Z`,
+    actorId: 'user-1',
+    actorName: 'Власник',
+    change: { field, before, after },
+  }
+}
+
+async function renderHistory(items: TimelineItem[], language: Language = 'uk') {
+  const i18n = createI18n(language)
+  render(
+    <I18nextProvider i18n={i18n}>
+      <QueryClientProvider client={new QueryClient()}>
+        <Timeline
+          api={fakeTimelineApi(items)}
+          projectId="project-1"
+          entity="contacts"
+          id="00000000-0000-4000-9300-000000000001"
+          currentUserId="user-1"
+          canWrite={false}
+          canDeleteOthers={false}
+        />
+      </QueryClientProvider>
+    </I18nextProvider>,
+  )
+  const list = await screen.findByRole('list', { name: language === 'uk' ? 'Історія' : 'История' })
+  return within(list)
+    .getAllByRole('listitem')
+    .map((row) => row.querySelector('.timeline__change')?.textContent)
+}
+
+describe('Журнал змін без описания экрана', () => {
+  it('поля контакта — подписями, значения — без технических id и true/false', async () => {
+    const rows = await renderHistory([
+      change(1, 'firstName', 'Олег', 'Олександр'),
+      change(2, 'phones', ['+380501112233'], ['+380501112233', '+380671112233']),
+      change(3, 'possibleDuplicate', true, false),
+      change(4, 'mergedContactId', null, OTHER_ID),
+      change(5, 'language', null, 'ru'),
+      change(6, 'organizationId', OTHER_ID, null),
+    ])
+    expect(rows).toEqual([
+      'Організація: інша організація → —',
+      'Мова спілкування: — → Російська',
+      "Об'єднано з контактом: — → інший контакт",
+      'Можливий дубль: так → ні',
+      'Телефони: +380501112233 → +380501112233, +380671112233',
+      "Ім'я: Олег → Олександр",
+    ])
+    for (const row of rows) {
+      expect(row).not.toMatch(/mergedContactId|phones|possibleDuplicate|organizationId|true/)
+    }
+  })
+
+  it('на русском — русские подписи; незнакомое поле — как есть', async () => {
+    const rows = await renderHistory(
+      [change(1, 'mergedIntoId', null, OTHER_ID), change(2, 'somethingNew', 'a', 'b')],
+      'ru',
+    )
+    expect(rows).toEqual(['somethingNew: a → b', 'Объединён в контакт: — → другой контакт'])
+  })
+})
