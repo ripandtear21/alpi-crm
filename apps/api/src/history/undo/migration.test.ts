@@ -20,7 +20,7 @@ describe('миграция 0032_history_undo', () => {
     await testDb?.stop()
   })
 
-  it('применяется на чистую базу и откатывается: таблицы отчёта и функции начала отката не остаётся', async () => {
+  it('применяется на чистую базу и откатывается: таблицы отчёта, функции начала отката и change_log.recorded_at не остаётся', async () => {
     const applied = await migrateToLatest(db)
     expect(applied.map((r) => r.migrationName)).toContain('0032_history_undo')
     expect(await undoObjects(db)).toEqual({
@@ -29,6 +29,7 @@ describe('миграция 0032_history_undo', () => {
       appPrivileges: ['INSERT', 'SELECT'],
       function: true,
       appExecute: true,
+      recordedAt: 'clock_timestamp()',
     })
 
     const down = await createMigrator(db).migrateTo('0031_history_operation')
@@ -42,6 +43,7 @@ describe('миграция 0032_history_undo', () => {
       appPrivileges: [],
       function: false,
       appExecute: false,
+      recordedAt: null,
     })
 
     const again = await migrateToLatest(db)
@@ -51,7 +53,10 @@ describe('миграция 0032_history_undo', () => {
   })
 })
 
-/** Объекты миграции 0032: таблица отчёта (RLS, права роли приложения) и функция начала отката. */
+/**
+ * Объекты миграции 0032: таблица отчёта (RLS, права роли приложения), функция начала отката и
+ * столбец change_log.recorded_at.
+ */
 async function undoObjects(db: Kysely<Database>) {
   const table = await sql<{ rls: boolean }>`
     select relrowsecurity as rls from pg_class
@@ -67,11 +72,17 @@ async function undoObjects(db: Kysely<Database>) {
     from pg_proc p join pg_namespace n on n.oid = p.pronamespace
     where n.nspname = 'public' and p.proname = 'history_undo_begin'
   `.execute(db)
+  const recorded = await sql<{ fallback: string | null }>`
+    select column_default as fallback from information_schema.columns
+    where table_schema = 'public' and table_name = 'change_log' and column_name = 'recorded_at'
+  `.execute(db)
   return {
     table: table.rows.length > 0,
     rls: table.rows[0]?.rls ?? false,
     appPrivileges: privileges.rows.map((r) => r.privilege),
     function: fn.rows.length > 0,
     appExecute: fn.rows[0]?.execute ?? false,
+    /** Значение по умолчанию change_log.recorded_at; null — столбца нет. */
+    recordedAt: recorded.rows[0]?.fallback ?? null,
   }
 }

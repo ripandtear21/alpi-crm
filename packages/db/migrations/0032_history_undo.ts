@@ -13,6 +13,14 @@ import { type Kysely, sql } from 'kysely'
 //   истории: при запуске у откатываемых операций ставится `undone_by`, а внешний ключ требует
 //   строку отката. Роль приложения не вставляет в history_operation напрямую (migrations/0031);
 //   функция создаёт только операцию вида `undo` из описания в транзакции.
+// - change_log.recorded_at — время вставки строки истории (clock_timestamp()), а не начала
+//   транзакции: по нему движок отката упорядочивает правки поля. occurred_at — now(), время
+//   начала транзакции запроса (её открывает middleware/project-context.ts до блокировок):
+//   правка из транзакции, начатой раньше операции и записанной после неё, по occurred_at
+//   оказалась бы раньше операции, и откат её затёр бы. Правки одной записи упорядочены её
+//   блокировкой строки, поэтому порядок вставки — порядок правок. У старых строк столбец пуст
+//   (движок берёт occurred_at): столбец без значения по умолчанию добавляется без перезаписи
+//   таблицы, а значение по умолчанию ставится следующей командой — только для новых строк.
 
 /** Причины пропуска — packages/shared/src/history (UNDO_SKIP_REASONS). */
 const SKIP_REASONS = [
@@ -37,8 +45,11 @@ export async function up(db: Kysely<unknown>): Promise<void> {
       entity_type text not null check (entity_type ~ '^[a-z][a-z_]*$'
         and char_length(entity_type) <= 40),
       entity_id uuid not null,
-      -- Поле в именах API (как change_log.field); null — вся запись.
-      field text check (field ~ '^[a-zA-Z][a-zA-Z0-9_]*$' and char_length(field) <= 60),
+      -- Поле в именах API или custom.<код> (как change_log_field_check, 0017); null — вся запись.
+      field text check (
+        (field ~ '^[a-zA-Z][a-zA-Z0-9_]*$' and char_length(field) <= 60)
+        or field ~ '^custom\.[a-z][a-z0-9_]{0,62}$'
+      ),
       outcome text not null check (outcome in ('reverted', 'skipped')),
       reason text check (reason in (${sql.join(SKIP_REASONS.map((r) => sql.lit(r)))})),
       -- Код отказа у REFUSED (OPEN_DEAL_EXISTS, STAGE_DELETED…).
@@ -96,9 +107,15 @@ export async function up(db: Kysely<unknown>): Promise<void> {
   `.execute(db)
   await sql`revoke all on function public.history_undo_begin() from public`.execute(db)
   await sql`grant execute on function public.history_undo_begin() to alpi_app`.execute(db)
+
+  await sql`alter table change_log add column recorded_at timestamptz`.execute(db)
+  await sql`alter table change_log alter column recorded_at set default clock_timestamp()`.execute(
+    db,
+  )
 }
 
 export async function down(db: Kysely<unknown>): Promise<void> {
+  await sql`alter table change_log drop column recorded_at`.execute(db)
   await sql`drop function public.history_undo_begin()`.execute(db)
   await sql`drop table history_undo_item`.execute(db)
 }

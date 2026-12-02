@@ -216,6 +216,14 @@ async function resolveTarget(
   return { ok: true, value: { operationIds: ops.map((o) => o.id), subject } }
 }
 
+/**
+ * Условие «столбец `column` — один из `ids`» одним параметром-массивом: операций отката ключа за
+ * период может быть больше предела параметров запроса PostgreSQL (65535).
+ */
+function anyOf(column: 'id' | 'operation_id', ids: readonly string[]) {
+  return sql<boolean>`${sql.ref(column)} = any(${[...ids]}::uuid[])`
+}
+
 /** Записи, которые трогали операции `operationIds`, в порядке отката. */
 export async function touchedRecords(
   trx: Kysely<Database>,
@@ -226,7 +234,7 @@ export async function touchedRecords(
     .selectFrom('history_operation_record')
     .select(['entity_type', 'entity_id'])
     .distinct()
-    .where('operation_id', 'in', [...operationIds])
+    .where(anyOf('operation_id', operationIds))
     .execute()
   const rank = (type: string) => {
     const index = ENTITY_ORDER.indexOf(type)
@@ -343,7 +351,9 @@ async function planGroup(
   lock: boolean,
 ): Promise<RecordPlan[]> {
   const ids = group.map((r) => r.entityId)
-  const ops = sql.join([...operationIds])
+  // Операций может быть больше предела параметров запроса (65535, откат ключа за период): список —
+  // одним параметром-массивом.
+  const ops = sql`any(${[...operationIds]}::uuid[])`
   const inIds = sql.join(ids)
   const states = await handler.states(trx, ids, { lock })
 
@@ -354,7 +364,7 @@ async function planGroup(
     .select(['entity_id', 'created_at'])
     .where('entity_type', '=', type as never)
     .where('entity_id', 'in', ids)
-    .where('operation_id', 'in', [...operationIds])
+    .where(anyOf('operation_id', operationIds))
     .execute()
   for (const row of createdRows) created.set(row.entity_id, new Date(row.created_at))
 
@@ -365,12 +375,18 @@ async function planGroup(
     revert: await handler.inScope(trx, changedIds, ctx, 'revert'),
   }
 
+  // Порядок правок — по времени вставки строки истории (recorded_at, clock_timestamp()), а не по
+  // occurred_at = началу транзакции: транзакция, начатая раньше операции, могла записать правку
+  // после неё. Правки одной записи упорядочены блокировкой её строки. У строк до миграции 0032
+  // recorded_at пуст — берётся occurred_at.
+  const at = (alias: string) => sql.raw(`coalesce(${alias}recorded_at, ${alias}occurred_at)`)
+
   // Поле → значение до первой строки откатываемых операций.
   const firsts = await sql<{ entity_id: string; field: string; before: unknown }>`
     select distinct on (entity_id, field) entity_id, field, before
     from change_log
-    where entity_type = ${type} and entity_id in (${inIds}) and operation_id in (${ops})
-    order by entity_id, field, occurred_at
+    where entity_type = ${type} and entity_id in (${inIds}) and operation_id = ${ops}
+    order by entity_id, field, ${at('')}, id
   `.execute(trx)
   const targetFields = new Map<string, Map<string, unknown>>()
   for (const row of firsts.rows) {
@@ -386,14 +402,14 @@ async function planGroup(
       c.actor_id, c.actor_api_key_id, c.actor_intake_source_id
     from change_log c
     join (
-      select entity_id, field, max(occurred_at) as last_at
+      select entity_id, field, max(${at('')}) as last_at
       from change_log
-      where entity_type = ${type} and entity_id in (${inIds}) and operation_id in (${ops})
+      where entity_type = ${type} and entity_id in (${inIds}) and operation_id = ${ops}
       group by entity_id, field
     ) t on t.entity_id = c.entity_id and t.field = c.field
-    where c.entity_type = ${type} and c.occurred_at >= t.last_at
-      and (c.operation_id is null or c.operation_id not in (${ops}))
-    order by c.entity_id, c.field, c.occurred_at desc
+    where c.entity_type = ${type} and ${at('c.')} >= t.last_at
+      and (c.operation_id is null or c.operation_id <> all(${[...operationIds]}::uuid[]))
+    order by c.entity_id, c.field, ${at('c.')} desc
   `.execute(trx)
   const conflicts = new Map<string, Map<string, LaterRow>>()
   for (const row of later.rows) {
@@ -402,7 +418,9 @@ async function planGroup(
     conflicts.set(row.entity_id, fields)
   }
 
-  // Созданное: самая поздняя правка человеком после создания (по сессии, вне операции).
+  // Созданное: самая поздняя правка человеком после создания (по сессии, вне операции). «После» —
+  // по времени вставки строки правки: created_at — начало транзакции создания, а правка из
+  // транзакции, начатой раньше создания, записана всё равно после него.
   const human = new Map<string, LaterRow>()
   if (createdIds.length > 0) {
     const rows = await sql<LaterRow>`
@@ -411,10 +429,10 @@ async function planGroup(
       from change_log c
       join history_operation_created h
         on h.entity_type = c.entity_type and h.entity_id = c.entity_id
-          and h.operation_id in (${ops})
+          and h.operation_id = ${ops}
       where c.entity_type = ${type} and c.entity_id in (${sql.join(createdIds)})
-        and c.actor_id is not null and c.operation_id is null and c.occurred_at > h.created_at
-      order by c.entity_id, c.occurred_at desc
+        and c.actor_id is not null and c.operation_id is null and ${at('c.')} > h.created_at
+      order by c.entity_id, ${at('c.')} desc
     `.execute(trx)
     for (const row of rows.rows) human.set(row.entity_id, row)
   }
@@ -604,7 +622,7 @@ export async function startUndo(
   const marked = await trx
     .updateTable('history_operation')
     .set({ undone_by: undoId })
-    .where('id', 'in', operationIds)
+    .where(anyOf('id', operationIds))
     .where('undone_by', 'is', null)
     .returning('id')
     .execute()

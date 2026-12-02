@@ -408,6 +408,11 @@ export interface ChangeLogTable {
    * (apps/api/src/history): при вставке не передаётся, не меняется.
    */
   operation_id: ColumnType<string | null, never, never>
+  /**
+   * Время вставки строки (clock_timestamp(), migrations/0032_history_undo.ts), а не начала
+   * транзакции, как `occurred_at`: по нему откат упорядочивает правки поля. У строк до 0032 — null.
+   */
+  recorded_at: ColumnType<Date | null, never, never>
 }
 
 /** Вид операции: массовая операция, изменяющий запрос ключа API, откат. */

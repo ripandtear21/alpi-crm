@@ -327,6 +327,22 @@ describe('движок отката операций', () => {
     return { ...run, items: items as UndoReportItem[], counts: counts as UndoCounts }
   }
 
+  /**
+   * Точка встречи двух параллельных транзакций: `done()` — шаг сделан (`started` выполняется),
+   * `release()` — можно продолжать (`wait` выполняется).
+   */
+  function pause() {
+    let done = () => {}
+    let release = () => {}
+    const started = new Promise<void>((resolve) => {
+      done = resolve
+    })
+    const wait = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    return { started, wait, done: () => done(), release: () => release() }
+  }
+
   /** Ждать (до 2 с), пока какой-то запрос базы не встанет в ожидание блокировки. */
   async function waitForLock(): Promise<void> {
     for (let i = 0; i < 100; i++) {
@@ -465,6 +481,136 @@ describe('движок отката операций', () => {
     })
   })
 
+  describe('поля значений и параллельные правки', () => {
+    it('операция меняла title и custom.<код>: title вернулся, custom.<код> — NOT_UNDOABLE в отчёте; предпросмотр совпал с итогом', async () => {
+      const [target] = (await seedDeals(1)).map((d) => d ?? { id: '', title: '' })
+      const op = randomUUID()
+      await withProject(h.appDb, projectA, async (trx) => {
+        await describeOperation(trx, { kind: 'api_key_request', id: op, apiKeyId: keyA.id })
+        await trx
+          .updateTable('deal')
+          .set({ title: 'Ключ' })
+          .where('id', '=', target?.id ?? '')
+          .execute()
+        await recordChanges(
+          { db: trx, projectId: projectA, actorId: null, actorApiKeyId: keyA.id },
+          { type: 'deal', id: target?.id ?? '' },
+          [
+            { field: 'title', before: target?.title, after: 'Ключ' },
+            { field: 'custom.budget_code', before: null, after: 'B-17' },
+          ],
+        )
+        await closeOperation(trx, { id: op })
+      })
+      const counts = await preview(projectA, admin.id, { operationId: op })
+      if (!counts.ok) throw new Error(`предпросмотр: ${counts.code}`)
+
+      const run = await undo(admin.id, { operationId: op })
+
+      expect((await deal(target?.id ?? ''))?.title).toBe(target?.title)
+      const items = itemsOf(run.items, target?.id ?? '')
+      expect(items).toHaveLength(2)
+      expect(items).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ field: 'custom.budget_code', reason: 'NOT_UNDOABLE' }),
+          expect.objectContaining({ field: 'title', outcome: 'reverted', reason: null }),
+        ]),
+      )
+      expect(run.counts.fields).toEqual({ reverted: 1, skipped: 1 })
+      expect(run.counts).toEqual(counts.value)
+    })
+
+    it('ручная правка из транзакции, начатой раньше операции и записанной после неё (пока откат ждёт блокировку) — CHANGED_AFTER, поле не тронуто', async () => {
+      const [target] = (await seedDeals(1)).map((d) => d ?? { id: '', title: '' })
+      const id = target?.id ?? ''
+      const steps = pause()
+      const written = pause()
+      const commit = pause()
+      // Транзакция человека начата до операции: её occurred_at (now()) раньше строк операции.
+      const manual = withProject(h.appDb, projectA, async (trx) => {
+        await sql`select now()`.execute(trx)
+        steps.done()
+        await steps.wait
+        await trx.updateTable('deal').set({ title: 'Людина' }).where('id', '=', id).execute()
+        await recordChanges(
+          { db: trx, projectId: projectA, actorId: head.id },
+          { type: 'deal', id },
+          [{ field: 'title', before: 'Ключ', after: 'Людина' }],
+        )
+        written.done()
+        await commit.wait
+      })
+      await steps.started
+      const op = await changeDeals(
+        { apiKeyId: keyA.id },
+        [{ dealId: id, field: 'title', before: target?.title ?? null, after: 'Ключ' }],
+        'api_key_request',
+      )
+      steps.release()
+      await written.started
+      // Откат ждёт блокировку строки сделки, которую держит правка человека.
+      const running = undo(admin.id, { operationId: op ?? '' })
+      await waitForLock()
+      commit.release()
+      await manual
+      const run = await running
+
+      expect((await deal(id))?.title).toBe('Людина')
+      expect(itemsOf(run.items, id)).toEqual([
+        expect.objectContaining({
+          field: 'title',
+          outcome: 'skipped',
+          reason: 'CHANGED_AFTER',
+          laterEdit: expect.objectContaining({ actorId: head.id }),
+        }),
+      ])
+    })
+
+    it('правка человека созданной ключом сделки из транзакции, начатой раньше создания, — CHANGED_AFTER_CREATE, сделка не в корзине', async () => {
+      const creator = await createApiKey(h, admin, projectA, fullRoleA)
+      const from = new Date(Date.now() - 60_000)
+      const steps = pause()
+      let createdId = ''
+      const manual = withProject(h.appDb, projectA, async (trx) => {
+        await sql`select now()`.execute(trx)
+        steps.done()
+        await steps.wait
+        await trx.updateTable('deal').set({ title: 'Людина' }).where('id', '=', createdId).execute()
+        await recordChanges(
+          { db: trx, projectId: projectA, actorId: head.id },
+          { type: 'deal', id: createdId },
+          [{ field: 'title', before: 'Від ключа', after: 'Людина' }],
+        )
+      })
+      await steps.started
+      const created = await json<DealView>(
+        await creator.api('POST', '/v1/deals', {
+          body: {
+            title: 'Від ключа',
+            pipelineId: pipelineA.id,
+            contact: { firstName: `Клієнт ${++counter}` },
+          },
+        }),
+        201,
+      )
+      createdId = created.id
+      steps.release()
+      await manual
+      const to = new Date(Date.now() + 60_000)
+
+      const run = await undo(admin.id, { apiKeyId: creator.id, from, to })
+
+      expect((await deal(created.id))?.deleted_at).toBeNull()
+      expect(itemsOf(run.items, created.id)).toEqual([
+        expect.objectContaining({
+          field: null,
+          reason: 'CHANGED_AFTER_CREATE',
+          laterEdit: expect.objectContaining({ actorId: head.id }),
+        }),
+      ])
+    })
+  })
+
   describe('откат ключа за период', () => {
     it('поле, которое ключ менял дважды, возвращается к значению до первого изменения; правка тем же ключом после периода — конфликт', async () => {
       const key = await createApiKey(h, admin, projectA, fullRoleA)
@@ -492,6 +638,34 @@ describe('движок отката операций', () => {
         }),
       ])
     })
+    it('операций ключа за период больше предела параметров запроса (65535): откат проходит и помечает все', async () => {
+      const key = await createApiKey(h, admin, projectA, fullRoleA)
+      const [target] = (await seedDeals(1)).map((d) => d ?? { id: '', title: '' })
+      const from = new Date(Date.now() - 60_000)
+      await json<DealView>(
+        await key.api('PATCH', `/v1/deals/${target?.id}`, { body: { title: 'Ключ' } }),
+      )
+      // Пустые запросы ключа (без изменений) — служебным подключением, одним запросом.
+      await sql`
+        insert into history_operation (project_id, kind, api_key_id, started_at, finished_at,
+          undo_until)
+        select ${projectA}, 'api_key_request', ${key.id}, now(), now(), now() + interval '30 days'
+        from generate_series(1, 66000)
+      `.execute(h.owner)
+      const to = new Date(Date.now() + 60_000)
+
+      const run = await undo(admin.id, { apiKeyId: key.id, from, to })
+
+      expect((await deal(target?.id ?? ''))?.title).toBe(target?.title)
+      expect(run.counts.fields).toEqual({ reverted: 1, skipped: 0 })
+      const marked = await h.owner
+        .selectFrom('history_operation')
+        .select(({ fn }) => fn.countAll<string>().as('n'))
+        .where('api_key_id', '=', key.id)
+        .where('undone_by', '=', run.undoId)
+        .executeTakeFirstOrThrow()
+      expect(Number(marked.n)).toBe(66001)
+    }, 60_000)
   })
 
   describe('созданные операцией записи', () => {
