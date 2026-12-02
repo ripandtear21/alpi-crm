@@ -4,54 +4,48 @@ Type: task
 Status: open
 Risk: high
 Blocked by: —
-Source: .scratch/crm-build/issues/15-history-undo-epic-scope.md (Ответы владельца (2026-12-02), пункты 1, 2, 6, 9, 13); docs/adr/0006-zashchita-ot-poteri-dannykh.md; .scratch/crm-history/spec.md («Модель данных»)
+Source: .scratch/crm-build/issues/15-history-undo-epic-scope.md (Ответы владельца (2026-12-02), пункты 1, 2, 3, 6, 9, 13); docs/adr/0006-zashchita-ot-poteri-dannykh.md; .scratch/crm-history/spec.md («Модель данных»); docs/product/critic/crm-history-2026-12-02.md (возражения 2 и 3)
 
 ## Что сделать
 
 Начинается после слияния эпика `crm-intake` целиком.
 
-Сейчас строка `change_log` (`packages/db/migrations/0009_contacts.ts:138-152`) знает автора и время, но не операцию: массовые действия пишут автором только инициатора (`apps/api/src/deals/bulk.ts:140-142`, `apps/api/src/deals/transfer.ts:150`), а создание записи в историю не пишется вовсе (сделка ключом — `created_by = null`, `apps/api/src/deals/deals.ts:448-466`). Тикет даёт каждой операции id и связывает с ним историю и созданные записи. Сам откат — тикет 02.
+Сейчас строка `change_log` (`packages/db/migrations/0009_contacts.ts:138-152`) знает автора и время, но не операцию: массовые действия пишут автором только инициатора (`apps/api/src/deals/bulk.ts:140-142`, `apps/api/src/deals/transfer.ts:150`), а создание записи в историю не пишется вовсе (сделка ключом — `created_by = null`, `apps/api/src/deals/deals.ts:448-466`). Тикет даёт каждой операции id и связывает с ним историю, созданные и затронутые записи. Сам откат — тикет 03.
 
 Миграция (следующий номер на момент работы), таблицы с `project_id` и RLS:
 
 - `history_operation` — вид (`bulk`, `api_key_request`, `undo`), `bulk_job_id` или `api_key_id`, автор (пользователь или ключ — ровно один), начало и конец, `undo_until` (конец + 30 дней), `undone_by` — операция-откат. У отката — что он откатывает: id операции или ключ и период `from`–`to`. Роль приложения меняет только конец, `undo_until` и `undone_by`.
 - `change_log.operation_id` — ссылка на операцию того же проекта (составной внешний ключ, как `actor_api_key_id` в `0019_api_keys.ts:170-177`); заполняется только при вставке, `UPDATE` у роли приложения по-прежнему нет.
 - `history_operation_created` — что операция создала: вид (`deal`, `contact`, `organization`, `note`, `file`, `deal_product`) и id. Только добавление.
+- `history_operation_record` — какие записи операция затронула: операция, вид записи, id записи; одна строка на пару «операция — запись». Пишется при каждой строке истории с `operation_id` и при каждой записи в `history_operation_created`. **Не удаляется** при окончательном удалении записи из корзины: `purge_from_trash` стирает историю записи (`packages/db/migrations/0027_contact_merge.ts:104-107` для сделок, `:137-140` для остальных), а эта таблица в функцию не входит и внешнего ключа на запись не имеет. Отсюда движок тикета 03 берёт список затронутых записей и узнаёт про окончательно удалённые — пропуск «остаточно видалено». Только добавление.
 
-Код:
+Как операция попадает в историю — без правки модулей сделок, контактов, заметок и файлов:
 
-- `ChangeAuthor` (`apps/api/src/change-log/record.ts`) получает `operationId`; `recordChanges` пишет его в каждую строку.
-- Исполнитель массовых операций (`apps/api/src/bulk/runner.ts`) создаёт `history_operation` вида `bulk` при старте `bulk_job` и закрывает при окончании (`done` и `failed`); `BulkContext` (`apps/api/src/bulk/registry.ts:22-29`) несёт `operationId`; действия `deals/bulk.ts` и `deals/transfer.ts` передают его в автора.
-- Изменяющий запрос ключа (`apps/api/src/middleware/project-context.ts:109-152`) создаёт операцию вида `api_key_request` в начале транзакции запроса и кладёт её в контекст; удачный запрос закрывает её, неудачный откатывает транзакцию вместе с ней. Повтор по `Idempotency-Key` операции не создаёт. Обработчики ключа (сделки, контакты, организации, заметки) берут автора с `operationId` из контекста.
-- Создание сделки, контакта, организации, заметки (и файла и строки товаров — функции общие с сессией, хотя ключу они пока закрыты) внутри операции пишет строку в `history_operation_created`.
-- Ручные правки по сессии вне массовой операции — `operation_id = null`, как сейчас.
+- **Ленивое создание.** Тот, кто начинает операцию, только кладёт в транзакцию её описание — локальные настройки транзакции (`set_config(..., true)`, как `app.project_id`): заранее выбранный id, вид, ключ или пользователь. Строка `history_operation` создаётся функцией базы при **первой** записи истории или созданного в этой транзакции (вставка с `on conflict do nothing`). Запрос, который ничего не записал, операции не оставляет.
+- Триггер `before insert` на `change_log` ставит `operation_id` из настройки транзакции и пишет `history_operation_record`. Триггеры `after insert` на `deal`, `contact`, `organization`, `note`, `file`, `deal_product` пишут `history_operation_created` и `history_operation_record`, если в транзакции есть описание операции. Без описания (ручная правка по сессии, приём регистраций, система) — `operation_id = null`, как сейчас.
+- **Запрос ключа** (`apps/api/src/middleware/project-context.ts:109-152`): изменяющий метод кладёт описание операции `api_key_request` в начале транзакции. Ответ `4xx` без записей и повтор по `Idempotency-Key` (обработчик не вызывается, `apps/api/src/http/idempotency.ts:29`) ничего не пишут — значит, и операции нет. Удачный запрос закрывает операцию, если она создана.
+- **Массовая операция** (`apps/api/src/bulk/runner.ts`): каждая порция кладёт описание операции `bulk` с одним id на весь `bulk_job`; конец операции ставится при окончании (`done` и `failed`). Передача при отключении участника (`apps/api/src/members/transfer.ts`) идёт тем же исполнителем.
+- Функции `apps/api/src/history/**` — положить описание, прочитать id операции текущей транзакции, закрыть операцию; ими же пользуется откат (тикет 03).
 
 Решено без владельца — подтвердить: отдельные таблицы операции, а не вычисление по автору и времени; одна операция на каждый изменяющий запрос ключа; операции до выкладки не откатываются.
 
+Тикет 02 (корзина заметок и файлов) идёт в той же волне: общий с ним файл — только `packages/db/src/schema.ts` (типы таблиц описаны вручную и обновляются вместе с миграцией, правило проекта); здесь меняются типы новых таблиц и `ChangeLogTable`, там — `NoteTable` и `FileTable`. Миграции — разные файлы.
+
 ## Where in code
 
-- `packages/db/migrations/**` — новая миграция: таблицы операции и созданного, столбец операции в истории
-- `packages/db/src/schema.ts` — типы новых таблиц и столбца
-- `apps/api/src/history/**` — новое: запись и закрытие операции, запись созданного
-- `apps/api/src/change-log/record.ts` — `operationId` в `ChangeAuthor`
-- `apps/api/src/bulk/runner.ts` — операция на каждый `bulk_job`
-- `apps/api/src/bulk/registry.ts` — `operationId` в `BulkContext`
-- `apps/api/src/deals/bulk.ts` — автор с операцией
-- `apps/api/src/deals/transfer.ts` — автор с операцией
-- `apps/api/src/members/transfer.ts` — передача при отключении участника
-- `apps/api/src/middleware/project-context.ts` — операция на изменяющий запрос ключа
-- `apps/api/src/deals/deals.ts` — автор с операцией, запись созданной сделки
-- `apps/api/src/deals/lines.ts` — запись созданной строки товаров
-- `apps/api/src/contacts/**` — автор с операцией, запись созданного контакта
-- `apps/api/src/organizations/**` — автор с операцией, запись созданной организации
-- `apps/api/src/notes/**` — запись созданной заметки
-- `apps/api/src/files/**` — запись созданного файла
+- `packages/db/migrations/*_history_operation.ts` — новая миграция: таблицы операции, созданного и затронутого, столбец операции в истории, функции и триггеры
+- `packages/db/src/schema.ts` — типы новых таблиц и столбца операции в `ChangeLogTable`
+- `apps/api/src/history/**` — новое: описание операции в транзакции, id текущей операции, закрытие
+- `apps/api/src/bulk/runner.ts` — описание операции на каждую порцию, закрытие при окончании
+- `apps/api/src/middleware/project-context.ts` — описание операции на изменяющий запрос ключа
 
 ## Done when
 
 - [ ] Миграция применяется на чистую базу и откатывается.
-- [ ] Тест изоляции: `history_operation` и `history_operation_created` проекта A не видны в контексте B без фильтра в коде; `change_log.operation_id` не ссылается на операцию другого проекта (ошибка внешнего ключа).
-- [ ] Тест: массовый архив пишет одну операцию `bulk` со ссылкой на `bulk_job`; у всех её строк `change_log` — этот `operation_id`; ручная правка той же сделки тем же человеком в ту же минуту — `operation_id = null`.
-- [ ] Тест: изменяющий запрос ключа — одна операция `api_key_request`; созданная им сделка и заметка — в `history_operation_created`; запрос, ответивший ошибкой, операции не оставляет; повтор по `Idempotency-Key` — новой операции нет; `GET` операции не создаёт.
+- [ ] Тест изоляции: `history_operation`, `history_operation_created` и `history_operation_record` проекта A не видны в контексте B без фильтра в коде; `change_log.operation_id` не ссылается на операцию другого проекта (ошибка внешнего ключа).
+- [ ] Тест: массовый архив — одна операция `bulk` со ссылкой на `bulk_job`; у всех её строк `change_log` — этот `operation_id`, все сделки — в `history_operation_record`; ручная правка той же сделки тем же человеком в ту же минуту — `operation_id = null`.
+- [ ] Тест: изменяющий запрос ключа — одна операция `api_key_request`; созданная им сделка и заметка — в `history_operation_created` и `history_operation_record`.
+- [ ] Тест: запрос ключа с ответом `4xx` без записей, повтор по `Idempotency-Key` и `GET` операции не оставляют (строк `history_operation` не прибавилось).
+- [ ] Тест: окончательное удаление из корзины сделки, затронутой операцией, стирает её историю, но строка `history_operation_record` остаётся.
 - [ ] Тест: у роли приложения нет `UPDATE` на `change_log` и `DELETE` на новых таблицах.
 - [ ] `pnpm verify` зелёный.
