@@ -1,7 +1,8 @@
 # Созданное ключом защищает любая правка после него
 
 Type: task
-Status: claimed 2026-12-02T15:21Z
+Status: done 2026-12-02T16:11Z
+PR: #85
 Branch: crm-history/11
 Risk: high
 Blocked by: 05
@@ -32,19 +33,28 @@ Source: .scratch/crm-history/spec.md («Ответы владельца (2026-12
 
 - [ ] Тест по каждому автору правки после создания: созданную ключом сделку потом поменял (а) человек, (б) другой ключ API, (в) тот же ключ после конца периода, (г) массовая операция (например, смена этапа), (д) к ней привязалась регистрация источника — каждая не в корзине, в отчёте `CHANGED_AFTER_CREATE` с автором (пользователь, ключ или источник) и временем; сделка без правок после создания — в корзине.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/key-undo/key-undo.test.ts apps/api/src/history/undo/undo.test.ts apps/api/src/history/undo/registry.test.ts` exit 0 · mac - · 6d00bdf
+  - evidence: review pass · PR #85 · - - · bcb4e1db8e931fc3fe4e2972edceb2a0bc71fcca
 - [ ] Тест: созданный ключом контакт, к которому потом привязалась регистрация или которого поменял источник регистраций, — `CHANGED_AFTER_CREATE`, контакт на месте.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/key-undo/key-undo.test.ts apps/api/src/history/undo/undo.test.ts apps/api/src/history/undo/registry.test.ts` exit 0 · mac - · 6d00bdf
+  - evidence: review pass · PR #85 · - - · bcb4e1db8e931fc3fe4e2972edceb2a0bc71fcca
 - [ ] Тест: к созданной ключом сделке другой ключ добавил заметку — `CHANGED_AFTER_CREATE`; заметка, созданная самим откатываемым ключом в периоде, сделку не защищает (сделка и заметка — в корзине).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/key-undo/key-undo.test.ts apps/api/src/history/undo/undo.test.ts apps/api/src/history/undo/registry.test.ts` exit 0 · mac - · 6d00bdf
+  - evidence: review pass · PR #85 · - - · bcb4e1db8e931fc3fe4e2972edceb2a0bc71fcca
 - [ ] Тест: строку товаров ключа защищает правка строк товаров сделки другим ключом или массовой операцией (на подготовленных строках, как в тикете 05).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/key-undo/key-undo.test.ts apps/api/src/history/undo/undo.test.ts apps/api/src/history/undo/registry.test.ts` exit 0 · mac - · 6d00bdf
+  - evidence: review pass · PR #85 · - - · bcb4e1db8e931fc3fe4e2972edceb2a0bc71fcca
 - [ ] Перевёрнуты прежние ожидания «менял только другой ключ — в корзине» (`apps/api/src/history/undo/undo.test.ts:815`, `apps/api/src/history/key-undo/key-undo.test.ts:365`).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/key-undo/key-undo.test.ts apps/api/src/history/undo/undo.test.ts apps/api/src/history/undo/registry.test.ts` exit 0 · mac - · 6d00bdf
+  - evidence: review pass · PR #85 · - - · bcb4e1db8e931fc3fe4e2972edceb2a0bc71fcca
 - [ ] Тест красный на мутанте защиты строк истории: если вернуть в запросе `engine.ts` (`:470-486`) условие «только человек» (`c.actor_id is not null and c.operation_id is null`), тесты (б)–(г) падают (проверено один раз, результат записан в «Результат»). Тест (д) от этого мутанта не зависит: регистрация в сделке создаётся без строки истории сделки (`apps/api/src/intake/process.ts:352-388`), её видит обработчик сделки в `parts.ts`.
   - evidence: test-run pass · mutant 1 (engine.ts human-only): `pnpm vitest run apps/api/src/history/key-undo/key-undo.test.ts apps/api/src/history/undo/undo.test.ts` exit 1, (б)(в)(г) red · mac - · 40e84a8
+  - evidence: review pass · PR #85 · - - · bcb4e1db8e931fc3fe4e2972edceb2a0bc71fcca
 - [ ] Тест красный на мутанте обработчика: если обработчик сделки в `apps/api/src/history/key-undo/parts.ts` снова ищет только правки пользователя (только заметки и файлы с автором-пользователем, без регистраций и без заметок других ключей), тест (д) и тест с заметкой другого ключа падают (проверено один раз, результат записан в «Результат»).
   - evidence: test-run pass · mutant 2 (parts.ts human-only): `pnpm vitest run apps/api/src/history/key-undo/key-undo.test.ts` exit 1, (д) and other-key note red · mac - · 40e84a8
+  - evidence: review pass · PR #85 · - - · bcb4e1db8e931fc3fe4e2972edceb2a0bc71fcca
 - [ ] `pnpm verify` зелёный.
+  - evidence: review pass · PR #85 · - - · bcb4e1db8e931fc3fe4e2972edceb2a0bc71fcca
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/46918702694 · ci - · bcb4e1db8e931fc3fe4e2972edceb2a0bc71fcca
 
 Проверка: нужна линза безопасности (`security`) — правило, какие чужие записи откат кладёт в корзину.
 

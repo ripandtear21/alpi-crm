@@ -118,3 +118,16 @@ Code: `apps/api/src/history/key-undo/parts.ts:266-297` · key lines: 271, 277, 2
 3. Чем заметка самого откатываемого ключа отличается от заметки другого ключа в запросе обработчика?
    - Ответ: первая есть в `history_operation_created` с id одной из откатываемых операций, и `not exists` её отбрасывает; у второй операция другая, и она защищает сделку.
    - Строки: `apps/api/src/history/key-undo/parts.ts:266-272`
+
+## 7. Что нашёл review и что осталось
+
+> VERIFIED
+> Noted: вне дифа, было до PR: packages/shared/src/history/index.ts:13 комментарий «потом руками»; engine.ts:452-466 запрос конфликтов полей не исключает строки самого отката.
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 40452
+
+Code: `packages/shared/src/history/index.ts:13-13` · key lines: 13
+
+```ts
+ * - CHANGED_AFTER_CREATE — «змінено після створення»: созданную операцией запись потом руками
+```
