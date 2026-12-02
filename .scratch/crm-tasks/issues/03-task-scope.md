@@ -4,7 +4,7 @@ Type: task
 Status: open
 Risk: high
 Blocked by: 01
-Source: .scratch/crm-build/issues/09-tasks-epic-scope.md (Ответы владельца (2026-12-02), пункт 11); .scratch/crm-tasks/spec.md («Права»); .scratch/crm-mvp/spec.md (таблица прав, строка 222)
+Source: .scratch/crm-build/issues/09-tasks-epic-scope.md (Ответы владельца (2026-12-02), пункт 12); .scratch/crm-tasks/spec.md («Права»); .scratch/crm-mvp/spec.md (таблица прав, строка 222)
 
 ## Что сделать
 

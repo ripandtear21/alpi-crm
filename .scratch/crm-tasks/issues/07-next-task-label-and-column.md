@@ -3,7 +3,7 @@
 Type: task
 Status: open
 Blocked by: 04, 05
-Source: .scratch/crm-build/issues/09-tasks-epic-scope.md (Ответы владельца (2026-12-02), пункт 5); .scratch/crm-tasks/spec.md («Термины», «Решено без владельца — подтвердить»); .scratch/crm-mvp/issues/08-activities.md (индикатор вычисляется при чтении)
+Source: .scratch/crm-build/issues/09-tasks-epic-scope.md (Ответы владельца (2026-12-02), пункт 6); .scratch/crm-tasks/spec.md («Термины», «Решено без владельца — подтвердить»); .scratch/crm-mvp/issues/08-activities.md (индикатор вычисляется при чтении)
 
 ## Что сделать
 
