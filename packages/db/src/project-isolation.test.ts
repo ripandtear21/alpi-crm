@@ -1216,17 +1216,39 @@ describe('схема и изоляция проектов', () => {
         ['тема длиннее 255', { subject: 'т'.repeat(256) }, 'task_subject_valid'],
         ['ни пользователя, ни ключа', { created_by: null }, 'task_one_creator'],
         ['и пользователь, и ключ', { api_key_id: of(projectB).apiKeyId }, 'task_one_creator'],
+      ]
+      for (const [why, overrides, constraint] of refused) {
+        await expect(insertTaskInB(overrides), why).rejects.toThrow(
+          new RegExp(`violates check constraint "${constraint}"`),
+        )
+      }
+      // Кто положил в корзину — только у задачи в корзине и не вместе: пользователь или ключ.
+      // Вставить эти столбцы роль приложения не может, поэтому проверки — правкой.
+      const target = await insertTaskInB({ subject: 'Корзина' })
+      const trashUpdates: [string, Updateable<TaskTable>, string][] = [
         ['удалил — вне корзины', { deleted_by: 'user-2' }, 'task_deleted_by_in_trash'],
         [
           'удалил ключ — вне корзины',
           { deleted_by_api_key_id: of(projectB).apiKeyId },
           'task_deleted_by_api_key_in_trash',
         ],
+        [
+          'удалили и пользователь, и ключ',
+          {
+            deleted_at: new Date(),
+            deleted_by: 'user-2',
+            deleted_by_api_key_id: of(projectB).apiKeyId,
+          },
+          'task_deleted_by_api_key_in_trash',
+        ],
       ]
-      for (const [why, overrides, constraint] of refused) {
-        await expect(insertTaskInB(overrides), why).rejects.toThrow(
-          new RegExp(`violates check constraint "${constraint}"`),
-        )
+      for (const [why, set, constraint] of trashUpdates) {
+        await expect(
+          withProject(app, projectB, (trx) =>
+            trx.updateTable('task').set(set).where('id', '=', target.id).execute(),
+          ),
+          why,
+        ).rejects.toThrow(new RegExp(`violates check constraint "${constraint}"`))
       }
 
       // Граничные случаи, которые база принимает.

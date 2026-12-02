@@ -25,6 +25,7 @@ Source: .scratch/crm-build/issues/09-tasks-epic-scope.md (Ответы влад�
 - `packages/db/src/project-isolation.test.ts` — новые таблицы в проверке «у каждой таблицы с `project_id` есть RLS» (строка 457) и в записи в чужой проект (421)
 - `packages/shared/src/tasks/**` — новое: константы и типы
 - `packages/shared/src/index.ts` — экспорт
+- `apps/api/src/notes/migration.test.ts`, `apps/api/src/trash/migration.test.ts`, `apps/api/src/history/undo/migration.test.ts` — 0036_tasks в жёстких списках наката и отката (добавлено оркестратором после ранней проверки)
 
 ## Done when
 
