@@ -37,11 +37,15 @@ Source: .scratch/crm-build/issues/15-history-undo-epic-scope.md (Ответы в
 ## Done when
 
 - [ ] Автотест проходит локально все 10 шагов; вывод с кодом выхода приложен к отчёту.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/acceptance/crm-history.acceptance.test.ts` exit 0 · mac - · 30cf0446ba34f9f583cb9c157a5c470465d5e16d
 - [ ] `pnpm e2e` проходит прогон экранов локально; вывод с кодом выхода приложен к отчёту.
+  - evidence: test-run pass · `pnpm e2e` exit 0 · mac - · 30cf0446ba34f9f583cb9c157a5c470465d5e16d
 - [ ] Тест падает, если сломать защиту: если откат перестаёт проверять правки после операции, шаг 4 становится красным; если откат ключа удаляет изменённую после создания запись, шаг 9 становится красным (проверено один раз, результат записан в отчёт).
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/acceptance/crm-history.acceptance.test.ts` exit 1 on both mutants of engine.ts, see Результат · mac - · 30cf0446ba34f9f583cb9c157a5c470465d5e16d
 - [ ] Задание CI зелёное на ветке (ссылка на запуск).
 - [ ] (manual) Владелец прошёл сценарий руками на `pnpm seed` с запросами ключа через `curl` или n8n и подтвердил приёмку (отметка с датой в этом тикете).
 - [ ] `pnpm verify` зелёный.
+  - evidence: test-run pass · `pnpm verify` exit 0 · mac - · 30cf0446ba34f9f583cb9c157a5c470465d5e16d
 
 ## Результат
 
