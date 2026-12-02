@@ -30,11 +30,17 @@ Source: .scratch/crm-build/issues/08-payments-epic-scope.md (Ответы вла
 ## Done when
 
 - [ ] Миграция применяется на чистую базу и откатывается; роль приложения читает и пишет `exchange_rate`, но не другие служебные таблицы сверх прежнего.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/rates/migration.test.ts packages/db/src/project-isolation.test.ts` exit 0 · mac - · a999280e95dc371c8ad3b42e4814cb512f1cc165
 - [ ] Тест разбора: ответ НБУ (записанный образец JSON с выдуманными числами) даёт курс и дату; пустой массив — «курса нет»; ошибка HTTP и таймаут — ошибка задачи.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/rates/nbu.test.ts apps/api/src/jobs/jobs.test.ts` exit 0 · mac - · a999280e95dc371c8ad3b42e4814cb512f1cc165
 - [ ] Тест догрузки: пустая таблица — 30 дней назад … завтра; после сохранённого вчера — только недостающие даты; повторный запуск ничего не дублирует; при выдуманных строках `seed` за весь период задача загружает 30 дней и заменяет их строками `nbu`.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/rates/rates.test.ts apps/api/src/jobs/jobs.test.ts` exit 0 · mac - · a999280e95dc371c8ad3b42e4814cb512f1cc165
 - [ ] Тест правила выходных: курсы есть на пятницу, нет на субботу и воскресенье — `rateOn(…, суббота)` и `rateOn(…, воскресенье)` равны пятничному; UAH — 1; пустая таблица — `null`; `todayIn('Europe/Kyiv', …)` на 23:30 UTC даёт следующий день по Киеву.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/rates/rates.test.ts apps/api/src/rates/dates.test.ts` exit 0 · mac - · a999280e95dc371c8ad3b42e4814cb512f1cc165
 - [ ] Тест красный на мутанте: если `rateOn` ищет строку ровно на дату (`=` вместо `<=`), тест выходных падает (проверено один раз, результат в «Результат»).
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/rates/rates.test.ts` exit 1 на мутанте = вместо <= в store.ts:59, exit 0 без него · mac - · a999280e95dc371c8ad3b42e4814cb512f1cc165
 - [ ] `pnpm verify` зелёный.
+  - evidence: test-run pass · `pnpm verify` exit 0 · mac - · a999280e95dc371c8ad3b42e4814cb512f1cc165
 
 ## Результат
 
