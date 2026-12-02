@@ -33,14 +33,14 @@ Source: .scratch/crm-build/issues/15-history-undo-epic-scope.md (Ответы в
 ## Done when
 
 - [ ] Тест: откат массового архива пишет `deal.unarchived` по каждой вернувшейся сделке с `reason.operation_id` откатываемой операции и одно `operation.undone` с числами; тела проходят схему каталога.
-  - evidence: test-run pass · `pnpm vitest run apps/api/src/history/undo/undo-events.test.ts packages/shared/src/events` exit 0 · mac - · 720ed3a4ccb82967e93bce16c20f4c82e743704c
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/events apps/api/src/history packages/shared/src/events` exit 0 · mac - · 324cb83e3b098ef94a1a81975e818c3592201354
 - [ ] Тест: обычное снятие архива руками — событие без поля `reason`.
-  - evidence: test-run pass · `pnpm vitest run apps/api/src/events/events.test.ts apps/api/src/history/undo/undo-events.test.ts` exit 0 · mac - · 720ed3a4ccb82967e93bce16c20f4c82e743704c
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/events apps/api/src/history packages/shared/src/events` exit 0 · mac - · 324cb83e3b098ef94a1a81975e818c3592201354
 - [ ] Тест: откат ключа за период — одно `operation.undone` с id ключа и периодом.
-  - evidence: test-run pass · `pnpm vitest run apps/api/src/history/undo/undo-events.test.ts` exit 0 · mac - · 720ed3a4ccb82967e93bce16c20f4c82e743704c
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/events apps/api/src/history packages/shared/src/events` exit 0 · mac - · 324cb83e3b098ef94a1a81975e818c3592201354
 - [ ] Тест: вебхук, подписанный на `operation.undone`, получает его доставкой (`apps/api/src/events/deliver.ts`).
-  - evidence: test-run pass · `pnpm vitest run apps/api/src/events/delivery.test.ts` exit 0 · mac - · 720ed3a4ccb82967e93bce16c20f4c82e743704c
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/events apps/api/src/history packages/shared/src/events` exit 0 · mac - · 324cb83e3b098ef94a1a81975e818c3592201354
 - [ ] `/api/v1/openapi.json` описывает `operation.undone` и поле `reason`.
-  - evidence: test-run pass · `pnpm vitest run apps/api/src/events/events.test.ts packages/shared/src/events` exit 0 · mac - · 720ed3a4ccb82967e93bce16c20f4c82e743704c
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/events apps/api/src/history packages/shared/src/events` exit 0 · mac - · 324cb83e3b098ef94a1a81975e818c3592201354
 - [ ] `pnpm verify` зелёный.
-  - evidence: test-run pass · `pnpm verify` exit 0 · mac - · 720ed3a4ccb82967e93bce16c20f4c82e743704c
+  - evidence: test-run pass · `pnpm verify` exit 0 · mac - · 324cb83e3b098ef94a1a81975e818c3592201354
