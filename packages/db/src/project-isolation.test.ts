@@ -1,4 +1,4 @@
-import { type Insertable, Kysely, PostgresDialect, sql } from 'kysely'
+import { type Insertable, Kysely, PostgresDialect, sql, type Updateable } from 'kysely'
 import { NO_MIGRATIONS } from 'kysely/migration'
 import pg from 'pg'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -69,6 +69,19 @@ const TASK_TYPE_ICON_KEYS = [
   'suitcase',
   'bubble',
   'linegraph',
+]
+
+/** Значения task.priority, task.busy и task.result — как TASK_PRIORITIES, TASK_BUSY_VALUES, TASK_RESULTS. */
+const TASK_PRIORITY_KEYS = ['low', 'medium', 'high']
+const TASK_BUSY_KEYS = ['busy', 'free']
+const TASK_RESULT_KEYS = [
+  'connected',
+  'voicemail',
+  'no_answer',
+  'completed',
+  'rescheduled',
+  'no_show',
+  'cancelled',
 ]
 
 const tablesOfMigration = [
@@ -992,6 +1005,18 @@ describe('схема и изоляция проектов', () => {
       }
     }
 
+    /** Значения, которые пускает проверка `constraint` вида `column in (...)`, по алфавиту. */
+    async function checkValues(table: string, constraint: string): Promise<string[]> {
+      const { rows } = await sql<{ definition: string }>`
+        select pg_get_constraintdef(oid) as definition from pg_constraint
+        where conname = ${constraint} and conrelid = ${`public.${table}`}::regclass
+      `.execute(owner)
+      expect(rows, constraint).toHaveLength(1)
+      return [...(rows[0]?.definition ?? '').matchAll(/'([a-z_]+)'::text/g)]
+        .map((m) => m[1] ?? '')
+        .sort()
+    }
+
     /** Вставка задачи под ролью приложения внутри withProject(B). */
     const insertTaskInB = (overrides: Partial<Insertable<TaskTable>> = {}) =>
       withProject(app, projectB, (trx) =>
@@ -1049,14 +1074,20 @@ describe('схема и изоляция проектов', () => {
       ).resolves.toMatchObject({ id: expect.any(String) })
     })
 
-    it('внутри withProject(B) правка задачи на тип, ответственного или сделку проекта A — отказ базы', async () => {
+    it('внутри withProject(B) правка задачи на тип, ответственного, сделку, организацию или ключ корзины проекта A — отказ базы', async () => {
       const a = of(projectA)
       const b = of(projectB)
-      for (const [set, constraint] of [
+      const updates: [Updateable<TaskTable>, string][] = [
         [{ type_id: a.typeId }, 'task_type_fkey'],
         [{ owner_id: a.ownerId }, 'task_owner_fkey'],
         [{ deal_id: a.dealId }, 'task_deal_fkey'],
-      ] as const) {
+        [{ organization_id: a.organizationId }, 'task_organization_fkey'],
+        [
+          { deleted_at: new Date(), deleted_by_api_key_id: a.apiKeyId },
+          'task_deleted_by_api_key_fkey',
+        ],
+      ]
+      for (const [set, constraint] of updates) {
         await expect(
           withProject(app, projectB, (trx) =>
             trx.updateTable('task').set(set).where('id', '=', b.taskId).execute(),
@@ -1064,6 +1095,33 @@ describe('схема и изоляция проектов', () => {
           constraint,
         ).rejects.toThrow(new RegExp(`violates foreign key constraint "${constraint}"`))
       }
+      // Ключ своего проекта в корзине принимается.
+      const trashed = await insertTaskInB({ subject: 'У кошик' })
+      await withProject(app, projectB, (trx) =>
+        trx
+          .updateTable('task')
+          .set({ deleted_at: new Date(), deleted_by_api_key_id: b.apiKeyId })
+          .where('id', '=', trashed.id)
+          .execute(),
+      )
+      const inTrash = await owner
+        .selectFrom('task')
+        .select('deleted_by_api_key_id')
+        .where('id', '=', trashed.id)
+        .executeTakeFirstOrThrow()
+      expect(inTrash.deleted_by_api_key_id).toBe(b.apiKeyId)
+    })
+
+    it('task_contact: повтор пары (задача, контакт) — отказ первичного ключа', async () => {
+      const b = of(projectB)
+      await expect(
+        withProject(app, projectB, (trx) =>
+          trx
+            .insertInto('task_contact')
+            .values({ project_id: projectB, task_id: b.taskId, contact_id: b.contactId })
+            .execute(),
+        ),
+      ).rejects.toThrow(/duplicate key value violates unique constraint "task_contact_pkey"/)
     })
 
     it('task_contact: контакт проекта A к задаче B и задача A под проектом B — отказ базы', async () => {
@@ -1202,6 +1260,29 @@ describe('схема и изоляция проектов', () => {
           id: expect.any(String),
         })
       }
+      // Каждое значение списков принимается, и проверки пускают ровно эти списки — не больше.
+      for (const priority of TASK_PRIORITY_KEYS) {
+        await expect(insertTaskInB({ priority }), priority).resolves.toMatchObject({
+          id: expect.any(String),
+        })
+      }
+      for (const busy of TASK_BUSY_KEYS) {
+        await expect(insertTaskInB({ busy }), busy).resolves.toMatchObject({
+          id: expect.any(String),
+        })
+      }
+      for (const result of TASK_RESULT_KEYS) {
+        await expect(
+          insertTaskInB({ done_at: '2026-12-11T10:00:00Z', result }),
+          result,
+        ).resolves.toMatchObject({ id: expect.any(String) })
+      }
+      expect(await checkValues('task', 'task_priority_values')).toEqual(
+        [...TASK_PRIORITY_KEYS].sort(),
+      )
+      expect(await checkValues('task', 'task_busy_values')).toEqual([...TASK_BUSY_KEYS].sort())
+      expect(await checkValues('task', 'task_result_values')).toEqual([...TASK_RESULT_KEYS].sort())
+
       const fresh = await withProject(app, projectB, async (trx) => {
         const { id } = await trx
           .insertInto('task')
@@ -1245,14 +1326,9 @@ describe('схема и изоляция проектов', () => {
         /violates check constraint "task_type_icon_values"/,
       )
       // Проверка пускает ровно этот набор ключей — не больше.
-      const { rows } = await sql<{ definition: string }>`
-        select pg_get_constraintdef(oid) as definition from pg_constraint
-        where conname = 'task_type_icon_values' and conrelid = 'public.task_type'::regclass
-      `.execute(owner)
-      const allowed = [...(rows[0]?.definition ?? '').matchAll(/'([a-z_]+)'::text/g)].map(
-        (m) => m[1],
+      expect(await checkValues('task_type', 'task_type_icon_values')).toEqual(
+        [...TASK_TYPE_ICON_KEYS].sort(),
       )
-      expect(allowed.sort()).toEqual([...TASK_TYPE_ICON_KEYS].sort())
       for (const icon of TASK_TYPE_ICON_KEYS) {
         await expect(insertType(projectB, `Значок ${icon}`, icon), icon).resolves.toMatchObject({
           id: expect.any(String),
@@ -1453,17 +1529,20 @@ describe('схема и изоляция проектов', () => {
       }
     })
 
-    it('индексы: задачи ответственного по дате, открытые задачи сделки, задачи контакта', async () => {
+    it('индексы: задачи ответственного по дате, открытые задачи сделки, корзина, задачи контакта', async () => {
       const { rows } = await sql<{ name: string; definition: string }>`
         select indexname as name, indexdef as definition from pg_indexes
         where schemaname = 'public' and tablename in ('task', 'task_contact')
-          and indexname in ('task_owner_start_idx', 'task_deal_open_idx', 'task_contact_contact_idx')
+          and indexname in (
+            'task_owner_start_idx', 'task_deal_open_idx', 'task_trash_idx', 'task_contact_contact_idx'
+          )
         order by indexname
       `.execute(owner)
       expect(rows.map((r) => r.name)).toEqual([
         'task_contact_contact_idx',
         'task_deal_open_idx',
         'task_owner_start_idx',
+        'task_trash_idx',
       ])
       const definition = (name: string) => rows.find((r) => r.name === name)?.definition ?? ''
       expect(definition('task_owner_start_idx')).toMatch(/\(project_id, owner_id, start_date\)$/)
@@ -1471,6 +1550,10 @@ describe('схема и изоляция проектов', () => {
         /\(project_id, deal_id\) WHERE \(\(done_at IS NULL\) AND \(deleted_at IS NULL\)\)$/,
       )
       expect(definition('task_contact_contact_idx')).toMatch(/\(project_id, contact_id\)$/)
+      // Корзина — как note_trash_idx (0033_note_file_trash).
+      expect(definition('task_trash_idx')).toMatch(
+        /\(project_id, deleted_at DESC, id DESC\) WHERE \(deleted_at IS NOT NULL\)$/,
+      )
     })
   })
 
