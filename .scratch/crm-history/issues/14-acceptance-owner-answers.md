@@ -29,6 +29,8 @@ Source: .scratch/crm-history/spec.md («Ответы владельца (2026-12
 - `apps/api/src/acceptance/history-automation.ts` — второй ключ, правка и удаление заметки ключом, регистрация источника
 - `e2e/crm-history-acceptance.spec.ts` — шаги spec 8 и 8а
 - `apps/api/src/seed/history-plan.ts`, `apps/api/src/seed/history-store.ts` — правка и удаление заметки тестовым ключом
+- `apps/api/src/cli/seed.test.ts` — план и серия изменений тестового ключа: правка и удаление заметки ключом
+- `.scratch/crm-history/spec.md` — числа предпросмотра и итога отката ключа в шаге 8а «Приёмки владельцем»
 
 ## Done when
 

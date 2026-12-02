@@ -550,6 +550,9 @@ function requestOf(
           }
         : null
     }
+    case 'note-edit':
+    case 'note-delete':
+      throw new Error('not implemented')
   }
 }
 

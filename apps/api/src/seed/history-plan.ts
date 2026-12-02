@@ -82,6 +82,10 @@ export type PlannedKeyRequest = { key: string; hoursAgo: number } & (
   | { kind: 'note'; deal: PlannedEdit['deal']; text: string }
   | { kind: 'stage'; dealKey: string; stageIndex: number }
   | { kind: 'owner'; dealKey: string; ownerKey: string }
+  /** Новый текст заметки, которую ключ написал раньше (`noteKey` — ключ того запроса). */
+  | { kind: 'note-edit'; noteKey: string; text: string }
+  /** Удаление заметки, которую ключ написал раньше: она уходит в корзину. */
+  | { kind: 'note-delete'; noteKey: string }
 )
 
 export interface HistoryPlan {
