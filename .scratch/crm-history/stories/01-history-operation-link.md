@@ -165,3 +165,30 @@ Code: `packages/db/migrations/0031_history_operation.ts:154-163` · key lines: 1
 3. Как все порции массовой операции попадают в одну операцию?
    - Ответ: каждая порция берёт id уже созданной операции этого `bulk_job` (или новый, пока операции нет), порции идут по очереди под блокировкой строки `bulk_job`, а `unique (project_id, bulk_job_id)` не даст второй строки.
    - Строки: `apps/api/src/bulk/runner.ts:197-202`
+
+## 9. Что нашёл review и что осталось
+
+> VERIFIED
+> Noted: [low] packages/db/migrations/0031_history_operation.ts:212 — нет теста на то, что operation_id из INSERT отбрасывается триггером (мутант coalesce(new.operation_id, …) проходит все 11 тестов apps/api/src/history)
+> Noted: [low] packages/db/migrations/0031_history_operation.ts:185 — нет теста на отказ history_operation_ensure при несовпадении проекта записи с app.project_id (запасная защита; основную держат FK (project_id, operation_id) и RLS)
+> Noted: [note] 0031:190-196 и apps/api/src/history/operation.ts:83 — код приложения может привязать строки к существующей операции своего проекта; автор не сверяется — решение «Результата» тикета, п. 4, вынесено владельцу
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 63018
+
+Code: `packages/db/migrations/0031_history_operation.ts:212-212` · key lines: 212
+
+```ts
+      new.operation_id := public.history_operation_ensure(new.project_id);
+```
+
+Code: `packages/db/migrations/0031_history_operation.ts:185-185` · key lines: 185
+
+```ts
+      if p_project_id is distinct from nullif(current_setting('app.project_id', true), '')::uuid then
+```
+
+Code: `apps/api/src/history/operation.ts:83-83` · key lines: 83
+
+```ts
+  operation: OperationDescription,
+```

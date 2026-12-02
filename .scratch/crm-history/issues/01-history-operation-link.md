@@ -1,7 +1,8 @@
 # Связь истории изменений с операцией
 
 Type: task
-Status: claimed 2026-12-02T01:05Z
+Status: done 2026-12-02T02:18Z
+PR: #55
 Branch: crm-history/01
 Risk: high
 Blocked by: —
@@ -42,20 +43,28 @@ Source: .scratch/crm-build/issues/15-history-undo-epic-scope.md (Ответы в
 
 - [ ] Миграция применяется на чистую базу и откатывается.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/migration.test.ts` exit 0 · mac - · 8aa2126084f2ff715f9eed177e598f17fd512d8a
+  - evidence: review pass · PR #55 · - - · fa4604b55b779859c996e210cda97e397b8dcf58
 - [ ] Тест изоляции: `history_operation`, `history_operation_created` и `history_operation_record` проекта A не видны в контексте B без фильтра в коде; `change_log.operation_id` не ссылается на операцию другого проекта (ошибка внешнего ключа).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/history.test.ts` exit 0 (describe «изоляция проектов») · mac - · 8aa2126084f2ff715f9eed177e598f17fd512d8a
+  - evidence: review pass · PR #55 · - - · fa4604b55b779859c996e210cda97e397b8dcf58
 - [ ] Тест: массовый архив — одна операция `bulk` со ссылкой на `bulk_job`; у всех её строк `change_log` — этот `operation_id`, все сделки — в `history_operation_record`; ручная правка той же сделки тем же человеком в ту же минуту — `operation_id = null`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/history.test.ts` exit 0 (describe «массовая операция») · mac - · 8aa2126084f2ff715f9eed177e598f17fd512d8a
+  - evidence: review pass · PR #55 · - - · fa4604b55b779859c996e210cda97e397b8dcf58
 - [ ] Тест: изменяющий запрос ключа — одна операция `api_key_request`; созданная им сделка и заметка — в `history_operation_created` и `history_operation_record`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/history.test.ts` exit 0 (изменяющий запрос — одна операция api_key_request) · mac - · 8aa2126084f2ff715f9eed177e598f17fd512d8a
+  - evidence: review pass · PR #55 · - - · fa4604b55b779859c996e210cda97e397b8dcf58
 - [ ] Тест: запрос ключа с ответом `4xx` без записей, повтор по `Idempotency-Key` и `GET` операции не оставляют (строк `history_operation` не прибавилось).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/history.test.ts` exit 0 (ответ 4xx, повтор по Idempotency-Key и GET) · mac - · 8aa2126084f2ff715f9eed177e598f17fd512d8a
+  - evidence: review pass · PR #55 · - - · fa4604b55b779859c996e210cda97e397b8dcf58
 - [ ] Тест: окончательное удаление из корзины сделки, затронутой операцией, стирает её историю, но строка `history_operation_record` остаётся.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/history.test.ts` exit 0 (describe «окончательное удаление из корзины») · mac - · 8aa2126084f2ff715f9eed177e598f17fd512d8a
+  - evidence: review pass · PR #55 · - - · fa4604b55b779859c996e210cda97e397b8dcf58
 - [ ] Тест: у роли приложения нет `UPDATE` на `change_log` и `DELETE` на новых таблицах.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/history.test.ts` exit 0 (describe «права роли приложения») · mac - · 8aa2126084f2ff715f9eed177e598f17fd512d8a
+  - evidence: review pass · PR #55 · - - · fa4604b55b779859c996e210cda97e397b8dcf58
 - [ ] `pnpm verify` зелёный.
   - evidence: test-run pass · `pnpm verify` exit 0 · mac - · 8aa2126084f2ff715f9eed177e598f17fd512d8a
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/46786843941 · ci - · fa4604b55b779859c996e210cda97e397b8dcf58
 
 ## Результат
 
