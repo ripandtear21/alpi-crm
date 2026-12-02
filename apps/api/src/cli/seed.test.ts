@@ -1539,20 +1539,19 @@ describe('pnpm seed', () => {
           and external_id like 'deal-%'
       `.execute(h.owner)
       expect(seededNow).toEqual([{ n: 499 }])
+    },
+    SLOW,
+  )
 
-      // Ручные записи убраны — --reset удаляет проекты и пользователей целиком.
-      await h.owner.deleteFrom('deal').where('project_id', '=', alpi).execute()
-      await h.owner.deleteFrom('note').where('project_id', '=', alpi).execute()
-      await h.owner.deleteFrom('file').where('project_id', '=', alpi).execute()
-      await h.owner
-        .deleteFrom('contact')
-        .where('id', 'in', [handContact.id, handParticipant.id])
-        .execute()
-      await h.owner.deleteFrom('organization').where('id', '=', handOrg.id).execute()
-      await h.owner
-        .deleteFrom('product')
-        .where('id', 'in', [handProduct.id, lonelyProduct.id])
-        .execute()
+  // Отдельный тест, а не продолжение предыдущего: в одном тесте было три запуска seed и три
+  // сброса, и под нагрузкой параллельных файлов тест выходил за SLOW.
+  it(
+    '--reset без ручных записей удаляет проекты seed и их пользователей целиком; потом seed создаёт всё заново',
+    async () => {
+      await freshSeed()
+      const alpi = await projectId('alpi')
+      if (!alpi) throw new Error('нет проекта')
+      const other = await createProject(h.owner, { code: 'hand-made', name: 'Ручний' })
       // Поле, заведённое руками, держит проект seed, как воронка не из настройки.
       const dealGroup = await h.owner
         .selectFrom('field_group')
