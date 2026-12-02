@@ -1,7 +1,8 @@
 # Связь истории изменений с операцией
 
 Type: task
-Status: open
+Status: claimed 2026-12-02T01:05Z
+Branch: crm-history/01
 Risk: high
 Blocked by: —
 Source: .scratch/crm-build/issues/15-history-undo-epic-scope.md (Ответы владельца (2026-12-02), пункты 1, 2, 3, 6, 9, 13); docs/adr/0006-zashchita-ot-poteri-dannykh.md; .scratch/crm-history/spec.md («Модель данных»); docs/product/critic/crm-history-2026-12-02.md (возражения 2 и 3)

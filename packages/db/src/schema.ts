@@ -416,7 +416,8 @@ export type HistoryOperationKind = 'bulk' | 'api_key_request' | 'undo'
 /**
  * Операция (migrations/0031_history_operation.ts): то, что откатывается целиком. Создаёт её
  * триггер базы при первой записи истории или созданного в транзакции с описанием операции;
- * роль приложения меняет только `finished_at`, `undo_until` и `undone_by`.
+ * роль приложения не вставляет и не удаляет, меняет только `finished_at`, `undo_until` (ровно
+ * конец + 720 часов) и `undone_by`.
  */
 export interface HistoryOperationTable {
   id: string
@@ -432,8 +433,10 @@ export interface HistoryOperationTable {
   finished_at: ColumnType<Date | null, never, Date | string>
   /** До какого момента операцию можно откатить: конец + 30 дней. */
   undo_until: ColumnType<Date | null, never, Date | string>
-  /** Откат, который её отменил. */
+  /** Откат, который её отменил (внешний ключ — только на операцию вида `undo`). */
   undone_by: ColumnType<string | null, never, string>
+  /** 'undo' при `undone_by`, иначе null: вычисляемый столбец для внешнего ключа. */
+  undone_by_kind: ColumnType<'undo' | null, never, never>
   /** Что откатывает откат: операция… */
   undo_of_id: ColumnType<string | null, string | null | undefined, never>
   /** …или ключ и период `undo_from`–`undo_to`. */
@@ -442,7 +445,7 @@ export interface HistoryOperationTable {
   undo_to: ColumnType<Date | null, Date | string | null | undefined, never>
 }
 
-/** Что создала операция. Только добавление (триггеры `after insert` на этих таблицах). */
+/** Что создала операция. Пишут только триггеры `after insert` на этих таблицах. */
 export type HistoryCreatedKind =
   | 'deal'
   | 'contact'
@@ -460,8 +463,8 @@ export interface HistoryOperationCreatedTable {
 }
 
 /**
- * Какие записи операция затронула: одна строка на пару «операция — запись». Только добавление;
- * не удаляется при окончательном удалении записи из корзины.
+ * Какие записи операция затронула: одна строка на пару «операция — запись». Пишут только
+ * триггеры; не удаляется при окончательном удалении записи из корзины.
  */
 export interface HistoryOperationRecordTable {
   project_id: string

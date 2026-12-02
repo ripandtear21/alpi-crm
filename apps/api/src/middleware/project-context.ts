@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { type Database, withProject } from '@alpi/db'
 import { IDEMPOTENT_REPLAYED_HEADER, PROJECT_HEADER } from '@alpi/shared'
 import type { Context, Next } from 'hono'
@@ -6,6 +7,7 @@ import { type Kysely, sql, type Transaction } from 'kysely'
 import type { RequestActor } from '../api-keys/actor.ts'
 import { audit } from '../audit/record.ts'
 import type { AccessEnv } from '../auth/access-guard.ts'
+import { closeOperation, describeOperation } from '../history/operation.ts'
 import { problem } from '../http/problem.ts'
 import type { ApiKeyEnv } from './api-key.ts'
 
@@ -105,6 +107,11 @@ const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
  * заголовок. `X-Project-Id` не нужен; передан и не совпадает — 403 PROJECT_FORBIDDEN, до
  * какого-либо чтения из базы. Изменяющий запрос, который удался, пишется в журнал проекта
  * (api_key.request) той же транзакцией, автор — ключ.
+ *
+ * Изменяющий запрос — операция истории `api_key_request` (тикет crm-history/01): описание
+ * кладётся в начале транзакции, строку операции создаёт база при первой записи. Ответ без
+ * записей (4xx, повтор по Idempotency-Key — обработчик не вызывается) операции не оставляет.
+ * Транзакция, которая фиксируется, закрывает операцию, если она создана.
  */
 async function apiKeyProjectContext(
   db: Kysely<Database>,
@@ -121,6 +128,14 @@ async function apiKeyProjectContext(
       c.set('projectId', apiKey.projectId)
       c.set('actor', { type: 'api_key', apiKeyId: apiKey.id })
       c.set('db', trx)
+      const operationId = SAFE_METHODS.has(c.req.method) ? null : randomUUID()
+      if (operationId) {
+        await describeOperation(trx, {
+          kind: 'api_key_request',
+          id: operationId,
+          apiKeyId: apiKey.id,
+        })
+      }
       await trx
         .updateTable('api_key')
         .set({ last_used_at: sql`now()` })
@@ -135,6 +150,7 @@ async function apiKeyProjectContext(
         .execute()
       await next()
       if (c.error) throw c.error
+      if (operationId) await closeOperation(trx, { id: operationId })
       // Повтор по Idempotency-Key (http/idempotency.ts) ничего не меняет — в журнал не пишется.
       const replayed = c.res.headers.get(IDEMPOTENT_REPLAYED_HEADER) === 'true'
       if (!SAFE_METHODS.has(c.req.method) && c.res.status < 400 && !replayed) {

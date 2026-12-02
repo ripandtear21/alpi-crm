@@ -144,18 +144,25 @@ describe('операция истории изменений', () => {
     return Number(row.n)
   }
 
-  async function newOperations(since: Date) {
-    return h.owner
+  /** id всех операций сейчас: отметка «до» для `newOperations`. */
+  async function knownOperations(): Promise<Set<string>> {
+    const rows = await h.owner.selectFrom('history_operation').select('id').execute()
+    return new Set(rows.map((r) => r.id))
+  }
+
+  /** Операции, которых не было в `known`, в порядке создания. */
+  async function newOperations(known: Set<string>) {
+    const rows = await h.owner
       .selectFrom('history_operation')
       .selectAll()
-      .where('started_at', '>=', since)
       .orderBy('started_at')
       .execute()
+    return rows.filter((r) => !known.has(r.id))
   }
 
   describe('изоляция проектов', () => {
     it('операции, созданное и затронутое проекта A не видны в контексте B без фильтра', async () => {
-      const since = new Date(Date.now() - 1000)
+      const since = await knownOperations()
       const inA = await json<DealView>(
         await keyA.api('POST', '/v1/deals', { body: dealBody(pipelineA) }),
         201,
@@ -190,7 +197,7 @@ describe('операция истории изменений', () => {
     })
 
     it('change_log.operation_id не ссылается на операцию другого проекта', async () => {
-      const since = new Date(Date.now() - 1000)
+      const since = await knownOperations()
       const dealA = await json<DealView>(
         await keyA.api('POST', '/v1/deals', { body: dealBody(pipelineA) }),
         201,
@@ -370,7 +377,7 @@ describe('операция истории изменений', () => {
 
   describe('запрос ключа API', () => {
     it('изменяющий запрос — одна операция api_key_request; созданное — в created и record', async () => {
-      let since = new Date(Date.now() - 1000)
+      let since = await knownOperations()
       const deal = await json<DealView>(
         await keyA.api('POST', '/v1/deals', { body: dealBody(pipelineA) }),
         201,
@@ -392,7 +399,7 @@ describe('операция истории изменений', () => {
         expect.arrayContaining([`deal:${deal.id}`, `contact:${deal.primaryContactId}`]),
       )
 
-      since = new Date()
+      since = await knownOperations()
       const note = await json<{ id: string }>(
         await keyA.api('POST', `/v1/deals/${deal.id}/notes`, { body: { text: 'Дзвінок о 10:00' } }),
         201,
@@ -404,7 +411,7 @@ describe('операция истории изменений', () => {
       expect(await touchedBy(noteOperation?.id)).toEqual([`note:${note.id}`])
 
       // Изменение поля ключом: строка истории — с операцией запроса, сделка — в затронутых.
-      since = new Date()
+      since = await knownOperations()
       await json(await keyA.api('PATCH', `/v1/deals/${deal.id}`, { body: { title: 'Нова назва' } }))
       const [patchOperation] = await newOperations(since)
       const rows = await h.owner
@@ -447,7 +454,7 @@ describe('операция истории изменений', () => {
   describe('окончательное удаление из корзины', () => {
     it('стирает историю сделки, затронутой операцией, но строка затронутого остаётся', async () => {
       const [deal] = await seedDeals(projectA, pipelineA, 1)
-      const since = new Date()
+      const since = await knownOperations()
       await json(await keyA.api('PATCH', `/v1/deals/${deal}`, { body: { title: 'До корзини' } }))
       const [operation] = await newOperations(since)
       expect(await touchedBy(operation?.id)).toEqual([`deal:${deal}`])
@@ -494,7 +501,8 @@ describe('операция истории изменений', () => {
       for (const name of NEW_TABLES) {
         expect([name, await table(name, 'DELETE')]).toEqual([name, false])
         expect([name, await table(name, 'TRUNCATE')]).toEqual([name, false])
-        expect([name, await table(name, 'INSERT')]).toEqual([name, true])
+        // Вставляют только функции миграции (SECURITY DEFINER) из триггеров.
+        expect([name, await table(name, 'INSERT')]).toEqual([name, false])
       }
       for (const name of ['history_operation_created', 'history_operation_record']) {
         expect([name, await table(name, 'UPDATE')]).toEqual([name, false])
@@ -510,6 +518,63 @@ describe('операция истории изменений', () => {
         'undo_until',
         'undone_by',
       ])
+    })
+
+    it('операцию не записать напрямую; undone_by — только откат; undo_until — ровно конец + 30 суток', async () => {
+      const since = await knownOperations()
+      for (let i = 0; i < 2; i++) {
+        await json(await keyA.api('POST', '/v1/deals', { body: dealBody(pipelineA) }), 201)
+      }
+      const [operation, other] = await newOperations(since)
+      expect(other).toBeDefined()
+      const id = operation?.id ?? ''
+
+      const forged = withProject(h.appDb, projectA, (trx) =>
+        trx
+          .insertInto('history_operation')
+          .values({
+            id: randomUUID(),
+            project_id: projectA,
+            kind: 'api_key_request',
+            api_key_id: keyA.id,
+          })
+          .execute(),
+      )
+      await expect(forged).rejects.toMatchObject({ code: '42501' })
+      const forgedRecord = withProject(h.appDb, projectA, (trx) =>
+        trx
+          .insertInto('history_operation_record')
+          .values({
+            project_id: projectA,
+            operation_id: id,
+            entity_type: 'deal',
+            entity_id: randomUUID(),
+          })
+          .execute(),
+      )
+      await expect(forgedRecord).rejects.toMatchObject({ code: '42501' })
+
+      // Ссылка undone_by на операцию не вида undo (здесь — запрос ключа) — ошибка внешнего ключа.
+      const notUndo = withProject(h.appDb, projectA, (trx) =>
+        trx
+          .updateTable('history_operation')
+          .set({ undone_by: other?.id ?? '' })
+          .where('id', '=', id)
+          .execute(),
+      )
+      await expect(notUndo).rejects.toMatchObject({ code: '23503' })
+
+      const longer = withProject(h.appDb, projectA, (trx) =>
+        trx
+          .updateTable('history_operation')
+          .set({ undo_until: sql`finished_at + interval '31 days'` })
+          .where('id', '=', id)
+          .execute(),
+      )
+      await expect(longer).rejects.toMatchObject({
+        code: '23514',
+        constraint: 'history_operation_undo_until',
+      })
     })
   })
 

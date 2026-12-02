@@ -26,6 +26,19 @@ import { type Kysely, sql } from 'kysely'
 /** Записи, создание которых пишется в history_operation_created: вид — имя таблицы. */
 const CREATED_KINDS = ['deal', 'contact', 'organization', 'note', 'file', 'deal_product'] as const
 
+/**
+ * Сколько часов после конца операцию можно откатить: 30 суток (пункт 9 решений владельца).
+ * Столько же ставит closeOperation (apps/api/src/history/operation.ts, UNDO_WINDOW_DAYS).
+ */
+const UNDO_WINDOW_HOURS = 30 * 24
+
+/** Функции миграции в порядке создания. */
+const FUNCTIONS = [
+  'history_operation_ensure(uuid)',
+  'change_log_operation()',
+  'history_operation_created_row()',
+] as const
+
 const newTables = [
   'history_operation',
   'history_operation_created',
@@ -45,16 +58,20 @@ export async function up(db: Kysely<unknown>): Promise<void> {
       finished_at timestamptz,
       undo_until timestamptz,
       undone_by uuid,
+      -- Вид операции в undone_by для внешнего ключа: отменить операцию может только откат.
+      undone_by_kind text generated always as (case when undone_by is null then null else 'undo' end) stored,
       undo_of_id uuid,
       undo_api_key_id uuid,
       undo_from timestamptz,
       undo_to timestamptz,
       unique (project_id, id),
+      unique (project_id, id, kind),
       -- Одна операция на массовую операцию: все её порции пишут под одним id.
       unique (project_id, bulk_job_id),
       foreign key (project_id, bulk_job_id) references bulk_job (project_id, id),
       foreign key (project_id, api_key_id) references api_key (project_id, id),
-      foreign key (project_id, undone_by) references history_operation (project_id, id),
+      foreign key (project_id, undone_by, undone_by_kind)
+        references history_operation (project_id, id, kind),
       foreign key (project_id, undo_of_id) references history_operation (project_id, id),
       foreign key (project_id, undo_api_key_id) references api_key (project_id, id),
       constraint history_operation_one_actor check ((actor_id is null) <> (api_key_id is null)),
@@ -72,7 +89,10 @@ export async function up(db: Kysely<unknown>): Promise<void> {
           and undo_to is null
       end),
       constraint history_operation_finish check (finished_at >= started_at),
-      constraint history_operation_undo_until check ((undo_until is null) = (finished_at is null)),
+      -- Откатить можно 720 часов (30 суток) после конца; часы, а не дни: сложение
+      -- суток зависит от часового пояса сеанса (переход на летнее время), часов — нет.
+      constraint history_operation_undo_until
+        check (undo_until is not distinct from finished_at + ${sql.lit(`${UNDO_WINDOW_HOURS} hours`)}::interval),
       constraint history_operation_not_self_undone check (undone_by <> id)
     )
   `.execute(db)
@@ -131,17 +151,125 @@ export async function up(db: Kysely<unknown>): Promise<void> {
         with check (project_id = nullif(current_setting('app.project_id', true), '')::uuid)
     `.execute(db)
   }
-  // Вставка — из триггеров под ролью того, кто пишет (security invoker); удаления нет ни у одной
-  // из трёх таблиц: строки уходят только с проектом.
-  await sql`grant select, insert on history_operation to alpi_app`.execute(db)
+  // Роль приложения только читает три таблицы и закрывает операцию (конец, undo_until, undone_by).
+  // Вставляют только функции ниже (SECURITY DEFINER): строку операции, созданного и затронутого
+  // нельзя записать мимо строки истории или созданной записи. Удаления нет ни у кого, кроме
+  // каскада от проекта.
+  await sql`grant select on history_operation to alpi_app`.execute(db)
   await sql`grant update (finished_at, undo_until, undone_by) on history_operation to alpi_app`.execute(
     db,
   )
-  await sql`grant select, insert on history_operation_created to alpi_app`.execute(db)
-  await sql`grant select, insert on history_operation_record to alpi_app`.execute(db)
+  await sql`grant select on history_operation_created to alpi_app`.execute(db)
+  await sql`grant select on history_operation_record to alpi_app`.execute(db)
+
+  // Операция текущей транзакции: создаёт строку при первом вызове (on conflict do nothing) и
+  // отдаёт id из описания; описания нет — null. Описание кладёт apps/api/src/history внутри
+  // withProject, поэтому проект записи обязан совпасть с проектом транзакции. SECURITY DEFINER
+  // обходит RLS: проект проверяется здесь, а id чужого проекта (конфликт по id) дальше упирается
+  // во внешние ключи (project_id, operation_id). Правила — как у purge_from_trash: закреплённый
+  // search_path, выполнять напрямую не может никто, кроме владельца.
+  await sql`
+    create function public.history_operation_ensure(p_project_id uuid)
+      returns uuid
+      language plpgsql
+      security definer
+      set search_path = pg_catalog, pg_temp
+    as $$
+    declare
+      d jsonb := nullif(current_setting('app.history_operation', true), '')::jsonb;
+      op uuid;
+    begin
+      if d is null then
+        return null;
+      end if;
+      if p_project_id is distinct from nullif(current_setting('app.project_id', true), '')::uuid then
+        raise exception 'операция описана в транзакции другого проекта'
+          using errcode = 'insufficient_privilege';
+      end if;
+      op := (d ->> 'id')::uuid;
+      insert into public.history_operation (id, project_id, kind, bulk_job_id, api_key_id,
+          actor_id, undo_of_id, undo_api_key_id, undo_from, undo_to)
+        values (op, p_project_id, d ->> 'kind', (d ->> 'bulk_job_id')::uuid,
+          (d ->> 'api_key_id')::uuid, d ->> 'actor_id', (d ->> 'undo_of_id')::uuid,
+          (d ->> 'undo_api_key_id')::uuid, (d ->> 'undo_from')::timestamptz,
+          (d ->> 'undo_to')::timestamptz)
+        on conflict (id) do nothing;
+      return op;
+    end
+    $$
+  `.execute(db)
+
+  // Строка истории: operation_id — всегда из описания операции (или null), переданное в INSERT
+  // значение не принимается; запись — в затронутые.
+  await sql`
+    create function public.change_log_operation()
+      returns trigger
+      language plpgsql
+      security definer
+      set search_path = pg_catalog, pg_temp
+    as $$
+    begin
+      new.operation_id := public.history_operation_ensure(new.project_id);
+      if new.operation_id is not null then
+        insert into public.history_operation_record (project_id, operation_id, entity_type,
+            entity_id)
+          values (new.project_id, new.operation_id, new.entity_type, new.entity_id)
+          on conflict do nothing;
+      end if;
+      return new;
+    end
+    $$
+  `.execute(db)
+  await sql`
+    create trigger change_log_operation before insert on change_log
+      for each row execute function public.change_log_operation()
+  `.execute(db)
+
+  // Созданная запись (вид — аргумент триггера): в созданное и в затронутые.
+  await sql`
+    create function public.history_operation_created_row()
+      returns trigger
+      language plpgsql
+      security definer
+      set search_path = pg_catalog, pg_temp
+    as $$
+    declare
+      op uuid := public.history_operation_ensure(new.project_id);
+    begin
+      if op is not null then
+        insert into public.history_operation_created (project_id, operation_id, entity_type,
+            entity_id)
+          values (new.project_id, op, tg_argv[0], new.id);
+        insert into public.history_operation_record (project_id, operation_id, entity_type,
+            entity_id)
+          values (new.project_id, op, tg_argv[0], new.id)
+          on conflict do nothing;
+      end if;
+      return null;
+    end
+    $$
+  `.execute(db)
+  for (const table of CREATED_KINDS) {
+    await sql
+      .raw(`
+        create trigger ${table}_history_operation after insert on ${table}
+          for each row execute function public.history_operation_created_row('${table}')
+      `)
+      .execute(db)
+  }
+  for (const fn of FUNCTIONS) {
+    await sql.raw(`revoke all on function public.${fn} from public`).execute(db)
+  }
 }
 
 export async function down(db: Kysely<unknown>): Promise<void> {
+  for (const table of [...CREATED_KINDS].reverse()) {
+    await sql.raw(`drop trigger ${table}_history_operation on ${table}`).execute(db)
+  }
+  await sql`drop trigger change_log_operation on change_log`.execute(db)
+  for (const fn of [...FUNCTIONS].reverse()) {
+    await sql.raw(`drop function public.${fn}`).execute(db)
+  }
   await sql`alter table change_log drop column operation_id`.execute(db)
   for (const table of [...newTables].reverse()) {
     await sql`drop table ${sql.table(table)}`.execute(db)
