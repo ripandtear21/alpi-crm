@@ -233,6 +233,31 @@ describe('откат изменений ключа API за период', () =>
   }
 
   /**
+   * Файл человека к записи — строкой, как её пишет загрузка по сессии (files/files.ts), без
+   * операции.
+   */
+  async function humanFile(type: 'deal' | 'contact' | 'organization', id: string): Promise<void> {
+    const fileId = randomUUID()
+    await withProject(h.appDb, projectA, (trx) =>
+      trx
+        .insertInto('file')
+        .values({
+          id: fileId,
+          project_id: projectA,
+          deal_id: type === 'deal' ? id : null,
+          contact_id: type === 'contact' ? id : null,
+          organization_id: type === 'organization' ? id : null,
+          name: 'договір.pdf',
+          content_type: 'application/pdf',
+          size: 10,
+          storage_key: `${projectA}/${fileId}`,
+          author_id: admin.id,
+        })
+        .execute(),
+    )
+  }
+
+  /**
    * Запрос ключа `apiKeyId` как операция проекта A (описание до первой записи, закрытие после) —
    * для того, что ключу в API пока закрыто (файлы, строки товаров, слияния).
    */
@@ -302,7 +327,7 @@ describe('откат изменений ключа API за период', () =>
       .where('id', '=', id)
       .executeTakeFirstOrThrow()
 
-  const deletedAt = async (table: 'contact' | 'note' | 'file', id: string) =>
+  const deletedAt = async (table: 'contact' | 'organization' | 'note' | 'file', id: string) =>
     (
       await h.owner
         .selectFrom(table)
@@ -414,29 +439,17 @@ describe('откат изменений ключа API за период', () =>
       const withRegistration = await keyDeal(key)
       const laterSameKey = await keyDeal(key)
       const untouched = await keyDeal(key)
-      const res = await admin.call(app, 'PATCH', `/v1/deals/${edited}`, {
-        project: projectA,
-        body: { title: 'Людина змінила' },
-      })
-      expect(res.status, await res.text()).toBe(200)
+      // Две правки человека: в отчёте — время самой поздней.
+      for (const title of ['Людина змінила', 'Людина змінила ще раз']) {
+        const res = await admin.call(app, 'PATCH', `/v1/deals/${edited}`, {
+          project: projectA,
+          body: { title },
+        })
+        expect(res.status, await res.text()).toBe(200)
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
       await addNote(admin, withNote)
-      // Файл человека — строкой, как её пишет загрузка по сессии (files/files.ts), без операции.
-      const fileId = randomUUID()
-      await withProject(h.appDb, projectA, (trx) =>
-        trx
-          .insertInto('file')
-          .values({
-            id: fileId,
-            project_id: projectA,
-            deal_id: withFile,
-            name: 'договір.pdf',
-            content_type: 'application/pdf',
-            size: 10,
-            storage_key: `${projectA}/${fileId}`,
-            author_id: admin.id,
-          })
-          .execute(),
-      )
+      await humanFile('deal', withFile)
       const other = await otherKey.call(app, 'PATCH', `/v1/deals/${byOtherKey}`, {
         body: { title: 'Інший ключ змінив' },
       })
@@ -485,13 +498,24 @@ describe('откат изменений ключа API за период', () =>
           }),
         ])
       }
+      const humanEdits = await h.owner
+        .selectFrom('change_log')
+        .select(sql<Date>`coalesce(recorded_at, occurred_at)`.as('at'))
+        .where('entity_id', '=', edited)
+        .where('actor_id', '=', admin.id)
+        .orderBy('at', 'asc')
+        .execute()
+      expect(new Set(humanEdits.map((r) => new Date(r.at).toISOString())).size).toBe(2)
+      expect(itemsOf(report.items, edited)[0]?.laterEdit?.at).toBe(
+        new Date(humanEdits[1]?.at ?? 0).toISOString(),
+      )
       expect((await dealRow(untouched)).deleted_at).not.toBeNull()
       expect(itemsOf(report.items, untouched)).toEqual([
         expect.objectContaining({ field: null, outcome: 'reverted', reason: null }),
       ])
     })
 
-    it('контакт ключа: к нему привязалась регистрация, его поменял источник регистраций или другой ключ добавил заметку — «змінено після створення», контакт на месте; без правок — в корзине', async () => {
+    it('контакт ключа: к нему привязалась регистрация, его поменял источник регистраций, другой ключ добавил заметку или человек — файл — «змінено після створення», контакт на месте; без правок — в корзине', async () => {
       const key = await newKey()
       const otherKey = await newKey()
       const from = new Date(Date.now() - 1000)
@@ -505,8 +529,10 @@ describe('откат изменений ключа API за период', () =>
       const registered = await contactOf()
       const bySource = await contactOf()
       const withNote = await contactOf()
+      const withFile = await contactOf()
       const untouched = await contactOf()
       await addRegistration(registered, null)
+      await humanFile('contact', withFile)
       await json(
         await otherKey.call(app, 'POST', `/v1/contacts/${withNote}/notes`, {
           body: { text: `Дзвінок ${++counter}` },
@@ -533,6 +559,7 @@ describe('откат изменений ключа API за период', () =>
           withNote,
           { actorId: null, apiKeyId: otherKey.id, intakeSourceId: null },
         ],
+        ['файл человека', withFile, { actorId: admin.id, apiKeyId: null, intakeSourceId: null }],
       ] as const) {
         expect.soft(await deletedAt('contact', id), label).toBeNull()
         expect.soft(itemsOf(report.items, id), label).toEqual([
@@ -545,6 +572,57 @@ describe('откат изменений ключа API за период', () =>
         ])
       }
       expect(await deletedAt('contact', untouched)).not.toBeNull()
+      expect(itemsOf(report.items, untouched)).toEqual([
+        expect.objectContaining({ field: null, outcome: 'reverted', reason: null }),
+      ])
+    })
+
+    it('организация ключа: другой ключ добавил заметку или человек — файл — «змінено після створення», организация на месте; без правок — в корзине', async () => {
+      const key = await newKey()
+      const otherKey = await newKey()
+      const from = new Date(Date.now() - 1000)
+      const organizationOf = async () =>
+        (
+          await json<{ id: string }>(
+            await key.call(app, 'POST', '/v1/organizations', {
+              body: { name: `ТОВ Вигадка ${++counter}` },
+            }),
+            201,
+          )
+        ).id
+      const withNote = await organizationOf()
+      const withFile = await organizationOf()
+      const untouched = await organizationOf()
+      await json(
+        await otherKey.call(app, 'POST', `/v1/organizations/${withNote}/notes`, {
+          body: { text: `Дзвінок ${++counter}` },
+        }),
+        201,
+      )
+      await humanFile('organization', withFile)
+      const to = after()
+
+      const report = await undoKey(key.id, from, to)
+
+      for (const [label, id, author] of [
+        [
+          'заметка другого ключа',
+          withNote,
+          { actorId: null, apiKeyId: otherKey.id, intakeSourceId: null },
+        ],
+        ['файл человека', withFile, { actorId: admin.id, apiKeyId: null, intakeSourceId: null }],
+      ] as const) {
+        expect.soft(await deletedAt('organization', id), label).toBeNull()
+        expect.soft(itemsOf(report.items, id), label).toEqual([
+          expect.objectContaining({
+            field: null,
+            outcome: 'skipped',
+            reason: 'CHANGED_AFTER_CREATE',
+            laterEdit: { ...author, at: expect.any(String) },
+          }),
+        ])
+      }
+      expect(await deletedAt('organization', untouched)).not.toBeNull()
       expect(itemsOf(report.items, untouched)).toEqual([
         expect.objectContaining({ field: null, outcome: 'reverted', reason: null }),
       ])
