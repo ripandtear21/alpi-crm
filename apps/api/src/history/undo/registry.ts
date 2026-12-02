@@ -107,6 +107,12 @@ export interface UndoEntityHandler {
     id: string,
     since: Date,
   ): Promise<UndoLaterEdit | null>
+  /**
+   * Изменённая (не созданная) запись вида — в отчёте одной строкой NOT_UNDOABLE на всю запись, без
+   * строк полей и конфликтов: у заметки поля истории — служебные отметки правки и удаления ключом
+   * (notes/notes.ts), а не поля, которые можно вернуть (тикет 05). Нет — по полям.
+   */
+  readonly wholeRecord?: boolean
 }
 
 /** Вид записи → обработчик. */
@@ -125,6 +131,8 @@ export interface UndoHandlerPart {
   revert?: UndoEntityHandler['revert']
   trash?: UndoEntityHandler['trash']
   humanEditAfter?: UndoEntityHandler['humanEditAfter']
+  /** Запись вида в отчёте — целиком (UndoEntityHandler.wholeRecord); любая часть. */
+  wholeRecord?: boolean
 }
 
 /** Части реестра противоречат друг другу: ошибка сборки приложения, а не отката. */
@@ -184,6 +192,7 @@ function mergeParts(type: string, parts: readonly UndoHandlerPart[]): UndoEntity
     states,
     inScope,
     ...(trash ? { trash } : {}),
+    ...(parts.some((p) => p.wholeRecord) ? { wholeRecord: true } : {}),
   }
   if (owners.size > 0) {
     handler.revert = async (trx, id, values, ctx) => {

@@ -139,7 +139,11 @@ async function parentScope(
   return ids.length === 0 ? new Set() : inScope(trx, ids, ctx, purpose)
 }
 
-export const NOTE_UNDO_BASE: UndoHandlerPart = attachedBase('note', 'NOTE_NOT_FOUND')
+export const NOTE_UNDO_BASE: UndoHandlerPart = {
+  ...attachedBase('note', 'NOTE_NOT_FOUND'),
+  // Правку и удаление заметки ключом не вернуть (прежний текст не хранится): запись целиком.
+  wholeRecord: true,
+}
 
 export const FILE_UNDO_BASE: UndoHandlerPart = attachedBase('file', 'FILE_NOT_FOUND')
 

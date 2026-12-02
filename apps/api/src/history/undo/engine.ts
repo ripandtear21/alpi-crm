@@ -39,7 +39,7 @@ import { countItems, type PlannedItem, writeItems } from './report.ts'
 //   MERGED; в корзине не из-за откатываемых операций — TRASHED_AFTER. Созданная операцией — в
 //   корзину, если после создания её не правил человек (пользователь по сессии вне массовой
 //   операции: строка истории с `actor_id` и без `operation_id`); иначе CHANGED_AFTER_CREATE.
-//   Изменённая запись вида, у которого нет `revert` (заметка), — NOT_UNDOABLE целиком.
+//   Изменённая запись вида с отметкой `wholeRecord` (заметка) — NOT_UNDOABLE целиком.
 // - Предпросмотр и откат считают одной функцией (planRecords): числа совпадают на неизменённых
 //   данных; откат ещё пишет отчёт и выполняет план в точке сохранения на запись — отказ одной
 //   записи (REFUSED) не останавливает остальные.
@@ -538,7 +538,7 @@ async function planGroup(
       }
       continue
     }
-    if (fields.size === 0 || !handler.revert) {
+    if (fields.size === 0 || handler.wholeRecord) {
       plans.push(none([skipWhole(ref, 'NOT_UNDOABLE')]))
       continue
     }

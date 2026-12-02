@@ -450,6 +450,65 @@ describe('откат изменений ключа API за период', () =>
     })
   })
 
+  describe('поля контактов и организаций', () => {
+    it('поле, которое ключ менял, а человек — после, — «змінено пізніше» с автором; поле без правки после — «не відкочується», по полям', async () => {
+      const key = await newKey()
+      const contact = await json<{ id: string }>(
+        await admin.call(app, 'POST', '/v1/contacts', {
+          project: projectA,
+          body: { firstName: 'Олена' },
+        }),
+        201,
+      )
+      const organization = await json<{ id: string }>(
+        await admin.call(app, 'POST', '/v1/organizations', {
+          project: projectA,
+          body: { name: 'Школа' },
+        }),
+        201,
+      )
+      const patch = async (
+        who: KeyClient | SignedInUser,
+        path: string,
+        body: Record<string, unknown>,
+      ) => {
+        const res = await who.call(app, 'PATCH', path, { project: projectA, body })
+        expect(res.status, await res.text()).toBe(200)
+      }
+      const from = new Date(Date.now() - 1000)
+      await patch(key, `/v1/contacts/${contact.id}`, { firstName: 'Ключ', lastName: 'Ключ' })
+      await patch(key, `/v1/organizations/${organization.id}`, {
+        name: 'Ключ',
+        website: 'https://key.example',
+      })
+      await patch(admin, `/v1/contacts/${contact.id}`, { lastName: 'Людина' })
+      await patch(admin, `/v1/organizations/${organization.id}`, { name: 'Людина' })
+      const to = after()
+
+      const counts = await preview(key.id, from, to)
+      expect(counts.fields).toEqual({ reverted: 0, skipped: 4 })
+      expect(counts.skipped.CHANGED_AFTER).toBe(2)
+      expect(counts.skipped.NOT_UNDOABLE).toBe(2)
+
+      const report = await undoKey(key.id, from, to)
+
+      const changedAfter = (field: string) =>
+        expect.objectContaining({
+          field,
+          outcome: 'skipped',
+          reason: 'CHANGED_AFTER',
+          laterEdit: expect.objectContaining({ actorId: admin.id, apiKeyId: null }),
+        })
+      const notUndoable = (field: string) =>
+        expect.objectContaining({ field, outcome: 'skipped', reason: 'NOT_UNDOABLE' })
+      // Порядок строк отчёта — не по полю: сравнение по полю.
+      const byField = (id: string) =>
+        itemsOf(report.items, id).sort((a, b) => (a.field ?? '').localeCompare(b.field ?? ''))
+      expect(byField(contact.id)).toEqual([notUndoable('firstName'), changedAfter('lastName')])
+      expect(byField(organization.id)).toEqual([changedAfter('name'), notUndoable('website')])
+    })
+  })
+
   describe('заметки, файлы и строки товаров', () => {
     it('заметка ключа — в корзине заметок; подготовленные файл — в корзине, строка товаров — удалена', async () => {
       const key = await newKey()
