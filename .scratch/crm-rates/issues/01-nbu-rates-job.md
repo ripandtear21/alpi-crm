@@ -1,7 +1,7 @@
 # Курсы НБУ: таблица по датам и ежедневная загрузка фоновой задачей
 
 Type: task
-Status: claimed 2026-12-02T20:48Z
+Status: done 2026-12-02T21:22Z
 PR: #94
 Branch: crm-rates/01
 Blocked by: —
@@ -32,16 +32,22 @@ Source: .scratch/crm-build/issues/08-payments-epic-scope.md (Ответы вла
 
 - [ ] Миграция применяется на чистую базу и откатывается; роль приложения читает и пишет `exchange_rate`, но не другие служебные таблицы сверх прежнего.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/rates/migration.test.ts packages/db/src/project-isolation.test.ts` exit 0 · mac - · a999280e95dc371c8ad3b42e4814cb512f1cc165
+  - evidence: review pass · PR #94 · - - · 9cda2dabdb75c5907bb785e751cc58c6a4cbd68f
 - [ ] Тест разбора: ответ НБУ (записанный образец JSON с выдуманными числами) даёт курс и дату; пустой массив — «курса нет»; ошибка HTTP и таймаут — ошибка задачи.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/rates/nbu.test.ts apps/api/src/jobs/jobs.test.ts` exit 0 · mac - · a999280e95dc371c8ad3b42e4814cb512f1cc165
+  - evidence: review pass · PR #94 · - - · 9cda2dabdb75c5907bb785e751cc58c6a4cbd68f
 - [ ] Тест догрузки: пустая таблица — 30 дней назад … завтра; после сохранённого вчера — только недостающие даты; повторный запуск ничего не дублирует; при выдуманных строках `seed` за весь период задача загружает 30 дней и заменяет их строками `nbu`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/rates/rates.test.ts apps/api/src/jobs/jobs.test.ts` exit 0 · mac - · a999280e95dc371c8ad3b42e4814cb512f1cc165
+  - evidence: review pass · PR #94 · - - · 9cda2dabdb75c5907bb785e751cc58c6a4cbd68f
 - [ ] Тест правила выходных: курсы есть на пятницу, нет на субботу и воскресенье — `rateOn(…, суббота)` и `rateOn(…, воскресенье)` равны пятничному; UAH — 1; пустая таблица — `null`; `todayIn('Europe/Kyiv', …)` на 23:30 UTC даёт следующий день по Киеву.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/rates/rates.test.ts apps/api/src/rates/dates.test.ts` exit 0 · mac - · a999280e95dc371c8ad3b42e4814cb512f1cc165
+  - evidence: review pass · PR #94 · - - · 9cda2dabdb75c5907bb785e751cc58c6a4cbd68f
 - [ ] Тест красный на мутанте: если `rateOn` ищет строку ровно на дату (`=` вместо `<=`), тест выходных падает (проверено один раз, результат в «Результат»).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/rates/rates.test.ts` exit 1 на мутанте = вместо <= в store.ts:59, exit 0 без него · mac - · a999280e95dc371c8ad3b42e4814cb512f1cc165
+  - evidence: review pass · PR #94 · - - · 9cda2dabdb75c5907bb785e751cc58c6a4cbd68f
 - [ ] `pnpm verify` зелёный.
   - evidence: test-run pass · `pnpm verify` exit 0 · mac - · a999280e95dc371c8ad3b42e4814cb512f1cc165
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/46971980074 · ci - · 9cda2dabdb75c5907bb785e751cc58c6a4cbd68f
 
 ## Результат
 
