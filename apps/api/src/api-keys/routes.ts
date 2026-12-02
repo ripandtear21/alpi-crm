@@ -297,11 +297,17 @@ export interface ApiKeyUndoDeps {
   maxOperations?: number | undefined
 }
 
-/** Период отката из тела `{ from, to }`: время ISO 8601; иначе null. */
+/**
+ * Время ISO 8601 с часовым поясом (`Z` или смещение): без пояса `Date` прочёл бы его по поясу
+ * сервера, и период сдвинулся бы на часы.
+ */
+const ZONED_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?(Z|[+-]\d{2}:\d{2})$/
+
+/** Период отката из тела `{ from, to }`: время ISO 8601 с часовым поясом; иначе null. */
 function readPeriod(body: Record<string, unknown> | null): { from: Date; to: Date } | null {
   if (!body || Object.keys(body).some((key) => key !== 'from' && key !== 'to')) return null
   const time = (value: unknown) =>
-    typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(value) ? new Date(value) : null
+    typeof value === 'string' && ZONED_TIME.test(value) ? new Date(value) : null
   const from = time(body.from)
   const to = time(body.to)
   if (!from || !to || Number.isNaN(from.getTime()) || Number.isNaN(to.getTime())) return null

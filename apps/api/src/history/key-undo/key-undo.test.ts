@@ -566,6 +566,124 @@ describe('откат изменений ключа API за период', () =>
     })
   })
 
+  describe('правки и удаления заметок ключом', () => {
+    const pause = () => new Promise((resolve) => setTimeout(resolve, 20))
+
+    const noteRow = (id: string) =>
+      h.owner
+        .selectFrom('note')
+        .select(['text', 'deleted_at'])
+        .where('id', '=', id)
+        .executeTakeFirst()
+
+    async function editNote(key: KeyClient, dealId: string, id: string, text: string) {
+      const res = await key.call(app, 'PATCH', `/v1/deals/${dealId}/notes/${id}`, {
+        project: projectA,
+        body: { text },
+      })
+      expect(res.status, await res.text()).toBe(200)
+    }
+
+    async function removeNote(key: KeyClient, dealId: string, id: string) {
+      const res = await key.call(app, 'DELETE', `/v1/deals/${dealId}/notes/${id}`, {
+        project: projectA,
+      })
+      expect(res.status, await res.text()).toBe(204)
+    }
+
+    const notUndoable = [
+      expect.objectContaining({ field: null, outcome: 'skipped', reason: 'NOT_UNDOABLE' }),
+    ]
+
+    it('ключ в периоде переписал свою старую заметку и удалил другую — обе «не відкочується», откат их не трогает', async () => {
+      const key = await newKey()
+      const [dealId = ''] = await seedDeals(1)
+      const edited = await addNote(key, dealId)
+      const removed = await addNote(key, dealId)
+      await pause()
+      const from = new Date()
+      await pause()
+      // Запросы ключа только с правкой или удалением заметки — тоже операции ключа.
+      await editNote(key, dealId, edited, 'Переписано ключем')
+      await removeNote(key, dealId, removed)
+      const to = after()
+
+      const counts = await preview(key.id, from, to)
+      expect(counts.records).toEqual({ reverted: 0, skipped: 2 })
+      expect(counts.skipped.NOT_UNDOABLE).toBe(2)
+      expect(counts.skipped.PURGED).toBe(0)
+
+      const report = await undoKey(key.id, from, to)
+
+      expect(itemsOf(report.items, edited)).toEqual(notUndoable)
+      expect(itemsOf(report.items, removed)).toEqual(notUndoable)
+      expect(report.items).toHaveLength(2)
+      expect(await noteRow(edited)).toEqual({ text: 'Переписано ключем', deleted_at: null })
+      expect(await noteRow(removed)).toBeUndefined()
+    })
+
+    it('заметку ключ создал и удалил в периоде — «не відкочується»; созданная и переписанная им — в корзине', async () => {
+      const key = await newKey()
+      const [dealId = ''] = await seedDeals(1)
+      const from = new Date(Date.now() - 1000)
+      const gone = await addNote(key, dealId)
+      await removeNote(key, dealId, gone)
+      const kept = await addNote(key, dealId)
+      await editNote(key, dealId, kept, 'Уточнено ключем')
+      const to = after()
+
+      const report = await undoKey(key.id, from, to)
+
+      expect(itemsOf(report.items, gone)).toEqual(notUndoable)
+      expect(itemsOf(report.items, kept)).toEqual([
+        expect.objectContaining({ field: null, outcome: 'reverted', reason: null }),
+      ])
+      expect((await noteRow(kept))?.deleted_at).not.toBeNull()
+    })
+
+    it('заметку ключа стёрли окончательно не им — «видалено остаточно», не «не відкочується»', async () => {
+      const key = await newKey()
+      const [dealId = ''] = await seedDeals(1)
+      const from = new Date(Date.now() - 1000)
+      const created = await addNote(key, dealId)
+      const old = await addNote(key, dealId)
+      await editNote(key, dealId, old, 'Переписано ключем')
+      // Окончательное удаление из корзины — не запрос ключа: строки удаления ключом нет.
+      await h.owner.deleteFrom('note').where('id', 'in', [created, old]).execute()
+      const to = after()
+
+      const report = await undoKey(key.id, from, to)
+
+      for (const id of [created, old]) {
+        expect(itemsOf(report.items, id)).toEqual([
+          expect.objectContaining({ field: null, outcome: 'skipped', reason: 'PURGED' }),
+        ])
+      }
+    })
+
+    it('правка и удаление заметки по сессии в историю не пишутся', async () => {
+      const [dealId = ''] = await seedDeals(1)
+      const edited = await addNote(admin, dealId)
+      const removed = await addNote(admin, dealId)
+      const patch = await admin.call(app, 'PATCH', `/v1/deals/${dealId}/notes/${edited}`, {
+        project: projectA,
+        body: { text: 'Переписано людиною' },
+      })
+      expect(patch.status, await patch.text()).toBe(200)
+      const del = await admin.call(app, 'DELETE', `/v1/deals/${dealId}/notes/${removed}`, {
+        project: projectA,
+      })
+      expect(del.status, await del.text()).toBe(204)
+
+      const rows = await h.owner
+        .selectFrom('change_log')
+        .select('id')
+        .where('entity_id', 'in', [edited, removed])
+        .execute()
+      expect(rows).toEqual([])
+    })
+  })
+
   describe('слияния', () => {
     /**
      * Подготовленное слияние двух новых контактов, как его записала бы служба слияния
@@ -762,6 +880,8 @@ describe('откат изменений ключа API за период', () =>
         {},
         { from: from.toISOString() },
         { from: 'вчора', to: to.toISOString() },
+        // Без часового пояса: сервер прочёл бы время по своему поясу.
+        { from: from.toISOString().replace('Z', ''), to: to.toISOString() },
         { ...period(from, to), extra: true },
         period(to, from),
       ]) {

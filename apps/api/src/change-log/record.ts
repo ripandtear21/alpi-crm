@@ -13,9 +13,16 @@ import { type Kysely, sql } from 'kysely'
 
 /**
  * Чья история: тип сущности в change_log.entity_type. 'registration' — просмотры вебинара
- * (тикет crm-intake/08); удаляется вместе с регистрацией (триггер миграции 0030).
+ * (тикет crm-intake/08); удаляется вместе с регистрацией (триггер миграции 0030). 'note' — правка
+ * и удаление заметки ключом API (тикет crm-history/05, notes/notes.ts): без текста заметки.
  */
-export type ChangeLogEntity = 'contact' | 'organization' | 'deal' | 'registration'
+export type ChangeLogEntity = 'contact' | 'organization' | 'deal' | 'registration' | 'note'
+
+/**
+ * Поле строки истории «запись удалена окончательно» (`false → true`): после такого удаления
+ * строки записи нет, и откат отличает её от стёртой позже (тикет crm-history/05).
+ */
+export const DELETED_FIELD = 'deleted'
 
 /** Изменение одного поля; значения — то, что API отдаёт в ответе (JSON). */
 export interface FieldChange {

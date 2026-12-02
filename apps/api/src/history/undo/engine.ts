@@ -10,6 +10,7 @@ import {
 import { type Kysely, sql, type Transaction } from 'kysely'
 import { audit } from '../../audit/record.ts'
 import type { BulkJobMessage } from '../../bulk/runner.ts'
+import { DELETED_FIELD } from '../../change-log/record.ts'
 import { loadMemberAccess, type MemberAccess } from '../../roles/access.ts'
 import { PROJECT_TEAMS, resolveViewer } from '../../roles/scope.ts'
 import { describeOperation, type UndoTarget } from '../operation.ts'
@@ -33,10 +34,12 @@ import { countItems, type PlannedItem, writeItems } from './report.ts'
 //   последней строки по этому полю нет строк других операций или ручных правок; иначе —
 //   CHANGED_AFTER с автором и временем самой поздней такой строки (по истории, а не сравнением
 //   значений — решено без владельца, подтвердить).
-// - Запись целиком: нет строки — PURGED; вне прав — NO_PERMISSION; слита — MERGED; в корзине не
-//   из-за откатываемых операций — TRASHED_AFTER. Созданная операцией — в корзину, если после
-//   создания её не правил человек (пользователь по сессии вне массовой операции: строка истории с
-//   `actor_id` и без `operation_id`); иначе CHANGED_AFTER_CREATE.
+// - Запись целиком: нет строки — PURGED, а удалённая окончательно самими откатываемыми операциями
+//   (строка истории `deleted`, заметка ключа) — NOT_UNDOABLE; вне прав — NO_PERMISSION; слита —
+//   MERGED; в корзине не из-за откатываемых операций — TRASHED_AFTER. Созданная операцией — в
+//   корзину, если после создания её не правил человек (пользователь по сессии вне массовой
+//   операции: строка истории с `actor_id` и без `operation_id`); иначе CHANGED_AFTER_CREATE.
+//   Изменённая запись вида, у которого нет `revert` (заметка), — NOT_UNDOABLE целиком.
 // - Предпросмотр и откат считают одной функцией (planRecords): числа совпадают на неизменённых
 //   данных; откат ещё пишет отчёт и выполняет план в точке сохранения на запись — отказ одной
 //   записи (REFUSED) не останавливает остальные.
@@ -487,8 +490,9 @@ async function planGroup(
     const id = ref.entityId
     const none = (items: PlannedItem[]): RecordPlan => ({ ref, items, action: { kind: 'none' } })
     const state = states.get(id)
+    const fields = targetFields.get(id) ?? new Map<string, unknown>()
     if (!state) {
-      plans.push(none([skipWhole(ref, 'PURGED')]))
+      plans.push(none([skipWhole(ref, fields.has(DELETED_FIELD) ? 'NOT_UNDOABLE' : 'PURGED')]))
       continue
     }
     const createdAt = created.get(id)
@@ -500,7 +504,6 @@ async function planGroup(
       plans.push(none([skipWhole(ref, 'MERGED', { mergedIntoId: state.intoId })]))
       continue
     }
-    const fields = targetFields.get(id) ?? new Map<string, unknown>()
     const fieldConflicts = conflicts.get(id) ?? new Map<string, LaterRow>()
     // В корзине из-за самих откатываемых операций — поле `deletedAt` вернёт обработчик.
     if (
@@ -535,7 +538,7 @@ async function planGroup(
       }
       continue
     }
-    if (fields.size === 0) {
+    if (fields.size === 0 || !handler.revert) {
       plans.push(none([skipWhole(ref, 'NOT_UNDOABLE')]))
       continue
     }
