@@ -1,7 +1,8 @@
 # Приёмка: созданное ключом и правки других авторов, откат правок и удалений заметок ключом
 
 Type: task
-Status: open
+Status: claimed 2026-12-02T19:34Z
+Branch: crm-history/14
 Blocked by: 11, 12, 13
 Source: .scratch/crm-history/spec.md («Ответы владельца (2026-12-02)», ответы 1 и 2; «Приёмка владельцем», шаги 7а и 8а); .scratch/crm-history/issues/10-acceptance-e2e.md (образец)
 
