@@ -56,3 +56,10 @@ Code: `apps/web/src/components/timeline/timeline.test.tsx:82-91` · key lines: 8
 2. Что покажет журнал, если номер удалили и список стал пустым?
    - Ответ: «—»: пустой список после форматирования даёт пустую строку, и `|| '—'` заменяет её прочерком.
    - Строки: `apps/web/src/components/timeline/timeline.tsx:372-373`
+
+## 5. Что нашёл review и что осталось
+
+> VERIFIED; debt: [low] timeline.tsx:373 — отформатированный номер в узкой колонке может переноситься посередине («+48 601 234 / 588»); исправление — неразрывные пробелы или white-space: nowrap
+> Noted: [low] debt выше; ветка «phones не список» (:374) тестом не покрыта
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 56589
