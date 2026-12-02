@@ -40,15 +40,25 @@ Source: .scratch/crm-build/issues/15-history-undo-epic-scope.md (Ответы в
 ## Done when
 
 - [ ] Миграция применяется на чистую базу и откатывается.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/history/undo` exit 0 · mac - · 8281c096220c5eb2dbb59856c270042cbc2f54e5
 - [ ] Тест изоляции: `history_undo_item` проекта A не виден в контексте B; откат операции проекта A из контекста B — `404`.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/history/undo` exit 0 · mac - · 8281c096220c5eb2dbb59856c270042cbc2f54e5
 - [ ] Тест конфликтов на тестовом обработчике: поле, изменённое после операции человеком, другим ключом или источником, не тронуто и в отчёте с автором; остальные поля вернулись.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/history/undo` exit 0 · mac - · 8281c096220c5eb2dbb59856c270042cbc2f54e5
 - [ ] Тест созданного: созданная операцией запись, которую потом руками менял человек, не тронута и в отчёте; запись, которую потом менял только другой ключ, — в корзине.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/history/undo` exit 0 · mac - · 8281c096220c5eb2dbb59856c270042cbc2f54e5
 - [ ] Тест пропусков: запись в корзине, окончательно удалённая (её история стёрта, строка в `history_operation_record` осталась) и слитая пропущены с верной причиной и ссылкой; отказ базы на одной записи не остановил остальные.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/history/undo` exit 0 · mac - · 8281c096220c5eb2dbb59856c270042cbc2f54e5
 - [ ] Тест прав: без права на запись — «немає прав»; чужую массовую операцию не-администратор — `403`; изменения ключа не-администратор — `403`.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/history/undo` exit 0 · mac - · 8281c096220c5eb2dbb59856c270042cbc2f54e5
 - [ ] Тест: второй откат — `409 OPERATION_ALREADY_UNDONE`; откат отката — `409 UNDO_NOT_UNDOABLE`; через 31 день — `409 UNDO_EXPIRED`.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/history/undo` exit 0 · mac - · 8281c096220c5eb2dbb59856c270042cbc2f54e5
 - [ ] Тест: предпросмотр ничего не пишет и даёт те же числа, что итог отката на неизменённых данных.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/history/undo` exit 0 · mac - · 8281c096220c5eb2dbb59856c270042cbc2f54e5
 - [ ] Тест: строки истории отката — с автором «кто откатил» и `operation_id` отката; в журнале — `history.undo_started` и `history.undone`.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/history/undo` exit 0 · mac - · 8281c096220c5eb2dbb59856c270042cbc2f54e5
 - [ ] `pnpm verify` зелёный.
+  - evidence: test-run pass · `pnpm test` exit 0, `pnpm lint` и `pnpm typecheck` в `gate fast` exit 0 · mac - · 8281c096220c5eb2dbb59856c270042cbc2f54e5
 
 Проверка: нужна линза безопасности (`security`) — права на откат и на каждую запись.
 

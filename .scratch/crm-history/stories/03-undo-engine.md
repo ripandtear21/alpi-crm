@@ -1,0 +1,206 @@
+# Code story — crm-history 03: Движок отката: конфликты, корзина, пропуски, права и отчёт
+
+Kind: pr · Epic: crm-history · Ticket: 03 · PR: - · Language: ru
+
+## 1. Что было не так
+
+Тикет 01 связал строки истории с операцией, но откатывать было нечем. Тикетам 04 (откат массовой операции) и 05 (откат изменений ключа API за период) нужен общий движок. Он берёт затронутые записи из `history_operation_record`, решает по истории, какое поле вернуть, а какое не трогать, пропускает записи в корзине, слитые и окончательно удалённые, проверяет права того, кто откатывает, и пишет отчёт. Сам откат — фоновая задача исполнителя массовых операций.
+- Требование: [Что сделать](../issues/03-undo-engine.md#что-сделать)
+
+## 2. Конфликт поля — по истории, а не по значениям
+
+Code: `apps/api/src/history/undo/engine.ts:382-397` · key lines: 391, 394, 395
+```ts
+  // Поле → самая поздняя строка другой операции или ручной правки не раньше последней строки
+  // откатываемых операций (одна транзакция — одна операция, поэтому равное время — тоже чужое).
+  const later = await sql<LaterRow>`
+    select distinct on (c.entity_id, c.field) c.id, c.entity_id, c.field, c.occurred_at,
+      c.actor_id, c.actor_api_key_id, c.actor_intake_source_id
+    from change_log c
+    join (
+      select entity_id, field, max(occurred_at) as last_at
+      from change_log
+      where entity_type = ${type} and entity_id in (${inIds}) and operation_id in (${ops})
+      group by entity_id, field
+    ) t on t.entity_id = c.entity_id and t.field = c.field
+    where c.entity_type = ${type} and c.occurred_at >= t.last_at
+      and (c.operation_id is null or c.operation_id not in (${ops}))
+    order by c.entity_id, c.field, c.occurred_at desc
+  `.execute(trx)
+```
+- Что делает: для каждого поля, которое меняли откатываемые операции, находит самую позднюю строку истории другой операции или ручной правки, сделанную не раньше их последней строки. Такое поле не трогается и идёт в отчёт с `CHANGED_AFTER`, автором и временем этой строки.
+- Почему здесь: тикет требует «по истории, а не сравнением значений» (решено без владельца — подтвердить). Сравнение во времени идёт в базе: в JS отметки времени теряют микросекунды.
+- Без него: откат перезаписал бы правку человека, другого ключа или источника регистраций. Мутант «условие `>=` → `> now()`» роняет три теста.
+- Требование: [Done when](../issues/03-undo-engine.md#done-when)
+- Риски и пробелы test-ов: правка между двумя строками откатываемых операций (ключ → человек → ключ) конфликтом не считается — так написано в тикете (пункт 1 «Результата»). Строки одной транзакции с одним временем упорядочены произвольно: первое «было» поля, которое операция меняла дважды за транзакцию, не определено.
+
+## 3. Проверки запуска: 404, 409, 403 — под блокировкой операции
+
+Code: `apps/api/src/history/undo/engine.ts:162-182` · key lines: 174, 176, 179, 180, 182
+```ts
+    if (!UUID.test(target.operationId)) return fail(404, 'OPERATION_NOT_FOUND')
+    const query = trx
+      .selectFrom('history_operation')
+      .select([
+        'id',
+        'kind',
+        'actor_id',
+        'undone_by',
+        'finished_at',
+        sql<boolean>`undo_until < now()`.as('expired'),
+      ])
+      .where('id', '=', target.operationId)
+    const op = await (lock ? query.forUpdate() : query).executeTakeFirst()
+    if (!op) return fail(404, 'OPERATION_NOT_FOUND')
+    if (op.kind === 'undo') return fail(409, 'UNDO_NOT_UNDOABLE')
+    const subject: UndoSubject =
+      op.kind === 'bulk' ? { kind: 'bulk', initiatorId: op.actor_id ?? '' } : { kind: 'api_key' }
+    if (!mayUndo(access, actorId, subject)) return fail(403, 'UNDO_FORBIDDEN')
+    if (op.undone_by !== null) return fail(409, 'OPERATION_ALREADY_UNDONE')
+    if (op.finished_at === null) return fail(409, 'OPERATION_IN_PROGRESS')
+    if (op.expired) return fail(409, 'UNDO_EXPIRED')
+```
+- Что делает: операция чужого проекта не видна из-за RLS — 404. Откат отката — 409. Право: массовую операцию откатывает её инициатор с «массовыми операциями» или администратор, запрос ключа — только администратор (`mayUndo`). Уже откаченная, незаконченная и просроченная операция — 409. При запуске строка операции заблокирована (`FOR UPDATE`) до конца транзакции.
+- Почему здесь: коды и права перечислены в тикете («Запуск», «Права»). Блокировка — решение этого PR: второй одновременный запуск ждёт первый и видит `undone_by`.
+- Без него: два одновременных запуска отменили бы операцию дважды. Тест гонки держит транзакцию первого открытой, ждёт блокировки второго в `pg_stat_activity` и ждёт 409. Мутант без `FOR UPDATE` тест роняет.
+- Требование: [Что сделать](../issues/03-undo-engine.md#что-сделать)
+- Риски и пробелы test-ов: срок считает база (`undo_until < now()`); тест сдвигает операцию на 31 день служебным подключением.
+
+## 4. Операция отката создаётся при запуске
+
+Code: `apps/api/src/history/undo/engine.ts:596-614` · key lines: 603, 608, 612
+```ts
+  await describeOperation(trx, {
+    kind: 'undo',
+    id: undoId,
+    actorId: request.actorId,
+    bulkJobId: job.id,
+    target: request.target,
+  })
+  await sql`select history_undo_begin()`.execute(trx)
+  const marked = await trx
+    .updateTable('history_operation')
+    .set({ undone_by: undoId })
+    .where('id', 'in', operationIds)
+    .where('undone_by', 'is', null)
+    .returning('id')
+    .execute()
+  // Строки заблокированы с проверки (resolveTarget): расхождение — ошибка, транзакция откатится.
+  if (marked.length !== operationIds.length) {
+    throw new Error('откат: откатываемую операцию пометили одновременно')
+  }
+```
+- Что делает: кладёт в транзакцию описание операции `undo`. Функция базы `history_undo_begin()` (миграция 0032) создаёт строку отката. Потом откатываемые операции получают `undone_by`.
+- Почему здесь: тикет требует ставить `undone_by` при старте, а внешний ключ `undone_by` требует уже существующую строку отката. Тикет 01 создаёт операцию лениво, при первой строке истории, а роль приложения не вставляет в `history_operation`. Функция создаёт только операцию вида `undo`; тест ждёт `42501` без описания и с описанием `bulk`.
+- Без него: `undone_by` ставить было бы не на что до первой записи отката, и второй запуск прошёл бы, пока задача стоит в очереди.
+- Требование: [Что сделать](../issues/03-undo-engine.md#что-сделать)
+- Риски и пробелы test-ов: функция `SECURITY DEFINER`; проект берётся из `app.project_id` транзакции, как в `history_operation_ensure` тикета 01.
+
+## 5. Запись — в своей точке сохранения; отказ не останавливает остальные
+
+Code: `apps/api/src/history/undo/engine.ts:650-672` · key lines: 653, 659, 661, 668
+```ts
+  const handler = registry.get(plan.ref.entityType)
+  let items = plan.items
+  if (plan.action.kind !== 'none' && handler) {
+    await sql`savepoint undo_record`.execute(trx)
+    try {
+      if (plan.action.kind === 'trash') await handler.trash?.(trx, plan.ref.entityId, ctx)
+      else await handler.revert?.(trx, plan.ref.entityId, plan.action.values, ctx)
+      await sql`release savepoint undo_record`.execute(trx)
+    } catch (error) {
+      await sql`rollback to savepoint undo_record`.execute(trx)
+      await sql`release savepoint undo_record`.execute(trx)
+      const code = refusalCode(error)
+      if (!(error instanceof UndoRefusal)) {
+        console.error(`откат ${ctx.undoId}: ${recordKey(plan.ref)}`, error)
+      }
+      const whole =
+        code === 'PERMISSION_DENIED'
+          ? skipWhole(plan.ref, 'NO_PERMISSION')
+          : skipWhole(plan.ref, 'REFUSED', { detail: code })
+      items = [...items.filter((i) => i.outcome === 'skipped'), whole]
+    }
+  }
+  await writeItems(trx, ctx.projectId, ctx.undoId, items)
+```
+- Что делает: выполняет план одной записи. Отказ модуля или базы откатывает только эту запись. Запись идёт в отчёт целиком с `REFUSED` и кодом (`OPEN_DEAL_EXISTS`, `CONTACT_HAS_DEALS`, `DB_23502`…) или с `NO_PERMISSION`, если модуль отказал по правам.
+- Почему здесь: тикет — «Отказ базы на одной записи … запись пропускается с кодом причины; остальные откатываются» (решено без владельца — подтвердить).
+- Без него: отказ базы прервал бы порцию, а без отката к точке сохранения транзакция порции осталась бы прерванной. Мутант без `rollback to savepoint` роняет тест пропусков.
+- Требование: [Done when](../issues/03-undo-engine.md#done-when)
+- Риски и пробелы test-ов: текст чужой ошибки в отчёт не идёт, только код; сама ошибка пишется в журнал сервера.
+
+## 6. Права на порцию идут в отчёт отката
+
+Code: `apps/api/src/bulk/runner.ts:236-243` · key lines: 239
+```ts
+  const access = await loadMemberAccess(trx, job.initiator_id)
+  // Отклонённые записи действие с `denied` записывает само (откат — в свой отчёт).
+  if (!access || !allowed(access, action)) {
+    if (action.denied) await action.denied(trx, portion, 'PERMISSION_DENIED', info)
+    else {
+      portion.forEach((_, i) => {
+        fail(i, 'PERMISSION_DENIED')
+      })
+```
+- Что делает: если у откатывающего пропало участие в проекте, записи порции откат пишет в свой отчёт с `NO_PERMISSION`, а не в журнал ошибок массовой операции. Право на сам откат действие проверяет на каждой порции и тоже пишет `NO_PERMISSION`.
+- Почему здесь: файл назван в тикете; хук `denied` — по раннему обзору: иначе отчёт и числа `history.undone` расходились бы с тем, что было.
+- Без него: записи порции оказались бы только в `bulk_job_error`. Тест отнимает после запуска «массовые операции» или участие и ждёт `NO_PERMISSION` у всех записей при пустом журнале ошибок. Оба мутанта (`denied` и проверка права в `action.ts`) красные.
+- Требование: [Что сделать](../issues/03-undo-engine.md#что-сделать)
+- Риски и пробелы test-ов: заблокированный владельцем системы откатывающий останавливает задачу целиком (`INITIATOR_BANNED`), как у любой массовой операции.
+
+## 7. Откат — внутреннее действие
+
+Code: `apps/api/src/bulk/routes.ts:211-215` · key lines: 214
+```ts
+      // Внутреннее действие (откат операций, тикет crm-history/03) запускает только свой модуль:
+      // для этого маршрута его нет — как неизвестного.
+      const found = typeof body.action === 'string' ? actions.get(body.action) : undefined
+      const action = found?.internal ? undefined : found
+      if (!action || typeof body.action !== 'string') {
+```
+- Что делает: общий маршрут запуска массовых операций не знает `history.undo` и отвечает `400 UNKNOWN_ACTION`, строки `bulk_job` нет.
+- Почему здесь: по раннему обзору: проверка в `validate` необязательна и не знает вызывающего. Файл вне трейла, правка названа в «Результате» тикета.
+- Без него: откат можно было бы запустить с любым `undoId` в обход проверок движка. Мутант роняет тест маршрута. Задача с чужим откатом, вставленная в обход API, падает на сверке задачи и инициатора с операцией отката (`action.ts`, тест подложной задачи).
+- Требование: [Что сделать](../issues/03-undo-engine.md#что-сделать)
+- Риски и пробелы test-ов: not recorded
+
+## 8. Реестр обработчиков — из частей
+
+Code: `apps/api/src/history/undo/registry.ts:188-196` · key lines: 190, 193
+```ts
+  if (owners.size > 0) {
+    handler.revert = async (trx, id, values, ctx) => {
+      const unknown = values.find((v) => !owners.has(v.field))
+      if (unknown) throw new Error(`откат «${type}»: поле ${unknown.field} без обработчика`)
+      for (const part of parts) {
+        const own = values.filter((v) => owners.get(v.field) === part)
+        if (own.length > 0) await part.revert?.(trx, id, own, ctx)
+      }
+    }
+```
+- Что делает: обработчик вида записи собирается из частей. Поля объединяются, а каждое значение уходит части, которой это поле принадлежит. Две части с одним полем, двумя `states` или без основы — ошибка сборки.
+- Почему здесь: по раннему обзору: тикеты 04 и 05 оба добавляют поля сделки, и единый Map «вид → обработчик» затёр бы одну часть другой. Части перечисляются в `apps/api/src/index.ts`.
+- Без него: тикетам 04 и 05 пришлось бы править один и тот же обработчик сделки в `records.ts`, которого нет в их трейлах.
+- Требование: [Что сделать](../issues/03-undo-engine.md#что-сделать)
+- Риски и пробелы test-ов: юнит-тест сборки — без базы, на заглушках.
+
+## 9. Что сознательно не меняли
+
+Маршруты отката, поля сделок массовых действий и события (`reason`, `operation.undone`) — тикеты 04–06. `apps/api/src/history/operation.ts` не тронут: `UNDO_WINDOW_DAYS` там повторяет константу из `packages/shared/src/history`. У новых кодов журнала пустое краткое описание на экране журнала; текст — для экранов тикетов 07 и 09.
+
+## 10. Как проверено
+
+`pnpm vitest run apps/api/src/history/undo` — exit 0, 20 тестов на настоящем PostgreSQL. `pnpm test` — exit 0, 1446 тестов. `gate fast` (lint, typecheck) — exit 0. 17 мутантов (конфликт, охват, внутреннее действие, `denied`, право администратора, вид в `history_undo_begin`, правка человеком у созданного, право на порцию, сверка задачи и инициатора, слияние, корзина, точка сохранения, срок, повтор, блокировка, первое «было») — все красные.
+
+## Проверить себя
+
+1. Почему для отката нужна своя функция базы, если операции тикета 01 создаются сами при первой строке истории?
+   - Ответ: при запуске откатываемым операциям ставится `undone_by`, а внешний ключ требует, чтобы строка отката уже существовала. До первой строки истории отката её ещё нет, а вставлять в `history_operation` роль приложения не может.
+   - Строки: `apps/api/src/history/undo/engine.ts:596-614`
+2. Что получит в отчёте запись, на которой модуль сделок отказал (`OPEN_DEAL_EXISTS`), и что станет с остальными записями порции?
+   - Ответ: изменения записи откатятся к точке сохранения, в отчёт она пойдёт целиком с `REFUSED` и этим кодом в `detail`; остальные записи откатываются дальше.
+   - Строки: `apps/api/src/history/undo/engine.ts:650-672`
+3. Почему правка, сделанная после операции в ту же миллисекунду, всё равно считается конфликтом?
+   - Ответ: сравнение `occurred_at >= last_at` делается в базе с микросекундами, а равное время у строк разных транзакций считается чужой правкой: одна транзакция пишет только одну операцию.
+   - Строки: `apps/api/src/history/undo/engine.ts:382-397`
