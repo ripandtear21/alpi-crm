@@ -1,7 +1,8 @@
 # Приёмка: созданное ключом и правки других авторов, откат правок и удалений заметок ключом
 
 Type: task
-Status: claimed 2026-12-02T19:34Z
+Status: done 2026-12-02T20:18Z
+PR: #91
 Branch: crm-history/14
 Blocked by: 11, 12, 13
 Source: .scratch/crm-history/spec.md («Ответы владельца (2026-12-02)», ответы 1 и 2; «Приёмка владельцем», шаги 7а и 8а); .scratch/crm-history/issues/10-acceptance-e2e.md (образец)
@@ -36,16 +37,22 @@ Source: .scratch/crm-history/spec.md («Ответы владельца (2026-12
 
 - [ ] Автотест проходит локально все шаги сценария, включая новые шаги spec 7а и 8а; вывод с кодом выхода приложен к отчёту.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/acceptance/crm-history.acceptance.test.ts` exit 0 (12 шагов, с 8а и 9а) · mac - · 3d7c7e2568b397343a928b88636d37d5ce74f063
+  - evidence: review pass · PR #91 · - - · dffc199ffc9ce23aa6dff2d5cbdb64202c420f33
 - [ ] `pnpm e2e` проходит прогон экранов локально; вывод с кодом выхода приложен к отчёту.
   - evidence: test-run pass · `pnpm e2e e2e/crm-history-acceptance.spec.ts` exit 0 (4 теста) · mac - · 3d7c7e2568b397343a928b88636d37d5ce74f063
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/46959925401 · ci - · dffc199ffc9ce23aa6dff2d5cbdb64202c420f33
 - [ ] Тест падает, если сломать защиту: (а) созданное ключом снова защищает только правка человеком (мутант тикета 11 в `apps/api/src/history/undo/engine.ts`) — шаг spec 8а красный; (б) откат заметок не проверяет правки после операции — шаг spec 8а красный на заметке, которую вернул администратор (проверено один раз, результат записан в «Результат»).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/acceptance/crm-history.acceptance.test.ts` exit 0, на мутантах (а) engine.ts:489 и (б) engine.ts:560 exit 1, шаг 9а красный · mac - · 3d7c7e2568b397343a928b88636d37d5ce74f063
+  - evidence: review pass · PR #91 · - - · dffc199ffc9ce23aa6dff2d5cbdb64202c420f33
 - [ ] `pnpm seed --reset` дважды подряд даёт ту же серию изменений тестового ключа с правкой и удалением заметки.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/cli/seed.test.ts` exit 0 (тест --reset и seed дважды подряд) · mac - · 3d7c7e2568b397343a928b88636d37d5ce74f063
+  - evidence: review pass · PR #91 · - - · dffc199ffc9ce23aa6dff2d5cbdb64202c420f33
 - [ ] Задание CI зелёное на ветке (ссылка на запуск).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/46959925401 · ci - · dffc199ffc9ce23aa6dff2d5cbdb64202c420f33
 - [ ] (manual) Владелец прошёл шаги spec 7а и 8а (вместе с шагами 7 и 8, на которые они опираются) руками на `pnpm seed` с запросами ключа через `curl` или n8n и подтвердил приёмку (отметка с датой в этом тикете).
 - [ ] `pnpm verify` зелёный.
   - evidence: test-run pass · `pnpm test` exit 0 (1584 tests), `gate fast` (lint, typecheck) exit 0 · mac - · 3d7c7e2568b397343a928b88636d37d5ce74f063
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/46959925401 · ci - · dffc199ffc9ce23aa6dff2d5cbdb64202c420f33
 
 ## Результат
 
