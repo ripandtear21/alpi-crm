@@ -160,3 +160,48 @@ Code: `apps/api/src/history/undo/events.ts:32-56` · key lines: 35, 51
 3. Почему сущность `operation.undone` — откат, а не откатываемая операция?
    - Ответ: `webhook_event.entity_id` обязателен, а при откате ключа за период откатываемой операции нет. `entityFact: 'undo_id'` берёт id отката.
    - Строки: `apps/api/src/events/emit.ts:76-93`
+
+## 9. Что нашёл review и что осталось
+
+> VERIFIED
+> Второй круг: пункт первого круга исправлен — все шесть строк evidence в .scratch/crm-history/issues/06-undo-events.md:36-46 ссылаются на 324cb83 (входит в ветку), 720ed3a не осталось, `ticket evidence crm-history 06` — 6 of 6 verified; код между 324cb83 и 816a40e не менялся; тесты events/history/shared events — 124 passed, gate fast green.
+> Consider: [low] apps/api/src/events/emit.ts:76 — лишний запрос current_setting на каждое событие (~100 на порцию массовой операции); можно вычислять reason один раз на порцию.
+> Noted: [low] apps/api/src/events/delivery.test.ts:469-476 — заранее вставленная доставка без задачи в очереди: проверка «больше нет попыток» для неё пустая; попытку по отключённому адресу отсекает deliver.ts:149-150, покрыто тестом «отключённый адрес не получает ничего».
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 76336 + 30400 = 106736
+> - could not verify: полный pnpm verify локально не запускался (ci-ok на 324cb83 зелёный); шести прогонов с перемешиванием мало, чтобы исключить падение 1 из 14.
+
+Code: `.scratch/crm-history/issues/06-undo-events.md:36-46` · key lines: 36
+
+```md
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/events apps/api/src/history packages/shared/src/events` exit 0 · mac - · 324cb83e3b098ef94a1a81975e818c3592201354
+- [ ] Тест: обычное снятие архива руками — событие без поля `reason`.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/events apps/api/src/history packages/shared/src/events` exit 0 · mac - · 324cb83e3b098ef94a1a81975e818c3592201354
+- [ ] Тест: откат ключа за период — одно `operation.undone` с id ключа и периодом.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/events apps/api/src/history packages/shared/src/events` exit 0 · mac - · 324cb83e3b098ef94a1a81975e818c3592201354
+- [ ] Тест: вебхук, подписанный на `operation.undone`, получает его доставкой (`apps/api/src/events/deliver.ts`).
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/events apps/api/src/history packages/shared/src/events` exit 0 · mac - · 324cb83e3b098ef94a1a81975e818c3592201354
+- [ ] `/api/v1/openapi.json` описывает `operation.undone` и поле `reason`.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/events apps/api/src/history packages/shared/src/events` exit 0 · mac - · 324cb83e3b098ef94a1a81975e818c3592201354
+- [ ] `pnpm verify` зелёный.
+  - evidence: test-run pass · `pnpm verify` exit 0 · mac - · 324cb83e3b098ef94a1a81975e818c3592201354
+```
+
+Code: `apps/api/src/events/emit.ts:76-76` · key lines: 76
+
+```ts
+  const reason = await undoReason(author.db)
+```
+
+Code: `apps/api/src/events/delivery.test.ts:469-476` · key lines: 469
+
+```ts
+      expect((await deliveries(gone.endpoint.id)).map((d) => d.state)).toEqual([
+        'cancelled',
+        'cancelled',
+      ])
+    })
+    // Один ответ 410 — и больше ни одной попытки.
+    await new Promise((resolve) => setTimeout(resolve, 1500))
+    expect(requestsTo('/gone')).toHaveLength(1)
+```

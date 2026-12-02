@@ -170,3 +170,19 @@ Code: `apps/api/src/history/routes.ts:425-437` · key lines: 426, 429, 434, 435
 3. Почему тесты маршрутов не передают в `createApp` поле `undo`?
    - Ответ: так они проверяют значение по умолчанию — общий реестр `UNDO_REGISTRY`, тот же, что `index.ts` отдаёт действию `history.undo`; пустое значение по умолчанию тесты бы поймали.
    - Строки: `apps/api/src/history/bulk-undo/registry.ts:11-14`
+
+## 9. Что нашёл review и что осталось
+
+> VERIFIED
+> Перенос ветки на main f0ecea5 (после слияния #62) проверен: git range-diff — все 4 коммита «=», в apps/api/src/index.ts обе правки на месте (один реестр UNDO_REGISTRY, одно хранилище для createApp и trashPurgers); gate fast green, тесты history и trash — 77 passed.
+> Consider: [low] apps/api/src/app.ts:232 — поле undo в createApp необязательное с умолчанием UNDO_REGISTRY; сделать обязательным отдельным тикетом вместе с ~32 тестовыми файлами.
+> Noted: [low] deal-fields.ts:95 — проверка удалённого этапа дублирует триггер DL001, мутант не краснеет; deal-fields.ts:79 недостижима через движок.
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 78934 + 29880 = 108814
+> - could not verify: запуск index.ts локально (только typecheck и e2e в CI); STAGE_NOT_IN_PIPELINE и OPERATION_IN_PROGRESS в списке тестами не покрыты.
+
+Code: `apps/api/src/app.ts:232-232` · key lines: 232
+
+```ts
+  undo = UNDO_REGISTRY,
+```
