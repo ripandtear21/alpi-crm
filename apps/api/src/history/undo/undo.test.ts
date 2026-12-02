@@ -448,6 +448,35 @@ describe('движок отката операций', () => {
     })
   })
 
+  describe('откат ключа за период', () => {
+    it('поле, которое ключ менял дважды, возвращается к значению до первого изменения; правка тем же ключом после периода — конфликт', async () => {
+      const key = await createApiKey(h, admin, projectA, fullRoleA)
+      const [twice, after] = (await seedDeals(2)).map((d) => d ?? { id: '', title: '' })
+      const from = new Date(Date.now() - 60_000)
+      for (const title of ['Перша зміна', 'Друга зміна']) {
+        await json<DealView>(await key.api('PATCH', `/v1/deals/${twice?.id}`, { body: { title } }))
+        await json<DealView>(await key.api('PATCH', `/v1/deals/${after?.id}`, { body: { title } }))
+      }
+      const to = new Date()
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      await json<DealView>(
+        await key.api('PATCH', `/v1/deals/${after?.id}`, { body: { title: 'Після періоду' } }),
+      )
+
+      const run = await undo(admin.id, { apiKeyId: key.id, from, to })
+
+      expect((await deal(twice?.id ?? ''))?.title).toBe(twice?.title)
+      expect((await deal(after?.id ?? ''))?.title).toBe('Після періоду')
+      expect(itemsOf(run.items, after?.id ?? '')).toEqual([
+        expect.objectContaining({
+          field: 'title',
+          reason: 'CHANGED_AFTER',
+          laterEdit: expect.objectContaining({ apiKeyId: key.id }),
+        }),
+      ])
+    })
+  })
+
   describe('созданные операцией записи', () => {
     it('созданная ключом сделка, которую потом руками менял человек, не тронута и в отчёте; которую менял только другой ключ — в корзине', async () => {
       // Свой ключ: период захватывает только операции этого теста.
@@ -950,6 +979,44 @@ describe('движок отката операций', () => {
       expect(await jobs()).toEqual(before)
     })
 
+    it('задача history.undo с чужим откатом (в обход движка) не выполняется: ни строк отчёта, ни изменений', async () => {
+      const [d] = await seedDeals(1)
+      const op = await changeDeals(
+        { apiKeyId: keyA.id },
+        [{ dealId: d?.id ?? '', field: 'title', before: d?.title ?? '', after: 'Підробка' }],
+        'api_key_request',
+      )
+      const run = started(await start(projectA, admin.id, { operationId: op ?? '' }))
+      // Другая задача того же инициатора с id этого отката — служебным подключением, мимо движка.
+      const forged = await h.owner
+        .insertInto('bulk_job')
+        .values({
+          project_id: projectA,
+          initiator_id: admin.id,
+          action: HISTORY_UNDO_ACTION,
+          selection: JSON.stringify({ ids: [`deal:${d?.id}`] }),
+          params: JSON.stringify({ undoId: run.undoId }),
+          total: 1,
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      await expect(
+        runBulkJob(h.appDb, actions, { projectId: projectA, bulkJobId: forged.id }),
+      ).rejects.toThrow(/не принадлежит/)
+      // Своя задача отката, но инициатор подменён.
+      await h.owner
+        .updateTable('bulk_job')
+        .set({ initiator_id: head.id })
+        .where('id', '=', run.bulkJobId)
+        .execute()
+      await expect(
+        runBulkJob(h.appDb, actions, { projectId: projectA, bulkJobId: run.bulkJobId }),
+      ).rejects.toThrow(/не принадлежит/)
+      const items = await withProject(h.appDb, projectA, (trx) => undoItems(trx, run.undoId))
+      expect(items).toEqual([])
+      expect((await deal(d?.id ?? ''))?.title).toBe('Підробка')
+    })
+
     it('history_undo_begin() без описания отката или с описанием bulk — отказ 42501, операции нет', async () => {
       const before = await h.owner
         .selectFrom('history_operation')
@@ -985,14 +1052,36 @@ describe('движок отката операций', () => {
         'api_key_request',
       )
       const target = { operationId: op ?? '' }
-      const results = await Promise.all([
-        start(projectA, admin.id, target),
-        start(projectA, admin.id, target),
-      ])
-      expect(results.filter((r) => r.ok)).toHaveLength(1)
-      expect(results.filter((r) => !r.ok)).toEqual([
-        { ok: false, status: 409, code: 'OPERATION_ALREADY_UNDONE' },
-      ])
+      // Первый запуск закончил работу, но транзакция ещё открыта; второй начинается и ждёт.
+      let release = () => {}
+      const gate = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      let marked = () => {}
+      const firstDone = new Promise<void>((resolve) => {
+        marked = resolve
+      })
+      const first = withProject(h.appDb, projectA, async (trx) => {
+        const result = await startUndo(trx, REGISTRY, { actorId: admin.id, target }, enqueue)
+        marked()
+        await gate
+        return result
+      })
+      await firstDone
+      const second = start(projectA, admin.id, target)
+      // Второй ждёт блокировку строки операции (или её пометки), а не видит «ещё не откачена».
+      for (let i = 0; i < 100; i++) {
+        const { rows } = await sql<{ n: number }>`
+          select count(*)::int as n from pg_stat_activity
+          where wait_event_type = 'Lock' and datname = current_database()
+        `.execute(h.owner)
+        if ((rows[0]?.n ?? 0) > 0) break
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      release()
+      const results = await Promise.all([first, second])
+      expect(results[0].ok).toBe(true)
+      expect(results[1]).toEqual({ ok: false, status: 409, code: 'OPERATION_ALREADY_UNDONE' })
       const undos = await h.owner
         .selectFrom('history_operation')
         .select('id')

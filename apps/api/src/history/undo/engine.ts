@@ -41,6 +41,12 @@ import { countItems, type PlannedItem, writeItems } from './report.ts'
 //   данных; откат ещё пишет отчёт и выполняет план в точке сохранения на запись — отказ одной
 //   записи (REFUSED) не останавливает остальные.
 
+/**
+ * Код действия отката в реестре массовых операций. Здесь, а не в action.ts: движок ставит
+ * задачу, action.ts её выполняет.
+ */
+export const HISTORY_UNDO_ACTION = 'history.undo'
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 /**
@@ -665,6 +671,3 @@ export async function executePlan(
   }
   await writeItems(trx, ctx.projectId, ctx.undoId, items)
 }
-
-// Код действия — здесь, а не в action.ts: движок ставит задачу, action.ts её выполняет.
-export const HISTORY_UNDO_ACTION = 'history.undo'
