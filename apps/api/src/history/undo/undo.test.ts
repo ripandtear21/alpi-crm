@@ -13,7 +13,7 @@ import { createApp } from '../../app.ts'
 import type { BulkActionRegistry } from '../../bulk/registry.ts'
 import type { BulkJobSummary } from '../../bulk/routes.ts'
 import { type BulkJobMessage, failBulkJob, runBulkJob } from '../../bulk/runner.ts'
-import { recordChanges } from '../../change-log/record.ts'
+import { type ChangeAuthor, recordChanges } from '../../change-log/record.ts'
 import { DEAL_BULK_REGISTRY } from '../../deals/bulk.ts'
 import type { DealView } from '../../deals/store.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../../testing/api-harness.ts'
@@ -258,6 +258,46 @@ describe('движок отката операций', () => {
       if (id) await closeOperation(trx, { id })
     })
     return id
+  }
+
+  /**
+   * Запрос ключа `apiKeyId` как операция (описание до первой записи, закрытие после) — для
+   * действий, которых у ключа нет в API (корзина сделок): тикеты 04, 05 откатывают и их.
+   */
+  async function keyRequest(
+    apiKeyId: string,
+    body: (trx: Transaction<Database>, author: ChangeAuthor) => Promise<void>,
+  ): Promise<void> {
+    const id = randomUUID()
+    await withProject(h.appDb, projectA, async (trx) => {
+      await describeOperation(trx, { kind: 'api_key_request', id, apiKeyId })
+      await body(trx, { db: trx, projectId: projectA, actorId: null, actorApiKeyId: apiKeyId })
+      await closeOperation(trx, { id })
+    })
+  }
+
+  /** Положить сделку в корзину (`trashed`) или вернуть из неё со строкой истории `deletedAt`. */
+  async function setTrash(
+    trx: Transaction<Database>,
+    author: ChangeAuthor,
+    id: string,
+    trashed: boolean,
+  ): Promise<void> {
+    const before = await trx
+      .selectFrom('deal')
+      .select('deleted_at')
+      .where('id', '=', id)
+      .executeTakeFirstOrThrow()
+    const after = await trx
+      .updateTable('deal')
+      .set({ deleted_at: trashed ? sql`now()` : null })
+      .where('id', '=', id)
+      .returning('deleted_at')
+      .executeTakeFirstOrThrow()
+    const iso = (value: Date | string | null) => (value ? new Date(value).toISOString() : null)
+    await recordChanges(author, { type: 'deal', id }, [
+      { field: 'deletedAt', before: iso(before.deleted_at), after: iso(after.deleted_at) },
+    ])
   }
 
   /** Строка bulk_job закончившейся массовой операции инициатора `initiatorId`. */
@@ -564,6 +604,14 @@ describe('движок отката операций', () => {
           laterEdit: expect.objectContaining({ actorId: head.id }),
         }),
       ])
+      // Время правки в отчёте — время её записи, а не начала её транзакции: не раньше операции.
+      const operation = await h.owner
+        .selectFrom('history_operation')
+        .select('started_at')
+        .where('id', '=', op ?? '')
+        .executeTakeFirstOrThrow()
+      const at = itemsOf(run.items, id)[0]?.laterEdit?.at ?? ''
+      expect(new Date(at).getTime()).toBeGreaterThan(new Date(operation.started_at).getTime())
     })
 
     it('правка человека созданной ключом сделки из транзакции, начатой раньше создания, — CHANGED_AFTER_CREATE, сделка не в корзине', async () => {
@@ -608,6 +656,101 @@ describe('движок отката операций', () => {
           laterEdit: expect.objectContaining({ actorId: head.id }),
         }),
       ])
+    })
+  })
+
+  describe('итог операций уже равен цели', () => {
+    it('ключ в периоде поменял title, положил сделку в корзину и вернул: title вернулся, deletedAt — вернувшееся без восстановления; предпросмотр совпал с итогом', async () => {
+      const key = await createApiKey(h, admin, projectA, fullRoleA)
+      const [target] = (await seedDeals(1)).map((d) => d ?? { id: '', title: '' })
+      const id = target?.id ?? ''
+      const from = new Date(Date.now() - 60_000)
+      await keyRequest(key.id, async (trx, author) => {
+        await trx.updateTable('deal').set({ title: 'Ключ' }).where('id', '=', id).execute()
+        await recordChanges(author, { type: 'deal', id }, [
+          { field: 'title', before: target?.title, after: 'Ключ' },
+        ])
+        await setTrash(trx, author, id, true)
+      })
+      await keyRequest(key.id, (trx, author) => setTrash(trx, author, id, false))
+      const to = new Date(Date.now() + 60_000)
+      const target2 = { apiKeyId: key.id, from, to }
+      const counts = await preview(projectA, admin.id, target2)
+      if (!counts.ok) throw new Error(`предпросмотр: ${counts.code}`)
+
+      const run = await undo(admin.id, target2)
+
+      expect(await deal(id)).toMatchObject({ title: target?.title, deleted_at: null })
+      expect(
+        itemsOf(run.items, id)
+          .map((i) => [i.field, i.outcome, i.reason])
+          .sort(),
+      ).toEqual([
+        ['deletedAt', 'reverted', null],
+        ['title', 'reverted', null],
+      ])
+      expect(run.counts).toEqual(counts.value)
+      // Восстанавливать было нечего: строк истории deletedAt от отката нет.
+      const rows = await h.owner
+        .selectFrom('change_log')
+        .select('field')
+        .where('operation_id', '=', run.undoId)
+        .execute()
+      expect(rows.map((r) => r.field)).toEqual(['title'])
+    })
+
+    it('ключ вернул сделку из корзины и снова удалил: сделка остаётся в корзине, deletedAt — вернувшееся, не «немає прав»; предпросмотр совпал с итогом', async () => {
+      const key = await createApiKey(h, admin, projectA, fullRoleA)
+      const [target] = (await seedDeals(1)).map((d) => d ?? { id: '', title: '' })
+      const id = target?.id ?? ''
+      await noContent(await admin.api('DELETE', `/v1/deals/${id}`, { project: projectA }))
+      const from = new Date()
+      await keyRequest(key.id, (trx, author) => setTrash(trx, author, id, false))
+      await keyRequest(key.id, (trx, author) => setTrash(trx, author, id, true))
+      const to = new Date(Date.now() + 60_000)
+      const target2 = { apiKeyId: key.id, from, to }
+      const counts = await preview(projectA, admin.id, target2)
+      if (!counts.ok) throw new Error(`предпросмотр: ${counts.code}`)
+
+      const run = await undo(admin.id, target2)
+
+      expect((await deal(id))?.deleted_at).not.toBeNull()
+      expect(itemsOf(run.items, id)).toEqual([
+        expect.objectContaining({ field: 'deletedAt', outcome: 'reverted', reason: null }),
+      ])
+      expect(run.counts).toEqual(counts.value)
+    })
+
+    it('поле, которое операции поменяли и вернули к прежнему значению, — вернувшееся без вызова обработчика (строки истории отката нет)', async () => {
+      const [target] = (await seedDeals(1)).map((d) => d ?? { id: '', title: '' })
+      const id = target?.id ?? ''
+      const op = await changeDeals(
+        { apiKeyId: keyA.id },
+        [
+          { dealId: id, field: 'title', before: target?.title ?? null, after: 'Ключ' },
+          { dealId: id, field: 'title', before: 'Ключ', after: target?.title ?? null },
+          { dealId: id, field: 'expectedCloseDate', before: null, after: '2026-12-31' },
+        ],
+        'api_key_request',
+      )
+
+      const run = await undo(admin.id, { operationId: op ?? '' })
+
+      expect(await deal(id)).toMatchObject({ title: target?.title, expected_close_date: null })
+      expect(
+        itemsOf(run.items, id)
+          .map((i) => [i.field, i.outcome])
+          .sort(),
+      ).toEqual([
+        ['expectedCloseDate', 'reverted'],
+        ['title', 'reverted'],
+      ])
+      const rows = await h.owner
+        .selectFrom('change_log')
+        .select('field')
+        .where('operation_id', '=', run.undoId)
+        .execute()
+      expect(rows.map((r) => r.field)).toEqual(['expectedCloseDate'])
     })
   })
 

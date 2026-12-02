@@ -9,26 +9,27 @@ Kind: pr · Epic: crm-history · Ticket: 03 · PR: - · Language: ru
 
 ## 2. Конфликт поля — по истории, в порядке вставки строк
 
-Code: `apps/api/src/history/undo/engine.ts:398-413` · key lines: 405, 410, 412
+Code: `apps/api/src/history/undo/engine.ts:413-429` · key lines: 421, 426, 427, 428
 ```ts
   // Поле → самая поздняя строка другой операции или ручной правки не раньше последней строки
   // откатываемых операций (одна транзакция — одна операция, поэтому равное время — тоже чужое).
   const later = await sql<LaterRow>`
-    select distinct on (c.entity_id, c.field) c.id, c.entity_id, c.field, c.occurred_at,
-      c.actor_id, c.actor_api_key_id, c.actor_intake_source_id
+    select distinct on (c.entity_id, c.field) c.id, c.entity_id, c.field,
+      ${at('c.')} as occurred_at, c.actor_id, c.actor_api_key_id, c.actor_intake_source_id
     from change_log c
     join (
       select entity_id, field, max(${at('')}) as last_at
       from change_log
-      where entity_type = ${type} and entity_id in (${inIds}) and operation_id = ${ops}
+      where entity_type = ${type} and entity_id in (${inIds})
+        and ${anyOf('operation_id', operationIds)}
       group by entity_id, field
     ) t on t.entity_id = c.entity_id and t.field = c.field
     where c.entity_type = ${type} and ${at('c.')} >= t.last_at
-      and (c.operation_id is null or c.operation_id <> all(${[...operationIds]}::uuid[]))
+      and (c.operation_id is null or not ${anyOf('c.operation_id', operationIds)})
     order by c.entity_id, c.field, ${at('c.')} desc
   `.execute(trx)
 ```
-- Что делает: для каждого поля, которое меняли откатываемые операции, находит самую позднюю строку истории другой операции или ручной правки, вставленную не раньше их последней строки. Такое поле не трогается и идёт в отчёт с `CHANGED_AFTER`, автором и временем этой строки. Порядок — по `change_log.recorded_at` (время вставки, `clock_timestamp()`, миграция 0032), а не по `occurred_at`: `occurred_at` — начало транзакции запроса. Правки одной записи упорядочены блокировкой её строки, а откат читает историю после `FOR UPDATE` записи. Список операций — одним параметром-массивом: у отката ключа за период их может быть больше 65535.
+- Что делает: для каждого поля, которое меняли откатываемые операции, находит самую позднюю строку истории другой операции или ручной правки, вставленную не раньше их последней строки. Такое поле не трогается и идёт в отчёт с `CHANGED_AFTER`, автором и временем этой строки (время — тоже вставки строки, как порядок). Порядок — по `change_log.recorded_at` (время вставки, `clock_timestamp()`, миграция 0032), а не по `occurred_at`: `occurred_at` — начало транзакции запроса. Правки одной записи упорядочены блокировкой её строки, а откат читает историю после `FOR UPDATE` записи. Список операций — одним параметром-массивом: у отката ключа за период их может быть больше 65535.
 - Почему здесь: тикет требует «по истории, а не сравнением значений» (решено без владельца — подтвердить). Сравнение во времени идёт в базе: в JS отметки времени теряют микросекунды. Время вставки — находка max-review: правка из транзакции, начатой раньше операции и записанной после неё, по `occurred_at` выглядела бы более ранней, и откат её затирал.
 - Без него: откат перезаписал бы правку человека, другого ключа или источника регистраций. Мутант «условие `>=` → `> now()`» роняет три теста. Тест двух параллельных транзакций (правка начата до операции, записана после неё, пока откат ждёт блокировку строки сделки) красный на мутантах «по `occurred_at`», «значение по умолчанию `now()`» и «без `FOR UPDATE` сделки». Тест 66 001 операции ключа красный на мутантах со списком параметров.
 - Требование: [Done when](../issues/03-undo-engine.md#done-when)
@@ -68,7 +69,7 @@ Code: `apps/api/src/history/undo/engine.ts:162-182` · key lines: 174, 176, 179,
 
 ## 4. Операция отката создаётся при запуске
 
-Code: `apps/api/src/history/undo/engine.ts:614-632` · key lines: 621, 626, 630
+Code: `apps/api/src/history/undo/engine.ts:632-650` · key lines: 639, 644, 648
 ```ts
   await describeOperation(trx, {
     kind: 'undo',
@@ -98,7 +99,7 @@ Code: `apps/api/src/history/undo/engine.ts:614-632` · key lines: 621, 626, 630
 
 ## 5. Запись — в своей точке сохранения; отказ не останавливает остальные
 
-Code: `apps/api/src/history/undo/engine.ts:668-690` · key lines: 671, 677, 679, 686
+Code: `apps/api/src/history/undo/engine.ts:686-708` · key lines: 689, 695, 697, 704
 ```ts
   const handler = registry.get(plan.ref.entityType)
   let items = plan.items
@@ -233,22 +234,50 @@ Code: `packages/db/migrations/0032_history_undo.ts:48-52` · key lines: 51
 - Требование: [Done when](../issues/03-undo-engine.md#done-when)
 - Риски и пробелы test-ов: откат самих значений `custom.<код>` — не в этом тикете.
 
-## 11. Что сознательно не меняли
+## 11. Поле, итог которого уже равен цели
+
+Code: `apps/api/src/history/undo/engine.ts:387-403` · key lines: 388, 394, 401
+```ts
+  const firsts = await sql<{ entity_id: string; field: string; before: unknown; settled: boolean }>`
+    select f.entity_id, f.field, f.before, f.before is not distinct from l.after as settled
+    from (
+      select distinct on (entity_id, field) entity_id, field, before
+      from change_log
+      where entity_type = ${type} and entity_id in (${inIds})
+        and ${anyOf('operation_id', operationIds)}
+      order by entity_id, field, ${at('')}, id
+    ) f
+    join (
+      select distinct on (entity_id, field) entity_id, field, after
+      from change_log
+      where entity_type = ${type} and entity_id in (${inIds})
+        and ${anyOf('operation_id', operationIds)}
+      order by entity_id, field, ${at('')} desc, id desc
+    ) l on l.entity_id = f.entity_id and l.field = f.field
+  `.execute(trx)
+```
+- Что делает: для каждого поля сравнивает `after` последней строки откатываемых операций с `before` первой. Если операции поменяли поле и вернули (title A → B → A, корзина и восстановление), поле в отчёте вернувшееся, а обработчик его не получает и функцию модуля не зовёт. Предпросмотр считает так же.
+- Почему здесь: находка повторного max-review: откат звал `restoreDeal` на живой сделке (409 `NOT_IN_TRASH`), и вся запись уходила в `REFUSED`, хотя предпросмотр обещал вернуть поля. Правило в движке, а не в обработчике: части тикетов 04 и 05 получают только поля, которые действительно надо менять.
+- Без него: запись с таким полем целиком пропускалась, а у обработчиков без отказа появлялась лишняя строка истории «A → A». Тест «поменяли и вернули» ждёт, что строки истории отката у этого поля нет; мутанты «без проверки» и «последняя строка = первая» красные.
+- Требование: [Done when](../issues/03-undo-engine.md#done-when)
+- Риски и пробелы test-ов: сравнение — равенство JSON. Поле, у которого одно и то же состояние записано разными значениями (время удаления в корзину), решает обработчик: основа сделки сверяет «в корзине или нет» с текущим состоянием заблокированной строки (`records.ts:95`). Ключ API не кладёт сделку в корзину через API, поэтому тесты пишут такие запросы ключа прямо в транзакции с описанием операции.
+
+## 12. Что сознательно не меняли
 
 Маршруты отката, поля сделок массовых действий и события (`reason`, `operation.undone`) — тикеты 04–06. `apps/api/src/history/operation.ts` не тронут: `UNDO_WINDOW_DAYS` там повторяет константу из `packages/shared/src/history`. У новых кодов журнала пустое краткое описание на экране журнала; текст — для экранов тикетов 07 и 09.
 
-## 12. Как проверено
+## 13. Как проверено
 
-`pnpm vitest run apps/api/src/history/undo` — exit 0, 26 тестов на настоящем PostgreSQL. `pnpm test` — exit 0, 1452 тестов. `gate fast` (lint, typecheck) — exit 0. 17 мутантов (конфликт, охват, внутреннее действие, `denied`, право администратора, вид в `history_undo_begin`, правка человеком у созданного, право на порцию, сверка задачи и инициатора, слияние, корзина, точка сохранения, срок, повтор, блокировка, первое «было») — все красные. Доработка по проверке PR: ещё 4 мутанта (не снимать `undone_by`, снимать и у завершённой задачи, пробросить ошибку планирования, без отката к точке сохранения `undo_apply`) — все красные. Раунд 2 (max-review): ещё 7 мутантов (старый CHECK поля, конфликт и созданное по `occurred_at`, `recorded_at` по умолчанию `now()`, без `FOR UPDATE` сделки, список операций отдельными параметрами в двух местах) — все красные.
+`pnpm vitest run apps/api/src/history/undo` — exit 0, 30 тестов на настоящем PostgreSQL. `pnpm test` — exit 0, 1456 тестов. `gate fast` (lint, typecheck) — exit 0. 17 мутантов (конфликт, охват, внутреннее действие, `denied`, право администратора, вид в `history_undo_begin`, правка человеком у созданного, право на порцию, сверка задачи и инициатора, слияние, корзина, точка сохранения, срок, повтор, блокировка, первое «было») — все красные. Доработка по проверке PR: ещё 4 мутанта (не снимать `undone_by`, снимать и у завершённой задачи, пробросить ошибку планирования, без отката к точке сохранения `undo_apply`) — все красные. Раунд 2 (max-review): ещё 7 мутантов (старый CHECK поля, конфликт и созданное по `occurred_at`, `recorded_at` по умолчанию `now()`, без `FOR UPDATE` сделки, список операций отдельными параметрами в двух местах) — все красные. Раунд 3 (повторный max-review): ещё 6 мутантов (без правила «итог уже равен цели», последняя строка вместо первой, без сверки корзины в основе сделки, обе правки сразу, 404 как «нет прав», время правки в отчёте по `occurred_at`) — все красные.
 
 ## Проверить себя
 
 1. Почему для отката нужна своя функция базы, если операции тикета 01 создаются сами при первой строке истории?
    - Ответ: при запуске откатываемым операциям ставится `undone_by`, а внешний ключ требует, чтобы строка отката уже существовала. До первой строки истории отката её ещё нет, а вставлять в `history_operation` роль приложения не может.
-   - Строки: `apps/api/src/history/undo/engine.ts:614-632`
+   - Строки: `apps/api/src/history/undo/engine.ts:632-650`
 2. Что получит в отчёте запись, на которой модуль сделок отказал (`OPEN_DEAL_EXISTS`), и что станет с остальными записями порции?
    - Ответ: изменения записи откатятся к точке сохранения, в отчёт она пойдёт целиком с `REFUSED` и этим кодом в `detail`; остальные записи откатываются дальше.
-   - Строки: `apps/api/src/history/undo/engine.ts:668-690`
+   - Строки: `apps/api/src/history/undo/engine.ts:686-708`
 3. Почему правка, сделанная после операции в ту же миллисекунду, всё равно считается конфликтом?
    - Ответ: сравнение `occurred_at >= last_at` делается в базе с микросекундами, а равное время у строк разных транзакций считается чужой правкой: одна транзакция пишет только одну операцию.
    - Строки: `apps/api/src/history/undo/engine.ts:382-397`

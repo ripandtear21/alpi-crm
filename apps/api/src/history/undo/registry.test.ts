@@ -1,11 +1,13 @@
 import type { Database } from '@alpi/db'
 import type { Transaction } from 'kysely'
 import { describe, expect, it } from 'vitest'
+import { refused } from './records.ts'
 import {
   buildUndoRegistry,
   type UndoContext,
   type UndoFieldValue,
   type UndoHandlerPart,
+  UndoRefusal,
   UndoRegistryError,
 } from './registry.ts'
 
@@ -103,5 +105,24 @@ describe('сборка реестра обработчиков отката', ()
         { entityType: 'deal', trash: async () => {} },
       ]),
     ).toThrow(/trash/)
+  })
+})
+
+describe('отказ функции модуля в откате', () => {
+  const codeOf = (outcome: Parameters<typeof refused>[0]) => {
+    try {
+      refused(outcome)
+      return null
+    } catch (error) {
+      expect(error).toBeInstanceOf(UndoRefusal)
+      return (error as UndoRefusal).code
+    }
+  }
+
+  it('403 — нет прав; 404 и 409 — код модуля (охват уже проверен, запись не в том состоянии)', () => {
+    expect(codeOf({ ok: true })).toBeNull()
+    expect(codeOf({ ok: false, status: 403, code: 'PERMISSION_DENIED' })).toBe('PERMISSION_DENIED')
+    expect(codeOf({ ok: false, status: 404, code: 'DEAL_NOT_FOUND' })).toBe('DEAL_NOT_FOUND')
+    expect(codeOf({ ok: false, status: 409, code: 'NOT_IN_TRASH' })).toBe('NOT_IN_TRASH')
   })
 })

@@ -220,7 +220,7 @@ async function resolveTarget(
  * Условие «столбец `column` — один из `ids`» одним параметром-массивом: операций отката ключа за
  * период может быть больше предела параметров запроса PostgreSQL (65535).
  */
-function anyOf(column: 'id' | 'operation_id', ids: readonly string[]) {
+function anyOf(column: string, ids: readonly string[]) {
   return sql<boolean>`${sql.ref(column)} = any(${[...ids]}::uuid[])`
 }
 
@@ -266,7 +266,10 @@ export async function undoContext(
   }
 }
 
-/** Строка истории в плане: более поздняя правка. */
+/**
+ * Строка истории в плане: более поздняя правка. `occurred_at` — время вставки строки
+ * (coalesce(recorded_at, occurred_at)): по нему же упорядочены правки.
+ */
 interface LaterRow {
   id: string
   entity_id: string
@@ -351,9 +354,6 @@ async function planGroup(
   lock: boolean,
 ): Promise<RecordPlan[]> {
   const ids = group.map((r) => r.entityId)
-  // Операций может быть больше предела параметров запроса (65535, откат ключа за период): список —
-  // одним параметром-массивом.
-  const ops = sql`any(${[...operationIds]}::uuid[])`
   const inIds = sql.join(ids)
   const states = await handler.states(trx, ids, { lock })
 
@@ -381,34 +381,50 @@ async function planGroup(
   // recorded_at пуст — берётся occurred_at.
   const at = (alias: string) => sql.raw(`coalesce(${alias}recorded_at, ${alias}occurred_at)`)
 
-  // Поле → значение до первой строки откатываемых операций.
-  const firsts = await sql<{ entity_id: string; field: string; before: unknown }>`
-    select distinct on (entity_id, field) entity_id, field, before
-    from change_log
-    where entity_type = ${type} and entity_id in (${inIds}) and operation_id = ${ops}
-    order by entity_id, field, ${at('')}, id
+  // Поле → значение до первой строки откатываемых операций и «итог операций уже равен ему»:
+  // `after` последней их строки по полю совпадает с `before` первой (поменяли и вернули). Такое
+  // поле возвращать не нужно — обработчик его не получает, в отчёте оно вернувшееся.
+  const firsts = await sql<{ entity_id: string; field: string; before: unknown; settled: boolean }>`
+    select f.entity_id, f.field, f.before, f.before is not distinct from l.after as settled
+    from (
+      select distinct on (entity_id, field) entity_id, field, before
+      from change_log
+      where entity_type = ${type} and entity_id in (${inIds})
+        and ${anyOf('operation_id', operationIds)}
+      order by entity_id, field, ${at('')}, id
+    ) f
+    join (
+      select distinct on (entity_id, field) entity_id, field, after
+      from change_log
+      where entity_type = ${type} and entity_id in (${inIds})
+        and ${anyOf('operation_id', operationIds)}
+      order by entity_id, field, ${at('')} desc, id desc
+    ) l on l.entity_id = f.entity_id and l.field = f.field
   `.execute(trx)
   const targetFields = new Map<string, Map<string, unknown>>()
+  const settled = new Set<string>()
   for (const row of firsts.rows) {
     const fields = targetFields.get(row.entity_id) ?? new Map<string, unknown>()
     fields.set(row.field, row.before)
     targetFields.set(row.entity_id, fields)
+    if (row.settled) settled.add(`${row.entity_id}/${row.field}`)
   }
 
   // Поле → самая поздняя строка другой операции или ручной правки не раньше последней строки
   // откатываемых операций (одна транзакция — одна операция, поэтому равное время — тоже чужое).
   const later = await sql<LaterRow>`
-    select distinct on (c.entity_id, c.field) c.id, c.entity_id, c.field, c.occurred_at,
-      c.actor_id, c.actor_api_key_id, c.actor_intake_source_id
+    select distinct on (c.entity_id, c.field) c.id, c.entity_id, c.field,
+      ${at('c.')} as occurred_at, c.actor_id, c.actor_api_key_id, c.actor_intake_source_id
     from change_log c
     join (
       select entity_id, field, max(${at('')}) as last_at
       from change_log
-      where entity_type = ${type} and entity_id in (${inIds}) and operation_id = ${ops}
+      where entity_type = ${type} and entity_id in (${inIds})
+        and ${anyOf('operation_id', operationIds)}
       group by entity_id, field
     ) t on t.entity_id = c.entity_id and t.field = c.field
     where c.entity_type = ${type} and ${at('c.')} >= t.last_at
-      and (c.operation_id is null or c.operation_id <> all(${[...operationIds]}::uuid[]))
+      and (c.operation_id is null or not ${anyOf('c.operation_id', operationIds)})
     order by c.entity_id, c.field, ${at('c.')} desc
   `.execute(trx)
   const conflicts = new Map<string, Map<string, LaterRow>>()
@@ -424,12 +440,12 @@ async function planGroup(
   const human = new Map<string, LaterRow>()
   if (createdIds.length > 0) {
     const rows = await sql<LaterRow>`
-      select distinct on (c.entity_id) c.id, c.entity_id, c.field, c.occurred_at, c.actor_id,
-        c.actor_api_key_id, c.actor_intake_source_id
+      select distinct on (c.entity_id) c.id, c.entity_id, c.field, ${at('c.')} as occurred_at,
+        c.actor_id, c.actor_api_key_id, c.actor_intake_source_id
       from change_log c
       join history_operation_created h
         on h.entity_type = c.entity_type and h.entity_id = c.entity_id
-          and h.operation_id = ${ops}
+          and ${anyOf('h.operation_id', operationIds)}
       where c.entity_type = ${type} and c.entity_id in (${sql.join(createdIds)})
         and c.actor_id is not null and c.operation_id is null and ${at('c.')} > h.created_at
       order by c.entity_id, ${at('c.')} desc
@@ -507,6 +523,8 @@ async function planGroup(
             laterChangeId: conflict.id,
           }),
         )
+      } else if (settled.has(`${id}/${field}`)) {
+        items.push(item(ref, field, { outcome: 'reverted', reason: null }))
       } else if (!handler.revert || !handler.fields.has(field)) {
         items.push(item(ref, field, { outcome: 'skipped', reason: 'NOT_UNDOABLE' }))
       } else {

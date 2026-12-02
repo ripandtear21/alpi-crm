@@ -23,12 +23,14 @@ import {
 // organizations.ts), с правами того, кто откатывает: отказ функции — отказ записи (UndoRefusal).
 // Поля массовых действий сделок — часть тикета 04, правки человеком у созданного — тикета 05.
 
-/** Отказ функции модуля (Result) → отказ записи: 403 и 404 — нет прав, остальное — код отказа. */
-function refused(outcome: { ok: true } | { ok: false; status: number; code: string }): void {
+/**
+ * Отказ функции модуля (Result) → отказ записи: 403 — нет прав, остальное (и 404) — код отказа.
+ * 404 здесь не «нет прав»: охват и право откатывающего уже проверены (`inScope`), а запись
+ * заблокирована — 404 значит, что запись не в том состоянии (например, уже в корзине).
+ */
+export function refused(outcome: { ok: true } | { ok: false; status: number; code: string }): void {
   if (outcome.ok) return
-  throw new UndoRefusal(
-    outcome.status === 403 || outcome.status === 404 ? 'PERMISSION_DENIED' : outcome.code,
-  )
+  throw new UndoRefusal(outcome.status === 403 ? 'PERMISSION_DENIED' : outcome.code)
 }
 
 function stateOf(row: {
@@ -83,6 +85,14 @@ export const DEAL_UNDO_BASE: UndoHandlerPart = {
   async revert(trx, id, values, ctx) {
     for (const { field, value } of values) {
       if (field !== 'deletedAt') throw new Error(`откат сделки: поле ${field} не из основы`)
+      // Цель — «в корзине или нет», а не время удаления: операция могла вернуть сделку из корзины
+      // и снова удалить (другое время). Строка сделки заблокирована планом (states, FOR UPDATE).
+      const current = await trx
+        .selectFrom('deal')
+        .select('deleted_at')
+        .where('id', '=', id)
+        .executeTakeFirstOrThrow()
+      if ((current.deleted_at === null) === (value === null)) continue
       const deal = dealContext(trx, ctx)
       if (value === null) {
         // Операция положила сделку в корзину — откат возвращает (право «корзина: изменять»).
