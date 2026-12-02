@@ -1,7 +1,8 @@
 # Итоги канбана и списка сделок в гривнах по курсу НБУ
 
 Type: task
-Status: open
+Status: claimed 2026-12-02T21:41Z
+Branch: crm-rates/02
 Blocked by: 01
 Source: .scratch/crm-build/issues/08-payments-epic-scope.md (Ответы владельца (2026-12-02), пункты 3, 4, 5); .scratch/crm-rates/spec.md («Итоги»); .scratch/crm-mvp/issues/09-mvp-screens.md (пункт 3 — подсказка с разбивкой по валютам)
 

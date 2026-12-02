@@ -13,6 +13,7 @@ import {
   type RolePermissions,
   type SavedFilterSummary,
 } from '@alpi/shared'
+import type { DealCurrency } from '../deals-api.ts'
 import {
   type BulkJob,
   type BulkStart,
@@ -117,8 +118,26 @@ export interface FakeListsCall {
   value?: unknown
 }
 
+/** Курсы НБУ подставного API: дата курса и гривен за единицу (тикет crm-rates/02). */
+export interface FakeRates {
+  date: string
+  EUR: number
+  USD: number
+}
+
+/** Итог в гривнах по курсам `rates`, до копеек, — как считает API (deals/board.ts). */
+export function fakeUahTotal(
+  sums: Partial<Record<DealCurrency, number>>,
+  rates: FakeRates,
+): number {
+  const total = (sums.EUR ?? 0) * rates.EUR + (sums.USD ?? 0) * rates.USD + (sums.UAH ?? 0)
+  return Math.round(total * 100) / 100
+}
+
 export interface FakeListsApi extends ListsApi {
   rows: { deals: DealRow[]; contacts: ContactRow[]; organizations: OrganizationRow[] }
+  /** Курсы НБУ для итога сделок; null — курсов нет. */
+  rates: FakeRates | null
   saved: SavedFilterSummary[]
   /** Пользовательские поля всех сущностей (отдаются по сущности, без архивных). */
   customFields: FieldDefinitionSummary[]
@@ -241,6 +260,7 @@ export function fakeListsApi(
     saved: [],
     customFields: [],
     trashItems: [],
+    rates: null,
     calls: [],
     permissions,
     pageSize: 50,
@@ -305,6 +325,27 @@ export function fakeListsApi(
       api.pageSize = size
       api.calls.pop()
       return { count: page.items.length, approximate: false }
+    },
+    async dealTotals(projectId, filter) {
+      const size = api.pageSize
+      api.pageSize = Number.MAX_SAFE_INTEGER
+      const page = await api.page(projectId, 'deals', { filter, sort: 'id:asc' })
+      api.pageSize = size
+      api.calls.pop()
+      const sums: Partial<Record<DealCurrency, number>> = {}
+      for (const row of page.items) {
+        const currency = row.currency as DealCurrency
+        sums[currency] = (sums[currency] ?? 0) + row.amount
+      }
+      const rates = api.rates
+      return rates
+        ? {
+            count: page.items.length,
+            sums,
+            totalUah: fakeUahTotal(sums, rates),
+            rateDate: rates.date,
+          }
+        : { count: page.items.length, sums, rateDate: null }
     },
     async exportCsv(_projectId, entity, query) {
       api.calls.push({ method: 'exportCsv', entity, value: query })

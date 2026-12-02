@@ -19,6 +19,7 @@ import {
   timeKey,
 } from '../filters/page.ts'
 import { loadCardFields } from '../pipelines/card-fields.ts'
+import { type IsoDate, todayIn } from '../rates/dates.ts'
 import { dealInScope, ownerInScope } from './scope.ts'
 import type { DealContext, DealCurrency, DealStatus, DealsErrorCode } from './store.ts'
 
@@ -53,6 +54,11 @@ import type { DealContext, DealCurrency, DealStatus, DealsErrorCode } from './st
 // `GET /v1/pipelines/:id/aggregates` — по каждому этапу воронки число сделок и суммы по каждой
 // валюте отдельно, с тем же охватом и фильтрами (owner, status, archived), что у выдачи, —
 // считает база, а не загруженные карточки. Этап без сделок в ответ не попадает.
+// Итог этапа в гривнах (тикет crm-rates/02) — суммы по валютам × курс НБУ на «сегодня» в
+// часовом поясе проекта; `rateDate` — дата курса, null — курсов нет (тогда итога нет).
+//
+// `GET /v1/deals/totals` (deals/list-routes.ts) — итог списка по всем сделкам фильтра, не по
+// странице: число, суммы по валютам и итог в гривнах тем же расчётом, что у колонки канбана.
 //
 // Охват — как у карточки сделки (deals/scope.ts): ответственный в охвате чтения или общая
 // очередь. Сделки в корзине не показываются никогда. Дополнительное условие WHERE
@@ -90,15 +96,32 @@ export interface BoardDeal {
 /** Страница выдачи `/api/v1` (packages/shared, Page). */
 export type DealsPage = Page<BoardDeal>
 
+/** Суммы по валютам: только валюты, где сделки есть. */
+export type CurrencySums = Partial<Record<DealCurrency, number>>
+
 /** Колонка канбана: число сделок и суммы по валютам (только валюты, где сделки есть). */
 export interface StageAggregate {
   stageId: string
   count: number
-  sums: Partial<Record<DealCurrency, number>>
+  sums: CurrencySums
+  /** Итог в гривнах по курсу НБУ на `rateDate`, до копеек; нет — курсов нет. */
+  totalUah?: number
 }
 
 export interface PipelineAggregates {
   stages: StageAggregate[]
+  /** Дата курса НБУ, по которому посчитан `totalUah` этапов; null — курсов нет. */
+  rateDate: IsoDate | null
+}
+
+/** Итог списка сделок по фильтру (`GET /v1/deals/totals`): все сделки фильтра, не страница. */
+export interface DealTotals {
+  count: number
+  sums: CurrencySums
+  /** Итог в гривнах по курсу НБУ на `rateDate`, до копеек; нет — курсов нет. */
+  totalUah?: number
+  /** Дата курса НБУ; null — курсов нет. */
+  rateDate: IsoDate | null
 }
 
 /** Возможный ответственный для фильтра канбана: участник проекта в охвате пользователя. */
@@ -522,12 +545,31 @@ export async function countDeals(c: Ctx, ctx: DealContext): Promise<Result<ListC
 
 // ---- Агрегаты -------------------------------------------------------------------------------
 
-/** Число и суммы по валютам по этапам воронки `pipelineId` для `filters` и `extra`. */
+/**
+ * «Сегодня» проекта — дата в его часовом поясе (`project.timezone`). Считает обработчик
+ * маршрута и передаёт параметром в итоги: `current_date` базы не используется.
+ */
+export async function projectToday(ctx: Pick<DealContext, 'db' | 'projectId'>): Promise<IsoDate> {
+  const project = await ctx.db
+    .selectFrom('project')
+    .select('timezone')
+    .where('id', '=', ctx.projectId)
+    .executeTakeFirstOrThrow()
+  return todayIn(project.timezone)
+}
+
+/**
+ * Число и суммы по валютам по этапам воронки `pipelineId` для `filters` и `extra`; итог этапа в
+ * гривнах — по курсу НБУ на `today`.
+ */
 export async function pipelineAggregates(
   ctx: DealContext,
   filters: DealFilters,
+  today: IsoDate,
   extra?: DealCondition,
 ): Promise<PipelineAggregates> {
+  // Заглушка до раннего ревью тестов и интерфейса (crm-rates/02): итога в гривнах ещё нет.
+  void today
   // Суммы — в базе (numeric): без ошибок округления дробей двоичных чисел.
   const rows = await ctx.db
     .selectFrom('deal')
@@ -546,14 +588,18 @@ export async function pipelineAggregates(
     stage.sums[row.currency as DealCurrency] = Number(row.sum)
     stages.set(row.stage_id, stage)
   }
-  return { stages: [...stages.values()] }
+  return { stages: [...stages.values()], rateDate: null }
 }
 
-/** `GET /v1/pipelines/:id/aggregates`: воронка проекта (иначе 404) и фильтры запроса. */
+/**
+ * `GET /v1/pipelines/:id/aggregates`: воронка проекта (иначе 404) и фильтры запроса; `today` —
+ * «сегодня» проекта (projectToday).
+ */
 export async function dealAggregates(
   c: Ctx,
   ctx: DealContext,
   pipelineId: string,
+  today: IsoDate,
 ): Promise<Result<PipelineAggregates>> {
   const pipeline = UUID.test(pipelineId)
     ? await ctx.db
@@ -565,7 +611,21 @@ export async function dealAggregates(
   if (!pipeline) return refuse(404, 'PIPELINE_NOT_FOUND')
   const filters = await readFilters(c, ctx)
   if (!filters.ok) return filters
-  return ok(await pipelineAggregates(ctx, { ...filters.value, pipelineId: pipeline.id }))
+  return ok(await pipelineAggregates(ctx, { ...filters.value, pipelineId: pipeline.id }, today))
+}
+
+/**
+ * `GET /v1/deals/totals`: итог списка по фильтрам и охвату выдачи `GET /v1/deals` — число, суммы
+ * по валютам и итог в гривнах по курсу НБУ на `today` (projectToday).
+ */
+export async function dealTotals(
+  c: Ctx,
+  ctx: DealContext,
+  today: IsoDate,
+): Promise<Result<DealTotals>> {
+  // Заглушка до раннего ревью тестов и интерфейса (crm-rates/02).
+  void [c, ctx, today]
+  throw new Error('не реализовано (crm-rates/02)')
 }
 
 // ---- Ответственные --------------------------------------------------------------------------

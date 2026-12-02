@@ -17,7 +17,7 @@ import {
   type OwnerFilter,
   type PipelineAggregates,
 } from './deals-api.ts'
-import { matchesFilter } from './list/fake-lists-api.ts'
+import { type FakeRates, fakeUahTotal, matchesFilter } from './list/fake-lists-api.ts'
 
 // Подставной клиент канбана для тестов: данные в памяти, как их отдаёт API (новые на этапе
 // сверху, страницы по `pageSize` с курсором), и журнал вызовов. `failNext` — следующее действие
@@ -55,6 +55,8 @@ export interface FakeDealsApi extends DealsApi {
   failNext: DealsApiError | null
   pageSize: number
   contacts: ContactOption[]
+  /** Курсы НБУ для итогов колонок (тикет crm-rates/02); null — курсов нет. */
+  rates: FakeRates | null
 }
 
 let counter = 0
@@ -179,6 +181,7 @@ export function fakeDealsApi(deals: BoardDeal[] = []): FakeDealsApi {
     calls: [],
     failNext: null,
     pageSize: 50,
+    rates: null,
     contacts: [
       {
         id: '00000000-0000-4000-9400-000000000002',
@@ -222,7 +225,8 @@ export function fakeDealsApi(deals: BoardDeal[] = []): FakeDealsApi {
       }
     },
     async aggregates(_projectId, pipelineId, owner, filter) {
-      const result: PipelineAggregates = { stages: [] }
+      const rates = api.rates
+      const result: PipelineAggregates = { stages: [], rateDate: rates?.date ?? null }
       for (const deal of api.deals) {
         if (deal.pipelineId !== pipelineId || !matches(deal, owner, filter)) continue
         let stage = result.stages.find((s) => s.stageId === deal.stageId)
@@ -233,6 +237,9 @@ export function fakeDealsApi(deals: BoardDeal[] = []): FakeDealsApi {
         stage.count += 1
         const currency: DealCurrency = deal.currency
         stage.sums[currency] = (stage.sums[currency] ?? 0) + deal.amount
+      }
+      if (rates) {
+        for (const stage of result.stages) stage.totalUah = fakeUahTotal(stage.sums, rates)
       }
       return result
     },

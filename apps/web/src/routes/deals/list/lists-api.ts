@@ -13,6 +13,7 @@ import type {
 } from '@alpi/shared'
 import { readPage } from '@alpi/shared'
 import { projectHeaders } from '../../../components/project-switcher/projects-api.ts'
+import type { DealCurrency } from '../deals-api.ts'
 import type { CustomValues } from './custom-values.ts'
 
 // Запросы списков сделок, контактов и организаций (тикет crm-deals/12) к API: страницы с
@@ -157,6 +158,17 @@ export class ListsApiError extends Error {
   }
 }
 
+/** Итог списка сделок по фильтру (`GET /api/v1/deals/totals`, тикет crm-rates/02). */
+export interface DealTotals {
+  /** Все сделки фильтра, не только загруженная страница. */
+  count: number
+  sums: Partial<Record<DealCurrency, number>>
+  /** Итог в гривнах по курсу НБУ на `rateDate`; нет — курсов нет. */
+  totalUah?: number
+  /** Дата курса НБУ (ГГГГ-ММ-ДД); null — курсов нет. */
+  rateDate: string | null
+}
+
 export interface ListsApi {
   access(projectId: string): Promise<ProjectAccess>
   pipelines(projectId: string): Promise<PipelineSummary[]>
@@ -170,6 +182,8 @@ export interface ListsApi {
     query: ListQuery,
   ): Promise<ListPage<ListRows[E]>>
   count(projectId: string, entity: FilterEntity, filter: FilterGroup): Promise<ListCount>
+  /** Итог сделок по фильтру: число, суммы по валютам и итог в гривнах по курсу НБУ. */
+  dealTotals(projectId: string, filter: FilterGroup): Promise<DealTotals>
   exportCsv(projectId: string, entity: FilterEntity, query: ExportQuery): Promise<Blob>
   savedFilters(projectId: string, entity: FilterEntity): Promise<SavedFilterSummary[]>
   saveFilter(projectId: string, input: SaveFilterInput): Promise<SavedFilterSummary>
@@ -294,6 +308,8 @@ export function createListsApi(fetchImpl: typeof fetch = (...args) => fetch(...a
       ),
     count: (projectId, entity, filter) =>
       json(projectId, 'GET', `${COUNT_PATH[entity]}?${search(listParams(entity, filter))}`),
+    dealTotals: (projectId, filter) =>
+      json(projectId, 'GET', `/deals/totals?${search(listParams('deals', filter))}`),
     exportCsv: async (projectId, entity, { filter, sort, columns, lang }) =>
       (
         await request(

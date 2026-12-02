@@ -104,6 +104,61 @@ describe('канбан воронки', () => {
     expect(within(column('Оплата')).getByText('Угод немає.')).toBeTruthy()
   })
 
+  describe('итог колонки в гривнах (тикет crm-rates/02)', () => {
+    const deals = () => [
+      fakeDeal({ title: 'Євро', amount: 100, currency: 'EUR' }),
+      fakeDeal({ title: 'Долар', amount: 20, currency: 'USD' }),
+      fakeDeal({ title: 'Гривня', amount: 250, currency: 'UAH' }),
+      fakeDeal({ title: 'Контакт євро', amount: 10, currency: 'EUR', stageId: STAGE_CONTACT }),
+    ]
+    const head = (name: string) => column(name).querySelector('header') as HTMLElement
+
+    it('шапка: «≈ N ₴», подсказка — суммы по валютам и дата курса НБУ', async () => {
+      const api = fakeDealsApi(deals())
+      api.rates = { date: '2026-11-27', EUR: 45.5, USD: 41.25 }
+      await renderKanban({ api })
+      // 100 × 45.5 + 20 × 41.25 + 250 = 5625.
+      await waitFor(() => expect(head('Новий лід').textContent).toMatch(/≈\s*5\s625\s*₴/))
+      const total = within(head('Новий лід')).getByTitle(/курс НБУ на 27\.11\.2026/)
+      expect(total.textContent).toMatch(/≈\s*5\s625\s*₴/)
+      expect(total.getAttribute('title')).toMatch(/100\s*€/)
+      expect(total.getAttribute('title')).toMatch(/20\s*\$/)
+      expect(total.getAttribute('title')).toMatch(/250\s*₴/)
+      expect(head('Новий лід').textContent).not.toMatch(/недоступний/)
+      // 10 × 45.5 = 455.
+      expect(head('Контакт').textContent).toMatch(/≈\s*455\s*₴/)
+      expect(within(column('Оплата')).getByText('сум немає')).toBeTruthy()
+    })
+
+    it('без курса: суммы по валютам и пометка «курс НБУ недоступний»', async () => {
+      await renderKanban({ deals: deals() })
+      await waitFor(() => expect(head('Новий лід').textContent).toMatch(/Новий лід\s*3/))
+      const text = head('Новий лід').textContent ?? ''
+      expect(text).toMatch(/100[^0-9]*€/)
+      expect(text).toMatch(/20[^0-9]*\$/)
+      expect(text).toMatch(/250[^0-9]*₴/)
+      expect(text).toMatch(/курс НБУ недоступний/)
+      expect(text).not.toMatch(/≈/)
+    })
+
+    it('по-русски: подсказка и пометка переведены', async () => {
+      const api = fakeDealsApi(deals())
+      api.rates = { date: '2026-11-27', EUR: 45.5, USD: 41.25 }
+      await renderKanban({ api, language: 'ru' })
+      const region = await screen.findByRole('region', { name: 'Этап Новий лід' })
+      const header = region.querySelector('header') as HTMLElement
+      await waitFor(() =>
+        expect(within(header).getByTitle(/курс НБУ на 27\.11\.2026/)).toBeTruthy(),
+      )
+      cleanup()
+      await renderKanban({ deals: deals(), language: 'ru' })
+      const bare = await screen.findByRole('region', { name: 'Этап Новий лід' })
+      await waitFor(() =>
+        expect(bare.querySelector('header')?.textContent).toMatch(/курс НБУ недоступен/),
+      )
+    })
+  })
+
   it('перетаскивание в другую колонку вызывает смену этапа', async () => {
     const deal = fakeDeal({ title: 'Ірина — вебінар' })
     const api = await renderKanban({ deals: [deal] })

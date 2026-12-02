@@ -1,9 +1,9 @@
 import { sql } from 'kysely'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createApp } from '../app.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
 import { problemFields, requiredErrors } from '../testing/problem.ts'
-import type { BoardDeal, DealOwner, DealsPage, PipelineAggregates } from './board.ts'
+import type { BoardDeal, DealOwner, DealsPage, DealTotals, PipelineAggregates } from './board.ts'
 import type { StageRequirements, StageTarget } from './stage-requirements.ts'
 
 // Канбан (тикет crm-deals/11): выдача сделок этапа с курсором, агрегаты колонок, точка
@@ -237,6 +237,167 @@ describe('канбан: выдача, агрегаты, требования э�
       expect((await get(outsider, `/v1/deals?pipeline=${pipeline.id}`)).status).toBe(403)
       expect((await get(admin, `/v1/pipelines/${pipeline.id}/aggregates?owner=`)).status).toBe(400)
       expect((await get(admin, '/v1/pipelines/not-a-uuid/aggregates')).status).toBe(404)
+    })
+  })
+
+  // Итоги в гривнах по курсу НБУ (тикет crm-rates/02). «Сегодня» API считает по часам процесса
+  // в часовом поясе проекта (Europe/Kyiv): тест подменяет только Date, остальные таймеры
+  // настоящие. Курсы — выдуманные, в 2024 году: другие тесты файла их не задевают.
+  describe('итоги в гривнах', () => {
+    let pipeline: Pipeline
+
+    /** Запрос «в момент» `now` (ISO, UTC): подменяются только часы Date. */
+    async function at<T>(now: string, run: () => Promise<T>): Promise<T> {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      vi.setSystemTime(new Date(now))
+      try {
+        return await run()
+      } finally {
+        vi.useRealTimers()
+      }
+    }
+
+    const aggregatesAt = (user: SignedInUser, now: string) =>
+      at(now, async () =>
+        json<PipelineAggregates>(await get(user, `/v1/pipelines/${pipeline.id}/aggregates`)),
+      )
+
+    /** Итог списка по фильтру «этап = stage, статус = открыта» — как колонка канбана. */
+    const totalsAt = (user: SignedInUser, now: string, stage: string) =>
+      at(now, async () => {
+        const filter = JSON.stringify({
+          and: [
+            { field: 'stage', op: 'eq', value: stage },
+            { field: 'status', op: 'eq', value: 'open' },
+          ],
+        })
+        return json<DealTotals>(
+          await get(
+            user,
+            `/v1/deals/totals?status=any&archived=any&filter=${encodeURIComponent(filter)}`,
+          ),
+        )
+      })
+
+    // 2024-03-14 — четверг, 15 — пятница, 16–17 — выходные, 18 — понедельник.
+    // Полдень по Киеву (UTC+2 до 31 марта).
+    const FRIDAY_NOON = '2024-03-15T10:00:00Z'
+    const SATURDAY_NOON = '2024-03-16T10:00:00Z'
+    // Воскресенье 23:30 по UTC — уже понедельник 01:30 по Киеву.
+    const MONDAY_IN_KYIV = '2024-03-17T23:30:00Z'
+    // До первой строки курсов.
+    const BEFORE_RATES = '2024-01-01T10:00:00Z'
+
+    beforeAll(async () => {
+      pipeline = await createPipeline(projectA)
+      const [r1 = '', r2 = ''] = pipeline.stages
+      await seed(projectA, pipeline, [
+        { stage: r1, amount: 1000.1, currency: 'EUR' },
+        { stage: r1, amount: 250, currency: 'EUR', owner: manager.id },
+        { stage: r1, amount: 300.5, currency: 'USD', owner: manager.id },
+        { stage: r1, amount: 1234.56, currency: 'UAH', owner: null },
+        { stage: r1, amount: 99.99, currency: 'USD', owner: colleague.id },
+        { stage: r1, amount: 5000, currency: 'EUR', owner: manager.id, status: 'won' },
+        { stage: r2, amount: 10, currency: 'EUR', owner: manager.id },
+      ])
+      await h.owner
+        .insertInto('exchange_rate')
+        .values([
+          { rate_date: '2024-03-14', currency: 'EUR', rate: 40 },
+          { rate_date: '2024-03-14', currency: 'USD', rate: 37 },
+          { rate_date: '2024-03-15', currency: 'EUR', rate: 41.234567 },
+          { rate_date: '2024-03-15', currency: 'USD', rate: 38.123456 },
+          { rate_date: '2024-03-18', currency: 'EUR', rate: 42.5 },
+          { rate_date: '2024-03-18', currency: 'USD', rate: 39.5 },
+        ])
+        .execute()
+    })
+
+    it('этап с EUR, USD и UAH: totalUah — сумма по курсам, sums прежние, rateDate — дата курса', async () => {
+      const [r1 = '', r2 = ''] = pipeline.stages
+      const aggregates = await aggregatesAt(admin, FRIDAY_NOON)
+      expect(aggregates.rateDate).toBe('2024-03-15')
+      const stages = new Map(aggregates.stages.map((s) => [s.stageId, s]))
+      // 1250.10 × 41.234567 + 400.49 × 38.123456 + 1234.56 = 68049.95510014.
+      expect(stages.get(r1)).toEqual({
+        stageId: r1,
+        count: 5,
+        sums: { EUR: 1250.1, UAH: 1234.56, USD: 400.49 },
+        totalUah: 68049.96,
+      })
+      expect(stages.get(r2)).toEqual({ stageId: r2, count: 1, sums: { EUR: 10 }, totalUah: 412.35 })
+    })
+
+    it('«сегодня» — суббота: итог по курсу пятницы; день — по часовому поясу проекта', async () => {
+      const saturday = await aggregatesAt(admin, SATURDAY_NOON)
+      expect(saturday.rateDate).toBe('2024-03-15')
+      expect(saturday.stages.find((s) => s.stageId === pipeline.stages[0])?.totalUah).toBe(68049.96)
+      // По UTC ещё воскресенье (курс пятницы), по Киеву — понедельник: курс понедельника.
+      // 1250.10 × 42.5 + 400.49 × 39.5 + 1234.56 = 70183.165 — копейки округляются вверх.
+      const monday = await aggregatesAt(admin, MONDAY_IN_KYIV)
+      expect(monday.rateDate).toBe('2024-03-18')
+      expect(monday.stages.find((s) => s.stageId === pipeline.stages[0])?.totalUah).toBe(70183.17)
+    })
+
+    it('курсов нет: totalUah нет, rateDate null, ответ 200, суммы по валютам на месте', async () => {
+      const [r1 = ''] = pipeline.stages
+      const aggregates = await aggregatesAt(admin, BEFORE_RATES)
+      expect(aggregates.rateDate).toBeNull()
+      expect(aggregates.stages.find((s) => s.stageId === r1)).toEqual({
+        stageId: r1,
+        count: 5,
+        sums: { EUR: 1250.1, UAH: 1234.56, USD: 400.49 },
+      })
+      const totals = await totalsAt(admin, BEFORE_RATES, r1)
+      expect(totals).toEqual({
+        count: 5,
+        sums: { EUR: 1250.1, UAH: 1234.56, USD: 400.49 },
+        rateDate: null,
+      })
+    })
+
+    it('итог списка совпадает с колонкой канбана того же этапа и фильтра', async () => {
+      const [r1 = ''] = pipeline.stages
+      const column = (await aggregatesAt(admin, FRIDAY_NOON)).stages.find((s) => s.stageId === r1)
+      const totals = await totalsAt(admin, FRIDAY_NOON, r1)
+      expect(totals).toEqual({
+        count: column?.count,
+        sums: column?.sums,
+        totalUah: column?.totalUah,
+        rateDate: '2024-03-15',
+      })
+      expect(totals.totalUah).toBe(68049.96)
+    })
+
+    it('менеджер «свои»: сделки коллеги в итог списка не входят', async () => {
+      const [r1 = ''] = pipeline.stages
+      // Свои (EUR 250, USD 300.5) и общая очередь (UAH 1234.56); USD 99.99 коллеги — нет.
+      // 250 × 41.234567 + 300.5 × 38.123456 + 1234.56 = 22999.300278.
+      const totals = await totalsAt(manager, FRIDAY_NOON, r1)
+      expect(totals).toEqual({
+        count: 3,
+        sums: { EUR: 250, UAH: 1234.56, USD: 300.5 },
+        totalUah: 22999.3,
+        rateDate: '2024-03-15',
+      })
+      const column = (await aggregatesAt(manager, FRIDAY_NOON)).stages.find((s) => s.stageId === r1)
+      expect(column?.totalUah).toBe(22999.3)
+    })
+
+    it('итог списка: без права на сделки — 403, неверный фильтр — 400', async () => {
+      const outsider = await h.signIn()
+      const { id: roleId } = await h.owner
+        .insertInto('role')
+        .values({ project_id: projectA, name: 'Без прав итогів', permissions: '{}' })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      await h.owner
+        .insertInto('project_member')
+        .values({ project_id: projectA, user_id: outsider.id, role_id: roleId })
+        .execute()
+      expect((await get(outsider, '/v1/deals/totals')).status).toBe(403)
+      expect((await get(admin, '/v1/deals/totals?owner=')).status).toBe(400)
+      expect((await get(admin, '/v1/deals/totals?filter=nope')).status).toBe(400)
     })
   })
 

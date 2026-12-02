@@ -46,7 +46,7 @@ import {
 import { mergedRefusal } from '../merge/merged.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { inSavepoint, sqlState } from '../roles/roles.ts'
-import { dealAggregates, dealOwners, listDeals } from './board.ts'
+import { dealAggregates, dealOwners, listDeals, projectToday } from './board.ts'
 import { addLine, productsTotalChange, removeLine, updateLine } from './lines.ts'
 import {
   archiveRoute,
@@ -1435,11 +1435,18 @@ export function dealsRoutes({
   return app
 }
 
-/** Агрегаты колонок канбана: `/v1/pipelines/:id/aggregates` (монтируется рядом с воронками). */
+/**
+ * Агрегаты колонок канбана: `/v1/pipelines/:id/aggregates` (монтируется рядом с воронками).
+ * Маршрут только для сессии (без apiKeyRoute) и вне описания OpenAPI; «сегодня» для курса НБУ —
+ * дата в часовом поясе проекта (тикет crm-rates/02).
+ */
 export function pipelineAggregatesRoutes() {
   return new Hono<PermissionsEnv>().get(
     '/:id/aggregates',
     requirePermission('deals', 'view'),
-    async (c) => respond(c, await dealAggregates(c, await dealContext(c), c.req.param('id'))),
+    async (c) => {
+      const ctx = await dealContext(c)
+      return respond(c, await dealAggregates(c, ctx, c.req.param('id'), await projectToday(ctx)))
+    },
   )
 }
