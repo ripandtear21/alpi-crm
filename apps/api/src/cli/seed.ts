@@ -12,7 +12,9 @@
 // crm-history (тикет crm-history/08): массовые операции (свежие и старше 30 дней), выполненный
 // откат, тестовый ключ API «Автоматизація (тестові дані)» и серия его запросов за последние сутки — через
 // исполнитель массовых операций, движок отката и запросы ключа к приложению (createApp); секрет
-// ключа — только в том же файле.
+// ключа — только в том же файле. Курсы эпика crm-rates (тикет crm-rates/03): выдуманные EUR и USD
+// за последние 30 дней без выходных, `source = 'seed'`, только на даты без курса; в сеть seed не
+// ходит, `--reset` удаляет только строки 'seed' (seed/rates.ts).
 // На проде не запускается: NODE_ENV=production — отказ; нелокальная база — только с
 // --allow-remote.
 import { realpathSync } from 'node:fs'
@@ -26,11 +28,13 @@ import { readApiEnv } from '../config.ts'
 import { DUPLICATE_SCAN_QUEUE } from '../duplicates/queue.ts'
 import { WEBHOOK_FANOUT_QUEUE } from '../events/queue.ts'
 import { startEventQueue } from '../jobs/jobs.ts'
+import { todayIn } from '../rates/dates.ts'
 import { drainSeedJobs } from '../seed/drain.ts'
 import { SEED_API_KEY_NAME } from '../seed/history-plan.ts'
 import { writeHistory } from '../seed/history-store.ts'
 import { writeIntake } from '../seed/intake-store.ts'
 import { buildSeedPlan } from '../seed/plan.ts'
+import { planSeedRates, resetSeedRates, writeSeedRates } from '../seed/rates.ts'
 import { findSeedProject, resetProjects, writeProject } from '../seed/store.ts'
 import {
   type ApiKeySecret,
@@ -212,7 +216,9 @@ export async function runSeed(deps: SeedDeps, args: string[]): Promise<number> {
       credentialsFile,
       apiKeys.filter((k) => keptKeys.has(k.apiKeyId)),
     )
+    const rates = await resetSeedRates(deps.serviceDb)
     const d = projects.deleted
+    out.log(`Удалено тестовых курсов НБУ: ${rates}`)
     out.log(
       `Удалено: сделок ${d.deals}, контактов ${d.contacts}, организаций ${d.organizations}, товаров ${d.products}, пользователей ${users.deleted.length}`,
     )
@@ -244,6 +250,13 @@ export async function runSeed(deps: SeedDeps, args: string[]): Promise<number> {
     out.error(`seed не запущен: ${(error as Error).message}`)
     return 1
   }
+
+  // Курсы — по «сегодня» Киева (часовой пояс проектов seed): итоги в гривнах работают сразу.
+  const rates = await writeSeedRates(
+    deps.serviceDb,
+    planSeedRates(todayIn('Europe/Kyiv', deps.now ?? new Date())),
+  )
+  out.log(`Тестовые курсы НБУ (EUR, USD): создано ${rates}`)
 
   const users = await ensureUsers(
     deps.serviceDb,
