@@ -155,3 +155,10 @@ Code: `apps/api/src/notes/openapi.ts:86-95` · key lines: 92
 3. Что увидит владелец в журнале контакта, если API начнёт писать новое поле?
    - Ответ: имя поля API как есть: подписи есть только у полей из `KNOWN_FIELDS`.
    - Строки: `apps/web/src/components/timeline/timeline.tsx:354-392`
+
+## 8. Что нашёл review и что осталось
+
+> VERIFIED
+> Consider: [low] timeline.tsx:369 — телефон в журнале как в базе; решение за владельцем
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 101472

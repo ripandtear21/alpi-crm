@@ -1,7 +1,8 @@
 # Полировка после ручной приёмки crm-intake, crm-api и crm-history
 
 Type: task
-Status: claimed 2026-12-02T13:40Z
+Status: done 2026-12-02T14:21Z
+PR: #80
 Branch: crm-build/16
 Blocked by: None — can start immediately
 Source: замечания владельца при ручной приёмке 2026-12-02 (crm-intake/11, crm-api/08, crm-history/10, пункт 5); приёмку прошёл управляющий по поручению владельца, владелец подтвердил её в сессии 2026-12-02; решение владельца 2026-12-02 — полировку взять в работу
@@ -28,11 +29,15 @@ Source: замечания владельца при ручной приёмке
 
 - [ ] «Журнал змін» контакта не показывает технических имён полей; тест компонента это проверяет.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/timeline/timeline.test.tsx` exit 0 · mac - · 30a590ab3e72046dea1280b0bdc9467b188e9e8f
+  - evidence: review pass · PR #80 · - - · 350ed0570155a2c20531e2c9ca05d35ba6541f19
 - [ ] Отчёт отката показывает названия записей; тест проверяет название и запасной короткий id для удалённой записи.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/routes.test.ts apps/web/src/routes/settings/history/history-page.test.tsx` exit 0; `pnpm e2e e2e/crm-history-acceptance.spec.ts` exit 0 · mac - · 30a590ab3e72046dea1280b0bdc9467b188e9e8f
+  - evidence: review pass · PR #80 · - - · 350ed0570155a2c20531e2c9ca05d35ba6541f19
 - [ ] Описание OpenAPI говорит, что `amount` — число, и где создавать заметки ключом API.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/api-key.test.ts -t "описание OpenAPI"` exit 0 · mac - · 30a590ab3e72046dea1280b0bdc9467b188e9e8f
+  - evidence: review pass · PR #80 · - - · 350ed0570155a2c20531e2c9ca05d35ba6541f19
 - [ ] `pnpm verify` зелёный.
   - evidence: test-run pass · `pnpm verify` exit 0 · mac - · 30a590ab3e72046dea1280b0bdc9467b188e9e8f
+  - evidence: review pass · PR #80 · - - · 350ed0570155a2c20531e2c9ca05d35ba6541f19
 
 ## Результат
