@@ -48,7 +48,8 @@
     "entity": {
       "deal": "Угоди",
       "contact": "Контакти",
-      "registration": "Реєстрації"
+      "registration": "Реєстрації",
+      "operation": "Операції"
     },
     "required": "Обов’язкове поле.",
     "noTypes": "Оберіть хоча б один тип подій.",

@@ -1,7 +1,8 @@
 # События отката для внешней автоматизации
 
 Type: task
-Status: open
+Status: claimed 2026-12-02T04:51Z
+Branch: crm-history/06
 Blocked by: 03
 Source: .scratch/crm-build/issues/15-history-undo-epic-scope.md (Ответы владельца (2026-12-02), пункт 8); docs/adr/0004-dostavka-sobytiy-vebhukami.md; .scratch/crm-history/spec.md («API и события»)
 

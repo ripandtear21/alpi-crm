@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { createServer, type IncomingHttpHeaders, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { withProject } from '@alpi/db'
@@ -17,6 +17,7 @@ import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/
 import { problemOf } from '../testing/problem.ts'
 import { NO_TRASH_PURGERS } from '../trash/purge.ts'
 import type { WebhookDeliveryOptions } from './deliver.ts'
+import { emitEvent } from './emit.ts'
 import { fanoutEvent } from './fanout.ts'
 import type { HostLookup } from './ssrf.ts'
 
@@ -274,6 +275,41 @@ describe('доставка событий', () => {
       { project: projectB },
     )
     expect(foreign.status).toBe(404)
+  })
+
+  it('адрес, подписанный на operation.undone (тикет crm-history/06), получает его доставкой с подписью; адрес на deal.unarchived — нет', async () => {
+    const undone = await endpoint('/sub-undone', ['operation.undone'])
+    const deals = await endpoint('/sub-undone-deals', ['deal.unarchived'])
+    const undoId = randomUUID()
+    const operationId = randomUUID()
+    const eventId = await withProject(h.appDb, projectA, (trx) =>
+      emitEvent({ db: trx, projectId: projectA, actorId: admin.id }, 'operation.undone', {
+        undo_id: undoId,
+        operation_id: operationId,
+        kind: 'bulk',
+        api_key_id: null,
+        period_from: null,
+        period_to: null,
+        reverted: 10,
+        skipped: 0,
+      }),
+    )
+
+    await until(() => expect(requestsTo('/sub-undone')).toHaveLength(1))
+    const [request] = requestsTo('/sub-undone')
+    if (!request) throw new Error('нет запроса')
+    expect(request.headers['webhook-id']).toBe(eventId)
+    const payload = new Webhook(undone.secret).verify(request.body, signatureHeaders(request))
+    expect(payload).toMatchObject({
+      type: 'operation.undone',
+      data: { event_id: eventId, undo_id: undoId, operation_id: operationId, reverted: 10 },
+    })
+    await until(async () => {
+      const [row] = await deliveries(undone.endpoint.id)
+      expect(row).toMatchObject({ event_id: eventId, state: 'succeeded', attempts: 1 })
+    })
+    expect(await deliveries(deals.endpoint.id)).toEqual([])
+    expect(requestsTo('/sub-undone-deals')).toEqual([])
   })
 
   it('отключённый адрес не получает ничего, его ожидающие доставки — cancelled', async () => {

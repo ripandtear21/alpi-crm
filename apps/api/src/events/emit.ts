@@ -1,13 +1,16 @@
 import { randomUUID } from 'node:crypto'
+import type { Database } from '@alpi/db'
 import {
   EVENT_CATALOG,
   EVENT_ID_PREFIX,
   type EventActor,
   type EventBody,
   type EventFacts,
+  type EventReason,
   type EventType,
   eventBodyProblem,
 } from '@alpi/shared'
+import type { Kysely } from 'kysely'
 import type { ChangeAuthor } from '../change-log/record.ts'
 import { enqueueFanout } from './queue.ts'
 
@@ -37,8 +40,18 @@ export function eventActor(author: ChangeAuthor): EventActor {
 }
 
 /**
+ * Причина изменения по операции истории текущей транзакции `db` (тикет crm-history/06):
+ * операция вида `undo` — `{ type: 'undo', operation_id, undo_id }`, иначе null (поля `reason` в
+ * событии нет).
+ */
+export async function undoReason(_db: Kysely<Database>): Promise<EventReason | null> {
+  throw new Error('undoReason: не сделано (тикет crm-history/06)')
+}
+
+/**
  * Пишет событие `type` с фактами `facts` транзакцией `author.db` проекта `author.projectId` и
- * ставит его рассылку в очередь. Возвращает id события.
+ * ставит его рассылку в очередь. Событие, записанное откатом, получает в `data` поле `reason`
+ * (undoReason). Возвращает id события.
  */
 export async function emitEvent<T extends EventType>(
   author: ChangeAuthor,
