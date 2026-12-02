@@ -1,7 +1,8 @@
 # Приёмка: регистрация, повтор, просмотр, слияние с откатом и объединение с экрана «Дублі»
 
 Type: task
-Status: claimed 2026-12-01T23:15Z
+Status: done 2026-12-02T00:22Z
+PR: #52
 Branch: crm-intake/11
 Blocked by: 01, 02, 03, 04, 05, 06, 07, 08, 09, 10
 Source: .scratch/crm-build/issues/07-intake-epic-scope.md (Ответы владельца, пункты 21, 35); .scratch/crm-intake/spec.md («Приёмка владельцем»); .scratch/crm-api/issues/08-acceptance-e2e.md (образец)
@@ -39,15 +40,20 @@ Source: .scratch/crm-build/issues/07-intake-epic-scope.md (Ответы влад
 
 - [ ] Автотест проходит локально все 11 шагов; вывод с кодом выхода приложен к отчёту.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/acceptance/crm-intake.acceptance.test.ts` exit 0 · mac - · c84070b37748676191c4e2c13388c07fda3ae5d4
+  - evidence: review pass · PR #52 · - - · ac72ccfaca53fd00bf96a43ca5a4b8071372acbf
 - [ ] `pnpm e2e` проходит прогон экранов локально; вывод с кодом выхода приложен к отчёту.
   - evidence: test-run pass · `pnpm e2e` exit 0 (26 passed, из них 5 проекта crm-intake) · mac - · 247570d87aa72e4b6bd6c7486684af031bf612f4
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/46776479685 · ci - · ac72ccfaca53fd00bf96a43ca5a4b8071372acbf
 - [ ] Тест падает, если сломать защиту: если убрать уникальность `event_id` в пределах источника, шаг 3 становится красным; если откат не возвращает сделки, шаг 9 становится красным (проверено один раз, результат записан в отчёт).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/acceptance/crm-intake.acceptance.test.ts` на двух мутантах exit 1 (шаг 3 и шаг 9 красные) · mac - · c84070b37748676191c4e2c13388c07fda3ae5d4
+  - evidence: review pass · PR #52 · - - · ac72ccfaca53fd00bf96a43ca5a4b8071372acbf
 - [ ] Задание CI зелёное на ветке (ссылка на запуск).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/46776479685 · ci - · ac72ccfaca53fd00bf96a43ca5a4b8071372acbf
 - [ ] (manual) Владелец прошёл сценарий руками на `pnpm seed` с регистрацией через `curl` или n8n и подтвердил приёмку (отметка с датой в этом тикете).
 - [ ] `pnpm verify` зелёный.
   - evidence: test-run pass · `pnpm verify` exit 0 · mac - · c84070b37748676191c4e2c13388c07fda3ae5d4
   - evidence: test-run pass · `pnpm verify` exit 0 · mac - · 247570d87aa72e4b6bd6c7486684af031bf612f4
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/46776479685 · ci - · ac72ccfaca53fd00bf96a43ca5a4b8071372acbf
 
 ## Результат
 

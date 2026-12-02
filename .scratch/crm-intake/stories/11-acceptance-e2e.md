@@ -241,3 +241,11 @@ Code: `playwright.config.ts:54-61` · key lines: 58, 59
 3. Почему тестовый источник ходит по HTTP, а не через `app.request`?
    - Ответ: так он ведёт себя как n8n — сетевой запрос с одним заголовком ключа. И тот же модуль работает в e2e через прокси стенда.
    - Строки: `apps/api/src/acceptance/intake-source.ts:47-61`
+
+## 11. Что нашёл review и что осталось
+
+> VERIFIED; debt: строки evidence пунктов 1, 3 и первая строка пункта 6 Done when в .scratch/crm-intake/issues/11-acceptance-e2e.md ссылаются на c84070b, которого после rebase нет в ветке (код тот же, что в 5370027)
+> Noted: [low] debt: хеш c84070b в evidence пунктов 1, 3, 6 — заменить на 5370027
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 97072
+> could not verify: pnpm e2e локально не перезапускался на ac72ccf — опора на лог CI-запуска 46776479685 (26 passed, 5 [crm-intake])
