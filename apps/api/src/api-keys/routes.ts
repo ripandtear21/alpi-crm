@@ -5,6 +5,8 @@ import {
   type ApiKeyWithSecret,
   MAX_API_KEY_NAME_LENGTH,
   type RoleTemplateKey,
+  type UndoCounts,
+  type UndoErrorCode,
 } from '@alpi/shared'
 import { Hono } from 'hono'
 import { type Kysely, sql } from 'kysely'
@@ -20,7 +22,11 @@ import {
   UUID,
 } from '../contacts/http.ts'
 import { loadFieldGroupRefs } from '../fields/access.ts'
+import { previewKeyUndo, startKeyUndo } from '../history/key-undo/key-undo.ts'
+import type { EnqueueUndo, UndoFailure, UndoStarted } from '../history/undo/engine.ts'
+import type { UndoRegistry } from '../history/undo/registry.ts'
 import { omitFromIdempotentReplay } from '../http/idempotency.ts'
+import { problem } from '../http/problem.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { effectivePermissions, type MemberAccess } from '../roles/access.ts'
 import { grantsBeyondOwn } from '../roles/guard.ts'
@@ -279,4 +285,70 @@ export function apiKeysRoutes() {
     .post('/:id/revoke', requirePermission('integrations', 'delete'), grantRole, async (c) =>
       respond(c, await revokeKey(c, c.req.param('id'))),
     )
+}
+
+/** Что нужно маршрутам отката ключа: обработчики видов записей и очередь фоновых задач. */
+export interface ApiKeyUndoDeps {
+  /** Реестр обработчиков отката — тот же, что у действия `history.undo` (history/undo/action.ts). */
+  undo: UndoRegistry
+  /** Очередь массовых операций (bulk/routes.ts, BulkDeps.enqueue). */
+  enqueue: EnqueueUndo
+}
+
+/** Период отката из тела `{ from, to }`: время ISO 8601; иначе null. */
+function readPeriod(body: Record<string, unknown> | null): { from: Date; to: Date } | null {
+  if (!body || Object.keys(body).some((key) => key !== 'from' && key !== 'to')) return null
+  const time = (value: unknown) =>
+    typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(value) ? new Date(value) : null
+  const from = time(body.from)
+  const to = time(body.to)
+  if (!from || !to || Number.isNaN(from.getTime()) || Number.isNaN(to.getTime())) return null
+  return { from, to }
+}
+
+/**
+ * Откат изменений ключа API за период (тикет crm-history/05; .scratch/crm-history/spec.md, «API и
+ * события»): `/v1/api-keys/:id/undo/preview` и `/v1/api-keys/:id/undo` с `{ from, to }`. Только по
+ * сессии (без apiKeyRoute: ключ получает 403 API_KEY_NOT_ALLOWED) и только администратор проекта
+ * (403 UNDO_FORBIDDEN); ключ другого проекта и ключ источника регистраций — 404
+ * API_KEY_NOT_FOUND; отозванный ключ выбирается. Запуск — 202 с id отката; прогресс и отчёт —
+ * GET /v1/history/undos/:id (history/routes.ts). Проверки и откат — history/key-undo.
+ */
+export function apiKeyUndoRoutes({ undo, enqueue }: ApiKeyUndoDeps) {
+  const refused = (c: Ctx, failure: UndoFailure) => problem(c, failure.status, failure.code)
+  const invalidPeriod = (c: Ctx) => problem(c, 400, 'INVALID_PERIOD' satisfies UndoErrorCode)
+  /** Кто откатывает: пользователь по сессии (ключ сюда не доходит). */
+  const userOf = (c: Ctx) => {
+    const actor = c.get('actor')
+    if (actor.type !== 'user') throw new Error('откат ключа запускает только пользователь')
+    return actor.userId
+  }
+  return new Hono<PermissionsEnv>()
+    .post('/:id/undo/preview', async (c) => {
+      const period = readPeriod(await readBody(c))
+      if (!period) return invalidPeriod(c)
+      const db = c.get('db')
+      // Предпросмотр делает транзакцию только на чтение: в точке сохранения, чтобы после него
+      // запрос мог дописать своё (строку Idempotency-Key, http/idempotency.ts).
+      await sql`savepoint key_undo_preview`.execute(db)
+      const result = await previewKeyUndo(db, undo, {
+        actorId: userOf(c),
+        apiKeyId: c.req.param('id'),
+        ...period,
+      })
+      await sql`rollback to savepoint key_undo_preview`.execute(db)
+      await sql`release savepoint key_undo_preview`.execute(db)
+      return result.ok ? c.json<UndoCounts>(result.value) : refused(c, result)
+    })
+    .post('/:id/undo', async (c) => {
+      const period = readPeriod(await readBody(c))
+      if (!period) return invalidPeriod(c)
+      const result = await startKeyUndo(
+        c.get('db'),
+        undo,
+        { actorId: userOf(c), apiKeyId: c.req.param('id'), ...period, ip: c.get('clientIp') },
+        enqueue,
+      )
+      return result.ok ? c.json<UndoStarted>(result.value, 202) : refused(c, result)
+    })
 }

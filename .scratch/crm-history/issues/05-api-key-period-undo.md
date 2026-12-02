@@ -1,7 +1,7 @@
 # Откат изменений ключа API за период
 
 Type: task
-Status: claimed 2026-12-02T07:56Z
+Status: claimed 2026-12-02T06:34Z
 Branch: crm-history/05
 Risk: high
 Blocked by: 02, 03

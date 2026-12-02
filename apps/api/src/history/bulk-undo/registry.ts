@@ -1,3 +1,4 @@
+import { KEY_UNDO_PARTS } from '../key-undo/parts.ts'
 import { RECORD_UNDO_PARTS } from '../undo/records.ts'
 import { buildUndoRegistry, type UndoRegistry } from '../undo/registry.ts'
 import { DEAL_BULK_UNDO_PARTS } from './deal-fields.ts'
@@ -6,9 +7,11 @@ import { DEAL_BULK_UNDO_PARTS } from './deal-fields.ts'
  * Реестр обработчиков отката приложения — один на всё: его получают и маршруты отката
  * (`createApp`, поле `undo`), и действие `history.undo` исполнителя массовых операций (index.ts).
  * Первыми — основы записей с корзиной (тикет crm-history/03), потом поля массовых действий
- * сделок (тикет 04); части отката ключа за период (тикет 05) добавляются сюда же.
+ * сделок (тикет 04), потом части отката ключа за период (тикет 05): заметки, файлы, строки
+ * товаров и правки человеком у созданной сделки.
  */
 export const UNDO_REGISTRY: UndoRegistry = buildUndoRegistry([
   ...RECORD_UNDO_PARTS,
   ...DEAL_BULK_UNDO_PARTS,
+  ...KEY_UNDO_PARTS,
 ])
