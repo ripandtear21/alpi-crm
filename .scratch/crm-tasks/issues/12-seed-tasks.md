@@ -1,7 +1,8 @@
 # Тестовые задачи в pnpm seed
 
 Type: task
-Status: open
+Status: claimed 2026-12-03T02:33Z
+Branch: crm-tasks/12
 Blocked by: 02, 04
 Source: .scratch/crm-build/map.md (Notes: в каждом эпике — тестовые данные, тысячи сделок); .scratch/crm-tasks/spec.md («Приёмка владельцем»); .scratch/crm-history/issues/08-seed-operations-and-key-changes.md (образец)
 

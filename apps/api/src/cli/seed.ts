@@ -14,7 +14,10 @@
 // исполнитель массовых операций, движок отката и запросы ключа к приложению (createApp); секрет
 // ключа — только в том же файле. Курсы эпика crm-rates (тикет crm-rates/03): выдуманные EUR и USD
 // за последние 30 дней без выходных, `source = 'seed'`, только на даты без курса; в сеть seed не
-// ходит, `--reset` удаляет только строки 'seed' (seed/rates.ts).
+// ходит, `--reset` удаляет только строки 'seed' (seed/rates.ts). Задачи эпика crm-tasks (тикет
+// crm-tasks/12): у сделок, контактов и организаций, выполненные с результатом, у
+// seed.manager02@example.com — задача через 20 минут и неделя календаря; прямой вставкой без
+// событий (seed/tasks-store.ts), `--reset` удаляет только задачи seed.
 // На проде не запускается: NODE_ENV=production — отказ; нелокальная база — только с
 // --allow-remote.
 import { realpathSync } from 'node:fs'
@@ -36,6 +39,7 @@ import { writeIntake } from '../seed/intake-store.ts'
 import { buildSeedPlan } from '../seed/plan.ts'
 import { planSeedRates, resetSeedRates, writeSeedRates } from '../seed/rates.ts'
 import { findSeedProject, resetProjects, writeProject } from '../seed/store.ts'
+import { writeTasks } from '../seed/tasks-store.ts'
 import {
   type ApiKeySecret,
   deleteSeedUsers,
@@ -220,7 +224,7 @@ export async function runSeed(deps: SeedDeps, args: string[]): Promise<number> {
     const d = projects.deleted
     out.log(`Удалено тестовых курсов НБУ: ${rates}`)
     out.log(
-      `Удалено: сделок ${d.deals}, контактов ${d.contacts}, организаций ${d.organizations}, товаров ${d.products}, пользователей ${users.deleted.length}`,
+      `Удалено: задач ${d.tasks}, сделок ${d.deals}, контактов ${d.contacts}, организаций ${d.organizations}, товаров ${d.products}, пользователей ${users.deleted.length}`,
     )
     const k = projects.kept
     if (k.deal + k.contact + k.organization + k.product > 0) {
@@ -322,6 +326,10 @@ export async function runSeed(deps: SeedDeps, args: string[]): Promise<number> {
           (history.key
             ? ''
             : `; ключ «${SEED_API_KEY_NAME}» уже создан не командой seed — его запросы пропущены`),
+      )
+      const tasks = await writeTasks(deps.serviceDb, project, users.ids)
+      out.log(
+        `«${project.name}»: создано задач ${tasks.open + tasks.done} (невыполненных ${tasks.open}, выполненных ${tasks.done})`,
       )
     }
     // До остановки очереди событий: рассылка ставит через неё доставки адресам проекта.

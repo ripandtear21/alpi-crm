@@ -24,6 +24,7 @@ import {
   PARTICIPANT_ROLES,
 } from './names.ts'
 import { createRandom, type Random } from './random.ts'
+import { addTasks, emptyTasks, type TasksPlan } from './tasks-plan.ts'
 
 // Что создаёт pnpm seed (тикет crm-deals/10) — чистая функция от зерна, масштаба и «сейчас»:
 // одно зерно — те же люди, этапы и суммы. Записи названы ключами (`contact-0001`), id им даёт
@@ -41,6 +42,10 @@ import { createRandom, type Random } from './random.ts'
 //
 // Данные эпика crm-history (тикет crm-history/08) — массовые операции, откат, тестовый ключ API
 // и серия его запросов — строит history-plan.ts своим генератором после данных приёма.
+//
+// Задачи эпика crm-tasks (тикет crm-tasks/12) — у сделок, контактов и организаций, у менеджера
+// seed.manager02@example.com — задача через 20 минут и неделя календаря — строит tasks-plan.ts
+// своим генератором последними.
 
 /** Зерно по умолчанию: менять — значит получить других людей при следующем запуске. */
 export const DEFAULT_SEED = 20261123
@@ -139,6 +144,7 @@ export interface ProjectPlan {
   deals: PlannedDeal[]
   intake: IntakePlan
   history: HistoryPlan
+  tasks: TasksPlan
 }
 
 export interface SeedPlan {
@@ -236,6 +242,11 @@ export function buildSeedPlan(options: PlanOptions = {}): SeedPlan {
   const historyRandom = createRandom((options.seed ?? DEFAULT_SEED) + HISTORY_SEED_OFFSET)
   addHistory(alpi, historyRandom, alpiHistory(adminKey))
   addHistory(franch, historyRandom, franchHistory(adminKey))
+
+  // Задачи — своим генератором: всё, что выше, при том же зерне не меняется.
+  const tasksRandom = createRandom((options.seed ?? DEFAULT_SEED) + TASKS_SEED_OFFSET)
+  addTasks(alpi, tasksRandom, { now, focusUserKey: 'manager-02' })
+  addTasks(franch, tasksRandom, { now, focusUserKey: null })
 
   return { users, adminKey, projects: [alpi, franch] }
 }
@@ -478,6 +489,7 @@ function alpiPlan(
     deals,
     intake: emptyIntake(),
     history: emptyHistory(),
+    tasks: emptyTasks(),
   }
 }
 
@@ -487,6 +499,8 @@ const FIELD_SEED_OFFSET = 8
 const INTAKE_SEED_OFFSET = 10
 /** Сдвиг зерна генератора данных истории и отката (тикет crm-history/08). */
 const HISTORY_SEED_OFFSET = 12
+/** Сдвиг зерна генератора задач (тикет crm-tasks/12). */
+const TASKS_SEED_OFFSET = 14
 /** Доля сделок на первом этапе (лид ещё не обработан) с заполненными полями. */
 const UNTOUCHED_FILLED = 0.1
 /** Вероятность, что необязательное поле обработанной сделки заполнено. */
@@ -680,5 +694,6 @@ function franchPlan(
     deals,
     intake: emptyIntake(),
     history: emptyHistory(),
+    tasks: emptyTasks(),
   }
 }
