@@ -848,40 +848,43 @@ describe('pnpm seed', () => {
   )
 
   it(
-    'статистика планировщика «таблицы пусты» у заполненных таблиц — seed её обновляет, пересчёт пар дублей не зависает',
+    'после удаления проектов статистика «таблицы пусты» — seed обновляет её после записи проекта',
     async () => {
       // Зависание на 360 с в CI (запуск 47107948521 и другие, тикет crm-filters/27): полный
-      // пересчёт пар дублей в writeIntake соединяет contact и contact_phone четырежды. Если
-      // статистика таблиц снята, когда строк seed в них ещё не было видно (reltuples = 0 при
-      // ненулевом relpages), планировщик ждёт по одной строке и выбирает вложенные циклы — около
-      // 400⁴ строк, минуты вместо 0,1 с. Здесь это состояние задано прямо; автоочистка таблиц на
-      // время теста выключена, чтобы не поправила статистику сама, а statement_timeout роли
-      // приложения превращает зависание в быстрый отказ.
+      // пересчёт пар дублей в writeIntake при статистике планировщика «таблица пуста»
+      // (reltuples = 0 при ненулевом relpages) у заполненных contact и contact_phone может идти
+      // вложенными циклами минуты. Такую статистику снимает автоочистка после удаления проектов
+      // или во время незафиксированной вставки seed — когда придётся. Поэтому seed после записи
+      // проекта сам делает ANALYZE, и тест проверяет именно это: из статистики «пусто» (проекты
+      // удалены, ANALYZE пустых таблиц, автоочистка выключена, чтобы не поправила её сама) seed
+      // выходит со статистикой по записанным строкам. Само зависание тест не воспроизводит: в
+      // этом состоянии пересчёт на коде без ANALYZE идёт около 0,8 с (тикет, «Результат»).
       const tables = ['contact', 'contact_phone', 'contact_email', 'deal']
       const stats = async () =>
         (
-          await sql<{ relname: string; reltuples: number }>`
-            select relname, reltuples from pg_class
+          await sql<{ relname: string; reltuples: number; relpages: number }>`
+            select relname, reltuples, relpages from pg_class
             where relnamespace = 'public'::regnamespace and relname in (${sql.join(tables)})
             order by relname
           `.execute(h.owner)
         ).rows
-      const appRole = sql.id(new URL(h.appUrl).username)
+      // Данные seed есть (и при запуске одного этого теста): после их удаления у таблиц страницы.
+      expect(await runSeed(deps, SCALE)).toBe(0)
       try {
         for (const table of tables) {
           await sql`alter table ${sql.table(table)} set (autovacuum_enabled = off)`.execute(h.owner)
         }
-        await sql`
-          update pg_class set reltuples = 0
-          where relnamespace = 'public'::regnamespace and relname in (${sql.join(tables)})
-        `.execute(h.owner)
-        await sql`alter role ${appRole} set statement_timeout = '20s'`.execute(h.owner)
-        expect((await stats()).map((r) => r.reltuples)).toEqual([0, 0, 0, 0])
+        await h.owner.deleteFrom('project').execute()
+        for (const table of tables) await sql`analyze ${sql.table(table)}`.execute(h.owner)
+        for (const row of await stats()) {
+          expect(row.reltuples, row.relname).toBe(0)
+          expect(row.relpages, row.relname).toBeGreaterThan(0)
+        }
 
         expect(await runSeed(deps, SCALE)).toBe(0)
+        // Без ANALYZE в writeProject здесь у каждой таблицы осталось бы 0.
         for (const row of await stats()) expect(row.reltuples, row.relname).toBeGreaterThan(0)
       } finally {
-        await sql`alter role ${appRole} reset statement_timeout`.execute(h.owner)
         for (const table of tables) {
           await sql`alter table ${sql.table(table)} reset (autovacuum_enabled)`.execute(h.owner)
           await sql`analyze ${sql.table(table)}`.execute(h.owner)
