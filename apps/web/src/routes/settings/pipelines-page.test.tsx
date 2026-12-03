@@ -163,6 +163,37 @@ describe('экран воронок', () => {
     expect(screen.getByText(/в архіві/)).toBeTruthy()
   })
 
+  it('поле «Неактивна (днів)» сохраняет срок этапа и выключает его (тикет crm-filters/14)', async () => {
+    const api = await renderAt('/settings/pipelines')
+    const form = await screen.findByRole('form', { name: 'Неактивність етапу «Новий лід»' })
+    const days = within(form).getByRole('spinbutton', {
+      name: 'Неактивна (днів)',
+    }) as HTMLInputElement
+    const off = within(form).getByRole('checkbox', { name: 'вимкнено' }) as HTMLInputElement
+    // Стартовые этапы — без срока: переключатель «вимкнено», поле недоступно.
+    expect([off.checked, days.disabled]).toEqual([true, true])
+
+    fireEvent.click(off)
+    expect(days.disabled).toBe(false)
+    fireEvent.change(days, { target: { value: '7' } })
+    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
+    await waitFor(() => expect(api.pipelines[0]?.stages[0]?.rottingDays).toBe(7))
+    // Остальные этапы не тронуты; после перечитывания поле показывает сохранённый срок.
+    expect(api.pipelines[0]?.stages.slice(1).map((s) => s.rottingDays)).toEqual([null, null])
+    await waitFor(() => {
+      const saved = screen.getByRole('form', { name: 'Неактивність етапу «Новий лід»' })
+      expect(
+        (within(saved).getByRole('spinbutton', { name: 'Неактивна (днів)' }) as HTMLInputElement)
+          .value,
+      ).toBe('7')
+    })
+
+    const saved = screen.getByRole('form', { name: 'Неактивність етапу «Новий лід»' })
+    fireEvent.click(within(saved).getByRole('checkbox', { name: 'вимкнено' }))
+    fireEvent.click(within(saved).getByRole('button', { name: 'Зберегти' }))
+    await waitFor(() => expect(api.pipelines[0]?.stages[0]?.rottingDays).toBeNull())
+  })
+
   it('без права «сделки: смотреть» — сообщение; русский язык', async () => {
     await renderAt('/settings/pipelines', { language: 'ru', api: fakePipelinesApi({ deny: true }) })
     expect(await screen.findByText('Нет права «Сделки: смотреть» в этом проекте.')).toBeTruthy()

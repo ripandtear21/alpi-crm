@@ -191,6 +191,63 @@ describe('канбан воронки', () => {
     expect(overdue.getAttribute('data-tone')).toBe('danger')
   })
 
+  describe('застоявшаяся сделка (тикет crm-filters/14)', () => {
+    const HOUR = 3_600_000
+    const DAY = 24 * HOUR
+    const ago = (ms: number) => new Date(Date.now() - ms).toISOString()
+    // Этап со сроком 7 днів: сделка без обновления 8 дней застоялась сутки назад.
+    const stale = fakeDeal({
+      title: 'Застояла',
+      updatedAt: ago(8 * DAY + HOUR),
+      rottenSince: ago(DAY + HOUR),
+    })
+    const fresh = fakeDeal({ title: 'Свіжа', updatedAt: ago(DAY), rottenSince: null })
+    const wrapperOf = async (title: string) =>
+      (await cardIn('Новий лід', title)).closest('.kanban-card') as HTMLElement
+
+    it('у застоявшейся карточки красная отметка и подсказка «Неактивна 8 днів»; у остальных нет', async () => {
+      await renderKanban({ deals: [stale, fresh] })
+      const rotten = await wrapperOf('Застояла')
+      expect(rotten.classList.contains('kanban-card--rotten')).toBe(true)
+      const mark = within(rotten).getByRole('img', { name: 'Неактивна 8 днів' })
+      expect(mark.getAttribute('title')).toBe('Неактивна 8 днів')
+
+      const plain = await wrapperOf('Свіжа')
+      expect(plain.classList.contains('kanban-card--rotten')).toBe(false)
+      expect(within(plain).queryByRole('img', { name: /Неактивна/ })).toBeNull()
+    })
+
+    it('по-русски: «Неактивна 8 дней»; 1 и 3 дня — по правилам числа', async () => {
+      await renderKanban({
+        language: 'ru',
+        // Этап со сроком 1 день: rottenSince — «Час оновлення» плюс сутки. N в подсказке
+        // считается только от updatedAt, rottenSince решает лишь, ставить ли отметку.
+        deals: [
+          fakeDeal({
+            title: 'Застояла',
+            updatedAt: ago(8 * DAY + HOUR),
+            rottenSince: ago(7 * DAY + HOUR),
+          }),
+          fakeDeal({ title: 'Один', updatedAt: ago(DAY + HOUR), rottenSince: ago(HOUR) }),
+          fakeDeal({
+            title: 'Три',
+            updatedAt: ago(3 * DAY + HOUR),
+            rottenSince: ago(2 * DAY + HOUR),
+          }),
+        ],
+      })
+      const markOf = async (title: string) =>
+        within(
+          (await screen.findByRole('article', { name: title })).closest(
+            '.kanban-card',
+          ) as HTMLElement,
+        ).getByRole('img', { name: /^Неактивна/ })
+      expect((await markOf('Застояла')).getAttribute('title')).toBe('Неактивна 8 дней')
+      expect((await markOf('Один')).getAttribute('title')).toBe('Неактивна 1 день')
+      expect((await markOf('Три')).getAttribute('title')).toBe('Неактивна 3 дня')
+    })
+  })
+
   it('перетаскивание в другую колонку вызывает смену этапа', async () => {
     const deal = fakeDeal({ title: 'Ірина — вебінар' })
     const api = await renderKanban({ deals: [deal] })

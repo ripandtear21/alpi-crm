@@ -517,6 +517,87 @@ describe('канбан: выдача, агрегаты, требования э�
     })
   })
 
+  describe('застоявшаяся сделка: updatedAt и rottenSince (тикет crm-filters/14)', () => {
+    /** «Час оновлення» в ноябре 2025: в Europe/Kyiv неделя без перехода времени. */
+    const LONG_AGO = '2025-11-10T10:00:00.000Z'
+    const DAY = 86_400_000
+
+    /** Воронка с этапом со сроком `days` и этапом без срока. */
+    async function rottingPipeline(days: number) {
+      const pipeline = await createPipeline(projectA, ['Зі строком', 'Без строку'])
+      const [rotting = '', plain = ''] = pipeline.stages
+      await h.owner
+        .updateTable('stage')
+        .set({ rotting_days: days })
+        .where('id', '=', rotting)
+        .execute()
+      return { pipeline, rotting, plain }
+    }
+
+    async function setUpdatedAt(id: string, at: string) {
+      await h.owner.updateTable('deal').set({ updated_at: at }).where('id', '=', id).execute()
+    }
+
+    async function board(pipelineId: string, query = 'status=any'): Promise<BoardDeal[]> {
+      return (await json<DealsPage>(await get(admin, `/v1/deals?pipeline=${pipelineId}&${query}`)))
+        .data
+    }
+
+    it('открытая, этап 7 днів, не обновлялась 8+ дней — rottenSince задан; вчерашняя, выигранная и этап без срока — null; совпадает с фильтром «час неактивності»', async () => {
+      const { pipeline, rotting, plain } = await rottingPipeline(7)
+      const yesterday = new Date(Date.now() - DAY).toISOString()
+      const [stale = '', fresh = '', won = '', noTerm = ''] = await seed(projectA, pipeline, [
+        { stage: rotting },
+        { stage: rotting },
+        { stage: rotting, status: 'won' },
+        { stage: plain },
+      ])
+      await setUpdatedAt(stale, LONG_AGO)
+      await setUpdatedAt(fresh, yesterday)
+      await setUpdatedAt(won, LONG_AGO)
+      await setUpdatedAt(noTerm, LONG_AGO)
+
+      const byId = new Map((await board(pipeline.id)).map((d) => [d.id, d]))
+      expect(byId.get(stale)).toMatchObject({
+        updatedAt: LONG_AGO,
+        // «Час оновлення» плюс 7 календарных дней в поясе проекта.
+        rottenSince: '2025-11-17T10:00:00.000Z',
+      })
+      expect(byId.get(fresh)).toMatchObject({ updatedAt: yesterday, rottenSince: null })
+      expect(byId.get(won)).toMatchObject({ updatedAt: LONG_AGO, rottenSince: null })
+      expect(byId.get(noTerm)).toMatchObject({ updatedAt: LONG_AGO, rottenSince: null })
+
+      // Те же данные фильтром «Час оновлення раніше за час неактивності» среди открытых.
+      const filter = JSON.stringify({
+        and: [
+          { field: 'status', op: 'eq', value: 'open' },
+          { field: 'updatedAt', op: 'lt', value: { relative: 'rotting' } },
+        ],
+      })
+      const filtered = await board(pipeline.id, `filter=${encodeURIComponent(filter)}`)
+      const marked = [...byId.values()].filter((d) => d.rottenSince !== null).map((d) => d.id)
+      expect(filtered.map((d) => d.id).sort()).toEqual(marked.sort())
+      expect(marked).toEqual([stale])
+    })
+
+    it('застоявшаяся сделка после заметки (триггер тикета 21) — rottenSince равен null', async () => {
+      const { pipeline, rotting } = await rottingPipeline(7)
+      const [stale = ''] = await seed(projectA, pipeline, [{ stage: rotting }])
+      await setUpdatedAt(stale, LONG_AGO)
+      expect((await board(pipeline.id)).find((d) => d.id === stale)?.rottenSince).not.toBeNull()
+
+      const note = await admin.api('POST', `/v1/deals/${stale}/notes`, {
+        project: projectA,
+        body: { text: 'Дзвонив, домовились про оплату' },
+      })
+      expect(note.status, await note.text()).toBe(201)
+
+      const after = (await board(pipeline.id)).find((d) => d.id === stale)
+      expect(after?.rottenSince).toBeNull()
+      expect(Date.parse(after?.updatedAt ?? '')).toBeGreaterThan(Date.parse(LONG_AGO))
+    })
+  })
+
   describe('ответственные для фильтра', () => {
     it('администратор — все участники; менеджер «свои» — только он сам', async () => {
       const all = await json<DealOwner[]>(await get(admin, '/v1/deals/owners'))

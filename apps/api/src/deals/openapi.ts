@@ -107,6 +107,8 @@ const BOARD_DEAL_EXAMPLE = {
     startTime: '10:00',
     typeId: EXAMPLE_IDS.taskType,
   },
+  updatedAt: '2026-11-20T09:30:00.000Z',
+  rottenSince: '2026-11-27T09:30:00.000Z',
 }
 
 // ---- Схемы ----------------------------------------------------------------------------------
@@ -226,6 +228,16 @@ const BoardDealSchema = z
     custom: z.record(z.string(), z.unknown()),
     nextTask: NextTaskSchema.nullable().openapi({
       description: 'Метка следующей задачи; у выигранной и проигранной сделки — null',
+    }),
+    updatedAt: IsoTime.openapi({
+      description:
+        '«Час оновлення»: последняя активность — правка, заметка, файл, выполненная задача',
+    }),
+    rottenSince: IsoTime.nullable().openapi({
+      description:
+        'С какого момента сделка застоялась: «Час оновлення» плюс срок неактивности этапа ' +
+        '(rottingDays этапа) в календарных днях пояса проекта. null — у этапа нет срока, ' +
+        'сделка не открыта или ещё не застоялась',
     }),
   })
   .openapi('DealListItem')

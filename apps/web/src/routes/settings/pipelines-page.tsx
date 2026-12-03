@@ -1,9 +1,11 @@
 import {
   type FieldDefinitionSummary,
   fieldName,
+  isStageRottingDays,
   KANBAN_CARD_FIELDS_LIMIT,
   type PipelineSummary,
-  type StageSummary,
+  STAGE_ROTTING_DAYS_MAX,
+  STAGE_ROTTING_DAYS_MIN,
 } from '@alpi/shared'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type FormEvent, type ReactNode, useState } from 'react'
@@ -23,7 +25,12 @@ import {
   RenameForm,
   useDirectoryErrorText,
 } from './directory-controls.tsx'
-import type { PipelineChange, PipelinesApi } from './pipelines-api.ts'
+import type {
+  PipelineChange,
+  PipelinesApi,
+  SettingsPipeline,
+  SettingsStage,
+} from './pipelines-api.ts'
 import { RolesApiError } from './roles-api.ts'
 
 // Настройки → Воронки (тикет crm-deals/02): воронки проекта и их этапы — создать, переименовать,
@@ -31,6 +38,8 @@ import { RolesApiError } from './roles-api.ts'
 // удалить этап (после подтверждения; этап с открытыми сделками API не удалит). Смотреть может
 // каждый с правом «сделки: смотреть», менять — право «воронки и этапы»: отказ API показывается
 // сообщением. У каждой воронки — до 3 полей сделки на карточке канбана (тикет crm-fields/07).
+// У этапа — срок неактивности «Неактивна (днів)» с переключателем «вимкнено», как в Pipedrive
+// (тикет crm-filters/14): по нему канбан помечает застоявшиеся сделки.
 
 export function PipelinesPage({ api }: { api: PipelinesApi }) {
   const { t } = useTranslation('settings')
@@ -109,6 +118,9 @@ function PipelinesEditor({ api, projectId }: { api: PipelinesApi; projectId: str
           onRenameStage={(stageId, name) =>
             run(() => api.renameStage(projectId, pipeline.id, stageId, name))
           }
+          onStageRotting={(stageId, days) =>
+            run(() => api.setStageRotting(projectId, pipeline.id, stageId, days))
+          }
           onReorderStages={(stageIds) =>
             run(() => api.reorderStages(projectId, pipeline.id, stageIds))
           }
@@ -140,11 +152,12 @@ function PipelineCard({
   onChange,
   onAddStage,
   onRenameStage,
+  onStageRotting,
   onReorderStages,
   onDeleteStage,
   cardFields,
 }: {
-  pipeline: PipelineSummary
+  pipeline: SettingsPipeline
   index: number
   count: number
   pending: boolean
@@ -152,6 +165,7 @@ function PipelineCard({
   onChange: (change: PipelineChange) => void
   onAddStage: (name: string) => Promise<boolean>
   onRenameStage: (stageId: string, name: string) => void
+  onStageRotting: (stageId: string, rottingDays: number | null) => void
   onReorderStages: (ids: string[]) => void
   onDeleteStage: (stageId: string) => void
   /** Выбор полей карточки канбана воронки. */
@@ -203,6 +217,7 @@ function PipelineCard({
             count={pipeline.stages.length}
             pending={pending}
             onRename={(name) => onRenameStage(stage.id, name)}
+            onRotting={(days) => onStageRotting(stage.id, days)}
             onMove={(delta) => onReorderStages(moved(stageIds, stageIndex, delta))}
             onDelete={() => onDeleteStage(stage.id)}
           />
@@ -286,14 +301,16 @@ function StageRow({
   count,
   pending,
   onRename,
+  onRotting,
   onMove,
   onDelete,
 }: {
-  stage: StageSummary
+  stage: SettingsStage
   index: number
   count: number
   pending: boolean
   onRename: (name: string) => void
+  onRotting: (rottingDays: number | null) => void
   onMove: (delta: -1 | 1) => void
   onDelete: () => void
 }) {
@@ -307,6 +324,12 @@ function StageRow({
         submitLabel={t('pipelines.rename')}
         pending={pending}
         onSubmit={onRename}
+      />
+      <StageRottingForm
+        key={String(stage.rottingDays)}
+        stage={stage}
+        pending={pending}
+        onSave={onRotting}
       />
       <OrderButtons
         name={stage.name}
@@ -340,6 +363,59 @@ function StageRow({
         </Button>
       )}
     </li>
+  )
+}
+
+/**
+ * Срок неактивности этапа «Неактивна (днів)» (тикет crm-filters/14): число дней 1…3650 и
+ * переключатель «вимкнено», как в Pipedrive. Уходит только изменившийся срок.
+ */
+function StageRottingForm({
+  stage,
+  pending,
+  onSave,
+}: {
+  stage: SettingsStage
+  pending: boolean
+  onSave: (rottingDays: number | null) => void
+}) {
+  const { t } = useTranslation('settings')
+  const [off, setOff] = useState(stage.rottingDays === null)
+  const [days, setDays] = useState(stage.rottingDays === null ? '' : String(stage.rottingDays))
+  return (
+    <form
+      className="directory__settings"
+      aria-label={t('pipelines.rotting.of', { name: stage.name })}
+      onSubmit={(event: FormEvent) => {
+        event.preventDefault()
+        const value = off ? null : Number(days)
+        if (value !== null && !isStageRottingDays(value)) return
+        if (value !== stage.rottingDays) onSave(value)
+      }}
+    >
+      <label>
+        {t('pipelines.rotting.days')}{' '}
+        <input
+          className="ui-input ui-input--sm"
+          type="number"
+          inputMode="numeric"
+          min={STAGE_ROTTING_DAYS_MIN}
+          max={STAGE_ROTTING_DAYS_MAX}
+          step={1}
+          value={days}
+          disabled={off}
+          required={!off}
+          onChange={(event) => setDays(event.target.value)}
+        />
+      </label>
+      <label>
+        <input type="checkbox" checked={off} onChange={(event) => setOff(event.target.checked)} />{' '}
+        {t('pipelines.rotting.off')}
+      </label>
+      <Button size="sm" type="submit" disabled={pending}>
+        {t('directory.save')}
+      </Button>
+    </form>
   )
 }
 

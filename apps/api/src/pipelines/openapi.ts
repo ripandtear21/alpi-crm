@@ -1,3 +1,4 @@
+import { STAGE_ROTTING_DAYS_MAX, STAGE_ROTTING_DAYS_MIN } from '@alpi/shared'
 import { z } from '@hono/zod-openapi'
 import { requirePermission } from '../middleware/permissions.ts'
 import { IdSchema, IsoTimeSchema, jsonContent, keyRoute, pathParams } from '../openapi/openapi.ts'
@@ -16,8 +17,20 @@ const EXAMPLE_IDS = {
 }
 
 const STAGES_EXAMPLE = [
-  { id: EXAMPLE_IDS.stage, pipelineId: EXAMPLE_IDS.pipeline, name: 'Нова заявка', position: 1 },
-  { id: EXAMPLE_IDS.nextStage, pipelineId: EXAMPLE_IDS.pipeline, name: 'Дзвінок', position: 2 },
+  {
+    id: EXAMPLE_IDS.stage,
+    pipelineId: EXAMPLE_IDS.pipeline,
+    name: 'Нова заявка',
+    position: 1,
+    rottingDays: null,
+  },
+  {
+    id: EXAMPLE_IDS.nextStage,
+    pipelineId: EXAMPLE_IDS.pipeline,
+    name: 'Дзвінок',
+    position: 2,
+    rottingDays: 7,
+  },
 ]
 
 const StageSchema = z
@@ -26,6 +39,17 @@ const StageSchema = z
     pipelineId: IdSchema,
     name: z.string(),
     position: z.number().int().openapi({ description: 'Порядок в воронке: 1, 2, 3…' }),
+    rottingDays: z
+      .number()
+      .int()
+      .min(STAGE_ROTTING_DAYS_MIN)
+      .max(STAGE_ROTTING_DAYS_MAX)
+      .nullable()
+      .openapi({
+        description:
+          'Срок неактивности этапа «Неактивна (днів)»: через сколько календарных дней (в часовом ' +
+          'поясе проекта) без обновления открытая сделка этапа застоялась; null — выключено',
+      }),
   })
   .openapi('Stage')
 

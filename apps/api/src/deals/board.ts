@@ -13,7 +13,12 @@ import { type Ctx, type Outcome, ok, readLimit, refuse, UUID } from '../contacts
 import { bothFilters, readFilterId, savedListFilter, withUnavailable } from '../contacts/list.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
 import { type CustomValues, visibleCustom } from '../fields/values.ts'
-import { compileDealFilter, projectTimezone, readFilterParam } from '../filters/compile.ts'
+import {
+  compileDealFilter,
+  dealRottenSinceSql,
+  projectTimezone,
+  readFilterParam,
+} from '../filters/compile.ts'
 import { type CatalogField, catalogFor, listSortKey, unknownCustomSort } from '../filters/custom.ts'
 import {
   afterPosition,
@@ -64,6 +69,8 @@ import type { DealContext, DealCurrency, DealStatus, DealsErrorCode } from './st
 // (скрытая группа, архив, неизвестный код), — 422 CUSTOM_FIELD_UNKNOWN (filters/custom.ts).
 // Ответ — { data: BoardDeal[], next_cursor: string | null } (тикет crm-api/02); null — конец.
 // У каждой сделки — метка следующей задачи `nextTask` (deals/next-task.ts, тикет crm-tasks/07).
+// и «Час оновлення» `updatedAt` с отметкой застоявшейся сделки `rottenSince` (тикет
+// crm-filters/14: тем же выражением, что фильтр «час неактивності», filters/custom.ts).
 // Порядок — (stage_changed_at desc, id desc); курсор — непрозрачная строка base64url с
 // временем смены этапа (до микросекунд) и id последней сделки страницы: следующая страница
 // начинается строго после неё, поэтому сделки с одинаковым временем не повторяются и не
@@ -111,6 +118,18 @@ export interface BoardDeal {
   custom: CustomValues
   /** Метка следующей задачи (deals/next-task.ts); у выигранной и проигранной — null. */
   nextTask: NextTask | null
+  /**
+   * «Час оновлення» — момент последней активности (заметка, файл, выполненная задача, правка;
+   * тикет crm-filters/21).
+   */
+  updatedAt: string
+  /**
+   * Момент, с которого сделка застоялась (тикет crm-filters/14, отметка канбана): «Час
+   * оновлення» плюс срок неактивности этапа; null — у этапа нет срока, сделка не открыта или
+   * ещё не застоялась. Тот же расчёт, что у фильтра «час неактивності» (filters/custom.ts,
+   * dealRottenSinceSql).
+   */
+  rottenSince: string | null
 }
 
 /** Страница выдачи `/api/v1` (packages/shared, Page). */
@@ -438,6 +457,8 @@ export async function listDealsPage(
   },
 ): Promise<DealsPage> {
   const key = dealSortKey(sort, filters.custom)
+  // Один момент запроса на отметку «застоялась» и метку следующей задачи.
+  const now = new Date()
   let query = ctx.db
     .selectFrom('deal')
     .select([
@@ -457,8 +478,11 @@ export async function listDealsPage(
       'deal.lost_at',
       'deal.archived_at',
       'deal.custom',
+      'deal.updated_at',
     ])
     .select(timeKey('deal.stage_changed_at').text.as('stage_changed_at'))
+    // То же выражение, что у фильтра «час неактивності» (filters/custom.ts).
+    .select(dealRottenSinceSql(now, filters.timezone).as('rotten_since'))
     .select(key.text.as('sort_value'))
     .where((eb) => dealsWhere(eb, ctx, filters, extra))
     .orderBy(key.order, sort.direction)
@@ -520,7 +544,7 @@ export async function listDealsPage(
   const nextTasks = await loadNextTasks(
     ctx,
     page.map((row) => ({ id: row.id, status: row.status as DealStatus })),
-    new Date(),
+    now,
   )
   const only = customCodes === undefined ? undefined : new Set(customCodes)
   const custom = await visibleCustom(
@@ -557,6 +581,8 @@ export async function listDealsPage(
       archivedAt: isoOrNull(row.archived_at),
       custom: custom[index] ?? {},
       nextTask: nextTasks.get(row.id) ?? null,
+      updatedAt: new Date(row.updated_at).toISOString(),
+      rottenSince: isoOrNull(row.rotten_since as Date | string | null),
     })),
     next_cursor: nextCursor,
   }

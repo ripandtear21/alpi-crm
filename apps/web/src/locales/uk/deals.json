@@ -49,7 +49,11 @@
     "contactHidden": "контакт поза вашим охопленням",
     "nextTask": "Наступна задача",
     "yes": "Так",
-    "no": "Ні"
+    "no": "Ні",
+    "rotting_one": "Неактивна {{count}} день",
+    "rotting_few": "Неактивна {{count}} дні",
+    "rotting_many": "Неактивна {{count}} днів",
+    "rotting_other": "Неактивна {{count}} дня"
   },
   "lost": {
     "title": "Програти угоду «{{title}}»",

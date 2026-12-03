@@ -10,7 +10,7 @@ import { sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createApp } from '../app.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
-import { problemOf } from '../testing/problem.ts'
+import { pathError, problemOf } from '../testing/problem.ts'
 import type { StageDealsChecker } from './stage-deals.ts'
 
 // Воронки, этапы и причины проигрыша (тикет crm-deals/02) — на настоящем PostgreSQL, API ходит
@@ -373,6 +373,109 @@ describe('воронки, этапы и причины проигрыша', () =
         `/pipelines/${pipeline.id}/stages/${free?.id}`,
       )
       expect(again.status).toBe(404)
+    })
+  })
+
+  describe('срок неактивности этапа «Неактивна (днів)» (тикет crm-filters/14)', () => {
+    type RottingStage = StageSummary & { rottingDays: number | null }
+
+    it('7 сохраняется и отдаётся в ответе, этапах и воронках; null выключает; новый этап — без срока', async () => {
+      const pipeline = await createPipeline(projectA, { stages: ['Неактивний'] })
+      const [stage] = await stagesOf(projectA, pipeline.id)
+      expect(stage).toMatchObject({ name: 'Неактивний', rottingDays: null })
+      const call = as(admin, projectA)
+      const path = `/pipelines/${pipeline.id}/stages/${stage?.id}`
+
+      const set = await json<RottingStage>(await call('PUT', path, { rottingDays: 7 }))
+      expect(set).toMatchObject({ id: stage?.id, name: 'Неактивний', rottingDays: 7 })
+      expect(await stagesOf(projectA, pipeline.id)).toMatchObject([{ rottingDays: 7 }])
+      const all = await json<PipelineSummary[]>(await call('GET', '/pipelines'))
+      expect(all.find((p) => p.id === pipeline.id)?.stages).toMatchObject([{ rottingDays: 7 }])
+
+      // Название и срок — одним запросом; без rottingDays срок остаётся.
+      const renamed = await json<RottingStage>(await call('PUT', path, { name: 'Перейменований' }))
+      expect(renamed).toMatchObject({ name: 'Перейменований', rottingDays: 7 })
+
+      const off = await json<RottingStage>(await call('PUT', path, { rottingDays: null }))
+      expect(off).toMatchObject({ name: 'Перейменований', rottingDays: null })
+      const row = await h.owner
+        .selectFrom('stage')
+        .select('rotting_days')
+        .where('id', '=', stage?.id ?? '')
+        .executeTakeFirstOrThrow()
+      expect(row.rotting_days).toBeNull()
+    })
+
+    it('0, 4000, дробное, строка — 400 INVALID_INPUT по rottingDays; пустое тело — 400; срок не меняется', async () => {
+      const pipeline = await createPipeline(projectA, { stages: ['Межі'] })
+      const [stage] = await stagesOf(projectA, pipeline.id)
+      const call = as(admin, projectA)
+      const path = `/pipelines/${pipeline.id}/stages/${stage?.id}`
+      await json<RottingStage>(await call('PUT', path, { rottingDays: 3650 }))
+      for (const rottingDays of [0, 4000, 7.5, '7', -1]) {
+        const res = await call('PUT', path, { rottingDays })
+        expect(res.status, JSON.stringify(rottingDays)).toBe(400)
+        expect(await problemOf(res)).toEqual(pathError('INVALID_INPUT', 'rottingDays'))
+      }
+      expect((await call('PUT', path, {})).status).toBe(400)
+      expect(await stagesOf(projectA, pipeline.id)).toMatchObject([
+        { name: 'Межі', rottingDays: 3650 },
+      ])
+    })
+
+    it('без права «воронки та етапи: змінювати» — 403, срок не меняется', async () => {
+      const pipeline = await createPipeline(projectA, { stages: ['Без права'] })
+      const [stage] = await stagesOf(projectA, pipeline.id)
+      const viewer = await memberWith(projectA, {
+        actions: { deals: ['view'], pipelines: ['view', 'create', 'delete'] },
+      })
+      const res = await as(viewer, projectA)(
+        'PUT',
+        `/pipelines/${pipeline.id}/stages/${stage?.id}`,
+        { rottingDays: 7 },
+      )
+      expect(res.status).toBe(403)
+      expect(await problemOf(res)).toEqual({ code: 'PERMISSION_DENIED' })
+      expect(await stagesOf(projectA, pipeline.id)).toMatchObject([{ rottingDays: null }])
+    })
+
+    it('изменение срока пишется в журнал проекта; тот же срок повторно — без записи', async () => {
+      const pipeline = await createPipeline(projectA, { name: 'Журнал строку', stages: ['Етап'] })
+      const [stage] = await stagesOf(projectA, pipeline.id)
+      const call = as(admin, projectA)
+      const path = `/pipelines/${pipeline.id}/stages/${stage?.id}`
+      await json(await call('PUT', path, { rottingDays: 7 }))
+      await json(await call('PUT', path, { rottingDays: 7 }))
+      await json(await call('PUT', path, { name: 'Етап 2', rottingDays: null }))
+      const rows = await h.owner
+        .selectFrom('audit_log')
+        .select(['action', 'actor_id', 'details'])
+        .where('project_id', '=', projectA)
+        .where('entity_id', '=', stage?.id ?? '')
+        .where('action', '=', 'stage.updated')
+        .orderBy('occurred_at')
+        .orderBy('id')
+        .execute()
+      expect(rows).toEqual([
+        {
+          action: 'stage.updated',
+          actor_id: admin.id,
+          details: {
+            pipeline: 'Журнал строку',
+            before: { rottingDays: null },
+            after: { rottingDays: 7 },
+          },
+        },
+        {
+          action: 'stage.updated',
+          actor_id: admin.id,
+          details: {
+            pipeline: 'Журнал строку',
+            before: { name: 'Етап', rottingDays: 7 },
+            after: { name: 'Етап 2', rottingDays: null },
+          },
+        },
+      ])
     })
   })
 

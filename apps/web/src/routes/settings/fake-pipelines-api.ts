@@ -3,10 +3,8 @@ import {
   KANBAN_CARD_FIELDS_LIMIT,
   type LostReasonGroupSummary,
   type LostReasonSummary,
-  type PipelineSummary,
-  type StageSummary,
 } from '@alpi/shared'
-import type { PipelinesApi } from './pipelines-api.ts'
+import type { PipelinesApi, SettingsPipeline, SettingsStage } from './pipelines-api.ts'
 import { RolesApiError } from './roles-api.ts'
 
 // Подставной клиент воронок и причин проигрыша для тестов: данные в памяти, как их отдаёт API
@@ -14,7 +12,7 @@ import { RolesApiError } from './roles-api.ts'
 // смотреть»; `failNextWith` — следующее изменение отклоняется с этим кодом (409).
 
 export interface FakePipelinesApi extends PipelinesApi {
-  pipelines: PipelineSummary[]
+  pipelines: SettingsPipeline[]
   groups: LostReasonGroupSummary[]
   failNextWith: string | null
   /** Пользовательские поля сделки и поля карточки канбана по воронкам (тикет crm-fields/07). */
@@ -46,8 +44,8 @@ function arrange<T extends { id: string; position: number }>(items: T[], ids: st
   return renumber(ordered)
 }
 
-function stage(pipelineId: string, name: string, position: number): StageSummary {
-  return { id: fakeId(), pipelineId, name, position }
+function stage(pipelineId: string, name: string, position: number): SettingsStage {
+  return { id: fakeId(), pipelineId, name, position, rottingDays: null }
 }
 
 /** Проект с воронкой «ALPI» из трёх этапов и группой причин «Якість ліда». */
@@ -70,7 +68,7 @@ export function fakePipelinesApi({ deny = false }: { deny?: boolean } = {}): Fak
     }
   }
 
-  function pipeline(id: string): PipelineSummary {
+  function pipeline(id: string): SettingsPipeline {
     const found = api.pipelines.find((p) => p.id === id)
     if (!found) throw new RolesApiError(404, 'NOT_FOUND')
     return found
@@ -136,7 +134,7 @@ export function fakePipelinesApi({ deny = false }: { deny?: boolean } = {}): Fak
         throw new RolesApiError(409, 'PIPELINE_CODE_TAKEN')
       }
       const id = fakeId()
-      const created: PipelineSummary = {
+      const created: SettingsPipeline = {
         id,
         code: input.code,
         name: input.name,
@@ -176,6 +174,13 @@ export function fakePipelinesApi({ deny = false }: { deny?: boolean } = {}): Fak
       const found = pipeline(pipelineId).stages.find((s) => s.id === stageId)
       if (!found) throw new RolesApiError(404, 'NOT_FOUND')
       found.name = name
+      return structuredClone(found)
+    },
+    async setStageRotting(_projectId, pipelineId, stageId, rottingDays) {
+      failIfAsked()
+      const found = pipeline(pipelineId).stages.find((s) => s.id === stageId)
+      if (!found) throw new RolesApiError(404, 'NOT_FOUND')
+      found.rottingDays = rottingDays
       return structuredClone(found)
     },
     async reorderStages(_projectId, pipelineId, ids) {

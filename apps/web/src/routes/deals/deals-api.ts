@@ -39,6 +39,13 @@ export interface BoardDeal {
   custom?: Readonly<Record<string, unknown>>
   /** Метка следующей задачи (тикет crm-tasks/07); на канбане сделки открытые — не null. */
   nextTask: NextTaskLabel | null
+  /** «Час оновлення» — последняя активность по сделке (тикет crm-filters/21). */
+  updatedAt: string
+  /**
+   * С какого момента сделка застоялась (тикет crm-filters/14): канбан ставит красную отметку;
+   * null — у этапа нет срока неактивности или сделка ещё не застоялась.
+   */
+  rottenSince: string | null
 }
 
 export interface DealsPage {

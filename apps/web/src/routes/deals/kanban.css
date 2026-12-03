@@ -191,7 +191,38 @@
 
 /* Поля карточки канбана (тикет crm-fields/07): до 3 значений под карточкой сделки. */
 .kanban-card {
+  position: relative;
   display: grid;
+}
+
+/* Застоявшаяся сделка (тикет crm-filters/14): красная полоса слева и точка в углу карточки. */
+.kanban-card--rotten > .deal-card {
+  box-shadow:
+    inset 3px 0 0 var(--danger),
+    0 0 0 1px var(--line);
+}
+
+.kanban-card--rotten > .deal-card:hover {
+  box-shadow:
+    inset 3px 0 0 var(--danger),
+    0 0 0 1px var(--line-2);
+}
+
+/* Место под точку: длинное название не заходит под неё. */
+.kanban-card--rotten .deal-card__title {
+  padding-right: 12px;
+}
+
+.kanban-card__rotten {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 1;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--danger);
+  box-shadow: 0 0 0 3px var(--danger-wash);
 }
 
 .kanban-card__fields {
