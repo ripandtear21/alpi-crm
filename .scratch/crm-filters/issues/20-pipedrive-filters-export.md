@@ -28,12 +28,27 @@ Source: решения владельца 2026-12-03 (запрос на эпик
 ## Done when
 
 - [ ] Тест выбора: из выдуманных фильтров с `last_used_time` 3, 29, 31 день назад и `null` выбираются первые два; `--used-within-days 7` — один; `--only` — ровно перечисленные.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-filters/export.test.ts apps/api/src/cli/pipedrive-filters.test.ts` exit 0 · mac - · e605d67a11d3d1c7cc82c0a76986be99492ff966
 - [ ] Тест: выгружаются только `GET`-запросы на постоянный адрес; `429` — пауза и повтор.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-filters/client.test.ts apps/api/src/cli/pipedrive-filters.test.ts` exit 0 · mac - · e605d67a11d3d1c7cc82c0a76986be99492ff966
 - [ ] Тест: токен не попадает ни в вывод команды, ни в файл выгрузки, ни в текст ошибки при `401` (подменённый `fetch`).
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-filters/client.test.ts apps/api/src/cli/pipedrive-filters.test.ts` exit 0 · mac - · e605d67a11d3d1c7cc82c0a76986be99492ff966
 - [ ] Тест красный на мутанте: если выбор не смотрит на `last_used_time` (берёт все фильтры), тест выбора падает (проверено один раз, результат в «Результат»).
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-filters apps/api/src/cli/pipedrive-filters.test.ts` on the mutant (select takes all filters) exit 1, 5 tests red; restored exit 0 · mac - · e605d67a11d3d1c7cc82c0a76986be99492ff966
 - [ ] (manual) Владелец выгрузил наш Pipedrive своим токеном; сводка файла (число фильтров по сущностям и по сроку использования, без имён и email) — в «Результат»; формы условий «увійшов на етап» и «етап — був» и коды относительных дат из `/filters/helpers` переписаны в «Результат» для тикетов 09 и 15.
 - [ ] `pnpm verify` зелёный.
 
 Проверка: max-review и линза безопасности (`security`) — токен, персональные данные выгрузки.
 
 ## Результат
+
+Сделано в ветке `crm-filters/20`:
+
+- Клиент `apps/api/src/pipedrive-filters/client.ts`: только `GET` на постоянный `https://api.pipedrive.com/v1`, путь — только буквы, цифры и «/»; токен в заголовке `x-api-token`; редиректы запрещены (`redirect: 'error'` — иначе fetch унёс бы заголовок с токеном на новый адрес); между запросами не меньше 100 мс (20 запросов за 2 с — лимит Lite); на `429` — пауза по `retry-after`, иначе `x-ratelimit-reset`, иначе 2 с × попытка, до 5 попыток; пауза дольше 60 с (дневной бюджет) — сразу ошибка. В тексте ошибок — метод, путь и код ответа, без тела ответа.
+- Выгрузка `apps/api/src/pipedrive-filters/export.ts`: списки `GET /filters?type=deals|people|org|activity`, выбор по `last_used_time` (не раньше чем за N дней, по умолчанию 30; «ни разу» не выбирается) или ровно id из `--only`; условия `GET /filters/:id` только выбранных; `/filters/helpers` и справочники. Сводка по сущностям: всего, выбрано, за 7 дней, 8–30, 31–90, раньше 90, ни разу (и «дата непонятна», если такие есть).
+- Команда `apps/api/src/cli/pipedrive-filters.ts`, скрипт `pipedrive-filters` в `apps/api/package.json`: запуск из корня — `pnpm --filter @alpi/api pipedrive-filters export --out …` (корневого псевдонима `pnpm pipedrive-filters` нет: корневой `package.json` не в списке файлов тикета). Токен — только `PIPEDRIVE_API_TOKEN`; имя файла `--out` обязано кончаться на `.pipedrive-export.json` (маска в `.gitignore`), права файла 0600; `--only` и `--used-within-days` вместе не принимаются; относительные пути — от папки вызова (`INIT_CWD`).
+- Инструкция — `docs/setup/pipedrive-filters-import.md`, раздел «Выгрузка».
+
+Мутант (пункт 4 «Done when», проверено один раз 2026-12-03): в `selectFilters` условие `typeof ms === 'number' && ms >= since` заменено на `true` (берутся все фильтры) — `pnpm vitest run apps/api/src/pipedrive-filters apps/api/src/cli/pipedrive-filters.test.ts` код 1, 5 тестов красные, среди них три теста выбора в `export.test.ts` («по умолчанию 30 дней…», «--used-within-days 7…», «граница…»). Файл восстановлен, тесты снова зелёные.
+
+Выгрузка нашего Pipedrive (пункт 5) — не проверено: нужен токен владельца.
