@@ -60,6 +60,7 @@ const migrationNames = [
   '0039_saved_filter_model',
   '0040_deal_touch',
   '0041_task_deal_idx',
+  '0042_builtin_filters',
 ]
 
 /**
@@ -400,12 +401,14 @@ describe('схема и изоляция проектов', () => {
           removed.push((await note({ author_api_key_id: apiKeyId })).id)
         }
 
-        // Откат до 0021: сначала 0039–0024 (модель фильтров, уведомления, стартовые типы и задачи, курсы НБУ,
+        // Откат до 0021: сначала 0042–0024 (встроенные фильтры, индекс задач сделки, «Час
+        // оновлення», модель фильтров, уведомления, стартовые типы и задачи, курсы НБУ,
         // история и корзина заметок, просмотры, дубли, приём регистраций, слияния, источники,
         // доставка событий — данных в них нет), затем 0023.
         const down = await createMigrator(scratch).migrateTo('0021_webhook_events')
         expect(down.error).toBeUndefined()
         expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
+          ['0042_builtin_filters', 'Down', 'Success'],
           ['0041_task_deal_idx', 'Down', 'Success'],
           ['0040_deal_touch', 'Down', 'Success'],
           ['0039_saved_filter_model', 'Down', 'Success'],
@@ -460,6 +463,7 @@ describe('схема и изоляция проектов', () => {
           ['0039_saved_filter_model', 'Success'],
           ['0040_deal_touch', 'Success'],
           ['0041_task_deal_idx', 'Success'],
+          ['0042_builtin_filters', 'Success'],
         ])
       } finally {
         await scratch.destroy()

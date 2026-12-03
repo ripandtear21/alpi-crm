@@ -98,6 +98,7 @@ describe('миграция 0034_note_history_text', () => {
       ['0039_saved_filter_model', 'Success'],
       ['0040_deal_touch', 'Success'],
       ['0041_task_deal_idx', 'Success'],
+      ['0042_builtin_filters', 'Success'],
     ])
     expect(await noteHistoryObjects(db)).toEqual({
       column: true,
@@ -141,6 +142,7 @@ describe('миграция 0034_note_history_text', () => {
     const down = await createMigrator(db).migrateTo('0033_note_file_trash')
     expect(down.error).toBeUndefined()
     expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
+      ['0042_builtin_filters', 'Down', 'Success'],
       ['0041_task_deal_idx', 'Down', 'Success'],
       ['0040_deal_touch', 'Down', 'Success'],
       ['0039_saved_filter_model', 'Down', 'Success'],
@@ -177,6 +179,7 @@ describe('миграция 0034_note_history_text', () => {
       ['0039_saved_filter_model', 'Success'],
       ['0040_deal_touch', 'Success'],
       ['0041_task_deal_idx', 'Success'],
+      ['0042_builtin_filters', 'Success'],
     ])
     expect((await noteHistoryObjects(db)).trigger).toBe(true)
   })

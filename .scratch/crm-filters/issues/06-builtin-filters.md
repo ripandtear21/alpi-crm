@@ -35,3 +35,9 @@ Source: решения владельца 2026-12-03 (запрос на эпик
 - [ ] `pnpm verify` зелёный.
 
 ## Результат
+
+- Константы — `packages/shared/src/saved-filters/builtin.ts` (`BUILTIN_FILTERS`: ключ, названия uk/ru, условия; `builtinFilterName`), тест `builtin.test.ts` рядом.
+- Миграция `packages/db/migrations/0042_builtin_filters.ts`: функция `public.project_builtin_filters()` и триггер `after insert on project` (снимок условий в самой миграции), разовая вставка в существующие проекты — `on conflict (project_id, entity, builtin_key) do nothing`, недостающие по ключу. Откат убирает триггер и функцию, строки фильтров остаются (их убирает откат 0039).
+- Тесты: триггер, разовая вставка и повторное применение — `packages/db/src/builtin-filters.test.ts`; маршрут, совпадение снимка с константами, условия на PostgreSQL, изоляция — `apps/api/src/filters/builtin.test.ts`.
+- Правка существующих тестов из-за четырёх встроенных у каждого проекта: `packages/db/src/saved-filters.test.ts` (ключи встроенных проверяются на сущности `contacts`; откат — без ручной вставки встроенного), `apps/api/src/saved-filters/filters.test.ts` и `legacy.test.ts` (берут встроенный, созданный триггером, вместо ручной вставки); строка `0042_builtin_filters` в списках миграций `packages/db/src/project-isolation.test.ts`, `packages/db/src/saved-filters.test.ts`, `apps/api/src/notes/migration.test.ts`, `apps/api/src/trash/migration.test.ts`, `apps/api/src/history/undo/migration.test.ts`, `apps/api/src/deals/updated-at-touch.test.ts`, `apps/api/src/task-types/task-types.test.ts`.
+- Решено без владельца, подтвердить (оркестратор, ранняя проверка 2026-12-04; пункт 4 «Что сделать»): API отдаёт хранимое украинское `name` и ключ `builtin`, название на языке интерфейса выбирает клиент через `builtinFilterName` из `@alpi/shared` — языка интерфейса пользователя у API нет.

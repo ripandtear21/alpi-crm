@@ -36,18 +36,17 @@ describe('старый путь /v1/saved-filters', () => {
     admin = await h.signIn('owner')
     projectA = (await h.createProject(admin, 'Старий шлях')).id
     key = await createApiKey(h, admin, projectA, await createRole(h, projectA, fullPermissions()))
+    // Встроенный фильтр сделок, первый по названию: четыре встроенных проект получил триггером
+    // миграции 0042_builtin_filters.
     system = (
       await h.owner
-        .insertInto('saved_filter')
-        .values({
-          project_id: projectA,
-          entity: 'deals',
-          name: 'Втрачені',
-          visibility: 'project',
-          builtin_key: 'lost',
-          filter: JSON.stringify({ and: [{ field: 'status', op: 'eq', value: 'lost' }] }),
-        })
-        .returning('id')
+        .selectFrom('saved_filter')
+        .select('id')
+        .where('project_id', '=', projectA)
+        .where('entity', '=', 'deals')
+        .where('builtin_key', 'is not', null)
+        .orderBy('name')
+        .orderBy('id')
         .executeTakeFirstOrThrow()
     ).id
   })

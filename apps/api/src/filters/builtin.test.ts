@@ -245,10 +245,30 @@ describe('встроенные фильтры сделок', () => {
         })
       }
 
-      // Список фильтров администратора: встроенные первыми, не редактируются, название украинское.
+      // Список фильтров администратора: встроенные первыми (раньше личного «А…», который по
+      // названию шёл бы первым), не редактируются, название украинское.
+      const own = await json<SavedFilterResponse>(
+        await admin.api('POST', '/v1/filters', {
+          project: projectA,
+          body: {
+            type: 'deals',
+            name: 'А мій перший',
+            visibility: 'personal',
+            conditions: { and: [{ field: 'status', op: 'eq', value: 'open' }] },
+          },
+        }),
+        201,
+      )
       const listed = await json<SavedFilterResponse[]>(
         await admin.api('GET', '/v1/filters?type=deals', { project: projectA }),
       )
+      expect(listed.map((f) => f.builtin)).toEqual([
+        ...[...BUILTIN_FILTERS]
+          .sort((a, b) => a.name.uk.localeCompare(b.name.uk))
+          .map((f) => f.key),
+        null,
+      ])
+      expect(listed[4]?.id).toBe(own.id)
       const builtins = listed.filter((f) => f.builtin !== null)
       expect(builtins).toHaveLength(4)
       for (const filter of builtins) {
