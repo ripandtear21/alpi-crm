@@ -120,6 +120,18 @@ export async function applyFilter(page: Page, conditions: Condition[]) {
   await expect(panel).toBeHidden()
 }
 
+/**
+ * «Скинути» в фильтре списка. Список сделок открывается с последним фильтром пользователя в
+ * проекте (тикет crm-filters/12), поэтому шаг, которому нужен список без условий, сбрасывает его.
+ */
+export async function resetFilter(page: Page) {
+  await page.getByRole('button', { name: /^Фільтр/ }).click()
+  const panel = page.getByRole('dialog', { name: 'Фільтр' })
+  await panel.getByRole('button', { name: 'Скинути' }).click()
+  await expect(panel).toBeHidden()
+  await expect(page.getByRole('button', { name: 'Фільтр', exact: true })).toBeVisible()
+}
+
 /** Тексты ячеек столбца `header` во всех строках таблицы списка. */
 export async function columnValues(page: Page, header: string): Promise<string[]> {
   return page.locator('table.list-table').evaluate((table, name) => {

@@ -279,7 +279,8 @@ function Board({
   const [storedPipeline, setStoredPipeline] = useState(() => readStoredPipeline(projectId))
   // Фильтр канбана — тот же формат и та же выдача API, что у списка сделок (тикет crm-deals/12);
   // вместе с ответственным — в адресе и в памяти браузера (тикет crm-filters/12).
-  const [view, setView] = useState(() => initialView(search, userId, projectId))
+  const [opened] = useState(() => initialView(search, userId, projectId))
+  const [view, setView] = useState(opened)
   const { filter, owner } = view
   const [notice, setNotice] = useState<Notice>(null)
   const [creating, setCreating] = useState(false)
@@ -325,6 +326,16 @@ function Board({
     enabled: pipeline !== undefined,
     retry: false,
   })
+  // Сервер отказал из-за фильтра или ответственного (400, 422 — например, условие по полю,
+  // которое убрали в архив): вид, с которым канбан открылся (адрес, память браузера), мог
+  // устареть — он молча сбрасывается, как негодный фильтр в адресе. Выбор пользователя на
+  // экране не сбрасывается. После сброса вид — уже не начальный объект, поэтому сброс один.
+  const rejected =
+    aggregates.error instanceof DealsApiError &&
+    (aggregates.error.status === 400 || aggregates.error.status === 422)
+  useEffect(() => {
+    if (rejected && view === opened) setView({ filter: EMPTY_FILTER, owner: undefined })
+  }, [rejected, view, opened])
   // Пользовательские поля (тикет crm-fields/07): условия фильтра и до 3 полей на карточке,
   // их выбирает администратор в настройках воронки.
   const fields = useQuery({

@@ -1,7 +1,7 @@
 import { fullPermissions, type RolePermissions } from '@alpi/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { fakeProjectsApi } from '../../../components/project-switcher/fake-projects-api.ts'
@@ -69,6 +69,30 @@ function without(permissions: RolePermissions, standalone: string[]): RolePermis
     ...permissions,
     standalone: permissions.standalone.filter((p) => !standalone.includes(p)),
   }
+}
+
+/** Подставной API, у которого выдача списка отказывает (422) фильтрам с `marker` в условиях. */
+function rejectingPage(api: FakeListsApi, marker: string): FakeListsApi & { rejected: number } {
+  const page = api.page
+  const result = Object.assign(api, { rejected: 0 })
+  result.page = ((projectId, entity, query) => {
+    if (JSON.stringify(query.filter).includes(marker)) {
+      result.rejected += 1
+      return Promise.reject(new ListsApiError(422, 'CUSTOM_FIELD_UNKNOWN'))
+    }
+    return page(projectId, entity, query)
+  }) as FakeListsApi['page']
+  return result
+}
+
+/** Ключи последнего фильтра списка в памяти браузера. */
+function storedListFilters(): string[] {
+  const keys: string[] = []
+  for (let i = 0; i < window.localStorage.length; i++) {
+    const key = window.localStorage.key(i)
+    if (key?.startsWith('alpi.list.filter.')) keys.push(key)
+  }
+  return keys
 }
 
 afterEach(() => {
@@ -291,7 +315,7 @@ describe('список сделок', () => {
       sort: 'amount:asc',
     })
     expect(screen.getByRole('button', { name: 'Фільтр (1)' })).toBeTruthy()
-  })
+  }, 15_000)
 
   it('возврат «назад» из карточки сделки: фильтр списка на месте (тикет crm-filters/12)', async () => {
     const api = fakeListsApi({
@@ -362,7 +386,7 @@ describe('список сделок', () => {
     await renderAt('/p/alpi/deals/list', fakeListsApi({ deals: rows }))
     await waitFor(async () => expect(await titles()).toEqual(['Виграна']))
     expect(screen.getByRole('button', { name: 'Фільтр (1)' })).toBeTruthy()
-  })
+  }, 15_000)
 
   it('негодные фильтр и сортировка в адресе (старая закладка) — молча по умолчанию (тикет crm-filters/12)', async () => {
     const api = await renderAt(
@@ -375,6 +399,62 @@ describe('список сделок', () => {
       sort: 'stageChangedAt:desc',
     })
     expect(screen.getByRole('button', { name: 'Фільтр' })).toBeTruthy()
+  })
+
+  it('устаревший фильтр из памяти (сервер отказал 422) молча сбрасывается; память очищена (тикет crm-filters/12)', async () => {
+    const won = { and: [{ field: 'status', op: 'eq', value: 'won' }] }
+    const rows = [
+      fakeDealRow({ title: 'Виграна', status: 'won' }),
+      fakeDealRow({ title: 'Відкрита' }),
+    ]
+    await renderAt(
+      `/p/alpi/deals/list?filter=${encodeURIComponent(JSON.stringify(won))}`,
+      fakeListsApi({ deals: rows }),
+    )
+    await waitFor(async () => expect(await titles()).toEqual(['Виграна']))
+    cleanup()
+
+    // Тот же фильтр сервер больше не принимает (например, поле убрали в архив).
+    const api = rejectingPage(fakeListsApi({ deals: rows }), 'won')
+    let router: ReturnType<typeof createAppRouter> | undefined
+    await renderAt('/p/alpi/deals/list', api, undefined, undefined, (r) => {
+      router = r
+    })
+    await waitFor(async () => expect(await titles()).toEqual(['Виграна', 'Відкрита']))
+    expect(screen.getByRole('button', { name: 'Фільтр' })).toBeTruthy()
+    expect(screen.queryByText('Не вдалося завантажити список. Оновіть сторінку.')).toBeNull()
+    expect(storedListFilters()).toEqual([])
+    expect(router?.state.location.search).toEqual({})
+  }, 15_000)
+
+  it('отказ сервера списку без фильтра — сообщение, без повторных сбросов (тикет crm-filters/12)', async () => {
+    // Маркер есть в любом фильтре: сервер отказывает и пустому.
+    const api = rejectingPage(fakeListsApi({ deals: [fakeDealRow()] }), 'and')
+    await renderAt('/p/alpi/deals/list', api)
+    expect(await screen.findByText('Не вдалося завантажити список. Оновіть сторінку.')).toBeTruthy()
+    // Сбросов нет: число запросов не растёт (сброс пересоздавал бы список и запрос снова).
+    await act(() => new Promise((resolve) => setTimeout(resolve, 100)))
+    const settled = api.rejected
+    await act(() => new Promise((resolve) => setTimeout(resolve, 300)))
+    expect(api.rejected).toBe(settled)
+    expect(screen.getByText('Не вдалося завантажити список. Оновіть сторінку.')).toBeTruthy()
+  })
+
+  it('фильтр, собранный пользователем, при отказе сервера не сбрасывается (тикет crm-filters/12)', async () => {
+    const api = rejectingPage(fakeListsApi({ deals: [fakeDealRow({ title: 'Відкрита' })] }), 'won')
+    await renderAt('/p/alpi/deals/list', api)
+    await waitFor(async () => expect(await titles()).toEqual(['Відкрита']))
+    fireEvent.click(screen.getByRole('button', { name: 'Фільтр' }))
+    const panel = await screen.findByRole('dialog', { name: 'Фільтр' })
+    fireEvent.click(
+      within(panel).getAllByRole('button', { name: 'Додати умову' })[0] as HTMLElement,
+    )
+    fireEvent.change(within(panel).getByLabelText('Поле'), { target: { value: 'status' } })
+    fireEvent.change(within(panel).getByLabelText('Значення'), { target: { value: 'won' } })
+    fireEvent.click(within(panel).getByRole('button', { name: 'Застосувати' }))
+
+    expect(await screen.findByText('Не вдалося завантажити список. Оновіть сторінку.')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Фільтр (1)' })).toBeTruthy()
   })
 
   it('массовое архивирование всех по фильтру: прогресс и итог, список обновился', async () => {

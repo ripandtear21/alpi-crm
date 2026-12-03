@@ -12,7 +12,7 @@ import {
   SORTABLE_COLUMNS,
 } from '@alpi/shared'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { projectQueryKey } from '../../../components/project-switcher/current-project.tsx'
 import { Button } from '../../../ui/button.tsx'
@@ -109,6 +109,7 @@ export function ListView<E extends FilterEntity>({
   initialFilter = EMPTY_FILTER,
   initialSort = defaultSort,
   onViewChange,
+  onViewRejected,
   options,
   fieldLabels,
   rowTitle,
@@ -133,6 +134,12 @@ export function ListView<E extends FilterEntity>({
    * crm-filters/12). Без свойства вид живёт только в списке, как у контактов и организаций.
    */
   onViewChange?: (view: { filter: FilterGroup; sort: string }) => void
+  /**
+   * Сервер отказал в выдаче из-за фильтра или сортировки (400, 422 — например, условие по полю,
+   * которое убрали в архив): список сделок сбрасывает вид, с которым открылся (тикет
+   * crm-filters/12). Без свойства остаётся сообщение об ошибке, как раньше.
+   */
+  onViewRejected?: (view: { filter: FilterGroup; sort: string }) => void
   options: FilterOptions
   /** Подписи полей фильтра, которых нет в переводах списков (FilterEditor). */
   fieldLabels?: Partial<Record<string, string>>
@@ -176,6 +183,11 @@ export function ListView<E extends FilterEntity>({
     getNextPageParam: (last) => last.nextCursor,
     retry: false,
   })
+  const rejected =
+    page.error instanceof ListsApiError && (page.error.status === 400 || page.error.status === 422)
+  useEffect(() => {
+    if (rejected) onViewRejected?.({ filter, sort })
+  }, [rejected, filter, sort, onViewRejected])
   const count = useQuery({
     queryKey: [...listKey, 'count', filterKey],
     queryFn: () => api.count(projectId, entity, filter),

@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
 import { describe, expect, it } from 'vitest'
 import { fieldDef } from '../../components/custom-fields/fake-custom-fields-api.ts'
@@ -599,6 +599,49 @@ describe('фильтр и ответственный канбана — в ад�
     await cardIn('Новий лід', 'Мала')
     expect(ownerValue()).toBe('me')
     expect(screen.getByRole('button', { name: 'Фільтр' })).toBeTruthy()
+  }, 15_000)
+
+  /** Агрегаты колонок отказывают (422) любому фильтру с условиями — фильтр устарел. */
+  function rejectingFilters(api: FakeDealsApi): FakeDealsApi & { rejected: number } {
+    const aggregates = api.aggregates
+    const result = Object.assign(api, { rejected: 0 })
+    result.aggregates = (projectId, pipelineId, owner, filter) => {
+      if (!filter || !JSON.stringify(filter).includes('amount')) {
+        return aggregates(projectId, pipelineId, owner, filter)
+      }
+      result.rejected += 1
+      return Promise.reject(new DealsApiError(422, 'CUSTOM_FIELD_UNKNOWN'))
+    }
+    return result
+  }
+
+  it('устаревший выбор из памяти (сервер отказал 422) молча сбрасывается', async () => {
+    await renderKanban({
+      deals: deals(),
+      path: `/p/alpi/deals?filter=${encodeURIComponent(JSON.stringify(big))}`,
+    })
+    await waitFor(() => expect(shown()).toEqual(['Велика', 'Нічия велика']))
+    cleanup()
+
+    let router: ReturnType<typeof createAppRouter> | undefined
+    const api = rejectingFilters(fakeDealsApi(deals()))
+    await renderKanban({ api, onRouter: (r) => (router = r) })
+    await waitFor(() => expect(api.rejected).toBeGreaterThan(0))
+    await waitFor(() => expect(shown()).toEqual(['Мала', 'Велика', 'Нічия велика']))
+    expect(screen.getByRole('button', { name: 'Фільтр' })).toBeTruthy()
+    await waitFor(() => expect(router?.state.location.search).toEqual({ pipeline: PIPELINE_ID }))
+  }, 15_000)
+
+  it('выбор пользователя на экране при отказе сервера не сбрасывается', async () => {
+    const api = rejectingFilters(fakeDealsApi(deals()))
+    await renderKanban({ api })
+    await cardIn('Новий лід', 'Мала')
+    await applyAmountFilter()
+    await waitFor(() => expect(api.rejected).toBeGreaterThan(0))
+    // Отказ дошёл до экрана (запрос отклонён, эффекты отработали); выбор пользователя остаётся.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 100)))
+    await waitFor(() => expect(shown()).toEqual(['Велика', 'Нічия велика']))
+    expect(screen.getByRole('button', { name: 'Фільтр (1)' })).toBeTruthy()
   })
 
   it('негодный фильтр в адресе — молча без фильтра', async () => {

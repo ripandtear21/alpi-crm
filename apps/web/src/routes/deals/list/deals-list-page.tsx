@@ -185,7 +185,12 @@ function DealsListBody({
   const code = useProjectCode()
   // Показанный фильтр — для ссылки «Канбан»; сам фильтр живёт в ListView.
   const [shownFilter, setShownFilter] = useState(() => initialFilter(search, userId, projectId))
-  const [opened] = useState(() => ({ filter: shownFilter, sort: sortFromSearch(search.sort) }))
+  const [opened, setOpened] = useState(() => ({
+    filter: shownFilter,
+    sort: sortFromSearch(search.sort),
+  }))
+  // Сброс вида пересоздаёт ListView: фильтр и сортировка живут в его состоянии.
+  const [generation, setGeneration] = useState(0)
 
   useEffect(() => storeFilter(userId, projectId, shownFilter), [userId, projectId, shownFilter])
 
@@ -196,6 +201,21 @@ function DealsListBody({
       ...(conditionCount(view.filter) > 0 ? { filter: JSON.stringify(view.filter) } : {}),
       ...(view.sort !== DEFAULT_SORT ? { sort: view.sort } : {}),
     })
+  }
+
+  /**
+   * Сервер отказал в выдаче. Вид, с которым список открылся (адрес, память браузера), мог
+   * устареть — условие или сортировка по полю, которое убрали в архив или скрыли от роли: такой
+   * вид молча сбрасывается, как негодный фильтр в адресе, иначе список не открылся бы, пока
+   * память не очистят. Вид, который пользователь собрал сам, остаётся с сообщением об ошибке.
+   */
+  function rejectView(view: { filter: FilterGroup; sort: string }) {
+    if (view.filter !== opened.filter || view.sort !== opened.sort) return
+    if (conditionCount(view.filter) === 0 && view.sort === DEFAULT_SORT) return
+    setOpened({ filter: EMPTY_FILTER, sort: DEFAULT_SORT })
+    setShownFilter(EMPTY_FILTER)
+    setGeneration((n) => n + 1)
+    onSearchChange?.({})
   }
   const pipelines = useQuery({
     queryKey: projectQueryKey(projectId, 'lists', 'pipelines'),
@@ -308,6 +328,7 @@ function DealsListBody({
 
   return (
     <ListView
+      key={generation}
       entity="deals"
       api={api}
       projectId={projectId}
@@ -328,6 +349,7 @@ function DealsListBody({
       initialFilter={opened.filter}
       initialSort={opened.sort}
       onViewChange={changeView}
+      onViewRejected={rejectView}
       options={options}
       fieldLabels={nextTask.fieldLabels}
       rowTitle={(row) => row.title}

@@ -9,7 +9,7 @@ Kind: pr · Epic: crm-filters · Ticket: 12 · PR: - · Language: ru
 
 ## 2. Список сообщает о смене фильтра и сортировки
 
-Code: `apps/web/src/routes/deals/list/list-view.tsx:230-243` · key lines: 235, 242
+Code: `apps/web/src/routes/deals/list/list-view.tsx:242-255` · key lines: 247, 254
 ```tsx
   function changeFilter(next: FilterGroup) {
     setFilter(next)
@@ -34,11 +34,16 @@ Code: `apps/web/src/routes/deals/list/list-view.tsx:230-243` · key lines: 235, 
 
 ## 3. Экран списка сделок пишет вид в адрес и в память браузера
 
-Code: `apps/web/src/routes/deals/list/deals-list-page.tsx:186-199` · key lines: 187, 190, 195, 196
+Code: `apps/web/src/routes/deals/list/deals-list-page.tsx:186-204` · key lines: 187, 195, 200, 201
 ```tsx
   // Показанный фильтр — для ссылки «Канбан»; сам фильтр живёт в ListView.
   const [shownFilter, setShownFilter] = useState(() => initialFilter(search, userId, projectId))
-  const [opened] = useState(() => ({ filter: shownFilter, sort: sortFromSearch(search.sort) }))
+  const [opened, setOpened] = useState(() => ({
+    filter: shownFilter,
+    sort: sortFromSearch(search.sort),
+  }))
+  // Сброс вида пересоздаёт ListView: фильтр и сортировка живут в его состоянии.
+  const [generation, setGeneration] = useState(0)
 
   useEffect(() => storeFilter(userId, projectId, shownFilter), [userId, projectId, shownFilter])
 
@@ -113,7 +118,7 @@ function initialView(search: KanbanSearch, userId: string, projectId: string): K
 
 ## 6. Канбан: показанный вид — в адресе с заменой записи
 
-Code: `apps/web/src/routes/deals/kanban-page.tsx:308-320` · key lines: 313, 314, 316, 320
+Code: `apps/web/src/routes/deals/kanban-page.tsx:309-321` · key lines: 314, 315, 317, 321
 ```tsx
     active[0]
   // В адресе — показанный вид: воронка (и когда её там не было, и когда там чужая или архивная),
@@ -135,27 +140,55 @@ Code: `apps/web/src/routes/deals/kanban-page.tsx:308-320` · key lines: 313, 314
 - Требование: [Что сделать](../issues/12-keep-filter-after-deal-card.md#что-сделать), пункт 2; [Done when](../issues/12-keep-filter-after-deal-card.md#done-when), пункт 2
 - Риски и пробелы test-ов: пока канбан открыт, адрес без параметров (щелчок по «Угоди» в меню) не сбрасывает вид — эффект возвращает в адрес показанный выбор.
 
-## 7. Что сознательно не меняли
+## 7. Устаревший вид при отказе сервера сбрасывается
+
+Code: `apps/web/src/routes/deals/list/deals-list-page.tsx:206-219` · key lines: 213, 214, 217
+```tsx
+  /**
+   * Сервер отказал в выдаче. Вид, с которым список открылся (адрес, память браузера), мог
+   * устареть — условие или сортировка по полю, которое убрали в архив или скрыли от роли: такой
+   * вид молча сбрасывается, как негодный фильтр в адресе, иначе список не открылся бы, пока
+   * память не очистят. Вид, который пользователь собрал сам, остаётся с сообщением об ошибке.
+   */
+  function rejectView(view: { filter: FilterGroup; sort: string }) {
+    if (view.filter !== opened.filter || view.sort !== opened.sort) return
+    if (conditionCount(view.filter) === 0 && view.sort === DEFAULT_SORT) return
+    setOpened({ filter: EMPTY_FILTER, sort: DEFAULT_SORT })
+    setShownFilter(EMPTY_FILTER)
+    setGeneration((n) => n + 1)
+    onSearchChange?.({})
+  }
+```
+- Что делает: `ListView` сообщает об отказе выдачи 400 или 422 через необязательное свойство `onViewRejected`. Экран сбрасывает вид, только если это тот же объект фильтра, с которым список открылся, — то есть пользователь его ещё не менял. После сброса список пересоздаётся (`key={generation}`) без фильтра, память очищается, адрес — без параметров. Канбан делает то же по отказу агрегатов колонок (`kanban-page.tsx:333-338`, сравнение `view === opened`).
+- Почему здесь: доработка после красного CI. Шаг 6 `e2e/fields-acceptance.spec.ts` убирает поле в архив, а запомненный фильтр по нему сервер отклоняет (422 `CUSTOM_FIELD_UNKNOWN`). Без сброса список открывался с ошибкой при каждом заходе. Почему молча, а не с сообщением: так тикет решает негодный фильтр в адресе (пункт 5).
+- Без него: устаревший фильтр из памяти браузера не даёт открыть список и канбан, пока память не очистят руками.
+- Требование: [Что сделать](../issues/12-keep-filter-after-deal-card.md#что-сделать), пункты 3 и 5; [Результат](../issues/12-keep-filter-after-deal-card.md#результат)
+- Риски и пробелы test-ов: вторая проверка (вид по умолчанию не сбрасывается) защищает от бесконечного пересоздания, когда сервер отказывает и пустому фильтру. Мутант без неё зацикливает список, и тест снимается по таймауту, а не падает на проверке. Отказ по другой причине (400 не из-за фильтра) тоже сбросит вид, с которым список открылся.
+
+## 8. Что сознательно не меняли
 
 - `filter-options.ts` (`dealFilterFromSearch`) — вне списка файлов тикета; проверка негодного фильтра используется как есть.
 - `playwright.config.ts` — путь проверки, которого нет в списке файлов тикета; поэтому шаги Playwright добавлены в существующий сценарий `e2e/crm-rates-acceptance.spec.ts` (там уже есть фильтр «Етап = …» и «Статус = Відкрита» из тикета), а не новым файлом с новым проектом.
 - Сортировка не запоминается в `localStorage`: выбор сортировки за пользователем — тикет 24 эпика.
 
-## 8. Как проверено
+## 9. Как проверено
 
-- `pnpm vitest run apps/web/src/routes/deals/kanban-page.test.tsx apps/web/src/routes/deals/list/lists.test.tsx apps/web/src/routes/contacts apps/web/src/routes/organizations` — exit 0 (5 файлов, 103 теста).
-- `pnpm e2e e2e/crm-rates-acceptance.spec.ts` — exit 0 (5 тестов, шаги 3–5 — этот тикет); снимки списка и канбана после возврата в светлой и тёмной теме — вложения отчёта Playwright.
+- `pnpm vitest run apps/web/src/routes/deals/kanban-page.test.tsx apps/web/src/routes/deals/list/lists.test.tsx` — exit 0 (67 тестов); списки контактов и организаций — `pnpm vitest run apps/web/src/routes/contacts apps/web/src/routes/organizations …` exit 0 в первом раунде.
+- `pnpm e2e e2e/crm-rates-acceptance.spec.ts` — exit 0 (5 тестов, шаги 3–5 — этот тикет); снимки списка и канбана после возврата в светлой и тёмной теме — вложения отчёта Playwright. Изменённые шаги `acceptance.spec.ts` и `fields-acceptance.spec.ts` проверяет CI (правило владельца: полный e2e локально не запускать).
 - `gate fast` — exit 0, `[gate] green`.
-- Восемь мутантов (запись фильтра из `ListView`, `replace` маршрута списка, приоритет адреса на канбане, эффект записи адреса канбана, запоминание вида канбана, подстановка фильтра из памяти в списке, перенос воронки в ссылку «Канбан», проверка сортировки) — все красные.
+- Восемь мутантов первого раунда (запись фильтра из `ListView`, `replace` маршрута списка, приоритет адреса на канбане, эффект записи адреса канбана, запоминание вида канбана, подстановка фильтра из памяти в списке, перенос воронки в ссылку «Канбан», проверка сортировки) — все красные. Шесть мутантов доработки (сообщение об отказе, сравнение с начальным видом в списке и на канбане, пересоздание списка, сброс на канбане) — красные, мутант без защиты от повторного сброса — зацикливание, снят по таймауту.
 
 ## Проверить себя
 
 1. Почему список при изменении фильтра пишет в адрес только `filter` и `sort`, а `pipeline` и `stage` из ссылки канбана убирает?
    - Ответ: они уже вошли в фильтр условиями при открытии; если оставить их в адресе, при следующем открытии `dealFilterFromSearch` добавит те же условия второй раз.
-   - Строки: `apps/web/src/routes/deals/list/deals-list-page.tsx:193`
+   - Строки: `apps/web/src/routes/deals/list/deals-list-page.tsx:199-201`
 2. Зачем ссылка «Канбан» передаёт фильтр даже пустым?
    - Ответ: канбан подставляет последний выбор из памяти, только когда в адресе нет ни `filter`, ни `owner`; пустой фильтр в адресе показывает, что выбор списка — «без фильтра».
    - Строки: `apps/web/src/routes/deals/list/deals-list-page.tsx:112`, `apps/web/src/routes/deals/kanban-page.tsx:148`
 3. Что откроет канбан по закладке со сломанным JSON в `filter` и `owner=me`?
    - Ответ: канбан без фильтра и с «Мої»: адрес важнее памяти, негодный фильтр молча отбрасывается, ответственный проходит проверку.
    - Строки: `apps/web/src/routes/deals/kanban-page.tsx:148`
+4. Пользователь сам собрал фильтр, и сервер ответил на него 422. Почему список не сбрасывает этот фильтр, а сбросил бы такой же фильтр из памяти браузера?
+   - Ответ: сброс идёт, только если в `ListView` тот же объект фильтра, с которым список открылся; любая правка в панели даёт новый объект — значит, фильтр собран на экране, и пользователь видит ошибку.
+   - Строки: `apps/web/src/routes/deals/list/deals-list-page.tsx:213`
