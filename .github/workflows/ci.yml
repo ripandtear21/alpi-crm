@@ -59,13 +59,27 @@ jobs:
   # отдаёт шарду его часть общего списка. Число шардов — длина списка shard
   # (strategy.job-total), выбрано по замеру в тикете crm-filters/25.
   vitest:
-    name: vitest ${{ matrix.shard }}/${{ strategy.job-total }}
+    name: vitest ${{ matrix.i }}/${{ matrix.n }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
       fail-fast: false
+      # ВРЕМЕННО: замер 3, 4 и 6 шардов в одном запуске.
       matrix:
-        shard: [1, 2, 3, 4]
+        include:
+          - { n: 3, i: 1 }
+          - { n: 3, i: 2 }
+          - { n: 3, i: 3 }
+          - { n: 4, i: 1 }
+          - { n: 4, i: 2 }
+          - { n: 4, i: 3 }
+          - { n: 4, i: 4 }
+          - { n: 6, i: 1 }
+          - { n: 6, i: 2 }
+          - { n: 6, i: 3 }
+          - { n: 6, i: 4 }
+          - { n: 6, i: 5 }
+          - { n: 6, i: 6 }
     steps:
       - uses: actions/checkout@v5
       - uses: pnpm/action-setup@v4
@@ -77,7 +91,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       # Тесты с базой поднимают настоящий PostgreSQL через embedded-postgres;
       # раннер работает не от root, поэтому initdb запускается.
-      - run: pnpm vitest run --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+      - run: pnpm vitest run --shard=${{ matrix.i }}/${{ matrix.n }}
 
   # Сценарии приёмки в браузере (тикет crm-deals/16) шардами. При workers: 1 и
   # fullyParallel: false Playwright делит файлы целиком; phone.spec.ts попадает в шард своей
@@ -85,13 +99,19 @@ jobs:
   # PostgreSQL, pnpm seed, API, собранный клиент) поднимает e2e/global-setup.ts, сценарии со своим
   # стендом поднимают его сами на свободных портах и во временной папке.
   e2e:
-    name: e2e ${{ matrix.shard }}/${{ strategy.job-total }}
+    name: e2e ${{ matrix.i }}/${{ matrix.n }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
       fail-fast: false
+      # ВРЕМЕННО: замер 2 и 3 шардов в одном запуске.
       matrix:
-        shard: [1, 2, 3]
+        include:
+          - { n: 2, i: 1 }
+          - { n: 2, i: 2 }
+          - { n: 3, i: 1 }
+          - { n: 3, i: 2 }
+          - { n: 3, i: 3 }
     steps:
       - uses: actions/checkout@v5
       - uses: pnpm/action-setup@v4
@@ -115,14 +135,14 @@ jobs:
       - if: steps.playwright-cache.outputs.cache-hit == 'true'
         run: pnpm exec playwright install-deps chromium
       - run: pnpm --filter @alpi/web build
-      - run: pnpm exec playwright test --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+      - run: pnpm exec playwright test --shard=${{ matrix.i }}/${{ matrix.n }}
       # Отчёт шарда выгружается в каждом запуске, и в зелёном: HTML-отчёт со снимками экрана
       # (playwright-report/), трассировки и журналы стендов (test-results/stack*.log).
       # Трассировку смотрят через `pnpm exec playwright show-trace <trace.zip>`.
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: e2e-report-${{ matrix.shard }}
+          name: e2e-report-${{ matrix.n }}-${{ matrix.i }}
           path: |
             test-results/
             playwright-report/
