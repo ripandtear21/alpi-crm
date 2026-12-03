@@ -25,7 +25,7 @@ Source: тикет crm-filters/26 (нестабильные тесты), пун�
 ## Where in code
 
 - `apps/api/src/cli/seed.test.ts`
-- `apps/api/src/seed/*.ts`, `apps/api/src/cli/seed.ts`
+- `apps/api/src/cli/seed.ts`, `apps/api/src/seed/drain.ts`, `apps/api/src/seed/drain.test.ts`, `apps/api/src/seed/store.ts`; другие файлы seed — по находке, через правку этого списка
 - `.scratch/crm-filters/issues/27-seed-test-timeout.md`, `.scratch/crm-filters/stories/27-seed-test-timeout.md`
 
 ## Done when
