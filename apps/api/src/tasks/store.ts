@@ -5,7 +5,7 @@ import { requestAuthor } from '../api-keys/actor.ts'
 import type { ChangeAuthor } from '../change-log/record.ts'
 import { type Ctx, type Outcome, ok, refuse, UUID } from '../contacts/http.ts'
 import { requestViewer, type Viewer } from '../roles/scope.ts'
-import { taskInScope } from './scope.ts'
+import { taskInScope, taskOwnerAllowed } from './scope.ts'
 
 // Задачи в базе (тикет crm-tasks/04): контекст запроса, чтение строки в охвате, ответ API.
 // Маршруты и правила действий — tasks.ts, список и ответственные — list.ts.
@@ -211,6 +211,41 @@ export async function writableTask(
   }
   if (!taskInScope(ctx, row, 'write')) return refuse(403, 'PERMISSION_DENIED')
   return ok(row)
+}
+
+/** Поля задачи, изменения которых пишутся в историю, — по порядку (tasks.ts, bulk.ts). */
+export const TASK_LOGGED_FIELDS = [
+  'typeId',
+  'subject',
+  'startDate',
+  'startTime',
+  'endDate',
+  'endTime',
+  'priority',
+  'busy',
+  'note',
+  'ownerId',
+  'dealId',
+  'organizationId',
+  'contactIds',
+  'doneAt',
+  'result',
+] as const satisfies readonly (keyof TaskView)[]
+
+/**
+ * Новый ответственный: в охвате записи задач роли (иначе 403 по `ownerId`) и действующий
+ * участник проекта (иначе 422 OWNER_NOT_MEMBER). Создание, изменение и массовая передача.
+ */
+export async function checkTaskOwner(ctx: TaskContext, ownerId: string): Promise<Result<null>> {
+  if (!taskOwnerAllowed(ctx, ownerId)) return refuse(403, 'PERMISSION_DENIED', { path: 'ownerId' })
+  const member = await ctx.db
+    .selectFrom('project_member')
+    .select('user_id')
+    .where('project_id', '=', ctx.projectId)
+    .where('user_id', '=', ownerId)
+    .where('disabled_at', 'is', null)
+    .executeTakeFirst()
+  return member ? ok(null) : refuse(422, 'OWNER_NOT_MEMBER')
 }
 
 /** Задача после записи — той же транзакцией. */

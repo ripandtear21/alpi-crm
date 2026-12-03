@@ -203,6 +203,42 @@ describe('POST /v1/tasks/bulk', () => {
     expect(await notificationsOf(mate.id)).toEqual([])
   })
 
+  it('часть задач уже у нового ответственного — в уведомлении число реально переданных', async () => {
+    const mine = await insertTask(other.id)
+    const ids = [await insertTask(admin.id), mine, await insertTask(mate.id)]
+    const result = await json<BulkResult>(
+      await bulk(admin, { ids, action: 'assign', ownerId: other.id }),
+    )
+    expect([...result.changed].sort()).toEqual(ids.filter((id) => id !== mine).sort())
+    expect(await historyOf(mine)).toEqual([])
+    expect(await eventsOf(mine)).toEqual([])
+    expect(await notificationsOf(other.id)).toEqual([
+      { kind: 'task_assigned', task_id: null, count: 2, actor_user_id: admin.id },
+    ])
+  })
+
+  it('повторяющиеся id — одна задача: одна запись истории и одно событие', async () => {
+    const one = await insertTask(admin.id)
+    const two = await insertTask(admin.id)
+    const result = await json<BulkResult>(
+      await bulk(admin, { ids: [one, two, one, one.toUpperCase()], action: 'complete' }),
+    )
+    expect([...result.changed].sort()).toEqual([one, two].sort())
+    expect(await historyOf(one)).toEqual([{ field: 'doneAt', actor_id: admin.id }])
+    expect(await eventsOf(one)).toEqual(['task.completed'])
+  })
+
+  it('новый ответственный не участник проекта — 422 OWNER_NOT_MEMBER, как одиночная передача', async () => {
+    const stranger = await h.signIn()
+    const own = await insertTask(admin.id)
+    const res = await bulk(admin, { ids: [own], action: 'assign', ownerId: stranger.id })
+    expect(res.status).toBe(422)
+    expect(await problemOf(res)).toEqual({ code: 'OWNER_NOT_MEMBER' })
+    const [row] = await taskRows([own])
+    expect(row?.owner_id).toBe(admin.id)
+    expect(await historyOf(own)).toEqual([])
+  })
+
   it('задача вне охвата записи — 403 со списком id, ни одна задача не изменена', async () => {
     // Менеджер «свои»: своя задача и задача администратора (вне охвата чтения и записи).
     const own = await insertTask(mate.id)

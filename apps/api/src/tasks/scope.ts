@@ -62,6 +62,20 @@ export function taskReadPredicate(
 }
 
 /**
+ * Условие WHERE «задачу можно менять»: в охвате чтения И в охвате записи — как taskInScope(…,
+ * 'write') для уже прочитанной строки. Массовые действия (bulk.ts) читают им только те задачи,
+ * которые вправе менять; остальные выбранные id — отказ всей операции.
+ */
+export function taskWritePredicate(
+  ctx: TaskScopeRole,
+  owner: RawBuilder<unknown> = sql.ref('task.owner_id'),
+): RawBuilder<SqlBool> {
+  if (!can(ctx.permissions, 'tasks', 'view')) return sql<SqlBool>`false`
+  const { read, write } = ctx.permissions.scopes.tasks
+  return sql<SqlBool>`(${ownerInScope(owner, read, ctx.viewer)} and ${ownerInScope(owner, write, ctx.viewer)})`
+}
+
+/**
  * Задача, уже прочитанная из базы, в охвате: `read` — видна; `write` — видна и её можно менять
  * или удалять (охват записи). Для ответа «нет такой задачи» (404) или «нельзя» (403) вызывающий
  * проверяет `read`, потом `write`, как сделки (merge/deal-core.ts).

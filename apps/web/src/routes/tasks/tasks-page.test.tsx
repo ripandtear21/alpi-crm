@@ -141,7 +141,7 @@ describe('экран «Задачі»: фильтры', () => {
   it('фильтры по типу и ответственному — несколько значений; «показати виконані»', async () => {
     renderPage()
     await shownSubjects()
-    await userEvent.click(screen.getByRole('button', { name: /^Відповідальний/ }))
+    await userEvent.click(screen.getByRole('button', { name: /^Відповідальний:/ }))
     await userEvent.click(await screen.findByRole('checkbox', { name: 'Олена Колега' }))
     await userEvent.click(quick('Сьогодні'))
     await expectSubjects(['Сьогоднішній дзвінок', 'Кілька днів', 'Задача Олени'])
@@ -156,7 +156,7 @@ describe('экран «Задачі»: фильтры', () => {
     ])
 
     await userEvent.click(quick('Цей тиждень'))
-    await userEvent.click(screen.getByRole('button', { name: /^Тип/ }))
+    await userEvent.click(screen.getByRole('button', { name: /^Тип:/ }))
     await userEvent.click(await screen.findByRole('checkbox', { name: 'Зустріч' }))
     await expectSubjects(['Завтрашня зустріч'])
     expect(screenApi.calls.list.at(-1)).toMatchObject({ types: [ids.meeting] })
@@ -191,11 +191,11 @@ describe('экран «Задачі»: колонки и сортировка', 
     expect(within(again).getByRole('columnheader', { name: /Тема/ })).toBeTruthy()
   })
 
-  it('сортировка по теме и обратно по дате', async () => {
+  it('сортировка по теме: по возрастанию, повторный клик — по убыванию', async () => {
     renderPage()
     await waitFor(async () => expect(await shownSubjects()).toHaveLength(6))
     expect((await shownSubjects())[0]).toBe('Вчорашній дзвінок')
-    await userEvent.click(screen.getByRole('button', { name: /Тема/ }))
+    await userEvent.click(screen.getByRole('button', { name: 'Тема' }))
     expect(await shownSubjects()).toEqual([
       'Вчорашній дзвінок',
       'Завтрашня зустріч',
@@ -204,8 +204,26 @@ describe('экран «Задачі»: колонки и сортировка', 
       'Недільна задача',
       'Сьогоднішній дзвінок',
     ])
-    await userEvent.click(screen.getByRole('button', { name: /Тема/ }))
+    await userEvent.click(screen.getByRole('button', { name: 'Тема' }))
     expect((await shownSubjects())[0]).toBe('Сьогоднішній дзвінок')
+  })
+
+  it('сортировка по ответственному (по имени) и обратно по дате', async () => {
+    renderPage()
+    await shownSubjects()
+    await userEvent.click(screen.getByRole('button', { name: /^Відповідальний:/ }))
+    await userEvent.click(await screen.findByRole('checkbox', { name: 'Олена Колега' }))
+    await userEvent.click(quick('Сьогодні'))
+    await expectSubjects(['Сьогоднішній дзвінок', 'Кілька днів', 'Задача Олени'])
+    const table = screen.getByRole('table', { name: 'Задачі' })
+    // По имени: «Олена Колега» раньше «Я Менеджер»; у равных — по началу.
+    await userEvent.click(within(table).getByRole('button', { name: 'Відповідальний' }))
+    expect(await shownSubjects()).toEqual(['Задача Олени', 'Кілька днів', 'Сьогоднішній дзвінок'])
+    await userEvent.click(within(table).getByRole('button', { name: 'Відповідальний' }))
+    expect((await shownSubjects())[2]).toBe('Задача Олени')
+    // Снова по дате: «Кілька днів» начинается вчера, раньше задач сегодняшнего дня.
+    await userEvent.click(within(table).getByRole('button', { name: 'Дата і час' }))
+    expect((await shownSubjects())[0]).toBe('Кілька днів')
   })
 })
 
@@ -289,4 +307,28 @@ describe('экран «Задачі»: действия', () => {
     ])
     expect(within(bar).getByText('Вибрано: 2')).toBeTruthy()
   })
+
+  it('больше 500 выбранных — действия недоступны, запроса нет', async () => {
+    for (let i = 0; i < 495; i += 1) {
+      add(`Масова ${String(i).padStart(3, '0')}`, {
+        startDate: '2026-12-09',
+        endDate: '2026-12-09',
+      })
+    }
+    renderPage()
+    await waitFor(async () => expect(await shownSubjects()).toHaveLength(501))
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Вибрати всі' }))
+    const bar = screen.getByRole('region', { name: 'Дії з вибраними' })
+    expect(within(bar).getByText('Вибрано: 501')).toBeTruthy()
+    expect(within(bar).getByRole('status').textContent).toContain('не більше 500')
+    expect(within(bar).getByRole('button', { name: 'Виконано' })).toHaveProperty('disabled', true)
+    expect(within(bar).getByRole('button', { name: 'Передати' })).toHaveProperty('disabled', true)
+    // Ровно 500 — можно.
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Вибрати «Масова 000»' }))
+    expect(within(bar).getByText('Вибрано: 500')).toBeTruthy()
+    expect(within(bar).queryByRole('status')).toBeNull()
+    await userEvent.click(within(bar).getByRole('button', { name: 'Виконано' }))
+    await waitFor(() => expect(screenApi.calls.bulk).toHaveLength(1))
+    expect(screenApi.calls.bulk[0]?.ids).toHaveLength(500)
+  }, 30_000)
 })

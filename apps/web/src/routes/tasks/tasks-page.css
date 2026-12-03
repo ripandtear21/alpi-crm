@@ -1,0 +1,76 @@
+/* Экран «Задачі» (тикет crm-tasks/09). Шапка, панель фильтров, выбор строк и таблица — классы
+   списков (routes/deals/list/lists.css); здесь — только своё. */
+.tasks-view,
+.tasks-quick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.tasks-quick {
+  margin-bottom: var(--s-3);
+}
+
+.tasks-date {
+  margin: 0;
+}
+
+.tasks-filter {
+  position: relative;
+}
+
+.tasks-filter__list {
+  position: absolute;
+  z-index: 10;
+  top: calc(100% + var(--s-1));
+  left: 0;
+  display: grid;
+  gap: var(--s-2);
+  min-width: 220px;
+  max-height: 320px;
+  margin: 0;
+  padding: var(--s-3);
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--r-panel);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.tasks-subject {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.tasks-subject:hover,
+.tasks-subject:focus-visible {
+  text-decoration: underline;
+}
+
+.tasks-row--done .tasks-subject {
+  color: var(--ink-3);
+  text-decoration: line-through;
+}
+
+.tasks-note {
+  display: inline-block;
+  max-width: 24ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+
+.tasks-limit {
+  color: var(--danger);
+  font-size: var(--fs-small);
+}

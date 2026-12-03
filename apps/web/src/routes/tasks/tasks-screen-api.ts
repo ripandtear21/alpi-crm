@@ -1,3 +1,4 @@
+import { projectHeaders } from '../../components/project-switcher/projects-api.ts'
 import { type Task, type TaskOwner, TasksApiError } from '../../components/task-form/tasks-api.ts'
 
 // Запросы экрана «Задачі» (тикет crm-tasks/09) к API задач (apps/api/src/tasks): список по
@@ -29,7 +30,11 @@ export interface TasksScreenQuery {
 /** Наибольшее число строк, которые экран загружает за раз; больше — просьба уточнить отбор. */
 export const MAX_SCREEN_TASKS = 1000
 
-/** Наибольшее число задач в массовом действии (API, MAX_BULK_TASKS). */
+/**
+ * Наибольшее число задач в массовом действии. То же число — MAX_BULK_TASKS в
+ * apps/api/src/tasks/bulk.ts: общего пакета @alpi/shared тикет не меняет, поэтому копия; API
+ * сверх него отвечает 400, экран не даёт выбрать больше.
+ */
 export const MAX_BULK_TASKS = 500
 
 export interface TasksScreenPage {
@@ -66,18 +71,81 @@ export interface TasksScreenApi {
   bulk(projectId: string, request: BulkTaskRequest): Promise<BulkTaskResponse>
 }
 
+/** Размер страницы — наибольший, что принимает API (PAGE_LIMIT_MAX). */
+const PAGE_LIMIT = 200
+
 /** Строка запроса списка (без курсора и размера страницы). */
 export function screenQueryParams(query: TasksScreenQuery): URLSearchParams {
-  throw new Error(`not implemented: ${JSON.stringify(query)}`)
+  const params = new URLSearchParams()
+  if (query.period) params.set('period', query.period)
+  if (query.overdue) params.set('overdue', 'true')
+  if (query.from) params.set('from', query.from)
+  if (query.to) params.set('to', query.to)
+  if (query.owners.length > 0) params.set('owner', query.owners.join(','))
+  if (query.types.length > 0) params.set('type', query.types.join(','))
+  params.set('done', query.withDone ? 'all' : 'false')
+  return params
+}
+
+interface ProblemBody {
+  code?: unknown
+  details?: { path?: unknown; ids?: unknown } | null
 }
 
 export function createTasksScreenApi(
   fetchImpl: typeof fetch = (...args) => fetch(...args),
 ): TasksScreenApi {
-  void fetchImpl
+  async function send<T>(
+    projectId: string,
+    method: string,
+    path: string,
+    body?: unknown,
+  ): Promise<T> {
+    const headers = projectHeaders(projectId)
+    if (body !== undefined) headers.set('content-type', 'application/json')
+    const res = await fetchImpl(`/api/v1${path}`, {
+      method,
+      headers,
+      credentials: 'same-origin',
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    })
+    if (!res.ok) {
+      const payload = (await res.json().catch(() => null)) as ProblemBody | null
+      const code = typeof payload?.code === 'string' ? payload.code : ''
+      const path = typeof payload?.details?.path === 'string' ? payload.details.path : null
+      const ids = payload?.details?.ids
+      throw new BulkTasksError(
+        res.status,
+        code,
+        path,
+        Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : [],
+      )
+    }
+    return (await res.json()) as T
+  }
+
   return {
-    list: () => Promise.reject(new Error('not implemented')),
-    filterOwners: () => Promise.reject(new Error('not implemented')),
-    bulk: () => Promise.reject(new Error('not implemented')),
+    async list(projectId, query) {
+      const tasks: Task[] = []
+      let cursor: string | null = null
+      do {
+        const params = screenQueryParams(query)
+        params.set('limit', String(PAGE_LIMIT))
+        if (cursor) params.set('cursor', cursor)
+        const page: { data: Task[]; next_cursor: string | null } = await send(
+          projectId,
+          'GET',
+          `/tasks?${params}`,
+        )
+        tasks.push(...page.data)
+        cursor = page.next_cursor
+      } while (cursor && tasks.length < MAX_SCREEN_TASKS)
+      return {
+        tasks: tasks.slice(0, MAX_SCREEN_TASKS),
+        truncated: tasks.length > MAX_SCREEN_TASKS || cursor !== null,
+      }
+    },
+    filterOwners: (projectId) => send(projectId, 'GET', '/tasks/owners?for=filter'),
+    bulk: (projectId, request) => send(projectId, 'POST', '/tasks/bulk', request),
   }
 }
