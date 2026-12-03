@@ -105,3 +105,29 @@ async function lockType(c: Ctx, id: string): Promise<Row | undefined> {
 3. Почему мутант без фильтра `project_id` в `lockType` не красит тест `404`, и что для этого понадобилось?
    - Ответ: строку чужого проекта прячет политика RLS; тест краснеет, только когда убраны и фильтр в коде, и RLS.
    - Строки: `apps/api/src/task-types/task-types.ts:86-87`
+
+## 8. Что нашёл review и что осталось
+
+> VERIFIED
+> Consider: [low] apps/web/src/routes/settings/task-types-page.tsx:199 — список значков на всю ширину (ui-select width:100%), строка типа переносится на три строки; дать списку в строке width:auto в directory.css. Долг — в «Результат» тикета.
+> Noted: [low] .scratch/crm-tasks/stories/02-task-types-settings.md:3 — в Code story `PR: -` вместо #106.
+> Noted: решено без владельца, подтвердить: читать типы — tasks:view, менять — pipelines:create|edit; значки не сверены с Pipedrive (нет доступа), взяты из spec.md; проект из createProject @alpi/db (seed, e2e) без стартовых типов — тикету 12.
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 96589
+>
+> Could not verify: полный pnpm verify локально не запускался (ci-ok зелёный на 8b10ae7).
+> Could not verify: мутанты 404 / RLS / фильтра архива не повторялись (повторён мутант PATCH без права — красный).
+> Could not verify: сверка значков с Pipedrive — нет доступа.
+> Could not verify: сверка снимков с дизайн-спецификацией — выбранное направление в docs/research/crm-design-directions.md не найдено.
+
+Code: `apps/web/src/routes/settings/task-types-page.tsx:199-199` · key lines: 199
+
+```tsx
+      className="ui-select ui-select--sm"
+```
+
+Code: `.scratch/crm-tasks/stories/02-task-types-settings.md:3-3` · key lines: 3
+
+```md
+Kind: pr · Epic: crm-tasks · Ticket: 02 · PR: - · Language: ru
+```

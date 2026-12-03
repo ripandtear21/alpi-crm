@@ -145,3 +145,22 @@ Code: `apps/api/src/tasks/scope.test.ts:512-517` · key lines: 514, 516
 3. Почему `taskDealLinkAllowed` отвечает одинаково на чужую и на несуществующую сделку?
    - Ответ: запрос ищет сделку сразу с условием охвата и отвечает только «есть строка или нет», поэтому по ответу нельзя узнать, есть ли сделка вне охвата.
    - Строки: `apps/api/src/tasks/scope.ts:101-116`
+
+## 10. Что нашёл review и что осталось
+
+> VERIFIED
+> Consider: [low] apps/api/src/tasks/scope.ts:111 — тест не закрепляет проверку охвата чтения сделок при привязке задачи к сделке (мутант без dealInScope(…, read, …) оставляет 32/32 зелёными); добавить случай { read: 'own', write: 'all' } в scope.test.ts. Долг — в «Результат» тикета.
+> Noted: [low] для тикетов 04, 07, 11 (линза security): taskReadPredicate не отсекает задачи в корзине (deleted_at); передача задачи требует taskInScope(…, 'write') и taskOwnerAllowed; назначение отключённого участника (disabled_at) должно отказывать — task_owner_fkey его пропускает.
+> Noted: пункт 3 «Done when» принят в прочтении «ключ own/team видит 0 задач, all — все», как у сделок (crm-api/01); решено без владельца, подтвердить.
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 55532 + 51393 = 106925
+>
+> Could not verify: полный `pnpm verify` локально не запускался (ci-ok зелёный на 91ebf4c, сам CI верификатор не смотрел).
+> Could not verify: из девяти мутантов отчёта повторён только «own возвращает всё».
+> Could not verify: гонка привязки задачи к сделке с удалением сделки (FOR SHARE) тестом не воспроизводится.
+
+Code: `apps/api/src/tasks/scope.ts:111-111` · key lines: 111
+
+```ts
+    .where(dealInScope(owner, read, ctx.viewer))
+```

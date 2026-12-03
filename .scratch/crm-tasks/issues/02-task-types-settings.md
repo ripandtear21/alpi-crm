@@ -1,7 +1,8 @@
 # Типы задач в настройках проекта и стартовый набор из Pipedrive
 
 Type: task
-Status: claimed 2026-12-03T00:11Z
+Status: done 2026-12-03T01:00Z
+PR: #106
 Branch: crm-tasks/02
 Blocked by: 01
 Source: .scratch/crm-build/issues/09-tasks-epic-scope.md (Ответы владельца (2026-12-02), пункт 2); .scratch/crm-tasks/spec.md («Стартовые типы задач»); docs/research/our-pipedrive.md (раздел 3)
@@ -27,17 +28,24 @@ Source: .scratch/crm-build/issues/09-tasks-epic-scope.md (Ответы влад�
 
 - [ ] Тест: новый проект получает ровно 22 типа владельца — названия совпадают посимвольно, включая эмодзи, порядок тот же, без «1»; миграция вставляет их в проект без типов и не трогает проект, где типы уже есть.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/task-types/task-types.test.ts` exit 0 · mac - · c7815632e0c9370519f380d8d46ef9f4c9fcc4a5
+  - evidence: review pass · PR #106 · - - · 8b10ae7f3d426ecdc4097b5d5d2e117a4bc48add
 - [ ] Тест прав: без права на справочники — `403` на изменение; ключ API — только чтение (`POST` ключом — `403 API_KEY_NOT_ALLOWED`).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/task-types/task-types.test.ts` exit 0 · mac - · c7815632e0c9370519f380d8d46ef9f4c9fcc4a5
+  - evidence: review pass · PR #106 · - - · 8b10ae7f3d426ecdc4097b5d5d2e117a4bc48add
 - [ ] Тест изоляции: тип проекта A не виден и не меняется из контекста B (`404`).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/task-types/task-types.test.ts` exit 0 · mac - · c7815632e0c9370519f380d8d46ef9f4c9fcc4a5
+  - evidence: review pass · PR #106 · - - · 8b10ae7f3d426ecdc4097b5d5d2e117a4bc48add
 - [ ] Тест: архивный тип не возвращается без `?archived=true`; дубль названия — `409`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/task-types/task-types.test.ts` exit 0 · mac - · c7815632e0c9370519f380d8d46ef9f4c9fcc4a5
+  - evidence: review pass · PR #106 · - - · 8b10ae7f3d426ecdc4097b5d5d2e117a4bc48add
 - [ ] Тест красный на мутанте: если маршрут изменения типа не проверяет право на справочники, тест `403` падает; если поиск типа по id не ограничен проектом (в коде и RLS), тест `404` для типа проекта B падает (проверено один раз, результат в «Результат»).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/task-types/task-types.test.ts -t <403 and 404 tests>` exit 1 on each mutant, exit 0 restored; details in Результат · mac - · c7815632e0c9370519f380d8d46ef9f4c9fcc4a5
+  - evidence: review pass · PR #106 · - - · 8b10ae7f3d426ecdc4097b5d5d2e117a4bc48add
 - [ ] Тест экрана: добавление, значок, перестановка и архив.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/settings/task-types-page.test.tsx` exit 0 · mac - · c7815632e0c9370519f380d8d46ef9f4c9fcc4a5
+  - evidence: review pass · PR #106 · - - · 8b10ae7f3d426ecdc4097b5d5d2e117a4bc48add
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47005016132 · ci - · 8b10ae7f3d426ecdc4097b5d5d2e117a4bc48add
 
 ## Результат
 
