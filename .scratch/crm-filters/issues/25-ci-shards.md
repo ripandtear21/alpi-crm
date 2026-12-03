@@ -1,7 +1,8 @@
 # Ускорить CI шардами: lint+typecheck, build, Vitest и Playwright параллельно
 
 Type: task
-Status: open
+Status: claimed 2026-12-03T15:12Z
+Branch: crm-filters/25
 Risk: high
 Blocked by: —
 Source: слова владельца 2026-12-03: «Новый тикет, впереди остальных тикетов crm-filters (после текущей волны): ускорить CI шардами. Репозиторий публичный — Actions бесплатны и до 20 заданий одновременно. Сейчас «верификация и сборка» гоняет lint, typecheck, все ~1600 тестов и build на одном ubuntu-latest, e2e — целиком на одном; CI идёт 5–14 минут. Сделать: lint+typecheck и build — отдельными заданиями; Vitest — матрицей шардов (vitest run --shard=i/N, N подобрать по замеру, ориентир 4); Playwright — шардами (--shard, 2–3); кэш pnpm store и браузера Playwright; итоговое ci-ok ждёт все шарды. Цель — CI на PR за 3–5 минут; до/после — замер в тикете.»; правила проекта (профиль, rules.md — разделы «Локальные прогоны — лёгкие» и «CI»); .github/workflows/ci.yml; волна 2 эпика (см. spec.md, «Волны») — тикеты 04, 13 и 21 ждут этот тикет
