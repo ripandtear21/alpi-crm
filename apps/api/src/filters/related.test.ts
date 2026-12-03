@@ -668,6 +668,29 @@ describe('условия по задачам и товарам сделки (crm
         project: projectA,
       })
       expect(((await count.json()) as ListCount).count).toBe(0)
+
+      // /v1/deals передаёт построителю охват задач смотрящего (deals/board.ts, dealsWhere):
+      // менеджер находит сделку по своей задаче и не находит по задаче коллеги, администратор —
+      // по любой.
+      const by = (field: string, op: string, value: string): FilterGroup =>
+        ({
+          and: [
+            { field: 'pipeline', op: 'eq', value: pipeline.id },
+            { field, op, value },
+          ],
+        }) as FilterGroup
+      expect(await listed(manager, by('task.subject', 'contains', '9z'))).toEqual(ids(own))
+      expect(await listed(manager, by('task.subject', 'starts_with', 'своя'))).toEqual(ids(own))
+      expect(await listed(manager, by('task.result', 'eq', 'no_answer'))).toEqual(ids(own))
+      expect(await listed(manager, by('task.result', 'eq', 'connected'))).toEqual([])
+      expect(await listed(admin, by('task.subject', 'contains', '9z'))).toEqual(ids(foreign, own))
+      expect(await listed(admin, by('task.result', 'eq', 'connected'))).toEqual(ids(foreign))
+      const ownCount = await manager.api(
+        'GET',
+        `/v1/deals/count?status=any&filter=${q(by('task.subject', 'contains', '9z'))}`,
+        { project: projectA },
+      )
+      expect(((await ownCount.json()) as ListCount).count).toBe(1)
     })
   })
 

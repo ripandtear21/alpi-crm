@@ -51,10 +51,12 @@ async function selectByFilter(
   if (!parsed.ok) {
     throw new BulkSelectionError(`массовая операция сделок: ${filterProblem(parsed.error)}`)
   }
+  // Права инициатора — и для охвата задач в условиях по теме и результату задачи (crm-filters/03).
   const viewer = {
     actorId: ctx.initiatorId,
     scope: ctx.access.permissions.scopes.deals,
     viewer: ctx.viewer,
+    permissions: ctx.access.permissions,
   }
   // Пояс проекта операции (транзакция проекта, withProject): в нём фильтр считает относительные
   // даты (тикет crm-filters/13).

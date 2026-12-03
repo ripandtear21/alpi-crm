@@ -183,8 +183,12 @@ export interface DealFilters {
   unavailableConditions?: number
 }
 
-/** Кто смотрит: охват сделок и id пользователя (значение «я» в фильтре). */
-export type DealViewer = Pick<DealContext, 'actorId' | 'scope' | 'viewer'>
+/**
+ * Кто смотрит: охват сделок, id пользователя (значение «я» в фильтре) и права роли — по ним
+ * условия фильтра по теме и результату задачи видят только задачи в его охвате (тикет
+ * crm-filters/03, filters/compile.ts).
+ */
+export type DealViewer = Pick<DealContext, 'actorId' | 'scope' | 'viewer' | 'permissions'>
 
 type Result<T> = Outcome<T, DealsErrorCode | ContactsErrorCode | 'CUSTOM_FIELD_UNKNOWN'>
 
@@ -328,7 +332,12 @@ export function dealsWhere(
     conditions.push(
       compileDealFilter(
         filters.filter,
-        { actorId: ctx.actorId, custom: filters.custom ?? [], timezone: filters.timezone },
+        {
+          actorId: ctx.actorId,
+          custom: filters.custom ?? [],
+          timezone: filters.timezone,
+          tasks: { permissions: ctx.permissions, viewer: ctx.viewer },
+        },
         filters.archived === 'any',
       ),
     )
