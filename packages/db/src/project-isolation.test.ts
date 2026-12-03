@@ -208,9 +208,16 @@ describe('схема и изоляция проектов', () => {
     url.password = APP_PASSWORD
     // Одно соединение в пуле: проверки «после withProject» идут по тому же соединению,
     // на котором проект был выставлен.
-    app = new Kysely<Database>({
-      dialect: new PostgresDialect({ pool: new pg.Pool({ connectionString: url.href, max: 1 }) }),
-    })
+    const pool = new pg.Pool({ connectionString: url.href, max: 1 })
+    // Как в createDb (index.ts): ошибка, пришедшая событием на соединение (например, 57P01 при
+    // остановке базы), без обработчика стала бы необработанной ошибкой процесса, и Vitest
+    // выходил с кодом 1 при всех зелёных тестах (тикет crm-filters/26).
+    const onConnectionError = (error: Error) => {
+      console.warn(`PostgreSQL оборвал соединение роли приложения: ${error.message}`)
+    }
+    pool.on('error', onConnectionError)
+    pool.on('connect', (client) => client.on('error', onConnectionError))
+    app = new Kysely<Database>({ dialect: new PostgresDialect({ pool }) })
 
     const projects = await owner
       .insertInto('project')
@@ -278,9 +285,32 @@ describe('схема и изоляция проектов', () => {
 
   afterAll(async () => {
     await app?.destroy()
-    await owner?.destroy()
-    await testDb?.stop()
+    // pg-pool завершает end() раньше, чем соединения на деле закрыты (index.js, _remove): база,
+    // остановленная сразу, оборвала бы живое соединение с 57P01. Ждём, пока соединения роли
+    // приложения не уйдут с сервера.
+    try {
+      if (owner) await appConnectionsClosed(owner)
+    } finally {
+      await owner?.destroy()
+      await testDb?.stop()
+    }
   })
+
+  /** Ждёт, пока на сервере не останется соединений роли приложения; не дольше 10 с. */
+  async function appConnectionsClosed(db: Kysely<Database>) {
+    const deadline = Date.now() + 10_000
+    for (;;) {
+      const { rows } = await sql<{ open: number }>`
+        select count(*)::int as open from pg_stat_activity where usename = ${APP_USER}
+      `.execute(db)
+      const open = rows[0]?.open ?? 0
+      if (open === 0) return
+      if (Date.now() > deadline) {
+        throw new Error(`соединения роли ${APP_USER} не закрылись за 10 с (открыто: ${open})`)
+      }
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+  }
 
   describe('миграции из packages/db/migrations', () => {
     it('применены на чистую базу: таблицы есть, миграция записана', async () => {

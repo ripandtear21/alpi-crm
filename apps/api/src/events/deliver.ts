@@ -227,6 +227,19 @@ async function recordAttempt(
   now: Date,
 ): Promise<Outcome> {
   const { projectId, deliveryId } = job.data
+  // Строка адреса — первой, до доставки: тот же порядок замков, что у маршрутов адреса
+  // (lockEndpoint в webhook-endpoints/routes.ts — сначала адрес, потом его доставки). Иначе
+  // «догнать», держа адрес, ждал бы на вставке пары «событие × адрес» эту доставку, а доставщик —
+  // адрес: взаимоблокировка (40P01), «догнать» отвечал 500 (тикет crm-filters/26). Так же —
+  // отключение и повторы, которые меняют доставки адреса.
+  const endpointLocked = await trx
+    .selectFrom('webhook_endpoint')
+    .select('id')
+    .where('id', '=', row.endpoint_id)
+    .forNoKeyUpdate()
+    .executeTakeFirst()
+  // Адрес удалили, пока шёл запрос: его доставки и попытки удалены вместе с ним.
+  if (!endpointLocked) return 'done'
   await trx
     .insertInto('webhook_delivery_attempt')
     .values({
