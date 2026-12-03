@@ -73,26 +73,53 @@ export function customFieldKey(id: string, part?: DateRangePart): string {
 const TEXT_TYPES: readonly FieldType[] = ['text', 'long_text', 'phone', 'email', 'url', 'address']
 const ORDERED_TYPES: readonly FieldType[] = ['number', 'money', 'date', 'time']
 
+const TEXT_OPERATORS: readonly FilterOperator[] = [
+  'eq',
+  'neq',
+  'contains',
+  'not_contains',
+  'starts_with',
+  'not_starts_with',
+  'empty',
+  'not_empty',
+]
+/** Число, деньги, дата, время, начало и конец интервала дат. */
+const ORDERED_OPERATORS: readonly FilterOperator[] = [
+  'eq',
+  'neq',
+  'lt',
+  'lte',
+  'gt',
+  'gte',
+  'between',
+  'empty',
+  'not_empty',
+]
+
 /**
- * Операторы пользовательского поля (тикет 07, таблица операций): текст — содержит, равно,
- * пусто, не пусто; число, деньги, дата, время — =, <, >, между, пусто, не пусто; начало и конец
- * интервала дат — <, >, между, пусто; варианты — любой из, ни один из, пусто, не пусто; да/нет —
- * да, нет, пусто; пользователь — я (eq «me»), любой из, пусто, не пусто. Интервал дат без части
- * и часть у другого типа — без операторов.
+ * Операторы пользовательского поля — те же, что у системного поля того же типа (тикет
+ * crm-filters/02, таблица spec.md «Операторы по типам полей»), «пусто» и «не пусто» — у всех
+ * типов. Текст — =, ≠, содержит, не содержит, начинается с, не начинается с; число, деньги,
+ * дата, время — =, ≠, <, ≤, >, ≥, между; интервал дат целиком — включает (дата внутри), его
+ * начало и конец — операторы даты; один вариант — =, ≠, любой из, ни один из; несколько
+ * вариантов — ровно этот набор (=), не этот набор (≠), содержит все, содержит не все, любой из,
+ * ни один из; да/нет — =, ≠; пользователь — = (в том числе «я»), ≠, любой из, ни один из,
+ * належить команді. Часть у другого типа — без операторов.
  */
 export function customOperators(type: FieldType, part?: DateRangePart): readonly FilterOperator[] {
-  if (type === 'date_range') return part ? ['lt', 'gt', 'between', 'empty'] : []
+  if (type === 'date_range') return part ? ORDERED_OPERATORS : ['includes', 'empty', 'not_empty']
   if (part) return []
-  if (TEXT_TYPES.includes(type)) return ['contains', 'eq', 'empty', 'not_empty']
-  if (ORDERED_TYPES.includes(type)) return ['eq', 'lt', 'gt', 'between', 'empty', 'not_empty']
+  if (TEXT_TYPES.includes(type)) return TEXT_OPERATORS
+  if (ORDERED_TYPES.includes(type)) return ORDERED_OPERATORS
   switch (type) {
     case 'single_option':
+      return ['eq', 'neq', 'in', 'not_in', 'empty', 'not_empty']
     case 'multi_option':
-      return ['in', 'not_in', 'empty', 'not_empty']
+      return ['eq', 'neq', 'contains', 'not_contains', 'in', 'not_in', 'empty', 'not_empty']
     case 'boolean':
-      return ['eq', 'empty']
+      return ['eq', 'neq', 'empty', 'not_empty']
     case 'user':
-      return ['eq', 'in', 'empty', 'not_empty']
+      return ['eq', 'neq', 'in', 'not_in', 'in_team', 'empty', 'not_empty']
     default:
       return []
   }

@@ -169,6 +169,13 @@ function compileCondition(
       return sql<SqlBool>`(${column} is not null)`
     case 'between':
       throw new Error(`оператор between у системного поля ${entity}.${condition.field}`)
+    case 'not_contains':
+    case 'starts_with':
+    case 'not_starts_with':
+    case 'includes':
+    case 'in_team':
+    case 'first_in_pipeline':
+      throw new Error(`оператор ${condition.op} ещё не реализован (crm-filters/02)`)
   }
 }
 
