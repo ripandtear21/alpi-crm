@@ -185,3 +185,30 @@ function TaskTab({
 3. Задача с 10:00 10 декабря по 18:00 12 декабря: где её покажет колонка дня 11 декабря?
    - Ответ: строкой «Без часу» сверху: даты начала и конца разные, такая задача не ложится на сетку часов.
    - Строки: `apps/web/src/components/task-calendar/day-column.tsx:46`
+
+## 11. Что нашёл review и что осталось
+
+> VERIFIED
+> Noted: [low] apps/web/src/components/timeline/timeline.css:31 — селектор .timeline__stub больше не используется. [low] .scratch/crm-tasks/stories/05-task-form-and-tab.md:2 — в шапке Code story «PR: -», а PR #111 открыт. [low] apps/web/src/components/task-calendar/day-column.tsx:46 — задача через полночь (23:30–01:00) попадает в строку «Без часу», а не на сетку; поведение заявленное (тикет 10 записал его так же), подтвердить у владельца.
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 116949
+>
+> could not verify: стенд с настоящим API и базой не поднимался — скриншоты сняты с подменным API; спецификация дизайна docs/design/actum-design-system.md построчно со снимками не сверялась
+
+Code: `apps/web/src/components/timeline/timeline.css:31-31` · key lines: 31
+
+```css
+.timeline__stub,
+```
+
+Code: `.scratch/crm-tasks/stories/05-task-form-and-tab.md:2-2` · key lines: 2
+
+```md
+
+```
+
+Code: `apps/web/src/components/task-calendar/day-column.tsx:46-46` · key lines: 46
+
+```tsx
+  return task.startTime === null || task.startDate !== task.endDate
+```

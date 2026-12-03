@@ -1,7 +1,7 @@
 # Форма задачи: окно и вкладка «Задача» в карточке, календарь дня справа
 
 Type: task
-Status: claimed 2026-12-03T02:33Z
+Status: done 2026-12-03T03:22Z
 PR: #111
 Branch: crm-tasks/05
 Blocked by: 02, 04
@@ -35,16 +35,22 @@ Source: .scratch/crm-build/issues/09-tasks-epic-scope.md (Ответы влад�
 
 - [ ] Тест формы: создание задачи на время, на день и на несколько дней отправляет верный запрос; «тривалість» меняет конец; галочка «виконано» с «Результат» закрывает задачу.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/task-form/task-form.test.tsx` exit 0 · mac - · 168b630ffd7bb33e734df0074af4074fde401362
+  - evidence: review pass · PR #111 · - - · b4bce9b0282f5a4d4fb0513fe2118131a3ffe37e
 - [ ] Тест: из карточки сделки подставлены сделка, основной контакт и организация; архивного типа нет среди кнопок.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/task-form/task-form.test.tsx` exit 0 · mac - · 168b630ffd7bb33e734df0074af4074fde401362
+  - evidence: review pass · PR #111 · - - · b4bce9b0282f5a4d4fb0513fe2118131a3ffe37e
 - [ ] Тест календаря дня: показывает задачи ответственного на дату, задачи на день — сверху; смена ответственного перечитывает день.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/task-form/task-form.test.tsx apps/web/src/components/task-calendar/day-column.test.tsx` exit 0 · mac - · 168b630ffd7bb33e734df0074af4074fde401362
+  - evidence: review pass · PR #111 · - - · b4bce9b0282f5a4d4fb0513fe2118131a3ffe37e
 - [ ] Тест: вкладка «Задача» в ленте открывает форму, заглушки нет; ошибка API (`403` за охватом) показана в форме понятным текстом uk/ru.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/timeline/timeline-task-tab.test.tsx` exit 0 · mac - · 168b630ffd7bb33e734df0074af4074fde401362
+  - evidence: review pass · PR #111 · - - · b4bce9b0282f5a4d4fb0513fe2118131a3ffe37e
 - [ ] Тест красный на мутанте: если форма отправляет задачу на день со временем `00:00` вместо пустого `start_time`, тест задачи на день падает (проверено один раз, результат в «Результат»).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/task-form/task-form.test.tsx` с мутантом startTime 00:00 в task-draft.ts toInput exit 1, красный тест задачи на день · mac - · 168b630ffd7bb33e734df0074af4074fde401362
+  - evidence: review pass · PR #111 · - - · b4bce9b0282f5a4d4fb0513fe2118131a3ffe37e
 - [ ] `pnpm verify` зелёный.
   - evidence: test-run pass · `pnpm verify` exit 0 · mac - · 168b630ffd7bb33e734df0074af4074fde401362
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47023748415 · ci - · b4bce9b0282f5a4d4fb0513fe2118131a3ffe37e
 
 ## Результат
 
