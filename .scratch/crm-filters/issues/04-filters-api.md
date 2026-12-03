@@ -1,7 +1,8 @@
 # API /v1/filters: список, один фильтр, создание, изменение, удаление — сессией и ключом; «Обране» и закреплённые
 
 Type: task
-Status: open
+Status: claimed 2026-12-03T17:30Z
+Branch: crm-filters/04
 Risk: high
 Blocked by: 01, 02, 25
 Source: решения владельца 2026-12-03 (запрос на эпик crm-filters, пункты 1, 4; ответ на вопросы спецификации 5 — закреплённые фильтры; решения спецификации подтверждены владельцем 2026-12-03); .scratch/crm-filters/spec.md («API»); .scratch/crm-build/issues/03-automation-api-contract.md (общие правила /v1); .scratch/crm-deals/issues/12-lists-filters-bulk.md (видимость сохранённых фильтров)
@@ -24,21 +25,37 @@ Source: решения владельца 2026-12-03 (запрос на эпик
 - `apps/api/src/app.ts`
 - `apps/api/src/openapi/openapi.ts`
 - `packages/shared/src/saved-filters/**` — типы ответа и ошибок
+- `packages/shared/src/audit.ts`, `apps/web/src/routes/settings/audit-page.tsx`, `apps/web/src/routes/settings/audit-page.test.tsx`, `apps/web/src/locales/uk/audit.json`, `apps/web/src/locales/ru/audit.json` — коды журнала `saved_filter.created|updated|deleted` и их подписи (решение оркестратора на раннем обзоре: путь 1)
 - тесты рядом; тест ключа — по образцу `apps/api/src/deals/api-key.test.ts`
 
 ## Done when
 
 - [ ] Тест видимости сессией: менеджер видит свои, своей команды, проекта и встроенные; не видит личные чужие и фильтры чужой команды, `GET /:id` на них — `404`.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/saved-filters/filters.test.ts` exit 0 · mac - · 180cda72845ad71a93f67ca5970dac9089aa8b8a
 - [ ] Тест прав изменения: автор меняет и удаляет свой личный; общий — автор с `shared_filters` или администратор; тимлид не сохраняет `project` (`403`); встроенный — `403 BUILTIN_FILTER_READONLY` на `PATCH` и `DELETE`.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/saved-filters/filters.test.ts apps/api/src/saved-filters/legacy.test.ts` exit 0 · mac - · 180cda72845ad71a93f67ca5970dac9089aa8b8a
 - [ ] Тест ключом API: ключ видит `project` и свои, не видит `personal` и `team` пользователей; создаёт, меняет и удаляет свой; `project` — только с `shared_filters` и охватом «все»; условие с «я» — `400`; без права «смотреть» список сущности — `403`.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/saved-filters/api-key.test.ts` exit 0 · mac - · 180cda72845ad71a93f67ca5970dac9089aa8b8a
+  - evidence: test-run pass · `pnpm vitest run --no-file-parallelism apps/api/src/saved-filters/` exit 0 (раунд 1: фильтр ключа и видимость team у администратора — 422 NO_TEAM) · mac - · 8230a753c0d8c71ae21c0896e27fe9ac2bc0d20b
 - [ ] Тест «Обране»: звёздочка у фильтра, человека и команды; ключу — `403 API_KEY_NOT_ALLOWED`; человек вне охвата — `404`.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/saved-filters/favorites.test.ts apps/api/src/saved-filters/api-key.test.ts` exit 0 · mac - · 180cda72845ad71a93f67ca5970dac9089aa8b8a
 - [ ] Тест закреплённых: закрепить, открепить, порядок; `pinned` в списке; чужой личный фильтр — `404`; ключу — `403 API_KEY_NOT_ALLOWED`; удалённый фильтр пропадает из закреплённых.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/saved-filters/favorites.test.ts apps/api/src/saved-filters/api-key.test.ts` exit 0 · mac - · 180cda72845ad71a93f67ca5970dac9089aa8b8a
 - [ ] Тест изоляции: фильтр и «Обране» проекта A из контекста B — `404`, в списке нет.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/saved-filters/filters.test.ts apps/api/src/saved-filters/favorites.test.ts` exit 0 · mac - · 180cda72845ad71a93f67ca5970dac9089aa8b8a
 - [ ] Тест журнала: изменение общего фильтра пишет запись с автором-ключом или пользователем.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/saved-filters/filters.test.ts apps/api/src/saved-filters/api-key.test.ts` exit 0 · mac - · 180cda72845ad71a93f67ca5970dac9089aa8b8a
 - [ ] Тест красный на мутанте: если `GET /v1/filters/:id` не проверяет видимость, тест чужого личного фильтра падает (проверено один раз, результат в «Результат»).
+  - evidence: test-run pass · мутант без visibleTo в findVisibleFilter (store.ts:124): `pnpm vitest run apps/api/src/saved-filters/filters.test.ts -t "менеджер видит"` exit 1, expected 200 to be 404 · mac - · 180cda72845ad71a93f67ca5970dac9089aa8b8a
 - [ ] `GET /v1/openapi.json` описывает маршруты фильтров.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/saved-filters/filters.test.ts apps/api/src/http/http.test.ts -t OpenAPI` exit 0 · mac - · 180cda72845ad71a93f67ca5970dac9089aa8b8a
 - [ ] `pnpm verify` зелёный.
 
 Проверка: max-review и линза безопасности (`security`) — ключ API, видимость фильтров, права.
 
 ## Результат
+
+- Мутант пункта 8 (проверен один раз, 2026-12-03): в `findVisibleFilter` (`apps/api/src/saved-filters/store.ts`) убрано условие видимости `visibleTo` — тест «менеджер видит свои, своей команды, проекта и встроенные…» в `apps/api/src/saved-filters/filters.test.ts` падает: `expected 200 to be 404` на `GET /v1/filters/:id` чужого личного фильтра. Код восстановлен.
+- Отчёт администратора о личных фильтрах отозванного ключа (`spec.md`, «Ключ API и видимость») в этот тикет не вошёл — будет отдельным тикетом (решено без владельца, оркестратор на раннем обзоре 2026-12-03).
+- Сверх тикета (принято на раннем обзоре): `GET /v1/filter-pins?type=` — закреплённые по порядку; коды `FILTER_TYPE_UNSUPPORTED` (422, `type=tasks`), `USER_NOT_FOUND` (404), `PIN_ORDER_MISMATCH` (422). Владелец фильтра в ответе — поля `ownerId`, `apiKeyId`, `builtin`.
+- Старый путь `/v1/saved-filters` (до тикета 08) отвечает теми же функциями (`apps/api/src/saved-filters/service.ts`) в прежнем контракте; у фильтра ключа и встроенного `ownerId` — пустая строка.

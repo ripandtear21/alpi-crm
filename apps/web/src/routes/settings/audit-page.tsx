@@ -291,6 +291,15 @@ function useSummary() {
       case 'history.undo_started':
       case 'history.undone':
         return ''
+      // Тикет crm-filters/04: сохранённые фильтры — название; у изменения — «было → стало».
+      case 'saved_filter.created':
+        return text(after.name)
+      case 'saved_filter.deleted':
+        return text(before.name)
+      case 'saved_filter.updated':
+        return 'name' in after
+          ? t('summary.renamed', { before: text(before.name), after: text(after.name) })
+          : text(entry.details.name)
     }
   }
 }

@@ -23,7 +23,6 @@ import { type FieldsDeps, NO_FIELD_JOBS } from './fields/common.ts'
 import { fieldsRoutes } from './fields/fields.ts'
 import { fieldGroupsRoutes } from './fields/groups.ts'
 import { isFileUpload } from './files/files.ts'
-import { savedFiltersRoutes } from './filters/saved.ts'
 import { UNDO_REGISTRY } from './history/bulk-undo/registry.ts'
 import { historyRoutes } from './history/routes.ts'
 import type { UndoRegistry } from './history/undo/registry.ts'
@@ -53,6 +52,8 @@ import { productsRoutes } from './products/products.ts'
 import { currentProjectRoutes, projectsRoutes } from './projects/projects.ts'
 import { registrationsRoutes } from './registrations/registrations.ts'
 import { rolesRoutes } from './roles/roles.ts'
+import { savedFiltersRoutes } from './saved-filters/legacy.ts'
+import { filterFavoritesRoutes, filterPinsRoutes, filtersRoutes } from './saved-filters/routes.ts'
 import { searchRoutes } from './search/search.ts'
 import { type FileStorage, NO_FILE_STORAGE } from './storage/storage.ts'
 import { taskTypesRoutes } from './task-types/task-types.ts'
@@ -173,6 +174,12 @@ function v1Routes({
       .route('/deals', dealListRoutes(db))
       .route('/contacts', contactListRoutes(db))
       .route('/organizations', organizationListRoutes(db))
+      // Сохранённые фильтры (тикет crm-filters/04): /v1/filters — сессией и ключом API;
+      // «Обране» (/v1/filter-favorites) и закреплённые (/v1/filter-pins) — только сессией.
+      // Старый путь /v1/saved-filters — для экранов до тикета crm-filters/08.
+      .route('/filters', filtersRoutes())
+      .route('/filter-favorites', filterFavoritesRoutes())
+      .route('/filter-pins', filterPinsRoutes())
       .route('/saved-filters', savedFiltersRoutes())
       .route('/trash', trashRoutes())
       .route('/deals', dealsRoutes({ stageRequirements }))

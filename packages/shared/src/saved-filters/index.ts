@@ -51,18 +51,41 @@ export function isStageRottingDays(value: unknown): value is number {
   )
 }
 
-/** Владелец сохранённого фильтра — ровно один (проверка базы). */
-export type SavedFilterOwner =
-  | { kind: 'user'; userId: string }
-  | { kind: 'api_key'; apiKeyId: string }
-  | { kind: 'builtin'; key: BuiltinFilterKey }
+// ---- API /v1/filters (тикет crm-filters/04; spec.md, «API») ----------------------------------
 
-/** Кто изменил фильтр последним. */
-export type SavedFilterEditor =
-  | { kind: 'user'; userId: string }
-  | { kind: 'api_key'; apiKeyId: string }
+/**
+ * Отказы `/v1/filters`, `/v1/filter-favorites` и `/v1/filter-pins` (RFC 9457, поле `code`;
+ * spec.md, «Ошибки»).
+ */
+export type SavedFiltersErrorCode =
+  /** Фильтра нет, он в другом проекте или не виден тому, кто спрашивает (404). */
+  | 'FILTER_NOT_FOUND'
+  /** Встроенный фильтр не меняется и не удаляется (403). */
+  | 'BUILTIN_FILTER_READONLY'
+  /** Тело или параметр не прошли проверку: `details.path` — путь к полю (400). */
+  | 'INVALID_FILTER'
+  /** Условие по пользовательскому полю, которого смотрящий не видит или нет (422). */
+  | 'CUSTOM_FIELD_UNKNOWN'
+  /** Фильтров этого `type` ещё нет: фильтры задач добавит тикет crm-filters/17 (422). */
+  | 'FILTER_TYPE_UNSUPPORTED'
+  | 'PERMISSION_DENIED'
+  /** Фильтр для команды, а у того, кто сохраняет, команды нет (у ключа API её нет никогда). */
+  | 'NO_TEAM'
+  /** Команды нет в проекте: 422 в теле фильтра, 404 в пути «Обране». */
+  | 'TEAM_NOT_FOUND'
+  /** Человека нет среди «Власники» смотрящего (охват чтения сделок) — 404. */
+  | 'USER_NOT_FOUND'
+  /** Список порядка закреплённых не совпадает с закреплёнными фильтрами этого `type` (422). */
+  | 'PIN_ORDER_MISMATCH'
 
-/** Сохранённый фильтр в ответах `/v1/filters` (тикет 04 дополнит). */
+/** Наибольшее число фильтров одного `type` в ответе `GET /v1/filters`. */
+export const SAVED_FILTERS_LIST_LIMIT = 500
+/** Наибольшая длина названия фильтра. */
+export const SAVED_FILTER_NAME_MAX = 100
+/** Наибольшая длина поиска `q` по названию. */
+export const SAVED_FILTER_QUERY_MAX = 100
+
+/** Сохранённый фильтр в ответах `/v1/filters`. */
 export interface SavedFilterResponse {
   id: string
   type: SavedFilterType
@@ -70,7 +93,10 @@ export interface SavedFilterResponse {
   visibility: SavedFilterVisibility
   /** Команда фильтра с видимостью team. */
   teamId: string | null
-  owner: SavedFilterOwner
+  /** Владелец — ровно одно из трёх: пользователь, ключ API или встроенный фильтр (его ключ). */
+  ownerId: string | null
+  apiKeyId: string | null
+  builtin: BuiltinFilterKey | null
   /** Условия, которые применит тот, кто спрашивает (без недоступных ему полей). */
   conditions: FilterGroup
   /** Сколько условий не применяется: поле в архиве, удалено или скрыто от роли. */
@@ -85,14 +111,49 @@ export interface SavedFilterResponse {
   sourcePipedriveId: number | null
   createdAt: string
   updatedAt: string
-  /** null — не менялся после создания. */
-  updatedBy: SavedFilterEditor | null
+  /** Кто изменил последним: пользователь или ключ API; оба null — не менялся после создания. */
+  updatedBy: string | null
+  updatedByApiKeyId: string | null
 }
 
-/** Строка «Обране» пользователя: цель — ровно одна, по виду. */
-export type FilterFavoriteTarget =
-  | { kind: 'filter'; filterId: string }
-  | { kind: 'user'; userId: string }
-  | { kind: 'team'; teamId: string }
+/** Тело `POST /v1/filters`. */
+export interface CreateSavedFilterInput {
+  type: SavedFilterType
+  name: string
+  visibility: SavedFilterVisibility
+  /** Только у видимости team; без него — команда того, кто сохраняет. */
+  teamId?: string
+  conditions: FilterGroup
+}
 
-export type FilterFavorite = FilterFavoriteTarget & { sort: number }
+/** Тело `PATCH /v1/filters/:id`: меняются только переданные поля. */
+export interface PatchSavedFilterInput {
+  name?: string
+  visibility?: SavedFilterVisibility
+  teamId?: string
+  conditions?: FilterGroup
+}
+
+/** Человек или команда в «Обране». */
+export interface FavoriteTarget {
+  id: string
+  name: string
+}
+
+/**
+ * Ответ `GET /v1/filter-favorites?type=`: «Обране» пользователя сессии по порядку `sort` —
+ * видимые ему фильтры этого `type`, люди из его «Власники» и команды проекта.
+ */
+export interface FilterFavoritesResponse {
+  filters: SavedFilterResponse[]
+  users: FavoriteTarget[]
+  teams: FavoriteTarget[]
+}
+
+/**
+ * Тело `PUT /v1/filter-pins/order?type=`: id закреплённых фильтров этого `type`, видимых
+ * пользователю, — все и в новом порядке.
+ */
+export interface FilterPinOrderInput {
+  filterIds: string[]
+}

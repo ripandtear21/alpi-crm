@@ -162,6 +162,40 @@ describe('экран журнала', () => {
     )
   })
 
+  it('сохранённые фильтры (тикет crm-filters/04): название; у изменения — «было → стало»', async () => {
+    const entry = {
+      occurredAt: '2026-12-03T12:00:00.000Z',
+      actor: null,
+      apiKey: null,
+      ip: null,
+      entityType: 'saved_filter',
+      entityId: '00000000-0000-4000-8000-000000000095',
+      entityName: null,
+    }
+    await renderAudit(
+      'uk',
+      fakeAuditApi({
+        first: [
+          {
+            ...entry,
+            id: '00000000-0000-4000-8000-000000000094',
+            action: 'saved_filter.updated' as const,
+            details: { name: 'Гарячі', before: { name: 'Теплі' }, after: { name: 'Гарячі' } },
+          },
+          {
+            ...entry,
+            id: '00000000-0000-4000-8000-000000000093',
+            action: 'saved_filter.created' as const,
+            details: { after: { name: 'Теплі', type: 'deals', visibility: 'project' } },
+          },
+        ],
+      }),
+    )
+    const [updated, created] = await rows()
+    expect(updated).toMatch(/\| Змінено збережений фільтр \| Теплі → Гарячі$/)
+    expect(created).toMatch(/\| Створено збережений фільтр \| Теплі$/)
+  })
+
   it("слияние контактов (тикет crm-intake/01): запись с «Скасувати об'єднання», откат из журнала", async () => {
     const survivorId = '00000000-0000-4000-8000-0000000000a1'
     const mergedId = '00000000-0000-4000-8000-0000000000a2'

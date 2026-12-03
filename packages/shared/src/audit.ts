@@ -126,6 +126,12 @@ export const PROJECT_AUDIT_ACTIONS = [
   // откатывается и числа предпросмотра, у итога — числа отчёта).
   'history.undo_started',
   'history.undone',
+  // Тикет crm-filters/04: сохранённые фильтры — общие (team, project) и фильтры ключей API
+  // (entity — saved_filter; details — название, сущность, видимость; у изменения — было/стало).
+  'saved_filter.created',
+  /** Название, видимость или команда; conditionsChanged — изменились условия. */
+  'saved_filter.updated',
+  'saved_filter.deleted',
 ] as const
 export type ProjectAuditAction = (typeof PROJECT_AUDIT_ACTIONS)[number]
 
