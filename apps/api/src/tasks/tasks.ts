@@ -274,14 +274,14 @@ async function finish(
   ctx: TaskContext,
   before: TaskRow,
   kind: 'updated' | 'completed',
-  extra: FieldChange[] = [],
 ): Promise<TaskView> {
   const after = await reloadTask(ctx, before.id)
   const view = taskView(after)
-  await recordChanges(ctx, { type: 'task', id: before.id }, [
-    ...diffFields(taskView(before), view, LOGGED_FIELDS),
-    ...extra,
-  ])
+  await recordChanges(
+    ctx,
+    { type: 'task', id: before.id },
+    diffFields(taskView(before), view, LOGGED_FIELDS),
+  )
   await emitTaskEvent(ctx, kind, after)
   return view
 }
