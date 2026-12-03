@@ -23,10 +23,16 @@ Source: .scratch/crm-build/issues/09-tasks-epic-scope.md (Ответы влад�
 ## Done when
 
 - [ ] Тест: «виконано» у задачи сделки открывает окно с подставленными сделкой, типом, ответственным и датой следующего рабочего дня; «Пропустити» ничего не создаёт.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/task-form/next-task-prompt.test.tsx` exit 0 · mac - · ad4782d5e1b00cc73e209d19b499b86756ab339b
 - [ ] Тест: «виконано» из «Фокуса» и из всплывающего окна метки тоже открывает окно.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/task-form/next-task-prompt.test.tsx apps/web/src/routes/deals/$dealId/deal-card-page.test.tsx` exit 0 · mac - · ad4782d5e1b00cc73e209d19b499b86756ab339b
 - [ ] Тест: выигрыш сделки показывает подсказку; «Запланувати» отправляет задачу типа «Задача» на +3 месяца без времени; «Ні» — запроса нет.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/$dealId/deal-card-page.test.tsx` exit 0 · mac - · ad4782d5e1b00cc73e209d19b499b86756ab339b
 - [ ] Тест красный на мутанте: если подсказка после выигрыша создаёт задачу сама, без «Запланувати» (ADR 0003: задача сама не создаётся), тест «Ні — запроса нет» падает (проверено один раз, результат в «Результат»).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/$dealId/deal-card-page.test.tsx -t Ні` exit 1 on the auto-create mutant, exit 0 restored · mac - · ad4782d5e1b00cc73e209d19b499b86756ab339b
 - [ ] `pnpm verify` зелёный.
+  - evidence: test-run pass · `pnpm verify` exit 0 · mac - · ad4782d5e1b00cc73e209d19b499b86756ab339b
+  - evidence: gate pass · `gate fast` exit 0 · mac - · ad4782d5e1b00cc73e209d19b499b86756ab339b
 
 ## Результат
 
