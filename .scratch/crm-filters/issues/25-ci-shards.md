@@ -1,7 +1,9 @@
 # Ускорить CI шардами: lint+typecheck, build, Vitest и Playwright параллельно
 
 Type: task
-Status: claimed 2026-12-03T15:12Z
+Status: blocked 2026-12-03T15:18Z
+Blocked reason: Нельзя отправить ветку: токен GitHub (ripandtear21) без права workflow, GitHub отклоняет push с изменением .github/workflows/ci.yml. Нужно: gh auth refresh -h github.com -s workflow (вход в браузере), затем продолжить — два локальных коммита 064a3e8 (итог) и dba17b5 (временный замер) на ветке crm-filters/25.
+Waits: owner
 Branch: crm-filters/25
 Risk: high
 Blocked by: —
