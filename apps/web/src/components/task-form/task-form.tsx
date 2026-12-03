@@ -45,7 +45,10 @@ import './task-form.css'
 
 /** Начальные значения новой задачи (окно «следующая задача», клик по сетке календаря). */
 export interface TaskDefaults {
+  /** Тип, если он не в архиве; иначе — первый тип со значком typeIcon, иначе первый тип. */
   typeId?: string
+  /** Ключ значка типа по умолчанию (`task` — «Задача» подсказки после выигрыша). */
+  typeIcon?: string
   ownerId?: string
   startDate?: string
   startTime?: string | null
@@ -61,11 +64,15 @@ export interface TaskFormProps {
   task?: Task
   /** Новая задача из записи: сделка подставляет свой основной контакт и организацию. */
   anchor?: TaskAnchor
+  /** Новая задача с привязкой этой задачи (окно «Запланувати наступну задачу»). */
+  linksOf?: Pick<Task, 'dealId' | 'organizationId' | 'contactIds'>
   defaults?: TaskDefaults
   /** Задача сохранена (и, если отмечена, выполнена). */
   onSaved?: (task: Task) => void
   /** Кнопка «Скасувати»; без обработчика кнопки нет. */
   onCancel?: () => void
+  /** Подпись кнопки отмены вместо «Скасувати» («Пропустити» окна следующей задачи). */
+  cancelLabel?: string
 }
 
 const NO_LINKS: TaskLinks = { deal: null, contacts: [], organization: null }
@@ -74,7 +81,7 @@ const NO_LINKS: TaskLinks = { deal: null, contacts: [], organization: null }
 export function TaskForm(props: TaskFormProps) {
   const { t } = useTranslation('tasks')
   const api = useTasksApi()
-  const { projectId, task, anchor } = props
+  const { projectId, task, anchor, linksOf } = props
   const types = useQuery({
     queryKey: tasksQueryKey(projectId, 'types'),
     queryFn: () => api.types(projectId),
@@ -84,9 +91,16 @@ export function TaskForm(props: TaskFormProps) {
     queryFn: () => api.owners(projectId),
   })
   const links = useQuery({
-    queryKey: tasksQueryKey(projectId, 'links', task?.id ?? null, anchor ?? null),
+    queryKey: tasksQueryKey(
+      projectId,
+      'links',
+      task?.id ?? null,
+      anchor ?? null,
+      linksOf ? [linksOf.dealId, linksOf.organizationId, linksOf.contactIds] : null,
+    ),
     queryFn: () => {
-      if (task) return api.linkNames(projectId, task)
+      const source = task ?? linksOf
+      if (source) return api.linkNames(projectId, source)
       return anchor ? api.anchorLinks(projectId, anchor) : NO_LINKS
     },
     // Подписи — снимок на момент открытия формы: перечитывание не должно сбрасывать черновик.
@@ -111,6 +125,7 @@ function TaskFormBody({
   defaults,
   onSaved,
   onCancel,
+  cancelLabel,
   types,
   owners,
   links,
@@ -126,7 +141,12 @@ function TaskFormBody({
     task
       ? draftOf(task, links)
       : newDraft({
-          typeId: defaults?.typeId ?? offered[0]?.id ?? '',
+          typeId:
+            (
+              offered.find((type) => type.id === defaults?.typeId) ??
+              offered.find((type) => type.icon === defaults?.typeIcon) ??
+              offered[0]
+            )?.id ?? '',
           ownerId: defaults?.ownerId ?? currentUserId,
           links,
           startDate: defaults?.startDate,
@@ -153,7 +173,12 @@ function TaskFormBody({
       setStored(saved)
       const result = value.result === '' ? null : value.result
       if (value.done && (saved.doneAt === null || saved.result !== result)) {
-        saved = await complete.mutateAsync({ taskId: saved.id, result })
+        // Смена «Результату» уже выполненной задачи — не новое «виконано»: окна следующей нет.
+        saved = await complete.mutateAsync({
+          taskId: saved.id,
+          result,
+          offerNext: saved.doneAt === null,
+        })
       } else if (!value.done && saved.doneAt !== null) {
         saved = await api.reopen(projectId, saved.id)
       }
@@ -402,7 +427,7 @@ function TaskFormBody({
           </Button>
           {onCancel && (
             <Button size="sm" variant="quiet" onClick={onCancel}>
-              {t('form.cancel')}
+              {cancelLabel ?? t('form.cancel')}
             </Button>
           )}
         </div>

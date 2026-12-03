@@ -39,6 +39,41 @@ export function todayIso(now: Date = new Date()): string {
   return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
 }
 
+/** Дата YYYY-MM-DD как полночь UTC; кривая — null. */
+function parseDay(date: string): Date | null {
+  const day = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date)
+  return day ? new Date(Date.UTC(Number(day[1]), Number(day[2]) - 1, Number(day[3]))) : null
+}
+
+function formatDay(at: Date): string {
+  return `${at.getUTCFullYear()}-${pad(at.getUTCMonth() + 1)}-${pad(at.getUTCDate())}`
+}
+
+/**
+ * Следующий рабочий день после даты (окно «Запланувати наступну задачу»): после пятницы,
+ * субботы и воскресенья — понедельник. Праздники не учитываются.
+ */
+export function nextWorkingDay(date: string): string {
+  const at = parseDay(date)
+  if (!at) return date
+  do {
+    at.setUTCDate(at.getUTCDate() + 1)
+  } while (at.getUTCDay() === 0 || at.getUTCDay() === 6)
+  return formatDay(at)
+}
+
+/** Та же дата через `months` месяцев; дня нет в том месяце (31-е, 29 февраля) — последний день. */
+export function addMonths(date: string, months: number): string {
+  const at = parseDay(date)
+  if (!at) return date
+  const day = at.getUTCDate()
+  at.setUTCDate(1)
+  at.setUTCMonth(at.getUTCMonth() + months)
+  const last = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth() + 1, 0)).getUTCDate()
+  at.setUTCDate(Math.min(day, last))
+  return formatDay(at)
+}
+
 /** Минуты от начала эпохи для «наивных» даты и времени; кривое значение — null. */
 function toMinutes(date: string, time: string): number | null {
   const day = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date)
@@ -51,7 +86,7 @@ function toMinutes(date: string, time: string): number | null {
 function fromMinutes(total: number): { date: string; time: string } {
   const at = new Date(total * 60_000)
   return {
-    date: `${at.getUTCFullYear()}-${pad(at.getUTCMonth() + 1)}-${pad(at.getUTCDate())}`,
+    date: formatDay(at),
     time: `${pad(at.getUTCHours())}:${pad(at.getUTCMinutes())}`,
   }
 }

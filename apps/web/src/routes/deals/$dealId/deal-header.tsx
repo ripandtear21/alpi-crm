@@ -1,4 +1,4 @@
-import type { RequiredFieldsMissing } from '@alpi/shared'
+import { can, type RequiredFieldsMissing } from '@alpi/shared'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { type FormEvent, useState } from 'react'
@@ -12,6 +12,8 @@ import {
 import { readRequiredFieldsMissing } from '../../../components/custom-fields/required-fields.ts'
 import { RequiredFieldsDialog } from '../../../components/custom-fields/required-fields-form.tsx'
 import { useProjectCode } from '../../../components/project-switcher/current-project.tsx'
+import { todayIso } from '../../../components/task-form/task-draft.ts'
+import { WonDealHint } from '../../../components/task-form/won-deal-hint.tsx'
 import { Badge } from '../../../ui/badge.tsx'
 import { Button } from '../../../ui/button.tsx'
 import { cx } from '../../../ui/cx.ts'
@@ -28,7 +30,8 @@ import { dealMergesQueryKey } from './merge/undo-deal-merge.tsx'
 // «Виграно» / «Програно» или статус с «Відкрити знову» и «Створити допродаж», «…» (архив,
 // удаление); 2) путь этапов — нажатие меняет этап; 3) «Воронка → Етап» — смена воронки.
 // Отказ 422 смены этапа или выигрыша о незаполненных обязательных полях (тикет crm-fields/04)
-// открывает форму заполнения; «Зберегти» повторяет действие вместе со значениями.
+// открывает форму заполнения; «Зберегти» повторяет действие вместе со значениями. После
+// выигрыша — подсказка «Запланувати задачу через 3 місяці?» (тикет crm-tasks/08).
 
 const MAX_TITLE_LENGTH = 200
 const DAY_MS = 86_400_000
@@ -53,6 +56,8 @@ export function DealHeader({ card }: { card: DealCardModel }) {
   const [opened, setOpened] = useState<Opened>(null)
   const [error, setError] = useState<unknown>(null)
   const [filling, setFilling] = useState<Filling | null>(null)
+  /** День выигрыша в этой карточке: подсказка «задача через 3 місяці» (тикет crm-tasks/08). */
+  const [wonOn, setWonOn] = useState<string | null>(null)
   const close = () => setOpened(null)
   const queryClient = useQueryClient()
   const navigate = useNavigate()
@@ -141,7 +146,13 @@ export function DealHeader({ card }: { card: DealCardModel }) {
                 size="sm"
                 className="deal-card__win"
                 busy={card.busy}
-                onClick={() => place(t('fill.win'), (custom) => api.win(projectId, id, custom))}
+                onClick={() =>
+                  place(t('fill.win'), async (custom) => {
+                    const won = await api.win(projectId, id, custom)
+                    setWonOn(todayIso(won.wonAt ? new Date(won.wonAt) : new Date()))
+                    return won
+                  })
+                }
               >
                 {t('actions.win')}
               </Button>
@@ -178,6 +189,15 @@ export function DealHeader({ card }: { card: DealCardModel }) {
         <PipelineLink card={card} onOpen={() => setOpened('move')} />
       </p>
       <ActionError error={error} />
+      {wonOn !== null && deal.status === 'won' && can(card.permissions, 'tasks', 'create') && (
+        <WonDealHint
+          projectId={projectId}
+          dealId={id}
+          ownerId={deal.ownerId ?? card.user.id}
+          wonOn={wonOn}
+          onClose={() => setWonOn(null)}
+        />
+      )}
       {opened === 'lose' && <LoseDialog card={card} onClose={close} />}
       {opened === 'upsell' && <UpsellDialog card={card} onClose={close} />}
       {opened === 'move' && <MoveDialog card={card} onClose={close} />}

@@ -1111,3 +1111,94 @@ describe('карточка сделки: «Фокус» (тикет crm-tasks/06
     expect(record?.textContent).toContain('Виконано')
   })
 })
+
+describe('карточка сделки: подсказки задач (тикет crm-tasks/08)', () => {
+  /** Тип «Задача» стартового набора (значок task) — им ставится задача после выигрыша. */
+  const TASK_TYPE_ID = '00000000-0000-4000-9400-000000000004'
+
+  function tasksWithTaskType(): FakeTasksApi {
+    const tasks = fakeTasksApi()
+    tasks.taskTypes.push({
+      id: TASK_TYPE_ID,
+      name: 'Задача',
+      icon: 'task',
+      position: 4,
+      archivedAt: null,
+    })
+    return tasks
+  }
+
+  /** Дата YYYY-MM-DD по часам браузера через три месяца (как считает подсказка). */
+  function inThreeMonths(now: Date): string {
+    const at = new Date(now.getFullYear(), now.getMonth() + 3, 1)
+    const last = new Date(at.getFullYear(), at.getMonth() + 1, 0).getDate()
+    const pad = (value: number) => String(value).padStart(2, '0')
+    return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(Math.min(now.getDate(), last))}`
+  }
+
+  const HINT = 'Запланувати задачу через 3 місяці?'
+  const hint = () => screen.findByRole('region', { name: HINT })
+
+  it('выигрыш показывает подсказку; «Запланувати» отправляет задачу типа «Задача» на +3 месяца без времени', async () => {
+    const tasks = tasksWithTaskType()
+    await renderCard({ tasks })
+    fireEvent.click(screen.getByRole('button', { name: 'Виграно' }))
+    fireEvent.click(within(await hint()).getByRole('button', { name: 'Запланувати' }))
+
+    const form = await screen.findByRole('form', { name: 'Нова задача' })
+    const type = await within(form).findByRole('button', { name: 'Задача' })
+    expect(type.getAttribute('aria-pressed')).toBe('true')
+    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
+    await waitFor(() => expect(tasks.calls.create).toHaveLength(1))
+    expect(tasks.calls.create[0]).toMatchObject({
+      typeId: TASK_TYPE_ID,
+      ownerId: USER_ID,
+      startDate: inThreeMonths(new Date()),
+      startTime: null,
+      endTime: null,
+      dealId: DEAL_ID,
+    })
+    await waitFor(() => expect(screen.queryByRole('region', { name: HINT })).toBeNull())
+  })
+
+  it('без типа «Задача» — первый тип списка', async () => {
+    await renderCard({ tasks: fakeTasksApi() })
+    fireEvent.click(screen.getByRole('button', { name: 'Виграно' }))
+    fireEvent.click(within(await hint()).getByRole('button', { name: 'Запланувати' }))
+    const form = await screen.findByRole('form', { name: 'Нова задача' })
+    const first = await within(form).findByRole('button', { name: 'Дзвінок' })
+    expect(first.getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('«Ні» закрывает подсказку — запроса создания задачи нет (ADR 0003)', async () => {
+    const tasks = tasksWithTaskType()
+    const { api } = await renderCard({ tasks })
+    fireEvent.click(screen.getByRole('button', { name: 'Виграно' }))
+    fireEvent.click(within(await hint()).getByRole('button', { name: 'Ні' }))
+    await waitFor(() => expect(screen.queryByRole('region', { name: HINT })).toBeNull())
+    expect(api.calls).toEqual(['win'])
+    // Задача сама не создаётся: дать отложенным запросам время дойти.
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(tasks.calls.create).toEqual([])
+    expect(screen.queryByRole('form', { name: 'Нова задача' })).toBeNull()
+  })
+
+  it('«виконано» в «Фокусе» открывает окно «Запланувати наступну задачу» со сделкой', async () => {
+    const tasks = fakeTasksApi()
+    tasks.tasks.push(fakeTask({ subject: 'Задача угоди', dealId: DEAL_ID, ownerId: OTHER_USER_ID }))
+    await renderCard({ tasks, timeline: fakeTimelineApi(timelineItems(), { tasks }) })
+    const region = await screen.findByRole('region', { name: 'Фокус' })
+    fireEvent.click(
+      await within(region).findByRole('checkbox', { name: 'Позначити виконаною: Задача угоди' }),
+    )
+    const dialog = await screen.findByRole('dialog', { name: 'Запланувати наступну задачу' })
+    const form = await within(dialog).findByRole('form', { name: 'Нова задача' })
+    const owner = within(form).getByRole('combobox', { name: 'Відповідальний' })
+    expect((owner as HTMLSelectElement).value).toBe(OTHER_USER_ID)
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Пропустити' }))
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'Запланувати наступну задачу' })).toBeNull(),
+    )
+    expect(tasks.calls.create).toEqual([])
+  })
+})

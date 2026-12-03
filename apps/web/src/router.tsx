@@ -20,6 +20,7 @@ import {
 } from './components/project-switcher/current-project.tsx'
 import { createProjectsApi, type ProjectsApi } from './components/project-switcher/projects-api.ts'
 import { createSearchApi, type SearchApi } from './components/search-bar/search-api.ts'
+import { NextTaskPromptProvider } from './components/task-form/next-task-prompt.tsx'
 import { createTimelineApi, type TimelineApi } from './components/timeline/timeline-api.ts'
 import { HomePage } from './home-page.tsx'
 import { AppLayout } from './layout/app-layout.tsx'
@@ -199,9 +200,12 @@ function AppShell() {
     <QueryClientProvider client={queryClient}>
       <ToastProvider>
         <CurrentProjectProvider projects={projects} code={code} queryClient={queryClient}>
-          <AppLayout search={search} webhookAlerts={webhookAlerts} duplicates={duplicatesCounter}>
-            <Outlet />
-          </AppLayout>
+          {/* Окно «Запланувати наступну задачу» после «виконано» (тикет crm-tasks/08). */}
+          <NextTaskPromptProvider>
+            <AppLayout search={search} webhookAlerts={webhookAlerts} duplicates={duplicatesCounter}>
+              <Outlet />
+            </AppLayout>
+          </NextTaskPromptProvider>
         </CurrentProjectProvider>
       </ToastProvider>
     </QueryClientProvider>
