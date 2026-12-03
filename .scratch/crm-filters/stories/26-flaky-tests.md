@@ -104,7 +104,7 @@ Code: `apps/api/src/seed/drain.ts:144-165` · key lines: 150, 160, 161, 163
 
 ## 5. project-isolation.test.ts: база останавливается после закрытия соединений
 
-Code: `packages/db/src/project-isolation.test.ts:285-311` · key lines: 286, 291, 293, 299
+Code: `packages/db/src/project-isolation.test.ts:286-312` · key lines: 287, 292, 294, 300
 ```ts
   afterAll(async () => {
     await app?.destroy()
