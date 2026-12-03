@@ -285,14 +285,43 @@ describe('POST /v1/tasks/bulk', () => {
     expect(row?.done_at).toBeNull()
   })
 
-  it('новый ответственный вне охвата записи — 403 по ownerId, задачи не изменены', async () => {
+  it('менеджер «свои» передаёт свои задачи коллеге — уведомление ему, задачи менеджеру больше не видны', async () => {
+    // Тикет crm-tasks/14: ответственный — любой действующий участник проекта, охват записи
+    // решает только, какие задачи можно выбрать.
+    const ids = [await insertTask(mate.id), await insertTask(mate.id)]
+    const res = await json<BulkResult>(
+      await bulk(mate, { ids, action: 'assign', ownerId: other.id }),
+    )
+    expect([...res.changed].sort()).toEqual([...ids].sort())
+    for (const row of await taskRows(ids)) expect(row.owner_id).toBe(other.id)
+    expect(await notificationsOf(other.id)).toEqual([
+      { kind: 'task_assigned', task_id: null, count: 2, actor_user_id: mate.id },
+    ])
+    for (const id of ids) {
+      const card = await mate.api('GET', `/v1/tasks/${id}`, { project: projectA })
+      expect(card.status).toBe(404)
+    }
+    const back = await bulk(mate, { ids, action: 'assign', ownerId: mate.id })
+    expect(back.status).toBe(403)
+    expect(await problemOf(back)).toEqual({ code: 'PERMISSION_DENIED', details: { ids } })
+  })
+
+  it('отключённого участника не назначить и массово — 422 OWNER_NOT_MEMBER, задачи не изменены', async () => {
+    const gone = await h.signIn()
+    await h.addMember(projectA, gone.id, 'manager')
+    await h.owner
+      .updateTable('project_member')
+      .set({ disabled_at: new Date() })
+      .where('project_id', '=', projectA)
+      .where('user_id', '=', gone.id)
+      .execute()
     const own = await insertTask(mate.id)
-    const res = await bulk(mate, { ids: [own], action: 'assign', ownerId: other.id })
-    expect(res.status).toBe(403)
-    expect(await problemOf(res)).toEqual(pathError('PERMISSION_DENIED', 'ownerId'))
+    const res = await bulk(mate, { ids: [own], action: 'assign', ownerId: gone.id })
+    expect(res.status).toBe(422)
+    expect(await problemOf(res)).toEqual({ code: 'OWNER_NOT_MEMBER' })
     const [row] = await taskRows([own])
     expect(row?.owner_id).toBe(mate.id)
-    expect(await notificationsOf(other.id)).toEqual([])
+    expect(await historyOf(own)).toEqual([])
   })
 
   it('больше 500 задач — 400 по ids; пусто, без ownerId у «передати», чужое действие — 400', async () => {

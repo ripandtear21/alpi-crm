@@ -233,11 +233,12 @@ export const TASK_LOGGED_FIELDS = [
 ] as const satisfies readonly (keyof TaskView)[]
 
 /**
- * Новый ответственный: в охвате записи задач роли (иначе 403 по `ownerId`) и действующий
- * участник проекта (иначе 422 OWNER_NOT_MEMBER). Создание, изменение и массовая передача.
+ * Новый ответственный: любой действующий участник проекта (иначе 422 OWNER_NOT_MEMBER), охват
+ * записи задач здесь ни при чём (taskOwnerAllowed, тикет crm-tasks/14); роль без права «задачи:
+ * смотреть» — 403 по `ownerId`. Создание, изменение и массовая передача.
  */
 export async function checkTaskOwner(ctx: TaskContext, ownerId: string): Promise<Result<null>> {
-  if (!taskOwnerAllowed(ctx, ownerId)) return refuse(403, 'PERMISSION_DENIED', { path: 'ownerId' })
+  if (!taskOwnerAllowed(ctx)) return refuse(403, 'PERMISSION_DENIED', { path: 'ownerId' })
   const member = await ctx.db
     .selectFrom('project_member')
     .select('user_id')

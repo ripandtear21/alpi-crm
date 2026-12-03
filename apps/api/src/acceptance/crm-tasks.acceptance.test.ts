@@ -67,9 +67,9 @@ import {
 // - «менеджер» — менеджер команды 1 seed с ролью «Менеджер» (охват задач и сделок «свои»): шаги
 //   2–8 и 10. Метки сделок seed случайны, поэтому менеджер выбирается среди seed.manager02…05
 //   так, чтобы у его сделок были все четыре метки и просроченная сделка с одной открытой задачей
-//   не позже сегодня (после её выполнения ближайшей станет задача на послезавтра);
-// - тимлид команды 1 (seed.manager01, охват «команда») — «Передати» шага 6: с охватом «свои»
-//   передать задачу другому нельзя (ответственный — только в охвате записи задач);
+//   не позже сегодня (после её выполнения ближайшей станет задача на послезавтра). «Передати»
+//   шага 6 он делает сам: ответственным можно назначить любого действующего участника проекта,
+//   как в Pipedrive (тикет crm-tasks/14), а переданные задачи уходят из его охвата «свои»;
 // - получатель передачи — другой менеджер команды 1 с ролью «Менеджер».
 //
 // Шаги идут по порядку на одних данных: каждый следующий опирается на записи предыдущего. Сделки
@@ -83,7 +83,6 @@ const KEY_NAME = 'Автоматизація задач (тест)'
 const SUBSCRIBED = ['task.created', 'task.updated', 'task.completed'] as const
 /** Менеджеры команды 1 seed с ролью «Менеджер» (seed.manager01 — тимлид команды). */
 const TEAM_MANAGERS = ['02', '03', '04', '05'].map((n) => `seed.manager${n}@example.com`)
-const TEAMLEAD = 'seed.manager01@example.com'
 const MINUTE = 60_000
 
 /** Клиент с сессией пользователя seed: запросы — к приложению этого теста. */
@@ -112,7 +111,6 @@ describe('приёмка crm-tasks: задачи от карточки до ко
   let webhook: TestWebhook
   let admin: Session
   let manager: Session
-  let teamlead: Session
   /** Получатель «Передати» шага 6. */
   let recipient: Session
   let projectId: string
@@ -400,8 +398,6 @@ describe('приёмка crm-tasks: задачи от карточки до ко
     const other = TEAM_MANAGERS.find((email) => email !== chosen) ?? ''
     manager = await signIn(byEmail(chosen))
     recipient = await signIn(byEmail(other))
-    expect(byEmail(TEAMLEAD).role).toBe('teamlead')
-    teamlead = await signIn(byEmail(TEAMLEAD))
   }, SLOW)
 
   afterAll(async () => {
@@ -687,15 +683,22 @@ describe('приёмка crm-tasks: задачи от карточки до ко
     const doneNow = await tasks(manager, { done: 'true' })
     for (const id of completedIds) expect(doneNow.map((t) => t.id)).toContain(id)
 
-    // «Передати» — тимлид: в охвате «свои» ответственным можно поставить только себя.
+    // «Передати» — сам менеджер с охватом «свои»: ответственным можно поставить любого
+    // действующего участника проекта (тикет crm-tasks/14).
     const transferred = await json<{ changed: string[] }>(
-      await teamlead.api('POST', '/v1/tasks/bulk', {
+      await manager.api('POST', '/v1/tasks/bulk', {
         body: { action: 'assign', ids: transferredIds, ownerId: recipient.id },
       }),
     )
     expect([...transferred.changed].sort()).toEqual([...transferredIds].sort())
     const theirs = await tasks(recipient)
     for (const id of transferredIds) expect(theirs.map((t) => t.id)).toContain(id)
+    // Переданные задачи ушли из охвата менеджера: в списке их нет, карточка — 404.
+    const mine = (await tasks(manager, { done: 'all' })).map((t) => t.id)
+    for (const id of transferredIds) {
+      expect(mine).not.toContain(id)
+      expect((await manager.api('GET', `/v1/tasks/${id}`)).status).toBe(404)
+    }
   })
 
   it('7. календарь: перенос задачи на 15:00 — время изменилось, длительность та же', async () => {
@@ -783,13 +786,13 @@ describe('приёмка crm-tasks: задачи от карточки до ко
     }
     expect(await remindersOf(manager, later.id)).toHaveLength(1)
 
-    // Передача шага 6 — одним уведомлением «вам передали 2 задачі» от тимлида.
+    // Передача шага 6 — одним уведомлением «вам передали 2 задачі» от менеджера.
     const assigned = (await notifications(recipient)).filter((n) => n.kind === 'task_assigned')
     expect(assigned).toHaveLength(1)
     expect(assigned[0]).toMatchObject({
       count: 2,
       task: null,
-      actor: { type: 'user', id: teamlead.id },
+      actor: { type: 'user', id: manager.id },
     })
   })
 

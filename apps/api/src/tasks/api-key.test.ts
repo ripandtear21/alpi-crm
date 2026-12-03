@@ -250,27 +250,48 @@ describe('задачи по ключу API', () => {
     expect(rows).toHaveLength(1)
   })
 
-  it('ключ с охватом «свои» или «команда» задач не видит и никого не назначает', async () => {
+  it('ключ с охватом «свои» или «команда» задач не видит и не меняет, но назначает ответственным любого действующего участника', async () => {
+    // Решение владельца 2026-12-03 (тикет crm-tasks/14): ключ — то же правило, что у сессии.
     const task = await json<TaskView>(
       await full.api('POST', '/v1/tasks', {
         body: { typeId: typeA, startDate: '2026-12-12', ownerId: manager.id },
       }),
       201,
     )
+    const stranger = await h.signIn()
     for (const key of [own, team]) {
       const page = await json<{ data: TaskView[] }>(await key.api('GET', '/v1/tasks?done=all'))
       expect(page.data).toEqual([])
       const card = await key.api('GET', `/v1/tasks/${task.id}`)
       expect(card.status).toBe(404)
+      const change = await key.api('PATCH', `/v1/tasks/${task.id}`, {
+        body: { ownerId: admin.id },
+      })
+      expect(change.status).toBe(404)
       const owners = await json<TaskOwner[]>(await key.api('GET', '/v1/tasks/owners?for=write'))
-      expect(owners).toEqual([])
+      expect(owners.map((o) => o.id).sort()).toEqual([admin.id, manager.id].sort())
       const filter = await json<TaskOwner[]>(await key.api('GET', '/v1/tasks/owners?for=filter'))
       expect(filter).toEqual([])
-      const res = await key.api('POST', '/v1/tasks', {
-        body: { typeId: typeA, startDate: '2026-12-12', ownerId: manager.id },
+      const created = await json<TaskView>(
+        await key.api('POST', '/v1/tasks', {
+          body: { typeId: typeA, startDate: '2026-12-12', ownerId: manager.id },
+        }),
+        201,
+      )
+      expect(created.ownerId).toBe(manager.id)
+      expect((await key.api('GET', `/v1/tasks/${created.id}`)).status).toBe(404)
+      const outside = await key.api('POST', '/v1/tasks', {
+        body: { typeId: typeA, startDate: '2026-12-12', ownerId: stranger.id },
       })
-      expect(res.status).toBe(403)
+      expect(outside.status).toBe(422)
+      expect(await problemOf(outside)).toEqual({ code: 'OWNER_NOT_MEMBER' })
     }
+    const [after] = await h.owner
+      .selectFrom('task')
+      .select('owner_id')
+      .where('id', '=', task.id)
+      .execute()
+    expect(after?.owner_id).toBe(manager.id)
   })
 
   it('корзина задач ключу закрыта: восстановить и удалить окончательно — только сессией', async () => {

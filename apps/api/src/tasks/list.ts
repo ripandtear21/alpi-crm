@@ -172,8 +172,9 @@ export async function listTasks(
 
 /**
  * Ответственные задач: действующие участники проекта по имени. `write` — кого роль может
- * назначить ответственным (охват записи задач, taskOwnerAllowed); `filter` — чьи задачи она
- * видит (охват чтения задач). Охват сделок здесь ни при чём (GET /v1/deals/owners — он).
+ * назначить ответственным: всех, охват записи не сужает (taskOwnerAllowed, тикет crm-tasks/14);
+ * `filter` — чьи задачи она видит (охват чтения задач). Охват сделок здесь ни при чём
+ * (GET /v1/deals/owners — он).
  */
 export async function taskOwners(
   ctx: TaskContext,
@@ -185,7 +186,7 @@ export async function taskOwners(
     .select(['u.id', 'u.name'])
     .where('m.project_id', '=', ctx.projectId)
     .where('m.disabled_at', 'is', null)
+  if (mode === 'write' && !taskOwnerAllowed(ctx)) return []
   if (mode === 'filter') query = query.where(taskReadPredicate(ctx, sql.ref('m.user_id')))
-  const members = await query.orderBy('u.name').orderBy('u.id').execute()
-  return mode === 'write' ? members.filter((m) => taskOwnerAllowed(ctx, m.id)) : members
+  return query.orderBy('u.name').orderBy('u.id').execute()
 }

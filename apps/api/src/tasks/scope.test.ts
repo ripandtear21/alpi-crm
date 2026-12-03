@@ -323,38 +323,24 @@ describe('охват задач', () => {
   })
 
   describe('ответственный: taskOwnerAllowed', () => {
-    const allowed = (who: Who, owner: Who, permissions?: RolePermissions) =>
-      as(who, async (ctx) => taskOwnerAllowed(ctx, users[owner].id), permissions)
+    // Тикет crm-tasks/14 (решение владельца 2026-12-03): ответственным можно назначить любого
+    // действующего участника проекта, как в Pipedrive; охват записи задач на выбор не влияет.
+    // Участник ли он и не отключён ли — проверяет вызывающий (store.ts, checkTaskOwner).
+    const allowed = (who: Who, permissions?: RolePermissions) =>
+      as(who, async (ctx) => taskOwnerAllowed(ctx), permissions)
 
-    it('менеджер «свои» назначает только себя', async () => {
-      expect(await allowed('mate', 'mate')).toBe(true)
-      expect(await allowed('mate', 'lead')).toBe(false)
-      expect(await allowed('mate', 'south')).toBe(false)
-    })
-
-    it('тимлид «команда» — участников своей команды, не другой', async () => {
-      expect(await allowed('lead', 'mate')).toBe(true)
-      expect(await allowed('lead', 'lead')).toBe(true)
-      expect(await allowed('lead', 'south')).toBe(false)
-      expect(await allowed('lead', 'loner')).toBe(false)
-    })
-
-    it('«все» — любого участника', async () => {
-      expect(await allowed('admin', 'south')).toBe(true)
-    })
-
-    it('решает охват записи, а не чтения', async () => {
-      const readAll = withScopes({ read: 'all', write: 'own' })
-      expect(await allowed('mate', 'south', readAll)).toBe(false)
-      expect(await allowed('mate', 'mate', readAll)).toBe(true)
-      const writeTeam = withScopes({ read: 'own', write: 'team' })
-      expect(await allowed('lead', 'mate', writeTeam)).toBe(true)
+    it('любая роль с правом «задачи: смотреть» — при любом охвате записи задач', async () => {
+      expect(await allowed('mate')).toBe(true)
+      expect(await allowed('lead')).toBe(true)
+      expect(await allowed('admin')).toBe(true)
+      expect(await allowed('mate', withScopes({ read: 'all', write: 'own' }))).toBe(true)
+      expect(await allowed('lead', withScopes({ read: 'own', write: 'own' }))).toBe(true)
     })
 
     it('без права «задачи: смотреть» никого', async () => {
       const blind = withScopes({ read: 'all', write: 'all' })
       blind.actions = { ...blind.actions, tasks: ['create'] }
-      expect(await allowed('mate', 'mate', blind)).toBe(false)
+      expect(await allowed('mate', blind)).toBe(false)
     })
   })
 
@@ -534,13 +520,14 @@ describe('охват задач', () => {
       expect((await blind.call(app, 'GET', '/tasks')).status).toBe(403)
     })
 
-    it('ключ «свои» не может назначить ответственного и менять задачи; ключ «все» — может', async () => {
+    it('ключ «свои» назначает ответственного (решение владельца 2026-12-03), но задач не видит и не меняет; ключ «все» — меняет', async () => {
       const ownViewer = { userId: null, teamUserIds: [], apiKeyId: randomUUID() }
       const ownCtx = { permissions: MANAGER, viewer: ownViewer }
-      expect(taskOwnerAllowed(ownCtx, users.mate.id)).toBe(false)
+      expect(taskOwnerAllowed(ownCtx)).toBe(true)
       expect(taskInScope(ownCtx, { owner_id: users.mate.id }, 'read')).toBe(false)
+      expect(taskInScope(ownCtx, { owner_id: users.mate.id }, 'write')).toBe(false)
       const allCtx = { permissions: withScopes({ read: 'all', write: 'all' }), viewer: ownViewer }
-      expect(taskOwnerAllowed(allCtx, users.mate.id)).toBe(true)
+      expect(taskOwnerAllowed(allCtx)).toBe(true)
       expect(taskInScope(allCtx, { owner_id: users.mate.id }, 'write')).toBe(true)
     })
   })
