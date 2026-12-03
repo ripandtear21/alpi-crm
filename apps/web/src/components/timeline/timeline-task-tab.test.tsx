@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { I18nextProvider } from 'react-i18next'
 import { describe, expect, it } from 'vitest'
@@ -66,12 +66,12 @@ describe('Вкладка «Задача» в ленте', () => {
       api.failNextWith = { status: 403, code: 'PERMISSION_DENIED', path: 'ownerId' }
       renderTimeline(api, language)
       await userEvent.click(screen.getByRole('tab', { name: 'Задача' }))
-      await screen.findByRole('form', { name: formName })
+      const form = await screen.findByRole('form', { name: formName })
       await screen.findByRole('button', { name: 'Дзвінок' })
       fireEvent.change(screen.getByLabelText(dateLabel), { target: { value: '2026-12-10' } })
       await userEvent.click(screen.getByRole('button', { name: saveLabel }))
 
-      const alert = await screen.findByRole('alert')
+      const alert = await within(form).findByRole('alert')
       expect(alert.textContent).toContain(text)
       expect(alert.textContent).not.toMatch(/PERMISSION_DENIED|403/)
     },
@@ -82,11 +82,12 @@ describe('Вкладка «Задача» в ленте', () => {
     api.failNextWith = { status: 403, code: 'PERMISSION_DENIED', path: 'dealId' }
     renderTimeline(api)
     await userEvent.click(screen.getByRole('tab', { name: 'Задача' }))
+    const form = await screen.findByRole('form', { name: 'Нова задача' })
     await screen.findByRole('button', { name: 'Дзвінок' })
     fireEvent.change(screen.getByLabelText('Дата початку'), { target: { value: '2026-12-10' } })
     await userEvent.click(screen.getByRole('button', { name: 'Зберегти' }))
 
-    const alert = await screen.findByRole('alert')
+    const alert = await within(form).findByRole('alert')
     expect(alert.textContent).toContain('Угода поза вашим охопленням')
   })
 })

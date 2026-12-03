@@ -1,0 +1,106 @@
+/* Колонка дня календаря задач (тикет crm-tasks/05): строка «без часу» сверху, ниже — сетка
+   24 часов по 40 px, прокрутка внутри; токены Actum. */
+
+.day-column {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  min-width: 0;
+}
+
+.day-column__all-day {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.day-column__all-day:empty {
+  display: none;
+}
+
+.day-column__grid {
+  position: relative;
+  display: grid;
+  grid-template-columns: 44px 1fr;
+  max-height: 360px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--r-block);
+  background: var(--surface);
+}
+
+.day-column__hours {
+  display: flex;
+  flex-direction: column;
+}
+
+.day-column__hour {
+  height: 40px;
+  flex: none;
+  border-top: 1px solid var(--line);
+  color: var(--ink-3);
+  font-size: var(--fs-small);
+  padding: 2px var(--s-1) 0;
+}
+
+.day-column__timed {
+  position: relative;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  height: calc(24 * 40px);
+  background: repeating-linear-gradient(
+    to bottom,
+    var(--line) 0,
+    var(--line) 1px,
+    transparent 1px,
+    transparent 40px
+  );
+}
+
+.day-column__block {
+  position: absolute;
+  left: 2px;
+  right: 2px;
+  overflow: hidden;
+}
+
+.day-column__task {
+  border: 1px solid var(--accent-line);
+  border-radius: 6px;
+  background: var(--accent-wash);
+  color: var(--ink);
+  font-size: var(--fs-small);
+  line-height: 1.3;
+  padding: 2px var(--s-2);
+}
+
+.day-column__task--free {
+  background: var(--surface);
+  border-style: dashed;
+}
+
+.day-column__task--done {
+  color: var(--ink-3);
+  text-decoration: line-through;
+}
+
+.day-column__task--current {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent);
+  z-index: 1;
+}
+
+.day-column__time {
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.day-column__note {
+  color: var(--ink-3);
+  font-size: var(--fs-small);
+  margin: 0;
+}

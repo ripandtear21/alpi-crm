@@ -285,6 +285,29 @@ describe('Календар дня відповідального', () => {
   })
 })
 
+describe('Календар дня: смена даты', () => {
+  it('смена даты начала перечитывает день', async () => {
+    const api = fakeTasksApi()
+    api.tasks.push(
+      fakeTask({ subject: 'Десяте грудня', startDate: '2026-12-10', startTime: '12:00' }),
+      fakeTask({ subject: 'Одинадцяте грудня', startDate: '2026-12-11', startTime: '09:00' }),
+    )
+    renderForm(api)
+    await form()
+    setValue('Дата початку', '2026-12-10')
+    const day = screen.getByRole('region', { name: 'Календар дня' })
+    await within(day).findByText('Десяте грудня')
+
+    setValue('Дата початку', '2026-12-11')
+
+    await within(day).findByText('Одинадцяте грудня')
+    expect(within(day).queryByText('Десяте грудня')).toBeNull()
+    expect(api.calls.list).toContainEqual(
+      expect.objectContaining({ owner: ids.me, from: '2026-12-11', to: '2026-12-11' }),
+    )
+  })
+})
+
 describe('Окно задачи', () => {
   function renderDialog(api: FakeTasksApi, taskId: string) {
     const closed: number[] = []
