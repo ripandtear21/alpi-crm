@@ -322,6 +322,21 @@ describe('метка следующей задачи сделки', () => {
         }),
       )
       expect(res.status).toBe(400)
+
+      // Курсор страницы по возрастанию не годится для убывания.
+      const first = await page(
+        admin,
+        `/v1/deals?pipeline=${pipeline.id}&status=any&sort=nextTask:asc&limit=2`,
+      )
+      expect(first.next_cursor).not.toBeNull()
+      const other = await at(NOON, () =>
+        admin.api(
+          'GET',
+          `/v1/deals?pipeline=${pipeline.id}&status=any&sort=nextTask:desc&cursor=${first.next_cursor}`,
+          { project },
+        ),
+      )
+      expect(other.status).toBe(400)
     })
   })
 

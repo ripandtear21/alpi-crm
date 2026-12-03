@@ -17,7 +17,7 @@ import {
 } from '../../../components/project-switcher/current-project.tsx'
 import { Button } from '../../../ui/button.tsx'
 import { allowedBulkActions, BulkDialog } from './bulk-dialog.tsx'
-import { dealFilterFromSearch, dealFilterOptions } from './filter-options.ts'
+import { dealFilterFromSearch, dealFilterOptions, nextTaskFilter } from './filter-options.ts'
 import { type ListColumnDef, ListView, type SelectionActions } from './list-view.tsx'
 import type { DealRow, ListOwner, ListsApi } from './lists-api.ts'
 import { UahTotal } from './uah-total.tsx'
@@ -91,6 +91,7 @@ function DealsListBody({
   search: DealsListSearch
 }) {
   const { t, i18n } = useTranslation('lists')
+  const { t: tDeals } = useTranslation('deals')
   const code = useProjectCode()
   const pipelines = useQuery({
     queryKey: projectQueryKey(projectId, 'lists', 'pipelines'),
@@ -179,6 +180,7 @@ function DealsListBody({
     archivedAt: { key: 'archivedAt', cell: (row) => at(row.archivedAt) },
     nextTask: {
       key: 'nextTask',
+      label: tDeals('nextTask.title'),
       cell: (row) => (
         <NextTaskBadge
           nextTask={row.nextTask}
@@ -190,8 +192,13 @@ function DealsListBody({
     },
   }
 
+  const nextTask = nextTaskFilter({
+    field: tDeals('nextTask.title'),
+    state: (state) => tDeals(`nextTask.state.${state}`),
+  })
   const options = {
     ...dealFilterOptions(pipelines.data ?? [], owners.data ?? []),
+    ...nextTask.options,
     lostReason: [...reasonName].map(([value, label]) => ({ value, label })),
   }
 
@@ -211,6 +218,7 @@ function DealsListBody({
       defaultSort="stageChangedAt:desc"
       initialFilter={dealFilterFromSearch(search)}
       options={options}
+      fieldLabels={nextTask.fieldLabels}
       rowTitle={(row) => row.title}
       selectable
       footer={(filter) => <DealTotalsRow api={api} projectId={projectId} filter={filter} />}

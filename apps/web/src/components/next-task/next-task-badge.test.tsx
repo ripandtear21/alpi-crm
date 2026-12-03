@@ -59,7 +59,7 @@ afterEach(() => {
 describe('метка следующей задачи', () => {
   it.each([
     ['none', 'warn', 'Наступна задача: немає задач'],
-    ['future', 'muted', 'Наступна задача: запланована'],
+    ['future', 'muted', 'Наступна задача: майбутня'],
     ['today', 'ok', 'Наступна задача: сьогодні'],
     ['overdue', 'danger', 'Наступна задача: прострочена'],
   ] as const)('состояние %s — цвет %s', (state, tone, name) => {
@@ -88,6 +88,11 @@ describe('метка следующей задачи', () => {
     })
     const badge = screen.getByRole('button', { name: /Наступна задача/ })
     await waitFor(() => expect(badge.querySelector('[data-icon="meeting"]')).not.toBeNull())
+  })
+
+  it('у сделки без задач значок — ⚠', () => {
+    renderBadge({ state: 'none' })
+    expect(screen.getByRole('button', { name: /немає задач/ }).textContent).toBe('⚠')
   })
 
   it('у выигранной или проигранной сделки метки нет', () => {

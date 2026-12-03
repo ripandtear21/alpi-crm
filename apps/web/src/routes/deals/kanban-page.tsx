@@ -52,7 +52,7 @@ import {
   liveFields,
 } from './list/custom-values.ts'
 import { conditionCount, FilterEditor } from './list/filter-editor.tsx'
-import { dealFilterOptions } from './list/filter-options.ts'
+import { dealFilterOptions, nextTaskFilter } from './list/filter-options.ts'
 import { UahTotal } from './list/uah-total.tsx'
 import { LostDialog } from './lost-dialog.tsx'
 import { NewDealDialog } from './new-deal-dialog.tsx'
@@ -215,6 +215,10 @@ function Board({
   const { t: tl } = useTranslation('lists')
   const queryClient = useQueryClient()
   const phone = useMediaQuery(PHONE_QUERY)
+  const nextTask = nextTaskFilter({
+    field: t('nextTask.title'),
+    state: (state) => t(`nextTask.state.${state}`),
+  })
   const [storedPipeline, setStoredPipeline] = useState(() => readStoredPipeline(projectId))
   const [owner, setOwner] = useState<OwnerFilter | undefined>(undefined)
   const [notice, setNotice] = useState<Notice>(null)
@@ -356,7 +360,8 @@ function Board({
           entity="deals"
           open
           value={filter}
-          options={dealFilterOptions(active, owners.data ?? [])}
+          options={{ ...dealFilterOptions(active, owners.data ?? []), ...nextTask.options }}
+          fieldLabels={nextTask.fieldLabels}
           customFields={customFields}
           onApply={(next) => {
             setFilter(next)

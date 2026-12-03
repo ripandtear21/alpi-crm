@@ -401,7 +401,10 @@ describe('список сделок', () => {
     // У выигранной метки нет.
     expect(within(row('Виграна')).queryByRole('button', { name: /Наступна задача/ })).toBeNull()
 
-    fireEvent.click(screen.getByRole('button', { name: /Наступна задача/ }))
+    // Сортировка — кнопкой в заголовке колонки (а не меткой в строке).
+    fireEvent.click(
+      within(screen.getByRole('columnheader', { name: /Наступна задача/ })).getByRole('button'),
+    )
     await waitFor(() =>
       expect(api.calls.at(-1)).toMatchObject({ method: 'page', value: { sort: 'nextTask:asc' } }),
     )

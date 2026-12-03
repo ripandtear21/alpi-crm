@@ -2,13 +2,15 @@ import {
   EMPTY_FILTER,
   type FilterGroup,
   type FilterNode,
+  NEXT_TASK_STATES,
+  type NextTaskState,
   type PipelineSummary,
   parseFilter,
 } from '@alpi/shared'
 import type { FilterOptions } from './filter-editor.tsx'
 
 // Варианты значений полей-справочников фильтра сделок и начальный фильтр из адреса — общие
-// для канбана и списка (тикет crm-deals/12).
+// для канбана и списка (тикет crm-deals/12); поле «Наступна задача» (тикет crm-tasks/07).
 
 /** Воронки, этапы (с именем воронки) и ответственные — для выпадающих списков фильтра. */
 export function dealFilterOptions(
@@ -21,6 +23,20 @@ export function dealFilterOptions(
       p.stages.map((s) => ({ value: s.id, label: `${p.name} — ${s.name}` })),
     ),
     owner: owners.map((o) => ({ value: o.id, label: o.name })),
+  }
+}
+
+/**
+ * Поле «Наступна задача» фильтра сделок (тикет crm-tasks/07): подпись поля и значения
+ * состояний — из переводов сделок (`deals:nextTask`), их передаёт вызывающий.
+ */
+export function nextTaskFilter(labels: {
+  field: string
+  state: (state: NextTaskState) => string
+}): { options: FilterOptions; fieldLabels: Record<string, string> } {
+  return {
+    options: { nextTask: NEXT_TASK_STATES.map((s) => ({ value: s, label: labels.state(s) })) },
+    fieldLabels: { nextTask: labels.field },
   }
 }
 
