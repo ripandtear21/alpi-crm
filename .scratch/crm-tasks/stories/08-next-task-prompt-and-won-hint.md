@@ -194,3 +194,13 @@ Code: `apps/web/src/routes/deals/$dealId/deal-header.tsx:149-152` · key lines: 
 3. Сделку выиграли 30 ноября. На какую дату форма предложит задачу и откуда возьмётся тип, если «Задачу» удалили в архив?
    - Ответ: на 28 февраля (29-го в високосный год); тип — первый из списка: архивный тип не предлагается, поиск по значку `task` ничего не находит.
    - Строки: `apps/web/src/components/task-form/won-deal-hint.tsx:37`, `apps/web/src/components/task-form/won-deal-hint.tsx:39`
+
+## 10. Что нашёл review и что осталось
+
+> VERIFIED
+> Consider: next-task-prompt.tsx:62-67 [low] — ключи кэша меток повторены вручную вместо invalidateDealLabels (next-task-badge.tsx:57-63): при новом ключе метки окно перестанет их обновлять; task-form.tsx:147 [low] — тип «Задача» ищется по значку task, другой тип с тем же значком выше по списку подставится вместо него.
+> Noted: «Результат» тикета 08, п. 3 [low] — «передаёт offerNext: false» в настоящем времени, хотя массового «виконано» (тикет 09) ещё нет.
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 108648
+> Could not verify: подсказка после выигрыша у пользователя без права tasks.create (deal-header.tsx:192) — тестов нет, на стенде не смотрел.
+> Could not verify: мутант ADR 0003 (подсказка сама создаёт задачу) не повторён; повторён мутант offerNext.
