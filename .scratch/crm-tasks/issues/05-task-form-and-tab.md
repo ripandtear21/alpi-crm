@@ -33,10 +33,21 @@ Source: .scratch/crm-build/issues/09-tasks-epic-scope.md (Ответы влад�
 ## Done when
 
 - [ ] Тест формы: создание задачи на время, на день и на несколько дней отправляет верный запрос; «тривалість» меняет конец; галочка «виконано» с «Результат» закрывает задачу.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/task-form/task-form.test.tsx` exit 0 · mac - · 168b630ffd7bb33e734df0074af4074fde401362
 - [ ] Тест: из карточки сделки подставлены сделка, основной контакт и организация; архивного типа нет среди кнопок.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/task-form/task-form.test.tsx` exit 0 · mac - · 168b630ffd7bb33e734df0074af4074fde401362
 - [ ] Тест календаря дня: показывает задачи ответственного на дату, задачи на день — сверху; смена ответственного перечитывает день.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/task-form/task-form.test.tsx apps/web/src/components/task-calendar/day-column.test.tsx` exit 0 · mac - · 168b630ffd7bb33e734df0074af4074fde401362
 - [ ] Тест: вкладка «Задача» в ленте открывает форму, заглушки нет; ошибка API (`403` за охватом) показана в форме понятным текстом uk/ru.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/timeline/timeline-task-tab.test.tsx` exit 0 · mac - · 168b630ffd7bb33e734df0074af4074fde401362
 - [ ] Тест красный на мутанте: если форма отправляет задачу на день со временем `00:00` вместо пустого `start_time`, тест задачи на день падает (проверено один раз, результат в «Результат»).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/task-form/task-form.test.tsx` с мутантом startTime 00:00 в task-draft.ts toInput exit 1, красный тест задачи на день · mac - · 168b630ffd7bb33e734df0074af4074fde401362
 - [ ] `pnpm verify` зелёный.
+  - evidence: test-run pass · `pnpm verify` exit 0 · mac - · 168b630ffd7bb33e734df0074af4074fde401362
 
 ## Результат
+
+- Форма `apps/web/src/components/task-form/task-form.tsx` (вкладка «Задача» в ленте и окно `task-dialog.tsx`), черновик и тело запроса — `task-draft.ts`, клиент — `tasks-api.ts` (из контекста `TasksApiProvider`, подменный — `fake-tasks-api.ts`), хук `use-complete-task.ts`, колонка дня — `apps/web/src/components/task-calendar/day-column.tsx`, переводы — пространство `tasks` (uk/ru). Заглушка `composer.taskStub` убрана.
+- Мутант «задача на день со временем `00:00`» (проверено один раз): в `apps/web/src/components/task-form/task-draft.ts:117` пустое время заменено на `'00:00'` — `pnpm vitest run apps/web/src/components/task-form/task-form.test.tsx` exit 1, красный тест «задача на день: без времени уходит пустое startTime, не 00:00» (ожидалось `"startTime": null`, пришло `"00:00"`). Код возвращён.
+- Значок типа `TaskTypeIcon` форма берёт импортом из `apps/web/src/routes/settings/task-types-page.tsx` (`task-form.tsx:12`): компонент из components зависит от экрана настроек. Оставлено по ранней проверке; перенести значок в `components/` — отдельным тикетом.
+- Клиент задач в ленте берётся из контекста, а не пропсом `Timeline`: карточки сделки, контакта и организации тикет не правит, а окно задачи откроют «Фокус», метка, колокольчик и список (образец — `CustomFieldsApiProvider`).
