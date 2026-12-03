@@ -19,12 +19,15 @@ import { PGBOSS_SCHEMA } from '../jobs/jobs.ts'
 //   не получит задачу, которую выполняет seed, и наоборот. Задачи, поставленные API во время
 //   seed, seed выполнит так же, как выполнил бы API.
 // - Задача, обработчик которой упал, отдаётся pg-boss как проваленная (fail): её повторит
-//   фоновый процесс API по настройкам очереди. Повтор ставится с паузой, но долгий проход
-//   может дождаться его и выбрать задачу снова: такую задачу seed не выполняет второй раз, а
-//   сразу возвращает pg-boss (fail) и продвижением не считает — каждую задачу проход выполняет
-//   не больше одного раза и заканчивается (тикет crm-filters/26).
-// - Проход ограничен по времени (DRAIN_LIMIT_MS): если API на той же базе ставит задачи без
-//   конца, seed падает с понятной ошибкой, а не висит.
+//   фоновый процесс API по настройкам очереди. Повтор ставится с паузой, но проход дольше паузы
+//   выберет задачу снова. Выборка pg-boss уже засчитывает попытку (retry_count растёт при
+//   выборке, plans.js fetchNextJob), поэтому такую задачу seed выполняет как обычный повтор —
+//   попытка не пропадает без запуска обработчика, — а её очередь до конца прохода больше не
+//   выбирает: следующие повторы — фоновому процессу API (тикет crm-filters/26).
+// - Предохранители (тикет crm-filters/26): повторно выбранная задача останавливает свою очередь
+//   (новый круг прохода — только пока какая-то очередь отдаёт задачи), а сам проход ограничен по
+//   времени (DRAIN_LIMIT_MS) — если API на той же базе ставит задачи без конца, seed падает с
+//   понятной ошибкой, а не висит.
 // - Доставки (webhook-deliver), которые рассылка создала адресам проекта, остаются API: это
 //   запросы наружу с повторами по часам.
 
@@ -67,7 +70,7 @@ export async function drainSeedJobs(
     done: { [WEBHOOK_FANOUT_QUEUE]: 0, [DUPLICATE_SCAN_QUEUE]: 0 },
     failed: 0,
   }
-  const pass: Pass = { seen: new Set(), deadline: Date.now() + DRAIN_LIMIT_MS }
+  const pass: Pass = { seen: new Set(), stopped: new Set(), deadline: Date.now() + DRAIN_LIMIT_MS }
   try {
     // Рассылка и поиск дублей новых задач друг другу не ставят; повтор круга — на случай
     // задач, поставленных во время прохода (API на той же базе).
@@ -91,12 +94,14 @@ export async function drainSeedJobs(
   }
 }
 
-/** Состояние прохода: задачи, уже выбранные в нём, и срок. */
+/** Состояние прохода: задачи, уже выбранные в нём, остановленные очереди и срок. */
 interface Pass {
   seen: Set<string>
+  stopped: Set<string>
   deadline: number
 }
 
+/** Выполняет задачи очереди `name`, пока она отдаёт задачи и не остановлена в этом проходе. */
 async function drainQueue<T extends object>(
   boss: PgBoss,
   pass: Pass,
@@ -105,7 +110,7 @@ async function drainQueue<T extends object>(
 ): Promise<{ done: number; failed: number }> {
   let done = 0
   let failed = 0
-  for (;;) {
+  while (!pass.stopped.has(name)) {
     if (Date.now() > pass.deadline) {
       throw new Error(
         `seed: фоновые задачи не закончились за ${DRAIN_LIMIT_MS / 60_000} мин (очередь ${name}, ` +
@@ -113,16 +118,12 @@ async function drainQueue<T extends object>(
       )
     }
     const jobs = await boss.fetch<T>(name, { batchSize: BATCH })
-    // Задача уже выбиралась в этом проходе (её обработчик упал, и подошёл повтор pg-boss):
-    // второй раз seed её не выполняет — сразу назад в pg-boss, её повторит API.
-    const again = jobs.filter((job) => pass.seen.has(job.id)).map((job) => job.id)
-    if (again.length > 0) {
-      await boss.fail(name, again, { message: 'seed: задача уже выбиралась в этом проходе' })
-    }
-    const fresh = jobs.filter((job) => !pass.seen.has(job.id))
-    if (fresh.length === 0) return { done, failed }
+    if (jobs.length === 0) break
+    // Подошёл повтор задачи, уже выполненной в этом проходе: эту выборку seed выполняет (попытка
+    // уже засчитана), а очередь больше не выбирает — остальные повторы за API.
+    if (jobs.some((job) => pass.seen.has(job.id))) pass.stopped.add(name)
     const completed: string[] = []
-    for (const job of fresh) {
+    for (const job of jobs) {
       pass.seen.add(job.id)
       try {
         await handle(job)
@@ -137,4 +138,5 @@ async function drainQueue<T extends object>(
     if (completed.length > 0) await boss.complete(name, completed)
     done += completed.length
   }
+  return { done, failed }
 }

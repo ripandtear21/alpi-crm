@@ -1850,27 +1850,30 @@ describe('pnpm seed', () => {
     2 * SLOW,
   )
 
-  it('задача, чей повтор подошёл во время прохода, не зацикливает seed: выполнена один раз, проход закончен, повтор — API', async () => {
-    // Таймаут 360 с в CI-запуске 47107948521: одна из гипотез — цикл drain.ts, который снова и
-    // снова берёт проваленную задачу. Долгий проход дожидается паузы повтора pg-boss; здесь
-    // пауза нулевая (подмена полей задачи), и повтор подходит сразу.
+  it('повтор проваленной задачи подошёл во время прохода — seed выполняет его как обычный повтор и оставляет очередь API: попытки не сгорают, проход конечен', async () => {
+    // Проход seed бывает дольше паузы повтора (у рассылки — от 10 с): pg-boss отдаёт ту же
+    // задачу снова, и выборка уже засчитывает попытку. Пауза здесь нулевая, чтобы не ждать;
+    // предел попыток — настоящий, очереди рассылки (5 повторов).
     const projectId = randomUUID()
     // Задача без eventId: обработчик рассылки падает на ней.
     await enqueueFanout(h.owner, { projectId } as FanoutMessage)
-    const job = sql<{ id: string; state: string }>`
-      select id, state::text as state from pgboss.job
+    const job = sql<{ id: string; state: string; retry_count: number; retry_limit: number }>`
+      select id, state::text as state, retry_count, retry_limit from pgboss.job
       where name = ${WEBHOOK_FANOUT_QUEUE} and data->>'projectId' = ${projectId}
     `
     const id = (await job.execute(h.owner)).rows[0]?.id ?? ''
     await sql`
-      update pgboss.job set retry_limit = 50, retry_delay = 0, retry_backoff = false
+      update pgboss.job set retry_delay = 0, retry_backoff = false
       where name = ${WEBHOOK_FANOUT_QUEUE} and id = ${id}
     `.execute(h.owner)
     try {
       const result = await drainSeedJobs(h.appUrl, h.appDb)
-      // Обработчик выполнен один раз; повторная выборка — сразу назад в pg-boss.
-      expect(result.failed).toBe(1)
-      expect((await job.execute(h.owner)).rows).toEqual([{ id, state: 'retry' }])
+      // Две выборки задачи — два запуска обработчика: каждая засчитанная попытка была запуском.
+      // Вторая выборка остановила очередь: дальше задачу повторяет API, попытки у неё остались.
+      expect(result.failed).toBe(2)
+      expect((await job.execute(h.owner)).rows).toEqual([
+        { id, state: 'retry', retry_count: 1, retry_limit: 5 },
+      ])
     } finally {
       await sql`delete from pgboss.job where name = ${WEBHOOK_FANOUT_QUEUE} and id = ${id}`.execute(
         h.owner,
