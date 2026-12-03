@@ -45,3 +45,9 @@ Source: решения владельца 2026-12-03 (запрос на эпик
 Проверка: max-review и линза безопасности (`security`) — RLS, составные ключи, владелец-ключ.
 
 ## Результат
+
+- Миграция `packages/db/migrations/0039_saved_filter_model.ts`: у `saved_filter` — сущность `tasks`, владелец-ключ (`api_key_id`) и встроенный ключ (`builtin_key`), «ровно один владелец», `source_pipedrive_id`, `updated_by` / `updated_by_api_key_id`, уникальности в проекте и сущности, индекс `lower(name)`; новые таблицы `filter_favorite` и `filter_pin` с RLS `project_isolation`; `stage.rotting_days` (1…3650). Откат удаляет фильтры ключей, встроенные и фильтры задач — схема 0014 их не вмещает; фильтры пользователей остаются.
+- Типы — `packages/db/src/schema.ts`; общие константы и типы — `packages/shared/src/saved-filters/`.
+- Тесты: ограничения, перенос старых фильтров и откат — `packages/db/src/saved-filters.test.ts`; изоляция и права роли приложения — `packages/db/src/project-isolation.test.ts`.
+- Вне списка файлов, с разрешения оркестратора (ранняя проверка 2026-12-03): в списки миграций тестов `apps/api/src/task-types/task-types.test.ts`, `apps/api/src/notes/migration.test.ts`, `apps/api/src/trash/migration.test.ts`, `apps/api/src/history/undo/migration.test.ts` добавлена только строка `0039_saved_filter_model`.
+- Мутант (проверено один раз, 2026-12-03): в миграцию временно добавлены `drop policy project_isolation on filter_favorite` и `disable row level security`. `pnpm vitest run packages/db/src/project-isolation.test.ts` — exit 1, упали 3 теста: «каждая таблица с project_id под RLS» (filter_favorite без политики), «select * без where…» (`expected { table: 'filter_favorite', count: 6 } to deeply equal { …, count: 3 }`), «…со ссылкой на проект A — отказ базы» (вставка с project_id проекта A не отклонена политикой). Мутант убран.

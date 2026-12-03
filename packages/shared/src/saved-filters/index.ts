@@ -39,12 +39,16 @@ export const STAGE_ROTTING_DAYS_MAX = 3650
 
 /** Один из ключей встроенных фильтров. */
 export function isBuiltinFilterKey(value: unknown): value is BuiltinFilterKey {
-  throw new Error(`not implemented: ${String(value)}`)
+  return (BUILTIN_FILTER_KEYS as readonly unknown[]).includes(value)
 }
 
 /** Допустимый срок неактивности этапа: целое от STAGE_ROTTING_DAYS_MIN до STAGE_ROTTING_DAYS_MAX. */
 export function isStageRottingDays(value: unknown): value is number {
-  throw new Error(`not implemented: ${String(value)}`)
+  return (
+    Number.isInteger(value) &&
+    (value as number) >= STAGE_ROTTING_DAYS_MIN &&
+    (value as number) <= STAGE_ROTTING_DAYS_MAX
+  )
 }
 
 /** Владелец сохранённого фильтра — ровно один (проверка базы). */

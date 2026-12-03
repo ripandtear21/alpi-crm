@@ -35,6 +35,7 @@ describe('миграция 0032_history_undo', () => {
     const down = await createMigrator(db).migrateTo('0031_history_operation')
     expect(down.error).toBeUndefined()
     expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
+      ['0039_saved_filter_model', 'Down', 'Success'],
       ['0038_notifications', 'Down', 'Success'],
       ['0037_task_type_starter', 'Down', 'Success'],
       ['0036_tasks', 'Down', 'Success'],
@@ -61,6 +62,7 @@ describe('миграция 0032_history_undo', () => {
       ['0036_tasks', 'Success'],
       ['0037_task_type_starter', 'Success'],
       ['0038_notifications', 'Success'],
+      ['0039_saved_filter_model', 'Success'],
     ])
   })
 })

@@ -26,6 +26,8 @@ describe('модель сохранённых фильтров (0039_saved_filte
   let testDb: TestDatabase
   let db: Kysely<Database>
   let projectId: string
+  /** Второй проект — для уникальности «в пределах проекта». */
+  let otherProjectId: string
   let apiKeyId: string
   let teamId: string
   let stageId: string
@@ -38,12 +40,16 @@ describe('модель сохранённых фильтров (0039_saved_filte
     const before = await createMigrator(db).migrateTo(BEFORE)
     expect(before.error).toBeUndefined()
 
-    const project = await db
+    const projects = await db
       .insertInto('project')
-      .values({ code: 'alpi', name: 'ALPI' })
-      .returning('id')
-      .executeTakeFirstOrThrow()
-    projectId = project.id
+      .values([
+        { code: 'alpi', name: 'ALPI' },
+        { code: 'franch', name: 'Франч' },
+      ])
+      .returning(['id', 'code'])
+      .execute()
+    projectId = projects.find((p) => p.code === 'alpi')?.id ?? ''
+    otherProjectId = projects.find((p) => p.code === 'franch')?.id ?? ''
     await db
       .insertInto('user')
       .values([
@@ -222,14 +228,33 @@ describe('модель сохранённых фильтров (0039_saved_filte
     )
     // Тот же ключ у другой сущности — можно.
     await insertFilter({ builtin_key: 'lost', visibility: 'project', entity: 'tasks' })
+    // И в той же сущности другого проекта — можно: уникальность в пределах проекта.
+    await insertFilter({ project_id: otherProjectId, builtin_key: 'lost', visibility: 'project' })
   })
 
-  it('source_pipedrive_id уникален в проекте и сущности; у разных сущностей может совпадать', async () => {
+  it('source_pipedrive_id уникален в проекте и сущности; у разных сущностей и проектов может совпадать', async () => {
     await insertFilter({ owner_id: 'author', source_pipedrive_id: 1041 })
     await expect(
       insertFilter({ owner_id: 'mate', source_pipedrive_id: 1041, visibility: 'project' }),
     ).rejects.toThrow(/saved_filter_pipedrive_once/)
     await insertFilter({ owner_id: 'author', source_pipedrive_id: 1041, entity: 'contacts' })
+    // Общий фильтр Pipedrive без условия по воронке переносится в оба проекта (ответ владельца 9).
+    await insertFilter({
+      project_id: otherProjectId,
+      owner_id: 'author',
+      source_pipedrive_id: 1041,
+      visibility: 'project',
+    })
+  })
+
+  it('поиск по названию в проекте и сущности — индекс по lower(name)', async () => {
+    const { rows } = await sql<{ indexdef: string }>`
+      select indexdef from pg_indexes
+      where schemaname = 'public' and indexname = 'saved_filter_name_idx'
+    `.execute(db)
+    expect(rows.map((r) => r.indexdef)).toEqual([
+      'CREATE INDEX saved_filter_name_idx ON public.saved_filter USING btree (project_id, entity, lower(name))',
+    ])
   })
 
   it('фильтр задач (entity = tasks) сохраняется; неизвестная сущность — отказ', async () => {
@@ -249,6 +274,10 @@ describe('модель сохранённых фильтров (0039_saved_filte
     await expect(
       insertFilter({ owner_id: 'author', updated_by: 'author', updated_by_api_key_id: apiKeyId }),
     ).rejects.toThrow(/saved_filter_one_editor/)
+    await expect(insertFilter({ owner_id: 'author', updated_by: 'no-such-user' })).rejects.toThrow(
+      /saved_filter_updated_by_fkey/,
+    )
+    await insertFilter({ owner_id: 'author', updated_by: 'mate' })
     await insertFilter({ owner_id: 'author', updated_by_api_key_id: apiKeyId })
   })
 
