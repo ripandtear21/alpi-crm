@@ -1,5 +1,6 @@
 import { type Database, withProject } from '@alpi/db'
 import {
+  type FilterEntity,
   type FilterGroup,
   type ListCount,
   type ListSort,
@@ -48,7 +49,8 @@ import {
   requireStandalone,
 } from '../middleware/permissions.ts'
 import { PROJECT_TEAMS, resolveViewer, type Viewer } from '../roles/scope.ts'
-import { type Ctx, fail, type Outcome, ok, readLimit, refuse } from './http.ts'
+import type { SavedFilterRow } from '../saved-filters/store.ts'
+import { type Ctx, fail, type Outcome, ok, type Refusal, readLimit, refuse } from './http.ts'
 import { contactScopePredicate } from './scope.ts'
 
 // Список контактов (тикет crm-deals/12): `GET /v1/contacts/list` — страница с фильтром
@@ -57,6 +59,60 @@ import { contactScopePredicate } from './scope.ts'
 // `GET /v1/contacts/export.csv` — выгрузка (право export). Охват — охват чтения контактов
 // (contacts/scope.ts), контакты в корзине не показываются. Прежний `GET /v1/contacts`
 // (подсказки и карточки) не меняется.
+
+// ---- Сохранённый фильтр списка: `filter_id` (тикет crm-filters/05) -------------------------
+//
+// Один разбор для сделок (deals/board.ts), контактов и организаций: `filter_id` — id
+// сохранённого фильтра (saved-filters/store.ts). Фильтр должен быть виден тому, кто спрашивает
+// (пользователь или ключ API), иначе 404 FILTER_NOT_FOUND — как несуществующий; фильтр другой
+// сущности — 422 FILTER_TYPE_MISMATCH; не UUID — 400. Условия по пользовательским полям,
+// недоступным роли, не применяются, их число — `unavailableConditions` ответа (как у экрана,
+// withoutUnavailable); «я» у ключа — 400. С `filter=` — оба условия через «І». Охват роли
+// применяет сам список: фильтр его не расширяет.
+
+/** Отказы разбора `filter_id`, кроме 400 своего списка. */
+export type FilterIdErrorCode = 'FILTER_NOT_FOUND' | 'FILTER_TYPE_MISMATCH' | 'CUSTOM_FIELD_UNKNOWN'
+
+/** Условия сохранённого фильтра для того, кто спрашивает. */
+export interface SavedListFilter {
+  filter: FilterGroup
+  /** Сколько условий не применено: поле скрыто от роли, в архиве или удалено. */
+  unavailableConditions: number
+}
+
+/**
+ * Сохранённый фильтр сущности `entity` из параметра `filter_id`, видимый автору запроса; нет
+ * параметра — undefined. `invalid` — 400 своего списка (путь `filter_id`).
+ */
+export async function readFilterId<C extends string>(
+  _c: Ctx,
+  _entity: FilterEntity,
+  _invalid: (path: string, message?: string) => Refusal<C>,
+): Promise<Outcome<SavedFilterRow | undefined, C | FilterIdErrorCode>> {
+  throw new Error('не реализовано (crm-filters/05)')
+}
+
+/**
+ * Условия сохранённого фильтра `row` для автора запроса: без полей вне каталога `custom`
+ * (их число — `unavailableConditions`), заново проверенные parseFilter; «я» без `me` — 400.
+ */
+export function savedListFilter<C extends string>(
+  _entity: FilterEntity,
+  _row: Pick<SavedFilterRow, 'filter'>,
+  _custom: readonly CatalogField[],
+  _me: boolean,
+  _invalid: (path: string, message?: string) => Refusal<C>,
+): Outcome<SavedListFilter, C | FilterIdErrorCode> {
+  throw new Error('не реализовано (crm-filters/05)')
+}
+
+/** Фильтр `filter=` и сохранённый фильтр через «І»; нет ни одного — undefined. */
+export function bothFilters(
+  _param: FilterGroup | undefined,
+  _saved: FilterGroup | undefined,
+): FilterGroup | undefined {
+  throw new Error('не реализовано (crm-filters/05)')
+}
 
 /** Строка списка контактов. */
 export interface ContactListItem {

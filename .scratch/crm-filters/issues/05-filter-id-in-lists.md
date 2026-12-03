@@ -1,7 +1,8 @@
 # filter_id в /v1/deals, /v1/contacts, /v1/organizations и статус по умолчанию по фильтру
 
 Type: task
-Status: open
+Status: claimed 2026-12-03T20:17Z
+Branch: crm-filters/05
 Risk: high
 Blocked by: 04, 13
 Source: решения владельца 2026-12-03 (запрос на эпик crm-filters, пункты 2, 4; решения спецификации подтверждены владельцем 2026-12-03); .scratch/crm-filters/spec.md («API», «Язык условий» — статус); после 13 — оба правят `apps/api/src/deals/board.ts`, `contacts/list.ts`, `organizations/list.ts`; .scratch/crm-api/issues/03-deal-requests-for-keys.md, 04-contacts-orgs-reference-for-keys.md
