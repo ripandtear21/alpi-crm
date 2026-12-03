@@ -918,6 +918,50 @@ describe('pnpm seed', () => {
   )
 
   it(
+    'статистика планировщика «таблицы пусты» у заполненных таблиц — seed её обновляет, пересчёт пар дублей не зависает',
+    async () => {
+      // Зависание на 360 с в CI (запуск 47107948521 и другие, тикет crm-filters/27): полный
+      // пересчёт пар дублей в writeIntake соединяет contact и contact_phone четырежды. Если
+      // статистика таблиц снята, когда строк seed в них ещё не было видно (reltuples = 0 при
+      // ненулевом relpages), планировщик ждёт по одной строке и выбирает вложенные циклы — около
+      // 400⁴ строк, минуты вместо 0,1 с. Здесь это состояние задано прямо; автоочистка таблиц на
+      // время теста выключена, чтобы не поправила статистику сама, а statement_timeout роли
+      // приложения превращает зависание в быстрый отказ.
+      const tables = ['contact', 'contact_phone', 'contact_email', 'deal']
+      const stats = async () =>
+        (
+          await sql<{ relname: string; reltuples: number }>`
+            select relname, reltuples from pg_class
+            where relnamespace = 'public'::regnamespace and relname in (${sql.join(tables)})
+            order by relname
+          `.execute(h.owner)
+        ).rows
+      const appRole = sql.id(new URL(h.appUrl).username)
+      try {
+        for (const table of tables) {
+          await sql`alter table ${sql.table(table)} set (autovacuum_enabled = off)`.execute(h.owner)
+        }
+        await sql`
+          update pg_class set reltuples = 0
+          where relnamespace = 'public'::regnamespace and relname in (${sql.join(tables)})
+        `.execute(h.owner)
+        await sql`alter role ${appRole} set statement_timeout = '20s'`.execute(h.owner)
+        expect((await stats()).map((r) => r.reltuples)).toEqual([0, 0, 0, 0])
+
+        expect(await runSeed(deps, SCALE)).toBe(0)
+        for (const row of await stats()) expect(row.reltuples, row.relname).toBeGreaterThan(0)
+      } finally {
+        await sql`alter role ${appRole} reset statement_timeout`.execute(h.owner)
+        for (const table of tables) {
+          await sql`alter table ${sql.table(table)} reset (autovacuum_enabled)`.execute(h.owner)
+          await sql`analyze ${sql.table(table)}`.execute(h.owner)
+        }
+      }
+    },
+    SLOW,
+  )
+
+  it(
     'массовые операции (свежие и старше 30 дней), выполненный откат и серия изменений тестового ключа — в каждом проекте',
     async () => {
       const now = Date.now()
