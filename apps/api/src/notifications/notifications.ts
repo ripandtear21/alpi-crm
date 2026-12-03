@@ -49,8 +49,22 @@ export interface TaskAssignment {
  * уведомляем).
  */
 export async function notifyTaskAssignment(
-  _db: Kysely<Database>,
-  _assignment: TaskAssignment,
+  db: Kysely<Database>,
+  assignment: TaskAssignment,
 ): Promise<void> {
-  throw new Error('notifyTaskAssignment: не реализовано (тикет crm-tasks/11)')
+  const taskIds = [...new Set(assignment.taskIds)]
+  const [first] = taskIds
+  if (first === undefined || assignment.recipientId === assignment.actorId) return
+  await db
+    .insertInto('notification')
+    .values({
+      project_id: assignment.projectId,
+      user_id: assignment.recipientId,
+      kind: 'task_assigned' satisfies NotificationKind,
+      task_id: taskIds.length === 1 ? first : null,
+      count: taskIds.length,
+      actor_user_id: assignment.actorId,
+      actor_api_key_id: assignment.actorApiKeyId,
+    })
+    .execute()
 }

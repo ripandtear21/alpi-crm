@@ -1,4 +1,6 @@
+import { useRouteContext } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
+import { useCurrentProject } from '../components/project-switcher/current-project.tsx'
 import { ProjectSwitcher } from '../components/project-switcher/project-switcher.tsx'
 import type { SearchApi } from '../components/search-bar/search-api.ts'
 import { SearchBar } from '../components/search-bar/search-bar.tsx'
@@ -6,6 +8,7 @@ import type { DuplicatesApi } from '../routes/duplicates/duplicates-api.ts'
 import { NAV_ID } from './app-nav.tsx'
 import { DuplicatesCounter } from './duplicates-counter.tsx'
 import { LanguageSwitcher } from './language-switcher.tsx'
+import { NotificationsBell } from './notifications-bell.tsx'
 import { ThemeSwitcher } from './theme-switcher.tsx'
 
 type AppHeaderProps = {
@@ -16,8 +19,9 @@ type AppHeaderProps = {
   duplicates?: DuplicatesApi | undefined
 }
 
-// Шапка: переключатель проекта, строка поиска и счётчик дублей; уведомления и профиль пока
-// только занимают свои места — их поведение добавят тикеты уведомлений и входа.
+// Шапка: переключатель проекта, строка поиска, счётчик дублей и колокольчик уведомлений
+// (тикет crm-tasks/11); профиль пока только занимает своё место — его поведение добавит тикет
+// входа.
 export function AppHeader({ menuToggle, search, duplicates }: AppHeaderProps) {
   const { t } = useTranslation(['layout', 'common'])
 
@@ -46,15 +50,7 @@ export function AppHeader({ menuToggle, search, duplicates }: AppHeaderProps) {
         <LanguageSwitcher />
         <ThemeSwitcher />
       </div>
-      <button
-        type="button"
-        className="ui-button ui-button--quiet ui-button--icon app-header__icon"
-        aria-label={t('notifications.label')}
-        title={t('notifications.label')}
-        disabled
-      >
-        <BellIcon />
-      </button>
+      <HeaderBell />
       <button
         type="button"
         className="app-header__avatar"
@@ -81,16 +77,14 @@ function MenuIcon({ open }: { open: boolean }) {
   )
 }
 
-function BellIcon() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="none">
-      <path
-        d="M6 9a6 6 0 1 1 12 0c0 4 1.5 6 2.5 7h-17C4.5 15 6 13 6 9Zm4 10a2 2 0 0 0 4 0"
-        stroke="currentColor"
-        strokeWidth="1.8"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  )
+/**
+ * Колокольчик текущего проекта: пользователь — из сессии маршрута каркаса (router.tsx, appRoute),
+ * проект — из адреса. Вне проекта уведомлений нет — и колокольчика тоже.
+ */
+function HeaderBell() {
+  const { current } = useCurrentProject()
+  const context = useRouteContext({ strict: false }) as { session?: { user: { id: string } } }
+  const userId = context.session?.user.id
+  if (!current || !userId) return null
+  return <NotificationsBell projectId={current.id} currentUserId={userId} />
 }

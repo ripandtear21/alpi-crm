@@ -165,6 +165,17 @@ describe('напоминания о задачах (task-reminders)', () => {
     expect(await reminders(zeroTask)).toHaveLength(1)
   })
 
+  it('окно напоминания закрывается через минуту после начала: опоздавший запуск — без напоминания', async () => {
+    const zero = await member(projectA, 0)
+    const late = await task(projectA, zero, '2026-12-15', '10:00')
+    // Начало — 08:00Z; запуск в начало + 61 с уже не напоминает.
+    await sendTaskReminders(h.appDb, at('2026-12-15T08:01:01Z'))
+    expect(await reminders(late)).toEqual([])
+    // В начало + 59 с — ещё напоминает.
+    await sendTaskReminders(h.appDb, at('2026-12-15T08:00:59Z'))
+    expect(await reminders(late)).toHaveLength(1)
+  })
+
   it('напоминание получает ответственный в своём проекте; отключённому участнику — нет', async () => {
     const inA = await member(projectA)
     const inB = await member(projectB)

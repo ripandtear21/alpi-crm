@@ -12,6 +12,7 @@ import { type Ctx, fail, ok, refusalHook, refuse, typed } from '../contacts/http
 import { contactScopePredicate } from '../contacts/scope.ts'
 import { emitTaskEvent } from '../events/task-events.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
+import { notifyTaskAssignment } from '../notifications/notifications.ts'
 import { listTasks, realDate, type TaskListQuery, taskOwners } from './list.ts'
 import {
   completeTaskRoute,
@@ -56,6 +57,8 @@ export type { TasksErrorCode, TaskView } from './store.ts'
 // - Каждое изменение пишется в change_log (`entity_type = 'task'`, автор — пользователь или
 //   ключ) и даёт событие task.* (events/task-events.ts) той же транзакцией; запрос без
 //   изменений не пишет ни того, ни другого.
+// - Новый ответственный — не автор изменения: «вам призначили задачу» в колокольчик той же
+//   транзакцией (notifications/notifications.ts, тикет crm-tasks/11), после всех проверок.
 // - Корзина — как у заметок: удаление ставит `deleted_at`; восстановить и удалить окончательно
 //   — только сессией, с правами «Кошик». Восстановление события не даёт, как у сделок, а
 //   окончательное удаление не пишется в журнал проекта, как у заметок (решено без владельца —
@@ -296,6 +299,17 @@ async function replaceContacts(ctx: TaskContext, taskId: string, ids: readonly s
     .execute()
 }
 
+/** «Вам призначили задачу» ответственному `ownerId`; себе — ничего (notifyTaskAssignment). */
+function notifyOwner(ctx: TaskContext, ownerId: string, taskId: string) {
+  return notifyTaskAssignment(ctx.db, {
+    projectId: ctx.projectId,
+    recipientId: ownerId,
+    taskIds: [taskId],
+    actorId: ctx.actorId,
+    actorApiKeyId: ctx.actorApiKeyId,
+  })
+}
+
 /** После записи: история «было → стало», событие и ответ — задача после изменения. */
 async function finish(
   ctx: TaskContext,
@@ -330,6 +344,7 @@ async function createTask(ctx: TaskContext, input: TaskInput): Promise<Result<Ta
     .returning('id')
     .executeTakeFirstOrThrow()
   if (contactIds) await replaceContacts(ctx, id, contactIds)
+  await notifyOwner(ctx, values.owner_id, id)
   const row = await reloadTask(ctx, id)
   await emitTaskEvent(ctx, 'created', row)
   return ok(taskView(row))
@@ -356,6 +371,7 @@ async function updateTask(
     .where('id', '=', before.id)
     .execute()
   if (contactIds) await replaceContacts(ctx, before.id, contactIds)
+  if (changed.includes('owner_id')) await notifyOwner(ctx, values.owner_id, before.id)
   return ok(await finish(ctx, before, 'updated'))
 }
 

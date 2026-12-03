@@ -12,8 +12,10 @@ import { type Kysely, sql } from 'kysely'
 //     начала нет. `count` > 1 — массовая передача «вам передали N задач» (тикет 09), тогда
 //     задачи нет. NULL в task_start_at не равен другому NULL, поэтому уникальность не мешает
 //     нескольким «призначили» об одной задаче.
-//   Окончательное удаление задачи уносит её уведомления; хранятся 30 дней (очистка — фоновая
-//   задача API, apps/api/src/notifications/purge.ts).
+//   Окончательное удаление задачи уносит её уведомления, удаление ключа API (тестовые ключи
+//   seed, apps/api/src/seed/store.ts) — уведомления, где он автор: обнулить автора нельзя,
+//   у «призначили» он обязателен. Хранятся 30 дней (очистка — фоновая задача API,
+//   apps/api/src/notifications/purge.ts).
 // - notification_setting — минуты напоминания пользователя в проекте (0, 5, 10, 15, 30, 60);
 //   строки нет — 15 по умолчанию (DEFAULT_REMINDER_MINUTES в apps/api/src/notifications).
 // - Изоляция проектов — RLS, как у остальных таблиц проекта. Получатель — не политика базы:
@@ -82,7 +84,7 @@ export async function up(db: Kysely<unknown>): Promise<void> {
       constraint notification_task_fkey foreign key (project_id, task_id)
         references task (project_id, id) on delete cascade,
       constraint notification_api_key_fkey foreign key (project_id, actor_api_key_id)
-        references api_key (project_id, id)
+        references api_key (project_id, id) on delete cascade
     )
   `.execute(db)
   // Напоминание о том же начале задачи — один раз (фоновая задача: on conflict do nothing).

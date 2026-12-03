@@ -37,6 +37,7 @@ describe('миграция 0033_note_file_trash', () => {
     const down = await createMigrator(db).migrateTo('0032_history_undo')
     expect(down.error).toBeUndefined()
     expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
+      ['0038_notifications', 'Down', 'Success'],
       ['0037_task_type_starter', 'Down', 'Success'],
       ['0036_tasks', 'Down', 'Success'],
       ['0035_exchange_rate', 'Down', 'Success'],

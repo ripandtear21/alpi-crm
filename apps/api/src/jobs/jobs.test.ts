@@ -240,6 +240,44 @@ describe('фоновые задачи по расписанию', () => {
     })
   })
 
+  describe('напоминания о задачах (тикет crm-tasks/11)', () => {
+    it('задача task-reminders пишет напоминание ответственному о задаче, которая начнётся через 10 минут', async () => {
+      const owner = await h.signIn()
+      await h.addMember(projectB, owner.id)
+      const type = await h.owner
+        .insertInto('task_type')
+        .values({ project_id: projectB, name: 'Нагадування', icon: 'bell', sort: 100 })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      // Начало — через 10 минут по времени проекта (Europe/Kyiv), с точностью до минуты.
+      const { rows } = await sql<{ id: string }>`
+        insert into task (project_id, type_id, subject, start_date, start_time, end_date, owner_id, created_by)
+        select ${projectB}, ${type.id}, 'Скоро', s.at::date, date_trunc('minute', s.at)::time,
+          s.at::date, ${owner.id}, ${owner.id}
+        from (select (now() + interval '10 minutes') at time zone 'Europe/Kyiv' as at) s
+        returning id
+      `.execute(h.owner)
+      const taskId = rows[0]?.id ?? ''
+      const reminders = async () =>
+        (
+          await h.owner
+            .selectFrom('notification')
+            .select(['project_id', 'user_id', 'kind'])
+            .where('task_id', '=', taskId)
+            .execute()
+        ).map((r) => [r.project_id === projectB, r.user_id === owner.id, r.kind])
+
+      await jobs.boss.send(QUEUES.taskReminders)
+      await vi.waitFor(
+        async () => expect(await reminders()).toEqual([[true, true, 'task_reminder']]),
+        {
+          timeout: 20_000,
+          interval: 200,
+        },
+      )
+    })
+  })
+
   describe('курсы НБУ (тикет crm-rates/01)', () => {
     const rateRows = () =>
       h.owner

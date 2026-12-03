@@ -27,6 +27,8 @@ import { FIELD_PURGE_BATCH_SIZE, type FieldPurgeMessage, purgeField } from '../f
 import { FIELD_RETYPE_BATCH_SIZE, type FieldRetypeMessage, retypeField } from '../fields/retype.ts'
 import { type InboundReplayMessage, replayInbound } from '../intake/replay.ts'
 import { failInboundReplay } from '../intake/replay-status.ts'
+import { purgeNotifications } from '../notifications/purge.ts'
+import { sendTaskReminders } from '../notifications/reminders.ts'
 import { todayIn } from '../rates/dates.ts'
 import { loadNbuRates } from '../rates/load.ts'
 import { purgeTrash, type TrashRegistry } from '../trash/purge.ts'
@@ -80,9 +82,14 @@ import { purgeWebhookLog } from './webhook-purge.ts'
 // - rates-nbu — дважды в день: курсы НБУ по датам (rates/load.ts, тикет crm-rates/01), от
 //   последней загруженной даты до завтра. Общий справочник, без withProject; сбой НБУ — ошибка
 //   задачи, pg-boss повторяет.
+// - task-reminders — каждую минуту: напоминания о задачах в колокольчик
+//   (notifications/reminders.ts, тикет crm-tasks/11), проекты по одному, каждый в withProject;
+// - notification-purge — ежедневно: уведомления колокольчика старше 30 дней
+//   (notifications/purge.ts).
 // Обработчики событий и доставки работают в withProject проекта из задачи.
 // Задачи по расписанию трогают только корзину, журнал входов, ответы Idempotency-Key, журнал
-// доставки, журнал входящих, пары дублей и курсы НБУ и никогда не меняют сделки (ADR 0003).
+// доставки, журнал входящих, пары дублей, курсы НБУ и уведомления и никогда не меняют сделки
+// (ADR 0003).
 
 /** Схема таблиц pg-boss; та же константа — в packages/db/migrations/0007_jobs_bulk.ts. */
 export const PGBOSS_SCHEMA = 'pgboss'
@@ -127,6 +134,9 @@ const IDEMPOTENCY_PURGE_CRON = '45 3 * * *'
 const WEBHOOK_PURGE_CRON = '0 4 * * *'
 const INBOUND_PURGE_CRON = '15 4 * * *'
 const DUPLICATE_NIGHTLY_CRON = '30 4 * * *'
+const NOTIFICATION_PURGE_CRON = '50 4 * * *'
+/** Напоминания — каждую минуту: окно напоминания — минута после начала задачи. */
+const TASK_REMINDERS_CRON = '* * * * *'
 /**
  * Курсы НБУ: в 16:30 — после того как НБУ установил курс на следующий рабочий день, в 09:00 —
  * повтор, если вчерашняя загрузка не удалась. Два расписания одной очереди различает ключ.
@@ -270,6 +280,11 @@ export async function startJobs(options: JobsOptions): Promise<Jobs> {
     retryDelay: 15 * 60,
     expireInSeconds: 30 * 60,
   })
+  await boss.createQueue(QUEUES.notificationPurge, { retryLimit: 3, retryDelay: 15 * 60 })
+  // Напоминания без повторов: следующий запуск через минуту сделает то же самое, а пропущенное
+  // начало вне окна повтор всё равно бы не застал. Срок — меньше минуты, чтобы зависший запуск
+  // не копил очередь.
+  await boss.createQueue(QUEUES.taskReminders, { retryLimit: 0, expireInSeconds: 50 })
   await attachEventQueue(boss, options.webhookQueue ?? WEBHOOK_DELIVER_QUEUE_OPTIONS)
   await attachDuplicateQueue(boss)
   const webhooks: WebhookDeliveryOptions = options.webhooks ?? {
@@ -380,6 +395,12 @@ export async function startJobs(options: JobsOptions): Promise<Jobs> {
       })
     }
   })
+  await boss.work(QUEUES.taskReminders, polling, async () => {
+    await sendTaskReminders(options.db)
+  })
+  await boss.work(QUEUES.notificationPurge, polling, async () => {
+    await purgeNotifications(options.db)
+  })
   for (const message of await pendingFieldIndexes(options.db)) {
     await boss.send(QUEUES.fieldIndex, message, { singletonKey: message.fieldId })
   }
@@ -390,6 +411,8 @@ export async function startJobs(options: JobsOptions): Promise<Jobs> {
     await boss.schedule(QUEUES.webhookPurge, WEBHOOK_PURGE_CRON, null, { tz: TIMEZONE })
     await boss.schedule(QUEUES.inboundPurge, INBOUND_PURGE_CRON, null, { tz: TIMEZONE })
     await boss.schedule(QUEUES.duplicateNightly, DUPLICATE_NIGHTLY_CRON, null, { tz: TIMEZONE })
+    await boss.schedule(QUEUES.notificationPurge, NOTIFICATION_PURGE_CRON, null, { tz: TIMEZONE })
+    await boss.schedule(QUEUES.taskReminders, TASK_REMINDERS_CRON, null, { tz: TIMEZONE })
     for (const { key, cron } of RATES_NBU_SCHEDULES) {
       await boss.schedule(QUEUES.ratesNbu, cron, null, { tz: TIMEZONE, key })
     }

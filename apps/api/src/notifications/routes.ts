@@ -1,6 +1,16 @@
+import { PAGE_LIMIT_DEFAULT, PAGE_LIMIT_MAX } from '@alpi/shared'
 import { Hono } from 'hono'
-import type { PermissionsEnv } from '../middleware/permissions.ts'
-import type { NotificationKind, ReminderMinutes } from './notifications.ts'
+import { sql } from 'kysely'
+import { type Ctx, fail, type Outcome, ok, readBody, refuse, UUID } from '../contacts/http.ts'
+import { type PermissionsEnv, requestAccess } from '../middleware/permissions.ts'
+import { requestViewer } from '../roles/scope.ts'
+import { taskReadPredicate } from '../tasks/scope.ts'
+import {
+  DEFAULT_REMINDER_MINUTES,
+  type NotificationKind,
+  REMINDER_MINUTES,
+  type ReminderMinutes,
+} from './notifications.ts'
 
 // Колокольчик (тикет crm-tasks/11): `/v1/notifications` (снаружи — /api/v1/notifications).
 //
@@ -18,7 +28,9 @@ import type { NotificationKind, ReminderMinutes } from './notifications.ts'
 /** Коды отказов API уведомлений. */
 export type NotificationsErrorCode =
   /** Тело или строка запроса не той формы: `details.path` — какое поле. */
-  'INVALID_NOTIFICATION'
+  | 'INVALID_NOTIFICATION'
+  /** Участие пропало в этой же транзакции. */
+  | 'PERMISSION_DENIED'
 
 /** Задача уведомления — то, что нужно строке колокольчика. */
 export interface NotificationTask {
@@ -70,16 +82,219 @@ export interface NotificationSettings {
   reminderMinutes: ReminderMinutes
 }
 
+type Result<T> = Outcome<T, NotificationsErrorCode>
+
+const invalid = (path: string) => refuse(400, 'INVALID_NOTIFICATION', { path })
+
+/** Сколько id можно отметить одним запросом. */
+const MAX_READ_IDS = 500
+
+/** Курсор — (created_at с микросекундами, id) последней строки страницы. */
+interface Cursor {
+  at: string
+  id: string
+}
+
+const CURSOR_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/
+const CURSOR_AT_SQL = sql<string>`to_char(n.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`
+
+const encodeCursor = (cursor: Cursor) =>
+  Buffer.from(`${cursor.at}|${cursor.id}`).toString('base64url')
+
+function decodeCursor(value: string): Cursor | null {
+  const [at = '', id = ''] = Buffer.from(value, 'base64url').toString().split('|')
+  return CURSOR_AT.test(at) && UUID.test(id) ? { at, id } : null
+}
+
+/**
+ * Получатель — пользователь сессии. Ключ API сюда не доходит (403 API_KEY_NOT_ALLOWED в
+ * middleware/api-key.ts); если дошёл бы — ошибка, а не чужие уведомления.
+ */
+function recipientOf(c: Ctx): string {
+  const actor = c.get('actor')
+  if (actor.type !== 'user') throw new Error('уведомления — только по сессии пользователя')
+  return actor.userId
+}
+
+/** Строка уведомления с задачей (если видна) и автором. */
+interface Row {
+  id: string
+  kind: NotificationKind
+  count: number
+  task_start_at: Date | null
+  created_at: Date
+  read_at: Date | null
+  cursor_at: string
+  task_id: string | null
+  task_subject: string | null
+  task_start_date: string | null
+  task_start_time: string | null
+  actor_user_id: string | null
+  actor_user_name: string | null
+  actor_api_key_id: string | null
+  actor_api_key_name: string | null
+}
+
+const isoOrNull = (value: Date | null) => (value === null ? null : new Date(value).toISOString())
+
+function view(row: Row): NotificationView {
+  return {
+    id: row.id,
+    kind: row.kind,
+    count: row.count,
+    task:
+      row.task_id !== null && row.task_subject !== null && row.task_start_date !== null
+        ? {
+            id: row.task_id,
+            subject: row.task_subject,
+            startDate: row.task_start_date,
+            startTime: row.task_start_time,
+          }
+        : null,
+    taskStartAt: isoOrNull(row.task_start_at),
+    actor:
+      row.actor_user_id !== null
+        ? { type: 'user', id: row.actor_user_id, name: row.actor_user_name ?? '' }
+        : row.actor_api_key_id !== null
+          ? { type: 'api_key', id: row.actor_api_key_id, name: row.actor_api_key_name ?? '' }
+          : null,
+    createdAt: new Date(row.created_at).toISOString(),
+    readAt: isoOrNull(row.read_at),
+  }
+}
+
+/** Параметры страницы: ?cursor=&limit= */
+function pageQuery(c: Ctx): Result<{ cursor: Cursor | null; limit: number }> {
+  const rawCursor = c.req.query('cursor')
+  const cursor = rawCursor ? decodeCursor(rawCursor) : null
+  if (rawCursor && !cursor) return invalid('cursor')
+  const rawLimit = c.req.query('limit')
+  const limit = rawLimit === undefined ? PAGE_LIMIT_DEFAULT : Number(rawLimit)
+  if (!Number.isInteger(limit) || limit < 1 || limit > PAGE_LIMIT_MAX) return invalid('limit')
+  return ok({ cursor, limit })
+}
+
+/** Свои уведомления, новые сверху. Задача — только не в корзине и в охвате чтения задач. */
+async function listNotifications(c: Ctx): Promise<Result<NotificationsPage>> {
+  const page = pageQuery(c)
+  if (!page.ok) return page
+  const { cursor, limit } = page.value
+  const db = c.get('db')
+  const access = await requestAccess(c)
+  if (!access) return refuse(403, 'PERMISSION_DENIED')
+  const scope = { permissions: access.permissions, viewer: await requestViewer(db, c.get('actor')) }
+  const { rows } = await sql<Row>`
+    select n.id, n.kind, n.count, n.task_start_at, n.created_at, n.read_at,
+      ${CURSOR_AT_SQL} as cursor_at,
+      t.id as task_id, t.subject as task_subject,
+      to_char(t.start_date, 'YYYY-MM-DD') as task_start_date,
+      to_char(t.start_time, 'HH24:MI') as task_start_time,
+      n.actor_user_id, u.name as actor_user_name,
+      n.actor_api_key_id, k.name as actor_api_key_name
+    from notification n
+    left join task t on t.project_id = n.project_id and t.id = n.task_id
+      and t.deleted_at is null
+      and ${taskReadPredicate(scope, sql.ref('t.owner_id'))}
+    left join "user" u on u.id = n.actor_user_id
+    left join api_key k on k.project_id = n.project_id and k.id = n.actor_api_key_id
+    where n.project_id = ${c.get('projectId')}
+      and n.user_id = ${recipientOf(c)}
+      and (${cursor === null}
+        or (n.created_at, n.id) < (${cursor?.at ?? null}::timestamptz, ${cursor?.id ?? null}::uuid))
+    order by n.created_at desc, n.id desc
+    limit ${limit + 1}
+  `.execute(db)
+  const shown = rows.slice(0, limit)
+  const last = shown.at(-1)
+  return ok({
+    data: shown.map(view),
+    next_cursor:
+      rows.length > limit && last ? encodeCursor({ at: last.cursor_at, id: last.id }) : null,
+  })
+}
+
+async function unreadCount(c: Ctx): Promise<UnreadCount> {
+  const row = await c
+    .get('db')
+    .selectFrom('notification')
+    .select((eb) => eb.fn.countAll<string>().as('n'))
+    .where('project_id', '=', c.get('projectId'))
+    .where('user_id', '=', recipientOf(c))
+    .where('read_at', 'is', null)
+    .executeTakeFirstOrThrow()
+  return { count: Number(row.n) }
+}
+
+/** `{ ids }` — эти свои, `{}` — все свои непрочитанные. Чужие и несуществующие id пропускаются. */
+async function markRead(c: Ctx): Promise<Result<MarkReadResult>> {
+  const body = await readBody(c)
+  if (!body) return invalid('ids')
+  const ids = body.ids
+  if (
+    ids !== undefined &&
+    (!Array.isArray(ids) ||
+      ids.length === 0 ||
+      ids.length > MAX_READ_IDS ||
+      !ids.every((id) => typeof id === 'string' && UUID.test(id)))
+  ) {
+    return invalid('ids')
+  }
+  let query = c
+    .get('db')
+    .updateTable('notification')
+    .set({ read_at: sql`now()` })
+    .where('project_id', '=', c.get('projectId'))
+    .where('user_id', '=', recipientOf(c))
+    .where('read_at', 'is', null)
+  if (ids !== undefined) query = query.where('id', 'in', ids as string[])
+  const result = await query.executeTakeFirst()
+  return ok({ updated: Number(result.numUpdatedRows) })
+}
+
+async function readSettings(c: Ctx): Promise<NotificationSettings> {
+  const row = await c
+    .get('db')
+    .selectFrom('notification_setting')
+    .select('reminder_minutes')
+    .where('project_id', '=', c.get('projectId'))
+    .where('user_id', '=', recipientOf(c))
+    .executeTakeFirst()
+  return {
+    reminderMinutes: (row?.reminder_minutes ?? DEFAULT_REMINDER_MINUTES) as ReminderMinutes,
+  }
+}
+
+async function saveSettings(c: Ctx): Promise<Result<NotificationSettings>> {
+  const minutes = (await readBody(c))?.reminderMinutes
+  if (!REMINDER_MINUTES.includes(minutes as ReminderMinutes)) return invalid('reminderMinutes')
+  const row = await c
+    .get('db')
+    .insertInto('notification_setting')
+    .values({
+      project_id: c.get('projectId'),
+      user_id: recipientOf(c),
+      reminder_minutes: minutes as ReminderMinutes,
+    })
+    .onConflict((oc) =>
+      oc.columns(['project_id', 'user_id']).doUpdateSet((eb) => ({
+        reminder_minutes: eb.ref('excluded.reminder_minutes'),
+        updated_at: sql`now()`,
+      })),
+    )
+    .returning('reminder_minutes')
+    .executeTakeFirstOrThrow()
+  return ok({ reminderMinutes: row.reminder_minutes as ReminderMinutes })
+}
+
+const respond = <T>(c: Ctx, outcome: Result<T>) =>
+  outcome.ok ? c.json(outcome.value as object) : fail(c, outcome)
+
 /** Маршруты колокольчика: `/v1/notifications`, только по сессии. */
 export function notificationsRoutes() {
-  const app = new Hono<PermissionsEnv>()
-  const notImplemented = () => {
-    throw new Error('notificationsRoutes: не реализовано (тикет crm-tasks/11)')
-  }
-  app.get('/', notImplemented)
-  app.get('/unread-count', notImplemented)
-  app.post('/read', notImplemented)
-  app.get('/settings', notImplemented)
-  app.put('/settings', notImplemented)
-  return app
+  return new Hono<PermissionsEnv>()
+    .get('/', async (c) => respond(c, await listNotifications(c)))
+    .get('/unread-count', async (c) => c.json(await unreadCount(c)))
+    .post('/read', async (c) => respond(c, await markRead(c)))
+    .get('/settings', async (c) => c.json(await readSettings(c)))
+    .put('/settings', async (c) => respond(c, await saveSettings(c)))
 }

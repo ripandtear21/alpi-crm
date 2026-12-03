@@ -1858,6 +1858,43 @@ describe('схема и изоляция проектов', () => {
         .execute()
       expect(left).toEqual([])
     })
+
+    it('удаление ключа API (тестовые ключи seed) уносит уведомления, где он автор; остальные целы', async () => {
+      const b = of(projectB)
+      const key = await owner
+        .insertInto('api_key')
+        .values({
+          project_id: projectB,
+          name: 'Ключ seed',
+          secret_hash: 'ab'.repeat(32),
+          secret_prefix: 'notify09',
+          created_by: b.memberId,
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      const { id } = await insertInB({
+        kind: 'task_assigned',
+        task_start_at: null,
+        actor_api_key_id: key.id,
+      })
+      const before = await owner
+        .selectFrom('notification')
+        .select((eb) => eb.fn.countAll<string>().as('n'))
+        .where('project_id', '=', projectB)
+        .executeTakeFirstOrThrow()
+
+      await owner.deleteFrom('api_key').where('id', '=', key.id).execute()
+
+      expect(
+        await owner.selectFrom('notification').select('id').where('id', '=', id).execute(),
+      ).toEqual([])
+      const after = await owner
+        .selectFrom('notification')
+        .select((eb) => eb.fn.countAll<string>().as('n'))
+        .where('project_id', '=', projectB)
+        .executeTakeFirstOrThrow()
+      expect(Number(after.n)).toBe(Number(before.n) - 1)
+    })
   })
 
   describe('роль приложения', () => {

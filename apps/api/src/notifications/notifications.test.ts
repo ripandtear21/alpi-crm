@@ -219,7 +219,15 @@ describe('колокольчик по сессии', () => {
     }
   })
 
-  it('чужие уведомления: другой участник того же проекта не отмечает их прочитанными', async () => {
+  it('чужие уведомления: другой участник того же проекта их не видит и не отмечает прочитанными', async () => {
+    // Список: ни одного чужого id ни у того, ни у другого — и в проекте Б.
+    const ids = async (user: SignedInUser, project = projectA) =>
+      (await list(user, '', project)).data.map((n) => n.id)
+    expect(await ids(admin)).toEqual([adminInA])
+    expect(await ids(mate)).not.toContain(adminInA)
+    expect(await ids(mate, projectB)).toEqual([mateInB])
+    expect(await ids(admin, projectB)).toEqual([])
+
     expect(await unread(mate)).toBe(3)
     expect(await unread(admin)).toBe(1)
 
