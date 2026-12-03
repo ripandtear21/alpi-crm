@@ -199,3 +199,75 @@ Code: `apps/web/src/routes/tasks/tasks-page.css:78-103` · key lines: 81, 92, 96
 3. Почему строка «Вибрано» получила зарезервированное место, а не встала поверх панели фильтров?
    - Ответ: поверх панели она закрыла бы фильтры на время выбора — это изменение поведения; место под строку сдвиг убирает и ничего не прячет.
    - Строки: `apps/web/src/routes/tasks/tasks-page.css:80`
+
+## 11. Что нашёл review и что осталось
+
+> VERIFIED
+> - .scratch/crm-tasks/issues/15-view-polish.md:33-41: [low] в строках evidence стоит sha 3a18329, а его нет в ветке после rebase (`git merge-base --is-ancestor` → 1). `git range-diff` показывает, что 3a18329 и 0993874 — один и тот же патч («=»), `ticket evidence` засчитывает 5 из 7 пунктов. Исправление: заменить sha на 0993874. Число тестов «1930» в evidence устарело: на def0a39 их 1929, как и в CI.
+> - apps/web/src/routes/tasks/tasks-page.css:91-93: [low] правило `background: var(--surface)` ничего не меняет — тот же фон уже задан для всех окон в ui.css:477. Реально действует только анимация без нарастания прозрачности (:95-103). Значит, пункт 4 тикета (окно «Колонки» непрозрачное) исправлен только для 160 мс появления окна; причину, которую видел владелец, исполнитель воспроизвести не смог. Это остаётся на ручную сверку владельца. Исправление: убрать лишнее правило, в отчёте не называть его частью исправления.
+> - apps/web/src/routes/tasks/tasks-page-parts.tsx:76: [low] общий компонент фильтра `MultiFilter` используется и в календаре задач (tasks-calendar-page.tsx:296, :309). Там «Тип» и «Відповідальний» тоже теперь закрываются после каждого выбора. Ни пункт 7 отчёта, ни шаги 6–7 Code story этого не называют. С тикетом («как остальные списки экрана») это не расходится. Ещё одно: при выборе с клавиатуры (Space) список исчезает, и фокус уходит в начало страницы. Исправление: после закрытия возвращать фокус на кнопку фильтра.
+> - Пункты 1–10 отчёта проверены, расхождений нет:
+>   1 — дата в поясе проекта: API отдаёт `to_char(start_date)` (apps/api/src/deals/next-task.ts:116), задаче вне охвата пользователя дату не отдаёт (:130), ячейка форматирует дату в UTC от полудня.
+>   2 — минимум 30 минут — честное прочтение тикета: при 40 px в час 15 минут — это 10 px, а строке с рамкой нужно 20 px. Минимум задан в минутах, а не высотой в CSS, поэтому раскладка пересекающихся задач по дорожкам не даёт им лечь друг на друга. Побочное следствие — задачи впритык встают рядом.
+>   3, 6, 7, 8 — строки кода и тесты на месте.
+>   10 — `git range-diff`: все три коммита после rebase идентичны («=»).
+> - Скриншоты открыл и посмотрел все 12 (/private/tmp/claude-502/alpi-crm-impl-15/shots/after-*-{light,dark}.png), в обеих темах вид одинаковый:
+>   1-deals-next-task — у меток даты «17 груд., 09:30», «3 груд.»; у ⚠ даты нет; просроченная дата красная, сегодняшняя зелёная.
+>   2-calendar-day — блок 10:00–10:15 в одну строку, название видно целиком.
+>   2-calendar-week — блок той же высоты, название обрезано «Коротки…».
+>   3-task-types — таблица Значок / Назва / Дії, одна строка на тип.
+>   4-tasks-columns — окно непрозрачное поверх затемнения с размытием.
+>   5-tasks-selected — строка «Вибрано: 1» над таблицей.
+>   Цифры в after-facts.json совпадают с отчётом: блок 19.98 px, верх таблицы 282.92 px до и после выбора, opacity окна 1.
+> - Мутации (копия в scratchpad, восстановлено из копии, `git status` чистый):
+>   `MIN_BLOCK_MINUTES = 20` → day-column.test красный (exit 1);
+>   без `setOpen(false)` (:76) → tasks-page.test красный, 2 теста (exit 1).
+> Запускал:
+> - `git diff --name-only origin/main...HEAD` — 18 файлов, все в разрешённых тикетом путях.
+> - gate fast — EXIT=0, `[gate] green (fast)`: lint и typecheck.
+> - story-check на def0a39 — exit 0, 7 фрагментов, `ok`.
+> - `gh pr view 127` — headRefOid def0a39; ci-ok, verify и build, e2e, оба образа — SUCCESS. mergeStateStatus UNSTABLE только из-за статуса `review` в состоянии PENDING.
+> - `pnpm verify` — первый прогон EXIT=1: взаимоблокировка базы (deadlock) в apps/api/src/webhook-endpoints/catch-up.test.ts:496, файла нет в диффе. Повтор этого файла — exit 0; повтор всего `pnpm verify` — EXIT=0, 1929/1929.
+> - `pnpm e2e --project crm-tasks` — EXIT=0, 5 passed.
+> Не смог проверить: вид «Типи задач» на ширине 375 px (прокрутка вбок) — свежих скриншотов не снимал, у исполнителя только 1440×900; прозрачность окна «Колонки», которую видел владелец, — это его браузер, ручной пункт.
+> Больше ничего не найдено.
+
+Code: `.scratch/crm-tasks/issues/15-view-polish.md:33-41` · key lines: 33
+
+```md
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/next-task-cell.test.tsx` exit 0 · mac - · 3a18329900f9fd0c4312b521d6a5de83e23d8701
+- [ ] Тест: блок 15-минутной задачи в «День» не ниже строки текста и содержит название.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/task-calendar/day-column.test.tsx` exit 0 · mac - · 3a18329900f9fd0c4312b521d6a5de83e23d8701
+- [ ] Тест страницы «Типи задач»: одна строка таблицы на тип.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/settings/task-types-page.test.tsx` exit 0 · mac - · 3a18329900f9fd0c4312b521d6a5de83e23d8701
+- [ ] Скриншоты Playwright пяти мест в светлой и тёмной теме приложены к отчёту и показывают исправленный вид.
+  - evidence: screenshot pass · Playwright 1440x900, светлая и тёмная тема, сборка ветки на стенде e2e: after-{1-deals-next-task,2-calendar-day,2-calendar-week,3-task-types,4-tasks-columns,5-tasks-selected}-{light,dark}.png и замеры after-facts.json в scratchpad исполнителя alpi-crm-impl-15/shots · mac dev · 3a18329900f9fd0c4312b521d6a5de83e23d8701
+- [ ] `pnpm verify` зелёный; `pnpm e2e` (проект `crm-tasks`) зелёный.
+  - evidence: test-run pass · `pnpm verify` exit 0 (1930 tests); `pnpm e2e --project crm-tasks` exit 0 (5 passed) · mac - · 3a18329900f9fd0c4312b521d6a5de83e23d8701
+```
+
+Code: `apps/web/src/routes/tasks/tasks-page.css:91-93` · key lines: 91
+
+```css
+.ui-dialog.tasks-columns {
+  background: var(--surface);
+}
+```
+
+Code: `apps/web/src/routes/tasks/tasks-page-parts.tsx:76-76` · key lines: 76
+
+```tsx
+                setOpen(false)
+```
+
+Code: `apps/api/src/deals/next-task.ts:116-116` · key lines: 116
+
+```ts
+    .select(sql<string>`to_char(t.start_date, 'YYYY-MM-DD')`.as('start_date'))
+```
+
+Code: `apps/api/src/webhook-endpoints/catch-up.test.ts:496-496` · key lines: 496
+
+```ts
+    const [first, second, ...fanned] = await Promise.all([
+```
