@@ -37,9 +37,13 @@ Source: решения владельца 2026-12-03 (запрос на эпик
 ## Done when
 
 - [ ] Миграция применяется на чистую базу и на базу с фильтрами старого вида (они остаются с `owner_id`), и откатывается.
+  - evidence: test-run pass · `pnpm vitest run packages/db/src/saved-filters.test.ts packages/db/src/project-isolation.test.ts` exit 0 · mac - · b5f338cf28865e64d9801379c31c94b68bb371d4
 - [ ] Тест изоляции: строки «Обране», закреплённых и фильтр ключа проекта A не видны в контексте B без фильтра в коде; «Обране» и закреплённый фильтр проекта B со ссылкой на фильтр, команду или пользователя проекта A отклоняются базой.
+  - evidence: test-run pass · `pnpm vitest run packages/db/src/project-isolation.test.ts` exit 0 · mac - · b5f338cf28865e64d9801379c31c94b68bb371d4
 - [ ] Тест ограничений: фильтр без владельца или с двумя владельцами, встроенный с `visibility = 'personal'`, фильтр ключа с `team`, повтор `builtin_key` в проекте и сущности, повтор `source_pipedrive_id`, `rotting_days` 0 и 4000 — отказ базы; фильтр с `entity = 'tasks'` сохраняется; удаление фильтра и команды уносит их строки «Обране» и закреплённых.
+  - evidence: test-run pass · `pnpm vitest run packages/db/src/saved-filters.test.ts` exit 0 · mac - · b5f338cf28865e64d9801379c31c94b68bb371d4
 - [ ] Тест красный на мутанте: если у `filter_favorite` снять политику RLS, тест изоляции падает (проверено один раз, результат в «Результат»).
+  - evidence: test-run pass · `pnpm vitest run packages/db/src/project-isolation.test.ts` exit 1 on the RLS mutant of filter_favorite, 3 tests red · mac - · b5f338cf28865e64d9801379c31c94b68bb371d4
 - [ ] `pnpm verify` зелёный.
 
 Проверка: max-review и линза безопасности (`security`) — RLS, составные ключи, владелец-ключ.
