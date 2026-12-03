@@ -1,5 +1,6 @@
 import ruAudit from '../locales/ru/audit.json'
 import ruAuth from '../locales/ru/auth.json'
+import ruCalendar from '../locales/ru/calendar.json'
 import ruCommon from '../locales/ru/common.json'
 import ruContactCard from '../locales/ru/contact-card.json'
 import ruCustomFields from '../locales/ru/custom-fields.json'
@@ -19,6 +20,7 @@ import ruTimeline from '../locales/ru/timeline.json'
 import ruWebhooks from '../locales/ru/webhooks.json'
 import ukAudit from '../locales/uk/audit.json'
 import ukAuth from '../locales/uk/auth.json'
+import ukCalendar from '../locales/uk/calendar.json'
 import ukCommon from '../locales/uk/common.json'
 import ukContactCard from '../locales/uk/contact-card.json'
 import ukCustomFields from '../locales/uk/custom-fields.json'
@@ -58,6 +60,7 @@ const uk = {
   'intake-sources': ukIntakeSources,
   history: ukHistory,
   tasks: ukTasks,
+  calendar: ukCalendar,
 }
 
 // Русский обязан повторять структуру украинского: пропущенный ключ — ошибка typecheck.
@@ -81,6 +84,7 @@ const ru: typeof uk = {
   'intake-sources': ruIntakeSources,
   history: ruHistory,
   tasks: ruTasks,
+  calendar: ruCalendar,
 }
 
 export const resources = { uk, ru }

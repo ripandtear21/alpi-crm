@@ -1,5 +1,5 @@
 import type { TaskBusy } from '@alpi/shared'
-import { type CSSProperties, useEffect, useRef } from 'react'
+import { type CSSProperties, type ReactNode, useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { cx } from '../../ui/cx.ts'
 import './day-column.css'
@@ -7,7 +7,8 @@ import './day-column.css'
 // Колонка дня календаря задач (тикет crm-tasks/05): задачи без времени и на несколько дней —
 // строкой сверху, задачи со временем — блоками на сетке часов по длительности. Её показывает
 // форма задачи справа (день ответственного) и возьмёт календарь «Задачі» (тикет crm-tasks/10).
-// Колонка только рисует: какие задачи — решает тот, кто её показывает.
+// Колонка только рисует: какие задачи — решает тот, кто её показывает. Календарю она ещё
+// отдаёт перетаскивание и клики (`actions`); форме они не нужны.
 
 /** Задача в колонке: время — в часовом поясе проекта, как в API. */
 export interface DayColumnTask {
@@ -32,7 +33,28 @@ export interface DayColumnProps {
   label: string
   /** День ещё загружается. */
   loading?: boolean
+  /** Заголовок над колонкой (календарь: день недели и число). */
+  heading?: ReactNode
+  /** Подписи часов слева; в неделе календаря — только у первого дня. По умолчанию — да. */
+  showHours?: boolean
+  /** Календарь «Задачі»: перетаскивание и клики. Без них колонка только рисует. */
+  actions?: DayColumnActions
 }
+
+/** Что календарь делает с задачами колонки. */
+export interface DayColumnActions {
+  /** Можно ли тащить задачу; без права записи — нельзя. */
+  canDrag: (task: DayColumnTask) => boolean
+  /** Задачу бросили: `time` — новое начало HH:MM, `null` — строка «без часу». */
+  onDrop: (taskId: string, date: string, time: string | null) => void
+  /** Клик по задаче — открыть её. */
+  onOpen: (taskId: string) => void
+  /** Клик по пустому месту — новая задача с этим временем; нет — пустое место не нажимается. */
+  onCreate?: ((date: string, time: string | null) => void) | undefined
+}
+
+/** Тип данных перетаскивания: id задачи. */
+export const TASK_DRAG_TYPE = 'application/x-alpi-task'
 
 const HOURS = Array.from({ length: 24 }, (_, hour) => hour)
 /** Сетка открывается с 8:00 — начало рабочего дня. */

@@ -1,0 +1,345 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { I18nextProvider } from 'react-i18next'
+import { beforeEach, describe, expect, it } from 'vitest'
+import {
+  type FakeTasksApi,
+  fakeTask,
+  fakeTasksApi,
+  FAKE_TASK_IDS as ids,
+} from '../../../components/task-form/fake-tasks-api.ts'
+import type { Task } from '../../../components/task-form/tasks-api.ts'
+import { TasksApiProvider } from '../../../components/task-form/tasks-api-context.tsx'
+import { createI18n } from '../../../i18n/index.ts'
+import { type FakeTaskCalendarApi, fakeTaskCalendarApi } from './fake-calendar-api.ts'
+import { TasksCalendarPage } from './tasks-calendar-page.tsx'
+
+// Календарь «Задачі» (тикет crm-tasks/10): виды «День», «Тиждень», «Місяць», «Сьогодні» и
+// стрелки, фильтр ответственного, перетаскивание с `PATCH /v1/tasks/:id` и право записи.
+// «Сегодня» — четверг 2026-12-10; неделя — с понедельника 2026-12-07 по воскресенье 2026-12-13.
+// Имена и темы — выдуманные.
+
+const PROJECT = 'project-1'
+const TODAY = '2026-12-10'
+
+let tasks: FakeTasksApi
+let calendarApi: FakeTaskCalendarApi
+
+function add(subject: string, fields: Partial<Task> = {}): Task {
+  const task = fakeTask({ subject, ...fields })
+  tasks.tasks.push(task)
+  return task
+}
+
+function renderPage() {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  return render(
+    <I18nextProvider i18n={createI18n('uk')}>
+      <QueryClientProvider client={queryClient}>
+        <TasksApiProvider api={tasks}>
+          <TasksCalendarPage
+            api={calendarApi}
+            projectId={PROJECT}
+            projectCode="ALPI"
+            userId={ids.me}
+            today={TODAY}
+          />
+        </TasksApiProvider>
+      </QueryClientProvider>
+    </I18nextProvider>,
+  )
+}
+
+/** Колонка или клетка дня по доступному имени («вівторок, 8 грудня»), когда задачи загружены. */
+async function day(name: string): Promise<HTMLElement> {
+  const region = await screen.findByRole('region', { name })
+  await waitFor(() => expect(region.getAttribute('aria-busy')).not.toBe('true'))
+  return region
+}
+
+const allDayOf = (region: HTMLElement) => within(region).getByRole('list', { name: 'Без часу' })
+const timedOf = (region: HTMLElement) => within(region).getByRole('list', { name: 'За часом' })
+const subjectsIn = (list: HTMLElement) =>
+  within(list)
+    .queryAllByRole('listitem')
+    .map((item) => item.textContent ?? '')
+
+/** Задача календаря — элемент списка с её темой. */
+function taskItem(region: HTMLElement, subject: string): HTMLElement {
+  const item = within(region).getByText(subject, { exact: false }).closest('li')
+  if (!item) throw new Error(`нет задачи «${subject}»`)
+  return item
+}
+
+/** Ячейка сетки часов дня: начало HH:MM. */
+function slot(region: HTMLElement, time: string): HTMLElement {
+  const found = region.querySelector<HTMLElement>(`[data-time="${time}"]`)
+  if (!found) throw new Error(`нет ячейки ${time}`)
+  return found
+}
+
+/** Перетаскивание мышью: jsdom не знает DataTransfer — подставной, общий для всех событий. */
+function drag(item: HTMLElement, target: HTMLElement) {
+  const data = new Map<string, string>()
+  const dataTransfer = {
+    dropEffect: 'none',
+    effectAllowed: 'all',
+    get types() {
+      return [...data.keys()]
+    },
+    setData: (type: string, value: string) => {
+      data.set(type, value)
+    },
+    getData: (type: string) => data.get(type) ?? '',
+  }
+  fireEvent.dragStart(item, { dataTransfer })
+  fireEvent.dragEnter(target, { dataTransfer })
+  fireEvent.dragOver(target, { dataTransfer })
+  fireEvent.drop(target, { dataTransfer })
+  fireEvent.dragEnd(item, { dataTransfer })
+}
+
+const viewButton = (name: string) =>
+  within(screen.getByRole('group', { name: 'Вигляд календаря' })).getByRole('button', { name })
+
+beforeEach(() => {
+  tasks = fakeTasksApi()
+  calendarApi = fakeTaskCalendarApi(tasks, TODAY, ids.me)
+  add('Дзвінок клієнту', {
+    startDate: '2026-12-08',
+    startTime: '10:00',
+    endDate: '2026-12-08',
+    endTime: '11:30',
+  })
+  add('Підготувати договір', { startDate: '2026-12-09', endDate: '2026-12-09' })
+  add('Виставка', {
+    startDate: '2026-12-10',
+    startTime: '10:00',
+    endDate: '2026-12-12',
+    endTime: '18:00',
+  })
+  add('Виконаний дзвінок', {
+    startDate: '2026-12-10',
+    startTime: '14:00',
+    endDate: '2026-12-10',
+    endTime: '14:30',
+    doneAt: '2026-12-10T12:40:00.000Z',
+  })
+  add('Задача Олени', {
+    startDate: '2026-12-09',
+    startTime: '12:00',
+    endDate: '2026-12-09',
+    endTime: '13:00',
+    ownerId: ids.olena,
+  })
+})
+
+describe('календарь «Задачі»: виды', () => {
+  it('неделя: задачи со временем — в своих часах; без времени и на несколько дней — строкой сверху каждого своего дня', async () => {
+    renderPage()
+    expect(await screen.findByRole('heading', { name: 'Задачі' })).toBeTruthy()
+    const screenView = screen.getByRole('group', { name: 'Вигляд' })
+    expect(
+      within(screenView).getByRole('button', { name: 'Календар' }).getAttribute('aria-pressed'),
+    ).toBe('true')
+    expect(within(screenView).getByRole('link', { name: 'Список' }).getAttribute('href')).toBe(
+      '/p/ALPI/tasks',
+    )
+    expect(viewButton('Тиждень').getAttribute('aria-pressed')).toBe('true')
+
+    const tuesday = await day('вівторок, 8 грудня')
+    await waitFor(() =>
+      expect(calendarApi.calls.list.at(-1)).toEqual({
+        from: '2026-12-07',
+        to: '2026-12-13',
+        owners: [ids.me],
+        types: [],
+        withDone: true,
+      }),
+    )
+    // Дзвінок 10:00–11:30: блок с 10/24 суток высотой 90 минут.
+    const call = taskItem(timedOf(tuesday), 'Дзвінок клієнту')
+    expect(Number.parseFloat(call.style.top)).toBeCloseTo((10 / 24) * 100, 3)
+    expect(Number.parseFloat(call.style.height)).toBeCloseTo((90 / 1440) * 100, 3)
+    expect(call.textContent).toContain('10:00–11:30')
+
+    const wednesday = await day('середа, 9 грудня')
+    expect(subjectsIn(allDayOf(wednesday))).toEqual([
+      expect.stringContaining('Підготувати договір'),
+    ])
+    expect(subjectsIn(timedOf(wednesday))).toEqual([])
+
+    // Виставка 10–12 грудня — строкой сверху каждого своего дня и только их.
+    // В названии пятницы — апостроф U+02BC, как его пишет Intl.
+    for (const name of ['четвер, 10 грудня', 'пʼятниця, 11 грудня', 'субота, 12 грудня']) {
+      expect(subjectsIn(allDayOf(await day(name)))).toContainEqual(
+        expect.stringContaining('Виставка'),
+      )
+    }
+    for (const name of ['середа, 9 грудня', 'неділя, 13 грудня']) {
+      expect(subjectsIn(allDayOf(await day(name))).join()).not.toContain('Виставка')
+    }
+
+    // Выполненная — приглушённая; чужая задача не попала: фильтр — «мои».
+    const thursday = await day('четвер, 10 грудня')
+    expect(taskItem(timedOf(thursday), 'Виконаний дзвінок').className).toContain(
+      'day-column__task--done',
+    )
+    expect(screen.queryByText('Задача Олени')).toBeNull()
+  })
+
+  it('стрелки листают неделю, «Сьогодні» возвращает; «День» — один день', async () => {
+    renderPage()
+    await day('вівторок, 8 грудня')
+    await userEvent.click(screen.getByRole('button', { name: 'Вперед' }))
+    await day('понеділок, 14 грудня')
+    expect(calendarApi.calls.list.at(-1)).toMatchObject({ from: '2026-12-14', to: '2026-12-20' })
+    await userEvent.click(screen.getByRole('button', { name: 'Сьогодні' }))
+    await day('вівторок, 8 грудня')
+    expect(calendarApi.calls.list.at(-1)).toMatchObject({ from: '2026-12-07', to: '2026-12-13' })
+
+    await userEvent.click(viewButton('День'))
+    expect(viewButton('День').getAttribute('aria-pressed')).toBe('true')
+    await day('четвер, 10 грудня')
+    expect(screen.queryByRole('region', { name: 'вівторок, 8 грудня' })).toBeNull()
+    expect(calendarApi.calls.list.at(-1)).toMatchObject({ from: TODAY, to: TODAY })
+    await userEvent.click(screen.getByRole('button', { name: 'Назад' }))
+    await day('середа, 9 грудня')
+    expect(calendarApi.calls.list.at(-1)).toMatchObject({ from: '2026-12-09', to: '2026-12-09' })
+  })
+
+  it('месяц: задачи списком в клетке дня, при переполнении — «ще N»; «ще N» открывает день', async () => {
+    for (const subject of ['Перша', 'Друга', 'Третя', 'Четверта', 'Пʼята']) {
+      add(subject, { startDate: '2026-12-15', endDate: '2026-12-15' })
+    }
+    renderPage()
+    await day('вівторок, 8 грудня')
+    await userEvent.click(viewButton('Місяць'))
+    // Сетка месяца — полные недели: с понедельника 30 листопада по неділю 3 січня.
+    const cell = await day('вівторок, 15 грудня')
+    expect(calendarApi.calls.list.at(-1)).toMatchObject({ from: '2026-11-30', to: '2027-01-03' })
+    expect(within(cell).getAllByRole('listitem')).toHaveLength(3)
+    const more = within(cell).getByRole('button', { name: /ще 2/i })
+    expect(more.textContent).toBe('ще 2')
+    expect(subjectsIn(await day('вівторок, 8 грудня'))).toEqual([
+      expect.stringContaining('Дзвінок клієнту'),
+    ])
+
+    await userEvent.click(more)
+    expect(viewButton('День').getAttribute('aria-pressed')).toBe('true')
+    const opened = await day('вівторок, 15 грудня')
+    expect(subjectsIn(allDayOf(opened))).toHaveLength(5)
+  })
+})
+
+describe('календарь «Задачі»: перетаскивание', () => {
+  it('перенос на 15:00 другого дня — PATCH с новым началом и тем же концом через длительность', async () => {
+    renderPage()
+    const tuesday = await day('вівторок, 8 грудня')
+    const wednesday = await day('середа, 9 грудня')
+    const call = taskItem(timedOf(tuesday), 'Дзвінок клієнту')
+    expect(call.getAttribute('draggable')).toBe('true')
+    drag(call, slot(wednesday, '15:00'))
+    await waitFor(() => expect(tasks.calls.update).toHaveLength(1))
+    expect(tasks.calls.update[0]).toEqual({
+      taskId: tasks.tasks.find((task) => task.subject === 'Дзвінок клієнту')?.id,
+      change: {
+        startDate: '2026-12-09',
+        startTime: '15:00',
+        endDate: '2026-12-09',
+        endTime: '16:30',
+      },
+    })
+    // Период перечитан: задача стоит на новом месте.
+    await waitFor(() =>
+      expect(subjectsIn(timedOf(wednesday))).toContainEqual(expect.stringContaining('15:00–16:30')),
+    )
+    expect(subjectsIn(timedOf(tuesday))).toEqual([])
+  })
+
+  it('перенос в строку «без часу» снимает время', async () => {
+    renderPage()
+    const tuesday = await day('вівторок, 8 грудня')
+    const thursday = await day('четвер, 10 грудня')
+    drag(taskItem(timedOf(tuesday), 'Дзвінок клієнту'), allDayOf(thursday))
+    await waitFor(() => expect(tasks.calls.update).toHaveLength(1))
+    expect(tasks.calls.update[0]?.change).toEqual({
+      startDate: '2026-12-10',
+      startTime: null,
+      endDate: '2026-12-10',
+      endTime: null,
+    })
+  })
+
+  it('без права «задачі: змінювати» перетаскивания нет', async () => {
+    calendarApi.permissions.actions.tasks = ['view', 'create']
+    renderPage()
+    const tuesday = await day('вівторок, 8 грудня')
+    const wednesday = await day('середа, 9 грудня')
+    // Права загружены: клик по пустому месту уже создаёт задачу.
+    await waitFor(() => expect(slot(wednesday, '15:00').tagName).toBe('BUTTON'))
+    const call = taskItem(timedOf(tuesday), 'Дзвінок клієнту')
+    expect(call.getAttribute('draggable')).not.toBe('true')
+    drag(call, slot(wednesday, '15:00'))
+    drag(call, allDayOf(wednesday))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(tasks.calls.update).toEqual([])
+  })
+
+  it('задачу ответственного вне охвата записи перетащить нельзя, свою — можно', async () => {
+    // Кого роль может менять (`for=write`) — только себя; видит — и Олену.
+    tasks.taskOwners = [{ id: ids.me, name: 'Я Менеджер' }]
+    calendarApi.filterOwners = async () => [
+      { id: ids.me, name: 'Я Менеджер' },
+      { id: ids.olena, name: 'Олена Колега' },
+    ]
+    renderPage()
+    await day('вівторок, 8 грудня')
+    await userEvent.click(screen.getByRole('button', { name: /^Відповідальний:/ }))
+    await userEvent.click(await screen.findByRole('checkbox', { name: 'Олена Колега' }))
+    const wednesday = await day('середа, 9 грудня')
+    const foreign = await waitFor(() => taskItem(timedOf(wednesday), 'Задача Олени'))
+    const own = taskItem(timedOf(await day('вівторок, 8 грудня')), 'Дзвінок клієнту')
+    await waitFor(() => expect(own.getAttribute('draggable')).toBe('true'))
+    expect(foreign.getAttribute('draggable')).not.toBe('true')
+    drag(foreign, slot(wednesday, '15:00'))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(tasks.calls.update).toEqual([])
+  })
+
+  it('клик по пустому месту — окно новой задачи с этим временем', async () => {
+    renderPage()
+    const wednesday = await day('середа, 9 грудня')
+    await waitFor(() => expect(slot(wednesday, '15:00').tagName).toBe('BUTTON'))
+    await userEvent.click(slot(wednesday, '15:00'))
+    const dialog = await screen.findByRole('dialog', { name: 'Нова задача' })
+    await waitFor(() =>
+      expect((within(dialog).getByLabelText('Час початку') as HTMLInputElement).value).toBe(
+        '15:00',
+      ),
+    )
+    expect((within(dialog).getByLabelText('Дата початку') as HTMLInputElement).value).toBe(
+      '2026-12-09',
+    )
+  })
+})
+
+describe('календарь «Задачі»: фильтры', () => {
+  it('смена фильтра ответственного перечитывает период', async () => {
+    renderPage()
+    await day('вівторок, 8 грудня')
+    const before = calendarApi.calls.list.length
+    await userEvent.click(screen.getByRole('button', { name: /^Відповідальний:/ }))
+    await userEvent.click(await screen.findByRole('checkbox', { name: 'Олена Колега' }))
+    await waitFor(() => expect(calendarApi.calls.list.length).toBeGreaterThan(before))
+    expect(calendarApi.calls.list.at(-1)).toEqual({
+      from: '2026-12-07',
+      to: '2026-12-13',
+      owners: [ids.me, ids.olena],
+      types: [],
+      withDone: true,
+    })
+    expect(await screen.findByText('Задача Олени', { exact: false })).toBeTruthy()
+  })
+})

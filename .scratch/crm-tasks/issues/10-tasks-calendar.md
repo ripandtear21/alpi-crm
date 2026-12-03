@@ -1,7 +1,8 @@
 # Календарь задач: день, неделя, месяц, перетаскивание
 
 Type: task
-Status: open
+Status: claimed 2026-12-03T07:01Z
+Branch: crm-tasks/10
 Blocked by: 04, 05, 09
 Source: .scratch/crm-build/issues/09-tasks-epic-scope.md (Ответы владельца (2026-12-02), пункты 8, 13); .scratch/crm-tasks/spec.md («Экраны»)
 
