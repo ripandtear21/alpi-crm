@@ -192,7 +192,7 @@ export async function writeProject(
     return id
   }
   const adminId = userId(adminKey)
-  return serviceDb.transaction().execute(async (db) => {
+  const counts = await serviceDb.transaction().execute(async (db) => {
     let projectId = await findSeedProject(db, plan.code)
     if (!projectId) {
       projectId = (await createProject(db, { code: plan.code, name: plan.name })).id
@@ -518,6 +518,40 @@ export async function writeProject(
       skippedDeals: plan.deals.length - deals.ids.size,
     }
   })
+  await analyzeWritten(serviceDb)
+  return counts
+}
+
+/**
+ * Таблицы, которые writeProject заполняет пачкой: их читают пересчёт пар дублей (writeIntake,
+ * duplicates/finder.ts) и поиск записей seed по ключу плана.
+ */
+const ANALYZED_TABLES = [
+  'team',
+  'project_member',
+  'product',
+  'organization',
+  'contact',
+  'contact_phone',
+  'contact_email',
+  'deal',
+  'deal_participant',
+  'deal_product',
+  'external_link',
+] as const
+
+/**
+ * Статистика планировщика по строкам, которые seed только что записал (тикет crm-filters/27).
+ * Автоочистка снимает её, когда успеет, и может снять в неудачный момент: после удаления
+ * проектов (--reset) или пока вставка seed не зафиксирована. Тогда у заполненной таблицы
+ * reltuples = 0 при ненулевом relpages, планировщик ждёт по одной строке, и полный пересчёт пар
+ * дублей сразу после записи идёт вложенными циклами минуты вместо долей секунды (в CI — таймаут
+ * 360 с). ANALYZE после пачки — то, что PostgreSQL советует после массовой загрузки.
+ */
+async function analyzeWritten(serviceDb: Db): Promise<void> {
+  await sql`analyze ${sql.join(ANALYZED_TABLES.map((table) => sql.table(table)))}`.execute(
+    serviceDb,
+  )
 }
 
 /**
