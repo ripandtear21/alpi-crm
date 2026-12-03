@@ -1,0 +1,398 @@
+import {
+  can,
+  FILTER_ENTITIES,
+  FILTER_FIELD_ENTITY,
+  type FilterEntity,
+  type FilterGroup,
+  hasStandalone,
+  parseFilter,
+  type SavedFilterResponse,
+  type SavedFiltersErrorCode,
+  type SavedFilterType,
+  type SavedFilterVisibility,
+  withoutUnavailable,
+} from '@alpi/shared'
+import { sql } from 'kysely'
+import { recordInRequest } from '../audit/record.ts'
+import { type Ctx, type Outcome, ok, refuse } from '../contacts/http.ts'
+import { type CatalogField, loadFilterCatalog } from '../filters/custom.ts'
+import { requestAccess } from '../middleware/permissions.ts'
+import type { MemberAccess } from '../roles/access.ts'
+import {
+  canEditFilter,
+  findVisibleFilter,
+  pathOfMe,
+  SAVED_FILTER_COLUMNS,
+  type SavedFilterRow,
+  type SavedFilterViewer,
+  savedFilterViewer,
+  sharesWithProject,
+} from './store.ts'
+
+// Создание, изменение, удаление и ответ сохранённого фильтра (тикет crm-filters/04;
+// .scratch/crm-filters/spec.md, «API»). Одни функции для `/v1/filters` (routes.ts) и старого
+// пути `/v1/saved-filters` (legacy.ts). Видимость и права — store.ts.
+//
+// - Сохранить personal может каждый, кто видит список сущности; team — с правом «общие
+//   фильтры» и только для своей команды, для чужой — ещё и с охватом сделок «все»; project — с
+//   «общими фильтрами» и охватом сделок «все» (администратор, руководитель). Тимлиду — 403.
+// - Ключ API: personal — только для себя, project — по тем же правам роли ключа; team — 422
+//   NO_TEAM (команды у ключа нет); значение «я» в условиях — 400 (у ключа «я» нет).
+// - Условие по пользовательскому полю, которого смотрящий не видит, — 422 CUSTOM_FIELD_UNKNOWN;
+//   в ответе — без условий по недоступным полям, их число — `unavailableConditions`.
+// - Журнал проекта (audit_log): создание, изменение и удаление общего (team, project) фильтра и
+//   фильтра ключа — с автором запроса. Событий нет (spec.md, «API»).
+// - Все проверки — до первой записи: ответ 4xx фиксирует транзакцию запроса.
+
+export type Result<T> = Outcome<T, SavedFiltersErrorCode>
+
+/** Автор запроса в проекте: транзакция, роль и смотрящий. */
+export interface FilterRequest {
+  c: Ctx
+  access: MemberAccess
+  viewer: SavedFilterViewer
+}
+
+export const invalid = (path: string, message?: string) =>
+  refuse(400, 'INVALID_FILTER', { path, ...(message ? { message } : {}) })
+export const filterNotFound = () => refuse(404, 'FILTER_NOT_FOUND')
+const denied = () => refuse(403, 'PERMISSION_DENIED')
+
+/** Роль и смотрящий автора запроса; роли нет (участие пропало) — 403. */
+export async function filterRequest(c: Ctx): Promise<Result<FilterRequest>> {
+  const access = await requestAccess(c)
+  if (!access) return denied()
+  return ok({ c, access, viewer: await savedFilterViewer(c.get('db'), c.get('actor')) })
+}
+
+/** Сущность, у которой фильтры уже есть; `tasks` — 422 (фильтры задач — тикет 17). */
+export function supportedType(type: SavedFilterType, path = 'type'): Result<FilterEntity> {
+  const entity = FILTER_ENTITIES.find((e) => e === type)
+  return entity === undefined ? refuse(422, 'FILTER_TYPE_UNSUPPORTED', { path }) : ok(entity)
+}
+
+/** Право «смотреть» список сущности — нужно для любых её сохранённых фильтров. */
+export const canViewList = (req: FilterRequest, entity: FilterEntity) =>
+  can(req.access.permissions, entity, 'view')
+
+/** Пользовательские поля списка `entity`, видимые роли автора запроса. */
+const catalogOf = (req: FilterRequest, entity: FilterEntity) =>
+  loadFilterCatalog(req.c.get('db'), req.access.permissions, FILTER_FIELD_ENTITY[entity])
+
+/**
+ * Видимый фильтр сущности, у которой фильтры есть, с правом смотреть её список: невидимый —
+ * 404, `tasks` — 422, без права — 403. `lock` — для изменения и удаления.
+ */
+export async function readableFilter(
+  req: FilterRequest,
+  id: string,
+  lock = false,
+): Promise<Result<{ row: SavedFilterRow; entity: FilterEntity }>> {
+  const row = await findVisibleFilter(req.c.get('db'), req.viewer, id, { lock })
+  if (!row) return filterNotFound()
+  const entity = supportedType(row.entity)
+  if (!entity.ok) return entity
+  if (!canViewList(req, entity.value)) return denied()
+  return ok({ row, entity: entity.value })
+}
+
+/** Разбор дерева условий: путь ошибки — `conditions…`; у ключа API «я» — 400. */
+async function parseConditions(
+  req: FilterRequest,
+  entity: FilterEntity,
+  input: unknown,
+): Promise<Result<FilterGroup>> {
+  const custom = await catalogOf(req, entity)
+  const parsed = parseFilter(entity, input, custom)
+  if (!parsed.ok) {
+    const unknown = parsed.error.unknownCustomField
+    return unknown === undefined
+      ? invalid(`conditions${parsed.error.path}`, parsed.error.message)
+      : refuse(422, 'CUSTOM_FIELD_UNKNOWN', { field: unknown })
+  }
+  if (req.viewer.type === 'api_key') {
+    const me = pathOfMe(entity, parsed.filter, custom)
+    if (me !== null) return invalid(`conditions${me}`, 'значения «я» у ключа API нет')
+  }
+  return ok(parsed.filter)
+}
+
+/**
+ * Команда фильтра с видимостью team: своя (по умолчанию) — с «общими фильтрами»; чужая — ещё и
+ * с охватом сделок «все», и она должна быть в проекте. У ключа команды нет — 422 NO_TEAM.
+ */
+async function teamFor(req: FilterRequest, requested: string | undefined): Promise<Result<string>> {
+  if (req.viewer.type === 'api_key') return refuse(422, 'NO_TEAM', { path: 'teamId' })
+  if (!hasStandalone(req.access.permissions, 'shared_filters')) return denied()
+  const own = req.viewer.teamId
+  if (requested === undefined || requested.toLowerCase() === own) {
+    return own === null ? refuse(422, 'NO_TEAM', { path: 'teamId' }) : ok(own)
+  }
+  if (!sharesWithProject(req.access)) return denied()
+  const team = await req.c
+    .get('db')
+    .selectFrom('team')
+    .select('id')
+    .where('id', '=', requested.toLowerCase())
+    .executeTakeFirst()
+  return team ? ok(team.id) : refuse(422, 'TEAM_NOT_FOUND', { path: 'teamId' })
+}
+
+/** Видимость и команда, которые автор запроса вправе задать. */
+async function placement(
+  req: FilterRequest,
+  visibility: SavedFilterVisibility,
+  teamId: string | undefined,
+): Promise<Result<string | null>> {
+  if (visibility !== 'team' && teamId !== undefined) return invalid('teamId')
+  if (visibility === 'personal') return ok(null)
+  if (visibility === 'project') return sharesWithProject(req.access) ? ok(null) : denied()
+  return teamFor(req, teamId)
+}
+
+/** Пишется ли изменение фильтра в журнал: общий (до или после) или фильтр ключа. */
+const logged = (row: Pick<SavedFilterRow, 'visibility' | 'api_key_id'>) =>
+  row.visibility !== 'personal' || row.api_key_id !== null
+
+const brief = (row: Pick<SavedFilterRow, 'name' | 'entity' | 'visibility' | 'team_id'>) => ({
+  name: row.name,
+  type: row.entity,
+  visibility: row.visibility,
+  teamId: row.team_id,
+})
+
+const editor = (viewer: SavedFilterViewer) =>
+  viewer.type === 'user'
+    ? { updated_by: viewer.userId, updated_by_api_key_id: null }
+    : { updated_by: null, updated_by_api_key_id: viewer.apiKeyId }
+
+export interface CreateInput {
+  type: SavedFilterType
+  name: string
+  visibility: SavedFilterVisibility
+  teamId?: string
+  conditions: unknown
+}
+
+/** Новый фильтр автора запроса (пользователь или ключ). */
+export async function createFilter(
+  req: FilterRequest,
+  input: CreateInput,
+): Promise<Result<SavedFilterRow>> {
+  const entity = supportedType(input.type)
+  if (!entity.ok) return entity
+  if (!canViewList(req, entity.value)) return denied()
+  const conditions = await parseConditions(req, entity.value, input.conditions)
+  if (!conditions.ok) return conditions
+  const teamId = await placement(req, input.visibility, input.teamId)
+  if (!teamId.ok) return teamId
+  const row = (await req.c
+    .get('db')
+    .insertInto('saved_filter')
+    .values({
+      project_id: req.c.get('projectId'),
+      entity: entity.value,
+      name: input.name,
+      visibility: input.visibility,
+      team_id: teamId.value,
+      owner_id: req.viewer.type === 'user' ? req.viewer.userId : null,
+      api_key_id: req.viewer.type === 'api_key' ? req.viewer.apiKeyId : null,
+      filter: JSON.stringify(conditions.value),
+    })
+    .returning(SAVED_FILTER_COLUMNS)
+    .executeTakeFirstOrThrow()) as SavedFilterRow
+  if (logged(row)) {
+    await recordInRequest(req.c, {
+      action: 'saved_filter.created',
+      entity: { type: 'saved_filter', id: row.id },
+      details: { after: brief(row) },
+    })
+  }
+  return ok(row)
+}
+
+export interface PatchInput {
+  name?: string
+  visibility?: SavedFilterVisibility
+  teamId?: string
+  conditions?: unknown
+}
+
+/** Видимый фильтр, который автор запроса вправе менять и удалять. */
+async function writableFilter(req: FilterRequest, id: string) {
+  const found = await readableFilter(req, id, true)
+  if (!found.ok) return found
+  if (found.value.row.builtin_key !== null) return refuse(403, 'BUILTIN_FILTER_READONLY')
+  if (!canEditFilter(req.access, req.viewer, found.value.row)) return denied()
+  return found
+}
+
+/** Меняет переданные поля фильтра; без изменений — фильтр как есть, без записи. */
+export async function updateFilter(
+  req: FilterRequest,
+  id: string,
+  input: PatchInput,
+): Promise<Result<SavedFilterRow>> {
+  const found = await writableFilter(req, id)
+  if (!found.ok) return found
+  const { row, entity } = found.value
+  const set: {
+    name?: string
+    filter?: string
+    visibility?: SavedFilterVisibility
+    team_id?: string | null
+  } = {}
+  if (input.name !== undefined && input.name !== row.name) set.name = input.name
+  if (input.conditions !== undefined) {
+    const conditions = await parseConditions(req, entity, input.conditions)
+    if (!conditions.ok) return conditions
+    set.filter = JSON.stringify(conditions.value)
+  }
+  const visibility = input.visibility ?? row.visibility
+  // Команда остаётся прежней, если видимость team не меняется и новая команда не названа.
+  const keepTeam = visibility === 'team' && row.visibility === 'team' && input.teamId === undefined
+  if (!keepTeam && (input.visibility !== undefined || input.teamId !== undefined)) {
+    const teamId = await placement(req, visibility, input.teamId)
+    if (!teamId.ok) return teamId
+    if (visibility !== row.visibility || teamId.value !== row.team_id) {
+      set.visibility = visibility
+      set.team_id = teamId.value
+    }
+  }
+  if (Object.keys(set).length === 0) return ok(row)
+
+  const updated = (await req.c
+    .get('db')
+    .updateTable('saved_filter')
+    .set({ ...set, ...editor(req.viewer), updated_at: sql`now()` })
+    .where('id', '=', row.id)
+    .returning(SAVED_FILTER_COLUMNS)
+    .executeTakeFirstOrThrow()) as SavedFilterRow
+  if (logged(row) || logged(updated)) {
+    const before: Record<string, unknown> = {}
+    const after: Record<string, unknown> = {}
+    if (set.name !== undefined) {
+      before.name = row.name
+      after.name = updated.name
+    }
+    if (set.visibility !== undefined) {
+      before.visibility = row.visibility
+      after.visibility = updated.visibility
+      before.teamId = row.team_id
+      after.teamId = updated.team_id
+    }
+    await recordInRequest(req.c, {
+      action: 'saved_filter.updated',
+      entity: { type: 'saved_filter', id: row.id },
+      details: {
+        name: updated.name,
+        before,
+        after,
+        ...(set.filter === undefined ? {} : { conditionsChanged: true }),
+      },
+    })
+  }
+  return ok(updated)
+}
+
+/** Удаляет фильтр окончательно; «Обране» и закреплённые уходят каскадом. */
+export async function deleteFilter(req: FilterRequest, id: string): Promise<Result<null>> {
+  const found = await writableFilter(req, id)
+  if (!found.ok) return found
+  const { row } = found.value
+  await req.c.get('db').deleteFrom('saved_filter').where('id', '=', row.id).execute()
+  if (logged(row)) {
+    await recordInRequest(req.c, {
+      action: 'saved_filter.deleted',
+      entity: { type: 'saved_filter', id: row.id },
+      details: { before: brief(row) },
+    })
+  }
+  return ok(null)
+}
+
+/** Отметки пользователя сессии: в «Обране» и закреплённые; у ключа — null (полей нет). */
+async function marksOf(req: FilterRequest, ids: readonly string[]) {
+  if (req.viewer.type !== 'user') return null
+  const db = req.c.get('db')
+  const userId = req.viewer.userId
+  if (ids.length === 0) return { favorites: new Set<string>(), pins: new Set<string>() }
+  const [favorites, pins] = await Promise.all([
+    db
+      .selectFrom('filter_favorite')
+      .select('saved_filter_id')
+      .where('user_id', '=', userId)
+      .where('kind', '=', 'filter')
+      .where('saved_filter_id', 'in', [...ids])
+      .execute(),
+    db
+      .selectFrom('filter_pin')
+      .select('saved_filter_id')
+      .where('user_id', '=', userId)
+      .where('saved_filter_id', 'in', [...ids])
+      .execute(),
+  ])
+  return {
+    favorites: new Set(favorites.map((r) => r.saved_filter_id)),
+    pins: new Set(pins.map((r) => r.saved_filter_id)),
+  }
+}
+
+/** Ответы по строкам — в том же порядке; условия — без полей, недоступных роли. */
+export async function filterResponses(
+  req: FilterRequest,
+  rows: readonly SavedFilterRow[],
+): Promise<SavedFilterResponse[]> {
+  const marks = await marksOf(
+    req,
+    rows.map((r) => r.id),
+  )
+  const catalogs = new Map<FilterEntity, CatalogField[]>()
+  const result: SavedFilterResponse[] = []
+  for (const row of rows) {
+    const entity = supportedType(row.entity)
+    let conditions = row.filter as FilterGroup
+    let unavailable = 0
+    if (entity.ok) {
+      let custom = catalogs.get(entity.value)
+      if (!custom) {
+        custom = await catalogOf(req, entity.value)
+        catalogs.set(entity.value, custom)
+      }
+      const applied = withoutUnavailable(conditions, custom)
+      conditions = applied.filter
+      unavailable = applied.removed
+    }
+    result.push({
+      id: row.id,
+      type: row.entity,
+      name: row.name,
+      visibility: row.visibility,
+      teamId: row.team_id,
+      ownerId: row.owner_id,
+      apiKeyId: row.api_key_id,
+      builtin: row.builtin_key,
+      conditions,
+      unavailableConditions: unavailable,
+      canEdit: canEditFilter(req.access, req.viewer, row),
+      ...(marks === null
+        ? {}
+        : { favorite: marks.favorites.has(row.id), pinned: marks.pins.has(row.id) }),
+      sourcePipedriveId: row.source_pipedrive_id,
+      createdAt: new Date(row.created_at).toISOString(),
+      updatedAt: new Date(row.updated_at).toISOString(),
+      updatedBy: row.updated_by,
+      updatedByApiKeyId: row.updated_by_api_key_id,
+    })
+  }
+  return result
+}
+
+export async function filterResponse(
+  req: FilterRequest,
+  row: SavedFilterRow,
+): Promise<SavedFilterResponse> {
+  const [response] = await filterResponses(req, [row])
+  if (!response) throw new Error('ответ фильтра не собран')
+  return response
+}

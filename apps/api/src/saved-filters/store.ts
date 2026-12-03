@@ -1,12 +1,22 @@
 import type { Database } from '@alpi/db'
-import type {
-  BuiltinFilterKey,
-  FilterEntity,
-  SavedFilterType,
-  SavedFilterVisibility,
+import {
+  type BuiltinFilterKey,
+  type CustomFilterField,
+  FILTER_FIELDS,
+  type FilterEntity,
+  type FilterNode,
+  findCustomField,
+  groupParts,
+  hasStandalone,
+  isFilterGroup,
+  parseCustomRef,
+  SAVED_FILTERS_LIST_LIMIT,
+  type SavedFilterType,
+  type SavedFilterVisibility,
 } from '@alpi/shared'
-import type { Kysely } from 'kysely'
+import { type ExpressionBuilder, type Kysely, sql } from 'kysely'
 import type { RequestActor } from '../api-keys/actor.ts'
+import { likePattern, UUID } from '../contacts/http.ts'
 import type { MemberAccess } from '../roles/access.ts'
 
 // Сохранённые фильтры: кто видит и кто меняет (тикет crm-filters/04; .scratch/crm-filters/
@@ -14,7 +24,8 @@ import type { MemberAccess } from '../roles/access.ts'
 // `/v1/saved-filters` (legacy.ts, до тикета 08) и `filter_id` списков (тикет 05).
 //
 // Видимость (row-level security уже ограничила проектом):
-// - встроенный и фильтр с видимостью project — видят все участники и ключи проекта;
+// - встроенный и фильтр с видимостью project — видят все участники и ключи проекта
+//   (встроенный всегда project — проверка базы saved_filter_builtin_project);
 // - пользователь видит ещё свои фильтры и фильтры своей команды (team);
 // - ключ API видит ещё свои фильтры (api_key_id — он); личные и командные фильтры
 //   пользователей ключ не видит, фильтры других ключей с видимостью personal — тоже.
@@ -48,12 +59,50 @@ export interface SavedFilterRow {
   updated_by_api_key_id: string | null
 }
 
+export const SAVED_FILTER_COLUMNS = [
+  'id',
+  'entity',
+  'name',
+  'visibility',
+  'team_id',
+  'owner_id',
+  'api_key_id',
+  'builtin_key',
+  'source_pipedrive_id',
+  'filter',
+  'created_at',
+  'updated_at',
+  'updated_by',
+  'updated_by_api_key_id',
+] as const
+
 /** Смотрящий по автору запроса: у пользователя — его команда в текущем проекте. */
 export async function savedFilterViewer(
-  _db: Kysely<Database>,
-  _actor: RequestActor,
+  db: Kysely<Database>,
+  actor: RequestActor,
 ): Promise<SavedFilterViewer> {
-  throw new Error('not implemented')
+  if (actor.type === 'api_key') return { type: 'api_key', apiKeyId: actor.apiKeyId }
+  // project_member под row-level security — строка участия в текущем проекте.
+  const row = await db
+    .selectFrom('project_member')
+    .select('team_id')
+    .where('user_id', '=', actor.userId)
+    .executeTakeFirst()
+  return { type: 'user', userId: actor.userId, teamId: row?.team_id ?? null }
+}
+
+/** Условие «фильтр виден смотрящему» (проект уже ограничила row-level security). */
+function visibleTo(eb: ExpressionBuilder<Database, 'saved_filter'>, viewer: SavedFilterViewer) {
+  if (viewer.type === 'api_key') {
+    return eb.or([eb('visibility', '=', 'project'), eb('api_key_id', '=', viewer.apiKeyId)])
+  }
+  return eb.or([
+    eb('visibility', '=', 'project'),
+    eb('owner_id', '=', viewer.userId),
+    ...(viewer.teamId === null
+      ? []
+      : [eb.and([eb('visibility', '=', 'team'), eb('team_id', '=', viewer.teamId)])]),
+  ])
 }
 
 /**
@@ -62,40 +111,101 @@ export async function savedFilterViewer(
  * блокируется до конца транзакции (изменение и удаление).
  */
 export async function findVisibleFilter(
-  _db: Kysely<Database>,
-  _viewer: SavedFilterViewer,
-  _id: string,
-  _options: { lock?: boolean } = {},
+  db: Kysely<Database>,
+  viewer: SavedFilterViewer,
+  id: string,
+  { lock = false }: { lock?: boolean } = {},
 ): Promise<SavedFilterRow | null> {
-  throw new Error('not implemented')
+  if (!UUID.test(id)) return null
+  const query = db
+    .selectFrom('saved_filter')
+    .select(SAVED_FILTER_COLUMNS)
+    .where('id', '=', id.toLowerCase())
+    .where((eb) => visibleTo(eb, viewer))
+  const row = await (lock ? query.forUpdate() : query).executeTakeFirst()
+  return (row as SavedFilterRow | undefined) ?? null
 }
 
 /**
  * Видимые смотрящему фильтры сущности `entity`: встроенные первыми, затем по названию; `q` —
- * поиск по названию без учёта регистра; не больше SAVED_FILTERS_LIST_LIMIT.
+ * поиск по названию без учёта регистра (% и _ — буквально); не больше SAVED_FILTERS_LIST_LIMIT.
  */
 export async function listVisibleFilters(
-  _db: Kysely<Database>,
-  _viewer: SavedFilterViewer,
-  _entity: FilterEntity,
-  _q?: string,
+  db: Kysely<Database>,
+  viewer: SavedFilterViewer,
+  entity: FilterEntity,
+  q?: string,
 ): Promise<SavedFilterRow[]> {
-  throw new Error('not implemented')
+  const text = q?.trim() ?? ''
+  let query = db
+    .selectFrom('saved_filter')
+    .select(SAVED_FILTER_COLUMNS)
+    .where('entity', '=', entity)
+    .where((eb) => visibleTo(eb, viewer))
+  if (text !== '') query = query.where('name', 'ilike', likePattern(text))
+  return (await query
+    .orderBy(sql`builtin_key is null`)
+    .orderBy('name')
+    .orderBy('id')
+    .limit(SAVED_FILTERS_LIST_LIMIT)
+    .execute()) as SavedFilterRow[]
 }
 
 /**
  * Может ли роль сохранять фильтры с видимостью project и для чужой команды: право «общие
  * фильтры» и охват сделок «все» (или администратор).
  */
-export function sharesWithProject(_access: MemberAccess): boolean {
-  throw new Error('not implemented')
+export function sharesWithProject(access: MemberAccess): boolean {
+  return (
+    hasStandalone(access.permissions, 'shared_filters') &&
+    (access.isAdmin || access.permissions.scopes.deals.read === 'all')
+  )
+}
+
+/** Автор ли смотрящий: пользователь — по owner_id, ключ — по api_key_id. */
+export function isFilterAuthor(
+  viewer: SavedFilterViewer,
+  row: Pick<SavedFilterRow, 'owner_id' | 'api_key_id'>,
+): boolean {
+  return viewer.type === 'user'
+    ? row.owner_id === viewer.userId
+    : row.api_key_id === viewer.apiKeyId
 }
 
 /** Может ли смотрящий с ролью `access` изменить и удалить видимый ему фильтр `row`. */
 export function canEditFilter(
-  _access: MemberAccess,
-  _viewer: SavedFilterViewer,
-  _row: Pick<SavedFilterRow, 'owner_id' | 'api_key_id' | 'builtin_key' | 'visibility'>,
+  access: MemberAccess,
+  viewer: SavedFilterViewer,
+  row: Pick<SavedFilterRow, 'owner_id' | 'api_key_id' | 'builtin_key' | 'visibility'>,
 ): boolean {
-  throw new Error('not implemented')
+  if (row.builtin_key !== null) return false
+  if (access.isAdmin) return true
+  if (!isFilterAuthor(viewer, row)) return false
+  return row.visibility === 'personal' || hasStandalone(access.permissions, 'shared_filters')
+}
+
+/**
+ * Путь первого условия со значением «я» у поля-пользователя (системного или пользовательского)
+ * в разобранном дереве (parseFilter) — `.and.0.value`; null — «я» нет. У ключа API «я» нет.
+ */
+export function pathOfMe(
+  entity: FilterEntity,
+  node: FilterNode,
+  custom: readonly CustomFilterField[],
+  path = '',
+): string | null {
+  if (isFilterGroup(node)) {
+    const { op, items } = groupParts(node)
+    for (const [index, item] of items.entries()) {
+      const found = pathOfMe(entity, item, custom, `${path}.${op}.${index}`)
+      if (found !== null) return found
+    }
+    return null
+  }
+  const ref = parseCustomRef(node.field)
+  const fields: Record<string, { type: string }> = FILTER_FIELDS[entity]
+  const type = ref ? findCustomField(custom, ref.key)?.type : fields[node.field]?.type
+  if (type !== 'user') return null
+  const values: unknown[] = Array.isArray(node.value) ? node.value : [node.value]
+  return values.includes('me') ? `${path}.value` : null
 }
