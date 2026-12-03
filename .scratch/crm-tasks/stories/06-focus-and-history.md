@@ -123,7 +123,7 @@ export function taskDue(
 
 ## 6. Красный и зелёный — токенами текста, а не `--*-ink`
 
-Code: `apps/web/src/components/timeline/timeline.css:244-250` · key lines: 245, 249
+Code: `apps/web/src/components/timeline/timeline.css:245-251` · key lines: 246, 250
 ```css
 .focus__when--overdue {
   color: var(--danger);
