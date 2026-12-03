@@ -6,7 +6,7 @@ import { sql } from 'kysely'
 import { Webhook } from 'standardwebhooks'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp } from '../app.ts'
-import type { WebhookDeliveryOptions } from '../events/deliver.ts'
+import { deliverWebhook, type WebhookDeliveryOptions } from '../events/deliver.ts'
 import { fanoutEvent } from '../events/fanout.ts'
 import { WEBHOOK_FANOUT_QUEUE } from '../events/queue.ts'
 import { type Jobs, startJobs } from '../jobs/jobs.ts'
@@ -43,6 +43,7 @@ describe('догнать события с даты', () => {
   let projectB: string
   let server: Server
   let base: string
+  let webhooks: WebhookDeliveryOptions
   const received: Received[] = []
 
   beforeAll(async () => {
@@ -55,7 +56,8 @@ describe('догнать события с даты', () => {
           headers: req.headers,
           body: Buffer.concat(chunks).toString('utf8'),
         })
-        res.writeHead(200)
+        // Адреса `/fail-…` отвечают 500: неудачная попытка доставки.
+        res.writeHead(req.url?.startsWith('/fail-') ? 500 : 200)
         res.end()
       })
     })
@@ -63,7 +65,7 @@ describe('догнать события с даты', () => {
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
 
     h = await startApiHarness('alpi_test_webhook_catch_up')
-    const webhooks: WebhookDeliveryOptions = {
+    webhooks = {
       secretKey: randomBytes(32),
       allowInsecureUrls: true,
       timeoutMs: 2000,
@@ -572,5 +574,86 @@ describe('догнать события с даты', () => {
     expect((await deliveries(target.endpoint.id)).map((row) => row.event_id).sort()).toEqual(
       [failed, fresh].sort(),
     )
+  })
+
+  /**
+   * Встречные транзакции «догнать» и доставщика в заданном порядке (CI-запуск 47070878387: 500
+   * и 40P01), а не по случаю:
+   * 1. Доставка `failed` заблокирована отдельной транзакцией: «догнать» берёт строку вебхука
+   *    своим замком и встаёт на возврате этой доставки в pending.
+   * 2. Доставщик отправляет `sending` (вне транзакции) и записывает итог попытки. Пока он меняет
+   *    доставку раньше, чем берёт строку вебхука, он держит доставку и ждёт вебхук, который
+   *    держит «догнать».
+   * 3. Замок `failed` отпущен: «догнать» вставляет пары «событие × вебхук» и на паре `sending`
+   *    ждёт доставщика, а доставщик — «догнать»: 40P01, один из двух обрывается.
+   * Возвращает итоги обоих и доставку `sending`.
+   */
+  async function catchUpMeetsDeliverer(path: string) {
+    const target = await endpoint(path)
+    await createdAgo(target.endpoint.id, DAY_MS)
+    const since = new Date(Date.now() - DAY_MS / 2)
+    const failed = await event('contact.created')
+    await delivery(projectA, target.endpoint.id, failed, 'failed')
+    const sending = await event('contact.created')
+    await delivery(projectA, target.endpoint.id, sending, 'pending')
+    const { id: deliveryId } = await h.owner
+      .selectFrom('webhook_delivery')
+      .select('id')
+      .where('event_id', '=', sending)
+      .executeTakeFirstOrThrow()
+
+    const run = await h.owner.transaction().execute(async (trx) => {
+      await trx
+        .selectFrom('webhook_delivery')
+        .select('id')
+        .where('event_id', '=', failed)
+        .forUpdate()
+        .execute()
+      const caughtUp = catchUp(target.endpoint.id, since)
+      await waitsForLock('update "webhook_delivery"')
+      let deliverDone = false
+      const delivered = deliverWebhook(h.appDb, webhooks, {
+        data: { projectId: projectA, deliveryId },
+        retryCount: 0,
+        retryLimit: 2,
+        retryDelay: 1,
+        retryBackoff: false,
+      })
+      delivered.then(
+        () => (deliverDone = true),
+        () => (deliverDone = true),
+      )
+      // Доставщик дошёл до строки вебхука (любым запросом к ней) и ждёт «догнать».
+      const deliverWaited = await waitsForLock('%"webhook_endpoint"', () => deliverDone)
+      return { caughtUp, delivered, deliverWaited }
+    })
+    const [delivered, response] = await Promise.allSettled([run.delivered, run.caughtUp])
+
+    expect(run.deliverWaited).toBe(true)
+    expect(response.status).toBe('fulfilled')
+    // «Догнать» вернул в pending неудачную; доставка `sending` уже была — её он пропустил.
+    expect(await queued((response as PromiseFulfilledResult<Response>).value)).toBe(1)
+    expect(idsSentTo(path)).toContain(sending)
+    const states = await deliveries(target.endpoint.id)
+    return { delivered, sending: states.find((row) => row.event_id === sending) }
+  }
+
+  it('«догнать» держит вебхук, а доставщик записывает успех доставки этого вебхука — оба доходят до конца, взаимоблокировки нет', async () => {
+    const { delivered, sending } = await catchUpMeetsDeliverer('/deliver-lock')
+
+    expect(delivered).toEqual({ status: 'fulfilled', value: undefined })
+    expect(sending).toMatchObject({ state: 'succeeded', attempts: 1 })
+  })
+
+  it('«догнать» держит вебхук, а доставщик записывает неудачу (500) доставки этого вебхука — оба доходят до конца, взаимоблокировки нет', async () => {
+    const { delivered, sending } = await catchUpMeetsDeliverer('/fail-deliver-lock')
+
+    // Неудача не последняя: доставщик бросает ошибку попытки, чтобы pg-boss повторил, — не 40P01.
+    expect(delivered.status).toBe('rejected')
+    expect((delivered as PromiseRejectedResult).reason).toMatchObject({
+      name: 'DeliveryFailedError',
+      message: expect.stringContaining('ответ 500'),
+    })
+    expect(sending).toMatchObject({ state: 'pending', attempts: 1 })
   })
 })

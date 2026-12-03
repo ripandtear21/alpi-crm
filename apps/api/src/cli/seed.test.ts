@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -12,7 +13,7 @@ import {
   type UndoCounts,
 } from '@alpi/shared'
 import { type SqlBool, sql, type Transaction } from 'kysely'
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { hashApiKeySecret } from '../api-keys/secret.ts'
 import { createApp } from '../app.ts'
 import type { BulkActionRegistry } from '../bulk/registry.ts'
@@ -21,12 +22,13 @@ import { DEAL_BULK_REGISTRY } from '../deals/bulk.ts'
 import { TRANSFER_DEALS_ACTION, transferDeals } from '../deals/transfer.ts'
 import { DUPLICATE_REASONS } from '../duplicates/finder.ts'
 import { DUPLICATE_SCAN_QUEUE } from '../duplicates/queue.ts'
-import { WEBHOOK_FANOUT_QUEUE } from '../events/queue.ts'
+import { enqueueFanout, type FanoutMessage, WEBHOOK_FANOUT_QUEUE } from '../events/queue.ts'
 import { UNDO_REGISTRY } from '../history/bulk-undo/registry.ts'
 import type { HistoryOperationItem, UndoProgress } from '../history/routes.ts'
 import { HISTORY_UNDO_ACTION, undoBulkAction } from '../history/undo/action.ts'
 import type { UndoStarted } from '../history/undo/engine.ts'
 import { hashIntakeKey } from '../intake/key.ts'
+import { drainSeedJobs } from '../seed/drain.ts'
 import { SEED_API_KEY_NAME } from '../seed/history-plan.ts'
 import { buildSeedPlan, FRANCH_PRICED_FROM_STAGE } from '../seed/plan.ts'
 import { SEED_SOURCE } from '../seed/store.ts'
@@ -73,6 +75,30 @@ describe('pnpm seed', () => {
 
   afterAll(async () => {
     await h?.stop()
+  })
+
+  // Тест упал или вышел по таймауту (CI-запуск 47107948521: 360 с вместо 6–10): кто кого ждёт в
+  // базе — в вывод теста. Ожидание замка без lock_timeout видно здесь: blocked_by — pid
+  // держателя замка, query — его запрос.
+  beforeEach(({ onTestFailed }) => {
+    onTestFailed(async () => {
+      const activity = sql<Record<string, unknown>>`
+        select pid, pg_blocking_pids(pid) as blocked_by, application_name, state,
+          wait_event_type, wait_event, now() - xact_start as xact_age, left(query, 300) as query
+        from pg_stat_activity
+        where datname = current_database() and pid <> pg_backend_pid()
+        order by xact_start nulls last
+      `.execute(h.owner)
+      const timeout = new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('pg_stat_activity не ответил за 10 с')), 10_000).unref(),
+      )
+      try {
+        const { rows } = await Promise.race([activity, timeout])
+        console.error(`pg_stat_activity при падении теста:\n${JSON.stringify(rows, null, 2)}`)
+      } catch (error) {
+        console.error(`pg_stat_activity при падении теста не прочитан: ${String(error)}`)
+      }
+    })
   })
 
   const TABLES = [
@@ -1823,4 +1849,53 @@ describe('pnpm seed', () => {
     },
     2 * SLOW,
   )
+
+  it('повтор проваленной задачи подошёл в выборке со свежими задачами — seed выполняет свежие до конца, а повтор — один раз за проход: попытки не сгорают, проход конечен', async () => {
+    // Проход seed бывает дольше паузы повтора (у рассылки — от 10 с): pg-boss отдаёт ту же
+    // задачу снова, и выборка уже засчитывает попытку. Повтор старше свежих задач (порядок выборки
+    // pg-boss — priority, created_on), поэтому он приходит первым в выборке, а свежие стоят за ним.
+    // Пауза здесь нулевая, чтобы не ждать; предел попыток — настоящий, очереди рассылки (5 повторов).
+    const projectId = randomUUID()
+    // Задача без eventId: обработчик рассылки падает на ней.
+    await enqueueFanout(h.owner, { projectId } as FanoutMessage)
+    const job = sql<{ id: string; state: string; retry_count: number; retry_limit: number }>`
+      select id, state::text as state, retry_count, retry_limit from pgboss.job
+      where name = ${WEBHOOK_FANOUT_QUEUE} and data->>'projectId' = ${projectId}
+    `
+    const id = (await job.execute(h.owner)).rows[0]?.id ?? ''
+    await sql`
+      update pgboss.job set retry_delay = 0, retry_backoff = false
+      where name = ${WEBHOOK_FANOUT_QUEUE} and id = ${id}
+    `.execute(h.owner)
+    // Свежие задачи — больше двух выборок seed (по 200): первая — упавшая задача и 199 свежих,
+    // вторая — её повтор и ещё 199, остальные — только в третьей выборке, после повтора. Событий
+    // нет, обработчик рассылки на них ничего не делает и не падает.
+    const freshProjectId = randomUUID()
+    const FRESH = 450
+    for (let i = 0; i < FRESH; i++) {
+      await enqueueFanout(h.owner, { projectId: freshProjectId, eventId: randomUUID() })
+    }
+    const fresh = sql<{ state: string; n: number }>`
+      select state::text as state, count(*)::int as n from pgboss.job
+      where name = ${WEBHOOK_FANOUT_QUEUE} and data->>'projectId' = ${freshProjectId}
+      group by state order by state
+    `
+    try {
+      const result = await drainSeedJobs(h.appUrl, h.appDb)
+      // Повтор не остановил очередь: свежие задачи за ним seed выполнил, API они не достались.
+      expect((await fresh.execute(h.owner)).rows).toEqual([{ state: 'completed', n: FRESH }])
+      // Две выборки упавшей задачи — два запуска обработчика: каждая засчитанная попытка была
+      // запуском. Третьей выборки в этом проходе нет: дальше задачу повторяет API, попытки у неё
+      // остались.
+      expect(result.failed).toBe(2)
+      expect((await job.execute(h.owner)).rows).toEqual([
+        { id, state: 'retry', retry_count: 1, retry_limit: 5 },
+      ])
+    } finally {
+      await sql`
+        delete from pgboss.job
+        where name = ${WEBHOOK_FANOUT_QUEUE} and data->>'projectId' in (${projectId}, ${freshProjectId})
+      `.execute(h.owner)
+    }
+  })
 })
