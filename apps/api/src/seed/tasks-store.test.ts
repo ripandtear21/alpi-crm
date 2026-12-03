@@ -256,4 +256,84 @@ describe('задачи pnpm seed', () => {
     },
     SLOW,
   )
+
+  it(
+    '--reset: проект seed со своим типом задачи (не из стартового набора) остаётся',
+    async () => {
+      await h.owner.deleteFrom('project').execute()
+      expect(await runSeed(deps, SCALE)).toBe(0)
+      const franch = await projectId('franch')
+      await h.owner
+        .insertInto('task_type')
+        .values({ project_id: franch, name: 'Тест', icon: 'task', sort: 100 })
+        .execute()
+
+      expect(await runSeed(deps, ['--reset'])).toBe(0)
+
+      expect(await projectId('franch')).toBe(franch)
+      const types = await h.owner
+        .selectFrom('task_type')
+        .select('name')
+        .where('project_id', '=', franch)
+        .execute()
+      expect(types.map((t) => t.name)).toContain('Тест')
+      // Задач seed в оставшемся проекте нет.
+      expect(await taskCounts()).toEqual({ tasks: 0, people: 0, marked: 0, links: 0 })
+    },
+    SLOW,
+  )
+
+  it(
+    '--reset: тестовый ключ API seed, которым поставили задачу, остаётся вместе с задачей',
+    async () => {
+      await h.owner.deleteFrom('project').execute()
+      expect(await runSeed(deps, SCALE)).toBe(0)
+      const alpi = await projectId('alpi')
+      const key = await h.owner
+        .selectFrom('external_link')
+        .select('entity_id as id')
+        .where('project_id', '=', alpi)
+        .where('source', '=', SEED_SOURCE)
+        .where('entity_type', '=', 'api_key')
+        .executeTakeFirstOrThrow()
+      const owner = await h.owner
+        .selectFrom('user')
+        .select('id')
+        .where('email', '=', 'seed.manager03@example.com')
+        .executeTakeFirstOrThrow()
+      const type = await h.owner
+        .selectFrom('task_type')
+        .select('id')
+        .where('project_id', '=', alpi)
+        .executeTakeFirstOrThrow()
+      // Задачу поставила автоматизация тестовым ключом: автор — ключ, не пользователь.
+      const byKey = await h.owner
+        .insertInto('task')
+        .values({
+          project_id: alpi,
+          type_id: type.id,
+          subject: 'Задача від ключа',
+          start_date: '2026-12-10',
+          end_date: '2026-12-10',
+          owner_id: owner.id,
+          created_by: null,
+          api_key_id: key.id,
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+
+      expect(await runSeed(deps, ['--reset'])).toBe(0)
+
+      const tasks = await h.owner.selectFrom('task').select(['id', 'api_key_id']).execute()
+      expect(tasks).toEqual([{ id: byKey.id, api_key_id: key.id }])
+      const keys = await h.owner
+        .selectFrom('api_key')
+        .select('id')
+        .where('id', '=', key.id)
+        .execute()
+      expect(keys).toHaveLength(1)
+      expect(await projectId('alpi')).toBe(alpi)
+    },
+    SLOW,
+  )
 })
