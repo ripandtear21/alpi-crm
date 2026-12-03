@@ -1,7 +1,8 @@
 # Ответственным задачи можно назначить любого действующего участника проекта
 
 Type: task
-Status: claimed 2026-12-03T10:37Z
+Status: done 2026-12-03T11:28Z
+PR: #126
 Branch: crm-tasks/14
 Blocked by: 13
 Source: owner-check pass 2026-12-03 of crm-tasks 13, item 5 (замечание 1 владельца: «менеджер с охватом „свої“ сейчас не может „Передати“ задачу другому — в списке только он сам; должно быть как в Pipedrive: назначить задачу можно любому активному участнику проекта»); .scratch/crm-tasks/spec.md («Права»)
@@ -30,15 +31,21 @@ Source: owner-check pass 2026-12-03 of crm-tasks 13, item 5 (замечание 
 
 - [ ] Тест: менеджер с охватом «свои» создаёт задачу с ответственным — другим менеджером проекта (`201`) и передаёт свою задачу коллеге одиночно и массово; после передачи задача ему не видна (`404`).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/tasks/` exit 0 (tasks.test.ts «менеджер «свои» ставит ответственным другого участника», «передаёт свою задачу коллеге»; bulk.test.ts «передаёт свои задачи коллеге») · mac - · ff1e77612574b71881940d6914b7dc4f1c7cb3b5
+  - evidence: review pass · PR #126 · - - · 40987b7ace26b51378a5578fc51d41e63944abd8
 - [ ] Тест: ответственным нельзя назначить отключённого участника и пользователя другого проекта (`400`/`403`, как сейчас); чужую задачу менеджер «свои» передать не может.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/tasks/` exit 0 (tasks.test.ts «отключённого участника и пользователя другого проекта не назначить — 422», «чужую — нет (404)»; bulk.test.ts «отключённого участника не назначить и массово») · mac - · ff1e77612574b71881940d6914b7dc4f1c7cb3b5
+  - evidence: review pass · PR #126 · - - · 40987b7ace26b51378a5578fc51d41e63944abd8
 - [ ] Тест: `GET /v1/tasks/owners?mode=write` у менеджера «свои» — все действующие участники проекта.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/tasks/` exit 0 (tasks.test.ts «режим write у любой роли — все действующие участники проекта»; api-key.test.ts — ключ «свои» и «команда») · mac - · ff1e77612574b71881940d6914b7dc4f1c7cb3b5
+  - evidence: review pass · PR #126 · - - · 40987b7ace26b51378a5578fc51d41e63944abd8
 - [ ] Мутант: вернуть охват записи в `taskOwnerAllowed` — первый тест красный (проверено один раз, результат записан в отчёт).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/tasks/tasks.test.ts apps/api/src/tasks/bulk.test.ts -t ...` на мутанте exit 1: 3 теста красные (403 PERMISSION_DENIED по ownerId вместо 201/200) · mac - · ff1e77612574b71881940d6914b7dc4f1c7cb3b5
+  - evidence: review pass · PR #126 · - - · 40987b7ace26b51378a5578fc51d41e63944abd8
 - [ ] Приёмочный автотест crm-tasks проходит с «Передати» менеджером; `pnpm verify` зелёный.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/acceptance/crm-tasks.acceptance.test.ts` exit 0 (10 шагов, «Передати» шага 6 — менеджер «свои») · mac - · ff1e77612574b71881940d6914b7dc4f1c7cb3b5
+  - evidence: review pass · PR #126 · - - · 40987b7ace26b51378a5578fc51d41e63944abd8
 - [ ] Задание CI зелёное на ветке (ссылка на запуск).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47089293795 · ci - · 40987b7ace26b51378a5578fc51d41e63944abd8
 
 ## Результат
 

@@ -104,3 +104,43 @@ Code: `apps/api/src/acceptance/crm-tasks.acceptance.test.ts:688-701` · key line
 3. Что вернёт `GET /v1/tasks/owners?for=filter` менеджеру «свои» после этого тикета?
    - Ответ: только его самого: режим filter по-прежнему сужен охватом чтения задач, расширился только режим write.
    - Строки: `apps/api/src/tasks/list.ts:189-191`
+
+## 8. Что нашёл review и что осталось
+
+> VERIFIED
+> .scratch/crm-tasks/issues/14-assign-any-member.md:31: [low] пункт «Done when» 2 (запрет назначить отключённого участника и чужого пользователя) требует «400/403, как сейчас», а код и тесты дают 422 OWNER_NOT_MEMBER (apps/api/src/tasks/store.ts:249); сценарий: менеджер «свои» назначает отключённого и получает 422, а не 403, как было раньше. Отступление описано в «Результате» и в spec.md («Права»), но решения владельца о коде ответа нет — поправить текст пункта или подтвердить у владельца.
+> .scratch/crm-tasks/stories/14-assign-any-member.md (вопрос 1 «Проверить себя»): [low] ответ про 404 ссылается на `store.ts:240-250` (checkTaskOwner), хотя 404 даёт writableTask (`apps/api/src/tasks/store.ts:203-213`) — сменить ссылку.
+> Утверждения 1–11 подтвердились: scope.ts:104-106 проверяет только право «задачі: бачити»; list.ts:189-191 сужает выборку только для for=filter; writableTask и taskWritePredicate не менялись (store.ts:203-213, bulk.ts:63-75); bulk проверяет охват задач раньше checkTaskOwner (bulk.ts:85-90); acceptance-тест :686-701 — «Передати» делает менеджер «свои».
+> Безопасность: пути обхода охвата не нашёл. PATCH чужой задачи упирается в writableTask (404/403) раньше проверки ownerId. Схема «назначил, потом правлю» даёт 404. Bulk со смешанными id — 403 details.ids. Список for=write отбирает по project_id и disabled_at IS NULL (list.ts:186-187). На отключённого, на чужого и на несуществующий id ответ одинаковый — 422, участие в проекте он не выдаёт. Ключ «свои»/«команда» по-прежнему получает 404 на GET и PATCH (api-key.test.ts). 403/404/422 совпадают с новым разделом «Права» в spec.md.
+> Запущено: git diff --name-only 844f296...HEAD — 14 файлов; gate fast — EXIT=0, «[gate] green (fast): lint typecheck»; pnpm vitest run apps/api/src/tasks/ и приёмочный тест — EXIT=0, 98/98; story-check --head 40987b7 — EXIT=0; merge-base --is-ancestor ff1e776 — 0; gh pr view 126 — headRefOid 40987b7…, mergeStateStatus UNSTABLE (все CI-проверки pass, ci-ok pass; в ожидании только проверка «review»).
+> Мутант повторён в отдельном worktree в scratchpad: охват записи вернул в taskOwnerAllowed и checkTaskOwner. Результат — EXIT=1, 9 тестов красные (у исполнителя 3: он прогонял с фильтром -t). Worktree удалён.
+> Could not verify: экраны Playwright (pnpm e2e) локально не запускал, они зелёные только в CI. Ответ 422 при PATCH и bulk у ролей кроме «свои» тестами не покрыт, но путь в коде один (checkTaskOwner).
+> Больше ничего не найдено.
+
+Code: `.scratch/crm-tasks/issues/14-assign-any-member.md:31-31` · key lines: 31
+
+```md
+- [ ] Тест: менеджер с охватом «свои» создаёт задачу с ответственным — другим менеджером проекта (`201`) и передаёт свою задачу коллеге одиночно и массово; после передачи задача ему не видна (`404`).
+```
+
+Code: `apps/api/src/tasks/store.ts:249-249` · key lines: 249
+
+```ts
+  return member ? ok(null) : refuse(422, 'OWNER_NOT_MEMBER')
+```
+
+Code: `apps/api/src/tasks/store.ts:203-213` · key lines: 203
+
+```ts
+export async function writableTask(
+  ctx: TaskContext,
+  id: string,
+  trash: 'live' | 'any' = 'live',
+): Promise<Result<TaskRow>> {
+  const row = await findTask(ctx, id, { lock: true })
+  if (!row || (trash === 'live' && row.deleted_at !== null) || !taskInScope(ctx, row, 'read')) {
+    return refuse(404, 'TASK_NOT_FOUND')
+  }
+  if (!taskInScope(ctx, row, 'write')) return refuse(403, 'PERMISSION_DENIED')
+  return ok(row)
+```

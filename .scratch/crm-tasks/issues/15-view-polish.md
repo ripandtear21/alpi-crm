@@ -1,7 +1,7 @@
 # Полировка вида задач как в Pipedrive
 
 Type: task
-Status: claimed 2026-12-03T10:37Z
+Status: done 2026-12-03T11:28Z
 PR: #127
 Branch: crm-tasks/15
 Blocked by: 13
@@ -31,15 +31,21 @@ Source: owner-check pass 2026-12-03 of crm-tasks 13, item 5 (мелкие зам
 
 - [ ] Тест компонента: ячейка «Наступна задача» показывает дату (и время) задачи; у сделки без задач — значок без даты.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/next-task-cell.test.tsx` exit 0 · mac - · 3a18329900f9fd0c4312b521d6a5de83e23d8701
+  - evidence: review pass · PR #127 · - - · def0a39a22b4199d9f24e980a2fdd6a1efd41742
 - [ ] Тест: блок 15-минутной задачи в «День» не ниже строки текста и содержит название.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/task-calendar/day-column.test.tsx` exit 0 · mac - · 3a18329900f9fd0c4312b521d6a5de83e23d8701
+  - evidence: review pass · PR #127 · - - · def0a39a22b4199d9f24e980a2fdd6a1efd41742
 - [ ] Тест страницы «Типи задач»: одна строка таблицы на тип.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/settings/task-types-page.test.tsx` exit 0 · mac - · 3a18329900f9fd0c4312b521d6a5de83e23d8701
+  - evidence: review pass · PR #127 · - - · def0a39a22b4199d9f24e980a2fdd6a1efd41742
 - [ ] Скриншоты Playwright пяти мест в светлой и тёмной теме приложены к отчёту и показывают исправленный вид.
   - evidence: screenshot pass · Playwright 1440x900, светлая и тёмная тема, сборка ветки на стенде e2e: after-{1-deals-next-task,2-calendar-day,2-calendar-week,3-task-types,4-tasks-columns,5-tasks-selected}-{light,dark}.png и замеры after-facts.json в scratchpad исполнителя alpi-crm-impl-15/shots · mac dev · 3a18329900f9fd0c4312b521d6a5de83e23d8701
+  - evidence: review pass · PR #127 · - - · def0a39a22b4199d9f24e980a2fdd6a1efd41742
 - [ ] `pnpm verify` зелёный; `pnpm e2e` (проект `crm-tasks`) зелёный.
   - evidence: test-run pass · `pnpm verify` exit 0 (1930 tests); `pnpm e2e --project crm-tasks` exit 0 (5 passed) · mac - · 3a18329900f9fd0c4312b521d6a5de83e23d8701
+  - evidence: review pass · PR #127 · - - · def0a39a22b4199d9f24e980a2fdd6a1efd41742
 - [ ] Задание CI зелёное на ветке (ссылка на запуск).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47092208602 · ci - · def0a39a22b4199d9f24e980a2fdd6a1efd41742
 - [ ] (manual) Владелец сверил пять мест с нашим Pipedrive (отметка с датой в этом тикете).
 
 ## Результат
