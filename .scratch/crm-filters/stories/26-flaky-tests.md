@@ -190,3 +190,26 @@ globalThis.fetch = async (input, init) => {
 3. Почему остальные запросы к адресу страницы в тестах web не отклоняются сразу?
    - Ответ: отказ даёт ошибку экрана со своим `role="alert"`, и она появлялась бы раньше предупреждения о вебхуке, которое ищет тест; запрос, который не завершается, оставляет экран в загрузке.
    - Строки: `apps/web/src/test/setup.ts:50`
+
+## 9. Что нашёл review и что осталось
+
+> VERIFIED (NARROW)
+> Noted: [low] debt: apps/api/src/seed/drain.ts:96-102 — если releaseHeld упадёт (обрыв связи с базой), его ошибка заменит исходную ошибку прохода, а удержанные повторы останутся active до истечения срока задачи (5 мин).
+> Пункты узкого раунда: 1) drain.ts — повтор не останавливает очередь и возвращается не больше одного раза за проход; тест seed.test.ts:1853 (450 свежих задач выполнены); 2) «Результат» п. 5 — причина зависания seed не найдена, тикет crm-filters/27; 3) 20 отдельных процессов Vitest на файл на d26a6eb: https://github.com/ripandtear21/alpi-crm/actions/runs/47166501671 — 8 заданий repeats зелёные.
+> Consider: нет
+> Dismissed: нет
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 53837
+> could not verify: гонка с обслуживанием pg-boss при удержании повтора дольше срока задачи (5 мин); привязка fail к попытке при чужом исполнителе; отдача удержанных после упавшего прохода — тестов нет, не воспроизводились.
+
+Code: `apps/api/src/seed/drain.ts:96-102` · key lines: 96
+
+```ts
+  } finally {
+    // И после упавшего прохода (срок, база): удержанные повторы — фоновому процессу API.
+    try {
+      await releaseHeld(boss, pass)
+    } finally {
+      await boss.stop({ graceful: false, timeout: 5_000 })
+    }
+```

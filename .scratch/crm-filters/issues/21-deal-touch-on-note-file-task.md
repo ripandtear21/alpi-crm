@@ -1,7 +1,8 @@
 # Заметка, файл и выполненная задача обновляют «Час оновлення» сделки
 
 Type: task
-Status: claimed 2026-12-03T17:30Z
+Status: done 2026-12-03T19:54Z
+PR: #145
 Branch: crm-filters/21
 Blocked by: 01, 25
 Source: ответ владельца 2026-12-03 на «Решено без владельца — подтвердить» («застой сбрасывают заметка, файл, выполненная задача — как в Pipedrive»; spec.md, ответ 8); .scratch/crm-filters/spec.md («Срок неактивности этапа» — «Час оновлення» и механизм); docs/research/pipedrive.md:130 (rotting в Pipedrive: счётчик сбрасывают выполненная активность, заметка, файл, письмо, изменение полей); после 01 — миграции идут по порядку номеров
@@ -34,15 +35,21 @@ Source: ответ владельца 2026-12-03 на «Решено без вл
 
 - [ ] Тест: заметка к сделке, файл к сделке, отметка задачи сделки выполненной (по одной и массово) — `updatedAt` сделки в `GET /v1/deals/:id` становится новее прежнего (подменённое время).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/updated-at-touch.test.ts` exit 0 (17 тестов) · mac - · 760667a2b091c1be1349c0eeb1157f360d6c809e
+  - evidence: review pass · PR #145 · - - · cbd2c7357c1cf2dc0bdab1244d509160022a4a28
 - [ ] Тест: правка заметки, удаление файла, снятие отметки «выполнена», новая невыполненная задача, заметка контакта сделки, задача без сделки — `updatedAt` сделки не меняется; удалённая в корзину сделка не меняется.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/updated-at-touch.test.ts` exit 0 (17 тестов) · mac - · 760667a2b091c1be1349c0eeb1157f360d6c809e
+  - evidence: review pass · PR #145 · - - · cbd2c7357c1cf2dc0bdab1244d509160022a4a28
 - [ ] Тест изоляции: заметка в контексте проекта A со ссылкой на сделку проекта B отклоняется базой, `updated_at` сделки B не меняется.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/updated-at-touch.test.ts` exit 0 (17 тестов) · mac - · 760667a2b091c1be1349c0eeb1157f360d6c809e
+  - evidence: review pass · PR #145 · - - · cbd2c7357c1cf2dc0bdab1244d509160022a4a28
 - [ ] Тест красный на мутанте: если убрать триггер на `task`, тест выполненной задачи падает (проверено один раз, результат в «Результат»).
   - evidence: test-run pass · мутант без триггера на task: `pnpm vitest run apps/api/src/deals/updated-at-touch.test.ts` exit 1, красные 3 теста (одиночная и массовая отметка, два встречных массовых «виконано»); подробности в «Результат» · mac - · 760667a2b091c1be1349c0eeb1157f360d6c809e
+  - evidence: review pass · PR #145 · - - · cbd2c7357c1cf2dc0bdab1244d509160022a4a28
 - [ ] Миграция применяется на чистую базу и на базу с данными `pnpm seed` и откатывается.
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47168181496 · ci - · cbd2c7357c1cf2dc0bdab1244d509160022a4a28
 - [ ] Задание CI зелёное на ветке (ссылка на запуск).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47168181496 · ci - · cbd2c7357c1cf2dc0bdab1244d509160022a4a28
 
 ## Результат
 

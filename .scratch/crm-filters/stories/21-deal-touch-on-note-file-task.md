@@ -130,3 +130,26 @@ Code: `apps/api/src/deals/updated-at-touch.test.ts:374-390` · key lines: 379, 3
 3. Что сдвинет сделку, если задачу сначала сняли со сделки, а потом отметили выполненной?
    - Ответ: ничего: функция берёт `deal_id` новой строки, а он уже null.
    - Строки: `packages/db/migrations/0040_deal_touch.ts:41-44`
+
+## 8. Что нашёл review и что осталось
+
+> VERIFIED
+> Noted: [low] packages/db/migrations/0040_deal_touch.ts:55 — мутант «без order by d.id» не ловится; объяснение в «Результат» и Code story неточное: порядок блокировок задаёт план запроса, сортировку array_agg(distinct) PostgreSQL не обещает, гарантия — сам order by.
+> Noted: [low] пункт 5 «Done when» буквально не закрыт: CI накатывает 0040 до seed (e2e/support/stack.ts:109, :141); откат и повторное применение проверены на данных теста (updated-at-touch.test.ts:428). Миграция строк не меняет.
+> Consider: нет
+> Dismissed: нет
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 79649
+> could not verify: мутанты forShare(), for update, условия done_at и deleted_at не повторялись; отсутствие 40P01 без order by при seq scan — только рассуждением.
+
+Code: `packages/db/migrations/0040_deal_touch.ts:55-55` · key lines: 55
+
+```ts
+        order by d.id
+```
+
+Code: `e2e/support/stack.ts:109-109` · key lines: 109
+
+```ts
+    await migrateToLatest(serviceDb)
+```
