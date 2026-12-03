@@ -1,0 +1,87 @@
+import { render, screen, within } from '@testing-library/react'
+import { I18nextProvider } from 'react-i18next'
+import { describe, expect, it } from 'vitest'
+import { createI18n } from '../../i18n/index.ts'
+import { DayColumn, type DayColumnTask } from './day-column.tsx'
+
+// Колонка дня (тикет crm-tasks/05): задачи без времени и на несколько дней — строкой сверху,
+// задачи со временем — по времени начала; подсвеченная задача отмечена aria-current.
+
+function task(fields: Partial<DayColumnTask> & Pick<DayColumnTask, 'id' | 'subject'>) {
+  return {
+    startDate: '2026-12-10',
+    startTime: null,
+    endDate: '2026-12-10',
+    endTime: null,
+    busy: 'busy' as const,
+    doneAt: null,
+    ...fields,
+  }
+}
+
+function renderDay(tasks: DayColumnTask[], highlightId?: string) {
+  render(
+    <I18nextProvider i18n={createI18n('uk')}>
+      <DayColumn
+        date="2026-12-10"
+        tasks={tasks}
+        highlightId={highlightId ?? null}
+        label="День: Я Менеджер, 10 грудня"
+      />
+    </I18nextProvider>,
+  )
+  return screen.getByRole('region', { name: 'День: Я Менеджер, 10 грудня' })
+}
+
+describe('Колонка дня', () => {
+  it('без времени и на несколько дней — сверху; со временем — по началу', () => {
+    const day = renderDay([
+      task({ id: 't1', subject: 'Пізня зустріч', startTime: '16:00', endTime: '17:00' }),
+      task({ id: 't2', subject: 'Підготувати договір' }),
+      task({ id: 't3', subject: 'Ранковий дзвінок', startTime: '09:00', endTime: '09:15' }),
+      task({
+        id: 't4',
+        subject: 'Виставка',
+        startDate: '2026-12-09',
+        startTime: '10:00',
+        endDate: '2026-12-11',
+        endTime: '18:00',
+      }),
+    ])
+    const allDay = within(day).getByRole('list', { name: 'Без часу' })
+    const timed = within(day).getByRole('list', { name: 'За часом' })
+    expect(
+      within(allDay)
+        .getAllByRole('listitem')
+        .map((item) => item.textContent),
+    ).toEqual([expect.stringContaining('Підготувати договір'), expect.stringContaining('Виставка')])
+    const rows = within(timed)
+      .getAllByRole('listitem')
+      .map((item) => item.textContent)
+    expect(rows).toEqual([
+      expect.stringContaining('Ранковий дзвінок'),
+      expect.stringContaining('Пізня зустріч'),
+    ])
+    expect(rows[0]).toContain('09:00–09:15')
+    expect(allDay.compareDocumentPosition(timed) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('подсвечивает задачу формы', () => {
+    const day = renderDay(
+      [
+        task({ id: 't1', subject: 'Чужа', startTime: '10:00', endTime: '11:00' }),
+        task({ id: 'draft', subject: 'Нова', startTime: '12:00', endTime: '12:30' }),
+      ],
+      'draft',
+    )
+    const current = within(day)
+      .getAllByRole('listitem')
+      .filter((item) => item.getAttribute('aria-current') === 'true')
+    expect(current.map((item) => item.textContent)).toEqual([expect.stringContaining('Нова')])
+  })
+
+  it('пустой день — текст «Немає задач»', () => {
+    const day = renderDay([])
+    expect(within(day).getByText('Немає задач на цей день')).toBeTruthy()
+  })
+})

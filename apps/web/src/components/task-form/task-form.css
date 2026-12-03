@@ -1,0 +1,144 @@
+/* Форма задачи (тикет crm-tasks/05): поля слева, календарь дня ответственного справа; на узком
+   экране календарь уходит под поля. Токены Actum. */
+
+.task-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(200px, 260px);
+  gap: var(--s-5);
+  padding-top: var(--s-3);
+}
+
+@media (max-width: 720px) {
+  .task-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.task-form__fields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+  min-width: 0;
+}
+
+.task-form__label {
+  color: var(--ink-2);
+  font-size: var(--fs-small);
+  padding: 0;
+  margin-bottom: var(--s-1);
+}
+
+.task-form__types {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-1);
+}
+
+.task-form__type {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 32px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-control);
+  background: var(--surface);
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.task-form__type:hover {
+  background: var(--hover);
+}
+
+.task-form__type--on {
+  border-color: var(--accent);
+  background: var(--accent-wash);
+  color: var(--accent-ink);
+}
+
+.task-form__when,
+.task-form__links {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+
+.task-form__when {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+  align-items: flex-end;
+}
+
+.task-form__row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-3);
+  align-items: flex-end;
+}
+
+.task-form__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-1);
+  list-style: none;
+  margin: 0 0 var(--s-1);
+  padding: 0;
+}
+
+.task-form__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-1);
+  border: 1px solid var(--line);
+  border-radius: var(--r-pill);
+  background: var(--surface);
+  font-size: var(--fs-small);
+  padding: 2px var(--s-1) 2px var(--s-2);
+}
+
+.task-form__chip-remove {
+  border: 0;
+  background: none;
+  color: var(--ink-3);
+  cursor: pointer;
+  font: inherit;
+  line-height: 1;
+  padding: 0 2px;
+}
+
+.task-form__chip-remove:hover {
+  color: var(--danger);
+}
+
+.task-form__error {
+  color: var(--danger);
+  font-size: var(--fs-small);
+  margin: 0;
+}
+
+.task-form__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+}
+
+.task-form__day {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  min-width: 0;
+}
+
+.task-form__day-title {
+  font-size: var(--fs-small);
+  font-weight: 600;
+  margin: 0;
+}
+
+/* Окно задачи шире обычного: справа календарь дня. */
+.task-dialog {
+  --dialog-w: 880px;
+}

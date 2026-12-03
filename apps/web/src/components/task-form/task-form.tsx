@@ -1,0 +1,475 @@
+import {
+  MAX_TASK_NOTE_LENGTH,
+  MAX_TASK_SUBJECT_LENGTH,
+  TASK_PRIORITIES,
+  TASK_RESULTS,
+} from '@alpi/shared'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { type FormEvent, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+// Значок типа живёт на экране «Типи задач» (тикет crm-tasks/02) и задуман общим для формы и
+// списка; перенести его в components — отдельным тикетом.
+import { TaskTypeIcon } from '../../routes/settings/task-types-page.tsx'
+import { Button } from '../../ui/button.tsx'
+import { Checkbox } from '../../ui/checkbox.tsx'
+import { cx } from '../../ui/cx.ts'
+import { Progress } from '../../ui/feedback.tsx'
+import { Field, Input, Select, Textarea } from '../../ui/field.tsx'
+import { projectQueryKey } from '../project-switcher/current-project.tsx'
+import { DayColumn, type DayColumnTask } from '../task-calendar/day-column.tsx'
+import { LinkField } from './link-field.tsx'
+import {
+  changedFields,
+  DURATION_OPTIONS,
+  draftOf,
+  durationOf,
+  endsBeforeStart,
+  inputOf,
+  newDraft,
+  type TaskDraft,
+  toInput,
+  withDuration,
+  withStartDate,
+  withStartTime,
+} from './task-draft.ts'
+import { useTaskErrorText } from './task-errors.ts'
+import type { Task, TaskAnchor, TaskLinks, TaskOwner, TaskTypeSummary } from './tasks-api.ts'
+import { tasksQueryKey, useTasksApi } from './tasks-api-context.tsx'
+import { useCompleteTask } from './use-complete-task.ts'
+import './task-form.css'
+
+// Форма задачи (тикет crm-tasks/05) — одна для окна TaskDialog и вкладки «Задача» в ленте
+// карточки, вид как в нашем Pipedrive: тема, тип кнопками-значками, «з — по» с тривалістю,
+// важность, «вільно / зайнято», заметка, ответственный, сделка, люди, организация, «Позначити
+// як виконане» с «Результат»; справа — календарь дня ответственного на выбранную дату.
+
+/** Начальные значения новой задачи (окно «следующая задача», клик по сетке календаря). */
+export interface TaskDefaults {
+  typeId?: string
+  ownerId?: string
+  startDate?: string
+  startTime?: string | null
+  endDate?: string
+  endTime?: string | null
+}
+
+export interface TaskFormProps {
+  projectId: string
+  /** Ответственный новой задачи по умолчанию — «я». */
+  currentUserId: string
+  /** Изменить эту задачу; без неё — новая. */
+  task?: Task
+  /** Новая задача из записи: сделка подставляет свой основной контакт и организацию. */
+  anchor?: TaskAnchor
+  defaults?: TaskDefaults
+  /** Задача сохранена (и, если отмечена, выполнена). */
+  onSaved?: (task: Task) => void
+  /** Кнопка «Скасувати»; без обработчика кнопки нет. */
+  onCancel?: () => void
+}
+
+const NO_LINKS: TaskLinks = { deal: null, contacts: [], organization: null }
+
+/** Справочники формы: типы, ответственные и подписи привязки. Пока грузятся — индикатор. */
+export function TaskForm(props: TaskFormProps) {
+  const { t } = useTranslation('tasks')
+  const api = useTasksApi()
+  const { projectId, task, anchor } = props
+  const types = useQuery({
+    queryKey: tasksQueryKey(projectId, 'types'),
+    queryFn: () => api.types(projectId),
+  })
+  const owners = useQuery({
+    queryKey: tasksQueryKey(projectId, 'owners'),
+    queryFn: () => api.owners(projectId),
+  })
+  const links = useQuery({
+    queryKey: tasksQueryKey(projectId, 'links', task?.id ?? null, anchor ?? null),
+    queryFn: () => {
+      if (task) return api.linkNames(projectId, task)
+      return anchor ? api.anchorLinks(projectId, anchor) : NO_LINKS
+    },
+    // Подписи — снимок на момент открытия формы: перечитывание не должно сбрасывать черновик.
+    staleTime: Number.POSITIVE_INFINITY,
+  })
+
+  if (types.isError || owners.isError || links.isError) {
+    return (
+      <p className="task-form__error" role="alert">
+        {t('errors.load')}
+      </p>
+    )
+  }
+  if (!types.data || !owners.data || !links.data) return <Progress label={t('form.loading')} />
+  return <TaskFormBody {...props} types={types.data} owners={owners.data} links={links.data} />
+}
+
+function TaskFormBody({
+  projectId,
+  currentUserId,
+  task,
+  defaults,
+  onSaved,
+  onCancel,
+  types,
+  owners,
+  links,
+}: TaskFormProps & { types: TaskTypeSummary[]; owners: TaskOwner[]; links: TaskLinks }) {
+  const { t } = useTranslation('tasks')
+  const api = useTasksApi()
+  const queryClient = useQueryClient()
+  const complete = useCompleteTask(projectId)
+  const errorText = useTaskErrorText()
+  // Архивный тип не предлагается; у старой задачи её тип остаётся кнопкой.
+  const offered = types.filter((type) => type.archivedAt === null || type.id === task?.typeId)
+  const [draft, setDraft] = useState<TaskDraft>(() =>
+    task
+      ? draftOf(task, links)
+      : newDraft({
+          typeId: defaults?.typeId ?? offered[0]?.id ?? '',
+          ownerId: defaults?.ownerId ?? currentUserId,
+          links,
+          startDate: defaults?.startDate,
+          startTime: defaults?.startTime,
+          endDate: defaults?.endDate,
+          endTime: defaults?.endTime,
+        }),
+  )
+  const [invalid, setInvalid] = useState<string | null>(null)
+  // Уже сохранённая задача: повтор после отказа «виконано» не создаёт вторую такую же.
+  const [stored, setStored] = useState<Task | undefined>(task)
+
+  const save = useMutation({
+    mutationFn: async (value: TaskDraft) => {
+      const input = toInput(value)
+      let saved: Task
+      if (stored) {
+        const change = changedFields(inputOf(stored), input)
+        saved =
+          Object.keys(change).length > 0 ? await api.update(projectId, stored.id, change) : stored
+      } else {
+        saved = await api.create(projectId, input)
+      }
+      setStored(saved)
+      const result = value.result === '' ? null : value.result
+      if (value.done && (saved.doneAt === null || saved.result !== result)) {
+        saved = await complete.mutateAsync({ taskId: saved.id, result })
+      } else if (!value.done && saved.doneAt !== null) {
+        saved = await api.reopen(projectId, saved.id)
+      }
+      setStored(saved)
+      return saved
+    },
+    onSuccess: async (saved) => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: tasksQueryKey(projectId) }),
+        queryClient.invalidateQueries({ queryKey: projectQueryKey(projectId, 'timeline') }),
+      ])
+      onSaved?.(saved)
+    },
+  })
+
+  const update = (next: TaskDraft) => {
+    setInvalid(null)
+    setDraft(next)
+  }
+  const set = <K extends keyof TaskDraft>(key: K, value: TaskDraft[K]) =>
+    update({ ...draft, [key]: value })
+
+  const submit = (event: FormEvent) => {
+    event.preventDefault()
+    if (draft.typeId === '') return setInvalid(t('errors.typeRequired'))
+    if (draft.startDate === '') return setInvalid(t('errors.dateRequired'))
+    if (endsBeforeStart(draft)) return setInvalid(t('errors.endBeforeStart'))
+    save.mutate(draft)
+  }
+
+  const duration = durationOf(draft)
+  const durations: number[] = [...DURATION_OPTIONS]
+  if (duration !== null && duration > 0 && !durations.includes(duration)) {
+    durations.push(duration)
+    durations.sort((a, b) => a - b)
+  }
+  const durationText = (minutes: number) => {
+    const h = Math.floor(minutes / 60)
+    const m = minutes % 60
+    if (h === 0) return t('duration.minutes', { m })
+    return m === 0 ? t('duration.hours', { h }) : t('duration.hoursMinutes', { h, m })
+  }
+  const ownerOptions = owners.some((owner) => owner.id === draft.ownerId)
+    ? owners
+    : [...owners, { id: draft.ownerId, name: t('form.hidden') }]
+  const error = invalid ?? (save.isError ? errorText(save.error) : null)
+  const title = task ? t('form.edit') : t('form.new')
+  const typeName = types.find((type) => type.id === draft.typeId)?.name ?? ''
+
+  return (
+    <div className="task-form">
+      <form className="task-form__fields" aria-label={title} onSubmit={submit} noValidate>
+        <Field label={t('form.subject')}>
+          <Input
+            value={draft.subject}
+            maxLength={MAX_TASK_SUBJECT_LENGTH}
+            placeholder={typeName}
+            onChange={(event) => set('subject', event.target.value)}
+          />
+        </Field>
+        <fieldset className="task-form__links">
+          <legend className="task-form__label">{t('form.type')}</legend>
+          <div className="task-form__types">
+            {offered.map((type) => (
+              <button
+                key={type.id}
+                type="button"
+                className={cx('task-form__type', draft.typeId === type.id && 'task-form__type--on')}
+                aria-label={type.name}
+                title={type.name}
+                aria-pressed={draft.typeId === type.id}
+                onClick={() => set('typeId', type.id)}
+              >
+                <TaskTypeIcon icon={type.icon} />
+              </button>
+            ))}
+          </div>
+        </fieldset>
+        <fieldset className="task-form__when">
+          <legend className="task-form__label">{t('form.start')}</legend>
+          <Field label={t('form.startDate')}>
+            <Input
+              type="date"
+              size="sm"
+              required
+              value={draft.startDate}
+              onChange={(event) => update(withStartDate(draft, event.target.value))}
+            />
+          </Field>
+          <Field label={t('form.startTime')}>
+            <Input
+              type="time"
+              size="sm"
+              value={draft.startTime}
+              onChange={(event) => update(withStartTime(draft, event.target.value))}
+            />
+          </Field>
+        </fieldset>
+        <fieldset className="task-form__when">
+          <legend className="task-form__label">{t('form.end')}</legend>
+          <Field label={t('form.endDate')}>
+            <Input
+              type="date"
+              size="sm"
+              min={draft.startDate}
+              value={draft.endDate}
+              onChange={(event) => set('endDate', event.target.value)}
+            />
+          </Field>
+          <Field label={t('form.endTime')}>
+            <Input
+              type="time"
+              size="sm"
+              disabled={draft.startTime === ''}
+              value={draft.endTime}
+              onChange={(event) => set('endTime', event.target.value)}
+            />
+          </Field>
+          <Field label={t('form.duration')}>
+            <Select
+              size="sm"
+              disabled={draft.startTime === ''}
+              value={duration !== null && duration > 0 ? String(duration) : ''}
+              onChange={(event) => update(withDuration(draft, Number(event.target.value)))}
+            >
+              <option value="" disabled>
+                {t('form.durationNone')}
+              </option>
+              {durations.map((minutes) => (
+                <option key={minutes} value={minutes}>
+                  {durationText(minutes)}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        </fieldset>
+        <div className="task-form__row">
+          <Field label={t('form.priority')}>
+            <Select
+              size="sm"
+              value={draft.priority}
+              onChange={(event) =>
+                set('priority', TASK_PRIORITIES.find((value) => value === event.target.value) ?? '')
+              }
+            >
+              <option value="">{t('form.priorityNone')}</option>
+              {TASK_PRIORITIES.map((value) => (
+                <option key={value} value={value}>
+                  {t(`priority.${value}`)}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <Field label={t('form.busy')}>
+            <Select
+              size="sm"
+              value={draft.busy}
+              onChange={(event) => set('busy', event.target.value === 'free' ? 'free' : 'busy')}
+            >
+              <option value="busy">{t('busy.busy')}</option>
+              <option value="free">{t('busy.free')}</option>
+            </Select>
+          </Field>
+        </div>
+        <Field label={t('form.note')}>
+          <Textarea
+            rows={3}
+            maxLength={MAX_TASK_NOTE_LENGTH}
+            value={draft.note}
+            onChange={(event) => set('note', event.target.value)}
+          />
+        </Field>
+        <Field label={t('form.owner')}>
+          <Select
+            size="sm"
+            value={draft.ownerId}
+            onChange={(event) => set('ownerId', event.target.value)}
+          >
+            {ownerOptions.map((owner) => (
+              <option key={owner.id} value={owner.id}>
+                {owner.name}
+              </option>
+            ))}
+          </Select>
+        </Field>
+        <LinkField
+          projectId={projectId}
+          kind="deal"
+          legend={t('form.deal')}
+          searchLabel={t('form.searchDeal')}
+          items={draft.deal ? [draft.deal] : []}
+          multiple={false}
+          onChange={(items) => set('deal', items[0] ?? null)}
+        />
+        <LinkField
+          projectId={projectId}
+          kind="contact"
+          legend={t('form.contacts')}
+          searchLabel={t('form.searchContact')}
+          items={draft.contacts}
+          multiple
+          onChange={(items) => set('contacts', items)}
+        />
+        <LinkField
+          projectId={projectId}
+          kind="organization"
+          legend={t('form.organization')}
+          searchLabel={t('form.searchOrganization')}
+          items={draft.organization ? [draft.organization] : []}
+          multiple={false}
+          onChange={(items) => set('organization', items[0] ?? null)}
+        />
+        <div className="task-form__row">
+          <Checkbox
+            label={t('form.done')}
+            checked={draft.done}
+            onChange={(event) => set('done', event.target.checked)}
+          />
+          {draft.done && (
+            <Field label={t('form.result')}>
+              <Select
+                size="sm"
+                value={draft.result}
+                onChange={(event) =>
+                  set('result', TASK_RESULTS.find((value) => value === event.target.value) ?? '')
+                }
+              >
+                <option value="">{t('form.resultNone')}</option>
+                {TASK_RESULTS.map((value) => (
+                  <option key={value} value={value}>
+                    {t(`result.${value}`)}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+          )}
+        </div>
+        {error && (
+          <p className="task-form__error" role="alert">
+            {error}
+          </p>
+        )}
+        <div className="task-form__actions">
+          <Button type="submit" variant="primary" size="sm" busy={save.isPending}>
+            {t('form.save')}
+          </Button>
+          {onCancel && (
+            <Button size="sm" variant="quiet" onClick={onCancel}>
+              {t('form.cancel')}
+            </Button>
+          )}
+        </div>
+      </form>
+      <OwnerDay
+        projectId={projectId}
+        draft={draft}
+        draftId={task?.id ?? 'draft'}
+        subject={draft.subject.trim() || typeName || t('day.untitled')}
+        ownerName={ownerOptions.find((owner) => owner.id === draft.ownerId)?.name ?? ''}
+      />
+    </div>
+  )
+}
+
+/** Календарь дня ответственного справа: его задачи на дату начала и сама задача формы. */
+function OwnerDay({
+  projectId,
+  draft,
+  draftId,
+  subject,
+  ownerName,
+}: {
+  projectId: string
+  draft: TaskDraft
+  draftId: string
+  subject: string
+  ownerName: string
+}) {
+  const { t, i18n } = useTranslation('tasks')
+  const api = useTasksApi()
+  const date = draft.startDate
+  const day = useQuery({
+    queryKey: tasksQueryKey(projectId, 'day', draft.ownerId, date),
+    queryFn: () => api.list(projectId, { from: date, to: date, owner: draft.ownerId, done: 'all' }),
+    enabled: /^\d{4}-\d{2}-\d{2}$/.test(date),
+  })
+  const own: DayColumnTask = {
+    id: draftId,
+    subject,
+    startDate: draft.startDate,
+    startTime: draft.startTime === '' ? null : draft.startTime,
+    endDate: draft.endDate || draft.startDate,
+    endTime: draft.startTime === '' || draft.endTime === '' ? null : draft.endTime,
+    busy: draft.busy,
+    doneAt: null,
+  }
+  // Сохранённая копия этой задачи заменяется черновиком — его и подсвечиваем.
+  const tasks = [...(day.data ?? []).filter((task) => task.id !== draftId), own]
+  const [year = 0, month = 1, dayOfMonth = 1] = date.split('-').map(Number)
+  const dateText = Number.isNaN(Date.UTC(year, month - 1, dayOfMonth))
+    ? date
+    : new Intl.DateTimeFormat(i18n.language, {
+        day: 'numeric',
+        month: 'long',
+        timeZone: 'UTC',
+      }).format(Date.UTC(year, month - 1, dayOfMonth))
+  return (
+    <section className="task-form__day" aria-label={t('day.title')}>
+      <h3 className="task-form__day-title">{dateText}</h3>
+      <DayColumn
+        date={date}
+        tasks={tasks}
+        highlightId={draftId}
+        label={t('day.label', { owner: ownerName, date: dateText })}
+        loading={day.isPending && day.fetchStatus !== 'idle'}
+      />
+    </section>
+  )
+}

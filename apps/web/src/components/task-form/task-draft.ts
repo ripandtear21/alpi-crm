@@ -1,0 +1,215 @@
+import type { TaskBusy, TaskPriority, TaskResult } from '@alpi/shared'
+import type { Task, TaskChange, TaskInput, TaskLinkRef, TaskLinks } from './tasks-api.ts'
+
+// Черновик формы задачи и его перевод в тело запроса. Дата — YYYY-MM-DD, время — HH:MM в часовом
+// поясе проекта, как в API: считаем их «наивными» (через UTC), без поясов браузера — иначе
+// переход на летнее время сдвигал бы конец задачи на час. Пустое время — задача на день:
+// в запрос уходит null, а не 00:00.
+
+/** Длительность по умолчанию, когда у задачи появляется время начала. */
+export const DEFAULT_DURATION_MINUTES = 30
+
+/** Варианты «тривалості» в минутах (как в Pipedrive). */
+export const DURATION_OPTIONS = [15, 30, 45, 60, 90, 120, 180, 240, 480] as const
+
+export interface TaskDraft {
+  typeId: string
+  subject: string
+  startDate: string
+  /** '' — задача на день. */
+  startTime: string
+  endDate: string
+  /** '' — без времени конца. */
+  endTime: string
+  priority: TaskPriority | ''
+  busy: TaskBusy
+  note: string
+  ownerId: string
+  deal: TaskLinkRef | null
+  contacts: TaskLinkRef[]
+  organization: TaskLinkRef | null
+  done: boolean
+  result: TaskResult | ''
+}
+
+const pad = (value: number) => String(value).padStart(2, '0')
+
+/** Сегодня по часам браузера, YYYY-MM-DD. */
+export function todayIso(now: Date = new Date()): string {
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
+}
+
+/** Минуты от начала эпохи для «наивных» даты и времени; кривое значение — null. */
+function toMinutes(date: string, time: string): number | null {
+  const day = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date)
+  const clock = /^(\d{2}):(\d{2})$/.exec(time === '' ? '00:00' : time)
+  if (!day || !clock) return null
+  const days = Date.UTC(Number(day[1]), Number(day[2]) - 1, Number(day[3])) / 60_000
+  return days + Number(clock[1]) * 60 + Number(clock[2])
+}
+
+function fromMinutes(total: number): { date: string; time: string } {
+  const at = new Date(total * 60_000)
+  return {
+    date: `${at.getUTCFullYear()}-${pad(at.getUTCMonth() + 1)}-${pad(at.getUTCDate())}`,
+    time: `${pad(at.getUTCHours())}:${pad(at.getUTCMinutes())}`,
+  }
+}
+
+/** Длительность задачи на время в минутах; без времени начала или конца — null. */
+export function durationOf(draft: TaskDraft): number | null {
+  if (draft.startTime === '' || draft.endTime === '') return null
+  const start = toMinutes(draft.startDate, draft.startTime)
+  const end = toMinutes(draft.endDate, draft.endTime)
+  return start === null || end === null ? null : end - start
+}
+
+/** Конец через `minutes` после начала. */
+export function withDuration(draft: TaskDraft, minutes: number): TaskDraft {
+  const start = toMinutes(draft.startDate, draft.startTime)
+  if (start === null || draft.startTime === '') return draft
+  const end = fromMinutes(start + minutes)
+  return { ...draft, endDate: end.date, endTime: end.time }
+}
+
+/** Промежуток от начала до конца в минутах (у задачи на день — в целых днях). */
+function spanOf(draft: TaskDraft): number {
+  const start = toMinutes(draft.startDate, draft.startTime)
+  const end = toMinutes(draft.endDate, draft.endTime === '' ? draft.startTime : draft.endTime)
+  if (start === null || end === null || end < start) return 0
+  return end - start
+}
+
+/** Новая дата начала: задача переезжает целиком, длительность та же. */
+export function withStartDate(draft: TaskDraft, startDate: string): TaskDraft {
+  const span = spanOf(draft)
+  const next = { ...draft, startDate }
+  const start = toMinutes(startDate, draft.startTime)
+  if (start === null) return { ...next, endDate: startDate }
+  return { ...next, endDate: fromMinutes(start + span).date }
+}
+
+/**
+ * Новое время начала: пусто — задача на день (без времени конца); было время — конец
+ * переезжает с той же длительностью; не было — конец через DEFAULT_DURATION_MINUTES.
+ */
+export function withStartTime(draft: TaskDraft, startTime: string): TaskDraft {
+  if (startTime === '') return { ...draft, startTime: '', endTime: '' }
+  const duration = durationOf(draft)
+  const next = { ...draft, startTime }
+  if (duration !== null && duration >= 0) return withDuration(next, duration)
+  // Конец задачи на несколько дней без времени — та же дата конца, время — как у начала.
+  if (draft.endDate !== draft.startDate) return { ...next, endTime: startTime }
+  return withDuration(next, DEFAULT_DURATION_MINUTES)
+}
+
+/** Конец раньше начала — форма не отправляет такую задачу. */
+export function endsBeforeStart(draft: TaskDraft): boolean {
+  if (draft.endDate < draft.startDate) return true
+  const duration = durationOf(draft)
+  return duration !== null && duration < 0
+}
+
+const textOrNull = (value: string) => (value.trim() === '' ? null : value.trim())
+
+/** Тело запроса из черновика. */
+export function toInput(draft: TaskDraft): TaskInput {
+  const startTime = draft.startTime === '' ? null : draft.startTime
+  return {
+    typeId: draft.typeId,
+    subject: textOrNull(draft.subject),
+    startDate: draft.startDate,
+    startTime,
+    endDate: draft.endDate === '' ? draft.startDate : draft.endDate,
+    endTime: startTime !== null && draft.endTime !== '' ? draft.endTime : null,
+    priority: draft.priority === '' ? null : draft.priority,
+    busy: draft.busy,
+    note: textOrNull(draft.note),
+    ownerId: draft.ownerId,
+    dealId: draft.deal?.id ?? null,
+    organizationId: draft.organization?.id ?? null,
+    contactIds: draft.contacts.map((contact) => contact.id),
+  }
+}
+
+/** Тело запроса, равное сохранённой задаче: с ним сравнивается черновик при изменении. */
+export function inputOf(task: Task): TaskInput {
+  return {
+    typeId: task.typeId,
+    subject: task.subject,
+    startDate: task.startDate,
+    startTime: task.startTime,
+    endDate: task.endDate,
+    endTime: task.endTime,
+    priority: task.priority,
+    busy: task.busy,
+    note: task.note,
+    ownerId: task.ownerId,
+    dealId: task.dealId,
+    organizationId: task.organizationId,
+    contactIds: task.contactIds,
+  }
+}
+
+/** Только изменённые поля: PATCH не трогает остальное (и не «передаёт» задачу тому же). */
+export function changedFields(before: TaskInput, after: TaskInput): TaskChange {
+  const change: Record<string, unknown> = {}
+  for (const key of Object.keys(after) as (keyof TaskInput)[]) {
+    if (JSON.stringify(before[key]) !== JSON.stringify(after[key])) change[key] = after[key]
+  }
+  return change as TaskChange
+}
+
+/** Черновик сохранённой задачи. */
+export function draftOf(task: Task, links: TaskLinks): TaskDraft {
+  return {
+    typeId: task.typeId,
+    subject: task.subject,
+    startDate: task.startDate,
+    startTime: task.startTime ?? '',
+    endDate: task.endDate,
+    endTime: task.endTime ?? '',
+    priority: task.priority ?? '',
+    busy: task.busy,
+    note: task.note ?? '',
+    ownerId: task.ownerId,
+    deal: links.deal,
+    contacts: links.contacts,
+    organization: links.organization,
+    done: task.doneAt !== null,
+    result: task.result ?? '',
+  }
+}
+
+/** Черновик новой задачи: на день, сегодня, «зайнято». */
+export function newDraft(fields: {
+  typeId: string
+  ownerId: string
+  links: TaskLinks
+  startDate?: string | undefined
+  startTime?: string | null | undefined
+  endDate?: string | undefined
+  endTime?: string | null | undefined
+}): TaskDraft {
+  const startDate = fields.startDate ?? todayIso()
+  const base: TaskDraft = {
+    typeId: fields.typeId,
+    subject: '',
+    startDate,
+    startTime: '',
+    endDate: fields.endDate ?? startDate,
+    endTime: '',
+    priority: '',
+    busy: 'busy',
+    note: '',
+    ownerId: fields.ownerId,
+    deal: fields.links.deal,
+    contacts: fields.links.contacts,
+    organization: fields.links.organization,
+    done: false,
+    result: '',
+  }
+  if (!fields.startTime) return base
+  const timed = withStartTime(base, fields.startTime)
+  return fields.endTime ? { ...timed, endTime: fields.endTime } : timed
+}
