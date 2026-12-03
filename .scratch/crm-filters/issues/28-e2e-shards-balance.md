@@ -27,7 +27,7 @@ Source: слова владельца 2026-12-04: «Небольшой тике�
 
 ## Where in code
 
-- `.github/workflows/ci.yml` — задание `e2e`, новое задание сборки клиента, `ci-ok`
+- `.github/workflows/ci.yml` — задание `e2e`, задание `build` (выгрузка `apps/web/dist` артефактом), `ci-ok`
 - `playwright.config.ts` — деление тестов (`fullyParallel`, `workers`), если замер этого требует
 - `e2e/global-setup.ts` — только если деление шардов этого требует
 - `e2e/*.spec.ts` — только разбиение долгих файлов на части без изменения проверок
