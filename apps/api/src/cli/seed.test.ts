@@ -848,6 +848,53 @@ describe('pnpm seed', () => {
   )
 
   it(
+    'после удаления проектов статистика «таблицы пусты» — seed обновляет её после записи проекта',
+    async () => {
+      // Зависание на 360 с в CI (запуск 47107948521 и другие, тикет crm-filters/27): полный
+      // пересчёт пар дублей в writeIntake при статистике планировщика «таблица пуста»
+      // (reltuples = 0 при ненулевом relpages) у заполненных contact и contact_phone может идти
+      // вложенными циклами минуты. Такую статистику снимает автоочистка после удаления проектов
+      // или во время незафиксированной вставки seed — когда придётся. Поэтому seed после записи
+      // проекта сам делает ANALYZE, и тест проверяет именно это: из статистики «пусто» (проекты
+      // удалены, ANALYZE пустых таблиц, автоочистка выключена, чтобы не поправила её сама) seed
+      // выходит со статистикой по записанным строкам. Само зависание тест не воспроизводит: в
+      // этом состоянии пересчёт на коде без ANALYZE идёт около 0,8 с (тикет, «Результат»).
+      const tables = ['contact', 'contact_phone', 'contact_email', 'deal']
+      const stats = async () =>
+        (
+          await sql<{ relname: string; reltuples: number; relpages: number }>`
+            select relname, reltuples, relpages from pg_class
+            where relnamespace = 'public'::regnamespace and relname in (${sql.join(tables)})
+            order by relname
+          `.execute(h.owner)
+        ).rows
+      // Данные seed есть (и при запуске одного этого теста): после их удаления у таблиц страницы.
+      expect(await runSeed(deps, SCALE)).toBe(0)
+      try {
+        for (const table of tables) {
+          await sql`alter table ${sql.table(table)} set (autovacuum_enabled = off)`.execute(h.owner)
+        }
+        await h.owner.deleteFrom('project').execute()
+        for (const table of tables) await sql`analyze ${sql.table(table)}`.execute(h.owner)
+        for (const row of await stats()) {
+          expect(row.reltuples, row.relname).toBe(0)
+          expect(row.relpages, row.relname).toBeGreaterThan(0)
+        }
+
+        expect(await runSeed(deps, SCALE)).toBe(0)
+        // Без ANALYZE в writeProject здесь у каждой таблицы осталось бы 0.
+        for (const row of await stats()) expect(row.reltuples, row.relname).toBeGreaterThan(0)
+      } finally {
+        for (const table of tables) {
+          await sql`alter table ${sql.table(table)} reset (autovacuum_enabled)`.execute(h.owner)
+          await sql`analyze ${sql.table(table)}`.execute(h.owner)
+        }
+      }
+    },
+    SLOW,
+  )
+
+  it(
     'массовые операции (свежие и старше 30 дней), выполненный откат и серия изменений тестового ключа — в каждом проекте',
     async () => {
       const now = Date.now()
