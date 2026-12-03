@@ -43,6 +43,8 @@ describe('API /v1/filters по ключу API', () => {
   let userPersonal: SavedFilterResponse
   let userTeam: SavedFilterResponse
   let userProject: SavedFilterResponse
+  /** Команда тимлида и менеджера. */
+  let teamId: string
 
   async function json<T>(res: Response, status = 200): Promise<T> {
     const text = await res.text()
@@ -75,7 +77,7 @@ describe('API /v1/filters по ключу API', () => {
     manager = await h.signIn()
     await h.addMember(projectA, teamlead.id, 'teamlead')
     await h.addMember(projectA, manager.id, 'manager')
-    await h.owner.transaction().execute(async (trx) => {
+    teamId = await h.owner.transaction().execute(async (trx) => {
       const team = await trx
         .insertInto('team')
         .values({ project_id: projectA, name: 'Команда ключа', lead_user_id: teamlead.id })
@@ -87,6 +89,7 @@ describe('API /v1/filters по ключу API', () => {
         .where('project_id', '=', projectA)
         .where('user_id', 'in', [teamlead.id, manager.id])
         .execute()
+      return team.id
     })
     const key = async (p: RolePermissions) =>
       createApiKey(h, admin, projectA, await createRole(h, projectA, p))
@@ -215,6 +218,37 @@ describe('API /v1/filters по ключу API', () => {
       (await full.api('PATCH', `/v1/filters/${shared.id}`, { body: { visibility: 'team' } }))
         .status,
     ).toBe(422)
+  })
+
+  it('фильтр ключа не становится командным и у администратора-пользователя — 422 NO_TEAM, не 500', async () => {
+    const shared = await json<SavedFilterResponse>(
+      await create(full, { name: 'Ключ для адміна', visibility: 'project' }),
+      201,
+    )
+    // Администратор вправе выбрать любую команду проекта: отказ — только из-за владельца-ключа.
+    for (const body of [{ visibility: 'team', teamId }, { visibility: 'team' }]) {
+      const res = await admin.api('PATCH', `/v1/filters/${shared.id}`, { project: projectA, body })
+      expect(res.status, JSON.stringify(body)).toBe(422)
+      expect(await problemOf(res)).toMatchObject({
+        code: 'NO_TEAM',
+        details: { path: 'visibility' },
+      })
+    }
+    const row = await h.owner
+      .selectFrom('saved_filter')
+      .select(['visibility', 'team_id'])
+      .where('id', '=', shared.id)
+      .executeTakeFirstOrThrow()
+    expect(row).toEqual({ visibility: 'project', team_id: null })
+    // Остальные изменения администратора у фильтра ключа проходят.
+    expect(
+      (
+        await admin.api('PATCH', `/v1/filters/${shared.id}`, {
+          project: projectA,
+          body: { visibility: 'personal' },
+        })
+      ).status,
+    ).toBe(200)
   })
 
   it('условие с «я» у ключа — 400 INVALID_FILTER', async () => {

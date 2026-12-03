@@ -92,11 +92,28 @@ async function teamFor(req: FilterRequest, requested: string | undefined): Promi
 ```
 - Что делает: фильтр команды сохраняется для своей команды по праву «общие фильтры». Для чужой команды нужен ещё охват сделок «все». Ключ получает `422 NO_TEAM` сразу. Команда другого проекта не видна из-за RLS и отвечает `TEAM_NOT_FOUND`.
 - Почему здесь: правила видимости team взяты из старого `saved.ts` и spec.md («Ключ API и видимость»: «`team` ключу недоступен (`422 NO_TEAM`)»).
-- Без него: фильтр ключа с видимостью team упал бы на ограничении базы `saved_filter_api_key_visibility` ответом 500.
+- Без него: `POST` ключа с видимостью team дошёл бы до записи и упал на ограничении базы `saved_filter_api_key_visibility` ответом 500. Изменение чужого фильтра ключа эта ветка не закрывает: там проверяется запрос, а не владелец фильтра — это делает шаг 6.
 - Требование: [Done when](../issues/04-filters-api.md#done-when), пункт 3
 - Риски и пробелы test-ов: мутант «без ветки ключа» красный в `api-key.test.ts`.
 
-## 6. «Я» в условиях ключа — 400 с путём
+## 6. Фильтр ключа не становится командным, кто бы его ни менял
+
+Code: `apps/api/src/saved-filters/service.ts:251-256` · key lines: 254, 255
+```ts
+  const visibility = input.visibility ?? row.visibility
+  // У фильтра ключа команды нет, кто бы его ни менял (администратор-пользователь тоже):
+  // иначе запись упала бы на ограничении базы saved_filter_api_key_visibility (500).
+  if (row.api_key_id !== null && visibility === 'team') {
+    return refuse(422, 'NO_TEAM', { path: 'visibility' })
+  }
+```
+- Что делает: `PATCH` фильтра, владелец которого — ключ, с новой видимостью team отвечает `422 NO_TEAM`. Так же отвечает и администратору-пользователю, которому `teamFor` разрешил бы любую команду проекта.
+- Почему здесь: доработка по проверке PR (раунд 1): `teamFor` смотрит на автора запроса, а не на владельца фильтра. Ограничение базы — `packages/db/migrations/0039_saved_filter_model.ts:70-71`; правило «`team` ключу недоступен» — spec.md, «Ключ API и видимость».
+- Без него: администратор, сменив видимость фильтра ключа на team, получал `500 INTERNAL` от ограничения базы.
+- Требование: [Ключ API и видимость](../spec.md#api-тикеты-04-05-17), [Done when](../issues/04-filters-api.md#done-when), пункт 3
+- Риски и пробелы test-ов: тест администратора с явной и с неуказанной командой в `api-key.test.ts`; мутант «без этой проверки» даёт `expected 500 to be 422`.
+
+## 7. «Я» в условиях ключа — 400 с путём
 
 Code: `apps/api/src/saved-filters/service.ts:113-116` · key lines: 114, 115
 ```ts
@@ -111,7 +128,7 @@ Code: `apps/api/src/saved-filters/service.ts:113-116` · key lines: 114, 115
 - Требование: [Done when](../issues/04-filters-api.md#done-when), пункт 3
 - Риски и пробелы test-ов: мутант «без проверки» красный. Проверены `eq` и `in` по `owner`. Пользовательского поля-пользователя в тесте нет.
 
-## 7. Журнал — общие фильтры и фильтры ключа
+## 8. Журнал — общие фильтры и фильтры ключа
 
 Code: `apps/api/src/saved-filters/service.ts:154-155` · key lines: 155
 ```ts
@@ -124,7 +141,7 @@ const logged = (row: Pick<SavedFilterRow, 'visibility' | 'api_key_id'>) =>
 - Требование: [Done when](../issues/04-filters-api.md#done-when), пункт 7
 - Риски и пробелы test-ов: записи сессией и ключом сверяет `toEqual` в `filters.test.ts` и `api-key.test.ts`. Строки экрана журнала проверяет `audit-page.test.tsx`.
 
-## 8. «Обране»: человек — только из «Власники»
+## 9. «Обране»: человек — только из «Власники»
 
 Code: `apps/api/src/saved-filters/routes.ts:237-240` · key lines: 238, 239
 ```ts
@@ -139,18 +156,18 @@ async function ownersOf(req: FilterRequest, c: Ctx): Promise<FavoriteTarget[]> {
 - Требование: [Done when](../issues/04-filters-api.md#done-when), пункты 4, 5
 - Риски и пробелы test-ов: мутанты «без проверки охвата» и «без проверки списка порядка закреплённых» красные в `favorites.test.ts`.
 
-## 9. Что сознательно не меняли
+## 10. Что сознательно не меняли
 
 - Отчёт администратора о личных фильтрах отозванного ключа (spec.md, «Ключ API и видимость») — отдельный тикет (решение оркестратора на раннем обзоре).
 - `apps/api/src/filters/compile.ts`, `lists.test.ts`, `custom-fields.test.ts` — файлы тикета 13. Не трогали. Старый путь проверяют они же и новый `legacy.test.ts`.
 - Старый путь `/v1/saved-filters` сохраняет прежний контракт (`entity`, `filter`, `canDelete`). У фильтра ключа и встроенного `ownerId` — пустая строка: тип `SavedFilterSummary` в файле тикета 13 не допускает `null`.
 
-## 10. Как проверено
+## 11. Как проверено
 
-- `pnpm vitest run apps/api/src/saved-filters/` — exit 0, 27 тестов в 4 файлах.
+- `pnpm vitest run apps/api/src/saved-filters/` — exit 0, 28 тестов в 4 файлах.
 - `pnpm vitest run apps/api/src/filters/lists.test.ts apps/api/src/filters/custom-fields.test.ts packages/shared/src/saved-filters/index.test.ts apps/web/src/routes/settings/audit-page.test.tsx` — exit 0, 51 тест.
 - `pnpm vitest run apps/api/src/saved-filters/filters.test.ts apps/api/src/http/http.test.ts -t OpenAPI` — exit 0: валидатор OpenAPI принимает описание с новыми маршрутами.
-- Девять мутантов (видимость; встроенный в `canEditFilter` и в `writableFilter`; право автора; охват «все»; «я» у ключа; команда у ключа; охват «Обране»; порядок закреплённых) — каждый даёт exit 1.
+- Десять мутантов (видимость; встроенный в `canEditFilter` и в `writableFilter`; право автора; охват «все»; «я» у ключа; команда у ключа при создании и у фильтра ключа при изменении; охват «Обране»; порядок закреплённых) — каждый даёт exit 1.
 - `gate fast` — exit 0 (lint, typecheck).
 
 ## Проверить себя
@@ -158,9 +175,9 @@ async function ownersOf(req: FilterRequest, c: Ctx): Promise<FavoriteTarget[]> {
 1. Почему в `visibleTo` нет отдельной ветки для встроенных фильтров, а ключ их всё равно видит?
    - Ответ: встроенный фильтр всегда с видимостью `project` (ограничение базы тикета 01), а условие `visibility = 'project'` есть в обеих ветках.
    - Строки: `apps/api/src/saved-filters/store.ts:97-100`
-2. Что ответит API, если ключ с полными правами пошлёт `visibility: "team"`, и почему проверка ключа стоит первой в `teamFor`?
-   - Ответ: `422 NO_TEAM`. У ключа нет команды. Без ранней проверки запись упала бы на ограничении базы ответом 500.
-   - Строки: `apps/api/src/saved-filters/service.ts:124-125`
+2. Администратор-пользователь меняет видимость фильтра, созданного ключом, на team с командой проекта. Что ответит API и почему недостаточно проверки ключа в `teamFor`?
+   - Ответ: `422 NO_TEAM`. `teamFor` проверяет, кто шлёт запрос, а администратору любая команда разрешена. Владельца фильтра проверяет `updateFilter`: у фильтра с `api_key_id` команды быть не может, иначе запись упала бы на ограничении базы ответом 500.
+   - Строки: `apps/api/src/saved-filters/service.ts:251-256`
 3. Почему личный фильтр пользователя не пишется в журнал, а личный фильтр ключа — пишется?
    - Ответ: `logged` пропускает только общие фильтры и фильтры с `api_key_id`. Так требует spec.md: журнал — для общих фильтров и фильтров ключа.
    - Строки: `apps/api/src/saved-filters/service.ts:154-155`

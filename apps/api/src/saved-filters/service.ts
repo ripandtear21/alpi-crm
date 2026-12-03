@@ -249,6 +249,11 @@ export async function updateFilter(
     set.filter = JSON.stringify(conditions.value)
   }
   const visibility = input.visibility ?? row.visibility
+  // У фильтра ключа команды нет, кто бы его ни менял (администратор-пользователь тоже):
+  // иначе запись упала бы на ограничении базы saved_filter_api_key_visibility (500).
+  if (row.api_key_id !== null && visibility === 'team') {
+    return refuse(422, 'NO_TEAM', { path: 'visibility' })
+  }
   // Команда остаётся прежней, если видимость team не меняется и новая команда не названа.
   const keepTeam = visibility === 'team' && row.visibility === 'team' && input.teamId === undefined
   if (!keepTeam && (input.visibility !== undefined || input.teamId !== undefined)) {
