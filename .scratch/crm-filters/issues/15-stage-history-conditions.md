@@ -2,7 +2,7 @@
 
 Type: task
 Status: open
-Blocked by: 13, 16
+Blocked by: 13, 16, 20
 Source: решения владельца 2026-12-03 (ответ на вопросы спецификации 4 — «етап — був», «увійшов на етап»); .scratch/crm-filters/spec.md («Язык условий» — «История этапов»); docs/research/pipedrive-filters.md («Операторы по типам полей» — этап, «вошёл на этап»)
 
 ## Что сделать
