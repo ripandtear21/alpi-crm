@@ -186,3 +186,80 @@ Code: `apps/web/src/routes/tasks/tasks-page.tsx:205-234` · key lines: 206, 208,
 3. Почему «Сьогодні» и «Цей тиждень» считает API, а не браузер?
    - Ответ: «сегодня» — день в часовом поясе проекта, а пояс знает только API. Неделя — от понедельника этого дня, через `date_trunc('week')`.
    - Строки: `apps/api/src/tasks/list.ts:139`, `apps/api/src/tasks/list.ts:142`
+
+## 8. Что нашёл review и что осталось
+
+> VERIFIED
+> Consider: [med] apps/web/src/routes/tasks/tasks-page.tsx:105-138 — подписи сделок, людей и организаций экран запрашивает по одной записи (на seed-стенде 236 запросов на 242 строки, до ~2000 при 1000 задач); нужен пакетный запрос подписей или подписи в ответе GET /v1/tasks — отдельным тикетом (agreed by the verifier). Право на POST /v1/tasks/bulk — «задачі: змінювати», без bulk_operations (apps/api/src/tasks/tasks.ts:495): права не расширяются, те же задачи можно закрыть по одной; решено без владельца — подтвердить.
+> Noted: [low] apps/web/src/routes/tasks/tasks-page.tsx:255-263, :513 — чекбоксы «выбрать» и «виконано» одинаковые и рядом, промах закрывает задачу; [low] apps/web/src/routes/tasks/tasks-page.css:28 — z-index: 10 числом вместо токена --z-dialog.
+> Dismissed: none
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 142343
+>
+> could not verify: охват «команда» отдельным тестом массовых действий — тест не написан.
+> could not verify: гонка под реальной конкурентной нагрузкой не запускалась, вывод по устройству запроса.
+
+Code: `apps/web/src/routes/tasks/tasks-page.tsx:105-138` · key lines: 105
+
+```tsx
+function useLinkNames(projectId: string, tasks: Task[], kinds: readonly TaskLinkKind[]) {
+  const api = useTasksApi()
+  const wanted: { kind: TaskLinkKind; id: string }[] = []
+  const seen = new Set<string>()
+  const want = (kind: TaskLinkKind, id: string | null) => {
+    if (id === null || !kinds.includes(kind) || seen.has(`${kind}:${id}`)) return
+    seen.add(`${kind}:${id}`)
+    wanted.push({ kind, id })
+  }
+  for (const task of tasks) {
+    want('deal', task.dealId)
+    want('organization', task.organizationId)
+    for (const contactId of task.contactIds) want('contact', contactId)
+  }
+  const results = useQueries({
+    queries: wanted.map(({ kind, id }) => ({
+      queryKey: projectQueryKey(projectId, 'task-link-name', kind, id),
+      queryFn: async () => {
+        const links = await api.linkNames(projectId, {
+          dealId: kind === 'deal' ? id : null,
+          organizationId: kind === 'organization' ? id : null,
+          contactIds: kind === 'contact' ? [id] : [],
+        })
+        const ref =
+          kind === 'deal'
+            ? links.deal
+            : kind === 'organization'
+              ? links.organization
+              : links.contacts[0]
+        return ref?.name ?? null
+      },
+      staleTime: 5 * 60_000,
+    })),
+  })
+```
+
+Code: `apps/api/src/tasks/tasks.ts:495-495` · key lines: 495
+
+```ts
+  app.post('/bulk', requirePermission('tasks', 'edit'), async (c) => {
+```
+
+Code: `apps/web/src/routes/tasks/tasks-page.tsx:255-263` · key lines: 255
+
+```tsx
+    done: (task) => (
+      <Checkbox
+        label={
+          <span className="visually-hidden">{t('screen.markDone', { subject: task.subject })}</span>
+        }
+        checked={task.doneAt !== null}
+        disabled={task.doneAt !== null || completeTask.isPending}
+        onChange={() => completeTask.mutate({ taskId: task.id, result: null })}
+      />
+```
+
+Code: `apps/web/src/routes/tasks/tasks-page.css:28-28` · key lines: 28
+
+```css
+  z-index: 10;
+```
