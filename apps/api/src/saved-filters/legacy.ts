@@ -14,9 +14,9 @@ import {
 } from '@alpi/shared'
 import { Hono } from 'hono'
 import { type Ctx, fail, readBody, refuse, requiredText, UUID } from '../contacts/http.ts'
+import { type CatalogField, loadFilterCatalog } from '../filters/custom.ts'
 import type { PermissionsEnv } from '../middleware/permissions.ts'
 import { loadMemberAccess, type MemberAccess } from '../roles/access.ts'
-import { type CatalogField, loadFilterCatalog } from './custom.ts'
 
 // Сохранённые фильтры списков (тикет crm-deals/12; таблица — migrations/0014_saved_filters.ts):
 // `/v1/saved-filters`. Видимость (spec.md, раздел 3.2; ответ владельца, пункт 32):
