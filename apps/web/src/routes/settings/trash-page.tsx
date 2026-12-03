@@ -92,9 +92,11 @@ function TrashBody({ api, projectId }: { api: ListsApi; projectId: string }) {
     )
   }
   const sees = (type: TrashRecordType) => can(permissions, RESOURCE_OF[type], 'view')
-  const visible = TYPES.filter((type) =>
-    type === 'note' || type === 'file' ? RECORD_TYPES.some(sees) : sees(type),
-  )
+  const visible = TYPES.filter((type) => {
+    if (type === 'note' || type === 'file') return RECORD_TYPES.some(sees)
+    if (type === 'task') return can(permissions, 'tasks', 'view')
+    return sees(type)
+  })
   return (
     <section>
       <h1>{t('trash.title')}</h1>

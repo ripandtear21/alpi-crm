@@ -581,6 +581,43 @@ describe('корзина', () => {
     })
   })
 
+  it('вкладка «Задачі» показывает удалённую задачу, «Відновити» возвращает её', async () => {
+    const trashedTask: TrashItem = {
+      type: 'task',
+      id: '00000000-0000-4000-9b00-000000000004',
+      title: 'Передзвонити щодо курсу',
+      deletedAt: '2026-11-23T10:00:00.000Z',
+      deletedByName: 'Інтеграція n8n',
+      purgeAt: '2026-12-23T10:00:00.000Z',
+      record: null,
+    }
+    const api = fakeListsApi()
+    api.trashItems = [trashed, trashedTask]
+    await renderAt('/settings/trash', api)
+    fireEvent.click(await screen.findByRole('tab', { name: 'Задачі' }))
+    expect(await screen.findByRole('cell', { name: 'Передзвонити щодо курсу' })).toBeTruthy()
+    expect(screen.getByRole('cell', { name: 'Інтеграція n8n' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Відновити' }))
+    expect(await screen.findByText('«Передзвонити щодо курсу» відновлено.')).toBeTruthy()
+    expect(api.calls.at(-1)).toMatchObject({
+      method: 'restore',
+      entity: 'task',
+      value: trashedTask.id,
+    })
+    await waitFor(() =>
+      expect(screen.queryByRole('cell', { name: 'Передзвонити щодо курсу' })).toBeNull(),
+    )
+  })
+
+  it('без права «Задачі: бачити» вкладки задач нет', async () => {
+    const permissions = fullPermissions()
+    permissions.actions.tasks = []
+    const api = fakeListsApi({}, permissions)
+    await renderAt('/settings/trash', api)
+    expect(await screen.findByRole('tab', { name: 'Угоди' })).toBeTruthy()
+    expect(screen.queryByRole('tab', { name: 'Задачі' })).toBeNull()
+  })
+
   it('клиент API: заметка и файл восстанавливаются и удаляются по пути своей записи', async () => {
     const requests: string[] = []
     const client = createListsApi(async (input, init) => {
@@ -590,10 +627,14 @@ describe('корзина', () => {
     await client.restore('project-1', trashedNote)
     await client.purge('project-1', trashedFile)
     await client.restore('project-1', trashed)
+    await client.restore('project-1', { ...trashed, type: 'task' })
+    await client.purge('project-1', { ...trashed, type: 'task' })
     expect(requests).toEqual([
       `POST /api/v1/deals/${dealId}/notes/${trashedNote.id}/restore`,
       `DELETE /api/v1/contacts/${contactId}/files/${trashedFile.id}/permanent`,
       `POST /api/v1/deals/${trashed.id}/restore`,
+      `POST /api/v1/tasks/${trashed.id}/restore`,
+      `DELETE /api/v1/tasks/${trashed.id}/permanent`,
     ])
   })
 })

@@ -1,7 +1,8 @@
 # API задач /v1 (сессией и ключом) и события task.*
 
 Type: task
-Status: open
+Status: claimed 2026-12-03T01:16Z
+Branch: crm-tasks/04
 Risk: high
 Blocked by: 01, 02, 03
 Source: .scratch/crm-build/issues/09-tasks-epic-scope.md (Ответы владельца (2026-12-02), пункты 3, 10, 11, 12); .scratch/crm-tasks/spec.md («API и события», «Решено без владельца — подтвердить»); .scratch/crm-build/issues/03-automation-api-contract.md

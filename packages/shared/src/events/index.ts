@@ -21,6 +21,7 @@ export const EVENT_ID_PREFIX = 'evt_'
  * Вид факта в `data`:
  * - `uuid` — id записи CRM (сделка, воронка, этап, контакт, причина проигрыша);
  * - `user_or_null` — id пользователя или null (без ответственного — общая очередь);
+ * - `user` — id пользователя (ответственный задачи: у неё он есть всегда);
  * - `placement` — воронка и этап: `{ pipeline_id, stage_id }`;
  * - `text_or_null` — короткая строка (до EVENT_TEXT_MAX_LENGTH символов) или null: например,
  *   форма регистрации; не имя, не телефон и не email;
@@ -33,6 +34,7 @@ export const EVENT_ID_PREFIX = 'evt_'
 export type EventFactKind =
   | 'uuid'
   | 'user_or_null'
+  | 'user'
   | 'placement'
   | 'text_or_null'
   | 'boolean'
@@ -51,9 +53,9 @@ export const EVENT_TEXT_MAX_LENGTH = 2000
 
 /**
  * Тип сущности события. `operation` — операция истории изменений (тикет crm-history/06): у
- * `operation.undone` это откат.
+ * `operation.undone` это откат. `task` — задача (тикет crm-tasks/04).
  */
-export type EventEntity = 'deal' | 'contact' | 'registration' | 'operation'
+export type EventEntity = 'deal' | 'contact' | 'registration' | 'operation' | 'task'
 
 /** Описание типа события в каталоге. */
 export interface EventDefinition {
@@ -177,6 +179,28 @@ export const EVENT_CATALOG = {
       skipped: 'count',
     },
   },
+  'task.created': {
+    entity: 'task',
+    summary:
+      'Создана задача (тикет crm-tasks/04): deal_id — сделка задачи или null, owner_id — ответственный',
+    facts: { task_id: 'uuid', deal_id: 'uuid_or_null', owner_id: 'user' },
+  },
+  'task.updated': {
+    entity: 'task',
+    summary:
+      'Изменены поля задачи (тема, тип, время, ответственный, сделка, люди, заметка…), в том числе задача снова открыта после выполнения; deal_id и owner_id — после изменения',
+    facts: { task_id: 'uuid', deal_id: 'uuid_or_null', owner_id: 'user' },
+  },
+  'task.completed': {
+    entity: 'task',
+    summary: 'Задача отмечена выполненной; результат читайте через API',
+    facts: { task_id: 'uuid', deal_id: 'uuid_or_null', owner_id: 'user' },
+  },
+  'task.deleted': {
+    entity: 'task',
+    summary: 'Задача удалена в корзину проекта',
+    facts: { task_id: 'uuid', deal_id: 'uuid_or_null', owner_id: 'user' },
+  },
 } as const satisfies Record<string, EventDefinition>
 
 export type EventType = keyof typeof EVENT_CATALOG
@@ -224,21 +248,23 @@ type FactValue<K> = K extends 'uuid'
   ? string
   : K extends 'user_or_null'
     ? string | null
-    : K extends 'placement'
-      ? EventPlacement
-      : K extends 'text_or_null'
-        ? string | null
-        : K extends 'boolean'
-          ? boolean
-          : K extends 'uuid_or_null'
-            ? string | null
-            : K extends 'time_or_null'
+    : K extends 'user'
+      ? string
+      : K extends 'placement'
+        ? EventPlacement
+        : K extends 'text_or_null'
+          ? string | null
+          : K extends 'boolean'
+            ? boolean
+            : K extends 'uuid_or_null'
               ? string | null
-              : K extends 'count'
-                ? number
-                : K extends 'operation_kind'
-                  ? EventOperationKind
-                  : never
+              : K extends 'time_or_null'
+                ? string | null
+                : K extends 'count'
+                  ? number
+                  : K extends 'operation_kind'
+                    ? EventOperationKind
+                    : never
 
 /** Факты изменения события `T` — то, что передаёт вызывающий. */
 export type EventFacts<T extends EventType> = {
@@ -319,6 +345,8 @@ function factProblem(kind: EventFactKind, value: unknown, path: string): string 
       return value === null || isUserId(value)
         ? null
         : `${path}: ожидается id пользователя или null`
+    case 'user':
+      return isUserId(value) ? null : `${path}: ожидается id пользователя`
     case 'placement': {
       if (!isObject(value)) return `${path}: ожидается { pipeline_id, stage_id }`
       return (
@@ -431,6 +459,8 @@ function factSchema(kind: EventFactKind): JsonSchema {
       return UUID_SCHEMA
     case 'user_or_null':
       return { type: ['string', 'null'], description: 'id пользователя; null — без ответственного' }
+    case 'user':
+      return { type: 'string', description: 'id пользователя' }
     case 'placement':
       return {
         type: 'object',

@@ -1,0 +1,330 @@
+import {
+  MAX_TASK_NOTE_LENGTH,
+  MAX_TASK_SUBJECT_LENGTH,
+  TASK_BUSY_VALUES,
+  TASK_PRIORITIES,
+  TASK_RESULTS,
+} from '@alpi/shared'
+import { z } from '@hono/zod-openapi'
+import { requirePermission } from '../middleware/permissions.ts'
+import {
+  IdSchema,
+  IsoTimeSchema,
+  jsonBody,
+  jsonContent,
+  keyRoute,
+  PageQuerySchema,
+  pageSchema,
+  pathParams,
+} from '../openapi/openapi.ts'
+
+// Задачи для ключа API и сессии (тикет crm-tasks/04; .scratch/crm-tasks/spec.md, «API и
+// события») в описании OpenAPI. Каждый маршрут — keyRoute (openapi/openapi.ts): отметка
+// «доступно ключу», схема запроса и описание `/api/v1/openapi.json`. Те же маршруты обслуживают
+// сессию apps/web; ошибка схемы — 400 INVALID_TASK с `details.path` (refusalHook), как у сделок.
+//
+// - Дата — YYYY-MM-DD, время — HH:MM, в часовом поясе проекта (`project.timezone`), без пояса в
+//   значении. Без времени — задача на день; задача на несколько дней — разные даты.
+// - Параметр `id` пути — строка: задача с id не в формате UUID отвечает 404.
+// - Примеры — только выдуманные данные.
+
+/** Дата YYYY-MM-DD (существующий день проверяет разбор в tasks.ts). */
+export const DATE = /^\d{4}-\d{2}-\d{2}$/
+/** Время HH:MM, 00:00–23:59. */
+export const TIME = /^(?:[01]\d|2[0-3]):[0-5]\d$/
+/** Наибольшее число людей у задачи. */
+export const MAX_TASK_CONTACTS = 50
+
+export const DONE_FILTERS = ['false', 'true', 'all'] as const
+export const OWNERS_MODES = ['write', 'filter'] as const
+
+const view = requirePermission('tasks', 'view')
+const create = requirePermission('tasks', 'create')
+const edit = requirePermission('tasks', 'edit')
+const remove = requirePermission('tasks', 'delete')
+
+const TAGS = ['Задачи']
+
+// ---- Примеры --------------------------------------------------------------------------------
+
+const EXAMPLE_IDS = {
+  task: '7d3a9e1c-4b2f-4e8a-9c6d-1f0b5a7e3c29',
+  type: '3b8e1d5a-6c2f-4a9e-b7d1-0e5f9a2c4d86',
+  deal: '3f6b2c1e-8a4d-4e7f-9b21-5c0d7e9a1b42',
+  contact: '2e7c9a4b-5f1d-4c8e-a3b6-8d0f1e2c7a95',
+  organization: '8c4f1b6e-3a7d-4e2b-b9c5-0a6d2f8e1c37',
+  apiKey: '1b8d4f6a-2c9e-4a7b-9e3d-6f0a2c8e4b17',
+  owner: 'Xq7tR2mK9vLp4sWb',
+} as const
+
+const TASK_EXAMPLE = {
+  id: EXAMPLE_IDS.task,
+  typeId: EXAMPLE_IDS.type,
+  subject: 'Передзвонити щодо курсу',
+  startDate: '2026-12-10',
+  startTime: '10:00',
+  endDate: '2026-12-10',
+  endTime: '10:30',
+  priority: 'high',
+  busy: 'busy',
+  note: 'Уточнити зручний час занять.',
+  ownerId: EXAMPLE_IDS.owner,
+  dealId: EXAMPLE_IDS.deal,
+  organizationId: null,
+  contactIds: [EXAMPLE_IDS.contact],
+  doneAt: null,
+  doneBy: null,
+  result: null,
+  createdBy: null,
+  createdByApiKeyId: EXAMPLE_IDS.apiKey,
+  createdAt: '2026-12-03T09:00:00.000Z',
+  updatedAt: '2026-12-03T09:00:00.000Z',
+}
+
+// ---- Схемы ----------------------------------------------------------------------------------
+
+const DateValue = z.string().regex(DATE).openapi({ format: 'date', example: '2026-12-10' })
+const TimeValue = z.string().regex(TIME).openapi({ description: 'HH:MM', example: '10:00' })
+const Subject = z.string().max(MAX_TASK_SUBJECT_LENGTH)
+const Note = z.string().max(MAX_TASK_NOTE_LENGTH)
+const OwnerId = z.string().min(1).max(100)
+const ContactIds = z
+  .array(IdSchema)
+  .max(MAX_TASK_CONTACTS)
+  .openapi({
+    description: `Люди задачи — контакты проекта не из корзины, до ${MAX_TASK_CONTACTS}; список заменяется целиком`,
+  })
+
+export const TaskSchema = z
+  .object({
+    id: IdSchema,
+    typeId: IdSchema,
+    subject: z.string(),
+    startDate: z.string().openapi({ format: 'date' }),
+    startTime: z.string().nullable().openapi({ description: 'HH:MM; null — задача на день' }),
+    endDate: z.string().openapi({ format: 'date' }),
+    endTime: z.string().nullable().openapi({ description: 'HH:MM; null — без времени конца' }),
+    priority: z.enum(TASK_PRIORITIES).nullable().openapi({ description: 'null — не задана' }),
+    busy: z.enum(TASK_BUSY_VALUES),
+    note: z.string().nullable(),
+    ownerId: z.string().openapi({ description: 'Ответственный (id пользователя)' }),
+    dealId: IdSchema.nullable(),
+    organizationId: IdSchema.nullable(),
+    contactIds: z.array(IdSchema),
+    doneAt: IsoTimeSchema.nullable().openapi({ description: 'Когда выполнена; null — открыта' }),
+    doneBy: z.string().nullable().openapi({
+      description: 'Кто отметил выполненной (id пользователя); null — ключ API или открыта',
+    }),
+    result: z.enum(TASK_RESULTS).nullable().openapi({ description: 'Результат выполненной' }),
+    createdBy: z
+      .string()
+      .nullable()
+      .openapi({ description: 'Автор-пользователь; null — ключ API' }),
+    createdByApiKeyId: IdSchema.nullable().openapi({ description: 'Автор — ключ API; иначе null' }),
+    createdAt: IsoTimeSchema,
+    updatedAt: IsoTimeSchema,
+  })
+  .openapi('Task')
+
+const TaskOwnerSchema = z
+  .object({ id: z.string(), name: z.string() })
+  .openapi('TaskOwner', { description: 'Участник проекта' })
+
+const ListQuerySchema = PageQuerySchema.extend({
+  from: DateValue.optional().openapi({
+    description: 'Начало периода (включительно): задачи, чей период пересекает период запроса',
+  }),
+  to: DateValue.optional().openapi({ description: 'Конец периода (включительно)' }),
+  owner: OwnerId.optional().openapi({ description: 'id ответственного' }),
+  type: IdSchema.optional().openapi({ description: 'Тип задачи' }),
+  deal: IdSchema.optional().openapi({ description: 'Сделка' }),
+  contact: IdSchema.optional().openapi({ description: 'Человек задачи' }),
+  organization: IdSchema.optional().openapi({ description: 'Организация' }),
+  done: z.enum(DONE_FILTERS).optional().openapi({
+    description: 'false — открытые (по умолчанию), true — выполненные, all — все',
+  }),
+  overdue: z.enum(['true', 'false']).optional().openapi({
+    description:
+      'true — только просроченные открытые (конец задачи прошёл по времени проекта; задача на день — со следующего дня), false — без просроченных',
+  }),
+})
+
+const OwnersQuerySchema = z.object({
+  for: z.enum(OWNERS_MODES).openapi({
+    description:
+      'write — кого можно назначить ответственным (охват записи задач); filter — чьи задачи видны (охват чтения задач)',
+  }),
+})
+
+const CreateBodySchema = z.strictObject({
+  typeId: IdSchema.openapi({ description: 'Тип задачи; архивный — 422 TASK_TYPE_ARCHIVED' }),
+  subject: Subject.nullable().optional().openapi({
+    description: 'Тема; пустая или нет — название типа',
+  }),
+  startDate: DateValue,
+  startTime: TimeValue.nullable().optional(),
+  endDate: DateValue.optional().openapi({ description: 'По умолчанию — startDate' }),
+  endTime: TimeValue.nullable().optional().openapi({ description: 'Только вместе с startTime' }),
+  priority: z.enum(TASK_PRIORITIES).nullable().optional(),
+  busy: z.enum(TASK_BUSY_VALUES).optional().openapi({ description: 'По умолчанию busy' }),
+  note: Note.nullable().optional(),
+  ownerId: OwnerId.optional().openapi({
+    description:
+      'Ответственный — действующий участник проекта в охвате записи задач роли. По умолчанию — сам пользователь; ключу API — обязательно',
+  }),
+  dealId: IdSchema.nullable().optional().openapi({
+    description: 'Сделка в охвате сделок роли (чтение и изменение), иначе 403',
+  }),
+  organizationId: IdSchema.nullable().optional(),
+  contactIds: ContactIds.optional(),
+})
+
+const PatchBodySchema = z.strictObject({
+  typeId: IdSchema.optional(),
+  subject: Subject.nullable().optional(),
+  startDate: DateValue.optional(),
+  startTime: TimeValue.nullable().optional(),
+  endDate: DateValue.optional(),
+  endTime: TimeValue.nullable().optional(),
+  priority: z.enum(TASK_PRIORITIES).nullable().optional(),
+  busy: z.enum(TASK_BUSY_VALUES).optional(),
+  note: Note.nullable().optional(),
+  ownerId: OwnerId.optional().openapi({
+    description: 'Передать задачу: новый ответственный — в охвате записи задач роли',
+  }),
+  dealId: IdSchema.nullable().optional(),
+  organizationId: IdSchema.nullable().optional(),
+  contactIds: ContactIds.optional(),
+})
+
+const CompleteBodySchema = z.strictObject({
+  result: z.enum(TASK_RESULTS).nullable().optional().openapi({
+    description: 'Результат: Підключено, Голосове повідомлення, Не відповідає, Завершено…',
+  }),
+})
+
+const IdParams = pathParams({ id: EXAMPLE_IDS.task })
+
+const taskResponse = (status: 200 | 201, description: string) => ({
+  [status]: { description, content: jsonContent(TaskSchema, TASK_EXAMPLE) },
+})
+
+// ---- Маршруты -------------------------------------------------------------------------------
+
+export const listTasksRoute = keyRoute({
+  method: 'get',
+  path: '/',
+  tags: TAGS,
+  summary: 'Список задач',
+  description:
+    'Задачи в охвате чтения задач роли, без корзины, по началу (дата, время; задача на день — раньше задач со временем того же дня). Курсорная выдача. У ключа с охватом «свои» или «команда» задач нет.',
+  middleware: [view],
+  request: { query: ListQuerySchema },
+  responses: {
+    200: {
+      description: 'Страница задач',
+      content: jsonContent(pageSchema(TaskSchema), { data: [TASK_EXAMPLE], next_cursor: null }),
+    },
+  },
+})
+
+export const taskOwnersRoute = keyRoute({
+  method: 'get',
+  path: '/owners',
+  tags: TAGS,
+  summary: 'Ответственные задач',
+  description:
+    'Действующие участники проекта: `for=write` — кого роль может назначить ответственным, `for=filter` — чьи задачи она видит. Охват — задач, а не сделок.',
+  middleware: [view],
+  request: { query: OwnersQuerySchema },
+  responses: {
+    200: {
+      description: 'Участники по имени',
+      content: jsonContent(z.array(TaskOwnerSchema), [
+        { id: EXAMPLE_IDS.owner, name: 'Тестовий Менеджер' },
+      ]),
+    },
+  },
+})
+
+export const getTaskRoute = keyRoute({
+  method: 'get',
+  path: '/{id}',
+  tags: TAGS,
+  summary: 'Задача',
+  description: 'Задача вне охвата чтения и задача в корзине отвечают 404, как несуществующая.',
+  middleware: [view],
+  request: { params: IdParams },
+  responses: taskResponse(200, 'Задача'),
+})
+
+export const createTaskRoute = keyRoute({
+  method: 'post',
+  path: '/',
+  tags: TAGS,
+  summary: 'Создать задачу',
+  description:
+    'Ответственный вне охвата записи задач и сделка вне охвата сделок — 403 PERMISSION_DENIED (`details.path`); ответственный не действующий участник — 422 OWNER_NOT_MEMBER; организации или человека нет в проекте — 404.',
+  middleware: [create],
+  request: jsonBody(CreateBodySchema, {
+    typeId: EXAMPLE_IDS.type,
+    subject: TASK_EXAMPLE.subject,
+    startDate: '2026-12-10',
+    startTime: '10:00',
+    endTime: '10:30',
+    ownerId: EXAMPLE_IDS.owner,
+    dealId: EXAMPLE_IDS.deal,
+    contactIds: [EXAMPLE_IDS.contact],
+  }),
+  responses: taskResponse(201, 'Задача создана'),
+})
+
+export const patchTaskRoute = keyRoute({
+  method: 'patch',
+  path: '/{id}',
+  tags: TAGS,
+  summary: 'Изменить задачу',
+  description:
+    'Меняются только переданные поля; `contactIds` заменяет людей целиком. Задача в охвате чтения, но не изменения — 403. Передача (`ownerId`) — новый ответственный в охвате записи задач. Выполнение и повторное открытие — свои действия.',
+  middleware: [edit],
+  request: {
+    params: IdParams,
+    ...jsonBody(PatchBodySchema, { startTime: '15:00', endTime: '15:30' }),
+  },
+  responses: taskResponse(200, 'Задача после изменения'),
+})
+
+export const deleteTaskRoute = keyRoute({
+  method: 'delete',
+  path: '/{id}',
+  tags: TAGS,
+  summary: 'Удалить задачу в корзину',
+  description:
+    'Задача уходит в корзину проекта: восстановить или удалить окончательно — на экране «Кошик»; через 30 дней удаляется сама.',
+  middleware: [remove],
+  request: { params: IdParams },
+  responses: { 204: { description: 'Задача в корзине' } },
+})
+
+export const completeTaskRoute = keyRoute({
+  method: 'post',
+  path: '/{id}/complete',
+  tags: TAGS,
+  summary: 'Отметить выполненной',
+  description:
+    'Время выполнения — сейчас. Уже выполненная остаётся как есть; переданный `result` заменяет прежний.',
+  middleware: [edit],
+  request: { params: IdParams, ...jsonBody(CompleteBodySchema, { result: 'connected' }, false) },
+  responses: taskResponse(200, 'Задача после действия'),
+})
+
+export const reopenTaskRoute = keyRoute({
+  method: 'post',
+  path: '/{id}/reopen',
+  tags: TAGS,
+  summary: 'Открыть снова',
+  description: 'Снимает выполнение и результат; событие task.updated. Открытая остаётся как есть.',
+  middleware: [edit],
+  request: { params: IdParams, ...jsonBody(z.strictObject({}), {}, false) },
+  responses: taskResponse(200, 'Задача после действия'),
+})
