@@ -15,3 +15,5 @@ coverage/
 # Сквозной тест Playwright (pnpm e2e): трассировки, снимки, журнал стенда и отчёт
 test-results/
 playwright-report/
+# Выгрузка фильтров Pipedrive (pnpm pipedrive-filters export): имена и email сотрудников
+*.pipedrive-export.json
