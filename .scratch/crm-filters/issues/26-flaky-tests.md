@@ -1,7 +1,8 @@
 # Нестабильные тесты: гонка в catch-up вебхуков и необработанный ECONNREFUSED 127.0.0.1:3000
 
 Type: task
-Status: claimed 2026-12-03T17:36Z
+Status: done 2026-12-03T19:54Z
+PR: #139
 Branch: crm-filters/26
 Risk: high
 Blocked by: —
@@ -60,17 +61,25 @@ PostgreSQL обрывает «догнать», и API отвечает 500. И�
 
 - [ ] Необработанной ошибки `57P01` нет: у пула в `project-isolation.test.ts` есть обработчик ошибок, а соединения закрыты до остановки базы. `pnpm vitest run packages/db/src/project-isolation.test.ts` локально 3 раза — все с кодом 0 и без «unhandled error» в выводе; повторные прогоны (20 раз) — циклом в CI, ссылка на запуск (правило «Локальные прогоны — лёгкие»: машина владельца не тянет долгие локальные прогоны).
   - evidence: test-run pass · `pnpm vitest run packages/db/src/project-isolation.test.ts` exit 0 три раза, «unhandled» в выводе 0 · mac - · a89b4ec04c341ec2ac872cbd34d9b5052c0db328
+  - evidence: review pass · PR #139 · - - · dfab3e42f010d2c885954b119f09286b26f7ea6e
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47166501671 · ci - · dfab3e42f010d2c885954b119f09286b26f7ea6e
 - [ ] Тесты экранов не ходят на `localhost:3000`: `pnpm vitest run apps/web/src/routes/settings/roles-page.test.tsx apps/web/src/routes/settings/task-types-page.test.tsx` — код 0, `ECONNREFUSED` в выводе нет. В логе CI-запуска PR (весь Vitest) строк `ECONNREFUSED` 0.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/settings/roles-page.test.tsx apps/web/src/routes/settings/task-types-page.test.tsx` exit 0, ECONNREFUSED 0 (до исправления 110); `pnpm vitest run --project web` exit 0, ECONNREFUSED 0 (до исправления 615) · mac - · a89b4ec04c341ec2ac872cbd34d9b5052c0db328
+  - evidence: review pass · PR #139 · - - · dfab3e42f010d2c885954b119f09286b26f7ea6e
 - [ ] Гонка «догнать» и доставщика исправлена в коде (единый порядок блокировок или повтор при `40P01`). Тест воспроизводит встречные транзакции детерминированно и красный на коде до исправления (проверено один раз, результат в «Результат»). `pnpm vitest run apps/api/src/webhook-endpoints/catch-up.test.ts` локально 3 раза — все с кодом 0; повторные прогоны (20 раз) — циклом в CI, ссылка на запуск.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/webhook-endpoints/catch-up.test.ts` exit 0 три раза; на deliver.ts до исправления оба теста встречных транзакций красные с 40P01 · mac - · a89b4ec04c341ec2ac872cbd34d9b5052c0db328
+  - evidence: review pass · PR #139 · - - · dfab3e42f010d2c885954b119f09286b26f7ea6e
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47166501671 · ci - · dfab3e42f010d2c885954b119f09286b26f7ea6e
 - [ ] `dangerouslyIgnoreUnhandledErrors` и любое другое глушение необработанных ошибок в конфиге Vitest не используется; конфиги Vitest не изменены.
   - evidence: test-run pass · `git diff --name-only origin/main -- vitest.config.ts apps packages` exit 0, ни одного vitest.config.ts; dangerouslyIgnoreUnhandledErrors в репозитории нет · mac - · a89b4ec04c341ec2ac872cbd34d9b5052c0db328
+  - evidence: review pass · PR #139 · - - · dfab3e42f010d2c885954b119f09286b26f7ea6e
 - [ ] Таймаут `seed.test.ts` на 360 с: причина найдена и исправлена (`pnpm vitest run apps/api/src/cli/seed.test.ts` локально 3 раза с кодом 0; повторные прогоны — циклом в CI, ссылка на запуск), либо в «Результат» записано, что видно (диагностика `pg_stat_activity` или предел циклов в `drain.ts`), и вынесен отдельный тикет.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/cli/seed.test.ts` exit 0 три раза (21 тест, около 33 с) · mac - · a89b4ec04c341ec2ac872cbd34d9b5052c0db328
   - evidence: test-run pass · `pnpm vitest run apps/api/src/cli/seed.test.ts` exit 0 три раза после доработки; в «Результат» записано, что видно, причина вынесена в crm-filters/27 · mac - · f60aded
   - evidence: test-run pass · `pnpm vitest run apps/api/src/cli/seed.test.ts apps/api/src/seed/drain.test.ts` exit 0 (23 теста) после узкого раунда: повтор не останавливает очередь, свежие 450 задач выполнены, повтор один раз за проход; мутанты красные · mac - · 30e71ed
+  - evidence: review pass · PR #139 · - - · dfab3e42f010d2c885954b119f09286b26f7ea6e
 - [ ] CI PR зелёный с первой попытки на последнем коммите (ссылка на запуск).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47185079811 · ci - · dfab3e42f010d2c885954b119f09286b26f7ea6e
 
 ## Результат
 
