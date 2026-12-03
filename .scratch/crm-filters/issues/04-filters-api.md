@@ -1,7 +1,8 @@
 # API /v1/filters: список, один фильтр, создание, изменение, удаление — сессией и ключом; «Обране» и закреплённые
 
 Type: task
-Status: claimed 2026-12-03T17:30Z
+Status: done 2026-12-03T20:01Z
+PR: #146
 Branch: crm-filters/04
 Risk: high
 Blocked by: 01, 02, 25
@@ -50,6 +51,7 @@ Source: решения владельца 2026-12-03 (запрос на эпик
 - [ ] `GET /v1/openapi.json` описывает маршруты фильтров.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/saved-filters/filters.test.ts apps/api/src/http/http.test.ts -t OpenAPI` exit 0 · mac - · 180cda72845ad71a93f67ca5970dac9089aa8b8a
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47188971374 · ci - · a9f783647c268a73ae2cb5d3af6680a3cb073ac8
 
 Проверка: max-review и линза безопасности (`security`) — ключ API, видимость фильтров, права.
 
