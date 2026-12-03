@@ -86,6 +86,7 @@ describe('рабочий запуск API', () => {
     expect([...(seen.trashPurgers?.keys() ?? [])]).toEqual([
       'note',
       'file',
+      'task',
       'deal',
       'contact',
       'organization',

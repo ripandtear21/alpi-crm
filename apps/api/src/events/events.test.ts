@@ -625,6 +625,10 @@ describe('события', () => {
         'deal.won',
         'registration.created',
         'operation.undone',
+        'task.created',
+        'task.updated',
+        'task.completed',
+        'task.deleted',
       ].sort(),
     )
     for (const [type, webhook] of Object.entries(document.webhooks)) {

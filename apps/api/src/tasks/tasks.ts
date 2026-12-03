@@ -1,0 +1,556 @@
+import {
+  can,
+  DEFAULT_TASK_BUSY,
+  type TaskBusy,
+  type TaskPriority,
+  type TaskResult,
+} from '@alpi/shared'
+import { OpenAPIHono } from '@hono/zod-openapi'
+import { sql } from 'kysely'
+import { diffFields, type FieldChange, recordChanges } from '../change-log/record.ts'
+import { type Ctx, fail, ok, refusalHook, refuse, typed } from '../contacts/http.ts'
+import { contactScopePredicate } from '../contacts/scope.ts'
+import { emitTaskEvent } from '../events/task-events.ts'
+import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
+import { listTasks, realDate, type TaskListQuery, taskOwners } from './list.ts'
+import {
+  completeTaskRoute,
+  createTaskRoute,
+  deleteTaskRoute,
+  getTaskRoute,
+  listTasksRoute,
+  type OWNERS_MODES,
+  patchTaskRoute,
+  reopenTaskRoute,
+  taskOwnersRoute,
+} from './openapi.ts'
+import { taskDealLinkAllowed, taskOwnerAllowed } from './scope.ts'
+import {
+  type Result,
+  reloadTask,
+  type TaskContext,
+  type TaskRow,
+  type TaskView,
+  taskContext,
+  taskView,
+  visibleTask,
+  writableTask,
+} from './store.ts'
+
+export type { TaskOwner } from './list.ts'
+export type { TasksErrorCode, TaskView } from './store.ts'
+
+// Задачи проекта (тикет crm-tasks/04; .scratch/crm-tasks/spec.md, «API и события», «Права»):
+// маршруты `/v1/tasks` (снаружи — /api/v1/tasks) — и сессией, и ключом API, одними функциями.
+//
+// - Охват — tasks/scope.ts (тикет 03): вне охвата чтения — 404, как несуществующая; в охвате
+//   чтения, но не записи — 403. Право действия проверяет requirePermission маршрута.
+// - Ответственный — в охвате записи задач (taskOwnerAllowed) и действующий участник проекта:
+//   внешний ключ task_owner_fkey отключённого участника пропускает, поэтому проверка здесь.
+//   Передача (смена ответственного) — это изменение задачи: нужна запись в текущую задачу И
+//   новый ответственный в охвате. У ключа API «себя» нет: ответственного он называет всегда, а с
+//   охватом «свои» или «команда» не видит ни одной задачи и никого не назначает.
+// - Сделка — в охвате сделок (taskDealLinkAllowed); организация и люди — живые записи проекта.
+// - Все проверки — до первой записи: ответ 4xx фиксирует транзакцию запроса
+//   (middleware/project-context.ts), и отказ не должен оставить ни строки, ни события.
+// - Каждое изменение пишется в change_log (`entity_type = 'task'`, автор — пользователь или
+//   ключ) и даёт событие task.* (events/task-events.ts) той же транзакцией; запрос без
+//   изменений не пишет ни того, ни другого.
+// - Корзина — как у заметок: удаление ставит `deleted_at`; восстановить и удалить окончательно
+//   — только сессией, с правами «Кошик». Восстановление события не даёт, как у сделок, а
+//   окончательное удаление не пишется в журнал проекта, как у заметок (решено без владельца —
+//   подтвердить).
+
+/** Поля задачи, изменения которых пишутся в историю, — по порядку. */
+const LOGGED_FIELDS = [
+  'typeId',
+  'subject',
+  'startDate',
+  'startTime',
+  'endDate',
+  'endTime',
+  'priority',
+  'busy',
+  'note',
+  'ownerId',
+  'dealId',
+  'organizationId',
+  'contactIds',
+  'doneAt',
+  'result',
+] as const satisfies readonly (keyof TaskView)[]
+
+const invalid = (path: string) => refuse(400, 'INVALID_TASK', { path })
+
+/** Поля задачи из тела создания или изменения (после схемы openapi.ts). */
+interface TaskInput {
+  typeId?: string
+  subject?: string | null
+  startDate?: string
+  startTime?: string | null
+  endDate?: string
+  endTime?: string | null
+  priority?: TaskPriority | null
+  busy?: TaskBusy
+  note?: string | null
+  ownerId?: string
+  dealId?: string | null
+  organizationId?: string | null
+  contactIds?: string[]
+}
+
+/** Задача после изменения: значения столбцов. */
+interface TaskValues {
+  type_id: string
+  subject: string
+  start_date: string
+  start_time: string | null
+  end_date: string
+  end_time: string | null
+  priority: string | null
+  busy: string
+  note: string | null
+  owner_id: string
+  deal_id: string | null
+  organization_id: string | null
+}
+
+/** Дата `date`, сдвинутая на столько дней, на сколько `to` позже `from`. */
+function shiftDate(date: string, from: string, to: string): string {
+  const delta = Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)
+  return new Date(Date.parse(`${date}T00:00:00Z`) + delta).toISOString().slice(0, 10)
+}
+
+/**
+ * Даты и время задачи: существующие дни, конец не раньше начала, время конца — только с
+ * временем начала. Иначе 400 с полем.
+ */
+function checkPeriod(v: TaskValues): Result<null> {
+  if (!realDate(v.start_date)) return invalid('startDate')
+  if (!realDate(v.end_date)) return invalid('endDate')
+  if (v.end_time !== null && v.start_time === null) return invalid('endTime')
+  if (v.end_date < v.start_date) return invalid('endDate')
+  if (v.end_date === v.start_date && v.end_time !== null && v.end_time < (v.start_time ?? '')) {
+    return invalid('endTime')
+  }
+  return ok(null)
+}
+
+/** Тип задачи проекта: название; архивный — только если он уже стоит у задачи (`current`). */
+async function checkType(
+  ctx: TaskContext,
+  typeId: string,
+  current?: string,
+): Promise<Result<string>> {
+  const type = await ctx.db
+    .selectFrom('task_type')
+    .select(['name', 'archived_at'])
+    .where('id', '=', typeId)
+    .where('project_id', '=', ctx.projectId)
+    .executeTakeFirst()
+  if (!type) return refuse(404, 'TASK_TYPE_NOT_FOUND')
+  if (type.archived_at !== null && typeId !== current) return refuse(422, 'TASK_TYPE_ARCHIVED')
+  return ok(type.name)
+}
+
+/** Новый ответственный: в охвате записи задач роли и действующий участник проекта. */
+async function checkOwner(ctx: TaskContext, ownerId: string): Promise<Result<null>> {
+  if (!taskOwnerAllowed(ctx, ownerId)) return refuse(403, 'PERMISSION_DENIED', { path: 'ownerId' })
+  const member = await ctx.db
+    .selectFrom('project_member')
+    .select('user_id')
+    .where('project_id', '=', ctx.projectId)
+    .where('user_id', '=', ownerId)
+    .where('disabled_at', 'is', null)
+    .executeTakeFirst()
+  return member ? ok(null) : refuse(422, 'OWNER_NOT_MEMBER')
+}
+
+async function checkOrganization(ctx: TaskContext, id: string): Promise<Result<null>> {
+  const row = await ctx.db
+    .selectFrom('organization')
+    .select('id')
+    .where('id', '=', id)
+    .where('project_id', '=', ctx.projectId)
+    .where('deleted_at', 'is', null)
+    .executeTakeFirst()
+  return row ? ok(null) : refuse(404, 'ORGANIZATION_NOT_FOUND')
+}
+
+/**
+ * Новые люди задачи: живые контакты проекта, не слитые, в охвате контактов роли — чтения и
+ * изменения, как привязка контакта к сделке (deals/deals.ts, liveContact 'bind'); без права
+ * «контакты: смотреть» — никого. Контакт вне охвата отвечает так же, как несуществующий: 404 с
+ * его id, — ответ не выдаёт, есть ли такой контакт. Строки блокируются FOR SHARE до конца
+ * транзакции: удаление контакта (FOR UPDATE) подождёт, и задача не встанет на удаляемый контакт.
+ */
+async function checkContacts(ctx: TaskContext, ids: readonly string[]): Promise<Result<null>> {
+  if (ids.length === 0) return ok(null)
+  const { read, write } = ctx.permissions.scopes.contacts
+  const rows = can(ctx.permissions, 'contacts', 'view')
+    ? await ctx.db
+        .selectFrom('contact')
+        .select('id')
+        .where('id', 'in', [...ids])
+        .where('project_id', '=', ctx.projectId)
+        .where('deleted_at', 'is', null)
+        // Слитый контакт скрыт (тикет crm-intake/01): условие охвата отсекает и его.
+        .where((eb) => contactScopePredicate(eb, read, ctx.viewer))
+        .where((eb) => contactScopePredicate(eb, write, ctx.viewer))
+        .orderBy('id')
+        .forShare()
+        .execute()
+    : []
+  const found = new Set(rows.map((r) => r.id))
+  const missing = ids.find((id) => !found.has(id))
+  return missing === undefined ? ok(null) : refuse(404, 'CONTACT_NOT_FOUND', { contactId: missing })
+}
+
+/** id без повторов, по порядку — как их отдаёт ответ (store.ts, contact_ids). */
+const normalizeIds = (ids: readonly string[]) =>
+  [...new Set(ids.map((id) => id.toLowerCase()))].sort()
+
+/**
+ * Проверяет новые значения задачи против прежних (`before`; нет — создание): каждая проверка —
+ * только для того, что меняется. Тема пустая — название типа.
+ */
+async function prepare(
+  ctx: TaskContext,
+  input: TaskInput,
+  before: TaskRow | undefined,
+): Promise<Result<{ values: TaskValues; contactIds: string[] | undefined }>> {
+  const startDate = input.startDate ?? before?.start_date
+  const ownerId = input.ownerId ?? before?.owner_id ?? ctx.actorId
+  // id записей — строчными, как их хранит и отдаёт база: иначе «A» и «a» сравнились бы как разные.
+  const typeId = input.typeId?.toLowerCase() ?? before?.type_id
+  const dealId = input.dealId === undefined ? undefined : (input.dealId?.toLowerCase() ?? null)
+  const organizationId =
+    input.organizationId === undefined ? undefined : (input.organizationId?.toLowerCase() ?? null)
+  if (startDate === undefined) return invalid('startDate')
+  if (typeId === undefined) return invalid('typeId')
+  // У ключа API «себя» нет: ответственного он называет сам.
+  if (ownerId === null) return invalid('ownerId')
+  // Сдвиг начала без конца двигает и конец: длительность задачи сохраняется.
+  const endDate =
+    input.endDate ??
+    (before === undefined ? startDate : shiftDate(before.end_date, before.start_date, startDate))
+  const values: TaskValues = {
+    type_id: typeId,
+    subject: '',
+    start_date: startDate,
+    start_time: input.startTime === undefined ? (before?.start_time ?? null) : input.startTime,
+    end_date: endDate,
+    end_time: input.endTime === undefined ? (before?.end_time ?? null) : input.endTime,
+    priority: input.priority === undefined ? (before?.priority ?? null) : input.priority,
+    busy: input.busy ?? before?.busy ?? DEFAULT_TASK_BUSY,
+    note: input.note === undefined ? (before?.note ?? null) : input.note === '' ? null : input.note,
+    owner_id: ownerId,
+    deal_id: dealId === undefined ? (before?.deal_id ?? null) : dealId,
+    organization_id:
+      organizationId === undefined ? (before?.organization_id ?? null) : organizationId,
+  }
+  const period = checkPeriod(values)
+  if (!period.ok) return period
+  const typeName = await checkType(ctx, typeId, before?.type_id)
+  if (!typeName.ok) return typeName
+  const subject = input.subject === undefined ? before?.subject : input.subject?.trim()
+  values.subject = subject ? subject : typeName.value
+  if (ownerId !== before?.owner_id) {
+    const owner = await checkOwner(ctx, ownerId)
+    if (!owner.ok) return owner
+  }
+  if (values.deal_id !== null && values.deal_id !== before?.deal_id) {
+    if (!(await taskDealLinkAllowed(ctx, values.deal_id))) {
+      return refuse(403, 'PERMISSION_DENIED', { path: 'dealId' })
+    }
+  }
+  if (values.organization_id !== null && values.organization_id !== before?.organization_id) {
+    const organization = await checkOrganization(ctx, values.organization_id)
+    if (!organization.ok) return organization
+  }
+  let contactIds: string[] | undefined
+  if (input.contactIds !== undefined) {
+    const ids = normalizeIds(input.contactIds)
+    const current = before?.contact_ids ?? []
+    if (JSON.stringify(ids) !== JSON.stringify(current)) {
+      // Проверяются только добавленные: уже привязанный человек, который позже ушёл из охвата
+      // роли, не мешает менять задачу (и его можно отвязать).
+      const contacts = await checkContacts(
+        ctx,
+        ids.filter((id) => !current.includes(id)),
+      )
+      if (!contacts.ok) return contacts
+      contactIds = ids
+    }
+  }
+  return ok({ values, contactIds })
+}
+
+/** Люди задачи заменяются целиком: удаление и вставка (migrations/0036_tasks.ts). */
+async function replaceContacts(ctx: TaskContext, taskId: string, ids: readonly string[]) {
+  await ctx.db.deleteFrom('task_contact').where('task_id', '=', taskId).execute()
+  if (ids.length === 0) return
+  await ctx.db
+    .insertInto('task_contact')
+    .values(ids.map((id) => ({ project_id: ctx.projectId, task_id: taskId, contact_id: id })))
+    .execute()
+}
+
+/** После записи: история «было → стало», событие и ответ — задача после изменения. */
+async function finish(
+  ctx: TaskContext,
+  before: TaskRow,
+  kind: 'updated' | 'completed',
+): Promise<TaskView> {
+  const after = await reloadTask(ctx, before.id)
+  const view = taskView(after)
+  await recordChanges(
+    ctx,
+    { type: 'task', id: before.id },
+    diffFields(taskView(before), view, LOGGED_FIELDS),
+  )
+  await emitTaskEvent(ctx, kind, after)
+  return view
+}
+
+// ---- Действия -------------------------------------------------------------------------------
+
+async function createTask(ctx: TaskContext, input: TaskInput): Promise<Result<TaskView>> {
+  const prepared = await prepare(ctx, input, undefined)
+  if (!prepared.ok) return prepared
+  const { values, contactIds } = prepared.value
+  const { id } = await ctx.db
+    .insertInto('task')
+    .values({
+      project_id: ctx.projectId,
+      ...values,
+      created_by: ctx.actorId,
+      api_key_id: ctx.actorApiKeyId,
+    })
+    .returning('id')
+    .executeTakeFirstOrThrow()
+  if (contactIds) await replaceContacts(ctx, id, contactIds)
+  const row = await reloadTask(ctx, id)
+  await emitTaskEvent(ctx, 'created', row)
+  return ok(taskView(row))
+}
+
+async function updateTask(
+  ctx: TaskContext,
+  id: string,
+  input: TaskInput,
+): Promise<Result<TaskView>> {
+  const found = await writableTask(ctx, id)
+  if (!found.ok) return found
+  const before = found.value
+  const prepared = await prepare(ctx, input, before)
+  if (!prepared.ok) return prepared
+  const { values, contactIds } = prepared.value
+  const changed = (Object.keys(values) as (keyof TaskValues)[]).filter(
+    (column) => values[column] !== before[column],
+  )
+  if (changed.length === 0 && contactIds === undefined) return ok(taskView(before))
+  await ctx.db
+    .updateTable('task')
+    .set({ ...Object.fromEntries(changed.map((c) => [c, values[c]])), updated_at: sql`now()` })
+    .where('id', '=', before.id)
+    .execute()
+  if (contactIds) await replaceContacts(ctx, before.id, contactIds)
+  return ok(await finish(ctx, before, 'updated'))
+}
+
+/**
+ * Отметить выполненной: время — сейчас, кто — пользователь (у ключа — null). Уже выполненная
+ * не меняется; переданный другой `result` заменяет прежний — это изменение задачи.
+ */
+async function completeTask(
+  ctx: TaskContext,
+  id: string,
+  result: TaskResult | null | undefined,
+): Promise<Result<TaskView>> {
+  const found = await writableTask(ctx, id)
+  if (!found.ok) return found
+  const before = found.value
+  if (before.done_at !== null) {
+    if (result === undefined || result === before.result) return ok(taskView(before))
+    await ctx.db
+      .updateTable('task')
+      .set({ result, updated_at: sql`now()` })
+      .where('id', '=', before.id)
+      .execute()
+    return ok(await finish(ctx, before, 'updated'))
+  }
+  await ctx.db
+    .updateTable('task')
+    .set({
+      done_at: sql`now()`,
+      done_by: ctx.actorId,
+      result: result ?? null,
+      updated_at: sql`now()`,
+    })
+    .where('id', '=', before.id)
+    .execute()
+  return ok(await finish(ctx, before, 'completed'))
+}
+
+/** Открыть снова: снимает выполнение и результат; событие — task.updated. */
+async function reopenTask(ctx: TaskContext, id: string): Promise<Result<TaskView>> {
+  const found = await writableTask(ctx, id)
+  if (!found.ok) return found
+  const before = found.value
+  if (before.done_at === null) return ok(taskView(before))
+  await ctx.db
+    .updateTable('task')
+    .set({ done_at: null, done_by: null, result: null, updated_at: sql`now()` })
+    .where('id', '=', before.id)
+    .execute()
+  return ok(await finish(ctx, before, 'updated'))
+}
+
+function deletedAtChange(before: Date | string | null, after: Date | string | null): FieldChange {
+  const iso = (value: Date | string | null) =>
+    value === null ? null : new Date(value).toISOString()
+  return { field: 'deletedAt', before: iso(before), after: iso(after) }
+}
+
+/** В корзину: кто положил — пользователь или ключ API; событие task.deleted. */
+async function trashTask(ctx: TaskContext, id: string): Promise<Result<null>> {
+  const found = await writableTask(ctx, id)
+  if (!found.ok) return found
+  const { deleted_at } = await ctx.db
+    .updateTable('task')
+    .set({
+      deleted_at: sql`now()`,
+      deleted_by: ctx.actorId,
+      deleted_by_api_key_id: ctx.actorApiKeyId,
+    })
+    .where('id', '=', found.value.id)
+    .returning('deleted_at')
+    .executeTakeFirstOrThrow()
+  await recordChanges(ctx, { type: 'task', id: found.value.id }, [
+    deletedAtChange(null, deleted_at),
+  ])
+  await emitTaskEvent(ctx, 'deleted', found.value)
+  return ok(null)
+}
+
+/** Из корзины («Кошик», только сессия): задача возвращается как была. */
+async function restoreTask(ctx: TaskContext, id: string): Promise<Result<TaskView>> {
+  const found = await writableTask(ctx, id, 'any')
+  if (!found.ok) return found
+  const row = found.value
+  if (row.deleted_at === null) return refuse(409, 'NOT_IN_TRASH')
+  await ctx.db
+    .updateTable('task')
+    .set({
+      deleted_at: null,
+      deleted_by: null,
+      deleted_by_api_key_id: null,
+      updated_at: sql`now()`,
+    })
+    .where('id', '=', row.id)
+    .execute()
+  await recordChanges(ctx, { type: 'task', id: row.id }, [deletedAtChange(row.deleted_at, null)])
+  return ok(taskView(await reloadTask(ctx, row.id)))
+}
+
+/** Окончательно из корзины: строка уходит вместе с людьми и историей (триггер 0036). */
+async function purgeTask(ctx: TaskContext, id: string): Promise<Result<null>> {
+  const found = await writableTask(ctx, id, 'any')
+  if (!found.ok) return found
+  if (found.value.deleted_at === null) return refuse(409, 'NOT_IN_TRASH')
+  await ctx.db.deleteFrom('task').where('id', '=', found.value.id).execute()
+  return ok(null)
+}
+
+// ---- Маршруты -------------------------------------------------------------------------------
+
+// Тела и строки запроса уже проверены схемой маршрута (openapi.ts), но c.req.valid() отдаёт их
+// здесь как unknown: тип значения указывается явно, по той же схеме.
+
+const respond = <T>(c: Ctx, outcome: Result<T>, status: 200 | 201 = 200) =>
+  outcome.ok ? c.json(outcome.value as object, status) : fail(c, outcome)
+
+const noContent = (c: Ctx, outcome: Result<null>) =>
+  outcome.ok ? c.body(null, 204) : fail(c, outcome)
+
+/**
+ * Маршруты задач: `/v1/tasks`. Открытые ключу — `openapi()` с keyRoute (openapi.ts); их же
+ * вызывает сессия. Восстановление и окончательное удаление — только сессией: ключ получает 403
+ * API_KEY_NOT_ALLOWED. Порядок регистрации — порядок разбора: `owners` — до `/:id`.
+ */
+export function tasksRoutes() {
+  const app = new OpenAPIHono<PermissionsEnv>()
+  const hook = refusalHook('INVALID_TASK')
+  const id = (c: Ctx) => c.req.param('id') ?? ''
+  app.openapi(
+    listTasksRoute,
+    async (c) =>
+      typed(
+        respond(c, await listTasks(await taskContext(c), c.req.valid('query') as TaskListQuery)),
+      ),
+    hook,
+  )
+  app.openapi(
+    taskOwnersRoute,
+    async (c) =>
+      typed(
+        c.json(
+          await taskOwners(
+            await taskContext(c),
+            (c.req.valid('query') as { for: (typeof OWNERS_MODES)[number] }).for,
+          ),
+        ),
+      ),
+    hook,
+  )
+  app.openapi(
+    getTaskRoute,
+    async (c) => {
+      const row = await visibleTask(await taskContext(c), id(c))
+      return typed(row.ok ? c.json<TaskView>(taskView(row.value)) : fail(c, row))
+    },
+    hook,
+  )
+  app.openapi(
+    createTaskRoute,
+    async (c) =>
+      typed(
+        respond(c, await createTask(await taskContext(c), c.req.valid('json') as TaskInput), 201),
+      ),
+    hook,
+  )
+  app.openapi(
+    patchTaskRoute,
+    async (c) =>
+      typed(
+        respond(c, await updateTask(await taskContext(c), id(c), c.req.valid('json') as TaskInput)),
+      ),
+    hook,
+  )
+  app.openapi(
+    deleteTaskRoute,
+    async (c) => typed(noContent(c, await trashTask(await taskContext(c), id(c)))),
+    hook,
+  )
+  app.openapi(
+    completeTaskRoute,
+    async (c) => {
+      const body = (c.req.valid('json') as { result?: TaskResult | null } | undefined) ?? {}
+      return typed(respond(c, await completeTask(await taskContext(c), id(c), body.result)))
+    },
+    hook,
+  )
+  app.openapi(
+    reopenTaskRoute,
+    async (c) => typed(respond(c, await reopenTask(await taskContext(c), id(c)))),
+    hook,
+  )
+  app.post('/:id/restore', requirePermission('trash', 'edit'), async (c) =>
+    respond(c, await restoreTask(await taskContext(c), c.req.param('id'))),
+  )
+  app.delete('/:id/permanent', requirePermission('trash', 'delete'), async (c) =>
+    noContent(c, await purgeTask(await taskContext(c), c.req.param('id'))),
+  )
+  return app
+}

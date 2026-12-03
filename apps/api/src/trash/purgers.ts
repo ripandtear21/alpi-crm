@@ -192,8 +192,27 @@ export function filePurger(storage: FileStorage): TrashPurger {
   }
 }
 
-/** Записи в корзине: сделки, контакты, организации — в этом порядке. */
+/**
+ * Задачи в корзине (тикет crm-tasks/04): строки стираются обычным DELETE роли приложения, люди
+ * задачи — каскадом, история — триггером task_history_purge (migrations/0036_tasks.ts).
+ */
+export const TASK_PURGER: TrashPurger = {
+  async purgeExpired(trx, cutoff) {
+    const rows = await trx
+      .deleteFrom('task')
+      .where('deleted_at', '<', cutoff)
+      .returning('id')
+      .execute()
+    return rows.length
+  },
+}
+
+/**
+ * Записи в корзине: задачи (раньше сделок: окончательно удалённая сделка уносит и свои задачи,
+ * а здесь они считаются своим типом), потом сделки, контакты, организации — в этом порядке.
+ */
 export const TRASH_PURGERS: TrashRegistry = new Map([
+  ['task', TASK_PURGER],
   ['deal', DEAL_PURGER],
   ['contact', CONTACT_PURGER],
   ['organization', ORGANIZATION_PURGER],

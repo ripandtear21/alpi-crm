@@ -14,6 +14,7 @@ import {
 } from '../filters/page.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { PROJECT_TEAMS, resolveViewer } from '../roles/scope.ts'
+import { taskReadPredicate } from '../tasks/scope.ts'
 import type { EntityRef } from '../timeline/entity.ts'
 import type { AttachedType } from './attached.ts'
 import { TRASH_RETENTION_DAYS } from './purge.ts'
@@ -31,8 +32,12 @@ import { TRASH_RETENTION_DAYS } from './purge.ts'
 // корзине (вложения записи из корзины уходят и возвращаются вместе с ней). У каждого — ссылка на
 // запись (`record`). Восстановить и удалить — маршруты записи: `/v1/<раздел>/:id/notes/:noteId/
 // restore` и `…/permanent`, то же у files.
+//
+// Задачи (`type=task`, тикет crm-tasks/04) — по охвату чтения задач роли, название — тема; кто
+// удалил — пользователь или ключ API. Восстановить и удалить — `/v1/tasks/:id/restore` и
+// `…/permanent`.
 
-export const TRASH_TYPES = ['deal', 'contact', 'organization', 'note', 'file'] as const
+export const TRASH_TYPES = ['deal', 'contact', 'organization', 'task', 'note', 'file'] as const
 export type TrashType = (typeof TRASH_TYPES)[number]
 
 type RecordTrashType = Exclude<TrashType, AttachedType>
@@ -41,6 +46,7 @@ const RESOURCE: Record<RecordTrashType, Resource> = {
   deal: 'deals',
   contact: 'contacts',
   organization: 'organizations',
+  task: 'tasks',
 }
 
 /** Запись в корзине. */
@@ -77,7 +83,10 @@ interface Row {
   title: string
   deleted_at: string
   deleted_by: string | null
-  /** Название ключа API, положившего заметку в корзину (тикет crm-history/12); у прочих нет. */
+  /**
+   * Название ключа API, положившего заметку (тикет crm-history/12) или задачу (тикет
+   * crm-tasks/04) в корзину; у прочих нет.
+   */
   deleted_by_key_name?: string | null
   /** Ссылки заметки и файла на запись; у записей их нет. */
   deal_id?: string | null
@@ -226,6 +235,28 @@ async function trashRows(
         .orderBy('organization.id', 'desc')
         .limit(limit + 1)
       if (cursor) query = query.where(afterPosition(key, 'desc', 'organization.id', cursor))
+      return (await query.execute()) as Row[]
+    }
+    case 'task': {
+      const key = timeKey('task.deleted_at')
+      const viewer = await resolveViewer(db, userId, PROJECT_TEAMS)
+      let query = db
+        .selectFrom('task')
+        .select(['task.id', 'task.subject as title', 'task.deleted_by'])
+        .select(key.text.as('deleted_at'))
+        .select(
+          sql<
+            string | null
+          >`(select k.name from api_key k where k.id = task.deleted_by_api_key_id)`.as(
+            'deleted_by_key_name',
+          ),
+        )
+        .where('task.deleted_at', 'is not', null)
+        .where(taskReadPredicate({ permissions, viewer }))
+        .orderBy('task.deleted_at', 'desc')
+        .orderBy('task.id', 'desc')
+        .limit(limit + 1)
+      if (cursor) query = query.where(afterPosition(key, 'desc', 'task.id', cursor))
       return (await query.execute()) as Row[]
     }
     case 'note':

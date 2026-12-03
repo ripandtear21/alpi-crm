@@ -16,9 +16,10 @@ import { type Kysely, sql } from 'kysely'
  * (тикет crm-intake/08); удаляется вместе с регистрацией (триггер миграции 0030). 'note' — правка
  * текста (`text`, с прежним текстом) и удаление в корзину ключом API, возврат из корзины
  * (`deletedAt`; тикет crm-history/12, notes/notes.ts); удаляется вместе с заметкой (триггер
- * миграции 0034). Строки `updatedAt` и `deleted` без текста — от тикета crm-history/05.
+ * миграции 0034). Строки `updatedAt` и `deleted` без текста — от тикета crm-history/05. 'task' —
+ * задача (тикет crm-tasks/04, tasks/tasks.ts); удаляется вместе с задачей (триггер миграции 0036).
  */
-export type ChangeLogEntity = 'contact' | 'organization' | 'deal' | 'registration' | 'note'
+export type ChangeLogEntity = 'contact' | 'organization' | 'deal' | 'registration' | 'note' | 'task'
 
 /**
  * Поле строки истории «запись удалена окончательно» (`false → true`): после такого удаления

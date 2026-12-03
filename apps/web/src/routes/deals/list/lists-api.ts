@@ -129,8 +129,11 @@ export interface BulkStart {
 
 /** Запись с корзиной: сделка, контакт, организация. */
 export type TrashRecordType = 'deal' | 'contact' | 'organization'
-/** Вкладки корзины: записи, а ещё заметки и файлы (тикет crm-history/02). */
-export type TrashType = TrashRecordType | 'note' | 'file'
+/**
+ * Вкладки корзины: записи, задачи (тикет crm-tasks/04), а ещё заметки и файлы (тикет
+ * crm-history/02).
+ */
+export type TrashType = TrashRecordType | 'task' | 'note' | 'file'
 
 export interface TrashItem {
   type: TrashType
@@ -221,10 +224,12 @@ const RECORD_PATH: Record<TrashRecordType, string> = {
 }
 
 /**
- * Путь записи корзины в `/api/v1`: у записи — `/deals/<id>`; у заметки и файла — внутри их
- * записи, `/deals/<id записи>/notes/<id>` (маршруты API заметок и файлов, тикет crm-history/02).
+ * Путь записи корзины в `/api/v1`: у записи — `/deals/<id>`, у задачи — `/tasks/<id>`; у заметки
+ * и файла — внутри их записи, `/deals/<id записи>/notes/<id>` (маршруты API заметок и файлов,
+ * тикет crm-history/02).
  */
 export function trashItemPath(item: TrashItem): string {
+  if (item.type === 'task') return `/tasks/${item.id}`
   if (item.type !== 'note' && item.type !== 'file') return `${RECORD_PATH[item.type]}/${item.id}`
   if (!item.record) throw new Error(`у ${item.type} ${item.id} в корзине нет записи`)
   const kind = item.type === 'note' ? 'notes' : 'files'

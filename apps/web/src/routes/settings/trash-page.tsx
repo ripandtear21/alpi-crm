@@ -32,11 +32,14 @@ import '../deals/list/lists.css'
 // видаляти»). Охват роли соблюдает сервер; кнопки без права скрыты. Через 30 дней запись
 // удаляется сама — колонка «Остаточне видалення» показывает когда.
 //
+// Задачи (тикет crm-tasks/04) — своя вкладка «Задачі»: видна с правом «Задачі: бачити»;
+// восстановление и окончательное удаление — `/v1/tasks/:id/restore` и `…/permanent`.
+//
 // Заметки и файлы (тикет crm-history/02; в корзину их кладёт только откат операции) — свои
 // вкладки со ссылкой на запись, к которой они относятся. Вкладки видны, если роль видит хотя бы
 // один вид записей; какие именно заметки и файлы показать, решает сервер по их записи.
 
-const TYPES: TrashType[] = ['deal', 'contact', 'organization', 'note', 'file']
+const TYPES: TrashType[] = ['deal', 'contact', 'organization', 'task', 'note', 'file']
 
 const RESOURCE_OF = {
   deal: 'deals',
@@ -92,9 +95,11 @@ function TrashBody({ api, projectId }: { api: ListsApi; projectId: string }) {
     )
   }
   const sees = (type: TrashRecordType) => can(permissions, RESOURCE_OF[type], 'view')
-  const visible = TYPES.filter((type) =>
-    type === 'note' || type === 'file' ? RECORD_TYPES.some(sees) : sees(type),
-  )
+  const visible = TYPES.filter((type) => {
+    if (type === 'note' || type === 'file') return RECORD_TYPES.some(sees)
+    if (type === 'task') return can(permissions, 'tasks', 'view')
+    return sees(type)
+  })
   return (
     <section>
       <h1>{t('trash.title')}</h1>
