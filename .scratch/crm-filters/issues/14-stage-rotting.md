@@ -28,11 +28,23 @@ Source: решения владельца 2026-12-03 (ответ на вопро
 ## Done when
 
 - [ ] Тест API: `rottingDays` 7 сохраняется и отдаётся, `null` выключает, 0 и 4000 — `400`; без права `pipelines: edit` — `403`; запись в журнале.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipelines/pipelines.test.ts apps/api/src/deals/board.test.ts` exit 0 · mac - · e6f1ce74d3a443b5ff3866193e2f89a5c8a011bb
 - [ ] Тест выдачи: открытая сделка этапа со сроком 7 днів, не обновлённая 8 дней, — `rottenSince` задан; обновлённая вчера, выигранная и сделка этапа без срока — `null`; результат совпадает с фильтром «Час оновлення раніше за час неактивності» на тех же данных.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipelines/pipelines.test.ts apps/api/src/deals/board.test.ts` exit 0 · mac - · e6f1ce74d3a443b5ff3866193e2f89a5c8a011bb
 - [ ] Тест экрана воронок: поле «Неактивна (днів)» сохраняет и выключает срок.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/settings/pipelines-page.test.tsx apps/web/src/routes/deals/kanban-page.test.tsx apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · e6f1ce74d3a443b5ff3866193e2f89a5c8a011bb
 - [ ] Тест выдачи: застоявшаяся сделка после заметки (триггер тикета 21) — `rottenSince` равен `null`.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipelines/pipelines.test.ts apps/api/src/deals/board.test.ts` exit 0 · mac - · e6f1ce74d3a443b5ff3866193e2f89a5c8a011bb
 - [ ] Тест канбана: у застоявшейся карточки красная отметка и подсказка «Неактивна 8 днів»; у остальных нет.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/settings/pipelines-page.test.tsx apps/web/src/routes/deals/kanban-page.test.tsx apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · e6f1ce74d3a443b5ff3866193e2f89a5c8a011bb
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/settings/pipelines-page.test.tsx apps/web/src/routes/deals/kanban-page.test.tsx apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · e6f1ce74d3a443b5ff3866193e2f89a5c8a011bb
 - [ ] `pnpm verify` зелёный.
 
 ## Результат
+
+- **API этапа.** `PUT /v1/pipelines/:id/stages/:stageId` принимает `name` и `rottingDays`, каждое по отдельности (`updateStage`, `apps/api/src/pipelines/pipelines.ts:366`). `rottingDays` — целое 1…3650 (`isStageRottingDays` из `packages/shared/src/saved-filters/index.ts`) или `null`; иначе 400 `INVALID_INPUT` по `rottingDays`. Пустое тело — 400, как раньше. В журнал `stage.updated` попадают только изменившиеся поля. Этапы в `GET /v1/pipelines` и `GET /v1/pipelines/:id/stages` отдают `rottingDays`.
+- **Выдача доски.** У сделки `updatedAt` и `rottenSince`; `rottenSince` считает `dealRottenSinceSql` тикета 13 — то же выражение, что у фильтра «час неактивності» (`apps/api/src/deals/board.ts`, `listDealsPage`).
+- **Экран воронок и канбан.** У этапа форма «Неактивна (днів)» с переключателем «вимкнено». Застоявшаяся карточка на канбане — красная полоса слева и красная точка с подсказкой «Неактивна N днів» (`RottenMark`, `apps/web/src/routes/deals/kanban-page.tsx:964`).
+- **Решено без владельца — подтвердить (оркестратор, 2026-12-04): число N в подсказке.** N — целые сутки от `updatedAt` до текущего момента: канбан не знает срока этапа. Пункт 4 тикета считает N как «дни с `rottenSince` плюс срок этапа». Это то же число, кроме расхождения не больше чем на час на переходе на летнее или зимнее время.
+- **Решено без владельца — подтвердить (оркестратор, 2026-12-04): тип этапа.** `rottingDays` добавлен расширением типа в apps/api (`StageView`, `apps/api/src/pipelines/pipelines.ts:63`) и apps/web (`SettingsStage`, `apps/web/src/routes/settings/pipelines-api.ts:20`). Общий тип `StageSummary` в `packages/shared/src/pipelines.ts` не тронут. Долг на отдельный тикет: добавить в `StageSummary` поле `rottingDays` вместе с подставными данными, которые его строят.
