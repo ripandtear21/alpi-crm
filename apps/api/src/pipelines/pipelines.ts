@@ -45,10 +45,32 @@ interface StageRow {
   pipeline_id: string
   name: string
   position: number
+  rotting_days: number | null
 }
 
-function stageSummary(row: StageRow): StageSummary {
-  return { id: row.id, pipelineId: row.pipeline_id, name: row.name, position: row.position }
+/**
+ * Этап в ответах воронок: вдобавок к StageSummary — срок неактивности «Неактивна (днів)»
+ * (тикет crm-filters/14): через сколько дней без обновления открытая сделка этапа застоялась;
+ * null — выключено.
+ */
+export interface StageView extends StageSummary {
+  rottingDays: number | null
+}
+
+/** Воронка в ответах `/v1/pipelines`: этапы со сроком неактивности. */
+export interface PipelineView extends Omit<PipelineSummary, 'stages'> {
+  stages: StageView[]
+}
+
+function stageSummary(row: StageRow): StageView {
+  return {
+    id: row.id,
+    pipelineId: row.pipeline_id,
+    name: row.name,
+    position: row.position,
+    // Не сделано: тикет crm-filters/14 — красные тесты ждут реализации.
+    rottingDays: null,
+  }
 }
 
 /** Действующие (не удалённые) этапы воронок `pipelineIds` по порядку. */
@@ -56,7 +78,7 @@ async function liveStages(db: Kysely<Database>, pipelineIds: string[]): Promise<
   if (pipelineIds.length === 0) return []
   return db
     .selectFrom('stage')
-    .select(['id', 'pipeline_id', 'name', 'position'])
+    .select(['id', 'pipeline_id', 'name', 'position', 'rotting_days'])
     .where('pipeline_id', 'in', pipelineIds)
     .where('deleted_at', 'is', null)
     .orderBy('position')
@@ -69,7 +91,7 @@ async function liveStages(db: Kysely<Database>, pipelineIds: string[]): Promise<
 export async function listPipelines(
   db: Kysely<Database>,
   pipelineId?: string,
-): Promise<PipelineSummary[]> {
+): Promise<PipelineView[]> {
   let query = db
     .selectFrom('pipeline')
     .select(['id', 'code', 'name', 'position', 'is_upsell', 'archived_at'])
@@ -93,7 +115,7 @@ export async function listPipelines(
   }))
 }
 
-async function pipelineSummary(db: Kysely<Database>, id: string): Promise<PipelineSummary> {
+async function pipelineSummary(db: Kysely<Database>, id: string): Promise<PipelineView> {
   const [pipeline] = await listPipelines(db, id)
   if (!pipeline) throw new Error('воронка пропала в той же транзакции')
   return pipeline
@@ -119,7 +141,7 @@ async function lockStage(
   if (!UUID.test(stageId)) return undefined
   return db
     .selectFrom('stage')
-    .select(['id', 'pipeline_id', 'name', 'position'])
+    .select(['id', 'pipeline_id', 'name', 'position', 'rotting_days'])
     .where('id', '=', stageId)
     .where('pipeline_id', '=', pipelineId)
     .where('deleted_at', 'is', null)
@@ -213,7 +235,7 @@ async function createPipeline(c: Ctx) {
     entity: { type: 'pipeline', id },
     details: { after: { name, code, isUpsell } },
   })
-  return c.json<PipelineSummary>(await pipelineSummary(db, id), 201)
+  return c.json<PipelineView>(await pipelineSummary(db, id), 201)
 }
 
 async function updatePipeline(c: Ctx) {
@@ -268,7 +290,7 @@ async function updatePipeline(c: Ctx) {
       details: { name: change.name ?? pipeline.name, before, after },
     })
   }
-  return c.json<PipelineSummary>(await pipelineSummary(db, pipeline.id))
+  return c.json<PipelineView>(await pipelineSummary(db, pipeline.id))
 }
 
 async function reorderPipelines(c: Ctx) {
@@ -292,7 +314,7 @@ async function reorderPipelines(c: Ctx) {
     return fail(c, 400, 'INVALID_ORDER')
   }
   await recordInRequest(c, { action: 'pipeline.reordered', details: { after: { ids } } })
-  return c.json<PipelineSummary[]>(await listPipelines(db))
+  return c.json<PipelineView[]>(await listPipelines(db))
 }
 
 async function listStages(c: Ctx) {
@@ -302,7 +324,7 @@ async function listStages(c: Ctx) {
     UUID.test(id) &&
     (await db.selectFrom('pipeline').select('id').where('id', '=', id).executeTakeFirst())
   if (!exists) return fail(c, 404, 'NOT_FOUND')
-  return c.json<StageSummary[]>((await liveStages(db, [id])).map(stageSummary))
+  return c.json<StageView[]>((await liveStages(db, [id])).map(stageSummary))
 }
 
 async function createStage(c: Ctx) {
@@ -320,14 +342,14 @@ async function createStage(c: Ctx) {
       position: await nextPosition(db, 'stage', pipeline.id),
       created_by: c.get('session').user.id,
     })
-    .returning(['id', 'pipeline_id', 'name', 'position'])
+    .returning(['id', 'pipeline_id', 'name', 'position', 'rotting_days'])
     .executeTakeFirstOrThrow()
   await recordInRequest(c, {
     action: 'stage.created',
     entity: { type: 'stage', id: row.id },
     details: { pipeline: pipeline.name, after: { name } },
   })
-  return c.json<StageSummary>(stageSummary(row), 201)
+  return c.json<StageView>(stageSummary(row), 201)
 }
 
 async function updateStage(c: Ctx) {
@@ -349,7 +371,7 @@ async function updateStage(c: Ctx) {
       details: { pipeline: pipeline.name, before: { name: stage.name }, after: { name } },
     })
   }
-  return c.json<StageSummary>(stageSummary({ ...stage, name }))
+  return c.json<StageView>(stageSummary({ ...stage, name }))
 }
 
 async function reorderStages(c: Ctx) {
@@ -380,7 +402,7 @@ async function reorderStages(c: Ctx) {
     entity: { type: 'pipeline', id: pipeline.id },
     details: { pipeline: pipeline.name, after: { ids } },
   })
-  return c.json<StageSummary[]>((await liveStages(db, [pipeline.id])).map(stageSummary))
+  return c.json<StageView[]>((await liveStages(db, [pipeline.id])).map(stageSummary))
 }
 
 async function deleteStage(c: Ctx, stageDeals: StageDealsChecker) {
@@ -417,7 +439,7 @@ async function deleteStage(c: Ctx, stageDeals: StageDealsChecker) {
 export function pipelinesRoutes({ stageDeals }: { stageDeals: StageDealsChecker }) {
   const app = new OpenAPIHono<PermissionsEnv>()
   app.openapi(listPipelinesRoute, async (c) =>
-    c.json<PipelineSummary[], 200>(await listPipelines(c.get('db')), 200),
+    c.json<PipelineView[], 200>(await listPipelines(c.get('db')), 200),
   )
   app.openapi(listStagesRoute, (c) => listStages(c) as never)
   return (

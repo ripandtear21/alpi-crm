@@ -111,6 +111,18 @@ export interface BoardDeal {
   custom: CustomValues
   /** Метка следующей задачи (deals/next-task.ts); у выигранной и проигранной — null. */
   nextTask: NextTask | null
+  /**
+   * «Час оновлення» — момент последней активности (заметка, файл, выполненная задача, правка;
+   * тикет crm-filters/21).
+   */
+  updatedAt: string
+  /**
+   * Момент, с которого сделка застоялась (тикет crm-filters/14, отметка канбана): «Час
+   * оновлення» плюс срок неактивности этапа; null — у этапа нет срока, сделка не открыта или
+   * ещё не застоялась. Тот же расчёт, что у фильтра «час неактивності» (filters/custom.ts,
+   * dealRottenSinceSql).
+   */
+  rottenSince: string | null
 }
 
 /** Страница выдачи `/api/v1` (packages/shared, Page). */
@@ -457,6 +469,7 @@ export async function listDealsPage(
       'deal.lost_at',
       'deal.archived_at',
       'deal.custom',
+      'deal.updated_at',
     ])
     .select(timeKey('deal.stage_changed_at').text.as('stage_changed_at'))
     .select(key.text.as('sort_value'))
@@ -557,6 +570,9 @@ export async function listDealsPage(
       archivedAt: isoOrNull(row.archived_at),
       custom: custom[index] ?? {},
       nextTask: nextTasks.get(row.id) ?? null,
+      updatedAt: new Date(row.updated_at).toISOString(),
+      // Не сделано: тикет crm-filters/14 — красные тесты ждут реализации.
+      rottenSince: null,
     })),
     next_cursor: nextCursor,
   }

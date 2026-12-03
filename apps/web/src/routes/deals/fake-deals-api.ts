@@ -80,6 +80,8 @@ export function fakeDeal(fields: Partial<BoardDeal> = {}): BoardDeal {
     contactName: 'Ірина Вигадана',
     stageChangedAt: '2026-11-20T10:00:00.000000Z',
     nextTask: { state: 'none' },
+    updatedAt: '2026-11-20T10:00:00.000Z',
+    rottenSince: null,
     ...fields,
   }
 }

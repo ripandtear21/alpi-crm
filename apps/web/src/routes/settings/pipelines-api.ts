@@ -13,6 +13,19 @@ import { RolesApiError } from './roles-api.ts'
 // apps/api/src/lost-reasons/lost-reasons.ts): `/api/v1/...`, все — в контексте проекта.
 // Отказ — RolesApiError с кодом ответа, как у остальных экранов настроек.
 
+/**
+ * Этап на экране воронок: вдобавок к StageSummary — срок неактивности «Неактивна (днів)»
+ * (тикет crm-filters/14, apps/api/src/pipelines/pipelines.ts, StageView); null — выключено.
+ */
+export interface SettingsStage extends StageSummary {
+  rottingDays: number | null
+}
+
+/** Воронка экрана воронок: этапы со сроком неактивности. */
+export interface SettingsPipeline extends Omit<PipelineSummary, 'stages'> {
+  stages: SettingsStage[]
+}
+
 export interface PipelineInput {
   name: string
   code: string
@@ -33,18 +46,25 @@ export interface DirectoryChange {
 }
 
 export interface PipelinesApi {
-  list(projectId: string): Promise<PipelineSummary[]>
-  create(projectId: string, input: PipelineInput): Promise<PipelineSummary>
-  update(projectId: string, pipelineId: string, change: PipelineChange): Promise<PipelineSummary>
-  reorder(projectId: string, ids: string[]): Promise<PipelineSummary[]>
-  createStage(projectId: string, pipelineId: string, name: string): Promise<StageSummary>
+  list(projectId: string): Promise<SettingsPipeline[]>
+  create(projectId: string, input: PipelineInput): Promise<SettingsPipeline>
+  update(projectId: string, pipelineId: string, change: PipelineChange): Promise<SettingsPipeline>
+  reorder(projectId: string, ids: string[]): Promise<SettingsPipeline[]>
+  createStage(projectId: string, pipelineId: string, name: string): Promise<SettingsStage>
   renameStage(
     projectId: string,
     pipelineId: string,
     stageId: string,
     name: string,
-  ): Promise<StageSummary>
-  reorderStages(projectId: string, pipelineId: string, ids: string[]): Promise<StageSummary[]>
+  ): Promise<SettingsStage>
+  /** Срок неактивности этапа: 1…3650 дней; null — выключить. */
+  setStageRotting(
+    projectId: string,
+    pipelineId: string,
+    stageId: string,
+    rottingDays: number | null,
+  ): Promise<SettingsStage>
+  reorderStages(projectId: string, pipelineId: string, ids: string[]): Promise<SettingsStage[]>
   removeStage(projectId: string, pipelineId: string, stageId: string): Promise<void>
   /** Пользовательские поля сделки, видимые пользователю, без архивных (тикет crm-fields/07). */
   dealFields(projectId: string): Promise<FieldDefinitionSummary[]>
@@ -107,6 +127,8 @@ export function createPipelinesApi(
       send(projectId, 'POST', stages(pipelineId), { name }),
     renameStage: (projectId, pipelineId, stageId, name) =>
       send(projectId, 'PUT', `${stages(pipelineId)}/${stageId}`, { name }),
+    setStageRotting: (projectId, pipelineId, stageId, rottingDays) =>
+      send(projectId, 'PUT', `${stages(pipelineId)}/${stageId}`, { rottingDays }),
     reorderStages: (projectId, pipelineId, ids) =>
       send(projectId, 'PUT', `${stages(pipelineId)}/order`, { ids }),
     removeStage: (projectId, pipelineId, stageId) =>

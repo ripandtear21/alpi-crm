@@ -1,7 +1,8 @@
 # Срок неактивности этапа «Неактивна (днів)» и отметка застоявшейся сделки на канбане
 
 Type: task
-Status: open
+Status: claimed 2026-12-03T22:53Z
+Branch: crm-filters/14
 Blocked by: 01, 05, 12, 13, 21
 Source: решения владельца 2026-12-03 (ответ на вопросы спецификации 2 — настройка этапа «Неактивна (днів)» и отметка на канбане как в Pipedrive); .scratch/crm-filters/spec.md («Срок неактивности этапа»); docs/research/pipedrive-filters.md («„Застоявшиеся“ и „Старше трёх месяцев“»); docs/research/pipedrive.md:130 (rotting в Pipedrive); после 05 и 12 — они правят `board.ts` и `kanban-page.tsx`; после 21 — заметка, файл и выполненная задача обновляют `deal.updated_at`, как в Pipedrive (spec.md, ответ 8)
 
