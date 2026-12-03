@@ -1,5 +1,5 @@
 import type { TaskBusy } from '@alpi/shared'
-import { type CSSProperties, type ReactNode, useEffect, useRef } from 'react'
+import { type CSSProperties, type DragEvent, type ReactNode, useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { cx } from '../../ui/cx.ts'
 import './day-column.css'
@@ -88,8 +88,82 @@ function timeText(task: DayColumnTask): string {
   return task.endTime ? `${task.startTime}–${task.endTime}` : (task.startTime ?? '')
 }
 
-export function DayColumn({ date, tasks, highlightId, label, loading = false }: DayColumnProps) {
+/** Ячейки сетки календаря — по полчаса: начало HH:MM. */
+const SLOT_MINUTES = 30
+const SLOTS = Array.from({ length: DAY_MINUTES / SLOT_MINUTES }, (_, index) => {
+  const minutes = index * SLOT_MINUTES
+  return `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`
+})
+
+/** Перетаскивают задачу календаря: можно бросать (id прочитается только в drop). */
+export function carriesTask(event: DragEvent<HTMLElement>): boolean {
+  return Array.from(event.dataTransfer.types).includes(TASK_DRAG_TYPE)
+}
+
+/** Начало полчаса под указателем: ячейка `data-time` или доля высоты сетки. */
+function dropTime(event: DragEvent<HTMLElement>): string | null {
+  const cell = (event.target as HTMLElement).closest<HTMLElement>('[data-time]')
+  if (cell?.dataset.time) return cell.dataset.time
+  const box = event.currentTarget.getBoundingClientRect()
+  if (box.height <= 0) return null
+  const share = Math.min(Math.max((event.clientY - box.top) / box.height, 0), 0.9999)
+  return SLOTS[Math.floor(share * SLOTS.length)] ?? null
+}
+
+/**
+ * Задача, которую можно открыть и перетащить. Без права (`canDrag`) задача не тащится: нет
+ * `draggable`, а начатое всё же перетаскивание отменяется и не несёт id. Её берёт и месяц.
+ */
+export function DraggableTask({
+  task,
+  actions,
+  className,
+  style,
+  current = false,
+  children,
+}: {
+  task: DayColumnTask
+  actions: Pick<DayColumnActions, 'canDrag' | 'onOpen'>
+  className: string
+  style?: CSSProperties
+  current?: boolean
+  children: ReactNode
+}) {
+  const movable = actions.canDrag(task)
+  return (
+    <li
+      className={cx(className, movable && 'day-column__task--movable')}
+      style={style}
+      aria-current={current ? 'true' : undefined}
+      draggable={movable}
+      onDragStart={(event) => {
+        if (!movable) {
+          event.preventDefault()
+          return
+        }
+        event.dataTransfer.setData(TASK_DRAG_TYPE, task.id)
+        event.dataTransfer.effectAllowed = 'move'
+      }}
+    >
+      <button type="button" className="day-column__open" onClick={() => actions.onOpen(task.id)}>
+        {children}
+      </button>
+    </li>
+  )
+}
+
+export function DayColumn({
+  date,
+  tasks,
+  highlightId,
+  label,
+  loading = false,
+  heading,
+  showHours = true,
+  actions,
+}: DayColumnProps) {
   const { t } = useTranslation('tasks')
+  const { t: tc } = useTranslation('calendar')
   const grid = useRef<HTMLDivElement>(null)
   const allDay = tasks.filter(isAllDay)
   const timed = tasks
@@ -110,45 +184,130 @@ export function DayColumn({ date, tasks, highlightId, label, loading = false }: 
       task.id === highlightId && 'day-column__task--current',
     )
 
+  /** Сетка или строка «без часу» принимает задачу. */
+  const dropProps = (time: (event: DragEvent<HTMLElement>) => string | null | undefined) =>
+    actions
+      ? {
+          onDragOver: (event: DragEvent<HTMLElement>) => {
+            if (!carriesTask(event)) return
+            event.preventDefault()
+            event.dataTransfer.dropEffect = 'move'
+          },
+          onDrop: (event: DragEvent<HTMLElement>) => {
+            const taskId = event.dataTransfer.getData(TASK_DRAG_TYPE)
+            if (!taskId) return
+            event.preventDefault()
+            const at = time(event)
+            if (at !== undefined) actions.onDrop(taskId, date, at)
+          },
+        }
+      : {}
+
   return (
-    <section className="day-column" aria-label={label} aria-busy={loading} data-date={date}>
-      <ul className="day-column__all-day" aria-label={t('day.allDay')}>
-        {allDay.map((task) => (
-          <li
-            key={task.id}
-            className={itemClass(task)}
-            aria-current={task.id === highlightId ? 'true' : undefined}
-          >
-            {task.subject}
-          </li>
-        ))}
-      </ul>
-      <div className="day-column__grid" ref={grid}>
-        <div className="day-column__hours" aria-hidden="true">
-          {HOURS.map((hour) => (
-            <span key={hour} className="day-column__hour">
-              {`${String(hour).padStart(2, '0')}:00`}
-            </span>
-          ))}
-        </div>
-        <ul className="day-column__timed" aria-label={t('day.timed')}>
-          {timed.map((task) => (
+    <section
+      className={cx('day-column', !showHours && 'day-column--no-hours')}
+      aria-label={label}
+      aria-busy={loading}
+      data-date={date}
+    >
+      {heading !== undefined && <div className="day-column__heading">{heading}</div>}
+      <ul
+        className={cx('day-column__all-day', actions && 'day-column__all-day--target')}
+        aria-label={t('day.allDay')}
+        {...dropProps(() => null)}
+      >
+        {allDay.map((task) =>
+          actions ? (
+            <DraggableTask
+              key={task.id}
+              task={task}
+              actions={actions}
+              className={itemClass(task)}
+              current={task.id === highlightId}
+            >
+              {task.subject}
+            </DraggableTask>
+          ) : (
             <li
               key={task.id}
-              className={cx(itemClass(task), 'day-column__block')}
-              style={blockStyle(task)}
+              className={itemClass(task)}
               aria-current={task.id === highlightId ? 'true' : undefined}
             >
-              <span className="day-column__time">{timeText(task)}</span> {task.subject}
+              {task.subject}
             </li>
-          ))}
-        </ul>
+          ),
+        )}
+      </ul>
+      <div className="day-column__grid" ref={grid}>
+        {showHours && (
+          <div className="day-column__hours" aria-hidden="true">
+            {HOURS.map((hour) => (
+              <span key={hour} className="day-column__hour">
+                {`${String(hour).padStart(2, '0')}:00`}
+              </span>
+            ))}
+          </div>
+        )}
+        {/* Полоса задач: снизу — ячейки по полчаса (клик и перетаскивание), сверху — блоки. */}
+        <div className="day-column__lane" {...dropProps((event) => dropTime(event) ?? undefined)}>
+          {actions && (
+            <div className="day-column__slots">
+              {SLOTS.map((time) =>
+                actions.onCreate ? (
+                  <button
+                    key={time}
+                    type="button"
+                    tabIndex={-1}
+                    className="day-column__slot"
+                    data-time={time}
+                    aria-label={tc('slot', { date: label, time })}
+                    onClick={() => actions.onCreate?.(date, time)}
+                  />
+                ) : (
+                  <div key={time} className="day-column__slot" data-time={time} />
+                ),
+              )}
+            </div>
+          )}
+          <ul className="day-column__timed" aria-label={t('day.timed')}>
+            {timed.map((task) => {
+              const content = (
+                <>
+                  <span className="day-column__time">{timeText(task)}</span> {task.subject}
+                </>
+              )
+              return actions ? (
+                <DraggableTask
+                  key={task.id}
+                  task={task}
+                  actions={actions}
+                  className={cx(itemClass(task), 'day-column__block')}
+                  style={blockStyle(task)}
+                  current={task.id === highlightId}
+                >
+                  {content}
+                </DraggableTask>
+              ) : (
+                <li
+                  key={task.id}
+                  className={cx(itemClass(task), 'day-column__block')}
+                  style={blockStyle(task)}
+                  aria-current={task.id === highlightId ? 'true' : undefined}
+                >
+                  {content}
+                </li>
+              )
+            })}
+          </ul>
+        </div>
       </div>
-      {loading ? (
-        <p className="day-column__note">{t('day.loading')}</p>
-      ) : (
-        tasks.length === 0 && <p className="day-column__note">{t('day.empty')}</p>
-      )}
+      {/* Календарь показывает загрузку и пустой период один раз на экран, не в каждом дне. */}
+      {!actions &&
+        (loading ? (
+          <p className="day-column__note">{t('day.loading')}</p>
+        ) : (
+          tasks.length === 0 && <p className="day-column__note">{t('day.empty')}</p>
+        ))}
     </section>
   )
 }

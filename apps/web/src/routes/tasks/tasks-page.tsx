@@ -7,13 +7,13 @@ import {
 } from '@tanstack/react-query'
 import { type ReactNode, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { projectQueryKey } from '../../components/project-switcher/current-project.tsx'
+import { projectHref, projectQueryKey } from '../../components/project-switcher/current-project.tsx'
 import { TaskDialog } from '../../components/task-form/task-dialog.tsx'
 import { useTaskErrorText } from '../../components/task-form/task-errors.ts'
 import type { Task, TaskLinkKind } from '../../components/task-form/tasks-api.ts'
 import { tasksQueryKey, useTasksApi } from '../../components/task-form/tasks-api-context.tsx'
 import { useCompleteTask } from '../../components/task-form/use-complete-task.ts'
-import { Button } from '../../ui/button.tsx'
+import { Button, buttonClass } from '../../ui/button.tsx'
 import { Checkbox } from '../../ui/checkbox.tsx'
 import { cx } from '../../ui/cx.ts'
 import { Notice } from '../../ui/feedback.tsx'
@@ -39,7 +39,7 @@ import '../deals/list/lists.css'
 import './tasks-page.css'
 
 // Экран «Задачі» (тикет crm-tasks/09; .scratch/crm-tasks/spec.md, пункт 8): переключатель
-// «Список / Календар» (календарь — тикет 10), быстрые фильтры, фильтры по типу и ответственному,
+// «Список / Календар» (календарь — отдельный экран тикета 10, ссылкой), быстрые фильтры, фильтры по типу и ответственному,
 // «показати виконані», настраиваемые колонки, сортировка, массовые «Виконано» и «Передати».
 //
 // - «Сьогодні», «Тиждень», «Прострочено» считает API в часовом поясе проекта (`period`,
@@ -54,6 +54,8 @@ import './tasks-page.css'
 export interface TasksPageProps {
   api: TasksScreenApi
   projectId: string
+  /** Код проекта — для ссылки «Календар» (`/p/<код>/tasks/calendar`, тикет crm-tasks/10). */
+  projectCode: string
   /** Вошедший пользователь: фильтр «Відповідальний» по умолчанию и ключ сохранённых колонок. */
   userId: string
 }
@@ -144,7 +146,7 @@ function useLinkNames(projectId: string, tasks: Task[], kinds: readonly TaskLink
   return names
 }
 
-export function TasksPage({ api, projectId, userId }: TasksPageProps) {
+export function TasksPage({ api, projectId, projectCode, userId }: TasksPageProps) {
   const { t, i18n } = useTranslation('tasks')
   const tasksApi = useTasksApi()
   const queryClient = useQueryClient()
@@ -315,9 +317,12 @@ export function TasksPage({ api, projectId, userId }: TasksPageProps) {
           <Button size="sm" variant="primary" aria-pressed="true">
             {t('screen.view.list')}
           </Button>
-          <Button size="sm" disabled title={t('screen.view.calendarSoon')}>
+          <a
+            className={buttonClass({ size: 'sm' })}
+            href={projectHref(projectCode, '/tasks/calendar')}
+          >
             {t('screen.view.calendar')}
-          </Button>
+          </a>
         </fieldset>
       </div>
 

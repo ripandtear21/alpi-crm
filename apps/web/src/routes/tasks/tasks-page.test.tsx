@@ -38,7 +38,7 @@ function renderPage() {
     <I18nextProvider i18n={createI18n('uk')}>
       <QueryClientProvider client={queryClient}>
         <TasksApiProvider api={tasks}>
-          <TasksPage api={screenApi} projectId={PROJECT} userId={ids.me} />
+          <TasksPage api={screenApi} projectId={PROJECT} projectCode="ALPI" userId={ids.me} />
         </TasksApiProvider>
       </QueryClientProvider>
     </I18nextProvider>,
@@ -90,10 +90,13 @@ describe('экран «Задачі»: фильтры', () => {
       'Кілька днів',
     ])
     expect(screenApi.calls.list.at(-1)).toEqual({ owners: [ids.me], types: [], withDone: false })
-    // Календарь — отдельный вид (тикет 10); список выбран.
+    // Календарь — отдельный экран (тикет 10): ссылка на него; список выбран.
     const view = screen.getByRole('group', { name: 'Вигляд' })
     expect(within(view).getByRole('button', { name: 'Список' }).getAttribute('aria-pressed')).toBe(
       'true',
+    )
+    expect(within(view).getByRole('link', { name: 'Календар' }).getAttribute('href')).toBe(
+      '/p/ALPI/tasks/calendar',
     )
   })
 

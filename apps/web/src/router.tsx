@@ -364,7 +364,12 @@ const tasksRoute = createRoute({
     const { tasksScreen, session } = tasksRoute.useRouteContext()
     const { current } = useCurrentProject()
     return current ? (
-      <TasksPage api={tasksScreen} projectId={current.id} userId={session.user.id} />
+      <TasksPage
+        api={tasksScreen}
+        projectId={current.id}
+        projectCode={current.code}
+        userId={session.user.id}
+      />
     ) : null
   },
 })

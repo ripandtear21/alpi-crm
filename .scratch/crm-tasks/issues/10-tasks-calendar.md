@@ -20,6 +20,7 @@ Source: .scratch/crm-build/issues/09-tasks-epic-scope.md (Ответы влад�
 - `apps/web/src/routes/tasks/calendar/**` — новое
 - `apps/web/src/components/task-calendar/**`
 - `apps/web/src/router.tsx`
+- `apps/web/src/routes/tasks/tasks-page.tsx`, `apps/web/src/routes/tasks/tasks-page.test.tsx` — кнопка «Календар» переключателя списка становится ссылкой на календарь (решение оркестратора на ранней проверке, без владельца; ключ `screen.view.calendarSoon` остаётся)
 - `apps/web/src/locales/{uk,ru}/calendar.json` — новое; `apps/web/src/i18n/resources.ts`, `apps/web/src/i18n/i18next.d.ts`
 - тесты рядом
 

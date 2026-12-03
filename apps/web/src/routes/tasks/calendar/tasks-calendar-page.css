@@ -1,0 +1,61 @@
+/* Календарь «Задачі» (тикет crm-tasks/10). Шапка и панель — классы списков
+   (routes/deals/list/lists.css) и экрана «Задачі» (../tasks-page.css); здесь — сетка дней.
+   Дни стоят рядом и делят строки (subgrid): заголовок, «без часу», сетка часов — строки «без
+   часу» всех дней одной высоты, и часы совпадают. Первый день шире на колонку подписей часов. */
+
+.tasks-calendar__title {
+  margin: 0;
+  font-size: var(--fs-h3);
+  text-transform: capitalize;
+}
+
+.tasks-calendar__loading {
+  margin: 0 0 var(--s-2);
+  color: var(--ink-3);
+  font-size: var(--fs-small);
+}
+
+.tasks-calendar__scroll {
+  max-height: 70vh;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--r-block);
+  background: var(--surface);
+}
+
+.tasks-calendar__days {
+  display: grid;
+  grid-template-columns: 44px repeat(var(--days), minmax(0, 1fr));
+  grid-template-rows: auto auto 1fr;
+  column-gap: 0;
+}
+
+.tasks-calendar__days > .day-column {
+  display: grid;
+  grid-row: span 3;
+  grid-template-rows: subgrid;
+  gap: var(--s-1) 0;
+  padding-top: var(--s-1);
+  border-left: 1px solid var(--line);
+}
+
+.tasks-calendar__days > .day-column:first-child {
+  grid-column: span 2;
+  border-left: 0;
+}
+
+.tasks-calendar__days .day-column__all-day {
+  padding: 0 2px;
+}
+
+.tasks-calendar__days .day-column__grid {
+  max-height: none;
+  overflow: visible;
+  border: 0;
+  border-radius: 0;
+  border-top: 1px solid var(--line);
+}
+
+.tasks-calendar__days .day-column__heading {
+  text-transform: capitalize;
+}
