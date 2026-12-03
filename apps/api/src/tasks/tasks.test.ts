@@ -35,6 +35,8 @@ describe('задачи по сессии', () => {
   let mate: SignedInUser
   let loner: SignedInUser
   let disabled: SignedInUser
+  /** Участник только проекта Б: ответственным задачи проекта А его не назначить. */
+  let outsider: SignedInUser
   /** Охват задач «все» на чтение, охват сделок «свои»: режим filter — по задачам. */
   let watcher: SignedInUser
   /** Охват контактов «все», но без права «контакти: бачити». */
@@ -160,6 +162,7 @@ describe('задачи по сессии', () => {
     mate = await h.signIn()
     loner = await h.signIn()
     disabled = await h.signIn()
+    outsider = await h.signIn()
     watcher = await h.signIn()
     blind = await h.signIn()
     projectA = (await h.createProject(admin, 'Задачі А')).id
@@ -172,6 +175,7 @@ describe('задачи по сессии', () => {
     await h.addMember(projectA, disabled.id, 'manager')
     await h.addMember(projectA, watcher.id, 'manager')
     await h.addMember(projectA, blind.id, 'manager')
+    await h.addMember(projectB, outsider.id, 'manager')
     await h.owner
       .updateTable('project_member')
       .set({ disabled_at: new Date() })
@@ -514,25 +518,42 @@ describe('задачи по сессии', () => {
       }
     })
 
-    it('назначить ответственного вне охвата — 403; отключённого участника — 422', async () => {
-      const res = await loner.api('POST', '/v1/tasks', {
-        project: projectA,
-        body: { typeId: typeA, startDate: '2026-12-10', ownerId: admin.id },
-      })
-      expect(res.status).toBe(403)
-      expect(await problemOf(res)).toEqual(pathError('PERMISSION_DENIED', 'ownerId'))
-      const off = await admin.api('POST', '/v1/tasks', {
-        project: projectA,
-        body: { typeId: typeA, startDate: '2026-12-10', ownerId: disabled.id },
-      })
-      expect(off.status).toBe(422)
-      expect(await problemOf(off)).toEqual({ code: 'OWNER_NOT_MEMBER' })
-      const task = await create(admin, { ownerId: admin.id })
-      const transfer = await admin.api('PATCH', `/v1/tasks/${task.id}`, {
-        project: projectA,
-        body: { ownerId: disabled.id },
-      })
-      expect(transfer.status).toBe(422)
+    it('менеджер «свои» ставит ответственным другого участника (201) — и больше не видит задачу', async () => {
+      // Тикет crm-tasks/14: ответственный — любой действующий участник проекта, как в Pipedrive.
+      const given = await create(loner, { subject: 'Для колеги', ownerId: mate.id })
+      expect(given.ownerId).toBe(mate.id)
+      const card = await loner.api('GET', `/v1/tasks/${given.id}`, { project: projectA })
+      expect(card.status).toBe(404)
+      expect(await all(loner, 'done=all', projectA, 50)).not.toContain(given.id)
+      const theirs = await json<TaskView>(
+        await mate.api('GET', `/v1/tasks/${given.id}`, { project: projectA }),
+      )
+      expect(theirs.ownerId).toBe(mate.id)
+    })
+
+    it('отключённого участника и пользователя другого проекта не назначить — 422, у любой роли', async () => {
+      for (const user of [loner, admin]) {
+        for (const ownerId of [disabled.id, outsider.id]) {
+          const res = await user.api('POST', '/v1/tasks', {
+            project: projectA,
+            body: { typeId: typeA, startDate: '2026-12-10', ownerId },
+          })
+          expect(res.status).toBe(422)
+          expect(await problemOf(res)).toEqual({ code: 'OWNER_NOT_MEMBER' })
+        }
+      }
+      const task = await create(loner, {})
+      for (const ownerId of [disabled.id, outsider.id]) {
+        const transfer = await loner.api('PATCH', `/v1/tasks/${task.id}`, {
+          project: projectA,
+          body: { ownerId },
+        })
+        expect(transfer.status).toBe(422)
+      }
+      const after = await json<TaskView>(
+        await loner.api('GET', `/v1/tasks/${task.id}`, { project: projectA }),
+      )
+      expect(after.ownerId).toBe(loner.id)
     })
 
     it('сделка вне охвата сделок — 403; своя и общей очереди — можно', async () => {
@@ -580,7 +601,7 @@ describe('задачи по сессии', () => {
       expect(after).toEqual(task)
     })
 
-    it('тимлид: задачи команды видит и передаёт внутри команды; вне команды — 403', async () => {
+    it('тимлид: задачу команды передаёт любому участнику — и она уходит из его охвата', async () => {
       const mates = await create(mate, { subject: 'Задача команди' })
       const seen = await json<TaskView>(
         await lead.api('GET', `/v1/tasks/${mates.id}`, { project: projectA }),
@@ -593,18 +614,49 @@ describe('задачи по сессии', () => {
         }),
       )
       expect(moved.ownerId).toBe(lead.id)
-      const out = await lead.api('PATCH', `/v1/tasks/${mates.id}`, {
-        project: projectA,
-        body: { ownerId: loner.id },
-      })
-      expect(out.status).toBe(403)
-      // Менеджер «свои» не передаёт свою задачу другому.
-      const own = await create(mate, {})
-      const give = await mate.api('PATCH', `/v1/tasks/${own.id}`, {
+      const out = await json<TaskView>(
+        await lead.api('PATCH', `/v1/tasks/${mates.id}`, {
+          project: projectA,
+          body: { ownerId: loner.id },
+        }),
+      )
+      expect(out.ownerId).toBe(loner.id)
+      const gone = await lead.api('GET', `/v1/tasks/${mates.id}`, { project: projectA })
+      expect(gone.status).toBe(404)
+      const back = await lead.api('PATCH', `/v1/tasks/${mates.id}`, {
         project: projectA,
         body: { ownerId: lead.id },
       })
-      expect(give.status).toBe(403)
+      expect(back.status).toBe(404)
+    })
+
+    it('менеджер «свои» передаёт свою задачу коллеге; чужую — нет (404), и вернуть переданную не может', async () => {
+      const own = await create(mate, { subject: 'Передам колезі' })
+      const given = await json<TaskView>(
+        await mate.api('PATCH', `/v1/tasks/${own.id}`, {
+          project: projectA,
+          body: { ownerId: loner.id },
+        }),
+      )
+      expect(given.ownerId).toBe(loner.id)
+      const gone = await mate.api('GET', `/v1/tasks/${own.id}`, { project: projectA })
+      expect(gone.status).toBe(404)
+      expect(await problemOf(gone)).toEqual({ code: 'TASK_NOT_FOUND' })
+      const back = await mate.api('PATCH', `/v1/tasks/${own.id}`, {
+        project: projectA,
+        body: { ownerId: mate.id },
+      })
+      expect(back.status).toBe(404)
+      const foreign = await create(admin, { subject: 'Чужа для мене', ownerId: admin.id })
+      const steal = await mate.api('PATCH', `/v1/tasks/${foreign.id}`, {
+        project: projectA,
+        body: { ownerId: mate.id },
+      })
+      expect(steal.status).toBe(404)
+      const after = await json<TaskView>(
+        await admin.api('GET', `/v1/tasks/${foreign.id}`, { project: projectA }),
+      )
+      expect(after.ownerId).toBe(admin.id)
     })
 
     it('задача в корзине — 404 в карточке и нет в списке', async () => {
@@ -734,31 +786,28 @@ describe('задачи по сессии', () => {
   describe('GET /v1/tasks/owners', () => {
     const names = (owners: TaskOwner[]) => owners.map((o) => o.id).sort()
 
-    it('менеджер «свои» в режиме write получает только себя', async () => {
-      const owners = await json<TaskOwner[]>(
-        await mate.api('GET', '/v1/tasks/owners?for=write', { project: projectA }),
-      )
-      expect(owners).toEqual([{ id: mate.id, name: expect.any(String) }])
-    })
+    /** Действующие участники проекта А: без отключённого и без участника только проекта Б. */
+    const activeA = () => [admin.id, lead.id, mate.id, loner.id, watcher.id, blind.id].sort()
 
-    it('тимлид «команда» — участники своей команды', async () => {
-      const owners = await json<TaskOwner[]>(
-        await lead.api('GET', '/v1/tasks/owners?for=write', { project: projectA }),
-      )
-      expect(names(owners)).toEqual([lead.id, mate.id].sort())
+    it('режим write у любой роли — все действующие участники проекта по имени', async () => {
+      for (const user of [mate, lead, watcher, admin]) {
+        const owners = await json<TaskOwner[]>(
+          await user.api('GET', '/v1/tasks/owners?for=write', { project: projectA }),
+        )
+        expect(names(owners)).toEqual(activeA())
+      }
     })
 
     it('режим filter — по охвату чтения задач, а не сделок; без отключённых', async () => {
       const owners = await json<TaskOwner[]>(
         await watcher.api('GET', '/v1/tasks/owners?for=filter', { project: projectA }),
       )
-      expect(names(owners)).toEqual(
-        [admin.id, lead.id, mate.id, loner.id, watcher.id, blind.id].sort(),
+      expect(names(owners)).toEqual(activeA())
+      // Охват чтения «свои» — в фильтре только сам: режим filter охват по-прежнему сужает.
+      const own = await json<TaskOwner[]>(
+        await mate.api('GET', '/v1/tasks/owners?for=filter', { project: projectA }),
       )
-      const write = await json<TaskOwner[]>(
-        await watcher.api('GET', '/v1/tasks/owners?for=write', { project: projectA }),
-      )
-      expect(names(write)).toEqual([watcher.id])
+      expect(names(own)).toEqual([mate.id])
       const dealsOwners = await json<TaskOwner[]>(
         await watcher.api('GET', '/v1/deals/owners', { project: projectA }),
       )

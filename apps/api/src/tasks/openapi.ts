@@ -182,7 +182,7 @@ const ListQuerySchema = PageQuerySchema.extend({
 const OwnersQuerySchema = z.object({
   for: z.enum(OWNERS_MODES).openapi({
     description:
-      'write — кого можно назначить ответственным (охват записи задач); filter — чьи задачи видны (охват чтения задач)',
+      'write — кого можно назначить ответственным (все действующие участники проекта); filter — чьи задачи видны (охват чтения задач)',
   }),
 })
 
@@ -200,7 +200,7 @@ const CreateBodySchema = z.strictObject({
   note: Note.nullable().optional(),
   ownerId: OwnerId.optional().openapi({
     description:
-      'Ответственный — действующий участник проекта в охвате записи задач роли. По умолчанию — сам пользователь; ключу API — обязательно',
+      'Ответственный — любой действующий участник проекта, охват задач роли выбор не сужает. По умолчанию — сам пользователь; ключу API — обязательно',
   }),
   dealId: IdSchema.nullable().optional().openapi({
     description: 'Сделка в охвате сделок роли (чтение и изменение), иначе 403',
@@ -220,7 +220,8 @@ const PatchBodySchema = z.strictObject({
   busy: z.enum(TASK_BUSY_VALUES).optional(),
   note: Note.nullable().optional(),
   ownerId: OwnerId.optional().openapi({
-    description: 'Передать задачу: новый ответственный — в охвате записи задач роли',
+    description:
+      'Передать задачу: новый ответственный — любой действующий участник проекта; задача может уйти из охвата того, кто её передал',
   }),
   dealId: IdSchema.nullable().optional(),
   organizationId: IdSchema.nullable().optional(),
@@ -294,7 +295,7 @@ export const createTaskRoute = keyRoute({
   tags: TAGS,
   summary: 'Создать задачу',
   description:
-    'Ответственный вне охвата записи задач и сделка вне охвата сделок — 403 PERMISSION_DENIED (`details.path`); ответственный не действующий участник — 422 OWNER_NOT_MEMBER; организации или человека нет в проекте — 404.',
+    'Сделка вне охвата сделок — 403 PERMISSION_DENIED (`details.path`); ответственный — любой действующий участник проекта, иначе 422 OWNER_NOT_MEMBER; организации или человека нет в проекте — 404.',
   middleware: [create],
   request: jsonBody(CreateBodySchema, {
     typeId: EXAMPLE_IDS.type,
@@ -315,7 +316,7 @@ export const patchTaskRoute = keyRoute({
   tags: TAGS,
   summary: 'Изменить задачу',
   description:
-    'Меняются только переданные поля; `contactIds` заменяет людей целиком. Задача в охвате чтения, но не изменения — 403. Передача (`ownerId`) — новый ответственный в охвате записи задач. Выполнение и повторное открытие — свои действия.',
+    'Меняются только переданные поля; `contactIds` заменяет людей целиком. Задача в охвате чтения, но не изменения — 403. Передача (`ownerId`) — новый ответственный любой действующий участник проекта (иначе 422 OWNER_NOT_MEMBER). Выполнение и повторное открытие — свои действия.',
   middleware: [edit],
   request: {
     params: IdParams,
