@@ -67,6 +67,11 @@
       "updated": "Изменена причина проигрыша",
       "reordered": "Изменён порядок причин"
     },
+    "task_type": {
+      "created": "Создан тип задачи",
+      "updated": "Изменён тип задачи",
+      "reordered": "Изменён порядок типов задач"
+    },
     "project": {
       "preset_applied": "Применена стартовая настройка"
     },
@@ -147,6 +152,7 @@
     "leadAssigned": "{{team}}: {{before}} → {{after}}",
     "inside": "{{parent}}: {{name}}",
     "codeChanged": "код {{before}} → {{after}}",
+    "iconChanged": "значок {{before}} → {{after}}",
     "upsellOn": "отмечена как воронка допродаж",
     "upsellOff": "снята отметка воронки допродаж",
     "archived": "в архиве",

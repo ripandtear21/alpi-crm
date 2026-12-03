@@ -68,6 +68,8 @@ import { ProductsPage } from './routes/settings/products-page.tsx'
 import { createRolesApi, type RolesApi } from './routes/settings/roles-api.ts'
 import { RolesPage } from './routes/settings/roles-page.tsx'
 import { SettingsPage } from './routes/settings/settings-page.tsx'
+import { createTaskTypesApi, type TaskTypesApi } from './routes/settings/task-types-api.ts'
+import { TaskTypesPage } from './routes/settings/task-types-page.tsx'
 import { TeamsPage } from './routes/settings/teams-page.tsx'
 import { TrashPage } from './routes/settings/trash-page.tsx'
 import { createWebhooksApi, type WebhooksApi } from './routes/settings/webhooks/webhooks-api.ts'
@@ -81,6 +83,8 @@ export interface RouterContext {
   audit: AuditApi
   members: MembersApi
   pipelines: PipelinesApi
+  /** Типы задач в настройках (тикет crm-tasks/02). */
+  taskTypes: TaskTypesApi
   products: ProductsApi
   deals: DealsApi
   dealCard: DealCardApi
@@ -413,6 +417,16 @@ const lostReasonsRoute = createRoute({
   },
 })
 
+// Налаштування → Типи задач (тикет crm-tasks/02).
+const taskTypesRoute = createRoute({
+  getParentRoute: () => projectRoute,
+  path: 'settings/task-types',
+  component: function TaskTypesRoute() {
+    const { taskTypes } = taskTypesRoute.useRouteContext()
+    return <TaskTypesPage api={taskTypes} />
+  },
+})
+
 const productsRoute = createRoute({
   getParentRoute: () => projectRoute,
   path: 'settings/products',
@@ -562,6 +576,7 @@ const routeTree = rootRoute.addChildren([
       teamsRoute,
       pipelinesRoute,
       lostReasonsRoute,
+      taskTypesRoute,
       productsRoute,
       fieldsSettingsRoute,
       apiKeysRoute,
@@ -591,6 +606,8 @@ export interface AppRouterOptions {
   members?: MembersApi
   /** Только в тестах: подставной клиент воронок и причин проигрыша. В браузере — запросы к API. */
   pipelines?: PipelinesApi
+  /** Только в тестах: подставной клиент типов задач. В браузере — запросы к API. */
+  taskTypes?: TaskTypesApi
   /** Только в тестах: подставной клиент каталога товаров. В браузере — запросы к API. */
   products?: ProductsApi
   /** Только в тестах: подставной клиент канбана сделок. В браузере — запросы к API. */
@@ -631,6 +648,7 @@ export function createAppRouter({
   audit = createAuditApi(),
   members = createMembersApi(),
   pipelines = createPipelinesApi(),
+  taskTypes = createTaskTypesApi(),
   products = createProductsApi(),
   deals = createDealsApi(),
   dealCard = createDealCardApi(),
@@ -654,6 +672,7 @@ export function createAppRouter({
     audit,
     members,
     pipelines,
+    taskTypes,
     products,
     deals,
     dealCard,

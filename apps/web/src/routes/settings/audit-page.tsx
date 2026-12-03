@@ -174,6 +174,8 @@ function useSummary() {
       // Тикет crm-deals/02: воронки, этапы и причины проигрыша.
       case 'pipeline.created':
       case 'lost_reason_group.created':
+      // Тикет crm-tasks/02: типы задач.
+      case 'task_type.created':
         return text(after.name)
       case 'stage.created':
         return t('summary.inside', { parent: text(entry.details.pipeline), name: text(after.name) })
@@ -187,10 +189,16 @@ function useSummary() {
       case 'pipeline.updated':
       case 'stage.updated':
       case 'lost_reason_group.updated':
-      case 'lost_reason.updated': {
+      case 'lost_reason.updated':
+      case 'task_type.updated': {
         const changes: string[] = []
         if ('name' in after) {
           changes.push(t('summary.renamed', { before: text(before.name), after: text(after.name) }))
+        }
+        if ('icon' in after) {
+          changes.push(
+            t('summary.iconChanged', { before: text(before.icon), after: text(after.icon) }),
+          )
         }
         if ('code' in after) {
           changes.push(
@@ -210,6 +218,7 @@ function useSummary() {
       }
       case 'pipeline.reordered':
       case 'lost_reason_group.reordered':
+      case 'task_type.reordered':
         return t('summary.reordered')
       case 'stage.reordered':
         return `${text(entry.details.pipeline)}: ${t('summary.reordered')}`
