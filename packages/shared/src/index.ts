@@ -14,6 +14,7 @@ export * from './permissions.ts'
 export * from './phone.ts'
 export * from './pipelines.ts'
 export * from './products.ts'
+export * from './saved-filters/index.ts'
 export * from './tasks/index.ts'
 
 // Общие типы сервера и клиента. Типы маршрутов API клиент берёт из apps/api через Hono RPC,

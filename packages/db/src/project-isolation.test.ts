@@ -4,7 +4,13 @@ import pg from 'pg'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createDb, createProject, type Database, withProject } from './index.ts'
 import { createMigrator, migrateToLatest } from './migrate.ts'
-import type { NotificationTable, TaskTable } from './schema.ts'
+import type {
+  FilterFavoriteTable,
+  FilterPinTable,
+  NotificationTable,
+  SavedFilterTable,
+  TaskTable,
+} from './schema.ts'
 import { startTestDatabase, type TestDatabase } from './testing/index.ts'
 
 // Настоящие миграции из packages/db/migrations и row-level security на embedded PostgreSQL.
@@ -51,6 +57,7 @@ const migrationNames = [
   '0036_tasks',
   '0037_task_type_starter',
   '0038_notifications',
+  '0039_saved_filter_model',
 ]
 
 /**
@@ -175,6 +182,9 @@ const tablesOfMigration = [
   // 0038_notifications
   'notification',
   'notification_setting',
+  // 0039_saved_filter_model
+  'filter_favorite',
+  'filter_pin',
 ]
 
 describe('схема и изоляция проектов', () => {
@@ -358,12 +368,13 @@ describe('схема и изоляция проектов', () => {
           removed.push((await note({ author_api_key_id: apiKeyId })).id)
         }
 
-        // Откат до 0021: сначала 0038–0024 (уведомления, стартовые типы и задачи, курсы НБУ,
+        // Откат до 0021: сначала 0039–0024 (модель фильтров, уведомления, стартовые типы и задачи, курсы НБУ,
         // история и корзина заметок, просмотры, дубли, приём регистраций, слияния, источники,
         // доставка событий — данных в них нет), затем 0023.
         const down = await createMigrator(scratch).migrateTo('0021_webhook_events')
         expect(down.error).toBeUndefined()
         expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
+          ['0039_saved_filter_model', 'Down', 'Success'],
           ['0038_notifications', 'Down', 'Success'],
           ['0037_task_type_starter', 'Down', 'Success'],
           ['0036_tasks', 'Down', 'Success'],
@@ -412,6 +423,7 @@ describe('схема и изоляция проектов', () => {
           ['0036_tasks', 'Success'],
           ['0037_task_type_starter', 'Success'],
           ['0038_notifications', 'Success'],
+          ['0039_saved_filter_model', 'Success'],
         ])
       } finally {
         await scratch.destroy()
@@ -546,6 +558,8 @@ describe('схема и изоляция проектов', () => {
         { table: 'field_pipeline', rls: true, policies: 1 },
         { table: 'field_required_stage', rls: true, policies: 1 },
         { table: 'file', rls: true, policies: 1 },
+        { table: 'filter_favorite', rls: true, policies: 1 },
+        { table: 'filter_pin', rls: true, policies: 1 },
         { table: 'history_operation', rls: true, policies: 1 },
         { table: 'history_operation_created', rls: true, policies: 1 },
         { table: 'history_operation_record', rls: true, policies: 1 },
@@ -1894,6 +1908,277 @@ describe('схема и изоляция проектов', () => {
         .where('project_id', '=', projectB)
         .executeTakeFirstOrThrow()
       expect(Number(after.n)).toBe(Number(before.n) - 1)
+    })
+  })
+
+  // Тикет crm-filters/01: фильтр ключа API, «Обране» и закреплённые фильтры.
+  describe('фильтры: ключ-владелец, «Обране» и закреплённые для роли приложения', () => {
+    const favoriteTables = ['filter_favorite', 'filter_pin'] as const
+
+    interface FilterWorld {
+      /** Участник проекта; в A — только A. */
+      memberId: string
+      teamId: string
+      apiKeyId: string
+      /** Личный фильтр участника. */
+      filterId: string
+      /** Фильтр ключа API с видимостью «проект». */
+      keyFilterId: string
+    }
+    const world = new Map<string, FilterWorld>()
+    const of = (projectId: string): FilterWorld => {
+      const found = world.get(projectId)
+      if (!found) throw new Error('мир фильтров проекта не создан')
+      return found
+    }
+
+    /**
+     * Команда (тимлид — `lead`), ключ API, личный фильтр и фильтр ключа, «Обране» трёх видов и
+     * закреплённый фильтр участника `memberId` — служебной ролью.
+     */
+    async function seedFilters(
+      projectId: string,
+      memberId: string,
+      lead: string,
+      n: number,
+    ): Promise<FilterWorld> {
+      const teamId = await owner.transaction().execute(async (trx) => {
+        const team = await trx
+          .insertInto('team')
+          .values({ project_id: projectId, name: `Фільтри ${n}`, lead_user_id: lead })
+          .returning('id')
+          .executeTakeFirstOrThrow()
+        await trx
+          .updateTable('project_member')
+          .set({ team_id: team.id })
+          .where('project_id', '=', projectId)
+          .where('user_id', '=', lead)
+          .execute()
+        return team.id
+      })
+      const apiKey = await owner
+        .insertInto('api_key')
+        .values({
+          project_id: projectId,
+          name: 'Ключ фільтрів',
+          secret_hash: String.fromCharCode(99 + n).repeat(64),
+          secret_prefix: `filter0${n}`,
+          created_by: memberId,
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      const filter = await owner
+        .insertInto('saved_filter')
+        .values({
+          project_id: projectId,
+          entity: 'deals',
+          name: 'Мої відкриті',
+          visibility: 'personal',
+          owner_id: memberId,
+          filter: JSON.stringify({ and: [] }),
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      const keyFilter = await owner
+        .insertInto('saved_filter')
+        .values({
+          project_id: projectId,
+          entity: 'deals',
+          name: 'Фільтр ключа',
+          visibility: 'project',
+          api_key_id: apiKey.id,
+          filter: JSON.stringify({ and: [] }),
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      await owner
+        .insertInto('filter_favorite')
+        .values([
+          { project_id: projectId, user_id: memberId, kind: 'filter', saved_filter_id: filter.id },
+          { project_id: projectId, user_id: memberId, kind: 'user', target_user_id: lead },
+          { project_id: projectId, user_id: memberId, kind: 'team', team_id: teamId },
+        ])
+        .execute()
+      await owner
+        .insertInto('filter_pin')
+        .values({ project_id: projectId, user_id: memberId, saved_filter_id: filter.id })
+        .execute()
+      return {
+        memberId,
+        teamId,
+        apiKeyId: apiKey.id,
+        filterId: filter.id,
+        keyFilterId: keyFilter.id,
+      }
+    }
+
+    beforeAll(async () => {
+      // Новый участник — только в A; в B — user-2, тимлид команды B — user-1 (он и в A, и в B):
+      // число участников B проверяет тест таблицы project ниже.
+      await owner
+        .insertInto('user')
+        .values({ id: 'filter-user-a', name: 'Фільтри A', email: 'filter-user-a@example.test' })
+        .execute()
+      await owner
+        .insertInto('project_member')
+        .values({ project_id: projectA, user_id: 'filter-user-a', role_id: adminRoleOf(projectA) })
+        .execute()
+      world.set(projectA, await seedFilters(projectA, 'filter-user-a', 'filter-user-a', 0))
+      world.set(projectB, await seedFilters(projectB, 'user-2', 'user-1', 1))
+    })
+
+    it('select * без where: внутри withProject(A) — только строки A, внутри B — только B, без проекта — ноль', async () => {
+      for (const [projectId, other] of [
+        [projectA, projectB],
+        [projectB, projectA],
+      ] as const) {
+        for (const table of favoriteTables) {
+          const { rows } = await withProject(app, projectId, (trx) =>
+            sql<{ project_id: string }>`select * from ${sql.table(table)}`.execute(trx),
+          )
+          expect({ table, count: rows.length }).toEqual({
+            table,
+            count: table === 'filter_favorite' ? 3 : 1,
+          })
+          expect({ table, foreign: rows.filter((r) => r.project_id === other).length }).toEqual({
+            table,
+            foreign: 0,
+          })
+        }
+        // Фильтр ключа другого проекта не виден ни списком, ни по id.
+        const keyFilters = await withProject(app, projectId, (trx) =>
+          sql<{ id: string }>`select * from saved_filter where api_key_id is not null`.execute(trx),
+        )
+        expect(keyFilters.rows.map((r) => r.id)).toEqual([of(projectId).keyFilterId])
+        const foreign = await withProject(app, projectId, (trx) =>
+          trx
+            .selectFrom('saved_filter')
+            .select('id')
+            .where('id', '=', of(other).keyFilterId)
+            .execute(),
+        )
+        expect(foreign).toEqual([])
+      }
+      for (const table of favoriteTables) {
+        const outside = await sql`select * from ${sql.table(table)}`.execute(app)
+        expect({ table, count: outside.rows.length }).toEqual({ table, count: 0 })
+      }
+    })
+
+    it('внутри withProject(B) «Обране», закреплённый и фильтр ключа со ссылкой на проект A — отказ базы', async () => {
+      const a = of(projectA)
+      const b = of(projectB)
+      const favorite = (values: Partial<Insertable<FilterFavoriteTable>>) =>
+        withProject(app, projectB, (trx) =>
+          trx
+            .insertInto('filter_favorite')
+            .values({ project_id: projectB, user_id: b.memberId, kind: 'filter', ...values })
+            .execute(),
+        )
+      await expect(favorite({ saved_filter_id: a.filterId })).rejects.toThrow(
+        /filter_favorite_saved_filter_fkey/,
+      )
+      await expect(favorite({ kind: 'team', team_id: a.teamId })).rejects.toThrow(
+        /filter_favorite_team_fkey/,
+      )
+      await expect(favorite({ kind: 'user', target_user_id: a.memberId })).rejects.toThrow(
+        /filter_favorite_target_user_fkey/,
+      )
+      await expect(
+        favorite({ user_id: a.memberId, saved_filter_id: b.keyFilterId }),
+      ).rejects.toThrow(/filter_favorite_user_fkey/)
+      await expect(
+        favorite({ project_id: projectA, saved_filter_id: b.keyFilterId }),
+      ).rejects.toThrow(/row-level security/)
+
+      const pin = (values: Partial<Insertable<FilterPinTable>>) =>
+        withProject(app, projectB, (trx) =>
+          trx
+            .insertInto('filter_pin')
+            .values({
+              project_id: projectB,
+              user_id: b.memberId,
+              saved_filter_id: b.keyFilterId,
+              ...values,
+            })
+            .execute(),
+        )
+      await expect(pin({ saved_filter_id: a.filterId })).rejects.toThrow(
+        /filter_pin_saved_filter_fkey/,
+      )
+      await expect(pin({ user_id: a.memberId })).rejects.toThrow(/filter_pin_user_fkey/)
+      await expect(pin({ project_id: projectA })).rejects.toThrow(/row-level security/)
+
+      const savedFilter = (values: Partial<Insertable<SavedFilterTable>>) =>
+        withProject(app, projectB, (trx) =>
+          trx
+            .insertInto('saved_filter')
+            .values({
+              project_id: projectB,
+              entity: 'deals',
+              name: 'Чужий ключ',
+              visibility: 'personal',
+              filter: JSON.stringify({ and: [] }),
+              ...values,
+            })
+            .execute(),
+        )
+      await expect(savedFilter({ api_key_id: a.apiKeyId })).rejects.toThrow(
+        /saved_filter_api_key_fkey/,
+      )
+      await expect(
+        savedFilter({ owner_id: b.memberId, updated_by_api_key_id: a.apiKeyId }),
+      ).rejects.toThrow(/saved_filter_updated_by_api_key_fkey/)
+
+      // Строки A из контекста B не удаляются: их не видно.
+      const deleted = await withProject(app, projectB, (trx) =>
+        trx.deleteFrom('filter_favorite').where('user_id', '=', a.memberId).executeTakeFirst(),
+      )
+      expect(deleted.numDeletedRows).toBe(0n)
+      const unpinned = await withProject(app, projectB, (trx) =>
+        trx.deleteFrom('filter_pin').where('saved_filter_id', '=', a.filterId).executeTakeFirst(),
+      )
+      expect(unpinned.numDeletedRows).toBe(0n)
+      const left = await owner
+        .selectFrom('filter_favorite')
+        .select('id')
+        .where('project_id', '=', projectA)
+        .execute()
+      expect(left).toHaveLength(3)
+    })
+
+    it('роль приложения: «Обране» и закреплённые — чтение, вставка, правка, удаление; новые столбцы фильтра и этапа — вставка и правка', async () => {
+      const { rows } = await sql<{ table: string; privilege: string }>`
+        select t.name as table, p.privilege
+        from unnest(array['filter_favorite', 'filter_pin']) as t(name)
+        cross join unnest(array['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE']) as p(privilege)
+        where has_table_privilege('alpi_app', t.name, p.privilege)
+        order by t.name, p.privilege
+      `.execute(owner)
+      expect(rows).toEqual(
+        ['filter_favorite', 'filter_pin'].flatMap((table) =>
+          ['DELETE', 'INSERT', 'SELECT', 'UPDATE'].map((privilege) => ({ table, privilege })),
+        ),
+      )
+      const columns = await sql<{ column: string; insert: boolean; update: boolean }>`
+        select c.t || '.' || c.col as column,
+          has_column_privilege('alpi_app', c.t, c.col, 'INSERT') as insert,
+          has_column_privilege('alpi_app', c.t, c.col, 'UPDATE') as update
+        from (values ('saved_filter', 'api_key_id'), ('saved_filter', 'builtin_key'),
+          ('saved_filter', 'source_pipedrive_id'), ('saved_filter', 'updated_by'),
+          ('saved_filter', 'updated_by_api_key_id'), ('stage', 'rotting_days')) as c(t, col)
+        order by 1
+      `.execute(owner)
+      expect(columns.rows).toEqual(
+        [
+          'saved_filter.api_key_id',
+          'saved_filter.builtin_key',
+          'saved_filter.source_pipedrive_id',
+          'saved_filter.updated_by',
+          'saved_filter.updated_by_api_key_id',
+          'stage.rotting_days',
+        ].map((column) => ({ column, insert: true, update: true })),
+      )
     })
   })
 
