@@ -11,7 +11,7 @@ import { fieldsSettingsAllowed } from './fields/fields-data.ts'
 import './settings.css'
 
 // Настройки проекта: роли, пользователи, команды, журнал действий, история операций (тикет
-// crm-history/07), воронки, причины проигрыша,
+// crm-history/07), воронки, причины проигрыша, типы задач (тикет crm-tasks/02),
 // товары, поля, ключи API, вебхуки и источники регистраций; остальные подразделы придут со
 // своими тикетами. Пункт «Поля» — только с правом «поля» (тикет crm-fields/05), пункты «Вебхуки»
 // (тикет crm-api/07) и «Джерела» (тикет crm-intake/07) — с правом «інтеграції: дивитися»: права
@@ -77,6 +77,11 @@ export function SettingsPage({
           <li>
             <Link to="/p/$code/settings/lost-reasons" params={{ code }}>
               {t('lostReasons.title')}
+            </Link>
+          </li>
+          <li>
+            <Link to="/p/$code/settings/task-types" params={{ code }}>
+              {t('taskTypes.title')}
             </Link>
           </li>
           <li>

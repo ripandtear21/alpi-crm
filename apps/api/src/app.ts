@@ -54,6 +54,7 @@ import { registrationsRoutes } from './registrations/registrations.ts'
 import { rolesRoutes } from './roles/roles.ts'
 import { searchRoutes } from './search/search.ts'
 import { type FileStorage, NO_FILE_STORAGE } from './storage/storage.ts'
+import { taskTypesRoutes } from './task-types/task-types.ts'
 import { teamsRoutes } from './teams/teams.ts'
 import { entityRecordsRoutes } from './timeline/timeline.ts'
 import { trashRoutes } from './trash/routes.ts'
@@ -180,6 +181,8 @@ function v1Routes({
       // Агрегаты колонок канбана: /v1/pipelines/:id/aggregates (deals/board.ts).
       .route('/pipelines', pipelineAggregatesRoutes())
       .route('/lost-reasons', lostReasonsRoutes())
+      // Типы задач (тикет crm-tasks/02): ключу API — только список.
+      .route('/task-types', taskTypesRoutes())
       .route('/contacts', contactsRoutes({ dependents: contactDependents }))
       // Слияние контактов с откатом (тикет crm-intake/01): только по сессии; откат — общий
       // маршрут /merges выше.

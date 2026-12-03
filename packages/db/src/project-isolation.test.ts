@@ -49,6 +49,7 @@ const migrationNames = [
   '0034_note_history_text',
   '0035_exchange_rate',
   '0036_tasks',
+  '0037_task_type_starter',
 ]
 
 /**
@@ -353,12 +354,13 @@ describe('схема и изоляция проектов', () => {
           removed.push((await note({ author_api_key_id: apiKeyId })).id)
         }
 
-        // Откат до 0021: сначала 0036–0024 (задачи, курсы НБУ, история и корзина заметок,
-        // просмотры, дубли, приём регистраций, слияния, источники, доставка событий — данных в них
-        // нет), затем 0023.
+        // Откат до 0021: сначала 0037–0024 (стартовые типы и задачи, курсы НБУ, история и
+        // корзина заметок, просмотры, дубли, приём регистраций, слияния, источники, доставка
+        // событий — данных в них нет), затем 0023.
         const down = await createMigrator(scratch).migrateTo('0021_webhook_events')
         expect(down.error).toBeUndefined()
         expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
+          ['0037_task_type_starter', 'Down', 'Success'],
           ['0036_tasks', 'Down', 'Success'],
           ['0035_exchange_rate', 'Down', 'Success'],
           ['0034_note_history_text', 'Down', 'Success'],
@@ -403,6 +405,7 @@ describe('схема и изоляция проектов', () => {
           ['0034_note_history_text', 'Success'],
           ['0035_exchange_rate', 'Success'],
           ['0036_tasks', 'Success'],
+          ['0037_task_type_starter', 'Success'],
         ])
       } finally {
         await scratch.destroy()

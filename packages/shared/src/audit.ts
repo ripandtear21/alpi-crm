@@ -38,6 +38,11 @@ export const PROJECT_AUDIT_ACTIONS = [
   'lost_reason.created',
   'lost_reason.updated',
   'lost_reason.reordered',
+  // Тикет crm-tasks/02: типы задач (entity — task_type; details — название, было/стало).
+  'task_type.created',
+  /** Название, значок, архив или возврат из архива. */
+  'task_type.updated',
+  'task_type.reordered',
   /** Стартовая настройка проекта (`pnpm project-preset`): от имени системы. */
   'project.preset_applied',
   // Тикет crm-deals/03: окончательное удаление из корзины (в подробностях — ничего, только id).

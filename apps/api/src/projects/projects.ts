@@ -6,6 +6,7 @@ import type { AccessEnv } from '../auth/access-guard.ts'
 import { OWNER_ROLE } from '../auth/owner.ts'
 import type { ProjectEnv } from '../middleware/project-context.ts'
 import { loadMemberAccess } from '../roles/access.ts'
+import { insertStarterTaskTypes } from '../task-types/starter.ts'
 
 // Проекты: список «мои проекты» и создание проекта — вне контекста проекта; текущий проект —
 // внутри него (после projectContext). Роль приложения не может вставлять в project и не видит
@@ -57,11 +58,18 @@ export function projectsRoutes(db: Kysely<Database>) {
         return c.json({ code: 'INVALID_PROJECT' }, 400)
       }
       try {
-        const { rows } = await sql<ProjectSummary>`
-          select id, code, name from public.create_project(${code}, ${name}, ${user.id})
-        `.execute(db)
-        const created = rows[0]
-        if (!created) throw new Error('create_project не вернула проект')
+        // Проект и его стартовые типы задач (тикет crm-tasks/02) — одной транзакцией: проект без
+        // типов не остаётся. Типы вставляются в контексте нового проекта — так их пускает RLS.
+        const created = await db.transaction().execute(async (trx) => {
+          const { rows } = await sql<ProjectSummary>`
+            select id, code, name from public.create_project(${code}, ${name}, ${user.id})
+          `.execute(trx)
+          const project = rows[0]
+          if (!project) throw new Error('create_project не вернула проект')
+          await sql`select set_config('app.project_id', ${project.id}, true)`.execute(trx)
+          await insertStarterTaskTypes(trx, project.id)
+          return project
+        })
         return c.json<ProjectSummary>(created, 201)
       } catch (error) {
         const sqlState = (error as { code?: unknown }).code
