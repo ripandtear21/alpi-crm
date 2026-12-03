@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { applyProjectPreset, createProject, type Database, PROJECT_PRESETS } from '@alpi/db'
 import { type FieldType, type FieldValue, normalizeFieldValue } from '@alpi/shared'
 import { type Kysely, type SqlBool, sql, type Transaction } from 'kysely'
+import { STARTER_TASK_TYPES } from '../task-types/starter.ts'
 import type { PlannedFieldValue, ProjectPlan } from './plan.ts'
 
 // Запись тестовых данных служебной ролью (владелец таблиц) — напрямую в таблицы, а не через
@@ -21,6 +22,10 @@ import type { PlannedFieldValue, ProjectPlan } from './plan.ts'
 // Данные приёма (тикет crm-intake/10) пишет intake-store.ts; источники, строки журнала и
 // слияния помечены так же. --reset удаляет и их: всё, что пришло через источник seed (журнал,
 // регистрации, история с автором-источником), сам источник, слияния записей seed.
+//
+// Задачи (тикет crm-tasks/12) пишет tasks-store.ts, помечены так же. --reset удаляет только
+// помеченные; сделка, контакт и организация seed, к которым руками поставили задачу, остаются,
+// как с заметкой: иначе каскад унёс бы ручную задачу (сделка) или её привязку (контакт).
 
 export const SEED_SOURCE = 'seed'
 
@@ -50,6 +55,8 @@ type SeedTable =
   | 'api_key'
   | 'history_operation'
   | 'change_log'
+  // Задачи эпика crm-tasks (тикет crm-tasks/12).
+  | 'task'
 
 /** Помеченные записи, которые --reset удаляет сам (остальное уходит с проектом). */
 const RESET_TABLES = [
@@ -586,7 +593,7 @@ export interface ResetOutcome {
   deletedProjects: string[]
   /** Проекты, где удалены только записи seed: в них есть записи, созданные руками. */
   keptProjects: string[]
-  deleted: Record<'products' | 'organizations' | 'contacts' | 'deals', number>
+  deleted: Record<'products' | 'organizations' | 'contacts' | 'deals' | 'tasks', number>
   /** Записи seed, оставленные потому, что на них ссылаются записи, созданные руками. */
   kept: Record<'deal' | 'contact' | 'organization' | 'product', number>
 }
@@ -608,7 +615,7 @@ export async function resetProjects(serviceDb: Db): Promise<ResetOutcome> {
   const outcome: ResetOutcome = {
     deletedProjects: [],
     keptProjects: [],
-    deleted: { products: 0, organizations: 0, contacts: 0, deals: 0 },
+    deleted: { products: 0, organizations: 0, contacts: 0, deals: 0, tasks: 0 },
     kept: { deal: 0, contact: 0, organization: 0, product: 0 },
   }
   for (const project of projects) {
@@ -646,6 +653,14 @@ export async function resetProjects(serviceDb: Db): Promise<ResetOutcome> {
         where project_id = ${pid} and actor_intake_source_id in ${seedSources}
       `.execute(db)
 
+      // Задачи seed (тикет crm-tasks/12) — до сделок, контактов и организаций: оставшиеся после
+      // этого задачи созданы руками и держат свои сделки, контакты и организации. Люди задачи
+      // уходят каскадом, история задачи — триггером task_history_purge (0036_tasks).
+      const tasks = await sql<{ id: string }>`
+        delete from task t where t.project_id = ${pid} and ${marked('task', 't.id')}
+        returning t.id
+      `.execute(db)
+
       // Операции seed (тикет crm-history/08) — до сделок: заметки тестового ключа держали бы
       // сделки seed, строки истории и операции — ключ.
       const keys = await deleteSeedHistory(db, pid)
@@ -658,6 +673,7 @@ export async function resetProjects(serviceDb: Db): Promise<ResetOutcome> {
         sql<{ id: string }>`
         delete from deal d
         where d.project_id = ${pid} and ${marked('deal', 'd.id')} and ${notes('deal_id', 'd')}
+          and not exists (select 1 from task t where t.deal_id = d.id)
           and not exists (
             select 1 from deal h where h.project_id = d.project_id and h.merged_into_id = d.id
           )
@@ -681,6 +697,7 @@ export async function resetProjects(serviceDb: Db): Promise<ResetOutcome> {
           )
           and not exists (select 1 from deal d where d.primary_contact_id = c.id)
           and not exists (select 1 from deal_participant p where p.contact_id = c.id)
+          and not exists (select 1 from task_contact x where x.contact_id = c.id)
         returning c.id
       `.execute(db)
       // Слияния seed (тикет crm-intake/10): скрытая запись seed держит оставшуюся. Проход удаляет
@@ -718,6 +735,7 @@ export async function resetProjects(serviceDb: Db): Promise<ResetOutcome> {
           and ${notes('organization_id', 'o')}
           and not exists (select 1 from deal d where d.organization_id = o.id)
           and not exists (select 1 from contact c where c.organization_id = o.id)
+          and not exists (select 1 from task t where t.organization_id = o.id)
         returning o.id
       `.execute(db)
       const products = await sql<{ id: string }>`
@@ -746,6 +764,7 @@ export async function resetProjects(serviceDb: Db): Promise<ResetOutcome> {
         'api_key',
         'history_operation',
         'change_log',
+        'task',
       ] as const) {
         await sql`
           delete from external_link l
@@ -757,6 +776,7 @@ export async function resetProjects(serviceDb: Db): Promise<ResetOutcome> {
       outcome.deleted.contacts += contacts.rows.length
       outcome.deleted.organizations += organizations.rows.length
       outcome.deleted.products += products.rows.length
+      outcome.deleted.tasks += tasks.rows.length
       for (const table of ['deal', 'contact', 'organization', 'product'] as const) {
         const { rows } = await sql<{ n: number }>`
           select count(*)::int as n from external_link l
@@ -875,6 +895,9 @@ async function deleteSeedApiKeys(db: Trx, pid: string, keys: string[]): Promise<
       and not exists (select 1 from note n where n.author_api_key_id = k.id)
       and not exists (select 1 from contact c where c.created_by_api_key_id = k.id)
       and not exists (select 1 from change_log c where c.actor_api_key_id = k.id)
+      and not exists (
+        select 1 from task t where t.api_key_id = k.id or t.deleted_by_api_key_id = k.id
+      )
   `.execute(db)
   const ids = free.rows.map((r) => r.id)
   if (ids.length === 0) return
@@ -888,7 +911,8 @@ async function deleteSeedApiKeys(db: Trx, pid: string, keys: string[]): Promise<
 
 /**
  * Есть ли в проекте записи, созданные не командой seed: сделки, контакты, организации, товары,
- * заметки, файлы, массовые операции, источники регистраций; участники проекта, команды, строки товаров и участники
+ * заметки, файлы, массовые операции, источники регистраций, задачи (после удаления задач seed —
+ * только ручные), типы задач не из стартового набора; участники проекта, команды, строки товаров и участники
  * сделок без пометки seed; свои роли, воронки и пользовательские поля
  * не из стартовой настройки. Сам проект seed помечен ссылкой только тогда, когда его создал seed.
  */
@@ -905,6 +929,7 @@ async function hasHandMadeData(db: Trx, pid: string): Promise<boolean> {
   const presetFieldCodes = Object.values(PROJECT_PRESETS).flatMap((p) =>
     p.fields.map((x) => x.code),
   )
+  const starterTypeNames = STARTER_TASK_TYPES.map((t) => t.name)
   const unmarked = (table: 'project_member' | 'team' | 'deal_product' | 'deal_participant') => sql`
     exists (select 1 from ${sql.table(table)} t where t.project_id = ${pid} and not exists (
       select 1 from external_link l
@@ -921,6 +946,11 @@ async function hasHandMadeData(db: Trx, pid: string): Promise<boolean> {
       or exists (select 1 from file where project_id = ${pid})
       or exists (select 1 from bulk_job where project_id = ${pid})
       or exists (select 1 from intake_source where project_id = ${pid})
+      or exists (select 1 from task where project_id = ${pid})
+      or exists (
+        select 1 from task_type
+        where project_id = ${pid} and not (name = any(${starterTypeNames}::text[]))
+      )
       or exists (select 1 from role where project_id = ${pid} and template_key is null)
       or exists (
         select 1 from pipeline where project_id = ${pid} and not (code = any(${presetCodes}::text[]))
