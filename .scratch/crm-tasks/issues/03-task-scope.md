@@ -1,7 +1,8 @@
 # Охват задач по ролям: свои, команды, все
 
 Type: task
-Status: open
+Status: claimed 2026-12-03T00:11Z
+Branch: crm-tasks/03
 Risk: high
 Blocked by: 01
 Source: .scratch/crm-build/issues/09-tasks-epic-scope.md (Ответы владельца (2026-12-02), пункт 12); .scratch/crm-tasks/spec.md («Права»); .scratch/crm-mvp/spec.md (таблица прав, строка 222)
