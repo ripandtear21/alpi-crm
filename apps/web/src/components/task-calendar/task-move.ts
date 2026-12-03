@@ -1,0 +1,114 @@
+import { DEFAULT_DURATION_MINUTES } from '../task-form/task-draft.ts'
+import type { TaskChange } from '../task-form/tasks-api.ts'
+import type { DayColumnTask } from './day-column.tsx'
+
+// Даты календаря задач и перенос задачи перетаскиванием (тикет crm-tasks/10). Дата — YYYY-MM-DD,
+// время — HH:MM в часовом поясе проекта, как в API: считаем их «наивными» (через UTC), как
+// черновик формы (components/task-form/task-draft.ts), — иначе переход на летнее время сдвигал
+// бы конец задачи на час.
+
+/**
+ * Куда бросили задачу: `time` — новое начало HH:MM (сетка часов); `null` — строка «без часу»
+ * (время снимается); без поля — тот же час, другой день (клетка месяца).
+ */
+export interface TaskDropTarget {
+  date: string
+  time?: string | null
+}
+
+const DAY_MS = 24 * 60 * 60_000
+const pad = (value: number) => String(value).padStart(2, '0')
+
+/** Дата и время как миллисекунды «наивного» UTC. */
+function toMs(date: string, time = '00:00'): number {
+  const [year = 0, month = 1, day = 1] = date.split('-').map(Number)
+  const [hours = 0, minutes = 0] = time.split(':').map(Number)
+  return Date.UTC(year, month - 1, day, hours, minutes)
+}
+
+function dateOf(ms: number): string {
+  const at = new Date(ms)
+  return `${at.getUTCFullYear()}-${pad(at.getUTCMonth() + 1)}-${pad(at.getUTCDate())}`
+}
+
+function timeOf(ms: number): string {
+  const at = new Date(ms)
+  return `${pad(at.getUTCHours())}:${pad(at.getUTCMinutes())}`
+}
+
+/** Дата через `days` дней. */
+export function addDays(date: string, days: number): string {
+  return dateOf(toMs(date) + days * DAY_MS)
+}
+
+/** Число дней от `from` до `to`. */
+export function daysBetween(from: string, to: string): number {
+  return Math.round((toMs(to) - toMs(from)) / DAY_MS)
+}
+
+/** Дата прописью на языке интерфейса; по умолчанию — «вівторок, 8 грудня». */
+export function formatDay(
+  date: string,
+  language: string,
+  options: Intl.DateTimeFormatOptions = { weekday: 'long', day: 'numeric', month: 'long' },
+): string {
+  return new Intl.DateTimeFormat(language, { ...options, timeZone: 'UTC' }).format(toMs(date))
+}
+
+/** Дни с `from` по `to` включительно. */
+export function daysFrom(from: string, to: string): string[] {
+  return Array.from({ length: daysBetween(from, to) + 1 }, (_, index) => addDays(from, index))
+}
+
+/** Задача задевает день `date`. */
+export function coversDay(task: { startDate: string; endDate: string }, date: string): boolean {
+  return task.startDate <= date && date <= task.endDate
+}
+
+/** Понедельник недели дня `date` (неделя — с понедельника). */
+export function mondayOf(date: string): string {
+  const weekday = (new Date(toMs(date)).getUTCDay() + 6) % 7
+  return addDays(date, -weekday)
+}
+
+/**
+ * Изменение задачи для `PATCH /v1/tasks/:id` после переноса: всегда четыре поля периода.
+ * - на время: начало — там, конец — через ту же длительность (была без конца — без конца;
+ *   была без времени — через DEFAULT_DURATION_MINUTES формы);
+ * - в строку «без часу»: время снимается, число дней задачи то же;
+ * - в клетку месяца: тот же час, обе даты сдвигаются на одно число дней.
+ */
+export function taskMove(task: DayColumnTask, target: TaskDropTarget): TaskChange {
+  const span = Math.max(daysBetween(task.startDate, task.endDate), 0)
+  if (target.time === undefined) {
+    const shift = daysBetween(task.startDate, target.date)
+    return {
+      startDate: target.date,
+      startTime: task.startTime,
+      endDate: addDays(task.endDate, shift),
+      endTime: task.endTime,
+    }
+  }
+  if (target.time === null) {
+    return {
+      startDate: target.date,
+      startTime: null,
+      endDate: addDays(target.date, span),
+      endTime: null,
+    }
+  }
+  const start = toMs(target.date, target.time)
+  if (task.startTime !== null && task.endTime === null) {
+    return { startDate: target.date, startTime: target.time, endDate: target.date, endTime: null }
+  }
+  const duration =
+    task.startTime !== null && task.endTime !== null
+      ? Math.max(toMs(task.endDate, task.endTime) - toMs(task.startDate, task.startTime), 0)
+      : DEFAULT_DURATION_MINUTES * 60_000
+  return {
+    startDate: target.date,
+    startTime: target.time,
+    endDate: dateOf(start + duration),
+    endTime: timeOf(start + duration),
+  }
+}

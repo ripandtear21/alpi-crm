@@ -1,0 +1,76 @@
+/* Календарь «Задачі» (тикет crm-tasks/10). Шапка и панель — классы списков
+   (routes/deals/list/lists.css) и экрана «Задачі» (../tasks-page.css); здесь — сетка дней.
+   День и неделя — две части с одинаковыми колонками: сверху шапка дней со строками «без часу»
+   (не прокручивается), ниже — прокрутка часов. Первая колонка — подписи часов (44 px); обе
+   части оставляют место под полосу прокрутки (scrollbar-gutter), чтобы колонки совпадали. */
+
+.tasks-calendar__title {
+  margin: 0;
+  font-size: var(--fs-h3);
+}
+
+.tasks-calendar__loading {
+  margin: 0 0 var(--s-2);
+  color: var(--ink-3);
+  font-size: var(--fs-small);
+}
+
+.tasks-calendar__week {
+  border: 1px solid var(--line);
+  border-radius: var(--r-block);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.tasks-calendar__head,
+.tasks-calendar__scroll {
+  display: grid;
+  grid-template-columns: 44px repeat(var(--days), minmax(0, 1fr));
+  scrollbar-gutter: stable;
+}
+
+.tasks-calendar__head {
+  overflow-y: hidden;
+  border-bottom: 1px solid var(--line);
+}
+
+.tasks-calendar__scroll {
+  max-height: 65vh;
+  overflow-y: auto;
+}
+
+.tasks-calendar__day,
+.tasks-calendar__hours {
+  min-width: 0;
+  border-left: 1px solid var(--line);
+}
+
+/* Первый день начинается после колонки подписей часов; его часы — вместе с подписями. */
+.tasks-calendar__day:first-child {
+  grid-column: 2;
+}
+
+.tasks-calendar__hours:first-child {
+  grid-column: span 2;
+  border-left: 0;
+}
+
+.tasks-calendar__day {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1);
+  padding: var(--s-1) 2px;
+}
+
+.tasks-calendar__day-name {
+  color: var(--ink-2);
+  font-size: var(--fs-small);
+  text-align: center;
+}
+
+.tasks-calendar__hours .day-column__grid {
+  max-height: none;
+  overflow: visible;
+  border: 0;
+  border-radius: 0;
+}

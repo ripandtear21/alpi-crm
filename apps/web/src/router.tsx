@@ -75,6 +75,11 @@ import { TeamsPage } from './routes/settings/teams-page.tsx'
 import { TrashPage } from './routes/settings/trash-page.tsx'
 import { createWebhooksApi, type WebhooksApi } from './routes/settings/webhooks/webhooks-api.ts'
 import { WebhooksPage } from './routes/settings/webhooks/webhooks-page.tsx'
+import {
+  createTaskCalendarApi,
+  type TaskCalendarApi,
+} from './routes/tasks/calendar/calendar-api.ts'
+import { TasksCalendarPage } from './routes/tasks/calendar/tasks-calendar-page.tsx'
 import { TasksPage } from './routes/tasks/tasks-page.tsx'
 import { createTasksScreenApi, type TasksScreenApi } from './routes/tasks/tasks-screen-api.ts'
 import { ToastProvider } from './ui/toast.tsx'
@@ -117,6 +122,8 @@ export interface RouterContext {
   duplicatesCounter?: DuplicatesApi | undefined
   /** Экран «Задачі»: список, быстрые фильтры, массовые действия (тикет crm-tasks/09). */
   tasksScreen: TasksScreenApi
+  /** Календарь «Задачі»: день, неделя, месяц, перетаскивание (тикет crm-tasks/10). */
+  taskCalendar: TaskCalendarApi
   /** Кэш TanStack Query приложения: тот же, что в QueryClientProvider (main.tsx). */
   queryClient: QueryClient
 }
@@ -357,7 +364,30 @@ const tasksRoute = createRoute({
     const { tasksScreen, session } = tasksRoute.useRouteContext()
     const { current } = useCurrentProject()
     return current ? (
-      <TasksPage api={tasksScreen} projectId={current.id} userId={session.user.id} />
+      <TasksPage
+        api={tasksScreen}
+        projectId={current.id}
+        projectCode={current.code}
+        userId={session.user.id}
+      />
+    ) : null
+  },
+})
+
+// Календарь — соседний адрес списка, а не вложенный: экран списка не рисует Outlet.
+const tasksCalendarRoute = createRoute({
+  getParentRoute: () => projectRoute,
+  path: 'tasks/calendar',
+  component: function TasksCalendarRoute() {
+    const { taskCalendar, session } = tasksCalendarRoute.useRouteContext()
+    const { current } = useCurrentProject()
+    return current ? (
+      <TasksCalendarPage
+        api={taskCalendar}
+        projectId={current.id}
+        projectCode={current.code}
+        userId={session.user.id}
+      />
     ) : null
   },
 })
@@ -582,6 +612,7 @@ const routeTree = rootRoute.addChildren([
       duplicatesRoute,
       organizationsRoute,
       tasksRoute,
+      tasksCalendarRoute,
       reportsRoute,
       settingsRoute,
       rolesRoute,
@@ -646,6 +677,8 @@ export interface AppRouterOptions {
   intakeSources?: IntakeSourcesApi
   /** Только в тестах: подставной клиент экрана «Задачі». В браузере — запросы к API. */
   tasksScreen?: TasksScreenApi
+  /** Только в тестах: подставной клиент календаря «Задачі». В браузере — запросы к API. */
+  taskCalendar?: TaskCalendarApi
   /** Предупреждение об отключённых адресах событий; в тестах маршрутов — нет. */
   webhookAlerts?: WebhookAlertsApi
   /** Только в тестах: подставной клиент экрана «Дублі». В браузере — запросы к API. */
@@ -680,6 +713,7 @@ export function createAppRouter({
   duplicates = createDuplicatesApi(),
   duplicatesCounter,
   tasksScreen = createTasksScreenApi(),
+  taskCalendar = createTaskCalendarApi(),
   queryClient = new QueryClient(),
 }: AppRouterOptions = {}) {
   const context: RouterContext = {
@@ -705,6 +739,7 @@ export function createAppRouter({
     duplicates,
     duplicatesCounter,
     tasksScreen,
+    taskCalendar,
     queryClient,
   }
   return createRouter(history ? { routeTree, context, history } : { routeTree, context })

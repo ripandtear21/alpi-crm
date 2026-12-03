@@ -1,13 +1,22 @@
 import type { TaskBusy } from '@alpi/shared'
-import { type CSSProperties, useEffect, useRef } from 'react'
+import {
+  type CSSProperties,
+  type DragEvent,
+  type ReactNode,
+  type Ref,
+  useEffect,
+  useRef,
+} from 'react'
 import { useTranslation } from 'react-i18next'
 import { cx } from '../../ui/cx.ts'
+import { type BlockLane, blockLanes, type TimedBlock } from './block-layout.ts'
 import './day-column.css'
 
 // Колонка дня календаря задач (тикет crm-tasks/05): задачи без времени и на несколько дней —
 // строкой сверху, задачи со временем — блоками на сетке часов по длительности. Её показывает
 // форма задачи справа (день ответственного) и возьмёт календарь «Задачі» (тикет crm-tasks/10).
-// Колонка только рисует: какие задачи — решает тот, кто её показывает.
+// Колонка только рисует: какие задачи — решает тот, кто её показывает. Календарю она ещё
+// отдаёт перетаскивание и клики (`actions`); форме они не нужны.
 
 /** Задача в колонке: время — в часовом поясе проекта, как в API. */
 export interface DayColumnTask {
@@ -32,7 +41,24 @@ export interface DayColumnProps {
   label: string
   /** День ещё загружается. */
   loading?: boolean
+  /** Календарь «Задачі»: перетаскивание и клики. Без них колонка только рисует. */
+  actions?: DayColumnActions
 }
+
+/** Что календарь делает с задачами колонки. */
+export interface DayColumnActions {
+  /** Можно ли тащить задачу; без права записи — нельзя. */
+  canDrag: (task: DayColumnTask) => boolean
+  /** Задачу бросили: `time` — новое начало HH:MM, `null` — строка «без часу». */
+  onDrop: (taskId: string, date: string, time: string | null) => void
+  /** Клик по задаче — открыть её. */
+  onOpen: (taskId: string) => void
+  /** Клик по пустому месту — новая задача с этим временем; нет — пустое место не нажимается. */
+  onCreate?: ((date: string, time: string | null) => void) | undefined
+}
+
+/** Тип данных перетаскивания: id задачи. */
+export const TASK_DRAG_TYPE = 'application/x-alpi-task'
 
 const HOURS = Array.from({ length: 24 }, (_, hour) => hour)
 /** Сетка открывается с 8:00 — начало рабочего дня. */
@@ -51,14 +77,24 @@ function minutesOf(time: string): number {
   return hours * 60 + minutes
 }
 
-/** Место блока на сетке: доля суток сверху и высота. */
-function blockStyle(task: DayColumnTask): CSSProperties {
+/** Блок задачи на сетке в минутах суток: конец — как его рисуют (не короче MIN_BLOCK_MINUTES). */
+function timedBlock(task: DayColumnTask): TimedBlock {
   const start = minutesOf(task.startTime ?? '00:00')
   const end = task.endTime === null ? start : minutesOf(task.endTime)
-  const length = Math.max(end - start, MIN_BLOCK_MINUTES)
   return {
-    top: `${(start / DAY_MINUTES) * 100}%`,
-    height: `${(Math.min(length, DAY_MINUTES - start) / DAY_MINUTES) * 100}%`,
+    id: task.id,
+    start,
+    end: Math.min(start + Math.max(end - start, MIN_BLOCK_MINUTES), DAY_MINUTES),
+  }
+}
+
+/** Место блока на сетке: доля суток сверху, высота и дорожка среди пересекающихся задач. */
+function blockStyle(block: TimedBlock, { lane, lanes }: BlockLane): CSSProperties {
+  return {
+    top: `${(block.start / DAY_MINUTES) * 100}%`,
+    height: `${((block.end - block.start) / DAY_MINUTES) * 100}%`,
+    left: `calc(${(lane / lanes) * 100}% + 2px)`,
+    width: `calc(${100 / lanes}% - 4px)`,
   }
 }
 
@@ -66,42 +102,177 @@ function timeText(task: DayColumnTask): string {
   return task.endTime ? `${task.startTime}–${task.endTime}` : (task.startTime ?? '')
 }
 
-export function DayColumn({ date, tasks, highlightId, label, loading = false }: DayColumnProps) {
-  const { t } = useTranslation('tasks')
-  const grid = useRef<HTMLDivElement>(null)
-  const allDay = tasks.filter(isAllDay)
-  const timed = tasks
-    .filter((task) => !isAllDay(task))
-    .sort((a, b) => (a.startTime ?? '').localeCompare(b.startTime ?? ''))
+/** Ячейки сетки календаря — по полчаса: начало HH:MM. */
+const SLOT_MINUTES = 30
+const SLOTS = Array.from({ length: DAY_MINUTES / SLOT_MINUTES }, (_, index) => {
+  const minutes = index * SLOT_MINUTES
+  return `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`
+})
 
-  // Сетка прокручена к началу рабочего дня один раз — дальше её листает пользователь.
-  useEffect(() => {
-    const element = grid.current
-    if (element) element.scrollTop = (element.scrollHeight / 24) * FIRST_VISIBLE_HOUR
-  }, [])
+/** Перетаскивают задачу календаря: можно бросать (id прочитается только в drop). */
+export function carriesTask(event: DragEvent<HTMLElement>): boolean {
+  return Array.from(event.dataTransfer.types).includes(TASK_DRAG_TYPE)
+}
 
-  const itemClass = (task: DayColumnTask) =>
-    cx(
-      'day-column__task',
-      task.busy === 'free' && 'day-column__task--free',
-      task.doneAt !== null && 'day-column__task--done',
-      task.id === highlightId && 'day-column__task--current',
-    )
+/** Начало полчаса под указателем: ячейка `data-time` или доля высоты сетки. */
+function dropTime(event: DragEvent<HTMLElement>): string | null {
+  const cell = (event.target as HTMLElement).closest<HTMLElement>('[data-time]')
+  if (cell?.dataset.time) return cell.dataset.time
+  const box = event.currentTarget.getBoundingClientRect()
+  if (box.height <= 0) return null
+  const share = Math.min(Math.max((event.clientY - box.top) / box.height, 0), 0.9999)
+  return SLOTS[Math.floor(share * SLOTS.length)] ?? null
+}
 
+/**
+ * Задача, которую можно открыть и перетащить. Без права (`canDrag`) задача не тащится: нет
+ * `draggable`, а начатое всё же перетаскивание отменяется и не несёт id. Её берёт и месяц.
+ */
+export function DraggableTask({
+  task,
+  actions,
+  className,
+  style,
+  current = false,
+  children,
+}: {
+  task: DayColumnTask
+  actions: Pick<DayColumnActions, 'canDrag' | 'onOpen'>
+  className: string
+  style?: CSSProperties
+  current?: boolean
+  children: ReactNode
+}) {
+  const movable = actions.canDrag(task)
   return (
-    <section className="day-column" aria-label={label} aria-busy={loading} data-date={date}>
-      <ul className="day-column__all-day" aria-label={t('day.allDay')}>
-        {allDay.map((task) => (
+    <li
+      className={cx(className, movable && 'day-column__task--movable')}
+      style={style}
+      aria-current={current ? 'true' : undefined}
+      draggable={movable}
+      onDragStart={(event) => {
+        if (!movable) {
+          event.preventDefault()
+          return
+        }
+        event.dataTransfer.setData(TASK_DRAG_TYPE, task.id)
+        event.dataTransfer.effectAllowed = 'move'
+      }}
+    >
+      <button type="button" className="day-column__open" onClick={() => actions.onOpen(task.id)}>
+        {children}
+      </button>
+    </li>
+  )
+}
+
+/** Что общего у частей колонки: день, его задачи, подсветка и действия календаря. */
+interface DayPartProps {
+  date: string
+  tasks: readonly DayColumnTask[]
+  highlightId?: string | null | undefined
+  actions?: DayColumnActions | undefined
+}
+
+const itemClass = (task: DayColumnTask, highlightId: string | null | undefined) =>
+  cx(
+    'day-column__task',
+    task.busy === 'free' && 'day-column__task--free',
+    task.doneAt !== null && 'day-column__task--done',
+    task.id === highlightId && 'day-column__task--current',
+  )
+
+/** Сетка или строка «без часу» принимает задачу. */
+function dropProps(
+  date: string,
+  actions: DayColumnActions | undefined,
+  time: (event: DragEvent<HTMLElement>) => string | null | undefined,
+) {
+  if (!actions) return {}
+  return {
+    onDragOver: (event: DragEvent<HTMLElement>) => {
+      if (!carriesTask(event)) return
+      event.preventDefault()
+      event.dataTransfer.dropEffect = 'move'
+    },
+    onDrop: (event: DragEvent<HTMLElement>) => {
+      const taskId = event.dataTransfer.getData(TASK_DRAG_TYPE)
+      if (!taskId) return
+      event.preventDefault()
+      const at = time(event)
+      if (at !== undefined) actions.onDrop(taskId, date, at)
+    },
+  }
+}
+
+/** Строка «без часу»: задачи без времени и на несколько дней. Календарь кладёт её над прокруткой. */
+export function DayAllDay({ date, tasks, highlightId, actions }: DayPartProps) {
+  const { t } = useTranslation('tasks')
+  return (
+    <ul
+      className={cx('day-column__all-day', actions && 'day-column__all-day--target')}
+      aria-label={t('day.allDay')}
+      {...dropProps(date, actions, () => null)}
+    >
+      {tasks.filter(isAllDay).map((task) =>
+        actions ? (
+          <DraggableTask
+            key={task.id}
+            task={task}
+            actions={actions}
+            className={itemClass(task, highlightId)}
+            current={task.id === highlightId}
+          >
+            {task.subject}
+          </DraggableTask>
+        ) : (
           <li
             key={task.id}
-            className={itemClass(task)}
+            className={itemClass(task, highlightId)}
             aria-current={task.id === highlightId ? 'true' : undefined}
           >
             {task.subject}
           </li>
-        ))}
-      </ul>
-      <div className="day-column__grid" ref={grid}>
+        ),
+      )}
+    </ul>
+  )
+}
+
+/**
+ * Сетка часов: задачи со временем — блоками по длительности; пересекающиеся по времени стоят
+ * рядом (blockLanes). У календаря под блоками — ячейки по полчаса для клика и перетаскивания.
+ */
+export function DayHours({
+  date,
+  tasks,
+  highlightId,
+  actions,
+  label,
+  showHours = true,
+  ref,
+}: DayPartProps & {
+  /** Имя дня для подписей ячеек («Нова задача: вівторок, 8 грудня, 15:00»). */
+  label: string
+  /** Подписи часов слева; в неделе календаря — только у первого дня. */
+  showHours?: boolean
+  ref?: Ref<HTMLDivElement>
+}) {
+  const { t } = useTranslation('tasks')
+  const { t: tc } = useTranslation('calendar')
+  const timed = tasks
+    .filter((task) => !isAllDay(task))
+    .sort((a, b) => (a.startTime ?? '').localeCompare(b.startTime ?? ''))
+  const blocks = new Map(timed.map((task) => [task.id, timedBlock(task)] as const))
+  const lanes = blockLanes([...blocks.values()])
+  const styleOf = (task: DayColumnTask) => {
+    const block = blocks.get(task.id) ?? timedBlock(task)
+    return blockStyle(block, lanes.get(task.id) ?? { lane: 0, lanes: 1 })
+  }
+
+  return (
+    <div className={cx('day-column__grid', !showHours && 'day-column__grid--no-hours')} ref={ref}>
+      {showHours && (
         <div className="day-column__hours" aria-hidden="true">
           {HOURS.map((hour) => (
             <span key={hour} className="day-column__hour">
@@ -109,19 +280,99 @@ export function DayColumn({ date, tasks, highlightId, label, loading = false }: 
             </span>
           ))}
         </div>
+      )}
+      {/* Полоса задач: снизу — ячейки по полчаса (клик и перетаскивание), сверху — блоки. */}
+      <div
+        className="day-column__lane"
+        {...dropProps(date, actions, (event) => dropTime(event) ?? undefined)}
+      >
+        {actions && (
+          <div className="day-column__slots">
+            {SLOTS.map((time) =>
+              actions.onCreate ? (
+                <button
+                  key={time}
+                  type="button"
+                  tabIndex={-1}
+                  className="day-column__slot"
+                  data-time={time}
+                  aria-label={tc('slot', { date: label, time })}
+                  onClick={() => actions.onCreate?.(date, time)}
+                />
+              ) : (
+                <div key={time} className="day-column__slot" data-time={time} />
+              ),
+            )}
+          </div>
+        )}
         <ul className="day-column__timed" aria-label={t('day.timed')}>
-          {timed.map((task) => (
-            <li
-              key={task.id}
-              className={cx(itemClass(task), 'day-column__block')}
-              style={blockStyle(task)}
-              aria-current={task.id === highlightId ? 'true' : undefined}
-            >
-              <span className="day-column__time">{timeText(task)}</span> {task.subject}
-            </li>
-          ))}
+          {timed.map((task) => {
+            const content = (
+              <>
+                <span className="day-column__time">{timeText(task)}</span> {task.subject}
+              </>
+            )
+            return actions ? (
+              <DraggableTask
+                key={task.id}
+                task={task}
+                actions={actions}
+                className={cx(itemClass(task, highlightId), 'day-column__block')}
+                style={styleOf(task)}
+                current={task.id === highlightId}
+              >
+                {content}
+              </DraggableTask>
+            ) : (
+              <li
+                key={task.id}
+                className={cx(itemClass(task, highlightId), 'day-column__block')}
+                style={styleOf(task)}
+                aria-current={task.id === highlightId ? 'true' : undefined}
+              >
+                {content}
+              </li>
+            )
+          })}
         </ul>
       </div>
+    </div>
+  )
+}
+
+/**
+ * Колонка дня целиком: строка «без часу» и своя прокрутка часов — так её показывает форма
+ * задачи. Календарь «Задачі» собирает день из DayAllDay и DayHours сам: строки «без часу» всех
+ * дней — над общей прокруткой часов.
+ */
+export function DayColumn({
+  date,
+  tasks,
+  highlightId,
+  label,
+  loading = false,
+  actions,
+}: DayColumnProps) {
+  const { t } = useTranslation('tasks')
+  const grid = useRef<HTMLDivElement>(null)
+
+  // Сетка прокручена к началу рабочего дня один раз — дальше её листает пользователь.
+  useEffect(() => {
+    const element = grid.current
+    if (element) element.scrollTop = (element.scrollHeight / 24) * FIRST_VISIBLE_HOUR
+  }, [])
+
+  return (
+    <section className="day-column" aria-label={label} aria-busy={loading} data-date={date}>
+      <DayAllDay date={date} tasks={tasks} highlightId={highlightId} actions={actions} />
+      <DayHours
+        date={date}
+        tasks={tasks}
+        highlightId={highlightId}
+        actions={actions}
+        label={label}
+        ref={grid}
+      />
       {loading ? (
         <p className="day-column__note">{t('day.loading')}</p>
       ) : (

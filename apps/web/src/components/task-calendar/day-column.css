@@ -61,10 +61,9 @@
   );
 }
 
+/* Слева и ширина — у самого блока: пересекающиеся по времени задачи делят ширину (дорожки). */
 .day-column__block {
   position: absolute;
-  left: 2px;
-  right: 2px;
   overflow: hidden;
 }
 
@@ -103,4 +102,81 @@
   color: var(--ink-3);
   font-size: var(--fs-small);
   margin: 0;
+}
+
+/* Календарь «Задачі» (тикет crm-tasks/10): полоса задач с ячейками по полчаса под блоками,
+   перетаскивание, колонка без подписей часов в неделе. */
+
+.day-column__lane {
+  position: relative;
+  min-width: 0;
+}
+
+.day-column__grid--no-hours {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.day-column__all-day--target {
+  min-height: 24px;
+  border-radius: 6px;
+}
+
+.day-column__all-day--target:empty {
+  display: flex;
+}
+
+.day-column__slots {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-rows: repeat(48, 1fr);
+}
+
+.day-column__slot {
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+button.day-column__slot {
+  cursor: pointer;
+}
+
+button.day-column__slot:hover {
+  background: var(--accent-wash);
+}
+
+.day-column__slots + .day-column__timed {
+  pointer-events: none;
+}
+
+.day-column__slots + .day-column__timed > .day-column__task {
+  pointer-events: auto;
+}
+
+.day-column__task--movable .day-column__open {
+  cursor: grab;
+}
+
+.day-column__open {
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  text-decoration: inherit;
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.day-column__open:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }

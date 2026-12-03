@@ -1,8 +1,8 @@
-import { render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
 import { describe, expect, it } from 'vitest'
 import { createI18n } from '../../i18n/index.ts'
-import { DayColumn, type DayColumnTask } from './day-column.tsx'
+import { DayColumn, type DayColumnTask, TASK_DRAG_TYPE } from './day-column.tsx'
 
 // Колонка дня (тикет crm-tasks/05): задачи без времени и на несколько дней — строкой сверху,
 // задачи со временем — по времени начала; подсвеченная задача отмечена aria-current.
@@ -66,6 +66,24 @@ describe('Колонка дня', () => {
     expect(allDay.compareDocumentPosition(timed) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
+  it('задачи в одно время стоят рядом и делят ширину, отдельная — на всю ширину', () => {
+    const day = renderDay([
+      task({ id: 't1', subject: 'Доплата', startTime: '11:30', endTime: '12:00' }),
+      task({ id: 't2', subject: 'Дзвінок', startTime: '11:30', endTime: '12:00' }),
+      task({ id: 't3', subject: 'Зустріч', startTime: '15:00', endTime: '16:00' }),
+    ])
+    const styleOf = (subject: string) =>
+      (within(day).getByText(subject, { exact: false }).closest('li') as HTMLElement).style
+    expect([styleOf('Доплата').left, styleOf('Дзвінок').left].sort()).toEqual([
+      'calc(0% + 2px)',
+      'calc(50% + 2px)',
+    ])
+    expect(styleOf('Доплата').width).toBe('calc(50% - 4px)')
+    expect(styleOf('Дзвінок').width).toBe('calc(50% - 4px)')
+    expect(styleOf('Зустріч').left).toBe('calc(0% + 2px)')
+    expect(styleOf('Зустріч').width).toBe('calc(100% - 4px)')
+  })
+
   it('подсвечивает задачу формы', () => {
     const day = renderDay(
       [
@@ -78,6 +96,41 @@ describe('Колонка дня', () => {
       .getAllByRole('listitem')
       .filter((item) => item.getAttribute('aria-current') === 'true')
     expect(current.map((item) => item.textContent)).toEqual([expect.stringContaining('Нова')])
+  })
+
+  it('календарь: задача без права не тащится и не несёт id; с правом — несёт', () => {
+    render(
+      <I18nextProvider i18n={createI18n('uk')}>
+        <DayColumn
+          date="2026-12-10"
+          label="четвер, 10 грудня"
+          tasks={[
+            task({ id: 'own', subject: 'Своя', startTime: '10:00', endTime: '11:00' }),
+            task({ id: 'foreign', subject: 'Чужа', startTime: '12:00', endTime: '13:00' }),
+          ]}
+          actions={{
+            canDrag: (item) => item.id === 'own',
+            onDrop: () => {},
+            onOpen: () => {},
+          }}
+        />
+      </I18nextProvider>,
+    )
+    const carried = (subject: string) => {
+      const data = new Map<string, string>()
+      const item = screen.getByText(subject, { exact: false }).closest('li')
+      if (!item) throw new Error(subject)
+      const started = fireEvent.dragStart(item, {
+        dataTransfer: {
+          setData: (type: string, value: string) => data.set(type, value),
+          getData: (type: string) => data.get(type) ?? '',
+          types: [],
+        },
+      })
+      return { draggable: item.getAttribute('draggable'), started, id: data.get(TASK_DRAG_TYPE) }
+    }
+    expect(carried('Чужа')).toEqual({ draggable: 'false', started: false, id: undefined })
+    expect(carried('Своя')).toEqual({ draggable: 'true', started: true, id: 'own' })
   })
 
   it('пустой день — текст «Немає задач»', () => {

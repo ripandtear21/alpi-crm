@@ -1,0 +1,92 @@
+/* Месяц календаря задач (тикет crm-tasks/10): семь колонок с понедельника; задачи — классами
+   колонки дня (day-column.css); токены Actum. */
+
+.month-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  border-top: 1px solid var(--line);
+  border-left: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.month-grid__weekday {
+  padding: var(--s-1) var(--s-2);
+  border-right: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  color: var(--ink-3);
+  font-size: var(--fs-small);
+  text-transform: capitalize;
+}
+
+.month-grid__cell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  min-height: 112px;
+  padding: var(--s-1);
+  border-right: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+
+.month-grid__cell--other {
+  background: var(--bg);
+  color: var(--ink-3);
+}
+
+.month-grid__create {
+  position: absolute;
+  inset: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+
+.month-grid__create:hover {
+  background: var(--accent-wash);
+}
+
+.month-grid__day,
+.month-grid__more,
+.month-grid__tasks {
+  position: relative;
+}
+
+.month-grid__day,
+.month-grid__more {
+  align-self: flex-start;
+  padding: 0 var(--s-1);
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: var(--fs-small);
+  cursor: pointer;
+}
+
+.month-grid__day:hover,
+.month-grid__more:hover {
+  text-decoration: underline;
+}
+
+.month-grid__more {
+  color: var(--ink-2);
+}
+
+.month-grid__tasks {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.month-grid__tasks .day-column__task {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
