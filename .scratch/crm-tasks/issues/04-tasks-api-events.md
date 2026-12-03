@@ -1,7 +1,8 @@
 # API задач /v1 (сессией и ключом) и события task.*
 
 Type: task
-Status: claimed 2026-12-03T01:16Z
+Status: done 2026-12-03T02:21Z
+PR: #108
 Branch: crm-tasks/04
 Risk: high
 Blocked by: 01, 02, 03
@@ -35,24 +36,34 @@ Source: .scratch/crm-build/issues/09-tasks-epic-scope.md (Ответы влад�
 
 - [ ] Тест сценария ключом API: создать задачу к сделке с двумя контактами, изменить время, закрыть с `result`, открыть снова, удалить — каждый шаг отвечает по контракту и пишет историю с автором-ключом.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/tasks` exit 0 · mac - · 8a5459177840d2f1ac3b9dd9d64a48e40c97263d
+  - evidence: review pass · PR #108 · - - · 7ffbe9702eed1ce6bddbb6987cf23b87717386e4
 - [ ] Тест событий: тестовый вебхук получает `task.created`, `task.updated`, `task.completed`, `task.deleted` с подписью; при откате транзакции события нет.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/tasks` exit 0 · mac - · 8a5459177840d2f1ac3b9dd9d64a48e40c97263d
+  - evidence: review pass · PR #108 · - - · 7ffbe9702eed1ce6bddbb6987cf23b87717386e4
 - [ ] Тест охвата через API: менеджер `own` получает `404` на чужую задачу и не видит её в списке; назначить ответственного вне охвата — `403`; сделка вне охвата сделок — `403`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/tasks` exit 0 · mac - · 8a5459177840d2f1ac3b9dd9d64a48e40c97263d
+  - evidence: review pass · PR #108 · - - · 7ffbe9702eed1ce6bddbb6987cf23b87717386e4
 - [ ] Тест изоляции: задача проекта A из контекста B — `404`, в списке её нет.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/tasks` exit 0 · mac - · 8a5459177840d2f1ac3b9dd9d64a48e40c97263d
+  - evidence: review pass · PR #108 · - - · 7ffbe9702eed1ce6bddbb6987cf23b87717386e4
 - [ ] Тест фильтров: период пересекает задачу на несколько дней; `overdue` и `done` дают верные наборы; курсор не теряет и не дублирует строки.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/tasks` exit 0 · mac - · 8a5459177840d2f1ac3b9dd9d64a48e40c97263d
+  - evidence: review pass · PR #108 · - - · 7ffbe9702eed1ce6bddbb6987cf23b87717386e4
 - [ ] Тест красный на мутанте: если `GET /v1/tasks/:id` не проверяет охват, тест `own` падает (проверено один раз, результат в «Результат»).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/tasks/tasks.test.ts -t менеджер` on the mutant exit 1, red as expected · mac - · 8a5459177840d2f1ac3b9dd9d64a48e40c97263d
+  - evidence: review pass · PR #108 · - - · 7ffbe9702eed1ce6bddbb6987cf23b87717386e4
 - [ ] Тест `GET /v1/tasks/owners`: менеджер `own` в режиме `write` получает только себя, тимлид `team` — участников своих команд; режим `filter` — по охвату чтения задач, а не сделок.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/tasks` exit 0 · mac - · 8a5459177840d2f1ac3b9dd9d64a48e40c97263d
+  - evidence: review pass · PR #108 · - - · 7ffbe9702eed1ce6bddbb6987cf23b87717386e4
 - [ ] Тест экрана «Кошик»: вкладка «Задачі» показывает удалённую задачу, «Відновити» возвращает её.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/lists.test.tsx` exit 0 · mac - · 8a5459177840d2f1ac3b9dd9d64a48e40c97263d
+  - evidence: review pass · PR #108 · - - · 7ffbe9702eed1ce6bddbb6987cf23b87717386e4
 - [ ] `GET /v1/openapi.json` описывает маршруты задач и события.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/tasks/tasks.test.ts` exit 0 · mac - · 8a5459177840d2f1ac3b9dd9d64a48e40c97263d
+  - evidence: review pass · PR #108 · - - · 7ffbe9702eed1ce6bddbb6987cf23b87717386e4
 - [ ] `pnpm verify` зелёный.
   - evidence: test-run pass · `pnpm verify` exit 0 · mac - · 8a5459177840d2f1ac3b9dd9d64a48e40c97263d
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47017177172 · ci - · 7ffbe9702eed1ce6bddbb6987cf23b87717386e4
 
 Проверка: max-review и линза безопасности (`security`) — ключ API, охват, события.
 
