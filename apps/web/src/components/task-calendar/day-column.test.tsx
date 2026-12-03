@@ -84,6 +84,23 @@ describe('Колонка дня', () => {
     expect(styleOf('Зустріч').width).toBe('calc(100% - 4px)')
   })
 
+  it('задача на 15 минут — блок не ниже строки текста, время и название в одну строку', () => {
+    const day = renderDay([
+      task({ id: 't1', subject: 'Ранковий дзвінок', startTime: '09:00', endTime: '09:15' }),
+      task({ id: 't2', subject: 'Нарада', startTime: '11:00', endTime: '12:00' }),
+    ])
+    const block = (subject: string) =>
+      within(day).getByText(subject, { exact: false }).closest('li') as HTMLElement
+    const short = block('Ранковий дзвінок')
+    expect(short.textContent).toBe('09:00–09:15 Ранковий дзвінок')
+    // Сетка — 24 часа по 40 px (day-column.css); строка блока — 18 px текста и 2 px рамки.
+    const heightPx = (Number.parseFloat(short.style.height) / 100) * 24 * 40
+    expect(Math.round(heightPx * 1000) / 1000).toBeGreaterThanOrEqual(20)
+    // Короче часа — одна строка с обрезкой (day-column__block--short); час и длиннее — переносится.
+    expect(short.classList.contains('day-column__block--short')).toBe(true)
+    expect(block('Нарада').classList.contains('day-column__block--short')).toBe(false)
+  })
+
   it('подсвечивает задачу формы', () => {
     const day = renderDay(
       [

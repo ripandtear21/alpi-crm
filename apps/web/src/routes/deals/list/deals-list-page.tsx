@@ -9,7 +9,6 @@ import { Link } from '@tanstack/react-router'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { formatMoney } from '../../../components/deal-card/deal-card.tsx'
-import { NextTaskBadge } from '../../../components/next-task/next-task-badge.tsx'
 import {
   projectQueryKey,
   useCurrentProject,
@@ -20,6 +19,7 @@ import { allowedBulkActions, BulkDialog } from './bulk-dialog.tsx'
 import { dealFilterFromSearch, dealFilterOptions, nextTaskFilter } from './filter-options.ts'
 import { type ListColumnDef, ListView, type SelectionActions } from './list-view.tsx'
 import type { DealRow, ListOwner, ListsApi } from './lists-api.ts'
+import { NextTaskCell } from './next-task-cell.tsx'
 import { UahTotal } from './uah-total.tsx'
 
 // Экран «Угоди — список» (тикет crm-deals/12): та же выдача API, что у канбана, со всеми
@@ -182,7 +182,7 @@ function DealsListBody({
       key: 'nextTask',
       label: tDeals('nextTask.title'),
       cell: (row) => (
-        <NextTaskBadge
+        <NextTaskCell
           nextTask={row.nextTask}
           projectId={projectId}
           currentUserId={userId}

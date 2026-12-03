@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { type ReactNode, useId, useState } from 'react'
+import { type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { tasksQueryKey, useTasksApi } from '../../components/task-form/tasks-api-context.tsx'
 import { Button } from '../../ui/button.tsx'
@@ -18,7 +18,8 @@ export interface FilterOption {
 
 /**
  * Кнопка фильтра с выпадающим списком флажков: можно отметить несколько значений. Порядок
- * значений — порядок, в котором их отметили. Esc закрывает список.
+ * значений — порядок, в котором их отметили. Список закрывают выбор значения, щелчок вне его и
+ * Esc (тикет crm-tasks/15), как остальные списки экрана; следующее значение — открыв снова.
  */
 export function MultiFilter({
   label,
@@ -36,8 +37,19 @@ export function MultiFilter({
 }) {
   const [open, setOpen] = useState(false)
   const listId = useId()
+  const root = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+    const closeOutside = (event: PointerEvent) => {
+      if (!root.current?.contains(event.target as Node)) setOpen(false)
+    }
+    document.addEventListener('pointerdown', closeOutside)
+    return () => document.removeEventListener('pointerdown', closeOutside)
+  }, [open])
+
   return (
-    <div className="tasks-filter">
+    <div className="tasks-filter" ref={root}>
       <Button
         size="sm"
         aria-expanded={open}
@@ -60,13 +72,14 @@ export function MultiFilter({
               key={option.id}
               label={option.label}
               checked={value.includes(option.id)}
-              onChange={() =>
+              onChange={() => {
+                setOpen(false)
                 onChange(
                   value.includes(option.id)
                     ? value.filter((id) => id !== option.id)
                     : [...value, option.id],
                 )
-              }
+              }}
             />
           ))}
         </fieldset>
@@ -96,6 +109,7 @@ export function ColumnsDialog({
       open
       onClose={onClose}
       title={t('screen.columns.title')}
+      className="tasks-columns"
       footer={
         <>
           <Button variant="quiet" onClick={onReset}>
