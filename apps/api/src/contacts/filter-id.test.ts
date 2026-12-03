@@ -54,6 +54,8 @@ describe('filter_id в списках контактов и организаци
   /** Контакты проекта A на украинском: созданные администратором, менеджером и ключом ownKey. */
   const uk = { admin: [] as string[], manager: '', key: '' }
   let ru: string
+  /** Контакт менеджера на русском: в его охвате, но не в фильтре «Українською». */
+  let ruManager: string
   let schools: string[]
   let otherOrganization: string
   let counter = 0
@@ -151,6 +153,7 @@ describe('filter_id в списках контактов и организаци
 
     for (let i = 0; i < 3; i++) uk.admin.push(await seedContact(projectA, 'uk', admin.id))
     uk.manager = await seedContact(projectA, 'uk', manager.id)
+    ruManager = await seedContact(projectA, 'ru', manager.id)
     ru = await seedContact(projectA, 'ru', admin.id)
     const created = await json<{ id: string }>(
       await ownKey.api('POST', '/v1/contacts', {
@@ -203,7 +206,8 @@ describe('filter_id в списках контактов и организаци
   describe('GET /v1/contacts?filter_id= ключом', () => {
     it('без phone и email отдаёт страницу курсора: все контакты фильтра, без повторов', async () => {
       const ids = await allPages(byKey(full), `/v1/contacts?filter_id=${ukFilter.id}`)
-      expect(ids.sort()).toEqual(allUk().sort())
+      // Новые сверху: контакт ключа создан последним.
+      expect(ids).toEqual([uk.key, uk.manager, ...[...uk.admin].reverse()])
       expect(ids).not.toContain(ru)
       const page = await json<Page>(await full.api('GET', `/v1/contacts?filter_id=${ukFilter.id}`))
       expect(page.outOfScope).toBeNull()
@@ -246,13 +250,14 @@ describe('filter_id в списках контактов и организаци
     it('берут filter_id; охват менеджера «свои» — только его контакты', async () => {
       const ids = await allPages(asManager, `/v1/contacts/list?filter_id=${ukFilter.id}`)
       expect(ids).toEqual([uk.manager])
+      expect(ids).not.toContain(ruManager)
       const count = await json<ListCount & { unavailableConditions?: number }>(
         await asAdmin(`/v1/contacts/count?filter_id=${ukFilter.id}`),
       )
       expect(count).toEqual({ count: allUk().length, approximate: false, unavailableConditions: 0 })
       // «я» у пользователя — он сам.
-      const mine = await allPages(asManager, `/v1/contacts/list?filter_id=${contactsMine.id}`)
-      expect(mine).toEqual([uk.manager])
+      const mine = await allPages(asAdmin, `/v1/contacts/list?filter_id=${contactsMine.id}`)
+      expect(mine.sort()).toEqual([...uk.admin, ru].sort())
     })
 
     it('чужой личный фильтр — 404, другой проект — 404', async () => {

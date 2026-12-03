@@ -57,6 +57,12 @@ import {
   typed,
   UUID,
 } from './http.ts'
+import {
+  contactListRows,
+  type FilterIdErrorCode,
+  readContactListQuery,
+  withUnavailable,
+} from './list.ts'
 import { findContactMatch } from './match.ts'
 import { mergedContactRefusal } from './merged.ts'
 import {
@@ -120,6 +126,8 @@ export type ContactsErrorCode =
   | 'NOT_IN_TRASH'
   /** Значения пользовательских полей (`custom`, fields/values.ts). */
   | CustomFieldErrorCode
+  /** Сохранённый фильтр `filter_id` не виден или другой сущности (contacts/list.ts). */
+  | FilterIdErrorCode
 
 type Result<T> = Outcome<T, ContactsErrorCode>
 
@@ -919,6 +927,27 @@ async function searchContacts(
 }
 
 /**
+ * `GET /v1/contacts?filter_id=` (тикет crm-filters/05): контакты сохранённого фильтра в охвате
+ * чтения — по правилам списка (contacts/list.ts: `filter_id`, `limit`, `cursor`, новые сверху),
+ * в форме карточки контакта, как у поиска. Контакт вне охвата в выдачу не попадает, поэтому
+ * `outOfScope` — null.
+ */
+async function contactsByFilter(
+  ctx: ContactContext,
+  c: Ctx,
+): Promise<Result<ContactSearchPage & { unavailableConditions?: number }>> {
+  const query = await readContactListQuery(c)
+  if (!query.ok) return query
+  const page = await contactListRows({ ...ctx, scope: ctx.scope.read }, query.value)
+  return ok(
+    withUnavailable(
+      { data: await contactViews(ctx, page.rows), next_cursor: page.next_cursor, outOfScope: null },
+      query.value,
+    ),
+  )
+}
+
+/**
  * Новый контакт из тела запроса `body` по правилам `POST /v1/contacts` (права проверяет
  * вызывающий): «создать сделку с новым контактом» (deals/deals.ts).
  */
@@ -952,14 +981,22 @@ export function contactsRoutes({
   // Маршруты, открытые ключу API, — `openapi()` с keyRoute (contacts/openapi.ts); остальные —
   // только сессия: ключ получает 403 API_KEY_NOT_ALLOWED.
   const app = new OpenAPIHono<PermissionsEnv>()
-  // С `phone` или `email` — поиск (страница и «чужой клиент»); без них — прежняя выдача
-  // карточек и подсказок apps/web (массив), ключу она не открыта.
+  // С `phone` или `email` — поиск (страница и «чужой клиент»); с `filter_id` — контакты
+  // сохранённого фильтра (тикет crm-filters/05; вместе с `phone`/`email` — 400, решено без
+  // владельца); без них — прежняя выдача карточек и подсказок apps/web (массив), ключу она не
+  // открыта.
   app.openapi(
     searchContactsRoute,
     async (c) => {
       const phone = c.req.query('phone')
       const email = c.req.query('email')
       const ctx = await context(c)
+      if (c.req.query('filter_id') !== undefined) {
+        if (phone !== undefined || email !== undefined) {
+          return respond(c, refuse(400, 'INVALID_CONTACT', { path: 'filter_id' }))
+        }
+        return respond(c, await contactsByFilter(ctx, c))
+      }
       if (phone !== undefined || email !== undefined) {
         return respond(c, await searchContacts(ctx, phone, email))
       }

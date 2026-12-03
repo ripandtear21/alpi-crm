@@ -112,8 +112,8 @@ const OutOfScopeSchema = z
       '«Чужой клиент»: совпал контакт вне охвата роли — без его id, имени, телефонов и email; null — таких совпадений нет',
   })
 
-/** Сколько условий сохранённого фильтра не применено (только с `filter_id`). */
-const UnavailableConditionsSchema = z.number().int().min(0).optional().openapi({
+/** Сколько условий сохранённого фильтра не применено (только с `filter_id`; и у сделок). */
+export const UnavailableConditionsSchema = z.number().int().min(0).optional().openapi({
   description:
     'Только с `filter_id`: сколько условий сохранённого фильтра не применено — поле скрыто от роли, в архиве или удалено',
 })

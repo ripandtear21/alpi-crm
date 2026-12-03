@@ -376,6 +376,20 @@ describe('filter_id в списке сделок', () => {
       )
     })
 
+    it('личный фильтр другого ключа — 404 FILTER_NOT_FOUND; свой ключ его применяет', async () => {
+      const keyPersonal = await json<SavedFilterResponse>(
+        await teamKey.api('POST', '/v1/filters', {
+          body: { type: 'deals', name: 'Програні ключа', visibility: 'personal', conditions: LOST },
+        }),
+        201,
+      )
+      const res = await full.api('GET', `/v1/deals?filter_id=${keyPersonal.id}`)
+      expect(res.status).toBe(404)
+      expect(await problemOf(res)).toEqual({ code: 'FILTER_NOT_FOUND' })
+      const own = await allPages(byKey(teamKey), `/v1/deals?filter_id=${keyPersonal.id}`)
+      expect(own.sort()).toEqual([...deals.queueLost, ...deals.bigLost].sort())
+    })
+
     it('фильтр контактов в /v1/deals — 422 FILTER_TYPE_MISMATCH', async () => {
       for (const res of [
         await full.api('GET', `/v1/deals?filter_id=${contactsFilter.id}`),

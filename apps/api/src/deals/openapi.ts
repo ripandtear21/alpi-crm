@@ -2,6 +2,7 @@ import { NEXT_TASK_STATES } from '@alpi/shared'
 import type { Hook } from '@hono/zod-openapi'
 import { z } from '@hono/zod-openapi'
 import { fail, refuse } from '../contacts/http.ts'
+import { UnavailableConditionsSchema } from '../contacts/openapi.ts'
 import { requirePermission } from '../middleware/permissions.ts'
 import { keyRoute, PageQuerySchema, pageSchema } from '../openapi/openapi.ts'
 import { ARCHIVED_FILTERS, STATUS_FILTERS } from './board.ts'
@@ -253,12 +254,6 @@ const ListQuerySchema = PageQuerySchema.extend({
   sort: z.string().optional().openapi({
     description: '`поле:asc|desc`, например `createdAt:desc` (по умолчанию)',
   }),
-})
-
-/** Сколько условий сохранённого фильтра не применено (только с `filter_id`). */
-export const UnavailableConditionsSchema = z.number().int().min(0).optional().openapi({
-  description:
-    'Только с `filter_id`: сколько условий сохранённого фильтра не применено — поле скрыто от роли, в архиве или удалено',
 })
 
 const NewContactSchema = z.record(z.string(), z.unknown()).openapi({
