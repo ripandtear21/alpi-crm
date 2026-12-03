@@ -1,7 +1,8 @@
 # Тестовые задачи в pnpm seed
 
 Type: task
-Status: claimed 2026-12-03T02:33Z
+Status: done 2026-12-03T03:22Z
+PR: #110
 Branch: crm-tasks/12
 Blocked by: 02, 04
 Source: .scratch/crm-build/map.md (Notes: в каждом эпике — тестовые данные, тысячи сделок); .scratch/crm-tasks/spec.md («Приёмка владельцем»); .scratch/crm-history/issues/08-seed-operations-and-key-changes.md (образец)
@@ -26,14 +27,19 @@ Source: .scratch/crm-build/map.md (Notes: в каждом эпике — тес�
 
 - [ ] Тест плана: при фиксированном зерне и дате у открытых сделок есть все четыре состояния метки; выполненные задачи с результатами есть.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/seed/tasks-plan.test.ts` exit 0 · mac - · 116507a39bfbcd20c8de2eaaef0e0d64fb517ef3
+  - evidence: review pass · PR #110 · - - · aeea68e9980ae86c8b78dcfaec1c971cfaeb8306
 - [ ] Тест: повторный `runSeed` не дублирует задачи; `--reset` удаляет только задачи seed.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/seed/tasks-store.test.ts` exit 0 · mac - · 116507a39bfbcd20c8de2eaaef0e0d64fb517ef3
+  - evidence: review pass · PR #110 · - - · aeea68e9980ae86c8b78dcfaec1c971cfaeb8306
 - [ ] Тест красный на мутанте: если `--reset` удаляет задачи без пометки seed, тест «удаляет только задачи seed» падает (проверено один раз, результат в «Результат»).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/seed/tasks-store.test.ts` on the mutant without the seed mark: exit 1 (expected 3 hand tasks, 0 left) · mac - · 116507a39bfbcd20c8de2eaaef0e0d64fb517ef3
+  - evidence: review pass · PR #110 · - - · aeea68e9980ae86c8b78dcfaec1c971cfaeb8306
 - [ ] `pnpm seed` на чистой базе завершается с кодом 0 (вывод приложен к отчёту).
   - evidence: test-run pass · `pnpm seed` on a fresh embedded-postgres database exit 0; rerun exit 0; `pnpm seed --reset` exit 0 · mac - · 116507a39bfbcd20c8de2eaaef0e0d64fb517ef3
+  - evidence: review pass · PR #110 · - - · aeea68e9980ae86c8b78dcfaec1c971cfaeb8306
 - [ ] `pnpm verify` зелёный.
   - evidence: test-run pass · `pnpm verify` exit 0 (132 test files, 1742 tests) · mac - · 116507a39bfbcd20c8de2eaaef0e0d64fb517ef3
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47024470709 · ci - · aeea68e9980ae86c8b78dcfaec1c971cfaeb8306
 
 ## Результат
 

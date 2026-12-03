@@ -173,3 +173,18 @@ Code: `apps/api/src/seed/store.ts:656-676` · key lines: 659, 660, 676
 3. Откуда в проекте seed берутся 22 типа задач, если проект создаёт не API?
    - Ответ: `writeTasks` вставляет стартовый набор сам, когда в проекте нет ни одного типа, — то же условие, что у миграции 0037.
    - Строки: `apps/api/src/seed/tasks-store.ts:39-44`
+
+## 9. Что нашёл review и что осталось
+
+> VERIFIED; debt: [low] apps/api/src/seed/store.ts:899 — ветка t.deleted_by_api_key_id = k.id не охранена тестом (мутант без неё зелёный); сбой без неё громкий — --reset падает на task_deleted_by_api_key_fkey, данные не теряются. Оба пункта первого раунда исправлены: тесты tasks-store.test.ts:260-283 и :285-338 краснеют на мутантах своих правил.
+> Noted: [low] tasks-plan.ts:168 — время выполнения из киевских даты и времени разбирается как UTC, вреда нет (из раунда 1).
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 40433
+>
+> could not verify: pnpm verify целиком после новых тестов локально не запускался (CI ci-ok на aeea68e зелёный); настоящий pnpm seed на чистой базе проверяющий не запускал
+
+Code: `apps/api/src/seed/store.ts:899-899` · key lines: 899
+
+```ts
+        select 1 from task t where t.api_key_id = k.id or t.deleted_by_api_key_id = k.id
+```
