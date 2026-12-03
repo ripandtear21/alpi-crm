@@ -136,3 +136,18 @@ function newContext(browser: Browser, baseURL: string) {
 3. Как автотест проверяет «напоминание один раз», не ожидая 15 минут?
    - Ответ: вызывает функцию задачи `task-reminders` с моментами до начала задачи: за 16 минут — ничего, затем несколько запусков в окне — одна запись благодаря уникальности напоминания.
    - Строки: `apps/api/src/acceptance/crm-tasks.acceptance.test.ts:749-753`
+
+## 8. Что нашёл review и что осталось
+
+> VERIFIED
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 48194
+> Could not verify:
+> - not verified: pnpm e2e --project crm-tasks и pnpm verify локально не запускались (глубина low); покрыты зелёным ci-ok на голове.
+> - not verified: мутация apps/api/src/deals/next-task.ts:120 (шаг 3) не повторялась проверяющим.
+
+Code: `apps/api/src/deals/next-task.ts:120-120` · key lines: 120
+
+```ts
+    .where('t.done_at', 'is', null)
+```

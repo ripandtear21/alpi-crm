@@ -1,7 +1,8 @@
 # Приёмка: задачи от карточки до колокольчика и ключа API
 
 Type: task
-Status: claimed 2026-12-03T08:10Z
+Status: done 2026-12-03T08:54Z
+PR: #123
 Branch: crm-tasks/13
 Blocked by: 01, 02, 03, 04, 05, 06, 07, 08, 09, 10, 11, 12
 Source: .scratch/crm-build/issues/09-tasks-epic-scope.md (Ответы владельца (2026-12-02)); .scratch/crm-tasks/spec.md («Приёмка владельцем»); .scratch/crm-history/issues/10-acceptance-e2e.md (образец)
@@ -38,11 +39,15 @@ Source: .scratch/crm-build/issues/09-tasks-epic-scope.md (Ответы влад�
 
 - [ ] Автотест проходит локально все 10 шагов; вывод с кодом выхода приложен к отчёту.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/acceptance/crm-tasks.acceptance.test.ts` exit 0 · mac - · 86f58d53867ac13bbd051e1493263609a7fc474b
+  - evidence: review pass · PR #123 · - - · 6f341a07414bc0e3a86885429c9ddb370ca6b722
 - [ ] `pnpm e2e` проходит прогон экранов локально; вывод с кодом выхода приложен к отчёту.
   - evidence: test-run pass · `pnpm e2e --project crm-tasks` exit 0 · mac - · 86f58d53867ac13bbd051e1493263609a7fc474b
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47068617783 · ci - · 6f341a07414bc0e3a86885429c9ddb370ca6b722
 - [ ] Тест падает, если сломать защиту: если `GET /v1/tasks` перестаёт применять охват, шаг 10 красный; если метка учитывает выполненные задачи, шаг 3 красный (проверено один раз, результат записан в отчёт).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/acceptance/crm-tasks.acceptance.test.ts` exit 1 под мутациями list.ts:105 (шаг 10 красный) и next-task.ts:120 (шаг 3 красный) · mac - · 86f58d53867ac13bbd051e1493263609a7fc474b
+  - evidence: review pass · PR #123 · - - · 6f341a07414bc0e3a86885429c9ddb370ca6b722
 - [ ] Задание CI зелёное на ветке (ссылка на запуск).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47068617783 · ci - · 6f341a07414bc0e3a86885429c9ddb370ca6b722
 - [ ] (manual) Владелец прошёл сценарий «Приёмка владельцем» из `spec.md` руками на `pnpm seed` с запросами ключа через `curl` или n8n, сверил вид с нашим Pipedrive и подтвердил приёмку (отметка с датой в этом тикете).
 - [ ] `pnpm verify` зелёный.
   - evidence: test-run pass · `pnpm verify` exit 0 · mac - · 86f58d53867ac13bbd051e1493263609a7fc474b
