@@ -1,4 +1,4 @@
-import type { Page } from '@alpi/shared'
+import type { Page, TaskResult, TaskTypeIcon } from '@alpi/shared'
 import { OpenAPIHono } from '@hono/zod-openapi'
 import { Hono } from 'hono'
 import { sql } from 'kysely'
@@ -9,7 +9,9 @@ import { filesRoutes } from '../files/files.ts'
 import { decodePageCursor, encodePageCursor } from '../filters/page.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { notesRoutes } from '../notes/notes.ts'
+import { requestViewer } from '../roles/scope.ts'
 import type { FileStorage } from '../storage/storage.ts'
+import { type TaskScopeRole, taskReadPredicate } from '../tasks/scope.ts'
 import {
   ENTITY_COLUMN,
   ENTITY_RESOURCE,
@@ -19,10 +21,14 @@ import {
 } from './entity.ts'
 
 // Лента записи (тикет crm-deals/07; spec.md MVP, раздел 5.2): `/v1/{deals|contacts|
-// organizations}/:id/timeline` — изменения полей (change_log), заметки и файлы одним списком,
-// новые сверху. `?type=change,note,file` — только эти виды; `?limit=` — 1…200, по умолчанию 50;
-// `?cursor=` — из next_cursor прошлой страницы. Регистрации, задачи, платежи и звонки добавят их
-// эпики — новой веткой в timelineRows. Экраны ленты — тикеты 13 и 14.
+// organizations}/:id/timeline` — изменения полей (change_log), заметки, файлы и задачи одним
+// списком, новые сверху. `?type=change,note,file,task` — только эти виды; `?limit=` — 1…200, по
+// умолчанию 50; `?cursor=` — из next_cursor прошлой страницы. Регистрации, платежи и звонки
+// добавят их эпики — новой веткой в branch. Экраны ленты — тикеты 13 и 14.
+//
+// Задачи (тикет crm-tasks/06) — выполненные и удалённые в корзину задачи записи (сделка — deal_id,
+// организация — organization_id, контакт — среди людей задачи), только в охвате чтения задач
+// роли (tasks/scope.ts). Невыполненные — в блоке «Фокус» экрана, он читает их из /v1/tasks.
 //
 // Лента сделки показывает и изменения сделок, слитых в неё (тикет crm-intake/02; строки change_log
 // не переносятся — таблица только добавляется): у таких строк `mergedDealId`, экран помечает их
@@ -38,12 +44,12 @@ import {
 // точностью базы (микросекунды): следующая страница начинается строго после неё, без повторов и
 // пропусков, даже если у нескольких строк одно время.
 
-export const TIMELINE_KINDS = ['change', 'note', 'file'] as const
+export const TIMELINE_KINDS = ['change', 'note', 'file', 'task'] as const
 export type TimelineKind = (typeof TIMELINE_KINDS)[number]
 
 export type TimelineErrorCode = EntityErrorCode | 'INVALID_TIMELINE'
 
-/** Строка ленты. Поля вида — в `change`, `note` или `file`, по `kind`. */
+/** Строка ленты. Поля вида — в `change`, `note`, `file` или `task`, по `kind`. */
 export interface TimelineItem {
   kind: TimelineKind
   id: string
@@ -67,6 +73,23 @@ export interface TimelineItem {
   }
   note?: { text: string; updatedAt: string }
   file?: { name: string; contentType: string; size: number }
+  task?: TimelineTask
+}
+
+/**
+ * Задача в истории записи (тикет crm-tasks/06): выполненная или удалённая в корзину — одна строка
+ * на задачу. `done` — время строки и автор — когда и кто выполнил (выполнил ключ API — автора
+ * нет); `deleted` — когда и кто удалил, выполнение — в `doneAt` и `result`.
+ */
+export interface TimelineTask {
+  state: 'done' | 'deleted'
+  subject: string
+  type: { name: string; icon: TaskTypeIcon }
+  startDate: string
+  /** HH:MM; null — задача на день. */
+  startTime: string | null
+  doneAt: string | null
+  result: TaskResult | null
 }
 
 /**
@@ -106,6 +129,14 @@ interface TimelineRow {
   operation_kind: TimelineOperation['kind'] | null
   undo_of_id: string | null
   undo_of_action: string | null
+  task_subject: string | null
+  task_type_name: string | null
+  task_type_icon: TaskTypeIcon | null
+  task_start_date: string | null
+  task_start_time: string | null
+  task_done_at: Date | null
+  task_result: TaskResult | null
+  task_deleted: boolean | null
 }
 
 /**
@@ -131,6 +162,7 @@ function branch(
   id: string,
   customFields: string[],
   mergedIds: readonly string[],
+  taskScope: TaskScopeRole | null,
 ) {
   switch (kind) {
     case 'change':
@@ -163,6 +195,28 @@ function branch(
           null::uuid as merged_deal_id, null::uuid as operation_id
         from file f
         where ${sql.ref(`f.${ENTITY_COLUMN[type]}`)} = ${id} and f.deleted_at is null`
+    case 'task': {
+      // Выполненные и удалённые задачи записи в охвате чтения задач (тикет crm-tasks/06): одна
+      // строка на задачу — удалённая показывается удалением (время и автор), иначе выполнением.
+      // Задачи вне охвата и без права «задачи: смотреть» — taskReadPredicate (tasks/scope.ts).
+      const linked =
+        type === 'contact'
+          ? sql`exists (select 1 from task_contact tc where tc.task_id = tk.id and tc.contact_id = ${id})`
+          : sql`${sql.ref(`tk.${ENTITY_COLUMN[type]}`)} = ${id}`
+      const inScope = taskScope ? taskReadPredicate(taskScope, sql.ref('tk.owner_id')) : sql`false`
+      return sql`
+        select 'task'::text as kind, tk.id, coalesce(tk.deleted_at, tk.done_at) as occurred_at,
+          case when tk.deleted_at is null then tk.done_by else tk.deleted_by end as actor_id,
+          case when tk.deleted_at is null then null::uuid else tk.deleted_by_api_key_id end
+            as actor_api_key_id,
+          null::text as field, null::jsonb as before, null::jsonb as after, null::text as text,
+          null::timestamptz as updated_at, null::text as name, null::text as content_type,
+          null::bigint as size, null::uuid as merged_deal_id, null::uuid as operation_id
+        from task tk
+        where ${linked}
+          and (tk.done_at is not null or tk.deleted_at is not null)
+          and ${inScope}`
+    }
   }
 }
 
@@ -208,6 +262,19 @@ function item(row: TimelineRow): TimelineItem {
         ...base,
         file: { name: row.name ?? '', contentType: row.content_type ?? '', size: Number(row.size) },
       }
+    case 'task':
+      return {
+        ...base,
+        task: {
+          state: row.task_deleted ? 'deleted' : 'done',
+          subject: row.task_subject ?? '',
+          type: { name: row.task_type_name ?? '', icon: row.task_type_icon ?? 'task' },
+          startDate: row.task_start_date ?? '',
+          startTime: row.task_start_time,
+          doneAt: row.task_done_at === null ? null : new Date(row.task_done_at).toISOString(),
+          result: row.task_result,
+        },
+      }
   }
 }
 
@@ -235,6 +302,12 @@ async function timeline(
         type,
       )
     : []
+  const taskScope: TaskScopeRole | null = kinds.includes('task')
+    ? {
+        permissions: c.get('access').permissions,
+        viewer: await requestViewer(c.get('db'), c.get('actor')),
+      }
+    : null
   const mergedIds =
     type === 'deal' && kinds.includes('change')
       ? await mergedDealIds(c.get('db'), entity.value.id)
@@ -242,9 +315,13 @@ async function timeline(
   const { rows } = await sql<TimelineRow>`
     select t.*, coalesce(u.name, k.name) as actor_name,
       o.kind as operation_kind, o.undo_of_id, uj.action as undo_of_action,
+      tk.subject as task_subject, tt.name as task_type_name, tt.icon as task_type_icon,
+      to_char(tk.start_date, 'YYYY-MM-DD') as task_start_date,
+      to_char(tk.start_time, 'HH24:MI') as task_start_time, tk.done_at as task_done_at,
+      tk.result as task_result, tk.deleted_at is not null as task_deleted,
       to_char(t.occurred_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as cursor_at
     from (${sql.join(
-      kinds.map((kind) => branch(kind, type, entity.value.id, customFields, mergedIds)),
+      kinds.map((kind) => branch(kind, type, entity.value.id, customFields, mergedIds, taskScope)),
       sql` union all `,
     )}) t
     left join "user" u on u.id = t.actor_id
@@ -252,6 +329,8 @@ async function timeline(
     left join history_operation o on o.id = t.operation_id
     left join history_operation uo on uo.id = o.undo_of_id
     left join bulk_job uj on uj.id = uo.bulk_job_id
+    left join task tk on t.kind = 'task' and tk.id = t.id
+    left join task_type tt on tt.id = tk.type_id
     where ${after}
     order by t.occurred_at desc, t.id desc
     limit ${limit + 1}

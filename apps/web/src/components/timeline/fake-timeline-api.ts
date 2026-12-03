@@ -1,3 +1,5 @@
+import type { FakeTasksApi } from '../task-form/fake-tasks-api.ts'
+import type { Task } from '../task-form/tasks-api.ts'
 import {
   type TimelineApi,
   TimelineApiError,
@@ -8,12 +10,19 @@ import {
 // Подставной клиент ленты для тестов: строки в памяти, новые сверху, как отдаёт API. Заметки и
 // файлы, добавленные через клиент, появляются в ленте от имени `actor`. `uploads` — загруженные
 // файлы (для проверки, что большой файл до API не дошёл).
+//
+// Задачи («Фокус» и записи `task`, тикет crm-tasks/06) — из подставного клиента задач `tasks`,
+// общего с TasksApiProvider теста: «виконано» через него сразу видно в «Фокусе» и в истории.
+// Без него задач у записи нет.
 
 export interface FakeTimelineApi extends TimelineApi {
   items: TimelineItem[]
   uploads: File[]
   /** Кто «пишет» новые заметки и файлы. */
   actor: { id: string; name: string }
+  /** Задачи, удалённые через клиент: в истории — записью «видалено». */
+  deletedTasks: { task: Task; at: string }[]
+  calls: { deleteTask: string[] }
 }
 
 let counter = 0
@@ -28,9 +37,48 @@ function nextTime(items: TimelineItem[]): string {
   return new Date(Math.max(Date.now(), latest + 1000)).toISOString()
 }
 
-export function fakeTimelineApi(items: TimelineItem[] = []): FakeTimelineApi {
-  function sorted(): TimelineItem[] {
-    return [...api.items].sort(
+const start = (task: Task) => `${task.startDate}T${task.startTime ?? '00:00'}`
+
+function linked(task: Task, entity: TimelineEntity, id: string): boolean {
+  if (entity === 'deals') return task.dealId === id
+  if (entity === 'organizations') return task.organizationId === id
+  return task.contactIds.includes(id)
+}
+
+export function fakeTimelineApi(
+  items: TimelineItem[] = [],
+  { tasks }: { tasks?: FakeTasksApi } = {},
+): FakeTimelineApi {
+  function taskItem(task: Task, state: 'done' | 'deleted', at: string, by: string | null) {
+    const type = tasks?.taskTypes.find((t) => t.id === task.typeId)
+    return {
+      kind: 'task',
+      id: task.id,
+      occurredAt: at,
+      actorId: by,
+      actorName: tasks?.taskOwners.find((o) => o.id === by)?.name ?? null,
+      task: {
+        state,
+        subject: task.subject,
+        type: { name: type?.name ?? '', icon: type?.icon ?? 'task' },
+        startDate: task.startDate,
+        startTime: task.startTime,
+        doneAt: task.doneAt,
+        result: task.result,
+      },
+    } satisfies TimelineItem
+  }
+  function taskItems(entity: TimelineEntity, id: string): TimelineItem[] {
+    const done = (tasks?.tasks ?? [])
+      .filter((task) => task.doneAt !== null && linked(task, entity, id))
+      .map((task) => taskItem(task, 'done', task.doneAt ?? '', task.doneBy))
+    const deleted = api.deletedTasks
+      .filter(({ task }) => linked(task, entity, id))
+      .map(({ task, at }) => taskItem(task, 'deleted', at, api.actor.id))
+    return [...done, ...deleted]
+  }
+  function sorted(extra: TimelineItem[] = []): TimelineItem[] {
+    return [...api.items, ...extra].sort(
       (a, b) => Date.parse(b.occurredAt) - Date.parse(a.occurredAt) || b.id.localeCompare(a.id),
     )
   }
@@ -44,9 +92,13 @@ export function fakeTimelineApi(items: TimelineItem[] = []): FakeTimelineApi {
     items: structuredClone(items),
     uploads: [],
     actor: { id: 'user-1', name: 'Власник' },
-    async page(_projectId, _entity: TimelineEntity, _id, query = {}) {
+    deletedTasks: [],
+    calls: { deleteTask: [] },
+    async page(_projectId, entity: TimelineEntity, id, query = {}) {
       const kinds = query.kinds && query.kinds.length > 0 ? query.kinds : null
-      const list = sorted().filter((item) => !kinds || kinds.includes(item.kind))
+      const list = sorted(taskItems(entity, id)).filter(
+        (item) => !kinds || kinds.includes(item.kind),
+      )
       return { items: structuredClone(list), nextCursor: null }
     },
     async addNote(_projectId, _entity, _id, text) {
@@ -84,6 +136,23 @@ export function fakeTimelineApi(items: TimelineItem[] = []): FakeTimelineApi {
     },
     async deleteFile(_projectId, _entity, _id, fileId) {
       api.items = api.items.filter((item) => item.id !== fileId)
+    },
+    async openTasks(_projectId, entity, id) {
+      return structuredClone(
+        (tasks?.tasks ?? [])
+          .filter((task) => task.doneAt === null && linked(task, entity, id))
+          .sort((a, b) => start(a).localeCompare(start(b)) || a.id.localeCompare(b.id)),
+      )
+    },
+    async taskOwners() {
+      return structuredClone(tasks?.taskOwners ?? [])
+    },
+    async deleteTask(_projectId, taskId) {
+      api.calls.deleteTask.push(taskId)
+      const index = tasks?.tasks.findIndex((task) => task.id === taskId) ?? -1
+      const [task] = index < 0 ? [] : (tasks?.tasks.splice(index, 1) ?? [])
+      if (!task) throw new TimelineApiError(404, 'TASK_NOT_FOUND')
+      api.deletedTasks.push({ task, at: nextTime(api.items) })
     },
   }
   return api

@@ -21,6 +21,7 @@ import {
   useCurrentProject,
   useProjectCode,
 } from '../../../components/project-switcher/current-project.tsx'
+import { Focus } from '../../../components/timeline/focus.tsx'
 import { Timeline, timelineQueryKey } from '../../../components/timeline/timeline.tsx'
 import type { TimelineApi } from '../../../components/timeline/timeline-api.ts'
 import { NoAccess } from '../../../layout/no-access.tsx'
@@ -300,6 +301,16 @@ function ContactCardScreen({
             canWrite={rights.contactEdit}
             canDeleteOthers={rights.contactDelete}
             describeChange={describeCustom}
+            focus={
+              <Focus
+                api={timeline}
+                projectId={projectId}
+                entity="contacts"
+                id={contactId}
+                currentUserId={user.id}
+                permissions={access.data.permissions}
+              />
+            }
           />
         </div>
       </div>

@@ -502,7 +502,7 @@ describe('заметки, файлы и лента', () => {
       } while (cursor)
       expect(seen.map((i) => i.id)).toEqual(full.data.map((i) => i.id))
 
-      for (const bad of ['?type=task', '?cursor=abc', '?limit=0']) {
+      for (const bad of ['?type=payment', '?cursor=abc', '?limit=0']) {
         expect(
           (await call(manager1, 'GET', `/v1/deals/${deal}/timeline${bad}`, projectA)).status,
           bad,
@@ -583,6 +583,213 @@ describe('заметки, файлы и лента', () => {
         undoOf: null,
       })
       expect(data.filter((i) => i.change?.operation === undefined)).toHaveLength(1)
+    })
+  })
+
+  describe('задачи в ленте (тикет crm-tasks/06)', () => {
+    async function taskType(): Promise<string> {
+      const { id } = await h.owner
+        .insertInto('task_type')
+        .values({ project_id: projectA, name: `Дзвінок ${randomInt(1e9)}`, icon: 'call' })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      return id
+    }
+
+    async function insertTask(
+      typeId: string,
+      ownerId: string,
+      subject: string,
+      links: { deal?: string; organization?: string; contacts?: string[] } = {},
+    ): Promise<string> {
+      const { id } = await h.owner
+        .insertInto('task')
+        .values({
+          project_id: projectA,
+          type_id: typeId,
+          subject,
+          start_date: '2026-12-03',
+          start_time: '10:00',
+          end_date: '2026-12-03',
+          end_time: '10:30',
+          owner_id: ownerId,
+          created_by: ownerId,
+          deal_id: links.deal ?? null,
+          organization_id: links.organization ?? null,
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      if (links.contacts?.length) {
+        await h.owner
+          .insertInto('task_contact')
+          .values(
+            links.contacts.map((contactId) => ({
+              project_id: projectA,
+              task_id: id,
+              contact_id: contactId,
+            })),
+          )
+          .execute()
+      }
+      return id
+    }
+
+    /** Отметить выполненной прямо в базе, от имени `who`. */
+    async function markDone(taskId: string, who: string, result: string | null = null) {
+      await h.owner
+        .updateTable('task')
+        .set({ done_at: new Date(), done_by: who, result })
+        .where('id', '=', taskId)
+        .execute()
+    }
+
+    async function timelineOf(user: SignedInUser, url: string, query = '') {
+      const res = await call(user, 'GET', `${url}/timeline${query}`, projectA)
+      expect(res.status, `${url}${query}`).toBe(200)
+      return ((await res.json()) as TimelinePage).data
+    }
+
+    it('выполненная задача сделки — запись task с автором выполнения и результатом; фильтр task — только задачи', async () => {
+      const { deal } = await createDeal(projectA, manager1.id)
+      const typeId = await taskType()
+      const done = await insertTask(typeId, manager1.id, 'Передзвонити', { deal })
+      const open = await insertTask(typeId, manager1.id, 'Ще не зроблено', { deal })
+      const otherDeal = (await createDeal(projectA, manager1.id)).deal
+      const foreign = await insertTask(typeId, manager1.id, 'Інша угода', { deal: otherDeal })
+      await markDone(foreign, manager1.id)
+      const note = await call(manager1, 'POST', `/v1/deals/${deal}/notes`, projectA, {
+        text: 'Нотатка',
+      })
+      expect(note.status).toBe(201)
+
+      const closed = await call(manager1, 'POST', `/v1/tasks/${done}/complete`, projectA, {
+        result: 'connected',
+      })
+      expect(closed.status).toBe(200)
+
+      const all = await timelineOf(manager1, `/v1/deals/${deal}`)
+      const tasks = all.filter((i) => i.kind === 'task')
+      expect(tasks).toHaveLength(1)
+      expect(tasks[0]).toMatchObject({
+        kind: 'task',
+        id: done,
+        actorId: manager1.id,
+        actorName: expect.any(String),
+        task: {
+          state: 'done',
+          subject: 'Передзвонити',
+          type: { icon: 'call' },
+          startDate: '2026-12-03',
+          startTime: '10:00',
+          result: 'connected',
+          doneAt: tasks[0]?.occurredAt,
+        },
+      })
+      expect(all.map((i) => i.id)).not.toContain(open)
+      expect(all.map((i) => i.id)).not.toContain(foreign)
+      expect(all.some((i) => i.kind === 'note')).toBe(true)
+
+      const only = await timelineOf(manager1, `/v1/deals/${deal}`, '?type=task')
+      expect(only.map((i) => [i.kind, i.id])).toEqual([['task', done]])
+    })
+
+    it('удалённая задача — запись task «удалена» с тем, кто удалил', async () => {
+      const { deal } = await createDeal(projectA, manager1.id)
+      const typeId = await taskType()
+      const removed = await insertTask(typeId, manager1.id, 'Скасована зустріч', { deal })
+      expect((await call(head, 'DELETE', `/v1/tasks/${removed}`, projectA)).status).toBe(204)
+
+      const tasks = await timelineOf(manager1, `/v1/deals/${deal}`, '?type=task')
+      expect(tasks).toHaveLength(1)
+      expect(tasks[0]).toMatchObject({
+        id: removed,
+        actorId: head.id,
+        task: { state: 'deleted', subject: 'Скасована зустріч', doneAt: null, result: null },
+      })
+    })
+
+    it('задача вне охвата чтения задач в ленту не попадает, в охвате «все» — попадает', async () => {
+      const { deal } = await createDeal(projectA, manager1.id)
+      const typeId = await taskType()
+      const mine = await insertTask(typeId, manager1.id, 'Моя', { deal })
+      const colleagues = await insertTask(typeId, manager2.id, 'Колеги', { deal })
+      const colleaguesRemoved = await insertTask(typeId, manager2.id, 'Колеги, у кошику', { deal })
+      await markDone(mine, manager1.id, 'completed')
+      await markDone(colleagues, manager2.id, 'no_answer')
+      expect((await call(head, 'DELETE', `/v1/tasks/${colleaguesRemoved}`, projectA)).status).toBe(
+        204,
+      )
+
+      // Менеджер с охватом задач «свои» видит сделку, но не задачи коллеги — ни выполненную, ни
+      // удалённую.
+      const own = await timelineOf(manager1, `/v1/deals/${deal}`, '?type=task')
+      expect(own.map((i) => i.id)).toEqual([mine])
+      const ownAll = await timelineOf(manager1, `/v1/deals/${deal}`)
+      expect(ownAll.map((i) => i.id)).not.toContain(colleagues)
+      expect(ownAll.map((i) => i.id)).not.toContain(colleaguesRemoved)
+      // «Керівник» (охват «все») видит все три.
+      const all = await timelineOf(head, `/v1/deals/${deal}`, '?type=task')
+      expect(all.map((i) => i.id).sort()).toEqual([mine, colleagues, colleaguesRemoved].sort())
+
+      // Роль без права «задачи: смотреть», но с охватом задач «все» и правом на сделки: сделку
+      // видит, задач в её ленте — ни одной.
+      const blind = await h.signIn()
+      const { id: roleId } = await h.owner
+        .insertInto('role')
+        .values({
+          project_id: projectA,
+          name: `Без задач ${randomInt(1e9)}`,
+          permissions: JSON.stringify({
+            actions: { deals: ['view'], contacts: ['view'], tasks: [] },
+            scopes: { deals: { read: 'all', write: 'all' }, tasks: { read: 'all', write: 'all' } },
+          }),
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      await h.owner
+        .insertInto('project_member')
+        .values({ project_id: projectA, user_id: blind.id, role_id: roleId })
+        .execute()
+      expect(await timelineOf(blind, `/v1/deals/${deal}`, '?type=task')).toEqual([])
+      const blindAll = await timelineOf(blind, `/v1/deals/${deal}`)
+      expect(blindAll.filter((i) => i.kind === 'task')).toEqual([])
+    })
+
+    it('контакт и организация: в ленте их выполненные задачи', async () => {
+      const { contact } = await createDeal(projectA, manager1.id)
+      const organization = await h.owner
+        .insertInto('organization')
+        .values({ project_id: projectA, name: 'ТОВ Задачі' })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      const typeId = await taskType()
+      const forContact = await insertTask(typeId, manager1.id, 'Людині', { contacts: [contact] })
+      const forOrganization = await insertTask(typeId, manager1.id, 'Організації', {
+        organization: organization.id,
+      })
+      // Задача другого человека и другой организации — не в их лентах.
+      const otherContact = (await createDeal(projectA, manager1.id)).contact
+      const otherOrganization = await h.owner
+        .insertInto('organization')
+        .values({ project_id: projectA, name: 'ТОВ Інша' })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      const foreign = await insertTask(typeId, manager1.id, 'Чужа', {
+        contacts: [otherContact],
+        organization: otherOrganization.id,
+      })
+      await markDone(forContact, manager1.id)
+      await markDone(forOrganization, manager1.id)
+      await markDone(foreign, manager1.id)
+
+      const contactTasks = await timelineOf(manager1, `/v1/contacts/${contact}`, '?type=task')
+      expect(contactTasks.map((i) => i.id)).toEqual([forContact])
+      const organizationTasks = await timelineOf(
+        manager1,
+        `/v1/organizations/${organization.id}`,
+        '?type=task',
+      )
+      expect(organizationTasks.map((i) => i.id)).toEqual([forOrganization])
     })
   })
 })

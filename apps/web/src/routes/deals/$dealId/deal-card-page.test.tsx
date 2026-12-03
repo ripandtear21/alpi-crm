@@ -12,6 +12,12 @@ import {
 } from '../../../components/custom-fields/fake-custom-fields-api.ts'
 import { fakeProjectsApi } from '../../../components/project-switcher/fake-projects-api.ts'
 import {
+  type FakeTasksApi,
+  fakeTask,
+  fakeTasksApi,
+} from '../../../components/task-form/fake-tasks-api.ts'
+import { TasksApiProvider } from '../../../components/task-form/tasks-api-context.tsx'
+import {
   type FakeTimelineApi,
   fakeTimelineApi,
 } from '../../../components/timeline/fake-timeline-api.ts'
@@ -102,6 +108,7 @@ async function renderCard({
   merges = fakeDealMergesApi({ cards: api }),
   registrations = fakeRegistrationsApi(),
   language = 'uk',
+  tasks = fakeTasksApi(),
 }: {
   api?: FakeDealCardApi
   timeline?: FakeTimelineApi
@@ -116,6 +123,8 @@ async function renderCard({
   /** Регистрации (тикет crm-intake/09); по умолчанию — ни одной. */
   registrations?: FakeRegistrationsApi
   language?: Language
+  /** Задачи (тикет crm-tasks/06): клиент задач «Фокуса» и окна задачи. */
+  tasks?: FakeTasksApi
 } = {}) {
   const queryClient = new QueryClient()
   const router = createAppRouter({
@@ -133,7 +142,9 @@ async function renderCard({
         <CustomFieldsApiProvider api={fields}>
           <DealMergesApiProvider api={merges}>
             <RegistrationsApiProvider api={registrations}>
-              <RouterProvider router={router} />
+              <TasksApiProvider api={tasks}>
+                <RouterProvider router={router} />
+              </TasksApiProvider>
             </RegistrationsApiProvider>
           </DealMergesApiProvider>
         </CustomFieldsApiProvider>
@@ -1077,5 +1088,26 @@ describe('карточка сделки: регистрации (тикет crm-
     expect(rowValue(item, 'Начал смотреть')).toBeTruthy()
     expect(rowValue(item, 'Вышел')).toBeTruthy()
     expect(rowValue(item, 'Минут просмотрено')).toBe('65')
+  })
+})
+
+describe('карточка сделки: «Фокус» (тикет crm-tasks/06)', () => {
+  it('над историей — невыполненные задачи сделки; «виконано» переносит задачу в историю', async () => {
+    const tasks = fakeTasksApi()
+    tasks.tasks.push(
+      fakeTask({ subject: 'Задача угоди', dealId: DEAL_ID, startDate: '2026-12-10' }),
+      fakeTask({ subject: 'Задача іншої угоди', startDate: '2026-12-10' }),
+    )
+    await renderCard({ tasks, timeline: fakeTimelineApi(timelineItems(), { tasks }) })
+    const region = await screen.findByRole('region', { name: 'Фокус' })
+    expect(await within(region).findByText('Задача угоди')).toBeTruthy()
+    expect(within(region).queryByText('Задача іншої угоди')).toBeNull()
+
+    fireEvent.click(
+      within(region).getByRole('checkbox', { name: 'Позначити виконаною: Задача угоди' }),
+    )
+    await waitFor(() => expect(within(region).queryByText('Задача угоди')).toBeNull())
+    const record = (await within(await historyList()).findByText('Задача угоди')).closest('li')
+    expect(record?.textContent).toContain('Виконано')
   })
 })

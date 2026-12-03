@@ -1,7 +1,8 @@
 # Блок «Фокус» в карточке и выполненные задачи в истории
 
 Type: task
-Status: open
+Status: claimed 2026-12-03T03:35Z
+Branch: crm-tasks/06
 Blocked by: 04, 05
 Source: .scratch/crm-build/issues/09-tasks-epic-scope.md (Ответы владельца (2026-12-02), пункт 5); .scratch/crm-tasks/spec.md («Экраны», «Решено без владельца — подтвердить»)
 
@@ -23,9 +24,19 @@ Source: .scratch/crm-build/issues/09-tasks-epic-scope.md (Ответы влад�
 ## Done when
 
 - [ ] Тест API ленты: выполненная задача сделки — запись `task` с автором выполнения и результатом; фильтр `task` отдаёт только их; задача вне охвата не попадает.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/timeline` exit 0 · mac - · 3978eaebbc180d428dbe96dd41185ecf07037763
 - [ ] Тест экрана: «Фокус» показывает невыполненные задачи по времени, отметка «виконано» убирает задачу из «Фокуса» и добавляет запись в историю.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/timeline` exit 0 · mac - · 3978eaebbc180d428dbe96dd41185ecf07037763
 - [ ] Тест: «Фокус» на карточках контакта и организации показывает их задачи.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/contacts/$contactId/contact-card-page.test.tsx apps/web/src/routes/organizations/$organizationId/organization-card-page.test.tsx` exit 0 · mac - · 3978eaebbc180d428dbe96dd41185ecf07037763
 - [ ] Тест красный на мутанте: если ветка `task` ленты не фильтрует по охвату, тест охвата падает (проверено один раз, результат в «Результат»).
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/timeline/records.test.ts -t "охвата чтения задач"` на мутантах ветки task (sql true; ownerInScope без права смотреть) exit 1, без мутанта exit 0 · mac - · 3978eaebbc180d428dbe96dd41185ecf07037763
 - [ ] `pnpm verify` зелёный.
 
 ## Результат
+
+Проверка на мутантах (2026-12-03, ветка `crm-tasks/06`), тест «задача вне охвата чтения задач в ленту не попадает…» в `apps/api/src/timeline/records.test.ts`:
+
+- в ветке `task` ленты условие охвата заменено на `true` — тест красный: `expected [ …(3) ] to deeply equal [ Array(1) ]` (менеджеру «свои» видны задачи коллеги);
+- условие охвата заменено на `ownerInScope(…, scopes.tasks.read, …)` без проверки права «задачи: смотреть» — тест красный: `expected [ { kind: 'task', …(6) }, …(2) ] to deeply equal []` (роль без права на задачи видит их);
+- без мутанта — зелёный.
