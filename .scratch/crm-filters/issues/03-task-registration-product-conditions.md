@@ -31,13 +31,29 @@ Source: решения владельца 2026-12-03 (запрос на эпик
 ## Done when
 
 - [ ] Тест «без задач» и дат задач на embedded PostgreSQL: сделка без задач, с будущей, с просроченной, только с выполненной, только с удалённой — `nextTaskDate`, `lastTaskDate` и три счётчика дают верные наборы, «порожньо» — «без задач»; «дата наступної задачі — сьогодні» на границе полуночи по Киеву.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/related.test.ts` exit 0 · mac - · 2d70cabd2e79674991e9c2144902a0d5341b32ce
 - [ ] Тест полей задачи: «Задача: тип = Передзвонити», «Задача: виконана = так», «Задача: дата виконання — минулий тиждень» дают верные сделки.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/related.test.ts` exit 0 · mac - · 2d70cabd2e79674991e9c2144902a0d5341b32ce
 - [ ] Тест: задача вне охвата задач смотрящего учитывается в условии, но ни тема, ни id задачи в ответ списка не попадают.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/related.test.ts` exit 0 · mac - · 2d70cabd2e79674991e9c2144902a0d5341b32ce
 - [ ] Тест товаров: «Пакет — START», «не START», «без товарів», «Товар: кількість > 1».
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/related.test.ts` exit 0 · mac - · 2d70cabd2e79674991e9c2144902a0d5341b32ce
 - [ ] Тест изоляции: условие по задачам и товарам не видит строк другого проекта (запрос в контексте B с id сделки A — пусто).
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/related.test.ts` exit 0 · mac - · 2d70cabd2e79674991e9c2144902a0d5341b32ce
 - [ ] Тест красный на мутанте: если подзапрос `nextTaskDate` не исключает выполненные задачи, тест «без задач» падает (проверено один раз, результат в «Результат»).
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/related.test.ts -t "без задач"` exit 1 на мутанте (nextTaskDate без условия t.done_at is null), без мутанта exit 0 · mac - · 2d70cabd2e79674991e9c2144902a0d5341b32ce
 - [ ] `pnpm verify` зелёный.
 
 Проверка: линза безопасности (`security`) — подзапросы по задачам не раскрывают задачи вне охвата.
 
 ## Результат
+
+- ADR: [0007 — дополнение «поля связанных записей — префикс `task.` и `product.`»](../../../docs/adr/0007-otnositelnye-daty-v-filtrakh.md).
+- Поля и операторы — `packages/shared/src/filters/index.ts` (`FILTER_FIELDS.deals`; тест `index.test.ts`); SQL — `apps/api/src/filters/compile.ts` (`RELATED_ROWS`, `relatedExists`, `productCondition`, записи `FIELD_SQL.deals`); тесты на PostgreSQL — `apps/api/src/filters/related.test.ts`.
+- Мутант пункта 6 (проверено один раз, 2026-12-03): в `compile.ts` подзапрос `nextTaskDate` без условия `t.done_at is null` — `pnpm vitest run apps/api/src/filters/related.test.ts -t "без задач"` exit 1: «порожньо» теряет сделку только с выполненной задачей. После восстановления — exit 0. Ещё три мутанта красные: задачи в корзине не исключены (2 теста), `lastTaskDate` по `min` вместо `max`, «немає серед» у товара без отрицания.
+- Решено без владельца (ранняя проверка, 2026-12-03): у товара `product` — все операторы связи из таблицы spec.md («связь (контакт, организация, товар)»: `eq`, `neq`, `in`, `not_in`, `empty`, `not_empty`), а не только `in`, `not_in`, `empty` из пункта 4: `eq` — как `in` одного товара, `neq` — как `not_in`, `not_empty` — есть хоть одна строка.
+- Решено без владельца (ранняя проверка, 2026-12-03): у «Задача: виконана» — `eq` и `neq`, как в таблице spec.md («задача выполнена»).
+- Решено без владельца: у «Задача: відповідальний» нет `empty` / `not_empty` — ответственный у задачи обязателен (migrations/0036_tasks.ts), как у названия сделки.
+- Решено без владельца (ADR 0007, дополнение): «час неактивності» у полей с префиксом `task.` и `product.` — ошибка разбора; сводные поля задач его принимают.
+- `nextTaskDate` — начало той же задачи, что у метки следующей задачи: у задачи на день — конец её дня в поясе проекта, поэтому «раніше зараз» = «прострочена», а задача на день сегодня — «сьогодні». Считается у сделок любого статуса (метка `nextTask` — только у открытых).
+- Не сделано: индекса задач по `(project_id, deal_id)` для всех задач (не только невыполненных) нет; `lastTaskDate`, счётчики и `task.*` идут без него. Отдельная миграция — если на данных проекта фильтр станет медленным. Подписи новых полей в редакторе фильтра — тикет 07.
