@@ -144,9 +144,6 @@ export function fakeTimelineApi(
           .sort((a, b) => start(a).localeCompare(start(b)) || a.id.localeCompare(b.id)),
       )
     },
-    async taskTypes() {
-      return structuredClone(tasks?.taskTypes ?? [])
-    },
     async taskOwners() {
       return structuredClone(tasks?.taskOwners ?? [])
     },

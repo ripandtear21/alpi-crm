@@ -713,17 +713,46 @@ describe('заметки, файлы и лента', () => {
       const typeId = await taskType()
       const mine = await insertTask(typeId, manager1.id, 'Моя', { deal })
       const colleagues = await insertTask(typeId, manager2.id, 'Колеги', { deal })
+      const colleaguesRemoved = await insertTask(typeId, manager2.id, 'Колеги, у кошику', { deal })
       await markDone(mine, manager1.id, 'completed')
       await markDone(colleagues, manager2.id, 'no_answer')
+      expect((await call(head, 'DELETE', `/v1/tasks/${colleaguesRemoved}`, projectA)).status).toBe(
+        204,
+      )
 
-      // Менеджер с охватом задач «свои» видит сделку, но не задачу коллеги.
+      // Менеджер с охватом задач «свои» видит сделку, но не задачи коллеги — ни выполненную, ни
+      // удалённую.
       const own = await timelineOf(manager1, `/v1/deals/${deal}`, '?type=task')
       expect(own.map((i) => i.id)).toEqual([mine])
       const ownAll = await timelineOf(manager1, `/v1/deals/${deal}`)
       expect(ownAll.map((i) => i.id)).not.toContain(colleagues)
-      // «Керівник» (охват «все») видит обе.
+      expect(ownAll.map((i) => i.id)).not.toContain(colleaguesRemoved)
+      // «Керівник» (охват «все») видит все три.
       const all = await timelineOf(head, `/v1/deals/${deal}`, '?type=task')
-      expect(all.map((i) => i.id).sort()).toEqual([mine, colleagues].sort())
+      expect(all.map((i) => i.id).sort()).toEqual([mine, colleagues, colleaguesRemoved].sort())
+
+      // Роль без права «задачи: смотреть», но с охватом задач «все» и правом на сделки: сделку
+      // видит, задач в её ленте — ни одной.
+      const blind = await h.signIn()
+      const { id: roleId } = await h.owner
+        .insertInto('role')
+        .values({
+          project_id: projectA,
+          name: `Без задач ${randomInt(1e9)}`,
+          permissions: JSON.stringify({
+            actions: { deals: ['view'], contacts: ['view'], tasks: [] },
+            scopes: { deals: { read: 'all', write: 'all' }, tasks: { read: 'all', write: 'all' } },
+          }),
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      await h.owner
+        .insertInto('project_member')
+        .values({ project_id: projectA, user_id: blind.id, role_id: roleId })
+        .execute()
+      expect(await timelineOf(blind, `/v1/deals/${deal}`, '?type=task')).toEqual([])
+      const blindAll = await timelineOf(blind, `/v1/deals/${deal}`)
+      expect(blindAll.filter((i) => i.kind === 'task')).toEqual([])
     })
 
     it('контакт и организация: в ленте их выполненные задачи', async () => {

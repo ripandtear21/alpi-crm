@@ -12,6 +12,7 @@ import {
   projectQueryKey,
   useCurrentProject,
 } from '../../../components/project-switcher/current-project.tsx'
+import { Focus } from '../../../components/timeline/focus.tsx'
 import { Timeline, timelineQueryKey } from '../../../components/timeline/timeline.tsx'
 import type { TimelineApi } from '../../../components/timeline/timeline-api.ts'
 import { NoAccess } from '../../../layout/no-access.tsx'
@@ -262,12 +263,14 @@ function DealCardScreen({
               withMergedMark(change, describeCustom(change) ?? describeChange(change))
             }
             focus={
-              <section className="deal-card__focus" aria-labelledby="deal-focus">
-                <h2 id="deal-focus" className="deal-card__focus-title">
-                  {t('focus.title')}
-                </h2>
-                <p className="deal-card__stub">{t('focus.next')}</p>
-              </section>
+              <Focus
+                api={timeline}
+                projectId={projectId}
+                entity="deals"
+                id={dealId}
+                currentUserId={user.id}
+                permissions={access.data.permissions}
+              />
             }
           />
         </div>

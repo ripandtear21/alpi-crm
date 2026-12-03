@@ -26,6 +26,7 @@ import {
   useCurrentProject,
   useProjectCode,
 } from '../../../components/project-switcher/current-project.tsx'
+import { Focus } from '../../../components/timeline/focus.tsx'
 import { Timeline, timelineQueryKey } from '../../../components/timeline/timeline.tsx'
 import type { TimelineApi } from '../../../components/timeline/timeline-api.ts'
 import { NoAccess } from '../../../layout/no-access.tsx'
@@ -247,6 +248,16 @@ function OrganizationCardScreen({
             canWrite={rights.organizationEdit}
             canDeleteOthers={rights.organizationDelete}
             describeChange={describeCustom}
+            focus={
+              <Focus
+                api={timeline}
+                projectId={projectId}
+                entity="organizations"
+                id={organizationId}
+                currentUserId={user.id}
+                permissions={access.data.permissions}
+              />
+            }
           />
         </div>
       </div>

@@ -169,3 +169,110 @@
   font: inherit;
   max-width: 100%;
 }
+
+/* Блок «Фокус» (тикет crm-tasks/06): невыполненные задачи записи над историей. */
+
+.focus {
+  border: 1px solid var(--line);
+  border-radius: var(--r-block);
+  background: var(--surface);
+  padding: var(--s-3) var(--s-4);
+}
+
+.focus__empty {
+  color: var(--ink-3);
+  font-size: var(--fs-small);
+  margin: 0 0 var(--s-2);
+}
+
+.focus__list {
+  list-style: none;
+  margin: 0 0 var(--s-2);
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+
+.focus__item {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s-2);
+}
+
+.focus__check {
+  margin-top: 3px;
+}
+
+.focus__type {
+  color: var(--ink-2);
+  display: inline-flex;
+  margin-top: 1px;
+}
+
+.focus__body {
+  flex: 1;
+  min-width: 0;
+}
+
+.focus__subject {
+  background: none;
+  border: 0;
+  color: var(--ink);
+  font: inherit;
+  font-weight: 600;
+  padding: 0;
+  text-align: start;
+}
+
+button.focus__subject {
+  cursor: pointer;
+}
+
+button.focus__subject:hover {
+  text-decoration: underline;
+}
+
+.focus__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-3);
+  color: var(--ink-3);
+  font-size: var(--fs-small);
+  margin: 0;
+}
+
+.focus__when--overdue {
+  color: var(--danger-ink);
+}
+
+.focus__when--today {
+  color: var(--win-ink);
+}
+
+.timeline__task {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+  margin: 0;
+}
+
+.timeline__task-state {
+  color: var(--ink-2);
+}
+
+.timeline__task-state--deleted {
+  color: var(--danger-ink);
+}
+
+.timeline__task-type {
+  color: var(--ink-2);
+  display: inline-flex;
+}
+
+.timeline__task-result {
+  color: var(--ink-2);
+  font-size: var(--fs-small);
+  margin: var(--s-1) 0 0;
+}

@@ -3,6 +3,7 @@ import { type QueryKey, useInfiniteQuery, useMutation, useQueryClient } from '@t
 import { Link } from '@tanstack/react-router'
 import { type ChangeEvent, type FormEvent, type ReactNode, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { TaskTypeIcon } from '../../routes/settings/task-types-page.tsx'
 import { Button } from '../../ui/button.tsx'
 import { cx } from '../../ui/cx.ts'
 import { Progress } from '../../ui/feedback.tsx'
@@ -24,6 +25,8 @@ import './timeline.css'
 // Лента записи (тикеты crm-deals/07 и 13): панель ввода (заметка, задача — форма задачи тикета
 // crm-tasks/05, файл) и «Історія» — изменения полей, заметки и файлы по времени, новые сверху, с
 // фильтром по виду. Запись — вид и id в пропсах: та же лента у сделки, контакта, организации.
+// Выполненные и удалённые задачи (тикет crm-tasks/06) — записи «Виконано» и «Видалено» с темой,
+// значком типа и результатом; невыполненные — в блоке «Фокус» (focus.tsx, проп `focus`).
 //
 // Права приходят пропсами — их считает экран записи: менять запись (добавлять, менять и удалять
 // свои заметки и файлы) и «удалять» эту часть системы (чужие). Сервер проверяет каждый запрос
@@ -38,7 +41,7 @@ export function timelineQueryKey(projectId: string, entity: TimelineEntity, id: 
 }
 
 /** Фильтр «Історії»: все виды или один. */
-const FILTERS = ['all', 'note', 'file', 'change'] as const
+const FILTERS = ['all', 'note', 'file', 'change', 'task'] as const
 type Filter = (typeof FILTERS)[number]
 
 export interface TimelineProps {
@@ -308,6 +311,7 @@ function TimelineRow(props: TimelineProps & { item: TimelineItem; onChanged: () 
             {props.describeChange?.(item.change) ?? <RawChange {...item.change} />}
           </p>
         )}
+        {item.kind === 'task' && item.task && <TaskBody task={item.task} />}
         {item.kind === 'change' && item.change?.operation?.kind === 'undo' && (
           <UndoMark operation={item.change.operation} />
         )}
@@ -321,6 +325,30 @@ function TimelineRow(props: TimelineProps & { item: TimelineItem; onChanged: () 
         </p>
       </article>
     </li>
+  )
+}
+
+/** Выполненная или удалённая задача: что с ней, тема со значком типа, результат. */
+function TaskBody({ task }: { task: NonNullable<TimelineItem['task']> }) {
+  const { t } = useTranslation('timeline')
+  const { t: tTasks } = useTranslation('tasks')
+  return (
+    <>
+      <p className="timeline__task">
+        <span className={cx('timeline__task-state', `timeline__task-state--${task.state}`)}>
+          {t(`task.${task.state}`)}
+        </span>
+        <span className="timeline__task-type" title={task.type.name}>
+          <TaskTypeIcon icon={task.type.icon} size={16} />
+        </span>
+        <b>{task.subject}</b>
+      </p>
+      {task.result && (
+        <p className="timeline__task-result">
+          {t('task.result', { result: tTasks(`result.${task.result}`) })}
+        </p>
+      )}
+    </>
   )
 }
 

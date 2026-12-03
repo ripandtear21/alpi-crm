@@ -134,9 +134,10 @@ describe('«Фокус» на карточке сделки', () => {
     expect(overdue.querySelector('[data-due]')?.getAttribute('data-due')).toBe('overdue')
     expect(today.querySelector('[data-due]')?.getAttribute('data-due')).toBe('today')
     expect(future.querySelector('[data-due]')?.getAttribute('data-due')).toBe('future')
-    expect(today.querySelector('svg[data-icon="meeting"]')).toBeTruthy()
     expect(overdue.textContent).toContain('15:00')
-    expect(future.textContent).toContain('Олена Колега')
+    // Типы и ответственные приходят вторыми запросами.
+    await waitFor(() => expect(today.querySelector('svg[data-icon="meeting"]')).toBeTruthy())
+    await waitFor(() => expect(future.textContent).toContain('Олена Колега'))
     expect(overdue.textContent).toContain('Я Менеджер')
     const region = await focusRegion()
     expect(within(region).queryByText('Вже зроблено')).toBeNull()

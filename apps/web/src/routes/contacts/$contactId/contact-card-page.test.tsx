@@ -22,7 +22,12 @@ import {
   fieldGroup,
 } from '../../../components/custom-fields/fake-custom-fields-api.ts'
 import { fakeProjectsApi } from '../../../components/project-switcher/fake-projects-api.ts'
-import { fakeTask, fakeTasksApi } from '../../../components/task-form/fake-tasks-api.ts'
+import {
+  type FakeTasksApi,
+  fakeTask,
+  fakeTasksApi,
+} from '../../../components/task-form/fake-tasks-api.ts'
+import { TasksApiProvider } from '../../../components/task-form/tasks-api-context.tsx'
 import {
   type FakeTimelineApi,
   fakeTimelineApi,
@@ -51,6 +56,7 @@ async function renderCard({
   merges = fakeMergesApi({ contacts: () => api.contacts }),
   registrations = fakeRegistrationsApi(),
   timeline = fakeTimelineApi(),
+  tasks = fakeTasksApi(),
 }: {
   api?: FakeContactsApi
   kanban?: FakeDealsApi
@@ -63,6 +69,8 @@ async function renderCard({
   registrations?: FakeRegistrationsApi
   /** Лента и «Фокус» (тикет crm-tasks/06); по умолчанию — пустые. */
   timeline?: FakeTimelineApi
+  /** Задачи (тикет crm-tasks/06): клиент задач «Фокуса» и окна задачи. */
+  tasks?: FakeTasksApi
 } = {}) {
   const queryClient = new QueryClient()
   const router = createAppRouter({
@@ -80,7 +88,9 @@ async function renderCard({
         <CustomFieldsApiProvider api={fields}>
           <MergesApiProvider api={merges}>
             <RegistrationsApiProvider api={registrations}>
-              <RouterProvider router={router} />
+              <TasksApiProvider api={tasks}>
+                <RouterProvider router={router} />
+              </TasksApiProvider>
             </RegistrationsApiProvider>
           </MergesApiProvider>
         </CustomFieldsApiProvider>
@@ -647,7 +657,7 @@ describe('карточка контакта: «Фокус» (тикет crm-task
       fakeTask({ subject: 'Задача запису', contactIds: [CONTACT_ID], startDate: '2026-12-10' }),
       fakeTask({ subject: 'Задача без запису', startDate: '2026-12-10' }),
     )
-    await renderCard({ timeline: fakeTimelineApi([], { tasks }) })
+    await renderCard({ tasks, timeline: fakeTimelineApi([], { tasks }) })
     const region = await screen.findByRole('region', { name: 'Фокус' })
     expect(await within(region).findByText('Задача запису')).toBeTruthy()
     expect(within(region).queryByText('Задача без запису')).toBeNull()

@@ -1,6 +1,6 @@
 import { type Page, readPage, type TaskResult, type TaskTypeIcon } from '@alpi/shared'
 import { projectHeaders } from '../project-switcher/projects-api.ts'
-import type { Task, TaskOwner, TaskTypeSummary } from '../task-form/tasks-api.ts'
+import type { Task, TaskOwner } from '../task-form/tasks-api.ts'
 
 // Лента записи (тикет crm-deals/07, экран — тикет 13): `/api/v1/{deals|contacts|organizations}/
 // :id/timeline`, заметки `…/notes` и файлы `…/files` той же записи. Клиент не знает, какая это
@@ -8,9 +8,10 @@ import type { Task, TaskOwner, TaskTypeSummary } from '../task-form/tasks-api.ts
 // организации (тикет 14).
 //
 // Блок «Фокус» карточки (тикет crm-tasks/06) читает через этот же клиент открытые задачи записи
-// (`/api/v1/tasks?deal|contact|organization=…&done=false`), типы задач, ответственных в охвате
-// чтения задач (`/tasks/owners?for=filter`) и удаляет задачу в корзину. Отметка «виконано» и окно
-// задачи — клиент задач из контекста (useCompleteTask, TaskDialog тикета crm-tasks/05).
+// (`/api/v1/tasks?deal|contact|organization=…&done=false`), ответственных в охвате чтения задач
+// (`/tasks/owners?for=filter`) и удаляет задачу в корзину. Типы задач, отметка «виконано» и окно
+// задачи — клиент задач из контекста (useTasksApi, useCompleteTask, TaskDialog тикета
+// crm-tasks/05).
 
 /** Вид записи — сегмент пути API. */
 export type TimelineEntity = 'deals' | 'contacts' | 'organizations'
@@ -110,13 +111,21 @@ export interface TimelineApi {
   deleteFile(projectId: string, entity: TimelineEntity, id: string, fileId: string): Promise<void>
   /** «Фокус»: невыполненные задачи записи в охвате чтения, по времени начала. */
   openTasks(projectId: string, entity: TimelineEntity, id: string): Promise<Task[]>
-  /** Типы задач вместе с архивными: значок и название у старой задачи. */
-  taskTypes(projectId: string): Promise<TaskTypeSummary[]>
   /** Ответственные, чьи задачи пользователь видит (`/tasks/owners?for=filter`): их имена. */
   taskOwners(projectId: string): Promise<TaskOwner[]>
   /** Удалить задачу в корзину проекта. */
   deleteTask(projectId: string, taskId: string): Promise<void>
 }
+
+/** Отбор списка задач `/v1/tasks` по записи. */
+const TASK_FILTER: Record<TimelineEntity, string> = {
+  deals: 'deal',
+  contacts: 'contact',
+  organizations: 'organization',
+}
+
+/** Страница списка задач — наибольшая, что принимает API (PAGE_LIMIT_MAX). */
+const TASKS_PAGE_LIMIT = 200
 
 export function createTimelineApi(
   fetchImpl: typeof fetch = (...args) => fetch(...args),
@@ -181,17 +190,29 @@ export function createTimelineApi(
     async deleteFile(projectId, entity, id, fileId) {
       await send(projectId, 'DELETE', `${base(entity, id)}/files/${fileId}`)
     },
-    async openTasks() {
-      throw new Error('не реализовано (тикет crm-tasks/06)')
+    async openTasks(projectId, entity, id) {
+      const tasks: Task[] = []
+      let cursor: string | null = null
+      do {
+        const params = new URLSearchParams({
+          [TASK_FILTER[entity]]: id,
+          done: 'false',
+          limit: String(TASKS_PAGE_LIMIT),
+        })
+        if (cursor) params.set('cursor', cursor)
+        const res = await send(projectId, 'GET', `/tasks?${params}`)
+        const page = (await res.json()) as Page<Task>
+        tasks.push(...page.data)
+        cursor = page.next_cursor
+      } while (cursor)
+      return tasks
     },
-    async taskTypes() {
-      throw new Error('не реализовано (тикет crm-tasks/06)')
+    async taskOwners(projectId) {
+      const res = await send(projectId, 'GET', '/tasks/owners?for=filter')
+      return (await res.json()) as TaskOwner[]
     },
-    async taskOwners() {
-      throw new Error('не реализовано (тикет crm-tasks/06)')
-    },
-    async deleteTask() {
-      throw new Error('не реализовано (тикет crm-tasks/06)')
+    async deleteTask(projectId, taskId) {
+      await send(projectId, 'DELETE', `/tasks/${encodeURIComponent(taskId)}`)
     },
   }
 }

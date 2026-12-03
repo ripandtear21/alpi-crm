@@ -20,7 +20,12 @@ import {
   fieldGroup,
 } from '../../../components/custom-fields/fake-custom-fields-api.ts'
 import { fakeProjectsApi } from '../../../components/project-switcher/fake-projects-api.ts'
-import { fakeTask, fakeTasksApi } from '../../../components/task-form/fake-tasks-api.ts'
+import {
+  type FakeTasksApi,
+  fakeTask,
+  fakeTasksApi,
+} from '../../../components/task-form/fake-tasks-api.ts'
+import { TasksApiProvider } from '../../../components/task-form/tasks-api-context.tsx'
 import {
   type FakeTimelineApi,
   fakeTimelineApi,
@@ -39,6 +44,7 @@ async function renderCard({
   organizationId = ORGANIZATION_ID,
   fields = fakeCustomFieldsApi(),
   timeline = fakeTimelineApi(),
+  tasks = fakeTasksApi(),
 }: {
   api?: FakeContactsApi
   organizationId?: string
@@ -46,6 +52,8 @@ async function renderCard({
   fields?: FakeCustomFieldsApi
   /** Лента и «Фокус» (тикет crm-tasks/06); по умолчанию — пустые. */
   timeline?: FakeTimelineApi
+  /** Задачи (тикет crm-tasks/06): клиент задач «Фокуса» и окна задачи. */
+  tasks?: FakeTasksApi
 } = {}) {
   const queryClient = new QueryClient()
   const router = createAppRouter({
@@ -61,7 +69,9 @@ async function renderCard({
     <I18nextProvider i18n={createI18n('uk')}>
       <QueryClientProvider client={queryClient}>
         <CustomFieldsApiProvider api={fields}>
-          <RouterProvider router={router} />
+          <TasksApiProvider api={tasks}>
+            <RouterProvider router={router} />
+          </TasksApiProvider>
         </CustomFieldsApiProvider>
       </QueryClientProvider>
     </I18nextProvider>,
@@ -257,7 +267,7 @@ describe('карточка организации: «Фокус» (тикет cr
       }),
       fakeTask({ subject: 'Задача без запису', startDate: '2026-12-10' }),
     )
-    await renderCard({ timeline: fakeTimelineApi([], { tasks }) })
+    await renderCard({ tasks, timeline: fakeTimelineApi([], { tasks }) })
     const region = await screen.findByRole('region', { name: 'Фокус' })
     expect(await within(region).findByText('Задача запису')).toBeTruthy()
     expect(within(region).queryByText('Задача без запису')).toBeNull()
