@@ -81,6 +81,7 @@ describe('модель сохранённых фильтров (0039_saved_filte
     expect(applied.map((r) => [r.migrationName, r.status])).toEqual([
       [MIGRATION, 'Success'],
       ['0040_deal_touch', 'Success'],
+      ['0041_task_deal_idx', 'Success'],
     ])
 
     apiKeyId = (
@@ -471,6 +472,7 @@ describe('модель сохранённых фильтров (0039_saved_filte
       const down = await createMigrator(scratch).migrateTo(BEFORE)
       expect(down.error).toBeUndefined()
       expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
+        ['0041_task_deal_idx', 'Down', 'Success'],
         ['0040_deal_touch', 'Down', 'Success'],
         [MIGRATION, 'Down', 'Success'],
       ])
@@ -514,6 +516,7 @@ describe('модель сохранённых фильтров (0039_saved_filte
       expect(again.map((r) => [r.migrationName, r.status])).toEqual([
         [MIGRATION, 'Success'],
         ['0040_deal_touch', 'Success'],
+        ['0041_task_deal_idx', 'Success'],
       ])
     } finally {
       await scratch.destroy()

@@ -1,8 +1,15 @@
 import { withProject } from '@alpi/db'
-import { type FilterGroup, type ListCount, parseFilter } from '@alpi/shared'
+import {
+  type FilterGroup,
+  type ListCount,
+  parseFilter,
+  ROLE_TEMPLATES,
+  type RoleTemplateKey,
+} from '@alpi/shared'
 import { sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { DealsPage } from '../deals/board.ts'
+import type { TaskScopeRole } from '../tasks/scope.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
 import { compileFilter } from './compile.ts'
 
@@ -206,12 +213,23 @@ describe('условия по задачам и товарам сделки (crm
    * id сделок воронки `pipeline` по условию `condition`: parseFilter и построитель ролью
    * приложения в контексте проекта, на момент `now` в поясе проекта.
    */
+  /** Охват задач пользователя `userId` с ролью по шаблону `key` (без команды). */
+  function taskScope(key: RoleTemplateKey, userId: string): TaskScopeRole {
+    const template = ROLE_TEMPLATES.find((t) => t.key === key)
+    if (!template) throw new Error(`нет шаблона роли ${key}`)
+    return { permissions: template.permissions, viewer: { userId, teamUserIds: [] } }
+  }
+
   async function matching(
     pipeline: Pipeline,
     condition: object,
     now: string,
     projectId = projectA,
+    /** Кто смотрит и его охват задач; null — охват не передан. Нет — администратор. */
+    who?: { actorId: string; tasks: TaskScopeRole | null },
   ): Promise<string[]> {
+    const actorId = who?.actorId ?? admin.id
+    const tasks = who ? who.tasks : taskScope('admin', admin.id)
     const parsed = parseFilter('deals', {
       and: [{ field: 'pipeline', op: 'eq', value: pipeline.id }, condition],
     })
@@ -223,9 +241,10 @@ describe('условия по задачам и товарам сделки (crm
         .select('deal.id')
         .where(
           compileFilter('deals', parsed.filter, {
-            actorId: admin.id,
+            actorId,
             timezone: KYIV,
             now: new Date(now),
+            ...(tasks ? { tasks } : {}),
           }),
         )
         .execute(),
@@ -526,13 +545,18 @@ describe('условия по задачам и товарам сделки (crm
       const subject = 'Таємна тема 7Q'
       // Сделка менеджера; задача на ней — коллеги (у менеджера охват задач «свои»).
       const [withForeign, without] = await seed(pipeline, [
-        { owner: manager.id, tasks: [{ date: '2026-12-10', owner: colleague.id, subject }] },
+        {
+          owner: manager.id,
+          tasks: [{ date: '2026-12-10', owner: colleague.id, subject, priority: 'high' }],
+        },
         { owner: manager.id },
       ])
+      // Ответственный, важность и счётчик — по всем задачам сделки: сделка находится, а ответ
+      // не содержит ни темы, ни id задачи.
       const filter: FilterGroup = {
         and: [
           { field: 'pipeline', op: 'eq', value: pipeline.id },
-          { field: 'task.subject', op: 'contains', value: 'таємна' },
+          { field: 'task.priority', op: 'eq', value: 'high' },
         ],
       }
       const { body, text } = await list(manager, filter)
@@ -544,7 +568,6 @@ describe('условия по задачам и товарам сделки (crm
         project: projectA,
       })
       expect(((await count.json()) as ListCount).count).toBe(1)
-      // То же по ответственному задачи и по счётчику.
       expect(
         await listed(manager, {
           and: [
@@ -561,6 +584,90 @@ describe('условия по задачам и товарам сделки (crm
           ],
         }),
       ).toEqual([withForeign?.id])
+    })
+  })
+
+  describe('тема и результат задачи — только по задачам в охвате задач смотрящего', () => {
+    /** 3 декабря 2026, четверг, 12:00 по Киеву. */
+    const NOON = '2026-12-03T10:00:00Z'
+
+    it('менеджер «свои» не находит сделку по теме и результату задачи коллеги, по своей — находит; без охвата — ничего', async () => {
+      const pipeline = await createPipeline()
+      const [foreign, own] = await seed(pipeline, [
+        {
+          owner: manager.id,
+          tasks: [
+            {
+              date: '2026-11-20',
+              owner: colleague.id,
+              subject: 'Чужа тема 9Z',
+              doneAt: '2026-11-21T10:00:00Z',
+              result: 'connected',
+            },
+          ],
+        },
+        {
+          owner: manager.id,
+          tasks: [
+            {
+              date: '2026-11-20',
+              owner: manager.id,
+              subject: 'Своя тема 9Z',
+              doneAt: '2026-11-21T10:00:00Z',
+              result: 'no_answer',
+            },
+          ],
+        },
+      ])
+      type Who = { actorId: string; tasks: TaskScopeRole | null }
+      const asManager: Who = { actorId: manager.id, tasks: taskScope('manager', manager.id) }
+      const run = (condition: object, who: Who = asManager) =>
+        matching(pipeline, condition, NOON, projectA, who)
+
+      // Менеджер: только своя задача; «починається з» по чужой теме — пусто.
+      expect(await run({ field: 'task.subject', op: 'contains', value: '9z' })).toEqual(ids(own))
+      expect(await run({ field: 'task.subject', op: 'starts_with', value: 'чужа' })).toEqual([])
+      expect(await run({ field: 'task.subject', op: 'neq', value: 'Своя тема 9Z' })).toEqual([])
+      expect(await run({ field: 'task.result', op: 'eq', value: 'connected' })).toEqual([])
+      expect(await run({ field: 'task.result', op: 'eq', value: 'no_answer' })).toEqual(ids(own))
+      expect(await run({ field: 'task.result', op: 'empty' })).toEqual([])
+      // Прочие поля задачи — по всем задачам сделки, и чужим тоже.
+      expect(await run({ field: 'task.owner', op: 'eq', value: colleague.id })).toEqual(
+        ids(foreign),
+      )
+      // Администратор (охват «все») видит обе.
+      expect(
+        await run(
+          { field: 'task.subject', op: 'contains', value: '9z' },
+          { actorId: admin.id, tasks: taskScope('admin', admin.id) },
+        ),
+      ).toEqual(ids(foreign, own))
+      expect(
+        await run(
+          { field: 'task.result', op: 'eq', value: 'connected' },
+          { actorId: admin.id, tasks: taskScope('admin', admin.id) },
+        ),
+      ).toEqual(ids(foreign))
+      // Охват задач не передан — тема и результат не находят ни одной задачи.
+      const blind = { actorId: admin.id, tasks: null }
+      expect(await run({ field: 'task.subject', op: 'contains', value: '9z' }, blind)).toEqual([])
+      expect(await run({ field: 'task.result', op: 'eq', value: 'connected' }, blind)).toEqual([])
+      expect(await run({ field: 'task.owner', op: 'eq', value: colleague.id }, blind)).toEqual(
+        ids(foreign),
+      )
+
+      // Через API: перебор «тема починається з …» по счётчику не выдаёт тему чужой задачи.
+      const filter: FilterGroup = {
+        and: [
+          { field: 'pipeline', op: 'eq', value: pipeline.id },
+          { field: 'task.subject', op: 'starts_with', value: 'Ч' },
+        ],
+      }
+      expect(await listed(manager, filter)).toEqual([])
+      const count = await manager.api('GET', `/v1/deals/count?status=any&filter=${q(filter)}`, {
+        project: projectA,
+      })
+      expect(((await count.json()) as ListCount).count).toBe(0)
     })
   })
 
@@ -617,6 +724,33 @@ describe('условия по задачам и товарам сделки (crm
           ],
         }),
       ).toEqual(ids(onlyPro, both))
+    })
+  })
+
+  describe('индекс задач сделки (migrations/0041_task_deal_idx.ts)', () => {
+    it('счётчики, «остання задача» и поля задачи читают задачи сделки по индексу task_deal_idx', async () => {
+      const conditions: object[] = [
+        { field: 'taskCount', op: 'gt', value: 0 },
+        { field: 'doneTaskCount', op: 'gt', value: 0 },
+        { field: 'lastTaskDate', op: 'not_empty' },
+        { field: 'task.done', op: 'eq', value: true },
+      ]
+      for (const condition of conditions) {
+        const parsed = parseFilter('deals', { and: [condition] })
+        expect(parsed.ok).toBe(true)
+        if (!parsed.ok) continue
+        const where = compileFilter('deals', parsed.filter, { actorId: admin.id, timezone: KYIV })
+        // Таблицы теста малы, и без запрета последовательного чтения план всегда был бы им:
+        // запрет оставляет выбор между индексами — по сделке или чтением задач всего проекта.
+        const plan = await h.owner.transaction().execute(async (trx) => {
+          await sql`set local enable_seqscan = off`.execute(trx)
+          const rows = await sql<{ 'QUERY PLAN': string }>`
+            explain select deal.id from deal where ${where}
+          `.execute(trx)
+          return rows.rows.map((row) => row['QUERY PLAN']).join('\n')
+        })
+        expect(plan, JSON.stringify(condition)).toContain('task_deal_idx')
+      }
     })
   })
 
