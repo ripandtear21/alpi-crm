@@ -243,11 +243,11 @@ button.focus__subject:hover {
 }
 
 .focus__when--overdue {
-  color: var(--danger-ink);
+  color: var(--danger);
 }
 
 .focus__when--today {
-  color: var(--win-ink);
+  color: var(--win);
 }
 
 .timeline__task {
@@ -263,7 +263,7 @@ button.focus__subject:hover {
 }
 
 .timeline__task-state--deleted {
-  color: var(--danger-ink);
+  color: var(--danger);
 }
 
 .timeline__task-type {
