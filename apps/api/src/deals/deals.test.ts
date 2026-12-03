@@ -12,6 +12,7 @@ import { down as downFieldValues } from '../../../../packages/db/migrations/0017
 import { down as downFieldFilters } from '../../../../packages/db/migrations/0018_field_filters.ts'
 import { down as downRegistrationIntake } from '../../../../packages/db/migrations/0028_registration_intake.ts'
 import { down as downTasks } from '../../../../packages/db/migrations/0036_tasks.ts'
+import { down as downNotifications } from '../../../../packages/db/migrations/0038_notifications.ts'
 import type { ContactView } from '../contacts/contacts.ts'
 import {
   type ApiHarness,
@@ -1586,8 +1587,10 @@ describe('сделки', () => {
           // обратном порядке): 0018_field_filters вешает на deal триггеры копии значений,
           // 0017_field_values индексирует deal.custom, 0016_fields добавила
           // deal колонку custom и ссылается на этапы, представление deal_search (0015_search)
-          // читает deal. Ещё раньше — 0036_tasks (задачи ссылаются на deal) и
-          // 0028_registration_intake: регистрации ссылаются на deal.
+          // читает deal. Ещё раньше — 0038_notifications (уведомления ссылаются на задачи),
+          // 0036_tasks (задачи ссылаются на deal) и 0028_registration_intake: регистрации
+          // ссылаются на deal.
+          await downNotifications(trx as unknown as Kysely<unknown>)
           await downTasks(trx as unknown as Kysely<unknown>)
           await downRegistrationIntake(trx as unknown as Kysely<unknown>)
           await downFieldFilters(trx as unknown as Kysely<unknown>)

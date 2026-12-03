@@ -1,0 +1,114 @@
+/* Колокольчик в шапке (тикет crm-tasks/11): число непрочитанных на кнопке и выпадающий список
+ * под ней, прижатый к правому краю. */
+.notifications {
+  position: relative;
+  flex: none;
+}
+
+.notifications__button {
+  position: relative;
+}
+
+.notifications__count {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  min-width: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: var(--accent-solid);
+  color: var(--surface);
+  font: 600 10px / 16px var(--ff-meta);
+  text-align: center;
+}
+
+.notifications__sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.notifications__panel {
+  position: absolute;
+  top: calc(100% + var(--s-2));
+  right: 0;
+  z-index: var(--z-dialog);
+  width: min(360px, calc(100vw - 2 * var(--s-2)));
+  max-height: var(--popup-max-h);
+  overflow-y: auto;
+  padding: var(--s-2);
+  border-radius: var(--r-block);
+  background: var(--surface);
+  box-shadow:
+    0 0 0 1px var(--line-2),
+    var(--shadow-drop);
+}
+
+.notifications__head,
+.notifications__settings {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-2);
+  padding: var(--s-1) var(--s-1) var(--s-2);
+}
+
+.notifications__settings {
+  font-size: var(--fs-chip);
+  color: var(--ink-2);
+}
+
+.notifications__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.notifications__item {
+  display: grid;
+  gap: 2px;
+  padding: var(--s-2);
+  border-radius: var(--r-inner);
+}
+
+.notifications__item[data-unread="true"] {
+  background: var(--accent-wash);
+}
+
+.notifications__text {
+  color: var(--ink);
+}
+
+.notifications__meta,
+.notifications__time,
+.notifications__note {
+  font-size: var(--fs-chip);
+  color: var(--ink-3);
+}
+
+.notifications__note {
+  margin: 0;
+  padding: var(--s-2);
+}
+
+.notifications__task {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.notifications__task:hover,
+.notifications__task:focus-visible {
+  text-decoration: underline;
+}
+
+.notifications__more {
+  width: 100%;
+}

@@ -7,6 +7,16 @@ import { createI18n, LANGUAGE_STORAGE_KEY, type Language } from '../i18n/index.t
 import { createAppRouter } from '../router.tsx'
 import { fakeAuthApi } from '../routes/auth/fake-auth-api.ts'
 import { setViewportWidth } from '../test/viewport.ts'
+import { type NotificationsApi, NotificationsApiProvider } from './notifications-bell.tsx'
+
+/** Колокольчик без сети: пустой список, 15 минут (тикет crm-tasks/11). */
+const quietNotifications: NotificationsApi = {
+  list: async () => ({ data: [], next_cursor: null }),
+  unreadCount: async () => 0,
+  markRead: async () => {},
+  reminderMinutes: async () => 15,
+  saveReminderMinutes: async (_projectId, minutes) => minutes,
+}
 
 // Настоящее дерево маршрутов в памяти; стартуем с раздела, а не с главной,
 // чтобы не ходить в API за /health. Пользователь уже вошёл с 2FA (подставной клиент входа).
@@ -18,7 +28,9 @@ async function renderApp(language: Language = 'uk') {
   })
   render(
     <I18nextProvider i18n={createI18n(language)}>
-      <RouterProvider router={router} />
+      <NotificationsApiProvider api={quietNotifications}>
+        <RouterProvider router={router} />
+      </NotificationsApiProvider>
     </I18nextProvider>,
   )
   await screen.findByRole('heading', { level: 1 })
@@ -32,7 +44,10 @@ describe('каркас интерфейса', () => {
     expect(within(header).getByText('Alpi CRM')).toBeTruthy()
     expect(within(header).getByRole('combobox', { name: 'Проєкт' })).toBeTruthy()
     expect(within(header).getByRole('combobox', { name: 'Швидкий пошук' })).toBeTruthy()
-    expect(within(header).getByRole('button', { name: 'Сповіщення' })).toBeTruthy()
+    // Колокольчик включён (тикет crm-tasks/11).
+    expect(
+      within(header).getByRole('button', { name: 'Сповіщення' }).hasAttribute('disabled'),
+    ).toBe(false)
     expect(within(header).getByRole('button', { name: 'Профіль' })).toBeTruthy()
 
     const nav = screen.getByRole('navigation', { name: 'Головне меню' })

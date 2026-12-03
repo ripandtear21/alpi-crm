@@ -43,6 +43,7 @@ import { dealMergeRoutes, mergesRoutes } from './merge/deals.ts'
 import { apiKeyAuth } from './middleware/api-key.ts'
 import type { PermissionsEnv } from './middleware/permissions.ts'
 import { projectContext } from './middleware/project-context.ts'
+import { notificationsRoutes } from './notifications/routes.ts'
 import { DOCS_CSP, DOCS_HTML, v1Document, validationHook } from './openapi/openapi.ts'
 import { organizationListRoutes } from './organizations/list.ts'
 import { organizationsRoutes } from './organizations/organizations.ts'
@@ -187,6 +188,8 @@ function v1Routes({
       // Задачи (тикет crm-tasks/04): и сессией, и ключом API; восстановление и окончательное
       // удаление из корзины — только сессией.
       .route('/tasks', tasksRoutes())
+      // Колокольчик (тикет crm-tasks/11): свои уведомления и минуты напоминания; только сессией.
+      .route('/notifications', notificationsRoutes())
       .route('/contacts', contactsRoutes({ dependents: contactDependents }))
       // Слияние контактов с откатом (тикет crm-intake/01): только по сессии; откат — общий
       // маршрут /merges выше.

@@ -4,7 +4,7 @@ import pg from 'pg'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createDb, createProject, type Database, withProject } from './index.ts'
 import { createMigrator, migrateToLatest } from './migrate.ts'
-import type { TaskTable } from './schema.ts'
+import type { NotificationTable, TaskTable } from './schema.ts'
 import { startTestDatabase, type TestDatabase } from './testing/index.ts'
 
 // Настоящие миграции из packages/db/migrations и row-level security на embedded PostgreSQL.
@@ -50,6 +50,7 @@ const migrationNames = [
   '0035_exchange_rate',
   '0036_tasks',
   '0037_task_type_starter',
+  '0038_notifications',
 ]
 
 /**
@@ -171,6 +172,9 @@ const tablesOfMigration = [
   'task_type',
   'task',
   'task_contact',
+  // 0038_notifications
+  'notification',
+  'notification_setting',
 ]
 
 describe('схема и изоляция проектов', () => {
@@ -354,12 +358,13 @@ describe('схема и изоляция проектов', () => {
           removed.push((await note({ author_api_key_id: apiKeyId })).id)
         }
 
-        // Откат до 0021: сначала 0037–0024 (стартовые типы и задачи, курсы НБУ, история и
-        // корзина заметок, просмотры, дубли, приём регистраций, слияния, источники, доставка
-        // событий — данных в них нет), затем 0023.
+        // Откат до 0021: сначала 0038–0024 (уведомления, стартовые типы и задачи, курсы НБУ,
+        // история и корзина заметок, просмотры, дубли, приём регистраций, слияния, источники,
+        // доставка событий — данных в них нет), затем 0023.
         const down = await createMigrator(scratch).migrateTo('0021_webhook_events')
         expect(down.error).toBeUndefined()
         expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
+          ['0038_notifications', 'Down', 'Success'],
           ['0037_task_type_starter', 'Down', 'Success'],
           ['0036_tasks', 'Down', 'Success'],
           ['0035_exchange_rate', 'Down', 'Success'],
@@ -406,6 +411,7 @@ describe('схема и изоляция проектов', () => {
           ['0035_exchange_rate', 'Success'],
           ['0036_tasks', 'Success'],
           ['0037_task_type_starter', 'Success'],
+          ['0038_notifications', 'Success'],
         ])
       } finally {
         await scratch.destroy()
@@ -554,6 +560,8 @@ describe('схема и изоляция проектов', () => {
         { table: 'merge_record', rls: true, policies: 1 },
         { table: 'not_duplicate', rls: true, policies: 1 },
         { table: 'note', rls: true, policies: 1 },
+        { table: 'notification', rls: true, policies: 1 },
+        { table: 'notification_setting', rls: true, policies: 1 },
         { table: 'organization', rls: true, policies: 1 },
         { table: 'pipeline', rls: true, policies: 1 },
         { table: 'pipeline_card_field', rls: true, policies: 1 },
@@ -1579,6 +1587,313 @@ describe('схема и изоляция проектов', () => {
       expect(definition('task_trash_idx')).toMatch(
         /\(project_id, deleted_at DESC, id DESC\) WHERE \(deleted_at IS NOT NULL\)$/,
       )
+    })
+  })
+
+  // Колокольчик (0038_notifications, тикет crm-tasks/11): уведомления и настройка минут под RLS;
+  // получатель, задача и ключ-автор — только своего проекта; форма уведомления — в самой базе.
+  // «Только свои строки» внутри проекта держит API (apps/api/src/notifications), не база.
+  describe('уведомления для роли приложения', () => {
+    const notificationTables = ['notification', 'notification_setting'] as const
+
+    interface NotificationWorld {
+      taskId: string
+      apiKeyId: string
+      /** Участник только этого проекта. */
+      memberId: string
+    }
+    const world = new Map<string, NotificationWorld>()
+    const of = (projectId: string): NotificationWorld => {
+      const found = world.get(projectId)
+      if (!found) throw new Error('мир уведомлений проекта не создан')
+      return found
+    }
+
+    /** Тип, задача, ключ API, одно уведомление и настройка участника — служебной ролью. */
+    async function seedNotifications(
+      projectId: string,
+      memberId: string,
+      n: number,
+    ): Promise<NotificationWorld> {
+      const type = await owner
+        .insertInto('task_type')
+        .values({ project_id: projectId, name: `Нагадування ${n}`, icon: 'bell', sort: 50 })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      const task = await owner
+        .insertInto('task')
+        .values({
+          project_id: projectId,
+          type_id: type.id,
+          subject: 'Нагадати',
+          start_date: '2026-12-10',
+          start_time: '10:00',
+          end_date: '2026-12-10',
+          owner_id: memberId,
+          created_by: memberId,
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      const apiKey = await owner
+        .insertInto('api_key')
+        .values({
+          project_id: projectId,
+          name: 'Ключ сповіщень',
+          secret_hash: String.fromCharCode(101 + n).repeat(64),
+          secret_prefix: `notify0${n}`,
+          created_by: memberId,
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      await owner
+        .insertInto('notification')
+        .values({
+          project_id: projectId,
+          user_id: memberId,
+          kind: 'task_assigned',
+          task_id: task.id,
+          actor_api_key_id: apiKey.id,
+        })
+        .execute()
+      await owner
+        .insertInto('notification_setting')
+        .values({ project_id: projectId, user_id: memberId, reminder_minutes: 5 })
+        .execute()
+      return { taskId: task.id, apiKeyId: apiKey.id, memberId }
+    }
+
+    beforeAll(async () => {
+      // Участник только проекта A — новый; в B — user-2 (только в B): число участников B
+      // проверяет тест таблицы project ниже.
+      await owner
+        .insertInto('user')
+        .values({ id: 'notify-user-a', name: 'Сповіщення A', email: 'notify-user-a@example.test' })
+        .execute()
+      await owner
+        .insertInto('project_member')
+        .values({ project_id: projectA, user_id: 'notify-user-a', role_id: adminRoleOf(projectA) })
+        .execute()
+      world.set(projectA, await seedNotifications(projectA, 'notify-user-a', 0))
+      world.set(projectB, await seedNotifications(projectB, 'user-2', 1))
+    })
+
+    /** Вставка уведомления под ролью приложения внутри withProject(B). */
+    const insertInB = (values: Partial<Insertable<NotificationTable>>) =>
+      withProject(app, projectB, (trx) =>
+        trx
+          .insertInto('notification')
+          .values({
+            project_id: projectB,
+            user_id: of(projectB).memberId,
+            kind: 'task_reminder',
+            task_id: of(projectB).taskId,
+            task_start_at: new Date('2026-12-10T08:00:00Z'),
+            ...values,
+          })
+          .returning('id')
+          .executeTakeFirstOrThrow(),
+      )
+
+    it('select * без where: внутри withProject(A) — только строки A, внутри B — только B, без проекта — ноль', async () => {
+      for (const [projectId, other] of [
+        [projectA, projectB],
+        [projectB, projectA],
+      ] as const) {
+        for (const table of notificationTables) {
+          const { rows } = await withProject(app, projectId, (trx) =>
+            sql<{ project_id: string }>`select * from ${sql.table(table)}`.execute(trx),
+          )
+          expect({ table, count: rows.length }).toEqual({ table, count: 1 })
+          expect({ table, foreign: rows.filter((r) => r.project_id === other).length }).toEqual({
+            table,
+            foreign: 0,
+          })
+        }
+      }
+      for (const table of notificationTables) {
+        const outside = await sql`select * from ${sql.table(table)}`.execute(app)
+        expect({ table, count: outside.rows.length }).toEqual({ table, count: 0 })
+      }
+      // Отметить прочитанным уведомление A из контекста B нельзя: строки не видно.
+      const marked = await withProject(app, projectB, (trx) =>
+        trx
+          .updateTable('notification')
+          .set({ read_at: new Date() })
+          .where('user_id', '=', of(projectA).memberId)
+          .executeTakeFirst(),
+      )
+      expect(marked.numUpdatedRows).toBe(0n)
+    })
+
+    it('внутри withProject(B) получатель, задача или ключ-автор проекта A — отказ базы', async () => {
+      const a = of(projectA)
+      await expect(insertInB({ user_id: a.memberId })).rejects.toThrow(
+        /notification_recipient_fkey/,
+      )
+      await expect(insertInB({ task_id: a.taskId })).rejects.toThrow(/notification_task_fkey/)
+      await expect(
+        insertInB({
+          kind: 'task_assigned',
+          task_start_at: null,
+          actor_api_key_id: a.apiKeyId,
+        }),
+      ).rejects.toThrow(/notification_api_key_fkey/)
+      await expect(
+        withProject(app, projectB, (trx) =>
+          trx
+            .insertInto('notification_setting')
+            .values({ project_id: projectB, user_id: a.memberId, reminder_minutes: 15 })
+            .execute(),
+        ),
+      ).rejects.toThrow(/notification_setting_member_fkey/)
+      // Строка с project_id другого проекта — отказ политики RLS.
+      await expect(insertInB({ project_id: projectA })).rejects.toThrow(/row-level security/)
+    })
+
+    it('напоминание о том же начале задачи — одно; о другом начале — новое', async () => {
+      const start = new Date('2026-12-11T08:00:00Z')
+      await insertInB({ task_start_at: start })
+      await expect(insertInB({ task_start_at: start })).rejects.toThrow(
+        /notification_reminder_once/,
+      )
+      await insertInB({ task_start_at: new Date('2026-12-11T09:00:00Z') })
+    })
+
+    it('форма уведомления, вид и минуты — проверки базы', async () => {
+      const b = of(projectB)
+      const cases: [Partial<Insertable<NotificationTable>>, RegExp][] = [
+        [{ kind: 'mention' }, /notification_kind_values/],
+        [{ task_start_at: null }, /notification_reminder_shape/],
+        [{ actor_user_id: b.memberId }, /notification_reminder_shape/],
+        [{ kind: 'task_assigned' }, /notification_assigned_shape/],
+        [{ kind: 'task_assigned', task_start_at: null }, /notification_assigned_shape/],
+        [
+          {
+            kind: 'task_assigned',
+            task_start_at: null,
+            actor_user_id: b.memberId,
+            actor_api_key_id: b.apiKeyId,
+          },
+          /notification_assigned_shape/,
+        ],
+        [
+          { kind: 'task_assigned', task_start_at: null, actor_user_id: b.memberId, count: 3 },
+          /notification_task_or_count/,
+        ],
+        [
+          { kind: 'task_assigned', task_start_at: null, actor_user_id: b.memberId, task_id: null },
+          /notification_task_or_count/,
+        ],
+      ]
+      for (const [values, error] of cases) {
+        await expect(insertInB(values), String(error)).rejects.toThrow(error)
+      }
+      // «Вам передали 3 задачі» — без задачи, со счётчиком.
+      await insertInB({
+        kind: 'task_assigned',
+        task_start_at: null,
+        actor_user_id: b.memberId,
+        task_id: null,
+        count: 3,
+      })
+      await expect(
+        withProject(app, projectB, (trx) =>
+          trx
+            .updateTable('notification_setting')
+            .set({ reminder_minutes: 7 })
+            .where('user_id', '=', b.memberId)
+            .execute(),
+        ),
+      ).rejects.toThrow(/notification_setting_minutes_values/)
+    })
+
+    it('роль приложения меняет у уведомления только read_at; окончательное удаление задачи уносит её уведомления', async () => {
+      const b = of(projectB)
+      await expect(
+        withProject(app, projectB, (trx) =>
+          trx
+            .updateTable('notification')
+            .set({ user_id: 'user-1' })
+            .where('user_id', '=', b.memberId)
+            .execute(),
+        ),
+      ).rejects.toThrow(/permission denied for table notification/)
+      const read = await withProject(app, projectB, (trx) =>
+        trx
+          .updateTable('notification')
+          .set({ read_at: new Date() })
+          .where('user_id', '=', b.memberId)
+          .executeTakeFirst(),
+      )
+      expect(read.numUpdatedRows).toBeGreaterThan(0n)
+
+      const { id: taskId } = await owner
+        .insertInto('task')
+        .values({
+          project_id: projectB,
+          type_id: (
+            await owner
+              .selectFrom('task')
+              .select('type_id')
+              .where('id', '=', b.taskId)
+              .executeTakeFirstOrThrow()
+          ).type_id,
+          subject: 'Видалити',
+          start_date: '2026-12-12',
+          start_time: '09:00',
+          end_date: '2026-12-12',
+          owner_id: b.memberId,
+          created_by: b.memberId,
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      await insertInB({ task_id: taskId })
+      await withProject(app, projectB, (trx) =>
+        trx.deleteFrom('task').where('id', '=', taskId).execute(),
+      )
+      const left = await owner
+        .selectFrom('notification')
+        .select('id')
+        .where('task_id', '=', taskId)
+        .execute()
+      expect(left).toEqual([])
+    })
+
+    it('удаление ключа API (тестовые ключи seed) уносит уведомления, где он автор; остальные целы', async () => {
+      const b = of(projectB)
+      const key = await owner
+        .insertInto('api_key')
+        .values({
+          project_id: projectB,
+          name: 'Ключ seed',
+          secret_hash: 'ab'.repeat(32),
+          secret_prefix: 'notify09',
+          created_by: b.memberId,
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      const { id } = await insertInB({
+        kind: 'task_assigned',
+        task_start_at: null,
+        actor_api_key_id: key.id,
+      })
+      const before = await owner
+        .selectFrom('notification')
+        .select((eb) => eb.fn.countAll<string>().as('n'))
+        .where('project_id', '=', projectB)
+        .executeTakeFirstOrThrow()
+
+      await owner.deleteFrom('api_key').where('id', '=', key.id).execute()
+
+      expect(
+        await owner.selectFrom('notification').select('id').where('id', '=', id).execute(),
+      ).toEqual([])
+      const after = await owner
+        .selectFrom('notification')
+        .select((eb) => eb.fn.countAll<string>().as('n'))
+        .where('project_id', '=', projectB)
+        .executeTakeFirstOrThrow()
+      expect(Number(after.n)).toBe(Number(before.n) - 1)
     })
   })
 

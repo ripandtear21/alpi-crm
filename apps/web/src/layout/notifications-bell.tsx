@@ -1,0 +1,366 @@
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { createContext, type ReactNode, use, useEffect, useId, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import { projectQueryKey } from '../components/project-switcher/current-project.tsx'
+import { projectHeaders } from '../components/project-switcher/projects-api.ts'
+import { TaskDialog } from '../components/task-form/task-dialog.tsx'
+import { Select } from '../ui/field.tsx'
+import './notifications-bell.css'
+
+// Колокольчик в шапке (тикет crm-tasks/11): число непрочитанных (перечитывается раз в 30 с),
+// выпадающий список своих уведомлений — текст, задача (клик открывает окно задачи TaskDialog),
+// время; «Позначити все прочитаним»; выбор «Нагадувати за: 0 / 5 / 10 / 15 / 30 / 60 хв» прямо в
+// списке — отдельной страницы личных настроек нет. Запросы — `/api/v1/notifications`
+// (apps/api/src/notifications/routes.ts), по сессии, в контексте текущего проекта.
+//
+// Клиент — из контекста, как клиент задач (task-form/tasks-api-context.tsx): по умолчанию
+// настоящий, тесты подставляют свой провайдером.
+
+/** Виды уведомлений — NotificationKind в apps/api/src/notifications/notifications.ts. */
+export type NotificationKind = 'task_reminder' | 'task_assigned'
+
+/** За сколько минут напоминать — REMINDER_MINUTES там же. */
+export const REMINDER_MINUTES = [0, 5, 10, 15, 30, 60] as const
+export type ReminderMinutes = (typeof REMINDER_MINUTES)[number]
+
+/** Как часто перечитывать число непрочитанных, мс. */
+export const UNREAD_REFRESH_MS = 30_000
+
+/** Уведомление — NotificationView в apps/api/src/notifications/routes.ts. */
+export interface NotificationItem {
+  id: string
+  kind: NotificationKind
+  /** Больше 1 — «вам передали N задач». */
+  count: number
+  /** null — задачи нет, она в корзине или не видна пользователю. */
+  task: { id: string; subject: string; startDate: string; startTime: string | null } | null
+  taskStartAt: string | null
+  actor: { type: 'user' | 'api_key'; id: string; name: string } | null
+  createdAt: string
+  readAt: string | null
+}
+
+export interface NotificationsPage {
+  data: NotificationItem[]
+  next_cursor: string | null
+}
+
+export interface NotificationsApi {
+  list(projectId: string, cursor?: string | null): Promise<NotificationsPage>
+  unreadCount(projectId: string): Promise<number>
+  /** Отметить прочитанными: `ids` — эти, без них — все свои. */
+  markRead(projectId: string, ids?: readonly string[]): Promise<void>
+  reminderMinutes(projectId: string): Promise<ReminderMinutes>
+  /** `PUT /v1/notifications/settings`. */
+  saveReminderMinutes(projectId: string, minutes: ReminderMinutes): Promise<ReminderMinutes>
+}
+
+export class NotificationsApiError extends Error {
+  readonly status: number
+  readonly code: string
+
+  constructor(status: number, code: string) {
+    super(`API уведомлений ответил ${status} ${code}`)
+    this.name = 'NotificationsApiError'
+    this.status = status
+    this.code = code
+  }
+}
+
+export function createNotificationsApi(
+  fetchImpl: typeof fetch = (...args) => fetch(...args),
+): NotificationsApi {
+  async function send<T>(projectId: string, method: string, path: string, body?: unknown) {
+    // projectHeaders возвращает Headers: разворот `...` потерял бы X-Project-Id.
+    const headers = projectHeaders(projectId)
+    if (body !== undefined) headers.set('content-type', 'application/json')
+    const res = await fetchImpl(`/api/v1/notifications${path}`, {
+      method,
+      headers,
+      credentials: 'same-origin',
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    })
+    const payload = (await res.json().catch(() => null)) as unknown
+    if (!res.ok) {
+      const code = (payload as { code?: unknown } | null)?.code
+      throw new NotificationsApiError(res.status, typeof code === 'string' ? code : '')
+    }
+    return payload as T
+  }
+
+  return {
+    list(projectId, cursor) {
+      return send(projectId, 'GET', cursor ? `?cursor=${encodeURIComponent(cursor)}` : '')
+    },
+    async unreadCount(projectId) {
+      return (await send<{ count: number }>(projectId, 'GET', '/unread-count')).count
+    },
+    async markRead(projectId, ids) {
+      await send(projectId, 'POST', '/read', ids === undefined ? {} : { ids })
+    },
+    async reminderMinutes(projectId) {
+      const settings = await send<{ reminderMinutes: ReminderMinutes }>(
+        projectId,
+        'GET',
+        '/settings',
+      )
+      return settings.reminderMinutes
+    },
+    async saveReminderMinutes(projectId, minutes) {
+      const settings = await send<{ reminderMinutes: ReminderMinutes }>(
+        projectId,
+        'PUT',
+        '/settings',
+        { reminderMinutes: minutes },
+      )
+      return settings.reminderMinutes
+    },
+  }
+}
+
+const NotificationsApiContext = createContext<NotificationsApi>(createNotificationsApi())
+
+export function NotificationsApiProvider({
+  api,
+  children,
+}: {
+  api: NotificationsApi
+  children: ReactNode
+}) {
+  return <NotificationsApiContext value={api}>{children}</NotificationsApiContext>
+}
+
+export function useNotificationsApi(): NotificationsApi {
+  return use(NotificationsApiContext)
+}
+
+/** Ключ кэша колокольчика проекта: «прочитано» сбрасывает его целиком (число и список). */
+export const notificationsQueryKey = (projectId: string) =>
+  projectQueryKey(projectId, 'notifications')
+
+/** Дата задачи YYYY-MM-DD как ДД.ММ.РРРР и время, если оно есть. */
+function taskStart(task: NonNullable<NotificationItem['task']>): string {
+  const [year, month, day] = task.startDate.split('-')
+  const date = `${day}.${month}.${year}`
+  return task.startTime ? `${date} ${task.startTime}` : date
+}
+
+/** Колокольчик текущего проекта; `currentUserId` нужен окну задачи. */
+export function NotificationsBell({
+  projectId,
+  currentUserId,
+}: {
+  projectId: string
+  currentUserId: string
+}) {
+  const { t, i18n } = useTranslation('layout')
+  const api = useNotificationsApi()
+  const queryClient = useQueryClient()
+  const [open, setOpen] = useState(false)
+  const [taskId, setTaskId] = useState<string | null>(null)
+  const rootRef = useRef<HTMLDivElement>(null)
+  const buttonRef = useRef<HTMLButtonElement>(null)
+  const panelId = useId()
+  const badgeId = useId()
+  const selectId = useId()
+  const key = notificationsQueryKey(projectId)
+
+  const unread = useQuery({
+    queryKey: [...key, 'unread'],
+    queryFn: () => api.unreadCount(projectId),
+    retry: false,
+    refetchInterval: UNREAD_REFRESH_MS,
+  })
+  const list = useInfiniteQuery({
+    queryKey: [...key, 'list'],
+    queryFn: ({ pageParam }) => api.list(projectId, pageParam),
+    initialPageParam: null as string | null,
+    getNextPageParam: (last) => last.next_cursor,
+    enabled: open,
+    retry: false,
+  })
+  const settings = useQuery({
+    queryKey: [...key, 'settings'],
+    queryFn: () => api.reminderMinutes(projectId),
+    enabled: open,
+    retry: false,
+  })
+  const markRead = useMutation({
+    mutationFn: (ids?: readonly string[]) => api.markRead(projectId, ids),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: key }),
+  })
+  const saveMinutes = useMutation({
+    mutationFn: (minutes: ReminderMinutes) => api.saveReminderMinutes(projectId, minutes),
+    onSuccess: (minutes) => queryClient.setQueryData([...key, 'settings'], minutes),
+  })
+
+  // Клик вне колокольчика и Esc закрывают список; Esc возвращает фокус на кнопку.
+  useEffect(() => {
+    if (!open) return
+    const onPointerDown = (event: PointerEvent) => {
+      if (!rootRef.current?.contains(event.target as Node)) setOpen(false)
+    }
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      setOpen(false)
+      buttonRef.current?.focus()
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [open])
+
+  const count = unread.data ?? 0
+  const items = list.data?.pages.flatMap((page) => page.data) ?? []
+  const time = new Intl.DateTimeFormat(i18n.language, { dateStyle: 'short', timeStyle: 'short' })
+
+  function openTask(item: NotificationItem) {
+    if (!item.task) return
+    setOpen(false)
+    setTaskId(item.task.id)
+    if (item.readAt === null) markRead.mutate([item.id])
+  }
+
+  function text(item: NotificationItem): string {
+    if (item.kind === 'task_reminder') return t('notifications.reminder')
+    return item.count > 1
+      ? t('notifications.assignedMany', { count: item.count })
+      : t('notifications.assigned')
+  }
+
+  return (
+    <div className="notifications" ref={rootRef}>
+      <button
+        ref={buttonRef}
+        type="button"
+        className="ui-button ui-button--quiet ui-button--icon app-header__icon notifications__button"
+        aria-label={t('notifications.label')}
+        title={t('notifications.label')}
+        aria-expanded={open}
+        aria-controls={panelId}
+        aria-describedby={count > 0 ? badgeId : undefined}
+        onClick={() => setOpen((value) => !value)}
+      >
+        <BellIcon />
+        {count > 0 && (
+          <span id={badgeId} className="notifications__count">
+            <span className="notifications__count-number">{count}</span>
+            <span className="notifications__sr">{t('notifications.unread', { count })}</span>
+          </span>
+        )}
+      </button>
+      {open && (
+        <div
+          id={panelId}
+          role="dialog"
+          aria-label={t('notifications.label')}
+          className="notifications__panel"
+        >
+          <div className="notifications__head">
+            <strong>{t('notifications.label')}</strong>
+            <button
+              type="button"
+              className="ui-button ui-button--quiet ui-button--sm"
+              disabled={count === 0 || markRead.isPending}
+              onClick={() => markRead.mutate(undefined)}
+            >
+              {t('notifications.markAllRead')}
+            </button>
+          </div>
+          {settings.data !== undefined && (
+            <div className="notifications__settings">
+              <label htmlFor={selectId}>{t('notifications.remindBefore')}</label>
+              <Select
+                id={selectId}
+                size="sm"
+                value={String(settings.data)}
+                disabled={saveMinutes.isPending}
+                onChange={(event) =>
+                  saveMinutes.mutate(Number(event.target.value) as ReminderMinutes)
+                }
+              >
+                {REMINDER_MINUTES.map((minutes) => (
+                  <option key={minutes} value={minutes}>
+                    {t('notifications.minutes', { count: minutes })}
+                  </option>
+                ))}
+              </Select>
+            </div>
+          )}
+          {list.isError ? (
+            <p className="notifications__note">{t('notifications.failed')}</p>
+          ) : list.isSuccess && items.length === 0 ? (
+            <p className="notifications__note">{t('notifications.empty')}</p>
+          ) : (
+            <ul className="notifications__list">
+              {items.map((item) => (
+                <li
+                  key={item.id}
+                  className="notifications__item"
+                  data-unread={item.readAt === null}
+                >
+                  <span className="notifications__text">{text(item)}</span>
+                  {item.actor && (
+                    <span className="notifications__meta">
+                      {t('notifications.by', { name: item.actor.name })}
+                    </span>
+                  )}
+                  {item.task ? (
+                    <button
+                      type="button"
+                      className="notifications__task"
+                      onClick={() => openTask(item)}
+                    >
+                      {item.task.subject} · {taskStart(item.task)}
+                    </button>
+                  ) : (
+                    item.count === 1 && (
+                      <span className="notifications__meta">{t('notifications.taskHidden')}</span>
+                    )
+                  )}
+                  <time className="notifications__time" dateTime={item.createdAt}>
+                    {time.format(new Date(item.createdAt))}
+                  </time>
+                </li>
+              ))}
+            </ul>
+          )}
+          {list.hasNextPage && (
+            <button
+              type="button"
+              className="ui-button ui-button--quiet ui-button--sm notifications__more"
+              disabled={list.isFetchingNextPage}
+              onClick={() => void list.fetchNextPage()}
+            >
+              {t('notifications.more')}
+            </button>
+          )}
+        </div>
+      )}
+      <TaskDialog
+        open={taskId !== null}
+        onClose={() => setTaskId(null)}
+        projectId={projectId}
+        currentUserId={currentUserId}
+        {...(taskId === null ? {} : { taskId })}
+      />
+    </div>
+  )
+}
+
+function BellIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="none">
+      <path
+        d="M6 9a6 6 0 1 1 12 0c0 4 1.5 6 2.5 7h-17C4.5 15 6 13 6 9Zm4 10a2 2 0 0 0 4 0"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}
