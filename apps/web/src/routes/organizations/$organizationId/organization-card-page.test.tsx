@@ -20,7 +20,11 @@ import {
   fieldGroup,
 } from '../../../components/custom-fields/fake-custom-fields-api.ts'
 import { fakeProjectsApi } from '../../../components/project-switcher/fake-projects-api.ts'
-import { fakeTimelineApi } from '../../../components/timeline/fake-timeline-api.ts'
+import { fakeTask, fakeTasksApi } from '../../../components/task-form/fake-tasks-api.ts'
+import {
+  type FakeTimelineApi,
+  fakeTimelineApi,
+} from '../../../components/timeline/fake-timeline-api.ts'
 import { createI18n } from '../../../i18n/index.ts'
 import { createAppRouter } from '../../../router.tsx'
 import { fakeAuthApi } from '../../auth/fake-auth-api.ts'
@@ -34,11 +38,14 @@ async function renderCard({
   api = fakeContactsApi(),
   organizationId = ORGANIZATION_ID,
   fields = fakeCustomFieldsApi(),
+  timeline = fakeTimelineApi(),
 }: {
   api?: FakeContactsApi
   organizationId?: string
   /** Пользовательские поля (тикет crm-fields/06); по умолчанию — ни одного. */
   fields?: FakeCustomFieldsApi
+  /** Лента и «Фокус» (тикет crm-tasks/06); по умолчанию — пустые. */
+  timeline?: FakeTimelineApi
 } = {}) {
   const queryClient = new QueryClient()
   const router = createAppRouter({
@@ -47,7 +54,7 @@ async function renderCard({
     projects: fakeProjectsApi(),
     deals: fakeDealsApi(),
     contacts: api,
-    timeline: fakeTimelineApi(),
+    timeline,
     queryClient,
   })
   render(
@@ -236,5 +243,23 @@ describe('карточка организации: пользовательск�
     const block = await screen.findByRole('region', { name: 'Реквізити' })
     expect(within(block).getByText('Не заповнено')).toBeTruthy()
     expect(within(block).queryByRole('button', { name: 'Змінити «ЄДРПОУ»' })).toBeNull()
+  })
+})
+
+describe('карточка организации: «Фокус» (тикет crm-tasks/06)', () => {
+  it('показывает невыполненные задачи организации', async () => {
+    const tasks = fakeTasksApi()
+    tasks.tasks.push(
+      fakeTask({
+        subject: 'Задача запису',
+        organizationId: ORGANIZATION_ID,
+        startDate: '2026-12-10',
+      }),
+      fakeTask({ subject: 'Задача без запису', startDate: '2026-12-10' }),
+    )
+    await renderCard({ timeline: fakeTimelineApi([], { tasks }) })
+    const region = await screen.findByRole('region', { name: 'Фокус' })
+    expect(await within(region).findByText('Задача запису')).toBeTruthy()
+    expect(within(region).queryByText('Задача без запису')).toBeNull()
   })
 })

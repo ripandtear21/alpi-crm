@@ -279,7 +279,7 @@ function History(props: TimelineProps & { filter: Filter; root: QueryKey; onChan
   )
 }
 
-const ICONS: Record<TimelineKind, string> = { note: '✎', file: '⎙', change: '↻' }
+const ICONS: Record<TimelineKind, string> = { note: '✎', file: '⎙', change: '↻', task: '✓' }
 
 function TimelineRow(props: TimelineProps & { item: TimelineItem; onChanged: () => void }) {
   const { t, i18n } = useTranslation('timeline')

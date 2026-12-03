@@ -1,7 +1,8 @@
 # Блок «Фокус» в карточке и выполненные задачи в истории
 
 Type: task
-Status: open
+Status: claimed 2026-12-03T03:35Z
+Branch: crm-tasks/06
 Blocked by: 04, 05
 Source: .scratch/crm-build/issues/09-tasks-epic-scope.md (Ответы владельца (2026-12-02), пункт 5); .scratch/crm-tasks/spec.md («Экраны», «Решено без владельца — подтвердить»)
 

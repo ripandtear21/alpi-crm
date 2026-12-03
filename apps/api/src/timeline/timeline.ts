@@ -1,4 +1,4 @@
-import type { Page } from '@alpi/shared'
+import type { Page, TaskResult, TaskTypeIcon } from '@alpi/shared'
 import { OpenAPIHono } from '@hono/zod-openapi'
 import { Hono } from 'hono'
 import { sql } from 'kysely'
@@ -38,12 +38,12 @@ import {
 // точностью базы (микросекунды): следующая страница начинается строго после неё, без повторов и
 // пропусков, даже если у нескольких строк одно время.
 
-export const TIMELINE_KINDS = ['change', 'note', 'file'] as const
+export const TIMELINE_KINDS = ['change', 'note', 'file', 'task'] as const
 export type TimelineKind = (typeof TIMELINE_KINDS)[number]
 
 export type TimelineErrorCode = EntityErrorCode | 'INVALID_TIMELINE'
 
-/** Строка ленты. Поля вида — в `change`, `note` или `file`, по `kind`. */
+/** Строка ленты. Поля вида — в `change`, `note`, `file` или `task`, по `kind`. */
 export interface TimelineItem {
   kind: TimelineKind
   id: string
@@ -67,6 +67,23 @@ export interface TimelineItem {
   }
   note?: { text: string; updatedAt: string }
   file?: { name: string; contentType: string; size: number }
+  task?: TimelineTask
+}
+
+/**
+ * Задача в истории записи (тикет crm-tasks/06): выполненная или удалённая в корзину — одна строка
+ * на задачу. `done` — время строки и автор — когда и кто выполнил (выполнил ключ API — автора
+ * нет); `deleted` — когда и кто удалил, выполнение — в `doneAt` и `result`.
+ */
+export interface TimelineTask {
+  state: 'done' | 'deleted'
+  subject: string
+  type: { name: string; icon: TaskTypeIcon }
+  startDate: string
+  /** HH:MM; null — задача на день. */
+  startTime: string | null
+  doneAt: string | null
+  result: TaskResult | null
 }
 
 /**
@@ -163,6 +180,15 @@ function branch(
           null::uuid as merged_deal_id, null::uuid as operation_id
         from file f
         where ${sql.ref(`f.${ENTITY_COLUMN[type]}`)} = ${id} and f.deleted_at is null`
+    case 'task':
+      // Заглушка до реализации (тикет crm-tasks/06): задач в ленте пока нет.
+      return sql`
+        select 'task'::text as kind, null::uuid as id, null::timestamptz as occurred_at,
+          null::text as actor_id, null::uuid as actor_api_key_id, null::text as field,
+          null::jsonb as before, null::jsonb as after, null::text as text,
+          null::timestamptz as updated_at, null::text as name, null::text as content_type,
+          null::bigint as size, null::uuid as merged_deal_id, null::uuid as operation_id
+        where false`
   }
 }
 
@@ -208,6 +234,8 @@ function item(row: TimelineRow): TimelineItem {
         ...base,
         file: { name: row.name ?? '', contentType: row.content_type ?? '', size: Number(row.size) },
       }
+    case 'task':
+      throw new Error('не реализовано: строка задачи ленты (тикет crm-tasks/06)')
   }
 }
 

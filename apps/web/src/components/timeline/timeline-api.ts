@@ -1,15 +1,21 @@
-import { type Page, readPage } from '@alpi/shared'
+import { type Page, readPage, type TaskResult, type TaskTypeIcon } from '@alpi/shared'
 import { projectHeaders } from '../project-switcher/projects-api.ts'
+import type { Task, TaskOwner, TaskTypeSummary } from '../task-form/tasks-api.ts'
 
 // Лента записи (тикет crm-deals/07, экран — тикет 13): `/api/v1/{deals|contacts|organizations}/
 // :id/timeline`, заметки `…/notes` и файлы `…/files` той же записи. Клиент не знает, какая это
 // запись: вид и id приходят параметрами — ту же ленту показывают карточки контакта и
 // организации (тикет 14).
+//
+// Блок «Фокус» карточки (тикет crm-tasks/06) читает через этот же клиент открытые задачи записи
+// (`/api/v1/tasks?deal|contact|organization=…&done=false`), типы задач, ответственных в охвате
+// чтения задач (`/tasks/owners?for=filter`) и удаляет задачу в корзину. Отметка «виконано» и окно
+// задачи — клиент задач из контекста (useCompleteTask, TaskDialog тикета crm-tasks/05).
 
 /** Вид записи — сегмент пути API. */
 export type TimelineEntity = 'deals' | 'contacts' | 'organizations'
 
-export const TIMELINE_KINDS = ['note', 'file', 'change'] as const
+export const TIMELINE_KINDS = ['note', 'file', 'change', 'task'] as const
 export type TimelineKind = (typeof TIMELINE_KINDS)[number]
 
 /** Наибольший файл — как в API (apps/api/src/files/files.ts, MAX_FILE_BYTES). */
@@ -26,7 +32,7 @@ export interface TimelineOperation {
   undoOf: { id: string; action: string | null } | null
 }
 
-/** Строка ленты, как её отдаёт API: поля вида — в `change`, `note` или `file`. */
+/** Строка ленты, как её отдаёт API: поля вида — в `change`, `note`, `file` или `task`. */
 export interface TimelineItem {
   kind: TimelineKind
   id: string
@@ -40,6 +46,22 @@ export interface TimelineItem {
   change?: { field: string; before: unknown; after: unknown; operation?: TimelineOperation }
   note?: { text: string; updatedAt: string }
   file?: { name: string; contentType: string; size: number }
+  task?: TimelineTask
+}
+
+/**
+ * Задача в истории (apps/api/src/timeline/timeline.ts, TimelineTask): `done` — выполнена, время и
+ * автор строки — когда и кто выполнил; `deleted` — удалена в корзину, время и автор — удаления.
+ */
+export interface TimelineTask {
+  state: 'done' | 'deleted'
+  subject: string
+  type: { name: string; icon: TaskTypeIcon }
+  startDate: string
+  /** HH:MM; null — задача на день. */
+  startTime: string | null
+  doneAt: string | null
+  result: TaskResult | null
 }
 
 export interface TimelinePage {
@@ -86,6 +108,14 @@ export interface TimelineApi {
   /** Содержимое файла: скачивание идёт с заголовком проекта, поэтому не простой ссылкой. */
   downloadFile(projectId: string, entity: TimelineEntity, id: string, fileId: string): Promise<Blob>
   deleteFile(projectId: string, entity: TimelineEntity, id: string, fileId: string): Promise<void>
+  /** «Фокус»: невыполненные задачи записи в охвате чтения, по времени начала. */
+  openTasks(projectId: string, entity: TimelineEntity, id: string): Promise<Task[]>
+  /** Типы задач вместе с архивными: значок и название у старой задачи. */
+  taskTypes(projectId: string): Promise<TaskTypeSummary[]>
+  /** Ответственные, чьи задачи пользователь видит (`/tasks/owners?for=filter`): их имена. */
+  taskOwners(projectId: string): Promise<TaskOwner[]>
+  /** Удалить задачу в корзину проекта. */
+  deleteTask(projectId: string, taskId: string): Promise<void>
 }
 
 export function createTimelineApi(
@@ -150,6 +180,18 @@ export function createTimelineApi(
     },
     async deleteFile(projectId, entity, id, fileId) {
       await send(projectId, 'DELETE', `${base(entity, id)}/files/${fileId}`)
+    },
+    async openTasks() {
+      throw new Error('не реализовано (тикет crm-tasks/06)')
+    },
+    async taskTypes() {
+      throw new Error('не реализовано (тикет crm-tasks/06)')
+    },
+    async taskOwners() {
+      throw new Error('не реализовано (тикет crm-tasks/06)')
+    },
+    async deleteTask() {
+      throw new Error('не реализовано (тикет crm-tasks/06)')
     },
   }
 }
