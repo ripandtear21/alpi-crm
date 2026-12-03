@@ -1173,6 +1173,38 @@ export interface TaskContactTable {
   contact_id: string
 }
 
+/**
+ * Уведомление колокольчика (migrations/0038_notifications.ts) — получателю `user_id` в проекте.
+ * Видно в контексте своего проекта; «только свои» держит условие `user_id` в запросах API.
+ */
+export interface NotificationTable {
+  id: Generated<string>
+  project_id: string
+  /** Получатель — участник проекта. */
+  user_id: string
+  /** NotificationKind (apps/api/src/notifications): 'task_reminder' | 'task_assigned'. */
+  kind: string
+  /** null — массовая передача «вам передали N задач» (`count` > 1). */
+  task_id: string | null
+  count: ColumnType<number, number | undefined, never>
+  /** Автор «призначили» — пользователь или ключ API; у напоминания — никого. */
+  actor_user_id: ColumnType<string | null, string | null | undefined, never>
+  actor_api_key_id: ColumnType<string | null, string | null | undefined, never>
+  /** Начало задачи, о котором напомнили; только у напоминания. */
+  task_start_at: ColumnType<Date | null, Date | string | null | undefined, never>
+  created_at: ColumnType<Date, Date | string | undefined, never>
+  read_at: Date | string | null
+}
+
+/** Минуты напоминания пользователя в проекте; строки нет — по умолчанию (15). */
+export interface NotificationSettingTable {
+  project_id: string
+  user_id: string
+  /** 0, 5, 10, 15, 30 или 60 (проверка в базе). */
+  reminder_minutes: number
+  updated_at: Timestamp
+}
+
 export interface Database {
   project: ProjectTable
   project_member: ProjectMemberTable
@@ -1234,4 +1266,6 @@ export interface Database {
   task_type: TaskTypeTable
   task: TaskTable
   task_contact: TaskContactTable
+  notification: NotificationTable
+  notification_setting: NotificationSettingTable
 }

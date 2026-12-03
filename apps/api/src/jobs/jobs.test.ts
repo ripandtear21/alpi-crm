@@ -123,9 +123,13 @@ describe('фоновые задачи по расписанию', () => {
       { name: QUEUES.idempotencyPurge, cron: '45 3 * * *', tz: 'Europe/Kyiv' },
       // Журнал входящих старше 30 дней (тикет crm-intake/06).
       { name: QUEUES.inboundPurge, cron: '15 4 * * *', tz: 'Europe/Kyiv' },
+      // Колокольчик (тикет crm-tasks/11): уведомления старше 30 дней.
+      { name: QUEUES.notificationPurge, cron: '50 4 * * *', tz: 'Europe/Kyiv' },
       // Курсы НБУ (тикет crm-rates/01): после установки курса на завтра и повтор утром.
       { name: QUEUES.ratesNbu, cron: '0 9 * * *', tz: 'Europe/Kyiv' },
       { name: QUEUES.ratesNbu, cron: '30 16 * * *', tz: 'Europe/Kyiv' },
+      // Напоминания о задачах (тикет crm-tasks/11): каждую минуту.
+      { name: QUEUES.taskReminders, cron: '* * * * *', tz: 'Europe/Kyiv' },
       { name: QUEUES.trashPurge, cron: '0 3 * * *', tz: 'Europe/Kyiv' },
       // Журнал доставки событий старше 30 дней (тикет crm-api/06).
       { name: QUEUES.webhookPurge, cron: '0 4 * * *', tz: 'Europe/Kyiv' },
@@ -165,6 +169,71 @@ describe('фоновые задачи по расписанию', () => {
 
       await jobs.boss.send(QUEUES.idempotencyPurge)
       await vi.waitFor(async () => expect(await keys()).toEqual(['a-23h']), {
+        timeout: 20_000,
+        interval: 200,
+      })
+    })
+  })
+
+  describe('очистка колокольчика (тикет crm-tasks/11)', () => {
+    it('уведомление старше 30 дней удаляется задачей в каждом проекте, младше — остаётся', async () => {
+      const owner = await h.signIn()
+      await h.addMember(projectA, owner.id)
+      await h.addMember(projectB, owner.id)
+      const task = async (projectId: string) => {
+        const type = await h.owner
+          .insertInto('task_type')
+          .values({ project_id: projectId, name: 'Очистка', icon: 'bell', sort: 100 })
+          .returning('id')
+          .executeTakeFirstOrThrow()
+        const { id } = await h.owner
+          .insertInto('task')
+          .values({
+            project_id: projectId,
+            type_id: type.id,
+            subject: 'Стара задача',
+            start_date: '2026-10-01',
+            start_time: '10:00',
+            end_date: '2026-10-01',
+            owner_id: owner.id,
+            created_by: owner.id,
+          })
+          .returning('id')
+          .executeTakeFirstOrThrow()
+        return id
+      }
+      const notification = (projectId: string, taskId: string, days: number, n: number) => ({
+        project_id: projectId,
+        user_id: owner.id,
+        kind: 'task_reminder',
+        task_id: taskId,
+        task_start_at: new Date(Date.UTC(2026, 9, n)),
+        created_at: daysAgo(days),
+      })
+      const taskA = await task(projectA)
+      const taskB = await task(projectB)
+      await h.owner
+        .insertInto('notification')
+        .values([
+          notification(projectA, taskA, 31, 1),
+          notification(projectA, taskA, 29, 2),
+          notification(projectB, taskB, 31, 3),
+        ])
+        .execute()
+      const left = async () =>
+        (
+          await h.owner
+            .selectFrom('notification')
+            .select([
+              'project_id',
+              sql<number>`extract(day from now() - created_at)::int`.as('age'),
+            ])
+            .where('user_id', '=', owner.id)
+            .execute()
+        ).map((r) => [r.project_id === projectA ? 'A' : 'B', r.age])
+
+      await jobs.boss.send(QUEUES.notificationPurge)
+      await vi.waitFor(async () => expect(await left()).toEqual([['A', 29]]), {
         timeout: 20_000,
         interval: 200,
       })

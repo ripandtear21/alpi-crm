@@ -113,6 +113,10 @@ export const QUEUES = {
   duplicateNightly: 'duplicate-nightly',
   /** Курсы НБУ по датам (rates/load.ts, тикет crm-rates/01): дважды в день по расписанию. */
   ratesNbu: 'rates-nbu',
+  /** Напоминания о задачах в колокольчик (notifications/reminders.ts, тикет crm-tasks/11). */
+  taskReminders: 'task-reminders',
+  /** Очистка колокольчика: уведомления старше 30 дней (notifications/purge.ts). */
+  notificationPurge: 'notification-purge',
 } as const
 
 /** Время расписания — киевское; очистки — ночью, когда в CRM никто не работает. */

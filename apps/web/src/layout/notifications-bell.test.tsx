@@ -1,0 +1,231 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { I18nextProvider } from 'react-i18next'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  FAKE_TASK_IDS,
+  type FakeTasksApi,
+  fakeTask,
+  fakeTasksApi,
+} from '../components/task-form/fake-tasks-api.ts'
+import { TasksApiProvider } from '../components/task-form/tasks-api-context.tsx'
+import { createI18n } from '../i18n/index.ts'
+import {
+  createNotificationsApi,
+  type NotificationItem,
+  NotificationsApiProvider,
+  NotificationsBell,
+  UNREAD_REFRESH_MS,
+} from './notifications-bell.tsx'
+
+// Колокольчик (тикет crm-tasks/11): число непрочитанных, список, «прочитано», окно задачи по
+// клику и «Нагадувати за». Настоящий клиент createNotificationsApi поверх подставного fetch —
+// «сервера» в памяти, который запоминает запросы и минуты напоминания между отрисовками
+// (перезагрузка страницы — новый кэш запросов при том же сервере).
+
+const PROJECT = 'project-1'
+
+interface Request {
+  method: string
+  path: string
+  body: unknown
+}
+
+function fakeServer(items: NotificationItem[]) {
+  const state = { items: [...items], minutes: 15 as number }
+  const requests: Request[] = []
+  const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    const method = init?.method ?? 'GET'
+    const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as unknown) : undefined
+    const headers = new Headers(init?.headers)
+    expect(headers.get('x-project-id')).toBe(PROJECT)
+    requests.push({ method, path: url, body })
+    if (method === 'GET' && url === '/api/v1/notifications') {
+      return Response.json({ data: state.items, next_cursor: null })
+    }
+    if (method === 'GET' && url === '/api/v1/notifications/unread-count') {
+      return Response.json({ count: state.items.filter((n) => n.readAt === null).length })
+    }
+    if (method === 'POST' && url === '/api/v1/notifications/read') {
+      const ids = (body as { ids?: string[] }).ids
+      let updated = 0
+      for (const item of state.items) {
+        if (item.readAt === null && (ids === undefined || ids.includes(item.id))) {
+          item.readAt = '2026-12-03T10:00:00.000Z'
+          updated += 1
+        }
+      }
+      return Response.json({ updated })
+    }
+    if (url === '/api/v1/notifications/settings') {
+      if (method === 'PUT') state.minutes = (body as { reminderMinutes: number }).reminderMinutes
+      return Response.json({ reminderMinutes: state.minutes })
+    }
+    return new Response(null, { status: 404 })
+  })
+  return { state, requests, fetchImpl: fetchImpl as unknown as typeof fetch }
+}
+
+function item(fields: Partial<NotificationItem> & Pick<NotificationItem, 'id'>): NotificationItem {
+  return {
+    kind: 'task_assigned',
+    count: 1,
+    task: null,
+    taskStartAt: null,
+    actor: null,
+    createdAt: '2026-12-03T09:00:00.000Z',
+    readAt: null,
+    ...fields,
+  }
+}
+
+function renderBell(server: ReturnType<typeof fakeServer>, tasks: FakeTasksApi = fakeTasksApi()) {
+  return render(
+    <I18nextProvider i18n={createI18n('uk')}>
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <TasksApiProvider api={tasks}>
+          <NotificationsApiProvider api={createNotificationsApi(server.fetchImpl)}>
+            <NotificationsBell projectId={PROJECT} currentUserId={FAKE_TASK_IDS.me} />
+          </NotificationsApiProvider>
+        </TasksApiProvider>
+      </QueryClientProvider>
+    </I18nextProvider>,
+  )
+}
+
+const bell = () => screen.getByRole('button', { name: 'Сповіщення' })
+
+describe('колокольчик', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('показывает число непрочитанных, список и «Позначити все прочитаним»', async () => {
+    const task = fakeTask({ subject: 'Дзвінок клієнту', startTime: '10:00' })
+    const server = fakeServer([
+      item({
+        id: 'n-3',
+        kind: 'task_assigned',
+        task: { id: task.id, subject: task.subject, startDate: '2026-12-10', startTime: '10:00' },
+        actor: { type: 'user', id: FAKE_TASK_IDS.olena, name: 'Олена Вигадана' },
+      }),
+      item({
+        id: 'n-2',
+        kind: 'task_reminder',
+        task: { id: task.id, subject: task.subject, startDate: '2026-12-10', startTime: '10:00' },
+        taskStartAt: '2026-12-10T08:00:00.000Z',
+      }),
+      item({
+        id: 'n-1',
+        count: 3,
+        actor: { type: 'api_key', id: 'key-1', name: 'Автоматизація' },
+        readAt: '2026-12-02T10:00:00.000Z',
+      }),
+    ])
+    renderBell(server)
+
+    expect(await within(bell()).findByText('2')).toBeTruthy()
+    fireEvent.click(bell())
+    const panel = await screen.findByRole('dialog', { name: 'Сповіщення' })
+    expect(await within(panel).findByText('Вам призначили задачу')).toBeTruthy()
+    expect(within(panel).getByText('Від: Олена Вигадана')).toBeTruthy()
+    expect(within(panel).getByText('Нагадування про задачу')).toBeTruthy()
+    expect(within(panel).getByText('Вам передали задачі: 3')).toBeTruthy()
+    expect(within(panel).getByText('Від: Автоматизація')).toBeTruthy()
+    expect(within(panel).getAllByRole('button', { name: /Дзвінок клієнту/ })).toHaveLength(2)
+
+    fireEvent.click(within(panel).getByRole('button', { name: 'Позначити все прочитаним' }))
+    await waitFor(() =>
+      expect(server.requests).toContainEqual({
+        method: 'POST',
+        path: '/api/v1/notifications/read',
+        body: {},
+      }),
+    )
+    await waitFor(() => expect(within(bell()).queryByText('2')).toBeNull())
+  })
+
+  it('пустой список — «Сповіщень немає.», числа нет', async () => {
+    const server = fakeServer([])
+    renderBell(server)
+    fireEvent.click(bell())
+    expect(await screen.findByText('Сповіщень немає.')).toBeTruthy()
+    expect(within(bell()).queryByText('0')).toBeNull()
+  })
+
+  it('клик по задаче открывает окно задачи и отмечает уведомление прочитанным', async () => {
+    const tasks = fakeTasksApi()
+    const task = fakeTask({ subject: 'Зустріч з клієнтом', startTime: '11:00' })
+    tasks.tasks.push(task)
+    const server = fakeServer([
+      item({
+        id: 'n-1',
+        task: { id: task.id, subject: task.subject, startDate: '2026-12-10', startTime: '11:00' },
+        actor: { type: 'user', id: FAKE_TASK_IDS.olena, name: 'Олена Вигадана' },
+      }),
+    ])
+    renderBell(server, tasks)
+
+    fireEvent.click(bell())
+    fireEvent.click(await screen.findByRole('button', { name: /Зустріч з клієнтом/ }))
+    expect(await screen.findByRole('dialog', { name: 'Змінити задачу' })).toBeTruthy()
+    await waitFor(() =>
+      expect(server.requests).toContainEqual({
+        method: 'POST',
+        path: '/api/v1/notifications/read',
+        body: { ids: ['n-1'] },
+      }),
+    )
+  })
+
+  it('«Нагадувати за 5 хв» отправляет PUT /v1/notifications/settings и показывается после перезагрузки', async () => {
+    const server = fakeServer([])
+    const first = renderBell(server)
+    fireEvent.click(bell())
+    const select = (await screen.findByRole('combobox', {
+      name: 'Нагадувати за',
+    })) as HTMLSelectElement
+    await waitFor(() => expect(select.value).toBe('15'))
+    expect([...select.options].map((o) => o.textContent)).toEqual([
+      '0 хв',
+      '5 хв',
+      '10 хв',
+      '15 хв',
+      '30 хв',
+      '60 хв',
+    ])
+
+    fireEvent.change(select, { target: { value: '5' } })
+    await waitFor(() =>
+      expect(server.requests).toContainEqual({
+        method: 'PUT',
+        path: '/api/v1/notifications/settings',
+        body: { reminderMinutes: 5 },
+      }),
+    )
+
+    first.unmount()
+    renderBell(server)
+    fireEvent.click(bell())
+    const again = (await screen.findByRole('combobox', {
+      name: 'Нагадувати за',
+    })) as HTMLSelectElement
+    await waitFor(() => expect(again.value).toBe('5'))
+  })
+
+  it('число непрочитанных перечитывается раз в 30 секунд', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const server = fakeServer([item({ id: 'n-1', task: null, count: 2 })])
+    renderBell(server)
+    expect(await within(bell()).findByText('1')).toBeTruthy()
+
+    server.state.items.push(item({ id: 'n-2', count: 2 }))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(UNREAD_REFRESH_MS)
+    })
+    expect(await within(bell()).findByText('2')).toBeTruthy()
+  })
+})

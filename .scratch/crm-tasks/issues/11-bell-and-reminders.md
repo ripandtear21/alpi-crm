@@ -1,7 +1,8 @@
 # Колокольчик CRM: напоминание о задаче и «вам призначили задачу»
 
 Type: task
-Status: open
+Status: claimed 2026-12-03T03:35Z
+Branch: crm-tasks/11
 Risk: high
 Blocked by: 04, 05
 Source: .scratch/crm-build/issues/09-tasks-epic-scope.md (Ответы владельца (2026-12-02), пункт 9); .scratch/crm-tasks/spec.md («Решено без владельца — подтвердить»)

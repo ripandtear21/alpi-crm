@@ -49,8 +49,8 @@ export function AppHeader({ menuToggle, search, duplicates }: AppHeaderProps) {
       <button
         type="button"
         className="ui-button ui-button--quiet ui-button--icon app-header__icon"
-        aria-label={t('notifications')}
-        title={t('notifications')}
+        aria-label={t('notifications.label')}
+        title={t('notifications.label')}
         disabled
       >
         <BellIcon />
