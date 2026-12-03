@@ -46,6 +46,7 @@ import {
   addDays,
   addMonths,
   localDate,
+  localTime,
   minutesBetween,
   mondayOf,
   zonedInstant,
@@ -269,22 +270,24 @@ describe('приёмка crm-tasks: задачи от карточки до ко
       of('today'),
       of('overdue'),
     ])
+    // «Сегодня» — задача на день или со временем не раньше чем через 20 минут: метка не
+    // станет «просрочено», пока сценарий дойдёт до шага 3.
+    const soon = new Date(Date.now() + 20 * MINUTE)
+    const todayDeal = todayDeals.find(
+      (d) =>
+        d.nextTask?.startTime === null ||
+        (localDate(soon) === today && (d.nextTask?.startTime ?? '') >= localTime(soon)),
+    )
+    if (!none[0] || !future[0] || !todayDeal) return null
     for (const deal of overdue) {
       const open = await tasks(admin, { deal: deal.id })
       const due = open.filter((t) => t.startDate <= today)
       const only = due[0]
-      if (
-        due.length === 1 &&
-        only &&
-        only.ownerId === ownerId &&
-        none[0] &&
-        future[0] &&
-        todayDeals[0]
-      ) {
+      if (due.length === 1 && only && only.ownerId === ownerId) {
         return {
           none: none[0],
           future: future[0],
-          today: todayDeals[0],
+          today: todayDeal,
           overdue: deal,
           overdueTask: only,
         }
@@ -575,8 +578,22 @@ describe('приёмка crm-tasks: задачи от карточки до ко
 
   it('5. выигрыш сделки → задача типа «Задача» через 3 месяца', async () => {
     const dealId = await newDeal(manager, 'виграна угода')
-    const won = await json<{ status: string; wonAt: string | null }>(
+    // Выигрыш в воронке ALPI требует обязательных полей этапов: экран открывает форму их
+    // заполнения (тикет crm-fields/04). Здесь менеджер «заполняет» их значениями выигранной
+    // сделки seed той же воронки.
+    const missing = await problem(
       await manager.api('POST', `/v1/deals/${dealId}/win`, { body: {} }),
+      422,
+    )
+    expect(missing.code).toBe('STAGE_REQUIREMENTS_MISSING')
+    const codes = (missing.details as { fields: string[] }).fields
+    const sample = (await deals(admin, { pipeline: pipelineId, status: 'won' })).find((d) =>
+      codes.every((code) => d.custom[code] !== undefined && d.custom[code] !== null),
+    )
+    if (!sample) throw new Error('нет выигранной сделки seed со всеми обязательными полями')
+    const custom = Object.fromEntries(codes.map((code) => [code, sample.custom[code]]))
+    const won = await json<{ status: string; wonAt: string | null }>(
+      await manager.api('POST', `/v1/deals/${dealId}/win`, { body: { custom } }),
     )
     expect(won.status).toBe('won')
     // Подсказка «задача через 3 місяці»: первый действующий тип со значком «task» — «Задача».
@@ -623,13 +640,30 @@ describe('приёмка crm-tasks: задачи от карточки до ко
     expect(todays.map((t) => t.id)).toEqual(
       todo.filter((t) => t.startDate <= today && t.endDate >= today).map((t) => t.id),
     )
-    const overdue = await tasks(manager, { overdue: 'true' })
-    expect(overdue.every((t) => t.doneAt === null && t.startDate <= today)).toBe(true)
+    // «Прострочено» — открытая задача, чей конец прошёл (без времени — со следующего дня после
+    // даты конца). Конец задачи может наступить между запросом и проверкой, поэтому ответ
+    // сверяется с отбором из «Список справ» на моменты до и после запроса.
+    const overdueAt = (at: Date) =>
+      todo
+        .filter((t) => {
+          const time = t.endTime ?? t.startTime
+          return time === null
+            ? t.endDate < localDate(at)
+            : zonedInstant(t.endDate, time).getTime() < at.getTime()
+        })
+        .map((t) => t.id)
+    const before = new Date()
+    const overdue = (await tasks(manager, { overdue: 'true' })).map((t) => t.id)
+    const after = new Date()
+    for (const id of overdueAt(before)) expect(overdue).toContain(id)
+    for (const id of overdue) expect(overdueAt(after)).toContain(id)
     const nextMonday = addDays(mondayOf(today), 7)
     const nextWeek = await tasks(manager, { period: 'next_week' })
-    expect(
-      nextWeek.every((t) => t.startDate <= addDays(nextMonday, 6) && t.endDate >= nextMonday),
-    ).toBe(true)
+    expect(nextWeek.map((t) => t.id)).toEqual(
+      todo
+        .filter((t) => t.startDate <= addDays(nextMonday, 6) && t.endDate >= nextMonday)
+        .map((t) => t.id),
+    )
     const calls = await tasks(manager, { type: typeId('Звонок 📞') })
     expect(calls.map((t) => t.id)).toContain(focusTask.id)
     expect(calls.every((t) => t.typeId === typeId('Звонок 📞'))).toBe(true)
@@ -799,9 +833,15 @@ describe('приёмка crm-tasks: задачи от карточки до ко
       expect(await kanbanLabel(manager, dealId)).toBe('future')
 
       const updated = success(
-        await n8n.updateTask(task.id, { startDate: today, startTime: '23:58', endTime: '23:59' }),
+        // Задача на день сегодня: метка «сегодня» до конца дня, от времени прогона не зависит.
+        await n8n.updateTask(task.id, {
+          startDate: today,
+          startTime: null,
+          endDate: today,
+          endTime: null,
+        }),
       )
-      expect(updated).toMatchObject({ startDate: today, startTime: '23:58' })
+      expect(updated).toMatchObject({ startDate: today, startTime: null })
       expect(await kanbanLabel(manager, dealId)).toBe('today')
 
       const closed = success(await n8n.completeTask(task.id, 'connected'))
@@ -826,27 +866,24 @@ describe('приёмка crm-tasks: задачи от карточки до ко
   )
 
   it('10. менеджер с охватом «свои»: чужих задач нет в списке и календаре; прямой запрос — 404; массовое действие с чужой — 403', async () => {
-    const [foreign] = transferredIds
-    if (!foreign) throw new Error('нет переданной задачи шага 6')
-    // Переданные задачи — у получателя; администратор их видит.
-    const theirs = await tasks(admin, { owner: recipient.id, done: 'all' })
-    const moved = theirs.filter((t) => transferredIds.includes(t.id))
-    expect(moved).toHaveLength(2)
+    // Чужая задача — открытая задача другого менеджера команды, взятая глазами администратора
+    // (не из шагов выше: шаг 10 проверяет охват сам по себе).
+    const foreignTask = (await tasks(admin, { owner: recipient.id })).find(
+      (t) => !transferredIds?.includes(t.id),
+    )
+    if (!foreignTask) throw new Error('у другого менеджера нет открытой задачи')
+    const foreign = foreignTask.id
 
     const list = await tasks(manager, { done: 'all' })
     expect(list.length).toBeGreaterThan(0)
     expect(list.filter((t) => t.ownerId !== manager.id)).toEqual([])
     expect(list.map((t) => t.id)).not.toContain(foreign)
 
-    // Календарь — период, в котором есть переданные задачи и задачи других менеджеров.
-    const from = moved.map((t) => t.startDate).sort()[0] ?? today
-    const to =
-      moved
-        .map((t) => t.endDate)
-        .sort()
-        .at(-1) ?? today
+    // Календарь — период чужой задачи: администратор видит в нём задачи других менеджеров.
+    const from = foreignTask.startDate
+    const to = foreignTask.endDate
     const everyone = await tasks(admin, { from, to, done: 'all' })
-    expect(everyone.some((t) => t.ownerId !== manager.id)).toBe(true)
+    expect(everyone.map((t) => t.id)).toContain(foreign)
     const calendar = await tasks(manager, { from, to, done: 'all' })
     expect(calendar.filter((t) => t.ownerId !== manager.id)).toEqual([])
     expect(calendar.map((t) => t.id)).not.toContain(foreign)

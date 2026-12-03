@@ -43,7 +43,7 @@ interface Deal {
   id: string
   title: string
   ownerId: string | null
-  nextTask: { state: State; taskId?: string } | null
+  nextTask: { state: State; taskId?: string; startTime?: string | null } | null
 }
 
 interface Task {
@@ -183,19 +183,22 @@ test.describe
         const [none, future, todays, overdue] = await Promise.all(
           (['none', 'future', 'today', 'overdue'] as const).map(of),
         )
+        // «Сегодня» — задача на день или со временем не раньше чем через 20 минут: метка не
+        // станет «просрочено», пока сценарий дойдёт до шага 3.
+        const soon = new Date(Date.now() + 20 * MINUTE)
+        const todayDeal = todays?.find(
+          (d) =>
+            d.nextTask?.startTime === null ||
+            (localDate(soon) === today && (d.nextTask?.startTime ?? '') >= localTime(soon)),
+        )
+        if (!none?.[0] || !future?.[0] || !todayDeal) continue
         for (const deal of overdue ?? []) {
           const due = (await list<Task>(admin.request, '/v1/tasks', { deal: deal.id })).filter(
             (t) => t.startDate <= today,
           )
           const [only] = due
-          if (
-            due.length === 1 &&
-            only?.ownerId === ownerId &&
-            none?.[0] &&
-            future?.[0] &&
-            todays?.[0]
-          ) {
-            labelled = { none: none[0], future: future[0], today: todays[0], overdue: deal }
+          if (due.length === 1 && only?.ownerId === ownerId) {
+            labelled = { none: none[0], future: future[0], today: todayDeal, overdue: deal }
             overdueTask = only
             chosen = email
             managerId = ownerId
@@ -244,7 +247,7 @@ test.describe
       await form.getByLabel('Важливість').selectOption('high')
       // Справа — календарь дня ответственного на выбранный день.
       await expect(
-        form.getByRole('region', { name: 'Календар дня' }).locator(`[data-date="${tomorrow}"]`),
+        manager.getByRole('region', { name: 'Календар дня' }).locator(`[data-date="${tomorrow}"]`),
       ).toBeVisible()
       await form.getByRole('button', { name: 'Зберегти' }).click()
 
@@ -266,7 +269,8 @@ test.describe
       await label('overdue').click()
       const popup = manager.getByRole('dialog', { name: 'Наступна задача' })
       await expect(popup).toContainText(overdueTask.subject)
-      await popup.getByRole('checkbox', { name: 'Виконано' }).check()
+      // Отметка закрывает окно метки и открывает «Запланувати наступну задачу».
+      await popup.getByRole('checkbox', { name: 'Виконано' }).click()
 
       const prompt = manager.getByRole('dialog', { name: 'Запланувати наступну задачу' })
       await expect(prompt).toBeVisible()

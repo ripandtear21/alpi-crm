@@ -60,7 +60,29 @@ export interface TaskAutomation {
  * `/v1/…`: сам API (`http://127.0.0.1:<порт>`) или стенд за прокси (`http://127.0.0.1:<порт>/api`).
  */
 export function taskAutomation(base: string, secret: string): TaskAutomation {
-  void base
-  void secret
-  throw new Error('not implemented')
+  let counter = 0
+  /** Запрос `method` с телом JSON; у POST — свой `Idempotency-Key`, как у узла n8n. */
+  async function send<T>(
+    method: 'POST' | 'PATCH',
+    path: string,
+    body: unknown,
+  ): Promise<KeyAnswer<T>> {
+    const res = await fetch(`${base}${path}`, {
+      method,
+      headers: {
+        authorization: `Bearer ${secret}`,
+        'content-type': 'application/json',
+        ...(method === 'POST' ? { 'idempotency-key': `n8n-task-${Date.now()}-${++counter}` } : {}),
+      },
+      body: JSON.stringify(body),
+    })
+    const text = await res.text()
+    return { status: res.status, body: (text === '' ? null : JSON.parse(text)) as T }
+  }
+  const task = (id: string) => `/v1/tasks/${encodeURIComponent(id)}`
+  return {
+    createTask: (input) => send('POST', '/v1/tasks', input),
+    updateTask: (taskId, change) => send('PATCH', task(taskId), change),
+    completeTask: (taskId, result) => send('POST', `${task(taskId)}/complete`, { result }),
+  }
 }
