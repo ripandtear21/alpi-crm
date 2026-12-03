@@ -155,3 +155,51 @@ Code: `apps/api/src/filters/custom.ts:194-198` · key lines: 197, 198
 3. Почему «є» у «несколько вариантов» проверяет `@>` в обе стороны?
    - Ответ: одно `@>` значит «содержит все указанные» — это уже `contains`; равенство набора без учёта порядка — включение в обе стороны.
    - Строки: `apps/api/src/filters/custom.ts:194-198`
+
+## 10. Что нашёл review и что осталось
+
+> VERIFIED
+> Consider: [low] apps/api/src/filters/custom.ts:251-254 — «одне з» у single_option сравнивает строку (= any) вместо jsonb ?|; во время смены типа single→multi (apps/api/src/fields/retype.ts:76-91) уже переписанные в массив записи не попадают ни в «одне з», ни в «не одне з»; [low] apps/api/src/filters/custom.ts:29-32,191 — «дорівнює» у текста теперь ilike, индекс копии (field_id, part, value_text) не используется: регресс скорости при верном результате; комментарий модуля и Code story это не отражают.
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 96294
+>
+> Could not verify: web custom-fields.test.tsx локально — машина перегружена, падения нестабильны. На CI для 062183e задание «verify и build» прошло. Полный `pnpm verify` (1945 тестов) локально не запускал, опираюсь на CI.
+
+Code: `apps/api/src/filters/custom.ts:251-254` · key lines: 251
+
+```ts
+      }
+      case 'in':
+        // Один вариант и пользователь — строка.
+        main = sql<SqlBool>`(${value.text} = any(${asTextArray(list)}))`
+```
+
+Code: `apps/api/src/fields/retype.ts:76-91` · key lines: 76
+
+```ts
+      const ids = rows.map((r) => r.id)
+      await sql`
+        update ${sql.table(table)}
+        set custom = jsonb_set(custom, array[${field.code}::text], ${value})
+        where id = any(${ids}::uuid[]) and jsonb_typeof(custom -> ${field.code}::text) = ${kind}
+      `.execute(trx)
+      return ids[ids.length - 1] ?? null
+    })
+    if (last === null) break
+    after = last
+  }
+
+  await withProject(db, projectId, async (trx) => {
+    const done = await trx
+      .updateTable('field_definition')
+      .set({ type: sql`converting_to`, converting_to: null, updated_at: sql`now()` })
+```
+
+Code: `apps/api/src/filters/custom.ts:29-32` · key lines: 29
+
+```ts
+// migrations/0018_field_filters.ts), к условию добавляется отбор по копии значений
+// custom_value: `id in (select record_id from custom_value where field_id = … and value_* …)`.
+// Там только сравнения text, float8 и uuid — PostgreSQL помечает их LEAKPROOF и потому берёт
+// индекс custom_value и под row-level security роли приложения. Условие по `custom` остаётся и
+```
