@@ -1,7 +1,8 @@
 # Причина зависания `seed.test.ts` на 360 с
 
 Type: task
-Status: open
+Status: claimed 2026-12-03T20:17Z
+Branch: crm-filters/27
 Risk: —
 Blocked by: 26
 Source: тикет crm-filters/26 (нестабильные тесты), пункт 5 «Done when»: причина таймаута не найдена, вынесена сюда; CI-запуск 47107948521 (первая попытка); волна тикетов 25 и 26 эпика crm-filters, 2026-12-03
