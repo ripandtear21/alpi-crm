@@ -20,6 +20,7 @@ import {
 import { type Kysely, type RawBuilder, type SqlBool, sql } from 'kysely'
 import { nextTaskStateSql } from '../deals/next-task.ts'
 import { todayIn } from '../rates/dates.ts'
+import { type TaskScopeRole, taskReadPredicate } from '../tasks/scope.ts'
 import {
   type CatalogField,
   compileCustomCondition,
@@ -67,14 +68,110 @@ const CAST_ARRAY: Record<Cast, (values: readonly unknown[]) => RawBuilder<unknow
 /**
  * Поле фильтра в SQL: столбец (или выражение) и приведение значения; у boolean — условие.
  * `computed` — выражение, которое зависит от того, кто смотрит, и от момента запроса (метка
- * следующей задачи сделки, тикет crm-tasks/07).
+ * следующей задачи сделки, тикет crm-tasks/07) или от пояса проекта. `via` — поле связанной
+ * записи сделки (задачи или строки товара, тикет crm-filters/03): условие проверяется по её
+ * строкам (relatedExists); `inTaskScope` — только по задачам в охвате чтения задач того, кто
+ * смотрит (taskScopeSql). `lines` — своё условие целиком (товар сделки).
  */
 type FieldSql =
-  | { column: RawBuilder<unknown>; cast: Cast; user?: boolean }
-  | { computed: (viewer: FilterViewer) => RawBuilder<unknown>; cast: Cast }
-  | { truthy: RawBuilder<SqlBool> }
+  | {
+      column: RawBuilder<unknown>
+      cast: Cast
+      user?: boolean
+      via?: Related
+      inTaskScope?: true
+    }
+  | { computed: (viewer: FilterViewer) => RawBuilder<unknown>; cast: Cast; via?: Related }
+  | { truthy: RawBuilder<SqlBool>; via?: Related }
+  | { lines: (condition: FilterCondition) => RawBuilder<SqlBool> }
 
 const ref = (column: string) => sql.ref(column)
+
+// ---- Задачи и товары сделки (тикет crm-filters/03) -------------------------------------------
+//
+// Поля `task.*` и `product.*` — условие по строкам связанной записи: верно, если ему отвечает
+// хотя бы одна не удалённая задача (строка товара) сделки; каждое условие — свой подзапрос
+// `exists`, поэтому два условия могут подойти разным задачам. Задачи считаются все, без охвата
+// задач того, кто смотрит (как метка следующей задачи, deals/next-task.ts): условие отвечает
+// «да/нет» про сделку, а в ответ списка задача не попадает — ни тема, ни id. Исключение — тема и
+// результат задачи (`inTaskScope`): перебором «тема починається з …» по счётчику списка тему чужой
+// задачи можно было бы восстановить букву за буквой, поэтому эти условия видят только задачи в
+// охвате чтения задач (ADR 0007, дополнение тикета 03). Строки чужого проекта отсекают и
+// row-level security, и равенство project_id со сделкой.
+
+/** Связанные записи сделки с условиями по своим полям. */
+type Related = 'task' | 'product'
+
+/** Строки связанной записи сделки строки `deal`: `from … where …` (дальше — `and …`). */
+const RELATED_ROWS: Record<Related, RawBuilder<unknown>> = {
+  // Задачи сделки не в корзине; t — задача.
+  task: sql`from task t
+    where t.project_id = deal.project_id and t.deal_id = deal.id and t.deleted_at is null`,
+  // Строки товаров сделки с их товаром; dp — строка, pr — товар.
+  product: sql`from deal_product dp
+    join product pr on pr.project_id = dp.project_id and pr.id = dp.product_id
+    where dp.project_id = deal.project_id and dp.deal_id = deal.id`,
+}
+
+/** «Есть строка связанной записи `via`, для которой верно `condition`». */
+function relatedExists(via: Related, condition: RawBuilder<SqlBool>): RawBuilder<SqlBool> {
+  return sql<SqlBool>`exists (select 1 ${RELATED_ROWS[via]} and ${condition})`
+}
+
+/**
+ * Задача `t` — в охвате чтения задач того, кто смотрит (tasks/scope.ts). Охват не передан —
+ * ни одной задачи: тема и результат задачи без охвата не проверяются вовсе.
+ */
+function taskScopeSql(viewer: FilterViewer): RawBuilder<SqlBool> {
+  return viewer.tasks ? taskReadPredicate(viewer.tasks, sql.ref('t.owner_id')) : sql<SqlBool>`false`
+}
+
+/** Часовой пояс проекта — параметром. */
+const zoneOf = (viewer: FilterViewer) => sql`cast(${viewer.timezone} as text)`
+
+/**
+ * Начало задачи `t` для «следующей задачи»: задача на день — конец её дня, как у метки
+ * следующей задачи (TASK_START в deals/next-task.ts): «сьогодні» до конца дня, не «прострочена».
+ */
+const NEXT_TASK_START = sql`(t.start_date + coalesce(t.start_time, time '23:59:59.999999'))`
+
+/** Дата и время задачи (`start_*` или `end_*`) моментом в поясе проекта; без времени — полночь. */
+function taskMoment(part: 'start' | 'end') {
+  return (viewer: FilterViewer) =>
+    sql`((${sql.ref(`t.${part}_date`)} + coalesce(${sql.ref(`t.${part}_time`)}, time '00:00'))
+      at time zone ${zoneOf(viewer)})`
+}
+
+/** Число задач сделки (не в корзине) с дополнительным условием `and`. */
+const taskCount = (and: RawBuilder<unknown>) => sql`(select count(*) ${RELATED_ROWS.task} ${and})`
+
+/**
+ * Товар сделки (`product`) — связь со строками товаров: «є» / «є серед» — есть строка с одним из
+ * товаров, «не є» / «немає серед» — ни одной такой строки (и сделки без товаров), «порожньо» —
+ * без товаров.
+ */
+function productCondition(condition: FilterCondition): RawBuilder<SqlBool> {
+  const listed = Array.isArray(condition.value) ? condition.value : [condition.value]
+  const anyOf = relatedExists(
+    'product',
+    sql<SqlBool>`dp.product_id = any(${CAST_ARRAY.uuid(listed)})`,
+  )
+  const anyLine = relatedExists('product', sql<SqlBool>`true`)
+  switch (condition.op) {
+    case 'eq':
+    case 'in':
+      return anyOf
+    case 'neq':
+    case 'not_in':
+      return sql<SqlBool>`(not ${anyOf})`
+    case 'empty':
+      return sql<SqlBool>`(not ${anyLine})`
+    case 'not_empty':
+      return anyLine
+    default:
+      throw new Error(`оператор ${condition.op} у товара сделки`)
+  }
+}
 
 /** Белый список полей: поле формата → столбец таблицы списка. */
 const FIELD_SQL: { [E in FilterEntity]: Record<string, FieldSql> } = {
@@ -106,6 +203,38 @@ const FIELD_SQL: { [E in FilterEntity]: Record<string, FieldSql> } = {
     lostReason: { column: ref('deal.lost_reason_id'), cast: 'uuid' },
     archived: { truthy: sql<SqlBool>`(deal.archived_at is not null)` },
     nextTask: { computed: (viewer) => nextTaskStateSql(viewer.now ?? new Date()), cast: 'text' },
+    // Начало следующей задачи — невыполненной не в корзине с самым ранним началом; подзапрос по
+    // индексу task_deal_open_idx (migrations/0036_tasks.ts). Нет задач — null.
+    nextTaskDate: {
+      computed: (viewer) =>
+        sql`(select min(${NEXT_TASK_START}) at time zone ${zoneOf(viewer)}
+          ${RELATED_ROWS.task} and t.done_at is null)`,
+      cast: 'timestamptz',
+    },
+    // Когда выполнена последняя выполненная задача не в корзине; нет таких — null.
+    lastTaskDate: {
+      column: sql`(select max(t.done_at) ${RELATED_ROWS.task} and t.done_at is not null)`,
+      cast: 'timestamptz',
+    },
+    taskCount: { column: taskCount(sql``), cast: 'numeric' },
+    doneTaskCount: { column: taskCount(sql`and t.done_at is not null`), cast: 'numeric' },
+    openTaskCount: { column: taskCount(sql`and t.done_at is null`), cast: 'numeric' },
+    'task.type': { column: ref('t.type_id'), cast: 'uuid', via: 'task' },
+    'task.subject': { column: ref('t.subject'), cast: 'text', via: 'task', inTaskScope: true },
+    'task.owner': { column: ref('t.owner_id'), cast: 'text', user: true, via: 'task' },
+    'task.startDate': { computed: taskMoment('start'), cast: 'timestamptz', via: 'task' },
+    'task.endDate': { computed: taskMoment('end'), cast: 'timestamptz', via: 'task' },
+    'task.priority': { column: ref('t.priority'), cast: 'text', via: 'task' },
+    'task.done': { truthy: sql<SqlBool>`(t.done_at is not null)`, via: 'task' },
+    'task.doneAt': { column: ref('t.done_at'), cast: 'timestamptz', via: 'task' },
+    'task.result': { column: ref('t.result'), cast: 'text', via: 'task', inTaskScope: true },
+    'task.createdBy': { column: ref('t.created_by'), cast: 'text', user: true, via: 'task' },
+    'task.createdAt': { column: ref('t.created_at'), cast: 'timestamptz', via: 'task' },
+    product: { lines: productCondition },
+    'product.name': { column: ref('pr.name'), cast: 'text', via: 'product' },
+    'product.quantity': { column: ref('dp.quantity'), cast: 'numeric', via: 'product' },
+    'product.price': { column: ref('dp.unit_price'), cast: 'numeric', via: 'product' },
+    'product.createdAt': { column: ref('dp.created_at'), cast: 'timestamptz', via: 'product' },
   },
   contacts: {
     name: {
@@ -148,6 +277,12 @@ export interface FilterViewer {
   timezone: string
   /** Момент запроса для полей, зависящих от времени («Наступна задача»); нет — сейчас. */
   now?: Date
+  /**
+   * Права роли и охват того, кто смотрит, для задач (tasks/scope.ts): тема и результат задачи
+   * сделки (`task.subject`, `task.result`) проверяются только по задачам в его охвате чтения.
+   * Нет — эти условия не находят ни одной задачи (остальные условия по задачам — по всем).
+   */
+  tasks?: TaskScopeRole
 }
 
 /** Часовой пояс проекта `projectId` — для контекста построителя (FilterViewer). */
@@ -211,6 +346,20 @@ function compileCondition(
   // parseFilter пропускает только поля из FILTER_FIELDS; расхождение каталога и этой таблицы —
   // ошибка кода, а не запроса.
   if (!field) throw new Error(`поле фильтра ${entity}.${condition.field} не описано в SQL`)
+  if ('lines' in field) return field.lines(condition)
+  const own = fieldCondition(entity, field, condition, viewer)
+  if (!field.via) return own
+  if (!('inTaskScope' in field && field.inTaskScope)) return relatedExists(field.via, own)
+  return relatedExists(field.via, sql<SqlBool>`(${taskScopeSql(viewer)} and ${own})`)
+}
+
+/** Условие по системному полю `field` строки списка (или строки связанной записи `via`). */
+function fieldCondition(
+  entity: FilterEntity,
+  field: Exclude<FieldSql, { lines: unknown }>,
+  condition: FilterCondition,
+  viewer: FilterViewer,
+): RawBuilder<SqlBool> {
   if ('truthy' in field) {
     // «є так» / «не є ні»: истина; «є ні» / «не є так»: ложь.
     const yes = (condition.op === 'neq') !== (condition.value === true)
