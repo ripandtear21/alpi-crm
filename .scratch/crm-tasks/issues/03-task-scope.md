@@ -1,7 +1,8 @@
 # Охват задач по ролям: свои, команды, все
 
 Type: task
-Status: claimed 2026-12-03T00:11Z
+Status: done 2026-12-03T00:59Z
+PR: #105
 Branch: crm-tasks/03
 Risk: high
 Blocked by: 01
@@ -28,12 +29,16 @@ Source: .scratch/crm-build/issues/09-tasks-epic-scope.md (Ответы влад�
 
 - [ ] Тест на настоящей базе: менеджер с охватом `own` видит только свои задачи; тимлид с `team` — задачи участников своих команд; `all` — все задачи проекта; охват чтения и записи проверяются отдельно.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/tasks/scope.test.ts` exit 0 · mac - · 8ea00ebeefbc99628b9093814f3eb6027b5be931
+  - evidence: review pass · PR #105 · - - · 91ebf4c3682b1bf0318c7f43db768090bb75cf48
 - [ ] Тест: назначить ответственным пользователя вне охвата записи — отказ; привязать сделку вне охвата сделок — отказ.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/tasks/scope.test.ts` exit 0 · mac - · 8ea00ebeefbc99628b9093814f3eb6027b5be931
+  - evidence: review pass · PR #105 · - - · 91ebf4c3682b1bf0318c7f43db768090bb75cf48
 - [ ] Тест: ключ API с ролью `own` видит задачи только своего пользователя роли — так же, как сессия.
 - [ ] Тест красный на мутанте: если `taskReadPredicate` для `own` возвращает «всё», тест `own` падает (проверено один раз, результат в «Результат»).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/tasks/scope.test.ts` с мутантом own -> true exit 1 (4 failed), без мутанта exit 0 · mac - · 8ea00ebeefbc99628b9093814f3eb6027b5be931
+  - evidence: review pass · PR #105 · - - · 91ebf4c3682b1bf0318c7f43db768090bb75cf48
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47002477643 · ci - · 91ebf4c3682b1bf0318c7f43db768090bb75cf48
 
 Проверка: линза безопасности (`security`) — охват задач.
 
