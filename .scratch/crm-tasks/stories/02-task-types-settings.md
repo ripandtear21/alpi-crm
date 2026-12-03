@@ -92,7 +92,7 @@ async function lockType(c: Ctx, id: string): Promise<Row | undefined> {
 
 ## 7. Как проверено
 
-`pnpm vitest run apps/api/src/task-types/task-types.test.ts` — exit 0, 11 тестов (API и миграция 0037). `pnpm vitest run apps/web/src/routes/settings/task-types-page.test.tsx` — exit 0, 8 тестов экрана. Тесты затронутых модулей (проекты, тесты миграций с жёсткими списками, OpenAPI ключа, `project-isolation`, экраны настроек) — exit 0, 230 тестов. Мутанты прав и изоляции — записаны в «Результат» тикета. `gate fast` — exit 0. `pnpm verify` — exit 0.
+`pnpm vitest run apps/api/src/task-types/task-types.test.ts` — exit 0, 11 тестов (API и миграция 0037). `pnpm vitest run apps/web/src/routes/settings/task-types-page.test.tsx` — exit 0, 8 тестов экрана. Тесты затронутых модулей (проекты, тесты миграций с жёсткими списками, OpenAPI ключа, `project-isolation`, экраны настроек) — exit 0, 230 тестов. Мутанты прав и изоляции — записаны в «Результат» тикета. `gate fast` (lint и typecheck) — exit 0. `pnpm verify` — три прогона, каждый exit 1 при нагрузке машины около 27: в первом упал известный нестабильный `webhook-endpoints/catch-up.test.ts` (500 в гонке), в третьем — `deals/transfer.test.ts` и `fields/values.test.ts` (тайм-аут 30 с); второй остановился на формате `task-types.ts`, исправлено. Каждый из упавших файлов отдельно — exit 0 (`catch-up` — четыре прогона). Зелёного прогона `pnpm verify` целиком нет.
 
 ## Проверить себя
 

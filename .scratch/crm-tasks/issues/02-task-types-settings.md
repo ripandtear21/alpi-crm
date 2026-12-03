@@ -26,11 +26,17 @@ Source: .scratch/crm-build/issues/09-tasks-epic-scope.md (Ответы влад�
 ## Done when
 
 - [ ] Тест: новый проект получает ровно 22 типа владельца — названия совпадают посимвольно, включая эмодзи, порядок тот же, без «1»; миграция вставляет их в проект без типов и не трогает проект, где типы уже есть.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/task-types/task-types.test.ts` exit 0 · mac - · c7815632e0c9370519f380d8d46ef9f4c9fcc4a5
 - [ ] Тест прав: без права на справочники — `403` на изменение; ключ API — только чтение (`POST` ключом — `403 API_KEY_NOT_ALLOWED`).
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/task-types/task-types.test.ts` exit 0 · mac - · c7815632e0c9370519f380d8d46ef9f4c9fcc4a5
 - [ ] Тест изоляции: тип проекта A не виден и не меняется из контекста B (`404`).
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/task-types/task-types.test.ts` exit 0 · mac - · c7815632e0c9370519f380d8d46ef9f4c9fcc4a5
 - [ ] Тест: архивный тип не возвращается без `?archived=true`; дубль названия — `409`.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/task-types/task-types.test.ts` exit 0 · mac - · c7815632e0c9370519f380d8d46ef9f4c9fcc4a5
 - [ ] Тест красный на мутанте: если маршрут изменения типа не проверяет право на справочники, тест `403` падает; если поиск типа по id не ограничен проектом (в коде и RLS), тест `404` для типа проекта B падает (проверено один раз, результат в «Результат»).
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/task-types/task-types.test.ts -t <403 and 404 tests>` exit 1 on each mutant, exit 0 restored; details in Результат · mac - · c7815632e0c9370519f380d8d46ef9f4c9fcc4a5
 - [ ] Тест экрана: добавление, значок, перестановка и архив.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/settings/task-types-page.test.tsx` exit 0 · mac - · c7815632e0c9370519f380d8d46ef9f4c9fcc4a5
 - [ ] `pnpm verify` зелёный.
 
 ## Результат
@@ -42,6 +48,7 @@ Source: .scratch/crm-build/issues/09-tasks-epic-scope.md (Ответы влад�
 - Экран «Налаштування → Типи задач» — `apps/web/src/routes/settings/task-types-page.tsx`, маршрут `settings/task-types` в `apps/web/src/router.tsx`, ссылка в `settings-page.tsx` после «Причини програшу», переводы — раздел `taskTypes` в `apps/web/src/locales/{uk,ru}/settings.json`. Значок — линейная иконка 24×24 (линия 1.5, `currentColor`) на каждый из 12 ключей: `call` — трубка, `meeting` — двое людей, `task` — квадрат с галочкой, `deadline` — часы, `email` — конверт, `lunch` — чашка, `bell` — колокольчик, `tool` — гаечный ключ, `finish` — флажок, `suitcase` — портфель, `bubble` — облачко сообщения, `linegraph` — растущий график. Набора иконок в клиенте нет: фигуры в компоненте `TaskTypeIcon` (экспорт из `task-types-page.tsx`).
 - Сверка значков с «Настройки → Типы активностей» нашего Pipedrive: **не проверено** — из сессии исполнителя доступа к Pipedrive нет. Значки взяты из таблицы `spec.md` «Стартовые типы задач» (ключи `icon_key`, прочитаны из `/api/v1/activityTypes` 2026-12-02).
 - Мутанты (проверено 2026-12-03, один прогон каждого, откачены): (1) у `PATCH /:id` убран `requirePermission('pipelines', 'edit')` — тест «без права на справочники — 403…» красный: `PATCH /task-types/<id>: expected 200 to be 403`; (2а) из `lockType` и `update` убран фильтр `project_id` — тест «тип проекта A не виден и не меняется из контекста B (404)» зелёный (держит RLS); (2б) то же плюс `alter table task_type disable row level security` в тесте — тест красный: `{"name":"Захоплено з Б"}: expected 200 to be 404`; (2в) фильтр в коде на месте, RLS выключена — `404` держится, тест падает только на последней проверке RLS (строки проекта A видны в контексте B). Ещё: без фильтра архивных в списке — красные «архивный тип не возвращается…» и «ключ API — только чтение…»; без проверки длины списка в порядке — красный «порядок: … неполный список — 400».
+- `pnpm verify` (2026-12-03): lint и typecheck — exit 0; тесты целиком зелёными не прошли ни разу из трёх прогонов при нагрузке машины около 27 — падали по одному-два чужих теста на гонке и тайм-аутах (`webhook-endpoints/catch-up.test.ts` — известный нестабильный; `deals/transfer.test.ts`, `fields/values.test.ts` — тайм-аут 30 с), каждый из них отдельно — exit 0. Пункт 7 «Done when» не отмечен: ждёт зелёного CI.
 
 Решено без владельца — подтвердить:
 - Читать типы — право «Задачі: бачити» (тип выбирают в задаче); менять — «Воронки та етапи», как причины проигрыша: отдельного права на справочники в каталоге нет.
