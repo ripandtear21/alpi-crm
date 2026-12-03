@@ -1,0 +1,41 @@
+/* Налаштування → Типи задач (тикет crm-tasks/15): компактная таблица, как в Pipedrive, — одна
+   строка на тип. На узком экране таблица прокручивается вбок (.ui-table-wrap), а не переносит
+   поля и кнопки на новые строки. */
+.task-types td {
+  padding-block: var(--s-1);
+  white-space: nowrap;
+}
+
+.task-types__icon,
+.task-types__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+}
+
+.task-types__name {
+  width: 100%;
+}
+
+.task-types__name > .directory__rename {
+  display: inline-flex;
+  flex-wrap: nowrap;
+  vertical-align: middle;
+}
+
+.task-types__name .ui-input {
+  width: 16rem;
+}
+
+.task-types__name > .directory__mark {
+  margin-left: var(--s-2);
+}
+
+.task-types__row--archived {
+  color: var(--ink-3);
+}
+
+/* Действия — у правого края строки, как в Pipedrive. */
+.task-types :is(th, td):last-child {
+  text-align: right;
+}

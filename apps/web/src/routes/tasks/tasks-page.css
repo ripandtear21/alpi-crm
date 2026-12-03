@@ -74,3 +74,30 @@
   color: var(--danger);
   font-size: var(--fs-small);
 }
+
+/* Место строки «Вибрано» (тикет crm-tasks/15): зарезервировано и без выбора — строка
+   появляется, а таблица под указателем остаётся на месте. Высота — строка с кнопками sm. */
+.tasks-selection-slot {
+  min-height: 50px;
+  margin-bottom: var(--s-3);
+}
+
+.tasks-selection-slot > .list-selection {
+  margin-bottom: 0;
+}
+
+/* Окно «Колонки» (тикет crm-tasks/15): непрозрачное с первого кадра — появляется сдвигом, без
+   нарастания прозрачности, и сквозь него не видно таблицу. */
+.ui-dialog.tasks-columns {
+  background: var(--surface);
+}
+
+.ui-dialog.tasks-columns[open] {
+  animation-name: tasks-columns-in;
+}
+
+@keyframes tasks-columns-in {
+  from {
+    transform: scale(0.96);
+  }
+}

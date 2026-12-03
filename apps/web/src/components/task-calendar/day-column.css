@@ -67,6 +67,15 @@
   overflow: hidden;
 }
 
+/* Задача короче часа (тикет crm-tasks/15): время и название в одну строку с обрезкой; строка —
+   18 px, с рамкой 20 px — столько сетки занимает самый короткий блок (MIN_BLOCK_MINUTES). */
+.day-column__task.day-column__block--short {
+  padding-block: 0;
+  line-height: 18px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 .day-column__task {
   border: 1px solid var(--accent-line);
   border-radius: 6px;
@@ -179,4 +188,10 @@ button.day-column__slot:hover {
 .day-column__open:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
+}
+
+/* Задача короче часа в календаре: обрезка и у кнопки, которой задачу открывают. */
+.day-column__block--short .day-column__open {
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }

@@ -407,38 +407,42 @@ export function TasksPage({ api, projectId, projectCode, userId }: TasksPageProp
         <Notice kind="status">{t('screen.truncated', { count: rows.length })}</Notice>
       )}
 
-      {selected.size > 0 && (
-        <section className="list-selection" aria-label={t('screen.select.actions')}>
-          <span>{t('screen.select.count', { count: selected.size })}</span>
-          <Button
-            size="sm"
-            variant="primary"
-            disabled={overLimit}
-            busy={bulk.isPending && !assignOpen}
-            onClick={() => bulk.mutate({ action: 'complete', ids: [...selected] })}
-          >
-            {t('screen.bulk.complete')}
-          </Button>
-          <Button
-            size="sm"
-            disabled={overLimit}
-            onClick={() => {
-              bulk.reset()
-              setAssignOpen(true)
-            }}
-          >
-            {t('screen.bulk.assign')}
-          </Button>
-          <Button size="sm" variant="quiet" onClick={() => setSelected(new Set())}>
-            {t('screen.select.clear')}
-          </Button>
-          {overLimit && (
-            <span className="tasks-limit" role="status">
-              {t('screen.select.limit', { max: MAX_BULK_TASKS })}
-            </span>
-          )}
-        </section>
-      )}
+      {/* Место строки «Вибрано» зарезервировано (тикет crm-tasks/15): её появление не сдвигает
+          таблицу под указателем. */}
+      <div className="tasks-selection-slot">
+        {selected.size > 0 && (
+          <section className="list-selection" aria-label={t('screen.select.actions')}>
+            <span>{t('screen.select.count', { count: selected.size })}</span>
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={overLimit}
+              busy={bulk.isPending && !assignOpen}
+              onClick={() => bulk.mutate({ action: 'complete', ids: [...selected] })}
+            >
+              {t('screen.bulk.complete')}
+            </Button>
+            <Button
+              size="sm"
+              disabled={overLimit}
+              onClick={() => {
+                bulk.reset()
+                setAssignOpen(true)
+              }}
+            >
+              {t('screen.bulk.assign')}
+            </Button>
+            <Button size="sm" variant="quiet" onClick={() => setSelected(new Set())}>
+              {t('screen.select.clear')}
+            </Button>
+            {overLimit && (
+              <span className="tasks-limit" role="status">
+                {t('screen.select.limit', { max: MAX_BULK_TASKS })}
+              </span>
+            )}
+          </section>
+        )}
+      </div>
 
       {list.isError && <Notice kind="alert">{t('screen.loadFailed')}</Notice>}
       <div className="ui-table-wrap">

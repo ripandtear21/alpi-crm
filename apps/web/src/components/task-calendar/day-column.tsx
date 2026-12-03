@@ -63,8 +63,13 @@ export const TASK_DRAG_TYPE = 'application/x-alpi-task'
 const HOURS = Array.from({ length: 24 }, (_, hour) => hour)
 /** Сетка открывается с 8:00 — начало рабочего дня. */
 const FIRST_VISIBLE_HOUR = 8
-/** Короче — блок задачи не прочитать. */
-const MIN_BLOCK_MINUTES = 20
+/**
+ * Блок не короче одной строки текста (тикет crm-tasks/15): 30 минут — 20 px сетки (40 px в час,
+ * day-column.css), а строка блока — 18 px текста и 2 px рамки. Задача на 15 минут — не полоска.
+ */
+const MIN_BLOCK_MINUTES = 30
+/** Короче часа — время и название в одну строку с обрезкой, как в Pipedrive. */
+const SHORT_BLOCK_MINUTES = 60
 const DAY_MINUTES = 24 * 60
 
 /** Без времени или на несколько дней — строкой сверху дня. */
@@ -269,6 +274,14 @@ export function DayHours({
     const block = blocks.get(task.id) ?? timedBlock(task)
     return blockStyle(block, lanes.get(task.id) ?? { lane: 0, lanes: 1 })
   }
+  const blockClass = (task: DayColumnTask) => {
+    const block = blocks.get(task.id) ?? timedBlock(task)
+    return cx(
+      itemClass(task, highlightId),
+      'day-column__block',
+      block.end - block.start < SHORT_BLOCK_MINUTES && 'day-column__block--short',
+    )
+  }
 
   return (
     <div className={cx('day-column__grid', !showHours && 'day-column__grid--no-hours')} ref={ref}>
@@ -317,7 +330,7 @@ export function DayHours({
                 key={task.id}
                 task={task}
                 actions={actions}
-                className={cx(itemClass(task, highlightId), 'day-column__block')}
+                className={blockClass(task)}
                 style={styleOf(task)}
                 current={task.id === highlightId}
               >
@@ -326,7 +339,7 @@ export function DayHours({
             ) : (
               <li
                 key={task.id}
-                className={cx(itemClass(task, highlightId), 'day-column__block')}
+                className={blockClass(task)}
                 style={styleOf(task)}
                 aria-current={task.id === highlightId ? 'true' : undefined}
               >

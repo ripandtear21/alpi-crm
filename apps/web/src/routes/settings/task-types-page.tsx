@@ -17,11 +17,14 @@ import {
 } from './directory-controls.tsx'
 import { RolesApiError } from './roles-api.ts'
 import type { TaskTypeChange, TaskTypeSummary, TaskTypesApi } from './task-types-api.ts'
+import './task-types.css'
 
 // Налаштування → Типи задач (тикет crm-tasks/02): список со значком, перестановка кнопками,
 // добавление, переименование, выбор значка из набора, архив и возврат. Типы не удаляются:
 // архивный не предлагается для новых задач, но остаётся у старых. Читать — право «задачі:
 // бачити», менять — «воронки та етапи», как причины проигрыша.
+// Список — компактная таблица, как в Pipedrive (тикет crm-tasks/15): одна строка на тип —
+// значок, название, «↑ ↓» и «В архів».
 
 /**
  * Значок типа по ключу icon_key Pipedrive: ближайшая линейная иконка (24×24, линия 1.5,
@@ -159,19 +162,32 @@ function TaskTypesEditor({ api, projectId }: { api: TaskTypesApi; projectId: str
       <p className="directory__hint">{t('taskTypes.hint')}</p>
       <NoticeLine notice={notice} />
       {types.data.length === 0 && <p>{t('taskTypes.empty')}</p>}
-      <ol className="directory__list" aria-label={t('taskTypes.title')}>
-        {types.data.map((type, index) => (
-          <TypeRow
-            key={`${type.id}|${type.name}`}
-            type={type}
-            index={index}
-            count={types.data.length}
-            pending={change.isPending}
-            onChange={(value) => run(() => api.update(projectId, type.id, value))}
-            onMove={(delta) => run(() => api.reorder(projectId, moved(ids, index, delta)))}
-          />
-        ))}
-      </ol>
+      {types.data.length > 0 && (
+        <div className="ui-table-wrap">
+          <table className="ui-table task-types" aria-label={t('taskTypes.title')}>
+            <thead>
+              <tr>
+                <th scope="col">{t('taskTypes.icon')}</th>
+                <th scope="col">{t('taskTypes.name')}</th>
+                <th scope="col">{t('taskTypes.actions')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {types.data.map((type, index) => (
+                <TypeRow
+                  key={`${type.id}|${type.name}`}
+                  type={type}
+                  index={index}
+                  count={types.data.length}
+                  pending={change.isPending}
+                  onChange={(value) => run(() => api.update(projectId, type.id, value))}
+                  onMove={(delta) => run(() => api.reorder(projectId, moved(ids, index, delta)))}
+                />
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
       <CreateForm
         pending={change.isPending}
         onCreate={(name, icon) => run(() => api.create(projectId, { name, icon }))}
@@ -233,38 +249,45 @@ function TypeRow({
   const { t } = useTranslation('settings')
   const archived = type.archivedAt !== null
   return (
-    <li
-      aria-label={type.name}
-      className={archived ? 'directory__row directory__card--archived' : 'directory__row'}
-    >
-      <TaskTypeIcon icon={type.icon} />
-      <RenameForm
-        label={t('taskTypes.nameOf', { name: type.name })}
-        value={type.name}
-        submitLabel={t('taskTypes.rename')}
-        pending={pending}
-        onSubmit={(name) => onChange({ name })}
-      />
-      <IconSelect
-        label={t('taskTypes.iconOf', { name: type.name })}
-        value={type.icon}
-        disabled={pending}
-        onChange={(icon) => onChange({ icon })}
-      />
-      {archived && <span className="directory__mark">{t('directory.archivedMark')}</span>}
-      <OrderButtons
-        name={type.name}
-        index={index}
-        count={count}
-        pending={pending}
-        onMove={onMove}
-      />
-      <ArchiveButton
-        archived={archived}
-        pending={pending}
-        onChange={(value) => onChange({ archived: value })}
-      />
-    </li>
+    <tr aria-label={type.name} className={archived ? 'task-types__row--archived' : undefined}>
+      <td>
+        <span className="task-types__icon">
+          <TaskTypeIcon icon={type.icon} />
+          <IconSelect
+            label={t('taskTypes.iconOf', { name: type.name })}
+            value={type.icon}
+            disabled={pending}
+            onChange={(icon) => onChange({ icon })}
+          />
+        </span>
+      </td>
+      <td className="task-types__name">
+        <RenameForm
+          label={t('taskTypes.nameOf', { name: type.name })}
+          value={type.name}
+          submitLabel={t('taskTypes.rename')}
+          pending={pending}
+          onSubmit={(name) => onChange({ name })}
+        />
+        {archived && <span className="directory__mark">{t('directory.archivedMark')}</span>}
+      </td>
+      <td>
+        <span className="task-types__actions">
+          <OrderButtons
+            name={type.name}
+            index={index}
+            count={count}
+            pending={pending}
+            onMove={onMove}
+          />
+          <ArchiveButton
+            archived={archived}
+            pending={pending}
+            onChange={(value) => onChange({ archived: value })}
+          />
+        </span>
+      </td>
+    </tr>
   )
 }
 

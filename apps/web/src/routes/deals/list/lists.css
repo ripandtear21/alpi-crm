@@ -169,3 +169,26 @@
   flex-wrap: wrap;
   gap: var(--s-2);
 }
+
+/* Колонка «Наступна задача» (тикет crm-tasks/15): метка и дата ближайшей задачи в одну строку;
+   дата — в цвет метки у сегодняшней и просроченной. */
+.list-next-task {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+  white-space: nowrap;
+}
+
+.list-next-task__when {
+  color: var(--ink-2);
+  font-size: var(--fs-small);
+  font-variant-numeric: tabular-nums;
+}
+
+.list-next-task__when[data-state="today"] {
+  color: var(--win);
+}
+
+.list-next-task__when[data-state="overdue"] {
+  color: var(--danger);
+}

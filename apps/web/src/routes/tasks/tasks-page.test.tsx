@@ -163,10 +163,54 @@ describe('экран «Задачі»: фильтры', () => {
     await userEvent.click(await screen.findByRole('checkbox', { name: 'Зустріч' }))
     await expectSubjects(['Завтрашня зустріч'])
     expect(screenApi.calls.list.at(-1)).toMatchObject({ types: [ids.meeting] })
-    await userEvent.click(screen.getByRole('checkbox', { name: 'Дзвінок' }))
+    // Список закрылся выбором (тикет crm-tasks/15): второе значение — открыв его снова.
+    await userEvent.click(screen.getByRole('button', { name: /^Тип:/ }))
+    await userEvent.click(await screen.findByRole('checkbox', { name: 'Дзвінок' }))
     await waitFor(() =>
       expect(screenApi.calls.list.at(-1)?.types.sort()).toEqual([ids.call, ids.meeting].sort()),
     )
+  })
+})
+
+describe('экран «Задачі»: вид (тикет crm-tasks/15)', () => {
+  it('список «Тип» закрывается выбором и кликом вне списка', async () => {
+    renderPage()
+    await shownSubjects()
+    const button = screen.getByRole('button', { name: /^Тип:/ })
+    await userEvent.click(button)
+    expect(button.getAttribute('aria-expanded')).toBe('true')
+    await userEvent.click(screen.getByRole('heading', { level: 1, name: 'Задачі' }))
+    expect(button.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.queryByRole('group', { name: 'Типи задач' })).toBeNull()
+
+    await userEvent.click(button)
+    await userEvent.click(await screen.findByRole('checkbox', { name: 'Зустріч' }))
+    expect(screen.getByRole('button', { name: /^Тип:/ }).getAttribute('aria-expanded')).toBe(
+      'false',
+    )
+    expect(screenApi.calls.list.at(-1)).toMatchObject({ types: [ids.meeting] })
+  })
+
+  it('строка «Вибрано» встаёт в зарезервированное место: соседи таблицы не меняются', async () => {
+    renderPage()
+    await shownSubjects()
+    const table = screen.getByRole('table', { name: 'Задачі' })
+    const page = table.closest('section') as HTMLElement
+    const layout = () => [...page.children].map((child) => child.className)
+    const before = layout()
+    expect(page.querySelector('.tasks-selection-slot')).not.toBeNull()
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Вибрати «Вчорашній дзвінок»' }))
+    const bar = screen.getByRole('region', { name: 'Дії з вибраними' })
+    expect(bar.parentElement?.classList.contains('tasks-selection-slot')).toBe(true)
+    expect(layout()).toEqual(before)
+  })
+
+  it('окно «Колонки» — со своим непрозрачным классом', async () => {
+    renderPage()
+    await shownSubjects()
+    await userEvent.click(screen.getByRole('button', { name: 'Колонки' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Колонки' })
+    expect(dialog.classList.contains('tasks-columns')).toBe(true)
   })
 })
 
