@@ -71,8 +71,14 @@ export function parseCustomRef(field: string): CustomFieldRef | null {
  * связанной записи сделки (`contact.custom.…`, `organization.custom.…` — с `via`); иначе null.
  */
 export function parseAnyCustomRef(field: string): CustomFieldRef | null {
-  void field
-  throw new Error('не реализовано')
+  const own = parseCustomRef(field)
+  if (own) return own
+  for (const via of RELATED_CUSTOM_RECORDS) {
+    if (!field.startsWith(`${via}.`)) continue
+    const ref = parseCustomRef(field.slice(via.length + 1))
+    return ref ? { ...ref, via } : null
+  }
+  return null
 }
 
 /**
@@ -84,12 +90,13 @@ export function findCustomField<F extends CustomFilterField>(
   key: string,
   via?: RelatedCustomRecord,
 ): F | undefined {
-  void via
+  // Поле другой записи (или своё — по ссылке на связанную) не подходит, даже с тем же id.
+  const fields = catalog.filter((field) => field.via === via)
   if (UUID.test(key)) {
     const id = key.toLowerCase()
-    return catalog.find((field) => field.id === id)
+    return fields.find((field) => field.id === id)
   }
-  return catalog.find((field) => field.code === key)
+  return fields.find((field) => field.code === key)
 }
 
 /** Поле каталога, на которое ссылается условие `field` (своё или связанной записи); нет — undefined. */
@@ -97,9 +104,8 @@ export function customFieldOf<F extends CustomFilterField>(
   catalog: readonly F[],
   field: string,
 ): F | undefined {
-  void catalog
-  void field
-  throw new Error('не реализовано')
+  const ref = parseAnyCustomRef(field)
+  return ref ? findCustomField(catalog, ref.key, ref.via) : undefined
 }
 
 /**
@@ -111,8 +117,7 @@ export function customFieldKey(
   part?: DateRangePart,
   via?: RelatedCustomRecord,
 ): string {
-  void via
-  return `${CUSTOM_FIELD_PREFIX}${id}${part ? `.${part}` : ''}`
+  return `${via ? `${via}.` : ''}${CUSTOM_FIELD_PREFIX}${id}${part ? `.${part}` : ''}`
 }
 
 const TEXT_TYPES: readonly FieldType[] = ['text', 'long_text', 'phone', 'email', 'url', 'address']

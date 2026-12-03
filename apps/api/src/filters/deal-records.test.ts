@@ -11,7 +11,9 @@ import {
 import { sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { DealsPage } from '../deals/board.ts'
+import type { TaskScopeRole } from '../tasks/scope.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
+import { createApiKey, createRole, type KeyClient } from '../testing/api-key.ts'
 import { problemFields } from '../testing/problem.ts'
 import { compileFilter } from './compile.ts'
 import { type CatalogField, loadFilterCatalog } from './custom.ts'
@@ -82,6 +84,12 @@ describe('условия по контакту, организации и рег
   let met: FieldDefinitionSummary
   let vip: FieldDefinitionSummary
   let industry: FieldDefinitionSummary
+  /** Поле контакта «пользователь»: значение «я» у ключа API — 400. */
+  let curator: FieldDefinitionSummary
+  /** Группа видимых полей контакта. */
+  let contactsGroup: FieldGroupSummary
+  /** Ключ API проекта A с полными правами: «я» у него нет. */
+  let key: KeyClient
   let counter = 0
 
   const api =
@@ -170,7 +178,7 @@ describe('условия по контакту, организации и рег
         project_id: projectId,
         name: `Вебінари ${++counter}`,
         pipeline_id: pipelineId,
-        key_hash: 'd'.repeat(64),
+        key_hash: String(counter).padStart(64, 'd'),
         key_prefix: 'alpi_src_drt',
         created_by: admin.id,
       })
@@ -260,14 +268,23 @@ describe('условия по контакту, организации и рег
     )
   }
 
+  /** Права роли и смотрящий для построителя: из них он берёт охват задач и охват контактов. */
+  const fullRole = (): TaskScopeRole => ({
+    permissions: fullPermissions(),
+    viewer: { userId: admin.id, teamUserIds: [] },
+  })
+
   /**
    * id сделок воронки `pipelineId` по условию `condition` на момент NOW: parseFilter с каталогом
-   * полных прав и построитель ролью приложения в контексте проекта.
+   * полных прав и построитель ролью приложения в контексте проекта. `role` — FilterViewer.tasks:
+   * права и смотрящий, из них построитель берёт охват чтения контактов (условия `contact.*`);
+   * null — не передан.
    */
   async function matching(
     pipelineId: string,
     condition: object,
     projectId = projectA,
+    role: TaskScopeRole | null = fullRole(),
   ): Promise<string[]> {
     const custom = await fullCatalog(projectId)
     const parsed = parseFilter(
@@ -287,10 +304,7 @@ describe('условия по контакту, организации и рег
             custom,
             timezone: KYIV,
             now: new Date(NOW),
-            tasks: {
-              permissions: fullPermissions(),
-              viewer: { userId: admin.id, teamUserIds: [] },
-            },
+            ...(role ? { tasks: role } : {}),
           }),
         )
         .execute(),
@@ -316,12 +330,15 @@ describe('условия по контакту, организации и рег
     projectA = (await h.createProject(admin, 'Записи А')).id
     projectB = (await h.createProject(admin, 'Записи Б')).id
     const contacts = await group('contact', 'Контакти')
+    contactsGroup = contacts
     const hidden = await group('contact', 'Таємна')
     const organizations = await group('organization', 'Організації')
     city = await createField(contacts.id, 'city', 'text')
     met = await createField(contacts.id, 'met', 'date')
     vip = await createField(hidden.id, 'vip', 'text')
     industry = await createField(organizations.id, 'industry', 'text')
+    curator = await createField(contacts.id, 'curator', 'user')
+    key = await createApiKey(h, admin, projectA, await createRole(h, projectA, fullPermissions()))
     // Роль «Таємні контакти»: группа «Таємна» полей контакта скрыта.
     const limitedRole = await json<RoleSummary>(
       await admin.api('POST', '/roles', {
@@ -445,7 +462,14 @@ describe('условия по контакту, организации и рег
       const pipeline = await createPipeline()
       const [alfa, beta, without, trashed] = await seed(pipeline, [
         { contact: {}, organization: { name: 'Альфа Груп', custom: { industry: 'IT' } } },
-        { contact: {}, organization: { name: 'Бета', address: 'Київ, вул. Вигадана 1' } },
+        {
+          contact: {},
+          organization: {
+            name: 'Бета',
+            address: 'Київ, вул. Вигадана 1',
+            custom: { industry: 'Торгівля' },
+          },
+        },
         { contact: {} },
         // Организация в корзине — как её нет.
         {
@@ -474,10 +498,14 @@ describe('условия по контакту, организации и рег
         sorted(alfa, without, trashed),
       )
       expect(await run({ field: 'organization.custom.industry', op: 'empty' })).toEqual(
-        sorted(beta, without, trashed),
+        sorted(without, trashed),
       )
       expect(
-        await run({ field: 'organization.createdAt', op: 'lte', value: { relative: 'now' } }),
+        await run({
+          field: 'organization.createdAt',
+          op: 'gt',
+          value: '2026-01-01T00:00:00+02:00',
+        }),
       ).toEqual(sorted(alfa, beta))
     })
   })
@@ -539,30 +567,166 @@ describe('условия по контакту, организации и рег
       })
       expect(JSON.stringify(opened)).not.toContain(vip.id)
     })
+
+    it('поле контакта в архиве: прямой запрос — 422, в сохранённом фильтре не применяется', async () => {
+      const old = await createField(contactsGroup.id, `old${++counter}`, 'text')
+      const pipeline = await createPipeline()
+      const [marked, plain] = await seed(pipeline, [
+        { contact: { custom: { [old.code]: 'так' } } },
+        { contact: {} },
+      ])
+      const conditions: FilterGroup = {
+        and: [
+          { field: 'pipeline', op: 'eq', value: pipeline.id },
+          { field: `contact.custom.${old.code}`, op: 'eq', value: 'так' },
+        ],
+      }
+      expect((await listed(admin, `filter=${q(conditions)}`)).ids).toEqual(sorted(marked))
+      const saved = await json<SavedFilterResponse>(
+        await api(admin)('POST', '/filters', {
+          type: 'deals',
+          name: 'Старе поле',
+          visibility: 'project',
+          conditions,
+        }),
+        201,
+      )
+      await json(await api(admin)('POST', `/fields/${old.id}/archive`))
+      const res = await api(admin)('GET', `/deals?filter=${q(conditions)}`)
+      expect(problemFields(await json(res, 422), 422)).toMatchObject({
+        code: 'CUSTOM_FIELD_UNKNOWN',
+      })
+      const opened = await listed(admin, `filter_id=${saved.id}`)
+      expect(opened.page.unavailableConditions).toBe(1)
+      expect(opened.ids).toEqual(sorted(marked, plain))
+      const response = await json<SavedFilterResponse>(
+        await api(admin)('GET', `/filters/${saved.id}`),
+      )
+      expect(response.unavailableConditions).toBe(1)
+    })
   })
 
   describe('охват контактов смотрящего', () => {
-    it('условие по контакту не находит сделку, чей контакт вне охвата контактов смотрящего', async () => {
+    // Охват чтения контактов построитель берёт из FilterViewer.tasks — прав роли и смотрящего,
+    // которые выдача сделок (deals/board.ts, dealsWhere) и массовая операция уже передают.
+    it('условие по контакту не находит сделку, чей контакт вне охвата контактов смотрящего, — ни одним оператором', async () => {
       const pipeline = await createPipeline()
       // Сделка «своя» у scoped: её контакт ему виден (охват контактов — по сделкам).
-      const [own, foreign] = await seed(pipeline, [
+      const [own, foreign, foreignEmpty] = await seed(pipeline, [
         { contact: { language: 'ru', custom: { city: 'Одеса' } }, owner: scoped.id },
         { contact: { language: 'ru', custom: { city: 'Одеса' } } },
+        { contact: {} },
       ])
+      const all = { and: [{ field: 'pipeline', op: 'eq', value: pipeline.id }] }
+      // Чужие сделки в его выдаче есть: охват сделок — «все».
+      expect((await listed(scoped, `filter=${q(all)}`)).ids).toEqual(
+        sorted(own, foreign, foreignEmpty),
+      )
+      const cases: [object, (string | undefined)[], (string | undefined)[]][] = [
+        [{ field: 'contact.language', op: 'eq', value: 'ru' }, [own, foreign], [own]],
+        [
+          { field: 'contact.name', op: 'starts_with', value: 'К' },
+          [own, foreign, foreignEmpty],
+          [own],
+        ],
+        [{ field: 'contact.custom.city', op: 'eq', value: 'Одеса' }, [own, foreign], [own]],
+        // «Не …» и «порожньо» тоже не отвечают на контакт вне охвата.
+        [
+          { field: 'contact.language', op: 'neq', value: 'uk' },
+          [own, foreign, foreignEmpty],
+          [own],
+        ],
+        [{ field: 'contact.custom.city', op: 'neq', value: 'Київ' }, [own, foreign], [own]],
+        [{ field: 'contact.language', op: 'empty' }, [foreignEmpty], []],
+        [{ field: 'contact.custom.city', op: 'empty' }, [foreignEmpty], []],
+        [
+          { field: 'contact.name', op: 'not_contains', value: 'zzz' },
+          [own, foreign, foreignEmpty],
+          [own],
+        ],
+      ]
+      for (const [condition, byAdmin, byScoped] of cases) {
+        const filter = { and: [...all.and, condition] }
+        const label = JSON.stringify(condition)
+        expect((await listed(admin, `filter=${q(filter)}`)).ids, label).toEqual(sorted(...byAdmin))
+        expect((await listed(scoped, `filter=${q(filter)}`)).ids, label).toEqual(
+          sorted(...byScoped),
+        )
+      }
+    })
+
+    it('без прав на контакты (или без прав в построителе) условие по контакту не находит ни одной сделки', async () => {
+      const pipeline = await createPipeline()
+      const [deal] = await seed(pipeline, [
+        {
+          contact: { language: 'uk', custom: { city: 'Київ' } },
+          organization: { name: 'Альфа Груп' },
+          registrations: [{ utmSource: 'google' }],
+        },
+      ])
+      const noContacts: TaskScopeRole = {
+        permissions: {
+          ...fullPermissions(),
+          actions: { ...fullPermissions().actions, contacts: [] },
+        },
+        viewer: { userId: admin.id, teamUserIds: [] },
+      }
       for (const condition of [
-        { field: 'contact.language', op: 'eq', value: 'ru' },
-        { field: 'contact.name', op: 'starts_with', value: 'К' },
-        { field: 'contact.custom.city', op: 'eq', value: 'Одеса' },
+        { field: 'contact.language', op: 'eq', value: 'uk' },
+        { field: 'contact.language', op: 'neq', value: 'ru' },
+        { field: 'contact.custom.city', op: 'not_empty' },
+        { field: 'contact.custom.met', op: 'empty' },
       ]) {
+        const label = JSON.stringify(condition)
+        expect(await matching(pipeline.id, condition), label).toEqual(sorted(deal))
+        expect(await matching(pipeline.id, condition, projectA, noContacts), label).toEqual([])
+        expect(await matching(pipeline.id, condition, projectA, null), label).toEqual([])
+      }
+      // Организация и регистрации охвата не имеют: права роли на них не влияют.
+      for (const condition of [
+        { field: 'organization.name', op: 'eq', value: 'Альфа Груп' },
+        { field: 'registration.utmSource', op: 'eq', value: 'google' },
+      ]) {
+        expect(await matching(pipeline.id, condition, projectA, null)).toEqual(sorted(deal))
+      }
+    })
+  })
+
+  describe('значение «я» у ключа API', () => {
+    it('«я» в contact.createdBy, organization.createdBy и пользовательском поле контакта — 400 на /v1/deals и /v1/filters, а не 500', async () => {
+      const pipeline = await createPipeline()
+      await seed(pipeline, [{ contact: { custom: { curator: admin.id } } }])
+      const conditions = [
+        { field: 'contact.createdBy', op: 'eq', value: 'me' },
+        { field: 'organization.createdBy', op: 'in', value: ['me'] },
+        { field: 'contact.custom.curator', op: 'eq', value: 'me' },
+        { field: `contact.custom.${curator.id}`, op: 'neq', value: 'me' },
+      ]
+      for (const condition of conditions) {
         const filter = { and: [{ field: 'pipeline', op: 'eq', value: pipeline.id }, condition] }
         const label = JSON.stringify(condition)
-        expect((await listed(admin, `filter=${q(filter)}`)).ids, label).toEqual(
-          sorted(own, foreign),
+        // У пользователя «я» — он сам.
+        expect(
+          (await api(admin)('GET', `/deals?status=any&filter=${q(filter)}`)).status,
+          label,
+        ).toBe(200)
+        expect((await key.api('GET', `/v1/deals?filter=${q(filter)}`)).status, label).toBe(400)
+        const created = await key.api('POST', '/v1/filters', {
+          body: { type: 'deals', name: 'Мої', visibility: 'personal', conditions: filter },
+        })
+        expect(created.status, label).toBe(400)
+        // Общий фильтр пользователя с «я»: ключ получает 400 по filter_id, а не 500.
+        const saved = await json<SavedFilterResponse>(
+          await api(admin)('POST', '/filters', {
+            type: 'deals',
+            name: `З «я» ${++counter}`,
+            visibility: 'project',
+            conditions: filter,
+          }),
+          201,
         )
-        // Чужая сделка в его выдаче есть, но условие по её контакту на неё не отвечает.
-        const all = { and: [{ field: 'pipeline', op: 'eq', value: pipeline.id }] }
-        expect((await listed(scoped, `filter=${q(all)}`)).ids, label).toEqual(sorted(own, foreign))
-        expect((await listed(scoped, `filter=${q(filter)}`)).ids, label).toEqual(sorted(own))
+        expect((await key.api('GET', `/v1/deals?filter_id=${saved.id}`)).status, label).toBe(400)
+        expect((await api(admin)('GET', `/deals?filter_id=${saved.id}`)).status, label).toBe(200)
       }
     })
   })

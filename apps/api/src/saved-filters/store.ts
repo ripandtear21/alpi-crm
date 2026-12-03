@@ -2,14 +2,14 @@ import type { Database } from '@alpi/db'
 import {
   type BuiltinFilterKey,
   type CustomFilterField,
+  customFieldOf,
   FILTER_FIELDS,
   type FilterEntity,
   type FilterNode,
-  findCustomField,
   groupParts,
   hasStandalone,
   isFilterGroup,
-  parseCustomRef,
+  parseAnyCustomRef,
   SAVED_FILTERS_LIST_LIMIT,
   type SavedFilterType,
   type SavedFilterVisibility,
@@ -202,9 +202,9 @@ export function pathOfMe(
     }
     return null
   }
-  const ref = parseCustomRef(node.field)
+  const ref = parseAnyCustomRef(node.field)
   const fields: Record<string, { type: string }> = FILTER_FIELDS[entity]
-  const type = ref ? findCustomField(custom, ref.key)?.type : fields[node.field]?.type
+  const type = ref ? customFieldOf(custom, node.field)?.type : fields[node.field]?.type
   if (type !== 'user') return null
   const values: unknown[] = Array.isArray(node.value) ? node.value : [node.value]
   return values.includes('me') ? `${path}.value` : null

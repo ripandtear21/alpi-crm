@@ -14,6 +14,8 @@ import {
   isRelativeDate,
   isRelativeMoment,
   parseCustomRef,
+  RELATED_CUSTOM_RECORDS,
+  type RelatedCustomRecord,
   type RelativeDate,
   type RolePermissions,
   relativeDayRange,
@@ -46,23 +48,33 @@ export interface CatalogField extends CustomFilterField {
   indexReady: boolean
 }
 
-/** Поля сущности, которые видит роль `permissions`: действующие, из видимых групп. */
+/**
+ * Поля сущности, которые видит роль `permissions`: действующие, из видимых групп. У сделок — ещё
+ * поля контактов и организаций с отметкой `via` (тикет crm-filters/16): по ним фильтр сделок
+ * ставит условия на основной контакт и организацию сделки. Видимость каждого поля — по группе
+ * его сущности: поле контакта из скрытой от роли группы в каталог не попадает.
+ */
 export async function loadFilterCatalog(
   db: Kysely<Database>,
   permissions: RolePermissions,
   entity: FieldEntity,
 ): Promise<CatalogField[]> {
+  const related: readonly RelatedCustomRecord[] = entity === 'deal' ? RELATED_CUSTOM_RECORDS : []
   const rows = await db
     .selectFrom('field_definition')
-    .select(['id', 'code', 'type', 'group_id', 'name_uk', 'name_ru', 'index_state'])
-    .where('entity', '=', entity)
+    .select(['id', 'entity', 'code', 'type', 'group_id', 'name_uk', 'name_ru', 'index_state'])
+    .where('entity', 'in', [entity, ...related])
     .where('archived_at', 'is', null)
     .where('purge_requested_at', 'is', null)
     .orderBy('position')
     .orderBy('id')
     .execute()
   return rows
-    .filter((row) => fieldGroupAccess(permissions, { id: row.group_id, entity }) !== 'hidden')
+    .filter(
+      (row) =>
+        fieldGroupAccess(permissions, { id: row.group_id, entity: row.entity as FieldEntity }) !==
+        'hidden',
+    )
     .map((row) => ({
       id: row.id,
       code: row.code,
@@ -70,6 +82,7 @@ export async function loadFilterCatalog(
       nameUk: row.name_uk,
       nameRu: row.name_ru,
       indexReady: row.index_state === 'ready',
+      ...(row.entity === entity ? {} : { via: row.entity as RelatedCustomRecord }),
     }))
 }
 
@@ -514,7 +527,7 @@ export function listSortKey(
     if (!key) throw new Error(`колонка сортировки ${column} не описана`)
     return key
   }
-  const field = custom.find((f) => f.id === ref.key)
+  const field = custom.find((f) => f.id === ref.key && f.via === undefined)
   if (!field) throw new Error(`сортировка по полю ${column} не из каталога`)
   return customSortKey(table, field)
 }

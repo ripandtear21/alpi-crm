@@ -1,5 +1,7 @@
 import type { Database } from '@alpi/db'
 import {
+  can,
+  customFieldOf,
   FILTER_FIELDS,
   type FilterCondition,
   type FilterEntity,
@@ -12,12 +14,16 @@ import {
   isRelativeDate,
   isRelativeMoment,
   mentionsField,
+  parseAnyCustomRef,
   parseCustomRef,
   parseFilter,
+  RELATED_CUSTOM_RECORDS,
+  type RelatedCustomRecord,
   type RelativeDate,
   relativeDayRange,
 } from '@alpi/shared'
-import { type Kysely, type RawBuilder, type SqlBool, sql } from 'kysely'
+import { expressionBuilder, type Kysely, type RawBuilder, type SqlBool, sql } from 'kysely'
+import { contactScopePredicate } from '../contacts/scope.ts'
 import { nextTaskStateSql } from '../deals/next-task.ts'
 import { todayIn } from '../rates/dates.ts'
 import { type TaskScopeRole, taskReadPredicate } from '../tasks/scope.ts'
@@ -99,8 +105,11 @@ const ref = (column: string) => sql.ref(column)
 // охвате чтения задач (ADR 0007, дополнение тикета 03). Строки чужого проекта отсекают и
 // row-level security, и равенство project_id со сделкой.
 
-/** Связанные записи сделки с условиями по своим полям. */
-type Related = 'task' | 'product'
+/**
+ * Связанные записи сделки с условиями по своим полям: задачи и строки товаров (тикет 03),
+ * регистрации, основной контакт и организация (тикет crm-filters/16).
+ */
+type Related = 'task' | 'product' | 'registration' | 'contact' | 'organization'
 
 /** Строки связанной записи сделки строки `deal`: `from … where …` (дальше — `and …`). */
 const RELATED_ROWS: Record<Related, RawBuilder<unknown>> = {
@@ -111,7 +120,26 @@ const RELATED_ROWS: Record<Related, RawBuilder<unknown>> = {
   product: sql`from deal_product dp
     join product pr on pr.project_id = dp.project_id and pr.id = dp.product_id
     where dp.project_id = deal.project_id and dp.deal_id = deal.id`,
+  // Регистрации сделки — по индексу registration_deal_idx (project_id, deal_id); r — регистрация.
+  registration: sql`from registration r
+    where r.project_id = deal.project_id and r.deal_id = deal.id`,
+  // Основной контакт и организация сделки не в корзине — под именами своих таблиц: условия по их
+  // полям — те же выражения, что у фильтров контактов и организаций (FIELD_SQL ниже).
+  contact: sql`from contact
+    where contact.project_id = deal.project_id and contact.id = deal.primary_contact_id
+      and contact.deleted_at is null`,
+  organization: sql`from organization
+    where organization.project_id = deal.project_id and organization.id = deal.organization_id
+      and organization.deleted_at is null`,
 }
+
+/**
+ * Связанные записи, у которых «порожньо» — ни у одной записи нет значения, и сделка без записей
+ * тоже (тикет crm-filters/16): «Організація: … — порожньо» у сделки без организации, «Форма —
+ * порожньо» у сделки без регистраций. Остальные операторы — «есть запись, для которой верно».
+ * У задач и строк товаров «порожньо» — по-прежнему «есть запись с пустым значением» (тикет 03).
+ */
+const EMPTY_WITHOUT_ROWS: ReadonlySet<Related> = new Set(['registration', 'organization'])
 
 /** «Есть строка связанной записи `via`, для которой верно `condition`». */
 function relatedExists(via: Related, condition: RawBuilder<SqlBool>): RawBuilder<SqlBool> {
@@ -235,6 +263,22 @@ const FIELD_SQL: { [E in FilterEntity]: Record<string, FieldSql> } = {
     'product.quantity': { column: ref('dp.quantity'), cast: 'numeric', via: 'product' },
     'product.price': { column: ref('dp.unit_price'), cast: 'numeric', via: 'product' },
     'product.createdAt': { column: ref('dp.created_at'), cast: 'timestamptz', via: 'product' },
+    // Поля `contact.*` и `organization.*` — строки FIELD_SQL.contacts и FIELD_SQL.organizations
+    // в подзапросе по основному контакту и организации сделки (relatedRecordCondition).
+    'registration.registeredAt': {
+      column: ref('r.registered_at'),
+      cast: 'timestamptz',
+      via: 'registration',
+    },
+    'registration.form': { column: ref('r.form'), cast: 'text', via: 'registration' },
+    'registration.pageUrl': { column: ref('r.page_url'), cast: 'text', via: 'registration' },
+    'registration.utmSource': { column: ref('r.utm_source'), cast: 'text', via: 'registration' },
+    'registration.utmMedium': { column: ref('r.utm_medium'), cast: 'text', via: 'registration' },
+    'registration.utmCampaign': {
+      column: ref('r.utm_campaign'),
+      cast: 'text',
+      via: 'registration',
+    },
   },
   contacts: {
     name: {
@@ -278,9 +322,14 @@ export interface FilterViewer {
   /** Момент запроса для полей, зависящих от времени («Наступна задача»); нет — сейчас. */
   now?: Date
   /**
-   * Права роли и охват того, кто смотрит, для задач (tasks/scope.ts): тема и результат задачи
-   * сделки (`task.subject`, `task.result`) проверяются только по задачам в его охвате чтения.
-   * Нет — эти условия не находят ни одной задачи (остальные условия по задачам — по всем).
+   * Права роли и тот, кто смотрит (Viewer, roles/scope.ts). Из них построитель берёт два охвата
+   * чтения:
+   * - задач (tasks/scope.ts): тема и результат задачи сделки (`task.subject`, `task.result`)
+   *   проверяются только по задачам в этом охвате;
+   * - контактов (contacts/scope.ts, `permissions.scopes.contacts.read`): условия `contact.*`
+   *   смотрят основной контакт сделки, только если он в этом охвате (тикет crm-filters/16).
+   * Нет — эти условия не находят ни одной задачи и ни одного контакта (закрыто по умолчанию);
+   * остальные условия по задачам — по всем задачам.
    */
   tasks?: TaskScopeRole
 }
@@ -327,14 +376,78 @@ const RECORD_TABLE: Record<FilterEntity, RecordTable> = {
 
 const TRUE = sql<SqlBool>`true`
 
+// ---- Основной контакт и организация сделки (тикет crm-filters/16) ----------------------------
+//
+// `contact.<поле>` и `organization.<поле>` (и `….custom.<id>`) — поле списка контактов или
+// организаций, проверенное подзапросом по основному контакту (организации) сделки: те же
+// выражения FIELD_SQL и compileCustomCondition, но строка — контакт сделки, а не строка списка.
+// Участники сделки (deal_participant) не считаются. Условие отвечает «да/нет» про сделку, а
+// контакт вне охвата чтения контактов того, кто смотрит, не проверяется вовсе — ни одним
+// оператором, и «не …», и «порожньо» тоже: иначе перебор «ім'я починається з А, Б, …» по
+// счётчику списка восстановил бы имя или телефон «чужого клієнта» (решено без владельца,
+// подтвердить; ADR 0007, дополнение тикета 16). У организаций охвата нет.
+
+/** Список, чьи поля у связанной записи сделки. */
+const RELATED_LIST: Record<RelatedCustomRecord, 'contacts' | 'organizations'> = {
+  contact: 'contacts',
+  organization: 'organizations',
+}
+
+/** Связанная запись поля фильтра сделок `contact.…` / `organization.…`; иначе null. */
+function relatedRecordOf(field: string): RelatedCustomRecord | null {
+  return RELATED_CUSTOM_RECORDS.find((via) => field.startsWith(`${via}.`)) ?? null
+}
+
+/**
+ * Контакт строки `contact` — в охвате чтения контактов того, кто смотрит (contacts/scope.ts), и
+ * роль может смотреть контакты. Прав не передано (`viewer.tasks`) — ни одного контакта.
+ */
+function contactScopeSql(viewer: FilterViewer): RawBuilder<SqlBool> {
+  const role = viewer.tasks
+  if (!role || !can(role.permissions, 'contacts', 'view')) return sql<SqlBool>`false`
+  const eb = expressionBuilder<Database, 'contact'>()
+  const scope = contactScopePredicate(eb, role.permissions.scopes.contacts.read, role.viewer)
+  return sql<SqlBool>`${scope}`
+}
+
+/** Условие по полю основного контакта или организации сделки (`via`). */
+function relatedRecordCondition(
+  via: RelatedCustomRecord,
+  condition: FilterCondition,
+  viewer: FilterViewer,
+): RawBuilder<SqlBool> {
+  const inner = (op: FilterOperator) =>
+    compileCondition(
+      RELATED_LIST[via],
+      { ...condition, op, field: condition.field.slice(via.length + 1) },
+      {
+        ...viewer,
+        // Пользовательские поля этой записи — как поля самого списка.
+        custom: (viewer.custom ?? [])
+          .filter((field) => field.via === via)
+          .map(({ via: _via, ...field }) => field),
+      },
+    )
+  if (via === 'contact') {
+    const own = inner(condition.op)
+    return relatedExists('contact', sql<SqlBool>`(${contactScopeSql(viewer)} and ${own})`)
+  }
+  if (condition.op === 'empty' && EMPTY_WITHOUT_ROWS.has(via)) {
+    return sql<SqlBool>`(not ${relatedExists(via, inner('not_empty'))})`
+  }
+  return relatedExists(via, inner(condition.op))
+}
+
 function compileCondition(
   entity: FilterEntity,
   condition: FilterCondition,
   viewer: FilterViewer,
 ): RawBuilder<SqlBool> {
+  const via = entity === 'deals' ? relatedRecordOf(condition.field) : null
+  if (via) return relatedRecordCondition(via, condition, viewer)
   const ref = parseCustomRef(condition.field)
   if (ref) {
-    const custom = viewer.custom?.find((f) => f.id === ref.key)
+    const custom = viewer.custom?.find((f) => f.id === ref.key && f.via === undefined)
     // parseFilter с тем же каталогом пропускает только его поля и приводит ссылку к id.
     if (!custom) throw new Error(`поле фильтра ${condition.field} не из каталога`)
     return compileCustomCondition(RECORD_TABLE[entity], custom, condition, viewer.actorId, {
@@ -347,6 +460,10 @@ function compileCondition(
   // ошибка кода, а не запроса.
   if (!field) throw new Error(`поле фильтра ${entity}.${condition.field} не описано в SQL`)
   if ('lines' in field) return field.lines(condition)
+  if (field.via && condition.op === 'empty' && EMPTY_WITHOUT_ROWS.has(field.via)) {
+    const present = fieldCondition(entity, field, { ...condition, op: 'not_empty' }, viewer)
+    return sql<SqlBool>`(not ${relatedExists(field.via, present)})`
+  }
   const own = fieldCondition(entity, field, condition, viewer)
   if (!field.via) return own
   if (!('inTaskScope' in field && field.inTaskScope)) return relatedExists(field.via, own)
@@ -525,13 +642,22 @@ export function readFilterParam(
   return { ok: true, filter: parsed.filter }
 }
 
-/** Есть ли в фильтре значение «я» у поля-пользователя (системного или пользовательского). */
+/** Строка FIELD_SQL системного поля фильтра; у `contact.*`, `organization.*` — поля их списка. */
+function fieldSqlOf(entity: FilterEntity, field: string): FieldSql | undefined {
+  const via = entity === 'deals' ? relatedRecordOf(field) : null
+  return via ? FIELD_SQL[RELATED_LIST[via]][field.slice(via.length + 1)] : FIELD_SQL[entity][field]
+}
+
+/**
+ * Есть ли в фильтре значение «я» у поля-пользователя: системного или пользовательского, своего
+ * или основного контакта и организации сделки.
+ */
 function usesMe(entity: FilterEntity, node: FilterNode, custom: readonly CatalogField[]): boolean {
   if (isFilterGroup(node)) return groupParts(node).items.some((n) => usesMe(entity, n, custom))
-  const ref = parseCustomRef(node.field)
-  const field = ref ? undefined : FIELD_SQL[entity][node.field]
+  const ref = parseAnyCustomRef(node.field)
+  const field = ref ? undefined : fieldSqlOf(entity, node.field)
   const user = ref
-    ? custom.find((f) => f.id === ref.key)?.type === 'user'
+    ? customFieldOf(custom, node.field)?.type === 'user'
     : field !== undefined && 'user' in field && field.user === true
   const values: unknown[] = Array.isArray(node.value) ? node.value : [node.value]
   return user && values.includes('me')

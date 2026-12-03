@@ -44,6 +44,7 @@ import {
   customOperators,
   customSortable,
   findCustomField,
+  parseAnyCustomRef,
   parseCustomRef,
   readCustomValue,
 } from './custom.ts'
@@ -412,9 +413,11 @@ export function parseFilter(
     conditions += 1
     if (conditions > FILTER_LIMITS.conditions) return fail(path, 'слишком много условий')
     const { field, op } = value
-    const ref = typeof field === 'string' ? parseCustomRef(field) : null
+    const ref = typeof field === 'string' ? parseAnyCustomRef(field) : null
+    // Поля контакта и организации — только в фильтре сделок (тикет crm-filters/16).
+    if (ref?.via && entity !== 'deals') return fail(`${path}.field`, 'неизвестное поле')
     if (ref) {
-      const found = findCustomField(custom, ref.key)
+      const found = findCustomField(custom, ref.key, ref.via)
       if (!found) {
         error ??= {
           path: `${path}.field`,
@@ -427,7 +430,7 @@ export function parseFilter(
       if (typeof op !== 'string' || !customOperators(found.type, ref.part).includes(operator)) {
         return fail(`${path}.op`, 'оператор не подходит к полю')
       }
-      const canonical = customFieldKey(found.id, ref.part)
+      const canonical = customFieldKey(found.id, ref.part, ref.via)
       // Дата и начало или конец интервала дат принимают и относительную дату.
       const dated = found.type === 'date' || (found.type === 'date_range' && ref.part !== undefined)
       if (dated && RELATIVE_DATE_OPERATORS.includes(operator) && isPlainObject(value.value)) {
@@ -632,8 +635,8 @@ export function withoutUnavailable(
         if (removed === before || groupParts(child).items.length > 0) kept.push(child)
         continue
       }
-      const ref = parseCustomRef(item.field)
-      if (ref && !findCustomField(custom, ref.key)) removed += 1
+      const ref = parseAnyCustomRef(item.field)
+      if (ref && !findCustomField(custom, ref.key, ref.via)) removed += 1
       else kept.push(item)
     }
     return op === 'and' ? { and: kept } : { or: kept }
