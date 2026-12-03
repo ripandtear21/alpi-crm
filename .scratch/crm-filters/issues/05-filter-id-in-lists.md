@@ -3,8 +3,8 @@
 Type: task
 Status: open
 Risk: high
-Blocked by: 04
-Source: решения владельца 2026-12-03 (запрос на эпик crm-filters, пункты 2, 4); .scratch/crm-filters/spec.md («API», «Язык условий» — статус, «Решено без владельца — подтвердить»); .scratch/crm-api/issues/03-deal-requests-for-keys.md, 04-contacts-orgs-reference-for-keys.md
+Blocked by: 04, 13
+Source: решения владельца 2026-12-03 (запрос на эпик crm-filters, пункты 2, 4; решения спецификации подтверждены владельцем 2026-12-03); .scratch/crm-filters/spec.md («API», «Язык условий» — статус); после 13 — оба правят `apps/api/src/deals/board.ts`, `contacts/list.ts`, `organizations/list.ts`; .scratch/crm-api/issues/03-deal-requests-for-keys.md, 04-contacts-orgs-reference-for-keys.md
 
 ## Что сделать
 

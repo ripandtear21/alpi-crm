@@ -1,21 +1,21 @@
-# API /v1/filters: список, один фильтр, создание, изменение, удаление — сессией и ключом; «Обране»
+# API /v1/filters: список, один фильтр, создание, изменение, удаление — сессией и ключом; «Обране» и закреплённые
 
 Type: task
 Status: open
 Risk: high
 Blocked by: 01, 02
-Source: решения владельца 2026-12-03 (запрос на эпик crm-filters, пункты 1, 4); .scratch/crm-filters/spec.md («API», «Решено без владельца — подтвердить»); .scratch/crm-build/issues/03-automation-api-contract.md (общие правила /v1); .scratch/crm-deals/issues/12-lists-filters-bulk.md (видимость сохранённых фильтров)
+Source: решения владельца 2026-12-03 (запрос на эпик crm-filters, пункты 1, 4; ответ на вопросы спецификации 5 — закреплённые фильтры; решения спецификации подтверждены владельцем 2026-12-03); .scratch/crm-filters/spec.md («API»); .scratch/crm-build/issues/03-automation-api-contract.md (общие правила /v1); .scratch/crm-deals/issues/12-lists-filters-bulk.md (видимость сохранённых фильтров)
 
 ## Что сделать
 
 1. Перенести `apps/api/src/filters/saved.ts` в новый модуль `apps/api/src/saved-filters/` и описать маршруты OpenAPI (образец — `apps/api/src/deals/openapi.ts`: `listDealsRoute` 291, `getDealRoute` 311, `createDealRoute` 323, `patchDealRoute` 346):
-   - `GET /v1/filters?type=deals|contacts|organizations&q=` — видимые фильтры (встроенные первыми, затем по названию), до 500; у каждого `id`, `type`, `name`, `visibility`, `teamId`, владелец (`ownerId` | `apiKeyId` | `builtin`), `conditions`, `unavailableConditions`, `canEdit`, `favorite` (у сессии), `createdAt`, `updatedAt`;
+   - `GET /v1/filters?type=deals|contacts|organizations&q=` — видимые фильтры (встроенные первыми, затем по названию), до 500; у каждого `id`, `type`, `name`, `visibility`, `teamId`, владелец (`ownerId` | `apiKeyId` | `builtin`), `conditions`, `unavailableConditions`, `canEdit`, `favorite` и `pinned` (у сессии), `createdAt`, `updatedAt`; `type=tasks` — `422`, пока его не добавит тикет 17;
    - `GET /v1/filters/:id`; `POST /v1/filters`; `PATCH /v1/filters/:id` (название, условия, видимость, команда); `DELETE /v1/filters/:id` — по правилам `spec.md` («API»): кто видит, кто меняет и удаляет, встроенный — `403 BUILTIN_FILTER_READONLY`, невидимый — `404 FILTER_NOT_FOUND`;
    - все — `apiKeyRoute` (`apps/api/src/middleware/api-key.ts:51`), `Idempotency-Key` у `POST`/`PATCH`; ошибки RFC 9457 с `code` (`spec.md`, «Ошибки»).
 2. Ключ API: видит `project` и свои (`api_key_id`); создаёт `personal` — для себя, `project` — по `shared_filters` и охвату сделок «все» роли ключа; `team` — `422 NO_TEAM`. «Я» в условиях фильтра ключа — `400` (у ключа нет «я»).
-3. «Обране» — только сессия: `PUT|DELETE /v1/filters/:id/favorite`, `PUT|DELETE /v1/filter-favorites/users/:userId`, `PUT|DELETE /v1/filter-favorites/teams/:teamId`, `GET /v1/filter-favorites?type=` (фильтры, люди, команды по порядку `sort`). Человек в «Обране» — только из тех, кого смотрящий видит во «Власники» (охват чтения сделок, `GET /v1/deals/owners`).
+3. «Обране» — только сессия: `PUT|DELETE /v1/filters/:id/favorite`, `PUT|DELETE /v1/filter-favorites/users/:userId`, `PUT|DELETE /v1/filter-favorites/teams/:teamId`, `GET /v1/filter-favorites?type=` (фильтры, люди, команды по порядку `sort`). Человек в «Обране» — только из тех, кого смотрящий видит во «Власники» (охват чтения сделок, `GET /v1/deals/owners`). Закреплённые (таблица `filter_pin` тикета 01) — тоже только сессия: `PUT|DELETE /v1/filters/:id/pin`, порядок — `PUT /v1/filter-pins/order?type=` (список id); закрепить можно только видимый фильтр.
 4. Журнал: создание, изменение и удаление фильтра `team`/`project` и фильтра ключа — `recordInRequest` (`apps/api/src/audit/record.ts`) с автором. Событий нет (`spec.md`, «API»).
-5. Подключить `/filters` и `/filter-favorites` в `apps/api/src/app.ts` (рядом со строкой 173). `/v1/saved-filters` остаётся до тикета 08 и отвечает теми же обработчиками.
+5. Подключить `/filters`, `/filter-favorites` и `/filter-pins` в `apps/api/src/app.ts` (рядом со строкой 173). `/v1/saved-filters` остаётся до тикета 08 и отвечает теми же обработчиками.
 6. Экспортировать функцию «загрузить видимый фильтр по id для смотрящего (пользователь или ключ)» — ею пользуется тикет 05.
 
 ## Where in code
@@ -32,6 +32,7 @@ Source: решения владельца 2026-12-03 (запрос на эпик
 - [ ] Тест прав изменения: автор меняет и удаляет свой личный; общий — автор с `shared_filters` или администратор; тимлид не сохраняет `project` (`403`); встроенный — `403 BUILTIN_FILTER_READONLY` на `PATCH` и `DELETE`.
 - [ ] Тест ключом API: ключ видит `project` и свои, не видит `personal` и `team` пользователей; создаёт, меняет и удаляет свой; `project` — только с `shared_filters` и охватом «все»; условие с «я» — `400`; без права «смотреть» список сущности — `403`.
 - [ ] Тест «Обране»: звёздочка у фильтра, человека и команды; ключу — `403 API_KEY_NOT_ALLOWED`; человек вне охвата — `404`.
+- [ ] Тест закреплённых: закрепить, открепить, порядок; `pinned` в списке; чужой личный фильтр — `404`; ключу — `403 API_KEY_NOT_ALLOWED`; удалённый фильтр пропадает из закреплённых.
 - [ ] Тест изоляции: фильтр и «Обране» проекта A из контекста B — `404`, в списке нет.
 - [ ] Тест журнала: изменение общего фильтра пишет запись с автором-ключом или пользователем.
 - [ ] Тест красный на мутанте: если `GET /v1/filters/:id` не проверяет видимость, тест чужого личного фильтра падает (проверено один раз, результат в «Результат»).
