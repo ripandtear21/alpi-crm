@@ -9,7 +9,7 @@ Kind: pr · Epic: crm-filters · Ticket: 03 · PR: - · Language: ru
 
 ## 2. Строки связанной записи и «хотя бы одна»
 
-Code: `apps/api/src/filters/compile.ts:94-108` · key lines: 98, 102, 107
+Code: `apps/api/src/filters/compile.ts:105-119` · key lines: 109, 113, 118
 ```ts
 /** Строки связанной записи сделки строки `deal`: `from … where …` (дальше — `and …`). */
 const RELATED_ROWS: Record<Related, RawBuilder<unknown>> = {
@@ -31,11 +31,11 @@ function relatedExists(via: Related, condition: RawBuilder<SqlBool>): RawBuilder
 - Почему здесь: тикет называет `apps/api/src/filters/compile.ts`; правило «хотя бы одна запись, каждое условие — свой `exists`» записано в тикете (пункт 2) и в дополнении ADR 0007.
 - Без него: задачи из корзины попали бы в условия, а два условия `task.*` пришлось бы проверять на одной задаче — спецификация этого не требует.
 - Требование: [Что сделать](../issues/03-task-registration-product-conditions.md#что-сделать), пункты 2 и 4
-- Риски и пробелы test-ов: равенство `project_id` со сделкой дублирует row-level security; тест изоляции проверяет обе защиты вместе, а не каждую отдельно. Индекса задач по `(project_id, deal_id)` для всех задач нет — только частичный для невыполненных.
+- Риски и пробелы test-ов: равенство `project_id` со сделкой дублирует row-level security; тест изоляции проверяет обе защиты вместе, а не каждую отдельно. Задачи сделки читаются по индексу `task_deal_idx` (миграция 0041). Тест проверяет план запроса только при запрете последовательного чтения: таблицы теста малы.
 
 ## 3. Поле с префиксом проходит обычный путь, а потом заворачивается в `exists`
 
-Code: `apps/api/src/filters/compile.ts:320-327` · key lines: 324, 325, 326
+Code: `apps/api/src/filters/compile.ts:345-354` · key lines: 350, 351, 352, 353
 ```ts
   const field = FIELD_SQL[entity][condition.field]
   // parseFilter пропускает только поля из FILTER_FIELDS; расхождение каталога и этой таблицы —
@@ -43,18 +43,38 @@ Code: `apps/api/src/filters/compile.ts:320-327` · key lines: 324, 325, 326
   if (!field) throw new Error(`поле фильтра ${entity}.${condition.field} не описано в SQL`)
   if ('lines' in field) return field.lines(condition)
   const own = fieldCondition(entity, field, condition, viewer)
-  return field.via ? relatedExists(field.via, own) : own
+  if (!field.via) return own
+  if (!('inTaskScope' in field && field.inTaskScope)) return relatedExists(field.via, own)
+  return relatedExists(field.via, sql<SqlBool>`(${taskScopeSql(viewer)} and ${own})`)
 }
 ```
-- Что делает: условие по столбцу задачи (`t.type_id`, `t.done_at`, …) строится теми же ветками, что у полей самой сделки: текст, «я», «належить команді», даты и относительные даты. Затем оно уходит внутрь `exists`. Товар сделки (`lines`) строит своё условие целиком.
+- Что делает: условие по столбцу задачи (`t.type_id`, `t.done_at`, …) строится теми же ветками, что у полей самой сделки: текст, «я», «належить команді», даты и относительные даты. Затем оно уходит внутрь `exists`. У темы и результата задачи (`inTaskScope`) к нему добавляется охват задач того, кто смотрит (шаг 4). Товар сделки (`lines`) строит своё условие целиком.
 - Почему здесь: тикет требует операторы тикета 02 и относительные даты тикета 13 у новых полей; общий код ветвей уже был в `compileCondition`, теперь он в `fieldCondition`.
 - Без него: у полей задачи пришлось бы повторить разбор операторов, а «не …» и пустые значения разошлись бы с полями сделки.
 - Требование: [Что сделать](../issues/03-task-registration-product-conditions.md#что-сделать), пункт 2
 - Риски и пробелы test-ов: «не …» значит «есть задача, для которой не …», а не «нет задачи, для которой …» (тест «не Передзвонити»). Каждое поле задачи проверено на PostgreSQL хотя бы одним оператором, а не каждым.
 
-## 4. Сводные поля задач: следующая, последняя и счётчики
+## 4. Тема и результат задачи — только по задачам в охвате смотрящего
 
-Code: `apps/api/src/filters/compile.ts:186-202` · key lines: 190, 191, 197
+Code: `apps/api/src/filters/compile.ts:121-127` · key lines: 126
+```ts
+/**
+ * Задача `t` — в охвате чтения задач того, кто смотрит (tasks/scope.ts). Охват не передан —
+ * ни одной задачи: тема и результат задачи без охвата не проверяются вовсе.
+ */
+function taskScopeSql(viewer: FilterViewer): RawBuilder<SqlBool> {
+  return viewer.tasks ? taskReadPredicate(viewer.tasks, sql.ref('t.owner_id')) : sql<SqlBool>`false`
+}
+```
+- Что делает: для `task.subject` и `task.result` задача проверяется, только если она в охвате чтения задач того, кто смотрит. Предикат — тот же `taskReadPredicate`, что у списка задач. Охват приходит в построитель полем `FilterViewer.tasks`. Если его нет, условие не находит ни одной задачи.
+- Почему здесь: замечание линзы безопасности к PR и решение оркестратора волны (без владельца, подтвердить): тема чужой задачи восстанавливалась перебором «тема починається з …» по счётчику `/v1/deals/count`. Записано в дополнении ADR 0007.
+- Без него: менеджер с охватом «свои» узнавал бы тему и результат задачи коллеги на своей сделке (мутант без предиката — красный).
+- Требование: [Что сделать](../issues/03-task-registration-product-conditions.md#что-сделать), пункт 3
+- Риски и пробелы test-ов: `apps/api/src/deals/board.ts` (файл соседнего тикета волны) охват задач пока не передаёт. Поэтому в `/v1/deals` эти два условия пока не находят ничего, даже по своим задачам. Охват проверен тестом построителя, а API-тест проверяет только, что перебор не работает.
+
+## 5. Сводные поля задач: следующая, последняя и счётчики
+
+Code: `apps/api/src/filters/compile.ts:205-221` · key lines: 209, 210, 216
 ```ts
     nextTask: { computed: (viewer) => nextTaskStateSql(viewer.now ?? new Date()), cast: 'text' },
     // Начало следующей задачи — невыполненной не в корзине с самым ранним началом; подзапрос по
@@ -80,9 +100,9 @@ Code: `apps/api/src/filters/compile.ts:186-202` · key lines: 190, 191, 197
 - Требование: [Done when](../issues/03-task-registration-product-conditions.md#done-when), пункты 1 и 6
 - Риски и пробелы test-ов: `nextTaskDate` считается у сделок любого статуса, а метка `nextTask` — только у открытых; тикет этого не уточняет.
 
-## 5. Товар сделки — связь со строками товаров
+## 6. Товар сделки — связь со строками товаров
 
-Code: `apps/api/src/filters/compile.ts:134-155` · key lines: 145, 147
+Code: `apps/api/src/filters/compile.ts:153-174` · key lines: 164, 166
 ```ts
 function productCondition(condition: FilterCondition): RawBuilder<SqlBool> {
   const listed = Array.isArray(condition.value) ? condition.value : [condition.value]
@@ -113,7 +133,7 @@ function productCondition(condition: FilterCondition): RawBuilder<SqlBool> {
 - Требование: [Done when](../issues/03-task-registration-product-conditions.md#done-when), пункт 4
 - Риски и пробелы test-ов: архивный товар в строках сделки считается, как любой другой; тикет об архиве не говорит.
 
-## 6. «Час неактивності» — только у полей самой сделки
+## 7. «Час неактивності» — только у полей самой сделки
 
 Code: `packages/shared/src/filters/index.ts:438-447` · key lines: 443, 444
 ```ts
@@ -134,22 +154,23 @@ Code: `packages/shared/src/filters/index.ts:438-447` · key lines: 443, 444
 - Требование: [Что сделать](../issues/03-task-registration-product-conditions.md#что-сделать), пункт 5
 - Риски и пробелы test-ов: признак «поле связанной записи» — точка в имени поля; `custom.` разбирается раньше и сюда не доходит.
 
-## 7. Как проверено
+## 8. Как проверено
 
-- `pnpm vitest run apps/api/src/filters/related.test.ts` — exit 0 (7 тестов на PostgreSQL: сводные поля, полночь по Киеву, поля задачи, охват задач, товары, изоляция проектов).
+- `pnpm vitest run apps/api/src/filters/related.test.ts` — exit 0 (9 тестов на PostgreSQL: сводные поля, полночь по Киеву, поля задачи, охват задач, тема и результат по охвату, товары, индекс, изоляция проектов).
+- Тесты со списками миграций: `pnpm vitest run packages/db/src/project-isolation.test.ts packages/db/src/saved-filters.test.ts` — exit 0; `apps/api/src/trash/migration.test.ts`, `apps/api/src/notes/migration.test.ts`, `apps/api/src/history/undo/migration.test.ts`, `apps/api/src/task-types/task-types.test.ts` — exit 0.
 - `pnpm vitest run apps/api/src/filters/lists.test.ts packages/shared/src/filters/index.test.ts` — exit 0 (31 тест; тест параметризованного SQL обходит и новые поля).
 - `pnpm vitest run apps/api/src/filters/custom-fields.test.ts packages/shared/src/filters/custom.test.ts packages/shared/src/filters/relative.test.ts` — exit 0 (53 теста).
-- Мутанты, каждый красный: `nextTaskDate` без `t.done_at is null`, задачи из корзины не исключены, `lastTaskDate` по `min`, «немає серед» без отрицания.
+- Мутанты, каждый красный: `nextTaskDate` без `t.done_at is null`, задачи из корзины не исключены, `lastTaskDate` по `min`, «немає серед» без отрицания, тема и результат без охвата задач, «охват не передан» → все задачи, миграция 0041 без индекса.
 - `gate fast` — exit 0 (lint и typecheck).
 
 ## Проверить себя
 
 1. Почему «Задача: тип — не Передзвонити» находит сделку, где есть и «Передзвонити», и «Встреча», а «Товар — не START» сделку с START и PRO не находит?
    - Ответ: поля задачи идут через общую обёртку `exists` — «есть задача, для которой условие верно». У товара своё условие: `neq` и `not_in` — отрицание «есть строка с этим товаром».
-   - Строки: `apps/api/src/filters/compile.ts:324-326`, `apps/api/src/filters/compile.ts:144-147`
+   - Строки: `apps/api/src/filters/compile.ts:350-352`, `apps/api/src/filters/compile.ts:163-166`
 2. Почему сегодняшняя задача на день не попадает в «дата наступної задачі — раніше зараз»?
    - Ответ: для следующей задачи задача на день считается концом своего дня, как у метки следующей задачи. До полуночи она «сьогодні», а не «прострочена».
-   - Строки: `apps/api/src/filters/compile.ts:117`, `apps/api/src/filters/compile.ts:190-191`
-3. Почему менеджер с охватом задач «свои» находит свою сделку по теме чужой задачи и при этом не видит ни темы, ни id этой задачи?
-   - Ответ: подзапрос по задачам не применяет охват задач — условие отвечает только «да/нет» про сделку. Список сделок задачи не возвращает, а метка следующей задачи у задачи вне охвата отдаёт `hidden: true`.
-   - Строки: `apps/api/src/filters/compile.ts:94-98`
+   - Строки: `apps/api/src/filters/compile.ts:136`, `apps/api/src/filters/compile.ts:209-210`
+3. Почему менеджер с охватом задач «свои» находит свою сделку по ответственному чужой задачи, а по её теме — нет?
+   - Ответ: ответственный, даты и счётчики считаются по всем задачам сделки и отвечают только «да/нет». Тема и результат проверяются лишь по задачам в охвате задач смотрящего: иначе перебор по счётчику восстановил бы текст чужой задачи.
+   - Строки: `apps/api/src/filters/compile.ts:351-353`, `apps/api/src/filters/compile.ts:125-126`

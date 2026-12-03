@@ -37,6 +37,7 @@ Source: решения владельца 2026-12-03 (запрос на эпик
   - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/related.test.ts` exit 0 · mac - · 2d70cabd2e79674991e9c2144902a0d5341b32ce
 - [ ] Тест: задача вне охвата задач смотрящего учитывается в условии, но ни тема, ни id задачи в ответ списка не попадают.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/related.test.ts` exit 0 · mac - · 2d70cabd2e79674991e9c2144902a0d5341b32ce
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/related.test.ts` exit 0 · mac - · 1c779a1
 - [ ] Тест товаров: «Пакет — START», «не START», «без товарів», «Товар: кількість > 1».
   - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/related.test.ts` exit 0 · mac - · 2d70cabd2e79674991e9c2144902a0d5341b32ce
 - [ ] Тест изоляции: условие по задачам и товарам не видит строк другого проекта (запрос в контексте B с id сделки A — пусто).
