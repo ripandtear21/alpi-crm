@@ -1,7 +1,8 @@
 # Нестабильные тесты: гонка в catch-up вебхуков и необработанный ECONNREFUSED 127.0.0.1:3000
 
 Type: task
-Status: claimed 2026-12-03T17:37Z
+Status: claimed 2026-12-03T15:12Z
+Branch: crm-filters/26
 Risk: high
 Blocked by: —
 Source: слова владельца 2026-12-03: «Заодно сделай тикет на нестабильные тесты (гонка в webhook-endpoints/catch-up.test.ts; необработанный ECONNREFUSED 127.0.0.1:3000 в run 47084604591, из-за которого verify краснеет при всех зелёных тестах)»; логи первых попыток CI-запусков 47084604591, 47092208602, 47107948521, 47070878387 (`gh run view <id> --attempt 1 --log-failed`); волна 2 эпика (см. spec.md, «Волны»)

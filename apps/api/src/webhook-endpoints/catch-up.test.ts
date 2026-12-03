@@ -6,7 +6,7 @@ import { sql } from 'kysely'
 import { Webhook } from 'standardwebhooks'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp } from '../app.ts'
-import type { WebhookDeliveryOptions } from '../events/deliver.ts'
+import { deliverWebhook, type WebhookDeliveryOptions } from '../events/deliver.ts'
 import { fanoutEvent } from '../events/fanout.ts'
 import { WEBHOOK_FANOUT_QUEUE } from '../events/queue.ts'
 import { type Jobs, startJobs } from '../jobs/jobs.ts'
@@ -43,6 +43,7 @@ describe('догнать события с даты', () => {
   let projectB: string
   let server: Server
   let base: string
+  let webhooks: WebhookDeliveryOptions
   const received: Received[] = []
 
   beforeAll(async () => {
@@ -63,7 +64,7 @@ describe('догнать события с даты', () => {
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
 
     h = await startApiHarness('alpi_test_webhook_catch_up')
-    const webhooks: WebhookDeliveryOptions = {
+    webhooks = {
       secretKey: randomBytes(32),
       allowInsecureUrls: true,
       timeoutMs: 2000,
@@ -572,5 +573,68 @@ describe('догнать события с даты', () => {
     expect((await deliveries(target.endpoint.id)).map((row) => row.event_id).sort()).toEqual(
       [failed, fresh].sort(),
     )
+  })
+
+  it('«догнать» держит вебхук, а доставщик записывает успех доставки этого вебхука — оба доходят до конца, взаимоблокировки нет', async () => {
+    const target = await endpoint('/deliver-lock')
+    await createdAgo(target.endpoint.id, DAY_MS)
+    const since = new Date(Date.now() - DAY_MS / 2)
+    const failed = await event('contact.created')
+    await delivery(projectA, target.endpoint.id, failed, 'failed')
+    const sending = await event('contact.created')
+    await delivery(projectA, target.endpoint.id, sending, 'pending')
+    const { id: deliveryId } = await h.owner
+      .selectFrom('webhook_delivery')
+      .select('id')
+      .where('event_id', '=', sending)
+      .executeTakeFirstOrThrow()
+
+    // Порядок встречных транзакций задан, а не случаен (CI-запуск 47070878387, 500 и 40P01):
+    // 1. Доставка `failed` заблокирована отдельной транзакцией: «догнать» берёт строку вебхука
+    //    своим замком и встаёт на возврате этой доставки в pending.
+    // 2. Доставщик отправляет `sending` (вне транзакции) и записывает итог. Пока он не берёт
+    //    строку вебхука до изменения доставки, он меняет доставку и встаёт на строке вебхука,
+    //    которую держит «догнать».
+    // 3. Замок `failed` отпущен: «догнать» вставляет пары «событие × вебхук» и на паре `sending`
+    //    ждёт доставщика, а доставщик ждёт «догнать» — 40P01, один из двух обрывается.
+    const run = await h.owner.transaction().execute(async (trx) => {
+      await trx
+        .selectFrom('webhook_delivery')
+        .select('id')
+        .where('event_id', '=', failed)
+        .forUpdate()
+        .execute()
+      const caughtUp = catchUp(target.endpoint.id, since)
+      await waitsForLock('update "webhook_delivery"')
+      let deliverDone = false
+      const delivered = deliverWebhook(h.appDb, webhooks, {
+        data: { projectId: projectA, deliveryId },
+        retryCount: 0,
+        retryLimit: 2,
+        retryDelay: 1,
+        retryBackoff: false,
+      })
+      delivered.then(
+        () => (deliverDone = true),
+        () => (deliverDone = true),
+      )
+      // Доставщик дошёл до строки вебхука (любым запросом к ней) и ждёт «догнать».
+      const deliverWaited = await waitsForLock('%"webhook_endpoint"', () => deliverDone)
+      return { caughtUp, delivered, deliverWaited }
+    })
+    const [delivered, response] = await Promise.allSettled([run.delivered, run.caughtUp])
+
+    expect(run.deliverWaited).toBe(true)
+    expect(delivered).toEqual({ status: 'fulfilled', value: undefined })
+    expect(response.status).toBe('fulfilled')
+    // «Догнать» вернул в pending неудачную; доставка `sending` уже была — её он пропустил.
+    expect(await queued((response as PromiseFulfilledResult<Response>).value)).toBe(1)
+    expect(idsSentTo('/deliver-lock')).toContain(sending)
+    const states = await deliveries(target.endpoint.id)
+    expect(states.find((row) => row.event_id === sending)).toEqual({
+      event_id: sending,
+      state: 'succeeded',
+      attempts: 1,
+    })
   })
 })
