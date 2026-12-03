@@ -145,3 +145,25 @@ Code: `apps/api/src/cli/pipedrive-filters.ts:127-133` · key lines: 128, 131, 13
 3. Фильтр сделок ни разу не использовался. Попадёт ли он в выгрузку без `--only`, и где его видно?
    - Ответ: не попадёт: `parseLastUsed(null)` даёт `null`, а выбор берёт только число не раньше `since`; в сводке он посчитан в «ни разу».
    - Строки: `apps/api/src/pipedrive-filters/export.ts:104-106`
+
+## 9. Что нашёл review и что осталось
+
+> VERIFIED
+> Noted: [low] apps/api/src/cli/pipedrive-filters.ts:25 — подсказка USAGE печатает `pnpm pipedrive-filters export …`, из корня репозитория такой команды нет; [low] apps/api/src/cli/pipedrive-filters.ts:131 — файл выгрузки не проходит redact (сейчас Pipedrive токен в теле не отдаёт, утечки нет).
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 73124
+>
+> - Утверждение 7: ручной пункт 5 (выгрузка настоящего Pipedrive) остаётся `[ ]`, в «Результат» записано «не проверено: нужен токен владельца».
+> Не проверено:
+
+Code: `apps/api/src/cli/pipedrive-filters.ts:25-25` · key lines: 25
+
+```ts
+const USAGE = `Использование: PIPEDRIVE_API_TOKEN=… pnpm pipedrive-filters export --out <файл>${EXPORT_FILE_SUFFIX} [--used-within-days ${DEFAULT_USED_WITHIN_DAYS}] [--only <файл со списком id>]`
+```
+
+Code: `apps/api/src/cli/pipedrive-filters.ts:131-131` · key lines: 131
+
+```ts
+    await writeFile(file, `${JSON.stringify(result, null, 2)}\n`, { mode: 0o600 })
+```

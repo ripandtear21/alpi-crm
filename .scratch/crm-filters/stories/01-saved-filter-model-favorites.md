@@ -144,3 +144,18 @@ export async function down(db: Kysely<unknown>): Promise<void> {
 3. Что происходит с фильтром ключа и фильтром задач при откате миграции и почему?
    - Ответ: они удаляются до возврата `owner_id not null` и старого списка сущностей: схема 0014 не вмещает фильтр без пользователя-владельца и сущность `tasks`.
    - Строки: `packages/db/migrations/0039_saved_filter_model.ts:180-182`
+
+## 9. Что нашёл review и что осталось
+
+> VERIFIED
+> Noted: [low] .scratch/crm-filters/stories/01-saved-filter-model-favorites.md:3 — в заголовке Code story `PR: -` вместо #132; строки evidence ссылаются на b5f338c, после rebase патч совпадает с 2a95e7e (patch-id одинаковый).
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 78479
+>
+> Не проверено: полный `pnpm test` локально я не запускал. Поэтому слова про 3 тайм-аута под нагрузкой (утверждение 8) не проверены. Полный прогон покрывает CI, задание `verify и build` — pass.
+
+Code: `.scratch/crm-filters/stories/01-saved-filter-model-favorites.md:3-3` · key lines: 3
+
+```md
+Kind: pr · Epic: crm-filters · Ticket: 01 · PR: - · Language: ru
+```

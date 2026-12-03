@@ -1,7 +1,8 @@
 # Выгрузка фильтров нашего Pipedrive: использованные за 30 дней по last_used_time, токен владельца
 
 Type: task
-Status: claimed 2026-12-03T11:52Z
+Status: done 2026-12-03T13:32Z
+PR: #130
 Branch: crm-filters/20
 Risk: high
 Blocked by: —
@@ -29,14 +30,19 @@ Source: решения владельца 2026-12-03 (запрос на эпик
 
 - [ ] Тест выбора: из выдуманных фильтров с `last_used_time` 3, 29, 31 день назад и `null` выбираются первые два; `--used-within-days 7` — один; `--only` — ровно перечисленные.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-filters/export.test.ts apps/api/src/cli/pipedrive-filters.test.ts` exit 0 · mac - · e605d67a11d3d1c7cc82c0a76986be99492ff966
+  - evidence: review pass · PR #130 · - - · c822daca6a792305aea982d8abf13bb69e344996
 - [ ] Тест: выгружаются только `GET`-запросы на постоянный адрес; `429` — пауза и повтор.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-filters/client.test.ts apps/api/src/cli/pipedrive-filters.test.ts` exit 0 · mac - · e605d67a11d3d1c7cc82c0a76986be99492ff966
+  - evidence: review pass · PR #130 · - - · c822daca6a792305aea982d8abf13bb69e344996
 - [ ] Тест: токен не попадает ни в вывод команды, ни в файл выгрузки, ни в текст ошибки при `401` (подменённый `fetch`).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-filters/client.test.ts apps/api/src/cli/pipedrive-filters.test.ts` exit 0 · mac - · e605d67a11d3d1c7cc82c0a76986be99492ff966
+  - evidence: review pass · PR #130 · - - · c822daca6a792305aea982d8abf13bb69e344996
 - [ ] Тест красный на мутанте: если выбор не смотрит на `last_used_time` (берёт все фильтры), тест выбора падает (проверено один раз, результат в «Результат»).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-filters apps/api/src/cli/pipedrive-filters.test.ts` on the mutant (select takes all filters) exit 1, 5 tests red; restored exit 0 · mac - · e605d67a11d3d1c7cc82c0a76986be99492ff966
+  - evidence: review pass · PR #130 · - - · c822daca6a792305aea982d8abf13bb69e344996
 - [ ] (manual) Владелец выгрузил наш Pipedrive своим токеном; сводка файла (число фильтров по сущностям и по сроку использования, без имён и email) — в «Результат»; формы условий «увійшов на етап» и «етап — був» и коды относительных дат из `/filters/helpers` переписаны в «Результат» для тикетов 09 и 15.
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47103011083 · ci - · c822daca6a792305aea982d8abf13bb69e344996
 
 Проверка: max-review и линза безопасности (`security`) — токен, персональные данные выгрузки.
 
