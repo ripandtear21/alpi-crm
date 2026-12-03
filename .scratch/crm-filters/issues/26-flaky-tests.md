@@ -69,6 +69,7 @@ PostgreSQL обрывает «догнать», и API отвечает 500. И�
 - [ ] Таймаут `seed.test.ts` на 360 с: причина найдена и исправлена (`pnpm vitest run apps/api/src/cli/seed.test.ts` локально 3 раза с кодом 0; повторные прогоны — циклом в CI, ссылка на запуск), либо в «Результат» записано, что видно (диагностика `pg_stat_activity` или предел циклов в `drain.ts`), и вынесен отдельный тикет.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/cli/seed.test.ts` exit 0 три раза (21 тест, около 33 с) · mac - · a89b4ec04c341ec2ac872cbd34d9b5052c0db328
   - evidence: test-run pass · `pnpm vitest run apps/api/src/cli/seed.test.ts` exit 0 три раза после доработки; в «Результат» записано, что видно, причина вынесена в crm-filters/27 · mac - · f60aded
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/cli/seed.test.ts apps/api/src/seed/drain.test.ts` exit 0 (23 теста) после узкого раунда: повтор не останавливает очередь, свежие 450 задач выполнены, повтор один раз за проход; мутанты красные · mac - · 30e71ed
 - [ ] CI PR зелёный с первой попытки на последнем коммите (ссылка на запуск).
 
 ## Результат
