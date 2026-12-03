@@ -1,7 +1,8 @@
 # Окно «Запланувати наступну задачу» и подсказка после выигрыша
 
 Type: task
-Status: claimed 2026-12-03T05:11Z
+Status: done 2026-12-03T05:50Z
+PR: #117
 Branch: crm-tasks/08
 Blocked by: 05, 06, 07
 Source: .scratch/crm-build/issues/09-tasks-epic-scope.md (Ответы владельца (2026-12-02), пункты 7, 10); .scratch/crm-tasks/spec.md («Решено без владельца — подтвердить»); docs/research/our-pipedrive.md (раздел 3: окно после закрытия задачи, «Задача» через 3 месяца после выигрыша)
@@ -24,15 +25,20 @@ Source: .scratch/crm-build/issues/09-tasks-epic-scope.md (Ответы влад�
 
 - [ ] Тест: «виконано» у задачи сделки открывает окно с подставленными сделкой, типом, ответственным и датой следующего рабочего дня; «Пропустити» ничего не создаёт.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/task-form/next-task-prompt.test.tsx` exit 0 · mac - · ad4782d5e1b00cc73e209d19b499b86756ab339b
+  - evidence: review pass · PR #117 · - - · be375f175bcd53023c13a2ddc656d1eff5ca871f
 - [ ] Тест: «виконано» из «Фокуса» и из всплывающего окна метки тоже открывает окно.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/task-form/next-task-prompt.test.tsx apps/web/src/routes/deals/$dealId/deal-card-page.test.tsx` exit 0 · mac - · ad4782d5e1b00cc73e209d19b499b86756ab339b
+  - evidence: review pass · PR #117 · - - · be375f175bcd53023c13a2ddc656d1eff5ca871f
 - [ ] Тест: выигрыш сделки показывает подсказку; «Запланувати» отправляет задачу типа «Задача» на +3 месяца без времени; «Ні» — запроса нет.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/$dealId/deal-card-page.test.tsx` exit 0 · mac - · ad4782d5e1b00cc73e209d19b499b86756ab339b
+  - evidence: review pass · PR #117 · - - · be375f175bcd53023c13a2ddc656d1eff5ca871f
 - [ ] Тест красный на мутанте: если подсказка после выигрыша создаёт задачу сама, без «Запланувати» (ADR 0003: задача сама не создаётся), тест «Ні — запроса нет» падает (проверено один раз, результат в «Результат»).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/$dealId/deal-card-page.test.tsx -t Ні` exit 1 on the auto-create mutant, exit 0 restored · mac - · ad4782d5e1b00cc73e209d19b499b86756ab339b
+  - evidence: review pass · PR #117 · - - · be375f175bcd53023c13a2ddc656d1eff5ca871f
 - [ ] `pnpm verify` зелёный.
   - evidence: test-run pass · `pnpm verify` exit 0 · mac - · ad4782d5e1b00cc73e209d19b499b86756ab339b
   - evidence: gate pass · `gate fast` exit 0 · mac - · ad4782d5e1b00cc73e209d19b499b86756ab339b
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47042500603 · ci - · be375f175bcd53023c13a2ddc656d1eff5ca871f
 
 ## Результат
 
