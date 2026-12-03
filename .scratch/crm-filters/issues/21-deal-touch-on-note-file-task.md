@@ -14,6 +14,7 @@ Source: ответ владельца 2026-12-03 на «Решено без вл
    - `after insert on note` — у строки задан `deal_id` (`packages/db/migrations/0012_notes_files.ts:22-35`);
    - `after insert on file` — у строки задан `deal_id`;
    - `after update of done_at on task` — `old.done_at is null` и `new.done_at is not null`, у задачи задан `deal_id` (`packages/db/migrations/0036_tasks.ts:127`).
+   **Уточнено при реализации (ранняя проверка 2026-12-03):** триггеры — уровня оператора с таблицами переходов (`for each statement`, `referencing … table`), а на `task` — `after update on task` без списка столбцов: PostgreSQL не допускает таблицы переходов вместе со списком столбцов, условие `done_at` проверяет функция. Строчный триггер не годится: массовое «виконано» (`apps/api/src/tasks/bulk.ts`) одним UPDATE меняет задачи разных сделок и брал бы сделки в порядке обхода строк — два встречных массовых действия сцеплялись бы (40P01, ответ 500). Функция блокирует сделки по порядку id в режиме `for no key update` (с `for key share` проверки внешнего ключа он не конфликтует) и не берёт блокировок, если подходящих строк нет. По той же причине `entityFor` (`apps/api/src/timeline/entity.ts`) берёт сделку перед записью заметки или файла `for no key update`, а не `for share`: две записи к одной сделке под `for share` сцеплялись бы в триггере.
    Триггер, а не код маршрутов: заметки, файлы и выполнение задач пишутся из нескольких мест (`apps/api/src/notes/notes.ts:175`, `apps/api/src/files/files.ts:230`, `apps/api/src/tasks/tasks.ts:373`, массовое выполнение — `apps/api/src/tasks/bulk.ts:103`), а триггер ловит все пути, как `deal_stage_live` (`packages/db/migrations/0010_deals.ts:237`).
 2. Функция работает с правами вызывающего (без `security definer`): у роли приложения уже есть `update` столбца `updated_at` сделки (`DEAL_UPDATABLE`, `0010_deals.ts:278`), RLS `project_isolation` действует. Обновление только `updated_at` не задевает триггеры `before update of stage_id, status, deleted_at` и `lost_reason_id`.
 3. Не сбрасывают счётчик: правка и удаление заметки, удаление файла, снятие отметки «выполнена», создание и правка невыполненной задачи (в Pipedrive запланированная активность гниение не останавливает), заметка и файл контакта или организации.
@@ -26,6 +27,7 @@ Source: ответ владельца 2026-12-03 на «Решено без вл
 - `packages/db/migrations/00NN_deal_touch.ts` — новое
 - `apps/api/src/deals/updated-at-touch.test.ts` — новое (через маршруты заметок, файлов и задач на embedded PostgreSQL)
 - `docs/adr/0003-crm-ne-menyaet-sdelki-sama.md` — дополнение
+- `apps/api/src/timeline/entity.ts` — режим блокировки сделки в `entityFor` (`for no key update` вместо `for share`; добавлено с согласия оркестратора 2026-12-03, ранняя проверка)
 
 ## Done when
 

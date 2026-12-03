@@ -94,11 +94,14 @@ export async function entityFor(
   const { permissions } = c.get('access')
   if (type === 'deal') {
     const scope = permissions.scopes.deals
-    // Слитая сделка скрыта (тикет crm-intake/02). Для изменения строка блокируется FOR SHARE
-    // до конца транзакции, как контакт в deals.ts (liveContact): одновременное слияние
-    // (FOR UPDATE обеих сделок) переносит только то, что нашло при планировании, — заметка или
-    // файл, добавленные к второй сделке во время слияния, ждут его и потом получают 404, а не
-    // остаются у скрытой сделки.
+    // Слитая сделка скрыта (тикет crm-intake/02). Для изменения строка блокируется FOR NO KEY
+    // UPDATE до конца транзакции. Одновременное слияние (FOR UPDATE обеих сделок) переносит
+    // только то, что нашло при планировании, — заметка или файл, добавленные к второй сделке во
+    // время слияния, ждут его и потом получают 404, а не остаются у скрытой сделки. Режим не
+    // FOR SHARE: новая заметка или файл сделки сдвигает её updated_at триггером deal_touch
+    // (тикет crm-filters/21, миграция 0040), которому нужна та же FOR NO KEY UPDATE. Две
+    // записи к одной сделке под FOR SHARE обе ждали бы её друг у друга (40P01); так вторая ждёт
+    // первую. Цена — правка и удаление заметок и файлов одной сделки идут по очереди.
     const query = db
       .selectFrom('deal')
       .select('owner_id')
@@ -106,7 +109,7 @@ export async function entityFor(
       .where('deleted_at', 'is', null)
       .where('merged_into_id', 'is', null)
       .where(dealInScope(sql.ref('deal.owner_id'), scope.read, viewer))
-    const row = await (lock ? query.forShare() : query).executeTakeFirst()
+    const row = await (lock ? query.forNoKeyUpdate() : query).executeTakeFirst()
     if (!row) return notFound
     if (need === 'write' && !ownerAllowed(row.owner_id, scope.write, viewer)) {
       return refuse(403, 'PERMISSION_DENIED')

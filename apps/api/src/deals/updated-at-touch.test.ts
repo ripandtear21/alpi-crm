@@ -3,7 +3,8 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { createMigrator, migrateToLatest, withProject } from '@alpi/db'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { type RawBuilder, sql } from 'kysely'
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { createApp } from '../app.ts'
 import type { FileView } from '../files/files.ts'
 import type { NoteView } from '../notes/notes.ts'
@@ -276,10 +277,16 @@ describe('заметка, файл и выполненная задача сдв
       expect(await updatedAt(deal)).toBe(OLD)
     })
 
-    it('выполненная задача без сделки', async () => {
+    it('выполненная задача без сделки — и та, что раньше была у сделки', async () => {
+      // Задачу сняли со сделки до выполнения: её выполнение — уже не активность этой сделки.
       const { deal } = await createDeal()
-      const task = await createTask(null)
+      const task = await createTask(deal)
+      await json(await call('PATCH', `/v1/tasks/${task}`, { dealId: null }), 200)
+      await makeOld(deal)
       await json(await call('POST', `/v1/tasks/${task}/complete`, {}), 200)
+      expect(await updatedAt(deal)).toBe(OLD)
+      const loose = await createTask(null)
+      await json(await call('POST', `/v1/tasks/${loose}/complete`, {}), 200)
       expect(await updatedAt(deal)).toBe(OLD)
     })
 
@@ -292,6 +299,114 @@ describe('заметка, файл и выполненная задача сдв
         .execute()
       await insertNote(projectA, { project_id: projectA, deal_id: deal })
       expect(await storedUpdatedAt(deal)).toBe(OLD)
+    })
+  })
+
+  // Порядок и режим блокировок сделки (по образцу merge/lock-order.test.ts). Служебная
+  // транзакция держит сделки, пока запросы API не встанут на них внутри триггера, уже взяв свои
+  // блокировки; потом отпускает — запросы идут дальше одновременно. Сцепление (40P01) — 500.
+  describe('параллельные вызовы', () => {
+    const heldLocks: Array<{ release(): Promise<void> }> = []
+
+    // Упавшая проверка не должна оставить служебную транзакцию открытой: иначе ждущие запросы
+    // и остановка базы в afterAll висят до таймаута хука.
+    afterEach(async () => {
+      await Promise.all(heldLocks.splice(0).map((held) => held.release()))
+    })
+
+    /** Сколько запросов к базе сейчас ждут блокировку. */
+    async function lockWaiters(): Promise<number> {
+      const { rows } = await sql<{ n: string }>`
+        select count(*) as n from pg_stat_activity
+        where datname = current_database() and wait_event_type = 'Lock'
+      `.execute(h.owner)
+      return Number(rows[0]?.n ?? 0)
+    }
+
+    async function waitForWaiters(n: number, what: string) {
+      for (let i = 0; i < 500; i++) {
+        if ((await lockWaiters()) >= n) return
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      throw new Error(`не дождались ${n} ожидающих блокировку: ${what}`)
+    }
+
+    /** Служебная транзакция держит блокировку `lock`, пока не вызван `release`. */
+    async function holdLock(lock: RawBuilder<unknown>) {
+      let release = () => {}
+      const released = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      let locked = () => {}
+      const isLocked = new Promise<void>((resolve) => {
+        locked = resolve
+      })
+      const done = h.owner.transaction().execute(async (trx) => {
+        await lock.execute(trx)
+        locked()
+        await released
+      })
+      await isLocked
+      const held = {
+        async release() {
+          release()
+          await done
+        },
+      }
+      heldLocks.push(held)
+      return held
+    }
+
+    it('две заметки к одной сделке одновременно — без 500', async () => {
+      // Каждая вставка уже держит на сделке for key share (внешний ключ) и ждёт её в триггере.
+      const { deal } = await createDeal()
+      const held = await holdLock(sql`select id from deal where id = ${deal} for no key update`)
+      const first = call('POST', `/v1/deals/${deal}/notes`, { text: 'Перша' })
+      const second = call('POST', `/v1/deals/${deal}/notes`, { text: 'Друга' })
+      await waitForWaiters(2, 'обе заметки ждут сделку')
+      await held.release()
+      const statuses = (await Promise.all([first, second])).map((res) => res.status)
+      expect(statuses).toEqual([201, 201])
+      expect((await updatedAt(deal)) > OLD).toBe(true)
+    })
+
+    it('две вставки заметок к одной сделке ролью приложения мимо API — обе проходят', async () => {
+      // Без блокировки сделки в маршруте: каждая вставка держит на сделке только for key share
+      // (внешний ключ) и ждёт её в триггере. Режим блокировки триггера — for no key update,
+      // который с for key share не конфликтует; for update сцепил бы их (40P01).
+      const { deal } = await createDeal()
+      const held = await holdLock(sql`select id from deal where id = ${deal} for no key update`)
+      const inserts = [1, 2].map(() =>
+        insertNote(projectA, { project_id: projectA, deal_id: deal }).then(
+          () => 'ok',
+          (error: unknown) => String(error),
+        ),
+      )
+      await waitForWaiters(2, 'обе вставки ждут сделку в триггере')
+      await held.release()
+      expect(await Promise.all(inserts)).toEqual(['ok', 'ok'])
+      expect((await updatedAt(deal)) > OLD).toBe(true)
+    })
+
+    it('два массовых «виконано» с задачами одних и тех же сделок в обратном порядке — без 500', async () => {
+      // Задачи созданы так, что первое действие встречает сделку x раньше y, второе — наоборот.
+      const x = await createDeal()
+      const y = await createDeal()
+      const one = [await createTask(x.deal), await createTask(y.deal)]
+      const two = [await createTask(y.deal), await createTask(x.deal)]
+      await makeOld(x.deal)
+      await makeOld(y.deal)
+      const held = await holdLock(
+        sql`select id from deal where id in (${x.deal}, ${y.deal}) order by id for no key update`,
+      )
+      const first = call('POST', '/v1/tasks/bulk', { ids: one, action: 'complete' })
+      const second = call('POST', '/v1/tasks/bulk', { ids: two, action: 'complete' })
+      await waitForWaiters(2, 'оба действия ждут сделки')
+      await held.release()
+      const statuses = (await Promise.all([first, second])).map((res) => res.status)
+      expect(statuses).toEqual([200, 200])
+      expect((await updatedAt(x.deal)) > OLD).toBe(true)
+      expect((await updatedAt(y.deal)) > OLD).toBe(true)
     })
   })
 
