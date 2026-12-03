@@ -37,7 +37,7 @@ import { ContactsListPage } from './routes/contacts/contacts-list-page.tsx'
 import { createDealCardApi, type DealCardApi } from './routes/deals/$dealId/deal-card-api.ts'
 import { DealCardPage } from './routes/deals/$dealId/deal-card-page.tsx'
 import { createDealsApi, type DealsApi } from './routes/deals/deals-api.ts'
-import { KanbanPage } from './routes/deals/kanban-page.tsx'
+import { KanbanPage, type KanbanSearch } from './routes/deals/kanban-page.tsx'
 import { DealsListPage, type DealsListSearch } from './routes/deals/list/deals-list-page.tsx'
 import { createListsApi, type ListsApi } from './routes/deals/list/lists-api.ts'
 import { createDuplicatesApi, type DuplicatesApi } from './routes/duplicates/duplicates-api.ts'
@@ -288,24 +288,44 @@ const indexRoute = createRoute({
   component: HomePage,
 })
 
+/** Строковый параметр адреса: всё остальное отбрасывается. */
+function stringParam(search: Record<string, unknown>, name: string): Record<string, string> {
+  const value = search[name]
+  return typeof value === 'string' ? { [name]: value } : {}
+}
+
+/**
+ * Параметр `filter` (JSON условий): роутер сам разбирает JSON в адресе и отдаёт фильтр объектом
+ * (ссылка канбана «Список») или строкой (адрес, записанный самим экраном) — вернём вид строки.
+ */
+function filterParam(search: Record<string, unknown>): { filter?: string } {
+  const { filter } = search
+  if (typeof filter === 'string') return { filter }
+  return typeof filter === 'object' && filter !== null ? { filter: JSON.stringify(filter) } : {}
+}
+
 // Разделы левого меню; у кого ещё нет экрана — временная страница-заглушка.
 const dealsRoute = createRoute({
   getParentRoute: () => projectRoute,
   path: 'deals',
-  // Воронка канбана — в адресе: ссылка открывает ту же воронку.
-  validateSearch: (search: Record<string, unknown>): { pipeline?: string } =>
-    typeof search.pipeline === 'string' ? { pipeline: search.pipeline } : {},
+  // Воронка, фильтр и ответственный канбана — в адресе: ссылка и возврат из карточки сделки
+  // открывают тот же вид (тикеты crm-deals/15, crm-filters/12).
+  validateSearch: (search: Record<string, unknown>): KanbanSearch => ({
+    ...stringParam(search, 'pipeline'),
+    ...filterParam(search),
+    ...stringParam(search, 'owner'),
+  }),
   component: function DealsRoute() {
     const { deals, session, queryClient } = dealsRoute.useRouteContext()
-    const { pipeline } = dealsRoute.useSearch()
+    const search = dealsRoute.useSearch()
     const navigate = dealsRoute.useNavigate()
     return (
       <KanbanPage
         api={deals}
         userId={session.user.id}
         queryClient={queryClient}
-        pipelineId={pipeline}
-        onPipelineChange={(id) => void navigate({ search: { pipeline: id }, replace: true })}
+        search={search}
+        onSearchChange={(next) => void navigate({ search: next, replace: true })}
       />
     )
   },
@@ -316,24 +336,23 @@ const dealsListRoute = createRoute({
   getParentRoute: () => projectRoute,
   path: 'deals/list',
   validateSearch: (search: Record<string, unknown>): DealsListSearch => ({
-    ...(typeof search.pipeline === 'string' ? { pipeline: search.pipeline } : {}),
-    ...(typeof search.stage === 'string' ? { stage: search.stage } : {}),
-    // Роутер сам разбирает JSON в адресе: фильтр приходит объектом — вернём ему вид строки.
-    ...(typeof search.filter === 'string'
-      ? { filter: search.filter }
-      : typeof search.filter === 'object' && search.filter !== null
-        ? { filter: JSON.stringify(search.filter) }
-        : {}),
+    ...stringParam(search, 'pipeline'),
+    ...stringParam(search, 'stage'),
+    ...filterParam(search),
+    ...stringParam(search, 'sort'),
   }),
   component: function DealsListRoute() {
     const { lists, session, queryClient } = dealsListRoute.useRouteContext()
     const search = dealsListRoute.useSearch()
+    const navigate = dealsListRoute.useNavigate()
     return (
       <DealsListPage
         api={lists}
         userId={session.user.id}
         queryClient={queryClient}
         search={search}
+        // Фильтр и сортировка — в адресе с заменой записи истории (тикет crm-filters/12).
+        onSearchChange={(next) => void navigate({ search: next, replace: true })}
       />
     )
   },

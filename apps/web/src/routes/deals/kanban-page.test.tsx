@@ -506,6 +506,114 @@ describe('канбан воронки', () => {
   })
 })
 
+describe('фильтр и ответственный канбана — в адресе и в памяти браузера (тикет crm-filters/12)', () => {
+  const big = { and: [{ field: 'amount', op: 'gt', value: 500 }] }
+
+  async function applyAmountFilter() {
+    fireEvent.click(screen.getByRole('button', { name: 'Фільтр' }))
+    const panel = await screen.findByRole('dialog', { name: 'Фільтр' })
+    fireEvent.click(
+      within(panel).getAllByRole('button', { name: 'Додати умову' })[0] as HTMLElement,
+    )
+    fireEvent.change(within(panel).getByLabelText('Поле'), { target: { value: 'amount' } })
+    fireEvent.change(within(panel).getByLabelText('Умова'), { target: { value: 'gt' } })
+    fireEvent.change(within(panel).getByLabelText('Значення'), { target: { value: '500' } })
+    fireEvent.click(within(panel).getByRole('button', { name: 'Застосувати' }))
+  }
+
+  const deals = () => [
+    fakeDeal({ title: 'Мала', amount: 100 }),
+    fakeDeal({ title: 'Велика', amount: 900 }),
+    fakeDeal({ title: 'Нічия велика', amount: 800, ownerId: null, ownerName: null }),
+  ]
+
+  const shown = () =>
+    within(column('Новий лід'))
+      .getAllByRole('article')
+      .map((a) => a.getAttribute('aria-label'))
+
+  const ownerValue = () =>
+    (screen.getByRole('combobox', { name: 'Відповідальний' }) as HTMLSelectElement).value
+
+  it('фильтр и ответственный пишутся в адрес без новой записи истории', async () => {
+    let router: ReturnType<typeof createAppRouter> | undefined
+    await renderKanban({ deals: deals(), onRouter: (r) => (router = r) })
+    await cardIn('Новий лід', 'Мала')
+    await waitFor(() => expect(router?.state.location.search).toEqual({ pipeline: PIPELINE_ID }))
+    const entries = router?.history.length
+
+    await applyAmountFilter()
+    fireEvent.change(screen.getByRole('combobox', { name: 'Відповідальний' }), {
+      target: { value: 'none' },
+    })
+
+    await waitFor(() =>
+      expect(router?.state.location.search).toEqual({
+        pipeline: PIPELINE_ID,
+        filter: JSON.stringify(big),
+        owner: 'none',
+      }),
+    )
+    expect(router?.history.length).toBe(entries)
+    await waitFor(() => expect(shown()).toEqual(['Нічия велика']))
+  })
+
+  it('адрес с фильтром и ответственным открывает канбан с ними', async () => {
+    const filter = encodeURIComponent(JSON.stringify(big))
+    const api = await renderKanban({
+      deals: deals(),
+      path: `/p/alpi/deals?pipeline=${PIPELINE_ID}&filter=${filter}&owner=none`,
+    })
+    await waitFor(() => expect(shown()).toEqual(['Нічия велика']))
+    expect(api.calls.find((c) => c.action === 'stagePage')?.value).toEqual(big)
+    expect(ownerValue()).toBe('none')
+    expect(screen.getByRole('button', { name: 'Фільтр (1)' })).toBeTruthy()
+  })
+
+  it('«Угоди» без параметров восстанавливает последний выбор; параметры адреса важнее', async () => {
+    let router: ReturnType<typeof createAppRouter> | undefined
+    await renderKanban({ deals: deals() })
+    await cardIn('Новий лід', 'Мала')
+    await applyAmountFilter()
+    fireEvent.change(screen.getByRole('combobox', { name: 'Відповідальний' }), {
+      target: { value: 'none' },
+    })
+    await waitFor(() => expect(shown()).toEqual(['Нічия велика']))
+    cleanup()
+
+    await renderKanban({ deals: deals(), onRouter: (r) => (router = r) })
+    await waitFor(() =>
+      expect(router?.state.location.search).toEqual({
+        pipeline: PIPELINE_ID,
+        filter: JSON.stringify(big),
+        owner: 'none',
+      }),
+    )
+    await waitFor(() => expect(shown()).toEqual(['Нічия велика']))
+    expect(ownerValue()).toBe('none')
+    expect(screen.getByRole('button', { name: 'Фільтр (1)' })).toBeTruthy()
+    cleanup()
+
+    // В адресе свой выбор — сохранённый не подмешивается.
+    await renderKanban({ deals: deals(), path: '/p/alpi/deals?owner=me' })
+    await cardIn('Новий лід', 'Мала')
+    expect(ownerValue()).toBe('me')
+    expect(screen.getByRole('button', { name: 'Фільтр' })).toBeTruthy()
+  })
+
+  it('негодный фильтр в адресе — молча без фильтра', async () => {
+    let router: ReturnType<typeof createAppRouter> | undefined
+    await renderKanban({
+      deals: deals(),
+      path: `/p/alpi/deals?filter=${encodeURIComponent('{"and":[{"field":"nope"}]}')}`,
+      onRouter: (r) => (router = r),
+    })
+    await cardIn('Новий лід', 'Мала')
+    expect(screen.getByRole('button', { name: 'Фільтр' })).toBeTruthy()
+    await waitFor(() => expect(router?.state.location.search).toEqual({ pipeline: PIPELINE_ID }))
+  })
+})
+
 describe('форма «+ Угода»', () => {
   async function openForm(api = fakeDealsApi()) {
     await renderKanban({ api })

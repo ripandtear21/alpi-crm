@@ -1,4 +1,12 @@
-import type { FilterGroup, PipelineSummary, ProjectAccess } from '@alpi/shared'
+import {
+  CUSTOM_FIELD_PREFIX,
+  EMPTY_FILTER,
+  type FilterCondition,
+  type FilterGroup,
+  type PipelineSummary,
+  type ProjectAccess,
+  SORTABLE_COLUMNS,
+} from '@alpi/shared'
 import {
   type QueryClient,
   QueryClientProvider,
@@ -6,7 +14,7 @@ import {
   useQueryClient,
 } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { formatMoney } from '../../../components/deal-card/deal-card.tsx'
 import {
@@ -15,7 +23,9 @@ import {
   useProjectCode,
 } from '../../../components/project-switcher/current-project.tsx'
 import { Button } from '../../../ui/button.tsx'
+import type { KanbanSearch } from '../kanban-page.tsx'
 import { allowedBulkActions, BulkDialog } from './bulk-dialog.tsx'
+import { conditionCount } from './filter-editor.tsx'
 import { dealFilterFromSearch, dealFilterOptions, nextTaskFilter } from './filter-options.ts'
 import { type ListColumnDef, ListView, type SelectionActions } from './list-view.tsx'
 import type { DealRow, ListOwner, ListsApi } from './lists-api.ts'
@@ -25,10 +35,82 @@ import { UahTotal } from './uah-total.tsx'
 // Экран «Угоди — список» (тикет crm-deals/12): та же выдача API, что у канбана, со всеми
 // статусами; фильтр, сортировка, выбор колонок, выгрузка и массовые действия.
 
+// Фильтр и сортировка — в адресе (тикет crm-filters/12): возврат из карточки сделки кнопкой
+// «назад» открывает тот же список. Последний фильтр — ещё и в памяти браузера на пользователя и
+// проект: адрес без параметров открывает список с ним.
+
 export interface DealsListSearch {
   pipeline?: string
   stage?: string
   filter?: string
+  sort?: string
+}
+
+type OnSearchChange = ((search: DealsListSearch) => void) | undefined
+
+const DEFAULT_SORT = 'stageChangedAt:desc'
+const FILTER_STORAGE_KEY = 'alpi.list.filter'
+
+const filterStorageKey = (userId: string, projectId: string) =>
+  `${FILTER_STORAGE_KEY}.${userId}.${projectId}.deals`
+
+/** Фильтр при открытии: параметры адреса важнее; без них — последний фильтр из памяти. */
+function initialFilter(search: DealsListSearch, userId: string, projectId: string): FilterGroup {
+  if (search.pipeline !== undefined || search.stage !== undefined || search.filter !== undefined) {
+    return dealFilterFromSearch(search)
+  }
+  try {
+    return dealFilterFromSearch({
+      filter: window.localStorage.getItem(filterStorageKey(userId, projectId)),
+    })
+  } catch {
+    return EMPTY_FILTER
+  }
+}
+
+function storeFilter(userId: string, projectId: string, filter: FilterGroup) {
+  try {
+    const key = filterStorageKey(userId, projectId)
+    if (conditionCount(filter) > 0) window.localStorage.setItem(key, JSON.stringify(filter))
+    else window.localStorage.removeItem(key)
+  } catch {
+    // Не запомнили — фильтр остаётся в адресе.
+  }
+}
+
+/** Сортировка из адреса; негодная (старая закладка) — по умолчанию. */
+function sortFromSearch(sort: string | undefined): string {
+  const [column, direction, ...rest] = (sort ?? '').split(':')
+  const known: readonly string[] = SORTABLE_COLUMNS.deals
+  const valid =
+    column !== undefined &&
+    rest.length === 0 &&
+    (direction === 'asc' || direction === 'desc') &&
+    (known.includes(column) || column.startsWith(CUSTOM_FIELD_PREFIX))
+  return valid ? `${column}:${direction}` : DEFAULT_SORT
+}
+
+/**
+ * Параметры канбана с фильтром списка: условие «воронка = …» верхнего уровня (его добавляет
+ * ссылка канбана «Список») становится воронкой канбана, остальное — его фильтром. Фильтр
+ * передаётся и пустым: иначе канбан подставил бы свой последний выбор вместо выбора списка.
+ */
+function kanbanSearch(filter: FilterGroup): KanbanSearch {
+  if (!('and' in filter)) return { filter: JSON.stringify(filter) }
+  const pipeline = filter.and.find(
+    (node): node is FilterCondition & { value: string } =>
+      'field' in node &&
+      node.field === 'pipeline' &&
+      node.op === 'eq' &&
+      typeof node.value === 'string',
+  )
+  const rest = filter.and.filter((node) => node !== pipeline)
+  const [only] = rest
+  const kanbanFilter = rest.length === 1 && only && 'and' in only ? only : { and: rest }
+  return {
+    ...(pipeline ? { pipeline: pipeline.value } : {}),
+    filter: JSON.stringify(kanbanFilter),
+  }
 }
 
 export function DealsListPage({
@@ -36,15 +118,18 @@ export function DealsListPage({
   userId,
   queryClient,
   search,
+  onSearchChange,
 }: {
   api: ListsApi
   userId: string
   queryClient: QueryClient
   search: DealsListSearch
+  /** Фильтр или сортировка изменились: адрес меняется без новой записи истории. */
+  onSearchChange?: (search: DealsListSearch) => void
 }) {
   return (
     <QueryClientProvider client={queryClient}>
-      <DealsList api={api} userId={userId} search={search} />
+      <DealsList api={api} userId={userId} search={search} onSearchChange={onSearchChange} />
     </QueryClientProvider>
   )
 }
@@ -53,10 +138,12 @@ function DealsList({
   api,
   userId,
   search,
+  onSearchChange,
 }: {
   api: ListsApi
   userId: string
   search: DealsListSearch
+  onSearchChange: OnSearchChange
 }) {
   const { t } = useTranslation('lists')
   const { current } = useCurrentProject()
@@ -75,6 +162,7 @@ function DealsList({
       projectId={current.id}
       userId={userId}
       search={search}
+      onSearchChange={onSearchChange}
     />
   )
 }
@@ -84,15 +172,31 @@ function DealsListBody({
   projectId,
   userId,
   search,
+  onSearchChange,
 }: {
   api: ListsApi
   projectId: string
   userId: string
   search: DealsListSearch
+  onSearchChange: OnSearchChange
 }) {
   const { t, i18n } = useTranslation('lists')
   const { t: tDeals } = useTranslation('deals')
   const code = useProjectCode()
+  // Показанный фильтр — для ссылки «Канбан»; сам фильтр живёт в ListView.
+  const [shownFilter, setShownFilter] = useState(() => initialFilter(search, userId, projectId))
+  const [opened] = useState(() => ({ filter: shownFilter, sort: sortFromSearch(search.sort) }))
+
+  useEffect(() => storeFilter(userId, projectId, shownFilter), [userId, projectId, shownFilter])
+
+  function changeView(view: { filter: FilterGroup; sort: string }) {
+    setShownFilter(view.filter)
+    // Воронка и этап ссылки канбана уже стали условиями фильтра — в адресе остаётся он один.
+    onSearchChange?.({
+      ...(conditionCount(view.filter) > 0 ? { filter: JSON.stringify(view.filter) } : {}),
+      ...(view.sort !== DEFAULT_SORT ? { sort: view.sort } : {}),
+    })
+  }
   const pipelines = useQuery({
     queryKey: projectQueryKey(projectId, 'lists', 'pipelines'),
     queryFn: () => api.pipelines(projectId),
@@ -210,13 +314,20 @@ function DealsListBody({
       userId={userId}
       title={t('deals.title')}
       toolbar={
-        <Link to="/p/$code/deals" params={{ code }} className="list-head__link">
+        <Link
+          to="/p/$code/deals"
+          params={{ code }}
+          search={kanbanSearch(shownFilter)}
+          className="list-head__link"
+        >
           {t('deals.kanban')}
         </Link>
       }
       columns={columns}
-      defaultSort="stageChangedAt:desc"
-      initialFilter={dealFilterFromSearch(search)}
+      defaultSort={DEFAULT_SORT}
+      initialFilter={opened.filter}
+      initialSort={opened.sort}
+      onViewChange={changeView}
       options={options}
       fieldLabels={nextTask.fieldLabels}
       rowTitle={(row) => row.title}

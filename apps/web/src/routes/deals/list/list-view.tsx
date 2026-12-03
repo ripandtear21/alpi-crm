@@ -107,6 +107,8 @@ export function ListView<E extends FilterEntity>({
   columns,
   defaultSort,
   initialFilter = EMPTY_FILTER,
+  initialSort = defaultSort,
+  onViewChange,
   options,
   fieldLabels,
   rowTitle,
@@ -124,6 +126,13 @@ export function ListView<E extends FilterEntity>({
   columns: Record<string, ListColumnDef<ListRows[E]>>
   defaultSort: string
   initialFilter?: FilterGroup
+  /** Сортировка при открытии (из адреса); нет — `defaultSort`. */
+  initialSort?: string
+  /**
+   * Пользователь сменил фильтр или сортировку: список сделок пишет их в адрес (тикет
+   * crm-filters/12). Без свойства вид живёт только в списке, как у контактов и организаций.
+   */
+  onViewChange?: (view: { filter: FilterGroup; sort: string }) => void
   options: FilterOptions
   /** Подписи полей фильтра, которых нет в переводах списков (FilterEditor). */
   fieldLabels?: Partial<Record<string, string>>
@@ -137,7 +146,7 @@ export function ListView<E extends FilterEntity>({
   const { t, i18n } = useTranslation('lists')
   const queryClient = useQueryClient()
   const [filter, setFilter] = useState<FilterGroup>(initialFilter)
-  const [sort, setSort] = useState(defaultSort)
+  const [sort, setSort] = useState(initialSort)
   const [visible, setVisible] = useState<string[]>(
     () => readColumns(userId, entity) ?? [...DEFAULT_LIST_COLUMNS[entity]],
   )
@@ -223,11 +232,14 @@ export function ListView<E extends FilterEntity>({
     setSelected(new Set())
     setAllByFilter(false)
     setFilterOpen(false)
+    onViewChange?.({ filter: next, sort })
   }
 
   function toggleSort(column: string) {
     const direction = sortColumn === column && sortDirection === 'asc' ? 'desc' : 'asc'
-    setSort(`${column}:${direction}`)
+    const next = `${column}:${direction}`
+    setSort(next)
+    onViewChange?.({ filter, sort: next })
   }
 
   async function exportCsv() {

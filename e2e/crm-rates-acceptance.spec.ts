@@ -1,12 +1,22 @@
 import { type APIResponse, test as base, type Page } from '@playwright/test'
-import { applyFilter, column, expect, newContext, signIn, waitForBoard } from './support/app.ts'
+import {
+  applyFilter,
+  column,
+  columnValues,
+  expect,
+  listCount,
+  newContext,
+  signIn,
+  waitForBoard,
+} from './support/app.ts'
 import { type StackInfo, seedUser } from './support/env.ts'
 import { startStack } from './support/stack-process.ts'
 
 // Экраны сценария приёмки эпика crm-rates (.scratch/crm-rates/spec.md, «Приёмка владельцем»;
 // тикет crm-rates/03) на данных pnpm seed с его выдуманными курсами EUR и USD: шапка колонки
 // канбана с «≈ N ₴» и подсказкой (суммы по валютам и «курс НБУ на ДД.ММ.РРРР») и строка итогов
-// списка с фильтром этапа — тот же итог. Сценарий целиком, все пять шагов с расчётом итогов,
+// списка с фильтром этапа — тот же итог; шаги 3–5 — фильтр списка и канбана не сбрасывается
+// после карточки сделки и при переходе список ↔ канбан (тикет crm-filters/12). Сценарий целиком, все пять шагов с расчётом итогов,
 // правилом выходных и задачей rates-nbu, — в apps/api/src/acceptance/crm-rates.acceptance.test.ts.
 // Своя база: стенд поднимается здесь.
 
@@ -49,6 +59,18 @@ interface Aggregates {
 
 /** ГГГГ-ММ-ДД → ДД.ММ.РРРР, как в подсказке. */
 const shown = (date: string) => date.split('-').reverse().join('.')
+
+/** Снимки экрана в светлой и тёмной теме (тема системы) — вложения отчёта Playwright. */
+async function screenshotsInThemes(page: Page, name: string) {
+  for (const colorScheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme })
+    await expect(page.locator('html')).toHaveAttribute('data-theme', colorScheme)
+    const path = test.info().outputPath(`${name}-${colorScheme}.png`)
+    await page.screenshot({ path, fullPage: true })
+    await test.info().attach(`${name}-${colorScheme}`, { path, contentType: 'image/png' })
+  }
+  await page.emulateMedia({ colorScheme: null })
+}
 
 test.describe
   .serial('Приёмка владельца: итоги сделок в гривнах по курсу НБУ', () => {
@@ -116,5 +138,66 @@ test.describe
       expect((await total.evaluate((el) => el.firstChild?.textContent ?? '')).trim()).toBe(
         columnTotal,
       )
+    })
+
+    // Фильтр не сбрасывается после карточки сделки (тикет crm-filters/12): шаги 3–5 продолжают
+    // список шага 2 с тем же фильтром «Етап = …» и «Статус = Відкрита».
+    let listTitles: string[] = []
+    let listTotal = 0
+
+    test('3. список: карточка сделки и «назад» браузера — фильтр и строки на месте', async () => {
+      await expect(page.getByRole('button', { name: 'Фільтр (2)' })).toBeVisible()
+      expect(new URL(page.url()).searchParams.get('filter')).not.toBeNull()
+      listTotal = await listCount(page)
+      listTitles = (await columnValues(page, 'Назва')).sort()
+      expect(listTitles.length).toBeGreaterThan(0)
+
+      await page.locator('table.list-table tbody a[href*="/deals/"]').first().click()
+      await expect(page).toHaveURL(/\/deals\/[0-9a-f-]{36}$/)
+      await page.goBack()
+
+      await expect(page.getByRole('button', { name: 'Фільтр (2)' })).toBeVisible()
+      await expect.poll(async () => (await columnValues(page, 'Назва')).sort()).toEqual(listTitles)
+      await screenshotsInThemes(page, 'list-after-back')
+    })
+
+    test('4. список → канбан с тем же фильтром; карточка и «назад» — фильтр и карточки на месте', async () => {
+      await page.getByRole('link', { name: 'Канбан', exact: true }).click()
+      await waitForBoard(page)
+      await expect(page.getByRole('button', { name: 'Фільтр (2)' })).toBeVisible()
+      // Условие этапа — карточки только в его колонке; открытых столько же, сколько в списке.
+      const stageColumn = column(page, stageName)
+      await expect(stageColumn.locator('.kanban-col__count')).toHaveText(String(listTotal))
+      const cards = stageColumn.locator('article.deal-card')
+      await expect(cards.first()).toBeVisible()
+      const cardTitles = (
+        await cards.evaluateAll((els) => els.map((el) => el.getAttribute('aria-label') ?? ''))
+      ).sort()
+      await expect(page.locator('article.deal-card')).toHaveCount(cardTitles.length)
+
+      await cards.first().locator('a[href*="/deals/"]').first().click()
+      await expect(page).toHaveURL(/\/deals\/[0-9a-f-]{36}$/)
+      await page.goBack()
+
+      await waitForBoard(page)
+      await expect(page.getByRole('button', { name: 'Фільтр (2)' })).toBeVisible()
+      await expect
+        .poll(async () =>
+          (
+            await stageColumn
+              .locator('article.deal-card')
+              .evaluateAll((els) => els.map((el) => el.getAttribute('aria-label') ?? ''))
+          ).sort(),
+        )
+        .toEqual(cardTitles)
+      await screenshotsInThemes(page, 'kanban-after-back')
+    })
+
+    test('5. канбан → список: фильтр тот же (плюс воронка канбана), строки те же', async () => {
+      await page.getByRole('link', { name: 'Список', exact: true }).click()
+      // Ссылка канбана добавляет условие своей воронки — условий три, строки те же.
+      await expect(page.getByRole('button', { name: 'Фільтр (3)' })).toBeVisible()
+      await listCount(page)
+      await expect.poll(async () => (await columnValues(page, 'Назва')).sort()).toEqual(listTitles)
     })
   })

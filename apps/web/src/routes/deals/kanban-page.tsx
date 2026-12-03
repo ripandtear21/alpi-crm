@@ -52,7 +52,7 @@ import {
   liveFields,
 } from './list/custom-values.ts'
 import { conditionCount, FilterEditor } from './list/filter-editor.tsx'
-import { dealFilterOptions, nextTaskFilter } from './list/filter-options.ts'
+import { dealFilterFromSearch, dealFilterOptions, nextTaskFilter } from './list/filter-options.ts'
 import { UahTotal } from './list/uah-total.tsx'
 import { LostDialog } from './lost-dialog.tsx'
 import { NewDealDialog } from './new-deal-dialog.tsx'
@@ -106,6 +106,68 @@ function storePipeline(projectId: string, pipelineId: string) {
 }
 
 /**
+ * Параметры адреса канбана: воронка (тикет crm-deals/15), фильтр — JSON того же формата, что у
+ * API, и ответственный (тикет crm-filters/12) — возврат из карточки сделки открывает тот же вид.
+ */
+export interface KanbanSearch {
+  pipeline?: string
+  filter?: string
+  owner?: string
+}
+
+/** Фильтр и ответственный канбана — то, что пишется в адрес и в память браузера. */
+interface KanbanView {
+  filter: FilterGroup
+  owner: OwnerFilter | undefined
+}
+
+const VIEW_STORAGE_KEY = 'alpi.kanban.view'
+/** «me», «none» или id пользователя; иное в адресе (старая закладка) — без ответственного. */
+const OWNER_PARAM = /^[\w-]{1,100}$/
+
+function viewFromSearch(search: { filter?: unknown; owner?: unknown }): KanbanView {
+  const { owner } = search
+  return {
+    filter: dealFilterFromSearch({ filter: search.filter }),
+    owner: typeof owner === 'string' && OWNER_PARAM.test(owner) ? owner : undefined,
+  }
+}
+
+function searchOfView({ filter, owner }: KanbanView): Pick<KanbanSearch, 'filter' | 'owner'> {
+  return {
+    ...(conditionCount(filter) > 0 ? { filter: JSON.stringify(filter) } : {}),
+    ...(owner !== undefined ? { owner } : {}),
+  }
+}
+
+/**
+ * Начальный вид: фильтр или ответственный в адресе важнее; без них — последний выбор этого
+ * пользователя в проекте (переход по «Угоди» из меню), как воронка.
+ */
+function initialView(search: KanbanSearch, userId: string, projectId: string): KanbanView {
+  if (search.filter !== undefined || search.owner !== undefined) return viewFromSearch(search)
+  try {
+    const raw = window.localStorage.getItem(`${VIEW_STORAGE_KEY}.${userId}.${projectId}`)
+    const stored: unknown = raw ? JSON.parse(raw) : null
+    if (typeof stored === 'object' && stored !== null) return viewFromSearch(stored)
+  } catch {
+    // Испорченная запись — без фильтра.
+  }
+  return { filter: EMPTY_FILTER, owner: undefined }
+}
+
+function storeView(userId: string, projectId: string, view: KanbanView) {
+  try {
+    window.localStorage.setItem(
+      `${VIEW_STORAGE_KEY}.${userId}.${projectId}`,
+      JSON.stringify(searchOfView(view)),
+    )
+  } catch {
+    // Не запомнили — вид остаётся в адресе.
+  }
+}
+
+/**
  * Экран со своим QueryClientProvider: клиент — из контекста маршрута, тот же, что у всего
  * приложения (main.tsx), поэтому кэш общий, а экран работает и там, где провайдера выше нет.
  */
@@ -113,40 +175,35 @@ export function KanbanPage({
   api,
   userId,
   queryClient,
-  pipelineId,
-  onPipelineChange,
+  search = {},
+  onSearchChange,
 }: {
   api: DealsApi
   userId: string
   queryClient: QueryClient
-  /** Воронка из адреса; нет — выбранная в прошлый раз или первая. */
-  pipelineId?: string | undefined
-  /** Показана другая воронка: адрес меняется на неё (тикет crm-deals/15). */
-  onPipelineChange?: (pipelineId: string) => void
+  /** Параметры адреса; без воронки — выбранная в прошлый раз или первая. */
+  search?: KanbanSearch
+  /** Показан другой вид: адрес меняется на него без новой записи истории. */
+  onSearchChange?: (search: KanbanSearch) => void
 }) {
   return (
     <QueryClientProvider client={queryClient}>
-      <Kanban
-        api={api}
-        userId={userId}
-        pipelineId={pipelineId}
-        onPipelineChange={onPipelineChange}
-      />
+      <Kanban api={api} userId={userId} search={search} onSearchChange={onSearchChange} />
     </QueryClientProvider>
   )
 }
 
-type PipelineInAddress = {
-  pipelineId?: string | undefined
-  onPipelineChange?: ((pipelineId: string) => void) | undefined
+type SearchInAddress = {
+  search: KanbanSearch
+  onSearchChange?: ((search: KanbanSearch) => void) | undefined
 }
 
 function Kanban({
   api,
   userId,
-  pipelineId,
-  onPipelineChange,
-}: { api: DealsApi; userId: string } & PipelineInAddress) {
+  search,
+  onSearchChange,
+}: { api: DealsApi; userId: string } & SearchInAddress) {
   const { t } = useTranslation('deals')
   const { current } = useCurrentProject()
   if (!current) {
@@ -164,8 +221,8 @@ function Kanban({
       projectId={current.id}
       projectCode={current.code}
       userId={userId}
-      pipelineId={pipelineId}
-      onPipelineChange={onPipelineChange}
+      search={search}
+      onSearchChange={onSearchChange}
     />
   )
 }
@@ -203,14 +260,14 @@ function Board({
   projectId,
   projectCode,
   userId,
-  pipelineId,
-  onPipelineChange,
+  search,
+  onSearchChange,
 }: {
   api: DealsApi
   projectId: string
   projectCode: string
   userId: string
-} & PipelineInAddress) {
+} & SearchInAddress) {
   const { t, i18n } = useTranslation('deals')
   const { t: tl } = useTranslation('lists')
   const queryClient = useQueryClient()
@@ -220,15 +277,16 @@ function Board({
     state: (state) => t(`nextTask.state.${state}`),
   })
   const [storedPipeline, setStoredPipeline] = useState(() => readStoredPipeline(projectId))
-  const [owner, setOwner] = useState<OwnerFilter | undefined>(undefined)
+  // Фильтр канбана — тот же формат и та же выдача API, что у списка сделок (тикет crm-deals/12);
+  // вместе с ответственным — в адресе и в памяти браузера (тикет crm-filters/12).
+  const [view, setView] = useState(() => initialView(search, userId, projectId))
+  const { filter, owner } = view
   const [notice, setNotice] = useState<Notice>(null)
   const [creating, setCreating] = useState(false)
   const [losing, setLosing] = useState<BoardDeal | null>(null)
   const [dragged, setDragged] = useState<BoardDeal | null>(null)
   const [filling, setFilling] = useState<Filling | null>(null)
   const missingText = useMissingFieldsText()
-  // Фильтр канбана — тот же формат и та же выдача API, что у списка сделок (тикет crm-deals/12).
-  const [filter, setFilter] = useState<FilterGroup>(EMPTY_FILTER)
   const [filterOpen, setFilterOpen] = useState(false)
   const filterKey = JSON.stringify(filter)
   const filters = conditionCount(filter)
@@ -245,16 +303,21 @@ function Board({
   })
   const active = (pipelines.data ?? []).filter((p) => p.archivedAt === null)
   const pipeline =
-    active.find((p) => p.id === (pipelineId ?? storedPipeline)) ??
+    active.find((p) => p.id === (search.pipeline ?? storedPipeline)) ??
     active.find((p) => p.id === storedPipeline) ??
     active[0]
-  // В адресе — показанная воронка: и когда её там не было, и когда там чужая или архивная.
+  // В адресе — показанный вид: воронка (и когда её там не было, и когда там чужая или архивная),
+  // фильтр и ответственный; запись заменяется, а не добавляется.
   const shownPipelineId = pipeline?.id
+  const shown = searchOfView(view)
+  const inAddress = JSON.stringify([search.pipeline, search.filter, search.owner])
+  const wanted = JSON.stringify([shownPipelineId, shown.filter, shown.owner])
   useEffect(() => {
-    if (shownPipelineId !== undefined && shownPipelineId !== pipelineId) {
-      onPipelineChange?.(shownPipelineId)
+    if (shownPipelineId !== undefined && wanted !== inAddress) {
+      onSearchChange?.({ pipeline: shownPipelineId, ...searchOfView(view) })
     }
-  }, [shownPipelineId, pipelineId, onPipelineChange])
+  }, [shownPipelineId, view, wanted, inAddress, onSearchChange])
+  useEffect(() => storeView(userId, projectId, view), [userId, projectId, view])
   const ownerKey = owner ?? 'all'
   const aggregates = useQuery({
     queryKey: boardKey(projectId, 'aggregates', pipeline?.id, ownerKey, filterKey),
@@ -311,7 +374,7 @@ function Board({
               onChange={(event) => {
                 storePipeline(projectId, event.target.value)
                 setStoredPipeline(event.target.value)
-                onPipelineChange?.(event.target.value)
+                onSearchChange?.({ pipeline: event.target.value, ...searchOfView(view) })
               }}
             >
               {active.map((p) => (
@@ -326,7 +389,10 @@ function Board({
               size="sm"
               value={ownerKey}
               onChange={(event) =>
-                setOwner(event.target.value === 'all' ? undefined : event.target.value)
+                setView({
+                  filter,
+                  owner: event.target.value === 'all' ? undefined : event.target.value,
+                })
               }
             >
               <option value="all">{t('kanban.ownerAll')}</option>
@@ -364,7 +430,7 @@ function Board({
           fieldLabels={nextTask.fieldLabels}
           customFields={customFields}
           onApply={(next) => {
-            setFilter(next)
+            setView({ filter: next, owner })
             setFilterOpen(false)
           }}
           onClose={() => setFilterOpen(false)}

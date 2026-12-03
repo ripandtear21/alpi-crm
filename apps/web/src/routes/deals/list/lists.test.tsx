@@ -1,7 +1,7 @@
 import { fullPermissions, type RolePermissions } from '@alpi/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { fakeProjectsApi } from '../../../components/project-switcher/fake-projects-api.ts'
@@ -30,6 +30,7 @@ async function renderAt(
   api: FakeListsApi,
   deals = fakeDealsApi(),
   history: FakeHistoryApi = fakeHistoryApi(),
+  onRouter?: (router: ReturnType<typeof createAppRouter>) => void,
 ) {
   const queryClient = new QueryClient()
   const router = createAppRouter({
@@ -49,6 +50,7 @@ async function renderAt(
       </QueryClientProvider>
     </I18nextProvider>,
   )
+  onRouter?.(router)
   await screen.findByRole('heading', { level: 1 })
   return api
 }
@@ -238,6 +240,141 @@ describe('список сделок', () => {
     fireEvent.change(within(panel).getByLabelText('Поле'), { target: { value: 'title' } })
     fireEvent.click(within(panel).getByRole('button', { name: 'Застосувати' }))
     expect(await within(panel).findByText('Заповніть значення в усіх умовах.')).toBeTruthy()
+  })
+
+  it('фильтр и сортировка — в адресе без новой записи истории; тот же адрес даёт тот же список (тикет crm-filters/12)', async () => {
+    const rows = [
+      fakeDealRow({ title: 'Виграна дорога', status: 'won', amount: 900 }),
+      fakeDealRow({ title: 'Виграна дешева', status: 'won', amount: 100 }),
+      fakeDealRow({ title: 'Відкрита' }),
+    ]
+    let router: ReturnType<typeof createAppRouter> | undefined
+    await renderAt(
+      '/p/alpi/deals/list',
+      fakeListsApi({ deals: rows }),
+      undefined,
+      undefined,
+      (r) => {
+        router = r
+      },
+    )
+    await waitFor(async () => expect(await titles()).toHaveLength(3))
+    const entries = router?.history.length
+    fireEvent.click(screen.getByRole('button', { name: 'Фільтр' }))
+    const panel = await screen.findByRole('dialog', { name: 'Фільтр' })
+    fireEvent.click(
+      within(panel).getAllByRole('button', { name: 'Додати умову' })[0] as HTMLElement,
+    )
+    fireEvent.change(within(panel).getByLabelText('Поле'), { target: { value: 'status' } })
+    fireEvent.change(within(panel).getByLabelText('Значення'), { target: { value: 'won' } })
+    fireEvent.click(within(panel).getByRole('button', { name: 'Застосувати' }))
+    await waitFor(async () => expect(await titles()).toHaveLength(2))
+    fireEvent.click(screen.getByRole('button', { name: /Сума/ }))
+
+    await waitFor(async () => expect(await titles()).toEqual(['Виграна дешева', 'Виграна дорога']))
+    const won = { and: [{ field: 'status', op: 'eq', value: 'won' }] }
+    await waitFor(() =>
+      expect(router?.state.location.search).toEqual({
+        filter: JSON.stringify(won),
+        sort: 'amount:asc',
+      }),
+    )
+    expect(router?.history.length).toBe(entries)
+
+    // Тот же адрес (возврат из карточки, закладка) — тот же фильтр и сортировка.
+    const href = router?.state.location.href ?? ''
+    cleanup()
+    const api = await renderAt(href, fakeListsApi({ deals: rows }))
+    await waitFor(async () => expect(await titles()).toEqual(['Виграна дешева', 'Виграна дорога']))
+    expect(api.calls.find((c) => c.method === 'page')?.value).toMatchObject({
+      filter: won,
+      sort: 'amount:asc',
+    })
+    expect(screen.getByRole('button', { name: 'Фільтр (1)' })).toBeTruthy()
+  })
+
+  it('возврат «назад» из карточки сделки: фильтр списка на месте (тикет crm-filters/12)', async () => {
+    const api = fakeListsApi({
+      deals: [fakeDealRow({ title: 'Виграна', status: 'won' }), fakeDealRow({ title: 'Відкрита' })],
+    })
+    let router: ReturnType<typeof createAppRouter> | undefined
+    await renderAt(
+      `/p/alpi/deals/list?pipeline=${LIST_PIPELINE}&stage=${LIST_STAGE_CALL}`,
+      api,
+      undefined,
+      undefined,
+      (r) => {
+        router = r
+      },
+    )
+    // Изменение фильтра заменяет и воронку с этапом из ссылки канбана: они уже в фильтре.
+    fireEvent.click(await screen.findByRole('button', { name: 'Фільтр (2)' }))
+    const panel = await screen.findByRole('dialog', { name: 'Фільтр' })
+    fireEvent.click(
+      within(panel).getAllByRole('button', { name: 'Додати умову' })[0] as HTMLElement,
+    )
+    const fields = within(panel).getAllByLabelText('Поле')
+    fireEvent.change(fields.at(-1) as HTMLElement, { target: { value: 'status' } })
+    fireEvent.change(within(panel).getAllByLabelText('Значення').at(-1) as HTMLElement, {
+      target: { value: 'won' },
+    })
+    fireEvent.click(within(panel).getByRole('button', { name: 'Застосувати' }))
+    await screen.findByRole('button', { name: 'Фільтр (3)' })
+    await waitFor(() => expect(router?.state.location.search).not.toHaveProperty('pipeline'))
+    expect(router?.state.location.search).not.toHaveProperty('stage')
+
+    await router?.navigate({ to: '/p/$code/deals/$dealId', params: { code: 'alpi', dealId: 'd1' } })
+    router?.history.back()
+    expect(await screen.findByRole('button', { name: 'Фільтр (3)' })).toBeTruthy()
+    const last = api.calls.filter((c) => c.method === 'page').at(-1)?.value as {
+      filter: { and: unknown[] }
+    }
+    expect(JSON.stringify(last.filter)).toContain('"won"')
+    expect(JSON.stringify(last.filter)).toContain(LIST_STAGE_CALL)
+  })
+
+  it('ссылка «Канбан» переносит фильтр и воронку списка (тикет crm-filters/12)', async () => {
+    const status = { field: 'status', op: 'eq', value: 'open' }
+    await renderAt(
+      `/p/alpi/deals/list?pipeline=${LIST_PIPELINE}&filter=${encodeURIComponent(JSON.stringify({ and: [status] }))}`,
+      fakeListsApi({ deals: [fakeDealRow()] }),
+    )
+    const link = await screen.findByRole('link', { name: 'Канбан' })
+    const href = new URL(link.getAttribute('href') ?? '', 'http://x')
+    expect(href.pathname).toBe('/p/alpi/deals')
+    expect(href.searchParams.get('pipeline')).toBe(LIST_PIPELINE)
+    expect(JSON.parse(href.searchParams.get('filter') ?? '""')).toEqual(
+      JSON.stringify({ and: [status] }),
+    )
+  })
+
+  it('без параметров адреса список открывается с последним фильтром (тикет crm-filters/12)', async () => {
+    const rows = [
+      fakeDealRow({ title: 'Виграна', status: 'won' }),
+      fakeDealRow({ title: 'Відкрита' }),
+    ]
+    await renderAt(
+      `/p/alpi/deals/list?filter=${encodeURIComponent(JSON.stringify({ and: [{ field: 'status', op: 'eq', value: 'won' }] }))}`,
+      fakeListsApi({ deals: rows }),
+    )
+    await waitFor(async () => expect(await titles()).toEqual(['Виграна']))
+    cleanup()
+    await renderAt('/p/alpi/deals/list', fakeListsApi({ deals: rows }))
+    await waitFor(async () => expect(await titles()).toEqual(['Виграна']))
+    expect(screen.getByRole('button', { name: 'Фільтр (1)' })).toBeTruthy()
+  })
+
+  it('негодные фильтр и сортировка в адресе (старая закладка) — молча по умолчанию (тикет crm-filters/12)', async () => {
+    const api = await renderAt(
+      '/p/alpi/deals/list?filter=%7Bnope&sort=secret:up',
+      fakeListsApi({ deals: [fakeDealRow()] }),
+    )
+    await waitFor(async () => expect(await titles()).toHaveLength(1))
+    expect(api.calls.find((c) => c.method === 'page')?.value).toMatchObject({
+      filter: { and: [] },
+      sort: 'stageChangedAt:desc',
+    })
+    expect(screen.getByRole('button', { name: 'Фільтр' })).toBeTruthy()
   })
 
   it('массовое архивирование всех по фильтру: прогресс и итог, список обновился', async () => {
