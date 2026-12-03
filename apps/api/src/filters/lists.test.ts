@@ -1123,6 +1123,37 @@ describe('списки и фильтры', () => {
       expect(await matching(pipeline, monthAgo, '2028-03-31T09:00:00Z')).toEqual(pick(ids, 5))
     })
 
+    it('день без времени (expectedCloseDate) — по полуночи пояса проекта; «не …» у даты включает пустые значения', async () => {
+      const pipeline = await createPipeline(projectA)
+      const stage = pipeline.stages[0] ?? ''
+      const ids = await seed(projectA, pipeline, [
+        { stage, expectedCloseDate: '2026-12-04' }, // 0: сьогодні по Киеву (по UTC — завтра)
+        { stage, expectedCloseDate: '2026-12-03' }, // 1: вчора по Киеву (по UTC — сегодня)
+        { stage, expectedCloseDate: null }, // 2: без даты
+      ])
+      const won = ['2026-12-03T22:10:00Z', '2026-12-03T21:50:00Z'] // сьогодні и вчора по Киеву
+      for (const [index, wonAt] of won.entries()) {
+        await h.owner
+          .updateTable('deal')
+          .set({ status: 'won', won_at: wonAt })
+          .where('id', '=', ids[index] ?? '')
+          .execute()
+      }
+      const today = { relative: 'today' }
+      const cases: [string, object, number[]][] = [
+        ['закриття сьогодні', { field: 'expectedCloseDate', op: 'eq', value: today }, [0]],
+        ['закриття до сьогодні', { field: 'expectedCloseDate', op: 'lt', value: today }, [1]],
+        ['закриття не сьогодні', { field: 'expectedCloseDate', op: 'neq', value: today }, [1, 2]],
+        ['закриття з сьогодні', { field: 'expectedCloseDate', op: 'gte', value: today }, [0]],
+        ['виграно не сьогодні', { field: 'wonAt', op: 'neq', value: today }, [1, 2]],
+        ['виграно вчора', { field: 'wonAt', op: 'eq', value: { relative: 'yesterday' } }, [1]],
+        ['виграно до зараз', { field: 'wonAt', op: 'lt', value: { relative: 'now' } }, [0, 1]],
+      ]
+      for (const [label, condition, expected] of cases) {
+        expect(await matching(pipeline, condition, NOW), label).toEqual(pick(ids, ...expected))
+      }
+    })
+
     it('«час неактивності»: этап со сроком 7 днів — обновлённая 8 дней назад подходит, 6 дней — нет; этап без срока — никогда', async () => {
       const pipeline = await createPipeline(projectA, ['Сім днів', 'Без строку'])
       const [rotting, plain] = pipeline.stages as [string, string]
@@ -1160,7 +1191,7 @@ describe('списки и фильтры', () => {
       // «Час оновлення» + срок.
       const marks = await h.owner
         .selectFrom('deal')
-        .select(['deal.id', dealRottenSinceSql(new Date(NOW)).as('rotten_since')])
+        .select(['deal.id', dealRottenSinceSql(new Date(NOW), KYIV).as('rotten_since')])
         .where('deal.id', 'in', ids)
         .execute()
       const since = Object.fromEntries(
@@ -1193,9 +1224,67 @@ describe('списки и фильтры', () => {
       expect(viaApi.sort()).toEqual(pick(ids, 0, 2))
     })
 
+    it('«час неактивності» через переход на летнее время 29 марта: 7 календарных дней в поясе проекта, а не 7 × 24 часа', async () => {
+      const pipeline = await createPipeline(projectA)
+      const stage = pipeline.stages[0] ?? ''
+      await h.owner.updateTable('stage').set({ rotting_days: 7 }).where('id', '=', stage).execute()
+      // PostgreSQL прибавляет дни к timestamptz по поясу сессии базы, поэтому второй пояс — не
+      // тот, что у сервера разработчика (Киев) или CI (UTC): иначе «7 × 24 часа в поясе сессии»
+      // совпало бы с верным ответом.
+      const cases: {
+        timezone: string
+        now: string
+        updated: [string, string]
+        rottenSince: string
+      }[] = [
+        {
+          // 2 квітня 12:00 по Киеву (UTC+3). Порог — 26 березня 12:00 (ещё UTC+2) = 10:00Z;
+          // 7 × 24 часа дали бы 09:00Z. Застоялась с 2 квітня 11:30 по Киеву.
+          timezone: KYIV,
+          now: '2026-04-02T09:00:00Z',
+          updated: ['2026-03-26T09:30:00Z', '2026-03-26T10:30:00Z'],
+          rottenSince: '2026-04-02T08:30:00.000Z',
+        },
+        {
+          // Нью-Йорк, переход 8 марта: 12 березня 12:00 (UTC−4). Порог — 5 березня 12:00
+          // (UTC−5) = 17:00Z; 7 × 24 часа дали бы 16:00Z. Застоялась с 12 березня 11:30.
+          timezone: 'America/New_York',
+          now: '2026-03-12T16:00:00Z',
+          updated: ['2026-03-05T16:30:00Z', '2026-03-05T17:30:00Z'],
+          rottenSince: '2026-03-12T15:30:00.000Z',
+        },
+      ]
+      const stale = { field: 'updatedAt', op: 'lt', value: { relative: 'rotting' } }
+      for (const { timezone, now, updated, rottenSince } of cases) {
+        const ids = await seed(projectA, pipeline, [
+          { stage, updatedAt: updated[0] }, // 0: за полчаса до порога — застоялась
+          { stage, updatedAt: updated[1] }, // 1: через полчаса после порога — нет
+        ])
+        expect(await matching(pipeline, stale, now, timezone), timezone).toEqual(pick(ids, 0))
+        const marks = await h.owner
+          .selectFrom('deal')
+          .select(['deal.id', dealRottenSinceSql(new Date(now), timezone).as('rotten_since')])
+          .where('deal.id', 'in', ids)
+          .execute()
+        const since = Object.fromEntries(
+          marks.map((row) => [
+            row.id,
+            row.rotten_since === null ? null : new Date(row.rotten_since as string).toISOString(),
+          ]),
+        )
+        // С того же местного часа, что у «Час оновлення», через 7 дней.
+        expect(since, timezone).toEqual({ [ids[0] ?? '']: rottenSince, [ids[1] ?? '']: null })
+        await h.owner.deleteFrom('deal').where('id', 'in', ids).execute()
+      }
+    })
+
     it('API: «Створено — сьогодні» у полуночи по Киеву — сделки, контакты и организации «сегодня» по поясу проекта, а не по UTC', async () => {
-      const today = { and: [{ field: 'createdAt', op: 'eq', value: { relative: 'today' } }] }
-      const filter = q(today as FilterGroup)
+      const created = { field: 'createdAt', op: 'eq', value: { relative: 'today' } }
+      const filter = q({ and: [created] } as FilterGroup)
+      // Контакты сделок seed создаёт с настоящим «сейчас»: в списке контактов — только свои.
+      const named = q({
+        and: [created, { field: 'name', op: 'starts_with', value: 'Відносн' }],
+      } as FilterGroup)
       // По Киеву: 0 — 4 груд. 00:10 (сьогодні), 1 — 3 груд. 23:50 (вчора). По UTC оба — 3 груд.
       const moments = ['2026-12-03T22:10:00Z', '2026-12-03T21:50:00Z']
       const kyiv = (await h.createProject(admin, 'Відносні дати')).id
@@ -1244,14 +1333,14 @@ describe('списки и фильтры', () => {
           expect(await list(`/v1/deals?status=any&filter=${filter}`), `${label}: сделки`).toEqual(
             pick(deals, ...want),
           )
-          expect(await list(`/v1/contacts/list?filter=${filter}`), `${label}: контакты`).toEqual(
+          expect(await list(`/v1/contacts/list?filter=${named}`), `${label}: контакты`).toEqual(
             pick(
               contacts.map((row) => row.id),
               ...want,
             ),
           )
           expect(
-            await list(`/v1/organizations/list?filter=${filter}`),
+            await list(`/v1/organizations/list?filter=${named}`),
             `${label}: организации`,
           ).toEqual(
             pick(

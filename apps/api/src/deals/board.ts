@@ -568,12 +568,7 @@ export async function countDeals(c: Ctx, ctx: DealContext): Promise<Result<ListC
  * маршрута и передаёт параметром в итоги: `current_date` базы не используется.
  */
 export async function projectToday(ctx: Pick<DealContext, 'db' | 'projectId'>): Promise<IsoDate> {
-  const project = await ctx.db
-    .selectFrom('project')
-    .select('timezone')
-    .where('id', '=', ctx.projectId)
-    .executeTakeFirstOrThrow()
-  return todayIn(project.timezone)
+  return todayIn(await projectTimezone(ctx.db, ctx.projectId))
 }
 
 /** Курсы НБУ для итога в гривнах: гривен за единицу и дата курса. */

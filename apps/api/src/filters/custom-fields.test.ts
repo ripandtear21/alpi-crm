@@ -1314,37 +1314,51 @@ describe('пользовательские поля в списках и фил�
     })
 
     it('фильтр с относительной датой выбирает сделки по поясу проекта (crm-filters/13)', async () => {
-      const p = await createPipeline(projectA)
-      const own = await seed(projectA, p.id, p.stages[0] ?? '', [{}, {}])
-      // По Киеву: первая — 4 груд. 00:10 («сьогодні» в момент NOW), вторая — 3 груд. 23:50
-      // («вчора»). По UTC обе — 3 груд.
-      const created = ['2026-12-03T22:10:00Z', '2026-12-03T21:50:00Z']
-      for (const [index, id] of own.entries()) {
-        await h.owner
-          .updateTable('deal')
-          .set({ created_at: created[index] ?? '' })
-          .where('id', '=', id)
-          .execute()
+      /** Две сделки «Створено — сьогодні» в корзину в момент NOW: какие ушли. */
+      async function trashToday(): Promise<Record<string, boolean>> {
+        const p = await createPipeline(projectA)
+        const own = await seed(projectA, p.id, p.stages[0] ?? '', [{}, {}])
+        // По Киеву: первая — 4 груд. 00:10 («сьогодні» в момент NOW), вторая — 3 груд. 23:50
+        // («вчора»). По UTC и в Нью-Йорке (UTC−5) обе — 3 груд.
+        const created = ['2026-12-03T22:10:00Z', '2026-12-03T21:50:00Z']
+        for (const [index, id] of own.entries()) {
+          await h.owner
+            .updateTable('deal')
+            .set({ created_at: created[index] ?? '' })
+            .where('id', '=', id)
+            .execute()
+        }
+        const filter = {
+          and: [
+            { field: 'pipeline', op: 'eq', value: p.id },
+            { field: 'createdAt', op: 'eq', value: { relative: 'today' } },
+          ],
+        }
+        const job = await at(NOW, async () => {
+          const started = await json<BulkJobSummary>(
+            await start(initiator, { action: 'deals.trash', selection: { filter } }),
+            202,
+          )
+          return run(initiator, started)
+        })
+        expect(job).toMatchObject({ status: 'done' })
+        const state = await stateOf(own)
+        return {
+          today: state[own[0] ?? '']?.deleted ?? false,
+          yesterday: state[own[1] ?? '']?.deleted ?? false,
+        }
       }
-      const filter = {
-        and: [
-          { field: 'pipeline', op: 'eq', value: p.id },
-          { field: 'createdAt', op: 'eq', value: { relative: 'today' } },
-        ],
+
+      expect(await trashToday(), 'Київ').toEqual({ today: true, yesterday: false })
+      // Тот же момент, проект в Нью-Йорке: «сьогодні» там — 3 груд., обе сделки.
+      const setZone = (timezone: string) =>
+        h.owner.updateTable('project').set({ timezone }).where('id', '=', projectA).execute()
+      await setZone('America/New_York')
+      try {
+        expect(await trashToday(), 'Нью-Йорк').toEqual({ today: true, yesterday: true })
+      } finally {
+        await setZone(KYIV)
       }
-      const job = await at(NOW, async () => {
-        const started = await json<BulkJobSummary>(
-          await start(initiator, { action: 'deals.trash', selection: { filter } }),
-          202,
-        )
-        return run(initiator, started)
-      })
-      expect(job).toMatchObject({ status: 'done', total: 1, processed: 1 })
-      const [today, yesterday] = own as [string, string]
-      expect(await stateOf(own)).toEqual({
-        [today]: { archived: false, deleted: true },
-        [yesterday]: { archived: false, deleted: false },
-      })
     })
 
     it('поле условия ушло в архив между запуском и выбором — операция failed, ни одна сделка не в корзине', async () => {

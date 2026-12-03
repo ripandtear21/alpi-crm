@@ -110,14 +110,133 @@ export type RelativeDateRead =
  * приводит к единому виду (только ключи `relative` и, у дня N назад/вперёд, `n`).
  */
 export function readRelativeDate(
-  _entity: FilterEntity,
-  _op: FilterOperator,
-  _value: Record<string, unknown>,
+  entity: FilterEntity,
+  op: FilterOperator,
+  value: Record<string, unknown>,
 ): RelativeDateRead {
-  throw new Error('not implemented')
+  const fail = (path: string, message: string): RelativeDateRead => ({ ok: false, path, message })
+  for (const key of Object.keys(value)) {
+    if (key !== 'relative' && key !== 'n') return fail(`.${key}`, 'неизвестное поле правила')
+  }
+  const rule = value.relative
+  if (typeof rule !== 'string') return fail('.relative', 'ожидается правило относительной даты')
+  if (isOffset(rule)) {
+    const { n } = value
+    const max = RELATIVE_OFFSET_LIMITS[rule]
+    if (typeof n !== 'number' || !Number.isInteger(n) || n < 1 || n > max) {
+      return fail('.n', `ожидается целое число от 1 до ${max}`)
+    }
+    return { ok: true, value: { relative: rule, n } }
+  }
+  const period = (RELATIVE_PERIODS as readonly string[]).includes(rule)
+  const moment = (RELATIVE_MOMENTS as readonly string[]).includes(rule)
+  if (!period && !moment) return fail('.relative', 'неизвестное правило относительной даты')
+  if (value.n !== undefined) return fail('.n', 'у правила нет числа')
+  if (rule === 'rotting' && entity !== 'deals') {
+    return fail('.relative', '«час неактивності» — только в фильтре сделок')
+  }
+  if (moment && (op === 'eq' || op === 'neq')) return fail('', 'у момента нет «є» и «не є»')
+  return { ok: true, value: { relative: rule as RelativePeriod | RelativeMoment } }
 }
 
-/** Промежуток дней правила `rule` при сегодняшней дате `today` (в поясе проекта). */
-export function relativeDayRange(_rule: RelativeDayRule, _today: IsoDay): DayRange {
-  throw new Error('not implemented')
+function isOffset(rule: string): rule is RelativeOffset {
+  return Object.hasOwn(RELATIVE_OFFSET_LIMITS, rule)
+}
+
+// Даты — полночь UTC: в UTC нет перехода на летнее время, сутки всегда 24 часа. Пояс проекта
+// здесь не нужен: `today` уже дата в нём, а промежуток — целые дни.
+
+function utc(day: IsoDay): Date {
+  return new Date(`${day}T00:00:00Z`)
+}
+
+function format(date: Date): IsoDay {
+  return date.toISOString().slice(0, 10)
+}
+
+function addDays(day: IsoDay, days: number): IsoDay {
+  const date = utc(day)
+  date.setUTCDate(date.getUTCDate() + days)
+  return format(date)
+}
+
+/** Тот же день через `months` месяцев; нет такого дня в месяце — его последний день. */
+function addMonths(day: IsoDay, months: number): IsoDay {
+  const date = utc(day)
+  const total = date.getUTCFullYear() * 12 + date.getUTCMonth() + months
+  const year = Math.floor(total / 12)
+  const month = total - year * 12
+  const last = new Date(Date.UTC(year, month + 1, 0)).getUTCDate()
+  return format(new Date(Date.UTC(year, month, Math.min(date.getUTCDate(), last))))
+}
+
+/** Промежуток `[start, start + months)`. */
+function months(start: IsoDay, count: number): DayRange {
+  return { start, end: addMonths(start, count) }
+}
+
+/** Промежуток правила `rule` при сегодняшней дате `today` (в поясе проекта). */
+export function relativeDayRange(rule: RelativeDayRule, today: IsoDay): DayRange {
+  const day = (offset: number): DayRange => ({
+    start: addDays(today, offset),
+    end: addDays(today, offset + 1),
+  })
+  // Понедельник этой недели, первое число месяца, квартала, года.
+  const week = addDays(today, -((utc(today).getUTCDay() + 6) % 7))
+  const month = `${today.slice(0, 7)}-01`
+  const quarter = addMonths(month, -(utc(today).getUTCMonth() % 3))
+  const year = `${today.slice(0, 4)}-01-01`
+  switch (rule.relative) {
+    case 'today':
+      return day(0)
+    case 'yesterday':
+      return day(-1)
+    case 'tomorrow':
+      return day(1)
+    case 'this_week':
+      return { start: week, end: addDays(week, 7) }
+    case 'last_week':
+      return { start: addDays(week, -7), end: week }
+    case 'next_week':
+      return { start: addDays(week, 7), end: addDays(week, 14) }
+    case 'this_month':
+      return months(month, 1)
+    case 'last_month':
+      return months(addMonths(month, -1), 1)
+    case 'next_month':
+      return months(addMonths(month, 1), 1)
+    case 'this_quarter':
+      return months(quarter, 3)
+    case 'last_quarter':
+      return months(addMonths(quarter, -3), 3)
+    case 'next_quarter':
+      return months(addMonths(quarter, 3), 3)
+    case 'this_year':
+      return months(year, 12)
+    case 'last_year':
+      return months(addMonths(year, -12), 12)
+    case 'next_year':
+      return months(addMonths(year, 12), 12)
+    case 'before_today':
+      return { start: null, end: today }
+    case 'today_or_later':
+      return { start: today, end: null }
+    case 'before_tomorrow':
+      return { start: null, end: addDays(today, 1) }
+    case 'tomorrow_or_later':
+      return { start: addDays(today, 1), end: null }
+    case 'days_ago':
+      return day(-rule.n)
+    case 'days_ahead':
+      return day(rule.n)
+    case 'weeks_ago':
+      return day(-7 * rule.n)
+    case 'weeks_ahead':
+      return day(7 * rule.n)
+    case 'months_ago':
+    case 'months_ahead': {
+      const start = addMonths(today, rule.relative === 'months_ago' ? -rule.n : rule.n)
+      return { start, end: addDays(start, 1) }
+    }
+  }
 }

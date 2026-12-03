@@ -10,21 +10,32 @@ import {
   groupParts,
   isFilterGroup,
   isRelativeDate,
+  isRelativeMoment,
   mentionsField,
   parseCustomRef,
   parseFilter,
   type RelativeDate,
+  relativeDayRange,
 } from '@alpi/shared'
 import { type Kysely, type RawBuilder, type SqlBool, sql } from 'kysely'
 import { nextTaskStateSql } from '../deals/next-task.ts'
+import { todayIn } from '../rates/dates.ts'
 import {
   type CatalogField,
   compileCustomCondition,
   compileTextCondition,
+  dayStartSql,
+  instantSql,
   inTeamSql,
   meOf,
+  pointCondition,
   type RecordTable,
+  rangeCondition,
+  rottingThresholdSql,
 } from './custom.ts'
+
+// «Час неактивності» и отметка застоявшейся сделки (тикет crm-filters/14) — custom.ts.
+export { dealRottenSinceSql, rottingThresholdSql } from './custom.ts'
 
 // Построитель условий фильтра (тикет crm-deals/12): дерево формата packages/shared/src/filters
 // → условие WHERE. Одна функция на список, канбан, счётчик, выгрузку и массовые действия.
@@ -150,35 +161,26 @@ export async function projectTimezone(db: Kysely<Database>, projectId: string): 
 }
 
 /**
- * «Час неактивності» сделки строки `deal` на момент `now`: сейчас минус срок неактивности её
- * этапа (`stage.rotting_days`); у этапа без срока — null, и сравнение с ним ложно. Одно
- * выражение на фильтр (`{ relative: 'rotting' }`) и отметку канбана (dealRottenSinceSql).
- */
-export function rottingThresholdSql(_now: Date): RawBuilder<unknown> {
-  throw new Error('not implemented')
-}
-
-/**
- * Момент, с которого сделка строки `deal` застоялась (тикет crm-filters/14, отметка канбана):
- * открытая, этап со сроком, «Час оновлення» раньше «часу неактивності» (rottingThresholdSql) —
- * «Час оновлення» плюс срок; иначе null.
- */
-export function dealRottenSinceSql(_now: Date): RawBuilder<unknown> {
-  throw new Error('not implemented')
-}
-
-/**
  * Условие по системному полю-дате `column` с относительной датой `value`: промежуток дней в
- * поясе проекта или момент (`now`, `rotting`).
+ * поясе проекта (полночи дней — моменты) или момент (`now`, `rotting`).
  */
 function relativeDateCondition(
-  _entity: FilterEntity,
-  _column: RawBuilder<unknown>,
-  _op: FilterOperator,
-  _value: RelativeDate,
-  _viewer: FilterViewer,
+  entity: FilterEntity,
+  column: RawBuilder<unknown>,
+  op: FilterOperator,
+  value: RelativeDate,
+  viewer: FilterViewer,
 ): RawBuilder<SqlBool> {
-  throw new Error('not implemented')
+  const now = viewer.now ?? new Date()
+  if (isRelativeMoment(value)) {
+    if (value.relative === 'now') return pointCondition(column, op, instantSql(now))
+    // parseFilter пропускает «час неактивності» только в фильтр сделок.
+    if (entity !== 'deals') throw new Error(`«час неактивності» в фильтре ${entity}`)
+    return pointCondition(column, op, rottingThresholdSql(now, viewer.timezone))
+  }
+  const { start, end } = relativeDayRange(value, todayIn(viewer.timezone, now))
+  const midnight = (day: string | null) => (day === null ? null : dayStartSql(day, viewer.timezone))
+  return rangeCondition(column, op, midnight(start), midnight(end))
 }
 
 /** Таблица списка в запросе. */
