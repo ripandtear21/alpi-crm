@@ -70,7 +70,7 @@ function taskScopeSql(viewer: FilterViewer): RawBuilder<SqlBool> {
 - Почему здесь: замечание линзы безопасности к PR и решение оркестратора волны (без владельца, подтвердить): тема чужой задачи восстанавливалась перебором «тема починається з …» по счётчику `/v1/deals/count`. Записано в дополнении ADR 0007.
 - Без него: менеджер с охватом «свои» узнавал бы тему и результат задачи коллеги на своей сделке (мутант без предиката — красный).
 - Требование: [Что сделать](../issues/03-task-registration-product-conditions.md#что-сделать), пункт 3
-- Риски и пробелы test-ов: `apps/api/src/deals/board.ts` (файл соседнего тикета волны) охват задач пока не передаёт. Поэтому в `/v1/deals` эти два условия пока не находят ничего, даже по своим задачам. Охват проверен тестом построителя, а API-тест проверяет только, что перебор не работает.
+- Риски и пробелы test-ов: охват передают `dealsWhere` (`apps/api/src/deals/board.ts`: выдача, счётчик, итоги, агрегаты, выгрузка CSV) и массовая операция (`apps/api/src/deals/bulk.ts`). `DealViewer` требует права роли — без них вызывающий не проходит проверку типов. API-тест проверяет список и счётчик; итоги, агрегаты и массовую операцию отдельным тестом по теме задачи не проверял.
 
 ## 5. Сводные поля задач: следующая, последняя и счётчики
 
@@ -156,11 +156,12 @@ Code: `packages/shared/src/filters/index.ts:438-447` · key lines: 443, 444
 
 ## 8. Как проверено
 
-- `pnpm vitest run apps/api/src/filters/related.test.ts` — exit 0 (9 тестов на PostgreSQL: сводные поля, полночь по Киеву, поля задачи, охват задач, тема и результат по охвату, товары, индекс, изоляция проектов).
+- `pnpm vitest run apps/api/src/filters/related.test.ts` — exit 0 (9 тестов на PostgreSQL: сводные поля, полночь по Киеву, поля задачи, охват задач, тема и результат по охвату — построителем и через `/v1/deals`, товары, индекс, изоляция проектов).
+- `pnpm vitest run apps/api/src/deals/updated-at-touch.test.ts apps/api/src/deals/board.test.ts`, `apps/api/src/bulk/bulk.test.ts apps/api/src/deals/list-actions.test.ts`, `apps/api/src/filters/lists.test.ts apps/api/src/deals/filter-id.test.ts` — exit 0.
 - Тесты со списками миграций: `pnpm vitest run packages/db/src/project-isolation.test.ts packages/db/src/saved-filters.test.ts` — exit 0; `apps/api/src/trash/migration.test.ts`, `apps/api/src/notes/migration.test.ts`, `apps/api/src/history/undo/migration.test.ts`, `apps/api/src/task-types/task-types.test.ts` — exit 0.
 - `pnpm vitest run apps/api/src/filters/lists.test.ts packages/shared/src/filters/index.test.ts` — exit 0 (31 тест; тест параметризованного SQL обходит и новые поля).
 - `pnpm vitest run apps/api/src/filters/custom-fields.test.ts packages/shared/src/filters/custom.test.ts packages/shared/src/filters/relative.test.ts` — exit 0 (53 теста).
-- Мутанты, каждый красный: `nextTaskDate` без `t.done_at is null`, задачи из корзины не исключены, `lastTaskDate` по `min`, «немає серед» без отрицания, тема и результат без охвата задач, «охват не передан» → все задачи, миграция 0041 без индекса.
+- Мутанты, каждый красный: `nextTaskDate` без `t.done_at is null`, задачи из корзины не исключены, `lastTaskDate` по `min`, «немає серед» без отрицания, тема и результат без охвата задач, «охват не передан» → все задачи, миграция 0041 без индекса, `/v1/deals` без передачи охвата задач (`board.ts`).
 - `gate fast` — exit 0 (lint и typecheck).
 
 ## Проверить себя
