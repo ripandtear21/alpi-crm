@@ -1,6 +1,8 @@
 import {
+  FILTER_FIELDS,
   type FilterCondition,
   type FilterEntity,
+  type FilterFieldSpec,
   type FilterGroup,
   type FilterNode,
   groupParts,
@@ -10,9 +12,15 @@ import {
   parseFilter,
 } from '@alpi/shared'
 import { type RawBuilder, type SqlBool, sql } from 'kysely'
-import { likePattern } from '../contacts/http.ts'
 import { nextTaskStateSql } from '../deals/next-task.ts'
-import { type CatalogField, compileCustomCondition, meOf, type RecordTable } from './custom.ts'
+import {
+  type CatalogField,
+  compileCustomCondition,
+  compileTextCondition,
+  inTeamSql,
+  meOf,
+  type RecordTable,
+} from './custom.ts'
 
 // Построитель условий фильтра (тикет crm-deals/12): дерево формата packages/shared/src/filters
 // → условие WHERE. Одна функция на список, канбан, счётчик, выгрузку и массовые действия.
@@ -60,14 +68,26 @@ const FIELD_SQL: { [E in FilterEntity]: Record<string, FieldSql> } = {
     stage: { column: ref('deal.stage_id'), cast: 'uuid' },
     status: { column: ref('deal.status'), cast: 'text' },
     owner: { column: ref('deal.owner_id'), cast: 'text', user: true },
+    createdBy: { column: ref('deal.created_by'), cast: 'text', user: true },
     amount: { column: ref('deal.amount'), cast: 'numeric' },
     currency: { column: ref('deal.currency'), cast: 'text' },
     title: { column: ref('deal.title'), cast: 'text' },
     organization: { column: ref('deal.organization_id'), cast: 'uuid' },
+    contact: { column: ref('deal.primary_contact_id'), cast: 'uuid' },
     createdAt: { column: ref('deal.created_at'), cast: 'timestamptz' },
+    updatedAt: { column: ref('deal.updated_at'), cast: 'timestamptz' },
     stageChangedAt: { column: ref('deal.stage_changed_at'), cast: 'timestamptz' },
     wonAt: { column: ref('deal.won_at'), cast: 'timestamptz' },
     lostAt: { column: ref('deal.lost_at'), cast: 'timestamptz' },
+    // День без времени — момент полуночи в часовом поясе проекта: «після 10 травня» не включает
+    // 10 мая, «є» — сутки от присланной полуночи.
+    expectedCloseDate: {
+      column: sql`(deal.expected_close_date::timestamp at time zone (
+        select p.timezone from project p where p.id = deal.project_id
+      ))`,
+      cast: 'timestamptz',
+    },
+    archivedAt: { column: ref('deal.archived_at'), cast: 'timestamptz' },
     lostReason: { column: ref('deal.lost_reason_id'), cast: 'uuid' },
     archived: { truthy: sql<SqlBool>`(deal.archived_at is not null)` },
     nextTask: { computed: (viewer) => nextTaskStateSql(viewer.now ?? new Date()), cast: 'text' },
@@ -136,14 +156,30 @@ function compileCondition(
   // ошибка кода, а не запроса.
   if (!field) throw new Error(`поле фильтра ${entity}.${condition.field} не описано в SQL`)
   if ('truthy' in field) {
-    return condition.value === true ? field.truthy : sql<SqlBool>`(not ${field.truthy})`
+    // «є так» / «не є ні»: истина; «є ні» / «не є так»: ложь.
+    const yes = (condition.op === 'neq') !== (condition.value === true)
+    return yes ? field.truthy : sql<SqlBool>`(not ${field.truthy})`
   }
   const { cast } = field
   const column = 'computed' in field ? field.computed(viewer) : field.column
+  const spec: FilterFieldSpec | undefined = (
+    FILTER_FIELDS[entity] as Record<string, FilterFieldSpec>
+  )[condition.field]
+  if (spec?.type === 'text' && typeof condition.value === 'string') {
+    const text = compileTextCondition(column, condition.op, condition.value)
+    if (text) return text
+  }
   const user = 'user' in field && field.user === true
   const me = (value: unknown) => (user && value === 'me' ? meOf(viewer.actorId) : value)
   const value = me(condition.value)
   const list = Array.isArray(condition.value) ? condition.value.map(me) : []
+  const table = RECORD_TABLE[entity]
+  if (spec?.type === 'date' && (condition.op === 'eq' || condition.op === 'neq')) {
+    // «Є» — сутки от присланного момента (клиент шлёт полночь дня); периоды — тикет 13.
+    const from = CAST.timestamptz(value)
+    const inDay = sql<SqlBool>`(${column} >= ${from} and ${column} < ${from} + interval '1 day')`
+    return condition.op === 'eq' ? inDay : sql<SqlBool>`(${column} is null or not ${inDay})`
+  }
   switch (condition.op) {
     case 'eq':
       return sql<SqlBool>`(${column} = ${CAST[cast](value)})`
@@ -161,21 +197,30 @@ function compileCondition(
       return sql<SqlBool>`(${column} > ${CAST[cast](value)})`
     case 'gte':
       return sql<SqlBool>`(${column} >= ${CAST[cast](value)})`
-    case 'contains':
-      return sql<SqlBool>`(${column} ilike ${likePattern(String(value))})`
+    case 'in_team':
+      return inTeamSql(table, column, value)
+    case 'first_in_pipeline':
+      // Первый по позиции среди не удалённых этапов воронки сделки.
+      return sql<SqlBool>`(${column} = (
+        select s.id from stage s
+        where s.project_id = ${sql.ref(`${table}.project_id`)}
+          and s.pipeline_id = ${sql.ref(`${table}.pipeline_id`)}
+          and s.deleted_at is null
+        order by s.position, s.id
+        limit 1
+      ))`
     case 'empty':
       return sql<SqlBool>`(${column} is null)`
     case 'not_empty':
       return sql<SqlBool>`(${column} is not null)`
-    case 'between':
-      throw new Error(`оператор between у системного поля ${entity}.${condition.field}`)
+    case 'contains':
     case 'not_contains':
     case 'starts_with':
     case 'not_starts_with':
+    case 'between':
     case 'includes':
-    case 'in_team':
-    case 'first_in_pipeline':
-      throw new Error(`оператор ${condition.op} ещё не реализован (crm-filters/02)`)
+      // Текстовые операторы разобраны выше; between и includes — только у пользовательских полей.
+      throw new Error(`оператор ${condition.op} у системного поля ${entity}.${condition.field}`)
   }
 }
 
@@ -206,8 +251,8 @@ export function compileFilter(
 }
 
 /**
- * Фильтр сделок: архивные скрыты, пока в фильтре нет условия на архив (`hideArchived` —
- * вызывающий ещё не решил вопрос архива сам).
+ * Фильтр сделок: архивные скрыты, пока в фильтре нет условия на архив — `archived` или дату
+ * архива `archivedAt` (`hideArchived` — вызывающий ещё не решил вопрос архива сам).
  */
 export function compileDealFilter(
   filter: FilterGroup,
@@ -215,7 +260,9 @@ export function compileDealFilter(
   hideArchived: boolean,
 ): RawBuilder<SqlBool> {
   const compiled = compileFilter('deals', filter, viewer)
-  if (!hideArchived || mentionsField(filter, 'archived')) return compiled
+  if (!hideArchived || mentionsField(filter, 'archived') || mentionsField(filter, 'archivedAt')) {
+    return compiled
+  }
   return sql<SqlBool>`(${compiled} and deal.archived_at is null)`
 }
 

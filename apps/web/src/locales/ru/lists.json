@@ -84,7 +84,13 @@
     "contains": "содержит",
     "empty": "пусто",
     "not_empty": "заполнено",
-    "between": "между"
+    "between": "между",
+    "not_contains": "не содержит",
+    "starts_with": "начинается с",
+    "not_starts_with": "не начинается с",
+    "includes": "включает",
+    "in_team": "принадлежит команде",
+    "first_in_pipeline": "на первом месте в воронке"
   },
   "fields": {
     "deals": {

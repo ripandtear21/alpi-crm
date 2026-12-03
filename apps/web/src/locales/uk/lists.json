@@ -84,7 +84,13 @@
     "contains": "містить",
     "empty": "порожнє",
     "not_empty": "заповнене",
-    "between": "між"
+    "between": "між",
+    "not_contains": "не містить",
+    "starts_with": "починається з",
+    "not_starts_with": "не починається з",
+    "includes": "включає",
+    "in_team": "належить команді",
+    "first_in_pipeline": "на першому місці у воронці"
   },
   "fields": {
     "deals": {

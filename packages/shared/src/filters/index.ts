@@ -167,7 +167,7 @@ export const FILTER_FIELDS = {
     name: { type: 'text' },
     language: { type: 'enum', values: ['uk', 'ru'], nullable: true },
     organization: { type: 'id', nullable: true },
-    possibleDuplicate: { type: 'boolean' },
+    possibleDuplicate: { type: 'boolean', extra: ['neq'] },
     createdBy: { type: 'user', nullable: true },
     createdAt: { type: 'date' },
     updatedAt: { type: 'date' },
@@ -351,6 +351,13 @@ export function parseFilter(
     if (VALUELESS_OPERATORS.includes(operator)) {
       if (value.value !== undefined) return fail(`${path}.value`, 'у оператора нет значения')
       return { field, op: operator }
+    }
+    if (operator === 'in_team') {
+      // Значение — id команды, а не пользователя: «я» и чужие строки не годятся.
+      const team = readScalar({ type: 'id' }, value.value)
+      return typeof team === 'string'
+        ? { field, op: operator, value: team }
+        : fail(`${path}.value`, 'ожидается id команды')
     }
     if (operator === 'in' || operator === 'not_in') {
       const list = value.value

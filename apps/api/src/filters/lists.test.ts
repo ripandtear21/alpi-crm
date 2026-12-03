@@ -398,7 +398,10 @@ describe('списки и фильтры', () => {
   })
 
   describe('язык условий (crm-filters/02)', () => {
-    /** id сделок воронки `pipeline` по условиям `conditions` (все статусы, с архивом). */
+    /**
+     * id сделок воронки `pipeline` по условиям `conditions`: все статусы, archived=any — архивные
+     * скрыты, пока фильтр не упоминает архив (`archived` или `archivedAt`).
+     */
     async function dealsWhere(
       pipeline: Pipeline,
       conditions: object[],
@@ -424,6 +427,8 @@ describe('списки и фильтры', () => {
           '50 відсотків',
           'Гама',
           '50%_ акція',
+          'Шлях\\100',
+          'Шлях100',
         ].map((title) => ({ stage, title })),
       )
       const cases: [string, object, number[]][] = [
@@ -431,19 +436,23 @@ describe('списки и фильтры', () => {
         [
           'не починається з',
           { field: 'title', op: 'not_starts_with', value: 'альфа' },
-          [2, 3, 4, 5],
+          [2, 3, 4, 5, 6, 7],
         ],
-        ['не містить', { field: 'title', op: 'not_contains', value: 'альфа' }, [3, 4, 5]],
+        ['не містить', { field: 'title', op: 'not_contains', value: 'альфа' }, [3, 4, 5, 6, 7]],
         ['дорівнює', { field: 'title', op: 'eq', value: 'гама' }, [4]],
-        ['не дорівнює', { field: 'title', op: 'neq', value: 'ГАМА' }, [0, 1, 2, 3, 5]],
+        ['не дорівнює', { field: 'title', op: 'neq', value: 'ГАМА' }, [0, 1, 2, 3, 5, 6, 7]],
         // `%` и `_` — обычные символы: «50 відсотків» не подходит ни к одному из условий.
         ['починається з 50%_', { field: 'title', op: 'starts_with', value: '50%_' }, [5]],
         ['містить 50%_', { field: 'title', op: 'contains', value: '50%_' }, [0, 5]],
         [
           'не починається з 50%_',
           { field: 'title', op: 'not_starts_with', value: '50%_' },
-          [0, 1, 2, 3, 4],
+          [0, 1, 2, 3, 4, 6, 7],
         ],
+        // `\` — тоже обычный символ: «Шлях100» без него не подходит.
+        ['містить \\1', { field: 'title', op: 'contains', value: 'х\\1' }, [6]],
+        ['починається з шлях\\', { field: 'title', op: 'starts_with', value: 'шлях\\' }, [6]],
+        ['дорівнює з \\', { field: 'title', op: 'eq', value: 'шлях\\100' }, [6]],
       ]
       for (const [label, condition, expected] of cases) {
         expect({ label, found: await dealsWhere(pipeline, [condition]) }).toEqual({
@@ -498,6 +507,7 @@ describe('списки и фильтры', () => {
         { stage, owner: otherTeamMember.id },
         { stage, owner: manager.id },
         { stage, owner: null },
+        { stage, owner: admin.id },
       ])
       const inTeam = (team: string) => [{ field: 'owner', op: 'in_team', value: team }]
       expect(await dealsWhere(pipeline, inTeam(teamId))).toEqual(pick(ids, 0, 1))
@@ -506,13 +516,23 @@ describe('списки и фильтры', () => {
       expect(await dealsWhere(pipeline, inTeam(teamId), teamlead)).toEqual(pick(ids, 0, 1))
       expect(await dealsWhere(pipeline, inTeam(otherTeamId), teamlead)).toEqual([])
       expect(await dealsWhere(pipeline, inTeam(teamId), manager)).toEqual([])
-      // Команда другого проекта — ничего.
-      const foreign = await h.owner
-        .insertInto('team')
-        .values({ project_id: projectB, name: 'Чужа', lead_user_id: admin.id })
-        .returning('id')
-        .executeTakeFirstOrThrow()
-      expect(await dealsWhere(pipeline, inTeam(foreign.id))).toEqual([])
+      // Команда другого проекта — ничего, хотя admin (ответственный сделки 5) состоит в ней
+      // в проекте Б.
+      const foreign = await h.owner.transaction().execute(async (trx) => {
+        const team = await trx
+          .insertInto('team')
+          .values({ project_id: projectB, name: 'Чужа', lead_user_id: admin.id })
+          .returning('id')
+          .executeTakeFirstOrThrow()
+        await trx
+          .updateTable('project_member')
+          .set({ team_id: team.id })
+          .where('project_id', '=', projectB)
+          .where('user_id', '=', admin.id)
+          .execute()
+        return team.id
+      })
+      expect(await dealsWhere(pipeline, inTeam(foreign))).toEqual([])
     })
 
     it('«етап на першому місці у воронці» — только сделки первого не удалённого этапа своей воронки', async () => {
@@ -559,11 +579,27 @@ describe('списки и фильтры', () => {
         {
           stage,
           createdBy: admin.id,
-          createdAt: '2026-09-02T01:00:00.000Z',
+          // Последний миг суток 1 сентября (UTC).
+          createdAt: '2026-09-01T23:59:59.999Z',
           updatedAt: '2026-11-01T10:00:00.000Z',
           expectedCloseDate: '2026-05-11',
-          archivedAt: '2026-11-05T10:00:00.000Z',
         },
+        {
+          stage,
+          createdBy: colleague.id,
+          // Ровно начало следующих суток.
+          createdAt: '2026-09-02T00:00:00.000Z',
+          updatedAt: '2026-11-02T10:00:00.000Z',
+          expectedCloseDate: '2026-05-09',
+        },
+        {
+          stage,
+          createdBy: null,
+          createdAt: '2026-08-31T23:59:59.000Z',
+          updatedAt: '2026-10-02T10:00:00.000Z',
+          expectedCloseDate: null,
+        },
+        // Единственная архивная: видна только с условием на архив.
         { stage, createdBy: null, archivedAt: '2026-08-01T10:00:00.000Z' },
       ])
       const contacts = await h.owner
@@ -574,53 +610,116 @@ describe('списки и фильтры', () => {
       const contactOf = (i: number) =>
         contacts.find((row) => row.id === ids[i])?.primary_contact_id ?? ''
       const cutoff = '2026-10-15T00:00:00.000Z'
-      // Полночь 10 мая по Киеву: день проекта.
+      // Полночь 10 мая по Киеву (пояс проекта) = 9 мая 21:00 UTC. Дата без времени сравнивается
+      // полночью в поясе проекта: «після 10 травня» не включает 10 мая, хотя полночь 10 мая по UTC
+      // позже присланного момента.
       const may10 = '2026-05-10T00:00:00+03:00'
       const cases: [string, object, number[]][] = [
         ['автор =', { field: 'createdBy', op: 'eq', value: teamMember.id }, [0]],
         ['автор — я', { field: 'createdBy', op: 'eq', value: 'me' }, [1]],
-        ['автор пусто', { field: 'createdBy', op: 'empty' }, [2]],
+        // Архивная сделка 4 без автора скрыта: фильтр не упоминает архив.
+        ['автор пусто', { field: 'createdBy', op: 'empty' }, [3]],
+        ['автор не пусто', { field: 'createdBy', op: 'not_empty' }, [0, 1, 2]],
+        ['автор ≠', { field: 'createdBy', op: 'neq', value: teamMember.id }, [1, 2, 3]],
         ['автор належить команді', { field: 'createdBy', op: 'in_team', value: teamId }, [0]],
-        ['час оновлення <', { field: 'updatedAt', op: 'lt', value: cutoff }, [0]],
+        ['час оновлення <', { field: 'updatedAt', op: 'lt', value: cutoff }, [0, 3]],
         ['час оновлення >', { field: 'updatedAt', op: 'gt', value: cutoff }, [1, 2]],
+        [
+          'час оновлення ≥ (край включно)',
+          { field: 'updatedAt', op: 'gte', value: '2026-11-01T10:00:00.000Z' },
+          [1, 2],
+        ],
         ['очікувана дата =', { field: 'expectedCloseDate', op: 'eq', value: may10 }, [0]],
-        ['очікувана дата ≠', { field: 'expectedCloseDate', op: 'neq', value: may10 }, [1, 2]],
-        ['очікувана дата >', { field: 'expectedCloseDate', op: 'gte', value: may10 }, [0, 1]],
-        ['очікувана дата пусто', { field: 'expectedCloseDate', op: 'empty' }, [2]],
+        ['очікувана дата ≠', { field: 'expectedCloseDate', op: 'neq', value: may10 }, [1, 2, 3]],
+        ['очікувана дата після', { field: 'expectedCloseDate', op: 'gt', value: may10 }, [1]],
+        ['очікувана дата до', { field: 'expectedCloseDate', op: 'lt', value: may10 }, [2]],
+        [
+          'очікувана дата точно або до',
+          { field: 'expectedCloseDate', op: 'lte', value: may10 },
+          [0, 2],
+        ],
+        [
+          'очікувана дата точно або після',
+          { field: 'expectedCloseDate', op: 'gte', value: may10 },
+          [0, 1],
+        ],
+        ['очікувана дата пусто', { field: 'expectedCloseDate', op: 'empty' }, [3]],
         // Условие на дату архива снимает скрытие архивных, как условие «архів».
-        ['архів: не пусто', { field: 'archivedAt', op: 'not_empty' }, [1, 2]],
-        ['архів: раніше', { field: 'archivedAt', op: 'lt', value: cutoff }, [2]],
-        ['архів: пусто', { field: 'archivedAt', op: 'empty' }, [0]],
+        ['архів: не пусто', { field: 'archivedAt', op: 'not_empty' }, [4]],
+        ['архів: раніше', { field: 'archivedAt', op: 'lt', value: cutoff }, [4]],
+        ['архів: пусто', { field: 'archivedAt', op: 'empty' }, [0, 1, 2, 3]],
         ['контакт =', { field: 'contact', op: 'eq', value: contactOf(1) }, [1]],
         [
           'контакт серед',
           { field: 'contact', op: 'in', value: [contactOf(0), contactOf(2)] },
           [0, 2],
         ],
-        ['контакт ≠', { field: 'contact', op: 'neq', value: contactOf(0) }, [1, 2]],
+        ['контакт ≠', { field: 'contact', op: 'neq', value: contactOf(0) }, [1, 2, 3]],
+        // Сутки от присланного момента: последний миг внутри, начало следующих суток — нет.
         [
           'створено в цей день',
           { field: 'createdAt', op: 'eq', value: '2026-09-01T00:00:00.000Z' },
-          [0],
+          [0, 1],
         ],
         [
           'створено не в цей день',
           { field: 'createdAt', op: 'neq', value: '2026-09-01T00:00:00.000Z' },
-          [1, 2],
+          [2, 3],
+        ],
+        [
+          'створено в цей день (полночь по Києву)',
+          { field: 'createdAt', op: 'eq', value: '2026-09-01T00:00:00+03:00' },
+          [0, 3],
         ],
       ]
       for (const [label, condition, expected] of cases) {
-        // archived=any: архивные скрыты, пока фильтр не упоминает архив.
-        const filter = { and: [{ field: 'pipeline', op: 'eq', value: pipeline.id }, condition] }
-        const found = (
+        expect({ label, found: await dealsWhere(pipeline, [condition]) }).toEqual({
+          label,
+          found: pick(ids, ...expected),
+        })
+      }
+    })
+
+    it('«да/нет» системного поля: «є» и «не є» (контакт — можливий дубль)', async () => {
+      const prefix = `Дубль02-${randomUUID().slice(0, 8)}`
+      const rows = await h.owner
+        .insertInto('contact')
+        .values([
+          {
+            project_id: projectA,
+            first_name: prefix,
+            last_name: 'Перший',
+            possible_duplicate: true,
+          },
+          {
+            project_id: projectA,
+            first_name: prefix,
+            last_name: 'Другий',
+            possible_duplicate: false,
+          },
+        ])
+        .returning('id')
+        .execute()
+      const ids = rows.map((r) => r.id)
+      const found = async (condition: object) =>
+        (
           await allPages(
             admin,
-            `/v1/deals?status=any&archived=any&filter=${q(filter as FilterGroup)}`,
+            `/v1/contacts/list?filter=${q({
+              and: [{ field: 'name', op: 'starts_with', value: prefix }, condition],
+            } as FilterGroup)}`,
           )
         ).sort()
-        const mentionsArchive = JSON.stringify(condition).includes('archivedAt')
-        const visible = expected.filter((i) => mentionsArchive || i === 0)
-        expect({ label, found }).toEqual({ label, found: pick(ids, ...visible) })
+      const cases: [object, number[]][] = [
+        [{ field: 'possibleDuplicate', op: 'eq', value: true }, [0]],
+        [{ field: 'possibleDuplicate', op: 'neq', value: true }, [1]],
+        [{ field: 'possibleDuplicate', op: 'neq', value: false }, [0]],
+      ]
+      for (const [condition, expected] of cases) {
+        expect({ condition, found: await found(condition) }).toEqual({
+          condition,
+          found: pick(ids, ...expected),
+        })
       }
     })
   })

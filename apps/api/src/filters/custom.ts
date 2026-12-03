@@ -6,13 +6,14 @@ import {
   type FieldEntity,
   type FieldType,
   type FilterCondition,
+  type FilterOperator,
   fieldGroupAccess,
   findCustomField,
+  isCustomTextType,
   parseCustomRef,
   type RolePermissions,
 } from '@alpi/shared'
 import { type Kysely, type RawBuilder, type SqlBool, sql } from 'kysely'
-import { likePattern } from '../contacts/http.ts'
 import type { SortKey } from './page.ts'
 
 // Пользовательские поля в фильтре, колонках, сортировке и выгрузке списков (тикет
@@ -94,6 +95,57 @@ const PART: Record<DateRangePart, number> = { start: 1, end: 2 }
 const asText = (value: unknown) => sql`cast(${value} as text)`
 const asFloat = (value: unknown) => sql`cast(${value} as double precision)`
 const asTextArray = (values: readonly unknown[]) => sql`cast(${values} as text[])`
+const asJsonArray = (values: readonly unknown[]) => sql`to_jsonb(${asTextArray(values)})`
+
+/** `%`, `_` и `\` значения — обычные символы шаблона LIKE (экранируются `\`). */
+function escapeLike(text: string): string {
+  return text.replace(/[\\%_]/g, (ch) => `\\${ch}`)
+}
+
+/**
+ * Условие текстового оператора по выражению `column` (тикет crm-filters/02): без учёта регистра
+ * (ilike), значение — параметром, `%`, `_` и `\` в нём — обычные символы. «Не …» пустые
+ * значения пропускают: `null not ilike …` — не истина. Не текстовый оператор — null.
+ */
+export function compileTextCondition(
+  column: RawBuilder<unknown>,
+  op: FilterOperator,
+  value: string,
+): RawBuilder<SqlBool> | null {
+  const text = escapeLike(value)
+  switch (op) {
+    case 'eq':
+      return sql<SqlBool>`(${column} ilike ${asText(text)})`
+    case 'neq':
+      return sql<SqlBool>`(${column} not ilike ${asText(text)})`
+    case 'contains':
+      return sql<SqlBool>`(${column} ilike ${asText(`%${text}%`)})`
+    case 'not_contains':
+      return sql<SqlBool>`(${column} not ilike ${asText(`%${text}%`)})`
+    case 'starts_with':
+      return sql<SqlBool>`(${column} ilike ${asText(`${text}%`)})`
+    case 'not_starts_with':
+      return sql<SqlBool>`(${column} not ilike ${asText(`${text}%`)})`
+    default:
+      return null
+  }
+}
+
+/**
+ * «Пользователь входит в команду» (`in_team`): `user` — выражение id пользователя в строке
+ * `table`, `team` — id команды параметром. Участники — project_member того же проекта.
+ */
+export function inTeamSql(
+  table: RecordTable,
+  user: RawBuilder<unknown>,
+  team: unknown,
+): RawBuilder<SqlBool> {
+  return sql<SqlBool>`coalesce(${user} in (
+    select pm.user_id from project_member pm
+    where pm.project_id = ${sql.ref(`${table}.project_id`)}
+      and pm.team_id = ${sql`cast(${team} as uuid)`}
+  ), false)`
+}
 
 /**
  * Значение «я» у поля-пользователя: id того, кто смотрит. У ключа API «я» нет: фильтр с ним
@@ -125,48 +177,97 @@ export function compileCustomCondition(
   const target = numeric && value.number ? value.number : value.text
   const cast = numeric ? asFloat : asText
 
-  // Условие по `custom` и, где копия помогает, — по copy: что сравнивать в custom_value.
+  // Условие по `custom` и, где копия помогает, — по copy: что сравнивать в custom_value. Копия
+  // сужает выборку только у «положительных» операторов: записи без значения в ней нет.
   let main: RawBuilder<SqlBool>
   let copy: RawBuilder<SqlBool> | null = null
   const column = numeric ? sql.ref('v.value_number') : sql.ref('v.value_text')
-  switch (condition.op) {
-    case 'empty':
-      return sql<SqlBool>`(not ${value.present})`
-    case 'not_empty':
-      return value.present
-    case 'contains':
-      return sql<SqlBool>`(${value.text} ilike ${likePattern(String(single))})`
-    case 'eq':
-      main = sql<SqlBool>`(${target} = ${cast(single)})`
-      copy = sql<SqlBool>`${column} = ${cast(single)}`
-      break
-    case 'lt':
-      main = sql<SqlBool>`(${target} < ${cast(single)})`
-      copy = sql<SqlBool>`${column} < ${cast(single)}`
-      break
-    case 'gt':
-      main = sql<SqlBool>`(${target} > ${cast(single)})`
-      copy = sql<SqlBool>`${column} > ${cast(single)}`
-      break
-    case 'between': {
-      const [from, to] = list
-      main = sql<SqlBool>`(${target} between ${cast(from)} and ${cast(to)})`
-      copy = sql<SqlBool>`${column} between ${cast(from)} and ${cast(to)}`
-      break
+  if (condition.op === 'empty') return sql<SqlBool>`(not ${value.present})`
+  if (condition.op === 'not_empty') return value.present
+  if (isCustomTextType(field.type)) {
+    const text = compileTextCondition(value.text, condition.op, String(single))
+    if (!text) throw new Error(`оператор ${condition.op} у текстового поля`)
+    if (condition.op !== 'eq' || !field.indexReady) return text
+    const copyText = compileTextCondition(column, 'eq', String(single))
+    main = text
+    copy = copyText
+  } else if (field.type === 'multi_option' && !part) {
+    // Набор вариантов: `@>` в обе стороны — ровно этот набор (порядок не важен).
+    const set = asJsonArray(list)
+    const has = sql<SqlBool>`coalesce(${value.json} @> ${set}, false)`
+    const same = sql<SqlBool>`coalesce(${value.json} @> ${set} and ${set} @> ${value.json}, false)`
+    switch (condition.op) {
+      case 'eq':
+        main = same
+        break
+      case 'neq':
+        return sql<SqlBool>`(not ${same})`
+      case 'contains':
+        main = has
+        break
+      case 'not_contains':
+        return sql<SqlBool>`(not ${has})`
+      case 'in':
+        main = sql<SqlBool>`coalesce(${value.json} ?| ${asTextArray(list)}, false)`
+        break
+      case 'not_in':
+        // «Не містить нічого з» — и записи без значения.
+        return sql<SqlBool>`(not coalesce(${value.json} ?| ${asTextArray(list)}, false))`
+      default:
+        throw new Error(`оператор ${condition.op} у поля «несколько вариантов»`)
     }
-    case 'in':
-      // Варианты: строка (один вариант) или массив строк (несколько) — `?|` подходит к обоим.
-      main =
-        field.type === 'user'
-          ? sql<SqlBool>`(${value.text} = any(${asTextArray(list)}))`
-          : sql<SqlBool>`coalesce(${value.json} ?| ${asTextArray(list)}, false)`
-      copy = sql<SqlBool>`${column} = any(${asTextArray(list)})`
-      break
-    case 'not_in':
-      // «Ни один из» — и записи без значения.
-      return sql<SqlBool>`(not coalesce(${value.json} ?| ${asTextArray(list)}, false))`
-    default:
-      throw new Error(`оператор ${condition.op} не описан для пользовательского поля`)
+    // В копии строка на каждый вариант: запись с нужным набором есть среди записей с любым из них.
+    copy = sql<SqlBool>`${column} = any(${asTextArray(list)})`
+  } else {
+    switch (condition.op) {
+      case 'eq':
+        main = sql<SqlBool>`(${target} = ${cast(single)})`
+        copy = sql<SqlBool>`${column} = ${cast(single)}`
+        break
+      case 'neq':
+        // «Не …» не у текста включает записи без значения, как «ни один из».
+        return sql<SqlBool>`(not coalesce(${target} = ${cast(single)}, false))`
+      case 'lt':
+        main = sql<SqlBool>`(${target} < ${cast(single)})`
+        copy = sql<SqlBool>`${column} < ${cast(single)}`
+        break
+      case 'lte':
+        main = sql<SqlBool>`(${target} <= ${cast(single)})`
+        copy = sql<SqlBool>`${column} <= ${cast(single)}`
+        break
+      case 'gt':
+        main = sql<SqlBool>`(${target} > ${cast(single)})`
+        copy = sql<SqlBool>`${column} > ${cast(single)}`
+        break
+      case 'gte':
+        main = sql<SqlBool>`(${target} >= ${cast(single)})`
+        copy = sql<SqlBool>`${column} >= ${cast(single)}`
+        break
+      case 'between': {
+        const [from, to] = list
+        main = sql<SqlBool>`(${target} between ${cast(from)} and ${cast(to)})`
+        copy = sql<SqlBool>`${column} between ${cast(from)} and ${cast(to)}`
+        break
+      }
+      case 'in':
+        // Один вариант и пользователь — строка.
+        main = sql<SqlBool>`(${value.text} = any(${asTextArray(list)}))`
+        copy = sql<SqlBool>`${column} = any(${asTextArray(list)})`
+        break
+      case 'not_in':
+        // «Ни один из» — и записи без значения.
+        return sql<SqlBool>`(not coalesce(${value.json} ?| ${asTextArray(list)}, false))`
+      case 'in_team':
+        return inTeamSql(table, value.text, single)
+      case 'includes': {
+        // Дата внутри периода «з — по», края включительно; даты ISO сравниваются как текст.
+        const from = sql`(${value.json} ->> 'from')`
+        const to = sql`(${value.json} ->> 'to')`
+        return sql<SqlBool>`coalesce(${from} <= ${asText(single)} and ${to} >= ${asText(single)}, false)`
+      }
+      default:
+        throw new Error(`оператор ${condition.op} не описан для пользовательского поля`)
+    }
   }
   if (!field.indexReady) return main
   const partNumber = part ? PART[part] : 0

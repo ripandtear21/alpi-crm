@@ -58,7 +58,8 @@ const EXPECTED: { [E in FilterEntity]: Record<string, readonly FilterOperator[]>
     name: TEXT_OPS,
     language: [...ID_OPS, ...EMPTY],
     organization: [...ID_OPS, ...EMPTY],
-    possibleDuplicate: ['eq'],
+    // «Да/нет»: «є» и «не є» (spec.md: статус, валюта, да/нет).
+    possibleDuplicate: ['eq', 'neq'],
     createdBy: USER_OPS,
     createdAt: DATE_OPS,
     updatedAt: DATE_OPS,
