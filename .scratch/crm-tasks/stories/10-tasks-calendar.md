@@ -279,3 +279,24 @@ export function blockLanes(blocks: readonly TimedBlock[]): Map<string, BlockLane
 4. Задачи 9:00–10:00 и 9:30–10:00 пересекаются, следом идёт 10:00–11:00. Какой ширины будет третья задача и почему?
    - Ответ: на всю ширину. Она начинается ровно в конце группы первых двух, поэтому группа закрывается, и третья открывает новую группу с одной дорожкой.
    - Строки: `apps/web/src/components/task-calendar/block-layout.ts:35`, `apps/web/src/components/task-calendar/block-layout.ts:28`
+
+## 11. Что нашёл review и что осталось
+
+> VERIFIED; debt: [low] apps/web/src/components/task-calendar/day-column.tsx:285 — в узкой дорожке недели (~75 px) видна только «11:30–», темы и подсказки title нет; [low] apps/web/src/components/task-calendar/day-column.tsx:82-83 — блок 15-минутной задачи высотой 10 px, текст не читается (было и до доработки)
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 108292
+>
+> could not verify: pnpm verify и мутанты исполнителя на этом HEAD не повторялись (второй раунд — только доработка, CI ci-ok зелёный); перетаскивание мышью и два быстрых броска подряд (параллельные PATCH) не автоматизированы; совпадение колонок проверено только в Chromium при ширине 1440 px.
+
+Code: `apps/web/src/components/task-calendar/day-column.tsx:285-285` · key lines: 285
+
+```tsx
+      <div
+```
+
+Code: `apps/web/src/components/task-calendar/day-column.tsx:82-83` · key lines: 82
+
+```tsx
+  const start = minutesOf(task.startTime ?? '00:00')
+  const end = task.endTime === null ? start : minutesOf(task.endTime)
+```

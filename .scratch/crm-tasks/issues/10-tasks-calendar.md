@@ -1,7 +1,8 @@
 # Календарь задач: день, неделя, месяц, перетаскивание
 
 Type: task
-Status: claimed 2026-12-03T07:01Z
+Status: done 2026-12-03T07:57Z
+PR: #121
 Branch: crm-tasks/10
 Blocked by: 04, 05, 09
 Source: .scratch/crm-build/issues/09-tasks-epic-scope.md (Ответы владельца (2026-12-02), пункты 8, 13); .scratch/crm-tasks/spec.md («Экраны»)
@@ -29,16 +30,24 @@ Source: .scratch/crm-build/issues/09-tasks-epic-scope.md (Ответы влад�
 - [ ] Тест видов: на фиксированной неделе задачи со временем стоят в своих часах, задачи без времени и на несколько дней — строкой сверху каждого своего дня; месяц показывает «ще N».
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/tasks/calendar/` exit 0 · mac - · 2317440873dc44f3b5b35371541134116de9567b
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/task-calendar/ apps/web/src/routes/tasks/ apps/web/src/components/task-form/` exit 0 (раунд 1: только часы в прокрутке, дорожки) · mac - · 5bb882ecebc7e550a3c3ef4f0ab3687c7e5b975f
+  - evidence: review pass · PR #121 · - - · 5f14a59a258555e38ed97ebfa05211ae064040d4
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47060824111 · ci - · 5f14a59a258555e38ed97ebfa05211ae064040d4
 - [ ] Тест перетаскивания: перенос на 15:00 отправляет `PATCH` с новым началом и тем же концом через длительность; перенос в строку «без часу» снимает время; без права записи перетаскивание недоступно.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/task-calendar/ apps/web/src/routes/tasks/` exit 0 · mac - · 2317440873dc44f3b5b35371541134116de9567b
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/task-calendar/ apps/web/src/routes/tasks/` exit 0 (раунд 1) · mac - · 5bb882ecebc7e550a3c3ef4f0ab3687c7e5b975f
+  - evidence: review pass · PR #121 · - - · 5f14a59a258555e38ed97ebfa05211ae064040d4
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47060824111 · ci - · 5f14a59a258555e38ed97ebfa05211ae064040d4
 - [ ] Тест: смена фильтра ответственного перечитывает период.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/tasks/calendar/` exit 0 · mac - · 2317440873dc44f3b5b35371541134116de9567b
+  - evidence: review pass · PR #121 · - - · 5f14a59a258555e38ed97ebfa05211ae064040d4
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47060824111 · ci - · 5f14a59a258555e38ed97ebfa05211ae064040d4
 - [ ] Тест красный на мутанте: если перетаскивание не проверяет право записи, тест «без права записи перетаскивания нет» падает (проверено один раз, результат в «Результат»).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/tasks/calendar/` exit 1 на мутанте canWrite = true (2 теста права красные), exit 0 после отката · mac - · 2317440873dc44f3b5b35371541134116de9567b
+  - evidence: review pass · PR #121 · - - · 5f14a59a258555e38ed97ebfa05211ae064040d4
 - [ ] `pnpm verify` зелёный.
   - evidence: test-run pass · `pnpm verify` exit 0 · mac - · 2317440873dc44f3b5b35371541134116de9567b
   - evidence: test-run pass · `pnpm verify` exit 0 (раунд 1) · mac - · 5bb882ecebc7e550a3c3ef4f0ab3687c7e5b975f
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47060824111 · ci - · 5f14a59a258555e38ed97ebfa05211ae064040d4
 
 ## Результат
 
