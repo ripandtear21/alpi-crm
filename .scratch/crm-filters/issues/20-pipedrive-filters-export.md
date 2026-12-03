@@ -1,7 +1,8 @@
 # Выгрузка фильтров нашего Pipedrive: использованные за 30 дней по last_used_time, токен владельца
 
 Type: task
-Status: open
+Status: claimed 2026-12-03T11:52Z
+Branch: crm-filters/20
 Risk: high
 Blocked by: —
 Source: решения владельца 2026-12-03 (запрос на эпик crm-filters, пункт 5; ответы на вопросы спецификации 1 — `last_used_time` в `GET /v1/filters`, 7 — фильтры «Франча» тоже); .scratch/crm-filters/spec.md («Перенос фильтров из Pipedrive» — «Выгрузка», «Какие фильтры»); docs/research/pipedrive-filters.md («Сколько фильтров и какие используются»); docs/research/pipedrive.md:226 (Filters API — только v1); выделено из тикета 09, чтобы владелец выгрузил данные до сопоставления; начинать после слияния тикетов исправления задач `crm-tasks/14` и `crm-tasks/15` (решение владельца 2026-12-03 «тикеты исправления задач перед фильтрами») (см. spec.md, первый абзац)

@@ -1,0 +1,173 @@
+import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, expect, it } from 'vitest'
+import { PIPEDRIVE_API_URL } from '../pipedrive-filters/client.ts'
+import { runPipedriveFiltersCli } from './pipedrive-filters.ts'
+
+// `pnpm pipedrive-filters export` (тикет crm-filters/20): токен только из PIPEDRIVE_API_TOKEN и
+// нигде не появляется — ни в выводе, ни в файле, ни в тексте ошибки. Сеть не ходит: fetch
+// подменён, ответы Pipedrive выдуманы.
+
+const TOKEN = 'vygadanyi-token-fedcba9876543210'
+const NOW = new Date('2026-12-03T12:00:00Z')
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+
+const FILTER_IDS: Record<string, number> = { deals: 7, people: 8, org: 9, activity: 10 }
+
+/** Выдуманный Pipedrive: по фильтру на сущность, один выбран; справочники с именами и email. */
+function fakePipedrive() {
+  const urls: string[] = []
+  const methods: Array<string | undefined> = []
+  const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(String(input))
+    urls.push(url.href)
+    methods.push(init?.method)
+    const path = url.pathname.replace('/v1', '')
+    if (path === '/filters') {
+      const type = url.searchParams.get('type')
+      return json({
+        success: true,
+        data: [
+          {
+            id: FILTER_IDS[type ?? ''] ?? 0,
+            name: 'Вигаданий фільтр',
+            type,
+            last_used_time: type === 'deals' ? '2026-12-01 09:00:00' : null,
+          },
+        ],
+      })
+    }
+    const detail = /^\/filters\/(\d+)$/.exec(path)
+    if (detail) {
+      const id = Number(detail[1])
+      return json({ success: true, data: { id, conditions: { glue: 'and', conditions: [] } } })
+    }
+    if (path === '/filters/helpers') return json({ success: true, data: { operators: {} } })
+    if (path === '/users') {
+      return json({
+        success: true,
+        data: [{ id: 1, name: 'Вигадана Особа', email: 'osoba@example.com' }],
+      })
+    }
+    return json({ success: true, data: [] })
+  }) as typeof globalThis.fetch
+  return { fetch, urls, methods }
+}
+
+function capture() {
+  const lines: string[] = []
+  return { out: { log: (m: string) => lines.push(m), error: (m: string) => lines.push(m) }, lines }
+}
+
+const noSleep = async () => {}
+
+function run(args: string[], options: { fetch?: typeof fetch; env?: Record<string, string> } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'pipedrive-filters-'))
+  const { out, lines } = capture()
+  const exit = runPipedriveFiltersCli(args, {
+    env: options.env ?? { PIPEDRIVE_API_TOKEN: TOKEN },
+    cwd: dir,
+    out,
+    now: () => NOW,
+    sleep: noSleep,
+    ...(options.fetch ? { fetch: options.fetch } : {}),
+  })
+  return { exit, lines, dir }
+}
+
+describe('pipedrive-filters export', () => {
+  it('пишет файл: выбранный фильтр, справочники, сводка; токена нет ни в файле, ни в выводе', async () => {
+    const pd = fakePipedrive()
+    const { exit, lines, dir } = run(['export', '--out', 'our.pipedrive-export.json'], {
+      fetch: pd.fetch,
+    })
+
+    expect(await exit).toBe(0)
+    const file = join(dir, 'our.pipedrive-export.json')
+    const text = readFileSync(file, 'utf8')
+    const data = JSON.parse(text)
+    expect(data.filters).toEqual([{ id: 7, conditions: { glue: 'and', conditions: [] } }])
+    expect(data.summary.deals).toMatchObject({ total: 1, selected: 1 })
+    expect(data.dictionaries.users).toEqual([
+      { id: 1, name: 'Вигадана Особа', email: 'osoba@example.com' },
+    ])
+    expect(text).not.toContain(TOKEN)
+    // Персональные данные — только владельцу файла. На Windows права POSIX не действуют.
+    if (process.platform !== 'win32') expect(statSync(file).mode & 0o077).toBe(0)
+
+    const output = lines.join('\n')
+    expect(output).not.toContain(TOKEN)
+    // Сводка в выводе — числа без имён и email: её можно переписать в тикет.
+    expect(output).toMatch(/deals: всего 1, выбрано 1/)
+    expect(output).not.toContain('osoba@example.com')
+    expect(output).not.toContain('Вигадана Особа')
+
+    expect(pd.methods.every((m) => m === 'GET')).toBe(true)
+    expect(pd.urls.every((u) => u.startsWith(`${PIPEDRIVE_API_URL}/`))).toBe(true)
+  })
+
+  it('401 — код выхода 1, в выводе причина без токена и без тела ответа; файл не создан', async () => {
+    const fetch = (async () =>
+      json({ success: false, error: `bad token ${TOKEN}` }, 401)) as typeof globalThis.fetch
+    const { exit, lines, dir } = run(['export', '--out', 'x.pipedrive-export.json'], { fetch })
+
+    expect(await exit).toBe(1)
+    const output = lines.join('\n')
+    expect(output).toMatch(/401/)
+    expect(output).not.toContain(TOKEN)
+    expect(() => statSync(join(dir, 'x.pipedrive-export.json'))).toThrow()
+  })
+
+  it('без PIPEDRIVE_API_TOKEN — код 1 и ни одного запроса', async () => {
+    const pd = fakePipedrive()
+    const { exit, lines } = run(['export', '--out', 'x.pipedrive-export.json'], {
+      fetch: pd.fetch,
+      env: {},
+    })
+    expect(await exit).toBe(1)
+    expect(lines.join('\n')).toMatch(/PIPEDRIVE_API_TOKEN/)
+    expect(pd.urls).toEqual([])
+  })
+
+  it('--only из файла: ровно эти id, без правила дней', async () => {
+    const pd = fakePipedrive()
+    const dir = mkdtempSync(join(tmpdir(), 'pipedrive-only-'))
+    const ids = join(dir, 'ids.txt')
+    writeFileSync(ids, '8\n')
+    const { exit, dir: outDir } = run(
+      ['export', '--out', 'o.pipedrive-export.json', '--only', ids],
+      {
+        fetch: pd.fetch,
+      },
+    )
+    expect(await exit).toBe(0)
+    // Фильтр 8 ни разу не использован, фильтр 7 — два дня назад: берётся только 8.
+    expect(pd.urls).toContain(`${PIPEDRIVE_API_URL}/filters/8`)
+    expect(pd.urls).not.toContain(`${PIPEDRIVE_API_URL}/filters/7`)
+    const data = JSON.parse(readFileSync(join(outDir, 'o.pipedrive-export.json'), 'utf8'))
+    expect(data.selection).toEqual({ only: [8], notFound: [] })
+    expect(data.filters.map((f: { id: number }) => f.id)).toEqual([8])
+  })
+
+  it('неверные аргументы — код 2, ни одного запроса', async () => {
+    const pd = fakePipedrive()
+    for (const args of [
+      [],
+      ['import'],
+      ['export'],
+      ['export', '--out', 'filters.json'],
+      ['export', '--out', 'a.pipedrive-export.json', '--used-within-days', '0'],
+      ['export', '--out', 'a.pipedrive-export.json', '--used-within-days', 'abc'],
+      ['export', '--out', 'a.pipedrive-export.json', '--used-within-days', '7', '--only', 'x'],
+      ['export', '--out', 'a.pipedrive-export.json', '--token', TOKEN],
+    ]) {
+      const { exit, lines } = run(args, { fetch: pd.fetch })
+      expect(await exit).toBe(2)
+      expect(lines.join('\n')).not.toContain(TOKEN)
+    }
+    expect(pd.urls).toEqual([])
+  })
+})
