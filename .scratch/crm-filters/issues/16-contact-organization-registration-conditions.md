@@ -27,11 +27,17 @@ Source: решения владельца 2026-12-03 (ответ на вопро
 ## Done when
 
 - [ ] Тест контакта на embedded PostgreSQL: «Контакт: мова = uk», «Контакт: створено — цей місяць», пользовательское поле контакта — верные сделки; участник сделки с тем же значением сделку не добавляет.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/deal-records.test.ts packages/shared/src/filters/custom.test.ts packages/shared/src/filters/index.test.ts packages/shared/src/filters/relative.test.ts` exit 0 · mac - · eb6bb8cb7a6c6b7dd801c3f17f2e3dbad34777c7
 - [ ] Тест организации: «Організація: назва містить …», пользовательское поле организации; сделка без организации — только под «порожньо».
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/deal-records.test.ts packages/shared/src/filters/custom.test.ts packages/shared/src/filters/index.test.ts packages/shared/src/filters/relative.test.ts` exit 0 · mac - · eb6bb8cb7a6c6b7dd801c3f17f2e3dbad34777c7
 - [ ] Тест скрытого поля: условие по пользовательскому полю контакта из скрытой от роли группы не применяется и есть в `unavailableConditions`.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/deal-records.test.ts packages/shared/src/filters/custom.test.ts packages/shared/src/filters/index.test.ts packages/shared/src/filters/relative.test.ts` exit 0 · mac - · eb6bb8cb7a6c6b7dd801c3f17f2e3dbad34777c7
 - [ ] Тест регистраций: сделка с двумя регистрациями (`utm_source` facebook и google) попадает в «UTM Source = google»; сделка без регистраций — в «Форма — порожньо»; «Дата реєстрації — цей тиждень» по поясу проекта.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/deal-records.test.ts packages/shared/src/filters/custom.test.ts packages/shared/src/filters/index.test.ts packages/shared/src/filters/relative.test.ts` exit 0 · mac - · eb6bb8cb7a6c6b7dd801c3f17f2e3dbad34777c7
 - [ ] Тест изоляции: условие по контакту, организации и регистрациям не видит строк другого проекта.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/deal-records.test.ts packages/shared/src/filters/custom.test.ts packages/shared/src/filters/index.test.ts packages/shared/src/filters/relative.test.ts` exit 0 · mac - · eb6bb8cb7a6c6b7dd801c3f17f2e3dbad34777c7
 - [ ] Тест красный на мутанте: если скрытое пользовательское поле контакта применяется, тест скрытого поля падает (проверено один раз, результат в «Результат»).
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/deal-records.test.ts -t "скрытой группы"` exit 1 на мутанте loadFilterCatalog (скрытая группа контакта в каталоге), exit 0 после возврата · mac - · eb6bb8cb7a6c6b7dd801c3f17f2e3dbad34777c7
 - [ ] `pnpm verify` зелёный.
 
 Проверка: линза безопасности (`security`) — скрытые от роли поля связанных записей, охват контактов.

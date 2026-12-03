@@ -1,0 +1,213 @@
+# Code story — crm-filters 16: Условия сделок по полям контакта, организации и регистраций
+
+Kind: pr · Epic: crm-filters · Ticket: 16 · PR: - · Language: ru
+
+## 1. Что было не так
+
+Фильтр сделок не умел условий по основному контакту сделки, её организации и регистрациям. Владелец просил частые поля Pipedrive: язык и дату создания контакта, название организации, «Дата реєстрації», «Форма», UTM. Пользовательские поля контакта и организации тоже были недоступны. При этом скрытое от роли поле контакта не должно применяться, а условие по контакту не должно раскрывать «чужого клієнта».
+- Требование: [Что сделать](../issues/16-contact-organization-registration-conditions.md#что-сделать), [Язык условий](../spec.md#язык-условий-тикеты-02-13-03-16-15-17-22)
+
+## 2. Пользовательские поля контакта и организации — в каталоге сделок, с отметкой `via`
+
+Code: `apps/api/src/filters/custom.ts:57-87` · key lines: 62, 66, 75, 85
+```ts
+export async function loadFilterCatalog(
+  db: Kysely<Database>,
+  permissions: RolePermissions,
+  entity: FieldEntity,
+): Promise<CatalogField[]> {
+  const related: readonly RelatedCustomRecord[] = entity === 'deal' ? RELATED_CUSTOM_RECORDS : []
+  const rows = await db
+    .selectFrom('field_definition')
+    .select(['id', 'entity', 'code', 'type', 'group_id', 'name_uk', 'name_ru', 'index_state'])
+    .where('entity', 'in', [entity, ...related])
+    .where('archived_at', 'is', null)
+    .where('purge_requested_at', 'is', null)
+    .orderBy('position')
+    .orderBy('id')
+    .execute()
+  return rows
+    .filter(
+      (row) =>
+        fieldGroupAccess(permissions, { id: row.group_id, entity: row.entity as FieldEntity }) !==
+        'hidden',
+    )
+    .map((row) => ({
+      id: row.id,
+      code: row.code,
+      type: row.type as FieldType,
+      nameUk: row.name_uk,
+      nameRu: row.name_ru,
+      indexReady: row.index_state === 'ready',
+      ...(row.entity === entity ? {} : { via: row.entity as RelatedCustomRecord }),
+    }))
+}
+```
+- Что делает: каталог фильтра сделок теперь содержит и поля контактов и организаций, видимые роли. Видимость каждого поля считается по группе его сущности. Поля связанных записей помечены `via: 'contact' | 'organization'`.
+- Почему здесь: тикет называет `apps/api/src/filters/custom.ts`. Через один каталог поля доходят до выдачи, канбана, массовой операции и сохранённых фильтров без правки вызывающих: они передают тот же массив `custom`.
+- Без него: условие `contact.custom.<код>` было бы неизвестным полем у всех, а скрытое поле нечем было бы отличить от видимого.
+- Требование: [Что сделать](../issues/16-contact-organization-registration-conditions.md#что-сделать), пункты 1–3
+- Риски и пробелы test-ов: каталог сделок стал длиннее. Колонки, сортировка и выгрузка берут только поля без `via` (шаг 3). Тест копии «часто фильтруют» в `custom-fields.test.ts` теперь проверяет только свои поля. Ускорение через `custom_value` у полей контакта собрано тем же кодом, но отдельным тестом не проверено.
+
+## 3. Поле другой записи не находится по чужой ссылке
+
+Code: `packages/shared/src/filters/custom.ts:84-100` · key lines: 94, 97, 99
+```ts
+/**
+ * Поле каталога по ссылке: по id (без учёта регистра) или коду; нет — undefined. `via` — поле
+ * связанной записи сделки; без него — только поля самого списка.
+ */
+export function findCustomField<F extends CustomFilterField>(
+  catalog: readonly F[],
+  key: string,
+  via?: RelatedCustomRecord,
+): F | undefined {
+  // Поле другой записи (или своё — по ссылке на связанную) не подходит, даже с тем же id.
+  const fields = catalog.filter((field) => field.via === via)
+  if (UUID.test(key)) {
+    const id = key.toLowerCase()
+    return fields.find((field) => field.id === id)
+  }
+  return fields.find((field) => field.code === key)
+}
+```
+- Что делает: `findCustomField` ищет только среди полей с той же отметкой `via`. `custom.<id поля контакта>` не находит поле контакта. `contact.custom.<код поля сделки>` не находит поле сделки.
+- Почему здесь: `findCustomField` вызывают разбор фильтра, сортировка, колонки и `withoutUnavailable`; одно правило закрывает их все. Причина правила в тикете не записана, она следует из того, что каталог сделок теперь общий.
+- Без него: сортировка или выгрузка по id поля контакта прошла бы как по полю сделки, а поле контакта применилось бы к самой сделке.
+- Требование: [Что сделать](../issues/16-contact-organization-registration-conditions.md#что-сделать), пункт 3
+- Риски и пробелы test-ов: разбор, сортировка, колонки и недоступные условия проверены в `packages/shared/src/filters/custom.test.ts`.
+
+## 4. Строки контакта, организации и регистраций; «порожньо» без записей
+
+Code: `apps/api/src/filters/compile.ts:123-142` · key lines: 124, 125, 128, 131, 142
+```ts
+  // Регистрации сделки — по индексу registration_deal_idx (project_id, deal_id); r — регистрация.
+  registration: sql`from registration r
+    where r.project_id = deal.project_id and r.deal_id = deal.id`,
+  // Основной контакт и организация сделки не в корзине — под именами своих таблиц: условия по их
+  // полям — те же выражения, что у фильтров контактов и организаций (FIELD_SQL ниже).
+  contact: sql`from contact
+    where contact.project_id = deal.project_id and contact.id = deal.primary_contact_id
+      and contact.deleted_at is null`,
+  organization: sql`from organization
+    where organization.project_id = deal.project_id and organization.id = deal.organization_id
+      and organization.deleted_at is null`,
+}
+
+/**
+ * Связанные записи, у которых «порожньо» — ни у одной записи нет значения, и сделка без записей
+ * тоже (тикет crm-filters/16): «Організація: … — порожньо» у сделки без организации, «Форма —
+ * порожньо» у сделки без регистраций. Остальные операторы — «есть запись, для которой верно».
+ * У задач и строк товаров «порожньо» — по-прежнему «есть запись с пустым значением» (тикет 03).
+ */
+const EMPTY_WITHOUT_ROWS: ReadonlySet<Related> = new Set(['registration', 'organization'])
+```
+- Что делает: условия по связанной записи становятся подзапросами `exists`. Регистрации берутся по `project_id` и `deal_id` — по индексу `registration_deal_idx`. Основной контакт и организация не в корзине; их таблицы идут под своими именами, поэтому подходят выражения фильтров контактов и организаций. У организации и регистраций «порожньо» значит «нет записи со значением».
+- Почему здесь: тикет называет `apps/api/src/filters/compile.ts` и требует `exists` по `registration_deal_idx`. Смысл «порожньо» — решение оркестратора по ранней проверке (решено без владельца, подтвердить; записано в «Результат» тикета и в ADR 0007).
+- Без него: сделка без организации не попала бы под «порожньо», а сделка без регистраций — под «Форма — порожньо».
+- Требование: [Что сделать](../issues/16-contact-organization-registration-conditions.md#что-сделать), пункты 2 и 4
+- Риски и пробелы test-ов: равенство `project_id` дублирует row-level security; тест изоляции проверяет обе защиты вместе. План запроса с индексом проверен только при запрете последовательного чтения.
+
+## 5. `contact.*` и `organization.*` — поля списка в подзапросе по записи сделки
+
+Code: `apps/api/src/filters/compile.ts:413-447` · key lines: 418, 427, 431, 432, 435, 438, 446
+```ts
+/** Условие по полю основного контакта или организации сделки (`via`). */
+function relatedRecordCondition(
+  via: RelatedCustomRecord,
+  condition: FilterCondition,
+  viewer: FilterViewer,
+): RawBuilder<SqlBool> {
+  const inner = (op: FilterOperator) =>
+    compileCondition(
+      RELATED_LIST[via],
+      { ...condition, op, field: condition.field.slice(via.length + 1) },
+      {
+        ...viewer,
+        // Пользовательские поля этой записи — как поля самого списка.
+        custom: (viewer.custom ?? [])
+          .filter((field) => field.via === via)
+          .map(({ via: _via, ...field }) => field),
+      },
+    )
+  if (via === 'contact') {
+    const own = inner(condition.op)
+    return relatedExists('contact', sql<SqlBool>`(${contactScopeSql(viewer)} and ${own})`)
+  }
+  if (condition.op === 'empty' && EMPTY_WITHOUT_ROWS.has(via)) {
+    return sql<SqlBool>`(not ${relatedExists(via, inner('not_empty'))})`
+  }
+  return relatedExists(via, inner(condition.op))
+}
+
+function compileCondition(
+  entity: FilterEntity,
+  condition: FilterCondition,
+  viewer: FilterViewer,
+): RawBuilder<SqlBool> {
+  const via = entity === 'deals' ? relatedRecordOf(condition.field) : null
+  if (via) return relatedRecordCondition(via, condition, viewer)
+```
+- Что делает: `contact.language` превращается в условие `language` фильтра контактов внутри `exists` по основному контакту. Пользовательские поля записи передаются как поля самого списка. Условие по контакту дополнительно проверяет охват контактов (шаг 6).
+- Почему здесь: тикет требует для этих полей все системные поля `FILTER_FIELDS.contacts` и `FILTER_FIELDS.organizations` с операторами тикета 02 и относительными датами тикета 13. Повторное использование кода списков даёт их без копии.
+- Без него: каждое поле контакта и организации пришлось бы описывать заново, а их операторы разошлись бы с фильтрами списков.
+- Требование: [Что сделать](../issues/16-contact-organization-registration-conditions.md#что-сделать), пункты 1 и 2
+- Риски и пробелы test-ов: участники сделки не считаются, потому что подзапрос идёт по `deal.primary_contact_id`; тест — участник с тем же значением. Каждое поле проверено на PostgreSQL хотя бы одним оператором, тест параметризованного SQL в `lists.test.ts` обходит их все.
+
+## 6. Контакт вне охвата чтения контактов не проверяется
+
+Code: `apps/api/src/filters/compile.ts:401-411` · key lines: 406, 407, 409
+```ts
+/**
+ * Контакт строки `contact` — в охвате чтения контактов того, кто смотрит (contacts/scope.ts), и
+ * роль может смотреть контакты. Прав не передано (`viewer.tasks`) — ни одного контакта.
+ */
+function contactScopeSql(viewer: FilterViewer): RawBuilder<SqlBool> {
+  const role = viewer.tasks
+  if (!role || !can(role.permissions, 'contacts', 'view')) return sql<SqlBool>`false`
+  const eb = expressionBuilder<Database, 'contact'>()
+  const scope = contactScopePredicate(eb, role.permissions.scopes.contacts.read, role.viewer)
+  return sql<SqlBool>`${scope}`
+}
+```
+- Что делает: основной контакт подходит под условие, только если роль может смотреть контакты и контакт в её охвате чтения (`contactScopePredicate`). Права и смотрящего построитель берёт из `FilterViewer.tasks`, которые уже передают выдача и массовая операция. Нет прав — ни одного контакта, при любом операторе.
+- Почему здесь: пункт 5 тикета требует не раскрывать контакт вне охвата. Решение — оркестратора по ранней проверке (решено без владельца, подтвердить; ADR 0007, дополнение тикета 16): перебор «ім'я починається з …» по счётчику списка восстановил бы данные «чужого клієнта».
+- Без него: менеджер с охватом контактов «свои» узнал бы имя, язык или телефон контакта чужой сделки через счётчик.
+- Требование: [Что сделать](../issues/16-contact-organization-registration-conditions.md#что-сделать), пункт 5
+- Риски и пробелы test-ов: сделку с контактом вне охвата нельзя найти по полям контакта, в том числе по «не …» и «порожньо». Охват контактов приходит из поля с именем `tasks` — новый вызывающий построителя должен передать его, иначе условия по контакту ничего не найдут.
+
+## 7. «Я» в поле контакта у ключа API — 400
+
+Code: `apps/api/src/saved-filters/store.ts:205-210` · key lines: 205, 207
+```ts
+  const ref = parseAnyCustomRef(node.field)
+  const fields: Record<string, { type: string }> = FILTER_FIELDS[entity]
+  const type = ref ? customFieldOf(custom, node.field)?.type : fields[node.field]?.type
+  if (type !== 'user') return null
+  const values: unknown[] = Array.isArray(node.value) ? node.value : [node.value]
+  return values.includes('me') ? `${path}.value` : null
+```
+- Что делает: проверка «я» у ключа API находит поле-пользователя и среди полей контакта и организации (`customFieldOf`). Так же исправлен `usesMe` в `compile.ts`.
+- Почему здесь: файл вне списка тикета; правку разрешил оркестратор по ранней проверке (записано в «Результат» тикета).
+- Без него: сохранённый фильтр с `contact.custom.<поле> = я` прошёл бы проверку ключа и упал бы на выдаче с 500.
+- Требование: [Что сделать](../issues/16-contact-organization-registration-conditions.md#что-сделать), пункт 3
+- Риски и пробелы test-ов: тест ключом API проверяет `/v1/deals` с `filter=` и `filter_id=` и `POST /v1/filters`.
+
+## 8. Как проверено
+
+- `pnpm vitest run apps/api/src/filters/deal-records.test.ts packages/shared/src/filters/custom.test.ts packages/shared/src/filters/index.test.ts packages/shared/src/filters/relative.test.ts` — exit 0 (52 теста: контакт, организация, скрытое и архивное поле, охват контактов, «я» у ключа, регистрации, индекс, изоляция).
+- `pnpm vitest run apps/api/src/filters/lists.test.ts apps/api/src/filters/related.test.ts apps/api/src/filters/custom-fields.test.ts` — exit 0 после правки теста копии; `apps/api/src/saved-filters/ apps/api/src/deals/filter-id.test.ts` — exit 0.
+- Мутанты, каждый красный: скрытая группа контакта в каталоге, охват контактов всегда «да», «порожньо» у организации и регистраций без отрицания, `pathOfMe` без полей связанных записей, `findCustomField` без отбора по `via`.
+- `gate fast` — exit 0 (lint и typecheck).
+
+## Проверить себя
+
+1. Почему у сделки без организации «Організація: галузь — не IT» ложно, а «Організація: галузь — порожньо» истинно?
+   - Ответ: все операторы, кроме «порожньо», — «есть организация, для которой условие верно». «Порожньо» у организации — отрицание «есть организация со значением».
+   - Строки: `apps/api/src/filters/compile.ts:435-438`
+2. Почему менеджер с охватом контактов «свои» видит в выдаче чужую сделку, но условие «Контакт: мова — порожньо» её не находит, даже если язык у контакта пуст?
+   - Ответ: охват сделок и охват контактов разные. Условие по контакту проверяет контакт только в охвате контактов, иначе ложно при любом операторе — чтобы перебор не раскрыл контакт.
+   - Строки: `apps/api/src/filters/compile.ts:430-433`, `apps/api/src/filters/compile.ts:405-410`
+3. Почему условие по полю контакта из скрытой группы не применяется в сохранённом фильтре, хотя код `withoutUnavailable` о контактах не знает отдельно?
+   - Ответ: в каталог роли поле скрытой группы не попадает, а `findCustomField` с `via` его не находит — условие считается недоступным.
+   - Строки: `apps/api/src/filters/custom.ts:72-77`, `packages/shared/src/filters/custom.ts:94`
