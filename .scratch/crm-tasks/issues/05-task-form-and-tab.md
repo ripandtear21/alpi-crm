@@ -1,7 +1,8 @@
 # Форма задачи: окно и вкладка «Задача» в карточке, календарь дня справа
 
 Type: task
-Status: open
+Status: claimed 2026-12-03T02:33Z
+Branch: crm-tasks/05
 Blocked by: 02, 04
 Source: .scratch/crm-build/issues/09-tasks-epic-scope.md (Ответы владельца (2026-12-02), пункты 3, 4, 13); .scratch/crm-tasks/spec.md («Экраны», «Решено без владельца — подтвердить»); docs/research/our-pipedrive.md (раздел 3)
 

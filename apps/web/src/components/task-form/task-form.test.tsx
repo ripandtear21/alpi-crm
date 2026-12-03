@@ -1,0 +1,351 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { I18nextProvider } from 'react-i18next'
+import { describe, expect, it } from 'vitest'
+import { createI18n } from '../../i18n/index.ts'
+import {
+  type FakeTasksApi,
+  fakeTask,
+  fakeTasksApi,
+  FAKE_TASK_IDS as ids,
+} from './fake-tasks-api.ts'
+import { TaskDialog } from './task-dialog.tsx'
+import { TaskForm, type TaskFormProps } from './task-form.tsx'
+import { TasksApiProvider } from './tasks-api-context.tsx'
+
+// Форма задачи (тикет crm-tasks/05): какой запрос уходит в API для задачи на время, на день и
+// на несколько дней, «тривалість», «виконано» с «Результат», подстановка из сделки, архивный
+// тип и календарь дня ответственного справа.
+
+function renderForm(api: FakeTasksApi, props: Partial<TaskFormProps> = {}) {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const saved: unknown[] = []
+  render(
+    <I18nextProvider i18n={createI18n('uk')}>
+      <QueryClientProvider client={queryClient}>
+        <TasksApiProvider api={api}>
+          <TaskForm
+            projectId="project-1"
+            currentUserId={ids.me}
+            anchor={{ entity: 'deals', id: ids.deal }}
+            onSaved={(task) => saved.push(task)}
+            {...props}
+          />
+        </TasksApiProvider>
+      </QueryClientProvider>
+    </I18nextProvider>,
+  )
+  return { saved }
+}
+
+/** Форма готова: типы загружены (кнопка первого типа на месте). */
+async function form() {
+  await screen.findByRole('button', { name: 'Дзвінок' })
+  return screen.getByRole('form', { name: 'Нова задача' })
+}
+
+function setValue(label: string, value: string) {
+  fireEvent.change(screen.getByLabelText(label), { target: { value } })
+}
+
+function fieldValue(label: string): string {
+  return (screen.getByLabelText(label) as HTMLInputElement).value
+}
+
+async function save(api: FakeTasksApi) {
+  const before = api.calls.create.length
+  await userEvent.click(screen.getByRole('button', { name: 'Зберегти' }))
+  await waitFor(() => expect(api.calls.create.length).toBe(before + 1))
+  return api.calls.create.at(-1)
+}
+
+describe('Форма задачи: запрос создания', () => {
+  it('задача на время: тип, тема, дата, «з — по», сделка с контактом и организацией', async () => {
+    const api = fakeTasksApi()
+    renderForm(api)
+    await form()
+    await userEvent.click(screen.getByRole('button', { name: 'Зустріч' }))
+    await userEvent.type(screen.getByLabelText('Тема'), 'Пробне заняття')
+    setValue('Дата початку', '2026-12-10')
+    setValue('Час початку', '10:00')
+    // Время начала без конца — конец через 30 хвилин.
+    expect(fieldValue('Час закінчення')).toBe('10:30')
+    expect(fieldValue('Дата закінчення')).toBe('2026-12-10')
+    await userEvent.selectOptions(screen.getByLabelText('Важливість'), 'high')
+    await userEvent.type(screen.getByLabelText('Нотатка'), 'Взяти підручник')
+
+    expect(await save(api)).toEqual({
+      typeId: ids.meeting,
+      subject: 'Пробне заняття',
+      startDate: '2026-12-10',
+      startTime: '10:00',
+      endDate: '2026-12-10',
+      endTime: '10:30',
+      priority: 'high',
+      busy: 'busy',
+      note: 'Взяти підручник',
+      ownerId: ids.me,
+      dealId: ids.deal,
+      organizationId: ids.organization,
+      contactIds: [ids.contact],
+    })
+  })
+
+  it('задача на день: без времени уходит пустое startTime, не 00:00', async () => {
+    const api = fakeTasksApi()
+    renderForm(api)
+    await form()
+    setValue('Дата початку', '2026-12-11')
+
+    const body = await save(api)
+    expect(body).toMatchObject({
+      typeId: ids.call,
+      subject: null,
+      startDate: '2026-12-11',
+      startTime: null,
+      endDate: '2026-12-11',
+      endTime: null,
+    })
+  })
+
+  it('задача на несколько дней: конец в другой день', async () => {
+    const api = fakeTasksApi()
+    renderForm(api)
+    await form()
+    setValue('Дата початку', '2026-12-10')
+    setValue('Час початку', '09:00')
+    setValue('Дата закінчення', '2026-12-12')
+    setValue('Час закінчення', '18:00')
+
+    expect(await save(api)).toMatchObject({
+      startDate: '2026-12-10',
+      startTime: '09:00',
+      endDate: '2026-12-12',
+      endTime: '18:00',
+    })
+  })
+
+  it('«тривалість» пересчитывает конец, перенос начала сохраняет длительность', async () => {
+    const api = fakeTasksApi()
+    renderForm(api)
+    await form()
+    setValue('Дата початку', '2026-12-10')
+    setValue('Час початку', '10:00')
+    await userEvent.selectOptions(screen.getByLabelText('Тривалість'), '60')
+    expect(fieldValue('Час закінчення')).toBe('11:00')
+
+    setValue('Час початку', '23:30')
+    expect(fieldValue('Дата закінчення')).toBe('2026-12-11')
+    expect(fieldValue('Час закінчення')).toBe('00:30')
+
+    await userEvent.selectOptions(screen.getByLabelText('Тривалість'), '90')
+    expect(fieldValue('Час закінчення')).toBe('01:00')
+
+    expect(await save(api)).toMatchObject({
+      startDate: '2026-12-10',
+      startTime: '23:30',
+      endDate: '2026-12-11',
+      endTime: '01:00',
+    })
+  })
+
+  it('галочка «виконано» с «Результат» закрывает задачу после создания', async () => {
+    const api = fakeTasksApi()
+    const { saved } = renderForm(api)
+    await form()
+    setValue('Дата початку', '2026-12-10')
+    await userEvent.click(screen.getByLabelText('Позначити як виконане'))
+    await userEvent.selectOptions(screen.getByLabelText('Результат'), 'no_answer')
+    await save(api)
+
+    await waitFor(() => expect(api.calls.complete).toHaveLength(1))
+    const created = api.tasks[0]
+    expect(api.calls.complete[0]).toEqual({ taskId: created?.id, result: 'no_answer' })
+    expect(created?.doneAt).not.toBeNull()
+    await waitFor(() => expect(saved).toHaveLength(1))
+  })
+
+  it('без галочки «виконано» задача остаётся открытой', async () => {
+    const api = fakeTasksApi()
+    renderForm(api)
+    await form()
+    setValue('Дата початку', '2026-12-10')
+    expect(screen.queryByLabelText('Результат')).toBeNull()
+    await save(api)
+    expect(api.calls.complete).toHaveLength(0)
+  })
+})
+
+describe('Форма задачи: подстановка и типы', () => {
+  it('из карточки сделки подставлены сделка, её основной контакт и организация', async () => {
+    const api = fakeTasksApi()
+    renderForm(api)
+    await form()
+    const deal = screen.getByRole('group', { name: 'Угода' })
+    const people = screen.getByRole('group', { name: 'Люди' })
+    const organization = screen.getByRole('group', { name: 'Організація' })
+    expect(await within(deal).findByText('Курс англійської')).toBeTruthy()
+    expect(await within(people).findByText('Олена Тестова')).toBeTruthy()
+    expect(await within(organization).findByText('ТОВ Тестова школа')).toBeTruthy()
+  })
+
+  it('архивного типа нет среди кнопок; порядок — из настроек', async () => {
+    const api = fakeTasksApi()
+    renderForm(api)
+    await form()
+    const types = within(screen.getByRole('group', { name: 'Тип' })).getAllByRole('button')
+    expect(types.map((button) => button.getAttribute('aria-label'))).toEqual(['Дзвінок', 'Зустріч'])
+    expect(screen.queryByRole('button', { name: 'Дожим' })).toBeNull()
+  })
+
+  it('убранного человека нет в запросе; найденного — добавляет', async () => {
+    const api = fakeTasksApi()
+    renderForm(api)
+    await form()
+    await screen.findByText('Олена Тестова')
+    await userEvent.click(screen.getByRole('button', { name: 'Прибрати «Олена Тестова»' }))
+    await userEvent.type(screen.getByLabelText('Знайти людину'), 'Петро')
+    await userEvent.click(await screen.findByRole('option', { name: 'Петро Пробний' }))
+    setValue('Дата початку', '2026-12-10')
+
+    expect(await save(api)).toMatchObject({ contactIds: [ids.otherContact] })
+  })
+})
+
+describe('Календар дня відповідального', () => {
+  function seed(api: FakeTasksApi) {
+    api.tasks.push(
+      fakeTask({
+        subject: 'Зустріч з батьками',
+        startDate: '2026-12-10',
+        startTime: '12:00',
+        endTime: '13:00',
+      }),
+      fakeTask({ subject: 'Підготувати договір', startDate: '2026-12-10' }),
+      fakeTask({ subject: 'Інший день', startDate: '2026-12-11', startTime: '09:00' }),
+      fakeTask({
+        subject: 'Дзвінок Олени',
+        startDate: '2026-12-10',
+        startTime: '15:00',
+        endTime: '15:30',
+        ownerId: ids.olena,
+      }),
+    )
+  }
+
+  it('показывает задачи ответственного на дату, задачи на день — сверху', async () => {
+    const api = fakeTasksApi()
+    seed(api)
+    renderForm(api)
+    await form()
+    setValue('Дата початку', '2026-12-10')
+    const day = screen.getByRole('region', { name: 'Календар дня' })
+
+    const allDay = await within(day).findByRole('list', { name: 'Без часу' })
+    const timed = within(day).getByRole('list', { name: 'За часом' })
+    await within(timed).findByText('Зустріч з батьками')
+    expect(within(allDay).getByText('Підготувати договір')).toBeTruthy()
+    expect(within(day).queryByText('Інший день')).toBeNull()
+    expect(within(day).queryByText('Дзвінок Олени')).toBeNull()
+    // Строка «без часу» — над сеткой часов.
+    expect(allDay.compareDocumentPosition(timed) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('новая задача подсвечена в дне', async () => {
+    const api = fakeTasksApi()
+    renderForm(api)
+    await form()
+    setValue('Дата початку', '2026-12-10')
+    setValue('Час початку', '10:00')
+    const day = screen.getByRole('region', { name: 'Календар дня' })
+    const timed = await within(day).findByRole('list', { name: 'За часом' })
+    const draft = within(timed)
+      .getAllByRole('listitem')
+      .find((item) => item.getAttribute('aria-current') === 'true')
+    expect(draft?.textContent).toContain('10:00')
+  })
+
+  it('смена ответственного перечитывает день', async () => {
+    const api = fakeTasksApi()
+    seed(api)
+    renderForm(api)
+    await form()
+    setValue('Дата початку', '2026-12-10')
+    const day = screen.getByRole('region', { name: 'Календар дня' })
+    await within(day).findByText('Зустріч з батьками')
+
+    await userEvent.selectOptions(screen.getByLabelText('Відповідальний'), ids.olena)
+
+    await within(day).findByText('Дзвінок Олени')
+    expect(within(day).queryByText('Зустріч з батьками')).toBeNull()
+    expect(api.calls.list).toContainEqual(
+      expect.objectContaining({ owner: ids.olena, from: '2026-12-10', to: '2026-12-10' }),
+    )
+  })
+})
+
+describe('Окно задачи', () => {
+  function renderDialog(api: FakeTasksApi, taskId: string) {
+    const closed: number[] = []
+    render(
+      <I18nextProvider i18n={createI18n('uk')}>
+        <QueryClientProvider
+          client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+        >
+          <TasksApiProvider api={api}>
+            <TaskDialog
+              open
+              onClose={() => closed.push(1)}
+              projectId="project-1"
+              currentUserId={ids.me}
+              taskId={taskId}
+            />
+          </TasksApiProvider>
+        </QueryClientProvider>
+      </I18nextProvider>,
+    )
+    return { closed }
+  }
+
+  it('изменение задачи отправляет только изменённые поля и закрывает окно', async () => {
+    const api = fakeTasksApi()
+    const task = fakeTask({
+      subject: 'Дзвінок клієнту',
+      startDate: '2026-12-10',
+      startTime: '10:00',
+      endTime: '10:30',
+      dealId: ids.deal,
+      contactIds: [ids.contact],
+    })
+    api.tasks.push(task)
+    const { closed } = renderDialog(api, task.id)
+
+    const subject = await screen.findByDisplayValue('Дзвінок клієнту')
+    expect(screen.getByRole('form', { name: 'Змінити задачу' })).toBeTruthy()
+    expect(await screen.findByText('Курс англійської')).toBeTruthy()
+    await userEvent.clear(subject)
+    await userEvent.type(subject, 'Передзвонити')
+    await userEvent.click(screen.getByRole('button', { name: 'Зберегти' }))
+
+    await waitFor(() => expect(api.calls.update).toHaveLength(1))
+    expect(api.calls.update[0]).toEqual({ taskId: task.id, change: { subject: 'Передзвонити' } })
+    expect(api.calls.create).toHaveLength(0)
+    await waitFor(() => expect(closed).toHaveLength(1))
+  })
+
+  it('снятая галочка «виконано» открывает задачу снова', async () => {
+    const api = fakeTasksApi()
+    const task = fakeTask({ doneAt: '2026-12-09T10:00:00.000Z', result: 'connected' })
+    api.tasks.push(task)
+    renderDialog(api, task.id)
+
+    const done = await screen.findByLabelText('Позначити як виконане')
+    expect((done as HTMLInputElement).checked).toBe(true)
+    await userEvent.click(done)
+    await userEvent.click(screen.getByRole('button', { name: 'Зберегти' }))
+
+    await waitFor(() => expect(api.calls.reopen).toEqual([task.id]))
+    expect(api.calls.update).toHaveLength(0)
+  })
+})

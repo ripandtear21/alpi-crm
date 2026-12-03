@@ -9,6 +9,7 @@ import { Progress } from '../../ui/feedback.tsx'
 import { Field, Input, Textarea } from '../../ui/field.tsx'
 import { Tabs } from '../../ui/tabs.tsx'
 import { projectQueryKey, useProjectCode } from '../project-switcher/current-project.tsx'
+import { TaskForm } from '../task-form/task-form.tsx'
 import {
   MAX_FILE_BYTES,
   type TimelineApi,
@@ -20,8 +21,8 @@ import {
 } from './timeline-api.ts'
 import './timeline.css'
 
-// Лента записи (тикеты crm-deals/07 и 13): панель ввода (заметка, файл; задача — заглушка до
-// эпика задач) и «Історія» — изменения полей, заметки и файлы по времени, новые сверху, с
+// Лента записи (тикеты crm-deals/07 и 13): панель ввода (заметка, задача — форма задачи тикета
+// crm-tasks/05, файл) и «Історія» — изменения полей, заметки и файлы по времени, новые сверху, с
 // фильтром по виду. Запись — вид и id в пропсах: та же лента у сделки, контакта, организации.
 //
 // Права приходят пропсами — их считает экран записи: менять запись (добавлять, менять и удалять
@@ -112,15 +113,34 @@ function Composer(props: TimelineProps & { onAdded: () => void }) {
         label={t('composer.label')}
         tabs={[
           { id: 'note', label: t('composer.note'), content: <NoteForm {...props} /> },
-          {
-            id: 'task',
-            label: t('composer.task'),
-            content: <p className="timeline__stub">{t('composer.taskStub')}</p>,
-          },
+          { id: 'task', label: t('composer.task'), content: <TaskTab {...props} /> },
           { id: 'file', label: t('composer.file'), content: <FileForm {...props} /> },
         ]}
       />
     </section>
+  )
+}
+
+/** Вкладка «Задача»: форма задачи к этой записи; после сохранения — снова пустая. */
+function TaskTab({
+  projectId,
+  entity,
+  id,
+  currentUserId,
+  onAdded,
+}: TimelineProps & { onAdded: () => void }) {
+  const [round, setRound] = useState(0)
+  return (
+    <TaskForm
+      key={round}
+      projectId={projectId}
+      currentUserId={currentUserId}
+      anchor={{ entity, id }}
+      onSaved={() => {
+        setRound((value) => value + 1)
+        onAdded()
+      }}
+    />
   )
 }
 
