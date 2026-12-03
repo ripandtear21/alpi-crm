@@ -34,7 +34,7 @@ Source: тикет crm-filters/26 (нестабильные тесты), пун�
 - [ ] Причина зависания найдена и записана в «Результат» с доказательством (вывод `pg_stat_activity` или воспроизведение), или записано, что зависание не повторилось за N повторов, и почему.
   - evidence: commit pass · crm-filters/27: seed обновляет статистику планировщика после записи проекта (причина и воспроизведение — в «Результат», п. 1) · - - · 807eeec28e92171980eb84faaaa31d726932d7ff
 - [ ] Исправление закреплено тестом, красным на коде до исправления; либо заданы ограничения ожидания блокировок с тестом на понятный отказ.
-  - evidence: test-run pass · `pnpm vitest run apps/api/src/cli/seed.test.ts apps/api/src/seed/drain.test.ts apps/api/src/seed/tasks-store.test.ts` exit 0 (новый тест seed.test.ts:850 до исправления красный: statement timeout) · mac - · 807eeec28e92171980eb84faaaa31d726932d7ff
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/cli/seed.test.ts apps/api/src/seed/drain.test.ts` exit 0; новый тест seed.test.ts:850 на коде без analyzeWritten красный на своей проверке «contact: expected 0 to be greater than 0» (статистика не обновлена), не на таймауте пересчёта пар · mac - · 4d922234bef1d5be97e0de989cc8fab780b6709a
 - [ ] Повторы `seed.test.ts` отдельными процессами в CI (ссылка на запуск) без таймаута.
   - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47204303215 — временный PR #153: 11 копий seed.test.ts отдельными процессами на 82e44b6, задания vitest 1–6 зелёные · mac - · 62dcc1c6250c0190e2d99b5292c11df78e2d3374
 - [ ] CI PR зелёный с первой попытки на последнем коммите (ссылка на запуск).
