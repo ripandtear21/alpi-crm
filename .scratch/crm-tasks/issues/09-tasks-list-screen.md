@@ -1,7 +1,8 @@
 # Экран «Задачі»: список с фильтрами, колонки, массовые «виконано» и «передати»
 
 Type: task
-Status: open
+Status: claimed 2026-12-03T06:03Z
+Branch: crm-tasks/09
 Blocked by: 04, 05, 11
 Source: .scratch/crm-build/issues/09-tasks-epic-scope.md (Ответы владельца (2026-12-02), пункты 8, 9, 12); .scratch/crm-tasks/spec.md («Решено без владельца — подтвердить»); docs/research/our-pipedrive.md (раздел 3)
 

@@ -36,6 +36,13 @@ export const TIME = /^(?:[01]\d|2[0-3]):[0-5]\d$/
 export const MAX_TASK_CONTACTS = 50
 
 export const DONE_FILTERS = ['false', 'true', 'all'] as const
+/**
+ * Быстрые периоды списка (экран «Задачі», тикет crm-tasks/09): сегодня, завтра, эта и следующая
+ * неделя — в часовом поясе проекта, неделя с понедельника.
+ */
+export const TASK_PERIODS = ['today', 'tomorrow', 'this_week', 'next_week'] as const
+/** Наибольшее число значений в `owner` и `type` списка (через запятую). */
+export const MAX_LIST_VALUES = 50
 export const OWNERS_MODES = ['write', 'filter'] as const
 
 const view = requirePermission('tasks', 'view')
@@ -126,6 +133,17 @@ export const TaskSchema = z
   })
   .openapi('Task')
 
+/** Строка запроса «значения через запятую»: каждое — по схеме `item`, до MAX_LIST_VALUES. */
+function CommaList(item: z.ZodType<string>) {
+  return z
+    .string()
+    .refine((value) => {
+      const parts = value.split(',')
+      return parts.length <= MAX_LIST_VALUES && parts.every((part) => item.safeParse(part).success)
+    })
+    .openapi({ type: 'string' })
+}
+
 const TaskOwnerSchema = z
   .object({ id: z.string(), name: z.string() })
   .openapi('TaskOwner', { description: 'Участник проекта' })
@@ -135,8 +153,20 @@ const ListQuerySchema = PageQuerySchema.extend({
     description: 'Начало периода (включительно): задачи, чей период пересекает период запроса',
   }),
   to: DateValue.optional().openapi({ description: 'Конец периода (включительно)' }),
-  owner: OwnerId.optional().openapi({ description: 'id ответственного' }),
-  type: IdSchema.optional().openapi({ description: 'Тип задачи' }),
+  owner: CommaList(OwnerId)
+    .optional()
+    .openapi({
+      description: `id ответственного; несколько — через запятую (до ${MAX_LIST_VALUES})`,
+    }),
+  type: CommaList(IdSchema)
+    .optional()
+    .openapi({
+      description: `Тип задачи; несколько — через запятую (до ${MAX_LIST_VALUES})`,
+    }),
+  period: z.enum(TASK_PERIODS).optional().openapi({
+    description:
+      'Быстрый период по времени проекта (неделя — с понедельника): today, tomorrow, this_week, next_week; задача попадает, если её период пересекается с ним. Вместе с `from`/`to` — оба условия',
+  }),
   deal: IdSchema.optional().openapi({ description: 'Сделка' }),
   contact: IdSchema.optional().openapi({ description: 'Человек задачи' }),
   organization: IdSchema.optional().openapi({ description: 'Организация' }),

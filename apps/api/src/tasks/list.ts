@@ -8,7 +8,7 @@ import {
   type PagePosition,
   type SortKey,
 } from '../filters/page.ts'
-import type { DONE_FILTERS, OWNERS_MODES } from './openapi.ts'
+import type { DONE_FILTERS, OWNERS_MODES, TASK_PERIODS } from './openapi.ts'
 import { taskOwnerAllowed, taskReadPredicate } from './scope.ts'
 import {
   type Result,
@@ -42,8 +42,11 @@ export interface TaskListQuery {
   cursor?: string
   from?: string
   to?: string
+  /** Ответственные через запятую. */
   owner?: string
+  /** Типы через запятую. */
   type?: string
+  period?: (typeof TASK_PERIODS)[number]
   deal?: string
   contact?: string
   organization?: string

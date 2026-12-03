@@ -13,6 +13,7 @@ import { contactScopePredicate } from '../contacts/scope.ts'
 import { emitTaskEvent } from '../events/task-events.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { notifyTaskAssignment } from '../notifications/notifications.ts'
+import { BulkTasksBodySchema, bulkTasks } from './bulk.ts'
 import { listTasks, realDate, type TaskListQuery, taskOwners } from './list.ts'
 import {
   completeTaskRoute,
@@ -520,6 +521,16 @@ export function tasksRoutes() {
       ),
     hook,
   )
+  // Массовые действия экрана «Задачі» (bulk.ts) — только сессией, вне описания OpenAPI.
+  app.post('/bulk', requirePermission('tasks', 'edit'), async (c) => {
+    const body: unknown = await c.req.json().catch(() => undefined)
+    const parsed = BulkTasksBodySchema.safeParse(body)
+    if (!parsed.success) {
+      const [issue] = parsed.error.issues
+      return fail(c, refuse(400, 'INVALID_TASK', { path: issue?.path.map(String).join('.') ?? '' }))
+    }
+    return respond(c, await bulkTasks(await taskContext(c), parsed.data))
+  })
   app.openapi(
     getTaskRoute,
     async (c) => {
