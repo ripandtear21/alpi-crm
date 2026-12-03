@@ -25,7 +25,7 @@ import {
 } from '../export/custom.ts'
 import type { FieldViewer } from '../fields/access.ts'
 import { type CustomValues, visibleCustom } from '../fields/values.ts'
-import { compileFilter, readFilterParam } from '../filters/compile.ts'
+import { compileFilter, projectTimezone, readFilterParam } from '../filters/compile.ts'
 import { type CatalogField, catalogFor, listSortKey, unknownCustomSort } from '../filters/custom.ts'
 import {
   afterPosition,
@@ -75,6 +75,8 @@ export interface OrganizationListQuery {
   filter: FilterGroup | undefined
   /** Пользовательские поля, которые видит пользователь (filters/custom.ts). */
   custom: readonly CatalogField[]
+  /** Часовой пояс проекта: в нём фильтр считает относительные даты (тикет crm-filters/13). */
+  timezone: string
   sort: OrganizationSort
   cursor?: PagePosition
   limit: number
@@ -119,18 +121,18 @@ export async function readOrganizationListQuery(c: Ctx): Promise<Result<Organiza
       ? undefined
       : decodePageCursor(rawCursor, sortName(sort), sortKey(sort, custom).cast)
   if (rawCursor !== undefined && cursor === undefined) return invalid('cursor')
-  return ok({ filter: filter.filter, custom, sort, limit, ...(cursor ? { cursor } : {}) })
+  const timezone = await projectTimezone(c.get('db'), c.get('projectId'))
+  return ok({ filter: filter.filter, custom, timezone, sort, limit, ...(cursor ? { cursor } : {}) })
 }
 
 function baseQuery(
   db: Kysely<Database>,
   actorId: string,
-  filter: FilterGroup | undefined,
-  custom: readonly CatalogField[],
+  { filter, custom, timezone }: Pick<OrganizationListQuery, 'filter' | 'custom' | 'timezone'>,
 ) {
   let query = db.selectFrom('organization').where('organization.deleted_at', 'is', null)
   if (filter !== undefined) {
-    query = query.where(compileFilter('organizations', filter, { actorId, custom }))
+    query = query.where(compileFilter('organizations', filter, { actorId, custom, timezone }))
   }
   return query
 }
@@ -138,11 +140,11 @@ function baseQuery(
 export async function listOrganizationsPage(
   viewer: FieldViewer,
   actorId: string,
-  { filter, custom: catalog, sort, cursor, limit }: OrganizationListQuery,
+  { filter, custom: catalog, timezone, sort, cursor, limit }: OrganizationListQuery,
 ): Promise<OrganizationListPage> {
   const key = sortKey(sort, catalog)
   const { db } = viewer
-  let query = baseQuery(db, actorId, filter, catalog)
+  let query = baseQuery(db, actorId, { filter, custom: catalog, timezone })
     .select([
       'organization.id',
       'organization.name',
@@ -185,9 +187,9 @@ export async function listOrganizationsPage(
 export async function countOrganizations(
   db: Kysely<Database>,
   actorId: string,
-  { filter, custom }: Pick<OrganizationListQuery, 'filter' | 'custom'>,
+  query: Pick<OrganizationListQuery, 'filter' | 'custom' | 'timezone'>,
 ): Promise<ListCount> {
-  return countRows(db, baseQuery(db, actorId, filter, custom).select('organization.id'))
+  return countRows(db, baseQuery(db, actorId, query).select('organization.id'))
 }
 
 function organizationCell(
@@ -218,7 +220,7 @@ function organizationCell(
 export async function exportOrganizations(c: Ctx, rootDb: Kysely<Database>): Promise<Response> {
   const query = await readOrganizationListQuery(c)
   if (!query.ok) return fail(c, query)
-  const { filter, custom: catalog, sort, cursor: start } = query.value
+  const { filter, custom: catalog, timezone, sort, cursor: start } = query.value
   const chosen = readColumns('organizations', c.req.query('columns'), catalog)
   if (!chosen.ok) {
     return fail(
@@ -253,6 +255,7 @@ export async function exportOrganizations(c: Ctx, rootDb: Kysely<Database>): Pro
         const page = await listOrganizationsPage({ db: trx, permissions }, actorId, {
           filter,
           custom: catalog,
+          timezone,
           sort,
           limit: EXPORT_BATCH,
           ...(cursor ? { cursor } : {}),

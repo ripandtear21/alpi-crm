@@ -9,11 +9,17 @@ import {
   type FilterOperator,
   fieldGroupAccess,
   findCustomField,
+  type IsoDay,
   isCustomTextType,
+  isRelativeDate,
+  isRelativeMoment,
   parseCustomRef,
+  type RelativeDate,
   type RolePermissions,
+  relativeDayRange,
 } from '@alpi/shared'
 import { type Kysely, type RawBuilder, type SqlBool, sql } from 'kysely'
+import { todayIn } from '../rates/dates.ts'
 import type { SortKey } from './page.ts'
 
 // Пользовательские поля в фильтре, колонках, сортировке и выгрузке списков (тикет
@@ -157,15 +163,23 @@ export function meOf(actorId: string | null): string {
   return actorId
 }
 
+/** Часовой пояс проекта и момент запроса: по ним считаются относительные даты. */
+export interface FilterClock {
+  timezone: string
+  now: Date
+}
+
 /**
  * Условие по пользовательскому полю `field` (условие уже проверено parseFilter с каталогом).
  * `me` — id того, кто смотрит список: значение «я» у поля «пользователь»; null — ключ API.
+ * `clock` — пояс проекта и момент запроса для относительных дат (тикет crm-filters/13).
  */
 export function compileCustomCondition(
   table: RecordTable,
   field: CatalogField,
   condition: FilterCondition,
   me: string | null,
+  clock: FilterClock,
 ): RawBuilder<SqlBool> {
   const ref = parseCustomRef(condition.field)
   const part = ref?.part
@@ -184,7 +198,15 @@ export function compileCustomCondition(
   const column = numeric ? sql.ref('v.value_number') : sql.ref('v.value_text')
   if (condition.op === 'empty') return sql<SqlBool>`(not ${value.present})`
   if (condition.op === 'not_empty') return value.present
-  if (isCustomTextType(field.type)) {
+  if (isRelativeDate(condition.value)) {
+    // Дата пользовательского поля — текст ГГГГ-ММ-ДД: границы — дни в поясе проекта, тоже текстом.
+    const build = relativeDaySql(condition.op, condition.value, clock)
+    main = build(value.text)
+    // «Не …» включает записи без значения, а «час неактивності» зависит от этапа каждой сделки:
+    // копия выборку не сужает.
+    if (condition.op === 'neq' || condition.value.relative === 'rotting') return main
+    copy = build(column)
+  } else if (isCustomTextType(field.type)) {
     const text = compileTextCondition(value.text, condition.op, String(single))
     if (!text) throw new Error(`оператор ${condition.op} у текстового поля`)
     if (condition.op !== 'eq' || !field.indexReady) return text
@@ -277,6 +299,147 @@ export function compileCustomCondition(
       and v.part = ${sql.lit(partNumber)}
       and ${copy}
   ))`
+}
+
+// ---- Относительные даты (тикет crm-filters/13) ---------------------------------------------
+//
+// Правило (packages/shared/src/filters/relative.ts) считается на момент запроса `now` в поясе
+// проекта: промежуток дней `[начало, конец)` — полночи этих дней в поясе проекта, момент — сам
+// момент. Пояс, дни и момент — параметры запроса. Здесь, а не в compile.ts: те же выражения
+// нужны условиям по пользовательским полям (compileCustomCondition), а compile.ts импортирует
+// этот файл.
+
+const zone = (timezone: string) => sql`cast(${timezone} as text)`
+const instant = (now: Date) => sql`cast(${now.toISOString()} as timestamptz)`
+
+/** Полночь дня `day` (ГГГГ-ММ-ДД) в поясе `timezone` — момент. */
+export function dayStartSql(day: IsoDay, timezone: string): RawBuilder<unknown> {
+  return sql`(cast(${day} as timestamp) at time zone ${zone(timezone)})`
+}
+
+/** Момент запроса `now` — параметром. */
+export function instantSql(now: Date): RawBuilder<unknown> {
+  return instant(now)
+}
+
+/**
+ * Сейчас минус `days` календарных дней в поясе проекта — тем же сдвигом, что «N днів тому», а
+ * не N × 24 часа: у перехода на летнее время порог остаётся тем же местным часом (решено без
+ * владельца, ADR 0007).
+ */
+function daysBeforeNow(days: RawBuilder<unknown>, now: Date, timezone: string) {
+  const tz = zone(timezone)
+  return sql`(((${instant(now)} at time zone ${tz}) - make_interval(days => ${days})) at time zone ${tz})`
+}
+
+/** Этап `s` сделки строки `deal`. */
+const STAGE_OF_DEAL = sql`from stage s where s.id = deal.stage_id and s.project_id = deal.project_id`
+
+/**
+ * «Час неактивності» сделки строки `deal` на момент `now`: сейчас минус срок неактивности её
+ * этапа (`stage.rotting_days`) в поясе проекта; у этапа без срока — null, и сравнение с ним
+ * ложно. Одно выражение на фильтр (`{ relative: 'rotting' }`) и отметку канбана
+ * (dealRottenSinceSql).
+ */
+export function rottingThresholdSql(now: Date, timezone: string): RawBuilder<unknown> {
+  return sql`(select ${daysBeforeNow(sql.ref('s.rotting_days'), now, timezone)} ${STAGE_OF_DEAL})`
+}
+
+/**
+ * Момент, с которого сделка строки `deal` застоялась (тикет crm-filters/14, отметка канбана):
+ * открытая, этап со сроком, «Час оновлення» раньше «часу неактивності» (то же выражение, что
+ * rottingThresholdSql) — «Час оновлення» плюс срок в днях пояса проекта; иначе null.
+ */
+export function dealRottenSinceSql(now: Date, timezone: string): RawBuilder<unknown> {
+  const tz = zone(timezone)
+  return sql`(select ((deal.updated_at at time zone ${tz}) + make_interval(days => s.rotting_days)) at time zone ${tz}
+    ${STAGE_OF_DEAL}
+      and deal.status = ${sql`cast(${'open'} as text)`}
+      and deal.updated_at < ${daysBeforeNow(sql.ref('s.rotting_days'), now, timezone)})`
+}
+
+/**
+ * Условие «`column` в промежутке `[start, end)`» по оператору `op`: `eq` — внутри, `neq` — вне
+ * (и пусто, как у прочих «не …» не у текста), `lt` — раньше начала, `lte` — раньше конца, `gt` —
+ * не раньше конца, `gte` — не раньше начала. null — край открыт («до сьогодні» без начала):
+ * раньше открытого начала нет ничего, не раньше него — всё непустое.
+ */
+export function rangeCondition(
+  column: RawBuilder<unknown>,
+  op: FilterOperator,
+  start: RawBuilder<unknown> | null,
+  end: RawBuilder<unknown> | null,
+): RawBuilder<SqlBool> {
+  const bounds: RawBuilder<SqlBool>[] = []
+  if (start) bounds.push(sql<SqlBool>`${column} >= ${start}`)
+  if (end) bounds.push(sql<SqlBool>`${column} < ${end}`)
+  const inside = sql<SqlBool>`(${sql.join(bounds, sql` and `)})`
+  const nothing = sql<SqlBool>`false`
+  const present = sql<SqlBool>`(${column} is not null)`
+  switch (op) {
+    case 'eq':
+      return inside
+    case 'neq':
+      return sql<SqlBool>`(${column} is null or not ${inside})`
+    case 'lt':
+      return start ? sql<SqlBool>`(${column} < ${start})` : nothing
+    case 'lte':
+      return end ? sql<SqlBool>`(${column} < ${end})` : present
+    case 'gt':
+      return end ? sql<SqlBool>`(${column} >= ${end})` : nothing
+    case 'gte':
+      return start ? sql<SqlBool>`(${column} >= ${start})` : present
+    default:
+      throw new Error(`оператор ${op} у относительной даты`)
+  }
+}
+
+/** Условие «`column` раньше / не позже / позже / не раньше момента `point`». */
+export function pointCondition(
+  column: RawBuilder<unknown>,
+  op: FilterOperator,
+  point: RawBuilder<unknown>,
+): RawBuilder<SqlBool> {
+  switch (op) {
+    case 'lt':
+      return sql<SqlBool>`(${column} < ${point})`
+    case 'lte':
+      return sql<SqlBool>`(${column} <= ${point})`
+    case 'gt':
+      return sql<SqlBool>`(${column} > ${point})`
+    case 'gte':
+      return sql<SqlBool>`(${column} >= ${point})`
+    default:
+      // parseFilter не пропускает «є» и «не є» у момента.
+      throw new Error(`оператор ${op} у момента`)
+  }
+}
+
+/**
+ * Условие по дате-дню пользовательского поля (текст ГГГГ-ММ-ДД, сравнивается как текст) с
+ * относительной датой `value`: для выражения значения в `custom` и для столбца копии. Момент
+ * сравнивается своим днём в поясе проекта.
+ */
+function relativeDaySql(
+  op: FilterOperator,
+  value: RelativeDate,
+  { timezone, now }: FilterClock,
+): (column: RawBuilder<unknown>) => RawBuilder<SqlBool> {
+  if (isRelativeMoment(value)) {
+    const day =
+      value.relative === 'now'
+        ? asText(todayIn(timezone, now))
+        : sql`to_char(${rottingThresholdSql(now, timezone)} at time zone ${zone(timezone)}, ${asText('YYYY-MM-DD')})`
+    return (column) => pointCondition(column, op, day)
+  }
+  const { start, end } = relativeDayRange(value, todayIn(timezone, now))
+  return (column) =>
+    rangeCondition(
+      column,
+      op,
+      start === null ? null : asText(start),
+      end === null ? null : asText(end),
+    )
 }
 
 /**

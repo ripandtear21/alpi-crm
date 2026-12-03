@@ -56,7 +56,20 @@ async function selectByFilter(
     scope: ctx.access.permissions.scopes.deals,
     viewer: ctx.viewer,
   }
-  const filters = { status: 'any', archived: 'any', filter: parsed.filter, custom } as const
+  // Пояс проекта операции (транзакция проекта, withProject): в нём фильтр считает относительные
+  // даты (тикет crm-filters/13).
+  const { timezone } = await trx
+    .selectFrom('project')
+    .select('timezone')
+    .where('id', '=', sql<string>`nullif(current_setting('app.project_id', true), '')::uuid`)
+    .executeTakeFirstOrThrow()
+  const filters = {
+    status: 'any',
+    archived: 'any',
+    filter: parsed.filter,
+    custom,
+    timezone,
+  } as const
   const rows = await trx
     .selectFrom('deal')
     .select('deal.id')

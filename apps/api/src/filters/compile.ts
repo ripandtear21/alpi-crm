@@ -1,3 +1,4 @@
+import type { Database } from '@alpi/db'
 import {
   FILTER_FIELDS,
   type FilterCondition,
@@ -5,22 +6,36 @@ import {
   type FilterFieldSpec,
   type FilterGroup,
   type FilterNode,
+  type FilterOperator,
   groupParts,
   isFilterGroup,
+  isRelativeDate,
+  isRelativeMoment,
   mentionsField,
   parseCustomRef,
   parseFilter,
+  type RelativeDate,
+  relativeDayRange,
 } from '@alpi/shared'
-import { type RawBuilder, type SqlBool, sql } from 'kysely'
+import { type Kysely, type RawBuilder, type SqlBool, sql } from 'kysely'
 import { nextTaskStateSql } from '../deals/next-task.ts'
+import { todayIn } from '../rates/dates.ts'
 import {
   type CatalogField,
   compileCustomCondition,
   compileTextCondition,
+  dayStartSql,
+  instantSql,
   inTeamSql,
   meOf,
+  pointCondition,
   type RecordTable,
+  rangeCondition,
+  rottingThresholdSql,
 } from './custom.ts'
+
+// «Час неактивності» и отметка застоявшейся сделки (тикет crm-filters/14) — custom.ts.
+export { dealRottenSinceSql, rottingThresholdSql } from './custom.ts'
 
 // Построитель условий фильтра (тикет crm-deals/12): дерево формата packages/shared/src/filters
 // → условие WHERE. Одна функция на список, канбан, счётчик, выгрузку и массовые действия.
@@ -126,8 +141,46 @@ export interface FilterViewer {
    * `custom.<id>`. Нет — в фильтре таких условий быть не может.
    */
   custom?: readonly CatalogField[]
+  /**
+   * Часовой пояс проекта (`project.timezone`, projectTimezone): в нём считаются относительные
+   * даты (тикет crm-filters/13). Умолчания нет — его передаёт каждый, кто строит фильтр.
+   */
+  timezone: string
   /** Момент запроса для полей, зависящих от времени («Наступна задача»); нет — сейчас. */
   now?: Date
+}
+
+/** Часовой пояс проекта `projectId` — для контекста построителя (FilterViewer). */
+export async function projectTimezone(db: Kysely<Database>, projectId: string): Promise<string> {
+  const project = await db
+    .selectFrom('project')
+    .select('timezone')
+    .where('id', '=', projectId)
+    .executeTakeFirstOrThrow()
+  return project.timezone
+}
+
+/**
+ * Условие по системному полю-дате `column` с относительной датой `value`: промежуток дней в
+ * поясе проекта (полночи дней — моменты) или момент (`now`, `rotting`).
+ */
+function relativeDateCondition(
+  entity: FilterEntity,
+  column: RawBuilder<unknown>,
+  op: FilterOperator,
+  value: RelativeDate,
+  viewer: FilterViewer,
+): RawBuilder<SqlBool> {
+  const now = viewer.now ?? new Date()
+  if (isRelativeMoment(value)) {
+    if (value.relative === 'now') return pointCondition(column, op, instantSql(now))
+    // parseFilter пропускает «час неактивності» только в фильтр сделок.
+    if (entity !== 'deals') throw new Error(`«час неактивності» в фильтре ${entity}`)
+    return pointCondition(column, op, rottingThresholdSql(now, viewer.timezone))
+  }
+  const { start, end } = relativeDayRange(value, todayIn(viewer.timezone, now))
+  const midnight = (day: string | null) => (day === null ? null : dayStartSql(day, viewer.timezone))
+  return rangeCondition(column, op, midnight(start), midnight(end))
 }
 
 /** Таблица списка в запросе. */
@@ -149,7 +202,10 @@ function compileCondition(
     const custom = viewer.custom?.find((f) => f.id === ref.key)
     // parseFilter с тем же каталогом пропускает только его поля и приводит ссылку к id.
     if (!custom) throw new Error(`поле фильтра ${condition.field} не из каталога`)
-    return compileCustomCondition(RECORD_TABLE[entity], custom, condition, viewer.actorId)
+    return compileCustomCondition(RECORD_TABLE[entity], custom, condition, viewer.actorId, {
+      timezone: viewer.timezone,
+      now: viewer.now ?? new Date(),
+    })
   }
   const field = FIELD_SQL[entity][condition.field]
   // parseFilter пропускает только поля из FILTER_FIELDS; расхождение каталога и этой таблицы —
@@ -174,8 +230,11 @@ function compileCondition(
   const value = me(condition.value)
   const list = Array.isArray(condition.value) ? condition.value.map(me) : []
   const table = RECORD_TABLE[entity]
+  if (spec?.type === 'date' && isRelativeDate(condition.value)) {
+    return relativeDateCondition(entity, column, condition.op, condition.value, viewer)
+  }
   if (spec?.type === 'date' && (condition.op === 'eq' || condition.op === 'neq')) {
-    // «Є» — сутки от присланного момента (клиент шлёт полночь дня); периоды — тикет 13.
+    // «Є» — сутки от присланного момента (клиент шлёт полночь дня).
     const from = CAST.timestamptz(value)
     const inDay = sql<SqlBool>`(${column} >= ${from} and ${column} < ${from} + interval '1 day')`
     return condition.op === 'eq' ? inDay : sql<SqlBool>`(${column} is null or not ${inDay})`
