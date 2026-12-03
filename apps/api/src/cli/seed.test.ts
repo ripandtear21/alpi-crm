@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -21,12 +22,13 @@ import { DEAL_BULK_REGISTRY } from '../deals/bulk.ts'
 import { TRANSFER_DEALS_ACTION, transferDeals } from '../deals/transfer.ts'
 import { DUPLICATE_REASONS } from '../duplicates/finder.ts'
 import { DUPLICATE_SCAN_QUEUE } from '../duplicates/queue.ts'
-import { WEBHOOK_FANOUT_QUEUE } from '../events/queue.ts'
+import { enqueueFanout, type FanoutMessage, WEBHOOK_FANOUT_QUEUE } from '../events/queue.ts'
 import { UNDO_REGISTRY } from '../history/bulk-undo/registry.ts'
 import type { HistoryOperationItem, UndoProgress } from '../history/routes.ts'
 import { HISTORY_UNDO_ACTION, undoBulkAction } from '../history/undo/action.ts'
 import type { UndoStarted } from '../history/undo/engine.ts'
 import { hashIntakeKey } from '../intake/key.ts'
+import { drainSeedJobs } from '../seed/drain.ts'
 import { SEED_API_KEY_NAME } from '../seed/history-plan.ts'
 import { buildSeedPlan, FRANCH_PRICED_FROM_STAGE } from '../seed/plan.ts'
 import { SEED_SOURCE } from '../seed/store.ts'
@@ -1823,4 +1825,29 @@ describe('pnpm seed', () => {
     },
     2 * SLOW,
   )
+
+  it('задача, которую pg-boss сразу отдаёт снова (повтор без паузы), не зацикливает seed: понятная ошибка', async () => {
+    // Таймаут 360 с в CI-запуске 47107948521: одна из гипотез — цикл drain.ts, который снова и
+    // снова берёт проваленную задачу. Повтор без паузы — подменой полей задачи pg-boss.
+    const projectId = randomUUID()
+    // Задача без eventId: обработчик рассылки падает на ней.
+    await enqueueFanout(h.owner, { projectId } as FanoutMessage)
+    const { rows } = await sql<{ id: string }>`
+      select id from pgboss.job where name = ${WEBHOOK_FANOUT_QUEUE} and data->>'projectId' = ${projectId}
+    `.execute(h.owner)
+    const id = rows[0]?.id ?? ''
+    await sql`
+      update pgboss.job set retry_limit = 50, retry_delay = 0, retry_backoff = false
+      where name = ${WEBHOOK_FANOUT_QUEUE} and id = ${id}
+    `.execute(h.owner)
+    try {
+      await expect(drainSeedJobs(h.appUrl, h.appDb)).rejects.toThrow(
+        new RegExp(`задача ${id} очереди ${WEBHOOK_FANOUT_QUEUE} выбрана повторно`),
+      )
+    } finally {
+      await sql`delete from pgboss.job where name = ${WEBHOOK_FANOUT_QUEUE} and id = ${id}`.execute(
+        h.owner,
+      )
+    }
+  })
 })
