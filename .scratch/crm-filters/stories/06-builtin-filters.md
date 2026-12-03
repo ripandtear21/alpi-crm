@@ -157,7 +157,7 @@ Code: `apps/api/src/filters/builtin.test.ts:339-356` · key lines: 341, 342, 351
 ## 6. Что сознательно не меняли
 
 - `apps/api/src/saved-filters/service.ts`: API не переводит название. Языка интерфейса пользователя у API нет, поэтому клиент выбирает название через `builtinFilterName`. Решено без владельца, это записано в «Результат» тикета.
-- `apps/api/src/filters/lists.test.ts` и `custom-fields.test.ts` — файлы соседнего тикета 16. Не трогали; от встроенных фильтров они не зависят.
+- `apps/api/src/filters/lists.test.ts` и `custom-fields.test.ts` — файлы соседнего тикета 16. В `lists.test.ts` с разрешения оркестратора (раунд 1, красный CI) изменён только тест «сохранённые фильтры: менеджеру для проекта — 403…». Он ждал ровно один фильтр, а у проекта теперь ещё четыре встроенных. Теперь тест проверяет, что встроенные видит каждый участник, и сравнивает остальные фильтры без них. `custom-fields.test.ts` не трогали: сохранённые фильтры он не перечисляет.
 - Тесты, которые сами вставляли встроенный `lost` (`apps/api/src/saved-filters/filters.test.ts`, `legacy.test.ts`, `packages/db/src/saved-filters.test.ts`), теперь берут фильтр, созданный триггером. Ключи встроенных в тесте модели проверяются на сущности `contacts`. В списки миграций семи тестов добавлена строка `0042_builtin_filters`.
 
 ## 7. Как проверено
@@ -166,6 +166,7 @@ Code: `apps/api/src/filters/builtin.test.ts:339-356` · key lines: 341, 342, 351
 - `pnpm vitest run packages/db/src/saved-filters.test.ts` и `packages/db/src/project-isolation.test.ts` по отдельности — exit 0 (вместе с двумя другими файлами под нагрузкой машины тесты отката упирались в таймаут 30 с).
 - `pnpm vitest run apps/api/src/saved-filters/filters.test.ts apps/api/src/saved-filters/legacy.test.ts` — exit 0; миграционные тесты notes, trash, history/undo с `--no-file-parallelism` — exit 0; `updated-at-touch`, `task-types`, `projects`, `contacts/filter-id`, `deals/filter-id`, `pipedrive-filters` — exit 0.
 - `pnpm vitest run apps/api/src/cli/seed.test.ts` — exit 0, 22 теста за 158 с.
+- `pnpm vitest run apps/api/src/filters/lists.test.ts` — exit 0. Мутант без исключения встроенных из сравнения даёт exit 1 с той же ошибкой, что CI: `expected [ …(5) ] to deeply equal [ Array(1) ]`.
 - Семь мутантов (нет триггера; нет разовой вставки; нет `on conflict`; статус `won` у «Застояні» в снимке; `n: 2` в снимке и в константе; `not_empty` у «без задач») — каждый даёт exit 1.
 - `gate fast` — exit 0 (lint, typecheck).
 
