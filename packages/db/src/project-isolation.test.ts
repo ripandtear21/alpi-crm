@@ -58,6 +58,7 @@ const migrationNames = [
   '0037_task_type_starter',
   '0038_notifications',
   '0039_saved_filter_model',
+  '0040_deal_touch',
 ]
 
 /**
@@ -374,6 +375,7 @@ describe('схема и изоляция проектов', () => {
         const down = await createMigrator(scratch).migrateTo('0021_webhook_events')
         expect(down.error).toBeUndefined()
         expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
+          ['0040_deal_touch', 'Down', 'Success'],
           ['0039_saved_filter_model', 'Down', 'Success'],
           ['0038_notifications', 'Down', 'Success'],
           ['0037_task_type_starter', 'Down', 'Success'],
@@ -424,6 +426,7 @@ describe('схема и изоляция проектов', () => {
           ['0037_task_type_starter', 'Success'],
           ['0038_notifications', 'Success'],
           ['0039_saved_filter_model', 'Success'],
+          ['0040_deal_touch', 'Success'],
         ])
       } finally {
         await scratch.destroy()

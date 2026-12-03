@@ -78,7 +78,10 @@ describe('модель сохранённых фильтров (0039_saved_filte
     oldFilterId = old.rows[0]?.id ?? ''
 
     const applied = await migrateToLatest(db)
-    expect(applied.map((r) => [r.migrationName, r.status])).toEqual([[MIGRATION, 'Success']])
+    expect(applied.map((r) => [r.migrationName, r.status])).toEqual([
+      [MIGRATION, 'Success'],
+      ['0040_deal_touch', 'Success'],
+    ])
 
     apiKeyId = (
       await db
@@ -468,6 +471,7 @@ describe('модель сохранённых фильтров (0039_saved_filte
       const down = await createMigrator(scratch).migrateTo(BEFORE)
       expect(down.error).toBeUndefined()
       expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
+        ['0040_deal_touch', 'Down', 'Success'],
         [MIGRATION, 'Down', 'Success'],
       ])
       const left = await sql<{ id: string; owner_id: string; entity: string }>`
@@ -507,7 +511,10 @@ describe('модель сохранённых фильтров (0039_saved_filte
       ).rejects.toThrow(/saved_filter_entity_check/)
 
       const again = await migrateToLatest(scratch)
-      expect(again.map((r) => [r.migrationName, r.status])).toEqual([[MIGRATION, 'Success']])
+      expect(again.map((r) => [r.migrationName, r.status])).toEqual([
+        [MIGRATION, 'Success'],
+        ['0040_deal_touch', 'Success'],
+      ])
     } finally {
       await scratch.destroy()
     }
