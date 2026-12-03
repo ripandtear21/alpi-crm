@@ -22,12 +22,16 @@ import { PGBOSS_SCHEMA } from '../jobs/jobs.ts'
 //   фоновый процесс API по настройкам очереди. Повтор ставится с паузой, но проход дольше паузы
 //   выберет задачу снова. Выборка pg-boss уже засчитывает попытку (retry_count растёт при
 //   выборке, plans.js fetchNextJob), поэтому такую задачу seed выполняет как обычный повтор —
-//   попытка не пропадает без запуска обработчика, — а её очередь до конца прохода больше не
-//   выбирает: следующие повторы — фоновому процессу API (тикет crm-filters/26).
-// - Предохранители (тикет crm-filters/26): повторно выбранная задача останавливает свою очередь
-//   (новый круг прохода — только пока какая-то очередь отдаёт задачи), а сам проход ограничен по
-//   времени (DRAIN_LIMIT_MS) — если API на той же базе ставит задачи без конца, seed падает с
-//   понятной ошибкой, а не висит.
+//   попытка не пропадает без запуска обработчика (тикет crm-filters/26).
+// - Повтор очередь не останавливает: свежие задачи в той же и следующих выборках seed выполняет
+//   дальше. Повтор возвращается не больше одного раза за проход: если обработчик упал и на нём,
+//   seed отдаёт задачу pg-boss проваленной только после прохода — до того она в состоянии active,
+//   и выборка её не возвращает; следующие повторы — фоновому процессу API. Отдача привязана к
+//   попытке выборки (id и retryCount): попытку, которую взял кто-то другой, seed не трогает.
+//   Исключение — обслуживание pg-boss API на той же базе: если проход держит повтор дольше срока
+//   задачи (expireInSeconds очереди, 5 мин), оно вернёт её в повтор, и seed может выбрать её снова.
+// - Предохранитель (тикет crm-filters/26): проход ограничен по времени (DRAIN_LIMIT_MS) — если API
+//   на той же базе ставит задачи без конца, seed падает с понятной ошибкой, а не висит.
 // - Доставки (webhook-deliver), которые рассылка создала адресам проекта, остаются API: это
 //   запросы наружу с повторами по часам.
 
@@ -70,7 +74,7 @@ export async function drainSeedJobs(
     done: { [WEBHOOK_FANOUT_QUEUE]: 0, [DUPLICATE_SCAN_QUEUE]: 0 },
     failed: 0,
   }
-  const pass: Pass = { seen: new Set(), stopped: new Set(), deadline: Date.now() + DRAIN_LIMIT_MS }
+  const pass: Pass = { seen: new Set(), held: [], deadline: Date.now() + DRAIN_LIMIT_MS }
   try {
     // Рассылка и поиск дублей новых задач друг другу не ставят; повтор круга — на случай
     // задач, поставленных во время прохода (API на той же базе).
@@ -90,18 +94,38 @@ export async function drainSeedJobs(
       if (fanout.done + fanout.failed + scans.done + scans.failed === 0) return result
     }
   } finally {
-    await boss.stop({ graceful: false, timeout: 5_000 })
+    // И после упавшего прохода (срок, база): удержанные повторы — фоновому процессу API.
+    try {
+      await releaseHeld(boss, pass)
+    } finally {
+      await boss.stop({ graceful: false, timeout: 5_000 })
+    }
   }
 }
 
-/** Состояние прохода: задачи, уже выбранные в нём, остановленные очереди и срок. */
+/** Повтор, обработчик которого упал и на нём: задача ждёт отдачи pg-boss после прохода. */
+interface Held {
+  name: string
+  /** Попытка выборки: отдача не тронет задачу, если её попытку уже взял кто-то другой. */
+  attempt: { id: string; retryCount: number }
+  message: string
+}
+
+/** Состояние прохода: задачи, уже выбранные в нём, удержанные повторы и срок. */
 interface Pass {
   seen: Set<string>
-  stopped: Set<string>
+  held: Held[]
   deadline: number
 }
 
-/** Выполняет задачи очереди `name`, пока она отдаёт задачи и не остановлена в этом проходе. */
+/** Отдаёт удержанные повторы pg-boss проваленными: дальше их повторяет фоновый процесс API. */
+async function releaseHeld(boss: PgBoss, pass: Pass): Promise<void> {
+  for (const held of pass.held) {
+    await boss.fail(held.name, held.attempt, { message: held.message })
+  }
+}
+
+/** Выполняет задачи очереди `name`, пока она отдаёт задачи. */
 async function drainQueue<T extends object>(
   boss: PgBoss,
   pass: Pass,
@@ -110,7 +134,7 @@ async function drainQueue<T extends object>(
 ): Promise<{ done: number; failed: number }> {
   let done = 0
   let failed = 0
-  while (!pass.stopped.has(name)) {
+  for (;;) {
     if (Date.now() > pass.deadline) {
       throw new Error(
         `seed: фоновые задачи не закончились за ${DRAIN_LIMIT_MS / 60_000} мин (очередь ${name}, ` +
@@ -119,20 +143,25 @@ async function drainQueue<T extends object>(
     }
     const jobs = await boss.fetch<T>(name, { batchSize: BATCH })
     if (jobs.length === 0) break
-    // Подошёл повтор задачи, уже выполненной в этом проходе: эту выборку seed выполняет (попытка
-    // уже засчитана), а очередь больше не выбирает — остальные повторы за API.
-    if (jobs.some((job) => pass.seen.has(job.id))) pass.stopped.add(name)
     const completed: string[] = []
     for (const job of jobs) {
+      // Повтор задачи, уже выбранной в этом проходе: выборка засчитала попытку, seed её выполняет,
+      // а свежие задачи за ним — дальше, очередь не останавливается.
+      const repeat = pass.seen.has(job.id)
       pass.seen.add(job.id)
       try {
         await handle(job)
         completed.push(job.id)
       } catch (error) {
-        await boss.fail(name, job.id, {
-          message: error instanceof Error ? error.message : String(error),
-        })
+        const message = error instanceof Error ? error.message : String(error)
         failed++
+        // Упал и повтор — задача остаётся active до конца прохода, чтобы выборка не вернула её
+        // в третий раз; первый провал отдаётся сразу, и API повторит задачу по паузе очереди.
+        if (repeat) {
+          pass.held.push({ name, attempt: { id: job.id, retryCount: job.retryCount }, message })
+        } else {
+          await boss.fail(name, job.id, { message })
+        }
       }
     }
     if (completed.length > 0) await boss.complete(name, completed)

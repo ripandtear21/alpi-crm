@@ -1850,10 +1850,11 @@ describe('pnpm seed', () => {
     2 * SLOW,
   )
 
-  it('повтор проваленной задачи подошёл во время прохода — seed выполняет его как обычный повтор и оставляет очередь API: попытки не сгорают, проход конечен', async () => {
+  it('повтор проваленной задачи подошёл в выборке со свежими задачами — seed выполняет свежие до конца, а повтор — один раз за проход: попытки не сгорают, проход конечен', async () => {
     // Проход seed бывает дольше паузы повтора (у рассылки — от 10 с): pg-boss отдаёт ту же
-    // задачу снова, и выборка уже засчитывает попытку. Пауза здесь нулевая, чтобы не ждать;
-    // предел попыток — настоящий, очереди рассылки (5 повторов).
+    // задачу снова, и выборка уже засчитывает попытку. Повтор старше свежих задач (порядок выборки
+    // pg-boss — priority, created_on), поэтому он приходит первым в выборке, а свежие стоят за ним.
+    // Пауза здесь нулевая, чтобы не ждать; предел попыток — настоящий, очереди рассылки (5 повторов).
     const projectId = randomUUID()
     // Задача без eventId: обработчик рассылки падает на ней.
     await enqueueFanout(h.owner, { projectId } as FanoutMessage)
@@ -1866,18 +1867,35 @@ describe('pnpm seed', () => {
       update pgboss.job set retry_delay = 0, retry_backoff = false
       where name = ${WEBHOOK_FANOUT_QUEUE} and id = ${id}
     `.execute(h.owner)
+    // Свежие задачи — больше двух выборок seed (по 200): первая — упавшая задача и 199 свежих,
+    // вторая — её повтор и ещё 199, остальные — только в третьей выборке, после повтора. Событий
+    // нет, обработчик рассылки на них ничего не делает и не падает.
+    const freshProjectId = randomUUID()
+    const FRESH = 450
+    for (let i = 0; i < FRESH; i++) {
+      await enqueueFanout(h.owner, { projectId: freshProjectId, eventId: randomUUID() })
+    }
+    const fresh = sql<{ state: string; n: number }>`
+      select state::text as state, count(*)::int as n from pgboss.job
+      where name = ${WEBHOOK_FANOUT_QUEUE} and data->>'projectId' = ${freshProjectId}
+      group by state order by state
+    `
     try {
       const result = await drainSeedJobs(h.appUrl, h.appDb)
-      // Две выборки задачи — два запуска обработчика: каждая засчитанная попытка была запуском.
-      // Вторая выборка остановила очередь: дальше задачу повторяет API, попытки у неё остались.
+      // Повтор не остановил очередь: свежие задачи за ним seed выполнил, API они не достались.
+      expect((await fresh.execute(h.owner)).rows).toEqual([{ state: 'completed', n: FRESH }])
+      // Две выборки упавшей задачи — два запуска обработчика: каждая засчитанная попытка была
+      // запуском. Третьей выборки в этом проходе нет: дальше задачу повторяет API, попытки у неё
+      // остались.
       expect(result.failed).toBe(2)
       expect((await job.execute(h.owner)).rows).toEqual([
         { id, state: 'retry', retry_count: 1, retry_limit: 5 },
       ])
     } finally {
-      await sql`delete from pgboss.job where name = ${WEBHOOK_FANOUT_QUEUE} and id = ${id}`.execute(
-        h.owner,
-      )
+      await sql`
+        delete from pgboss.job
+        where name = ${WEBHOOK_FANOUT_QUEUE} and data->>'projectId' in (${projectId}, ${freshProjectId})
+      `.execute(h.owner)
     }
   })
 })
