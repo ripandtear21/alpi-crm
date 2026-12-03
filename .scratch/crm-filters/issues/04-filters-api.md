@@ -36,6 +36,7 @@ Source: решения владельца 2026-12-03 (запрос на эпик
   - evidence: test-run pass · `pnpm vitest run apps/api/src/saved-filters/filters.test.ts apps/api/src/saved-filters/legacy.test.ts` exit 0 · mac - · 180cda72845ad71a93f67ca5970dac9089aa8b8a
 - [ ] Тест ключом API: ключ видит `project` и свои, не видит `personal` и `team` пользователей; создаёт, меняет и удаляет свой; `project` — только с `shared_filters` и охватом «все»; условие с «я» — `400`; без права «смотреть» список сущности — `403`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/saved-filters/api-key.test.ts` exit 0 · mac - · 180cda72845ad71a93f67ca5970dac9089aa8b8a
+  - evidence: test-run pass · `pnpm vitest run --no-file-parallelism apps/api/src/saved-filters/` exit 0 (раунд 1: фильтр ключа и видимость team у администратора — 422 NO_TEAM) · mac - · 8230a753c0d8c71ae21c0896e27fe9ac2bc0d20b
 - [ ] Тест «Обране»: звёздочка у фильтра, человека и команды; ключу — `403 API_KEY_NOT_ALLOWED`; человек вне охвата — `404`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/saved-filters/favorites.test.ts apps/api/src/saved-filters/api-key.test.ts` exit 0 · mac - · 180cda72845ad71a93f67ca5970dac9089aa8b8a
 - [ ] Тест закреплённых: закрепить, открепить, порядок; `pinned` в списке; чужой личный фильтр — `404`; ключу — `403 API_KEY_NOT_ALLOWED`; удалённый фильтр пропадает из закреплённых.
