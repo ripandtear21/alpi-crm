@@ -358,7 +358,8 @@ describe('заметка, файл и выполненная задача сдв
     }
 
     it('две заметки к одной сделке одновременно — без 500', async () => {
-      // Каждая вставка уже держит на сделке for key share (внешний ключ) и ждёт её в триггере.
+      // Оба запроса ждут сделку в entityFor (timeline/entity.ts). Возьми он её for share, оба
+      // держали бы её так и потом ждали бы друг друга в триггере (40P01).
       const { deal } = await createDeal()
       const held = await holdLock(sql`select id from deal where id = ${deal} for no key update`)
       const first = call('POST', `/v1/deals/${deal}/notes`, { text: 'Перша' })

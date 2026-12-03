@@ -28,6 +28,7 @@ Source: ответ владельца 2026-12-03 на «Решено без вл
 - `apps/api/src/deals/updated-at-touch.test.ts` — новое (через маршруты заметок, файлов и задач на embedded PostgreSQL)
 - `docs/adr/0003-crm-ne-menyaet-sdelki-sama.md` — дополнение
 - `apps/api/src/timeline/entity.ts` — режим блокировки сделки в `entityFor` (`for no key update` вместо `for share`; добавлено с согласия оркестратора 2026-12-03, ранняя проверка)
+- `apps/api/src/notes/migration.test.ts`, `packages/db/src/project-isolation.test.ts`, `apps/api/src/history/undo/migration.test.ts`, `apps/api/src/trash/migration.test.ts`, `apps/api/src/task-types/task-types.test.ts`, `packages/db/src/saved-filters.test.ts` — только строка `0040_deal_touch` в списках миграций (добавлено с согласия оркестратора 2026-12-03)
 
 ## Done when
 
@@ -40,3 +41,9 @@ Source: ответ владельца 2026-12-03 на «Решено без вл
 - [ ] Задание CI зелёное на ветке (ссылка на запуск).
 
 ## Результат
+
+- Миграция `0040_deal_touch`: функция `public.deal_touch()` (права вызывающего, `search_path = pg_catalog, pg_temp`) и три триггера `deal_touch` уровня оператора с таблицами переходов — `after insert` на `note` и `file`, `after update` на `task` (переход `done_at` из null в не null проверяет функция). Сделки блокируются по порядку id `for no key update`; без подходящих строк блокировок нет.
+- `entityFor` (`apps/api/src/timeline/entity.ts`) берёт сделку перед записью заметки или файла `for no key update` вместо `for share` — иначе две записи к одной сделке сцеплялись в триггере (тест давал [500, 201], 40P01). Решение принято без владельца (с согласия оркестратора): правка и удаление заметок и файлов одной сделки теперь идут последовательно. Защита от слияния прежняя — тест «заметка, файл… добавленные ко второй сделке во время слияния» в `apps/api/src/merge/deal-merge.test.ts` зелёный.
+- Мутанты, по одному прогону `pnpm vitest run apps/api/src/deals/updated-at-touch.test.ts`: без триггера на `task` — красные 4 теста (одиночная и массовая отметка, оба теста параллельных вызовов с задачами и заметками); `forShare()` в `entityFor` — красный «две заметки к одной сделке одновременно»; `for update` в триггере — красный «две вставки заметок … мимо API»; без `order by d.id` — зелёные: `array_agg(distinct …)` уже отсортирован, у встречных операторов один план, сцепление не воспроизвелось.
+- Миграция применяется на чистую базу и откатывается: тест в `updated-at-touch.test.ts` (откат до 0039 и повторное применение на базе с данными) и списки миграций в `packages/db/src/project-isolation.test.ts`. На базе с данными `pnpm seed` — задание CI `e2e (Playwright)`: `e2e/global-setup.ts` накатывает миграции и запускает `pnpm seed`.
+- Сид (`apps/api/src/seed/history-store.ts:549`): заметки ключа к существующим сделкам теперь ставят сделке время запуска сида; демо «Застояні» — забота тикета 10.
