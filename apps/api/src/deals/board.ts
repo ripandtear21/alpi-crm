@@ -21,6 +21,7 @@ import {
 import { loadCardFields } from '../pipelines/card-fields.ts'
 import { type IsoDate, todayIn } from '../rates/dates.ts'
 import { rateOn } from '../rates/store.ts'
+import { type NextTask, nextTaskSortKey } from './next-task.ts'
 import { dealInScope, ownerInScope } from './scope.ts'
 import type { DealContext, DealCurrency, DealStatus, DealsErrorCode } from './store.ts'
 
@@ -92,6 +93,8 @@ export interface BoardDeal {
   archivedAt: string | null
   /** Значения пользовательских полей по коду (fields/values.ts). */
   custom: CustomValues
+  /** Метка следующей задачи (deals/next-task.ts); у выигранной и проигранной — null. */
+  nextTask: NextTask | null
 }
 
 /** Страница выдачи `/api/v1` (packages/shared, Page). */
@@ -295,7 +298,7 @@ export type DealSort = ListSort<'deals'>
 export const DEFAULT_DEAL_SORT: DealSort = { column: 'stageChangedAt', direction: 'desc' }
 
 /** Колонки сортировки списка → столбцы сделки (белый список, имя из запроса в SQL не идёт). */
-const DEAL_SORT_KEYS: Record<DealSort['column'], SortKey> = {
+const DEAL_SORT_KEYS: Record<Exclude<DealSort['column'], 'nextTask'>, SortKey> = {
   title: textKey('deal.title'),
   amount: numericKey('deal.amount'),
   createdAt: timeKey('deal.created_at'),
@@ -307,6 +310,8 @@ const isDefaultSort = (sort: DealSort) => sortName(sort) === sortName(DEFAULT_DE
 
 /** Ключ сортировки: системная колонка или пользовательское поле из каталога `custom`. */
 function dealSortKey(sort: DealSort, custom: readonly CatalogField[] = []): SortKey {
+  // Ключ «Наступна задача» зависит от направления: сделки без задач — в конце при обоих.
+  if (sort.column === 'nextTask') return nextTaskSortKey(sort.direction)
   return listSortKey(sort.column, DEAL_SORT_KEYS, 'deal', custom)
 }
 
@@ -489,6 +494,8 @@ export async function listDealsPage(
       lostAt: isoOrNull(row.lost_at),
       archivedAt: isoOrNull(row.archived_at),
       custom: custom[index] ?? {},
+      // Ранний обзор (тикет crm-tasks/07): метка подключится реализацией loadNextTasks.
+      nextTask: null,
     })),
     next_cursor: nextCursor,
   }

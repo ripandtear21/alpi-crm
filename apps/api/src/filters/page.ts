@@ -8,8 +8,11 @@ import { type Kysely, type RawBuilder, type SelectQueryBuilder, type SqlBool, sq
 // приходит ровно один раз. Колонки сортировки — непустые столбцы (SORTABLE_COLUMNS в
 // packages/shared/src/filters), иначе пара «значение, id» была бы неоднозначной.
 
-/** Тип значения колонки сортировки в курсоре. */
-export type SortCast = 'timestamptz' | 'numeric' | 'text' | 'float8'
+/**
+ * Тип значения колонки сортировки в курсоре. `timestamp` — дата и время без часового пояса
+ * (начало задачи в поясе проекта, deals/next-task.ts); пустое значение там — ±infinity.
+ */
+export type SortCast = 'timestamptz' | 'timestamp' | 'numeric' | 'text' | 'float8'
 
 /** Колонка сортировки: выражение для ORDER BY и его значение строкой для курсора. */
 export interface SortKey {
@@ -44,6 +47,8 @@ export interface PagePosition {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/
+/** Время без пояса до микросекунд или бесконечность (замена пустого значения). */
+const LOCAL_TIME = /^(?:\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}|-?infinity)$/
 const NUMBER = /^\d{1,14}(?:\.\d{1,2})?$/
 /** float8 текстом PostgreSQL: пустое значение пользовательского поля в сортировке — -Infinity. */
 const FLOAT = /^(?:-?Infinity|-?\d+(?:\.\d+)?(?:e[+-]\d+)?)$/
@@ -55,6 +60,12 @@ export function validCursorValue(cast: SortCast, value: string): boolean {
     case 'timestamptz': {
       if (!TIME.test(value)) return false
       const date = new Date(value)
+      return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 19) === value.slice(0, 19)
+    }
+    case 'timestamp': {
+      if (!LOCAL_TIME.test(value)) return false
+      if (value.endsWith('infinity')) return true
+      const date = new Date(`${value}Z`)
       return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 19) === value.slice(0, 19)
     }
     case 'numeric':
@@ -98,6 +109,7 @@ export function decodePageCursor(
 
 const CAST: Record<SortCast, (value: string) => RawBuilder<unknown>> = {
   timestamptz: (value) => sql`cast(${value} as timestamptz)`,
+  timestamp: (value) => sql`cast(${value} as timestamp)`,
   numeric: (value) => sql`cast(${value} as numeric)`,
   text: (value) => sql`cast(${value} as text)`,
   float8: (value) => sql`cast(${value} as double precision)`,

@@ -1,3 +1,4 @@
+import { NEXT_TASK_STATES } from '@alpi/shared'
 import type { Hook } from '@hono/zod-openapi'
 import { z } from '@hono/zod-openapi'
 import { fail, refuse } from '../contacts/http.ts'
@@ -46,6 +47,8 @@ const EXAMPLE_IDS = {
   organization: '8c4f1b6e-3a7d-4e2b-b9c5-0a6d2f8e1c37',
   lostReason: '4d0a8e2c-7b5f-4c1d-8e9a-6f3b1c7d2e58',
   owner: 'Xq7tR2mK9vLp4sWb',
+  task: '7e3a9c5d-2b8f-4d1a-9c6e-4f0b7a2d8e19',
+  taskType: '1a5d8f3c-6e2b-4a9d-8f7c-2b9e4d1a6c50',
 } as const
 
 const DEAL_EXAMPLE = {
@@ -96,6 +99,13 @@ const BOARD_DEAL_EXAMPLE = {
   lostAt: null,
   archivedAt: null,
   custom: { dzherelo: 'Сайт' },
+  nextTask: {
+    state: 'today',
+    taskId: EXAMPLE_IDS.task,
+    startDate: '2026-11-05',
+    startTime: '10:00',
+    typeId: EXAMPLE_IDS.taskType,
+  },
 }
 
 // ---- Схемы ----------------------------------------------------------------------------------
@@ -171,6 +181,24 @@ export const DealSchema = z
   })
   .openapi('Deal')
 
+const NextTaskSchema = z
+  .object({
+    state: z.enum(NEXT_TASK_STATES).openapi({
+      description:
+        'none — задач нет; future — ближайшая позже сегодня; today — сегодня, время не прошло (или задача на день); overdue — просрочена. «Сегодня» — в часовом поясе проекта',
+    }),
+    taskId: Id.optional().openapi({ description: 'Нет, если задача вне охвата задач роли' }),
+    startDate: z.string().optional().openapi({ format: 'date' }),
+    startTime: z.string().nullable().optional().openapi({
+      description: 'HH:MM в часовом поясе проекта; null — задача на день',
+    }),
+    typeId: Id.optional(),
+    hidden: z.literal(true).optional().openapi({
+      description: 'Ближайшая задача вне охвата задач роли: подробностей нет',
+    }),
+  })
+  .openapi('DealNextTask')
+
 const BoardDealSchema = z
   .object({
     id: Id,
@@ -195,6 +223,9 @@ const BoardDealSchema = z
     lostAt: IsoTime.nullable(),
     archivedAt: IsoTime.nullable(),
     custom: z.record(z.string(), z.unknown()),
+    nextTask: NextTaskSchema.nullable().openapi({
+      description: 'Метка следующей задачи; у выигранной и проигранной сделки — null',
+    }),
   })
   .openapi('DealListItem')
 

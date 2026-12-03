@@ -23,6 +23,7 @@ import {
   useMissingFieldsText,
 } from '../../components/custom-fields/required-fields-form.tsx'
 import { DealCard } from '../../components/deal-card/deal-card.tsx'
+import { NextTaskBadge } from '../../components/next-task/next-task-badge.tsx'
 import {
   projectHref,
   projectQueryKey,
@@ -532,6 +533,7 @@ function Board({
       key={stage.id}
       api={api}
       projectId={projectId}
+      userId={userId}
       projectCode={projectCode}
       pipeline={pipeline}
       stage={stage}
@@ -688,6 +690,7 @@ function DropZones({ onWin, onLose }: { onWin: () => void; onLose: () => void })
 function StageColumn({
   api,
   projectId,
+  userId,
   projectCode,
   pipeline,
   stage,
@@ -707,6 +710,8 @@ function StageColumn({
 }: {
   api: DealsApi
   projectId: string
+  /** Кто смотрит: ответственный новой задачи из метки следующей задачи. */
+  userId: string
   projectCode: string
   pipeline: PipelineSummary
   stage: StageSummary
@@ -824,6 +829,14 @@ function StageColumn({
                 onDragEnd={onDragEnd}
                 actions={actionsFor(deal)}
                 {...(deal.ownerId === null ? { onTake: () => onTake(deal) } : {})}
+                nextTask={
+                  <NextTaskBadge
+                    nextTask={deal.nextTask}
+                    projectId={projectId}
+                    currentUserId={userId}
+                    deal={deal}
+                  />
+                }
               />
               <CardFieldValues deal={deal} fields={cardFields} format={cardFormat} />
             </div>

@@ -12,6 +12,7 @@ import type {
   SavedFilterVisibility,
 } from '@alpi/shared'
 import { readPage } from '@alpi/shared'
+import type { NextTaskLabel } from '../../../components/next-task/next-task-badge.tsx'
 import { projectHeaders } from '../../../components/project-switcher/projects-api.ts'
 import type { DealCurrency } from '../deals-api.ts'
 import type { CustomValues } from './custom-values.ts'
@@ -43,6 +44,8 @@ export interface DealRow {
   archivedAt: string | null
   /** Значения видимых пользователю пользовательских полей (тикет crm-fields/07). */
   custom?: CustomValues
+  /** Метка следующей задачи (тикет crm-tasks/07); у выигранной и проигранной — null. */
+  nextTask: NextTaskLabel | null
 }
 
 /** Строка списка контактов (apps/api/src/contacts/list.ts). */

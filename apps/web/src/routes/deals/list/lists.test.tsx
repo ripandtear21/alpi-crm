@@ -374,6 +374,73 @@ describe('список сделок', () => {
     expect(click).toHaveBeenCalled()
   })
 
+  it('колонка «Наступна задача»: метка в строке и сортировка с сервера (тикет crm-tasks/07)', async () => {
+    const api = await renderAt(
+      '/deals/list',
+      fakeListsApi({
+        deals: [
+          fakeDealRow({ title: 'Сьогодні', nextTask: { state: 'today', hidden: true } }),
+          fakeDealRow({ title: 'Без задач', nextTask: { state: 'none' } }),
+          fakeDealRow({ title: 'Виграна', status: 'won', nextTask: null }),
+        ],
+      }),
+    )
+    fireEvent.click(await screen.findByRole('button', { name: 'Колонки' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Колонки списку' })
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Наступна задача' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Готово' }))
+    expect(await screen.findByRole('columnheader', { name: /Наступна задача/ })).toBeTruthy()
+    const row = (title: string) =>
+      screen.getByRole('link', { name: title }).closest('tr') as HTMLElement
+    expect(
+      within(row('Сьогодні')).getByRole('button', { name: 'Наступна задача: сьогодні' }),
+    ).toBeTruthy()
+    expect(
+      within(row('Без задач')).getByRole('button', { name: 'Наступна задача: немає задач' }),
+    ).toBeTruthy()
+    // У выигранной метки нет.
+    expect(within(row('Виграна')).queryByRole('button', { name: /Наступна задача/ })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: /Наступна задача/ }))
+    await waitFor(() =>
+      expect(api.calls.at(-1)).toMatchObject({ method: 'page', value: { sort: 'nextTask:asc' } }),
+    )
+  })
+
+  it('фильтр «Наступна задача: прострочена» уходит в запрос и сужает список', async () => {
+    const api = await renderAt(
+      '/deals/list',
+      fakeListsApi({
+        deals: [
+          fakeDealRow({ title: 'Прострочена', nextTask: { state: 'overdue', hidden: true } }),
+          fakeDealRow({ title: 'Майбутня', nextTask: { state: 'future', hidden: true } }),
+        ],
+      }),
+    )
+    await waitFor(async () => expect(await titles()).toHaveLength(2))
+    fireEvent.click(screen.getByRole('button', { name: 'Фільтр' }))
+    const panel = await screen.findByRole('dialog', { name: 'Фільтр' })
+    fireEvent.click(
+      within(panel).getAllByRole('button', { name: 'Додати умову' })[0] as HTMLElement,
+    )
+    const field = within(panel).getByLabelText('Поле') as HTMLSelectElement
+    expect(within(field).getByRole('option', { name: 'Наступна задача' })).toBeTruthy()
+    fireEvent.change(field, { target: { value: 'nextTask' } })
+    const value = within(panel).getByLabelText('Значення') as HTMLSelectElement
+    expect(
+      within(value)
+        .getAllByRole('option')
+        .map((o) => o.textContent),
+    ).toEqual(expect.arrayContaining(['немає задач', 'майбутня', 'сьогодні', 'прострочена']))
+    fireEvent.change(value, { target: { value: 'overdue' } })
+    fireEvent.click(within(panel).getByRole('button', { name: 'Застосувати' }))
+
+    await waitFor(async () => expect(await titles()).toEqual(['Прострочена']))
+    expect(api.calls.at(-1)?.value).toMatchObject({
+      filter: { and: [{ field: 'nextTask', op: 'eq', value: 'overdue' }] },
+    })
+  })
+
   it('выбор колонок запоминается для пользователя', async () => {
     await renderAt('/deals/list', fakeListsApi({ deals: [fakeDealRow()] }))
     fireEvent.click(await screen.findByRole('button', { name: 'Колонки' }))

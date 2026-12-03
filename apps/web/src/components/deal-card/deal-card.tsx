@@ -1,4 +1,4 @@
-import type { DragEvent } from 'react'
+import type { DragEvent, ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { BoardDeal } from '../../routes/deals/deals-api.ts'
 import { Badge } from '../../ui/badge.tsx'
@@ -9,8 +9,9 @@ import './deal-card.css'
 
 // Карточка сделки на канбане (тикет crm-deals/11): название (ссылка на карточку сделки),
 // основной контакт, сумма с валютой, ответственный или «без відповідального» с кнопкой
-// «Взяти в роботу», место под индикатор следующей задачи (заполнит эпик задач) и меню действий
-// — смена этапа, выигрыш, проигрыш: на телефоне перетаскивания нет, а с клавиатуры так удобнее.
+// «Взяти в роботу», метка следующей задачи (тикет crm-tasks/07: её передаёт канбан — ей нужны
+// проект и пользователь) и меню действий — смена этапа, выигрыш, проигрыш: на телефоне
+// перетаскивания нет, а с клавиатуры так удобнее.
 
 /** Сумма с валютой по правилам языка интерфейса: «1 200,50 €». */
 export function formatMoney(amount: number, currency: string, language: string): string {
@@ -38,6 +39,8 @@ export interface DealCardProps {
   actions: MenuItem[]
   /** «Взяти в роботу» — только у сделки без ответственного. */
   onTake?: () => void
+  /** Метка следующей задачи (components/next-task) — в слот `next-task`. */
+  nextTask?: ReactNode
 }
 
 export function DealCard({
@@ -49,6 +52,7 @@ export function DealCard({
   onDragEnd,
   actions,
   onTake,
+  nextTask,
 }: DealCardProps) {
   const { t, i18n } = useTranslation('deals')
   return (
@@ -82,8 +86,9 @@ export function DealCard({
         <span className="deal-card__amount">
           {formatMoney(deal.amount, deal.currency, i18n.language)}
         </span>
-        {/* Индикатор следующей задачи: появится с эпиком задач. */}
-        <span className="deal-card__task" data-slot="next-task" aria-hidden="true" />
+        <span className="deal-card__task" data-slot="next-task">
+          {nextTask}
+        </span>
       </div>
       <div className="deal-card__row">
         {deal.ownerId === null ? (

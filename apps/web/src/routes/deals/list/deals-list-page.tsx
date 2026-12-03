@@ -9,6 +9,7 @@ import { Link } from '@tanstack/react-router'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { formatMoney } from '../../../components/deal-card/deal-card.tsx'
+import { NextTaskBadge } from '../../../components/next-task/next-task-badge.tsx'
 import {
   projectQueryKey,
   useCurrentProject,
@@ -176,6 +177,17 @@ function DealsListBody({
       cell: (row) => (row.lostReasonId ? (reasonName.get(row.lostReasonId) ?? '') : ''),
     },
     archivedAt: { key: 'archivedAt', cell: (row) => at(row.archivedAt) },
+    nextTask: {
+      key: 'nextTask',
+      cell: (row) => (
+        <NextTaskBadge
+          nextTask={row.nextTask}
+          projectId={projectId}
+          currentUserId={userId}
+          deal={row}
+        />
+      ),
+    },
   }
 
   const options = {
