@@ -81,13 +81,21 @@ describe('«Обране» и закреплённые фильтры', () => {
     await h.addMember(projectA, head.id, 'head')
     await h.addMember(projectA, manager.id, 'manager')
     await h.addMember(projectA, colleague.id, 'manager')
-    teamA = (
-      await h.owner
+    // Лидер команды состоит в ней (отложенная проверка team_lead_in_team) — одной транзакцией.
+    teamA = await h.owner.transaction().execute(async (trx) => {
+      const team = await trx
         .insertInto('team')
         .values({ project_id: projectA, name: 'Команда Обране', lead_user_id: head.id })
         .returning('id')
         .executeTakeFirstOrThrow()
-    ).id
+      await trx
+        .updateTable('project_member')
+        .set({ team_id: team.id })
+        .where('project_id', '=', projectA)
+        .where('user_id', '=', head.id)
+        .execute()
+      return team.id
+    })
     shared = await create(head, { name: 'Б Спільний', visibility: 'project' })
     second = await create(head, { name: 'А Другий', visibility: 'project' })
     foreign = await create(colleague, { name: 'Чужий особистий', visibility: 'personal' })

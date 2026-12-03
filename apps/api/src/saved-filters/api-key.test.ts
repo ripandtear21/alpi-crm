@@ -240,6 +240,23 @@ describe('API /v1/filters по ключу API', () => {
     expect(list.status).toBe(403)
     expect(await problemOf(list)).toEqual({ code: 'PERMISSION_DENIED' })
     expect((await create(blind, { name: 'Сліпий', visibility: 'personal' })).status).toBe(403)
+    // Видимый ключу фильтр сделок (проекта) — тоже 403 на чтение, изменение и удаление.
+    for (const method of ['GET', 'PATCH', 'DELETE'] as const) {
+      const res = await blind.api(method, `/v1/filters/${userProject.id}`, {
+        ...(method === 'PATCH' ? { body: { name: 'Сліпий' } } : {}),
+      })
+      expect(res.status, method).toBe(403)
+      expect(await problemOf(res)).toEqual({ code: 'PERMISSION_DENIED' })
+    }
+    expect(
+      (
+        await h.owner
+          .selectFrom('saved_filter')
+          .select('name')
+          .where('id', '=', userProject.id)
+          .executeTakeFirstOrThrow()
+      ).name,
+    ).toBe('Проєктний')
     // Фильтры контактов этому ключу доступны: право смотреть контакты у него есть.
     expect((await blind.api('GET', '/v1/filters?type=contacts')).status).toBe(200)
   })
@@ -271,6 +288,9 @@ describe('API /v1/filters по ключу API', () => {
       ['DELETE', `/v1/filters/${userProject.id}/pin`],
       ['GET', '/v1/filter-favorites?type=deals'],
       ['PUT', `/v1/filter-favorites/users/${manager.id}`],
+      ['DELETE', `/v1/filter-favorites/users/${manager.id}`],
+      ['PUT', `/v1/filter-favorites/teams/${randomUUID()}`],
+      ['DELETE', `/v1/filter-favorites/teams/${randomUUID()}`],
       ['GET', '/v1/filter-pins?type=deals'],
       ['PUT', '/v1/filter-pins/order?type=deals'],
     ]

@@ -25,6 +25,7 @@ Source: решения владельца 2026-12-03 (запрос на эпик
 - `apps/api/src/app.ts`
 - `apps/api/src/openapi/openapi.ts`
 - `packages/shared/src/saved-filters/**` — типы ответа и ошибок
+- `packages/shared/src/audit.ts`, `apps/web/src/routes/settings/audit-page.tsx`, `apps/web/src/routes/settings/audit-page.test.tsx`, `apps/web/src/locales/uk/audit.json`, `apps/web/src/locales/ru/audit.json` — коды журнала `saved_filter.created|updated|deleted` и их подписи (решение оркестратора на раннем обзоре: путь 1)
 - тесты рядом; тест ключа — по образцу `apps/api/src/deals/api-key.test.ts`
 
 ## Done when
