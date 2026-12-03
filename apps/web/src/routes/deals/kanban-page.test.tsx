@@ -220,10 +220,20 @@ describe('канбан воронки', () => {
     it('по-русски: «Неактивна 8 дней»; 1 и 3 дня — по правилам числа', async () => {
       await renderKanban({
         language: 'ru',
+        // Этап со сроком 1 день: rottenSince — «Час оновлення» плюс сутки. N в подсказке
+        // считается только от updatedAt, rottenSince решает лишь, ставить ли отметку.
         deals: [
-          stale,
+          fakeDeal({
+            title: 'Застояла',
+            updatedAt: ago(8 * DAY + HOUR),
+            rottenSince: ago(7 * DAY + HOUR),
+          }),
           fakeDeal({ title: 'Один', updatedAt: ago(DAY + HOUR), rottenSince: ago(HOUR) }),
-          fakeDeal({ title: 'Три', updatedAt: ago(3 * DAY + HOUR), rottenSince: ago(HOUR) }),
+          fakeDeal({
+            title: 'Три',
+            updatedAt: ago(3 * DAY + HOUR),
+            rottenSince: ago(2 * DAY + HOUR),
+          }),
         ],
       })
       const markOf = async (title: string) =>

@@ -901,7 +901,11 @@ function StageColumn({
           <p className="kanban-col__empty">{t('kanban.empty')}</p>
         ) : (
           items.map((deal) => (
-            <div key={deal.id} className="kanban-card">
+            <div
+              key={deal.id}
+              className={cx('kanban-card', deal.rottenSince !== null && 'kanban-card--rotten')}
+            >
+              {deal.rottenSince !== null && <RottenMark updatedAt={deal.updatedAt} />}
               <DealCard
                 deal={deal}
                 href={projectHref(projectCode, `/deals/${deal.id}`)}
@@ -947,6 +951,21 @@ function StageColumn({
       </div>
     </section>
   )
+}
+
+const DAY_MS = 86_400_000
+
+/**
+ * Красная отметка застоявшейся сделки (тикет crm-filters/14) с подсказкой «Неактивна N днів»,
+ * как в Pipedrive. N — целые сутки от «Часу оновлення» до текущего момента: канбан не знает
+ * срока этапа, а «дни с rottenSince плюс срок» дают то же число, кроме часа на переходе
+ * времени (решено без владельца — подтвердить; см. «Результат» тикета 14).
+ */
+function RottenMark({ updatedAt }: { updatedAt: string }) {
+  const { t } = useTranslation('deals')
+  const days = Math.max(0, Math.floor((Date.now() - Date.parse(updatedAt)) / DAY_MS))
+  const text = t('card.rotting', { count: days })
+  return <span className="kanban-card__rotten" role="img" aria-label={text} title={text} />
 }
 
 /**

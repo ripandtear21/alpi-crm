@@ -49,7 +49,11 @@
     "contactHidden": "контакт вне вашего охвата",
     "nextTask": "Следующая задача",
     "yes": "Да",
-    "no": "Нет"
+    "no": "Нет",
+    "rotting_one": "Неактивна {{count}} день",
+    "rotting_few": "Неактивна {{count}} дня",
+    "rotting_many": "Неактивна {{count}} дней",
+    "rotting_other": "Неактивна {{count}} дня"
   },
   "lost": {
     "title": "Проиграть сделку «{{title}}»",

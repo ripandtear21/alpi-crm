@@ -1,5 +1,10 @@
 import type { Database } from '@alpi/db'
-import { PIPELINE_CODE, type PipelineSummary, type StageSummary } from '@alpi/shared'
+import {
+  isStageRottingDays,
+  PIPELINE_CODE,
+  type PipelineSummary,
+  type StageSummary,
+} from '@alpi/shared'
 import { OpenAPIHono } from '@hono/zod-openapi'
 import { type Kysely, sql } from 'kysely'
 import { recordInRequest } from '../audit/record.ts'
@@ -30,6 +35,8 @@ import type { StageDealsChecker } from './stage-deals.ts'
 // Ни один запрос не трогает сделки (ADR 0003): архив воронки и удаление этапа меняют только
 // отметку; удаление этапа ещё переводит правила обязательности полей на следующий этап
 // (fields/stage-rules.ts). Поля карточки канбана воронки — card-fields.ts (тикет crm-fields/07).
+// У этапа — срок неактивности «Неактивна (днів)» (тикет crm-filters/14): его читают фильтр
+// «час неактивності» и отметка застоявшейся сделки на канбане (deals/board.ts).
 
 interface PipelineRow {
   id: string
@@ -68,8 +75,7 @@ function stageSummary(row: StageRow): StageView {
     pipelineId: row.pipeline_id,
     name: row.name,
     position: row.position,
-    // Не сделано: тикет crm-filters/14 — красные тесты ждут реализации.
-    rottingDays: null,
+    rottingDays: row.rotting_days,
   }
 }
 
@@ -352,26 +358,53 @@ async function createStage(c: Ctx) {
   return c.json<StageView>(stageSummary(row), 201)
 }
 
+/**
+ * Изменение этапа: название и (или) срок неактивности «Неактивна (днів)» (тикет crm-filters/14)
+ * — целое 1…3650 или null (выключено). Поле, которого нет в теле, не меняется; пустое тело — 400.
+ * В журнал — только изменившиеся поля.
+ */
 async function updateStage(c: Ctx) {
-  const name = readName((await readBody(c))?.name)
-  if (!name) return invalid(c, 'name')
+  const body = await readBody(c)
+  const change: { name?: string; rotting_days?: number | null } = {}
+  if (body && 'name' in body) {
+    const name = readName(body.name)
+    if (!name) return invalid(c, 'name')
+    change.name = name
+  }
+  if (body && 'rottingDays' in body) {
+    const days = body.rottingDays
+    if (days !== null && !isStageRottingDays(days)) return invalid(c, 'rottingDays')
+    change.rotting_days = days
+  }
+  if (change.name === undefined && change.rotting_days === undefined) return invalid(c, 'name')
   const db = c.get('db')
   const pipeline = await lockPipeline(db, c.req.param('id') ?? '')
   const stage = pipeline && (await lockStage(db, pipeline.id, c.req.param('stageId') ?? ''))
   if (!pipeline || !stage) return fail(c, 404, 'NOT_FOUND')
-  if (name !== stage.name) {
+  const before: Record<string, unknown> = {}
+  const after: Record<string, unknown> = {}
+  if (change.name !== undefined && change.name !== stage.name) {
+    before.name = stage.name
+    after.name = change.name
+  }
+  if (change.rotting_days !== undefined && change.rotting_days !== stage.rotting_days) {
+    before.rottingDays = stage.rotting_days
+    after.rottingDays = change.rotting_days
+  }
+  const updated = { ...stage, ...change }
+  if (Object.keys(after).length > 0) {
     await db
       .updateTable('stage')
-      .set({ name, updated_at: sql`now()` })
+      .set({ name: updated.name, rotting_days: updated.rotting_days, updated_at: sql`now()` })
       .where('id', '=', stage.id)
       .execute()
     await recordInRequest(c, {
       action: 'stage.updated',
       entity: { type: 'stage', id: stage.id },
-      details: { pipeline: pipeline.name, before: { name: stage.name }, after: { name } },
+      details: { pipeline: pipeline.name, before, after },
     })
   }
-  return c.json<StageView>(stageSummary({ ...stage, name }))
+  return c.json<StageView>(stageSummary(updated))
 }
 
 async function reorderStages(c: Ctx) {
