@@ -181,3 +181,10 @@ Code: `apps/web/src/routes/contacts/$contactId/contact-card-page.tsx:304-313` ·
 3. Задача на день с датой конца вчера и задача сегодня в 09:00–09:30, а сейчас 10:00. Какой цвет у каждой?
    - Ответ: обе красные: у задачи на день прошла дата конца, у второй — время конца 09:30.
    - Строки: `apps/web/src/components/timeline/focus.tsx:54-59`
+
+## 10. Что нашёл review и что осталось
+
+> VERIFIED
+> Consider: тесты экрана «Фокуса» проверяют атрибут data-due, цвет даты — только тест CSS-токенов (timeline-css.test.ts); «просрочено/сегодня» в «Фокусе» считается по часам браузера, а не в поясе проекта; задача, выполненная ключом API, приходит в историю без автора (в task нет столбца ключа выполнения); ключи focus.* в deal-card.json и стили .deal-card__focus/.deal-card__stub остались неиспользуемыми
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 103062

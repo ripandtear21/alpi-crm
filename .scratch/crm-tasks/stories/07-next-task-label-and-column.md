@@ -161,3 +161,16 @@ Code: `apps/web/src/components/next-task/next-task-badge.tsx:205-224` · key lin
 3. Менеджер с охватом задач «свои» смотрит свою сделку, ближайшая задача которой — коллеги. Что он получит и откуда возьмётся состояние?
    - Ответ: `{ state, hidden: true }` без id, даты и типа; состояние считается по всем задачам сделки в том же запросе, охват влияет только на подробности.
    - Строки: `apps/api/src/deals/next-task.ts:130`
+
+## 9. Что нашёл review и что осталось
+
+> VERIFIED
+> Consider: выгрузка CSV (apps/api/src/export/deals.ts:57, export/csv.ts:66) отдаёт колонку nextTask пустой с заголовком-ключом; useCompleteTask (task-form/use-complete-task.ts:30) не сбрасывает кэш сделок — задача, закрытая не из метки, обновит метку только при следующем запросе; курсор сортировки nextTask несёт начало скрытой задачи — решено без владельца, подтвердить; переход на летнее время не тестировался
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 119744
+
+Code: `apps/api/src/export/deals.ts:57-57` · key lines: 57
+
+```ts
+): CsvValue {
+```

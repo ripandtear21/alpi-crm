@@ -1,7 +1,8 @@
 # Колокольчик CRM: напоминание о задаче и «вам призначили задачу»
 
 Type: task
-Status: claimed 2026-12-03T03:35Z
+Status: done 2026-12-03T04:58Z
+PR: #115
 Branch: crm-tasks/11
 Risk: high
 Blocked by: 04, 05
@@ -31,18 +32,25 @@ Source: .scratch/crm-build/issues/09-tasks-epic-scope.md (Ответы влад�
 
 - [ ] Миграция применяется на чистую базу и откатывается.
   - evidence: test-run pass · `pnpm vitest run packages/db/src/project-isolation.test.ts` exit 0 · mac - · 425947eed832d80e77c775bdb4d0bd7f13878a9e
+  - evidence: review pass · PR #115 · - - · 8a27b02455362b39784294a369831c10c04cbe2b
 - [ ] Тест изоляции: уведомления проекта A не видны в контексте B; пользователь не видит и не отмечает прочитанными чужие уведомления того же проекта (`404` или пусто).
   - evidence: test-run pass · `pnpm vitest run packages/db/src/project-isolation.test.ts apps/api/src/notifications/notifications.test.ts` exit 0 · mac - · 425947eed832d80e77c775bdb4d0bd7f13878a9e
+  - evidence: review pass · PR #115 · - - · 8a27b02455362b39784294a369831c10c04cbe2b
 - [ ] Тест напоминаний с подменённым временем: задача через 10 минут при настройке 15 — одно напоминание; повторный запуск задачи — не дублирует; после переноса задачи на другое время — новое напоминание; выполненная задача и задача без времени — без напоминания; настройка 5 — напоминание только за 5 минут.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/notifications/reminders.test.ts apps/api/src/jobs/jobs.test.ts` exit 0 · mac - · 425947eed832d80e77c775bdb4d0bd7f13878a9e
+  - evidence: review pass · PR #115 · - - · 8a27b02455362b39784294a369831c10c04cbe2b
 - [ ] Тест «вам призначили»: создание задачи на другого — одно уведомление ему; на себя — нет; передача ключом API — уведомление с автором-ключом.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/notifications/task-assigned.test.ts` exit 0 · mac - · 425947eed832d80e77c775bdb4d0bd7f13878a9e
+  - evidence: review pass · PR #115 · - - · 8a27b02455362b39784294a369831c10c04cbe2b
 - [ ] Тест красный на мутанте: если список уведомлений не фильтрует по получателю, тест «чужие уведомления» падает (проверено один раз, результат в «Результат»).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/notifications/notifications.test.ts` on the mutant exit 1, red as expected · mac - · 425947eed832d80e77c775bdb4d0bd7f13878a9e
+  - evidence: review pass · PR #115 · - - · 8a27b02455362b39784294a369831c10c04cbe2b
 - [ ] Тест экрана: колокольчик показывает число непрочитанных, список и «прочитано»; выбор «Нагадувати за 5 хв» отправляет `PUT /v1/notifications/settings` и показывается после перезагрузки.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/layout/notifications-bell.test.tsx` exit 0 · mac - · 425947eed832d80e77c775bdb4d0bd7f13878a9e
+  - evidence: review pass · PR #115 · - - · 8a27b02455362b39784294a369831c10c04cbe2b
 - [ ] `pnpm verify` зелёный.
   - evidence: test-run pass · `pnpm verify` exit 0 · mac - · 425947eed832d80e77c775bdb4d0bd7f13878a9e
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47033555700 · ci - · 8a27b02455362b39784294a369831c10c04cbe2b
 
 Проверка: max-review и линза безопасности (`security`) — новые таблицы, чужие уведомления.
 

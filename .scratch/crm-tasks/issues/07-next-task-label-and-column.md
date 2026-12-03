@@ -1,7 +1,8 @@
 # Метка следующей задачи в канбане и списке, колонка «Наступна задача»
 
 Type: task
-Status: claimed 2026-12-03T03:35Z
+Status: done 2026-12-03T04:58Z
+PR: #114
 Branch: crm-tasks/07
 Blocked by: 04, 05
 Source: .scratch/crm-build/issues/09-tasks-epic-scope.md (Ответы владельца (2026-12-02), пункт 6); .scratch/crm-tasks/spec.md («Термины», «Решено без владельца — подтвердить»); .scratch/crm-mvp/issues/08-activities.md (индикатор вычисляется при чтении)
@@ -30,18 +31,25 @@ Source: .scratch/crm-build/issues/09-tasks-epic-scope.md (Ответы влад�
 
 - [ ] Тест API: четыре сделки — без задач, с будущей, с сегодняшней и с просроченной — дают `none`, `future`, `today`, `overdue`; выполненная и удалённая задачи не учитываются; у выигранной сделки — `null`; «сегодня» считается в часовом поясе проекта (тест на границе полуночи по Киеву).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/next-task.test.ts` exit 0 · mac - · b2ad2d7e02e16bd4a13119713190c43eb8128b1a
+  - evidence: review pass · PR #114 · - - · bc241a4f0bf8b11d74abefb30ec1956d12908716
 - [ ] Тест сортировки и курсора: сортировка «Наступна задача» в обе стороны, сделки без задач в конце, постраничный обход без потерь и повторов.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/next-task.test.ts` exit 0 · mac - · b2ad2d7e02e16bd4a13119713190c43eb8128b1a
+  - evidence: review pass · PR #114 · - - · bc241a4f0bf8b11d74abefb30ec1956d12908716
 - [ ] Тест фильтра: «прострочено» отдаёт только просроченные, вместе с охватом сделок роли.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/next-task.test.ts` exit 0 · mac - · b2ad2d7e02e16bd4a13119713190c43eb8128b1a
+  - evidence: review pass · PR #114 · - - · bc241a4f0bf8b11d74abefb30ec1956d12908716
 - [ ] Тест охвата: ближайшая задача вне охвата задач — `hidden: true`, без `taskId`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/next-task.test.ts` exit 0 · mac - · b2ad2d7e02e16bd4a13119713190c43eb8128b1a
+  - evidence: review pass · PR #114 · - - · bc241a4f0bf8b11d74abefb30ec1956d12908716
 - [ ] Тест красный на мутанте: если подзапрос не исключает выполненные задачи, тест состояний падает (проверено один раз, результат в «Результат»).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/next-task.test.ts` exit 1 on the done_at mutant, exit 0 restored · mac - · b2ad2d7e02e16bd4a13119713190c43eb8128b1a
+  - evidence: review pass · PR #114 · - - · bc241a4f0bf8b11d74abefb30ec1956d12908716
 - [ ] Тесты экрана: цвета метки, всплывающее окно с «виконано» и «+ Заплануй задачу», колонка в списке.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/next-task apps/web/src/routes/deals` exit 0 · mac - · b2ad2d7e02e16bd4a13119713190c43eb8128b1a
+  - evidence: review pass · PR #114 · - - · bc241a4f0bf8b11d74abefb30ec1956d12908716
 - [ ] `pnpm verify` зелёный.
   - evidence: test-run pass · `pnpm verify` exit 0 · mac - · b2ad2d7e02e16bd4a13119713190c43eb8128b1a
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47034153793 · ci - · bc241a4f0bf8b11d74abefb30ec1956d12908716
 
 Проверка: линза безопасности (`security`) — метка не раскрывает задачи вне охвата.
 

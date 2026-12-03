@@ -183,3 +183,23 @@ Code: `apps/web/src/layout/notifications-bell.tsx:220-225` · key lines: 223, 22
 3. Почему по ключу API уведомление удаляется каскадом, а не обнуляется?
    - Ответ: у «призначили» автор обязателен (ровно один из двух), обнулённый ключ нарушил бы проверку формы; каскад нужен, чтобы `pnpm seed --reset` мог удалить тестовые ключи.
    - Строки: `packages/db/migrations/0038_notifications.ts:82-87`
+
+## 11. Что нашёл review и что осталось
+
+> VERIFIED
+> Noted: [low] apps/web/src/layout/notifications-bell.css:50-57 — подпись «Нагадувати за» переносится на две строки (поле выбора забирает ширину); вопрос: время уведомления в поясе браузера, начало задачи — в поясе проекта
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 88160
+
+Code: `apps/web/src/layout/notifications-bell.css:50-57` · key lines: 50
+
+```css
+.notifications__head,
+.notifications__settings {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-2);
+  padding: var(--s-1) var(--s-1) var(--s-2);
+}
+```
