@@ -1,7 +1,8 @@
 # filter_id в /v1/deals, /v1/contacts, /v1/organizations и статус по умолчанию по фильтру
 
 Type: task
-Status: open
+Status: claimed 2026-12-03T20:17Z
+Branch: crm-filters/05
 Risk: high
 Blocked by: 04, 13
 Source: решения владельца 2026-12-03 (запрос на эпик crm-filters, пункты 2, 4; решения спецификации подтверждены владельцем 2026-12-03); .scratch/crm-filters/spec.md («API», «Язык условий» — статус); после 13 — оба правят `apps/api/src/deals/board.ts`, `contacts/list.ts`, `organizations/list.ts`; .scratch/crm-api/issues/03-deal-requests-for-keys.md, 04-contacts-orgs-reference-for-keys.md
@@ -19,21 +20,36 @@ Source: решения владельца 2026-12-03 (запрос на эпик
 - `apps/api/src/deals/board.ts`, `apps/api/src/deals/openapi.ts`, `apps/api/src/deals/deals.ts` (только подключение параметра в маршрутах списка, если нужно)
 - `apps/api/src/contacts/list.ts`, `apps/api/src/contacts/openapi.ts`, `apps/api/src/contacts/contacts.ts`
 - `apps/api/src/organizations/list.ts`
+- `apps/api/src/organizations/organizations.ts` — только ветка `filter_id` в обработчике `GET /v1/organizations` (решение оркестратора на раннем обзоре 2026-12-03: обработчик живёт здесь, а не в `list.ts`)
 - тесты рядом; `apps/api/src/deals/api-key.test.ts` — образец
 - `apps/api/src/saved-filters/**` — только импорт, не править
 
 ## Done when
 
 - [ ] Тест ключом API: `GET /v1/deals?filter_id=<фильтр проекта>` отдаёт те же сделки, что сессия администратора с тем же фильтром; курсор проходит всю выдачу без потерь и повторов.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/filter-id.test.ts apps/api/src/contacts/filter-id.test.ts` exit 0 · mac - · e3f330f62c91fffadecdc71a061b8061befaefd0
 - [ ] Тест охвата: менеджер `own` с общим фильтром «Усі програні» получает только свои проигранные; ключ с охватом «команда» — только сделки команды; фильтр не расширяет охват.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/filter-id.test.ts apps/api/src/contacts/filter-id.test.ts` exit 0 · mac - · e3f330f62c91fffadecdc71a061b8061befaefd0
 - [ ] Тест видимости: чужой личный фильтр — `404 FILTER_NOT_FOUND`; фильтр контактов в `/v1/deals` — `422 FILTER_TYPE_MISMATCH`; неверный uuid — `400`.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/filter-id.test.ts apps/api/src/contacts/filter-id.test.ts` exit 0 · mac - · e3f330f62c91fffadecdc71a061b8061befaefd0
 - [ ] Тест статуса: фильтр «Статус = Програно» без параметра `status` отдаёт проигранные; без условия по статусу умолчание `open` прежнее (старый тест `crm-api` не меняется).
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/filter-id.test.ts apps/api/src/contacts/filter-id.test.ts` exit 0; старый `pnpm vitest run apps/api/src/deals/api-key.test.ts apps/api/src/deals/board.test.ts` без изменений exit 0 · mac - · e3f330f62c91fffadecdc71a061b8061befaefd0
 - [ ] Тест контактов и организаций ключом: `filter_id` без `phone`/`name` отдаёт страницу; контакт вне охвата в выдачу не попадает.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/filter-id.test.ts apps/api/src/contacts/filter-id.test.ts` exit 0 · mac - · e3f330f62c91fffadecdc71a061b8061befaefd0
 - [ ] Тест изоляции: `filter_id` фильтра проекта A в контексте B — `404`.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/filter-id.test.ts apps/api/src/contacts/filter-id.test.ts` exit 0 · mac - · e3f330f62c91fffadecdc71a061b8061befaefd0
 - [ ] Тест красный на мутанте: если загрузка фильтра не проверяет видимость, тест чужого личного фильтра падает (проверено один раз, результат в «Результат»).
+  - evidence: test-run pass · мутант без findVisibleFilter в readFilterId (contacts/list.ts:104): `pnpm vitest run apps/api/src/deals/filter-id.test.ts apps/api/src/contacts/filter-id.test.ts` exit 1, 5 тестов expected 200 to be 404 · mac - · e3f330f62c91fffadecdc71a061b8061befaefd0
 - [ ] `GET /v1/openapi.json` описывает `filter_id`.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/filter-id.test.ts apps/api/src/contacts/filter-id.test.ts` exit 0 · mac - · e3f330f62c91fffadecdc71a061b8061befaefd0
 - [ ] `pnpm verify` зелёный.
 
 Проверка: max-review и линза безопасности (`security`) — охват сделок и контактов ключа, видимость фильтров.
 
 ## Результат
+
+- Мутант пункта 7 (проверен один раз, 2026-12-03): в `readFilterId` (`apps/api/src/contacts/list.ts`) фильтр читался по id без `findVisibleFilter`, то есть без проверки видимости — падают 5 тестов чужого личного фильтра в `apps/api/src/deals/filter-id.test.ts` и `apps/api/src/contacts/filter-id.test.ts` (`expected 200 to be 404`): ключу, администратору и коллеге, личный фильтр другого ключа, счётчик, итоги, агрегаты и выгрузка, `/v1/contacts` и `/v1/contacts/list`. Тесты изоляции проектов при этом зелёные — проект ограничивает row-level security. Код восстановлен.
+- Решено без владельца: `filter_id` вместе с `phone`/`email` (`GET /v1/contacts`) или `name` (`GET /v1/organizations`) — `400` с путём `filter_id`, а не пересечение условий.
+- Решено без владельца, согласовано на раннем обзоре: `GET /v1/contacts?filter_id=` отдаёт контакты в форме карточки (как поиск по телефону), новые сверху (`createdAt` по убыванию), `outOfScope` — `null`; `unavailableConditions` в ответе есть только при `filter_id` (число, может быть 0); условие по статусу снимает умолчание `open` и для дерева в `filter=`, не только для `filter_id` (`spec.md`, «Статус»); «я» в сохранённом фильтре у ключа — `400`.
+- Общий разбор `filter_id` — `readFilterId`, `savedListFilter`, `bothFilters` в `apps/api/src/contacts/list.ts`; сделки (`deals/board.ts`) и организации (`organizations/list.ts`) берут его оттуда.
+- `/v1/deals/count`, `/totals` и `/export.csv` по-прежнему только для сессии (без отметки ключа): `filter_id` в них работает для пользователя.

@@ -1,8 +1,16 @@
 import type { Database } from '@alpi/db'
-import { type FilterGroup, type ListCount, type ListSort, type Page, parseSort } from '@alpi/shared'
+import {
+  type FilterGroup,
+  type ListCount,
+  type ListSort,
+  mentionsField,
+  type Page,
+  parseSort,
+} from '@alpi/shared'
 import { type Expression, type ExpressionBuilder, type SqlBool, sql } from 'kysely'
 import type { ContactsErrorCode } from '../contacts/contacts.ts'
 import { type Ctx, type Outcome, ok, readLimit, refuse, UUID } from '../contacts/http.ts'
+import { bothFilters, readFilterId, savedListFilter, withUnavailable } from '../contacts/list.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
 import { type CustomValues, visibleCustom } from '../fields/values.ts'
 import { compileDealFilter, projectTimezone, readFilterParam } from '../filters/compile.ts'
@@ -33,13 +41,19 @@ import type { DealContext, DealCurrency, DealStatus, DealsErrorCode } from './st
 //   owner=me|none|<id> ответственный: я, без ответственного (общая очередь), участник;
 //   contact=<uuid>     контакт — основной или участник сделки (карточка контакта, тикет 14);
 //   organization=<uuid> организация сделки (карточка организации, тикет 14);
-//   status=open|won|lost|any   по умолчанию open;
+//   status=open|won|lost|any   по умолчанию open, а если в filter или filter_id есть условие
+//                      по статусу — any (тикет crm-filters/05);
 //   archived=false|true|any    по умолчанию false;
 //   limit=1…200        по умолчанию 50;
 //   cursor=<строка>    next_cursor предыдущей страницы, как есть;
 //   filter=<JSON>      дерево условий фильтра (packages/shared/src/filters, тикет 12) — то же
 //                      для списка, канбана, агрегатов, счётчика, выгрузки и массовых действий;
 //                      без условия на архив архивные скрыты, если archived=any;
+//   filter_id=<uuid>   сохранённый фильтр сделок (contacts/list.ts, readFilterId; тикет
+//                      crm-filters/05): невидимый автору запроса — 404 FILTER_NOT_FOUND, другой
+//                      сущности — 422 FILTER_TYPE_MISMATCH; с filter= — через «І»; охват роли
+//                      не расширяет. Ответ (выдача, счётчик, итоги, агрегаты) несёт
+//                      unavailableConditions — сколько его условий не применено;
 //   sort=<колонка>:<asc|desc>  сортировка списка (title, amount, createdAt, stageChangedAt,
 //                      nextTask — начало ближайшей задачи, без задач в конце (тикет
 //                      crm-tasks/07), или пользовательское поле `custom.<id|код>`), по
@@ -162,6 +176,11 @@ export interface DealFilters {
   custom?: readonly CatalogField[]
   /** Часовой пояс проекта: в нём фильтр считает относительные даты (тикет crm-filters/13). */
   timezone: string
+  /**
+   * Только с `filter_id` (тикет crm-filters/05): сколько условий сохранённого фильтра не
+   * применено — поле скрыто от роли, в архиве или удалено. Условия фильтра уже в `filter`.
+   */
+  unavailableConditions?: number
 }
 
 /** Кто смотрит: охват сделок и id пользователя (значение «я» в фильтре). */
@@ -169,7 +188,8 @@ export type DealViewer = Pick<DealContext, 'actorId' | 'scope' | 'viewer'>
 
 type Result<T> = Outcome<T, DealsErrorCode | ContactsErrorCode | 'CUSTOM_FIELD_UNKNOWN'>
 
-const invalid = (path: string) => refuse(400, 'INVALID_DEAL', { path })
+const invalid = (path: string, message?: string) =>
+  refuse(400, 'INVALID_DEAL', { path, ...(message ? { message } : {}) })
 const unknownField = (field: string) => refuse(422, 'CUSTOM_FIELD_UNKNOWN', { field })
 
 function oneOf<T extends string>(values: readonly T[], raw: string | undefined, fallback: T) {
@@ -183,8 +203,15 @@ function readUuidParam(c: Ctx, name: string): Result<string | undefined> {
   return UUID.test(raw) ? ok(raw.toLowerCase()) : invalid(name)
 }
 
-/** Пользовательские поля сделок для фильтра, сортировки и колонок запроса (если упомянуты). */
-function dealCatalog(c: Ctx, ctx: Pick<DealContext, 'db' | 'permissions'>) {
+/**
+ * Пользовательские поля сделок для фильтра, сортировки, колонок запроса и сохранённого фильтра
+ * `saved` (JSON его условий), если они их упоминают.
+ */
+function dealCatalog(
+  c: Ctx,
+  ctx: Pick<DealContext, 'db' | 'permissions'>,
+  saved: string | undefined,
+) {
   return catalogFor(
     ctx.db,
     ctx.permissions,
@@ -192,6 +219,7 @@ function dealCatalog(c: Ctx, ctx: Pick<DealContext, 'db' | 'permissions'>) {
     c.req.query('filter'),
     c.req.query('sort'),
     c.req.query('columns'),
+    saved,
   )
 }
 
@@ -205,24 +233,38 @@ async function readFilters(c: Ctx, ctx: DealContext): Promise<Result<DealFilters
   if (!contact.ok) return contact
   const organization = readUuidParam(c, 'organization')
   if (!organization.ok) return organization
-  const status = oneOf(STATUS_FILTERS, c.req.query('status'), 'open')
-  if (status === undefined) return invalid('status')
+  const rawStatus = c.req.query('status')
+  const explicitStatus = oneOf(STATUS_FILTERS, rawStatus, 'open')
+  if (explicitStatus === undefined) return invalid('status')
   const archived = oneOf(ARCHIVED_FILTERS, c.req.query('archived'), 'false')
   if (archived === undefined) return invalid('archived')
   const owner = c.req.query('owner')
   if (owner !== undefined && (owner === '' || owner.length > 100)) return invalid('owner')
-  const custom = await dealCatalog(c, ctx)
-  // У ключа API (actorId null) «я» нет — ни в owner=, ни в filter= (тикет crm-api/03).
-  const filter = readFilterParam('deals', c.req.query('filter'), custom, {
-    me: ctx.actorId !== null,
-  })
+  // Сохранённый фильтр (тикет crm-filters/05): видимый автору запроса, фильтр сделок.
+  const saved = await readFilterId(c, 'deals', invalid)
+  if (!saved.ok) return saved
+  const custom = await dealCatalog(c, ctx, saved.value && JSON.stringify(saved.value.filter))
+  // У ключа API (actorId null) «я» нет — ни в owner=, ни в filter=, ни в сохранённом фильтре
+  // (тикет crm-api/03).
+  const me = ctx.actorId !== null
+  const filter = readFilterParam('deals', c.req.query('filter'), custom, { me })
   if (!filter.ok) {
     if (filter.unknownCustomField !== undefined) return unknownField(filter.unknownCustomField)
-    return refuse(400, 'INVALID_DEAL', { path: filter.path, message: filter.message })
+    return invalid(filter.path, filter.message)
   }
+  const applied = saved.value && savedListFilter('deals', saved.value, custom, me, invalid)
+  if (applied && !applied.ok) return applied
+  const combined = bothFilters(filter.filter, applied?.value.filter)
+  // Условие по статусу в фильтре снимает умолчание open (spec.md, «Статус»); status= в
+  // запросе сильнее фильтра.
+  const status =
+    rawStatus !== undefined || combined === undefined || !mentionsField(combined, 'status')
+      ? explicitStatus
+      : 'any'
   const timezone = await projectTimezone(ctx.db, ctx.projectId)
   const filters: DealFilters = { status, archived, custom, timezone }
-  if (filter.filter !== undefined) filters.filter = filter.filter
+  if (combined !== undefined) filters.filter = combined
+  if (applied) filters.unavailableConditions = applied.value.unavailableConditions
   if (pipeline.value !== undefined) filters.pipelineId = pipeline.value
   if (stage.value !== undefined) filters.stageId = stage.value
   if (contact.value !== undefined) filters.contactId = contact.value
@@ -538,27 +580,38 @@ export async function readDealsQuery(c: Ctx, ctx: DealContext): Promise<Result<D
   return ok({ filters: filters.value, sort, limit, ...(cursor ? { cursor } : {}) })
 }
 
+/** Ответ списка с `filter_id`: сколько условий сохранённого фильтра не применено. */
+export type WithUnavailable<T> = T & { unavailableConditions?: number }
+
 /** `GET /v1/deals`; `view=kanban` — `custom` только с полями карточки канбана воронки. */
-export async function listDeals(c: Ctx, ctx: DealContext): Promise<Result<DealsPage>> {
+export async function listDeals(
+  c: Ctx,
+  ctx: DealContext,
+): Promise<Result<WithUnavailable<DealsPage>>> {
   const query = await readDealsQuery(c, ctx)
   if (!query.ok) return query
   const { filters, ...page } = query.value
   const view = c.req.query('view')
-  if (view === undefined) return ok(await listDealsPage(ctx, filters, page))
+  if (view === undefined)
+    return ok(withUnavailable(await listDealsPage(ctx, filters, page), filters))
   if (view !== 'kanban' || filters.pipelineId === undefined) return invalid('view')
   const card = await loadCardFields(ctx.db, filters.pipelineId)
-  return ok(await listDealsPage(ctx, filters, { ...page, customCodes: card.map((f) => f.code) }))
+  const customCodes = card.map((f) => f.code)
+  return ok(withUnavailable(await listDealsPage(ctx, filters, { ...page, customCodes }), filters))
 }
 
 /** `GET /v1/deals/count`: число сделок выдачи (до порога точно, выше — оценка). */
-export async function countDeals(c: Ctx, ctx: DealContext): Promise<Result<ListCount>> {
+export async function countDeals(
+  c: Ctx,
+  ctx: DealContext,
+): Promise<Result<WithUnavailable<ListCount>>> {
   const filters = await readFilters(c, ctx)
   if (!filters.ok) return filters
   const query = ctx.db
     .selectFrom('deal')
     .select('deal.id')
     .where((eb) => dealsWhere(eb, ctx, filters.value, undefined))
-  return ok(await countRows(ctx.db, query))
+  return ok(withUnavailable(await countRows(ctx.db, query), filters.value))
 }
 
 // ---- Агрегаты -------------------------------------------------------------------------------
@@ -664,7 +717,7 @@ export async function dealAggregates(
   ctx: DealContext,
   pipelineId: string,
   today: IsoDate,
-): Promise<Result<PipelineAggregates>> {
+): Promise<Result<WithUnavailable<PipelineAggregates>>> {
   const pipeline = UUID.test(pipelineId)
     ? await ctx.db
         .selectFrom('pipeline')
@@ -675,7 +728,12 @@ export async function dealAggregates(
   if (!pipeline) return refuse(404, 'PIPELINE_NOT_FOUND')
   const filters = await readFilters(c, ctx)
   if (!filters.ok) return filters
-  return ok(await pipelineAggregates(ctx, { ...filters.value, pipelineId: pipeline.id }, today))
+  const aggregates = await pipelineAggregates(
+    ctx,
+    { ...filters.value, pipelineId: pipeline.id },
+    today,
+  )
+  return ok(withUnavailable(aggregates, filters.value))
 }
 
 /**
@@ -686,7 +744,7 @@ export async function dealTotals(
   c: Ctx,
   ctx: DealContext,
   today: IsoDate,
-): Promise<Result<DealTotals>> {
+): Promise<Result<WithUnavailable<DealTotals>>> {
   const filters = await readFilters(c, ctx)
   if (!filters.ok) return filters
   // Тот же расчёт, что у колонки канбана: суммы по валютам в базе, курс — один на все сделки.
@@ -711,7 +769,7 @@ export async function dealTotals(
       rates,
     )
   }
-  return ok(totals)
+  return ok(withUnavailable(totals, filters.value))
 }
 
 // ---- Ответственные --------------------------------------------------------------------------

@@ -25,6 +25,7 @@ import {
   typed,
   UUID,
 } from '../contacts/http.ts'
+import { withUnavailable } from '../contacts/list.ts'
 import {
   createOrganizationRoute,
   getOrganizationRoute,
@@ -45,6 +46,7 @@ import {
 } from '../fields/values.ts'
 import { decodePageCursor, encodePageCursor } from '../filters/page.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
+import { organizationListRows, readOrganizationListQuery } from './list.ts'
 
 // Организации проекта (тикет crm-deals/03; spec.md, раздел 3.2): маршруты `/v1/organizations`
 // (снаружи — /api/v1/organizations). Права — часть системы `organizations`; охвата у
@@ -366,13 +368,25 @@ export function organizationsRoutes() {
   // Маршруты, открытые ключу API, — `openapi()` с keyRoute (contacts/openapi.ts); остальные —
   // только сессия: ключ получает 403 API_KEY_NOT_ALLOWED.
   const app = new OpenAPIHono<PermissionsEnv>()
-  // С `name` — поиск (страница с курсором); без него — прежняя выдача подсказок apps/web
-  // (массив, `?q=`), ключу она не открыта.
+  // С `name` — поиск (страница с курсором); с `filter_id` — организации сохранённого фильтра
+  // по правилам списка (organizations/list.ts, тикет crm-filters/05; вместе с `name` — 400,
+  // решено без владельца); без них — прежняя выдача подсказок apps/web (массив, `?q=`), ключу
+  // она не открыта.
   app.openapi(
     listOrganizationsRoute,
     async (c) => {
       const ctx = organizationContext(c)
       const name = c.req.query('name')
+      if (c.req.query('filter_id') !== undefined) {
+        if (name !== undefined) {
+          return respond(c, refuse(400, 'INVALID_ORGANIZATION', { path: 'filter_id' }))
+        }
+        const query = await readOrganizationListQuery(c)
+        if (!query.ok) return typed(fail(c, query))
+        const page = await organizationListRows(ctx.db, ctx.actorId, query.value)
+        const data = await views(ctx, page.rows)
+        return respond(c, ok(withUnavailable({ data, next_cursor: page.next_cursor }, query.value)))
+      }
       if (name !== undefined) return respond(c, await searchOrganizations(ctx, c, name))
       if (c.get('apiKey')) return respond(c, refuse(400, 'INVALID_ORGANIZATION', { path: 'name' }))
       const limit = readLimit(c.req.query('limit'))

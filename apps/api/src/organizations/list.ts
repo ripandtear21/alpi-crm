@@ -2,8 +2,16 @@ import { type Database, withProject } from '@alpi/db'
 import { type FilterGroup, type ListCount, type ListSort, type Page, parseSort } from '@alpi/shared'
 import { Hono } from 'hono'
 import type { Kysely } from 'kysely'
+import { requestAuthor } from '../api-keys/actor.ts'
 import { recordInRequest } from '../audit/record.ts'
 import { type Ctx, fail, type Outcome, ok, readLimit, refuse } from '../contacts/http.ts'
+import {
+  bothFilters,
+  type FilterIdErrorCode,
+  readFilterId,
+  savedListFilter,
+  withUnavailable,
+} from '../contacts/list.ts'
 import {
   type CsvValue,
   csvHeader,
@@ -80,9 +88,14 @@ export interface OrganizationListQuery {
   sort: OrganizationSort
   cursor?: PagePosition
   limit: number
+  /** Только с `filter_id`: сколько условий сохранённого фильтра не применено. */
+  unavailableConditions?: number
 }
 
-type Result<T> = Outcome<T, 'INVALID_ORGANIZATION' | 'CUSTOM_FIELD_UNKNOWN'>
+type Result<T> = Outcome<T, 'INVALID_ORGANIZATION' | 'CUSTOM_FIELD_UNKNOWN' | FilterIdErrorCode>
+
+/** Автор запроса для «я» в фильтре: null — ключ API (тикет crm-filters/05). */
+const actorOf = (c: Ctx) => requestAuthor(c.get('actor')).actorId
 
 const invalid = (path: string, message?: string) =>
   refuse(400, 'INVALID_ORGANIZATION', { path, ...(message ? { message } : {}) })
@@ -94,6 +107,8 @@ const sortKey = (sort: OrganizationSort, custom: readonly CatalogField[]) =>
   listSortKey(sort.column, SORT_KEYS, 'organization', custom)
 
 export async function readOrganizationListQuery(c: Ctx): Promise<Result<OrganizationListQuery>> {
+  const saved = await readFilterId(c, 'organizations', invalid)
+  if (!saved.ok) return saved
   const custom = await catalogFor(
     c.get('db'),
     c.get('access').permissions,
@@ -101,12 +116,17 @@ export async function readOrganizationListQuery(c: Ctx): Promise<Result<Organiza
     c.req.query('filter'),
     c.req.query('sort'),
     c.req.query('columns'),
+    saved.value && JSON.stringify(saved.value.filter),
   )
-  const filter = readFilterParam('organizations', c.req.query('filter'), custom)
+  // У ключа API «я» нет — ни в filter=, ни в сохранённом фильтре.
+  const me = actorOf(c) !== null
+  const filter = readFilterParam('organizations', c.req.query('filter'), custom, { me })
   if (!filter.ok) {
     if (filter.unknownCustomField !== undefined) return unknownField(filter.unknownCustomField)
     return invalid(filter.path, filter.message)
   }
+  const applied = saved.value && savedListFilter('organizations', saved.value, custom, me, invalid)
+  if (applied && !applied.ok) return applied
   const limit = readLimit(c.req.query('limit'))
   if (limit === undefined) return invalid('limit')
   const rawSort = c.req.query('sort')
@@ -122,12 +142,20 @@ export async function readOrganizationListQuery(c: Ctx): Promise<Result<Organiza
       : decodePageCursor(rawCursor, sortName(sort), sortKey(sort, custom).cast)
   if (rawCursor !== undefined && cursor === undefined) return invalid('cursor')
   const timezone = await projectTimezone(c.get('db'), c.get('projectId'))
-  return ok({ filter: filter.filter, custom, timezone, sort, limit, ...(cursor ? { cursor } : {}) })
+  return ok({
+    filter: bothFilters(filter.filter, applied?.value.filter),
+    custom,
+    timezone,
+    sort,
+    limit,
+    ...(cursor ? { cursor } : {}),
+    ...(applied ? { unavailableConditions: applied.value.unavailableConditions } : {}),
+  })
 }
 
 function baseQuery(
   db: Kysely<Database>,
-  actorId: string,
+  actorId: string | null,
   { filter, custom, timezone }: Pick<OrganizationListQuery, 'filter' | 'custom' | 'timezone'>,
 ) {
   let query = db.selectFrom('organization').where('organization.deleted_at', 'is', null)
@@ -137,23 +165,18 @@ function baseQuery(
   return query
 }
 
-export async function listOrganizationsPage(
-  viewer: FieldViewer,
-  actorId: string,
+/**
+ * Строки организаций страницы списка (все столбцы `organization`) и курсор следующей: их же
+ * отдаёт `GET /v1/organizations?filter_id=` в форме карточки (organizations.ts).
+ */
+export async function organizationListRows(
+  db: Kysely<Database>,
+  actorId: string | null,
   { filter, custom: catalog, timezone, sort, cursor, limit }: OrganizationListQuery,
-): Promise<OrganizationListPage> {
+) {
   const key = sortKey(sort, catalog)
-  const { db } = viewer
   let query = baseQuery(db, actorId, { filter, custom: catalog, timezone })
-    .select([
-      'organization.id',
-      'organization.name',
-      'organization.address',
-      'organization.website',
-      'organization.custom',
-      'organization.created_at',
-      'organization.updated_at',
-    ])
+    .selectAll('organization')
     .select(key.text.as('sort_value'))
     .orderBy(key.order, sort.direction)
     .orderBy('organization.id', sort.direction)
@@ -162,6 +185,19 @@ export async function listOrganizationsPage(
   const rows = await query.execute()
   const page = rows.slice(0, limit)
   const last = page.at(-1)
+  const nextCursor =
+    rows.length > limit && last
+      ? encodePageCursor(sortName(sort), { v: last.sort_value, id: last.id })
+      : null
+  return { rows: page, next_cursor: nextCursor }
+}
+
+export async function listOrganizationsPage(
+  viewer: FieldViewer,
+  actorId: string | null,
+  query: OrganizationListQuery,
+): Promise<OrganizationListPage> {
+  const { rows: page, next_cursor } = await organizationListRows(viewer.db, actorId, query)
   const custom = await visibleCustom(
     viewer,
     'organization',
@@ -177,16 +213,13 @@ export async function listOrganizationsPage(
       createdAt: new Date(row.created_at).toISOString(),
       updatedAt: new Date(row.updated_at).toISOString(),
     })),
-    next_cursor:
-      rows.length > limit && last
-        ? encodePageCursor(sortName(sort), { v: last.sort_value, id: last.id })
-        : null,
+    next_cursor,
   }
 }
 
 export async function countOrganizations(
   db: Kysely<Database>,
-  actorId: string,
+  actorId: string | null,
   query: Pick<OrganizationListQuery, 'filter' | 'custom' | 'timezone'>,
 ): Promise<ListCount> {
   return countRows(db, baseQuery(db, actorId, query).select('organization.id'))
@@ -236,7 +269,7 @@ export async function exportOrganizations(c: Ctx, rootDb: Kysely<Database>): Pro
   const language: ExportLanguage = lang
   const customFields = catalog.filter((field) => columns.includes(`custom.${field.id}`))
   const projectId = c.get('projectId')
-  const actorId = c.get('session').user.id
+  const actorId = actorOf(c)
   const { permissions } = c.get('access')
   await recordInRequest(c, {
     action: 'export.downloaded',
@@ -286,20 +319,18 @@ export function organizationListRoutes(rootDb: Kysely<Database>) {
     .get('/list', view, async (c) => {
       const query = await readOrganizationListQuery(c)
       if (!query.ok) return fail(c, query)
-      return c.json<OrganizationListPage>(
-        await listOrganizationsPage(
-          { db: c.get('db'), permissions: c.get('access').permissions },
-          c.get('session').user.id,
-          query.value,
-        ),
+      const page = await listOrganizationsPage(
+        { db: c.get('db'), permissions: c.get('access').permissions },
+        actorOf(c),
+        query.value,
       )
+      return c.json<OrganizationListPage>(withUnavailable(page, query.value))
     })
     .get('/count', view, async (c) => {
       const query = await readOrganizationListQuery(c)
       if (!query.ok) return fail(c, query)
-      return c.json<ListCount>(
-        await countOrganizations(c.get('db'), c.get('session').user.id, query.value),
-      )
+      const count = await countOrganizations(c.get('db'), actorOf(c), query.value)
+      return c.json<ListCount>(withUnavailable(count, query.value))
     })
     .get('/export.csv', view, requireStandalone('export'), (c) => exportOrganizations(c, rootDb))
 }

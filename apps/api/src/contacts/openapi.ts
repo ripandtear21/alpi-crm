@@ -112,7 +112,22 @@ const OutOfScopeSchema = z
       '«Чужой клиент»: совпал контакт вне охвата роли — без его id, имени, телефонов и email; null — таких совпадений нет',
   })
 
-const ContactSearchPageSchema = pageSchema(ContactSchema).extend({ outOfScope: OutOfScopeSchema })
+/** Сколько условий сохранённого фильтра не применено (только с `filter_id`; и у сделок). */
+export const UnavailableConditionsSchema = z.number().int().min(0).optional().openapi({
+  description:
+    'Только с `filter_id`: сколько условий сохранённого фильтра не применено — поле скрыто от роли, в архиве или удалено',
+})
+
+const ContactSearchPageSchema = pageSchema(ContactSchema).extend({
+  outOfScope: OutOfScopeSchema,
+  unavailableConditions: UnavailableConditionsSchema,
+})
+
+/** Параметр `filter_id` списка `type` (тикет crm-filters/05). */
+const FilterIdSchema = (type: 'contacts' | 'organizations') =>
+  IdSchema.optional().openapi({
+    description: `id сохранённого фильтра (\`GET /v1/filters?type=${type}\`). Невидимый ключу (личный или командный фильтр пользователя, фильтр другого ключа или проекта) — 404 FILTER_NOT_FOUND; фильтр другой сущности — 422 FILTER_TYPE_MISMATCH. Условие с me у ключа — 400; условие по полю, скрытому от роли ключа, не применяется — его число в \`unavailableConditions\` ответа`,
+  })
 
 const Text = (max: number) => z.string().max(max)
 
@@ -160,14 +175,15 @@ export const searchContactsRoute = keyRoute({
   method: 'get',
   path: '/',
   tags: ['Контакты'],
-  summary: 'Найти контакт по телефону или email',
+  summary: 'Найти контакт по телефону или email; контакты сохранённого фильтра',
   description:
-    'Точное совпадение по телефону (в любой записи: `067 123 45 67`, `+380671234567` и `(067) 123-45-67` — один номер) или email без учёта регистра; оба параметра — оба условия. Нужен хотя бы один, иначе 400. Ответ — все совпадения одной страницей (`next_cursor` — null). Контакт вне охвата роли в `data` не попадает: вместо него — `outOfScope` («чужой клиент») без данных контакта.',
+    'Точное совпадение по телефону (в любой записи: `067 123 45 67`, `+380671234567` и `(067) 123-45-67` — один номер) или email без учёта регистра; оба параметра — оба условия. Ответ — все совпадения одной страницей (`next_cursor` — null). Контакт вне охвата роли в `data` не попадает: вместо него — `outOfScope` («чужой клиент») без данных контакта.\n\nСохранённый фильтр — `filter_id` вместо `phone` и `email` (вместе с ними — 400): контакты фильтра в охвате роли, новые сверху (`createdAt` по убыванию), курсорная выдача (`limit`, `cursor`); `outOfScope` — null, контакт вне охвата в выдачу не попадает. Нужен `phone`, `email` или `filter_id`, иначе 400.',
   middleware: [requirePermission('contacts', 'view')],
   request: {
-    query: z.object({
+    query: PageQuerySchema.partial().extend({
       phone: z.string().optional().openapi({ example: '067 000 00 01' }),
       email: z.string().optional().openapi({ example: 'olena.testova@example.test' }),
+      filter_id: FilterIdSchema('contacts'),
     }),
   },
   responses: {
@@ -234,22 +250,25 @@ export const listOrganizationsRoute = keyRoute({
   method: 'get',
   path: '/',
   tags: ['Организации'],
-  summary: 'Найти организацию по названию',
+  summary: 'Найти организацию по названию; организации сохранённого фильтра',
   description:
-    'Название содержит `name` (без учёта регистра), как фильтр «название» списка организаций; `name` обязателен (пустой — все организации). Сортировка — по названию; курсорная выдача.',
+    'Название содержит `name` (без учёта регистра), как фильтр «название» списка организаций (пустой — все организации). Сортировка — по названию; курсорная выдача.\n\nСохранённый фильтр — `filter_id` вместо `name` (вместе с ним — 400): организации фильтра по названию, курсорная выдача. Нужен `name` или `filter_id`, иначе 400.',
   middleware: [requirePermission('organizations', 'view')],
   request: {
     query: PageQuerySchema.extend({
       name: z.string().max(200).optional().openapi({ example: 'Тестова' }),
+      filter_id: FilterIdSchema('organizations'),
     }),
   },
   responses: {
     200: {
       description: 'Страница организаций',
-      content: jsonContent(pageSchema(OrganizationSchema), {
-        data: [ORGANIZATION_EXAMPLE],
-        next_cursor: null,
-      }),
+      content: jsonContent(
+        pageSchema(OrganizationSchema).extend({
+          unavailableConditions: UnavailableConditionsSchema,
+        }),
+        { data: [ORGANIZATION_EXAMPLE], next_cursor: null },
+      ),
     },
   },
 })

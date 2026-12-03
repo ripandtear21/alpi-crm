@@ -2,6 +2,7 @@ import { NEXT_TASK_STATES } from '@alpi/shared'
 import type { Hook } from '@hono/zod-openapi'
 import { z } from '@hono/zod-openapi'
 import { fail, refuse } from '../contacts/http.ts'
+import { UnavailableConditionsSchema } from '../contacts/openapi.ts'
 import { requirePermission } from '../middleware/permissions.ts'
 import { keyRoute, PageQuerySchema, pageSchema } from '../openapi/openapi.ts'
 import { ARCHIVED_FILTERS, STATUS_FILTERS } from './board.ts'
@@ -234,7 +235,10 @@ const ListQuerySchema = PageQuerySchema.extend({
   stage: Id.optional().openapi({ description: 'Этап' }),
   contact: Id.optional().openapi({ description: 'Контакт: основной или участник' }),
   organization: Id.optional().openapi({ description: 'Организация' }),
-  status: z.enum(STATUS_FILTERS).optional().openapi({ description: 'По умолчанию open' }),
+  status: z.enum(STATUS_FILTERS).optional().openapi({
+    description:
+      'По умолчанию open; если в `filter` или в сохранённом фильтре `filter_id` есть условие по полю status — any',
+  }),
   archived: z.enum(ARCHIVED_FILTERS).optional().openapi({ description: 'По умолчанию false' }),
   owner: z.string().min(1).max(100).optional().openapi({
     description: 'id ответственного; none — общая очередь. Значения me у ключа нет — 400',
@@ -242,6 +246,10 @@ const ListQuerySchema = PageQuerySchema.extend({
   filter: z.string().optional().openapi({
     description:
       'Фильтр JSON: `{"and": [{"field": "amount", "op": "gte", "value": 1000}]}`; пользовательские поля — `custom.<код>`. Значения me у ключа нет — 400',
+  }),
+  filter_id: Id.optional().openapi({
+    description:
+      'id сохранённого фильтра сделок (`GET /v1/filters?type=deals`). Фильтр, не видимый ключу (личный или командный фильтр пользователя, фильтр другого ключа или проекта), — 404 FILTER_NOT_FOUND; фильтр контактов, организаций или задач — 422 FILTER_TYPE_MISMATCH. Вместе с `filter` — оба условия через «и». Охват роли ключа действует всегда: фильтр его не расширяет. Условие с me у ключа — 400; условие по полю, скрытому от роли ключа, не применяется — его число в `unavailableConditions` ответа',
   }),
   sort: z.string().optional().openapi({
     description: '`поле:asc|desc`, например `createdAt:desc` (по умолчанию)',
@@ -325,16 +333,16 @@ export const listDealsRoute = keyRoute({
   tags: ['Сделки'],
   summary: 'Список сделок',
   description:
-    'Сделки в охвате чтения роли ключа: охват «свои» или «команда» у ключа — только сделки общей очереди. Курсорная выдача.',
+    'Сделки в охвате чтения роли ключа: охват «свои» или «команда» у ключа — только сделки общей очереди. Курсорная выдача. Сохранённый фильтр — `filter_id` (как `GET /v1/deals?filter_id=` Pipedrive): невидимый ключу — 404 FILTER_NOT_FOUND, другой сущности — 422 FILTER_TYPE_MISMATCH.',
   middleware: [view],
   request: { query: ListQuerySchema },
   responses: {
     200: {
       description: 'Страница сделок',
-      content: json(pageSchema(BoardDealSchema), {
-        data: [BOARD_DEAL_EXAMPLE],
-        next_cursor: null,
-      }),
+      content: json(
+        pageSchema(BoardDealSchema).extend({ unavailableConditions: UnavailableConditionsSchema }),
+        { data: [BOARD_DEAL_EXAMPLE], next_cursor: null },
+      ),
     },
   },
 })
