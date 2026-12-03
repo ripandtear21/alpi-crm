@@ -7,7 +7,7 @@ import type { Transaction } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { type AccessEnv, accessGuard } from '../auth/access-guard.ts'
 import { apiKeyAuth, apiKeyRoute } from '../middleware/api-key.ts'
-import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
+import { requirePermission } from '../middleware/permissions.ts'
 import { projectContext } from '../middleware/project-context.ts'
 import { loadMemberAccess } from '../roles/access.ts'
 import { PROJECT_TEAMS, requestViewer, resolveViewer } from '../roles/scope.ts'
@@ -463,9 +463,10 @@ describe('охват задач', () => {
     // Маршрут-проба собран как маршруты /v1 в app.ts: ключ проверяет apiKeyAuth, сессию —
     // accessGuard, проект — projectContext, право — requirePermission; охват — requestViewer.
     function probeApp() {
-      return new Hono<PermissionsEnv & AccessEnv>()
+      const sessionGuard = accessGuard(h.auth)
+      return new Hono<AccessEnv>()
         .use('*', apiKeyAuth(h.appDb, h.auth))
-        .use('*', (c, next) => (c.get('apiKey') ? next() : accessGuard(h.auth)(c, next)))
+        .use('*', (c, next) => (c.get('apiKey') ? next() : sessionGuard(c, next)))
         .use('*', projectContext(h.appDb))
         .get('/tasks', apiKeyRoute, requirePermission('tasks', 'view'), async (c) => {
           const db = c.get('db')
