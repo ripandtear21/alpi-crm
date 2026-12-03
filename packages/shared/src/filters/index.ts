@@ -15,6 +15,16 @@
 // parseFilter принимает их по каталогу полей, которые пользователь видит. Регистрации добавит
 // их эпик — новыми полями в FILTER_FIELDS; «следующая задача» (тикет crm-tasks/07) — поле
 // `nextTask` ниже.
+//
+// Операторы по типам полей — как в Pipedrive (тикет crm-filters/02, таблица
+// .scratch/crm-filters/spec.md «Операторы по типам полей»), у системных и пользовательских полей
+// одинаково. Текст сравнивается без учёта регистра, `%`, `_` и `\` в значении — обычные символы.
+// «Не …» у текста (neq, not_contains, not_starts_with) пустые значения пропускают, как в
+// Pipedrive; у остальных типов «не …» (neq, not_in, not_contains) пустые значения включают.
+//
+// Статус по умолчанию: без условия на `status` списки и канбан сделок показывают открытые;
+// условие на `status` в фильтре (mentionsField(filter, 'status')) снимает это умолчание — так же,
+// как условие на архив снимает скрытие архивных (применяет тикет crm-filters/05).
 
 import {
   type CustomFilterField,
@@ -41,8 +51,8 @@ export type FilterEntity = (typeof FILTER_ENTITIES)[number]
  * - enum — одно из `values`;
  * - number — число не меньше нуля;
  * - date — момент времени ISO 8601 с часовым поясом (клиент сам переводит дату в полночь
- *   своего часового пояса);
- * - text — подстрока без учёта регистра;
+ *   своего часового пояса); `eq` / `neq` — в этот день / не в этот день: сутки от этого момента;
+ * - text — текст без учёта регистра;
  * - boolean — да / нет.
  */
 export type FilterFieldType = 'id' | 'user' | 'enum' | 'number' | 'date' | 'text' | 'boolean'
@@ -53,6 +63,8 @@ export interface FilterFieldSpec {
   nullable?: boolean
   /** Допустимые значения поля типа enum. */
   values?: readonly string[]
+  /** Операторы сверх операторов типа (у этапа — first_in_pipeline). */
+  extra?: readonly FilterOperator[]
 }
 
 export const FILTER_OPERATORS = [
@@ -65,29 +77,44 @@ export const FILTER_OPERATORS = [
   'gt',
   'gte',
   'contains',
+  /** Текст: не содержит; «несколько вариантов»: содержит не все указанные. */
+  'not_contains',
+  /** Текст начинается с. */
+  'starts_with',
+  'not_starts_with',
   'empty',
   'not_empty',
   /** Между [от, до] включительно (пользовательские поля). */
   'between',
+  /** Дата внутри периода «з — по» (пользовательское поле «интервал дат» целиком). */
+  'includes',
+  /** Пользователь входит в команду: значение — id команды. */
+  'in_team',
+  /** Этап — первый по позиции среди не удалённых этапов своей воронки; без значения. */
+  'first_in_pipeline',
 ] as const
 export type FilterOperator = (typeof FILTER_OPERATORS)[number]
 
 /** Операторы без значения. */
-export const VALUELESS_OPERATORS: readonly FilterOperator[] = ['empty', 'not_empty']
+export const VALUELESS_OPERATORS: readonly FilterOperator[] = [
+  'empty',
+  'not_empty',
+  'first_in_pipeline',
+]
 
 const OPERATORS_BY_TYPE: Record<FilterFieldType, readonly FilterOperator[]> = {
   id: ['eq', 'neq', 'in', 'not_in'],
-  user: ['eq', 'neq', 'in', 'not_in'],
+  user: ['eq', 'neq', 'in', 'not_in', 'in_team'],
   enum: ['eq', 'neq', 'in', 'not_in'],
   number: ['eq', 'neq', 'lt', 'lte', 'gt', 'gte'],
-  date: ['lt', 'lte', 'gt', 'gte'],
-  text: ['contains'],
+  date: ['eq', 'neq', 'lt', 'lte', 'gt', 'gte'],
+  text: ['eq', 'neq', 'contains', 'not_contains', 'starts_with', 'not_starts_with'],
   boolean: ['eq'],
 }
 
-/** Операторы поля: по типу, у пустого поля — ещё «пусто» и «не пусто». */
+/** Операторы поля: по типу и свои, у пустого поля — ещё «пусто» и «не пусто». */
 export function operatorsOf(spec: FilterFieldSpec): readonly FilterOperator[] {
-  const base = OPERATORS_BY_TYPE[spec.type]
+  const base = [...OPERATORS_BY_TYPE[spec.type], ...(spec.extra ?? [])]
   return spec.nullable ? [...base, 'empty', 'not_empty'] : base
 }
 
@@ -103,20 +130,35 @@ export type NextTaskState = (typeof NEXT_TASK_STATES)[number]
 export const FILTER_FIELDS = {
   deals: {
     pipeline: { type: 'id' },
-    stage: { type: 'id' },
+    stage: { type: 'id', extra: ['first_in_pipeline'] },
+    /** Условие на статус снимает умолчание «только открытые» (см. начало файла). */
     status: { type: 'enum', values: ['open', 'won', 'lost'] },
-    /** Ответственный; пусто — общая очередь («без відповідального»). */
+    /**
+     * Ответственный; пусто — общая очередь («без відповідального»). Вкладка «Власники» выбирает
+     * команду условием `owner in_team <команда>`.
+     */
     owner: { type: 'user', nullable: true },
+    /** Автор сделки; пусто — создана не пользователем (импорт, приём заявок). */
+    createdBy: { type: 'user', nullable: true },
     amount: { type: 'number' },
     currency: { type: 'enum', values: ['EUR', 'UAH', 'USD'] },
+    /** Название обязательно: «пусто» у него нет. */
     title: { type: 'text' },
     organization: { type: 'id', nullable: true },
+    /** Основной контакт сделки (есть всегда). */
+    contact: { type: 'id' },
     createdAt: { type: 'date' },
+    /** «Час оновлення». */
+    updatedAt: { type: 'date' },
     stageChangedAt: { type: 'date' },
     wonAt: { type: 'date', nullable: true },
     lostAt: { type: 'date', nullable: true },
+    /** Ожидаемая дата закрытия — день без времени: сравнивается полночью в поясе проекта. */
+    expectedCloseDate: { type: 'date', nullable: true },
+    /** Когда сделка ушла в архив; условие на него, как и на `archived`, показывает архивные. */
+    archivedAt: { type: 'date', nullable: true },
     lostReason: { type: 'id', nullable: true },
-    /** Архив; без условия на него архивные сделки скрыты. */
+    /** Архив; без условия на него (или на `archivedAt`) архивные сделки скрыты. */
     archived: { type: 'boolean' },
     /** Состояние метки следующей задачи; у выигранной и проигранной сделки его нет. */
     nextTask: { type: 'enum', values: NEXT_TASK_STATES },
@@ -125,7 +167,7 @@ export const FILTER_FIELDS = {
     name: { type: 'text' },
     language: { type: 'enum', values: ['uk', 'ru'], nullable: true },
     organization: { type: 'id', nullable: true },
-    possibleDuplicate: { type: 'boolean' },
+    possibleDuplicate: { type: 'boolean', extra: ['neq'] },
     createdBy: { type: 'user', nullable: true },
     createdAt: { type: 'date' },
     updatedAt: { type: 'date' },
@@ -309,6 +351,13 @@ export function parseFilter(
     if (VALUELESS_OPERATORS.includes(operator)) {
       if (value.value !== undefined) return fail(`${path}.value`, 'у оператора нет значения')
       return { field, op: operator }
+    }
+    if (operator === 'in_team') {
+      // Значение — id команды, а не пользователя: «я» и чужие строки не годятся.
+      const team = readScalar({ type: 'id' }, value.value)
+      return typeof team === 'string'
+        ? { field, op: operator, value: team }
+        : fail(`${path}.value`, 'ожидается id команды')
     }
     if (operator === 'in' || operator === 'not_in') {
       const list = value.value

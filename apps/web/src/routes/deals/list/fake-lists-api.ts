@@ -248,6 +248,28 @@ export function matchesFilter(
       return String(value ?? '')
         .toLowerCase()
         .includes(String(target).toLowerCase())
+    // «Не …» у текста пропускают пустые значения, как на сервере (crm-filters/02).
+    case 'not_contains':
+      return (
+        value !== null &&
+        value !== undefined &&
+        !String(value).toLowerCase().includes(String(target).toLowerCase())
+      )
+    case 'starts_with':
+      return String(value ?? '')
+        .toLowerCase()
+        .startsWith(String(target).toLowerCase())
+    case 'not_starts_with':
+      return (
+        value !== null &&
+        value !== undefined &&
+        !String(value).toLowerCase().startsWith(String(target).toLowerCase())
+      )
+    // Команд, порядка этапов и периодов «з — по» подставной клиент не знает.
+    case 'includes':
+    case 'in_team':
+    case 'first_in_pipeline':
+      return false
     case 'empty':
       return value === null || value === undefined
     case 'not_empty':

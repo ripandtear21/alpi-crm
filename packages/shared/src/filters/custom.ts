@@ -71,28 +71,60 @@ export function customFieldKey(id: string, part?: DateRangePart): string {
 }
 
 const TEXT_TYPES: readonly FieldType[] = ['text', 'long_text', 'phone', 'email', 'url', 'address']
+
+/** Текстовый тип: операторы текста, сравнение без учёта регистра. */
+export function isCustomTextType(type: FieldType): boolean {
+  return TEXT_TYPES.includes(type)
+}
 const ORDERED_TYPES: readonly FieldType[] = ['number', 'money', 'date', 'time']
 
+const TEXT_OPERATORS: readonly FilterOperator[] = [
+  'eq',
+  'neq',
+  'contains',
+  'not_contains',
+  'starts_with',
+  'not_starts_with',
+  'empty',
+  'not_empty',
+]
+/** Число, деньги, дата, время, начало и конец интервала дат. */
+const ORDERED_OPERATORS: readonly FilterOperator[] = [
+  'eq',
+  'neq',
+  'lt',
+  'lte',
+  'gt',
+  'gte',
+  'between',
+  'empty',
+  'not_empty',
+]
+
 /**
- * Операторы пользовательского поля (тикет 07, таблица операций): текст — содержит, равно,
- * пусто, не пусто; число, деньги, дата, время — =, <, >, между, пусто, не пусто; начало и конец
- * интервала дат — <, >, между, пусто; варианты — любой из, ни один из, пусто, не пусто; да/нет —
- * да, нет, пусто; пользователь — я (eq «me»), любой из, пусто, не пусто. Интервал дат без части
- * и часть у другого типа — без операторов.
+ * Операторы пользовательского поля — те же, что у системного поля того же типа (тикет
+ * crm-filters/02, таблица spec.md «Операторы по типам полей»), «пусто» и «не пусто» — у всех
+ * типов. Текст — =, ≠, содержит, не содержит, начинается с, не начинается с; число, деньги,
+ * дата, время — =, ≠, <, ≤, >, ≥, между; интервал дат целиком — включает (дата внутри), его
+ * начало и конец — операторы даты; один вариант — =, ≠, любой из, ни один из; несколько
+ * вариантов — ровно этот набор (=), не этот набор (≠), содержит все, содержит не все, любой из,
+ * ни один из; да/нет — =, ≠; пользователь — = (в том числе «я»), ≠, любой из, ни один из,
+ * належить команді. Часть у другого типа — без операторов.
  */
 export function customOperators(type: FieldType, part?: DateRangePart): readonly FilterOperator[] {
-  if (type === 'date_range') return part ? ['lt', 'gt', 'between', 'empty'] : []
+  if (type === 'date_range') return part ? ORDERED_OPERATORS : ['includes', 'empty', 'not_empty']
   if (part) return []
-  if (TEXT_TYPES.includes(type)) return ['contains', 'eq', 'empty', 'not_empty']
-  if (ORDERED_TYPES.includes(type)) return ['eq', 'lt', 'gt', 'between', 'empty', 'not_empty']
+  if (TEXT_TYPES.includes(type)) return TEXT_OPERATORS
+  if (ORDERED_TYPES.includes(type)) return ORDERED_OPERATORS
   switch (type) {
     case 'single_option':
+      return ['eq', 'neq', 'in', 'not_in', 'empty', 'not_empty']
     case 'multi_option':
-      return ['in', 'not_in', 'empty', 'not_empty']
+      return ['eq', 'neq', 'contains', 'not_contains', 'in', 'not_in', 'empty', 'not_empty']
     case 'boolean':
-      return ['eq', 'empty']
+      return ['eq', 'neq', 'empty', 'not_empty']
     case 'user':
-      return ['eq', 'in', 'empty', 'not_empty']
+      return ['eq', 'neq', 'in', 'not_in', 'in_team', 'empty', 'not_empty']
     default:
       return []
   }
@@ -123,9 +155,11 @@ function readCustomScalar(
     if (typeof value !== 'string') return null
     const text = value.trim()
     if (text === '' || text.length > FILTER_LIMITS.text) return null
-    // «Равно» сравнивает приведённые значения (тикет 02): телефон — E.164, email — нижний регистр.
-    if (op === 'eq' && type === 'phone') return normalizePhone(text)
-    if (op === 'eq' && type === 'email') return normalizeEmail(text)
+    // «Равно» и «не равно» сравнивают приведённые значения (тикет crm-fields/02): телефон —
+    // E.164, email — нижний регистр.
+    const exact = op === 'eq' || op === 'neq'
+    if (exact && type === 'phone') return normalizePhone(text)
+    if (exact && type === 'email') return normalizeEmail(text)
     return text
   }
   switch (type) {
@@ -157,20 +191,33 @@ export type CustomValueRead =
   | { ok: true; value?: string | number | boolean | readonly string[] | readonly number[] }
   | { ok: false; message: string }
 
+/** Операторы «несколько вариантов», у которых значение — набор вариантов. */
+const OPTION_SET_OPERATORS: readonly FilterOperator[] = ['eq', 'neq', 'contains', 'not_contains']
+
 /**
  * Значение условия по пользовательскому полю (оператор уже проверен customOperators):
- * у empty / not_empty значения нет; in / not_in — непустой список без повторов; between —
- * пара [от, до], от ≤ до; остальное — одно значение.
+ * у empty / not_empty значения нет; in / not_in и у «несколько вариантов» eq / neq / contains /
+ * not_contains — непустой список без повторов; between — пара [от, до], от ≤ до; in_team — id
+ * команды; includes — дата; остальное — одно значение.
  */
 export function readCustomValue(
   type: FieldType,
   op: FilterOperator,
   value: unknown,
 ): CustomValueRead {
-  if (op === 'empty' || op === 'not_empty') {
+  if (op === 'empty' || op === 'not_empty' || op === 'first_in_pipeline') {
     return value === undefined ? { ok: true } : { ok: false, message: 'у оператора нет значения' }
   }
-  if (op === 'in' || op === 'not_in') {
+  if (op === 'in_team') {
+    return typeof value === 'string' && UUID.test(value)
+      ? { ok: true, value: value.toLowerCase() }
+      : { ok: false, message: 'ожидается id команды' }
+  }
+  if (op === 'includes') {
+    return isDate(value) ? { ok: true, value } : { ok: false, message: 'ожидается дата' }
+  }
+  const optionSet = type === 'multi_option' && OPTION_SET_OPERATORS.includes(op)
+  if (op === 'in' || op === 'not_in' || optionSet) {
     if (!Array.isArray(value) || value.length === 0 || value.length > FILTER_LIMITS.listValues) {
       return { ok: false, message: 'ожидается непустой список значений' }
     }

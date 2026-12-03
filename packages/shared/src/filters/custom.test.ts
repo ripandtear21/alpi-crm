@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest'
+import { FIELD_TYPES, type FieldType } from '../fields/index.ts'
 import { customOperators, customSortable, parseCustomRef } from './custom.ts'
-import { parseColumns, parseFilter, parseSort, withoutUnavailable } from './index.ts'
+import {
+  FILTER_OPERATORS,
+  type FilterOperator,
+  parseColumns,
+  parseFilter,
+  parseSort,
+  withoutUnavailable,
+} from './index.ts'
 
 // Условия, сортировка и колонки по пользовательским полям (тикет crm-fields/07): разбор без
 // базы. Поиск по базе — apps/api/src/filters/custom-fields.test.ts.
@@ -26,11 +34,183 @@ describe('ссылка на пользовательское поле', () => {
 
   it('операторы по типу поля', () => {
     expect(customOperators('number')).toContain('between')
-    expect(customOperators('date_range')).toEqual([])
-    expect(customOperators('date_range', 'start')).toEqual(['lt', 'gt', 'between', 'empty'])
-    expect(customOperators('multi_option')).toEqual(['in', 'not_in', 'empty', 'not_empty'])
+    expect(customOperators('date_range', 'start')).toContain('between')
     expect(customSortable('multi_option')).toBe(false)
     expect(customSortable('money')).toBe(true)
+  })
+})
+
+// Таблица spec.md «Операторы по типам полей» (тикет crm-filters/02): у пользовательских полей те же
+// операторы, что у системных того же типа; «пусто» и «не пусто» — у всех 15 типов.
+const TEXT_OPS = [
+  'eq',
+  'neq',
+  'contains',
+  'not_contains',
+  'starts_with',
+  'not_starts_with',
+  'empty',
+  'not_empty',
+] as const
+const ORDERED_OPS = [
+  'eq',
+  'neq',
+  'lt',
+  'lte',
+  'gt',
+  'gte',
+  'between',
+  'empty',
+  'not_empty',
+] as const
+const EXPECTED_CUSTOM: Record<FieldType, readonly FilterOperator[]> = {
+  text: TEXT_OPS,
+  long_text: TEXT_OPS,
+  phone: TEXT_OPS,
+  email: TEXT_OPS,
+  url: TEXT_OPS,
+  address: TEXT_OPS,
+  number: ORDERED_OPS,
+  money: ORDERED_OPS,
+  date: ORDERED_OPS,
+  time: ORDERED_OPS,
+  // Поле целиком; у начала и конца — операторы даты (ниже).
+  date_range: ['includes', 'empty', 'not_empty'],
+  single_option: ['eq', 'neq', 'in', 'not_in', 'empty', 'not_empty'],
+  multi_option: ['eq', 'neq', 'contains', 'not_contains', 'in', 'not_in', 'empty', 'not_empty'],
+  boolean: ['eq', 'neq', 'empty', 'not_empty'],
+  user: ['eq', 'neq', 'in', 'not_in', 'in_team', 'empty', 'not_empty'],
+}
+
+const TEAM = '66666666-6666-4666-8666-666666666666'
+const OTHER = '77777777-7777-4777-8777-777777777777'
+
+/** Годное значение условия по полю `type` с оператором `op`; undefined — без значения. */
+function customSample(type: FieldType, op: FilterOperator): unknown {
+  if (op === 'empty' || op === 'not_empty' || op === 'first_in_pipeline') return undefined
+  if (op === 'in_team') return TEAM
+  if (op === 'includes') return '2026-03-01'
+  const one = (() => {
+    switch (type) {
+      case 'number':
+      case 'money':
+        return 10
+      case 'date':
+      case 'date_range':
+        return '2026-03-01'
+      case 'time':
+        return '10:30'
+      case 'single_option':
+      case 'multi_option':
+        return OPTION
+      case 'boolean':
+        return true
+      case 'user':
+        return 'user-1'
+      case 'phone':
+        return '+380501112233'
+      case 'email':
+        return 'a@example.com'
+      default:
+        return 'Київ'
+    }
+  })()
+  if (op === 'between') return typeof one === 'number' ? [1, 2] : [one, one]
+  if (op === 'in' || op === 'not_in') return [one]
+  // «Несколько вариантов»: «є», «не є», «містить», «не містить» — набор вариантов.
+  if (type === 'multi_option') return [one]
+  return one
+}
+
+const sortedOps = (ops: readonly string[]) => [...ops].sort()
+
+describe('операторы пользовательских полей по таблице spec.md', () => {
+  it('ровно операторы своего типа у всех 15 типов; у начала и конца интервала — операторы даты', () => {
+    expect(sortedOps(Object.keys(EXPECTED_CUSTOM))).toEqual(sortedOps(FIELD_TYPES))
+    for (const type of FIELD_TYPES) {
+      expect(sortedOps(customOperators(type)), type).toEqual(sortedOps(EXPECTED_CUSTOM[type]))
+      expect(customOperators(type), type).toEqual(expect.arrayContaining(['empty', 'not_empty']))
+    }
+    for (const part of ['start', 'end'] as const) {
+      expect(sortedOps(customOperators('date_range', part)), part).toEqual(sortedOps(ORDERED_OPS))
+      expect(customOperators('date', part), `date.${part}`).toEqual([])
+    }
+  })
+
+  it('parseFilter принимает оператор только у своих типов', () => {
+    for (const type of FIELD_TYPES) {
+      const field = { id: '88888888-8888-4888-8888-888888888888', code: 'f', type }
+      const parts = type === 'date_range' ? [undefined, 'start', 'end'] : [undefined]
+      for (const part of parts) {
+        const ref = part ? `custom.${field.id}.${part}` : `custom.${field.id}`
+        const allowed = part ? ORDERED_OPS : EXPECTED_CUSTOM[type]
+        for (const op of FILTER_OPERATORS) {
+          const value = customSample(part ? 'date' : type, op)
+          const condition = value === undefined ? { field: ref, op } : { field: ref, op, value }
+          const parsed = parseFilter('deals', { and: [condition] }, [field])
+          const label = `${type}${part ? `.${part}` : ''} ${op}`
+          if ((allowed as readonly string[]).includes(op)) {
+            expect(parsed.ok, `${label}: ${JSON.stringify(parsed)}`).toBe(true)
+          } else {
+            expect(parsed, label).toMatchObject({ ok: false, error: { path: '.and.0.op' } })
+          }
+        }
+      }
+    }
+  })
+
+  it('значения новых операторов', () => {
+    const one = {
+      id: '99999999-9999-4999-8999-999999999999',
+      code: 'one',
+      type: 'single_option',
+    } as const
+    const who = { id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', code: 'who', type: 'user' } as const
+    const txt = { id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', code: 'txt', type: 'text' } as const
+    const catalog = [...CATALOG, one, who, txt]
+    const parse = (condition: Record<string, unknown>) =>
+      parseFilter('deals', { and: [condition] }, catalog)
+
+    // «Несколько вариантов»: набор вариантов без повторов, в нижнем регистре.
+    expect(
+      parse({ field: 'custom.many', op: 'eq', value: [OPTION.toUpperCase(), OPTION, OTHER] }),
+    ).toEqual({
+      ok: true,
+      filter: { and: [{ field: `custom.${MANY.id}`, op: 'eq', value: [OPTION, OTHER] }] },
+    })
+    for (const op of ['eq', 'neq', 'contains', 'not_contains']) {
+      expect(parse({ field: 'custom.many', op, value: [] }), op).toMatchObject({ ok: false })
+      expect(parse({ field: 'custom.many', op, value: OPTION }), op).toMatchObject({ ok: false })
+      expect(parse({ field: 'custom.many', op, value: ['не-uuid'] }), op).toMatchObject({
+        ok: false,
+      })
+    }
+    // «Один вариант»: «є» и «не є» — один вариант.
+    expect(parse({ field: 'custom.one', op: 'neq', value: OPTION })).toMatchObject({ ok: true })
+    expect(parse({ field: 'custom.one', op: 'eq', value: [OPTION] })).toMatchObject({ ok: false })
+    // «Належить команді» — id команды; «я» и не uuid — ошибка.
+    expect(parse({ field: 'custom.who', op: 'in_team', value: TEAM.toUpperCase() })).toEqual({
+      ok: true,
+      filter: { and: [{ field: `custom.${who.id}`, op: 'in_team', value: TEAM }] },
+    })
+    expect(parse({ field: 'custom.who', op: 'in_team', value: 'me' })).toMatchObject({ ok: false })
+    // «Включає» — дата; у начала и конца интервала его нет.
+    expect(parse({ field: 'custom.rng', op: 'includes', value: '2026-02-30' })).toMatchObject({
+      ok: false,
+    })
+    expect(parse({ field: 'custom.rng.start', op: 'includes', value: '2026-02-01' })).toMatchObject(
+      { ok: false, error: { path: '.and.0.op' } },
+    )
+    // Телефон: «не дорівнює» сравнивает приведённое значение, как «дорівнює».
+    expect(parse({ field: 'custom.ph', op: 'neq', value: '050 111 22 33' })).toEqual({
+      ok: true,
+      filter: { and: [{ field: `custom.${PH.id}`, op: 'neq', value: '+380501112233' }] },
+    })
+    // Текст: % и _ — обычные символы, значение не меняется.
+    expect(parse({ field: 'custom.txt', op: 'not_starts_with', value: ' 50%_ ' })).toEqual({
+      ok: true,
+      filter: { and: [{ field: `custom.${txt.id}`, op: 'not_starts_with', value: '50%_' }] },
+    })
   })
 })
 

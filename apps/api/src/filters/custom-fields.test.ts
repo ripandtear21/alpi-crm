@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { withProject } from '@alpi/db'
 import {
+  FIELD_TYPES,
   type FieldDefinitionSummary,
   type FieldGroupSummary,
   type FilterGroup,
@@ -46,6 +47,8 @@ describe('пользовательские поля в списках и фил�
   let options: string[]
   /** Сделки D1…D5 по порядку. */
   let deals: string[]
+  /** Команда, в которой состоит manager. */
+  let teamId: string
   let counter = 0
 
   const api =
@@ -173,8 +176,11 @@ describe('пользовательские поля в списках и фил�
     )
     const types: [string, string, Record<string, unknown>?][] = [
       ['txt', 'text'],
+      ['longtxt', 'long_text'],
       ['ph', 'phone'],
       ['em', 'email'],
+      ['site', 'url'],
+      ['addr', 'address'],
       ['num', 'number'],
       ['money', 'money'],
       ['dt', 'date'],
@@ -204,8 +210,11 @@ describe('пользовательские поля в списках и фил�
       [
         {
           txt: 'Київ центр',
+          longtxt: 'Довгий опис угоди',
           ph: '+380501112233',
           em: 'a@example.com',
+          site: 'https://example.com/a',
+          addr: 'Київ, Хрещатик 1',
           num: 5,
           money: { amount: 100, currency: 'UAH' },
           dt: '2026-01-10',
@@ -220,6 +229,7 @@ describe('пользовательские поля в списках и фил�
         {
           txt: 'Львів',
           ph: '+380671234567',
+          addr: 'Львів, Ринок 2',
           num: -3,
           money: { amount: 500, currency: 'EUR' },
           dt: '2026-03-01',
@@ -245,6 +255,21 @@ describe('пользовательские поля в списках и фил�
       ['Альфа', 'Бета', 'Гама', 'Дельта', 'Епсилон'],
     )
     void o3
+    // Команда менеджера: условие «належить команді» у поля «пользователь».
+    teamId = await h.owner.transaction().execute(async (trx) => {
+      const team = await trx
+        .insertInto('team')
+        .values({ project_id: projectA, name: 'Команда полів', lead_user_id: manager.id })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      await trx
+        .updateTable('project_member')
+        .set({ team_id: team.id })
+        .where('project_id', '=', projectA)
+        .where('user_id', '=', manager.id)
+        .execute()
+      return team.id
+    })
     // Роль «Обмежена»: группа «Таємна» скрыта, выгрузка разрешена.
     const role = await json<RoleSummary>(
       await admin.api('POST', '/roles', {
@@ -357,7 +382,148 @@ describe('пользовательские поля в списках и фил�
       ],
       ['пользователь: пусто', { field: 'custom.who', op: 'empty' }, [3, 4, 5]],
       ['пользователь: не пусто', { field: 'custom.who', op: 'not_empty' }, [1, 2]],
+      ...languageCases(),
     ]
+  }
+
+  /**
+   * Операторы тикета crm-filters/02 (таблица spec.md «Операторы по типам полей»). «Не …» у текста
+   * пропускают пустые значения; у остальных типов «не …» пустые значения включают, как прежние
+   * «ни один из» и системное «не дорівнює».
+   */
+  function languageCases(): [string, FilterNode, number[]][] {
+    const [o1] = options
+    const [m1, m2, m3] = (field.many?.options ?? []).map((o) => o.id)
+    return [
+      ['текст дорівнює без регістру', { field: 'custom.txt', op: 'eq', value: 'львів' }, [2]],
+      ['текст не дорівнює', { field: 'custom.txt', op: 'neq', value: 'ЛЬВІВ' }, [1, 3]],
+      ['текст не містить', { field: 'custom.txt', op: 'not_contains', value: 'київ' }, [2, 3]],
+      ['текст починається з', { field: 'custom.txt', op: 'starts_with', value: 'Ки' }, [1]],
+      [
+        'текст не починається з',
+        { field: 'custom.txt', op: 'not_starts_with', value: 'ки' },
+        [2, 3],
+      ],
+      ['адреса не містить', { field: 'custom.addr', op: 'not_contains', value: 'київ' }, [2]],
+      ['url починається з', { field: 'custom.site', op: 'starts_with', value: 'https://' }, [1]],
+      ['довгий текст містить', { field: 'custom.longtxt', op: 'contains', value: 'опис' }, [1]],
+      ['телефон не дорівнює', { field: 'custom.ph', op: 'neq', value: '050 111 22 33' }, [2]],
+      ['число ≠', { field: 'custom.num', op: 'neq', value: 5 }, [2, 3, 4, 5]],
+      ['число ≤', { field: 'custom.num', op: 'lte', value: 5 }, [1, 2]],
+      ['число ≥', { field: 'custom.num', op: 'gte', value: 10.5 }, [3, 4]],
+      ['деньги ≠', { field: 'custom.money', op: 'neq', value: 500 }, [1, 3, 4, 5]],
+      ['деньги ≥', { field: 'custom.money', op: 'gte', value: 500 }, [2, 3]],
+      ['дата ≠', { field: 'custom.dt', op: 'neq', value: '2026-03-01' }, [1, 3, 4, 5]],
+      ['дата ≤', { field: 'custom.dt', op: 'lte', value: '2026-03-01' }, [1, 2]],
+      ['дата ≥', { field: 'custom.dt', op: 'gte', value: '2026-03-01' }, [2, 3]],
+      ['время ≥', { field: 'custom.tm', op: 'gte', value: '13:30' }, [2, 3]],
+      [
+        'интервал: починається в',
+        { field: 'custom.rng.start', op: 'eq', value: '2026-02-10' },
+        [2],
+      ],
+      [
+        'интервал: починається не в',
+        { field: 'custom.rng.start', op: 'neq', value: '2026-02-10' },
+        [1, 3, 4, 5],
+      ],
+      [
+        'интервал: починається точно або до',
+        { field: 'custom.rng.start', op: 'lte', value: '2026-02-10' },
+        [1, 2],
+      ],
+      [
+        'интервал: починається після',
+        { field: 'custom.rng.start', op: 'gt', value: '2026-01-01' },
+        [2],
+      ],
+      [
+        'интервал: закінчується до',
+        { field: 'custom.rng.end', op: 'lt', value: '2026-03-10' },
+        [1],
+      ],
+      [
+        'интервал: закінчується точно або після',
+        { field: 'custom.rng.end', op: 'gte', value: '2026-03-10' },
+        [2],
+      ],
+      ['интервал: кінець не пусто', { field: 'custom.rng.end', op: 'not_empty' }, [1, 2]],
+      ['интервал: включає', { field: 'custom.rng', op: 'includes', value: '2026-01-15' }, [1]],
+      ['интервал: включає край', { field: 'custom.rng', op: 'includes', value: '2026-03-10' }, [2]],
+      [
+        'интервал: включає — нікого',
+        { field: 'custom.rng', op: 'includes', value: '2026-02-05' },
+        [],
+      ],
+      ['интервал: пусто', { field: 'custom.rng', op: 'empty' }, [3, 4, 5]],
+      ['интервал: не пусто', { field: 'custom.rng', op: 'not_empty' }, [1, 2]],
+      ['один вариант: є', { field: 'custom.one', op: 'eq', value: o1 ?? '' }, [1, 3]],
+      ['один вариант: не є', { field: 'custom.one', op: 'neq', value: o1 ?? '' }, [2, 4, 5]],
+      ['несколько: є (ровно набор)', { field: 'custom.many', op: 'eq', value: [m2 ?? ''] }, [3]],
+      [
+        'несколько: є (набор в другом порядке)',
+        { field: 'custom.many', op: 'eq', value: [m2 ?? '', m1 ?? ''] },
+        [1],
+      ],
+      ['несколько: не є', { field: 'custom.many', op: 'neq', value: [m2 ?? ''] }, [1, 2, 4, 5]],
+      [
+        'несколько: містить (все указанные)',
+        { field: 'custom.many', op: 'contains', value: [m1 ?? '', m2 ?? ''] },
+        [1],
+      ],
+      [
+        'несколько: містить один',
+        { field: 'custom.many', op: 'contains', value: [m2 ?? ''] },
+        [1, 3],
+      ],
+      [
+        'несколько: не містить',
+        { field: 'custom.many', op: 'not_contains', value: [m1 ?? '', m2 ?? ''] },
+        [2, 3, 4, 5],
+      ],
+      [
+        'несколько: містить що-небудь з',
+        { field: 'custom.many', op: 'in', value: [m1 ?? '', m3 ?? ''] },
+        [1, 2],
+      ],
+      [
+        'несколько: не містить нічого з',
+        { field: 'custom.many', op: 'not_in', value: [m1 ?? '', m3 ?? ''] },
+        [3, 4, 5],
+      ],
+      ['да/нет: не так', { field: 'custom.flag', op: 'neq', value: true }, [2, 3, 4, 5]],
+      ['да/нет: не пусто', { field: 'custom.flag', op: 'not_empty' }, [1, 2]],
+      ['пользователь: не я', { field: 'custom.who', op: 'neq', value: 'me' }, [2, 3, 4, 5]],
+      [
+        'пользователь: ни один из',
+        { field: 'custom.who', op: 'not_in', value: [manager.id] },
+        [1, 3, 4, 5],
+      ],
+      [
+        'пользователь: належить команді',
+        { field: 'custom.who', op: 'in_team', value: teamId },
+        [2],
+      ],
+    ]
+  }
+
+  /** Какие сделки D1…D5 заполнили каждое поле (значения beforeAll). */
+  const FILLED: Record<string, number[]> = {
+    txt: [1, 2, 3],
+    longtxt: [1],
+    ph: [1, 2],
+    em: [1],
+    site: [1],
+    addr: [1, 2],
+    num: [1, 2, 3, 4],
+    money: [1, 2, 3],
+    dt: [1, 2, 3],
+    tm: [1, 2, 3],
+    rng: [1, 2],
+    one: [1, 2, 3],
+    many: [1, 2, 3],
+    flag: [1, 2],
+    who: [1, 2],
   }
 
   async function expectOperations() {
@@ -397,6 +563,25 @@ describe('пользовательские поля в списках и фил�
   describe('построитель запроса: таблица операций', () => {
     it('каждая строка таблицы операций находит ровно ожидаемые сделки (по `custom`, без копии)', async () => {
       await expectOperations()
+    })
+
+    it('«порожньо» и «не порожньо» — у всех 15 типов пользовательских полей', async () => {
+      const types = Object.keys(FILLED).map((code) => field[code]?.type)
+      expect([...new Set(types)].sort()).toEqual([...FIELD_TYPES].sort())
+      for (const [code, filled] of Object.entries(FILLED)) {
+        for (const op of ['empty', 'not_empty'] as const) {
+          const filter = {
+            and: [
+              { field: 'pipeline', op: 'eq', value: pipeline },
+              { field: `custom.${code}`, op },
+            ],
+          }
+          const found = (await ids(admin, `filter=${q(filter)}`)).sort()
+          const expected =
+            op === 'not_empty' ? filled : [1, 2, 3, 4, 5].filter((n) => !filled.includes(n))
+          expect({ code, op, found }).toEqual({ code, op, found: D(...expected).sort() })
+        }
+      }
     })
 
     it('группы И/ИЛИ с системными и пользовательскими полями вместе', async () => {
@@ -446,6 +631,9 @@ describe('пользовательские поля в списках и фил�
                 { field: `custom.${field.txt?.id}`, op: 'contains', value: injected },
                 { field: `custom.${field.txt?.id}`, op: 'eq', value: injected },
                 { field: `custom.${field.num?.id}`, op: 'between', value: [1, 4242.5] },
+                { field: `custom.${field.txt?.id}`, op: 'not_starts_with', value: injected },
+                { field: `custom.${field.who?.id}`, op: 'in_team', value: randomUUID() },
+                { field: `custom.${field.rng?.id}`, op: 'includes', value: '2026-04-24' },
               ],
             },
             { actorId: 'me-id', custom: catalog },
@@ -455,7 +643,10 @@ describe('пользовательские поля в списках и фил�
       expect(compiled.sql).not.toContain('drop table')
       expect(compiled.sql).not.toContain('txt')
       expect(compiled.sql).not.toContain('4242')
+      expect(compiled.sql).not.toContain('2026-04-24')
       expect(compiled.parameters).toContain(injected)
+      expect(compiled.parameters).toContain(`${injected}%`)
+      expect(compiled.parameters).toContain('2026-04-24')
       expect(compiled.parameters).toContain('txt')
     })
 
@@ -610,11 +801,11 @@ describe('пользовательские поля в списках и фил�
       // Пустое поле карточки в ответе не приходит.
       expect(byId.get(D(3)[0] ?? '')).toEqual({ txt: 'Одеса' })
       expect(byId.get(D(5)[0] ?? '')).toEqual({})
-      // Без выбора канбана список отдаёт все видимые поля.
+      // Без выбора канбана список отдаёт все видимые поля: у D1 заполнены все 15 типов и «Таємна».
       const list = await json<DealsPage>(
         await api(admin)('GET', `/deals?status=any&pipeline=${pipeline}`),
       )
-      expect(Object.keys(list.data.find((i) => i.id === D(1)[0])?.custom ?? {}).length).toBe(13)
+      expect(Object.keys(list.data.find((i) => i.id === D(1)[0])?.custom ?? {}).length).toBe(16)
       // view=kanban без воронки — 400; менеджер настройки не меняет — 403.
       expect((await api(manager)('GET', '/deals?view=kanban')).status).toBe(400)
       expect(
