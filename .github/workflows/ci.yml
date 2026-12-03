@@ -55,6 +55,33 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
 
+  # ВРЕМЕННО (crm-filters/26): 5 отдельных процессов Vitest на задание, 4 задания на файл — 20 прогонов.
+  repeats:
+    name: repeats ${{ matrix.file }} ${{ matrix.chunk }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        file: [packages/db/src/project-isolation.test.ts, apps/api/src/webhook-endpoints/catch-up.test.ts]
+        chunk: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: 5 прогонов отдельными процессами
+        run: |
+          set -o pipefail
+          for i in 1 2 3 4 5; do
+            echo "=== прогон $i, ${{ matrix.file }}"
+            pnpm vitest run ${{ matrix.file }} 2>&1 | tee run.log
+            if grep -qiE 'unhandled error|deadlock detected|57P01|40P01' run.log; then echo "НАЙДЕНО в прогоне $i"; exit 1; fi
+          done
+
   # Vitest шардами: Vitest сортирует файлы всех проектов (apps/*, packages/*) по хэшу пути и
   # отдаёт шарду его часть общего списка. Число шардов — длина списка shard
   # (strategy.job-total), выбрано по замеру в тикете crm-filters/25.
