@@ -24,9 +24,14 @@ permissions:
 
 jobs:
   verify:
-    name: verify и build
+    name: repeats ${{ matrix.file }} ${{ matrix.chunk }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        file: [packages/db/src/project-isolation.test.ts, apps/api/src/webhook-endpoints/catch-up.test.ts]
+        chunk: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v5
       # Версию pnpm берёт из поля packageManager корневого package.json.
@@ -39,8 +44,15 @@ jobs:
       - run: pnpm install --frozen-lockfile
       # Тесты с базой поднимают настоящий PostgreSQL через embedded-postgres;
       # раннер работает не от root, поэтому initdb запускается.
-      - run: pnpm verify
-      - run: pnpm build
+      # ВРЕМЕННО (crm-filters/26): 5 отдельных процессов Vitest на задание, 4 задания на файл — 20 прогонов.
+      - name: 5 прогонов отдельными процессами
+        run: |
+          set -o pipefail
+          for i in 1 2 3 4 5; do
+            echo "=== прогон $i, ${{ matrix.file }}"
+            pnpm vitest run ${{ matrix.file }} 2>&1 | tee run.log
+            if grep -qiE 'unhandled error|deadlock detected|57P01|40P01' run.log; then echo "НАЙДЕНО в прогоне $i"; exit 1; fi
+          done
 
   # Сценарий приёмки владельца в браузере (тикет crm-deals/16): своя база embedded PostgreSQL,
   # данные pnpm seed, API и собранный клиент поднимает e2e/global-setup.ts.
