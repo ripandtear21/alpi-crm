@@ -4,7 +4,7 @@ Type: task
 Status: open
 Risk: high
 Blocked by: —
-Source: решения владельца 2026-12-03 (запрос на эпик crm-filters, пункты 1, 4, 5; ответы на вопросы спецификации 2, 5, 6); .scratch/crm-filters/spec.md («Модель данных»); docs/research/pipedrive-filters.md; начинать после ручной приёмки `crm-tasks/13` (номер другого эпика в Blocked by не читается — см. spec.md, первый абзац)
+Source: решения владельца 2026-12-03 (запрос на эпик crm-filters, пункты 1, 4, 5; ответы на вопросы спецификации 2, 5, 6); .scratch/crm-filters/spec.md («Модель данных»); docs/research/pipedrive-filters.md; начинать после слияния тикетов исправления задач `crm-tasks/14` и `crm-tasks/15` (решение владельца 2026-12-03 «тикеты исправления задач перед фильтрами») (номер другого эпика в Blocked by не читается — см. spec.md, первый абзац)
 
 ## Что сделать
 

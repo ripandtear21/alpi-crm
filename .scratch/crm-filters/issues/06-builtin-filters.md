@@ -2,8 +2,8 @@
 
 Type: task
 Status: open
-Blocked by: 01, 03, 13
-Source: решения владельца 2026-12-03 (запрос на эпик crm-filters, пункт 5; ответ на вопросы спецификации 2 — условия «Застояні» и «Старші трьох місяців» как в нашем Pipedrive); .scratch/crm-filters/spec.md («Встроенные фильтры»); docs/research/pipedrive-filters.md («„Застоявшиеся“ и „Старше трёх месяцев“»); docs/product/critic/crm-filters-2026-12-03.md (возражение 1 — триггер на project)
+Blocked by: 01, 03, 13, 21
+Source: решения владельца 2026-12-03 (запрос на эпик crm-filters, пункт 5; ответ на вопросы спецификации 2 — условия «Застояні» и «Старші трьох місяців» как в нашем Pipedrive); .scratch/crm-filters/spec.md («Встроенные фильтры»); docs/research/pipedrive-filters.md («„Застоявшиеся“ и „Старше трёх месяцев“»); docs/product/critic/crm-filters-2026-12-03.md (возражение 1 — триггер на project); после 21 — «Застояні» считает «Час оновлення», который обновляют заметка, файл и выполненная задача (spec.md, ответ 8)
 
 ## Что сделать
 
