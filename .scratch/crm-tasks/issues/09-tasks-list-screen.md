@@ -1,7 +1,8 @@
 # Экран «Задачі»: список с фильтрами, колонки, массовые «виконано» и «передати»
 
 Type: task
-Status: claimed 2026-12-03T06:03Z
+Status: done 2026-12-03T06:49Z
+PR: #119
 Branch: crm-tasks/09
 Blocked by: 04, 05, 11
 Source: .scratch/crm-build/issues/09-tasks-epic-scope.md (Ответы владельца (2026-12-02), пункты 8, 9, 12); .scratch/crm-tasks/spec.md («Решено без владельца — подтвердить»); docs/research/our-pipedrive.md (раздел 3)
@@ -26,18 +27,31 @@ Source: .scratch/crm-build/issues/09-tasks-epic-scope.md (Ответы влад�
 
 - [ ] Тест быстрых фильтров на фиксированной дате «сегодня» (в часовом поясе проекта, неделя с понедельника): каждый отдаёт ровно свои задачи; задача на несколько дней попадает в каждый день периода.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/tasks/list-period.test.ts` exit 0 · mac - · 81385a6
+  - evidence: review pass · PR #119 · - - · bfa659df77bbd8e453f5b11b3f3f8985ac9d9410
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47050553908 · ci - · bfa659df77bbd8e453f5b11b3f3f8985ac9d9410
 - [ ] Тест колонок: скрытая колонка остаётся скрытой после перезагрузки страницы.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/tasks/tasks-page.test.tsx` exit 0 · mac - · 81385a6
+  - evidence: review pass · PR #119 · - - · bfa659df77bbd8e453f5b11b3f3f8985ac9d9410
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47050553908 · ci - · bfa659df77bbd8e453f5b11b3f3f8985ac9d9410
 - [ ] Тест API массовых действий: «виконано» и «передати» меняют все выбранные, пишут историю и события по каждой; задача вне охвата записи — `403`, ни одна не изменена; больше 500 — `400`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/tasks/bulk.test.ts` exit 0 · mac - · 81385a6
+  - evidence: review pass · PR #119 · - - · bfa659df77bbd8e453f5b11b3f3f8985ac9d9410
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47050553908 · ci - · bfa659df77bbd8e453f5b11b3f3f8985ac9d9410
 - [ ] Тест: «Передати» трёх задач — у нового ответственного одно уведомление «вам передали 3 задачі».
   - evidence: test-run pass · `pnpm vitest run apps/api/src/tasks/bulk.test.ts` exit 0 · mac - · 81385a6
+  - evidence: review pass · PR #119 · - - · bfa659df77bbd8e453f5b11b3f3f8985ac9d9410
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47050553908 · ci - · bfa659df77bbd8e453f5b11b3f3f8985ac9d9410
 - [ ] Тест красный на мутанте: если массовое действие не проверяет охват записи, тест `403` падает (проверено один раз, результат в «Результат»).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/tasks/bulk.test.ts` exit 1 with taskWritePredicate removed, exit 0 restored · mac - · 81385a6
+  - evidence: review pass · PR #119 · - - · bfa659df77bbd8e453f5b11b3f3f8985ac9d9410
 - [ ] Тест экрана: выбор задач, «Виконано», «Передати».
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/tasks/tasks-page.test.tsx` exit 0 · mac - · 81385a6
+  - evidence: review pass · PR #119 · - - · bfa659df77bbd8e453f5b11b3f3f8985ac9d9410
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47050553908 · ci - · bfa659df77bbd8e453f5b11b3f3f8985ac9d9410
 - [ ] `pnpm verify` зелёный.
   - evidence: test-run pass · `pnpm verify` exit 0 · mac - · 81385a6
+  - evidence: review pass · PR #119 · - - · bfa659df77bbd8e453f5b11b3f3f8985ac9d9410
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47050553908 · ci - · bfa659df77bbd8e453f5b11b3f3f8985ac9d9410
 
 Проверка: линза безопасности (`security`) — массовые действия и охват.
 
