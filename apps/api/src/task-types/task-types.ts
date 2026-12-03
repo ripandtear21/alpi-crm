@@ -259,11 +259,8 @@ export function taskTypesRoutes() {
       200,
     )
   })
-  return (
-    app
-      .post('/', requirePermission('pipelines', 'create'), createType)
-      // /order — до /:id по смыслу: перестановка — не изменение типа с id «order».
-      .put('/order', requirePermission('pipelines', 'edit'), reorderTypes)
-      .patch('/:id', requirePermission('pipelines', 'edit'), updateType)
-  )
+  return app
+    .post('/', requirePermission('pipelines', 'create'), createType)
+    .put('/order', requirePermission('pipelines', 'edit'), reorderTypes)
+    .patch('/:id', requirePermission('pipelines', 'edit'), updateType)
 }
