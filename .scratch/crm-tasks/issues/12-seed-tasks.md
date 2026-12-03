@@ -25,9 +25,21 @@ Source: .scratch/crm-build/map.md (Notes: в каждом эпике — тес�
 ## Done when
 
 - [ ] Тест плана: при фиксированном зерне и дате у открытых сделок есть все четыре состояния метки; выполненные задачи с результатами есть.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/seed/tasks-plan.test.ts` exit 0 · mac - · 116507a39bfbcd20c8de2eaaef0e0d64fb517ef3
 - [ ] Тест: повторный `runSeed` не дублирует задачи; `--reset` удаляет только задачи seed.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/seed/tasks-store.test.ts` exit 0 · mac - · 116507a39bfbcd20c8de2eaaef0e0d64fb517ef3
 - [ ] Тест красный на мутанте: если `--reset` удаляет задачи без пометки seed, тест «удаляет только задачи seed» падает (проверено один раз, результат в «Результат»).
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/seed/tasks-store.test.ts` on the mutant without the seed mark: exit 1 (expected 3 hand tasks, 0 left) · mac - · 116507a39bfbcd20c8de2eaaef0e0d64fb517ef3
 - [ ] `pnpm seed` на чистой базе завершается с кодом 0 (вывод приложен к отчёту).
+  - evidence: test-run pass · `pnpm seed` on a fresh embedded-postgres database exit 0; rerun exit 0; `pnpm seed --reset` exit 0 · mac - · 116507a39bfbcd20c8de2eaaef0e0d64fb517ef3
 - [ ] `pnpm verify` зелёный.
+  - evidence: test-run pass · `pnpm verify` exit 0 (132 test files, 1742 tests) · mac - · 116507a39bfbcd20c8de2eaaef0e0d64fb517ef3
 
 ## Результат
+
+- План — `apps/api/src/seed/tasks-plan.ts` (свой генератор, сдвиг зерна 14), запись — `apps/api/src/seed/tasks-store.ts`, правила `--reset` — `apps/api/src/seed/store.ts` (`resetProjects`, `hasHandMadeData`, `deleteSeedApiKeys`). Пометка задачи seed — `external_link` с видом `task`, как у сделок: новая колонка и миграция не понадобились.
+- Проект, созданный seed (`createProject` из `@alpi/db`), стартовых типов не получал — seed вставляет набор `STARTER_TASK_TYPES` сам, если в проекте нет ни одного типа.
+- `--reset`: сначала удаляются задачи seed; сделка, контакт и организация seed, к которым руками поставили задачу, остаются (как с заметкой); проект с ручной задачей или со своим типом задачи (не из стартового набора) остаётся; тестовый ключ API, которым создали или удалили задачу, остаётся.
+- Мутанты (проверено один раз, `apps/api/src/seed/tasks-store.test.ts`): `--reset` удаляет задачи проекта без условия пометки seed — тест «удаляет только задачи seed» красный (ожидалось 3 ручные задачи, осталось 0). Без защиты сделки, контакта, организации и без условия «в проекте есть задача» в `hasHandMadeData` — тоже красный, каждый.
+- `pnpm seed` на чистой базе (embedded-postgres во временной папке, полный объём): код 0, «ALPI»: задач 7639 (невыполненных 4888, выполненных 2751), «Франч»: 537 (372 и 165); повторный запуск — создано задач 0; `--reset` — «Удалено: задач 8176», проекты удалены целиком.
+- Задачи «сегодня» и «через 20 минут» считаются от времени запуска; повторный запуск в другой день их не сдвигает и новых не досоздаёт (ключи стабильны) — для свежих дат нужен `pnpm seed --reset` и заново.
