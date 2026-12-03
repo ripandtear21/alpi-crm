@@ -1,8 +1,15 @@
-import { DEFAULT_TASK_BUSY, type TaskBusy, type TaskPriority, type TaskResult } from '@alpi/shared'
+import {
+  can,
+  DEFAULT_TASK_BUSY,
+  type TaskBusy,
+  type TaskPriority,
+  type TaskResult,
+} from '@alpi/shared'
 import { OpenAPIHono } from '@hono/zod-openapi'
 import { sql } from 'kysely'
 import { diffFields, type FieldChange, recordChanges } from '../change-log/record.ts'
 import { type Ctx, fail, ok, refusalHook, refuse, typed } from '../contacts/http.ts'
+import { contactScopePredicate } from '../contacts/scope.ts'
 import { emitTaskEvent } from '../events/task-events.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { listTasks, realDate, type TaskListQuery, taskOwners } from './list.ts'
@@ -170,16 +177,30 @@ async function checkOrganization(ctx: TaskContext, id: string): Promise<Result<n
   return row ? ok(null) : refuse(404, 'ORGANIZATION_NOT_FOUND')
 }
 
-/** Люди задачи: живые контакты проекта; первый, кого нет, — 404 с его id. */
+/**
+ * Новые люди задачи: живые контакты проекта, не слитые, в охвате контактов роли — чтения и
+ * изменения, как привязка контакта к сделке (deals/deals.ts, liveContact 'bind'); без права
+ * «контакты: смотреть» — никого. Контакт вне охвата отвечает так же, как несуществующий: 404 с
+ * его id, — ответ не выдаёт, есть ли такой контакт. Строки блокируются FOR SHARE до конца
+ * транзакции: удаление контакта (FOR UPDATE) подождёт, и задача не встанет на удаляемый контакт.
+ */
 async function checkContacts(ctx: TaskContext, ids: readonly string[]): Promise<Result<null>> {
   if (ids.length === 0) return ok(null)
-  const rows = await ctx.db
-    .selectFrom('contact')
-    .select('id')
-    .where('id', 'in', [...ids])
-    .where('project_id', '=', ctx.projectId)
-    .where('deleted_at', 'is', null)
-    .execute()
+  const { read, write } = ctx.permissions.scopes.contacts
+  const rows = can(ctx.permissions, 'contacts', 'view')
+    ? await ctx.db
+        .selectFrom('contact')
+        .select('id')
+        .where('id', 'in', [...ids])
+        .where('project_id', '=', ctx.projectId)
+        .where('deleted_at', 'is', null)
+        // Слитый контакт скрыт (тикет crm-intake/01): условие охвата отсекает и его.
+        .where((eb) => contactScopePredicate(eb, read, ctx.viewer))
+        .where((eb) => contactScopePredicate(eb, write, ctx.viewer))
+        .orderBy('id')
+        .forShare()
+        .execute()
+    : []
   const found = new Set(rows.map((r) => r.id))
   const missing = ids.find((id) => !found.has(id))
   return missing === undefined ? ok(null) : refuse(404, 'CONTACT_NOT_FOUND', { contactId: missing })
@@ -250,8 +271,14 @@ async function prepare(
   let contactIds: string[] | undefined
   if (input.contactIds !== undefined) {
     const ids = normalizeIds(input.contactIds)
-    if (JSON.stringify(ids) !== JSON.stringify(before?.contact_ids ?? [])) {
-      const contacts = await checkContacts(ctx, ids)
+    const current = before?.contact_ids ?? []
+    if (JSON.stringify(ids) !== JSON.stringify(current)) {
+      // Проверяются только добавленные: уже привязанный человек, который позже ушёл из охвата
+      // роли, не мешает менять задачу (и его можно отвязать).
+      const contacts = await checkContacts(
+        ctx,
+        ids.filter((id) => !current.includes(id)),
+      )
       if (!contacts.ok) return contacts
       contactIds = ids
     }

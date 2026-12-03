@@ -37,6 +37,8 @@ describe('задачи по сессии', () => {
   let disabled: SignedInUser
   /** Охват задач «все» на чтение, охват сделок «свои»: режим filter — по задачам. */
   let watcher: SignedInUser
+  /** Охват контактов «все», но без права «контакти: бачити». */
+  let blind: SignedInUser
   let projectA: string
   let projectB: string
   let projectC: string
@@ -159,6 +161,7 @@ describe('задачи по сессии', () => {
     loner = await h.signIn()
     disabled = await h.signIn()
     watcher = await h.signIn()
+    blind = await h.signIn()
     projectA = (await h.createProject(admin, 'Задачі А')).id
     projectB = (await h.createProject(admin, 'Задачі Б')).id
     projectC = (await h.createProject(admin, 'Задачі В')).id
@@ -168,6 +171,7 @@ describe('задачи по сессии', () => {
     await h.addMember(projectA, loner.id, 'manager')
     await h.addMember(projectA, disabled.id, 'manager')
     await h.addMember(projectA, watcher.id, 'manager')
+    await h.addMember(projectA, blind.id, 'manager')
     await h.owner
       .updateTable('project_member')
       .set({ disabled_at: new Date() })
@@ -195,6 +199,7 @@ describe('задачи по сессии', () => {
         ...MANAGER.scopes,
         tasks: { read: 'all', write: 'own' },
         deals: { read: 'own', write: 'own' },
+        contacts: { read: 'all', write: 'own' },
       },
     })
     await h.owner
@@ -204,6 +209,17 @@ describe('задачи по сессии', () => {
       .where('user_id', '=', watcher.id)
       .execute()
 
+    const blindRole = await createRole(h, projectA, {
+      ...MANAGER,
+      actions: { ...MANAGER.actions, contacts: [] },
+      scopes: { ...MANAGER.scopes, contacts: { read: 'all', write: 'all' } },
+    })
+    await h.owner
+      .updateTable('project_member')
+      .set({ role_id: blindRole })
+      .where('project_id', '=', projectA)
+      .where('user_id', '=', blind.id)
+      .execute()
     typeA = await typeOf(projectA, 'Дзвінок (тест)')
     archivedTypeA = await typeOf(projectA, 'Старий тип', true)
     typeC = await typeOf(projectC, 'Зустріч (тест)')
@@ -315,6 +331,167 @@ describe('задачи по сессии', () => {
       expect(await problemOf(org)).toEqual({ code: 'ORGANIZATION_NOT_FOUND' })
       // Ответ 4xx фиксирует транзакцию запроса: проверки идут до записи, задач не прибавилось.
       expect(await taskCount()).toBe(before)
+    })
+  })
+
+  describe('люди задачи — по охвату контактов роли', () => {
+    /** Контакт, созданный пользователем `user`: в его охвате контактов «свои». */
+    async function contactOf(user: SignedInUser): Promise<string> {
+      const { id } = await h.owner
+        .insertInto('contact')
+        .values({
+          project_id: projectA,
+          first_name: `Своя людина ${++counter}`,
+          created_by: user.id,
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      return id
+    }
+
+    async function taskEvents(taskId: string): Promise<string[]> {
+      const rows = await h.owner
+        .selectFrom('webhook_event')
+        .select('type')
+        .where('entity_type', '=', 'task')
+        .where('entity_id', '=', taskId)
+        .execute()
+      return rows.map((r) => r.type).sort()
+    }
+
+    it('менеджер «свои»: чужой контакт — 404, как несуществующий; задача не меняется', async () => {
+      const own = await contactOf(mate)
+      const foreign = await contact()
+      const before = await taskCount()
+      const res = await mate.api('POST', '/v1/tasks', {
+        project: projectA,
+        body: { typeId: typeA, startDate: '2026-12-10', contactIds: [foreign] },
+      })
+      expect(res.status).toBe(404)
+      expect(await problemOf(res)).toEqual({
+        code: 'CONTACT_NOT_FOUND',
+        details: { contactId: foreign },
+      })
+      expect(await taskCount()).toBe(before)
+
+      const task = await create(mate, { contactIds: [own] })
+      expect(task.contactIds).toEqual([own])
+      const patch = await mate.api('PATCH', `/v1/tasks/${task.id}`, {
+        project: projectA,
+        body: { subject: 'Нова тема', contactIds: [own, foreign] },
+      })
+      expect(patch.status).toBe(404)
+      expect(await problemOf(patch)).toEqual({
+        code: 'CONTACT_NOT_FOUND',
+        details: { contactId: foreign },
+      })
+      const after = await json<TaskView>(
+        await mate.api('GET', `/v1/tasks/${task.id}`, { project: projectA }),
+      )
+      expect(after).toEqual(task)
+      expect(await taskEvents(task.id)).toEqual(['task.created'])
+    })
+
+    it('контакт в охвате чтения, но вне охвата изменения — тоже 404', async () => {
+      const foreign = await contact()
+      const res = await watcher.api('POST', '/v1/tasks', {
+        project: projectA,
+        body: {
+          typeId: typeA,
+          startDate: '2026-12-10',
+          ownerId: watcher.id,
+          contactIds: [foreign],
+        },
+      })
+      expect(res.status).toBe(404)
+      expect(await problemOf(res)).toEqual({
+        code: 'CONTACT_NOT_FOUND',
+        details: { contactId: foreign },
+      })
+      const own = await contactOf(watcher)
+      const task = await create(watcher, { ownerId: watcher.id, contactIds: [own] })
+      expect(task.contactIds).toEqual([own])
+    })
+
+    it('слитый контакт не привязывается даже при охвате «все»', async () => {
+      const keeper = await contact()
+      const merged = await contact()
+      await h.owner
+        .updateTable('contact')
+        .set({ merged_into_id: keeper, merged_at: new Date() })
+        .where('id', '=', merged)
+        .execute()
+      const res = await admin.api('POST', '/v1/tasks', {
+        project: projectA,
+        body: { typeId: typeA, startDate: '2026-12-10', contactIds: [merged] },
+      })
+      expect(res.status).toBe(404)
+      expect(await problemOf(res)).toEqual({
+        code: 'CONTACT_NOT_FOUND',
+        details: { contactId: merged },
+      })
+    })
+
+    it('без права «контакти: бачити» людей к задаче не привязать', async () => {
+      const own = await contactOf(blind)
+      const res = await blind.api('POST', '/v1/tasks', {
+        project: projectA,
+        body: { typeId: typeA, startDate: '2026-12-10', contactIds: [own] },
+      })
+      expect(res.status).toBe(404)
+      const plain = await create(blind, {})
+      expect(plain.contactIds).toEqual([])
+    })
+
+    it('контакт вне охвата чтения, но в охвате изменения — тоже 404', async () => {
+      const member = await h.owner
+        .selectFrom('project_member')
+        .select('role_id')
+        .where('project_id', '=', projectA)
+        .where('user_id', '=', blind.id)
+        .executeTakeFirstOrThrow()
+      const wideWrite = await createRole(h, projectA, {
+        ...MANAGER,
+        scopes: { ...MANAGER.scopes, contacts: { read: 'own', write: 'all' } },
+      })
+      const setRole = (roleId: string) =>
+        h.owner
+          .updateTable('project_member')
+          .set({ role_id: roleId })
+          .where('project_id', '=', projectA)
+          .where('user_id', '=', blind.id)
+          .execute()
+      await setRole(wideWrite)
+      try {
+        const foreign = await contact()
+        const res = await blind.api('POST', '/v1/tasks', {
+          project: projectA,
+          body: { typeId: typeA, startDate: '2026-12-10', contactIds: [foreign] },
+        })
+        expect(res.status).toBe(404)
+        expect(await problemOf(res)).toEqual({
+          code: 'CONTACT_NOT_FOUND',
+          details: { contactId: foreign },
+        })
+        const own = await contactOf(blind)
+        const task = await create(blind, { contactIds: [own] })
+        expect(task.contactIds).toEqual([own])
+      } finally {
+        await setRole(member.role_id)
+      }
+    })
+
+    it('уже привязанный человек вне охвата не мешает изменить задачу', async () => {
+      const foreign = await contact()
+      const task = await create(admin, { ownerId: mate.id, contactIds: [foreign] })
+      const own = await contactOf(mate)
+      const moved = await json<TaskView>(
+        await mate.api('PATCH', `/v1/tasks/${task.id}`, {
+          project: projectA,
+          body: { contactIds: [foreign, own] },
+        }),
+      )
+      expect([...moved.contactIds].sort()).toEqual([foreign, own].sort())
     })
   })
 
@@ -575,7 +752,9 @@ describe('задачи по сессии', () => {
       const owners = await json<TaskOwner[]>(
         await watcher.api('GET', '/v1/tasks/owners?for=filter', { project: projectA }),
       )
-      expect(names(owners)).toEqual([admin.id, lead.id, mate.id, loner.id, watcher.id].sort())
+      expect(names(owners)).toEqual(
+        [admin.id, lead.id, mate.id, loner.id, watcher.id, blind.id].sort(),
+      )
       const write = await json<TaskOwner[]>(
         await watcher.api('GET', '/v1/tasks/owners?for=write', { project: projectA }),
       )
