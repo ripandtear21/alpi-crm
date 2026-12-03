@@ -23,13 +23,51 @@ permissions:
   contents: read
 
 jobs:
-  verify:
-    name: verify и build
+  # Lint и typecheck вместе идут меньше 30 с: отдельным заданием они не ждут тесты.
+  lint:
+    name: lint и typecheck
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
       # Версию pnpm берёт из поля packageManager корневого package.json.
+      - uses: pnpm/action-setup@v4
+      # cache: pnpm — кэш хранилища pnpm с ключом по pnpm-lock.yaml (во всех заданиях ниже так же).
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm typecheck
+
+  build:
+    name: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+
+  # Vitest шардами: Vitest сортирует файлы всех проектов (apps/*, packages/*) по хэшу пути и
+  # отдаёт шарду его часть общего списка. Число шардов — длина списка shard
+  # (strategy.job-total), выбрано по замеру в тикете crm-filters/25.
+  vitest:
+    name: vitest ${{ matrix.shard }}/${{ strategy.job-total }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@v5
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v5
         with:
@@ -39,15 +77,21 @@ jobs:
       - run: pnpm install --frozen-lockfile
       # Тесты с базой поднимают настоящий PostgreSQL через embedded-postgres;
       # раннер работает не от root, поэтому initdb запускается.
-      - run: pnpm verify
-      - run: pnpm build
+      - run: pnpm vitest run --shard=${{ matrix.shard }}/${{ strategy.job-total }}
 
-  # Сценарий приёмки владельца в браузере (тикет crm-deals/16): своя база embedded PostgreSQL,
-  # данные pnpm seed, API и собранный клиент поднимает e2e/global-setup.ts.
+  # Сценарии приёмки в браузере (тикет crm-deals/16) шардами. При workers: 1 и
+  # fullyParallel: false Playwright делит файлы целиком; phone.spec.ts попадает в шард своей
+  # зависимости — проекта desktop. Каждый шард — своя машина: общий стенд (база embedded
+  # PostgreSQL, pnpm seed, API, собранный клиент) поднимает e2e/global-setup.ts, сценарии со своим
+  # стендом поднимают его сами на свободных портах и во временной папке.
   e2e:
-    name: e2e (Playwright)
+    name: e2e ${{ matrix.shard }}/${{ strategy.job-total }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@v5
       - uses: pnpm/action-setup@v4
@@ -56,15 +100,29 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # Браузер той версии, которую требует @playwright/test из lock-файла, с системными библиотеками.
-      - run: pnpm exec playwright install --with-deps chromium
-      - run: pnpm e2e
-      # Трассировки, снимки экрана, журнал стенда (test-results/stack.log) и HTML-отчёт —
-      # только при падении: их смотрят через `pnpm exec playwright show-trace <trace.zip>`.
-      - uses: actions/upload-artifact@v4
-        if: failure()
+      # Браузер — той версии, которую требует @playwright/test из lock-файла. Кэш браузера с ключом
+      # по этой версии; при попадании ставятся только системные библиотеки.
+      - name: Версия Playwright
+        id: playwright
+        run: echo "version=$(pnpm exec playwright --version | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        id: playwright-cache
         with:
-          name: e2e-traces
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}
+      - if: steps.playwright-cache.outputs.cache-hit != 'true'
+        run: pnpm exec playwright install --with-deps chromium
+      - if: steps.playwright-cache.outputs.cache-hit == 'true'
+        run: pnpm exec playwright install-deps chromium
+      - run: pnpm --filter @alpi/web build
+      - run: pnpm exec playwright test --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+      # Отчёт шарда выгружается в каждом запуске, и в зелёном: HTML-отчёт со снимками экрана
+      # (playwright-report/), трассировки и журналы стендов (test-results/stack*.log).
+      # Трассировку смотрят через `pnpm exec playwright show-trace <trace.zip>`.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-report-${{ matrix.shard }}
           path: |
             test-results/
             playwright-report/
@@ -96,7 +154,8 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [verify, docker, e2e]
+    # Матричное задание даёт один итог на все шарды: success, только если зелёны все.
+    needs: [lint, build, vitest, e2e, docker]
     runs-on: ubuntu-latest
     steps:
       - name: Все задания зелёные
