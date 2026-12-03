@@ -12,9 +12,8 @@
 //           { field: 'owner', op: 'empty' } ] }
 //
 // Пользовательские поля (тикет crm-fields/07) — условия `custom.<id>` (filters/custom.ts):
-// parseFilter принимает их по каталогу полей, которые пользователь видит. Регистрации добавит
-// их эпик — новыми полями в FILTER_FIELDS; «следующая задача» (тикет crm-tasks/07) — поле
-// `nextTask` ниже.
+// parseFilter принимает их по каталогу полей, которые пользователь видит; «следующая задача»
+// (тикет crm-tasks/07) — поле `nextTask` ниже.
 //
 // Операторы по типам полей — как в Pipedrive (тикет crm-filters/02, таблица
 // .scratch/crm-filters/spec.md «Операторы по типам полей»), у системных и пользовательских полей
@@ -28,6 +27,11 @@
 // дополнение тикета 03): условие верно, если ему отвечает хотя бы одна не удалённая задача
 // (строка товара) сделки, каждое условие — отдельно. Задачи считаются все, без охвата задач
 // того, кто смотрит: условие отвечает «да/нет» про сделку и задачу не раскрывает.
+//
+// Контакт, организация и регистрации сделки (тикет crm-filters/16): `contact.<поле>` — поле
+// основного контакта (участники сделки не считаются), `organization.<поле>` — организации сделки,
+// `registration.<поле>` — регистраций (верно, если подходит хотя бы одна). Пользовательские
+// поля контакта и организации — `contact.custom.<id>`, `organization.custom.<id>`.
 //
 // Статус по умолчанию: без условия на `status` списки и канбан сделок показывают открытые;
 // условие на `status` в фильтре (mentionsField(filter, 'status')) снимает это умолчание — так же,
@@ -137,6 +141,39 @@ export function operatorsOf(spec: FilterFieldSpec): readonly FilterOperator[] {
 export const NEXT_TASK_STATES = ['none', 'future', 'today', 'overdue'] as const
 export type NextTaskState = (typeof NEXT_TASK_STATES)[number]
 
+/** Системные поля фильтра контактов; с префиксом `contact.` — поля основного контакта сделки. */
+const CONTACT_FILTER_FIELDS = {
+  name: { type: 'text' },
+  language: { type: 'enum', values: ['uk', 'ru'], nullable: true },
+  organization: { type: 'id', nullable: true },
+  possibleDuplicate: { type: 'boolean', extra: ['neq'] },
+  createdBy: { type: 'user', nullable: true },
+  createdAt: { type: 'date' },
+  updatedAt: { type: 'date' },
+} as const satisfies Record<string, FilterFieldSpec>
+
+/** Системные поля фильтра организаций; с префиксом `organization.` — организации сделки. */
+const ORGANIZATION_FILTER_FIELDS = {
+  name: { type: 'text' },
+  address: { type: 'text', nullable: true },
+  website: { type: 'text', nullable: true },
+  createdBy: { type: 'user', nullable: true },
+  createdAt: { type: 'date' },
+  updatedAt: { type: 'date' },
+} as const satisfies Record<string, FilterFieldSpec>
+
+/** Поля `fields` с префиксом `prefix.`: поля связанной записи сделки. */
+type Prefixed<P extends string, F> = { readonly [K in keyof F & string as `${P}.${K}`]: F[K] }
+
+function prefixed<P extends string, F extends Record<string, FilterFieldSpec>>(
+  prefix: P,
+  fields: F,
+): Prefixed<P, F> {
+  return Object.fromEntries(
+    Object.entries(fields).map(([field, spec]) => [`${prefix}.${field}`, spec]),
+  ) as Prefixed<P, F>
+}
+
 /** Системные поля фильтров по спискам. */
 export const FILTER_FIELDS = {
   deals: {
@@ -213,24 +250,24 @@ export const FILTER_FIELDS = {
     /** Цена за единицу в валюте сделки. */
     'product.price': { type: 'number' },
     'product.createdAt': { type: 'date' },
+    // ---- Контакт, организация и регистрации сделки (тикет crm-filters/16) ----
+    // Поля основного контакта (`contact.*`) и организации (`organization.*`) — те же, что у
+    // фильтров их списков. Пользовательские — `contact.custom.<id|код>`,
+    // `organization.custom.<id|код>` (filters/custom.ts).
+    ...prefixed('contact', CONTACT_FILTER_FIELDS),
+    ...prefixed('organization', ORGANIZATION_FILTER_FIELDS),
+    // Регистрации сделки: верно, если подходит хотя бы одна; «порожньо» — ни у одной
+    // регистрации нет значения (и сделки без регистраций).
+    /** «Дата реєстрації» — момент, который прислал источник заявок. */
+    'registration.registeredAt': { type: 'date', nullable: true },
+    'registration.form': { type: 'text', nullable: true },
+    'registration.pageUrl': { type: 'text', nullable: true },
+    'registration.utmSource': { type: 'text', nullable: true },
+    'registration.utmMedium': { type: 'text', nullable: true },
+    'registration.utmCampaign': { type: 'text', nullable: true },
   },
-  contacts: {
-    name: { type: 'text' },
-    language: { type: 'enum', values: ['uk', 'ru'], nullable: true },
-    organization: { type: 'id', nullable: true },
-    possibleDuplicate: { type: 'boolean', extra: ['neq'] },
-    createdBy: { type: 'user', nullable: true },
-    createdAt: { type: 'date' },
-    updatedAt: { type: 'date' },
-  },
-  organizations: {
-    name: { type: 'text' },
-    address: { type: 'text', nullable: true },
-    website: { type: 'text', nullable: true },
-    createdBy: { type: 'user', nullable: true },
-    createdAt: { type: 'date' },
-    updatedAt: { type: 'date' },
-  },
+  contacts: CONTACT_FILTER_FIELDS,
+  organizations: ORGANIZATION_FILTER_FIELDS,
 } as const satisfies Record<FilterEntity, Record<string, FilterFieldSpec>>
 
 export type FilterField<E extends FilterEntity> = keyof (typeof FILTER_FIELDS)[E] & string

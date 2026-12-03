@@ -12,6 +12,11 @@ import { FILTER_LIMITS } from './limits.ts'
 //
 // Поля, которых пользователь не видит (скрытая группа, архив, окончательное удаление), в
 // каталог, переданный parseFilter, не попадают: условие по ним — как по неизвестному полю.
+//
+// Фильтр сделок ставит условия и по пользовательским полям основного контакта и организации
+// сделки (тикет crm-filters/16): `contact.custom.<id|код>`, `organization.custom.<id|код>`. Их
+// поля — в том же каталоге сделок с отметкой `via`; поле без отметки — поле самой сделки.
+// Колонки и сортировка списка берут только поля без отметки.
 
 /** Префикс пользовательского поля в условии, колонке и сортировке. */
 export const CUSTOM_FIELD_PREFIX = 'custom.'
@@ -23,11 +28,17 @@ export const FILTER_FIELD_ENTITY: Record<FilterEntity, FieldEntity> = {
   organizations: 'organization',
 }
 
+/** Связанные записи сделки, по чьим пользовательским полям фильтруют сделки. */
+export const RELATED_CUSTOM_RECORDS = ['contact', 'organization'] as const
+export type RelatedCustomRecord = (typeof RELATED_CUSTOM_RECORDS)[number]
+
 /** Что фильтру, колонкам и сортировке нужно знать о пользовательском поле. */
 export interface CustomFilterField {
   id: string
   code: string
   type: FieldType
+  /** Поле основного контакта или организации сделки (только в каталоге сделок); нет — своё. */
+  via?: RelatedCustomRecord
 }
 
 /** Часть значения интервала дат. */
@@ -38,6 +49,8 @@ export interface CustomFieldRef {
   /** id или код. */
   key: string
   part?: DateRangePart
+  /** Поле связанной записи сделки: `contact.custom.…`, `organization.custom.…`. */
+  via?: RelatedCustomRecord
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -53,11 +66,25 @@ export function parseCustomRef(field: string): CustomFieldRef | null {
   return part === 'start' || part === 'end' ? { key, part } : null
 }
 
-/** Поле каталога по ссылке: по id (без учёта регистра) или коду; нет — undefined. */
+/**
+ * Ссылка на пользовательское поле в условии фильтра: своё (`custom.…`, как parseCustomRef) или
+ * связанной записи сделки (`contact.custom.…`, `organization.custom.…` — с `via`); иначе null.
+ */
+export function parseAnyCustomRef(field: string): CustomFieldRef | null {
+  void field
+  throw new Error('не реализовано')
+}
+
+/**
+ * Поле каталога по ссылке: по id (без учёта регистра) или коду; нет — undefined. `via` — поле
+ * связанной записи сделки; без него — только поля самого списка.
+ */
 export function findCustomField<F extends CustomFilterField>(
   catalog: readonly F[],
   key: string,
+  via?: RelatedCustomRecord,
 ): F | undefined {
+  void via
   if (UUID.test(key)) {
     const id = key.toLowerCase()
     return catalog.find((field) => field.id === id)
@@ -65,8 +92,26 @@ export function findCustomField<F extends CustomFilterField>(
   return catalog.find((field) => field.code === key)
 }
 
-/** Строка условия, колонки и сортировки для поля: `custom.<id>[.часть]`. */
-export function customFieldKey(id: string, part?: DateRangePart): string {
+/** Поле каталога, на которое ссылается условие `field` (своё или связанной записи); нет — undefined. */
+export function customFieldOf<F extends CustomFilterField>(
+  catalog: readonly F[],
+  field: string,
+): F | undefined {
+  void catalog
+  void field
+  throw new Error('не реализовано')
+}
+
+/**
+ * Строка условия, колонки и сортировки для поля: `custom.<id>[.часть]`; у поля связанной записи
+ * сделки — с её префиксом: `contact.custom.<id>`.
+ */
+export function customFieldKey(
+  id: string,
+  part?: DateRangePart,
+  via?: RelatedCustomRecord,
+): string {
+  void via
   return `${CUSTOM_FIELD_PREFIX}${id}${part ? `.${part}` : ''}`
 }
 
