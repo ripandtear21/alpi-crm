@@ -10,7 +10,9 @@ import {
   fieldGroupAccess,
   findCustomField,
   isCustomTextType,
+  isRelativeDate,
   parseCustomRef,
+  type RelativeDate,
   type RolePermissions,
 } from '@alpi/shared'
 import { type Kysely, type RawBuilder, type SqlBool, sql } from 'kysely'
@@ -157,15 +159,23 @@ export function meOf(actorId: string | null): string {
   return actorId
 }
 
+/** Часовой пояс проекта и момент запроса: по ним считаются относительные даты. */
+export interface FilterClock {
+  timezone: string
+  now: Date
+}
+
 /**
  * Условие по пользовательскому полю `field` (условие уже проверено parseFilter с каталогом).
  * `me` — id того, кто смотрит список: значение «я» у поля «пользователь»; null — ключ API.
+ * `clock` — пояс проекта и момент запроса для относительных дат (тикет crm-filters/13).
  */
 export function compileCustomCondition(
   table: RecordTable,
   field: CatalogField,
   condition: FilterCondition,
   me: string | null,
+  clock: FilterClock,
 ): RawBuilder<SqlBool> {
   const ref = parseCustomRef(condition.field)
   const part = ref?.part
@@ -184,6 +194,9 @@ export function compileCustomCondition(
   const column = numeric ? sql.ref('v.value_number') : sql.ref('v.value_text')
   if (condition.op === 'empty') return sql<SqlBool>`(not ${value.present})`
   if (condition.op === 'not_empty') return value.present
+  if (isRelativeDate(condition.value)) {
+    return relativeCustomCondition(table, field, value.text, condition.op, condition.value, clock)
+  }
   if (isCustomTextType(field.type)) {
     const text = compileTextCondition(value.text, condition.op, String(single))
     if (!text) throw new Error(`оператор ${condition.op} у текстового поля`)
@@ -277,6 +290,21 @@ export function compileCustomCondition(
       and v.part = ${sql.lit(partNumber)}
       and ${copy}
   ))`
+}
+
+/**
+ * Условие по дате (ГГГГ-ММ-ДД, сравнивается как текст) пользовательского поля с относительной
+ * датой `value`: промежуток дней в поясе проекта или день момента (`now`, `rotting`).
+ */
+function relativeCustomCondition(
+  _table: RecordTable,
+  _field: CatalogField,
+  _text: RawBuilder<unknown>,
+  _op: FilterOperator,
+  _value: RelativeDate,
+  _clock: FilterClock,
+): RawBuilder<SqlBool> {
+  throw new Error('not implemented')
 }
 
 /**

@@ -19,6 +19,7 @@ Source: решения владельца 2026-12-03 (запрос на эпик
 - `packages/shared/src/filters/**` — значения, разбор
 - `apps/api/src/filters/compile.ts`, `apps/api/src/filters/custom.ts` — SQL
 - `apps/api/src/deals/board.ts`, `apps/api/src/contacts/list.ts`, `apps/api/src/organizations/list.ts` — только передача `project.timezone` в контекст компилятора
+- `apps/api/src/deals/bulk.ts` — только передача `project.timezone` в контекст компилятора (выбор сделок массовой операции по фильтру; добавлено оркестратором 2026-12-03)
 - `apps/api/src/filters/lists.test.ts`, `apps/api/src/filters/custom-fields.test.ts`, `packages/shared/src/filters/custom.test.ts` — тесты
 - `docs/adr/**` — новый ADR
 

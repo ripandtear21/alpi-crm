@@ -13,7 +13,7 @@ import {
   type SavedFilterSummary,
 } from '@alpi/shared'
 import { sql } from 'kysely'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createApp } from '../app.ts'
 import type { BulkJobDetails, BulkJobSummary } from '../bulk/routes.ts'
 import { type BulkJobMessage, runBulkJob } from '../bulk/runner.ts'
@@ -26,6 +26,23 @@ import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/
 import { problemFields } from '../testing/problem.ts'
 import { compileFilter } from './compile.ts'
 import { loadFilterCatalog } from './custom.ts'
+
+/** Часовой пояс проектов по умолчанию (migrations/0001_project_isolation.ts). */
+const KYIV = 'Europe/Kyiv'
+
+/** 4 декабря 2026, 00:30 по Киеву (UTC+2); по UTC ещё 3 декабря (crm-filters/13). */
+const NOW = '2026-12-03T22:30:00.000Z'
+
+/** Запрос «в момент» `now` (ISO, UTC): подменяются только часы Date. */
+async function at<T>(now: string, run: () => Promise<T>): Promise<T> {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date(now))
+  try {
+    return await run()
+  } finally {
+    vi.useRealTimers()
+  }
+}
 
 // Пользовательские поля в фильтрах, списках, сохранённых фильтрах, выгрузке и на карточке
 // канбана, копия значений «часто фильтруют» (тикет crm-fields/07) — на настоящем PostgreSQL;
@@ -636,7 +653,7 @@ describe('пользовательские поля в списках и фил�
                 { field: `custom.${field.rng?.id}`, op: 'includes', value: '2026-04-24' },
               ],
             },
-            { actorId: 'me-id', custom: catalog },
+            { actorId: 'me-id', custom: catalog, timezone: KYIV },
           ),
         )
         .compile()
@@ -1018,7 +1035,7 @@ describe('пользовательские поля в списках и фил�
           compileFilter(
             'deals',
             { and: [{ field: `custom.${field.one?.id}`, op: 'in', value: [o1 ?? ''] }] },
-            { actorId: admin.id, custom: catalog },
+            { actorId: admin.id, custom: catalog, timezone: KYIV },
           ),
         )
         .compile()
@@ -1296,6 +1313,40 @@ describe('пользовательские поля в списках и фил�
       expect((await answer(admin, 'custom.secret')).status).toBe(202)
     })
 
+    it('фильтр с относительной датой выбирает сделки по поясу проекта (crm-filters/13)', async () => {
+      const p = await createPipeline(projectA)
+      const own = await seed(projectA, p.id, p.stages[0] ?? '', [{}, {}])
+      // По Киеву: первая — 4 груд. 00:10 («сьогодні» в момент NOW), вторая — 3 груд. 23:50
+      // («вчора»). По UTC обе — 3 груд.
+      const created = ['2026-12-03T22:10:00Z', '2026-12-03T21:50:00Z']
+      for (const [index, id] of own.entries()) {
+        await h.owner
+          .updateTable('deal')
+          .set({ created_at: created[index] ?? '' })
+          .where('id', '=', id)
+          .execute()
+      }
+      const filter = {
+        and: [
+          { field: 'pipeline', op: 'eq', value: p.id },
+          { field: 'createdAt', op: 'eq', value: { relative: 'today' } },
+        ],
+      }
+      const job = await at(NOW, async () => {
+        const started = await json<BulkJobSummary>(
+          await start(initiator, { action: 'deals.trash', selection: { filter } }),
+          202,
+        )
+        return run(initiator, started)
+      })
+      expect(job).toMatchObject({ status: 'done', total: 1, processed: 1 })
+      const [today, yesterday] = own as [string, string]
+      expect(await stateOf(own)).toEqual({
+        [today]: { archived: false, deleted: true },
+        [yesterday]: { archived: false, deleted: false },
+      })
+    })
+
     it('поле условия ушло в архив между запуском и выбором — операция failed, ни одна сделка не в корзине', async () => {
       const target = await createField(projectA, group.id, 'bulkarch', 'number')
       const p = await createPipeline(projectA)
@@ -1512,7 +1563,7 @@ describe('пользовательские поля в списках и фил�
             compileFilter(
               'deals',
               { and: [{ field: `custom.${numC}`, op: 'eq', value: 4242 }] },
-              { actorId: admin.id, custom: catalog },
+              { actorId: admin.id, custom: catalog, timezone: KYIV },
             ),
           )
           .explain('json')
@@ -1538,5 +1589,91 @@ describe('пользовательские поля в списках и фил�
       `.execute(h.owner)
       expect(left.rows[0]?.n).toBe(0)
     }, 300_000)
+  })
+
+  describe('относительные даты (crm-filters/13)', () => {
+    it('дата и начало/конец интервала дат: правила в поясе проекта у полуночи по Киеву — по `custom` и через копию «часто фильтруют»', async () => {
+      field.reldt = await createField(projectA, group.id, 'reldt', 'date')
+      field.relrng = await createField(projectA, group.id, 'relrng', 'date_range')
+      const p = await createPipeline(projectA)
+      const stage = p.stages[0] ?? ''
+      await h.owner.updateTable('stage').set({ rotting_days: 7 }).where('id', '=', stage).execute()
+      const own = await seed(projectA, p.id, stage, [
+        { reldt: '2026-12-03', relrng: { from: '2026-11-23', to: '2026-12-04' } }, // 0
+        { reldt: '2026-12-04', relrng: { from: '2026-11-30', to: '2026-12-01' } }, // 1
+        { reldt: '2026-12-05' }, // 2
+        { reldt: '2026-11-30' }, // 3
+        { reldt: '2026-11-29' }, // 4
+        {}, // 5: без значения
+        { reldt: '2026-11-20' }, // 6
+      ])
+      // «Час неактивності» этапа (7 днів) в момент NOW — 27 лист. 00:30 по Киеву.
+      const pick = (...indexes: number[]) => indexes.map((i) => own[i] ?? '').sort()
+      const cases: [string, FilterNode, string[]][] = [
+        // По Киеву сегодня 4 груд.; по UTC было бы 3 груд. (сделка 0).
+        ['сьогодні', { field: 'custom.reldt', op: 'eq', value: { relative: 'today' } }, pick(1)],
+        [
+          'цей тиждень',
+          { field: 'custom.reldt', op: 'eq', value: { relative: 'this_week' } },
+          pick(0, 1, 2, 3),
+        ],
+        [
+          'до сьогодні',
+          { field: 'custom.reldt', op: 'lt', value: { relative: 'today' } },
+          pick(0, 3, 4, 6),
+        ],
+        // «Не …» включает записи без значения, как у точной даты.
+        [
+          'не сьогодні',
+          { field: 'custom.reldt', op: 'neq', value: { relative: 'today' } },
+          pick(0, 2, 3, 4, 5, 6),
+        ],
+        [
+          'точно або до вчора',
+          { field: 'custom.reldt', op: 'lte', value: { relative: 'days_ago', n: 1 } },
+          pick(0, 3, 4, 6),
+        ],
+        [
+          'після сьогодні',
+          { field: 'custom.reldt', op: 'gt', value: { relative: 'today' } },
+          pick(2),
+        ],
+        [
+          'зараз або пізніше',
+          { field: 'custom.reldt', op: 'gte', value: { relative: 'now' } },
+          pick(1, 2),
+        ],
+        [
+          'до часу неактивності',
+          { field: 'custom.reldt', op: 'lt', value: { relative: 'rotting' } },
+          pick(6),
+        ],
+        [
+          'початок — минулий тиждень',
+          { field: 'custom.relrng.start', op: 'eq', value: { relative: 'last_week' } },
+          pick(0),
+        ],
+        [
+          'кінець — сьогодні',
+          { field: 'custom.relrng.end', op: 'eq', value: { relative: 'today' } },
+          pick(0),
+        ],
+      ]
+      const check = async (label: string) => {
+        for (const [name, condition, expected] of cases) {
+          const filter = { and: [{ field: 'pipeline', op: 'eq', value: p.id }, condition] }
+          const found = await at(NOW, () => ids(admin, `filter=${q(filter)}`))
+          expect({ name, label, found: [...found].sort() }).toEqual({
+            name,
+            label,
+            found: expected,
+          })
+        }
+      }
+      await check('по custom')
+      await markAndBuild('reldt')
+      await markAndBuild('relrng')
+      await check('через копию')
+    })
   })
 })

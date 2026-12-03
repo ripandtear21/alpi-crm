@@ -1,3 +1,4 @@
+import type { Database } from '@alpi/db'
 import {
   FILTER_FIELDS,
   type FilterCondition,
@@ -5,13 +6,16 @@ import {
   type FilterFieldSpec,
   type FilterGroup,
   type FilterNode,
+  type FilterOperator,
   groupParts,
   isFilterGroup,
+  isRelativeDate,
   mentionsField,
   parseCustomRef,
   parseFilter,
+  type RelativeDate,
 } from '@alpi/shared'
-import { type RawBuilder, type SqlBool, sql } from 'kysely'
+import { type Kysely, type RawBuilder, type SqlBool, sql } from 'kysely'
 import { nextTaskStateSql } from '../deals/next-task.ts'
 import {
   type CatalogField,
@@ -126,8 +130,55 @@ export interface FilterViewer {
    * `custom.<id>`. Нет — в фильтре таких условий быть не может.
    */
   custom?: readonly CatalogField[]
+  /**
+   * Часовой пояс проекта (`project.timezone`, projectTimezone): в нём считаются относительные
+   * даты (тикет crm-filters/13). Умолчания нет — его передаёт каждый, кто строит фильтр.
+   */
+  timezone: string
   /** Момент запроса для полей, зависящих от времени («Наступна задача»); нет — сейчас. */
   now?: Date
+}
+
+/** Часовой пояс проекта `projectId` — для контекста построителя (FilterViewer). */
+export async function projectTimezone(db: Kysely<Database>, projectId: string): Promise<string> {
+  const project = await db
+    .selectFrom('project')
+    .select('timezone')
+    .where('id', '=', projectId)
+    .executeTakeFirstOrThrow()
+  return project.timezone
+}
+
+/**
+ * «Час неактивності» сделки строки `deal` на момент `now`: сейчас минус срок неактивности её
+ * этапа (`stage.rotting_days`); у этапа без срока — null, и сравнение с ним ложно. Одно
+ * выражение на фильтр (`{ relative: 'rotting' }`) и отметку канбана (dealRottenSinceSql).
+ */
+export function rottingThresholdSql(_now: Date): RawBuilder<unknown> {
+  throw new Error('not implemented')
+}
+
+/**
+ * Момент, с которого сделка строки `deal` застоялась (тикет crm-filters/14, отметка канбана):
+ * открытая, этап со сроком, «Час оновлення» раньше «часу неактивності» (rottingThresholdSql) —
+ * «Час оновлення» плюс срок; иначе null.
+ */
+export function dealRottenSinceSql(_now: Date): RawBuilder<unknown> {
+  throw new Error('not implemented')
+}
+
+/**
+ * Условие по системному полю-дате `column` с относительной датой `value`: промежуток дней в
+ * поясе проекта или момент (`now`, `rotting`).
+ */
+function relativeDateCondition(
+  _entity: FilterEntity,
+  _column: RawBuilder<unknown>,
+  _op: FilterOperator,
+  _value: RelativeDate,
+  _viewer: FilterViewer,
+): RawBuilder<SqlBool> {
+  throw new Error('not implemented')
 }
 
 /** Таблица списка в запросе. */
@@ -149,7 +200,10 @@ function compileCondition(
     const custom = viewer.custom?.find((f) => f.id === ref.key)
     // parseFilter с тем же каталогом пропускает только его поля и приводит ссылку к id.
     if (!custom) throw new Error(`поле фильтра ${condition.field} не из каталога`)
-    return compileCustomCondition(RECORD_TABLE[entity], custom, condition, viewer.actorId)
+    return compileCustomCondition(RECORD_TABLE[entity], custom, condition, viewer.actorId, {
+      timezone: viewer.timezone,
+      now: viewer.now ?? new Date(),
+    })
   }
   const field = FIELD_SQL[entity][condition.field]
   // parseFilter пропускает только поля из FILTER_FIELDS; расхождение каталога и этой таблицы —
@@ -174,8 +228,11 @@ function compileCondition(
   const value = me(condition.value)
   const list = Array.isArray(condition.value) ? condition.value.map(me) : []
   const table = RECORD_TABLE[entity]
+  if (spec?.type === 'date' && isRelativeDate(condition.value)) {
+    return relativeDateCondition(entity, column, condition.op, condition.value, viewer)
+  }
   if (spec?.type === 'date' && (condition.op === 'eq' || condition.op === 'neq')) {
-    // «Є» — сутки от присланного момента (клиент шлёт полночь дня); периоды — тикет 13.
+    // «Є» — сутки от присланного момента (клиент шлёт полночь дня).
     const from = CAST.timestamptz(value)
     const inDay = sql<SqlBool>`(${column} >= ${from} and ${column} < ${from} + interval '1 day')`
     return condition.op === 'eq' ? inDay : sql<SqlBool>`(${column} is null or not ${inDay})`

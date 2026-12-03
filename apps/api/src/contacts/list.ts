@@ -31,7 +31,7 @@ import {
   loadCustomNames,
 } from '../export/custom.ts'
 import { type CustomValues, visibleCustom } from '../fields/values.ts'
-import { compileFilter, readFilterParam } from '../filters/compile.ts'
+import { compileFilter, projectTimezone, readFilterParam } from '../filters/compile.ts'
 import { type CatalogField, catalogFor, listSortKey, unknownCustomSort } from '../filters/custom.ts'
 import {
   afterPosition,
@@ -109,6 +109,8 @@ export interface ContactListQuery {
   filter: FilterGroup | undefined
   /** Пользовательские поля, которые видит пользователь (filters/custom.ts). */
   custom: readonly CatalogField[]
+  /** Часовой пояс проекта: в нём фильтр считает относительные даты (тикет crm-filters/13). */
+  timezone: string
   sort: ContactSort
   cursor?: PagePosition
   limit: number
@@ -165,30 +167,33 @@ export async function readContactListQuery(c: Ctx): Promise<Result<ContactListQu
       ? undefined
       : decodePageCursor(rawCursor, sortName(sort), sortKey(sort, custom).cast)
   if (rawCursor !== undefined && cursor === undefined) return invalid('cursor')
-  return ok({ filter: filter.filter, custom, sort, limit, ...(cursor ? { cursor } : {}) })
+  const timezone = await projectTimezone(c.get('db'), c.get('projectId'))
+  return ok({ filter: filter.filter, custom, timezone, sort, limit, ...(cursor ? { cursor } : {}) })
 }
 
 /** Контакты в охвате, не в корзине, по фильтру. */
 function baseQuery(
   ctx: ContactListContext,
-  { filter, custom }: Pick<ContactListQuery, 'filter' | 'custom'>,
+  { filter, custom, timezone }: Pick<ContactListQuery, 'filter' | 'custom' | 'timezone'>,
 ) {
   let query = ctx.db
     .selectFrom('contact')
     .where('contact.deleted_at', 'is', null)
     .where((eb) => contactScopePredicate(eb, ctx.scope, ctx.viewer))
   if (filter !== undefined) {
-    query = query.where(compileFilter('contacts', filter, { actorId: ctx.actorId, custom }))
+    query = query.where(
+      compileFilter('contacts', filter, { actorId: ctx.actorId, custom, timezone }),
+    )
   }
   return query
 }
 
 export async function listContactsPage(
   ctx: ContactListContext,
-  { filter, custom: catalog, sort, cursor, limit }: ContactListQuery,
+  { filter, custom: catalog, timezone, sort, cursor, limit }: ContactListQuery,
 ): Promise<ContactListPage> {
   const key = sortKey(sort, catalog)
-  let query = baseQuery(ctx, { filter, custom: catalog })
+  let query = baseQuery(ctx, { filter, custom: catalog, timezone })
     .select([
       'contact.id',
       'contact.first_name',
@@ -276,7 +281,7 @@ export async function listContactsPage(
 
 export async function countContacts(
   ctx: ContactListContext,
-  query: Pick<ContactListQuery, 'filter' | 'custom'>,
+  query: Pick<ContactListQuery, 'filter' | 'custom' | 'timezone'>,
 ): Promise<ListCount> {
   return countRows(ctx.db, baseQuery(ctx, query).select('contact.id'))
 }
@@ -321,7 +326,7 @@ export async function exportContacts(c: Ctx, rootDb: Kysely<Database>): Promise<
   const ctx = await contactListContext(c)
   const query = await readContactListQuery(c)
   if (!query.ok) return fail(c, query)
-  const { filter, custom: catalog, sort, cursor: start } = query.value
+  const { filter, custom: catalog, timezone, sort, cursor: start } = query.value
   const chosen = readColumns('contacts', c.req.query('columns'), catalog)
   if (!chosen.ok) {
     return fail(
@@ -347,7 +352,14 @@ export async function exportContacts(c: Ctx, rootDb: Kysely<Database>): Promise<
       const { page, names } = await withProject(rootDb, ctx.projectId, async (trx) => {
         const page = await listContactsPage(
           { ...ctx, db: trx },
-          { filter, custom: catalog, sort, limit: EXPORT_BATCH, ...(cursor ? { cursor } : {}) },
+          {
+            filter,
+            custom: catalog,
+            timezone,
+            sort,
+            limit: EXPORT_BATCH,
+            ...(cursor ? { cursor } : {}),
+          },
         )
         const values = page.data.map((item) => item.custom)
         return { page, names: await loadCustomNames(trx, customFields, values) }

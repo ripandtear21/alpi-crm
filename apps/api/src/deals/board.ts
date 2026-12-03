@@ -5,7 +5,7 @@ import type { ContactsErrorCode } from '../contacts/contacts.ts'
 import { type Ctx, type Outcome, ok, readLimit, refuse, UUID } from '../contacts/http.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
 import { type CustomValues, visibleCustom } from '../fields/values.ts'
-import { compileDealFilter, readFilterParam } from '../filters/compile.ts'
+import { compileDealFilter, projectTimezone, readFilterParam } from '../filters/compile.ts'
 import { type CatalogField, catalogFor, listSortKey, unknownCustomSort } from '../filters/custom.ts'
 import {
   afterPosition,
@@ -160,6 +160,8 @@ export interface DealFilters {
    * условия фильтра и сортировка `custom.<id>`.
    */
   custom?: readonly CatalogField[]
+  /** Часовой пояс проекта: в нём фильтр считает относительные даты (тикет crm-filters/13). */
+  timezone: string
 }
 
 /** Кто смотрит: охват сделок и id пользователя (значение «я» в фильтре). */
@@ -218,7 +220,8 @@ async function readFilters(c: Ctx, ctx: DealContext): Promise<Result<DealFilters
     if (filter.unknownCustomField !== undefined) return unknownField(filter.unknownCustomField)
     return refuse(400, 'INVALID_DEAL', { path: filter.path, message: filter.message })
   }
-  const filters: DealFilters = { status, archived, custom }
+  const timezone = await projectTimezone(ctx.db, ctx.projectId)
+  const filters: DealFilters = { status, archived, custom, timezone }
   if (filter.filter !== undefined) filters.filter = filter.filter
   if (pipeline.value !== undefined) filters.pipelineId = pipeline.value
   if (stage.value !== undefined) filters.stageId = stage.value
@@ -283,7 +286,7 @@ export function dealsWhere(
     conditions.push(
       compileDealFilter(
         filters.filter,
-        { actorId: ctx.actorId, custom: filters.custom ?? [] },
+        { actorId: ctx.actorId, custom: filters.custom ?? [], timezone: filters.timezone },
         filters.archived === 'any',
       ),
     )

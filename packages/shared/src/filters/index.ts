@@ -36,9 +36,11 @@ import {
   readCustomValue,
 } from './custom.ts'
 import { FILTER_LIMITS } from './limits.ts'
+import { RELATIVE_DATE_OPERATORS, type RelativeDate, readRelativeDate } from './relative.ts'
 
 export * from './custom.ts'
 export * from './limits.ts'
+export * from './relative.ts'
 
 /** Списки, у которых есть фильтры. */
 export const FILTER_ENTITIES = ['deals', 'contacts', 'organizations'] as const
@@ -52,6 +54,7 @@ export type FilterEntity = (typeof FILTER_ENTITIES)[number]
  * - number — число не меньше нуля;
  * - date — момент времени ISO 8601 с часовым поясом (клиент сам переводит дату в полночь
  *   своего часового пояса); `eq` / `neq` — в этот день / не в этот день: сутки от этого момента;
+ *   или относительная дата (relative.ts) — считается в часовом поясе проекта;
  * - text — текст без учёта регистра;
  * - boolean — да / нет.
  */
@@ -184,7 +187,13 @@ export const FILTER_FIELDS = {
 
 export type FilterField<E extends FilterEntity> = keyof (typeof FILTER_FIELDS)[E] & string
 
-export type FilterValue = string | number | boolean | readonly string[] | readonly number[]
+export type FilterValue =
+  | string
+  | number
+  | boolean
+  | readonly string[]
+  | readonly number[]
+  | RelativeDate
 
 export interface FilterCondition {
   field: string
@@ -333,9 +342,16 @@ export function parseFilter(
       if (typeof op !== 'string' || !customOperators(found.type, ref.part).includes(operator)) {
         return fail(`${path}.op`, 'оператор не подходит к полю')
       }
+      const canonical = customFieldKey(found.id, ref.part)
+      // Дата и начало или конец интервала дат принимают и относительную дату.
+      const dated = found.type === 'date' || (found.type === 'date_range' && ref.part !== undefined)
+      if (dated && RELATIVE_DATE_OPERATORS.includes(operator) && isPlainObject(value.value)) {
+        const relative = readRelativeDate(entity, operator, value.value)
+        if (!relative.ok) return fail(`${path}.value${relative.path}`, relative.message)
+        return { field: canonical, op: operator, value: relative.value }
+      }
       const read = readCustomValue(found.type, operator, value.value)
       if (!read.ok) return fail(`${path}.value`, read.message)
-      const canonical = customFieldKey(found.id, ref.part)
       return read.value === undefined
         ? { field: canonical, op: operator }
         : { field: canonical, op: operator, value: read.value }
@@ -371,6 +387,11 @@ export function parseFilter(
         read.push(scalar)
       }
       return { field, op: operator, value: [...new Set(read)] }
+    }
+    if (spec.type === 'date' && isPlainObject(value.value)) {
+      const relative = readRelativeDate(entity, operator, value.value)
+      if (!relative.ok) return fail(`${path}.value${relative.path}`, relative.message)
+      return { field, op: operator, value: relative.value }
     }
     const scalar = readScalar(spec, value.value)
     if (scalar === null) return fail(`${path}.value`, 'значение не той формы')
