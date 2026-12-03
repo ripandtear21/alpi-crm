@@ -1,6 +1,6 @@
 # Code story — crm-tasks 10: Календарь задач: день, неделя, месяц, перетаскивание
 
-Kind: pr · Epic: crm-tasks · Ticket: 10 · PR: - · Language: ru
+Kind: pr · Epic: crm-tasks · Ticket: 10 · PR: #121 · Language: ru
 
 ## 1. Что было не так
 
@@ -54,7 +54,7 @@ export function taskMove(task: DayColumnTask, target: TaskDropTarget): TaskChang
 
 ## 3. Без права записи задача не тащится — два рубежа
 
-Code: `apps/web/src/components/task-calendar/day-column.tsx:132-145` · key lines: 132, 138, 140, 144
+Code: `apps/web/src/components/task-calendar/day-column.tsx:146-159` · key lines: 146, 152, 154, 158
 ```tsx
   const movable = actions.canDrag(task)
   return (
@@ -75,11 +75,11 @@ Code: `apps/web/src/components/task-calendar/day-column.tsx:132-145` · key line
 - Почему здесь: тикет называет колонку дня тикета 05 частью календаря и требует «без права записи — перетаскивания нет».
 - Без него: задача выглядела бы перетаскиваемой, и менеджер получал бы отказ API только после броска.
 - Требование: [Done when](../issues/10-tasks-calendar.md#done-when), пункты 2 и 4
-- Риски и пробелы test-ов: перетаскивание мышью в настоящем браузере не проверено. Тесты идут в jsdom с подставным `DataTransfer`.
+- Риски и пробелы test-ов: перетаскивание мышью в настоящем браузере не проверено. Тесты идут в happy-dom с подставным `DataTransfer`.
 
 ## 4. Право записи считает экран и проверяет его ещё раз при броске
 
-Code: `apps/web/src/routes/tasks/calendar/tasks-calendar-page.tsx:172-204` · key lines: 174, 177, 179, 196, 203
+Code: `apps/web/src/routes/tasks/calendar/tasks-calendar-page.tsx:178-210` · key lines: 180, 183, 185, 202, 209
 ```tsx
   const writable = new Set((writeOwners.data ?? []).map((owner) => owner.id))
   const ownerOf = new Map(tasks.map((task) => [task.id, task.ownerId] as const))
@@ -166,18 +166,104 @@ Code: `apps/web/src/routes/tasks/tasks-page.tsx:315-326` · key lines: 320, 322
 - Требование: [Where in code](../issues/10-tasks-calendar.md#where-in-code), [Что сделать](../issues/10-tasks-calendar.md#что-сделать), пункт 1
 - Риски и пробелы test-ов: это обычная ссылка, как ссылки канбана, — переход перезагружает страницу. Ключ `screen.view.calendarSoon` больше не используется и оставлен.
 
-## 7. Что сознательно не меняли
+## 7. Прокручиваются только часы
 
-- Форма задачи: колонка дня рисуется в ней как раньше, пропс `actions` форма не передаёт. Переводы `tasks` не менялись: календарь берёт из них только подписи фильтров, свои строки — в новом пространстве `calendar`.
+Code: `apps/web/src/routes/tasks/calendar/tasks-calendar-page.tsx:350-384` · key lines: 352, 363, 367, 375
+```tsx
+        <div className="tasks-calendar__week" style={{ '--days': days.length } as CSSProperties}>
+          {/* Шапка дней и строки «без часу» стоят над прокруткой: прокручиваются только часы. */}
+          <div className="tasks-calendar__head">
+            {days.map((date) => (
+              <section
+                key={date}
+                className="tasks-calendar__day"
+                aria-label={formatDay(date, i18n.language)}
+                aria-busy={loading}
+              >
+                <div className="tasks-calendar__day-name">
+                  {upperFirst(formatDay(date, i18n.language, { weekday: 'short', day: 'numeric' }))}
+                </div>
+                <DayAllDay date={date} tasks={tasksOn(date)} actions={actions} />
+              </section>
+            ))}
+          </div>
+          <div className="tasks-calendar__scroll" key={`${view}:${from}`} ref={scrollToWorkday}>
+            {days.map((date, index) => (
+              <section
+                key={date}
+                className="tasks-calendar__hours"
+                aria-label={t('hours', { date: formatDay(date, i18n.language) })}
+                aria-busy={loading}
+              >
+                <DayHours
+                  date={date}
+                  tasks={tasksOn(date)}
+                  actions={actions}
+                  label={formatDay(date, i18n.language)}
+                  showHours={index === 0}
+                />
+              </section>
+            ))}
+          </div>
+```
+- Что делает: день и неделя состоят из двух частей с одинаковыми колонками. Сверху стоит шапка дней со строками «Без часу», она не прокручивается. Ниже — прокрутка, в которой только часы; при открытии она стоит на 8:00 (`scrollToWorkday`). Колонка дня для этого разделена на `DayAllDay` и `DayHours`. Форма задачи по-прежнему берёт `DayColumn` целиком, со своей прокруткой.
+- Почему здесь: проверка PR (раунд 1) нашла, что неделя открывалась прокрученной на 8:00 целиком, и шапка с датами и задачи без времени уезжали вверх.
+- Без него: менеджер не видел бы при открытии ни дат, ни задач без времени — на seed-неделе 30.11–06.12 их восемь.
+- Требование: [Что сделать](../issues/10-tasks-calendar.md#что-сделать), пункт 2
+- Риски и пробелы test-ов: колонки шапки и часов совпадают за счёт `scrollbar-gutter: stable`. Это проверяется только глазами, в браузере я это не смотрел. Мутанты красные: вся неделя в прокрутке, строка «Без часу» внутри прокрутки.
+
+## 8. Пересекающиеся задачи стоят рядом
+
+Code: `apps/web/src/components/task-calendar/block-layout.ts:19-48` · key lines: 28, 35, 36, 39, 44
+```ts
+export function blockLanes(blocks: readonly TimedBlock[]): Map<string, BlockLane> {
+  const sorted = [...blocks].sort((a, b) => a.start - b.start || b.end - a.end)
+  const result = new Map<string, BlockLane>()
+  let group: { id: string; lane: number }[] = []
+  /** Где кончается последний блок каждой дорожки текущей группы. */
+  let laneEnds: number[] = []
+  let groupEnd = Number.NEGATIVE_INFINITY
+
+  const closeGroup = () => {
+    for (const { id, lane } of group) result.set(id, { lane, lanes: laneEnds.length })
+    group = []
+    laneEnds = []
+  }
+
+  for (const block of sorted) {
+    // Блок начинается после конца всей группы — группа закрыта, ширина её блоков известна.
+    if (block.start >= groupEnd) closeGroup()
+    let lane = laneEnds.findIndex((end) => end <= block.start)
+    if (lane === -1) {
+      lane = laneEnds.length
+      laneEnds.push(block.end)
+    } else {
+      laneEnds[lane] = block.end
+    }
+    group.push({ id: block.id, lane })
+    groupEnd = group.length === 1 ? block.end : Math.max(groupEnd, block.end)
+  }
+  closeGroup()
+  return result
+}
+```
+- Что делает: раскладывает блоки задач по дорожкам. Блок встаёт на первую дорожку, где предыдущий блок уже кончился, иначе открывает новую. Группа — блоки, связанные цепочкой пересечений; все блоки группы одной ширины, 1 / (число дорожек группы). Задача встык после группы начинает новую группу на всю ширину. Конец блока — как его рисуют, не короче 20 минут.
+- Почему здесь: проверка PR (раунд 1) нашла, что задачи в одно время лежали друг на друге: нижнюю нельзя было ни открыть, ни перетащить. Раскладку берёт `DayHours`, поэтому она одна для календаря и формы задачи.
+- Без него: из двух задач 03.12 в 11:30 на seed-стенде видна и доступна только одна.
+- Требование: [Что сделать](../issues/10-tasks-calendar.md#что-сделать), пункты 2 и 4
+- Риски и пробелы test-ов: при многих пересечениях блоки становятся узкими, и текст обрезается; предела числа дорожек нет. Мутанты красные: все блоки на всю ширину, колонка без дорожек, блок встык попадает в прежнюю группу.
+
+## 9. Что сознательно не меняли
+
+- Форма задачи: колонка дня рисуется в ней как раньше, пропс `actions` форма не передаёт. С этой доработки пересекающиеся задачи в ней тоже стоят рядом. Переводы `tasks` не менялись: календарь берёт из них только подписи фильтров, свои строки — в новом пространстве `calendar`.
 - `i18next.d.ts`: типы переводов выводятся из `resources.ts`, новое пространство попало туда само.
 - «Сьогодні» считается по часам браузера (`todayIso`, как в форме и «Фокусе»): часового пояса проекта у клиента нет. В коде это помечено комментарием `shortcut:`.
 
-## 8. Как проверено
+## 10. Как проверено
 
-- `pnpm vitest run apps/web/src/components/task-calendar/ apps/web/src/routes/tasks/` — exit 0 (4 файла, 33 теста).
-- `pnpm vitest run apps/web/src/components/task-form/ apps/web/src/i18n/` — exit 0: форма с колонкой дня не сломалась.
-- `pnpm verify` — exit 0 (150 файлов, 1904 теста); `gate fast` — exit 0, `[gate] green`.
-- Мутанты, все красные: `canWrite = true`; без проверки права в `dragStart`; без проверки при броске; без предела клетки месяца; ответственные не в ключе запроса.
+- `pnpm vitest run apps/web/src/components/task-calendar/ apps/web/src/routes/tasks/ apps/web/src/components/task-form/` — exit 0 (7 файлов): форма с колонкой дня не сломалась.
+- `pnpm verify` — exit 0; `gate fast` — exit 0, `[gate] green`.
+- Мутанты, все красные: `canWrite = true`; без проверки права в `dragStart`; без проверки при броске; без предела клетки месяца; ответственные не в ключе запроса. Раунд 1: вся неделя в прокрутке; строка «Без часу» в прокрутке; колонка без дорожек; все блоки на всю ширину; блок встык в прежней группе.
 
 ## Проверить себя
 
@@ -186,7 +272,10 @@ Code: `apps/web/src/routes/tasks/tasks-page.tsx:315-326` · key lines: 320, 322
    - Строки: `apps/web/src/components/task-calendar/task-move.ts:106`, `apps/web/src/components/task-calendar/task-move.ts:111`
 2. У менеджера «задачі: змінювати» есть, но охват записи — «свои». Можно ли перетащить задачу коллеги, которую ему видно по фильтру?
    - Ответ: нет. Коллеги нет в `owners?for=write`, поэтому `canWrite` ложно: колонка не даёт `draggable`, а бросок с готовым id экран не отправит.
-   - Строки: `apps/web/src/routes/tasks/calendar/tasks-calendar-page.tsx:179`, `apps/web/src/routes/tasks/calendar/tasks-calendar-page.tsx:196`
+   - Строки: `apps/web/src/routes/tasks/calendar/tasks-calendar-page.tsx:185`, `apps/web/src/routes/tasks/calendar/tasks-calendar-page.tsx:202`
 3. Зачем проверять право и в колонке, и при броске, если колонка уже не даёт тащить?
    - Ответ: перетаскивание может прийти не из этой колонки и уже нести id — например, начатое до загрузки прав или в другой вкладке. Бросок не доверяет данным перетаскивания и сверяет право с задачей периода.
-   - Строки: `apps/web/src/components/task-calendar/day-column.tsx:140`, `apps/web/src/routes/tasks/calendar/tasks-calendar-page.tsx:196`
+   - Строки: `apps/web/src/components/task-calendar/day-column.tsx:154`, `apps/web/src/routes/tasks/calendar/tasks-calendar-page.tsx:202`
+4. Задачи 9:00–10:00 и 9:30–10:00 пересекаются, следом идёт 10:00–11:00. Какой ширины будет третья задача и почему?
+   - Ответ: на всю ширину. Она начинается ровно в конце группы первых двух, поэтому группа закрывается, и третья открывает новую группу с одной дорожкой.
+   - Строки: `apps/web/src/components/task-calendar/block-layout.ts:35`, `apps/web/src/components/task-calendar/block-layout.ts:28`

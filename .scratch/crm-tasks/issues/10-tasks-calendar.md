@@ -28,14 +28,17 @@ Source: .scratch/crm-build/issues/09-tasks-epic-scope.md (Ответы влад�
 
 - [ ] Тест видов: на фиксированной неделе задачи со временем стоят в своих часах, задачи без времени и на несколько дней — строкой сверху каждого своего дня; месяц показывает «ще N».
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/tasks/calendar/` exit 0 · mac - · 2317440873dc44f3b5b35371541134116de9567b
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/task-calendar/ apps/web/src/routes/tasks/ apps/web/src/components/task-form/` exit 0 (раунд 1: только часы в прокрутке, дорожки) · mac - · 5bb882ecebc7e550a3c3ef4f0ab3687c7e5b975f
 - [ ] Тест перетаскивания: перенос на 15:00 отправляет `PATCH` с новым началом и тем же концом через длительность; перенос в строку «без часу» снимает время; без права записи перетаскивание недоступно.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/task-calendar/ apps/web/src/routes/tasks/` exit 0 · mac - · 2317440873dc44f3b5b35371541134116de9567b
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/task-calendar/ apps/web/src/routes/tasks/` exit 0 (раунд 1) · mac - · 5bb882ecebc7e550a3c3ef4f0ab3687c7e5b975f
 - [ ] Тест: смена фильтра ответственного перечитывает период.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/tasks/calendar/` exit 0 · mac - · 2317440873dc44f3b5b35371541134116de9567b
 - [ ] Тест красный на мутанте: если перетаскивание не проверяет право записи, тест «без права записи перетаскивания нет» падает (проверено один раз, результат в «Результат»).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/tasks/calendar/` exit 1 на мутанте canWrite = true (2 теста права красные), exit 0 после отката · mac - · 2317440873dc44f3b5b35371541134116de9567b
 - [ ] `pnpm verify` зелёный.
   - evidence: test-run pass · `pnpm verify` exit 0 · mac - · 2317440873dc44f3b5b35371541134116de9567b
+  - evidence: test-run pass · `pnpm verify` exit 0 (раунд 1) · mac - · 5bb882ecebc7e550a3c3ef4f0ab3687c7e5b975f
 
 ## Результат
 
@@ -46,3 +49,4 @@ Source: .scratch/crm-build/issues/09-tasks-epic-scope.md (Ответы влад�
 - Кнопка «Календар» на списке задач (`apps/web/src/routes/tasks/tasks-page.tsx`) стала ссылкой на календарь — решение оркестратора на ранней проверке, без владельца. Ключ `screen.view.calendarSoon` в `tasks.json` больше не используется и оставлен.
 - Решено без владельца — подтвердить: «Сьогодні» — по часам браузера (`todayIso`, как в форме и «Фокусе»), часового пояса проекта у клиента нет (комментарий `shortcut:` в `tasks-calendar-page.tsx`); задачу отключённого участника перетащить нельзя — его нет в `owners?for=write`; переключение «Список / Календар» — обычные ссылки с перезагрузкой страницы, как ссылки канбана; вид и дата календаря не хранятся в адресе.
 - Не проверено в браузере: перетаскивание мышью, раскладка недели (строки «Без часу» разных дней одной высоты через CSS `subgrid`) и прокрутка к 8:00 проверены только в jsdom или не проверены вовсе.
+- Доработка после проверки (раунд 1). (1) День и неделя — две части с одинаковыми колонками: шапка дней со строками «Без часу» стоит над прокруткой, прокручиваются только часы (`tasks-calendar-page.tsx`, части колонки `DayAllDay` и `DayHours` из `day-column.tsx`; форма задачи по-прежнему берёт `DayColumn` целиком). Мутанты красные: вся неделя в прокрутке (тест «прокручиваются только часы…»), строка «Без часу» внутри прокрутки (5 тестов). (2) Задачи, пересекающиеся по времени, стоят рядом и делят ширину колонки — `block-layout.ts` (`blockLanes`), подключено в `DayHours` для календаря и формы. Мутанты красные: колонка без дорожек (тест колонки), все блоки на всю ширину (4 теста), блок встык попадает в прежнюю группу (тест «задача встык…»). (3) Заголовок периода — с заглавной только первой буквы.
