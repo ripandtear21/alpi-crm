@@ -372,6 +372,7 @@ describe('миграция 0037_task_type_starter', () => {
     expect(applied.map((r) => [r.migrationName, r.status])).toEqual([
       ['0037_task_type_starter', 'Success'],
       ['0038_notifications', 'Success'],
+      ['0039_saved_filter_model', 'Success'],
     ])
     const starter = await typesOf(empty.id)
     expect(starter.map((t) => [t.name, t.icon])).toEqual(OWNER_STARTER)

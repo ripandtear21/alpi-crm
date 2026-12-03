@@ -102,6 +102,11 @@ export interface StageTable {
   pipeline_id: string
   name: string
   position: Generated<number>
+  /**
+   * Срок неактивности «Неактивна (днів)», 1…3650 (migrations/0039_saved_filter_model.ts);
+   * null — выключено.
+   */
+  rotting_days: ColumnType<number | null, number | null | undefined, number | null>
   deleted_at: Date | string | null
   created_at: Timestamp
   updated_at: Timestamp
@@ -663,22 +668,66 @@ export interface FileTable {
   deleted_by: string | null
 }
 
+/** Ключ встроенного фильтра (BUILTIN_FILTER_KEYS в packages/shared/src/saved-filters). */
+export type BuiltinFilterKeyColumn = 'open_without_tasks' | 'lost' | 'stale' | 'older_than_3_months'
+
 /**
- * Сохранённый фильтр списка (migrations/0014_saved_filters.ts): дерево условий формата
- * packages/shared/src/filters. Видимость team — у фильтра есть team_id.
+ * Сохранённый фильтр списка (migrations/0014_saved_filters.ts, 0039_saved_filter_model.ts): дерево
+ * условий формата packages/shared/src/filters. Видимость team — у фильтра есть team_id.
+ * Владелец — ровно один из owner_id (пользователь), api_key_id (ключ API) и builtin_key
+ * (встроенный, только видимость project); у фильтра ключа нет видимости team. Владелец не
+ * меняется после создания.
  */
 export interface SavedFilterTable {
   id: Generated<string>
   project_id: string
-  entity: 'deals' | 'contacts' | 'organizations'
+  entity: 'deals' | 'contacts' | 'organizations' | 'tasks'
   name: string
   visibility: 'personal' | 'team' | 'project'
   team_id: string | null
-  owner_id: string
+  owner_id: ColumnType<string | null, string | null | undefined, never>
+  api_key_id: ColumnType<string | null, string | null | undefined, never>
+  builtin_key: ColumnType<
+    BuiltinFilterKeyColumn | null,
+    BuiltinFilterKeyColumn | null | undefined,
+    never
+  >
+  /** id фильтра в нашем Pipedrive у перенесённых; уникален в проекте и сущности. */
+  source_pipedrive_id: ColumnType<number | null, number | null | undefined, never>
   /** Читается объектом, пишется строкой JSON. */
   filter: ColumnType<Record<string, unknown>, string, string>
   created_at: Timestamp
   updated_at: Timestamp
+  /** Кто изменил последним: пользователь или ключ API (не оба). */
+  updated_by: ColumnType<string | null, string | null | undefined, string | null>
+  updated_by_api_key_id: ColumnType<string | null, string | null | undefined, string | null>
+}
+
+/**
+ * «Обране» пользователя (migrations/0039_saved_filter_model.ts): по `kind` задана ровно одна
+ * цель — фильтр, человек (участник проекта) или команда. Удаление цели уносит строку.
+ */
+export interface FilterFavoriteTable {
+  id: Generated<string>
+  project_id: string
+  /** Чьё «Обране» — участник проекта. */
+  user_id: string
+  kind: ColumnType<'filter' | 'user' | 'team', 'filter' | 'user' | 'team', never>
+  saved_filter_id: ColumnType<string | null, string | null | undefined, never>
+  target_user_id: ColumnType<string | null, string | null | undefined, never>
+  team_id: ColumnType<string | null, string | null | undefined, never>
+  sort: ColumnType<number, number | undefined, number>
+  created_at: ColumnType<Date, Date | string | undefined, never>
+}
+
+/** Закреплённый фильтр пользователя (migrations/0039_saved_filter_model.ts). */
+export interface FilterPinTable {
+  id: Generated<string>
+  project_id: string
+  user_id: string
+  saved_filter_id: ColumnType<string, string, never>
+  sort: ColumnType<number, number | undefined, number>
+  created_at: ColumnType<Date, Date | string | undefined, never>
 }
 
 /** Сущность с пользовательскими полями. */
@@ -1268,4 +1317,6 @@ export interface Database {
   task_contact: TaskContactTable
   notification: NotificationTable
   notification_setting: NotificationSettingTable
+  filter_favorite: FilterFavoriteTable
+  filter_pin: FilterPinTable
 }
