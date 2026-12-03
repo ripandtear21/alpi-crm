@@ -28,10 +28,15 @@ Source: решения владельца 2026-12-03 (запрос на эпик
 ## Done when
 
 - [ ] Тест: проект, созданный через `createProject` (`packages/db/src/project.ts:13`, путь `pnpm seed`), получает ровно четыре встроенных фильтра сделок с видимостью «проект»; проект, созданный маршрутом (`public.create_project`), — тоже.
+  - evidence: test-run pass · `pnpm vitest run packages/db/src/builtin-filters.test.ts apps/api/src/filters/builtin.test.ts` exit 0 · mac - · 7496d2f48837ec724d4ae5853cfd16b4de1653f4
 - [ ] Тест: миграция добавляет их в существующий проект и при повторном применении не дублирует.
+  - evidence: test-run pass · `pnpm vitest run packages/db/src/builtin-filters.test.ts` exit 0 · mac - · 7496d2f48837ec724d4ae5853cfd16b4de1653f4
 - [ ] Тест: условия в снимке миграции совпадают с константами `packages/shared/src/saved-filters/builtin.ts` и проходят `parseFilter`.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/builtin.test.ts packages/shared/src/saved-filters` exit 0 · mac - · 7496d2f48837ec724d4ae5853cfd16b4de1653f4
 - [ ] Тест условий на embedded PostgreSQL: «Усі відкриті без задач» — только открытые без невыполненных задач; «Усі програні» — только проигранные; «Застояні» — открытая сделка этапа со сроком 7 днів, не обновлённая 8 дней, есть, обновлённая вчера и сделка этапа без срока — нет; «Старші трьох місяців» — по подменённому «сегодня» в поясе проекта на границе «3 місяці тому».
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/builtin.test.ts` exit 0 · mac - · 7496d2f48837ec724d4ae5853cfd16b4de1653f4
 - [ ] Тест изоляции: встроенные фильтры проекта A не видны в контексте B.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/builtin.test.ts` exit 0 · mac - · 7496d2f48837ec724d4ae5853cfd16b4de1653f4
 - [ ] `pnpm verify` зелёный.
 
 ## Результат
