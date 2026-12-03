@@ -74,5 +74,13 @@ export default defineConfig({
       testMatch: 'crm-rates-acceptance.spec.ts',
       use: { viewport: { width: 1440, height: 900 } },
     },
+    {
+      // Экраны сценария приёмки crm-tasks (тикет crm-tasks/13): вкладка «Задача» и «Фокус»,
+      // метка следующей задачи и её окна, экран «Задачі» с массовым «Виконано», перетаскивание
+      // в календаре, колокольчик. Свой стенд и своя база; пояс браузера — пояс проекта seed.
+      name: 'crm-tasks',
+      testMatch: 'crm-tasks-acceptance.spec.ts',
+      use: { viewport: { width: 1440, height: 900 }, timezoneId: 'Europe/Kyiv' },
+    },
   ],
 })

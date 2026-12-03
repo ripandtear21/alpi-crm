@@ -1,7 +1,8 @@
 # Приёмка: задачи от карточки до колокольчика и ключа API
 
 Type: task
-Status: open
+Status: claimed 2026-12-03T08:10Z
+Branch: crm-tasks/13
 Blocked by: 01, 02, 03, 04, 05, 06, 07, 08, 09, 10, 11, 12
 Source: .scratch/crm-build/issues/09-tasks-epic-scope.md (Ответы владельца (2026-12-02)); .scratch/crm-tasks/spec.md («Приёмка владельцем»); .scratch/crm-history/issues/10-acceptance-e2e.md (образец)
 
