@@ -12,7 +12,7 @@ import {
   normalizePhone,
   type UndoCounts,
 } from '@alpi/shared'
-import { type SqlBool, sql, type Transaction } from 'kysely'
+import { type Kysely, type SqlBool, sql, type Transaction } from 'kysely'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { hashApiKeySecret } from '../api-keys/secret.ts'
 import { createApp } from '../app.ts'
@@ -35,7 +35,76 @@ import { SEED_SOURCE } from '../seed/store.ts'
 import { readApiKeySecrets, readCredentials, readSourceKeys } from '../seed/users.ts'
 import { type ApiHarness, ORIGIN, startApiHarness } from '../testing/api-harness.ts'
 import { totp } from '../testing/totp.ts'
-import { refusal, runSeed, type SeedDeps } from './seed.ts'
+import { runSeed as realRunSeed, refusal, type SeedDeps } from './seed.ts'
+
+// ВРЕМЕННО (тикет crm-filters/27): трассировка каждого запуска seed. Шаги seed — с временем; запуск
+// дольше 60 с — раз в 60 с снимок pg_stat_activity и pg_locks служебным подключением.
+let traceDb: Kysely<Database> | undefined
+let seedNo = 0
+async function runSeed(d: SeedDeps, args: string[]): Promise<number> {
+  const n = ++seedNo
+  const started = Date.now()
+  const lines: string[] = []
+  const stamp = (m: string) =>
+    lines.push(`${new Date().toISOString()} +${Date.now() - started}мс ${m}`)
+  const inner = d.out ?? console
+  const out = {
+    log: (m: string) => {
+      stamp(m)
+      inner.log(m)
+    },
+    error: (m: string) => {
+      stamp(`ERROR ${m}`)
+      inner.error(m)
+    },
+  }
+  const dump = async () => {
+    const db = traceDb
+    if (!db) return
+    try {
+      const activity = await sql<Record<string, unknown>>`
+        select pid, pg_blocking_pids(pid) as blocked_by, application_name, state,
+          wait_event_type, wait_event, now() - xact_start as xact_age,
+          now() - query_start as query_age, backend_xid, backend_xmin, left(query, 1500) as query
+        from pg_stat_activity
+        where datname = current_database() and pid <> pg_backend_pid()
+        order by xact_start nulls last
+      `.execute(db)
+      const locks = await sql<Record<string, unknown>>`
+        select l.pid, l.locktype, l.mode, l.granted, l.relation::regclass::text as relation,
+          l.transactionid::text as xid, l.classid, l.objid, l.objsubid
+        from pg_locks l
+        where l.pid <> pg_backend_pid() and (not l.granted or l.pid in (
+          select unnest(pg_blocking_pids(a.pid)) from pg_stat_activity a))
+      `.execute(db)
+      const stats = await sql<Record<string, unknown>>`
+        select s.relname, c.reltuples, c.relpages, s.n_live_tup, s.n_dead_tup,
+          s.n_mod_since_analyze, s.last_autovacuum, s.last_autoanalyze, s.last_analyze
+        from pg_stat_user_tables s join pg_class c on c.oid = s.relid
+        where s.relname in ('contact', 'contact_phone', 'contact_email', 'deal')
+      `.execute(db)
+      process.stderr.write(
+        `[seed-trace] запуск ${n} (${args.join(' ')}) идёт ${Math.round((Date.now() - started) / 1000)} с, ${new Date().toISOString()}\n` +
+          `шаги:\n${lines.join('\n')}\n` +
+          `pg_stat_activity:\n${JSON.stringify(activity.rows, null, 2)}\n` +
+          `pg_locks:\n${JSON.stringify(locks.rows, null, 2)}\n` +
+          `статистика таблиц:\n${JSON.stringify(stats.rows, null, 2)}\n`,
+      )
+    } catch (error) {
+      process.stderr.write(`[seed-trace] снимок не получен: ${String(error)}\n`)
+    }
+  }
+  const timer = setInterval(() => void dump(), 60_000)
+  timer.unref()
+  try {
+    return await realRunSeed({ ...d, out }, args)
+  } finally {
+    clearInterval(timer)
+    process.stderr.write(
+      `[seed-trace] запуск ${n} (${args.join(' ')}) — ${Date.now() - started} мс\n`,
+    )
+  }
+}
 
 // `pnpm seed` (тикет crm-deals/10): тестовые данные на уменьшенном объёме (1/10) — числа,
 // правила базы, повторный запуск, --reset, отказ на проде и чтение созданного через API под
@@ -59,6 +128,7 @@ describe('pnpm seed', () => {
 
   beforeAll(async () => {
     h = await startApiHarness('alpi_seed_test')
+    traceDb = h.owner
     credentialsFile = path.join(await mkdtemp(path.join(tmpdir(), 'alpi-seed-')), 'creds.json')
     deps = {
       serviceDb: h.owner,
