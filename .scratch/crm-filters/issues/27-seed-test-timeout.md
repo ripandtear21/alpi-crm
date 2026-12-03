@@ -1,7 +1,8 @@
 # Причина зависания `seed.test.ts` на 360 с
 
 Type: task
-Status: claimed 2026-12-03T20:17Z
+Status: done 2026-12-03T22:44Z
+PR: #154
 Branch: crm-filters/27
 Risk: —
 Blocked by: 26
@@ -33,11 +34,15 @@ Source: тикет crm-filters/26 (нестабильные тесты), пун�
 
 - [ ] Причина зависания найдена и записана в «Результат» с доказательством (вывод `pg_stat_activity` или воспроизведение), или записано, что зависание не повторилось за N повторов, и почему.
   - evidence: commit pass · crm-filters/27: seed обновляет статистику планировщика после записи проекта (причина и воспроизведение — в «Результат», п. 1) · - - · ec460b51ccbacb9442a9e86780cbe9eaace47d32
+  - evidence: review pass · PR #154 · - - · 2ee59125159890e065f933c152d29fc4dc947d2f
 - [ ] Исправление закреплено тестом, красным на коде до исправления; либо заданы ограничения ожидания блокировок с тестом на понятный отказ.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/cli/seed.test.ts apps/api/src/seed/drain.test.ts` exit 0; новый тест seed.test.ts:850 на коде без analyzeWritten красный на своей проверке «contact: expected 0 to be greater than 0» (статистика не обновлена), не на таймауте пересчёта пар · mac - · 4d922234bef1d5be97e0de989cc8fab780b6709a
+  - evidence: review pass · PR #154 · - - · 2ee59125159890e065f933c152d29fc4dc947d2f
 - [ ] Повторы `seed.test.ts` отдельными процессами в CI (ссылка на запуск) без таймаута.
   - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47204303215 — временный PR #153: 11 копий seed.test.ts отдельными процессами на 82e44b6, задания vitest 1–6 зелёные · mac - · 62dcc1c6250c0190e2d99b5292c11df78e2d3374
+  - evidence: review pass · PR #154 · - - · 2ee59125159890e065f933c152d29fc4dc947d2f
 - [ ] CI PR зелёный с первой попытки на последнем коммите (ссылка на запуск).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47217644824 · ci - · 2ee59125159890e065f933c152d29fc4dc947d2f
 
 ## Результат
 

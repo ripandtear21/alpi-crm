@@ -1,7 +1,8 @@
 # filter_id в /v1/deals, /v1/contacts, /v1/organizations и статус по умолчанию по фильтру
 
 Type: task
-Status: claimed 2026-12-03T20:17Z
+Status: done 2026-12-03T22:44Z
+PR: #152
 Branch: crm-filters/05
 Risk: high
 Blocked by: 04, 13
@@ -28,21 +29,30 @@ Source: решения владельца 2026-12-03 (запрос на эпик
 
 - [ ] Тест ключом API: `GET /v1/deals?filter_id=<фильтр проекта>` отдаёт те же сделки, что сессия администратора с тем же фильтром; курсор проходит всю выдачу без потерь и повторов.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/filter-id.test.ts apps/api/src/contacts/filter-id.test.ts` exit 0 · mac - · e3f330f62c91fffadecdc71a061b8061befaefd0
+  - evidence: review pass · PR #152 · - - · ce1fb532a08d59e7521d935fc25099d3821b79ba
 - [ ] Тест охвата: менеджер `own` с общим фильтром «Усі програні» получает только свои проигранные; ключ с охватом «команда» — только сделки команды; фильтр не расширяет охват.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/filter-id.test.ts apps/api/src/contacts/filter-id.test.ts` exit 0 · mac - · e3f330f62c91fffadecdc71a061b8061befaefd0
+  - evidence: review pass · PR #152 · - - · ce1fb532a08d59e7521d935fc25099d3821b79ba
 - [ ] Тест видимости: чужой личный фильтр — `404 FILTER_NOT_FOUND`; фильтр контактов в `/v1/deals` — `422 FILTER_TYPE_MISMATCH`; неверный uuid — `400`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/filter-id.test.ts apps/api/src/contacts/filter-id.test.ts` exit 0 · mac - · e3f330f62c91fffadecdc71a061b8061befaefd0
+  - evidence: review pass · PR #152 · - - · ce1fb532a08d59e7521d935fc25099d3821b79ba
 - [ ] Тест статуса: фильтр «Статус = Програно» без параметра `status` отдаёт проигранные; без условия по статусу умолчание `open` прежнее (старый тест `crm-api` не меняется).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/filter-id.test.ts apps/api/src/contacts/filter-id.test.ts` exit 0; старый `pnpm vitest run apps/api/src/deals/api-key.test.ts apps/api/src/deals/board.test.ts` без изменений exit 0 · mac - · e3f330f62c91fffadecdc71a061b8061befaefd0
+  - evidence: review pass · PR #152 · - - · ce1fb532a08d59e7521d935fc25099d3821b79ba
 - [ ] Тест контактов и организаций ключом: `filter_id` без `phone`/`name` отдаёт страницу; контакт вне охвата в выдачу не попадает.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/filter-id.test.ts apps/api/src/contacts/filter-id.test.ts` exit 0 · mac - · e3f330f62c91fffadecdc71a061b8061befaefd0
+  - evidence: review pass · PR #152 · - - · ce1fb532a08d59e7521d935fc25099d3821b79ba
 - [ ] Тест изоляции: `filter_id` фильтра проекта A в контексте B — `404`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/filter-id.test.ts apps/api/src/contacts/filter-id.test.ts` exit 0 · mac - · e3f330f62c91fffadecdc71a061b8061befaefd0
+  - evidence: review pass · PR #152 · - - · ce1fb532a08d59e7521d935fc25099d3821b79ba
 - [ ] Тест красный на мутанте: если загрузка фильтра не проверяет видимость, тест чужого личного фильтра падает (проверено один раз, результат в «Результат»).
   - evidence: test-run pass · мутант без findVisibleFilter в readFilterId (contacts/list.ts:104): `pnpm vitest run apps/api/src/deals/filter-id.test.ts apps/api/src/contacts/filter-id.test.ts` exit 1, 5 тестов expected 200 to be 404 · mac - · e3f330f62c91fffadecdc71a061b8061befaefd0
+  - evidence: review pass · PR #152 · - - · ce1fb532a08d59e7521d935fc25099d3821b79ba
 - [ ] `GET /v1/openapi.json` описывает `filter_id`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/filter-id.test.ts apps/api/src/contacts/filter-id.test.ts` exit 0 · mac - · e3f330f62c91fffadecdc71a061b8061befaefd0
+  - evidence: review pass · PR #152 · - - · ce1fb532a08d59e7521d935fc25099d3821b79ba
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47204182447 · ci - · ce1fb532a08d59e7521d935fc25099d3821b79ba
 
 Проверка: max-review и линза безопасности (`security`) — охват сделок и контактов ключа, видимость фильтров.
 

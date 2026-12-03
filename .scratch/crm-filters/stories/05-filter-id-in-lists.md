@@ -176,3 +176,19 @@ export async function contactListContext(c: Ctx): Promise<ContactListContext> {
 3. Почему личный фильтр пользователя отвечает ключу 404, а не 403?
    - Ответ: `findVisibleFilter` не находит невидимый фильтр так же, как несуществующий. Поэтому по коду ответа нельзя узнать, что такой фильтр есть.
    - Строки: `apps/api/src/contacts/list.ts:104-105`
+
+## 9. Что нашёл review и что осталось
+
+> VERIFIED
+> Noted: [low] apps/api/src/deals/filter-id.test.ts:393 — нет теста на порядок проверок 404 раньше 422 (невидимый фильтр другой сущности должен давать 404, а не 422); [low] пустая группа «ИЛИ» после удаления скрытых полей (означает «все в охвате») без теста.
+> Не проверено локально: contacts/contacts.test.ts и filters/lists.test.ts — таймаут beforeAll 120 с из-за нагрузки машины (на голове ce1fb53 зелёные по CI, запуск 47204182447); deals/list-actions, deals/deals, deals/next-task, crm-rates acceptance — только CI.
+> Review depth: low — default: the profile has no review.depth.wave (плюс линза security по требованию тикета)
+> Review tokens: 68261 + 78217 = 146478
+>
+> Не проверено локально: contacts/contacts.test.ts и filters/lists.test.ts — таймаут beforeAll 120 с из-за нагрузки машины (на голове ce1fb53 зелёные по CI, запуск 47204182447); deals/list-actions, deals/deals, deals/next-task, crm-rates acceptance — только CI.
+
+Code: `apps/api/src/deals/filter-id.test.ts:393-393` · key lines: 393
+
+```ts
+    it('фильтр контактов в /v1/deals — 422 FILTER_TYPE_MISMATCH', async () => {
+```

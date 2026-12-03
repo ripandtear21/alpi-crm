@@ -1,7 +1,8 @@
 # Условия сделок по задачам и товарам: даты и число задач, поля задачи, поля строки товара
 
 Type: task
-Status: claimed 2026-12-03T20:17Z
+Status: done 2026-12-03T22:44Z
+PR: #150
 Branch: crm-filters/03
 Blocked by: 13
 Source: решения владельца 2026-12-03 (запрос на эпик crm-filters, пункт 3; ответ на вопросы спецификации 4 — условия по полям товара и задачи); .scratch/crm-filters/spec.md («Язык условий» — «Задачи и товары сделки»); docs/research/pipedrive-filters.md («По каким записям ставятся условия в фильтре сделок»); .scratch/crm-tasks/spec.md («Модель данных», «Термины» — следующая задача); регистрации перенесены в тикет 16; начинать после слияния тикетов исправления задач `crm-tasks/14` и `crm-tasks/15` (решение владельца 2026-12-03 «тикеты исправления задач перед фильтрами») (таблица `task`, метка следующей задачи — см. spec.md, первый абзац)
@@ -34,19 +35,26 @@ Source: решения владельца 2026-12-03 (запрос на эпик
 
 - [ ] Тест «без задач» и дат задач на embedded PostgreSQL: сделка без задач, с будущей, с просроченной, только с выполненной, только с удалённой — `nextTaskDate`, `lastTaskDate` и три счётчика дают верные наборы, «порожньо» — «без задач»; «дата наступної задачі — сьогодні» на границе полуночи по Киеву.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/related.test.ts` exit 0 · mac - · 2d70cabd2e79674991e9c2144902a0d5341b32ce
+  - evidence: review pass · PR #150 · - - · f0c26a2a13efcdf46ed8830d170685967c8c7edc
 - [ ] Тест полей задачи: «Задача: тип = Передзвонити», «Задача: виконана = так», «Задача: дата виконання — минулий тиждень» дают верные сделки.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/related.test.ts` exit 0 · mac - · 2d70cabd2e79674991e9c2144902a0d5341b32ce
+  - evidence: review pass · PR #150 · - - · f0c26a2a13efcdf46ed8830d170685967c8c7edc
 - [ ] Тест: задача вне охвата задач смотрящего учитывается в условии, но ни тема, ни id задачи в ответ списка не попадают.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/related.test.ts` exit 0 · mac - · 2d70cabd2e79674991e9c2144902a0d5341b32ce
   - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/related.test.ts` exit 0 · mac - · 1c779a1
   - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/related.test.ts` exit 0 · mac - · 845a550
+  - evidence: review pass · PR #150 · - - · f0c26a2a13efcdf46ed8830d170685967c8c7edc
 - [ ] Тест товаров: «Пакет — START», «не START», «без товарів», «Товар: кількість > 1».
   - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/related.test.ts` exit 0 · mac - · 2d70cabd2e79674991e9c2144902a0d5341b32ce
+  - evidence: review pass · PR #150 · - - · f0c26a2a13efcdf46ed8830d170685967c8c7edc
 - [ ] Тест изоляции: условие по задачам и товарам не видит строк другого проекта (запрос в контексте B с id сделки A — пусто).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/related.test.ts` exit 0 · mac - · 2d70cabd2e79674991e9c2144902a0d5341b32ce
+  - evidence: review pass · PR #150 · - - · f0c26a2a13efcdf46ed8830d170685967c8c7edc
 - [ ] Тест красный на мутанте: если подзапрос `nextTaskDate` не исключает выполненные задачи, тест «без задач» падает (проверено один раз, результат в «Результат»).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/related.test.ts -t "без задач"` exit 1 на мутанте (nextTaskDate без условия t.done_at is null), без мутанта exit 0 · mac - · 2d70cabd2e79674991e9c2144902a0d5341b32ce
+  - evidence: review pass · PR #150 · - - · f0c26a2a13efcdf46ed8830d170685967c8c7edc
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47213095207 · ci - · f0c26a2a13efcdf46ed8830d170685967c8c7edc
 
 Проверка: линза безопасности (`security`) — подзапросы по задачам не раскрывают задачи вне охвата.
 
