@@ -3,7 +3,7 @@
 Type: task
 Status: open
 Risk: high
-Blocked by: 01, 02
+Blocked by: 01, 02, 25
 Source: решения владельца 2026-12-03 (запрос на эпик crm-filters, пункты 1, 4; ответ на вопросы спецификации 5 — закреплённые фильтры; решения спецификации подтверждены владельцем 2026-12-03); .scratch/crm-filters/spec.md («API»); .scratch/crm-build/issues/03-automation-api-contract.md (общие правила /v1); .scratch/crm-deals/issues/12-lists-filters-bulk.md (видимость сохранённых фильтров)
 
 ## Что сделать
