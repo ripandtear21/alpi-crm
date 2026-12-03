@@ -2,6 +2,7 @@
 
 Type: task
 Status: claimed 2026-12-03T10:37Z
+PR: #127
 Branch: crm-tasks/15
 Blocked by: 13
 Source: owner-check pass 2026-12-03 of crm-tasks 13, item 5 (мелкие замечания владельца 2–6: «одним тикетом полировки вида как в Pipedrive»); .scratch/crm-tasks/spec.md («Экраны»)
