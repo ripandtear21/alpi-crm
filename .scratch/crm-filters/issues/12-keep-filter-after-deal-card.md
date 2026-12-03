@@ -26,13 +26,12 @@ Source: замечание владельца из приёмки crm-rates 2026
 ## Done when
 
 - [ ] Тест экрана списка: изменение фильтра пишет `filter` в адрес без новой записи истории; открытие списка с этим адресом даёт тот же фильтр и сортировку.
-  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/lists.test.tsx` exit 0 · mac - · efb83a5156c38307d6be67db1e5ff81cdcc05b89
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/lists.test.tsx` exit 0 · mac - · b3a3e7f2d1cd044795a465eb7b7f7b472ae65dc6
 - [ ] Тест экрана канбана: фильтр и ответственный — в адресе; переход по «Угоди» без параметров восстанавливает их из `localStorage`.
-  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/kanban-page.test.tsx` exit 0 · mac - · efb83a5156c38307d6be67db1e5ff81cdcc05b89
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/kanban-page.test.tsx` exit 0 · mac - · b3a3e7f2d1cd044795a465eb7b7f7b472ae65dc6
 - [ ] Прогон Playwright: в списке задать фильтр «Етап = …» и «Статус = Відкрита», открыть сделку, нажать «назад» браузера — фильтр и строки на месте; то же на канбане; переход список ↔ канбан сохраняет фильтр.
-  - evidence: test-run pass · `pnpm e2e e2e/crm-rates-acceptance.spec.ts` exit 0 (steps 3-5) · mac - · efb83a5156c38307d6be67db1e5ff81cdcc05b89
 - [ ] Тест: списки контактов и организаций ведут себя как раньше (их тесты не меняются).
-  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/contacts apps/web/src/routes/organizations apps/web/src/routes/deals/list/lists.test.tsx` exit 0 · mac - · efb83a5156c38307d6be67db1e5ff81cdcc05b89
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/contacts apps/web/src/routes/organizations apps/web/src/routes/deals/list/lists.test.tsx` exit 0 · mac - · b3a3e7f2d1cd044795a465eb7b7f7b472ae65dc6
 - [ ] `pnpm verify` зелёный; `pnpm e2e` для нового прогона зелёный (вывод с кодом выхода приложен к отчёту).
 
 ## Результат

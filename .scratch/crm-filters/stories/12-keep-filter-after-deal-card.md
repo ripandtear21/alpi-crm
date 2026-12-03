@@ -173,8 +173,8 @@ Code: `apps/web/src/routes/deals/list/deals-list-page.tsx:206-219` · key lines:
 
 ## 9. Как проверено
 
-- `pnpm vitest run apps/web/src/routes/deals/kanban-page.test.tsx apps/web/src/routes/deals/list/lists.test.tsx` — exit 0 (67 тестов); списки контактов и организаций — `pnpm vitest run apps/web/src/routes/contacts apps/web/src/routes/organizations …` exit 0 в первом раунде.
-- `pnpm e2e e2e/crm-rates-acceptance.spec.ts` — exit 0 (5 тестов, шаги 3–5 — этот тикет); снимки списка и канбана после возврата в светлой и тёмной теме — вложения отчёта Playwright. Изменённые шаги `acceptance.spec.ts` и `fields-acceptance.spec.ts` проверяет CI (правило владельца: полный e2e локально не запускать).
+- `pnpm vitest run apps/web/src/routes/deals/kanban-page.test.tsx apps/web/src/routes/deals/list/lists.test.tsx apps/web/src/routes/contacts apps/web/src/routes/organizations` — exit 0 (5 файлов, 108 тестов) на ветке, перенесённой на `origin/main` после тикета 02.
+- `pnpm e2e e2e/crm-rates-acceptance.spec.ts` — exit 0 (5 тестов, шаги 3–5 — этот тикет). Изменённые шаги `acceptance.spec.ts` и `fields-acceptance.spec.ts` проверяет CI (правило владельца: полный e2e локально не запускать).
 - `gate fast` — exit 0, `[gate] green`.
 - Восемь мутантов первого раунда (запись фильтра из `ListView`, `replace` маршрута списка, приоритет адреса на канбане, эффект записи адреса канбана, запоминание вида канбана, подстановка фильтра из памяти в списке, перенос воронки в ссылку «Канбан», проверка сортировки) — все красные. Шесть мутантов доработки (сообщение об отказе, сравнение с начальным видом в списке и на канбане, пересоздание списка, сброс на канбане) — красные, мутант без защиты от повторного сброса — зацикливание, снят по таймауту.
 
