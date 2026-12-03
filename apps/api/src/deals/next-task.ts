@@ -47,11 +47,14 @@ function localNow(now: Date, table: 'deal' | 't'): RawBuilder<unknown> {
 
 /** Состояние по началу ближайшей задачи `start` (null — задач нет) и местному «сейчас» `now`. */
 function stateByStart(start: RawBuilder<unknown>, now: RawBuilder<unknown>) {
+  // Значения состояний — параметрами, как все значения фильтра (filters/compile.ts): текст
+  // запроса не содержит значений из белого списка поля.
+  const state = (value: NextTaskState) => sql`cast(${value} as text)`
   return sql<NextTaskState>`(case
-    when ${start} is null then 'none'
-    when ${start} < ${now} then 'overdue'
-    when ${start} < cast(${now} as date) + 1 then 'today'
-    else 'future' end)`
+    when ${start} is null then ${state('none')}
+    when ${start} < ${now} then ${state('overdue')}
+    when ${start} < cast(${now} as date) + 1 then ${state('today')}
+    else ${state('future')} end)`
 }
 
 /** Начало ближайшей задачи сделки строки `deal`; у не открытой сделки и без задач — null. */
