@@ -2,7 +2,7 @@
 
 Type: task
 Status: open
-Blocked by: 01, 02, 03, 04, 05, 06, 07, 08, 09, 10
+Blocked by: 01, 02, 03, 04, 05, 06, 07, 08, 09, 10, 12
 Source: решения владельца 2026-12-03 (запрос на эпик crm-filters); .scratch/crm-filters/spec.md («Приёмка владельцем»); .scratch/crm-tasks/issues/13-acceptance-e2e.md (образец)
 
 ## Что сделать
