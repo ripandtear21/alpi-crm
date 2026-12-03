@@ -12,8 +12,9 @@
 //           { field: 'owner', op: 'empty' } ] }
 //
 // Пользовательские поля (тикет crm-fields/07) — условия `custom.<id>` (filters/custom.ts):
-// parseFilter принимает их по каталогу полей, которые пользователь видит. Регистрации и
-// «следующая задача» добавят их эпики — новыми полями в FILTER_FIELDS.
+// parseFilter принимает их по каталогу полей, которые пользователь видит. Регистрации добавит
+// их эпик — новыми полями в FILTER_FIELDS; «следующая задача» (тикет crm-tasks/07) — поле
+// `nextTask` ниже.
 
 import {
   type CustomFilterField,
@@ -90,6 +91,14 @@ export function operatorsOf(spec: FilterFieldSpec): readonly FilterOperator[] {
   return spec.nullable ? [...base, 'empty', 'not_empty'] : base
 }
 
+/**
+ * Состояние метки следующей задачи открытой сделки (тикет crm-tasks/07): задач нет, ближайшая —
+ * в будущем, сегодня (время ещё не прошло или задача на день) или просрочена. «Сегодня» — в
+ * часовом поясе проекта. У выигранной и проигранной сделки метки нет.
+ */
+export const NEXT_TASK_STATES = ['none', 'future', 'today', 'overdue'] as const
+export type NextTaskState = (typeof NEXT_TASK_STATES)[number]
+
 /** Системные поля фильтров по спискам. */
 export const FILTER_FIELDS = {
   deals: {
@@ -109,6 +118,8 @@ export const FILTER_FIELDS = {
     lostReason: { type: 'id', nullable: true },
     /** Архив; без условия на него архивные сделки скрыты. */
     archived: { type: 'boolean' },
+    /** Состояние метки следующей задачи; у выигранной и проигранной сделки его нет. */
+    nextTask: { type: 'enum', values: NEXT_TASK_STATES },
   },
   contacts: {
     name: { type: 'text' },
@@ -345,6 +356,7 @@ export const LIST_COLUMNS = {
     'lostAt',
     'lostReason',
     'archivedAt',
+    'nextTask',
   ],
   contacts: [
     'name',
@@ -370,10 +382,12 @@ export const DEFAULT_LIST_COLUMNS: { [E in FilterEntity]: readonly ListColumn<E>
 
 /**
  * Колонки, по которым список сортируется. Только непустые столбцы: курсор (значение и id
- * последней строки) у них однозначен.
+ * последней строки) у них однозначен. Исключение — `nextTask` (начало ближайшей задачи): у
+ * сделки без задач пустое значение в ключе сортировки заменено бесконечностью, поэтому курсор
+ * тоже однозначен (apps/api/src/deals/next-task.ts).
  */
 export const SORTABLE_COLUMNS = {
-  deals: ['title', 'amount', 'createdAt', 'stageChangedAt'],
+  deals: ['title', 'amount', 'createdAt', 'stageChangedAt', 'nextTask'],
   contacts: ['name', 'createdAt', 'updatedAt'],
   organizations: ['name', 'createdAt', 'updatedAt'],
 } as const satisfies { [E in FilterEntity]: readonly ListColumn<E>[] }

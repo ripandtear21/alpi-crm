@@ -79,6 +79,7 @@ export function fakeDealRow(fields: Partial<DealRow> = {}): DealRow {
     wonAt: null,
     lostAt: null,
     archivedAt: null,
+    nextTask: fields.status === 'won' || fields.status === 'lost' ? null : { state: 'none' },
     ...fields,
   }
 }
@@ -184,6 +185,7 @@ function fieldValue(
       archived: row.archivedAt !== null,
       lostReason: row.lostReasonId,
       organization: row.organizationId,
+      nextTask: (row.nextTask as { state?: string } | null)?.state ?? null,
     }
     if (field in map) return map[field]
   }
@@ -297,8 +299,16 @@ export function fakeListsApi(
       api.calls.push({ method: 'page', entity, value: query })
       const [column = '', direction] = query.sort.split(':')
       const custom = api.customFields.filter((f) => f.entity === FILTER_FIELD_ENTITY[entity])
-      const sortValue = (row: Record<string, unknown>) =>
-        parseCustomRef(column) ? fieldValue(entity, row, column, custom) : row[column]
+      const sortValue = (row: Record<string, unknown>) => {
+        if (parseCustomRef(column)) return fieldValue(entity, row, column, custom)
+        // «Наступна задача» — по началу ближайшей задачи; без неё — в конце (как сервер).
+        if (column === 'nextTask') {
+          const next = row.nextTask as { startDate?: string; startTime?: string | null } | null
+          const end = direction === 'desc' ? '' : '9999-12-31T99:99'
+          return next?.startDate ? `${next.startDate}T${next.startTime ?? '24:00'}` : end
+        }
+        return row[column]
+      }
       const filter =
         entity === 'deals' && !mentionsField(query.filter, 'archived')
           ? { and: [query.filter, { field: 'archived', op: 'eq' as const, value: false }] }

@@ -8,6 +8,8 @@ import {
   fakeProjectsApi,
   PROJECT_ALPI,
 } from '../../components/project-switcher/fake-projects-api.ts'
+import { fakeTasksApi } from '../../components/task-form/fake-tasks-api.ts'
+import { TasksApiProvider } from '../../components/task-form/tasks-api-context.tsx'
 import { createI18n, type Language } from '../../i18n/index.ts'
 import { createAppRouter } from '../../router.tsx'
 import { setViewportWidth } from '../../test/viewport.ts'
@@ -50,7 +52,9 @@ async function renderKanban({
   render(
     <I18nextProvider i18n={createI18n(language)}>
       <QueryClientProvider client={queryClient}>
-        <RouterProvider router={router} />
+        <TasksApiProvider api={fakeTasksApi()}>
+          <RouterProvider router={router} />
+        </TasksApiProvider>
       </QueryClientProvider>
     </I18nextProvider>,
   )
@@ -157,6 +161,34 @@ describe('канбан воронки', () => {
         expect(bare.querySelector('header')?.textContent).toMatch(/курс НБУ недоступен/),
       )
     })
+  })
+
+  it('метка следующей задачи — в слоте карточки, цвет по состоянию (тикет crm-tasks/07)', async () => {
+    await renderKanban({
+      deals: [
+        fakeDeal({ title: 'Без задач', nextTask: { state: 'none' } }),
+        fakeDeal({
+          title: 'Прострочена',
+          nextTask: {
+            state: 'overdue',
+            taskId: '00000000-0000-4000-9400-000000000099',
+            startDate: '2026-12-01',
+            startTime: null,
+            typeId: '00000000-0000-4000-9400-000000000001',
+          },
+        }),
+      ],
+    })
+    const slotOf = async (title: string) =>
+      (await cardIn('Новий лід', title)).querySelector('[data-slot="next-task"]') as HTMLElement
+    const empty = within(await slotOf('Без задач')).getByRole('button', {
+      name: 'Наступна задача: немає задач',
+    })
+    expect(empty.getAttribute('data-tone')).toBe('warn')
+    const overdue = within(await slotOf('Прострочена')).getByRole('button', {
+      name: 'Наступна задача: прострочена',
+    })
+    expect(overdue.getAttribute('data-tone')).toBe('danger')
   })
 
   it('перетаскивание в другую колонку вызывает смену этапа', async () => {

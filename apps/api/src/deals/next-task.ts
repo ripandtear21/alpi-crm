@@ -1,0 +1,142 @@
+import type { NextTaskState, SortDirection } from '@alpi/shared'
+import { type RawBuilder, sql } from 'kysely'
+import type { SortKey } from '../filters/page.ts'
+import { type TaskScopeContext, taskInScope } from '../tasks/scope.ts'
+import type { DealStatus } from './store.ts'
+
+// Метка следующей задачи сделки (тикет crm-tasks/07; .scratch/crm-tasks/spec.md, «Термины»).
+//
+// Следующая задача — невыполненная задача сделки не в корзине с самым ранним началом. Начало
+// задачи на день — конец её дня: так задача на день сегодня — «сегодня», пока не кончился день,
+// а задача на время, которая уже прошла, — «просрочена», даже если на тот же день есть задача
+// на день. Метка вычисляется при чтении, не хранится: подзапрос по индексу task_deal_open_idx
+// (migrations/0036_tasks.ts, `(project_id, deal_id) where done_at is null and deleted_at is
+// null`). «Сейчас» — момент запроса в часовом поясе проекта (`project.timezone`).
+//
+// Состояние метки считается по всем задачам сделки, а не только по видимым пользователю: это
+// свойство сделки. Подробности ближайшей задачи (id, тип, дата и время) — только если задача в
+// охвате чтения задач того, кто смотрит (tasks/scope.ts); иначе — `hidden: true` без них.
+// У выигранной и проигранной сделки метки нет — null.
+
+/** Метка следующей задачи в ответе выдачи сделок. */
+export interface NextTask {
+  state: NextTaskState
+  /** Ближайшая задача — только если она в охвате чтения задач пользователя. */
+  taskId?: string
+  /** YYYY-MM-DD в часовом поясе проекта. */
+  startDate?: string
+  /** HH:MM; null — задача на день. */
+  startTime?: string | null
+  typeId?: string
+  /** Ближайшая задача вне охвата задач пользователя: подробностей нет. */
+  hidden?: true
+}
+
+/** Начало задачи `t` для порядка «ближайшая»: задача на день — конец её дня. */
+const TASK_START = sql`(t.start_date + coalesce(t.start_time, time '23:59:59.999999'))`
+
+/** Задача `t` — открытая задача сделки строки `deal`: не выполнена и не в корзине. */
+const OPEN_TASK_OF_DEAL = sql`t.project_id = deal.project_id and t.deal_id = deal.id
+  and t.done_at is null and t.deleted_at is null`
+
+/** «Сейчас» `now` в часовом поясе проекта строки `table` (timestamp без пояса). */
+function localNow(now: Date, table: 'deal' | 't'): RawBuilder<unknown> {
+  return sql`(cast(${now.toISOString()} as timestamptz) at time zone
+    (select p.timezone from project p where p.id = ${sql.ref(`${table}.project_id`)}))`
+}
+
+/** Состояние по началу ближайшей задачи `start` (null — задач нет) и местному «сейчас» `now`. */
+function stateByStart(start: RawBuilder<unknown>, now: RawBuilder<unknown>) {
+  // Значения состояний — параметрами, как все значения фильтра (filters/compile.ts): текст
+  // запроса не содержит значений из белого списка поля.
+  const state = (value: NextTaskState) => sql`cast(${value} as text)`
+  return sql<NextTaskState>`(case
+    when ${start} is null then ${state('none')}
+    when ${start} < ${now} then ${state('overdue')}
+    when ${start} < cast(${now} as date) + 1 then ${state('today')}
+    else ${state('future')} end)`
+}
+
+/** Начало ближайшей задачи сделки строки `deal`; у не открытой сделки и без задач — null. */
+function nextStart(): RawBuilder<unknown> {
+  return sql`(case when deal.status = 'open' then
+    (select min(${TASK_START}) from task t where ${OPEN_TASK_OF_DEAL}) end)`
+}
+
+/**
+ * Состояние метки сделки строки `deal` на момент `now` выражением SQL: 'none' | 'future' |
+ * 'today' | 'overdue'; у не открытой сделки — null. Для фильтра «Наступна задача».
+ */
+export function nextTaskStateSql(now: Date): RawBuilder<NextTaskState | null> {
+  // Один подзапрос на сделку: агрегат без группировки всегда даёт строку (min — null, если
+  // задач нет), и начало ближайшей задачи вычисляется один раз.
+  const state = stateByStart(sql.ref('x.start'), sql.ref('x.now'))
+  return sql<NextTaskState | null>`(case when deal.status = 'open' then
+    (select ${state} from (select min(${TASK_START}) as start, ${localNow(now, 'deal')} as now
+      from task t where ${OPEN_TASK_OF_DEAL}) x) end)`
+}
+
+/**
+ * Ключ сортировки «Наступна задача»: начало ближайшей задачи; сделки без задач (и не открытые)
+ * — в конце при обоих направлениях: пустое значение заменено бесконечностью в сторону конца.
+ * Значение в курсоре — время без пояса до микросекунд или `infinity` / `-infinity`.
+ */
+export function nextTaskSortKey(direction: SortDirection): SortKey {
+  const last = direction === 'asc' ? 'infinity' : '-infinity'
+  const start = nextStart()
+  return {
+    order: sql`coalesce(${start}, cast(${last} as timestamp))`,
+    // to_char пустого значения — null: замена строится отдельно, а не форматированием бесконечности.
+    text: sql<string>`coalesce(to_char(${start}, 'YYYY-MM-DD"T"HH24:MI:SS.US'), ${last})`,
+    cast: 'timestamp',
+  }
+}
+
+/**
+ * Метки сделок страницы по id на момент `now`: открытая — метка, не открытая — null. Одним
+ * запросом: ближайшая открытая задача каждой сделки (distinct on по индексу task_deal_open_idx)
+ * и её состояние в часовом поясе проекта; подробности — только задачи в охвате чтения задач.
+ */
+export async function loadNextTasks(
+  ctx: TaskScopeContext,
+  deals: readonly { id: string; status: DealStatus }[],
+  now: Date,
+): Promise<Map<string, NextTask | null>> {
+  const result = new Map<string, NextTask | null>()
+  const open: string[] = []
+  for (const deal of deals) {
+    if (deal.status === 'open') open.push(deal.id)
+    else result.set(deal.id, null)
+  }
+  if (open.length === 0) return result
+  const rows = await ctx.db
+    .selectFrom('task as t')
+    .distinctOn('t.deal_id')
+    .select(['t.deal_id', 't.id', 't.type_id', 't.owner_id'])
+    .select(sql<string>`to_char(t.start_date, 'YYYY-MM-DD')`.as('start_date'))
+    .select(sql<string | null>`to_char(t.start_time, 'HH24:MI')`.as('start_time'))
+    .select(stateByStart(TASK_START, localNow(now, 't')).as('state'))
+    .where('t.deal_id', 'in', open)
+    .where('t.done_at', 'is', null)
+    .where('t.deleted_at', 'is', null)
+    .orderBy('t.deal_id')
+    .orderBy(TASK_START)
+    .orderBy('t.id')
+    .execute()
+  const nearest = new Map(rows.map((row) => [row.deal_id, row]))
+  for (const id of open) {
+    const row = nearest.get(id)
+    if (!row) result.set(id, { state: 'none' })
+    else if (!taskInScope(ctx, row, 'read')) result.set(id, { state: row.state, hidden: true })
+    else {
+      result.set(id, {
+        state: row.state,
+        taskId: row.id,
+        startDate: row.start_date,
+        startTime: row.start_time,
+        typeId: row.type_id,
+      })
+    }
+  }
+  return result
+}

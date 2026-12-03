@@ -8,6 +8,7 @@ import type {
   ProjectAccess,
 } from '@alpi/shared'
 import { readPage } from '@alpi/shared'
+import type { NextTaskLabel } from '../../components/next-task/next-task-badge.tsx'
 import { projectHeaders } from '../../components/project-switcher/projects-api.ts'
 
 // Запросы канбана к API (apps/api/src/deals): `/api/v1/...` в контексте проекта. Отказ —
@@ -36,6 +37,8 @@ export interface BoardDeal {
    * отдаёт только их и только видимые пользователю; пустое поле не приходит.
    */
   custom?: Readonly<Record<string, unknown>>
+  /** Метка следующей задачи (тикет crm-tasks/07); на канбане сделки открытые — не null. */
+  nextTask: NextTaskLabel | null
 }
 
 export interface DealsPage {

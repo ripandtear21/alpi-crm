@@ -159,6 +159,7 @@ export function FilterEditor({
   open,
   value,
   options,
+  fieldLabels = {},
   customFields = [],
   onApply,
   onClose,
@@ -167,6 +168,11 @@ export function FilterEditor({
   open: boolean
   value: FilterGroup
   options: FilterOptions
+  /**
+   * Подписи системных полей, которых нет в переводах списков (`lists:fields.*`): «Наступна
+   * задача» берёт подпись из переводов сделок (тикет crm-tasks/07).
+   */
+  fieldLabels?: Partial<Record<string, string>>
   /** Пользовательские поля сущности, видимые пользователю (не в архиве). */
   customFields?: readonly FieldDefinitionSummary[]
   onApply: (filter: FilterGroup) => void
@@ -233,7 +239,9 @@ export function FilterEditor({
   const fieldLabel = (field: string) => {
     const custom = customFieldOf(field, customFields)
     if (!custom) {
-      return t(`fields.${entity}.${field}` as 'fields.deals.title', { defaultValue: field })
+      return t(`fields.${entity}.${field}` as 'fields.deals.title', {
+        defaultValue: fieldLabels[field] ?? field,
+      })
     }
     const name = customFieldName(custom.field, i18n.language)
     return custom.part === undefined ? name : t(`filter.range.${custom.part}`, { name })
@@ -381,7 +389,8 @@ export function FilterEditor({
     const label = t('filter.value')
     const set = (value: FilterValue | undefined) => editCondition(condition.key, { value })
     let choices: FilterOption[] | undefined = options[condition.field]
-    if (spec.type === 'enum') {
+    // Подписи значений перечисления — из переводов списков, если вызывающий не дал своих.
+    if (spec.type === 'enum' && choices === undefined) {
       choices = (spec.values ?? []).map((v) => ({
         value: v,
         label: t(`values.${condition.field}.${v}` as 'values.status.open', { defaultValue: v }),

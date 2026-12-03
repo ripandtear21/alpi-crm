@@ -45,6 +45,8 @@ export interface ListColumnDef<Row> {
   key: string
   cell: (row: Row) => ReactNode
   numeric?: boolean
+  /** Подпись колонки, если её нет в переводах списков (`lists:column.*`). */
+  label?: string
 }
 
 /** Что показать над таблицей при выборе строк (массовые действия сделок). */
@@ -106,6 +108,7 @@ export function ListView<E extends FilterEntity>({
   defaultSort,
   initialFilter = EMPTY_FILTER,
   options,
+  fieldLabels,
   rowTitle,
   selectable = false,
   renderSelection,
@@ -122,6 +125,8 @@ export function ListView<E extends FilterEntity>({
   defaultSort: string
   initialFilter?: FilterGroup
   options: FilterOptions
+  /** Подписи полей фильтра, которых нет в переводах списков (FilterEditor). */
+  fieldLabels?: Partial<Record<string, string>>
   /** Название строки для доступного имени флажка выбора. */
   rowTitle: (row: ListRows[E]) => string
   selectable?: boolean
@@ -209,7 +214,7 @@ export function ListView<E extends FilterEntity>({
     const custom = customFieldOf(key, customFields)
     return custom
       ? customFieldName(custom.field, i18n.language)
-      : t(`column.${entity}.${key}` as 'column.deals.title')
+      : (allColumns[key]?.label ?? t(`column.${entity}.${key}` as 'column.deals.title'))
   }
   const [sortColumn, sortDirection] = sort.split(':')
 
@@ -467,6 +472,7 @@ export function ListView<E extends FilterEntity>({
           open
           value={filter}
           options={options}
+          {...(fieldLabels ? { fieldLabels } : {})}
           customFields={customFields}
           onApply={changeFilter}
           onClose={() => setFilterOpen(false)}

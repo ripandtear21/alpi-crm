@@ -23,6 +23,7 @@ import {
   useMissingFieldsText,
 } from '../../components/custom-fields/required-fields-form.tsx'
 import { DealCard } from '../../components/deal-card/deal-card.tsx'
+import { NextTaskBadge } from '../../components/next-task/next-task-badge.tsx'
 import {
   projectHref,
   projectQueryKey,
@@ -51,7 +52,7 @@ import {
   liveFields,
 } from './list/custom-values.ts'
 import { conditionCount, FilterEditor } from './list/filter-editor.tsx'
-import { dealFilterOptions } from './list/filter-options.ts'
+import { dealFilterOptions, nextTaskFilter } from './list/filter-options.ts'
 import { UahTotal } from './list/uah-total.tsx'
 import { LostDialog } from './lost-dialog.tsx'
 import { NewDealDialog } from './new-deal-dialog.tsx'
@@ -214,6 +215,10 @@ function Board({
   const { t: tl } = useTranslation('lists')
   const queryClient = useQueryClient()
   const phone = useMediaQuery(PHONE_QUERY)
+  const nextTask = nextTaskFilter({
+    field: t('nextTask.title'),
+    state: (state) => t(`nextTask.state.${state}`),
+  })
   const [storedPipeline, setStoredPipeline] = useState(() => readStoredPipeline(projectId))
   const [owner, setOwner] = useState<OwnerFilter | undefined>(undefined)
   const [notice, setNotice] = useState<Notice>(null)
@@ -355,7 +360,8 @@ function Board({
           entity="deals"
           open
           value={filter}
-          options={dealFilterOptions(active, owners.data ?? [])}
+          options={{ ...dealFilterOptions(active, owners.data ?? []), ...nextTask.options }}
+          fieldLabels={nextTask.fieldLabels}
           customFields={customFields}
           onApply={(next) => {
             setFilter(next)
@@ -532,6 +538,7 @@ function Board({
       key={stage.id}
       api={api}
       projectId={projectId}
+      userId={userId}
       projectCode={projectCode}
       pipeline={pipeline}
       stage={stage}
@@ -688,6 +695,7 @@ function DropZones({ onWin, onLose }: { onWin: () => void; onLose: () => void })
 function StageColumn({
   api,
   projectId,
+  userId,
   projectCode,
   pipeline,
   stage,
@@ -707,6 +715,8 @@ function StageColumn({
 }: {
   api: DealsApi
   projectId: string
+  /** Кто смотрит: ответственный новой задачи из метки следующей задачи. */
+  userId: string
   projectCode: string
   pipeline: PipelineSummary
   stage: StageSummary
@@ -824,6 +834,14 @@ function StageColumn({
                 onDragEnd={onDragEnd}
                 actions={actionsFor(deal)}
                 {...(deal.ownerId === null ? { onTake: () => onTake(deal) } : {})}
+                nextTask={
+                  <NextTaskBadge
+                    nextTask={deal.nextTask}
+                    projectId={projectId}
+                    currentUserId={userId}
+                    deal={deal}
+                  />
+                }
               />
               <CardFieldValues deal={deal} fields={cardFields} format={cardFormat} />
             </div>

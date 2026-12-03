@@ -21,6 +21,7 @@ import {
 import { loadCardFields } from '../pipelines/card-fields.ts'
 import { type IsoDate, todayIn } from '../rates/dates.ts'
 import { rateOn } from '../rates/store.ts'
+import { loadNextTasks, type NextTask, nextTaskSortKey } from './next-task.ts'
 import { dealInScope, ownerInScope } from './scope.ts'
 import type { DealContext, DealCurrency, DealStatus, DealsErrorCode } from './store.ts'
 
@@ -39,14 +40,16 @@ import type { DealContext, DealCurrency, DealStatus, DealsErrorCode } from './st
 //   filter=<JSON>      дерево условий фильтра (packages/shared/src/filters, тикет 12) — то же
 //                      для списка, канбана, агрегатов, счётчика, выгрузки и массовых действий;
 //                      без условия на архив архивные скрыты, если archived=any;
-//   sort=<колонка>:<asc|desc>  сортировка списка (title, amount, createdAt, stageChangedAt
-//                      или пользовательское поле `custom.<id|код>`), по умолчанию
-//                      stageChangedAt:desc;
+//   sort=<колонка>:<asc|desc>  сортировка списка (title, amount, createdAt, stageChangedAt,
+//                      nextTask — начало ближайшей задачи, без задач в конце (тикет
+//                      crm-tasks/07), или пользовательское поле `custom.<id|код>`), по
+//                      умолчанию stageChangedAt:desc;
 //   view=kanban        выдача канбана (нужен pipeline): `custom` — только поля карточки канбана
 //                      этой воронки (pipelines/card-fields.ts, тикет crm-fields/07).
 // Условие, сортировка или колонка по пользовательскому полю, которого пользователь не видит
 // (скрытая группа, архив, неизвестный код), — 422 CUSTOM_FIELD_UNKNOWN (filters/custom.ts).
 // Ответ — { data: BoardDeal[], next_cursor: string | null } (тикет crm-api/02); null — конец.
+// У каждой сделки — метка следующей задачи `nextTask` (deals/next-task.ts, тикет crm-tasks/07).
 // Порядок — (stage_changed_at desc, id desc); курсор — непрозрачная строка base64url с
 // временем смены этапа (до микросекунд) и id последней сделки страницы: следующая страница
 // начинается строго после неё, поэтому сделки с одинаковым временем не повторяются и не
@@ -92,6 +95,8 @@ export interface BoardDeal {
   archivedAt: string | null
   /** Значения пользовательских полей по коду (fields/values.ts). */
   custom: CustomValues
+  /** Метка следующей задачи (deals/next-task.ts); у выигранной и проигранной — null. */
+  nextTask: NextTask | null
 }
 
 /** Страница выдачи `/api/v1` (packages/shared, Page). */
@@ -295,7 +300,7 @@ export type DealSort = ListSort<'deals'>
 export const DEFAULT_DEAL_SORT: DealSort = { column: 'stageChangedAt', direction: 'desc' }
 
 /** Колонки сортировки списка → столбцы сделки (белый список, имя из запроса в SQL не идёт). */
-const DEAL_SORT_KEYS: Record<DealSort['column'], SortKey> = {
+const DEAL_SORT_KEYS: Record<Exclude<DealSort['column'], 'nextTask'>, SortKey> = {
   title: textKey('deal.title'),
   amount: numericKey('deal.amount'),
   createdAt: timeKey('deal.created_at'),
@@ -307,6 +312,8 @@ const isDefaultSort = (sort: DealSort) => sortName(sort) === sortName(DEFAULT_DE
 
 /** Ключ сортировки: системная колонка или пользовательское поле из каталога `custom`. */
 function dealSortKey(sort: DealSort, custom: readonly CatalogField[] = []): SortKey {
+  // Ключ «Наступна задача» зависит от направления: сделки без задач — в конце при обоих.
+  if (sort.column === 'nextTask') return nextTaskSortKey(sort.direction)
   return listSortKey(sort.column, DEAL_SORT_KEYS, 'deal', custom)
 }
 
@@ -455,6 +462,12 @@ export async function listDealsPage(
             .execute()
         ).map((row) => [row.id, row.name]),
   )
+  // Метка следующей задачи — на момент запроса в часовом поясе проекта (deals/next-task.ts).
+  const nextTasks = await loadNextTasks(
+    ctx,
+    page.map((row) => ({ id: row.id, status: row.status as DealStatus })),
+    new Date(),
+  )
   const only = customCodes === undefined ? undefined : new Set(customCodes)
   const custom = await visibleCustom(
     ctx,
@@ -489,6 +502,7 @@ export async function listDealsPage(
       lostAt: isoOrNull(row.lost_at),
       archivedAt: isoOrNull(row.archived_at),
       custom: custom[index] ?? {},
+      nextTask: nextTasks.get(row.id) ?? null,
     })),
     next_cursor: nextCursor,
   }

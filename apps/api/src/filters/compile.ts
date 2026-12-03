@@ -11,6 +11,7 @@ import {
 } from '@alpi/shared'
 import { type RawBuilder, type SqlBool, sql } from 'kysely'
 import { likePattern } from '../contacts/http.ts'
+import { nextTaskStateSql } from '../deals/next-task.ts'
 import { type CatalogField, compileCustomCondition, meOf, type RecordTable } from './custom.ts'
 
 // Построитель условий фильтра (тикет crm-deals/12): дерево формата packages/shared/src/filters
@@ -40,9 +41,14 @@ const CAST_ARRAY: Record<Cast, (values: readonly unknown[]) => RawBuilder<unknow
   timestamptz: (values) => sql`cast(${values} as timestamptz[])`,
 }
 
-/** Поле фильтра в SQL: столбец (или выражение) и приведение значения; у boolean — условие. */
+/**
+ * Поле фильтра в SQL: столбец (или выражение) и приведение значения; у boolean — условие.
+ * `computed` — выражение, которое зависит от того, кто смотрит, и от момента запроса (метка
+ * следующей задачи сделки, тикет crm-tasks/07).
+ */
 type FieldSql =
   | { column: RawBuilder<unknown>; cast: Cast; user?: boolean }
+  | { computed: (viewer: FilterViewer) => RawBuilder<unknown>; cast: Cast }
   | { truthy: RawBuilder<SqlBool> }
 
 const ref = (column: string) => sql.ref(column)
@@ -64,6 +70,7 @@ const FIELD_SQL: { [E in FilterEntity]: Record<string, FieldSql> } = {
     lostAt: { column: ref('deal.lost_at'), cast: 'timestamptz' },
     lostReason: { column: ref('deal.lost_reason_id'), cast: 'uuid' },
     archived: { truthy: sql<SqlBool>`(deal.archived_at is not null)` },
+    nextTask: { computed: (viewer) => nextTaskStateSql(viewer.now ?? new Date()), cast: 'text' },
   },
   contacts: {
     name: {
@@ -99,6 +106,8 @@ export interface FilterViewer {
    * `custom.<id>`. Нет — в фильтре таких условий быть не может.
    */
   custom?: readonly CatalogField[]
+  /** Момент запроса для полей, зависящих от времени («Наступна задача»); нет — сейчас. */
+  now?: Date
 }
 
 /** Таблица списка в запросе. */
@@ -129,8 +138,10 @@ function compileCondition(
   if ('truthy' in field) {
     return condition.value === true ? field.truthy : sql<SqlBool>`(not ${field.truthy})`
   }
-  const { column, cast } = field
-  const me = (value: unknown) => (field.user && value === 'me' ? meOf(viewer.actorId) : value)
+  const { cast } = field
+  const column = 'computed' in field ? field.computed(viewer) : field.column
+  const user = 'user' in field && field.user === true
+  const me = (value: unknown) => (user && value === 'me' ? meOf(viewer.actorId) : value)
   const value = me(condition.value)
   const list = Array.isArray(condition.value) ? condition.value.map(me) : []
   switch (condition.op) {
