@@ -767,8 +767,20 @@ describe('заметки, файлы и лента', () => {
       const forOrganization = await insertTask(typeId, manager1.id, 'Організації', {
         organization: organization.id,
       })
+      // Задача другого человека и другой организации — не в их лентах.
+      const otherContact = (await createDeal(projectA, manager1.id)).contact
+      const otherOrganization = await h.owner
+        .insertInto('organization')
+        .values({ project_id: projectA, name: 'ТОВ Інша' })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      const foreign = await insertTask(typeId, manager1.id, 'Чужа', {
+        contacts: [otherContact],
+        organization: otherOrganization.id,
+      })
       await markDone(forContact, manager1.id)
       await markDone(forOrganization, manager1.id)
+      await markDone(foreign, manager1.id)
 
       const contactTasks = await timelineOf(manager1, `/v1/contacts/${contact}`, '?type=task')
       expect(contactTasks.map((i) => i.id)).toEqual([forContact])
