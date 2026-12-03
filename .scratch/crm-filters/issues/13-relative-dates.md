@@ -26,13 +26,26 @@ Source: решения владельца 2026-12-03 (запрос на эпик
 ## Done when
 
 - [ ] Тест разбора: каждое правило списка `spec.md` принимается; неверная форма (`n` 0, 4000 дней, 200 месяцев, неизвестный период, `rotting` в фильтре контактов, `eq` с `now`) — ошибка с путём; фильтр старого формата разбирается как раньше.
+  - evidence: test-run pass · `pnpm vitest run packages/shared/src/filters/` exit 0 · mac - · 022f763a89dc90142d70eca71e148fe4578285fb
 - [ ] Тест относительных дат на embedded PostgreSQL: «сьогодні», «вчора», «до сьогодні», «завтра або пізніше», «цей тиждень», «минулий місяць», «цей квартал», «3 місяці тому», «2 тижні тому», «через 1 тиждень» на границе полуночи по Киеву (подменённое время) дают верные сделки; 31 марта «1 місяць тому» — 28 (29) февраля; проект с другим поясом — свои границы.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/lists.test.ts` exit 0; `pnpm vitest run apps/api/src/filters/custom-fields.test.ts` exit 0 · mac - · 022f763a89dc90142d70eca71e148fe4578285fb
 - [ ] Тест «час неактивності»: этап со сроком 7 днів — сделка, обновлённая 8 дней назад, подходит под «Час оновлення раніше за час неактивності», обновлённая 6 дней назад — нет; этап без срока — не подходит никогда.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/lists.test.ts` exit 0 · mac - · 022f763a89dc90142d70eca71e148fe4578285fb
 - [ ] Тест через API: `GET /v1/deals?filter=` с условием «Створено — сьогодні» у полуночи по Киеву (подменённое время) отдаёт сделки «сегодня» по поясу проекта, а не по UTC; то же для `/v1/contacts/list` и `/v1/organizations/list`.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/lists.test.ts` exit 0 · mac - · 022f763a89dc90142d70eca71e148fe4578285fb
 - [ ] Тест красный на мутанте: если граница периода считается в UTC, а не в поясе проекта, тест у полуночи падает (проверено один раз, результат в «Результат»).
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/lists.test.ts -t crm-filters/13` exit 1 на мутанте UTC в compile.ts:181-182 (4 теста красные), после восстановления exit 0 · mac - · 022f763a89dc90142d70eca71e148fe4578285fb
 - [ ] ADR записан, ссылка в «Результат».
+  - evidence: commit pass · crm-filters/13: относительные даты в поясе проекта и «час неактивності» (docs/adr/0007-otnositelnye-daty-v-filtrakh.md) · - - · 022f763a89dc90142d70eca71e148fe4578285fb
 - [ ] `pnpm verify` зелёный.
 
 Проверка: линза безопасности (`security`) — параметры запроса.
 
 ## Результат
+
+- ADR: [0007 — относительные даты в языке фильтров и их расчёт в поясе проекта](../../../docs/adr/0007-otnositelnye-daty-v-filtrakh.md).
+- Формат и промежутки дней — `packages/shared/src/filters/relative.ts` (тест `relative.test.ts`); SQL — `apps/api/src/filters/compile.ts` (`relativeDateCondition`) и `custom.ts` (`rangeCondition`, `pointCondition`, `rottingThresholdSql`, `dealRottenSinceSql` — функция «сделка застоялась с …» для тикета 14, реэкспорт из `compile.ts`).
+- Мутант пункта 5 (проверено один раз, 2026-12-03): в `compile.ts` «сегодня» и полночи дней считаются в `UTC` вместо пояса проекта — `pnpm vitest run apps/api/src/filters/lists.test.ts -t crm-filters/13` exit 1, красные 4 теста (периоды у полуночи по Киеву, 31 марта, `expectedCloseDate`, API «Створено — сьогодні»). После восстановления — exit 0.
+- Решено без владельца (оркестратор волны, 2026-12-03): `apps/api/src/deals/bulk.ts` добавлен в «Where in code» — массовая операция по фильтру четвёртым вызывающим передаёт `project.timezone` в построитель фильтра.
+- Решено без владельца (оркестратор волны, 2026-12-03): «час неактивності» — N календарных дней в поясе проекта, тем же сдвигом, что «N днів тому», а не N × 24 часа (ADR 0007; тест у перехода на летнее время 29 марта по Киеву и 8 марта по Нью-Йорку).
+- `neq` у относительной даты включает записи без значения, как прочие «не …» не у текста (ADR 0007).
