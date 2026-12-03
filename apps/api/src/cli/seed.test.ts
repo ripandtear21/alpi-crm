@@ -13,7 +13,7 @@ import {
   type UndoCounts,
 } from '@alpi/shared'
 import { type SqlBool, sql, type Transaction } from 'kysely'
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { hashApiKeySecret } from '../api-keys/secret.ts'
 import { createApp } from '../app.ts'
 import type { BulkActionRegistry } from '../bulk/registry.ts'
@@ -75,6 +75,30 @@ describe('pnpm seed', () => {
 
   afterAll(async () => {
     await h?.stop()
+  })
+
+  // Тест упал или вышел по таймауту (CI-запуск 47107948521: 360 с вместо 6–10): кто кого ждёт в
+  // базе — в вывод теста. Ожидание замка без lock_timeout видно здесь: blocked_by — pid
+  // держателя замка, query — его запрос.
+  beforeEach(({ onTestFailed }) => {
+    onTestFailed(async () => {
+      const activity = sql<Record<string, unknown>>`
+        select pid, pg_blocking_pids(pid) as blocked_by, application_name, state,
+          wait_event_type, wait_event, now() - xact_start as xact_age, left(query, 300) as query
+        from pg_stat_activity
+        where datname = current_database() and pid <> pg_backend_pid()
+        order by xact_start nulls last
+      `.execute(h.owner)
+      const timeout = new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('pg_stat_activity не ответил за 10 с')), 10_000).unref(),
+      )
+      try {
+        const { rows } = await Promise.race([activity, timeout])
+        console.error(`pg_stat_activity при падении теста:\n${JSON.stringify(rows, null, 2)}`)
+      } catch (error) {
+        console.error(`pg_stat_activity при падении теста не прочитан: ${String(error)}`)
+      }
+    })
   })
 
   const TABLES = [
@@ -1826,24 +1850,27 @@ describe('pnpm seed', () => {
     2 * SLOW,
   )
 
-  it('задача, которую pg-boss сразу отдаёт снова (повтор без паузы), не зацикливает seed: понятная ошибка', async () => {
+  it('задача, чей повтор подошёл во время прохода, не зацикливает seed: выполнена один раз, проход закончен, повтор — API', async () => {
     // Таймаут 360 с в CI-запуске 47107948521: одна из гипотез — цикл drain.ts, который снова и
-    // снова берёт проваленную задачу. Повтор без паузы — подменой полей задачи pg-boss.
+    // снова берёт проваленную задачу. Долгий проход дожидается паузы повтора pg-boss; здесь
+    // пауза нулевая (подмена полей задачи), и повтор подходит сразу.
     const projectId = randomUUID()
     // Задача без eventId: обработчик рассылки падает на ней.
     await enqueueFanout(h.owner, { projectId } as FanoutMessage)
-    const { rows } = await sql<{ id: string }>`
-      select id from pgboss.job where name = ${WEBHOOK_FANOUT_QUEUE} and data->>'projectId' = ${projectId}
-    `.execute(h.owner)
-    const id = rows[0]?.id ?? ''
+    const job = sql<{ id: string; state: string }>`
+      select id, state::text as state from pgboss.job
+      where name = ${WEBHOOK_FANOUT_QUEUE} and data->>'projectId' = ${projectId}
+    `
+    const id = (await job.execute(h.owner)).rows[0]?.id ?? ''
     await sql`
       update pgboss.job set retry_limit = 50, retry_delay = 0, retry_backoff = false
       where name = ${WEBHOOK_FANOUT_QUEUE} and id = ${id}
     `.execute(h.owner)
     try {
-      await expect(drainSeedJobs(h.appUrl, h.appDb)).rejects.toThrow(
-        new RegExp(`задача ${id} очереди ${WEBHOOK_FANOUT_QUEUE} выбрана повторно`),
-      )
+      const result = await drainSeedJobs(h.appUrl, h.appDb)
+      // Обработчик выполнен один раз; повторная выборка — сразу назад в pg-boss.
+      expect(result.failed).toBe(1)
+      expect((await job.execute(h.owner)).rows).toEqual([{ id, state: 'retry' }])
     } finally {
       await sql`delete from pgboss.job where name = ${WEBHOOK_FANOUT_QUEUE} and id = ${id}`.execute(
         h.owner,

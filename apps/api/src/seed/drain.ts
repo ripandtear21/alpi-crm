@@ -19,13 +19,20 @@ import { PGBOSS_SCHEMA } from '../jobs/jobs.ts'
 //   не получит задачу, которую выполняет seed, и наоборот. Задачи, поставленные API во время
 //   seed, seed выполнит так же, как выполнил бы API.
 // - Задача, обработчик которой упал, отдаётся pg-boss как проваленная (fail): её повторит
-//   фоновый процесс API по настройкам очереди. Повтор ставится с паузой — повторная выборка
-//   seed его не берёт, и цикл не зацикливается на одной задаче.
+//   фоновый процесс API по настройкам очереди. Повтор ставится с паузой, но долгий проход
+//   может дождаться его и выбрать задачу снова: такую задачу seed не выполняет второй раз, а
+//   сразу возвращает pg-boss (fail) и продвижением не считает — каждую задачу проход выполняет
+//   не больше одного раза и заканчивается (тикет crm-filters/26).
+// - Проход ограничен по времени (DRAIN_LIMIT_MS): если API на той же базе ставит задачи без
+//   конца, seed падает с понятной ошибкой, а не висит.
 // - Доставки (webhook-deliver), которые рассылка создала адресам проекта, остаются API: это
 //   запросы наружу с повторами по часам.
 
 /** Задач за одну выборку. */
 const BATCH = 200
+
+/** Предел прохода по времени, мс. На полном объёме seed задач тысячи, обработчики — запросы в базу. */
+const DRAIN_LIMIT_MS = 30 * 60 * 1000
 
 export interface DrainResult {
   /** Выполненных задач по очередям. */
@@ -60,15 +67,19 @@ export async function drainSeedJobs(
     done: { [WEBHOOK_FANOUT_QUEUE]: 0, [DUPLICATE_SCAN_QUEUE]: 0 },
     failed: 0,
   }
+  const pass: Pass = { seen: new Set(), deadline: Date.now() + DRAIN_LIMIT_MS }
   try {
     // Рассылка и поиск дублей новых задач друг другу не ставят; повтор круга — на случай
     // задач, поставленных во время прохода (API на той же базе).
     for (;;) {
-      const fanout = await drainQueue<FanoutMessage>(boss, WEBHOOK_FANOUT_QUEUE, (job) =>
+      const fanout = await drainQueue<FanoutMessage>(boss, pass, WEBHOOK_FANOUT_QUEUE, (job) =>
         fanoutEvent(db, job.data),
       )
-      const scans = await drainQueue<DuplicateScanMessage>(boss, DUPLICATE_SCAN_QUEUE, (job) =>
-        scanDuplicates(db, job.data),
+      const scans = await drainQueue<DuplicateScanMessage>(
+        boss,
+        pass,
+        DUPLICATE_SCAN_QUEUE,
+        (job) => scanDuplicates(db, job.data),
       )
       result.done[WEBHOOK_FANOUT_QUEUE] += fanout.done
       result.done[DUPLICATE_SCAN_QUEUE] += scans.done
@@ -80,18 +91,39 @@ export async function drainSeedJobs(
   }
 }
 
+/** Состояние прохода: задачи, уже выбранные в нём, и срок. */
+interface Pass {
+  seen: Set<string>
+  deadline: number
+}
+
 async function drainQueue<T extends object>(
   boss: PgBoss,
+  pass: Pass,
   name: string,
   handle: (job: Job<T>) => Promise<unknown>,
 ): Promise<{ done: number; failed: number }> {
   let done = 0
   let failed = 0
   for (;;) {
+    if (Date.now() > pass.deadline) {
+      throw new Error(
+        `seed: фоновые задачи не закончились за ${DRAIN_LIMIT_MS / 60_000} мин (очередь ${name}, ` +
+          `выбрано задач ${pass.seen.size}) — их ставят быстрее, чем seed успевает выполнять`,
+      )
+    }
     const jobs = await boss.fetch<T>(name, { batchSize: BATCH })
-    if (jobs.length === 0) return { done, failed }
+    // Задача уже выбиралась в этом проходе (её обработчик упал, и подошёл повтор pg-boss):
+    // второй раз seed её не выполняет — сразу назад в pg-boss, её повторит API.
+    const again = jobs.filter((job) => pass.seen.has(job.id)).map((job) => job.id)
+    if (again.length > 0) {
+      await boss.fail(name, again, { message: 'seed: задача уже выбиралась в этом проходе' })
+    }
+    const fresh = jobs.filter((job) => !pass.seen.has(job.id))
+    if (fresh.length === 0) return { done, failed }
     const completed: string[] = []
-    for (const job of jobs) {
+    for (const job of fresh) {
+      pass.seen.add(job.id)
       try {
         await handle(job)
         completed.push(job.id)
