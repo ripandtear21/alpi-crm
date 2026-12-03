@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import userEvent from '@testing-library/user-event'
 import { I18nextProvider } from 'react-i18next'
 import { beforeEach, describe, expect, it } from 'vitest'
+import { TASK_DRAG_TYPE } from '../../../components/task-calendar/day-column.tsx'
 import {
   type FakeTasksApi,
   fakeTask,
@@ -79,9 +80,12 @@ function slot(region: HTMLElement, time: string): HTMLElement {
   return found
 }
 
-/** Перетаскивание мышью: jsdom не знает DataTransfer — подставной, общий для всех событий. */
-function drag(item: HTMLElement, target: HTMLElement) {
-  const data = new Map<string, string>()
+/**
+ * Перетаскивание мышью: jsdom не знает DataTransfer — подставной, общий для всех событий.
+ * `carried` — данные, которые уже несёт перетаскивание (начатое не в этой колонке).
+ */
+function drag(item: HTMLElement, target: HTMLElement, carried: Record<string, string> = {}) {
+  const data = new Map<string, string>(Object.entries(carried))
   const dataTransfer = {
     dropEffect: 'none',
     effectAllowed: 'all',
@@ -283,6 +287,10 @@ describe('календарь «Задачі»: перетаскивание', ()
     expect(call.getAttribute('draggable')).not.toBe('true')
     drag(call, slot(wednesday, '15:00'))
     drag(call, allDayOf(wednesday))
+    // Перетаскивание, которое уже несёт id задачи (начато до загрузки прав, из другой
+    // вкладки), экран тоже не отправляет: право проверяет и бросок.
+    const callId = tasks.tasks.find((task) => task.subject === 'Дзвінок клієнту')?.id ?? ''
+    drag(wednesday, slot(wednesday, '15:00'), { [TASK_DRAG_TYPE]: callId })
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(tasks.calls.update).toEqual([])
   })
