@@ -76,8 +76,6 @@ export interface FilterFieldSpec {
   values?: readonly string[]
   /** Операторы сверх операторов типа (у этапа — first_in_pipeline). */
   extra?: readonly FilterOperator[]
-  /** Операторы поля вместо операторов типа (у товара сделки — in, not_in, empty). */
-  operators?: readonly FilterOperator[]
 }
 
 export const FILTER_OPERATORS = [
@@ -127,7 +125,6 @@ const OPERATORS_BY_TYPE: Record<FilterFieldType, readonly FilterOperator[]> = {
 
 /** Операторы поля: по типу и свои, у пустого поля — ещё «пусто» и «не пусто». */
 export function operatorsOf(spec: FilterFieldSpec): readonly FilterOperator[] {
-  if (spec.operators) return spec.operators
   const base = [...OPERATORS_BY_TYPE[spec.type], ...(spec.extra ?? [])]
   return spec.nullable ? [...base, 'empty', 'not_empty'] : base
 }
@@ -196,7 +193,8 @@ export const FILTER_FIELDS = {
     'task.startDate': { type: 'date' },
     'task.endDate': { type: 'date' },
     'task.priority': { type: 'enum', values: TASK_PRIORITIES, nullable: true },
-    'task.done': { type: 'boolean' },
+    /** «Задача виконана»: «є» и «не є» (spec.md, «Операторы по типам полей»). */
+    'task.done': { type: 'boolean', extra: ['neq'] },
     'task.doneAt': { type: 'date', nullable: true },
     'task.result': { type: 'enum', values: TASK_RESULTS, nullable: true },
     /** Автор задачи; пусто — создана ключом API. */
@@ -204,10 +202,11 @@ export const FILTER_FIELDS = {
     'task.createdAt': { type: 'date' },
     // ---- Товары сделки (строки deal_product) ----
     /**
-     * Товар в строках сделки: `in` — есть строка с одним из товаров, `not_in` — ни одной строки
-     * с ними (и сделки без товаров), `empty` — «без товарів».
+     * Товар в строках сделки — связь, как контакт и организация: `eq` / `in` — есть строка с
+     * одним из товаров, `neq` / `not_in` — ни одной строки с ними (и сделки без товаров),
+     * `empty` — «без товарів», `not_empty` — есть хоть одна строка.
      */
-    product: { type: 'id', operators: ['in', 'not_in', 'empty'] },
+    product: { type: 'id', nullable: true },
     // Поля строки товара: верно, если подходит хотя бы одна строка.
     'product.name': { type: 'text' },
     'product.quantity': { type: 'number' },

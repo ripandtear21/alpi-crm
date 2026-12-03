@@ -32,6 +32,8 @@ interface SeedTask {
   result?: string
   priority?: string
   deleted?: boolean
+  /** Создана ключом API с этим id (автора-пользователя нет). */
+  apiKey?: string
 }
 
 interface SeedLine {
@@ -171,7 +173,8 @@ describe('условия по задачам и товарам сделки (crm
             priority: task.priority ?? null,
             owner_id: owner,
             deal_id: row.id,
-            created_by: owner,
+            created_by: task.apiKey ? null : owner,
+            api_key_id: task.apiKey ?? null,
             done_at: task.doneAt ?? null,
             done_by: task.doneAt ? owner : null,
             result: task.result ?? null,
@@ -253,7 +256,7 @@ describe('условия по задачам и товарам сделки (crm
 
     it('«без задач», даты и счётчики: выполненные и удалённые задачи — по своим правилам', async () => {
       const pipeline = await createPipeline()
-      const [none, future, overdue, onlyDone, onlyDeleted, mixed] = await seed(pipeline, [
+      const [none, future, overdue, onlyDone, onlyDeleted, mixed, many] = await seed(pipeline, [
         {},
         { tasks: [{ date: '2026-12-10' }] },
         { tasks: [{ date: '2026-11-20', time: '09:00' }] },
@@ -271,6 +274,17 @@ describe('условия по задачам и товарам сделки (crm
             { date: '2026-12-01', deleted: true },
           ],
         },
+        // Две невыполненные и две выполненные на разные дни (не по порядку) и удалённая
+        // выполненная позже всех: следующая — самая ранняя, последняя — самая поздняя.
+        {
+          tasks: [
+            { date: '2026-12-15' },
+            { date: '2026-11-10', doneAt: '2026-12-01T10:00:00Z' },
+            { date: '2026-12-09', time: '10:00' },
+            { date: '2026-11-10', doneAt: '2026-11-24T10:00:00Z' },
+            { date: '2026-11-10', doneAt: '2026-12-02T10:00:00Z', deleted: true },
+          ],
+        },
       ])
       const run = (condition: object) => matching(pipeline, condition, NOON)
 
@@ -279,7 +293,7 @@ describe('условия по задачам и товарам сделки (crm
         ids(none, onlyDone, onlyDeleted),
       )
       expect(await run({ field: 'nextTaskDate', op: 'not_empty' })).toEqual(
-        ids(future, overdue, mixed),
+        ids(future, overdue, mixed, many),
       )
       expect(await run({ field: 'nextTaskDate', op: 'lt', value: { relative: 'now' } })).toEqual(
         ids(overdue),
@@ -294,6 +308,13 @@ describe('условия по задачам и товарам сделки (crm
       expect(
         await run({ field: 'nextTaskDate', op: 'eq', value: '2026-12-12T00:00:00+02:00' }),
       ).toEqual(ids(mixed))
+      // Следующая — самая ранняя из невыполненных (min), а не поздняя.
+      expect(
+        await run({ field: 'nextTaskDate', op: 'eq', value: '2026-12-09T00:00:00+02:00' }),
+      ).toEqual(ids(many))
+      expect(
+        await run({ field: 'nextTaskDate', op: 'eq', value: '2026-12-15T00:00:00+02:00' }),
+      ).toEqual([])
 
       // «Остання задача» — момент выполнения последней выполненной не удалённой.
       expect(await run({ field: 'lastTaskDate', op: 'empty' })).toEqual(
@@ -305,13 +326,25 @@ describe('условия по задачам и товарам сделки (crm
       expect(
         await run({ field: 'lastTaskDate', op: 'eq', value: { relative: 'last_week' } }),
       ).toEqual(ids(onlyDone, mixed))
+      // Последняя — самая поздняя выполненная (max), удалённая не считается.
+      expect(
+        await run({ field: 'lastTaskDate', op: 'eq', value: '2026-12-01T00:00:00+02:00' }),
+      ).toEqual(ids(many))
+      expect(
+        await run({ field: 'lastTaskDate', op: 'eq', value: '2026-11-24T00:00:00+02:00' }),
+      ).toEqual([])
+      expect(
+        await run({ field: 'lastTaskDate', op: 'eq', value: '2026-12-02T00:00:00+02:00' }),
+      ).toEqual([])
 
       // Счётчики — по не удалённым задачам.
       expect(await run({ field: 'taskCount', op: 'eq', value: 0 })).toEqual(ids(none, onlyDeleted))
-      expect(await run({ field: 'taskCount', op: 'gt', value: 1 })).toEqual(ids(mixed))
+      expect(await run({ field: 'taskCount', op: 'gt', value: 1 })).toEqual(ids(mixed, many))
+      expect(await run({ field: 'taskCount', op: 'eq', value: 4 })).toEqual(ids(many))
       expect(await run({ field: 'doneTaskCount', op: 'gte', value: 1 })).toEqual(
-        ids(onlyDone, mixed),
+        ids(onlyDone, mixed, many),
       )
+      expect(await run({ field: 'doneTaskCount', op: 'eq', value: 2 })).toEqual(ids(many))
       expect(await run({ field: 'doneTaskCount', op: 'eq', value: 0 })).toEqual(
         ids(none, future, overdue, onlyDeleted),
       )
@@ -321,6 +354,7 @@ describe('условия по задачам и товарам сделки (crm
       expect(await run({ field: 'openTaskCount', op: 'eq', value: 1 })).toEqual(
         ids(future, overdue, mixed),
       )
+      expect(await run({ field: 'openTaskCount', op: 'eq', value: 2 })).toEqual(ids(many))
     })
 
     it('«дата наступної задачі — сьогодні» у полуночи по Киеву: день — по поясу проекта, а не по UTC', async () => {
@@ -405,7 +439,34 @@ describe('условия по задачам и товарам сделки (crm
 
     it('остальные поля: тема, ответственный, начало, конец, важность, результат, автор, создана', async () => {
       const pipeline = await createPipeline()
-      const [a, b] = await seed(pipeline, [
+      // Коллега — в команде; задачу сделки c создал ключ API.
+      // Руководитель команды состоит в ней: команда и участник — одной транзакцией.
+      const teamId = await h.owner.transaction().execute(async (trx) => {
+        const team = await trx
+          .insertInto('team')
+          .values({ project_id: projectA, name: 'Команда задач', lead_user_id: colleague.id })
+          .returning('id')
+          .executeTakeFirstOrThrow()
+        await trx
+          .updateTable('project_member')
+          .set({ team_id: team.id })
+          .where('project_id', '=', projectA)
+          .where('user_id', '=', colleague.id)
+          .execute()
+        return team.id
+      })
+      const key = await h.owner
+        .insertInto('api_key')
+        .values({
+          project_id: projectA,
+          name: 'Автоматизація',
+          secret_hash: '3'.repeat(64),
+          secret_prefix: 'filter03',
+          created_by: admin.id,
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      const [a, b, c] = await seed(pipeline, [
         {
           tasks: [
             {
@@ -427,13 +488,16 @@ describe('условия по задачам и товарам сделки (crm
             },
           ],
         },
+        { tasks: [{ date: '2026-12-20', apiKey: key.id }] },
         {},
       ])
       const run = (condition: object) => matching(pipeline, condition, NOON)
       expect(await run({ field: 'task.subject', op: 'contains', value: 'кп' })).toEqual(ids(a))
       expect(await run({ field: 'task.owner', op: 'eq', value: colleague.id })).toEqual(ids(a))
       // «Я» — тот, кто смотрит (admin в matching).
-      expect(await run({ field: 'task.owner', op: 'eq', value: 'me' })).toEqual(ids(b))
+      expect(await run({ field: 'task.owner', op: 'eq', value: 'me' })).toEqual(ids(b, c))
+      // «Належить команді» — задача участника команды.
+      expect(await run({ field: 'task.owner', op: 'in_team', value: teamId })).toEqual(ids(a))
       expect(
         await run({ field: 'task.startDate', op: 'eq', value: { relative: 'tomorrow' } }),
       ).toEqual(ids(a))
@@ -441,13 +505,17 @@ describe('условия по задачам и товарам сделки (crm
         await run({ field: 'task.endDate', op: 'lt', value: '2026-12-01T00:00:00+02:00' }),
       ).toEqual(ids(b))
       expect(await run({ field: 'task.priority', op: 'eq', value: 'high' })).toEqual(ids(a))
-      expect(await run({ field: 'task.priority', op: 'empty' })).toEqual(ids(b))
+      expect(await run({ field: 'task.priority', op: 'empty' })).toEqual(ids(b, c))
       expect(await run({ field: 'task.result', op: 'in', value: ['connected'] })).toEqual(ids(b))
       expect(await run({ field: 'task.createdBy', op: 'eq', value: colleague.id })).toEqual(ids(a))
+      // Автор пуст — задачу создал ключ API.
+      expect(await run({ field: 'task.createdBy', op: 'empty' })).toEqual(ids(c))
+      // «Виконана — не є так»: есть невыполненная задача.
+      expect(await run({ field: 'task.done', op: 'neq', value: true })).toEqual(ids(a, c))
       // Задачи созданы сейчас — не раньше 3 декабря 2026 (NOON).
       expect(
         await run({ field: 'task.createdAt', op: 'gte', value: { relative: 'today' } }),
-      ).toEqual(ids(a, b))
+      ).toEqual(ids(a, b, c))
       expect(
         await run({ field: 'task.createdAt', op: 'lt', value: '2026-01-01T00:00:00+02:00' }),
       ).toEqual([])
@@ -522,6 +590,12 @@ describe('условия по задачам и товарам сделки (crm
         ids(onlyPro, empty),
       )
       expect(await run({ field: 'product', op: 'empty' })).toEqual(ids(empty))
+      // Товар — связь, как контакт: «є», «не є», «не порожньо».
+      expect(await run({ field: 'product', op: 'eq', value: pro })).toEqual(ids(onlyPro, both))
+      expect(await run({ field: 'product', op: 'neq', value: pro })).toEqual(ids(onlyStart, empty))
+      expect(await run({ field: 'product', op: 'not_empty' })).toEqual(
+        ids(onlyStart, onlyPro, both),
+      )
       expect(await run({ field: 'product.quantity', op: 'gt', value: 1 })).toEqual(
         ids(onlyPro, both),
       )

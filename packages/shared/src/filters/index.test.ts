@@ -66,13 +66,13 @@ const EXPECTED: { [E in FilterEntity]: Record<string, readonly FilterOperator[]>
     'task.startDate': DATE_OPS,
     'task.endDate': DATE_OPS,
     'task.priority': [...ID_OPS, ...EMPTY],
-    'task.done': ['eq'],
+    'task.done': ['eq', 'neq'],
     'task.doneAt': [...DATE_OPS, ...EMPTY],
     'task.result': [...ID_OPS, ...EMPTY],
     'task.createdBy': USER_OPS,
     'task.createdAt': DATE_OPS,
-    // Товар сделки: «є серед», «немає серед», «без товарів».
-    product: ['in', 'not_in', 'empty'],
+    // Товар сделки — связь (spec.md): «є серед», «немає серед», «без товарів».
+    product: [...ID_OPS, ...EMPTY],
     'product.name': TEXT_OPS,
     'product.quantity': NUMBER_OPS,
     'product.price': NUMBER_OPS,
