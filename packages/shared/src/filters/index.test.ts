@@ -53,6 +53,30 @@ const EXPECTED: { [E in FilterEntity]: Record<string, readonly FilterOperator[]>
     lostReason: [...ID_OPS, ...EMPTY],
     archived: ['eq'],
     nextTask: ID_OPS,
+    // Задачи и товары сделки (crm-filters/03).
+    nextTaskDate: [...DATE_OPS, ...EMPTY],
+    lastTaskDate: [...DATE_OPS, ...EMPTY],
+    taskCount: NUMBER_OPS,
+    doneTaskCount: NUMBER_OPS,
+    openTaskCount: NUMBER_OPS,
+    'task.type': ID_OPS,
+    'task.subject': TEXT_OPS,
+    // Ответственный у задачи обязателен: «пусто» нет.
+    'task.owner': [...ID_OPS, 'in_team'],
+    'task.startDate': DATE_OPS,
+    'task.endDate': DATE_OPS,
+    'task.priority': [...ID_OPS, ...EMPTY],
+    'task.done': ['eq'],
+    'task.doneAt': [...DATE_OPS, ...EMPTY],
+    'task.result': [...ID_OPS, ...EMPTY],
+    'task.createdBy': USER_OPS,
+    'task.createdAt': DATE_OPS,
+    // Товар сделки: «є серед», «немає серед», «без товарів».
+    product: ['in', 'not_in', 'empty'],
+    'product.name': TEXT_OPS,
+    'product.quantity': NUMBER_OPS,
+    'product.price': NUMBER_OPS,
+    'product.createdAt': DATE_OPS,
   },
   contacts: {
     name: TEXT_OPS,
@@ -169,6 +193,56 @@ describe('операторы системных полей (таблица spec.
       ok: true,
       filter: { and: [{ field: 'title', op: 'starts_with', value: '50%_\\' }] },
     })
+  })
+})
+
+describe('задачи и товары сделки (crm-filters/03)', () => {
+  it('поля задачи и строки товара — только в фильтре сделок', () => {
+    for (const entity of ['contacts', 'organizations'] as const) {
+      for (const field of ['task.type', 'product', 'product.name', 'nextTaskDate', 'taskCount']) {
+        const value = field === 'product' ? [UUID] : field === 'taskCount' ? 1 : UUID
+        const op = field === 'product' ? 'in' : 'eq'
+        expect(
+          parseFilter(entity, { and: [{ field, op, value }] }),
+          `${entity}.${field}`,
+        ).toMatchObject({ ok: false, error: { path: '.and.0.field' } })
+      }
+    }
+  })
+
+  it('относительные даты у полей задачи и строки товара; «час неактивності» — только у полей самой сделки', () => {
+    for (const field of ['nextTaskDate', 'lastTaskDate', 'task.doneAt', 'product.createdAt']) {
+      expect(
+        parseFilter('deals', { and: [{ field, op: 'eq', value: { relative: 'last_week' } }] }),
+        field,
+      ).toEqual({
+        ok: true,
+        filter: { and: [{ field, op: 'eq', value: { relative: 'last_week' } }] },
+      })
+    }
+    for (const field of ['task.startDate', 'task.doneAt', 'product.createdAt']) {
+      expect(
+        parseFilter('deals', { and: [{ field, op: 'lt', value: { relative: 'rotting' } }] }),
+        field,
+      ).toMatchObject({ ok: false, error: { path: '.and.0.value.relative' } })
+    }
+    // Сводные поля задач — поля самой сделки: у них «час неактивності» есть.
+    expect(
+      parseFilter('deals', {
+        and: [{ field: 'lastTaskDate', op: 'lt', value: { relative: 'rotting' } }],
+      }),
+    ).toMatchObject({ ok: true })
+  })
+
+  it('«Задача: відповідальний» — «я» и «належить команді»', () => {
+    expect(
+      parseFilter('deals', {
+        and: [
+          { field: 'task.owner', op: 'eq', value: 'me' },
+          { field: 'task.owner', op: 'in_team', value: TEAM },
+        ],
+      }),
+    ).toMatchObject({ ok: true })
   })
 })
 

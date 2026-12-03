@@ -22,10 +22,18 @@
 // «Не …» у текста (neq, not_contains, not_starts_with) пустые значения пропускают, как в
 // Pipedrive; у остальных типов «не …» (neq, not_in, not_contains) пустые значения включают.
 //
+// Задачи и товары сделки (тикет crm-filters/03): сводные поля задач (`nextTaskDate`,
+// `lastTaskDate`, счётчики), поля задачи сделки `task.<поле>`, товар `product` и поля строки
+// товара `product.<поле>`. Префикс `task.` / `product.` — поле связанной записи (ADR 0007,
+// дополнение тикета 03): условие верно, если ему отвечает хотя бы одна не удалённая задача
+// (строка товара) сделки, каждое условие — отдельно. Задачи считаются все, без охвата задач
+// того, кто смотрит: условие отвечает «да/нет» про сделку и задачу не раскрывает.
+//
 // Статус по умолчанию: без условия на `status` списки и канбан сделок показывают открытые;
 // условие на `status` в фильтре (mentionsField(filter, 'status')) снимает это умолчание — так же,
 // как условие на архив снимает скрытие архивных (применяет тикет crm-filters/05).
 
+import { TASK_PRIORITIES, TASK_RESULTS } from '../tasks/index.ts'
 import {
   type CustomFilterField,
   customFieldKey,
@@ -68,6 +76,8 @@ export interface FilterFieldSpec {
   values?: readonly string[]
   /** Операторы сверх операторов типа (у этапа — first_in_pipeline). */
   extra?: readonly FilterOperator[]
+  /** Операторы поля вместо операторов типа (у товара сделки — in, not_in, empty). */
+  operators?: readonly FilterOperator[]
 }
 
 export const FILTER_OPERATORS = [
@@ -117,6 +127,7 @@ const OPERATORS_BY_TYPE: Record<FilterFieldType, readonly FilterOperator[]> = {
 
 /** Операторы поля: по типу и свои, у пустого поля — ещё «пусто» и «не пусто». */
 export function operatorsOf(spec: FilterFieldSpec): readonly FilterOperator[] {
+  if (spec.operators) return spec.operators
   const base = [...OPERATORS_BY_TYPE[spec.type], ...(spec.extra ?? [])]
   return spec.nullable ? [...base, 'empty', 'not_empty'] : base
 }
@@ -165,6 +176,44 @@ export const FILTER_FIELDS = {
     archived: { type: 'boolean' },
     /** Состояние метки следующей задачи; у выигранной и проигранной сделки его нет. */
     nextTask: { type: 'enum', values: NEXT_TASK_STATES },
+    // ---- Задачи сделки (тикет crm-filters/03): все не удалённые, без охвата задач ----
+    /**
+     * Начало следующей задачи — невыполненной, с самым ранним началом (та же задача, что у метки
+     * `nextTask`); задача на день — конец её дня в поясе проекта. Пусто — «без задач».
+     */
+    nextTaskDate: { type: 'date', nullable: true },
+    /** Когда выполнена последняя выполненная задача (`done_at`); пусто — выполненных нет. */
+    lastTaskDate: { type: 'date', nullable: true },
+    /** Число задач сделки: всех, выполненных, невыполненных. */
+    taskCount: { type: 'number' },
+    doneTaskCount: { type: 'number' },
+    openTaskCount: { type: 'number' },
+    // Поля задачи сделки: верно, если подходит хотя бы одна задача.
+    'task.type': { type: 'id' },
+    'task.subject': { type: 'text' },
+    'task.owner': { type: 'user' },
+    /** Начало и конец задачи: дата и время в поясе проекта, без времени — полночь дня. */
+    'task.startDate': { type: 'date' },
+    'task.endDate': { type: 'date' },
+    'task.priority': { type: 'enum', values: TASK_PRIORITIES, nullable: true },
+    'task.done': { type: 'boolean' },
+    'task.doneAt': { type: 'date', nullable: true },
+    'task.result': { type: 'enum', values: TASK_RESULTS, nullable: true },
+    /** Автор задачи; пусто — создана ключом API. */
+    'task.createdBy': { type: 'user', nullable: true },
+    'task.createdAt': { type: 'date' },
+    // ---- Товары сделки (строки deal_product) ----
+    /**
+     * Товар в строках сделки: `in` — есть строка с одним из товаров, `not_in` — ни одной строки
+     * с ними (и сделки без товаров), `empty` — «без товарів».
+     */
+    product: { type: 'id', operators: ['in', 'not_in', 'empty'] },
+    // Поля строки товара: верно, если подходит хотя бы одна строка.
+    'product.name': { type: 'text' },
+    'product.quantity': { type: 'number' },
+    /** Цена за единицу в валюте сделки. */
+    'product.price': { type: 'number' },
+    'product.createdAt': { type: 'date' },
   },
   contacts: {
     name: { type: 'text' },
@@ -391,6 +440,10 @@ export function parseFilter(
     if (spec.type === 'date' && isPlainObject(value.value)) {
       const relative = readRelativeDate(entity, operator, value.value)
       if (!relative.ok) return fail(`${path}.value${relative.path}`, relative.message)
+      // «Час неактивності» — срок этапа самой сделки: у полей задачи и строки товара его нет.
+      if (relative.value.relative === 'rotting' && field.includes('.')) {
+        return fail(`${path}.value.relative`, '«час неактивності» — только у полей самой сделки')
+      }
       return { field, op: operator, value: relative.value }
     }
     const scalar = readScalar(spec, value.value)
