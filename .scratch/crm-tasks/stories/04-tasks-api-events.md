@@ -206,3 +206,29 @@ Code: `apps/api/src/trash/routes.ts:254-255` · key lines: 255
 3. Зачем начало задачи в ключе сортировки переводится `at time zone 'UTC'`?
    - Ответ: курсор хранит текст `…Z` и сравнивается как `timestamptz`; без перевода значение строки зависело бы от часового пояса сессии базы и не совпало бы со значением в курсоре.
    - Строки: `apps/api/src/tasks/list.ts:57-62`
+
+## 12. Что нашёл review и что осталось
+
+> VERIFIED; debt: apps/api/src/tasks/tasks.ts:168-177 — checkOrganization не проверяет право роли «организации: смотреть» (по 201/404 ORGANIZATION_NOT_FOUND видно существование организации); проверять can(organizations, view), как контакты в tasks.ts:190.
+> Noted: пункт 1 раунда 1 исправлен — tasks.ts:187-207 проверяет охват контактов на чтение и изменение и право «контакты: смотреть»; слитые отсекает contactScopePredicate; вне охвата — тот же 404; в PATCH проверяются только добавленные (tasks.ts:278-281); отказ без изменений и без события.
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 47604
+>
+> Could not verify: четыре из пяти мутантов исполнителя не повторялись (повторён tasks.ts:199 — красный).
+> Could not verify: полный pnpm verify во втором раунде не запускался (ci-ok зелёный на 7ffbe97).
+> Could not verify: гонка «удаление контакта во время привязки» тестом не покрыта (закрыта FOR SHARE).
+
+Code: `apps/api/src/tasks/tasks.ts:168-177` · key lines: 168
+
+```ts
+
+async function checkOrganization(ctx: TaskContext, id: string): Promise<Result<null>> {
+  const row = await ctx.db
+    .selectFrom('organization')
+    .select('id')
+    .where('id', '=', id)
+    .where('project_id', '=', ctx.projectId)
+    .where('deleted_at', 'is', null)
+    .executeTakeFirst()
+  return row ? ok(null) : refuse(404, 'ORGANIZATION_NOT_FOUND')
+```
