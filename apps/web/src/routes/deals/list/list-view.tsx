@@ -12,7 +12,7 @@ import {
   SORTABLE_COLUMNS,
 } from '@alpi/shared'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { projectQueryKey } from '../../../components/project-switcher/current-project.tsx'
 import { Button } from '../../../ui/button.tsx'
@@ -107,6 +107,9 @@ export function ListView<E extends FilterEntity>({
   columns,
   defaultSort,
   initialFilter = EMPTY_FILTER,
+  initialSort = defaultSort,
+  onViewChange,
+  onViewRejected,
   options,
   fieldLabels,
   rowTitle,
@@ -124,6 +127,19 @@ export function ListView<E extends FilterEntity>({
   columns: Record<string, ListColumnDef<ListRows[E]>>
   defaultSort: string
   initialFilter?: FilterGroup
+  /** Сортировка при открытии (из адреса); нет — `defaultSort`. */
+  initialSort?: string
+  /**
+   * Пользователь сменил фильтр или сортировку: список сделок пишет их в адрес (тикет
+   * crm-filters/12). Без свойства вид живёт только в списке, как у контактов и организаций.
+   */
+  onViewChange?: (view: { filter: FilterGroup; sort: string }) => void
+  /**
+   * Сервер отказал в выдаче из-за фильтра или сортировки (400, 422 — например, условие по полю,
+   * которое убрали в архив): список сделок сбрасывает вид, с которым открылся (тикет
+   * crm-filters/12). Без свойства остаётся сообщение об ошибке, как раньше.
+   */
+  onViewRejected?: (view: { filter: FilterGroup; sort: string }) => void
   options: FilterOptions
   /** Подписи полей фильтра, которых нет в переводах списков (FilterEditor). */
   fieldLabels?: Partial<Record<string, string>>
@@ -137,7 +153,7 @@ export function ListView<E extends FilterEntity>({
   const { t, i18n } = useTranslation('lists')
   const queryClient = useQueryClient()
   const [filter, setFilter] = useState<FilterGroup>(initialFilter)
-  const [sort, setSort] = useState(defaultSort)
+  const [sort, setSort] = useState(initialSort)
   const [visible, setVisible] = useState<string[]>(
     () => readColumns(userId, entity) ?? [...DEFAULT_LIST_COLUMNS[entity]],
   )
@@ -167,6 +183,11 @@ export function ListView<E extends FilterEntity>({
     getNextPageParam: (last) => last.nextCursor,
     retry: false,
   })
+  const rejected =
+    page.error instanceof ListsApiError && (page.error.status === 400 || page.error.status === 422)
+  useEffect(() => {
+    if (rejected) onViewRejected?.({ filter, sort })
+  }, [rejected, filter, sort, onViewRejected])
   const count = useQuery({
     queryKey: [...listKey, 'count', filterKey],
     queryFn: () => api.count(projectId, entity, filter),
@@ -223,11 +244,14 @@ export function ListView<E extends FilterEntity>({
     setSelected(new Set())
     setAllByFilter(false)
     setFilterOpen(false)
+    onViewChange?.({ filter: next, sort })
   }
 
   function toggleSort(column: string) {
     const direction = sortColumn === column && sortDirection === 'asc' ? 'desc' : 'asc'
-    setSort(`${column}:${direction}`)
+    const next = `${column}:${direction}`
+    setSort(next)
+    onViewChange?.({ filter, sort: next })
   }
 
   async function exportCsv() {

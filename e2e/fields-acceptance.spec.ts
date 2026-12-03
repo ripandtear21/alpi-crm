@@ -15,6 +15,7 @@ import {
   listCount,
   newContext,
   newPhoneContext,
+  resetFilter,
   signIn,
   todayInput,
   waitForBoard,
@@ -399,8 +400,11 @@ test.describe
       await expect(save).toBeHidden()
       await expect(page.getByText(`Фільтр «${FILTER_NAME}» збережено.`)).toBeVisible()
 
-      // Повторное открытие: список без фильтра, затем сохранённый фильтр из меню.
+      // Повторное открытие: список помнит последний фильтр (тикет crm-filters/12); после
+      // «Скинути» — все сделки, затем сохранённый фильтр из меню.
       await page.goto('/p/alpi/deals/list')
+      await expect.poll(() => listCount(page)).toBe(1)
+      await resetFilter(page)
       await expect.poll(() => listCount(page)).toBe(total)
       await page.getByRole('button', { name: 'Збережені фільтри' }).click()
       await page.getByRole('menuitem', { name: FILTER_NAME, exact: true }).click()
