@@ -2,7 +2,7 @@ import { ROLE_TEMPLATES, type RolePermissions } from '@alpi/shared'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
 import { createRole } from '../testing/api-key.ts'
-import { problemOf } from '../testing/problem.ts'
+import { pathError, problemOf } from '../testing/problem.ts'
 import { purgeProjectTrash } from '../trash/purge.ts'
 import { TRASH_PURGERS } from '../trash/purgers.ts'
 import type { TaskOwner, TaskView } from './tasks.ts'
@@ -40,9 +40,12 @@ describe('задачи по сессии', () => {
   let projectA: string
   let projectB: string
   let projectC: string
+  /** Только для теста «overdue и done»: даты от сегодняшней не пересекаются с чужими задачами. */
+  let projectD: string
   let typeA: string
   let archivedTypeA: string
   let typeC: string
+  let typeD: string
   let pipelineA: { id: string; stage: string }
   let counter = 0
 
@@ -113,7 +116,11 @@ describe('задачи по сессии', () => {
     return json<TaskView>(
       await user.api('POST', '/v1/tasks', {
         project,
-        body: { typeId: project === projectC ? typeC : typeA, startDate: '2026-12-10', ...body },
+        body: {
+          typeId: project === projectC ? typeC : project === projectD ? typeD : typeA,
+          startDate: '2026-12-10',
+          ...body,
+        },
       }),
       201,
     )
@@ -155,6 +162,7 @@ describe('задачи по сессии', () => {
     projectA = (await h.createProject(admin, 'Задачі А')).id
     projectB = (await h.createProject(admin, 'Задачі Б')).id
     projectC = (await h.createProject(admin, 'Задачі В')).id
+    projectD = (await h.createProject(admin, 'Задачі Г')).id
     await h.addMember(projectA, lead.id, 'teamlead')
     await h.addMember(projectA, mate.id, 'manager')
     await h.addMember(projectA, loner.id, 'manager')
@@ -182,6 +190,7 @@ describe('задачи по сессии', () => {
     })
     const watcherRole = await createRole(h, projectA, {
       ...MANAGER,
+      actions: { ...MANAGER.actions, tasks: ['view', 'create', 'edit', 'delete'] },
       scopes: {
         ...MANAGER.scopes,
         tasks: { read: 'all', write: 'own' },
@@ -198,6 +207,7 @@ describe('задачи по сессии', () => {
     typeA = await typeOf(projectA, 'Дзвінок (тест)')
     archivedTypeA = await typeOf(projectA, 'Старий тип', true)
     typeC = await typeOf(projectC, 'Зустріч (тест)')
+    typeD = await typeOf(projectD, 'Зустріч (тест)')
     const pipeline = await h.owner
       .insertInto('pipeline')
       .values({ project_id: projectA, code: 'tasks', name: 'Воронка задач', position: 50 })
@@ -259,10 +269,7 @@ describe('задачи по сессии', () => {
         body: { typeId: typeA, startDate: '2026-12-10', endDate: '2026-12-09' },
       })
       expect(backwards.status).toBe(400)
-      expect(await problemOf(backwards)).toEqual({
-        code: 'INVALID_TASK',
-        details: { path: 'endDate' },
-      })
+      expect(await problemOf(backwards)).toEqual(pathError('INVALID_TASK', 'endDate'))
       const endTimeAlone = await mate.api('POST', '/v1/tasks', {
         project: projectA,
         body: { typeId: typeA, startDate: '2026-12-10', endTime: '10:00' },
@@ -272,10 +279,7 @@ describe('задачи по сессии', () => {
         project: projectA,
         body: { typeId: typeA, startDate: '2026-12-10', title: 'x' },
       })
-      expect(await problemOf(unknownKey)).toEqual({
-        code: 'INVALID_TASK',
-        details: { path: 'title' },
-      })
+      expect(await problemOf(unknownKey)).toEqual(pathError('INVALID_TASK', 'title'))
     })
 
     it('люди и организация — только живые записи своего проекта', async () => {
@@ -339,10 +343,7 @@ describe('задачи по сессии', () => {
         body: { typeId: typeA, startDate: '2026-12-10', ownerId: admin.id },
       })
       expect(res.status).toBe(403)
-      expect(await problemOf(res)).toEqual({
-        code: 'PERMISSION_DENIED',
-        details: { path: 'ownerId' },
-      })
+      expect(await problemOf(res)).toEqual(pathError('PERMISSION_DENIED', 'ownerId'))
       const off = await admin.api('POST', '/v1/tasks', {
         project: projectA,
         body: { typeId: typeA, startDate: '2026-12-10', ownerId: disabled.id },
@@ -364,10 +365,7 @@ describe('задачи по сессии', () => {
         body: { typeId: typeA, startDate: '2026-12-10', dealId: adminDeal },
       })
       expect(res.status).toBe(403)
-      expect(await problemOf(res)).toEqual({
-        code: 'PERMISSION_DENIED',
-        details: { path: 'dealId' },
-      })
+      expect(await problemOf(res)).toEqual(pathError('PERMISSION_DENIED', 'dealId'))
       const own = await create(loner, { dealId: await deal(loner.id) })
       expect(own.dealId).not.toBeNull()
       const queue = await create(loner, { dealId: await deal(null) })
@@ -377,6 +375,32 @@ describe('задачи по сессии', () => {
         body: { dealId: adminDeal },
       })
       expect(relink.status).toBe(403)
+    })
+
+    it('задачу в охвате чтения, но не записи, не меняют, не передают, не закрывают и не удаляют — 403', async () => {
+      const task = await create(admin, { subject: 'Видна, але не моя', ownerId: admin.id })
+      const seen = await json<TaskView>(
+        await watcher.api('GET', `/v1/tasks/${task.id}`, { project: projectA }),
+      )
+      expect(seen.ownerId).toBe(admin.id)
+      const attempts: [Parameters<SignedInUser['api']>[0], string, unknown][] = [
+        ['PATCH', `/v1/tasks/${task.id}`, { ownerId: watcher.id }],
+        ['PATCH', `/v1/tasks/${task.id}`, { subject: 'Чужа тема' }],
+        ['POST', `/v1/tasks/${task.id}/complete`, { result: 'completed' }],
+        ['DELETE', `/v1/tasks/${task.id}`, undefined],
+      ]
+      for (const [method, path, body] of attempts) {
+        const res = await watcher.api(method, path, {
+          project: projectA,
+          ...(body === undefined ? {} : { body }),
+        })
+        expect([method, path, res.status]).toEqual([method, path, 403])
+        expect(await problemOf(res)).toEqual({ code: 'PERMISSION_DENIED' })
+      }
+      const after = await json<TaskView>(
+        await admin.api('GET', `/v1/tasks/${task.id}`, { project: projectA }),
+      )
+      expect(after).toEqual(task)
     })
 
     it('тимлид: задачи команды видит и передаёт внутри команды; вне команды — 403', async () => {
@@ -446,22 +470,22 @@ describe('задачи по сессии', () => {
     it('overdue и done дают верные наборы', async () => {
       const past = kyivDate(-2)
       const future = kyivDate(2)
-      const overdueDay = await create(admin, { startDate: past }, projectC)
+      const overdueDay = await create(admin, { startDate: past }, projectD)
       const overdueTimed = await create(
         admin,
         { startDate: past, startTime: '10:00', endTime: '11:00' },
-        projectC,
+        projectD,
       )
-      const upcoming = await create(admin, { startDate: future, startTime: '09:00' }, projectC)
-      const done = await create(admin, { startDate: past }, projectC)
+      const upcoming = await create(admin, { startDate: future, startTime: '09:00' }, projectD)
+      const done = await create(admin, { startDate: past }, projectD)
       await json(
         await admin.api('POST', `/v1/tasks/${done.id}/complete`, {
-          project: projectC,
+          project: projectD,
           body: { result: 'completed' },
         }),
       )
       const period = `from=${past}&to=${future}`
-      const ids = async (query: string) => all(admin, `${period}&${query}`, projectC, 50)
+      const ids = async (query: string) => all(admin, `${period}&${query}`, projectD, 50)
       expect((await ids('overdue=true')).sort()).toEqual([overdueDay.id, overdueTimed.id].sort())
       expect(await ids('overdue=false')).toEqual([upcoming.id])
       expect((await ids('done=false')).sort()).toEqual(

@@ -1,0 +1,221 @@
+import type { Database } from '@alpi/db'
+import type { RolePermissions, TaskBusy, TaskPriority, TaskResult } from '@alpi/shared'
+import { type Kysely, sql } from 'kysely'
+import { requestAuthor } from '../api-keys/actor.ts'
+import type { ChangeAuthor } from '../change-log/record.ts'
+import { type Ctx, type Outcome, ok, refuse, UUID } from '../contacts/http.ts'
+import { requestViewer, type Viewer } from '../roles/scope.ts'
+import { taskInScope } from './scope.ts'
+
+// Задачи в базе (тикет crm-tasks/04): контекст запроса, чтение строки в охвате, ответ API.
+// Маршруты и правила действий — tasks.ts, список и ответственные — list.ts.
+//
+// Даты и время читаются текстом (to_char): драйвер не сдвигает их часовым поясом процесса, а
+// время отдаётся как HH:MM — так же, как его принимает API.
+
+/** Задача в ответах API. */
+export interface TaskView {
+  id: string
+  typeId: string
+  subject: string
+  startDate: string
+  startTime: string | null
+  endDate: string
+  endTime: string | null
+  priority: TaskPriority | null
+  busy: TaskBusy
+  note: string | null
+  ownerId: string
+  dealId: string | null
+  organizationId: string | null
+  /** Люди задачи, по id. */
+  contactIds: string[]
+  doneAt: string | null
+  doneBy: string | null
+  result: TaskResult | null
+  createdBy: string | null
+  createdByApiKeyId: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+/** Коды отказов API задач. */
+export type TasksErrorCode =
+  /** Тело или строка запроса не той формы: `details.path` — какое поле. */
+  | 'INVALID_TASK'
+  | 'TASK_NOT_FOUND'
+  /**
+   * Нет права на действие: задача в охвате чтения, но не записи; ответственный вне охвата
+   * записи задач или сделка вне охвата сделок — тогда `details.path`.
+   */
+  | 'PERMISSION_DENIED'
+  | 'TASK_TYPE_NOT_FOUND'
+  /** Архивный тип не ставится новой задаче и при смене типа. */
+  | 'TASK_TYPE_ARCHIVED'
+  /** Ответственный — не действующий участник проекта. */
+  | 'OWNER_NOT_MEMBER'
+  | 'ORGANIZATION_NOT_FOUND'
+  /** Человека нет в проекте или он в корзине: `details.contactId`. */
+  | 'CONTACT_NOT_FOUND'
+  | 'NOT_IN_TRASH'
+
+export type Result<T> = Outcome<T, TasksErrorCode>
+
+/** Запрос в контексте проекта: кто действует, его права, охват и транзакция. */
+export interface TaskContext extends ChangeAuthor {
+  /** null — запрос по ключу API (тогда заполнен `actorApiKeyId`). */
+  actorId: string | null
+  actorApiKeyId: string | null
+  permissions: RolePermissions
+  viewer: Viewer
+}
+
+export async function taskContext(c: Ctx): Promise<TaskContext> {
+  const db = c.get('db')
+  const actor = c.get('actor')
+  return {
+    db,
+    projectId: c.get('projectId'),
+    ...requestAuthor(actor),
+    permissions: c.get('access').permissions,
+    viewer: await requestViewer(db, actor),
+  }
+}
+
+/** Строка задачи, как её читает selectTasks. */
+export interface TaskRow {
+  id: string
+  type_id: string
+  subject: string
+  start_date: string
+  start_time: string | null
+  end_date: string
+  end_time: string | null
+  priority: string | null
+  busy: string
+  note: string | null
+  owner_id: string
+  deal_id: string | null
+  organization_id: string | null
+  contact_ids: string[]
+  done_at: Date | string | null
+  done_by: string | null
+  result: string | null
+  created_by: string | null
+  api_key_id: string | null
+  created_at: Date | string
+  updated_at: Date | string
+  deleted_at: Date | string | null
+}
+
+/** Запрос строк задач со всеми полями ответа (таблица `task` без псевдонима). */
+export function selectTasks(db: Kysely<Database>) {
+  return db
+    .selectFrom('task')
+    .select([
+      'task.id',
+      'task.type_id',
+      'task.subject',
+      'task.priority',
+      'task.busy',
+      'task.note',
+      'task.owner_id',
+      'task.deal_id',
+      'task.organization_id',
+      'task.done_at',
+      'task.done_by',
+      'task.result',
+      'task.created_by',
+      'task.api_key_id',
+      'task.created_at',
+      'task.updated_at',
+      'task.deleted_at',
+    ])
+    .select([
+      sql<string>`to_char(task.start_date, 'YYYY-MM-DD')`.as('start_date'),
+      sql<string | null>`to_char(task.start_time, 'HH24:MI')`.as('start_time'),
+      sql<string>`to_char(task.end_date, 'YYYY-MM-DD')`.as('end_date'),
+      sql<string | null>`to_char(task.end_time, 'HH24:MI')`.as('end_time'),
+      sql<string[]>`array(
+        select tc.contact_id::text from task_contact tc
+        where tc.task_id = task.id order by tc.contact_id
+      )`.as('contact_ids'),
+    ])
+}
+
+const iso = (value: Date | string) => new Date(value).toISOString()
+const isoOrNull = (value: Date | string | null) => (value === null ? null : iso(value))
+
+export function taskView(row: TaskRow): TaskView {
+  return {
+    id: row.id,
+    typeId: row.type_id,
+    subject: row.subject,
+    startDate: row.start_date,
+    startTime: row.start_time,
+    endDate: row.end_date,
+    endTime: row.end_time,
+    priority: row.priority as TaskPriority | null,
+    busy: row.busy as TaskBusy,
+    note: row.note,
+    ownerId: row.owner_id,
+    dealId: row.deal_id,
+    organizationId: row.organization_id,
+    contactIds: row.contact_ids,
+    doneAt: isoOrNull(row.done_at),
+    doneBy: row.done_by,
+    result: row.result as TaskResult | null,
+    createdBy: row.created_by,
+    createdByApiKeyId: row.api_key_id,
+    createdAt: iso(row.created_at),
+    updatedAt: iso(row.updated_at),
+  }
+}
+
+/** Задача проекта по id (в корзине или нет); `lock` — FOR UPDATE до конца транзакции. */
+export async function findTask(
+  ctx: TaskContext,
+  id: string,
+  { lock = false }: { lock?: boolean } = {},
+): Promise<TaskRow | undefined> {
+  if (!UUID.test(id)) return undefined
+  // project_id в условии — вторая линия рядом с политикой RLS, не замена ей.
+  const query = selectTasks(ctx.db)
+    .where('task.id', '=', id)
+    .where('task.project_id', '=', ctx.projectId)
+  return (await (lock ? query.forUpdate() : query).executeTakeFirst()) as TaskRow | undefined
+}
+
+/** Задача для чтения: в охвате чтения и не в корзине, иначе 404 — как несуществующая. */
+export async function visibleTask(ctx: TaskContext, id: string): Promise<Result<TaskRow>> {
+  const row = await findTask(ctx, id)
+  if (!row || row.deleted_at !== null || !taskInScope(ctx, row, 'read')) {
+    return refuse(404, 'TASK_NOT_FOUND')
+  }
+  return ok(row)
+}
+
+/**
+ * Задача для изменения, заблокированная до конца транзакции: вне охвата чтения — 404, в охвате
+ * чтения, но не записи — 403 (как сделки). `trash` — где она должна быть: `live` — не в корзине
+ * (в корзине — 404), `any` — где угодно (восстановление и окончательное удаление).
+ */
+export async function writableTask(
+  ctx: TaskContext,
+  id: string,
+  trash: 'live' | 'any' = 'live',
+): Promise<Result<TaskRow>> {
+  const row = await findTask(ctx, id, { lock: true })
+  if (!row || (trash === 'live' && row.deleted_at !== null) || !taskInScope(ctx, row, 'read')) {
+    return refuse(404, 'TASK_NOT_FOUND')
+  }
+  if (!taskInScope(ctx, row, 'write')) return refuse(403, 'PERMISSION_DENIED')
+  return ok(row)
+}
+
+/** Задача после записи — той же транзакцией. */
+export async function reloadTask(ctx: TaskContext, id: string): Promise<TaskRow> {
+  const row = await findTask(ctx, id)
+  if (!row) throw new Error(`задача ${id} пропала в своей же транзакции`)
+  return row
+}

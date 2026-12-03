@@ -3,7 +3,7 @@ import { fullPermissions, IDEMPOTENT_REPLAYED_HEADER, type RolePermissions } fro
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
 import { createApiKey, createRole, type KeyClient } from '../testing/api-key.ts'
-import { problemOf } from '../testing/problem.ts'
+import { pathError, problemOf } from '../testing/problem.ts'
 import type { TaskOwner, TaskView } from './tasks.ts'
 
 // Задачи по ключу API (тикет crm-tasks/04) на настоящем PostgreSQL, API ходит ролью приложения:
@@ -231,7 +231,7 @@ describe('задачи по ключу API', () => {
       body: { typeId: typeA, startDate: '2026-12-10' },
     })
     expect(res.status).toBe(400)
-    expect(await problemOf(res)).toEqual({ code: 'INVALID_TASK', details: { path: 'ownerId' } })
+    expect(await problemOf(res)).toEqual(pathError('INVALID_TASK', 'ownerId'))
   })
 
   it('повтор с тем же Idempotency-Key не создаёт вторую задачу', async () => {

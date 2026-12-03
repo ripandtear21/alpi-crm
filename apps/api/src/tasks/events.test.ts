@@ -29,6 +29,8 @@ describe('события задач', () => {
   let manager: SignedInUser
   let projectA: string
   let typeA: string
+  /** Сделка общей очереди: к ней ключ с охватом «все» привязывает задачу. */
+  let dealA: string
   let key: KeyClient
 
   async function json<T>(res: Response, status = 200): Promise<T> {
@@ -81,6 +83,35 @@ describe('события задач', () => {
         .returning('id')
         .executeTakeFirstOrThrow()
     ).id
+    const pipeline = await h.owner
+      .insertInto('pipeline')
+      .values({ project_id: projectA, code: 'events', name: 'Воронка подій', position: 50 })
+      .returning('id')
+      .executeTakeFirstOrThrow()
+    const stage = await h.owner
+      .insertInto('stage')
+      .values({ project_id: projectA, pipeline_id: pipeline.id, name: 'Новий', position: 1 })
+      .returning('id')
+      .executeTakeFirstOrThrow()
+    const person = await h.owner
+      .insertInto('contact')
+      .values({ project_id: projectA, first_name: 'Тестова людина' })
+      .returning('id')
+      .executeTakeFirstOrThrow()
+    dealA = (
+      await h.owner
+        .insertInto('deal')
+        .values({
+          project_id: projectA,
+          title: 'Угода подій',
+          pipeline_id: pipeline.id,
+          stage_id: stage.id,
+          primary_contact_id: person.id,
+          owner_id: null,
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+    ).id
     key = await createApiKey(h, admin, projectA, await createRole(h, projectA, fullPermissions()))
     const endpoint = await json<WebhookEndpointWithSecret>(
       await admin.call(app, 'POST', '/v1/webhook-endpoints', {
@@ -101,12 +132,15 @@ describe('события задач', () => {
   it('вебхук получает task.created, task.updated, task.completed, task.deleted с подписью', async () => {
     const task = await json<TaskView>(
       await key.call(app, 'POST', '/v1/tasks', {
-        body: { typeId: typeA, startDate: '2026-12-10', ownerId: manager.id },
+        body: { typeId: typeA, startDate: '2026-12-10', ownerId: manager.id, dealId: dealA },
       }),
       201,
     )
+    // Передача и перенос одним запросом — одно task.updated с новым ответственным.
     await json(
-      await key.call(app, 'PATCH', `/v1/tasks/${task.id}`, { body: { startTime: '12:00' } }),
+      await key.call(app, 'PATCH', `/v1/tasks/${task.id}`, {
+        body: { startTime: '12:00', ownerId: admin.id },
+      }),
     )
     await json(
       await key.call(app, 'POST', `/v1/tasks/${task.id}/complete`, {
@@ -116,7 +150,6 @@ describe('события задач', () => {
     await json(await key.call(app, 'POST', `/v1/tasks/${task.id}/reopen`, { body: {} }))
     await json(await key.call(app, 'DELETE', `/v1/tasks/${task.id}`), 204)
 
-    const facts = { task_id: task.id, deal_id: null, owner_id: manager.id }
     const actor = { type: 'api_key', id: key.id }
     await vi.waitFor(() => expect(received(task.id)).toHaveLength(5), {
       timeout: 20_000,
@@ -131,7 +164,12 @@ describe('события задач', () => {
       const { event_id, project_id, ...rest } = event.data
       expect(event_id).toBe(event.webhookId)
       expect(project_id).toBe(projectA)
-      expect(rest).toEqual({ ...facts, actor })
+      // Ответственный — после изменения: до передачи — менеджер, после — администратор.
+      const owner = event.type === 'task.created' ? manager.id : admin.id
+      expect([event.type, rest]).toEqual([
+        event.type,
+        { task_id: task.id, deal_id: dealA, owner_id: owner, actor },
+      ])
     }
     expect(webhook.rejected()).toBe(0)
   })
