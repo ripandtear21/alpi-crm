@@ -75,6 +75,8 @@ import { TeamsPage } from './routes/settings/teams-page.tsx'
 import { TrashPage } from './routes/settings/trash-page.tsx'
 import { createWebhooksApi, type WebhooksApi } from './routes/settings/webhooks/webhooks-api.ts'
 import { WebhooksPage } from './routes/settings/webhooks/webhooks-page.tsx'
+import { TasksPage } from './routes/tasks/tasks-page.tsx'
+import { createTasksScreenApi, type TasksScreenApi } from './routes/tasks/tasks-screen-api.ts'
 import { ToastProvider } from './ui/toast.tsx'
 
 export interface RouterContext {
@@ -113,6 +115,8 @@ export interface RouterContext {
    * браузеру клиент передаёт main.tsx.
    */
   duplicatesCounter?: DuplicatesApi | undefined
+  /** Экран «Задачі»: список, быстрые фильтры, массовые действия (тикет crm-tasks/09). */
+  tasksScreen: TasksScreenApi
   /** Кэш TanStack Query приложения: тот же, что в QueryClientProvider (main.tsx). */
   queryClient: QueryClient
 }
@@ -349,7 +353,13 @@ const organizationsRoute = createRoute({
 const tasksRoute = createRoute({
   getParentRoute: () => projectRoute,
   path: 'tasks',
-  component: () => <SectionPlaceholder title="nav.tasks" />,
+  component: function TasksRoute() {
+    const { tasksScreen, session } = tasksRoute.useRouteContext()
+    const { current } = useCurrentProject()
+    return current ? (
+      <TasksPage api={tasksScreen} projectId={current.id} userId={session.user.id} />
+    ) : null
+  },
 })
 
 const reportsRoute = createRoute({
@@ -634,6 +644,8 @@ export interface AppRouterOptions {
   webhooks?: WebhooksApi
   /** Только в тестах: подставной клиент экрана «Джерела». В браузере — запросы к API. */
   intakeSources?: IntakeSourcesApi
+  /** Только в тестах: подставной клиент экрана «Задачі». В браузере — запросы к API. */
+  tasksScreen?: TasksScreenApi
   /** Предупреждение об отключённых адресах событий; в тестах маршрутов — нет. */
   webhookAlerts?: WebhookAlertsApi
   /** Только в тестах: подставной клиент экрана «Дублі». В браузере — запросы к API. */
@@ -667,6 +679,7 @@ export function createAppRouter({
   webhookAlerts,
   duplicates = createDuplicatesApi(),
   duplicatesCounter,
+  tasksScreen = createTasksScreenApi(),
   queryClient = new QueryClient(),
 }: AppRouterOptions = {}) {
   const context: RouterContext = {
@@ -691,6 +704,7 @@ export function createAppRouter({
     webhookAlerts,
     duplicates,
     duplicatesCounter,
+    tasksScreen,
     queryClient,
   }
   return createRouter(history ? { routeTree, context, history } : { routeTree, context })

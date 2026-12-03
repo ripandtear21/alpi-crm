@@ -1,0 +1,573 @@
+import {
+  keepPreviousData,
+  useMutation,
+  useQueries,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query'
+import { type ReactNode, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import { projectQueryKey } from '../../components/project-switcher/current-project.tsx'
+import { TaskDialog } from '../../components/task-form/task-dialog.tsx'
+import { useTaskErrorText } from '../../components/task-form/task-errors.ts'
+import type { Task, TaskLinkKind } from '../../components/task-form/tasks-api.ts'
+import { tasksQueryKey, useTasksApi } from '../../components/task-form/tasks-api-context.tsx'
+import { useCompleteTask } from '../../components/task-form/use-complete-task.ts'
+import { Button } from '../../ui/button.tsx'
+import { Checkbox } from '../../ui/checkbox.tsx'
+import { cx } from '../../ui/cx.ts'
+import { Notice } from '../../ui/feedback.tsx'
+import { Field, Input } from '../../ui/field.tsx'
+import {
+  DEFAULT_TASK_COLUMNS,
+  readTaskColumns,
+  SORTABLE_TASK_COLUMNS,
+  storeTaskColumns,
+  type TaskColumn,
+  type TaskSortColumn,
+} from './task-columns.ts'
+import { AssignDialog, ColumnsDialog, MultiFilter } from './tasks-page-parts.tsx'
+import {
+  type BulkTaskRequest,
+  BulkTasksError,
+  MAX_BULK_TASKS,
+  type TaskPeriod,
+  type TasksScreenApi,
+  type TasksScreenQuery,
+} from './tasks-screen-api.ts'
+import '../deals/list/lists.css'
+import './tasks-page.css'
+
+// Экран «Задачі» (тикет crm-tasks/09; .scratch/crm-tasks/spec.md, пункт 8): переключатель
+// «Список / Календар» (календарь — тикет 10), быстрые фильтры, фильтры по типу и ответственному,
+// «показати виконані», настраиваемые колонки, сортировка, массовые «Виконано» и «Передати».
+//
+// - «Сьогодні», «Тиждень», «Прострочено» считает API в часовом поясе проекта (`period`,
+//   `overdue`): у клиента часового пояса проекта нет.
+// - Экран загружает все задачи отбора (до MAX_SCREEN_TASKS) и сортирует их сам: по началу, теме
+//   или имени ответственного.
+// - Подписи сделок, людей и организаций — по одной записи, с кэшем (shortcut: пакетного запроса
+//   подписей в API нет; запись вне охвата — «Немає доступу», как в форме задачи).
+// - «Виконано» одной задачи — только через useCompleteTask; массовые действия — одним запросом
+//   `POST /v1/tasks/bulk`: все или ничего, до MAX_BULK_TASKS задач.
+
+export interface TasksPageProps {
+  api: TasksScreenApi
+  projectId: string
+  /** Вошедший пользователь: фильтр «Відповідальний» по умолчанию и ключ сохранённых колонок. */
+  userId: string
+}
+
+const QUICK_FILTERS = [
+  'todo',
+  'overdue',
+  'today',
+  'tomorrow',
+  'this_week',
+  'next_week',
+  'period',
+] as const
+type QuickFilter = (typeof QUICK_FILTERS)[number]
+
+const PERIODS: readonly string[] = ['today', 'tomorrow', 'this_week', 'next_week']
+const isPeriod = (filter: QuickFilter): filter is QuickFilter & TaskPeriod =>
+  PERIODS.includes(filter)
+
+type Sort = { column: TaskSortColumn; direction: 'asc' | 'desc' }
+
+/** Часть отбора от быстрого фильтра. */
+function quickQuery(
+  filter: QuickFilter,
+  range: { from: string; to: string },
+): Partial<TasksScreenQuery> {
+  if (filter === 'overdue') return { overdue: true }
+  if (isPeriod(filter)) return { period: filter }
+  if (filter === 'period') {
+    return {
+      ...(range.from ? { from: range.from } : {}),
+      ...(range.to ? { to: range.to } : {}),
+    }
+  }
+  return {}
+}
+
+const startKey = (task: Task) => `${task.startDate}T${task.startTime ?? '00:00'}`
+
+/** Минуты между началом и концом задачи со временем; иначе null. */
+function durationMinutes(task: Task): number | null {
+  if (task.startTime === null || task.endTime === null) return null
+  const start = Date.parse(`${task.startDate}T${task.startTime}:00Z`)
+  const end = Date.parse(`${task.endDate}T${task.endTime}:00Z`)
+  return end > start ? Math.round((end - start) / 60_000) : null
+}
+
+/** Подписи сделок, людей и организаций задач экрана — по одной записи, с кэшем. */
+function useLinkNames(projectId: string, tasks: Task[], kinds: readonly TaskLinkKind[]) {
+  const api = useTasksApi()
+  const wanted: { kind: TaskLinkKind; id: string }[] = []
+  const seen = new Set<string>()
+  const want = (kind: TaskLinkKind, id: string | null) => {
+    if (id === null || !kinds.includes(kind) || seen.has(`${kind}:${id}`)) return
+    seen.add(`${kind}:${id}`)
+    wanted.push({ kind, id })
+  }
+  for (const task of tasks) {
+    want('deal', task.dealId)
+    want('organization', task.organizationId)
+    for (const contactId of task.contactIds) want('contact', contactId)
+  }
+  const results = useQueries({
+    queries: wanted.map(({ kind, id }) => ({
+      queryKey: projectQueryKey(projectId, 'task-link-name', kind, id),
+      queryFn: async () => {
+        const links = await api.linkNames(projectId, {
+          dealId: kind === 'deal' ? id : null,
+          organizationId: kind === 'organization' ? id : null,
+          contactIds: kind === 'contact' ? [id] : [],
+        })
+        const ref =
+          kind === 'deal'
+            ? links.deal
+            : kind === 'organization'
+              ? links.organization
+              : links.contacts[0]
+        return ref?.name ?? null
+      },
+      staleTime: 5 * 60_000,
+    })),
+  })
+  const names = new Map<string, string | null>()
+  wanted.forEach(({ kind, id }, index) => {
+    const result = results[index]
+    if (result?.isSuccess) names.set(`${kind}:${id}`, result.data)
+  })
+  return names
+}
+
+export function TasksPage({ api, projectId, userId }: TasksPageProps) {
+  const { t, i18n } = useTranslation('tasks')
+  const tasksApi = useTasksApi()
+  const queryClient = useQueryClient()
+  const errorText = useTaskErrorText()
+  const completeTask = useCompleteTask(projectId)
+
+  const [quick, setQuick] = useState<QuickFilter>('todo')
+  const [range, setRange] = useState({ from: '', to: '' })
+  const [owners, setOwners] = useState<string[]>([userId])
+  const [types, setTypes] = useState<string[]>([])
+  const [withDone, setWithDone] = useState(false)
+  const [columns, setColumns] = useState<TaskColumn[]>(
+    () => readTaskColumns(userId) ?? [...DEFAULT_TASK_COLUMNS],
+  )
+  const [columnsOpen, setColumnsOpen] = useState(false)
+  const [sort, setSort] = useState<Sort>({ column: 'start', direction: 'asc' })
+  const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [notice, setNotice] = useState<{ kind: 'status' | 'alert'; text: string } | null>(null)
+  const [openTaskId, setOpenTaskId] = useState<string | null>(null)
+  const [assignOpen, setAssignOpen] = useState(false)
+
+  const query: TasksScreenQuery = { owners, types, withDone, ...quickQuery(quick, range) }
+  const list = useQuery({
+    queryKey: tasksQueryKey(projectId, 'screen', query),
+    queryFn: () => api.list(projectId, query),
+    placeholderData: keepPreviousData,
+  })
+  const filterOwners = useQuery({
+    queryKey: tasksQueryKey(projectId, 'owners', 'filter'),
+    queryFn: () => api.filterOwners(projectId),
+  })
+  const taskTypes = useQuery({
+    queryKey: tasksQueryKey(projectId, 'types'),
+    queryFn: () => tasksApi.types(projectId),
+  })
+
+  const rows = list.data?.tasks ?? []
+  const ownerNames = new Map((filterOwners.data ?? []).map((o) => [o.id, o.name] as const))
+  const typeNames = new Map((taskTypes.data ?? []).map((type) => [type.id, type.name] as const))
+  const linkNames = useLinkNames(
+    projectId,
+    rows,
+    (['deal', 'contact', 'organization'] as const).filter((kind) => columns.includes(kind)),
+  )
+
+  const collator = new Intl.Collator(i18n.language)
+  const sorted = [...rows].sort((a, b) => {
+    const by =
+      sort.column === 'subject'
+        ? collator.compare(a.subject, b.subject)
+        : sort.column === 'owner'
+          ? collator.compare(ownerNames.get(a.ownerId) ?? '', ownerNames.get(b.ownerId) ?? '')
+          : startKey(a).localeCompare(startKey(b))
+    const tie = by === 0 ? startKey(a).localeCompare(startKey(b)) || a.id.localeCompare(b.id) : by
+    return sort.direction === 'asc' ? tie : -tie
+  })
+
+  const bulk = useMutation({
+    mutationFn: (request: BulkTaskRequest) => api.bulk(projectId, request),
+    onSuccess: (result, request) => {
+      setSelected(new Set())
+      setAssignOpen(false)
+      setNotice({
+        kind: 'status',
+        text: t(request.action === 'assign' ? 'screen.bulk.assigned' : 'screen.bulk.completed', {
+          count: result.changed.length,
+        }),
+      })
+      return Promise.all([
+        queryClient.invalidateQueries({ queryKey: tasksQueryKey(projectId) }),
+        queryClient.invalidateQueries({ queryKey: projectQueryKey(projectId, 'timeline') }),
+      ])
+    },
+    onError: (error) => {
+      if (error instanceof BulkTasksError && error.status === 403 && error.ids.length > 0) {
+        const subjects = error.ids.map((id) => rows.find((row) => row.id === id)?.subject ?? id)
+        setAssignOpen(false)
+        setNotice({
+          kind: 'alert',
+          text: t('screen.bulk.denied', { subjects: subjects.join(', ') }),
+        })
+        return
+      }
+      // Отказ по новому ответственному показывает окно «Передати» у своего поля.
+      if (!assignOpen) setNotice({ kind: 'alert', text: errorText(error) })
+    },
+  })
+
+  const date = new Intl.DateTimeFormat(i18n.language, { dateStyle: 'short', timeZone: 'UTC' })
+  const dateTime = new Intl.DateTimeFormat(i18n.language, {
+    dateStyle: 'short',
+    timeStyle: 'short',
+  })
+  const day = (iso: string) => date.format(new Date(`${iso}T00:00:00Z`))
+  const linkName = (kind: TaskLinkKind, id: string) => {
+    const name = linkNames.get(`${kind}:${id}`)
+    return name === undefined ? '…' : (name ?? t('screen.hidden'))
+  }
+
+  const durationText = (minutes: number) => {
+    const h = Math.floor(minutes / 60)
+    const m = minutes % 60
+    if (h === 0) return t('duration.minutes', { m })
+    return m === 0 ? t('duration.hours', { h }) : t('duration.hoursMinutes', { h, m })
+  }
+
+  const cells: Record<TaskColumn, (task: Task) => ReactNode> = {
+    done: (task) => (
+      <Checkbox
+        label={
+          <span className="visually-hidden">{t('screen.markDone', { subject: task.subject })}</span>
+        }
+        checked={task.doneAt !== null}
+        disabled={task.doneAt !== null || completeTask.isPending}
+        onChange={() => completeTask.mutate({ taskId: task.id, result: null })}
+      />
+    ),
+    subject: (task) => (
+      <button type="button" className="tasks-subject" onClick={() => setOpenTaskId(task.id)}>
+        {task.subject}
+      </button>
+    ),
+    type: (task) => typeNames.get(task.typeId) ?? '',
+    deal: (task) => (task.dealId ? linkName('deal', task.dealId) : ''),
+    contact: (task) => task.contactIds.map((id) => linkName('contact', id)).join(', '),
+    organization: (task) =>
+      task.organizationId ? linkName('organization', task.organizationId) : '',
+    start: (task) => {
+      const start = [day(task.startDate), task.startTime].filter(Boolean).join(' ')
+      return task.endDate === task.startDate ? start : `${start} – ${day(task.endDate)}`
+    },
+    duration: (task) => {
+      const minutes = durationMinutes(task)
+      return minutes === null ? '' : durationText(minutes)
+    },
+    owner: (task) => ownerNames.get(task.ownerId) ?? '',
+    priority: (task) => (task.priority ? t(`priority.${task.priority}`) : ''),
+    result: (task) => (task.result ? t(`result.${task.result}`) : ''),
+    note: (task) => <span className="tasks-note">{task.note ?? ''}</span>,
+    createdAt: (task) => dateTime.format(new Date(task.createdAt)),
+  }
+  const columnLabel = (column: TaskColumn) => t(`screen.column.${column}`)
+
+  /** Новый отбор — новый список: выбор и сообщение прежнего списка не переносятся. */
+  const refilter = (change: () => void) => {
+    change()
+    setSelected(new Set())
+    setNotice(null)
+  }
+
+  const visibleIds = sorted.map((task) => task.id)
+  const allSelected = visibleIds.length > 0 && visibleIds.every((id) => selected.has(id))
+  const overLimit = selected.size > MAX_BULK_TASKS
+  const toggle = (id: string) =>
+    setSelected((current) => {
+      const next = new Set(current)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+
+  return (
+    <section className="tasks-page">
+      <div className="list-head">
+        <h1>{t('screen.title')}</h1>
+        <fieldset className="tasks-view">
+          <legend className="visually-hidden">{t('screen.view.label')}</legend>
+          <Button size="sm" variant="primary" aria-pressed="true">
+            {t('screen.view.list')}
+          </Button>
+          <Button size="sm" disabled title={t('screen.view.calendarSoon')}>
+            {t('screen.view.calendar')}
+          </Button>
+        </fieldset>
+      </div>
+
+      <fieldset className="tasks-quick">
+        <legend className="visually-hidden">{t('screen.quick.label')}</legend>
+        {QUICK_FILTERS.map((filter) => (
+          <Button
+            key={filter}
+            size="sm"
+            variant={quick === filter ? 'primary' : 'secondary'}
+            aria-pressed={quick === filter}
+            onClick={() => refilter(() => setQuick(filter))}
+          >
+            {t(`screen.quick.${filter}`)}
+          </Button>
+        ))}
+      </fieldset>
+
+      <div className="list-toolbar">
+        {quick === 'period' && (
+          <>
+            <Field label={t('screen.from')} className="tasks-date">
+              <Input
+                type="date"
+                size="sm"
+                value={range.from}
+                onChange={(event) =>
+                  refilter(() => setRange((r) => ({ ...r, from: event.target.value })))
+                }
+              />
+            </Field>
+            <Field label={t('screen.to')} className="tasks-date">
+              <Input
+                type="date"
+                size="sm"
+                value={range.to}
+                onChange={(event) =>
+                  refilter(() => setRange((r) => ({ ...r, to: event.target.value })))
+                }
+              />
+            </Field>
+          </>
+        )}
+        <MultiFilter
+          label={
+            types.length === 0
+              ? t('screen.typeAll')
+              : types.length === 1
+                ? `${t('screen.column.type')}: ${typeNames.get(types[0] ?? '') ?? ''}`
+                : t('screen.typeSome', { count: types.length })
+          }
+          legend={t('screen.typeLegend')}
+          options={(taskTypes.data ?? []).map((type) => ({ id: type.id, label: type.name }))}
+          value={types}
+          onChange={(next) => refilter(() => setTypes(next))}
+        />
+        <MultiFilter
+          label={
+            owners.length === 0
+              ? t('screen.ownerAll')
+              : t('screen.ownerSome', {
+                  names: owners.map((id) => ownerNames.get(id) ?? '…').join(', '),
+                })
+          }
+          legend={t('screen.ownerLegend')}
+          options={(filterOwners.data ?? []).map((owner) => ({ id: owner.id, label: owner.name }))}
+          value={owners}
+          onChange={(next) => refilter(() => setOwners(next))}
+        />
+        <Checkbox
+          label={t('screen.withDone')}
+          checked={withDone}
+          onChange={() => refilter(() => setWithDone((current) => !current))}
+        />
+        <Button size="sm" onClick={() => setColumnsOpen(true)}>
+          {t('screen.columns.button')}
+        </Button>
+      </div>
+
+      {notice && <Notice kind={notice.kind}>{notice.text}</Notice>}
+      {list.data?.truncated && (
+        <Notice kind="status">{t('screen.truncated', { count: rows.length })}</Notice>
+      )}
+
+      {selected.size > 0 && (
+        <section className="list-selection" aria-label={t('screen.select.actions')}>
+          <span>{t('screen.select.count', { count: selected.size })}</span>
+          <Button
+            size="sm"
+            variant="primary"
+            disabled={overLimit}
+            busy={bulk.isPending && !assignOpen}
+            onClick={() => bulk.mutate({ action: 'complete', ids: [...selected] })}
+          >
+            {t('screen.bulk.complete')}
+          </Button>
+          <Button
+            size="sm"
+            disabled={overLimit}
+            onClick={() => {
+              bulk.reset()
+              setAssignOpen(true)
+            }}
+          >
+            {t('screen.bulk.assign')}
+          </Button>
+          <Button size="sm" variant="quiet" onClick={() => setSelected(new Set())}>
+            {t('screen.select.clear')}
+          </Button>
+          {overLimit && (
+            <span className="tasks-limit" role="status">
+              {t('screen.select.limit', { max: MAX_BULK_TASKS })}
+            </span>
+          )}
+        </section>
+      )}
+
+      {list.isError && <Notice kind="alert">{t('screen.loadFailed')}</Notice>}
+      <div className="ui-table-wrap">
+        <table className="ui-table list-table">
+          <caption className="visually-hidden">{t('screen.caption')}</caption>
+          <thead>
+            <tr>
+              <th scope="col" className="list-table__check">
+                <Checkbox
+                  label={<span className="visually-hidden">{t('screen.select.all')}</span>}
+                  checked={allSelected}
+                  disabled={visibleIds.length === 0}
+                  onChange={() => setSelected(allSelected ? new Set() : new Set(visibleIds))}
+                />
+              </th>
+              {columns.map((column) => {
+                const sortable = (SORTABLE_TASK_COLUMNS as readonly string[]).includes(column)
+                const active = sort.column === column
+                return (
+                  <th
+                    key={column}
+                    scope="col"
+                    aria-sort={
+                      sortable
+                        ? active
+                          ? sort.direction === 'asc'
+                            ? 'ascending'
+                            : 'descending'
+                          : 'none'
+                        : undefined
+                    }
+                  >
+                    {sortable ? (
+                      <button
+                        type="button"
+                        className="ui-table__sort"
+                        onClick={() =>
+                          setSort({
+                            column: column as TaskSortColumn,
+                            direction: active && sort.direction === 'asc' ? 'desc' : 'asc',
+                          })
+                        }
+                      >
+                        {columnLabel(column)}
+                        <span aria-hidden="true">
+                          {active ? (sort.direction === 'asc' ? '↑' : '↓') : '↕'}
+                        </span>
+                      </button>
+                    ) : (
+                      columnLabel(column)
+                    )}
+                  </th>
+                )
+              })}
+            </tr>
+          </thead>
+          <tbody>
+            {list.isPending ? (
+              <tr>
+                <td colSpan={columns.length + 1}>{t('screen.loading')}</td>
+              </tr>
+            ) : sorted.length === 0 ? (
+              <tr>
+                <td colSpan={columns.length + 1}>{t('screen.empty')}</td>
+              </tr>
+            ) : (
+              sorted.map((task) => (
+                <tr
+                  key={task.id}
+                  data-subject={task.subject}
+                  className={cx(task.doneAt !== null && 'tasks-row--done')}
+                >
+                  <td className="list-table__check">
+                    <Checkbox
+                      label={
+                        <span className="visually-hidden">
+                          {t('screen.select.row', { subject: task.subject })}
+                        </span>
+                      }
+                      checked={selected.has(task.id)}
+                      onChange={() => toggle(task.id)}
+                    />
+                  </td>
+                  {columns.map((column) => (
+                    <td key={column}>{cells[column](task)}</td>
+                  ))}
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      {columnsOpen && (
+        <ColumnsDialog
+          value={columns}
+          label={columnLabel}
+          onApply={(next) => {
+            setColumns(next)
+            storeTaskColumns(userId, next)
+            setColumnsOpen(false)
+          }}
+          onReset={() => {
+            setColumns([...DEFAULT_TASK_COLUMNS])
+            storeTaskColumns(userId, null)
+            setColumnsOpen(false)
+          }}
+          onClose={() => setColumnsOpen(false)}
+        />
+      )}
+      {assignOpen && (
+        <AssignDialog
+          projectId={projectId}
+          count={selected.size}
+          busy={bulk.isPending}
+          error={
+            bulk.isError && !(bulk.error instanceof BulkTasksError && bulk.error.ids.length > 0)
+              ? errorText(bulk.error)
+              : null
+          }
+          onSubmit={(ownerId) => bulk.mutate({ action: 'assign', ids: [...selected], ownerId })}
+          onClose={() => {
+            setAssignOpen(false)
+            bulk.reset()
+          }}
+        />
+      )}
+      <TaskDialog
+        open={openTaskId !== null}
+        onClose={() => setOpenTaskId(null)}
+        projectId={projectId}
+        currentUserId={userId}
+        {...(openTaskId === null ? {} : { taskId: openTaskId })}
+      />
+    </section>
+  )
+}

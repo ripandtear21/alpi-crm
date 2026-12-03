@@ -1,0 +1,334 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { I18nextProvider } from 'react-i18next'
+import { beforeEach, describe, expect, it } from 'vitest'
+import {
+  type FakeTasksApi,
+  fakeTask,
+  fakeTasksApi,
+  FAKE_TASK_IDS as ids,
+} from '../../components/task-form/fake-tasks-api.ts'
+import type { Task } from '../../components/task-form/tasks-api.ts'
+import { TasksApiProvider } from '../../components/task-form/tasks-api-context.tsx'
+import { createI18n } from '../../i18n/index.ts'
+import { type FakeTasksScreenApi, fakeTasksScreenApi } from './fake-tasks-screen-api.ts'
+import { TasksPage } from './tasks-page.tsx'
+
+// Экран «Задачі» (тикет crm-tasks/09): быстрые фильтры, фильтры по типу и ответственному,
+// колонки (скрытая остаётся скрытой после перезагрузки), сортировка, «виконано» одной задачи,
+// окно задачи, массовые «Виконано» и «Передати». «Сегодня» подставного клиента — пятница
+// 2026-12-04; неделя — с понедельника 2026-11-30. Имена и темы — выдуманные.
+
+const PROJECT = 'project-1'
+const TODAY = '2026-12-04'
+
+let tasks: FakeTasksApi
+let screenApi: FakeTasksScreenApi
+
+function add(subject: string, fields: Partial<Task> = {}): Task {
+  const task = fakeTask({ subject, ...fields })
+  tasks.tasks.push(task)
+  return task
+}
+
+function renderPage() {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  return render(
+    <I18nextProvider i18n={createI18n('uk')}>
+      <QueryClientProvider client={queryClient}>
+        <TasksApiProvider api={tasks}>
+          <TasksPage api={screenApi} projectId={PROJECT} userId={ids.me} />
+        </TasksApiProvider>
+      </QueryClientProvider>
+    </I18nextProvider>,
+  )
+}
+
+/** Темы строк таблицы задач по порядку. */
+async function shownSubjects(): Promise<string[]> {
+  const table = await screen.findByRole('table', { name: 'Задачі' })
+  await waitFor(() => expect(within(table).queryByText('Завантаження…')).toBeNull())
+  return within(table)
+    .getAllByRole('row')
+    .slice(1)
+    .map((row) => row.getAttribute('data-subject') ?? '')
+    .filter(Boolean)
+}
+
+async function expectSubjects(expected: string[]) {
+  await waitFor(async () => expect((await shownSubjects()).sort()).toEqual([...expected].sort()))
+}
+
+const quick = (name: string) =>
+  within(screen.getByRole('group', { name: 'Швидкі фільтри' })).getByRole('button', { name })
+
+beforeEach(() => {
+  tasks = fakeTasksApi()
+  screenApi = fakeTasksScreenApi(tasks, TODAY)
+  add('Вчорашній дзвінок', { startDate: '2026-12-03', endDate: '2026-12-03' })
+  add('Сьогоднішній дзвінок', { startDate: TODAY, endDate: TODAY, startTime: '10:00' })
+  add('Завтрашня зустріч', { startDate: '2026-12-05', endDate: '2026-12-05', typeId: ids.meeting })
+  add('Недільна задача', { startDate: '2026-12-06', endDate: '2026-12-06' })
+  add('Наступний понеділок', { startDate: '2026-12-07', endDate: '2026-12-07' })
+  add('Кілька днів', { startDate: '2026-12-03', endDate: '2026-12-08' })
+  add('Виконана сьогодні', { startDate: TODAY, endDate: TODAY, doneAt: '2026-12-04T08:00:00Z' })
+  add('Задача Олени', { startDate: TODAY, endDate: TODAY, ownerId: ids.olena })
+})
+
+describe('экран «Задачі»: фильтры', () => {
+  it('по умолчанию — «Список справ»: мои невыполненные задачи', async () => {
+    renderPage()
+    expect(await screen.findByRole('heading', { name: 'Задачі' })).toBeTruthy()
+    expect(quick('Список справ').getAttribute('aria-pressed')).toBe('true')
+    await expectSubjects([
+      'Вчорашній дзвінок',
+      'Сьогоднішній дзвінок',
+      'Завтрашня зустріч',
+      'Недільна задача',
+      'Наступний понеділок',
+      'Кілька днів',
+    ])
+    expect(screenApi.calls.list.at(-1)).toEqual({ owners: [ids.me], types: [], withDone: false })
+    // Календарь — отдельный вид (тикет 10); список выбран.
+    const view = screen.getByRole('group', { name: 'Вигляд' })
+    expect(within(view).getByRole('button', { name: 'Список' }).getAttribute('aria-pressed')).toBe(
+      'true',
+    )
+  })
+
+  it('каждый быстрый фильтр отдаёт ровно свои задачи; задача на несколько дней — в каждом дне', async () => {
+    renderPage()
+    await shownSubjects()
+    await userEvent.click(quick('Сьогодні'))
+    await expectSubjects(['Сьогоднішній дзвінок', 'Кілька днів'])
+    expect(screenApi.calls.list.at(-1)).toMatchObject({ period: 'today' })
+
+    await userEvent.click(quick('Завтра'))
+    await expectSubjects(['Завтрашня зустріч', 'Кілька днів'])
+    expect(screenApi.calls.list.at(-1)).toMatchObject({ period: 'tomorrow' })
+
+    await userEvent.click(quick('Цей тиждень'))
+    await expectSubjects([
+      'Вчорашній дзвінок',
+      'Сьогоднішній дзвінок',
+      'Завтрашня зустріч',
+      'Недільна задача',
+      'Кілька днів',
+    ])
+    expect(screenApi.calls.list.at(-1)).toMatchObject({ period: 'this_week' })
+
+    await userEvent.click(quick('Наступний тиждень'))
+    await expectSubjects(['Наступний понеділок', 'Кілька днів'])
+    expect(screenApi.calls.list.at(-1)).toMatchObject({ period: 'next_week' })
+
+    await userEvent.click(quick('Прострочено'))
+    await expectSubjects(['Вчорашній дзвінок'])
+    expect(screenApi.calls.list.at(-1)).toMatchObject({ overdue: true })
+    expect(quick('Прострочено').getAttribute('aria-pressed')).toBe('true')
+
+    await userEvent.click(quick('Період'))
+    const from = screen.getByLabelText('З')
+    const to = screen.getByLabelText('По')
+    await userEvent.clear(from)
+    await userEvent.type(from, '2026-12-08')
+    await userEvent.clear(to)
+    await userEvent.type(to, '2026-12-08')
+    await expectSubjects(['Кілька днів'])
+    expect(screenApi.calls.list.at(-1)).toMatchObject({ from: '2026-12-08', to: '2026-12-08' })
+  })
+
+  it('фильтры по типу и ответственному — несколько значений; «показати виконані»', async () => {
+    renderPage()
+    await shownSubjects()
+    await userEvent.click(screen.getByRole('button', { name: /^Відповідальний:/ }))
+    await userEvent.click(await screen.findByRole('checkbox', { name: 'Олена Колега' }))
+    await userEvent.click(quick('Сьогодні'))
+    await expectSubjects(['Сьогоднішній дзвінок', 'Кілька днів', 'Задача Олени'])
+    expect(screenApi.calls.list.at(-1)).toMatchObject({ owners: [ids.me, ids.olena] })
+
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Показати виконані' }))
+    await expectSubjects([
+      'Сьогоднішній дзвінок',
+      'Кілька днів',
+      'Задача Олени',
+      'Виконана сьогодні',
+    ])
+
+    await userEvent.click(quick('Цей тиждень'))
+    await userEvent.click(screen.getByRole('button', { name: /^Тип:/ }))
+    await userEvent.click(await screen.findByRole('checkbox', { name: 'Зустріч' }))
+    await expectSubjects(['Завтрашня зустріч'])
+    expect(screenApi.calls.list.at(-1)).toMatchObject({ types: [ids.meeting] })
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Дзвінок' }))
+    await waitFor(() =>
+      expect(screenApi.calls.list.at(-1)?.types.sort()).toEqual([ids.call, ids.meeting].sort()),
+    )
+  })
+})
+
+describe('экран «Задачі»: колонки и сортировка', () => {
+  it('скрытая колонка остаётся скрытой после перезагрузки страницы', async () => {
+    const first = renderPage()
+    const table = await screen.findByRole('table', { name: 'Задачі' })
+    expect(within(table).getByRole('columnheader', { name: 'Тип' })).toBeTruthy()
+    await userEvent.click(screen.getByRole('button', { name: 'Колонки' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Колонки' })
+    await userEvent.click(within(dialog).getByRole('checkbox', { name: 'Тип' }))
+    await userEvent.click(within(dialog).getByRole('checkbox', { name: 'Організація' }))
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Застосувати' }))
+    await waitFor(() =>
+      expect(within(table).queryByRole('columnheader', { name: 'Тип' })).toBeNull(),
+    )
+    expect(within(table).getByRole('columnheader', { name: 'Організація' })).toBeTruthy()
+
+    // «Перезагрузка»: экран заново, хранилище браузера — то же.
+    first.unmount()
+    renderPage()
+    const again = await screen.findByRole('table', { name: 'Задачі' })
+    expect(within(again).queryByRole('columnheader', { name: 'Тип' })).toBeNull()
+    expect(within(again).getByRole('columnheader', { name: 'Організація' })).toBeTruthy()
+    expect(within(again).getByRole('columnheader', { name: /Тема/ })).toBeTruthy()
+  })
+
+  it('сортировка по теме: по возрастанию, повторный клик — по убыванию', async () => {
+    renderPage()
+    await waitFor(async () => expect(await shownSubjects()).toHaveLength(6))
+    expect((await shownSubjects())[0]).toBe('Вчорашній дзвінок')
+    await userEvent.click(screen.getByRole('button', { name: 'Тема' }))
+    expect(await shownSubjects()).toEqual([
+      'Вчорашній дзвінок',
+      'Завтрашня зустріч',
+      'Кілька днів',
+      'Наступний понеділок',
+      'Недільна задача',
+      'Сьогоднішній дзвінок',
+    ])
+    await userEvent.click(screen.getByRole('button', { name: 'Тема' }))
+    expect((await shownSubjects())[0]).toBe('Сьогоднішній дзвінок')
+  })
+
+  it('сортировка по ответственному (по имени) и обратно по дате', async () => {
+    renderPage()
+    await shownSubjects()
+    await userEvent.click(screen.getByRole('button', { name: /^Відповідальний:/ }))
+    await userEvent.click(await screen.findByRole('checkbox', { name: 'Олена Колега' }))
+    await userEvent.click(quick('Сьогодні'))
+    await expectSubjects(['Сьогоднішній дзвінок', 'Кілька днів', 'Задача Олени'])
+    const table = screen.getByRole('table', { name: 'Задачі' })
+    // По имени: «Олена Колега» раньше «Я Менеджер»; у равных — по началу.
+    await userEvent.click(within(table).getByRole('button', { name: 'Відповідальний' }))
+    expect(await shownSubjects()).toEqual(['Задача Олени', 'Кілька днів', 'Сьогоднішній дзвінок'])
+    await userEvent.click(within(table).getByRole('button', { name: 'Відповідальний' }))
+    expect((await shownSubjects())[2]).toBe('Задача Олени')
+    // Снова по дате: «Кілька днів» начинается вчера, раньше задач сегодняшнего дня.
+    await userEvent.click(within(table).getByRole('button', { name: 'Дата і час' }))
+    expect((await shownSubjects())[0]).toBe('Кілька днів')
+  })
+})
+
+describe('экран «Задачі»: действия', () => {
+  it('галочка «виконано» в строке — через useCompleteTask', async () => {
+    renderPage()
+    await shownSubjects()
+    const task = tasks.tasks.find((t) => t.subject === 'Недільна задача')
+    await userEvent.click(
+      screen.getByRole('checkbox', { name: 'Позначити «Недільна задача» виконаною' }),
+    )
+    await waitFor(() => expect(tasks.calls.complete).toEqual([{ taskId: task?.id, result: null }]))
+    await waitFor(async () => expect(await shownSubjects()).not.toContain('Недільна задача'))
+  })
+
+  it('клик по теме открывает окно задачи', async () => {
+    renderPage()
+    await shownSubjects()
+    await userEvent.click(screen.getByRole('button', { name: 'Недільна задача' }))
+    expect(await screen.findByRole('dialog', { name: 'Змінити задачу' })).toBeTruthy()
+  })
+
+  it('выбрать три задачи — «Виконано»: одно массовое действие, задачи уходят из списка', async () => {
+    renderPage()
+    await shownSubjects()
+    const chosen = ['Вчорашній дзвінок', 'Недільна задача', 'Кілька днів']
+    for (const subject of chosen) {
+      await userEvent.click(screen.getByRole('checkbox', { name: `Вибрати «${subject}»` }))
+    }
+    const bar = screen.getByRole('region', { name: 'Дії з вибраними' })
+    expect(within(bar).getByText('Вибрано: 3')).toBeTruthy()
+    await userEvent.click(within(bar).getByRole('button', { name: 'Виконано' }))
+    await waitFor(() => expect(screenApi.calls.bulk).toHaveLength(1))
+    const [request] = screenApi.calls.bulk
+    expect(request?.action).toBe('complete')
+    expect([...(request?.ids ?? [])].sort()).toEqual(
+      tasks.tasks
+        .filter((t) => chosen.includes(t.subject))
+        .map((t) => t.id)
+        .sort(),
+    )
+    expect(await screen.findByText('Виконано задач: 3')).toBeTruthy()
+    await expectSubjects(['Сьогоднішній дзвінок', 'Завтрашня зустріч', 'Наступний понеділок'])
+    expect(screen.queryByRole('region', { name: 'Дії з вибраними' })).toBeNull()
+  })
+
+  it('выбрать две — «Передати» другому менеджеру', async () => {
+    renderPage()
+    await shownSubjects()
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Вибрати «Завтрашня зустріч»' }))
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Вибрати «Наступний понеділок»' }))
+    const bar = screen.getByRole('region', { name: 'Дії з вибраними' })
+    await userEvent.click(within(bar).getByRole('button', { name: 'Передати' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Передати задачі' })
+    await userEvent.selectOptions(
+      within(dialog).getByRole('combobox', { name: 'Новий відповідальний' }),
+      'Олена Колега',
+    )
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Передати' }))
+    await waitFor(() => expect(screenApi.calls.bulk).toHaveLength(1))
+    expect(screenApi.calls.bulk[0]).toMatchObject({ action: 'assign', ownerId: ids.olena })
+    expect(screenApi.calls.bulk[0]?.ids).toHaveLength(2)
+    expect(await screen.findByText('Передано задач: 2')).toBeTruthy()
+    // Фильтр — «мои»: переданные уходят из списка.
+    await waitFor(async () => expect(await shownSubjects()).not.toContain('Завтрашня зустріч'))
+  })
+
+  it('задача вне охвата записи — отказ всей операции: ничего не изменено, выбор остаётся', async () => {
+    renderPage()
+    await shownSubjects()
+    const denied = tasks.tasks.find((t) => t.subject === 'Кілька днів')
+    if (denied) screenApi.denied.add(denied.id)
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Вибрати «Вчорашній дзвінок»' }))
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Вибрати «Кілька днів»' }))
+    const bar = screen.getByRole('region', { name: 'Дії з вибраними' })
+    await userEvent.click(within(bar).getByRole('button', { name: 'Виконано' }))
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toContain('Кілька днів')
+    expect(tasks.tasks.filter((t) => t.doneAt !== null).map((t) => t.subject)).toEqual([
+      'Виконана сьогодні',
+    ])
+    expect(within(bar).getByText('Вибрано: 2')).toBeTruthy()
+  })
+
+  it('больше 500 выбранных — действия недоступны, запроса нет', async () => {
+    for (let i = 0; i < 495; i += 1) {
+      add(`Масова ${String(i).padStart(3, '0')}`, {
+        startDate: '2026-12-09',
+        endDate: '2026-12-09',
+      })
+    }
+    renderPage()
+    await waitFor(async () => expect(await shownSubjects()).toHaveLength(501))
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Вибрати всі' }))
+    const bar = screen.getByRole('region', { name: 'Дії з вибраними' })
+    expect(within(bar).getByText('Вибрано: 501')).toBeTruthy()
+    expect(within(bar).getByRole('status').textContent).toContain('не більше 500')
+    expect(within(bar).getByRole('button', { name: 'Виконано' })).toHaveProperty('disabled', true)
+    expect(within(bar).getByRole('button', { name: 'Передати' })).toHaveProperty('disabled', true)
+    // Ровно 500 — можно.
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Вибрати «Масова 000»' }))
+    expect(within(bar).getByText('Вибрано: 500')).toBeTruthy()
+    expect(within(bar).queryByRole('status')).toBeNull()
+    await userEvent.click(within(bar).getByRole('button', { name: 'Виконано' }))
+    await waitFor(() => expect(screenApi.calls.bulk).toHaveLength(1))
+    expect(screenApi.calls.bulk[0]?.ids).toHaveLength(500)
+  }, 30_000)
+})

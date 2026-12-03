@@ -13,6 +13,7 @@ import { contactScopePredicate } from '../contacts/scope.ts'
 import { emitTaskEvent } from '../events/task-events.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { notifyTaskAssignment } from '../notifications/notifications.ts'
+import { BulkTasksBodySchema, bulkTasks } from './bulk.ts'
 import { listTasks, realDate, type TaskListQuery, taskOwners } from './list.ts'
 import {
   completeTaskRoute,
@@ -25,10 +26,12 @@ import {
   reopenTaskRoute,
   taskOwnersRoute,
 } from './openapi.ts'
-import { taskDealLinkAllowed, taskOwnerAllowed } from './scope.ts'
+import { taskDealLinkAllowed } from './scope.ts'
 import {
+  checkTaskOwner,
   type Result,
   reloadTask,
+  TASK_LOGGED_FIELDS,
   type TaskContext,
   type TaskRow,
   type TaskView,
@@ -63,25 +66,6 @@ export type { TasksErrorCode, TaskView } from './store.ts'
 //   — только сессией, с правами «Кошик». Восстановление события не даёт, как у сделок, а
 //   окончательное удаление не пишется в журнал проекта, как у заметок (решено без владельца —
 //   подтвердить).
-
-/** Поля задачи, изменения которых пишутся в историю, — по порядку. */
-const LOGGED_FIELDS = [
-  'typeId',
-  'subject',
-  'startDate',
-  'startTime',
-  'endDate',
-  'endTime',
-  'priority',
-  'busy',
-  'note',
-  'ownerId',
-  'dealId',
-  'organizationId',
-  'contactIds',
-  'doneAt',
-  'result',
-] as const satisfies readonly (keyof TaskView)[]
 
 const invalid = (path: string) => refuse(400, 'INVALID_TASK', { path })
 
@@ -154,19 +138,6 @@ async function checkType(
   if (!type) return refuse(404, 'TASK_TYPE_NOT_FOUND')
   if (type.archived_at !== null && typeId !== current) return refuse(422, 'TASK_TYPE_ARCHIVED')
   return ok(type.name)
-}
-
-/** Новый ответственный: в охвате записи задач роли и действующий участник проекта. */
-async function checkOwner(ctx: TaskContext, ownerId: string): Promise<Result<null>> {
-  if (!taskOwnerAllowed(ctx, ownerId)) return refuse(403, 'PERMISSION_DENIED', { path: 'ownerId' })
-  const member = await ctx.db
-    .selectFrom('project_member')
-    .select('user_id')
-    .where('project_id', '=', ctx.projectId)
-    .where('user_id', '=', ownerId)
-    .where('disabled_at', 'is', null)
-    .executeTakeFirst()
-  return member ? ok(null) : refuse(422, 'OWNER_NOT_MEMBER')
 }
 
 async function checkOrganization(ctx: TaskContext, id: string): Promise<Result<null>> {
@@ -259,7 +230,7 @@ async function prepare(
   const subject = input.subject === undefined ? before?.subject : input.subject?.trim()
   values.subject = subject ? subject : typeName.value
   if (ownerId !== before?.owner_id) {
-    const owner = await checkOwner(ctx, ownerId)
+    const owner = await checkTaskOwner(ctx, ownerId)
     if (!owner.ok) return owner
   }
   if (values.deal_id !== null && values.deal_id !== before?.deal_id) {
@@ -321,7 +292,7 @@ async function finish(
   await recordChanges(
     ctx,
     { type: 'task', id: before.id },
-    diffFields(taskView(before), view, LOGGED_FIELDS),
+    diffFields(taskView(before), view, TASK_LOGGED_FIELDS),
   )
   await emitTaskEvent(ctx, kind, after)
   return view
@@ -492,8 +463,8 @@ const noContent = (c: Ctx, outcome: Result<null>) =>
 
 /**
  * Маршруты задач: `/v1/tasks`. Открытые ключу — `openapi()` с keyRoute (openapi.ts); их же
- * вызывает сессия. Восстановление и окончательное удаление — только сессией: ключ получает 403
- * API_KEY_NOT_ALLOWED. Порядок регистрации — порядок разбора: `owners` — до `/:id`.
+ * вызывает сессия. Массовые действия (bulk.ts), восстановление и окончательное удаление — только
+ * сессией: ключ получает 403 API_KEY_NOT_ALLOWED. Порядок регистрации — порядок разбора: `owners` — до `/:id`.
  */
 export function tasksRoutes() {
   const app = new OpenAPIHono<PermissionsEnv>()
@@ -520,6 +491,16 @@ export function tasksRoutes() {
       ),
     hook,
   )
+  // Массовые действия экрана «Задачі» (bulk.ts) — только сессией, вне описания OpenAPI.
+  app.post('/bulk', requirePermission('tasks', 'edit'), async (c) => {
+    const body: unknown = await c.req.json().catch(() => undefined)
+    const parsed = BulkTasksBodySchema.safeParse(body)
+    if (!parsed.success) {
+      const [issue] = parsed.error.issues
+      return fail(c, refuse(400, 'INVALID_TASK', { path: issue?.path.map(String).join('.') ?? '' }))
+    }
+    return respond(c, await bulkTasks(await taskContext(c), parsed.data))
+  })
   app.openapi(
     getTaskRoute,
     async (c) => {

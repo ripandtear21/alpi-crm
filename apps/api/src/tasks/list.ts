@@ -8,7 +8,7 @@ import {
   type PagePosition,
   type SortKey,
 } from '../filters/page.ts'
-import type { DONE_FILTERS, OWNERS_MODES } from './openapi.ts'
+import type { DONE_FILTERS, OWNERS_MODES, TASK_PERIODS } from './openapi.ts'
 import { taskOwnerAllowed, taskReadPredicate } from './scope.ts'
 import {
   type Result,
@@ -30,6 +30,18 @@ import {
 // - «Просрочена» — по времени проекта (`project.timezone`): открытая задача, чей конец прошёл;
 //   конец — дата конца и время конца (нет — время начала); задача без времени просрочена со
 //   следующего дня после даты конца.
+// - Быстрые периоды `period` (экран «Задачі», тикет crm-tasks/09) — дни по времени проекта,
+//   неделя — с понедельника; задача попадает, если её период пересекается с ними, как `from`–`to`.
+// - «Сейчас» для просрочки и периодов — часы процесса API, а не now() базы: так их подменяет
+//   тест (как метка следующей задачи, deals/next-task.ts).
+
+/** Период как сдвиг в днях от «сегодня» (`today`, `tomorrow`) или от понедельника недели. */
+const PERIOD_DAYS: Record<(typeof TASK_PERIODS)[number], readonly [number, number]> = {
+  today: [0, 0],
+  tomorrow: [1, 1],
+  this_week: [0, 6],
+  next_week: [7, 13],
+}
 
 /** Участник в ответе `GET /v1/tasks/owners`. */
 export interface TaskOwner {
@@ -42,8 +54,11 @@ export interface TaskListQuery {
   cursor?: string
   from?: string
   to?: string
+  /** Ответственные через запятую. */
   owner?: string
+  /** Типы через запятую. */
   type?: string
+  period?: (typeof TASK_PERIODS)[number]
   deal?: string
   contact?: string
   organization?: string
@@ -72,6 +87,7 @@ const invalid = (path: string) => refuse(400, 'INVALID_TASK', { path })
 export async function listTasks(
   ctx: TaskContext,
   query: TaskListQuery,
+  now: Date = new Date(),
 ): Promise<Result<Page<TaskView>>> {
   for (const path of ['from', 'to'] as const) {
     const value = query[path]
@@ -89,8 +105,17 @@ export async function listTasks(
     .where(taskReadPredicate(ctx))
   if (query.from !== undefined) rows = rows.where('task.end_date', '>=', query.from)
   if (query.to !== undefined) rows = rows.where('task.start_date', '<=', query.to)
-  if (query.owner !== undefined) rows = rows.where('task.owner_id', '=', query.owner)
-  if (query.type !== undefined) rows = rows.where('task.type_id', '=', query.type)
+  if (query.owner !== undefined) rows = rows.where('task.owner_id', 'in', query.owner.split(','))
+  if (query.type !== undefined) {
+    rows = rows.where(
+      'task.type_id',
+      'in',
+      query.type.split(',').map((id) => id.toLowerCase()),
+    )
+  }
+  // «Сейчас» — по часам процесса (тесты подменяют Date), в часовом поясе проекта.
+  const localNow = sql`(cast(${now.toISOString()} as timestamptz) at time zone
+    (select p.timezone from project p where p.id = ${ctx.projectId}))`
   if (query.deal !== undefined) rows = rows.where('task.deal_id', '=', query.deal)
   if (query.organization !== undefined) {
     rows = rows.where('task.organization_id', '=', query.organization)
@@ -109,8 +134,19 @@ export async function listTasks(
   }
   const done = query.done ?? 'false'
   if (done !== 'all') rows = rows.where('task.done_at', done === 'true' ? 'is not' : 'is', null)
+  if (query.period !== undefined) {
+    const [from, to] = PERIOD_DAYS[query.period]
+    const today = sql`(${localNow})::date`
+    // Неделя — с понедельника: date_trunc('week') в PostgreSQL — понедельник (ISO 8601).
+    const base = query.period.endsWith('_week')
+      ? sql`cast(date_trunc('week', ${today}) as date)`
+      : today
+    rows = rows
+      .where(sql<boolean>`task.end_date >= ${base} + ${from}::int`)
+      .where(sql<boolean>`task.start_date <= ${base} + ${to}::int`)
+  }
   if (query.overdue !== undefined) {
-    const now = sql`(now() at time zone (select p.timezone from project p where p.id = ${ctx.projectId}))`
+    const now = localNow
     const overdue = sql<boolean>`(task.done_at is null and case
       when coalesce(task.end_time, task.start_time) is null then task.end_date < (${now})::date
       else task.end_date + coalesce(task.end_time, task.start_time) < ${now}
