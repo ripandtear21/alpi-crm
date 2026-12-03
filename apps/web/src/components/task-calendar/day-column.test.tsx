@@ -66,6 +66,24 @@ describe('Колонка дня', () => {
     expect(allDay.compareDocumentPosition(timed) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
+  it('задачи в одно время стоят рядом и делят ширину, отдельная — на всю ширину', () => {
+    const day = renderDay([
+      task({ id: 't1', subject: 'Доплата', startTime: '11:30', endTime: '12:00' }),
+      task({ id: 't2', subject: 'Дзвінок', startTime: '11:30', endTime: '12:00' }),
+      task({ id: 't3', subject: 'Зустріч', startTime: '15:00', endTime: '16:00' }),
+    ])
+    const styleOf = (subject: string) =>
+      (within(day).getByText(subject, { exact: false }).closest('li') as HTMLElement).style
+    expect([styleOf('Доплата').left, styleOf('Дзвінок').left].sort()).toEqual([
+      'calc(0% + 2px)',
+      'calc(50% + 2px)',
+    ])
+    expect(styleOf('Доплата').width).toBe('calc(50% - 4px)')
+    expect(styleOf('Дзвінок').width).toBe('calc(50% - 4px)')
+    expect(styleOf('Зустріч').left).toBe('calc(0% + 2px)')
+    expect(styleOf('Зустріч').width).toBe('calc(100% - 4px)')
+  })
+
   it('подсвечивает задачу формы', () => {
     const day = renderDay(
       [

@@ -52,15 +52,23 @@ function renderPage() {
   )
 }
 
-/** Колонка или клетка дня по доступному имени («вівторок, 8 грудня»), когда задачи загружены. */
+/**
+ * День (шапка и строка «Без часу») или клетка месяца по доступному имени («вівторок, 8 грудня»),
+ * когда задачи загружены.
+ */
 async function day(name: string): Promise<HTMLElement> {
   const region = await screen.findByRole('region', { name })
   await waitFor(() => expect(region.getAttribute('aria-busy')).not.toBe('true'))
   return region
 }
 
+/** Часы дня — отдельная часть под шапкой, в прокрутке: «вівторок, 8 грудня — за годинами». */
+const hoursOf = (region: HTMLElement) =>
+  screen.getByRole('region', { name: `${region.getAttribute('aria-label')} — за годинами` })
+
 const allDayOf = (region: HTMLElement) => within(region).getByRole('list', { name: 'Без часу' })
-const timedOf = (region: HTMLElement) => within(region).getByRole('list', { name: 'За часом' })
+const timedOf = (region: HTMLElement) =>
+  within(hoursOf(region)).getByRole('list', { name: 'За часом' })
 const subjectsIn = (list: HTMLElement) =>
   within(list)
     .queryAllByRole('listitem')
@@ -75,7 +83,7 @@ function taskItem(region: HTMLElement, subject: string): HTMLElement {
 
 /** Ячейка сетки часов дня: начало HH:MM. */
 function slot(region: HTMLElement, time: string): HTMLElement {
-  const found = region.querySelector<HTMLElement>(`[data-time="${time}"]`)
+  const found = hoursOf(region).querySelector<HTMLElement>(`[data-time="${time}"]`)
   if (!found) throw new Error(`нет ячейки ${time}`)
   return found
 }
@@ -191,6 +199,35 @@ describe('календарь «Задачі»: виды', () => {
       'day-column__task--done',
     )
     expect(screen.queryByText('Задача Олени')).toBeNull()
+  })
+
+  it('прокручиваются только часы: шапка дней и строки «Без часу» стоят над прокруткой', async () => {
+    renderPage()
+    const names = [
+      'понеділок, 7 грудня',
+      'вівторок, 8 грудня',
+      'середа, 9 грудня',
+      'четвер, 10 грудня',
+      'пʼятниця, 11 грудня',
+      'субота, 12 грудня',
+      'неділя, 13 грудня',
+    ]
+    const days = await Promise.all(names.map((name) => day(name)))
+    const scroller = hoursOf(days[0] as HTMLElement).parentElement as HTMLElement
+    // Прокрутка открыта на 8:00 (час — 40 px) и держит часы всех дней — и только их.
+    expect(scroller.scrollTop).toBe(8 * 40)
+    for (const region of days) {
+      expect(scroller.contains(hoursOf(region))).toBe(true)
+      expect(scroller.contains(region)).toBe(false)
+      expect(scroller.contains(allDayOf(region))).toBe(false)
+    }
+    expect(scroller.contains(screen.getByText('Підготувати договір'))).toBe(false)
+
+    await userEvent.click(viewButton('День'))
+    const today = await day('четвер, 10 грудня')
+    const dayScroller = hoursOf(today).parentElement as HTMLElement
+    expect(dayScroller.contains(allDayOf(today))).toBe(false)
+    expect(dayScroller.scrollTop).toBe(8 * 40)
   })
 
   it('стрелки листают неделю, «Сьогодні» возвращает; «День» — один день', async () => {

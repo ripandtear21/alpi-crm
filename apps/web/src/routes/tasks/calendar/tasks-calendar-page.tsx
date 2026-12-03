@@ -7,9 +7,10 @@ import {
   projectQueryKey,
 } from '../../../components/project-switcher/current-project.tsx'
 import {
-  DayColumn,
+  DayAllDay,
   type DayColumnActions,
   type DayColumnTask,
+  DayHours,
 } from '../../../components/task-calendar/day-column.tsx'
 import { MonthGrid } from '../../../components/task-calendar/month-grid.tsx'
 import {
@@ -69,12 +70,17 @@ const HOUR_PX = 40
 const FIRST_VISIBLE_HOUR = 8
 
 /**
- * Сетка дня и недели открывается с начала рабочего дня. Функция ссылки — одна на модуль, поэтому
- * React вызывает её только при появлении прокрутки; новый вид или период — новая прокрутка (key).
+ * Сетка дня и недели открывается с начала рабочего дня. В прокрутке — только часы: шапка дней и
+ * строки «без часу» стоят над ней и не уезжают. Функция ссылки — одна на модуль, поэтому React
+ * вызывает её только при появлении прокрутки; новый вид или период — новая прокрутка (key).
  */
 function scrollToWorkday(element: HTMLDivElement | null) {
-  const grid = element?.querySelector<HTMLElement>('.day-column__grid')
-  if (element && grid) element.scrollTop = grid.offsetTop + HOUR_PX * FIRST_VISIBLE_HOUR
+  if (element) element.scrollTop = HOUR_PX * FIRST_VISIBLE_HOUR
+}
+
+/** Первая буква — заглавная: Intl пишет месяц и день недели со строчной («30 листопада»). */
+function upperFirst(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1)
 }
 
 /** Первый и последний день вида вокруг даты `anchor`. */
@@ -230,6 +236,7 @@ export function TasksCalendarPage({
   const ownerNames = new Map((filterOwners.data ?? []).map((o) => [o.id, o.name] as const))
   const typeNames = new Map((taskTypes.data ?? []).map((type) => [type.id, type.name] as const))
   const days = daysFrom(from, to)
+  const tasksOn = (date: string) => tasks.filter((task) => coversDay(task, date))
 
   return (
     <section className="tasks-calendar">
@@ -284,7 +291,7 @@ export function TasksCalendarPage({
           </Button>
         </fieldset>
         <h2 className="tasks-calendar__title" aria-live="polite">
-          {title}
+          {upperFirst(title)}
         </h2>
         <MultiFilter
           label={
@@ -340,19 +347,39 @@ export function TasksCalendarPage({
           }}
         />
       ) : (
-        <div className="tasks-calendar__scroll" key={`${view}:${from}`} ref={scrollToWorkday}>
-          <div className="tasks-calendar__days" style={{ '--days': days.length } as CSSProperties}>
-            {days.map((date, index) => (
-              <DayColumn
+        <div className="tasks-calendar__week" style={{ '--days': days.length } as CSSProperties}>
+          {/* Шапка дней и строки «без часу» стоят над прокруткой: прокручиваются только часы. */}
+          <div className="tasks-calendar__head">
+            {days.map((date) => (
+              <section
                 key={date}
-                date={date}
-                label={formatDay(date, i18n.language)}
-                heading={formatDay(date, i18n.language, { weekday: 'short', day: 'numeric' })}
-                tasks={tasks.filter((task) => coversDay(task, date))}
-                loading={loading}
-                showHours={index === 0}
-                actions={actions}
-              />
+                className="tasks-calendar__day"
+                aria-label={formatDay(date, i18n.language)}
+                aria-busy={loading}
+              >
+                <div className="tasks-calendar__day-name">
+                  {upperFirst(formatDay(date, i18n.language, { weekday: 'short', day: 'numeric' }))}
+                </div>
+                <DayAllDay date={date} tasks={tasksOn(date)} actions={actions} />
+              </section>
+            ))}
+          </div>
+          <div className="tasks-calendar__scroll" key={`${view}:${from}`} ref={scrollToWorkday}>
+            {days.map((date, index) => (
+              <section
+                key={date}
+                className="tasks-calendar__hours"
+                aria-label={t('hours', { date: formatDay(date, i18n.language) })}
+                aria-busy={loading}
+              >
+                <DayHours
+                  date={date}
+                  tasks={tasksOn(date)}
+                  actions={actions}
+                  label={formatDay(date, i18n.language)}
+                  showHours={index === 0}
+                />
+              </section>
             ))}
           </div>
         </div>
