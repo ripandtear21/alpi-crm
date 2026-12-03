@@ -1,7 +1,8 @@
 # Язык условий: операторы по типам полей как в Pipedrive, «порожньо» у всех полей, «належить команді»
 
 Type: task
-Status: claimed 2026-12-03T11:54Z
+Status: done 2026-12-03T14:06Z
+PR: #133
 Branch: crm-filters/02
 Blocked by: —
 Source: решения владельца 2026-12-03 (запрос на эпик crm-filters, пункты 1, 3; ответ на вопросы спецификации 4 — «всё, что есть в Pipedrive»); .scratch/crm-filters/spec.md («Язык условий» — «Операторы по типам полей»); docs/research/pipedrive-filters.md («Операторы по типам полей»); начинать после слияния тикетов исправления задач `crm-tasks/14` и `crm-tasks/15` (решение владельца 2026-12-03 «тикеты исправления задач перед фильтрами») (см. spec.md, первый абзац)
@@ -32,22 +33,31 @@ Source: решения владельца 2026-12-03 (запрос на эпик
 
 - [ ] Тест разбора: каждый оператор принимается только у своих типов по таблице `spec.md`; фильтр старого формата разбирается как раньше.
   - evidence: test-run pass · `pnpm vitest run packages/shared/src/filters` (index.test.ts, custom.test.ts) exit 0 · mac - · e0f04f35288c1b9c0ee976614f0fd4bb91b88f6b
+  - evidence: review pass · PR #133 · - - · 062183ea0acb7a198aca49844bb052bd38431ffb
 - [ ] Тест SQL на embedded PostgreSQL: «починається з», «не починається з», «не містить», «не дорівнює» дают верные наборы, пустые значения «не …» пропускают; значение `50%_` ищется буквально.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/lists.test.ts` (текст, «не …» пропускают пустые, 50%_ и \ буквально) exit 0 · mac - · e0f04f35288c1b9c0ee976614f0fd4bb91b88f6b
+  - evidence: review pass · PR #133 · - - · 062183ea0acb7a198aca49844bb052bd38431ffb
 - [ ] Тест вариантов: «містить що-небудь з», «не містить нічого з», «містить», «є» на поле с несколькими вариантами дают верные наборы.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/custom-fields.test.ts` (таблица операций: несколько вариантов, с копией и без) exit 0 · mac - · e0f04f35288c1b9c0ee976614f0fd4bb91b88f6b
+  - evidence: review pass · PR #133 · - - · 062183ea0acb7a198aca49844bb052bd38431ffb
 - [ ] Тест периода «з — по»: «починається після», «закінчується до», «включає» на пользовательском интервале дат.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/custom-fields.test.ts` (интервал: починається після, закінчується до, включає) exit 0 · mac - · e0f04f35288c1b9c0ee976614f0fd4bb91b88f6b
+  - evidence: review pass · PR #133 · - - · 062183ea0acb7a198aca49844bb052bd38431ffb
 - [ ] Тест `in_team`: «Відповідальний належить команді» — сделки участников команды и только их, вместе с охватом роли; `first_in_pipeline` — только сделки первого этапа.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/lists.test.ts` (належить команді с охватом роли; перший етап воронки) exit 0 · mac - · e0f04f35288c1b9c0ee976614f0fd4bb91b88f6b
+  - evidence: review pass · PR #133 · - - · 062183ea0acb7a198aca49844bb052bd38431ffb
 - [ ] Тест новых системных полей: `createdBy`, `updatedAt`, `expectedCloseDate`, `archivedAt`, `contact`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/lists.test.ts` (новые поля сделки) exit 0 · mac - · e0f04f35288c1b9c0ee976614f0fd4bb91b88f6b
+  - evidence: review pass · PR #133 · - - · 062183ea0acb7a198aca49844bb052bd38431ffb
 - [ ] Тест «порожньо / не порожньо» для всех 15 типов пользовательских полей.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/custom-fields.test.ts` (порожньо и не порожньо у 15 типов) exit 0 · mac - · e0f04f35288c1b9c0ee976614f0fd4bb91b88f6b
+  - evidence: review pass · PR #133 · - - · 062183ea0acb7a198aca49844bb052bd38431ffb
 - [ ] Тест красный на мутанте: если «починається з» не экранирует `%`, тест буквального поиска падает (проверено один раз, результат в «Результат»).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/lists.test.ts -t починається` на мутанте starts_with без экранирования exit 1 (красный), мутант откачен · mac - · e0f04f35288c1b9c0ee976614f0fd4bb91b88f6b
+  - evidence: review pass · PR #133 · - - · 062183ea0acb7a198aca49844bb052bd38431ffb
 - [ ] `pnpm verify` зелёный.
   - evidence: test-run pass · `pnpm verify` exit 0 (154 файла, 1945 тестов) · mac - · e0f04f35288c1b9c0ee976614f0fd4bb91b88f6b
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47107948521 · ci - · 062183ea0acb7a198aca49844bb052bd38431ffb
 
 Проверка: линза безопасности (`security`) — экранирование `LIKE`, параметры запроса.
 
