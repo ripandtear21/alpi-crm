@@ -26,9 +26,13 @@ Source: ответ владельца 2026-12-03 о сортировке кан�
 ## Done when
 
 - [ ] Тест выдачи: сортировка по каждому полю п. 1 в обе стороны на embedded PostgreSQL; пустые значения в конце; страницы курсора при равных значениях без пропусков и повторов.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/sort.test.ts apps/api/src/filters/lists.test.ts apps/api/src/filters/custom-fields.test.ts` exit 0 · mac - · dd1c0230b86272e2fe9efab300c4e746f4a6c18f
 - [ ] Тест списка: нажатие на заголовок любой колонки (в том числе «Час виграшу», «Час програшу», пользовательское поле) сортирует строки, повторное — в другую сторону.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/lists.test.tsx apps/web/src/routes/deals/list/custom-fields.test.tsx apps/web/src/routes/deals/list/list-menu.test.tsx` exit 0 · mac - · dd1c0230b86272e2fe9efab300c4e746f4a6c18f
 - [ ] Тест настройки: сохранённая сортировка канбана возвращается тому же пользователю в том же проекте; другой пользователь и другой проект её не видят (тест изоляции RLS); без строки — «Створено», новые сверху.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/view-settings/view-settings.test.ts packages/db/src/project-isolation.test.ts packages/shared/src/filters/sort.test.ts` exit 0 · mac - · dd1c0230b86272e2fe9efab300c4e746f4a6c18f
 - [ ] Мутант: убрать `id` из конца `ORDER BY` — тест страниц курсора красный (проверено один раз, результат в «Результат»).
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/sort.test.ts` exit 1 на мутанте без deal.id в ORDER BY (4 из 5 красные), exit 0 после возврата · mac - · dd1c0230b86272e2fe9efab300c4e746f4a6c18f
 - [ ] `pnpm verify` зелёный.
 - [ ] Задание CI зелёное на ветке (ссылка на запуск).
 
