@@ -77,7 +77,9 @@ const CAST_ARRAY: Record<Cast, (values: readonly unknown[]) => RawBuilder<unknow
  * следующей задачи сделки, тикет crm-tasks/07) или от пояса проекта. `via` — поле связанной
  * записи сделки (задачи или строки товара, тикет crm-filters/03): условие проверяется по её
  * строкам (relatedExists); `inTaskScope` — только по задачам в охвате чтения задач того, кто
- * смотрит (taskScopeSql). `lines` — своё условие целиком (товар сделки).
+ * смотрит (taskScopeSql); `inContactScope` — только по регистрациям, чей контакт в охвате чтения
+ * контактов того, кто смотрит (registrationContactScopeSql). `lines` — своё условие целиком
+ * (товар сделки).
  */
 type FieldSql =
   | {
@@ -86,6 +88,7 @@ type FieldSql =
       user?: boolean
       via?: Related
       inTaskScope?: true
+      inContactScope?: true
     }
   | { computed: (viewer: FilterViewer) => RawBuilder<unknown>; cast: Cast; via?: Related }
   | { truthy: RawBuilder<SqlBool>; via?: Related }
@@ -271,7 +274,16 @@ const FIELD_SQL: { [E in FilterEntity]: Record<string, FieldSql> } = {
       via: 'registration',
     },
     'registration.form': { column: ref('r.form'), cast: 'text', via: 'registration' },
-    'registration.pageUrl': { column: ref('r.page_url'), cast: 'text', via: 'registration' },
+    // Адрес страницы — только у регистраций с контактом в охвате (inContactScope): в строке
+    // запроса бывают email и телефон, и /v1/registrations отдаёт его только при видимом контакте
+    // (registrations/registrations.ts, toView); перебор «URL містить …» по счётчику списка
+    // восстановил бы их у чужого клиента.
+    'registration.pageUrl': {
+      column: ref('r.page_url'),
+      cast: 'text',
+      via: 'registration',
+      inContactScope: true,
+    },
     'registration.utmSource': { column: ref('r.utm_source'), cast: 'text', via: 'registration' },
     'registration.utmMedium': { column: ref('r.utm_medium'), cast: 'text', via: 'registration' },
     'registration.utmCampaign': {
@@ -327,7 +339,8 @@ export interface FilterViewer {
    * - задач (tasks/scope.ts): тема и результат задачи сделки (`task.subject`, `task.result`)
    *   проверяются только по задачам в этом охвате;
    * - контактов (contacts/scope.ts, `permissions.scopes.contacts.read`): условия `contact.*`
-   *   смотрят основной контакт сделки, только если он в этом охвате (тикет crm-filters/16);
+   *   смотрят основной контакт сделки, только если он в этом охвате (тикет crm-filters/16), и
+   *   `registration.pageUrl` — только регистрации с контактом в нём;
    *   условия `organization.*` — только с правом смотреть организации.
    * Нет — эти условия не находят ни одной задачи, контакта и организации (закрыто по умолчанию);
    * остальные условия по задачам — по всем задачам.
@@ -411,6 +424,17 @@ function contactScopeSql(viewer: FilterViewer): RawBuilder<SqlBool> {
   return sql<SqlBool>`${scope}`
 }
 
+/**
+ * Контакт регистрации `r` — в охвате чтения контактов того, кто смотрит, и роль может смотреть
+ * контакты (contactScopeSql): так /v1/registrations решает, отдавать ли адрес страницы
+ * (registrations/registrations.ts, visibleContacts). Регистрация без контакта — вне охвата.
+ */
+function registrationContactScopeSql(viewer: FilterViewer): RawBuilder<SqlBool> {
+  return sql<SqlBool>`exists (select 1 from contact
+    where contact.project_id = r.project_id and contact.id = r.contact_id
+      and ${contactScopeSql(viewer)})`
+}
+
 /** Условие по полю основного контакта или организации сделки (`via`). */
 function relatedRecordCondition(
   via: RelatedCustomRecord,
@@ -468,14 +492,24 @@ function compileCondition(
   // ошибка кода, а не запроса.
   if (!field) throw new Error(`поле фильтра ${entity}.${condition.field} не описано в SQL`)
   if ('lines' in field) return field.lines(condition)
+  // Условие по строке связанной записи с охватом того, кто смотрит: строка вне охвата не отвечает
+  // ни одним оператором — как будто её нет.
+  const inScope = (own: RawBuilder<SqlBool>): RawBuilder<SqlBool> => {
+    if ('inTaskScope' in field && field.inTaskScope) {
+      return sql<SqlBool>`(${taskScopeSql(viewer)} and ${own})`
+    }
+    if ('inContactScope' in field && field.inContactScope) {
+      return sql<SqlBool>`(${registrationContactScopeSql(viewer)} and ${own})`
+    }
+    return own
+  }
   if (field.via && condition.op === 'empty' && EMPTY_WITHOUT_ROWS.has(field.via)) {
     const present = fieldCondition(entity, field, { ...condition, op: 'not_empty' }, viewer)
-    return sql<SqlBool>`(not ${relatedExists(field.via, present)})`
+    return sql<SqlBool>`(not ${relatedExists(field.via, inScope(present))})`
   }
   const own = fieldCondition(entity, field, condition, viewer)
   if (!field.via) return own
-  if (!('inTaskScope' in field && field.inTaskScope)) return relatedExists(field.via, own)
-  return relatedExists(field.via, sql<SqlBool>`(${taskScopeSql(viewer)} and ${own})`)
+  return relatedExists(field.via, inScope(own))
 }
 
 /** Условие по системному полю `field` строки списка (или строки связанной записи `via`). */

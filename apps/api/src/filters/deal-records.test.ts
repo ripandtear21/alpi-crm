@@ -655,6 +655,78 @@ describe('условия по контакту, организации и рег
       }
     })
 
+    it('«URL сторінки» регистрации проверяется только у регистраций, чей контакт в охвате контактов смотрящего; остальные поля регистрации — у всех', async () => {
+      // /v1/registrations отдаёт адрес страницы только при видимом контакте регистрации
+      // (registrations.ts, toView): в строке запроса бывают email и телефон клиента.
+      const pipeline = await createPipeline()
+      const [own, foreign, without] = await seed(pipeline, [
+        {
+          contact: {},
+          owner: scoped.id,
+          registrations: [{ pageUrl: 'https://example.com/?email=svij@x.ua', utmSource: 'google' }],
+        },
+        {
+          contact: {},
+          registrations: [
+            { pageUrl: 'https://example.com/?email=chuzhyj@x.ua', utmSource: 'google' },
+          ],
+        },
+        { contact: {} },
+      ])
+      const byPipeline = { field: 'pipeline', op: 'eq', value: pipeline.id }
+      const cases: [object, (string | undefined)[], (string | undefined)[]][] = [
+        [{ field: 'registration.pageUrl', op: 'contains', value: 'chuzhyj' }, [foreign], []],
+        [{ field: 'registration.pageUrl', op: 'contains', value: 'svij' }, [own], [own]],
+        [
+          { field: 'registration.pageUrl', op: 'starts_with', value: 'https://example.com' },
+          [own, foreign],
+          [own],
+        ],
+        [{ field: 'registration.pageUrl', op: 'not_contains', value: 'svij' }, [foreign], []],
+        [
+          { field: 'registration.pageUrl', op: 'neq', value: 'https://example.com/' },
+          [own, foreign],
+          [own],
+        ],
+        [{ field: 'registration.pageUrl', op: 'not_empty' }, [own, foreign], [own]],
+        // «Порожньо» не отличает чужую регистрацию с адресом от чужой без адреса: адрес скрыт,
+        // как в /v1/registrations (там он null).
+        [{ field: 'registration.pageUrl', op: 'empty' }, [without], [foreign, without]],
+        // Остальные поля регистрации охвата не имеют: их /v1/registrations отдаёт всем, кто
+        // видит сделку.
+        [
+          { field: 'registration.utmSource', op: 'eq', value: 'google' },
+          [own, foreign],
+          [own, foreign],
+        ],
+      ]
+      for (const [condition, byAdmin, byScoped] of cases) {
+        const filter = { and: [byPipeline, condition] }
+        const label = JSON.stringify(condition)
+        expect((await listed(admin, `filter=${q(filter)}`)).ids, label).toEqual(sorted(...byAdmin))
+        expect((await listed(scoped, `filter=${q(filter)}`)).ids, label).toEqual(
+          sorted(...byScoped),
+        )
+        const count = await json<{ count: number }>(
+          await api(scoped)('GET', `/deals/count?status=any&filter=${q(filter)}`),
+        )
+        expect(count.count, label).toBe(byScoped.length)
+      }
+      // Без права смотреть контакты (или без прав в построителе) адрес не проверяется ни у одной
+      // регистрации; UTM — как прежде.
+      const noContacts: TaskScopeRole = {
+        permissions: {
+          ...fullPermissions(),
+          actions: { ...fullPermissions().actions, contacts: [] },
+        },
+        viewer: { userId: admin.id, teamUserIds: [] },
+      }
+      const pageUrl = { field: 'registration.pageUrl', op: 'not_empty' }
+      expect(await matching(pipeline.id, pageUrl)).toEqual(sorted(own, foreign))
+      expect(await matching(pipeline.id, pageUrl, projectA, noContacts)).toEqual([])
+      expect(await matching(pipeline.id, pageUrl, projectA, null)).toEqual([])
+    })
+
     it('без прав на контакты (или без прав в построителе) условие по контакту не находит ни одной сделки', async () => {
       const pipeline = await createPipeline()
       const [deal] = await seed(pipeline, [
