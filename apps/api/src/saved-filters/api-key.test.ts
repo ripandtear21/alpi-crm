@@ -130,7 +130,6 @@ describe('API /v1/filters по ключу API', () => {
       visibility: 'personal',
       ownerId: null,
       apiKeyId: full.id,
-      builtin: null,
       teamId: null,
       canEdit: true,
       conditions: OPEN,

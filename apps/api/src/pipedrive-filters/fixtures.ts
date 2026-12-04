@@ -53,6 +53,10 @@ const filter = (
   conditions: conditions(and, or),
 })
 
+/** Условие и фильтр выгрузки в форме Pipedrive — для тестов со своим набором фильтров. */
+export const pdCondition = cond
+export const pdFilter = filter
+
 /** id фильтров выгрузки по смыслу. */
 export const F = {
   /** Все поля справки владельца, «И» и «ИЛИ»; общий, владелец Олена (ALPI). */

@@ -217,7 +217,8 @@ export interface PatchInput {
 async function writableFilter(req: FilterRequest, id: string) {
   const found = await readableFilter(req, id, true)
   if (!found.ok) return found
-  if (found.value.row.builtin_key !== null) return refuse(403, 'BUILTIN_FILTER_READONLY')
+  // TODO(тикет 29, ранний обзор): правило стартового фильтра без автора — в canEditFilter.
+  if (found.value.row.builtin_key !== null) return denied()
   if (!canEditFilter(req.access, req.viewer, found.value.row)) return denied()
   return found
 }
@@ -367,7 +368,6 @@ export async function filterResponses(
       teamId: row.team_id,
       ownerId: row.owner_id,
       apiKeyId: row.api_key_id,
-      builtin: row.builtin_key,
       conditions,
       unavailableConditions: unavailable,
       canEdit: canEditFilter(req.access, req.viewer, row),

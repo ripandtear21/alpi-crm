@@ -1,5 +1,4 @@
 import {
-  BUILTIN_FILTER_KEYS,
   SAVED_FILTER_NAME_MAX,
   SAVED_FILTER_QUERY_MAX,
   SAVED_FILTER_TYPES,
@@ -50,7 +49,6 @@ const FILTER_EXAMPLE = {
   teamId: null,
   ownerId: null,
   apiKeyId: EXAMPLE_IDS.apiKey,
-  builtin: null,
   conditions: CONDITIONS_EXAMPLE,
   unavailableConditions: 0,
   canEdit: true,
@@ -95,9 +93,6 @@ export const SavedFilterSchema = z
     teamId: IdSchema.nullable().openapi({ description: 'Команда фильтра с видимостью team' }),
     ownerId: z.string().nullable().openapi({ description: 'Автор-пользователь; иначе null' }),
     apiKeyId: IdSchema.nullable().openapi({ description: 'Автор — ключ API; иначе null' }),
-    builtin: z.enum(BUILTIN_FILTER_KEYS).nullable().openapi({
-      description: 'Встроенный фильтр CRM (не меняется и не удаляется); иначе null',
-    }),
     conditions: ConditionsSchema,
     unavailableConditions: z.number().int().openapi({
       description:
@@ -208,7 +203,7 @@ export const patchFilterRoute = keyRoute({
   tags: TAGS,
   summary: 'Изменить фильтр',
   description:
-    'Меняются только переданные поля. Менять может автор (личный — всегда, общий — пока у него есть право «общие фильтры») и администратор проекта; встроенный — 403 BUILTIN_FILTER_READONLY.',
+    'Меняются только переданные поля. Менять может автор (личный — всегда, общий — пока у него есть право «общие фильтры») и администратор проекта; стартовый фильтр без автора — пользователь с «общими фильтрами», администратор и ключ API с «общими фильтрами» и охватом сделок «все». Если новой видимости (personal, team) нужен автор, а у фильтра его нет, автором становится тот, кто меняет.',
   request: {
     params: IdParams,
     ...jsonBody(PatchBodySchema, { name: 'Відкриті угоди (новий набір)' }),
@@ -222,7 +217,7 @@ export const deleteFilterRoute = keyRoute({
   tags: TAGS,
   summary: 'Удалить фильтр',
   description:
-    'Окончательно, без корзины; права — как у изменения. Встроенный — 403 BUILTIN_FILTER_READONLY. Фильтр уходит и из «Обране» и закреплённых.',
+    'Окончательно, без корзины; права — как у изменения. Фильтр уходит и из «Обране» и закреплённых.',
   request: { params: IdParams },
   responses: { 204: { description: 'Фильтр удалён' } },
 })

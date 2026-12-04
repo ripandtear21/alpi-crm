@@ -245,8 +245,9 @@ describe('встроенные фильтры сделок', () => {
         })
       }
 
-      // Список фильтров администратора: встроенные первыми (раньше личного «А…», который по
-      // названию шёл бы первым), не редактируются, название украинское.
+      // Список фильтров администратора (тикет 29): все видимые по названию — личный «А…» первым,
+      // стартовые не первыми; название — хранимое украинское, без перевода; администратор их
+      // меняет; поля `builtin` в ответе нет.
       const own = await json<SavedFilterResponse>(
         await admin.api('POST', '/v1/filters', {
           project: projectA,
@@ -262,24 +263,29 @@ describe('встроенные фильтры сделок', () => {
       const listed = await json<SavedFilterResponse[]>(
         await admin.api('GET', '/v1/filters?type=deals', { project: projectA }),
       )
-      expect(listed.map((f) => f.builtin)).toEqual([
-        ...[...BUILTIN_FILTERS]
-          .sort((a, b) => a.name.uk.localeCompare(b.name.uk))
-          .map((f) => f.key),
-        null,
+      expect(listed.map((f) => f.name)).toEqual([
+        'А мій перший',
+        'Застояні',
+        'Старші трьох місяців',
+        'Усі відкриті без задач',
+        'Усі програні',
       ])
-      expect(listed[4]?.id).toBe(own.id)
-      const builtins = listed.filter((f) => f.builtin !== null)
-      expect(builtins).toHaveLength(4)
-      for (const filter of builtins) {
-        const constant = BUILTIN_FILTERS.find((item) => item.key === filter.builtin)
-        expect(filter, filter.builtin ?? '').toMatchObject({
+      expect(listed[0]?.id).toBe(own.id)
+      const byId = new Map(rows.map((row) => [row.id, row]))
+      const starters = listed.filter((f) => byId.has(f.id))
+      expect(starters).toHaveLength(4)
+      for (const filter of starters) {
+        const key = byId.get(filter.id)?.builtin_key
+        const constant = BUILTIN_FILTERS.find((item) => item.key === key)
+        expect(filter, key ?? '').toMatchObject({
           type: 'deals',
           visibility: 'project',
           ownerId: null,
-          canEdit: false,
-          name: constant?.name.uk,
+          apiKeyId: null,
+          canEdit: true,
+          name: constant?.name,
         })
+        expect(filter).not.toHaveProperty('builtin')
       }
     })
 
@@ -287,7 +293,7 @@ describe('встроенные фильтры сделок', () => {
       const rows = await storedBuiltins(projectA)
       for (const constant of BUILTIN_FILTERS) {
         const row = rows.find((item) => item.builtin_key === constant.key)
-        expect(row?.name, constant.key).toBe(constant.name.uk)
+        expect(row?.name, constant.key).toBe(constant.name)
         expect(row?.filter, constant.key).toEqual(constant.conditions)
         expect(parseFilter('deals', row?.filter), constant.key).toEqual({
           ok: true,

@@ -79,7 +79,10 @@ describe('история этапов сделки (0043_deal_stage_entry)', () 
     await logStage(deal.unlogged, contract, met, T2)
 
     const migrated = await migrateToLatest(db)
-    expect(migrated.map((r) => [r.migrationName, r.status])).toEqual([[MIGRATION, 'Success']])
+    expect(migrated.map((r) => [r.migrationName, r.status])).toEqual([
+      [MIGRATION, 'Success'],
+      ['0044_starter_filters', 'Success'],
+    ])
   })
 
   afterAll(async () => {
@@ -170,9 +173,15 @@ describe('история этапов сделки (0043_deal_stage_entry)', () 
     // Откат и повторное применение миграции — та же история.
     const down = await createMigrator(db).migrateTo(BEFORE)
     expect(down.error).toBeUndefined()
-    expect(down.results?.map((r) => [r.migrationName, r.direction])).toEqual([[MIGRATION, 'Down']])
+    expect(down.results?.map((r) => [r.migrationName, r.direction])).toEqual([
+      ['0044_starter_filters', 'Down'],
+      [MIGRATION, 'Down'],
+    ])
     const again = await migrateToLatest(db)
-    expect(again.map((r) => [r.migrationName, r.status])).toEqual([[MIGRATION, 'Success']])
+    expect(again.map((r) => [r.migrationName, r.status])).toEqual([
+      [MIGRATION, 'Success'],
+      ['0044_starter_filters', 'Success'],
+    ])
     expect(await allRows()).toBe(count)
     expect(await historyOf(deal.twice)).toEqual(before)
   })

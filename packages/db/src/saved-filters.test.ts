@@ -5,8 +5,9 @@ import { createMigrator, migrateToLatest } from './migrate.ts'
 import type { FilterFavoriteTable, FilterPinTable, SavedFilterTable } from './schema.ts'
 import { startTestDatabase, type TestDatabase } from './testing/index.ts'
 
-// Модель сохранённых фильтров (тикет crm-filters/01, миграция 0039_saved_filter_model): владелец
-// фильтра — ровно один из пользователя, ключа API и встроенного ключа; фильтры задач; «Обране»;
+// Модель сохранённых фильтров (тикет crm-filters/01, миграция 0039_saved_filter_model; автор
+// стартового фильтра — 0044_starter_filters, тикет 29): автор фильтра — не больше одного из
+// пользователя и ключа API, без автора — только стартовый; фильтры задач; «Обране»;
 // закреплённые; срок неактивности этапа. Проверки базы — служебной ролью (ограничения действуют
 // на неё так же); изоляция проектов под ролью приложения — в project-isolation.test.ts.
 
@@ -84,6 +85,7 @@ describe('модель сохранённых фильтров (0039_saved_filte
       ['0041_task_deal_idx', 'Success'],
       ['0042_builtin_filters', 'Success'],
       ['0043_deal_stage_entry', 'Success'],
+      ['0044_starter_filters', 'Success'],
     ])
 
     apiKeyId = (
@@ -183,16 +185,19 @@ describe('модель сохранённых фильтров (0039_saved_filte
     expect(stage.rotting_days).toBeNull()
   })
 
-  it('владелец — ровно один из пользователя, ключа API и встроенного ключа', async () => {
+  it('автор — не больше одного из пользователя и ключа API; без автора — только стартовый (0044)', async () => {
     const cases: [Partial<Insertable<SavedFilterTable>>, RegExp][] = [
-      [{}, /saved_filter_one_owner/],
+      // Без автора и без ключа стартового — даже с видимостью «проект».
+      [{ visibility: 'project' }, /saved_filter_one_owner/],
       [{ owner_id: 'author', api_key_id: apiKeyId }, /saved_filter_one_owner/],
       [
-        { owner_id: 'author', builtin_key: 'lost', visibility: 'project' },
-        /saved_filter_one_owner/,
-      ],
-      [
-        { api_key_id: apiKeyId, builtin_key: 'lost', visibility: 'project' },
+        {
+          owner_id: 'author',
+          api_key_id: apiKeyId,
+          builtin_key: 'lost',
+          visibility: 'project',
+          entity: 'organizations',
+        },
         /saved_filter_one_owner/,
       ],
     ]
@@ -201,12 +206,22 @@ describe('модель сохранённых фильтров (0039_saved_filte
     }
     await insertFilter({ owner_id: 'author' })
     await insertFilter({ api_key_id: apiKeyId })
+    // Стартовый фильтр получает автора, когда его делают личным или командным (тикет 29).
+    await insertFilter({ builtin_key: 'lost', entity: 'organizations', owner_id: 'author' })
+    await insertFilter({ builtin_key: 'stale', entity: 'organizations', api_key_id: apiKeyId })
+    await insertFilter({
+      builtin_key: 'older_than_3_months',
+      entity: 'organizations',
+      owner_id: 'mate',
+      visibility: 'team',
+      team_id: teamId,
+    })
   })
 
-  it('встроенный — только «проект»; фильтр ключа — «личный» или «проект», не команда', async () => {
+  it('фильтр без автора — только «проект»; фильтр ключа — «личный» или «проект», не команда', async () => {
     await expect(
       insertFilter({ builtin_key: 'stale', entity: 'contacts', visibility: 'personal' }),
-    ).rejects.toThrow(/saved_filter_builtin_project/)
+    ).rejects.toThrow(/saved_filter_authorless_project/)
     await expect(
       insertFilter({
         builtin_key: 'stale',
@@ -214,7 +229,7 @@ describe('модель сохранённых фильтров (0039_saved_filte
         visibility: 'team',
         team_id: teamId,
       }),
-    ).rejects.toThrow(/saved_filter_builtin_project/)
+    ).rejects.toThrow(/saved_filter_authorless_project/)
     await expect(
       insertFilter({ api_key_id: apiKeyId, visibility: 'team', team_id: teamId }),
     ).rejects.toThrow(/saved_filter_api_key_visibility/)
@@ -485,6 +500,7 @@ describe('модель сохранённых фильтров (0039_saved_filte
       const down = await createMigrator(scratch).migrateTo(BEFORE)
       expect(down.error).toBeUndefined()
       expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
+        ['0044_starter_filters', 'Down', 'Success'],
         ['0043_deal_stage_entry', 'Down', 'Success'],
         ['0042_builtin_filters', 'Down', 'Success'],
         ['0041_task_deal_idx', 'Down', 'Success'],
@@ -534,6 +550,7 @@ describe('модель сохранённых фильтров (0039_saved_filte
         ['0041_task_deal_idx', 'Success'],
         ['0042_builtin_filters', 'Success'],
         ['0043_deal_stage_entry', 'Success'],
+        ['0044_starter_filters', 'Success'],
       ])
     } finally {
       await scratch.destroy()

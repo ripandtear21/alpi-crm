@@ -40,8 +40,17 @@ export interface ReportRow {
   /** Владелец — id пользователя CRM; не найден — null. */
   ownerId: string | null
   visibility: 'personal' | 'project' | null
+  /**
+   * Стартовый фильтр проекта (тикет 29, starter.ts): `matched` — фильтр совпал со стартовым и
+   * обновил его вместо создания нового; `same_name` — то же название, что у стартового, создан
+   * отдельно; null — не связан со стартовым.
+   */
+  starter: StarterNote | null
   problems: Problem[]
 }
+
+/** Отметка строки отчёта о стартовом фильтре. */
+export type StarterNote = 'matched' | 'same_name'
 
 export interface ImportReport {
   format: 'alpi-crm/pipedrive-filters-import'
@@ -84,7 +93,7 @@ export async function importFilters(
     const result: ReportRow[] = []
     for (const filter of filters) {
       const mapped = mapFilter(filter, source, target)
-      const base = { pipedriveId: filter.id, name: filter.name, type: filter.type }
+      const base = { pipedriveId: filter.id, name: filter.name, type: filter.type, starter: null }
       if (!mapped.ok) {
         result.push({
           ...base,

@@ -11,7 +11,7 @@ import { problemOf } from '../testing/problem.ts'
 
 // API /v1/filters сессией (тикет crm-filters/04; .scratch/crm-filters/spec.md, «API») на
 // настоящем PostgreSQL, API ходит ролью приложения: кто какие фильтры видит, кто меняет и
-// удаляет, встроенный только читается, проект B не видит фильтров проекта A, изменение общего
+// удаляет, проект B не видит фильтров проекта A, изменение общего
 // фильтра пишется в журнал проекта, маршруты — в описании OpenAPI. Имена — выдуманные.
 
 const OPEN: FilterGroup = { and: [{ field: 'status', op: 'eq', value: 'open' }] }
@@ -72,7 +72,7 @@ describe('API /v1/filters сессией', () => {
     (await list(user, query, project)).map((f) => f.id)
 
   /**
-   * id встроенных фильтров сделок проекта (их создаёт триггер миграции 0042_builtin_filters) в
+   * id стартовых фильтров сделок проекта (их создаёт триггер миграции 0042_builtin_filters) в
    * порядке списка: по названию.
    */
   async function builtins(projectId: string) {
@@ -88,7 +88,7 @@ describe('API /v1/filters сессией', () => {
     return rows.map((row) => row.id)
   }
 
-  /** id встроенного фильтра «Усі програні» проекта. */
+  /** id стартового фильтра «Усі програні» проекта. */
   async function builtin(projectId: string) {
     const row = await h.owner
       .selectFrom('saved_filter')
@@ -124,7 +124,7 @@ describe('API /v1/filters сессией', () => {
   })
 
   describe('видимость', () => {
-    it('менеджер видит свои, своей команды, проекта и встроенные; чужие личные и фильтры чужой команды — нет, GET /:id на них — 404', async () => {
+    it('менеджер видит свои, своей команды, проекта и стартовые; чужие личные и фильтры чужой команды — нет, GET /:id на них — 404', async () => {
       const own = await created(member, { name: 'В Мої відкриті', visibility: 'personal' })
       const ofTeam = await created(teamlead, { name: 'В Команди', visibility: 'team' })
       const ofProject = await created(head, { name: 'В Для всіх', visibility: 'project' })
@@ -139,14 +139,13 @@ describe('API /v1/filters сессией', () => {
       expect(ofTeam).toMatchObject({ visibility: 'team', teamId: teamA, ownerId: teamlead.id })
       expect(ofOtherTeam.teamId).toBe(teamB)
 
-      // Ровно эти и в таком порядке: встроенные первыми (хотя «В …» по названию раньше), затем
-      // по названию.
+      // Ровно эти и в таком порядке: все по названию, стартовые не первыми (тикет 29).
       const seen = await list(member)
       expect(seen.map((f) => f.id)).toEqual([
-        ...(await builtins(projectA)),
         ofProject.id,
         ofTeam.id,
         own.id,
+        ...(await builtins(projectA)),
       ])
 
       const mine = seen.find((f) => f.id === own.id)
@@ -158,7 +157,6 @@ describe('API /v1/filters сессией', () => {
         teamId: null,
         ownerId: member.id,
         apiKeyId: null,
-        builtin: null,
         conditions: OPEN,
         unavailableConditions: 0,
         canEdit: true,
@@ -183,7 +181,14 @@ describe('API /v1/filters сессией', () => {
       const sys = await json<SavedFilterResponse>(
         await member.api('GET', `/v1/filters/${system}`, { project: projectA }),
       )
-      expect(sys).toMatchObject({ builtin: 'lost', ownerId: null, apiKeyId: null, canEdit: false })
+      // Стартовый — без автора и без поля `builtin`; менеджер без «общих фильтров» его не меняет.
+      expect(sys).toMatchObject({
+        name: 'Усі програні',
+        ownerId: null,
+        apiKeyId: null,
+        canEdit: false,
+      })
+      expect(sys).not.toHaveProperty('builtin')
       // Чужая команда видит свой фильтр, но не фильтр команды А.
       expect(await ids(stranger)).toContain(ofOtherTeam.id)
       expect(await ids(stranger)).not.toContain(ofTeam.id)
@@ -383,25 +388,6 @@ describe('API /v1/filters сессией', () => {
       expect(
         (await admin.api('DELETE', `/v1/filters/${shared.id}`, { project: projectA })).status,
       ).toBe(204)
-    })
-
-    it('встроенный фильтр — 403 BUILTIN_FILTER_READONLY на PATCH и DELETE, даже администратору', async () => {
-      const system = await builtin(projectB)
-      const patch = await admin.api('PATCH', `/v1/filters/${system}`, {
-        project: projectB,
-        body: { name: 'Інша назва' },
-      })
-      expect(patch.status).toBe(403)
-      expect(await problemOf(patch)).toEqual({ code: 'BUILTIN_FILTER_READONLY' })
-      const del = await admin.api('DELETE', `/v1/filters/${system}`, { project: projectB })
-      expect(del.status).toBe(403)
-      expect(await problemOf(del)).toEqual({ code: 'BUILTIN_FILTER_READONLY' })
-      const row = await h.owner
-        .selectFrom('saved_filter')
-        .select('name')
-        .where('id', '=', system)
-        .executeTakeFirstOrThrow()
-      expect(row.name).toBe('Усі програні')
     })
   })
 
