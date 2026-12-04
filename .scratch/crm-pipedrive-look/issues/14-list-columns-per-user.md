@@ -16,6 +16,7 @@ Source: .scratch/crm-pipedrive-look/spec.md («Модель данных» — �
 ## Where in code
 
 - `apps/api/src/view-settings/**`
+- новая миграция и `packages/db/src/schema.ts` — если в таблице настроек вида `crm-filters/24` нет места для наборов колонок
 - `apps/web/src/routes/deals/list/list-view.tsx`, `lists-api.ts`, `fake-lists-api.ts`
 - `apps/web/src/routes/tasks/task-columns.ts`, `tasks-screen-api.ts`, `fake-tasks-screen-api.ts`
 - тесты рядом

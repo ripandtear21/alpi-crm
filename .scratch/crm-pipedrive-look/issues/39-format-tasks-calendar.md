@@ -7,14 +7,13 @@ Source: решение владельца 2026-12-04 (пункт 3); отзыв 
 
 ## Что сделать
 
-Перевести на функции модуля тикета 04 все `Intl.DateTimeFormat`, `Intl.NumberFormat` и `toLocale*String` области задач и календаря: `routes/tasks/tasks-page.tsx`, `routes/tasks/calendar/tasks-calendar-page.tsx`, `components/task-calendar/**` (`task-move.ts`, `month-grid.tsx`, `day-column.tsx`), `components/task-form/task-form.tsx`, `components/next-task/next-task-badge.tsx` (точный список — `grep` по этим папкам на момент работы). Календарю нужны дни недели, месяц словом, «месяц год», диапазон недели — функции тикета 04; нужной нет — не писать формат на месте, а добавить функцию в `format/` отдельным коммитом с тестом и отметить в «Результате».
+Перевести на функции модуля тикета 04 все `Intl.DateTimeFormat`, `Intl.NumberFormat` и `toLocale*String` области задач и календаря: `routes/tasks/tasks-page.tsx`, `routes/tasks/calendar/tasks-calendar-page.tsx`, `components/task-calendar/**` (`task-move.ts`, `month-grid.tsx`, `day-column.tsx`), `components/task-form/task-form.tsx`, `components/next-task/next-task-badge.tsx` (точный список — `grep` по этим папкам на момент работы). Календарю нужны дни недели, месяц словом, «месяц год», диапазон недели — функции тикета 04 (и добавленные тикетом 05). `apps/web/src/format/**` этот тикет не правит: нужной функции нет — тикет останавливается и возвращает пробел в 04 или 05 (волна 6 идёт после них).
 
 Неделя по-прежнему с понедельника. Ожидания тестов меняются там, где прежний формат отличался от модуля, — каждая правка названа в «Результате». Переводы не трогать.
 
 ## Where in code
 
 - файлы, перечисленные выше, и их тесты
-- `apps/web/src/format/**` — только добавление недостающей функции с тестом
 
 ## Done when
 

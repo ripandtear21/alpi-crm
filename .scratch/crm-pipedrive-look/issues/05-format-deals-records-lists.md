@@ -9,7 +9,7 @@ Source: решение владельца 2026-12-04 (пункт 3); отзыв 
 
 Перевести на функции модуля тикета 04 все `Intl.DateTimeFormat`, `Intl.NumberFormat` и `toLocale*String` области сделок, карточек записей и списков: `components/deal-card/deal-card.tsx` (`formatMoney` уходит в модуль, импорты обновить), `components/deal-products/deal-products.tsx`, `components/custom-fields/field-editor.tsx`, `components/timeline/timeline.tsx`, `focus.tsx`, `routes/deals/$dealId/deal-sidebar.tsx`, `deal-changes.tsx`, `merge/merge-deal-dialog.tsx`, `registrations/registrations.tsx`, `routes/deals/list/list-view.tsx`, `deals-list-page.tsx`, `custom-values.ts`, `next-task-cell.tsx`, `uah-total.tsx`, `routes/contacts/contacts-list-page.tsx`, `routes/organizations/organizations-list-page.tsx` (точный список — `grep` по этим папкам на момент работы).
 
-Нужной функции в модуле нет — не писать формат на месте, а вернуть тикет 04 на доработку (или добавить функцию в `format/` отдельным коммитом с тестом и отметить это в «Результате»).
+Нужной функции в модуле нет — не писать формат на месте, а добавить её в `apps/web/src/format/` с тестом и отметить в «Результате». В волне 5 модуль правит только этот тикет.
 
 Ожидания тестов экранов меняются там, где прежний формат отличался от `dmy`/`24h` модуля, — правка ожиданий входит в тикет, каждая такая правка названа в «Результате». Переводы не трогать: в этой волне тикет 08 правит `locales/ru`.
 

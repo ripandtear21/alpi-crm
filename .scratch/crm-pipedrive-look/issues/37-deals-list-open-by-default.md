@@ -3,7 +3,7 @@
 Type: task
 Status: open
 Blocked by: —
-Source: .scratch/crm-pipedrive-look/spec.md (вопрос владельцу 5 — рекомендация А); docs/research/pipedrive-parity.md (замечание критика 7); экран Pipedrive — docs/research/pipedrive-screens.md (§2.4: «Показать закрытые сделки» под панелью); после `crm-filters/08` (там решено «по умолчанию все статусы»). Брать после ответа владельца; при ответе Б — закрыть без работы
+Source: ЖДЁТ ОТВЕТА ВЛАДЕЛЬЦА на вопрос 5 spec.md: решение владельца 2026-12-03 (`.scratch/crm-filters/spec.md:29`, ответ 2: «Список сделок по умолчанию показывает все статусы, статус выбирается фильтром») заменяется только его ответом; до ответа не брать; .scratch/crm-pipedrive-look/spec.md (вопрос владельцу 5 — рекомендация А); docs/research/pipedrive-parity.md (замечание критика 7); экран Pipedrive — docs/research/pipedrive-screens.md (§2.4: «Показать закрытые сделки» под панелью); после `crm-filters/08` (там решено «по умолчанию все статусы»). Брать после ответа владельца; при ответе Б — закрыть без работы
 
 ## Что сделать
 
@@ -16,6 +16,7 @@ Source: .scratch/crm-pipedrive-look/spec.md (вопрос владельцу 5 �
 
 - `apps/web/src/routes/deals/list/deals-list-page.tsx`, `lists-api.ts`, `fake-lists-api.ts`
 - `apps/web/src/locales/{uk,ru}/lists.json`
+- `e2e/**` — сценарии, которые рассчитывали на все статусы в списке по умолчанию
 - тесты рядом
 
 ## Done when
