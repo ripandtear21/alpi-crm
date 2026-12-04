@@ -1,7 +1,8 @@
 # Условия сделок по полям контакта, организации и регистраций
 
 Type: task
-Status: claimed 2026-12-04T10:03Z
+Status: done 2026-12-04T10:37Z
+PR: #159
 Branch: crm-filters/16
 Blocked by: 03
 Source: решения владельца 2026-12-03 (ответ на вопросы спецификации 4 — условия по полям контакта и организации; справка владельца о частых полях — Дата реєстрації, Форма, URL, UTM Source/Medium; регистрации — из прежнего тикета 03); .scratch/crm-filters/spec.md («Язык условий» — «Контакт, организация и регистрации сделки»); docs/research/pipedrive-filters.md («По каким записям ставятся условия в фильтре сделок»)
@@ -39,12 +40,15 @@ Source: решения владельца 2026-12-03 (ответ на вопро
   - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/deal-records.test.ts packages/shared/src/filters/custom.test.ts packages/shared/src/filters/index.test.ts packages/shared/src/filters/relative.test.ts` exit 0 · mac - · eb6bb8cb7a6c6b7dd801c3f17f2e3dbad34777c7
   - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/deal-records.test.ts` exit 0 (14 тестов, после доработки 1) · mac - · 41412c956c87b5c01138cea33d98297d5da0c364
   - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/deal-records.test.ts apps/api/src/filters/related.test.ts apps/api/src/filters/custom-fields.test.ts apps/api/src/filters/lists.test.ts` exit 0 (73 теста; узкий раунд — URL сторінки только при контакте в охвате) · mac - · e853b09bbc19e26b8c1e8141d4f0d3166e3ee5cd
+  - evidence: review pass · PR #159 · - - · 6bbbceb5b049836e585743249920a7174b1c9363
 - [ ] Тест изоляции: условие по контакту, организации и регистрациям не видит строк другого проекта.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/deal-records.test.ts packages/shared/src/filters/custom.test.ts packages/shared/src/filters/index.test.ts packages/shared/src/filters/relative.test.ts` exit 0 · mac - · eb6bb8cb7a6c6b7dd801c3f17f2e3dbad34777c7
   - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/deal-records.test.ts` exit 0 (14 тестов, после доработки 1) · mac - · 41412c956c87b5c01138cea33d98297d5da0c364
+  - evidence: review pass · PR #159 · - - · 6bbbceb5b049836e585743249920a7174b1c9363
 - [ ] Тест красный на мутанте: если скрытое пользовательское поле контакта применяется, тест скрытого поля падает (проверено один раз, результат в «Результат»).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/deal-records.test.ts -t "скрытой группы"` exit 1 на мутанте loadFilterCatalog (скрытая группа контакта в каталоге), exit 0 после возврата · mac - · eb6bb8cb7a6c6b7dd801c3f17f2e3dbad34777c7
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47314790401 · ci - · 6bbbceb5b049836e585743249920a7174b1c9363
 
 Проверка: линза безопасности (`security`) — скрытые от роли поля связанных записей, охват контактов.
 
