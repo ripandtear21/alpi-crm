@@ -36,6 +36,12 @@
 // Статус по умолчанию: без условия на `status` списки и канбан сделок показывают открытые;
 // условие на `status` в фильтре (mentionsField(filter, 'status')) снимает это умолчание — так же,
 // как условие на архив снимает скрытие архивных (применяет тикет crm-filters/05).
+//
+// История этапов (тикет crm-filters/15): оператор этапа `was` («був») — сделка когда-либо стояла
+// на одном из этапов, в том числе сейчас; поле `stageEntered` («увійшов на етап») — значение
+// `{ stage, at? }`: `eq` / `neq` без `at` — входила / не входила на этап, с `at` и `lt|lte|gt|gte`
+// — по времени последнего входа на этот этап, как у поля-даты (`at` — момент ISO или
+// относительная дата). История — таблица deal_stage_entry (migrations/0043_deal_stage_entry.ts).
 
 import { TASK_PRIORITIES, TASK_RESULTS } from '../tasks/index.ts'
 import {
@@ -69,9 +75,18 @@ export type FilterEntity = (typeof FILTER_ENTITIES)[number]
  *   своего часового пояса); `eq` / `neq` — в этот день / не в этот день: сутки от этого момента;
  *   или относительная дата (relative.ts) — считается в часовом поясе проекта;
  * - text — текст без учёта регистра;
- * - boolean — да / нет.
+ * - boolean — да / нет;
+ * - stage_entry — вход на этап («увійшов на етап»): значение StageEntryValue.
  */
-export type FilterFieldType = 'id' | 'user' | 'enum' | 'number' | 'date' | 'text' | 'boolean'
+export type FilterFieldType =
+  | 'id'
+  | 'user'
+  | 'enum'
+  | 'number'
+  | 'date'
+  | 'text'
+  | 'boolean'
+  | 'stage_entry'
 
 export interface FilterFieldSpec {
   type: FilterFieldType
@@ -108,6 +123,11 @@ export const FILTER_OPERATORS = [
   'in_team',
   /** Этап — первый по позиции среди не удалённых этапов своей воронки; без значения. */
   'first_in_pipeline',
+  /**
+   * Этап «був»: сделка когда-либо стояла на одном из этапов (в том числе сейчас); значение —
+   * id этапа или список id (тикет crm-filters/15).
+   */
+  'was',
 ] as const
 export type FilterOperator = (typeof FILTER_OPERATORS)[number]
 
@@ -126,6 +146,7 @@ const OPERATORS_BY_TYPE: Record<FilterFieldType, readonly FilterOperator[]> = {
   date: ['eq', 'neq', 'lt', 'lte', 'gt', 'gte'],
   text: ['eq', 'neq', 'contains', 'not_contains', 'starts_with', 'not_starts_with'],
   boolean: ['eq'],
+  stage_entry: ['eq', 'neq', 'lt', 'lte', 'gt', 'gte'],
 }
 
 /** Операторы поля: по типу и свои, у пустого поля — ещё «пусто» и «не пусто». */
@@ -179,7 +200,12 @@ function prefixed<P extends string, F extends Record<string, FilterFieldSpec>>(
 export const FILTER_FIELDS = {
   deals: {
     pipeline: { type: 'id' },
-    stage: { type: 'id', extra: ['first_in_pipeline'] },
+    stage: { type: 'id', extra: ['first_in_pipeline', 'was'] },
+    /**
+     * «Увійшов на етап» (тикет crm-filters/15): `{ stage, at? }` — входила ли сделка на этап и
+     * когда последний раз (StageEntryValue).
+     */
+    stageEntered: { type: 'stage_entry' },
     /** Условие на статус снимает умолчание «только открытые» (см. начало файла). */
     status: { type: 'enum', values: ['open', 'won', 'lost'] },
     /**
@@ -273,6 +299,16 @@ export const FILTER_FIELDS = {
 
 export type FilterField<E extends FilterEntity> = keyof (typeof FILTER_FIELDS)[E] & string
 
+/**
+ * Значение «увійшов на етап»: этап и, у сравнений по времени, момент ISO или относительная дата.
+ * `eq` / `neq` без `at` — входила / не входила на этап; с `at` — последний вход в этот день
+ * (период) / не в него, как «є» и «не є» у даты; `lt|lte|gt|gte` — `at` обязателен.
+ */
+export interface StageEntryValue {
+  stage: string
+  at?: string | RelativeDate
+}
+
 export type FilterValue =
   | string
   | number
@@ -280,6 +316,7 @@ export type FilterValue =
   | readonly string[]
   | readonly number[]
   | RelativeDate
+  | StageEntryValue
 
 export interface FilterCondition {
   field: string
@@ -358,7 +395,72 @@ function readScalar(spec: FilterFieldSpec, value: unknown): string | number | bo
     }
     case 'boolean':
       return typeof value === 'boolean' ? value : null
+    case 'stage_entry':
+      // Значение — объект StageEntryValue, его читает readStageEntry.
+      return null
   }
+}
+
+type ValueRead<T> = { ok: true; value: T } | { ok: false; path: string; message: string }
+
+/** Значение оператора `was`: id этапа или непустой список id (без повторов, в нижнем регистре). */
+function readStageList(value: unknown): ValueRead<string | string[]> {
+  const id = { type: 'id' } as const
+  if (!Array.isArray(value)) {
+    const one = readScalar(id, value)
+    return typeof one === 'string'
+      ? { ok: true, value: one }
+      : { ok: false, path: '', message: 'ожидается id этапа или список id' }
+  }
+  if (value.length === 0 || value.length > FILTER_LIMITS.listValues) {
+    return { ok: false, path: '', message: 'ожидается непустой список этапов' }
+  }
+  const read: string[] = []
+  for (const item of value) {
+    const one = readScalar(id, item)
+    if (typeof one !== 'string') return { ok: false, path: '', message: 'значение не той формы' }
+    read.push(one)
+  }
+  return { ok: true, value: [...new Set(read)] }
+}
+
+/**
+ * Значение «увійшов на етап» с оператором `op`: `{ stage, at? }`; `at` — момент ISO или
+ * относительная дата (без «час неактивності»), обязателен у `lt|lte|gt|gte`. `path` ошибки — от
+ * значения условия.
+ */
+function readStageEntry(
+  entity: FilterEntity,
+  op: FilterOperator,
+  value: unknown,
+): ValueRead<StageEntryValue> {
+  if (!isPlainObject(value)) return { ok: false, path: '', message: 'ожидается { stage, at }' }
+  for (const key of Object.keys(value)) {
+    if (key !== 'stage' && key !== 'at') {
+      return { ok: false, path: `.${key}`, message: 'неизвестное поле значения' }
+    }
+  }
+  const stage = readScalar({ type: 'id' }, value.stage)
+  if (typeof stage !== 'string') return { ok: false, path: '.stage', message: 'ожидается id этапа' }
+  const { at } = value
+  if (at === undefined) {
+    return op === 'eq' || op === 'neq'
+      ? { ok: true, value: { stage } }
+      : { ok: false, path: '.at', message: 'у сравнения по времени нужно время входа' }
+  }
+  if (isPlainObject(at)) {
+    const relative = readRelativeDate(entity, op, at)
+    if (!relative.ok) return { ok: false, path: `.at${relative.path}`, message: relative.message }
+    // «Час неактивності» — срок текущего этапа сделки, ко входу на этап он не относится.
+    if (relative.value.relative === 'rotting') {
+      return { ok: false, path: '.at.relative', message: '«час неактивності» — не у входа на этап' }
+    }
+    return { ok: true, value: { stage, at: relative.value } }
+  }
+  const moment = readScalar({ type: 'date' }, at)
+  return typeof moment === 'string'
+    ? { ok: true, value: { stage, at: moment } }
+    : { ok: false, path: '.at', message: 'ожидается дата и время ISO или относительная дата' }
 }
 
 /**
@@ -462,6 +564,16 @@ export function parseFilter(
       return typeof team === 'string'
         ? { field, op: operator, value: team }
         : fail(`${path}.value`, 'ожидается id команды')
+    }
+    if (operator === 'was') {
+      const stages = readStageList(value.value)
+      if (!stages.ok) return fail(`${path}.value${stages.path}`, stages.message)
+      return { field, op: operator, value: stages.value }
+    }
+    if (spec.type === 'stage_entry') {
+      const entry = readStageEntry(entity, operator, value.value)
+      if (!entry.ok) return fail(`${path}.value${entry.path}`, entry.message)
+      return { field, op: operator, value: entry.value }
     }
     if (operator === 'in' || operator === 'not_in') {
       const list = value.value

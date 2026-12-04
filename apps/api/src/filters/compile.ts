@@ -20,6 +20,7 @@ import {
   type RelatedCustomRecord,
   type RelativeDate,
   relativeDayRange,
+  type StageEntryValue,
 } from '@alpi/shared'
 import { expressionBuilder, type Kysely, type RawBuilder, type SqlBool, sql } from 'kysely'
 import { contactScopePredicate } from '../contacts/scope.ts'
@@ -79,7 +80,7 @@ const CAST_ARRAY: Record<Cast, (values: readonly unknown[]) => RawBuilder<unknow
  * строкам (relatedExists); `inTaskScope` — только по задачам в охвате чтения задач того, кто
  * смотрит (taskScopeSql); `inContactScope` — только по регистрациям, чей контакт в охвате чтения
  * контактов того, кто смотрит (registrationContactScopeSql). `lines` — своё условие целиком
- * (товар сделки).
+ * (товар сделки, вход на этап).
  */
 type FieldSql =
   | {
@@ -92,7 +93,7 @@ type FieldSql =
     }
   | { computed: (viewer: FilterViewer) => RawBuilder<unknown>; cast: Cast; via?: Related }
   | { truthy: RawBuilder<SqlBool>; via?: Related }
-  | { lines: (condition: FilterCondition) => RawBuilder<SqlBool> }
+  | { lines: (condition: FilterCondition, viewer: FilterViewer) => RawBuilder<SqlBool> }
 
 const ref = (column: string) => sql.ref(column)
 
@@ -204,11 +205,50 @@ function productCondition(condition: FilterCondition): RawBuilder<SqlBool> {
   }
 }
 
+// ---- История этапов сделки (тикет crm-filters/15) ---------------------------------------------
+//
+// Строки deal_stage_entry (migrations/0043_deal_stage_entry.ts): вход сделки на этап и его
+// время. Строки чужого проекта отсекают и row-level security, и равенство project_id со сделкой.
+
+// Текущий этап в истории есть всегда: строку пишет триггер при создании сделки и при смене этапа,
+// а сделки до миграции получили её заполнением прошлого.
+
+/** Входы сделки `deal` на этапы `stages` (uuid[]): `from … where …`; e — строка истории. */
+const stageEntries = (stages: RawBuilder<unknown>) => sql`from deal_stage_entry e
+  where e.project_id = deal.project_id and e.deal_id = deal.id and e.stage_id = any(${stages})`
+
+/** Этап «був»: сделка стояла на одном из этапов `condition.value` (сейчас или раньше). */
+function stageWasCondition(condition: FilterCondition): RawBuilder<SqlBool> {
+  const listed = Array.isArray(condition.value) ? condition.value : [condition.value]
+  return sql<SqlBool>`exists (select 1 ${stageEntries(CAST_ARRAY.uuid(listed))})`
+}
+
+/**
+ * «Увійшов на етап» (значение StageEntryValue, parseFilter): без времени — входила / не входила на
+ * этап; со временем — время последнего входа на этот этап, как поле-дата (`dateCondition`). Не
+ * входила — времени нет: «не є» верно, сравнения ложны.
+ */
+function stageEnteredCondition(
+  condition: FilterCondition,
+  viewer: FilterViewer,
+): RawBuilder<SqlBool> {
+  const { stage, at } = condition.value as StageEntryValue
+  const entries = stageEntries(CAST_ARRAY.uuid([stage]))
+  if (at === undefined) {
+    const entered = sql<SqlBool>`exists (select 1 ${entries})`
+    return condition.op === 'neq' ? sql<SqlBool>`(not ${entered})` : entered
+  }
+  // Последний вход — первая строка индекса deal_stage_entry_idx (… entered_at desc).
+  const last = sql`(select max(e.entered_at) ${entries})`
+  return dateCondition('deals', last, condition.op, at, viewer)
+}
+
 /** Белый список полей: поле формата → столбец таблицы списка. */
 const FIELD_SQL: { [E in FilterEntity]: Record<string, FieldSql> } = {
   deals: {
     pipeline: { column: ref('deal.pipeline_id'), cast: 'uuid' },
     stage: { column: ref('deal.stage_id'), cast: 'uuid' },
+    stageEntered: { lines: stageEnteredCondition },
     status: { column: ref('deal.status'), cast: 'text' },
     owner: { column: ref('deal.owner_id'), cast: 'text', user: true },
     createdBy: { column: ref('deal.created_by'), cast: 'text', user: true },
@@ -381,6 +421,38 @@ function relativeDateCondition(
   return rangeCondition(column, op, midnight(start), midnight(end))
 }
 
+/**
+ * Условие по системному полю-дате `column`: момент ISO или относительная дата. «Є» с моментом —
+ * сутки от него (клиент шлёт полночь дня), «не є» — вне их или пусто; сравнения — с моментом.
+ */
+function dateCondition(
+  entity: FilterEntity,
+  column: RawBuilder<unknown>,
+  op: FilterOperator,
+  value: string | RelativeDate,
+  viewer: FilterViewer,
+): RawBuilder<SqlBool> {
+  if (isRelativeDate(value)) return relativeDateCondition(entity, column, op, value, viewer)
+  const at = CAST.timestamptz(value)
+  switch (op) {
+    case 'eq':
+    case 'neq': {
+      const inDay = sql<SqlBool>`(${column} >= ${at} and ${column} < ${at} + interval '1 day')`
+      return op === 'eq' ? inDay : sql<SqlBool>`(${column} is null or not ${inDay})`
+    }
+    case 'lt':
+      return sql<SqlBool>`(${column} < ${at})`
+    case 'lte':
+      return sql<SqlBool>`(${column} <= ${at})`
+    case 'gt':
+      return sql<SqlBool>`(${column} > ${at})`
+    case 'gte':
+      return sql<SqlBool>`(${column} >= ${at})`
+    default:
+      throw new Error(`оператор ${op} у даты`)
+  }
+}
+
 /** Таблица списка в запросе. */
 const RECORD_TABLE: Record<FilterEntity, RecordTable> = {
   deals: 'deal',
@@ -491,7 +563,7 @@ function compileCondition(
   // parseFilter пропускает только поля из FILTER_FIELDS; расхождение каталога и этой таблицы —
   // ошибка кода, а не запроса.
   if (!field) throw new Error(`поле фильтра ${entity}.${condition.field} не описано в SQL`)
-  if ('lines' in field) return field.lines(condition)
+  if ('lines' in field) return field.lines(condition, viewer)
   // Условие по строке связанной записи с охватом того, кто смотрит: строка вне охвата не отвечает
   // ни одним оператором — как будто её нет.
   const inScope = (own: RawBuilder<SqlBool>): RawBuilder<SqlBool> => {
@@ -538,14 +610,18 @@ function fieldCondition(
   const value = me(condition.value)
   const list = Array.isArray(condition.value) ? condition.value.map(me) : []
   const table = RECORD_TABLE[entity]
-  if (spec?.type === 'date' && isRelativeDate(condition.value)) {
-    return relativeDateCondition(entity, column, condition.op, condition.value, viewer)
-  }
-  if (spec?.type === 'date' && (condition.op === 'eq' || condition.op === 'neq')) {
-    // «Є» — сутки от присланного момента (клиент шлёт полночь дня).
-    const from = CAST.timestamptz(value)
-    const inDay = sql<SqlBool>`(${column} >= ${from} and ${column} < ${from} + interval '1 day')`
-    return condition.op === 'eq' ? inDay : sql<SqlBool>`(${column} is null or not ${inDay})`
+  // Относительная дата и «є» / «не є» — сутки или период; остальные сравнения — ниже.
+  if (
+    spec?.type === 'date' &&
+    (isRelativeDate(condition.value) || condition.op === 'eq' || condition.op === 'neq')
+  ) {
+    return dateCondition(
+      entity,
+      column,
+      condition.op,
+      condition.value as string | RelativeDate,
+      viewer,
+    )
   }
   switch (condition.op) {
     case 'eq':
@@ -576,6 +652,9 @@ function fieldCondition(
         order by s.position, s.id
         limit 1
       ))`
+    case 'was':
+      // Только у этапа сделки (FILTER_FIELDS.deals.stage).
+      return stageWasCondition(condition)
     case 'empty':
       return sql<SqlBool>`(${column} is null)`
     case 'not_empty':
