@@ -21,7 +21,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { fakeFilter } from '../../../components/filter-menu/fake-filter-menu-api.ts'
 import { createI18n } from '../../../i18n/index.ts'
 import { FilterEditor, type FilterOptions, type SaveFilterRequest } from './filter-editor.tsx'
-import { dealFilterOptions } from './filter-options.ts'
+import { dealFilterOptions, relatedFilterOptions } from './filter-options.ts'
 
 // Редактор условий меню «Фільтр» (тикет crm-filters/07, пункт 4): каждый оператор по типам
 // полей и каждая относительная дата собираются в дерево, которое принимает parseFilter; поля
@@ -135,6 +135,7 @@ const CUSTOM: FieldDefinitionSummary[] = [
 function renderEditor({
   entity = 'deals',
   value = { and: [] },
+  options = OPTIONS,
   saved,
   visibilities,
   onSave,
@@ -142,6 +143,7 @@ function renderEditor({
 }: {
   entity?: FilterEntity
   value?: FilterGroup
+  options?: FilterOptions
   saved?: SavedFilterResponse
   visibilities?: readonly SavedFilterVisibility[]
   onSave?: (request: SaveFilterRequest) => Promise<void>
@@ -154,7 +156,7 @@ function renderEditor({
         entity={entity}
         open
         value={value}
-        options={OPTIONS}
+        options={options}
         customFields={entity === 'deals' ? CUSTOM : []}
         onApply={onApply}
         onClose={() => {}}
@@ -192,12 +194,15 @@ function offeredOps(row: HTMLElement): string[] {
   return Array.from(control.options, (option) => option.value)
 }
 
-function applied(onApply: ReturnType<typeof renderEditor>['onApply']): FilterCondition[] {
+function applied(
+  onApply: ReturnType<typeof renderEditor>['onApply'],
+  entity: FilterEntity = 'deals',
+): FilterCondition[] {
   fireEvent.click(within(panel()).getByRole('button', { name: 'Застосувати' }))
   expect(within(panel()).queryByText('Заповніть значення в усіх умовах.')).toBeNull()
   expect(onApply).toHaveBeenCalledOnce()
   const tree = onApply.mock.calls[0]?.[0] as FilterGroup
-  const parsed = parseFilter('deals', tree, CUSTOM)
+  const parsed = parseFilter(entity, tree, entity === 'deals' ? CUSTOM : [])
   expect(parsed).toMatchObject({ ok: true })
   return groupParts(tree).items as FilterCondition[]
 }
@@ -596,6 +601,122 @@ describe('редактор условий: поля связанных запи�
       'ALPI — Новий лід',
       'ALPI — Дзвінок',
       'Допродаж — Пропозиція',
+    ])
+  })
+})
+
+describe('редактор условий: связанные записи контактов и организаций (crm-filters/22)', {
+  timeout: 30_000,
+}, () => {
+  const related = (): FilterOptions =>
+    relatedFilterOptions(
+      PIPELINES,
+      [
+        { id: 'user-1', name: 'Власник' },
+        { id: 'user-2', name: 'Остап Тестовий' },
+      ],
+      {
+        teams: [{ id: TEAM, name: 'Франч' }],
+        products: [{ id: PRODUCT, name: 'Курс англійської' }],
+        taskTypes: [{ id: TASK_TYPE, name: 'Дзвінок' }],
+      },
+    )
+
+  function groupsOf(row: HTMLElement): string[] {
+    return Array.from(
+      (within(row).getByLabelText('Поле') as HTMLSelectElement).querySelectorAll('optgroup'),
+      (group) => group.label,
+    )
+  }
+
+  function optionLabel(row: HTMLElement, value: string): string | null | undefined {
+    const control = within(row).getByLabelText('Поле') as HTMLSelectElement
+    return Array.from(control.options).find((option) => option.value === value)?.textContent
+  }
+
+  function build(steps: [string, FilterOperator, Fill | null][]) {
+    for (const [field, op, fill] of steps) {
+      const row = addRow()
+      select(row, 'Поле', field)
+      select(row, 'Умова', op)
+      fill?.(rows().at(-1) as HTMLElement, op)
+    }
+  }
+
+  it('у контактов — группы «Людина», «Організація», «Угода», «Задача», «Товар»', () => {
+    renderEditor({ entity: 'contacts', options: related() })
+    const row = addRow()
+    expect(groupsOf(row)).toEqual(['Людина', 'Організація', 'Угода', 'Задача', 'Товар'])
+    expect(optionLabel(row, 'deal.stage')).toBe('Угода: Етап')
+    expect(optionLabel(row, 'task.type')).toBe('Задача: Тип задачі')
+    expect(optionLabel(row, 'product')).toBe('Товар')
+    expect(optionLabel(row, 'organization.name')).toBe('Організація: Назва')
+  })
+
+  it('у организаций — группы «Організація», «Людина», «Угода», «Задача», «Товар»', () => {
+    renderEditor({ entity: 'organizations', options: related() })
+    const row = addRow()
+    expect(groupsOf(row)).toEqual(['Організація', 'Людина', 'Угода', 'Задача', 'Товар'])
+    expect(optionLabel(row, 'contact.language')).toBe('Людина: Мова')
+    expect(optionLabel(row, 'deal.status')).toBe('Угода: Статус')
+  })
+
+  it('поля «Угода», «Задача», «Товар», «Організація» у контактов собираются в дерево parseFilter', () => {
+    const { onApply } = renderEditor({ entity: 'contacts', options: related() })
+    build([
+      ['deal.stage', 'eq', (row) => select(row, 'Значення', STAGE_NEW)],
+      ['deal.stage', 'was', (row) => select(row, 'Значення', [STAGE_CALL])],
+      ['deal.status', 'eq', (row) => select(row, 'Значення', 'won')],
+      ['deal.amount', 'gt', (row) => select(row, 'Значення', '1000')],
+      ['deal.owner', 'eq', (row) => select(row, 'Значення', 'user-2')],
+      [
+        'deal.stageEntered',
+        'eq',
+        (row) => {
+          select(row, 'Етап', STAGE_NEW)
+          select(row, 'Період', 'any')
+        },
+      ],
+      ['deal.updatedAt', 'lt', (row) => select(row, 'Період', 'moment:rotting')],
+      ['task.type', 'eq', (row) => select(row, 'Значення', TASK_TYPE)],
+      ['task.done', 'eq', (row) => select(row, 'Значення', 'true')],
+      ['product', 'in', (row) => select(row, 'Значення', [PRODUCT])],
+      ['product.name', 'contains', (row) => select(row, 'Значення', 'курс')],
+      ['organization.name', 'starts_with', (row) => select(row, 'Значення', 'Альфа')],
+    ])
+    expect(applied(onApply, 'contacts')).toEqual([
+      { field: 'deal.stage', op: 'eq', value: STAGE_NEW },
+      { field: 'deal.stage', op: 'was', value: [STAGE_CALL] },
+      { field: 'deal.status', op: 'eq', value: 'won' },
+      { field: 'deal.amount', op: 'gt', value: 1000 },
+      { field: 'deal.owner', op: 'eq', value: 'user-2' },
+      { field: 'deal.stageEntered', op: 'eq', value: { stage: STAGE_NEW } },
+      { field: 'deal.updatedAt', op: 'lt', value: { relative: 'rotting' } },
+      { field: 'task.type', op: 'eq', value: TASK_TYPE },
+      { field: 'task.done', op: 'eq', value: true },
+      { field: 'product', op: 'in', value: [PRODUCT] },
+      { field: 'product.name', op: 'contains', value: 'курс' },
+      { field: 'organization.name', op: 'starts_with', value: 'Альфа' },
+    ])
+  })
+
+  it('поля «Людина», «Угода», «Задача», «Товар» у организаций собираются в дерево parseFilter', () => {
+    const { onApply } = renderEditor({ entity: 'organizations', options: related() })
+    build([
+      ['contact.language', 'eq', (row) => select(row, 'Значення', 'uk')],
+      ['deal.status', 'eq', (row) => select(row, 'Значення', 'won')],
+      ['deal.wonAt', 'empty', null],
+      ['task.done', 'eq', (row) => select(row, 'Значення', 'true')],
+      ['task.owner', 'eq', (row) => select(row, 'Значення', 'me')],
+      ['product', 'eq', (row) => select(row, 'Значення', PRODUCT)],
+    ])
+    expect(applied(onApply, 'organizations')).toEqual([
+      { field: 'contact.language', op: 'eq', value: 'uk' },
+      { field: 'deal.status', op: 'eq', value: 'won' },
+      { field: 'deal.wonAt', op: 'empty' },
+      { field: 'task.done', op: 'eq', value: true },
+      { field: 'task.owner', op: 'eq', value: 'me' },
+      { field: 'product', op: 'eq', value: PRODUCT },
     ])
   })
 })

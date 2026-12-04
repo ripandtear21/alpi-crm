@@ -79,6 +79,20 @@ export function nextTaskFilter(labels: {
   }
 }
 
+/**
+ * Варианты значений полей связанных записей фильтров контактов и организаций (тикет
+ * crm-filters/22): поля сделок `deal.*` (воронки, этапы, люди), задач `task.*`, товар `product`,
+ * люди у полей-пользователей организации и людей; этапы — и у «Угода: етап — був» и «Угода:
+ * увійшов на етап».
+ */
+export function relatedFilterOptions(
+  _pipelines: readonly PipelineSummary[],
+  _owners: readonly { id: string; name: string }[],
+  _directories: DealFilterDirectories = {},
+): FilterOptions {
+  throw new Error('not implemented: crm-filters/22')
+}
+
 /** Только ответственные/авторы — для контактов и организаций. */
 export function creatorFilterOptions(
   owners: readonly { id: string; name: string }[],

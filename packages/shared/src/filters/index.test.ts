@@ -30,79 +30,100 @@ const USER_OPS = [...ID_OPS, 'in_team', 'empty', 'not_empty'] as const
 const NUMBER_OPS = ['eq', 'neq', 'lt', 'lte', 'gt', 'gte'] as const
 const EMPTY = ['empty', 'not_empty'] as const
 
+/** Таблица spec.md по полям фильтра сделок: какие операторы принимает каждое системное поле. */
+const DEALS_EXPECTED: Record<string, readonly FilterOperator[]> = {
+  pipeline: ID_OPS,
+  // «Був» — история этапов (crm-filters/15).
+  stage: [...ID_OPS, 'first_in_pipeline', 'was'],
+  // «Увійшов на етап»: «є» / «не є» и сравнения по времени входа, как у даты.
+  stageEntered: DATE_OPS,
+  status: ID_OPS,
+  owner: USER_OPS,
+  createdBy: USER_OPS,
+  amount: NUMBER_OPS,
+  currency: ID_OPS,
+  // У названия сделки нет «пусто»: оно обязательно.
+  title: TEXT_OPS,
+  organization: [...ID_OPS, ...EMPTY],
+  contact: ID_OPS,
+  createdAt: DATE_OPS,
+  updatedAt: DATE_OPS,
+  stageChangedAt: DATE_OPS,
+  wonAt: [...DATE_OPS, ...EMPTY],
+  lostAt: [...DATE_OPS, ...EMPTY],
+  expectedCloseDate: [...DATE_OPS, ...EMPTY],
+  archivedAt: [...DATE_OPS, ...EMPTY],
+  lostReason: [...ID_OPS, ...EMPTY],
+  archived: ['eq'],
+  nextTask: ID_OPS,
+  // Задачи и товары сделки (crm-filters/03).
+  nextTaskDate: [...DATE_OPS, ...EMPTY],
+  lastTaskDate: [...DATE_OPS, ...EMPTY],
+  taskCount: NUMBER_OPS,
+  doneTaskCount: NUMBER_OPS,
+  openTaskCount: NUMBER_OPS,
+  'task.type': ID_OPS,
+  'task.subject': TEXT_OPS,
+  // Ответственный у задачи обязателен: «пусто» нет.
+  'task.owner': [...ID_OPS, 'in_team'],
+  'task.startDate': DATE_OPS,
+  'task.endDate': DATE_OPS,
+  'task.priority': [...ID_OPS, ...EMPTY],
+  'task.done': ['eq', 'neq'],
+  'task.doneAt': [...DATE_OPS, ...EMPTY],
+  'task.result': [...ID_OPS, ...EMPTY],
+  'task.createdBy': USER_OPS,
+  'task.createdAt': DATE_OPS,
+  // Товар сделки — связь (spec.md): «є серед», «немає серед», «без товарів».
+  product: [...ID_OPS, ...EMPTY],
+  'product.name': TEXT_OPS,
+  'product.quantity': NUMBER_OPS,
+  'product.price': NUMBER_OPS,
+  'product.createdAt': DATE_OPS,
+  // Основной контакт и организация сделки (crm-filters/16): операторы — как у их списков.
+  'contact.name': TEXT_OPS,
+  'contact.language': [...ID_OPS, ...EMPTY],
+  'contact.organization': [...ID_OPS, ...EMPTY],
+  'contact.possibleDuplicate': ['eq', 'neq'],
+  'contact.createdBy': USER_OPS,
+  'contact.createdAt': DATE_OPS,
+  'contact.updatedAt': DATE_OPS,
+  'organization.name': TEXT_OPS,
+  'organization.address': [...TEXT_OPS, ...EMPTY],
+  'organization.website': [...TEXT_OPS, ...EMPTY],
+  'organization.createdBy': USER_OPS,
+  'organization.createdAt': DATE_OPS,
+  'organization.updatedAt': DATE_OPS,
+  // Регистрации сделки: «порожньо» — ни у одной регистрации нет значения.
+  'registration.registeredAt': [...DATE_OPS, ...EMPTY],
+  'registration.form': [...TEXT_OPS, ...EMPTY],
+  'registration.pageUrl': [...TEXT_OPS, ...EMPTY],
+  'registration.utmSource': [...TEXT_OPS, ...EMPTY],
+  'registration.utmMedium': [...TEXT_OPS, ...EMPTY],
+  'registration.utmCampaign': [...TEXT_OPS, ...EMPTY],
+}
+
+/** Строки таблицы сделок, чьё поле начинается с `prefix` (`task.`, `product`…): те же операторы. */
+function prefixedOps(prefix: string): Record<string, readonly FilterOperator[]> {
+  return Object.fromEntries(
+    Object.entries(DEALS_EXPECTED).filter(([field]) => field.startsWith(prefix)),
+  )
+}
+
+/** Поля самой сделки под `deal.` — без условий по её задачам и товарам (crm-filters/22). */
+function dealRecordOps(): Record<string, readonly FilterOperator[]> {
+  const taskOrProduct =
+    /^(nextTask|nextTaskDate|lastTaskDate|taskCount|doneTaskCount|openTaskCount|product)$/
+  return Object.fromEntries(
+    Object.entries(DEALS_EXPECTED)
+      .filter(([field]) => !field.includes('.') && !taskOrProduct.test(field))
+      .map(([field, ops]) => [`deal.${field}`, ops]),
+  )
+}
+
 /** Таблица spec.md по полям: какие операторы принимает каждое системное поле. */
 const EXPECTED: { [E in FilterEntity]: Record<string, readonly FilterOperator[]> } = {
-  deals: {
-    pipeline: ID_OPS,
-    // «Був» — история этапов (crm-filters/15).
-    stage: [...ID_OPS, 'first_in_pipeline', 'was'],
-    // «Увійшов на етап»: «є» / «не є» и сравнения по времени входа, как у даты.
-    stageEntered: DATE_OPS,
-    status: ID_OPS,
-    owner: USER_OPS,
-    createdBy: USER_OPS,
-    amount: NUMBER_OPS,
-    currency: ID_OPS,
-    // У названия сделки нет «пусто»: оно обязательно.
-    title: TEXT_OPS,
-    organization: [...ID_OPS, ...EMPTY],
-    contact: ID_OPS,
-    createdAt: DATE_OPS,
-    updatedAt: DATE_OPS,
-    stageChangedAt: DATE_OPS,
-    wonAt: [...DATE_OPS, ...EMPTY],
-    lostAt: [...DATE_OPS, ...EMPTY],
-    expectedCloseDate: [...DATE_OPS, ...EMPTY],
-    archivedAt: [...DATE_OPS, ...EMPTY],
-    lostReason: [...ID_OPS, ...EMPTY],
-    archived: ['eq'],
-    nextTask: ID_OPS,
-    // Задачи и товары сделки (crm-filters/03).
-    nextTaskDate: [...DATE_OPS, ...EMPTY],
-    lastTaskDate: [...DATE_OPS, ...EMPTY],
-    taskCount: NUMBER_OPS,
-    doneTaskCount: NUMBER_OPS,
-    openTaskCount: NUMBER_OPS,
-    'task.type': ID_OPS,
-    'task.subject': TEXT_OPS,
-    // Ответственный у задачи обязателен: «пусто» нет.
-    'task.owner': [...ID_OPS, 'in_team'],
-    'task.startDate': DATE_OPS,
-    'task.endDate': DATE_OPS,
-    'task.priority': [...ID_OPS, ...EMPTY],
-    'task.done': ['eq', 'neq'],
-    'task.doneAt': [...DATE_OPS, ...EMPTY],
-    'task.result': [...ID_OPS, ...EMPTY],
-    'task.createdBy': USER_OPS,
-    'task.createdAt': DATE_OPS,
-    // Товар сделки — связь (spec.md): «є серед», «немає серед», «без товарів».
-    product: [...ID_OPS, ...EMPTY],
-    'product.name': TEXT_OPS,
-    'product.quantity': NUMBER_OPS,
-    'product.price': NUMBER_OPS,
-    'product.createdAt': DATE_OPS,
-    // Основной контакт и организация сделки (crm-filters/16): операторы — как у их списков.
-    'contact.name': TEXT_OPS,
-    'contact.language': [...ID_OPS, ...EMPTY],
-    'contact.organization': [...ID_OPS, ...EMPTY],
-    'contact.possibleDuplicate': ['eq', 'neq'],
-    'contact.createdBy': USER_OPS,
-    'contact.createdAt': DATE_OPS,
-    'contact.updatedAt': DATE_OPS,
-    'organization.name': TEXT_OPS,
-    'organization.address': [...TEXT_OPS, ...EMPTY],
-    'organization.website': [...TEXT_OPS, ...EMPTY],
-    'organization.createdBy': USER_OPS,
-    'organization.createdAt': DATE_OPS,
-    'organization.updatedAt': DATE_OPS,
-    // Регистрации сделки: «порожньо» — ни у одной регистрации нет значения.
-    'registration.registeredAt': [...DATE_OPS, ...EMPTY],
-    'registration.form': [...TEXT_OPS, ...EMPTY],
-    'registration.pageUrl': [...TEXT_OPS, ...EMPTY],
-    'registration.utmSource': [...TEXT_OPS, ...EMPTY],
-    'registration.utmMedium': [...TEXT_OPS, ...EMPTY],
-    'registration.utmCampaign': [...TEXT_OPS, ...EMPTY],
-  },
+  deals: DEALS_EXPECTED,
   contacts: {
     name: TEXT_OPS,
     language: [...ID_OPS, ...EMPTY],
@@ -112,6 +133,11 @@ const EXPECTED: { [E in FilterEntity]: Record<string, readonly FilterOperator[]>
     createdBy: USER_OPS,
     createdAt: DATE_OPS,
     updatedAt: DATE_OPS,
+    // Связанные записи контакта (crm-filters/22): организация, сделки, задачи, товары сделок.
+    ...prefixedOps('organization.'),
+    ...dealRecordOps(),
+    ...prefixedOps('task.'),
+    ...prefixedOps('product'),
   },
   organizations: {
     name: TEXT_OPS,
@@ -120,6 +146,11 @@ const EXPECTED: { [E in FilterEntity]: Record<string, readonly FilterOperator[]>
     createdBy: USER_OPS,
     createdAt: DATE_OPS,
     updatedAt: DATE_OPS,
+    // Связанные записи организации (crm-filters/22): люди, сделки, задачи, товары сделок.
+    ...prefixedOps('contact.'),
+    ...dealRecordOps(),
+    ...prefixedOps('task.'),
+    ...prefixedOps('product'),
   },
 }
 
@@ -227,11 +258,11 @@ describe('операторы системных полей (таблица spec.
 })
 
 describe('задачи и товары сделки (crm-filters/03)', () => {
-  it('поля задачи и строки товара — только в фильтре сделок', () => {
+  it('сводные поля задач — только в фильтре сделок (задачи и товары контактов, организаций — тикет 22)', () => {
     for (const entity of ['contacts', 'organizations'] as const) {
-      for (const field of ['task.type', 'product', 'product.name', 'nextTaskDate', 'taskCount']) {
-        const value = field === 'product' ? [UUID] : field === 'taskCount' ? 1 : UUID
-        const op = field === 'product' ? 'in' : 'eq'
+      for (const field of ['nextTaskDate', 'taskCount', 'deal.nextTaskDate', 'deal.taskCount']) {
+        const value = field.endsWith('taskCount') ? 1 : '2026-11-01T00:00:00.000Z'
+        const op = 'eq'
         expect(
           parseFilter(entity, { and: [{ field, op, value }] }),
           `${entity}.${field}`,
