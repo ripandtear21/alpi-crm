@@ -1,7 +1,8 @@
 # Сортировка сделок как в Pipedrive: поля «Сортувати за» канбана, любая колонка списка, выбор канбана — за пользователем
 
 Type: task
-Status: claimed 2026-12-04T21:01Z
+Status: done 2026-12-04T22:57Z
+PR: #182
 Branch: crm-filters/24
 Blocked by: 08, 22
 Source: ответ владельца 2026-12-03 о сортировке канбана («как в Pipedrive: кнопка „Сортувати за: …“ и стрелка направления; варианты как в нашем Pipedrive …; выбор запоминается за пользователем; по умолчанию — „Створено“, как сейчас у нас; в списке сделок — сортировка по любой колонке, в т.ч. час виграшу і програшу»); .scratch/crm-filters/spec.md («Меню «Фільтр»» — канбан, ответ 13); docs/research/pipedrive-filters.md («Сортировка канбана»); после 22 — общий `packages/shared/src/filters/**`; после 08 — общий `apps/web/src/routes/deals/list/**`
@@ -27,14 +28,20 @@ Source: ответ владельца 2026-12-03 о сортировке кан�
 
 - [ ] Тест выдачи: сортировка по каждому полю п. 1 в обе стороны на embedded PostgreSQL; пустые значения в конце; страницы курсора при равных значениях без пропусков и повторов.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/sort.test.ts apps/api/src/filters/lists.test.ts apps/api/src/filters/custom-fields.test.ts` exit 0 · mac - · dd1c0230b86272e2fe9efab300c4e746f4a6c18f
+  - evidence: review pass · PR #182 · - - · 4b554385860d8ca25fe437a71885f445d1acc731
 - [ ] Тест списка: нажатие на заголовок любой колонки (в том числе «Час виграшу», «Час програшу», пользовательское поле) сортирует строки, повторное — в другую сторону.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/lists.test.tsx apps/web/src/routes/deals/list/custom-fields.test.tsx apps/web/src/routes/deals/list/list-menu.test.tsx` exit 0 · mac - · dd1c0230b86272e2fe9efab300c4e746f4a6c18f
+  - evidence: review pass · PR #182 · - - · 4b554385860d8ca25fe437a71885f445d1acc731
 - [ ] Тест настройки: сохранённая сортировка канбана возвращается тому же пользователю в том же проекте; другой пользователь и другой проект её не видят (тест изоляции RLS); без строки — «Створено», новые сверху.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/view-settings/view-settings.test.ts packages/db/src/project-isolation.test.ts packages/shared/src/filters/sort.test.ts` exit 0 · mac - · dd1c0230b86272e2fe9efab300c4e746f4a6c18f
+  - evidence: review pass · PR #182 · - - · 4b554385860d8ca25fe437a71885f445d1acc731
 - [ ] Мутант: убрать `id` из конца `ORDER BY` — тест страниц курсора красный (проверено один раз, результат в «Результат»).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/sort.test.ts` exit 1 на мутанте без deal.id в ORDER BY (4 из 5 красные), exit 0 после возврата · mac - · dd1c0230b86272e2fe9efab300c4e746f4a6c18f
+  - evidence: review pass · PR #182 · - - · 4b554385860d8ca25fe437a71885f445d1acc731
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47435438728 · ci - · 4b554385860d8ca25fe437a71885f445d1acc731
 - [ ] Задание CI зелёное на ветке (ссылка на запуск).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47435438728 · ci - · 4b554385860d8ca25fe437a71885f445d1acc731
 
 ## Результат
 

@@ -161,3 +161,18 @@ async function saveSettings(c: Ctx): Promise<Result<ViewSettings>> {
 3. Как сделка с контактом вне охвата смотрящего встанет при сортировке по контакту?
    - Ответ: как пустая — в конце при обоих направлениях: подзапрос имени с условием охвата вернёт NULL.
    - Строки: `apps/api/src/deals/board.ts:439-441`
+
+## 9. Что нашёл review и что осталось
+
+> VERIFIED
+> Consider: [low] apps/api/src/notes/migration.test.ts:93, trash/migration.test.ts:40, history/undo/migration.test.ts:38, task-types/task-types.test.ts:373, deals/updated-at-touch.test.ts:434 — после migrationsAfter нет явной проверки expect(fromMigration[0]).toBe(MIGRATION)
+> Noted: [low] вне диффа — сортировка текста побайтная (нет collation), «Ірина» выше «Анна»; фейк fake-lists-api.ts сортирует localeCompare по-украински и расходится с сервером на «І», «Є», «Ї»
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 125363
+> Не проверено: скорость сортировки по связанным именам и числам без индекса; спецификация дизайна не найдена; полные pnpm verify и pnpm e2e — только CI (зелёный).
+
+Code: `apps/api/src/notes/migration.test.ts:93-93` · key lines: 93
+
+```ts
+      (await migrationsAfter(db, '0033_note_file_trash')).map((name) => [name, 'Success']),
+```

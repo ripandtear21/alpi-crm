@@ -180,3 +180,17 @@ Code: `apps/web/src/components/filter-menu/filter-menu-api.ts:118-125` · key li
 3. Что покажет сохранённый фильтр «Задача виконана = так» без галочки «Показати виконані» и почему?
    - Ответ: выполненные задачи: с `filter_id` и без галочки экран не шлёт `done`, а у API с `filter_id` умолчания «только открытые» нет.
    - Строки: `apps/web/src/routes/tasks/tasks-screen-api.ts:107-108`
+
+## 10. Что нашёл review и что осталось
+
+> VERIFIED; debt: [low] со снятой «Показати виконані» сохранённый фильтр без условия по выполнению показывает и выполненные задачи (так требует .scratch/crm-filters/spec.md:186), интерфейс этого не объясняет
+> Noted: [low] .scratch/crm-filters/issues/18-tasks-list-filter-menu.md, «Done when» п. 6 — evidence ci-check допишет land
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 127285
+> Не проверено: полные pnpm test и pnpm e2e — только CI (зелёный); скриншоты не переснимались, доработка вид не меняет.
+
+Code: `.scratch/crm-filters/spec.md:186-186` · key lines: 186
+
+```md
+- **Выполненные задачи** в `/v1/tasks` (тикет 17; решение владельца 2026-12-04): без `filter_id` умолчание прежнее — `done=false`, только открытые. С `filter_id` умолчания нет: сохранённый фильтр работает как сохранён, фильтр по выполненным задачам находит их без `done`. Явный `done=…` того, кто спрашивает, применяется и с `filter_id`.
+```
