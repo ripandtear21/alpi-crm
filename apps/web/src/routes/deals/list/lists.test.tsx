@@ -121,7 +121,7 @@ describe('список сделок', () => {
       }),
     )
     // Счётчик списка сделок — «N угод» (тикет crm-filters/08).
-    expect(await screen.findByText('3 угоди')).toBeTruthy()
+    expect(await screen.findByText('3 угоди', { selector: '.list-count' })).toBeTruthy()
     expect(await titles()).toHaveLength(3)
 
     fireEvent.click(screen.getByRole('button', { name: /Сума/ }))
@@ -133,7 +133,7 @@ describe('список сделок', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Сума/ }))
     await waitFor(async () => expect(await titles()).toEqual(['Велика', 'Середня', 'Мала']))
-  })
+  }, 15_000)
 
   describe('строка итогов в гривнах (тикет crm-rates/02)', () => {
     const rows = () => [
@@ -283,7 +283,7 @@ describe('список сделок', () => {
     expect(api.calls.at(-1)?.value).toMatchObject({
       filter: { and: [{ field: 'status', op: 'eq', value: 'won' }] },
     })
-    expect(screen.getByText('1 угода')).toBeTruthy()
+    expect(screen.getByText('1 угода', { selector: '.list-count' })).toBeTruthy()
   })
 
   it('фильтр без значения не применяется: подсказка в панели', async () => {
@@ -652,7 +652,8 @@ describe('список сделок', () => {
     await waitFor(() =>
       expect(api.calls.at(-1)).toMatchObject({ method: 'page', value: { sort: 'nextTask:asc' } }),
     )
-  })
+    // Над таблицей теперь меню «Фільтр» и быстрые условия: в общем прогоне тест дольше 5 с.
+  }, 15_000)
 
   it('фильтр «Наступна задача: прострочена» уходит в запрос и сужает список', async () => {
     const api = await renderAt(

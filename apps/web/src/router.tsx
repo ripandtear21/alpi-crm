@@ -322,6 +322,18 @@ function menuParams(search: Record<string, unknown>): ListMenuSearch {
   }
 }
 
+/** Параметры канбана, которые сам канбан пока не пишет (тикет crm-filters/19 начнёт). */
+function keptKanbanParams(search: KanbanMenuSearch): KanbanMenuSearch {
+  const { filter_id, team, q, sort, closed } = search
+  return {
+    ...(filter_id === undefined ? {} : { filter_id }),
+    ...(team === undefined ? {} : { team }),
+    ...(q === undefined ? {} : { q }),
+    ...(sort === undefined ? {} : { sort }),
+    ...(closed === undefined ? {} : { closed }),
+  }
+}
+
 // Разделы левого меню; у кого ещё нет экрана — временная страница-заглушка.
 const dealsRoute = createRoute({
   getParentRoute: () => projectRoute,
@@ -346,7 +358,14 @@ const dealsRoute = createRoute({
         userId={session.user.id}
         queryClient={queryClient}
         search={search}
-        onSearchChange={(next) => void navigate({ search: next, replace: true })}
+        // Канбан до тикета crm-filters/19 пишет только воронку, фильтр и ответственного: выбор
+        // меню «Фільтр» из списка (тикет crm-filters/08), сортировка и «закрытые» сохраняются.
+        onSearchChange={(next) =>
+          void navigate({
+            search: (prev) => ({ ...keptKanbanParams(prev), ...next }),
+            replace: true,
+          })
+        }
       />
     )
   },

@@ -7,18 +7,34 @@ import {
   type FilterGroup,
   hasStandalone,
   LIST_COLUMNS,
+  type PipelineSummary,
   type ProjectAccess,
+  type SavedFilterResponse,
+  type SavedFilterVisibility,
   SORTABLE_COLUMNS,
 } from '@alpi/shared'
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ReactNode, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { FilterMenu } from '../../../components/filter-menu/filter-menu.tsx'
+import type { OwnerDirectory } from '../../../components/filter-menu/filter-menu-api.ts'
+import {
+  filterMenuKeys,
+  useSavedFilters,
+} from '../../../components/filter-menu/filter-menu-queries.ts'
+import { QuickConditions } from '../../../components/filter-menu/quick-conditions.tsx'
+import {
+  ALL_SELECTION,
+  allowedVisibilities,
+  type FilterSelection,
+} from '../../../components/filter-menu/selection.ts'
 import { projectQueryKey } from '../../../components/project-switcher/current-project.tsx'
 import { Button } from '../../../ui/button.tsx'
 import { Checkbox } from '../../../ui/checkbox.tsx'
 import { cx } from '../../../ui/cx.ts'
 import { Dialog } from '../../../ui/dialog.tsx'
 import { Notice, Skeleton } from '../../../ui/feedback.tsx'
+import { Select } from '../../../ui/field.tsx'
 import {
   customColumn,
   customColumnSortable,
@@ -27,16 +43,24 @@ import {
   formatCustomValue,
   liveFields,
 } from './custom-values.ts'
-import { conditionCount, FilterEditor, type FilterOptions } from './filter-editor.tsx'
+import {
+  conditionCount,
+  FilterEditor,
+  type FilterOptions,
+  type SaveFilterRequest,
+} from './filter-editor.tsx'
+import { bulkFilter, EMPTY_MENU_STATE, type ListMenuState, listScope } from './list-selection.ts'
 import { type ListRows, type ListScope, type ListsApi, ListsApiError } from './lists-api.ts'
 import './lists.css'
 
 // Список с колонками, сортировкой, курсорной подгрузкой и счётчиком (тикет crm-deals/12) —
-// общий для сделок, контактов и организаций. Фильтр — тот же формат, что у канбана; выбор
-// колонок запоминается у пользователя (в браузере, по пользователю и списку); сохранённые
-// фильтры — на сервере. На узком экране (375 px) таблица прокручивается по горизонтали.
+// общий для сделок, контактов и организаций. Над таблицей — меню «Фільтр» (тикет crm-filters/08):
+// пункт меню (все, сохранённый фильтр, владелец, команда) или незбережений фильтр из редактора,
+// у сделок — воронка, и строка быстрых условий «Додати умову» (list-selection.ts); сохранённые
+// фильтры — `/v1/filters`. Выбор колонок запоминается у пользователя (в браузере, по
+// пользователю и списку). На узком экране (375 px) таблица прокручивается по горизонтали.
 // Пользовательские поля (тикет crm-fields/07): колонки и сортировка `custom.<id>`, условия
-// фильтра; сохранённый фильтр с недоступным полем открывается с пометкой «умова недоступна».
+// фильтра; сохранённый фильтр с недоступным полем отмечен в меню «умова недоступна».
 
 export interface ListColumnDef<Row> {
   key: string
@@ -51,6 +75,18 @@ export interface SelectionActions {
   selection: { ids: string[] } | { filter: FilterGroup }
   count: number
   clear: () => void
+}
+
+/** Вид списка: выбор меню «Фільтр» и сортировка. */
+export interface ListViewState {
+  menu: ListMenuState
+  sort: string
+}
+
+/** Открытый редактор условий: сохранённый фильтр (карандаш) или новый / незбережений. */
+interface EditorState {
+  saved: SavedFilterResponse | null
+  value: FilterGroup
 }
 
 const COLUMNS_KEY = 'alpi.list.columns'
@@ -103,7 +139,7 @@ export function ListView<E extends FilterEntity>({
   toolbar,
   columns,
   defaultSort,
-  initialFilter = EMPTY_FILTER,
+  initialMenu = EMPTY_MENU_STATE,
   initialSort = defaultSort,
   onViewChange,
   onViewRejected,
@@ -113,6 +149,9 @@ export function ListView<E extends FilterEntity>({
   selectable = false,
   renderSelection,
   footer,
+  ownersTab = false,
+  pipelines,
+  countLabel,
 }: {
   entity: E
   api: ListsApi
@@ -123,20 +162,21 @@ export function ListView<E extends FilterEntity>({
   toolbar?: ReactNode
   columns: Record<string, ListColumnDef<ListRows[E]>>
   defaultSort: string
-  initialFilter?: FilterGroup
+  /** Выбор меню «Фільтр» при открытии (из адреса или памяти браузера). */
+  initialMenu?: ListMenuState
   /** Сортировка при открытии (из адреса); нет — `defaultSort`. */
   initialSort?: string
   /**
-   * Пользователь сменил фильтр или сортировку: список сделок пишет их в адрес (тикет
-   * crm-filters/12). Без свойства вид живёт только в списке, как у контактов и организаций.
+   * Пользователь сменил выбор меню или сортировку: список сделок пишет их в адрес и память
+   * браузера (тикеты crm-filters/12, 08). Без свойства вид живёт только в списке.
    */
-  onViewChange?: (view: { filter: FilterGroup; sort: string }) => void
+  onViewChange?: (view: ListViewState) => void
   /**
    * Сервер отказал в выдаче из-за фильтра или сортировки (400, 422 — например, условие по полю,
    * которое убрали в архив): список сделок сбрасывает вид, с которым открылся (тикет
    * crm-filters/12). Без свойства остаётся сообщение об ошибке, как раньше.
    */
-  onViewRejected?: (view: { filter: FilterGroup; sort: string }) => void
+  onViewRejected?: (view: ListViewState) => void
   options: FilterOptions
   /** Подписи полей фильтра, которых нет в переводах списков (FilterEditor). */
   fieldLabels?: Partial<Record<string, string>>
@@ -144,16 +184,26 @@ export function ListView<E extends FilterEntity>({
   rowTitle: (row: ListRows[E]) => string
   selectable?: boolean
   renderSelection?: (actions: SelectionActions, access: ProjectAccess) => ReactNode
-  /** Строка под таблицей по текущему фильтру (итог сделок, тикет crm-rates/02). */
+  /** Строка под таблицей по текущему выбору (итог сделок, тикет crm-rates/02). */
   footer?: (scope: ListScope) => ReactNode
+  /** Вкладка «Власники» меню: люди `/deals/owners` и команды проекта (только сделки). */
+  ownersTab?: boolean
+  /** Выбор воронки рядом с меню: «Усі воронки» или одна (только сделки). */
+  pipelines?: readonly PipelineSummary[]
+  /** Подпись счётчика; нет — «Знайдено: N». */
+  countLabel?: (count: number) => string
 }) {
   const { t, i18n } = useTranslation('lists')
-  const [filter, setFilter] = useState<FilterGroup>(initialFilter)
+  const { t: tFilters } = useTranslation('filters')
+  const queryClient = useQueryClient()
+  const [menu, setMenu] = useState<ListMenuState>(initialMenu)
   const [sort, setSort] = useState(initialSort)
   const [visible, setVisible] = useState<string[]>(
     () => readColumns(userId, entity) ?? [...DEFAULT_LIST_COLUMNS[entity]],
   )
-  const [filterOpen, setFilterOpen] = useState(false)
+  const [editor, setEditor] = useState<EditorState | null>(null)
+  // Строка «Додати умову» держит черновики у себя: новый ключ — черновики заново из выбора.
+  const [quickKey, setQuickKey] = useState(0)
   const [columnsOpen, setColumnsOpen] = useState(false)
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [allByFilter, setAllByFilter] = useState(false)
@@ -165,29 +215,58 @@ export function ListView<E extends FilterEntity>({
     queryFn: () => api.access(projectId),
     retry: false,
   })
-  const filterKey = JSON.stringify(filter)
+  const saved = useSavedFilters(api.menu, projectId, entity)
+  const teams = useQuery({
+    queryKey: projectQueryKey(projectId, 'lists', 'teams'),
+    queryFn: () => api.menu.teams(projectId),
+    retry: false,
+  })
+  const people = useQuery({
+    queryKey: projectQueryKey(projectId, 'lists', 'owners'),
+    queryFn: () => api.owners(projectId),
+    retry: false,
+    enabled: ownersTab,
+  })
+  const owners: OwnerDirectory | undefined = ownersTab
+    ? { users: people.data ?? [], teams: teams.data ?? [] }
+    : undefined
+
+  const chosenId = menu.selection.kind === 'filter' ? menu.selection.id : null
+  // Выбранного фильтра нет среди видимых (удалён или стал невидим) — выдачу с ним не просим.
+  const gone =
+    chosenId !== null && saved.isSuccess && !saved.data.some((filter) => filter.id === chosenId)
+  const ready = chosenId === null || (!saved.isPending && !gone)
+  const scope = listScope(menu)
+  const scopeKey = JSON.stringify(scope)
   const page = useInfiniteQuery({
-    queryKey: [...listKey, 'page', filterKey, sort],
+    queryKey: [...listKey, 'page', scopeKey, sort],
     queryFn: ({ pageParam }) =>
       api.page(projectId, entity, {
-        filter,
+        ...scope,
         sort,
         ...(pageParam === null ? {} : { cursor: pageParam }),
       }),
     initialPageParam: null as string | null,
     getNextPageParam: (last) => last.nextCursor,
     retry: false,
+    enabled: ready,
   })
+  const count = useQuery({
+    queryKey: [...listKey, 'count', scopeKey],
+    queryFn: () => api.count(projectId, entity, scope),
+    // Без повторов: 404 удалённого фильтра сразу сбрасывает выбор на «Усі».
+    retry: false,
+    enabled: ready,
+  })
+  const notFound =
+    page.error instanceof ListsApiError &&
+    page.error.status === 404 &&
+    page.error.code === 'FILTER_NOT_FOUND'
   const rejected =
     page.error instanceof ListsApiError && (page.error.status === 400 || page.error.status === 422)
   useEffect(() => {
-    if (rejected) onViewRejected?.({ filter, sort })
-  }, [rejected, filter, sort, onViewRejected])
-  const count = useQuery({
-    queryKey: [...listKey, 'count', filterKey],
-    queryFn: () => api.count(projectId, entity, { filter }),
-    retry: false,
-  })
+    if (rejected) onViewRejected?.({ menu, sort })
+  }, [rejected, menu, sort, onViewRejected])
   const fields = useQuery({
     queryKey: projectQueryKey(projectId, 'lists', 'fields', entity),
     queryFn: () => api.fields(projectId, FILTER_FIELD_ENTITY[entity]),
@@ -198,6 +277,11 @@ export function ListView<E extends FilterEntity>({
   const rows = page.data?.pages.flatMap((p) => p.items) ?? []
   const permissions = access.data?.permissions
   const canExport = permissions ? hasStandalone(permissions, 'export') : false
+  // Своей команды экран не знает: «Моя команда» предлагается, если в проекте есть команды; без
+  // команды сохранение отклонит сервер (apps/api/src/saved-filters/store.ts).
+  const visibilities: readonly SavedFilterVisibility[] = permissions
+    ? allowedVisibilities(permissions, (teams.data ?? []).length > 0)
+    : ['personal']
   const number = new Intl.NumberFormat(i18n.language)
   const users = new Map(
     (options.owner ?? options.createdBy ?? []).map((u) => [u.value, u.label] as const),
@@ -228,26 +312,84 @@ export function ListView<E extends FilterEntity>({
   }
   const [sortColumn, sortDirection] = sort.split(':')
 
-  function changeFilter(next: FilterGroup) {
-    setFilter(next)
+  function changeMenu(next: ListMenuState) {
+    setMenu(next)
     setSelected(new Set())
     setAllByFilter(false)
-    setFilterOpen(false)
-    onViewChange?.({ filter: next, sort })
+    onViewChange?.({ menu: next, sort })
+  }
+
+  // Удалённый или ставший невидимым фильтр (нет в списке фильтров или выдача ответила 404) —
+  // «Усі» с сообщением; воронка и быстрые условия остаются.
+  const lost = gone || (chosenId !== null && notFound)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: сброс — один раз на пропавший фильтр
+  useEffect(() => {
+    if (!lost) return
+    setNotice({ kind: 'status', text: t('menu.gone', { all: tFilters(`menu.all.${entity}`) }) })
+    changeMenu({ ...menu, selection: ALL_SELECTION })
+  }, [lost])
+
+  /** Пункт меню «Фільтр»; снимает незбережений фильтр — в меню выбран один пункт. */
+  function select(selection: FilterSelection) {
+    setNotice(null)
+    const filter =
+      selection.kind === 'filter' ? saved.data?.find((f) => f.id === selection.id) : undefined
+    if (filter && filter.unavailableConditions > 0) {
+      setNotice({
+        kind: 'status',
+        text: t('menu.unavailable', { name: filter.name, count: filter.unavailableConditions }),
+      })
+    }
+    changeMenu({ ...menu, selection, tree: EMPTY_FILTER })
+  }
+
+  /**
+   * «Застосувати» редактора — незбережений фильтр, меню переходит на «Усі»: и у нового фильтра,
+   * и у отредактированного сохранённого (тогда это все его условия с правками).
+   */
+  function applyTree(tree: FilterGroup) {
+    setEditor(null)
+    changeMenu({ ...menu, selection: ALL_SELECTION, tree })
+  }
+
+  async function refreshFilters() {
+    await queryClient.invalidateQueries({ queryKey: filterMenuKeys.all(projectId, entity) })
+  }
+
+  /** «Зберегти» и «Зберегти як новий» редактора: сохранённый фильтр становится выбором меню. */
+  async function saveFilter({ id, ...input }: SaveFilterRequest) {
+    const result =
+      id === null
+        ? await api.menu.createFilter(projectId, { type: entity, ...input })
+        : await api.menu.updateFilter(projectId, id, input)
+    await refreshFilters()
+    // Условия фильтра могли измениться: выдача с тем же filter_id перечитывается.
+    void queryClient.invalidateQueries({ queryKey: listKey })
+    setEditor(null)
+    setNotice({ kind: 'status', text: t('menu.saved', { name: result.name }) })
+    changeMenu({ ...menu, selection: { kind: 'filter', id: result.id }, tree: EMPTY_FILTER })
+  }
+
+  async function deleteFilter(filter: SavedFilterResponse) {
+    await api.menu.deleteFilter(projectId, filter.id)
+    await refreshFilters()
+    setEditor(null)
+    setNotice({ kind: 'status', text: t('menu.deleted') })
+    if (chosenId === filter.id) changeMenu({ ...menu, selection: ALL_SELECTION })
   }
 
   function toggleSort(column: string) {
     const direction = sortColumn === column && sortDirection === 'asc' ? 'desc' : 'asc'
     const next = `${column}:${direction}`
     setSort(next)
-    onViewChange?.({ filter, sort: next })
+    onViewChange?.({ menu, sort: next })
   }
 
   async function exportCsv() {
     setNotice(null)
     try {
       const blob = await api.exportCsv(projectId, entity, {
-        filter,
+        ...scope,
         sort,
         columns: shownColumns,
         lang: i18n.language === 'ru' ? 'ru' : 'uk',
@@ -262,17 +404,26 @@ export function ListView<E extends FilterEntity>({
   const loadedIds = rows.map((row) => (row as { id: string }).id)
   const allLoadedSelected = loadedIds.length > 0 && loadedIds.every((id) => selected.has(id))
   const total = count.data?.count ?? 0
-  const selection: SelectionActions | null = allByFilter
-    ? { selection: { filter }, count: total, clear: () => setAllByFilter(false) }
-    : selected.size > 0
-      ? {
-          selection: { ids: [...selected] },
-          count: selected.size,
-          clear: () => setSelected(new Set()),
-        }
-      : null
+  // «Все по фильтру» — весь выбор одним деревом: API массовых операций не принимает filter_id.
+  const byFilter = bulkFilter(menu, saved.data ?? [])
+  const selection: SelectionActions | null =
+    allByFilter && byFilter
+      ? { selection: { filter: byFilter }, count: total, clear: () => setAllByFilter(false) }
+      : selected.size > 0
+        ? {
+            selection: { ids: [...selected] },
+            count: selected.size,
+            clear: () => setSelected(new Set()),
+          }
+        : null
 
   const denied = page.error instanceof ListsApiError && page.error.status === 403
+  const unsaved = conditionCount(menu.tree)
+  const activePipelines = (pipelines ?? []).filter((p) => p.archivedAt === null)
+  const lostPipeline =
+    menu.pipeline !== null && !activePipelines.some((p) => p.id === menu.pipeline)
+      ? menu.pipeline
+      : null
 
   return (
     <section className="list-page">
@@ -281,11 +432,58 @@ export function ListView<E extends FilterEntity>({
         {toolbar}
       </div>
       <div className="list-toolbar">
-        <Button size="sm" onClick={() => setFilterOpen(true)}>
-          {conditionCount(filter) > 0
-            ? t('filter.buttonCount', { count: conditionCount(filter) })
-            : t('filter.button')}
-        </Button>
+        <FilterMenu
+          api={api.menu}
+          projectId={projectId}
+          type={entity}
+          selection={menu.selection}
+          onSelect={select}
+          {...(owners ? { owners } : {})}
+          onCreate={() => setEditor({ saved: null, value: EMPTY_FILTER })}
+          onEdit={(filter) => setEditor({ saved: filter, value: filter.conditions })}
+        />
+        {unsaved > 0 && (
+          <span className="list-unsaved">
+            <Button size="sm" onClick={() => setEditor({ saved: null, value: menu.tree })}>
+              {t('menu.unsaved', { count: unsaved })}
+            </Button>
+            <Button
+              size="sm"
+              variant="quiet"
+              aria-label={t('menu.clearUnsaved')}
+              title={t('menu.clearUnsaved')}
+              onClick={() => applyTree(EMPTY_FILTER)}
+            >
+              ×
+            </Button>
+          </span>
+        )}
+        {pipelines && (
+          <Select
+            size="sm"
+            aria-label={t('menu.pipeline')}
+            value={menu.pipeline ?? ''}
+            onChange={(event) =>
+              changeMenu({
+                ...menu,
+                pipeline: event.target.value === '' ? null : event.target.value,
+              })
+            }
+          >
+            <option value="">{t('menu.allPipelines')}</option>
+            {activePipelines.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+            {/* Воронка из адреса, которую убрали в архив, остаётся выбранной. */}
+            {lostPipeline !== null && (
+              <option value={lostPipeline}>
+                {pipelines.find((p) => p.id === lostPipeline)?.name ?? lostPipeline}
+              </option>
+            )}
+          </Select>
+        )}
         <Button size="sm" onClick={() => setColumnsOpen(true)}>
           {t('columns.button')}
         </Button>
@@ -296,12 +494,35 @@ export function ListView<E extends FilterEntity>({
         )}
         {count.data && (
           <span className="list-count" aria-live="polite">
-            {t(count.data.approximate ? 'countApprox' : 'count', {
-              total: number.format(count.data.count),
-            })}
+            {countLabel
+              ? `${count.data.approximate ? '≈ ' : ''}${countLabel(count.data.count)}`
+              : t(count.data.approximate ? 'countApprox' : 'count', {
+                  total: number.format(count.data.count),
+                })}
           </span>
         )}
       </div>
+      <QuickConditions
+        key={quickKey}
+        api={api.menu}
+        projectId={projectId}
+        entity={entity}
+        value={{ selection: menu.selection, quick: menu.quick }}
+        onChange={(quick) => changeMenu({ ...menu, quick })}
+        options={options}
+        customFields={customFields}
+        {...(fieldLabels ? { fieldLabels } : {})}
+        visibilities={visibilities}
+        onSaved={(filter) => {
+          setQuickKey((n) => n + 1)
+          changeMenu({
+            ...menu,
+            selection: { kind: 'filter', id: filter.id },
+            quick: [],
+            tree: EMPTY_FILTER,
+          })
+        }}
+      />
       {notice && <Notice kind={notice.kind}>{notice.text}</Notice>}
       {selectable && selection && access.data && (
         <section className="list-selection" aria-label={t('select.actions')}>
@@ -310,7 +531,7 @@ export function ListView<E extends FilterEntity>({
               ? t('select.allByFilterChosen', { count: total })
               : t('select.selected', { count: selected.size })}
           </span>
-          {!allByFilter && total > selected.size && (
+          {!allByFilter && byFilter && total > selected.size && (
             <Button size="sm" variant="quiet" onClick={() => setAllByFilter(true)}>
               {t('select.allByFilter', { count: total })}
             </Button>
@@ -328,7 +549,7 @@ export function ListView<E extends FilterEntity>({
           {renderSelection?.(selection, access.data)}
         </section>
       )}
-      {page.isPending ? (
+      {page.isPending || lost ? (
         <Skeleton label={t('loading')} />
       ) : page.isError ? (
         <Notice kind="alert">{denied ? t('noAccess') : t('loadFailed')}</Notice>
@@ -433,7 +654,7 @@ export function ListView<E extends FilterEntity>({
           </table>
         </div>
       )}
-      {footer?.({ filter })}
+      {footer?.(scope)}
       {page.hasNextPage && (
         <Button
           size="sm"
@@ -444,16 +665,20 @@ export function ListView<E extends FilterEntity>({
         </Button>
       )}
 
-      {filterOpen && (
+      {editor && (
         <FilterEditor
           entity={entity}
           open
-          value={filter}
+          value={editor.value}
           options={options}
           {...(fieldLabels ? { fieldLabels } : {})}
           customFields={customFields}
-          onApply={changeFilter}
-          onClose={() => setFilterOpen(false)}
+          onApply={applyTree}
+          onClose={() => setEditor(null)}
+          saved={editor.saved}
+          visibilities={visibilities}
+          onSave={saveFilter}
+          onDelete={deleteFilter}
         />
       )}
       {columnsOpen && (

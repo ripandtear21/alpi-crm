@@ -75,10 +75,15 @@
   background: var(--hover);
 }
 
+/* Название: блок, а не flex от .ui-popup__item, — иначе многоточие не срабатывает. Остаток
+   строки после кнопок достаётся ему, но не меньше 7em: раньше сжимаются метки (тикет
+   crm-filters/08, ревью PR #169; раскладка на 1280, 375 и 320 px — e2e/crm-rates-acceptance). */
 .filter-menu__main {
-  flex: 1 1 auto;
-  min-width: 0;
+  display: block;
+  flex: 1 1 0;
+  min-width: 7em;
   overflow: hidden;
+  text-align: start;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -89,9 +94,12 @@
 }
 
 .filter-menu__meta {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
   color: var(--ink-3);
   font-size: var(--fs-meta);
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 

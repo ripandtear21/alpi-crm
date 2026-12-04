@@ -140,7 +140,7 @@ describe('пользовательские поля в списке сделок
     expect(JSON.parse(window.localStorage.getItem(stored ?? '') ?? '[]')).toEqual(
       expect.arrayContaining([`custom.${size.id}`, `custom.${score.id}`]),
     )
-  })
+  }, 15_000)
 
   it('фильтр «між» по числовому полю уходит условием custom.<id> и сужает список', async () => {
     const { api, score } = listWithFields()

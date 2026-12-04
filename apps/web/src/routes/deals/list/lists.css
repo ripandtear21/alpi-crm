@@ -192,3 +192,10 @@
 .list-next-task__when[data-state="overdue"] {
   color: var(--danger);
 }
+
+/* Незбережений фільтр рядом с меню «Фільтр» (тикет crm-filters/08): кнопка и «×». */
+.list-unsaved {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}

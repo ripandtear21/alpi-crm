@@ -1,8 +1,5 @@
 import {
   CUSTOM_FIELD_PREFIX,
-  EMPTY_FILTER,
-  type FilterCondition,
-  type FilterGroup,
   type PipelineSummary,
   type ProjectAccess,
   SORTABLE_COLUMNS,
@@ -14,7 +11,7 @@ import {
   useQueryClient,
 } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { formatMoney } from '../../../components/deal-card/deal-card.tsx'
 import {
@@ -23,59 +20,89 @@ import {
   useProjectCode,
 } from '../../../components/project-switcher/current-project.tsx'
 import { Button } from '../../../ui/button.tsx'
-import type { KanbanSearch } from '../kanban-page.tsx'
 import { allowedBulkActions, BulkDialog } from './bulk-dialog.tsx'
-import { conditionCount } from './filter-editor.tsx'
-import { dealFilterFromSearch, dealFilterOptions, nextTaskFilter } from './filter-options.ts'
-import { type ListColumnDef, ListView, type SelectionActions } from './list-view.tsx'
+import { dealFilterOptions, nextTaskFilter } from './filter-options.ts'
+import {
+  EMPTY_MENU_STATE,
+  hasMenuSearch,
+  type KanbanMenuSearch,
+  type ListMenuSearch,
+  type ListMenuState,
+  menuSearchOf,
+  menuStateFromSearch,
+} from './list-selection.ts'
+import {
+  type ListColumnDef,
+  ListView,
+  type ListViewState,
+  type SelectionActions,
+} from './list-view.tsx'
 import type { DealRow, ListOwner, ListScope, ListsApi } from './lists-api.ts'
 import { NextTaskCell } from './next-task-cell.tsx'
 import { UahTotal } from './uah-total.tsx'
 
 // Экран «Угоди — список» (тикет crm-deals/12): та же выдача API, что у канбана, со всеми
-// статусами; фильтр, сортировка, выбор колонок, выгрузка и массовые действия.
+// статусами; меню «Фільтр», воронка и быстрые условия (тикет crm-filters/08), сортировка, выбор
+// колонок, выгрузка и массовые действия.
 
-// Фильтр и сортировка — в адресе (тикет crm-filters/12): возврат из карточки сделки кнопкой
-// «назад» открывает тот же список. Последний фильтр — ещё и в памяти браузера на пользователя и
-// проект: адрес без параметров открывает список с ним.
+// Выбор меню и сортировка — в адресе (тикеты crm-filters/12, 08): возврат из карточки сделки
+// кнопкой «назад» открывает тот же список. Последний выбор — ещё и в памяти браузера на
+// пользователя и проект: адрес без параметров открывает список с ним.
 
-export interface DealsListSearch {
-  pipeline?: string
+/** Параметры адреса списка: выбор меню «Фільтр» (тикет crm-filters/08), этап и сортировка. */
+export interface DealsListSearch extends ListMenuSearch {
+  /** Этап из ссылки колонки канбана: становится быстрым условием. */
   stage?: string
-  filter?: string
   sort?: string
 }
 
 type OnSearchChange = ((search: DealsListSearch) => void) | undefined
 
 const DEFAULT_SORT = 'stageChangedAt:desc'
-const FILTER_STORAGE_KEY = 'alpi.list.filter'
+const MENU_STORAGE_KEY = 'alpi.list.filter'
 
-const filterStorageKey = (userId: string, projectId: string) =>
-  `${FILTER_STORAGE_KEY}.${userId}.${projectId}.deals`
+const menuStorageKey = (userId: string, projectId: string) =>
+  `${MENU_STORAGE_KEY}.${userId}.${projectId}.deals`
 
-/** Фильтр при открытии: параметры адреса важнее; без них — последний фильтр из памяти. */
-function initialFilter(search: DealsListSearch, userId: string, projectId: string): FilterGroup {
-  if (search.pipeline !== undefined || search.stage !== undefined || search.filter !== undefined) {
-    return dealFilterFromSearch(search)
-  }
+/**
+ * Выбор из памяти браузера: параметры адреса (ListMenuSearch). Запись до тикета crm-filters/08 —
+ * дерево условий (`{"and": …}`): оно открывается незбереженим фильтром.
+ */
+function storedMenu(userId: string, projectId: string): ListMenuState {
   try {
-    return dealFilterFromSearch({
-      filter: window.localStorage.getItem(filterStorageKey(userId, projectId)),
-    })
+    const raw = window.localStorage.getItem(menuStorageKey(userId, projectId))
+    const stored: unknown = raw ? JSON.parse(raw) : null
+    if (typeof stored !== 'object' || stored === null) return EMPTY_MENU_STATE
+    if ('and' in stored || 'or' in stored) {
+      return menuStateFromSearch('deals', { filter: JSON.stringify(stored) })
+    }
+    const search: ListMenuSearch = {}
+    for (const key of ['filter_id', 'owner', 'team', 'pipeline', 'q', 'filter'] as const) {
+      const value = (stored as Record<string, unknown>)[key]
+      if (typeof value === 'string') search[key] = value
+    }
+    return menuStateFromSearch('deals', search)
   } catch {
-    return EMPTY_FILTER
+    return EMPTY_MENU_STATE
   }
 }
 
-function storeFilter(userId: string, projectId: string, filter: FilterGroup) {
+function storeMenu(userId: string, projectId: string, menu: ListMenuState) {
   try {
-    const key = filterStorageKey(userId, projectId)
-    if (conditionCount(filter) > 0) window.localStorage.setItem(key, JSON.stringify(filter))
+    const key = menuStorageKey(userId, projectId)
+    const search = menuSearchOf(menu)
+    if (Object.keys(search).length > 0) window.localStorage.setItem(key, JSON.stringify(search))
     else window.localStorage.removeItem(key)
   } catch {
-    // Не запомнили — фильтр остаётся в адресе.
+    // Не запомнили — выбор остаётся в адресе.
   }
+}
+
+/** Выбор при открытии: параметры адреса важнее; без них — последний выбор из памяти. */
+function initialMenu(search: DealsListSearch, userId: string, projectId: string): ListMenuState {
+  return hasMenuSearch(search)
+    ? menuStateFromSearch('deals', search)
+    : storedMenu(userId, projectId)
 }
 
 /** Сортировка из адреса; негодная (старая закладка) — по умолчанию. */
@@ -91,25 +118,22 @@ function sortFromSearch(sort: string | undefined): string {
 }
 
 /**
- * Параметры канбана с фильтром списка: условие «воронка = …» верхнего уровня (его добавляет
- * ссылка канбана «Список») становится воронкой канбана, остальное — его фильтром. Фильтр
- * передаётся и пустым: иначе канбан подставил бы свой последний выбор вместо выбора списка.
+ * Параметры канбана с выбором списка: тот же выбор меню, воронка и быстрые условия. Незбережений
+ * фильтр передаётся и пустым (без сохранённого фильтра): иначе канбан до тикета crm-filters/19
+ * подставил бы свой последний выбор вместо выбора списка.
  */
-function kanbanSearch(filter: FilterGroup): KanbanSearch {
-  if (!('and' in filter)) return { filter: JSON.stringify(filter) }
-  const pipeline = filter.and.find(
-    (node): node is FilterCondition & { value: string } =>
-      'field' in node &&
-      node.field === 'pipeline' &&
-      node.op === 'eq' &&
-      typeof node.value === 'string',
-  )
-  const rest = filter.and.filter((node) => node !== pipeline)
-  const [only] = rest
-  const kanbanFilter = rest.length === 1 && only && 'and' in only ? only : { and: rest }
+function kanbanSearch(menu: ListMenuState): KanbanMenuSearch {
+  const search = menuSearchOf(menu)
+  return search.filter_id === undefined && search.filter === undefined
+    ? { ...search, filter: JSON.stringify(menu.tree) }
+    : search
+}
+
+/** Параметры адреса списка по виду. */
+function searchOfView(view: ListViewState): DealsListSearch {
   return {
-    ...(pipeline ? { pipeline: pipeline.value } : {}),
-    filter: JSON.stringify(kanbanFilter),
+    ...menuSearchOf(view.menu),
+    ...(view.sort !== DEFAULT_SORT ? { sort: view.sort } : {}),
   }
 }
 
@@ -183,24 +207,50 @@ function DealsListBody({
   const { t, i18n } = useTranslation('lists')
   const { t: tDeals } = useTranslation('deals')
   const code = useProjectCode()
-  // Показанный фильтр — для ссылки «Канбан»; сам фильтр живёт в ListView.
-  const [shownFilter, setShownFilter] = useState(() => initialFilter(search, userId, projectId))
-  const [opened, setOpened] = useState(() => ({
-    filter: shownFilter,
+  // Вид, с которым открылся ListView (его состояние живёт в нём), и показанный выбор — для ссылки
+  // «Канбан» и памяти браузера.
+  const [opened, setOpened] = useState<ListViewState>(() => ({
+    menu: initialMenu(search, userId, projectId),
     sort: sortFromSearch(search.sort),
   }))
-  // Сброс вида пересоздаёт ListView: фильтр и сортировка живут в его состоянии.
+  const [shown, setShown] = useState<ListViewState>(opened)
+  // Сброс вида пересоздаёт ListView: выбор и сортировка живут в его состоянии.
   const [generation, setGeneration] = useState(0)
+  // Адрес, который экран записал сам: другой адрес на том же экране — переход по ссылке.
+  const written = useRef<string | null>(null)
 
-  useEffect(() => storeFilter(userId, projectId, shownFilter), [userId, projectId, shownFilter])
+  useEffect(() => storeMenu(userId, projectId, shown.menu), [userId, projectId, shown.menu])
 
-  function changeView(view: { filter: FilterGroup; sort: string }) {
-    setShownFilter(view.filter)
-    // Воронка и этап ссылки канбана уже стали условиями фильтра — в адресе остаётся он один.
-    onSearchChange?.({
-      ...(conditionCount(view.filter) > 0 ? { filter: JSON.stringify(view.filter) } : {}),
-      ...(view.sort !== DEFAULT_SORT ? { sort: view.sort } : {}),
-    })
+  // Адрес сменился без нового экрана («Угоди → список» из меню, ссылка с выбором): ссылка с
+  // выбором открывает его, адрес без выбора получает текущий выбор.
+  const searchKey = JSON.stringify(search)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: реакция только на смену адреса
+  useEffect(() => {
+    if (written.current === null) {
+      written.current = searchKey
+      // Выбор из памяти браузера — в адрес, чтобы «назад» и закладка вернули его же.
+      if (!hasMenuSearch(search)) write(opened)
+      return
+    }
+    if (searchKey === written.current) return
+    if (hasMenuSearch(search)) {
+      const next = { menu: menuStateFromSearch('deals', search), sort: sortFromSearch(search.sort) }
+      setOpened(next)
+      setShown(next)
+      setGeneration((n) => n + 1)
+      written.current = searchKey
+    } else write(shown)
+  }, [searchKey])
+
+  function write(view: ListViewState) {
+    const next = searchOfView(view)
+    written.current = JSON.stringify(next)
+    onSearchChange?.(next)
+  }
+
+  function changeView(view: ListViewState) {
+    setShown(view)
+    write(view)
   }
 
   /**
@@ -209,13 +259,14 @@ function DealsListBody({
    * вид молча сбрасывается, как негодный фильтр в адресе, иначе список не открылся бы, пока
    * память не очистят. Вид, который пользователь собрал сам, остаётся с сообщением об ошибке.
    */
-  function rejectView(view: { filter: FilterGroup; sort: string }) {
-    if (view.filter !== opened.filter || view.sort !== opened.sort) return
-    if (conditionCount(view.filter) === 0 && view.sort === DEFAULT_SORT) return
-    setOpened({ filter: EMPTY_FILTER, sort: DEFAULT_SORT })
-    setShownFilter(EMPTY_FILTER)
+  function rejectView(view: ListViewState) {
+    if (view.menu !== opened.menu || view.sort !== opened.sort) return
+    if (Object.keys(menuSearchOf(view.menu)).length === 0 && view.sort === DEFAULT_SORT) return
+    const reset = { menu: EMPTY_MENU_STATE, sort: DEFAULT_SORT }
+    setOpened(reset)
+    setShown(reset)
     setGeneration((n) => n + 1)
-    onSearchChange?.({})
+    write(reset)
   }
   const pipelines = useQuery({
     queryKey: projectQueryKey(projectId, 'lists', 'pipelines'),
@@ -225,6 +276,12 @@ function DealsListBody({
   const owners = useQuery({
     queryKey: projectQueryKey(projectId, 'lists', 'owners'),
     queryFn: () => api.owners(projectId),
+    retry: false,
+  })
+  // Команды — у условия «належить команді» (тот же запрос, что у меню «Фільтр» списка).
+  const teams = useQuery({
+    queryKey: projectQueryKey(projectId, 'lists', 'teams'),
+    queryFn: () => api.menu.teams(projectId),
     retry: false,
   })
   const lostReasons = useQuery({
@@ -321,7 +378,7 @@ function DealsListBody({
     state: (state) => tDeals(`nextTask.state.${state}`),
   })
   const options = {
-    ...dealFilterOptions(pipelines.data ?? [], owners.data ?? []),
+    ...dealFilterOptions(pipelines.data ?? [], owners.data ?? [], { teams: teams.data ?? [] }),
     ...nextTask.options,
     lostReason: [...reasonName].map(([value, label]) => ({ value, label })),
   }
@@ -338,7 +395,7 @@ function DealsListBody({
         <Link
           to="/p/$code/deals"
           params={{ code }}
-          search={kanbanSearch(shownFilter)}
+          search={kanbanSearch(shown.menu)}
           className="list-head__link"
         >
           {t('deals.kanban')}
@@ -346,7 +403,7 @@ function DealsListBody({
       }
       columns={columns}
       defaultSort={DEFAULT_SORT}
-      initialFilter={opened.filter}
+      initialMenu={opened.menu}
       initialSort={opened.sort}
       onViewChange={changeView}
       onViewRejected={rejectView}
@@ -354,6 +411,9 @@ function DealsListBody({
       fieldLabels={nextTask.fieldLabels}
       rowTitle={(row) => row.title}
       selectable
+      ownersTab
+      pipelines={pipelines.data ?? []}
+      countLabel={(count) => tDeals('count', { count })}
       footer={(scope) => <DealTotalsRow api={api} projectId={projectId} scope={scope} />}
       renderSelection={(selection, access) => (
         <DealBulk
