@@ -1,7 +1,8 @@
 # Встроенные фильтры: «Усі відкриті без задач», «Усі програні», «Застояні», «Старші трьох місяців»
 
 Type: task
-Status: claimed 2026-12-04T10:03Z
+Status: done 2026-12-04T10:37Z
+PR: #158
 Branch: crm-filters/06
 Blocked by: 01, 03, 13, 21
 Source: решения владельца 2026-12-03 (запрос на эпик crm-filters, пункт 5; ответ на вопросы спецификации 2 — условия «Застояні» и «Старші трьох місяців» как в нашем Pipedrive); .scratch/crm-filters/spec.md («Встроенные фильтры»); docs/research/pipedrive-filters.md («„Застоявшиеся“ и „Старше трёх месяцев“»); docs/product/critic/crm-filters-2026-12-03.md (возражение 1 — триггер на project); после 21 — «Застояні» считает «Час оновлення», который обновляют заметка, файл и выполненная задача (spec.md, ответ 8)
@@ -29,15 +30,21 @@ Source: решения владельца 2026-12-03 (запрос на эпик
 
 - [ ] Тест: проект, созданный через `createProject` (`packages/db/src/project.ts:13`, путь `pnpm seed`), получает ровно четыре встроенных фильтра сделок с видимостью «проект»; проект, созданный маршрутом (`public.create_project`), — тоже.
   - evidence: test-run pass · `pnpm vitest run packages/db/src/builtin-filters.test.ts apps/api/src/filters/builtin.test.ts` exit 0 · mac - · 7496d2f48837ec724d4ae5853cfd16b4de1653f4
+  - evidence: review pass · PR #158 · - - · ee0facd752076d625504eaad9794e1d1af8235eb
 - [ ] Тест: миграция добавляет их в существующий проект и при повторном применении не дублирует.
   - evidence: test-run pass · `pnpm vitest run packages/db/src/builtin-filters.test.ts` exit 0 · mac - · 7496d2f48837ec724d4ae5853cfd16b4de1653f4
+  - evidence: review pass · PR #158 · - - · ee0facd752076d625504eaad9794e1d1af8235eb
 - [ ] Тест: условия в снимке миграции совпадают с константами `packages/shared/src/saved-filters/builtin.ts` и проходят `parseFilter`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/builtin.test.ts packages/shared/src/saved-filters` exit 0 · mac - · 7496d2f48837ec724d4ae5853cfd16b4de1653f4
+  - evidence: review pass · PR #158 · - - · ee0facd752076d625504eaad9794e1d1af8235eb
 - [ ] Тест условий на embedded PostgreSQL: «Усі відкриті без задач» — только открытые без невыполненных задач; «Усі програні» — только проигранные; «Застояні» — открытая сделка этапа со сроком 7 днів, не обновлённая 8 дней, есть, обновлённая вчера и сделка этапа без срока — нет; «Старші трьох місяців» — по подменённому «сегодня» в поясе проекта на границе «3 місяці тому».
   - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/builtin.test.ts` exit 0 · mac - · 7496d2f48837ec724d4ae5853cfd16b4de1653f4
+  - evidence: review pass · PR #158 · - - · ee0facd752076d625504eaad9794e1d1af8235eb
 - [ ] Тест изоляции: встроенные фильтры проекта A не видны в контексте B.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/builtin.test.ts` exit 0 · mac - · 7496d2f48837ec724d4ae5853cfd16b4de1653f4
+  - evidence: review pass · PR #158 · - - · ee0facd752076d625504eaad9794e1d1af8235eb
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47313194886 · ci - · ee0facd752076d625504eaad9794e1d1af8235eb
 
 ## Результат
 

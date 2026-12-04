@@ -274,3 +274,36 @@ Code: `apps/api/src/saved-filters/store.ts:205-210` · key lines: 205, 207
 4. Почему менеджер с охватом контактов «свои» находит по «URL сторінки — порожньо» чужую сделку, хотя у её регистрации адрес есть, а по «UTM Source = google» находит её как обычно?
    - Ответ: адрес страницы проверяется только у регистраций с контактом в охвате; чужая регистрация для него — как её нет, и «порожньо» (отрицание «есть регистрация с адресом») истинно. UTM охвата не имеет: `/v1/registrations` отдаёт его всем, кто видит сделку.
    - Строки: `apps/api/src/filters/compile.ts:506-508`, `apps/api/src/filters/compile.ts:432-435`
+
+## 11. Что нашёл review и что осталось
+
+> NARROW: VERIFIED
+> Пункт узкого раунда исправлен: условие registration.pageUrl проверяет адрес только у регистраций, чей контакт в охвате чтения (apps/api/src/filters/compile.ts:432-436, 281-286, 497-512, ветка «порожньо» 506-508); правило совпадает с /v1/registrations (apps/api/src/registrations/registrations.ts:99-109). Тест в apps/api/src/filters/deal-records.test.ts ловит оба мутанта (без отметки охвата и без охвата в ветке «порожньо»).
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 57669
+
+Code: `apps/api/src/filters/compile.ts:432-436` · key lines: 432
+
+```ts
+function registrationContactScopeSql(viewer: FilterViewer): RawBuilder<SqlBool> {
+  return sql<SqlBool>`exists (select 1 from contact
+    where contact.project_id = r.project_id and contact.id = r.contact_id
+      and ${contactScopeSql(viewer)})`
+}
+```
+
+Code: `apps/api/src/registrations/registrations.ts:99-109` · key lines: 99
+
+```ts
+    .where('id', 'in', [...new Set(ids)])
+    .where((eb) => contactScopePredicate(eb, contactScope, reader.viewer))
+    .execute()
+  return new Set(rows.map((row) => row.id))
+}
+
+const iso = (value: Date | null) => (value === null ? null : new Date(value).toISOString())
+
+function toView(row: Row, contactVisible: boolean): RegistrationView {
+  const person = <T>(value: T) => (contactVisible ? value : null)
+  return {
+```

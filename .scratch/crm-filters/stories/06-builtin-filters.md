@@ -181,3 +181,50 @@ Code: `apps/api/src/filters/builtin.test.ts:339-356` · key lines: 341, 342, 351
 3. Почему совпадение снимка миграции с константами проверяется в `apps/api`, а не в `packages/db`?
    - Ответ: `@alpi/db` не зависит от `@alpi/shared`, а миграция не импортирует shared. Строки из базы и `BUILTIN_FILTERS` доступны вместе только в `apps/api`.
    - Строки: `apps/api/src/filters/builtin.test.ts:286-297`
+
+## 8. Что нашёл review и что осталось
+
+> VERIFIED
+> Consider: [low] .scratch/crm-filters/issues/06-builtin-filters.md:42 — название встроенного фильтра на языке интерфейса выбирает клиент через builtinFilterName (packages/shared/src/saved-filters/builtin.ts:79), но в apps/web его никто не вызывает: меню списка сделок (apps/web/src/routes/deals/list/list-view.tsx:279) показывает item.name, и пользователи с русским интерфейсом увидят украинские названия; решение «decided without the owner» — подтвердить у владельца и добавить пункт в тикет 08 (меню фильтров).
+> Noted: [low] .scratch/crm-filters/issues/06-builtin-filters.md:22-30 — Evidence пунктов 1–5 на 7496d2f (до rebase), результаты на ee0facd те же; новые строки добавляются при закрытии. [low] .scratch/crm-filters/issues/06-builtin-filters.md:32 — пункт 6 без ci-check; добавляется ссылкой на запуск 47313194886 (success на ee0facd).
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 68994
+> Could not verify: self_check исполнителя (сделаны свои мутанты); скриншоты не нужны — дифф не меняет веб-интерфейс.
+
+Code: `.scratch/crm-filters/issues/06-builtin-filters.md:42-42` · key lines: 42
+
+```md
+## Результат
+```
+
+Code: `packages/shared/src/saved-filters/builtin.ts:79-79` · key lines: 79
+
+```ts
+export function builtinFilterName(key: BuiltinFilterKey, language: BuiltinFilterLanguage): string {
+```
+
+Code: `apps/web/src/routes/deals/list/list-view.tsx:279-279` · key lines: 279
+
+```tsx
+          : item.name,
+```
+
+Code: `.scratch/crm-filters/issues/06-builtin-filters.md:22-30` · key lines: 22
+
+```md
+
+- `packages/shared/src/saved-filters/builtin.ts` — новое
+- `packages/shared/src/index.ts` — экспорт, если `saved-filters/index.ts` его не отдаёт
+- `packages/db/migrations/**` — новая миграция: функция, триггер на `project`, вставка в существующие проекты
+- тесты рядом
+
+## Done when
+
+- [ ] Тест: проект, созданный через `createProject` (`packages/db/src/project.ts:13`, путь `pnpm seed`), получает ровно четыре встроенных фильтра сделок с видимостью «проект»; проект, созданный маршрутом (`public.create_project`), — тоже.
+```
+
+Code: `.scratch/crm-filters/issues/06-builtin-filters.md:32-32` · key lines: 32
+
+```md
+- [ ] Тест: миграция добавляет их в существующий проект и при повторном применении не дублирует.
+```
