@@ -87,6 +87,19 @@ function operatorsFor(
 
 const isList = (op: FilterOperator) => op === 'in' || op === 'not_in'
 
+// История этапов (тикет crm-filters/15): «увійшов на етап» (тип stage_entry) и «етап — був»
+// редактор пока не предлагает — поля ввода для них делает тикет crm-filters/07. Условие, уже
+// записанное в фильтре, остаётся выбранным.
+const HIDDEN_FIELD_TYPES: readonly FilterFieldSpec['type'][] = ['stage_entry']
+const HIDDEN_OPERATORS: readonly FilterOperator[] = ['was']
+
+/** Системные поля, которые редактор предлагает; `current` — поле условия, оно есть всегда. */
+function offeredFields(entity: FilterEntity, current?: string): string[] {
+  return Object.keys(FILTER_FIELDS[entity]).filter(
+    (field) => field === current || !HIDDEN_FIELD_TYPES.includes(specOf(entity, field).type),
+  )
+}
+
 function newCondition(entity: FilterEntity): DraftCondition {
   const field = Object.keys(FILTER_FIELDS[entity])[0] ?? ''
   const op = operatorsOf(specOf(entity, field))[0] ?? 'eq'
@@ -451,7 +464,7 @@ export function FilterEditor({
             value={condition.field}
             onChange={(event) => editCondition(condition.key, { field: event.target.value })}
           >
-            {Object.keys(FILTER_FIELDS[entity]).map((field) => (
+            {offeredFields(entity, condition.field).map((field) => (
               <option key={field} value={field}>
                 {fieldLabel(field)}
               </option>
@@ -475,11 +488,13 @@ export function FilterEditor({
               editCondition(condition.key, { op: event.target.value as FilterOperator })
             }
           >
-            {operatorsFor(entity, condition.field, customFields).map((op) => (
-              <option key={op} value={op}>
-                {t(`ops.${op}`)}
-              </option>
-            ))}
+            {operatorsFor(entity, condition.field, customFields)
+              .filter((op) => op === condition.op || !HIDDEN_OPERATORS.includes(op))
+              .map((op) => (
+                <option key={op} value={op}>
+                  {t(`ops.${op}`)}
+                </option>
+              ))}
           </Select>
         </Field>
         {valueControl(condition)}

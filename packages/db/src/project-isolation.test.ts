@@ -2350,12 +2350,14 @@ describe('схема и изоляция проектов', () => {
       ])
     })
 
-    it('составные ключи: сделка или этап другого проекта — отказ базы и у служебной роли', async () => {
+    it('ключи: этап другого проекта и несуществующая сделка — отказ базы и у служебной роли', async () => {
       const a = of(projectA)
       const b = of(projectB)
+      // Проект сделки ключ не сверяет (ключ по deal.id — migrations/0043_deal_stage_entry.ts):
+      // проект строки берёт из сделки триггер, а роль приложения строк не пишет вовсе.
       const cases: [string, string, string][] = [
-        [projectB, a.dealId, b.stages[0]],
         [projectB, b.dealId, a.stages[0]],
+        [projectB, '00000000-0000-4000-8000-000000000000', b.stages[0]],
       ]
       for (const [projectId, dealId, stageId] of cases) {
         await expect(

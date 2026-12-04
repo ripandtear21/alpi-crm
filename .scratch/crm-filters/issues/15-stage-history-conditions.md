@@ -23,6 +23,9 @@ Source: решения владельца 2026-12-03 (ответ на вопро
 - `packages/db/src/project-isolation.test.ts` — `deal_stage_entry` в проверке RLS
 - `packages/shared/src/filters/**`
 - `apps/api/src/filters/compile.ts`
+- `apps/web/src/locales/uk/lists.json`, `apps/web/src/locales/ru/lists.json` — подпись оператора «був» (добавлено после раннего обзора: новый оператор без неё не собирается)
+- `apps/web/src/routes/deals/list/fake-lists-api.ts` — ветка `was` подставного клиента
+- `apps/web/src/routes/deals/list/filter-editor.tsx` — скрыть `stageEntered` и «був» до тикета 07
 - тесты рядом
 
 ## Done when
@@ -37,3 +40,18 @@ Source: решения владельца 2026-12-03 (ответ на вопро
 Проверка: линза безопасности (`security`) — RLS новой таблицы.
 
 ## Результат
+
+Сделано в ветке `crm-filters/15`:
+
+- Миграция `packages/db/migrations/0043_deal_stage_entry.ts`: таблица `deal_stage_entry`, ключ `deal_id` на `deal (id)` (каскадное удаление), составной ключ `(project_id, stage_id)` на `stage`, уникальный индекс `deal_stage_entry_idx (project_id, deal_id, stage_id, entered_at desc)`, RLS `project_isolation`, роли приложения — только `SELECT`. Запись — функция `deal_stage_entry_record()` (`SECURITY DEFINER`, `search_path = pg_catalog, pg_temp`, `plan_cache_mode = force_custom_plan`, `EXECUTE` у `PUBLIC` отозван): триггер `after insert` уровня оператора (таблица переходов `new_rows`) и строчный `after update of stage_id … when (old.stage_id is distinct from new.stage_id)`; время входа — `stage_changed_at`; `on conflict do nothing` — повтор того же входа в одной транзакции (A → B → A → B) не падает. Сделку триггер не трогает: рекурсии с `deal_touch` (0040) нет.
+- Прошлое — `backfillStageEntries` той же миграции: начальный этап — `before` первой смены `stageId` со временем создания сделки, каждая смена — `after` с `occurred_at`, текущий этап — если смен нет или последняя смена ведёт не на него; учитываются только смены, чей этап есть в проекте сделки. Повтор не дублирует (уникальный индекс).
+- Условия: `packages/shared/src/filters/index.ts` — оператор этапа `was` (id или список id), поле `stageEntered` (тип `stage_entry`, значение `StageEntryValue { stage, at? }`); `apps/api/src/filters/compile.ts` — `stageWasCondition`, `stageEnteredCondition` (время последнего входа — `max(entered_at)`), общая `dateCondition` для дат.
+- Веб (пути добавлены в «Where in code» после раннего обзора): подпись оператора «був» в `apps/web/src/locales/{uk,ru}/lists.json`, ветка `was` в `fake-lists-api.ts`; редактор (`filter-editor.tsx`) пока не предлагает поле `stageEntered` и оператор «був» — подпись поля и поле ввода `{ stage, at }` и списка этапов делает тикет 07; уже записанное в фильтре условие остаётся выбранным.
+
+Отступление от пункта 1: ключ на сделку — по `deal (id)`, а не составной `(project_id, deal_id)`. Со составным ключом тест `apps/api/src/filters/custom-fields.test.ts` («100 тыс. сделок…») не укладывался в 300 с на вставке 100 тыс. сделок нового проекта (без работы триггера — 109 с на весь файл). Причина — проверка ключа на каждую строку истории: проекта нет в статистике, план шёл по индексу `deal_organization_idx (project_id, …)` с фильтром по `id`, то есть по всем сделкам проекта на каждую строку; общий план, закэшированный соединением на маленькой `deal`, — полный просмотр. По первичному ключу и со своим планом (`plan_cache_mode = force_custom_plan` у функции триггера) — один спуск по индексу: замер 20 тыс. / 40 тыс. сделок — 10 с / 22 с с триггером против 3 с / 10 с без него. Проект строки ключ больше не сверяет: его берёт из сделки сам триггер, а роль приложения в таблицу не пишет; этап другого проекта ключ `(project_id, stage_id)` по-прежнему отклоняет.
+
+Пункт 5 (сверка формы): с выгрузкой владельца не сверено — файла выгрузки (`*.pipedrive-export.json`) нет, пункт 5 тикета 20 не проверен (нужен токен владельца). Сверено с таблицей `/v1/filters/helpers` в `docs/research/pipedrive-filters.md`: у «вошёл на этап» операторы даты (является, не является, после, до, точно или после, точно или до). Расхождение со `spec.md`: там `eq`/`neq` были только без `at`, а пункт «Done when» требует «— цей тиждень». Теперь `eq`/`neq` принимают и `at` — последний вход в этот день (период) / не в него; без `at` — входила / не входила. `spec.md` («История этапов») исправлен.
+
+Мутант (пункт 5 «Done when», проверено один раз): в миграции `after update of stage_id on deal` заменено на `after update of title on deal` (триггер не срабатывает при смене этапа) — `pnpm vitest run apps/api/src/filters/stage-history.test.ts` код 1, 8 тестов красные, среди них «создание, карточка, массовая операция, ключ API — по строке…» и «массовая смена этапа нескольких сделок — по строке у каждой». Файл восстановлен, тесты снова зелёные.
+
+Вне тикета: `apps/api/src/seed/history-store.ts:731` сдвигает `stage_changed_at` без смены этапа — у сид-сделок время входа в `deal_stage_entry` не сдвинется.

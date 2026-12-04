@@ -129,7 +129,11 @@ describe('встроенные фильтры (0042_builtin_filters)', () => {
     const before = await ids(existingId)
     const down = await createMigrator(db).migrateTo(BEFORE)
     expect(down.error).toBeUndefined()
-    expect(down.results?.map((r) => [r.migrationName, r.direction])).toEqual([[MIGRATION, 'Down']])
+    // Вместе с 0042 откатывается и следующая за ней 0043_deal_stage_entry.
+    expect(down.results?.map((r) => [r.migrationName, r.direction])).toEqual([
+      ['0043_deal_stage_entry', 'Down'],
+      [MIGRATION, 'Down'],
+    ])
 
     // Без триггера новый проект встроенных не получает; у существующего пропал один встроенный.
     const between = await newProject()
@@ -141,7 +145,10 @@ describe('встроенные фильтры (0042_builtin_filters)', () => {
       .execute()
 
     const again = await migrateToLatest(db)
-    expect(again.map((r) => [r.migrationName, r.status])).toEqual([[MIGRATION, 'Success']])
+    expect(again.map((r) => [r.migrationName, r.status])).toEqual([
+      [MIGRATION, 'Success'],
+      ['0043_deal_stage_entry', 'Success'],
+    ])
     expect(await builtins(between.id)).toEqual(shaped)
     expect(await builtins(existingId)).toEqual(shaped)
     // Три уцелевших — те же строки, добавлен только недостающий.

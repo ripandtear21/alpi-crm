@@ -432,17 +432,9 @@ describe('история этапов сделки (crm-filters/15)', () => {
       )
     })
 
-    it('изоляция: в контексте B «був» этапа A не находит ничего, история B не видна в A', async () => {
-      // Этап проекта A в фильтре проекта B: ни одной сделки, хотя в A они есть.
-      for (const condition of [
-        { field: 'stage', op: 'was', value: pipeline.met },
-        { field: 'stageEntered', op: 'eq', value: { stage: pipeline.met } },
-      ]) {
-        expect(
-          await matching(condition, projectB, pipelineB.id),
-          JSON.stringify(condition),
-        ).toEqual([])
-      }
+    it('изоляция: строки истории — только своего проекта; «був» в контексте B видит историю B', async () => {
+      // Этап проекта A в фильтре проекта B отдельно не проверяется: сделка B не может стоять на
+      // этапе A (составной ключ (project_id, stage_id)), такое условие пусто при любом построителе.
       expect(
         await matching({ field: 'stage', op: 'was', value: pipelineB.met }, projectB, pipelineB.id),
       ).toEqual([dealB])

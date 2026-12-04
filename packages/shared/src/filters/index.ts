@@ -404,8 +404,24 @@ function readScalar(spec: FilterFieldSpec, value: unknown): string | number | bo
 type ValueRead<T> = { ok: true; value: T } | { ok: false; path: string; message: string }
 
 /** Значение оператора `was`: id этапа или непустой список id (без повторов, в нижнем регистре). */
-function readStageList(_value: unknown): ValueRead<string | string[]> {
-  throw new Error('not implemented: crm-filters/15')
+function readStageList(value: unknown): ValueRead<string | string[]> {
+  const id = { type: 'id' } as const
+  if (!Array.isArray(value)) {
+    const one = readScalar(id, value)
+    return typeof one === 'string'
+      ? { ok: true, value: one }
+      : { ok: false, path: '', message: 'ожидается id этапа или список id' }
+  }
+  if (value.length === 0 || value.length > FILTER_LIMITS.listValues) {
+    return { ok: false, path: '', message: 'ожидается непустой список этапов' }
+  }
+  const read: string[] = []
+  for (const item of value) {
+    const one = readScalar(id, item)
+    if (typeof one !== 'string') return { ok: false, path: '', message: 'значение не той формы' }
+    read.push(one)
+  }
+  return { ok: true, value: [...new Set(read)] }
 }
 
 /**
@@ -414,11 +430,37 @@ function readStageList(_value: unknown): ValueRead<string | string[]> {
  * значения условия.
  */
 function readStageEntry(
-  _entity: FilterEntity,
-  _op: FilterOperator,
-  _value: unknown,
+  entity: FilterEntity,
+  op: FilterOperator,
+  value: unknown,
 ): ValueRead<StageEntryValue> {
-  throw new Error('not implemented: crm-filters/15')
+  if (!isPlainObject(value)) return { ok: false, path: '', message: 'ожидается { stage, at }' }
+  for (const key of Object.keys(value)) {
+    if (key !== 'stage' && key !== 'at') {
+      return { ok: false, path: `.${key}`, message: 'неизвестное поле значения' }
+    }
+  }
+  const stage = readScalar({ type: 'id' }, value.stage)
+  if (typeof stage !== 'string') return { ok: false, path: '.stage', message: 'ожидается id этапа' }
+  const { at } = value
+  if (at === undefined) {
+    return op === 'eq' || op === 'neq'
+      ? { ok: true, value: { stage } }
+      : { ok: false, path: '.at', message: 'у сравнения по времени нужно время входа' }
+  }
+  if (isPlainObject(at)) {
+    const relative = readRelativeDate(entity, op, at)
+    if (!relative.ok) return { ok: false, path: `.at${relative.path}`, message: relative.message }
+    // «Час неактивності» — срок текущего этапа сделки, ко входу на этап он не относится.
+    if (relative.value.relative === 'rotting') {
+      return { ok: false, path: '.at.relative', message: '«час неактивності» — не у входа на этап' }
+    }
+    return { ok: true, value: { stage, at: relative.value } }
+  }
+  const moment = readScalar({ type: 'date' }, at)
+  return typeof moment === 'string'
+    ? { ok: true, value: { stage, at: moment } }
+    : { ok: false, path: '.at', message: 'ожидается дата и время ISO или относительная дата' }
 }
 
 /**

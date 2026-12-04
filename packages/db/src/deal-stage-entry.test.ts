@@ -72,9 +72,11 @@ describe('история этапов сделки (0043_deal_stage_entry)', () 
     `.execute(db)
     // Без смен этапа: только текущий этап.
     deal.still = await insertDeal(met, T1, T3)
-    // Смена в истории есть, но последняя смена до текущего этапа в неё не попала.
+    // Смены в истории есть, но последняя — возврат на «Договір» — в неё не попала: этап, на
+    // котором сделка уже бывала, всё равно получает текущий вход.
     deal.unlogged = await insertDeal(contract, T0, T4)
-    await logStage(deal.unlogged, fresh, met, T1)
+    await logStage(deal.unlogged, fresh, contract, T1)
+    await logStage(deal.unlogged, contract, met, T2)
 
     const migrated = await migrateToLatest(db)
     expect(migrated.map((r) => [r.migrationName, r.status])).toEqual([[MIGRATION, 'Success']])
@@ -150,14 +152,15 @@ describe('история этапов сделки (0043_deal_stage_entry)', () 
     expect(await historyOf(deal.still)).toEqual([[met, T3]])
     expect(await historyOf(deal.unlogged)).toEqual([
       [fresh, T0],
-      [met, T1],
+      [contract, T1],
+      [met, T2],
       [contract, T4],
     ])
   })
 
   it('повтор заполнения прошлого строк не дублирует', async () => {
     const count = await allRows()
-    expect(count).toBe(7)
+    expect(count).toBe(8)
     const before = await historyOf(deal.twice)
     await backfillStageEntries(db as Kysely<unknown>)
     await backfillStageEntries(db as Kysely<unknown>)
@@ -218,6 +221,67 @@ describe('история этапов сделки (0043_deal_stage_entry)', () 
       [met, T1],
       [contract, T2],
       [met, T3],
+    ])
+  })
+
+  it('A → B → A → B в одной транзакции — без ошибки: второй вход на B с тем же временем не пишется', async () => {
+    const [fresh, met] = stages
+    const created = await insertDeal(fresh, T0, T0)
+    await db.transaction().execute(async (trx) => {
+      for (const stageId of [met, fresh, met]) {
+        await trx
+          .updateTable('deal')
+          .set({ stage_id: stageId, stage_changed_at: sql`now()` })
+          .where('id', '=', created)
+          .execute()
+      }
+    })
+    const history = await historyOf(created)
+    expect(history).toHaveLength(3)
+    expect(history[0]).toEqual([fresh, T0])
+    // Оба входа транзакции — в один момент now(): на «Новий» второй раз и на «Зустріч» один раз.
+    expect(new Set(history.slice(1).map(([stage]) => stage))).toEqual(new Set([fresh, met]))
+    expect(new Set(history.slice(1).map(([, at]) => at)).size).toBe(1)
+  })
+
+  it('функция триггера — SECURITY DEFINER с search_path pg_catalog, pg_temp и своими планами; EXECUTE у PUBLIC нет', async () => {
+    const { rows } = await sql<{ definer: boolean; config: string[] | null; open: boolean }>`
+      select p.prosecdef as definer, p.proconfig as config,
+        has_function_privilege('public', p.oid, 'execute') as open
+      from pg_proc p
+      where p.oid = 'public.deal_stage_entry_record()'::regprocedure
+    `.execute(db)
+    expect(rows).toEqual([
+      {
+        definer: true,
+        config: ['search_path=pg_catalog, pg_temp', 'plan_cache_mode=force_custom_plan'],
+        open: false,
+      },
+    ])
+  })
+
+  it('ключ на сделку — по первичному ключу deal (id), на этап — составной (project_id, stage_id)', async () => {
+    // Проверка ключа на каждую вставленную строку: по deal (id) — один спуск по первичному ключу
+    // при любой статистике (пачка сделок нового проекта, migrations/0043_deal_stage_entry.ts).
+    const { rows } = await sql<{ name: string; definition: string }>`
+      select conname as name, pg_get_constraintdef(oid) as definition
+      from pg_constraint
+      where conrelid = 'public.deal_stage_entry'::regclass and contype = 'f'
+      order by conname
+    `.execute(db)
+    expect(rows).toEqual([
+      {
+        name: 'deal_stage_entry_deal_fkey',
+        definition: 'FOREIGN KEY (deal_id) REFERENCES deal(id) ON DELETE CASCADE',
+      },
+      {
+        name: 'deal_stage_entry_project_id_fkey',
+        definition: 'FOREIGN KEY (project_id) REFERENCES project(id) ON DELETE CASCADE',
+      },
+      {
+        name: 'deal_stage_entry_stage_fkey',
+        definition: 'FOREIGN KEY (project_id, stage_id) REFERENCES stage(project_id, id)',
+      },
     ])
   })
 

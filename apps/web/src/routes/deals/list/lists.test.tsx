@@ -742,6 +742,27 @@ describe('канбан и фильтр', () => {
   })
 })
 
+describe('история этапов в редакторе фильтра (crm-filters/15)', () => {
+  it('«увійшов на етап» и «етап — був» редактор не предлагает до тикета crm-filters/07', async () => {
+    await renderAt('/deals/list', fakeListsApi())
+    fireEvent.click(screen.getByRole('button', { name: 'Фільтр' }))
+    const panel = await screen.findByRole('dialog', { name: 'Фільтр' })
+    fireEvent.click(
+      within(panel).getAllByRole('button', { name: 'Додати умову' })[0] as HTMLElement,
+    )
+    const values = (label: string) =>
+      Array.from(
+        (within(panel).getByLabelText(label) as HTMLSelectElement).options,
+        (option) => option.value,
+      )
+    expect(values('Поле')).toContain('stage')
+    expect(values('Поле')).toContain('stageChangedAt')
+    expect(values('Поле')).not.toContain('stageEntered')
+    fireEvent.change(within(panel).getByLabelText('Поле'), { target: { value: 'stage' } })
+    expect(values('Умова')).toEqual(['eq', 'neq', 'in', 'not_in', 'first_in_pipeline'])
+  })
+})
+
 describe('списки контактов и организаций', () => {
   it('контакты: строки со ссылкой на карточку, сортировка по имени', async () => {
     const api = await renderAt(
