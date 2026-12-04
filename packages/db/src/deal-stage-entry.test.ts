@@ -260,9 +260,7 @@ describe('история этапов сделки (0043_deal_stage_entry)', () 
     ])
   })
 
-  it('ключ на сделку — по первичному ключу deal (id), на этап — составной (project_id, stage_id)', async () => {
-    // Проверка ключа на каждую вставленную строку: по deal (id) — один спуск по первичному ключу
-    // при любой статистике (пачка сделок нового проекта, migrations/0043_deal_stage_entry.ts).
+  it('ключи на сделку и этап — составные, по проекту (как у deal_contact и товаров сделки)', async () => {
     const { rows } = await sql<{ name: string; definition: string }>`
       select conname as name, pg_get_constraintdef(oid) as definition
       from pg_constraint
@@ -272,7 +270,7 @@ describe('история этапов сделки (0043_deal_stage_entry)', () 
     expect(rows).toEqual([
       {
         name: 'deal_stage_entry_deal_fkey',
-        definition: 'FOREIGN KEY (deal_id) REFERENCES deal(id) ON DELETE CASCADE',
+        definition: 'FOREIGN KEY (project_id, deal_id) REFERENCES deal(project_id, id) ON DELETE CASCADE',
       },
       {
         name: 'deal_stage_entry_project_id_fkey',

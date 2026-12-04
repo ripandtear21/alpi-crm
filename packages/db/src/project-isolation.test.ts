@@ -2350,16 +2350,16 @@ describe('схема и изоляция проектов', () => {
       ])
     })
 
-    it('ключи: этап другого проекта и несуществующая сделка — отказ базы и у служебной роли', async () => {
+    it('составные ключи: сделка или этап другого проекта — отказ базы и у служебной роли', async () => {
       const a = of(projectA)
       const b = of(projectB)
-      // Проект сделки ключ не сверяет (ключ по deal.id — migrations/0043_deal_stage_entry.ts):
-      // проект строки берёт из сделки триггер, а роль приложения строк не пишет вовсе.
-      const cases: [string, string, string][] = [
-        [projectB, b.dealId, a.stages[0]],
-        [projectB, '00000000-0000-4000-8000-000000000000', b.stages[0]],
+      // Каждый случай нарушает ровно один ключ: остальные значения — своего проекта.
+      const cases: [string, string, string, string][] = [
+        [projectA, b.dealId, a.stages[0], 'deal_stage_entry_deal_fkey'],
+        [projectB, a.dealId, b.stages[0], 'deal_stage_entry_deal_fkey'],
+        [projectB, b.dealId, a.stages[0], 'deal_stage_entry_stage_fkey'],
       ]
-      for (const [projectId, dealId, stageId] of cases) {
+      for (const [projectId, dealId, stageId, constraint] of cases) {
         await expect(
           owner
             .insertInto('deal_stage_entry')
@@ -2370,7 +2370,7 @@ describe('схема и изоляция проектов', () => {
               entered_at: sql`now()`,
             })
             .execute(),
-        ).rejects.toThrow(/foreign key/)
+        ).rejects.toThrow(new RegExp(`foreign key constraint "${constraint}"`))
       }
     })
   })

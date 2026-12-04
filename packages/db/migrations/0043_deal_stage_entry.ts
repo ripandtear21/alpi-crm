@@ -4,14 +4,10 @@ import { type Kysely, sql } from 'kysely'
 // условия фильтра «етап — був» и «увійшов на етап» (apps/api/src/filters/compile.ts).
 //
 // - deal_stage_entry — вход сделки на этап: сделка, этап, время входа. Производная таблица:
-//   сделку она не меняет (ADR 0003), строки пишет только триггер базы. Ключ deal_id на deal (id)
-//   — строки уходят вместе со сделкой (purge_from_trash); составной ключ (project_id, stage_id) на
-//   stage — этап своего проекта. Проект строки — проект самой сделки: его берёт триггер из NEW.
-//   Составной ключ (project_id, deal_id), который просил тикет, не годится: при вставке пачки
-//   сделок нового проекта (импорт, приём заявок) проверка такого ключа на каждую строку шла по
-//   индексу с project_id впереди и фильтром по id — проекта нет в статистике, планировщик считает
-//   его сделки единицами, а их тысячи, и вставка 100 тыс. сделок не укладывалась в 5 минут. По
-//   первичному ключу проверка — один спуск по индексу. Уникальный индекс
+//   сделку она не меняет (ADR 0003), строки пишет только триггер базы. Составные ключи, как у
+//   deal_contact (0010_deals) и товаров сделки (0011_products): (project_id, deal_id) на deal —
+//   сделка своего проекта, строки уходят вместе со сделкой (purge_from_trash); (project_id,
+//   stage_id) на stage — этап своего проекта. Уникальный индекс
 //   (project_id, deal_id, stage_id, entered_at desc): «последний вход на этап» — первая строка
 //   индекса, а повторная вставка того же входа (заполнение прошлого ещё раз) — no-op.
 // - Row-level security project_isolation, как в 0001_project_isolation. Роль приложения строки
@@ -30,7 +26,8 @@ import { type Kysely, sql } from 'kysely'
 //   значит, это проект текущего контекста. EXECUTE у PUBLIC отозван (функцию типа trigger и так
 //   нельзя вызвать напрямую). plan_cache_mode = force_custom_plan — для проверок внешних ключей
 //   вставленных строк: общий план, закэшированный соединением, пока deal была маленькой, —
-//   полный просмотр deal на каждую строку; свой план видит нынешний размер таблицы.
+//   полный просмотр deal на каждую строку (вставка 100 тыс. сделок нового проекта в
+//   apps/api/src/filters/custom-fields.test.ts); свой план видит нынешний размер таблицы.
 // - Прошлое — из change_log (entity_type 'deal', field 'stageId'): начальный этап — before первой
 //   смены со временем создания сделки, каждая смена — after со временем occurred_at; текущий этап
 //   сделки (stage_changed_at) — если история им не кончается (смена прошла мимо change_log) или
@@ -45,8 +42,8 @@ export async function up(db: Kysely<unknown>): Promise<void> {
       deal_id uuid not null,
       stage_id uuid not null,
       entered_at timestamptz not null,
-      constraint deal_stage_entry_deal_fkey foreign key (deal_id)
-        references deal (id) on delete cascade,
+      constraint deal_stage_entry_deal_fkey foreign key (project_id, deal_id)
+        references deal (project_id, id) on delete cascade,
       constraint deal_stage_entry_stage_fkey foreign key (project_id, stage_id)
         references stage (project_id, id)
     )
