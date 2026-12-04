@@ -25,7 +25,7 @@
 - Конструктор пользовательских полей; поиск, фильтры, массовые операции, архив, корзина.
 - 5 фиксированных правил автоматики, уведомления внутри CRM, 7 отчётов и 2 панели.
 - Эксплуатация: production и staging, резервные копии, мониторинг.
-- Готовность модели к импорту из Pipedrive (без самого импорта).
+- Готовность модели к импорту из Pipedrive (без самого импорта). **Отменено ADR 0008 (решение владельца 2026-12-04)** — [`docs/adr/0008-zerkalo-pipedrive-do-dnya-perekhoda.md`](../../docs/adr/0008-zerkalo-pipedrive-do-dnya-perekhoda.md), эпик `crm-pipedrive-sync`.
 - Интерфейс на украинском (по умолчанию) и русском, адаптивный веб для телефона.
 
 ### 1.2 Не входит в MVP
@@ -35,7 +35,7 @@
 - Продажа CRM как SaaS и изолированные аккаунты для многих компаний.
 - Отдельная сущность «лид».
 - Нативное мобильное приложение.
-- Сам перенос данных из Pipedrive.
+- Сам перенос данных из Pipedrive. **Отменено ADR 0008 (решение владельца 2026-12-04)** — [`docs/adr/0008-zerkalo-pipedrive-do-dnya-perekhoda.md`](../../docs/adr/0008-zerkalo-pipedrive-do-dnya-perekhoda.md), эпик `crm-pipedrive-sync`.
 - Переезд проекта «Франч»: его воронки, поля, планировщик встреч (подтвердить).
 - Интеграции второй очереди: Telegram, Wazzup, ManyChat как мессенджер, KWIGA, Zenedu, Zapier (подтвердить).
 - Конструктор автоматизаций и конструктор отчётов (подтвердить).
@@ -44,7 +44,7 @@
 
 - Поля-формулы, права на отдельные поля и на этапы, вход через Google ([06](issues/06-custom-fields.md), [07](issues/07-roles-and-visibility.md)).
 - Google Calendar, планировщик встреч, уведомления по email, push и Telegram ([08](issues/08-activities.md)).
-- Синхронизация с Pipedrive ([13](issues/13-parallel-with-pipedrive.md)); вариации товаров, скидки, регулярные платежи ([01](issues/01-core-data-model.md)).
+- Синхронизация с Pipedrive ([13](issues/13-parallel-with-pipedrive.md)); вариации товаров, скидки, регулярные платежи ([01](issues/01-core-data-model.md)). Синхронизация с Pipedrive — **отменено ADR 0008 (решение владельца 2026-12-04)** — [`docs/adr/0008-zerkalo-pipedrive-do-dnya-perekhoda.md`](../../docs/adr/0008-zerkalo-pipedrive-do-dnya-perekhoda.md), эпик `crm-pipedrive-sync`.
 - **Допущение:** click-to-call и отправка контактов в софтфон Ringostat — исследованы ([03](issues/03-external-apis.md)), но ни один тикет не включил их в MVP.
 
 ---
@@ -146,7 +146,7 @@
 - `external_link` у сделки, контакта, организации, пользователя, воронки, этапа, товара, задачи, заметки, причины проигрыша. Системы: `pipedrive`, `bitrix` (поле «Bitrix ID» Pipedrive становится такой ссылкой). Повторный импорт находит запись по ссылке и обновляет её.
 - Даты создания, смены этапа, выигрыша и проигрыша, выполнения задачи можно записать из источника. Обычный интерфейс этого не позволяет — только импорт.
 - Пользователь может существовать как отключённый без входа: ответственный по старым сделкам и автор истории.
-- Регистрация несёт пометку «импортирована из Pipedrive». Журнал изменений получает событие «импортировано».
+- Регистрация несёт пометку «импортирована из Pipedrive». Журнал изменений получает событие «импортировано». **Отменено ADR 0008 (решение владельца 2026-12-04)** — [`docs/adr/0008-zerkalo-pipedrive-do-dnya-perekhoda.md`](../../docs/adr/0008-zerkalo-pipedrive-do-dnya-perekhoda.md), эпик `crm-pipedrive-sync`.
 
 ### 3.5 ER-диаграмма
 
@@ -565,7 +565,7 @@ Email, push и Telegram — вторая очередь.
 
 Решение — [13](issues/13-parallel-with-pipedrive.md).
 
-- Синхронизации между системами нет. Старые сделки дорабатываются в Pipedrive до закрытия или до импорта.
+- Синхронизации между системами нет. Старые сделки дорабатываются в Pipedrive до закрытия или до импорта. **Отменено ADR 0008 (решение владельца 2026-12-04)** — [`docs/adr/0008-zerkalo-pipedrive-do-dnya-perekhoda.md`](../../docs/adr/0008-zerkalo-pipedrive-do-dnya-perekhoda.md), эпик `crm-pipedrive-sync`.
 - В дату запуска источники регистраций переключаются на адрес приёма новой CRM (список — из [04](issues/04-registration-flow.md)). С этой даты Pipedrive новых сделок не получает.
 - Человек из старой сделки Pipedrive, зарегистрировавшись снова, получает новую сделку в новой CRM — это допустимо. Чтобы с ним не работали два менеджера, до запуска загружается справочник «телефон/email → ответственный в Pipedrive» (разовая выгрузка только этих полей; применение — 6.1, шаг 5).
 - Ringostat переключается на новую CRM в день запуска. Звонки по старым сделкам видны в Ringostat и в новой CRM (по номеру).
@@ -687,9 +687,9 @@ Email, push и Telegram — вторая очередь.
 
 1. Конструктор пользовательских полей целиком — [06](issues/06-custom-fields.md).
 2. Приём регистраций, оплата WayForPay, 5 правил автоматики, маршрутизация Ringostat — [10](issues/10-intake-and-pipeline-automation.md).
-3. Готовность к импорту из Pipedrive — [11](issues/11-import-readiness.md).
+3. Готовность к импорту из Pipedrive — [11](issues/11-import-readiness.md). **Отменено ADR 0008 (решение владельца 2026-12-04)** — [`docs/adr/0008-zerkalo-pipedrive-do-dnya-perekhoda.md`](../../docs/adr/0008-zerkalo-pipedrive-do-dnya-perekhoda.md), эпик `crm-pipedrive-sync`.
 4. Фиксированный набор из 7 отчётов и 2 панелей — [12](issues/12-mvp-reports.md).
-5. Параллельная работа без синхронизации, справочник менеджеров Pipedrive — [13](issues/13-parallel-with-pipedrive.md).
+5. Параллельная работа без синхронизации, справочник менеджеров Pipedrive — [13](issues/13-parallel-with-pipedrive.md). **Отменено ADR 0008 (решение владельца 2026-12-04)** — [`docs/adr/0008-zerkalo-pipedrive-do-dnya-perekhoda.md`](../../docs/adr/0008-zerkalo-pipedrive-do-dnya-perekhoda.md), эпик `crm-pipedrive-sync`.
 6. Окружения, развёртывание, резервные копии, мониторинг — [14](issues/14-operations.md).
 7. Поиск средствами PostgreSQL, фильтры, ориентир 1 с — [15](issues/15-search-and-scale.md).
 8. Вынос из MVP переезда «Франча», интеграций второй очереди, конструкторов автоматизаций и отчётов — [map.md](map.md).
