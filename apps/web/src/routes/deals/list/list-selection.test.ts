@@ -152,6 +152,19 @@ describe('параметры выдачи', () => {
     })
   })
 
+  it('незбережений фильтр при выбранном пункте меню не действует: ни в адресе, ни в выдаче', () => {
+    // Такого состояния экран не собирает (выбор пункта снимает дерево) — но если собрал бы,
+    // дерево не ушло бы в адрес и в выдачу рядом с выбранным пунктом.
+    const chosen = state({ selection: { kind: 'filter', id: FILTER }, tree: WON })
+    expect(menuSearchOf(chosen)).toEqual({ filter_id: FILTER })
+    expect(listScope(chosen)).toEqual({ filterId: FILTER, filter: { and: [] } })
+    const team = state({ selection: { kind: 'team', teamId: TEAM }, tree: WON })
+    expect(menuSearchOf(team)).toEqual({ team: TEAM })
+    expect(listScope(team)).toEqual({
+      filter: { and: [{ field: 'owner', op: 'in_team', value: TEAM }] },
+    })
+  })
+
   it('условия редактора с корнем «АБО» — одной группой', () => {
     const either: FilterGroup = { or: [LOST, BIG] }
     expect(listScope(state({ tree: either, quick: [WON.and[0] as FilterCondition] }))).toEqual({
