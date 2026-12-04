@@ -175,3 +175,16 @@ async function ownersOf(
 3. Откуда берётся человек во «Обране» вкладки задач и что будет, если клиент не передаст `type` в `PUT`?
    - Ответ: из участников, чьи задачи роль видит (`taskOwners(…, 'filter')`); без `type` — как раньше, из ответственных сделок.
    - Строки: `apps/api/src/saved-filters/routes.ts:242-244`, `apps/api/src/saved-filters/routes.ts:251-253`
+
+## 10. Что нашёл review и что осталось
+
+> NARROW: VERIFIED — находка max-review исправлена: apps/api/src/tasks/list.ts:150 — с filter_id умолчание done=false не добавляется, явный done применяется всегда, без filter_id поведение прежнее; один путь для ключа и сессии (tasks.ts:483); openapi.ts:176 и spec.md:186 описывают это. Тест filter-id.test.ts:366-410 (ключ и сессия) краснеет на обоих мутантах строки 150; 14/14, lint и typecheck — код 0. Веб-клиент не затронут (tasks-screen-api.ts:86).
+> Review depth: narrow — решение владельца 2026-12-04
+> Review tokens: 45644
+> Не проверено: мутанты compile.ts:643, tasks.ts:60, routes.ts:242, contactScopeSql → true не повторялись; apps/api/src/tasks/bulk.test.ts (таймаут при общем прогоне у исполнителя) не запускался.
+
+Code: `apps/api/src/tasks/list.ts:150-150` · key lines: 150
+
+```ts
+  const done = query.done ?? (query.filter_id === undefined ? 'false' : 'all')
+```
