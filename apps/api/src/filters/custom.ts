@@ -2,6 +2,7 @@ import type { Database } from '@alpi/db'
 import {
   CUSTOM_FIELD_PREFIX,
   type CustomFilterField,
+  can,
   type DateRangePart,
   type FieldEntity,
   type FieldType,
@@ -48,18 +49,40 @@ export interface CatalogField extends CustomFilterField {
   indexReady: boolean
 }
 
+/** Право части системы, без которого записи `via` и их полей роль не видит. */
+const RELATED_RESOURCE: Record<RelatedCustomRecord, 'contacts' | 'organizations'> = {
+  contact: 'contacts',
+  organization: 'organizations',
+}
+
+/**
+ * Может ли роль смотреть связанную запись сделки `via` (контакты, организации): без этого права
+ * условия фильтра сделок по ней не находят ни одной сделки, а её пользовательских полей нет в
+ * каталоге (тикет crm-filters/16, доработка после проверки).
+ */
+export function relatedRecordVisible(
+  permissions: RolePermissions,
+  via: RelatedCustomRecord,
+): boolean {
+  return can(permissions, RELATED_RESOURCE[via], 'view')
+}
+
 /**
  * Поля сущности, которые видит роль `permissions`: действующие, из видимых групп. У сделок — ещё
  * поля контактов и организаций с отметкой `via` (тикет crm-filters/16): по ним фильтр сделок
  * ставит условия на основной контакт и организацию сделки. Видимость каждого поля — по группе
- * его сущности: поле контакта из скрытой от роли группы в каталог не попадает.
+ * его сущности: поле контакта из скрытой от роли группы в каталог не попадает, а без права
+ * смотреть контакты (организации) — ни одно их поле.
  */
 export async function loadFilterCatalog(
   db: Kysely<Database>,
   permissions: RolePermissions,
   entity: FieldEntity,
 ): Promise<CatalogField[]> {
-  const related: readonly RelatedCustomRecord[] = entity === 'deal' ? RELATED_CUSTOM_RECORDS : []
+  const related =
+    entity === 'deal'
+      ? RELATED_CUSTOM_RECORDS.filter((via) => relatedRecordVisible(permissions, via))
+      : []
   const rows = await db
     .selectFrom('field_definition')
     .select(['id', 'entity', 'code', 'type', 'group_id', 'name_uk', 'name_ru', 'index_state'])

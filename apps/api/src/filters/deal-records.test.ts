@@ -682,13 +682,179 @@ describe('условия по контакту, организации и рег
         expect(await matching(pipeline.id, condition, projectA, noContacts), label).toEqual([])
         expect(await matching(pipeline.id, condition, projectA, null), label).toEqual([])
       }
-      // Организация и регистрации охвата не имеют: права роли на них не влияют.
-      for (const condition of [
-        { field: 'organization.name', op: 'eq', value: 'Альфа Груп' },
-        { field: 'registration.utmSource', op: 'eq', value: 'google' },
-      ]) {
-        expect(await matching(pipeline.id, condition, projectA, null)).toEqual(sorted(deal))
+      // Регистрации охвата и своего права не имеют: права роли на них не влияют.
+      const registration = { field: 'registration.utmSource', op: 'eq', value: 'google' }
+      expect(await matching(pipeline.id, registration, projectA, null)).toEqual(sorted(deal))
+      expect(await matching(pipeline.id, registration, projectA, noContacts)).toEqual(sorted(deal))
+    })
+
+    it('без права смотреть организации (или без прав в построителе) условие по организации не находит ни одной сделки, и «порожньо» тоже', async () => {
+      const pipeline = await createPipeline()
+      const [beta, without] = await seed(pipeline, [
+        {
+          contact: {},
+          organization: {
+            name: 'Бета',
+            address: 'Київ, вул. Вигадана 1',
+            custom: { industry: 'IT' },
+          },
+        },
+        { contact: {} },
+      ])
+      const noOrganizations: TaskScopeRole = {
+        permissions: {
+          ...fullPermissions(),
+          actions: { ...fullPermissions().actions, organizations: [] },
+        },
+        viewer: { userId: admin.id, teamUserIds: [] },
       }
+      const cases: [object, (string | undefined)[]][] = [
+        [{ field: 'organization.name', op: 'eq', value: 'Бета' }, [beta]],
+        [{ field: 'organization.name', op: 'neq', value: 'Альфа' }, [beta]],
+        [{ field: 'organization.address', op: 'not_empty' }, [beta]],
+        [{ field: 'organization.address', op: 'empty' }, [without]],
+        [{ field: 'organization.website', op: 'empty' }, [beta, without]],
+        [{ field: 'organization.custom.industry', op: 'eq', value: 'IT' }, [beta]],
+        [{ field: 'organization.custom.industry', op: 'empty' }, [without]],
+      ]
+      for (const [condition, expected] of cases) {
+        const label = JSON.stringify(condition)
+        expect(await matching(pipeline.id, condition), label).toEqual(sorted(...expected))
+        expect(await matching(pipeline.id, condition, projectA, noOrganizations), label).toEqual([])
+        expect(await matching(pipeline.id, condition, projectA, null), label).toEqual([])
+      }
+      // Контакт роли без организаций виден: права на организации его не закрывают.
+      expect(
+        await matching(
+          pipeline.id,
+          { field: 'contact.name', op: 'starts_with', value: 'Клієнт' },
+          projectA,
+          noOrganizations,
+        ),
+      ).toEqual(sorted(beta, without))
+    })
+  })
+
+  describe('роль без права смотреть контакты или организации', () => {
+    /** Участник проекта A с ролью: сделки — все, `resource` — без права смотреть. */
+    async function memberWithout(resource: 'contacts' | 'organizations'): Promise<SignedInUser> {
+      const actions: Record<string, string[]> = {
+        deals: ['view'],
+        contacts: ['view'],
+        organizations: ['view'],
+      }
+      delete actions[resource]
+      const role = await json<RoleSummary>(
+        await admin.api('POST', '/roles', {
+          project: projectA,
+          body: {
+            name: `Без ${resource} ${++counter}`,
+            permissions: {
+              actions,
+              scopes: {
+                deals: { read: 'all', write: 'all' },
+                contacts: { read: 'all', write: 'all' },
+              },
+            },
+          },
+        }),
+        201,
+      )
+      const user = await h.signIn()
+      await h.owner
+        .insertInto('project_member')
+        .values({ project_id: projectA, user_id: user.id, role_id: role.id })
+        .execute()
+      return user
+    }
+
+    it('без организаций: системные поля организации не находят ни одной сделки (и в счётчике), пользовательские — 422 и unavailableConditions', async () => {
+      const user = await memberWithout('organizations')
+      const pipeline = await createPipeline()
+      const [beta, without] = await seed(pipeline, [
+        {
+          contact: {},
+          organization: {
+            name: 'Бета',
+            address: 'Київ, вул. Вигадана 1',
+            custom: { industry: 'IT' },
+          },
+        },
+        { contact: {} },
+      ])
+      const byPipeline = { field: 'pipeline', op: 'eq', value: pipeline.id }
+      for (const [condition, expected] of [
+        [{ field: 'organization.address', op: 'not_empty' }, [beta]],
+        [{ field: 'organization.address', op: 'empty' }, [without]],
+        [{ field: 'organization.createdBy', op: 'empty' }, [beta, without]],
+        [{ field: 'organization.name', op: 'starts_with', value: 'Б' }, [beta]],
+      ] as const) {
+        const filter = { and: [byPipeline, condition] }
+        const label = JSON.stringify(condition)
+        expect((await listed(admin, `filter=${q(filter)}`)).ids, label).toEqual(sorted(...expected))
+        expect((await listed(user, `filter=${q(filter)}`)).ids, label).toEqual([])
+        const count = await json<{ count: number }>(
+          await api(user)('GET', `/deals/count?status=any&filter=${q(filter)}`),
+        )
+        expect(count.count, label).toBe(0)
+      }
+      // Пользовательское поле организации для него — как неизвестное.
+      const custom = {
+        and: [byPipeline, { field: 'organization.custom.industry', op: 'eq', value: 'IT' }],
+      }
+      expect((await listed(admin, `filter=${q(custom)}`)).ids).toEqual(sorted(beta))
+      expect(
+        problemFields(await json(await api(user)('GET', `/deals?filter=${q(custom)}`), 422), 422),
+      ).toMatchObject({ code: 'CUSTOM_FIELD_UNKNOWN' })
+      const saved = await json<SavedFilterResponse>(
+        await api(admin)('POST', '/filters', {
+          type: 'deals',
+          name: `Галузь IT ${++counter}`,
+          visibility: 'project',
+          conditions: custom,
+        }),
+        201,
+      )
+      const opened = await listed(user, `filter_id=${saved.id}`)
+      expect(opened.page.unavailableConditions).toBe(1)
+      expect(opened.ids).toEqual(sorted(beta, without))
+      const response = await json<SavedFilterResponse>(
+        await api(user)('GET', `/filters/${saved.id}`),
+      )
+      expect(response.unavailableConditions).toBe(1)
+      expect(JSON.stringify(response)).not.toContain(industry.id)
+    })
+
+    it('без контактов: пользовательское поле контакта — 422 и unavailableConditions, системное не находит ни одной сделки', async () => {
+      const user = await memberWithout('contacts')
+      const pipeline = await createPipeline()
+      const [kyiv, other] = await seed(pipeline, [
+        { contact: { language: 'uk', custom: { city: 'Київ' } } },
+        { contact: {} },
+      ])
+      const byPipeline = { field: 'pipeline', op: 'eq', value: pipeline.id }
+      const custom = {
+        and: [byPipeline, { field: 'contact.custom.city', op: 'eq', value: 'Київ' }],
+      }
+      expect((await listed(admin, `filter=${q(custom)}`)).ids).toEqual(sorted(kyiv))
+      expect(
+        problemFields(await json(await api(user)('GET', `/deals?filter=${q(custom)}`), 422), 422),
+      ).toMatchObject({ code: 'CUSTOM_FIELD_UNKNOWN' })
+      const saved = await json<SavedFilterResponse>(
+        await api(admin)('POST', '/filters', {
+          type: 'deals',
+          name: `Київ ${++counter}`,
+          visibility: 'project',
+          conditions: custom,
+        }),
+        201,
+      )
+      const opened = await listed(user, `filter_id=${saved.id}`)
+      expect(opened.page.unavailableConditions).toBe(1)
+      expect(opened.ids).toEqual(sorted(kyiv, other))
+      const system = { and: [byPipeline, { field: 'contact.language', op: 'empty' }] }
+      expect((await listed(admin, `filter=${q(system)}`)).ids).toEqual(sorted(other))
+      expect((await listed(user, `filter=${q(system)}`)).ids).toEqual([])
     })
   })
 

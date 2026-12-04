@@ -1,6 +1,5 @@
 import type { Database } from '@alpi/db'
 import {
-  can,
   customFieldOf,
   FILTER_FIELDS,
   type FilterCondition,
@@ -38,6 +37,7 @@ import {
   pointCondition,
   type RecordTable,
   rangeCondition,
+  relatedRecordVisible,
   rottingThresholdSql,
 } from './custom.ts'
 
@@ -327,8 +327,9 @@ export interface FilterViewer {
    * - задач (tasks/scope.ts): тема и результат задачи сделки (`task.subject`, `task.result`)
    *   проверяются только по задачам в этом охвате;
    * - контактов (contacts/scope.ts, `permissions.scopes.contacts.read`): условия `contact.*`
-   *   смотрят основной контакт сделки, только если он в этом охвате (тикет crm-filters/16).
-   * Нет — эти условия не находят ни одной задачи и ни одного контакта (закрыто по умолчанию);
+   *   смотрят основной контакт сделки, только если он в этом охвате (тикет crm-filters/16);
+   *   условия `organization.*` — только с правом смотреть организации.
+   * Нет — эти условия не находят ни одной задачи, контакта и организации (закрыто по умолчанию);
    * остальные условия по задачам — по всем задачам.
    */
   tasks?: TaskScopeRole
@@ -404,7 +405,7 @@ function relatedRecordOf(field: string): RelatedCustomRecord | null {
  */
 function contactScopeSql(viewer: FilterViewer): RawBuilder<SqlBool> {
   const role = viewer.tasks
-  if (!role || !can(role.permissions, 'contacts', 'view')) return sql<SqlBool>`false`
+  if (!role || !relatedRecordVisible(role.permissions, 'contact')) return sql<SqlBool>`false`
   const eb = expressionBuilder<Database, 'contact'>()
   const scope = contactScopePredicate(eb, role.permissions.scopes.contacts.read, role.viewer)
   return sql<SqlBool>`${scope}`
@@ -432,10 +433,17 @@ function relatedRecordCondition(
     const own = inner(condition.op)
     return relatedExists('contact', sql<SqlBool>`(${contactScopeSql(viewer)} and ${own})`)
   }
-  if (condition.op === 'empty' && EMPTY_WITHOUT_ROWS.has(via)) {
-    return sql<SqlBool>`(not ${relatedExists(via, inner('not_empty'))})`
-  }
-  return relatedExists(via, inner(condition.op))
+  // Организация: охвата нет, но без права смотреть организации — ни одной сделки при любом
+  // операторе, и «порожньо» тоже: иначе перебор по счётчику восстановил бы адрес или поле
+  // организации, которую роль не видит. Прав не передано — так же (закрыто по умолчанию).
+  const role = viewer.tasks
+  const visible =
+    role && relatedRecordVisible(role.permissions, via) ? sql<SqlBool>`true` : sql<SqlBool>`false`
+  const own =
+    condition.op === 'empty' && EMPTY_WITHOUT_ROWS.has(via)
+      ? sql<SqlBool>`(not ${relatedExists(via, inner('not_empty'))})`
+      : relatedExists(via, inner(condition.op))
+  return sql<SqlBool>`(${visible} and ${own})`
 }
 
 function compileCondition(
