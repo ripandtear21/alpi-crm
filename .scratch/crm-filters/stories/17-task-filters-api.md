@@ -86,7 +86,7 @@ Code: `apps/api/src/filters/compile.ts:633-648` · key lines: 634, 635, 636, 642
 
 ## 5. Охват задач роли стоит всегда, фильтр добавляется через «І»
 
-Code: `apps/api/src/tasks/list.ts:113-117` · key lines: 117
+Code: `apps/api/src/tasks/list.ts:114-118` · key lines: 118
 ```ts
   let rows = selectTasks(ctx.db)
     .select(START_KEY.text.as('sort_key'))
@@ -94,11 +94,11 @@ Code: `apps/api/src/tasks/list.ts:113-117` · key lines: 117
     .where('task.deleted_at', 'is', null)
     .where(taskReadPredicate(ctx))
 ```
-- Что делает: запрос списка задач всегда ограничен охватом чтения задач роли (`taskReadPredicate`). Фильтр из `filter=` и `filter_id` добавляется ниже (`apps/api/src/tasks/list.ts:169`) ещё одним `where`, то есть через «І», как и прежние параметры списка.
+- Что делает: запрос списка задач всегда ограничен охватом чтения задач роли (`taskReadPredicate`). Фильтр из `filter=` и `filter_id` добавляется ниже (`apps/api/src/tasks/list.ts:172`) ещё одним `where`, то есть через «І», как и прежние параметры списка. С `filter_id` нет умолчания «только открытые» (`done=false`, `apps/api/src/tasks/list.ts:150`): сохранённый фильтр работает как сохранён, явный `done` применяется и с ним (решение владельца 2026-12-04 по max-review PR #168).
 - Почему здесь: тикет называет `apps/api/src/tasks/**` и требует, чтобы охват задач роли применялся всегда (пункт 3).
 - Без него: общий фильтр проекта («Передзвонити») отдал бы менеджеру с охватом «свои» и чужие задачи.
 - Требование: [Что сделать, пункт 3](../issues/17-task-filters-api.md#что-сделать), [Done when, мутант](../issues/17-task-filters-api.md#done-when)
-- Риски и пробелы test-ов: мутант, проверенный один раз, — `.where(filter ? sql\`true\` : taskReadPredicate(ctx))`; тест «менеджер с охватом задач «свои» и общим фильтром «Передзвонити» — только свои задачи» падает: `expected [ …(4) ] to deeply equal [ …(2) ]`.
+- Риски и пробелы test-ов: мутант, проверенный один раз, — `.where(filter ? sql\`true\` : taskReadPredicate(ctx))`; тест «менеджер с охватом задач «свои» и общим фильтром «Передзвонити» — только свои задачи» падает: `expected [ …(4) ] to deeply equal [ …(2) ]`. Умолчание `done`: тест «с filter_id умолчания «только открытые» нет…» красный на четырёх мутантах — умолчание всегда, умолчание по `filter=` вместо `filter_id`, явный `done` не применяется с `filter_id`, умолчания нет вовсе.
 
 ## 6. `filter=` и `filter_id` — общий разбор списков
 
@@ -171,7 +171,7 @@ async function ownersOf(
    - Строки: `apps/api/src/filters/compile.ts:634-637`
 2. Почему сохранённый фильтр проекта не может отдать менеджеру чужие задачи, даже если в нём нет условия по ответственному?
    - Ответ: охват чтения задач роли стоит в запросе списка всегда, а фильтр добавляется к нему через «І» — он только сужает список.
-   - Строки: `apps/api/src/tasks/list.ts:117`, `apps/api/src/tasks/list.ts:169`
+   - Строки: `apps/api/src/tasks/list.ts:118`, `apps/api/src/tasks/list.ts:172`
 3. Откуда берётся человек во «Обране» вкладки задач и что будет, если клиент не передаст `type` в `PUT`?
    - Ответ: из участников, чьи задачи роль видит (`taskOwners(…, 'filter')`); без `type` — как раньше, из ответственных сделок.
    - Строки: `apps/api/src/saved-filters/routes.ts:242-244`, `apps/api/src/saved-filters/routes.ts:251-253`
