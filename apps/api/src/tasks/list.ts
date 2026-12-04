@@ -8,6 +8,7 @@ import {
   type PagePosition,
   type SortKey,
 } from '../filters/page.ts'
+import { type TaskListFilter, taskFilterWhere } from '../filters/tasks.ts'
 import type { DONE_FILTERS, OWNERS_MODES, TASK_PERIODS } from './openapi.ts'
 import { taskOwnerAllowed, taskReadPredicate } from './scope.ts'
 import {
@@ -64,7 +65,14 @@ export interface TaskListQuery {
   organization?: string
   done?: (typeof DONE_FILTERS)[number]
   overdue?: 'true' | 'false'
+  /** Фильтр JSON (FILTER_FIELDS.tasks) — читает readTaskListFilter (filters/tasks.ts). */
+  filter?: string
+  /** Сохранённый фильтр задач — читает readTaskListFilter. */
+  filter_id?: string
 }
+
+/** Страница списка задач; с `filter_id` — ещё число неприменённых условий фильтра. */
+export type TaskListPage = Page<TaskView> & { unavailableConditions?: number }
 
 const SORT = 'start:asc'
 
@@ -88,7 +96,9 @@ export async function listTasks(
   ctx: TaskContext,
   query: TaskListQuery,
   now: Date = new Date(),
-): Promise<Result<Page<TaskView>>> {
+  /** Фильтр `filter=` / `filter_id` (filters/tasks.ts): через «І» с остальными условиями. */
+  filter?: TaskListFilter,
+): Promise<Result<TaskListPage>> {
   for (const path of ['from', 'to'] as const) {
     const value = query[path]
     if (value !== undefined && !realDate(value)) return invalid(path)
@@ -153,6 +163,8 @@ export async function listTasks(
     end)`
     rows = rows.where(query.overdue === 'true' ? overdue : sql<boolean>`not ${overdue}`)
   }
+  // Фильтр не расширяет охват: условие охвата чтения выше стоит всегда.
+  if (filter) rows = rows.where(taskFilterWhere(filter, ctx, now))
   if (cursor) rows = rows.where(afterPosition(START_KEY, 'asc', 'task.id', cursor))
   const found = (await rows
     .orderBy(START_KEY.order)
@@ -167,6 +179,9 @@ export async function listTasks(
       found.length > query.limit && last
         ? encodePageCursor(SORT, { v: last.sort_key, id: last.id })
         : null,
+    ...(filter?.unavailableConditions === undefined
+      ? {}
+      : { unavailableConditions: filter.unavailableConditions }),
   })
 }
 

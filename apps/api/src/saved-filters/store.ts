@@ -1,10 +1,10 @@
 import type { Database } from '@alpi/db'
 import {
   type BuiltinFilterKey,
+  type ConditionEntity,
   type CustomFilterField,
   customFieldOf,
   FILTER_FIELDS,
-  type FilterEntity,
   type FilterNode,
   groupParts,
   hasStandalone,
@@ -133,7 +133,7 @@ export async function findVisibleFilter(
 export async function listVisibleFilters(
   db: Kysely<Database>,
   viewer: SavedFilterViewer,
-  entity: FilterEntity,
+  entity: ConditionEntity,
   q?: string,
 ): Promise<SavedFilterRow[]> {
   const text = q?.trim() ?? ''
@@ -189,7 +189,7 @@ export function canEditFilter(
  * в разобранном дереве (parseFilter) — `.and.0.value`; null — «я» нет. У ключа API «я» нет.
  */
 export function pathOfMe(
-  entity: FilterEntity,
+  entity: ConditionEntity,
   node: FilterNode,
   custom: readonly CustomFilterField[],
   path = '',

@@ -206,10 +206,34 @@ describe('API /v1/filters сессией', () => {
       expect(await ids(member, 'type=deals')).not.toContain(contacts.id)
     })
 
-    it('type=tasks — 422 FILTER_TYPE_UNSUPPORTED; неизвестный type — 400 INVALID_FILTER', async () => {
-      const tasks = await member.api('GET', '/v1/filters?type=tasks', { project: projectA })
-      expect(tasks.status).toBe(422)
-      expect(await problemOf(tasks)).toMatchObject({ code: 'FILTER_TYPE_UNSUPPORTED' })
+    it('type=tasks — фильтры задач (crm-filters/17); неизвестный type — 400 INVALID_FILTER', async () => {
+      const saved = await created(member, {
+        type: 'tasks',
+        name: 'Передзвонити по угодах',
+        visibility: 'personal',
+        conditions: {
+          and: [
+            { field: 'done', op: 'eq', value: false },
+            { field: 'deal.title', op: 'contains', value: 'Альфа' },
+            { field: 'contact.language', op: 'eq', value: 'uk' },
+          ],
+        },
+      })
+      expect(saved).toMatchObject({ type: 'tasks', unavailableConditions: 0 })
+      expect(await ids(member, 'type=tasks')).toEqual([saved.id])
+      expect(await ids(member, 'type=deals')).not.toContain(saved.id)
+      // Условие не из языка задач — 400 с путём.
+      const wrong = await create(member, {
+        type: 'tasks',
+        name: 'Зламаний',
+        visibility: 'personal',
+        conditions: { and: [{ field: 'task.type', op: 'empty' }] },
+      })
+      expect(wrong.status).toBe(400)
+      expect(await problemOf(wrong)).toMatchObject({
+        code: 'INVALID_FILTER',
+        details: { path: 'conditions.and.0.field' },
+      })
       const unknown = await member.api('GET', '/v1/filters?type=leads', { project: projectA })
       expect(unknown.status).toBe(400)
       expect(await problemOf(unknown)).toMatchObject({

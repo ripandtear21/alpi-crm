@@ -1,7 +1,8 @@
 # Фильтры задач: условия по задаче, сделке, контакту и организации, filter_id в /v1/tasks, тип tasks в /v1/filters
 
 Type: task
-Status: open
+Status: claimed 2026-12-04T13:31Z
+Branch: crm-filters/17
 Risk: high
 Blocked by: 03, 04, 15, 16
 Source: решения владельца 2026-12-03 (ответ на вопросы спецификации 6 — у списка задач то же меню «Фільтр» с сохранёнными фильтрами задач); .scratch/crm-filters/spec.md («Язык условий» — «Фильтры задач», «API»); docs/research/pipedrive-filters.md («Задачи»); .scratch/crm-tasks/spec.md («Модель данных», «API и события», «Права»); после `crm-tasks/04` (API `/v1/tasks`, список ответственных) — номер другого эпика в Blocked by не читается, см. spec.md, первый абзац; после 15 — оба правят `packages/shared/src/filters/**` и `compile.ts`

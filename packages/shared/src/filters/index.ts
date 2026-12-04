@@ -42,14 +42,24 @@
 // `{ stage, at? }`: `eq` / `neq` без `at` — входила / не входила на этап, с `at` и `lt|lte|gt|gte`
 // — по времени последнего входа на этот этап, как у поля-даты (`at` — момент ISO или
 // относительная дата). История — таблица deal_stage_entry (migrations/0043_deal_stage_entry.ts).
+//
+// Фильтры задач (тикет crm-filters/17): сущность `tasks` — поля задачи без префикса, поля её
+// сделки `deal.<поле>` (поля самой сделки из фильтра сделок, без условий по задачам и без
+// вложенных префиксов), любого контакта задачи `contact.<поле>` и её организации
+// `organization.<поле>`; пользовательские — `deal.custom.<id>`, `contact.custom.<id>`,
+// `organization.custom.<id>` (своих пользовательских полей у задачи нет). «Час неактивності» —
+// только у полей сделки `deal.<поле-дата>`. Списка, выгрузки и колонок у сущности `tasks` здесь
+// нет: список задач — `GET /v1/tasks` (FILTER_ENTITIES — только списки этого файла).
 
-import { TASK_PRIORITIES, TASK_RESULTS } from '../tasks/index.ts'
+import { TASK_BUSY_VALUES, TASK_PRIORITIES, TASK_RESULTS } from '../tasks/index.ts'
 import {
+  CUSTOM_FIELD_VIAS,
   type CustomFilterField,
   customFieldKey,
   customOperators,
   customSortable,
   findCustomField,
+  hasOwnCustomFields,
   parseAnyCustomRef,
   parseCustomRef,
   readCustomValue,
@@ -64,6 +74,13 @@ export * from './relative.ts'
 /** Списки, у которых есть фильтры. */
 export const FILTER_ENTITIES = ['deals', 'contacts', 'organizations'] as const
 export type FilterEntity = (typeof FILTER_ENTITIES)[number]
+
+/**
+ * Сущности языка условий: списки FILTER_ENTITIES и задачи (тикет crm-filters/17). Тот же набор,
+ * что `type` сохранённого фильтра (SAVED_FILTER_TYPES).
+ */
+export const CONDITION_ENTITIES = [...FILTER_ENTITIES, 'tasks'] as const
+export type ConditionEntity = (typeof CONDITION_ENTITIES)[number]
 
 /**
  * Тип поля задаёт операторы и форму значения:
@@ -196,46 +213,94 @@ function prefixed<P extends string, F extends Record<string, FilterFieldSpec>>(
   ) as Prefixed<P, F>
 }
 
-/** Системные поля фильтров по спискам. */
+/**
+ * Поля самой сделки — без условий по задачам и связанным записям. С префиксом `deal.` — поля
+ * сделки задачи в фильтре задач (тикет crm-filters/17).
+ */
+const DEAL_RECORD_FIELDS = {
+  pipeline: { type: 'id' },
+  stage: { type: 'id', extra: ['first_in_pipeline', 'was'] },
+  /**
+   * «Увійшов на етап» (тикет crm-filters/15): `{ stage, at? }` — входила ли сделка на этап и
+   * когда последний раз (StageEntryValue).
+   */
+  stageEntered: { type: 'stage_entry' },
+  /** Условие на статус снимает умолчание «только открытые» (см. начало файла). */
+  status: { type: 'enum', values: ['open', 'won', 'lost'] },
+  /**
+   * Ответственный; пусто — общая очередь («без відповідального»). Вкладка «Власники» выбирает
+   * команду условием `owner in_team <команда>`.
+   */
+  owner: { type: 'user', nullable: true },
+  /** Автор сделки; пусто — создана не пользователем (импорт, приём заявок). */
+  createdBy: { type: 'user', nullable: true },
+  amount: { type: 'number' },
+  currency: { type: 'enum', values: ['EUR', 'UAH', 'USD'] },
+  /** Название обязательно: «пусто» у него нет. */
+  title: { type: 'text' },
+  organization: { type: 'id', nullable: true },
+  /** Основной контакт сделки (есть всегда). */
+  contact: { type: 'id' },
+  createdAt: { type: 'date' },
+  /** «Час оновлення». */
+  updatedAt: { type: 'date' },
+  stageChangedAt: { type: 'date' },
+  wonAt: { type: 'date', nullable: true },
+  lostAt: { type: 'date', nullable: true },
+  /** Ожидаемая дата закрытия — день без времени: сравнивается полночью в поясе проекта. */
+  expectedCloseDate: { type: 'date', nullable: true },
+  /** Когда сделка ушла в архив; условие на него, как и на `archived`, показывает архивные. */
+  archivedAt: { type: 'date', nullable: true },
+  lostReason: { type: 'id', nullable: true },
+  /** Архив; без условия на него (или на `archivedAt`) архивные сделки скрыты. */
+  archived: { type: 'boolean' },
+} as const satisfies Record<string, FilterFieldSpec>
+
+/**
+ * Товар в строках сделки (deal_product) — связь, как контакт и организация: `eq` / `in` — есть
+ * строка с одним из товаров, `neq` / `not_in` — ни одной строки с ними (и сделки без товаров),
+ * `empty` — «без товарів», `not_empty` — есть хоть одна строка.
+ */
+const DEAL_PRODUCT_FIELD = { type: 'id', nullable: true } as const satisfies FilterFieldSpec
+
+/**
+ * Поля самой задачи в фильтре задач (тикет crm-filters/17; .scratch/crm-tasks/spec.md, «Модель
+ * данных»). Задачи — только в охвате чтения задач того, кто смотрит (список задач применяет его
+ * всегда).
+ */
+const TASK_RECORD_FIELDS = {
+  type: { type: 'id' },
+  subject: { type: 'text' },
+  /** Ответственный есть всегда; «належить команді» — `in_team`. */
+  owner: { type: 'user' },
+  /** Начало и конец: дата и время в поясе проекта, задача на день — полночь своего дня. */
+  startDate: { type: 'date' },
+  endDate: { type: 'date' },
+  priority: { type: 'enum', values: TASK_PRIORITIES, nullable: true },
+  /** «Зайнято / вільно». */
+  busy: { type: 'enum', values: TASK_BUSY_VALUES },
+  /** «Задача виконана»: «є» и «не є». */
+  done: { type: 'boolean', extra: ['neq'] },
+  doneAt: { type: 'date', nullable: true },
+  result: { type: 'enum', values: TASK_RESULTS, nullable: true },
+  /** Автор задачи; пусто — создана ключом API. */
+  createdBy: { type: 'user', nullable: true },
+  createdAt: { type: 'date' },
+  /** Сделка задачи (id); пусто — без сделки. */
+  deal: { type: 'id', nullable: true },
+  /** Организация задачи (id); пусто — без организации. */
+  organization: { type: 'id', nullable: true },
+  /**
+   * Люди задачи (`task_contact`) — связь, как товар сделки: `eq` / `in` — среди людей задачи есть
+   * один из них, `neq` / `not_in` — ни одного из них (и задачи без людей), `empty` — без людей.
+   */
+  contact: { type: 'id', nullable: true },
+} as const satisfies Record<string, FilterFieldSpec>
+
+/** Системные поля фильтров по спискам и задачам. */
 export const FILTER_FIELDS = {
   deals: {
-    pipeline: { type: 'id' },
-    stage: { type: 'id', extra: ['first_in_pipeline', 'was'] },
-    /**
-     * «Увійшов на етап» (тикет crm-filters/15): `{ stage, at? }` — входила ли сделка на этап и
-     * когда последний раз (StageEntryValue).
-     */
-    stageEntered: { type: 'stage_entry' },
-    /** Условие на статус снимает умолчание «только открытые» (см. начало файла). */
-    status: { type: 'enum', values: ['open', 'won', 'lost'] },
-    /**
-     * Ответственный; пусто — общая очередь («без відповідального»). Вкладка «Власники» выбирает
-     * команду условием `owner in_team <команда>`.
-     */
-    owner: { type: 'user', nullable: true },
-    /** Автор сделки; пусто — создана не пользователем (импорт, приём заявок). */
-    createdBy: { type: 'user', nullable: true },
-    amount: { type: 'number' },
-    currency: { type: 'enum', values: ['EUR', 'UAH', 'USD'] },
-    /** Название обязательно: «пусто» у него нет. */
-    title: { type: 'text' },
-    organization: { type: 'id', nullable: true },
-    /** Основной контакт сделки (есть всегда). */
-    contact: { type: 'id' },
-    createdAt: { type: 'date' },
-    /** «Час оновлення». */
-    updatedAt: { type: 'date' },
-    stageChangedAt: { type: 'date' },
-    wonAt: { type: 'date', nullable: true },
-    lostAt: { type: 'date', nullable: true },
-    /** Ожидаемая дата закрытия — день без времени: сравнивается полночью в поясе проекта. */
-    expectedCloseDate: { type: 'date', nullable: true },
-    /** Когда сделка ушла в архив; условие на него, как и на `archived`, показывает архивные. */
-    archivedAt: { type: 'date', nullable: true },
-    lostReason: { type: 'id', nullable: true },
-    /** Архив; без условия на него (или на `archivedAt`) архивные сделки скрыты. */
-    archived: { type: 'boolean' },
-    /** Состояние метки следующей задачи; у выигранной и проигранной сделки его нет. */
+    ...DEAL_RECORD_FIELDS,
     nextTask: { type: 'enum', values: NEXT_TASK_STATES },
     // ---- Задачи сделки (тикет crm-filters/03): все не удалённые, без охвата задач ----
     /**
@@ -265,12 +330,7 @@ export const FILTER_FIELDS = {
     'task.createdBy': { type: 'user', nullable: true },
     'task.createdAt': { type: 'date' },
     // ---- Товары сделки (строки deal_product) ----
-    /**
-     * Товар в строках сделки — связь, как контакт и организация: `eq` / `in` — есть строка с
-     * одним из товаров, `neq` / `not_in` — ни одной строки с ними (и сделки без товаров),
-     * `empty` — «без товарів», `not_empty` — есть хоть одна строка.
-     */
-    product: { type: 'id', nullable: true },
+    product: DEAL_PRODUCT_FIELD,
     // Поля строки товара: верно, если подходит хотя бы одна строка.
     'product.name': { type: 'text' },
     'product.quantity': { type: 'number' },
@@ -295,9 +355,18 @@ export const FILTER_FIELDS = {
   },
   contacts: CONTACT_FILTER_FIELDS,
   organizations: ORGANIZATION_FILTER_FIELDS,
-} as const satisfies Record<FilterEntity, Record<string, FilterFieldSpec>>
+  tasks: {
+    ...TASK_RECORD_FIELDS,
+    // Поля сделки задачи: верно, если сделка задачи в охвате чтения сделок того, кто смотрит, и
+    // подходит под условие; сделка вне охвата — как сделки нет (apps/api/src/filters/compile.ts).
+    ...prefixed('deal', { ...DEAL_RECORD_FIELDS, product: DEAL_PRODUCT_FIELD }),
+    // Любой контакт задачи (`task_contact`) и организация задачи — поля их списков.
+    ...prefixed('contact', CONTACT_FILTER_FIELDS),
+    ...prefixed('organization', ORGANIZATION_FILTER_FIELDS),
+  },
+} as const satisfies Record<ConditionEntity, Record<string, FilterFieldSpec>>
 
-export type FilterField<E extends FilterEntity> = keyof (typeof FILTER_FIELDS)[E] & string
+export type FilterField<E extends ConditionEntity> = keyof (typeof FILTER_FIELDS)[E] & string
 
 /**
  * Значение «увійшов на етап»: этап и, у сравнений по времени, момент ISO или относительная дата.
@@ -430,7 +499,7 @@ function readStageList(value: unknown): ValueRead<string | string[]> {
  * значения условия.
  */
 function readStageEntry(
-  entity: FilterEntity,
+  entity: ConditionEntity,
   op: FilterOperator,
   value: unknown,
 ): ValueRead<StageEntryValue> {
@@ -470,11 +539,12 @@ function readStageEntry(
  * ошибка с путём, а не молча отброшенное условие.
  */
 export function parseFilter(
-  entity: FilterEntity,
+  entity: ConditionEntity,
   input: unknown,
   custom: readonly CustomFilterField[] = [],
 ): FilterParseResult {
   const fields: Record<string, FilterFieldSpec> = FILTER_FIELDS[entity]
+  const vias: readonly string[] = CUSTOM_FIELD_VIAS[entity]
   let conditions = 0
   let error: FilterError | null = null
   const fail = (path: string, message: string) => {
@@ -516,8 +586,12 @@ export function parseFilter(
     if (conditions > FILTER_LIMITS.conditions) return fail(path, 'слишком много условий')
     const { field, op } = value
     const ref = typeof field === 'string' ? parseAnyCustomRef(field) : null
-    // Поля контакта и организации — только в фильтре сделок (тикет crm-filters/16).
-    if (ref?.via && entity !== 'deals') return fail(`${path}.field`, 'неизвестное поле')
+    // Пользовательские поля связанных записей — только у сущностей, где они есть (CUSTOM_FIELD_VIAS:
+    // контакт и организация сделки — тикет crm-filters/16; сделка, контакт и организация задачи —
+    // тикет 17); своих пользовательских полей у задачи нет.
+    if (ref && (ref.via ? !vias.includes(ref.via) : !hasOwnCustomFields(entity))) {
+      return fail(`${path}.field`, 'неизвестное поле')
+    }
     if (ref) {
       const found = findCustomField(custom, ref.key, ref.via)
       if (!found) {
@@ -536,7 +610,12 @@ export function parseFilter(
       // Дата и начало или конец интервала дат принимают и относительную дату.
       const dated = found.type === 'date' || (found.type === 'date_range' && ref.part !== undefined)
       if (dated && RELATIVE_DATE_OPERATORS.includes(operator) && isPlainObject(value.value)) {
-        const relative = readRelativeDate(entity, operator, value.value)
+        // Поле сделки задачи (`deal.custom.…`) — как поле фильтра сделок: «час неактивності» есть.
+        const relative = readRelativeDate(
+          ref.via === 'deal' ? 'deals' : entity,
+          operator,
+          value.value,
+        )
         if (!relative.ok) return fail(`${path}.value${relative.path}`, relative.message)
         return { field: canonical, op: operator, value: relative.value }
       }
@@ -589,10 +668,13 @@ export function parseFilter(
       return { field, op: operator, value: [...new Set(read)] }
     }
     if (spec.type === 'date' && isPlainObject(value.value)) {
-      const relative = readRelativeDate(entity, operator, value.value)
+      // «Час неактивності» — срок этапа самой сделки: у полей задачи, строки товара, контакта и
+      // организации его нет; у полей сделки задачи (`deal.<поле>`) — есть.
+      const ownDealField =
+        entity === 'deals' ? !field.includes('.') : entity === 'tasks' && field.startsWith('deal.')
+      const relative = readRelativeDate(ownDealField ? 'deals' : entity, operator, value.value)
       if (!relative.ok) return fail(`${path}.value${relative.path}`, relative.message)
-      // «Час неактивності» — срок этапа самой сделки: у полей задачи и строки товара его нет.
-      if (relative.value.relative === 'rotting' && field.includes('.')) {
+      if (relative.value.relative === 'rotting' && !ownDealField) {
         return fail(`${path}.value.relative`, '«час неактивності» — только у полей самой сделки')
       }
       return { field, op: operator, value: relative.value }

@@ -1,9 +1,9 @@
 import type { Database } from '@alpi/db'
 import {
+  type ConditionEntity,
   customFieldOf,
   FILTER_FIELDS,
   type FilterCondition,
-  type FilterEntity,
   type FilterFieldSpec,
   type FilterGroup,
   type FilterNode,
@@ -244,7 +244,7 @@ function stageEnteredCondition(
 }
 
 /** Белый список полей: поле формата → столбец таблицы списка. */
-const FIELD_SQL: { [E in FilterEntity]: Record<string, FieldSql> } = {
+const FIELD_SQL: { [E in ConditionEntity]: Record<string, FieldSql> } = {
   deals: {
     pipeline: { column: ref('deal.pipeline_id'), cast: 'uuid' },
     stage: { column: ref('deal.stage_id'), cast: 'uuid' },
@@ -352,6 +352,8 @@ const FIELD_SQL: { [E in FilterEntity]: Record<string, FieldSql> } = {
     createdAt: { column: ref('organization.created_at'), cast: 'timestamptz' },
     updatedAt: { column: ref('organization.updated_at'), cast: 'timestamptz' },
   },
+  // Поля задачи (тикет crm-filters/17) — шаг реализации после ранней проверки.
+  tasks: {},
 }
 
 /** Для кого строится фильтр: значение 'me' у поля-пользователя — это он. */
@@ -403,7 +405,7 @@ export async function projectTimezone(db: Kysely<Database>, projectId: string): 
  * поясе проекта (полночи дней — моменты) или момент (`now`, `rotting`).
  */
 function relativeDateCondition(
-  entity: FilterEntity,
+  entity: ConditionEntity,
   column: RawBuilder<unknown>,
   op: FilterOperator,
   value: RelativeDate,
@@ -426,7 +428,7 @@ function relativeDateCondition(
  * сутки от него (клиент шлёт полночь дня), «не є» — вне их или пусто; сравнения — с моментом.
  */
 function dateCondition(
-  entity: FilterEntity,
+  entity: ConditionEntity,
   column: RawBuilder<unknown>,
   op: FilterOperator,
   value: string | RelativeDate,
@@ -454,10 +456,11 @@ function dateCondition(
 }
 
 /** Таблица списка в запросе. */
-const RECORD_TABLE: Record<FilterEntity, RecordTable> = {
+const RECORD_TABLE: Record<ConditionEntity, RecordTable | 'task'> = {
   deals: 'deal',
   contacts: 'contact',
   organizations: 'organization',
+  tasks: 'task',
 }
 
 const TRUE = sql<SqlBool>`true`
@@ -543,10 +546,11 @@ function relatedRecordCondition(
 }
 
 function compileCondition(
-  entity: FilterEntity,
+  entity: ConditionEntity,
   condition: FilterCondition,
   viewer: FilterViewer,
 ): RawBuilder<SqlBool> {
+  if (entity === 'tasks') throw new Error('фильтр задач: не реализовано (тикет crm-filters/17)')
   const via = entity === 'deals' ? relatedRecordOf(condition.field) : null
   if (via) return relatedRecordCondition(via, condition, viewer)
   const ref = parseCustomRef(condition.field)
@@ -554,7 +558,10 @@ function compileCondition(
     const custom = viewer.custom?.find((f) => f.id === ref.key && f.via === undefined)
     // parseFilter с тем же каталогом пропускает только его поля и приводит ссылку к id.
     if (!custom) throw new Error(`поле фильтра ${condition.field} не из каталога`)
-    return compileCustomCondition(RECORD_TABLE[entity], custom, condition, viewer.actorId, {
+    const table = RECORD_TABLE[entity]
+    // Своих пользовательских полей у задачи нет: parseFilter их не пропускает.
+    if (table === 'task') throw new Error(`поле фильтра задач ${condition.field}`)
+    return compileCustomCondition(table, custom, condition, viewer.actorId, {
       timezone: viewer.timezone,
       now: viewer.now ?? new Date(),
     })
@@ -586,7 +593,7 @@ function compileCondition(
 
 /** Условие по системному полю `field` строки списка (или строки связанной записи `via`). */
 function fieldCondition(
-  entity: FilterEntity,
+  entity: ConditionEntity,
   field: Exclude<FieldSql, { lines: unknown }>,
   condition: FilterCondition,
   viewer: FilterViewer,
@@ -671,7 +678,7 @@ function fieldCondition(
 }
 
 function compileNode(
-  entity: FilterEntity,
+  entity: ConditionEntity,
   node: FilterNode,
   viewer: FilterViewer,
 ): RawBuilder<SqlBool> {
@@ -686,10 +693,10 @@ function compileNode(
 
 /**
  * Условие WHERE фильтра `filter` (уже проверенного parseFilter) по таблице списка `entity`
- * (deal, contact, organization — в запросе под своими именами).
+ * (deal, contact, organization, task — в запросе под своими именами).
  */
 export function compileFilter(
-  entity: FilterEntity,
+  entity: ConditionEntity,
   filter: FilterGroup,
   viewer: FilterViewer,
 ): RawBuilder<SqlBool> {
@@ -731,7 +738,7 @@ export type FilterParam =
  * у ключа API нет (тикет crm-api/03), и фильтр с «я» у поля-пользователя — ошибка запроса.
  */
 export function readFilterParam(
-  entity: FilterEntity,
+  entity: ConditionEntity,
   raw: string | undefined,
   custom: readonly CatalogField[] = [],
   { me = true }: { me?: boolean } = {},
@@ -763,23 +770,20 @@ export function readFilterParam(
   return { ok: true, filter: parsed.filter }
 }
 
-/** Строка FIELD_SQL системного поля фильтра; у `contact.*`, `organization.*` — поля их списка. */
-function fieldSqlOf(entity: FilterEntity, field: string): FieldSql | undefined {
-  const via = entity === 'deals' ? relatedRecordOf(field) : null
-  return via ? FIELD_SQL[RELATED_LIST[via]][field.slice(via.length + 1)] : FIELD_SQL[entity][field]
-}
-
 /**
  * Есть ли в фильтре значение «я» у поля-пользователя: системного или пользовательского, своего
- * или основного контакта и организации сделки.
+ * или связанной записи (`contact.createdBy`, `deal.owner`, `deal.custom.<id>` …).
  */
-function usesMe(entity: FilterEntity, node: FilterNode, custom: readonly CatalogField[]): boolean {
+function usesMe(
+  entity: ConditionEntity,
+  node: FilterNode,
+  custom: readonly CatalogField[],
+): boolean {
   if (isFilterGroup(node)) return groupParts(node).items.some((n) => usesMe(entity, n, custom))
-  const ref = parseAnyCustomRef(node.field)
-  const field = ref ? undefined : fieldSqlOf(entity, node.field)
-  const user = ref
-    ? customFieldOf(custom, node.field)?.type === 'user'
-    : field !== undefined && 'user' in field && field.user === true
+  const fields: Record<string, FilterFieldSpec> = FILTER_FIELDS[entity]
+  const type = parseAnyCustomRef(node.field)
+    ? customFieldOf(custom, node.field)?.type
+    : fields[node.field]?.type
   const values: unknown[] = Array.isArray(node.value) ? node.value : [node.value]
-  return user && values.includes('me')
+  return type === 'user' && values.includes('me')
 }
