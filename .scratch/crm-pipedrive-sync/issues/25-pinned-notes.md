@@ -3,11 +3,11 @@
 Type: task
 Status: open
 Blocked by: 14, 15
-Source: решение оркестратора 2026-12-04 — перенос закреплённых заметок передан сюда из эпиков `crm-integrations-api` и `crm-pipedrive-look` (модель — только `crm-integrations-api/10`, столбец `note.pinned_at`, ветка `docs/crm-integrations-api`); после `crm-integrations-api/10` (номер другого эпика — здесь, а не в `Blocked by`); .scratch/crm-pipedrive-sync/spec.md («Хвост эпика»; вопрос В14)
+Source: решение оркестратора 2026-12-04 — перенос закреплённых заметок передан сюда из эпиков `crm-integrations-api` и `crm-pipedrive-look`; модель — `crm-pipedrive-look/02` (столбец `note.pinned_at`; бывший `crm-integrations-api/10`, перенесён в `crm-pipedrive-look` по новому порядку эпиков — решение владельца 2026-12-04), формат заметок — `crm-pipedrive-look/45` (ответ владельца C); после `crm-pipedrive-look/02` и `crm-pipedrive-look/45` (номера другого эпика — здесь, а не в `Blocked by`); .scratch/crm-pipedrive-sync/spec.md («Метки, закреплённые заметки, личные настройки вида»; вопрос В14 — заменён новым порядком эпиков)
 
 ## Что сделать
 
-**Начинать после слияния в `main` тикета `crm-integrations-api/10` (столбец `note.pinned_at`).** Номер тикета другого эпика в `Blocked by` не читается — зависимость записана здесь и в `Source:`.
+**Начинать после слияния в `main` тикетов `crm-pipedrive-look/02` (столбец `note.pinned_at`) и `crm-pipedrive-look/45` (заметки с форматированием).** По новому порядку эпиков они в `main` до начала этого эпика, тикет идёт в своей волне 7. Номера тикетов другого эпика в `Blocked by` не читаются — зависимость записана здесь и в `Source:`.
 
 1. Запись заметки (`apps/api/src/pipedrive-sync/notes.ts`, тикет 14): флаги заметки Pipedrive `pinned_to_deal_flag`, `pinned_to_person_flag`, `pinned_to_organization_flag` (**проверить** пробным прогоном) → `note.pinned_at` у заметки той записи, к которой она привязана в CRM; время закрепления — `update_time` заметки (точного времени Pipedrive не отдаёт).
 2. Открепили в Pipedrive — `pinned_at = null`; больше 100 закреплённых у записи — первые 100 по времени, проблема не блокирующая.

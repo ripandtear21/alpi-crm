@@ -4,7 +4,7 @@ Type: task
 Status: open
 Risk: high
 Blocked by: 01, 02
-Source: возражение 3 критика (`docs/product/critic/crm-pipedrive-sync-2026-12-04.md`, принято оркестратором 2026-12-04: временный пароль во время зеркала); решение владельца 2026-12-04 (отключённые пользователи переносятся отключёнными; ADR 0008); .scratch/crm-mvp/issues/11-import-readiness.md («Пользователи»); .scratch/crm-pipedrive-sync/spec.md («Запись», «Решено без владельца — подтвердить»: роль «менеджер»)
+Source: возражение 3 критика (`docs/product/critic/crm-pipedrive-sync-2026-12-04.md`, принято оркестратором 2026-12-04: временный пароль во время зеркала); решение владельца 2026-12-04 (отключённые пользователи переносятся отключёнными; ADR 0008); .scratch/crm-mvp/issues/11-import-readiness.md («Пользователи»); .scratch/crm-pipedrive-sync/spec.md («Запись», «Подтверждено владельцем 2026-12-04»: роль «менеджер»)
 
 ## Что сделать
 

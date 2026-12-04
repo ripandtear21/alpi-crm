@@ -4,11 +4,11 @@ Type: task
 Status: open
 Risk: high
 Blocked by: 16
-Source: решение владельца 2026-12-04 (история изменений сделок переносится, контактов — нет; ADR 0008, отменяет «одно событие „импортировано“» `crm-mvp/11`); .scratch/crm-pipedrive-sync/spec.md («Модель данных», «Лимиты API»; вопрос В5 — доля бюджета); docs/research/pipedrive-sync.md (разделы 2.1, 3.2 — около 4,4 млн токенов, 2–4 ночи); возражение 1 критика (`docs/product/critic/crm-pipedrive-sync-2026-12-04.md`, принято оркестратором 2026-12-04): замена строк `change_log` — функцией `security definer`
+Source: решение владельца 2026-12-04 (история изменений сделок переносится, контактов — нет; ADR 0008, отменяет «одно событие „импортировано“» `crm-mvp/11`); .scratch/crm-pipedrive-sync/spec.md («Модель данных», «Лимиты API»; решение владельца 2026-12-04 по вопросу В5 — доля бюджета 50 %); docs/research/pipedrive-sync.md (разделы 2.1, 3.2 — около 4,4 млн токенов, 2–4 ночи); возражение 1 критика (`docs/product/critic/crm-pipedrive-sync-2026-12-04.md`, принято оркестратором 2026-12-04): замена строк `change_log` — функцией `security definer`
 
 ## Что сделать
 
-Значение доли бюджета по умолчанию ждёт ответа на вопрос В5 (`spec.md`); без ответа — 50 % (рекомендация), настройка `PIPEDRIVE_SYNC_BACKGROUND_SHARE`.
+Доля бюджета по умолчанию — 50 % (решение владельца 2026-12-04 по вопросу В5, `spec.md`), настройка `PIPEDRIVE_SYNC_BACKGROUND_SHARE`.
 
 1. `apps/api/src/pipedrive-sync/history.ts`: по сделке — `GET /v1/deals/{id}/changelog` (курсор), преобразование в строки `change_log` (`entity_type = 'deal'`, `field` — код поля CRM: системное поле или пользовательское по ссылке `field`; значения — как в CRM, варианты — id вариантов CRM), `occurred_at` и `actor_id` (`ensureMember`) — из Pipedrive. Поля без пары — пропускаются и считаются в итоге.
 2. Замена, а не добавление, — через функции базы с правами владельца (`security definer`), потому что у роли приложения нет `DELETE` на `change_log` (`packages/db/migrations/0009_contacts.ts:179`; на этом держатся `0030_webinar_views.ts:21`, `0036_tasks.ts:205`) и нет записи в `deal_stage_entry` (`0043_deal_stage_entry.ts:61`). Права роли на эти таблицы не расширяются. Новая миграция:
