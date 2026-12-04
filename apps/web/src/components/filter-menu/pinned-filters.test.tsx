@@ -5,6 +5,7 @@ import { useState } from 'react'
 import { I18nextProvider } from 'react-i18next'
 import { describe, expect, it } from 'vitest'
 import { createI18n } from '../../i18n/index.ts'
+import { axeViolations } from './axe.ts'
 import { fakeFilter, fakeFilterMenuApi } from './fake-filter-menu-api.ts'
 import type { FilterMenuApi } from './filter-menu-api.ts'
 import { PinnedFilters } from './pinned-filters.tsx'
@@ -15,7 +16,7 @@ import type { FilterSelection } from './selection.ts'
 
 const HOT = fakeFilter({ name: 'Гарячі ліди' })
 const BIG = fakeFilter({ name: 'Великі угоди' })
-const LOST = fakeFilter({ name: 'Усі програні', builtin: 'lost', canEdit: false })
+const LOST = fakeFilter({ name: 'Усі програні', canEdit: false })
 const LONELY = fakeFilter({ name: 'Не закріплений' })
 
 function setup(initial: FilterSelection = { kind: 'all' }) {
@@ -142,6 +143,14 @@ describe('строка закреплённых фильтров', () => {
     expect(document.activeElement).toBe(
       within(toolbar).getByRole('button', { name: 'Усі програні' }),
     )
+  })
+
+  it('axe: строка с закреплёнными — без нарушений', async () => {
+    setup({ kind: 'filter', id: HOT.id })
+    // Сначала строка должна показать фильтры: пустая страница прошла бы axe и так.
+    const toolbar = await bar()
+    await within(toolbar).findByRole('button', { name: 'Гарячі ліди' })
+    expect(await axeViolations(toolbar.parentElement as Element)).toEqual([])
   })
 
   it('отказ порядка — сообщение и прежний порядок', async () => {

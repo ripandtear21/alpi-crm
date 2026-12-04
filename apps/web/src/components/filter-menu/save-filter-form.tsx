@@ -1,4 +1,9 @@
-import type { SavedFilterVisibility } from '@alpi/shared'
+import { SAVED_FILTER_NAME_MAX, type SavedFilterVisibility } from '@alpi/shared'
+import { type FormEvent, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import { Button } from '../../ui/button.tsx'
+import { Notice } from '../../ui/feedback.tsx'
+import { Field, Input, Select } from '../../ui/field.tsx'
 
 // Форма «Зберегти» фильтра: название и видимость — только доступные по правам
 // (allowedVisibilities). Общая у редактора условий и строки «Додати умову».
@@ -12,7 +17,75 @@ export interface SaveFilterFormProps {
   onCancel: () => void
 }
 
-export function SaveFilterForm(props: SaveFilterFormProps) {
-  void props
-  return null
+export function SaveFilterForm({
+  initialName = '',
+  initialVisibility = 'personal',
+  visibilities,
+  onSubmit,
+  onCancel,
+}: SaveFilterFormProps) {
+  const { t } = useTranslation('filters')
+  const [name, setName] = useState(initialName)
+  const [visibility, setVisibility] = useState<SavedFilterVisibility>(initialVisibility)
+  const [error, setError] = useState<string | null>(null)
+  const [failed, setFailed] = useState(false)
+  const [busy, setBusy] = useState(false)
+  // Видимость открытого фильтра остаётся в списке, даже если сейчас её выбрать нельзя.
+  const offered = [
+    ...new Set<SavedFilterVisibility>(['personal', ...visibilities, initialVisibility]),
+  ]
+
+  async function submit(event: FormEvent) {
+    event.preventDefault()
+    const trimmed = name.trim()
+    if (trimmed === '') {
+      setError(t('save.nameRequired'))
+      return
+    }
+    setError(null)
+    setFailed(false)
+    setBusy(true)
+    try {
+      await onSubmit({ name: trimmed, visibility })
+    } catch {
+      setFailed(true)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <form className="filter-save" aria-label={t('save.title')} onSubmit={(e) => void submit(e)}>
+      <Field label={t('save.name')} error={error ?? undefined}>
+        <Input
+          size="sm"
+          value={name}
+          maxLength={SAVED_FILTER_NAME_MAX}
+          onChange={(event) => setName(event.target.value)}
+        />
+      </Field>
+      <Field label={t('save.visibility')}>
+        <Select
+          size="sm"
+          value={visibility}
+          onChange={(event) => setVisibility(event.target.value as SavedFilterVisibility)}
+        >
+          {offered.map((option) => (
+            <option key={option} value={option}>
+              {t(`visibility.${option}`)}
+            </option>
+          ))}
+        </Select>
+      </Field>
+      {failed && <Notice kind="alert">{t('save.failed')}</Notice>}
+      <div className="filter-save__actions">
+        <Button type="submit" variant="primary" size="sm" disabled={busy}>
+          {t('save.submit')}
+        </Button>
+        <Button variant="quiet" size="sm" onClick={onCancel}>
+          {t('save.cancel')}
+        </Button>
+      </div>
+    </form>
+  )
 }

@@ -13,7 +13,7 @@ import {
 } from './filter-menu-api.ts'
 
 // Подставной API меню «Фільтр» для тестов: фильтры, «Обране» и закреплённые — в памяти,
-// порядок «Фільтри» — как у API (встроенные, затем по алфавиту), журнал изменяющих вызовов.
+// журнал изменяющих вызовов.
 // Имена вымышленные.
 
 export const MENU_ME: FavoriteTarget = { id: 'user-1', name: 'Власник' }
@@ -106,13 +106,8 @@ export function fakeFilterMenuApi(
     pinned: pinIds.includes(filter.id),
   })
   const ofType = (type: SavedFilterType) => saved.filter((f) => f.type === type)
-  const sorted = (type: SavedFilterType) =>
-    ofType(type)
-      .sort((a, b) => {
-        if ((a.builtin === null) !== (b.builtin === null)) return a.builtin === null ? 1 : -1
-        return a.name.localeCompare(b.name, 'uk')
-      })
-      .map(view)
+  // Порядок «Фільтри» решает API; подставной отдаёт фильтры в порядке, заданном тестом.
+  const sorted = (type: SavedFilterType) => ofType(type).map(view)
   const pinned = (type: SavedFilterType) =>
     pinIds.flatMap((id) => {
       const found = ofType(type).find((f) => f.id === id)
@@ -190,7 +185,6 @@ export function fakeFilterMenuApi(
     updateFilter: async (_projectId, id, input) => {
       record('PATCH', `/filters/${id}`, input)
       const found = find(id)
-      if (found.builtin !== null) throw new FilterMenuApiError(403, 'BUILTIN_FILTER_READONLY')
       Object.assign(found, {
         ...(input.name === undefined ? {} : { name: input.name }),
         ...(input.visibility === undefined ? {} : { visibility: input.visibility }),

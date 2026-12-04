@@ -245,7 +245,7 @@ test.describe
       await resetFilter(page)
       await applyFilter(page, [
         { field: 'Етап', op: 'дорівнює', value: 'ALPI — Новий лід', kind: 'choice' },
-        { field: 'Створено', op: 'раніше / менше', value: todayInput(), kind: 'text' },
+        { field: 'Створено', op: 'до', value: todayInput(), kind: 'text' },
       ])
       const total = await listCount(page)
       expect(total).toBeGreaterThan(0)

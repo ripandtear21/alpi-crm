@@ -69,6 +69,18 @@ describe('выбор меню → запрос', () => {
 })
 
 describe('выбор меню → одно дерево', () => {
+  it('фильтр предельной вложенности с быстрым условием — не глубже предела: корень «І» раскрыт', () => {
+    const deep: FilterGroup = {
+      and: [{ or: [{ and: [{ field: 'status', op: 'eq', value: 'open' }] }, QUICK] }],
+    }
+    expect(parseFilter('deals', deep).ok).toBe(true)
+    const tree = selectionTree({ selection: { kind: 'filter', id: FILTER_ID }, quick: [QUICK] }, [
+      { id: FILTER_ID, conditions: deep },
+    ])
+    expect(tree).toEqual({ and: [...deep.and, QUICK] })
+    expect(tree && parseFilter('deals', tree).ok).toBe(true)
+  })
+
   it('условия сохранённого фильтра и быстрое условие — через «І», дерево принимает parseFilter', () => {
     const tree = selectionTree(
       { selection: { kind: 'filter', id: FILTER_ID }, quick: [QUICK] },

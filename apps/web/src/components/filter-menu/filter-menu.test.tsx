@@ -6,6 +6,7 @@ import { useState } from 'react'
 import { I18nextProvider } from 'react-i18next'
 import { describe, expect, it, vi } from 'vitest'
 import { createI18n } from '../../i18n/index.ts'
+import { axeViolations } from './axe.ts'
 import {
   type FakeFilterMenuApi,
   fakeFilter,
@@ -19,13 +20,14 @@ import type { OwnerDirectory } from './filter-menu-api.ts'
 import type { FilterSelection } from './selection.ts'
 
 // Меню «Фільтр» (тикет crm-filters/07): поиск, «Обране», «Власники», «Фільтри», звёздочка,
-// булавка, один выбор и клавиатура. Подставной API в памяти; имена вымышленные.
+// булавка, один выбор, клавиатура и axe. Подставной API в памяти; имена вымышленные.
+// Стартовые фильтры проекта — обычные общие (решение владельца 2026-12-04): «Усі програні»
+// здесь — общий фильтр коллеги, который менять нельзя (`canEdit: false`).
 
 const LOST = fakeFilter({
   name: 'Усі програні',
-  builtin: 'lost',
   visibility: 'project',
-  ownerId: null,
+  ownerId: 'user-2',
   canEdit: false,
 })
 const HOT = fakeFilter({ name: 'Гарячі ліди', visibility: 'team' })
@@ -39,7 +41,7 @@ function setup({
 }: {
   filters?: SavedFilterResponse[]
   type?: SavedFilterType
-  owners?: OwnerDirectory | undefined
+  owners?: OwnerDirectory | null
   initial?: FilterSelection
 } = {}) {
   const api: FakeFilterMenuApi = fakeFilterMenuApi(filters)
@@ -77,7 +79,7 @@ function Harness({
 }: {
   api: FakeFilterMenuApi
   type: SavedFilterType
-  owners: OwnerDirectory | undefined
+  owners: OwnerDirectory | null
   initial: FilterSelection
   selections: FilterSelection[]
   onCreate: () => void
@@ -114,20 +116,23 @@ async function openTab(user: ReturnType<typeof userEvent.setup>, tab: string) {
 }
 
 describe('меню «Фільтр»', () => {
-  it('кнопка показывает выбор; «Фільтри» — встроенные, затем по алфавиту, со значками', async () => {
+  it('кнопка показывает выбор; «Фільтри» — в порядке API, со значком видимости', async () => {
     const { user, onEdit } = setup()
     await user.click(trigger())
     await openTab(user, 'Фільтри')
     await row('Усі програні')
-    expect(rowNames()).toEqual(['Усі програні', 'Великі угоди', 'Гарячі ліди'])
+    // Порядок — как отдал API (подставной — как задан в тесте), меню его не пересортировывает.
+    expect(rowNames()).toEqual(['Гарячі ліди', 'Великі угоди', 'Усі програні'])
 
-    const builtin = within(popup()).getByRole('group', { name: 'Усі програні' })
-    expect(within(builtin).getByText('Вбудований')).toBeTruthy()
-    // Встроенный не меняется: вместо карандаша — просмотр.
-    expect(within(builtin).queryByRole('menuitem', { name: 'Змінити «Усі програні»' })).toBeNull()
-    expect(
-      within(builtin).getByRole('menuitem', { name: 'Переглянути «Усі програні»' }),
-    ).toBeTruthy()
+    const foreign = within(popup()).getByRole('group', { name: 'Усі програні' })
+    expect(within(foreign).getByText('Увесь проєкт')).toBeTruthy()
+    // Без canEdit — вместо карандаша просмотр.
+    expect(within(foreign).queryByRole('menuitem', { name: 'Змінити «Усі програні»' })).toBeNull()
+    await user.click(within(foreign).getByRole('menuitem', { name: 'Переглянути «Усі програні»' }))
+    expect(onEdit).toHaveBeenLastCalledWith(expect.objectContaining({ id: LOST.id }))
+    await user.click(trigger())
+    await openTab(user, 'Фільтри')
+    await row('Усі програні')
 
     const big = within(popup()).getByRole('group', { name: 'Великі угоди' })
     expect(within(big).getByText('Увесь проєкт')).toBeTruthy()
@@ -161,6 +166,40 @@ describe('меню «Фільтр»', () => {
     await user.clear(search)
     await user.type(search, 'нічого такого')
     expect(await within(popup()).findByText('Нічого не знайдено.')).toBeTruthy()
+  })
+
+  it('звёздочка переносит человека во «Обране» и обратно; у «Усі» и «Я» звёздочки нет', async () => {
+    const { user, api } = setup()
+    await user.click(trigger())
+    await openTab(user, 'Власники')
+    for (const name of ['Усі', 'Я']) {
+      const fixed = within(popup()).getByRole('group', { name })
+      expect(within(fixed).queryByRole('menuitemcheckbox')).toBeNull()
+    }
+    await user.click(
+      within(popup()).getByRole('menuitemcheckbox', {
+        name: `Додати «${MENU_COLLEAGUE.name}» до обраного`,
+      }),
+    )
+    expect(api.calls).toEqual([
+      { method: 'PUT', path: `/filter-favorites/users/${MENU_COLLEAGUE.id}` },
+    ])
+    await openTab(user, 'Обране')
+    await waitFor(() => expect(rowNames()).toEqual([MENU_COLLEAGUE.name]))
+    await user.click(
+      within(popup()).getByRole('menuitemcheckbox', {
+        name: `Прибрати «${MENU_COLLEAGUE.name}» з обраного`,
+      }),
+    )
+    expect(api.calls.at(-1)).toEqual({
+      method: 'DELETE',
+      path: `/filter-favorites/users/${MENU_COLLEAGUE.id}`,
+    })
+    expect(
+      await within(popup()).findByText(
+        "Позначте зірочкою фільтр, людину або команду — вони з'являться тут.",
+      ),
+    ).toBeTruthy()
   })
 
   it('звёздочка переносит фильтр и команду во «Обране» и обратно', async () => {
@@ -248,7 +287,7 @@ describe('меню «Фільтр»', () => {
 
   it('контакты: без вкладки «Власники», кнопка — «Усі контакти»', async () => {
     const contactsFilter = fakeFilter({ name: 'Київ', type: 'contacts' })
-    const { user } = setup({ filters: [contactsFilter, HOT], type: 'contacts', owners: undefined })
+    const { user } = setup({ filters: [contactsFilter, HOT], type: 'contacts', owners: null })
     await user.click(trigger('Усі контакти'))
     const tabs = within(popup())
       .getAllByRole('tab')
@@ -286,7 +325,7 @@ describe('меню «Фільтр»', () => {
     // Из поиска стрелка вниз — на первую строку списка, дальше — по строкам.
     search.focus()
     await user.keyboard('{ArrowDown}')
-    expect(document.activeElement).toBe(await row('Усі програні'))
+    expect(document.activeElement).toBe(await row('Гарячі ліди'))
     await user.keyboard('{ArrowDown}')
     expect(document.activeElement).toBe(await row('Великі угоди'))
     // Вправо — по действиям строки: звёздочка, булавка, карандаш.
@@ -297,17 +336,42 @@ describe('меню «Фільтр»', () => {
     await user.keyboard('{ArrowLeft}')
     expect(document.activeElement).toBe(await row('Великі угоди'))
     await user.keyboard('{End}')
-    expect(document.activeElement).toBe(await row('Гарячі ліди'))
+    expect(document.activeElement).toBe(await row('Усі програні'))
     await user.keyboard('{Enter}')
-    expect(selections.at(-1)).toEqual({ kind: 'filter', id: HOT.id })
+    expect(selections.at(-1)).toEqual({ kind: 'filter', id: LOST.id })
     expect(screen.queryByRole('dialog', { name: 'Фільтр' })).toBeNull()
-    expect(document.activeElement).toBe(trigger('Гарячі ліди'))
+    expect(document.activeElement).toBe(trigger('Усі програні'))
 
     await user.keyboard('{Enter}')
     expect(popup()).toBeTruthy()
     await user.keyboard('{Escape}')
     expect(screen.queryByRole('dialog', { name: 'Фільтр' })).toBeNull()
-    expect(document.activeElement).toBe(trigger('Гарячі ліди'))
+    expect(document.activeElement).toBe(trigger('Усі програні'))
+  })
+
+  it('axe: открытое меню на каждой вкладке и с поиском — без нарушений', async () => {
+    const { user } = setup({ initial: { kind: 'filter', id: HOT.id } })
+    // Сначала меню должно быть открыто: пустая страница прошла бы axe и так.
+    await user.click(await screen.findByRole('button', { name: 'Фільтр: Гарячі ліди' }))
+    await openTab(user, 'Фільтри')
+    await user.click(
+      await within(popup()).findByRole('menuitemcheckbox', {
+        name: 'Додати «Гарячі ліди» до обраного',
+      }),
+    )
+    expect(await axeViolations(popup())).toEqual([])
+
+    await openTab(user, 'Обране')
+    await row('Гарячі ліди')
+    expect(await axeViolations(popup())).toEqual([])
+
+    await openTab(user, 'Власники')
+    await row('Остап Тестовий')
+    expect(await axeViolations(popup().parentElement as Element)).toEqual([])
+
+    await user.type(within(popup()).getByRole('searchbox'), 'і')
+    await row('Великі угоди')
+    expect(await axeViolations(popup())).toEqual([])
   })
 
   it('ошибка звёздочки — сообщение, список прежний', async () => {

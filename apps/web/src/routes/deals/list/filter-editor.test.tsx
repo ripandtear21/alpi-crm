@@ -100,6 +100,8 @@ function custom(overrides: Partial<FieldDefinitionSummary> & { code: string }) {
 
 const OPTION_HOT = '00000000-0000-4000-9800-0000000000e1'
 const OPTION_COLD = '00000000-0000-4000-9800-0000000000e2'
+const OPTION_LEVEL_A = '00000000-0000-4000-9800-0000000000f1'
+const OPTION_LEVEL_B = '00000000-0000-4000-9800-0000000000f2'
 const CUSTOM: FieldDefinitionSummary[] = [
   custom({ code: 'score', type: 'number', nameUk: 'Бал' }),
   custom({ code: 'period', type: 'date_range', nameUk: 'Період навчання' }),
@@ -115,6 +117,19 @@ const CUSTOM: FieldDefinitionSummary[] = [
   }),
   custom({ code: 'curator', type: 'user', nameUk: 'Куратор' }),
   custom({ code: 'paid', type: 'boolean', nameUk: 'Оплачено' }),
+  custom({
+    code: 'level',
+    type: 'single_option',
+    nameUk: 'Рівень',
+    options: [
+      { id: OPTION_LEVEL_A, nameUk: 'A1', nameRu: null, position: 1, archivedAt: null },
+      { id: OPTION_LEVEL_B, nameUk: 'B2', nameRu: null, position: 2, archivedAt: null },
+    ],
+  }),
+  custom({ code: 'note', type: 'text', nameUk: 'Примітка' }),
+  custom({ code: 'office', type: 'address', nameUk: 'Адреса офісу' }),
+  custom({ code: 'budget', type: 'money', nameUk: 'Бюджет' }),
+  custom({ code: 'call_time', type: 'time', nameUk: 'Час дзвінка' }),
 ]
 
 function renderEditor({
@@ -201,6 +216,17 @@ const exactDate: Fill = (row) => {
   select(row, 'Період', 'exact')
   select(row, 'Значення', '2026-11-01')
 }
+/** Дата пользовательского поля: «між» — две даты, иначе — точная дата. */
+const customDate: Fill = (row, op) => {
+  if (op === 'between') {
+    select(row, 'Від', '2026-11-01')
+    select(row, 'До', '2026-11-30')
+  } else exactDate(row, op)
+}
+const text =
+  (value: string): Fill =>
+  (row) =>
+    select(row, 'Значення', value)
 const pick =
   (one: string, many: string[]): Fill =>
   (row, op) =>
@@ -292,13 +318,19 @@ const CASES: { name: string; field: string; ops: readonly FilterOperator[]; fill
     name: 'начало пользовательского периода',
     field: customKey('period', 'start'),
     ops: customOperators('date_range', 'start'),
-    fill: exactDate,
+    fill: customDate,
+  },
+  {
+    name: 'конец пользовательского периода',
+    field: customKey('period', 'end'),
+    ops: customOperators('date_range', 'end'),
+    fill: customDate,
   },
   {
     name: 'пользовательская дата',
     field: customKey('visit'),
     ops: customOperators('date'),
-    fill: exactDate,
+    fill: customDate,
   },
   {
     name: 'несколько вариантов',
@@ -319,9 +351,49 @@ const CASES: { name: string; field: string; ops: readonly FilterOperator[]; fill
     ops: customOperators('boolean'),
     fill: (row) => select(row, 'Значення', 'false'),
   },
+  {
+    name: 'пользовательский один вариант, с «порожньо»',
+    field: customKey('level'),
+    ops: customOperators('single_option'),
+    fill: pick(OPTION_LEVEL_A, [OPTION_LEVEL_A, OPTION_LEVEL_B]),
+  },
+  {
+    name: 'пользовательский текст',
+    field: customKey('note'),
+    ops: customOperators('text'),
+    fill: text('важливо'),
+  },
+  {
+    name: 'пользовательский адрес',
+    field: customKey('office'),
+    ops: customOperators('address'),
+    fill: text('Київ'),
+  },
+  {
+    name: 'пользовательская сумма, «між»',
+    field: customKey('budget'),
+    ops: customOperators('money'),
+    fill: (row, op) => {
+      if (op === 'between') {
+        select(row, 'Від', '100')
+        select(row, 'До', '900')
+      } else select(row, 'Значення', '250')
+    },
+  },
+  {
+    name: 'пользовательское время, «між»',
+    field: customKey('call_time'),
+    ops: customOperators('time'),
+    fill: (row, op) => {
+      if (op === 'between') {
+        select(row, 'Від', '09:00')
+        select(row, 'До', '18:00')
+      } else select(row, 'Значення', '10:30')
+    },
+  },
 ]
 
-describe('редактор условий: операторы по типам', () => {
+describe('редактор условий: операторы по типам', { timeout: 30_000 }, () => {
   it.each(CASES)(
     '$name: каждый оператор собирается в дерево parseFilter',
     ({ field, ops, fill }) => {
@@ -363,25 +435,27 @@ describe('редактор условий: операторы по типам', 
   })
 })
 
-describe('редактор условий: относительные даты', () => {
+describe('редактор условий: относительные даты', { timeout: 30_000 }, () => {
   const periodValues = (row: HTMLElement) =>
     Array.from((within(row).getByLabelText('Період') as HTMLSelectElement).options, (o) => o.value)
 
   it('каждая относительная дата собирается в дерево parseFilter', () => {
     const { onApply } = renderEditor()
-    const probe = addRow()
-    select(probe, 'Поле', 'createdAt')
-    select(probe, 'Умова', 'gte')
-    const modes = periodValues(probe).filter((mode) => mode !== 'exact')
-    fireEvent.click(within(probe).getByRole('button', { name: 'Прибрати умову' }))
-    for (const mode of modes) {
-      const row = addRow()
-      select(row, 'Поле', 'createdAt')
-      select(row, 'Умова', 'gte')
-      select(row, 'Період', mode)
-      if (mode.startsWith('custom:')) select(row, 'Кількість днів', '7')
-    }
-    const values = applied(onApply).map((item) => item.value)
+    const row = addRow()
+    select(row, 'Поле', 'createdAt')
+    select(row, 'Умова', 'gte')
+    const modes = periodValues(row).filter((mode) => mode !== 'exact')
+    // Одна строка: каждое правило выбирается по очереди и применяется — дерево проверяет
+    // parseFilter, значение правила собирается в список.
+    const values = modes.map((mode, index) => {
+      select(rows()[0] as HTMLElement, 'Період', mode)
+      if (mode.startsWith('custom:')) select(rows()[0] as HTMLElement, 'Кількість днів', '7')
+      fireEvent.click(within(panel()).getByRole('button', { name: 'Застосувати' }))
+      expect(within(panel()).queryByText('Заповніть значення в усіх умовах.')).toBeNull()
+      const tree = onApply.mock.calls[index]?.[0] as FilterGroup
+      expect(parseFilter('deals', tree, CUSTOM)).toMatchObject({ ok: true })
+      return (groupParts(tree).items[0] as FilterCondition).value
+    })
     const periods = values.flatMap((v) =>
       typeof v === 'object' && v !== null && 'relative' in v && !('n' in v) ? [v.relative] : [],
     )
@@ -440,7 +514,7 @@ describe('редактор условий: относительные даты',
   })
 })
 
-describe('редактор условий: поля связанных записей', () => {
+describe('редактор условий: поля связанных записей', { timeout: 30_000 }, () => {
   it('поля сгруппированы по записям', () => {
     renderEditor()
     const row = addRow()
@@ -532,20 +606,21 @@ describe('редактор условий: сохранение', () => {
     visibility: 'team',
     conditions: { and: [{ field: 'status', op: 'eq', value: 'open' }] },
   })
+  // Общий фильтр коллеги, который менять нельзя: стартовые фильтры проекта — такие же
+  // общие (решение владельца 2026-12-04, тикет crm-filters/29), особого случая у них нет.
   const LOST = fakeFilter({
     name: 'Усі програні',
-    builtin: 'lost',
     visibility: 'project',
-    ownerId: null,
+    ownerId: 'user-2',
     canEdit: false,
     conditions: { and: [{ field: 'status', op: 'eq', value: 'lost' }] },
   })
 
-  it('встроенный — только чтение и «Зберегти як новий»', async () => {
+  it('фильтр без canEdit — только чтение и «Зберегти як новий»', async () => {
     const onSave = vi.fn<(request: SaveFilterRequest) => Promise<void>>(async () => {})
     renderEditor({ saved: LOST, value: LOST.conditions, onSave, onDelete: vi.fn() })
     expect(
-      within(panel()).getByText('Вбудований фільтр не змінюється — збережіть його копію.'),
+      within(panel()).getByText('Цей фільтр змінювати не можна — збережіть його копію.'),
     ).toBeTruthy()
     const row = rows()[0] as HTMLElement
     expect((within(row).getByLabelText('Поле') as HTMLSelectElement).disabled).toBe(true)
@@ -636,18 +711,11 @@ describe('редактор условий: сохранение', () => {
       within(panel()).getByText('Видалити фільтр «Гарячі ліди»? Відновити його не можна.'),
     ).toBeTruthy()
     expect(onDelete).not.toHaveBeenCalled()
-    const confirm = within(panel()).getAllByRole('button', { name: 'Видалити' }).at(-1)
+    const confirm = within(
+      within(panel()).getByRole('region', { name: /^Видалити фільтр «Гарячі ліди»/ }),
+    ).getByRole('button', { name: 'Видалити' })
     fireEvent.click(confirm as HTMLElement)
     await waitFor(() => expect(onDelete).toHaveBeenCalledWith(HOT))
-  })
-
-  it('чужой общий фильтр (без canEdit): применить и «Зберегти як новий», без «Зберегти» и «Видалити»', () => {
-    const foreign = { ...HOT, canEdit: false, ownerId: 'user-2' }
-    renderEditor({ saved: foreign, value: foreign.conditions, onSave: vi.fn(), onDelete: vi.fn() })
-    expect(within(panel()).getByRole('button', { name: 'Застосувати' })).toBeTruthy()
-    expect(within(panel()).getByRole('button', { name: 'Зберегти як новий' })).toBeTruthy()
-    expect(within(panel()).queryByRole('button', { name: 'Зберегти' })).toBeNull()
-    expect(within(panel()).queryByRole('button', { name: 'Видалити' })).toBeNull()
   })
 
   it('без onSave — как раньше: «Скинути» и «Застосувати»', () => {

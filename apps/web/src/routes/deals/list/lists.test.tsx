@@ -743,7 +743,7 @@ describe('канбан и фильтр', () => {
 })
 
 describe('история этапов в редакторе фильтра (crm-filters/15)', () => {
-  it('«увійшов на етап» и «етап — був» редактор не предлагает до тикета crm-filters/07', async () => {
+  it('«увійшов на етап» и «етап — був» редактор предлагает (с тикета crm-filters/07)', async () => {
     await renderAt('/deals/list', fakeListsApi())
     fireEvent.click(screen.getByRole('button', { name: 'Фільтр' }))
     const panel = await screen.findByRole('dialog', { name: 'Фільтр' })
@@ -757,9 +757,9 @@ describe('история этапов в редакторе фильтра (crm-
       )
     expect(values('Поле')).toContain('stage')
     expect(values('Поле')).toContain('stageChangedAt')
-    expect(values('Поле')).not.toContain('stageEntered')
+    expect(values('Поле')).toContain('stageEntered')
     fireEvent.change(within(panel).getByLabelText('Поле'), { target: { value: 'stage' } })
-    expect(values('Умова')).toEqual(['eq', 'neq', 'in', 'not_in', 'first_in_pipeline'])
+    expect(values('Умова')).toEqual(['eq', 'neq', 'in', 'not_in', 'first_in_pipeline', 'was'])
   })
 })
 

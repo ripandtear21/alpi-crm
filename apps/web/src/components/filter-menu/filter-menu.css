@@ -1,0 +1,190 @@
+/* Меню «Фільтр», строка закреплённых, «Додати умову» и строка условия (тикет crm-filters/07).
+   Токены — apps/web/src/styles/tokens.css, вид всплывающей панели — как у .ui-popup. */
+
+/* ---------- строка условия: значения в ряд ---------- */
+.condition-values {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--s-2);
+  min-width: 0;
+}
+
+.condition-values > * {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+
+/* ---------- меню ---------- */
+.filter-menu {
+  position: relative;
+  display: inline-block;
+}
+
+.filter-menu__trigger {
+  max-width: 280px;
+}
+
+.filter-menu__trigger-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.filter-menu__popup {
+  display: grid;
+  gap: var(--s-2);
+  width: min(380px, calc(100vw - 2 * var(--gutter)));
+  padding: var(--s-2);
+}
+
+.filter-menu__list {
+  display: grid;
+  gap: 2px;
+  max-height: min(360px, 50vh);
+  overflow-y: auto;
+}
+
+.filter-menu__section {
+  display: grid;
+  gap: 2px;
+}
+
+.filter-menu__section-title {
+  padding: var(--s-2) 10px var(--s-1);
+  color: var(--ink-3);
+  font-size: var(--fs-label);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.filter-menu__row {
+  display: flex;
+  align-items: center;
+  gap: var(--s-1);
+  border-radius: var(--r-inner);
+}
+
+.filter-menu__row:hover {
+  background: var(--hover);
+}
+
+.filter-menu__main {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.filter-menu__main[aria-checked="true"] {
+  box-shadow: inset 2px 0 0 var(--accent-solid);
+  font-weight: 600;
+}
+
+.filter-menu__meta {
+  flex: none;
+  color: var(--ink-3);
+  font-size: var(--fs-meta);
+  white-space: nowrap;
+}
+
+.filter-menu__meta--alert {
+  color: var(--danger);
+}
+
+.filter-menu__action {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-inner);
+  background: none;
+  color: var(--ink-3);
+  font-size: var(--fs-ui);
+  cursor: pointer;
+}
+
+.filter-menu__action:hover,
+.filter-menu__action:focus-visible {
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.filter-menu__action[aria-checked="true"] {
+  color: var(--accent-solid);
+}
+
+.filter-menu__empty {
+  padding: 9px 10px;
+  color: var(--ink-3);
+  font-size: var(--fs-ui);
+}
+
+.filter-menu__new {
+  justify-self: start;
+}
+
+/* ---------- строка закреплённых ---------- */
+.pinned-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+}
+
+.pinned-filters__item {
+  cursor: grab;
+}
+
+.pinned-filters__item[aria-pressed="true"] {
+  box-shadow: inset 0 0 0 1px var(--accent-solid);
+  color: var(--accent-solid);
+}
+
+.pinned-filters__item--dragging {
+  opacity: 0.5;
+}
+
+/* ---------- «Додати умову» ---------- */
+.quick-conditions {
+  display: grid;
+  gap: var(--s-2);
+}
+
+.quick-conditions__actions,
+.filter-save__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+}
+
+.filter-save {
+  display: grid;
+  gap: var(--s-3);
+  padding: var(--s-3);
+  border-radius: var(--r-inner);
+  box-shadow: 0 0 0 1px var(--line);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .filter-menu__popup {
+    animation: none;
+  }
+}
+
+.pinned-filters-bar {
+  display: grid;
+  gap: var(--s-2);
+}
+
+.quick-conditions {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}

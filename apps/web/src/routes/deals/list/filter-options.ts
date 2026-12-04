@@ -7,7 +7,11 @@ import {
   type PipelineSummary,
   parseFilter,
 } from '@alpi/shared'
-import type { FilterOptions } from './filter-editor.tsx'
+import {
+  type FilterOption,
+  type FilterOptions,
+  TEAMS_OPTION_KEY,
+} from '../../../components/filter-menu/condition-row.tsx'
 
 // Варианты значений полей-справочников фильтра сделок и начальный фильтр из адреса — общие
 // для канбана и списка (тикет crm-deals/12); поле «Наступна задача» (тикет crm-tasks/07).
@@ -31,13 +35,33 @@ export function dealFilterOptions(
   owners: readonly { id: string; name: string }[],
   directories: DealFilterDirectories = {},
 ): FilterOptions {
-  void directories
+  const option = (item: { id: string; name: string }): FilterOption => ({
+    value: item.id,
+    label: item.name,
+  })
+  const stages = pipelines.flatMap((p) =>
+    p.stages.map((s) => ({ value: s.id, label: `${p.name} — ${s.name}` })),
+  )
+  const people = owners.map(option)
+  const { teams, products, taskTypes } = directories
   return {
     pipeline: pipelines.map((p) => ({ value: p.id, label: p.name })),
-    stage: pipelines.flatMap((p) =>
-      p.stages.map((s) => ({ value: s.id, label: `${p.name} — ${s.name}` })),
+    stage: stages,
+    stageEntered: stages,
+    // Люди — у всех полей-пользователей сделки и её связанных записей.
+    ...Object.fromEntries(
+      [
+        'owner',
+        'createdBy',
+        'task.owner',
+        'task.createdBy',
+        'contact.createdBy',
+        'organization.createdBy',
+      ].map((field) => [field, people]),
     ),
-    owner: owners.map((o) => ({ value: o.id, label: o.name })),
+    ...(teams ? { [TEAMS_OPTION_KEY]: teams.map(option) } : {}),
+    ...(products ? { product: products.map(option) } : {}),
+    ...(taskTypes ? { 'task.type': taskTypes.map(option) } : {}),
   }
 }
 

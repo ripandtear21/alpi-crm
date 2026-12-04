@@ -1,0 +1,721 @@
+import {
+  CUSTOM_FIELD_PREFIX,
+  customOperators,
+  type DateRangePart,
+  FILTER_FIELDS,
+  type FieldDefinitionSummary,
+  type FilterCondition,
+  type FilterEntity,
+  type FilterFieldSpec,
+  type FilterOperator,
+  type FilterValue,
+  fieldName,
+  isRelativeDate,
+  operatorsOf,
+  parseCustomRef,
+  RELATIVE_DATE_OPERATORS,
+  RELATIVE_PERIODS,
+  type RelativeDate,
+  type RelativeOffset,
+  type StageEntryValue,
+  VALUELESS_OPERATORS,
+} from '@alpi/shared'
+import { useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import { Button } from '../../ui/button.tsx'
+import { Field, Input, Select } from '../../ui/field.tsx'
+import './filter-menu.css'
+
+// Строка условия «поле — оператор — значение» (тикет crm-filters/07): общая у редактора условий
+// (routes/deals/list/filter-editor.tsx) и строки «Додати умову». Поля и операторы — те же белые
+// списки, что проверяет сервер (packages/shared/src/filters), подписи операторов — по таблице
+// spec.md «Операторы по типам полей», поля сгруппированы по записям: сделка, контакт,
+// организация, товар, задача, регистрация (тикеты 03, 16), «Етап — був» и «Увійшов на етап»
+// (тикет 15). Значение даты — точная дата или относительная (тикет 13): весь список Pipedrive
+// (docs/research/pipedrive-filters.md, «Относительные даты») и «N днів тому / вперед».
+
+/** Вариант значения поля-справочника (воронка, этап, ответственный…). */
+export interface FilterOption {
+  value: string
+  label: string
+}
+
+/**
+ * Варианты значений по полям; поле без вариантов — ввод текстом. Ключ TEAMS_OPTION_KEY —
+ * команды проекта: значение оператора «належить команді» у полей-пользователей.
+ */
+export type FilterOptions = Partial<Record<string, FilterOption[]>>
+
+/** Ключ команд проекта в FilterOptions. */
+export const TEAMS_OPTION_KEY = '@teams'
+
+/** Условие, которое редактируют: значение может быть ещё не заполнено. */
+export interface ConditionDraft {
+  field: string
+  op: FilterOperator
+  value: FilterValue | undefined
+}
+
+/** Что строке нужно знать о списке: сущность, варианты значений, пользовательские поля. */
+export interface ConditionContext {
+  entity: FilterEntity
+  options: FilterOptions
+  /** Пользовательские поля сущности, видимые пользователю (не в архиве). */
+  customFields: readonly FieldDefinitionSummary[]
+  /** Подписи системных полей сверх переводов `filters:fields.*`. */
+  fieldLabels?: Partial<Record<string, string>>
+}
+
+// ---- Поля и операторы ---------------------------------------------------------------------------
+
+type Group = 'deal' | 'contact' | 'organization' | 'product' | 'task' | 'registration'
+const GROUPS: readonly Group[] = [
+  'deal',
+  'contact',
+  'organization',
+  'product',
+  'task',
+  'registration',
+]
+
+/** Запись, к которой относится системное поле условия. */
+function groupOf(entity: FilterEntity, field: string): Group {
+  if (entity === 'contacts') return 'contact'
+  if (entity === 'organizations') return 'organization'
+  const prefix = field.split('.')[0] ?? field
+  return prefix === 'product' || field.includes('.') ? (prefix as Group) : 'deal'
+}
+
+function specOf(entity: FilterEntity, field: string): FilterFieldSpec {
+  return (FILTER_FIELDS[entity] as Record<string, FilterFieldSpec>)[field] ?? { type: 'text' }
+}
+
+const locale = (language: string): 'uk' | 'ru' => (language === 'ru' ? 'ru' : 'uk')
+
+/** Пользовательское поле условия `custom.<id|код>[.start|.end]` и часть периода; не оно — null. */
+export function customFieldOf(
+  key: string,
+  fields: readonly FieldDefinitionSummary[],
+): { field: FieldDefinitionSummary; part?: DateRangePart } | null {
+  const ref = parseCustomRef(key)
+  if (!ref) return null
+  const field = fields.find((f) => f.id === ref.key || f.code === ref.key)
+  if (!field) return null
+  return ref.part === undefined ? { field } : { field, part: ref.part }
+}
+
+/** Ключи условий по пользовательским полям: у периода «з — по» — ещё начало и конец. */
+function customConditionKeys(fields: readonly FieldDefinitionSummary[]): string[] {
+  return fields.flatMap((field) => {
+    const key = `${CUSTOM_FIELD_PREFIX}${field.id}`
+    return field.type === 'date_range' ? [key, `${key}.start`, `${key}.end`] : [key]
+  })
+}
+
+/** Операторы поля условия: системного — по описанию, пользовательского — по типу. */
+export function operatorsFor(
+  entity: FilterEntity,
+  field: string,
+  customFields: readonly FieldDefinitionSummary[],
+): readonly FilterOperator[] {
+  const custom = customFieldOf(field, customFields)
+  return custom
+    ? customOperators(custom.field.type, custom.part)
+    : operatorsOf(specOf(entity, field))
+}
+
+/** Новое условие: первое поле списка и его первый оператор. */
+export function firstCondition(entity: FilterEntity): ConditionDraft {
+  const field = Object.keys(FILTER_FIELDS[entity])[0] ?? ''
+  return { field, op: operatorsOf(specOf(entity, field))[0] ?? 'eq', value: undefined }
+}
+
+const isList = (op: FilterOperator) => op === 'in' || op === 'not_in' || op === 'was'
+const isMoment = (value: FilterValue | undefined) =>
+  isRelativeDate(value) && (value.relative === 'now' || value.relative === 'rotting')
+
+/**
+ * Изменение условия: новое поле — его первый оператор и пустое значение; новый оператор с
+ * другой формой значения (список, пара «між», без значения, момент у «є») — пустое значение.
+ */
+export function changeCondition(
+  context: ConditionContext,
+  current: ConditionDraft,
+  change: Partial<ConditionDraft>,
+): ConditionDraft {
+  const next = { ...current, ...change }
+  if (change.field !== undefined && change.field !== current.field) {
+    next.op = operatorsFor(context.entity, change.field, context.customFields)[0] ?? 'eq'
+    next.value = undefined
+  }
+  if (change.op !== undefined && change.op !== current.op) {
+    const multi = customFieldOf(next.field, context.customFields)?.field.type === 'multi_option'
+    const shapeChanged =
+      (!multi && isList(current.op) !== isList(change.op)) ||
+      (current.op === 'between') !== (change.op === 'between') ||
+      (current.op === 'in_team') !== (change.op === 'in_team') ||
+      (current.op === 'includes') !== (change.op === 'includes')
+    const momentLost = (change.op === 'eq' || change.op === 'neq') && isMoment(next.value)
+    if (shapeChanged || momentLost || VALUELESS_OPERATORS.includes(change.op)) {
+      next.value = undefined
+    }
+    // «Увійшов на етап»: этап остаётся, «будь-коли» у сравнений по времени не бывает.
+    if (specOf(context.entity, next.field).type === 'stage_entry' && isStageEntry(current.value)) {
+      next.value = { stage: current.value.stage }
+    }
+  }
+  return next
+}
+
+function isStageEntry(value: FilterValue | undefined): value is StageEntryValue {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) && 'stage' in value
+}
+
+/** Условие для дерева фильтра: у оператора без значения значения нет. */
+export function conditionOf(draft: ConditionDraft): FilterCondition {
+  if (VALUELESS_OPERATORS.includes(draft.op)) return { field: draft.field, op: draft.op }
+  return draft.value === undefined
+    ? { field: draft.field, op: draft.op }
+    : { field: draft.field, op: draft.op, value: draft.value }
+}
+
+// ---- Даты ---------------------------------------------------------------------------------------
+
+/** Предложенные дни в прошлом и будущем — как в Pipedrive. */
+const OFFSET_PRESETS: readonly [RelativeOffset, readonly number[]][] = [
+  ['months_ago', [12, 9, 6, 5, 4, 3, 2, 1]],
+  ['weeks_ago', [3, 2, 1]],
+  ['days_ago', [5, 4, 3]],
+  ['weeks_ahead', [1, 2, 3]],
+  ['months_ahead', [1, 2, 3, 4, 5, 6]],
+]
+const MAX_CUSTOM_DAYS = 3650
+
+/** Режим выбора даты по значению; `pending` — режим, выбранный до ввода значения. */
+function modeOf(value: unknown, pending: string | null, fallback: string): string {
+  if (value === undefined) return pending ?? fallback
+  if (!isRelativeDate(value)) return 'exact'
+  if ('n' in value) {
+    const custom = `custom:${value.relative}`
+    if (pending === custom) return custom
+    const preset = OFFSET_PRESETS.find(([rule]) => rule === value.relative)
+    return preset?.[1].includes(value.n) ? `offset:${value.relative}:${value.n}` : custom
+  }
+  return (RELATIVE_PERIODS as readonly string[]).includes(value.relative)
+    ? `period:${value.relative}`
+    : `moment:${value.relative}`
+}
+
+/** Дата ISO → значение поля type="date" в часовом поясе браузера. */
+function toDateInput(value: unknown): string {
+  if (typeof value !== 'string') return ''
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return ''
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+}
+
+/** Значение поля type="date" → полночь этого дня в часовом поясе браузера, ISO 8601. */
+function fromDateInput(value: string): string | undefined {
+  if (!value) return undefined
+  const date = new Date(`${value}T00:00:00`)
+  return Number.isNaN(date.getTime()) ? undefined : date.toISOString()
+}
+
+/**
+ * Значение даты: «Період» — точная дата, период, день N назад/вперёд, момент; у «Увійшов на
+ * етап» с «є» / «не є» — ещё «Будь-коли» (без времени входа). Точная дата системного поля —
+ * момент ISO (полночь дня в поясе браузера), пользовательского — день ГГГГ-ММ-ДД.
+ */
+function DateControl({
+  value,
+  op,
+  rotting,
+  any,
+  day,
+  disabled,
+  onChange,
+}: {
+  value: unknown
+  op: FilterOperator
+  /** Предлагать «час неактивності». */
+  rotting: boolean
+  /** Предлагать «Будь-коли». */
+  any: boolean
+  /** Точная дата — день ГГГГ-ММ-ДД, а не момент. */
+  day: boolean
+  disabled: boolean
+  onChange: (value: string | RelativeDate | undefined) => void
+}) {
+  const { t } = useTranslation('filters')
+  const [pending, setPending] = useState<string | null>(null)
+  const mode = modeOf(value, pending, any ? 'any' : 'exact')
+  const offsets = OFFSET_PRESETS.flatMap(([rule, counts]) =>
+    counts.map((n) => ({
+      value: `offset:${rule}:${n}`,
+      label: t(`date.offsets.${rule}` as 'date.offsets.days_ago', { count: n }),
+    })),
+  )
+  const moments = RELATIVE_DATE_OPERATORS.includes(op) && op !== 'eq' && op !== 'neq'
+  const modes = [
+    ...(any ? [{ value: 'any', label: t('date.any') }] : []),
+    { value: 'exact', label: t('date.exact') },
+    ...RELATIVE_PERIODS.map((p) => ({ value: `period:${p}`, label: t(`date.periods.${p}`) })),
+    ...offsets,
+    { value: 'custom:days_ago', label: t('date.customDaysAgo') },
+    { value: 'custom:days_ahead', label: t('date.customDaysAhead') },
+    ...(moments ? [{ value: 'moment:now', label: t('date.moments.now') }] : []),
+    ...(moments && rotting ? [{ value: 'moment:rotting', label: t('date.moments.rotting') }] : []),
+  ]
+
+  function choose(next: string) {
+    setPending(next)
+    const [kind, rule, n] = next.split(':')
+    if (kind === 'period' || kind === 'moment') onChange({ relative: rule } as RelativeDate)
+    else if (kind === 'offset') onChange({ relative: rule, n: Number(n) } as RelativeDate)
+    else onChange(undefined)
+  }
+
+  const [kind, rule] = mode.split(':')
+  return (
+    <>
+      <Field label={t('date.mode')} className="condition-values__item">
+        <Select
+          size="sm"
+          value={mode}
+          disabled={disabled}
+          onChange={(event) => choose(event.target.value)}
+        >
+          {modes.map((m) => (
+            <option key={m.value} value={m.value}>
+              {m.label}
+            </option>
+          ))}
+        </Select>
+      </Field>
+      {kind === 'exact' && (
+        <Field label={t('editor.value')} className="condition-values__item">
+          <Input
+            size="sm"
+            type="date"
+            disabled={disabled}
+            value={day ? (typeof value === 'string' ? value : '') : toDateInput(value)}
+            onChange={(event) =>
+              onChange(day ? event.target.value || undefined : fromDateInput(event.target.value))
+            }
+          />
+        </Field>
+      )}
+      {kind === 'custom' && (
+        <Field label={t('date.days')} className="condition-values__item">
+          <Input
+            size="sm"
+            type="number"
+            min={1}
+            max={MAX_CUSTOM_DAYS}
+            step={1}
+            disabled={disabled}
+            value={isRelativeDate(value) && 'n' in value ? String(value.n) : ''}
+            onChange={(event) =>
+              onChange(
+                event.target.value === ''
+                  ? undefined
+                  : ({ relative: rule, n: Number(event.target.value) } as RelativeDate),
+              )
+            }
+          />
+        </Field>
+      )}
+    </>
+  )
+}
+
+// ---- Строка -------------------------------------------------------------------------------------
+
+export function ConditionRow({
+  entity,
+  options,
+  customFields,
+  fieldLabels = {},
+  condition,
+  readOnly = false,
+  onChange,
+  onRemove,
+}: ConditionContext & {
+  condition: ConditionDraft
+  /** Только чтение: фильтр без права менять (`canEdit`). */
+  readOnly?: boolean
+  onChange: (next: ConditionDraft) => void
+  onRemove: () => void
+}) {
+  const { t, i18n } = useTranslation('filters')
+  const tx = t as unknown as (key: string, options?: Record<string, unknown>) => string
+  const context: ConditionContext = { entity, options, customFields, fieldLabels }
+  const edit = (change: Partial<ConditionDraft>) =>
+    onChange(changeCondition(context, condition, change))
+  const set = (value: FilterValue | undefined) => edit({ value })
+  const custom = customFieldOf(condition.field, customFields)
+
+  function systemLabel(field: string): string {
+    const group = groupOf(entity, field)
+    const fallback = fieldLabels[field] ?? field
+    if (!field.includes('.')) return tx(`fields.${entity}.${field}`, { defaultValue: fallback })
+    const [prefix, ...rest] = field.split('.')
+    const name = rest.join('.')
+    const own =
+      prefix === 'contact'
+        ? `fields.contacts.${name}`
+        : prefix === 'organization'
+          ? `fields.organizations.${name}`
+          : `fields.${prefix}.${name}`
+    return `${t(`groups.${group}`)}: ${tx(own, { defaultValue: fallback })}`
+  }
+
+  function fieldLabel(field: string): string {
+    const found = customFieldOf(field, customFields)
+    if (!found) return systemLabel(field)
+    const name = fieldName(found.field, locale(i18n.language))
+    return found.part === undefined ? name : t(`editor.range.${found.part}`, { name })
+  }
+
+  /** Подпись оператора: у дат, «увійшов на етап» и нескольких вариантов — своя. */
+  function opLabel(op: FilterOperator): string {
+    const generic = tx(`ops.${op}`)
+    const type = custom ? custom.field.type : specOf(entity, condition.field).type
+    if (custom?.part && (op === 'eq' || op === 'neq')) {
+      return tx(`opsByType.${custom.part}.${op}`, { defaultValue: generic })
+    }
+    const kind =
+      type === 'date' || custom?.part
+        ? 'date'
+        : type === 'stage_entry'
+          ? 'stageEntered'
+          : type === 'multi_option'
+            ? 'multi'
+            : null
+    return kind ? tx(`opsByType.${kind}.${op}`, { defaultValue: generic }) : generic
+  }
+
+  function choiceControl(choices: FilterOption[], multiple: boolean) {
+    if (multiple) {
+      const selected = Array.isArray(condition.value) ? condition.value.map(String) : []
+      return (
+        <Field label={t('editor.value')} className="condition-values__item">
+          <Select
+            size="sm"
+            multiple
+            disabled={readOnly}
+            value={selected}
+            onChange={(event) => {
+              const values = Array.from(event.target.selectedOptions, (o) => o.value)
+              set(values.length === 0 ? undefined : values)
+            }}
+          >
+            {choices.map((choice) => (
+              <option key={choice.value} value={choice.value}>
+                {choice.label}
+              </option>
+            ))}
+          </Select>
+        </Field>
+      )
+    }
+    return (
+      <Field label={t('editor.value')} className="condition-values__item">
+        <Select
+          size="sm"
+          disabled={readOnly}
+          value={typeof condition.value === 'string' ? condition.value : ''}
+          onChange={(event) => set(event.target.value === '' ? undefined : event.target.value)}
+        >
+          <option value="">{t('editor.choose')}</option>
+          {choices.map((choice) => (
+            <option key={choice.value} value={choice.value}>
+              {choice.label}
+            </option>
+          ))}
+        </Select>
+      </Field>
+    )
+  }
+
+  function booleanControl() {
+    return (
+      <Field label={t('editor.value')} className="condition-values__item">
+        <Select
+          size="sm"
+          disabled={readOnly}
+          value={condition.value === undefined ? '' : String(condition.value)}
+          onChange={(event) =>
+            set(event.target.value === '' ? undefined : event.target.value === 'true')
+          }
+        >
+          <option value="">{t('editor.choose')}</option>
+          <option value="true">{t('editor.yes')}</option>
+          <option value="false">{t('editor.no')}</option>
+        </Select>
+      </Field>
+    )
+  }
+
+  function input(
+    label: string,
+    type: string,
+    value: unknown,
+    onInput: (raw: string) => void,
+    numeric = false,
+  ) {
+    const shown =
+      typeof value === 'number'
+        ? Number.isNaN(value)
+          ? ''
+          : String(value)
+        : typeof value === 'string'
+          ? value
+          : ''
+    return (
+      <Field label={label} className="condition-values__item">
+        <Input
+          size="sm"
+          type={type}
+          disabled={readOnly}
+          {...(numeric ? { step: 'any' } : {})}
+          value={shown}
+          onChange={(event) => onInput(event.target.value)}
+        />
+      </Field>
+    )
+  }
+
+  const teams = options[TEAMS_OPTION_KEY] ?? []
+  const people = (field: string) => [
+    { value: 'me', label: t('editor.me') },
+    ...(options[field] ?? options.owner ?? []),
+  ]
+
+  /** Значение условия по пользовательскому полю; «між» — два поля, «від» и «до». */
+  function customValueControl(field: FieldDefinitionSummary, part: DateRangePart | undefined) {
+    const numeric = field.type === 'number' || field.type === 'money'
+    const dated = field.type === 'date' || (field.type === 'date_range' && part !== undefined)
+    const inputType =
+      field.type === 'date' || field.type === 'date_range'
+        ? 'date'
+        : field.type === 'time'
+          ? 'time'
+          : numeric
+            ? 'number'
+            : 'text'
+    // Незаполненная граница «між»: у числа — NaN, у даты и времени — пустая строка; такой
+    // фильтр не проходит parseFilter, и редактор показывает «заповніть значення».
+    const blank = numeric ? Number.NaN : ''
+    const read = (raw: string): string | number =>
+      raw === '' ? blank : numeric ? Number(raw) : raw
+    if (condition.op === 'between') {
+      const pair = Array.isArray(condition.value) ? condition.value : []
+      const setPart = (index: 0 | 1, raw: string) => {
+        const next = [pair[0] ?? blank, pair[1] ?? blank]
+        next[index] = read(raw)
+        set(next as string[] | number[])
+      }
+      return (
+        <>
+          {input(t('editor.from'), inputType, pair[0], (raw) => setPart(0, raw), numeric)}
+          {input(t('editor.to'), inputType, pair[1], (raw) => setPart(1, raw), numeric)}
+        </>
+      )
+    }
+    if (condition.op === 'in_team') return choiceControl(teams, false)
+    if (field.type === 'boolean') return booleanControl()
+    if (field.type === 'single_option' || field.type === 'multi_option') {
+      return choiceControl(
+        field.options
+          .filter((o) => o.archivedAt === null || condition.value === o.id)
+          .map((o) => ({ value: o.id, label: fieldName(o, locale(i18n.language)) })),
+        field.type === 'multi_option' || isList(condition.op),
+      )
+    }
+    if (field.type === 'user') return choiceControl(people('owner'), isList(condition.op))
+    if (dated && RELATIVE_DATE_OPERATORS.includes(condition.op)) {
+      return (
+        <DateControl
+          key={condition.field}
+          value={condition.value}
+          op={condition.op}
+          rotting={entity === 'deals'}
+          any={false}
+          day
+          disabled={readOnly}
+          onChange={set}
+        />
+      )
+    }
+    return input(
+      t('editor.value'),
+      inputType,
+      condition.value,
+      (raw) => set(raw === '' ? undefined : read(raw)),
+      numeric,
+    )
+  }
+
+  /** «Увійшов на етап»: этап и время последнего входа (у «є» / «не є» — можно «будь-коли»). */
+  function stageEntryControl() {
+    const value = isStageEntry(condition.value) ? condition.value : undefined
+    const stage = value?.stage ?? ''
+    const withAt = (at: string | RelativeDate | undefined): StageEntryValue =>
+      at === undefined ? { stage } : { stage, at }
+    return (
+      <>
+        <Field label={t('editor.stage')} className="condition-values__item">
+          <Select
+            size="sm"
+            disabled={readOnly}
+            value={stage}
+            onChange={(event) =>
+              set(
+                event.target.value === '' && value?.at === undefined
+                  ? undefined
+                  : {
+                      stage: event.target.value,
+                      ...(value?.at === undefined ? {} : { at: value.at }),
+                    },
+              )
+            }
+          >
+            <option value="">{t('editor.choose')}</option>
+            {(options.stageEntered ?? options.stage ?? []).map((choice) => (
+              <option key={choice.value} value={choice.value}>
+                {choice.label}
+              </option>
+            ))}
+          </Select>
+        </Field>
+        <DateControl
+          key={`${condition.field}:${condition.op === 'eq' || condition.op === 'neq'}`}
+          value={value?.at}
+          op={condition.op}
+          rotting={false}
+          any={condition.op === 'eq' || condition.op === 'neq'}
+          day={false}
+          disabled={readOnly}
+          onChange={(at) => set(withAt(at))}
+        />
+      </>
+    )
+  }
+
+  function valueControl() {
+    if (VALUELESS_OPERATORS.includes(condition.op)) return null
+    if (custom) return customValueControl(custom.field, custom.part)
+    const { field, op } = condition
+    const spec = specOf(entity, field)
+    if (spec.type === 'stage_entry') return stageEntryControl()
+    if (op === 'in_team') return choiceControl(teams, false)
+    if (op === 'was') return choiceControl(options.stage ?? [], true)
+    if (spec.type === 'boolean') return booleanControl()
+    if (spec.type === 'user') return choiceControl(people(field), isList(op))
+    if (spec.type === 'enum') {
+      // Подписи значений — из переводов `filters:values.<поле>`; поле связанной записи — по
+      // своему имени (task.priority → values.priority).
+      const key = field.split('.').at(-1) ?? field
+      const choices =
+        options[field] ??
+        (spec.values ?? []).map((v) => ({
+          value: v,
+          label: tx(`values.${key}.${v}`, { defaultValue: v }),
+        }))
+      return choiceControl(choices, isList(op))
+    }
+    const choices = options[field]
+    if (choices) return choiceControl(choices, isList(op))
+    if (spec.type === 'date') {
+      return (
+        <DateControl
+          key={field}
+          value={condition.value}
+          op={op}
+          rotting={entity === 'deals' && !field.includes('.')}
+          any={false}
+          day={false}
+          disabled={readOnly}
+          onChange={set}
+        />
+      )
+    }
+    if (spec.type === 'number') {
+      return input(
+        t('editor.value'),
+        'number',
+        condition.value,
+        (raw) => set(raw === '' ? undefined : Number(raw)),
+        true,
+      )
+    }
+    return input(t('editor.value'), 'text', condition.value, (raw) =>
+      set(raw === '' ? undefined : raw),
+    )
+  }
+
+  const control = valueControl()
+  const systemFields = Object.keys(FILTER_FIELDS[entity])
+  const customKeys = customConditionKeys(customFields)
+  const known = systemFields.includes(condition.field) || customKeys.includes(condition.field)
+  const groups = GROUPS.map((group) => ({
+    group,
+    fields: systemFields.filter((field) => groupOf(entity, field) === group),
+  })).filter(({ fields }) => fields.length > 0)
+
+  return (
+    <fieldset className="filter-condition">
+      <legend className="visually-hidden">{fieldLabel(condition.field)}</legend>
+      <Field label={t('editor.field')} className="filter-condition__field">
+        <Select
+          size="sm"
+          disabled={readOnly}
+          value={condition.field}
+          onChange={(event) => edit({ field: event.target.value })}
+        >
+          {!known && <option value={condition.field}>{fieldLabel(condition.field)}</option>}
+          {groups.map(({ group, fields }) => (
+            <optgroup key={group} label={t(`groups.${group}`)}>
+              {fields.map((field) => (
+                <option key={field} value={field}>
+                  {fieldLabel(field)}
+                </option>
+              ))}
+            </optgroup>
+          ))}
+          {customKeys.length > 0 && (
+            <optgroup label={t('groups.custom')}>
+              {customKeys.map((field) => (
+                <option key={field} value={field}>
+                  {fieldLabel(field)}
+                </option>
+              ))}
+            </optgroup>
+          )}
+        </Select>
+      </Field>
+      <Field label={t('editor.operator')} className="filter-condition__op">
+        <Select
+          size="sm"
+          disabled={readOnly}
+          value={condition.op}
+          onChange={(event) => edit({ op: event.target.value as FilterOperator })}
+        >
+          {operatorsFor(entity, condition.field, customFields).map((op) => (
+            <option key={op} value={op}>
+              {opLabel(op)}
+            </option>
+          ))}
+        </Select>
+      </Field>
+      {control && <div className="filter-condition__value condition-values">{control}</div>}
+      {!readOnly && (
+        <Button size="sm" variant="quiet" className="filter-condition__remove" onClick={onRemove}>
+          {t('editor.remove')}
+        </Button>
+      )}
+    </fieldset>
+  )
+}
