@@ -2,7 +2,7 @@
 
 Type: task
 Status: open
-Blocked by: 04
+Blocked by: 04, 05
 Source: решение владельца 2026-12-04 (пункт 3); отзыв критика 2026-12-04, возражение 3 (тикет 05 разбит по областям: 05, 39, 40); .scratch/crm-pipedrive-look/spec.md («Личные настройки: формат дат и денег»); docs/research/pipedrive-parity.md (строки 0.3, 14.1)
 
 ## Что сделать

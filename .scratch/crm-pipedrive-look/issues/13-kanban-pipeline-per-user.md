@@ -1,7 +1,9 @@
 # Воронка и фильтр канбана запоминаются за пользователем на сервере
 
 Type: task
-Status: open
+Status: blocked 2026-12-04T15:58Z
+Blocked reason: ждёт ответа владельца на вопрос 7 spec.md; при ответе «нет» закрыть как done без работы, чтобы открылись 14–18 и crm-pipedrive-sync/24
+Waits: owner
 Blocked by: 11
 Source: ЖДЁТ ОТВЕТА ВЛАДЕЛЬЦА на вопрос 7 spec.md (заменяет ли решение 2026-12-04 «всё как в Pipedrive» решение владельца 2026-12-03 (`.scratch/crm-filters/spec.md:171`: выбор канбана и списка — «в адресе страницы … и в `localStorage` браузера …, не на сервере»)); до ответа не брать, при ответе «нет» — закрыть без работы; решение владельца 2026-12-04 (пункт 1); .scratch/crm-pipedrive-look/spec.md («Модель данных» — настройки вида); docs/research/pipedrive-parity.md (строки 3.10, 18.7); после `crm-filters/24` (таблица настроек вида и `apps/api/src/view-settings/**`) и `crm-filters/19` (выбор канбана в адресе и `localStorage`)
 
