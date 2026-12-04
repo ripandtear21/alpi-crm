@@ -1,3 +1,16 @@
+import {
+  type FilterGroup,
+  type FilterNode,
+  fullPermissions,
+  groupParts,
+  isFilterGroup,
+  type PipelineSummary,
+  type RolePermissions,
+} from '@alpi/shared'
+import {
+  type FakeFilterMenuApi,
+  fakeFilterMenuApi,
+} from '../../components/filter-menu/fake-filter-menu-api.ts'
 import type { FakeTasksApi } from '../../components/task-form/fake-tasks-api.ts'
 import type { Task } from '../../components/task-form/tasks-api.ts'
 import {
@@ -13,10 +26,27 @@ import {
 // то же. «Сегодня» — фиксированная дата `today` (YYYY-MM-DD), как её считает API в часовом поясе
 // проекта; неделя — с понедельника. `denied` — задачи вне охвата записи: массовое действие с
 // ними отвечает 403 со списком, как API. `calls` — запросы клиента.
+// Меню «Фільтр» (тикет crm-filters/18): `menu` — подставной клиент меню, его фильтры задач
+// применяются по `filterId`; условия `filter=` и сохранённых фильтров подставной клиент считает
+// сам — только поля `owner` («я» — `me`, команды — `teams`), `type`, `done` и `deal.stage` (этап
+// сделки задачи — `dealStages`); другое поле — ошибка теста, а не молча пропущенное условие.
 
 export interface FakeTasksScreenApi extends TasksScreenApi {
   denied: Set<string>
   calls: { list: TasksScreenQuery[]; bulk: BulkTaskRequest[] }
+  menu: FakeFilterMenuApi
+  permissions: RolePermissions
+}
+
+export interface FakeTasksScreenOptions {
+  /** Кто смотрит: значение «я» условий. */
+  me?: string
+  /** Участники команд: id команды → id людей. */
+  teams?: Readonly<Record<string, readonly string[]>>
+  menu?: FakeFilterMenuApi
+  pipelines?: PipelineSummary[]
+  /** Этапы сделок задач: id сделки → id этапа. */
+  dealStages?: Readonly<Record<string, string>>
 }
 
 function addDays(date: string, days: number): string {
@@ -46,9 +76,48 @@ function periodRange(query: TasksScreenQuery, today: string): [string, string] |
   }
 }
 
-function matches(task: Task, query: TasksScreenQuery, today: string): boolean {
+type Context = Required<Pick<FakeTasksScreenOptions, 'me' | 'teams' | 'dealStages'>>
+
+/** Значение условия задачи: поле, которое подставной клиент умеет считать. */
+function fieldValue(task: Task, field: string, context: Context): string | boolean {
+  if (field === 'deal.stage') return (task.dealId && context.dealStages[task.dealId]) || ''
+  if (field === 'owner') return task.ownerId
+  if (field === 'type') return task.typeId
+  if (field === 'done') return task.doneAt !== null
+  throw new Error(`подставной клиент экрана задач не считает поле ${field}`)
+}
+
+function conditionMatches(task: Task, node: FilterNode, context: Context): boolean {
+  if (isFilterGroup(node)) {
+    const { op, items } = groupParts(node)
+    const results = items.map((item) => conditionMatches(task, item, context))
+    return op === 'and' ? results.every(Boolean) : results.some(Boolean)
+  }
+  const actual = fieldValue(task, node.field, context)
+  const me = (value: unknown) => (value === 'me' ? context.me : value)
+  const list = Array.isArray(node.value) ? node.value.map(me) : []
+  switch (node.op) {
+    case 'eq':
+      return actual === me(node.value)
+    case 'neq':
+      return actual !== me(node.value)
+    case 'in':
+      return list.includes(actual)
+    case 'not_in':
+      return !list.includes(actual)
+    case 'in_team':
+      return (context.teams[String(node.value)] ?? []).includes(String(actual))
+    default:
+      throw new Error(`подставной клиент экрана задач не считает оператор ${node.op}`)
+  }
+}
+
+function matches(task: Task, query: TasksScreenQuery, today: string, context: Context): boolean {
   if (!query.withDone && task.doneAt !== null) return false
-  if (query.owners.length > 0 && !query.owners.includes(task.ownerId)) return false
+  if (query.owners && query.owners.length > 0 && !query.owners.includes(task.ownerId)) {
+    return false
+  }
+  if (query.filter && !conditionMatches(task, query.filter, context)) return false
   if (query.types.length > 0 && !query.types.includes(task.typeId)) return false
   if (query.from && task.endDate < query.from) return false
   if (query.to && task.startDate > query.to) return false
@@ -59,14 +128,36 @@ function matches(task: Task, query: TasksScreenQuery, today: string): boolean {
   return true
 }
 
-export function fakeTasksScreenApi(tasks: FakeTasksApi, today: string): FakeTasksScreenApi {
+export function fakeTasksScreenApi(
+  tasks: FakeTasksApi,
+  today: string,
+  options: FakeTasksScreenOptions = {},
+): FakeTasksScreenApi {
+  const context: Context = {
+    me: options.me ?? '',
+    teams: options.teams ?? {},
+    dealStages: options.dealStages ?? {},
+  }
+  const menu = options.menu ?? fakeFilterMenuApi()
   const api: FakeTasksScreenApi = {
     denied: new Set(),
     calls: { list: [], bulk: [] },
+    menu,
+    permissions: fullPermissions(),
     async list(_projectId, query) {
       api.calls.list.push(structuredClone(query))
+      let saved: FilterGroup | null = null
+      if (query.filterId !== undefined) {
+        const found = menu.saved.find((f) => f.id === query.filterId && f.type === 'tasks')
+        if (!found) throw new BulkTasksError(404, 'FILTER_NOT_FOUND', null, [])
+        saved = found.conditions
+      }
       const found = tasks.tasks
-        .filter((task) => matches(task, query, today))
+        .filter(
+          (task) =>
+            matches(task, query, today, context) &&
+            (saved === null || conditionMatches(task, saved, context)),
+        )
         .sort((a, b) =>
           `${a.startDate}${a.startTime ?? ''}`.localeCompare(`${b.startDate}${b.startTime ?? ''}`),
         )
@@ -97,6 +188,12 @@ export function fakeTasksScreenApi(tasks: FakeTasksApi, today: string): FakeTask
         }
       }
       return { changed }
+    },
+    async pipelines() {
+      return structuredClone(options.pipelines ?? [])
+    },
+    async access() {
+      return { userId: context.me, permissions: structuredClone(api.permissions) }
     },
   }
   return api

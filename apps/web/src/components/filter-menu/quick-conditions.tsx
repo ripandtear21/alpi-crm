@@ -1,7 +1,7 @@
 import {
+  type ConditionEntity,
   type FieldDefinitionSummary,
   type FilterCondition,
-  type FilterEntity,
   groupParts,
   isFilterGroup,
   parseFilter,
@@ -33,7 +33,7 @@ import './filter-menu.css'
 export interface QuickConditionsProps {
   api: FilterMenuApi
   projectId: string
-  entity: FilterEntity
+  entity: ConditionEntity
   /** Выбор меню и текущие быстрые условия. */
   value: FilterMenuValue
   /** Быстрые условия, заполненные полностью (их принимает parseFilter). */

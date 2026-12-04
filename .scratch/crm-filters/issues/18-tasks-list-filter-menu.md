@@ -1,7 +1,8 @@
 # Меню «Фільтр» на экране «Задачі»: владельцы и сохранённые фильтры задач
 
 Type: task
-Status: open
+Status: claimed 2026-12-04T21:00Z
+Branch: crm-filters/18
 Blocked by: 07, 08, 17, 22
 Source: решения владельца 2026-12-03 (ответ на вопросы спецификации 6 — у списка задач то же меню «Фільтр», как в Pipedrive); .scratch/crm-filters/spec.md («Меню «Фільтр»» — список задач); docs/research/pipedrive-filters.md («Задачи»); .scratch/crm-tasks/issues/09-tasks-list-screen.md (экран «Задачі», фильтр по ответственному); после `crm-tasks/09` (экран «Задачі» — список) — номер другого эпика в Blocked by не читается, см. spec.md, первый абзац; после 08 — оба правят `apps/web/src/router.tsx`; после 22 — оба правят `filter-editor.tsx` и `filter-options.ts`
 

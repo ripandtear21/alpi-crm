@@ -1,11 +1,11 @@
 import {
+  type ConditionEntity,
   CUSTOM_FIELD_PREFIX,
   customOperators,
   type DateRangePart,
   FILTER_FIELDS,
   type FieldDefinitionSummary,
   type FilterCondition,
-  type FilterEntity,
   type FilterFieldSpec,
   type FilterOperator,
   type FilterValue,
@@ -58,7 +58,7 @@ export interface ConditionDraft {
 
 /** Что строке нужно знать о списке: сущность, варианты значений, пользовательские поля. */
 export interface ConditionContext {
-  entity: FilterEntity
+  entity: ConditionEntity
   options: FilterOptions
   /** Пользовательские поля сущности, видимые пользователю (не в архиве). */
   customFields: readonly FieldDefinitionSummary[]
@@ -72,29 +72,44 @@ type Group = 'deal' | 'contact' | 'person' | 'organization' | 'product' | 'task'
 
 /**
  * Группы полей и их порядок по спискам. У контактов и организаций (тикет crm-filters/22) — как в
- * Pipedrive: поля самого контакта и людей организации — «Людина».
+ * Pipedrive: поля самого контакта и людей организации — «Людина». У задач (тикет crm-filters/18) —
+ * поля задачи, затем её сделки, контакта и организации.
  */
-const GROUPS: Record<FilterEntity, readonly Group[]> = {
+const GROUPS: Record<ConditionEntity, readonly Group[]> = {
   deals: ['deal', 'contact', 'organization', 'product', 'task', 'registration'],
   contacts: ['person', 'organization', 'deal', 'task', 'product'],
   organizations: ['organization', 'person', 'deal', 'task', 'product'],
+  tasks: ['task', 'deal', 'contact', 'organization'],
 }
 
 /** Группа собственных полей списка. */
-const OWN_GROUP: Record<FilterEntity, Group> = {
+const OWN_GROUP: Record<ConditionEntity, Group> = {
   deals: 'deal',
   contacts: 'person',
   organizations: 'organization',
+  tasks: 'task',
+}
+
+/**
+ * Ключ подписей собственных полей списка в `filters:fields`: у задач — `task`, те же подписи,
+ * что у условий по задачам сделки.
+ */
+const OWN_LABELS: Record<ConditionEntity, string> = {
+  deals: 'deals',
+  contacts: 'contacts',
+  organizations: 'organizations',
+  tasks: 'task',
 }
 
 /** Запись, к которой относится системное поле условия. */
-function groupOf(entity: FilterEntity, field: string): Group {
+function groupOf(entity: ConditionEntity, field: string): Group {
   const prefix = field.includes('.') ? (field.split('.')[0] ?? field) : null
   if (prefix === null) return field === 'product' ? 'product' : OWN_GROUP[entity]
-  return prefix === 'contact' && entity !== 'deals' ? 'person' : (prefix as Group)
+  const people = entity === 'contacts' || entity === 'organizations'
+  return prefix === 'contact' && people ? 'person' : (prefix as Group)
 }
 
-function specOf(entity: FilterEntity, field: string): FilterFieldSpec {
+function specOf(entity: ConditionEntity, field: string): FilterFieldSpec {
   return (FILTER_FIELDS[entity] as Record<string, FilterFieldSpec>)[field] ?? { type: 'text' }
 }
 
@@ -122,7 +137,7 @@ function customConditionKeys(fields: readonly FieldDefinitionSummary[]): string[
 
 /** Операторы поля условия: системного — по описанию, пользовательского — по типу. */
 export function operatorsFor(
-  entity: FilterEntity,
+  entity: ConditionEntity,
   field: string,
   customFields: readonly FieldDefinitionSummary[],
 ): readonly FilterOperator[] {
@@ -133,7 +148,7 @@ export function operatorsFor(
 }
 
 /** Новое условие: первое поле списка и его первый оператор. */
-export function firstCondition(entity: FilterEntity): ConditionDraft {
+export function firstCondition(entity: ConditionEntity): ConditionDraft {
   const field = Object.keys(FILTER_FIELDS[entity])[0] ?? ''
   return { field, op: operatorsOf(specOf(entity, field))[0] ?? 'eq', value: undefined }
 }
@@ -367,7 +382,9 @@ export function ConditionRow({
   function systemLabel(field: string): string {
     const group = groupOf(entity, field)
     const fallback = fieldLabels[field] ?? field
-    if (!field.includes('.')) return tx(`fields.${entity}.${field}`, { defaultValue: fallback })
+    if (!field.includes('.')) {
+      return tx(`fields.${OWN_LABELS[entity]}.${field}`, { defaultValue: fallback })
+    }
     const [prefix, ...rest] = field.split('.')
     const name = rest.join('.')
     // Поля контакта, организации и сделки — подписи их собственных списков.

@@ -45,7 +45,16 @@ export interface FilterMenuApi {
   favorites(projectId: string, type: SavedFilterType): Promise<FilterFavoritesResponse>
   /** Закреплённые фильтры по порядку пользователя. */
   pins(projectId: string, type: SavedFilterType): Promise<SavedFilterResponse[]>
-  setFavorite(projectId: string, target: FavoriteRef, favorite: boolean): Promise<void>
+  /**
+   * Звёздочка «Обране». `type` — меню какой сущности: человек «Обране» задач берётся из
+   * «Власники» задач (`?type=tasks`, тикет crm-filters/17); без него — из «Власники» сделок.
+   */
+  setFavorite(
+    projectId: string,
+    target: FavoriteRef,
+    favorite: boolean,
+    type?: SavedFilterType,
+  ): Promise<void>
   setPinned(projectId: string, filterId: string, pinned: boolean): Promise<void>
   /** Новый порядок закреплённых: все закреплённые этого `type`; ответ — они же по порядку. */
   reorderPins(
@@ -106,8 +115,13 @@ export function createFilterMenuApi(
     filters: (projectId, type) => json(projectId, 'GET', `/filters${query(type)}`),
     favorites: (projectId, type) => json(projectId, 'GET', `/filter-favorites${query(type)}`),
     pins: (projectId, type) => json(projectId, 'GET', `/filter-pins${query(type)}`),
-    setFavorite: async (projectId, target, favorite) => {
-      await request(projectId, favorite ? 'PUT' : 'DELETE', FAVORITE_PATH[target.kind](target.id))
+    setFavorite: async (projectId, target, favorite, type) => {
+      const path = FAVORITE_PATH[target.kind](target.id)
+      await request(
+        projectId,
+        favorite ? 'PUT' : 'DELETE',
+        target.kind === 'user' && type === 'tasks' ? `${path}${query(type)}` : path,
+      )
     },
     setPinned: async (projectId, filterId, pinned) => {
       await request(projectId, pinned ? 'PUT' : 'DELETE', `/filters/${filterId}/pin`)
