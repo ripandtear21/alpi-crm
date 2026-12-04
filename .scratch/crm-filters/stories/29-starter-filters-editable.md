@@ -192,3 +192,10 @@ Code: `apps/api/src/pipedrive-filters/import.ts:187-208` · key lines: 189, 190,
 3. Почему ключу API с «общими фильтрами» и охватом «команда» отказано, а тимлиду с тем же охватом — нет?
    - Ответ: для стартового без автора пользователю достаточно права «общие фильтры», а ключу нужен ещё и охват сделок «все» (`sharesWithProject`), как для создания фильтра проекта. Так записано в тикете и spec.md.
    - Строки: `apps/api/src/saved-filters/store.ts:192-194`
+
+## 10. Что нашёл review и что осталось
+
+> VERIFIED; debt: условие «у стартового есть автор-ключ API» (api_key_id) не покрыто тестом — мутант без `|| existing.api_key_id !== null` (import.ts:189) или `.where('api_key_id', 'is', null)` (starter.ts:80) тесты не поймают (apps/api/src/pipedrive-filters/starter.test.ts:363-454)
+> Noted: блокировка FOR UPDATE (import.ts:110, starter.ts:83) проверена чтением кода: взаимной блокировки с PATCH/DELETE API нет, транзакция без сетевых вызовов
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 53255

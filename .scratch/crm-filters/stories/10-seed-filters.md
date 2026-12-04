@@ -212,3 +212,11 @@ Code: `apps/api/src/seed/filters-store.ts:241-257` · key lines: 245, 249, 252, 
 3. Почему в базу пишется `parsed.filter`, а не условия плана с подставленными id?
    - Ответ: `parseFilter` приводит условия к виду, который ждёт API: код поля `custom.sql` — к id, id — к нижнему регистру.
    - Строки: `apps/api/src/seed/filters-store.ts:80-86`
+
+## 11. Что нашёл review и что осталось
+
+> VERIFIED; debt: apps/api/src/seed/store.ts — 1025 строк, порог гейта 1000 (предупреждение гейта); вынести сброс ключей и истории в отдельный модуль отдельным тикетом
+> Noted: новое поведение (оставленный фильтр seed, оставленный ключ API seed с секретом в .seed-credentials.json) не ломает следующий запуск seed — проверено чтением кода (store.ts:131, 802-818, 950; cli/seed.ts:207-228)
+> could not verify: шесть из восьми заявленных мутантов не повторялись (повторены store.ts:950 и filters-store.ts:215 — оба красные); tasks-store.test.ts не запускался
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 60615

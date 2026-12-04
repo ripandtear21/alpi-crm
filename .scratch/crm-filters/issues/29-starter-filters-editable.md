@@ -1,7 +1,8 @@
 # Стартовые фильтры вместо встроенных: обычные общие фильтры проекта, одно название, без дублей при переносе из Pipedrive
 
 Type: task
-Status: claimed 2026-12-04T16:26Z
+Status: done 2026-12-04T18:56Z
+PR: #175
 Branch: crm-filters/29
 Blocked by: 06, 07, 09, 17
 Source: решение владельца 2026-12-04 (сообщение в сессии волны 7: «Усі відкриті без задач», «Усі програні», «Застояні», «Старші трьох місяців» в нашем Pipedrive не системные — их назвали люди; сделать их обычными общими фильтрами проекта, как в Pipedrive: стартовый набор новых проектов, меняются и удаляются как любой общий фильтр, одно название без перевода, перенос из Pipedrive без дублей); отменяет пункт 4 «Что сделать» тикета 06 и решение 2026-12-03 «встроенные не меняются и не удаляются» (`spec.md`, «API»); после 09 — общие файлы `apps/api/src/pipedrive-filters/**`; после 17 — общие файлы `apps/api/src/saved-filters/**`, `packages/shared/src/saved-filters/**`; после 07 — его клиент читает ответ `GET /v1/filters` (порядок, поле `builtin`)
@@ -28,17 +29,24 @@ Source: решение владельца 2026-12-04 (сообщение в се
 
 - [ ] Тест: новый проект (маршрут и `createProject`) получает четыре стартовых фильтра сделок с видимостью «Увесь проект» и украинскими названиями.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-filters/starter.test.ts apps/api/src/pipedrive-filters/import.test.ts apps/api/src/filters/builtin.test.ts` exit 0; db: `pnpm vitest run packages/db/src/saved-filters.test.ts packages/db/src/builtin-filters.test.ts` exit 0 · mac - · ea71aab9a3c626b930c38b4d7f57ad7c609407b0
+  - evidence: review pass · PR #175 · - - · d7bfcc60e35950f91e87dbb8accf214329764723
 - [ ] Тест прав: пользователь с правом «общие фильтры» и администратор меняют название, условия и видимость стартового фильтра и удаляют его; менеджер без права — `403`; ключ API с `shared_filters` и охватом «все» — меняет, без права — `403`; удалённый не появляется снова (повтор миграций, создание другого проекта).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/saved-filters/starter.test.ts apps/api/src/saved-filters/filters.test.ts apps/api/src/saved-filters/legacy.test.ts` exit 0; `pnpm vitest run packages/db/src/builtin-filters.test.ts` exit 0 · mac - · ea71aab9a3c626b930c38b4d7f57ad7c609407b0
+  - evidence: review pass · PR #175 · - - · d7bfcc60e35950f91e87dbb8accf214329764723
 - [ ] Тест: смена видимости на «Тільки я» делает автором того, кто меняет; фильтр виден только ему.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/saved-filters/starter.test.ts` exit 0 · mac - · ea71aab9a3c626b930c38b4d7f57ad7c609407b0
+  - evidence: review pass · PR #175 · - - · d7bfcc60e35950f91e87dbb8accf214329764723
 - [ ] Тест: `GET /v1/filters` отдаёт хранимое название без перевода и сортирует все видимые по алфавиту; `BUILTIN_FILTER_READONLY` нет ни в ответах, ни в `GET /v1/openapi.json`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/saved-filters/starter.test.ts apps/api/src/saved-filters/filters.test.ts` exit 0 · mac - · ea71aab9a3c626b930c38b4d7f57ad7c609407b0
+  - evidence: review pass · PR #175 · - - · d7bfcc60e35950f91e87dbb8accf214329764723
 - [ ] Тест переноса: общие фильтры Pipedrive «Застояні» и «Застоявшиеся» (оба варианта названия; по одному тесту на каждое название списка) в проект, где есть стартовый «Застояні», обновляет его (условия, `source_pipedrive_id`; название «Застояні» не меняется) — фильтров с таким названием один; повторный `--apply` — тоже один; после удаления или переименования стартового — создаётся новый (условия переименованного не меняются); два общих «Застояні» и «Застоявшиеся» — со стартовым совпадает один, второй создан отдельно, повторный `--apply` дублей не даёт; личный с тем же названием — отдельный личный; строка отчёта «совпал со стартовым».
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-filters/starter.test.ts apps/api/src/pipedrive-filters/import.test.ts` exit 0 · mac - · ea71aab9a3c626b930c38b4d7f57ad7c609407b0
+  - evidence: review pass · PR #175 · - - · d7bfcc60e35950f91e87dbb8accf214329764723
 - [ ] Тест изоляции: стартовые фильтры проекта A не видны и не меняются в контексте B.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/saved-filters/starter.test.ts apps/api/src/filters/builtin.test.ts` exit 0 · mac - · ea71aab9a3c626b930c38b4d7f57ad7c609407b0
+  - evidence: review pass · PR #175 · - - · d7bfcc60e35950f91e87dbb8accf214329764723
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47392878323 · ci - · d7bfcc60e35950f91e87dbb8accf214329764723
 
 Проверка: линза безопасности (`security`) — права на изменение и удаление общих фильтров, смена автора при смене видимости.
 
