@@ -17,6 +17,8 @@ import { readCredentials } from './users.ts'
 // отличаются по builtin_key в базе.
 
 const SCALE = ['--scale', '0.1']
+/** Сценарии --reset: объём данных им не важен. */
+const SMALL = ['--scale', '0.02']
 const SLOW = 300_000
 
 describe('фильтры pnpm seed', () => {
@@ -93,6 +95,56 @@ describe('фильтры pnpm seed', () => {
       ])
       .where('f.project_id', '=', pid)
       .execute()
+  }
+
+  /** id записи seed вида `table` с ключом плана `key`. */
+  async function seededId(pid: string, table: string, key: string): Promise<string> {
+    const row = await h.owner
+      .selectFrom('external_link')
+      .select('entity_id')
+      .where('project_id', '=', pid)
+      .where('source', '=', SEED_SOURCE)
+      .where('entity_type', '=', table)
+      .where('external_id', '=', key)
+      .executeTakeFirst()
+    if (!row) throw new Error(`нет ${table} seed ${key}`)
+    return row.entity_id
+  }
+
+  async function userId(email: string): Promise<string> {
+    const row = await h.owner
+      .selectFrom('user')
+      .select('id')
+      .where('email', '=', email)
+      .executeTakeFirstOrThrow()
+    return row.id
+  }
+
+  async function builtinId(pid: string, key: 'stale' | 'lost'): Promise<string> {
+    const row = await h.owner
+      .selectFrom('saved_filter')
+      .select('id')
+      .where('project_id', '=', pid)
+      .where('builtin_key', '=', key)
+      .executeTakeFirstOrThrow()
+    return row.id
+  }
+
+  /** Проекты seed удалены целиком (каскадом) и созданы заново; пользователи seed остаются. */
+  async function freshSeed() {
+    await h.owner.deleteFrom('project').where('code', 'in', ['alpi', 'franch']).execute()
+    expect(await runSeed(deps, SMALL)).toBe(0)
+  }
+
+  /** Фильтры проекта, кроме стартовых. */
+  async function ownFilters(pid: string) {
+    const rows = await h.owner
+      .selectFrom('saved_filter')
+      .select('id')
+      .where('project_id', '=', pid)
+      .where('builtin_key', 'is', null)
+      .execute()
+    return rows.map((r) => r.id).sort()
   }
 
   /** Каталог пользовательских полей проекта для parseFilter, как у API. */
@@ -261,12 +313,42 @@ describe('фильтры pnpm seed', () => {
         .where('project_id', '=', alpi)
         .where('builtin_key', '=', 'stale')
         .executeTakeFirstOrThrow()
-      const seedFilter = (await seedFilters(alpi))[0]
-      if (!seedFilter) throw new Error('нет фильтров seed')
+      const lost = await h.owner
+        .selectFrom('saved_filter')
+        .select('id')
+        .where('project_id', '=', alpi)
+        .where('builtin_key', '=', 'lost')
+        .executeTakeFirstOrThrow()
+      // Фильтр seed без «Обране» администратора (его закреплённый seed — есть).
+      const contactRu = await seededId(alpi, 'saved_filter', 'filter-contact-ru')
+      const seedKey = await seededId(alpi, 'api_key', 'api-key')
 
-      // Руками: свой фильтр, «Обране» на стартовый, закреплённый свой и звёздочка на фильтре
-      // seed (уйдёт вместе с ним); срок неактивности одного этапа seed изменён, другого этапа —
-      // поставлен руками.
+      // Руками: свой фильтр, «Обране» на стартовый, закреплённый свой, звёздочка на фильтре seed
+      // (он остаётся), фильтр, созданный тестовым ключом seed (ключ остаётся); срок
+      // неактивности одного этапа seed изменён, другого этапа — поставлен руками. Пометка seed
+      // на стартовом фильтре (как от старой версии seed) его не удаляет.
+      await h.owner
+        .insertInto('external_link')
+        .values({
+          project_id: alpi,
+          entity_type: 'saved_filter',
+          entity_id: lost.id,
+          source: SEED_SOURCE,
+          external_id: 'old-seed-mark',
+        })
+        .execute()
+      const keyOwn = await h.owner
+        .insertInto('saved_filter')
+        .values({
+          project_id: alpi,
+          entity: 'deals',
+          name: 'Фільтр ключа (руками)',
+          visibility: 'personal',
+          api_key_id: seedKey,
+          filter: JSON.stringify({ and: [{ field: 'status', op: 'eq', value: 'lost' }] }),
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow()
       const own = await h.owner
         .insertInto('saved_filter')
         .values({
@@ -289,18 +371,8 @@ describe('фильтры pnpm seed', () => {
         .values({ project_id: alpi, user_id: adminId, saved_filter_id: own.id })
         .execute()
       await h.owner
-        .deleteFrom('filter_favorite')
-        .where('user_id', '=', adminId)
-        .where('saved_filter_id', '=', seedFilter.id)
-        .execute()
-      await h.owner
         .insertInto('filter_favorite')
-        .values({
-          project_id: alpi,
-          user_id: adminId,
-          kind: 'filter',
-          saved_filter_id: seedFilter.id,
-        })
+        .values({ project_id: alpi, user_id: adminId, kind: 'filter', saved_filter_id: contactRu })
         .execute()
       const seedStages = await sql<{ id: string; rotting_days: number }>`
         select s.id, s.rotting_days from stage s
@@ -338,14 +410,28 @@ describe('фильтры pnpm seed', () => {
         .select(['id', 'builtin_key'])
         .where('project_id', '=', alpi)
         .execute()
-      expect(left.filter((f) => f.builtin_key === null).map((f) => f.id)).toEqual([own.id])
+      // Остались: свой фильтр, фильтр ключа и фильтр seed со звёздочкой человека.
+      expect(
+        left
+          .filter((f) => f.builtin_key === null)
+          .map((f) => f.id)
+          .sort(),
+      ).toEqual([own.id, keyOwn.id, contactRu].sort())
       expect(left.filter((f) => f.builtin_key !== null)).toHaveLength(4)
+      // Тестовый ключ seed остался: на нём фильтр, созданный руками.
+      expect(
+        await h.owner.selectFrom('api_key').select('id').where('id', '=', seedKey).execute(),
+      ).toEqual([{ id: seedKey }])
       const favorites = await h.owner
         .selectFrom('filter_favorite')
         .select(['user_id', 'saved_filter_id'])
         .where('project_id', '=', alpi)
+        .orderBy('created_at')
         .execute()
-      expect(favorites).toEqual([{ user_id: adminId, saved_filter_id: stale.id }])
+      expect(favorites).toEqual([
+        { user_id: adminId, saved_filter_id: stale.id },
+        { user_id: adminId, saved_filter_id: contactRu },
+      ])
       const pins = await h.owner
         .selectFrom('filter_pin')
         .select(['user_id', 'saved_filter_id'])
@@ -363,17 +449,142 @@ describe('фильтры pnpm seed', () => {
         { id: changed.id, rotting_days: changed.rotting_days + 1 },
         { id: handStage.id, rotting_days: 45 },
       ])
+      // Пометки остались только у оставшихся фильтров: seed со звёздочкой и стартового.
       const links = await h.owner
         .selectFrom('external_link')
-        .select('entity_type')
+        .select(['entity_type', 'entity_id'])
         .where('source', '=', SEED_SOURCE)
         .where('entity_type', 'in', ['saved_filter', 'filter_favorite', 'filter_pin', 'stage'])
         .execute()
-      expect(links).toEqual([])
+      expect(links.map((l) => `${l.entity_type}:${l.entity_id}`).sort()).toEqual(
+        [`saved_filter:${contactRu}`, `saved_filter:${lost.id}`].sort(),
+      )
       // «Франч» без ручного удалён целиком — вместе со своими стартовыми фильтрами.
       expect(
         await h.owner.selectFrom('project').select('id').where('code', '=', 'franch').execute(),
       ).toEqual([])
+    },
+    SLOW,
+  )
+
+  it(
+    '--reset: проект держит и один ручной фильтр (ALPI), и одно ручное «Обране» («Франч»)',
+    async () => {
+      await freshSeed()
+      const alpi = await projectId('alpi')
+      const franch = await projectId('franch')
+      const adminId = await userId('seed.admin@example.com')
+      const hand = await h.owner
+        .insertInto('saved_filter')
+        .values({
+          project_id: alpi,
+          entity: 'deals',
+          name: 'Тільки цей фільтр (руками)',
+          visibility: 'personal',
+          owner_id: adminId,
+          filter: JSON.stringify({ and: [{ field: 'status', op: 'eq', value: 'won' }] }),
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      const franchStale = await builtinId(franch, 'stale')
+      await h.owner
+        .insertInto('filter_favorite')
+        .values({
+          project_id: franch,
+          user_id: adminId,
+          kind: 'filter',
+          saved_filter_id: franchStale,
+        })
+        .execute()
+
+      expect(await runSeed(deps, ['--reset'])).toBe(0)
+
+      expect(await projectId('alpi')).toBe(alpi)
+      expect(await ownFilters(alpi)).toEqual([hand.id])
+      expect(await projectId('franch')).toBe(franch)
+      expect(await ownFilters(franch)).toEqual([])
+      expect(
+        await h.owner
+          .selectFrom('filter_favorite')
+          .select(['user_id', 'saved_filter_id'])
+          .where('project_id', '=', franch)
+          .execute(),
+      ).toEqual([{ user_id: adminId, saved_filter_id: franchStale }])
+    },
+    SLOW,
+  )
+
+  it(
+    '--reset: проект держит один ручной закреплённый; фильтр seed с ручным закреплённым остаётся; срок этапа, поставленный руками до seed, seed не трогает',
+    async () => {
+      await freshSeed()
+      const alpi = await projectId('alpi')
+      const franch = await projectId('franch')
+      const adminId = await userId('seed.admin@example.com')
+      const managerId = await userId('seed.manager02@example.com')
+      const rottingStages = async () => {
+        const { rows } = await sql<{ id: string }>`
+          select s.id from stage s
+          join external_link l on l.entity_id = s.id::text and l.entity_type = 'stage'
+            and l.source = ${SEED_SOURCE}
+          where s.project_id = ${alpi}
+          order by s.position
+        `.execute(h.owner)
+        return rows.map((r) => r.id)
+      }
+      const [target] = await rottingStages()
+      if (!target) throw new Error('нет этапов со сроком seed')
+
+      // ALPI: руками — только закреплённый стартовый фильтр. «Франч»: менеджер закрепил фильтр
+      // seed «Новый лид сегодня» (закреплённого seed у него на этом фильтре нет).
+      const alpiLost = await builtinId(alpi, 'lost')
+      await h.owner
+        .insertInto('filter_pin')
+        .values({ project_id: alpi, user_id: adminId, saved_filter_id: alpiLost })
+        .execute()
+      const newLead = await seededId(franch, 'saved_filter', 'filter-new-lead-today')
+      await h.owner
+        .insertInto('filter_pin')
+        .values({ project_id: franch, user_id: managerId, saved_filter_id: newLead })
+        .execute()
+
+      expect(await runSeed(deps, ['--reset'])).toBe(0)
+
+      const pins = async (pid: string) =>
+        h.owner
+          .selectFrom('filter_pin')
+          .select(['user_id', 'saved_filter_id'])
+          .where('project_id', '=', pid)
+          .execute()
+      expect(await projectId('alpi')).toBe(alpi)
+      expect(await ownFilters(alpi)).toEqual([])
+      expect(await pins(alpi)).toEqual([{ user_id: adminId, saved_filter_id: alpiLost }])
+      expect(await projectId('franch')).toBe(franch)
+      expect(await ownFilters(franch)).toEqual([newLead])
+      expect(await pins(franch)).toEqual([{ user_id: managerId, saved_filter_id: newLead }])
+
+      // Срок этапа-кандидата поставлен руками, пока пометки seed нет: seed его не меняет и не
+      // помечает — ни при записи, ни при повторе, ни при --reset.
+      await h.owner
+        .updateTable('stage')
+        .set({ rotting_days: 45 })
+        .where('id', '=', target)
+        .execute()
+      const targetDays = async () =>
+        (
+          await h.owner
+            .selectFrom('stage')
+            .select('rotting_days')
+            .where('id', '=', target)
+            .executeTakeFirstOrThrow()
+        ).rotting_days
+      for (const args of [SMALL, SMALL]) {
+        expect(await runSeed(deps, args)).toBe(0)
+        expect(await targetDays()).toBe(45)
+        expect(await rottingStages()).not.toContain(target)
+      }
+      expect(await runSeed(deps, ['--reset'])).toBe(0)
+      expect(await targetDays()).toBe(45)
     },
     SLOW,
   )

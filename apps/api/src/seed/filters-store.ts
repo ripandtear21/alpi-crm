@@ -187,9 +187,11 @@ export async function writeFilters(
 
 /**
  * --reset в проекте `pid` (store.ts, resetProjects): закреплённые и «Обране» seed, затем фильтры
- * seed. «Обране» и закреплённые, которые люди отметили на фильтрах seed, уходят каскадом вместе с
- * фильтром; стартовые (builtin_key) не трогаются. Срок неактивности этапа снимается, только если
- * он всё ещё тот, что поставил seed (ключ ссылки `rotting:<дней>:…`): изменённый руками остаётся.
+ * seed. Фильтр seed, который человек отметил в «Обране» или закрепил, остаётся: каскад унёс бы
+ * ручную строку, как ручную заметку со сделкой (store.ts, deleteDeals). Такой фильтр держит и
+ * проект (hasHandMadeData). Стартовые (builtin_key) не трогаются. Срок неактивности этапа
+ * снимается, только если он всё ещё тот, что поставил seed (ключ ссылки `rotting:<дней>:…`):
+ * изменённый руками остаётся.
  * Возвращает, сколько фильтров удалено.
  */
 export async function resetFilters(db: Trx, pid: string): Promise<number> {
@@ -208,6 +210,9 @@ export async function resetFilters(db: Trx, pid: string): Promise<number> {
   const filters = await sql<{ id: string }>`
     delete from saved_filter f
     where f.project_id = ${pid} and f.builtin_key is null and ${marked('saved_filter', 'f.id')}
+      -- Строки seed уже удалены выше: оставшиеся «Обране» и закреплённые — ручные.
+      and not exists (select 1 from filter_favorite x where x.saved_filter_id = f.id)
+      and not exists (select 1 from filter_pin x where x.saved_filter_id = f.id)
     returning f.id
   `.execute(db)
   await sql`

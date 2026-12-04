@@ -1,6 +1,6 @@
 # Code story — crm-filters 10: Правдоподобные фильтры, «Обране», закреплённые и застоявшиеся сделки в pnpm seed
 
-Kind: pr · Epic: crm-filters · Ticket: 10 · PR: - · Language: ru
+Kind: pr · Epic: crm-filters · Ticket: 10 · PR: #176 · Language: ru
 
 ## 1. Что было не так
 
@@ -94,7 +94,7 @@ function freshLeads(plan: ProjectPlan, pipelineCode: string, title: string, now:
 
 ## 5. --reset: только помеченное seed, срок — если его не меняли
 
-Code: `apps/api/src/seed/filters-store.ts:203-224` · key lines: 205, 210, 218
+Code: `apps/api/src/seed/filters-store.ts:205-229` · key lines: 207, 212, 214, 215, 223
 ```ts
   `.execute(db)
   await sql`
@@ -104,6 +104,9 @@ Code: `apps/api/src/seed/filters-store.ts:203-224` · key lines: 205, 210, 218
   const filters = await sql<{ id: string }>`
     delete from saved_filter f
     where f.project_id = ${pid} and f.builtin_key is null and ${marked('saved_filter', 'f.id')}
+      -- Строки seed уже удалены выше: оставшиеся «Обране» и закреплённые — ручные.
+      and not exists (select 1 from filter_favorite x where x.saved_filter_id = f.id)
+      and not exists (select 1 from filter_pin x where x.saved_filter_id = f.id)
     returning f.id
   `.execute(db)
   await sql`
@@ -119,15 +122,34 @@ Code: `apps/api/src/seed/filters-store.ts:203-224` · key lines: 205, 210, 218
   `.execute(db)
   return filters.rows.length
 ```
-- Что делает: удаляет закреплённые, «Обране» и фильтры, помеченные ссылкой seed. Стартовые фильтры отличаются по `builtin_key` в базе и не трогаются. Срок этапа снимается, только если он равен сроку из ключа пометки. Пометки этапов удаляются все.
+- Что делает: удаляет закреплённые и «Обране», помеченные ссылкой seed, затем помеченные фильтры. Фильтр seed, который человек отметил в «Обране» или закрепил, остаётся вместе с пометкой: каскад унёс бы ручную строку, как ручную заметку со сделкой seed (`deleteDeals` в `store.ts`). Стартовые фильтры отличаются по `builtin_key` в базе и не трогаются, даже с пометкой seed. Срок этапа снимается, только если он равен сроку из ключа пометки. Пометки этапов удаляются все.
 - Почему здесь: тикет — «`--reset` удаляет только созданное seed» (пункт 3). Бриф: стартовые отличать по `builtin_key` в базе, а не по полю ответа API (сосед, тикет 29, убирает поле `builtin`).
-- Без него: `--reset` унёс бы фильтры людей или снял бы срок, который человек поставил после seed.
+- Без него: `--reset` унёс бы фильтры людей, их «Обране» и закреплённые на фильтрах seed или снял бы срок, который человек поставил после seed. Менеджер, закрепивший фильтр seed и больше ничего не делавший руками, потерял бы закреплённый вместе с проектом (замечание проверки PR 176).
 - Требование: [Что сделать, пункт 3](../issues/10-seed-filters.md#что-сделать), [Done when, пункт 2](../issues/10-seed-filters.md#done-when)
-- Риски и пробелы test-ов: «Обране» и закреплённые, которые человек отметил на фильтре seed, уходят каскадом вместе с фильтром. Тест держит этот случай: звёздочка администратора на фильтре seed после `--reset` исчезла.
+- Риски и пробелы test-ов: оставшийся фильтр seed держит своего автора — пользователь seed после `--reset` остаётся. Тесты: звёздочка администратора на фильтре seed и закреплённый менеджера на фильтре seed во «Франче» (единственная ручная запись проекта) — фильтр, строка и проект остаются.
 
-## 6. Проект остаётся, если в нём есть фильтры людей
+## 6. Тестовый ключ API остаётся, пока у него есть фильтры
 
-Code: `apps/api/src/seed/store.ts:998-1000` · key lines: 998, 999, 1000
+Code: `apps/api/src/seed/store.ts:944-951` · key lines: 948, 949, 950
+```ts
+      and not exists (select 1 from change_log c where c.actor_api_key_id = k.id)
+      and not exists (
+        select 1 from task t where t.api_key_id = k.id or t.deleted_by_api_key_id = k.id
+      )
+      -- Фильтры ключа после resetFilters — созданные ключом руками или фильтр seed с ручным
+      -- «Обране» или закреплённым: удаление ключа унесло бы их каскадом (тикет crm-filters/10).
+      and not exists (select 1 from saved_filter f where f.api_key_id = k.id)
+  `.execute(db)
+```
+- Что делает: ключ seed не удаляется, если после сброса фильтров у него остались фильтры.
+- Почему здесь: внешний ключ `saved_filter → api_key` — `on delete cascade` (`packages/db/migrations/0039_saved_filter_model.ts`); правило «ключ, которым руками что-то сделали, остаётся» записано в `store.ts` до этого тикета.
+- Без него: удаление тестового ключа унесло бы каскадом фильтр, который человек создал этим ключом.
+- Требование: [Что сделать, пункт 3](../issues/10-seed-filters.md#что-сделать)
+- Риски и пробелы test-ов: тест кладёт руками фильтр тестового ключа и проверяет, что ключ и фильтр остались.
+
+## 7. Проект остаётся, если в нём есть фильтры людей
+
+Code: `apps/api/src/seed/store.ts:1001-1003` · key lines: 1001, 1002, 1003
 ```ts
       or exists (select 1 from saved_filter where project_id = ${pid} and builtin_key is null)
       or exists (select 1 from filter_favorite where project_id = ${pid})
@@ -137,16 +159,45 @@ Code: `apps/api/src/seed/store.ts:998-1000` · key lines: 998, 999, 1000
 - Почему здесь: тикет называет `apps/api/src/seed/**`; правило «проект seed удаляется целиком, только если в нём не осталось ничего созданного не командой» записано в `store.ts` до этого тикета.
 - Без него: `--reset` удалил бы проект вместе с фильтрами людей каскадом.
 - Требование: [Done when, пункт 2](../issues/10-seed-filters.md#done-when)
-- Риски и пробелы test-ов: тест кладёт руками все три вида записей сразу. Убрать одну из трёх строк он не заметит: проект удержат две другие. Мутант, убирающий все три, красный.
+- Риски и пробелы test-ов: у каждой строки свой сценарий, где в проекте больше ничего ручного нет: только свой фильтр (ALPI), только «Обране» («Франч»), только закреплённый (ALPI). Мутант без любой из трёх строк красный.
 
-## 7. Что сознательно не меняли
+## 8. Срок, поставленный руками до seed, seed не трогает
+
+Code: `apps/api/src/seed/filters-store.ts:241-257` · key lines: 245, 249, 252, 253
+```ts
+  for (const item of rotting) {
+    if (done.has(item.key)) continue
+    const stageId = refs.stages.get(stageKey(item.pipelineCode, item.stageName))
+    if (!stageId) continue
+    const updated = await db
+      .updateTable('stage')
+      .set({ rotting_days: item.days })
+      .where('id', '=', stageId)
+      .where('rotting_days', 'is', null)
+      .returning('id')
+      .executeTakeFirst()
+    if (!updated) continue
+    await link(db, pid, 'stage', [{ id: stageId, key: item.key }])
+    count++
+  }
+  return count
+}
+```
+- Что делает: seed ставит срок только этапу без срока и помечает только этапы, которым срок поставил сам. Этап, которому человек поставил срок раньше seed, не меняется и не помечается — значит, и `--reset` его не трогает.
+- Почему здесь: тикет — «`--reset` удаляет только созданное seed» (пункт 3); почему seed не перезаписывает чужой срок при записи — не записано.
+- Без него: seed переписал бы срок человека и пометил этап как свой, а `--reset` снял бы срок совсем.
+- Требование: [Что сделать, пункт 3](../issues/10-seed-filters.md#что-сделать)
+- Риски и пробелы test-ов: тест ставит этапу-кандидату 45 дней до seed и проверяет срок и отсутствие пометки после seed, повторного seed и `--reset`.
+
+## 9. Что сознательно не меняли
 
 - `apps/api/src/saved-filters/**` и стартовые фильтры проекта — их создаёт и меняет проект (тикеты 06, 29).
 - Миграций нет: пометки — строки `external_link` с видами `saved_filter`, `filter_favorite`, `filter_pin` и `stage`.
 
-## 8. Как проверено
+## 10. Как проверено
 
-- `pnpm vitest run apps/api/src/seed/filters-store.test.ts apps/api/src/cli/seed.test.ts apps/api/src/seed/tasks-store.test.ts` — exit 0, 29 passed.
+- `pnpm vitest run apps/api/src/seed/filters-store.test.ts apps/api/src/cli/seed.test.ts apps/api/src/seed/tasks-store.test.ts` — exit 0, 31 passed (после доработки раунда 1).
+- Мутанты сброса: без пометок фильтров, «Обране» и закреплённых; без сравнения срока; без `parseFilter`; без защиты фильтра с ручным «Обране» или закреплённым; без фильтров ключа в `deleteSeedApiKeys`; без каждой из трёх строк `hasHandMadeData` по отдельности; без `rotting_days is null` при записи; без `builtin_key is null` — все красные.
 - `pnpm vitest run` по остальным тестам seed (`tasks-plan`, `drain`, `rates`, `seed-nightly`) — exit 0.
 - gate fast — exit 0, `[gate] green (fast)`.
 
@@ -154,7 +205,7 @@ Code: `apps/api/src/seed/store.ts:998-1000` · key lines: 998, 999, 1000
 
 1. Человек поменял срок неактивности этапа, который поставил seed, с 14 на 15 дней. Что сделает `--reset` с этим сроком и почему?
    - Ответ: оставит 15. Срок снимается, только если он равен числу из ключа пометки `rotting:14:…`.
-   - Строки: `apps/api/src/seed/filters-store.ts:214-218`
+   - Строки: `apps/api/src/seed/filters-store.ts:219-223`
 2. Почему свежие сделки «сегодня» лежат в воронке «Автовебінари», а не в основной воронке ALPI?
    - Ответ: приёмка e2e архивирует все «Новий лід» основной воронки, созданные до сегодня, и ждёт пустую колонку; свежая сделка в ней сломала бы этот шаг.
    - Строки: `apps/api/src/seed/filters-plan.ts:517-527`

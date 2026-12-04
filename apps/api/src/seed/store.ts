@@ -928,7 +928,7 @@ async function deleteSeedHistory(db: Trx, pid: string): Promise<string[]> {
 
 /**
  * Тестовые ключи seed, на которые больше ничего не ссылается (операции, заметки, контакты,
- * строки истории), — вместе с их записями в журнале. Ключ, которым руками что-то сделали,
+ * строки истории, фильтры), — вместе с их записями в журнале. Ключ, которым руками что-то сделали,
  * остаётся.
  */
 async function deleteSeedApiKeys(db: Trx, pid: string, keys: string[]): Promise<void> {
@@ -945,6 +945,9 @@ async function deleteSeedApiKeys(db: Trx, pid: string, keys: string[]): Promise<
       and not exists (
         select 1 from task t where t.api_key_id = k.id or t.deleted_by_api_key_id = k.id
       )
+      -- Фильтры ключа после resetFilters — созданные ключом руками или фильтр seed с ручным
+      -- «Обране» или закреплённым: удаление ключа унесло бы их каскадом (тикет crm-filters/10).
+      and not exists (select 1 from saved_filter f where f.api_key_id = k.id)
   `.execute(db)
   const ids = free.rows.map((r) => r.id)
   if (ids.length === 0) return
