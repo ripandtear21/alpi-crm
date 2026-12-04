@@ -25,8 +25,11 @@ Source: .scratch/crm-filters/spec.md («Seed»); .scratch/crm-build/map.md (Note
 ## Done when
 
 - [ ] Тест seed: в проекте seed есть фильтры сделок всех трёх видимостей, фильтр ключа и фильтры задач; каждый проходит `parseFilter`; каждый фильтр проекта отдаёт хотя бы одну сделку (задачу) на данных seed; «Застояні» не пуст.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/seed/filters-store.test.ts` exit 0 · mac - · 95eb237bae8a6e38fb359579a7e2d70a1e02e226
 - [ ] Тест `--reset`: фильтры, «Обране», закреплённые и сроки неактивности seed удалены, стартовые и созданные людьми остались.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/seed/filters-store.test.ts` exit 0 · mac - · 95eb237bae8a6e38fb359579a7e2d70a1e02e226
 - [ ] Тест: повторный `pnpm seed` не дублирует фильтры.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/seed/filters-store.test.ts` exit 0 · mac - · 95eb237bae8a6e38fb359579a7e2d70a1e02e226
 - [ ] `pnpm verify` зелёный.
 
 ## Результат
