@@ -68,8 +68,6 @@ export type SavedFiltersErrorCode =
   | 'INVALID_FILTER'
   /** Условие по пользовательскому полю, которого смотрящий не видит или нет (422). */
   | 'CUSTOM_FIELD_UNKNOWN'
-  /** Фильтров этого `type` ещё нет: фильтры задач добавит тикет crm-filters/17 (422). */
-  | 'FILTER_TYPE_UNSUPPORTED'
   | 'PERMISSION_DENIED'
   /** Фильтр для команды, а у того, кто сохраняет, команды нет (у ключа API её нет никогда). */
   | 'NO_TEAM'

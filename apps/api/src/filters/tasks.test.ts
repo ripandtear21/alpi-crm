@@ -89,11 +89,21 @@ describe('условия фильтра задач (crm-filters/17)', () => {
     return row.id
   }
 
-  async function contact(language: 'uk' | 'ru' | null, projectId = projectA): Promise<string> {
+  /** Контакт; `createdBy` — автор (контакт «свой» для него при охвате контактов «свои»). */
+  async function contact(
+    language: 'uk' | 'ru' | null,
+    projectId = projectA,
+    createdBy: string | null = null,
+  ): Promise<string> {
     counter += 1
     const row = await h.owner
       .insertInto('contact')
-      .values({ project_id: projectId, first_name: `Клієнт${counter}`, language })
+      .values({
+        project_id: projectId,
+        first_name: `Клієнт${counter}`,
+        language,
+        created_by: createdBy,
+      })
       .returning('id')
       .executeTakeFirstOrThrow()
     return row.id
@@ -363,6 +373,101 @@ describe('условия фильтра задач (crm-filters/17)', () => {
           },
         ),
       ).toEqual([])
+    })
+  })
+
+  describe('контакт и организация вне охвата смотрящего', () => {
+    /** Менеджер видит все задачи; контакты — только свои (созданные им или по своим сделкам). */
+    const ownContacts = () => ({
+      actorId: manager.id,
+      tasks: role('manager', manager.id, (p) => {
+        p.scopes.tasks.read = 'all'
+        p.scopes.contacts.read = 'own'
+      }),
+    })
+
+    it('чужой контакт задачи не находится ни одним оператором — и «не …», и «порожньо»', async () => {
+      const foreign = await contact('uk')
+      const foreignWithout = await contact(null)
+      const own = await contact('uk', projectA, manager.id)
+      const onForeign = await task({ contacts: [foreign] })
+      const onForeignWithout = await task({ contacts: [foreignWithout] })
+      const onOwn = await task({ contacts: [own] })
+      const all = [onForeign, onForeignWithout, onOwn]
+      const viewer = ownContacts()
+      expect(
+        await matching(
+          all,
+          { and: [{ field: 'contact.language', op: 'eq', value: 'uk' }] },
+          viewer,
+        ),
+      ).toEqual([onOwn])
+      expect(
+        await matching(
+          all,
+          { and: [{ field: 'contact.name', op: 'contains', value: 'Клієнт' }] },
+          viewer,
+        ),
+      ).toEqual([onOwn])
+      expect(
+        await matching(
+          all,
+          { and: [{ field: 'contact.name', op: 'not_contains', value: 'Олена' }] },
+          viewer,
+        ),
+      ).toEqual([onOwn])
+      expect(
+        await matching(all, { and: [{ field: 'contact.language', op: 'empty' }] }, viewer),
+      ).toEqual([])
+      // Администратор (охват контактов «все») находит и чужие.
+      expect(await matching(all, { and: [{ field: 'contact.language', op: 'empty' }] })).toEqual([
+        onForeignWithout,
+      ])
+      // Сама связь «люди задачи» охвата контактов не требует: id людей — в ответе задачи.
+      expect(
+        await matching(all, { and: [{ field: 'contact', op: 'eq', value: foreign }] }, viewer),
+      ).toEqual([onForeign])
+    })
+
+    it('без права смотреть контакты условие contact.* не находит ни одной задачи', async () => {
+      const uk = await contact('uk', projectA, admin.id)
+      const without = await contact(null, projectA, admin.id)
+      const all = [await task({ contacts: [uk] }), await task({ contacts: [without] })]
+      const viewer = {
+        actorId: admin.id,
+        tasks: role('admin', admin.id, (p) => {
+          p.actions.contacts = []
+        }),
+      }
+      for (const condition of [
+        { field: 'contact.language', op: 'eq', value: 'uk' },
+        { field: 'contact.language', op: 'empty' },
+        { field: 'contact.name', op: 'not_contains', value: 'Олена' },
+      ] as const) {
+        expect(await matching(all, { and: [condition] }, viewer), condition.op).toEqual([])
+      }
+    })
+
+    it('без права смотреть организации условие organization.* не находит ни одной задачи', async () => {
+      const alpha = await organization('Альфа Без Прав')
+      const all = [await task({ organization: alpha }), await task()]
+      const viewer = {
+        actorId: admin.id,
+        tasks: role('admin', admin.id, (p) => {
+          p.actions.organizations = []
+        }),
+      }
+      for (const condition of [
+        { field: 'organization.name', op: 'contains', value: 'Альфа' },
+        { field: 'organization.name', op: 'not_contains', value: 'Бета' },
+        { field: 'organization.address', op: 'empty' },
+      ] as const) {
+        expect(await matching(all, { and: [condition] }, viewer), condition.op).toEqual([])
+      }
+      // С правом «порожньо» — и задача без организации (как у организации сделки, тикет 16).
+      expect(
+        await matching(all, { and: [{ field: 'organization.address', op: 'empty' }] }),
+      ).toEqual([...all].sort())
     })
   })
 

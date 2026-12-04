@@ -1,6 +1,6 @@
 import { type Database, withProject } from '@alpi/db'
 import {
-  type FilterEntity,
+  type ConditionEntity,
   type FilterGroup,
   type ListCount,
   type ListSort,
@@ -70,8 +70,8 @@ import { contactScopePredicate } from './scope.ts'
 
 // ---- Сохранённый фильтр списка: `filter_id` (тикет crm-filters/05) -------------------------
 //
-// Один разбор для сделок (deals/board.ts), контактов и организаций: `filter_id` — id
-// сохранённого фильтра (saved-filters/store.ts). Фильтр должен быть виден тому, кто спрашивает
+// Один разбор для сделок (deals/board.ts), контактов, организаций и задач (filters/tasks.ts,
+// тикет crm-filters/17): `filter_id` — id сохранённого фильтра (saved-filters/store.ts). Фильтр должен быть виден тому, кто спрашивает
 // (пользователь или ключ API), иначе 404 FILTER_NOT_FOUND — как несуществующий; фильтр другой
 // сущности — 422 FILTER_TYPE_MISMATCH; не UUID — 400. Условия по пользовательским полям,
 // недоступным роли, не применяются, их число — `unavailableConditions` ответа (как у экрана,
@@ -94,7 +94,7 @@ export interface SavedListFilter {
  */
 export async function readFilterId<C extends string>(
   c: Ctx,
-  entity: FilterEntity,
+  entity: ConditionEntity,
   invalid: (path: string, message?: string) => Refusal<C>,
 ): Promise<Outcome<SavedFilterRow | undefined, C | FilterIdErrorCode>> {
   const raw = c.req.query('filter_id')
@@ -112,7 +112,7 @@ export async function readFilterId<C extends string>(
  * (их число — `unavailableConditions`), заново проверенные parseFilter; «я» без `me` — 400.
  */
 export function savedListFilter<C extends string>(
-  entity: FilterEntity,
+  entity: ConditionEntity,
   row: Pick<SavedFilterRow, 'filter'>,
   custom: readonly CatalogField[],
   me: boolean,

@@ -11,6 +11,7 @@ import { diffFields, type FieldChange, recordChanges } from '../change-log/recor
 import { type Ctx, fail, ok, refusalHook, refuse, typed } from '../contacts/http.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
 import { emitTaskEvent } from '../events/task-events.ts'
+import { readTaskListFilter } from '../filters/tasks.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { notifyTaskAssignment } from '../notifications/notifications.ts'
 import { BulkTasksBodySchema, bulkTasks } from './bulk.ts'
@@ -473,10 +474,15 @@ export function tasksRoutes() {
   const id = (c: Ctx) => c.req.param('id') ?? ''
   app.openapi(
     listTasksRoute,
-    async (c) =>
-      typed(
-        respond(c, await listTasks(await taskContext(c), c.req.valid('query') as TaskListQuery)),
-      ),
+    async (c) => {
+      // Фильтр `filter=` / `filter_id` (тикет crm-filters/17) — через «І» с остальными условиями.
+      const filter = await readTaskListFilter(c)
+      if (!filter.ok) return typed(fail(c, filter))
+      const query = c.req.valid('query') as TaskListQuery
+      return typed(
+        respond(c, await listTasks(await taskContext(c), query, undefined, filter.value)),
+      )
+    },
     hook,
   )
   app.openapi(

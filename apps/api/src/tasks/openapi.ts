@@ -6,6 +6,7 @@ import {
   TASK_RESULTS,
 } from '@alpi/shared'
 import { z } from '@hono/zod-openapi'
+import { UnavailableConditionsSchema } from '../contacts/openapi.ts'
 import { requirePermission } from '../middleware/permissions.ts'
 import {
   IdSchema,
@@ -177,6 +178,14 @@ const ListQuerySchema = PageQuerySchema.extend({
     description:
       'true — только просроченные открытые (конец задачи прошёл по времени проекта; задача на день — со следующего дня), false — без просроченных',
   }),
+  filter: z.string().optional().openapi({
+    description:
+      'Фильтр JSON: `{"and": [{"field": "type", "op": "eq", "value": "<id типа>"}, {"field": "deal.stage", "op": "eq", "value": "<id этапа>"}]}`. Поля задачи (type, subject, owner, startDate, endDate, priority, busy, done, doneAt, result, createdBy, createdAt, deal, organization, contact), её сделки — `deal.<поле>`, любого человека задачи — `contact.<поле>`, организации — `organization.<поле>`; пользовательские поля — `deal.custom.<код>`, `contact.custom.<код>`, `organization.custom.<код>`. Условие по сделке вне охвата сделок роли, по человеку вне охвата контактов или по организации без права смотреть организации задачу не находит. Значения me у ключа нет — 400',
+  }),
+  filter_id: IdSchema.optional().openapi({
+    description:
+      'id сохранённого фильтра задач (`GET /v1/filters?type=tasks`). Фильтр, не видимый ключу (личный или командный фильтр пользователя, фильтр другого ключа или проекта), — 404 FILTER_NOT_FOUND; фильтр сделок, контактов или организаций — 422 FILTER_TYPE_MISMATCH. Вместе с `filter` и остальными параметрами — все условия через «и». Охват задач роли действует всегда: фильтр его не расширяет. Условие с me у ключа — 400; условие по полю, скрытому от роли ключа, не применяется — его число в `unavailableConditions` ответа',
+  }),
 })
 
 const OwnersQuerySchema = z.object({
@@ -248,13 +257,16 @@ export const listTasksRoute = keyRoute({
   tags: TAGS,
   summary: 'Список задач',
   description:
-    'Задачи в охвате чтения задач роли, без корзины, по началу (дата, время; задача на день — раньше задач со временем того же дня). Курсорная выдача. У ключа с охватом «свои» или «команда» задач нет.',
+    'Задачи в охвате чтения задач роли, без корзины, по началу (дата, время; задача на день — раньше задач со временем того же дня). Курсорная выдача. У ключа с охватом «свои» или «команда» задач нет. Сохранённый фильтр — `filter_id`: невидимый ключу — 404 FILTER_NOT_FOUND, другой сущности — 422 FILTER_TYPE_MISMATCH; ответ с `filter_id` несёт `unavailableConditions`.',
   middleware: [view],
   request: { query: ListQuerySchema },
   responses: {
     200: {
       description: 'Страница задач',
-      content: jsonContent(pageSchema(TaskSchema), { data: [TASK_EXAMPLE], next_cursor: null }),
+      content: jsonContent(
+        pageSchema(TaskSchema).extend({ unavailableConditions: UnavailableConditionsSchema }),
+        { data: [TASK_EXAMPLE], next_cursor: null },
+      ),
     },
   },
 })
