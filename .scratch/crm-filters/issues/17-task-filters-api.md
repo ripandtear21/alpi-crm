@@ -25,13 +25,35 @@ Source: решения владельца 2026-12-03 (ответ на вопро
 ## Done when
 
 - [ ] Тест условий на embedded PostgreSQL: «Тип = Передзвонити І Угода: етап = …», «Контакт: мова = uk», «Організація: назва містить …», «Дата виконання — минулий тиждень» дают верные задачи.
+  - evidence: test-run pass · pnpm vitest run apps/api/src/filters/tasks.test.ts packages/shared/src/filters/tasks.test.ts exit 0 (10 и 6 passed) · mac - · d745a6b
 - [ ] Тест охвата: менеджер с охватом задач «свои» с общим фильтром задач получает только свои задачи; условие по сделке вне охвата сделок не раскрывает сделку (ни название, ни id в ответе).
+  - evidence: test-run pass · pnpm vitest run apps/api/src/tasks/filter-id.test.ts apps/api/src/filters/tasks.test.ts exit 0 — «охват задач роли фильтр не расширяет», «сделка вне охвата сделок смотрящего» · mac - · d745a6b
 - [ ] Тест ключом API: `GET /v1/filters?type=tasks`, `POST /v1/filters` с `type=tasks`, `GET /v1/tasks?filter_id=` — те же задачи, что у сессии администратора; фильтр сделок в `/v1/tasks` — `422 FILTER_TYPE_MISMATCH`; чужой личный — `404`.
+  - evidence: test-run pass · pnpm vitest run apps/api/src/tasks/filter-id.test.ts apps/api/src/saved-filters/api-key.test.ts exit 0 — «ключ API и сессия», «фильтр сделок в /v1/tasks — 422», «чужой личный фильтр — 404» · mac - · d745a6b
 - [ ] Тест изоляции: фильтр задач проекта A в контексте B — `404`; условие по сделке не видит сделок другого проекта.
+  - evidence: test-run pass · pnpm vitest run apps/api/src/tasks/filter-id.test.ts apps/api/src/filters/tasks.test.ts exit 0 — «изоляция проектов» в обоих файлах · mac - · d745a6b
 - [ ] Тест красный на мутанте: если `GET /v1/tasks?filter_id=` не применяет охват задач, тест охвата падает (проверено один раз, результат в «Результат»).
+  - evidence: test-run pass · pnpm vitest run apps/api/src/tasks/filter-id.test.ts exit 1 на мутанте tasks/list.ts:117 (без taskReadPredicate при фильтре): expected [ …(4) ] to deeply equal [ …(2) ]; exit 0 после возврата · mac - · d745a6b
 - [ ] `GET /v1/openapi.json` описывает `filter`, `filter_id` у `/v1/tasks` и `type=tasks` у `/v1/filters`.
+  - evidence: test-run pass · pnpm vitest run apps/api/src/tasks/filter-id.test.ts exit 0 — «описывает filter и filter_id у /tasks и type=tasks у /filters» · mac - · d745a6b
 - [ ] `pnpm verify` зелёный.
 
 Проверка: max-review и линза безопасности (`security`) — охват задач и сделок, видимость фильтров.
 
 ## Результат
+
+Решения по ранней проверке, 2026-12-04 (рецензент принял; (а) и (б) — решено без владельца, подтвердить):
+
+- (а) Условия `deal.*` видят сделку задачи только в охвате чтения сделок того, кто смотрит, и только с правом смотреть сделки (`apps/api/src/filters/compile.ts`, `dealScopeSql`). Сделка вне охвата для условия — как её нет при любом операторе, «не …» и «порожньо» тоже; ответ отдаёт задачи, сделку не раскрывает. Тесты — `apps/api/src/filters/tasks.test.ts`, «сделка вне охвата сделок смотрящего», и `apps/api/src/tasks/filter-id.test.ts`, «условие по сделке вне охвата сделок не раскрывает сделку…». Решено без владельца — подтвердить.
+- (б) Человек во «Обране» для задач — из `GET /v1/tasks/owners?for=filter` (охват чтения задач роли). `PUT /v1/filter-favorites/users/:id` принимает необязательный `?type=tasks`; без него — ответственные сделок, как прежде. Тест — `apps/api/src/saved-filters/favorites.test.ts`, «человек во «Обране» задач…». Решено без владельца — подтвердить.
+- (в) Поле «Контакт» задачи — люди задачи (`task_contact`), как связь сделки с продуктом, без проверки охвата контактов: `contactIds` и так есть в ответе `/v1/tasks`.
+- (г) `deal.<поле>` — собственные поля сделки и `deal.product`; условий по задачам сделки (`nextTask`, `nextTaskDate`, `lastTaskDate`, счётчики задач) и вложенных префиксов нет.
+- (д) Без права «задачи: смотреть» `/v1/filters?type=tasks` — 403.
+- (е) `contact.*` проверяет только людей задачи в охвате чтения контактов того, кто смотрит; `organization.*` без права смотреть организации ложно при любом операторе — правило тикета 16. Тесты — `apps/api/src/filters/tasks.test.ts`, «контакт и организация вне охвата смотрящего».
+- (ж) «Час неактивності» (`rotting`) в фильтре задач — только у дат сделки (`deal.<дата>`, `deal.custom.<дата>`); у полей задачи — 400.
+- (з) Своих пользовательских полей у задач нет: `custom.x` в фильтре задач — 400 «неизвестное поле».
+- Код ошибки `FILTER_TYPE_UNSUPPORTED` больше не нужен: убран из `packages/shared/src/saved-filters/index.ts`, `type=tasks` в `/v1/filters` работает.
+
+Мутант (проверено один раз, 2026-12-04): в `apps/api/src/tasks/list.ts` охват чтения задач не ставится, если есть фильтр (`.where(filter ? sql\`true\` : taskReadPredicate(ctx))`). Тест `apps/api/src/tasks/filter-id.test.ts`, «менеджер с охватом задач «свои» и общим фильтром «Передзвонити» — только свои задачи», падает: `expected [ …(4) ] to deeply equal [ …(2) ]` — менеджер получил и чужие задачи. После возврата кода тест зелёный. Другие мутанты, каждый красный: охват сделок в `deal.*` всегда «да»; охват контактов в `contact.*` всегда «да»; проверка права у `organization.*` убрана; «я» у ключа API разрешено; «Обране» задач берёт ответственных сделок.
+
+Возможно, нужно дополнение ADR 0007 — префикс `deal.` и поля задачи в фильтре задач (ADR ведёт оркестратор).
