@@ -96,17 +96,39 @@ export async function importFilters(
       }
       const existing = await trx
         .selectFrom('saved_filter')
-        .select('id')
+        .select(['id', 'owner_id'])
         .where('entity', '=', mapped.entity)
         .where('source_pipedrive_id', '=', filter.id)
         .executeTakeFirst()
+      if (existing && existing.owner_id !== mapped.ownerId) {
+        // Владельца сохранённого фильтра не меняют; личный фильтр не должен остаться у прежнего.
+        result.push({
+          ...base,
+          status: 'skipped',
+          crmId: existing.id,
+          ownerId: mapped.ownerId,
+          visibility: null,
+          problems: [
+            {
+              reason: 'no_user',
+              detail: 'владелец фильтра в Pipedrive сменился: перенесённый фильтр не обновлён',
+            },
+          ],
+        })
+        continue
+      }
       const name = filterName(filter)
       let crmId = existing?.id ?? null
       if (options.apply && existing) {
-        // Повтор: условия и название — из выгрузки; владелец и видимость не меняются.
+        // Повтор: условия, название и видимость — из выгрузки (общий мог стать личным).
         await trx
           .updateTable('saved_filter')
-          .set({ name, filter: JSON.stringify(mapped.filter), updated_at: sql`now()` })
+          .set({
+            name,
+            visibility: mapped.visibility,
+            filter: JSON.stringify(mapped.filter),
+            updated_at: sql`now()`,
+          })
           .where('id', '=', existing.id)
           .execute()
       } else if (options.apply) {

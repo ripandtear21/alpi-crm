@@ -91,6 +91,15 @@ describe('перенос фильтров Pipedrive в проект', () => {
       value: 5,
       extra_value: null,
     })
+    const byId = (id: number) =>
+      changed.filters.find((f) => (f as { id: number }).id === id) as {
+        visible_to: string
+        user_id: number
+      }
+    // Общий фильтр стал личным — видимость обновляется, проект его больше не видит.
+    byId(F.allFields).visible_to = '1'
+    // Сменился владелец — перенесённый фильтр не трогается: владельца сохранённого не меняют.
+    byId(F.rotting).user_id = 1
     const report = await importFilters(db.appDb, readSource(changed), {
       projectCode: 'alpi',
       apply: true,
@@ -111,6 +120,14 @@ describe('перенос фильтров Pipedrive в проект', () => {
     expect(row(report, F.generalNoPipeline)).toMatchObject({
       status: 'updated',
       crmId: updated?.id,
+    })
+    expect(after.get(F.allFields)?.visibility).toBe('personal')
+    expect(after.get(F.allFields)?.owner_id).toBe('u-olena')
+    expect(after.get(F.rotting)?.owner_id).toBe('u-iryna')
+    expect(row(report, F.rotting)).toMatchObject({
+      status: 'skipped',
+      crmId: before.get(F.rotting)?.id,
+      problems: [{ reason: 'no_user' }],
     })
     // Пробный прогон после переноса показывает, что фильтр обновился бы, и не пишет.
     const dry = await importFilters(db.appDb, source(), { projectCode: 'alpi', apply: false })
