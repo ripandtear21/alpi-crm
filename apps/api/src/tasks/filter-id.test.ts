@@ -358,9 +358,55 @@ describe('фильтры задач в /v1/tasks и /v1/filters', () => {
         `/v1/tasks?filter_id=${calls.id}&filter=${q({ and: [{ field: 'deal', op: 'not_empty' }] })}`,
       )
       expect(withDeal).toEqual([tasks.managerCall, tasks.managerOnSecret].sort())
-      // Выполненные по умолчанию не показываются и с фильтром.
+      // Явный done — ещё одно условие через «І»: выполненных задач «Передзвонити» нет.
       const done = await allPages(byKey(full), `/v1/tasks?filter_id=${calls.id}&done=true`)
       expect(done).toEqual([])
+    })
+
+    it('с filter_id умолчания «только открытые» нет; без filter_id и с явным done=false — есть', async () => {
+      // Выполненная задача администратора со своей темой: в другие проверки файла не попадает.
+      const subject = 'Виконана задача 17'
+      const { id: doneTask } = await h.owner
+        .insertInto('task')
+        .values({
+          project_id: projectA,
+          type_id: meeting,
+          subject,
+          start_date: '2026-12-01',
+          end_date: '2026-12-01',
+          owner_id: admin.id,
+          created_by: admin.id,
+          done_at: '2026-12-02T09:00:00Z',
+          done_by: admin.id,
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      const doneFilter = await createFilter(admin, projectA, {
+        name: 'Виконані',
+        conditions: {
+          and: [
+            { field: 'done', op: 'eq', value: true },
+            { field: 'subject', op: 'eq', value: subject },
+          ],
+        },
+      })
+      const bySubject = q({ and: [{ field: 'subject', op: 'eq', value: subject }] })
+      for (const caller of [byKey(full), asAdmin]) {
+        // Сохранённый фильтр по выполненным находит их без done.
+        expect(await allPages(caller, `/v1/tasks?filter_id=${doneFilter.id}`)).toEqual([doneTask])
+        // Явный done применяется и с filter_id.
+        expect(await allPages(caller, `/v1/tasks?filter_id=${doneFilter.id}&done=false`)).toEqual(
+          [],
+        )
+        expect(await allPages(caller, `/v1/tasks?filter_id=${doneFilter.id}&done=true`)).toEqual([
+          doneTask,
+        ])
+        // Без filter_id умолчание прежнее: выполненные скрыты, и с filter= тоже.
+        expect(await allPages(caller, `/v1/tasks?filter=${bySubject}`)).toEqual([])
+        expect(await allPages(caller, `/v1/tasks?filter=${bySubject}&done=all`)).toEqual([doneTask])
+        expect(await allPages(caller, '/v1/tasks?done=false')).not.toContain(doneTask)
+        expect(await allPages(caller, '/v1/tasks')).not.toContain(doneTask)
+      }
     })
 
     it('ответ с filter_id несёт unavailableConditions; без filter_id поля нет', async () => {

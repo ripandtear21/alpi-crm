@@ -36,7 +36,8 @@ import {
 // - «Сейчас» для просрочки и периодов — часы процесса API, а не now() базы: так их подменяет
 //   тест (как метка следующей задачи, deals/next-task.ts).
 // - Фильтр `filter=` / `filter_id` (тикет crm-filters/17, filters/tasks.ts) — ещё одно условие
-//   через «І»: охват чтения задач выше стоит всегда, фильтр его не расширяет.
+//   через «І»: охват чтения задач выше стоит всегда, фильтр его не расширяет. С `filter_id` нет
+//   умолчания «только открытые» (`done=false`): сохранённый фильтр работает как сохранён.
 
 /** Период как сдвиг в днях от «сегодня» (`today`, `tomorrow`) или от понедельника недели. */
 const PERIOD_DAYS: Record<(typeof TASK_PERIODS)[number], readonly [number, number]> = {
@@ -144,7 +145,9 @@ export async function listTasks(
       ),
     )
   }
-  const done = query.done ?? 'false'
+  // По умолчанию — только открытые; с сохранённым фильтром (`filter_id`) умолчания нет: фильтр
+  // работает как сохранён, как статус сделок с фильтром (deals/board.ts). Явный `done` — всегда.
+  const done = query.done ?? (query.filter_id === undefined ? 'false' : 'all')
   if (done !== 'all') rows = rows.where('task.done_at', done === 'true' ? 'is not' : 'is', null)
   if (query.period !== undefined) {
     const [from, to] = PERIOD_DAYS[query.period]
