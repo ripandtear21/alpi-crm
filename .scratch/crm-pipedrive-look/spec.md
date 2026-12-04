@@ -1,5 +1,7 @@
 # Эпик: вид как в Pipedrive
 
+Critic: docs/product/critic/crm-pipedrive-look-2026-12-04.md — Reorder; ответ: 1–3 приняты
+
 Эпик `crm-pipedrive-look` закрывает блокирующие расхождения сверки «наш Pipedrive ↔ наша CRM», на которые ещё нет тикета. Сверка — [`docs/research/pipedrive-parity.md`](../../docs/research/pipedrive-parity.md) (дальше — «сверка», строки по номерам: «строка 4.4»). Как выглядит наш Pipedrive — [`docs/research/pipedrive-screens.md`](../../docs/research/pipedrive-screens.md) (дальше — «опись Pipedrive», разделы по номерам: «§2.3»). Как выглядит CRM сейчас — [`docs/research/crm-screens.md`](../../docs/research/crm-screens.md) (опись по коду `origin/main` на 2026-12-04).
 
 **Порядок эпиков** (решение оркестратора 2026-12-04, владельцу подтвердить): после `crm-filters` идут эпик переноса и синхронизации `crm-pipedrive-sync`, эпик API для внешних сервисов `crm-integrations-api`, затем этот эпик. Карту `.scratch/crm-build/map.md` правит другой агент; этот эпик её не трогает.
@@ -18,7 +20,7 @@
 
 ## Термины
 
-Новые слова эпика. Тикеты 01 и 02 вносят их в `GLOSSARY.md`.
+Новые слова эпика. «Метку сделки» и «Закреплённую заметку» вносят в `GLOSSARY.md` тикеты `crm-integrations-api/06` и `crm-integrations-api/10`, остальные — тикет 06 этого эпика.
 
 - **Метка сделки** — цветная отметка с названием («После встречи»), которую менеджер ставит сделке. У сделки может быть несколько меток. Набор меток свой у каждого проекта, его ведёт администратор. Видна полоской на карточке канбана и в «Підсумку» сделки (Pipedrive: Label).
 - **Закреплённая заметка** — заметка сделки, контакта или организации, которую закрепили. Она показывается в «Фокусі» над задачами, пока её не открепят (Pipedrive: pinned note, до 100 на запись).
@@ -34,7 +36,7 @@
 
 ## Решения при нарезке (2026-12-04)
 
-- **Модель и API меток и закреплённых заметок — в этом эпике** (тикеты 01 и 02). Интерфейсу они нужны первыми. Эпик `crm-integrations-api` добавляет поверх только то, что нужно внешним сервисам: события вебхуков о метках и закреплении, массовые операции и т. п. Своей миграции на эти таблицы он не делает. Эпик `crm-pipedrive-sync` переносит метки и закреплённые заметки в эту модель. Так как оба эпика идут раньше этого, тикеты 01 и 02 предлагается взять раньше их (вопрос владельцу 1).
+- **Модель, миграции и API меток и закреплённых заметок — в эпике `crm-integrations-api`** (решение оркестратора 2026-12-04 по отзыву критика, возражение 1; прежнее «в этом эпике» отменено). Там: `crm-integrations-api/06` — таблицы и справочник `/v1/deal-labels`; `07` — `labelIds` в ответах сделки, канбана и списка и метки на сделке по одной; `08` — метки в seed и в истории сделки; `09` — условие фильтра «Мітки» и его перенос; `10` — закрепление заметок. Этот эпик делает только интерфейс поверх их контракта (тикеты 01, 10, 22, 25, 26, 27, 32) и миграций на метки и закрепления не заводит. Тикет 02 снят: его работа — `crm-integrations-api/10`, интерфейс — тикет 32. Зависимость от другого эпика записана в `Source:` тикета словами «после `crm-integrations-api/NN`»; строка `Blocked by:` её не читает.
 - **Неделя начинается с понедельника** и не настраивается. Периоды фильтров «эта неделя» уже считаются с понедельника в часовом поясе проекта (`crm-filters`, решение владельца 2026-12-03). Воскресенье, как в Pipedrive, разошлось бы с фильтрами.
 - **Счёт строк.** Сводка сверки называет 39 строк без тикета. По таблице сверки их 40: строка 3.10 («воронка, фильтр и сортировка за пользователем») посчитана в сводке как «в работе», хотя `crm-filters/24` берёт только сортировку. Воронка и фильтр канбана остаются без тикета. Поэтому ниже 40 строк. Ещё 4 расхождения нашёл критик сверки (замечания 6–9, строк в таблице сверки нет). Они тоже здесь, с пометкой «К».
 
@@ -58,7 +60,7 @@
 |---|---|---|
 | 0.1 | Язык по умолчанию украинский, выбор только в браузере | 03, 04, 06 |
 | 0.2 | Подписи ru: «Детали», «Сумма», «Ответственный» вместо «Подробности», «Стоимость», «Владелец» | 08 |
-| 0.3 | Формат дат и денег | 03, 04, 05, 06 |
+| 0.3 | Формат дат и денег | 03, 04, 05, 39, 40, 06 |
 | 1.1 | Текстовое меню вместо узкой панели иконок | 07 |
 | 1.5 | Нет «+» быстрого добавления с клавишами | 21 |
 | 1.8 | Аватар неактивен: нет выхода, личных настроек, смены пароля из меню | 06 |
@@ -68,7 +70,7 @@
 | 4.1 | Шапка колонки: не «сумма · N сделок» одной строкой | 11 |
 | 4.2 | Шапки колонок не шевроны, колонка 272 px вместо ~150 px (проверено по `kanban.css`) | 11 |
 | 4.4 | Карточка канбана: нет организации, даты, аватара, метки; другой порядок | 10 |
-| 4.7 | Меток нет | 01, 25, 26, 10, 22, 27 |
+| 4.7 | Меток нет | интерфейс — 01, 10, 22, 25, 26, 27; модель и API — `crm-integrations-api` (06, 07, 08, 09) |
 | 5.1 | Нет «+ Угода» в списке | 12 |
 | 5.5 | Нет колонок полей контакта и организации в списке сделок | 16 |
 | 5.7 | Порядок колонок не меняется, нет панели «Настройка столбцов» | 15 (хранение — 14) |
@@ -77,7 +79,7 @@
 | 8.2 | «Заповніть» не собирает важные поля контакта и организации | 29 |
 | 8.4 | «Деталі»: нет счётчиков групп и «только заполненные» | 28 |
 | 8.5 | Контакт в сделке — только имя, телефон, email | 30, 31 |
-| 9.3 | Нет закреплённых заметок | 02, 32 |
+| 9.3 | Нет закреплённых заметок | интерфейс — 32; модель и API — `crm-integrations-api` (10) |
 | 9.5 | Порядок чипов «Історії» другой, нет счётчиков | 33 |
 | 10.1 | Окно «Програно»: два списка, нет поиска, свободного ввода и комментария | 23, 24 |
 | 11.2 | Нет «+ Людина» в списке контактов | 20 |
@@ -94,8 +96,8 @@
 | 18.2 | Синхронизация на переходный период | покрыто `crm-pipedrive-sync` |
 | 18.3 | История изменений и этапов | покрыто `crm-pipedrive-sync` |
 | 18.4 | Вебинарные и UTM-поля | покрыто `crm-pipedrive-sync` |
-| 18.5 | Настройки 1:1, в том числе метки | покрыто `crm-pipedrive-sync`; модель меток — тикет 01 |
-| 18.7 | Личные настройки менеджеров: воронка, закреплённые фильтры, колонки | перенос — `crm-pipedrive-sync`; где хранить — тикеты 13, 14 и `crm-filters/24` |
+| 18.5 | Настройки 1:1, в том числе метки | покрыто `crm-pipedrive-sync`; перенос меток и закреплений — `crm-pipedrive-sync` (тикеты добавляются); модель — `crm-integrations-api` (06, 10) |
+| 18.7 | Личные настройки менеджеров: воронка, закреплённые фильтры, колонки | перенос — `crm-pipedrive-sync` (тикеты добавляются); где хранить — тикеты 13, 14 и `crm-filters/24` |
 | К6 | После входа — пустая заглушка вместо последней воронки | 07 |
 | К7 | Список сделок по умолчанию показывает все статусы | 37 (вопрос владельцу 5) |
 | К8 | Колонки списков хранятся в браузере | 14 |
@@ -147,7 +149,7 @@
 - Панель: переключатель «Список / Календар», зелёная «+ Задача». Ниже — «Усі» и чипы-иконки типов задач (мультивыбор, подсказка — название типа, в конце «▾» с остальными типами и флажками), справа — чипы периодов, как сейчас. В календаре — те же чипы типов.
 - Колонки по умолчанию — 13 в порядке Pipedrive: Виконано, Тема, Тип, Угода, Результат, Контакт, Email контакту, Телефон контакту, Організація, Дата, Тривалість, Відповідальний, Час виконання. Просроченные — тема, сделка и контакт красным. У созданных за последние сутки — метка «Нове».
 
-### Профиль и личные настройки (тикеты 03, 04, 05, 06; опись §0, §1.4)
+### Профиль и личные настройки (тикеты 03, 04, 05, 39, 40, 06; опись §0, §1.4)
 
 Страница «Особисті налаштування» (`/p/<код>/profile`): имя и email (только чтение), «Мова» (українська / русский), «Формат дат і чисел», «Формат часу», «Тема», ссылки «Змінити пароль» (`/change-password`) и «Двофакторна автентифікація» (`/two-factor-setup`). Изменение применяется сразу, без перезагрузки.
 
@@ -161,15 +163,15 @@
 
 - Хранятся на сервере за пользователем, общие для всех его проектов (тикет 03). Нет строки — значения по умолчанию.
 - Валюта суммы не меняется: сумма показывается в валюте сделки, итоги — как решил `crm-rates` (вопрос владельцу 2). Настройка меняет только запись числа и место знака валюты.
-- Все даты, время и суммы в интерфейсе идут через один модуль `apps/web/src/format/` (тикет 04): `formatDate`, `formatDateTime`, `formatTime`, `formatMoney`, `formatNumber`. Прямые `Intl.*` и `toLocale*String` в `apps/web/src` вне этого модуля запрещает тест (тикет 05).
+- Все даты, время и суммы в интерфейсе идут через один модуль `apps/web/src/format/` (тикет 04): `formatDate`, `formatDateTime`, `formatTime`, `formatMoney`, `formatNumber` и календарные форматы — день недели, месяц словом, «месяц год», «день месяц», длинная дата, диапазон дат (возражение 3 критика). Экраны переводят на модуль три тикета по областям: 05 — сделки, записи и списки; 39 — задачи и календарь; 40 — настройки и остальное, и в нём же тест, который запрещает прямые `Intl.*` и `toLocale*String` в `apps/web/src` вне модуля.
 - Даты в полях ввода (`<input type="date">`) показывает браузер; их формат настройка не меняет.
 - Неделя всегда с понедельника.
 - Часовой пояс — проекта, как сейчас.
 
 ## Модель данных
 
-- **Метки (тикет 01).** `deal_label`: `id`, `project_id`, `name` (до 60 символов, уникально в проекте среди неархивных), `color` (один из 8 цветов палитры, ключ строкой: `green`, `blue`, `purple`, `yellow`, `orange`, `red`, `gray`, `teal`), `position`, `archived_at`, `created_at`. `deal_label_link`: `project_id`, `deal_id`, `label_id`, первичный ключ (`deal_id`, `label_id`). RLS по `project_id` у обеих. Архивная метка не предлагается, но остаётся на сделках. API: `GET /v1/labels`, `POST /v1/labels`, `PATCH /v1/labels/:id`, `DELETE /v1/labels/:id` (в архив) — право «настройки»; метки сделки — поле `labelIds` в `GET /v1/deals/:id`, `PATCH /v1/deals/:id`, `POST /v1/deals`; в выдаче канбана и списка (`apps/api/src/deals/board.ts`) — тикет 10. Изменение меток сделки пишется в журнал изменений сделки.
-- **Закреплённые заметки (тикет 02).** Столбцы `note.pinned_at` (пусто — не закреплена), `note.pinned_by` или `note.pinned_by_api_key_id` (кто закрепил: пользователь или ключ API). Не больше 100 закреплённых на одну запись (сделку, контакт, организацию); сотая первая — `422 PIN_LIMIT`. API: `PUT /v1/notes/:id/pin`, `DELETE /v1/notes/:id/pin` — право «изменять» запись заметки; лента и «Фокус» получают `pinnedAt`. Заметка в корзине теряет закрепление.
+- **Метки** — контракт `crm-integrations-api/06` и `07` (ветка `docs/crm-integrations-api`, коммит 39f3414; при расхождении главнее тот эпик): справочник `GET /v1/deal-labels` (право «сделки: смотреть», и ключом), `POST`, `PATCH /v1/deal-labels/:id`, `PUT /v1/deal-labels/order`, `DELETE /v1/deal-labels/:id` — только сессия, право «воронки» (`pipelines`); удаление настоящее, не в архив: метка снимается со всех сделок, ответ — число сделок. Название 1–50 символов, уникально без учёта регистра (`409 LABEL_NAME_TAKEN`), не больше 100 меток в проекте (`422 LABEL_LIMIT_REACHED`), 8 цветов — `packages/shared/src/deal-labels.ts`. На сделке: `labelIds` в ответах сделки, канбана и списка (порядок — `position`); `POST /v1/deals` с `labelIds` (до 20); поставить — `PUT /v1/deals/:id/labels/:labelId`, снять — `DELETE …` (по одной, без замены набора; право «сделки: изменять»), больше 20 — `422 DEAL_LABEL_LIMIT_REACHED`, чужая метка — `404 LABEL_NOT_FOUND`. История сделки показывает изменения меток (`crm-integrations-api/08`).
+- **Закреплённые заметки** — контракт `crm-integrations-api/10`: столбец `note.pinned_at`; `PUT` и `DELETE /v1/{deals|contacts|organizations}/:id/notes/:noteId/pin` (идемпотентны, ответ — заметка), `GET …/notes?pinned=true`, в ответе заметки `pinnedAt`; право — изменять запись, любую заметку записи; не больше 100 на запись — `422 PIN_LIMIT_REACHED`; заметка в корзине — `404 NOTE_NOT_FOUND`. Кто закрепил, не хранится.
 - **Личные настройки (тикет 03).** `user_preference`: `user_id` (первичный ключ, ссылка на `user`), `language`, `date_format`, `time_format`, `updated_at`. Данные пользователя, не проекта: `project_id` и RLS по проекту нет, как у `user` и `session`. Доступ — только к своей строке по сессии: `GET /api/me/preferences`, `PUT /api/me/preferences`. Ключу API недоступно.
 - **Настройки вида (тикеты 13, 14).** Таблица настроек вида пользователя в проекте из `crm-filters/24` получает воронку канбана, выбор фильтра канбана и наборы колонок списков сделок, контактов, организаций и задач.
 - **Проигрыш (тикет 23).** Столбцы `deal.lost_comment` (до 2000 символов) и `deal.lost_reason_text` (до 200 символов, причина свободным вводом). Ровно одно из `lost_reason_id` и `lost_reason_text` у проигранной сделки.
@@ -187,7 +189,7 @@
 
 ## Проверка безопасности
 
-`Risk: high` — тикеты 01 (новые таблицы меток, RLS, ключ API меняет метки сделки), 02 (закрепление: права на заметку чужой записи, охват), 03 (личные настройки без RLS проекта: чужую строку нельзя прочитать и изменить), 23 (новые поля проигрыша в API ключа и журнале). Им — max-review и линза `security`. Остальные тикеты — интерфейс поверх существующих прав: в каждом из них правка в ячейке, «+» и боковая панель уважают права роли так же, как страница сделки.
+`Risk: high` — тикеты 03 (личные настройки без RLS проекта: чужую строку нельзя прочитать и изменить) и 23 (новые поля проигрыша в API ключа и журнале). Им — max-review и линза `security`. Модель меток и закреплений с её проверкой безопасности — в `crm-integrations-api`. Остальные тикеты — интерфейс поверх существующих прав: в каждом из них правка в ячейке, «+» и боковая панель уважают права роли так же, как страница сделки.
 
 ## Вне эпика
 
@@ -196,20 +198,20 @@
 - Лиды и товары в «+» (клавиши L и R): разделов нет.
 - Горячие клавиши, кроме меню «+» (сверка 1.11).
 - Неделя с воскресенья.
-- Перенос данных, меток, закреплений и личных настроек из Pipedrive — эпик `crm-pipedrive-sync`.
-- События вебхуков о метках и закреплении — эпик `crm-integrations-api`.
+- Перенос данных, меток, закреплений и настроек вида из Pipedrive — `crm-pipedrive-sync` (тикеты добавляются, решение оркестратора 2026-12-04 по возражению 2 критика).
+- Модель, миграции и API меток и закреплённых заметок, события о них — эпик `crm-integrations-api`.
 - Мобильное приложение Pipedrive не осматривали; телефонная раскладка CRM остаётся своей.
 
 ## Волны
 
 | Волна | Тикеты |
 |---|---|
-| 1 | 01 модель и API меток; 07 левая панель иконками и стартовый экран; 28 «Деталі»: счётчики и «тільки заповнені»; 30 правка полей контакта на месте; 33 чипы «Історії»; 35 «+ Задача» и чипы типов задач |
-| 2 | 02 модель и API закреплённых заметок; 09 боковая панель сделки; 20 «+ Людина» и «+ Організація»; 29 «Заповніть» с полями контакта и организации; 36 колонки задач и просроченные |
+| 1 | 01 метки в вебе: клиент справочника, чип, полоска, выбор; 07 левая панель иконками и стартовый экран; 28 «Деталі»: счётчики и «тільки заповнені»; 30 правка полей контакта на месте; 33 чипы «Історії»; 35 «+ Задача» и чипы типов задач |
+| 2 | 09 боковая панель сделки; 20 «+ Людина» и «+ Організація»; 29 «Заповніть» с полями контакта и организации; 36 колонки задач и просроченные |
 | 3 | 03 личные настройки: модель и API; 10 карточка канбана; 19 колонки списка контактов; 25 настройка меток; 31 блок «Контакт» в сделке; 32 закреплённые заметки в «Фокусі» |
 | 4 | 04 модуль формата и язык с сервера; 11 переключатель видов и шапки колонок канбана; 23 проигрыш: комментарий и свободная причина в API; 26 метки в «Підсумку»; 37 список сделок: по умолчанию открытые |
-| 5 | 05 все даты и суммы через модуль формата; 08 подписи ru как в Pipedrive |
-| 6 | 06 меню аватара и «Особисті налаштування»; 12 переключатель видов и «+ Угода» в списке; 13 воронка и фильтр канбана за пользователем; 22 окно «Нова угода»; 27 условие и колонка «Мітка»; 34 дни на пройденных этапах |
+| 5 | 05 формат: сделки, записи и списки; 39 формат: задачи и календарь; 08 подписи ru как в Pipedrive |
+| 6 | 06 меню аватара и «Особисті налаштування»; 12 переключатель видов и «+ Угода» в списке; 13 воронка и фильтр канбана за пользователем; 22 окно «Нова угода»; 27 поле «Мітки» в редакторе фильтра и колонка «Мітки»; 34 дни на пройденных этапах; 40 формат: настройки и остальное, тест-запрет |
 | 7 | 14 колонки списков за пользователем; 21 быстрое добавление «+»; 24 окно «Програно» |
 | 8 | 15 панель «Налаштування стовпців» |
 | 9 | 16 колонки контакта и организации в списке сделок |
@@ -219,12 +221,12 @@
 
 Тикеты одной волны не делят файлов:
 
-- волна 1: 01 — новая миграция, `packages/db/src/schema.ts`, `packages/db/src/project-isolation.test.ts`, `apps/api/src/labels/**` (новое), `apps/api/src/app.ts`, `apps/api/src/deals/deals.ts`, `apps/api/src/deals/openapi.ts`, `packages/shared/src/labels/**` (новое), `packages/shared/src/index.ts`, `apps/api/src/seed/**`, `GLOSSARY.md`; 07 — `apps/web/src/layout/app-nav.tsx`, `app-layout.css`, `nav-icons.tsx` (новое), `apps/web/src/home-page.tsx`, `apps/web/src/router.tsx`, переводы `layout`; 28 — `apps/web/src/components/custom-fields/custom-field-groups.tsx`, `custom-fields.css`, `apps/web/src/routes/deals/$dealId/deal-sidebar.tsx`, переводы `custom-fields`; 30 — `apps/web/src/components/record-fields/**` (новое), `apps/web/src/routes/contacts/$contactId/contact-card-page.tsx`, переводы `contact-card`; 33 — `apps/web/src/components/timeline/timeline.tsx`, `timeline-api.ts`, `fake-timeline-api.ts`, `apps/api/src/timeline/timeline.ts`, переводы `timeline`; 35 — `apps/web/src/components/task-type-chips/**` (новое), `apps/web/src/components/task-type-icon/**` (новое), `apps/web/src/routes/settings/task-types-page.tsx`, `apps/web/src/routes/tasks/tasks-page.tsx`, `apps/web/src/routes/tasks/calendar/tasks-calendar-page.tsx`, переводы `tasks`, `calendar`.
-- волна 2: 02 — новая миграция, `packages/db/src/schema.ts`, `apps/api/src/notes/**`, `apps/api/src/timeline/**`, `apps/api/src/seed/**`, `GLOSSARY.md`; 09 — `apps/web/src/routes/deals/kanban-page.tsx`, `kanban.css`, `deal-panel.tsx` (новое), `apps/web/src/routes/deals/$dealId/deal-card-page.tsx`, `apps/web/src/components/deal-card/deal-card.tsx`, `apps/web/src/router.tsx`, переводы `deals`; 20 — `apps/web/src/routes/contacts/contacts-list-page.tsx`, `apps/web/src/routes/organizations/organizations-list-page.tsx`, `apps/web/src/components/organization-form/**` (новое), переводы `lists`; 29 — `deal-sidebar.tsx`, `apps/web/src/routes/deals/$dealId/deal-card-api.ts`, `fake-deal-card-api.ts`, переводы `deal-card`; 36 — `apps/web/src/routes/tasks/task-columns.ts`, `tasks-page.tsx`, `tasks-page.css`, `tasks-screen-api.ts`, `fake-tasks-screen-api.ts`, `apps/api/src/tasks/list.ts`, `apps/api/src/tasks/openapi.ts`, переводы `tasks`.
+- волна 1: 01 — `apps/web/src/components/deal-labels/**` (новое), переводы `deal-labels` (новое), `apps/web/src/i18n/resources.ts`; 07 — `apps/web/src/layout/app-nav.tsx`, `app-layout.css`, `nav-icons.tsx` (новое), `apps/web/src/home-page.tsx`, `apps/web/src/router.tsx`, переводы `layout`; 28 — `apps/web/src/components/custom-fields/custom-field-groups.tsx`, `custom-fields.css`, `apps/web/src/routes/deals/$dealId/deal-sidebar.tsx`, переводы `custom-fields`; 30 — `apps/web/src/components/record-fields/**` (новое), `apps/web/src/routes/contacts/$contactId/contact-card-page.tsx`, переводы `contact-card`; 33 — `apps/web/src/components/timeline/timeline.tsx`, `timeline-api.ts`, `fake-timeline-api.ts`, `apps/api/src/timeline/timeline.ts`, переводы `timeline`; 35 — `apps/web/src/components/task-type-chips/**` (новое), `apps/web/src/components/task-type-icon/**` (новое), `apps/web/src/routes/settings/task-types-page.tsx`, `apps/web/src/routes/tasks/tasks-page.tsx`, `apps/web/src/routes/tasks/calendar/tasks-calendar-page.tsx`, переводы `tasks`, `calendar`.
+- волна 2: 09 — `apps/web/src/routes/deals/kanban-page.tsx`, `kanban.css`, `deal-panel.tsx` (новое), `apps/web/src/routes/deals/$dealId/deal-card-page.tsx`, `apps/web/src/components/deal-card/deal-card.tsx`, `apps/web/src/router.tsx`, переводы `deals`; 20 — `apps/web/src/routes/contacts/contacts-list-page.tsx`, `apps/web/src/routes/organizations/organizations-list-page.tsx`, `apps/web/src/components/organization-form/**` (новое), переводы `lists`; 29 — `deal-sidebar.tsx`, `apps/web/src/routes/deals/$dealId/deal-card-api.ts`, `fake-deal-card-api.ts`, переводы `deal-card`; 36 — `apps/web/src/routes/tasks/task-columns.ts`, `tasks-page.tsx`, `tasks-page.css`, `tasks-screen-api.ts`, `fake-tasks-screen-api.ts`, `apps/api/src/tasks/list.ts`, `apps/api/src/tasks/openapi.ts`, переводы `tasks`.
 - волна 3: 03 — новая миграция, `packages/db/src/schema.ts`, `apps/api/src/preferences/**` (новое), `apps/api/src/app.ts`, `packages/shared/src/preferences/**` (новое), `packages/shared/src/index.ts`; 10 — `deal-card.tsx`, `deal-card.css`, `apps/api/src/deals/board.ts`, `apps/api/src/deals/openapi.ts`, `apps/web/src/routes/deals/deals-api.ts`, `fake-deals-api.ts`, `kanban-page.tsx`, переводы `deals`; 19 — `apps/api/src/contacts/list.ts`, `apps/api/src/contacts/openapi.ts`, `packages/shared/src/filters/index.ts` (только `LIST_COLUMNS.contacts`), `contacts-list-page.tsx`, `apps/web/src/routes/deals/list/lists-api.ts`, `fake-lists-api.ts`, переводы `lists`; 25 — `apps/web/src/routes/settings/labels-page.tsx`, `labels-api.ts`, `fake-labels-api.ts` (новые), `settings-page.tsx`, `router.tsx`, переводы `settings`; 31 — `deal-sidebar.tsx`, переводы `deal-card`; 32 — `apps/web/src/components/timeline/focus.tsx`, `timeline.tsx`, `timeline-api.ts`, `fake-timeline-api.ts`, `timeline.css`, переводы `timeline`.
 - волна 4: 04 — `apps/web/src/format/**` (новое), `apps/web/src/i18n/index.ts`, `apps/web/src/layout/language-switcher.tsx`, `apps/web/src/main.tsx`, `router.tsx` (поставщик настроек в `AppShell`); 11 — `kanban-page.tsx`, `kanban.css`, `apps/web/src/components/view-switcher/**` (новое), `apps/web/src/routes/deals/list/uah-total.tsx`, переводы `deals`; 23 — новая миграция, `schema.ts`, `apps/api/src/deals/deals.ts`, `deals/openapi.ts`, `deals/board.ts`, `apps/api/src/change-log/**`; 26 — `deal-sidebar.tsx`, `deal-card-api.ts`, `fake-deal-card-api.ts`, переводы `deal-card`; 37 — `apps/web/src/routes/deals/list/deals-list-page.tsx`, `lists-api.ts`, `fake-lists-api.ts`, переводы `lists`.
-- волна 5: 05 — файлы `apps/web/src` с `Intl.*` и `toLocale*String` (список — в тикете), новый тест запрета; переводов не трогает. 08 — только `apps/web/src/locales/ru/*.json`.
-- волна 6: 06 — `apps/web/src/layout/app-header.tsx`, `apps/web/src/routes/profile/**` (новое), `router.tsx`, `apps/web/src/i18n/resources.ts`, переводы `layout`, `profile` (новое); 12 — `deals-list-page.tsx`, переводы `lists`; 13 — `apps/api/src/view-settings/**`, новая миграция, `schema.ts`, `kanban-page.tsx`, `apps/web/src/routes/deals/view-settings-api.ts`; 22 — `apps/web/src/routes/deals/new-deal-dialog.tsx`, `apps/api/src/deals/deals.ts`, `deals/openapi.ts`, `deals-api.ts`, `fake-deals-api.ts`, переводы `deals`; 27 — `packages/shared/src/filters/**`, `apps/api/src/filters/compile.ts`, `apps/web/src/routes/deals/list/filter-options.ts`, `list-view.tsx` (ячейка «Мітка»), переводы `filters`; 34 — `apps/web/src/routes/deals/$dealId/deal-header.tsx`, `apps/web/src/routes/deals/$dealId/deal-card.css`, `deal-card-api.ts`, `fake-deal-card-api.ts`, `apps/api/src/deals/stage-entries.ts` (новое), `app.ts`, переводы `deal-card`.
+- волна 5: 05 — `components/deal-card/deal-card.tsx`, `components/deal-products/deal-products.tsx`, `components/custom-fields/field-editor.tsx`, `components/timeline/timeline.tsx`, `focus.tsx`, `routes/deals/$dealId/deal-sidebar.tsx`, `deal-changes.tsx`, `merge/merge-deal-dialog.tsx`, `registrations/registrations.tsx`, `routes/deals/list/list-view.tsx`, `deals-list-page.tsx`, `custom-values.ts`, `next-task-cell.tsx`, `uah-total.tsx`, `routes/contacts/contacts-list-page.tsx`, `routes/organizations/organizations-list-page.tsx` и их тесты; 39 — `routes/tasks/tasks-page.tsx`, `routes/tasks/calendar/tasks-calendar-page.tsx`, `components/task-calendar/**`, `components/task-form/task-form.tsx`, `components/next-task/next-task-badge.tsx` и их тесты; 08 — только `apps/web/src/locales/ru/*.json`. Переводов 05 и 39 не трогают.
+- волна 6: 06 — `apps/web/src/layout/app-header.tsx`, `GLOSSARY.md`, `apps/web/src/routes/profile/**` (новое), `router.tsx`, `apps/web/src/i18n/resources.ts`, переводы `layout`, `profile` (новое); 12 — `deals-list-page.tsx`, переводы `lists`; 13 — `apps/api/src/view-settings/**`, новая миграция, `schema.ts`, `kanban-page.tsx`, `apps/web/src/routes/deals/view-settings-api.ts`; 22 — `apps/web/src/routes/deals/new-deal-dialog.tsx`, `apps/api/src/deals/deals.ts`, `deals/openapi.ts`, `deals-api.ts`, `fake-deals-api.ts`, переводы `deals`; 27 — `packages/shared/src/filters/index.ts` (только `LIST_COLUMNS.deals`), `apps/web/src/routes/deals/list/filter-options.ts`, `list-view.tsx` (ячейка «Мітка»), переводы `filters`; 34 — `apps/web/src/routes/deals/$dealId/deal-header.tsx`, `apps/web/src/routes/deals/$dealId/deal-card.css`, `deal-card-api.ts`, `fake-deal-card-api.ts`, `apps/api/src/deals/stage-entries.ts` (новое), `app.ts`, переводы `deal-card`; 40 — `routes/settings/**` с форматами (`webhooks/webhooks-page.tsx`, `trash-page.tsx`, `audit-page.tsx`, `intake-sources/intake-sources-format.ts`, `history/undo-dialog.tsx`, `fields/fields-data.ts`, `api-keys-page.tsx`), `routes/duplicates/duplicates-page.tsx`, `layout/notifications-bell.tsx`, `components/merge/undo-merge.tsx` и их тесты, тест-запрет в `apps/web/src/format/`. С 06 (`app-header.tsx`), 25 (волна 3) и остальными тикетами волны 6 общих файлов нет.
 - волна 7: 14 — `apps/api/src/view-settings/**`, `apps/web/src/routes/deals/list/list-view.tsx`, `lists-api.ts`, `fake-lists-api.ts`, `apps/web/src/routes/tasks/task-columns.ts`, `tasks-screen-api.ts`, `fake-tasks-screen-api.ts`; 21 — `app-header.tsx`, `apps/web/src/layout/quick-add.tsx` (новое), `apps/web/src/components/note-form/**` (новое), переводы `layout`; 24 — `apps/web/src/routes/deals/lost-dialog.tsx`, `$dealId/deal-dialogs.tsx`, `$dealId/deal-header.tsx` (показ причины), `kanban-page.tsx`, переводы `deals`, `deal-card`.
 - волны 8–11 — по одному тикету: все четыре правят `list-view.tsx`.
 
@@ -255,15 +257,12 @@
 - **Разделитель «·»** в шапке колонки и полосе этапов — как в Pipedrive. Дизайн-система разделяет отступами; здесь важнее привычный вид.
 - **Дата на карточке канбана** — «Створено»; при сортировке канбана по «Час оновлення» — время обновления (в ALPI седьмое поле карты — «Сделка создана», во «Франч» — «Время обновления», похоже, по сортировке; опись §2.3).
 - **Боковая панель — только с канбана.** Из списка, контакта и организации сделка открывается страницей, как в Pipedrive.
-- **8 цветов меток** — фиксированная палитра, без свободного выбора цвета.
+- **Контракт меток и закреплений** — как в `crm-integrations-api`: удаление метки настоящее (не архив), метки на сделке ставятся и снимаются по одной, кто закрепил заметку — не хранится. Интерфейс тикетов 01, 25, 26, 32 построен под это.
 - **Сделки «предыдущая / следующая»** — в порядке карточек колонки на экране; на краю загруженной части колонки «⌄» подгружает следующую страницу.
 
 ## Вопросы владельцу
 
-1. **Когда делать модель меток и закреплённых заметок** (тикеты 01, 02). Эпики `crm-pipedrive-sync` и `crm-integrations-api` идут раньше этого эпика, а им нужны эти таблицы.
-   - А. Взять 01 и 02 сразу после `crm-filters`, до `crm-pipedrive-sync`. Перенос сразу кладёт метки и закрепления на место.
-   - Б. Оставить в этом эпике; `crm-pipedrive-sync` потом догружает метки и закрепления отдельным тикетом.
-   - **Рекомендация: А.** Это два небольших тикета без интерфейса, а повторный проход по 100 тыс. сделок дороже.
+1. **Снят 2026-12-04.** Вопрос был, когда делать модель меток и закреплённых заметок. Оркестратор по отзыву критика отдал модель и API эпику `crm-integrations-api` (он идёт раньше), перенос — `crm-pipedrive-sync`. Нумерация остальных вопросов сохранена: тикеты ссылаются на них по номеру.
 2. **Итог в шапке колонки канбана** (сверка 4.1). Pipedrive показывает «€сумма». `crm-rates` решил показывать суммы в валюте сделки и «≈ N ₴» по курсу НБУ.
    - А. «≈ N ₴ · M угод» одной строкой; суммы по валютам — в подсказке.
    - Б. «€сумма · M угод», как в Pipedrive (пересчёт в € по курсу НБУ).

@@ -13,10 +13,12 @@ Source: решение владельца 2026-12-04 (пункт 2 — «про�
 2. Страница `/p/<код>/profile` (`apps/web/src/routes/profile/**`, маршрут в `router.tsx`): имя и email (только чтение), «Мова», «Формат дат і чисел» (`dmy` — «04.12.2026, 1 234,56 €», `us` — «Dec 4, 2026, €1,234.56»), «Формат часу» (24 / 12 годин), «Тема» (светлая / тёмная / как в системе), ссылки «Змінити пароль» (`/change-password`) и «Двофакторна автентифікація» (`/two-factor-setup`). Пример под каждым форматом. Изменение сохраняется сразу (`PUT /api/me/preferences`), экран применяет его без перезагрузки.
 3. Переключатели языка и темы уходят из шапки (`app-header.tsx`) на эту страницу.
 4. Переводы — `layout`, новое пространство `profile` (регистрация в `apps/web/src/i18n/resources.ts`).
+5. `GLOSSARY.md` — термины «Боковая панель сделки», «Личные настройки», «Настройки вида» (тексты — spec.md, «Термины»).
 
 ## Where in code
 
 - `apps/web/src/layout/app-header.tsx`
+- `GLOSSARY.md`
 - `apps/web/src/routes/profile/**` (новое)
 - `apps/web/src/router.tsx`
 - `apps/web/src/i18n/resources.ts`

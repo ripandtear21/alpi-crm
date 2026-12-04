@@ -2,7 +2,7 @@
 
 Type: task
 Status: open
-Blocked by: 01, 02, 03, 04, 05, 06, 07, 08, 09, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37
+Blocked by: 01, 03, 04, 05, 06, 07, 08, 09, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 39, 40
 Source: .scratch/crm-pipedrive-look/spec.md («Приёмка владельцем: „как в Pipedrive“», «Готово, когда»); docs/research/pipedrive-parity.md; docs/research/pipedrive-screens.md; ручная сверка рядом с Pipedrive — `crm-build/17`
 
 ## Что сделать
