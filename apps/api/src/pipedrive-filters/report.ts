@@ -1,5 +1,6 @@
 // Отчёт переноса фильтров Pipedrive (тикет crm-filters/09) в Markdown: числа, причины и таблица
-// «id Pipedrive → id CRM» для `filter_id` в сценариях n8n. Без email и имён: пользователь — id
+// «id Pipedrive → id CRM» для `filter_id` в сценариях n8n. Итог строки отмечает совпадение со
+// стартовым фильтром проекта (тикет crm-filters/29). Без email и имён: пользователь — id
 // CRM. JSON отчёта — сам ImportReport.
 
 import type { ImportReport, ReportRow, RowStatus } from './import.ts'
@@ -26,6 +27,14 @@ const STATUS_LABELS: Readonly<Record<RowStatus, string>> = {
   would_create: 'будет создан',
   would_update: 'будет обновлён',
   skipped: 'не переносится',
+}
+
+/** Подпись итога строки: статус и, если есть, отметка о стартовом фильтре (тикет 29). */
+function outcome(row: ReportRow): string {
+  const status = STATUS_LABELS[row.status]
+  if (row.starter === 'matched') return `совпал со стартовым фильтром — ${status}`
+  if (row.starter === 'same_name') return `то же название, что у стартового — ${status} отдельно`
+  return status
 }
 
 /** Текст ячейки таблицы Markdown: без «|» и переводов строки. */
@@ -78,7 +87,7 @@ export function renderReport(report: ImportReport): string {
   lines.push('|---|---|---|---|---|---|---|')
   for (const row of report.rows.filter((r) => r.status !== 'skipped')) {
     lines.push(
-      `| ${row.pipedriveId} | ${row.crmId ?? '—'} | ${cell(row.name)} | ${row.type} | ${row.visibility ?? '—'} | ${row.ownerId ?? '—'} | ${STATUS_LABELS[row.status]} |`,
+      `| ${row.pipedriveId} | ${row.crmId ?? '—'} | ${cell(row.name)} | ${row.type} | ${row.visibility ?? '—'} | ${row.ownerId ?? '—'} | ${outcome(row)} |`,
     )
   }
   lines.push('')

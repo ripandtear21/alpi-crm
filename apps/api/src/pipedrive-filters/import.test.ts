@@ -48,7 +48,11 @@ describe('перенос фильтров Pipedrive в проект', () => {
     expect((await imported(db.projects.alpi)).size).toBe(0)
     expect(row(report, F.allFields).status).toBe('would_create')
     expect(row(report, F.franchStage).status).toBe('skipped')
-    expect(report.transferred).toBe(report.rows.filter((r) => r.status === 'would_create').length)
+    // «Застояні» совпадает со стартовым фильтром проекта и обновил бы его (тикет 29).
+    expect(row(report, F.rotting)).toMatchObject({ status: 'would_update', starter: 'matched' })
+    expect(report.transferred).toBe(
+      report.rows.filter((r) => r.status === 'would_create' || r.status === 'would_update').length,
+    )
     expect(report.considered).toBe(source().filters.length)
   })
 

@@ -270,6 +270,29 @@ describe('стартовые фильтры: обычные общие филь�
       )
     })
 
+    it('ключ ставит стартовому «Моя команда» — 422 NO_TEAM, автор не появляется (spec.md, «Ключ API и видимость»)', async () => {
+      const p = await freshProject()
+      const key = await keyOf(p.id, permissions())
+      const res = await key.api('PATCH', `/v1/filters/${p.starters.lost}`, {
+        body: { visibility: 'team', teamId: p.teamId },
+      })
+      expect(res.status).toBe(422)
+      expect(await problemOf(res)).toMatchObject({ code: 'NO_TEAM' })
+      expect(await stored(p.starters.lost)).toMatchObject({
+        visibility: 'project',
+        team_id: null,
+        owner_id: null,
+        api_key_id: null,
+      })
+    })
+
+    it('менеджер без «общих фильтров» не делает стартовый своим личным — 403, автор не появляется', async () => {
+      const p = await freshProject()
+      const res = await patch(manager, p.id, p.starters.lost, { visibility: 'personal' })
+      expect(res.status).toBe(403)
+      expect(await stored(p.starters.lost)).toMatchObject({ visibility: 'project', owner_id: null })
+    })
+
     it('стартовый с автором, снова сделанный общим, автора сохраняет', async () => {
       const p = await freshProject()
       await json(await patch(admin, p.id, p.starters.lost, { visibility: 'personal' }))

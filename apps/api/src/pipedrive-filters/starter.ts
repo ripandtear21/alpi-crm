@@ -13,7 +13,7 @@
 // - Только общие (project) фильтры сделок: личный с тем же названием — обычный личный.
 
 import type { Database } from '@alpi/db'
-import type { BuiltinFilterKey } from '@alpi/shared'
+import { BUILTIN_FILTER_KEYS, type BuiltinFilterKey, type FilterEntity } from '@alpi/shared'
 import type { Transaction } from 'kysely'
 
 /**
@@ -37,9 +37,16 @@ export function normalizeFilterName(name: string): string {
   return name.trim().toLowerCase().replaceAll('ё', 'е')
 }
 
+/** Нормализованное название → ключ стартового фильтра. */
+const KEY_BY_NAME = new Map(
+  BUILTIN_FILTER_KEYS.flatMap((key) =>
+    STARTER_FILTER_NAMES[key].map((name) => [normalizeFilterName(name), key] as const),
+  ),
+)
+
 /** Ключ стартового фильтра, в список названий которого входит `name`; нет — null. */
 export function starterKeyOfName(name: string): BuiltinFilterKey | null {
-  throw new Error(`не реализовано: starterKeyOfName(${name})`)
+  return KEY_BY_NAME.get(normalizeFilterName(name)) ?? null
 }
 
 /** Стартовый фильтр сделок проекта, чьё название ещё из списка его ключа (не переименован). */
@@ -51,13 +58,30 @@ export interface StarterRow {
   linkedTo: number | null
 }
 
-/** Стартовые фильтры сделок проекта `projectId`, кроме переименованных; запрос — с project_id. */
+/**
+ * Общие (project) стартовые фильтры сделок проекта `projectId`, кроме переименованных; запрос —
+ * с project_id.
+ */
 export async function loadStarters(
   trx: Transaction<Database>,
   projectId: string,
 ): Promise<StarterRow[]> {
-  void trx
-  throw new Error(`не реализовано: loadStarters(${projectId})`)
+  const rows = await trx
+    .selectFrom('saved_filter')
+    .select(['id', 'builtin_key', 'name', 'source_pipedrive_id'])
+    .where('project_id', '=', projectId)
+    .where('entity', '=', 'deals')
+    .where('builtin_key', 'is not', null)
+    // Стартовый, который сделали личным или командным, — уже не общий фильтр проекта.
+    .where('visibility', '=', 'project')
+    .execute()
+  const starters: StarterRow[] = []
+  for (const row of rows) {
+    const key = row.builtin_key
+    if (key === null || starterKeyOfName(row.name) !== key) continue
+    starters.push({ id: row.id, key, name: row.name, linkedTo: row.source_pipedrive_id })
+  }
+  return starters
 }
 
 /** Сопоставленный фильтр Pipedrive, который может совпасть со стартовым. */
@@ -66,12 +90,17 @@ export interface StarterCandidate {
   /** Название фильтра Pipedrive. */
   name: string
   /** Сущность CRM после сопоставления. */
-  entity: string
+  entity: FilterEntity
   visibility: 'personal' | 'project'
   /** id фильтра CRM, уже перенесённого из этого фильтра Pipedrive (source_pipedrive_id); нет — null. */
   existingId: string | null
 }
 
+/**
+ * Решение по новым (ещё не перенесённым) фильтрам прогона. Фильтр, уже связанный со стартовым
+ * (повторный --apply), сюда не попадает: его находит по source_pipedrive_id (`existingId`) и
+ * отмечает `matched` сам import.ts.
+ */
 export interface StarterPlan {
   /** id фильтра Pipedrive → стартовый фильтр, который он обновит вместо создания нового. */
   matched: ReadonlyMap<number, StarterRow>
@@ -81,12 +110,31 @@ export interface StarterPlan {
 
 /**
  * Какие фильтры Pipedrive прогона совпадают со стартовыми фильтрами проекта: по каждому ключу —
- * общий фильтр сделок с наименьшим id, если стартовый ещё не связан; остальные новые фильтры с
- * названием из того же списка — `sameName`.
+ * общий фильтр сделок с наименьшим id, если стартовый ещё не связан и этот фильтр ещё не
+ * перенесён; остальные новые фильтры с названием из того же списка — `sameName`.
  */
 export function planStarters(
   candidates: readonly StarterCandidate[],
   starters: readonly StarterRow[],
 ): StarterPlan {
-  throw new Error(`не реализовано: planStarters(${candidates.length}, ${starters.length})`)
+  const matched = new Map<number, StarterRow>()
+  const sameName = new Set<number>()
+  for (const starter of starters) {
+    const named = candidates
+      .filter(
+        (c) =>
+          c.entity === 'deals' &&
+          c.visibility === 'project' &&
+          starterKeyOfName(c.name) === starter.key,
+      )
+      .sort((a, b) => a.pipedriveId - b.pipedriveId)
+    const [first] = named
+    for (const candidate of named) {
+      if (candidate.existingId !== null) continue
+      if (candidate === first && starter.linkedTo === null)
+        matched.set(candidate.pipedriveId, starter)
+      else sameName.add(candidate.pipedriveId)
+    }
+  }
+  return { matched, sameName }
 }

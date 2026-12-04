@@ -89,7 +89,7 @@ describe('стартовые фильтры: названия и выбор', ()
         candidate(30, 'Застояні'),
         candidate(12, 'застоявшиеся'),
         candidate(5, 'Застояні', { visibility: 'personal' }),
-        candidate(7, 'Застояні', { entity: 'tasks' }),
+        candidate(7, 'Застояні', { entity: 'contacts' }),
         candidate(40, 'Курси'),
         candidate(41, 'Усі програні'),
       ],
