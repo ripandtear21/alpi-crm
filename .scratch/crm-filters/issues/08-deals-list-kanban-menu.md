@@ -13,12 +13,14 @@ Source: решения владельца 2026-12-03 (запрос на эпик
 4. Экраны переходят на `/v1/filters` (`lists-api.ts` и фейковые API для тестов — сохранённые фильтры читает только он); `/v1/saved-filters` снять из `apps/api/src/app.ts` (строка 173).
 5. Переводы — `lists` (uk, ru).
 6. Массовые операции «все по фильтру» (`list-view.tsx`, `selection: { filter }`) берут весь выбор меню, а не только быстрые условия: сохранённый фильтр, владелец или команда, воронка и быстрые условия разворачиваются в одно дерево условий (`parseSelection` в `apps/api/src/bulk/routes.ts` принимает только `ids` или `filter`; API массовых операций не меняется). Число сделок операции равно счётчику списка (отзыв критика 2026-12-03, возражение 1).
+7. Раскладка меню «Фільтр» на экране (найдено ревью тикета 07, PR #169): `text-overflow: ellipsis` у названия фильтра не срабатывает — кнопка получает `display: flex` от `.ui-popup__item` (`apps/web/src/ui/ui.css:421-422`), нужен `display: block` у `.filter-menu__main` (`apps/web/src/components/filter-menu/filter-menu.css:78-84`); при ширине 375 px от названия остаётся один символ, при 320 px строка шире списка — метки не сжимаются (`filter-menu.css:91-96, 102-103`). Проверка — Playwright на подключённом меню, ширины 1280, 375 и 320 px. Файл `apps/web/src/components/filter-menu/filter-menu.css` — в списке файлов тикета.
 
 ## Where in code
 
 - `apps/web/src/routes/deals/list/**` кроме `filter-editor.tsx`, `filter-options.ts`
 - `apps/web/src/routes/contacts/contacts-list-page.tsx`, `apps/web/src/routes/organizations/organizations-list-page.tsx`
 - `apps/web/src/router.tsx`
+- `apps/web/src/components/filter-menu/filter-menu.css` — раскладка (пункт 7)
 - `apps/web/src/locales/{uk,ru}/lists.json`
 - `apps/api/src/app.ts` — снять `/v1/saved-filters`
 - тесты рядом
