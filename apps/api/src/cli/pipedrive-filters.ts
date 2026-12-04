@@ -11,7 +11,8 @@
 // Перенос (тикет crm-filters/09):
 //   pnpm pipedrive-filters import <файл выгрузки> --project <код> [--only <файл id>] [--apply | --dry-run]
 // Без сети и без токена: читает файл выгрузки, пишет базу ролью приложения (DATABASE_URL), под
-// которой действует row-level security проекта. По умолчанию — пробный прогон без записи; отчёт —
+// которой действует row-level security проекта; под ролью, которая RLS обходит (суперпользователь,
+// BYPASSRLS, владелец таблиц), не запускается — как и API. По умолчанию — пробный прогон без записи; отчёт —
 // `<файл>.import-<код>.md` и `.json` рядом с выгрузкой, без email и имён.
 
 import { realpathSync } from 'node:fs'
@@ -19,7 +20,7 @@ import { chmod, readFile, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { createDb, type Database } from '@alpi/db'
+import { assertRestrictedRole, createDb, type Database } from '@alpi/db'
 import type { Kysely } from 'kysely'
 import { createPipedriveClient } from '../pipedrive-filters/client.ts'
 import {
@@ -53,7 +54,10 @@ export interface PipedriveFiltersCliDeps {
   fetch?: typeof fetch
   now?: () => Date
   sleep?: (ms: number) => Promise<void>
-  /** База для `import`; нет — подключение ролью приложения из DATABASE_URL. */
+  /**
+   * База для `import`; нет — подключение ролью приложения из DATABASE_URL. Роль проверяется и у
+   * переданной: с обходом row-level security перенос не запускается.
+   */
   db?: Kysely<Database>
 }
 
@@ -150,8 +154,8 @@ function parse(args: string[]): Parsed | string {
 
 /**
  * `export` — выгружает фильтры Pipedrive в файл `--out`; `import` — переносит их из файла в проект
- * CRM. Код выхода: 0 — готово, 1 — нет токена или базы, ошибка Pipedrive, файла или проекта, 2 —
- * неверные аргументы.
+ * CRM. Код выхода: 0 — готово, 1 — нет токена или базы, роль базы обходит row-level security,
+ * ошибка Pipedrive, файла или проекта, 2 — неверные аргументы.
  */
 export async function runPipedriveFiltersCli(
   args: string[],
@@ -207,6 +211,16 @@ async function runImport(
     db = createDb(url)
   }
   try {
+    // Под суперпользователем, ролью с BYPASSRLS или владельцем таблиц изоляция проектов не
+    // действует: перенос не начинается — ни чтения файла, ни запросов к таблицам проекта.
+    try {
+      await assertRestrictedRole(db)
+    } catch (error) {
+      out.error(
+        `Перенос не запущен: ${error instanceof Error ? error.message : String(error)} Нужен DATABASE_URL роли приложения, не MIGRATION_DATABASE_URL.`,
+      )
+      return 1
+    }
     const file = resolve(deps.cwd, args.file)
     const source = readSource(parseJson(await readFile(file, 'utf8')))
     const only = args.onlyFile

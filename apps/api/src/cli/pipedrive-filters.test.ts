@@ -1,6 +1,8 @@
-import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { Database } from '@alpi/db'
+import type { Kysely } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { PIPEDRIVE_API_URL } from '../pipedrive-filters/client.ts'
 import { F, PD_USERS, pipedriveExport } from '../pipedrive-filters/fixtures.ts'
@@ -190,13 +192,13 @@ describe('pipedrive-filters import', () => {
     await db?.stop()
   })
 
-  function runImport(args: string[]) {
+  function runImport(args: string[], as: Kysely<Database> = db.appDb) {
     const { out, lines } = capture()
     const exit = runPipedriveFiltersCli(['import', ...args], {
       env: {},
       cwd: dir,
       out,
-      db: db.appDb,
+      db: as,
       fetch: (async () => {
         throw new Error('сеть в переносе не нужна')
       }) as typeof globalThis.fetch,
@@ -259,6 +261,40 @@ describe('pipedrive-filters import', () => {
     ])
     expect(await exit).toBe(0)
     expect(await transferred()).toHaveLength(1)
+  })
+
+  it('под ролью, которая обходит row-level security, — код 1, ни записи, ни отчёта', async () => {
+    writeFileSync(join(dir, 'role.pipedrive-export.json'), JSON.stringify(pipedriveExport()))
+    const everything = () =>
+      db.owner
+        .selectFrom('saved_filter')
+        .select(['id', 'project_id', 'name', 'visibility', 'filter', 'updated_at'])
+        .orderBy('id')
+        .execute()
+    const before = await everything()
+    const bypass = await db.connectAs('alpi_import_bypass', 'bypassrls in role alpi_app')
+    // Владелец таблиц (суперпользователь тестовой базы) и роль приложения с BYPASSRLS.
+    for (const [as, problem] of [
+      [db.owner, /суперпользователь/],
+      [bypass, /BYPASSRLS/],
+    ] as const) {
+      for (const project of ['alpi', 'franch']) {
+        const { exit, lines } = runImport(
+          ['role.pipedrive-export.json', '--project', project, '--apply'],
+          as,
+        )
+        expect(await exit).toBe(1)
+        const text = lines.join('\n')
+        expect(text).toMatch(/Перенос не запущен/)
+        expect(text).toMatch(problem)
+        expect(text).not.toMatch(/записано/)
+        expect(existsSync(join(dir, `role.import-${project}.md`))).toBe(false)
+        expect(existsSync(join(dir, `role.import-${project}.json`))).toBe(false)
+      }
+    }
+    expect(await everything()).toEqual(before)
+    // Та же выгрузка ролью приложения переносится: отказ — из-за роли, а не из-за файла.
+    expect(await runImport(['role.pipedrive-export.json', '--project', 'alpi']).exit).toBe(0)
   })
 
   it('нет файла или проекта — код 1; неверные аргументы — код 2', async () => {

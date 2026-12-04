@@ -14,6 +14,8 @@ export interface ImportDatabase {
   /** Роль приложения: ею идёт перенос. */
   appDb: Kysely<Database>
   projects: { alpi: string; franch: string }
+  /** Подключение новой ролью входа с атрибутами `attributes` (например `bypassrls in role alpi_app`). */
+  connectAs(role: string, attributes: string): Promise<Kysely<Database>>
   stop(): Promise<void>
 }
 
@@ -74,11 +76,23 @@ export async function startImportDatabase(): Promise<ImportDatabase> {
     .execute()
   await owner.insertInto('product').values({ project_id: alpi, name: 'Преміум' }).execute()
 
+  const opened: Kysely<Database>[] = []
   return {
     owner,
     appDb,
     projects: { alpi, franch },
+    async connectAs(role, attributes) {
+      const secret = randomBytes(16).toString('hex')
+      await sql.raw(`create role ${role} login password '${secret}' ${attributes}`).execute(owner)
+      const roleUrl = new URL(testDb.connectionString)
+      roleUrl.username = role
+      roleUrl.password = secret
+      const db = createDb(roleUrl.href)
+      opened.push(db)
+      return db
+    },
     async stop() {
+      await Promise.all(opened.map((db) => db.destroy()))
       await appDb.destroy()
       await owner.destroy()
       await testDb.stop()

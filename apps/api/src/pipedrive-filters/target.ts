@@ -1,7 +1,8 @@
 // Проект CRM, куда идёт перенос (тикет crm-filters/09): справочники, по которым условия Pipedrive
 // находят записи CRM, — участники (по email), воронки и этапы, причины проигрыша, товары, типы
 // задач, пользовательские поля с вариантами. Читается в транзакции проекта (withProject): строки
-// другого проекта row-level security не покажет.
+// другого проекта row-level security не покажет. Каждый запрос ещё и сам ограничен `project_id`:
+// под ролью, которая обходит RLS, справочники другого проекта всё равно не попадут в сопоставление.
 
 import type { Database } from '@alpi/db'
 import type { FieldType } from '@alpi/shared'
@@ -44,7 +45,7 @@ export interface TargetCatalog {
   customFields: TargetCustomField[]
 }
 
-/** Справочники проекта `projectId` в его транзакции. */
+/** Справочники проекта `project.id` в его транзакции; каждый запрос — с условием на project_id. */
 export async function loadTarget(
   trx: Transaction<Database>,
   project: { id: string; code: string; timezone: string },
@@ -53,45 +54,53 @@ export async function loadTarget(
     .selectFrom('project_member')
     .innerJoin('user', 'user.id', 'project_member.user_id')
     .select(['user.id as userId', 'user.email'])
+    .where('project_member.project_id', '=', project.id)
     .where('project_member.disabled_at', 'is', null)
     .orderBy('project_member.created_at')
     .execute()
   const pipelines = await trx
     .selectFrom('pipeline')
     .select(['id', 'name'])
+    .where('project_id', '=', project.id)
     .where('archived_at', 'is', null)
     .orderBy('position')
     .execute()
   const stages = await trx
     .selectFrom('stage')
     .select(['id', 'name', 'pipeline_id'])
+    .where('project_id', '=', project.id)
     .where('deleted_at', 'is', null)
     .orderBy('position')
     .execute()
   const lostReasons = await trx
     .selectFrom('lost_reason')
     .select(['id', 'name'])
+    .where('project_id', '=', project.id)
     .where('archived_at', 'is', null)
     .execute()
   const products = await trx
     .selectFrom('product')
     .select(['id', 'name'])
+    .where('project_id', '=', project.id)
     .where('archived_at', 'is', null)
     .execute()
   const taskTypes = await trx
     .selectFrom('task_type')
     .select(['id', 'name'])
+    .where('project_id', '=', project.id)
     .where('archived_at', 'is', null)
     .execute()
   const fields = await trx
     .selectFrom('field_definition')
     .select(['id', 'code', 'entity', 'type'])
+    .where('project_id', '=', project.id)
     .where('archived_at', 'is', null)
     .where('purge_requested_at', 'is', null)
     .execute()
   const options = await trx
     .selectFrom('field_option')
     .select(['id', 'field_id', 'name_uk', 'name_ru'])
+    .where('project_id', '=', project.id)
     .where('archived_at', 'is', null)
     .orderBy('position')
     .execute()

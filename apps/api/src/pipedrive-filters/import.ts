@@ -1,6 +1,8 @@
 // Перенос фильтров Pipedrive в один проект CRM (тикет crm-filters/09): сопоставление каждого
 // фильтра выгрузки (map.ts) и — с `apply` — запись в saved_filter с `source_pipedrive_id` одной
-// транзакцией проекта (withProject: row-level security не пустит запись в другой проект).
+// транзакцией проекта (withProject: row-level security не пустит запись в другой проект). Каждый
+// запрос к таблицам проекта ещё и сам ограничен `project_id`: под ролью, которая обходит RLS
+// (владелец таблиц), перенос всё равно не прочтёт и не перепишет чужой проект.
 // Повтор не создаёт дублей: перенесённый раньше фильтр (тот же проект, сущность и id Pipedrive)
 // получает новые условия и название. Без `apply` — пробный прогон: тот же отчёт, без записи.
 
@@ -97,6 +99,7 @@ export async function importFilters(
       const existing = await trx
         .selectFrom('saved_filter')
         .select(['id', 'owner_id'])
+        .where('project_id', '=', project.id)
         .where('entity', '=', mapped.entity)
         .where('source_pipedrive_id', '=', filter.id)
         .executeTakeFirst()
@@ -120,15 +123,19 @@ export async function importFilters(
       const name = filterName(filter)
       let crmId = existing?.id ?? null
       if (options.apply && existing) {
-        // Повтор: условия, название и видимость — из выгрузки (общий мог стать личным).
+        // Повтор: условия, название и видимость — из выгрузки (общий мог стать личным). Команда
+        // сбрасывается: в CRM фильтр могли сделать командным, а у личного и общего её нет
+        // (ограничение saved_filter_team).
         await trx
           .updateTable('saved_filter')
           .set({
             name,
             visibility: mapped.visibility,
+            team_id: null,
             filter: JSON.stringify(mapped.filter),
             updated_at: sql`now()`,
           })
+          .where('project_id', '=', project.id)
           .where('id', '=', existing.id)
           .execute()
       } else if (options.apply) {
