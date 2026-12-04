@@ -218,3 +218,16 @@ async function writePrivate(file: string, text: string): Promise<void> {
 4. Владелец по ошибке запустил `--apply` с `MIGRATION_DATABASE_URL`. Зачем и проверка роли, и `project_id` в каждом запросе?
    - Ответ: проверка роли останавливает команду до любой записи; `project_id` в запросах держит изоляцию и там, где проверки нет, — например, когда `importFilters` вызван напрямую с подключением владельца таблиц.
    - Строки: `apps/api/src/cli/pipedrive-filters.ts:214-223`
+
+## 11. Что нашёл review и что осталось
+
+> NARROW: VERIFIED — обе находки max-review исправлены: проверка роли assertRestrictedRole в начале команды (apps/api/src/cli/pipedrive-filters.ts:217) и project_id во всех запросах переноса (target.ts:57-103, import.ts:102, :138); team_id: null при повторном --apply (import.ts:134). Тесты на оба случая падают без правки (мутанты), 20/20 тестов, lint и typecheck — код 0.
+> Noted: мутант без project_id у field_option (target.ts:103) выживает — эквивалентен, варианты привязаны к полям проекта (target.ts:125).
+> Review depth: narrow — решение владельца 2026-12-04
+> Review tokens: 50519
+
+Code: `apps/api/src/cli/pipedrive-filters.ts:217-217` · key lines: 217
+
+```ts
+      await assertRestrictedRole(db)
+```

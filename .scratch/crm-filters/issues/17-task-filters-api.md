@@ -1,7 +1,8 @@
 # Фильтры задач: условия по задаче, сделке, контакту и организации, filter_id в /v1/tasks, тип tasks в /v1/filters
 
 Type: task
-Status: claimed 2026-12-04T15:29Z
+Status: done 2026-12-04T16:14Z
+PR: #168
 Branch: crm-filters/17
 Risk: high
 Blocked by: 03, 04, 15, 16
@@ -26,17 +27,24 @@ Source: решения владельца 2026-12-03 (ответ на вопро
 
 - [ ] Тест условий на embedded PostgreSQL: «Тип = Передзвонити І Угода: етап = …», «Контакт: мова = uk», «Організація: назва містить …», «Дата виконання — минулий тиждень» дают верные задачи.
   - evidence: test-run pass · pnpm vitest run apps/api/src/filters/tasks.test.ts packages/shared/src/filters/tasks.test.ts exit 0 (10 и 6 passed) · mac - · d745a6b
+  - evidence: review pass · PR #168 · - - · 3a04fea6b0253d3b970fbf146efd13115635a264
 - [ ] Тест охвата: менеджер с охватом задач «свои» с общим фильтром задач получает только свои задачи; условие по сделке вне охвата сделок не раскрывает сделку (ни название, ни id в ответе).
   - evidence: test-run pass · pnpm vitest run apps/api/src/tasks/filter-id.test.ts apps/api/src/filters/tasks.test.ts exit 0 — «охват задач роли фильтр не расширяет», «сделка вне охвата сделок смотрящего» · mac - · d745a6b
+  - evidence: review pass · PR #168 · - - · 3a04fea6b0253d3b970fbf146efd13115635a264
 - [ ] Тест ключом API: `GET /v1/filters?type=tasks`, `POST /v1/filters` с `type=tasks`, `GET /v1/tasks?filter_id=` — те же задачи, что у сессии администратора; фильтр сделок в `/v1/tasks` — `422 FILTER_TYPE_MISMATCH`; чужой личный — `404`.
   - evidence: test-run pass · pnpm vitest run apps/api/src/tasks/filter-id.test.ts apps/api/src/saved-filters/api-key.test.ts exit 0 — «ключ API и сессия», «фильтр сделок в /v1/tasks — 422», «чужой личный фильтр — 404» · mac - · d745a6b
+  - evidence: review pass · PR #168 · - - · 3a04fea6b0253d3b970fbf146efd13115635a264
 - [ ] Тест изоляции: фильтр задач проекта A в контексте B — `404`; условие по сделке не видит сделок другого проекта.
   - evidence: test-run pass · pnpm vitest run apps/api/src/tasks/filter-id.test.ts apps/api/src/filters/tasks.test.ts exit 0 — «изоляция проектов» в обоих файлах · mac - · d745a6b
+  - evidence: review pass · PR #168 · - - · 3a04fea6b0253d3b970fbf146efd13115635a264
 - [ ] Тест красный на мутанте: если `GET /v1/tasks?filter_id=` не применяет охват задач, тест охвата падает (проверено один раз, результат в «Результат»).
   - evidence: test-run pass · pnpm vitest run apps/api/src/tasks/filter-id.test.ts exit 1 на мутанте tasks/list.ts:117 (без taskReadPredicate при фильтре): expected [ …(4) ] to deeply equal [ …(2) ]; exit 0 после возврата · mac - · d745a6b
+  - evidence: review pass · PR #168 · - - · 3a04fea6b0253d3b970fbf146efd13115635a264
 - [ ] `GET /v1/openapi.json` описывает `filter`, `filter_id` у `/v1/tasks` и `type=tasks` у `/v1/filters`.
   - evidence: test-run pass · pnpm vitest run apps/api/src/tasks/filter-id.test.ts exit 0 — «описывает filter и filter_id у /tasks и type=tasks у /filters» · mac - · d745a6b
+  - evidence: review pass · PR #168 · - - · 3a04fea6b0253d3b970fbf146efd13115635a264
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47371785943 · ci - · 3a04fea6b0253d3b970fbf146efd13115635a264
 
 Проверка: max-review и линза безопасности (`security`) — охват задач и сделок, видимость фильтров.
 

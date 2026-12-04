@@ -1,7 +1,8 @@
 # Меню «Фільтр» (Обране, Власники, Фільтри, + Новий фільтр), строка закреплённых и редактор условий
 
 Type: task
-Status: claimed 2026-12-04T13:30Z
+Status: done 2026-12-04T16:14Z
+PR: #169
 Branch: crm-filters/07
 Blocked by: 03, 04, 13, 15, 16
 Source: решения владельца 2026-12-03 (запрос на эпик crm-filters, пункты 1, 3; ответы на вопросы спецификации 4 и 5 — все условия Pipedrive, закреплённые фильтры); .scratch/crm-filters/spec.md («Меню «Фільтр»», «Язык условий»); docs/research/pipedrive-filters.md («Меню «Фильтр»», «Операторы по типам полей», «Относительные даты»)
@@ -29,18 +30,25 @@ Source: решения владельца 2026-12-03 (запрос на эпик
 - [ ] Тесты компонента: поиск находит фильтр, человека и команду по части названия; звёздочка переносит строку во «Обране» и обратно; булавка закрепляет фильтр; выбор владельца снимает выбранный фильтр и наоборот; без «Власники» в режиме контактов.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/filter-menu/filter-menu.test.tsx` exit 0 · mac - · c871ab27761fbb16067cbd71decc9f7a51a6a7e5
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/filter-menu` exit 0 · mac - · d0664ae4eb692b0292f9d2c04a4d34d08b3dc1e5
+  - evidence: review pass · PR #169 · - - · 4cd2293e3aabf39027bf561cb0faa8a9f3c8404f
 - [ ] Тест строки закреплённых: показывает закреплённые по порядку, нажатие выбирает фильтр, перетаскивание отправляет новый порядок.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/filter-menu/pinned-filters.test.tsx` exit 0 · mac - · c871ab27761fbb16067cbd71decc9f7a51a6a7e5
+  - evidence: review pass · PR #169 · - - · 4cd2293e3aabf39027bf561cb0faa8a9f3c8404f
 - [ ] Тесты редактора: каждый оператор по типам и каждая относительная дата собираются в дерево, которое принимает `parseFilter`; поля контакта, организации, товара, задачи, «Етап — був», «Увійшов на етап» собираются тоже; фильтр без `canEdit` — только чтение и «Зберегти як новий» (решение владельца 2026-12-04, тикет 29); видимость «Увесь проект» не предлагается без права.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/filter-editor.test.tsx apps/web/src/routes/deals/list/filter-options.test.ts apps/web/src/components/filter-menu/selection.test.ts` exit 0 · mac - · c871ab27761fbb16067cbd71decc9f7a51a6a7e5
+  - evidence: review pass · PR #169 · - - · 4cd2293e3aabf39027bf561cb0faa8a9f3c8404f
 - [ ] Тест «Додати умову»: быстрое условие складывается с выбранным фильтром через «І», «Зберегти як фільтр» отправляет одно дерево.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/filter-menu/quick-conditions.test.tsx` exit 0 · mac - · c871ab27761fbb16067cbd71decc9f7a51a6a7e5
+  - evidence: review pass · PR #169 · - - · 4cd2293e3aabf39027bf561cb0faa8a9f3c8404f
 - [ ] Тест доступности: меню, вкладки и строка закреплённых управляются с клавиатуры (axe без нарушений, как в существующих тестах экранов).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/filter-menu/filter-menu.test.tsx apps/web/src/components/filter-menu/pinned-filters.test.tsx` exit 0 · mac - · c871ab27761fbb16067cbd71decc9f7a51a6a7e5
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/filter-menu` exit 0 · mac - · d0664ae4eb692b0292f9d2c04a4d34d08b3dc1e5
+  - evidence: review pass · PR #169 · - - · 4cd2293e3aabf39027bf561cb0faa8a9f3c8404f
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · c871ab27761fbb16067cbd71decc9f7a51a6a7e5
+  - evidence: review pass · PR #169 · - - · 4cd2293e3aabf39027bf561cb0faa8a9f3c8404f
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47367641504 · ci - · 4cd2293e3aabf39027bf561cb0faa8a9f3c8404f
 
 ## Результат
 

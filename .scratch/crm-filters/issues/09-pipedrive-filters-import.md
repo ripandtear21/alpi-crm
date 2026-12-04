@@ -1,7 +1,8 @@
 # Перенос фильтров нашего Pipedrive в проекты ALPI и «Франч»: сопоставление, импорт, отчёт
 
 Type: task
-Status: claimed 2026-12-04T15:06Z
+Status: done 2026-12-04T16:14Z
+PR: #167
 Branch: crm-filters/09
 Risk: high
 Blocked by: 01, 03, 13, 15, 16, 20
@@ -34,23 +35,30 @@ Source: решения владельца 2026-12-03 (запрос на эпик
 
 - [ ] Тест сопоставления на выдуманной выгрузке: фильтр со всеми полями справки владельца (Власник, Етап, Дата реєстрації, Створено, Первинний дотик, Відділ продажів, UTM Medium/Source, Статус, Воронка, Причина програшу, Пакет, URL, Час виграшу, Назва, Форма, Сума, SQL) переносится и даёт те же сделки, что ожидаемое дерево условий; группа «ИЛИ» сохраняется; «Застоявшиеся» Pipedrive → `rotting`; «етап — був», условие по полю контакта и по дате выполнения задачи переносятся.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-filters/map.test.ts` exit 0 · mac - · 59f831b8957bd00cfffd71753bf3b89f879b6ceb
+  - evidence: review pass · PR #167 · - - · b5e1c19434b924813791ca1da206c6db2ff576e6
 - [ ] Тест проектов: фильтр с этапом «Франча» уходит в «Франч», с воронкой ALPI — в ALPI, с обеими — в отчёт; общий без воронки — в оба; личный — только в проект владельца.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-filters/map.test.ts apps/api/src/pipedrive-filters/import.test.ts` exit 0 · mac - · 59f831b8957bd00cfffd71753bf3b89f879b6ceb
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-filters apps/api/src/cli/pipedrive-filters.test.ts` exit 0 · mac - · 5151971
+  - evidence: review pass · PR #167 · - - · b5e1c19434b924813791ca1da206c6db2ff576e6
 - [ ] Тест видимости: личный фильтр уходит своему пользователю (по email), общий — проекту; личный фильтр пользователя, которого нет в проекте, не создаётся и есть в отчёте.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-filters/map.test.ts apps/api/src/pipedrive-filters/import.test.ts` exit 0 · mac - · 59f831b8957bd00cfffd71753bf3b89f879b6ceb
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-filters apps/api/src/cli/pipedrive-filters.test.ts` exit 0 · mac - · 02de967341c41d704d4c192330b11826ca406887
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-filters apps/api/src/cli/pipedrive-filters.test.ts` exit 0 · mac - · 5151971
+  - evidence: review pass · PR #167 · - - · b5e1c19434b924813791ca1da206c6db2ff576e6
 - [ ] Тест отчёта: несопоставленное поле, вариант, оператор, поле «нет в CRM» (письма) и пользовательское поле в фильтре «Франча» — строки отчёта с причиной; в отчёте нет email и имён.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-filters apps/api/src/cli/pipedrive-filters.test.ts` exit 0 · mac - · 59f831b8957bd00cfffd71753bf3b89f879b6ceb
+  - evidence: review pass · PR #167 · - - · b5e1c19434b924813791ca1da206c6db2ff576e6
 - [ ] Тест повтора: второй `--apply` не создаёт дублей; пробный прогон ничего не пишет.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-filters/import.test.ts apps/api/src/cli/pipedrive-filters.test.ts` exit 0 · mac - · 59f831b8957bd00cfffd71753bf3b89f879b6ceb
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-filters apps/api/src/cli/pipedrive-filters.test.ts` exit 0 · mac - · 02de967341c41d704d4c192330b11826ca406887
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-filters apps/api/src/cli/pipedrive-filters.test.ts` exit 0 · mac - · 5151971
+  - evidence: review pass · PR #167 · - - · b5e1c19434b924813791ca1da206c6db2ff576e6
 - [ ] Тест красный на мутанте: если владелец личного фильтра ищется не по email, а берётся первый пользователь проекта, тест видимости падает (проверено один раз, результат в «Результат»).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-filters apps/api/src/cli/pipedrive-filters.test.ts` on the mutant (owner = first project member) exit 1, 7 tests red; restored exit 0 · mac - · 59f831b8957bd00cfffd71753bf3b89f879b6ceb
+  - evidence: review pass · PR #167 · - - · b5e1c19434b924813791ca1da206c6db2ff576e6
 - [ ] (manual) Владелец сделал пробный прогон на своей выгрузке (тикет 20) на локальной базе с `pnpm project-preset alpi` и `pnpm project-preset franch`; число выбранных по правилу 30 дней, перенесённых в каждый проект и причины несопоставленных — в «Результат» (без имён и email).
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47364645751 · ci - · b5e1c19434b924813791ca1da206c6db2ff576e6
 
 Проверка: max-review и линза безопасности (`security`) — персональные данные выгрузки, видимость личных фильтров, фильтр в чужом проекте.
 

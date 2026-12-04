@@ -210,3 +210,38 @@ Code: `apps/web/src/components/filter-menu/filter-menu.css:34-41` · key lines: 
 3. Что видит пользователь, если сервер отказал в новом порядке закреплённых?
    - Ответ: строка возвращает прежний порядок и показывает сообщение об отказе.
    - Строки: `apps/web/src/components/filter-menu/pinned-filters.tsx:68-73`
+
+## 11. Что нашёл review и что осталось
+
+> VERIFIED — обе находки первого раунда исправлены: строка с «умова недоступна» больше не раздвигает панель (ширина содержимого равна видимой при 1280 и 375 px, кнопки внутри панели); эмодзи заменены одноцветными SVG с currentColor (filter-menu.tsx:166, :201, :216), aria-label и title прежние, закреплённая булавка окрашивается акцентом.
+> Consider: [low] apps/web/src/components/filter-menu/filter-menu.css:78-84 — `text-overflow: ellipsis` не срабатывает: кнопка названия получает `display: flex` от `.ui-popup__item` (apps/web/src/ui/ui.css:421-422), название обрезается без «…»; исправление — `display: block` у `.filter-menu__main`; тест filter-menu-css.test.ts:33-39 ищет текст правил и этого не ловит. [low] filter-menu.css:91-96, :102-103 — при 375 px от названия остаётся один символ, при 320 px строка шире списка: метки не сжимаются (flex: none). Оба пункта — в тикет 08, который подключает меню к экранам и проверит раскладку в Playwright.
+> Noted: проверка axe в filter-menu.test.tsx превышает лимит 5 с под нагрузкой параллельного прогона; отдельно 12/12.
+> Dismissed: запрет наборов иконок (docs/design/actum-design-system.md:75) не нарушен — значки нарисованы в проекте.
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 59841
+> Не проверено: собранный клиент; замер на статичной разметке, только тёмная тема.
+
+Code: `apps/web/src/components/filter-menu/filter-menu.css:78-84` · key lines: 78
+
+```css
+.filter-menu__main {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+```
+
+Code: `apps/web/src/ui/ui.css:421-422` · key lines: 421
+
+```css
+.ui-popup__item {
+  display: flex;
+```
+
+Code: `docs/design/actum-design-system.md:75-75` · key lines: 75
+
+```md
+Запрещено: glassmorphism, фиолетовые градиенты, эмодзи, иконки-«искры», формулировка «AI-powered», шрифты с засечками и кремовый «бумажный» фон старого вида «Бланк», терракотовый и красно-оранжевый акцент, точки «·» как разделители (разделяют отступами), наборы иконок. Статус показывают текстом и маленькой цветной точкой, а не плашкой (SPEC §6.8). Свечение сверху и сетка 48 px разрешены явно (SPEC-DELTA §5).
+```
