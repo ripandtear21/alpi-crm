@@ -82,7 +82,7 @@ export function findCustomField<F extends CustomFilterField>(
 
 ## 4. Строки контакта, организации и регистраций; «порожньо» без записей
 
-Code: `apps/api/src/filters/compile.ts:123-142` · key lines: 124, 125, 128, 131, 142
+Code: `apps/api/src/filters/compile.ts:126-145` · key lines: 127, 128, 131, 134, 145
 ```ts
   // Регистрации сделки — по индексу registration_deal_idx (project_id, deal_id); r — регистрация.
   registration: sql`from registration r
@@ -113,7 +113,7 @@ const EMPTY_WITHOUT_ROWS: ReadonlySet<Related> = new Set(['registration', 'organ
 
 ## 5. `contact.*` и `organization.*` — поля списка в подзапросе по записи сделки
 
-Code: `apps/api/src/filters/compile.ts:415-455` · key lines: 420, 428, 434, 441, 444, 446, 455
+Code: `apps/api/src/filters/compile.ts:439-479` · key lines: 444, 452, 458, 465, 468, 470, 479
 ```ts
 function relatedRecordCondition(
   via: RelatedCustomRecord,
@@ -165,7 +165,7 @@ function compileCondition(
 
 ## 6. Контакт вне охвата чтения контактов не проверяется
 
-Code: `apps/api/src/filters/compile.ts:402-412` · key lines: 407, 408, 410
+Code: `apps/api/src/filters/compile.ts:415-425` · key lines: 420, 421, 423
 ```ts
 /**
  * Контакт строки `contact` — в охвате чтения контактов того, кто смотрит (contacts/scope.ts), и
@@ -185,7 +185,57 @@ function contactScopeSql(viewer: FilterViewer): RawBuilder<SqlBool> {
 - Требование: [Что сделать](../issues/16-contact-organization-registration-conditions.md#что-сделать), пункт 5
 - Риски и пробелы test-ов: сделку с контактом вне охвата нельзя найти по полям контакта, в том числе по «не …» и «порожньо». Охват контактов приходит из поля с именем `tasks` — новый вызывающий построителя должен передать его, иначе условия по контакту ничего не найдут.
 
-## 7. «Я» в поле контакта у ключа API — 400
+## 7. Адрес страницы регистрации — только у регистраций с контактом в охвате
+
+Code: `apps/api/src/filters/compile.ts:427-436` · key lines: 432, 434, 435
+```ts
+/**
+ * Контакт регистрации `r` — в охвате чтения контактов того, кто смотрит, и роль может смотреть
+ * контакты (contactScopeSql): так /v1/registrations решает, отдавать ли адрес страницы
+ * (registrations/registrations.ts, visibleContacts). Регистрация без контакта — вне охвата.
+ */
+function registrationContactScopeSql(viewer: FilterViewer): RawBuilder<SqlBool> {
+  return sql<SqlBool>`exists (select 1 from contact
+    where contact.project_id = r.project_id and contact.id = r.contact_id
+      and ${contactScopeSql(viewer)})`
+}
+```
+- Что делает: регистрация `r` подходит под условие `registration.pageUrl`, только если её контакт в охвате чтения контактов того, кто смотрит, и роль может смотреть контакты (`contactScopeSql`, шаг 6). Регистрация без контакта — вне охвата. Поле `registration.pageUrl` в `FIELD_SQL.deals` помечено `inContactScope: true`; остальные поля регистрации отметки не имеют.
+- Почему здесь: находка проверки PR #159 (high, security) и решение владельца об узком раунде: `/v1/registrations` отдаёт адрес страницы только при видимом контакте (`apps/api/src/registrations/registrations.ts`, `toView`), потому что в строке запроса бывают email и телефон. Фильтр повторяет то же правило видимости.
+- Без него: роль с охватом контактов «свои» перебором «URL містить …» по `/v1/deals/count` восстановила бы email чужого клиента из адреса страницы.
+- Требование: [Что сделать](../issues/16-contact-organization-registration-conditions.md#что-сделать), пункты 4 и 5; [Результат](../issues/16-contact-organization-registration-conditions.md#результат), доработка 2
+- Риски и пробелы test-ов: правило видимости записано дважды — здесь и в `visibleContacts` выдачи регистраций; их расхождение тест не поймает, кроме случаев теста «„URL сторінки“ регистрации…». Контакт в корзине не отсекается — так же, как в `visibleContacts`.
+
+## 8. Охват строки связанной записи — для всех операторов, и для «порожньо»
+
+Code: `apps/api/src/filters/compile.ts:495-512` · key lines: 497, 501, 502, 508, 512
+```ts
+  // Условие по строке связанной записи с охватом того, кто смотрит: строка вне охвата не отвечает
+  // ни одним оператором — как будто её нет.
+  const inScope = (own: RawBuilder<SqlBool>): RawBuilder<SqlBool> => {
+    if ('inTaskScope' in field && field.inTaskScope) {
+      return sql<SqlBool>`(${taskScopeSql(viewer)} and ${own})`
+    }
+    if ('inContactScope' in field && field.inContactScope) {
+      return sql<SqlBool>`(${registrationContactScopeSql(viewer)} and ${own})`
+    }
+    return own
+  }
+  if (field.via && condition.op === 'empty' && EMPTY_WITHOUT_ROWS.has(field.via)) {
+    const present = fieldCondition(entity, field, { ...condition, op: 'not_empty' }, viewer)
+    return sql<SqlBool>`(not ${relatedExists(field.via, inScope(present))})`
+  }
+  const own = fieldCondition(entity, field, condition, viewer)
+  if (!field.via) return own
+  return relatedExists(field.via, inScope(own))
+```
+- Что делает: охват строки (задачи для `inTaskScope`, контакта регистрации для `inContactScope`) добавляется и в обычное условие, и в «есть запись со значением», которое отрицает «порожньо». Регистрация вне охвата для `registration.pageUrl` — как её нет: «порожньо» не отличает чужую регистрацию с адресом от чужой без адреса.
+- Почему здесь: у регистраций «порожньо» — отрицание «есть регистрация со значением» (шаг 4) и идёт своей ветвью; охват, добавленный только в обычное условие, туда бы не попал. У задач «порожньо» не отрицание, для них поведение прежнее.
+- Без него: «URL сторінки — порожньо» отвечал бы по регистрациям чужих контактов.
+- Требование: [Что сделать](../issues/16-contact-organization-registration-conditions.md#что-сделать), пункты 4 и 5; [Результат](../issues/16-contact-organization-registration-conditions.md#результат), доработка 2
+- Риски и пробелы test-ов: мутант «порожньо» без охвата — тест красный на `registration.pageUrl empty`. Тип `FieldSql` не запрещает полю нести обе отметки; сейчас ни одно поле их не совмещает, и сработала бы только `inTaskScope`.
+
+## 9. «Я» в поле контакта у ключа API — 400
 
 Code: `apps/api/src/saved-filters/store.ts:205-210` · key lines: 205, 207
 ```ts
@@ -202,21 +252,25 @@ Code: `apps/api/src/saved-filters/store.ts:205-210` · key lines: 205, 207
 - Требование: [Что сделать](../issues/16-contact-organization-registration-conditions.md#что-сделать), пункт 3
 - Риски и пробелы test-ов: тест ключом API проверяет `/v1/deals` с `filter=` и `filter_id=` и `POST /v1/filters`.
 
-## 8. Как проверено
+## 10. Как проверено
 
 - `pnpm vitest run apps/api/src/filters/deal-records.test.ts packages/shared/src/filters/custom.test.ts packages/shared/src/filters/index.test.ts packages/shared/src/filters/relative.test.ts` — exit 0 (контакт, организация, права на контакты и организации, скрытое и архивное поле, охват контактов, «я» у ключа, регистрации, индекс, изоляция).
 - `pnpm vitest run apps/api/src/filters/lists.test.ts apps/api/src/filters/related.test.ts apps/api/src/filters/custom-fields.test.ts` — exit 0 после правки теста копии; `apps/api/src/saved-filters/ apps/api/src/deals/filter-id.test.ts` — exit 0.
 - Мутанты, каждый красный: проверка права на организации убрана, каталог без отбора по праву смотреть запись, скрытая группа контакта в каталоге, охват контактов всегда «да», «порожньо» у организации и регистраций без отрицания, `pathOfMe` без полей связанных записей, `findCustomField` без отбора по `via`.
+- Узкий раунд: `pnpm vitest run apps/api/src/filters/deal-records.test.ts apps/api/src/filters/related.test.ts apps/api/src/filters/custom-fields.test.ts apps/api/src/filters/lists.test.ts` — exit 0 (73 теста). До правки тест «„URL сторінки“ регистрации…» красный. Мутанты, каждый красный: отметка `inContactScope` убрана, «порожньо» без охвата, охват контакта регистрации всегда «да».
 - `gate fast` — exit 0 (lint и typecheck).
 
 ## Проверить себя
 
 1. Почему у сделки без организации «Організація: галузь — не IT» ложно, а «Організація: галузь — порожньо» истинно?
    - Ответ: все операторы, кроме «порожньо», — «есть организация, для которой условие верно». «Порожньо» у организации — отрицание «есть организация со значением».
-   - Строки: `apps/api/src/filters/compile.ts:442-446`
+   - Строки: `apps/api/src/filters/compile.ts:466-470`
 2. Почему менеджер с охватом контактов «свои» видит в выдаче чужую сделку, но условие «Контакт: мова — порожньо» её не находит, даже если язык у контакта пуст?
    - Ответ: охват сделок и охват контактов разные. Условие по контакту проверяет контакт только в охвате контактов, иначе ложно при любом операторе — чтобы перебор не раскрыл контакт.
-   - Строки: `apps/api/src/filters/compile.ts:432-434`, `apps/api/src/filters/compile.ts:406-411`
+   - Строки: `apps/api/src/filters/compile.ts:456-458`, `apps/api/src/filters/compile.ts:419-424`
 3. Почему условие по полю контакта из скрытой группы не применяется в сохранённом фильтре, хотя код `withoutUnavailable` о контактах не знает отдельно?
    - Ответ: в каталог роли поле скрытой группы не попадает, а `findCustomField` с `via` его не находит — условие считается недоступным.
    - Строки: `apps/api/src/filters/custom.ts:96-100`, `packages/shared/src/filters/custom.ts:94`
+4. Почему менеджер с охватом контактов «свои» находит по «URL сторінки — порожньо» чужую сделку, хотя у её регистрации адрес есть, а по «UTM Source = google» находит её как обычно?
+   - Ответ: адрес страницы проверяется только у регистраций с контактом в охвате; чужая регистрация для него — как её нет, и «порожньо» (отрицание «есть регистрация с адресом») истинно. UTM охвата не имеет: `/v1/registrations` отдаёт его всем, кто видит сделку.
+   - Строки: `apps/api/src/filters/compile.ts:506-508`, `apps/api/src/filters/compile.ts:432-435`
