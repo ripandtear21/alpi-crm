@@ -20,7 +20,12 @@ import { I18nextProvider } from 'react-i18next'
 import { describe, expect, it, vi } from 'vitest'
 import { fakeFilter } from '../../../components/filter-menu/fake-filter-menu-api.ts'
 import { createI18n } from '../../../i18n/index.ts'
-import { FilterEditor, type FilterOptions, type SaveFilterRequest } from './filter-editor.tsx'
+import {
+  FilterEditor,
+  type FilterOptions,
+  type FilterPreview,
+  type SaveFilterRequest,
+} from './filter-editor.tsx'
 import { dealFilterOptions, relatedFilterOptions } from './filter-options.ts'
 
 // Редактор условий меню «Фільтр» (тикет crm-filters/07, пункт 4): каждый оператор по типам
@@ -140,6 +145,8 @@ function renderEditor({
   visibilities,
   onSave,
   onDelete,
+  columns,
+  preview,
 }: {
   entity?: FilterEntity
   value?: FilterGroup
@@ -148,6 +155,8 @@ function renderEditor({
   visibilities?: readonly SavedFilterVisibility[]
   onSave?: (request: SaveFilterRequest) => Promise<void>
   onDelete?: (filter: SavedFilterResponse) => Promise<void>
+  columns?: readonly string[]
+  preview?: (filter: FilterGroup) => Promise<FilterPreview>
 } = {}) {
   const onApply = vi.fn<(filter: FilterGroup) => void>()
   render(
@@ -164,6 +173,8 @@ function renderEditor({
         {...(visibilities ? { visibilities } : {})}
         {...(onSave ? { onSave } : {})}
         {...(onDelete ? { onDelete } : {})}
+        {...(columns ? { columns } : {})}
+        {...(preview ? { preview } : {})}
       />
     </I18nextProvider>,
   )
@@ -844,5 +855,128 @@ describe('редактор условий: сохранение', () => {
     expect(within(panel()).getByRole('button', { name: 'Скинути' })).toBeTruthy()
     expect(within(panel()).getByRole('button', { name: 'Застосувати' })).toBeTruthy()
     expect(within(panel()).queryByRole('button', { name: 'Зберегти' })).toBeNull()
+  })
+})
+
+describe('редактор условий: столбцы фильтра и «Попередній перегляд» (crm-filters/23)', () => {
+  const COLUMNS = ['title', 'amount', 'owner']
+  const SAVE_COLUMNS = 'Зберегти вибрані стовпці з фільтром'
+
+  async function saveAs(name: string, check?: boolean) {
+    fireEvent.click(within(panel()).getByRole('button', { name: 'Зберегти' }))
+    const form = await within(panel()).findByRole('form', { name: 'Зберегти фільтр' })
+    fireEvent.change(within(form).getByLabelText('Назва'), { target: { value: name } })
+    if (check !== undefined) {
+      const box = within(form).getByRole('checkbox', { name: SAVE_COLUMNS }) as HTMLInputElement
+      if (box.checked !== check) fireEvent.click(box)
+    }
+    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
+  }
+
+  it('галочка сохраняет текущие столбцы списка в их порядке', async () => {
+    const onSave = vi.fn<(request: SaveFilterRequest) => Promise<void>>(async () => {})
+    renderEditor({
+      onSave,
+      columns: COLUMNS,
+      value: { and: [{ field: 'status', op: 'eq', value: 'open' }] },
+    })
+    await saveAs('Відкриті зі стовпцями', true)
+    await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
+    expect(onSave).toHaveBeenCalledWith({
+      id: null,
+      name: 'Відкриті зі стовпцями',
+      visibility: 'personal',
+      conditions: { and: [{ field: 'status', op: 'eq', value: 'open' }] },
+      columns: COLUMNS,
+    })
+  })
+
+  it('без галочки `columns` не отправляется; у нового фильтра галочка не стоит', async () => {
+    const onSave = vi.fn<(request: SaveFilterRequest) => Promise<void>>(async () => {})
+    renderEditor({ onSave, columns: COLUMNS })
+    fireEvent.click(within(panel()).getByRole('button', { name: 'Зберегти' }))
+    const form = await within(panel()).findByRole('form', { name: 'Зберегти фільтр' })
+    const box = within(form).getByRole('checkbox', { name: SAVE_COLUMNS }) as HTMLInputElement
+    expect(box.checked).toBe(false)
+    fireEvent.change(within(form).getByLabelText('Назва'), { target: { value: 'Без стовпців' } })
+    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
+    await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
+    expect(onSave.mock.calls[0]?.[0]).not.toHaveProperty('columns')
+  })
+
+  it('у фильтра со столбцами галочка уже стоит; снять её — `columns: null`', async () => {
+    const WITH = fakeFilter({ name: 'Зі стовпцями', columns: ['stage', 'title'] })
+    const onSave = vi.fn<(request: SaveFilterRequest) => Promise<void>>(async () => {})
+    renderEditor({ saved: WITH, value: WITH.conditions, onSave, columns: COLUMNS })
+    fireEvent.click(within(panel()).getByRole('button', { name: 'Зберегти' }))
+    const form = await within(panel()).findByRole('form', { name: 'Зберегти фільтр' })
+    const box = within(form).getByRole('checkbox', { name: SAVE_COLUMNS }) as HTMLInputElement
+    expect(box.checked).toBe(true)
+    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
+    expect(onSave).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: WITH.id, columns: COLUMNS }),
+    )
+
+    await saveAs('Зі стовпцями', false)
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(2))
+    expect(onSave).toHaveBeenLastCalledWith(expect.objectContaining({ id: WITH.id, columns: null }))
+  })
+
+  it('без `columns` (канбан) галочки нет', async () => {
+    renderEditor({ onSave: vi.fn(async () => {}) })
+    fireEvent.click(within(panel()).getByRole('button', { name: 'Зберегти' }))
+    const form = await within(panel()).findByRole('form', { name: 'Зберегти фільтр' })
+    expect(within(form).queryByRole('checkbox', { name: SAVE_COLUMNS })).toBeNull()
+  })
+
+  it('«Попередній перегляд» — первые записи и число по условиям, без сохранения и применения', async () => {
+    const onSave = vi.fn(async () => {})
+    const preview = vi.fn<(filter: FilterGroup) => Promise<FilterPreview>>(async () => ({
+      headers: ['Назва', 'Сума'],
+      rows: Array.from({ length: 10 }, (_, i) => ({
+        id: `deal-${i}`,
+        cells: [`Угода ${i + 1}`, `${(i + 1) * 100}`],
+      })),
+      count: 12,
+      approximate: false,
+    }))
+    const { onApply } = renderEditor({ onSave, preview, columns: COLUMNS })
+    const row = addRow()
+    select(row, 'Поле', 'status')
+    select(row, 'Значення', 'won')
+    fireEvent.click(within(panel()).getByRole('button', { name: 'Попередній перегляд' }))
+
+    const region = await within(panel()).findByRole('region', { name: 'Попередній перегляд' })
+    expect(await within(region).findByText('12 угод')).toBeTruthy()
+    expect(within(region).getAllByRole('row')).toHaveLength(11)
+    expect(within(region).getByRole('columnheader', { name: 'Сума' })).toBeTruthy()
+    expect(within(region).getByText('Угода 10')).toBeTruthy()
+    expect(preview).toHaveBeenCalledWith({ and: [{ field: 'status', op: 'eq', value: 'won' }] })
+    expect(onSave).not.toHaveBeenCalled()
+    expect(onApply).not.toHaveBeenCalled()
+
+    // Условие изменилось — старый перегляд уходит.
+    select(row, 'Значення', 'lost')
+    expect(within(panel()).queryByRole('region', { name: 'Попередній перегляд' })).toBeNull()
+  })
+
+  it('«Попередній перегляд»: отказ сервера — текст под кнопкой; незаполненное условие — без запроса', async () => {
+    const preview = vi.fn<(filter: FilterGroup) => Promise<FilterPreview>>(async () => {
+      throw new Error('422')
+    })
+    renderEditor({ preview, entity: 'contacts' })
+    const row = addRow()
+    select(row, 'Поле', 'name')
+    fireEvent.click(within(panel()).getByRole('button', { name: 'Попередній перегляд' }))
+    expect(await within(panel()).findByText('Заповніть значення в усіх умовах.')).toBeTruthy()
+    expect(preview).not.toHaveBeenCalled()
+
+    select(row, 'Значення', 'Олена')
+    fireEvent.click(within(panel()).getByRole('button', { name: 'Попередній перегляд' }))
+    expect(
+      await within(panel()).findByText('Не вдалося показати перегляд: перевірте умови.'),
+    ).toBeTruthy()
+    expect(preview).toHaveBeenCalledOnce()
   })
 })

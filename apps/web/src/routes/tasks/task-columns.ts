@@ -3,23 +3,12 @@
 // (routes/deals/list/list-view.tsx, readColumns/storeColumns): не запомнили — выбор действует до
 // перезагрузки.
 
-export const TASK_COLUMNS = [
-  'done',
-  'subject',
-  'type',
-  'deal',
-  'contact',
-  'organization',
-  'start',
-  'duration',
-  'owner',
-  'priority',
-  'result',
-  'note',
-  'createdAt',
-] as const
+import { TASK_COLUMNS, type TaskColumn } from '@alpi/shared'
 
-export type TaskColumn = (typeof TASK_COLUMNS)[number]
+// Сам список колонок — TASK_COLUMNS в packages/shared/src/saved-filters/columns.ts: по нему API
+// проверяет столбцы, сохранённые с фильтром задач (тикет crm-filters/23). Здесь он повторно
+// экспортируется для частей экрана (tasks-page-parts.tsx).
+export { TASK_COLUMNS, type TaskColumn } from '@alpi/shared'
 
 export const DEFAULT_TASK_COLUMNS: readonly TaskColumn[] = [
   'done',

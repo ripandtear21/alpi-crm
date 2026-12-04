@@ -13,8 +13,21 @@ export interface SaveFilterFormProps {
   initialVisibility?: SavedFilterVisibility
   /** Видимости, которые можно выбрать; «Тільки я» есть всегда. */
   visibilities: readonly SavedFilterVisibility[]
-  onSubmit: (input: { name: string; visibility: SavedFilterVisibility }) => Promise<void>
+  /**
+   * Галочка «Зберегти вибрані стовпці з фільтром» (тикет crm-filters/23): есть — показана, значение
+   * — как она стоит при открытии формы. Нет — галочки нет, `saveColumns` в ответе не бывает.
+   */
+  saveColumns?: boolean
+  onSubmit: (input: SaveFilterInput) => Promise<void>
   onCancel: () => void
+}
+
+/** Что ввели в форме «Зберегти». */
+export interface SaveFilterInput {
+  name: string
+  visibility: SavedFilterVisibility
+  /** Галочка столбцов — только если форма её показывала. */
+  saveColumns?: boolean
 }
 
 export function SaveFilterForm({

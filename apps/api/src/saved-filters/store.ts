@@ -54,6 +54,8 @@ export interface SavedFilterRow {
   source_pipedrive_id: number | null
   /** Дерево условий, как сохранено (packages/shared/src/filters). */
   filter: Record<string, unknown>
+  /** Столбцы списка, сохранённые с фильтром (тикет crm-filters/23); null — без столбцов. */
+  columns: string[] | null
   created_at: Date
   updated_at: Date
   updated_by: string | null
@@ -71,6 +73,7 @@ export const SAVED_FILTER_COLUMNS = [
   'builtin_key',
   'source_pipedrive_id',
   'filter',
+  'columns',
   'created_at',
   'updated_at',
   'updated_by',

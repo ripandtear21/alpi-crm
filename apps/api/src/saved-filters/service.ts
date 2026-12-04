@@ -172,6 +172,8 @@ export interface CreateInput {
   visibility: SavedFilterVisibility
   teamId?: string
   conditions: unknown
+  /** Столбцы списка (тикет crm-filters/23): массив ключей или null. */
+  columns?: unknown
 }
 
 /** Новый фильтр автора запроса (пользователь или ключ). */
@@ -215,6 +217,8 @@ export interface PatchInput {
   visibility?: SavedFilterVisibility
   teamId?: string
   conditions?: unknown
+  /** Новые столбцы; null — снять. */
+  columns?: unknown
 }
 
 /** Видимый фильтр, который автор запроса вправе менять и удалять. */
@@ -386,6 +390,7 @@ export async function filterResponses(
       apiKeyId: row.api_key_id,
       conditions,
       unavailableConditions: unavailable,
+      columns: null,
       canEdit: canEditFilter(req.access, req.viewer, row),
       ...(marks === null
         ? {}

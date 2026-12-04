@@ -48,6 +48,7 @@ export function fakeFilter(
     apiKeyId: null,
     conditions: { and: [{ field: 'status', op: 'eq', value: 'open' }] },
     unavailableConditions: 0,
+    columns: null,
     canEdit: true,
     favorite: false,
     pinned: false,

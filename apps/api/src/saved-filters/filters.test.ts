@@ -159,6 +159,7 @@ describe('API /v1/filters сессией', () => {
         apiKeyId: null,
         conditions: OPEN,
         unavailableConditions: 0,
+        columns: null,
         canEdit: true,
         favorite: false,
         pinned: false,

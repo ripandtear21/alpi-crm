@@ -9,7 +9,7 @@ import {
   type SavedFilterResponse,
   type SavedFilterVisibility,
 } from '@alpi/shared'
-import { useState } from 'react'
+import { type ReactNode, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   type ConditionDraft,
@@ -49,6 +49,25 @@ export interface SaveFilterRequest {
   name: string
   visibility: SavedFilterVisibility
   conditions: FilterGroup
+  /**
+   * Галочка «Зберегти вибрані стовпці з фільтром» (тикет crm-filters/23): текущие столбцы списка
+   * по порядку; null — снять столбцы с изменяемого фильтра. Нет — столбцы фильтра не меняются.
+   */
+  columns?: string[] | null
+}
+
+/**
+ * «Попередній перегляд» (тикет crm-filters/23): первые записи по условиям редактора и их число.
+ * Строку собирает список (название и 2–3 столбца) — редактор показывает её как есть.
+ */
+export interface FilterPreview {
+  /** Подписи столбцов строк. */
+  headers: string[]
+  /** Первые записи (до 10): ячейки — в порядке `headers`. */
+  rows: { id: string; cells: ReactNode[] }[]
+  count: number
+  /** Число — оценка базы (выше EXACT_COUNT_LIMIT): показывается с «≈». */
+  approximate: boolean
 }
 
 interface DraftCondition extends ConditionDraft {
@@ -160,6 +179,16 @@ export function FilterEditor({
   onSave?: (request: SaveFilterRequest) => Promise<void>
   /** «Видалити» открытого фильтра (окончательно). */
   onDelete?: (filter: SavedFilterResponse) => Promise<void>
+  /**
+   * Текущие столбцы списка за редактором по порядку: есть — в окне «Зберегти» галочка
+   * «Зберегти вибрані стовпці з фільтром». Нет (канбан) — галочки нет.
+   */
+  columns?: readonly string[]
+  /**
+   * Запрос «Попередній перегляд» по условиям редактора (без сохранения и без смены списка):
+   * есть — кнопка под условиями. Отказ — текст под кнопкой.
+   */
+  preview?: (filter: FilterGroup) => Promise<FilterPreview>
 }) {
   const { t } = useTranslation('filters')
   const [draft, setDraft] = useState<Draft>(() => toDraft(value))
