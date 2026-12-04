@@ -1,0 +1,320 @@
+{
+  "menu": {
+    "label": "Фильтр",
+    "button": "Фильтр: {{name}}",
+    "search": "Поиск фильтров, людей и команд",
+    "tabs": "Разделы фильтра",
+    "favorites": "Избранное",
+    "owners": "Владельцы",
+    "filters": "Фильтры",
+    "all": {
+      "deals": "Все сделки",
+      "contacts": "Все контакты",
+      "organizations": "Все организации",
+      "tasks": "Все задачи"
+    },
+    "allOwners": "Все",
+    "me": "Я",
+    "teams": "Команды",
+    "people": "Люди",
+    "newFilter": "+ Новый фильтр",
+    "favorite": "Добавить «{{name}}» в избранное",
+    "unfavorite": "Убрать «{{name}}» из избранного",
+    "pin": "Закрепить «{{name}}»",
+    "unpin": "Открепить «{{name}}»",
+    "edit": "Изменить «{{name}}»",
+    "view": "Посмотреть «{{name}}»",
+    "unavailable": "условие недоступно",
+    "empty": "Ничего не найдено.",
+    "favoritesEmpty": "Отметьте звёздочкой фильтр, человека или команду — они появятся здесь.",
+    "loading": "Загрузка…",
+    "failed": "Не удалось загрузить фильтры.",
+    "actionFailed": "Не удалось сохранить изменение."
+  },
+  "visibility": {
+    "personal": "Только я",
+    "team": "Моя команда",
+    "project": "Весь проект"
+  },
+  "pinned": {
+    "label": "Закреплённые фильтры",
+    "hint": "Ctrl + стрелка влево или вправо — переместить фильтр",
+    "failed": "Не удалось изменить порядок закреплённых фильтров."
+  },
+  "quick": {
+    "label": "Быстрые условия",
+    "add": "Добавить условие",
+    "saveAsFilter": "Сохранить как фильтр",
+    "saved": "Фильтр «{{name}}» сохранён."
+  },
+  "editor": {
+    "title": "Фильтр",
+    "newTitle": "Новый фильтр",
+    "match": "Совпадение",
+    "and": "все условия (И)",
+    "or": "любое условие (ИЛИ)",
+    "group": "Группа условий",
+    "field": "Поле",
+    "operator": "Условие",
+    "value": "Значение",
+    "addCondition": "Добавить условие",
+    "addGroup": "Добавить группу",
+    "remove": "Убрать условие",
+    "removeGroup": "Убрать группу",
+    "apply": "Применить",
+    "clear": "Сбросить",
+    "invalid": "Заполните значение во всех условиях.",
+    "yes": "Да",
+    "no": "Нет",
+    "me": "Я",
+    "choose": "Выберите…",
+    "from": "От",
+    "to": "До",
+    "stage": "Этап",
+    "range": {
+      "start": "{{name}} — начало",
+      "end": "{{name}} — конец"
+    },
+    "save": "Сохранить",
+    "saveAsNew": "Сохранить как новый",
+    "delete": "Удалить",
+    "deleteConfirm": "Удалить фильтр «{{name}}»? Восстановить его нельзя.",
+    "deleteFailed": "Не удалось удалить фильтр.",
+    "cancel": "Отмена",
+    "readOnly": "Этот фильтр менять нельзя — сохраните его копию."
+  },
+  "save": {
+    "title": "Сохранить фильтр",
+    "name": "Название",
+    "visibility": "Кто видит",
+    "submit": "Сохранить",
+    "cancel": "Отмена",
+    "nameRequired": "Укажите название фильтра.",
+    "failed": "Не удалось сохранить фильтр."
+  },
+  "groups": {
+    "deal": "Сделка",
+    "contact": "Контакт",
+    "organization": "Организация",
+    "product": "Товар",
+    "task": "Задача",
+    "registration": "Регистрация",
+    "custom": "Дополнительные поля"
+  },
+  "fields": {
+    "deals": {
+      "pipeline": "Воронка",
+      "stage": "Этап",
+      "stageEntered": "Вошёл на этап",
+      "status": "Статус",
+      "owner": "Ответственный",
+      "createdBy": "Автор",
+      "amount": "Сумма",
+      "currency": "Валюта",
+      "title": "Название",
+      "organization": "Организация",
+      "contact": "Контакт",
+      "createdAt": "Создано",
+      "updatedAt": "Время обновления",
+      "stageChangedAt": "Смена этапа",
+      "wonAt": "Выиграно",
+      "lostAt": "Проиграно",
+      "expectedCloseDate": "Ожидаемая дата закрытия",
+      "archivedAt": "Время архивирования",
+      "lostReason": "Причина проигрыша",
+      "archived": "Архив",
+      "nextTask": "Следующая задача",
+      "nextTaskDate": "Дата следующей задачи",
+      "lastTaskDate": "Дата последней задачи",
+      "taskCount": "Количество задач",
+      "doneTaskCount": "Количество выполненных задач",
+      "openTaskCount": "Количество невыполненных задач",
+      "product": "Товар"
+    },
+    "contacts": {
+      "name": "Имя",
+      "language": "Язык",
+      "organization": "Организация",
+      "possibleDuplicate": "Возможный дубль",
+      "createdBy": "Кто создал",
+      "createdAt": "Создано",
+      "updatedAt": "Изменено"
+    },
+    "organizations": {
+      "name": "Название",
+      "address": "Адрес",
+      "website": "Сайт",
+      "createdBy": "Кто создал",
+      "createdAt": "Создано",
+      "updatedAt": "Изменено"
+    },
+    "task": {
+      "type": "Тип задачи",
+      "subject": "Тема",
+      "owner": "Ответственный",
+      "startDate": "Начало",
+      "endDate": "Конец",
+      "priority": "Важность",
+      "done": "Задача выполнена",
+      "doneAt": "Дата выполнения",
+      "result": "Результат",
+      "createdBy": "Автор",
+      "createdAt": "Создано"
+    },
+    "product": {
+      "name": "Название товара",
+      "quantity": "Количество",
+      "price": "Цена",
+      "createdAt": "Добавлено"
+    },
+    "registration": {
+      "registeredAt": "Дата регистрации",
+      "form": "Форма",
+      "pageUrl": "Страница",
+      "utmSource": "UTM source",
+      "utmMedium": "UTM medium",
+      "utmCampaign": "UTM campaign"
+    }
+  },
+  "values": {
+    "status": {
+      "open": "Открыта",
+      "won": "Выиграна",
+      "lost": "Проиграна"
+    },
+    "language": {
+      "uk": "Украинский",
+      "ru": "Русский"
+    },
+    "nextTask": {
+      "none": "нет задач",
+      "future": "будущая",
+      "today": "сегодня",
+      "overdue": "просрочена"
+    },
+    "priority": {
+      "low": "Низкая",
+      "medium": "Средняя",
+      "high": "Высокая"
+    },
+    "result": {
+      "connected": "Подключено",
+      "voicemail": "Голосовое сообщение",
+      "no_answer": "Не отвечает",
+      "completed": "Завершено",
+      "rescheduled": "Перенесено",
+      "no_show": "Неявка",
+      "cancelled": "Отменено"
+    }
+  },
+  "ops": {
+    "eq": "равно",
+    "neq": "не равно",
+    "in": "одно из",
+    "not_in": "ни одно из",
+    "lt": "раньше / меньше",
+    "lte": "не позже / не больше",
+    "gt": "позже / больше",
+    "gte": "не раньше / не меньше",
+    "contains": "содержит",
+    "not_contains": "не содержит",
+    "starts_with": "начинается с",
+    "not_starts_with": "не начинается с",
+    "empty": "пусто",
+    "not_empty": "заполнено",
+    "between": "между",
+    "includes": "включает",
+    "in_team": "принадлежит команде",
+    "first_in_pipeline": "на первом месте в воронке",
+    "was": "был"
+  },
+  "opsByType": {
+    "date": {
+      "eq": "является",
+      "neq": "не является",
+      "lt": "до",
+      "lte": "точно или до",
+      "gt": "после",
+      "gte": "точно или после"
+    },
+    "start": {
+      "eq": "начинается в",
+      "neq": "не начинается в"
+    },
+    "end": {
+      "eq": "заканчивается в",
+      "neq": "не заканчивается в"
+    },
+    "multi": {
+      "eq": "является",
+      "neq": "не является",
+      "contains": "содержит",
+      "not_contains": "не содержит",
+      "in": "содержит что-либо из",
+      "not_in": "не содержит ничего из"
+    },
+    "stageEntered": {
+      "eq": "является",
+      "neq": "не является",
+      "lt": "до",
+      "lte": "точно или до",
+      "gt": "после",
+      "gte": "точно или после"
+    }
+  },
+  "date": {
+    "mode": "Период",
+    "exact": "Точная дата",
+    "any": "Когда угодно",
+    "days": "Количество дней",
+    "periods": {
+      "today": "сегодня",
+      "yesterday": "вчера",
+      "tomorrow": "завтра",
+      "this_week": "эта неделя",
+      "last_week": "прошлая неделя",
+      "next_week": "следующая неделя",
+      "this_month": "этот месяц",
+      "last_month": "прошлый месяц",
+      "next_month": "следующий месяц",
+      "this_quarter": "этот квартал",
+      "last_quarter": "прошлый квартал",
+      "next_quarter": "следующий квартал",
+      "this_year": "этот год",
+      "last_year": "прошлый год",
+      "next_year": "следующий год",
+      "before_today": "до сегодняшнего дня",
+      "today_or_later": "сегодня или позднее",
+      "before_tomorrow": "до завтрашнего дня",
+      "tomorrow_or_later": "завтра или позднее"
+    },
+    "offsets": {
+      "days_ago_one": "{{count}} день назад",
+      "days_ago_few": "{{count}} дня назад",
+      "days_ago_many": "{{count}} дней назад",
+      "days_ago_other": "{{count}} дня назад",
+      "weeks_ago_one": "{{count}} неделю назад",
+      "weeks_ago_few": "{{count}} недели назад",
+      "weeks_ago_many": "{{count}} недель назад",
+      "weeks_ago_other": "{{count}} недели назад",
+      "months_ago_one": "{{count}} месяц назад",
+      "months_ago_few": "{{count}} месяца назад",
+      "months_ago_many": "{{count}} месяцев назад",
+      "months_ago_other": "{{count}} месяца назад",
+      "weeks_ahead_one": "через {{count}} неделю",
+      "weeks_ahead_few": "через {{count}} недели",
+      "weeks_ahead_many": "через {{count}} недель",
+      "weeks_ahead_other": "через {{count}} недели",
+      "months_ahead_one": "через {{count}} месяц",
+      "months_ahead_few": "через {{count}} месяца",
+      "months_ahead_many": "через {{count}} месяцев",
+      "months_ahead_other": "через {{count}} месяца"
+    },
+    "customDaysAgo": "N дней назад",
+    "customDaysAhead": "N дней вперёд",
+    "moments": {
+      "now": "сейчас",
+      "rotting": "время неактивности"
+    }
+  }
+}

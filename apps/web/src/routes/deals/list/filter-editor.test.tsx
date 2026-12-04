@@ -1,0 +1,727 @@
+import {
+  customOperators,
+  FILTER_FIELDS,
+  type FieldDefinitionSummary,
+  type FilterCondition,
+  type FilterEntity,
+  type FilterFieldSpec,
+  type FilterGroup,
+  type FilterOperator,
+  groupParts,
+  operatorsOf,
+  type PipelineSummary,
+  parseFilter,
+  RELATIVE_PERIODS,
+  type SavedFilterResponse,
+  type SavedFilterVisibility,
+} from '@alpi/shared'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { I18nextProvider } from 'react-i18next'
+import { describe, expect, it, vi } from 'vitest'
+import { fakeFilter } from '../../../components/filter-menu/fake-filter-menu-api.ts'
+import { createI18n } from '../../../i18n/index.ts'
+import { FilterEditor, type FilterOptions, type SaveFilterRequest } from './filter-editor.tsx'
+import { dealFilterOptions } from './filter-options.ts'
+
+// Редактор условий меню «Фільтр» (тикет crm-filters/07, пункт 4): каждый оператор по типам
+// полей и каждая относительная дата собираются в дерево, которое принимает parseFilter; поля
+// связанных записей; встроенный фильтр — только чтение; видимость по правам; «Зберегти»,
+// «Зберегти як новий», «Видалити». Имена вымышленные.
+
+const PIPELINE = '00000000-0000-4000-9800-000000000001'
+const STAGE_NEW = '00000000-0000-4000-9800-000000000011'
+const STAGE_CALL = '00000000-0000-4000-9800-000000000012'
+const UPSELL = '00000000-0000-4000-9800-000000000002'
+const STAGE_UPSELL = '00000000-0000-4000-9800-000000000021'
+const TEAM = '00000000-0000-4000-9800-0000000000b1'
+const PRODUCT = '00000000-0000-4000-9800-0000000000c1'
+const TASK_TYPE = '00000000-0000-4000-9800-0000000000d1'
+
+const PIPELINES: PipelineSummary[] = [
+  {
+    id: PIPELINE,
+    code: 'alpi',
+    name: 'ALPI',
+    position: 1,
+    isUpsell: false,
+    archivedAt: null,
+    stages: [
+      { id: STAGE_NEW, pipelineId: PIPELINE, name: 'Новий лід', position: 1 },
+      { id: STAGE_CALL, pipelineId: PIPELINE, name: 'Дзвінок', position: 2 },
+    ],
+  },
+  {
+    id: UPSELL,
+    code: 'upsell',
+    name: 'Допродаж',
+    position: 2,
+    isUpsell: true,
+    archivedAt: null,
+    stages: [{ id: STAGE_UPSELL, pipelineId: UPSELL, name: 'Пропозиція', position: 1 }],
+  },
+]
+
+const OPTIONS: FilterOptions = dealFilterOptions(
+  PIPELINES,
+  [
+    { id: 'user-1', name: 'Власник' },
+    { id: 'user-2', name: 'Остап Тестовий' },
+  ],
+  {
+    teams: [{ id: TEAM, name: 'Франч' }],
+    products: [{ id: PRODUCT, name: 'Курс англійської' }],
+    taskTypes: [{ id: TASK_TYPE, name: 'Дзвінок' }],
+  },
+)
+
+let fields = 0
+function custom(overrides: Partial<FieldDefinitionSummary> & { code: string }) {
+  fields += 1
+  return {
+    id: `00000000-0000-4000-9800-${String(fields).padStart(12, '0')}`,
+    entity: 'deal',
+    groupId: 'group-1',
+    type: 'text',
+    position: 1,
+    nameUk: overrides.code,
+    nameRu: null,
+    pipelines: 'all',
+    required: { mode: 'none' },
+    isImportant: false,
+    isFrequentlyFiltered: false,
+    firstValueAt: null,
+    convertingTo: null,
+    archivedAt: null,
+    purgeRequestedAt: null,
+    options: [],
+    ...overrides,
+  } as FieldDefinitionSummary
+}
+
+const OPTION_HOT = '00000000-0000-4000-9800-0000000000e1'
+const OPTION_COLD = '00000000-0000-4000-9800-0000000000e2'
+const OPTION_LEVEL_A = '00000000-0000-4000-9800-0000000000f1'
+const OPTION_LEVEL_B = '00000000-0000-4000-9800-0000000000f2'
+const CUSTOM: FieldDefinitionSummary[] = [
+  custom({ code: 'score', type: 'number', nameUk: 'Бал' }),
+  custom({ code: 'period', type: 'date_range', nameUk: 'Період навчання' }),
+  custom({ code: 'visit', type: 'date', nameUk: 'Візит' }),
+  custom({
+    code: 'tags',
+    type: 'multi_option',
+    nameUk: 'Мітки',
+    options: [
+      { id: OPTION_HOT, nameUk: 'Гарячий', nameRu: null, position: 1, archivedAt: null },
+      { id: OPTION_COLD, nameUk: 'Холодний', nameRu: null, position: 2, archivedAt: null },
+    ],
+  }),
+  custom({ code: 'curator', type: 'user', nameUk: 'Куратор' }),
+  custom({ code: 'paid', type: 'boolean', nameUk: 'Оплачено' }),
+  custom({
+    code: 'level',
+    type: 'single_option',
+    nameUk: 'Рівень',
+    options: [
+      { id: OPTION_LEVEL_A, nameUk: 'A1', nameRu: null, position: 1, archivedAt: null },
+      { id: OPTION_LEVEL_B, nameUk: 'B2', nameRu: null, position: 2, archivedAt: null },
+    ],
+  }),
+  custom({ code: 'note', type: 'text', nameUk: 'Примітка' }),
+  custom({ code: 'office', type: 'address', nameUk: 'Адреса офісу' }),
+  custom({ code: 'budget', type: 'money', nameUk: 'Бюджет' }),
+  custom({ code: 'call_time', type: 'time', nameUk: 'Час дзвінка' }),
+]
+
+function renderEditor({
+  entity = 'deals',
+  value = { and: [] },
+  saved,
+  visibilities,
+  onSave,
+  onDelete,
+}: {
+  entity?: FilterEntity
+  value?: FilterGroup
+  saved?: SavedFilterResponse
+  visibilities?: readonly SavedFilterVisibility[]
+  onSave?: (request: SaveFilterRequest) => Promise<void>
+  onDelete?: (filter: SavedFilterResponse) => Promise<void>
+} = {}) {
+  const onApply = vi.fn<(filter: FilterGroup) => void>()
+  render(
+    <I18nextProvider i18n={createI18n('uk')}>
+      <FilterEditor
+        entity={entity}
+        open
+        value={value}
+        options={OPTIONS}
+        customFields={entity === 'deals' ? CUSTOM : []}
+        onApply={onApply}
+        onClose={() => {}}
+        {...(saved ? { saved } : {})}
+        {...(visibilities ? { visibilities } : {})}
+        {...(onSave ? { onSave } : {})}
+        {...(onDelete ? { onDelete } : {})}
+      />
+    </I18nextProvider>,
+  )
+  return { onApply }
+}
+
+const panel = () => screen.getByRole('dialog')
+const rows = () => Array.from(panel().querySelectorAll<HTMLElement>('fieldset.filter-condition'))
+
+function addRow(): HTMLElement {
+  const buttons = within(panel()).getAllByRole('button', { name: 'Додати умову' })
+  fireEvent.click(buttons.at(-1) as HTMLElement)
+  return rows().at(-1) as HTMLElement
+}
+
+function select(row: HTMLElement, label: string, value: string | string[]) {
+  const control = within(row).getByLabelText(label) as HTMLSelectElement | HTMLInputElement
+  if (Array.isArray(value) && control instanceof HTMLSelectElement) {
+    for (const option of Array.from(control.options)) option.selected = value.includes(option.value)
+    fireEvent.change(control)
+    return
+  }
+  fireEvent.change(control, { target: { value } })
+}
+
+function offeredOps(row: HTMLElement): string[] {
+  const control = within(row).getByLabelText('Умова') as HTMLSelectElement
+  return Array.from(control.options, (option) => option.value)
+}
+
+function applied(onApply: ReturnType<typeof renderEditor>['onApply']): FilterCondition[] {
+  fireEvent.click(within(panel()).getByRole('button', { name: 'Застосувати' }))
+  expect(within(panel()).queryByText('Заповніть значення в усіх умовах.')).toBeNull()
+  expect(onApply).toHaveBeenCalledOnce()
+  const tree = onApply.mock.calls[0]?.[0] as FilterGroup
+  const parsed = parseFilter('deals', tree, CUSTOM)
+  expect(parsed).toMatchObject({ ok: true })
+  return groupParts(tree).items as FilterCondition[]
+}
+
+const VALUELESS: readonly FilterOperator[] = ['empty', 'not_empty', 'first_in_pipeline']
+const specOf = (field: string) =>
+  (FILTER_FIELDS.deals as Record<string, FilterFieldSpec>)[field] as FilterFieldSpec
+const customKey = (code: string, part?: 'start' | 'end') => {
+  const field = CUSTOM.find((f) => f.code === code) as FieldDefinitionSummary
+  return `custom.${field.id}${part ? `.${part}` : ''}`
+}
+
+type Fill = (row: HTMLElement, op: FilterOperator) => void
+
+const exactDate: Fill = (row) => {
+  select(row, 'Період', 'exact')
+  select(row, 'Значення', '2026-11-01')
+}
+/** Дата пользовательского поля: «між» — две даты, иначе — точная дата. */
+const customDate: Fill = (row, op) => {
+  if (op === 'between') {
+    select(row, 'Від', '2026-11-01')
+    select(row, 'До', '2026-11-30')
+  } else exactDate(row, op)
+}
+const text =
+  (value: string): Fill =>
+  (row) =>
+    select(row, 'Значення', value)
+const pick =
+  (one: string, many: string[]): Fill =>
+  (row, op) =>
+    select(row, 'Значення', op === 'in' || op === 'not_in' || op === 'was' ? many : one)
+
+/** Поле, его операторы (белый список сервера) и как заполнить значение каждого. */
+const CASES: { name: string; field: string; ops: readonly FilterOperator[]; fill: Fill }[] = [
+  {
+    name: 'связь (воронка)',
+    field: 'pipeline',
+    ops: operatorsOf(specOf('pipeline')),
+    fill: pick(PIPELINE, [PIPELINE, UPSELL]),
+  },
+  {
+    name: 'этап, в том числе «був» и «на першому місці»',
+    field: 'stage',
+    ops: operatorsOf(specOf('stage')),
+    fill: pick(STAGE_NEW, [STAGE_CALL, STAGE_UPSELL]),
+  },
+  {
+    name: 'пользователь: «я», люди, команда',
+    field: 'owner',
+    ops: operatorsOf(specOf('owner')),
+    fill: (row, op) =>
+      select(
+        row,
+        'Значення',
+        op === 'in_team' ? TEAM : op.endsWith('in') ? ['me', 'user-2'] : 'me',
+      ),
+  },
+  {
+    name: 'один вариант (статус)',
+    field: 'status',
+    ops: operatorsOf(specOf('status')),
+    fill: pick('won', ['won', 'lost']),
+  },
+  {
+    name: 'число',
+    field: 'amount',
+    ops: operatorsOf(specOf('amount')),
+    fill: (row) => select(row, 'Значення', '500'),
+  },
+  {
+    name: 'дата с «порожньо»',
+    field: 'wonAt',
+    ops: operatorsOf(specOf('wonAt')),
+    fill: exactDate,
+  },
+  {
+    name: 'текст',
+    field: 'title',
+    ops: operatorsOf(specOf('title')),
+    fill: (row) => select(row, 'Значення', 'курс'),
+  },
+  {
+    name: 'да/нет («задача виконана»)',
+    field: 'task.done',
+    ops: operatorsOf(specOf('task.done')),
+    fill: (row) => select(row, 'Значення', 'true'),
+  },
+  {
+    name: '«увійшов на етап»',
+    field: 'stageEntered',
+    ops: operatorsOf(specOf('stageEntered')),
+    fill: (row, op) => {
+      select(row, 'Етап', STAGE_CALL)
+      if (op === 'eq' || op === 'neq') select(row, 'Період', 'any')
+      else exactDate(row, op)
+    },
+  },
+  {
+    name: 'пользовательское число, «між»',
+    field: customKey('score'),
+    ops: customOperators('number'),
+    fill: (row, op) => {
+      if (op === 'between') {
+        select(row, 'Від', '5')
+        select(row, 'До', '10')
+      } else select(row, 'Значення', '7')
+    },
+  },
+  {
+    name: 'пользовательский период «з — по» целиком',
+    field: customKey('period'),
+    ops: customOperators('date_range'),
+    fill: (row) => select(row, 'Значення', '2026-11-01'),
+  },
+  {
+    name: 'начало пользовательского периода',
+    field: customKey('period', 'start'),
+    ops: customOperators('date_range', 'start'),
+    fill: customDate,
+  },
+  {
+    name: 'конец пользовательского периода',
+    field: customKey('period', 'end'),
+    ops: customOperators('date_range', 'end'),
+    fill: customDate,
+  },
+  {
+    name: 'пользовательская дата',
+    field: customKey('visit'),
+    ops: customOperators('date'),
+    fill: customDate,
+  },
+  {
+    name: 'несколько вариантов',
+    field: customKey('tags'),
+    ops: customOperators('multi_option'),
+    fill: (row) => select(row, 'Значення', [OPTION_HOT]),
+  },
+  {
+    name: 'пользовательский пользователь с командой',
+    field: customKey('curator'),
+    ops: customOperators('user'),
+    fill: (row, op) =>
+      select(row, 'Значення', op === 'in_team' ? TEAM : op.endsWith('in') ? ['me'] : 'me'),
+  },
+  {
+    name: 'пользовательское да/нет',
+    field: customKey('paid'),
+    ops: customOperators('boolean'),
+    fill: (row) => select(row, 'Значення', 'false'),
+  },
+  {
+    name: 'пользовательский один вариант, с «порожньо»',
+    field: customKey('level'),
+    ops: customOperators('single_option'),
+    fill: pick(OPTION_LEVEL_A, [OPTION_LEVEL_A, OPTION_LEVEL_B]),
+  },
+  {
+    name: 'пользовательский текст',
+    field: customKey('note'),
+    ops: customOperators('text'),
+    fill: text('важливо'),
+  },
+  {
+    name: 'пользовательский адрес',
+    field: customKey('office'),
+    ops: customOperators('address'),
+    fill: text('Київ'),
+  },
+  {
+    name: 'пользовательская сумма, «між»',
+    field: customKey('budget'),
+    ops: customOperators('money'),
+    fill: (row, op) => {
+      if (op === 'between') {
+        select(row, 'Від', '100')
+        select(row, 'До', '900')
+      } else select(row, 'Значення', '250')
+    },
+  },
+  {
+    name: 'пользовательское время, «між»',
+    field: customKey('call_time'),
+    ops: customOperators('time'),
+    fill: (row, op) => {
+      if (op === 'between') {
+        select(row, 'Від', '09:00')
+        select(row, 'До', '18:00')
+      } else select(row, 'Значення', '10:30')
+    },
+  },
+]
+
+describe('редактор условий: операторы по типам', { timeout: 30_000 }, () => {
+  it.each(CASES)(
+    '$name: каждый оператор собирается в дерево parseFilter',
+    ({ field, ops, fill }) => {
+      const { onApply } = renderEditor()
+      for (const op of ops) {
+        const row = addRow()
+        select(row, 'Поле', field)
+        expect(offeredOps(row)).toEqual([...ops])
+        select(row, 'Умова', op)
+        if (!VALUELESS.includes(op)) fill(rows().at(-1) as HTMLElement, op)
+      }
+      const items = applied(onApply)
+      expect(items.map((item) => item.op)).toEqual([...ops])
+      expect(new Set(items.map((item) => item.field))).toEqual(new Set([field]))
+    },
+  )
+
+  it('подписи операторов даты и нескольких вариантов — по таблице spec.md', () => {
+    renderEditor()
+    const date = addRow()
+    select(date, 'Поле', 'createdAt')
+    const labels = (row: HTMLElement) =>
+      Array.from((within(row).getByLabelText('Умова') as HTMLSelectElement).options, (o) =>
+        o.textContent?.trim(),
+      )
+    expect(labels(date)).toEqual(['є', 'не є', 'до', 'точно або до', 'після', 'точно або після'])
+    const tags = addRow()
+    select(tags, 'Поле', customKey('tags'))
+    expect(labels(tags)).toEqual([
+      'є',
+      'не є',
+      'містить',
+      'не містить',
+      'містить що-небудь з',
+      'не містить нічого з',
+      'порожнє',
+      'заповнене',
+    ])
+  })
+})
+
+describe('редактор условий: относительные даты', { timeout: 30_000 }, () => {
+  const periodValues = (row: HTMLElement) =>
+    Array.from((within(row).getByLabelText('Період') as HTMLSelectElement).options, (o) => o.value)
+
+  it('каждая относительная дата собирается в дерево parseFilter', () => {
+    const { onApply } = renderEditor()
+    const row = addRow()
+    select(row, 'Поле', 'createdAt')
+    select(row, 'Умова', 'gte')
+    const modes = periodValues(row).filter((mode) => mode !== 'exact')
+    // Одна строка: каждое правило выбирается по очереди и применяется — дерево проверяет
+    // parseFilter, значение правила собирается в список.
+    const values = modes.map((mode, index) => {
+      select(rows()[0] as HTMLElement, 'Період', mode)
+      if (mode.startsWith('custom:')) select(rows()[0] as HTMLElement, 'Кількість днів', '7')
+      fireEvent.click(within(panel()).getByRole('button', { name: 'Застосувати' }))
+      expect(within(panel()).queryByText('Заповніть значення в усіх умовах.')).toBeNull()
+      const tree = onApply.mock.calls[index]?.[0] as FilterGroup
+      expect(parseFilter('deals', tree, CUSTOM)).toMatchObject({ ok: true })
+      return (groupParts(tree).items[0] as FilterCondition).value
+    })
+    const periods = values.flatMap((v) =>
+      typeof v === 'object' && v !== null && 'relative' in v && !('n' in v) ? [v.relative] : [],
+    )
+    expect(new Set(periods)).toEqual(new Set([...RELATIVE_PERIODS, 'now', 'rotting']))
+    expect(values).toEqual(
+      expect.arrayContaining([
+        ...[12, 9, 6, 5, 4, 3, 2, 1].map((n) => ({ relative: 'months_ago', n })),
+        ...[3, 2, 1].map((n) => ({ relative: 'weeks_ago', n })),
+        ...[5, 4, 3].map((n) => ({ relative: 'days_ago', n })),
+        ...[1, 2, 3].map((n) => ({ relative: 'weeks_ahead', n })),
+        ...[1, 2, 3, 4, 5, 6].map((n) => ({ relative: 'months_ahead', n })),
+        { relative: 'days_ago', n: 7 },
+        { relative: 'days_ahead', n: 7 },
+      ]),
+    )
+  })
+
+  it('«зараз» и «час неактивності» — не у «є»; «час неактивності» — только у дат самой сделки', () => {
+    renderEditor()
+    const eq = addRow()
+    select(eq, 'Поле', 'createdAt')
+    select(eq, 'Умова', 'eq')
+    expect(periodValues(eq)).not.toContain('moment:now')
+    expect(periodValues(eq)).not.toContain('moment:rotting')
+    expect(periodValues(eq)).toContain('period:today')
+
+    const task = addRow()
+    select(task, 'Поле', 'task.startDate')
+    select(task, 'Умова', 'lt')
+    expect(periodValues(task)).toContain('moment:now')
+    expect(periodValues(task)).not.toContain('moment:rotting')
+
+    const entered = addRow()
+    select(entered, 'Поле', 'stageEntered')
+    select(entered, 'Умова', 'lt')
+    expect(periodValues(entered)).not.toContain('moment:rotting')
+    expect(periodValues(entered)).not.toContain('any')
+  })
+
+  it('у контактов «час неактивності» нет', () => {
+    renderEditor({ entity: 'contacts' })
+    const row = addRow()
+    select(row, 'Поле', 'createdAt')
+    select(row, 'Умова', 'lt')
+    expect(periodValues(row)).not.toContain('moment:rotting')
+  })
+
+  it('сохранённая относительная дата открывается выбранной', () => {
+    renderEditor({
+      value: { and: [{ field: 'createdAt', op: 'lt', value: { relative: 'months_ago', n: 3 } }] },
+    })
+    const row = rows()[0] as HTMLElement
+    expect((within(row).getByLabelText('Період') as HTMLSelectElement).value).toBe(
+      'offset:months_ago:3',
+    )
+  })
+})
+
+describe('редактор условий: поля связанных записей', { timeout: 30_000 }, () => {
+  it('поля сгруппированы по записям', () => {
+    renderEditor()
+    const row = addRow()
+    const groups = Array.from(
+      (within(row).getByLabelText('Поле') as HTMLSelectElement).querySelectorAll('optgroup'),
+      (group) => group.label,
+    )
+    expect(groups).toEqual([
+      'Угода',
+      'Контакт',
+      'Організація',
+      'Товар',
+      'Задача',
+      'Реєстрація',
+      'Додаткові поля',
+    ])
+  })
+
+  it('контакт, организация, товар, задача, регистрация, «Етап — був», «Увійшов на етап» собираются', () => {
+    const { onApply } = renderEditor()
+    const steps: [string, FilterOperator, Fill][] = [
+      ['contact.name', 'contains', (row) => select(row, 'Значення', 'Ірина')],
+      ['contact.language', 'eq', (row) => select(row, 'Значення', 'uk')],
+      ['organization.name', 'starts_with', (row) => select(row, 'Значення', 'Мельник')],
+      ['product', 'in', (row) => select(row, 'Значення', [PRODUCT])],
+      ['product.quantity', 'gte', (row) => select(row, 'Значення', '2')],
+      ['task.type', 'eq', (row) => select(row, 'Значення', TASK_TYPE)],
+      ['task.owner', 'eq', (row) => select(row, 'Значення', 'user-2')],
+      ['task.result', 'eq', (row) => select(row, 'Значення', 'no_answer')],
+      ['registration.registeredAt', 'eq', (row) => select(row, 'Період', 'period:last_month')],
+      ['registration.utmSource', 'eq', (row) => select(row, 'Значення', 'facebook')],
+      ['stage', 'was', (row) => select(row, 'Значення', [STAGE_CALL])],
+      [
+        'stageEntered',
+        'gt',
+        (row) => {
+          select(row, 'Етап', STAGE_NEW)
+          select(row, 'Період', 'offset:weeks_ago:1')
+        },
+      ],
+    ]
+    for (const [field, op, fill] of steps) {
+      const row = addRow()
+      select(row, 'Поле', field)
+      select(row, 'Умова', op)
+      fill(rows().at(-1) as HTMLElement, op)
+    }
+    const items = applied(onApply)
+    expect(items).toEqual([
+      { field: 'contact.name', op: 'contains', value: 'Ірина' },
+      { field: 'contact.language', op: 'eq', value: 'uk' },
+      { field: 'organization.name', op: 'starts_with', value: 'Мельник' },
+      { field: 'product', op: 'in', value: [PRODUCT] },
+      { field: 'product.quantity', op: 'gte', value: 2 },
+      { field: 'task.type', op: 'eq', value: TASK_TYPE },
+      { field: 'task.owner', op: 'eq', value: 'user-2' },
+      { field: 'task.result', op: 'eq', value: 'no_answer' },
+      { field: 'registration.registeredAt', op: 'eq', value: { relative: 'last_month' } },
+      { field: 'registration.utmSource', op: 'eq', value: 'facebook' },
+      { field: 'stage', op: 'was', value: [STAGE_CALL] },
+      {
+        field: 'stageEntered',
+        op: 'gt',
+        value: { stage: STAGE_NEW, at: { relative: 'weeks_ago', n: 1 } },
+      },
+    ])
+  })
+
+  it('этапы всех воронок — с именем воронки', () => {
+    renderEditor()
+    const row = addRow()
+    select(row, 'Поле', 'stageEntered')
+    const stages = Array.from(
+      (within(row).getByLabelText('Етап') as HTMLSelectElement).options,
+      (o) => o.textContent,
+    )
+    expect(stages).toEqual([
+      'Оберіть…',
+      'ALPI — Новий лід',
+      'ALPI — Дзвінок',
+      'Допродаж — Пропозиція',
+    ])
+  })
+})
+
+describe('редактор условий: сохранение', () => {
+  const HOT = fakeFilter({
+    name: 'Гарячі ліди',
+    visibility: 'team',
+    conditions: { and: [{ field: 'status', op: 'eq', value: 'open' }] },
+  })
+  // Общий фильтр коллеги, который менять нельзя: стартовые фильтры проекта — такие же
+  // общие (решение владельца 2026-12-04, тикет crm-filters/29), особого случая у них нет.
+  const LOST = fakeFilter({
+    name: 'Усі програні',
+    visibility: 'project',
+    ownerId: 'user-2',
+    canEdit: false,
+    conditions: { and: [{ field: 'status', op: 'eq', value: 'lost' }] },
+  })
+
+  it('фильтр без canEdit — только чтение и «Зберегти як новий»', async () => {
+    const onSave = vi.fn<(request: SaveFilterRequest) => Promise<void>>(async () => {})
+    renderEditor({ saved: LOST, value: LOST.conditions, onSave, onDelete: vi.fn() })
+    expect(
+      within(panel()).getByText('Цей фільтр змінювати не можна — збережіть його копію.'),
+    ).toBeTruthy()
+    const row = rows()[0] as HTMLElement
+    expect((within(row).getByLabelText('Поле') as HTMLSelectElement).disabled).toBe(true)
+    expect((within(row).getByLabelText('Умова') as HTMLSelectElement).disabled).toBe(true)
+    for (const name of ['Застосувати', 'Зберегти', 'Видалити', 'Додати умову', 'Додати групу']) {
+      expect(within(panel()).queryByRole('button', { name })).toBeNull()
+    }
+
+    fireEvent.click(within(panel()).getByRole('button', { name: 'Зберегти як новий' }))
+    const form = await within(panel()).findByRole('form', { name: 'Зберегти фільтр' })
+    fireEvent.change(within(form).getByLabelText('Назва'), {
+      target: { value: 'Мої програні' },
+    })
+    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
+    await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
+    expect(onSave).toHaveBeenCalledWith({
+      id: null,
+      name: 'Мої програні',
+      visibility: 'personal',
+      conditions: LOST.conditions,
+    })
+  })
+
+  it('видимость «Увесь проєкт» не предлагается без права', async () => {
+    renderEditor({ onSave: vi.fn(async () => {}), visibilities: ['personal', 'team'] })
+    fireEvent.click(within(panel()).getByRole('button', { name: 'Зберегти' }))
+    const form = await within(panel()).findByRole('form', { name: 'Зберегти фільтр' })
+    const visibility = within(form).getByLabelText('Хто бачить') as HTMLSelectElement
+    expect(Array.from(visibility.options, (o) => o.textContent)).toEqual([
+      'Тільки я',
+      'Моя команда',
+    ])
+  })
+
+  it('«Зберегти» меняет открытый фильтр, «Зберегти як новий» — создаёт', async () => {
+    const onSave = vi.fn<(request: SaveFilterRequest) => Promise<void>>(async () => {})
+    renderEditor({
+      saved: HOT,
+      value: HOT.conditions,
+      onSave,
+      visibilities: ['personal', 'team', 'project'],
+    })
+    select(rows()[0] as HTMLElement, 'Значення', 'won')
+
+    fireEvent.click(within(panel()).getByRole('button', { name: 'Зберегти' }))
+    let form = await within(panel()).findByRole('form', { name: 'Зберегти фільтр' })
+    expect((within(form).getByLabelText('Назва') as HTMLInputElement).value).toBe('Гарячі ліди')
+    expect((within(form).getByLabelText('Хто бачить') as HTMLSelectElement).value).toBe('team')
+    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
+    expect(onSave).toHaveBeenLastCalledWith({
+      id: HOT.id,
+      name: 'Гарячі ліди',
+      visibility: 'team',
+      conditions: { and: [{ field: 'status', op: 'eq', value: 'won' }] },
+    })
+
+    fireEvent.click(within(panel()).getByRole('button', { name: 'Зберегти як новий' }))
+    form = await within(panel()).findByRole('form', { name: 'Зберегти фільтр' })
+    fireEvent.change(within(form).getByLabelText('Назва'), { target: { value: 'Виграні' } })
+    fireEvent.change(within(form).getByLabelText('Хто бачить'), { target: { value: 'project' } })
+    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(2))
+    expect(onSave).toHaveBeenLastCalledWith({
+      id: null,
+      name: 'Виграні',
+      visibility: 'project',
+      conditions: { and: [{ field: 'status', op: 'eq', value: 'won' }] },
+    })
+  })
+
+  it('незаполненное условие не сохраняется', async () => {
+    const onSave = vi.fn(async () => {})
+    renderEditor({ onSave })
+    addRow()
+    select(rows()[0] as HTMLElement, 'Поле', 'amount')
+    fireEvent.click(within(panel()).getByRole('button', { name: 'Зберегти' }))
+    expect(await within(panel()).findByText('Заповніть значення в усіх умовах.')).toBeTruthy()
+    expect(within(panel()).queryByRole('form')).toBeNull()
+    expect(onSave).not.toHaveBeenCalled()
+  })
+
+  it('«Видалити» — после подтверждения', async () => {
+    const onDelete = vi.fn<(filter: SavedFilterResponse) => Promise<void>>(async () => {})
+    renderEditor({ saved: HOT, value: HOT.conditions, onSave: vi.fn(), onDelete })
+    fireEvent.click(within(panel()).getByRole('button', { name: 'Видалити' }))
+    expect(
+      within(panel()).getByText('Видалити фільтр «Гарячі ліди»? Відновити його не можна.'),
+    ).toBeTruthy()
+    expect(onDelete).not.toHaveBeenCalled()
+    const confirm = within(
+      within(panel()).getByRole('region', { name: /^Видалити фільтр «Гарячі ліди»/ }),
+    ).getByRole('button', { name: 'Видалити' })
+    fireEvent.click(confirm as HTMLElement)
+    await waitFor(() => expect(onDelete).toHaveBeenCalledWith(HOT))
+  })
+
+  it('без onSave — как раньше: «Скинути» и «Застосувати»', () => {
+    renderEditor()
+    expect(within(panel()).getByRole('button', { name: 'Скинути' })).toBeTruthy()
+    expect(within(panel()).getByRole('button', { name: 'Застосувати' })).toBeTruthy()
+    expect(within(panel()).queryByRole('button', { name: 'Зберегти' })).toBeNull()
+  })
+})

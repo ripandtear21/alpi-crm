@@ -1,0 +1,121 @@
+import {
+  type FilterCondition,
+  type FilterGroup,
+  fullPermissions,
+  parseFilter,
+  type RolePermissions,
+} from '@alpi/shared'
+import { describe, expect, it } from 'vitest'
+import { allowedVisibilities, selectionQuery, selectionTree } from './selection.ts'
+
+// Выбор меню «Фільтр» → параметры запроса и одно дерево (тикет crm-filters/07, пункт 2).
+
+const FILTER_ID = '00000000-0000-4000-9700-000000000001'
+const TEAM_ID = '00000000-0000-4000-9700-0000000000b1'
+const QUICK: FilterCondition = { field: 'amount', op: 'gt', value: 500 }
+const FILTERS: { id: string; conditions: FilterGroup }[] = [
+  { id: FILTER_ID, conditions: { or: [{ field: 'status', op: 'eq', value: 'lost' }] } },
+]
+
+function permissions(standalone: boolean, dealsRead: 'own' | 'team' | 'all'): RolePermissions {
+  const full = fullPermissions()
+  return {
+    ...full,
+    standalone: standalone
+      ? full.standalone
+      : full.standalone.filter((p) => p !== 'shared_filters'),
+    scopes: { ...full.scopes, deals: { read: dealsRead, write: dealsRead } },
+  }
+}
+
+describe('выбор меню → запрос', () => {
+  it('«Усі» без быстрых условий — ни filter_id, ни дерева', () => {
+    expect(selectionQuery({ selection: { kind: 'all' }, quick: [] })).toEqual({
+      filterId: null,
+      filter: null,
+    })
+  })
+
+  it('сохранённый фильтр уходит filter_id, быстрое условие — деревом рядом (через «І» на сервере)', () => {
+    expect(
+      selectionQuery({ selection: { kind: 'filter', id: FILTER_ID }, quick: [QUICK] }),
+    ).toEqual({ filterId: FILTER_ID, filter: { and: [QUICK] } })
+  })
+
+  it('владелец — условие owner eq, «я» — значение me', () => {
+    expect(selectionQuery({ selection: { kind: 'owner', userId: 'me' }, quick: [] })).toEqual({
+      filterId: null,
+      filter: { and: [{ field: 'owner', op: 'eq', value: 'me' }] },
+    })
+  })
+
+  it('команда — условие owner in_team, быстрые условия следом через «І»', () => {
+    const query = selectionQuery({ selection: { kind: 'team', teamId: TEAM_ID }, quick: [QUICK] })
+    expect(query).toEqual({
+      filterId: null,
+      filter: { and: [{ field: 'owner', op: 'in_team', value: TEAM_ID }, QUICK] },
+    })
+    expect(query.filter && parseFilter('deals', query.filter).ok).toBe(true)
+  })
+
+  it('поле ответственного задаётся: у задач — своё', () => {
+    expect(
+      selectionQuery({ selection: { kind: 'owner', userId: 'user-2' }, quick: [] }, 'assignee'),
+    ).toEqual({
+      filterId: null,
+      filter: { and: [{ field: 'assignee', op: 'eq', value: 'user-2' }] },
+    })
+  })
+})
+
+describe('выбор меню → одно дерево', () => {
+  it('фильтр предельной вложенности с быстрым условием — не глубже предела: корень «І» раскрыт', () => {
+    const deep: FilterGroup = {
+      and: [{ or: [{ and: [{ field: 'status', op: 'eq', value: 'open' }] }, QUICK] }],
+    }
+    expect(parseFilter('deals', deep).ok).toBe(true)
+    const tree = selectionTree({ selection: { kind: 'filter', id: FILTER_ID }, quick: [QUICK] }, [
+      { id: FILTER_ID, conditions: deep },
+    ])
+    expect(tree).toEqual({ and: [...deep.and, QUICK] })
+    expect(tree && parseFilter('deals', tree).ok).toBe(true)
+  })
+
+  it('условия сохранённого фильтра и быстрое условие — через «І», дерево принимает parseFilter', () => {
+    const tree = selectionTree(
+      { selection: { kind: 'filter', id: FILTER_ID }, quick: [QUICK] },
+      FILTERS,
+    )
+    expect(tree).toEqual({ and: [{ or: [{ field: 'status', op: 'eq', value: 'lost' }] }, QUICK] })
+    expect(tree && parseFilter('deals', tree).ok).toBe(true)
+  })
+
+  it('выбранного фильтра нет среди видимых — null', () => {
+    expect(
+      selectionTree({ selection: { kind: 'filter', id: TEAM_ID }, quick: [] }, FILTERS),
+    ).toBeNull()
+  })
+
+  it('«Усі» без условий — пустая группа', () => {
+    expect(selectionTree({ selection: { kind: 'all' }, quick: [] }, FILTERS)).toEqual({ and: [] })
+  })
+})
+
+describe('видимости при сохранении', () => {
+  it('без права «общие фильтры» — только «Тільки я»', () => {
+    expect(allowedVisibilities(permissions(false, 'all'), true)).toEqual(['personal'])
+  })
+
+  it('с правом и командой, охват сделок не «все» — без «Увесь проєкт»', () => {
+    expect(allowedVisibilities(permissions(true, 'team'), true)).toEqual(['personal', 'team'])
+  })
+
+  it('без команды — без «Моя команда»; охват «все» — с «Увесь проєкт»', () => {
+    expect(allowedVisibilities(permissions(true, 'all'), false)).toEqual(['personal', 'project'])
+    expect(allowedVisibilities(permissions(true, 'all'), true)).toEqual([
+      'personal',
+      'team',
+      'project',
+    ])
+  })
+})
