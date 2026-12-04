@@ -1,7 +1,8 @@
 # История этапов сделки: условия «етап — був» и «увійшов на етап»
 
 Type: task
-Status: claimed 2026-12-04T10:50Z
+Status: done 2026-12-04T13:22Z
+PR: #164
 Branch: crm-filters/15
 Blocked by: 13, 16, 20
 Source: решения владельца 2026-12-03 (ответ на вопросы спецификации 4 — «етап — був», «увійшов на етап»); .scratch/crm-filters/spec.md («Язык условий» — «История этапов»); docs/research/pipedrive-filters.md («Операторы по типам полей» — этап, «вошёл на этап»)
@@ -34,18 +35,24 @@ Source: решения владельца 2026-12-03 (ответ на вопро
 - [ ] Тест триггера: создание сделки, смена этапа карточкой, массовой операцией и ключом API — каждая пишет строку; смена другого поля — нет.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/stage-history.test.ts packages/db/src/deal-stage-entry.test.ts` exit 0 · mac - · bda1a27222e601348ffdbf1eb09d08866f096e04
   - evidence: test-run pass · `pnpm vitest run --maxWorkers=3 apps/api/src/filters/stage-history.test.ts packages/db/src/deal-stage-entry.test.ts` exit 0 · mac - · 53f7c0afe9af50a6eceb83eead86599292d2974d
+  - evidence: review pass · PR #164 · - - · e0a717168951b0787a3131de7e9df3217c4c174f
 - [ ] Тест заполнения прошлого: сделка с двумя сменами этапа в `change_log` получает три строки (начальный этап — из `before` первой смены) с верными временами; повтор миграции не дублирует.
   - evidence: test-run pass · `pnpm vitest run packages/db/src/deal-stage-entry.test.ts` exit 0 · mac - · bda1a27222e601348ffdbf1eb09d08866f096e04
   - evidence: test-run pass · `pnpm vitest run --maxWorkers=3 packages/db/src/deal-stage-entry.test.ts` exit 0 · mac - · 53f7c0afe9af50a6eceb83eead86599292d2974d
+  - evidence: review pass · PR #164 · - - · e0a717168951b0787a3131de7e9df3217c4c174f
 - [ ] Тест условий на embedded PostgreSQL: «Етап — був „Встреча проведена“» — сделки, которые там были, в том числе ушедшие дальше и проигранные; «Увійшов на етап „Встреча проведена“ після 1 листопада» и «— цей тиждень» — по времени входа в поясе проекта.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/stage-history.test.ts` exit 0 · mac - · bda1a27222e601348ffdbf1eb09d08866f096e04
   - evidence: test-run pass · `pnpm vitest run --maxWorkers=3 apps/api/src/filters/stage-history.test.ts` exit 0 · mac - · 53f7c0afe9af50a6eceb83eead86599292d2974d
+  - evidence: review pass · PR #164 · - - · e0a717168951b0787a3131de7e9df3217c4c174f
 - [ ] Тест изоляции: строки `deal_stage_entry` проекта A не видны в контексте B; условие «був» в контексте B не видит истории A.
   - evidence: test-run pass · `pnpm vitest run packages/db/src/project-isolation.test.ts apps/api/src/filters/stage-history.test.ts` exit 0 · mac - · bda1a27222e601348ffdbf1eb09d08866f096e04
   - evidence: test-run pass · `pnpm vitest run --maxWorkers=3 packages/db/src/project-isolation.test.ts apps/api/src/filters/stage-history.test.ts` exit 0 · mac - · 53f7c0afe9af50a6eceb83eead86599292d2974d
+  - evidence: review pass · PR #164 · - - · e0a717168951b0787a3131de7e9df3217c4c174f
 - [ ] Тест красный на мутанте: если триггер не срабатывает при массовой смене этапа, тест триггера падает (проверено один раз, результат в «Результат»).
   - evidence: test-run pass · мутант `after update of title on deal` — `pnpm vitest run apps/api/src/filters/stage-history.test.ts` exit 1; восстановлено — exit 0 · mac - · bda1a27222e601348ffdbf1eb09d08866f096e04
+  - evidence: review pass · PR #164 · - - · e0a717168951b0787a3131de7e9df3217c4c174f
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47341593031 · ci - · e0a717168951b0787a3131de7e9df3217c4c174f
 
 Проверка: линза безопасности (`security`) — RLS новой таблицы.
 
