@@ -1,7 +1,9 @@
 # Перенос фильтров нашего Pipedrive в проекты ALPI и «Франч»: сопоставление, импорт, отчёт
 
 Type: task
-Status: claimed 2026-12-04T13:30Z
+Status: blocked 2026-12-04T14:53Z
+Blocked reason: max-review REJECTED, PR #167: импорт без assertRestrictedRole и без project_id в запросах (с ролью владельца пишет в чужой проект); повторный --apply не сбрасывает team_id и падает на ограничении saved_filter_team. Доработать или смёржить — решение владельца
+Waits: owner
 Branch: crm-filters/09
 Risk: high
 Blocked by: 01, 03, 13, 15, 16, 20
@@ -108,3 +110,7 @@ apps/api/src/pipedrive-filters apps/api/src/cli/pipedrive-filters.test.ts` ко�
   «нет поля».
 
 Пробный прогон владельца на его выгрузке (пункт 7) — не проверено: нужна выгрузка владельца.
+
+- max-review 2026-12-04 (PR #167): MAX-REVIEW: REJECTED — Act on: [high] импорт без `assertRestrictedRole` и без `project_id` в запросах `target.ts:52-97`, `import.ts:97-102, 124-133` (с ролью владельца таблиц пишет в чужой проект; `docs/setup/pipedrive-filters-import.md:91` обещает обратное); [med] повторный `--apply` не сбрасывает `team_id` (`import.ts:124-131`), ограничение `saved_filter_team` откатывает перенос. Полный вердикт с группами Consider и Noted — комментарий PR #167.
+- Решение владельца: доработать (обе правки — по строке-две) или смёржить как есть. Тикет заблокирован до ответа.
+- Долг (Consider): маска `.gitignore` для отчётов `*.import-*.md|json`.
