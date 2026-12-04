@@ -33,3 +33,7 @@ Source: ответ владельца 2026-12-03 о сортировке кан�
 - [ ] Задание CI зелёное на ветке (ссылка на запуск).
 
 ## Результат
+
+- Мутант «убрать `id` из конца `ORDER BY`» (`apps/api/src/deals/board.ts`, `listDealsPage`, строка `.orderBy('deal.id', sort.direction)`), проверен один раз 2026-12-04: `pnpm vitest run apps/api/src/deals/sort.test.ts` — 4 из 5 тестов красные. Тест страниц курсора «равные и пустые значения на многих страницах» упал на `amount:asc: expected [ …(4) ] to deeply equal [ …(9) ]`: страницы по 2 потеряли 5 сделок из 9 с равной суммой. После возврата строки — 5 из 5 зелёные.
+- Хранение выбора канбана — новая таблица `view_setting` (`packages/db/migrations/0045_view_settings.ts`) по образцу `notification_setting`: строка на пользователя в проекте, RLS, составной ключ на участника; маршрут сессии `GET/PUT /v1/view-settings` (`apps/api/src/view-settings/routes.ts`). Варианты и умолчание — `KANBAN_SORT_COLUMNS`, `DEFAULT_KANBAN_SORT` в `packages/shared/src/filters/index.ts`.
+- Умолчание `GET /v1/deals` без `sort` не менялось — `stageChangedAt:desc` (контракт `/v1`); «Створено», новые сверху — умолчание сохранённого выбора канбана, его подставит тикет 19.

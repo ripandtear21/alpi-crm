@@ -770,8 +770,9 @@ describe('списки и фильтры', () => {
         { project: projectA },
       )
       expect(wrong.status).toBe(400)
+      // owner сортируется с тикета crm-filters/24; неизвестная колонка — 400.
       expect(
-        (await admin.api('GET', '/v1/deals?sort=owner:asc', { project: projectA })).status,
+        (await admin.api('GET', '/v1/deals?sort=probability:asc', { project: projectA })).status,
       ).toBe(400)
     })
   })

@@ -502,7 +502,8 @@ describe('список сделок', () => {
     await renderAt('/p/alpi/deals/list', api, undefined, undefined, (r) => {
       router = r
     })
-    await waitFor(async () => expect(await titles()).toEqual(['Виграна', 'Відкрита']))
+    // Обе строки: смена этапа одна, равные — по id по убыванию, как сервер (crm-filters/24).
+    await waitFor(async () => expect(await titles()).toEqual(['Відкрита', 'Виграна']))
     expect(screen.getByRole('button', { name: 'Фільтр: Усі угоди' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: /Незбережений фільтр/ })).toBeNull()
     expect(screen.queryByText('Не вдалося завантажити список. Оновіть сторінку.')).toBeNull()

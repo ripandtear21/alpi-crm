@@ -688,18 +688,18 @@ describe('пользовательские поля в списках и фил�
   })
 
   describe('колонки, сортировка и выгрузка', () => {
-    it('сортировка по пользовательскому полю идёт по страницам курсором; пустые — в начале при возрастании', async () => {
+    it('сортировка по пользовательскому полю идёт по страницам курсором; пустые — в конце при обоих направлениях (тикет crm-filters/24)', async () => {
       const inPipeline = `pipeline=${pipeline}&limit=2`
-      expect(await ids(admin, `${inPipeline}&sort=custom.num:asc`)).toEqual(D(5, 2, 1, 3, 4))
+      expect(await ids(admin, `${inPipeline}&sort=custom.num:asc`)).toEqual(D(2, 1, 3, 4, 5))
       expect(await ids(admin, `${inPipeline}&sort=custom.num:desc`)).toEqual(D(4, 3, 1, 2, 5))
       const byText = await ids(admin, `${inPipeline}&sort=custom.txt:asc`)
-      expect(byText.slice(0, 2).sort()).toEqual(D(4, 5).sort())
-      expect(byText.slice(2)).toEqual(D(1, 2, 3))
+      expect(byText.slice(0, 3)).toEqual(D(1, 2, 3))
+      expect(byText.slice(3).sort()).toEqual(D(4, 5).sort())
       // Один вариант — по порядку вариантов: «Перший» (D1, D3), «Другий» (D2).
       const byOption = await ids(admin, `${inPipeline}&sort=custom.one:asc`)
-      expect(byOption.slice(0, 2).sort()).toEqual(D(4, 5).sort())
-      expect(byOption.slice(2, 4).sort()).toEqual(D(1, 3).sort())
-      expect(byOption[4]).toBe(D(2)[0])
+      expect(byOption.slice(0, 2).sort()).toEqual(D(1, 3).sort())
+      expect(byOption[2]).toBe(D(2)[0])
+      expect(byOption.slice(3).sort()).toEqual(D(4, 5).sort())
       // «Несколько вариантов» не сортируется.
       expect((await api(admin)('GET', `/deals?sort=custom.many:asc`)).status).toBe(400)
     })

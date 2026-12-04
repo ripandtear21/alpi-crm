@@ -872,8 +872,13 @@ export interface KanbanSort {
 export const DEFAULT_KANBAN_SORT: KanbanSort = { column: 'createdAt', direction: 'desc' }
 
 /** Выбор «Сортувати за» из тела запроса `{ column, direction }`; null — не годится. */
-export function parseKanbanSort(_raw: unknown): KanbanSort | null {
-  throw new Error('not implemented')
+export function parseKanbanSort(raw: unknown): KanbanSort | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
+  const { column, direction } = raw as Record<string, unknown>
+  if (direction !== 'asc' && direction !== 'desc') return null
+  const columns: readonly unknown[] = KANBAN_SORT_COLUMNS
+  if (!columns.includes(column)) return null
+  return { column: column as KanbanSortColumn, direction }
 }
 
 /**

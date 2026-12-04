@@ -5,9 +5,12 @@ import {
   type ListSort,
   mentionsField,
   type Page,
+  parseCustomRef,
   parseSort,
+  type SortableColumn,
+  type SortDirection,
 } from '@alpi/shared'
-import { type Expression, type ExpressionBuilder, type SqlBool, sql } from 'kysely'
+import { type Expression, type ExpressionBuilder, type RawBuilder, type SqlBool, sql } from 'kysely'
 import type { ContactsErrorCode } from '../contacts/contacts.ts'
 import { type Ctx, type Outcome, ok, readLimit, refuse, UUID } from '../contacts/http.ts'
 import { bothFilters, readFilterId, savedListFilter, withUnavailable } from '../contacts/list.ts'
@@ -25,10 +28,8 @@ import {
   countRows,
   decodePageCursor,
   encodePageCursor,
-  numericKey,
-  type PagePosition,
+  type SortCast,
   type SortKey,
-  textKey,
   timeKey,
 } from '../filters/page.ts'
 import { loadCardFields } from '../pipelines/card-fields.ts'
@@ -59,10 +60,13 @@ import type { DealContext, DealCurrency, DealStatus, DealsErrorCode } from './st
 //                      сущности — 422 FILTER_TYPE_MISMATCH; с filter= — через «І»; охват роли
 //                      не расширяет. Ответ (выдача, счётчик, итоги, агрегаты) несёт
 //                      unavailableConditions — сколько его условий не применено;
-//   sort=<колонка>:<asc|desc>  сортировка списка (title, amount, createdAt, stageChangedAt,
-//                      nextTask — начало ближайшей задачи, без задач в конце (тикет
-//                      crm-tasks/07), или пользовательское поле `custom.<id|код>`), по
-//                      умолчанию stageChangedAt:desc;
+//   sort=<колонка>:<asc|desc>  сортировка списка и канбана (тикет crm-filters/24): любая
+//                      колонка списка (SORTABLE_COLUMNS.deals), поля «Сортувати за» канбана
+//                      (updatedAt, expectedCloseDate, doneTaskCount, openTaskCount,
+//                      productCount; nextTask — начало ближайшей задачи, тикет crm-tasks/07)
+//                      или пользовательское поле `custom.<id|код>`; по умолчанию
+//                      stageChangedAt:desc. Пустые значения — в конце при обоих направлениях,
+//                      равные — по id (DEAL_SORT_SPECS ниже);
 //   view=kanban        выдача канбана (нужен pipeline): `custom` — только поля карточки канбана
 //                      этой воронки (pipelines/card-fields.ts, тикет crm-fields/07).
 // Условие, сортировка или колонка по пользовательскому полю, которого пользователь не видит
@@ -372,32 +376,173 @@ export type DealSort = ListSort<'deals'>
 /** Порядок канбана: недавно пришедшие на этап сверху. */
 export const DEFAULT_DEAL_SORT: DealSort = { column: 'stageChangedAt', direction: 'desc' }
 
-/** Колонки сортировки списка → столбцы сделки (белый список, имя из запроса в SQL не идёт). */
-// TODO(crm-filters/24): ключи остальных колонок — после раннего ревью.
-const DEAL_SORT_KEYS: Partial<Record<Exclude<DealSort['column'], 'nextTask'>, SortKey>> = {
-  title: textKey('deal.title'),
-  amount: numericKey('deal.amount'),
-  createdAt: timeKey('deal.created_at'),
-  stageChangedAt: timeKey('deal.stage_changed_at'),
+/** Ключ сортировки сделок; `nullable` — значение бывает пустым, пустые — в конце. */
+interface DealSortKey extends SortKey {
+  nullable: boolean
+}
+
+/** Колонка сортировки: тип значения в курсоре, бывает ли пустой, и ключ для запроса `ctx`. */
+interface DealSortSpec {
+  cast: SortCast
+  nullable: boolean
+  key: (ctx: DealContext) => Pick<SortKey, 'order' | 'text'>
+}
+
+const timeSpec = (column: string, nullable = false): DealSortSpec => ({
+  cast: 'timestamptz',
+  nullable,
+  key: () => timeKey(column),
+})
+const textSpec = (order: RawBuilder<unknown>, nullable = false): DealSortSpec => ({
+  cast: 'text',
+  nullable,
+  key: () => ({ order, text: sql<string>`${order}` }),
+})
+const numberSpec = (order: RawBuilder<unknown>): DealSortSpec => ({
+  cast: 'numeric',
+  nullable: false,
+  key: () => ({ order, text: sql<string>`${order}::text` }),
+})
+/** Число задач сделки строки `deal` (не в корзине) с условием `done`. */
+const taskCount = (done: RawBuilder<unknown>) =>
+  sql`(select count(*) from task t where t.project_id = deal.project_id and t.deal_id = deal.id
+    and t.deleted_at is null and ${done})::numeric`
+
+/**
+ * Колонки сортировки сделок → выражения (белый список, имя из запроса в SQL не идёт). Имя
+ * ответственного, организации, воронки, причины — по связанной строке; этап — по порядку
+ * воронки, затем этапа в ней; статус — открыта, выиграна, проиграна; задачи — не в корзине,
+ * все, а не только видимые (как метка следующей задачи); товары — строки товаров сделки.
+ */
+const DEAL_SORT_SPECS: Record<Exclude<SortableColumn<'deals'>, 'nextTask'>, DealSortSpec> = {
+  title: textSpec(sql.ref('deal.title')),
+  pipeline: textSpec(sql`(select p.name from pipeline p where p.id = deal.pipeline_id)`),
+  stage: numberSpec(sql`(select p.position::numeric * 100000 + s.position from stage s
+    join pipeline p on p.id = s.pipeline_id where s.id = deal.stage_id)`),
+  status: numberSpec(
+    sql`(case deal.status when 'open' then 0 when 'won' then 1 else 2 end)::numeric`,
+  ),
+  amount: numberSpec(sql.ref('deal.amount')),
+  currency: textSpec(sql.ref('deal.currency')),
+  owner: textSpec(sql`(select u.name from "user" u where u.id = deal.owner_id)`, true),
+  // Имя основного контакта — только в охвате контактов смотрящего: иначе порядок выдал бы имя,
+  // которого нет в ответе (contactName: null). Такие сделки — как пустые.
+  contact: {
+    cast: 'text',
+    nullable: true,
+    key: (ctx) => {
+      const name = ctx.db
+        .selectFrom('contact')
+        .select(
+          sql<string>`concat_ws(' ', contact.first_name, nullif(contact.last_name, ''))`.as('name'),
+        )
+        .where(sql<SqlBool>`contact.id = deal.primary_contact_id`)
+        .where((eb) => contactScopePredicate(eb, ctx.permissions.scopes.contacts.read, ctx.viewer))
+      const order = sql`(${name})`
+      return { order, text: sql<string>`${order}` }
+    },
+  },
+  // Организация в корзине — без имени, как в ответе.
+  organization: textSpec(
+    sql`(select o.name from organization o
+      where o.id = deal.organization_id and o.deleted_at is null)`,
+    true,
+  ),
+  createdAt: timeSpec('deal.created_at'),
+  stageChangedAt: timeSpec('deal.stage_changed_at'),
+  wonAt: timeSpec('deal.won_at', true),
+  lostAt: timeSpec('deal.lost_at', true),
+  lostReason: textSpec(
+    sql`(select r.name from lost_reason r where r.id = deal.lost_reason_id)`,
+    true,
+  ),
+  archivedAt: timeSpec('deal.archived_at', true),
+  updatedAt: timeSpec('deal.updated_at'),
+  // Дата без пояса — как время без пояса (полночь): курсор того же вида, что у nextTask.
+  expectedCloseDate: {
+    cast: 'timestamp',
+    nullable: true,
+    key: () => ({
+      order: sql`cast(deal.expected_close_date as timestamp)`,
+      text: sql<string>`to_char(deal.expected_close_date, 'YYYY-MM-DD"T"00:00:00.000000')`,
+    }),
+  },
+  doneTaskCount: numberSpec(taskCount(sql`t.done_at is not null`)),
+  openTaskCount: numberSpec(taskCount(sql`t.done_at is null`)),
+  productCount: numberSpec(
+    sql`(select count(*) from deal_product dp
+      where dp.project_id = deal.project_id and dp.deal_id = deal.id)::numeric`,
+  ),
+}
+
+/**
+ * Пользовательское поле сделки: пустое значение — в конце при обоих направлениях. Общий ключ
+ * (filters/custom.ts) ставит на место пустого -Infinity или '' — здесь они снова пустые.
+ * Контакты и организации сортируются по общему ключу, как прежде.
+ */
+function customEmptyLast(key: SortKey): DealSortKey {
+  const empty = key.cast === 'float8' ? sql`cast('-Infinity' as double precision)` : sql`''`
+  const order = sql`nullif(${key.order}, ${empty})`
+  const text = key.cast === 'float8' ? sql<string>`${order}::text` : sql<string>`${order}`
+  return { order, text, cast: key.cast, nullable: true }
 }
 
 const sortName = (sort: DealSort) => `${sort.column}:${sort.direction}`
 const isDefaultSort = (sort: DealSort) => sortName(sort) === sortName(DEFAULT_DEAL_SORT)
+const specOf = (column: string) => DEAL_SORT_SPECS[column as keyof typeof DEAL_SORT_SPECS]
 
-/** Ключ сортировки: системная колонка или пользовательское поле из каталога `custom`. */
-function dealSortKey(sort: DealSort, custom: readonly CatalogField[] = []): SortKey {
-  // Ключ «Наступна задача» зависит от направления: сделки без задач — в конце при обоих.
-  if (sort.column === 'nextTask') return nextTaskSortKey(sort.direction)
-  return listSortKey(sort.column, DEAL_SORT_KEYS as Record<string, SortKey>, 'deal', custom)
+/** Тип значения в курсоре и «бывает пустым» — без запроса (разбор курсора). */
+function dealSortShape(
+  sort: DealSort,
+  custom: readonly CatalogField[],
+): Pick<DealSortKey, 'cast' | 'nullable'> {
+  if (sort.column === 'nextTask') return { cast: 'timestamp', nullable: false }
+  if (parseCustomRef(sort.column)) {
+    return { cast: listSortKey(sort.column, {}, 'deal', custom).cast, nullable: true }
+  }
+  const { cast, nullable } = specOf(sort.column)
+  return { cast, nullable }
 }
 
-/** Позиция в выдаче: значение колонки сортировки и id сделки. */
-export type Cursor = PagePosition
+/** Ключ сортировки: системная колонка или пользовательское поле из каталога `custom`. */
+function dealSortKey(
+  sort: DealSort,
+  ctx: DealContext,
+  custom: readonly CatalogField[] = [],
+): DealSortKey {
+  // Ключ «Наступна задача» зависит от направления: сделки без задач — в конце при обоих.
+  if (sort.column === 'nextTask') return { ...nextTaskSortKey(sort.direction), nullable: false }
+  if (parseCustomRef(sort.column)) {
+    return customEmptyLast(listSortKey(sort.column, {}, 'deal', custom))
+  }
+  const spec = specOf(sort.column)
+  return { ...spec.key(ctx), cast: spec.cast, nullable: spec.nullable }
+}
+
+/** Позиция в выдаче: значение колонки сортировки (null — пустое) и id сделки. */
+export interface Cursor {
+  v: string | null
+  id: string
+}
+
+/** Курсор строки с пустым значением: `{ s, v: null, id }`; не тот — undefined. */
+function decodeEmptyPosition(raw: string, sort: string): Cursor | undefined {
+  let value: unknown
+  try {
+    value = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8'))
+  } catch {
+    return undefined
+  }
+  if (typeof value !== 'object' || value === null) return undefined
+  const { s, v, id } = value as Record<string, unknown>
+  if (s !== sort || v !== null || typeof id !== 'string' || !UUID.test(id)) return undefined
+  return { v: null, id: id.toLowerCase() }
+}
 
 /**
  * Курсор из строки запроса для сортировки `sort`; не тот формат — undefined (ответ 400, а не
  * ошибка базы). У порядка канбана курсор прежний (тикет 11): `{ t, id }` — время смены этапа
- * до микросекунд и id последней сделки.
+ * до микросекунд и id последней сделки. У колонок с пустыми значениями позиция бывает пустой.
  */
 export function decodeCursor(
   raw: string,
@@ -405,7 +550,11 @@ export function decodeCursor(
   custom: readonly CatalogField[] = [],
 ): Cursor | undefined {
   if (!isDefaultSort(sort)) {
-    return decodePageCursor(raw, sortName(sort), dealSortKey(sort, custom).cast)
+    const shape = dealSortShape(sort, custom)
+    return (
+      decodePageCursor(raw, sortName(sort), shape.cast) ??
+      (shape.nullable ? decodeEmptyPosition(raw, sortName(sort)) : undefined)
+    )
   }
   let value: unknown
   try {
@@ -425,9 +574,27 @@ export function decodeCursor(
 }
 
 function encodeCursor(sort: DealSort, position: Cursor): string {
-  return isDefaultSort(sort)
-    ? Buffer.from(JSON.stringify({ t: position.v, id: position.id })).toString('base64url')
-    : encodePageCursor(sortName(sort), position)
+  if (isDefaultSort(sort)) {
+    return Buffer.from(JSON.stringify({ t: position.v, id: position.id })).toString('base64url')
+  }
+  if (position.v === null) {
+    const empty = { s: sortName(sort), v: null, id: position.id }
+    return Buffer.from(JSON.stringify(empty)).toString('base64url')
+  }
+  return encodePageCursor(sortName(sort), { v: position.v, id: position.id })
+}
+
+/**
+ * «Строка после позиции» в порядке (ключ, пустые в конце; id) по `direction`: после непустого
+ * значения — дальше по ключу или любое пустое; после пустого — только пустые с id дальше.
+ */
+function afterCursor(key: DealSortKey, direction: SortDirection, cursor: Cursor) {
+  if (cursor.v === null) {
+    const cmp = direction === 'desc' ? sql`<` : sql`>`
+    return sql<SqlBool>`(${key.order} is null and deal.id ${cmp} cast(${cursor.id} as uuid))`
+  }
+  const after = afterPosition(key, direction, 'deal.id', { v: cursor.v, id: cursor.id })
+  return key.nullable ? sql<SqlBool>`(${key.order} is null or ${after})` : after
 }
 
 // ---- Выдача ---------------------------------------------------------------------------------
@@ -457,7 +624,7 @@ export async function listDealsPage(
     customCodes?: readonly string[]
   },
 ): Promise<DealsPage> {
-  const key = dealSortKey(sort, filters.custom)
+  const key = dealSortKey(sort, ctx, filters.custom)
   // Один момент запроса на отметку «застоялась» и метку следующей задачи.
   const now = new Date()
   let query = ctx.db
@@ -486,11 +653,16 @@ export async function listDealsPage(
     .select(dealRottenSinceSql(now, filters.timezone).as('rotten_since'))
     .select(key.text.as('sort_value'))
     .where((eb) => dealsWhere(eb, ctx, filters, extra))
-    .orderBy(key.order, sort.direction)
+    // Пустые — в конце при обоих направлениях. У непустых колонок — без NULLS LAST: порядок
+    // канбана (stage_changed_at desc, id desc) идёт по индексу.
+    .orderBy(
+      key.nullable ? sql`${key.order} ${sql.raw(sort.direction)} nulls last` : key.order,
+      key.nullable ? undefined : sort.direction,
+    )
     .orderBy('deal.id', sort.direction)
     // Одна лишняя строка — узнать, есть ли следующая страница.
     .limit(limit + 1)
-  if (cursor) query = query.where(afterPosition(key, sort.direction, 'deal.id', cursor))
+  if (cursor) query = query.where(afterCursor(key, sort.direction, cursor))
   const rows = await query.execute()
   const page = rows.slice(0, limit)
   const last = page.at(-1)

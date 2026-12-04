@@ -1,6 +1,7 @@
-import type { KanbanSort } from '@alpi/shared'
+import { DEFAULT_KANBAN_SORT, type KanbanSort, parseKanbanSort } from '@alpi/shared'
 import { Hono } from 'hono'
-import type { Ctx, Outcome } from '../contacts/http.ts'
+import { sql } from 'kysely'
+import { type Ctx, fail, type Outcome, ok, readBody, refuse } from '../contacts/http.ts'
 import type { PermissionsEnv } from '../middleware/permissions.ts'
 
 // Настройки вида пользователя в проекте (тикет crm-filters/24): `/v1/view-settings` (снаружи —
@@ -30,20 +31,70 @@ export interface ViewSettings {
 
 type Result<T> = Outcome<T, ViewSettingsErrorCode>
 
-async function readSettings(_c: Ctx): Promise<ViewSettings> {
-  throw new Error('not implemented')
+const invalid = (path: string) => refuse(400, 'INVALID_VIEW_SETTING', { path })
+
+/** Пользователь сессии: ключ API сюда не доходит (маршруты без apiKeyRoute). */
+function userOf(c: Ctx): string {
+  const actor = c.get('actor')
+  if (actor.type !== 'user') throw new Error('настройки вида — только по сессии пользователя')
+  return actor.userId
 }
 
-async function saveSettings(_c: Ctx): Promise<Result<ViewSettings>> {
-  throw new Error('not implemented')
+/** Строка базы → настройки; значение, которое API больше не знает, — как строки нет. */
+function settingsOf(
+  row: { deal_kanban_sort_column: string; deal_kanban_sort_direction: string } | undefined,
+): ViewSettings {
+  const sort =
+    row === undefined
+      ? null
+      : parseKanbanSort({
+          column: row.deal_kanban_sort_column,
+          direction: row.deal_kanban_sort_direction,
+        })
+  return { dealKanbanSort: sort ?? DEFAULT_KANBAN_SORT }
 }
+
+async function readSettings(c: Ctx): Promise<ViewSettings> {
+  const row = await c
+    .get('db')
+    .selectFrom('view_setting')
+    .select(['deal_kanban_sort_column', 'deal_kanban_sort_direction'])
+    .where('project_id', '=', c.get('projectId'))
+    .where('user_id', '=', userOf(c))
+    .executeTakeFirst()
+  return settingsOf(row)
+}
+
+async function saveSettings(c: Ctx): Promise<Result<ViewSettings>> {
+  const sort = parseKanbanSort((await readBody(c))?.dealKanbanSort)
+  if (!sort) return invalid('dealKanbanSort')
+  const row = await c
+    .get('db')
+    .insertInto('view_setting')
+    .values({
+      project_id: c.get('projectId'),
+      user_id: userOf(c),
+      deal_kanban_sort_column: sort.column,
+      deal_kanban_sort_direction: sort.direction,
+    })
+    .onConflict((oc) =>
+      oc.columns(['project_id', 'user_id']).doUpdateSet((eb) => ({
+        deal_kanban_sort_column: eb.ref('excluded.deal_kanban_sort_column'),
+        deal_kanban_sort_direction: eb.ref('excluded.deal_kanban_sort_direction'),
+        updated_at: sql`now()`,
+      })),
+    )
+    .returning(['deal_kanban_sort_column', 'deal_kanban_sort_direction'])
+    .executeTakeFirstOrThrow()
+  return ok(settingsOf(row))
+}
+
+const respond = <T>(c: Ctx, outcome: Result<T>) =>
+  outcome.ok ? c.json(outcome.value as object) : fail(c, outcome)
 
 /** Маршруты настроек вида: `/v1/view-settings`, только по сессии. */
 export function viewSettingsRoutes() {
   return new Hono<PermissionsEnv>()
     .get('/', async (c) => c.json(await readSettings(c)))
-    .put('/', async (c) => {
-      const outcome = await saveSettings(c)
-      return outcome.ok ? c.json(outcome.value) : c.json({}, 500)
-    })
+    .put('/', async (c) => respond(c, await saveSettings(c)))
 }

@@ -501,7 +501,8 @@ describe('сортировка сделок (тикет crm-filters/24)', () => 
       .where('project_id', '=', projectId)
       .where('user_id', '=', viewer.id)
       .execute()
-    // Свой контакт у зрителя — только у сделки D4 (он его создал).
+    // Свои контакты зрителя (contacts/scope.ts): контакт D4 — он его создал; контакты D2 и D5 —
+    // их сделки в общей очереди (без ответственного). Остальные — вне охвата.
     const d4 = deals[4] ?? ''
     const { primary_contact_id } = await h.owner
       .selectFrom('deal')
@@ -513,7 +514,12 @@ describe('сортировка сделок (тикет crm-filters/24)', () => 
       .set({ created_by: viewer.id })
       .where('id', '=', primary_contact_id)
       .execute()
-    const visible = new Map(deals.map((id) => [id, id === d4 ? 'Галина Вигаданий' : null]))
+    const own = new Map([
+      [deals[2], 'Богдан Вигаданий'],
+      [d4, 'Галина Вигаданий'],
+      [deals[5], 'Дмитро Вигаданий'],
+    ])
+    const visible = new Map(deals.map((id) => [id, own.get(id) ?? null]))
     for (const direction of ['asc', 'desc'] as const) {
       expect(await allPages(viewer, `sort=contact:${direction}`), direction).toEqual(
         expectedOrder(visible, direction),

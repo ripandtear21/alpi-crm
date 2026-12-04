@@ -264,7 +264,8 @@ const ListQuerySchema = PageQuerySchema.extend({
       'id сохранённого фильтра сделок (`GET /v1/filters?type=deals`). Фильтр, не видимый ключу (личный или командный фильтр пользователя, фильтр другого ключа или проекта), — 404 FILTER_NOT_FOUND; фильтр контактов, организаций или задач — 422 FILTER_TYPE_MISMATCH. Вместе с `filter` — оба условия через «и». Охват роли ключа действует всегда: фильтр его не расширяет. Условие с me у ключа — 400; условие по полю, скрытому от роли ключа, не применяется — его число в `unavailableConditions` ответа',
   }),
   sort: z.string().optional().openapi({
-    description: '`поле:asc|desc`, например `createdAt:desc` (по умолчанию)',
+    description:
+      '`поле:asc|desc`, по умолчанию `stageChangedAt:desc`. Поля: title, pipeline, stage, status, amount, currency, owner (имя ответственного), contact (имя основного контакта), organization, createdAt, updatedAt, stageChangedAt, wonAt, lostAt, lostReason, archivedAt, expectedCloseDate, nextTask (начало ближайшей задачи), doneTaskCount, openTaskCount, productCount, пользовательское поле `custom.<код>` (кроме «несколько вариантов»). Пустые значения — в конце при обоих направлениях, равные — по id; `next_cursor` действует только с той же сортировкой',
   }),
 })
 
