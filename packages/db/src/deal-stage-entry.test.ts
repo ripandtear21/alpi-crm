@@ -270,7 +270,8 @@ describe('история этапов сделки (0043_deal_stage_entry)', () 
     expect(rows).toEqual([
       {
         name: 'deal_stage_entry_deal_fkey',
-        definition: 'FOREIGN KEY (project_id, deal_id) REFERENCES deal(project_id, id) ON DELETE CASCADE',
+        definition:
+          'FOREIGN KEY (project_id, deal_id) REFERENCES deal(project_id, id) ON DELETE CASCADE',
       },
       {
         name: 'deal_stage_entry_project_id_fkey',
