@@ -9,7 +9,7 @@ Source: решение владельца 2026-12-04 (эпик crm-integrations-
 ## Что сделать
 
 1. `GET /v1/deals` (`apps/api/src/deals/board.ts`, сборка строк — около 500-590; `ListQuerySchema` — `apps/api/src/deals/openapi.ts:245`): параметр `include=contact`. У каждой строки — поле `contact`: `{ id, name, phones: [{ phone, isPrimary }], emails: [{ email, isPrimary }] }` основного контакта; основной телефон и email — первыми.
-2. `contact: null`, если контакт вне охвата чтения контактов или у роли нет «контакты: смотреть» — то же правило, что у `contactName` (`board.ts`, около 511-525).
+2. `contact: null`, если у роли нет права «контакты: смотреть» — проверять `can(contacts, view)` явно, до запроса телефонов, — или контакт вне охвата чтения контактов. Сейчас `contactName` (`board.ts:511-525`) прячется только по охвату и права не проверяет; поле `contact` требует обоих условий, `contactName` этот тикет не меняет.
 3. Телефоны и email — двумя запросами на страницу (`contact_phone`, `contact_email` по списку id), без запроса на каждую строку.
 4. Без `include` ответ прежний. Неизвестное значение — `400 INVALID_INPUT` с `path`. Выдача канбана (`view=kanban`) и `GET /v1/deals/count` поле не получают.
 
