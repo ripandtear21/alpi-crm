@@ -2,7 +2,7 @@ import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { type CustomFilterField, type FieldType, parseFilter } from '@alpi/shared'
-import { sql } from 'kysely'
+import { type SqlBool, sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { runSeed, type SeedDeps } from '../cli/seed.ts'
 import { type ApiHarness, ORIGIN, startApiHarness } from '../testing/api-harness.ts'
@@ -77,7 +77,7 @@ describe('фильтры pnpm seed', () => {
       .selectFrom('saved_filter as f')
       .innerJoin('external_link as l', (join) =>
         join
-          .on(sql`l.entity_id = f.id::text`)
+          .on(sql<SqlBool>`l.entity_id = f.id::text`)
           .on('l.entity_type', '=', 'saved_filter')
           .on('l.source', '=', SEED_SOURCE),
       )
