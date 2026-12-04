@@ -26,6 +26,10 @@ import type { PlannedFieldValue, ProjectPlan } from './plan.ts'
 // Задачи (тикет crm-tasks/12) пишет tasks-store.ts, помечены так же. --reset удаляет только
 // помеченные; сделка, контакт и организация seed, к которым руками поставили задачу, остаются,
 // как с заметкой: иначе каскад унёс бы ручную задачу (сделка) или её привязку (контакт).
+//
+// Фильтры (тикет crm-filters/10) пишет filters-store.ts, помечены так же. --reset удаляет
+// помеченные фильтры, «Обране» и закреплённые и снимает помеченные сроки неактивности этапов,
+// если их не меняли; стартовые фильтры проекта (builtin_key) и созданное людьми остаются.
 
 export const SEED_SOURCE = 'seed'
 
@@ -57,6 +61,12 @@ type SeedTable =
   | 'change_log'
   // Задачи эпика crm-tasks (тикет crm-tasks/12).
   | 'task'
+  // Фильтры эпика crm-filters (тикет crm-filters/10): сохранённые фильтры, «Обране»,
+  // закреплённые и сроки неактивности этапов (пометка этапа — срок, который поставил seed).
+  | 'saved_filter'
+  | 'filter_favorite'
+  | 'filter_pin'
+  | 'stage'
 
 /** Помеченные записи, которые --reset удаляет сам (остальное уходит с проектом). */
 const RESET_TABLES = [
@@ -622,7 +632,7 @@ export interface ResetOutcome {
   deletedProjects: string[]
   /** Проекты, где удалены только записи seed: в них есть записи, созданные руками. */
   keptProjects: string[]
-  deleted: Record<'products' | 'organizations' | 'contacts' | 'deals' | 'tasks', number>
+  deleted: Record<'products' | 'organizations' | 'contacts' | 'deals' | 'tasks' | 'filters', number>
   /** Записи seed, оставленные потому, что на них ссылаются записи, созданные руками. */
   kept: Record<'deal' | 'contact' | 'organization' | 'product', number>
 }
@@ -644,7 +654,7 @@ export async function resetProjects(serviceDb: Db): Promise<ResetOutcome> {
   const outcome: ResetOutcome = {
     deletedProjects: [],
     keptProjects: [],
-    deleted: { products: 0, organizations: 0, contacts: 0, deals: 0, tasks: 0 },
+    deleted: { products: 0, organizations: 0, contacts: 0, deals: 0, tasks: 0, filters: 0 },
     kept: { deal: 0, contact: 0, organization: 0, product: 0 },
   }
   for (const project of projects) {
@@ -688,6 +698,35 @@ export async function resetProjects(serviceDb: Db): Promise<ResetOutcome> {
       const tasks = await sql<{ id: string }>`
         delete from task t where t.project_id = ${pid} and ${marked('task', 't.id')}
         returning t.id
+      `.execute(db)
+
+      // Фильтры seed (тикет crm-filters/10): закреплённые и «Обране» seed, затем фильтры — до
+      // ключей API (фильтр ключа держал бы ключ). «Обране» и закреплённые, которые люди отметили
+      // на фильтрах seed, уходят каскадом вместе с фильтром. Стартовые (builtin_key) не трогаются.
+      // Срок неактивности этапа снимается, только если он всё ещё тот, что поставил seed (ключ
+      // ссылки `rotting:<дней>:…`): изменённый руками остаётся.
+      await sql`
+        delete from filter_pin p where p.project_id = ${pid} and ${marked('filter_pin', 'p.id')}
+      `.execute(db)
+      await sql`
+        delete from filter_favorite f
+        where f.project_id = ${pid} and ${marked('filter_favorite', 'f.id')}
+      `.execute(db)
+      const filters = await sql<{ id: string }>`
+        delete from saved_filter f
+        where f.project_id = ${pid} and f.builtin_key is null and ${marked('saved_filter', 'f.id')}
+        returning f.id
+      `.execute(db)
+      await sql`
+        update stage s set rotting_days = null
+        from external_link l
+        where l.project_id = ${pid} and l.source = ${SEED_SOURCE} and l.entity_type = 'stage'
+          and l.entity_id = s.id::text and s.project_id = ${pid}
+          and s.rotting_days = split_part(l.external_id, ':', 2)::int
+      `.execute(db)
+      await sql`
+        delete from external_link
+        where project_id = ${pid} and source = ${SEED_SOURCE} and entity_type = 'stage'
       `.execute(db)
 
       // Операции seed (тикет crm-history/08) — до сделок: заметки тестового ключа держали бы
@@ -794,6 +833,9 @@ export async function resetProjects(serviceDb: Db): Promise<ResetOutcome> {
         'history_operation',
         'change_log',
         'task',
+        'saved_filter',
+        'filter_favorite',
+        'filter_pin',
       ] as const) {
         await sql`
           delete from external_link l
@@ -806,6 +848,7 @@ export async function resetProjects(serviceDb: Db): Promise<ResetOutcome> {
       outcome.deleted.organizations += organizations.rows.length
       outcome.deleted.products += products.rows.length
       outcome.deleted.tasks += tasks.rows.length
+      outcome.deleted.filters += filters.rows.length
       for (const table of ['deal', 'contact', 'organization', 'product'] as const) {
         const { rows } = await sql<{ n: number }>`
           select count(*)::int as n from external_link l
@@ -941,6 +984,7 @@ async function deleteSeedApiKeys(db: Trx, pid: string, keys: string[]): Promise<
 /**
  * Есть ли в проекте записи, созданные не командой seed: сделки, контакты, организации, товары,
  * заметки, файлы, массовые операции, источники регистраций, задачи (после удаления задач seed —
+ * только ручные), фильтры кроме стартовых, «Обране» и закреплённые (после удаления их seed —
  * только ручные), типы задач не из стартового набора; участники проекта, команды, строки товаров и участники
  * сделок без пометки seed; свои роли, воронки и пользовательские поля
  * не из стартовой настройки. Сам проект seed помечен ссылкой только тогда, когда его создал seed.
@@ -976,6 +1020,9 @@ async function hasHandMadeData(db: Trx, pid: string): Promise<boolean> {
       or exists (select 1 from bulk_job where project_id = ${pid})
       or exists (select 1 from intake_source where project_id = ${pid})
       or exists (select 1 from task where project_id = ${pid})
+      or exists (select 1 from saved_filter where project_id = ${pid} and builtin_key is null)
+      or exists (select 1 from filter_favorite where project_id = ${pid})
+      or exists (select 1 from filter_pin where project_id = ${pid})
       or exists (
         select 1 from task_type
         where project_id = ${pid} and not (name = any(${starterTypeNames}::text[]))

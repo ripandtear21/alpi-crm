@@ -1,7 +1,8 @@
 # Правдоподобные фильтры, «Обране», закреплённые и застоявшиеся сделки в pnpm seed
 
 Type: task
-Status: open
+Status: claimed 2026-12-04T17:07Z
+Branch: crm-filters/10
 Blocked by: 01, 03, 06, 14, 15, 16, 17
 Source: .scratch/crm-filters/spec.md («Seed»); .scratch/crm-build/map.md (Notes: в каждом эпике — заполнение локальной базы правдоподобными данными); .scratch/crm-tasks/issues/12-seed-tasks.md (образец); ответы владельца на вопросы спецификации 2026-12-03 (2 — срок неактивности этапа, 5 — закреплённые, 6 — фильтры задач)
 

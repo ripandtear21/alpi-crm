@@ -1,5 +1,6 @@
 import { type FieldPreset, PROJECT_PRESETS, type PresetKey } from '@alpi/db'
 import type { ProductCurrency } from '@alpi/shared'
+import { addFilters, emptyFilters, type FiltersPlan } from './filters-plan.ts'
 import {
   addHistory,
   alpiHistory,
@@ -45,7 +46,11 @@ import { addTasks, emptyTasks, type TasksPlan } from './tasks-plan.ts'
 //
 // Задачи эпика crm-tasks (тикет crm-tasks/12) — у сделок, контактов и организаций, у менеджера
 // seed.manager02@example.com — задача через 20 минут и неделя календаря — строит tasks-plan.ts
-// своим генератором последними.
+// своим генератором.
+//
+// Сохранённые фильтры эпика crm-filters (тикет crm-filters/10) — фильтры всех видимостей,
+// фильтр ключа API, фильтры задач, «Обране», закреплённые и сроки неактивности этапов — строит
+// filters-plan.ts последними, без генератора.
 
 /** Зерно по умолчанию: менять — значит получить других людей при следующем запуске. */
 export const DEFAULT_SEED = 20261123
@@ -145,6 +150,7 @@ export interface ProjectPlan {
   intake: IntakePlan
   history: HistoryPlan
   tasks: TasksPlan
+  filters: FiltersPlan
 }
 
 export interface SeedPlan {
@@ -247,6 +253,11 @@ export function buildSeedPlan(options: PlanOptions = {}): SeedPlan {
   const tasksRandom = createRandom((options.seed ?? DEFAULT_SEED) + TASKS_SEED_OFFSET)
   addTasks(alpi, tasksRandom, { now, focusUserKey: 'manager-02' })
   addTasks(franch, tasksRandom, { now, focusUserKey: null })
+
+  // Фильтры, «Обране», закреплённые и сроки неактивности этапов (тикет crm-filters/10) — без
+  // генератора, последними: сроки выбираются по датам сделок плана.
+  addFilters(alpi, { adminKey, now })
+  addFilters(franch, { adminKey, now })
 
   return { users, adminKey, projects: [alpi, franch] }
 }
@@ -490,6 +501,7 @@ function alpiPlan(
     intake: emptyIntake(),
     history: emptyHistory(),
     tasks: emptyTasks(),
+    filters: emptyFilters(),
   }
 }
 
@@ -695,5 +707,6 @@ function franchPlan(
     intake: emptyIntake(),
     history: emptyHistory(),
     tasks: emptyTasks(),
+    filters: emptyFilters(),
   }
 }
