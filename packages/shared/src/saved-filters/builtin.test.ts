@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { mentionsField, parseFilter } from '../filters/index.ts'
-import { BUILTIN_FILTER_KEYS, BUILTIN_FILTERS, builtinFilterName } from './index.ts'
+import { BUILTIN_FILTER_KEYS, BUILTIN_FILTERS } from './index.ts'
 
-// Константы встроенных фильтров (тикет crm-filters/06): по одному на каждый ключ, условия проходят
+// Константы стартовых фильтров (тикеты crm-filters/06, 29): по одному на каждый ключ, условия проходят
 // проверку языка фильтров без изменений, по владельцу не фильтруют.
 
-describe('встроенные фильтры', () => {
+describe('стартовые фильтры', () => {
   it('по одному на каждый ключ BUILTIN_FILTER_KEYS, в том же порядке, все — сделок', () => {
     expect(BUILTIN_FILTERS.map((f) => f.key)).toEqual([...BUILTIN_FILTER_KEYS])
     for (const filter of BUILTIN_FILTERS) expect(filter.type).toBe('deals')
@@ -34,18 +34,12 @@ describe('встроенные фильтры', () => {
     })
   })
 
-  it('название на языке интерфейса', () => {
-    expect(BUILTIN_FILTER_KEYS.map((key) => builtinFilterName(key, 'uk'))).toEqual([
+  it('название одно — украинское, без перевода (тикет 29)', () => {
+    expect(BUILTIN_FILTERS.map((f) => f.name)).toEqual([
       'Усі відкриті без задач',
       'Усі програні',
       'Застояні',
       'Старші трьох місяців',
-    ])
-    expect(BUILTIN_FILTER_KEYS.map((key) => builtinFilterName(key, 'ru'))).toEqual([
-      'Все открытые без задач',
-      'Все проигранные',
-      'Застоявшиеся',
-      'Старше трёх месяцев',
     ])
   })
 })

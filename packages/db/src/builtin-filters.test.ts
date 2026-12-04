@@ -129,8 +129,9 @@ describe('встроенные фильтры (0042_builtin_filters)', () => {
     const before = await ids(existingId)
     const down = await createMigrator(db).migrateTo(BEFORE)
     expect(down.error).toBeUndefined()
-    // Вместе с 0042 откатывается и следующая за ней 0043_deal_stage_entry.
+    // Вместе с 0042 откатываются и следующие за ней 0043_deal_stage_entry и 0044_starter_filters.
     expect(down.results?.map((r) => [r.migrationName, r.direction])).toEqual([
+      ['0044_starter_filters', 'Down'],
       ['0043_deal_stage_entry', 'Down'],
       [MIGRATION, 'Down'],
     ])
@@ -148,6 +149,7 @@ describe('встроенные фильтры (0042_builtin_filters)', () => {
     expect(again.map((r) => [r.migrationName, r.status])).toEqual([
       [MIGRATION, 'Success'],
       ['0043_deal_stage_entry', 'Success'],
+      ['0044_starter_filters', 'Success'],
     ])
     expect(await builtins(between.id)).toEqual(shaped)
     expect(await builtins(existingId)).toEqual(shaped)
@@ -158,5 +160,86 @@ describe('встроенные фильтры (0042_builtin_filters)', () => {
 
     // Триггер снова на месте.
     expect(await builtins((await newProject()).id)).toEqual(shaped)
+  })
+
+  // Стартовые фильтры (тикет crm-filters/29, миграция 0044_starter_filters): обычные общие
+  // фильтры проекта — удалённый не возвращается, у стартового может появиться автор.
+
+  it('удалённый стартовый фильтр не возвращается: ни повтор миграций, ни создание другого проекта', async () => {
+    const project = await newProject()
+    await db
+      .deleteFrom('saved_filter')
+      .where('project_id', '=', project.id)
+      .where('builtin_key', '=', 'stale')
+      .execute()
+    const left = shaped.filter((row) => row.builtin_key !== 'stale')
+
+    expect(await migrateToLatest(db)).toEqual([])
+    expect(await builtins((await newProject()).id)).toEqual(shaped)
+    const down = await createMigrator(db).migrateTo('0043_deal_stage_entry')
+    expect(down.results?.map((r) => [r.migrationName, r.direction])).toEqual([
+      ['0044_starter_filters', 'Down'],
+    ])
+    const again = await migrateToLatest(db)
+    expect(again.map((r) => [r.migrationName, r.status])).toEqual([
+      ['0044_starter_filters', 'Success'],
+    ])
+    expect(await builtins(project.id)).toEqual(left)
+  })
+
+  it('стартовый получает автора и любую видимость; без автора — только «проект»', async () => {
+    const project = await newProject()
+    const lost = () =>
+      db
+        .updateTable('saved_filter')
+        .where('project_id', '=', project.id)
+        .where('builtin_key', '=', 'lost')
+    await expect(lost().set({ visibility: 'personal' }).execute()).rejects.toThrow(
+      /saved_filter_authorless_project/,
+    )
+    await lost().set({ visibility: 'personal', owner_id: 'system-owner' }).execute()
+    const rows = await builtins(project.id)
+    expect(rows.find((row) => row.builtin_key === 'lost')).toMatchObject({
+      visibility: 'personal',
+      owner_id: 'system-owner',
+    })
+  })
+
+  it('откат 0044: стартовый с автором становится обычным фильтром автора, без автора — остаётся', async () => {
+    const project = await newProject()
+    await db
+      .updateTable('saved_filter')
+      .set({ visibility: 'personal', owner_id: 'system-owner' })
+      .where('project_id', '=', project.id)
+      .where('builtin_key', '=', 'lost')
+      .execute()
+    const down = await createMigrator(db).migrateTo('0043_deal_stage_entry')
+    expect(down.error).toBeUndefined()
+    const rows = await db
+      .selectFrom('saved_filter')
+      .select(['name', 'builtin_key', 'owner_id', 'visibility'])
+      .where('project_id', '=', project.id)
+      .orderBy('builtin_key')
+      .execute()
+    expect(rows).toEqual([
+      {
+        name: 'Старші трьох місяців',
+        builtin_key: 'older_than_3_months',
+        owner_id: null,
+        visibility: 'project',
+      },
+      {
+        name: 'Усі відкриті без задач',
+        builtin_key: 'open_without_tasks',
+        owner_id: null,
+        visibility: 'project',
+      },
+      { name: 'Застояні', builtin_key: 'stale', owner_id: null, visibility: 'project' },
+      { name: 'Усі програні', builtin_key: null, owner_id: 'system-owner', visibility: 'personal' },
+    ])
+    const again = await migrateToLatest(db)
+    expect(again.map((r) => [r.migrationName, r.status])).toEqual([
+      ['0044_starter_filters', 'Success'],
+    ])
   })
 })

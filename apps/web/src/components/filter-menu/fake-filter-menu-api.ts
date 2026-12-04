@@ -46,7 +46,6 @@ export function fakeFilter(
     teamId: null,
     ownerId: MENU_ME.id,
     apiKeyId: null,
-    builtin: null,
     conditions: { and: [{ field: 'status', op: 'eq', value: 'open' }] },
     unavailableConditions: 0,
     canEdit: true,

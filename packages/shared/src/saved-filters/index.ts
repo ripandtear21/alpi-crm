@@ -3,7 +3,7 @@ import type { FilterGroup, SavedFilterVisibility } from '../filters/index.ts'
 export * from './builtin.ts'
 
 // Модель сохранённых фильтров как в Pipedrive (эпик crm-filters, тикет 01; .scratch/crm-filters/
-// spec.md, «Модель данных»): владелец — пользователь, ключ API или сама CRM (встроенный фильтр),
+// spec.md, «Модель данных»): автор — пользователь или ключ API, у стартового фильтра автора нет,
 // фильтры задач, «Обране» и закреплённые фильтры, срок неактивности этапа. Таблицы —
 // packages/db/migrations/0039_saved_filter_model.ts; списки ниже повторены в её проверках:
 // новое значение — новой миграцией.
@@ -13,8 +13,8 @@ export const SAVED_FILTER_TYPES = ['deals', 'contacts', 'organizations', 'tasks'
 export type SavedFilterType = (typeof SAVED_FILTER_TYPES)[number]
 
 /**
- * Ключи встроенных фильтров: CRM создаёт их в каждом проекте сама (тикет 06), видимость —
- * «проект», не меняются и не удаляются. Ключ уникален в проекте и сущности.
+ * Ключи стартовых фильтров: CRM создаёт их в каждом новом проекте (тикет 06); дальше это обычные
+ * общие фильтры (тикет 29), ключ — отметка «из стартового набора». Уникален в проекте и сущности.
  */
 export const BUILTIN_FILTER_KEYS = [
   'open_without_tasks',
@@ -39,7 +39,7 @@ export type FilterFavoriteKind = (typeof FILTER_FAVORITE_KINDS)[number]
 export const STAGE_ROTTING_DAYS_MIN = 1
 export const STAGE_ROTTING_DAYS_MAX = 3650
 
-/** Один из ключей встроенных фильтров. */
+/** Один из ключей стартовых фильтров. */
 export function isBuiltinFilterKey(value: unknown): value is BuiltinFilterKey {
   return (BUILTIN_FILTER_KEYS as readonly unknown[]).includes(value)
 }
@@ -62,8 +62,6 @@ export function isStageRottingDays(value: unknown): value is number {
 export type SavedFiltersErrorCode =
   /** Фильтра нет, он в другом проекте или не виден тому, кто спрашивает (404). */
   | 'FILTER_NOT_FOUND'
-  /** Встроенный фильтр не меняется и не удаляется (403). */
-  | 'BUILTIN_FILTER_READONLY'
   /** Тело или параметр не прошли проверку: `details.path` — путь к полю (400). */
   | 'INVALID_FILTER'
   /** Условие по пользовательскому полю, которого смотрящий не видит или нет (422). */
@@ -93,15 +91,17 @@ export interface SavedFilterResponse {
   visibility: SavedFilterVisibility
   /** Команда фильтра с видимостью team. */
   teamId: string | null
-  /** Владелец — ровно одно из трёх: пользователь, ключ API или встроенный фильтр (его ключ). */
+  /**
+   * Автор — пользователь или ключ API (не оба); у стартового фильтра (тикет 29) автора нет, пока
+   * его не сделали личным или командным.
+   */
   ownerId: string | null
   apiKeyId: string | null
-  builtin: BuiltinFilterKey | null
   /** Условия, которые применит тот, кто спрашивает (без недоступных ему полей). */
   conditions: FilterGroup
   /** Сколько условий не применяется: поле в архиве, удалено или скрыто от роли. */
   unavailableConditions: number
-  /** Может ли тот, кто спрашивает, изменить и удалить фильтр; у встроенного — никогда. */
+  /** Может ли тот, кто спрашивает, изменить и удалить фильтр. */
   canEdit: boolean
   /** В «Обране» у пользователя сессии; у ключа API поля нет. */
   favorite?: boolean

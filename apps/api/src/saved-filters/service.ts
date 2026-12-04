@@ -19,6 +19,7 @@ import type { MemberAccess } from '../roles/access.ts'
 import {
   canEditFilter,
   findVisibleFilter,
+  isAuthorless,
   pathOfMe,
   SAVED_FILTER_COLUMNS,
   type SavedFilterRow,
@@ -38,6 +39,9 @@ import {
 //   NO_TEAM (команды у ключа нет); значение «я» в условиях — 400 (у ключа «я» нет).
 // - Условие по пользовательскому полю, которого смотрящий не видит, — 422 CUSTOM_FIELD_UNKNOWN;
 //   в ответе — без условий по недоступным полям, их число — `unavailableConditions`.
+// - Стартовый фильтр без автора (тикет crm-filters/29) меняют и удаляют по правилу общих
+//   фильтров (canEditFilter); новой видимости personal или team автором становится тот, кто
+//   меняет.
 // - Журнал проекта (audit_log): создание, изменение и удаление общего (team, project) фильтра и
 //   фильтра ключа — с автором запроса. Событий нет (spec.md, «API»).
 // - Все проверки — до первой записи: ответ 4xx фиксирует транзакцию запроса.
@@ -217,7 +221,6 @@ export interface PatchInput {
 async function writableFilter(req: FilterRequest, id: string) {
   const found = await readableFilter(req, id, true)
   if (!found.ok) return found
-  if (found.value.row.builtin_key !== null) return refuse(403, 'BUILTIN_FILTER_READONLY')
   if (!canEditFilter(req.access, req.viewer, found.value.row)) return denied()
   return found
 }
@@ -236,6 +239,8 @@ export async function updateFilter(
     filter?: string
     visibility?: SavedFilterVisibility
     team_id?: string | null
+    owner_id?: string
+    api_key_id?: string
   } = {}
   if (input.name !== undefined && input.name !== row.name) set.name = input.name
   if (input.conditions !== undefined) {
@@ -257,6 +262,12 @@ export async function updateFilter(
     if (visibility !== row.visibility || teamId.value !== row.team_id) {
       set.visibility = visibility
       set.team_id = teamId.value
+    }
+    // Стартовому фильтру без автора (тикет crm-filters/29) видимость personal или team нужна с
+    // автором: им становится тот, кто меняет. Видимость и команду уже проверил placement().
+    if (set.visibility !== undefined && set.visibility !== 'project' && isAuthorless(row)) {
+      if (req.viewer.type === 'user') set.owner_id = req.viewer.userId
+      else set.api_key_id = req.viewer.apiKeyId
     }
   }
   if (Object.keys(set).length === 0) return ok(row)
@@ -280,6 +291,12 @@ export async function updateFilter(
       after.visibility = updated.visibility
       before.teamId = row.team_id
       after.teamId = updated.team_id
+    }
+    if (set.owner_id !== undefined || set.api_key_id !== undefined) {
+      before.ownerId = row.owner_id
+      after.ownerId = updated.owner_id
+      before.apiKeyId = row.api_key_id
+      after.apiKeyId = updated.api_key_id
     }
     await recordInRequest(req.c, {
       action: 'saved_filter.updated',
@@ -367,7 +384,6 @@ export async function filterResponses(
       teamId: row.team_id,
       ownerId: row.owner_id,
       apiKeyId: row.api_key_id,
-      builtin: row.builtin_key,
       conditions,
       unavailableConditions: unavailable,
       canEdit: canEditFilter(req.access, req.viewer, row),

@@ -2,12 +2,11 @@ import { fullPermissions, type SavedFilterResponse, type SavedFilterSummary } fr
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
 import { createApiKey, createRole, type KeyClient } from '../testing/api-key.ts'
-import { problemOf } from '../testing/problem.ts'
 
 // Старый путь /v1/saved-filters (экраны до тикета crm-filters/08) после тикета crm-filters/04:
 // прежний контракт (entity, filter, canDelete), но видимость и права — те же, что у /v1/filters
-// (store.ts). Встроенный фильтр не удаляется и администратором; личный фильтр ключа API в списке
-// сессии не виден; фильтр ключа с видимостью «проект» и встроенный отдаются в прежнем контракте
+// (store.ts). Стартовый фильтр (тикет 29) удаляет администратор; личный фильтр ключа API в списке
+// сессии не виден; фильтр ключа с видимостью «проект» и стартовый отдаются в прежнем контракте
 // (ownerId — строка: автора-пользователя у них нет). Остальные проверки старого пути — в
 // apps/api/src/filters/lists.test.ts и custom-fields.test.ts. Имена — выдуманные.
 
@@ -36,7 +35,7 @@ describe('старый путь /v1/saved-filters', () => {
     admin = await h.signIn('owner')
     projectA = (await h.createProject(admin, 'Старий шлях')).id
     key = await createApiKey(h, admin, projectA, await createRole(h, projectA, fullPermissions()))
-    // Встроенный фильтр сделок, первый по названию: четыре встроенных проект получил триггером
+    // Стартовый фильтр сделок, первый по названию: четыре стартовых проект получил триггером
     // миграции 0042_builtin_filters.
     system = (
       await h.owner
@@ -55,16 +54,22 @@ describe('старый путь /v1/saved-filters', () => {
     await h?.stop()
   })
 
-  it('встроенный фильтр старым путём не удаляется и администратором — 403', async () => {
-    const res = await admin.api('DELETE', `/v1/saved-filters/${system}`, { project: projectA })
-    expect(res.status).toBe(403)
-    expect(await problemOf(res)).toMatchObject({ code: 'BUILTIN_FILTER_READONLY' })
+  it('стартовый фильтр старым путём удаляет администратор (тикет 29)', async () => {
+    const other = await h.owner
+      .selectFrom('saved_filter')
+      .select('id')
+      .where('project_id', '=', projectA)
+      .where('builtin_key', 'is not', null)
+      .where('id', '!=', system)
+      .executeTakeFirstOrThrow()
+    const res = await admin.api('DELETE', `/v1/saved-filters/${other.id}`, { project: projectA })
+    expect(res.status).toBe(204)
     const row = await h.owner
       .selectFrom('saved_filter')
       .select('id')
-      .where('id', '=', system)
+      .where('id', '=', other.id)
       .executeTakeFirst()
-    expect(row?.id).toBe(system)
+    expect(row).toBeUndefined()
   })
 
   it('личный фильтр ключа в старом списке не виден; удалить его старым путём — 404', async () => {
@@ -80,7 +85,7 @@ describe('старый путь /v1/saved-filters', () => {
     ).toBe(404)
   })
 
-  it('фильтр ключа с видимостью «проект» и встроенный отдаются в прежнем контракте', async () => {
+  it('фильтр ключа с видимостью «проект» и стартовый отдаются в прежнем контракте', async () => {
     const shared = await json<SavedFilterResponse>(
       await key.api('POST', '/v1/filters', {
         body: { type: 'deals', name: 'Проєкт ключа', visibility: 'project', conditions: OPEN },
@@ -97,16 +102,14 @@ describe('старый путь /v1/saved-filters', () => {
       ownerId: '',
       filter: OPEN,
       unavailableConditions: 0,
-      // Администратор проекта меняет и удаляет любой видимый не встроенный фильтр.
+      // Администратор проекта меняет и удаляет любой видимый фильтр.
       canDelete: true,
       createdAt: expect.any(String),
     })
     expect(list.find((f) => f.id === system)).toMatchObject({
       entity: 'deals',
       ownerId: '',
-      canDelete: false,
+      canDelete: true,
     })
-    // Встроенный — первым, как в /v1/filters.
-    expect(list[0]?.id).toBe(system)
   })
 })

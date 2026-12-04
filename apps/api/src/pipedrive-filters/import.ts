@@ -5,12 +5,15 @@
 // (владелец таблиц), перенос всё равно не прочтёт и не перепишет чужой проект.
 // Повтор не создаёт дублей: перенесённый раньше фильтр (тот же проект, сущность и id Pipedrive)
 // получает новые условия и название. Без `apply` — пробный прогон: тот же отчёт, без записи.
+// Общий фильтр сделок с названием стартового фильтра проекта обновляет стартовый вместо дубля
+// (тикет crm-filters/29, starter.ts).
 
 import { type Database, withProject } from '@alpi/db'
 import { SAVED_FILTER_NAME_MAX } from '@alpi/shared'
 import { type Kysely, sql } from 'kysely'
 import { mapFilter, type Problem, type SkipReason } from './map.ts'
 import type { PdFilter, PdSource } from './source.ts'
+import { loadStarters, planStarters } from './starter.ts'
 import { loadTarget } from './target.ts'
 
 export interface ImportOptions {
@@ -40,8 +43,17 @@ export interface ReportRow {
   /** Владелец — id пользователя CRM; не найден — null. */
   ownerId: string | null
   visibility: 'personal' | 'project' | null
+  /**
+   * Стартовый фильтр проекта (тикет 29, starter.ts): `matched` — фильтр совпал со стартовым и
+   * обновил его вместо создания нового; `same_name` — то же название, что у стартового, создан
+   * отдельно; null — не связан со стартовым.
+   */
+  starter: StarterNote | null
   problems: Problem[]
 }
+
+/** Отметка строки отчёта о стартовом фильтре. */
+export type StarterNote = 'matched' | 'same_name'
 
 export interface ImportReport {
   format: 'alpi-crm/pipedrive-filters-import'
@@ -81,9 +93,44 @@ export async function importFilters(
 
   const rows = await withProject(db, project.id, async (trx) => {
     const target = await loadTarget(trx, project)
-    const result: ReportRow[] = []
+    // Сначала сопоставление всех фильтров прогона: со стартовым совпадает фильтр с наименьшим id
+    // среди всех фильтров с его названием (starter.ts), поэтому решение — до первой записи.
+    const prepared = []
     for (const filter of filters) {
       const mapped = mapFilter(filter, source, target)
+      const existing = mapped.ok
+        ? await trx
+            .selectFrom('saved_filter')
+            .select(['id', 'owner_id', 'api_key_id', 'builtin_key'])
+            .where('project_id', '=', project.id)
+            .where('entity', '=', mapped.entity)
+            .where('source_pipedrive_id', '=', filter.id)
+            // Строка блокируется до конца переноса: смена видимости через API (она даёт
+            // стартовому автора) ждёт его, а не меняет строку между проверкой и записью.
+            .forUpdate()
+            .executeTakeFirst()
+        : undefined
+      prepared.push({ filter, mapped, existing })
+    }
+    const plan = planStarters(
+      prepared.flatMap(({ filter, mapped, existing }) =>
+        mapped.ok
+          ? [
+              {
+                pipedriveId: filter.id,
+                name: filter.name,
+                entity: mapped.entity,
+                visibility: mapped.visibility,
+                existingId: existing?.id ?? null,
+              },
+            ]
+          : [],
+      ),
+      await loadStarters(trx, project.id),
+    )
+
+    const result: ReportRow[] = []
+    for (const { filter, mapped, existing } of prepared) {
       const base = { pipedriveId: filter.id, name: filter.name, type: filter.type }
       if (!mapped.ok) {
         result.push({
@@ -92,18 +139,74 @@ export async function importFilters(
           crmId: null,
           ownerId: mapped.ownerId,
           visibility: null,
+          starter: null,
           problems: mapped.problems,
         })
         continue
       }
-      const existing = await trx
-        .selectFrom('saved_filter')
-        .select(['id', 'owner_id'])
-        .where('project_id', '=', project.id)
-        .where('entity', '=', mapped.entity)
-        .where('source_pipedrive_id', '=', filter.id)
-        .executeTakeFirst()
-      if (existing && existing.owner_id !== mapped.ownerId) {
+      const done = (
+        status: 'created' | 'updated',
+        crmId: string | null,
+        starter: StarterNote | null,
+      ) =>
+        result.push({
+          ...base,
+          status: options.apply ? status : status === 'created' ? 'would_create' : 'would_update',
+          crmId,
+          ownerId: mapped.ownerId,
+          visibility: mapped.visibility,
+          starter,
+          problems: [],
+        })
+
+      const starter = plan.matched.get(filter.id)
+      if (starter) {
+        // Совпал со стартовым (тикет 29): условия и id Pipedrive — из выгрузки; название,
+        // видимость и автор стартового остаются.
+        if (options.apply) {
+          await trx
+            .updateTable('saved_filter')
+            .set({
+              source_pipedrive_id: filter.id,
+              filter: JSON.stringify(mapped.filter),
+              updated_at: sql`now()`,
+            })
+            .where('project_id', '=', project.id)
+            .where('id', '=', starter.id)
+            .execute()
+        }
+        done('updated', starter.id, 'matched')
+        continue
+      }
+
+      // Стартовый, уже связанный с этим фильтром (повторный --apply). Обновляется, только пока
+      // он общий фильтр проекта без автора и в Pipedrive тоже общий: владельца у него нет,
+      // проверка владельца не нужна. Стартовый, которому в CRM дали автора (сделали личным или
+      // командным, service.ts), — уже чужой фильтр: перенос его не трогает, иначе вернул бы
+      // видимость «проект» личному фильтру.
+      const linkedStarter = existing !== undefined && existing.builtin_key !== null
+      if (linkedStarter && existing) {
+        const authored = existing.owner_id !== null || existing.api_key_id !== null
+        if (authored || mapped.visibility !== 'project') {
+          result.push({
+            ...base,
+            status: 'skipped',
+            crmId: existing.id,
+            ownerId: mapped.ownerId,
+            visibility: null,
+            starter: 'matched',
+            problems: [
+              {
+                reason: 'unknown_visibility',
+                detail: authored
+                  ? 'стартовый фильтр в CRM стал личным или командным: не обновлён'
+                  : 'стартовый фильтр проекта стал личным в Pipedrive: не обновлён',
+              },
+            ],
+          })
+          continue
+        }
+      } else if (existing && existing.owner_id !== mapped.ownerId) {
         // Владельца сохранённого фильтра не меняют; личный фильтр не должен остаться у прежнего.
         result.push({
           ...base,
@@ -111,6 +214,7 @@ export async function importFilters(
           crmId: existing.id,
           ownerId: mapped.ownerId,
           visibility: null,
+          starter: null,
           problems: [
             {
               reason: 'no_user',
@@ -121,24 +225,29 @@ export async function importFilters(
         continue
       }
       const name = filterName(filter)
-      let crmId = existing?.id ?? null
-      if (options.apply && existing) {
-        // Повтор: условия, название и видимость — из выгрузки (общий мог стать личным). Команда
-        // сбрасывается: в CRM фильтр могли сделать командным, а у личного и общего её нет
-        // (ограничение saved_filter_team).
-        await trx
-          .updateTable('saved_filter')
-          .set({
-            name,
-            visibility: mapped.visibility,
-            team_id: null,
-            filter: JSON.stringify(mapped.filter),
-            updated_at: sql`now()`,
-          })
-          .where('project_id', '=', project.id)
-          .where('id', '=', existing.id)
-          .execute()
-      } else if (options.apply) {
+      if (existing) {
+        if (options.apply) {
+          // Повтор: условия, название и видимость — из выгрузки (общий мог стать личным). Команда
+          // сбрасывается: в CRM фильтр могли сделать командным, а у личного и общего её нет
+          // (ограничение saved_filter_team). У стартового название остаётся своё (тикет 29).
+          await trx
+            .updateTable('saved_filter')
+            .set({
+              ...(linkedStarter ? {} : { name }),
+              visibility: mapped.visibility,
+              team_id: null,
+              filter: JSON.stringify(mapped.filter),
+              updated_at: sql`now()`,
+            })
+            .where('project_id', '=', project.id)
+            .where('id', '=', existing.id)
+            .execute()
+        }
+        done('updated', existing.id, linkedStarter ? 'matched' : null)
+        continue
+      }
+      let crmId: string | null = null
+      if (options.apply) {
         const inserted = await trx
           .insertInto('saved_filter')
           .values({
@@ -155,20 +264,7 @@ export async function importFilters(
           .executeTakeFirstOrThrow()
         crmId = inserted.id
       }
-      result.push({
-        ...base,
-        status: existing
-          ? options.apply
-            ? 'updated'
-            : 'would_update'
-          : options.apply
-            ? 'created'
-            : 'would_create',
-        crmId,
-        ownerId: mapped.ownerId,
-        visibility: mapped.visibility,
-        problems: [],
-      })
+      done('created', crmId, plan.sameName.has(filter.id) ? 'same_name' : null)
     }
     return result
   })

@@ -14,7 +14,7 @@ import {
   type SavedFilterType,
   type SavedFilterVisibility,
 } from '@alpi/shared'
-import { type ExpressionBuilder, type Kysely, sql } from 'kysely'
+import type { ExpressionBuilder, Kysely } from 'kysely'
 import type { RequestActor } from '../api-keys/actor.ts'
 import { likePattern, UUID } from '../contacts/http.ts'
 import type { MemberAccess } from '../roles/access.ts'
@@ -24,16 +24,17 @@ import type { MemberAccess } from '../roles/access.ts'
 // `/v1/saved-filters` (legacy.ts, до тикета 08) и `filter_id` списков (тикет 05).
 //
 // Видимость (row-level security уже ограничила проектом):
-// - встроенный и фильтр с видимостью project — видят все участники и ключи проекта
-//   (встроенный всегда project — проверка базы saved_filter_builtin_project);
+// - фильтр с видимостью project — видят все участники и ключи проекта (стартовый фильтр без
+//   автора всегда project — проверка базы saved_filter_authorless_project);
 // - пользователь видит ещё свои фильтры и фильтры своей команды (team);
 // - ключ API видит ещё свои фильтры (api_key_id — он); личные и командные фильтры
 //   пользователей ключ не видит, фильтры других ключей с видимостью personal — тоже.
 // Невидимый фильтр отвечает так же, как несуществующий: 404 FILTER_NOT_FOUND.
 //
-// Изменение и удаление (canEditFilter): встроенный — никогда; администратор проекта — любой
-// видимый; автор (пользователь или ключ) — свой личный всегда, общий (team, project) — пока у
-// него есть право «общие фильтры» (shared_filters).
+// Изменение и удаление (canEditFilter): администратор проекта — любой видимый; автор
+// (пользователь или ключ) — свой личный всегда, общий (team, project) — пока у него есть право
+// «общие фильтры» (shared_filters). Стартовый фильтр без автора (тикет crm-filters/29) —
+// пользователь с «общими фильтрами» и ключ с «общими фильтрами» и охватом сделок «все».
 
 /** Кто смотрит фильтры: пользователь (с его командой в проекте) или ключ API (команды нет). */
 export type SavedFilterViewer =
@@ -127,7 +128,7 @@ export async function findVisibleFilter(
 }
 
 /**
- * Видимые смотрящему фильтры сущности `entity`: встроенные первыми, затем по названию; `q` —
+ * Видимые смотрящему фильтры сущности `entity` по названию (стартовые — наравне со всеми); `q` —
  * поиск по названию без учёта регистра (% и _ — буквально); не больше SAVED_FILTERS_LIST_LIMIT.
  */
 export async function listVisibleFilters(
@@ -144,7 +145,6 @@ export async function listVisibleFilters(
     .where((eb) => visibleTo(eb, viewer))
   if (text !== '') query = query.where('name', 'ilike', likePattern(text))
   return (await query
-    .orderBy(sql`builtin_key is null`)
     .orderBy('name')
     .orderBy('id')
     .limit(SAVED_FILTERS_LIST_LIMIT)
@@ -172,14 +172,27 @@ export function isFilterAuthor(
     : row.api_key_id === viewer.apiKeyId
 }
 
+/**
+ * Фильтр без автора — стартовый, пока его не сделали личным или командным (проверки базы
+ * saved_filter_one_owner, saved_filter_authorless_project).
+ */
+export const isAuthorless = (row: Pick<SavedFilterRow, 'owner_id' | 'api_key_id'>) =>
+  row.owner_id === null && row.api_key_id === null
+
 /** Может ли смотрящий с ролью `access` изменить и удалить видимый ему фильтр `row`. */
 export function canEditFilter(
   access: MemberAccess,
   viewer: SavedFilterViewer,
-  row: Pick<SavedFilterRow, 'owner_id' | 'api_key_id' | 'builtin_key' | 'visibility'>,
+  row: Pick<SavedFilterRow, 'owner_id' | 'api_key_id' | 'visibility'>,
 ): boolean {
-  if (row.builtin_key !== null) return false
   if (access.isAdmin) return true
+  if (isAuthorless(row)) {
+    // Стартовый фильтр без автора (он всегда project): пользователь — с «общими фильтрами»,
+    // ключ — ещё и с охватом сделок «все», как для создания фильтра project (spec.md, «API»).
+    return viewer.type === 'user'
+      ? hasStandalone(access.permissions, 'shared_filters')
+      : sharesWithProject(access)
+  }
   if (!isFilterAuthor(viewer, row)) return false
   return row.visibility === 'personal' || hasStandalone(access.permissions, 'shared_filters')
 }

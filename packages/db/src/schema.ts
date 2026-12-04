@@ -681,15 +681,19 @@ export interface FileTable {
   deleted_by: string | null
 }
 
-/** Ключ встроенного фильтра (BUILTIN_FILTER_KEYS в packages/shared/src/saved-filters). */
+/**
+ * Ключ стартового фильтра (BUILTIN_FILTER_KEYS в packages/shared/src/saved-filters): отметка
+ * «из стартового набора», не владелец (migrations/0044_starter_filters.ts).
+ */
 export type BuiltinFilterKeyColumn = 'open_without_tasks' | 'lost' | 'stale' | 'older_than_3_months'
 
 /**
- * Сохранённый фильтр списка (migrations/0014_saved_filters.ts, 0039_saved_filter_model.ts): дерево
- * условий формата packages/shared/src/filters. Видимость team — у фильтра есть team_id.
- * Владелец — ровно один из owner_id (пользователь), api_key_id (ключ API) и builtin_key
- * (встроенный, только видимость project); у фильтра ключа нет видимости team. Владелец не
- * меняется после создания.
+ * Сохранённый фильтр списка (migrations/0014_saved_filters.ts, 0039_saved_filter_model.ts,
+ * 0044_starter_filters.ts): дерево условий формата packages/shared/src/filters. Видимость team —
+ * у фильтра есть team_id. Автор — не больше одного из owner_id (пользователь) и api_key_id (ключ
+ * API); без автора — только стартовый фильтр (builtin_key), и он виден всему проекту (project).
+ * У фильтра ключа нет видимости team. Автор меняется только у стартового фильтра без автора:
+ * смена видимости на personal или team делает автором того, кто меняет.
  */
 export interface SavedFilterTable {
   id: Generated<string>
@@ -698,15 +702,15 @@ export interface SavedFilterTable {
   name: string
   visibility: 'personal' | 'team' | 'project'
   team_id: string | null
-  owner_id: ColumnType<string | null, string | null | undefined, never>
-  api_key_id: ColumnType<string | null, string | null | undefined, never>
+  owner_id: ColumnType<string | null, string | null | undefined, string | null>
+  api_key_id: ColumnType<string | null, string | null | undefined, string | null>
   builtin_key: ColumnType<
     BuiltinFilterKeyColumn | null,
     BuiltinFilterKeyColumn | null | undefined,
     never
   >
   /** id фильтра в нашем Pipedrive у перенесённых; уникален в проекте и сущности. */
-  source_pipedrive_id: ColumnType<number | null, number | null | undefined, never>
+  source_pipedrive_id: ColumnType<number | null, number | null | undefined, number | null>
   /** Читается объектом, пишется строкой JSON. */
   filter: ColumnType<Record<string, unknown>, string, string>
   created_at: Timestamp

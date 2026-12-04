@@ -48,7 +48,11 @@ describe('перенос фильтров Pipedrive в проект', () => {
     expect((await imported(db.projects.alpi)).size).toBe(0)
     expect(row(report, F.allFields).status).toBe('would_create')
     expect(row(report, F.franchStage).status).toBe('skipped')
-    expect(report.transferred).toBe(report.rows.filter((r) => r.status === 'would_create').length)
+    // «Застояні» совпадает со стартовым фильтром проекта и обновил бы его (тикет 29).
+    expect(row(report, F.rotting)).toMatchObject({ status: 'would_update', starter: 'matched' })
+    expect(report.transferred).toBe(
+      report.rows.filter((r) => r.status === 'would_create' || r.status === 'would_update').length,
+    )
     expect(report.considered).toBe(source().filters.length)
   })
 
@@ -102,7 +106,8 @@ describe('перенос фильтров Pipedrive в проект', () => {
     // Общий фильтр стал личным — видимость обновляется, проект его больше не видит.
     byId(F.allFields).visible_to = '1'
     // Сменился владелец — перенесённый фильтр не трогается: владельца сохранённого не меняют.
-    byId(F.rotting).user_id = 1
+    // (F.rotting «Застояні» обновляет стартовый фильтр проекта, у которого автора нет, — тикет 29.)
+    byId(F.alpiPipeline).user_id = 1
     const report = await importFilters(db.appDb, readSource(changed), {
       projectCode: 'alpi',
       apply: true,
@@ -126,10 +131,10 @@ describe('перенос фильтров Pipedrive в проект', () => {
     })
     expect(after.get(F.allFields)?.visibility).toBe('personal')
     expect(after.get(F.allFields)?.owner_id).toBe('u-olena')
-    expect(after.get(F.rotting)?.owner_id).toBe('u-iryna')
-    expect(row(report, F.rotting)).toMatchObject({
+    expect(after.get(F.alpiPipeline)?.owner_id).toBe('u-iryna')
+    expect(row(report, F.alpiPipeline)).toMatchObject({
       status: 'skipped',
-      crmId: before.get(F.rotting)?.id,
+      crmId: before.get(F.alpiPipeline)?.id,
       problems: [{ reason: 'no_user' }],
     })
     // Пробный прогон после переноса показывает, что фильтр обновился бы, и не пишет.
