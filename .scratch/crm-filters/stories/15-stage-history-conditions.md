@@ -223,3 +223,17 @@ function readStageEntry(
 3. Сделка входила на «Зустріч» в октябре и в конце ноября. Подходит ли она под «увійшов на „Зустріч“ до 1 листопада»?
    - Ответ: нет — сравнивается время последнего входа (`max(entered_at)`), а он в ноябре.
    - Строки: `apps/api/src/filters/compile.ts:242-243`
+
+## 9. Что нашёл review и что осталось
+
+> VERIFIED; debt: у пункта «pnpm verify зелёный» (.scratch/crm-filters/issues/15-stage-history-conditions.md:48) нет строки evidence ci-check — её пишет закрытие тикета по зелёному ci-ok.
+> Noted: [low] debt: строка evidence ci-check для пункта 6 — закрытие тикета.
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 79505
+> could not verify: тест на 100 тыс. сделок (apps/api/src/filters/custom-fields.test.ts) на этой голове не перезапускался; его покрывает зелёный CI.
+
+Code: `.scratch/crm-filters/issues/15-stage-history-conditions.md:48-48` · key lines: 48
+
+```md
+- [ ] `pnpm verify` зелёный.
+```
