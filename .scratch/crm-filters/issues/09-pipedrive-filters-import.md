@@ -38,10 +38,12 @@ Source: решения владельца 2026-12-03 (запрос на эпик
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-filters/map.test.ts apps/api/src/pipedrive-filters/import.test.ts` exit 0 · mac - · 59f831b8957bd00cfffd71753bf3b89f879b6ceb
 - [ ] Тест видимости: личный фильтр уходит своему пользователю (по email), общий — проекту; личный фильтр пользователя, которого нет в проекте, не создаётся и есть в отчёте.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-filters/map.test.ts apps/api/src/pipedrive-filters/import.test.ts` exit 0 · mac - · 59f831b8957bd00cfffd71753bf3b89f879b6ceb
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-filters apps/api/src/cli/pipedrive-filters.test.ts` exit 0 · mac - · 02de967341c41d704d4c192330b11826ca406887
 - [ ] Тест отчёта: несопоставленное поле, вариант, оператор, поле «нет в CRM» (письма) и пользовательское поле в фильтре «Франча» — строки отчёта с причиной; в отчёте нет email и имён.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-filters apps/api/src/cli/pipedrive-filters.test.ts` exit 0 · mac - · 59f831b8957bd00cfffd71753bf3b89f879b6ceb
 - [ ] Тест повтора: второй `--apply` не создаёт дублей; пробный прогон ничего не пишет.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-filters/import.test.ts apps/api/src/cli/pipedrive-filters.test.ts` exit 0 · mac - · 59f831b8957bd00cfffd71753bf3b89f879b6ceb
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-filters apps/api/src/cli/pipedrive-filters.test.ts` exit 0 · mac - · 02de967341c41d704d4c192330b11826ca406887
 - [ ] Тест красный на мутанте: если владелец личного фильтра ищется не по email, а берётся первый пользователь проекта, тест видимости падает (проверено один раз, результат в «Результат»).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-filters apps/api/src/cli/pipedrive-filters.test.ts` on the mutant (owner = first project member) exit 1, 7 tests red; restored exit 0 · mac - · 59f831b8957bd00cfffd71753bf3b89f879b6ceb
 - [ ] (manual) Владелец сделал пробный прогон на своей выгрузке (тикет 20) на локальной базе с `pnpm project-preset alpi` и `pnpm project-preset franch`; число выбранных по правилу 30 дней, перенесённых в каждый проект и причины несопоставленных — в «Результат» (без имён и email).
