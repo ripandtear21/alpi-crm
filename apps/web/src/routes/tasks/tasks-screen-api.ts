@@ -101,9 +101,11 @@ export function screenQueryParams(query: TasksScreenQuery): URLSearchParams {
   if (query.to) params.set('to', query.to)
   if (query.owners && query.owners.length > 0) params.set('owner', query.owners.join(','))
   if (query.types.length > 0) params.set('type', query.types.join(','))
-  // «Показати виконані» — всегда явно: с `filter_id` у API умолчания «только открытые» нет, а
-  // переключатель экрана складывается с фильтром через «І».
-  params.set('done', query.withDone ? 'all' : 'false')
+  // «Показати виконані» — `done=all`. Без галочки: без сохранённого фильтра — только открытые
+  // (`done=false`); с `filter_id` — `done` не шлётся: сохранённый фильтр работает как сохранён,
+  // фильтр по выполненным задачам находит их (решение владельца 2026-12-04, spec.md, «API»).
+  if (query.withDone) params.set('done', 'all')
+  else if (!query.filterId) params.set('done', 'false')
   if (query.filterId) params.set('filter_id', query.filterId)
   if (query.filter) params.set('filter', JSON.stringify(query.filter))
   return params

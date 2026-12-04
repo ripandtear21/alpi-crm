@@ -17,6 +17,7 @@ import {
   type BulkTaskRequest,
   BulkTasksError,
   MAX_BULK_TASKS,
+  screenQueryParams,
   type TasksScreenApi,
   type TasksScreenQuery,
 } from './tasks-screen-api.ts'
@@ -113,7 +114,10 @@ function conditionMatches(task: Task, node: FilterNode, context: Context): boole
 }
 
 function matches(task: Task, query: TasksScreenQuery, today: string, context: Context): boolean {
-  if (!query.withDone && task.doneAt !== null) return false
+  // `done` — как его шлёт настоящий клиент (screenQueryParams): нет параметра — без умолчания.
+  const done = screenQueryParams(query).get('done')
+  if (done === 'false' && task.doneAt !== null) return false
+  if (done === 'true' && task.doneAt === null) return false
   if (query.owners && query.owners.length > 0 && !query.owners.includes(task.ownerId)) {
     return false
   }

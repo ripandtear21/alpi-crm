@@ -20,6 +20,7 @@ import { TasksApiProvider } from '../../components/task-form/tasks-api-context.t
 import { createI18n } from '../../i18n/index.ts'
 import { type FakeTasksScreenApi, fakeTasksScreenApi } from './fake-tasks-screen-api.ts'
 import { TasksPage } from './tasks-page.tsx'
+import { screenQueryParams, type TasksScreenQuery } from './tasks-screen-api.ts'
 import type { TasksSearch } from './tasks-selection.ts'
 
 // Экран «Задачі» (тикет crm-tasks/09): быстрые фильтры, фильтр по типу, меню «Фільтр» в режиме
@@ -499,6 +500,45 @@ describe('экран «Задачі»: меню «Фільтр» (тикет crm
     })
     expect(screen.getByRole('button', { name: 'Фільтр: Передзвонити' })).toBeTruthy()
     expect(screen.getByText('2 задачі')).toBeTruthy()
+  })
+
+  it('сохранённый фильтр «Задача виконана = так» без «Показати виконані» — выполненные задачи, `done` в запросе нет', async () => {
+    const done = fakeFilter({
+      type: 'tasks',
+      name: 'Виконані',
+      conditions: { and: [{ field: 'done', op: 'eq', value: true }] },
+    })
+    menuApi.saved.push(done)
+    renderPage()
+    await shownSubjects()
+    await choose('Фільтри', 'Виконані')
+    // Решение владельца 2026-12-04: с filter_id умолчания «только открытые» нет.
+    await expectSubjects(['Виконана сьогодні'])
+    const last = screenApi.calls.list.at(-1)
+    expect(last).toEqual({ types: [], withDone: false, filterId: done.id })
+    expect(screenQueryParams(last as TasksScreenQuery).has('done')).toBe(false)
+
+    // «Сьогодні» складывается с фильтром, `done` по-прежнему не шлётся.
+    await userEvent.click(quick('Сьогодні'))
+    await expectSubjects(['Виконана сьогодні'])
+    expect(screenQueryParams(screenApi.calls.list.at(-1) as TasksScreenQuery).get('done')).toBe(
+      null,
+    )
+
+    // Галочка — явный `done=all`, он применяется и с filter_id.
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Показати виконані' }))
+    await expectSubjects(['Виконана сьогодні'])
+    expect(screenQueryParams(screenApi.calls.list.at(-1) as TasksScreenQuery).get('done')).toBe(
+      'all',
+    )
+
+    // Без сохранённого фильтра и без галочки — снова только открытые.
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Показати виконані' }))
+    await choose('Власники', 'Я')
+    await expectSubjects(['Сьогоднішній дзвінок', 'Кілька днів'])
+    expect(screenQueryParams(screenApi.calls.list.at(-1) as TasksScreenQuery).get('done')).toBe(
+      'false',
+    )
   })
 
   it('«Обране» задач: звёздочка человека — с `type=tasks`', async () => {
