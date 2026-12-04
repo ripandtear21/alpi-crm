@@ -22,20 +22,15 @@ export default defineConfig({
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
   },
+  // Порядок проектов задаёт деление на шарды CI (`--shard=i/N`, тикет crm-filters/28). Каждый
+  // файл — один serial-сценарий, его тесты не разносятся по шардам. Playwright режет общий
+  // список файлов в порядке проектов на N частей поровну по числу тестов, а тесты проекта-
+  // зависимости desktop в этом счёте не участвуют: они идут в шард phone-375 сверх его доли.
+  // Поэтому desktop и phone-375 стоят последними: так их 10 тестов (≈30 с плюс общий стенд)
+  // попадают в шард к короткому хвосту списка, а не к самым долгим файлам в начале. Новый
+  // проект — перед ними; после него сверить деление: `pnpm exec playwright test --list
+  // --shard=i/N` и время файлов по отчётам шардов.
   projects: [
-    {
-      name: 'desktop',
-      testMatch: 'acceptance.spec.ts',
-      use: { viewport: { width: 1440, height: 900 } },
-    },
-    {
-      // Шаги 2–3 на телефоне: канбан вкладками, смена этапа через меню карточки. После
-      // основного сценария: шаг 7 архивирует весь «Новий лід», созданный до сегодня.
-      name: 'phone-375',
-      testMatch: 'phone.spec.ts',
-      dependencies: ['desktop'],
-      use: { viewport: { width: 375, height: 812 }, hasTouch: true },
-    },
     {
       // Сценарий приёмки конструктора полей (тикет crm-fields/09): свой стенд и своя база —
       // поднимает фикстура в самом файле, от проектов выше не зависит. Прогон на 375 px — там же,
@@ -81,6 +76,20 @@ export default defineConfig({
       name: 'crm-tasks',
       testMatch: 'crm-tasks-acceptance.spec.ts',
       use: { viewport: { width: 1440, height: 900 }, timezoneId: 'Europe/Kyiv' },
+    },
+    {
+      // Основной сценарий приёмки на общем стенде e2e/global-setup.ts.
+      name: 'desktop',
+      testMatch: 'acceptance.spec.ts',
+      use: { viewport: { width: 1440, height: 900 } },
+    },
+    {
+      // Шаги 2–3 на телефоне: канбан вкладками, смена этапа через меню карточки. После
+      // основного сценария: шаг 7 архивирует весь «Новий лід», созданный до сегодня.
+      name: 'phone-375',
+      testMatch: 'phone.spec.ts',
+      dependencies: ['desktop'],
+      use: { viewport: { width: 375, height: 812 }, hasTouch: true },
     },
   ],
 })
