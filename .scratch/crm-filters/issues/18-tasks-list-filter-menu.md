@@ -26,10 +26,15 @@ Source: решения владельца 2026-12-03 (ответ на вопро
 ## Done when
 
 - [ ] Тест экрана: «Власники → Я» по умолчанию; выбор команды — задачи её участников; сохранённый фильтр задач «Тип = Передзвонити» с кнопкой периода «Сьогодні» — только сегодняшние «Передзвонити».
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/tasks apps/web/src/routes/contacts apps/web/src/routes/organizations` exit 0 · mac - · 98fa56764a6a520d423a2bb87d436ea8c9613ede
 - [ ] Тест редактора в режиме задач: условие «Угода: етап = …» собирается в дерево, которое принимает `parseFilter` для `tasks`, и сохраняется фильтром задач.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/tasks apps/web/src/routes/contacts apps/web/src/routes/organizations` exit 0 · mac - · 98fa56764a6a520d423a2bb87d436ea8c9613ede
 - [ ] Тест: выбор фильтра задач — в адресе; после открытия задачи и возврата выбор на месте.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/tasks apps/web/src/routes/contacts apps/web/src/routes/organizations` exit 0 · mac - · 98fa56764a6a520d423a2bb87d436ea8c9613ede
 - [ ] Тест: меню сделок работает как раньше (тесты тикета 07 не меняются).
+  - evidence: test-run pass · `pnpm vitest run --maxWorkers=1 apps/web/src/components/filter-menu apps/web/src/routes/deals/list apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · 98fa56764a6a520d423a2bb87d436ea8c9613ede
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
+  - evidence: test-run pass · `pnpm vitest run --maxWorkers=1 apps/web/src/components/filter-menu apps/web/src/routes/deals/list apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · 98fa56764a6a520d423a2bb87d436ea8c9613ede
 - [ ] `pnpm verify` зелёный.
 
 ## Результат
