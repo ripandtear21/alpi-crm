@@ -1,7 +1,8 @@
 # Условия сделок по полям контакта, организации и регистраций
 
 Type: task
-Status: open
+Status: claimed 2026-12-04T10:03Z
+Branch: crm-filters/16
 Blocked by: 03
 Source: решения владельца 2026-12-03 (ответ на вопросы спецификации 4 — условия по полям контакта и организации; справка владельца о частых полях — Дата реєстрації, Форма, URL, UTM Source/Medium; регистрации — из прежнего тикета 03); .scratch/crm-filters/spec.md («Язык условий» — «Контакт, организация и регистрации сделки»); docs/research/pipedrive-filters.md («По каким записям ставятся условия в фильтре сделок»)
 
@@ -26,13 +27,39 @@ Source: решения владельца 2026-12-03 (ответ на вопро
 ## Done when
 
 - [ ] Тест контакта на embedded PostgreSQL: «Контакт: мова = uk», «Контакт: створено — цей місяць», пользовательское поле контакта — верные сделки; участник сделки с тем же значением сделку не добавляет.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/deal-records.test.ts packages/shared/src/filters/custom.test.ts packages/shared/src/filters/index.test.ts packages/shared/src/filters/relative.test.ts` exit 0 · mac - · eb6bb8cb7a6c6b7dd801c3f17f2e3dbad34777c7
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/deal-records.test.ts` exit 0 (14 тестов, после доработки 1) · mac - · 41412c956c87b5c01138cea33d98297d5da0c364
 - [ ] Тест организации: «Організація: назва містить …», пользовательское поле организации; сделка без организации — только под «порожньо».
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/deal-records.test.ts packages/shared/src/filters/custom.test.ts packages/shared/src/filters/index.test.ts packages/shared/src/filters/relative.test.ts` exit 0 · mac - · eb6bb8cb7a6c6b7dd801c3f17f2e3dbad34777c7
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/deal-records.test.ts` exit 0 (14 тестов, после доработки 1) · mac - · 41412c956c87b5c01138cea33d98297d5da0c364
 - [ ] Тест скрытого поля: условие по пользовательскому полю контакта из скрытой от роли группы не применяется и есть в `unavailableConditions`.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/deal-records.test.ts packages/shared/src/filters/custom.test.ts packages/shared/src/filters/index.test.ts packages/shared/src/filters/relative.test.ts` exit 0 · mac - · eb6bb8cb7a6c6b7dd801c3f17f2e3dbad34777c7
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/deal-records.test.ts` exit 0 (14 тестов, после доработки 1) · mac - · 41412c956c87b5c01138cea33d98297d5da0c364
 - [ ] Тест регистраций: сделка с двумя регистрациями (`utm_source` facebook и google) попадает в «UTM Source = google»; сделка без регистраций — в «Форма — порожньо»; «Дата реєстрації — цей тиждень» по поясу проекта.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/deal-records.test.ts packages/shared/src/filters/custom.test.ts packages/shared/src/filters/index.test.ts packages/shared/src/filters/relative.test.ts` exit 0 · mac - · eb6bb8cb7a6c6b7dd801c3f17f2e3dbad34777c7
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/deal-records.test.ts` exit 0 (14 тестов, после доработки 1) · mac - · 41412c956c87b5c01138cea33d98297d5da0c364
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/deal-records.test.ts apps/api/src/filters/related.test.ts apps/api/src/filters/custom-fields.test.ts apps/api/src/filters/lists.test.ts` exit 0 (73 теста; узкий раунд — URL сторінки только при контакте в охвате) · mac - · e853b09bbc19e26b8c1e8141d4f0d3166e3ee5cd
 - [ ] Тест изоляции: условие по контакту, организации и регистрациям не видит строк другого проекта.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/deal-records.test.ts packages/shared/src/filters/custom.test.ts packages/shared/src/filters/index.test.ts packages/shared/src/filters/relative.test.ts` exit 0 · mac - · eb6bb8cb7a6c6b7dd801c3f17f2e3dbad34777c7
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/deal-records.test.ts` exit 0 (14 тестов, после доработки 1) · mac - · 41412c956c87b5c01138cea33d98297d5da0c364
 - [ ] Тест красный на мутанте: если скрытое пользовательское поле контакта применяется, тест скрытого поля падает (проверено один раз, результат в «Результат»).
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/deal-records.test.ts -t "скрытой группы"` exit 1 на мутанте loadFilterCatalog (скрытая группа контакта в каталоге), exit 0 после возврата · mac - · eb6bb8cb7a6c6b7dd801c3f17f2e3dbad34777c7
 - [ ] `pnpm verify` зелёный.
 
 Проверка: линза безопасности (`security`) — скрытые от роли поля связанных записей, охват контактов.
 
 ## Результат
+
+Решения оркестратора по ранней проверке, 2026-12-04 (решено без владельца — подтвердить):
+
+- (а) Условия `contact.*` смотрят основной контакт сделки только в охвате чтения контактов того, кто смотрит (`contactScopePredicate`, права и смотрящий — из `FilterViewer.tasks`). Без прав на контакты, а также если права не переданы, — ни одного контакта, при любом операторе («не …» и «порожньо» тоже). Тест — `apps/api/src/filters/deal-records.test.ts`, «охват контактов смотрящего».
+- (б) «Порожньо» у `organization.*` и `registration.*` включает сделки без организации (организация в корзине — как её нет) и без регистраций.
+- (в) `apps/api/src/saved-filters/store.ts` (`pathOfMe`) находит «я» и в пользовательском поле контакта и организации: ключ API получает 400, а не 500. Тест — «значение «я» у ключа API».
+
+Мутант (проверено один раз, 2026-12-04): `loadFilterCatalog` пропускает поля контакта и организации из скрытой от роли группы (`row.entity !== entity || fieldGroupAccess(…) !== 'hidden'`). Тест «условие по полю контакта из скрытой группы не применяется…» падает: `expected 200 to be 422` — прямой запрос по скрытому полю применился. После возврата кода тест зелёный.
+
+Дополнение ADR 0007 — «Контакт, организация и регистрации сделки — префиксы `contact.`, `organization.`, `registration.`».
+
+Доработка 1 (проверка PR #159, REJECTED, 2026-12-04): без права смотреть организации (или без переданных прав) условия `organization.*` ложны при любом операторе, «порожньо» тоже; без права смотреть контакты (организации) их пользовательских полей нет в каталоге фильтра сделок — прямой запрос `422 CUSTOM_FIELD_UNKNOWN`, сохранённый фильтр — `unavailableConditions`. Тесты — `apps/api/src/filters/deal-records.test.ts`, «без права смотреть организации…» и «роль без права смотреть контакты или организации»; мутанты (проверка права у организации убрана, каталог без отбора по праву) — тесты красные.
+
+Доработка 2 — узкий раунд по решению владельца (проверка PR #159, NARROW, 2026-12-04): условие `registration.pageUrl` проверяется только у регистраций, чей контакт в охвате чтения контактов того, кто смотрит, и только с правом смотреть контакты (`apps/api/src/filters/compile.ts`, `registrationContactScopeSql` и отметка `inContactScope` у поля) — как `/v1/registrations` отдаёт адрес страницы (`apps/api/src/registrations/registrations.ts`, `toView`). Регистрация вне охвата для этого условия — как её нет при любом операторе; «порожньо» её не отличает. Остальные поля регистрации (`registeredAt`, `form`, `utm*`) — как прежде. Тест — `apps/api/src/filters/deal-records.test.ts`, «„URL сторінки“ регистрации проверяется только у регистраций, чей контакт в охвате…»: роль «Угоди всі, контакти свої» не находит сделку по адресу регистрации чужого контакта (ни в `/v1/deals`, ни в `/v1/deals/count`) и находит по адресу регистрации своего. До правки тест красный: `expected [ Array(1) ] to deeply equal []` на «URL містить chuzhyj». Мутанты, каждый красный: отметка `inContactScope` убрана; «порожньо» без охвата; охват контакта регистрации всегда «да».

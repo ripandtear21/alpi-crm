@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import { FIELD_TYPES, type FieldType } from '../fields/index.ts'
-import { customOperators, customSortable, parseCustomRef } from './custom.ts'
+import {
+  customFieldOf,
+  customOperators,
+  customSortable,
+  parseAnyCustomRef,
+  parseCustomRef,
+} from './custom.ts'
 import {
   FILTER_OPERATORS,
   type FilterOperator,
@@ -295,6 +301,148 @@ describe('сортировка, колонки и недоступные усл�
     expect(withoutUnavailable(filter, CATALOG)).toEqual({
       filter: { or: [{ field: `custom.${NUM.id}`, op: 'eq', value: 1 }] },
       removed: 1,
+    })
+  })
+})
+
+// Пользовательские поля основного контакта и организации сделки (тикет crm-filters/16): в
+// каталоге сделок — с отметкой `via`, в условии — `contact.custom.…`, `organization.custom.…`.
+describe('поля контакта и организации в фильтре сделок', () => {
+  const CITY = {
+    id: '66666666-6666-4666-8666-666666666666',
+    code: 'city',
+    type: 'text',
+    via: 'contact',
+  } as const
+  const MET = {
+    id: '77777777-7777-4777-8777-777777777777',
+    code: 'met',
+    type: 'date_range',
+    via: 'contact',
+  } as const
+  /** Поле организации с тем же кодом, что у поля сделки. */
+  const ORG_NUM = {
+    id: '88888888-8888-4888-8888-888888888888',
+    code: 'num',
+    type: 'text',
+    via: 'organization',
+  } as const
+  const DEALS = [...CATALOG, CITY, MET, ORG_NUM]
+
+  it('ссылка: префикс связанной записи, код или id, часть интервала', () => {
+    expect(parseAnyCustomRef('contact.custom.city')).toEqual({ key: 'city', via: 'contact' })
+    expect(parseAnyCustomRef(`organization.custom.${ORG_NUM.id}`)).toEqual({
+      key: ORG_NUM.id,
+      via: 'organization',
+    })
+    expect(parseAnyCustomRef(`contact.custom.${MET.id}.start`)).toEqual({
+      key: MET.id,
+      part: 'start',
+      via: 'contact',
+    })
+    expect(parseAnyCustomRef('custom.num')).toEqual({ key: 'num' })
+    for (const field of [
+      'contact.name',
+      'task.custom.x',
+      'contact.custom.',
+      'registration.custom.a',
+    ]) {
+      expect(parseAnyCustomRef(field), field).toBeNull()
+    }
+    // Колонки и сортировка списка берут только свои поля: у них ссылка — parseCustomRef.
+    expect(parseCustomRef('contact.custom.city')).toBeNull()
+  })
+
+  it('parseFilter приводит ссылку к id; поле другой записи с тем же кодом — неизвестное', () => {
+    expect(
+      parseFilter(
+        'deals',
+        {
+          and: [
+            { field: 'contact.custom.city', op: 'contains', value: 'Київ' },
+            { field: 'organization.custom.num', op: 'empty' },
+            { field: 'custom.num', op: 'gt', value: 1 },
+            { field: 'contact.custom.met.end', op: 'eq', value: { relative: 'this_week' } },
+          ],
+        },
+        DEALS,
+      ),
+    ).toEqual({
+      ok: true,
+      filter: {
+        and: [
+          { field: `contact.custom.${CITY.id}`, op: 'contains', value: 'Київ' },
+          { field: `organization.custom.${ORG_NUM.id}`, op: 'empty' },
+          { field: `custom.${NUM.id}`, op: 'gt', value: 1 },
+          { field: `contact.custom.${MET.id}.end`, op: 'eq', value: { relative: 'this_week' } },
+        ],
+      },
+    })
+    for (const field of [
+      'custom.city',
+      `custom.${CITY.id}`,
+      'organization.custom.city',
+      `contact.custom.${NUM.id}`,
+      'contact.custom.nope',
+    ]) {
+      expect(
+        parseFilter('deals', { and: [{ field, op: 'not_empty' }] }, DEALS),
+        field,
+      ).toMatchObject({ ok: false, error: { path: '.and.0.field', unknownCustomField: field } })
+    }
+    // У фильтров контактов и организаций префиксов связанных записей нет: неизвестное поле, 400.
+    const other = parseFilter(
+      'contacts',
+      { and: [{ field: 'contact.custom.city', op: 'not_empty' }] },
+      DEALS,
+    )
+    expect(other).toMatchObject({ ok: false, error: { path: '.and.0.field' } })
+    expect(other.ok ? undefined : other.error.unknownCustomField).toBeUndefined()
+  })
+
+  it('«час неактивності» — не у полей контакта и организации', () => {
+    expect(
+      parseFilter('deals', {
+        and: [{ field: 'contact.createdAt', op: 'lt', value: { relative: 'rotting' } }],
+      }),
+    ).toMatchObject({ ok: false, error: { path: '.and.0.value.relative' } })
+  })
+
+  it('сортировка и колонки — без полей связанных записей', () => {
+    expect(parseSort('deals', 'contact.custom.city:asc', DEALS)).toBeNull()
+    expect(parseSort('deals', `custom.${CITY.id}:asc`, DEALS)).toBeNull()
+    expect(parseColumns('deals', [`custom.${CITY.id}`], DEALS)).toEqual({
+      ok: false,
+      unknownCustomField: `custom.${CITY.id}`,
+    })
+    expect(parseColumns('deals', ['custom.num'], DEALS)).toEqual({
+      ok: true,
+      columns: [`custom.${NUM.id}`],
+    })
+  })
+
+  it('поле условия в каталоге: своё и связанной записи', () => {
+    expect(customFieldOf(DEALS, `contact.custom.${CITY.id}`)).toEqual(CITY)
+    expect(customFieldOf(DEALS, `organization.custom.${ORG_NUM.id}`)).toEqual(ORG_NUM)
+    expect(customFieldOf(DEALS, `custom.${NUM.id}`)).toEqual(NUM)
+    expect(customFieldOf(DEALS, `custom.${CITY.id}`)).toBeUndefined()
+    expect(customFieldOf(DEALS, 'contact.name')).toBeUndefined()
+  })
+
+  it('условия по недоступным полям контакта и организации убираются и считаются', () => {
+    const hidden = '99999999-9999-4999-8999-999999999999'
+    const filter = {
+      and: [
+        { field: `contact.custom.${CITY.id}`, op: 'eq' as const, value: 'Київ' },
+        { field: `contact.custom.${hidden}`, op: 'not_empty' as const },
+        { or: [{ field: `organization.custom.${hidden}`, op: 'empty' as const }] },
+        // Поле сделки не находится как поле организации.
+        { field: `organization.custom.${NUM.id}`, op: 'empty' as const },
+      ],
+    }
+    expect(withoutUnavailable(filter, DEALS)).toEqual({
+      filter: { and: [{ field: `contact.custom.${CITY.id}`, op: 'eq', value: 'Київ' }] },
+      removed: 3,
     })
   })
 })

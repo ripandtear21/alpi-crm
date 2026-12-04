@@ -2,6 +2,7 @@ import type { Database } from '@alpi/db'
 import {
   CUSTOM_FIELD_PREFIX,
   type CustomFilterField,
+  can,
   type DateRangePart,
   type FieldEntity,
   type FieldType,
@@ -14,6 +15,8 @@ import {
   isRelativeDate,
   isRelativeMoment,
   parseCustomRef,
+  RELATED_CUSTOM_RECORDS,
+  type RelatedCustomRecord,
   type RelativeDate,
   type RolePermissions,
   relativeDayRange,
@@ -46,23 +49,55 @@ export interface CatalogField extends CustomFilterField {
   indexReady: boolean
 }
 
-/** Поля сущности, которые видит роль `permissions`: действующие, из видимых групп. */
+/** Право части системы, без которого записи `via` и их полей роль не видит. */
+const RELATED_RESOURCE: Record<RelatedCustomRecord, 'contacts' | 'organizations'> = {
+  contact: 'contacts',
+  organization: 'organizations',
+}
+
+/**
+ * Может ли роль смотреть связанную запись сделки `via` (контакты, организации): без этого права
+ * условия фильтра сделок по ней не находят ни одной сделки, а её пользовательских полей нет в
+ * каталоге (тикет crm-filters/16, доработка после проверки).
+ */
+export function relatedRecordVisible(
+  permissions: RolePermissions,
+  via: RelatedCustomRecord,
+): boolean {
+  return can(permissions, RELATED_RESOURCE[via], 'view')
+}
+
+/**
+ * Поля сущности, которые видит роль `permissions`: действующие, из видимых групп. У сделок — ещё
+ * поля контактов и организаций с отметкой `via` (тикет crm-filters/16): по ним фильтр сделок
+ * ставит условия на основной контакт и организацию сделки. Видимость каждого поля — по группе
+ * его сущности: поле контакта из скрытой от роли группы в каталог не попадает, а без права
+ * смотреть контакты (организации) — ни одно их поле.
+ */
 export async function loadFilterCatalog(
   db: Kysely<Database>,
   permissions: RolePermissions,
   entity: FieldEntity,
 ): Promise<CatalogField[]> {
+  const related =
+    entity === 'deal'
+      ? RELATED_CUSTOM_RECORDS.filter((via) => relatedRecordVisible(permissions, via))
+      : []
   const rows = await db
     .selectFrom('field_definition')
-    .select(['id', 'code', 'type', 'group_id', 'name_uk', 'name_ru', 'index_state'])
-    .where('entity', '=', entity)
+    .select(['id', 'entity', 'code', 'type', 'group_id', 'name_uk', 'name_ru', 'index_state'])
+    .where('entity', 'in', [entity, ...related])
     .where('archived_at', 'is', null)
     .where('purge_requested_at', 'is', null)
     .orderBy('position')
     .orderBy('id')
     .execute()
   return rows
-    .filter((row) => fieldGroupAccess(permissions, { id: row.group_id, entity }) !== 'hidden')
+    .filter(
+      (row) =>
+        fieldGroupAccess(permissions, { id: row.group_id, entity: row.entity as FieldEntity }) !==
+        'hidden',
+    )
     .map((row) => ({
       id: row.id,
       code: row.code,
@@ -70,6 +105,7 @@ export async function loadFilterCatalog(
       nameUk: row.name_uk,
       nameRu: row.name_ru,
       indexReady: row.index_state === 'ready',
+      ...(row.entity === entity ? {} : { via: row.entity as RelatedCustomRecord }),
     }))
 }
 
@@ -514,7 +550,7 @@ export function listSortKey(
     if (!key) throw new Error(`колонка сортировки ${column} не описана`)
     return key
   }
-  const field = custom.find((f) => f.id === ref.key)
+  const field = custom.find((f) => f.id === ref.key && f.via === undefined)
   if (!field) throw new Error(`сортировка по полю ${column} не из каталога`)
   return customSortKey(table, field)
 }

@@ -1027,7 +1027,9 @@ describe('пользовательские поля в списках и фил�
       const catalog = await withProject(h.appDb, projectA, (trx) =>
         loadFilterCatalog(trx, fullPermissions(), 'deal'),
       )
-      expect(catalog.every((f) => f.indexReady || f.code === 'secret')).toBe(true)
+      // Поля контакта и организации (via, crm-filters/16) копию здесь не строили.
+      const own = catalog.filter((f) => f.via === undefined)
+      expect(own.every((f) => f.indexReady || f.code === 'secret')).toBe(true)
       const compiled = h.appDb
         .selectFrom('deal')
         .select('deal.id')
