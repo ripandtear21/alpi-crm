@@ -1,0 +1,30 @@
+# Чипы «Історії»: порядок Pipedrive и счётчики
+
+Type: task
+Status: open
+Blocked by: —
+Source: .scratch/crm-pipedrive-look/spec.md («Карточка сделки»); docs/research/pipedrive-parity.md (строка 9.5); экран Pipedrive — docs/research/pipedrive-screens.md (§3.4 «История»: «Все», «Заметки (2)», «Задачи (12)», «Файлы», «Журнал изменений»)
+
+## Что сделать
+
+1. Порядок чипов (`components/timeline/timeline.tsx`, `FILTERS`): «Усе», «Нотатки (N)», «Задачі (N)», «Файли (N)», «Журнал змін» (сейчас «Усе | Нотатки | Файли | Журнал змін | Задачі»).
+2. Счётчики: API ленты (`apps/api/src/timeline/timeline.ts`) отдаёт числа по видам для записи (сделка, контакт, организация) — в той же выдаче первой страницы, без отдельного запроса на каждый чип. Число 0 — «Нотатки (0)», как в Pipedrive.
+3. Переводы — `timeline`.
+
+## Where in code
+
+- `apps/web/src/components/timeline/timeline.tsx`, `timeline-api.ts`, `fake-timeline-api.ts`
+- `apps/api/src/timeline/timeline.ts`
+- `apps/web/src/locales/{uk,ru}/timeline.json`
+- тесты рядом
+
+## Done when
+
+- [ ] Тест API: числа по видам верны для сделки, контакта, организации; удалённые в корзину не считаются.
+- [ ] Тест ленты: чипы в порядке Pipedrive со счётчиками; добавление заметки увеличивает счётчик.
+- [ ] Проверка axe без нарушений (как в существующих тестах экранов).
+- [ ] Скриншоты светлой и тёмной темы приложены к отчёту (1440 px).
+- [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
+- [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
+
+## Результат
