@@ -26,6 +26,7 @@ Source: решения владельца 2026-12-03 (ответ на вопро
 - `apps/web/src/locales/uk/lists.json`, `apps/web/src/locales/ru/lists.json` — подпись оператора «був» (добавлено после раннего обзора: новый оператор без неё не собирается)
 - `apps/web/src/routes/deals/list/fake-lists-api.ts` — ветка `was` подставного клиента
 - `apps/web/src/routes/deals/list/filter-editor.tsx` — скрыть `stageEntered` и «був» до тикета 07
+- `apps/api/src/notes/migration.test.ts`, `apps/api/src/task-types/task-types.test.ts`, `apps/api/src/history/undo/migration.test.ts`, `apps/api/src/deals/updated-at-touch.test.ts`, `apps/api/src/trash/migration.test.ts` — 0043 в списках миграций при откате и повторном применении; `apps/api/src/deals/deals.test.ts` — откат 0043 перед откатом 0010 (добавлено после красного CI, круг 1)
 - тесты рядом
 
 ## Done when
@@ -58,5 +59,7 @@ Source: решения владельца 2026-12-03 (ответ на вопро
 Пункт 5 (сверка формы): с выгрузкой владельца не сверено — файла выгрузки (`*.pipedrive-export.json`) нет, пункт 5 тикета 20 не проверен (нужен токен владельца). Сверено с таблицей `/v1/filters/helpers` в `docs/research/pipedrive-filters.md`: у «вошёл на этап» операторы даты (является, не является, после, до, точно или после, точно или до). Расхождение со `spec.md`: там `eq`/`neq` были только без `at`, а пункт «Done when» требует «— цей тиждень». Теперь `eq`/`neq` принимают и `at` — последний вход в этот день (период) / не в него; без `at` — входила / не входила. `spec.md` («История этапов») исправлен.
 
 Мутант (пункт 5 «Done when», проверено один раз): в миграции `after update of stage_id on deal` заменено на `after update of title on deal` (триггер не срабатывает при смене этапа) — `pnpm vitest run apps/api/src/filters/stage-history.test.ts` код 1, красные все тесты файла, которым нужна история, среди них «создание, карточка, массовая операция, ключ API — по строке…» и «массовая смена этапа нескольких сделок — по строке у каждой». Файл восстановлен, тесты снова зелёные.
+
+Красный CI, круг 1: тесты отката старых миграций не знали 0043. Пять тестов (`notes`, `task-types`, `history/undo`, `deals/updated-at-touch`, `trash`) сверяют список миграций при откате и повторном применении — 0043 добавлена в списки, как раньше 0042. `deals/deals.test.ts` вызывает `down` миграций, ссылающихся на `deal`, перед откатом 0010 — первым теперь вызывается `down` 0043 (без него `drop table deal` отклоняется: от неё зависит `deal_stage_entry`; проверено мутантом — тест красный).
 
 Вне тикета: `apps/api/src/seed/history-store.ts:731` сдвигает `stage_changed_at` без смены этапа — у сид-сделок время входа в `deal_stage_entry` не сдвинется.

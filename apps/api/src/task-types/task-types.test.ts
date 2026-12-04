@@ -376,6 +376,7 @@ describe('миграция 0037_task_type_starter', () => {
       ['0040_deal_touch', 'Success'],
       ['0041_task_deal_idx', 'Success'],
       ['0042_builtin_filters', 'Success'],
+      ['0043_deal_stage_entry', 'Success'],
     ])
     const starter = await typesOf(empty.id)
     expect(starter.map((t) => [t.name, t.icon])).toEqual(OWNER_STARTER)
