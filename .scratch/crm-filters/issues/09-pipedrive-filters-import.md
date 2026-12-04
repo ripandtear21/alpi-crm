@@ -1,7 +1,8 @@
 # Перенос фильтров нашего Pipedrive в проекты ALPI и «Франч»: сопоставление, импорт, отчёт
 
 Type: task
-Status: open
+Status: claimed 2026-12-04T13:30Z
+Branch: crm-filters/09
 Risk: high
 Blocked by: 01, 03, 13, 15, 16, 20
 Source: решения владельца 2026-12-03 (запрос на эпик crm-filters, пункт 5; справка владельца о частых полях; ответы на вопросы спецификации 1 — 30 дней по `last_used_time`, 3 — 24 фильтра с группой «АБО», 4 — все условия Pipedrive, 7 — фильтры «Франча» в проект «Франч»); .scratch/crm-filters/spec.md («Перенос фильтров из Pipedrive»); docs/research/pipedrive-filters.md; docs/research/pipedrive.md (строка 62 — группы); docs/setup/alpi-start-fields.md (столбец «Поле Pipedrive», строка 60); выгрузка — тикет 20

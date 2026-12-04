@@ -1,8 +1,10 @@
 import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { PIPEDRIVE_API_URL } from '../pipedrive-filters/client.ts'
+import { F, PD_USERS, pipedriveExport } from '../pipedrive-filters/fixtures.ts'
+import { type ImportDatabase, startImportDatabase } from '../pipedrive-filters/fixtures-db.ts'
 import { runPipedriveFiltersCli } from './pipedrive-filters.ts'
 
 // `pnpm pipedrive-filters export` (тикет crm-filters/20): токен только из PIPEDRIVE_API_TOKEN и
@@ -169,5 +171,89 @@ describe('pipedrive-filters export', () => {
       expect(lines.join('\n')).not.toContain(TOKEN)
     }
     expect(pd.urls).toEqual([])
+  })
+})
+
+// `pnpm pipedrive-filters import` (тикет crm-filters/09): читает файл выгрузки, без сети и без
+// токена; отчёт Markdown и JSON — рядом с файлом, права только владельцу, без email и имён.
+describe('pipedrive-filters import', () => {
+  let db: ImportDatabase
+  let dir: string
+
+  beforeAll(async () => {
+    db = await startImportDatabase()
+    dir = mkdtempSync(join(tmpdir(), 'pipedrive-import-'))
+    writeFileSync(join(dir, 'our.pipedrive-export.json'), JSON.stringify(pipedriveExport()))
+  })
+
+  afterAll(async () => {
+    await db?.stop()
+  })
+
+  function runImport(args: string[]) {
+    const { out, lines } = capture()
+    const exit = runPipedriveFiltersCli(['import', ...args], {
+      env: {},
+      cwd: dir,
+      out,
+      db: db.appDb,
+      fetch: (async () => {
+        throw new Error('сеть в переносе не нужна')
+      }) as typeof globalThis.fetch,
+    })
+    return { exit, lines }
+  }
+
+  const transferred = () =>
+    db.owner
+      .selectFrom('saved_filter')
+      .select('id')
+      .where('project_id', '=', db.projects.alpi)
+      .where('source_pipedrive_id', 'is not', null)
+      .execute()
+
+  it('по умолчанию — пробный прогон: отчёт рядом с файлом, в базе ничего', async () => {
+    const { exit, lines } = runImport(['our.pipedrive-export.json', '--project', 'alpi'])
+    expect(await exit).toBe(0)
+    expect(await transferred()).toEqual([])
+    const md = join(dir, 'our.import-alpi.md')
+    const report = JSON.parse(readFileSync(join(dir, 'our.import-alpi.json'), 'utf8'))
+    expect(report).toMatchObject({ apply: false, project: { code: 'alpi' } })
+    const text = `${readFileSync(md, 'utf8')}\n${JSON.stringify(report)}\n${lines.join('\n')}`
+    for (const user of PD_USERS) {
+      expect(text).not.toContain(user.email)
+      expect(text).not.toContain(user.name)
+    }
+    if (process.platform !== 'win32') expect(statSync(md).mode & 0o077).toBe(0)
+    expect(lines.join('\n')).toMatch(/пробный прогон/i)
+  })
+
+  it('--apply записывает; --only — только перечисленные', async () => {
+    const ids = join(dir, 'ids.txt')
+    writeFileSync(ids, `${F.rotting}\n`)
+    const { exit } = runImport([
+      'our.pipedrive-export.json',
+      '--project',
+      'alpi',
+      '--only',
+      ids,
+      '--apply',
+    ])
+    expect(await exit).toBe(0)
+    expect(await transferred()).toHaveLength(1)
+  })
+
+  it('нет файла или проекта — код 1; неверные аргументы — код 2', async () => {
+    expect(await runImport(['nemaye.pipedrive-export.json', '--project', 'alpi']).exit).toBe(1)
+    expect(await runImport(['our.pipedrive-export.json', '--project', 'nemaye']).exit).toBe(1)
+    for (const args of [
+      ['our.pipedrive-export.json'],
+      ['--project', 'alpi'],
+      ['our.pipedrive-export.json', 'other.json', '--project', 'alpi'],
+      ['our.pipedrive-export.json', '--project', 'alpi', '--used-within-days', '7'],
+      ['our.pipedrive-export.json', '--project', 'alpi', '--out', 'x.pipedrive-export.json'],
+    ]) {
+      expect(await runImport(args).exit).toBe(2)
+    }
   })
 })
