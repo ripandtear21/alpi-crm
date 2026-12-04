@@ -3,6 +3,7 @@ import { applyProjectPreset, createProject, type Database, PROJECT_PRESETS } fro
 import { type FieldType, type FieldValue, normalizeFieldValue } from '@alpi/shared'
 import { type Kysely, type SqlBool, sql, type Transaction } from 'kysely'
 import { STARTER_TASK_TYPES } from '../task-types/starter.ts'
+import { resetFilters } from './filters-store.ts'
 import type { PlannedFieldValue, ProjectPlan } from './plan.ts'
 
 // Запись тестовых данных служебной ролью (владелец таблиц) — напрямую в таблицы, а не через
@@ -700,34 +701,8 @@ export async function resetProjects(serviceDb: Db): Promise<ResetOutcome> {
         returning t.id
       `.execute(db)
 
-      // Фильтры seed (тикет crm-filters/10): закреплённые и «Обране» seed, затем фильтры — до
-      // ключей API (фильтр ключа держал бы ключ). «Обране» и закреплённые, которые люди отметили
-      // на фильтрах seed, уходят каскадом вместе с фильтром. Стартовые (builtin_key) не трогаются.
-      // Срок неактивности этапа снимается, только если он всё ещё тот, что поставил seed (ключ
-      // ссылки `rotting:<дней>:…`): изменённый руками остаётся.
-      await sql`
-        delete from filter_pin p where p.project_id = ${pid} and ${marked('filter_pin', 'p.id')}
-      `.execute(db)
-      await sql`
-        delete from filter_favorite f
-        where f.project_id = ${pid} and ${marked('filter_favorite', 'f.id')}
-      `.execute(db)
-      const filters = await sql<{ id: string }>`
-        delete from saved_filter f
-        where f.project_id = ${pid} and f.builtin_key is null and ${marked('saved_filter', 'f.id')}
-        returning f.id
-      `.execute(db)
-      await sql`
-        update stage s set rotting_days = null
-        from external_link l
-        where l.project_id = ${pid} and l.source = ${SEED_SOURCE} and l.entity_type = 'stage'
-          and l.entity_id = s.id::text and s.project_id = ${pid}
-          and s.rotting_days = split_part(l.external_id, ':', 2)::int
-      `.execute(db)
-      await sql`
-        delete from external_link
-        where project_id = ${pid} and source = ${SEED_SOURCE} and entity_type = 'stage'
-      `.execute(db)
+      // Фильтры seed (тикет crm-filters/10) — до ключей API: фильтр ключа держал бы ключ.
+      const filters = await resetFilters(db, pid)
 
       // Операции seed (тикет crm-history/08) — до сделок: заметки тестового ключа держали бы
       // сделки seed, строки истории и операции — ключ.
@@ -848,7 +823,7 @@ export async function resetProjects(serviceDb: Db): Promise<ResetOutcome> {
       outcome.deleted.organizations += organizations.rows.length
       outcome.deleted.products += products.rows.length
       outcome.deleted.tasks += tasks.rows.length
-      outcome.deleted.filters += filters.rows.length
+      outcome.deleted.filters += filters
       for (const table of ['deal', 'contact', 'organization', 'product'] as const) {
         const { rows } = await sql<{ n: number }>`
           select count(*)::int as n from external_link l

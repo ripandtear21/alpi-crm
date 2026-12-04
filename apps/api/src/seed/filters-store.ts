@@ -6,10 +6,10 @@ import {
   type FilterGroup,
   parseFilter,
 } from '@alpi/shared'
-import type { Kysely } from 'kysely'
+import { type Kysely, type SqlBool, sql } from 'kysely'
 import type { PlannedFilter, PlannedFilterRef, PlannedRotting, SeedRef } from './filters-plan.ts'
 import type { ProjectPlan } from './plan.ts'
-import { ensure, findSeedProject, link, seededIds, type Trx } from './store.ts'
+import { ensure, findSeedProject, link, SEED_SOURCE, seededIds, type Trx } from './store.ts'
 
 // Запись сохранённых фильтров pnpm seed (тикет crm-filters/10) после людей, сделок, приёма,
 // истории и задач — прямой вставкой служебной ролью, как задачи (tasks-store.ts): без событий,
@@ -183,6 +183,45 @@ export async function writeFilters(
     counts.rotting = await writeRotting(db, pid, plan.filters.rotting, refs)
     return counts
   })
+}
+
+/**
+ * --reset в проекте `pid` (store.ts, resetProjects): закреплённые и «Обране» seed, затем фильтры
+ * seed. «Обране» и закреплённые, которые люди отметили на фильтрах seed, уходят каскадом вместе с
+ * фильтром; стартовые (builtin_key) не трогаются. Срок неактивности этапа снимается, только если
+ * он всё ещё тот, что поставил seed (ключ ссылки `rotting:<дней>:…`): изменённый руками остаётся.
+ * Возвращает, сколько фильтров удалено.
+ */
+export async function resetFilters(db: Trx, pid: string): Promise<number> {
+  const marked = (table: 'saved_filter' | 'filter_favorite' | 'filter_pin', column: string) =>
+    sql<SqlBool>`${sql.raw(column)}::text in (
+      select l.entity_id from external_link l
+      where l.project_id = ${pid} and l.source = ${SEED_SOURCE} and l.entity_type = ${table}
+    )`
+  await sql`
+    delete from filter_pin p where p.project_id = ${pid} and ${marked('filter_pin', 'p.id')}
+  `.execute(db)
+  await sql`
+    delete from filter_favorite f
+    where f.project_id = ${pid} and ${marked('filter_favorite', 'f.id')}
+  `.execute(db)
+  const filters = await sql<{ id: string }>`
+    delete from saved_filter f
+    where f.project_id = ${pid} and f.builtin_key is null and ${marked('saved_filter', 'f.id')}
+    returning f.id
+  `.execute(db)
+  await sql`
+    update stage s set rotting_days = null
+    from external_link l
+    where l.project_id = ${pid} and l.source = ${SEED_SOURCE} and l.entity_type = 'stage'
+      and l.entity_id = s.id::text and s.project_id = ${pid}
+      and s.rotting_days = split_part(l.external_id, ':', 2)::int
+  `.execute(db)
+  await sql`
+    delete from external_link
+    where project_id = ${pid} and source = ${SEED_SOURCE} and entity_type = 'stage'
+  `.execute(db)
+  return filters.rows.length
 }
 
 /** Ставит сроки неактивности этапам без срока; возвращает, скольким поставлен. */
