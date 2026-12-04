@@ -37,13 +37,21 @@ Source: ответ владельца 2026-12-03 на «Решено без вл
 ## Done when
 
 - [ ] Тест контактов на embedded PostgreSQL: «Угода: етап = …», «Задача: тип = Передзвонити», «Організація: назва містить …», «Товар = START» — верные контакты; участник сделки (не основной контакт) под «Угода: …» не попадает; две строки «Задача: …» могут подойти разным задачам.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/contact-organization.test.ts apps/api/src/pipedrive-filters/map.test.ts` exit 0 · mac - · 5c5b21c8c279b449c723eab6ec90872cd8535fc3
 - [ ] Тест организаций: «Контакт: мова = uk», «Угода: статус = Виграно», «Задача: виконана = так» — верные организации; организация без сделок — только под «Угода — порожньо».
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/contact-organization.test.ts apps/api/src/pipedrive-filters/map.test.ts` exit 0 · mac - · 5c5b21c8c279b449c723eab6ec90872cd8535fc3
 - [ ] Тест охвата: менеджер с охватом сделок «свои» с условием «Угода: сума більше 1000» получает контакты, но `GET` сделки вне охвата по-прежнему `404`; удалённая сделка контакт не добавляет.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/contact-organization.test.ts apps/api/src/pipedrive-filters/map.test.ts` exit 0 · mac - · 5c5b21c8c279b449c723eab6ec90872cd8535fc3
 - [ ] Тест скрытого поля: условие по пользовательскому полю сделки из скрытой от роли группы в фильтре контактов не применяется и есть в `unavailableConditions`.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/contact-organization.test.ts apps/api/src/pipedrive-filters/map.test.ts` exit 0 · mac - · 5c5b21c8c279b449c723eab6ec90872cd8535fc3
 - [ ] Тест изоляции: условия по связанным записям не видят строк другого проекта.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/contact-organization.test.ts apps/api/src/pipedrive-filters/map.test.ts` exit 0 · mac - · 5c5b21c8c279b449c723eab6ec90872cd8535fc3
 - [ ] Тест редактора: поля «Угода», «Задача», «Товар» у контактов и организаций собираются в дерево, которое принимает `parseFilter`.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/ apps/api/src/pipedrive-filters/ apps/api/src/contacts/ apps/web/src/components/filter-menu/ apps/web/src/routes/deals/list/ packages/shared/src/filters/` exit 0 · mac - · 5c5b21c8c279b449c723eab6ec90872cd8535fc3
 - [ ] Тест переноса: фильтр `people` с условием по сделке на выдуманной выгрузке переносится, а не уходит в отчёт.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/ apps/api/src/pipedrive-filters/ apps/api/src/contacts/ apps/web/src/components/filter-menu/ apps/web/src/routes/deals/list/ packages/shared/src/filters/` exit 0 · mac - · 5c5b21c8c279b449c723eab6ec90872cd8535fc3
 - [ ] Тест красный на мутанте: если условие `deal.*` фильтра контактов перестаёт исключать удалённые сделки, тест охвата падает (проверено один раз, результат в «Результат»).
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/contact-organization.test.ts -t "охват"` exit 1 on a copy without deal.deleted_at is null, exit 0 restored · mac - · 5c5b21c8c279b449c723eab6ec90872cd8535fc3
 - [ ] `pnpm verify` зелёный.
 - [ ] Задание CI зелёное на ветке (ссылка на запуск).
 
