@@ -1,8 +1,6 @@
 import {
+  type ConditionEntity,
   can,
-  FILTER_ENTITIES,
-  FILTER_FIELD_ENTITY,
-  type FilterEntity,
   type FilterGroup,
   hasStandalone,
   parseFilter,
@@ -15,7 +13,7 @@ import {
 import { sql } from 'kysely'
 import { recordInRequest } from '../audit/record.ts'
 import { type Ctx, type Outcome, ok, refuse } from '../contacts/http.ts'
-import { type CatalogField, loadFilterCatalog } from '../filters/custom.ts'
+import { type CatalogField, loadConditionCatalog } from '../filters/custom.ts'
 import { requestAccess } from '../middleware/permissions.ts'
 import type { MemberAccess } from '../roles/access.ts'
 import {
@@ -65,41 +63,39 @@ export async function filterRequest(c: Ctx): Promise<Result<FilterRequest>> {
   return ok({ c, access, viewer: await savedFilterViewer(c.get('db'), c.get('actor')) })
 }
 
-/** Сущность, у которой фильтры уже есть; `tasks` — 422 (фильтры задач — тикет 17). */
-export function supportedType(type: SavedFilterType, path = 'type'): Result<FilterEntity> {
-  const entity = FILTER_ENTITIES.find((e) => e === type)
-  return entity === undefined ? refuse(422, 'FILTER_TYPE_UNSUPPORTED', { path }) : ok(entity)
-}
-
-/** Право «смотреть» список сущности — нужно для любых её сохранённых фильтров. */
-export const canViewList = (req: FilterRequest, entity: FilterEntity) =>
+/**
+ * Право «смотреть» список сущности (сделки, контакты, организации, задачи — тикет
+ * crm-filters/17) — нужно для любых её сохранённых фильтров.
+ */
+export const canViewList = (req: FilterRequest, entity: SavedFilterType) =>
   can(req.access.permissions, entity, 'view')
 
-/** Пользовательские поля списка `entity`, видимые роли автора запроса. */
-const catalogOf = (req: FilterRequest, entity: FilterEntity) =>
-  loadFilterCatalog(req.c.get('db'), req.access.permissions, FILTER_FIELD_ENTITY[entity])
+/**
+ * Пользовательские поля фильтра сущности `entity`, видимые роли автора запроса; у задач — поля
+ * сделки, контакта и организации задачи (loadConditionCatalog).
+ */
+const catalogOf = (req: FilterRequest, entity: ConditionEntity) =>
+  loadConditionCatalog(req.c.get('db'), req.access.permissions, entity)
 
 /**
- * Видимый фильтр сущности, у которой фильтры есть, с правом смотреть её список: невидимый —
- * 404, `tasks` — 422, без права — 403. `lock` — для изменения и удаления.
+ * Видимый фильтр с правом смотреть список его сущности: невидимый — 404, без права — 403.
+ * `lock` — для изменения и удаления.
  */
 export async function readableFilter(
   req: FilterRequest,
   id: string,
   lock = false,
-): Promise<Result<{ row: SavedFilterRow; entity: FilterEntity }>> {
+): Promise<Result<{ row: SavedFilterRow; entity: ConditionEntity }>> {
   const row = await findVisibleFilter(req.c.get('db'), req.viewer, id, { lock })
   if (!row) return filterNotFound()
-  const entity = supportedType(row.entity)
-  if (!entity.ok) return entity
-  if (!canViewList(req, entity.value)) return denied()
-  return ok({ row, entity: entity.value })
+  if (!canViewList(req, row.entity)) return denied()
+  return ok({ row, entity: row.entity })
 }
 
 /** Разбор дерева условий: путь ошибки — `conditions…`; у ключа API «я» — 400. */
 async function parseConditions(
   req: FilterRequest,
-  entity: FilterEntity,
+  entity: ConditionEntity,
   input: unknown,
 ): Promise<Result<FilterGroup>> {
   const custom = await catalogOf(req, entity)
@@ -179,10 +175,9 @@ export async function createFilter(
   req: FilterRequest,
   input: CreateInput,
 ): Promise<Result<SavedFilterRow>> {
-  const entity = supportedType(input.type)
-  if (!entity.ok) return entity
-  if (!canViewList(req, entity.value)) return denied()
-  const conditions = await parseConditions(req, entity.value, input.conditions)
+  const entity = input.type
+  if (!canViewList(req, entity)) return denied()
+  const conditions = await parseConditions(req, entity, input.conditions)
   if (!conditions.ok) return conditions
   const teamId = await placement(req, input.visibility, input.teamId)
   if (!teamId.ok) return teamId
@@ -191,7 +186,7 @@ export async function createFilter(
     .insertInto('saved_filter')
     .values({
       project_id: req.c.get('projectId'),
-      entity: entity.value,
+      entity,
       name: input.name,
       visibility: input.visibility,
       team_id: teamId.value,
@@ -352,22 +347,18 @@ export async function filterResponses(
     req,
     rows.map((r) => r.id),
   )
-  const catalogs = new Map<FilterEntity, CatalogField[]>()
+  const catalogs = new Map<ConditionEntity, CatalogField[]>()
   const result: SavedFilterResponse[] = []
   for (const row of rows) {
-    const entity = supportedType(row.entity)
-    let conditions = row.filter as FilterGroup
-    let unavailable = 0
-    if (entity.ok) {
-      let custom = catalogs.get(entity.value)
-      if (!custom) {
-        custom = await catalogOf(req, entity.value)
-        catalogs.set(entity.value, custom)
-      }
-      const applied = withoutUnavailable(conditions, custom)
-      conditions = applied.filter
-      unavailable = applied.removed
+    let custom = catalogs.get(row.entity)
+    if (!custom) {
+      custom = await catalogOf(req, row.entity)
+      catalogs.set(row.entity, custom)
     }
+    const { filter: conditions, removed: unavailable } = withoutUnavailable(
+      row.filter as FilterGroup,
+      custom,
+    )
     result.push({
       id: row.id,
       type: row.entity,

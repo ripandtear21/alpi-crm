@@ -1,9 +1,13 @@
 import type { Database } from '@alpi/db'
 import {
+  type ConditionEntity,
   CUSTOM_FIELD_PREFIX,
   type CustomFilterField,
   can,
   type DateRangePart,
+  FIELD_ENTITIES,
+  FIELD_ENTITY_RESOURCE,
+  FILTER_FIELD_ENTITY,
   type FieldEntity,
   type FieldType,
   type FilterCondition,
@@ -16,7 +20,6 @@ import {
   isRelativeMoment,
   parseCustomRef,
   RELATED_CUSTOM_RECORDS,
-  type RelatedCustomRecord,
   type RelativeDate,
   type RolePermissions,
   relativeDayRange,
@@ -49,22 +52,13 @@ export interface CatalogField extends CustomFilterField {
   indexReady: boolean
 }
 
-/** Право части системы, без которого записи `via` и их полей роль не видит. */
-const RELATED_RESOURCE: Record<RelatedCustomRecord, 'contacts' | 'organizations'> = {
-  contact: 'contacts',
-  organization: 'organizations',
-}
-
 /**
- * Может ли роль смотреть связанную запись сделки `via` (контакты, организации): без этого права
- * условия фильтра сделок по ней не находят ни одной сделки, а её пользовательских полей нет в
- * каталоге (тикет crm-filters/16, доработка после проверки).
+ * Может ли роль смотреть связанную запись `via` (сделки, контакты, организации): без этого права
+ * условия фильтра по ней не находят ни одной записи, а её пользовательских полей нет в каталоге
+ * (тикет crm-filters/16, доработка после проверки; сделка задачи — тикет crm-filters/17).
  */
-export function relatedRecordVisible(
-  permissions: RolePermissions,
-  via: RelatedCustomRecord,
-): boolean {
-  return can(permissions, RELATED_RESOURCE[via], 'view')
+export function relatedRecordVisible(permissions: RolePermissions, via: FieldEntity): boolean {
+  return can(permissions, FIELD_ENTITY_RESOURCE[via], 'view')
 }
 
 /**
@@ -83,10 +77,37 @@ export async function loadFilterCatalog(
     entity === 'deal'
       ? RELATED_CUSTOM_RECORDS.filter((via) => relatedRecordVisible(permissions, via))
       : []
+  return catalogOf(db, permissions, entity, related)
+}
+
+/**
+ * Каталог фильтра сущности `entity`: у списков — loadFilterCatalog; у задач (тикет
+ * crm-filters/17) своих полей нет — только поля сделки, контакта и организации задачи с отметкой
+ * `via`, каждой — с правом смотреть её список и по группе её сущности.
+ */
+export async function loadConditionCatalog(
+  db: Kysely<Database>,
+  permissions: RolePermissions,
+  entity: ConditionEntity,
+): Promise<CatalogField[]> {
+  if (entity !== 'tasks') return loadFilterCatalog(db, permissions, FILTER_FIELD_ENTITY[entity])
+  const related = FIELD_ENTITIES.filter((via) => relatedRecordVisible(permissions, via))
+  return catalogOf(db, permissions, null, related)
+}
+
+/** Поля своей сущности `own` (без отметки) и связанных `related` (с отметкой `via`). */
+async function catalogOf(
+  db: Kysely<Database>,
+  permissions: RolePermissions,
+  own: FieldEntity | null,
+  related: readonly FieldEntity[],
+): Promise<CatalogField[]> {
+  const entities = own === null ? [...related] : [own, ...related]
+  if (entities.length === 0) return []
   const rows = await db
     .selectFrom('field_definition')
     .select(['id', 'entity', 'code', 'type', 'group_id', 'name_uk', 'name_ru', 'index_state'])
-    .where('entity', 'in', [entity, ...related])
+    .where('entity', 'in', entities)
     .where('archived_at', 'is', null)
     .where('purge_requested_at', 'is', null)
     .orderBy('position')
@@ -105,7 +126,7 @@ export async function loadFilterCatalog(
       nameUk: row.name_uk,
       nameRu: row.name_ru,
       indexReady: row.index_state === 'ready',
-      ...(row.entity === entity ? {} : { via: row.entity as RelatedCustomRecord }),
+      ...(row.entity === own ? {} : { via: row.entity as FieldEntity }),
     }))
 }
 
@@ -178,7 +199,7 @@ export function compileTextCondition(
  * `table`, `team` — id команды параметром. Участники — project_member того же проекта.
  */
 export function inTeamSql(
-  table: RecordTable,
+  table: RecordTable | 'task',
   user: RawBuilder<unknown>,
   team: unknown,
 ): RawBuilder<SqlBool> {

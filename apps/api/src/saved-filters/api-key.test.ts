@@ -295,6 +295,35 @@ describe('API /v1/filters по ключу API', () => {
     expect((await blind.api('GET', '/v1/filters?type=contacts')).status).toBe(200)
   })
 
+  it('фильтры задач — с правом «задачи: смотреть» (crm-filters/17)', async () => {
+    const noTasks = await createApiKey(
+      h,
+      admin,
+      projectA,
+      await createRole(
+        h,
+        projectA,
+        permissions((p) => {
+          p.actions.tasks = []
+        }),
+      ),
+    )
+    const tasksFilter = {
+      type: 'tasks',
+      name: 'Задачі ключа',
+      visibility: 'personal',
+      conditions: { and: [{ field: 'done', op: 'eq', value: false }] },
+    }
+    const list = await noTasks.api('GET', '/v1/filters?type=tasks')
+    expect(list.status).toBe(403)
+    expect(await problemOf(list)).toEqual({ code: 'PERMISSION_DENIED' })
+    expect((await noTasks.api('POST', '/v1/filters', { body: tasksFilter })).status).toBe(403)
+    // Без права смотреть сделки фильтр задач сохраняется (условия по сделке тоже — они просто
+    // не найдут ни одной сделки).
+    const created = await blind.api('POST', '/v1/filters', { body: tasksFilter })
+    expect(created.status).toBe(201)
+  })
+
   it('повтор POST с тем же Idempotency-Key не создаёт второй фильтр', async () => {
     const headers = { 'Idempotency-Key': randomUUID() }
     const body = { type: 'deals', name: 'Ідемпотентний', visibility: 'personal', conditions: OPEN }

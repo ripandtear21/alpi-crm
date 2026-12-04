@@ -1,4 +1,4 @@
-import type { FilterEntity, FilterOperator } from './index.ts'
+import type { ConditionEntity, FilterOperator } from './index.ts'
 
 // Относительные даты в условиях фильтра (тикет crm-filters/13; .scratch/crm-filters/spec.md,
 // «Относительные даты»; docs/adr/0007-otnositelnye-daty-v-filtrakh.md). Значение условия по дате
@@ -110,7 +110,7 @@ export type RelativeDateRead =
  * приводит к единому виду (только ключи `relative` и, у дня N назад/вперёд, `n`).
  */
 export function readRelativeDate(
-  entity: FilterEntity,
+  entity: ConditionEntity,
   op: FilterOperator,
   value: Record<string, unknown>,
 ): RelativeDateRead {

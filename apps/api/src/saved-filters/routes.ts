@@ -1,7 +1,6 @@
 import {
   can,
   type FavoriteTarget,
-  type FilterEntity,
   type FilterFavoritesResponse,
   SAVED_FILTER_TYPES,
   SAVED_FILTERS_LIST_LIMIT,
@@ -14,6 +13,8 @@ import { type Ctx, fail, ok, readBody, refusalHook, refuse, typed, UUID } from '
 import { dealOwners } from '../deals/board.ts'
 import { dealContext } from '../deals/store.ts'
 import type { PermissionsEnv } from '../middleware/permissions.ts'
+import { taskOwners } from '../tasks/list.ts'
+import { taskContext } from '../tasks/store.ts'
 import {
   createFilterRoute,
   deleteFilterRoute,
@@ -34,7 +35,6 @@ import {
   type PatchInput,
   type Result,
   readableFilter,
-  supportedType,
   updateFilter,
 } from './service.ts'
 import { listVisibleFilters, SAVED_FILTER_COLUMNS, type SavedFilterRow } from './store.ts'
@@ -76,10 +76,9 @@ const handle =
     withRequest(c, (req) => run(req, c))
 
 /** `type` строки запроса «Обране» и закреплённых: сущность с фильтрами. */
-function queryType(c: Ctx) {
-  const type = c.req.query('type')
-  if (!SAVED_FILTER_TYPES.some((t) => t === type)) return invalid('type')
-  return supportedType(type as SavedFilterType)
+function queryType(c: Ctx): Result<SavedFilterType> {
+  const type = SAVED_FILTER_TYPES.find((t) => t === c.req.query('type'))
+  return type === undefined ? invalid('type') : ok(type)
 }
 
 /** id пользователя сессии (маршруты «Обране» и закреплённых — только сессией). */
@@ -104,10 +103,8 @@ export function filtersRoutes() {
       const query = c.req.valid('query') as { type: SavedFilterType; q?: string }
       return typed(
         await withRequest(c, async (req) => {
-          const entity = supportedType(query.type)
-          if (!entity.ok) return fail(c, entity)
-          if (!canViewList(req, entity.value)) return fail(c, refuse(403, 'PERMISSION_DENIED'))
-          const rows = await listVisibleFilters(c.get('db'), req.viewer, entity.value, query.q)
+          if (!canViewList(req, query.type)) return fail(c, refuse(403, 'PERMISSION_DENIED'))
+          const rows = await listVisibleFilters(c.get('db'), req.viewer, query.type, query.q)
           return c.json(await filterResponses(req, rows))
         }),
       )
@@ -232,11 +229,27 @@ export function filtersRoutes() {
 
 /**
  * Люди из «Власники» смотрящего — действующие участники, чьи сделки он видит по охвату чтения
- * сделок (`GET /v1/deals/owners`); без права смотреть сделки — никого.
+ * сделок (`GET /v1/deals/owners`); без права смотреть сделки — никого. У задач (`type=tasks`,
+ * тикет crm-filters/17) — чьи задачи он видит по охвату чтения задач
+ * (`GET /v1/tasks/owners?for=filter`). У контактов и организаций вкладки «Власники» нет: для них
+ * список — как у сделок, как было до тикета 17.
  */
-async function ownersOf(req: FilterRequest, c: Ctx): Promise<FavoriteTarget[]> {
+async function ownersOf(
+  req: FilterRequest,
+  c: Ctx,
+  type: SavedFilterType = 'deals',
+): Promise<FavoriteTarget[]> {
+  if (type === 'tasks') return taskOwners(await taskContext(c), 'filter')
   if (!can(req.access.permissions, 'deals', 'view')) return []
   return dealOwners(await dealContext(c))
+}
+
+/**
+ * Необязательный `type` строки запроса «Обране» человека: по нему выбирается список «Власники»;
+ * без него — сделки, как до тикета crm-filters/17.
+ */
+function optionalType(c: Ctx): Result<SavedFilterType> {
+  return c.req.query('type') === undefined ? ok('deals') : queryType(c)
 }
 
 /**
@@ -272,7 +285,7 @@ export function filterFavoritesRoutes() {
             rows.filter((row) => visible.has(row.id)),
           )
         : []
-      const owners = new Map((await ownersOf(req, c)).map((o) => [o.id, o.name]))
+      const owners = new Map((await ownersOf(req, c, type.value)).map((o) => [o.id, o.name]))
       const users = await db
         .selectFrom('filter_favorite')
         .select('target_user_id')
@@ -305,7 +318,9 @@ export function filterFavoritesRoutes() {
     '/users/:userId',
     handle(async (req, c) => {
       const target = c.req.param('userId') ?? ''
-      const owners = await ownersOf(req, c)
+      const type = optionalType(c)
+      if (!type.ok) return fail(c, type)
+      const owners = await ownersOf(req, c, type.value)
       if (!owners.some((o) => o.id === target)) return fail(c, refuse(404, 'USER_NOT_FOUND'))
       const userId = userOf(req)
       await c
@@ -385,7 +400,7 @@ export function filterFavoritesRoutes() {
 }
 
 /** Закреплённые фильтры сущности, видимые пользователю сессии, по порядку. */
-async function pinnedRows(req: FilterRequest, c: Ctx, type: FilterEntity) {
+async function pinnedRows(req: FilterRequest, c: Ctx, type: SavedFilterType) {
   const db = c.get('db')
   const rows = (await db
     .selectFrom('filter_pin as p')
@@ -406,7 +421,7 @@ async function pinnedRows(req: FilterRequest, c: Ctx, type: FilterEntity) {
  */
 export function filterPinsRoutes() {
   const app = new OpenAPIHono<PermissionsEnv>()
-  const list = async (req: FilterRequest, c: Ctx, type: FilterEntity) =>
+  const list = async (req: FilterRequest, c: Ctx, type: SavedFilterType) =>
     canViewList(req, type)
       ? c.json(await filterResponses(req, await pinnedRows(req, c, type)))
       : fail(c, refuse(403, 'PERMISSION_DENIED'))

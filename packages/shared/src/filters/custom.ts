@@ -1,6 +1,6 @@
-import type { FieldEntity, FieldType } from '../fields/index.ts'
+import { FIELD_ENTITIES, type FieldEntity, type FieldType } from '../fields/index.ts'
 import { normalizeEmail, normalizePhone } from '../phone.ts'
-import type { FilterEntity, FilterOperator } from './index.ts'
+import type { ConditionEntity, FilterEntity, FilterOperator } from './index.ts'
 import { FILTER_LIMITS } from './limits.ts'
 
 // Пользовательские поля в фильтрах, колонках и сортировке списков (тикет crm-fields/07).
@@ -17,6 +17,10 @@ import { FILTER_LIMITS } from './limits.ts'
 // сделки (тикет crm-filters/16): `contact.custom.<id|код>`, `organization.custom.<id|код>`. Их
 // поля — в том же каталоге сделок с отметкой `via`; поле без отметки — поле самой сделки.
 // Колонки и сортировка списка берут только поля без отметки.
+//
+// Фильтр задач (тикет crm-filters/17) своих пользовательских полей не имеет: его каталог — поля
+// сделки, контакта и организации задачи с отметкой `via` (`deal.custom.<id|код>`,
+// `contact.custom.…`, `organization.custom.…`).
 
 /** Префикс пользовательского поля в условии, колонке и сортировке. */
 export const CUSTOM_FIELD_PREFIX = 'custom.'
@@ -32,13 +36,29 @@ export const FILTER_FIELD_ENTITY: Record<FilterEntity, FieldEntity> = {
 export const RELATED_CUSTOM_RECORDS = ['contact', 'organization'] as const
 export type RelatedCustomRecord = (typeof RELATED_CUSTOM_RECORDS)[number]
 
+/** Чьи пользовательские поля с префиксом записи (`via`) принимает фильтр сущности. */
+export const CUSTOM_FIELD_VIAS: Record<ConditionEntity, readonly FieldEntity[]> = {
+  deals: RELATED_CUSTOM_RECORDS,
+  contacts: [],
+  organizations: [],
+  tasks: FIELD_ENTITIES,
+}
+
+/** Есть ли у сущности фильтра свои пользовательские поля (`custom.<id>`): у задач — нет. */
+export function hasOwnCustomFields(entity: ConditionEntity): boolean {
+  return entity !== 'tasks'
+}
+
 /** Что фильтру, колонкам и сортировке нужно знать о пользовательском поле. */
 export interface CustomFilterField {
   id: string
   code: string
   type: FieldType
-  /** Поле основного контакта или организации сделки (только в каталоге сделок); нет — своё. */
-  via?: RelatedCustomRecord
+  /**
+   * Поле связанной записи: основного контакта или организации сделки (каталог сделок), сделки,
+   * контакта или организации задачи (каталог задач); нет — своё.
+   */
+  via?: FieldEntity
 }
 
 /** Часть значения интервала дат. */
@@ -49,8 +69,8 @@ export interface CustomFieldRef {
   /** id или код. */
   key: string
   part?: DateRangePart
-  /** Поле связанной записи сделки: `contact.custom.…`, `organization.custom.…`. */
-  via?: RelatedCustomRecord
+  /** Поле связанной записи: `contact.custom.…`, `organization.custom.…`, `deal.custom.…`. */
+  via?: FieldEntity
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -68,12 +88,13 @@ export function parseCustomRef(field: string): CustomFieldRef | null {
 
 /**
  * Ссылка на пользовательское поле в условии фильтра: своё (`custom.…`, как parseCustomRef) или
- * связанной записи сделки (`contact.custom.…`, `organization.custom.…` — с `via`); иначе null.
+ * связанной записи (`deal.custom.…`, `contact.custom.…`, `organization.custom.…` — с `via`);
+ * иначе null. Какие `via` принимает сущность — CUSTOM_FIELD_VIAS.
  */
 export function parseAnyCustomRef(field: string): CustomFieldRef | null {
   const own = parseCustomRef(field)
   if (own) return own
-  for (const via of RELATED_CUSTOM_RECORDS) {
+  for (const via of FIELD_ENTITIES) {
     if (!field.startsWith(`${via}.`)) continue
     const ref = parseCustomRef(field.slice(via.length + 1))
     return ref ? { ...ref, via } : null
@@ -88,7 +109,7 @@ export function parseAnyCustomRef(field: string): CustomFieldRef | null {
 export function findCustomField<F extends CustomFilterField>(
   catalog: readonly F[],
   key: string,
-  via?: RelatedCustomRecord,
+  via?: FieldEntity,
 ): F | undefined {
   // Поле другой записи (или своё — по ссылке на связанную) не подходит, даже с тем же id.
   const fields = catalog.filter((field) => field.via === via)
@@ -112,11 +133,7 @@ export function customFieldOf<F extends CustomFilterField>(
  * Строка условия, колонки и сортировки для поля: `custom.<id>[.часть]`; у поля связанной записи
  * сделки — с её префиксом: `contact.custom.<id>`.
  */
-export function customFieldKey(
-  id: string,
-  part?: DateRangePart,
-  via?: RelatedCustomRecord,
-): string {
+export function customFieldKey(id: string, part?: DateRangePart, via?: FieldEntity): string {
   return `${via ? `${via}.` : ''}${CUSTOM_FIELD_PREFIX}${id}${part ? `.${part}` : ''}`
 }
 

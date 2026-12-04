@@ -1,7 +1,15 @@
 import { randomUUID } from 'node:crypto'
-import type { FilterFavoritesResponse, FilterGroup, SavedFilterResponse } from '@alpi/shared'
+import {
+  type FilterFavoritesResponse,
+  type FilterGroup,
+  ROLE_TEMPLATES,
+  type RolePermissions,
+  type RoleTemplateKey,
+  type SavedFilterResponse,
+} from '@alpi/shared'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
+import { createRole } from '../testing/api-key.ts'
 import { problemOf } from '../testing/problem.ts'
 
 // «Обране» и закреплённые фильтры сессией (тикет crm-filters/04; .scratch/crm-filters/spec.md,
@@ -12,6 +20,18 @@ import { problemOf } from '../testing/problem.ts'
 // api-key.test.ts. Имена — выдуманные.
 
 const OPEN: FilterGroup = { and: [{ field: 'status', op: 'eq', value: 'open' }] }
+
+/** Права шаблона роли `key` с правкой `change`. */
+function permissionsOf(
+  key: RoleTemplateKey,
+  change: (p: RolePermissions) => void,
+): RolePermissions {
+  const template = ROLE_TEMPLATES.find((t) => t.key === key)
+  if (!template) throw new Error(`нет шаблона роли ${key}`)
+  const permissions = structuredClone(template.permissions)
+  change(permissions)
+  return permissions
+}
 
 describe('«Обране» и закреплённые фильтры', () => {
   let h: ApiHarness
@@ -161,6 +181,79 @@ describe('«Обране» и закреплённые фильтры', () => {
       const after = await favorites(head)
       expect(after.users.map((u) => u.id)).toEqual([manager.id])
       expect(after.teams).toEqual([])
+    })
+
+    it('человек во «Обране» задач — из «Власники» задач (`GET /v1/tasks/owners?for=filter`), а не сделок (crm-filters/17)', async () => {
+      // Планировщик видит сделки только свои, а задачи — все.
+      const planner = await h.signIn()
+      await h.addMember(projectA, planner.id, 'manager')
+      const role = await createRole(
+        h,
+        projectA,
+        permissionsOf('manager', (p) => {
+          p.scopes.tasks = { read: 'all', write: 'own' }
+        }),
+      )
+      await h.owner
+        .updateTable('project_member')
+        .set({ role_id: role })
+        .where('project_id', '=', projectA)
+        .where('user_id', '=', planner.id)
+        .execute()
+      const owners = await json<{ id: string }[]>(
+        await call(planner, 'GET', '/v1/tasks/owners?for=filter'),
+      )
+      expect(owners.map((o) => o.id)).toContain(colleague.id)
+
+      // Вне «Власники» сделок — 404 без type и с type=deals; с type=tasks — можно.
+      const outside = await call(planner, 'PUT', `/v1/filter-favorites/users/${colleague.id}`)
+      expect(outside.status).toBe(404)
+      expect(
+        (await call(planner, 'PUT', `/v1/filter-favorites/users/${colleague.id}?type=deals`))
+          .status,
+      ).toBe(404)
+      expect(
+        (await call(planner, 'PUT', `/v1/filter-favorites/users/${colleague.id}?type=tasks`))
+          .status,
+      ).toBe(204)
+      const forTasks = await json<FilterFavoritesResponse>(
+        await call(planner, 'GET', '/v1/filter-favorites?type=tasks'),
+      )
+      expect(forTasks.users.map((u) => u.id)).toEqual([colleague.id])
+      // В «Обране» сделок того же человека нет: он вне «Власники» сделок.
+      expect((await favorites(planner)).users).toEqual([])
+      // Менеджер (охват задач «свои») коллегу задач не отмечает.
+      const managers = await call(
+        manager,
+        'PUT',
+        `/v1/filter-favorites/users/${colleague.id}?type=tasks`,
+      )
+      expect(managers.status).toBe(404)
+      expect(await problemOf(managers)).toEqual({ code: 'USER_NOT_FOUND' })
+    })
+
+    it('«Обране» и фильтры задач: фильтр задач отмечается и отдаётся с type=tasks', async () => {
+      const taskFilter = await create(head, {
+        type: 'tasks',
+        name: 'Дзвінки',
+        visibility: 'project',
+        conditions: { and: [{ field: 'done', op: 'eq', value: false }] },
+      })
+      expect((await call(manager, 'PUT', `/v1/filters/${taskFilter.id}/favorite`)).status).toBe(204)
+      expect((await call(manager, 'PUT', `/v1/filters/${taskFilter.id}/pin`)).status).toBe(204)
+      const forTasks = await json<FilterFavoritesResponse>(
+        await call(manager, 'GET', '/v1/filter-favorites?type=tasks'),
+      )
+      expect(forTasks.filters.map((f) => f.id)).toEqual([taskFilter.id])
+      const pinned = await json<SavedFilterResponse[]>(
+        await call(manager, 'GET', '/v1/filter-pins?type=tasks'),
+      )
+      expect(pinned.map((f) => f.id)).toEqual([taskFilter.id])
+      expect((await favorites(manager)).filters.map((f) => f.id)).not.toContain(taskFilter.id)
+      expect((await call(manager, 'DELETE', `/v1/filters/${taskFilter.id}/pin`)).status).toBe(204)
+      expect((await call(manager, 'DELETE', `/v1/filters/${taskFilter.id}/favorite`)).status).toBe(
+        204,
+      )
     })
   })
 

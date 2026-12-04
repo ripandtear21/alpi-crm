@@ -58,6 +58,12 @@ export type TasksErrorCode =
   /** Человека нет в проекте или он в корзине: `details.contactId`. */
   | 'CONTACT_NOT_FOUND'
   | 'NOT_IN_TRASH'
+  /** Условие `filter=` по пользовательскому полю, которого роль не видит или нет (тикет crm-filters/17). */
+  | 'CUSTOM_FIELD_UNKNOWN'
+  /** `filter_id`: фильтра нет, он не виден тому, кто спрашивает, или в другом проекте. */
+  | 'FILTER_NOT_FOUND'
+  /** `filter_id`: фильтр не задач. */
+  | 'FILTER_TYPE_MISMATCH'
 
 export type Result<T> = Outcome<T, TasksErrorCode>
 

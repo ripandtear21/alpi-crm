@@ -125,7 +125,8 @@ export const SavedFilterSchema = z
 
 const ListQuerySchema = z.object({
   type: z.enum(SAVED_FILTER_TYPES).openapi({
-    description: 'Сущность списка; tasks — 422 FILTER_TYPE_UNSUPPORTED (фильтры задач — позже)',
+    description:
+      'Сущность списка: deals, contacts, organizations, tasks (фильтры задач — условия по задаче, её сделке `deal.*`, людям `contact.*` и организации `organization.*`). Нужно право «смотреть» этот список',
     example: 'deals',
   }),
   q: z.string().max(SAVED_FILTER_QUERY_MAX).optional().openapi({

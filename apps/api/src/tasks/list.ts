@@ -8,6 +8,7 @@ import {
   type PagePosition,
   type SortKey,
 } from '../filters/page.ts'
+import { type TaskListFilter, taskFilterWhere } from '../filters/tasks.ts'
 import type { DONE_FILTERS, OWNERS_MODES, TASK_PERIODS } from './openapi.ts'
 import { taskOwnerAllowed, taskReadPredicate } from './scope.ts'
 import {
@@ -34,6 +35,9 @@ import {
 //   неделя — с понедельника; задача попадает, если её период пересекается с ними, как `from`–`to`.
 // - «Сейчас» для просрочки и периодов — часы процесса API, а не now() базы: так их подменяет
 //   тест (как метка следующей задачи, deals/next-task.ts).
+// - Фильтр `filter=` / `filter_id` (тикет crm-filters/17, filters/tasks.ts) — ещё одно условие
+//   через «І»: охват чтения задач выше стоит всегда, фильтр его не расширяет. С `filter_id` нет
+//   умолчания «только открытые» (`done=false`): сохранённый фильтр работает как сохранён.
 
 /** Период как сдвиг в днях от «сегодня» (`today`, `tomorrow`) или от понедельника недели. */
 const PERIOD_DAYS: Record<(typeof TASK_PERIODS)[number], readonly [number, number]> = {
@@ -64,7 +68,14 @@ export interface TaskListQuery {
   organization?: string
   done?: (typeof DONE_FILTERS)[number]
   overdue?: 'true' | 'false'
+  /** Фильтр JSON (FILTER_FIELDS.tasks) — читает readTaskListFilter (filters/tasks.ts). */
+  filter?: string
+  /** Сохранённый фильтр задач — читает readTaskListFilter. */
+  filter_id?: string
 }
+
+/** Страница списка задач; с `filter_id` — ещё число неприменённых условий фильтра. */
+export type TaskListPage = Page<TaskView> & { unavailableConditions?: number }
 
 const SORT = 'start:asc'
 
@@ -88,7 +99,9 @@ export async function listTasks(
   ctx: TaskContext,
   query: TaskListQuery,
   now: Date = new Date(),
-): Promise<Result<Page<TaskView>>> {
+  /** Фильтр `filter=` / `filter_id` (filters/tasks.ts): через «І» с остальными условиями. */
+  filter?: TaskListFilter,
+): Promise<Result<TaskListPage>> {
   for (const path of ['from', 'to'] as const) {
     const value = query[path]
     if (value !== undefined && !realDate(value)) return invalid(path)
@@ -132,7 +145,9 @@ export async function listTasks(
       ),
     )
   }
-  const done = query.done ?? 'false'
+  // По умолчанию — только открытые; с сохранённым фильтром (`filter_id`) умолчания нет: фильтр
+  // работает как сохранён, как статус сделок с фильтром (deals/board.ts). Явный `done` — всегда.
+  const done = query.done ?? (query.filter_id === undefined ? 'false' : 'all')
   if (done !== 'all') rows = rows.where('task.done_at', done === 'true' ? 'is not' : 'is', null)
   if (query.period !== undefined) {
     const [from, to] = PERIOD_DAYS[query.period]
@@ -153,6 +168,8 @@ export async function listTasks(
     end)`
     rows = rows.where(query.overdue === 'true' ? overdue : sql<boolean>`not ${overdue}`)
   }
+  // Фильтр не расширяет охват: условие охвата чтения выше стоит всегда.
+  if (filter) rows = rows.where(taskFilterWhere(filter, ctx, now))
   if (cursor) rows = rows.where(afterPosition(START_KEY, 'asc', 'task.id', cursor))
   const found = (await rows
     .orderBy(START_KEY.order)
@@ -167,6 +184,9 @@ export async function listTasks(
       found.length > query.limit && last
         ? encodePageCursor(SORT, { v: last.sort_key, id: last.id })
         : null,
+    ...(filter?.unavailableConditions === undefined
+      ? {}
+      : { unavailableConditions: filter.unavailableConditions }),
   })
 }
 
