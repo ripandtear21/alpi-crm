@@ -9,7 +9,7 @@
 // обязано кончаться на `.pipedrive-export.json` (эта маска в .gitignore), права — только владельцу.
 //
 // Перенос (тикет crm-filters/09):
-//   pnpm pipedrive-filters import <файл выгрузки> --project <код> [--only <файл id>] [--apply]
+//   pnpm pipedrive-filters import <файл выгрузки> --project <код> [--only <файл id>] [--apply | --dry-run]
 // Без сети и без токена: читает файл выгрузки, пишет базу ролью приложения (DATABASE_URL), под
 // которой действует row-level security проекта. По умолчанию — пробный прогон без записи; отчёт —
 // `<файл>.import-<код>.md` и `.json` рядом с выгрузкой, без email и имён.
@@ -37,7 +37,7 @@ export const EXPORT_FILE_SUFFIX = '.pipedrive-export.json'
 
 const USAGE = [
   `Использование: PIPEDRIVE_API_TOKEN=… pnpm pipedrive-filters export --out <файл>${EXPORT_FILE_SUFFIX} [--used-within-days ${DEFAULT_USED_WITHIN_DAYS}] [--only <файл со списком id>]`,
-  '               pnpm pipedrive-filters import <файл выгрузки> --project <код проекта> [--only <файл со списком id>] [--apply]',
+  '               pnpm pipedrive-filters import <файл выгрузки> --project <код проекта> [--only <файл со списком id>] [--apply | --dry-run]',
 ].join('\n')
 
 interface Output {
@@ -82,6 +82,7 @@ function parse(args: string[]): Parsed | string {
     only?: string | undefined
     project?: string | undefined
     apply?: boolean | undefined
+    'dry-run'?: boolean | undefined
   }
   let positionals: string[]
   try {
@@ -95,6 +96,8 @@ function parse(args: string[]): Parsed | string {
         only: { type: 'string' },
         project: { type: 'string' },
         apply: { type: 'boolean' },
+        // Пробный прогон — и так по умолчанию; флаг принимается, потому что его называет spec.md.
+        'dry-run': { type: 'boolean' },
       },
     }))
   } catch {
@@ -106,6 +109,7 @@ function parse(args: string[]): Parsed | string {
     if (values.out !== undefined || values['used-within-days'] !== undefined) {
       return '--out и --used-within-days — параметры export'
     }
+    if (values.apply && values['dry-run']) return '--apply и --dry-run вместе не указываются'
     if (rest.length !== 1 || !rest[0]) return 'Нужен ровно один файл выгрузки'
     if (!values.project || !PROJECT_CODE.test(values.project)) return 'Не указан --project <код>'
     return {
@@ -117,8 +121,12 @@ function parse(args: string[]): Parsed | string {
     }
   }
   if (command !== 'export' || rest.length > 0) return 'Нужна команда export или import'
-  if (values.project !== undefined || values.apply !== undefined) {
-    return '--project и --apply — параметры import'
+  if (
+    values.project !== undefined ||
+    values.apply !== undefined ||
+    values['dry-run'] !== undefined
+  ) {
+    return '--project, --apply и --dry-run — параметры import'
   }
   const out = values.out
   if (!out) return 'Не указан --out'

@@ -228,6 +228,24 @@ describe('pipedrive-filters import', () => {
     expect(lines.join('\n')).toMatch(/пробный прогон/i)
   })
 
+  it('--dry-run (spec.md) принимается и ничего не меняет: пробный прогон и так по умолчанию', async () => {
+    const { exit, lines } = runImport([
+      'our.pipedrive-export.json',
+      '--project',
+      'alpi',
+      '--dry-run',
+    ])
+    expect(await exit).toBe(0)
+    expect(await transferred()).toEqual([])
+    expect(lines.join('\n')).toMatch(/пробный прогон/i)
+    // Вместе с --apply — противоречие: код 2, ничего не записано.
+    expect(
+      await runImport(['our.pipedrive-export.json', '--project', 'alpi', '--dry-run', '--apply'])
+        .exit,
+    ).toBe(2)
+    expect(await transferred()).toEqual([])
+  })
+
   it('--apply записывает; --only — только перечисленные', async () => {
     const ids = join(dir, 'ids.txt')
     writeFileSync(ids, `${F.rotting}\n`)
@@ -245,7 +263,9 @@ describe('pipedrive-filters import', () => {
 
   it('нет файла или проекта — код 1; неверные аргументы — код 2', async () => {
     expect(await runImport(['nemaye.pipedrive-export.json', '--project', 'alpi']).exit).toBe(1)
-    expect(await runImport(['our.pipedrive-export.json', '--project', 'nemaye']).exit).toBe(1)
+    const unknown = runImport(['our.pipedrive-export.json', '--project', 'nemaye'])
+    expect(await unknown.exit).toBe(1)
+    expect(unknown.lines.join('\n')).toMatch(/проекта с кодом «nemaye» нет/)
     for (const args of [
       ['our.pipedrive-export.json'],
       ['--project', 'alpi'],

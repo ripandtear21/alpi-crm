@@ -46,8 +46,76 @@ export interface TargetCatalog {
 
 /** Справочники проекта `projectId` в его транзакции. */
 export async function loadTarget(
-  _trx: Transaction<Database>,
-  _project: { id: string; code: string; timezone: string },
+  trx: Transaction<Database>,
+  project: { id: string; code: string; timezone: string },
 ): Promise<TargetCatalog> {
-  throw new Error('not implemented')
+  const members = await trx
+    .selectFrom('project_member')
+    .innerJoin('user', 'user.id', 'project_member.user_id')
+    .select(['user.id as userId', 'user.email'])
+    .where('project_member.disabled_at', 'is', null)
+    .orderBy('project_member.created_at')
+    .execute()
+  const pipelines = await trx
+    .selectFrom('pipeline')
+    .select(['id', 'name'])
+    .where('archived_at', 'is', null)
+    .orderBy('position')
+    .execute()
+  const stages = await trx
+    .selectFrom('stage')
+    .select(['id', 'name', 'pipeline_id'])
+    .where('deleted_at', 'is', null)
+    .orderBy('position')
+    .execute()
+  const lostReasons = await trx
+    .selectFrom('lost_reason')
+    .select(['id', 'name'])
+    .where('archived_at', 'is', null)
+    .execute()
+  const products = await trx
+    .selectFrom('product')
+    .select(['id', 'name'])
+    .where('archived_at', 'is', null)
+    .execute()
+  const taskTypes = await trx
+    .selectFrom('task_type')
+    .select(['id', 'name'])
+    .where('archived_at', 'is', null)
+    .execute()
+  const fields = await trx
+    .selectFrom('field_definition')
+    .select(['id', 'code', 'entity', 'type'])
+    .where('archived_at', 'is', null)
+    .where('purge_requested_at', 'is', null)
+    .execute()
+  const options = await trx
+    .selectFrom('field_option')
+    .select(['id', 'field_id', 'name_uk', 'name_ru'])
+    .where('archived_at', 'is', null)
+    .orderBy('position')
+    .execute()
+  return {
+    projectId: project.id,
+    code: project.code,
+    timezone: project.timezone,
+    members: members.map((m) => ({ userId: m.userId, email: m.email.trim().toLowerCase() })),
+    pipelines: pipelines.map((p) => ({
+      id: p.id,
+      name: p.name,
+      stages: stages.filter((s) => s.pipeline_id === p.id).map((s) => ({ id: s.id, name: s.name })),
+    })),
+    lostReasons,
+    products,
+    taskTypes,
+    customFields: fields.map((f) => ({
+      id: f.id,
+      code: f.code,
+      entity: f.entity as TargetCustomField['entity'],
+      type: f.type as FieldType,
+      options: options
+        .filter((o) => o.field_id === f.id)
+        .map((o) => ({ id: o.id, nameUk: o.name_uk, nameRu: o.name_ru })),
+    })),
+  }
 }

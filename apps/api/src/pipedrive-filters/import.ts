@@ -4,10 +4,12 @@
 // Повтор не создаёт дублей: перенесённый раньше фильтр (тот же проект, сущность и id Pipedrive)
 // получает новые условия и название. Без `apply` — пробный прогон: тот же отчёт, без записи.
 
-import type { Database } from '@alpi/db'
-import type { Kysely } from 'kysely'
-import type { Problem, SkipReason } from './map.ts'
-import type { PdSource } from './source.ts'
+import { type Database, withProject } from '@alpi/db'
+import { SAVED_FILTER_NAME_MAX } from '@alpi/shared'
+import { type Kysely, sql } from 'kysely'
+import { mapFilter, type Problem, type SkipReason } from './map.ts'
+import type { PdFilter, PdSource } from './source.ts'
+import { loadTarget } from './target.ts'
 
 export interface ImportOptions {
   /** Код проекта CRM (`project.code`). */
@@ -61,9 +63,112 @@ export interface ImportReport {
 
 /** Переносит (или пробует перенести) фильтры выгрузки в проект с кодом `options.projectCode`. */
 export async function importFilters(
-  _db: Kysely<Database>,
-  _source: PdSource,
-  _options: ImportOptions,
+  db: Kysely<Database>,
+  source: PdSource,
+  options: ImportOptions,
 ): Promise<ImportReport> {
-  throw new Error('not implemented')
+  const project = await db
+    .selectFrom('project')
+    .select(['id', 'code', 'timezone'])
+    .where('code', '=', options.projectCode)
+    .executeTakeFirst()
+  if (!project) throw new Error(`проекта с кодом «${options.projectCode}» нет`)
+  const filters = options.only
+    ? source.filters.filter((f) => options.only?.has(f.id))
+    : source.filters
+
+  const rows = await withProject(db, project.id, async (trx) => {
+    const target = await loadTarget(trx, project)
+    const result: ReportRow[] = []
+    for (const filter of filters) {
+      const mapped = mapFilter(filter, source, target)
+      const base = { pipedriveId: filter.id, name: filter.name, type: filter.type }
+      if (!mapped.ok) {
+        result.push({
+          ...base,
+          status: 'skipped',
+          crmId: null,
+          ownerId: mapped.ownerId,
+          visibility: null,
+          problems: mapped.problems,
+        })
+        continue
+      }
+      const existing = await trx
+        .selectFrom('saved_filter')
+        .select('id')
+        .where('entity', '=', mapped.entity)
+        .where('source_pipedrive_id', '=', filter.id)
+        .executeTakeFirst()
+      const name = filterName(filter)
+      let crmId = existing?.id ?? null
+      if (options.apply && existing) {
+        // Повтор: условия и название — из выгрузки; владелец и видимость не меняются.
+        await trx
+          .updateTable('saved_filter')
+          .set({ name, filter: JSON.stringify(mapped.filter), updated_at: sql`now()` })
+          .where('id', '=', existing.id)
+          .execute()
+      } else if (options.apply) {
+        const inserted = await trx
+          .insertInto('saved_filter')
+          .values({
+            project_id: project.id,
+            entity: mapped.entity,
+            name,
+            visibility: mapped.visibility,
+            team_id: null,
+            owner_id: mapped.ownerId,
+            source_pipedrive_id: filter.id,
+            filter: JSON.stringify(mapped.filter),
+          })
+          .returning('id')
+          .executeTakeFirstOrThrow()
+        crmId = inserted.id
+      }
+      result.push({
+        ...base,
+        status: existing
+          ? options.apply
+            ? 'updated'
+            : 'would_update'
+          : options.apply
+            ? 'created'
+            : 'would_create',
+        crmId,
+        ownerId: mapped.ownerId,
+        visibility: mapped.visibility,
+        problems: [],
+      })
+    }
+    return result
+  })
+
+  const byReason: Partial<Record<SkipReason, number>> = {}
+  for (const row of rows) {
+    for (const reason of new Set(row.problems.map((p) => p.reason))) {
+      byReason[reason] = (byReason[reason] ?? 0) + 1
+    }
+  }
+  const skipped = rows.filter((r) => r.status === 'skipped').length
+  return {
+    format: 'alpi-crm/pipedrive-filters-import',
+    version: 1,
+    project: { id: project.id, code: project.code },
+    apply: options.apply,
+    exportedAt: source.exportedAt,
+    selection: source.selection,
+    selectedByType: source.selectedByType,
+    considered: rows.length,
+    transferred: rows.length - skipped,
+    skipped,
+    byReason,
+    rows,
+  }
+}
+
+/** Название фильтра CRM: из Pipedrive, обрезанное до предела; пустое — «Фільтр Pipedrive <id>». */
+function filterName(filter: PdFilter): string {
+  const name = filter.name.trim() || `Фільтр Pipedrive ${filter.id}`
+  return name.length > SAVED_FILTER_NAME_MAX ? `${name.slice(0, SAVED_FILTER_NAME_MAX - 1)}…` : name
 }

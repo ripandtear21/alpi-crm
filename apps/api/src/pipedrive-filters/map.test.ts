@@ -91,6 +91,8 @@ describe('сопоставление условий', () => {
         { field: 'stage', op: 'was', value: ALPI_IDS.stagePaid },
         { field: `contact.custom.${ALPI_IDS.telegram}`, op: 'not_empty' },
         { field: 'task.doneAt', op: 'gte', value: { relative: 'this_month' } },
+        // «Срок» задачи Pipedrive (due_date) — начало задачи CRM; 10 грудня — полночь Києва.
+        { field: 'task.startDate', op: 'lt', value: '2026-12-09T22:00:00.000Z' },
         {
           field: 'stageEntered',
           op: 'eq',

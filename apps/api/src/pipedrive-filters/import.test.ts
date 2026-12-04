@@ -67,11 +67,14 @@ describe('перенос фильтров Pipedrive в проект', () => {
       F.petroPersonal,
       F.gonePersonal,
       F.unmapped,
+      F.franchCustom,
+      F.activity,
     ]) {
       expect(rows.has(id)).toBe(false)
       expect(row(report, id).status).toBe('skipped')
     }
-    expect(report.byReason).toMatchObject({ other_project: 1, both_projects: 1, no_user: 2 })
+    // Этап «Франча» — у F.franchStage и F.franchCustom.
+    expect(report.byReason).toMatchObject({ other_project: 2, both_projects: 1, no_user: 2 })
   })
 
   it('повторный apply не создаёт дублей, а обновляет условия и название', async () => {

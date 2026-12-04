@@ -145,6 +145,7 @@ export function pipedriveExport(): PipedriveFiltersExport {
         cond('deal', 2, 'was', 13), // Етап — був: «Сплатив бронювання»
         cond('person', 50, 'IS NOT NULL', null), // Telegram контакта
         cond('activity', 2, '>=', null, 'this_month'), // Дата выполнения задачи
+        cond('activity', 1, '<', '2026-12-10'), // Срок задачи — её начало в CRM
         cond('deal', 12, '=', 11, 'this_week'), // Увійшов на етап «Новий лід» цього тижня
       ]),
       filter(F.franchStage, 'Франч: зустріч', 3, '1', [cond('deal', 2, '=', 32)]),
