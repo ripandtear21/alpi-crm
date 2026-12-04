@@ -1,7 +1,8 @@
 # Меню «Фільтр» на экране «Задачі»: владельцы и сохранённые фильтры задач
 
 Type: task
-Status: open
+Status: claimed 2026-12-04T21:00Z
+Branch: crm-filters/18
 Blocked by: 07, 08, 17, 22
 Source: решения владельца 2026-12-03 (ответ на вопросы спецификации 6 — у списка задач то же меню «Фільтр», как в Pipedrive); .scratch/crm-filters/spec.md («Меню «Фільтр»» — список задач); docs/research/pipedrive-filters.md («Задачи»); .scratch/crm-tasks/issues/09-tasks-list-screen.md (экран «Задачі», фильтр по ответственному); после `crm-tasks/09` (экран «Задачі» — список) — номер другого эпика в Blocked by не читается, см. spec.md, первый абзац; после 08 — оба правят `apps/web/src/router.tsx`; после 22 — оба правят `filter-editor.tsx` и `filter-options.ts`
 
@@ -25,10 +26,16 @@ Source: решения владельца 2026-12-03 (ответ на вопро
 ## Done when
 
 - [ ] Тест экрана: «Власники → Я» по умолчанию; выбор команды — задачи её участников; сохранённый фильтр задач «Тип = Передзвонити» с кнопкой периода «Сьогодні» — только сегодняшние «Передзвонити».
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/tasks apps/web/src/routes/contacts apps/web/src/routes/organizations` exit 0 · mac - · 98fa56764a6a520d423a2bb87d436ea8c9613ede
+  - evidence: test-run pass · `pnpm vitest run --maxWorkers=1 apps/web/src/routes/tasks` exit 0 · mac - · b60a4a953b46a7a09982f8519503e79c6a2fc4d7
 - [ ] Тест редактора в режиме задач: условие «Угода: етап = …» собирается в дерево, которое принимает `parseFilter` для `tasks`, и сохраняется фильтром задач.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/tasks apps/web/src/routes/contacts apps/web/src/routes/organizations` exit 0 · mac - · 98fa56764a6a520d423a2bb87d436ea8c9613ede
 - [ ] Тест: выбор фильтра задач — в адресе; после открытия задачи и возврата выбор на месте.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/tasks apps/web/src/routes/contacts apps/web/src/routes/organizations` exit 0 · mac - · 98fa56764a6a520d423a2bb87d436ea8c9613ede
 - [ ] Тест: меню сделок работает как раньше (тесты тикета 07 не меняются).
+  - evidence: test-run pass · `pnpm vitest run --maxWorkers=1 apps/web/src/components/filter-menu apps/web/src/routes/deals/list apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · 98fa56764a6a520d423a2bb87d436ea8c9613ede
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
+  - evidence: test-run pass · `pnpm vitest run --maxWorkers=1 apps/web/src/components/filter-menu apps/web/src/routes/deals/list apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · 98fa56764a6a520d423a2bb87d436ea8c9613ede
 - [ ] `pnpm verify` зелёный.
 
 ## Результат

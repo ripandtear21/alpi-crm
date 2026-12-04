@@ -170,6 +170,10 @@
       "count": "Выбрано задач: {{count}}",
       "submit": "Передать",
       "cancel": "Отмена"
-    }
+    },
+    "count_one": "{{count}} задача",
+    "count_few": "{{count}} задачи",
+    "count_many": "{{count}} задач",
+    "count_other": "{{count}} задачи"
   }
 }

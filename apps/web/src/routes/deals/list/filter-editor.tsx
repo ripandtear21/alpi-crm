@@ -1,6 +1,6 @@
 import {
+  type ConditionEntity,
   type FieldDefinitionSummary,
-  type FilterEntity,
   type FilterGroup,
   type FilterNode,
   groupParts,
@@ -74,7 +74,7 @@ const nextKey = () => {
   return keys
 }
 
-function newCondition(entity: FilterEntity): DraftCondition {
+function newCondition(entity: ConditionEntity): DraftCondition {
   return { kind: 'condition', key: nextKey(), ...firstCondition(entity) }
 }
 
@@ -136,7 +136,7 @@ export function FilterEditor({
   onSave,
   onDelete,
 }: {
-  entity: FilterEntity
+  entity: ConditionEntity
   open: boolean
   value: FilterGroup
   options: FilterOptions

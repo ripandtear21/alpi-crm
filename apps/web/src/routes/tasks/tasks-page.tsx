@@ -1,16 +1,37 @@
 import {
+  EMPTY_FILTER,
+  type FilterGroup,
+  type SavedFilterResponse,
+  type SavedFilterVisibility,
+} from '@alpi/shared'
+import {
   keepPreviousData,
   useMutation,
   useQueries,
   useQuery,
   useQueryClient,
 } from '@tanstack/react-query'
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { FilterMenu } from '../../components/filter-menu/filter-menu.tsx'
+import {
+  filterMenuKeys,
+  useSavedFilters,
+} from '../../components/filter-menu/filter-menu-queries.ts'
+import { QuickConditions } from '../../components/filter-menu/quick-conditions.tsx'
+import {
+  ALL_SELECTION,
+  allowedVisibilities,
+  type FilterSelection,
+} from '../../components/filter-menu/selection.ts'
 import { projectHref, projectQueryKey } from '../../components/project-switcher/current-project.tsx'
 import { TaskDialog } from '../../components/task-form/task-dialog.tsx'
 import { useTaskErrorText } from '../../components/task-form/task-errors.ts'
-import type { Task, TaskLinkKind } from '../../components/task-form/tasks-api.ts'
+import {
+  type Task,
+  type TaskLinkKind,
+  TasksApiError,
+} from '../../components/task-form/tasks-api.ts'
 import { tasksQueryKey, useTasksApi } from '../../components/task-form/tasks-api-context.tsx'
 import { useCompleteTask } from '../../components/task-form/use-complete-task.ts'
 import { Button, buttonClass } from '../../ui/button.tsx'
@@ -18,6 +39,13 @@ import { Checkbox } from '../../ui/checkbox.tsx'
 import { cx } from '../../ui/cx.ts'
 import { Notice } from '../../ui/feedback.tsx'
 import { Field, Input } from '../../ui/field.tsx'
+import {
+  conditionCount,
+  FilterEditor,
+  type SaveFilterRequest,
+} from '../deals/list/filter-editor.tsx'
+import { taskFilterOptions } from '../deals/list/filter-options.ts'
+import { type ListMenuState, listScope } from '../deals/list/list-selection.ts'
 import {
   DEFAULT_TASK_COLUMNS,
   readTaskColumns,
@@ -35,12 +63,25 @@ import {
   type TasksScreenApi,
   type TasksScreenQuery,
 } from './tasks-screen-api.ts'
+import {
+  hasTasksSearch,
+  initialTasksMenu,
+  storeTasksMenu,
+  type TasksSearch,
+  tasksMenuFromSearch,
+  tasksSearchOf,
+} from './tasks-selection.ts'
 import '../deals/list/lists.css'
 import './tasks-page.css'
 
 // Экран «Задачі» (тикет crm-tasks/09; .scratch/crm-tasks/spec.md, пункт 8): переключатель
 // «Список / Календар» (календарь — отдельный экран тикета 10, ссылкой), быстрые фильтры, фильтры по типу и ответственному,
 // «показати виконані», настраиваемые колонки, сортировка, массовые «Виконано» и «Передати».
+// Ответственного выбирает меню «Фільтр» в режиме задач (тикет crm-filters/18): «Обране»,
+// «Власники» (`GET /v1/tasks/owners?for=filter`), «Фільтри» задач, «+ Новий фільтр», строка
+// «Додати умову» и счётчик; выбор меню складывается с быстрыми фильтрами и типом через «І»
+// (`filter_id` и `filter=` того же `GET /v1/tasks`). Выбор — в адресе и в памяти браузера
+// (tasks-selection.ts), по умолчанию — «Власники → Я».
 //
 // - «Сьогодні», «Тиждень», «Прострочено» считает API в часовом поясе проекта (`period`,
 //   `overdue`): у клиента часового пояса проекта нет.
@@ -56,9 +97,21 @@ export interface TasksPageProps {
   projectId: string
   /** Код проекта — для ссылки «Календар» (`/p/<код>/tasks/calendar`, тикет crm-tasks/10). */
   projectCode: string
-  /** Вошедший пользователь: фильтр «Відповідальний» по умолчанию и ключ сохранённых колонок. */
+  /** Вошедший пользователь: ключ сохранённых колонок и выбора меню «Фільтр». */
   userId: string
+  /** Выбор меню «Фільтр» из адреса; нет — из памяти браузера, а без неё — «Я». */
+  search?: TasksSearch
+  /** Выбор меню сменился: адрес меняется без новой записи истории. */
+  onSearchChange?: (search: TasksSearch) => void
 }
+
+/** Открытый редактор условий: сохранённый фильтр (карандаш) или новый / незбережений. */
+interface EditorState {
+  saved: SavedFilterResponse | null
+  value: FilterGroup
+}
+
+const NO_SEARCH: TasksSearch = {}
 
 const QUICK_FILTERS = [
   'todo',
@@ -146,8 +199,17 @@ function useLinkNames(projectId: string, tasks: Task[], kinds: readonly TaskLink
   return names
 }
 
-export function TasksPage({ api, projectId, projectCode, userId }: TasksPageProps) {
+export function TasksPage({
+  api,
+  projectId,
+  projectCode,
+  userId,
+  search = NO_SEARCH,
+  onSearchChange,
+}: TasksPageProps) {
   const { t, i18n } = useTranslation('tasks')
+  const { t: tLists } = useTranslation('lists')
+  const { t: tFilters } = useTranslation('filters')
   const tasksApi = useTasksApi()
   const queryClient = useQueryClient()
   const errorText = useTaskErrorText()
@@ -155,7 +217,10 @@ export function TasksPage({ api, projectId, projectCode, userId }: TasksPageProp
 
   const [quick, setQuick] = useState<QuickFilter>('todo')
   const [range, setRange] = useState({ from: '', to: '' })
-  const [owners, setOwners] = useState<string[]>([userId])
+  const [menu, setMenu] = useState<ListMenuState>(() => initialTasksMenu(search, userId, projectId))
+  const [editor, setEditor] = useState<EditorState | null>(null)
+  // Строка «Додати умову» держит черновики у себя: новый ключ — черновики заново из выбора.
+  const [quickKey, setQuickKey] = useState(0)
   const [types, setTypes] = useState<string[]>([])
   const [withDone, setWithDone] = useState(false)
   const [columns, setColumns] = useState<TaskColumn[]>(
@@ -168,11 +233,24 @@ export function TasksPage({ api, projectId, projectCode, userId }: TasksPageProp
   const [openTaskId, setOpenTaskId] = useState<string | null>(null)
   const [assignOpen, setAssignOpen] = useState(false)
 
-  const query: TasksScreenQuery = { owners, types, withDone, ...quickQuery(quick, range) }
+  const saved = useSavedFilters(api.menu, projectId, 'tasks')
+  const chosenId = menu.selection.kind === 'filter' ? menu.selection.id : null
+  // Выбранного фильтра нет среди видимых (удалён или стал невидим) — выдачу с ним не просим.
+  const gone =
+    chosenId !== null && saved.isSuccess && !saved.data.some((filter) => filter.id === chosenId)
+  const scope = listScope(menu)
+  const query: TasksScreenQuery = {
+    types,
+    withDone,
+    ...quickQuery(quick, range),
+    ...(scope.filterId === undefined ? {} : { filterId: scope.filterId }),
+    ...(conditionCount(scope.filter) === 0 ? {} : { filter: scope.filter }),
+  }
   const list = useQuery({
     queryKey: tasksQueryKey(projectId, 'screen', query),
     queryFn: () => api.list(projectId, query),
     placeholderData: keepPreviousData,
+    enabled: chosenId === null || (!saved.isPending && !gone),
   })
   const filterOwners = useQuery({
     queryKey: tasksQueryKey(projectId, 'owners', 'filter'),
@@ -182,6 +260,137 @@ export function TasksPage({ api, projectId, projectCode, userId }: TasksPageProp
     queryKey: tasksQueryKey(projectId, 'types'),
     queryFn: () => tasksApi.types(projectId),
   })
+  // Команды, воронки и права — для меню «Фільтр» и редактора условий.
+  const teams = useQuery({
+    queryKey: projectQueryKey(projectId, 'lists', 'teams'),
+    queryFn: () => api.menu.teams(projectId),
+    retry: false,
+  })
+  const pipelines = useQuery({
+    queryKey: projectQueryKey(projectId, 'lists', 'pipelines'),
+    queryFn: () => api.pipelines(projectId),
+    retry: false,
+  })
+  const access = useQuery({
+    queryKey: projectQueryKey(projectId, 'access'),
+    queryFn: () => api.access(projectId),
+    retry: false,
+  })
+  const options = taskFilterOptions(pipelines.data ?? [], filterOwners.data ?? [], {
+    teams: teams.data ?? [],
+    taskTypes: taskTypes.data ?? [],
+  })
+  // Своей команды экран не знает: «Моя команда» — если в проекте есть команды (как у списков).
+  const visibilities: readonly SavedFilterVisibility[] = access.data
+    ? allowedVisibilities(access.data.permissions, (teams.data ?? []).length > 0)
+    : ['personal']
+
+  // Адрес, который экран записал сам: другой адрес на том же экране — переход по ссылке.
+  const written = useRef<string | null>(null)
+  const searchKey = JSON.stringify(search)
+
+  useEffect(() => storeTasksMenu(userId, projectId, menu), [userId, projectId, menu])
+
+  // Адрес сменился без нового экрана (пункт «Задачі» меню, «назад»): ссылка с выбором открывает
+  // его, адрес без выбора получает текущий выбор.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: реакция только на смену адреса
+  useEffect(() => {
+    if (!onSearchChange) return
+    if (written.current === null) {
+      written.current = searchKey
+      // Выбор из памяти браузера — в адрес, чтобы «назад» и закладка вернули его же.
+      if (!hasTasksSearch(search)) writeSearch(menu)
+      return
+    }
+    if (searchKey === written.current) return
+    if (!hasTasksSearch(search)) {
+      writeSearch(menu)
+      return
+    }
+    written.current = searchKey
+    const next = tasksMenuFromSearch(search)
+    if (JSON.stringify(tasksSearchOf(next)) === JSON.stringify(tasksSearchOf(menu))) return
+    setMenu(next)
+    setQuickKey((n) => n + 1)
+    setSelected(new Set())
+  }, [searchKey])
+
+  function writeSearch(next: ListMenuState) {
+    const params = tasksSearchOf(next)
+    written.current = JSON.stringify(params)
+    onSearchChange?.(params)
+  }
+
+  /** Новый выбор меню — новый список: выбор строк прежнего списка не переносится. */
+  function changeMenu(next: ListMenuState) {
+    setMenu(next)
+    setSelected(new Set())
+    writeSearch(next)
+  }
+
+  // Удалённый или ставший невидимым фильтр (нет среди фильтров или выдача ответила 404) —
+  // «Усі задачі» с сообщением; быстрые условия остаются.
+  const notFound =
+    list.error instanceof TasksApiError &&
+    list.error.status === 404 &&
+    list.error.code === 'FILTER_NOT_FOUND'
+  const lost = gone || (chosenId !== null && notFound)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: сброс — один раз на пропавший фильтр
+  useEffect(() => {
+    if (!lost) return
+    setNotice({ kind: 'status', text: tLists('menu.gone', { all: tFilters('menu.all.tasks') }) })
+    changeMenu({ ...menu, selection: ALL_SELECTION })
+  }, [lost])
+
+  /** Пункт меню «Фільтр»; снимает незбережений фильтр — в меню выбран один пункт. */
+  function select(selection: FilterSelection) {
+    setNotice(null)
+    const filter =
+      selection.kind === 'filter' ? saved.data?.find((f) => f.id === selection.id) : undefined
+    if (filter && filter.unavailableConditions > 0) {
+      setNotice({
+        kind: 'status',
+        text: tLists('menu.unavailable', {
+          name: filter.name,
+          count: filter.unavailableConditions,
+        }),
+      })
+    }
+    changeMenu({ ...menu, selection, tree: EMPTY_FILTER })
+  }
+
+  /** «Застосувати» редактора — незбережений фильтр, меню переходит на «Усі». */
+  function applyTree(tree: FilterGroup) {
+    setEditor(null)
+    setNotice(null)
+    changeMenu({ ...menu, selection: ALL_SELECTION, tree })
+  }
+
+  async function refreshFilters() {
+    await queryClient.invalidateQueries({ queryKey: filterMenuKeys.all(projectId, 'tasks') })
+  }
+
+  /** «Зберегти» и «Зберегти як новий» редактора: сохранённый фильтр задач становится выбором. */
+  async function saveFilter({ id, ...input }: SaveFilterRequest) {
+    const result =
+      id === null
+        ? await api.menu.createFilter(projectId, { type: 'tasks', ...input })
+        : await api.menu.updateFilter(projectId, id, input)
+    await refreshFilters()
+    // Условия фильтра могли измениться: выдача с тем же filter_id перечитывается.
+    void queryClient.invalidateQueries({ queryKey: tasksQueryKey(projectId, 'screen') })
+    setEditor(null)
+    setNotice({ kind: 'status', text: tLists('menu.saved', { name: result.name }) })
+    changeMenu({ ...menu, selection: { kind: 'filter', id: result.id }, tree: EMPTY_FILTER })
+  }
+
+  async function deleteFilter(filter: SavedFilterResponse) {
+    await api.menu.deleteFilter(projectId, filter.id)
+    await refreshFilters()
+    setEditor(null)
+    setNotice({ kind: 'status', text: tLists('menu.deleted') })
+    if (chosenId === filter.id) changeMenu({ ...menu, selection: ALL_SELECTION })
+  }
 
   const rows = list.data?.tasks ?? []
   const ownerNames = new Map((filterOwners.data ?? []).map((o) => [o.id, o.name] as const))
@@ -297,6 +506,7 @@ export function TasksPage({ api, projectId, projectCode, userId }: TasksPageProp
     setNotice(null)
   }
 
+  const unsaved = conditionCount(menu.tree)
   const visibleIds = sorted.map((task) => task.id)
   const allSelected = visibleIds.length > 0 && visibleIds.every((id) => selected.has(id))
   const overLimit = selected.size > MAX_BULK_TASKS
@@ -342,6 +552,32 @@ export function TasksPage({ api, projectId, projectCode, userId }: TasksPageProp
       </fieldset>
 
       <div className="list-toolbar">
+        <FilterMenu
+          api={api.menu}
+          projectId={projectId}
+          type="tasks"
+          selection={menu.selection}
+          onSelect={select}
+          owners={{ users: filterOwners.data ?? [], teams: teams.data ?? [] }}
+          onCreate={() => setEditor({ saved: null, value: EMPTY_FILTER })}
+          onEdit={(filter) => setEditor({ saved: filter, value: filter.conditions })}
+        />
+        {unsaved > 0 && (
+          <span className="list-unsaved">
+            <Button size="sm" onClick={() => setEditor({ saved: null, value: menu.tree })}>
+              {tLists('menu.unsaved', { count: unsaved })}
+            </Button>
+            <Button
+              size="sm"
+              variant="quiet"
+              aria-label={tLists('menu.clearUnsaved')}
+              title={tLists('menu.clearUnsaved')}
+              onClick={() => applyTree(EMPTY_FILTER)}
+            >
+              ×
+            </Button>
+          </span>
+        )}
         {quick === 'period' && (
           <>
             <Field label={t('screen.from')} className="tasks-date">
@@ -379,19 +615,6 @@ export function TasksPage({ api, projectId, projectCode, userId }: TasksPageProp
           value={types}
           onChange={(next) => refilter(() => setTypes(next))}
         />
-        <MultiFilter
-          label={
-            owners.length === 0
-              ? t('screen.ownerAll')
-              : t('screen.ownerSome', {
-                  names: owners.map((id) => ownerNames.get(id) ?? '…').join(', '),
-                })
-          }
-          legend={t('screen.ownerLegend')}
-          options={(filterOwners.data ?? []).map((owner) => ({ id: owner.id, label: owner.name }))}
-          value={owners}
-          onChange={(next) => refilter(() => setOwners(next))}
-        />
         <Checkbox
           label={t('screen.withDone')}
           checked={withDone}
@@ -400,7 +623,34 @@ export function TasksPage({ api, projectId, projectCode, userId }: TasksPageProp
         <Button size="sm" onClick={() => setColumnsOpen(true)}>
           {t('screen.columns.button')}
         </Button>
+        {list.data && (
+          <span className="list-count" aria-live="polite">
+            {t('screen.count', { count: rows.length })}
+          </span>
+        )}
       </div>
+      <QuickConditions
+        key={quickKey}
+        api={api.menu}
+        projectId={projectId}
+        entity="tasks"
+        value={{ selection: menu.selection, quick: menu.quick }}
+        onChange={(next) => {
+          setNotice(null)
+          changeMenu({ ...menu, quick: next })
+        }}
+        options={options}
+        visibilities={visibilities}
+        onSaved={(filter) => {
+          setQuickKey((n) => n + 1)
+          changeMenu({
+            ...menu,
+            selection: { kind: 'filter', id: filter.id },
+            quick: [],
+            tree: EMPTY_FILTER,
+          })
+        }}
+      />
 
       {notice && <Notice kind={notice.kind}>{notice.text}</Notice>}
       {list.data?.truncated && (
@@ -568,6 +818,20 @@ export function TasksPage({ api, projectId, projectCode, userId }: TasksPageProp
             setAssignOpen(false)
             bulk.reset()
           }}
+        />
+      )}
+      {editor && (
+        <FilterEditor
+          entity="tasks"
+          open
+          value={editor.value}
+          options={options}
+          saved={editor.saved}
+          visibilities={visibilities}
+          onApply={applyTree}
+          onClose={() => setEditor(null)}
+          onSave={saveFilter}
+          onDelete={deleteFilter}
         />
       )}
       <TaskDialog

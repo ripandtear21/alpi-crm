@@ -96,7 +96,7 @@ export function FilterMenu({
     queryClient.invalidateQueries({ queryKey: filterMenuKeys.all(projectId, type) })
   const star = useMutation({
     mutationFn: ({ ref, on }: { ref: FavoriteRef; on: boolean }) =>
-      api.setFavorite(projectId, ref, on),
+      api.setFavorite(projectId, ref, on, type),
     onMutate: () => setFailed(false),
     onError: () => setFailed(true),
     onSettled: refresh,

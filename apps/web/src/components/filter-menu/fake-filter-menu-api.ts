@@ -142,12 +142,13 @@ export function fakeFilterMenuApi(
       }),
     }),
     pins: async (_projectId, type) => pinned(type),
-    setFavorite: async (_projectId, target, favorite) => {
+    setFavorite: async (_projectId, target, favorite, type) => {
       const path =
         target.kind === 'filter'
           ? `/filters/${target.id}/favorite`
           : `/filter-favorites/${target.kind}s/${target.id}`
-      record(favorite ? 'PUT' : 'DELETE', path)
+      const tasks = target.kind === 'user' && type === 'tasks' ? '?type=tasks' : ''
+      record(favorite ? 'PUT' : 'DELETE', `${path}${tasks}`)
       const index = favoriteRefs.findIndex((ref) => sameRef(ref, target))
       if (favorite && index === -1) favoriteRefs.push(target)
       if (!favorite && index !== -1) favoriteRefs.splice(index, 1)

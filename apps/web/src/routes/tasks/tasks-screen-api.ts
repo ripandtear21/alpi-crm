@@ -1,10 +1,18 @@
+import type { FilterGroup, PipelineSummary, ProjectAccess } from '@alpi/shared'
+import {
+  createFilterMenuApi,
+  type FilterMenuApi,
+} from '../../components/filter-menu/filter-menu-api.ts'
 import { projectHeaders } from '../../components/project-switcher/projects-api.ts'
 import { type Task, type TaskOwner, TasksApiError } from '../../components/task-form/tasks-api.ts'
 
 // Запросы экрана «Задачі» (тикет crm-tasks/09) к API задач (apps/api/src/tasks): список по
 // быстрым фильтрам (`GET /v1/tasks`: `period`, `overdue`, `from`/`to`, несколько ответственных и
 // типов через запятую), участники для фильтра (`GET /v1/tasks/owners?for=filter`) и массовые
-// действия (`POST /v1/tasks/bulk`). Остальное — форма, окно, «виконано» одной задачи, типы и
+// действия (`POST /v1/tasks/bulk`). Меню «Фільтр» (тикет crm-filters/18): сохранённый фильтр
+// задач (`filter_id`) и условия меню (`filter=`) в том же запросе списка, фильтры и «Обране» —
+// клиент меню (`/v1/filters`), воронки — для условий по сделке задачи, права — для видимостей
+// «Зберегти як фільтр». Остальное — форма, окно, «виконано» одной задачи, типы и
 // кого можно назначить — общий клиент задач (components/task-form/tasks-api.ts) из контекста.
 // Отказ — TasksApiError, как у общего клиента; у отказа массового действия — ещё `ids`.
 
@@ -19,12 +27,16 @@ export interface TasksScreenQuery {
   /** Свой период «з — по»: задачи, чей период пересекает его. */
   from?: string
   to?: string
-  /** Ответственные; пусто — все, кого видит роль. */
-  owners: string[]
+  /** Ответственные (календарь); пусто или нет — все, кого видит роль. */
+  owners?: string[]
   /** Типы; пусто — все. */
   types: string[]
   /** «Показати виконані»: false — только открытые. */
   withDone: boolean
+  /** Сохранённый фильтр задач меню «Фільтр» (`filter_id`). */
+  filterId?: string
+  /** Условия меню: владелец или команда, быстрые условия, незбережений фильтр (`filter=`). */
+  filter?: FilterGroup
 }
 
 /** Наибольшее число строк, которые экран загружает за раз; больше — просьба уточнить отбор. */
@@ -69,6 +81,12 @@ export interface TasksScreenApi {
   /** Чьи задачи роль видит — для фильтра «Відповідальний». */
   filterOwners(projectId: string): Promise<TaskOwner[]>
   bulk(projectId: string, request: BulkTaskRequest): Promise<BulkTaskResponse>
+  /** Воронки и этапы — варианты условий по сделке задачи. */
+  pipelines(projectId: string): Promise<PipelineSummary[]>
+  /** Права пользователя в проекте — видимости при сохранении фильтра. */
+  access(projectId: string): Promise<ProjectAccess>
+  /** Меню «Фільтр»: фильтры задач, «Обране», команды. */
+  menu: FilterMenuApi
 }
 
 /** Размер страницы — наибольший, что принимает API (PAGE_LIMIT_MAX). */
@@ -81,9 +99,15 @@ export function screenQueryParams(query: TasksScreenQuery): URLSearchParams {
   if (query.overdue) params.set('overdue', 'true')
   if (query.from) params.set('from', query.from)
   if (query.to) params.set('to', query.to)
-  if (query.owners.length > 0) params.set('owner', query.owners.join(','))
+  if (query.owners && query.owners.length > 0) params.set('owner', query.owners.join(','))
   if (query.types.length > 0) params.set('type', query.types.join(','))
-  params.set('done', query.withDone ? 'all' : 'false')
+  // «Показати виконані» — `done=all`. Без галочки: без сохранённого фильтра — только открытые
+  // (`done=false`); с `filter_id` — `done` не шлётся: сохранённый фильтр работает как сохранён,
+  // фильтр по выполненным задачам находит их (решение владельца 2026-12-04, spec.md, «API»).
+  if (query.withDone) params.set('done', 'all')
+  else if (!query.filterId) params.set('done', 'false')
+  if (query.filterId) params.set('filter_id', query.filterId)
+  if (query.filter) params.set('filter', JSON.stringify(query.filter))
   return params
 }
 
@@ -100,10 +124,11 @@ export function createTasksScreenApi(
     method: string,
     path: string,
     body?: unknown,
+    base = '/api/v1',
   ): Promise<T> {
     const headers = projectHeaders(projectId)
     if (body !== undefined) headers.set('content-type', 'application/json')
-    const res = await fetchImpl(`/api/v1${path}`, {
+    const res = await fetchImpl(`${base}${path}`, {
       method,
       headers,
       credentials: 'same-origin',
@@ -147,5 +172,8 @@ export function createTasksScreenApi(
     },
     filterOwners: (projectId) => send(projectId, 'GET', '/tasks/owners?for=filter'),
     bulk: (projectId, request) => send(projectId, 'POST', '/tasks/bulk', request),
+    pipelines: (projectId) => send(projectId, 'GET', '/pipelines'),
+    access: (projectId) => send(projectId, 'GET', '/project/access', undefined, '/api'),
+    menu: createFilterMenuApi(fetchImpl),
   }
 }

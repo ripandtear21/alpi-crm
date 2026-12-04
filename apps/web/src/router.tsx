@@ -83,6 +83,7 @@ import {
 import { TasksCalendarPage } from './routes/tasks/calendar/tasks-calendar-page.tsx'
 import { TasksPage } from './routes/tasks/tasks-page.tsx'
 import { createTasksScreenApi, type TasksScreenApi } from './routes/tasks/tasks-screen-api.ts'
+import type { TasksSearch } from './routes/tasks/tasks-selection.ts'
 import { ToastProvider } from './ui/toast.tsx'
 
 export interface RouterContext {
@@ -418,15 +419,31 @@ const organizationsRoute = createRoute({
 const tasksRoute = createRoute({
   getParentRoute: () => projectRoute,
   path: 'tasks',
+  // Выбор меню «Фільтр» экрана «Задачі» (тикет crm-filters/18): сохранённый фильтр, владелец
+  // («me», «all» или id), команда, быстрые условия и условия редактора. Значения проверяет экран
+  // (tasks-selection.ts) — здесь только строки. Календарь (`tasks/calendar`) их не читает.
+  validateSearch: (search: Record<string, unknown>): TasksSearch => ({
+    ...stringParam(search, 'filter_id'),
+    ...stringParam(search, 'owner'),
+    ...stringParam(search, 'team'),
+    ...jsonParam(search, 'q'),
+    ...jsonParam(search, 'filter'),
+  }),
   component: function TasksRoute() {
     const { tasksScreen, session } = tasksRoute.useRouteContext()
+    const search = tasksRoute.useSearch()
+    const navigate = tasksRoute.useNavigate()
     const { current } = useCurrentProject()
     return current ? (
       <TasksPage
+        key={current.id}
         api={tasksScreen}
         projectId={current.id}
         projectCode={current.code}
         userId={session.user.id}
+        search={search}
+        // Выбор — в адресе с заменой записи истории, как у списка сделок.
+        onSearchChange={(next) => void navigate({ search: next, replace: true })}
       />
     ) : null
   },

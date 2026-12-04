@@ -111,6 +111,27 @@ export function relatedFilterOptions(
 }
 
 /**
+ * Варианты значений полей фильтра задач (тикет crm-filters/18): тип задачи — типы задач
+ * (`GET /v1/task-types`), люди — у ответственного, автора и полей-пользователей сделки, контакта
+ * и организации задачи; воронки и этапы — у полей сделки `deal.*`, этапы «був» и «увійшов на етап»
+ * — по общим ключам `stage`, `stageEntered`, как у контактов.
+ */
+export function taskFilterOptions(
+  pipelines: readonly PipelineSummary[],
+  owners: readonly { id: string; name: string }[],
+  directories: DealFilterDirectories = {},
+): FilterOptions {
+  const { taskTypes, ...rest } = directories
+  const related = relatedFilterOptions(pipelines, owners, rest)
+  const people = owners.map((o) => ({ value: o.id, label: o.name }))
+  return {
+    ...related,
+    owner: people,
+    ...(taskTypes ? { type: taskTypes.map((t) => ({ value: t.id, label: t.name })) } : {}),
+  }
+}
+
+/**
  * Ответственные и авторы — для контактов и организаций: «Хто створив» и поля-пользователи их
  * связанных записей (тикет crm-filters/22).
  */
