@@ -29,16 +29,16 @@ Source: решения владельца 2026-12-03 (запрос на эпик
 ## Done when
 
 - [ ] Тест экрана списка: по умолчанию видны сделки всех статусов; выбор фильтра «Усі програні» — только проигранные; счётчик совпадает с числом строк; «Власники → команда» — сделки участников команды.
-  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/list-menu.test.tsx apps/web/src/routes/deals/list/list-selection.test.ts apps/web/src/routes/deals/list/lists.test.tsx` exit 0 · mac - · f2bd9fcb81083405bf6b898f34b7a230dc05a3d4
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/list-menu.test.tsx apps/web/src/routes/deals/list/list-selection.test.ts apps/web/src/routes/deals/list/lists.test.tsx apps/web/src/routes/deals/list/custom-fields.test.tsx` exit 0 · mac - · 5ecd662916454666a5a53ec111cdfcba0ee3f0aa
 - [ ] Тест выбора меню в адресе (Playwright): выбрать сохранённый фильтр, команду и быстрое условие в списке, открыть сделку, вернуться назад — выбор на месте; перейти в канбан — тот же фильтр в адресе.
 - [ ] Тест: «все по фильтру» с выбранным сохранённым фильтром, командой и воронкой отправляет дерево, которое выбирает ровно сделки счётчика; при пустом быстром условии не уходит пустое дерево.
-  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/list-menu.test.tsx apps/web/src/routes/deals/list/list-selection.test.ts apps/web/src/routes/deals/list/lists.test.tsx` exit 0 · mac - · f2bd9fcb81083405bf6b898f34b7a230dc05a3d4
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/list-menu.test.tsx apps/web/src/routes/deals/list/list-selection.test.ts apps/web/src/routes/deals/list/lists.test.tsx apps/web/src/routes/deals/list/custom-fields.test.tsx` exit 0 · mac - · 5ecd662916454666a5a53ec111cdfcba0ee3f0aa
 - [ ] Тест: удалённый фильтр в адресе — сброс на «Усі» с сообщением, без ошибки.
-  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/list-menu.test.tsx apps/web/src/routes/deals/list/list-selection.test.ts apps/web/src/routes/deals/list/lists.test.tsx` exit 0 · mac - · f2bd9fcb81083405bf6b898f34b7a230dc05a3d4
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/list-menu.test.tsx apps/web/src/routes/deals/list/list-selection.test.ts apps/web/src/routes/deals/list/lists.test.tsx apps/web/src/routes/deals/list/custom-fields.test.tsx` exit 0 · mac - · 5ecd662916454666a5a53ec111cdfcba0ee3f0aa
 - [ ] Тест: списки контактов и организаций — меню без «Власники», выбор фильтра контактов меняет строки.
-  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/list-menu.test.tsx apps/web/src/routes/deals/list/list-selection.test.ts apps/web/src/routes/deals/list/lists.test.tsx` exit 0 · mac - · f2bd9fcb81083405bf6b898f34b7a230dc05a3d4
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/list-menu.test.tsx apps/web/src/routes/deals/list/list-selection.test.ts apps/web/src/routes/deals/list/lists.test.tsx apps/web/src/routes/deals/list/custom-fields.test.tsx` exit 0 · mac - · 5ecd662916454666a5a53ec111cdfcba0ee3f0aa
 - [ ] Тест: старый путь `/v1/saved-filters` отвечает `404`, экраны работают через `/v1/filters`.
-  - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/legacy-path.test.ts apps/api/src/filters/lists.test.ts apps/api/src/filters/custom-fields.test.ts` exit 0 · mac - · f2bd9fcb81083405bf6b898f34b7a230dc05a3d4
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/legacy-path.test.ts apps/api/src/filters/lists.test.ts apps/api/src/filters/custom-fields.test.ts` exit 0 · mac - · 5ecd662916454666a5a53ec111cdfcba0ee3f0aa
 - [ ] `pnpm verify` зелёный.
 
 ## Результат
