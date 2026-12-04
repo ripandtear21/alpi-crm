@@ -27,11 +27,17 @@ Source: решение владельца 2026-12-04 (сообщение в се
 ## Done when
 
 - [ ] Тест: новый проект (маршрут и `createProject`) получает четыре стартовых фильтра сделок с видимостью «Увесь проект» и украинскими названиями.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-filters/starter.test.ts apps/api/src/pipedrive-filters/import.test.ts apps/api/src/filters/builtin.test.ts` exit 0; db: `pnpm vitest run packages/db/src/saved-filters.test.ts packages/db/src/builtin-filters.test.ts` exit 0 · mac - · ea71aab9a3c626b930c38b4d7f57ad7c609407b0
 - [ ] Тест прав: пользователь с правом «общие фильтры» и администратор меняют название, условия и видимость стартового фильтра и удаляют его; менеджер без права — `403`; ключ API с `shared_filters` и охватом «все» — меняет, без права — `403`; удалённый не появляется снова (повтор миграций, создание другого проекта).
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/saved-filters/starter.test.ts apps/api/src/saved-filters/filters.test.ts apps/api/src/saved-filters/legacy.test.ts` exit 0; `pnpm vitest run packages/db/src/builtin-filters.test.ts` exit 0 · mac - · ea71aab9a3c626b930c38b4d7f57ad7c609407b0
 - [ ] Тест: смена видимости на «Тільки я» делает автором того, кто меняет; фильтр виден только ему.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/saved-filters/starter.test.ts` exit 0 · mac - · ea71aab9a3c626b930c38b4d7f57ad7c609407b0
 - [ ] Тест: `GET /v1/filters` отдаёт хранимое название без перевода и сортирует все видимые по алфавиту; `BUILTIN_FILTER_READONLY` нет ни в ответах, ни в `GET /v1/openapi.json`.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/saved-filters/starter.test.ts apps/api/src/saved-filters/filters.test.ts` exit 0 · mac - · ea71aab9a3c626b930c38b4d7f57ad7c609407b0
 - [ ] Тест переноса: общие фильтры Pipedrive «Застояні» и «Застоявшиеся» (оба варианта названия; по одному тесту на каждое название списка) в проект, где есть стартовый «Застояні», обновляет его (условия, `source_pipedrive_id`; название «Застояні» не меняется) — фильтров с таким названием один; повторный `--apply` — тоже один; после удаления или переименования стартового — создаётся новый (условия переименованного не меняются); два общих «Застояні» и «Застоявшиеся» — со стартовым совпадает один, второй создан отдельно, повторный `--apply` дублей не даёт; личный с тем же названием — отдельный личный; строка отчёта «совпал со стартовым».
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-filters/starter.test.ts apps/api/src/pipedrive-filters/import.test.ts` exit 0 · mac - · ea71aab9a3c626b930c38b4d7f57ad7c609407b0
 - [ ] Тест изоляции: стартовые фильтры проекта A не видны и не меняются в контексте B.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/saved-filters/starter.test.ts apps/api/src/filters/builtin.test.ts` exit 0 · mac - · ea71aab9a3c626b930c38b4d7f57ad7c609407b0
 - [ ] `pnpm verify` зелёный.
 
 Проверка: линза безопасности (`security`) — права на изменение и удаление общих фильтров, смена автора при смене видимости.
