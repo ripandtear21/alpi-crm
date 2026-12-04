@@ -70,7 +70,7 @@ Code: `apps/api/src/saved-filters/service.ts:266-271` · key lines: 268, 269, 27
 
 ## 5. Перенос из Pipedrive: со стартовым совпадает один фильтр
 
-Code: `apps/api/src/pipedrive-filters/starter.ts:116-140` · key lines: 126, 127, 128, 130, 133, 134
+Code: `apps/api/src/pipedrive-filters/starter.ts:123-147` · key lines: 133, 134, 135, 137, 140, 141
 ```ts
 export function planStarters(
   candidates: readonly StarterCandidate[],
@@ -98,7 +98,7 @@ export function planStarters(
   return { matched, sameName }
 }
 ```
-- Что делает: для каждого стартового фильтра проекта выбирает общие фильтры сделок Pipedrive с названием из списка его ключа. Название сравнивается без учёта регистра, пробелов по краям и «е»/«ё». Совпадает фильтр с наименьшим id, если стартовый ещё не связан с Pipedrive. Остальные новые фильтры с таким названием создаются отдельно. `loadStarters` даёт только стартовые с видимостью `project`, чьё текущее название из списка: удалённый, переименованный, личный или командный стартовый не ищется.
+- Что делает: для каждого стартового фильтра проекта выбирает общие фильтры сделок Pipedrive с названием из списка его ключа. Название сравнивается без учёта регистра, пробелов по краям и «е»/«ё». Совпадает фильтр с наименьшим id, если стартовый ещё не связан с Pipedrive. Остальные новые фильтры с таким названием создаются отдельно. `loadStarters` даёт только стартовые без автора, с видимостью `project` и с текущим названием из списка. Удалённый, переименованный стартовый и стартовый, которому в CRM дали автора (сделали личным или командным, даже если потом вернули «проект»), не ищется. Строки стартовых блокируются (`FOR UPDATE`) до конца переноса.
 - Почему здесь: тикет просит новый `starter.ts`, а таблицу сопоставления `map.ts` не трогать.
 - Без него: «Застояні» из Pipedrive создавали бы второй фильтр рядом со стартовым.
 - Требование: [Что сделать](../issues/29-starter-filters-editable.md#что-сделать), п. 4; [Done when](../issues/29-starter-filters-editable.md#done-when), п. 5
@@ -106,7 +106,7 @@ export function planStarters(
 
 ## 6. Запись: стартовый обновляется, название остаётся
 
-Code: `apps/api/src/pipedrive-filters/import.ts:159-177` · key lines: 160, 167, 168, 175
+Code: `apps/api/src/pipedrive-filters/import.ts:162-180` · key lines: 163, 170, 171, 178
 ```ts
       const starter = plan.matched.get(filter.id)
       if (starter) {
@@ -128,24 +128,58 @@ Code: `apps/api/src/pipedrive-filters/import.ts:159-177` · key lines: 160, 167,
         continue
       }
 ```
-- Что делает: совпавший фильтр Pipedrive записывает в стартовый свои условия и `source_pipedrive_id`. Название, видимость и автор стартового не меняются. Строка отчёта — «совпал со стартовым фильтром — обновлён». При повторном `--apply` стартовый находится по `source_pipedrive_id`. Проверка владельца для него не нужна: автора нет. Название у него тоже остаётся своим.
+- Что делает: совпавший фильтр Pipedrive записывает в стартовый свои условия и `source_pipedrive_id`. Название, видимость и автор стартового не меняются. Строка отчёта — «совпал со стартовым фильтром — обновлён». При повторном `--apply` стартовый находится по `source_pipedrive_id` (шаг 7).
 - Почему здесь: тикет называет `import.ts` и `report.ts` (подпись итога). Запрос, как и прочие запросы переноса, ограничен `project_id`.
-- Без него: повторный перенос либо создавал бы дубль, либо пропускал бы стартовый с причиной «владелец сменился».
+- Без него: «Застояні» из Pipedrive создавали бы второй фильтр рядом со стартовым.
 - Требование: [Done when](../issues/29-starter-filters-editable.md#done-when), п. 5
-- Риски и пробелы test-ов: если связанный стартовый в Pipedrive стал личным, а автора у него в CRM нет, фильтр не обновляется. В отчёте тогда причина «видимость не переносится». Отдельного теста на этот случай нет.
+- Риски и пробелы test-ов: стартовый выбран и заблокирован в той же транзакции переноса, поэтому смена видимости через API ждёт конца переноса. Теста на эту гонку нет.
 
-## 7. Что сознательно не меняли
+## 7. Повторный перенос: связанный стартовый меняется, только пока у него нет автора
+
+Code: `apps/api/src/pipedrive-filters/import.ts:187-208` · key lines: 189, 190, 201, 202, 203
+```ts
+      const linkedStarter = existing !== undefined && existing.builtin_key !== null
+      if (linkedStarter && existing) {
+        const authored = existing.owner_id !== null || existing.api_key_id !== null
+        if (authored || mapped.visibility !== 'project') {
+          result.push({
+            ...base,
+            status: 'skipped',
+            crmId: existing.id,
+            ownerId: mapped.ownerId,
+            visibility: null,
+            starter: 'matched',
+            problems: [
+              {
+                reason: 'unknown_visibility',
+                detail: authored
+                  ? 'стартовый фильтр в CRM стал личным или командным: не обновлён'
+                  : 'стартовый фильтр проекта стал личным в Pipedrive: не обновлён',
+              },
+            ],
+          })
+          continue
+        }
+```
+- Что делает: при повторном `--apply` стартовый, связанный с фильтром Pipedrive, обновляется (условия, видимость `project`; название своё), только пока у него нет автора и фильтр в Pipedrive общий. Если в CRM стартовый сделали личным или командным, автором стал тот, кто менял (`service.ts`). Такой фильтр перенос не трогает: строка отчёта — «не переносится», причина «видимость не переносится». Если фильтр в Pipedrive стал личным — тоже. Проверку владельца этот путь заменяет: у стартового без автора владельца нет.
+- Почему здесь: ревью PR #175 (раунд 1). Раньше повторный перенос пропускал проверку владельца у любого связанного стартового. Он вернул бы видимость `project` личному фильтру пользователя, которому стартовый достался при смене видимости.
+- Без него: личный или командный фильтр пользователя открылся бы всему проекту, а его условия заменились бы условиями из Pipedrive.
+- Требование: [Done when](../issues/29-starter-filters-editable.md#done-when), п. 3, 5
+- Риски и пробелы test-ов: тесты в `apps/api/src/pipedrive-filters/starter.test.ts` — стартовый с автором в видимости «Тільки я», «Моя команда» и снова «проект», а также фильтр, ставший личным в Pipedrive. На мутанте прежнего условия три теста красные. Строка `existing` выбирается `FOR UPDATE`, поэтому смена видимости через API ждёт конца переноса. Теста на эту гонку нет.
+
+## 8. Что сознательно не меняли
 
 - `spec.md` и `GLOSSARY.md`: их правит отдельный документный PR оркестратора, они в открытом PR #172.
 - `apps/api/src/saved-filters/legacy.ts` удаляет тикет 08. Здесь поправлены только комментарий и тест старого пути.
 - Порядок по названию идёт по правилам сравнения строк базы, как и раньше.
 
-## 8. Как проверено
+## 9. Как проверено
 
 - `pnpm vitest run apps/api/src/saved-filters/starter.test.ts apps/api/src/saved-filters/filters.test.ts apps/api/src/saved-filters/legacy.test.ts` — exit 0.
 - `pnpm vitest run apps/api/src/pipedrive-filters/starter.test.ts apps/api/src/pipedrive-filters/import.test.ts apps/api/src/filters/builtin.test.ts` — после правки `import.test.ts` exit 0.
 - `pnpm vitest run packages/db/src/saved-filters.test.ts packages/db/src/builtin-filters.test.ts` — exit 0. Тесты со списками миграций (`project-isolation`, `deal-stage-entry`, `updated-at-touch`, `trash`, `notes`, `history/undo`, `task-types`) — exit 0.
 - `gate fast` — exit 0, `[gate] green`. Восемь мутантов правил тикета красные.
+- Раунд 1 ревью: `pnpm vitest run apps/api/src/pipedrive-filters/starter.test.ts apps/api/src/pipedrive-filters/import.test.ts` — exit 0. Два мутанта красные: прежнее условие пропуска проверки владельца — 3 теста, поиск стартового с автором в `loadStarters` — 1 тест.
 
 ## Проверить себя
 
@@ -154,7 +188,7 @@ Code: `apps/api/src/pipedrive-filters/import.ts:159-177` · key lines: 160, 167,
    - Строки: `apps/api/src/saved-filters/service.ts:268-270`
 2. Что мешает второму фильтру Pipedrive с тем же названием занять стартовый при повторном переносе?
    - Ответ: стартовый, уже связанный с Pipedrive (`linkedTo`), не сопоставляется заново, а новые фильтры с тем же названием попадают в `sameName` и создаются отдельно.
-   - Строки: `apps/api/src/pipedrive-filters/starter.ts:133-136`
+   - Строки: `apps/api/src/pipedrive-filters/starter.ts:140-143`
 3. Почему ключу API с «общими фильтрами» и охватом «команда» отказано, а тимлиду с тем же охватом — нет?
    - Ответ: для стартового без автора пользователю достаточно права «общие фильтры», а ключу нужен ещё и охват сделок «все» (`sharesWithProject`), как для создания фильтра проекта. Так записано в тикете и spec.md.
    - Строки: `apps/api/src/saved-filters/store.ts:192-194`

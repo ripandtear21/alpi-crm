@@ -337,4 +337,120 @@ describe('перенос из Pipedrive обновляет стартовый ф
       filter: { and: [{ field: 'status', op: 'eq', value: 'lost' }] },
     })
   })
+
+  // Стартовый, которому в CRM дали автора (смена видимости через API — service.ts), — уже чужой
+  // фильтр: повторный перенос его не открывает проекту и не меняет (ревью PR #175, раунд 1).
+
+  /** Команда проекта с Оленою — для видимости «Моя команда». */
+  async function teamOf(projectId: string) {
+    return db.owner.transaction().execute(async (trx) => {
+      const team = await trx
+        .insertInto('team')
+        .values({ project_id: projectId, name: 'Продажі', lead_user_id: 'u-olena' })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      await trx
+        .updateTable('project_member')
+        .set({ team_id: team.id })
+        .where('project_id', '=', projectId)
+        .where('user_id', '=', 'u-olena')
+        .execute()
+      return team.id
+    })
+  }
+
+  it.each(['personal', 'team'] as const)(
+    'связанный стартовый, ставший в CRM «%s» с автором, повторный перенос не меняет — skipped',
+    async (visibility) => {
+      const p = await freshProject()
+      const source = exportOf(pdFilter(640, 'Застояні', 3, '3', [ROTTING]))
+      await run(p.code, source)
+      const linked = await starterOf(p.id, 'stale')
+      expect(linked).toMatchObject({ source_pipedrive_id: 640, owner_id: null })
+      const teamId = visibility === 'team' ? await teamOf(p.id) : null
+      await db.owner
+        .updateTable('saved_filter')
+        .set({
+          visibility,
+          team_id: teamId,
+          owner_id: 'u-olena',
+          filter: JSON.stringify({ and: [{ field: 'status', op: 'eq', value: 'won' }] }),
+        })
+        .where('id', '=', linked?.id ?? '')
+        .execute()
+
+      for (const apply of [false, true]) {
+        const report = await run(p.code, source, apply)
+        expect(row(report, 640)).toMatchObject({
+          status: 'skipped',
+          starter: 'matched',
+          crmId: linked?.id,
+          problems: [
+            {
+              reason: 'unknown_visibility',
+              detail: 'стартовый фильтр в CRM стал личным или командным: не обновлён',
+            },
+          ],
+        })
+      }
+      expect(await starterOf(p.id, 'stale')).toMatchObject({
+        visibility,
+        owner_id: 'u-olena',
+        source_pipedrive_id: 640,
+        filter: { and: [{ field: 'status', op: 'eq', value: 'won' }] },
+      })
+      expect((await filtersOf(p.id)).length).toBe(4)
+    },
+  )
+
+  it('связанный стартовый с автором, которому вернули «проект», повторный перенос тоже не меняет', async () => {
+    const p = await freshProject()
+    const source = exportOf(pdFilter(641, 'Застояні', 3, '3', [ROTTING]))
+    await run(p.code, source)
+    await db.owner
+      .updateTable('saved_filter')
+      .set({ owner_id: 'u-olena', filter: JSON.stringify(STALE_STARTER) })
+      .where('project_id', '=', p.id)
+      .where('builtin_key', '=', 'stale')
+      .execute()
+    const report = await run(p.code, source)
+    expect(row(report, 641)).toMatchObject({ status: 'skipped', starter: 'matched' })
+    expect(await starterOf(p.id, 'stale')).toMatchObject({
+      visibility: 'project',
+      owner_id: 'u-olena',
+      filter: STALE_STARTER,
+    })
+  })
+
+  it('не связанный стартовый с автором не ищется — фильтр Pipedrive создаётся отдельно', async () => {
+    const p = await freshProject()
+    await db.owner
+      .updateTable('saved_filter')
+      .set({ owner_id: 'u-olena' })
+      .where('project_id', '=', p.id)
+      .where('builtin_key', '=', 'stale')
+      .execute()
+    const report = await run(p.code, exportOf(pdFilter(642, 'Застояні', 3, '3', [ROTTING])))
+    expect(row(report, 642)).toMatchObject({ status: 'created', starter: null })
+    expect(await starterOf(p.id, 'stale')).toMatchObject({
+      source_pipedrive_id: null,
+      filter: STALE_STARTER,
+    })
+  })
+
+  it('связанный стартовый без автора, а в Pipedrive фильтр стал личным, — skipped, стартовый не тронут', async () => {
+    const p = await freshProject()
+    await run(p.code, exportOf(pdFilter(643, 'Застояні', 3, '3', [ROTTING])))
+    const report = await run(p.code, exportOf(pdFilter(643, 'Застояні', 3, '1', [ROTTING])))
+    expect(row(report, 643)).toMatchObject({
+      status: 'skipped',
+      starter: 'matched',
+      problems: [{ reason: 'unknown_visibility' }],
+    })
+    expect(await starterOf(p.id, 'stale')).toMatchObject({
+      visibility: 'project',
+      owner_id: null,
+      filter: ROTTING_MAPPED,
+    })
+  })
 })

@@ -101,10 +101,13 @@ export async function importFilters(
       const existing = mapped.ok
         ? await trx
             .selectFrom('saved_filter')
-            .select(['id', 'owner_id', 'builtin_key'])
+            .select(['id', 'owner_id', 'api_key_id', 'builtin_key'])
             .where('project_id', '=', project.id)
             .where('entity', '=', mapped.entity)
             .where('source_pipedrive_id', '=', filter.id)
+            // Строка блокируется до конца переноса: смена видимости через API (она даёт
+            // стартовому автора) ждёт его, а не меняет строку между проверкой и записью.
+            .forUpdate()
             .executeTakeFirst()
         : undefined
       prepared.push({ filter, mapped, existing })
@@ -176,35 +179,50 @@ export async function importFilters(
         continue
       }
 
-      // Стартовый, уже связанный с этим фильтром (повторный --apply): автора у него нет или он
-      // свой, поэтому общий фильтр Pipedrive обновляет его без проверки владельца.
+      // Стартовый, уже связанный с этим фильтром (повторный --apply). Обновляется, только пока
+      // он общий фильтр проекта без автора и в Pipedrive тоже общий: владельца у него нет,
+      // проверка владельца не нужна. Стартовый, которому в CRM дали автора (сделали личным или
+      // командным, service.ts), — уже чужой фильтр: перенос его не трогает, иначе вернул бы
+      // видимость «проект» личному фильтру.
       const linkedStarter = existing !== undefined && existing.builtin_key !== null
-      if (existing && existing.owner_id !== mapped.ownerId) {
-        if (!(linkedStarter && mapped.visibility === 'project')) {
-          // Владельца сохранённого фильтра не меняют; личный фильтр не должен остаться у
-          // прежнего. Стартовый, ставший личным в Pipedrive, тоже не обновляется.
+      if (linkedStarter && existing) {
+        const authored = existing.owner_id !== null || existing.api_key_id !== null
+        if (authored || mapped.visibility !== 'project') {
           result.push({
             ...base,
             status: 'skipped',
             crmId: existing.id,
             ownerId: mapped.ownerId,
             visibility: null,
-            starter: linkedStarter ? 'matched' : null,
+            starter: 'matched',
             problems: [
-              linkedStarter
-                ? {
-                    reason: 'unknown_visibility',
-                    detail: 'стартовый фильтр проекта стал личным в Pipedrive: не обновлён',
-                  }
-                : {
-                    reason: 'no_user',
-                    detail:
-                      'владелец фильтра в Pipedrive сменился: перенесённый фильтр не обновлён',
-                  },
+              {
+                reason: 'unknown_visibility',
+                detail: authored
+                  ? 'стартовый фильтр в CRM стал личным или командным: не обновлён'
+                  : 'стартовый фильтр проекта стал личным в Pipedrive: не обновлён',
+              },
             ],
           })
           continue
         }
+      } else if (existing && existing.owner_id !== mapped.ownerId) {
+        // Владельца сохранённого фильтра не меняют; личный фильтр не должен остаться у прежнего.
+        result.push({
+          ...base,
+          status: 'skipped',
+          crmId: existing.id,
+          ownerId: mapped.ownerId,
+          visibility: null,
+          starter: null,
+          problems: [
+            {
+              reason: 'no_user',
+              detail: 'владелец фильтра в Pipedrive сменился: перенесённый фильтр не обновлён',
+            },
+          ],
+        })
+        continue
       }
       const name = filterName(filter)
       if (existing) {
