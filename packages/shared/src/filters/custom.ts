@@ -21,6 +21,10 @@ import { FILTER_LIMITS } from './limits.ts'
 // Фильтр задач (тикет crm-filters/17) своих пользовательских полей не имеет: его каталог — поля
 // сделки, контакта и организации задачи с отметкой `via` (`deal.custom.<id|код>`,
 // `contact.custom.…`, `organization.custom.…`).
+//
+// Фильтры контактов и организаций (тикет crm-filters/22) — свои поля и поля связанных записей с
+// отметкой `via`: у контактов — `organization.custom.…` и `deal.custom.…`, у организаций —
+// `contact.custom.…` и `deal.custom.…`.
 
 /** Префикс пользовательского поля в условии, колонке и сортировке. */
 export const CUSTOM_FIELD_PREFIX = 'custom.'
@@ -36,11 +40,14 @@ export const FILTER_FIELD_ENTITY: Record<FilterEntity, FieldEntity> = {
 export const RELATED_CUSTOM_RECORDS = ['contact', 'organization'] as const
 export type RelatedCustomRecord = (typeof RELATED_CUSTOM_RECORDS)[number]
 
-/** Чьи пользовательские поля с префиксом записи (`via`) принимает фильтр сущности. */
+/**
+ * Чьи пользовательские поля с префиксом записи (`via`) принимает фильтр сущности: у контактов —
+ * организации контакта и его сделок, у организаций — её людей и сделок (тикет crm-filters/22).
+ */
 export const CUSTOM_FIELD_VIAS: Record<ConditionEntity, readonly FieldEntity[]> = {
   deals: RELATED_CUSTOM_RECORDS,
-  contacts: [],
-  organizations: [],
+  contacts: ['organization', 'deal'],
+  organizations: ['contact', 'deal'],
   tasks: FIELD_ENTITIES,
 }
 
@@ -56,7 +63,8 @@ export interface CustomFilterField {
   type: FieldType
   /**
    * Поле связанной записи: основного контакта или организации сделки (каталог сделок), сделки,
-   * контакта или организации задачи (каталог задач); нет — своё.
+   * контакта или организации задачи (каталог задач), сделки и организации контакта, сделки и
+   * людей организации (каталоги контактов и организаций); нет — своё.
    */
   via?: FieldEntity
 }

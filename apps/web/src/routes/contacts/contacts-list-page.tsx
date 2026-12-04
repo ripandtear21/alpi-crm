@@ -6,7 +6,7 @@ import {
   useCurrentProject,
   useProjectCode,
 } from '../../components/project-switcher/current-project.tsx'
-import { creatorFilterOptions } from '../deals/list/filter-options.ts'
+import { relatedFilterOptions } from '../deals/list/filter-options.ts'
 import { type ListColumnDef, ListView } from '../deals/list/list-view.tsx'
 import type { ContactRow, ListsApi } from '../deals/list/lists-api.ts'
 
@@ -59,6 +59,17 @@ function ContactsListBody({
     queryFn: () => api.owners(projectId),
     retry: false,
   })
+  // Воронки, этапы и команды — для условий по сделкам контакта (тикет crm-filters/22).
+  const pipelines = useQuery({
+    queryKey: projectQueryKey(projectId, 'lists', 'pipelines'),
+    queryFn: () => api.pipelines(projectId),
+    retry: false,
+  })
+  const teams = useQuery({
+    queryKey: projectQueryKey(projectId, 'lists', 'teams'),
+    queryFn: () => api.menu.teams(projectId),
+    retry: false,
+  })
   const date = new Intl.DateTimeFormat(i18n.language, { dateStyle: 'short' })
   const name = (row: ContactRow) => [row.firstName, row.lastName].filter(Boolean).join(' ')
 
@@ -109,7 +120,9 @@ function ContactsListBody({
       title={t('contacts.title')}
       columns={columns}
       defaultSort="createdAt:desc"
-      options={creatorFilterOptions(owners.data ?? [])}
+      options={relatedFilterOptions(pipelines.data ?? [], owners.data ?? [], {
+        teams: teams.data ?? [],
+      })}
       rowTitle={name}
     />
   )

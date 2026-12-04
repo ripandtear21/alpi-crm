@@ -286,8 +286,11 @@ function baseQuery(
     .where('contact.deleted_at', 'is', null)
     .where((eb) => contactScopePredicate(eb, ctx.scope, ctx.viewer))
   if (filter !== undefined) {
+    // Права и смотрящий — для условий по сделкам, задачам, товарам и организации контакта
+    // (тикет crm-filters/22): без них построитель закрывает их по умолчанию.
+    const tasks = { permissions: ctx.permissions, viewer: ctx.viewer }
     query = query.where(
-      compileFilter('contacts', filter, { actorId: ctx.actorId, custom, timezone }),
+      compileFilter('contacts', filter, { actorId: ctx.actorId, custom, timezone, tasks }),
     )
   }
   return query

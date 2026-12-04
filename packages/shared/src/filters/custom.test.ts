@@ -390,7 +390,7 @@ describe('поля контакта и организации в фильтре 
         field,
       ).toMatchObject({ ok: false, error: { path: '.and.0.field', unknownCustomField: field } })
     }
-    // У фильтров контактов и организаций префиксов связанных записей нет: неизвестное поле, 400.
+    // У фильтра контактов префикса `contact.` нет (тикет crm-filters/22): неизвестное поле, 400.
     const other = parseFilter(
       'contacts',
       { and: [{ field: 'contact.custom.city', op: 'not_empty' }] },

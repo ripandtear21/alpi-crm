@@ -79,11 +79,56 @@ export function nextTaskFilter(labels: {
   }
 }
 
-/** Только ответственные/авторы — для контактов и организаций. */
+/**
+ * Варианты значений полей связанных записей фильтров контактов и организаций (тикет
+ * crm-filters/22): поля сделок `deal.*` (воронки, этапы, люди), задач `task.*`, товар `product`,
+ * люди у полей-пользователей организации и людей; этапы — и у «Угода: етап — був» и «Угода:
+ * увійшов на етап».
+ */
+export function relatedFilterOptions(
+  pipelines: readonly PipelineSummary[],
+  owners: readonly { id: string; name: string }[],
+  directories: DealFilterDirectories = {},
+): FilterOptions {
+  const deal = dealFilterOptions(pipelines, owners, directories)
+  return {
+    ...creatorFilterOptions(owners),
+    // Этапы «був» и «увійшов на етап» строка условия берёт по общим ключам `stage`,
+    // `stageEntered`: своих полей с такими именами у контактов и организаций нет.
+    ...(deal.stage ? { stage: deal.stage } : {}),
+    ...(deal.stageEntered ? { stageEntered: deal.stageEntered } : {}),
+    ...Object.fromEntries(
+      ['pipeline', 'stage'].flatMap((field) =>
+        deal[field] ? [[`deal.${field}`, deal[field]]] : [],
+      ),
+    ),
+    ...Object.fromEntries(
+      [TEAMS_OPTION_KEY, 'product', 'task.type'].flatMap((key) =>
+        deal[key] ? [[key, deal[key]]] : [],
+      ),
+    ),
+  }
+}
+
+/**
+ * Ответственные и авторы — для контактов и организаций: «Хто створив» и поля-пользователи их
+ * связанных записей (тикет crm-filters/22).
+ */
 export function creatorFilterOptions(
   owners: readonly { id: string; name: string }[],
 ): FilterOptions {
-  return { createdBy: owners.map((o) => ({ value: o.id, label: o.name })) }
+  const people = owners.map((o) => ({ value: o.id, label: o.name }))
+  return Object.fromEntries(
+    [
+      'createdBy',
+      'deal.owner',
+      'deal.createdBy',
+      'task.owner',
+      'task.createdBy',
+      'contact.createdBy',
+      'organization.createdBy',
+    ].map((field) => [field, people]),
+  )
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i

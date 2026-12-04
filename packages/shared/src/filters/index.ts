@@ -50,6 +50,17 @@
 // `organization.custom.<id>` (своих пользовательских полей у задачи нет). «Час неактивності» —
 // только у полей сделки `deal.<поле-дата>`. Списка, выгрузки и колонок у сущности `tasks` здесь
 // нет: список задач — `GET /v1/tasks` (FILTER_ENTITIES — только списки этого файла).
+//
+// Фильтры контактов и организаций (тикет crm-filters/22): кроме своих полей — поля связанных
+// записей с теми же префиксами. У контактов: `organization.<поле>` — организация контакта,
+// `deal.<поле>` — сделки, где контакт основной (участие в сделке не считается), `task.<поле>` —
+// задачи контакта, `product` и `product.<поле>` — строки товаров его сделок. У организаций:
+// `contact.<поле>` — люди организации, `deal.<поле>`, `task.<поле>`, `product` и `product.<поле>` —
+// её сделки, задачи и строки товаров её сделок. Условие верно, если ему отвечает хотя бы одна
+// связанная запись, каждое — отдельно; «порожньо» — ни у одной записи нет значения (и записей
+// нет). Сделки и задачи — только в охвате того, кто смотрит (apps/api/src/filters/compile.ts).
+// Пользовательские поля — `deal.custom.<id>`, `organization.custom.<id>` (у контактов),
+// `contact.custom.<id>`, `deal.custom.<id>` (у организаций). Префиксы — один уровень.
 
 import { TASK_BUSY_VALUES, TASK_PRIORITIES, TASK_RESULTS } from '../tasks/index.ts'
 import {
@@ -264,6 +275,36 @@ const DEAL_RECORD_FIELDS = {
 const DEAL_PRODUCT_FIELD = { type: 'id', nullable: true } as const satisfies FilterFieldSpec
 
 /**
+ * Поля задачи с префиксом `task.`: у фильтра сделок — задачи сделки (тикет crm-filters/03), у
+ * фильтров контактов и организаций — их задачи (тикет crm-filters/22).
+ */
+const TASK_LINK_FIELDS = {
+  type: { type: 'id' },
+  subject: { type: 'text' },
+  owner: { type: 'user' },
+  /** Начало и конец задачи: дата и время в поясе проекта, без времени — полночь дня. */
+  startDate: { type: 'date' },
+  endDate: { type: 'date' },
+  priority: { type: 'enum', values: TASK_PRIORITIES, nullable: true },
+  /** «Задача виконана»: «є» и «не є» (spec.md, «Операторы по типам полей»). */
+  done: { type: 'boolean', extra: ['neq'] },
+  doneAt: { type: 'date', nullable: true },
+  result: { type: 'enum', values: TASK_RESULTS, nullable: true },
+  /** Автор задачи; пусто — создана ключом API. */
+  createdBy: { type: 'user', nullable: true },
+  createdAt: { type: 'date' },
+} as const satisfies Record<string, FilterFieldSpec>
+
+/** Поля строки товара с префиксом `product.`: верно, если подходит хотя бы одна строка. */
+const PRODUCT_LINE_FIELDS = {
+  name: { type: 'text' },
+  quantity: { type: 'number' },
+  /** Цена за единицу в валюте сделки. */
+  price: { type: 'number' },
+  createdAt: { type: 'date' },
+} as const satisfies Record<string, FilterFieldSpec>
+
+/**
  * Поля самой задачи в фильтре задач (тикет crm-filters/17; .scratch/crm-tasks/spec.md, «Модель
  * данных»). Задачи — только в охвате чтения задач того, кто смотрит (список задач применяет его
  * всегда).
@@ -315,28 +356,11 @@ export const FILTER_FIELDS = {
     doneTaskCount: { type: 'number' },
     openTaskCount: { type: 'number' },
     // Поля задачи сделки: верно, если подходит хотя бы одна задача.
-    'task.type': { type: 'id' },
-    'task.subject': { type: 'text' },
-    'task.owner': { type: 'user' },
-    /** Начало и конец задачи: дата и время в поясе проекта, без времени — полночь дня. */
-    'task.startDate': { type: 'date' },
-    'task.endDate': { type: 'date' },
-    'task.priority': { type: 'enum', values: TASK_PRIORITIES, nullable: true },
-    /** «Задача виконана»: «є» и «не є» (spec.md, «Операторы по типам полей»). */
-    'task.done': { type: 'boolean', extra: ['neq'] },
-    'task.doneAt': { type: 'date', nullable: true },
-    'task.result': { type: 'enum', values: TASK_RESULTS, nullable: true },
-    /** Автор задачи; пусто — создана ключом API. */
-    'task.createdBy': { type: 'user', nullable: true },
-    'task.createdAt': { type: 'date' },
+    ...prefixed('task', TASK_LINK_FIELDS),
     // ---- Товары сделки (строки deal_product) ----
     product: DEAL_PRODUCT_FIELD,
     // Поля строки товара: верно, если подходит хотя бы одна строка.
-    'product.name': { type: 'text' },
-    'product.quantity': { type: 'number' },
-    /** Цена за единицу в валюте сделки. */
-    'product.price': { type: 'number' },
-    'product.createdAt': { type: 'date' },
+    ...prefixed('product', PRODUCT_LINE_FIELDS),
     // ---- Контакт, организация и регистрации сделки (тикет crm-filters/16) ----
     // Поля основного контакта (`contact.*`) и организации (`organization.*`) — те же, что у
     // фильтров их списков. Пользовательские — `contact.custom.<id|код>`,
@@ -353,8 +377,25 @@ export const FILTER_FIELDS = {
     'registration.utmMedium': { type: 'text', nullable: true },
     'registration.utmCampaign': { type: 'text', nullable: true },
   },
-  contacts: CONTACT_FILTER_FIELDS,
-  organizations: ORGANIZATION_FILTER_FIELDS,
+  // ---- Связанные записи контакта и организации (тикет crm-filters/22) ----
+  // Сделки — поля самой сделки (без условий по её задачам, товарам и связанным записям); товары
+  // сделок — своим префиксом `product`, как у фильтра сделок.
+  contacts: {
+    ...CONTACT_FILTER_FIELDS,
+    ...prefixed('organization', ORGANIZATION_FILTER_FIELDS),
+    ...prefixed('deal', DEAL_RECORD_FIELDS),
+    ...prefixed('task', TASK_LINK_FIELDS),
+    product: DEAL_PRODUCT_FIELD,
+    ...prefixed('product', PRODUCT_LINE_FIELDS),
+  },
+  organizations: {
+    ...ORGANIZATION_FILTER_FIELDS,
+    ...prefixed('contact', CONTACT_FILTER_FIELDS),
+    ...prefixed('deal', DEAL_RECORD_FIELDS),
+    ...prefixed('task', TASK_LINK_FIELDS),
+    product: DEAL_PRODUCT_FIELD,
+    ...prefixed('product', PRODUCT_LINE_FIELDS),
+  },
   tasks: {
     ...TASK_RECORD_FIELDS,
     // Поля сделки задачи: верно, если сделка задачи в охвате чтения сделок того, кто смотрит, и
@@ -669,9 +710,9 @@ export function parseFilter(
     }
     if (spec.type === 'date' && isPlainObject(value.value)) {
       // «Час неактивності» — срок этапа самой сделки: у полей задачи, строки товара, контакта и
-      // организации его нет; у полей сделки задачи (`deal.<поле>`) — есть.
-      const ownDealField =
-        entity === 'deals' ? !field.includes('.') : entity === 'tasks' && field.startsWith('deal.')
+      // организации его нет; у полей сделки (`deal.<поле>`) фильтров задач, контактов и
+      // организаций — есть.
+      const ownDealField = entity === 'deals' ? !field.includes('.') : field.startsWith('deal.')
       const relative = readRelativeDate(ownDealField ? 'deals' : entity, operator, value.value)
       if (!relative.ok) return fail(`${path}.value${relative.path}`, relative.message)
       if (relative.value.relative === 'rotting' && !ownDealField) {

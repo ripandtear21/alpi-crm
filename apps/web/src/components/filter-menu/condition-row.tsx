@@ -68,22 +68,30 @@ export interface ConditionContext {
 
 // ---- Поля и операторы ---------------------------------------------------------------------------
 
-type Group = 'deal' | 'contact' | 'organization' | 'product' | 'task' | 'registration'
-const GROUPS: readonly Group[] = [
-  'deal',
-  'contact',
-  'organization',
-  'product',
-  'task',
-  'registration',
-]
+type Group = 'deal' | 'contact' | 'person' | 'organization' | 'product' | 'task' | 'registration'
+
+/**
+ * Группы полей и их порядок по спискам. У контактов и организаций (тикет crm-filters/22) — как в
+ * Pipedrive: поля самого контакта и людей организации — «Людина».
+ */
+const GROUPS: Record<FilterEntity, readonly Group[]> = {
+  deals: ['deal', 'contact', 'organization', 'product', 'task', 'registration'],
+  contacts: ['person', 'organization', 'deal', 'task', 'product'],
+  organizations: ['organization', 'person', 'deal', 'task', 'product'],
+}
+
+/** Группа собственных полей списка. */
+const OWN_GROUP: Record<FilterEntity, Group> = {
+  deals: 'deal',
+  contacts: 'person',
+  organizations: 'organization',
+}
 
 /** Запись, к которой относится системное поле условия. */
 function groupOf(entity: FilterEntity, field: string): Group {
-  if (entity === 'contacts') return 'contact'
-  if (entity === 'organizations') return 'organization'
-  const prefix = field.split('.')[0] ?? field
-  return prefix === 'product' || field.includes('.') ? (prefix as Group) : 'deal'
+  const prefix = field.includes('.') ? (field.split('.')[0] ?? field) : null
+  if (prefix === null) return field === 'product' ? 'product' : OWN_GROUP[entity]
+  return prefix === 'contact' && entity !== 'deals' ? 'person' : (prefix as Group)
 }
 
 function specOf(entity: FilterEntity, field: string): FilterFieldSpec {
@@ -362,12 +370,13 @@ export function ConditionRow({
     if (!field.includes('.')) return tx(`fields.${entity}.${field}`, { defaultValue: fallback })
     const [prefix, ...rest] = field.split('.')
     const name = rest.join('.')
-    const own =
-      prefix === 'contact'
-        ? `fields.contacts.${name}`
-        : prefix === 'organization'
-          ? `fields.organizations.${name}`
-          : `fields.${prefix}.${name}`
+    // Поля контакта, организации и сделки — подписи их собственных списков.
+    const list: Record<string, string> = {
+      contact: 'contacts',
+      organization: 'organizations',
+      deal: 'deals',
+    }
+    const own = `fields.${list[prefix ?? ''] ?? prefix}.${name}`
     return `${t(`groups.${group}`)}: ${tx(own, { defaultValue: fallback })}`
   }
 
@@ -634,7 +643,7 @@ export function ConditionRow({
           key={field}
           value={condition.value}
           op={op}
-          rotting={entity === 'deals' && !field.includes('.')}
+          rotting={entity === 'deals' ? !field.includes('.') : field.startsWith('deal.')}
           any={false}
           day={false}
           disabled={readOnly}
@@ -660,10 +669,12 @@ export function ConditionRow({
   const systemFields = Object.keys(FILTER_FIELDS[entity])
   const customKeys = customConditionKeys(customFields)
   const known = systemFields.includes(condition.field) || customKeys.includes(condition.field)
-  const groups = GROUPS.map((group) => ({
-    group,
-    fields: systemFields.filter((field) => groupOf(entity, field) === group),
-  })).filter(({ fields }) => fields.length > 0)
+  const groups = GROUPS[entity]
+    .map((group) => ({
+      group,
+      fields: systemFields.filter((field) => groupOf(entity, field) === group),
+    }))
+    .filter(({ fields }) => fields.length > 0)
 
   return (
     <fieldset className="filter-condition">

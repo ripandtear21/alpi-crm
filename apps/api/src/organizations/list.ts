@@ -50,6 +50,8 @@ import {
   requirePermission,
   requireStandalone,
 } from '../middleware/permissions.ts'
+import { requestViewer } from '../roles/scope.ts'
+import type { TaskScopeRole } from '../tasks/scope.ts'
 
 // Список организаций (тикет crm-deals/12): `GET /v1/organizations/list` — страница с фильтром,
 // сортировкой (name|createdAt|updatedAt, по умолчанию name:asc) и курсором,
@@ -90,6 +92,11 @@ export interface OrganizationListQuery {
   limit: number
   /** Только с `filter_id`: сколько условий сохранённого фильтра не применено. */
   unavailableConditions?: number
+  /**
+   * Права роли и тот, кто смотрит, — только с фильтром: охват сделок, задач и контактов в
+   * условиях по связанным записям организации (тикет crm-filters/22).
+   */
+  role?: TaskScopeRole
 }
 
 type Result<T> = Outcome<T, 'INVALID_ORGANIZATION' | 'CUSTOM_FIELD_UNKNOWN' | FilterIdErrorCode>
@@ -142,25 +149,41 @@ export async function readOrganizationListQuery(c: Ctx): Promise<Result<Organiza
       : decodePageCursor(rawCursor, sortName(sort), sortKey(sort, custom).cast)
   if (rawCursor !== undefined && cursor === undefined) return invalid('cursor')
   const timezone = await projectTimezone(c.get('db'), c.get('projectId'))
+  const combined = bothFilters(filter.filter, applied?.value.filter)
+  const role: TaskScopeRole | undefined =
+    combined === undefined
+      ? undefined
+      : {
+          permissions: c.get('access').permissions,
+          viewer: await requestViewer(c.get('db'), c.get('actor')),
+        }
   return ok({
-    filter: bothFilters(filter.filter, applied?.value.filter),
+    filter: combined,
     custom,
     timezone,
     sort,
     limit,
     ...(cursor ? { cursor } : {}),
     ...(applied ? { unavailableConditions: applied.value.unavailableConditions } : {}),
+    ...(role ? { role } : {}),
   })
 }
 
 function baseQuery(
   db: Kysely<Database>,
   actorId: string | null,
-  { filter, custom, timezone }: Pick<OrganizationListQuery, 'filter' | 'custom' | 'timezone'>,
+  {
+    filter,
+    custom,
+    timezone,
+    role,
+  }: Pick<OrganizationListQuery, 'filter' | 'custom' | 'timezone' | 'role'>,
 ) {
   let query = db.selectFrom('organization').where('organization.deleted_at', 'is', null)
   if (filter !== undefined) {
-    query = query.where(compileFilter('organizations', filter, { actorId, custom, timezone }))
+    // Без прав роли условия по связанным записям закрыты по умолчанию (filters/compile.ts).
+    const viewer = { actorId, custom, timezone, ...(role ? { tasks: role } : {}) }
+    query = query.where(compileFilter('organizations', filter, viewer))
   }
   return query
 }
@@ -172,10 +195,15 @@ function baseQuery(
 export async function organizationListRows(
   db: Kysely<Database>,
   actorId: string | null,
-  { filter, custom: catalog, timezone, sort, cursor, limit }: OrganizationListQuery,
+  { filter, custom: catalog, timezone, sort, cursor, limit, role }: OrganizationListQuery,
 ) {
   const key = sortKey(sort, catalog)
-  let query = baseQuery(db, actorId, { filter, custom: catalog, timezone })
+  let query = baseQuery(db, actorId, {
+    filter,
+    custom: catalog,
+    timezone,
+    ...(role ? { role } : {}),
+  })
     .selectAll('organization')
     .select(key.text.as('sort_value'))
     .orderBy(key.order, sort.direction)
@@ -220,7 +248,7 @@ export async function listOrganizationsPage(
 export async function countOrganizations(
   db: Kysely<Database>,
   actorId: string | null,
-  query: Pick<OrganizationListQuery, 'filter' | 'custom' | 'timezone'>,
+  query: Pick<OrganizationListQuery, 'filter' | 'custom' | 'timezone' | 'role'>,
 ): Promise<ListCount> {
   return countRows(db, baseQuery(db, actorId, query).select('organization.id'))
 }
@@ -253,7 +281,7 @@ function organizationCell(
 export async function exportOrganizations(c: Ctx, rootDb: Kysely<Database>): Promise<Response> {
   const query = await readOrganizationListQuery(c)
   if (!query.ok) return fail(c, query)
-  const { filter, custom: catalog, timezone, sort, cursor: start } = query.value
+  const { filter, custom: catalog, timezone, sort, cursor: start, role } = query.value
   const chosen = readColumns('organizations', c.req.query('columns'), catalog)
   if (!chosen.ok) {
     return fail(
@@ -291,6 +319,7 @@ export async function exportOrganizations(c: Ctx, rootDb: Kysely<Database>): Pro
           timezone,
           sort,
           limit: EXPORT_BATCH,
+          ...(role ? { role } : {}),
           ...(cursor ? { cursor } : {}),
         })
         const values = page.data.map((item) => item.custom)

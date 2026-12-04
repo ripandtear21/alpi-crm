@@ -66,15 +66,19 @@ describe('фильтр задач: поля и операторы (crm-filters/1
       expect(Object.hasOwn(fields, `deal.${field}`), `deal.${field}`).toBe(expected)
     }
     expect(ops('deal.stage')).toEqual(['eq', 'neq', 'in', 'not_in', 'first_in_pipeline', 'was'])
-    // Контакт и организация — поля их списков.
+    // Контакт и организация — поля их списков, без их связанных записей (тикет crm-filters/22):
+    // префиксы — один уровень.
+    const own = (field: string) => !field.includes('.') && field !== 'product'
     for (const field of Object.keys(FILTER_FIELDS.contacts)) {
-      expect(fields[`contact.${field}`]).toEqual(
-        (FILTER_FIELDS.contacts as Record<string, FilterFieldSpec>)[field],
+      expect(fields[`contact.${field}`], field).toEqual(
+        own(field) ? (FILTER_FIELDS.contacts as Record<string, FilterFieldSpec>)[field] : undefined,
       )
     }
     for (const field of Object.keys(FILTER_FIELDS.organizations)) {
-      expect(fields[`organization.${field}`]).toEqual(
-        (FILTER_FIELDS.organizations as Record<string, FilterFieldSpec>)[field],
+      expect(fields[`organization.${field}`], field).toEqual(
+        own(field)
+          ? (FILTER_FIELDS.organizations as Record<string, FilterFieldSpec>)[field]
+          : undefined,
       )
     }
   })

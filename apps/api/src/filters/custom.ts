@@ -2,11 +2,13 @@ import type { Database } from '@alpi/db'
 import {
   type ConditionEntity,
   CUSTOM_FIELD_PREFIX,
+  CUSTOM_FIELD_VIAS,
   type CustomFilterField,
   can,
   type DateRangePart,
   FIELD_ENTITIES,
   FIELD_ENTITY_RESOURCE,
+  FILTER_ENTITIES,
   FILTER_FIELD_ENTITY,
   type FieldEntity,
   type FieldType,
@@ -19,7 +21,6 @@ import {
   isRelativeDate,
   isRelativeMoment,
   parseCustomRef,
-  RELATED_CUSTOM_RECORDS,
   type RelativeDate,
   type RolePermissions,
   relativeDayRange,
@@ -64,19 +65,22 @@ export function relatedRecordVisible(permissions: RolePermissions, via: FieldEnt
 /**
  * Поля сущности, которые видит роль `permissions`: действующие, из видимых групп. У сделок — ещё
  * поля контактов и организаций с отметкой `via` (тикет crm-filters/16): по ним фильтр сделок
- * ставит условия на основной контакт и организацию сделки. Видимость каждого поля — по группе
- * его сущности: поле контакта из скрытой от роли группы в каталог не попадает, а без права
- * смотреть контакты (организации) — ни одно их поле.
+ * ставит условия на основной контакт и организацию сделки; у контактов — поля организаций и
+ * сделок, у организаций — поля контактов и сделок (тикет crm-filters/22). Видимость каждого
+ * поля — по группе его сущности: поле сделки из скрытой от роли группы в каталог не попадает, а
+ * без права смотреть сделки (контакты, организации) — ни одно их поле.
  */
 export async function loadFilterCatalog(
   db: Kysely<Database>,
   permissions: RolePermissions,
   entity: FieldEntity,
 ): Promise<CatalogField[]> {
-  const related =
-    entity === 'deal'
-      ? RELATED_CUSTOM_RECORDS.filter((via) => relatedRecordVisible(permissions, via))
-      : []
+  // Связанные записи списка (CUSTOM_FIELD_VIAS): у сделок — контакт и организация (тикет 16), у
+  // контактов — организация и сделки, у организаций — люди и сделки (тикет crm-filters/22).
+  const list = FILTER_ENTITIES.find((each) => FILTER_FIELD_ENTITY[each] === entity)
+  const related = (list ? CUSTOM_FIELD_VIAS[list] : []).filter((via) =>
+    relatedRecordVisible(permissions, via),
+  )
   return catalogOf(db, permissions, entity, related)
 }
 

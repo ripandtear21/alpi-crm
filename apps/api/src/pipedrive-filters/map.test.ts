@@ -7,6 +7,8 @@ import {
   FRANCH_IDS,
   franchTarget,
   PD_USERS,
+  pdCondition,
+  pdFilter,
   pipedriveExport,
 } from './fixtures.ts'
 import { type MapResult, mapFilter, type SkipReason } from './map.ts'
@@ -209,5 +211,99 @@ describe('причины отказа', () => {
       expect(text).not.toContain(user.email)
       expect(text).not.toContain(user.name)
     }
+  })
+})
+
+describe('фильтры контактов и организаций: условия по связанным записям (crm-filters/22)', () => {
+  const sourceOf = (...filters: ReturnType<typeof pdFilter>[]) =>
+    readSource({ ...pipedriveExport(), filters })
+
+  /** Каталог parseFilter фильтра с полями `own`: свои поля и поля связанных записей с `via`. */
+  const catalogOf = (own: 'contact' | 'organization') =>
+    alpiTarget().customFields.map((f) => ({
+      id: f.id,
+      code: f.code,
+      type: f.type,
+      ...(f.entity === own ? {} : { via: f.entity }),
+    }))
+
+  const only = (source: PdSource) => source.filters[0] as PdSource['filters'][number]
+
+  it('фильтр people с условиями по сделке, задаче, товару и организации переносится, а не уходит в отчёт', () => {
+    const id = ALPI_IDS
+    const source = sourceOf(
+      pdFilter(
+        700,
+        'Клієнти вебінару',
+        1,
+        '3',
+        [
+          pdCondition('deal', 2, '=', 12), // Етап угоди: «Був на вебінарі»
+          pdCondition('deal', 10, '>', 1000), // Сума угоди
+          pdCondition('deal', 25, '=', 202), // Пакет угоди: «Преміум» — товар
+          pdCondition('deal', 21, '=', '4'), // Первинний дотик угоди
+          pdCondition('activity', 3, '=', 1), // Задача виконана
+          pdCondition('organization', 1, "LIKE '%$%'", 'Альфа'), // Назва організації
+        ],
+        [],
+        'people',
+      ),
+    )
+    const result = mapped(mapFilter(only(source), source, alpiTarget()))
+    const expected: FilterGroup = {
+      and: [
+        { field: 'deal.stage', op: 'eq', value: id.stageWebinar },
+        { field: 'deal.amount', op: 'gt', value: 1000 },
+        { field: 'product', op: 'eq', value: id.product },
+        { field: `deal.custom.${id.pervynnyiDotyk}`, op: 'eq', value: id.option4 },
+        { field: 'task.done', op: 'eq', value: true },
+        { field: 'organization.name', op: 'contains', value: 'Альфа' },
+      ],
+    }
+    expect(result.entity).toBe('contacts')
+    expect(result.filter).toEqual(expected)
+    expect(parseFilter('contacts', result.filter, catalogOf('contact'))).toEqual({
+      ok: true,
+      filter: expected,
+    })
+  })
+
+  it('фильтр org с условиями по людям и сделкам переносится', () => {
+    const source = sourceOf(
+      pdFilter(
+        701,
+        'Організації з виграшами',
+        1,
+        '3',
+        [
+          pdCondition('person', 1, "LIKE '%$%'", 'Ірина'), // Ім'я людини
+          pdCondition('person', 50, 'IS NOT NULL', null), // Telegram людини
+          pdCondition('deal', 4, '=', 'won'), // Статус угоди
+        ],
+        [],
+        'org',
+      ),
+    )
+    const result = mapped(mapFilter(only(source), source, alpiTarget()))
+    const expected: FilterGroup = {
+      and: [
+        { field: 'contact.name', op: 'contains', value: 'Ірина' },
+        { field: `contact.custom.${ALPI_IDS.telegram}`, op: 'not_empty' },
+        { field: 'deal.status', op: 'eq', value: 'won' },
+      ],
+    }
+    expect(result.entity).toBe('organizations')
+    expect(result.filter).toEqual(expected)
+    expect(parseFilter('organizations', result.filter, catalogOf('organization'))).toEqual({
+      ok: true,
+      filter: expected,
+    })
+  })
+
+  it('письма сделки в фильтре контактов — «нет в CRM», как в фильтре сделок', () => {
+    const source = sourceOf(
+      pdFilter(702, 'Вигаданий', 1, '3', [pdCondition('deal', 11, '>', 1)], [], 'people'),
+    )
+    expect(reasons(mapFilter(only(source), source, alpiTarget()))).toEqual(['not_in_crm'])
   })
 })

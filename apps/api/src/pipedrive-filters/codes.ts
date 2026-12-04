@@ -249,12 +249,28 @@ export const PD_SYSTEM_FIELDS: Readonly<Record<PdObject, Readonly<Record<string,
     },
   }
 
-/** Префикс поля связанной записи в фильтре сделок по объекту условия Pipedrive. */
-export const DEAL_RELATED_PREFIX: Readonly<Partial<Record<PdObject, string>>> = {
-  person: 'contact.',
-  organization: 'organization.',
-  activity: 'task.',
-  product: 'product.',
+/**
+ * Префикс поля связанной записи по сущности фильтра и объекту условия Pipedrive: у сделок —
+ * контакт, организация, задачи и товары сделки; у контактов (тикет crm-filters/22) — организация,
+ * сделки, где контакт основной, задачи и товары его сделок; у организаций — люди, сделки, задачи
+ * и товары её сделок. Нет префикса — условие по такой записи не переносится.
+ */
+export const RELATED_PREFIX: Readonly<
+  Record<FilterEntity, Readonly<Partial<Record<PdObject, string>>>>
+> = {
+  deals: {
+    person: 'contact.',
+    organization: 'organization.',
+    activity: 'task.',
+    product: 'product.',
+  },
+  contacts: {
+    organization: 'organization.',
+    deal: 'deal.',
+    activity: 'task.',
+    product: 'product.',
+  },
+  organizations: { person: 'contact.', deal: 'deal.', activity: 'task.', product: 'product.' },
 }
 
 /**

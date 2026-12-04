@@ -1,7 +1,7 @@
 import type { PipelineSummary } from '@alpi/shared'
 import { describe, expect, it } from 'vitest'
 import { TEAMS_OPTION_KEY } from './filter-editor.tsx'
-import { dealFilterOptions } from './filter-options.ts'
+import { dealFilterOptions, relatedFilterOptions } from './filter-options.ts'
 
 // Варианты значений фильтра сделок (тикет crm-filters/07): этапы всех воронок — и у «Етап —
 // був», и у «Увійшов на етап»; товары, команды, типы задач; люди — у всех полей-пользователей.
@@ -54,6 +54,42 @@ describe('варианты значений фильтра сделок', () => 
       'organization.createdBy',
     ]) {
       expect(options[field]).toEqual(person)
+    }
+  })
+
+  it('связанные записи контактов и организаций (crm-filters/22): поля сделки, задачи, товар, люди', () => {
+    const people = [{ id: 'user-2', name: 'Остап Тестовий' }]
+    const options = relatedFilterOptions(PIPELINES, people, {
+      teams: [{ id: 't1', name: 'Франч' }],
+      products: [{ id: 'pr1', name: 'Курс' }],
+      taskTypes: [{ id: 'tt1', name: 'Дзвінок' }],
+    })
+    const stages = [
+      { value: 's1', label: 'ALPI — Новий лід' },
+      { value: 's2', label: 'Допродаж — Пропозиція' },
+    ]
+    expect(options['deal.pipeline']).toEqual([
+      { value: 'p1', label: 'ALPI' },
+      { value: 'p2', label: 'Допродаж' },
+    ])
+    expect(options['deal.stage']).toEqual(stages)
+    // «Угода: етап — був» и «Угода: увійшов на етап» берут этапы из общих ключей строки условия.
+    expect(options.stage).toEqual(stages)
+    expect(options.stageEntered).toEqual(stages)
+    expect(options.product).toEqual([{ value: 'pr1', label: 'Курс' }])
+    expect(options['task.type']).toEqual([{ value: 'tt1', label: 'Дзвінок' }])
+    expect(options[TEAMS_OPTION_KEY]).toEqual([{ value: 't1', label: 'Франч' }])
+    const person = [{ value: 'user-2', label: 'Остап Тестовий' }]
+    for (const field of [
+      'createdBy',
+      'deal.owner',
+      'deal.createdBy',
+      'task.owner',
+      'task.createdBy',
+      'contact.createdBy',
+      'organization.createdBy',
+    ]) {
+      expect(options[field], field).toEqual(person)
     }
   })
 
