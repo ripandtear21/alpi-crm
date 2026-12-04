@@ -1,5 +1,7 @@
 import type { FilterGroup, SavedFilterVisibility } from '../filters/index.ts'
 
+export * from './builtin.ts'
+
 // Модель сохранённых фильтров как в Pipedrive (эпик crm-filters, тикет 01; .scratch/crm-filters/
 // spec.md, «Модель данных»): владелец — пользователь, ключ API или сама CRM (встроенный фильтр),
 // фильтры задач, «Обране» и закреплённые фильтры, срок неактивности этапа. Таблицы —

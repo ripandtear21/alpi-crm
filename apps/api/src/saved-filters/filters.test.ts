@@ -71,18 +71,31 @@ describe('API /v1/filters сессией', () => {
   const ids = async (user: SignedInUser, query = 'type=deals', project = projectA) =>
     (await list(user, query, project)).map((f) => f.id)
 
-  async function builtin(projectId: string, name: string) {
+  /**
+   * id встроенных фильтров сделок проекта (их создаёт триггер миграции 0042_builtin_filters) в
+   * порядке списка: по названию.
+   */
+  async function builtins(projectId: string) {
+    const rows = await h.owner
+      .selectFrom('saved_filter')
+      .select('id')
+      .where('project_id', '=', projectId)
+      .where('entity', '=', 'deals')
+      .where('builtin_key', 'is not', null)
+      .orderBy('name')
+      .orderBy('id')
+      .execute()
+    return rows.map((row) => row.id)
+  }
+
+  /** id встроенного фильтра «Усі програні» проекта. */
+  async function builtin(projectId: string) {
     const row = await h.owner
-      .insertInto('saved_filter')
-      .values({
-        project_id: projectId,
-        entity: 'deals',
-        name,
-        visibility: 'project',
-        builtin_key: 'lost',
-        filter: JSON.stringify({ and: [{ field: 'status', op: 'eq', value: 'lost' }] }),
-      })
-      .returning('id')
+      .selectFrom('saved_filter')
+      .select('id')
+      .where('project_id', '=', projectId)
+      .where('entity', '=', 'deals')
+      .where('builtin_key', '=', 'lost')
       .executeTakeFirstOrThrow()
     return row.id
   }
@@ -121,14 +134,20 @@ describe('API /v1/filters сессией', () => {
         teamId: teamB,
       })
       const foreign = await created(colleague, { name: 'В Чужий', visibility: 'personal' })
-      const system = await builtin(projectA, 'Я Втрачені (вбудований)')
+      const system = await builtin(projectA)
 
       expect(ofTeam).toMatchObject({ visibility: 'team', teamId: teamA, ownerId: teamlead.id })
       expect(ofOtherTeam.teamId).toBe(teamB)
 
-      // Ровно эти и в таком порядке: встроенные первыми, затем по названию.
+      // Ровно эти и в таком порядке: встроенные первыми (хотя «В …» по названию раньше), затем
+      // по названию.
       const seen = await list(member)
-      expect(seen.map((f) => f.id)).toEqual([system, ofProject.id, ofTeam.id, own.id])
+      expect(seen.map((f) => f.id)).toEqual([
+        ...(await builtins(projectA)),
+        ofProject.id,
+        ofTeam.id,
+        own.id,
+      ])
 
       const mine = seen.find((f) => f.id === own.id)
       expect(mine).toEqual({
@@ -343,7 +362,7 @@ describe('API /v1/filters сессией', () => {
     })
 
     it('встроенный фильтр — 403 BUILTIN_FILTER_READONLY на PATCH и DELETE, даже администратору', async () => {
-      const system = await builtin(projectB, 'Втрачені')
+      const system = await builtin(projectB)
       const patch = await admin.api('PATCH', `/v1/filters/${system}`, {
         project: projectB,
         body: { name: 'Інша назва' },
@@ -358,7 +377,7 @@ describe('API /v1/filters сессией', () => {
         .select('name')
         .where('id', '=', system)
         .executeTakeFirstOrThrow()
-      expect(row.name).toBe('Втрачені')
+      expect(row.name).toBe('Усі програні')
     })
   })
 

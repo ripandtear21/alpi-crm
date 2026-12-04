@@ -82,6 +82,7 @@ describe('модель сохранённых фильтров (0039_saved_filte
       [MIGRATION, 'Success'],
       ['0040_deal_touch', 'Success'],
       ['0041_task_deal_idx', 'Success'],
+      ['0042_builtin_filters', 'Success'],
     ])
 
     apiKeyId = (
@@ -221,19 +222,30 @@ describe('модель сохранённых фильтров (0039_saved_filte
   })
 
   it('ключи встроенных — ровно список BUILTIN_KEYS; ключ уникален в проекте и сущности', async () => {
+    // Встроенные фильтры сделок оба проекта уже получили миграцией 0042_builtin_filters, поэтому
+    // ключи проверяются на сущности contacts.
+    const entity = 'contacts'
     for (const key of BUILTIN_KEYS) {
-      await insertFilter({ builtin_key: key, visibility: 'project', name: key })
+      await insertFilter({ builtin_key: key, visibility: 'project', name: key, entity })
     }
     await expect(
-      insertFilter({ builtin_key: 'all_deleted' as 'lost', visibility: 'project' }),
+      insertFilter({ builtin_key: 'all_deleted' as 'lost', visibility: 'project', entity }),
     ).rejects.toThrow(/saved_filter_builtin_key_values/)
+    await expect(
+      insertFilter({ builtin_key: 'lost', visibility: 'project', entity }),
+    ).rejects.toThrow(/saved_filter_builtin_once/)
     await expect(insertFilter({ builtin_key: 'lost', visibility: 'project' })).rejects.toThrow(
       /saved_filter_builtin_once/,
     )
     // Тот же ключ у другой сущности — можно.
     await insertFilter({ builtin_key: 'lost', visibility: 'project', entity: 'tasks' })
     // И в той же сущности другого проекта — можно: уникальность в пределах проекта.
-    await insertFilter({ project_id: otherProjectId, builtin_key: 'lost', visibility: 'project' })
+    await insertFilter({
+      project_id: otherProjectId,
+      builtin_key: 'lost',
+      visibility: 'project',
+      entity,
+    })
   })
 
   it('source_pipedrive_id уникален в проекте и сущности; у разных сущностей и проектов может совпадать', async () => {
@@ -453,7 +465,7 @@ describe('модель сохранённых фильтров (0039_saved_filte
         source_pipedrive_id: 7,
       })
       const { id: keyFilter } = await add({ api_key_id: key })
-      await add({ builtin_key: 'lost' })
+      // Встроенные фильтры сделок проект уже получил триггером 0042_builtin_filters.
       await add({ owner_id: 'author', entity: 'tasks' })
       await scratch
         .insertInto('filter_favorite')
@@ -472,6 +484,7 @@ describe('модель сохранённых фильтров (0039_saved_filte
       const down = await createMigrator(scratch).migrateTo(BEFORE)
       expect(down.error).toBeUndefined()
       expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
+        ['0042_builtin_filters', 'Down', 'Success'],
         ['0041_task_deal_idx', 'Down', 'Success'],
         ['0040_deal_touch', 'Down', 'Success'],
         [MIGRATION, 'Down', 'Success'],
@@ -517,6 +530,7 @@ describe('модель сохранённых фильтров (0039_saved_filte
         [MIGRATION, 'Success'],
         ['0040_deal_touch', 'Success'],
         ['0041_task_deal_idx', 'Success'],
+        ['0042_builtin_filters', 'Success'],
       ])
     } finally {
       await scratch.destroy()

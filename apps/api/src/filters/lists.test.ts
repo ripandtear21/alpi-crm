@@ -820,12 +820,26 @@ describe('списки и фильтры', () => {
         201,
       )
 
-      const list = async (user: SignedInUser, project = projectA) =>
-        (
+      // Встроенные фильтры проекта (тикет crm-filters/06, их создаёт триггер на project) видит
+      // каждый участник: список проверяет это и сравнивает остальные фильтры без них.
+      const builtinIds = (
+        await h.owner
+          .selectFrom('saved_filter')
+          .select('id')
+          .where('project_id', '=', projectA)
+          .where('builtin_key', 'is not', null)
+          .execute()
+      ).map((row) => row.id)
+      expect(builtinIds).toHaveLength(4)
+      const list = async (user: SignedInUser, project = projectA) => {
+        const ids = (
           await json<SavedFilterSummary[]>(
             await user.api('GET', '/v1/saved-filters?entity=deals', { project }),
           )
         ).map((f) => f.id)
+        if (project === projectA) expect(ids).toEqual(expect.arrayContaining(builtinIds))
+        return ids.filter((id) => !builtinIds.includes(id))
+      }
       // Участник команды видит фильтр команды, менеджер вне команды — нет; личный — только автор.
       expect(await list(teamMember)).toEqual(expect.arrayContaining([team.id, shared.id]))
       expect(await list(teamMember)).not.toContain(personal.id)

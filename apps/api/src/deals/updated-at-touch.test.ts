@@ -430,6 +430,7 @@ describe('заметка, файл и выполненная задача сдв
     const down = await createMigrator(h.owner).migrateTo('0039_saved_filter_model')
     expect(down.error).toBeUndefined()
     expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
+      ['0042_builtin_filters', 'Down', 'Success'],
       ['0041_task_deal_idx', 'Down', 'Success'],
       ['0040_deal_touch', 'Down', 'Success'],
     ])
