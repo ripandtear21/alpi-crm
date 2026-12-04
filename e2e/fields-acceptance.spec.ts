@@ -7,6 +7,7 @@ import {
 } from '@playwright/test'
 import {
   applyFilter,
+  chooseFilter,
   column,
   columnValues,
   dealIdOf,
@@ -15,7 +16,9 @@ import {
   listCount,
   newContext,
   newPhoneContext,
+  openFilterEditor,
   resetFilter,
+  saveUnsavedFilter,
   signIn,
   todayInput,
   waitForBoard,
@@ -392,23 +395,17 @@ test.describe
       expect(await columnValues(page, 'Назва')).toEqual([DEAL_TITLE])
       expect(await columnValues(page, FIELD)).toEqual(['Теплий'])
 
-      await page.getByRole('button', { name: 'Збережені фільтри' }).click()
-      await page.getByRole('menuitem', { name: 'Зберегти поточний фільтр…' }).click()
-      const save = page.getByRole('dialog', { name: 'Зберегти фільтр' })
-      await save.getByLabel('Назва', { exact: true }).fill(FILTER_NAME)
-      await save.getByRole('button', { name: 'Зберегти' }).click()
-      await expect(save).toBeHidden()
+      // Сохранение — из редактора незбереженого фильтра (меню «Фільтр», тикет crm-filters/08).
+      await saveUnsavedFilter(page, FILTER_NAME)
       await expect(page.getByText(`Фільтр «${FILTER_NAME}» збережено.`)).toBeVisible()
 
-      // Повторное открытие: список помнит последний фильтр (тикет crm-filters/12); после
-      // «Скинути» — все сделки, затем сохранённый фильтр из меню.
+      // Повторное открытие: список помнит последний выбор (тикеты crm-filters/12, 08); после
+      // сброса — все сделки, затем сохранённый фильтр из меню «Фільтр».
       await page.goto('/p/alpi/deals/list')
       await expect.poll(() => listCount(page)).toBe(1)
       await resetFilter(page)
       await expect.poll(() => listCount(page)).toBe(total)
-      await page.getByRole('button', { name: 'Збережені фільтри' }).click()
-      await page.getByRole('menuitem', { name: FILTER_NAME, exact: true }).click()
-      await expect(page.getByText(`Застосовано фільтр «${FILTER_NAME}».`)).toBeVisible()
+      await chooseFilter(page, 'Фільтри', FILTER_NAME)
       await expect.poll(() => listCount(page)).toBe(1)
       expect(await columnValues(page, 'Назва')).toEqual([DEAL_TITLE])
       expect(await columnValues(page, FIELD)).toEqual(['Теплий'])
@@ -452,8 +449,7 @@ test.describe
       await expect(columns.getByLabel(FIELD, { exact: true })).toHaveCount(0)
       await own.keyboard.press('Escape')
       await expect(columns).toBeHidden()
-      await own.getByRole('button', { name: /^Фільтр/ }).click()
-      const panel = own.getByRole('dialog', { name: 'Фільтр' })
+      const panel = await openFilterEditor(own)
       await panel
         .locator('.filter-editor > .filter-editor__actions')
         .getByText('Додати умову')

@@ -24,16 +24,21 @@ const WON: FilterGroup = { and: [{ field: 'status', op: 'eq', value: 'won' }] }
 const state = (patch: Partial<ListMenuState>): ListMenuState => ({ ...EMPTY_MENU_STATE, ...patch })
 
 describe('выбор в адресе', () => {
-  it('сохранённый фильтр, воронка, быстрые условия и условия редактора — туда и обратно', () => {
+  it('сохранённый фильтр, воронка и быстрые условия — туда и обратно', () => {
     const chosen = state({
       selection: { kind: 'filter', id: FILTER },
       quick: [BIG],
-      tree: WON,
       pipeline: PIPELINE,
     })
     const search = menuSearchOf(chosen)
+    expect(search).toEqual({ filter_id: FILTER, pipeline: PIPELINE, q: JSON.stringify([BIG]) })
+    expect(menuStateFromSearch('deals', search)).toEqual(chosen)
+  })
+
+  it('незбережений фильтр (условия редактора) — `filter`, в меню при нём «Усі»; туда и обратно', () => {
+    const chosen = state({ quick: [BIG], tree: WON, pipeline: PIPELINE })
+    const search = menuSearchOf(chosen)
     expect(search).toEqual({
-      filter_id: FILTER,
       pipeline: PIPELINE,
       q: JSON.stringify([BIG]),
       filter: JSON.stringify(WON),
@@ -80,11 +85,37 @@ describe('выбор в адресе', () => {
     ).toEqual([BIG])
   })
 
-  it('фильтр и владелец вместе в адресе: в меню один пункт — сохранённый фильтр', () => {
-    expect(menuStateFromSearch('deals', { filter_id: FILTER, team: TEAM }).selection).toEqual({
-      kind: 'filter',
-      id: FILTER,
+  it('фильтр и команда вместе в адресе: в меню фильтр, команда — быстрым условием, не пропадает', () => {
+    const opened = menuStateFromSearch('deals', {
+      filter_id: FILTER,
+      team: TEAM,
+      q: JSON.stringify([BIG]),
     })
+    expect(opened).toEqual(
+      state({
+        selection: { kind: 'filter', id: FILTER },
+        quick: [{ field: 'owner', op: 'in_team', value: TEAM }, BIG],
+      }),
+    )
+    expect(menuSearchOf(opened)).toEqual({
+      filter_id: FILTER,
+      q: JSON.stringify([{ field: 'owner', op: 'in_team', value: TEAM }, BIG]),
+    })
+  })
+
+  it('незбережений фильтр и владелец (ссылка канбана до тикета 19): в меню «Усі», владелец — быстрым условием', () => {
+    expect(menuStateFromSearch('deals', { owner: 'me', filter: JSON.stringify(WON) })).toEqual(
+      state({ tree: WON, quick: [{ field: 'owner', op: 'eq', value: 'me' }] }),
+    )
+    expect(menuStateFromSearch('deals', { owner: 'none' })).toEqual(
+      state({ quick: [{ field: 'owner', op: 'empty' }] }),
+    )
+  })
+
+  it('сохранённый фильтр и незбережений вместе не бывают: побеждает сохранённый', () => {
+    expect(
+      menuStateFromSearch('deals', { filter_id: FILTER, filter: JSON.stringify(WON) }),
+    ).toEqual(state({ selection: { kind: 'filter', id: FILTER } }))
   })
 
   it('у контактов воронки нет', () => {
@@ -104,21 +135,17 @@ describe('параметры выдачи', () => {
     expect(listScope(EMPTY_MENU_STATE)).toEqual({ filter: { and: [] } })
   })
 
-  it('фильтр — filterId; воронка, условия редактора, команда и быстрые — одно дерево через «І»', () => {
+  it('фильтр — filterId; воронка и быстрые — одно дерево через «І»', () => {
     expect(
       listScope(
-        state({
-          selection: { kind: 'filter', id: FILTER },
-          quick: [BIG],
-          tree: WON,
-          pipeline: PIPELINE,
-        }),
+        state({ selection: { kind: 'filter', id: FILTER }, quick: [BIG], pipeline: PIPELINE }),
       ),
     ).toEqual({
       filterId: FILTER,
-      filter: {
-        and: [{ field: 'pipeline', op: 'eq', value: PIPELINE }, ...WON.and, BIG],
-      },
+      filter: { and: [{ field: 'pipeline', op: 'eq', value: PIPELINE }, BIG] },
+    })
+    expect(listScope(state({ quick: [BIG], tree: WON, pipeline: PIPELINE }))).toEqual({
+      filter: { and: [{ field: 'pipeline', op: 'eq', value: PIPELINE }, ...WON.and, BIG] },
     })
     expect(listScope(state({ selection: { kind: 'team', teamId: TEAM } }))).toEqual({
       filter: { and: [{ field: 'owner', op: 'in_team', value: TEAM }] },
@@ -146,14 +173,14 @@ describe('«все по фильтру»', () => {
     ).toEqual({ and: [{ field: 'pipeline', op: 'eq', value: PIPELINE }, LOST, team] })
   })
 
-  it('команда меню, условия редактора и быстрые; пустых групп нет', () => {
+  it('команда меню; незбережений фильтр и быстрые; пустых групп нет', () => {
     expect(
-      bulkFilter(
-        state({ selection: { kind: 'team', teamId: TEAM }, tree: { and: [] }, quick: [] }),
-        saved,
-      ),
+      bulkFilter(state({ selection: { kind: 'team', teamId: TEAM }, quick: [] }), saved),
     ).toEqual({ and: [{ field: 'owner', op: 'in_team', value: TEAM }] })
     expect(bulkFilter(state({ tree: WON }), saved)).toEqual(WON)
+    expect(bulkFilter(state({ tree: WON, quick: [BIG] }), saved)).toEqual({
+      and: [...WON.and, BIG],
+    })
   })
 
   it('выбранного фильтра нет среди видимых — null', () => {

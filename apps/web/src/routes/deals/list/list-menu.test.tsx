@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, it } from 'vitest'
 import { fakeFilter } from '../../../components/filter-menu/fake-filter-menu-api.ts'
@@ -100,6 +100,10 @@ function dealsApi() {
   return { api, lost }
 }
 
+/** Записи выбора списка в памяти браузера. */
+const storedSelections = () =>
+  Object.keys(window.localStorage).filter((key) => key.startsWith('alpi.list.filter.'))
+
 afterEach(() => {
   window.localStorage.clear()
 })
@@ -110,7 +114,7 @@ describe('список сделок: меню «Фільтр»', () => {
     await renderAt('/p/alpi/deals/list', api)
     await waitFor(async () => expect(await titles()).toHaveLength(4))
     expect(screen.getByRole('button', { name: 'Фільтр: Усі угоди' })).toBeTruthy()
-    expect(await screen.findByText('4 угоди')).toBeTruthy()
+    expect(await screen.findByText('4 угоди', { selector: '.list-count' })).toBeTruthy()
     // Старых кнопок нет: «Фільтр (N)» и «Збережені фільтри» заменило меню.
     expect(screen.queryByRole('button', { name: 'Збережені фільтри' })).toBeNull()
 
@@ -118,7 +122,7 @@ describe('список сделок: меню «Фільтр»', () => {
     await waitFor(async () =>
       expect((await titles()).sort()).toEqual(['Програна колеги', 'Програна моя']),
     )
-    expect(await screen.findByText('2 угоди')).toBeTruthy()
+    expect(await screen.findByText('2 угоди', { selector: '.list-count' })).toBeTruthy()
     expect(api.calls.filter((c) => c.method === 'page').at(-1)?.value).toMatchObject({
       filterId: lost.id,
       filter: { and: [] },
@@ -126,7 +130,7 @@ describe('список сделок: меню «Фільтр»', () => {
 
     await choose('Власники', 'Франч')
     await waitFor(async () => expect(await titles()).toEqual(['Програна колеги']))
-    expect(await screen.findByText('1 угода')).toBeTruthy()
+    expect(await screen.findByText('1 угода', { selector: '.list-count' })).toBeTruthy()
     const last = api.calls.filter((c) => c.method === 'page').at(-1)?.value as {
       filterId?: string
     }
@@ -134,7 +138,7 @@ describe('список сделок: меню «Фільтр»', () => {
       filter: { and: [{ field: 'owner', op: 'in_team', value: LIST_TEAM }] },
     })
     expect(last.filterId).toBeUndefined()
-  })
+  }, 15_000)
 
   it('выбор воронки: «Усі воронки» или одна — условие выдачи', async () => {
     const { api } = dealsApi()
@@ -231,16 +235,24 @@ describe('список сделок: меню «Фільтр»', () => {
     await waitFor(async () => expect(await titles()).toHaveLength(4))
     expect(screen.queryByText('Не вдалося завантажити список. Оновіть сторінку.')).toBeNull()
     await waitFor(() => expect(router?.state.location.search).toEqual({}))
+    // Память браузера тоже очищена: следующий заход без адреса не вернёт удалённый фильтр.
+    expect(storedSelections()).toEqual([])
   })
 
   it('«все по фильтру»: сохранённый фильтр, команда и воронка — одно дерево, сделки — ровно счётчика; пустое быстрое условие не уходит', async () => {
     const { api, lost } = dealsApi()
-    // Сделок фильтра больше, чем строк на странице: на странице одна из двух.
+    // Сделок фильтра больше, чем строк на странице: на странице одна из двух. Открытая сделка
+    // коллеги подходит под команду, но не под фильтр: потеря условий фильтра её бы захватила.
     api.pageSize = 1
     api.rows.deals.push(
       fakeDealRow({
         title: 'Ще програна колеги',
         status: 'lost',
+        ownerId: LIST_COLLEAGUE.id,
+        ownerName: LIST_COLLEAGUE.name,
+      }),
+      fakeDealRow({
+        title: 'Відкрита колеги',
         ownerId: LIST_COLLEAGUE.id,
         ownerName: LIST_COLLEAGUE.name,
       }),
@@ -250,7 +262,7 @@ describe('список сделок: меню «Фільтр»', () => {
       `/p/alpi/deals/list?filter_id=${lost.id}&pipeline=${LIST_PIPELINE}&q=${encodeURIComponent(JSON.stringify([team]))}`,
       api,
     )
-    expect(await screen.findByText('2 угоди')).toBeTruthy()
+    expect(await screen.findByText('2 угоди', { selector: '.list-count' })).toBeTruthy()
     // Пустое быстрое условие: строка добавлена, значение не заполнено.
     fireEvent.click(
       within(screen.getByRole('group', { name: 'Швидкі умови' })).getByRole('button', {
@@ -311,15 +323,97 @@ describe('список сделок: меню «Фільтр»', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Незбережений фільтр (1)' }))
     const again = await screen.findByRole('dialog', { name: 'Фільтр' })
     fireEvent.click(within(again).getByRole('button', { name: 'Зберегти' }))
-    fireEvent.change(within(again).getByLabelText('Назва'), { target: { value: 'Виграні' } })
-    fireEvent.click(
-      within(again).getAllByRole('button', { name: 'Зберегти' }).at(-1) as HTMLElement,
-    )
+    const form = within(again).getByRole('form', { name: 'Зберегти фільтр' })
+    fireEvent.change(within(form).getByLabelText('Назва'), { target: { value: 'Виграні' } })
+    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
     expect(await screen.findByRole('button', { name: 'Фільтр: Виграні' })).toBeTruthy()
     const created = api.menu.saved.find((f) => f.name === 'Виграні')
     expect(created?.conditions).toEqual(won)
     await waitFor(() => expect(router?.state.location.search).toEqual({ filter_id: created?.id }))
     expect(screen.queryByRole('button', { name: /Незбережений фільтр/ })).toBeNull()
+  }, 15_000)
+  it('«Застосувати» в редакторе сохранённого фильтра (карандаш): меню — «Усі угоди», незбережений фильтр — все условия отредактированного', async () => {
+    const { api } = dealsApi()
+    const mine = fakeFilter({
+      name: 'Мої програні',
+      conditions: { and: [{ field: 'status', op: 'eq', value: 'lost' }] },
+    })
+    api.menu.saved.push(mine)
+    let router: AppRouter | undefined
+    await renderAt(`/p/alpi/deals/list?filter_id=${mine.id}`, api, (r) => {
+      router = r
+    })
+    expect(await screen.findByRole('button', { name: 'Фільтр: Мої програні' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Фільтр: Мої програні' }))
+    const popup = await screen.findByRole('dialog', { name: 'Фільтр' })
+    fireEvent.click(within(popup).getByRole('tab', { name: 'Фільтри' }))
+    fireEvent.click(await within(popup).findByRole('menuitem', { name: 'Змінити «Мої програні»' }))
+    const panel = await screen.findByRole('dialog', { name: 'Мої програні' })
+    fireEvent.click(
+      within(panel).getAllByRole('button', { name: 'Додати умову' })[0] as HTMLElement,
+    )
+    fireEvent.change(within(panel).getAllByLabelText('Поле').at(-1) as HTMLElement, {
+      target: { value: 'owner' },
+    })
+    fireEvent.change(within(panel).getAllByLabelText('Значення').at(-1) as HTMLElement, {
+      target: { value: LIST_COLLEAGUE.id },
+    })
+    fireEvent.click(within(panel).getByRole('button', { name: 'Застосувати' }))
+
+    expect(await screen.findByRole('button', { name: 'Фільтр: Усі угоди' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Незбережений фільтр (2)' })).toBeTruthy()
+    await waitFor(async () => expect(await titles()).toEqual(['Програна колеги']))
+    const edited = {
+      and: [
+        { field: 'status', op: 'eq', value: 'lost' },
+        { field: 'owner', op: 'eq', value: LIST_COLLEAGUE.id },
+      ],
+    }
+    await waitFor(() =>
+      expect(router?.state.location.search).toEqual({ filter: JSON.stringify(edited) }),
+    )
+    const last = api.calls.filter((c) => c.method === 'page').at(-1)?.value as {
+      filterId?: string
+    }
+    expect(last.filterId).toBeUndefined()
+    // Сам фильтр не изменился: «Застосувати» не сохраняет.
+    expect(mine.conditions).toEqual({ and: [{ field: 'status', op: 'eq', value: 'lost' }] })
+  })
+
+  it('выбор пункта меню снимает незбережений фильтр', async () => {
+    const { api, lost } = dealsApi()
+    let router: AppRouter | undefined
+    const won = { and: [{ field: 'status', op: 'eq', value: 'won' }] }
+    await renderAt(
+      `/p/alpi/deals/list?filter=${encodeURIComponent(JSON.stringify(won))}`,
+      api,
+      (r) => {
+        router = r
+      },
+    )
+    expect(await screen.findByRole('button', { name: 'Незбережений фільтр (1)' })).toBeTruthy()
+    await waitFor(async () => expect(await titles()).toEqual(['Виграна моя']))
+
+    await choose('Фільтри', 'Усі програні')
+    expect(screen.queryByRole('button', { name: /Незбережений фільтр/ })).toBeNull()
+    await waitFor(async () =>
+      expect((await titles()).sort()).toEqual(['Програна колеги', 'Програна моя']),
+    )
+    await waitFor(() => expect(router?.state.location.search).toEqual({ filter_id: lost.id }))
+
+    // Команда — тоже пункт меню: незбережений фильтр снимается и при её выборе.
+    cleanup()
+    await renderAt(
+      `/p/alpi/deals/list?filter=${encodeURIComponent(JSON.stringify(won))}`,
+      dealsApi().api,
+      (r) => {
+        router = r
+      },
+    )
+    await screen.findByRole('button', { name: 'Незбережений фільтр (1)' })
+    await choose('Власники', 'Франч')
+    expect(screen.queryByRole('button', { name: /Незбережений фільтр/ })).toBeNull()
+    await waitFor(() => expect(router?.state.location.search).toEqual({ team: LIST_TEAM }))
   }, 15_000)
 })
 

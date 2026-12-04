@@ -240,8 +240,8 @@ test.describe
 
     test('7. Список: «Етап = Новий лід» и «Створено раніше дати», массовый архив всего результата', async () => {
       await page.goto('/p/alpi/deals/list')
-      // Список открылся с фильтром шага 5 (тикет crm-filters/12) — сбросить.
-      await expect(page.getByRole('button', { name: 'Фільтр (2)' })).toBeVisible()
+      // Список открылся с фильтром шага 5 (тикеты crm-filters/12, 08) — сбросить.
+      await expect(page.getByRole('button', { name: 'Незбережений фільтр (2)' })).toBeVisible()
       await resetFilter(page)
       await applyFilter(page, [
         { field: 'Етап', op: 'дорівнює', value: 'ALPI — Новий лід', kind: 'choice' },

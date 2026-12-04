@@ -2,7 +2,8 @@ import { type Browser, test as base, expect, type Locator, type Page } from '@pl
 import { totp } from '../../apps/api/src/testing/totp.ts'
 import { type SeedUser, stackInfo } from './env.ts'
 
-// Помощники сценария приёмки: вход, колонки канбана, перетаскивание, фильтр списка.
+// Помощники сценария приёмки: вход, колонки канбана, перетаскивание, фильтр списка и меню
+// «Фільтр» списка (тикет crm-filters/08).
 // Локаторы — по тому, что видит пользователь (подписи на украинском, роли ARIA).
 
 /**
@@ -100,10 +101,43 @@ export interface Condition {
   kind: 'choice' | 'text'
 }
 
-/** Открывает фильтр списка, добавляет условия (через «І») и применяет. */
+/** Канбан сделок (`/p/<код>/deals`): у него своя кнопка «Фільтр» до тикета crm-filters/19. */
+function onBoard(page: Page): boolean {
+  return /\/deals\/?$/.test(new URL(page.url()).pathname)
+}
+
+/** Кнопка меню «Фільтр» списка (тикет crm-filters/08): «Фільтр: <текущий выбор>». */
+export function filterMenuButton(page: Page): Locator {
+  return page.getByRole('button', { name: /^Фільтр: / })
+}
+
+/** Кнопка незбереженого фильтра списка — условия, применённые из редактора без сохранения. */
+export function unsavedFilter(page: Page): Locator {
+  return page.getByRole('button', { name: /^Незбережений фільтр/ })
+}
+
+/**
+ * Редактор условий. Канбан — кнопка «Фільтр». Список — меню «Фільтр» (тикет crm-filters/08):
+ * незбережений фильтр, если он есть (условия добавляются к нему, как раньше), иначе
+ * «+ Новий фільтр».
+ */
+export async function openFilterEditor(page: Page): Promise<Locator> {
+  if (onBoard(page)) {
+    await page.getByRole('button', { name: /^Фільтр/ }).click()
+  } else {
+    await expect(filterMenuButton(page)).toBeVisible()
+    if (await unsavedFilter(page).isVisible()) await unsavedFilter(page).click()
+    else {
+      await filterMenuButton(page).click()
+      await page.getByRole('button', { name: '+ Новий фільтр' }).click()
+    }
+  }
+  return page.getByRole('dialog', { name: 'Фільтр' })
+}
+
+/** Открывает редактор фильтра, добавляет условия (через «І») и применяет. */
 export async function applyFilter(page: Page, conditions: Condition[]) {
-  await page.getByRole('button', { name: /^Фільтр/ }).click()
-  const panel = page.getByRole('dialog', { name: 'Фільтр' })
+  const panel = await openFilterEditor(page)
   for (const condition of conditions) {
     await panel
       .locator('.filter-editor > .filter-editor__actions')
@@ -120,16 +154,60 @@ export async function applyFilter(page: Page, conditions: Condition[]) {
   await expect(panel).toBeHidden()
 }
 
+/** Выбрать пункт меню «Фільтр» списка на вкладке `tab`. */
+export async function chooseFilter(
+  page: Page,
+  tab: 'Обране' | 'Власники' | 'Фільтри',
+  name: string,
+) {
+  await filterMenuButton(page).click()
+  const popup = page.getByRole('dialog', { name: 'Фільтр' })
+  await popup.getByRole('tab', { name: tab }).click()
+  await popup.getByRole('menuitemradio', { name, exact: true }).click()
+  await expect(popup).toBeHidden()
+}
+
 /**
- * «Скинути» в фильтре списка. Список сделок открывается с последним фильтром пользователя в
- * проекте (тикет crm-filters/12), поэтому шаг, которому нужен список без условий, сбрасывает его.
+ * Список без выбора. Список сделок открывается с последним выбором пользователя в проекте
+ * (тикеты crm-filters/12, 08), поэтому шаг, которому нужен список без условий, сбрасывает его:
+ * незбережений фильтр, пункт меню «Усі», быстрые условия и воронку. На канбане — «Скинути».
  */
 export async function resetFilter(page: Page) {
-  await page.getByRole('button', { name: /^Фільтр/ }).click()
+  if (onBoard(page)) {
+    await page.getByRole('button', { name: /^Фільтр/ }).click()
+    const panel = page.getByRole('dialog', { name: 'Фільтр' })
+    await panel.getByRole('button', { name: 'Скинути' }).click()
+    await expect(panel).toBeHidden()
+    await expect(page.getByRole('button', { name: 'Фільтр', exact: true })).toBeVisible()
+    return
+  }
+  await expect(filterMenuButton(page)).toBeVisible()
+  if (await unsavedFilter(page).isVisible()) {
+    await page.getByRole('button', { name: 'Скинути незбережений фільтр' }).click()
+  }
+  if (!/^Фільтр: Усі /.test((await filterMenuButton(page).getAttribute('aria-label')) ?? '')) {
+    await chooseFilter(page, 'Власники', 'Усі')
+  }
+  const quick = page.getByRole('group', { name: 'Швидкі умови' })
+  while ((await quick.getByRole('button', { name: 'Прибрати умову' }).count()) > 0) {
+    await quick.getByRole('button', { name: 'Прибрати умову' }).first().click()
+  }
+  const pipeline = page.getByRole('combobox', { name: 'Воронка', exact: true })
+  if ((await pipeline.count()) > 0) await pipeline.selectOption('')
+  await expect(filterMenuButton(page)).toHaveAttribute('aria-label', /^Фільтр: Усі /)
+  await expect(unsavedFilter(page)).toHaveCount(0)
+}
+
+/** Сохранить незбережений фильтр списка под именем `name` («Тільки я»). */
+export async function saveUnsavedFilter(page: Page, name: string) {
+  await unsavedFilter(page).click()
   const panel = page.getByRole('dialog', { name: 'Фільтр' })
-  await panel.getByRole('button', { name: 'Скинути' }).click()
+  await panel.getByRole('button', { name: 'Зберегти', exact: true }).click()
+  const form = panel.getByRole('form', { name: 'Зберегти фільтр' })
+  await form.getByLabel('Назва', { exact: true }).fill(name)
+  await form.getByRole('button', { name: 'Зберегти', exact: true }).click()
   await expect(panel).toBeHidden()
-  await expect(page.getByRole('button', { name: 'Фільтр', exact: true })).toBeVisible()
+  await expect(filterMenuButton(page)).toHaveAttribute('aria-label', `Фільтр: ${name}`)
 }
 
 /** Тексты ячеек столбца `header` во всех строках таблицы списка. */

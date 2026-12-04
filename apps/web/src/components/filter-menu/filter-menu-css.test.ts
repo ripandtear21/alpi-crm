@@ -44,7 +44,7 @@ describe('меню «Фільтр»: ширина строк', () => {
   // Тикет crm-filters/08 (ревью тикета 07, PR #169): многоточие у названия не срабатывало —
   // кнопка получала `display: flex` от `.ui-popup__item`; на 375 px от названия оставался один
   // символ, на 320 px строка выходила шире списка — метки не сжимались. Раскладку на 1280, 375 и
-  // 320 px проверяет Playwright (e2e/crm-filters-menu.spec.ts).
+  // 320 px проверяет Playwright (e2e/crm-rates-acceptance.spec.ts).
   it('название — блок с многоточием и не уже 7em', () => {
     const name = body('.filter-menu__main')
     expect(name).toContain('display: block;')
