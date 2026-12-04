@@ -15,6 +15,7 @@ Source: решения владельца 2026-12-04 (синхронизация
 3. Задачи pg-boss в `apps/api/src/jobs/jobs.ts`: опрос каждые 10 минут (`PIPEDRIVE_SYNC_POLL_MINUTES`), сверка ночью (`PIPEDRIVE_SYNC_RECONCILE_CRON`, пояс — как у задач НБУ); работают, только если задан `PIPEDRIVE_API_TOKEN` и есть проект в зеркале; один запуск за раз (singleton очереди).
 4. `apps/api/src/config.ts` (`readApiEnv`) и `.env.example`: `PIPEDRIVE_API_TOKEN`, `PIPEDRIVE_SYNC_POLL_MINUTES`, `PIPEDRIVE_SYNC_RECONCILE_CRON`, `PIPEDRIVE_SYNC_BACKGROUND_SHARE` (все необязательные; переменные вебхука добавляет тикет 18 в эпике запуска; в `.env.example` — пустые значения).
 5. Предел расхода опроса и сверки — клиентом (тикет 01); `PipedriveBlocked` — задача завершается с записью в журнал, следующая — по расписанию.
+6. Ссылка на стёртую запись: задача очистки корзины (`apps/api/src/trash/purge.ts`) не удаляет строку `external_link`, а у `entity_id` нет внешнего ключа (`0001_project_isolation.ts:64-75`). Если `findLinked` вернул id записи, которой больше нет, опрос и сверка удаляют эту ссылку и создают запись заново как новую. Тест: запись удалена в Pipedrive, стёрта очисткой корзины, восстановлена в Pipedrive — следующий проход создаёт её заново, без ошибки уникальности ссылки.
 
 ## Where in code
 
