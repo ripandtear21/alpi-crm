@@ -27,7 +27,7 @@ Source: ответ владельца 2026-12-03 на «Решено без вл
 - `packages/shared/src/filters/**`
 - `apps/api/src/filters/compile.ts`, `apps/api/src/filters/custom.ts`, тесты рядом (`lists.test.ts`, `custom-fields.test.ts` и новые)
 - `apps/web/src/routes/deals/list/filter-editor.tsx`, `filter-options.ts`, тесты рядом; `apps/web/src/locales/{uk,ru}/filters.json`
-- `apps/api/src/pipedrive-filters/**` кроме `export.ts` и `client.ts` — таблица сопоставления
+- `apps/api/src/pipedrive-filters/**` кроме `export.ts`, `client.ts`, `import.ts` и `starter.ts` (их правит тикет 29) — таблица сопоставления
 - `docs/adr/**` — дополнение ADR тикета 13
 
 ## Done when
