@@ -145,3 +145,13 @@ function RottenMark({ updatedAt }: { updatedAt: string }) {
 3. Откуда канбан берёт N в «Неактивна N днів», если срок этапа ему не приходит?
    - Ответ: из `updatedAt`: целые сутки до текущего момента. `rottenSince` решает только, показывать ли отметку.
    - Строки: `apps/web/src/routes/deals/kanban-page.tsx:966-967`
+
+## 8. Что нашёл review и что осталось
+
+> VERIFIED
+> Noted: (low) пункт 7 «pnpm verify зелёный» — evidence ci-check допишет land по зелёному запуску CI на head; (low) directory-controls.tsx:31 — на отказ 400 по rottingDays экран показал бы общий текст, но форма не пропускает неверный срок (pipelines-page.tsx:392, :402-407)
+> Dismissed: none
+> Скриншоты экрана воронок и канбана в светлой и тёмной теме сняты проверяющим на e2e-стенде.
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 114086
+> could not verify: 5 мутантов из отчёта не повторялись (повторён kanban-page.tsx:906 — красный); полные pnpm test и pnpm e2e — их прогнал CI.
