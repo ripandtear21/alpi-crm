@@ -1,8 +1,12 @@
-import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import type { Database } from '@alpi/db'
+import type { Kysely } from 'kysely'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { PIPEDRIVE_API_URL } from '../pipedrive-filters/client.ts'
+import { F, PD_USERS, pipedriveExport } from '../pipedrive-filters/fixtures.ts'
+import { type ImportDatabase, startImportDatabase } from '../pipedrive-filters/fixtures-db.ts'
 import { runPipedriveFiltersCli } from './pipedrive-filters.ts'
 
 // `pnpm pipedrive-filters export` (тикет crm-filters/20): токен только из PIPEDRIVE_API_TOKEN и
@@ -169,5 +173,143 @@ describe('pipedrive-filters export', () => {
       expect(lines.join('\n')).not.toContain(TOKEN)
     }
     expect(pd.urls).toEqual([])
+  })
+})
+
+// `pnpm pipedrive-filters import` (тикет crm-filters/09): читает файл выгрузки, без сети и без
+// токена; отчёт Markdown и JSON — рядом с файлом, права только владельцу, без email и имён.
+describe('pipedrive-filters import', () => {
+  let db: ImportDatabase
+  let dir: string
+
+  beforeAll(async () => {
+    db = await startImportDatabase()
+    dir = mkdtempSync(join(tmpdir(), 'pipedrive-import-'))
+    writeFileSync(join(dir, 'our.pipedrive-export.json'), JSON.stringify(pipedriveExport()))
+  })
+
+  afterAll(async () => {
+    await db?.stop()
+  })
+
+  function runImport(args: string[], as: Kysely<Database> = db.appDb) {
+    const { out, lines } = capture()
+    const exit = runPipedriveFiltersCli(['import', ...args], {
+      env: {},
+      cwd: dir,
+      out,
+      db: as,
+      fetch: (async () => {
+        throw new Error('сеть в переносе не нужна')
+      }) as typeof globalThis.fetch,
+    })
+    return { exit, lines }
+  }
+
+  const transferred = () =>
+    db.owner
+      .selectFrom('saved_filter')
+      .select('id')
+      .where('project_id', '=', db.projects.alpi)
+      .where('source_pipedrive_id', 'is not', null)
+      .execute()
+
+  it('по умолчанию — пробный прогон: отчёт рядом с файлом, в базе ничего', async () => {
+    const { exit, lines } = runImport(['our.pipedrive-export.json', '--project', 'alpi'])
+    expect(await exit).toBe(0)
+    expect(await transferred()).toEqual([])
+    const md = join(dir, 'our.import-alpi.md')
+    const report = JSON.parse(readFileSync(join(dir, 'our.import-alpi.json'), 'utf8'))
+    expect(report).toMatchObject({ apply: false, project: { code: 'alpi' } })
+    const text = `${readFileSync(md, 'utf8')}\n${JSON.stringify(report)}\n${lines.join('\n')}`
+    for (const user of PD_USERS) {
+      expect(text).not.toContain(user.email)
+      expect(text).not.toContain(user.name)
+    }
+    if (process.platform !== 'win32') expect(statSync(md).mode & 0o077).toBe(0)
+    expect(lines.join('\n')).toMatch(/пробный прогон/i)
+  })
+
+  it('--dry-run (spec.md) принимается и ничего не меняет: пробный прогон и так по умолчанию', async () => {
+    const { exit, lines } = runImport([
+      'our.pipedrive-export.json',
+      '--project',
+      'alpi',
+      '--dry-run',
+    ])
+    expect(await exit).toBe(0)
+    expect(await transferred()).toEqual([])
+    expect(lines.join('\n')).toMatch(/пробный прогон/i)
+    // Вместе с --apply — противоречие: код 2, ничего не записано.
+    expect(
+      await runImport(['our.pipedrive-export.json', '--project', 'alpi', '--dry-run', '--apply'])
+        .exit,
+    ).toBe(2)
+    expect(await transferred()).toEqual([])
+  })
+
+  it('--apply записывает; --only — только перечисленные', async () => {
+    const ids = join(dir, 'ids.txt')
+    writeFileSync(ids, `${F.rotting}\n`)
+    const { exit } = runImport([
+      'our.pipedrive-export.json',
+      '--project',
+      'alpi',
+      '--only',
+      ids,
+      '--apply',
+    ])
+    expect(await exit).toBe(0)
+    expect(await transferred()).toHaveLength(1)
+  })
+
+  it('под ролью, которая обходит row-level security, — код 1, ни записи, ни отчёта', async () => {
+    writeFileSync(join(dir, 'role.pipedrive-export.json'), JSON.stringify(pipedriveExport()))
+    const everything = () =>
+      db.owner
+        .selectFrom('saved_filter')
+        .select(['id', 'project_id', 'name', 'visibility', 'filter', 'updated_at'])
+        .orderBy('id')
+        .execute()
+    const before = await everything()
+    const bypass = await db.connectAs('alpi_import_bypass', 'bypassrls in role alpi_app')
+    // Владелец таблиц (суперпользователь тестовой базы) и роль приложения с BYPASSRLS.
+    for (const [as, problem] of [
+      [db.owner, /суперпользователь/],
+      [bypass, /BYPASSRLS/],
+    ] as const) {
+      for (const project of ['alpi', 'franch']) {
+        const { exit, lines } = runImport(
+          ['role.pipedrive-export.json', '--project', project, '--apply'],
+          as,
+        )
+        expect(await exit).toBe(1)
+        const text = lines.join('\n')
+        expect(text).toMatch(/Перенос не запущен/)
+        expect(text).toMatch(problem)
+        expect(text).not.toMatch(/записано/)
+        expect(existsSync(join(dir, `role.import-${project}.md`))).toBe(false)
+        expect(existsSync(join(dir, `role.import-${project}.json`))).toBe(false)
+      }
+    }
+    expect(await everything()).toEqual(before)
+    // Та же выгрузка ролью приложения переносится: отказ — из-за роли, а не из-за файла.
+    expect(await runImport(['role.pipedrive-export.json', '--project', 'alpi']).exit).toBe(0)
+  })
+
+  it('нет файла или проекта — код 1; неверные аргументы — код 2', async () => {
+    expect(await runImport(['nemaye.pipedrive-export.json', '--project', 'alpi']).exit).toBe(1)
+    const unknown = runImport(['our.pipedrive-export.json', '--project', 'nemaye'])
+    expect(await unknown.exit).toBe(1)
+    expect(unknown.lines.join('\n')).toMatch(/проекта с кодом «nemaye» нет/)
+    for (const args of [
+      ['our.pipedrive-export.json'],
+      ['--project', 'alpi'],
+      ['our.pipedrive-export.json', 'other.json', '--project', 'alpi'],
+      ['our.pipedrive-export.json', '--project', 'alpi', '--used-within-days', '7'],
+      ['our.pipedrive-export.json', '--project', 'alpi', '--out', 'x.pipedrive-export.json'],
+    ]) {
+      expect(await runImport(args).exit).toBe(2)
+    }
   })
 })
