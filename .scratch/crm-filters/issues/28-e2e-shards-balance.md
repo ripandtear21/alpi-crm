@@ -1,7 +1,8 @@
 # Довести шарды e2e в CI: равномерное деление, одна сборка клиента, кэш библиотек Chromium
 
 Type: task
-Status: claimed 2026-12-04T01:47Z
+Status: done 2026-12-04T02:24Z
+PR: #161
 Branch: crm-filters/28
 Risk: high
 Blocked by: —
@@ -38,17 +39,22 @@ Source: слова владельца 2026-12-04: «Небольшой тике�
 
 - [ ] В «Результат» — замер «до»: время каждого шарда e2e и его шагов, время каждого файла Playwright и `global-setup` (ссылки на запуски CI).
   - evidence: commit pass · crm-filters/28: замер «до», шарды e2e в образе Playwright с клиентом из build, деление по порядку проектов · - - · 115639a
+  - evidence: review pass · PR #161 · - - · 5a55efe20ca0e1ae2bc96d00ed17e69d12129ddd
 - [ ] Шарды e2e не собирают клиент, а берут `apps/web/dist` артефактом задания `build` (evidence: лог шарда e2e без шага сборки, ссылка на запуск).
   - evidence: ci-check pass · CI run 47247455481 (workflow_dispatch на ветке): в шардах e2e нет шага сборки клиента, web-dist скачан actions/download-artifact · mac - · 115639a
+  - evidence: review pass · PR #161 · - - · 5a55efe20ca0e1ae2bc96d00ed17e69d12129ddd
 - [ ] Шаг установки Chromium и его системных библиотек в шарде e2e короче, чем в замере «до» (evidence: время шага до и после по `gh run view <id> --json jobs`, ссылки на запуски).
   - evidence: ci-check pass · CI run 47247455481: install-deps нет, Initialize containers 19–27 с (docker pull 15–17 с) против install-deps 9–32 с и 8–14 мин в зависших запусках 47176795996, 47168181496 · mac - · 115639a
+  - evidence: review pass · PR #161 · - - · 5a55efe20ca0e1ae2bc96d00ed17e69d12129ddd
 - [ ] Самый долгий шард e2e на PR этого тикета — не дольше 4 мин; весь запуск CI от начала первого задания до конца `ci-ok` — не дольше 6 мин (evidence: `ci-check` со ссылкой на запуск на последнем коммите PR и время заданий из `gh run view <id> --json jobs` — `startedAt`, `completedAt` — в «Результат»).
   - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47248819382 · ci - · 5a55efe20ca0e1ae2bc96d00ed17e69d12129ddd
 - [ ] Число тестов Playwright во всех шардах вместе равно числу на `main` (evidence: отчёты шардов).
   - evidence: test-run pass · `pnpm exec playwright test --list` exit 0 (Total: 40 tests in 8 files; шарды 11+14+15, на main 21+9+10) · mac - · 0451ad807d09cc8d83a4b68db353a2e714c49396
   - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47248819382 · ci - · 5a55efe20ca0e1ae2bc96d00ed17e69d12129ddd
+  - evidence: review pass · PR #161 · - - · 5a55efe20ca0e1ae2bc96d00ed17e69d12129ddd
 - [ ] `ci-ok` красный, если любой шард e2e или задание сборки упали (проверено один раз — временным падением на ветке или разбором `needs` и условия `ci-ok`; результат в «Результат»).
   - evidence: commit pass · crm-filters/28: решения и замер «после» (ручной запуск) в «Результат» — разбор needs и условия ci-ok · - - · 0451ad807d09cc8d83a4b68db353a2e714c49396
+  - evidence: review pass · PR #161 · - - · 5a55efe20ca0e1ae2bc96d00ed17e69d12129ddd
 - [ ] В «Результат» — замер «после» в той же форме, что «до».
   - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47248819382 · ci - · 5a55efe20ca0e1ae2bc96d00ed17e69d12129ddd
 

@@ -126,3 +126,23 @@ Code: `playwright.config.ts:25-33` · key lines: 27, 28, 29
 3. Что изменилось для шарда, если зеркало apt снова зависнет?
    - Ответ: ничего: шард больше не вызывает apt. Chromium и библиотеки он берёт из образа, а образ скачивается с MCR.
    - Строки: `.github/workflows/ci.yml:108-114`
+
+## 7. Что нашёл review и что осталось
+
+> VERIFIED
+> Noted: [low] .scratch/crm-filters/issues/28-e2e-shards-balance.md:47 — пункт 5 подтверждён локальным playwright test --list, а не отчётами шардов CI; в логах PR-запуска 47248819382 — 11+14+15 = 40 passed, evidence ci-check добавляется к тикету. [low] .github/workflows/ci.yml:114 — --user 1001 опирается на uid пользователя раннера GitHub; риск записан в «Результат».
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 67665
+> Не смог проверить: actionlint не установлен; реальное падение build → красный ci-ok проверено только разбором needs и условия ci-ok; полный e2e локально запрещён правилами.
+
+Code: `.scratch/crm-filters/issues/28-e2e-shards-balance.md:48-48` · key lines: 48
+
+```md
+  - evidence: test-run pass · `pnpm exec playwright test --list` exit 0 (Total: 40 tests in 8 files; шарды 11+14+15, на main 21+9+10) · mac - · 0451ad807d09cc8d83a4b68db353a2e714c49396
+```
+
+Code: `.github/workflows/ci.yml:114-114` · key lines: 114
+
+```yml
+      options: --user 1001 --ipc=host
+```
