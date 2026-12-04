@@ -1,7 +1,8 @@
 # Срок неактивности этапа «Неактивна (днів)» и отметка застоявшейся сделки на канбане
 
 Type: task
-Status: claimed 2026-12-03T22:53Z
+Status: done 2026-12-04T01:28Z
+PR: #157
 Branch: crm-filters/14
 Blocked by: 01, 05, 12, 13, 21
 Source: решения владельца 2026-12-03 (ответ на вопросы спецификации 2 — настройка этапа «Неактивна (днів)» и отметка на канбане как в Pipedrive); .scratch/crm-filters/spec.md («Срок неактивности этапа»); docs/research/pipedrive-filters.md («„Застоявшиеся“ и „Старше трёх месяцев“»); docs/research/pipedrive.md:130 (rotting в Pipedrive); после 05 и 12 — они правят `board.ts` и `kanban-page.tsx`; после 21 — заметка, файл и выполненная задача обновляют `deal.updated_at`, как в Pipedrive (spec.md, ответ 8)
@@ -29,17 +30,24 @@ Source: решения владельца 2026-12-03 (ответ на вопро
 
 - [ ] Тест API: `rottingDays` 7 сохраняется и отдаётся, `null` выключает, 0 и 4000 — `400`; без права `pipelines: edit` — `403`; запись в журнале.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipelines/pipelines.test.ts apps/api/src/deals/board.test.ts` exit 0 · mac - · e6f1ce74d3a443b5ff3866193e2f89a5c8a011bb
+  - evidence: review pass · PR #157 · - - · 0a5c84cdc0633e679008fe2d47ed928a0bdb4a1e
 - [ ] Тест выдачи: открытая сделка этапа со сроком 7 днів, не обновлённая 8 дней, — `rottenSince` задан; обновлённая вчера, выигранная и сделка этапа без срока — `null`; результат совпадает с фильтром «Час оновлення раніше за час неактивності» на тех же данных.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipelines/pipelines.test.ts apps/api/src/deals/board.test.ts` exit 0 · mac - · e6f1ce74d3a443b5ff3866193e2f89a5c8a011bb
+  - evidence: review pass · PR #157 · - - · 0a5c84cdc0633e679008fe2d47ed928a0bdb4a1e
 - [ ] Тест экрана воронок: поле «Неактивна (днів)» сохраняет и выключает срок.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/settings/pipelines-page.test.tsx apps/web/src/routes/deals/kanban-page.test.tsx apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · e6f1ce74d3a443b5ff3866193e2f89a5c8a011bb
+  - evidence: review pass · PR #157 · - - · 0a5c84cdc0633e679008fe2d47ed928a0bdb4a1e
 - [ ] Тест выдачи: застоявшаяся сделка после заметки (триггер тикета 21) — `rottenSince` равен `null`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipelines/pipelines.test.ts apps/api/src/deals/board.test.ts` exit 0 · mac - · e6f1ce74d3a443b5ff3866193e2f89a5c8a011bb
+  - evidence: review pass · PR #157 · - - · 0a5c84cdc0633e679008fe2d47ed928a0bdb4a1e
 - [ ] Тест канбана: у застоявшейся карточки красная отметка и подсказка «Неактивна 8 днів»; у остальных нет.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/settings/pipelines-page.test.tsx apps/web/src/routes/deals/kanban-page.test.tsx apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · e6f1ce74d3a443b5ff3866193e2f89a5c8a011bb
+  - evidence: review pass · PR #157 · - - · 0a5c84cdc0633e679008fe2d47ed928a0bdb4a1e
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/settings/pipelines-page.test.tsx apps/web/src/routes/deals/kanban-page.test.tsx apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · e6f1ce74d3a443b5ff3866193e2f89a5c8a011bb
+  - evidence: review pass · PR #157 · - - · 0a5c84cdc0633e679008fe2d47ed928a0bdb4a1e
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47229344205 · ci - · 0a5c84cdc0633e679008fe2d47ed928a0bdb4a1e
 
 ## Результат
 
