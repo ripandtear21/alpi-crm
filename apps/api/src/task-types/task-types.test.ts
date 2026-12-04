@@ -6,7 +6,7 @@ import {
   migrateToLatest,
   withProject,
 } from '@alpi/db'
-import { startTestDatabase, type TestDatabase } from '@alpi/db/testing'
+import { migrationsAfter, startTestDatabase, type TestDatabase } from '@alpi/db/testing'
 import { fullPermissions } from '@alpi/shared'
 import { type Kysely, sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -369,16 +369,9 @@ describe('миграция 0037_task_type_starter', () => {
       .execute()
 
     const applied = await migrateToLatest(db)
-    expect(applied.map((r) => [r.migrationName, r.status])).toEqual([
-      ['0037_task_type_starter', 'Success'],
-      ['0038_notifications', 'Success'],
-      ['0039_saved_filter_model', 'Success'],
-      ['0040_deal_touch', 'Success'],
-      ['0041_task_deal_idx', 'Success'],
-      ['0042_builtin_filters', 'Success'],
-      ['0043_deal_stage_entry', 'Success'],
-      ['0044_starter_filters', 'Success'],
-    ])
+    expect(applied.map((r) => [r.migrationName, r.status])).toEqual(
+      (await migrationsAfter(db, '0036_tasks')).map((name) => [name, 'Success']),
+    )
     const starter = await typesOf(empty.id)
     expect(starter.map((t) => [t.name, t.icon])).toEqual(OWNER_STARTER)
     expect(starter.map((t) => t.sort)).toEqual(OWNER_STARTER.map((_, i) => i + 1))

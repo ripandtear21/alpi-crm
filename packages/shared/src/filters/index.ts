@@ -778,16 +778,32 @@ export const DEFAULT_LIST_COLUMNS: { [E in FilterEntity]: readonly ListColumn<E>
 }
 
 /**
- * Колонки, по которым список сортируется. Только непустые столбцы: курсор (значение и id
- * последней строки) у них однозначен. Исключение — `nextTask` (начало ближайшей задачи): у
- * сделки без задач пустое значение в ключе сортировки заменено бесконечностью, поэтому курсор
- * тоже однозначен (apps/api/src/deals/next-task.ts).
+ * Поля сортировки сделок, которых нет среди колонок списка: их предлагает «Сортувати за»
+ * канбана (тикет crm-filters/24, как в нашем Pipedrive).
+ */
+const DEAL_SORT_EXTRA = [
+  'updatedAt',
+  'expectedCloseDate',
+  'doneTaskCount',
+  'openTaskCount',
+  'productCount',
+] as const
+
+/**
+ * Колонки, по которым список сортируется. У сделок — каждая колонка списка и поля «Сортувати
+ * за» канбана (тикет crm-filters/24). Пустые значения (нет организации, не выиграна, без задач)
+ * — в конце при обоих направлениях, равные — по id: курсор (значение и id последней строки)
+ * однозначен и с пустыми значениями (apps/api/src/deals/board.ts).
  */
 export const SORTABLE_COLUMNS = {
-  deals: ['title', 'amount', 'createdAt', 'stageChangedAt', 'nextTask'],
+  deals: [...LIST_COLUMNS.deals, ...DEAL_SORT_EXTRA],
   contacts: ['name', 'createdAt', 'updatedAt'],
   organizations: ['name', 'createdAt', 'updatedAt'],
-} as const satisfies { [E in FilterEntity]: readonly ListColumn<E>[] }
+} as const satisfies {
+  deals: readonly (ListColumn<'deals'> | (typeof DEAL_SORT_EXTRA)[number])[]
+  contacts: readonly ListColumn<'contacts'>[]
+  organizations: readonly ListColumn<'organizations'>[]
+}
 
 export type SortableColumn<E extends FilterEntity> = (typeof SORTABLE_COLUMNS)[E][number]
 /** Колонка пользовательского поля: `custom.<id>`. */
@@ -821,6 +837,48 @@ export function parseSort<E extends FilterEntity>(
   const columns: readonly string[] = SORTABLE_COLUMNS[entity]
   if (!columns.includes(column)) return null
   return { column: column as SortableColumn<E>, direction }
+}
+
+/**
+ * Варианты «Сортувати за» канбана сделок в порядке меню — как в нашем Pipedrive (ответ
+ * владельца 2026-12-03, .scratch/crm-filters/spec.md, ответ 13): наступна задача, назва, сума,
+ * контакт, організація, очікувана дата закриття, створено, час оновлення, виконані задачі,
+ * задачі до виконання, кількість товарів, відповідальний. Письма — после эпика почты.
+ * Список повторён проверкой базы (packages/db/migrations/0045_view_settings.ts).
+ */
+export const KANBAN_SORT_COLUMNS = [
+  'nextTask',
+  'title',
+  'amount',
+  'contact',
+  'organization',
+  'expectedCloseDate',
+  'createdAt',
+  'updatedAt',
+  'doneTaskCount',
+  'openTaskCount',
+  'productCount',
+  'owner',
+] as const satisfies readonly SortableColumn<'deals'>[]
+
+export type KanbanSortColumn = (typeof KANBAN_SORT_COLUMNS)[number]
+
+export interface KanbanSort {
+  column: KanbanSortColumn
+  direction: SortDirection
+}
+
+/** Сортировка канбана, пока пользователь не выбрал свою: «Створено», новые сверху. */
+export const DEFAULT_KANBAN_SORT: KanbanSort = { column: 'createdAt', direction: 'desc' }
+
+/** Выбор «Сортувати за» из тела запроса `{ column, direction }`; null — не годится. */
+export function parseKanbanSort(raw: unknown): KanbanSort | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
+  const { column, direction } = raw as Record<string, unknown>
+  if (direction !== 'asc' && direction !== 'desc') return null
+  const columns: readonly unknown[] = KANBAN_SORT_COLUMNS
+  if (!columns.includes(column)) return null
+  return { column: column as KanbanSortColumn, direction }
 }
 
 /**

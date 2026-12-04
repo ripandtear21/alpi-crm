@@ -354,8 +354,14 @@ export function fakeListsApi(
           const end = direction === 'desc' ? '' : '9999-12-31T99:99'
           return next?.startDate ? `${next.startDate}T${next.startTime ?? '24:00'}` : end
         }
+        // Имя ответственного, контакта и организации сделки — по имени, как сервер.
+        if (entity === 'deals' && (column === 'owner' || column === 'contact')) {
+          return row[`${column}Name`]
+        }
+        if (entity === 'deals' && column === 'organization') return row.organizationName
         return row[column]
       }
+      const empty = (value: unknown) => value === null || value === undefined || value === ''
       const filter =
         entity === 'deals' && !mentionsField(tree, 'archived')
           ? { and: [tree, { field: 'archived', op: 'eq' as const, value: false }] }
@@ -363,13 +369,17 @@ export function fakeListsApi(
       const rows = (api.rows[entity] as unknown as Record<string, unknown>[])
         .filter((row) => matchesFilter(entity, row, filter, custom, api.teamMembers))
         .sort((a, b) => {
-          const left = String(sortValue(a) ?? '')
-          const right = String(sortValue(b) ?? '')
+          const left = sortValue(a)
+          const right = sortValue(b)
+          // Сделки — как сервер (тикет crm-filters/24): пустые в конце при обоих направлениях.
+          if (entity === 'deals' && empty(left) !== empty(right)) return empty(left) ? 1 : -1
           const order =
-            typeof sortValue(a) === 'number' && typeof sortValue(b) === 'number'
-              ? (sortValue(a) as number) - (sortValue(b) as number)
-              : left.localeCompare(right)
-          return direction === 'desc' ? -order : order
+            typeof left === 'number' && typeof right === 'number'
+              ? left - right
+              : String(left ?? '').localeCompare(String(right ?? ''))
+          // Равные сделки — по id в том же направлении, как сервер.
+          const tie = order || (entity === 'deals' ? String(a.id).localeCompare(String(b.id)) : 0)
+          return direction === 'desc' ? -tie : tie
         })
       const start = query.cursor === undefined ? 0 : Number(query.cursor)
       const next = start + api.pageSize

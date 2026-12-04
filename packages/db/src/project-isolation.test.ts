@@ -10,6 +10,7 @@ import type {
   NotificationTable,
   SavedFilterTable,
   TaskTable,
+  ViewSettingTable,
 } from './schema.ts'
 import { startTestDatabase, type TestDatabase } from './testing/index.ts'
 
@@ -63,6 +64,7 @@ const migrationNames = [
   '0042_builtin_filters',
   '0043_deal_stage_entry',
   '0044_starter_filters',
+  '0045_view_settings',
 ]
 
 /**
@@ -192,6 +194,8 @@ const tablesOfMigration = [
   'filter_pin',
   // 0043_deal_stage_entry
   'deal_stage_entry',
+  // 0045_view_settings
+  'view_setting',
 ]
 
 describe('схема и изоляция проектов', () => {
@@ -405,13 +409,15 @@ describe('схема и изоляция проектов', () => {
           removed.push((await note({ author_api_key_id: apiKeyId })).id)
         }
 
-        // Откат до 0021: сначала 0044–0024 (стартовые фильтры, история этапов, встроенные фильтры, индекс задач сделки, «Час
-        // оновлення», модель фильтров, уведомления, стартовые типы и задачи, курсы НБУ,
+        // Откат до 0021: сначала 0045–0024 (настройки вида, стартовые фильтры, история этапов,
+        // встроенные фильтры, индекс задач сделки, «Час оновлення», модель фильтров,
+        // уведомления, стартовые типы и задачи, курсы НБУ,
         // история и корзина заметок, просмотры, дубли, приём регистраций, слияния, источники,
         // доставка событий — данных в них нет), затем 0023.
         const down = await createMigrator(scratch).migrateTo('0021_webhook_events')
         expect(down.error).toBeUndefined()
         expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
+          ['0045_view_settings', 'Down', 'Success'],
           ['0044_starter_filters', 'Down', 'Success'],
           ['0043_deal_stage_entry', 'Down', 'Success'],
           ['0042_builtin_filters', 'Down', 'Success'],
@@ -472,6 +478,7 @@ describe('схема и изоляция проектов', () => {
           ['0042_builtin_filters', 'Success'],
           ['0043_deal_stage_entry', 'Success'],
           ['0044_starter_filters', 'Success'],
+          ['0045_view_settings', 'Success'],
         ])
       } finally {
         await scratch.destroy()
@@ -638,6 +645,7 @@ describe('схема и изоляция проектов', () => {
         { table: 'task_contact', rls: true, policies: 1 },
         { table: 'task_type', rls: true, policies: 1 },
         { table: 'team', rls: true, policies: 1 },
+        { table: 'view_setting', rls: true, policies: 1 },
         { table: 'webhook_delivery', rls: true, policies: 1 },
         { table: 'webhook_delivery_attempt', rls: true, policies: 1 },
         { table: 'webhook_endpoint', rls: true, policies: 1 },
@@ -2375,6 +2383,101 @@ describe('схема и изоляция проектов', () => {
             .execute(),
         ).rejects.toThrow(new RegExp(`foreign key constraint "${constraint}"`))
       }
+    })
+  })
+
+  // Настройки вида (тикет crm-filters/24): сортировка канбана пользователя в проекте. Проект —
+  // политика RLS; участник — составной ключ на project_member; форма значения — проверки базы.
+  // «Только свои строки» внутри проекта держит API (apps/api/src/view-settings), не база.
+  describe('настройки вида (view_setting) для роли приложения', () => {
+    beforeAll(async () => {
+      await owner
+        .insertInto('user')
+        .values({ id: 'view-user-a', name: 'Вид A', email: 'view-user-a@example.test' })
+        .execute()
+      await owner
+        .insertInto('project_member')
+        .values({ project_id: projectA, user_id: 'view-user-a', role_id: adminRoleOf(projectA) })
+        .execute()
+      await owner
+        .insertInto('view_setting')
+        .values([
+          {
+            project_id: projectA,
+            user_id: 'view-user-a',
+            deal_kanban_sort_column: 'amount',
+            deal_kanban_sort_direction: 'asc',
+          },
+          {
+            project_id: projectB,
+            user_id: 'user-2',
+            deal_kanban_sort_column: 'title',
+            deal_kanban_sort_direction: 'desc',
+          },
+        ])
+        .execute()
+    })
+
+    const insertInB = (values: Partial<Insertable<ViewSettingTable>>) =>
+      withProject(app, projectB, (trx) =>
+        trx
+          .insertInto('view_setting')
+          .values({
+            project_id: projectB,
+            user_id: 'user-1',
+            deal_kanban_sort_column: 'createdAt',
+            deal_kanban_sort_direction: 'desc',
+            ...values,
+          })
+          .execute(),
+      )
+
+    it('select * без where: внутри withProject(A) — только строка A, внутри B — только B, без проекта — ноль', async () => {
+      const inA = await withProject(app, projectA, (trx) =>
+        trx.selectFrom('view_setting').selectAll().execute(),
+      )
+      expect(inA.map((r) => [r.user_id, r.deal_kanban_sort_column])).toEqual([
+        ['view-user-a', 'amount'],
+      ])
+      const inB = await withProject(app, projectB, (trx) =>
+        trx.selectFrom('view_setting').selectAll().execute(),
+      )
+      expect(inB.map((r) => [r.user_id, r.deal_kanban_sort_column])).toEqual([['user-2', 'title']])
+      const outside = await sql`select * from view_setting`.execute(app)
+      expect(outside.rows).toHaveLength(0)
+      // Изменить строку A из контекста B нельзя: её не видно.
+      const changed = await withProject(app, projectB, (trx) =>
+        trx
+          .updateTable('view_setting')
+          .set({ deal_kanban_sort_column: 'owner' })
+          .where('user_id', '=', 'view-user-a')
+          .executeTakeFirst(),
+      )
+      expect(changed.numUpdatedRows).toBe(0n)
+    })
+
+    it('внутри withProject(B): строка проекта A — отказ RLS, участник только A — отказ ключа', async () => {
+      await expect(insertInB({ project_id: projectA, user_id: 'view-user-a' })).rejects.toThrow(
+        /row-level security/,
+      )
+      await expect(insertInB({ user_id: 'view-user-a' })).rejects.toThrow(
+        /view_setting_member_fkey/,
+      )
+    })
+
+    it('поле и направление сортировки — проверки базы; удаление строки роли приложения запрещено', async () => {
+      await expect(insertInB({ deal_kanban_sort_column: 'id' })).rejects.toThrow(
+        /view_setting_kanban_sort_column_values/,
+      )
+      await expect(insertInB({ deal_kanban_sort_direction: 'up' })).rejects.toThrow(
+        /view_setting_kanban_sort_direction_values/,
+      )
+      await insertInB({})
+      await expect(
+        withProject(app, projectB, (trx) =>
+          trx.deleteFrom('view_setting').where('user_id', '=', 'user-1').execute(),
+        ),
+      ).rejects.toThrow(/permission denied/)
     })
   })
 

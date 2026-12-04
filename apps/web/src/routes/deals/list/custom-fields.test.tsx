@@ -135,6 +135,12 @@ describe('пользовательские поля в списке сделок
     fireEvent.click(within(header).getByRole('button'))
     await waitFor(async () => expect(await titles()).toEqual(['Альфа', 'Гама', 'Бета']))
     expect(api.calls.at(-1)?.value).toMatchObject({ sort: `custom.${score.id}:asc` })
+    // Повторное нажатие — в другую сторону (тикет crm-filters/24).
+    fireEvent.click(
+      within(screen.getByRole('columnheader', { name: /Поле score/ })).getByRole('button'),
+    )
+    await waitFor(async () => expect(await titles()).toEqual(['Бета', 'Гама', 'Альфа']))
+    expect(api.calls.at(-1)?.value).toMatchObject({ sort: `custom.${score.id}:desc` })
     // Колонки полей запоминаются вместе с системными.
     const stored = Object.keys(window.localStorage).find((k) => k.startsWith('alpi.list.columns.'))
     expect(JSON.parse(window.localStorage.getItem(stored ?? '') ?? '[]')).toEqual(

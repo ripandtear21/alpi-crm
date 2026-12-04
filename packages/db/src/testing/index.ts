@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import EmbeddedPostgres from 'embedded-postgres'
 
+export { migrationsAfter } from './migrations.ts'
+
 export interface TestDatabase {
   /** Строка подключения суперпользователя к базе `postgres`. */
   connectionString: string

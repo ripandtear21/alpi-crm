@@ -135,6 +135,61 @@ describe('список сделок', () => {
     await waitFor(async () => expect(await titles()).toEqual(['Велика', 'Середня', 'Мала']))
   }, 15_000)
 
+  it('сортировка по любой колонке: заголовок каждой колонки — кнопка, «Виграно» и «Програно» в обе стороны, пустые в конце (тикет crm-filters/24)', async () => {
+    const api = await renderAt(
+      '/deals/list',
+      fakeListsApi({
+        deals: [
+          fakeDealRow({ title: 'Пізня', status: 'won', wonAt: '2026-11-10T10:00:00.000Z' }),
+          fakeDealRow({ title: 'Рання', status: 'won', wonAt: '2026-11-05T10:00:00.000Z' }),
+          fakeDealRow({ title: 'Відкрита' }),
+          fakeDealRow({ title: 'Втрачена', status: 'lost', lostAt: '2026-11-07T10:00:00.000Z' }),
+        ],
+      }),
+    )
+    await waitFor(async () => expect(await titles()).toHaveLength(4))
+    // Все колонки списка — видимы.
+    fireEvent.click(await screen.findByRole('button', { name: 'Колонки' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Колонки списку' })
+    for (const box of within(dialog).getAllByRole('checkbox') as HTMLInputElement[]) {
+      if (!box.checked) fireEvent.click(box)
+    }
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Готово' }))
+    const headers = (await screen.findAllByRole('columnheader')).filter(
+      (th) => !within(th).queryByRole('checkbox'),
+    )
+    expect(headers.length).toBeGreaterThanOrEqual(16)
+    for (const th of headers) {
+      expect(within(th).queryByRole('button'), th.textContent ?? '').not.toBeNull()
+    }
+
+    const sortBy = (name: RegExp) =>
+      fireEvent.click(within(screen.getByRole('columnheader', { name })).getByRole('button'))
+    sortBy(/Виграно/)
+    await waitFor(async () =>
+      expect(await titles()).toEqual(['Рання', 'Пізня', 'Відкрита', 'Втрачена']),
+    )
+    expect(api.calls.at(-1)).toMatchObject({ method: 'page', value: { sort: 'wonAt:asc' } })
+    sortBy(/Виграно/)
+    await waitFor(async () =>
+      expect(await titles()).toEqual(['Пізня', 'Рання', 'Втрачена', 'Відкрита']),
+    )
+    expect(api.calls.at(-1)).toMatchObject({ method: 'page', value: { sort: 'wonAt:desc' } })
+
+    sortBy(/Програно/)
+    await waitFor(() =>
+      expect(api.calls.at(-1)).toMatchObject({ method: 'page', value: { sort: 'lostAt:asc' } }),
+    )
+    await waitFor(async () => expect((await titles())[0]).toBe('Втрачена'))
+    sortBy(/Програно/)
+    await waitFor(() =>
+      expect(api.calls.at(-1)).toMatchObject({ method: 'page', value: { sort: 'lostAt:desc' } }),
+    )
+    expect(screen.getByRole('columnheader', { name: /Програно/ }).getAttribute('aria-sort')).toBe(
+      'descending',
+    )
+  }, 20_000)
+
   describe('строка итогов в гривнах (тикет crm-rates/02)', () => {
     const rows = () => [
       fakeDealRow({ title: 'Євро', amount: 100, currency: 'EUR' }),
@@ -447,7 +502,8 @@ describe('список сделок', () => {
     await renderAt('/p/alpi/deals/list', api, undefined, undefined, (r) => {
       router = r
     })
-    await waitFor(async () => expect(await titles()).toEqual(['Виграна', 'Відкрита']))
+    // Обе строки: смена этапа одна, равные — по id по убыванию, как сервер (crm-filters/24).
+    await waitFor(async () => expect(await titles()).toEqual(['Відкрита', 'Виграна']))
     expect(screen.getByRole('button', { name: 'Фільтр: Усі угоди' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: /Незбережений фільтр/ })).toBeNull()
     expect(screen.queryByText('Не вдалося завантажити список. Оновіть сторінку.')).toBeNull()
