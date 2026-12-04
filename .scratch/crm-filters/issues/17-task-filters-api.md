@@ -1,7 +1,9 @@
 # Фильтры задач: условия по задаче, сделке, контакту и организации, filter_id в /v1/tasks, тип tasks в /v1/filters
 
 Type: task
-Status: claimed 2026-12-04T13:31Z
+Status: blocked 2026-12-04T15:09Z
+Blocked reason: max-review REJECTED, PR #168: [med] умолчание done=false применяется вместе с filter_id (tasks/list.ts:147-148)
+Waits: owner
 Branch: crm-filters/17
 Risk: high
 Blocked by: 03, 04, 15, 16
