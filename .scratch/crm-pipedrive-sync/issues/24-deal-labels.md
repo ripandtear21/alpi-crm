@@ -2,12 +2,12 @@
 
 Type: task
 Status: open
-Blocked by: 11, 15, crm-integrations-api/06, crm-integrations-api/07
-Source: решение оркестратора 2026-12-04 — перенос меток передан сюда из эпиков `crm-integrations-api` и `crm-pipedrive-look` (модель и API меток — `crm-integrations-api/06` (таблицы `deal_label`, `deal_label_link`, `/v1/deal-labels`) и `07` (метки на сделке) на ветке `docs/crm-integrations-api`; `crm-pipedrive-look/01` на ветке `docs/crm-pipedrive-look` описывает ту же модель — работать по той, что слита в `main`); решение владельца 2026-12-04 (всё как в Pipedrive, настройки 1:1); .scratch/crm-pipedrive-sync/spec.md («Хвост эпика: метки, закрепления, настройки вида»; вопрос В14 — порядок эпиков)
+Blocked by: 11, 15
+Source: решение оркестратора 2026-12-04 — перенос меток передан сюда из эпиков `crm-integrations-api` и `crm-pipedrive-look` (модель и API меток — только `crm-integrations-api/06` (таблицы `deal_label`, `deal_label_link`, `/v1/deal-labels`) и `07` (метки на сделке), ветка `docs/crm-integrations-api`); после `crm-integrations-api/06` и `crm-integrations-api/07` (номера другого эпика — здесь, а не в `Blocked by`: `epic-status` их не разбирает); решение владельца 2026-12-04 (всё как в Pipedrive, настройки 1:1); .scratch/crm-pipedrive-sync/spec.md («Хвост эпика: метки, закрепления, настройки вида»; вопрос В14 — порядок эпиков)
 
 ## Что сделать
 
-**Начинать после слияния в `main` модели меток (`crm-integrations-api/06`, `07` или `crm-pipedrive-look/01` — какая станет моделью).** Номера тикетов других эпиков в `Blocked by` не читаются — зависимость записана и здесь.
+**Начинать после слияния в `main` тикетов `crm-integrations-api/06` и `07` (модель и API меток).** Номера тикетов других эпиков в `Blocked by` не читаются — зависимость записана здесь и в `Source:`.
 
 1. Справочник меток: варианты системного поля сделки «Мітка» Pipedrive (`/api/v2/dealFields`, поле с ключом `label`; **проверить** пробным прогоном, тикет 05) → `deal_label` в каждом проекте маршрута: то же название, ближайший из 8 цветов CRM, порядок; ссылка `deal_label` (`<id варианта>`). Модель вне предела 100 меток — проблема `UNMAPPED_FIELD`.
 2. Метки на сделке: `label_ids` сделки v2 (**проверить**) → `deal_label_link`; запись — по ссылкам, состав приводится к Pipedrive (добавить недостающие, снять лишние); больше 20 — первые 20 по порядку, проблема не блокирующая. Автор связи — ответственный сделки или первый администратор проекта (у связи автор обязателен); исходящих событий и строк `change_log` нет.

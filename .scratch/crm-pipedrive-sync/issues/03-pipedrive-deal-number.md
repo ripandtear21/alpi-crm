@@ -13,8 +13,8 @@ Id Pipedrive записи — внешняя ссылка `external_link` (`enti
 1. Ответы сделки (`GET /v1/deals/:id`, `getDealRoute`, `apps/api/src/deals/openapi.ts:362`; строки списка `GET /v1/deals`), контакта и организации (`apps/api/src/contacts/openapi.ts` — `ContactSchema`, `OrganizationSchema`) — поле `pipedriveId: number | null` из ссылки проекта; загрузка — одним запросом на страницу.
 2. Отбор по id Pipedrive ключом и сессией:
    - `GET /v1/deals?pipedrive_id=<n>` — 0 или 1 сделка в охвате роли (`apps/api/src/deals/board.ts`, `readFilters`);
-   - `GET /v1/contacts?pipedrive_id=<n>` (`searchContactsRoute`, `contacts/openapi.ts:173`) — третий способ рядом с `phone`/`email`/`filter_id`, вместе с ними — `400`; контакт вне охвата — `outOfScope`, как при поиске по телефону;
-   - `GET /v1/organizations?pipedrive_id=<n>` (`listOrganizationsRoute`, строка 245) — вместо `name`/`filter_id`, вместе — `400`.
+   - `GET /v1/contacts?pipedrive_id=<n>` (`searchContactsRoute`, `contacts/openapi.ts:174`) — третий способ рядом с `phone`/`email`/`filter_id`, вместе с ними — `400`; контакт вне охвата — `outOfScope`, как при поиске по телефону;
+   - `GET /v1/organizations?pipedrive_id=<n>` (`listOrganizationsRoute`, строка 249) — вместо `name`/`filter_id`, вместе — `400`.
    Не число или больше 2^53 — `400`. Ключ видит только ссылки своего проекта (RLS).
 3. Поиск в интерфейсе: `parseQuery` (`apps/api/src/search/search.ts:92`) распознаёт номер — только цифры или `#` и цифры; `dealsQuery` (120) дополнительно находит сделку по ссылке Pipedrive с этим номером, такая сделка — первой. Текстовый поиск по названию не меняется.
 4. Карточка сделки (`apps/web/src/routes/deals/$dealId/deal-card-page.tsx`): строка «Pipedrive: № …», если номер есть; без номера строки нет. Переводы uk/ru.
