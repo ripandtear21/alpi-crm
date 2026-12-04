@@ -1,5 +1,5 @@
 import { createDb, createMigrator, type Database, migrateToLatest } from '@alpi/db'
-import { startTestDatabase, type TestDatabase } from '@alpi/db/testing'
+import { migrationsAfter, startTestDatabase, type TestDatabase } from '@alpi/db/testing'
 import { type Kysely, sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
@@ -34,21 +34,11 @@ describe('миграция 0032_history_undo', () => {
 
     const down = await createMigrator(db).migrateTo('0031_history_operation')
     expect(down.error).toBeUndefined()
-    expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
-      ['0044_starter_filters', 'Down', 'Success'],
-      ['0043_deal_stage_entry', 'Down', 'Success'],
-      ['0042_builtin_filters', 'Down', 'Success'],
-      ['0041_task_deal_idx', 'Down', 'Success'],
-      ['0040_deal_touch', 'Down', 'Success'],
-      ['0039_saved_filter_model', 'Down', 'Success'],
-      ['0038_notifications', 'Down', 'Success'],
-      ['0037_task_type_starter', 'Down', 'Success'],
-      ['0036_tasks', 'Down', 'Success'],
-      ['0035_exchange_rate', 'Down', 'Success'],
-      ['0034_note_history_text', 'Down', 'Success'],
-      ['0033_note_file_trash', 'Down', 'Success'],
-      ['0032_history_undo', 'Down', 'Success'],
-    ])
+    expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual(
+      [...(await migrationsAfter(db, '0031_history_operation'))]
+        .reverse()
+        .map((name) => [name, 'Down', 'Success']),
+    )
     expect(await undoObjects(db)).toEqual({
       table: false,
       rls: false,
@@ -59,21 +49,9 @@ describe('миграция 0032_history_undo', () => {
     })
 
     const again = await migrateToLatest(db)
-    expect(again.map((r) => [r.migrationName, r.status])).toEqual([
-      ['0032_history_undo', 'Success'],
-      ['0033_note_file_trash', 'Success'],
-      ['0034_note_history_text', 'Success'],
-      ['0035_exchange_rate', 'Success'],
-      ['0036_tasks', 'Success'],
-      ['0037_task_type_starter', 'Success'],
-      ['0038_notifications', 'Success'],
-      ['0039_saved_filter_model', 'Success'],
-      ['0040_deal_touch', 'Success'],
-      ['0041_task_deal_idx', 'Success'],
-      ['0042_builtin_filters', 'Success'],
-      ['0043_deal_stage_entry', 'Success'],
-      ['0044_starter_filters', 'Success'],
-    ])
+    expect(again.map((r) => [r.migrationName, r.status])).toEqual(
+      (await migrationsAfter(db, '0031_history_operation')).map((name) => [name, 'Success']),
+    )
   })
 })
 

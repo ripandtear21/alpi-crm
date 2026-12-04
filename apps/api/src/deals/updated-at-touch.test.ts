@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { createMigrator, migrateToLatest, withProject } from '@alpi/db'
+import { migrationsAfter } from '@alpi/db/testing'
 import { type RawBuilder, sql } from 'kysely'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { createApp } from '../app.ts'
@@ -429,13 +430,11 @@ describe('заметка, файл и выполненная задача сдв
     const { deal } = await createDeal()
     const down = await createMigrator(h.owner).migrateTo('0039_saved_filter_model')
     expect(down.error).toBeUndefined()
-    expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
-      ['0044_starter_filters', 'Down', 'Success'],
-      ['0043_deal_stage_entry', 'Down', 'Success'],
-      ['0042_builtin_filters', 'Down', 'Success'],
-      ['0041_task_deal_idx', 'Down', 'Success'],
-      ['0040_deal_touch', 'Down', 'Success'],
-    ])
+    expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual(
+      [...(await migrationsAfter(h.owner, '0039_saved_filter_model'))]
+        .reverse()
+        .map((name) => [name, 'Down', 'Success']),
+    )
     await insertNote(projectA, { project_id: projectA, deal_id: deal })
     expect(await updatedAt(deal)).toBe(OLD)
 

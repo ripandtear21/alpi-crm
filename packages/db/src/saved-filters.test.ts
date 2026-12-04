@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createDb, type Database } from './index.ts'
 import { createMigrator, migrateToLatest } from './migrate.ts'
 import type { FilterFavoriteTable, FilterPinTable, SavedFilterTable } from './schema.ts'
-import { startTestDatabase, type TestDatabase } from './testing/index.ts'
+import { migrationsAfter, startTestDatabase, type TestDatabase } from './testing/index.ts'
 
 // Модель сохранённых фильтров (тикет crm-filters/01, миграция 0039_saved_filter_model; автор
 // стартового фильтра — 0044_starter_filters, тикет 29): автор фильтра — не больше одного из
@@ -79,14 +79,11 @@ describe('модель сохранённых фильтров (0039_saved_filte
     oldFilterId = old.rows[0]?.id ?? ''
 
     const applied = await migrateToLatest(db)
-    expect(applied.map((r) => [r.migrationName, r.status])).toEqual([
-      [MIGRATION, 'Success'],
-      ['0040_deal_touch', 'Success'],
-      ['0041_task_deal_idx', 'Success'],
-      ['0042_builtin_filters', 'Success'],
-      ['0043_deal_stage_entry', 'Success'],
-      ['0044_starter_filters', 'Success'],
-    ])
+    const fromMigration = await migrationsAfter(db, BEFORE)
+    expect(fromMigration[0]).toBe(MIGRATION)
+    expect(applied.map((r) => [r.migrationName, r.status])).toEqual(
+      fromMigration.map((name) => [name, 'Success']),
+    )
 
     apiKeyId = (
       await db
@@ -499,14 +496,11 @@ describe('модель сохранённых фильтров (0039_saved_filte
 
       const down = await createMigrator(scratch).migrateTo(BEFORE)
       expect(down.error).toBeUndefined()
-      expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
-        ['0044_starter_filters', 'Down', 'Success'],
-        ['0043_deal_stage_entry', 'Down', 'Success'],
-        ['0042_builtin_filters', 'Down', 'Success'],
-        ['0041_task_deal_idx', 'Down', 'Success'],
-        ['0040_deal_touch', 'Down', 'Success'],
-        [MIGRATION, 'Down', 'Success'],
-      ])
+      const fromMigration = await migrationsAfter(scratch, BEFORE)
+      expect(fromMigration[0]).toBe(MIGRATION)
+      expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual(
+        [...fromMigration].reverse().map((name) => [name, 'Down', 'Success']),
+      )
       const left = await sql<{ id: string; owner_id: string; entity: string }>`
         select id, owner_id, entity from saved_filter
       `.execute(scratch)
@@ -544,14 +538,9 @@ describe('модель сохранённых фильтров (0039_saved_filte
       ).rejects.toThrow(/saved_filter_entity_check/)
 
       const again = await migrateToLatest(scratch)
-      expect(again.map((r) => [r.migrationName, r.status])).toEqual([
-        [MIGRATION, 'Success'],
-        ['0040_deal_touch', 'Success'],
-        ['0041_task_deal_idx', 'Success'],
-        ['0042_builtin_filters', 'Success'],
-        ['0043_deal_stage_entry', 'Success'],
-        ['0044_starter_filters', 'Success'],
-      ])
+      expect(again.map((r) => [r.migrationName, r.status])).toEqual(
+        fromMigration.map((name) => [name, 'Success']),
+      )
     } finally {
       await scratch.destroy()
     }

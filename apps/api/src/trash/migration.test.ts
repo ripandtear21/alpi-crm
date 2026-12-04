@@ -1,5 +1,5 @@
 import { createDb, createMigrator, type Database, migrateToLatest } from '@alpi/db'
-import { startTestDatabase, type TestDatabase } from '@alpi/db/testing'
+import { migrationsAfter, startTestDatabase, type TestDatabase } from '@alpi/db/testing'
 import { type Kysely, sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
@@ -36,20 +36,11 @@ describe('миграция 0033_note_file_trash', () => {
 
     const down = await createMigrator(db).migrateTo('0032_history_undo')
     expect(down.error).toBeUndefined()
-    expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
-      ['0044_starter_filters', 'Down', 'Success'],
-      ['0043_deal_stage_entry', 'Down', 'Success'],
-      ['0042_builtin_filters', 'Down', 'Success'],
-      ['0041_task_deal_idx', 'Down', 'Success'],
-      ['0040_deal_touch', 'Down', 'Success'],
-      ['0039_saved_filter_model', 'Down', 'Success'],
-      ['0038_notifications', 'Down', 'Success'],
-      ['0037_task_type_starter', 'Down', 'Success'],
-      ['0036_tasks', 'Down', 'Success'],
-      ['0035_exchange_rate', 'Down', 'Success'],
-      ['0034_note_history_text', 'Down', 'Success'],
-      ['0033_note_file_trash', 'Down', 'Success'],
-    ])
+    expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual(
+      [...(await migrationsAfter(db, '0032_history_undo'))]
+        .reverse()
+        .map((name) => [name, 'Down', 'Success']),
+    )
     expect(await trashObjects(db)).toEqual({ columns: [], indexes: [], grants: [] })
 
     const again = await migrateToLatest(db)

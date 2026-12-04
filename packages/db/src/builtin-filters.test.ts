@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createDb, type Database } from './index.ts'
 import { createMigrator, migrateToLatest } from './migrate.ts'
 import { createProject } from './project.ts'
-import { startTestDatabase, type TestDatabase } from './testing/index.ts'
+import { migrationsAfter, startTestDatabase, type TestDatabase } from './testing/index.ts'
 
 // Встроенные фильтры сделок (тикет crm-filters/06, миграция 0042_builtin_filters): их получает
 // каждый новый проект — и вставкой в project (createProject, путь `pnpm seed`), и функцией
@@ -129,12 +129,12 @@ describe('встроенные фильтры (0042_builtin_filters)', () => {
     const before = await ids(existingId)
     const down = await createMigrator(db).migrateTo(BEFORE)
     expect(down.error).toBeUndefined()
-    // Вместе с 0042 откатываются и следующие за ней 0043_deal_stage_entry и 0044_starter_filters.
-    expect(down.results?.map((r) => [r.migrationName, r.direction])).toEqual([
-      ['0044_starter_filters', 'Down'],
-      ['0043_deal_stage_entry', 'Down'],
-      [MIGRATION, 'Down'],
-    ])
+    // Вместе с 0042 откатываются и все следующие за ней (0043_deal_stage_entry и дальше).
+    const fromMigration = await migrationsAfter(db, BEFORE)
+    expect(fromMigration[0]).toBe(MIGRATION)
+    expect(down.results?.map((r) => [r.migrationName, r.direction])).toEqual(
+      [...fromMigration].reverse().map((name) => [name, 'Down']),
+    )
 
     // Без триггера новый проект встроенных не получает; у существующего пропал один встроенный.
     const between = await newProject()
@@ -146,11 +146,9 @@ describe('встроенные фильтры (0042_builtin_filters)', () => {
       .execute()
 
     const again = await migrateToLatest(db)
-    expect(again.map((r) => [r.migrationName, r.status])).toEqual([
-      [MIGRATION, 'Success'],
-      ['0043_deal_stage_entry', 'Success'],
-      ['0044_starter_filters', 'Success'],
-    ])
+    expect(again.map((r) => [r.migrationName, r.status])).toEqual(
+      fromMigration.map((name) => [name, 'Success']),
+    )
     expect(await builtins(between.id)).toEqual(shaped)
     expect(await builtins(existingId)).toEqual(shaped)
     // Три уцелевших — те же строки, добавлен только недостающий.
@@ -176,14 +174,17 @@ describe('встроенные фильтры (0042_builtin_filters)', () => {
 
     expect(await migrateToLatest(db)).toEqual([])
     expect(await builtins((await newProject()).id)).toEqual(shaped)
+    // Откат 0044 и всех после неё, затем снова до последней.
+    const after0043 = await migrationsAfter(db, '0043_deal_stage_entry')
+    expect(after0043[0]).toBe('0044_starter_filters')
     const down = await createMigrator(db).migrateTo('0043_deal_stage_entry')
-    expect(down.results?.map((r) => [r.migrationName, r.direction])).toEqual([
-      ['0044_starter_filters', 'Down'],
-    ])
+    expect(down.results?.map((r) => [r.migrationName, r.direction])).toEqual(
+      [...after0043].reverse().map((name) => [name, 'Down']),
+    )
     const again = await migrateToLatest(db)
-    expect(again.map((r) => [r.migrationName, r.status])).toEqual([
-      ['0044_starter_filters', 'Success'],
-    ])
+    expect(again.map((r) => [r.migrationName, r.status])).toEqual(
+      after0043.map((name) => [name, 'Success']),
+    )
     expect(await builtins(project.id)).toEqual(left)
   })
 
@@ -238,8 +239,8 @@ describe('встроенные фильтры (0042_builtin_filters)', () => {
       { name: 'Усі програні', builtin_key: null, owner_id: 'system-owner', visibility: 'personal' },
     ])
     const again = await migrateToLatest(db)
-    expect(again.map((r) => [r.migrationName, r.status])).toEqual([
-      ['0044_starter_filters', 'Success'],
-    ])
+    expect(again.map((r) => [r.migrationName, r.status])).toEqual(
+      (await migrationsAfter(db, '0043_deal_stage_entry')).map((name) => [name, 'Success']),
+    )
   })
 })
