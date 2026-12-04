@@ -10,7 +10,7 @@ import {
   operatorsOf,
   parseFilter,
   ROLE_TEMPLATES,
-  type SavedFilterSummary,
+  type SavedFilterResponse,
   VALUELESS_OPERATORS,
 } from '@alpi/shared'
 import { sql } from 'kysely'
@@ -800,21 +800,21 @@ describe('списки и фильтры', () => {
     it('сохранённые фильтры: менеджеру для проекта — 403, тимлиду для проекта — 403, для своей команды — да', async () => {
       const filter: FilterGroup = { and: [{ field: 'owner', op: 'eq', value: 'me' }] }
       const save = (user: SignedInUser, body: Record<string, unknown>, project = projectA) =>
-        user.api('POST', '/v1/saved-filters', {
+        user.api('POST', '/v1/filters', {
           project,
-          body: { entity: 'deals', name: 'Мої', filter, ...body },
+          body: { type: 'deals', name: 'Мої', conditions: filter, ...body },
         })
 
       expect((await save(manager, { visibility: 'project' })).status).toBe(403)
       expect((await save(manager, { visibility: 'team' })).status).toBe(403)
-      const personal = await json<SavedFilterSummary>(
+      const personal = await json<SavedFilterResponse>(
         await save(manager, { visibility: 'personal' }),
         201,
       )
-      expect(personal).toMatchObject({ visibility: 'personal', teamId: null, canDelete: true })
+      expect(personal).toMatchObject({ visibility: 'personal', teamId: null, canEdit: true })
 
       expect((await save(teamlead, { visibility: 'project' })).status).toBe(403)
-      const team = await json<SavedFilterSummary>(
+      const team = await json<SavedFilterResponse>(
         await save(teamlead, { visibility: 'team', name: 'Команда' }),
         201,
       )
@@ -822,7 +822,7 @@ describe('списки и фильтры', () => {
       // Чужую команду тимлид не выбирает.
       expect((await save(teamlead, { visibility: 'team', teamId: randomUUID() })).status).toBe(403)
 
-      const shared = await json<SavedFilterSummary>(
+      const shared = await json<SavedFilterResponse>(
         await save(admin, { visibility: 'project', name: 'Для всіх' }),
         201,
       )
@@ -840,8 +840,8 @@ describe('списки и фильтры', () => {
       expect(builtinIds).toHaveLength(4)
       const list = async (user: SignedInUser, project = projectA) => {
         const ids = (
-          await json<SavedFilterSummary[]>(
-            await user.api('GET', '/v1/saved-filters?entity=deals', { project }),
+          await json<SavedFilterResponse[]>(
+            await user.api('GET', '/v1/filters?type=deals', { project }),
           )
         ).map((f) => f.id)
         if (project === projectA) expect(ids).toEqual(expect.arrayContaining(builtinIds))
@@ -856,20 +856,18 @@ describe('списки и фильтры', () => {
       expect(await list(manager)).toEqual(expect.arrayContaining([personal.id, shared.id]))
       // Удалить чужой фильтр нельзя: не видно — 404, виден — 403.
       expect(
-        (await colleague.api('DELETE', `/v1/saved-filters/${personal.id}`, { project: projectA }))
-          .status,
+        (await colleague.api('DELETE', `/v1/filters/${personal.id}`, { project: projectA })).status,
       ).toBe(404)
       expect(
-        (await colleague.api('DELETE', `/v1/saved-filters/${shared.id}`, { project: projectA }))
-          .status,
+        (await colleague.api('DELETE', `/v1/filters/${shared.id}`, { project: projectA })).status,
       ).toBe(403)
       // Неверный фильтр не сохраняется.
       expect(
-        (await save(manager, { visibility: 'personal', filter: { and: [{ field: 'x' }] } })).status,
+        (await save(manager, { visibility: 'personal', conditions: { and: [{ field: 'x' }] } }))
+          .status,
       ).toBe(400)
       expect(
-        (await manager.api('DELETE', `/v1/saved-filters/${personal.id}`, { project: projectA }))
-          .status,
+        (await manager.api('DELETE', `/v1/filters/${personal.id}`, { project: projectA })).status,
       ).toBe(204)
     })
 
@@ -896,19 +894,19 @@ describe('списки и фильтры', () => {
       )
       expect(count.count).toBe(0)
 
-      const saved = await json<SavedFilterSummary>(
-        await admin.api('POST', '/v1/saved-filters', {
+      const saved = await json<SavedFilterResponse>(
+        await admin.api('POST', '/v1/filters', {
           project: projectA,
-          body: { entity: 'deals', name: 'Тільки А', visibility: 'project', filter: { and: [] } },
+          body: { type: 'deals', name: 'Тільки А', visibility: 'project', conditions: { and: [] } },
         }),
         201,
       )
-      const inProjectB = await json<SavedFilterSummary[]>(
-        await admin.api('GET', '/v1/saved-filters?entity=deals', { project: projectB }),
+      const inProjectB = await json<SavedFilterResponse[]>(
+        await admin.api('GET', '/v1/filters?type=deals', { project: projectB }),
       )
       expect(inProjectB.map((f) => f.id)).not.toContain(saved.id)
       expect(
-        (await admin.api('DELETE', `/v1/saved-filters/${saved.id}`, { project: projectB })).status,
+        (await admin.api('DELETE', `/v1/filters/${saved.id}`, { project: projectB })).status,
       ).toBe(404)
 
       // Организации и контакты проекта B — тоже не видны.

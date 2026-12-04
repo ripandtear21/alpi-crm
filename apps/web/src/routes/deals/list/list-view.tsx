@@ -8,10 +8,9 @@ import {
   hasStandalone,
   LIST_COLUMNS,
   type ProjectAccess,
-  type SavedFilterVisibility,
   SORTABLE_COLUMNS,
 } from '@alpi/shared'
-import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { type ReactNode, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { projectQueryKey } from '../../../components/project-switcher/current-project.tsx'
@@ -20,8 +19,6 @@ import { Checkbox } from '../../../ui/checkbox.tsx'
 import { cx } from '../../../ui/cx.ts'
 import { Dialog } from '../../../ui/dialog.tsx'
 import { Notice, Skeleton } from '../../../ui/feedback.tsx'
-import { Field, Input, Select } from '../../../ui/field.tsx'
-import { Menu, type MenuItem } from '../../../ui/menu.tsx'
 import {
   customColumn,
   customColumnSortable,
@@ -31,7 +28,7 @@ import {
   liveFields,
 } from './custom-values.ts'
 import { conditionCount, FilterEditor, type FilterOptions } from './filter-editor.tsx'
-import { type ListRows, type ListsApi, ListsApiError } from './lists-api.ts'
+import { type ListRows, type ListScope, type ListsApi, ListsApiError } from './lists-api.ts'
 import './lists.css'
 
 // Список с колонками, сортировкой, курсорной подгрузкой и счётчиком (тикет crm-deals/12) —
@@ -148,10 +145,9 @@ export function ListView<E extends FilterEntity>({
   selectable?: boolean
   renderSelection?: (actions: SelectionActions, access: ProjectAccess) => ReactNode
   /** Строка под таблицей по текущему фильтру (итог сделок, тикет crm-rates/02). */
-  footer?: (filter: FilterGroup) => ReactNode
+  footer?: (scope: ListScope) => ReactNode
 }) {
   const { t, i18n } = useTranslation('lists')
-  const queryClient = useQueryClient()
   const [filter, setFilter] = useState<FilterGroup>(initialFilter)
   const [sort, setSort] = useState(initialSort)
   const [visible, setVisible] = useState<string[]>(
@@ -159,7 +155,6 @@ export function ListView<E extends FilterEntity>({
   )
   const [filterOpen, setFilterOpen] = useState(false)
   const [columnsOpen, setColumnsOpen] = useState(false)
-  const [saveOpen, setSaveOpen] = useState(false)
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [allByFilter, setAllByFilter] = useState(false)
   const [notice, setNotice] = useState<{ kind: 'status' | 'alert'; text: string } | null>(null)
@@ -190,12 +185,7 @@ export function ListView<E extends FilterEntity>({
   }, [rejected, filter, sort, onViewRejected])
   const count = useQuery({
     queryKey: [...listKey, 'count', filterKey],
-    queryFn: () => api.count(projectId, entity, filter),
-    retry: false,
-  })
-  const saved = useQuery({
-    queryKey: [...listKey, 'saved'],
-    queryFn: () => api.savedFilters(projectId, entity),
+    queryFn: () => api.count(projectId, entity, { filter }),
     retry: false,
   })
   const fields = useQuery({
@@ -208,7 +198,6 @@ export function ListView<E extends FilterEntity>({
   const rows = page.data?.pages.flatMap((p) => p.items) ?? []
   const permissions = access.data?.permissions
   const canExport = permissions ? hasStandalone(permissions, 'export') : false
-  const sharedFilters = permissions ? hasStandalone(permissions, 'shared_filters') : false
   const number = new Intl.NumberFormat(i18n.language)
   const users = new Map(
     (options.owner ?? options.createdBy ?? []).map((u) => [u.value, u.label] as const),
@@ -270,40 +259,6 @@ export function ListView<E extends FilterEntity>({
     }
   }
 
-  const savedItems: MenuItem[] = [
-    ...(saved.data ?? []).map((item) => ({
-      id: `apply-${item.id}`,
-      label:
-        item.unavailableConditions > 0
-          ? t('saved.unavailableMark', { name: item.name })
-          : item.name,
-      onSelect: () => {
-        changeFilter(item.filter)
-        setNotice({
-          kind: 'status',
-          text:
-            item.unavailableConditions > 0
-              ? t('saved.unavailable', { name: item.name, count: item.unavailableConditions })
-              : t('saved.applied', { name: item.name }),
-        })
-      },
-    })),
-    { id: 'save', label: t('saved.save'), onSelect: () => setSaveOpen(true) },
-    ...(saved.data ?? [])
-      .filter((item) => item.canDelete)
-      .map((item) => ({
-        id: `delete-${item.id}`,
-        label: t('saved.delete', { name: item.name }),
-        danger: true,
-        onSelect: () => {
-          void api.deleteFilter(projectId, item.id).then(() => {
-            setNotice({ kind: 'status', text: t('saved.deleted') })
-            void queryClient.invalidateQueries({ queryKey: [...listKey, 'saved'] })
-          })
-        },
-      })),
-  ]
-
   const loadedIds = rows.map((row) => (row as { id: string }).id)
   const allLoadedSelected = loadedIds.length > 0 && loadedIds.every((id) => selected.has(id))
   const total = count.data?.count ?? 0
@@ -331,7 +286,6 @@ export function ListView<E extends FilterEntity>({
             ? t('filter.buttonCount', { count: conditionCount(filter) })
             : t('filter.button')}
         </Button>
-        <Menu label={t('saved.button')} size="sm" items={savedItems} />
         <Button size="sm" onClick={() => setColumnsOpen(true)}>
           {t('columns.button')}
         </Button>
@@ -479,7 +433,7 @@ export function ListView<E extends FilterEntity>({
           </table>
         </div>
       )}
-      {footer?.(filter)}
+      {footer?.({ filter })}
       {page.hasNextPage && (
         <Button
           size="sm"
@@ -518,26 +472,6 @@ export function ListView<E extends FilterEntity>({
             setColumnsOpen(false)
           }}
           onClose={() => setColumnsOpen(false)}
-        />
-      )}
-      {saveOpen && (
-        <SaveFilterDialog
-          shared={sharedFilters}
-          project={
-            sharedFilters && permissions !== undefined && permissions.scopes.deals.read === 'all'
-          }
-          onClose={() => setSaveOpen(false)}
-          onSave={async (name, visibility) => {
-            try {
-              await api.saveFilter(projectId, { entity, name, visibility, filter })
-              setSaveOpen(false)
-              setNotice({ kind: 'status', text: t('saved.saved', { name }) })
-              void queryClient.invalidateQueries({ queryKey: [...listKey, 'saved'] })
-              return true
-            } catch {
-              return false
-            }
-          }}
         />
       )}
     </section>
@@ -598,61 +532,6 @@ function ColumnsDialog({
           />
         ))}
       </div>
-    </Dialog>
-  )
-}
-
-function SaveFilterDialog({
-  shared,
-  project,
-  onSave,
-  onClose,
-}: {
-  /** Право «общие фильтры»: можно сохранить для команды. */
-  shared: boolean
-  /** Ещё и для проекта (охват «все»). */
-  project: boolean
-  onSave: (name: string, visibility: SavedFilterVisibility) => Promise<boolean>
-  onClose: () => void
-}) {
-  const { t } = useTranslation('lists')
-  const [name, setName] = useState('')
-  const [visibility, setVisibility] = useState<SavedFilterVisibility>('personal')
-  const [failed, setFailed] = useState(false)
-  return (
-    <Dialog
-      open
-      onClose={onClose}
-      title={t('saved.title')}
-      footer={
-        <>
-          <Button variant="quiet" onClick={onClose}>
-            {t('saved.cancel')}
-          </Button>
-          <Button
-            variant="primary"
-            disabled={name.trim() === ''}
-            onClick={() => void onSave(name.trim(), visibility).then((ok) => setFailed(!ok))}
-          >
-            {t('saved.submit')}
-          </Button>
-        </>
-      }
-    >
-      <Field label={t('saved.name')}>
-        <Input value={name} maxLength={100} onChange={(event) => setName(event.target.value)} />
-      </Field>
-      <Field label={t('saved.visibility')}>
-        <Select
-          value={visibility}
-          onChange={(event) => setVisibility(event.target.value as SavedFilterVisibility)}
-        >
-          <option value="personal">{t('saved.personal')}</option>
-          {shared && <option value="team">{t('saved.team')}</option>}
-          {project && <option value="project">{t('saved.project')}</option>}
-        </Select>
-      </Field>
-      {failed && <Notice kind="alert">{t('saved.failed')}</Notice>}
     </Dialog>
   )
 }

@@ -57,6 +57,13 @@ async function renderAt(
 
 const table = () => screen.findByRole('table', { name: /за фільтром/ })
 
+/** Редактор условий из меню «Фільтр» (тикет crm-filters/08): «+ Новий фільтр». */
+async function openEditor(): Promise<HTMLElement> {
+  fireEvent.click(await screen.findByRole('button', { name: /^Фільтр: / }))
+  fireEvent.click(await screen.findByRole('button', { name: '+ Новий фільтр' }))
+  return screen.findByRole('dialog', { name: 'Фільтр' })
+}
+
 async function titles(): Promise<string[]> {
   const rows = within(await table())
     .getAllByRole('row')
@@ -113,7 +120,8 @@ describe('список сделок', () => {
         ],
       }),
     )
-    expect(await screen.findByText('Знайдено: 3')).toBeTruthy()
+    // Счётчик списка сделок — «N угод» (тикет crm-filters/08).
+    expect(await screen.findByText('3 угоди')).toBeTruthy()
     expect(await titles()).toHaveLength(3)
 
     fireEvent.click(screen.getByRole('button', { name: /Сума/ }))
@@ -150,8 +158,7 @@ describe('список сделок', () => {
       expect(total.getAttribute('title')).toMatch(/20\s*\$/)
       expect(total.getAttribute('title')).toMatch(/250\s*₴/)
 
-      fireEvent.click(screen.getByRole('button', { name: 'Фільтр' }))
-      const panel = await screen.findByRole('dialog', { name: 'Фільтр' })
+      const panel = await openEditor()
       fireEvent.click(
         within(panel).getAllByRole('button', { name: 'Додати умову' })[0] as HTMLElement,
       )
@@ -180,14 +187,34 @@ describe('список сделок', () => {
           new Response(JSON.stringify({ count: 0, sums: {}, rateDate: null }), { status: 200 }),
       )
       const filter = { and: [{ field: 'stage', op: 'eq' as const, value: LIST_STAGE_CALL }] }
-      await createListsApi(fetchImpl).dealTotals('project-1', filter)
+      const filterId = '00000000-0000-4000-9700-000000000001'
+      const api = createListsApi(fetchImpl)
+      await api.dealTotals('project-1', { filter, filterId })
+      await api.count('project-1', 'deals', { filter, filterId })
+      const [totals, count] = fetchImpl.mock.calls.map(
+        ([input]) => new URL(String(input), 'http://localhost'),
+      )
+      expect(totals?.pathname).toBe('/api/v1/deals/totals')
+      expect(count?.pathname).toBe('/api/v1/deals/count')
+      // Сохранённый фильтр — `filter_id` (тикет crm-filters/08), дерево — `filter=`.
+      for (const url of [totals, count]) {
+        expect(Object.fromEntries(url?.searchParams ?? [])).toEqual({
+          status: 'any',
+          archived: 'any',
+          filter: JSON.stringify(filter),
+          filter_id: filterId,
+        })
+      }
+    })
+
+    it('клиент API: сохранённые фильтры — `/v1/filters`, не `/v1/saved-filters` (тикет crm-filters/08)', async () => {
+      const fetchImpl = vi.fn(
+        async (_input: RequestInfo | URL, _init?: RequestInit) =>
+          new Response('[]', { status: 200 }),
+      )
+      await createListsApi(fetchImpl).menu.filters('project-1', 'contacts')
       const url = new URL(String(fetchImpl.mock.calls[0]?.[0]), 'http://localhost')
-      expect(url.pathname).toBe('/api/v1/deals/totals')
-      expect(Object.fromEntries(url.searchParams)).toEqual({
-        status: 'any',
-        archived: 'any',
-        filter: JSON.stringify(filter),
-      })
+      expect(`${url.pathname}${url.search}`).toBe('/api/v1/filters?type=contacts')
     })
   })
 
@@ -224,7 +251,13 @@ describe('список сделок', () => {
         ],
       },
     })
-    expect(screen.getByRole('button', { name: 'Фільтр (2)' })).toBeTruthy()
+    // Воронка — в выборе воронки, этап — быстрым условием (тикет crm-filters/08).
+    expect((screen.getByRole('combobox', { name: 'Воронка' }) as HTMLSelectElement).value).toBe(
+      LIST_PIPELINE,
+    )
+    expect(
+      within(screen.getByRole('group', { name: 'Швидкі умови' })).getAllByLabelText('Поле'),
+    ).toHaveLength(1)
   })
 
   it('фильтр: условие «статус = виграна» уходит в запрос и сужает список', async () => {
@@ -238,8 +271,7 @@ describe('список сделок', () => {
       }),
     )
     await waitFor(async () => expect(await titles()).toHaveLength(2))
-    fireEvent.click(screen.getByRole('button', { name: 'Фільтр' }))
-    const panel = await screen.findByRole('dialog', { name: 'Фільтр' })
+    const panel = await openEditor()
     fireEvent.click(
       within(panel).getAllByRole('button', { name: 'Додати умову' })[0] as HTMLElement,
     )
@@ -251,13 +283,12 @@ describe('список сделок', () => {
     expect(api.calls.at(-1)?.value).toMatchObject({
       filter: { and: [{ field: 'status', op: 'eq', value: 'won' }] },
     })
-    expect(screen.getByText('Знайдено: 1')).toBeTruthy()
+    expect(screen.getByText('1 угода')).toBeTruthy()
   })
 
   it('фильтр без значения не применяется: подсказка в панели', async () => {
     await renderAt('/deals/list', fakeListsApi({ deals: [fakeDealRow()] }))
-    fireEvent.click(await screen.findByRole('button', { name: 'Фільтр' }))
-    const panel = await screen.findByRole('dialog', { name: 'Фільтр' })
+    const panel = await openEditor()
     fireEvent.click(
       within(panel).getAllByRole('button', { name: 'Додати умову' })[0] as HTMLElement,
     )
@@ -284,8 +315,7 @@ describe('список сделок', () => {
     )
     await waitFor(async () => expect(await titles()).toHaveLength(3))
     const entries = router?.history.length
-    fireEvent.click(screen.getByRole('button', { name: 'Фільтр' }))
-    const panel = await screen.findByRole('dialog', { name: 'Фільтр' })
+    const panel = await openEditor()
     fireEvent.click(
       within(panel).getAllByRole('button', { name: 'Додати умову' })[0] as HTMLElement,
     )
@@ -314,7 +344,7 @@ describe('список сделок', () => {
       filter: won,
       sort: 'amount:asc',
     })
-    expect(screen.getByRole('button', { name: 'Фільтр (1)' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Незбережений фільтр (1)' })).toBeTruthy()
   }, 15_000)
 
   it('возврат «назад» из карточки сделки: фильтр списка на месте (тикет crm-filters/12)', async () => {
@@ -331,25 +361,21 @@ describe('список сделок', () => {
         router = r
       },
     )
-    // Изменение фильтра заменяет и воронку с этапом из ссылки канбана: они уже в фильтре.
-    fireEvent.click(await screen.findByRole('button', { name: 'Фільтр (2)' }))
-    const panel = await screen.findByRole('dialog', { name: 'Фільтр' })
+    // Воронка и этап ссылки канбана остаются выбором воронки и быстрым условием (crm-filters/08).
+    const panel = await openEditor()
     fireEvent.click(
       within(panel).getAllByRole('button', { name: 'Додати умову' })[0] as HTMLElement,
     )
-    const fields = within(panel).getAllByLabelText('Поле')
-    fireEvent.change(fields.at(-1) as HTMLElement, { target: { value: 'status' } })
-    fireEvent.change(within(panel).getAllByLabelText('Значення').at(-1) as HTMLElement, {
-      target: { value: 'won' },
-    })
+    fireEvent.change(within(panel).getByLabelText('Поле'), { target: { value: 'status' } })
+    fireEvent.change(within(panel).getByLabelText('Значення'), { target: { value: 'won' } })
     fireEvent.click(within(panel).getByRole('button', { name: 'Застосувати' }))
-    await screen.findByRole('button', { name: 'Фільтр (3)' })
-    await waitFor(() => expect(router?.state.location.search).not.toHaveProperty('pipeline'))
-    expect(router?.state.location.search).not.toHaveProperty('stage')
+    await screen.findByRole('button', { name: 'Незбережений фільтр (1)' })
+    await waitFor(() => expect(router?.state.location.search).toHaveProperty('filter'))
+    expect(router?.state.location.search).toHaveProperty('pipeline', LIST_PIPELINE)
 
     await router?.navigate({ to: '/p/$code/deals/$dealId', params: { code: 'alpi', dealId: 'd1' } })
     router?.history.back()
-    expect(await screen.findByRole('button', { name: 'Фільтр (3)' })).toBeTruthy()
+    expect(await screen.findByRole('button', { name: 'Незбережений фільтр (1)' })).toBeTruthy()
     const last = api.calls.filter((c) => c.method === 'page').at(-1)?.value as {
       filter: { and: unknown[] }
     }
@@ -385,7 +411,7 @@ describe('список сделок', () => {
     cleanup()
     await renderAt('/p/alpi/deals/list', fakeListsApi({ deals: rows }))
     await waitFor(async () => expect(await titles()).toEqual(['Виграна']))
-    expect(screen.getByRole('button', { name: 'Фільтр (1)' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Незбережений фільтр (1)' })).toBeTruthy()
   }, 15_000)
 
   it('негодные фильтр и сортировка в адресе (старая закладка) — молча по умолчанию (тикет crm-filters/12)', async () => {
@@ -398,7 +424,8 @@ describe('список сделок', () => {
       filter: { and: [] },
       sort: 'stageChangedAt:desc',
     })
-    expect(screen.getByRole('button', { name: 'Фільтр' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Фільтр: Усі угоди' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /Незбережений фільтр/ })).toBeNull()
   })
 
   it('устаревший фильтр из памяти (сервер отказал 422) молча сбрасывается; память очищена (тикет crm-filters/12)', async () => {
@@ -421,7 +448,8 @@ describe('список сделок', () => {
       router = r
     })
     await waitFor(async () => expect(await titles()).toEqual(['Виграна', 'Відкрита']))
-    expect(screen.getByRole('button', { name: 'Фільтр' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Фільтр: Усі угоди' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /Незбережений фільтр/ })).toBeNull()
     expect(screen.queryByText('Не вдалося завантажити список. Оновіть сторінку.')).toBeNull()
     expect(storedListFilters()).toEqual([])
     expect(router?.state.location.search).toEqual({})
@@ -444,8 +472,7 @@ describe('список сделок', () => {
     const api = rejectingPage(fakeListsApi({ deals: [fakeDealRow({ title: 'Відкрита' })] }), 'won')
     await renderAt('/p/alpi/deals/list', api)
     await waitFor(async () => expect(await titles()).toEqual(['Відкрита']))
-    fireEvent.click(screen.getByRole('button', { name: 'Фільтр' }))
-    const panel = await screen.findByRole('dialog', { name: 'Фільтр' })
+    const panel = await openEditor()
     fireEvent.click(
       within(panel).getAllByRole('button', { name: 'Додати умову' })[0] as HTMLElement,
     )
@@ -454,7 +481,7 @@ describe('список сделок', () => {
     fireEvent.click(within(panel).getByRole('button', { name: 'Застосувати' }))
 
     expect(await screen.findByText('Не вдалося завантажити список. Оновіть сторінку.')).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Фільтр (1)' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Незбережений фільтр (1)' })).toBeTruthy()
   })
 
   it('массовое архивирование всех по фильтру: прогресс и итог, список обновился', async () => {
@@ -638,8 +665,7 @@ describe('список сделок', () => {
       }),
     )
     await waitFor(async () => expect(await titles()).toHaveLength(2))
-    fireEvent.click(screen.getByRole('button', { name: 'Фільтр' }))
-    const panel = await screen.findByRole('dialog', { name: 'Фільтр' })
+    const panel = await openEditor()
     fireEvent.click(
       within(panel).getAllByRole('button', { name: 'Додати умову' })[0] as HTMLElement,
     )
@@ -675,36 +701,43 @@ describe('список сделок', () => {
     expect(JSON.parse(window.localStorage.getItem(stored ?? '') ?? '[]')).toContain('pipeline')
   })
 
-  it('сохранённый фильтр: без права «спільні фільтри» — только «Лише я»', async () => {
+  it('сохранение из редактора: без права «спільні фільтри» — только «Тільки я»; фильтр в «Фільтри» меню', async () => {
     const api = await renderAt(
-      '/deals/list',
+      '/p/alpi/deals/list',
       fakeListsApi({ deals: [fakeDealRow()] }, without(fullPermissions(), ['shared_filters'])),
     )
-    fireEvent.click(await screen.findByRole('button', { name: 'Збережені фільтри' }))
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Зберегти поточний фільтр…' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Зберегти фільтр' })
-    const options = within(within(dialog).getByLabelText('Хто бачить'))
+    const panel = await openEditor()
+    fireEvent.click(
+      within(panel).getAllByRole('button', { name: 'Додати умову' })[0] as HTMLElement,
+    )
+    fireEvent.change(within(panel).getByLabelText('Поле'), { target: { value: 'status' } })
+    fireEvent.change(within(panel).getByLabelText('Значення'), { target: { value: 'won' } })
+    fireEvent.click(within(panel).getByRole('button', { name: 'Зберегти' }))
+    const form = within(panel).getByRole('form', { name: 'Зберегти фільтр' })
+    const options = within(within(form).getByLabelText('Хто бачить'))
       .getAllByRole('option')
       .map((o) => o.textContent)
-    expect(options).toEqual(['Лише я'])
-    fireEvent.change(within(dialog).getByLabelText('Назва'), { target: { value: 'Мої' } })
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
-    expect(await screen.findByText('Фільтр «Мої» збережено.')).toBeTruthy()
-    expect(api.saved.map((f) => [f.name, f.visibility])).toEqual([['Мої', 'personal']])
-
-    fireEvent.click(screen.getByRole('button', { name: 'Збережені фільтри' }))
-    expect(await screen.findByRole('menuitem', { name: 'Мої' })).toBeTruthy()
+    expect(options).toEqual(['Тільки я'])
+    fireEvent.change(within(form).getByLabelText('Назва'), { target: { value: 'Мої' } })
+    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
+    expect(await screen.findByRole('button', { name: 'Фільтр: Мої' })).toBeTruthy()
+    expect(api.menu.saved.map((f) => [f.name, f.visibility])).toEqual([['Мої', 'personal']])
   })
 
   it('с правом «спільні фільтри» и охватом «усі» — команда и проект', async () => {
-    await renderAt('/deals/list', fakeListsApi({ deals: [fakeDealRow()] }))
-    fireEvent.click(await screen.findByRole('button', { name: 'Збережені фільтри' }))
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Зберегти поточний фільтр…' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Зберегти фільтр' })
-    const options = within(within(dialog).getByLabelText('Хто бачить'))
+    await renderAt('/p/alpi/deals/list', fakeListsApi({ deals: [fakeDealRow()] }))
+    const panel = await openEditor()
+    fireEvent.click(
+      within(panel).getAllByRole('button', { name: 'Додати умову' })[0] as HTMLElement,
+    )
+    fireEvent.change(within(panel).getByLabelText('Поле'), { target: { value: 'status' } })
+    fireEvent.change(within(panel).getByLabelText('Значення'), { target: { value: 'won' } })
+    fireEvent.click(within(panel).getByRole('button', { name: 'Зберегти' }))
+    const form = within(panel).getByRole('form', { name: 'Зберегти фільтр' })
+    const options = within(within(form).getByLabelText('Хто бачить'))
       .getAllByRole('option')
       .map((o) => o.textContent)
-    expect(options).toEqual(['Лише я', 'Моя команда', 'Увесь проєкт'])
+    expect(options).toEqual(['Тільки я', 'Моя команда', 'Увесь проєкт'])
   })
 })
 
@@ -716,7 +749,8 @@ describe('канбан и фильтр', () => {
     ])
     await renderAt('/deals', fakeListsApi(), deals)
     await screen.findByRole('article', { name: 'Марко — курс' })
-    fireEvent.click(screen.getByRole('button', { name: 'Фільтр' }))
+    // Канбан — со своей кнопкой «Фільтр» до тикета crm-filters/19.
+    fireEvent.click(await screen.findByRole('button', { name: 'Фільтр' }))
     const panel = await screen.findByRole('dialog', { name: 'Фільтр' })
     fireEvent.click(
       within(panel).getAllByRole('button', { name: 'Додати умову' })[0] as HTMLElement,
@@ -745,8 +779,7 @@ describe('канбан и фильтр', () => {
 describe('история этапов в редакторе фильтра (crm-filters/15)', () => {
   it('«увійшов на етап» и «етап — був» редактор предлагает (с тикета crm-filters/07)', async () => {
     await renderAt('/deals/list', fakeListsApi())
-    fireEvent.click(screen.getByRole('button', { name: 'Фільтр' }))
-    const panel = await screen.findByRole('dialog', { name: 'Фільтр' })
+    const panel = await openEditor()
     fireEvent.click(
       within(panel).getAllByRole('button', { name: 'Додати умову' })[0] as HTMLElement,
     )

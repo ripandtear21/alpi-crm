@@ -28,7 +28,7 @@ import { allowedBulkActions, BulkDialog } from './bulk-dialog.tsx'
 import { conditionCount } from './filter-editor.tsx'
 import { dealFilterFromSearch, dealFilterOptions, nextTaskFilter } from './filter-options.ts'
 import { type ListColumnDef, ListView, type SelectionActions } from './list-view.tsx'
-import type { DealRow, ListOwner, ListsApi } from './lists-api.ts'
+import type { DealRow, ListOwner, ListScope, ListsApi } from './lists-api.ts'
 import { NextTaskCell } from './next-task-cell.tsx'
 import { UahTotal } from './uah-total.tsx'
 
@@ -354,7 +354,7 @@ function DealsListBody({
       fieldLabels={nextTask.fieldLabels}
       rowTitle={(row) => row.title}
       selectable
-      footer={(filter) => <DealTotalsRow api={api} projectId={projectId} filter={filter} />}
+      footer={(scope) => <DealTotalsRow api={api} projectId={projectId} scope={scope} />}
       renderSelection={(selection, access) => (
         <DealBulk
           api={api}
@@ -376,17 +376,17 @@ function DealsListBody({
 function DealTotalsRow({
   api,
   projectId,
-  filter,
+  scope,
 }: {
   api: ListsApi
   projectId: string
-  filter: FilterGroup
+  scope: ListScope
 }) {
   const { t } = useTranslation('deals')
   const totals = useQuery({
     // Под ключом списка сделок: после массовой операции итог перечитывается вместе со списком.
-    queryKey: [...projectQueryKey(projectId, 'lists', 'deals'), 'totals', JSON.stringify(filter)],
-    queryFn: () => api.dealTotals(projectId, filter),
+    queryKey: [...projectQueryKey(projectId, 'lists', 'deals'), 'totals', JSON.stringify(scope)],
+    queryFn: () => api.dealTotals(projectId, scope),
     retry: false,
   })
   if (!totals.data) return null
