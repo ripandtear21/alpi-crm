@@ -30,6 +30,17 @@ describe('переводы', () => {
     expect(createI18n('ru').t('deals:count', { count })).toBe(expected)
   })
 
+  it.each([
+    ['uk', 'months_ago', 12, '12 місяців тому'],
+    ['uk', 'weeks_ago', 3, '3 тижні тому'],
+    ['uk', 'months_ahead', 1, 'через 1 місяць'],
+    ['ru', 'months_ago', 12, '12 месяцев назад'],
+    ['ru', 'weeks_ago', 1, '1 неделю назад'],
+    ['ru', 'days_ago', 3, '3 дня назад'],
+  ] as const)('фильтры, %s: %s %i → «%s»', (language, rule, count, expected) => {
+    expect(createI18n(language).t(`filters:date.offsets.${rule}`, { count })).toBe(expected)
+  })
+
   it('язык по умолчанию — украинский', () => {
     const i18n = createI18n()
     expect(i18n.language).toBe('uk')

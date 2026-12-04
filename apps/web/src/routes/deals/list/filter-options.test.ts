@@ -1,0 +1,69 @@
+import type { PipelineSummary } from '@alpi/shared'
+import { describe, expect, it } from 'vitest'
+import { TEAMS_OPTION_KEY } from './filter-editor.tsx'
+import { dealFilterOptions } from './filter-options.ts'
+
+// Варианты значений фильтра сделок (тикет crm-filters/07): этапы всех воронок — и у «Етап —
+// був», и у «Увійшов на етап»; товары, команды, типы задач; люди — у всех полей-пользователей.
+
+const PIPELINES: PipelineSummary[] = [
+  {
+    id: 'p1',
+    code: 'alpi',
+    name: 'ALPI',
+    position: 1,
+    isUpsell: false,
+    archivedAt: null,
+    stages: [{ id: 's1', pipelineId: 'p1', name: 'Новий лід', position: 1 }],
+  },
+  {
+    id: 'p2',
+    code: 'upsell',
+    name: 'Допродаж',
+    position: 2,
+    isUpsell: true,
+    archivedAt: null,
+    stages: [{ id: 's2', pipelineId: 'p2', name: 'Пропозиція', position: 1 }],
+  },
+]
+
+describe('варианты значений фильтра сделок', () => {
+  it('этапы всех воронок, товары, команды, типы задач и люди у всех полей-пользователей', () => {
+    const people = [{ id: 'user-2', name: 'Остап Тестовий' }]
+    const options = dealFilterOptions(PIPELINES, people, {
+      teams: [{ id: 't1', name: 'Франч' }],
+      products: [{ id: 'pr1', name: 'Курс' }],
+      taskTypes: [{ id: 'tt1', name: 'Дзвінок' }],
+    })
+    const stages = [
+      { value: 's1', label: 'ALPI — Новий лід' },
+      { value: 's2', label: 'Допродаж — Пропозиція' },
+    ]
+    expect(options.stage).toEqual(stages)
+    expect(options.stageEntered).toEqual(stages)
+    expect(options.product).toEqual([{ value: 'pr1', label: 'Курс' }])
+    expect(options['task.type']).toEqual([{ value: 'tt1', label: 'Дзвінок' }])
+    expect(options[TEAMS_OPTION_KEY]).toEqual([{ value: 't1', label: 'Франч' }])
+    const person = [{ value: 'user-2', label: 'Остап Тестовий' }]
+    for (const field of [
+      'owner',
+      'createdBy',
+      'task.owner',
+      'task.createdBy',
+      'contact.createdBy',
+      'organization.createdBy',
+    ]) {
+      expect(options[field]).toEqual(person)
+    }
+  })
+
+  it('без справочников — как раньше: воронки, этапы, ответственные', () => {
+    const options = dealFilterOptions(PIPELINES, [])
+    expect(options.pipeline).toEqual([
+      { value: 'p1', label: 'ALPI' },
+      { value: 'p2', label: 'Допродаж' },
+    ])
+    expect(options.product).toBeUndefined()
+    expect(options[TEAMS_OPTION_KEY]).toBeUndefined()
+  })
+})

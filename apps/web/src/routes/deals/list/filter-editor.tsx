@@ -12,6 +12,8 @@ import {
   isFilterGroup,
   operatorsOf,
   parseFilter,
+  type SavedFilterResponse,
+  type SavedFilterVisibility,
   VALUELESS_OPERATORS,
 } from '@alpi/shared'
 import { useState } from 'react'
@@ -41,8 +43,25 @@ export interface FilterOption {
   label: string
 }
 
-/** Варианты значений по полям; поле без вариантов — ввод текстом. */
+/**
+ * Варианты значений по полям; поле без вариантов — ввод текстом. Ключ TEAMS_OPTION_KEY —
+ * команды проекта: значение оператора «належить команді» у полей-пользователей.
+ */
 export type FilterOptions = Partial<Record<string, FilterOption[]>>
+
+/** Ключ команд проекта в FilterOptions. */
+export const TEAMS_OPTION_KEY = '@teams'
+
+/**
+ * «Зберегти» и «Зберегти як новий» редактора: `id` — изменить этот фильтр (`PATCH`), null —
+ * создать новый (`POST`).
+ */
+export interface SaveFilterRequest {
+  id: string | null
+  name: string
+  visibility: SavedFilterVisibility
+  conditions: FilterGroup
+}
 
 interface DraftCondition {
   kind: 'condition'
@@ -190,6 +209,17 @@ export function FilterEditor({
   customFields?: readonly FieldDefinitionSummary[]
   onApply: (filter: FilterGroup) => void
   onClose: () => void
+  /**
+   * Открытый сохранённый фильтр (карандаш меню «Фільтр»): встроенный — только чтение и
+   * «Зберегти як новий»; без `canEdit` — без «Зберегти» и «Видалити». Нет — новый фильтр.
+   */
+  saved?: SavedFilterResponse | null
+  /** Видимости, доступные по правам (allowedVisibilities); по умолчанию — «Тільки я». */
+  visibilities?: readonly SavedFilterVisibility[]
+  /** Есть — кнопки «Зберегти» и «Зберегти як новий» (меню «Фільтр»); нет — только применить. */
+  onSave?: (request: SaveFilterRequest) => Promise<void>
+  /** «Видалити» открытого фильтра (окончательно). */
+  onDelete?: (filter: SavedFilterResponse) => Promise<void>
 }) {
   const { t, i18n } = useTranslation('lists')
   const [draft, setDraft] = useState<Draft>(() => toDraft(value))

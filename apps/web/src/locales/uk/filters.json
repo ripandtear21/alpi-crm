@@ -1,0 +1,321 @@
+{
+  "menu": {
+    "label": "Фільтр",
+    "button": "Фільтр: {{name}}",
+    "search": "Пошук фільтрів, людей і команд",
+    "tabs": "Розділи фільтра",
+    "favorites": "Обране",
+    "owners": "Власники",
+    "filters": "Фільтри",
+    "all": {
+      "deals": "Усі угоди",
+      "contacts": "Усі контакти",
+      "organizations": "Усі організації",
+      "tasks": "Усі задачі"
+    },
+    "allOwners": "Усі",
+    "me": "Я",
+    "teams": "Команди",
+    "people": "Люди",
+    "newFilter": "+ Новий фільтр",
+    "favorite": "Додати «{{name}}» до обраного",
+    "unfavorite": "Прибрати «{{name}}» з обраного",
+    "pin": "Закріпити «{{name}}»",
+    "unpin": "Відкріпити «{{name}}»",
+    "edit": "Змінити «{{name}}»",
+    "view": "Переглянути «{{name}}»",
+    "unavailable": "умова недоступна",
+    "empty": "Нічого не знайдено.",
+    "favoritesEmpty": "Позначте зірочкою фільтр, людину або команду — вони з'являться тут.",
+    "loading": "Завантаження…",
+    "failed": "Не вдалося завантажити фільтри.",
+    "actionFailed": "Не вдалося зберегти зміну."
+  },
+  "visibility": {
+    "personal": "Тільки я",
+    "team": "Моя команда",
+    "project": "Увесь проєкт",
+    "builtin": "Вбудований"
+  },
+  "pinned": {
+    "label": "Закріплені фільтри",
+    "hint": "Ctrl + стрілка вліво чи вправо — перемістити фільтр",
+    "failed": "Не вдалося змінити порядок закріплених фільтрів."
+  },
+  "quick": {
+    "label": "Швидкі умови",
+    "add": "Додати умову",
+    "saveAsFilter": "Зберегти як фільтр",
+    "saved": "Фільтр «{{name}}» збережено."
+  },
+  "editor": {
+    "title": "Фільтр",
+    "newTitle": "Новий фільтр",
+    "match": "Збіг",
+    "and": "усі умови (І)",
+    "or": "будь-яка умова (АБО)",
+    "group": "Група умов",
+    "field": "Поле",
+    "operator": "Умова",
+    "value": "Значення",
+    "addCondition": "Додати умову",
+    "addGroup": "Додати групу",
+    "remove": "Прибрати умову",
+    "removeGroup": "Прибрати групу",
+    "apply": "Застосувати",
+    "clear": "Скинути",
+    "invalid": "Заповніть значення в усіх умовах.",
+    "yes": "Так",
+    "no": "Ні",
+    "me": "Я",
+    "choose": "Оберіть…",
+    "from": "Від",
+    "to": "До",
+    "stage": "Етап",
+    "range": {
+      "start": "{{name}} — початок",
+      "end": "{{name}} — кінець"
+    },
+    "save": "Зберегти",
+    "saveAsNew": "Зберегти як новий",
+    "delete": "Видалити",
+    "deleteConfirm": "Видалити фільтр «{{name}}»? Відновити його не можна.",
+    "deleteFailed": "Не вдалося видалити фільтр.",
+    "cancel": "Скасувати",
+    "readOnly": "Вбудований фільтр не змінюється — збережіть його копію."
+  },
+  "save": {
+    "title": "Зберегти фільтр",
+    "name": "Назва",
+    "visibility": "Хто бачить",
+    "submit": "Зберегти",
+    "cancel": "Скасувати",
+    "nameRequired": "Вкажіть назву фільтра.",
+    "failed": "Не вдалося зберегти фільтр."
+  },
+  "groups": {
+    "deal": "Угода",
+    "contact": "Контакт",
+    "organization": "Організація",
+    "product": "Товар",
+    "task": "Задача",
+    "registration": "Реєстрація",
+    "custom": "Додаткові поля"
+  },
+  "fields": {
+    "deals": {
+      "pipeline": "Воронка",
+      "stage": "Етап",
+      "stageEntered": "Увійшов на етап",
+      "status": "Статус",
+      "owner": "Відповідальний",
+      "createdBy": "Автор",
+      "amount": "Сума",
+      "currency": "Валюта",
+      "title": "Назва",
+      "organization": "Організація",
+      "contact": "Контакт",
+      "createdAt": "Створено",
+      "updatedAt": "Час оновлення",
+      "stageChangedAt": "Зміна етапу",
+      "wonAt": "Виграно",
+      "lostAt": "Програно",
+      "expectedCloseDate": "Очікувана дата закриття",
+      "archivedAt": "Час архівування",
+      "lostReason": "Причина програшу",
+      "archived": "Архів",
+      "nextTask": "Наступна задача",
+      "nextTaskDate": "Дата наступної задачі",
+      "lastTaskDate": "Дата останньої задачі",
+      "taskCount": "Кількість задач",
+      "doneTaskCount": "Кількість виконаних задач",
+      "openTaskCount": "Кількість невиконаних задач",
+      "product": "Товар"
+    },
+    "contacts": {
+      "name": "Ім'я",
+      "language": "Мова",
+      "organization": "Організація",
+      "possibleDuplicate": "Можливий дубль",
+      "createdBy": "Хто створив",
+      "createdAt": "Створено",
+      "updatedAt": "Змінено"
+    },
+    "organizations": {
+      "name": "Назва",
+      "address": "Адреса",
+      "website": "Сайт",
+      "createdBy": "Хто створив",
+      "createdAt": "Створено",
+      "updatedAt": "Змінено"
+    },
+    "task": {
+      "type": "Тип задачі",
+      "subject": "Тема",
+      "owner": "Відповідальний",
+      "startDate": "Початок",
+      "endDate": "Кінець",
+      "priority": "Важливість",
+      "done": "Задача виконана",
+      "doneAt": "Дата виконання",
+      "result": "Результат",
+      "createdBy": "Автор",
+      "createdAt": "Створено"
+    },
+    "product": {
+      "name": "Назва товару",
+      "quantity": "Кількість",
+      "price": "Ціна",
+      "createdAt": "Додано"
+    },
+    "registration": {
+      "registeredAt": "Дата реєстрації",
+      "form": "Форма",
+      "pageUrl": "Сторінка",
+      "utmSource": "UTM source",
+      "utmMedium": "UTM medium",
+      "utmCampaign": "UTM campaign"
+    }
+  },
+  "values": {
+    "status": {
+      "open": "Відкрита",
+      "won": "Виграна",
+      "lost": "Програна"
+    },
+    "language": {
+      "uk": "Українська",
+      "ru": "Російська"
+    },
+    "nextTask": {
+      "none": "немає задач",
+      "future": "майбутня",
+      "today": "сьогодні",
+      "overdue": "прострочена"
+    },
+    "priority": {
+      "low": "Низька",
+      "medium": "Середня",
+      "high": "Висока"
+    },
+    "result": {
+      "connected": "Підключено",
+      "voicemail": "Голосове повідомлення",
+      "no_answer": "Не відповідає",
+      "completed": "Завершено",
+      "rescheduled": "Перенесено",
+      "no_show": "Неявка",
+      "cancelled": "Скасовано"
+    }
+  },
+  "ops": {
+    "eq": "дорівнює",
+    "neq": "не дорівнює",
+    "in": "одне з",
+    "not_in": "жодне з",
+    "lt": "раніше / менше",
+    "lte": "не пізніше / не більше",
+    "gt": "пізніше / більше",
+    "gte": "не раніше / не менше",
+    "contains": "містить",
+    "not_contains": "не містить",
+    "starts_with": "починається з",
+    "not_starts_with": "не починається з",
+    "empty": "порожнє",
+    "not_empty": "заповнене",
+    "between": "між",
+    "includes": "включає",
+    "in_team": "належить команді",
+    "first_in_pipeline": "на першому місці у воронці",
+    "was": "був"
+  },
+  "opsByType": {
+    "date": {
+      "eq": "є",
+      "neq": "не є",
+      "lt": "до",
+      "lte": "точно або до",
+      "gt": "після",
+      "gte": "точно або після"
+    },
+    "start": {
+      "eq": "починається в",
+      "neq": "не починається в"
+    },
+    "end": {
+      "eq": "закінчується в",
+      "neq": "не закінчується в"
+    },
+    "multi": {
+      "eq": "є",
+      "neq": "не є",
+      "contains": "містить",
+      "not_contains": "не містить",
+      "in": "містить що-небудь з",
+      "not_in": "не містить нічого з"
+    },
+    "stageEntered": {
+      "eq": "є",
+      "neq": "не є",
+      "lt": "до",
+      "lte": "точно або до",
+      "gt": "після",
+      "gte": "точно або після"
+    }
+  },
+  "date": {
+    "mode": "Період",
+    "exact": "Точна дата",
+    "any": "Будь-коли",
+    "days": "Кількість днів",
+    "periods": {
+      "today": "сьогодні",
+      "yesterday": "вчора",
+      "tomorrow": "завтра",
+      "this_week": "цей тиждень",
+      "last_week": "минулий тиждень",
+      "next_week": "наступний тиждень",
+      "this_month": "цей місяць",
+      "last_month": "минулий місяць",
+      "next_month": "наступний місяць",
+      "this_quarter": "цей квартал",
+      "last_quarter": "минулий квартал",
+      "next_quarter": "наступний квартал",
+      "this_year": "цей рік",
+      "last_year": "минулий рік",
+      "next_year": "наступний рік",
+      "before_today": "до сьогодні",
+      "today_or_later": "сьогодні або пізніше",
+      "before_tomorrow": "до завтра",
+      "tomorrow_or_later": "завтра або пізніше"
+    },
+    "offsets": {
+      "days_ago_one": "{{count}} день тому",
+      "days_ago_few": "{{count}} дні тому",
+      "days_ago_many": "{{count}} днів тому",
+      "days_ago_other": "{{count}} дня тому",
+      "weeks_ago_one": "{{count}} тиждень тому",
+      "weeks_ago_few": "{{count}} тижні тому",
+      "weeks_ago_many": "{{count}} тижнів тому",
+      "weeks_ago_other": "{{count}} тижня тому",
+      "months_ago_one": "{{count}} місяць тому",
+      "months_ago_few": "{{count}} місяці тому",
+      "months_ago_many": "{{count}} місяців тому",
+      "months_ago_other": "{{count}} місяця тому",
+      "weeks_ahead_one": "через {{count}} тиждень",
+      "weeks_ahead_few": "через {{count}} тижні",
+      "weeks_ahead_many": "через {{count}} тижнів",
+      "weeks_ahead_other": "через {{count}} тижня",
+      "months_ahead_one": "через {{count}} місяць",
+      "months_ahead_few": "через {{count}} місяці",
+      "months_ahead_many": "через {{count}} місяців",
+      "months_ahead_other": "через {{count}} місяця"
+    },
+    "customDaysAgo": "N днів тому",
+    "customDaysAhead": "N днів уперед",
+    "moments": {
+      "now": "зараз",
+      "rotting": "час неактивності"
+    }
+  }
+}

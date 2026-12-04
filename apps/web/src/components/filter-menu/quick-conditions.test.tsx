@@ -1,0 +1,158 @@
+import type { FilterCondition, SavedFilterResponse, SavedFilterVisibility } from '@alpi/shared'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { useState } from 'react'
+import { I18nextProvider } from 'react-i18next'
+import { describe, expect, it, vi } from 'vitest'
+import { createI18n } from '../../i18n/index.ts'
+import { fakeFilter, fakeFilterMenuApi, MENU_TEAM } from './fake-filter-menu-api.ts'
+import type { FilterMenuApi } from './filter-menu-api.ts'
+import { QuickConditions } from './quick-conditions.tsx'
+import { type FilterMenuValue, type FilterSelection, selectionQuery } from './selection.ts'
+
+// Строка «Додати умову» (тикет crm-filters/07, пункт 5): быстрые условия поверх выбора меню
+// через «І»; «Зберегти як фільтр» отправляет весь выбор одним деревом.
+
+const HOT = fakeFilter({
+  name: 'Гарячі ліди',
+  conditions: { or: [{ field: 'status', op: 'eq', value: 'open' }] },
+})
+const AMOUNT: FilterCondition = { field: 'amount', op: 'gt', value: 500 }
+
+function setup(
+  selection: FilterSelection,
+  visibilities: readonly SavedFilterVisibility[] = ['personal', 'team'],
+) {
+  const api = fakeFilterMenuApi([HOT])
+  const values: FilterMenuValue[] = []
+  const onSaved = vi.fn<(filter: SavedFilterResponse) => void>()
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(
+    <I18nextProvider i18n={createI18n('uk')}>
+      <QueryClientProvider client={queryClient}>
+        <Harness
+          api={api}
+          selection={selection}
+          visibilities={visibilities}
+          values={values}
+          onSaved={onSaved}
+        />
+      </QueryClientProvider>
+    </I18nextProvider>,
+  )
+  return { api, values, onSaved }
+}
+
+/** Строка с выбором и быстрыми условиями в состоянии; каждое изменение пишется в `values`. */
+function Harness({
+  api,
+  selection,
+  visibilities,
+  values,
+  onSaved,
+}: {
+  api: FilterMenuApi
+  selection: FilterSelection
+  visibilities: readonly SavedFilterVisibility[]
+  values: FilterMenuValue[]
+  onSaved: (filter: SavedFilterResponse) => void
+}) {
+  const [value, setValue] = useState<FilterMenuValue>({ selection, quick: [] })
+  return (
+    <QuickConditions
+      api={api}
+      projectId="project-1"
+      entity="deals"
+      value={value}
+      onChange={(quick) => {
+        const next = { ...value, quick }
+        values.push(next)
+        setValue(next)
+      }}
+      options={{}}
+      visibilities={visibilities}
+      onSaved={onSaved}
+    />
+  )
+}
+
+const bar = () => screen.getByRole('group', { name: 'Швидкі умови' })
+
+function addAmountCondition() {
+  fireEvent.click(within(bar()).getByRole('button', { name: 'Додати умову' }))
+  const row = bar().querySelector('fieldset.filter-condition') as HTMLElement
+  fireEvent.change(within(row).getByLabelText('Поле'), { target: { value: 'amount' } })
+  fireEvent.change(within(row).getByLabelText('Умова'), { target: { value: 'gt' } })
+  fireEvent.change(within(row).getByLabelText('Значення'), { target: { value: '500' } })
+}
+
+describe('строка «Додати умову»', () => {
+  it('быстрое условие складывается с выбранным фильтром через «І»', async () => {
+    const { values } = setup({ kind: 'filter', id: HOT.id })
+    expect(within(bar()).queryByRole('button', { name: 'Зберегти як фільтр' })).toBeNull()
+    addAmountCondition()
+    const last = values.at(-1)
+    expect(last?.quick).toEqual([AMOUNT])
+    expect(last && selectionQuery(last)).toEqual({ filterId: HOT.id, filter: { and: [AMOUNT] } })
+
+    // Незаполненное условие наружу не уходит.
+    fireEvent.click(within(bar()).getByRole('button', { name: 'Додати умову' }))
+    expect(values.at(-1)?.quick).toEqual([AMOUNT])
+  })
+
+  it('«Зберегти як фільтр» отправляет одно дерево: фильтр и быстрое условие', async () => {
+    const { api, onSaved } = setup({ kind: 'filter', id: HOT.id })
+    addAmountCondition()
+    fireEvent.click(await within(bar()).findByRole('button', { name: 'Зберегти як фільтр' }))
+    const form = await screen.findByRole('form', { name: 'Зберегти фільтр' })
+    const visibility = within(form).getByLabelText('Хто бачить') as HTMLSelectElement
+    expect(Array.from(visibility.options, (o) => o.textContent)).toEqual([
+      'Тільки я',
+      'Моя команда',
+    ])
+    fireEvent.change(within(form).getByLabelText('Назва'), { target: { value: 'Великі гарячі' } })
+    fireEvent.change(visibility, { target: { value: 'team' } })
+    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
+
+    await waitFor(() => expect(onSaved).toHaveBeenCalledOnce())
+    expect(api.calls).toEqual([
+      {
+        method: 'POST',
+        path: '/filters',
+        body: {
+          type: 'deals',
+          name: 'Великі гарячі',
+          visibility: 'team',
+          conditions: { and: [HOT.conditions, AMOUNT] },
+        },
+      },
+    ])
+    expect(onSaved.mock.calls[0]?.[0]).toMatchObject({ name: 'Великі гарячі' })
+  })
+
+  it('команда и быстрое условие — одно дерево с owner in_team', async () => {
+    const { api, onSaved } = setup({ kind: 'team', teamId: MENU_TEAM.id }, ['personal'])
+    addAmountCondition()
+    fireEvent.click(await within(bar()).findByRole('button', { name: 'Зберегти як фільтр' }))
+    const form = await screen.findByRole('form', { name: 'Зберегти фільтр' })
+    fireEvent.change(within(form).getByLabelText('Назва'), { target: { value: 'Франч' } })
+    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
+    await waitFor(() => expect(onSaved).toHaveBeenCalledOnce())
+    expect(api.calls[0]?.body).toEqual({
+      type: 'deals',
+      name: 'Франч',
+      visibility: 'personal',
+      conditions: { and: [{ field: 'owner', op: 'in_team', value: MENU_TEAM.id }, AMOUNT] },
+    })
+  })
+
+  it('без названия не сохраняет', async () => {
+    const { api } = setup({ kind: 'all' })
+    addAmountCondition()
+    fireEvent.click(await within(bar()).findByRole('button', { name: 'Зберегти як фільтр' }))
+    const form = await screen.findByRole('form', { name: 'Зберегти фільтр' })
+    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
+    expect(await within(form).findByText('Вкажіть назву фільтра.')).toBeTruthy()
+    expect(api.calls).toEqual([])
+  })
+})

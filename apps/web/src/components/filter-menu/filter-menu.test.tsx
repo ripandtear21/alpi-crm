@@ -1,0 +1,326 @@
+import type { SavedFilterResponse, SavedFilterType } from '@alpi/shared'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { useState } from 'react'
+import { I18nextProvider } from 'react-i18next'
+import { describe, expect, it, vi } from 'vitest'
+import { createI18n } from '../../i18n/index.ts'
+import {
+  type FakeFilterMenuApi,
+  fakeFilter,
+  fakeFilterMenuApi,
+  MENU_COLLEAGUE,
+  MENU_OWNERS,
+  MENU_TEAM,
+} from './fake-filter-menu-api.ts'
+import { FilterMenu } from './filter-menu.tsx'
+import type { OwnerDirectory } from './filter-menu-api.ts'
+import type { FilterSelection } from './selection.ts'
+
+// Меню «Фільтр» (тикет crm-filters/07): поиск, «Обране», «Власники», «Фільтри», звёздочка,
+// булавка, один выбор и клавиатура. Подставной API в памяти; имена вымышленные.
+
+const LOST = fakeFilter({
+  name: 'Усі програні',
+  builtin: 'lost',
+  visibility: 'project',
+  ownerId: null,
+  canEdit: false,
+})
+const HOT = fakeFilter({ name: 'Гарячі ліди', visibility: 'team' })
+const BIG = fakeFilter({ name: 'Великі угоди', visibility: 'project', unavailableConditions: 1 })
+
+function setup({
+  filters = [HOT, BIG, LOST],
+  type = 'deals',
+  owners = MENU_OWNERS,
+  initial = { kind: 'all' },
+}: {
+  filters?: SavedFilterResponse[]
+  type?: SavedFilterType
+  owners?: OwnerDirectory | undefined
+  initial?: FilterSelection
+} = {}) {
+  const api: FakeFilterMenuApi = fakeFilterMenuApi(filters)
+  const selections: FilterSelection[] = []
+  const onCreate = vi.fn()
+  const onEdit = vi.fn()
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(
+    <I18nextProvider i18n={createI18n('uk')}>
+      <QueryClientProvider client={queryClient}>
+        <Harness
+          api={api}
+          type={type}
+          owners={owners}
+          initial={initial}
+          selections={selections}
+          onCreate={onCreate}
+          onEdit={onEdit}
+        />
+      </QueryClientProvider>
+    </I18nextProvider>,
+  )
+  return { api, selections, onCreate, onEdit, user: userEvent.setup() }
+}
+
+/** Меню с выбором в состоянии, как у экрана; каждый выбор пишется в `selections`. */
+function Harness({
+  api,
+  type,
+  owners,
+  initial,
+  selections,
+  onCreate,
+  onEdit,
+}: {
+  api: FakeFilterMenuApi
+  type: SavedFilterType
+  owners: OwnerDirectory | undefined
+  initial: FilterSelection
+  selections: FilterSelection[]
+  onCreate: () => void
+  onEdit: (filter: SavedFilterResponse) => void
+}) {
+  const [selection, setSelection] = useState<FilterSelection>(initial)
+  return (
+    <FilterMenu
+      api={api}
+      projectId="project-1"
+      type={type}
+      selection={selection}
+      onSelect={(next) => {
+        selections.push(next)
+        setSelection(next)
+      }}
+      {...(owners ? { owners } : {})}
+      onCreate={onCreate}
+      onEdit={onEdit}
+    />
+  )
+}
+
+const trigger = (name = 'Усі угоди') => screen.getByRole('button', { name: `Фільтр: ${name}` })
+const popup = () => screen.getByRole('dialog', { name: 'Фільтр' })
+const row = (name: string) => within(popup()).findByRole('menuitemradio', { name })
+const rowNames = () =>
+  within(popup())
+    .queryAllByRole('menuitemradio')
+    .map((item) => item.textContent?.trim())
+
+async function openTab(user: ReturnType<typeof userEvent.setup>, tab: string) {
+  await user.click(within(popup()).getByRole('tab', { name: tab }))
+}
+
+describe('меню «Фільтр»', () => {
+  it('кнопка показывает выбор; «Фільтри» — встроенные, затем по алфавиту, со значками', async () => {
+    const { user, onEdit } = setup()
+    await user.click(trigger())
+    await openTab(user, 'Фільтри')
+    await row('Усі програні')
+    expect(rowNames()).toEqual(['Усі програні', 'Великі угоди', 'Гарячі ліди'])
+
+    const builtin = within(popup()).getByRole('group', { name: 'Усі програні' })
+    expect(within(builtin).getByText('Вбудований')).toBeTruthy()
+    // Встроенный не меняется: вместо карандаша — просмотр.
+    expect(within(builtin).queryByRole('menuitem', { name: 'Змінити «Усі програні»' })).toBeNull()
+    expect(
+      within(builtin).getByRole('menuitem', { name: 'Переглянути «Усі програні»' }),
+    ).toBeTruthy()
+
+    const big = within(popup()).getByRole('group', { name: 'Великі угоди' })
+    expect(within(big).getByText('Увесь проєкт')).toBeTruthy()
+    expect(within(big).getByText('умова недоступна')).toBeTruthy()
+
+    await user.click(within(popup()).getByRole('menuitem', { name: 'Змінити «Гарячі ліди»' }))
+    expect(onEdit).toHaveBeenCalledWith(expect.objectContaining({ id: HOT.id }))
+  })
+
+  it('поиск находит фильтр, человека и команду по части названия', async () => {
+    const { user } = setup()
+    await user.click(trigger())
+    const search = within(popup()).getByRole('searchbox', {
+      name: 'Пошук фільтрів, людей і команд',
+    })
+
+    await user.type(search, 'гаряч')
+    expect(await row('Гарячі ліди')).toBeTruthy()
+    expect(rowNames()).toEqual(['Гарячі ліди'])
+
+    await user.clear(search)
+    await user.type(search, 'тестов')
+    expect(await row(MENU_COLLEAGUE.name)).toBeTruthy()
+    expect(rowNames()).toEqual([MENU_COLLEAGUE.name])
+
+    await user.clear(search)
+    await user.type(search, 'фран')
+    expect(await row(MENU_TEAM.name)).toBeTruthy()
+    expect(rowNames()).toEqual([MENU_TEAM.name])
+
+    await user.clear(search)
+    await user.type(search, 'нічого такого')
+    expect(await within(popup()).findByText('Нічого не знайдено.')).toBeTruthy()
+  })
+
+  it('звёздочка переносит фильтр и команду во «Обране» и обратно', async () => {
+    const { user, api } = setup()
+    await user.click(trigger())
+    await openTab(user, 'Обране')
+    expect(
+      await within(popup()).findByText(
+        "Позначте зірочкою фільтр, людину або команду — вони з'являться тут.",
+      ),
+    ).toBeTruthy()
+
+    await openTab(user, 'Фільтри')
+    const star = await within(popup()).findByRole('menuitemcheckbox', {
+      name: 'Додати «Гарячі ліди» до обраного',
+    })
+    expect(star.getAttribute('aria-checked')).toBe('false')
+    await user.click(star)
+    await openTab(user, 'Власники')
+    await user.click(
+      await within(popup()).findByRole('menuitemcheckbox', { name: 'Додати «Франч» до обраного' }),
+    )
+    expect(api.calls).toEqual([
+      { method: 'PUT', path: `/filters/${HOT.id}/favorite` },
+      { method: 'PUT', path: `/filter-favorites/teams/${MENU_TEAM.id}` },
+    ])
+
+    await openTab(user, 'Обране')
+    await waitFor(() => expect(rowNames()).toEqual(['Гарячі ліди', 'Франч']))
+
+    await user.click(
+      within(popup()).getByRole('menuitemcheckbox', { name: 'Прибрати «Гарячі ліди» з обраного' }),
+    )
+    expect(api.calls.at(-1)).toEqual({ method: 'DELETE', path: `/filters/${HOT.id}/favorite` })
+    await waitFor(() => expect(rowNames()).toEqual(['Франч']))
+  })
+
+  it('булавка закрепляет и открепляет фильтр', async () => {
+    const { user, api } = setup()
+    await user.click(trigger())
+    await openTab(user, 'Фільтри')
+    await user.click(
+      await within(popup()).findByRole('menuitemcheckbox', { name: 'Закріпити «Великі угоди»' }),
+    )
+    expect(api.calls).toEqual([{ method: 'PUT', path: `/filters/${BIG.id}/pin` }])
+    expect(api.pinIds).toEqual([BIG.id])
+    const unpin = await within(popup()).findByRole('menuitemcheckbox', {
+      name: 'Відкріпити «Великі угоди»',
+    })
+    expect(unpin.getAttribute('aria-checked')).toBe('true')
+    await user.click(unpin)
+    expect(api.calls.at(-1)).toEqual({ method: 'DELETE', path: `/filters/${BIG.id}/pin` })
+    expect(api.pinIds).toEqual([])
+  })
+
+  it('выбор владельца снимает выбранный фильтр, выбор фильтра — владельца', async () => {
+    const { user, selections } = setup()
+    await user.click(trigger())
+    await openTab(user, 'Фільтри')
+    await user.click(await row('Гарячі ліди'))
+    expect(selections.at(-1)).toEqual({ kind: 'filter', id: HOT.id })
+    expect(screen.queryByRole('dialog', { name: 'Фільтр' })).toBeNull()
+
+    await user.click(trigger('Гарячі ліди'))
+    await openTab(user, 'Власники')
+    expect(rowNames()).toEqual(['Усі', 'Я', 'Франч', 'Alpi', 'Власник', 'Остап Тестовий'])
+    await user.click(await row('Франч'))
+    expect(selections.at(-1)).toEqual({ kind: 'team', teamId: MENU_TEAM.id })
+
+    await user.click(trigger('Франч'))
+    await openTab(user, 'Фільтри')
+    expect((await row('Гарячі ліди')).getAttribute('aria-checked')).toBe('false')
+    await openTab(user, 'Власники')
+    expect((await row('Франч')).getAttribute('aria-checked')).toBe('true')
+    await user.click(await row('Я'))
+    expect(selections.at(-1)).toEqual({ kind: 'owner', userId: 'me' })
+    expect(trigger('Я')).toBeTruthy()
+
+    await user.click(trigger('Я'))
+    await openTab(user, 'Власники')
+    await user.click(await row('Усі'))
+    expect(selections.at(-1)).toEqual({ kind: 'all' })
+    expect(trigger()).toBeTruthy()
+  })
+
+  it('контакты: без вкладки «Власники», кнопка — «Усі контакти»', async () => {
+    const contactsFilter = fakeFilter({ name: 'Київ', type: 'contacts' })
+    const { user } = setup({ filters: [contactsFilter, HOT], type: 'contacts', owners: undefined })
+    await user.click(trigger('Усі контакти'))
+    const tabs = within(popup())
+      .getAllByRole('tab')
+      .map((tab) => tab.textContent)
+    expect(tabs).toEqual(['Обране', 'Фільтри'])
+    await openTab(user, 'Фільтри')
+    await row('Київ')
+    expect(rowNames()).toEqual(['Київ'])
+  })
+
+  it('«+ Новий фільтр» открывает редактор', async () => {
+    const { user, onCreate } = setup()
+    await user.click(trigger())
+    await user.click(within(popup()).getByRole('button', { name: '+ Новий фільтр' }))
+    expect(onCreate).toHaveBeenCalledOnce()
+  })
+
+  it('клавиатура: открыть, стрелки по строкам и действиям, Enter выбирает, Esc закрывает', async () => {
+    const { user, selections } = setup()
+    const button = trigger()
+    expect(button.getAttribute('aria-haspopup')).toBe('dialog')
+    button.focus()
+    await user.keyboard('{ArrowDown}')
+    expect(button.getAttribute('aria-expanded')).toBe('true')
+    const search = within(popup()).getByRole('searchbox')
+    expect(document.activeElement).toBe(search)
+
+    // Tab — на выбранную вкладку; стрелки переключают вкладки.
+    await user.tab()
+    expect(document.activeElement).toBe(within(popup()).getByRole('tab', { selected: true }))
+    await user.keyboard('{ArrowRight}')
+    expect(document.activeElement).toBe(within(popup()).getByRole('tab', { name: 'Фільтри' }))
+    await row('Усі програні')
+
+    // Из поиска стрелка вниз — на первую строку списка, дальше — по строкам.
+    search.focus()
+    await user.keyboard('{ArrowDown}')
+    expect(document.activeElement).toBe(await row('Усі програні'))
+    await user.keyboard('{ArrowDown}')
+    expect(document.activeElement).toBe(await row('Великі угоди'))
+    // Вправо — по действиям строки: звёздочка, булавка, карандаш.
+    await user.keyboard('{ArrowRight}')
+    expect(document.activeElement).toBe(
+      within(popup()).getByRole('menuitemcheckbox', { name: 'Додати «Великі угоди» до обраного' }),
+    )
+    await user.keyboard('{ArrowLeft}')
+    expect(document.activeElement).toBe(await row('Великі угоди'))
+    await user.keyboard('{End}')
+    expect(document.activeElement).toBe(await row('Гарячі ліди'))
+    await user.keyboard('{Enter}')
+    expect(selections.at(-1)).toEqual({ kind: 'filter', id: HOT.id })
+    expect(screen.queryByRole('dialog', { name: 'Фільтр' })).toBeNull()
+    expect(document.activeElement).toBe(trigger('Гарячі ліди'))
+
+    await user.keyboard('{Enter}')
+    expect(popup()).toBeTruthy()
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog', { name: 'Фільтр' })).toBeNull()
+    expect(document.activeElement).toBe(trigger('Гарячі ліди'))
+  })
+
+  it('ошибка звёздочки — сообщение, список прежний', async () => {
+    const { user, api } = setup()
+    await user.click(trigger())
+    await openTab(user, 'Фільтри')
+    api.failNext('FILTER_NOT_FOUND')
+    await user.click(
+      await within(popup()).findByRole('menuitemcheckbox', {
+        name: 'Додати «Гарячі ліди» до обраного',
+      }),
+    )
+    expect(await within(popup()).findByText('Не вдалося зберегти зміну.')).toBeTruthy()
+    expect(api.favoriteRefs).toEqual([])
+  })
+})
