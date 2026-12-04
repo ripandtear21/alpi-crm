@@ -17,7 +17,11 @@
 // ходит, `--reset` удаляет только строки 'seed' (seed/rates.ts). Задачи эпика crm-tasks (тикет
 // crm-tasks/12): у сделок, контактов и организаций, выполненные с результатом, у
 // seed.manager02@example.com — задача через 20 минут и неделя календаря; прямой вставкой без
-// событий (seed/tasks-store.ts), `--reset` удаляет только задачи seed.
+// событий (seed/tasks-store.ts), `--reset` удаляет только задачи seed. Фильтры эпика
+// crm-filters (тикет crm-filters/10): фильтры сделок всех видимостей, фильтр тестового ключа
+// API, фильтры задач, «Обране», закреплённые и сроки неактивности этапов с застоявшимися
+// сделками (seed/filters-store.ts); `--reset` удаляет только созданное seed — стартовые фильтры
+// проекта и созданное людьми остаются.
 // На проде не запускается: NODE_ENV=production — отказ; нелокальная база — только с
 // --allow-remote.
 import { realpathSync } from 'node:fs'
@@ -33,6 +37,7 @@ import { WEBHOOK_FANOUT_QUEUE } from '../events/queue.ts'
 import { startEventQueue } from '../jobs/jobs.ts'
 import { todayIn } from '../rates/dates.ts'
 import { drainSeedJobs } from '../seed/drain.ts'
+import { writeFilters } from '../seed/filters-store.ts'
 import { SEED_API_KEY_NAME } from '../seed/history-plan.ts'
 import { writeHistory } from '../seed/history-store.ts'
 import { writeIntake } from '../seed/intake-store.ts'
@@ -224,7 +229,7 @@ export async function runSeed(deps: SeedDeps, args: string[]): Promise<number> {
     const d = projects.deleted
     out.log(`Удалено тестовых курсов НБУ: ${rates}`)
     out.log(
-      `Удалено: задач ${d.tasks}, сделок ${d.deals}, контактов ${d.contacts}, организаций ${d.organizations}, товаров ${d.products}, пользователей ${users.deleted.length}`,
+      `Удалено: фильтров ${d.filters}, задач ${d.tasks}, сделок ${d.deals}, контактов ${d.contacts}, организаций ${d.organizations}, товаров ${d.products}, пользователей ${users.deleted.length}`,
     )
     const k = projects.kept
     if (k.deal + k.contact + k.organization + k.product > 0) {
@@ -330,6 +335,13 @@ export async function runSeed(deps: SeedDeps, args: string[]): Promise<number> {
       const tasks = await writeTasks(deps.serviceDb, project, users.ids)
       out.log(
         `«${project.name}»: создано задач ${tasks.open + tasks.done} (невыполненных ${tasks.open}, выполненных ${tasks.done})`,
+      )
+      const filters = await writeFilters(deps.serviceDb, project, users.ids)
+      out.log(
+        `«${project.name}»: создано фильтров ${filters.filters}, «Обране» ${filters.favorites}, закреплённых ${filters.pins}, сроков неактивности этапов ${filters.rotting}` +
+          (filters.skipped > 0
+            ? `; пропущено ${filters.skipped} (нет этапа, команды, автора или ключа API)`
+            : ''),
       )
     }
     // До остановки очереди событий: рассылка ставит через неё доставки адресам проекта.

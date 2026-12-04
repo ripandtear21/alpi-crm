@@ -1,7 +1,8 @@
 # Правдоподобные фильтры, «Обране», закреплённые и застоявшиеся сделки в pnpm seed
 
 Type: task
-Status: open
+Status: claimed 2026-12-04T17:07Z
+Branch: crm-filters/10
 Blocked by: 01, 03, 06, 14, 15, 16, 17
 Source: .scratch/crm-filters/spec.md («Seed»); .scratch/crm-build/map.md (Notes: в каждом эпике — заполнение локальной базы правдоподобными данными); .scratch/crm-tasks/issues/12-seed-tasks.md (образец); ответы владельца на вопросы спецификации 2026-12-03 (2 — срок неактивности этапа, 5 — закреплённые, 6 — фильтры задач)
 
@@ -24,8 +25,14 @@ Source: .scratch/crm-filters/spec.md («Seed»); .scratch/crm-build/map.md (Note
 ## Done when
 
 - [ ] Тест seed: в проекте seed есть фильтры сделок всех трёх видимостей, фильтр ключа и фильтры задач; каждый проходит `parseFilter`; каждый фильтр проекта отдаёт хотя бы одну сделку (задачу) на данных seed; «Застояні» не пуст.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/seed/filters-store.test.ts` exit 0 · mac - · 95eb237bae8a6e38fb359579a7e2d70a1e02e226
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/seed/filters-store.test.ts apps/api/src/cli/seed.test.ts apps/api/src/seed/tasks-store.test.ts` exit 0 · mac - · 2862c238eab0d378c437ae682ec8aed9b261db1e
 - [ ] Тест `--reset`: фильтры, «Обране», закреплённые и сроки неактивности seed удалены, стартовые и созданные людьми остались.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/seed/filters-store.test.ts` exit 0 · mac - · 95eb237bae8a6e38fb359579a7e2d70a1e02e226
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/seed/filters-store.test.ts apps/api/src/cli/seed.test.ts apps/api/src/seed/tasks-store.test.ts` exit 0 · mac - · 2862c238eab0d378c437ae682ec8aed9b261db1e
 - [ ] Тест: повторный `pnpm seed` не дублирует фильтры.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/seed/filters-store.test.ts` exit 0 · mac - · 95eb237bae8a6e38fb359579a7e2d70a1e02e226
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/seed/filters-store.test.ts apps/api/src/cli/seed.test.ts apps/api/src/seed/tasks-store.test.ts` exit 0 · mac - · 2862c238eab0d378c437ae682ec8aed9b261db1e
 - [ ] `pnpm verify` зелёный.
 
 ## Результат
