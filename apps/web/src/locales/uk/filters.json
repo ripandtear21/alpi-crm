@@ -95,6 +95,7 @@
   "groups": {
     "deal": "Угода",
     "contact": "Контакт",
+    "person": "Людина",
     "organization": "Організація",
     "product": "Товар",
     "task": "Задача",
@@ -138,7 +139,8 @@
       "possibleDuplicate": "Можливий дубль",
       "createdBy": "Хто створив",
       "createdAt": "Створено",
-      "updatedAt": "Змінено"
+      "updatedAt": "Змінено",
+      "product": "Товар"
     },
     "organizations": {
       "name": "Назва",
@@ -146,7 +148,8 @@
       "website": "Сайт",
       "createdBy": "Хто створив",
       "createdAt": "Створено",
-      "updatedAt": "Змінено"
+      "updatedAt": "Змінено",
+      "product": "Товар"
     },
     "task": {
       "type": "Тип задачі",

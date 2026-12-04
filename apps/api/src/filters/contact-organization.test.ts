@@ -417,6 +417,56 @@ describe('условия по связанным записям контакто
     })
   })
 
+  describe('удалённые и слитые записи не считаются', () => {
+    it('у организации — удалённый и слитый человек, удалённая задача', async () => {
+      const withDeleted = await organization('Удалена людина')
+      const withMerged = await organization('Злита людина')
+      const withDeletedTask = await organization('Удалена задача')
+      const alive = await organization('Жива людина')
+      const deleted = await contact({ organization: withDeleted, language: 'uk' })
+      await h.owner
+        .updateTable('contact')
+        .set({ deleted_at: '2026-12-02T10:00:00Z' })
+        .where('id', '=', deleted)
+        .execute()
+      const merged = await contact({ organization: withMerged, language: 'uk' })
+      await h.owner
+        .updateTable('contact')
+        .set({ merged_into_id: await contact(), merged_at: '2026-12-02T10:00:00Z' })
+        .where('id', '=', merged)
+        .execute()
+      await contact({ organization: alive, language: 'uk' })
+      await task({
+        organization: withDeletedTask,
+        doneAt: '2026-12-05T10:00:00Z',
+        deleted: true,
+      })
+      const all = [withDeleted, withMerged, withDeletedTask, alive]
+      expect(await matching('organizations', all, one('contact.language', 'eq', 'uk'))).toEqual([
+        alive,
+      ])
+      expect(await matching('organizations', all, one('task.done', 'eq', true))).toEqual([])
+    })
+
+    it('у контакта — слитая сделка', async () => {
+      const onMerged = await contact()
+      const onLive = await contact()
+      const mergedDeal = await deal({ contact: onMerged, stage: offer })
+      await h.owner
+        .updateTable('deal')
+        .set({
+          merged_into_id: await deal({ contact: await contact(), stage: newLead }),
+          merged_at: '2026-12-02T10:00:00Z',
+        })
+        .where('id', '=', mergedDeal)
+        .execute()
+      await deal({ contact: onLive, stage: offer })
+      expect(
+        await matching('contacts', [onMerged, onLive], one('deal.stage', 'eq', offer)),
+      ).toEqual([onLive])
+    })
+  })
+
   describe('охват сделок и задач смотрящего', () => {
     it('менеджер с охватом сделок «свои» и «Угода: сума більше 1000» получает контакты своих сделок; чужая сделка — по-прежнему 404; удалённая сделка контакт не добавляет', async () => {
       // Роль: сделки — свои, контакты — все (чтобы видеть и контакты чужих сделок).
@@ -500,6 +550,30 @@ describe('условия по связанным записям контакто
       )
       // Администратор (охват задач «все») её видит.
       expect(await matching('contacts', all, one('task.doneAt', 'empty'))).toEqual([onOwn])
+    })
+
+    it('товар сделки вне охвата сделок «свои» не считается', async () => {
+      const viewer = {
+        actorId: manager.id,
+        tasks: role('manager', manager.id, (p) => {
+          p.scopes.deals.read = 'own'
+          p.scopes.contacts.read = 'all'
+        }),
+      }
+      const onForeign = await contact()
+      const onOwn = await contact()
+      await line(await deal({ contact: onForeign, owner: admin.id }), start)
+      await line(await deal({ contact: onOwn, owner: manager.id }), start)
+      const all = [onForeign, onOwn]
+      expect(await matching('contacts', all, one('product', 'eq', start), viewer)).toEqual([onOwn])
+      expect(await matching('contacts', all, one('product.name', 'eq', 'START'), viewer)).toEqual([
+        onOwn,
+      ])
+      // Чужая сделка — как её нет: «без товарів».
+      expect(await matching('contacts', all, one('product', 'empty'), viewer)).toEqual([onForeign])
+      expect(await matching('contacts', all, one('product', 'eq', start))).toEqual(
+        sorted(onForeign, onOwn),
+      )
     })
 
     it('без права смотреть сделки условия deal.* и product ничего не находят', async () => {
@@ -624,13 +698,19 @@ describe('условия по связанным записям контакто
     it('условия по связанным записям не видят строк другого проекта', async () => {
       const contactA = await contact()
       const orgA = await organization('Ізоляція А')
-      await deal({ contact: contactA, organization: orgA, title: 'Угода проекту' })
+      await line(
+        await deal({ contact: contactA, organization: orgA, title: 'Угода проекту' }),
+        start,
+      )
       await task({ type: callBack, contacts: [contactA], organization: orgA })
+      await contact({ organization: orgA, language: 'uk' })
       const pipelineB = await pipelineOf(projectB, 'cob')
       const stageB = await stageOf(projectB, pipelineB, 'Етап Б', 1)
       const orgB = await organization('Ізоляція Б', projectB)
       const contactB = await contact({ projectId: projectB })
-      await h.owner
+      await contact({ projectId: projectB, organization: orgB, language: 'uk' })
+      const startB = await productOf(projectB, 'START')
+      const dealB = await h.owner
         .insertInto('deal')
         .values({
           project_id: projectB,
@@ -643,7 +723,9 @@ describe('условия по связанным записям контакто
           primary_contact_id: contactB,
           organization_id: orgB,
         })
-        .execute()
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      await line(dealB.id, startB, projectB)
       const typeB = await typeOf(projectB, 'Передзвонити')
       await task({ projectId: projectB, type: typeB, contacts: [contactB], organization: orgB })
       const byTitle = one('deal.title', 'contains', 'Угода проекту')
@@ -666,6 +748,18 @@ describe('условия по связанным записям контакто
           projectB,
         ),
       ).toEqual([])
+      // Товар и люди — тоже только своего проекта; товар A в контексте B не находит ничего.
+      const byProduct = one('product.name', 'eq', 'START')
+      expect(await matching('contacts', contacts, byProduct)).toEqual([contactA])
+      expect(await matching('contacts', contacts, byProduct, undefined, projectB)).toEqual([
+        contactB,
+      ])
+      expect(
+        await matching('contacts', contacts, one('product', 'eq', start), undefined, projectB),
+      ).toEqual([])
+      const byPerson = one('contact.language', 'eq', 'uk')
+      expect(await matching('organizations', orgs, byPerson)).toEqual([orgA])
+      expect(await matching('organizations', orgs, byPerson, undefined, projectB)).toEqual([orgB])
     })
   })
 })

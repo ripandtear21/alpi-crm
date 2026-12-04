@@ -18,6 +18,7 @@
 // полей Pipedrive есть имена сотрудников.
 
 import {
+  CUSTOM_FIELD_VIAS,
   type CustomFilterField,
   type FilterEntity,
   type FilterGroup,
@@ -29,7 +30,6 @@ import {
 } from '@alpi/shared'
 import {
   BOOLEAN_LABELS,
-  DEAL_RELATED_PREFIX,
   normalizeName,
   OWN_OBJECT,
   PD_CUSTOM_FIELD_CODES,
@@ -39,6 +39,7 @@ import {
   PD_SYSTEM_FIELDS,
   PD_VISIBILITY,
   type PdOperator,
+  RELATED_PREFIX,
   readPdRelative,
   type SystemTarget,
 } from './codes.ts'
@@ -256,12 +257,17 @@ class Mapper {
     this.entity = entity
   }
 
-  /** Каталог пользовательских полей для parseFilter: у сделок — и поля контакта, организации. */
+  /**
+   * Каталог пользовательских полей для parseFilter: свои и связанных записей (CUSTOM_FIELD_VIAS:
+   * у сделок — контакта и организации, у контактов — организации и сделок, у организаций —
+   * людей и сделок).
+   */
   catalog(): CustomFilterField[] {
     const own = OWN_ENTITY[this.entity]
+    const vias: readonly string[] = CUSTOM_FIELD_VIAS[this.entity]
     return this.target.customFields.flatMap((f): CustomFilterField[] => {
       if (f.entity === own) return [{ id: f.id, code: f.code, type: f.type }]
-      if (this.entity === 'deals' && f.entity !== 'deal') {
+      if (vias.includes(f.entity)) {
         return [{ id: f.id, code: f.code, type: f.type, via: f.entity }]
       }
       return []
@@ -362,13 +368,11 @@ class Mapper {
         `условия по «${clip(String(condition.object))}» не переносятся`,
       )
     }
-    const own = OWN_OBJECT[this.entity]
-    const prefix =
-      object === own ? '' : this.entity === 'deals' ? DEAL_RELATED_PREFIX[object] : undefined
+    const prefix = object === OWN_OBJECT[this.entity] ? '' : RELATED_PREFIX[this.entity][object]
     if (prefix === undefined) {
       return this.problem(
         'no_field',
-        `условия по связанным записям (${object}) в фильтре ${this.entity} — тикет 22`,
+        `условия по связанным записям (${object}) в фильтре ${this.entity} не переносятся`,
       )
     }
     const field = this.field(object, condition.field_id)
@@ -406,6 +410,9 @@ class Mapper {
       if ('notInCrm' in system) {
         return this.problem('not_in_crm', `поле ${label}: ${system.notInCrm} — нет в CRM`)
       }
+      // Товар — связь со строками товаров (`product`) и у сделки, и у строки товара, и в
+      // фильтрах контактов и организаций (товары их сделок), без префикса.
+      if (system.kind === 'product') return { system, field: system.field }
       return { system, field: `${prefix}${system.field}` }
     }
     const name = normalizeName(field.name)
@@ -421,7 +428,7 @@ class Mapper {
         `пользовательское поле ${label} (${code}) не заведено в проекте`,
       )
     }
-    const via = this.entity === 'deals' && entity !== 'deal' ? `${entity}.` : ''
+    const via = entity === OWN_ENTITY[this.entity] ? '' : `${entity}.`
     return { custom, field: `${via}custom.${custom.id}` }
   }
 

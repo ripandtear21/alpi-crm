@@ -147,9 +147,78 @@ const RELATED_ROWS: Record<Related, RawBuilder<unknown>> = {
  */
 const EMPTY_WITHOUT_ROWS: ReadonlySet<Related> = new Set(['registration', 'organization'])
 
-/** «Есть строка связанной записи `via`, для которой верно `condition`». */
-function relatedExists(via: Related, condition: RawBuilder<SqlBool>): RawBuilder<SqlBool> {
-  return sql<SqlBool>`exists (select 1 ${RELATED_ROWS[via]} and ${condition})`
+// ---- Задачи и товары контакта и организации (тикет crm-filters/22) ----------------------------
+//
+// Те же поля `task.*` и `product.*` (FIELD_SQL ниже, алиасы t, dp, pr), но строки — задачи
+// контакта (`task_contact`) или организации (`task.organization_id`) и строки товаров сделок, где
+// контакт основной (или сделок организации). В отличие от фильтра сделок, задачи — только в
+// охвате чтения задач того, кто смотрит, а строки товаров — только сделок в охвате чтения сделок
+// (и с правом смотреть сделки): условие по контакту не должно раскрывать чужую задачу или сделку
+// (ADR 0007, дополнение тикета 22). Удалённые задачи и сделки, слитые сделки не считаются.
+
+/** Строки товаров не удалённых и не слитых сделок `link` в охвате сделок того, кто смотрит. */
+function productRowsOf(link: RawBuilder<SqlBool>, viewer: FilterViewer): RawBuilder<unknown> {
+  return sql`from deal
+    join deal_product dp on dp.project_id = deal.project_id and dp.deal_id = deal.id
+    join product pr on pr.project_id = dp.project_id and pr.id = dp.product_id
+    where ${link} and deal.deleted_at is null and deal.merged_into_id is null
+      and ${dealScopeSql(viewer)}`
+}
+
+/** Строки задач и товаров строки списка контактов и организаций: `from … where …`. */
+const LIST_RELATED_ROWS: Record<
+  'contacts' | 'organizations',
+  Partial<Record<Related, (viewer: FilterViewer) => RawBuilder<unknown>>>
+> = {
+  contacts: {
+    task: (viewer) => sql`from task_contact tc
+      join task t on t.project_id = tc.project_id and t.id = tc.task_id
+      where tc.project_id = contact.project_id and tc.contact_id = contact.id
+        and t.deleted_at is null and ${taskScopeSql(viewer)}`,
+    product: (viewer) =>
+      productRowsOf(
+        sql<SqlBool>`deal.project_id = contact.project_id and deal.primary_contact_id = contact.id`,
+        viewer,
+      ),
+  },
+  organizations: {
+    task: (viewer) => sql`from task t
+      where t.project_id = organization.project_id and t.organization_id = organization.id
+        and t.deleted_at is null and ${taskScopeSql(viewer)}`,
+    product: (viewer) =>
+      productRowsOf(
+        sql<SqlBool>`deal.project_id = organization.project_id and deal.organization_id = organization.id`,
+        viewer,
+      ),
+  },
+}
+
+/** Строки связанной записи `via` строки списка `entity`: `from … where …`. */
+function relatedRows(entity: ConditionEntity, via: Related, viewer: FilterViewer) {
+  if (entity === 'deals') return RELATED_ROWS[via]
+  const rows = entity === 'tasks' ? undefined : LIST_RELATED_ROWS[entity][via]
+  // FIELD_SQL описывает поля `via` только у сущностей, где эти строки есть.
+  if (!rows) throw new Error(`связанная запись ${via} у фильтра ${entity}`)
+  return rows(viewer)
+}
+
+/** «Есть строка связанной записи `via` строки `entity`, для которой верно `condition`». */
+function relatedExists(
+  entity: ConditionEntity,
+  via: Related,
+  condition: RawBuilder<SqlBool>,
+  viewer: FilterViewer,
+): RawBuilder<SqlBool> {
+  return sql<SqlBool>`exists (select 1 ${relatedRows(entity, via, viewer)} and ${condition})`
+}
+
+/**
+ * «Порожньо» у поля связанной записи `via` — ни у одной записи нет значения (и записей нет): у
+ * регистраций и организации сделки (тикет 16) и у всех записей контакта и организации (тикет
+ * 22). У задач и строк товаров сделки — «есть запись с пустым значением» (тикет 03).
+ */
+function emptyWithoutRows(entity: ConditionEntity, via: Related): boolean {
+  return entity === 'contacts' || entity === 'organizations' || EMPTY_WITHOUT_ROWS.has(via)
 }
 
 /**
@@ -183,17 +252,23 @@ function taskMoment(part: 'start' | 'end', alias: 't' | 'task' = 't') {
 const taskCount = (and: RawBuilder<unknown>) => sql`(select count(*) ${RELATED_ROWS.task} ${and})`
 
 /**
- * Товар сделки (`product`) — связь со строками товаров: «є» / «є серед» — есть строка с одним из
- * товаров, «не є» / «немає серед» — ни одной такой строки (и сделки без товаров), «порожньо» —
- * без товаров.
+ * Товар (`product`) — связь со строками товаров сделки (у контакта и организации — их сделок):
+ * «є» / «є серед» — есть строка с одним из товаров, «не є» / «немає серед» — ни одной такой
+ * строки (и без товаров), «порожньо» — без товаров.
  */
-function productCondition(condition: FilterCondition): RawBuilder<SqlBool> {
+function productCondition(
+  entity: ConditionEntity,
+  condition: FilterCondition,
+  viewer: FilterViewer,
+): RawBuilder<SqlBool> {
   const listed = Array.isArray(condition.value) ? condition.value : [condition.value]
   const anyOf = relatedExists(
+    entity,
     'product',
     sql<SqlBool>`dp.product_id = any(${CAST_ARRAY.uuid(listed)})`,
+    viewer,
   )
-  const anyLine = relatedExists('product', sql<SqlBool>`true`)
+  const anyLine = relatedExists(entity, 'product', sql<SqlBool>`true`, viewer)
   switch (condition.op) {
     case 'eq':
     case 'in':
@@ -276,6 +351,32 @@ function stageEnteredCondition(
   return dateCondition('deals', last, condition.op, at, viewer)
 }
 
+/** Поля задачи `task.*` (строка t): у сделок, контактов и организаций — свои строки задач. */
+const TASK_LINK_SQL: Record<string, FieldSql> = {
+  'task.type': { column: ref('t.type_id'), cast: 'uuid', via: 'task' },
+  'task.subject': { column: ref('t.subject'), cast: 'text', via: 'task', inTaskScope: true },
+  'task.owner': { column: ref('t.owner_id'), cast: 'text', user: true, via: 'task' },
+  'task.startDate': { computed: taskMoment('start'), cast: 'timestamptz', via: 'task' },
+  'task.endDate': { computed: taskMoment('end'), cast: 'timestamptz', via: 'task' },
+  'task.priority': { column: ref('t.priority'), cast: 'text', via: 'task' },
+  'task.done': { truthy: sql<SqlBool>`(t.done_at is not null)`, via: 'task' },
+  'task.doneAt': { column: ref('t.done_at'), cast: 'timestamptz', via: 'task' },
+  'task.result': { column: ref('t.result'), cast: 'text', via: 'task', inTaskScope: true },
+  'task.createdBy': { column: ref('t.created_by'), cast: 'text', user: true, via: 'task' },
+  'task.createdAt': { column: ref('t.created_at'), cast: 'timestamptz', via: 'task' },
+}
+
+/** Товар `product` и поля строки товара `product.*` (строки dp, pr) фильтра `entity`. */
+function productSql(entity: ConditionEntity): Record<string, FieldSql> {
+  return {
+    product: { lines: (condition, viewer) => productCondition(entity, condition, viewer) },
+    'product.name': { column: ref('pr.name'), cast: 'text', via: 'product' },
+    'product.quantity': { column: ref('dp.quantity'), cast: 'numeric', via: 'product' },
+    'product.price': { column: ref('dp.unit_price'), cast: 'numeric', via: 'product' },
+    'product.createdAt': { column: ref('dp.created_at'), cast: 'timestamptz', via: 'product' },
+  }
+}
+
 /** Белый список полей: поле формата → столбец таблицы списка. */
 const FIELD_SQL: { [E in ConditionEntity]: Record<string, FieldSql> } = {
   deals: {
@@ -323,22 +424,8 @@ const FIELD_SQL: { [E in ConditionEntity]: Record<string, FieldSql> } = {
     taskCount: { column: taskCount(sql``), cast: 'numeric' },
     doneTaskCount: { column: taskCount(sql`and t.done_at is not null`), cast: 'numeric' },
     openTaskCount: { column: taskCount(sql`and t.done_at is null`), cast: 'numeric' },
-    'task.type': { column: ref('t.type_id'), cast: 'uuid', via: 'task' },
-    'task.subject': { column: ref('t.subject'), cast: 'text', via: 'task', inTaskScope: true },
-    'task.owner': { column: ref('t.owner_id'), cast: 'text', user: true, via: 'task' },
-    'task.startDate': { computed: taskMoment('start'), cast: 'timestamptz', via: 'task' },
-    'task.endDate': { computed: taskMoment('end'), cast: 'timestamptz', via: 'task' },
-    'task.priority': { column: ref('t.priority'), cast: 'text', via: 'task' },
-    'task.done': { truthy: sql<SqlBool>`(t.done_at is not null)`, via: 'task' },
-    'task.doneAt': { column: ref('t.done_at'), cast: 'timestamptz', via: 'task' },
-    'task.result': { column: ref('t.result'), cast: 'text', via: 'task', inTaskScope: true },
-    'task.createdBy': { column: ref('t.created_by'), cast: 'text', user: true, via: 'task' },
-    'task.createdAt': { column: ref('t.created_at'), cast: 'timestamptz', via: 'task' },
-    product: { lines: productCondition },
-    'product.name': { column: ref('pr.name'), cast: 'text', via: 'product' },
-    'product.quantity': { column: ref('dp.quantity'), cast: 'numeric', via: 'product' },
-    'product.price': { column: ref('dp.unit_price'), cast: 'numeric', via: 'product' },
-    'product.createdAt': { column: ref('dp.created_at'), cast: 'timestamptz', via: 'product' },
+    ...TASK_LINK_SQL,
+    ...productSql('deals'),
     // Поля `contact.*` и `organization.*` — строки FIELD_SQL.contacts и FIELD_SQL.organizations
     // в подзапросе по основному контакту и организации сделки (relatedRecordCondition).
     'registration.registeredAt': {
@@ -365,6 +452,9 @@ const FIELD_SQL: { [E in ConditionEntity]: Record<string, FieldSql> } = {
       via: 'registration',
     },
   },
+  // Поля `organization.*` и `deal.*` контакта, `contact.*` и `deal.*` организации — строки
+  // FIELD_SQL их списков в подзапросе (relatedRecordCondition); задачи и товары — строки
+  // LIST_RELATED_ROWS (тикет crm-filters/22).
   contacts: {
     name: {
       column: sql`concat_ws(' ', contact.first_name, contact.last_name)`,
@@ -376,6 +466,8 @@ const FIELD_SQL: { [E in ConditionEntity]: Record<string, FieldSql> } = {
     createdBy: { column: ref('contact.created_by'), cast: 'text', user: true },
     createdAt: { column: ref('contact.created_at'), cast: 'timestamptz' },
     updatedAt: { column: ref('contact.updated_at'), cast: 'timestamptz' },
+    ...TASK_LINK_SQL,
+    ...productSql('contacts'),
   },
   organizations: {
     name: { column: ref('organization.name'), cast: 'text' },
@@ -384,6 +476,8 @@ const FIELD_SQL: { [E in ConditionEntity]: Record<string, FieldSql> } = {
     createdBy: { column: ref('organization.created_by'), cast: 'text', user: true },
     createdAt: { column: ref('organization.created_at'), cast: 'timestamptz' },
     updatedAt: { column: ref('organization.updated_at'), cast: 'timestamptz' },
+    ...TASK_LINK_SQL,
+    ...productSql('organizations'),
   },
   // Поля задачи (тикет crm-filters/17): строка списка — таблица `task` под своим именем. Поля
   // `deal.*`, `contact.*`, `organization.*` — строки FIELD_SQL их списков в подзапросе по сделке,
@@ -437,6 +531,9 @@ export interface FilterViewer {
    *   условия `organization.*` — только с правом смотреть организации;
    * - сделок (deals/scope.ts): условия `deal.*` фильтра задач смотрят сделку задачи, только если
    *   она в этом охвате и роль может смотреть сделки (тикет crm-filters/17).
+   * Фильтры контактов и организаций (тикет crm-filters/22): `deal.*` и `product` — только сделки
+   * в охвате сделок, `task.*` — только задачи в охвате задач, `contact.*` — люди в охвате
+   * контактов, `organization.*` — с правом смотреть организации.
    * Нет — эти условия не находят ни одной задачи, контакта, организации и сделки (закрыто по
    * умолчанию); остальные условия по задачам сделки — по всем задачам.
    */
@@ -543,12 +640,34 @@ const RELATED_LIST: Record<FieldEntity, FilterEntity> = {
   organization: 'organizations',
 }
 
-/** Сущности со связанными записями: чьи префиксы (`via.`) принимает их фильтр. */
-type RecordOwner = 'deals' | 'tasks'
-
-/** Строки связанной записи `via` строки списка: `from … where …` (дальше — `and …`). */
-const RECORD_ROWS: { [E in RecordOwner]: Partial<Record<FieldEntity, RawBuilder<unknown>>> } = {
+/**
+ * Строки связанной записи `via` строки списка: `from … where …` (дальше — `and …`). Какие
+ * префиксы (`via.`) принимает фильтр сущности — CUSTOM_FIELD_VIAS.
+ */
+const RECORD_ROWS: {
+  [E in ConditionEntity]: Partial<Record<FieldEntity, RawBuilder<unknown>>>
+} = {
   deals: { contact: RELATED_ROWS.contact, organization: RELATED_ROWS.organization },
+  // Контакт (тикет crm-filters/22): его организация не в корзине; сделки, где он основной
+  // (участие в сделке не считается), не в корзине и не слитые.
+  contacts: {
+    organization: sql`from organization
+      where organization.project_id = contact.project_id
+        and organization.id = contact.organization_id and organization.deleted_at is null`,
+    deal: sql`from deal
+      where deal.project_id = contact.project_id and deal.primary_contact_id = contact.id
+        and deal.deleted_at is null and deal.merged_into_id is null`,
+  },
+  // Организация (тикет crm-filters/22): её люди не в корзине (слитые отсекает охват контактов),
+  // её сделки не в корзине и не слитые.
+  organizations: {
+    contact: sql`from contact
+      where contact.project_id = organization.project_id
+        and contact.organization_id = organization.id and contact.deleted_at is null`,
+    deal: sql`from deal
+      where deal.project_id = organization.project_id and deal.organization_id = organization.id
+        and deal.deleted_at is null and deal.merged_into_id is null`,
+  },
   tasks: {
     // Сделка задачи не в корзине и не слита — под именем своей таблицы.
     deal: sql`from deal
@@ -567,7 +686,6 @@ const RECORD_ROWS: { [E in RecordOwner]: Partial<Record<FieldEntity, RawBuilder<
 
 /** Связанная запись поля `via.…` фильтра сущности `entity` (CUSTOM_FIELD_VIAS); иначе null. */
 function relatedRecordOf(entity: ConditionEntity, field: string): FieldEntity | null {
-  if (entity !== 'deals' && entity !== 'tasks') return null
   return CUSTOM_FIELD_VIAS[entity].find((via) => field.startsWith(`${via}.`)) ?? null
 }
 
@@ -606,10 +724,12 @@ function registrationContactScopeSql(viewer: FilterViewer): RawBuilder<SqlBool> 
 
 /**
  * Условие по полю связанной записи `via` строки списка `entity`: основного контакта или
- * организации сделки, сделки, контакта или организации задачи.
+ * организации сделки, сделки, контакта или организации задачи, организации и сделок контакта,
+ * людей и сделок организации. У контактов и организаций «порожньо» — ни у одной записи (в охвате)
+ * нет значения, и записей нет (emptyWithoutRows).
  */
 function relatedRecordCondition(
-  entity: RecordOwner,
+  entity: ConditionEntity,
   via: FieldEntity,
   condition: FilterCondition,
   viewer: FilterViewer,
@@ -630,10 +750,15 @@ function relatedRecordCondition(
           .map(({ via: _via, ...field }) => field),
       },
     )
-  // Контакт и сделка вне охвата не отвечают ни одним оператором, и «порожньо» тоже.
+  // Контакт и сделка вне охвата не отвечают ни одним оператором, и «порожньо» тоже: у контакта и
+  // организации (тикет 22) такая запись — как будто её нет.
   if (via === 'contact' || via === 'deal') {
     const scope = via === 'contact' ? contactScopeSql(viewer) : dealScopeSql(viewer)
-    return exists(sql<SqlBool>`(${scope} and ${inner(condition.op)})`)
+    const inScope = (op: FilterOperator) => exists(sql<SqlBool>`(${scope} and ${inner(op)})`)
+    if (condition.op === 'empty' && (entity === 'contacts' || entity === 'organizations')) {
+      return sql<SqlBool>`(not ${inScope('not_empty')})`
+    }
+    return inScope(condition.op)
   }
   // Организация: охвата нет, но без права смотреть организации — ни одной сделки при любом
   // операторе, и «порожньо» тоже: иначе перебор по счётчику восстановил бы адрес или поле
@@ -654,9 +779,7 @@ function compileCondition(
   viewer: FilterViewer,
 ): RawBuilder<SqlBool> {
   const via = relatedRecordOf(entity, condition.field)
-  if (via && (entity === 'deals' || entity === 'tasks')) {
-    return relatedRecordCondition(entity, via, condition, viewer)
-  }
+  if (via) return relatedRecordCondition(entity, via, condition, viewer)
   const ref = parseCustomRef(condition.field)
   if (ref) {
     const custom = viewer.custom?.find((f) => f.id === ref.key && f.via === undefined)
@@ -686,13 +809,13 @@ function compileCondition(
     }
     return own
   }
-  if (field.via && condition.op === 'empty' && EMPTY_WITHOUT_ROWS.has(field.via)) {
+  if (field.via && condition.op === 'empty' && emptyWithoutRows(entity, field.via)) {
     const present = fieldCondition(entity, field, { ...condition, op: 'not_empty' }, viewer)
-    return sql<SqlBool>`(not ${relatedExists(field.via, inScope(present))})`
+    return sql<SqlBool>`(not ${relatedExists(entity, field.via, inScope(present), viewer)})`
   }
   const own = fieldCondition(entity, field, condition, viewer)
   if (!field.via) return own
-  return relatedExists(field.via, inScope(own))
+  return relatedExists(entity, field.via, inScope(own), viewer)
 }
 
 /** Условие по системному полю `field` строки списка (или строки связанной записи `via`). */

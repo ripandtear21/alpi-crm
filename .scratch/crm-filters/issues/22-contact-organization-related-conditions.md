@@ -30,6 +30,9 @@ Source: ответ владельца 2026-12-03 на «Решено без вл
 - `apps/web/src/routes/deals/list/filter-editor.tsx`, `filter-options.ts`, тесты рядом; `apps/web/src/locales/{uk,ru}/filters.json`
 - `apps/api/src/pipedrive-filters/**` кроме `export.ts`, `client.ts`, `import.ts`, `report.ts` и `starter.ts` (их правит тикет 29) — таблица сопоставления
 - `docs/adr/**` — дополнение ADR тикета 13
+- `apps/api/src/contacts/list.ts`, `apps/api/src/organizations/list.ts` — права роли и смотрящий в построитель фильтра (ранняя проверка, решение оркестратора волны 2026-12-04)
+- `apps/web/src/components/filter-menu/condition-row.tsx` — группы полей и их порядок у контактов и организаций (там с тикета 07)
+- `apps/web/src/routes/contacts/contacts-list-page.tsx`, `apps/web/src/routes/organizations/organizations-list-page.tsx` — варианты значений полей связанных записей (relatedFilterOptions)
 
 ## Done when
 
@@ -47,3 +50,8 @@ Source: ответ владельца 2026-12-03 на «Решено без вл
 Проверка: max-review и линза безопасности (`security`) — охват сделок и задач в подзапросах, скрытые поля связанных записей.
 
 ## Результат
+
+- **Мутант (пункт «Тест красный на мутанте»), проверен один раз на копии `compile.ts`, 2026-12-04.** Из строк сделок контакта (`RECORD_ROWS.contacts.deal`) убрано `deal.deleted_at is null`. `pnpm vitest run apps/api/src/filters/contact-organization.test.ts -t "охват"` → exit 1: падает «менеджер с охватом сделок «свои» и «Угода: сума більше 1000» …», `AssertionError: expected [ …(2) ] to deeply equal [ Array(1) ]` на `contact-organization.test.ts:514` — контакт удалённой сделки попал в выдачу. Файл возвращён; тот же тест без мутанта зелёный.
+- **Trail.** Решено без владельца (оркестратор волны, 2026-12-04): trail дополнен файлами `apps/api/src/contacts/list.ts`, `apps/api/src/organizations/list.ts`, `apps/web/src/components/filter-menu/condition-row.tsx`, `apps/web/src/routes/contacts/contacts-list-page.tsx`, `apps/web/src/routes/organizations/organizations-list-page.tsx`; подтвердить.
+- **Решения ранней проверки (приняты оркестратором волны, 2026-12-04; подтвердить).** (а) «Порожньо» по любому префиксу у контактов и организаций — ни у одной связанной записи в охвате нет значения, отсутствие записей тоже подходит. (б) Задачи — только в охвате чтения задач смотрящего, в отличие от фильтра сделок; записано в дополнении ADR 0007. (в) Строки товаров — только не удалённых и не слитых сделок в охвате сделок и с правом смотреть сделки. (г) `deal.*` принимает «час неактивності».
+- **Не сделано: варианты значений «Товар» и «Задача: тип» на страницах контактов и организаций.** `relatedFilterOptions` принимает товары и типы задач, но у `ListsApi` (`apps/web/src/routes/deals/list/lists-api.ts`, вне trail) нет методов их загрузки; страницы передают только воронки, этапы, людей и команды. Тот же пробел у списка сделок. Нужен отдельный тикет.
