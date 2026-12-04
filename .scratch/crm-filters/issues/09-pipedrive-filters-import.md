@@ -1,9 +1,7 @@
 # Перенос фильтров нашего Pipedrive в проекты ALPI и «Франч»: сопоставление, импорт, отчёт
 
 Type: task
-Status: blocked 2026-12-04T14:53Z
-Blocked reason: max-review REJECTED, PR #167: импорт без assertRestrictedRole и без project_id в запросах (с ролью владельца пишет в чужой проект); повторный --apply не сбрасывает team_id и падает на ограничении saved_filter_team. Доработать или смёржить — решение владельца
-Waits: owner
+Status: claimed 2026-12-04T15:06Z
 Branch: crm-filters/09
 Risk: high
 Blocked by: 01, 03, 13, 15, 16, 20
