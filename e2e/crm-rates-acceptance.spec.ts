@@ -28,6 +28,8 @@ import { startStack } from './support/stack-process.ts'
 
 /** Менеджер seed с ролью «Менеджер» (seed.manager01 и 06 — тимлиды). */
 const MANAGER = 'seed.manager02@example.com'
+/** Администратор seed: видит команды проекта (шаг 6). */
+const ADMIN = 'seed.admin@example.com'
 
 const test = base.extend<object, { crmRatesStack: StackInfo }>({
   crmRatesStack: [
@@ -212,7 +214,9 @@ test.describe
 
     // Меню «Фільтр» списка (тикет crm-filters/08): выбор меню — сохранённый фильтр и быстрые
     // условия (команда — условием «Відповідальний належить команді»: в меню выбран один пункт) —
-    // в адресе; он переживает карточку сделки и уходит в канбан.
+    // в адресе; он переживает карточку сделки и уходит в канбан. Шаг 6 — под администратором:
+    // команды проекта (`GET /v1/teams`) сессии видны по праву «Користувачі та ролі: перегляд»,
+    // у роли «Менеджер» его нет — список команд в условии у менеджера пуст.
 
     /** Параметр адреса с JSON: роутер пишет его строкой JSON (иногда — дважды в кавычках). */
     function searchJson(url: string, name: string): unknown {
@@ -222,11 +226,18 @@ test.describe
       return typeof parsed === 'string' ? JSON.parse(parsed) : parsed
     }
 
-    test('6. меню «Фільтр»: «Усі програні», команда и быстрое условие — после карточки и «назад» на месте; в канбане — тот же фильтр в адресе', async () => {
-      await resetFilter(page)
-      await chooseFilter(page, 'Фільтри', 'Усі програні')
-      await expect(unsavedFilter(page)).toHaveCount(0)
-      const quick = page.getByRole('group', { name: 'Швидкі умови' })
+    test('6. меню «Фільтр»: «Усі програні», команда и быстрое условие — после карточки и «назад» на месте; в канбане — тот же фильтр в адресе', async ({
+      browser,
+      crmRatesStack,
+    }) => {
+      const context = await newContext(browser, crmRatesStack.baseURL)
+      const admin = await context.newPage()
+      await signIn(admin, seedUser(ADMIN, crmRatesStack))
+      await admin.goto('/p/alpi/deals/list')
+      await resetFilter(admin)
+      await chooseFilter(admin, 'Фільтри', 'Усі програні')
+      await expect(unsavedFilter(admin)).toHaveCount(0)
+      const quick = admin.getByRole('group', { name: 'Швидкі умови' })
       const conditions = [
         { field: 'Відповідальний', op: 'належить команді', value: 'Команда 1', kind: 'choice' },
         { field: 'Назва', op: 'не містить', value: 'Тест-08', kind: 'text' },
@@ -237,39 +248,43 @@ test.describe
         await row.getByLabel('Поле').selectOption({ label: condition.field })
         await row.getByLabel('Умова').selectOption({ label: condition.op })
         const value = row.getByLabel('Значення')
-        if (condition.kind === 'choice') await value.selectOption({ label: condition.value })
-        else await value.fill(condition.value)
+        if (condition.kind === 'choice') {
+          // Варианты (команды проекта) приходят отдельным запросом — дождаться нужного.
+          await expect(value.locator('option', { hasText: condition.value })).toHaveCount(1)
+          await value.selectOption({ label: condition.value })
+        } else await value.fill(condition.value)
       }
 
-      await expect.poll(() => (searchJson(page.url(), 'q') as unknown[] | null)?.length).toBe(2)
-      const filterId = new URL(page.url()).searchParams.get('filter_id')
+      await expect.poll(() => (searchJson(admin.url(), 'q') as unknown[] | null)?.length).toBe(2)
+      const filterId = new URL(admin.url()).searchParams.get('filter_id')
       expect(filterId).toMatch(/^[0-9a-f-]{36}$/)
-      const q = searchJson(page.url(), 'q')
+      const q = searchJson(admin.url(), 'q')
       expect(q).toEqual([
         expect.objectContaining({ field: 'owner', op: 'in_team' }),
         { field: 'title', op: 'not_contains', value: 'Тест-08' },
       ])
-      const total = await listCount(page)
+      const total = await listCount(admin)
       expect(total).toBeGreaterThan(0)
-      expect(new Set(await columnValues(page, 'Статус'))).toEqual(new Set(['Програна']))
-      const titles = (await columnValues(page, 'Назва')).sort()
+      expect(new Set(await columnValues(admin, 'Статус'))).toEqual(new Set(['Програна']))
+      const titles = (await columnValues(admin, 'Назва')).sort()
 
       // Карточка сделки и «назад» — выбор меню и быстрые условия на месте, строки те же.
-      await page.locator('table.list-table tbody a[href*="/deals/"]').first().click()
-      await expect(page).toHaveURL(/\/deals\/[0-9a-f-]{36}$/)
-      await page.goBack()
-      await expect(filterMenuButton(page)).toHaveAttribute('aria-label', 'Фільтр: Усі програні')
+      await admin.locator('table.list-table tbody a[href*="/deals/"]').first().click()
+      await expect(admin).toHaveURL(/\/deals\/[0-9a-f-]{36}$/)
+      await admin.goBack()
+      await expect(filterMenuButton(admin)).toHaveAttribute('aria-label', 'Фільтр: Усі програні')
       await expect(quick.locator('fieldset.filter-condition')).toHaveCount(2)
-      await expect.poll(() => listCount(page)).toBe(total)
-      await expect.poll(async () => (await columnValues(page, 'Назва')).sort()).toEqual(titles)
+      await expect.poll(() => listCount(admin)).toBe(total)
+      await expect.poll(async () => (await columnValues(admin, 'Назва')).sort()).toEqual(titles)
 
       // Переход в канбан — тот же фильтр и те же быстрые условия в адресе.
-      await page.getByRole('link', { name: 'Канбан', exact: true }).click()
-      await waitForBoard(page)
-      await expect.poll(() => new URL(page.url()).searchParams.get('filter_id')).toBe(filterId)
-      expect(searchJson(page.url(), 'q')).toEqual(q)
-      await page.goBack()
-      await expect(filterMenuButton(page)).toHaveAttribute('aria-label', 'Фільтр: Усі програні')
+      await admin.getByRole('link', { name: 'Канбан', exact: true }).click()
+      await waitForBoard(admin)
+      await expect.poll(() => new URL(admin.url()).searchParams.get('filter_id')).toBe(filterId)
+      expect(searchJson(admin.url(), 'q')).toEqual(q)
+      await admin.goBack()
+      await expect(filterMenuButton(admin)).toHaveAttribute('aria-label', 'Фільтр: Усі програні')
+      await context.close()
     })
 
     test('7. меню «Фільтр» на 1280, 375 и 320 px: название — блок с многоточием, строки не шире списка', async () => {
