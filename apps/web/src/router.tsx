@@ -39,6 +39,7 @@ import { DealCardPage } from './routes/deals/$dealId/deal-card-page.tsx'
 import { createDealsApi, type DealsApi } from './routes/deals/deals-api.ts'
 import { KanbanPage, type KanbanSearch } from './routes/deals/kanban-page.tsx'
 import { DealsListPage, type DealsListSearch } from './routes/deals/list/deals-list-page.tsx'
+import type { KanbanMenuSearch, ListMenuSearch } from './routes/deals/list/list-selection.ts'
 import { createListsApi, type ListsApi } from './routes/deals/list/lists-api.ts'
 import { createDuplicatesApi, type DuplicatesApi } from './routes/duplicates/duplicates-api.ts'
 import { DuplicatesPage } from './routes/duplicates/duplicates-page.tsx'
@@ -295,13 +296,42 @@ function stringParam(search: Record<string, unknown>, name: string): Record<stri
 }
 
 /**
- * Параметр `filter` (JSON условий): роутер сам разбирает JSON в адресе и отдаёт фильтр объектом
- * (ссылка канбана «Список») или строкой (адрес, записанный самим экраном) — вернём вид строки.
+ * Параметр с JSON (`filter` — условия, `q` — быстрые условия): роутер сам разбирает JSON в адресе
+ * и отдаёт значение объектом или массивом (ссылка канбана «Список») или строкой (адрес, записанный
+ * самим экраном) — вернём вид строки.
  */
-function filterParam(search: Record<string, unknown>): { filter?: string } {
-  const { filter } = search
-  if (typeof filter === 'string') return { filter }
-  return typeof filter === 'object' && filter !== null ? { filter: JSON.stringify(filter) } : {}
+function jsonParam(search: Record<string, unknown>, name: 'filter' | 'q'): Record<string, string> {
+  const value = search[name]
+  if (typeof value === 'string') return { [name]: value }
+  return typeof value === 'object' && value !== null ? { [name]: JSON.stringify(value) } : {}
+}
+
+/**
+ * Выбор меню «Фільтр» в адресе списка и канбана сделок (тикет crm-filters/08; тикет 12 —
+ * `pipeline`, `filter`, `owner`): сохранённый фильтр, владелец, команда, воронка, быстрые условия
+ * и условия редактора. Значения проверяет экран (list-selection.ts) — здесь только строки.
+ */
+function menuParams(search: Record<string, unknown>): ListMenuSearch {
+  return {
+    ...stringParam(search, 'filter_id'),
+    ...stringParam(search, 'owner'),
+    ...stringParam(search, 'team'),
+    ...stringParam(search, 'pipeline'),
+    ...jsonParam(search, 'q'),
+    ...jsonParam(search, 'filter'),
+  }
+}
+
+/** Параметры канбана, которые сам канбан пока не пишет (тикет crm-filters/19 начнёт). */
+function keptKanbanParams(search: KanbanMenuSearch): KanbanMenuSearch {
+  const { filter_id, team, q, sort, closed } = search
+  return {
+    ...(filter_id === undefined ? {} : { filter_id }),
+    ...(team === undefined ? {} : { team }),
+    ...(q === undefined ? {} : { q }),
+    ...(sort === undefined ? {} : { sort }),
+    ...(closed === undefined ? {} : { closed }),
+  }
 }
 
 // Разделы левого меню; у кого ещё нет экрана — временная страница-заглушка.
@@ -310,10 +340,13 @@ const dealsRoute = createRoute({
   path: 'deals',
   // Воронка, фильтр и ответственный канбана — в адресе: ссылка и возврат из карточки сделки
   // открывают тот же вид (тикеты crm-deals/15, crm-filters/12).
-  validateSearch: (search: Record<string, unknown>): KanbanSearch => ({
-    ...stringParam(search, 'pipeline'),
-    ...filterParam(search),
-    ...stringParam(search, 'owner'),
+  // Тикет crm-filters/08 добавил выбор меню «Фільтр», сортировку и «закрытые» (`closed=1`);
+  // их читает канбан тикета 19.
+  validateSearch: (search: Record<string, unknown>): KanbanSearch & KanbanMenuSearch => ({
+    ...menuParams(search),
+    ...stringParam(search, 'sort'),
+    // Роутер разбирает `closed=1` в число.
+    ...(search.closed === 1 || search.closed === '1' ? { closed: '1' as const } : {}),
   }),
   component: function DealsRoute() {
     const { deals, session, queryClient } = dealsRoute.useRouteContext()
@@ -325,7 +358,14 @@ const dealsRoute = createRoute({
         userId={session.user.id}
         queryClient={queryClient}
         search={search}
-        onSearchChange={(next) => void navigate({ search: next, replace: true })}
+        // Канбан до тикета crm-filters/19 пишет только воронку, фильтр и ответственного: выбор
+        // меню «Фільтр» из списка (тикет crm-filters/08), сортировка и «закрытые» сохраняются.
+        onSearchChange={(next) =>
+          void navigate({
+            search: (prev) => ({ ...keptKanbanParams(prev), ...next }),
+            replace: true,
+          })
+        }
       />
     )
   },
@@ -336,9 +376,8 @@ const dealsListRoute = createRoute({
   getParentRoute: () => projectRoute,
   path: 'deals/list',
   validateSearch: (search: Record<string, unknown>): DealsListSearch => ({
-    ...stringParam(search, 'pipeline'),
+    ...menuParams(search),
     ...stringParam(search, 'stage'),
-    ...filterParam(search),
     ...stringParam(search, 'sort'),
   }),
   component: function DealsListRoute() {

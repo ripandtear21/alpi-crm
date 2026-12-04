@@ -4,6 +4,7 @@ import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, it } from 'vitest'
+import { fakeFilter } from '../../../components/filter-menu/fake-filter-menu-api.ts'
 import { fakeProjectsApi } from '../../../components/project-switcher/fake-projects-api.ts'
 import { createI18n } from '../../../i18n/index.ts'
 import { createAppRouter } from '../../../router.tsx'
@@ -81,6 +82,13 @@ async function renderAt(path: string, api: FakeListsApi, deals = fakeDealsApi())
 
 const table = () => screen.findByRole('table', { name: /за фільтром/ })
 
+/** Редактор условий из меню «Фільтр» (тикет crm-filters/08): «+ Новий фільтр». */
+async function openEditor(): Promise<HTMLElement> {
+  fireEvent.click(await screen.findByRole('button', { name: /^Фільтр: / }))
+  fireEvent.click(await screen.findByRole('button', { name: '+ Новий фільтр' }))
+  return screen.findByRole('dialog', { name: 'Фільтр' })
+}
+
 async function titles(): Promise<string[]> {
   const rows = within(await table())
     .getAllByRole('row')
@@ -132,14 +140,13 @@ describe('пользовательские поля в списке сделок
     expect(JSON.parse(window.localStorage.getItem(stored ?? '') ?? '[]')).toEqual(
       expect.arrayContaining([`custom.${size.id}`, `custom.${score.id}`]),
     )
-  })
+  }, 15_000)
 
   it('фильтр «між» по числовому полю уходит условием custom.<id> и сужает список', async () => {
     const { api, score } = listWithFields()
     await renderAt('/deals/list', api)
     await waitFor(async () => expect(await titles()).toHaveLength(3))
-    fireEvent.click(screen.getByRole('button', { name: 'Фільтр' }))
-    const panel = await screen.findByRole('dialog', { name: 'Фільтр' })
+    const panel = await openEditor()
     fireEvent.click(
       within(panel).getAllByRole('button', { name: 'Додати умову' })[0] as HTMLElement,
     )
@@ -174,8 +181,7 @@ describe('пользовательские поля в списке сделок
   it('незаповнена межа «між» не применяется: подсказка в панели', async () => {
     const { api, score } = listWithFields()
     await renderAt('/deals/list', api)
-    fireEvent.click(await screen.findByRole('button', { name: 'Фільтр' }))
-    const panel = await screen.findByRole('dialog', { name: 'Фільтр' })
+    const panel = await openEditor()
     fireEvent.click(
       within(panel).getAllByRole('button', { name: 'Додати умову' })[0] as HTMLElement,
     )
@@ -190,21 +196,23 @@ describe('пользовательские поля в списке сделок
 
   it('сохранённый фильтр с недоступным полем: пометка «умова недоступна» в меню и при применении', async () => {
     const { api, score } = listWithFields()
-    api.saved.push({
-      id: '00000000-0000-4000-9900-000000000001',
-      entity: 'deals',
-      name: 'Великі',
-      visibility: 'project',
-      filter: { and: [{ field: `custom.${score.id}`, op: 'gt', value: 6 }] },
-      teamId: null,
-      ownerId: 'user-2',
-      canDelete: false,
-      createdAt: '2026-11-01T10:00:00.000Z',
-      unavailableConditions: 1,
-    })
-    await renderAt('/deals/list', api)
-    fireEvent.click(await screen.findByRole('button', { name: 'Збережені фільтри' }))
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Великі (умова недоступна)' }))
+    api.menu.saved.push(
+      fakeFilter({
+        name: 'Великі',
+        visibility: 'project',
+        ownerId: 'user-2',
+        canEdit: false,
+        conditions: { and: [{ field: `custom.${score.id}`, op: 'gt', value: 6 }] },
+        unavailableConditions: 1,
+      }),
+    )
+    await renderAt('/p/alpi/deals/list', api)
+    fireEvent.click(await screen.findByRole('button', { name: 'Фільтр: Усі угоди' }))
+    const popup = await screen.findByRole('dialog', { name: 'Фільтр' })
+    fireEvent.click(within(popup).getByRole('tab', { name: 'Фільтри' }))
+    const row = await within(popup).findByRole('group', { name: 'Великі' })
+    expect(within(row).getByText('умова недоступна')).toBeTruthy()
+    fireEvent.click(within(row).getByRole('menuitemradio', { name: 'Великі' }))
     expect(await screen.findByText(/Умова недоступна: поле в архіві або приховане/)).toBeTruthy()
     await waitFor(async () => expect((await titles()).sort()).toEqual(['Бета', 'Гама']))
   })

@@ -8,18 +8,21 @@ import type {
   Page,
   PipelineSummary,
   ProjectAccess,
-  SavedFilterSummary,
-  SavedFilterVisibility,
 } from '@alpi/shared'
 import { readPage } from '@alpi/shared'
+import {
+  createFilterMenuApi,
+  type FilterMenuApi,
+} from '../../../components/filter-menu/filter-menu-api.ts'
 import type { NextTaskLabel } from '../../../components/next-task/next-task-badge.tsx'
 import { projectHeaders } from '../../../components/project-switcher/projects-api.ts'
 import type { DealCurrency } from '../deals-api.ts'
 import type { CustomValues } from './custom-values.ts'
 
 // Запросы списков сделок, контактов и организаций (тикет crm-deals/12) к API: страницы с
-// фильтром, сортировкой и курсором, счётчик, выгрузка CSV, сохранённые фильтры, массовые
-// операции и корзина. Всё — `/api/v1/...` в контексте проекта; отказ — ListsApiError с кодом.
+// фильтром, сортировкой и курсором, счётчик, выгрузка CSV, массовые операции и корзина. Всё —
+// `/api/v1/...` в контексте проекта; отказ — ListsApiError с кодом. Сохранённые фильтры, «Обране»
+// и закреплённые — `/v1/filters` через клиент меню «Фільтр» (`menu`, тикет crm-filters/08).
 
 /** Строка списка сделок (apps/api/src/deals/board.ts, BoardDeal). */
 export interface DealRow {
@@ -86,25 +89,26 @@ export interface ListPage<Row> {
   nextCursor: string | null
 }
 
-export interface ListQuery {
+/**
+ * Что выбрано над списком (тикет crm-filters/08): сохранённый фильтр `filter_id` и дерево
+ * `filter=` — сервер складывает их через «І».
+ */
+export interface ListScope {
   filter: FilterGroup
+  /** id выбранного сохранённого фильтра; нет — фильтр не выбран. */
+  filterId?: string
+}
+
+export interface ListQuery extends ListScope {
   /** `<колонка>:<asc|desc>`. */
   sort: string
   cursor?: string
 }
 
-export interface ExportQuery {
-  filter: FilterGroup
+export interface ExportQuery extends ListScope {
   sort: string
   columns: readonly string[]
   lang: 'uk' | 'ru'
-}
-
-export interface SaveFilterInput {
-  entity: FilterEntity
-  name: string
-  visibility: SavedFilterVisibility
-  filter: FilterGroup
 }
 
 export interface ListOwner {
@@ -187,13 +191,12 @@ export interface ListsApi {
     entity: E,
     query: ListQuery,
   ): Promise<ListPage<ListRows[E]>>
-  count(projectId: string, entity: FilterEntity, filter: FilterGroup): Promise<ListCount>
-  /** Итог сделок по фильтру: число, суммы по валютам и итог в гривнах по курсу НБУ. */
-  dealTotals(projectId: string, filter: FilterGroup): Promise<DealTotals>
+  count(projectId: string, entity: FilterEntity, scope: ListScope): Promise<ListCount>
+  /** Итог сделок по выбору: число, суммы по валютам и итог в гривнах по курсу НБУ. */
+  dealTotals(projectId: string, scope: ListScope): Promise<DealTotals>
   exportCsv(projectId: string, entity: FilterEntity, query: ExportQuery): Promise<Blob>
-  savedFilters(projectId: string, entity: FilterEntity): Promise<SavedFilterSummary[]>
-  saveFilter(projectId: string, input: SaveFilterInput): Promise<SavedFilterSummary>
-  deleteFilter(projectId: string, id: string): Promise<void>
+  /** Меню «Фільтр»: сохранённые фильтры, «Обране», закреплённые, люди и команды. */
+  menu: FilterMenuApi
   startBulk(projectId: string, input: BulkStart): Promise<BulkJob>
   bulkJob(projectId: string, id: string): Promise<BulkJob>
   trash(projectId: string, type: TrashType, cursor?: string): Promise<ListPage<TrashItem>>
@@ -289,9 +292,10 @@ export function createListsApi(fetchImpl: typeof fetch = (...args) => fetch(...a
     base?: string,
   ) => (await (await request(projectId, method, path, body, base)).json()) as T
 
-  const listParams = (entity: FilterEntity, filter: FilterGroup) => ({
+  const listParams = (entity: FilterEntity, { filter, filterId }: ListScope) => ({
     ...(entity === 'deals' ? DEAL_DEFAULTS : {}),
     filter: JSON.stringify(filter),
+    filter_id: filterId,
   })
 
   return {
@@ -301,42 +305,37 @@ export function createListsApi(fetchImpl: typeof fetch = (...args) => fetch(...a
     lostReasons: (projectId) => json(projectId, 'GET', '/lost-reasons'),
     fields: (projectId, entity) => json(projectId, 'GET', `/fields?${search({ entity })}`),
     // Страница `/api/v1` — `{ data, next_cursor }` (тикет crm-api/02); экраны держат её как ListPage.
-    page: async (projectId, entity, { filter, sort, cursor }) =>
+    page: async (projectId, entity, { sort, cursor, ...scope }) =>
       readPage(
         await json<Page<ListRows[typeof entity]>>(
           projectId,
           'GET',
           `${PAGE_PATH[entity]}?${search({
-            ...listParams(entity, filter),
+            ...listParams(entity, scope),
             sort,
             limit: String(LIST_PAGE_SIZE),
             cursor,
           })}`,
         ),
       ),
-    count: (projectId, entity, filter) =>
-      json(projectId, 'GET', `${COUNT_PATH[entity]}?${search(listParams(entity, filter))}`),
-    dealTotals: (projectId, filter) =>
-      json(projectId, 'GET', `/deals/totals?${search(listParams('deals', filter))}`),
-    exportCsv: async (projectId, entity, { filter, sort, columns, lang }) =>
+    count: (projectId, entity, scope) =>
+      json(projectId, 'GET', `${COUNT_PATH[entity]}?${search(listParams(entity, scope))}`),
+    dealTotals: (projectId, scope) =>
+      json(projectId, 'GET', `/deals/totals?${search(listParams('deals', scope))}`),
+    exportCsv: async (projectId, entity, { sort, columns, lang, ...scope }) =>
       (
         await request(
           projectId,
           'GET',
           `${EXPORT_PATH[entity]}?${search({
-            ...listParams(entity, filter),
+            ...listParams(entity, scope),
             sort,
             columns: columns.join(','),
             lang,
           })}`,
         )
       ).blob(),
-    savedFilters: (projectId, entity) =>
-      json(projectId, 'GET', `/saved-filters?${search({ entity })}`),
-    saveFilter: (projectId, input) => json(projectId, 'POST', '/saved-filters', input),
-    deleteFilter: async (projectId, id) => {
-      await request(projectId, 'DELETE', `/saved-filters/${id}`)
-    },
+    menu: createFilterMenuApi(fetchImpl),
     startBulk: (projectId, input) => json(projectId, 'POST', '/bulk-jobs', input),
     bulkJob: (projectId, id) => json(projectId, 'GET', `/bulk-jobs/${id}`),
     trash: async (projectId, type, cursor) =>

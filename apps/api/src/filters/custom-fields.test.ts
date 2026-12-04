@@ -10,7 +10,7 @@ import {
   type KanbanCardFields,
   type ListCount,
   type RoleSummary,
-  type SavedFilterSummary,
+  type SavedFilterResponse,
 } from '@alpi/shared'
 import { sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -751,11 +751,11 @@ describe('пользовательские поля в списках и фил�
       }
       expect(
         await json(
-          await call('POST', '/saved-filters', {
-            entity: 'deals',
+          await call('POST', '/filters', {
+            type: 'deals',
             name: 'Таємне',
             visibility: 'personal',
-            filter: condition,
+            conditions: condition,
           }),
           422,
         ),
@@ -875,36 +875,38 @@ describe('пользовательские поля в списках и фил�
       }
       const direct = await ids(admin, `filter=${q(filter)}`)
       expect(direct.sort()).toEqual(D(1, 3, 4).sort())
-      const saved = await json<SavedFilterSummary>(
-        await api(admin)('POST', '/saved-filters', {
-          entity: 'deals',
+      const saved = await json<SavedFilterResponse>(
+        await api(admin)('POST', '/filters', {
+          type: 'deals',
           name: 'Число більше 1',
           visibility: 'project',
-          filter,
+          conditions: filter,
         }),
         201,
       )
       // Хранится по id поля.
-      expect(saved.filter).toEqual({
+      expect(saved.conditions).toEqual({
         and: [
           { field: 'pipeline', op: 'eq', value: pipeline },
           { field: `custom.${field.num?.id}`, op: 'gt', value: 1 },
         ],
       })
       const open = async (user: SignedInUser) =>
-        (
-          await json<SavedFilterSummary[]>(await api(user)('GET', '/saved-filters?entity=deals'))
-        ).find((f) => f.id === saved.id)
+        (await json<SavedFilterResponse[]>(await api(user)('GET', '/filters?type=deals'))).find(
+          (f) => f.id === saved.id,
+        )
       const opened = await open(admin)
       expect(opened?.unavailableConditions).toBe(0)
-      expect((await ids(admin, `filter=${q(opened?.filter)}`)).sort()).toEqual(direct.sort())
+      expect((await ids(admin, `filter=${q(opened?.conditions)}`)).sort()).toEqual(direct.sort())
 
       await json(await api(admin)('POST', `/fields/${field.num?.id}/archive`))
       const archived = await open(admin)
       expect(archived?.unavailableConditions).toBe(1)
-      expect(archived?.filter).toEqual({ and: [{ field: 'pipeline', op: 'eq', value: pipeline }] })
+      expect(archived?.conditions).toEqual({
+        and: [{ field: 'pipeline', op: 'eq', value: pipeline }],
+      })
       // Применить его можно: условие по архивному полю не применяется.
-      expect((await ids(admin, `filter=${q(archived?.filter)}`)).sort()).toEqual(
+      expect((await ids(admin, `filter=${q(archived?.conditions)}`)).sort()).toEqual(
         D(1, 2, 3, 4, 5).sort(),
       )
       // Прямой запрос с архивным полем — 422.
@@ -915,12 +917,12 @@ describe('пользовательские поля в списках и фил�
     })
 
     it('условие по полю, скрытому от того, кто открыл общий фильтр, не применяется', async () => {
-      const saved = await json<SavedFilterSummary>(
-        await api(admin)('POST', '/saved-filters', {
-          entity: 'deals',
+      const saved = await json<SavedFilterResponse>(
+        await api(admin)('POST', '/filters', {
+          type: 'deals',
           name: 'З таємним полем',
           visibility: 'project',
-          filter: {
+          conditions: {
             or: [
               { field: 'custom.secret', op: 'not_empty' },
               { field: 'custom.num', op: 'eq', value: 5 },
@@ -929,13 +931,13 @@ describe('пользовательские поля в списках и фил�
         }),
         201,
       )
-      const list = await json<SavedFilterSummary[]>(
-        await api(limited)('GET', '/saved-filters?entity=deals'),
+      const list = await json<SavedFilterResponse[]>(
+        await api(limited)('GET', '/filters?type=deals'),
       )
       const opened = list.find((f) => f.id === saved.id)
       expect(opened?.unavailableConditions).toBe(1)
       expect(JSON.stringify(opened)).not.toContain(secret.id)
-      expect(opened?.filter).toEqual({
+      expect(opened?.conditions).toEqual({
         or: [{ field: `custom.${field.num?.id}`, op: 'eq', value: 5 }],
       })
     })

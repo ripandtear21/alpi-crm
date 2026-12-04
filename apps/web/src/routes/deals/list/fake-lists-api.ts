@@ -11,8 +11,11 @@ import {
   type PipelineSummary,
   parseCustomRef,
   type RolePermissions,
-  type SavedFilterSummary,
 } from '@alpi/shared'
+import {
+  type FakeFilterMenuApi,
+  fakeFilterMenuApi,
+} from '../../../components/filter-menu/fake-filter-menu-api.ts'
 import type { DealCurrency } from '../deals-api.ts'
 import {
   type BulkJob,
@@ -21,6 +24,7 @@ import {
   type DealRow,
   type ListOwner,
   type ListRows,
+  type ListScope,
   type ListsApi,
   ListsApiError,
   type OrganizationRow,
@@ -29,13 +33,16 @@ import {
 
 // Подставной клиент списков для тестов: данные в памяти, фильтр и сортировка — как у API
 // (настолько, насколько нужно тестам экранов), журнал вызовов, массовая операция идёт порциями
-// при каждом опросе прогресса.
+// при каждом опросе прогресса. Сохранённые фильтры — в подставном меню «Фільтр» (`menu`):
+// `filter_id` выдачи берёт условия оттуда, как API (невидимый или удалённый — 404).
 
 export const LIST_ME: ListOwner = { id: 'user-1', name: 'Власник' }
 export const LIST_COLLEAGUE: ListOwner = { id: 'user-2', name: 'Остап Тестовий' }
 export const LIST_PIPELINE = '00000000-0000-4000-9400-000000000001'
 export const LIST_STAGE_NEW = '00000000-0000-4000-9400-000000000011'
 export const LIST_STAGE_CALL = '00000000-0000-4000-9400-000000000012'
+/** Команда подставного API: в ней — LIST_COLLEAGUE (teamMembers). */
+export const LIST_TEAM = '00000000-0000-4000-9400-0000000000b1'
 
 const PIPELINES: PipelineSummary[] = [
   {
@@ -142,7 +149,10 @@ export interface FakeListsApi extends ListsApi {
   rows: { deals: DealRow[]; contacts: ContactRow[]; organizations: OrganizationRow[] }
   /** Курсы НБУ для итога сделок; null — курсов нет. */
   rates: FakeRates | null
-  saved: SavedFilterSummary[]
+  /** Меню «Фільтр»: сохранённые фильтры (`filter_id` выдачи), люди и команды. */
+  menu: FakeFilterMenuApi
+  /** Участники команд: условие `owner in_team <id>`. */
+  teamMembers: Record<string, string[]>
   /** Пользовательские поля всех сущностей (отдаются по сущности, без архивных). */
   customFields: FieldDefinitionSummary[]
   trashItems: TrashItem[]
@@ -208,13 +218,14 @@ export function matchesFilter(
   row: Record<string, unknown>,
   node: FilterNode,
   custom: readonly FieldDefinitionSummary[] = [],
+  teamMembers: Readonly<Record<string, readonly string[]>> = {},
 ): boolean {
   if (isFilterGroup(node)) {
     const { op, items } = groupParts(node)
     if (items.length === 0) return true
     return op === 'and'
-      ? items.every((item) => matchesFilter(entity, row, item, custom))
-      : items.some((item) => matchesFilter(entity, row, item, custom))
+      ? items.every((item) => matchesFilter(entity, row, item, custom, teamMembers))
+      : items.some((item) => matchesFilter(entity, row, item, custom, teamMembers))
   }
   const value = fieldValue(entity, row, node.field, custom)
   const target = node.value === 'me' ? LIST_ME.id : node.value
@@ -265,9 +276,10 @@ export function matchesFilter(
         value !== undefined &&
         !String(value).toLowerCase().startsWith(String(target).toLowerCase())
       )
-    // Команд, порядка и истории этапов, периодов «з — по» подставной клиент не знает.
-    case 'includes':
     case 'in_team':
+      return (teamMembers[String(target)] ?? []).includes(String(value))
+    // Порядка и истории этапов, периодов «з — по» подставной клиент не знает.
+    case 'includes':
     case 'first_in_pipeline':
     case 'was':
       return false
@@ -283,9 +295,21 @@ export function fakeListsApi(
   permissions: RolePermissions = fullPermissions(),
 ): FakeListsApi {
   const jobs = new Map<string, BulkJob & { ids: string[]; params: Record<string, unknown> }>()
+  /** Дерево выдачи: `filter` и условия сохранённого фильтра `filterId` через «І», как у API. */
+  const scoped = (entity: FilterEntity, { filter, filterId }: ListScope): FilterGroup => {
+    if (filterId === undefined) return filter
+    const saved = api.menu.saved.find((f) => f.id === filterId)
+    if (!saved) throw new ListsApiError(404, 'FILTER_NOT_FOUND')
+    if (saved.type !== entity) throw new ListsApiError(422, 'FILTER_TYPE_MISMATCH')
+    return { and: [saved.conditions, filter] }
+  }
   const api: FakeListsApi = {
     rows: { deals: [], contacts: [], organizations: [], ...initial },
-    saved: [],
+    menu: fakeFilterMenuApi([], {
+      users: [LIST_ME, LIST_COLLEAGUE],
+      teams: [{ id: LIST_TEAM, name: 'Франч' }],
+    }),
+    teamMembers: { [LIST_TEAM]: [LIST_COLLEAGUE.id] },
     customFields: [],
     trashItems: [],
     rates: null,
@@ -313,13 +337,13 @@ export function fakeListsApi(
     async page<E extends FilterEntity>(
       _projectId: string,
       entity: E,
-      query: {
-        filter: FilterGroup
+      query: ListScope & {
         sort: string
         cursor?: string
       },
     ) {
       api.calls.push({ method: 'page', entity, value: query })
+      const tree = scoped(entity, query)
       const [column = '', direction] = query.sort.split(':')
       const custom = api.customFields.filter((f) => f.entity === FILTER_FIELD_ENTITY[entity])
       const sortValue = (row: Record<string, unknown>) => {
@@ -333,11 +357,11 @@ export function fakeListsApi(
         return row[column]
       }
       const filter =
-        entity === 'deals' && !mentionsField(query.filter, 'archived')
-          ? { and: [query.filter, { field: 'archived', op: 'eq' as const, value: false }] }
-          : query.filter
+        entity === 'deals' && !mentionsField(tree, 'archived')
+          ? { and: [tree, { field: 'archived', op: 'eq' as const, value: false }] }
+          : tree
       const rows = (api.rows[entity] as unknown as Record<string, unknown>[])
-        .filter((row) => matchesFilter(entity, row, filter, custom))
+        .filter((row) => matchesFilter(entity, row, filter, custom, api.teamMembers))
         .sort((a, b) => {
           const left = String(sortValue(a) ?? '')
           const right = String(sortValue(b) ?? '')
@@ -354,20 +378,21 @@ export function fakeListsApi(
         nextCursor: next < rows.length ? String(next) : null,
       }
     },
-    async count(projectId, entity, filter) {
+    async count(projectId, entity, scope) {
       const size = api.pageSize
       api.pageSize = Number.MAX_SAFE_INTEGER
-      const page = await api.page(projectId, entity, { filter, sort: 'id:asc' })
+      const pending = api.page(projectId, entity, { ...scope, sort: 'id:asc' })
       api.pageSize = size
       api.calls.pop()
+      const page = await pending
       return { count: page.items.length, approximate: false }
     },
-    async dealTotals(projectId, filter) {
+    async dealTotals(projectId, scope) {
       // Размер страницы возвращается сразу, до await: тело page синхронно, а параллельный
       // запрос страницы списка не должен застать «бесконечную» страницу.
       const size = api.pageSize
       api.pageSize = Number.MAX_SAFE_INTEGER
-      const pending = api.page(projectId, 'deals', { filter, sort: 'id:asc' })
+      const pending = api.page(projectId, 'deals', { ...scope, sort: 'id:asc' })
       api.pageSize = size
       api.calls.pop()
       const page = await pending
@@ -389,31 +414,6 @@ export function fakeListsApi(
     async exportCsv(_projectId, entity, query) {
       api.calls.push({ method: 'exportCsv', entity, value: query })
       return new Blob(['\uFEFF'])
-    },
-    async savedFilters(_projectId, entity) {
-      return api.saved.filter((f) => f.entity === entity)
-    },
-    async saveFilter(_projectId, input) {
-      api.calls.push({ method: 'saveFilter', value: input })
-      if (api.failNext) {
-        const error = api.failNext
-        api.failNext = null
-        throw error
-      }
-      const saved: SavedFilterSummary = {
-        id: nextId('9900'),
-        ...input,
-        teamId: null,
-        ownerId: LIST_ME.id,
-        canDelete: true,
-        createdAt: new Date().toISOString(),
-        unavailableConditions: 0,
-      }
-      api.saved.push(saved)
-      return saved
-    },
-    async deleteFilter(_projectId, id) {
-      api.saved = api.saved.filter((f) => f.id !== id)
     },
     async startBulk(projectId, input: BulkStart) {
       api.calls.push({ method: 'startBulk', value: input })

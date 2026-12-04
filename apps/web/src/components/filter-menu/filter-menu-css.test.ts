@@ -33,15 +33,29 @@ describe('меню «Фільтр»: ширина строк', () => {
   it('строка сжимается, название обрезается многоточием', () => {
     expect(body('.filter-menu__row')).toContain('min-width: 0;')
     const name = body('.filter-menu__main')
-    expect(name).toContain('min-width: 0;')
     expect(name).toContain('overflow: hidden;')
     expect(name).toContain('text-overflow: ellipsis;')
   })
 
-  it.each(['.filter-menu__action', '.filter-menu__meta'])(
-    '%s не сжимается — кнопки и метки остаются видны',
-    (selector) => {
-      expect(body(selector)).toContain('flex: none;')
-    },
-  )
+  it('кнопки действий не сжимаются', () => {
+    expect(body('.filter-menu__action')).toContain('flex: none;')
+  })
+
+  // Тикет crm-filters/08 (ревью тикета 07, PR #169): многоточие у названия не срабатывало —
+  // кнопка получала `display: flex` от `.ui-popup__item`; на 375 px от названия оставался один
+  // символ, на 320 px строка выходила шире списка — метки не сжимались. Раскладку на 1280, 375 и
+  // 320 px проверяет Playwright (e2e/crm-rates-acceptance.spec.ts).
+  it('название — блок с многоточием и не уже 7em', () => {
+    const name = body('.filter-menu__main')
+    expect(name).toContain('display: block;')
+    expect(name).toContain('min-width: 7em;')
+  })
+
+  it('метки сжимаются с многоточием раньше названия', () => {
+    const meta = body('.filter-menu__meta')
+    expect(meta).toContain('flex: 0 1 auto;')
+    expect(meta).toContain('min-width: 0;')
+    expect(meta).toContain('overflow: hidden;')
+    expect(meta).toContain('text-overflow: ellipsis;')
+  })
 })
