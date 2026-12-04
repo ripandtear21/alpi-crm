@@ -3,7 +3,7 @@
 Type: task
 Status: open
 Blocked by: —
-Source: решение владельца 2026-12-04 (пункт 2 — «каркас с иконками и подписями, как в Pipedrive»); .scratch/crm-pipedrive-look/spec.md («Каркас»; «Решено без владельца — подтвердить»: подписи, иконки); docs/research/pipedrive-parity.md (строка 1.1, замечание критика 6); экран Pipedrive — docs/research/pipedrive-screens.md (§1.1 «Левая панель»)
+Source: решение владельца 2026-12-04 (пункт 2 — «каркас с иконками и подписями, как в Pipedrive»); .scratch/crm-pipedrive-look/spec.md («Каркас»; «Подтверждено владельцем 2026-12-04»: подписи, иконки); docs/research/pipedrive-parity.md (строка 1.1, замечание критика 6); экран Pipedrive — docs/research/pipedrive-screens.md (§1.1 «Левая панель»)
 
 ## Что сделать
 

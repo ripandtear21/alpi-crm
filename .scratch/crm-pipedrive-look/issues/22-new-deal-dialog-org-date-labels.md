@@ -3,14 +3,14 @@
 Type: task
 Status: open
 Blocked by: 01
-Source: .scratch/crm-pipedrive-look/spec.md («Канбан и боковая панель», «Модель данных»); docs/research/pipedrive-parity.md (замечание критика 9, строка 4.7); экран Pipedrive — стандартное окно «+ Сделка» (в нашем аккаунте не открывали, опись docs/research/pipedrive-screens.md §8 «Не проверено»); после `crm-integrations-api/07` (`labelIds` в `POST /v1/deals`)
+Source: .scratch/crm-pipedrive-look/spec.md («Канбан и боковая панель», «Модель данных»); docs/research/pipedrive-parity.md (замечание критика 9, строка 4.7); экран Pipedrive — стандартное окно «+ Сделка» (в нашем аккаунте не открывали, опись docs/research/pipedrive-screens.md §8 «Не проверено»); после 42 (`labelIds` в `POST /v1/deals`) — через 01
 
 ## Что сделать
 
 Сейчас в окне (`routes/deals/new-deal-dialog.tsx`) контакт, воронка, этап, название, сумма — без организации и даты закрытия.
 
 1. Добавить поля: «Організація» (поиск с созданием новой, как в форме контакта; по умолчанию — организация выбранного контакта), «Очікувана дата закриття», «Мітки» — `LabelPicker` тикета 01 в режиме «до создания сделки».
-2. API не меняется: `POST /v1/deals` уже принимает `organizationId` и `expectedCloseDate` (`apps/api/src/deals/openapi.ts:285`, `:292`), `labelIds` (до 20) добавляет `crm-integrations-api/07`. Меняется только веб-клиент: `createDeal` в `deals-api.ts` и фейк передают эти поля.
+2. API не меняется: `POST /v1/deals` уже принимает `organizationId` и `expectedCloseDate` (`apps/api/src/deals/openapi.ts:285`, `:292`), `labelIds` (до 20) добавляет тикет 42. Меняется только веб-клиент: `createDeal` в `deals-api.ts` и фейк передают эти поля.
 3. Порядок полей — как в стандартном окне Pipedrive: контакт, организация, название, стоимость, воронка и этап, метки, ожидаемая дата закрытия. Сверить с нашим Pipedrive в `crm-build/17`.
 4. Переводы — `deals`.
 

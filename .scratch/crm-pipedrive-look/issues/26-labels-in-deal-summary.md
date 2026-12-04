@@ -3,7 +3,7 @@
 Type: task
 Status: open
 Blocked by: 01, 31
-Source: решение владельца 2026-12-04 (пункт 2 — «метки»); .scratch/crm-pipedrive-look/spec.md («Карточка сделки»); docs/research/pipedrive-parity.md (строки 4.7, 8.3); экран Pipedrive — docs/research/pipedrive-screens.md (§3.3 «Сводка»: «Добавить метки»); после `crm-integrations-api/07` (метки на сделке по одной)
+Source: решение владельца 2026-12-04 (пункт 2 — «метки»); .scratch/crm-pipedrive-look/spec.md («Карточка сделки»); docs/research/pipedrive-parity.md (строки 4.7, 8.3); экран Pipedrive — docs/research/pipedrive-screens.md (§3.3 «Сводка»: «Добавить метки»); после 42 (метки на сделке по одной) — через 01
 
 ## Что сделать
 
