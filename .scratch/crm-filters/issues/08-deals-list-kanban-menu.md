@@ -1,7 +1,8 @@
 # Меню «Фільтр» в списках сделок, контактов и организаций, выбор меню в адресе, переход на /v1/filters
 
 Type: task
-Status: claimed 2026-12-04T16:25Z
+Status: done 2026-12-04T18:57Z
+PR: #177
 Branch: crm-filters/08
 Blocked by: 05, 06, 07, 12
 Source: решения владельца 2026-12-03 (запрос на эпик crm-filters, пункты 1, 2; решения спецификации подтверждены владельцем 2026-12-03); само исправление «фильтр сбрасывается после карточки» — тикет 12 (docs/product/critic/crm-filters-2026-12-03.md, возражение 2); канбан вынесен в тикет 19 после ответа владельца 5 (канбан как в Pipedrive); .scratch/crm-filters/spec.md («Меню «Фільтр»»); .scratch/crm-rates/issues/03-seed-and-acceptance.md («Результат», ручная приёмка шаг 2 — расхождение статусов списка и канбана)
@@ -30,15 +31,22 @@ Source: решения владельца 2026-12-03 (запрос на эпик
 
 - [ ] Тест экрана списка: по умолчанию видны сделки всех статусов; выбор фильтра «Усі програні» — только проигранные; счётчик совпадает с числом строк; «Власники → команда» — сделки участников команды.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/list-menu.test.tsx apps/web/src/routes/deals/list/list-selection.test.ts apps/web/src/routes/deals/list/lists.test.tsx apps/web/src/routes/deals/list/custom-fields.test.tsx` exit 0 · mac - · 5ecd662916454666a5a53ec111cdfcba0ee3f0aa
+  - evidence: review pass · PR #177 · - - · b355dc795e257f88e6c5d0039c826dec14ae2baf
 - [ ] Тест выбора меню в адресе (Playwright): выбрать сохранённый фильтр, команду и быстрое условие в списке, открыть сделку, вернуться назад — выбор на месте; перейти в канбан — тот же фильтр в адресе.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47396878977 · ci - · b355dc795e257f88e6c5d0039c826dec14ae2baf
 - [ ] Тест: «все по фильтру» с выбранным сохранённым фильтром, командой и воронкой отправляет дерево, которое выбирает ровно сделки счётчика; при пустом быстром условии не уходит пустое дерево.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/list-menu.test.tsx apps/web/src/routes/deals/list/list-selection.test.ts apps/web/src/routes/deals/list/lists.test.tsx apps/web/src/routes/deals/list/custom-fields.test.tsx` exit 0 · mac - · 5ecd662916454666a5a53ec111cdfcba0ee3f0aa
+  - evidence: review pass · PR #177 · - - · b355dc795e257f88e6c5d0039c826dec14ae2baf
 - [ ] Тест: удалённый фильтр в адресе — сброс на «Усі» с сообщением, без ошибки.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/list-menu.test.tsx apps/web/src/routes/deals/list/list-selection.test.ts apps/web/src/routes/deals/list/lists.test.tsx apps/web/src/routes/deals/list/custom-fields.test.tsx` exit 0 · mac - · 5ecd662916454666a5a53ec111cdfcba0ee3f0aa
+  - evidence: review pass · PR #177 · - - · b355dc795e257f88e6c5d0039c826dec14ae2baf
 - [ ] Тест: списки контактов и организаций — меню без «Власники», выбор фильтра контактов меняет строки.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/list-menu.test.tsx apps/web/src/routes/deals/list/list-selection.test.ts apps/web/src/routes/deals/list/lists.test.tsx apps/web/src/routes/deals/list/custom-fields.test.tsx` exit 0 · mac - · 5ecd662916454666a5a53ec111cdfcba0ee3f0aa
+  - evidence: review pass · PR #177 · - - · b355dc795e257f88e6c5d0039c826dec14ae2baf
 - [ ] Тест: старый путь `/v1/saved-filters` отвечает `404`, экраны работают через `/v1/filters`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/legacy-path.test.ts apps/api/src/filters/lists.test.ts apps/api/src/filters/custom-fields.test.ts` exit 0 · mac - · 5ecd662916454666a5a53ec111cdfcba0ee3f0aa
+  - evidence: review pass · PR #177 · - - · b355dc795e257f88e6c5d0039c826dec14ae2baf
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47396878977 · ci - · b355dc795e257f88e6c5d0039c826dec14ae2baf
 
 ## Результат

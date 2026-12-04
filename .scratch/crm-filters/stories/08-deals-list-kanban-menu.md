@@ -253,3 +253,29 @@ Code: `apps/web/src/components/filter-menu/filter-menu.css:81-104` · key lines:
 3. Пользователь открыл карандашом «Мої програні», поправил условие и нажал «Застосувати». Что будет в адресе?
    - Ответ: `filter=` со всеми условиями редактора и без `filter_id`: меню переходит на «Усі», сохранённый фильтр не меняется.
    - Строки: `apps/web/src/routes/deals/list/list-view.tsx:350-353`
+
+## 11. Что нашёл review и что осталось
+
+> VERIFIED
+> Noted: .scratch/crm-filters/issues/08-deals-list-kanban-menu.md:23 — у пунктов 2 (Playwright) и 7 (pnpm verify) нет строки evidence; их даст ci-check на зелёном CI b355dc7 (low). .scratch/crm-filters/stories/08-deals-list-kanban-menu.md:193 — фраза «внешний клиент с ключом API теперь получит 404» неточна: старый путь принимал только сессию (low). packages/shared/src/filters/index.ts:860 — комментарий ссылается на GET /v1/saved-filters (low, вне диффа)
+> could not verify: e2e-шаги 6 и 7 локально не запускались (в CI на b355dc7 зелёные); мутанты list-selection.ts:135,141,173,183,220 не повторялись; скриншоты списка организаций не снимались
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 122873
+
+Code: `.scratch/crm-filters/issues/08-deals-list-kanban-menu.md:23-23` · key lines: 23
+
+```md
+- `apps/web/src/router.tsx`
+```
+
+Code: `.scratch/crm-filters/stories/08-deals-list-kanban-menu.md:193-193` · key lines: 193
+
+```md
+- Риски и пробелы test-ов: внешний клиент с ключом API, если он звал `/v1/saved-filters`, теперь получит 404 — так и требует тикет. `apps/api/src/filters/legacy-path.test.ts` проверяет 404 на GET, POST и DELETE.
+```
+
+Code: `packages/shared/src/filters/index.ts:860-860` · key lines: 860
+
+```ts
+/** Сохранённый фильтр в ответах API (`GET /v1/saved-filters`). */
+```
