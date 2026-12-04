@@ -373,7 +373,8 @@ export type DealSort = ListSort<'deals'>
 export const DEFAULT_DEAL_SORT: DealSort = { column: 'stageChangedAt', direction: 'desc' }
 
 /** Колонки сортировки списка → столбцы сделки (белый список, имя из запроса в SQL не идёт). */
-const DEAL_SORT_KEYS: Record<Exclude<DealSort['column'], 'nextTask'>, SortKey> = {
+// TODO(crm-filters/24): ключи остальных колонок — после раннего ревью.
+const DEAL_SORT_KEYS: Partial<Record<Exclude<DealSort['column'], 'nextTask'>, SortKey>> = {
   title: textKey('deal.title'),
   amount: numericKey('deal.amount'),
   createdAt: timeKey('deal.created_at'),
@@ -387,7 +388,7 @@ const isDefaultSort = (sort: DealSort) => sortName(sort) === sortName(DEFAULT_DE
 function dealSortKey(sort: DealSort, custom: readonly CatalogField[] = []): SortKey {
   // Ключ «Наступна задача» зависит от направления: сделки без задач — в конце при обоих.
   if (sort.column === 'nextTask') return nextTaskSortKey(sort.direction)
-  return listSortKey(sort.column, DEAL_SORT_KEYS, 'deal', custom)
+  return listSortKey(sort.column, DEAL_SORT_KEYS as Record<string, SortKey>, 'deal', custom)
 }
 
 /** Позиция в выдаче: значение колонки сортировки и id сделки. */

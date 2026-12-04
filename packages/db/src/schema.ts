@@ -1271,6 +1271,20 @@ export interface NotificationSettingTable {
   updated_at: Timestamp
 }
 
+/**
+ * Настройки вида пользователя в проекте (migrations/0045_view_settings.ts); строки нет — по
+ * умолчанию (DEFAULT_KANBAN_SORT, @alpi/shared).
+ */
+export interface ViewSettingTable {
+  project_id: string
+  user_id: string
+  /** Поле «Сортувати за» канбана сделок: KANBAN_SORT_COLUMNS (@alpi/shared, проверка в базе). */
+  deal_kanban_sort_column: string
+  /** 'asc' | 'desc'. */
+  deal_kanban_sort_direction: string
+  updated_at: Timestamp
+}
+
 export interface Database {
   project: ProjectTable
   project_member: ProjectMemberTable
@@ -1337,4 +1351,5 @@ export interface Database {
   notification_setting: NotificationSettingTable
   filter_favorite: FilterFavoriteTable
   filter_pin: FilterPinTable
+  view_setting: ViewSettingTable
 }

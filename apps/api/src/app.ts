@@ -60,6 +60,7 @@ import { tasksRoutes } from './tasks/tasks.ts'
 import { teamsRoutes } from './teams/teams.ts'
 import { entityRecordsRoutes } from './timeline/timeline.ts'
 import { trashRoutes } from './trash/routes.ts'
+import { viewSettingsRoutes } from './view-settings/routes.ts'
 import { NO_WEBHOOKS, webhookEndpointsRoutes } from './webhook-endpoints/routes.ts'
 
 /**
@@ -195,6 +196,9 @@ function v1Routes({
       .route('/tasks', tasksRoutes())
       // Колокольчик (тикет crm-tasks/11): свои уведомления и минуты напоминания; только сессией.
       .route('/notifications', notificationsRoutes())
+      // Настройки вида (тикет crm-filters/24): «Сортувати за» канбана за пользователем в
+      // проекте; только сессией.
+      .route('/view-settings', viewSettingsRoutes())
       .route('/contacts', contactsRoutes({ dependents: contactDependents }))
       // Слияние контактов с откатом (тикет crm-intake/01): только по сессии; откат — общий
       // маршрут /merges выше.
