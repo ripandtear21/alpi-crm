@@ -79,7 +79,7 @@ const CAST_ARRAY: Record<Cast, (values: readonly unknown[]) => RawBuilder<unknow
  * строкам (relatedExists); `inTaskScope` — только по задачам в охвате чтения задач того, кто
  * смотрит (taskScopeSql); `inContactScope` — только по регистрациям, чей контакт в охвате чтения
  * контактов того, кто смотрит (registrationContactScopeSql). `lines` — своё условие целиком
- * (товар сделки).
+ * (товар сделки, вход на этап).
  */
 type FieldSql =
   | {
@@ -92,7 +92,7 @@ type FieldSql =
     }
   | { computed: (viewer: FilterViewer) => RawBuilder<unknown>; cast: Cast; via?: Related }
   | { truthy: RawBuilder<SqlBool>; via?: Related }
-  | { lines: (condition: FilterCondition) => RawBuilder<SqlBool> }
+  | { lines: (condition: FilterCondition, viewer: FilterViewer) => RawBuilder<SqlBool> }
 
 const ref = (column: string) => sql.ref(column)
 
@@ -204,11 +204,30 @@ function productCondition(condition: FilterCondition): RawBuilder<SqlBool> {
   }
 }
 
+// ---- История этапов сделки (тикет crm-filters/15) ---------------------------------------------
+//
+// Строки deal_stage_entry (migrations/0043_deal_stage_entry.ts): вход сделки на этап и его
+// время. Строки чужого проекта отсекают и row-level security, и равенство project_id со сделкой.
+
+/** Этап «був»: сделка стояла на одном из этапов `condition.value` (сейчас или раньше). */
+function stageWasCondition(_condition: FilterCondition): RawBuilder<SqlBool> {
+  throw new Error('not implemented: crm-filters/15')
+}
+
+/** «Увійшов на етап»: значение StageEntryValue (parseFilter). */
+function stageEnteredCondition(
+  _condition: FilterCondition,
+  _viewer: FilterViewer,
+): RawBuilder<SqlBool> {
+  throw new Error('not implemented: crm-filters/15')
+}
+
 /** Белый список полей: поле формата → столбец таблицы списка. */
 const FIELD_SQL: { [E in FilterEntity]: Record<string, FieldSql> } = {
   deals: {
     pipeline: { column: ref('deal.pipeline_id'), cast: 'uuid' },
     stage: { column: ref('deal.stage_id'), cast: 'uuid' },
+    stageEntered: { lines: stageEnteredCondition },
     status: { column: ref('deal.status'), cast: 'text' },
     owner: { column: ref('deal.owner_id'), cast: 'text', user: true },
     createdBy: { column: ref('deal.created_by'), cast: 'text', user: true },
@@ -491,7 +510,7 @@ function compileCondition(
   // parseFilter пропускает только поля из FILTER_FIELDS; расхождение каталога и этой таблицы —
   // ошибка кода, а не запроса.
   if (!field) throw new Error(`поле фильтра ${entity}.${condition.field} не описано в SQL`)
-  if ('lines' in field) return field.lines(condition)
+  if ('lines' in field) return field.lines(condition, viewer)
   // Условие по строке связанной записи с охватом того, кто смотрит: строка вне охвата не отвечает
   // ни одним оператором — как будто её нет.
   const inScope = (own: RawBuilder<SqlBool>): RawBuilder<SqlBool> => {
@@ -576,6 +595,9 @@ function fieldCondition(
         order by s.position, s.id
         limit 1
       ))`
+    case 'was':
+      // Только у этапа сделки (FILTER_FIELDS.deals.stage).
+      return stageWasCondition(condition)
     case 'empty':
       return sql<SqlBool>`(${column} is null)`
     case 'not_empty':

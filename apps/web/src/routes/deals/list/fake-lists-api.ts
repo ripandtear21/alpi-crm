@@ -265,10 +265,11 @@ export function matchesFilter(
         value !== undefined &&
         !String(value).toLowerCase().startsWith(String(target).toLowerCase())
       )
-    // Команд, порядка этапов и периодов «з — по» подставной клиент не знает.
+    // Команд, порядка и истории этапов, периодов «з — по» подставной клиент не знает.
     case 'includes':
     case 'in_team':
     case 'first_in_pipeline':
+    case 'was':
       return false
     case 'empty':
       return value === null || value === undefined

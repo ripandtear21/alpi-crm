@@ -10,6 +10,7 @@ import {
   parseFilter,
   VALUELESS_OPERATORS,
 } from './index.ts'
+import { FILTER_LIMITS } from './limits.ts'
 
 // Язык условий (тикет crm-filters/02): операторы системных полей по таблице spec.md («Операторы
 // по типам полей») и разбор фильтров старого формата. Пользовательские поля — custom.test.ts,
@@ -33,7 +34,10 @@ const EMPTY = ['empty', 'not_empty'] as const
 const EXPECTED: { [E in FilterEntity]: Record<string, readonly FilterOperator[]> } = {
   deals: {
     pipeline: ID_OPS,
-    stage: [...ID_OPS, 'first_in_pipeline'],
+    // «Був» — история этапов (crm-filters/15).
+    stage: [...ID_OPS, 'first_in_pipeline', 'was'],
+    // «Увійшов на етап»: «є» / «не є» и сравнения по времени входа, как у даты.
+    stageEntered: DATE_OPS,
     status: ID_OPS,
     owner: USER_OPS,
     createdBy: USER_OPS,
@@ -128,6 +132,7 @@ function sample(spec: FilterFieldSpec, op: FilterOperator): unknown {
   if (op === 'in_team') return TEAM
   if (op === 'between') return [1, 2]
   if (op === 'includes') return '2026-03-01'
+  if (op === 'was') return [UUID]
   const one = (() => {
     switch (spec.type) {
       case 'id':
@@ -144,6 +149,10 @@ function sample(spec: FilterFieldSpec, op: FilterOperator): unknown {
         return 'Київ'
       case 'boolean':
         return true
+      case 'stage_entry':
+        return op === 'eq' || op === 'neq'
+          ? { stage: UUID }
+          : { stage: UUID, at: '2026-03-01T00:00:00+02:00' }
     }
   })()
   return op === 'in' || op === 'not_in' ? [one] : one
@@ -264,6 +273,113 @@ describe('задачи и товары сделки (crm-filters/03)', () => {
         ],
       }),
     ).toMatchObject({ ok: true })
+  })
+})
+
+describe('история этапов (crm-filters/15)', () => {
+  const STAGE_B = '9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d'
+  const one = (field: string, op: string, value?: unknown) =>
+    parseFilter('deals', { and: [value === undefined ? { field, op } : { field, op, value }] })
+
+  it('«етап — був»: id этапа или список id; регистр — нижний, повторы — убраны', () => {
+    expect(one('stage', 'was', UUID.toUpperCase())).toEqual({
+      ok: true,
+      filter: { and: [{ field: 'stage', op: 'was', value: UUID }] },
+    })
+    expect(one('stage', 'was', [UUID, STAGE_B, UUID.toUpperCase()])).toEqual({
+      ok: true,
+      filter: { and: [{ field: 'stage', op: 'was', value: [UUID, STAGE_B] }] },
+    })
+  })
+
+  it('«етап — був»: пусто, не uuid, пустой и слишком длинный список — ошибка значения', () => {
+    const tooMany = Array.from(
+      { length: FILTER_LIMITS.listValues + 1 },
+      (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
+    )
+    for (const value of [undefined, '', 'stage-1', [], [UUID, 'stage-1'], tooMany, 5, { UUID }]) {
+      expect(one('stage', 'was', value), JSON.stringify(value)).toMatchObject({
+        ok: false,
+        error: { path: '.and.0.value' },
+      })
+    }
+  })
+
+  it('«був» есть только у этапа сделки', () => {
+    for (const field of ['pipeline', 'lostReason', 'owner', 'stageChangedAt']) {
+      expect(one(field, 'was', [UUID]), field).toMatchObject({
+        ok: false,
+        error: { path: '.and.0.op' },
+      })
+    }
+    for (const entity of ['contacts', 'organizations'] as const) {
+      for (const [field, op, value] of [
+        ['stage', 'was', [UUID]],
+        ['stageEntered', 'eq', { stage: UUID }],
+      ] as const) {
+        expect(
+          parseFilter(entity, { and: [{ field, op, value }] }),
+          `${entity}.${field}`,
+        ).toMatchObject({ ok: false, error: { path: '.and.0.field' } })
+      }
+    }
+  })
+
+  it('«увійшов на етап»: «є» / «не є» без времени и с ним, сравнения — со временем', () => {
+    const cases: [string, unknown][] = [
+      ['eq', { stage: UUID }],
+      ['neq', { stage: UUID }],
+      ['eq', { stage: UUID, at: { relative: 'this_week' } }],
+      ['neq', { stage: UUID, at: '2026-11-01T00:00:00+02:00' }],
+      ['gt', { stage: UUID, at: '2026-11-01T00:00:00+02:00' }],
+      ['gte', { stage: UUID, at: { relative: 'this_month' } }],
+      ['lt', { stage: UUID, at: { relative: 'days_ago', n: 3 } }],
+      ['lte', { stage: UUID, at: { relative: 'now' } }],
+    ]
+    for (const [op, value] of cases) {
+      expect(one('stageEntered', op, value), `${op} ${JSON.stringify(value)}`).toEqual({
+        ok: true,
+        filter: { and: [{ field: 'stageEntered', op, value }] },
+      })
+    }
+    // id этапа — в нижнем регистре; у правила — только его ключи.
+    expect(
+      one('stageEntered', 'eq', { stage: UUID.toUpperCase(), at: { relative: 'today' } }),
+    ).toEqual({
+      ok: true,
+      filter: {
+        and: [
+          { field: 'stageEntered', op: 'eq', value: { stage: UUID, at: { relative: 'today' } } },
+        ],
+      },
+    })
+  })
+
+  it('«увійшов на етап»: значение не той формы — ошибка с путём внутри значения', () => {
+    const cases: [string, unknown, string][] = [
+      ['eq', UUID, '.and.0.value'],
+      ['eq', undefined, '.and.0.value'],
+      ['eq', [UUID], '.and.0.value'],
+      ['eq', {}, '.and.0.value.stage'],
+      ['eq', { stage: 'stage-1' }, '.and.0.value.stage'],
+      ['eq', { stage: UUID, step: 1 }, '.and.0.value.step'],
+      // Сравнение по времени без времени.
+      ['gt', { stage: UUID }, '.and.0.value.at'],
+      ['lte', { stage: UUID, at: null }, '.and.0.value.at'],
+      ['gt', { stage: UUID, at: '1 листопада' }, '.and.0.value.at'],
+      ['gt', { stage: UUID, at: { relative: 'someday' } }, '.and.0.value.at.relative'],
+      ['lt', { stage: UUID, at: { relative: 'days_ago' } }, '.and.0.value.at.n'],
+      // «Зараз» — момент: у него нет «є» и «не є».
+      ['eq', { stage: UUID, at: { relative: 'now' } }, '.and.0.value.at'],
+      // «Час неактивності» — срок текущего этапа сделки, к входу на другой этап не относится.
+      ['lt', { stage: UUID, at: { relative: 'rotting' } }, '.and.0.value.at.relative'],
+    ]
+    for (const [op, value, path] of cases) {
+      expect(one('stageEntered', op, value), `${op} ${JSON.stringify(value)}`).toMatchObject({
+        ok: false,
+        error: { path },
+      })
+    }
   })
 })
 

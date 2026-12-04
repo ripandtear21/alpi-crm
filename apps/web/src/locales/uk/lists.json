@@ -90,7 +90,8 @@
     "not_starts_with": "не починається з",
     "includes": "включає",
     "in_team": "належить команді",
-    "first_in_pipeline": "на першому місці у воронці"
+    "first_in_pipeline": "на першому місці у воронці",
+    "was": "був"
   },
   "fields": {
     "deals": {

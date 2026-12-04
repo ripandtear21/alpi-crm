@@ -321,6 +321,9 @@ describe('списки и фильтры', () => {
             return `${injected} t${n}`
           case 'boolean':
             return true
+          case 'stage_entry':
+            // Этап «увійшов на етап»; время входа — ниже, в значении-объекте.
+            return randomUUID()
         }
       }
       for (const entity of FILTER_ENTITIES) {
@@ -330,10 +333,14 @@ describe('списки и фильтры', () => {
             seen.add(op)
             // «Належить команді» — id команды, а не пользователя.
             const one = op === 'in_team' ? randomUUID() : scalar(spec)
-            const values = op === 'in' || op === 'not_in' ? [String(one)] : [one]
+            const listed = op === 'in' || op === 'not_in' || op === 'was'
+            // «Увійшов на етап» — объект { stage, at }: в параметрах и этап, и время.
+            const at = `2026-03-04T07:08:${String(n % 60).padStart(2, '0')}Z`
+            const entry = spec.type === 'stage_entry'
+            const values = listed ? [String(one)] : entry ? [one, at] : [one]
             const condition = VALUELESS_OPERATORS.includes(op)
               ? { field, op }
-              : { field, op, value: op === 'in' || op === 'not_in' ? values : one }
+              : { field, op, value: listed ? values : entry ? { stage: one, at } : one }
             const label = `${entity}.${field} ${op}`
             const parsed = parseFilter(entity, { and: [condition] })
             expect(parsed.ok, label).toBe(true)

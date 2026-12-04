@@ -579,6 +579,19 @@ export interface DealTable {
   merged_at: ColumnType<Date | string | null, never, Date | string | null>
 }
 
+/**
+ * Вход сделки на этап (migrations/0043_deal_stage_entry.ts): строку пишет триггер базы при
+ * создании сделки и смене этапа, `entered_at` — `deal.stage_changed_at`. Видна только в контексте
+ * своего проекта; роль приложения строки только читает. Уходит вместе со сделкой.
+ */
+export interface DealStageEntryTable {
+  id: Generated<string>
+  project_id: string
+  deal_id: string
+  stage_id: string
+  entered_at: Timestamp
+}
+
 /** Участник сделки с ролью; основной контакт сделки здесь не дублируется. */
 export interface DealParticipantTable {
   id: Generated<string>
@@ -1280,6 +1293,7 @@ export interface Database {
   contact_email: ContactEmailTable
   change_log: ChangeLogTable
   deal: DealTable
+  deal_stage_entry: DealStageEntryTable
   deal_participant: DealParticipantTable
   product: ProductTable
   deal_product: DealProductTable

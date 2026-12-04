@@ -1,7 +1,8 @@
 # История этапов сделки: условия «етап — був» и «увійшов на етап»
 
 Type: task
-Status: open
+Status: claimed 2026-12-04T10:50Z
+Branch: crm-filters/15
 Blocked by: 13, 16, 20
 Source: решения владельца 2026-12-03 (ответ на вопросы спецификации 4 — «етап — був», «увійшов на етап»); .scratch/crm-filters/spec.md («Язык условий» — «История этапов»); docs/research/pipedrive-filters.md («Операторы по типам полей» — этап, «вошёл на этап»)
 

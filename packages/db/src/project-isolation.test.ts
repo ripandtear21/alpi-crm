@@ -61,6 +61,7 @@ const migrationNames = [
   '0040_deal_touch',
   '0041_task_deal_idx',
   '0042_builtin_filters',
+  '0043_deal_stage_entry',
 ]
 
 /**
@@ -188,6 +189,8 @@ const tablesOfMigration = [
   // 0039_saved_filter_model
   'filter_favorite',
   'filter_pin',
+  // 0043_deal_stage_entry
+  'deal_stage_entry',
 ]
 
 describe('схема и изоляция проектов', () => {
@@ -401,13 +404,14 @@ describe('схема и изоляция проектов', () => {
           removed.push((await note({ author_api_key_id: apiKeyId })).id)
         }
 
-        // Откат до 0021: сначала 0042–0024 (встроенные фильтры, индекс задач сделки, «Час
+        // Откат до 0021: сначала 0043–0024 (история этапов, встроенные фильтры, индекс задач сделки, «Час
         // оновлення», модель фильтров, уведомления, стартовые типы и задачи, курсы НБУ,
         // история и корзина заметок, просмотры, дубли, приём регистраций, слияния, источники,
         // доставка событий — данных в них нет), затем 0023.
         const down = await createMigrator(scratch).migrateTo('0021_webhook_events')
         expect(down.error).toBeUndefined()
         expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
+          ['0043_deal_stage_entry', 'Down', 'Success'],
           ['0042_builtin_filters', 'Down', 'Success'],
           ['0041_task_deal_idx', 'Down', 'Success'],
           ['0040_deal_touch', 'Down', 'Success'],
@@ -464,6 +468,7 @@ describe('схема и изоляция проектов', () => {
           ['0040_deal_touch', 'Success'],
           ['0041_task_deal_idx', 'Success'],
           ['0042_builtin_filters', 'Success'],
+          ['0043_deal_stage_entry', 'Success'],
         ])
       } finally {
         await scratch.destroy()
@@ -590,6 +595,7 @@ describe('схема и изоляция проектов', () => {
         { table: 'deal', rls: true, policies: 1 },
         { table: 'deal_participant', rls: true, policies: 1 },
         { table: 'deal_product', rls: true, policies: 1 },
+        { table: 'deal_stage_entry', rls: true, policies: 1 },
         { table: 'duplicate_pair', rls: true, policies: 1 },
         { table: 'external_link', rls: true, policies: 1 },
         { table: 'field_definition', rls: true, policies: 1 },
@@ -2219,6 +2225,151 @@ describe('схема и изоляция проектов', () => {
           'stage.rotting_days',
         ].map((column) => ({ column, insert: true, update: true })),
       )
+    })
+  })
+
+  describe('история этапов сделки (deal_stage_entry) для роли приложения', () => {
+    interface StageWorld {
+      stages: [string, string]
+      dealId: string
+    }
+    const world = new Map<string, StageWorld>()
+    const of = (projectId: string): StageWorld => {
+      const found = world.get(projectId)
+      if (!found) throw new Error(`нет данных проекта ${projectId}`)
+      return found
+    }
+
+    /** Воронка с двумя этапами и сделка на первом — служебной ролью; историю пишет триггер. */
+    async function seedStageHistory(projectId: string): Promise<StageWorld> {
+      const pipeline = await owner
+        .insertInto('pipeline')
+        .values({ project_id: projectId, code: 'history', name: 'Історія', position: 90 })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      const rows = await owner
+        .insertInto('stage')
+        .values([
+          { project_id: projectId, pipeline_id: pipeline.id, name: 'Новий', position: 1 },
+          { project_id: projectId, pipeline_id: pipeline.id, name: 'Зустріч', position: 2 },
+        ])
+        .returning(['id', 'position'])
+        .execute()
+      const stage = (position: number) => rows.find((r) => r.position === position)?.id ?? ''
+      const contact = await owner
+        .insertInto('contact')
+        .values({ project_id: projectId, first_name: 'Історія', last_name: 'Вигадана' })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      const deal = await owner
+        .insertInto('deal')
+        .values({
+          project_id: projectId,
+          title: 'Угода з історією',
+          pipeline_id: pipeline.id,
+          stage_id: stage(1),
+          primary_contact_id: contact.id,
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      return { stages: [stage(1), stage(2)], dealId: deal.id }
+    }
+
+    beforeAll(async () => {
+      world.set(projectA, await seedStageHistory(projectA))
+      world.set(projectB, await seedStageHistory(projectB))
+    })
+
+    it('select * без where: внутри withProject(A) — только строки A, внутри B — только B, без проекта — ноль', async () => {
+      for (const [projectId, other] of [
+        [projectA, projectB],
+        [projectB, projectA],
+      ] as const) {
+        const { rows } = await withProject(app, projectId, (trx) =>
+          sql<{ project_id: string; deal_id: string }>`select * from deal_stage_entry`.execute(trx),
+        )
+        // Сделки других блоков этого файла тоже получили историю: проверяем проект каждой строки.
+        expect(new Set(rows.map((r) => r.project_id))).toEqual(new Set([projectId]))
+        expect(rows.map((r) => r.deal_id)).toContain(of(projectId).dealId)
+        expect(rows.map((r) => r.deal_id)).not.toContain(of(other).dealId)
+      }
+      const outside = await sql`select * from deal_stage_entry`.execute(app)
+      expect(outside.rows).toEqual([])
+      // Историю сделки A по её id в контексте B не найти.
+      const byDeal = await withProject(app, projectB, (trx) =>
+        trx
+          .selectFrom('deal_stage_entry')
+          .select('id')
+          .where('deal_id', '=', of(projectA).dealId)
+          .execute(),
+      )
+      expect(byDeal).toEqual([])
+    })
+
+    it('роль приложения строки только читает: вставка, правка и удаление — отказ базы, и в своём проекте', async () => {
+      const grants = await sql<{ privilege: string }>`
+        select p.privilege_type as privilege
+        from pg_class c, aclexplode(c.relacl) p
+        where c.oid = 'public.deal_stage_entry'::regclass and p.grantee = 'alpi_app'::regrole
+      `.execute(owner)
+      expect(grants.rows.map((r) => r.privilege)).toEqual(['SELECT'])
+      const b = of(projectB)
+      const attempts = [
+        sql`insert into deal_stage_entry (project_id, deal_id, stage_id, entered_at)
+          values (${projectB}, ${b.dealId}, ${b.stages[1]}, now())`,
+        sql`update deal_stage_entry set entered_at = now() - interval '1 year'`,
+        sql`delete from deal_stage_entry`,
+      ]
+      for (const attempt of attempts) {
+        await expect(withProject(app, projectB, (trx) => attempt.execute(trx))).rejects.toThrow(
+          /permission denied/,
+        )
+      }
+    })
+
+    it('смена этапа ролью приложения внутри withProject(B) пишет строку проекта B; сделку A не задевает', async () => {
+      const a = of(projectA)
+      const b = of(projectB)
+      await withProject(app, projectB, (trx) =>
+        trx
+          .updateTable('deal')
+          .set({ stage_id: b.stages[1], stage_changed_at: sql`now()` })
+          .where('id', '=', b.dealId)
+          .execute(),
+      )
+      const history = await owner
+        .selectFrom('deal_stage_entry')
+        .select(['project_id', 'deal_id', 'stage_id'])
+        .where('deal_id', 'in', [a.dealId, b.dealId])
+        .orderBy('entered_at')
+        .execute()
+      expect(history).toEqual([
+        { project_id: projectA, deal_id: a.dealId, stage_id: a.stages[0] },
+        { project_id: projectB, deal_id: b.dealId, stage_id: b.stages[0] },
+        { project_id: projectB, deal_id: b.dealId, stage_id: b.stages[1] },
+      ])
+    })
+
+    it('составные ключи: сделка или этап другого проекта — отказ базы и у служебной роли', async () => {
+      const a = of(projectA)
+      const b = of(projectB)
+      const cases: [string, string, string][] = [
+        [projectB, a.dealId, b.stages[0]],
+        [projectB, b.dealId, a.stages[0]],
+      ]
+      for (const [projectId, dealId, stageId] of cases) {
+        await expect(
+          owner
+            .insertInto('deal_stage_entry')
+            .values({
+              project_id: projectId,
+              deal_id: dealId,
+              stage_id: stageId,
+              entered_at: sql`now()`,
+            })
+            .execute(),
+        ).rejects.toThrow(/foreign key/)
+      }
     })
   })
 
