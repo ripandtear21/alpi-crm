@@ -387,4 +387,35 @@ describe('меню «Фільтр»', () => {
     expect(await within(popup()).findByText('Не вдалося зберегти зміну.')).toBeTruthy()
     expect(api.favoriteRefs).toEqual([])
   })
+
+  it('значки действий — одноцветные SVG цвета текста, эмодзи в меню нет', async () => {
+    const { user } = setup()
+    await user.click(trigger())
+    await openTab(user, 'Фільтри')
+    await row('Усі програні')
+    await user.click(
+      within(popup()).getByRole('menuitemcheckbox', { name: 'Закріпити «Великі угоди»' }),
+    )
+    const pinned = await within(popup()).findByRole('menuitemcheckbox', {
+      name: 'Відкріпити «Великі угоди»',
+    })
+    const actions = [
+      ...within(popup()).getAllByRole('menuitemcheckbox'),
+      ...within(popup()).getAllByRole('menuitem'),
+    ]
+    // Звёздочка и булавка у трёх фильтров, карандаш или глаз у каждого.
+    expect(actions).toHaveLength(9)
+    for (const action of actions) {
+      expect(action.textContent?.trim()).toBe('')
+      const icon = action.querySelector('svg')
+      expect(icon?.getAttribute('aria-hidden')).toBe('true')
+      expect(icon?.getAttribute('stroke')).toBe('currentColor')
+      expect(['none', 'currentColor']).toContain(icon?.getAttribute('fill'))
+    }
+    // Закреплённый — залитая булавка того же цвета, что текст кнопки (акцент через color).
+    expect(pinned.querySelector('svg')?.getAttribute('fill')).toBe('currentColor')
+    expect(popup().textContent ?? '').not.toMatch(
+      /[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}]|\u{FE0F}/u,
+    )
+  })
 })

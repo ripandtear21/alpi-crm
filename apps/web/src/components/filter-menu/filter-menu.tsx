@@ -7,6 +7,7 @@ import { cx } from '../../ui/cx.ts'
 import { Notice } from '../../ui/feedback.tsx'
 import { Tabs } from '../../ui/tabs.tsx'
 import type { FavoriteRef, FilterMenuApi, OwnerDirectory } from './filter-menu-api.ts'
+import { EditIcon, PinIcon, StarIcon, ViewIcon } from './filter-menu-icons.tsx'
 import { filterMenuKeys, useSavedFilters } from './filter-menu-queries.ts'
 import type { FilterSelection } from './selection.ts'
 import './filter-menu.css'
@@ -162,7 +163,7 @@ export function FilterMenu({
       className="filter-menu__action"
       onClick={() => star.mutate({ ref, on: !on })}
     >
-      <span aria-hidden="true">{on ? '★' : '☆'}</span>
+      <StarIcon on={on} />
     </button>
   )
 
@@ -197,7 +198,7 @@ export function FilterMenu({
           className="filter-menu__action"
           onClick={() => pin.mutate({ id: filter.id, on: !pinned })}
         >
-          <span aria-hidden="true">{pinned ? '📌' : '⚲'}</span>
+          <PinIcon on={pinned} />
         </button>,
         <button
           key="edit"
@@ -212,7 +213,7 @@ export function FilterMenu({
             onEdit(filter)
           }}
         >
-          <span aria-hidden="true">{filter.canEdit ? '✎' : '👁'}</span>
+          {filter.canEdit ? <EditIcon /> : <ViewIcon />}
         </button>,
       ],
     }
