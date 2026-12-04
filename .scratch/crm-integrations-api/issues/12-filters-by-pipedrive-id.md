@@ -3,7 +3,7 @@
 Type: task
 Status: open
 Blocked by: —
-Source: решение владельца 2026-12-04 (эпик crm-integrations-api, пункт 2 — поиск по id Pipedrive); .scratch/crm-integrations-api/spec.md («API по пробелам», 12); docs/research/integrations/catalogue.md (3.2 — `GET /deals?filter_id=`, фильтры 735, 101073, 420, 253; 5.2 пункт 0); после `crm-filters/09` (перенос фильтров заполняет `saved_filter.source_pipedrive_id`) — номер другого эпика в Blocked by не читается
+Source: решение владельца 2026-12-04 (эпик crm-integrations-api, пункт 2 — поиск по id Pipedrive); .scratch/crm-integrations-api/spec.md («API по пробелам», 12); docs/research/integrations/catalogue.md (3.2 — `GET /deals?filter_id=`, фильтры 735, 101073, 420, 253; 5.2 пункт 0); после `crm-filters/09` (перенос фильтров заполняет `saved_filter.source_pipedrive_id`) — номер другого эпика в Blocked by не читается; после эпиков `crm-pipedrive-look` и `crm-pipedrive-sync` (новый порядок эпиков, решение владельца 2026-12-04: `crm-filters` → `crm-pipedrive-look` → `crm-pipedrive-sync` → этот эпик)
 
 ## Что сделать
 

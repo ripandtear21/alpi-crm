@@ -3,7 +3,7 @@
 Type: task
 Status: open
 Blocked by: —
-Source: решение владельца 2026-12-04 (эпик crm-integrations-api, пункт 2 — метаданные полей); .scratch/crm-integrations-api/spec.md («API по пробелам», 01; «Покрытие интеграций» — support-form, pipedrive-database-upload, transcribe-*, webinar_auto_parser); docs/research/integrations/catalogue.md (3.2 — `GET /v1/dealFields`, 3.3 пункт 1); после эпика `crm-filters` (spec.md, первый абзац)
+Source: решение владельца 2026-12-04 (эпик crm-integrations-api, пункт 2 — метаданные полей); .scratch/crm-integrations-api/spec.md («API по пробелам», 01; «Покрытие интеграций» — support-form, pipedrive-database-upload, transcribe-*, webinar_auto_parser); docs/research/integrations/catalogue.md (3.2 — `GET /v1/dealFields`, 3.3 пункт 1); после эпика `crm-filters` (spec.md, первый абзац); после эпиков `crm-pipedrive-look` и `crm-pipedrive-sync` (новый порядок эпиков, решение владельца 2026-12-04: `crm-filters` → `crm-pipedrive-look` → `crm-pipedrive-sync` → этот эпик)
 
 ## Что сделать
 

@@ -4,7 +4,7 @@ Type: task
 Status: open
 Risk: high
 Blocked by: —
-Source: решение владельца 2026-12-04 (эпик crm-integrations-api, пункт 2 — список регистраций за период); .scratch/crm-integrations-api/spec.md («API по пробелам», 03; «Решено без владельца — подтвердить» — период по `createdAt`); docs/research/integrations/catalogue.md (3.2 — «Регистрации списком за период», 5.1 риск 4); docs/research/integrations/analytics-kwiga.md (выгрузки читают UTM и дату регистрации); после эпика `crm-filters` (spec.md, первый абзац)
+Source: решение владельца 2026-12-04 (эпик crm-integrations-api, пункт 2 — список регистраций за период); .scratch/crm-integrations-api/spec.md («API по пробелам», 03; «Подтверждено владельцем 2026-12-04» — период по `createdAt`); docs/research/integrations/catalogue.md (3.2 — «Регистрации списком за период», 5.1 риск 4); docs/research/integrations/analytics-kwiga.md (выгрузки читают UTM и дату регистрации); после эпика `crm-filters` (spec.md, первый абзац); после эпиков `crm-pipedrive-look` и `crm-pipedrive-sync` (новый порядок эпиков, решение владельца 2026-12-04: `crm-filters` → `crm-pipedrive-look` → `crm-pipedrive-sync` → этот эпик)
 
 ## Что сделать
 

@@ -3,7 +3,7 @@
 Type: task
 Status: open
 Blocked by: —
-Source: решение владельца 2026-12-04 (эпик crm-integrations-api, пункт 4 — «одна открытая сделка у контакта» остаётся, сервисы находят открытую сделку и обновляют её); .scratch/crm-integrations-api/spec.md («API по пробелам», 05); docs/research/integrations/catalogue.md (3.2 — `GET /persons/{id}/deals`, 5.1 риск 2); docs/research/integrations/payments.md, webhooks-leads.md (как сервисы выбирают сделку персоны); после эпика `crm-filters` (spec.md, первый абзац)
+Source: решение владельца 2026-12-04 (эпик crm-integrations-api, пункт 4 — «одна открытая сделка у контакта» остаётся, сервисы находят открытую сделку и обновляют её); .scratch/crm-integrations-api/spec.md («API по пробелам», 05); docs/research/integrations/catalogue.md (3.2 — `GET /persons/{id}/deals`, 5.1 риск 2); docs/research/integrations/payments.md, webhooks-leads.md (как сервисы выбирают сделку персоны); после эпика `crm-filters` (spec.md, первый абзац); после эпиков `crm-pipedrive-look` и `crm-pipedrive-sync` (новый порядок эпиков, решение владельца 2026-12-04: `crm-filters` → `crm-pipedrive-look` → `crm-pipedrive-sync` → этот эпик)
 
 ## Что сделать
 
