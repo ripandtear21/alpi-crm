@@ -24,9 +24,13 @@ Source: решение владельца 2026-12-04 (пункт 3 — «фор�
 ## Done when
 
 - [ ] Тест: без строки — значения по умолчанию; `PUT` сохраняет, повторный `GET` и новая сессия того же пользователя видят то же.
+  - evidence: test-run pass · `pnpm vitest run packages/shared/src/preferences/index.test.ts apps/api/src/preferences/preferences.test.ts --testTimeout 180000` exit 0 · mac - · aff056b85852349b51eeae5ce51452bb29b0a00c
 - [ ] Тест: пользователь B не читает и не меняет настройки пользователя A никаким запросом (в запросе нет `user_id`, он берётся из сессии).
+  - evidence: test-run pass · `pnpm vitest run packages/shared/src/preferences/index.test.ts apps/api/src/preferences/preferences.test.ts --testTimeout 180000` exit 0 · mac - · aff056b85852349b51eeae5ce51452bb29b0a00c
 - [ ] Тест: ключ API — 403; неизвестный формат — 400 с `path`.
+  - evidence: test-run pass · `pnpm vitest run packages/shared/src/preferences/index.test.ts apps/api/src/preferences/preferences.test.ts --testTimeout 180000` exit 0 · mac - · aff056b85852349b51eeae5ce51452bb29b0a00c
 - [ ] Тест: `language` по умолчанию берётся из `project.default_locale`.
+  - evidence: test-run pass · `pnpm vitest run packages/shared/src/preferences/index.test.ts apps/api/src/preferences/preferences.test.ts --testTimeout 180000` exit 0 · mac - · aff056b85852349b51eeae5ce51452bb29b0a00c
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
 ## Результат
