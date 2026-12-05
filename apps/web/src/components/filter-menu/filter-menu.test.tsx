@@ -196,13 +196,10 @@ describe('меню «Фільтр»', () => {
     expect(await within(popup()).findByText('Нічого не знайдено.')).toBeTruthy()
   })
 
-  it('звёздочка переносит человека во «Обране» и обратно; у «Усі» звёздочки нет', async () => {
+  it('звёздочка переносит человека во «Обране» и обратно', async () => {
     const { user, api } = setup()
     await user.click(trigger())
     await openTab(user, 'Власники')
-    // «Усі» — ни человек, ни команда: в «Обране» не отметить (вопрос владельцу в тикете 38).
-    const all = within(popup()).getByRole('group', { name: 'Усі' })
-    expect(within(all).queryByRole('menuitemcheckbox')).toBeNull()
     await user.click(
       within(popup()).getByRole('menuitemcheckbox', {
         name: `Додати «${MENU_COLLEAGUE.name}» до обраного`,
@@ -261,6 +258,56 @@ describe('меню «Фільтр»', () => {
       method: 'DELETE',
       path: `/filter-favorites/users/${MENU_ME.id}`,
     })
+  })
+
+  it('звёздочка у «Усі» — «Усі» во «Обране»; выбор оттуда — как «Усі» во «Власники» (crm-filters/40)', async () => {
+    const { user, api, selections } = setup({ initial: { kind: 'owner', userId: 'me' } })
+    await user.click(trigger('Я'))
+    await openTab(user, 'Власники')
+    const all = within(popup()).getByRole('group', { name: 'Усі' })
+    const star = within(all).getByRole('menuitemcheckbox', { name: 'Додати «Усі» до обраного' })
+    expect(star.getAttribute('aria-checked')).toBe('false')
+    await user.click(star)
+    expect(api.calls).toEqual([{ method: 'PUT', path: '/filter-favorites/all' }])
+    await waitFor(() =>
+      expect(
+        within(within(popup()).getByRole('group', { name: 'Усі' }))
+          .getByRole('menuitemcheckbox', { name: 'Прибрати «Усі» з обраного' })
+          .getAttribute('aria-checked'),
+      ).toBe('true'),
+    )
+
+    await openTab(user, 'Обране')
+    await waitFor(() => expect(rowNames()).toEqual(['Усі']))
+    await user.click(await row('Усі'))
+    expect(selections.at(-1)).toEqual({ kind: 'all' })
+    expect(trigger('Усі угоди')).toBeTruthy()
+
+    await user.click(trigger('Усі угоди'))
+    await openTab(user, 'Обране')
+    expect((await row('Усі')).getAttribute('aria-checked')).toBe('true')
+    await user.click(
+      within(popup()).getByRole('menuitemcheckbox', { name: 'Прибрати «Усі» з обраного' }),
+    )
+    expect(api.calls.at(-1)).toEqual({ method: 'DELETE', path: '/filter-favorites/all' })
+    expect(
+      await within(popup()).findByText(
+        "Позначте зірочкою фільтр, людину або команду — вони з'являться тут.",
+      ),
+    ).toBeTruthy()
+  })
+
+  it('«Усі» во «Обране» — только в меню с «Власники»: у контактов строки нет (crm-filters/40)', async () => {
+    const { user, api } = setup({ type: 'contacts', owners: null })
+    await api.setFavorite('project-1', { kind: 'all' }, true)
+    await user.click(trigger('Усі контакти'))
+    await openTab(user, 'Обране')
+    expect(
+      await within(popup()).findByText(
+        "Позначте зірочкою фільтр, людину або команду — вони з'являться тут.",
+      ),
+    ).toBeTruthy()
+    expect(rowNames()).toEqual([])
   })
 
   it('люди и команды — по украинскому алфавиту во «Власники», «Обране» и поиске (crm-filters/38)', async () => {

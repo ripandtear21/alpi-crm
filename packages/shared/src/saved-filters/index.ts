@@ -32,8 +32,11 @@ export const API_KEY_FILTER_VISIBILITIES = [
 ] as const satisfies readonly SavedFilterVisibility[]
 export type ApiKeyFilterVisibility = (typeof API_KEY_FILTER_VISIBILITIES)[number]
 
-/** Виды строк «Обране»: отмеченный звёздочкой фильтр, человек (владелец) или команда. */
-export const FILTER_FAVORITE_KINDS = ['filter', 'user', 'team'] as const
+/**
+ * Виды строк «Обране»: отмеченный звёздочкой фильтр, человек (владелец), команда или «Усі» во
+ * «Власники» (тикет crm-filters/40).
+ */
+export const FILTER_FAVORITE_KINDS = ['filter', 'user', 'team', 'all'] as const
 export type FilterFavoriteKind = (typeof FILTER_FAVORITE_KINDS)[number]
 
 /** Срок неактивности этапа «Неактивна (днів)»: целое в этих пределах; пусто — выключено. */
@@ -152,12 +155,14 @@ export interface FavoriteTarget {
 
 /**
  * Ответ `GET /v1/filter-favorites?type=`: «Обране» пользователя сессии по порядку `sort` —
- * видимые ему фильтры этого `type`, люди из его «Власники» и команды проекта.
+ * видимые ему фильтры этого `type`, люди из его «Власники» и команды проекта; `all` — «Усі» во
+ * «Обране» (одна на пользователя в проекте, тикет crm-filters/40).
  */
 export interface FilterFavoritesResponse {
   filters: SavedFilterResponse[]
   users: FavoriteTarget[]
   teams: FavoriteTarget[]
+  all: boolean
 }
 
 /**

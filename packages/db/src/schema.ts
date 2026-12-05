@@ -735,13 +735,17 @@ export interface SavedFilterTable {
 /**
  * «Обране» пользователя (migrations/0039_saved_filter_model.ts): по `kind` задана ровно одна
  * цель — фильтр, человек (участник проекта) или команда. Удаление цели уносит строку.
+ * `all` — «Усі» без цели, не больше одной у пользователя в проекте (0049_filter_favorite_all).
  */
+/** Вид строки «Обране» — FILTER_FAVORITE_KINDS в packages/shared/src/saved-filters. */
+type FilterFavoriteKind = 'filter' | 'user' | 'team' | 'all'
+
 export interface FilterFavoriteTable {
   id: Generated<string>
   project_id: string
   /** Чьё «Обране» — участник проекта. */
   user_id: string
-  kind: ColumnType<'filter' | 'user' | 'team', 'filter' | 'user' | 'team', never>
+  kind: ColumnType<FilterFavoriteKind, FilterFavoriteKind, never>
   saved_filter_id: ColumnType<string | null, string | null | undefined, never>
   target_user_id: ColumnType<string | null, string | null | undefined, never>
   team_id: ColumnType<string | null, string | null | undefined, never>

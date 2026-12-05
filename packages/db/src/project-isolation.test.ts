@@ -68,6 +68,7 @@ const migrationNames = [
   '0046_saved_filter_columns',
   '0047_user_preferences',
   '0048_deal_lost_comment',
+  '0049_filter_favorite_all',
 ]
 
 /**
@@ -414,7 +415,7 @@ describe('схема и изоляция проектов', () => {
           removed.push((await note({ author_api_key_id: apiKeyId })).id)
         }
 
-        // Откат до 0021: сначала 0048–0024 (поля проигрыша, личные настройки, столбцы фильтров,
+        // Откат до 0021: сначала 0049–0024 («Усі» в «Обране», поля проигрыша, личные настройки, столбцы фильтров,
         // настройки вида, стартовые фильтры, история этапов, встроенные фильтры, индекс задач сделки,
         // «Час оновлення», модель фильтров,
         // уведомления, стартовые типы и задачи, курсы НБУ,
@@ -423,6 +424,7 @@ describe('схема и изоляция проектов', () => {
         const down = await createMigrator(scratch).migrateTo('0021_webhook_events')
         expect(down.error).toBeUndefined()
         expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
+          ['0049_filter_favorite_all', 'Down', 'Success'],
           ['0048_deal_lost_comment', 'Down', 'Success'],
           ['0047_user_preferences', 'Down', 'Success'],
           ['0046_saved_filter_columns', 'Down', 'Success'],
@@ -491,6 +493,7 @@ describe('схема и изоляция проектов', () => {
           ['0046_saved_filter_columns', 'Success'],
           ['0047_user_preferences', 'Success'],
           ['0048_deal_lost_comment', 'Success'],
+          ['0049_filter_favorite_all', 'Success'],
         ])
       } finally {
         await scratch.destroy()
@@ -2002,7 +2005,7 @@ describe('схема и изоляция проектов', () => {
     }
 
     /**
-     * Команда (тимлид — `lead`), ключ API, личный фильтр и фильтр ключа, «Обране» трёх видов и
+     * Команда (тимлид — `lead`), ключ API, личный фильтр и фильтр ключа, «Обране» четырёх видов и
      * закреплённый фильтр участника `memberId` — служебной ролью.
      */
     async function seedFilters(
@@ -2066,6 +2069,8 @@ describe('схема и изоляция проектов', () => {
           { project_id: projectId, user_id: memberId, kind: 'filter', saved_filter_id: filter.id },
           { project_id: projectId, user_id: memberId, kind: 'user', target_user_id: lead },
           { project_id: projectId, user_id: memberId, kind: 'team', team_id: teamId },
+          // «Усі» без цели (тикет crm-filters/40).
+          { project_id: projectId, user_id: memberId, kind: 'all' },
         ])
         .execute()
       await owner
@@ -2107,7 +2112,7 @@ describe('схема и изоляция проектов', () => {
           )
           expect({ table, count: rows.length }).toEqual({
             table,
-            count: table === 'filter_favorite' ? 3 : 1,
+            count: table === 'filter_favorite' ? 4 : 1,
           })
           expect({ table, foreign: rows.filter((r) => r.project_id === other).length }).toEqual({
             table,
@@ -2213,7 +2218,7 @@ describe('схема и изоляция проектов', () => {
         .select('id')
         .where('project_id', '=', projectA)
         .execute()
-      expect(left).toHaveLength(3)
+      expect(left).toHaveLength(4)
     })
 
     it('роль приложения: «Обране» и закреплённые — чтение, вставка, правка, удаление; новые столбцы фильтра и этапа — вставка и правка', async () => {

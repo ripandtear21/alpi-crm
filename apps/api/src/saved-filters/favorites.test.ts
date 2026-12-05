@@ -9,7 +9,7 @@ import {
 } from '@alpi/shared'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
-import { createRole } from '../testing/api-key.ts'
+import { createApiKey, createRole } from '../testing/api-key.ts'
 import { problemOf } from '../testing/problem.ts'
 
 // «Обране» и закреплённые фильтры сессией (тикет crm-filters/04; .scratch/crm-filters/spec.md,
@@ -17,7 +17,7 @@ import { problemOf } from '../testing/problem.ts'
 // ролью приложения: звёздочка у фильтра, человека и команды; человек — только из «Власники»
 // смотрящего; закрепить, открепить, порядок; невидимый фильтр — 404; удалённый фильтр уходит
 // из закреплённых; проект B не видит «Обране» проекта A. Ключу эти маршруты закрыты — тест
-// api-key.test.ts. Имена — выдуманные.
+// api-key.test.ts (у «Усі», тикет crm-filters/40, — здесь). Имена — выдуманные.
 
 const OPEN: FilterGroup = { and: [{ field: 'status', op: 'eq', value: 'open' }] }
 
@@ -233,6 +233,61 @@ describe('«Обране» и закреплённые фильтры', () => {
       expect(await problemOf(managers)).toEqual({ code: 'USER_NOT_FOUND' })
     })
 
+    it('«Усі»: поставить, повтор, снять; в списке — all; своя у каждого; ключу — 403 (crm-filters/40)', async () => {
+      expect((await favorites(manager)).all).toBe(false)
+      expect((await call(manager, 'PUT', '/v1/filter-favorites/all')).status).toBe(204)
+      // Повтор не создаёт вторую строку.
+      expect((await call(manager, 'PUT', '/v1/filter-favorites/all')).status).toBe(204)
+      const rows = await h.owner
+        .selectFrom('filter_favorite')
+        .select('id')
+        .where('user_id', '=', manager.id)
+        .where('kind', '=', 'all')
+        .execute()
+      expect(rows).toHaveLength(1)
+      expect((await favorites(manager)).all).toBe(true)
+      // «Усі» — одна на пользователя в проекте: и в «Обране» задач.
+      const forTasks = await json<FilterFavoritesResponse>(
+        await call(manager, 'GET', '/v1/filter-favorites?type=tasks'),
+      )
+      expect(forTasks.all).toBe(true)
+      // Своя у каждого пользователя; в другом проекте — своя.
+      expect((await favorites(colleague)).all).toBe(false)
+      expect((await call(admin, 'PUT', '/v1/filter-favorites/all', projectB)).status).toBe(204)
+      expect((await favorites(admin, projectB)).all).toBe(true)
+      expect((await favorites(admin)).all).toBe(false)
+      expect((await call(admin, 'DELETE', '/v1/filter-favorites/all', projectB)).status).toBe(204)
+      expect((await favorites(admin, projectB)).all).toBe(false)
+
+      // Ключу API «Обране» закрыто, как и у прочих записей.
+      const key = await createApiKey(
+        h,
+        admin,
+        projectA,
+        await createRole(
+          h,
+          projectA,
+          permissionsOf('manager', () => {}),
+        ),
+      )
+      for (const method of ['PUT', 'DELETE'] as const) {
+        const res = await key.api(method, '/v1/filter-favorites/all')
+        expect(res.status, method).toBe(403)
+        expect(await problemOf(res)).toEqual({ code: 'API_KEY_NOT_ALLOWED' })
+      }
+      const before = await favorites(manager)
+      expect(before.all).toBe(true)
+
+      expect((await call(manager, 'DELETE', '/v1/filter-favorites/all')).status).toBe(204)
+      // Снятие «Усі» не трогает остальное «Обране».
+      const after = await favorites(manager)
+      expect(after.users).toEqual(before.users)
+      expect(after.users).not.toEqual([])
+      // Повторное снятие — тоже 204.
+      expect((await call(manager, 'DELETE', '/v1/filter-favorites/all')).status).toBe(204)
+      expect((await favorites(manager)).all).toBe(false)
+    })
+
     it('«Обране» и фильтры задач: фильтр задач отмечается и отдаётся с type=tasks', async () => {
       const taskFilter = await create(admin, {
         type: 'tasks',
@@ -324,7 +379,7 @@ describe('«Обране» и закреплённые фильтры', () => {
         (await call(admin, 'PUT', `/v1/filter-favorites/teams/${teamA}`, projectB)).status,
       ).toBe(404)
       const inB = await favorites(admin, projectB)
-      expect(inB).toEqual({ filters: [], users: [], teams: [] })
+      expect(inB).toEqual({ filters: [], users: [], teams: [], all: false })
       expect(await pins(admin, projectB)).toEqual([])
       expect((await favorites(admin)).filters.map((f) => f.id)).toEqual([shared.id])
       expect(await pins(admin)).toEqual([shared.id])

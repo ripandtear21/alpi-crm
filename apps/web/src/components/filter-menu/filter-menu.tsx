@@ -143,6 +143,7 @@ export function FilterMenu({
 
   const favoriteUsers = new Set((favorites.data?.users ?? []).map((u) => u.id))
   const favoriteTeams = new Set((favorites.data?.teams ?? []).map((u) => u.id))
+  const favoriteAll = favorites.data?.all === true
   const filterList = filters.data ?? []
   const people = byName(owners?.users ?? [])
   const teams = byName(owners?.teams ?? [])
@@ -266,18 +267,15 @@ export function FilterMenu({
     actions: [starAction({ kind: 'user', id: userId }, t('menu.me'), favoriteUsers.has(userId))],
   }
 
-  // «Усі» — ни человек, ни команда: в «Обране» не отметить (у API «Обране» — только фильтр,
-  // человек и команда; звёздочка у «Усі» — вопрос владельцу в тикете crm-filters/38).
-  const fixedRows: Row[] = [
-    {
-      key: 'all',
-      name: t('menu.allOwners'),
-      selection: { kind: 'all' },
-      checked: selection.kind === 'all',
-      actions: [],
-    },
-    meRow,
-  ]
+  // «Усі» — своя запись «Обране» без цели (тикет crm-filters/40, «как в Pipedrive»); выбор — «Усі».
+  const allRow: Row = {
+    key: 'all',
+    name: t('menu.allOwners'),
+    selection: { kind: 'all' },
+    checked: selection.kind === 'all',
+    actions: [starAction({ kind: 'all' }, t('menu.allOwners'), favoriteAll)],
+  }
+  const fixedRows: Row[] = [allRow, meRow]
   // Во «Обране» сам пользователь — строка «Я» первой среди людей, остальные — по алфавиту.
   const favoriteUserRows = [
     ...(favoriteUsers.has(userId) ? [meRow] : []),
@@ -291,6 +289,8 @@ export function FilterMenu({
       {
         rows: [
           ...(favorites.data?.filters ?? []).map(filterRow),
+          // «Усі» — строка вкладки «Власники»: в меню без неё (контакты, организации) её нет.
+          ...(owners && favoriteAll ? [allRow] : []),
           ...byName(favorites.data?.teams ?? []).map(teamRow),
           ...favoriteUserRows,
         ],
