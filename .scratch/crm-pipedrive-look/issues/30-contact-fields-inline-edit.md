@@ -1,7 +1,8 @@
 # Страница контакта: поля правятся на месте, как в сделке
 
 Type: task
-Status: claimed 2026-12-05T13:07Z
+Status: done 2026-12-05T15:23Z
+PR: #194
 Branch: crm-pipedrive-look/30
 Blocked by: —
 Source: решение владельца 2026-12-04 (пункт 1 — «работает как в Pipedrive»); .scratch/crm-pipedrive-look/spec.md («Карточка сделки», «Списки»); docs/research/pipedrive-parity.md (строка 11.9); экран Pipedrive — docs/research/pipedrive-screens.md (§4.3 «Страница контакта»: карандаш при наведении)
@@ -25,14 +26,24 @@ Source: решение владельца 2026-12-04 (пункт 1 — «раб�
 
 - [ ] Тест компонента: правка имени, телефона и своего поля на месте; дубль телефона — предупреждение; Escape отменяет; без права — без карандаша.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/record-fields/record-fields.test.tsx` exit 0 · mac - · 99e90df2b0e854fc09ab0511696d3389426bd561
+  - evidence: review pass · PR #194 · - - · 5f95609cf43d3ee5789166ada312874ddffa4e52
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47534418728 · ci - · 5f95609cf43d3ee5789166ada312874ddffa4e52
 - [ ] Тест страницы контакта: поля правятся на месте.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/contacts/$contactId/contact-card-page.test.tsx` exit 0 · mac - · 99e90df2b0e854fc09ab0511696d3389426bd561
+  - evidence: review pass · PR #194 · - - · 5f95609cf43d3ee5789166ada312874ddffa4e52
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47534418728 · ci - · 5f95609cf43d3ee5789166ada312874ddffa4e52
 - [ ] Проверка axe без нарушений (как в существующих тестах экранов).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/record-fields/record-fields.test.tsx apps/web/src/routes/contacts/$contactId/contact-card-page.test.tsx` exit 0 (тесты axe) · mac - · 99e90df2b0e854fc09ab0511696d3389426bd561
+  - evidence: review pass · PR #194 · - - · 5f95609cf43d3ee5789166ada312874ddffa4e52
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47534418728 · ci - · 5f95609cf43d3ee5789166ada312874ddffa4e52
 - [ ] Скриншоты светлой и тёмной темы приложены к отчёту (1440 px).
+  - evidence: review pass · PR #194 · - - · 5f95609cf43d3ee5789166ada312874ddffa4e52
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · 99e90df2b0e854fc09ab0511696d3389426bd561
+  - evidence: review pass · PR #194 · - - · 5f95609cf43d3ee5789166ada312874ddffa4e52
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47534418728 · ci - · 5f95609cf43d3ee5789166ada312874ddffa4e52
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47534418728 · ci - · 5f95609cf43d3ee5789166ada312874ddffa4e52
 
 ## Результат
 
