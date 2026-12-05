@@ -27,10 +27,14 @@ Source: решение владельца 2026-12-04 (пункт 2 — «чип�
 ## Done when
 
 - [ ] Тест чипов: два типа отбирают задачи обоих типов; «Усі» снимает выбор; лишние типы в «▾»; управление с клавиатуры.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/task-type-chips/task-type-chips.test.tsx apps/web/src/routes/tasks/tasks-page.test.tsx --testTimeout=60000` exit 0 · mac - · bf9dda90058f1211644a9d3b497774e155b1be4a
 - [ ] Тест: те же чипы в календаре; «+ Задача» в списке создаёт задачу, она в списке.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/tasks/calendar/tasks-calendar-page.test.tsx apps/web/src/routes/tasks/tasks-page.test.tsx --testTimeout=60000` exit 0 · mac - · bf9dda90058f1211644a9d3b497774e155b1be4a
 - [ ] Проверка axe без нарушений (как в существующих тестах экранов).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/task-type-chips/task-type-chips.test.tsx apps/web/src/routes/tasks/tasks-page.test.tsx --testTimeout=60000` exit 0 (axeViolations) · mac - · bf9dda90058f1211644a9d3b497774e155b1be4a
 - [ ] Скриншоты светлой и тёмной темы приложены к отчёту (1440 px и 390 px).
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · bf9dda90058f1211644a9d3b497774e155b1be4a
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
 ## Результат
