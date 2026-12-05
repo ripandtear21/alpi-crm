@@ -32,8 +32,11 @@ Source: owner-check fail 2026-12-05 of crm-filters 11, item 6 — 30-rework-11-i
 ## Done when
 
 - [ ] Тест редактора: в фильтрах сделок, контактов и организаций «Задача: Тип задачі» — список типов, выбор «Передзвонити» сохраняет его id; «Товар» — список товаров; «Контакт: Організація» (сделки) и «Організація» (контакты) — поиск по названию, выбор подсказки сохраняет id; при просмотре сохранённого фильтра — названия, а не id.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/reference-conditions.test.tsx apps/web/src/routes/tasks/tasks-record-conditions.test.tsx` exit 0 · mac - · 4bef952ff6eeb4b3582990f79f5b8e733504c03e
 - [ ] Тест-перебор: для каждого поля `type: 'id'` в `FILTER_FIELDS` каждой сущности строка условия не рисует текстовое поле (`textbox` без подсказок поиска).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/filter-menu/record-picker.test.tsx` exit 0 · mac - · 4bef952ff6eeb4b3582990f79f5b8e733504c03e
 - [ ] Тест: id удалённого товара, типа или организации в сохранённом фильтре показан как «запис недоступний», редактор не падает.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/filter-menu/record-picker.test.tsx apps/web/src/routes/deals/list/reference-conditions.test.tsx` exit 0 · mac - · 4bef952ff6eeb4b3582990f79f5b8e733504c03e
 - [ ] `pnpm verify` зелёный.
 
 ## Результат
