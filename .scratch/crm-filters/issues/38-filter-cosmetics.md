@@ -1,7 +1,8 @@
 # Косметика фильтров из приёмки: звёздочка у «Я», люди по алфавиту, исчезающее «Фільтр … збережено.», адрес без кавычек, имя поля «Неактивна (днів)»
 
 Type: task
-Status: claimed 2026-12-05T18:19Z
+Status: done 2026-12-05T18:45Z
+PR: #208
 Branch: crm-filters/38
 Risk: —
 Blocked by: None — can start immediately
@@ -34,13 +35,18 @@ Source: owner-check fail 2026-12-05 of crm-filters 11, item 6 — 30-rework-11-i
 
 - [ ] Тест меню: у «Я» есть звёздочка; нажатие — «Я» во «Обране»; люди во «Власники» идут по украинскому алфавиту («Адміністратор» перед «Ірина», «Ірина» после «Ігор»).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/filter-menu/filter-menu.test.tsx` exit 0 · mac - · 587173ec27be2893c8aa44067883a64ba97b785d
+  - evidence: review pass · PR #208 · - - · c678d3a2e924c38a01e718df278b62b6879a9de5
 - [ ] Тест: «Фільтр «…» збережено.» исчезает через 5 секунд (фейковые таймеры) и при выборе другого фильтра; сообщение об ошибке остаётся.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/ui/feedback.test.tsx apps/web/src/routes/deals/list/list-menu.test.tsx` exit 0 · mac - · 587173ec27be2893c8aa44067883a64ba97b785d
+  - evidence: review pass · PR #208 · - - · c678d3a2e924c38a01e718df278b62b6879a9de5
 - [ ] Тест роутера: выбор быстрого условия и «Показати закриті угоди» дают адрес `q=[…]` и `closed=1` без JSON-кавычек; старый адрес с `closed="1"` и `q="[…]"` открывает тот же выбор.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/router.test.tsx` exit 0 · mac - · 587173ec27be2893c8aa44067883a64ba97b785d
+  - evidence: review pass · PR #208 · - - · c678d3a2e924c38a01e718df278b62b6879a9de5
 - [ ] Тест: поле «Неактивна (днів)» находится по роли и имени.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/settings/pipelines-page.test.tsx` exit 0 · mac - · 587173ec27be2893c8aa44067883a64ba97b785d
+  - evidence: review pass · PR #208 · - - · c678d3a2e924c38a01e718df278b62b6879a9de5
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47555089409 · ci - · c678d3a2e924c38a01e718df278b62b6879a9de5
 
 ## Результат
 
