@@ -298,10 +298,95 @@
   margin: 0 0 var(--s-2);
 }
 
-.deal-card__to-fill {
+/* «Заповніть» (тикет crm-pipedrive-look/29): строка — точка, подпись, «—», карандаш при
+   наведении и фокусе; группы «Контакт» и «Організація» со значком. */
+.deal-card__fill {
   margin: 0;
-  padding-left: var(--s-5);
+}
+
+.deal-card__fill-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--s-3);
+  align-items: center;
+  min-height: 32px;
+}
+
+.deal-card__fill-row dt {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  color: var(--ink-2);
   font-size: 14px;
+  line-height: 21px;
+}
+
+.deal-card__fill-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ask);
+}
+
+.deal-card__fill-row dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-1);
+  margin: 0;
+  font-size: 14px;
+  line-height: 21px;
+}
+
+.deal-card__fill-empty {
+  color: var(--ink-3);
+}
+
+.deal-card__fill-edit {
+  min-width: var(--touch-min);
+  min-height: var(--touch-min);
+  border: 0;
+  border-radius: var(--r-inner);
+  background: none;
+  color: var(--ink-3);
+  font: inherit;
+  cursor: pointer;
+  opacity: 0;
+}
+
+.deal-card__fill-edit:hover {
+  background: var(--hover);
+}
+
+.deal-card__fill-row:hover .deal-card__fill-edit,
+.deal-card__fill-edit:focus-visible {
+  opacity: 1;
+}
+
+/* Без наведения (сенсорный экран) карандаш виден всегда. */
+@media (hover: none) {
+  .deal-card__fill-edit {
+    opacity: 1;
+  }
+}
+
+.deal-card__fill-group {
+  margin-top: var(--s-3);
+}
+
+/* Заголовок группы — h2, а `.app-layout__main h2` (layout/app-layout.css) задаёт крупный шрифт
+   экранных подзаголовков: селектор из двух классов специфичнее, а `font` целиком сбрасывает и
+   гарнитуру, и межстрочный интервал того правила. */
+.deal-card__fill-group > .deal-card__fill-head {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  margin: 0 0 var(--s-1);
+  color: var(--ink-3);
+  font: 600 12px / 18px var(--ff-text);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
 }
 
 .deal-card__stub {

@@ -1,16 +1,22 @@
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { FILLED_ONLY_KEY } from '../../../components/custom-fields/custom-field-groups.tsx'
-import { CustomFieldsApiProvider } from '../../../components/custom-fields/custom-fields-api.tsx'
+import {
+  CustomFieldsApiError,
+  CustomFieldsApiProvider,
+} from '../../../components/custom-fields/custom-fields-api.tsx'
 import {
   type FakeCustomFieldsApi,
   fakeCustomFieldsApi,
   fieldDef,
   fieldGroup,
 } from '../../../components/custom-fields/fake-custom-fields-api.ts'
+import { axeViolations } from '../../../components/filter-menu/axe.ts'
 import { fakeProjectsApi } from '../../../components/project-switcher/fake-projects-api.ts'
 import {
   type FakeTasksApi,
@@ -302,6 +308,7 @@ describe('карточка сделки: контакт и участники', 
       possibleDuplicate: false,
       phones: ['+380671112233'],
       emails: [],
+      custom: {},
     })
     await renderCard({ api })
     const phone = await screen.findByRole('link', { name: '+380501234567' })
@@ -800,6 +807,232 @@ describe('карточка сделки: «Деталі» — счётчики �
     expect(within(webinar).getByText('Тема')).toBeTruthy()
     expect(within(details).queryByRole('region', { name: 'Анкета' })).toBeNull()
     expect(toggle(details).getAttribute('aria-pressed')).toBe('true')
+  })
+})
+
+describe('карточка сделки: «Заповніть» — важные поля сделки, контакта и организации (тикет crm-pipedrive-look/29)', () => {
+  const DEAL_GROUP = fieldGroup({ nameUk: 'Анкета', entity: 'deal' })
+  const CONTACT_GROUP = fieldGroup({ nameUk: 'Профіль', entity: 'contact' })
+  const SECRET_GROUP = fieldGroup({ nameUk: 'Секретне', entity: 'contact', position: 2 })
+  const ORG_GROUP = fieldGroup({ nameUk: 'Компанія', entity: 'organization' })
+
+  /** Подставные поля трёх сущностей; правка меняет `custom` записи подставного API карточки. */
+  function importantFields(api: FakeDealCardApi): FakeCustomFieldsApi {
+    return fakeCustomFieldsApi({
+      groups: [DEAL_GROUP, CONTACT_GROUP, SECRET_GROUP, ORG_GROUP],
+      record: (entity, id) =>
+        entity === 'deal'
+          ? api.deals.find((item) => item.id === id)
+          : entity === 'contact'
+            ? api.contacts.find((item) => item.id === id)
+            : api.organizations.find((item) => item.id === id),
+      fields: [
+        fieldDef({ groupId: DEAL_GROUP.id, code: 'budget', nameUk: 'Бюджет', isImportant: true }),
+        fieldDef({ groupId: DEAL_GROUP.id, code: 'note', nameUk: 'Примітка', position: 2 }),
+        fieldDef({
+          groupId: CONTACT_GROUP.id,
+          entity: 'contact',
+          code: 'role',
+          nameUk: 'Роль у компанії',
+          isImportant: true,
+        }),
+        fieldDef({
+          groupId: CONTACT_GROUP.id,
+          entity: 'contact',
+          code: 'lang',
+          nameUk: 'Мова спілкування',
+          position: 2,
+          isImportant: true,
+        }),
+        fieldDef({
+          groupId: SECRET_GROUP.id,
+          entity: 'contact',
+          code: 'passport',
+          nameUk: 'Паспорт',
+          isImportant: true,
+        }),
+        fieldDef({
+          groupId: ORG_GROUP.id,
+          entity: 'organization',
+          code: 'vip',
+          nameUk: 'VIP-клієнт',
+          isImportant: true,
+        }),
+      ],
+    })
+  }
+
+  function cardApi(deal = sampleDeal()): FakeDealCardApi {
+    const api = fakeDealCardApi({ deals: [deal] })
+    const contact = api.contacts.find((item) => item.id === CONTACT_ID)
+    if (contact) contact.custom = { lang: 'Українська' }
+    return api
+  }
+
+  async function toFillBlock() {
+    const title = await screen.findByText('Заповніть')
+    const block = title.closest('details')
+    if (!(block instanceof HTMLElement)) throw new Error('нет блока «Заповніть»')
+    await within(block).findByRole('region', { name: 'Контакт' })
+    return block
+  }
+
+  it('пустые важные поля — сначала сделки, затем группы «Контакт» и «Організація»; поле контакта заполняется на месте и уходит из блока', async () => {
+    const api = cardApi()
+    const fields = importantFields(api)
+    await renderCard({ api, fields })
+    const block = await toFillBlock()
+
+    // Поля сделки: стандартное пустое и важное пользовательское; неважного нет.
+    expect(within(block).getByText('Дата закриття')).toBeTruthy()
+    expect(within(block).getByText('Бюджет')).toBeTruthy()
+    expect(within(block).queryByText('Примітка')).toBeNull()
+    const contact = within(block).getByRole('region', { name: 'Контакт' })
+    expect(within(contact).getByText('Роль у компанії')).toBeTruthy()
+    // Заполненное важное поле в блок не попадает.
+    expect(within(contact).queryByText('Мова спілкування')).toBeNull()
+    const organization = within(block).getByRole('region', { name: 'Організація' })
+    expect(within(organization).getByText('VIP-клієнт')).toBeTruthy()
+    expect(
+      within(organization).getByRole('button', { name: 'Заповнити «VIP-клієнт»' }),
+    ).toBeTruthy()
+    // Порядок: поля сделки, затем контакт, затем организация.
+    const text = block.textContent ?? ''
+    expect(text.indexOf('Бюджет')).toBeLessThan(text.indexOf('Роль у компанії'))
+    expect(text.indexOf('Роль у компанії')).toBeLessThan(text.indexOf('VIP-клієнт'))
+
+    fireEvent.click(within(contact).getByRole('button', { name: 'Заповнити «Роль у компанії»' }))
+    const form = await within(contact).findByRole('form', { name: 'Роль у компанії' })
+    fireEvent.change(within(form).getByLabelText('Роль у компанії'), {
+      target: { value: 'Директор' },
+    })
+    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
+
+    await waitFor(() => expect(within(block).queryByText('Роль у компанії')).toBeNull())
+    expect(fields.saves).toEqual([
+      { entity: 'contact', id: CONTACT_ID, custom: { role: 'Директор' } },
+    ])
+    expect(api.contacts.find((item) => item.id === CONTACT_ID)?.custom).toEqual({
+      lang: 'Українська',
+      role: 'Директор',
+    })
+    expect(within(block).getByText('VIP-клієнт')).toBeTruthy()
+  })
+
+  it('поле скрытой от роли группы не показано; без права «змінювати» контакти у полей контакта нет карандаша', async () => {
+    const api = cardApi()
+    api.me.permissions.fieldGroups[SECRET_GROUP.id] = 'hidden'
+    // Группа открыта на правку, но менять сами контакты роль не может — карандаша нет.
+    api.me.permissions.fieldGroups[CONTACT_GROUP.id] = 'edit'
+    api.me.permissions.actions.contacts = ['view']
+    // Группа сделки «только чтение»: её поле без карандаша, стандартные поля сделки — с ним.
+    api.me.permissions.fieldGroups[DEAL_GROUP.id] = 'read'
+    // Подставной API отдаёт и скрытую группу (сервер её не отдаёт): блок не покажет её и сам.
+    await renderCard({ api, fields: importantFields(api) })
+    const block = await toFillBlock()
+    expect(within(block).getByText('Бюджет')).toBeTruthy()
+    expect(within(block).queryByRole('button', { name: 'Заповнити «Бюджет»' })).toBeNull()
+    expect(within(block).getByRole('button', { name: 'Заповнити «Дата закриття»' })).toBeTruthy()
+    const contact = within(block).getByRole('region', { name: 'Контакт' })
+    expect(within(contact).getByText('Роль у компанії')).toBeTruthy()
+    expect(within(contact).queryByRole('button')).toBeNull()
+    expect(document.body.textContent).not.toContain('Паспорт')
+    const organization = within(block).getByRole('region', { name: 'Організація' })
+    expect(
+      within(organization).getByRole('button', { name: 'Заповнити «VIP-клієнт»' }),
+    ).toBeTruthy()
+  })
+
+  it('отказ API на правку поля организации — ошибка у поля, поле остаётся в блоке', async () => {
+    const api = cardApi()
+    const fields = importantFields(api)
+    fields.failNext = new CustomFieldsApiError(403, 'PERMISSION_DENIED')
+    await renderCard({ api, fields })
+    const block = await toFillBlock()
+    const organization = within(block).getByRole('region', { name: 'Організація' })
+    fireEvent.click(within(organization).getByRole('button', { name: 'Заповнити «VIP-клієнт»' }))
+    const form = await within(organization).findByRole('form', { name: 'VIP-клієнт' })
+    fireEvent.change(within(form).getByLabelText('VIP-клієнт'), { target: { value: 'Так' } })
+    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
+    expect(await within(organization).findByRole('alert')).toBeTruthy()
+    expect(within(organization).getByText('VIP-клієнт')).toBeTruthy()
+    expect(api.organizations[0]?.custom).toEqual({})
+  })
+
+  it('у сделки без организации группы «Організація» нет, поле «Організація» сделки — в списке', async () => {
+    const api = cardApi(sampleDeal({ organizationId: null }))
+    await renderCard({ api, fields: importantFields(api) })
+    const block = await toFillBlock()
+    expect(within(block).getByText('Організація')).toBeTruthy()
+    expect(within(block).queryByRole('region', { name: 'Організація' })).toBeNull()
+    expect(within(block).queryByText('VIP-клієнт')).toBeNull()
+  })
+
+  it('стандартное поле сделки заполняется на месте тем же редактором, что в «Деталях»', async () => {
+    const api = cardApi()
+    await renderCard({ api, fields: importantFields(api) })
+    const block = await toFillBlock()
+    fireEvent.click(within(block).getByRole('button', { name: 'Заповнити «Дата закриття»' }))
+    const form = await within(block).findByRole('form', { name: 'Дата закриття' })
+    fireEvent.change(within(form).getByLabelText('Дата закриття'), {
+      target: { value: '2026-12-31' },
+    })
+    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
+    await waitFor(() => expect(within(block).queryByText('Дата закриття')).toBeNull())
+    expect(api.deals[0]?.expectedCloseDate).toBe('2026-12-31')
+  })
+
+  it('axe: блок с группами и открытой правкой — без нарушений; тексты ru', async () => {
+    const api = cardApi()
+    await renderCard({ api, fields: importantFields(api), language: 'ru' })
+    const title = await screen.findByText('Заполните')
+    const block = title.closest('details')
+    if (!(block instanceof HTMLElement)) throw new Error('нет блока «Заполните»')
+    const contact = await within(block).findByRole('region', { name: 'Контакт' })
+    expect(within(block).getByRole('region', { name: 'Организация' })).toBeTruthy()
+    expect(await axeViolations(block)).toEqual([])
+    fireEvent.click(within(contact).getByRole('button', { name: 'Заполнить «Роль у компанії»' }))
+    await within(contact).findByRole('form', { name: 'Роль у компанії' })
+    expect(await axeViolations(block)).toEqual([])
+  })
+
+  // Правка проверки PR #211: заголовки групп — h2, и правило `.app-layout__main h2`
+  // (layout/app-layout.css) делало их крупнее заголовка блока. happy-dom считает каскад со
+  // специфичностью, поэтому стили подключаются из файлов; общий каркас — последним, как худший
+  // порядок загрузки.
+  it('заголовки групп «Контакт» и «Організація» — мелкая подпись 12px, не крупный h2 каркаса', async () => {
+    const style = document.createElement('style')
+    style.textContent = [
+      '../../../styles/tokens.css',
+      '../../../styles/base.css',
+      './deal-card.css',
+      '../../../layout/app-layout.css',
+    ]
+      .map((path) => readFileSync(fileURLToPath(new URL(path, import.meta.url)), 'utf8'))
+      .join('\n')
+    document.head.append(style)
+    try {
+      const api = cardApi()
+      await renderCard({ api, fields: importantFields(api) })
+      const block = await toFillBlock()
+      for (const name of ['Контакт', 'Організація']) {
+        const heading = within(within(block).getByRole('region', { name })).getByRole('heading', {
+          level: 2,
+        })
+        // Правило каркаса до заголовка дотягивается — проверка не пустая.
+        expect(heading.closest('.app-layout__main')).not.toBeNull()
+        const font = getComputedStyle(heading)
+        expect([font.fontSize, font.fontWeight, font.lineHeight, font.textTransform]).toEqual([
+          '12px',
+          '600',
+          '18px',
+          'uppercase',
+        ])
+        expect(font.fontFamily).toContain('Fixel Text')
+      }
+    } finally {
+      style.remove()
+    }
   })
 })
 

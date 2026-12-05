@@ -70,6 +70,11 @@ export interface ContactCard {
   /** E.164, основной — первым. */
   phones: string[]
   emails: string[]
+  /**
+   * Значения пользовательских полей по коду, без скрытых от роли групп: по ним «Заповніть»
+   * находит пустые важные поля контакта (тикет crm-pipedrive-look/29).
+   */
+  custom: Record<string, unknown>
 }
 
 /** Организация (OrganizationView в apps/api/src/organizations/organizations.ts). */
@@ -78,6 +83,8 @@ export interface OrganizationCard {
   name: string
   address: string | null
   website: string | null
+  /** Значения пользовательских полей по коду, без скрытых от роли групп (как у контакта). */
+  custom: Record<string, unknown>
 }
 
 /** Изменение полей сделки: только названные поля. */

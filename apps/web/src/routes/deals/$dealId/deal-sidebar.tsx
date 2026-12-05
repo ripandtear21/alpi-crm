@@ -1,14 +1,40 @@
-import { useQueries, useQuery } from '@tanstack/react-query'
-import { type FormEvent, type ReactNode, useCallback, useState } from 'react'
+import {
+  can,
+  type FieldDefinitionSummary,
+  type FieldEntity,
+  type FieldGroupSummary,
+  fieldGroupAccess,
+  fieldName,
+} from '@alpi/shared'
+import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
+import { type FormEvent, type ReactNode, useCallback, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   CustomFieldGroups,
   FilledOnlyToggle,
+  fieldGroupsQueryKey,
+  fieldsQueryKey,
   useFilledOnly,
+  visibleInPipeline,
 } from '../../../components/custom-fields/custom-field-groups.tsx'
+import { useCustomFieldsApi } from '../../../components/custom-fields/custom-fields-api.tsx'
+import {
+  FieldEditor,
+  type FieldMember,
+  useFieldLocale,
+} from '../../../components/custom-fields/field-editor.tsx'
+import {
+  checkDraft,
+  type FieldDraft,
+  initialDraft,
+  isEmptyFieldValue,
+  problemKey,
+} from '../../../components/custom-fields/field-values.ts'
+import { useSaveErrorText } from '../../../components/custom-fields/save-error.ts'
 import { DealProducts, formatMoney } from '../../../components/deal-products/deal-products.tsx'
 import { Participants } from '../../../components/participants/participants.tsx'
 import { projectQueryKey } from '../../../components/project-switcher/current-project.tsx'
+import { ContactsIcon, OrganizationsIcon } from '../../../layout/nav-icons.tsx'
 import { Badge } from '../../../ui/badge.tsx'
 import { Button } from '../../../ui/button.tsx'
 import { Combobox, type ComboboxOption } from '../../../ui/combobox.tsx'
@@ -19,14 +45,16 @@ import {
   DEAL_CURRENCIES,
   type DealCard,
   type DealChange,
+  type OrganizationCard,
 } from './deal-card-api.ts'
 import type { DealCardModel } from './deal-card-page.tsx'
 import { ActionError, useCardErrorText } from './deal-errors.tsx'
 import { DealMerges } from './merge/undo-deal-merge.tsx'
 import { Registrations } from './registrations/registrations.tsx'
 
-// Левая колонка карточки: поиск по полям, затем сворачиваемые блоки — «Заповніть» (важные
-// пустые поля), «Підсумок», «Деталі» (основные поля и группы пользовательских полей, тикеты
+// Левая колонка карточки: поиск по полям, затем сворачиваемые блоки — «Заповніть» (пустые
+// важные поля сделки, основного контакта и организации с правкой на месте, тикет
+// crm-pipedrive-look/29), «Підсумок», «Деталі» (основные поля и группы пользовательских полей, тикеты
 // crm-fields/06 и crm-pipedrive-look/28), «Об'єднані угоди» (слияния за 30 дней с откатом, тикет
 // crm-intake/02; без слияний блока нет), «Контакт», «Організація», «Учасники», «Товари», заглушка
 // «Платежі» до своего эпика и «Реєстрації» (тикет crm-intake/09, registrations/registrations.tsx).
@@ -72,7 +100,7 @@ export function DealSidebar({ card }: { card: DealCardModel }) {
         value={filter}
         onChange={(event) => setFilter(event.target.value)}
       />
-      <ToFill card={card} />
+      <ToFill card={card} organization={organization.data ?? null} />
       <Block title={t('summary.title')}>
         <Summary
           card={card}
@@ -184,23 +212,349 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
   )
 }
 
-/** «Заповніть»: важные поля, которые ещё пусты. */
-function ToFill({ card }: { card: DealCardModel }) {
+/** Запись с пользовательскими полями: сделка, основной контакт или организация сделки. */
+interface FieldRecord {
+  id: string
+  custom: Record<string, unknown>
+}
+
+/** Пустое важное поле записи; `readOnly` — группа поля у роли «только чтение». */
+interface EmptyField {
+  field: FieldDefinitionSummary
+  readOnly: boolean
+}
+
+/**
+ * Пустые важные поля записи по порядку групп и полей. Поля скрытых от роли групп сервер не
+ * отдаёт, а блок их отбрасывает и сам; архивные и невидимые в воронке сделки — тоже. Описания
+ * полей и групп — те же запросы и ключи кэша, что у «Деталей» и карточек контакта и организации.
+ * Запись не загружена (или вне доступа) — полей нет.
+ */
+function useEmptyImportant(
+  entity: FieldEntity,
+  card: DealCardModel,
+  record: FieldRecord | null,
+  pipelineId?: string,
+): EmptyField[] {
+  const api = useCustomFieldsApi()
+  const { projectId, permissions } = card
+  const groups = useQuery({
+    queryKey: fieldGroupsQueryKey(projectId, entity),
+    queryFn: () => api.groups(projectId, entity),
+    enabled: record !== null,
+    retry: false,
+  })
+  const fields = useQuery({
+    queryKey: fieldsQueryKey(projectId, entity),
+    queryFn: () => api.fields(projectId, entity),
+    enabled: record !== null,
+    retry: false,
+  })
+  if (record === null || !groups.data || !fields.data) return []
+  const found: (EmptyField & { group: FieldGroupSummary })[] = []
+  for (const field of fields.data) {
+    const group = groups.data.find((item) => item.id === field.groupId)
+    if (
+      !group ||
+      !field.isImportant ||
+      field.archivedAt !== null ||
+      field.purgeRequestedAt !== null ||
+      !visibleInPipeline(field, pipelineId) ||
+      !isEmptyFieldValue(record.custom[field.code])
+    ) {
+      continue
+    }
+    const access = fieldGroupAccess(permissions, group)
+    if (access !== 'hidden') found.push({ field, group, readOnly: access !== 'edit' })
+  }
+  return found
+    .sort((a, b) => a.group.position - b.group.position || a.field.position - b.field.position)
+    .map(({ field, readOnly }) => ({ field, readOnly }))
+}
+
+/**
+ * «Заповніть» (как «Заполните» Pipedrive, тикет crm-pipedrive-look/29): пустые важные поля —
+ * сначала сделки (три стандартных и пользовательские с флагом «важное»), затем группы «Контакт»
+ * (основной контакт) и «Організація» (организация сделки). Строка — оранжевая точка, подпись,
+ * «—»; карандаш при наведении и фокусе открывает тот же редактор, что в «Деталях». Заполненное
+ * поле уходит из блока: ответ правки встаёт в кэш записи. Без права менять запись или с группой
+ * «только чтение» карандаша нет.
+ */
+function ToFill({
+  card,
+  organization,
+}: {
+  card: DealCardModel
+  /** Организация сделки; null — её нет, она грузится или вне доступа. */
+  organization: OrganizationCard | null
+}) {
   const { t } = useTranslation('deal-card')
-  const { deal } = card
-  const empty: string[] = []
-  if (deal.amount === 0) empty.push(t('fields.amount'))
-  if (deal.expectedCloseDate === null) empty.push(t('fields.expectedCloseDate'))
-  if (deal.organizationId === null) empty.push(t('fields.organizationId'))
-  if (empty.length === 0) return null
+  const queryClient = useQueryClient()
+  const editors = useDealEditors(card)
+  const { deal, projectId, permissions, rights } = card
+  const contact = card.contact
+  const dealFields = useEmptyImportant('deal', card, deal, deal.pipelineId)
+  const contactFields = useEmptyImportant('contact', card, contact)
+  const organizationFields = useEmptyImportant('organization', card, organization)
+
+  // Поле «Організація» сделки в «Деталях» не правится — и здесь без карандаша.
+  const standard: { label: string; editor?: ValueEditor }[] = []
+  if (deal.amount === 0) standard.push({ label: t('fields.amount'), editor: editors.amount })
+  if (deal.expectedCloseDate === null) {
+    standard.push({ label: t('fields.expectedCloseDate'), editor: editors.expectedCloseDate })
+  }
+  if (deal.organizationId === null) standard.push({ label: t('fields.organizationId') })
+
+  const total =
+    standard.length + dealFields.length + contactFields.length + organizationFields.length
+  if (total === 0) return null
+  const members = card.members ?? [{ userId: card.user.id, name: card.user.name, disabled: false }]
+  const rows = (
+    entity: FieldEntity,
+    record: FieldRecord,
+    empty: EmptyField[],
+    canEdit: boolean,
+    onSaved: (saved: FieldRecord) => void,
+  ) =>
+    empty.map(({ field, readOnly }) => (
+      <CustomFillRow
+        key={field.id}
+        projectId={projectId}
+        entity={entity}
+        record={record}
+        field={field}
+        canEdit={canEdit && !readOnly && field.convertingTo === null}
+        members={members}
+        onSaved={onSaved}
+      />
+    ))
+
   return (
-    <Block title={t('toFill.title')} count={empty.length}>
-      <ul className="deal-card__to-fill">
-        {empty.map((label) => (
-          <li key={label}>{label}</li>
-        ))}
-      </ul>
+    <Block title={t('toFill.title')} count={total}>
+      {standard.length + dealFields.length > 0 && (
+        <dl className="deal-card__fill">
+          {standard.map(({ label, editor }) => (
+            <StandardFillRow key={label} label={label} editor={rights.edit ? editor : undefined} />
+          ))}
+          {rows('deal', deal, dealFields, rights.edit, (saved) => card.replace(saved as DealCard))}
+        </dl>
+      )}
+      {contact && contactFields.length > 0 && (
+        <FillGroup title={t('toFill.contact')} icon={<ContactsIcon />}>
+          {rows('contact', contact, contactFields, can(permissions, 'contacts', 'edit'), (saved) =>
+            // Ключ — как у запроса основного контакта в deal-card-page.tsx.
+            queryClient.setQueryData(projectQueryKey(projectId, 'contact', contact.id), saved),
+          )}
+        </FillGroup>
+      )}
+      {organization && organizationFields.length > 0 && (
+        <FillGroup title={t('toFill.organization')} icon={<OrganizationsIcon />}>
+          {rows(
+            'organization',
+            organization,
+            organizationFields,
+            can(permissions, 'organizations', 'edit'),
+            (saved) =>
+              // Ключ — как у запроса организации в DealSidebar.
+              queryClient.setQueryData(
+                projectQueryKey(projectId, 'organization', organization.id),
+                saved,
+              ),
+          )}
+        </FillGroup>
+      )}
+      <ActionError error={editors.error} />
     </Block>
+  )
+}
+
+/**
+ * Группа «Заповніть» другой записи: значок и заголовок, под ним — строки полей. Заголовок —
+ * второго уровня: шапки блоков колонки не заголовки, выше только h1 сделки (правило axe
+ * heading-order).
+ */
+function FillGroup({
+  title,
+  icon,
+  children,
+}: {
+  title: string
+  icon: ReactNode
+  children: ReactNode
+}) {
+  return (
+    <section className="deal-card__fill-group" aria-label={title}>
+      <h2 className="deal-card__fill-head">
+        {icon}
+        <span>{title}</span>
+      </h2>
+      <dl className="deal-card__fill">{children}</dl>
+    </section>
+  )
+}
+
+/**
+ * Строка «Заповніть»: оранжевая точка, подпись и «—», карандаш (виден при наведении и фокусе).
+ * `form` — открытая правка вместо «—» и карандаша; `onEdit` не задан — карандаша нет.
+ */
+function FillRow({
+  label,
+  onEdit,
+  form,
+  error,
+}: {
+  label: string
+  onEdit?: (() => void) | undefined
+  form?: ReactNode
+  error?: ReactNode
+}) {
+  const { t } = useTranslation('deal-card')
+  return (
+    <div className="deal-card__fill-row">
+      <dt>
+        <span className="deal-card__fill-dot" aria-hidden="true" />
+        <span>{label}</span>
+      </dt>
+      <dd>
+        {form ?? (
+          <>
+            <span className="deal-card__fill-empty">—</span>
+            {onEdit && (
+              <button
+                type="button"
+                className="deal-card__fill-edit"
+                aria-label={t('toFill.edit', { field: label })}
+                onClick={onEdit}
+              >
+                <span aria-hidden="true">✎</span>
+              </button>
+            )}
+          </>
+        )}
+        {error}
+      </dd>
+    </div>
+  )
+}
+
+/** Стандартное поле сделки: правка — тем же ValueForm, что в «Деталях». */
+function StandardFillRow({ label, editor }: { label: string; editor: ValueEditor | undefined }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <FillRow
+      label={label}
+      onEdit={editor ? () => setOpen(true) : undefined}
+      form={open && editor ? <ValueForm editor={editor} onClose={() => setOpen(false)} /> : null}
+    />
+  )
+}
+
+/**
+ * Пользовательское поле: редактор по типу поля (FieldEditor, как в «Деталях»), правка —
+ * запросом записи с одним кодом в `custom`. Пока запрос идёт, форма открыта; отказ — текст у
+ * поля, успех — запись в кэш, и поле уходит из блока.
+ */
+function CustomFillRow({
+  projectId,
+  entity,
+  record,
+  field,
+  canEdit,
+  members,
+  onSaved,
+}: {
+  projectId: string
+  entity: FieldEntity
+  record: FieldRecord
+  field: FieldDefinitionSummary
+  canEdit: boolean
+  members: readonly FieldMember[]
+  onSaved: (saved: FieldRecord) => void
+}) {
+  const { t } = useTranslation('custom-fields')
+  const api = useCustomFieldsApi()
+  const name = fieldName(field, useFieldLocale())
+  const saveErrorText = useSaveErrorText()
+  const errorId = useId()
+  const [draft, setDraft] = useState<FieldDraft | null>(null)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const value = record.custom[field.code]
+
+  const close = () => {
+    setDraft(null)
+    setError(null)
+  }
+  const submit = async (event: FormEvent) => {
+    event.preventDefault()
+    if (draft === null || saving) return
+    const users = new Map(members.map((member) => [member.userId, { disabled: member.disabled }]))
+    const checked = checkDraft(field, draft, { previous: value, users })
+    if (!checked.ok) {
+      setError(t(`problems.${problemKey(field.type, checked.problem)}`))
+      return
+    }
+    // Пустое значение ничего не меняет: поле и так пустое.
+    if (isEmptyFieldValue(checked.value)) {
+      close()
+      return
+    }
+    setSaving(true)
+    setError(null)
+    try {
+      onSaved(
+        await api.save<FieldRecord>(projectId, entity, record.id, { [field.code]: checked.value }),
+      )
+      close()
+    } catch (failure) {
+      setError(saveErrorText(failure, field.type))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <FillRow
+      label={name}
+      onEdit={canEdit ? () => setDraft(initialDraft(field.type, value)) : undefined}
+      form={
+        draft === null ? null : (
+          <form
+            className="custom-field__form"
+            aria-label={name}
+            aria-describedby={error ? errorId : undefined}
+            noValidate
+            onSubmit={submit}
+          >
+            <FieldEditor
+              field={field}
+              label={name}
+              draft={draft}
+              onDraft={setDraft}
+              value={value}
+              members={members}
+              invalid={error !== null}
+              autoFocus
+            />
+            <span className="custom-field__actions">
+              <Button type="submit" size="sm" variant="primary" disabled={saving}>
+                {t('save')}
+              </Button>
+              <Button size="sm" variant="quiet" onClick={close}>
+                {t('cancel')}
+              </Button>
+            </span>
+          </form>
+        )
+      }
+      error={
+        error === null ? null : (
+          <p id={errorId} className="ui-notice custom-field__error" role="alert">
+            {error}
+          </p>
+        )
+      }
+    />
   )
 }
 
@@ -260,6 +614,89 @@ function Summary({
   )
 }
 
+/** Правка стандартного поля сделки: поле ввода и сохранение. */
+interface ValueEditor {
+  label: string
+  initial: string
+  input: (value: string, set: (value: string) => void) => ReactNode
+  /** true — сохранено (форма закрывается). */
+  onSave: (value: string) => Promise<boolean>
+}
+
+/**
+ * Редакторы стандартных полей сделки — одни и те же в «Деталях» и «Заповніть». Отказ API —
+ * `error`: у каждого блока свой экземпляр и своя ошибка.
+ */
+function useDealEditors(card: DealCardModel) {
+  const { t } = useTranslation('deal-card')
+  const { deal } = card
+  const [error, setError] = useState<unknown>(null)
+  const save = async (change: DealChange) => {
+    setError(null)
+    const failure = await card.act(() => card.api.update(card.projectId, deal.id, change))
+    setError(failure)
+    return failure === null
+  }
+  const amount: ValueEditor = {
+    label: t('fields.amount'),
+    initial: String(deal.amount),
+    input: (value, set) => (
+      <Input
+        size="sm"
+        type="number"
+        min={0}
+        step="0.01"
+        aria-label={t('fields.amount')}
+        value={value}
+        onChange={(event) => set(event.target.value)}
+      />
+    ),
+    onSave: (value) => {
+      const parsed = Number(value.replace(',', '.'))
+      return Number.isFinite(parsed) && parsed >= 0
+        ? save({ amount: Math.round(parsed * 100) / 100 })
+        : Promise.resolve(false)
+    },
+  }
+  const currency: ValueEditor = {
+    label: t('fields.currency'),
+    initial: deal.currency,
+    input: (value, set) => (
+      <Select
+        size="sm"
+        aria-label={t('fields.currency')}
+        value={value}
+        onChange={(event) => set(event.target.value)}
+      >
+        {DEAL_CURRENCIES.map((item) => (
+          <option key={item} value={item}>
+            {item}
+          </option>
+        ))}
+      </Select>
+    ),
+    onSave: (value) => {
+      const found = DEAL_CURRENCIES.find((item) => item === value)
+      return found ? save({ currency: found }) : Promise.resolve(false)
+    },
+  }
+  const expectedCloseDate: ValueEditor = {
+    label: t('fields.expectedCloseDate'),
+    initial: deal.expectedCloseDate ?? '',
+    input: (value, set) => (
+      <Input
+        size="sm"
+        type="date"
+        aria-label={t('fields.expectedCloseDate')}
+        value={value}
+        onChange={(event) => set(event.target.value)}
+      />
+    ),
+    onSave: (value) => save({ expectedCloseDate: value === '' ? null : value }),
+  }
+  return { amount, currency, expectedCloseDate, error }
+}
+
 /** «Деталі»: поля сделки, каждое правится на месте. */
 function Details({
   card,
@@ -274,92 +711,32 @@ function Details({
 }) {
   const { t, i18n } = useTranslation('deal-card')
   const { deal, rights } = card
-  const [error, setError] = useState<unknown>(null)
-  const save = async (change: DealChange) => {
-    setError(null)
-    const failure = await card.act(() => card.api.update(card.projectId, deal.id, change))
-    setError(failure)
-    return failure === null
-  }
+  const editors = useDealEditors(card)
   const fields = [
     {
       label: t('fields.amount'),
       filled: deal.amount > 0,
       node: (
         <EditableValue
-          label={t('fields.amount')}
+          editor={editors.amount}
           shown={formatMoney(deal.amount, deal.currency, i18n.language)}
-          initial={String(deal.amount)}
           canEdit={rights.edit}
-          input={(value, set) => (
-            <Input
-              size="sm"
-              type="number"
-              min={0}
-              step="0.01"
-              aria-label={t('fields.amount')}
-              value={value}
-              onChange={(event) => set(event.target.value)}
-            />
-          )}
-          onSave={(value) => {
-            const amount = Number(value.replace(',', '.'))
-            return Number.isFinite(amount) && amount >= 0
-              ? save({ amount: Math.round(amount * 100) / 100 })
-              : Promise.resolve(false)
-          }}
         />
       ),
     },
     {
       label: t('fields.currency'),
       filled: true,
-      node: (
-        <EditableValue
-          label={t('fields.currency')}
-          shown={deal.currency}
-          initial={deal.currency}
-          canEdit={rights.edit}
-          input={(value, set) => (
-            <Select
-              size="sm"
-              aria-label={t('fields.currency')}
-              value={value}
-              onChange={(event) => set(event.target.value)}
-            >
-              {DEAL_CURRENCIES.map((currency) => (
-                <option key={currency} value={currency}>
-                  {currency}
-                </option>
-              ))}
-            </Select>
-          )}
-          onSave={(value) => {
-            const currency = DEAL_CURRENCIES.find((item) => item === value)
-            return currency ? save({ currency }) : Promise.resolve(false)
-          }}
-        />
-      ),
+      node: <EditableValue editor={editors.currency} shown={deal.currency} canEdit={rights.edit} />,
     },
     {
       label: t('fields.expectedCloseDate'),
       filled: deal.expectedCloseDate !== null,
       node: (
         <EditableValue
-          label={t('fields.expectedCloseDate')}
+          editor={editors.expectedCloseDate}
           shown={deal.expectedCloseDate ?? t('summary.empty')}
-          initial={deal.expectedCloseDate ?? ''}
           canEdit={rights.edit}
-          input={(value, set) => (
-            <Input
-              size="sm"
-              type="date"
-              aria-label={t('fields.expectedCloseDate')}
-              value={value}
-              onChange={(event) => set(event.target.value)}
-            />
-          )}
-          onSave={(value) => save({ expectedCloseDate: value === '' ? null : value })}
         />
       ),
     },
@@ -392,53 +769,54 @@ function Details({
           </Row>
         ))}
       </dl>
-      <ActionError error={error} />
+      <ActionError error={editors.error} />
     </details>
   )
 }
 
 /** Значение поля; нажатие — поле ввода с «Зберегти» и «Скасувати». */
 function EditableValue({
-  label,
+  editor,
   shown,
-  initial,
   canEdit,
-  input,
-  onSave,
 }: {
-  label: string
+  editor: ValueEditor
   shown: ReactNode
-  initial: string
   canEdit: boolean
-  input: (value: string, set: (value: string) => void) => ReactNode
-  onSave: (value: string) => Promise<boolean>
 }) {
   const { t } = useTranslation('deal-card')
-  const [draft, setDraft] = useState<string | null>(null)
+  const [open, setOpen] = useState(false)
   if (!canEdit) return <span>{shown}</span>
-  if (draft === null) {
+  if (!open) {
     return (
       <button
         type="button"
         className="deal-card__value"
-        aria-label={t('details.edit', { field: label })}
-        onClick={() => setDraft(initial)}
+        aria-label={t('details.edit', { field: editor.label })}
+        onClick={() => setOpen(true)}
       >
         {shown}
       </button>
     )
   }
+  return <ValueForm editor={editor} onClose={() => setOpen(false)} />
+}
+
+/** Открытая правка стандартного поля: поле ввода, «Зберегти» и «Скасувати». */
+function ValueForm({ editor, onClose }: { editor: ValueEditor; onClose: () => void }) {
+  const { t } = useTranslation('deal-card')
+  const [draft, setDraft] = useState(editor.initial)
   const submit = async (event: FormEvent) => {
     event.preventDefault()
-    if (draft === initial || (await onSave(draft))) setDraft(null)
+    if (draft === editor.initial || (await editor.onSave(draft))) onClose()
   }
   return (
-    <form className="deal-card__value-form" aria-label={label} onSubmit={submit}>
-      {input(draft, setDraft)}
+    <form className="deal-card__value-form" aria-label={editor.label} onSubmit={submit}>
+      {editor.input(draft, setDraft)}
       <Button type="submit" size="sm" variant="primary">
         {t('save')}
       </Button>
-      <Button size="sm" variant="quiet" onClick={() => setDraft(null)}>
+      <Button size="sm" variant="quiet" onClick={onClose}>
         {t('cancel')}
       </Button>
     </form>

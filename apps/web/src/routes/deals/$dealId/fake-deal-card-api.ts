@@ -179,6 +179,7 @@ export function fakeDealCardApi({
         possibleDuplicate: true,
         phones: ['+380501234567'],
         emails: ['iryna@example.test'],
+        custom: {},
       },
       {
         id: PARTICIPANT_ID,
@@ -188,9 +189,12 @@ export function fakeDealCardApi({
         possibleDuplicate: false,
         phones: [],
         emails: [],
+        custom: {},
       },
     ],
-    organizations: [{ id: ORGANIZATION_ID, name: 'Студія Мельник', address: null, website: null }],
+    organizations: [
+      { id: ORGANIZATION_ID, name: 'Студія Мельник', address: null, website: null, custom: {} },
+    ],
     pipelineList: [
       {
         id: PIPELINE_ID,
@@ -437,6 +441,7 @@ export function fakeDealCardApi({
         possibleDuplicate: false,
         phones: input.phones ?? [],
         emails: input.emails ?? [],
+        custom: {},
       }
       api.contacts.push(created)
       return structuredClone(created)
