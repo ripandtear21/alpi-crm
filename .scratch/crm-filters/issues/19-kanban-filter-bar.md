@@ -36,6 +36,7 @@ Source: решения владельца 2026-12-03 (запрос на эпик
 - [ ] Тест: выигранную карточку нельзя перетащить в другую колонку.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/kanban-page.test.tsx apps/web/src/routes/deals/list/lists.test.tsx` exit 0 · mac - · 3614f6a3a7cced7c8091bf604baa1a43339d0cb3
 - [ ] Прогон Playwright: на канбане выбрать закреплённый фильтр и сортировку, открыть сделку, нажать «назад» — выбор на месте; вывод с кодом выхода приложен к отчёту.
+  - evidence: test-run pass · `pnpm exec playwright test e2e/crm-rates-acceptance.spec.ts --project=crm-rates` exit 0 · mac - · c44dac1ed2e668db20b0bc3465eab58fa69f1f4c
 - [ ] `pnpm verify` зелёный.
 
 ## Результат
