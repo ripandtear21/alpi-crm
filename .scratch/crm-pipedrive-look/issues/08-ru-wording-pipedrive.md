@@ -23,22 +23,22 @@ Source: решение владельца 2026-12-04 (пункт 1 — «всё 
 - `apps/web/src/locales/ru/timeline.json`
 - `apps/web/src/locales/ru/contact-card.json`
 - `apps/web/src/locales/ru/organization-card.json`
-- `apps/web/src/locales/ru/filters.json` (после слияния `crm-filters/31` и `crm-filters/34`, которые его сейчас правят)
+- `apps/web/src/locales/ru/filters.json`
 - `apps/web/src/routes/deals/kanban-page.test.tsx` (только ожидания текста)
 - `apps/web/src/components/timeline/timeline-chips.test.tsx` (только ожидания текста)
 
 ## Done when
 
 - [ ] Таблица «было → стало» в «Результате» тикета.
-  - evidence: commit pass · crm-pipedrive-look/08: панель «Настройка столбцов» — «Сохранить» и «Столбцы по умолчанию» · - - · a6ae31a
+  - evidence: commit pass · crm-pipedrive-look/08: подписи меню «Фильтр» по-русски как в Pipedrive · - - · 5a31c10
 - [ ] Тест `apps/web/src/i18n/i18n.test.ts` проходит (ключи uk и ru совпадают).
-  - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts apps/web/src/routes/deals/kanban-page.test.tsx apps/web/src/components/timeline/timeline-chips.test.tsx --testTimeout=60000` exit 0 · mac - · a6ae31a
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts apps/web/src/routes/deals/kanban-page.test.tsx apps/web/src/components/timeline/timeline-chips.test.tsx --testTimeout=60000` exit 0 · mac - · 5a31c10
 - [ ] Скриншот карточки сделки и списка сделок на русском, светлая тема, приложен к отчёту.
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
 ## Результат
 
-Сверка с описью Pipedrive (`docs/research/pipedrive-screens.md`, дальше «опись»). Украинские файлы не менялись. `filters.json` — отдельным коммитом после слияния `crm-filters/31` и `crm-filters/34` (их ветки сейчас правят этот файл).
+Сверка с описью Pipedrive (`docs/research/pipedrive-screens.md`, дальше «опись»). Украинские файлы не менялись. `filters.json` изменён отдельным коммитом после слияния `crm-filters/31`. Ключ `menu.teamName`, который добавил этот тикет, не менялся: он уже совпадает со словарём.
 
 ### Было → стало
 
@@ -116,6 +116,18 @@ Source: решение владельца 2026-12-04 (пункт 1 — «всё 
 | tasks.json | `screen.columns.apply` | Применить | Сохранить | §2.4 |
 | tasks.json | `screen.column.contact` | Контакт | Контактное лицо | §5.1 |
 | tasks.json | `screen.column.start` | Дата и время | Дата выполнения | §5.1 |
+| filters.json | `fields.deals.status` | Статус | Состояние | §2.4 |
+| filters.json | `fields.deals.owner` | Ответственный | Владелец | §2.3, §2.4 |
+| filters.json | `fields.deals.amount` | Сумма | Стоимость | §2.3, §2.4 |
+| filters.json | `fields.deals.title` | Название | Заголовок | §2.4 |
+| filters.json | `fields.deals.createdAt` | Создано | Сделка создана | §2.4 |
+| filters.json | `fields.deals.stageChangedAt` | Смена этапа | Последнее изменение этапа | §2.4 |
+| filters.json | `fields.deals.wonAt` | Выиграно | Время выигрыша | §2.4 |
+| filters.json | `fields.deals.lostAt` | Проиграно | Время проигрыша | по аналогии с «Время выигрыша»; в описи нет |
+| filters.json | `fields.organizations.website` | Сайт | Веб-сайт | §4.5 |
+| filters.json | `fields.task.startDate` | Начало | Дата выполнения | §5.1 |
+| filters.json | `fields.task.doneAt` | Дата выполнения | Время выполнения | выбор по аналогии: в описи (§5.1) подпись обрезана («Время, когда задача была …»), а «Дата выполнения» теперь занята сроком задачи |
+| filters.json | `values.priority.low`, `.medium`, `.high` | Низкая / Средняя / Высокая | Низкая важность / Средняя важность / Высокая важность | §5.3, как в `tasks.json` |
 | timeline.json | `filter.all` | Всё | Все | §3.4, чипы «Истории» |
 | timeline.json | `composer.note` | Заметка | Заметки | §3.4, вкладки composer |
 | timeline.json | `composer.file` | Файл | Файлы | §3.4 |
@@ -128,7 +140,7 @@ Source: решение владельца 2026-12-04 (пункт 1 — «всё 
 
 Оставлено сознательно:
 - Заголовок окна проигрыша на канбане (`deals.json` `lost.title`): ru не называет сделку («Пометить как проиграно», как в Pipedrive), uk называет («Програти угоду «{{title}}»»). Украинские файлы тикет не меняет.
-- Исполнитель задачи — «Ответственный» (`tasks.json`: форма, колонка, фильтр «Ответственный: все», передача задач). Пункт 1 тикета говорит о сделке; в Pipedrive у задачи не «Владелец», а «Назначено пользователю», а спецификация (раздел «Задачи») держит для колонки «Відповідальний».
+- Исполнитель задачи — «Ответственный» (`tasks.json`: форма, колонка, фильтр «Ответственный: все», передача задач; `filters.json` `fields.task.owner`). Пункт 1 тикета говорит о сделке; в Pipedrive у задачи не «Владелец», а «Назначено пользователю», а спецификация (раздел «Задачи») держит для колонки «Відповідальний».
 - Колонка типа задачи — «Тип», а не «Действия» из Pipedrive: у нас «Действия» — меню строки.
 - «Имя» и «Название» колонок контактов и организаций — не «Имя/название»: у нас колонки раздельные.
 - Экраны без аналога в описи не тронуты (пункт 3): настройки, «История операций» (`history.json`, «Смена ответственного»), дубли (`duplicates.json`, «без ответственного»), аудит, вебхуки, источники заявок, поля.
