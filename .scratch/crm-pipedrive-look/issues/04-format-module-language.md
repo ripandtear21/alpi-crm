@@ -1,7 +1,8 @@
 # Модуль формата дат и денег и язык из личных настроек
 
 Type: task
-Status: claimed 2026-12-05T18:54Z
+Status: done 2026-12-05T22:04Z
+PR: #213
 Branch: crm-pipedrive-look/04
 Blocked by: 03
 Source: решение владельца 2026-12-04 (пункт 3); .scratch/crm-pipedrive-look/spec.md («Личные настройки: формат дат и денег»); docs/research/pipedrive-parity.md (строки 0.1, 0.3); docs/research/pipedrive-screens.md (§0)
@@ -25,13 +26,18 @@ Source: решение владельца 2026-12-04 (пункт 3); .scratch/cr
 
 - [ ] Тесты модуля: каждая функция для `dmy`/`us` × `24h`/`12h` × `uk`/`ru`, суммы целые и дробные, три валюты, полночь и полдень в 12-часовом формате; календарные форматы — день недели, месяц словом, «месяц год», длинная дата и диапазон через границу месяца и года.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/format/format.test.ts` exit 0 · mac - · 320af40b6895c76d426bff521c3e34e98227f006
+  - evidence: review pass · PR #213 · - - · ba531da06339477b6310a70a627ddadc37f6d42a
 - [ ] Список соответствия «вызов в экране → функция модуля» в «Результате»: ни один из существующих вызовов не остаётся без функции.
   - evidence: commit pass · crm-pipedrive-look/04: модуль формата дат и денег, личные настройки в каркасе, язык с сервера · - - · 1dd8758
+  - evidence: review pass · PR #213 · - - · ba531da06339477b6310a70a627ddadc37f6d42a
 - [ ] Тест: язык из настроек сервера главнее `localStorage`; смена языка уходит `PUT` и переживает перезагрузку в новом браузерном контексте.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/format/format-provider.test.tsx` exit 0 · mac - · 320af40b6895c76d426bff521c3e34e98227f006
+  - evidence: review pass · PR #213 · - - · ba531da06339477b6310a70a627ddadc37f6d42a
 - [ ] Тест: до ответа сервера — значения по умолчанию, после ответа — настройки пользователя без перезагрузки.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/format/format-provider.test.tsx` exit 0 · mac - · 320af40b6895c76d426bff521c3e34e98227f006
+  - evidence: review pass · PR #213 · - - · ba531da06339477b6310a70a627ddadc37f6d42a
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47573976799 · ci - · ba531da06339477b6310a70a627ddadc37f6d42a
 
 ## Результат
 

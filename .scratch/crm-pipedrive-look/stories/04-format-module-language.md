@@ -209,3 +209,18 @@ Code: `apps/web/src/router.tsx:217-224` · key lines: 219, 224
 3. Почему при `12h` украинский интерфейс показывает «PM», а не «пп»?
    - Ответ: при `12h` время пишется по `en-US`, как в примере спецификации `3:13 PM`.
    - Строки: `apps/web/src/format/format.ts:186`
+
+## 10. Что нашёл review и что осталось
+
+> NARROW: VERIFIED
+> Noted: [low, debt тикета 06] apps/web/src/format/format-provider.tsx:70 — после PUT cancelQueries(['preferences', userId]) отменяет GET открытого проекта Y без данных; повтор только при фокусе окна или новом открытии. В #213 недостижимо (переключатель языка всегда шлёт language), станет достижимо с переключателями формата в тикете 06.
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 115000 (узкий раунд: 2 скептика + узкий гейт; раунды 1–2 — в своих вердиктах)
+>
+> Не проверено: гонка в живом браузере; gate full локально (только CI).
+
+Code: `apps/web/src/format/format-provider.tsx:70-70` · key lines: 70
+
+```tsx
+  // отбрасываем. Отменённый запрос без данных остаётся без данных и сам не повторяется: сервер
+```

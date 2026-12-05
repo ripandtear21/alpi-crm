@@ -228,3 +228,24 @@ Code: `apps/web/src/routes/tasks/tasks-page.tsx:882-890` · key lines: 888
 3. Что увидит менеджер, если первый человек задачи чужой, а второй свой?
    - Ответ: пустые телефон и email. API берёт только `contactIds[0]`, а этот человек вне охвата.
    - Строки: `apps/api/src/tasks/list.ts:235-243`
+
+## 10. Что нашёл review и что осталось
+
+> VERIFIED
+> Noted: [low] apps/web/src/routes/tasks/tasks-page.test.tsx:107 — expectSubjects ждёт waitFor по умолчанию 1 с; под нагрузкой тест «выбор — в адресе и в памяти браузера» (:774) упал по Timed out in waitFor и прошёл при повторе; передать timeout в waitFor. [low] apps/web/src/routes/tasks/task-columns.ts:30 — «Організація» в наборе по умолчанию: useLinkNames (tasks-page.tsx:182-214) шлёт по запросу на организацию, до 1000 задач на экране; так требует тикет, пакетного запроса нет.
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 106594
+>
+> Не проверено: тест ключа API с новыми полями; порядок людей задачи (contactIds[0]) против Pipedrive; стенд поднят своим скриптом с лимитом 600 с.
+
+Code: `apps/web/src/routes/tasks/tasks-page.test.tsx:107-107` · key lines: 107
+
+```tsx
+  await waitFor(async () => expect((await shownSubjects()).sort()).toEqual([...expected].sort()))
+```
+
+Code: `apps/web/src/routes/tasks/task-columns.ts:30-30` · key lines: 30
+
+```ts
+  'owner',
+```

@@ -139,3 +139,17 @@ function visibleBulkFilter(filter: FilterGroup, closed: boolean): FilterGroup {
 3. Почему `closed` входит в `scope` `ListView`, а не только в параметры запроса?
    - Ответ: от `scope` зависят ключи кэша страницы и счётчика. Иначе переключение ссылки показывало бы строки из кэша прежнего состояния.
    - Строки: `apps/web/src/routes/deals/list/list-view.tsx:266-270`
+
+## 9. Что нашёл review и что осталось
+
+> VERIFIED
+> Noted: [low] apps/web/src/routes/deals/list/list-view.tsx:269 — при включённой «Показати закриті угоди» предпросмотр редактора фильтра считает только открытые (163 против 220 в списке); тикет требует совпадения только счётчика, итога и массовой операции; исправление — передать `closed` в запрос предпросмотра.
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 106290
+> Не проверено: дополнительный скриншот с сортировкой по статусу (повторный стенд не поднялся за 180 с под нагрузкой); дизайн-спецификации нет, сравнение только с текстом тикета.
+
+Code: `apps/web/src/routes/deals/list/list-view.tsx:269-269` · key lines: 269
+
+```tsx
+  const scope: ListScope = closed ? { ...listScope(menu), closed } : listScope(menu)
+```
