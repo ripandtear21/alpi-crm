@@ -818,13 +818,25 @@ describe('заметки, файлы и лента', () => {
         const url = `/v1/deals/${deal}`
         await addNote(url, 'Перша')
         await addNote(url, 'Друга')
+        // Удаление пользователем стирает строку; в корзину кладёт ключ API (crm-history/02) —
+        // здесь корзина ставится прямо в базе: строка жива, но с `deleted_at`.
         const trashedNote = await addNote(url, 'У кошик')
-        const noteGone = await call(manager1, 'DELETE', `${url}/notes/${trashedNote.id}`, projectA)
-        expect(noteGone.status).toBe(204)
+        await h.owner
+          .updateTable('note')
+          .set({ deleted_at: new Date(), deleted_by: manager1.id })
+          .where('id', '=', trashedNote.id)
+          .execute()
         await addFile(url, 'a.txt')
         const trashedFile = await addFile(url, 'b.txt')
-        const fileGone = await call(manager1, 'DELETE', `${url}/files/${trashedFile.id}`, projectA)
-        expect(fileGone.status).toBe(204)
+        await h.owner
+          .updateTable('file')
+          .set({ deleted_at: new Date(), deleted_by: manager1.id })
+          .where('id', '=', trashedFile.id)
+          .execute()
+        // Стёртая пользователем заметка тоже не считается.
+        const erased = await addNote(url, 'Стерта')
+        const gone = await call(manager1, 'DELETE', `${url}/notes/${erased.id}`, projectA)
+        expect(gone.status).toBe(204)
         await h.owner
           .insertInto('change_log')
           .values({

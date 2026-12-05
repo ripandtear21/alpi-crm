@@ -149,13 +149,29 @@ describe('чипы «Історії»', () => {
   })
 
   it('выбранный чип помечен, числа остаются на месте, список — только этого вида', async () => {
-    renderTimeline({ items: [note(1), note(2), file, change], tasks: dealTasks() })
+    const timeline = renderTimeline({
+      items: [note(1), note(2), file, change],
+      tasks: dealTasks(),
+    })
     const notes = await within(chipGroup()).findByRole('button', { name: 'Нотатки (2)' })
+    // Страница фильтра «Нотатки» придёт, когда тест её отпустит: пока она грузится, чипы держат
+    // прошлые числа.
+    const page = timeline.page
+    let release = () => {}
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    timeline.page = async (...args) => {
+      await held
+      return page(...args)
+    }
     await userEvent.click(notes)
 
     expect(notes.getAttribute('aria-pressed')).toBe('true')
+    await screen.findByText('Завантаження історії…')
     expect(chipNames()).toEqual(['Усе', 'Нотатки (2)', 'Задачі (1)', 'Файли (1)', 'Журнал змін'])
-    const history = screen.getByRole('list', { name: 'Історія' })
+    release()
+    const history = await screen.findByRole('list', { name: 'Історія' })
     await waitFor(() =>
       expect(
         within(history)
