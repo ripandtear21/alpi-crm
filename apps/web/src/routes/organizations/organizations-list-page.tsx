@@ -9,6 +9,7 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { OrganizationRecord } from '../../components/contact-form/contacts-api.ts'
 import { recordRights } from '../../components/contact-form/record-rights.ts'
+import { RecordLookupProvider } from '../../components/filter-menu/record-picker.tsx'
 import { useContactsApi } from '../../components/organization-form/contacts-api-context.tsx'
 import { CreateToolbar } from '../../components/organization-form/create-toolbar.tsx'
 import { OrganizationDialog } from '../../components/organization-form/organization-dialog.tsx'
@@ -17,7 +18,7 @@ import {
   useCurrentProject,
   useProjectCode,
 } from '../../components/project-switcher/current-project.tsx'
-import { relatedFilterOptions } from '../deals/list/filter-options.ts'
+import { relatedFilterOptions, useConditionDirectories } from '../deals/list/filter-options.ts'
 import { type ListColumnDef, ListView } from '../deals/list/list-view.tsx'
 import type { ListsApi, OrganizationRow } from '../deals/list/lists-api.ts'
 
@@ -83,6 +84,8 @@ function OrganizationsListBody({
     queryFn: () => api.menu.teams(projectId),
     retry: false,
   })
+  // Товары, типы задач и причины проигрыша — у условий-ссылок (тикет crm-filters/32).
+  const directories = useConditionDirectories(api.menu, projectId)
   // Права — тот же запрос, что у ListView: кэш общий, второго запроса нет.
   const access = useQuery({
     queryKey: projectQueryKey(projectId, 'access'),
@@ -113,38 +116,42 @@ function OrganizationsListBody({
 
   return (
     <>
-      <ListView
-        entity="organizations"
-        api={api}
-        projectId={projectId}
-        userId={userId}
-        title={t('organizations.title')}
-        toolbar={
-          <CreateToolbar
-            label={rights?.organizationCreate ? t('organizations.new') : null}
-            onCreate={() => setCreating(true)}
-            created={
-              created && (
-                <>
-                  {t('organizations.created')}{' '}
-                  <Link
-                    to="/p/$code/organizations/$organizationId"
-                    params={{ code, organizationId: created.id }}
-                  >
-                    {created.name}
-                  </Link>
-                </>
-              )
-            }
-          />
-        }
-        columns={columns}
-        defaultSort="name:asc"
-        options={relatedFilterOptions(pipelines.data ?? [], owners.data ?? [], {
-          teams: teams.data ?? [],
-        })}
-        rowTitle={(row) => row.name}
-      />
+      {/* Поиск записи у условий-ссылок «Організація», «Угода: Контакт» (тикет crm-filters/32). */}
+      <RecordLookupProvider api={api.menu} projectId={projectId}>
+        <ListView
+          entity="organizations"
+          api={api}
+          projectId={projectId}
+          userId={userId}
+          title={t('organizations.title')}
+          toolbar={
+            <CreateToolbar
+              label={rights?.organizationCreate ? t('organizations.new') : null}
+              onCreate={() => setCreating(true)}
+              created={
+                created && (
+                  <>
+                    {t('organizations.created')}{' '}
+                    <Link
+                      to="/p/$code/organizations/$organizationId"
+                      params={{ code, organizationId: created.id }}
+                    >
+                      {created.name}
+                    </Link>
+                  </>
+                )
+              }
+            />
+          }
+          columns={columns}
+          defaultSort="name:asc"
+          options={relatedFilterOptions(pipelines.data ?? [], owners.data ?? [], {
+            teams: teams.data ?? [],
+            ...directories,
+          })}
+          rowTitle={(row) => row.name}
+        />
+      </RecordLookupProvider>
       {creating && (
         <OrganizationDialog
           api={contactsApi}

@@ -37,6 +37,7 @@ import {
 } from '../../components/filter-menu/filter-menu-queries.ts'
 import { PinnedFilters } from '../../components/filter-menu/pinned-filters.tsx'
 import { QuickConditions } from '../../components/filter-menu/quick-conditions.tsx'
+import { RecordLookupProvider } from '../../components/filter-menu/record-picker.tsx'
 import {
   ALL_SELECTION,
   allowedVisibilities,
@@ -72,7 +73,11 @@ import {
   liveFields,
 } from './list/custom-values.ts'
 import { conditionCount, FilterEditor, type SaveFilterRequest } from './list/filter-editor.tsx'
-import { dealFilterOptions, nextTaskFilter } from './list/filter-options.ts'
+import {
+  dealFilterOptions,
+  nextTaskFilter,
+  useConditionDirectories,
+} from './list/filter-options.ts'
 import {
   type KanbanMenuSearch,
   type ListMenuSearch,
@@ -519,8 +524,10 @@ function Board({
     enabled: losing !== null,
     retry: false,
   })
+  // Товары, типы задач и причины проигрыша — у условий-ссылок, как в списке (тикет crm-filters/32).
+  const directories = useConditionDirectories(api.menu, projectId)
   const options = {
-    ...dealFilterOptions(active, owners.data ?? [], { teams: teams.data ?? [] }),
+    ...dealFilterOptions(active, owners.data ?? [], { teams: teams.data ?? [], ...directories }),
     ...nextTask.options,
   }
   // Своей команды экран не знает: «Моя команда» предлагается, если в проекте есть команды; без
@@ -593,7 +600,8 @@ function Board({
   }
 
   const header = (
-    <>
+    // Поиск записи у условий-ссылок «Організація», «Контакт» (тикет crm-filters/32).
+    <RecordLookupProvider api={api.menu} projectId={projectId}>
       <div className="kanban-head">
         <h1>{t('kanban.title')}</h1>
         {pipeline && (
@@ -727,7 +735,7 @@ function Board({
           onDelete={deleteFilter}
         />
       )}
-    </>
+    </RecordLookupProvider>
   )
 
   if (pipelines.isPending) {

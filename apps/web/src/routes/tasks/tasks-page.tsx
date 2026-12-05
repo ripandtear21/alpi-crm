@@ -23,6 +23,7 @@ import {
   useSavedFilters,
 } from '../../components/filter-menu/filter-menu-queries.ts'
 import { QuickConditions } from '../../components/filter-menu/quick-conditions.tsx'
+import { RecordLookupProvider } from '../../components/filter-menu/record-picker.tsx'
 import {
   ALL_SELECTION,
   allowedVisibilities,
@@ -50,7 +51,7 @@ import {
   type FilterPreview,
   type SaveFilterRequest,
 } from '../deals/list/filter-editor.tsx'
-import { taskFilterOptions } from '../deals/list/filter-options.ts'
+import { taskFilterOptions, useConditionDirectories } from '../deals/list/filter-options.ts'
 import { type ListMenuState, listScope } from '../deals/list/list-selection.ts'
 import {
   DEFAULT_TASK_COLUMNS,
@@ -295,9 +296,13 @@ export function TasksPage({
     queryFn: () => api.access(projectId),
     retry: false,
   })
+  // Товары и причины проигрыша — у условий «Угода: Товар», «Угода: Причина програшу» (crm-filters/32).
+  const { products, lostReasons } = useConditionDirectories(api.menu, projectId)
   const options = taskFilterOptions(pipelines.data ?? [], filterOwners.data ?? [], {
     teams: teams.data ?? [],
     taskTypes: taskTypes.data ?? [],
+    products,
+    lostReasons,
   })
   // Своей команды экран не знает: «Моя команда» — если в проекте есть команды (как у списков).
   const visibilities: readonly SavedFilterVisibility[] = access.data
@@ -689,28 +694,31 @@ export function TasksPage({
           </span>
         )}
       </div>
-      <QuickConditions
-        key={quickKey}
-        api={api.menu}
-        projectId={projectId}
-        entity="tasks"
-        value={{ selection: menu.selection, quick: menu.quick }}
-        onChange={(next) => {
-          setNotice(null)
-          changeMenu({ ...menu, quick: next })
-        }}
-        options={options}
-        visibilities={visibilities}
-        onSaved={(filter) => {
-          setQuickKey((n) => n + 1)
-          changeMenu({
-            ...menu,
-            selection: { kind: 'filter', id: filter.id },
-            quick: [],
-            tree: EMPTY_FILTER,
-          })
-        }}
-      />
+      {/* Поиск записи у условий «Угода», «Організація», «Контакт» (тикет crm-filters/32). */}
+      <RecordLookupProvider api={api.menu} projectId={projectId}>
+        <QuickConditions
+          key={quickKey}
+          api={api.menu}
+          projectId={projectId}
+          entity="tasks"
+          value={{ selection: menu.selection, quick: menu.quick }}
+          onChange={(next) => {
+            setNotice(null)
+            changeMenu({ ...menu, quick: next })
+          }}
+          options={options}
+          visibilities={visibilities}
+          onSaved={(filter) => {
+            setQuickKey((n) => n + 1)
+            changeMenu({
+              ...menu,
+              selection: { kind: 'filter', id: filter.id },
+              quick: [],
+              tree: EMPTY_FILTER,
+            })
+          }}
+        />
+      </RecordLookupProvider>
 
       {notice && <Notice kind={notice.kind}>{notice.text}</Notice>}
       {list.data?.truncated && (
@@ -881,20 +889,22 @@ export function TasksPage({
         />
       )}
       {editor && (
-        <FilterEditor
-          entity="tasks"
-          open
-          value={editor.value}
-          options={options}
-          saved={editor.saved}
-          visibilities={visibilities}
-          onApply={applyTree}
-          onClose={() => setEditor(null)}
-          onSave={saveFilter}
-          onDelete={deleteFilter}
-          columns={columns}
-          preview={previewFilter}
-        />
+        <RecordLookupProvider api={api.menu} projectId={projectId}>
+          <FilterEditor
+            entity="tasks"
+            open
+            value={editor.value}
+            options={options}
+            saved={editor.saved}
+            visibilities={visibilities}
+            onApply={applyTree}
+            onClose={() => setEditor(null)}
+            onSave={saveFilter}
+            onDelete={deleteFilter}
+            columns={columns}
+            preview={previewFilter}
+          />
+        </RecordLookupProvider>
       )}
       {/* Окно задачи: клик по теме — эта задача, «+ Задача» — новая без связей. */}
       <TaskDialog

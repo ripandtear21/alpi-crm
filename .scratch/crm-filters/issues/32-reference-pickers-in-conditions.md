@@ -1,7 +1,7 @@
 # Выбор из справочника вместо поля для ID в условиях «Тип задачі», «Організація», «Товар» и других полях-ссылках
 
 Type: task
-Status: open
+Status: claimed 2026-12-05T15:37Z
 Branch: crm-filters/32
 Risk: —
 Blocked by: None — can start immediately
@@ -25,14 +25,18 @@ Source: owner-check fail 2026-12-05 of crm-filters 11, item 6 — 30-rework-11-i
 - `apps/web/src/components/filter-menu/condition-row.tsx` (выбор элемента значения для полей `id`), новый `apps/web/src/components/filter-menu/record-picker.tsx` (поиск записи), `filter-menu-api.ts` (товары, типы задач, поиск, запись по id), `fake-filter-menu-api.ts`
 - `apps/web/src/routes/deals/list/filter-options.ts` (справочники контактов и организаций, причины проигрыша)
 - `apps/web/src/routes/deals/list/deals-list-page.tsx`, `apps/web/src/routes/deals/kanban-page.tsx` (строка `dealFilterOptions`), `apps/web/src/routes/contacts/contacts-list-page.tsx`, `apps/web/src/routes/organizations/organizations-list-page.tsx`
+- `apps/web/src/routes/tasks/tasks-page.tsx` — одна строка-обёртка `RecordLookupProvider` (разрешено оркестратором 2026-12-05, после слияния crm-pipedrive-look/35)
 - `apps/web/src/locales/uk/filters.json`, `apps/web/src/locales/ru/filters.json`
 - тесты рядом (`condition-row`/`filter-editor.test.tsx`, `filter-options.test.ts`, новый `record-picker.test.tsx`)
 
 ## Done when
 
 - [ ] Тест редактора: в фильтрах сделок, контактов и организаций «Задача: Тип задачі» — список типов, выбор «Передзвонити» сохраняет его id; «Товар» — список товаров; «Контакт: Організація» (сделки) и «Організація» (контакты) — поиск по названию, выбор подсказки сохраняет id; при просмотре сохранённого фильтра — названия, а не id.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/reference-conditions.test.tsx apps/web/src/routes/tasks` exit 0 · mac - · c4e81da76907b6e4ff4dcf9a41ac9b704c685d05
 - [ ] Тест-перебор: для каждого поля `type: 'id'` в `FILTER_FIELDS` каждой сущности строка условия не рисует текстовое поле (`textbox` без подсказок поиска).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/filter-menu/record-picker.test.tsx` exit 0 · mac - · c4e81da76907b6e4ff4dcf9a41ac9b704c685d05
 - [ ] Тест: id удалённого товара, типа или организации в сохранённом фильтре показан как «запис недоступний», редактор не падает.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/filter-menu/record-picker.test.tsx apps/web/src/routes/deals/list/reference-conditions.test.tsx` exit 0 · mac - · c4e81da76907b6e4ff4dcf9a41ac9b704c685d05
 - [ ] `pnpm verify` зелёный.
 
 ## Результат
