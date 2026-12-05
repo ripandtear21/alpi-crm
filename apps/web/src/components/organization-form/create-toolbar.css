@@ -1,0 +1,13 @@
+/* Кнопка создания и сообщение о созданной записи в шапке списка (тикет crm-pipedrive-look/20). */
+.create-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--s-2) var(--s-3);
+}
+
+.create-toolbar__created {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: var(--fs-small);
+}

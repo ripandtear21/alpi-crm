@@ -1,6 +1,17 @@
-import { type QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
+import {
+  type QueryClient,
+  QueryClientProvider,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { ContactFormDialog, contactName } from '../../components/contact-form/contact-form.tsx'
+import type { ContactRecord } from '../../components/contact-form/contacts-api.ts'
+import { recordRights } from '../../components/contact-form/record-rights.ts'
+import { useContactsApi } from '../../components/organization-form/contacts-api-context.tsx'
+import { CreateToolbar } from '../../components/organization-form/create-toolbar.tsx'
 import {
   projectQueryKey,
   useCurrentProject,
@@ -11,7 +22,10 @@ import { type ListColumnDef, ListView } from '../deals/list/list-view.tsx'
 import type { ContactRow, ListsApi } from '../deals/list/lists-api.ts'
 
 // Экран «Контакти» — список контактов (тикет crm-deals/12): охват роли соблюдает сервер,
-// фильтр, сортировка, колонки и выгрузка — общие со списком сделок.
+// фильтр, сортировка, колонки и выгрузка — общие со списком сделок. Зелёная «+ Людина»
+// (тикет crm-pipedrive-look/20) открывает форму нового контакта; как в Pipedrive, после
+// сохранения контакт появляется в списке, а рядом с заголовком — сообщение со ссылкой на его
+// карточку.
 
 export function ContactsListPage({
   api,
@@ -70,6 +84,17 @@ function ContactsListBody({
     queryFn: () => api.menu.teams(projectId),
     retry: false,
   })
+  // Права — тот же запрос, что у ListView: кэш общий, второго запроса нет.
+  const access = useQuery({
+    queryKey: projectQueryKey(projectId, 'access'),
+    queryFn: () => api.access(projectId),
+    retry: false,
+  })
+  const rights = access.data ? recordRights(access.data) : null
+  const contactsApi = useContactsApi()
+  const queryClient = useQueryClient()
+  const [creating, setCreating] = useState(false)
+  const [created, setCreated] = useState<ContactRecord | null>(null)
   const date = new Intl.DateTimeFormat(i18n.language, { dateStyle: 'short' })
   const name = (row: ContactRow) => [row.firstName, row.lastName].filter(Boolean).join(' ')
 
@@ -112,18 +137,52 @@ function ContactsListBody({
   }
 
   return (
-    <ListView
-      entity="contacts"
-      api={api}
-      projectId={projectId}
-      userId={userId}
-      title={t('contacts.title')}
-      columns={columns}
-      defaultSort="createdAt:desc"
-      options={relatedFilterOptions(pipelines.data ?? [], owners.data ?? [], {
-        teams: teams.data ?? [],
-      })}
-      rowTitle={name}
-    />
+    <>
+      <ListView
+        entity="contacts"
+        api={api}
+        projectId={projectId}
+        userId={userId}
+        title={t('contacts.title')}
+        toolbar={
+          <CreateToolbar
+            label={rights?.contactCreate ? t('contacts.new') : null}
+            onCreate={() => setCreating(true)}
+            created={
+              created && (
+                <>
+                  {t('contacts.created')}{' '}
+                  <Link to="/p/$code/contacts/$contactId" params={{ code, contactId: created.id }}>
+                    {contactName(created)}
+                  </Link>
+                </>
+              )
+            }
+          />
+        }
+        columns={columns}
+        defaultSort="createdAt:desc"
+        options={relatedFilterOptions(pipelines.data ?? [], owners.data ?? [], {
+          teams: teams.data ?? [],
+        })}
+        rowTitle={name}
+      />
+      {creating && (
+        <ContactFormDialog
+          api={contactsApi}
+          projectId={projectId}
+          contact={null}
+          canCreateOrganization={rights?.organizationCreate ?? false}
+          onClose={() => setCreating(false)}
+          onSaved={(contact) => {
+            setCreating(false)
+            setCreated(contact)
+            void queryClient.invalidateQueries({
+              queryKey: projectQueryKey(projectId, 'lists', 'contacts'),
+            })
+          }}
+        />
+      )}
+    </>
   )
 }
