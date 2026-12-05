@@ -40,6 +40,8 @@ import {
 import { tasksQueryKey, useTasksApi } from '../../components/task-form/tasks-api-context.tsx'
 import { useCompleteTask } from '../../components/task-form/use-complete-task.ts'
 import { TaskTypeChips } from '../../components/task-type-chips/task-type-chips.tsx'
+import { TaskTypeIcon } from '../../components/task-type-icon/task-type-icon.tsx'
+import { Badge } from '../../ui/badge.tsx'
 import { Button, buttonClass } from '../../ui/button.tsx'
 import { Checkbox } from '../../ui/checkbox.tsx'
 import { cx } from '../../ui/cx.ts'
@@ -65,6 +67,7 @@ import {
   type BulkTaskRequest,
   BulkTasksError,
   MAX_BULK_TASKS,
+  type TaskListRow,
   type TaskPeriod,
   type TasksScreenApi,
   type TasksScreenQuery,
@@ -91,6 +94,10 @@ import './tasks-page.css'
 // Панель как в Pipedrive (тикет crm-pipedrive-look/35): зелёная «+ Задача» рядом с «Список /
 // Календар» (окно задачи без связей, при праве «задачі: створювати») и ряд чипов типов вместо
 // списка «Тип: усі»; выбор чипов идёт в тот же `types` запроса.
+// Колонки и строки как в Pipedrive (тикет crm-pipedrive-look/36): 13 колонок по умолчанию, у темы
+// — значок типа; телефон и email первого человека задачи (их и просрочку считает API) — ссылками
+// `tel:` и `mailto:`; у просроченной открытой задачи тема, сделка и люди — цветом опасности, у
+// темы — доступное описание «Прострочено»; у созданной за последние 24 часа — метка «Нове».
 //
 // - «Сьогодні», «Тиждень», «Прострочено» считает API в часовом поясе проекта (`period`,
 //   `overdue`): у клиента часового пояса проекта нет.
@@ -157,6 +164,9 @@ function quickQuery(
 
 /** Сколько задач показывает «Попередній перегляд» редактора. */
 const PREVIEW_ROWS = 10
+
+/** Задача «новая» — создана меньше суток назад (метка «Нове»). */
+const NEW_TASK_MS = 24 * 60 * 60_000
 
 const startKey = (task: Task) => `${task.startDate}T${task.startTime ?? '00:00'}`
 
@@ -236,6 +246,8 @@ export function TasksPage({
   const [types, setTypes] = useState<string[]>([])
   const [withDone, setWithDone] = useState(false)
   const doneHintId = useId()
+  // Префикс id описаний строк («Прострочено»): id задачи уникален только в пределах экрана.
+  const rowIdPrefix = useId()
   const [columns, setColumns] = useState<TaskColumn[]>(
     () => readTaskColumns(userId) ?? [...DEFAULT_TASK_COLUMNS],
   )
@@ -453,6 +465,7 @@ export function TasksPage({
   const rows = list.data?.tasks ?? []
   const ownerNames = new Map((filterOwners.data ?? []).map((o) => [o.id, o.name] as const))
   const typeNames = new Map((taskTypes.data ?? []).map((type) => [type.id, type.name] as const))
+  const typeIcons = new Map((taskTypes.data ?? []).map((type) => [type.id, type.icon] as const))
   const linkNames = useLinkNames(
     projectId,
     rows,
@@ -520,7 +533,12 @@ export function TasksPage({
     return m === 0 ? t('duration.hours', { h }) : t('duration.hoursMinutes', { h, m })
   }
 
-  const cells: Record<TaskColumn, (task: Task) => ReactNode> = {
+  const now = Date.now()
+  /** Сделка и люди просроченной задачи — цветом опасности, как тема (класс строки). */
+  const overdueMark = (task: TaskListRow, text: string) =>
+    task.overdue && text !== '' ? <span className="tasks-overdue">{text}</span> : text
+
+  const cells: Record<TaskColumn, (task: TaskListRow) => ReactNode> = {
     done: (task) => (
       <Checkbox
         label={
@@ -531,14 +549,41 @@ export function TasksPage({
         onChange={() => completeTask.mutate({ taskId: task.id, result: null })}
       />
     ),
-    subject: (task) => (
-      <button type="button" className="tasks-subject" onClick={() => setOpenTaskId(task.id)}>
-        {task.subject}
-      </button>
-    ),
+    subject: (task) => {
+      const icon = typeIcons.get(task.typeId)
+      const overdueId = `${rowIdPrefix}-${task.id}-overdue`
+      return (
+        <span className="tasks-subject-cell">
+          {icon && <TaskTypeIcon icon={icon} size={16} />}
+          <button
+            type="button"
+            className="tasks-subject"
+            aria-describedby={task.overdue ? overdueId : undefined}
+            onClick={() => setOpenTaskId(task.id)}
+          >
+            {task.subject}
+          </button>
+          {task.overdue && (
+            <span id={overdueId} className="visually-hidden">
+              {t('screen.overdue')}
+            </span>
+          )}
+          {now - Date.parse(task.createdAt) < NEW_TASK_MS && (
+            <Badge tone="win" className="tasks-new">
+              {t('screen.new')}
+            </Badge>
+          )}
+        </span>
+      )
+    },
     type: (task) => typeNames.get(task.typeId) ?? '',
-    deal: (task) => (task.dealId ? linkName('deal', task.dealId) : ''),
-    contact: (task) => task.contactIds.map((id) => linkName('contact', id)).join(', '),
+    deal: (task) => overdueMark(task, task.dealId ? linkName('deal', task.dealId) : ''),
+    contact: (task) =>
+      overdueMark(task, task.contactIds.map((id) => linkName('contact', id)).join(', ')),
+    contactEmail: (task) =>
+      task.contactEmail ? <a href={`mailto:${task.contactEmail}`}>{task.contactEmail}</a> : '',
+    contactPhone: (task) =>
+      task.contactPhone ? <a href={`tel:${task.contactPhone}`}>{task.contactPhone}</a> : '',
     organization: (task) =>
       task.organizationId ? linkName('organization', task.organizationId) : '',
     start: (task) => {
@@ -554,10 +599,7 @@ export function TasksPage({
     result: (task) => (task.result ? t(`result.${task.result}`) : ''),
     note: (task) => <span className="tasks-note">{task.note ?? ''}</span>,
     createdAt: (task) => dateTime.format(new Date(task.createdAt)),
-    // Заготовка интерфейса для раннего ревью: ячейки заполняет следующий коммит.
-    contactEmail: () => '',
-    contactPhone: () => '',
-    doneAt: () => '',
+    doneAt: (task) => (task.doneAt ? dateTime.format(new Date(task.doneAt)) : ''),
   }
   const columnLabel = (column: TaskColumn) => t(`screen.column.${column}`)
 
@@ -841,7 +883,10 @@ export function TasksPage({
                 <tr
                   key={task.id}
                   data-subject={task.subject}
-                  className={cx(task.doneAt !== null && 'tasks-row--done')}
+                  className={cx(
+                    task.doneAt !== null && 'tasks-row--done',
+                    task.overdue && 'tasks-row--overdue',
+                  )}
                 >
                   <td className="list-table__check">
                     <Checkbox

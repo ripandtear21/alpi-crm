@@ -18,6 +18,7 @@ Source: решение владельца 2026-12-04 (пункт 2 — «кол�
 - `apps/web/src/routes/tasks/task-columns.ts`, `tasks-page.tsx`, `tasks-page.css`, `tasks-screen-api.ts`, `fake-tasks-screen-api.ts`
 - `apps/api/src/tasks/list.ts`, `apps/api/src/tasks/openapi.ts`
 - `apps/web/src/locales/{uk,ru}/tasks.json`
+- `packages/shared/src/saved-filters/columns.ts` — новые ключи `TASK_COLUMNS` (по нему API проверяет столбцы фильтра задач; принято оркестратором после раннего ревью)
 - тесты рядом
 
 ## Done when

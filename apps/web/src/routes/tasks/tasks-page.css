@@ -87,6 +87,29 @@
   text-decoration: line-through;
 }
 
+/* Тема со значком типа и меткой «Нове» (тикет crm-pipedrive-look/36). */
+.tasks-subject-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+}
+
+.tasks-subject-cell > svg {
+  flex: none;
+  color: var(--ink-3);
+}
+
+.tasks-new {
+  text-transform: uppercase;
+}
+
+/* Просроченная открытая задача: тема, сделка и люди — цветом опасности, как красный в
+   Pipedrive; --danger держит контраст AA на фоне таблицы в обеих темах. */
+.tasks-row--overdue .tasks-subject,
+.tasks-overdue {
+  color: var(--danger);
+}
+
 .tasks-note {
   display: inline-block;
   max-width: 24ch;

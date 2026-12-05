@@ -176,7 +176,20 @@ describe('GET /v1/tasks: телефон и email контакта, просро�
       deleted: true,
     })
 
+    // Слитый с другим контактом (тикет crm-intake/01): скрыт при любом охвате.
+    const merged = await insertContact('Злитий', {
+      createdBy: admin.id,
+      phones: [['+380670000006', true]],
+      emails: [['merged@example.com', true]],
+    })
+    await h.owner
+      .updateTable('contact')
+      .set({ merged_into_id: own, merged_at: new Date() })
+      .where('id', '=', merged)
+      .execute()
+
     await insertTask('Своєму клієнту', { owner: mate.id, contactId: own })
+    await insertTask('Злитому клієнту', { owner: admin.id, contactId: merged })
     await insertTask('Чужому клієнту', { owner: mate.id, contactId: foreign })
     await insertTask('Без основного', { owner: admin.id, contactId: plain })
     await insertTask('Клієнт у кошику', { owner: mate.id, contactId: trashed })
@@ -227,10 +240,12 @@ describe('GET /v1/tasks: телефон и email контакта, просро�
     expect(contactOf(list.get('Без основного'))).toEqual({ phone: null, email: null })
   })
 
-  it('контакт в корзине — без телефона и email', async () => {
+  it('контакт в корзине или слитый с другим — без телефона и email', async () => {
     const list = await rows(admin)
     expect(list.get('Клієнт у кошику')).toBeDefined()
     expect(contactOf(list.get('Клієнт у кошику'))).toEqual({ phone: null, email: null })
+    expect(list.get('Злитому клієнту')).toBeDefined()
+    expect(contactOf(list.get('Злитому клієнту'))).toEqual({ phone: null, email: null })
   })
 
   it('просрочена — открытая, чей конец прошёл по времени проекта', async () => {

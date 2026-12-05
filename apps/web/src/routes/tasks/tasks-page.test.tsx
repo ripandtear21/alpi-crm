@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { I18nextProvider } from 'react-i18next'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { axeViolations } from '../../components/filter-menu/axe.ts'
 import {
   type FakeFilterMenuApi,
@@ -29,6 +29,10 @@ import type { TasksSearch } from './tasks-selection.ts'
 // колонки (скрытая остаётся скрытой после перезагрузки), сортировка, «виконано» одной задачи,
 // окно задачи, массовые «Виконано» и «Передати». «Сегодня» подставного клиента — пятница
 // 2026-12-04; неделя — с понедельника 2026-11-30. Имена и темы — выдуманные.
+
+// 13 колонок по умолчанию (тикет crm-pipedrive-look/36) — почти вдвое больше ячеек: под нагрузкой
+// (несколько прогонов на машине) сценарии меню «Фільтр» выходили за 5 с по умолчанию.
+vi.setConfig({ testTimeout: 15_000 })
 
 const PROJECT = 'project-1'
 const TODAY = '2026-12-04'
@@ -387,7 +391,8 @@ describe('экран «Задачі»: колонки и сортировка', 
     expect(within(again).queryByRole('columnheader', { name: 'Тип' })).toBeNull()
     expect(within(again).getByRole('columnheader', { name: 'Важливість' })).toBeTruthy()
     expect(within(again).getByRole('columnheader', { name: /Тема/ })).toBeTruthy()
-  })
+    // 13 колонок по умолчанию (тикет crm-pipedrive-look/36): под нагрузкой — дольше 5 с.
+  }, 15_000)
 
   it('сортировка по теме: по возрастанию, повторный клик — по убыванию', async () => {
     renderPage()
@@ -943,7 +948,7 @@ describe('экран «Задачі»: колонки Pipedrive и выделе�
     )
     expect((await cellOf('Дзвінок без доступу', 'Телефон контакту')).textContent).toBe('')
     expect((await cellOf('Дзвінок без доступу', 'Email контакту')).textContent).toBe('')
-  })
+  }, 15_000)
 
   it('просроченная невыполненная — тема, сделка и контакт выделены, описание «Прострочено»; выполненная и сегодняшняя — нет', async () => {
     add('Прострочена з угодою', {
@@ -979,7 +984,7 @@ describe('экран «Задачі»: колонки Pipedrive и выделе�
 
     const today = await rowOf('Сьогоднішній дзвінок')
     expect(today.classList.contains('tasks-row--overdue')).toBe(false)
-  })
+  }, 15_000)
 
   it('метка «Нове» — у задачи, созданной за последние 24 часа', async () => {
     const hour = 60 * 60_000
@@ -997,7 +1002,7 @@ describe('экран «Задачі»: колонки Pipedrive и выделе�
     await shownSubjects()
     expect(within(await rowOf('Щойно створена')).getByText('Нове')).toBeTruthy()
     expect(within(await rowOf('Створена позавчора')).queryByText('Нове')).toBeNull()
-  })
+  }, 15_000)
 
   it('тема — со значком типа; «Час виконання» — у выполненной', async () => {
     renderPage()
@@ -1009,7 +1014,7 @@ describe('экран «Задачі»: колонки Pipedrive и выделе�
       expect((await cellOf('Виконана сьогодні', 'Час виконання')).textContent).not.toBe(''),
     )
     expect((await cellOf('Сьогоднішній дзвінок', 'Час виконання')).textContent).toBe('')
-  })
+  }, 15_000)
 
   it('axe: таблица с новыми колонками, просроченной строкой и меткой «Нове» — без нарушений', async () => {
     add('Прострочена з угодою', {
