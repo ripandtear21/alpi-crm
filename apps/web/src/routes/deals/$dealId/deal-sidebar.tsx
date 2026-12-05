@@ -1,13 +1,18 @@
 import { useQueries, useQuery } from '@tanstack/react-query'
 import { type FormEvent, type ReactNode, useCallback, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { CustomFieldGroups } from '../../../components/custom-fields/custom-field-groups.tsx'
+import {
+  CustomFieldGroups,
+  FilledOnlyToggle,
+  useFilledOnly,
+} from '../../../components/custom-fields/custom-field-groups.tsx'
 import { DealProducts, formatMoney } from '../../../components/deal-products/deal-products.tsx'
 import { Participants } from '../../../components/participants/participants.tsx'
 import { projectQueryKey } from '../../../components/project-switcher/current-project.tsx'
 import { Badge } from '../../../ui/badge.tsx'
 import { Button } from '../../../ui/button.tsx'
 import { Combobox, type ComboboxOption } from '../../../ui/combobox.tsx'
+import { cx } from '../../../ui/cx.ts'
 import { Input, Select } from '../../../ui/field.tsx'
 import {
   type ContactCard,
@@ -21,10 +26,12 @@ import { DealMerges } from './merge/undo-deal-merge.tsx'
 import { Registrations } from './registrations/registrations.tsx'
 
 // Левая колонка карточки: поиск по полям, затем сворачиваемые блоки — «Заповніть» (важные
-// пустые поля), «Підсумок», «Деталі», «Об'єднані угоди» (слияния за 30 дней с откатом, тикет
-// crm-intake/02; без слияний блока нет), группы пользовательских полей (тикет crm-fields/06),
-// «Контакт», «Організація», «Учасники», «Товари», заглушка «Платежі» до своего эпика и
-// «Реєстрації» (тикет crm-intake/09, registrations/registrations.tsx).
+// пустые поля), «Підсумок», «Деталі» (основные поля и группы пользовательских полей, тикеты
+// crm-fields/06 и crm-pipedrive-look/28), «Об'єднані угоди» (слияния за 30 дней с откатом, тикет
+// crm-intake/02; без слияний блока нет), «Контакт», «Організація», «Учасники», «Товари», заглушка
+// «Платежі» до своего эпика и «Реєстрації» (тикет crm-intake/09, registrations/registrations.tsx).
+// В шапке «Деталі» — переключатель «Тільки заповнені» (по умолчанию включён): пустые поля и
+// группы без заполненных полей скрыты; поиск главнее — найденное пустое поле видно.
 
 export const contactName = (contact: ContactCard) =>
   [contact.firstName, contact.lastName].filter(Boolean).join(' ')
@@ -39,6 +46,7 @@ function contactOption(contact: ContactCard): ComboboxOption {
 export function DealSidebar({ card }: { card: DealCardModel }) {
   const { t } = useTranslation('deal-card')
   const [filter, setFilter] = useState('')
+  const [filledOnly, setFilledOnly] = useFilledOnly()
   const { deal, api, projectId } = card
   const organizationId = deal.organizationId
   const organization = useQuery({
@@ -50,6 +58,8 @@ export function DealSidebar({ card }: { card: DealCardModel }) {
 
   const matches = (label: string) =>
     filter.trim() === '' || label.toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase())
+  /** Поиск идёт: в «Деталях» видны найденные поля, и пустые тоже. */
+  const search = filter.trim() === '' ? undefined : matches
 
   return (
     <aside className="deal-card__side" aria-label={t('side.label')}>
@@ -71,26 +81,30 @@ export function DealSidebar({ card }: { card: DealCardModel }) {
           matches={matches}
         />
       </Block>
-      <Block title={t('details.title')}>
-        <Details card={card} matches={matches} />
+      <Block
+        title={t('details.title')}
+        toggle={<FilledOnlyToggle on={filledOnly} onChange={setFilledOnly} />}
+      >
+        <Details card={card} search={search} filledOnly={filledOnly} />
+        <CustomFieldGroups<DealCard>
+          entity="deal"
+          projectId={projectId}
+          user={{ userId: card.user.id, name: card.user.name, disabled: false }}
+          record={deal}
+          permissions={card.permissions}
+          canEdit={card.rights.edit}
+          deal={deal}
+          pipelines={card.pipelines}
+          {...(search ? { matches: search } : {})}
+          filledOnly={filledOnly}
+          onSaved={card.replace}
+        />
       </Block>
       <DealMerges
         projectId={projectId}
         dealId={deal.id}
         canUndo={card.rights.edit}
         onUndone={card.refresh}
-      />
-      <CustomFieldGroups<DealCard>
-        entity="deal"
-        projectId={projectId}
-        user={{ userId: card.user.id, name: card.user.name, disabled: false }}
-        record={deal}
-        permissions={card.permissions}
-        canEdit={card.rights.edit}
-        deal={deal}
-        pipelines={card.pipelines}
-        matches={matches}
-        onSaved={card.replace}
       />
       <Block title={t('contact.title')}>
         <PrimaryContact card={card} contact={card.contact} hidden={card.contactHidden} />
@@ -135,19 +149,27 @@ function Block({
   title,
   count,
   id,
+  toggle,
   children,
 }: {
   title: string
   count?: number
   id?: string
+  /** Переключатель справа на строке заголовка — вне <summary>, чтобы не сворачивать блок. */
+  toggle?: ReactNode
   children: ReactNode
 }) {
   return (
-    <details className="deal-card__block" open id={id}>
+    <details
+      className={cx('deal-card__block', toggle !== undefined && 'custom-fields__with-toggle')}
+      open
+      id={id}
+    >
       <summary className="deal-card__block-head">
         <span>{title}</span>
         {count !== undefined && count > 0 && <Badge>{count}</Badge>}
       </summary>
+      {toggle !== undefined && <div className="custom-fields__head-toggle">{toggle}</div>}
       <div className="deal-card__block-body">{children}</div>
     </details>
   )
@@ -239,7 +261,17 @@ function Summary({
 }
 
 /** «Деталі»: поля сделки, каждое правится на месте. */
-function Details({ card, matches }: { card: DealCardModel; matches: (label: string) => boolean }) {
+function Details({
+  card,
+  search,
+  filledOnly,
+}: {
+  card: DealCardModel
+  /** Задан, пока идёт поиск: видны найденные поля, и пустые тоже. */
+  search: ((label: string) => boolean) | undefined
+  /** «Тільки заповнені»: без поиска пустые поля скрыты. */
+  filledOnly: boolean
+}) {
   const { t, i18n } = useTranslation('deal-card')
   const { deal, rights } = card
   const [error, setError] = useState<unknown>(null)
@@ -339,7 +371,9 @@ function Details({ card, matches }: { card: DealCardModel; matches: (label: stri
       ),
     },
   ]
-  const shown = fields.filter((field) => matches(field.label))
+  const shown = fields.filter((field) =>
+    search ? search(field.label) : !filledOnly || field.filled,
+  )
   return (
     <details className="deal-card__group" open>
       <summary className="deal-card__group-head">

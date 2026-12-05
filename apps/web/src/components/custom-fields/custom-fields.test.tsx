@@ -7,12 +7,13 @@ import {
   type RolePermissions,
 } from '@alpi/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
 import { I18nextProvider } from 'react-i18next'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { createI18n } from '../../i18n/index.ts'
-import { CustomFieldGroups } from './custom-field-groups.tsx'
+import { axeViolations } from '../filter-menu/axe.ts'
+import { CustomFieldGroups, FILLED_ONLY_KEY } from './custom-field-groups.tsx'
 import {
   CustomFieldsApiError,
   CustomFieldsApiProvider,
@@ -23,6 +24,12 @@ import { fakeCustomFieldsApi, fieldDef, fieldGroup } from './fake-custom-fields-
 // Общие редакторы пользовательских полей (тикет crm-fields/06) в блоке групп карточки: каждый
 // из 15 типов показывает значение и сохраняет его в формате тикета 02; правка на месте при
 // отказе возвращает прежнее значение; группа «только чтение» не открывает редактор.
+// Счётчики групп и «Тільки заповнені» (тикет crm-pipedrive-look/28) — последний блок; остальные
+// блоки показывают все поля (режим задан явно), чтобы открывать редакторы пустых полей.
+
+afterEach(() => {
+  window.sessionStorage.clear()
+})
 
 const PROJECT_ID = '00000000-0000-4000-9400-0000000000aa'
 const RECORD_ID = '00000000-0000-4000-9400-0000000000bb'
@@ -67,10 +74,14 @@ function Harness({
   custom,
   permissions,
   canEdit,
+  filledOnly,
+  matches,
 }: {
   custom: CustomValues
   permissions: RolePermissions
   canEdit: boolean
+  filledOnly: boolean | undefined
+  matches: ((label: string) => boolean) | undefined
 }) {
   const [record, setRecord] = useState({ id: RECORD_ID, custom: structuredClone(custom) })
   return (
@@ -81,6 +92,8 @@ function Harness({
       record={record}
       permissions={permissions}
       canEdit={canEdit}
+      {...(filledOnly === undefined ? {} : { filledOnly })}
+      {...(matches ? { matches } : {})}
       onSaved={setRecord}
     />
   )
@@ -91,15 +104,22 @@ function renderGroups({
   custom = {},
   permissions = fullPermissions(),
   canEdit = true,
+  groups = [GROUP],
+  filledOnly = false,
+  matches,
 }: {
   fields: FieldDefinitionSummary[]
   custom?: CustomValues
   permissions?: RolePermissions
   canEdit?: boolean
+  groups?: ReturnType<typeof fieldGroup>[]
+  /** `'own'` — режим не задан: блок держит его сам и рисует свой переключатель. */
+  filledOnly?: boolean | 'own'
+  matches?: (label: string) => boolean
 }) {
   const store = { id: RECORD_ID, custom: structuredClone(custom) }
   const api = fakeCustomFieldsApi({
-    groups: [GROUP],
+    groups,
     fields,
     members: [ME, ACTIVE, GONE],
     record: (_entity, id) => (id === RECORD_ID ? store : undefined),
@@ -108,7 +128,13 @@ function renderGroups({
     <I18nextProvider i18n={createI18n('uk')}>
       <QueryClientProvider client={new QueryClient()}>
         <CustomFieldsApiProvider api={api}>
-          <Harness custom={custom} permissions={permissions} canEdit={canEdit} />
+          <Harness
+            custom={custom}
+            permissions={permissions}
+            canEdit={canEdit}
+            filledOnly={filledOnly === 'own' ? undefined : filledOnly}
+            matches={matches}
+          />
         </CustomFieldsApiProvider>
       </QueryClientProvider>
     </I18nextProvider>,
@@ -256,7 +282,7 @@ describe('редакторы 15 типов: значение сохраняет�
     const target = field(type)
     const { api, store } = renderGroups({ fields: [target] })
     expect(
-      within(await screen.findByRole('region', { name: 'Анкета' })).getByText('Не заповнено'),
+      within(await screen.findByRole('region', { name: 'Анкета' })).getByText('—'),
     ).toBeTruthy()
 
     const form = await openEditor(target.nameUk)
@@ -389,7 +415,7 @@ describe('правка на месте', () => {
     await save(form)
     expect(api.saves[0]?.custom).toEqual({ f_text: null })
     expect(store.custom).toEqual({})
-    expect(await within(rowOf(target.code)).findByText('Не заповнено')).toBeTruthy()
+    expect(await within(rowOf(target.code)).findByText('—')).toBeTruthy()
   })
 })
 
@@ -472,6 +498,7 @@ describe('группы и права', () => {
               record={{ id: RECORD_ID, custom: {} }}
               permissions={fullPermissions()}
               canEdit
+              filledOnly={false}
               onSaved={() => {}}
             />
           </CustomFieldsApiProvider>
@@ -484,5 +511,98 @@ describe('группы и права', () => {
     ).toEqual(['Перша', 'Друга'])
     const names = [...document.querySelectorAll('.custom-field__name')].map((n) => n.textContent)
     expect(names).toEqual(['А1', 'Б1', 'Б2'])
+  })
+})
+
+describe('счётчики групп и «Тільки заповнені» (тикет crm-pipedrive-look/28)', () => {
+  const MEETING = fieldGroup({ nameUk: 'Зустріч', position: 2 })
+  const EMPTY = fieldGroup({ nameUk: 'Вебінар', position: 3 })
+  const FIELDS = [
+    fieldDef({ groupId: GROUP.id, code: 'city', nameUk: 'Місто', position: 1 }),
+    fieldDef({ groupId: GROUP.id, code: 'source', nameUk: 'Джерело', position: 2 }),
+    fieldDef({ groupId: GROUP.id, code: 'budget', nameUk: 'Бюджет', position: 3 }),
+    fieldDef({ groupId: MEETING.id, code: 'place', nameUk: 'Місце', position: 1 }),
+    fieldDef({ groupId: EMPTY.id, code: 'topic', nameUk: 'Тема', position: 1 }),
+  ]
+  const CUSTOM = { city: 'Київ', source: 'Instagram', place: 'Офіс' }
+  const renderOwn = (matches?: (label: string) => boolean) =>
+    renderGroups({
+      fields: FIELDS,
+      custom: CUSTOM,
+      groups: [GROUP, MEETING, EMPTY],
+      filledOnly: 'own',
+      ...(matches ? { matches } : {}),
+    })
+  const names = () =>
+    [...document.querySelectorAll('.custom-field__name')].map((node) => node.textContent)
+  const regions = () =>
+    screen.getAllByRole('region').map((region) => region.getAttribute('aria-label'))
+  const toggle = () => screen.getByRole('button', { name: 'Тільки заповнені' })
+
+  it('у группы счётчик «заполнено/всего»; по умолчанию пустые поля и пустые группы скрыты', async () => {
+    renderOwn()
+    const first = await screen.findByRole('region', { name: 'Анкета' })
+    expect(within(first).getByText('2/3')).toBeTruthy()
+    expect(within(screen.getByRole('region', { name: 'Зустріч' })).getByText('1/1')).toBeTruthy()
+    expect(regions()).toEqual(['Анкета', 'Зустріч'])
+    expect(names()).toEqual(['Місто', 'Джерело', 'Місце'])
+    expect(toggle().getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('выключенный переключатель показывает все поля и группы, пустые — с «—»; выбор помнится в вкладке', async () => {
+    renderOwn()
+    await screen.findByRole('region', { name: 'Анкета' })
+    fireEvent.click(toggle())
+    expect(toggle().getAttribute('aria-pressed')).toBe('false')
+    expect(regions()).toEqual(['Анкета', 'Зустріч', 'Вебінар'])
+    expect(names()).toEqual(['Місто', 'Джерело', 'Бюджет', 'Місце', 'Тема'])
+    expect(within(rowOf('budget')).getByText('—')).toBeTruthy()
+    expect(within(screen.getByRole('region', { name: 'Вебінар' })).getByText('0/1')).toBeTruthy()
+    expect(window.sessionStorage.getItem(FILLED_ONLY_KEY)).toBe('false')
+
+    // Та же вкладка, карточка открыта заново: всё ещё видно всё.
+    cleanup()
+    renderOwn()
+    expect(await screen.findByRole('region', { name: 'Вебінар' })).toBeTruthy()
+    expect(toggle().getAttribute('aria-pressed')).toBe('false')
+  })
+
+  it('поиск работает поверх переключателя: найденное пустое поле видно, не найденные скрыты', async () => {
+    renderOwn((label) => label.toLocaleLowerCase().includes('тем'))
+    const found = await screen.findByRole('region', { name: 'Вебінар' })
+    expect(toggle().getAttribute('aria-pressed')).toBe('true')
+    expect(regions()).toEqual(['Вебінар'])
+    expect(names()).toEqual(['Тема'])
+    expect(within(found).getByText('0/1')).toBeTruthy()
+  })
+
+  it('режим, заданный карточкой, — без своего переключателя', async () => {
+    renderGroups({
+      fields: FIELDS,
+      custom: CUSTOM,
+      groups: [GROUP, MEETING, EMPTY],
+      filledOnly: true,
+    })
+    await screen.findByRole('region', { name: 'Анкета' })
+    expect(screen.queryByRole('button', { name: 'Тільки заповнені' })).toBeNull()
+    expect(names()).toEqual(['Місто', 'Джерело', 'Місце'])
+  })
+
+  it('все поля пусты: групп нет, переключатель остаётся — им открывают поля для заполнения', async () => {
+    renderGroups({ fields: FIELDS, groups: [GROUP, MEETING, EMPTY], filledOnly: 'own' })
+    fireEvent.click(await screen.findByRole('button', { name: 'Тільки заповнені' }))
+    expect(await screen.findByRole('region', { name: 'Анкета' })).toBeTruthy()
+    expect(names()).toEqual(['Місто', 'Джерело', 'Бюджет', 'Місце', 'Тема'])
+  })
+
+  // Первый прогон axe-core в happy-dom идёт секунды: стандартных 5 с на два прогона не хватает.
+  it('axe: нарушений нет — в обоих режимах', { timeout: 20_000 }, async () => {
+    renderOwn()
+    await screen.findByRole('region', { name: 'Анкета' })
+    const blocks = () => document.querySelector('.custom-fields') as Element
+    expect(await axeViolations(blocks())).toEqual([])
+    fireEvent.click(toggle())
+    await screen.findByRole('region', { name: 'Вебінар' })
+    expect(await axeViolations(blocks())).toEqual([])
   })
 })

@@ -1,7 +1,8 @@
 # «Деталі»: счётчики групп «заполнено/всего» и «тільки заповнені» по умолчанию
 
 Type: task
-Status: open
+Status: claimed 2026-12-05T13:07Z
+Branch: crm-pipedrive-look/28
 Blocked by: —
 Source: решение владельца 2026-12-04 (пункт 2 — «левая колонка сделки»); .scratch/crm-pipedrive-look/spec.md («Карточка сделки»); docs/research/pipedrive-parity.md (строка 8.4); экран Pipedrive — docs/research/pipedrive-screens.md (§3.3 «Подробности»)
 
@@ -25,9 +26,12 @@ Source: решение владельца 2026-12-04 (пункт 2 — «лев�
 ## Done when
 
 - [ ] Тест: счётчики групп верны; по умолчанию пустые поля и группы скрыты; переключатель показывает всё; поиск находит пустое поле при включённом переключателе.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/custom-fields/custom-fields.test.tsx apps/web/src/routes/deals/$dealId/deal-card-page.test.tsx` exit 0 · mac - · d5c4fccb6357db1ff82fb96698e49a6f00e13cbf
 - [ ] Проверка axe без нарушений (как в существующих тестах экранов).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/custom-fields/custom-fields.test.tsx` exit 0 (axe: нарушений нет — в обоих режимах) · mac - · d5c4fccb6357db1ff82fb96698e49a6f00e13cbf
 - [ ] Скриншоты светлой и тёмной темы приложены к отчёту (1440 px).
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · d5c4fccb6357db1ff82fb96698e49a6f00e13cbf
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
 ## Результат
