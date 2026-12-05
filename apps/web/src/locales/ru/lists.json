@@ -2,7 +2,7 @@
   "deals": {
     "title": "Сделки — список",
     "caption": "Сделки по фильтру",
-    "kanban": "Канбан"
+    "kanban": "Воронка продаж"
   },
   "contacts": {
     "title": "Контакты",
@@ -40,8 +40,8 @@
   "listView": "Список",
   "more": "Показать ещё",
   "columns": {
-    "button": "Колонки",
-    "title": "Колонки списка",
+    "button": "Настройка столбцов",
+    "title": "Настройка столбцов",
     "apply": "Готово",
     "reset": "Как было"
   },
@@ -115,16 +115,16 @@
     "deals": {
       "pipeline": "Воронка",
       "stage": "Этап",
-      "status": "Статус",
-      "owner": "Ответственный",
-      "amount": "Сумма",
+      "status": "Состояние",
+      "owner": "Владелец",
+      "amount": "Стоимость",
       "currency": "Валюта",
-      "title": "Название",
+      "title": "Заголовок",
       "organization": "Организация",
-      "createdAt": "Создано",
-      "stageChangedAt": "Смена этапа",
-      "wonAt": "Выиграно",
-      "lostAt": "Проиграно",
+      "createdAt": "Сделка создана",
+      "stageChangedAt": "Последнее изменение этапа",
+      "wonAt": "Время выигрыша",
+      "lostAt": "Время проигрыша",
       "lostReason": "Причина проигрыша",
       "archived": "Архив"
     },
@@ -140,7 +140,7 @@
     "organizations": {
       "name": "Название",
       "address": "Адрес",
-      "website": "Сайт",
+      "website": "Веб-сайт",
       "createdBy": "Кто создал",
       "createdAt": "Создано",
       "updatedAt": "Изменено"
@@ -159,26 +159,26 @@
   },
   "column": {
     "deals": {
-      "title": "Название",
+      "title": "Заголовок",
       "pipeline": "Воронка",
       "stage": "Этап",
-      "status": "Статус",
-      "amount": "Сумма",
+      "status": "Состояние",
+      "amount": "Стоимость",
       "currency": "Валюта",
-      "owner": "Ответственный",
+      "owner": "Владелец",
       "contact": "Контакт",
       "organization": "Организация",
-      "createdAt": "Создано",
-      "stageChangedAt": "Смена этапа",
-      "wonAt": "Выиграно",
-      "lostAt": "Проиграно",
+      "createdAt": "Сделка создана",
+      "stageChangedAt": "Последнее изменение этапа",
+      "wonAt": "Время выигрыша",
+      "lostAt": "Время проигрыша",
       "lostReason": "Причина проигрыша",
       "archivedAt": "Архив"
     },
     "contacts": {
       "name": "Имя",
       "phone": "Телефон",
-      "email": "Email",
+      "email": "Адрес электронной почты",
       "organization": "Организация",
       "language": "Язык",
       "possibleDuplicate": "Возможный дубль",
@@ -188,12 +188,12 @@
     "organizations": {
       "name": "Название",
       "address": "Адрес",
-      "website": "Сайт",
+      "website": "Веб-сайт",
       "createdAt": "Создано",
       "updatedAt": "Изменено"
     }
   },
-  "queue": "Без ответственного",
+  "queue": "Без владельца",
   "outOfScope": "вне вашего охвата",
   "saved": {
     "cancel": "Отмена"
@@ -218,7 +218,7 @@
       "deals.stage": "Сменить этап",
       "deals.trash": "Удалить в корзину"
     },
-    "owner": "Новый ответственный",
+    "owner": "Новый владелец",
     "queue": "В общую очередь",
     "stage": "Новый этап (в пределах воронки сделки)",
     "scopeIds": "Записей: {{count}}",
@@ -241,7 +241,7 @@
       "STAGE_REQUIREMENTS_MISSING": "не заполнены обязательные поля этапа",
       "STAGE_NOT_FOUND": "этапа нет",
       "STAGE_DELETED": "этап удалён",
-      "OWNER_NOT_MEMBER": "ответственный не участник проекта",
+      "OWNER_NOT_MEMBER": "владелец не участник проекта",
       "DEAL_NOT_FOUND": "сделки уже нет",
       "FAILED": "сбой"
     }
