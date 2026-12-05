@@ -40,30 +40,28 @@ export function lostReasonItems(
 }
 
 /**
- * Справочники условий-ссылок экрана списка или канбана (тикет crm-filters/32): товары каталога,
- * типы задач (с архивными — название в старом фильтре) и причины проигрыша. Справочник без
- * права на него не приходит — условие показывает пустой список, а не ввод id.
+ * Справочники условий-ссылок экрана (тикет crm-filters/32): товары каталога, типы задач (с
+ * архивными — название в старом фильтре) и причины проигрыша — через клиент меню «Фільтр».
+ * Справочник без права на него не приходит — условие показывает пустой список, а не ввод id.
  */
 export function useConditionDirectories(
-  api: {
-    menu: Pick<FilterMenuApi, 'products' | 'taskTypes'>
-    lostReasons(projectId: string): Promise<LostReasonGroupSummary[]>
-  },
+  menu: Pick<FilterMenuApi, 'products' | 'taskTypes' | 'lostReasons'>,
   projectId: string,
 ): Required<Pick<DealFilterDirectories, 'products' | 'taskTypes' | 'lostReasons'>> {
+  const key = (name: string) => projectQueryKey(projectId, 'filter-directories', name)
   const products = useQuery({
-    queryKey: projectQueryKey(projectId, 'lists', 'products'),
-    queryFn: () => api.menu.products(projectId),
+    queryKey: key('products'),
+    queryFn: () => menu.products(projectId),
     retry: false,
   })
   const taskTypes = useQuery({
-    queryKey: projectQueryKey(projectId, 'lists', 'task-types'),
-    queryFn: () => api.menu.taskTypes(projectId),
+    queryKey: key('task-types'),
+    queryFn: () => menu.taskTypes(projectId),
     retry: false,
   })
   const lostReasons = useQuery({
-    queryKey: projectQueryKey(projectId, 'lists', 'lost-reasons'),
-    queryFn: () => api.lostReasons(projectId),
+    queryKey: key('lost-reasons'),
+    queryFn: () => menu.lostReasons(projectId),
     retry: false,
   })
   return {

@@ -205,6 +205,9 @@ describe('поиск записи', () => {
     const { onChange } = renderPicker({ value: [MENU_ORGANIZATION.id], multiple: true })
     const chosen = screen.getByRole('group', { name: 'Вибрані записи' })
     expect(await within(chosen).findByText('ТОВ Вигадка')).toBeTruthy()
+    // Сначала поле поиска с подписью «Значення», выбранные — под ним.
+    const search = screen.getByRole('combobox', { name: 'Значення' })
+    expect(search.compareDocumentPosition(chosen) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     fireEvent.change(screen.getByRole('combobox'), { target: { value: 'Ал' } })
     fireEvent.mouseDown(await screen.findByRole('option', { name: 'Альфа' }))
     expect(onChange).toHaveBeenLastCalledWith([

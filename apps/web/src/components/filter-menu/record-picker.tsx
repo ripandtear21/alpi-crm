@@ -139,6 +139,18 @@ export function RecordPicker({
 
   return (
     <div className="condition-values__item">
+      {/* Сначала поле поиска с подписью «Значення», под ним — выбранные записи. */}
+      {!disabled && (
+        <Combobox
+          label={t('editor.value')}
+          value={query}
+          onValueChange={setQuery}
+          options={hits}
+          onSelect={(option) => choose({ id: option.id, label: option.label })}
+          placeholder={t(multiple || ids.length === 0 ? 'record.search' : 'record.replace')}
+          emptyText={emptyText}
+        />
+      )}
       {ids.length > 0 && (
         // biome-ignore lint/a11y/useSemanticElements: группа выбранных записей, не поле формы
         <div className="condition-values" role="group" aria-label={t('record.chosen')}>
@@ -162,17 +174,6 @@ export function RecordPicker({
             )
           })}
         </div>
-      )}
-      {!disabled && (
-        <Combobox
-          label={t('editor.value')}
-          value={query}
-          onValueChange={setQuery}
-          options={hits}
-          onSelect={(option) => choose({ id: option.id, label: option.label })}
-          placeholder={t(multiple || ids.length === 0 ? 'record.search' : 'record.replace')}
-          emptyText={emptyText}
-        />
       )}
     </div>
   )

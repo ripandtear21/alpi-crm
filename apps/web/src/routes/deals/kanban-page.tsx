@@ -525,7 +525,7 @@ function Board({
     retry: false,
   })
   // Товары, типы задач и причины проигрыша — у условий-ссылок, как в списке (тикет crm-filters/32).
-  const directories = useConditionDirectories(api, projectId)
+  const directories = useConditionDirectories(api.menu, projectId)
   const options = {
     ...dealFilterOptions(active, owners.data ?? [], { teams: teams.data ?? [], ...directories }),
     ...nextTask.options,

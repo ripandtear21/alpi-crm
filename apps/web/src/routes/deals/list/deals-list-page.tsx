@@ -378,7 +378,7 @@ function DealsListBody({
     field: tDeals('nextTask.title'),
     state: (state) => tDeals(`nextTask.state.${state}`),
   })
-  const directories = useConditionDirectories(api, projectId)
+  const directories = useConditionDirectories(api.menu, projectId)
   const options = {
     ...dealFilterOptions(pipelines.data ?? [], owners.data ?? [], {
       teams: teams.data ?? [],

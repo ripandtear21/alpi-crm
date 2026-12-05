@@ -2,6 +2,7 @@ import type {
   CreateSavedFilterInput,
   FavoriteTarget,
   FilterFavoritesResponse,
+  LostReasonGroupSummary,
   PatchSavedFilterInput,
   SavedFilterResponse,
   SavedFilterType,
@@ -14,7 +15,7 @@ import type { SearchResults } from '../search-bar/search-api.ts'
 // фильтры `/v1/filters`, «Обране» `/v1/filter-favorites`, закреплённые `/v1/filter-pins`, а ещё
 // справочники вкладки «Власники» — люди по охвату чтения сделок и команды проекта. Справочники
 // условий-ссылок (тикет crm-filters/32): товары каталога, типы задач (с архивными — название в
-// старом фильтре), поиск записи по названию и название записи по id. Снаружи всё —
+// старом фильтре), причины проигрыша, поиск записи по названию и название записи по id. Снаружи всё —
 // `/api/v1/...` в контексте проекта; отказ — FilterMenuApiError с кодом RFC 9457.
 
 /** Строка «Обране»: фильтр, человек из «Власники» или команда. */
@@ -108,6 +109,8 @@ export interface FilterMenuApi {
   products(projectId: string): Promise<DirectoryItem[]>
   /** Типы задач, с архивными (`GET /v1/task-types?archived=true`). */
   taskTypes(projectId: string): Promise<DirectoryItem[]>
+  /** Причины проигрыша по группам (`GET /v1/lost-reasons`). */
+  lostReasons(projectId: string): Promise<LostReasonGroupSummary[]>
   /**
    * Записи вида `kind` по названию — быстрый поиск (`GET /v1/search?q=`, от 2 символов): охват
    * роли держит сервер.
@@ -196,6 +199,7 @@ export function createFilterMenuApi(
       (await json<DirectoryItem[]>(projectId, 'GET', '/task-types?archived=true')).map(
         directoryItem,
       ),
+    lostReasons: (projectId) => json(projectId, 'GET', '/lost-reasons'),
     searchRecords: async (projectId, kind, text, signal) => {
       const path = `/search?${new URLSearchParams({ q: text })}`
       const found = (await (

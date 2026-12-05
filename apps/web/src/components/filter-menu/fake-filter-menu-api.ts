@@ -2,6 +2,7 @@ import type {
   CreateSavedFilterInput,
   FavoriteTarget,
   FilterGroup,
+  LostReasonGroupSummary,
   SavedFilterResponse,
   SavedFilterType,
 } from '@alpi/shared'
@@ -35,10 +36,14 @@ export const MENU_OWNERS: OwnerDirectory = {
   teams: [MENU_TEAM, MENU_TEAM_ALPI],
 }
 
-/** Справочники и записи условий-ссылок: товары, типы задач, организации, контакты, сделки. */
+/**
+ * Справочники и записи условий-ссылок: товары, типы задач, причины проигрыша, организации,
+ * контакты, сделки.
+ */
 export interface MenuDirectory {
   products: DirectoryItem[]
   taskTypes: DirectoryItem[]
+  lostReasons: LostReasonGroupSummary[]
   records: Record<RecordKind, { id: string; label: string }[]>
 }
 
@@ -55,6 +60,10 @@ export const MENU_ARCHIVED_TASK_TYPE: DirectoryItem = {
   id: '00000000-0000-4000-9700-0000000000d2',
   name: 'Факс',
 }
+export const MENU_LOST_REASON: DirectoryItem = {
+  id: '00000000-0000-4000-9700-0000000000a1',
+  name: 'Дорого',
+}
 export const MENU_ORGANIZATION = {
   id: '00000000-0000-4000-9700-0000000000e1',
   label: 'ТОВ Вигадка',
@@ -65,6 +74,23 @@ export const MENU_DEAL = { id: '00000000-0000-4000-9700-0000000000e3', label: '�
 export const MENU_DIRECTORY: MenuDirectory = {
   products: [MENU_PRODUCT],
   taskTypes: [MENU_TASK_TYPE, MENU_ARCHIVED_TASK_TYPE],
+  lostReasons: [
+    {
+      id: '00000000-0000-4000-9700-0000000000a0',
+      name: 'Якість ліда',
+      position: 1,
+      archivedAt: null,
+      reasons: [
+        {
+          id: MENU_LOST_REASON.id,
+          groupId: '00000000-0000-4000-9700-0000000000a0',
+          name: MENU_LOST_REASON.name,
+          position: 1,
+          archivedAt: null,
+        },
+      ],
+    },
+  ],
   records: {
     organization: [
       MENU_ORGANIZATION,
@@ -247,6 +273,7 @@ export function fakeFilterMenuApi(
     teams: async () => [...owners.teams],
     products: async () => [...directory.products],
     taskTypes: async () => [...directory.taskTypes],
+    lostReasons: async () => structuredClone(directory.lostReasons),
     // Как у API: короче 2 символов — пусто; ищет по началу любого слова названия.
     searchRecords: async (_projectId, kind, query) => {
       const text = query.trim().toLocaleLowerCase()

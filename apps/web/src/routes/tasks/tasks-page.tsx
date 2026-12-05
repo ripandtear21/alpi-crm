@@ -51,7 +51,7 @@ import {
   type FilterPreview,
   type SaveFilterRequest,
 } from '../deals/list/filter-editor.tsx'
-import { taskFilterOptions } from '../deals/list/filter-options.ts'
+import { taskFilterOptions, useConditionDirectories } from '../deals/list/filter-options.ts'
 import { type ListMenuState, listScope } from '../deals/list/list-selection.ts'
 import {
   DEFAULT_TASK_COLUMNS,
@@ -296,9 +296,13 @@ export function TasksPage({
     queryFn: () => api.access(projectId),
     retry: false,
   })
+  // Товары и причины проигрыша — у условий «Угода: Товар», «Угода: Причина програшу» (crm-filters/32).
+  const { products, lostReasons } = useConditionDirectories(api.menu, projectId)
   const options = taskFilterOptions(pipelines.data ?? [], filterOwners.data ?? [], {
     teams: teams.data ?? [],
     taskTypes: taskTypes.data ?? [],
+    products,
+    lostReasons,
   })
   // Своей команды экран не знает: «Моя команда» — если в проекте есть команды (как у списков).
   const visibilities: readonly SavedFilterVisibility[] = access.data

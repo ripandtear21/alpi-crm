@@ -85,7 +85,7 @@ function OrganizationsListBody({
     retry: false,
   })
   // Товары, типы задач и причины проигрыша — у условий-ссылок (тикет crm-filters/32).
-  const directories = useConditionDirectories(api, projectId)
+  const directories = useConditionDirectories(api.menu, projectId)
   // Права — тот же запрос, что у ListView: кэш общий, второго запроса нет.
   const access = useQuery({
     queryKey: projectQueryKey(projectId, 'access'),
