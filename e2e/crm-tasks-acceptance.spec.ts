@@ -193,9 +193,9 @@ test.describe
         )
         if (!none?.[0] || !future?.[0] || !todayDeal) continue
         for (const deal of overdue ?? []) {
-          const due = (await list<Task>(admin.request, '/v1/tasks', { deal: deal.id })).filter(
-            (t) => t.startDate <= today,
-          )
+          const due = (
+            await list<Task>(admin.request, '/v1/tasks', { deal: deal.id, done: 'false' })
+          ).filter((t) => t.startDate <= today)
           const [only] = due
           if (due.length === 1 && only?.ownerId === ownerId) {
             labelled = { none: none[0], future: future[0], today: todayDeal, overdue: deal }
@@ -280,7 +280,10 @@ test.describe
       await expect(prompt).toBeHidden()
       await expect(label('overdue')).toHaveAttribute('data-state', 'future')
 
-      const open = await list<Task>(manager.request, '/v1/tasks', { deal: labelled.overdue.id })
+      const open = await list<Task>(manager.request, '/v1/tasks', {
+        deal: labelled.overdue.id,
+        done: 'false',
+      })
       expect(open.map((t) => t.id)).not.toContain(overdueTask.id)
       expect(open.some((t) => t.startDate === dayAfter)).toBe(true)
     })
@@ -343,7 +346,7 @@ test.describe
         startTime: localTime(soon),
       })
       // Администратор передаёт менеджеру две задачи другого менеджера одним действием.
-      const others = (await list<Task>(admin.request, '/v1/tasks', {})).filter(
+      const others = (await list<Task>(admin.request, '/v1/tasks', { done: 'false' })).filter(
         (t) => t.ownerId !== managerId,
       )
       const ids = others.slice(0, 2).map((t) => t.id)

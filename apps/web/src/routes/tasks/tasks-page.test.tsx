@@ -610,7 +610,7 @@ describe('экран «Задачі»: меню «Фільтр» (тикет crm
     renderPage()
     await shownSubjects()
     await choose('Фільтри', 'Передзвонити')
-    // Галочка снята — `done=false` и с filter_id: API с ним умолчания «только открытые» не имеет.
+    // Галочка снята — `done=false` и с filter_id: без `done` API отдаёт все задачи (тикет 39).
     await expectSubjects(['Передзвонити відкрита'])
     const last = screenApi.calls.list.at(-1) as TasksScreenQuery
     expect(last).toEqual({ types: [], withDone: false, filterId: callback.id })
@@ -671,7 +671,7 @@ describe('экран «Задачі»: меню «Фільтр» (тикет crm
   it('несохранённый фильтр «Задача виконана = так» из адреса — выполненные задачи, `done=all`, галочка недоступна', async () => {
     const tree = { and: [{ field: 'done', op: 'eq' as const, value: true }] }
     renderPage({ search: { filter: JSON.stringify(tree) } })
-    // Без `filter_id` API без `done` оставил бы только открытые — список был бы пуст.
+    // Условие по `done` в фильтре — экран шлёт `done=all`: выдачу решает фильтр.
     await expectSubjects(['Виконана сьогодні'])
     const last = screenApi.calls.list.at(-1) as TasksScreenQuery
     expect(last.doneByFilter).toBe(true)
@@ -847,9 +847,10 @@ describe('экран «Задачі»: столбцы фильтра и «Поп
     const panel = await screen.findByRole('dialog', { name: 'Фільтр' })
     await userEvent.click(within(panel).getByRole('button', { name: 'Попередній перегляд' }))
     const region = await within(panel).findByRole('region', { name: 'Попередній перегляд' })
-    // Без условий — все задачи, которые видит роль, и выполненные тоже.
-    expect(await within(region).findByText(`${tasks.tasks.length} задач`)).toBeTruthy()
-    expect(within(region).getByText('Виконана сьогодні')).toBeTruthy()
+    // Без условий и без «Показати виконані» — все открытые задачи, которые видит роль (тикет 39).
+    const open = tasks.tasks.filter((task) => task.doneAt === null).length
+    expect(await within(region).findByText(`${open} задач`)).toBeTruthy()
+    expect(within(region).queryByText('Виконана сьогодні')).toBeNull()
     expect(await shownSubjects()).toEqual(before)
     expect(screen.getByRole('button', { name: 'Фільтр: Я' })).toBeTruthy()
 
@@ -881,6 +882,73 @@ describe('экран «Задачі»: столбцы фильтра и «Поп
         ],
       }),
     )
+  })
+})
+
+describe('экран «Задачі»: «Попередній перегляд» и «Показати виконані» (тикет crm-filters/39)', () => {
+  /** Открыть «+ Новий фільтр», при условии по `done` добавить «Задача виконана = Так». */
+  async function openEditor(withDoneCondition = false) {
+    await userEvent.click(await screen.findByRole('button', { name: /^Фільтр: / }))
+    const popup = await screen.findByRole('dialog', { name: 'Фільтр' })
+    await userEvent.click(within(popup).getByRole('button', { name: '+ Новий фільтр' }))
+    const editor = await screen.findByRole('dialog', { name: 'Фільтр' })
+    if (withDoneCondition) {
+      await userEvent.click(within(editor).getByRole('button', { name: 'Додати умову' }))
+      await userEvent.selectOptions(
+        within(editor).getByRole('combobox', { name: 'Поле' }),
+        'Задача виконана',
+      )
+      await userEvent.selectOptions(
+        within(editor).getByRole('combobox', { name: 'Значення' }),
+        'Так',
+      )
+    }
+    return editor
+  }
+
+  async function preview(editor: HTMLElement) {
+    await userEvent.click(within(editor).getByRole('button', { name: 'Попередній перегляд' }))
+    return within(editor).findByRole('region', { name: 'Попередній перегляд' })
+  }
+
+  const lastDone = () =>
+    screenQueryParams(screenApi.calls.list.at(-1) as TasksScreenQuery).get('done')
+
+  it('галочка «Показати виконані» снята — предпросмотр без выполненных, то же число, что список', async () => {
+    renderPage()
+    await shownSubjects()
+    await choose('Власники', 'Усі')
+    // «Список справ» и «Усі» без условий: в списке все открытые задачи.
+    const open = tasks.tasks.filter((task) => task.doneAt === null).length
+    expect(open).toBeLessThan(tasks.tasks.length)
+    await waitFor(() => expect(screen.getByText(`${open} задач`)).toBeTruthy())
+
+    const region = await preview(await openEditor())
+    expect(await within(region).findByText(`${open} задач`)).toBeTruthy()
+    expect(within(region).queryByText('Виконана сьогодні')).toBeNull()
+    expect(lastDone()).toBe('false')
+  })
+
+  it('галочка «Показати виконані» отмечена — предпросмотр с выполненными, то же число, что список', async () => {
+    renderPage()
+    await shownSubjects()
+    await choose('Власники', 'Усі')
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Показати виконані' }))
+    await waitFor(() => expect(screen.getByText(`${tasks.tasks.length} задач`)).toBeTruthy())
+
+    const region = await preview(await openEditor())
+    expect(await within(region).findByText(`${tasks.tasks.length} задач`)).toBeTruthy()
+    expect(within(region).getByText('Виконана сьогодні')).toBeTruthy()
+    expect(lastDone()).toBe('all')
+  })
+
+  it('условие по `done` в редакторе — выдачу предпросмотра решает фильтр и при снятой галочке', async () => {
+    renderPage()
+    await shownSubjects()
+    const region = await preview(await openEditor(true))
+    expect(await within(region).findByText('1 задача')).toBeTruthy()
+    expect(within(region).getByText('Виконана сьогодні')).toBeTruthy()
+    expect(lastDone()).toBe('all')
   })
 })
 

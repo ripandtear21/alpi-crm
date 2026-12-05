@@ -103,7 +103,7 @@ function overlaps(task: Task, query: TaskListQuery): boolean {
   return true
 }
 
-function doneMatches(task: Task, done: TaskListQuery['done'] = 'false'): boolean {
+function doneMatches(task: Task, done: TaskListQuery['done'] = 'all'): boolean {
   if (done === 'all') return true
   return done === 'true' ? task.doneAt !== null : task.doneAt === null
 }

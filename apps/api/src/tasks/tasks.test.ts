@@ -716,7 +716,9 @@ describe('задачи по сессии', () => {
       const period = `from=${past}&to=${future}`
       const ids = async (query: string) => all(admin, `${period}&${query}`, projectD, 50)
       expect((await ids('overdue=true')).sort()).toEqual([overdueDay.id, overdueTimed.id].sort())
-      expect(await ids('overdue=false')).toEqual([upcoming.id])
+      // Без `done` — и выполненные (тикет crm-filters/39): выполненная не просрочена.
+      expect((await ids('overdue=false')).sort()).toEqual([upcoming.id, done.id].sort())
+      expect(await ids('overdue=false&done=false')).toEqual([upcoming.id])
       expect((await ids('done=false')).sort()).toEqual(
         [overdueDay.id, overdueTimed.id, upcoming.id].sort(),
       )
@@ -724,8 +726,10 @@ describe('задачи по сессии', () => {
       expect((await ids('done=all')).sort()).toEqual(
         [overdueDay.id, overdueTimed.id, upcoming.id, done.id].sort(),
       )
-      // По умолчанию — открытые.
-      expect((await ids('')).sort()).toEqual([overdueDay.id, overdueTimed.id, upcoming.id].sort())
+      // Без `done` — все задачи, открытые и выполненные (решение владельца 2026-12-05).
+      expect((await ids('')).sort()).toEqual(
+        [overdueDay.id, overdueTimed.id, upcoming.id, done.id].sort(),
+      )
     })
 
     it('ответственный, тип, сделка, человек, организация', async () => {

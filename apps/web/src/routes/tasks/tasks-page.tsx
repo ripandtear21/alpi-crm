@@ -411,12 +411,18 @@ export function TasksPage({
   }
 
   /**
-   * «Попередній перегляд» редактора: задачи по условиям редактора со всеми статусами, мимо
-   * выдачи экрана. Счётчика задач у API нет — число — длина ответа (до MAX_SCREEN_TASKS, дальше
-   * с «≈»), строки — первые PREVIEW_ROWS.
+   * «Попередній перегляд» редактора: задачи по условиям редактора, мимо выдачи экрана. Выполненные
+   * — по галочке «Показати виконані», как у списка: снята — только открытые, отмечена — все;
+   * условие по `done` в редакторе — решает фильтр (тикет crm-filters/39). Счётчика задач у API
+   * нет — число — длина ответа (до MAX_SCREEN_TASKS, дальше с «≈»), строки — первые PREVIEW_ROWS.
    */
   async function previewFilter(filter: FilterGroup): Promise<FilterPreview> {
-    const found = await api.list(projectId, { types: [], withDone: true, filter })
+    const found = await api.list(projectId, {
+      types: [],
+      withDone,
+      filter,
+      ...(mentionsField(filter, 'done') ? { doneByFilter: true } : {}),
+    })
     const keys = ['subject', 'start', 'owner'] as const
     return {
       headers: keys.map(columnLabel),

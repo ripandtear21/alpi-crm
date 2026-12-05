@@ -198,7 +198,7 @@ const ListQuerySchema = PageQuerySchema.extend({
   organization: IdSchema.optional().openapi({ description: 'Организация' }),
   done: z.enum(DONE_FILTERS).optional().openapi({
     description:
-      'false — открытые, true — выполненные, all — все. По умолчанию false; с `filter_id` умолчания нет — сохранённый фильтр работает как сохранён (без `done` — все задачи под его условия), явный `done` применяется и с ним',
+      'false — открытые, true — выполненные, all — все. Без `done` — все задачи, открытые и выполненные, и с `filter_id`, и без него; явный `done` применяется всегда (с `filter_id` и `filter` — ещё одно условие через «и»)',
   }),
   overdue: z.enum(['true', 'false']).optional().openapi({
     description:

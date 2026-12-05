@@ -1,8 +1,7 @@
 # Задачи: `/v1/tasks` без `done` — все задачи; предпросмотр фильтра задач по галочке «Показати виконані»
 
 Type: task
-Status: open
-PR:
+Status: claimed 2026-12-05T21:25Z
 Branch: crm-filters/39
 Risk: —
 Blocked by: None — can start immediately

@@ -64,7 +64,7 @@ export interface TaskListQuery {
   from?: string
   to?: string
   owner?: string
-  /** false — открытые (по умолчанию API), true — выполненные, all — все. */
+  /** false — открытые, true — выполненные, all — все (без `done` API отдаёт все задачи). */
   done?: 'false' | 'true' | 'all'
 }
 
