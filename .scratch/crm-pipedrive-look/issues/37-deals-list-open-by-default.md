@@ -23,6 +23,7 @@ Source: решение владельца 2026-12-04 по вопросу 5 spec.
 ## Done when
 
 - [ ] Тест: по умолчанию только открытые; ссылка показывает закрытые и прячет их; условие «Статус = Програно» показывает проигранные без ссылки; счётчик равен числу строк выдачи.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/lists.test.tsx apps/web/src/routes/deals/list/list-menu.test.tsx` exit 0 (describe «закрытые сделки в списке») · mac - · ad604b8f50585d22d696a4196eba94145f6128d5
 - [ ] Скриншот списка с закрытыми, светлая и тёмная тема, приложен к отчёту.
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
