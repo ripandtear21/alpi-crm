@@ -1,7 +1,12 @@
 import type { PipelineSummary } from '@alpi/shared'
 import { describe, expect, it } from 'vitest'
 import { TEAMS_OPTION_KEY } from './filter-editor.tsx'
-import { dealFilterOptions, relatedFilterOptions } from './filter-options.ts'
+import {
+  dealFilterOptions,
+  lostReasonItems,
+  relatedFilterOptions,
+  taskFilterOptions,
+} from './filter-options.ts'
 
 // Варианты значений фильтра сделок (тикет crm-filters/07): этапы всех воронок — и у «Етап —
 // був», и у «Увійшов на етап»; товары, команды, типы задач; люди — у всех полей-пользователей.
@@ -101,5 +106,32 @@ describe('варианты значений фильтра сделок', () => 
     ])
     expect(options.product).toBeUndefined()
     expect(options[TEAMS_OPTION_KEY]).toBeUndefined()
+  })
+
+  it('причины проигрыша (crm-filters/32): у сделок — `lostReason`, у связанных — `deal.lostReason`; товар сделки задачи', () => {
+    const lostReasons = lostReasonItems([
+      {
+        id: 'g1',
+        name: 'Якість ліда',
+        position: 1,
+        archivedAt: null,
+        reasons: [
+          { id: 'r1', groupId: 'g1', name: 'Дорого', position: 1, archivedAt: null },
+          { id: 'r2', groupId: 'g1', name: 'Застаріла', position: 2, archivedAt: '2026-11-01' },
+        ],
+      },
+    ])
+    const reasons = [
+      { value: 'r1', label: 'Дорого' },
+      { value: 'r2', label: 'Застаріла' },
+    ]
+    expect(dealFilterOptions(PIPELINES, [], { lostReasons }).lostReason).toEqual(reasons)
+    expect(relatedFilterOptions(PIPELINES, [], { lostReasons })['deal.lostReason']).toEqual(reasons)
+    const tasks = taskFilterOptions(PIPELINES, [], {
+      lostReasons,
+      products: [{ id: 'c1', name: 'Курс' }],
+    })
+    expect(tasks['deal.lostReason']).toEqual(reasons)
+    expect(tasks['deal.product']).toEqual([{ value: 'c1', label: 'Курс' }])
   })
 })
