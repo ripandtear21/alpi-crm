@@ -16,7 +16,7 @@ import {
   MENU_TEAM,
 } from './fake-filter-menu-api.ts'
 import { FilterMenu } from './filter-menu.tsx'
-import type { OwnerDirectory } from './filter-menu-api.ts'
+import { createFilterMenuApi, type OwnerDirectory } from './filter-menu-api.ts'
 import type { FilterSelection } from './selection.ts'
 
 // Меню «Фільтр» (тикет crm-filters/07): поиск, «Обране», «Власники», «Фільтри», звёздочка,
@@ -44,7 +44,7 @@ function setup({
   owners?: OwnerDirectory | null
   initial?: FilterSelection
 } = {}) {
-  const api: FakeFilterMenuApi = fakeFilterMenuApi(filters)
+  const api: FakeFilterMenuApi = fakeFilterMenuApi(filters, owners ?? MENU_OWNERS)
   const selections: FilterSelection[] = []
   const onCreate = vi.fn()
   const onEdit = vi.fn()
@@ -283,6 +283,57 @@ describe('меню «Фільтр»', () => {
     await user.click(await row('Усі'))
     expect(selections.at(-1)).toEqual({ kind: 'all' })
     expect(trigger()).toBeTruthy()
+  })
+
+  it('менеджер и тимлид: команды из `GET /v1/teams` без состава — во «Власники», выбор — название на кнопке, звёздочка — во «Обране»', async () => {
+    // Тикет crm-filters/33: сессии без «пользователи и роли: смотреть» справочник команд отдаёт
+    // только id и название (apps/api/src/members/directory.ts). Настоящий клиент меню читает
+    // такой ответ; выбор команды в адресе (`team=`) — list-selection.test.ts.
+    const directory = [
+      { id: '00000000-0000-4000-9700-0000000000c1', name: 'Команда 1' },
+      { id: '00000000-0000-4000-9700-0000000000c2', name: 'Команда 2' },
+    ]
+    const requested: string[] = []
+    const client = createFilterMenuApi(async (input) => {
+      requested.push(String(input))
+      return new Response(JSON.stringify(directory), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    })
+    const teams = await client.teams('project-1')
+    expect(requested).toEqual(['/api/v1/teams'])
+    expect(teams).toEqual(directory)
+
+    const { user, api, selections } = setup({ owners: { ...MENU_OWNERS, teams } })
+    await user.click(trigger())
+    await openTab(user, 'Власники')
+    const section = await within(popup()).findByRole('group', { name: 'Команди' })
+    expect(
+      within(section)
+        .getAllByRole('menuitemradio')
+        .map((item) => item.textContent?.trim()),
+    ).toEqual(['Команда 1', 'Команда 2'])
+
+    await user.click(
+      within(section).getByRole('menuitemcheckbox', { name: 'Додати «Команда 1» до обраного' }),
+    )
+    expect(api.calls).toEqual([
+      { method: 'PUT', path: `/filter-favorites/teams/${directory[0]?.id}` },
+    ])
+    await openTab(user, 'Обране')
+    await waitFor(() => expect(rowNames()).toEqual(['Команда 1']))
+
+    // Выбор из «Обране» — та же команда; кнопка пишет её название, не «Фільтр».
+    await user.click(await row('Команда 1'))
+    expect(selections.at(-1)).toEqual({ kind: 'team', teamId: directory[0]?.id })
+    expect(trigger('Команда 1')).toBeTruthy()
+  })
+
+  it('команда выбрана до загрузки меню (адрес, «Обране»): кнопка — название команды', async () => {
+    const team = { id: '00000000-0000-4000-9700-0000000000c1', name: 'Команда 1' }
+    setup({ owners: { ...MENU_OWNERS, teams: [team] }, initial: { kind: 'team', teamId: team.id } })
+    expect(trigger('Команда 1')).toBeTruthy()
   })
 
   it('контакты: без вкладки «Власники», кнопка — «Усі контакти»', async () => {

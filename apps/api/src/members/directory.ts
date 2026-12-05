@@ -1,7 +1,8 @@
-import { can, type ProjectUser, type TeamSummary } from '@alpi/shared'
+import { can, type ProjectTeam, type ProjectUser, type Resource } from '@alpi/shared'
 import { OpenAPIHono, z } from '@hono/zod-openapi'
 import { createMiddleware } from 'hono/factory'
-import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
+import { problem } from '../http/problem.ts'
+import { type PermissionsEnv, requestAccess, requirePermission } from '../middleware/permissions.ts'
 import { IdSchema, jsonContent, keyRoute } from '../openapi/openapi.ts'
 import { listTeams } from '../teams/teams.ts'
 import { listMembers } from './service.ts'
@@ -11,6 +12,10 @@ import { listMembers } from './service.ts'
 // (автоматизации нужно назначать ответственных и понимать команды), сессии — по «пользователи и
 // роли: смотреть», как прежние `/members` и `/teams` (управление участниками, только сессия;
 // решено без владельца — подтвердить).
+// - Команды сессии (тикет crm-filters/33): названия — по праву смотреть сделки, задачи, контакты
+//   или организации (меню «Фільтр», вкладка «Власники»: менеджер и тимлид видят команды). Состав
+//   команды (тимлид, участники) — только с «пользователи и роли: смотреть»: это данные управления
+//   участниками, меню нужны только названия (решено без владельца — подтвердить).
 //
 // - Пользователь: id, имя, команда, активен ли. Email — только если у роли есть «пользователи и
 //   роли: смотреть» (персональные данные; решено без владельца — подтвердить). Пароли, 2FA и роли
@@ -41,8 +46,14 @@ const TeamSchema = z
   .object({
     id: IdSchema,
     name: z.string(),
-    leadUserId: z.string().openapi({ description: 'Тимлид — участник этой команды' }),
-    memberUserIds: z.array(z.string()).openapi({ description: 'Участники, тимлид среди них' }),
+    leadUserId: z.string().optional().openapi({
+      description:
+        'Тимлид — участник этой команды. Ключу API и сессии с правом «пользователи и роли: смотреть»',
+    }),
+    memberUserIds: z.array(z.string()).optional().openapi({
+      description:
+        'Участники, тимлид среди них. Ключу API и сессии с правом «пользователи и роли: смотреть»',
+    }),
   })
   .openapi('Team')
 
@@ -50,13 +61,38 @@ const keyView = requirePermission('deals', 'view')
 const sessionView = requirePermission('users_roles', 'view')
 
 /**
- * Ключу API справочник открыт по «сделки: смотреть». Сессии — по прежнему праву
+ * Ключу API справочник участников открыт по «сделки: смотреть». Сессии — по прежнему праву
  * «пользователи и роли: смотреть», как у `/members` и `/teams`: иначе менеджер без этого права
- * увидел бы всех участников и состав команд.
+ * увидел бы всех участников.
  */
 const view = createMiddleware<PermissionsEnv>((c, next) =>
   c.get('actor').type === 'api_key' ? keyView(c, next) : sessionView(c, next),
 )
+
+/**
+ * Права «смотреть», с которыми сессии виден справочник команд: списки с вкладкой «Власники» и
+ * «пользователи и роли» (с ним справочник был открыт и раньше).
+ */
+const TEAM_NAME_RESOURCES: readonly Resource[] = [
+  'deals',
+  'tasks',
+  'contacts',
+  'organizations',
+  'users_roles',
+]
+
+/**
+ * Справочник команд: ключу API — по «сделки: смотреть», как раньше; сессии — по праву смотреть
+ * сделки, задачи, контакты, организации или «пользователи и роли» (тикет crm-filters/33).
+ */
+const teamsView = createMiddleware<PermissionsEnv>(async (c, next) => {
+  if (c.get('actor').type === 'api_key') return keyView(c, next)
+  const access = await requestAccess(c)
+  if (!access || !TEAM_NAME_RESOURCES.some((r) => can(access.permissions, r, 'view'))) {
+    return problem(c, 403, 'PERMISSION_DENIED')
+  }
+  await next()
+})
 
 export const listUsersRoute = keyRoute({
   method: 'get',
@@ -87,7 +123,9 @@ export const listTeamsRoute = keyRoute({
   path: '/',
   tags: ['Справочники'],
   summary: 'Команды проекта',
-  middleware: [view],
+  description:
+    'Все команды проекта. Ключу API — по праву «сделки: смотреть», с составом. Сессии — по праву смотреть сделки, задачи, контакты или организации; состав (`leadUserId`, `memberUserIds`) — только с правом «пользователи и роли: смотреть».',
+  middleware: [teamsView],
   responses: {
     200: {
       description: 'Команды',
@@ -122,11 +160,20 @@ export function usersRoutes() {
   return app
 }
 
-/** `GET /v1/teams`: команды проекта для ключа API и интеграций. */
+/**
+ * `GET /v1/teams`: команды проекта для ключа API, интеграций и меню «Фільтр». Состав команды —
+ * ключу API и сессии с «пользователи и роли: смотреть»; остальным — только id и название.
+ */
 export function teamDirectoryRoutes() {
   const app = new OpenAPIHono<PermissionsEnv>()
-  app.openapi(listTeamsRoute, async (c) =>
-    c.json<TeamSummary[], 200>(await listTeams(c.get('db')), 200),
-  )
+  app.openapi(listTeamsRoute, async (c) => {
+    const withMembers =
+      c.get('actor').type === 'api_key' || can(c.get('access').permissions, 'users_roles', 'view')
+    const teams = (await listTeams(c.get('db'))).map(
+      ({ id, name, leadUserId, memberUserIds }): ProjectTeam =>
+        withMembers ? { id, name, leadUserId, memberUserIds } : { id, name },
+    )
+    return c.json<ProjectTeam[], 200>(teams, 200)
+  })
   return app
 }

@@ -750,7 +750,7 @@ describe('контакты, организации, заметки и справ
       ).toBe(team.id)
     })
 
-    it('email участников — только с «пользователи и роли: смотреть»; без «сделки: смотреть» — 403; сессии без «пользователи и роли: смотреть» — 403', async () => {
+    it('email участников — только с «пользователи и роли: смотреть»; без «сделки: смотреть» — 403; сессии без «пользователи и роли: смотреть» — участники 403, команды без состава', async () => {
       const users = await json<ProjectUser[]>(await noUsersView.api('GET', '/v1/users'))
       expect(users.length).toBeGreaterThan(0)
       for (const user of users) {
@@ -767,13 +767,20 @@ describe('контакты, организации, заметки и справ
         expect([path, res.status]).toEqual([path, 403])
         expect(await problemOf(res)).toEqual({ code: 'PERMISSION_DENIED' })
       }
-      // Сессии справочник участников и команд — по «пользователи и роли: смотреть», как
-      // /members и /teams: менеджер («сделки: смотреть» есть, этого права нет) — 403.
-      for (const path of ['/v1/users', '/v1/teams']) {
-        const res = await manager.api('GET', path, { project: projectA })
-        expect([path, res.status]).toEqual([path, 403])
-        expect(await problemOf(res)).toEqual({ code: 'PERMISSION_DENIED' })
-        expect((await admin.api('GET', path, { project: projectA })).status).toBe(200)
+      // Сессии справочник участников — по «пользователи и роли: смотреть», как /members:
+      // менеджер («сделки: смотреть» есть, этого права нет) — 403.
+      const managerUsers = await manager.api('GET', '/v1/users', { project: projectA })
+      expect(managerUsers.status).toBe(403)
+      expect(await problemOf(managerUsers)).toEqual({ code: 'PERMISSION_DENIED' })
+      expect((await admin.api('GET', '/v1/users', { project: projectA })).status).toBe(200)
+      // Команды сессии — по праву смотреть сделки (тикет crm-filters/33): менеджеру — только id
+      // и название, без состава; подробно — apps/api/src/members/members.test.ts.
+      const teams = await manager.api('GET', '/v1/teams', { project: projectA })
+      expect(teams.status).toBe(200)
+      const managerTeams = (await teams.json()) as Record<string, unknown>[]
+      expect(managerTeams.length).toBeGreaterThan(0)
+      for (const team of managerTeams) {
+        expect(Object.keys(team).sort()).toEqual(['id', 'name'])
       }
       // Изменение справочников ключу не открыто.
       const change = await full.api('POST', '/v1/pipelines', { body: { name: 'Нова' } })
