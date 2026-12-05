@@ -22,7 +22,6 @@ import { createProjectsApi, type ProjectsApi } from './components/project-switch
 import { createSearchApi, type SearchApi } from './components/search-bar/search-api.ts'
 import { NextTaskPromptProvider } from './components/task-form/next-task-prompt.tsx'
 import { createTimelineApi, type TimelineApi } from './components/timeline/timeline-api.ts'
-import { HomePage } from './home-page.tsx'
 import { AppLayout } from './layout/app-layout.tsx'
 import { DelayedNoAccess, NoAccess } from './layout/no-access.tsx'
 import { SectionPlaceholder } from './layout/section-placeholder.tsx'
@@ -284,10 +283,14 @@ const projectRoute = createRoute({
   },
 })
 
+// Стартовый экран проекта — канбан (тикет crm-pipedrive-look/07): после входа и по логотипу
+// менеджер попадает на него, канбан сам открывает последнюю воронку.
 const indexRoute = createRoute({
   getParentRoute: () => projectRoute,
   path: '/',
-  component: HomePage,
+  beforeLoad: ({ params }) => {
+    throw redirect({ to: '/p/$code/deals', params: { code: params.code }, replace: true })
+  },
 })
 
 /** Строковый параметр адреса: всё остальное отбрасывается. */
