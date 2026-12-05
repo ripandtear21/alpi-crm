@@ -115,6 +115,10 @@ export interface BoardDeal {
   organizationId: string | null
   organizationName: string | null
   lostReasonId: string | null
+  /** Причина проигрыша свободным вводом (тикет crm-pipedrive-look/23). */
+  lostReasonText: string | null
+  /** Комментарий к проигрышу. */
+  lostComment: string | null
   createdAt: string
   wonAt: string | null
   lostAt: string | null
@@ -642,6 +646,8 @@ export async function listDealsPage(
       'deal.primary_contact_id',
       'deal.organization_id',
       'deal.lost_reason_id',
+      'deal.lost_reason_text',
+      'deal.lost_comment',
       'deal.created_at',
       'deal.won_at',
       'deal.lost_at',
@@ -749,6 +755,8 @@ export async function listDealsPage(
       organizationName:
         row.organization_id === null ? null : (organizations.get(row.organization_id) ?? null),
       lostReasonId: row.lost_reason_id,
+      lostReasonText: row.lost_reason_text,
+      lostComment: row.lost_comment,
       createdAt: new Date(row.created_at).toISOString(),
       wonAt: isoOrNull(row.won_at),
       lostAt: isoOrNull(row.lost_at),

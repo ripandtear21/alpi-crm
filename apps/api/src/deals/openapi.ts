@@ -59,6 +59,8 @@ const DEAL_EXAMPLE = {
   stageId: EXAMPLE_IDS.stage,
   status: 'open',
   lostReasonId: null,
+  lostReasonText: null,
+  lostComment: null,
   amount: 12500,
   currency: 'UAH',
   ownerId: EXAMPLE_IDS.owner,
@@ -95,6 +97,8 @@ const BOARD_DEAL_EXAMPLE = {
   organizationId: null,
   organizationName: null,
   lostReasonId: null,
+  lostReasonText: null,
+  lostComment: null,
   createdAt: '2026-11-04T10:00:00.000Z',
   wonAt: null,
   lostAt: null,
@@ -142,6 +146,15 @@ const IdParams = z.object({
   }),
 })
 
+const LostReasonText = z.string().nullable().openapi({
+  description:
+    'Причина проигрыша свободным вводом, до 200 символов («Інша причина: …»). У проигранной сделки ровно одно из `lostReasonId` и `lostReasonText`; у открытой и выигранной оба null',
+})
+
+const LostComment = z.string().nullable().openapi({
+  description: 'Комментарий к проигрышу, до 2000 символов; у открытой и выигранной — null',
+})
+
 export const DealSchema = z
   .object({
     id: Id,
@@ -150,6 +163,8 @@ export const DealSchema = z
     stageId: Id,
     status: z.enum(DEAL_STATUSES),
     lostReasonId: Id.nullable(),
+    lostReasonText: LostReasonText,
+    lostComment: LostComment,
     amount: z.number(),
     currency: Currency,
     ownerId: z.string().nullable().openapi({ description: 'null — общая очередь' }),
@@ -221,6 +236,8 @@ const BoardDealSchema = z
     organizationId: Id.nullable(),
     organizationName: z.string().nullable(),
     lostReasonId: Id.nullable(),
+    lostReasonText: LostReasonText,
+    lostComment: LostComment,
     createdAt: IsoTime,
     wonAt: IsoTime.nullable(),
     lostAt: IsoTime.nullable(),
@@ -257,7 +274,7 @@ const ListQuerySchema = PageQuerySchema.extend({
   }),
   filter: z.string().optional().openapi({
     description:
-      'Фильтр JSON: `{"and": [{"field": "amount", "op": "gte", "value": 1000}]}`; пользовательские поля — `custom.<код>`. Значения me у ключа нет — 400',
+      'Фильтр JSON: `{"and": [{"field": "amount", "op": "gte", "value": 1000}]}`; пользовательские поля — `custom.<код>`. Значения me у ключа нет — 400. Поле lostReason — причина из справочника (`lostReasonId`): сделку, проигранную со свободной причиной (`lostReasonText`), не находит ни одно значение справочника, и условие «пусто» (empty) её тоже не находит',
   }),
   filter_id: Id.optional().openapi({
     description:
@@ -470,20 +487,28 @@ export const winRoute = action(
 export const loseRoute = action(
   'lose',
   'Проиграть',
-  'Причина обязательна: не архивная, из справочника своего проекта (иначе 422). Этап не меняется.',
+  'Причина обязательна, ровно одна: из справочника своего проекта, не архивная (`lostReasonId`), или свободным вводом (`lostReasonText`). Ни одной — 422 LOST_REASON_REQUIRED, обе — 422 LOST_REASON_CONFLICT. Комментарий `lostComment` необязателен; не прислан — у проигранной сделки остаётся прежний. Проигранной сделке можно сменить причину и комментарий: новая причина заменяет прежнюю. Этап не меняется. Открыть заново и выиграть очищают причину и комментарий.',
   z.strictObject({
-    lostReasonId: Id.nullable()
-      .optional()
-      .openapi({ description: 'Причина проигрыша; без неё — 422 LOST_REASON_REQUIRED' }),
+    lostReasonId: Id.nullable().optional().openapi({
+      description:
+        'Причина из справочника проекта; вместе с `lostReasonText` — 422 LOST_REASON_CONFLICT',
+    }),
+    lostReasonText: z.string().max(200).nullable().optional().openapi({
+      description:
+        'Причина свободным вводом, до 200 символов; пробелы по краям обрезаются, пустая — 400 INVALID_DEAL',
+    }),
+    lostComment: z.string().max(2000).nullable().optional().openapi({
+      description: 'Комментарий к проигрышу, до 2000 символов; null или пустая строка — убрать',
+    }),
   }),
-  { lostReasonId: EXAMPLE_IDS.lostReason },
+  { lostReasonId: EXAMPLE_IDS.lostReason, lostComment: 'Обрали курс у конкурента' },
   true,
 )
 
 export const reopenRoute = action(
   'reopen',
   'Открыть заново',
-  'Статус open, причина снимается; этап не меняется. Вторая открытая сделка человека в воронке — 409 OPEN_DEAL_EXISTS.',
+  'Статус open, причина (из справочника или свободная) и комментарий проигрыша снимаются; этап не меняется. Вторая открытая сделка человека в воронке — 409 OPEN_DEAL_EXISTS.',
   z.strictObject({}),
   {},
   false,

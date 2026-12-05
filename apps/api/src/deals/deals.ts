@@ -846,8 +846,19 @@ async function changeStage(
 }
 
 /**
- * Выиграть: статус, won_at; причина и lost_at снимаются. Этап не меняется. Обязательные поля
- * воронки — все правила «с этапа» (и «с выигрыша») и «всегда»; `custom` — как у смены этапа.
+ * Причина и комментарий проигрыша сняты — так у открытой и выигранной сделки (проверка базы
+ * deal_lost_reason, migrations/0048_deal_lost_comment.ts).
+ */
+const LOST_CLEARED = { lost_reason_id: null, lost_reason_text: null, lost_comment: null } as const
+
+/** Наибольшая длина причины свободным вводом и комментария к проигрышу (та же миграция). */
+const MAX_LOST_REASON_TEXT_LENGTH = 200
+const MAX_LOST_COMMENT_LENGTH = 2000
+
+/**
+ * Выиграть: статус, won_at; причина, комментарий проигрыша и lost_at снимаются. Этап не
+ * меняется. Обязательные поля воронки — все правила «с этапа» (и «с выигрыша») и «всегда»;
+ * `custom` — как у смены этапа.
  */
 async function win(
   c: Ctx,
@@ -862,45 +873,77 @@ async function win(
     const target = { pipelineId: row.pipeline_id, won: true } as const
     const required = await checkRequirements(ctx, requirements, target, custom)
     if (!required.ok) return required
-    return ok({ status: 'won', won_at: sql`now()`, lost_at: null, lost_reason_id: null })
+    return ok({ status: 'won', won_at: sql`now()`, lost_at: null, ...LOST_CLEARED })
   })
 }
 
 /**
- * Проиграть с причиной из справочника проекта, не архивной (и не в архивной группе): без
- * причины или с архивной — 422. Этап не меняется. Проигранной сделке можно сменить причину.
+ * Проиграть (тикет crm-pipedrive-look/23): ровно одна причина — из справочника проекта, не
+ * архивная и не в архивной группе (`lostReasonId`), или свободным вводом (`lostReasonText`); ни
+ * одной — 422 LOST_REASON_REQUIRED, обе — 422 LOST_REASON_CONFLICT. Комментарий `lostComment`
+ * необязателен: не прислан — остаётся прежний (у открытой сделки его нет), null или пустая строка —
+ * снимается. Этап не меняется. Проигранной сделке можно сменить причину и комментарий: новая
+ * причина заменяет прежнюю, lost_at остаётся.
  */
 async function lose(c: Ctx, ctx: DealContext, id: string): Promise<Result<DealView>> {
   const body = (await readBody(c)) ?? {}
-  const extra = unknownKey(body, ['lostReasonId'])
+  const extra = unknownKey(body, ['lostReasonId', 'lostReasonText', 'lostComment'])
   if (extra !== null) return invalid(extra)
-  if (body.lostReasonId === undefined || body.lostReasonId === null) {
+  const reasonId =
+    body.lostReasonId === undefined || body.lostReasonId === null
+      ? null
+      : readUuid(body.lostReasonId)
+  if (reasonId === undefined) return invalid('lostReasonId')
+  const reasonText =
+    body.lostReasonText === undefined || body.lostReasonText === null
+      ? null
+      : requiredText(body.lostReasonText, MAX_LOST_REASON_TEXT_LENGTH)
+  if (reasonText === undefined) return invalid('lostReasonText')
+  const comment =
+    body.lostComment === undefined
+      ? undefined
+      : optionalText(body.lostComment, MAX_LOST_COMMENT_LENGTH)
+  if (body.lostComment !== undefined && comment === undefined) return invalid('lostComment')
+  if (reasonId !== null && reasonText !== null) {
+    return refuse(422, 'LOST_REASON_CONFLICT', { path: 'lostReasonText' })
+  }
+  if (reasonId === null && reasonText === null) {
     return refuse(422, 'LOST_REASON_REQUIRED', { path: 'lostReasonId' })
   }
-  const reasonId = readUuid(body.lostReasonId)
-  if (reasonId === undefined) return invalid('lostReasonId')
   return changeDeal(ctx, id, async (row) => {
-    if (row.status === 'lost' && row.lost_reason_id === reasonId) return ok(null)
-    const reason = await ctx.db
-      .selectFrom('lost_reason as r')
-      .innerJoin('lost_reason_group as g', 'g.id', 'r.group_id')
-      .select(['r.archived_at as reason_archived', 'g.archived_at as group_archived'])
-      .where('r.id', '=', reasonId)
-      .executeTakeFirst()
-    if (!reason) return refuse(422, 'LOST_REASON_NOT_FOUND', { path: 'lostReasonId' })
-    if (reason.reason_archived !== null || reason.group_archived !== null) {
-      return refuse(422, 'LOST_REASON_ARCHIVED', { path: 'lostReasonId' })
+    const wasLost = row.status === 'lost'
+    const set: DealSet = {
+      lost_reason_id: reasonId,
+      lost_reason_text: reasonText,
+      lost_comment: comment === undefined ? (wasLost ? row.lost_comment : null) : comment,
     }
-    return ok(
-      row.status === 'lost'
-        ? { lost_reason_id: reasonId }
-        : { status: 'lost', lost_reason_id: reasonId, lost_at: sql`now()`, won_at: null },
-    )
+    if (
+      wasLost &&
+      row.lost_reason_id === set.lost_reason_id &&
+      row.lost_reason_text === set.lost_reason_text &&
+      row.lost_comment === set.lost_comment
+    ) {
+      return ok(null)
+    }
+    if (reasonId !== null && row.lost_reason_id !== reasonId) {
+      const reason = await ctx.db
+        .selectFrom('lost_reason as r')
+        .innerJoin('lost_reason_group as g', 'g.id', 'r.group_id')
+        .select(['r.archived_at as reason_archived', 'g.archived_at as group_archived'])
+        .where('r.id', '=', reasonId)
+        .executeTakeFirst()
+      if (!reason) return refuse(422, 'LOST_REASON_NOT_FOUND', { path: 'lostReasonId' })
+      if (reason.reason_archived !== null || reason.group_archived !== null) {
+        return refuse(422, 'LOST_REASON_ARCHIVED', { path: 'lostReasonId' })
+      }
+    }
+    return ok(wasLost ? set : { ...set, status: 'lost', lost_at: sql`now()`, won_at: null })
   })
 }
 
 /**
- * Открыть заново: статус open, причина, won_at и lost_at снимаются (остаются в истории).
+ * Открыть заново: статус open, причина (из справочника или свободная), комментарий проигрыша,
+ * won_at и lost_at снимаются (остаются в истории).
  * Сделка остаётся на своём этапе (решено без владельца — подтвердить).
  */
 function reopen(ctx: DealContext, id: string) {
@@ -908,7 +951,7 @@ function reopen(ctx: DealContext, id: string) {
     ok(
       row.status === 'open'
         ? null
-        : { status: 'open', lost_reason_id: null, won_at: null, lost_at: null },
+        : { status: 'open', ...LOST_CLEARED, won_at: null, lost_at: null },
     ),
   )
 }

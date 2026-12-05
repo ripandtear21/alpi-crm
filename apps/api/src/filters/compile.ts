@@ -405,7 +405,13 @@ const FIELD_SQL: { [E in ConditionEntity]: Record<string, FieldSql> } = {
       cast: 'timestamptz',
     },
     archivedAt: { column: ref('deal.archived_at'), cast: 'timestamptz' },
-    lostReason: { column: ref('deal.lost_reason_id'), cast: 'uuid' },
+    // Причина из справочника. Свободная причина (lost_reason_text, тикет crm-pipedrive-look/23) —
+    // как «другая»: нулевой uuid, которого нет в справочнике, — не «порожньо» и не равна ни одной.
+    lostReason: {
+      column: sql`coalesce(deal.lost_reason_id, case when deal.lost_reason_text is not null
+        then '00000000-0000-0000-0000-000000000000'::uuid end)`,
+      cast: 'uuid',
+    },
     archived: { truthy: sql<SqlBool>`(deal.archived_at is not null)` },
     nextTask: { computed: (viewer) => nextTaskStateSql(viewer.now ?? new Date()), cast: 'text' },
     // Начало следующей задачи — невыполненной не в корзине с самым ранним началом; подзапрос по

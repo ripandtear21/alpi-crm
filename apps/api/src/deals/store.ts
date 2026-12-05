@@ -55,6 +55,8 @@ export type DealsErrorCode =
   /** Ответственный — не действующий участник проекта. */
   | 'OWNER_NOT_MEMBER'
   | 'LOST_REASON_REQUIRED'
+  /** Проигрыш: прислана и причина из справочника, и свободная причина — нужна ровно одна. */
+  | 'LOST_REASON_CONFLICT'
   | 'LOST_REASON_NOT_FOUND'
   | 'LOST_REASON_ARCHIVED'
   /**
@@ -142,6 +144,13 @@ export interface DealView {
   stageId: string
   status: DealStatus
   lostReasonId: string | null
+  /**
+   * Причина проигрыша свободным вводом («Інша причина: …»); у проигранной сделки ровно одно из
+   * `lostReasonId` и `lostReasonText` (тикет crm-pipedrive-look/23).
+   */
+  lostReasonText: string | null
+  /** Комментарий к проигрышу; у открытой и выигранной — null. */
+  lostComment: string | null
   /** Сумма с копейками; не меньше нуля. */
   amount: number
   currency: DealCurrency
@@ -178,6 +187,8 @@ export const LOGGED_FIELDS = [
   'stageId',
   'status',
   'lostReasonId',
+  'lostReasonText',
+  'lostComment',
   'amount',
   'currency',
   'ownerId',
@@ -202,6 +213,8 @@ function selectDeals(db: Kysely<Database>) {
       'stage_id',
       'status',
       'lost_reason_id',
+      'lost_reason_text',
+      'lost_comment',
       'amount',
       'currency',
       'owner_id',
@@ -423,6 +436,8 @@ export async function dealViews(viewer: FieldViewer, rows: DealRow[]): Promise<D
     stageId: row.stage_id,
     status: row.status as DealStatus,
     lostReasonId: row.lost_reason_id,
+    lostReasonText: row.lost_reason_text,
+    lostComment: row.lost_comment,
     amount: Number(row.amount),
     currency: row.currency as DealCurrency,
     ownerId: row.owner_id,

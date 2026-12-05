@@ -551,6 +551,13 @@ export interface DealTable {
   /** 'open' | 'won' | 'lost'. */
   status: Generated<string>
   lost_reason_id: string | null
+  /**
+   * Причина проигрыша свободным вводом, до 200 символов (migrations/0048_deal_lost_comment.ts):
+   * у проигранной сделки ровно одно из `lost_reason_id` и `lost_reason_text`.
+   */
+  lost_reason_text: string | null
+  /** Комментарий к проигрышу, до 2000 символов; у открытой и выигранной — null. */
+  lost_comment: string | null
   /** numeric(14, 2): читается строкой, пишется числом или строкой. */
   amount: ColumnType<string, number | string | undefined, number | string>
   /** 'EUR' | 'UAH' | 'USD'. */

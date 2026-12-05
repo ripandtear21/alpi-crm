@@ -377,6 +377,55 @@ describe('запросы сделок по ключу API', () => {
       expect(await dealRow(deal)).toMatchObject({ stage_id: main.stages[0], status: 'open' })
     })
 
+    it('проигрыш со свободной причиной и комментарием: ключ с правом — 200 и запись в истории от ключа, без права — 403', async () => {
+      const deal = await seedDeal()
+      const body = { lostReasonText: 'Переїхав за кордон', lostComment: 'Повернеться навесні' }
+
+      const denied = await viewOnly.api('POST', `/v1/deals/${deal}/lose`, { body })
+      expect([denied.status, (await problemOf(denied)).code]).toEqual([403, 'PERMISSION_DENIED'])
+      expect(await dealRow(deal)).toMatchObject({ status: 'open' })
+
+      const lost = await json<DealView>(await full.api('POST', `/v1/deals/${deal}/lose`, { body }))
+      expect(lost).toMatchObject({
+        status: 'lost',
+        lostReasonId: null,
+        lostReasonText: 'Переїхав за кордон',
+        lostComment: 'Повернеться навесні',
+      })
+      expect(await json<DealView>(await full.api('GET', `/v1/deals/${deal}`))).toMatchObject({
+        lostReasonText: 'Переїхав за кордон',
+        lostComment: 'Повернеться навесні',
+      })
+      const log = await h.owner
+        .selectFrom('change_log')
+        .select(['field', 'after', 'actor_id', 'actor_api_key_id'])
+        .where('entity_type', '=', 'deal')
+        .where('entity_id', '=', deal)
+        .where('field', 'in', ['lostReasonText', 'lostComment'])
+        .orderBy('field')
+        .execute()
+      expect(log).toEqual([
+        {
+          field: 'lostComment',
+          after: 'Повернеться навесні',
+          actor_id: null,
+          actor_api_key_id: full.id,
+        },
+        {
+          field: 'lostReasonText',
+          after: 'Переїхав за кордон',
+          actor_id: null,
+          actor_api_key_id: full.id,
+        },
+      ])
+
+      // Ключ проекта B со всеми правами сделку A не проигрывает.
+      const foreign = await keyB.api('POST', `/v1/deals/${deal}/reopen`, { body: {} })
+      expect(foreign.status).toBe(404)
+      const foreignLose = await keyB.api('POST', `/v1/deals/${deal}/lose`, { body })
+      expect(foreignLose.status).toBe(404)
+    })
+
     it('охват «свои»: ключ видит и меняет только сделки общей очереди', async () => {
       const queue = await seedDeal()
       const owned = await seedDeal({ owner: admin.id })

@@ -1018,6 +1018,248 @@ describe('сделки', () => {
       })
     })
 
+    describe('проигрыш: комментарий и свободная причина (тикет crm-pipedrive-look/23)', () => {
+      /** Сделка в списке (канбан и список — одна выдача board.ts). */
+      async function listed(dealId: string) {
+        const page = await json<{ data: Record<string, unknown>[] }>(
+          await call(admin, 'GET', `/v1/deals?pipeline=${dirA.main.id}&status=any&limit=200`),
+        )
+        return page.data.find((d) => d.id === dealId)
+      }
+
+      it('причина из справочника и комментарий — в ответе, карточке и списке', async () => {
+        const contact = await createContact(admin, 'Коментар')
+        const deal = await createDeal(admin, { pipelineId: dirA.main.id, contactId: contact.id })
+        const lost = await json<DealView>(
+          await act(admin, deal.id, 'lose', {
+            lostReasonId: dirA.reason,
+            lostComment: '  Обрали курс у конкурента  ',
+          }),
+        )
+        const expected = {
+          status: 'lost',
+          lostReasonId: dirA.reason,
+          lostReasonText: null,
+          lostComment: 'Обрали курс у конкурента',
+        }
+        expect(lost).toMatchObject(expected)
+        expect(
+          await json<DealView>(await call(admin, 'GET', `/v1/deals/${deal.id}`)),
+        ).toMatchObject(expected)
+        expect(await listed(deal.id)).toMatchObject(expected)
+      })
+
+      it('свободная причина без комментария; пробелы по краям обрезаются', async () => {
+        const contact = await createContact(admin, 'Вільна')
+        const deal = await createDeal(admin, { pipelineId: dirA.main.id, contactId: contact.id })
+        const lost = await json<DealView>(
+          await act(admin, deal.id, 'lose', { lostReasonText: '  Переїхав за кордон ' }),
+        )
+        const expected = {
+          status: 'lost',
+          lostReasonId: null,
+          lostReasonText: 'Переїхав за кордон',
+          lostComment: null,
+        }
+        expect(lost).toMatchObject(expected)
+        expect(lost.lostAt).not.toBeNull()
+        expect(
+          await json<DealView>(await call(admin, 'GET', `/v1/deals/${deal.id}`)),
+        ).toMatchObject(expected)
+        expect(await listed(deal.id)).toMatchObject(expected)
+      })
+
+      it('обе причины — 422 LOST_REASON_CONFLICT, ни одной — 422 LOST_REASON_REQUIRED; сделка не меняется', async () => {
+        const contact = await createContact(admin, 'Обидві')
+        const deal = await createDeal(admin, { pipelineId: dirA.main.id, contactId: contact.id })
+        for (const [body, code] of [
+          [{ lostReasonId: dirA.reason, lostReasonText: 'Дорого' }, 'LOST_REASON_CONFLICT'],
+          [
+            { lostReasonId: dirA.reason, lostReasonText: 'Дорого', lostComment: 'Так' },
+            'LOST_REASON_CONFLICT',
+          ],
+          [{ lostComment: 'Лише коментар' }, 'LOST_REASON_REQUIRED'],
+          [{ lostReasonId: null, lostReasonText: null }, 'LOST_REASON_REQUIRED'],
+        ] as const) {
+          const res = await act(admin, deal.id, 'lose', body)
+          expect([JSON.stringify(body), res.status]).toEqual([JSON.stringify(body), 422])
+          expect(((await res.json()) as { code: string }).code).toBe(code)
+        }
+        expect(
+          await json<DealView>(await call(admin, 'GET', `/v1/deals/${deal.id}`)),
+        ).toMatchObject({
+          status: 'open',
+          lostReasonId: null,
+          lostReasonText: null,
+          lostComment: null,
+        })
+      })
+
+      it('пустая или длинная свободная причина, длинный комментарий, не строка — 400 INVALID_DEAL', async () => {
+        const contact = await createContact(admin, 'Довга')
+        const deal = await createDeal(admin, { pipelineId: dirA.main.id, contactId: contact.id })
+        for (const [body, path] of [
+          [{ lostReasonText: '' }, 'lostReasonText'],
+          [{ lostReasonText: '   ' }, 'lostReasonText'],
+          [{ lostReasonText: 'я'.repeat(201) }, 'lostReasonText'],
+          [{ lostReasonText: 5 }, 'lostReasonText'],
+          [{ lostReasonText: 'Дорого', lostComment: 'я'.repeat(2001) }, 'lostComment'],
+          [{ lostReasonId: dirA.reason, lostComment: 7 }, 'lostComment'],
+        ] as const) {
+          const res = await act(admin, deal.id, 'lose', body)
+          expect([path, res.status]).toEqual([path, 400])
+          expect(await res.json()).toMatchObject({ code: 'INVALID_DEAL', details: { path } })
+        }
+        // Ровно 200 и 2000 символов — можно.
+        const lost = await json<DealView>(
+          await act(admin, deal.id, 'lose', {
+            lostReasonText: 'я'.repeat(200),
+            lostComment: 'я'.repeat(2000),
+          }),
+        )
+        expect(lost).toMatchObject({
+          lostReasonText: 'я'.repeat(200),
+          lostComment: 'я'.repeat(2000),
+        })
+      })
+
+      it('смена причины у проигранной: новая заменяет прежнюю; комментарий без ключа остаётся, null — снимается', async () => {
+        const contact = await createContact(admin, 'Зміна')
+        const deal = await createDeal(admin, { pipelineId: dirA.main.id, contactId: contact.id })
+        const first = await json<DealView>(
+          await act(admin, deal.id, 'lose', { lostReasonId: dirA.reason, lostComment: 'Перший' }),
+        )
+        const toText = await json<DealView>(
+          await act(admin, deal.id, 'lose', { lostReasonText: 'Інше' }),
+        )
+        expect(toText).toMatchObject({
+          status: 'lost',
+          lostReasonId: null,
+          lostReasonText: 'Інше',
+          lostComment: 'Перший',
+          lostAt: first.lostAt,
+        })
+        const toReason = await json<DealView>(
+          await act(admin, deal.id, 'lose', { lostReasonId: dirA.reason, lostComment: null }),
+        )
+        expect(toReason).toMatchObject({
+          lostReasonId: dirA.reason,
+          lostReasonText: null,
+          lostComment: null,
+          lostAt: first.lostAt,
+        })
+      })
+
+      it('открыть заново и выиграть очищают причину, свободную причину и комментарий', async () => {
+        const contact = await createContact(admin, 'Очищення')
+        const deal = await createDeal(admin, { pipelineId: dirA.main.id, contactId: contact.id })
+        await expectStatus(
+          await act(admin, deal.id, 'lose', { lostReasonText: 'Дорого', lostComment: 'Подумає' }),
+          200,
+        )
+        const cleared = { lostReasonId: null, lostReasonText: null, lostComment: null }
+        expect(await json<DealView>(await act(admin, deal.id, 'reopen'))).toMatchObject({
+          status: 'open',
+          ...cleared,
+        })
+        expect(await listed(deal.id)).toMatchObject({ status: 'open', ...cleared })
+
+        await expectStatus(
+          await act(admin, deal.id, 'lose', { lostReasonText: 'Дорого', lostComment: 'Подумає' }),
+          200,
+        )
+        expect(await json<DealView>(await act(admin, deal.id, 'win'))).toMatchObject({
+          status: 'won',
+          ...cleared,
+        })
+      })
+
+      it('журнал: свободная причина и комментарий — «было → стало» с автором, в истории сделки', async () => {
+        const contact = await createContact(admin, 'Журнал')
+        const deal = await createDeal(admin, { pipelineId: dirA.main.id, contactId: contact.id })
+        await expectStatus(
+          await act(admin, deal.id, 'lose', { lostReasonText: 'Дорого', lostComment: 'Подумає' }),
+          200,
+        )
+        await expectStatus(
+          await act(admin, deal.id, 'lose', {
+            lostReasonId: dirA.reason,
+            lostComment: 'Обрав інше',
+          }),
+          200,
+        )
+        await expectStatus(await act(admin, deal.id, 'reopen'), 200)
+
+        const log = await history(deal.id)
+        const of = (field: string) =>
+          log.filter((e) => e.field === field).map((e) => [e.before, e.after, e.actor_id])
+        expect(of('lostReasonText')).toEqual([
+          [null, 'Дорого', admin.id],
+          ['Дорого', null, admin.id],
+        ])
+        expect(of('lostComment')).toEqual([
+          [null, 'Подумає', admin.id],
+          ['Подумає', 'Обрав інше', admin.id],
+          ['Обрав інше', null, admin.id],
+        ])
+        expect(of('lostReasonId')).toEqual([
+          [null, dirA.reason, admin.id],
+          [dirA.reason, null, admin.id],
+        ])
+
+        // Те же строки отдаёт история сделки в API.
+        const entries = await json<{ field: string; before: unknown; after: unknown }[]>(
+          await call(admin, 'GET', `/v1/deals/${deal.id}/history`),
+        )
+        expect(entries).toContainEqual(
+          expect.objectContaining({ field: 'lostReasonText', before: null, after: 'Дорого' }),
+        )
+        expect(entries).toContainEqual(
+          expect.objectContaining({ field: 'lostComment', before: 'Подумає', after: 'Обрав інше' }),
+        )
+      })
+
+      it('фильтр «Причина проигрыша»: свободная причина — как «другая», «порожньо» её не находит', async () => {
+        const make = async (name: string) =>
+          (
+            await createDeal(admin, {
+              pipelineId: dirA.main.id,
+              contactId: (await createContact(admin, name)).id,
+            })
+          ).id
+        const open = await make('Фільтр-відкрита')
+        const byReason = await make('Фільтр-довідник')
+        const byText = await make('Фільтр-вільна')
+        await expectStatus(await act(admin, byReason, 'lose', { lostReasonId: dirA.reason }), 200)
+        // Свободная причина — прямо в базе: тест проверяет фильтр, а не обработчик проигрыша.
+        await h.owner
+          .updateTable('deal')
+          .set({ status: 'lost', lost_at: sql`now()`, lost_reason_text: 'Інша' })
+          .where('id', '=', byText)
+          .execute()
+        const ours = [open, byReason, byText]
+
+        const found = async (condition: Record<string, unknown>) => {
+          const filter = encodeURIComponent(JSON.stringify({ and: [condition] }))
+          const page = await json<{ data: { id: string }[] }>(
+            await call(
+              admin,
+              'GET',
+              `/v1/deals?pipeline=${dirA.main.id}&status=any&limit=200&filter=${filter}`,
+            ),
+          )
+          return page.data.map((d) => d.id).filter((id) => ours.includes(id))
+        }
+        expect(await found({ field: 'lostReason', op: 'empty' })).toEqual([open])
+        expect(await found({ field: 'lostReason', op: 'eq', value: dirA.reason })).toEqual([
+          byReason,
+        ])
+        expect(new Set(await found({ field: 'lostReason', op: 'not_empty' }))).toEqual(
+          new Set([byReason, byText]),
+        )
+      })
+    })
+
     it('архив — отметка в любом статусе: статус и этап не меняются', async () => {
       const contact = await createContact(admin, 'Архівна')
       const deal = await createDeal(admin, { pipelineId: dirA.main.id, contactId: contact.id })
