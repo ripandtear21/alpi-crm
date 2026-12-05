@@ -71,7 +71,7 @@ Code: `apps/web/src/components/filter-menu/record-picker.tsx:70-92` · key lines
 
 ## 4. Запись по id: 404 и 403 — «записи нет»
 
-Code: `apps/web/src/components/filter-menu/filter-menu-api.ts:212-229` · key lines: 217, 222, 224
+Code: `apps/web/src/components/filter-menu/filter-menu-api.ts:216-233` · key lines: 221, 226, 228
 ```ts
     recordLabel: async (projectId, kind, id) => {
       try {
@@ -92,7 +92,7 @@ Code: `apps/web/src/components/filter-menu/filter-menu-api.ts:212-229` · key li
       }
     },
 ```
-- Что делает: читает организацию, контакт или сделку через существующие `GET /v1/organizations|contacts|deals/{id}` и возвращает название; удалённая, слитая или чужая по охвату запись — null. Рядом в том же клиенте — `products` (`GET /v1/products`), `taskTypes` (`GET /v1/task-types?archived=true`) и `searchRecords` (`GET /v1/search?q=`, группа нужного вида).
+- Что делает: читает организацию, контакт или сделку через существующие `GET /v1/organizations|contacts|deals/{id}` и возвращает название; удалённая, слитая или чужая по охвату запись — null. Рядом в том же клиенте — `products` (`GET /v1/products`), `taskTypes` (`GET /v1/task-types?archived=true`), `lostReasons` (`GET /v1/lost-reasons`) и `searchRecords` (`GET /v1/search?q=`, группа нужного вида).
 - Почему здесь: тикет называет `filter-menu-api.ts` («товары, типы задач, поиск, запись по id»).
 - Без него: пикеру не по чему показать название сохранённой записи.
 - Требование: [Что сделать](../issues/32-reference-pickers-in-conditions.md#что-сделать), п. 1, 2
@@ -100,28 +100,26 @@ Code: `apps/web/src/components/filter-menu/filter-menu-api.ts:212-229` · key li
 
 ## 5. Экраны передают товары, типы задач и причины проигрыша
 
-Code: `apps/web/src/routes/deals/list/filter-options.ts:47-74` · key lines: 56, 61, 66, 72
+Code: `apps/web/src/routes/deals/list/filter-options.ts:47-72` · key lines: 48, 54, 59, 64, 70
 ```ts
 export function useConditionDirectories(
-  api: {
-    menu: Pick<FilterMenuApi, 'products' | 'taskTypes'>
-    lostReasons(projectId: string): Promise<LostReasonGroupSummary[]>
-  },
+  menu: Pick<FilterMenuApi, 'products' | 'taskTypes' | 'lostReasons'>,
   projectId: string,
 ): Required<Pick<DealFilterDirectories, 'products' | 'taskTypes' | 'lostReasons'>> {
+  const key = (name: string) => projectQueryKey(projectId, 'filter-directories', name)
   const products = useQuery({
-    queryKey: projectQueryKey(projectId, 'lists', 'products'),
-    queryFn: () => api.menu.products(projectId),
+    queryKey: key('products'),
+    queryFn: () => menu.products(projectId),
     retry: false,
   })
   const taskTypes = useQuery({
-    queryKey: projectQueryKey(projectId, 'lists', 'task-types'),
-    queryFn: () => api.menu.taskTypes(projectId),
+    queryKey: key('task-types'),
+    queryFn: () => menu.taskTypes(projectId),
     retry: false,
   })
   const lostReasons = useQuery({
-    queryKey: projectQueryKey(projectId, 'lists', 'lost-reasons'),
-    queryFn: () => api.lostReasons(projectId),
+    queryKey: key('lost-reasons'),
+    queryFn: () => menu.lostReasons(projectId),
     retry: false,
   })
   return {
@@ -131,9 +129,9 @@ export function useConditionDirectories(
   }
 }
 ```
-- Что делает: один хук на все четыре экрана — список сделок, канбан, контакты, организации — грузит три справочника. `dealFilterOptions` кладёт причины в `lostReason`, `relatedFilterOptions` — в `deal.lostReason`, `taskFilterOptions` — ещё и товар сделки задачи в `deal.product`.
+- Что делает: один хук грузит три справочника через клиент меню «Фільтр» — на списке сделок, канбане, контактах, организациях и (товары и причины проигрыша) на экране задач; у экрана задач свои типы задач. `dealFilterOptions` кладёт причины в `lostReason`, `relatedFilterOptions` — в `deal.lostReason`, `taskFilterOptions` — ещё и товар сделки задачи в `deal.product`.
 - Почему здесь: тикет называет `filter-options.ts` (справочники, причины проигрыша) и строки `dealFilterOptions` экранов. Причины проигрыша на канбане, у контактов и организаций — п. 3 тикета.
-- Без него: «Тип задачі» и «Товар» у контактов и организаций — пустой список; причина проигрыша на канбане — тоже.
+- Без него: «Тип задачі» и «Товар» у контактов и организаций — пустой список; причина проигрыша на канбане и «Угода: Товар», «Угода: Причина програшу» в фильтре задач — тоже (это нашла проверка первого раунда).
 - Требование: [Что сделать](../issues/32-reference-pickers-in-conditions.md#что-сделать), п. 1, 3
 - Риски и пробелы test-ов: архивные товары и типы задач тоже в списке: по ним ищут старые записи, и так уже работает фильтр задач. Отдельной пометки «в архиве» у варианта нет.
 
@@ -141,7 +139,7 @@ export function useConditionDirectories(
 
 Code: `apps/web/src/routes/deals/list/deals-list-page.tsx:381-392` · key lines: 381, 385, 392
 ```tsx
-  const directories = useConditionDirectories(api, projectId)
+  const directories = useConditionDirectories(api.menu, projectId)
   const options = {
     ...dealFilterOptions(pipelines.data ?? [], owners.data ?? [], {
       teams: teams.data ?? [],
@@ -172,6 +170,7 @@ Code: `apps/web/src/routes/deals/list/deals-list-page.tsx:381-392` · key lines:
 - `pnpm vitest run apps/web/src/routes/deals/list/filter-options.test.ts` — exit 0.
 - Тесты затронутых модулей: `filter-editor.test.tsx`, `quick-conditions.test.tsx`, `filter-menu.test.tsx`, `lists.test.tsx`, `kanban-page.test.tsx`, `contacts-list-page.test.tsx`, `organizations-list-page.test.tsx`, `tasks-page.test.tsx`, `tasks-route.test.tsx` — exit 0.
 - `gate fast` — exit 0, `[gate] green`. Шесть мутантов правил тикета красные.
+- Доработка после проверки: `pnpm vitest run apps/web/src/routes/tasks/tasks-record-conditions.test.tsx apps/web/src/components/filter-menu/record-picker.test.tsx apps/web/src/routes/deals/list/filter-options.test.ts` — exit 0; мутанты «без products», «без lostReasons» на экране задач и «выбранные записи над полем поиска» — красные.
 
 ## Проверить себя
 
@@ -183,4 +182,4 @@ Code: `apps/web/src/routes/deals/list/deals-list-page.tsx:381-392` · key lines:
    - Строки: `apps/web/src/components/filter-menu/condition-row.tsx:686`
 3. Почему 403 при чтении записи — не ошибка, а «записи нет»?
    - Ответ: запись вне охвата роли пользователь видеть не вправе; для фильтра это то же, что удалённая запись — показать «запис недоступний», а не падать.
-   - Строки: `apps/web/src/components/filter-menu/filter-menu-api.ts:224-226`
+   - Строки: `apps/web/src/components/filter-menu/filter-menu-api.ts:228-230`
