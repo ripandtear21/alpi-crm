@@ -30,8 +30,8 @@ Source: owner-check fail 2026-12-05 of crm-filters 11, item 6 — 30-rework-11-i
 - `apps/api/src/saved-filters/service.ts`, `apps/api/src/saved-filters/store.ts` и тесты `apps/api/src/saved-filters/filters.test.ts`, `starter.test.ts`, `api-key.test.ts`
 - `apps/api/src/projects/projects.ts` (ответ `/access`) и его тест; `packages/shared/src/index.ts` (`ProjectAccess`)
 - `apps/web/src/components/filter-menu/selection.ts`, `selection.test.ts`, `save-filter-form.tsx`, `filter-menu.tsx` (подпись чужой команды), `filter-menu.test.tsx`
-- одна строка вызова `allowedVisibilities` в `apps/web/src/routes/deals/list/list-view.tsx`, `apps/web/src/routes/deals/kanban-page.tsx`, `apps/web/src/routes/tasks/tasks-page.tsx`; фейковые API тестов (`fake-*.ts`), где строится `ProjectAccess`
-- `apps/web/src/locales/{uk,ru}/filters.json`
+- одна строка вызова `allowedVisibilities` в `apps/web/src/routes/deals/list/list-view.tsx`, `apps/web/src/routes/deals/kanban-page.tsx`, `apps/web/src/routes/tasks/tasks-page.tsx`; фейковые API тестов, где строится `ProjectAccess`: `apps/web/src/components/filter-menu/fake-filter-menu-api.ts` и такие же fake-…-api.ts экранов
+- `apps/web/src/locales/uk/filters.json`, `apps/web/src/locales/ru/filters.json`
 
 ## Done when
 

@@ -25,7 +25,7 @@ Source: owner-check fail 2026-12-05 of crm-filters 11, item 6 — 30-rework-11-i
 - `apps/web/src/ui/feedback.tsx` (автоскрытие) и его тест; одна строка у вызовов в `apps/web/src/routes/deals/list/list-view.tsx`, `apps/web/src/routes/deals/kanban-page.tsx`, `apps/web/src/routes/tasks/tasks-page.tsx`, `apps/web/src/components/filter-menu/quick-conditions.tsx`
 - `apps/web/src/router.tsx` и тест маршрутов (`apps/web/src/router.test.tsx` или рядом)
 - `apps/web/src/routes/settings/pipelines-page.tsx` и его тест
-- `apps/web/src/locales/{uk,ru}/filters.json` — подпись «Я» в «Обране», если нужна
+- `apps/web/src/locales/uk/filters.json`, `apps/web/src/locales/ru/filters.json` — подпись «Я» в «Обране», если нужна
 
 ## Done when
 

@@ -24,7 +24,7 @@ Source: owner-check fail 2026-12-05 of crm-filters 11, item 6 — 30-rework-11-i
 - `apps/web/src/routes/tasks/tasks-screen-api.ts`, `tasks-screen-api.test.ts`
 - `apps/web/src/routes/tasks/tasks-page.tsx` (сбор `TasksScreenQuery`, строки 246-253; состояние галочки), `tasks-page.test.tsx`
 - `apps/web/src/routes/tasks/fake-tasks-screen-api.ts`
-- `apps/web/src/locales/{uk,ru}/tasks.json`
+- `apps/web/src/locales/uk/tasks.json`, `apps/web/src/locales/ru/tasks.json`
 
 ## Done when
 

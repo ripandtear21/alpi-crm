@@ -25,11 +25,11 @@ Source: owner-check fail 2026-12-05 of crm-filters 11, item 6 — 30-rework-11-i
 
 ## Where in code
 
-- `packages/shared/src/filters/index.ts` (`FILTER_FIELDS.contacts`, `.organizations`), `packages/shared/src/filters/custom.ts` — если нужен помощник ключей `via`; тесты `packages/shared/src/filters/*.test.ts`
+- `packages/shared/src/filters/index.ts` (`FILTER_FIELDS.contacts`, `.organizations`), `packages/shared/src/filters/custom.ts` — если нужен помощник ключей `via`; тесты `packages/shared/src/filters/index.test.ts`, `packages/shared/src/filters/custom.test.ts`
 - `apps/api/src/filters/compile.ts` (регистрации сделок контакта и организации) и тесты `apps/api/src/filters/related.test.ts`, `custom-fields.test.ts`, `lists.test.ts`; описание полей в OpenAPI фильтров, если там перечислены поля
 - `apps/web/src/routes/deals/list/list-view.tsx` (загрузка полей связанных сущностей — блок `fields`, строки 274-279), `lists-api.ts`, `fake-lists-api.ts`
 - `apps/web/src/components/filter-menu/condition-row.tsx` (ключи и группы полей с `via`)
-- `apps/web/src/locales/{uk,ru}/filters.json`
+- `apps/web/src/locales/uk/filters.json`, `apps/web/src/locales/ru/filters.json`
 - `.scratch/crm-filters/spec.md` — абзацы из п. 3
 
 ## Done when

@@ -25,7 +25,7 @@ Source: owner-check fail 2026-12-05 of crm-filters 11, item 6 — 30-rework-11-i
 - `apps/web/src/components/filter-menu/condition-row.tsx` (выбор элемента значения для полей `id`), новый `apps/web/src/components/filter-menu/record-picker.tsx` (поиск записи), `filter-menu-api.ts` (товары, типы задач, поиск, запись по id), `fake-filter-menu-api.ts`
 - `apps/web/src/routes/deals/list/filter-options.ts` (справочники контактов и организаций, причины проигрыша)
 - `apps/web/src/routes/deals/list/deals-list-page.tsx`, `apps/web/src/routes/deals/kanban-page.tsx` (строка `dealFilterOptions`), `apps/web/src/routes/contacts/contacts-list-page.tsx`, `apps/web/src/routes/organizations/organizations-list-page.tsx`
-- `apps/web/src/locales/{uk,ru}/filters.json`
+- `apps/web/src/locales/uk/filters.json`, `apps/web/src/locales/ru/filters.json`
 - тесты рядом (`condition-row`/`filter-editor.test.tsx`, `filter-options.test.ts`, новый `record-picker.test.tsx`)
 
 ## Done when
