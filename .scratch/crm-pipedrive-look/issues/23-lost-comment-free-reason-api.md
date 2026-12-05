@@ -1,7 +1,8 @@
 # Проигрыш: комментарий и причина свободным вводом — модель и API
 
 Type: task
-Status: open
+Status: claimed 2026-12-05T18:54Z
+Branch: crm-pipedrive-look/23
 Risk: high
 Blocked by: —
 Source: решение владельца 2026-12-04 (пункт 2 — «окно „Проиграно“»); .scratch/crm-pipedrive-look/spec.md («Модель данных»; решение владельца 2026-12-04 по вопросу 3 — вариант А: свободная причина разрешена); docs/research/pipedrive-parity.md (строка 10.1); docs/research/pipedrive-screens.md (§3.5 «Окно „Проиграно“»)

@@ -91,8 +91,9 @@ export const EVENT_CATALOG = {
   },
   'deal.lost': {
     entity: 'deal',
-    summary: 'Сделка проиграна',
-    facts: { deal_id: 'uuid', stage_id: 'uuid', lost_reason_id: 'uuid' },
+    summary:
+      'Сделка проиграна; lost_reason_id — причина из справочника, null — причина введена свободным текстом (сам текст в событие не входит)',
+    facts: { deal_id: 'uuid', stage_id: 'uuid', lost_reason_id: 'uuid_or_null' },
   },
   'deal.reopened': {
     entity: 'deal',

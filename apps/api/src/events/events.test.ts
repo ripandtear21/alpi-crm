@@ -388,6 +388,26 @@ describe('события', () => {
       expect(await newEvents()).toEqual([])
     })
 
+    it('проигрыш со свободной причиной: lost_reason_id null, текста и комментария в событии нет', async () => {
+      const deal = await createDeal(manager)
+      await newEvents()
+      const lose = async (body: Data) =>
+        json(await call(manager, 'POST', `/v1/deals/${deal.id}/lose`, body))
+
+      await lose({ lostReasonText: 'Переїхав за кордон', lostComment: 'Повернеться навесні' })
+      const event = await single('deal.lost')
+      expect(event.facts).toEqual({
+        deal_id: deal.id,
+        stage_id: deal.stageId,
+        lost_reason_id: null,
+      })
+      expect(JSON.stringify(event.event.body)).not.toMatch(/Переїхав|навесні/)
+
+      // Смена причины и комментария у проигранной сделки — не «проиграна»: события нет.
+      await lose({ lostReasonId: reason, lostComment: 'Інший коментар' })
+      expect(await newEvents()).toEqual([])
+    })
+
     it('ответственный: передать, снять в общую очередь, взять в работу', async () => {
       const deal = await createDeal(manager)
       await newEvents()
