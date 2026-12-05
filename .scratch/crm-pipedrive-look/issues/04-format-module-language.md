@@ -33,7 +33,7 @@ Source: решение владельца 2026-12-04 (пункт 3); .scratch/cr
 
 Модуль — `apps/web/src/format/format.ts` (`createFormat(settings)`), хук `useFormat()` и поставщик `FormatProvider` — `apps/web/src/format/format-provider.tsx`, клиент `GET`/`PUT /api/me/preferences` — `apps/web/src/format/preferences-api.ts`. Строка `YYYY-MM-DD` — календарный день без сдвига пояса (как `timeZone: 'UTC'` в экранах сейчас), `HH:MM` в `formatTime` — время на часах, остальное — момент в поясе браузера (как сейчас). `12h` пишет AM/PM латиницей при любом языке (ICU для `uk` дал бы «пп»). `formatRelativeDays` — на языке интерфейса и при `us`. Подписи `us` (день недели, месяц) — по-английски, как в Pipedrive «English (US)».
 
-Соответствие «вызов в экране → функция модуля» (все 48 вызовов `Intl.*` и `toLocale*String` в `apps/web/src` на базе `fa91a04`; переводят тикеты 05, 39, 40):
+Соответствие «вызов в экране → функция модуля» (все 46 вызовов `Intl.*` и `toLocale*String` в `apps/web/src` на базе `fa91a04`; переводят тикеты 05, 39, 40):
 
 | Вызов | Что пишет сейчас | Функция модуля |
 |---|---|---|
