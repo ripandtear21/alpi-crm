@@ -1,7 +1,8 @@
 # Меню аватара и страница «Особисті налаштування»
 
 Type: task
-Status: open
+Status: claimed 2026-12-05T23:37Z
+Branch: crm-pipedrive-look/06
 Blocked by: 03, 04
 Source: решение владельца 2026-12-04 (пункт 2 — «профиль»; пункт 3); .scratch/crm-pipedrive-look/spec.md («Каркас», «Профиль и личные настройки»); docs/research/pipedrive-parity.md (строки 1.8, 0.1, 0.3); экран Pipedrive — docs/research/pipedrive-screens.md (§1.4 «Меню пользователя», §0 «Персональные настройки»)
 

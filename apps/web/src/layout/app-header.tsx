@@ -64,6 +64,14 @@ export function AppHeader({ menuToggle, search, duplicates }: AppHeaderProps) {
   )
 }
 
+/**
+ * Инициалы для круга аватара: первые буквы первых двух слов имени, заглавные; без имени —
+ * первая буква email.
+ */
+export function initials(_name: string, _email: string): string {
+  throw new Error('not implemented')
+}
+
 function MenuIcon({ open }: { open: boolean }) {
   return (
     <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="none">

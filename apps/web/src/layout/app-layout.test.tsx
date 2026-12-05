@@ -4,7 +4,7 @@ import { I18nextProvider } from 'react-i18next'
 import { describe, expect, it } from 'vitest'
 import { axeViolations } from '../components/filter-menu/axe.ts'
 import { fakeProjectsApi } from '../components/project-switcher/fake-projects-api.ts'
-import { createI18n, LANGUAGE_STORAGE_KEY, type Language } from '../i18n/index.ts'
+import { createI18n, type Language } from '../i18n/index.ts'
 import { createAppRouter } from '../router.tsx'
 import { fakeAuthApi } from '../routes/auth/fake-auth-api.ts'
 import type { DuplicatesApi } from '../routes/duplicates/duplicates-api.ts'
@@ -141,20 +141,8 @@ describe('каркас интерфейса', () => {
     expect(router.state.location.pathname).toBe('/p/alpi/deals')
   })
 
-  it('переключение языка меняет тексты шапки, меню и страницы', async () => {
-    await renderApp('uk')
-
-    fireEvent.click(screen.getByRole('button', { name: 'Російська' }))
-
-    const nav = await screen.findByRole('navigation', { name: 'Главное меню' })
-    expect(within(nav).getByRole('link', { name: 'Сделки' })).toBeTruthy()
-    expect(screen.getByRole('combobox', { name: 'Быстрый поиск' })).toBeTruthy()
-    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Сделки')
-    expect(screen.getByRole('button', { name: 'Русский' }).getAttribute('aria-pressed')).toBe(
-      'true',
-    )
-    expect(window.localStorage.getItem(LANGUAGE_STORAGE_KEY)).toBe('ru')
-  })
+  // Смена языка меняет тексты шапки, меню и страницы — теперь со страницы «Особисті
+  // налаштування» (тикет crm-pipedrive-look/06): routes/profile/profile-page.test.tsx.
 
   it('на ширине 375 px меню свёрнуто и открывается кнопкой', async () => {
     setViewportWidth(375)

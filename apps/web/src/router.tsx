@@ -47,6 +47,7 @@ import { createDuplicatesApi, type DuplicatesApi } from './routes/duplicates/dup
 import { DuplicatesPage } from './routes/duplicates/duplicates-page.tsx'
 import { OrganizationCardPage } from './routes/organizations/$organizationId/organization-card-page.tsx'
 import { OrganizationsListPage } from './routes/organizations/organizations-list-page.tsx'
+import { ProfilePage } from './routes/profile/profile-page.tsx'
 import { type ApiKeysApi, createApiKeysApi } from './routes/settings/api-keys-api.ts'
 import { ApiKeysPage } from './routes/settings/api-keys-page.tsx'
 import { type AuditApi, createAuditApi } from './routes/settings/audit-api.ts'
@@ -620,6 +621,17 @@ const duplicatesRoute = createRoute({
   },
 })
 
+// «Особисті налаштування» из меню аватара (тикет crm-pipedrive-look/06): в адресе проекта, как
+// у Pipedrive, хотя настройки общие для всех проектов пользователя.
+const profileRoute = createRoute({
+  getParentRoute: () => projectRoute,
+  path: 'profile',
+  component: function ProfileRoute() {
+    const { session } = profileRoute.useRouteContext()
+    return <ProfilePage user={session.user} />
+  },
+})
+
 // Налаштування → Вебхуки (тикет crm-api/07).
 const webhooksRoute = createRoute({
   getParentRoute: () => projectRoute,
@@ -734,6 +746,7 @@ const routeTree = rootRoute.addChildren([
       tasksRoute,
       tasksCalendarRoute,
       reportsRoute,
+      profileRoute,
       settingsRoute,
       rolesRoute,
       auditRoute,

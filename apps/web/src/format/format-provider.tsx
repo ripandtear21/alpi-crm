@@ -39,7 +39,11 @@ import type { PreferencesApi } from './preferences-api.ts'
 interface PreferencesContextValue {
   /** Настройки с сервера и поверх них выбор в этом окне; до ответа и выбора — пусто. */
   preferences: Partial<UserPreferences>
-  save(change: UserPreferencesUpdate): void
+  /**
+   * Выбор действует в окне сразу; `PUT` — в фоне. Обещание: `true` — сервер сохранил, `false` —
+   * отказал (выбор действует в окне до перезагрузки). Не отклоняется.
+   */
+  save(change: UserPreferencesUpdate): Promise<boolean>
 }
 
 /** Выбор пользователя в этом окне: поля, которые он менял сам. `language: null` — снять выбор. */
@@ -131,18 +135,20 @@ export function FormatProvider({ api, userId, projectId, children }: FormatProvi
   }, [i18n, language])
 
   const save = useCallback(
-    (change: UserPreferencesUpdate) => {
-      if (!api) return
+    async (change: UserPreferencesUpdate): Promise<boolean> => {
+      if (!api) return true
       setChoice((previous) => ({
         userId,
         chosen: withChange(previous.userId === userId ? previous.chosen : {}, change),
       }))
-      api.update(change, projectId).then(
-        (saved) => storeSaved(queryClient, userId, queryKey, change, saved),
-        // shortcut: отказ PUT не показывается — выбор действует в этом окне до перезагрузки,
-        // потом снова настройки сервера; показать ошибку, когда настройки переедут в профиль
-        // (тикет 06).
-        () => undefined,
+      // Отказ PUT: выбор действует в этом окне до перезагрузки, потом снова настройки сервера.
+      // Показывает его тот, кто сохранял (страница «Особисті налаштування», тикет 06).
+      return api.update(change, projectId).then(
+        async (saved) => {
+          await storeSaved(queryClient, userId, queryKey, change, saved)
+          return true
+        },
+        () => false,
       )
     },
     [api, userId, projectId, queryClient, queryKey],
@@ -168,9 +174,21 @@ export function useFormat(): Format {
   )
 }
 
+/**
+ * Действующие личные настройки: ответ сервера и поверх него выбор в этом окне. Вне
+ * FormatProvider и до ответа — пусто: значения по умолчанию подставляет тот, кто показывает.
+ */
+export function usePreferences(): Partial<UserPreferences> {
+  return useContext(PreferencesContext)?.preferences ?? NO_PREFERENCES
+}
+
+const NO_PREFERENCES: Partial<UserPreferences> = {}
+
 /** Сохранить личные настройки на сервере; вне каркаса (экраны входа) — ничего не делает. */
-export function useSavePreferences(): (change: UserPreferencesUpdate) => void {
+export function useSavePreferences(): PreferencesContextValue['save'] {
   return useContext(PreferencesContext)?.save ?? ignore
 }
 
-function ignore(): void {}
+async function ignore(): Promise<boolean> {
+  return true
+}

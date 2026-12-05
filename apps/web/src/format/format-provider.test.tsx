@@ -60,6 +60,21 @@ function SaveButtons() {
   )
 }
 
+/** Тот же «сервер», но `PUT` ждёт `releasePut()`: запись ещё не сделана, ответа нет. */
+function withHeldPut(backend: FakePreferencesApi) {
+  let release: (() => void) | undefined
+  const api: PreferencesApi = {
+    get: backend.get,
+    async update(change, projectId) {
+      await new Promise<void>((resolve) => {
+        release = resolve
+      })
+      return backend.update(change, projectId)
+    },
+  }
+  return { api, releasePut: () => release?.() }
+}
+
 function server(saved: Partial<UserPreferences>): FakePreferencesApi {
   return fakePreferencesApi({ language: 'uk', dateFormat: 'dmy', timeFormat: '24h', ...saved })
 }
@@ -306,6 +321,39 @@ describe('FormatProvider: смена проекта и пользователя'
       dateFormat: 'us',
     })
     expect(api.reads).toEqual([X, Y])
+  })
+
+  it('формат сохранён в X, пока открыт Y и его GET в пути, — Y получает свои настройки с сервера', async () => {
+    // Долг тикета 04 (тикет 06, п. 6): ответ PUT отменял GET открытого проекта Y, у отменённого
+    // запроса нет данных, повторного нет — Y оставался на языке X. Свой язык пользователь не
+    // выбирал: X — русский проект, Y — украинский.
+    const backend = fakePreferencesApi(
+      { language: 'uk', dateFormat: 'dmy', timeFormat: '24h' },
+      { [X]: 'ru', [Y]: 'uk' },
+    )
+    const { api, releasePut } = withHeldPut(backend)
+    const i18n = createI18n('uk')
+    const queryClient = newCache()
+    const view = render(shell(queryClient, i18n, api, X))
+    await waitFor(() => expect(i18n.language).toBe('ru'))
+
+    // Формат `us` в X; PUT в пути, пользователь перешёл в Y, GET Y тоже в пути.
+    fireEvent.click(screen.getByRole('button', { name: 'us' }))
+    backend.hold()
+    view.rerender(shell(queryClient, i18n, api, Y))
+    await waitFor(() => expect(backend.reads).toEqual([X, Y]))
+    await act(async () => releasePut())
+
+    // Y спрошен снова — уже после записи формата.
+    await waitFor(() => expect(backend.reads).toEqual([X, Y, Y]))
+    await act(async () => backend.release())
+    await waitFor(() => expect(i18n.language).toBe('uk'))
+    expect(probe()).toBe('Dec 4, 2026 15:13 Friday')
+    expect(queryClient.getQueryData(['preferences', 'user-1', Y])).toEqual({
+      language: 'uk',
+      dateFormat: 'us',
+      timeFormat: '24h',
+    })
   })
 
   it('выбор одного пользователя не достаётся другому в той же вкладке', async () => {
