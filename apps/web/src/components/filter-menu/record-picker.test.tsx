@@ -24,7 +24,7 @@ import {
   MENU_PRODUCT,
   MENU_TASK_TYPE,
 } from './fake-filter-menu-api.ts'
-import { RecordLookupProvider, RecordPicker, recordKindOf } from './record-picker.tsx'
+import { RecordLookupProvider, RecordPicker } from './record-picker.tsx'
 
 // Условия-ссылки без ввода id (тикет crm-filters/32): перебор всех полей `type: 'id'` всех
 // сущностей — строка условия рисует список или поиск записи, но не текстовое поле; поиск записи
@@ -75,6 +75,16 @@ const API = fakeFilterMenuApi()
 
 const renderRow = (...args: Parameters<typeof row>) => render(row(...args))
 
+/** Поля-ссылки на запись (организация, контакт, сделка) — у всех сущностей. */
+const RECORD_FIELDS = [
+  'organization',
+  'contact',
+  'deal',
+  'contact.organization',
+  'deal.organization',
+  'deal.contact',
+]
+
 const idFields = (entity: ConditionEntity) =>
   Object.entries(FILTER_FIELDS[entity] as Record<string, FilterFieldSpec>).filter(
     ([, spec]) => spec.type === 'id',
@@ -111,7 +121,7 @@ describe('условия-ссылки: ни одного текстового п
           const fieldset = container.querySelector('fieldset') as HTMLElement
           expect(within(fieldset).queryByRole('textbox'), `${field} ${op}`).toBeNull()
           const value = within(fieldset).getByLabelText('Значення')
-          const kind = recordKindOf(field) && !options[field] ? 'combobox' : 'SELECT'
+          const kind = RECORD_FIELDS.includes(field) ? 'combobox' : 'SELECT'
           expect(value.getAttribute('role') ?? value.tagName, `${field} ${op}`).toBe(kind)
         }
       }
@@ -174,6 +184,9 @@ describe('поиск записи', () => {
     const input = screen.getByRole('combobox', { name: 'Значення' })
     fireEvent.change(input, { target: { value: 'В' } })
     expect(await screen.findByText('Введіть щонайменше 2 символи')).toBeTruthy()
+    // Дольше паузы перед поиском: одна буква запроса не шлёт.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 400)))
+    expect(search).not.toHaveBeenCalled()
     fireEvent.change(input, { target: { value: 'Виг' } })
     const option = await screen.findByRole('option', { name: 'ТОВ Вигадка' })
     expect(search).toHaveBeenCalledWith('project-1', 'organization', 'Виг', expect.anything())
