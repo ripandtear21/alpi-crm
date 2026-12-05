@@ -1,7 +1,7 @@
 # Пользовательские поля сделки и регистрации в «Угода: …» фильтров контактов и организаций; поля связанных записей в редакторе
 
 Type: task
-Status: open
+Status: claimed 2026-12-05T17:26Z
 Branch: crm-filters/34
 Risk: high
 Blocked by: None — can start immediately
@@ -31,6 +31,7 @@ Source: owner-check fail 2026-12-05 of crm-filters 11, item 6 — 30-rework-11-i
 - `apps/web/src/components/filter-menu/condition-row.tsx` (ключи и группы полей с `via`)
 - `apps/web/src/locales/uk/filters.json`, `apps/web/src/locales/ru/filters.json`
 - `.scratch/crm-filters/spec.md` — абзацы из п. 3
+- Тесты, где уже живут проверки связанных записей контактов и организаций (добавлено исполнителем, вопрос оркестратору): `apps/api/src/filters/contact-organization.test.ts`, `packages/shared/src/filters/contact-organization.test.ts` (снято утверждение «нет `deal.registration.form`»), `apps/web/src/routes/deals/list/custom-fields.test.tsx`
 
 ## Done when
 

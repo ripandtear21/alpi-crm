@@ -1,9 +1,11 @@
 import {
+  can,
   FILTER_FIELD_ENTITY,
   type FieldDefinitionSummary,
   type FilterEntity,
   type FilterGroup,
   type FilterNode,
+  fieldGroupAccess,
   fullPermissions,
   groupParts,
   isFilterGroup,
@@ -335,7 +337,20 @@ export function fakeListsApi(
       return []
     },
     async fields(_projectId, entity) {
-      return api.customFields.filter((f) => f.entity === entity && f.archivedAt === null)
+      // Как сервер (apps/api/src/fields/fields.ts): без права смотреть записи сущности — отказ,
+      // поля скрытых от роли групп не отдаются.
+      const resource = (
+        { deal: 'deals', contact: 'contacts', organization: 'organizations' } as const
+      )[entity]
+      if (!can(api.permissions, resource, 'view')) {
+        throw new ListsApiError(403, 'PERMISSION_DENIED')
+      }
+      return api.customFields.filter(
+        (f) =>
+          f.entity === entity &&
+          f.archivedAt === null &&
+          fieldGroupAccess(api.permissions, { id: f.groupId, entity }) !== 'hidden',
+      )
     },
     async page<E extends FilterEntity>(
       _projectId: string,

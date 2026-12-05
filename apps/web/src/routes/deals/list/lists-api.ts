@@ -9,7 +9,7 @@ import type {
   PipelineSummary,
   ProjectAccess,
 } from '@alpi/shared'
-import { readPage } from '@alpi/shared'
+import { CUSTOM_FIELD_VIAS, readPage } from '@alpi/shared'
 import {
   createFilterMenuApi,
   type FilterMenuApi,
@@ -242,6 +242,37 @@ export function trashItemPath(item: TrashItem): string {
   if (!item.record) throw new Error(`у ${item.type} ${item.id} в корзине нет записи`)
   const kind = item.type === 'note' ? 'notes' : 'files'
   return `${RECORD_PATH[item.record.type]}/${item.record.id}/${kind}/${item.id}`
+}
+
+/** Пользовательское поле связанной записи в редакторе условий: `via` — чья запись. */
+export type RelatedFieldDefinition = FieldDefinitionSummary & { via: FieldEntity }
+
+/**
+ * Пользовательские поля связанных записей списка для редактора условий (тикет crm-filters/34),
+ * как каталог фильтра на сервере (CUSTOM_FIELD_VIAS): у сделок — контакта и организации, у
+ * контактов — организации и сделок, у организаций — людей и сделок; ключ условия —
+ * `<via>.custom.<id>`. Поля скрытых от роли групп сервер не отдаёт; без права смотреть записи
+ * он отвечает отказом — полей этой записи нет. Поля в архиве и на удалении не предлагаются.
+ */
+export async function relatedConditionFields(
+  api: Pick<ListsApi, 'fields'>,
+  projectId: string,
+  entity: FilterEntity,
+): Promise<RelatedFieldDefinition[]> {
+  const lists = await Promise.all(
+    CUSTOM_FIELD_VIAS[entity].map(async (via) => {
+      try {
+        const fields = await api.fields(projectId, via)
+        return fields
+          .filter((field) => field.archivedAt === null && field.purgeRequestedAt === null)
+          .map((field) => ({ ...field, via }))
+      } catch (error) {
+        if (error instanceof ListsApiError) return []
+        throw error
+      }
+    }),
+  )
+  return lists.flat()
 }
 
 /** Параметры статуса и архива сделок: в списке их решает фильтр (архивные скрыты по умолчанию). */

@@ -121,6 +121,16 @@ function dealRecordOps(): Record<string, readonly FilterOperator[]> {
   )
 }
 
+/**
+ * Регистрации сделок контакта и организации (crm-filters/34): поля `registration.*` фильтра
+ * сделок под `deal.` — два уровня префикса, исключение из правила одного уровня.
+ */
+function dealRegistrationOps(): Record<string, readonly FilterOperator[]> {
+  return Object.fromEntries(
+    Object.entries(prefixedOps('registration.')).map(([field, ops]) => [`deal.${field}`, ops]),
+  )
+}
+
 /** Таблица spec.md по полям: какие операторы принимает каждое системное поле. */
 const EXPECTED: { [E in FilterEntity]: Record<string, readonly FilterOperator[]> } = {
   deals: DEALS_EXPECTED,
@@ -136,6 +146,7 @@ const EXPECTED: { [E in FilterEntity]: Record<string, readonly FilterOperator[]>
     // Связанные записи контакта (crm-filters/22): организация, сделки, задачи, товары сделок.
     ...prefixedOps('organization.'),
     ...dealRecordOps(),
+    ...dealRegistrationOps(),
     ...prefixedOps('task.'),
     ...prefixedOps('product'),
   },
@@ -149,6 +160,7 @@ const EXPECTED: { [E in FilterEntity]: Record<string, readonly FilterOperator[]>
     // Связанные записи организации (crm-filters/22): люди, сделки, задачи, товары сделок.
     ...prefixedOps('contact.'),
     ...dealRecordOps(),
+    ...dealRegistrationOps(),
     ...prefixedOps('task.'),
     ...prefixedOps('product'),
   },
@@ -293,6 +305,34 @@ describe('задачи и товары сделки (crm-filters/03)', () => {
         and: [{ field: 'lastTaskDate', op: 'lt', value: { relative: 'rotting' } }],
       }),
     ).toMatchObject({ ok: true })
+  })
+
+  it('регистрации сделок у контактов и организаций (crm-filters/34): «Угода: Реєстрація: …», без «часу неактивності»', () => {
+    for (const entity of ['contacts', 'organizations'] as const) {
+      const filter = {
+        and: [
+          { field: 'deal.registration.utmSource', op: 'eq', value: 'facebook' },
+          { field: 'deal.registration.registeredAt', op: 'eq', value: { relative: 'last_week' } },
+          { field: 'deal.registration.form', op: 'empty' },
+        ],
+      }
+      expect(parseFilter(entity, filter), entity).toEqual({ ok: true, filter })
+      expect(
+        parseFilter(entity, {
+          and: [
+            { field: 'deal.registration.registeredAt', op: 'lt', value: { relative: 'rotting' } },
+          ],
+        }),
+        entity,
+      ).toMatchObject({ ok: false, error: { path: '.and.0.value.relative' } })
+      // Префикс регистрации без сделки и третий уровень — неизвестные поля.
+      for (const field of ['registration.utmSource', 'deal.registration.deal.title']) {
+        expect(
+          parseFilter(entity, { and: [{ field, op: 'eq', value: 'x' }] }),
+          `${entity}.${field}`,
+        ).toMatchObject({ ok: false })
+      }
+    }
   })
 
   it('«Задача: відповідальний» — «я» и «належить команді»', () => {

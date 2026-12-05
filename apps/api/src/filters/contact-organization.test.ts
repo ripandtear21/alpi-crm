@@ -25,6 +25,8 @@ const KYIV = 'Europe/Kyiv'
 const NOW = '2026-12-09T10:00:00Z'
 
 interface SeedDeal {
+  /** Воронка; нет — воронка проекта A. */
+  pipeline?: string
   stage?: string
   owner?: string | null
   contact: string
@@ -171,7 +173,7 @@ describe('условия по связанным записям контакто
       .values({
         project_id: seed.projectId ?? projectA,
         title: seed.title ?? `Угода ${counter}`,
-        pipeline_id: pipeline,
+        pipeline_id: seed.pipeline ?? pipeline,
         stage_id: seed.stage ?? newLead,
         amount: seed.amount ?? 0,
         currency: 'EUR',
@@ -187,6 +189,52 @@ describe('условия по связанным записям контакто
       .returning('id')
       .executeTakeFirstOrThrow()
     return row.id
+  }
+
+  /** Источник заявок проекта (нужен регистрации); один на проект. */
+  const sources: Record<string, string> = {}
+  async function sourceOf(projectId: string, pipelineId: string): Promise<string> {
+    const known = sources[projectId]
+    if (known) return known
+    counter += 1
+    const row = await h.owner
+      .insertInto('intake_source')
+      .values({
+        project_id: projectId,
+        name: `Вебінари ${counter}`,
+        pipeline_id: pipelineId,
+        key_hash: String(counter).padStart(64, 'e'),
+        key_prefix: 'alpi_src_c34',
+        created_by: admin.id,
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow()
+    sources[projectId] = row.id
+    return row.id
+  }
+
+  /** Регистрация сделки `dealId` с контактом `contactId` (тикет crm-filters/34). */
+  async function registration(
+    dealId: string,
+    contactId: string,
+    seed: { utmSource?: string; form?: string; pageUrl?: string },
+    project: { id: string; pipeline: string } = { id: projectA, pipeline },
+  ) {
+    counter += 1
+    await h.owner
+      .insertInto('registration')
+      .values({
+        project_id: project.id,
+        intake_source_id: await sourceOf(project.id, project.pipeline),
+        event_id: `podiya-co-${counter}`,
+        contact_id: contactId,
+        deal_id: dealId,
+        form: seed.form ?? null,
+        page_url: seed.pageUrl ?? null,
+        utm_source: seed.utmSource ?? null,
+        registered_at: '2026-12-01T10:00:00Z',
+      })
+      .execute()
   }
 
   async function participant(dealId: string, contactId: string) {
@@ -676,6 +724,16 @@ describe('условия по связанным записям контакто
       ).find((f) => f.id === saved.id)
       expect(opened?.unavailableConditions).toBe(1)
       expect(JSON.stringify(opened)).not.toContain(secret.id)
+      // Редактор берёт поля сделки из GET /v1/fields?entity=deal (тикет crm-filters/34): скрытого
+      // поля там нет, поэтому редактор его не предлагает.
+      const offered = await json<FieldDefinitionSummary[]>(
+        await limited.api('GET', '/v1/fields?entity=deal', { project: projectA }),
+      )
+      expect(offered.map((field) => field.id)).not.toContain(secret.id)
+      const all = await json<FieldDefinitionSummary[]>(
+        await admin.api('GET', '/v1/fields?entity=deal', { project: projectA }),
+      )
+      expect(all.map((field) => field.id)).toContain(secret.id)
       const page = await json<{ data: { id: string }[]; unavailableConditions?: number }>(
         await limited.api('GET', `/v1/contacts/list?filter_id=${saved.id}&limit=100`, {
           project: projectA,
@@ -691,6 +749,192 @@ describe('условия по связанным записям контакто
       })
       expect(direct.status).toBe(422)
       expect(await direct.text()).toContain('CUSTOM_FIELD_UNKNOWN')
+    })
+  })
+
+  describe('регистрации и пользовательские поля сделок (crm-filters/34)', () => {
+    it('«Угода: Реєстрація: UTM source» и «Угода: <поле угоди>» — по сделкам, где контакт основной (и сделкам организации); сделка вне охвата «свои» не раскрывается', async () => {
+      const group = await json<FieldGroupSummary>(
+        await admin.api('POST', '/v1/field-groups', {
+          project: projectA,
+          body: { entity: 'deal', nameUk: 'Угоди 34' },
+        }),
+        201,
+      )
+      await json<FieldDefinitionSummary>(
+        await admin.api('POST', '/v1/fields', {
+          project: projectA,
+          body: { groupId: group.id, nameUk: 'Канал угоди', code: 'deal_channel', type: 'text' },
+        }),
+        201,
+      )
+      const created = await json<RoleSummary>(
+        await admin.api('POST', '/roles', {
+          project: projectA,
+          body: {
+            name: 'Свої угоди 34',
+            permissions: {
+              actions: { deals: ['view'], contacts: ['view'], organizations: ['view'] },
+              scopes: {
+                deals: { read: 'own', write: 'own' },
+                contacts: { read: 'all', write: 'all' },
+              },
+              standalone: [],
+              fieldGroups: {},
+            },
+          },
+        }),
+        201,
+      )
+      const scoped = await h.signIn()
+      await h.owner
+        .insertInto('project_member')
+        .values({ project_id: projectA, user_id: scoped.id, role_id: created.id })
+        .execute()
+      const orgMine = await organization('Реєстрації своя')
+      const orgForeign = await organization('Реєстрації чужа')
+      const orgOther = await organization('Реєстрації інша')
+      const mine = await contact({ organization: orgMine })
+      const foreign = await contact({ organization: orgForeign })
+      const other = await contact({ organization: orgOther })
+      const onlyParticipant = await contact()
+      const mineDeal = await deal({
+        contact: mine,
+        organization: orgMine,
+        owner: scoped.id,
+        custom: { deal_channel: 'партнер' },
+      })
+      await registration(mineDeal, mine, { utmSource: 'facebook' })
+      await participant(mineDeal, onlyParticipant)
+      const foreignDeal = await deal({
+        contact: foreign,
+        organization: orgForeign,
+        owner: admin.id,
+        custom: { deal_channel: 'партнер' },
+      })
+      await registration(foreignDeal, foreign, { utmSource: 'facebook' })
+      const otherDeal = await deal({
+        contact: other,
+        organization: orgOther,
+        owner: scoped.id,
+        custom: { deal_channel: 'сайт' },
+      })
+      await registration(otherDeal, other, { utmSource: 'google' })
+      const people = [mine, foreign, other, onlyParticipant]
+      const orgs = [orgMine, orgForeign, orgOther]
+      const listed = async (
+        user: SignedInUser,
+        entity: 'contacts' | 'organizations',
+        filter: FilterGroup,
+      ) => {
+        const page = await json<{ data: { id: string }[] }>(
+          await user.api('GET', `/v1/${entity}/list?filter=${q(filter)}&limit=100`, {
+            project: projectA,
+          }),
+        )
+        const ids = new Set(page.data.map((row) => row.id))
+        return (entity === 'contacts' ? people : orgs).filter((id) => ids.has(id)).sort()
+      }
+      for (const filter of [
+        one('deal.registration.utmSource', 'eq', 'facebook'),
+        one('deal.custom.deal_channel', 'eq', 'партнер'),
+      ]) {
+        const label = JSON.stringify(filter)
+        // Администратор (охват сделок «все») — и по чужой сделке; участник сделки не считается.
+        expect(await listed(admin, 'contacts', filter), label).toEqual(sorted(mine, foreign))
+        expect(await listed(scoped, 'contacts', filter), label).toEqual([mine])
+        expect(await listed(admin, 'organizations', filter), label).toEqual(
+          sorted(orgMine, orgForeign),
+        )
+        expect(await listed(scoped, 'organizations', filter), label).toEqual([orgMine])
+      }
+      // Фильтр не открывает саму сделку.
+      expect(
+        (await scoped.api('GET', `/v1/deals/${foreignDeal}`, { project: projectA })).status,
+      ).toBe(404)
+    })
+
+    it('«Угода: Реєстрація: Сторінка» — только регистрации с контактом в охвате; «порожньо» — ни у одной сделки в охвате', async () => {
+      const ownContacts = {
+        actorId: manager.id,
+        tasks: role('manager', manager.id, (p) => {
+          p.scopes.deals.read = 'all'
+          p.scopes.contacts.read = 'own'
+        }),
+      }
+      const own = await contact({ createdBy: manager.id })
+      const alien = await contact({ createdBy: admin.id })
+      await registration(await deal({ contact: own }), own, {
+        pageUrl: 'https://alpi.example/?email=own@example.com',
+        form: 'Вебінар 34',
+      })
+      await registration(await deal({ contact: alien }), alien, {
+        pageUrl: 'https://alpi.example/?email=alien@example.com',
+        form: 'Вебінар 34',
+      })
+      const pair = [own, alien]
+      const byPage = one('deal.registration.pageUrl', 'contains', 'email=')
+      expect(await matching('contacts', pair, byPage, ownContacts)).toEqual([own])
+      expect(await matching('contacts', pair, byPage)).toEqual(sorted(own, alien))
+      // Форма — без охвата контакта регистрации, как у фильтра сделок.
+      const byForm = one('deal.registration.form', 'eq', 'Вебінар 34')
+      expect(await matching('contacts', pair, byForm, ownContacts)).toEqual(sorted(own, alien))
+
+      const ownDeals = {
+        actorId: manager.id,
+        tasks: role('manager', manager.id, (p) => {
+          p.scopes.deals.read = 'own'
+          p.scopes.contacts.read = 'all'
+        }),
+      }
+      const withForeign = await contact()
+      const withOwn = await contact()
+      await registration(await deal({ contact: withForeign, owner: admin.id }), withForeign, {
+        utmSource: 'facebook',
+      })
+      await registration(await deal({ contact: withOwn, owner: manager.id }), withOwn, {
+        utmSource: 'facebook',
+      })
+      const both = [withForeign, withOwn]
+      const empty = one('deal.registration.utmSource', 'empty')
+      // Сделка вне охвата — как её нет: её регистрация не отвечает ни одним оператором.
+      expect(await matching('contacts', both, empty, ownDeals)).toEqual([withForeign])
+      expect(
+        await matching(
+          'contacts',
+          both,
+          one('deal.registration.utmSource', 'eq', 'facebook'),
+          ownDeals,
+        ),
+      ).toEqual([withOwn])
+      expect(await matching('contacts', both, empty)).toEqual([])
+    })
+
+    it('регистрации проекта B не влияют на фильтр в A', async () => {
+      const pipelineB = await pipelineOf(projectB, 'reg34')
+      const stageB = await stageOf(projectB, pipelineB, 'Етап Б', 1)
+      const contactA = await contact()
+      await deal({ contact: contactA })
+      const contactB = await contact({ projectId: projectB })
+      const dealB = await deal({
+        contact: contactB,
+        projectId: projectB,
+        pipeline: pipelineB,
+        stage: stageB,
+      })
+      await registration(
+        dealB,
+        contactB,
+        { utmSource: 'facebook' },
+        { id: projectB, pipeline: pipelineB },
+      )
+      const pair = [contactA, contactB]
+      const byUtm = one('deal.registration.utmSource', 'eq', 'facebook')
+      expect(await matching('contacts', pair, byUtm)).toEqual([])
+      expect(await matching('contacts', pair, one('deal.registration.utmSource', 'empty'))).toEqual(
+        [contactA],
+      )
+      expect(await matching('contacts', pair, byUtm, undefined, projectB)).toEqual([contactB])
     })
   })
 

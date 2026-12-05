@@ -1,7 +1,12 @@
-import type { FieldDefinitionSummary, FieldEntity, FieldType } from '@alpi/shared'
+import {
+  type FieldDefinitionSummary,
+  type FieldEntity,
+  type FieldType,
+  fullPermissions,
+} from '@alpi/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, it } from 'vitest'
 import { fakeFilter } from '../../../components/filter-menu/fake-filter-menu-api.ts'
@@ -248,5 +253,143 @@ describe('поля на карточке канбана', () => {
       .parentElement as HTMLElement
     expect(within(second).queryByText('Поле city')).toBeNull()
     expect(within(second).getByText('Ні')).toBeTruthy()
+  })
+})
+
+describe('поля связанных записей в условиях (crm-filters/34)', () => {
+  /** Подписи полей группы `group` в выборе «Поле» последней строки условия. */
+  function groupOptions(panel: HTMLElement, group: string): string[] {
+    const select = within(panel).getAllByLabelText('Поле').at(-1) as HTMLSelectElement
+    const found = [...select.querySelectorAll('optgroup')].find((g) => g.label === group)
+    return [...(found?.querySelectorAll('option') ?? [])].map((o) => o.textContent ?? '')
+  }
+
+  function addCondition(panel: HTMLElement) {
+    fireEvent.click(
+      within(panel).getAllByRole('button', { name: 'Додати умову' })[0] as HTMLElement,
+    )
+  }
+
+  it('контакты: в «Угода» — пользовательские поля сделки и «Угода: Реєстрація: …»; условие сохраняется с ключом deal.custom.<id> и снова открывается с подписью поля', async () => {
+    const channel = fakeField('channel', 'text', { nameUk: 'Канал угоди' }, 'deal')
+    const age = fakeField('age', 'number', { nameUk: 'Вік' }, 'contact')
+    const size = fakeField('size', 'number', { nameUk: 'Розмір' }, 'organization')
+    const api = fakeListsApi()
+    api.customFields = [channel, age, size]
+    await renderAt('/contacts', api)
+    const panel = await openEditor()
+    addCondition(panel)
+    await waitFor(() => expect(groupOptions(panel, 'Угода')).toContain('Угода: Канал угоди'))
+    expect(groupOptions(panel, 'Угода')).toEqual(
+      expect.arrayContaining([
+        'Угода: Етап',
+        'Угода: Реєстрація: Дата реєстрації',
+        'Угода: Реєстрація: UTM source',
+        'Угода: Реєстрація: Сторінка',
+      ]),
+    )
+    expect(groupOptions(panel, 'Організація')).toContain('Організація: Розмір')
+    // Свои поля — по-прежнему в «Додаткові поля», поля связанных записей там не повторяются.
+    expect(groupOptions(panel, 'Додаткові поля')).toEqual(['Вік'])
+
+    fireEvent.change(within(panel).getByLabelText('Поле'), {
+      target: { value: `deal.custom.${channel.id}` },
+    })
+    expect(
+      within(within(panel).getByLabelText('Умова'))
+        .getAllByRole('option')
+        .map((o) => o.textContent),
+    ).toContain('містить')
+    fireEvent.change(within(panel).getByLabelText('Значення'), { target: { value: 'партнер' } })
+    addCondition(panel)
+    fireEvent.change(within(panel).getAllByLabelText('Поле').at(-1) as HTMLElement, {
+      target: { value: 'deal.registration.utmSource' },
+    })
+    fireEvent.change(within(panel).getAllByLabelText('Значення').at(-1) as HTMLElement, {
+      target: { value: 'facebook' },
+    })
+    fireEvent.click(within(panel).getByRole('button', { name: 'Зберегти' }))
+    const form = within(panel).getByRole('form', { name: 'Зберегти фільтр' })
+    fireEvent.change(within(form).getByLabelText('Назва'), { target: { value: 'Партнери' } })
+    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
+
+    expect(await screen.findByRole('button', { name: 'Фільтр: Партнери' })).toBeTruthy()
+    const created = api.menu.saved.find((f) => f.name === 'Партнери')
+    expect(created?.conditions).toEqual({
+      and: [
+        { field: `deal.custom.${channel.id}`, op: 'eq', value: 'партнер' },
+        { field: 'deal.registration.utmSource', op: 'eq', value: 'facebook' },
+      ],
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Фільтр: Партнери' }))
+    const popup = await screen.findByRole('dialog', { name: 'Фільтр' })
+    fireEvent.click(within(popup).getByRole('tab', { name: 'Фільтри' }))
+    fireEvent.click(await within(popup).findByRole('menuitem', { name: 'Змінити «Партнери»' }))
+    const again = await screen.findByRole('dialog', { name: 'Партнери' })
+    const selected = within(again)
+      .getAllByLabelText('Поле')
+      .map((s) => (s as HTMLSelectElement).selectedOptions[0]?.textContent)
+    expect(selected).toEqual(['Угода: Канал угоди', 'Угода: Реєстрація: UTM source'])
+  }, 15_000)
+
+  it('сделки: пользовательские поля контакта и организации — в «Контакт» и «Організація»', async () => {
+    const { api } = listWithFields()
+    const age = fakeField('age', 'number', { nameUk: 'Вік' }, 'contact')
+    const size = fakeField('size_org', 'number', { nameUk: 'Розмір' }, 'organization')
+    api.customFields.push(age, size)
+    await renderAt('/deals/list', api)
+    const panel = await openEditor()
+    addCondition(panel)
+    await waitFor(() => expect(groupOptions(panel, 'Контакт')).toContain('Контакт: Вік'))
+    expect(groupOptions(panel, 'Організація')).toContain('Організація: Розмір')
+    expect(groupOptions(panel, 'Додаткові поля')).toEqual(['Поле score', 'Поле size'])
+    fireEvent.change(within(panel).getByLabelText('Поле'), {
+      target: { value: `contact.custom.${age.id}` },
+    })
+    fireEvent.change(within(panel).getByLabelText('Умова'), { target: { value: 'gt' } })
+    fireEvent.change(within(panel).getByLabelText('Значення'), { target: { value: '30' } })
+    fireEvent.click(within(panel).getByRole('button', { name: 'Застосувати' }))
+    await waitFor(() =>
+      expect(api.calls.at(-1)?.value).toMatchObject({
+        filter: { and: [{ field: `contact.custom.${age.id}`, op: 'gt', value: 30 }] },
+      }),
+    )
+  })
+
+  it('поле сделки, скрытое от роли, и поля сделки без права смотреть сделки не предлагаются', async () => {
+    const secretGroup = '00000000-0000-4000-9700-000000008888'
+    const open = fakeField('open_channel', 'text', { nameUk: 'Відкрите поле' }, 'deal')
+    const secret = fakeField(
+      'secret_channel',
+      'text',
+      { nameUk: 'Таємне поле', groupId: secretGroup },
+      'deal',
+    )
+    const permissions = fullPermissions()
+    permissions.fieldGroups[secretGroup] = 'hidden'
+    const api = fakeListsApi({}, permissions)
+    api.customFields = [open, secret]
+    await renderAt('/contacts', api)
+    const panel = await openEditor()
+    addCondition(panel)
+    await waitFor(() => expect(groupOptions(panel, 'Угода')).toContain('Угода: Відкрите поле'))
+    expect(groupOptions(panel, 'Угода')).not.toContain('Угода: Таємне поле')
+    cleanup()
+
+    const noDeals = fullPermissions()
+    noDeals.actions.deals = []
+    const blind = fakeListsApi({}, noDeals)
+    const size = fakeField('size_blind', 'number', { nameUk: 'Розмір' }, 'organization')
+    blind.customFields = [open, size]
+    await renderAt('/contacts', blind)
+    const second = await openEditor()
+    addCondition(second)
+    // Поля организации пришли тем же запросом — значит, отказ по сделкам уже получен.
+    await waitFor(() =>
+      expect(groupOptions(second, 'Організація')).toContain('Організація: Розмір'),
+    )
+    expect(groupOptions(second, 'Угода')).toContain('Угода: Етап')
+    expect(groupOptions(second, 'Угода')).not.toContain('Угода: Відкрите поле')
   })
 })
