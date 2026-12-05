@@ -114,8 +114,10 @@ function conditionMatches(task: Task, node: FilterNode, context: Context): boole
 }
 
 function matches(task: Task, query: TasksScreenQuery, today: string, context: Context): boolean {
-  // `done` — как его шлёт настоящий клиент (screenQueryParams): нет параметра — без умолчания.
-  const done = screenQueryParams(query).get('done')
+  // `done` — как его шлёт настоящий клиент (screenQueryParams); нет параметра — умолчание API
+  // (apps/api/src/tasks/list.ts): без `filter_id` — только открытые, с ним — без умолчания.
+  const done =
+    screenQueryParams(query).get('done') ?? (query.filterId === undefined ? 'false' : 'all')
   if (done === 'false' && task.doneAt !== null) return false
   if (done === 'true' && task.doneAt === null) return false
   if (query.owners && query.owners.length > 0 && !query.owners.includes(task.ownerId)) {

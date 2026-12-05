@@ -127,6 +127,7 @@
     "ownerSome": "Відповідальний: {{names}}",
     "ownerLegend": "Відповідальні",
     "withDone": "Показати виконані",
+    "doneByFilter": "Виконання задає фільтр",
     "columns": {
       "button": "Колонки",
       "title": "Колонки",
