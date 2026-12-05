@@ -1,7 +1,8 @@
 # «Заповніть»: пустые важные поля сделки, контакта и организации с правкой на месте
 
 Type: task
-Status: open
+Status: claimed 2026-12-05T18:54Z
+Branch: crm-pipedrive-look/29
 Blocked by: 28
 Source: решение владельца 2026-12-04 (пункт 2 — «левая колонка сделки»); .scratch/crm-pipedrive-look/spec.md («Карточка сделки»); docs/research/pipedrive-parity.md (строка 8.2); экран Pipedrive — docs/research/pipedrive-screens.md (§3.3 «Заполните»)
 
