@@ -254,7 +254,9 @@ function optionalType(c: Ctx): Result<SavedFilterType> {
 
 /**
  * `/v1/filter-favorites`: «Обране» пользователя сессии — `GET /?type=` (фильтры, люди, команды
- * по порядку), `PUT|DELETE /users/:userId`, `PUT|DELETE /teams/:teamId`.
+ * по порядку и отметка «Усі»), `PUT|DELETE /users/:userId`, `PUT|DELETE /teams/:teamId`,
+ * `PUT|DELETE /all` — «Усі» во «Власники» (тикет crm-filters/40): одна на пользователя в
+ * проекте, без цели; от `type` не зависит, как и человек.
  */
 export function filterFavoritesRoutes() {
   const app = new OpenAPIHono<PermissionsEnv>()
@@ -303,6 +305,12 @@ export function filterFavoritesRoutes() {
         .orderBy('f.sort')
         .orderBy('f.created_at')
         .execute()
+      const all = await db
+        .selectFrom('filter_favorite')
+        .select('id')
+        .where('user_id', '=', userId)
+        .where('kind', '=', 'all')
+        .executeTakeFirst()
       return c.json<FilterFavoritesResponse>({
         filters,
         // Человек вне «Власники» (охват сузился, участие отключено) не отдаётся.
@@ -311,7 +319,38 @@ export function filterFavoritesRoutes() {
           return id === null || name === undefined ? [] : [{ id, name }]
         }),
         teams,
+        all: all !== undefined,
       })
+    }),
+  )
+  app.put(
+    '/all',
+    handle(async (req, c) => {
+      const userId = userOf(req)
+      await c
+        .get('db')
+        .insertInto('filter_favorite')
+        .values({
+          project_id: c.get('projectId'),
+          user_id: userId,
+          kind: 'all',
+          sort: nextSort('filter_favorite', userId),
+        })
+        .onConflict((oc) => oc.constraint('filter_favorite_target_once').doNothing())
+        .execute()
+      return c.body(null, 204)
+    }),
+  )
+  app.delete(
+    '/all',
+    handle(async (req, c) => {
+      await c
+        .get('db')
+        .deleteFrom('filter_favorite')
+        .where('user_id', '=', userOf(req))
+        .where('kind', '=', 'all')
+        .execute()
+      return c.body(null, 204)
     }),
   )
   app.put(

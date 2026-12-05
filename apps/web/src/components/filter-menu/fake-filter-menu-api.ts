@@ -153,7 +153,8 @@ export interface FakeFilterMenuApi extends FilterMenuApi {
   failNext(code: string): void
 }
 
-const sameRef = (a: FavoriteRef, b: FavoriteRef) => a.kind === b.kind && a.id === b.id
+const refKey = (ref: FavoriteRef) => (ref.kind === 'all' ? 'all' : `${ref.kind}:${ref.id}`)
+const sameRef = (a: FavoriteRef, b: FavoriteRef) => refKey(a) === refKey(b)
 
 export function fakeFilterMenuApi(
   filters: SavedFilterResponse[] = [],
@@ -229,13 +230,16 @@ export function fakeFilterMenuApi(
         const found = ref.kind === 'team' ? owners.teams.find((t) => t.id === ref.id) : undefined
         return found ? [found] : []
       }),
+      all: favoriteRefs.some((ref) => ref.kind === 'all'),
     }),
     pins: async (_projectId, type) => pinned(type),
     setFavorite: async (_projectId, target, favorite, type) => {
       const path =
-        target.kind === 'filter'
-          ? `/filters/${target.id}/favorite`
-          : `/filter-favorites/${target.kind}s/${target.id}`
+        target.kind === 'all'
+          ? '/filter-favorites/all'
+          : target.kind === 'filter'
+            ? `/filters/${target.id}/favorite`
+            : `/filter-favorites/${target.kind}s/${target.id}`
       const tasks = target.kind === 'user' && type === 'tasks' ? '?type=tasks' : ''
       record(favorite ? 'PUT' : 'DELETE', `${path}${tasks}`)
       const index = favoriteRefs.findIndex((ref) => sameRef(ref, target))

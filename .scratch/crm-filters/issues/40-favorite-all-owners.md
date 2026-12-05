@@ -1,8 +1,7 @@
 # Звёздочка у «Усі» во «Власники»
 
 Type: task
-Status: open
-PR:
+Status: claimed 2026-12-05T22:43Z
 Branch: crm-filters/40
 Risk: —
 Blocked by: None — can start immediately

@@ -18,11 +18,12 @@ import type { SearchResults } from '../search-bar/search-api.ts'
 // старом фильтре), причины проигрыша, поиск записи по названию и название записи по id. Снаружи всё —
 // `/api/v1/...` в контексте проекта; отказ — FilterMenuApiError с кодом RFC 9457.
 
-/** Строка «Обране»: фильтр, человек из «Власники» или команда. */
+/** Строка «Обране»: фильтр, человек из «Власники», команда или «Усі» (тикет crm-filters/40). */
 export type FavoriteRef =
   | { kind: 'filter'; id: string }
   | { kind: 'user'; id: string }
   | { kind: 'team'; id: string }
+  | { kind: 'all' }
 
 /** Люди и команды вкладки «Власники»; источник — у того, кто показывает меню. */
 export interface OwnerDirectory {
@@ -128,10 +129,18 @@ export interface FilterMenuApi {
   recordLabel(projectId: string, kind: RecordKind, id: string): Promise<string | null>
 }
 
-const FAVORITE_PATH: Record<FavoriteRef['kind'], (id: string) => string> = {
-  filter: (id) => `/filters/${id}/favorite`,
-  user: (id) => `/filter-favorites/users/${id}`,
-  team: (id) => `/filter-favorites/teams/${id}`,
+/** Путь звёздочки строки «Обране». */
+function favoritePath(target: FavoriteRef): string {
+  switch (target.kind) {
+    case 'filter':
+      return `/filters/${target.id}/favorite`
+    case 'user':
+      return `/filter-favorites/users/${target.id}`
+    case 'team':
+      return `/filter-favorites/teams/${target.id}`
+    case 'all':
+      return '/filter-favorites/all'
+  }
 }
 
 const directoryItem = ({ id, name }: DirectoryItem): DirectoryItem => ({ id, name })
@@ -173,7 +182,7 @@ export function createFilterMenuApi(
     favorites: (projectId, type) => json(projectId, 'GET', `/filter-favorites${query(type)}`),
     pins: (projectId, type) => json(projectId, 'GET', `/filter-pins${query(type)}`),
     setFavorite: async (projectId, target, favorite, type) => {
-      const path = FAVORITE_PATH[target.kind](target.id)
+      const path = favoritePath(target)
       await request(
         projectId,
         favorite ? 'PUT' : 'DELETE',
