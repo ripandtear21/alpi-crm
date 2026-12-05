@@ -275,9 +275,14 @@ describe('«Обране» и закреплённые фильтры', () => {
         expect(res.status, method).toBe(403)
         expect(await problemOf(res)).toEqual({ code: 'API_KEY_NOT_ALLOWED' })
       }
-      expect((await favorites(manager)).all).toBe(true)
+      const before = await favorites(manager)
+      expect(before.all).toBe(true)
 
       expect((await call(manager, 'DELETE', '/v1/filter-favorites/all')).status).toBe(204)
+      // Снятие «Усі» не трогает остальное «Обране».
+      const after = await favorites(manager)
+      expect(after.users).toEqual(before.users)
+      expect(after.users).not.toEqual([])
       // Повторное снятие — тоже 204.
       expect((await call(manager, 'DELETE', '/v1/filter-favorites/all')).status).toBe(204)
       expect((await favorites(manager)).all).toBe(false)
