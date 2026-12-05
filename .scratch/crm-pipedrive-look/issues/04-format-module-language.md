@@ -24,9 +24,13 @@ Source: решение владельца 2026-12-04 (пункт 3); .scratch/cr
 ## Done when
 
 - [ ] Тесты модуля: каждая функция для `dmy`/`us` × `24h`/`12h` × `uk`/`ru`, суммы целые и дробные, три валюты, полночь и полдень в 12-часовом формате; календарные форматы — день недели, месяц словом, «месяц год», длинная дата и диапазон через границу месяца и года.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/format/format.test.ts` exit 0 · mac - · 7f5843f2b82d3c6784d03845edffee61b131dd72
 - [ ] Список соответствия «вызов в экране → функция модуля» в «Результате»: ни один из существующих вызовов не остаётся без функции.
+  - evidence: commit pass · crm-pipedrive-look/04: модуль формата дат и денег, личные настройки в каркасе, язык с сервера · - - · 7f5843f2b82d3c6784d03845edffee61b131dd72
 - [ ] Тест: язык из настроек сервера главнее `localStorage`; смена языка уходит `PUT` и переживает перезагрузку в новом браузерном контексте.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/format/format-provider.test.tsx` exit 0 · mac - · 7f5843f2b82d3c6784d03845edffee61b131dd72
 - [ ] Тест: до ответа сервера — значения по умолчанию, после ответа — настройки пользователя без перезагрузки.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/format/format-provider.test.tsx` exit 0 · mac - · 7f5843f2b82d3c6784d03845edffee61b131dd72
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
 ## Результат
