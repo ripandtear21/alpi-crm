@@ -32,12 +32,13 @@ Source: решение владельца 2026-12-04 (пункт 2 — «окн�
 ## Done when
 
 - [ ] Тест API: проиграть с причиной из справочника и комментарием; со свободной причиной; оба сразу и ни одного — 422; открыть заново — поля пусты.
-  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/deals.test.ts` exit 0 · mac - · 327eac25fa1ec3e533523fe3a240bab06c2d66e8
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/deals.test.ts` exit 0 · mac - · 1896600abbb5e48a3893e27ade4c4cb42c2c6531
 - [ ] Тест журнала: причина и комментарий в истории сделки.
-  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/deals.test.ts` exit 0 · mac - · 327eac25fa1ec3e533523fe3a240bab06c2d66e8
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/deals.test.ts` exit 0 · mac - · 1896600abbb5e48a3893e27ade4c4cb42c2c6531
 - [ ] Тест: ключ API с правом проигрывает со свободной причиной; без права — 403.
-  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/api-key.test.ts` exit 0 · mac - · 327eac25fa1ec3e533523fe3a240bab06c2d66e8
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/api-key.test.ts` exit 0 · mac - · 1896600abbb5e48a3893e27ade4c4cb42c2c6531
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47570257696 · ci - · b3f17af
 
 ## Результат
 
