@@ -9,6 +9,7 @@ import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, it } from 'vitest'
+import { customFieldOf } from '../../../components/filter-menu/condition-row.tsx'
 import { fakeFilter } from '../../../components/filter-menu/fake-filter-menu-api.ts'
 import { fakeProjectsApi } from '../../../components/project-switcher/fake-projects-api.ts'
 import { createI18n } from '../../../i18n/index.ts'
@@ -332,6 +333,18 @@ describe('поля связанных записей в условиях (crm-fi
       .map((s) => (s as HTMLSelectElement).selectedOptions[0]?.textContent)
     expect(selected).toEqual(['Угода: Канал угоди', 'Угода: Реєстрація: UTM source'])
   }, 15_000)
+
+  it('поле связанной записи — только по ключу с её префиксом, своё — только без префикса', () => {
+    const channel = { ...fakeField('channel', 'text', {}, 'deal'), via: 'deal' as const }
+    const age = fakeField('age', 'number', {}, 'contact')
+    const fields = [channel, age]
+    expect(customFieldOf(`deal.custom.${channel.id}`, fields)?.field).toBe(channel)
+    expect(customFieldOf('deal.custom.channel', fields)?.field).toBe(channel)
+    expect(customFieldOf(`custom.${age.id}`, fields)?.field).toBe(age)
+    expect(customFieldOf(`custom.${channel.id}`, fields)).toBeNull()
+    expect(customFieldOf(`organization.custom.${channel.id}`, fields)).toBeNull()
+    expect(customFieldOf(`deal.custom.${age.id}`, fields)).toBeNull()
+  })
 
   it('сделки: пользовательские поля контакта и организации — в «Контакт» и «Організація»', async () => {
     const { api } = listWithFields()
