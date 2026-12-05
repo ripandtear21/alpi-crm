@@ -65,7 +65,7 @@ interface FormError {
 const NEW_ORGANIZATION = 'new-organization'
 
 /** Текст отказа API по контакту; `contactId` — ссылка на существующий контакт. */
-function useContactError() {
+export function useContactError() {
   const { t } = useTranslation('contact-card')
   const missingText = useMissingFieldsText()
   return (failure: unknown): FormError => {

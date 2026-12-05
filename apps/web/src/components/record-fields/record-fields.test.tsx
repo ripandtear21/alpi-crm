@@ -81,17 +81,15 @@ function setup({
     inputs.push(structuredClone(input))
     return update(projectId, id, input)
   }
+  // Своё поле заполнено: после тикета 28 пустые поля по умолчанию скрыты («Тільки заповнені»).
+  for (const contact of api.contacts) Object.assign(contact, { custom: { hobby: 'Футбол' } })
   const fields: FakeCustomFieldsApi = fakeCustomFieldsApi({
     groups: [GROUP],
     fields: [HOBBY],
-    record: (_entity, id) => {
-      const found = api.contacts.find((item) => item.id === id) as
-        | (ContactRecord & { custom?: Record<string, unknown> })
-        | undefined
-      if (!found) return undefined
-      found.custom ??= {}
-      return found as ContactRecord & { custom: Record<string, unknown> }
-    },
+    record: (_entity, id) =>
+      api.contacts.find((item) => item.id === id) as
+        | (ContactRecord & { custom: Record<string, unknown> })
+        | undefined,
   })
   const initial = api.contacts[0]
   if (!initial) throw new Error('нужен хотя бы один контакт')
@@ -99,7 +97,10 @@ function setup({
   const rootRoute = createRootRoute({
     component: () => (
       <CurrentProjectProvider projects={[PROJECT_ALPI]} code="alpi" queryClient={queryClient}>
-        <Harness api={api} initial={initial} permissions={permissions} mode={mode} />
+        {/* Как на экране: поля внутри ориентира страницы (правило axe «region»). */}
+        <main>
+          <Harness api={api} initial={initial} permissions={permissions} mode={mode} />
+        </main>
       </CurrentProjectProvider>
     ),
   })
@@ -269,6 +270,7 @@ describe('поля контакта: правка на месте', () => {
     const { fields, user } = setup()
     await user.click(await pencil('Хобі'))
     const form = await screen.findByRole('form', { name: 'Хобі' })
+    await user.clear(within(form).getByLabelText('Хобі'))
     await user.type(within(form).getByLabelText('Хобі'), 'Шахи{Enter}')
 
     await waitFor(() =>
@@ -296,9 +298,11 @@ describe('поля контакта: Escape отменяет', () => {
     const { fields, user } = setup()
     await user.click(await pencil('Хобі'))
     const form = await screen.findByRole('form', { name: 'Хобі' })
+    await user.clear(within(form).getByLabelText('Хобі'))
     await user.type(within(form).getByLabelText('Хобі'), 'Шахи{Escape}')
 
     await waitFor(() => expect(screen.queryByRole('form', { name: 'Хобі' })).toBeNull())
+    expect((await pencil('Хобі')).textContent).toBe('Футбол')
     expect(fields.saves).toEqual([])
   })
 
@@ -326,6 +330,7 @@ describe('поля контакта: права и режим', () => {
     expect(await screen.findByRole('link', { name: 'iryna@example.test' })).toBeTruthy()
     expect(await screen.findByText('Ірина')).toBeTruthy()
     expect(await screen.findByText('Хобі')).toBeTruthy()
+    expect(screen.getByText('Футбол')).toBeTruthy()
     expect(screen.queryAllByRole('button', { name: /^Змінити/ })).toEqual([])
   })
 
