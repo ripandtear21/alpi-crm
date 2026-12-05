@@ -48,6 +48,7 @@ import { organizationListRoutes } from './organizations/list.ts'
 import { organizationsRoutes } from './organizations/organizations.ts'
 import { pipelinesRoutes } from './pipelines/pipelines.ts'
 import { OPEN_STAGE_DEALS, type StageDealsChecker } from './pipelines/stage-deals.ts'
+import { preferencesRoutes } from './preferences/routes.ts'
 import { productsRoutes } from './products/products.ts'
 import { currentProjectRoutes, projectsRoutes } from './projects/projects.ts'
 import { registrationsRoutes } from './registrations/registrations.ts'
@@ -301,6 +302,9 @@ export function createApp({
           role: user.role ?? null,
         })
       })
+      // Личные настройки (тикет crm-pipedrive-look/03): язык, формат дат и времени — за
+      // пользователем, вне контекста проекта; только сессией.
+      .route('/me/preferences', preferencesRoutes(db))
       .route('/projects', projectsRoutes(db))
       .route('/system-audit', systemAuditRoutes(db))
       .use('*', projectContext(db))

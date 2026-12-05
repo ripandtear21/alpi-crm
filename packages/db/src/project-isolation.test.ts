@@ -66,6 +66,7 @@ const migrationNames = [
   '0044_starter_filters',
   '0045_view_settings',
   '0046_saved_filter_columns',
+  '0047_user_preferences',
 ]
 
 /**
@@ -197,6 +198,8 @@ const tablesOfMigration = [
   'deal_stage_entry',
   // 0045_view_settings
   'view_setting',
+  // 0047_user_preferences
+  'user_preference',
 ]
 
 describe('схема и изоляция проектов', () => {
@@ -410,14 +413,16 @@ describe('схема и изоляция проектов', () => {
           removed.push((await note({ author_api_key_id: apiKeyId })).id)
         }
 
-        // Откат до 0021: сначала 0046–0024 (столбцы фильтров, настройки вида, стартовые фильтры, история этапов,
-        // встроенные фильтры, индекс задач сделки, «Час оновлення», модель фильтров,
+        // Откат до 0021: сначала 0047–0024 (личные настройки, столбцы фильтров, настройки вида,
+        // стартовые фильтры, история этапов, встроенные фильтры, индекс задач сделки,
+        // «Час оновлення», модель фильтров,
         // уведомления, стартовые типы и задачи, курсы НБУ,
         // история и корзина заметок, просмотры, дубли, приём регистраций, слияния, источники,
         // доставка событий — данных в них нет), затем 0023.
         const down = await createMigrator(scratch).migrateTo('0021_webhook_events')
         expect(down.error).toBeUndefined()
         expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
+          ['0047_user_preferences', 'Down', 'Success'],
           ['0046_saved_filter_columns', 'Down', 'Success'],
           ['0045_view_settings', 'Down', 'Success'],
           ['0044_starter_filters', 'Down', 'Success'],
@@ -482,6 +487,7 @@ describe('схема и изоляция проектов', () => {
           ['0044_starter_filters', 'Success'],
           ['0045_view_settings', 'Success'],
           ['0046_saved_filter_columns', 'Success'],
+          ['0047_user_preferences', 'Success'],
         ])
       } finally {
         await scratch.destroy()
