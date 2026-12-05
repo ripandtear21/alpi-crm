@@ -152,6 +152,7 @@ const indexRoute = createRoute({
 - `pnpm vitest run apps/web/src/routes/auth/auth-pages.test.tsx apps/web/src/i18n/i18n.test.ts apps/web/src/layout/app-layout.test.tsx` — exit 0, 43 теста.
 - Пять мутантов (порядок, `exact` логотипа, признак узкой панели, право на «Дублі», переход стартового экрана) — каждый даёт exit 1 в `app-layout.test.tsx`.
 - `gate fast` — exit 0 (lint, typecheck).
+- Раунд 1 доработки (красный e2e в CI: помощник входа `signIn` в `e2e/support/app.ts` ждал старый адрес `/p/<код>/`): теперь он ждёт `/p/<код>/deals` с параметрами и заголовок «Угоди»; те же ожидания поправлены в `e2e/acceptance.spec.ts` и `e2e/fields-acceptance.spec.ts`. `pnpm exec playwright test --project desktop` — exit 0, 9 тестов.
 
 ## Проверить себя
 
