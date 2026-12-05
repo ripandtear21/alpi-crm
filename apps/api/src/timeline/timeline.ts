@@ -104,8 +104,22 @@ export interface TimelineOperation {
   undoOf: { id: string; action: string | null } | null
 }
 
-/** Страница выдачи `/api/v1` (packages/shared, Page). */
-export type TimelinePage = Page<TimelineItem>
+/**
+ * Числа по видам для чипов «Історії» (тикет crm-pipedrive-look/33): «Нотатки (N)», «Задачі (N)»,
+ * «Файли (N)». Считаются по всей записи, а не по странице и не по фильтру `type`: заметки и файлы
+ * не в корзине; задачи — выполненные, не в корзине и в охвате чтения задач роли.
+ */
+export interface TimelineCounts {
+  note: number
+  task: number
+  file: number
+}
+
+/**
+ * Страница выдачи `/api/v1` (packages/shared, Page). `counts` — только у первой страницы (без
+ * `cursor`): экран берёт числа чипов из того же ответа, без отдельного запроса.
+ */
+export type TimelinePage = Page<TimelineItem> & { counts?: TimelineCounts }
 
 interface TimelineRow {
   kind: TimelineKind

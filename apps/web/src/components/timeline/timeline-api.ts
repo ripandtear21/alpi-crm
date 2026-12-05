@@ -65,9 +65,21 @@ export interface TimelineTask {
   result: TaskResult | null
 }
 
+/**
+ * Числа чипов «Історії» (apps/api/src/timeline/timeline.ts, TimelineCounts; тикет
+ * crm-pipedrive-look/33): по всей записи, без корзины; задачи — выполненные в охвате чтения.
+ */
+export interface TimelineCounts {
+  note: number
+  task: number
+  file: number
+}
+
 export interface TimelinePage {
   items: TimelineItem[]
   nextCursor: string | null
+  /** Только у первой страницы — API отдаёт числа вместе с ней. */
+  counts?: TimelineCounts | undefined
 }
 
 export interface TimelineQuery {
