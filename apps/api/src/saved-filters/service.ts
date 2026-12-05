@@ -1,9 +1,11 @@
 import {
+  availableFilterColumns,
   type ConditionEntity,
   can,
   type FilterGroup,
   hasStandalone,
   parseFilter,
+  parseFilterColumns,
   type SavedFilterResponse,
   type SavedFiltersErrorCode,
   type SavedFilterType,
@@ -118,6 +120,24 @@ async function parseConditions(
 }
 
 /**
+ * Столбцы фильтра (тикет crm-filters/23): строка JSON для базы или null. Чужой или незнакомый
+ * ключ — 400 с путём `columns…`; пользовательское поле не из каталога автора запроса (другой
+ * сущности, в архиве, скрыто от роли) — 422 CUSTOM_FIELD_UNKNOWN, как у условий.
+ */
+async function parseColumns(
+  req: FilterRequest,
+  entity: SavedFilterType,
+  input: unknown,
+): Promise<Result<string | null>> {
+  const custom = input === null ? [] : await catalogOf(req, entity)
+  const parsed = parseFilterColumns(entity, input, custom)
+  if (parsed.ok) return ok(parsed.columns === null ? null : JSON.stringify(parsed.columns))
+  return parsed.unknownCustomField === undefined
+    ? invalid(parsed.path, parsed.message)
+    : refuse(422, 'CUSTOM_FIELD_UNKNOWN', { field: parsed.unknownCustomField })
+}
+
+/**
  * Команда фильтра с видимостью team: своя (по умолчанию) — с «общими фильтрами»; чужая — ещё и
  * с охватом сделок «все», и она должна быть в проекте. У ключа команды нет — 422 NO_TEAM.
  */
@@ -172,6 +192,8 @@ export interface CreateInput {
   visibility: SavedFilterVisibility
   teamId?: string
   conditions: unknown
+  /** Столбцы списка (тикет crm-filters/23): массив ключей или null. */
+  columns?: unknown
 }
 
 /** Новый фильтр автора запроса (пользователь или ключ). */
@@ -183,6 +205,8 @@ export async function createFilter(
   if (!canViewList(req, entity)) return denied()
   const conditions = await parseConditions(req, entity, input.conditions)
   if (!conditions.ok) return conditions
+  const columns = await parseColumns(req, entity, input.columns ?? null)
+  if (!columns.ok) return columns
   const teamId = await placement(req, input.visibility, input.teamId)
   if (!teamId.ok) return teamId
   const row = (await req.c
@@ -197,6 +221,7 @@ export async function createFilter(
       owner_id: req.viewer.type === 'user' ? req.viewer.userId : null,
       api_key_id: req.viewer.type === 'api_key' ? req.viewer.apiKeyId : null,
       filter: JSON.stringify(conditions.value),
+      columns: columns.value,
     })
     .returning(SAVED_FILTER_COLUMNS)
     .executeTakeFirstOrThrow()) as SavedFilterRow
@@ -215,6 +240,8 @@ export interface PatchInput {
   visibility?: SavedFilterVisibility
   teamId?: string
   conditions?: unknown
+  /** Новые столбцы; null — снять. */
+  columns?: unknown
 }
 
 /** Видимый фильтр, который автор запроса вправе менять и удалять. */
@@ -237,6 +264,7 @@ export async function updateFilter(
   const set: {
     name?: string
     filter?: string
+    columns?: string | null
     visibility?: SavedFilterVisibility
     team_id?: string | null
     owner_id?: string
@@ -247,6 +275,13 @@ export async function updateFilter(
     const conditions = await parseConditions(req, entity, input.conditions)
     if (!conditions.ok) return conditions
     set.filter = JSON.stringify(conditions.value)
+  }
+  if (input.columns !== undefined) {
+    const columns = await parseColumns(req, entity, input.columns)
+    if (!columns.ok) return columns
+    if (columns.value !== (row.columns === null ? null : JSON.stringify(row.columns))) {
+      set.columns = columns.value
+    }
   }
   const visibility = input.visibility ?? row.visibility
   // У фильтра ключа команды нет, кто бы его ни менял (администратор-пользователь тоже):
@@ -306,6 +341,7 @@ export async function updateFilter(
         before,
         after,
         ...(set.filter === undefined ? {} : { conditionsChanged: true }),
+        ...(set.columns === undefined ? {} : { columnsChanged: true }),
       },
     })
   }
@@ -386,6 +422,7 @@ export async function filterResponses(
       apiKeyId: row.api_key_id,
       conditions,
       unavailableConditions: unavailable,
+      columns: availableFilterColumns(row.columns, custom),
       canEdit: canEditFilter(req.access, req.viewer, row),
       ...(marks === null
         ? {}

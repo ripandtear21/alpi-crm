@@ -81,7 +81,8 @@
     "deleteConfirm": "Видалити фільтр «{{name}}»? Відновити його не можна.",
     "deleteFailed": "Не вдалося видалити фільтр.",
     "cancel": "Скасувати",
-    "readOnly": "Цей фільтр змінювати не можна — збережіть його копію."
+    "readOnly": "Цей фільтр змінювати не можна — збережіть його копію.",
+    "preview": "Попередній перегляд"
   },
   "save": {
     "title": "Зберегти фільтр",
@@ -90,7 +91,8 @@
     "submit": "Зберегти",
     "cancel": "Скасувати",
     "nameRequired": "Вкажіть назву фільтра.",
-    "failed": "Не вдалося зберегти фільтр."
+    "failed": "Не вдалося зберегти фільтр.",
+    "columns": "Зберегти вибрані стовпці з фільтром"
   },
   "groups": {
     "deal": "Угода",
@@ -326,6 +328,28 @@
     "moments": {
       "now": "зараз",
       "rotting": "час неактивності"
+    }
+  },
+  "preview": {
+    "loading": "Завантаження…",
+    "failed": "Не вдалося показати перегляд: перевірте умови.",
+    "count": {
+      "deals_one": "{{count}} угода",
+      "deals_few": "{{count}} угоди",
+      "deals_many": "{{count}} угод",
+      "deals_other": "{{count}} угоди",
+      "contacts_one": "{{count}} людина",
+      "contacts_few": "{{count}} людини",
+      "contacts_many": "{{count}} людей",
+      "contacts_other": "{{count}} людини",
+      "organizations_one": "{{count}} організація",
+      "organizations_few": "{{count}} організації",
+      "organizations_many": "{{count}} організацій",
+      "organizations_other": "{{count}} організації",
+      "tasks_one": "{{count}} задача",
+      "tasks_few": "{{count}} задачі",
+      "tasks_many": "{{count}} задач",
+      "tasks_other": "{{count}} задачі"
     }
   }
 }

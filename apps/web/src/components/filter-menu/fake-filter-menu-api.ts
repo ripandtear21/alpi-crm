@@ -48,6 +48,7 @@ export function fakeFilter(
     apiKeyId: null,
     conditions: { and: [{ field: 'status', op: 'eq', value: 'open' }] },
     unavailableConditions: 0,
+    columns: null,
     canEdit: true,
     favorite: false,
     pinned: false,
@@ -178,6 +179,7 @@ export function fakeFilterMenuApi(
         visibility: input.visibility,
         teamId: input.visibility === 'team' ? (input.teamId ?? MENU_TEAM.id) : null,
         conditions: input.conditions,
+        columns: input.columns ?? null,
       })
       saved.push(created)
       return view(created)
@@ -189,6 +191,7 @@ export function fakeFilterMenuApi(
         ...(input.name === undefined ? {} : { name: input.name }),
         ...(input.visibility === undefined ? {} : { visibility: input.visibility }),
         ...(input.conditions === undefined ? {} : { conditions: input.conditions as FilterGroup }),
+        ...(input.columns === undefined ? {} : { columns: input.columns }),
       })
       return view(found)
     },

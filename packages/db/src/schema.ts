@@ -689,7 +689,7 @@ export type BuiltinFilterKeyColumn = 'open_without_tasks' | 'lost' | 'stale' | '
 
 /**
  * Сохранённый фильтр списка (migrations/0014_saved_filters.ts, 0039_saved_filter_model.ts,
- * 0044_starter_filters.ts): дерево условий формата packages/shared/src/filters. Видимость team —
+ * 0044_starter_filters.ts, 0046_saved_filter_columns.ts): дерево условий формата packages/shared/src/filters. Видимость team —
  * у фильтра есть team_id. Автор — не больше одного из owner_id (пользователь) и api_key_id (ключ
  * API); без автора — только стартовый фильтр (builtin_key), и он виден всему проекту (project).
  * У фильтра ключа нет видимости team. Автор меняется только у стартового фильтра без автора:
@@ -713,6 +713,11 @@ export interface SavedFilterTable {
   source_pipedrive_id: ColumnType<number | null, number | null | undefined, number | null>
   /** Читается объектом, пишется строкой JSON. */
   filter: ColumnType<Record<string, unknown>, string, string>
+  /**
+   * Столбцы списка, сохранённые с фильтром (migrations/0046_saved_filter_columns.ts): массив
+   * ключей от 1 до 50; null — фильтр столбцы не меняет. Читается массивом, пишется строкой JSON.
+   */
+  columns: ColumnType<string[] | null, string | null | undefined, string | null>
   created_at: Timestamp
   updated_at: Timestamp
   /** Кто изменил последним: пользователь или ключ API (не оба). */

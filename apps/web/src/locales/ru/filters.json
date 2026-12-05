@@ -81,7 +81,8 @@
     "deleteConfirm": "Удалить фильтр «{{name}}»? Восстановить его нельзя.",
     "deleteFailed": "Не удалось удалить фильтр.",
     "cancel": "Отмена",
-    "readOnly": "Этот фильтр менять нельзя — сохраните его копию."
+    "readOnly": "Этот фильтр менять нельзя — сохраните его копию.",
+    "preview": "Предварительный просмотр"
   },
   "save": {
     "title": "Сохранить фильтр",
@@ -90,7 +91,8 @@
     "submit": "Сохранить",
     "cancel": "Отмена",
     "nameRequired": "Укажите название фильтра.",
-    "failed": "Не удалось сохранить фильтр."
+    "failed": "Не удалось сохранить фильтр.",
+    "columns": "Сохранить выбранные столбцы с фильтром"
   },
   "groups": {
     "deal": "Сделка",
@@ -326,6 +328,28 @@
     "moments": {
       "now": "сейчас",
       "rotting": "время неактивности"
+    }
+  },
+  "preview": {
+    "loading": "Загрузка…",
+    "failed": "Не удалось показать просмотр: проверьте условия.",
+    "count": {
+      "deals_one": "{{count}} сделка",
+      "deals_few": "{{count}} сделки",
+      "deals_many": "{{count}} сделок",
+      "deals_other": "{{count}} сделки",
+      "contacts_one": "{{count}} человек",
+      "contacts_few": "{{count}} человека",
+      "contacts_many": "{{count}} человек",
+      "contacts_other": "{{count}} человека",
+      "organizations_one": "{{count}} организация",
+      "organizations_few": "{{count}} организации",
+      "organizations_many": "{{count}} организаций",
+      "organizations_other": "{{count}} организации",
+      "tasks_one": "{{count}} задача",
+      "tasks_few": "{{count}} задачи",
+      "tasks_many": "{{count}} задач",
+      "tasks_other": "{{count}} задачи"
     }
   }
 }

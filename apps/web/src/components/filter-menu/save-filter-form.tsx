@@ -2,6 +2,7 @@ import { SAVED_FILTER_NAME_MAX, type SavedFilterVisibility } from '@alpi/shared'
 import { type FormEvent, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '../../ui/button.tsx'
+import { Checkbox } from '../../ui/checkbox.tsx'
 import { Notice } from '../../ui/feedback.tsx'
 import { Field, Input, Select } from '../../ui/field.tsx'
 
@@ -13,20 +14,35 @@ export interface SaveFilterFormProps {
   initialVisibility?: SavedFilterVisibility
   /** Видимости, которые можно выбрать; «Тільки я» есть всегда. */
   visibilities: readonly SavedFilterVisibility[]
-  onSubmit: (input: { name: string; visibility: SavedFilterVisibility }) => Promise<void>
+  /**
+   * Галочка «Зберегти вибрані стовпці з фільтром» (тикет crm-filters/23): есть — показана, значение
+   * — как она стоит при открытии формы. Нет — галочки нет, `saveColumns` в ответе не бывает.
+   */
+  saveColumns?: boolean
+  onSubmit: (input: SaveFilterInput) => Promise<void>
   onCancel: () => void
+}
+
+/** Что ввели в форме «Зберегти». */
+export interface SaveFilterInput {
+  name: string
+  visibility: SavedFilterVisibility
+  /** Галочка столбцов — только если форма её показывала. */
+  saveColumns?: boolean
 }
 
 export function SaveFilterForm({
   initialName = '',
   initialVisibility = 'personal',
   visibilities,
+  saveColumns: initialSaveColumns,
   onSubmit,
   onCancel,
 }: SaveFilterFormProps) {
   const { t } = useTranslation('filters')
   const [name, setName] = useState(initialName)
   const [visibility, setVisibility] = useState<SavedFilterVisibility>(initialVisibility)
+  const [saveColumns, setSaveColumns] = useState(initialSaveColumns ?? false)
   const [error, setError] = useState<string | null>(null)
   const [failed, setFailed] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -46,7 +62,11 @@ export function SaveFilterForm({
     setFailed(false)
     setBusy(true)
     try {
-      await onSubmit({ name: trimmed, visibility })
+      await onSubmit({
+        name: trimmed,
+        visibility,
+        ...(initialSaveColumns === undefined ? {} : { saveColumns }),
+      })
     } catch {
       setFailed(true)
     } finally {
@@ -77,6 +97,13 @@ export function SaveFilterForm({
           ))}
         </Select>
       </Field>
+      {initialSaveColumns !== undefined && (
+        <Checkbox
+          label={t('save.columns')}
+          checked={saveColumns}
+          onChange={(event) => setSaveColumns(event.target.checked)}
+        />
+      )}
       {failed && <Notice kind="alert">{t('save.failed')}</Notice>}
       <div className="filter-save__actions">
         <Button type="submit" variant="primary" size="sm" disabled={busy}>

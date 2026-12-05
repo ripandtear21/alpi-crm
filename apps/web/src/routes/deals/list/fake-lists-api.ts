@@ -340,6 +340,7 @@ export function fakeListsApi(
       query: ListScope & {
         sort: string
         cursor?: string
+        limit?: number
       },
     ) {
       api.calls.push({ method: 'page', entity, value: query })
@@ -382,7 +383,7 @@ export function fakeListsApi(
           return direction === 'desc' ? -tie : tie
         })
       const start = query.cursor === undefined ? 0 : Number(query.cursor)
-      const next = start + api.pageSize
+      const next = start + (query.limit ?? api.pageSize)
       return {
         items: rows.slice(start, next) as unknown as ListRows[E][],
         nextCursor: next < rows.length ? String(next) : null,

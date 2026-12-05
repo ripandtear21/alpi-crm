@@ -9,7 +9,7 @@ import {
   type SavedFilterResponse,
   type SavedFilterVisibility,
 } from '@alpi/shared'
-import { useState } from 'react'
+import { type ReactNode, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   type ConditionDraft,
@@ -18,7 +18,10 @@ import {
   type FilterOptions,
   firstCondition,
 } from '../../../components/filter-menu/condition-row.tsx'
-import { SaveFilterForm } from '../../../components/filter-menu/save-filter-form.tsx'
+import {
+  SaveFilterForm,
+  type SaveFilterInput,
+} from '../../../components/filter-menu/save-filter-form.tsx'
 import { Button } from '../../../ui/button.tsx'
 import { SidePanel } from '../../../ui/dialog.tsx'
 import { Notice } from '../../../ui/feedback.tsx'
@@ -49,6 +52,25 @@ export interface SaveFilterRequest {
   name: string
   visibility: SavedFilterVisibility
   conditions: FilterGroup
+  /**
+   * Галочка «Зберегти вибрані стовпці з фільтром» (тикет crm-filters/23): текущие столбцы списка
+   * по порядку; null — снять столбцы с изменяемого фильтра. Нет — столбцы фильтра не меняются.
+   */
+  columns?: string[] | null
+}
+
+/**
+ * «Попередній перегляд» (тикет crm-filters/23): первые записи по условиям редактора и их число.
+ * Строку собирает список (название и 2–3 столбца) — редактор показывает её как есть.
+ */
+export interface FilterPreview {
+  /** Подписи столбцов строк. */
+  headers: string[]
+  /** Первые записи (до 10): ячейки — в порядке `headers`. */
+  rows: { id: string; cells: ReactNode[] }[]
+  count: number
+  /** Число — оценка базы (выше EXACT_COUNT_LIMIT): показывается с «≈». */
+  approximate: boolean
 }
 
 interface DraftCondition extends ConditionDraft {
@@ -122,6 +144,13 @@ export function conditionCount(filter: FilterGroup): number {
 /** Что сейчас под условиями: ничего, форма сохранения или подтверждение удаления. */
 type Step = { kind: 'edit' } | { kind: 'save'; id: string | null } | { kind: 'delete' }
 
+/** «Попередній перегляд»: нет, идёт запрос, ответ или отказ. */
+type PreviewState =
+  | { kind: 'none' }
+  | { kind: 'loading' }
+  | { kind: 'shown'; preview: FilterPreview }
+  | { kind: 'failed' }
+
 export function FilterEditor({
   entity,
   open,
@@ -135,6 +164,8 @@ export function FilterEditor({
   visibilities = ['personal'],
   onSave,
   onDelete,
+  columns,
+  preview,
 }: {
   entity: ConditionEntity
   open: boolean
@@ -160,17 +191,30 @@ export function FilterEditor({
   onSave?: (request: SaveFilterRequest) => Promise<void>
   /** «Видалити» открытого фильтра (окончательно). */
   onDelete?: (filter: SavedFilterResponse) => Promise<void>
+  /**
+   * Текущие столбцы списка за редактором по порядку: есть — в окне «Зберегти» галочка
+   * «Зберегти вибрані стовпці з фільтром». Нет (канбан) — галочки нет.
+   */
+  columns?: readonly string[]
+  /**
+   * Запрос «Попередній перегляд» по условиям редактора (без сохранения и без смены списка):
+   * есть — кнопка под условиями. Отказ — текст под кнопкой.
+   */
+  preview?: (filter: FilterGroup) => Promise<FilterPreview>
 }) {
   const { t } = useTranslation('filters')
   const [draft, setDraft] = useState<Draft>(() => toDraft(value))
   const [invalid, setInvalid] = useState(false)
   const [step, setStep] = useState<Step>({ kind: 'edit' })
   const [failed, setFailed] = useState<string | null>(null)
+  const [shown, setShown] = useState<PreviewState>({ kind: 'none' })
   const readOnly = saved !== null && !saved.canEdit
   const context = { entity, options, customFields, fieldLabels }
 
   function update(change: (draft: Draft) => Draft) {
     setInvalid(false)
+    // Условия изменились — прежний перегляд больше не про них.
+    setShown({ kind: 'none' })
     setDraft(change)
   }
 
@@ -222,12 +266,35 @@ export function FilterEditor({
     }
   }
 
-  async function save(input: { name: string; visibility: SavedFilterVisibility }) {
+  /**
+   * Столбцы запроса «Зберегти» по галочке: стоит — текущие столбцы списка; снята у изменяемого
+   * фильтра со столбцами — null (снять); иначе столбцы не отправляются.
+   */
+  function columnsOf(saveColumns: boolean | undefined, id: string | null) {
+    if (!columns || saveColumns === undefined) return {}
+    if (saveColumns) return { columns: [...columns] }
+    return id !== null && saved?.columns ? { columns: null } : {}
+  }
+
+  async function save({ saveColumns, ...input }: SaveFilterInput) {
     if (step.kind !== 'save' || !onSave) return
     const conditions = readOnly && saved ? saved.conditions : checked()
     if (!conditions) return
-    await onSave({ id: step.id, ...input, conditions })
+    await onSave({ id: step.id, ...input, conditions, ...columnsOf(saveColumns, step.id) })
     setStep({ kind: 'edit' })
+  }
+
+  /** «Попередній перегляд»: условия редактора (или открытого фильтра без права менять). */
+  async function showPreview() {
+    if (!preview) return
+    const conditions = readOnly && saved ? saved.conditions : checked()
+    if (!conditions) return
+    setShown({ kind: 'loading' })
+    try {
+      setShown({ kind: 'shown', preview: await preview(conditions) })
+    } catch {
+      setShown({ kind: 'failed' })
+    }
   }
 
   async function remove() {
@@ -394,6 +461,20 @@ export function FilterEditor({
             </Button>
           </div>
         )}
+        {preview && (
+          <div className="filter-editor__actions">
+            <Button
+              size="sm"
+              disabled={shown.kind === 'loading'}
+              onClick={() => void showPreview()}
+            >
+              {t('editor.preview')}
+            </Button>
+          </div>
+        )}
+        {shown.kind === 'loading' && <p role="status">{t('preview.loading')}</p>}
+        {shown.kind === 'failed' && <Notice kind="alert">{t('preview.failed')}</Notice>}
+        {shown.kind === 'shown' && <PreviewTable entity={entity} preview={shown.preview} />}
         {invalid && <Notice kind="alert">{t('editor.invalid')}</Notice>}
         {step.kind === 'save' && (
           <SaveFilterForm
@@ -402,6 +483,7 @@ export function FilterEditor({
               step.id !== null && saved ? saved.visibility : (visibilities[0] ?? 'personal')
             }
             visibilities={visibilities}
+            {...(columns ? { saveColumns: Boolean(saved?.columns) } : {})}
             onSubmit={save}
             onCancel={() => setStep({ kind: 'edit' })}
           />
@@ -425,5 +507,41 @@ export function FilterEditor({
         {failed && <Notice kind="alert">{failed}</Notice>}
       </div>
     </SidePanel>
+  )
+}
+
+/** Первые записи «Попередній перегляд» и их число по условиям редактора. */
+function PreviewTable({ entity, preview }: { entity: ConditionEntity; preview: FilterPreview }) {
+  const { t } = useTranslation('filters')
+  const count = t(`preview.count.${entity}`, { count: preview.count })
+  return (
+    <section className="filter-preview" aria-label={t('editor.preview')}>
+      <p>{preview.approximate ? `≈ ${count}` : count}</p>
+      {preview.rows.length > 0 && (
+        <div className="ui-table-wrap">
+          <table className="ui-table">
+            <thead>
+              <tr>
+                {preview.headers.map((header) => (
+                  <th key={header} scope="col">
+                    {header}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {preview.rows.map((row) => (
+                <tr key={row.id}>
+                  {row.cells.map((cell, index) => (
+                    // biome-ignore lint/suspicious/noArrayIndexKey: ячейки строки — по порядку заголовков
+                    <td key={index}>{cell}</td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
   )
 }

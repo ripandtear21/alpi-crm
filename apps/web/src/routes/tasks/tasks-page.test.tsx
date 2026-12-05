@@ -640,3 +640,99 @@ describe('экран «Задачі»: меню «Фільтр» (тикет crm
     await waitFor(async () => expect(await shownSubjects()).toHaveLength(7))
   })
 })
+
+describe('экран «Задачі»: столбцы фильтра и «Попередній перегляд» (тикет crm-filters/23)', () => {
+  /** Подписи столбцов таблицы задач по порядку (без столбца выбора строк). */
+  async function headers(): Promise<string[]> {
+    const table = await screen.findByRole('table', { name: 'Задачі' })
+    return within(table)
+      .getAllByRole('columnheader')
+      .filter((th) => !th.classList.contains('list-table__check'))
+      .map((th) => (th.textContent ?? '').replace(/[↑↓↕]/g, '').trim())
+  }
+
+  function filters() {
+    const withColumns = fakeFilter({
+      type: 'tasks',
+      name: 'Мої стовпці',
+      visibility: 'project',
+      conditions: { and: [] },
+      columns: ['owner', 'subject', 'priority'],
+    })
+    const without = fakeFilter({
+      type: 'tasks',
+      name: 'Без стовпців',
+      visibility: 'project',
+      conditions: { and: [] },
+    })
+    menuApi.saved.push(withColumns, without)
+  }
+
+  it('выбор фильтра со столбцами ставит их по порядку и запоминает; фильтр без столбцов их не меняет', async () => {
+    filters()
+    renderPage()
+    await shownSubjects()
+    expect(await headers()).toEqual([
+      'Виконано',
+      'Тема',
+      'Тип',
+      'Угода',
+      'Контакт',
+      'Дата і час',
+      'Відповідальний',
+    ])
+    await choose('Фільтри', 'Мої стовпці')
+    await waitFor(async () =>
+      expect(await headers()).toEqual(['Відповідальний', 'Тема', 'Важливість']),
+    )
+    expect(
+      JSON.parse(window.localStorage.getItem(`alpi.tasks.columns.${ids.me}`) ?? 'null'),
+    ).toEqual(['owner', 'subject', 'priority'])
+
+    await userEvent.click(screen.getByRole('button', { name: 'Колонки' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Колонки' })
+    await userEvent.click(within(dialog).getByRole('checkbox', { name: 'Важливість' }))
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Застосувати' }))
+    await waitFor(async () => expect(await headers()).not.toContain('Важливість'))
+    const changed = await headers()
+
+    await choose('Фільтри', 'Без стовпців')
+    await shownSubjects()
+    expect(await headers()).toEqual(changed)
+
+    await choose('Фільтри', 'Мої стовпці')
+    await waitFor(async () =>
+      expect(await headers()).toEqual(['Відповідальний', 'Тема', 'Важливість']),
+    )
+  })
+
+  it('«Зберегти» с галочкой — текущие столбцы; «Попередній перегляд» — задачи и число без смены списка', async () => {
+    renderPage()
+    const before = await shownSubjects()
+    await userEvent.click(await screen.findByRole('button', { name: /^Фільтр: / }))
+    await userEvent.click(await screen.findByRole('button', { name: '+ Новий фільтр' }))
+    const panel = await screen.findByRole('dialog', { name: 'Фільтр' })
+    await userEvent.click(within(panel).getByRole('button', { name: 'Попередній перегляд' }))
+    const region = await within(panel).findByRole('region', { name: 'Попередній перегляд' })
+    // Без условий — все задачи, которые видит роль, и выполненные тоже.
+    expect(await within(region).findByText(`${tasks.tasks.length} задач`)).toBeTruthy()
+    expect(within(region).getByText('Виконана сьогодні')).toBeTruthy()
+    expect(await shownSubjects()).toEqual(before)
+    expect(screen.getByRole('button', { name: 'Фільтр: Я' })).toBeTruthy()
+
+    await userEvent.click(within(panel).getByRole('button', { name: 'Зберегти' }))
+    const form = await within(panel).findByRole('form', { name: 'Зберегти фільтр' })
+    await userEvent.type(within(form).getByLabelText('Назва'), 'Задачі зі стовпцями')
+    await userEvent.click(
+      within(form).getByRole('checkbox', { name: 'Зберегти вибрані стовпці з фільтром' }),
+    )
+    await userEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
+    await waitFor(() =>
+      expect(menuApi.calls.find((call) => call.method === 'POST')?.body).toMatchObject({
+        type: 'tasks',
+        name: 'Задачі зі стовпцями',
+        columns: ['done', 'subject', 'type', 'deal', 'contact', 'start', 'owner'],
+      }),
+    )
+  })
+})

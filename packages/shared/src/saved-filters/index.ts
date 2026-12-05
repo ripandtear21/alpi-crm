@@ -1,6 +1,7 @@
 import type { FilterGroup, SavedFilterVisibility } from '../filters/index.ts'
 
 export * from './builtin.ts'
+export * from './columns.ts'
 
 // Модель сохранённых фильтров как в Pipedrive (эпик crm-filters, тикет 01; .scratch/crm-filters/
 // spec.md, «Модель данных»): автор — пользователь или ключ API, у стартового фильтра автора нет,
@@ -101,6 +102,11 @@ export interface SavedFilterResponse {
   conditions: FilterGroup
   /** Сколько условий не применяется: поле в архиве, удалено или скрыто от роли. */
   unavailableConditions: number
+  /**
+   * Столбцы списка, сохранённые с фильтром (тикет crm-filters/23), по порядку — без столбцов
+   * полей, недоступных тому, кто спрашивает; null — фильтр столбцы не меняет.
+   */
+  columns: string[] | null
   /** Может ли тот, кто спрашивает, изменить и удалить фильтр. */
   canEdit: boolean
   /** В «Обране» у пользователя сессии; у ключа API поля нет. */
@@ -124,6 +130,8 @@ export interface CreateSavedFilterInput {
   /** Только у видимости team; без него — команда того, кто сохраняет. */
   teamId?: string
   conditions: FilterGroup
+  /** Столбцы списка (parseFilterColumns); нет или null — фильтр столбцы не меняет. */
+  columns?: string[] | null
 }
 
 /** Тело `PATCH /v1/filters/:id`: меняются только переданные поля. */
@@ -132,6 +140,8 @@ export interface PatchSavedFilterInput {
   visibility?: SavedFilterVisibility
   teamId?: string
   conditions?: FilterGroup
+  /** Новые столбцы; null — снять столбцы с фильтра. */
+  columns?: string[] | null
 }
 
 /** Человек или команда в «Обране». */

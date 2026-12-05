@@ -1,4 +1,5 @@
 import {
+  SAVED_FILTER_COLUMNS_MAX,
   SAVED_FILTER_NAME_MAX,
   SAVED_FILTER_QUERY_MAX,
   SAVED_FILTER_TYPES,
@@ -51,6 +52,7 @@ const FILTER_EXAMPLE = {
   apiKeyId: EXAMPLE_IDS.apiKey,
   conditions: CONDITIONS_EXAMPLE,
   unavailableConditions: 0,
+  columns: ['title', 'stage', 'amount', 'owner'],
   canEdit: true,
   sourcePipedriveId: null,
   createdAt: '2026-12-03T09:00:00.000Z',
@@ -71,6 +73,20 @@ const ConditionsSchema = z.record(z.string(), z.unknown()).openapi('FilterCondit
     'Дерево условий: `{ "and": [...] }` или `{ "or": [...] }`, условие — `{ field, op, value }`. Тот же формат, что у параметра `filter` списков',
   example: CONDITIONS_EXAMPLE,
 })
+
+/**
+ * Столбцы списка, сохранённые с фильтром (тикет crm-filters/23): ключи столбцов списка сущности
+ * по порядку. Ключи проверяет parseFilterColumns (packages/shared/src/saved-filters/columns.ts).
+ */
+const ColumnsSchema = z
+  .array(z.string())
+  .min(1)
+  .max(SAVED_FILTER_COLUMNS_MAX)
+  .nullable()
+  .openapi({
+    description: `Набор и порядок столбцов списка, 1–${SAVED_FILTER_COLUMNS_MAX} ключей без повторов: у сделок, контактов и организаций — столбцы их списка и \`custom.<id|код>\` пользовательского поля этой сущности (в ответе — \`custom.<id>\`), у задач — столбцы экрана «Задачі». null — фильтр столбцы списка не меняет. Незнакомый ключ или столбец другой сущности — 400 INVALID_FILTER с \`path\` \`columns.<номер>\`; поле, которого роль не видит, или поле другой сущности — 422 CUSTOM_FIELD_UNKNOWN`,
+    example: ['title', 'stage', 'amount', 'owner'],
+  })
 
 const Name = z
   .string()
@@ -97,6 +113,10 @@ export const SavedFilterSchema = z
     unavailableConditions: z.number().int().openapi({
       description:
         'Сколько условий не применяется: поле в архиве, удалено или скрыто от роли (в `conditions` их нет)',
+    }),
+    columns: ColumnsSchema.openapi({
+      description:
+        'Столбцы списка, сохранённые с фильтром, по порядку — без столбцов полей, которых тот, кто спрашивает, не видит; null — фильтр столбцы не меняет',
     }),
     canEdit: z
       .boolean()
@@ -139,6 +159,7 @@ const CreateBodySchema = z.strictObject({
       'Только у видимости team; по умолчанию — своя команда. Чужая команда — с правом «общие фильтры» и охватом сделок «все»',
   }),
   conditions: ConditionsSchema,
+  columns: ColumnsSchema.optional(),
 })
 
 const PatchBodySchema = z.strictObject({
@@ -146,6 +167,9 @@ const PatchBodySchema = z.strictObject({
   visibility: Visibility.optional(),
   teamId: IdSchema.optional().openapi({ description: 'Только у видимости team' }),
   conditions: ConditionsSchema.optional(),
+  columns: ColumnsSchema.optional().openapi({
+    description: 'Новые столбцы фильтра; null — снять столбцы',
+  }),
 })
 
 const IdParams = pathParams({ id: EXAMPLE_IDS.filter })
@@ -187,12 +211,13 @@ export const createFilterRoute = keyRoute({
   tags: TAGS,
   summary: 'Сохранить фильтр',
   description:
-    'personal — каждый, кто видит список; team и project — с правом «общие фильтры» (project — ещё и с охватом сделок «все»). Ключ сохраняет personal (только для себя) и project; team — 422 NO_TEAM. Значение «я» в условиях ключа — 400. Условие по полю, которого роль не видит, — 422 CUSTOM_FIELD_UNKNOWN.',
+    'personal — каждый, кто видит список; team и project — с правом «общие фильтры» (project — ещё и с охватом сделок «все»). Ключ сохраняет personal (только для себя) и project; team — 422 NO_TEAM. Значение «я» в условиях ключа — 400. Условие или столбец по полю, которого роль не видит, — 422 CUSTOM_FIELD_UNKNOWN. `columns` — столбцы списка, которые выбор фильтра ставит в списке (прав не добавляет).',
   request: jsonBody(CreateBodySchema, {
     type: 'deals',
     name: FILTER_EXAMPLE.name,
     visibility: 'personal',
     conditions: CONDITIONS_EXAMPLE,
+    columns: FILTER_EXAMPLE.columns,
   }),
   responses: filterResponse(201, 'Фильтр сохранён'),
 })
