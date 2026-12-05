@@ -28,9 +28,13 @@ Source: решения владельца 2026-12-03 (запрос на эпик
 ## Done when
 
 - [ ] Тест экрана канбана: по умолчанию только открытые; «Показати закриті угоди» — в колонках и выигранные, и проигранные, повторное нажатие прячет их; быстрое условие «Статус = Програно» — только проигранные; выбор «Власники → Я» — только мои; счётчик равен сумме колонок.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/kanban-page.test.tsx apps/web/src/routes/deals/list/lists.test.tsx` exit 0 · mac - · 3614f6a3a7cced7c8091bf604baa1a43339d0cb3
 - [ ] Тест: закреплённый фильтр в строке над канбаном, нажатие выбирает его и пишет `filter_id` в адрес.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/kanban-page.test.tsx apps/web/src/routes/deals/list/lists.test.tsx` exit 0 · mac - · 3614f6a3a7cced7c8091bf604baa1a43339d0cb3
 - [ ] Тест сортировки: без выбора карточки в колонке по «Створено», новые сверху; «Сортувати за → Сума» и стрелка — по сумме в обе стороны; выбор сохраняется за пользователем (после перезагрузки и в новом браузерном контексте того же пользователя он тот же).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/kanban-page.test.tsx apps/web/src/routes/deals/list/lists.test.tsx` exit 0 · mac - · 3614f6a3a7cced7c8091bf604baa1a43339d0cb3
 - [ ] Тест: выигранную карточку нельзя перетащить в другую колонку.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/kanban-page.test.tsx apps/web/src/routes/deals/list/lists.test.tsx` exit 0 · mac - · 3614f6a3a7cced7c8091bf604baa1a43339d0cb3
 - [ ] Прогон Playwright: на канбане выбрать закреплённый фильтр и сортировку, открыть сделку, нажать «назад» — выбор на месте; вывод с кодом выхода приложен к отчёту.
 - [ ] `pnpm verify` зелёный.
 
