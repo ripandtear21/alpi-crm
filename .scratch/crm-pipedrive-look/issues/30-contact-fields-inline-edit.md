@@ -24,10 +24,14 @@ Source: решение владельца 2026-12-04 (пункт 1 — «раб�
 ## Done when
 
 - [ ] Тест компонента: правка имени, телефона и своего поля на месте; дубль телефона — предупреждение; Escape отменяет; без права — без карандаша.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/record-fields/record-fields.test.tsx` exit 0 · mac - · 99e90df2b0e854fc09ab0511696d3389426bd561
 - [ ] Тест страницы контакта: поля правятся на месте.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/contacts/$contactId/contact-card-page.test.tsx` exit 0 · mac - · 99e90df2b0e854fc09ab0511696d3389426bd561
 - [ ] Проверка axe без нарушений (как в существующих тестах экранов).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/record-fields/record-fields.test.tsx apps/web/src/routes/contacts/$contactId/contact-card-page.test.tsx` exit 0 (тесты axe) · mac - · 99e90df2b0e854fc09ab0511696d3389426bd561
 - [ ] Скриншоты светлой и тёмной темы приложены к отчёту (1440 px).
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · 99e90df2b0e854fc09ab0511696d3389426bd561
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
 ## Результат
