@@ -174,10 +174,33 @@ export function menuSearchOf(state: ListMenuState): ListMenuSearch {
   }
 }
 
+/**
+ * Условие воронки выбора: пусто при «Усі воронки», одно `pipeline eq <id>` с выбранной. Одно на
+ * выдачу списка и «Попередній перегляд» редактора (тикет crm-filters/36), чтобы число
+ * предпросмотра совпадало со списком после сохранения фильтра.
+ */
+export function pipelineConditions(state: Pick<ListMenuState, 'pipeline'>): FilterCondition[] {
+  return state.pipeline !== null ? [{ field: 'pipeline', op: 'eq', value: state.pipeline }] : []
+}
+
+/**
+ * Дерево «Попереднього перегляду» редактора: условия редактора и воронка выбора через «І». Без
+ * владельца, команды и быстрых условий меню — сохранённый фильтр их заменяет (spec.md, «Меню
+ * «Фільтр»»). Без воронки — условия редактора как есть.
+ */
+export function previewTree(
+  state: Pick<ListMenuState, 'pipeline'>,
+  tree: FilterGroup,
+): FilterGroup {
+  const pipeline = pipelineConditions(state)
+  if (pipeline.length === 0) return tree
+  // Корень «І» раскрывается в общую группу, «АБО» — одной группой, как в baseNodes.
+  return { and: [...pipeline, ...('and' in tree ? tree.and : [tree])] }
+}
+
 /** Части выбора, которые не зависят от сохранённого фильтра: воронка и незбережений фильтр. */
 function baseNodes(state: ListMenuState): FilterNode[] {
-  const pipeline: FilterNode[] =
-    state.pipeline !== null ? [{ field: 'pipeline', op: 'eq', value: state.pipeline }] : []
+  const pipeline: FilterNode[] = pipelineConditions(state)
   // Корень «І» раскрывается в общую группу (не растёт вложенность), «АБО» — одной группой.
   const tree: FilterNode[] =
     state.selection.kind !== 'all' || isEmpty(state.tree)

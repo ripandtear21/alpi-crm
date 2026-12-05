@@ -10,7 +10,13 @@ import { createI18n } from '../../../i18n/index.ts'
 import { createAppRouter } from '../../../router.tsx'
 import { fakeAuthApi } from '../../auth/fake-auth-api.ts'
 import { fakeDealsApi } from '../fake-deals-api.ts'
-import { type FakeListsApi, fakeDealRow, fakeListsApi, LIST_ME } from './fake-lists-api.ts'
+import {
+  type FakeListsApi,
+  fakeDealRow,
+  fakeListsApi,
+  LIST_ME,
+  LIST_PIPELINE,
+} from './fake-lists-api.ts'
 
 // Столбцы, сохранённые с фильтром, в списке сделок (тикет crm-filters/23) в настоящем дереве
 // маршрутов: выбор фильтра со столбцами ставит их вместо текущих и запоминает в браузере;
@@ -21,6 +27,8 @@ import { type FakeListsApi, fakeDealRow, fakeListsApi, LIST_ME } from './fake-li
 const SCORE = '00000000-0000-4000-9750-000000000001'
 /** Поле, которого больше нет (удалено или скрыто от роли): в `fields` его нет. */
 const GONE = '00000000-0000-4000-9750-000000000002'
+/** Вторая воронка — только у сделок, в списке воронок её нет. */
+const OTHER_PIPELINE = '00000000-0000-4000-9400-000000000002'
 
 const score = {
   id: SCORE,
@@ -215,5 +223,102 @@ describe('столбцы фильтра в списке сделок', () => {
       filter: { and: [{ field: 'title' }] },
       limit: 10,
     })
+  })
+})
+
+describe('«Попередній перегляд» и воронка списка (тикет crm-filters/36)', () => {
+  /** Сделки в двух воронках: «Аль…» — по одной в каждой, «Бета» — в ALPI. */
+  function twoPipelines() {
+    const api = fakeListsApi({
+      deals: [
+        fakeDealRow({ title: 'Альфа', pipelineId: LIST_PIPELINE }),
+        fakeDealRow({ title: 'Бета', pipelineId: LIST_PIPELINE }),
+        fakeDealRow({ title: 'Альта', pipelineId: OTHER_PIPELINE }),
+      ],
+    })
+    // Подставной счётчик в `calls` не пишется — записываем его запросы здесь.
+    const count = api.count
+    api.count = (projectId, entity, scope) => {
+      api.calls.push({ method: 'count', entity, value: scope })
+      return count(projectId, entity, scope)
+    }
+    return api
+  }
+
+  /** Новый фильтр «Назва містить Аль» в редакторе и «Попередній перегляд»; панель редактора. */
+  async function previewAl(): Promise<HTMLElement> {
+    fireEvent.click(screen.getByRole('button', { name: /^Фільтр: / }))
+    fireEvent.click(await screen.findByRole('button', { name: '+ Новий фільтр' }))
+    const panel = await screen.findByRole('dialog', { name: 'Фільтр' })
+    fireEvent.click(
+      within(panel).getAllByRole('button', { name: 'Додати умову' })[0] as HTMLElement,
+    )
+    fireEvent.change(within(panel).getByLabelText('Поле'), { target: { value: 'title' } })
+    fireEvent.change(within(panel).getByLabelText('Умова'), { target: { value: 'contains' } })
+    fireEvent.change(within(panel).getByLabelText('Значення'), { target: { value: 'Аль' } })
+    fireEvent.click(within(panel).getByRole('button', { name: 'Попередній перегляд' }))
+    return panel
+  }
+
+  const previewCalls = (api: FakeListsApi) =>
+    api.calls.filter(
+      (call) =>
+        call.method === 'count' ||
+        (call.method === 'page' && (call.value as { limit?: number }).limit === 10),
+    )
+
+  const rows = async () =>
+    within(await table())
+      .getAllByRole('row')
+      .slice(1)
+
+  it('с выбранной воронкой — страница и счётчик с её условием; число как в списке после сохранения', async () => {
+    const api = twoPipelines()
+    await renderAt(`/deals/list?pipeline=${LIST_PIPELINE}`, api)
+    await waitFor(async () => expect(await rows()).toHaveLength(2))
+    const before = api.calls.length
+    const panel = await previewAl()
+
+    const region = await within(panel).findByRole('region', { name: 'Попередній перегляд' })
+    expect(await within(region).findByText('1 угода')).toBeTruthy()
+    expect(within(region).getByText('Альфа')).toBeTruthy()
+    expect(within(region).queryByText('Альта')).toBeNull()
+    const calls = previewCalls({ ...api, calls: api.calls.slice(before) })
+    expect(calls.map((call) => call.method).sort()).toEqual(['count', 'page'])
+    for (const call of calls) {
+      expect((call.value as { filter: unknown }).filter).toEqual({
+        and: [
+          { field: 'pipeline', op: 'eq', value: LIST_PIPELINE },
+          { field: 'title', op: 'contains', value: 'Аль' },
+        ],
+      })
+    }
+
+    // Сохранённый фильтр становится выбором меню; список в той же воронке — то же число.
+    fireEvent.click(within(panel).getByRole('button', { name: 'Зберегти' }))
+    const form = await within(panel).findByRole('form', { name: 'Зберегти фільтр' })
+    fireEvent.change(within(form).getByLabelText('Назва'), { target: { value: 'Аль' } })
+    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
+    await screen.findByRole('button', { name: 'Фільтр: Аль' })
+    await waitFor(async () => expect(await rows()).toHaveLength(1))
+    expect(within(await table()).getByText('Альфа')).toBeTruthy()
+  })
+
+  it('«Усі воронки» — условия редактора без условия воронки, как раньше', async () => {
+    const api = twoPipelines()
+    await renderAt('/deals/list', api)
+    await waitFor(async () => expect(await rows()).toHaveLength(3))
+    const before = api.calls.length
+    const panel = await previewAl()
+
+    const region = await within(panel).findByRole('region', { name: 'Попередній перегляд' })
+    expect(await within(region).findByText('2 угоди')).toBeTruthy()
+    const calls = previewCalls({ ...api, calls: api.calls.slice(before) })
+    expect(calls.map((call) => call.method).sort()).toEqual(['count', 'page'])
+    for (const call of calls) {
+      expect((call.value as { filter: unknown }).filter).toEqual({
+        and: [{ field: 'title', op: 'contains', value: 'Аль' }],
+      })
+    }
   })
 })
