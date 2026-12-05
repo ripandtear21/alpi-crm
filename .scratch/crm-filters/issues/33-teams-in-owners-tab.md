@@ -29,11 +29,11 @@ Source: owner-check fail 2026-12-05 of crm-filters 11, item 6 — 30-rework-11-i
 ## Done when
 
 - [ ] Тест API: менеджер (охват «свои», без «пользователи и роли») и тимлид получают `GET /v1/teams` → `200` с `id` и `name` всех команд проекта и без `leadUserId`, `memberUserIds`; администратор — с составом; роль без права смотреть сделки, задачи, контакты и организации — `403`; ключ API — как раньше; команды проекта B не видны в контексте A.
-  - evidence: test-run pass · `pnpm vitest run apps/api/src/members/members.test.ts apps/api/src/contacts/api-key.test.ts` exit 0 · mac - · ed893c9bf01674f449a6a589d03c1d54e7a87e81
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/members/members.test.ts apps/api/src/contacts/api-key.test.ts` exit 0 · mac - · c473d45
 - [ ] Тест меню: у менеджера во «Власники» есть «Команди» со всеми командами; выбор команды — кнопка «Фільтр: Команда 1», в адресе `team=`; звёздочка команде — она в «Обране».
-  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/filter-menu/filter-menu.test.tsx apps/web/src/routes/deals/list/list-selection.test.ts` exit 0 · mac - · ed893c9bf01674f449a6a589d03c1d54e7a87e81
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/filter-menu/filter-menu.test.tsx` exit 0 · mac - · c473d45
 - [ ] `GET /v1/openapi.json` описывает необязательные поля состава и право.
-  - evidence: test-run pass · `pnpm vitest run apps/api/src/members/members.test.ts` exit 0 · mac - · ed893c9bf01674f449a6a589d03c1d54e7a87e81
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/members/members.test.ts` exit 0 · mac - · c473d45
 - [ ] `pnpm verify` зелёный.
 
 Проверка: линза безопасности (`security`) — какие данные о командах и участниках получает роль без права «пользователи и роли».
