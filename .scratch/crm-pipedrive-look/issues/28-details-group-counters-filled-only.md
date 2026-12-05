@@ -1,7 +1,8 @@
 # «Деталі»: счётчики групп «заполнено/всего» и «тільки заповнені» по умолчанию
 
 Type: task
-Status: open
+Status: claimed 2026-12-05T13:07Z
+Branch: crm-pipedrive-look/28
 Blocked by: —
 Source: решение владельца 2026-12-04 (пункт 2 — «левая колонка сделки»); .scratch/crm-pipedrive-look/spec.md («Карточка сделки»); docs/research/pipedrive-parity.md (строка 8.4); экран Pipedrive — docs/research/pipedrive-screens.md (§3.3 «Подробности»)
 

@@ -32,6 +32,10 @@ import './custom-fields.css'
 // spec.md MVP, раздел 5.2): блоки групп по порядку групп, внутри — поля по порядку. Пустые поля
 // видны (чтобы их заполнить), группа без видимых полей — нет. Группа сворачивается, состояние
 // запоминается у пользователя.
+// - Как «Подробности» Pipedrive (тикет crm-pipedrive-look/28): у группы счётчик «заполнено/всего»;
+//   режим «Тільки заповнені» включён по умолчанию — пустые поля и группы без заполненных полей
+//   скрыты, выключен — видны все поля, пустые с «—». Поиск по подписи главнее режима: найденное
+//   пустое поле видно. Выбор помнится до конца сессии вкладки и общий у всех карточек.
 //
 // - Скрытая от роли группа и её поля не приходят с сервера (тикет 03); группа «только чтение» —
 //   значения без редактора.
@@ -82,6 +86,51 @@ function useCollapsedGroups(userId: string) {
   return { collapsed, toggle }
 }
 
+/** Ключ sessionStorage с режимом «Тільки заповнені»: `'false'` — выключен. */
+export const FILLED_ONLY_KEY = 'alpi.fieldGroups.filledOnly'
+
+/** Режим «Тільки заповнені»: включён по умолчанию, выбор живёт до конца сессии вкладки. */
+export function useFilledOnly(): [boolean, (next: boolean) => void] {
+  const [filledOnly, setFilledOnly] = useState(() => {
+    try {
+      return window.sessionStorage.getItem(FILLED_ONLY_KEY) !== 'false'
+    } catch {
+      return true
+    }
+  })
+  const change = (next: boolean) => {
+    setFilledOnly(next)
+    try {
+      window.sessionStorage.setItem(FILLED_ONLY_KEY, String(next))
+    } catch {
+      // sessionStorage недоступен: выбор живёт до перезагрузки.
+    }
+  }
+  return [filledOnly, change]
+}
+
+/** Переключатель «Тільки заповнені»: нажат — пустые поля скрыты. */
+export function FilledOnlyToggle({
+  on,
+  onChange,
+}: {
+  on: boolean
+  onChange: (next: boolean) => void
+}) {
+  const { t } = useTranslation('custom-fields')
+  return (
+    <Button
+      size="sm"
+      variant="quiet"
+      className="custom-fields__filled-only"
+      aria-pressed={on}
+      onClick={() => onChange(!on)}
+    >
+      {t('groups.filledOnly')}
+    </Button>
+  )
+}
+
 /** Видно ли поле сделки в воронке. У контакта и организации `pipelines` всегда 'all'. */
 export function visibleInPipeline(
   field: Pick<FieldDefinitionSummary, 'pipelines'>,
@@ -107,8 +156,16 @@ export interface CustomFieldGroupsProps<T extends object> {
   deal?: { pipelineId: string }
   /** Воронки проекта: названия этапов в подсказке «обов'язкове з етапу X». */
   pipelines?: readonly PipelineSummary[]
-  /** Фильтр полей колонки карточки по подписи. */
+  /**
+   * Поиск по подписи полей колонки карточки. Задан только пока поиск идёт: тогда видны найденные
+   * поля, и пустые тоже, — режим «Тільки заповнені» на них не действует.
+   */
   matches?: (label: string) => boolean
+  /**
+   * Режим «Тільки заповнені», когда переключатель — в шапке блока карточки (сделка: «Деталі»).
+   * Не задан — блок держит режим сам (useFilledOnly) и рисует свой переключатель над группами.
+   */
+  filledOnly?: boolean
   /** Ответ API на правку — запись целиком; карточка кладёт её в свой кэш. */
   onSaved: (record: T) => void
 }
@@ -119,6 +176,8 @@ export function CustomFieldGroups<T extends object>(props: CustomFieldGroupsProp
   const api = useCustomFieldsApi()
   const locale = useFieldLocale()
   const { collapsed, toggle } = useCollapsedGroups(props.user.userId)
+  const [ownFilledOnly, setOwnFilledOnly] = useFilledOnly()
+  const filledOnly = props.filledOnly ?? ownFilledOnly
   const groups = useQuery({
     queryKey: fieldGroupsQueryKey(projectId, entity),
     queryFn: () => api.groups(projectId, entity),
@@ -129,12 +188,16 @@ export function CustomFieldGroups<T extends object>(props: CustomFieldGroupsProp
     queryFn: () => api.fields(projectId, entity),
     retry: false,
   })
-  const shown = (fields.data ?? []).filter(
+  const filled = (field: FieldDefinitionSummary) =>
+    !isEmptyFieldValue(props.record.custom[field.code])
+  const present = (fields.data ?? []).filter(
     (field) =>
       field.archivedAt === null &&
       field.purgeRequestedAt === null &&
-      visibleInPipeline(field, deal?.pipelineId) &&
-      (matches?.(fieldName(field, locale)) ?? true),
+      visibleInPipeline(field, deal?.pipelineId),
+  )
+  const shown = present.filter((field) =>
+    matches ? matches(fieldName(field, locale)) : !filledOnly || filled(field),
   )
   const members = useQuery({
     queryKey: membersQueryKey(projectId),
@@ -156,25 +219,41 @@ export function CustomFieldGroups<T extends object>(props: CustomFieldGroupsProp
 
   const blocks = [...groups.data]
     .sort((a, b) => a.position - b.position)
-    .map((group) => ({
-      group,
-      access: fieldGroupAccess(permissions, group),
-      fields: shown
+    .map((group) => {
+      const all = present
         .filter((field) => field.groupId === group.id)
-        .sort((a, b) => a.position - b.position),
-    }))
-    .filter((block) => block.access !== 'hidden' && block.fields.length > 0)
-  if (blocks.length === 0) return null
+        .sort((a, b) => a.position - b.position)
+      return {
+        group,
+        access: fieldGroupAccess(permissions, group),
+        total: all.length,
+        filled: all.filter(filled).length,
+        fields: all.filter((field) => shown.includes(field)),
+      }
+    })
+    .filter((block) => block.access !== 'hidden' && block.total > 0)
+  const visible = blocks.filter((block) => block.fields.length > 0)
+  // Своего переключателя нет — нечего показывать; есть — он остаётся, даже когда все поля
+  // пусты: иначе их не открыть для заполнения.
+  const ownToggle = props.filledOnly === undefined && blocks.length > 0
+  if (visible.length === 0 && !ownToggle) return null
 
   return (
     <div className="custom-fields">
-      {blocks.map(({ group, access, fields: groupFields }) => (
+      {ownToggle && (
+        <div className="custom-fields__bar">
+          <FilledOnlyToggle on={filledOnly} onChange={setOwnFilledOnly} />
+        </div>
+      )}
+      {visible.map(({ group, access, fields: groupFields, filled: filledCount, total }) => (
         <FieldGroupBlock
           key={group.id}
           {...props}
           group={group}
           readOnly={access !== 'edit'}
           fields={groupFields}
+          filled={filledCount}
+          total={total}
           collapsed={collapsed.has(group.id)}
           onToggle={() => toggle(group.id)}
           members={members.data ?? null}
@@ -188,6 +267,8 @@ function FieldGroupBlock<T extends object>({
   group,
   readOnly,
   fields,
+  filled,
+  total,
   collapsed,
   onToggle,
   members,
@@ -196,6 +277,9 @@ function FieldGroupBlock<T extends object>({
   group: FieldGroupSummary
   readOnly: boolean
   fields: FieldDefinitionSummary[]
+  /** Счётчик «заполнено/всего» по всем полям группы, без поиска и режима. */
+  filled: number
+  total: number
   collapsed: boolean
   onToggle: () => void
   members: FieldMember[] | null
@@ -231,6 +315,7 @@ function FieldGroupBlock<T extends object>({
           </span>
           <span>{name}</span>
         </button>
+        <span className="custom-fields__count">{t('groups.count', { filled, total })}</span>
         {readOnly && <Badge>{t('groups.readOnly')}</Badge>}
       </h3>
       {!collapsed && (

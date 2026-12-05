@@ -2,7 +2,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { FILLED_ONLY_KEY } from '../../../components/custom-fields/custom-field-groups.tsx'
 import { CustomFieldsApiProvider } from '../../../components/custom-fields/custom-fields-api.tsx'
 import {
   type FakeCustomFieldsApi,
@@ -578,6 +579,11 @@ describe('карточка сделки: допродажа', () => {
 })
 
 describe('карточка сделки: пользовательские поля (тикет crm-fields/06)', () => {
+  // Поля здесь пустые, а их надо открыть для правки: режим «Тільки заповнені» (тикет
+  // crm-pipedrive-look/28) выключен, как после нажатия переключателя в этой вкладке.
+  beforeEach(() => window.sessionStorage.setItem(FILLED_ONLY_KEY, 'false'))
+  afterEach(() => window.sessionStorage.clear())
+
   const GROUP = fieldGroup({ nameUk: 'Анкета' })
   const OPTIONS = [
     { id: 'opt-a', nameUk: 'Ранок', nameRu: null, position: 1, archivedAt: null },
@@ -734,6 +740,66 @@ describe('карточка сделки: пользовательские пол
         'Зручний час: Ранок → Вечір',
       ),
     )
+  })
+})
+
+describe('карточка сделки: «Деталі» — счётчики групп и «Тільки заповнені» (тикет crm-pipedrive-look/28)', () => {
+  afterEach(() => window.sessionStorage.clear())
+
+  const PROFILE = fieldGroup({ nameUk: 'Анкета', position: 1 })
+  const WEBINAR = fieldGroup({ nameUk: 'Вебінар', position: 2 })
+
+  async function renderDetails() {
+    const api = fakeDealCardApi({ deals: [sampleDeal({ custom: { source: 'Instagram' } })] })
+    const fields = fakeCustomFieldsApi({
+      groups: [PROFILE, WEBINAR],
+      record: (_entity, id) => api.deals.find((deal) => deal.id === id),
+      fields: [
+        fieldDef({ groupId: PROFILE.id, code: 'source', nameUk: 'Джерело', position: 1 }),
+        fieldDef({ groupId: PROFILE.id, code: 'city', nameUk: 'Місто', position: 2 }),
+        fieldDef({ groupId: WEBINAR.id, code: 'topic', nameUk: 'Тема', position: 1 }),
+      ],
+    })
+    await renderCard({ api, fields })
+    await screen.findByRole('region', { name: 'Анкета' })
+    const details = screen.getByText('Деталі').closest('details')
+    if (!(details instanceof HTMLElement)) throw new Error('нет блока «Деталі»')
+    return details
+  }
+  const toggle = (details: HTMLElement) =>
+    within(details).getByRole('button', { name: 'Тільки заповнені' })
+
+  it('по умолчанию в «Деталях» пустые поля и группы скрыты, у группы счётчик; переключатель показывает всё', async () => {
+    const details = await renderDetails()
+    expect(toggle(details).getAttribute('aria-pressed')).toBe('true')
+    const profile = within(details).getByRole('region', { name: 'Анкета' })
+    expect(within(profile).getByText('1/2')).toBeTruthy()
+    expect(within(profile).getByText('Instagram')).toBeTruthy()
+    expect(within(profile).queryByText('Місто')).toBeNull()
+    expect(within(details).queryByRole('region', { name: 'Вебінар' })).toBeNull()
+    // Основные поля сделки — по тому же правилу: пустой «Дати закриття» нет.
+    expect(within(details).queryByText('Дата закриття')).toBeNull()
+
+    fireEvent.click(toggle(details))
+    expect(toggle(details).getAttribute('aria-pressed')).toBe('false')
+    expect(within(profile).getByText('Місто')).toBeTruthy()
+    const webinar = within(details).getByRole('region', { name: 'Вебінар' })
+    expect(within(webinar).getByText('0/1')).toBeTruthy()
+    expect(within(webinar).getByText('—')).toBeTruthy()
+    expect(within(details).getByText('Дата закриття')).toBeTruthy()
+    // Переключатель вне заголовка <summary>: блок не свернулся.
+    expect(details.hasAttribute('open')).toBe(true)
+  })
+
+  it('поиск «Фільтрувати поля» находит пустое поле при включённом переключателе', async () => {
+    const details = await renderDetails()
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Фільтрувати поля' }), {
+      target: { value: 'тема' },
+    })
+    const webinar = await within(details).findByRole('region', { name: 'Вебінар' })
+    expect(within(webinar).getByText('Тема')).toBeTruthy()
+    expect(within(details).queryByRole('region', { name: 'Анкета' })).toBeNull()
+    expect(toggle(details).getAttribute('aria-pressed')).toBe('true')
   })
 })
 

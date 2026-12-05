@@ -208,8 +208,16 @@ function cardField(page: Page): Locator {
   return page.getByRole('region', { name: GROUP, exact: true }).locator(`[data-field="${CODE}"]`)
 }
 
-/** Карточка сделки загрузила пользовательские поля: группа стартовых полей ALPI на месте. */
+/**
+ * Карточка сделки загрузила пользовательские поля: группа стартовых полей ALPI на месте. Её поля
+ * в сделке сценария пусты, а «Тільки заповнені» в «Деталях» (тикет crm-pipedrive-look/28) по
+ * умолчанию скрывает пустые — переключатель выключается; выбор живёт до конца сессии вкладки.
+ */
 async function waitForCustomFields(page: Page) {
+  const filledOnly = page.getByRole('button', { name: 'Тільки заповнені', exact: true })
+  await expect(filledOnly).toBeVisible()
+  if ((await filledOnly.getAttribute('aria-pressed')) === 'true') await filledOnly.click()
+  await expect(filledOnly).toHaveAttribute('aria-pressed', 'false')
   await expect(page.getByRole('region', { name: 'Профіль ліда', exact: true })).toBeVisible()
 }
 
