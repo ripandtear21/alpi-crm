@@ -598,9 +598,13 @@ describe('приёмка crm-filters: меню «Фільтр», канбан, �
     const withTasks = await dealsWithOpenTasks()
     const expected = (await listed()).filter((d) => d.status === 'open' && !withTasks.has(d.id))
     expect(expected.length).toBeGreaterThan(0)
-    expect(await dealIds(admin, `filter_id=${builtin.open_without_tasks}`)).toEqual(
-      sorted(expected.map((d) => d.id)),
+    const starterDeals = await all<Deal & { nextTask: { state: string } | null }>(
+      admin,
+      `/v1/deals?filter_id=${builtin.open_without_tasks}`,
     )
+    expect(sorted(starterDeals.map((d) => d.id))).toEqual(sorted(expected.map((d) => d.id)))
+    // У каждой — жёлтая метка «нет задач» (spec.md, «Приёмка владельцем», шаг 6).
+    expect(starterDeals.filter((d) => d.nextTask?.state !== 'none')).toEqual([])
 
     const original = await json<KeyFilter>(
       await admin.api('GET', `/v1/filters/${builtin.open_without_tasks}`),

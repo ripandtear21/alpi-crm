@@ -6,9 +6,9 @@ import type { KeyAnswer } from './history-automation.ts'
 // только `Authorization: Bearer <секрет ключа>` и у запросов с телом `Content-Type:
 // application/json`; без cookie, Origin и X-Project-Id: проект ключа API знает сам.
 //
-// Им пользуются сценарий apps/api/src/acceptance/crm-filters.acceptance.test.ts (API на своём
-// порту) и экраны e2e/crm-filters-acceptance.spec.ts (через прокси стенда, `<адрес>/api`).
-// Все данные — выдуманные.
+// Им пользуется сценарий apps/api/src/acceptance/crm-filters.acceptance.test.ts (API на своём
+// порту). `base` — любой адрес, под которым API отвечает на `/v1/…`, в том числе стенд e2e за
+// прокси (`<адрес>/api`). Все данные — выдуманные.
 
 /** Сущность сохранённого фильтра и списка `/v1/<сущность>`. */
 export type FilterEntity = 'deals' | 'contacts' | 'organizations' | 'tasks'
