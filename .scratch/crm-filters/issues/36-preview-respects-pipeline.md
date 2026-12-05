@@ -28,7 +28,9 @@ Source: owner-check fail 2026-12-05 of crm-filters 11, item 6 — 30-rework-11-i
 ## Done when
 
 - [ ] Тест: в списке сделок с выбранной воронкой предпросмотр запрашивает страницу и счётчик с условием воронки, число предпросмотра равно числу списка после сохранения фильтра (фейковый API: сделки в двух воронках); с «Усі воронки» — без условия воронки.
+  - evidence: test-run pass · `pnpm vitest run src/routes/deals/list/filter-columns.test.tsx --testTimeout=60000` exit 0 · mac - · f6af20f209ed116b25c2a8c8e3cdf61c13993058
 - [ ] Тест: помощник воронки выбора — пусто без воронки, одно условие `pipeline eq` с ней.
+  - evidence: test-run pass · `pnpm vitest run src/routes/deals/list/list-selection.test.ts --testTimeout=60000` exit 0 · mac - · f6af20f209ed116b25c2a8c8e3cdf61c13993058
 - [ ] `pnpm verify` зелёный.
 
 ## Результат
