@@ -23,14 +23,14 @@ Source: .scratch/crm-pipedrive-look/spec.md («Карточка сделки»);
 ## Done when
 
 - [ ] Тест API: числа по видам верны для сделки, контакта, организации; удалённые в корзину не считаются.
-  - evidence: test-run pass · `pnpm vitest run apps/api/src/timeline/records.test.ts` exit 0 · mac - · a2265292c9a1255fb6e04160cc65cdecad3b5f50
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/timeline/records.test.ts` exit 0 · mac - · 00ae9ef3e54a3d21dc2a00715d7471b6272be747
 - [ ] Тест ленты: чипы в порядке Pipedrive со счётчиками; добавление заметки увеличивает счётчик.
-  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/timeline/timeline-chips.test.tsx` exit 0 · mac - · a2265292c9a1255fb6e04160cc65cdecad3b5f50
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/timeline/timeline-chips.test.tsx` exit 0 · mac - · 00ae9ef3e54a3d21dc2a00715d7471b6272be747
 - [ ] Проверка axe без нарушений (как в существующих тестах экранов).
-  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/timeline/timeline-chips.test.tsx` exit 0 (axe) · mac - · a2265292c9a1255fb6e04160cc65cdecad3b5f50
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/timeline/timeline-chips.test.tsx` exit 0 (axe) · mac - · 00ae9ef3e54a3d21dc2a00715d7471b6272be747
 - [ ] Скриншоты светлой и тёмной темы приложены к отчёту (1440 px).
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
-  - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · a2265292c9a1255fb6e04160cc65cdecad3b5f50
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · 00ae9ef3e54a3d21dc2a00715d7471b6272be747
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
 ## Результат
