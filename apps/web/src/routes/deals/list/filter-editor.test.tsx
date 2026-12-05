@@ -923,6 +923,20 @@ describe('редактор условий: столбцы фильтра и «П
     expect(onSave).toHaveBeenLastCalledWith(expect.objectContaining({ id: WITH.id, columns: null }))
   })
 
+  it('у фильтра без столбцов галочка не стоит; «Зберегти» без неё — `columns` не отправляется', async () => {
+    const PLAIN = fakeFilter({ name: 'Без стовпців' })
+    const onSave = vi.fn<(request: SaveFilterRequest) => Promise<void>>(async () => {})
+    renderEditor({ saved: PLAIN, value: PLAIN.conditions, onSave, columns: COLUMNS })
+    fireEvent.click(within(panel()).getByRole('button', { name: 'Зберегти' }))
+    const form = await within(panel()).findByRole('form', { name: 'Зберегти фільтр' })
+    const box = within(form).getByRole('checkbox', { name: SAVE_COLUMNS }) as HTMLInputElement
+    expect(box.checked).toBe(false)
+    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
+    await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
+    expect(onSave.mock.calls[0]?.[0]).toMatchObject({ id: PLAIN.id, name: 'Без стовпців' })
+    expect(onSave.mock.calls[0]?.[0]).not.toHaveProperty('columns')
+  })
+
   it('без `columns` (канбан) галочки нет', async () => {
     renderEditor({ onSave: vi.fn(async () => {}) })
     fireEvent.click(within(panel()).getByRole('button', { name: 'Зберегти' }))

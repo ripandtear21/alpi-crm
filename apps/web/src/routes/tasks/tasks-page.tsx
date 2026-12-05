@@ -3,6 +3,8 @@ import {
   type FilterGroup,
   type SavedFilterResponse,
   type SavedFilterVisibility,
+  TASK_COLUMNS,
+  type TaskColumn,
 } from '@alpi/shared'
 import {
   keepPreviousData,
@@ -42,6 +44,7 @@ import { Field, Input } from '../../ui/field.tsx'
 import {
   conditionCount,
   FilterEditor,
+  type FilterPreview,
   type SaveFilterRequest,
 } from '../deals/list/filter-editor.tsx'
 import { taskFilterOptions } from '../deals/list/filter-options.ts'
@@ -51,7 +54,6 @@ import {
   readTaskColumns,
   SORTABLE_TASK_COLUMNS,
   storeTaskColumns,
-  type TaskColumn,
   type TaskSortColumn,
 } from './task-columns.ts'
 import { AssignDialog, ColumnsDialog, MultiFilter } from './tasks-page-parts.tsx'
@@ -145,6 +147,9 @@ function quickQuery(
   }
   return {}
 }
+
+/** Сколько задач показывает «Попередній перегляд» редактора. */
+const PREVIEW_ROWS = 10
 
 const startKey = (task: Task) => `${task.startDate}T${task.startTime ?? '00:00'}`
 
@@ -356,7 +361,35 @@ export function TasksPage({
         }),
       })
     }
+    // Столбцы фильтра (тикет crm-filters/23) — вместо текущих, по порядку фильтра, и в память
+    // браузера, как ручной выбор; незнакомые ключи пропускаются.
+    const filterColumns = (filter?.columns ?? []).filter((key): key is TaskColumn =>
+      (TASK_COLUMNS as readonly string[]).includes(key),
+    )
+    if (filterColumns.length > 0) {
+      setColumns(filterColumns)
+      storeTaskColumns(userId, filterColumns)
+    }
     changeMenu({ ...menu, selection, tree: EMPTY_FILTER })
+  }
+
+  /**
+   * «Попередній перегляд» редактора: задачи по условиям редактора со всеми статусами, мимо
+   * выдачи экрана. Счётчика задач у API нет — число — длина ответа (до MAX_SCREEN_TASKS, дальше
+   * с «≈»), строки — первые PREVIEW_ROWS.
+   */
+  async function previewFilter(filter: FilterGroup): Promise<FilterPreview> {
+    const found = await api.list(projectId, { types: [], withDone: true, filter })
+    const keys = ['subject', 'start', 'owner'] as const
+    return {
+      headers: keys.map(columnLabel),
+      rows: found.tasks.slice(0, PREVIEW_ROWS).map((task) => ({
+        id: task.id,
+        cells: [task.subject, cells.start(task), cells.owner(task)],
+      })),
+      count: found.tasks.length,
+      approximate: found.truncated,
+    }
   }
 
   /** «Застосувати» редактора — незбережений фильтр, меню переходит на «Усі». */
@@ -832,6 +865,8 @@ export function TasksPage({
           onClose={() => setEditor(null)}
           onSave={saveFilter}
           onDelete={deleteFilter}
+          columns={columns}
+          preview={previewFilter}
         />
       )}
       <TaskDialog

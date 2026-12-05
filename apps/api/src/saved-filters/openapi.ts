@@ -80,6 +80,7 @@ const ConditionsSchema = z.record(z.string(), z.unknown()).openapi('FilterCondit
  */
 const ColumnsSchema = z
   .array(z.string())
+  .min(1)
   .max(SAVED_FILTER_COLUMNS_MAX)
   .nullable()
   .openapi({

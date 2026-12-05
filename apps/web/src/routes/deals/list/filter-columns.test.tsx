@@ -190,6 +190,7 @@ describe('столбцы фильтра в списке сделок', () => {
       within(panel).getAllByRole('button', { name: 'Додати умову' })[0] as HTMLElement,
     )
     fireEvent.change(within(panel).getByLabelText('Поле'), { target: { value: 'title' } })
+    fireEvent.change(within(panel).getByLabelText('Умова'), { target: { value: 'contains' } })
     fireEvent.change(within(panel).getByLabelText('Значення'), { target: { value: 'Бет' } })
     fireEvent.click(within(panel).getByRole('button', { name: 'Попередній перегляд' }))
 
@@ -205,5 +206,14 @@ describe('столбцы фильтра в списке сделок', () => {
     ).toHaveLength(2)
     expect(screen.getByRole('button', { name: 'Фільтр: Усі угоди' })).toBeTruthy()
     expect(api.menu.calls.filter((call) => call.method !== 'GET')).toEqual([])
+    // Запрос перегляда — тот же список с `filter` и `limit=10`, без filter_id.
+    expect(
+      api.calls.find(
+        (call) => call.method === 'page' && (call.value as { limit?: number }).limit === 10,
+      )?.value,
+    ).toMatchObject({
+      filter: { and: [{ field: 'title' }] },
+      limit: 10,
+    })
   })
 })

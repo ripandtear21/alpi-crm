@@ -103,6 +103,8 @@ export interface ListQuery extends ListScope {
   /** `<колонка>:<asc|desc>`. */
   sort: string
   cursor?: string
+  /** Размер страницы; нет — LIST_PAGE_SIZE («Попередній перегляд» редактора — 10). */
+  limit?: number
 }
 
 export interface ExportQuery extends ListScope {
@@ -305,7 +307,7 @@ export function createListsApi(fetchImpl: typeof fetch = (...args) => fetch(...a
     lostReasons: (projectId) => json(projectId, 'GET', '/lost-reasons'),
     fields: (projectId, entity) => json(projectId, 'GET', `/fields?${search({ entity })}`),
     // Страница `/api/v1` — `{ data, next_cursor }` (тикет crm-api/02); экраны держат её как ListPage.
-    page: async (projectId, entity, { sort, cursor, ...scope }) =>
+    page: async (projectId, entity, { sort, cursor, limit = LIST_PAGE_SIZE, ...scope }) =>
       readPage(
         await json<Page<ListRows[typeof entity]>>(
           projectId,
@@ -313,7 +315,7 @@ export function createListsApi(fetchImpl: typeof fetch = (...args) => fetch(...a
           `${PAGE_PATH[entity]}?${search({
             ...listParams(entity, scope),
             sort,
-            limit: String(LIST_PAGE_SIZE),
+            limit: String(limit),
             cursor,
           })}`,
         ),

@@ -1,4 +1,10 @@
-import { type CustomFilterField, LIST_COLUMNS } from '../filters/index.ts'
+import {
+  type CustomFilterField,
+  customFieldKey,
+  findCustomField,
+  LIST_COLUMNS,
+  parseCustomRef,
+} from '../filters/index.ts'
 import type { SavedFilterType } from './index.ts'
 
 // Столбцы списка, сохранённые с фильтром (тикет crm-filters/23; .scratch/crm-filters/spec.md,
@@ -61,10 +67,36 @@ export function parseFilterColumns(
   raw: unknown,
   custom: readonly CustomFilterField[] = [],
 ): FilterColumnsResult {
-  void type
-  void raw
-  void custom
-  throw new Error('parseFilterColumns: не реализовано')
+  if (raw === null) return { ok: true, columns: null }
+  if (!Array.isArray(raw)) return { ok: false, path: 'columns', message: 'ожидается массив' }
+  if (raw.length === 0 || raw.length > SAVED_FILTER_COLUMNS_MAX) {
+    return {
+      ok: false,
+      path: 'columns',
+      message: `от 1 до ${SAVED_FILTER_COLUMNS_MAX} столбцов`,
+    }
+  }
+  const known = filterColumnKeys(type)
+  const columns: string[] = []
+  for (const [index, column] of raw.entries()) {
+    const path = `columns.${index}`
+    if (typeof column !== 'string') return { ok: false, path, message: 'ожидается строка' }
+    const ref = type === 'tasks' ? null : parseCustomRef(column)
+    let key = column
+    if (ref) {
+      if (ref.part) return { ok: false, path, message: 'неизвестный столбец' }
+      const found = findCustomField(custom, ref.key)
+      if (!found) {
+        return { ok: false, path, message: 'неизвестное поле', unknownCustomField: column }
+      }
+      key = customFieldKey(found.id)
+    } else if (!known.includes(column)) {
+      return { ok: false, path, message: 'неизвестный столбец' }
+    }
+    if (columns.includes(key)) return { ok: false, path, message: 'столбец повторяется' }
+    columns.push(key)
+  }
+  return { ok: true, columns }
 }
 
 /**
@@ -75,7 +107,10 @@ export function availableFilterColumns(
   columns: readonly string[] | null,
   custom: readonly CustomFilterField[],
 ): string[] | null {
-  void columns
-  void custom
-  throw new Error('availableFilterColumns: не реализовано')
+  if (columns === null) return null
+  const shown = columns.filter((column) => {
+    const ref = parseCustomRef(column)
+    return !ref || findCustomField(custom, ref.key) !== undefined
+  })
+  return shown.length > 0 ? shown : null
 }

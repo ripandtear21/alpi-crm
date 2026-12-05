@@ -47,6 +47,7 @@ import {
   conditionCount,
   FilterEditor,
   type FilterOptions,
+  type FilterPreview,
   type SaveFilterRequest,
 } from './filter-editor.tsx'
 import { bulkFilter, EMPTY_MENU_STATE, type ListMenuState, listScope } from './list-selection.ts'
@@ -90,6 +91,9 @@ interface EditorState {
 }
 
 const COLUMNS_KEY = 'alpi.list.columns'
+
+/** Сколько записей показывает «Попередній перегляд» редактора. */
+const PREVIEW_ROWS = 10
 
 function readColumns(userId: string, entity: FilterEntity): string[] | null {
   try {
@@ -340,7 +344,38 @@ export function ListView<E extends FilterEntity>({
         text: t('menu.unavailable', { name: filter.name, count: filter.unavailableConditions }),
       })
     }
+    // Столбцы фильтра (тикет crm-filters/23) — вместо текущих и в память браузера, как ручной
+    // выбор. Столбец поля, которого нет среди полей списка (удалено, скрыто от роли), не
+    // показывается (shownColumns); пока поля не загрузились, `custom.<id>` остаётся.
+    const known: readonly string[] = LIST_COLUMNS[entity]
+    const columns = (filter?.columns ?? []).filter((key) =>
+      fields.isSuccess
+        ? allColumns[key] !== undefined
+        : known.includes(key) || key.startsWith(CUSTOM_FIELD_PREFIX),
+    )
+    if (columns.length > 0) {
+      setVisible(columns)
+      storeColumns(userId, entity, columns)
+    }
     changeMenu({ ...menu, selection, tree: EMPTY_FILTER })
+  }
+
+  /** «Попередній перегляд» редактора: первые 10 записей и число, мимо выдачи списка. */
+  async function previewFilter(filter: FilterGroup): Promise<FilterPreview> {
+    const keys = shownColumns.slice(0, 3)
+    const [page, total] = await Promise.all([
+      api.page(projectId, entity, { filter, sort: defaultSort, limit: PREVIEW_ROWS }),
+      api.count(projectId, entity, { filter }),
+    ])
+    return {
+      headers: keys.map(columnLabel),
+      rows: page.items.map((row) => ({
+        id: (row as { id: string }).id,
+        cells: keys.map((key) => allColumns[key]?.cell(row)),
+      })),
+      count: total.count,
+      approximate: total.approximate,
+    }
   }
 
   /**
@@ -679,6 +714,8 @@ export function ListView<E extends FilterEntity>({
           visibilities={visibilities}
           onSave={saveFilter}
           onDelete={deleteFilter}
+          columns={shownColumns}
+          preview={previewFilter}
         />
       )}
       {columnsOpen && (
