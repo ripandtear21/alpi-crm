@@ -3,9 +3,11 @@ import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, it } from 'vitest'
-import { fakeProjectsApi } from './components/project-switcher/fake-projects-api.ts'
+import { fakeProjectsApi, PROJECT_ALPI } from './components/project-switcher/fake-projects-api.ts'
 import { fakeTasksApi } from './components/task-form/fake-tasks-api.ts'
 import { TasksApiProvider } from './components/task-form/tasks-api-context.tsx'
+import { fakePreferencesApi } from './format/fake-preferences-api.ts'
+import type { PreferencesApi } from './format/preferences-api.ts'
 import { createI18n } from './i18n/index.ts'
 import { createAppRouter, parseSearch, stringifySearch } from './router.tsx'
 import { fakeAuthApi } from './routes/auth/fake-auth-api.ts'
@@ -19,9 +21,10 @@ type AppRouter = ReturnType<typeof createAppRouter>
 
 const LOST = [{ field: 'status', op: 'eq', value: 'lost' }]
 
-async function renderAt(path: string): Promise<AppRouter> {
+async function renderAt(path: string, preferences?: PreferencesApi): Promise<AppRouter> {
   const queryClient = new QueryClient()
   const router = createAppRouter({
+    ...(preferences ? { preferences } : {}),
     history: createMemoryHistory({ initialEntries: [path] }),
     auth: fakeAuthApi(),
     projects: fakeProjectsApi(),
@@ -115,5 +118,16 @@ describe('адрес без JSON-кавычек', () => {
       closed: '1',
       q: JSON.stringify(LOST),
     })
+  })
+})
+
+// Личные настройки в каркасе (тикет crm-pipedrive-look/04): AppShell спрашивает их с проектом из
+// адреса, язык и формат приходят без перезагрузки.
+describe('личные настройки в каркасе', () => {
+  it('GET с проектом из адреса; язык сервера меняет интерфейс', async () => {
+    const preferences = fakePreferencesApi({ language: 'ru', dateFormat: 'us', timeFormat: '12h' })
+    await renderAt('/p/alpi/deals', preferences)
+    expect(preferences.reads).toContain(PROJECT_ALPI.id)
+    expect(await screen.findByRole('link', { name: 'Сделки' })).toBeTruthy()
   })
 })

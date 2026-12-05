@@ -1,5 +1,6 @@
 import type { DragEvent, ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
+import { createFormat, DEFAULT_FORMAT_SETTINGS } from '../../format/format.ts'
 import type { BoardDeal } from '../../routes/deals/deals-api.ts'
 import { Badge } from '../../ui/badge.tsx'
 import { Button } from '../../ui/button.tsx'
@@ -13,17 +14,15 @@ import './deal-card.css'
 // проект и пользователь) и меню действий — смена этапа, выигрыш, проигрыш: на телефоне
 // перетаскивания нет, а с клавиатуры так удобнее.
 
-/** Сумма с валютой по правилам языка интерфейса: «1 200,50 €». */
+/**
+ * Сумма с валютой по правилам языка интерфейса: «1 200,50 €». Запись — модуль формата в виде
+ * `dmy` (тикет crm-pipedrive-look/04); вызовы переходят на `useFormat().formatMoney` в тикете 05.
+ */
 export function formatMoney(amount: number, currency: string, language: string): string {
-  return new Intl.NumberFormat(language === 'ru' ? 'ru-UA' : 'uk-UA', {
-    style: 'currency',
-    currency,
-    // «€», «₴», «$», а не «EUR»: так короче и привычнее на карточке.
-    currencyDisplay: 'narrowSymbol',
-    // Целые суммы — без «,00».
-    minimumFractionDigits: Number.isInteger(amount) ? 0 : 2,
-    maximumFractionDigits: 2,
-  }).format(amount)
+  return createFormat({
+    ...DEFAULT_FORMAT_SETTINGS,
+    language: language === 'ru' ? 'ru' : 'uk',
+  }).formatMoney(amount, currency)
 }
 
 export interface DealCardProps {

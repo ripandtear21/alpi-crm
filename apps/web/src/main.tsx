@@ -7,6 +7,7 @@ import { RouterProvider } from '@tanstack/react-router'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { I18nextProvider } from 'react-i18next'
+import { createPreferencesApi } from './format/preferences-api.ts'
 import { createI18n } from './i18n/index.ts'
 import { applyTheme, readStoredTheme } from './layout/theme.ts'
 import { createWebhookAlertsApi } from './layout/webhook-alerts-api.ts'
@@ -26,6 +27,8 @@ const router = createAppRouter({
   webhookAlerts: createWebhookAlertsApi(),
   duplicates,
   duplicatesCounter: duplicates,
+  // Личные настройки: язык, формат дат и денег (тикет crm-pipedrive-look/04).
+  preferences: createPreferencesApi(),
 })
 
 const rootElement = document.getElementById('root')
