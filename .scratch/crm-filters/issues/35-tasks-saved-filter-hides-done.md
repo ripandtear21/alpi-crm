@@ -1,7 +1,7 @@
 # «Задачі» с сохранённым фильтром: выполненные скрыты, пока «Показати виконані» не отмечена
 
 Type: task
-Status: open
+Status: claimed 2026-12-05T15:53Z
 Branch: crm-filters/35
 Risk: —
 Blocked by: None — can start immediately

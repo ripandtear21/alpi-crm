@@ -2,6 +2,7 @@ import {
   can,
   EMPTY_FILTER,
   type FilterGroup,
+  mentionsField,
   type SavedFilterResponse,
   type SavedFilterVisibility,
   TASK_COLUMNS,
@@ -14,7 +15,7 @@ import {
   useQuery,
   useQueryClient,
 } from '@tanstack/react-query'
-import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { FilterMenu } from '../../components/filter-menu/filter-menu.tsx'
 import {
@@ -233,6 +234,7 @@ export function TasksPage({
   const [quickKey, setQuickKey] = useState(0)
   const [types, setTypes] = useState<string[]>([])
   const [withDone, setWithDone] = useState(false)
+  const doneHintId = useId()
   const [columns, setColumns] = useState<TaskColumn[]>(
     () => readTaskColumns(userId) ?? [...DEFAULT_TASK_COLUMNS],
   )
@@ -250,12 +252,18 @@ export function TasksPage({
   const gone =
     chosenId !== null && saved.isSuccess && !saved.data.some((filter) => filter.id === chosenId)
   const scope = listScope(menu)
+  // Условие по `done` в выбранном фильтре — выдачу решает фильтр, галочка недоступна.
+  const chosenConditions = saved.data?.find((filter) => filter.id === chosenId)?.conditions
+  const doneByFilter =
+    mentionsField(scope.filter, 'done') ||
+    (chosenConditions !== undefined && mentionsField(chosenConditions, 'done'))
   const query: TasksScreenQuery = {
     types,
     withDone,
     ...quickQuery(quick, range),
     ...(scope.filterId === undefined ? {} : { filterId: scope.filterId }),
     ...(conditionCount(scope.filter) === 0 ? {} : { filter: scope.filter }),
+    ...(doneByFilter ? { doneByFilter } : {}),
   }
   const list = useQuery({
     queryKey: tasksQueryKey(projectId, 'screen', query),
@@ -660,11 +668,20 @@ export function TasksPage({
           value={types}
           onChange={(next) => refilter(() => setTypes(next))}
         />
-        <Checkbox
-          label={t('screen.withDone')}
-          checked={withDone}
-          onChange={() => refilter(() => setWithDone((current) => !current))}
-        />
+        <span title={doneByFilter ? t('screen.doneByFilter') : undefined}>
+          <Checkbox
+            label={t('screen.withDone')}
+            checked={withDone}
+            disabled={doneByFilter}
+            aria-describedby={doneByFilter ? doneHintId : undefined}
+            onChange={() => refilter(() => setWithDone((current) => !current))}
+          />
+          {doneByFilter && (
+            <span id={doneHintId} className="visually-hidden">
+              {t('screen.doneByFilter')}
+            </span>
+          )}
+        </span>
         <Button size="sm" onClick={() => setColumnsOpen(true)}>
           {t('screen.columns.button')}
         </Button>
