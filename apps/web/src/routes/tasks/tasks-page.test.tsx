@@ -272,8 +272,15 @@ describe('экран «Задачі»: «+ Задача» (тикет crm-pipedr
     await shownSubjects()
     const create = await screen.findByRole('button', { name: 'Нова задача' })
     expect(create.textContent).toBe('+ Задача')
-    // Слева на панели — сразу за переключателем вида.
-    expect(screen.getByRole('group', { name: 'Вигляд' }).nextElementSibling).toBe(create)
+    // Как в Pipedrive (§5.1): «Список / Календар» и за ним «+ Задача» — одна группа сразу за
+    // заголовком, шапка прижимает её влево (правило — в тесте раскладки ниже).
+    const view = screen.getByRole('group', { name: 'Вигляд' })
+    expect(view.nextElementSibling).toBe(create)
+    const actions = view.parentElement
+    expect(actions?.classList.contains('tasks-head__actions')).toBe(true)
+    const title = screen.getByRole('heading', { level: 1, name: 'Задачі' })
+    expect(title.nextElementSibling).toBe(actions)
+    expect(title.parentElement?.classList.contains('tasks-head')).toBe(true)
 
     await userEvent.click(create)
     const dialog = await screen.findByRole('dialog', { name: 'Нова задача' })

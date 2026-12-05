@@ -560,30 +560,33 @@ export function TasksPage({
 
   return (
     <section className="tasks-page">
-      <div className="list-head">
+      {/* Панель как в Pipedrive (§5.1): «Список / Календар» и «+ Задача» — слева, за заголовком. */}
+      <div className="list-head tasks-head">
         <h1>{t('screen.title')}</h1>
-        <fieldset className="tasks-view">
-          <legend className="visually-hidden">{t('screen.view.label')}</legend>
-          <Button size="sm" variant="primary" aria-pressed="true">
-            {t('screen.view.list')}
-          </Button>
-          <a
-            className={buttonClass({ size: 'sm' })}
-            href={projectHref(projectCode, '/tasks/calendar')}
-          >
-            {t('screen.view.calendar')}
-          </a>
-        </fieldset>
-        {canCreate && (
-          <Button
-            size="sm"
-            className="tasks-create"
-            aria-label={t('screen.createLabel')}
-            onClick={() => setCreating(true)}
-          >
-            <span aria-hidden="true">+</span> {t('screen.create')}
-          </Button>
-        )}
+        <div className="tasks-head__actions">
+          <fieldset className="tasks-view">
+            <legend className="visually-hidden">{t('screen.view.label')}</legend>
+            <Button size="sm" variant="primary" aria-pressed="true">
+              {t('screen.view.list')}
+            </Button>
+            <a
+              className={buttonClass({ size: 'sm' })}
+              href={projectHref(projectCode, '/tasks/calendar')}
+            >
+              {t('screen.view.calendar')}
+            </a>
+          </fieldset>
+          {canCreate && (
+            <Button
+              size="sm"
+              className="tasks-create"
+              aria-label={t('screen.createLabel')}
+              onClick={() => setCreating(true)}
+            >
+              <span aria-hidden="true">+</span> {t('screen.create')}
+            </Button>
+          )}
+        </div>
       </div>
 
       <fieldset className="tasks-quick">

@@ -49,14 +49,17 @@
   flex: none;
 }
 
+/* Список «▾» открывается влево от кнопки: «▾» стоит в конце ряда, у правого края панели, и при
+   left: 0 список уходил за край экрана на 390 px. Шире экрана он тоже не бывает. */
 .task-type-chips__list {
   position: absolute;
   z-index: 10;
   top: calc(100% + var(--s-1));
-  left: 0;
+  right: 0;
   display: grid;
   gap: var(--s-2);
-  min-width: 220px;
+  min-width: min(220px, calc(100vw - 2rem));
+  max-width: calc(100vw - 2rem);
   max-height: 320px;
   margin: 0;
   padding: var(--s-3);
