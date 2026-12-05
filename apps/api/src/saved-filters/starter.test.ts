@@ -154,6 +154,79 @@ describe('стартовые фильтры: обычные общие филь�
       })
     })
 
+    it('тимлид сохраняет стартовый из формы — тело с прежней видимостью project проходит; свой личный в project — 403; менеджер — 403 (crm-filters/31)', async () => {
+      const p = await freshProject()
+      // Форма «Зберегти» шлёт видимость всегда: прежняя project — не изменение видимости.
+      const changed = await json<SavedFilterResponse>(
+        await patch(teamlead, p.id, p.starters.open_without_tasks, {
+          name: 'Відкриті без задач (форма)',
+          conditions: WON,
+          visibility: 'project',
+        }),
+      )
+      expect(changed).toMatchObject({
+        name: 'Відкриті без задач (форма)',
+        conditions: WON,
+        visibility: 'project',
+        teamId: null,
+        ownerId: null,
+        updatedBy: teamlead.id,
+      })
+      expect(await stored(p.starters.open_without_tasks)).toMatchObject({
+        name: 'Відкриті без задач (форма)',
+        visibility: 'project',
+        owner_id: null,
+      })
+
+      // Смена видимости на project тимлиду по-прежнему закрыта.
+      const own = await json<SavedFilterResponse>(
+        await teamlead.api('POST', '/v1/filters', {
+          project: p.id,
+          body: { type: 'deals', name: 'Мій', visibility: 'personal', conditions: WON },
+        }),
+        201,
+      )
+      const widen = await patch(teamlead, p.id, own.id, { name: 'Мій', visibility: 'project' })
+      expect(widen.status).toBe(403)
+      expect(await problemOf(widen)).toEqual({ code: 'PERMISSION_DENIED' })
+      expect((await stored(own.id))?.visibility).toBe('personal')
+
+      // project с командой — не «прежняя видимость»: teamId у project — 400.
+      const withTeam = await patch(teamlead, p.id, p.starters.stale, {
+        visibility: 'project',
+        teamId: p.teamId,
+      })
+      expect(withTeam.status).toBe(400)
+
+      // Менеджер без «общих фильтров» — 403 и с прежней видимостью.
+      const denied = await patch(manager, p.id, p.starters.lost, {
+        name: 'Менеджер',
+        visibility: 'project',
+      })
+      expect(denied.status).toBe(403)
+      expect(await problemOf(denied)).toEqual({ code: 'PERMISSION_DENIED' })
+      expect((await stored(p.starters.lost))?.name).toBe('Усі програні')
+    })
+
+    it('тимлид меняет название своего командного фильтра с прежними видимостью и командой', async () => {
+      const p = await freshProject()
+      const ofTeam = await json<SavedFilterResponse>(
+        await teamlead.api('POST', '/v1/filters', {
+          project: p.id,
+          body: { type: 'deals', name: 'Команда', visibility: 'team', conditions: WON },
+        }),
+        201,
+      )
+      const renamed = await json<SavedFilterResponse>(
+        await patch(teamlead, p.id, ofTeam.id, {
+          name: 'Команда 2',
+          visibility: 'team',
+          teamId: p.teamId.toUpperCase(),
+        }),
+      )
+      expect(renamed).toMatchObject({ name: 'Команда 2', visibility: 'team', teamId: p.teamId })
+    })
+
     it('руководитель и администратор меняют и удаляют стартовый; менеджер без права — 403', async () => {
       const p = await freshProject()
       const seen = await list(manager, p.id)

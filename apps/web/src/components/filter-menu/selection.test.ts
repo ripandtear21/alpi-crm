@@ -102,17 +102,22 @@ describe('выбор меню → одно дерево', () => {
 })
 
 describe('видимости при сохранении', () => {
-  it('без права «общие фильтры» — только «Тільки я»', () => {
-    expect(allowedVisibilities(permissions(false, 'all'), true)).toEqual(['personal'])
+  it('без права «общие фильтры» — только «Тільки я», даже в команде', () => {
+    expect(allowedVisibilities(permissions(false, 'all'), TEAM_ID)).toEqual(['personal'])
+    expect(allowedVisibilities(permissions(false, 'team'), TEAM_ID)).toEqual(['personal'])
   })
 
-  it('с правом и командой, охват сделок не «все» — без «Увесь проєкт»', () => {
-    expect(allowedVisibilities(permissions(true, 'team'), true)).toEqual(['personal', 'team'])
+  it('тимлид: право и своя команда, охват сделок «команда» — «Моя команда», без «Увесь проєкт» (crm-filters/31)', () => {
+    expect(allowedVisibilities(permissions(true, 'team'), TEAM_ID)).toEqual(['personal', 'team'])
+  })
+
+  it('с правом без своей команды — без «Моя команда»', () => {
+    expect(allowedVisibilities(permissions(true, 'team'), null)).toEqual(['personal'])
   })
 
   it('без команды — без «Моя команда»; охват «все» — с «Увесь проєкт»', () => {
-    expect(allowedVisibilities(permissions(true, 'all'), false)).toEqual(['personal', 'project'])
-    expect(allowedVisibilities(permissions(true, 'all'), true)).toEqual([
+    expect(allowedVisibilities(permissions(true, 'all'), null)).toEqual(['personal', 'project'])
+    expect(allowedVisibilities(permissions(true, 'all'), TEAM_ID)).toEqual([
       'personal',
       'team',
       'project',

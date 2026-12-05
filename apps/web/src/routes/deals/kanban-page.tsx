@@ -530,11 +530,10 @@ function Board({
     ...dealFilterOptions(active, owners.data ?? [], { teams: teams.data ?? [], ...directories }),
     ...nextTask.options,
   }
-  // Своей команды экран не знает: «Моя команда» предлагается, если в проекте есть команды; без
-  // команды сохранение отклонит сервер (как у списков, list-view.tsx).
+  // «Моя команда» — по своей команде из GET /project/access (тикет crm-filters/31).
   const permissions = access.data?.permissions
   const visibilities: readonly SavedFilterVisibility[] = permissions
-    ? allowedVisibilities(permissions, (teams.data ?? []).length > 0)
+    ? allowedVisibilities(permissions, access.data?.teamId ?? null)
     : ['personal']
   const total = aggregates.data?.stages.reduce((sum, stage) => sum + stage.count, 0)
   const unsaved = conditionCount(menu.tree)

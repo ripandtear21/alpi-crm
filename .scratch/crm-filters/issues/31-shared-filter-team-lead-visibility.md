@@ -1,7 +1,7 @@
 # Тимлид сохраняет общий фильтр из интерфейса, «Моя команда» в форме, администратор видит фильтры всех команд
 
 Type: task
-Status: open
+Status: claimed 2026-12-05T17:25Z
 Branch: crm-filters/31
 Risk: high
 Blocked by: None — can start immediately
@@ -30,15 +30,20 @@ Source: owner-check fail 2026-12-05 of crm-filters 11, item 6 — 30-rework-11-i
 - `apps/api/src/saved-filters/service.ts`, `apps/api/src/saved-filters/store.ts` и тесты `apps/api/src/saved-filters/filters.test.ts`, `starter.test.ts`, `api-key.test.ts`
 - `apps/api/src/projects/projects.ts` (ответ `/access`) и его тест; `packages/shared/src/index.ts` (`ProjectAccess`)
 - `apps/web/src/components/filter-menu/selection.ts`, `selection.test.ts`, `save-filter-form.tsx`, `filter-menu.tsx` (подпись чужой команды), `filter-menu.test.tsx`
-- одна строка вызова `allowedVisibilities` в `apps/web/src/routes/deals/list/list-view.tsx`, `apps/web/src/routes/deals/kanban-page.tsx`, `apps/web/src/routes/tasks/tasks-page.tsx`; фейковые API тестов, где строится `ProjectAccess`: `apps/web/src/components/filter-menu/fake-filter-menu-api.ts` и такие же fake-…-api.ts экранов
+- одна строка вызова `allowedVisibilities` в `apps/web/src/routes/deals/list/list-view.tsx`, `apps/web/src/routes/deals/kanban-page.tsx`, `apps/web/src/routes/tasks/tasks-page.tsx`; фейковые API тестов, где строится `ProjectAccess`: `apps/web/src/components/filter-menu/fake-filter-menu-api.ts`, `apps/web/src/routes/deals/list/fake-lists-api.ts`, `apps/web/src/routes/deals/fake-deals-api.ts`, `apps/web/src/routes/deals/$dealId/fake-deal-card-api.ts`, `apps/web/src/routes/tasks/fake-tasks-screen-api.ts`, `apps/web/src/routes/tasks/calendar/fake-calendar-api.ts`, `apps/web/src/routes/settings/fields/fake-fields-api.ts`, `apps/web/src/routes/settings/intake-sources/fake-intake-sources-api.ts`, `apps/web/src/routes/settings/webhooks/fake-webhooks-api.ts`
+- тест клиента экрана списка сделок (форма «Зберегти» и сохранение стартового фильтра из редактора): `apps/web/src/routes/deals/list/list-menu.test.tsx`
 - `apps/web/src/locales/uk/filters.json`, `apps/web/src/locales/ru/filters.json`
 
 ## Done when
 
 - [ ] Тест API: тимлид (`shared_filters`, охват «команда») — `PATCH` стартового фильтра с `{"name", "conditions", "visibility": "project"}` → `200`, название и условия изменены; тот же тимлид — `PATCH` своего личного фильтра на `visibility: "project"` → `403`; менеджер без `shared_filters` — `PATCH` стартового → `403`.
+  - evidence: test-run pass · `pnpm vitest run --testTimeout=60000 --hookTimeout=400000 apps/api/src/saved-filters/starter.test.ts apps/api/src/saved-filters/api-key.test.ts apps/api/src/saved-filters/filters.test.ts apps/api/src/projects/projects.test.ts` exit 0 (starter.test.ts, тест «тимлид сохраняет стартовый из формы») · mac - · f607bcfd920c4d08f65e43c5f512e85796d32c4c
 - [ ] Тест API (решение «в»): администратор без команды видит в `GET /v1/filters?type=deals` командные фильтры обеих команд, `GET /v1/filters/:id`, `PATCH` и `DELETE` такого фильтра — `200`/`204`, `GET /v1/deals?filter_id=` — `200`; чужой личный фильтр пользователя и личный фильтр ключа API — `404` для администратора; менеджер другой команды — по-прежнему `404`; ключ API — по-прежнему только `project` и свои.
+  - evidence: test-run pass · `pnpm vitest run --testTimeout=60000 --hookTimeout=400000 apps/api/src/saved-filters/filters.test.ts apps/api/src/saved-filters/api-key.test.ts` exit 0 (filters.test.ts «администратор без команды видит командные фильтры обеих команд»; api-key.test.ts «ключ с ролью администратора») · mac - · f607bcfd920c4d08f65e43c5f512e85796d32c4c
 - [ ] Тест: `GET /api/project/access` отдаёт `teamId` своей команды и `null` без команды; изоляция проектов — команда из другого проекта не возвращается.
+  - evidence: test-run pass · `pnpm vitest run --testTimeout=60000 --hookTimeout=400000 apps/api/src/projects/projects.test.ts` exit 0 («/project/access отдаёт команду пользователя») · mac - · f607bcfd920c4d08f65e43c5f512e85796d32c4c
 - [ ] Тест клиента: у тимлида с командой и «общими фильтрами» в форме «Зберегти» есть «Моя команда»; у пользователя с «общими фильтрами» без команды — нет; у менеджера без права — только «Тільки я»; сохранение стартового фильтра тимлидом из редактора проходит без ошибки (фейковый API отвечает, как сервер после п. 1).
+  - evidence: test-run pass · `pnpm vitest run --testTimeout=60000 apps/web/src/components/filter-menu/selection.test.ts apps/web/src/components/filter-menu/filter-menu.test.tsx apps/web/src/routes/deals/list/list-menu.test.tsx` exit 0 · mac - · f607bcfd920c4d08f65e43c5f512e85796d32c4c
 - [ ] `pnpm verify` зелёный.
 
 Проверка: линза безопасности (`security`) — видимость фильтров администратору, чужие личные фильтры не раскрываются, `filter_id` не расширяет охват.

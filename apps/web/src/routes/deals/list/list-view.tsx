@@ -287,10 +287,9 @@ export function ListView<E extends FilterEntity>({
   const rows = page.data?.pages.flatMap((p) => p.items) ?? []
   const permissions = access.data?.permissions
   const canExport = permissions ? hasStandalone(permissions, 'export') : false
-  // Своей команды экран не знает: «Моя команда» предлагается, если в проекте есть команды; без
-  // команды сохранение отклонит сервер (apps/api/src/saved-filters/store.ts).
+  // «Моя команда» — по своей команде из GET /project/access (тикет crm-filters/31).
   const visibilities: readonly SavedFilterVisibility[] = permissions
-    ? allowedVisibilities(permissions, (teams.data ?? []).length > 0)
+    ? allowedVisibilities(permissions, access.data?.teamId ?? null)
     : ['personal']
   const number = new Intl.NumberFormat(i18n.language)
   const users = new Map(

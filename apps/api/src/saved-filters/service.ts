@@ -41,6 +41,8 @@ import {
 //   NO_TEAM (команды у ключа нет); значение «я» в условиях — 400 (у ключа «я» нет).
 // - Условие по пользовательскому полю, которого смотрящий не видит, — 422 CUSTOM_FIELD_UNKNOWN;
 //   в ответе — без условий по недоступным полям, их число — `unavailableConditions`.
+// - PATCH с видимостью и командой, как сохранены, права на видимость не проверяет (тикет
+//   crm-filters/31); смена видимости — как при создании.
 // - Стартовый фильтр без автора (тикет crm-filters/29) меняют и удаляют по правилу общих
 //   фильтров (canEditFilter); новой видимости personal или team автором становится тот, кто
 //   меняет.
@@ -289,9 +291,13 @@ export async function updateFilter(
   if (row.api_key_id !== null && visibility === 'team') {
     return refuse(422, 'NO_TEAM', { path: 'visibility' })
   }
-  // Команда остаётся прежней, если видимость team не меняется и новая команда не названа.
-  const keepTeam = visibility === 'team' && row.visibility === 'team' && input.teamId === undefined
-  if (!keepTeam && (input.visibility !== undefined || input.teamId !== undefined)) {
+  // Видимость и команда, совпадающие с сохранёнными, — не изменение: права на них не
+  // проверяются, запрос идёт по canEditFilter (тикет crm-filters/31: форма «Зберегти» шлёт
+  // видимость всегда, и тимлид с «общими фильтрами» иначе получал 403 на фильтре project).
+  // Команда не названа — остаётся прежней.
+  const sameTeam = input.teamId === undefined || input.teamId.toLowerCase() === row.team_id
+  const unchanged = visibility === row.visibility && sameTeam
+  if (!unchanged && (input.visibility !== undefined || input.teamId !== undefined)) {
     const teamId = await placement(req, visibility, input.teamId)
     if (!teamId.ok) return teamId
     if (visibility !== row.visibility || teamId.value !== row.team_id) {

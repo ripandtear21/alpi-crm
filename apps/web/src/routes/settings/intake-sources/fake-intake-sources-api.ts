@@ -180,7 +180,7 @@ export function fakeIntakeSourcesApi({
     journal,
     calls,
     issuedKeys,
-    access: async () => ({ userId: AUTHOR.id, permissions }),
+    access: async () => ({ userId: AUTHOR.id, teamId: null, permissions }),
     list: async () => sources.map((s) => ({ ...s })),
     pipelines: async () => [sales, archived],
     create: async (_projectId, input) => {

@@ -304,9 +304,9 @@ export function TasksPage({
     products,
     lostReasons,
   })
-  // Своей команды экран не знает: «Моя команда» — если в проекте есть команды (как у списков).
+  // «Моя команда» — по своей команде из GET /project/access (тикет crm-filters/31).
   const visibilities: readonly SavedFilterVisibility[] = access.data
-    ? allowedVisibilities(access.data.permissions, (teams.data ?? []).length > 0)
+    ? allowedVisibilities(access.data.permissions, access.data.teamId)
     : ['personal']
   const canCreate = access.data !== undefined && can(access.data.permissions, 'tasks', 'create')
 
