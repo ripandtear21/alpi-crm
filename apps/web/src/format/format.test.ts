@@ -82,12 +82,14 @@ const NUMBERS = {
     joint: ' ',
     money: [`10${N}455${N}€`, `0,50${N}€`, `1${N}200,50${N}₴`, `3${N}$`, `-250${N}€`],
     number: `10${N}455,5`,
+    fourDigits: [`1${N}200${N}€`, `9${N}999${N}₴`],
   },
   us: {
     date: 'Dec 4, 2026',
     joint: ', ',
     money: ['€10,455', '€0.50', '₴1,200.50', '$3', '-€250'],
     number: '10,455.5',
+    fourDigits: ['€1,200', '₴9,999'],
   },
 } as const
 
@@ -131,6 +133,12 @@ describe.each(combos)(
         format.formatMoney(3, 'USD'),
         format.formatMoney(-250, 'EUR'),
       ]).toEqual(numbers.money)
+    })
+
+    it('formatMoney: четырёхзначные суммы — с разделителем тысяч и в ru (ru-UA писал «1200 €»)', () => {
+      expect([format.formatMoney(1200, 'EUR'), format.formatMoney(9999, 'UAH')]).toEqual(
+        numbers.fourDigits,
+      )
     })
 
     it('formatNumber: тысячи и дробная часть', () => {

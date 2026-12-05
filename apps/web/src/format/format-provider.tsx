@@ -4,7 +4,14 @@ import {
   type UserPreferences,
   type UserPreferencesUpdate,
 } from '@alpi/shared'
-import { keepPreviousData, skipToken, useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+  keepPreviousData,
+  type QueryClient,
+  type QueryKey,
+  skipToken,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query'
 import {
   createContext,
   type ReactNode,
@@ -12,7 +19,7 @@ import {
   useContext,
   useEffect,
   useMemo,
-  useRef,
+  useState,
 } from 'react'
 import { useTranslation } from 'react-i18next'
 import { applyServerLanguage, DEFAULT_LANGUAGE, isLanguage } from '../i18n/index.ts'
@@ -24,11 +31,60 @@ import type { PreferencesApi } from './preferences-api.ts'
 // интерфейса — из ответа сервера. Пока настройки грузятся — формат по умолчанию (dmy, 24h) и язык,
 // сохранённый в браузере: экран рисуется сразу, без ожидания и без мигания; ответ меняет формат
 // и язык на месте, без перезагрузки.
+//
+// Кэш — по ключу ['preferences', id пользователя, id проекта]: язык того, кто свой не выбирал,
+// зависит от проекта. Выбор в этом окне (save) главнее любого ответа GET: ответ, который
+// разминулся с PUT, и старый ответ другого проекта в кэше не откатывают выбор.
 
 interface PreferencesContextValue {
-  /** Настройки с сервера; до ответа — `undefined`. */
-  preferences: UserPreferences | undefined
+  /** Настройки с сервера и поверх них выбор в этом окне; до ответа и выбора — пусто. */
+  preferences: Partial<UserPreferences>
   save(change: UserPreferencesUpdate): void
+}
+
+/** Выбор пользователя в этом окне: поля, которые он менял сам. `language: null` — снять выбор. */
+function withChange(
+  chosen: Partial<UserPreferences>,
+  change: UserPreferencesUpdate,
+): Partial<UserPreferences> {
+  const { language, ...formats } = change
+  const next: Partial<UserPreferences> = { ...chosen, ...formats }
+  if (language === null) delete next.language
+  else if (language !== undefined) next.language = language
+  return next
+}
+
+/**
+ * Ответ PUT — в кэш всех проектов пользователя. Текущему проекту — весь ответ. Другим — только
+ * переданные поля: язык по умолчанию у каждого проекта свой. Снятый выбор языка (`null`) —
+ * кэш других проектов удаляется: их язык снова спросится у сервера.
+ */
+async function storeSaved(
+  queryClient: QueryClient,
+  userId: string,
+  current: QueryKey,
+  change: UserPreferencesUpdate,
+  saved: UserPreferences,
+): Promise<void> {
+  // GET, который разминулся с PUT (любого проекта), мог прочитать настройки до записи: его ответ
+  // отбрасываем. Отменённый запрос без данных спросит сервер снова, когда проект откроют.
+  await queryClient.cancelQueries({ queryKey: ['preferences', userId] })
+  queryClient.setQueryData(current, saved)
+  const others = (key: QueryKey) => JSON.stringify(key) !== JSON.stringify(current)
+  const changed: Partial<UserPreferences> = {}
+  if (change.language) changed.language = saved.language
+  if (change.dateFormat) changed.dateFormat = saved.dateFormat
+  if (change.timeFormat) changed.timeFormat = saved.timeFormat
+  queryClient.setQueriesData<UserPreferences>(
+    { queryKey: ['preferences', userId], predicate: (query) => others(query.queryKey) },
+    (old) => old && { ...old, ...changed },
+  )
+  if (change.language === null) {
+    queryClient.removeQueries({
+      queryKey: ['preferences', userId],
+      predicate: (query) => others(query.queryKey),
+    })
+  }
 }
 
 const PreferencesContext = createContext<PreferencesContextValue | null>(null)
@@ -56,34 +112,39 @@ export function FormatProvider({ api, userId, projectId, children }: FormatProvi
     staleTime: Number.POSITIVE_INFINITY,
   })
 
-  // Язык сервера главнее сохранённого в браузере. Только когда сервер ответил другим языком, чем
-  // в прошлый раз: выбор в переключателе до ответа на PUT не откатывается к прежнему языку
-  // сервера (эффект перезапускается и после смены языка — сравниваем с прошлым ответом).
-  const serverLanguage = data?.language
-  const appliedLanguage = useRef<string | undefined>(undefined)
+  // Выбор в этом окне — за пользователем: другой пользователь в той же вкладке его не получит.
+  const [choice, setChoice] = useState<{ userId: string; chosen: Partial<UserPreferences> }>({
+    userId,
+    chosen: {},
+  })
+  const chosen = choice.userId === userId ? choice.chosen : undefined
+  const preferences = useMemo(() => ({ ...data, ...chosen }), [data, chosen])
+
+  // Язык сервера главнее сохранённого в браузере; выбор в этом окне главнее ответа сервера.
+  const language = preferences.language
   useEffect(() => {
-    if (!serverLanguage || appliedLanguage.current === serverLanguage) return
-    appliedLanguage.current = serverLanguage
-    applyServerLanguage(i18n, serverLanguage)
-  }, [i18n, serverLanguage])
+    if (language) applyServerLanguage(i18n, language)
+  }, [i18n, language])
 
   const save = useCallback(
     (change: UserPreferencesUpdate) => {
       if (!api) return
-      // Ответ GET, который ещё в пути, не вернёт прежний язык поверх выбора: его отменяем,
-      // настройки придут ответом на PUT.
-      void queryClient.cancelQueries({ queryKey })
+      setChoice((previous) => ({
+        userId,
+        chosen: withChange(previous.userId === userId ? previous.chosen : {}, change),
+      }))
       api.update(change, projectId).then(
-        (saved) => queryClient.setQueryData(queryKey, saved),
-        // shortcut: отказ PUT не показывается — выбор действует до перезагрузки, потом снова
-        // настройки сервера; показать ошибку, когда настройки переедут в профиль (тикет 06).
+        (saved) => storeSaved(queryClient, userId, queryKey, change, saved),
+        // shortcut: отказ PUT не показывается — выбор действует в этом окне до перезагрузки,
+        // потом снова настройки сервера; показать ошибку, когда настройки переедут в профиль
+        // (тикет 06).
         () => undefined,
       )
     },
-    [api, projectId, queryClient, queryKey],
+    [api, userId, projectId, queryClient, queryKey],
   )
 
-  const value = useMemo(() => ({ preferences: data, save }), [data, save])
+  const value = useMemo(() => ({ preferences, save }), [preferences, save])
   return <PreferencesContext.Provider value={value}>{children}</PreferencesContext.Provider>
 }
 

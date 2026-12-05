@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { createI18n, LANGUAGE_STORAGE_KEY } from '../i18n/index.ts'
 import { LanguageSwitcher } from '../layout/language-switcher.tsx'
 import { type FakePreferencesApi, fakePreferencesApi } from './fake-preferences-api.ts'
-import { FormatProvider, useFormat } from './format-provider.tsx'
+import { FormatProvider, useFormat, useSavePreferences } from './format-provider.tsx'
 import type { PreferencesApi } from './preferences-api.ts'
 
 // Поставщик личных настроек (тикет crm-pipedrive-look/04): до ответа сервера — формат по
@@ -44,6 +44,21 @@ function load(api: PreferencesApi | undefined, i18nInstance: i18n = createI18n()
 }
 
 const probe = () => screen.getByTestId('probe').textContent
+
+/** Сохранения, которых нет в переключателе: снять выбор языка и формат `us`. */
+function SaveButtons() {
+  const save = useSavePreferences()
+  return (
+    <>
+      <button type="button" onClick={() => save({ language: null })}>
+        reset
+      </button>
+      <button type="button" onClick={() => save({ dateFormat: 'us' })}>
+        us
+      </button>
+    </>
+  )
+}
 
 function server(saved: Partial<UserPreferences>): FakePreferencesApi {
   return fakePreferencesApi({ language: 'uk', dateFormat: 'dmy', timeFormat: '24h', ...saved })
@@ -133,6 +148,179 @@ describe('FormatProvider', () => {
     await act(async () => {})
     expect(probe()).toBe(`04.12.2026 3:13${N}PM пятница`)
     expect(i18n.language).toBe('ru')
+  })
+})
+
+describe('FormatProvider: смена проекта и пользователя', () => {
+  // Кэш настроек — по проекту (язык по умолчанию у каждого проекта свой). Выбор пользователя
+  // общий для всех проектов: ни старый ответ другого проекта в кэше, ни GET, разминувшийся с PUT,
+  // не откатывают его ни сейчас, ни после повторного входа в каркас в той же вкладке.
+  const X = 'project-x'
+  const Y = 'project-y'
+
+  function shell(
+    queryClient: QueryClient,
+    i18nInstance: i18n,
+    api: PreferencesApi,
+    projectId: string,
+    userId = 'user-1',
+  ) {
+    return (
+      <I18nextProvider i18n={i18nInstance}>
+        <QueryClientProvider client={queryClient}>
+          <FormatProvider api={api} userId={userId} projectId={projectId}>
+            <Probe />
+            <LanguageSwitcher />
+            <SaveButtons />
+          </FormatProvider>
+        </QueryClientProvider>
+      </I18nextProvider>
+    )
+  }
+
+  const newCache = () => new QueryClient({ defaultOptions: { queries: { retry: false } } })
+
+  /** Повторный вход в каркас в той же вкладке: тот же кэш, пустой localStorage, свой i18n. */
+  function reenter(queryClient: QueryClient, api: PreferencesApi, projectId: string) {
+    cleanup()
+    window.localStorage.clear()
+    const i18nInstance = createI18n('uk')
+    render(shell(queryClient, i18nInstance, api, projectId))
+    return i18nInstance
+  }
+
+  it('язык, выбранный в X, не откатывается старым ответом Y из кэша и сохраняется в кэше Y', async () => {
+    const api = server({ language: 'uk' })
+    const i18n = createI18n('uk')
+    const queryClient = newCache()
+    const view = render(shell(queryClient, i18n, api, X))
+    await waitFor(() => expect(api.reads).toEqual([X]))
+    view.rerender(shell(queryClient, i18n, api, Y))
+    await waitFor(() => expect(api.reads).toEqual([X, Y]))
+    await act(async () => {})
+    view.rerender(shell(queryClient, i18n, api, X))
+    await act(async () => {})
+
+    fireEvent.click(screen.getByRole('button', { name: 'Російська' }))
+    await waitFor(() => expect(api.saved.language).toBe('ru'))
+    await act(async () => {})
+    view.rerender(shell(queryClient, i18n, api, Y))
+    await act(async () => {})
+    expect(api.reads).toEqual([X, Y])
+    expect(i18n.language).toBe('ru')
+    expect(window.localStorage.getItem(LANGUAGE_STORAGE_KEY)).toBe('ru')
+
+    // Кэш Y обновлён ответом PUT: повторный вход сразу по-русски, без нового GET.
+    const again = reenter(queryClient, api, Y)
+    await act(async () => {})
+    expect(again.language).toBe('ru')
+    expect(api.reads).toEqual([X, Y])
+  })
+
+  it('GET проекта Y, разминувшийся с PUT в X, не откатывает выбор и не остаётся в кэше', async () => {
+    const api = server({ language: 'uk' })
+    const i18n = createI18n('uk')
+    const queryClient = newCache()
+    const view = render(shell(queryClient, i18n, api, X))
+    await waitFor(() => expect(probe()).toBe('04.12.2026 15:13 пʼятниця'))
+
+    // Y открыт, его GET прочитал `uk` и ещё в пути; пользователь вернулся в X и выбрал RU.
+    api.hold()
+    view.rerender(shell(queryClient, i18n, api, Y))
+    await waitFor(() => expect(api.reads).toEqual([X, Y]))
+    view.rerender(shell(queryClient, i18n, api, X))
+    fireEvent.click(screen.getByRole('button', { name: 'Російська' }))
+    await waitFor(() => expect(api.saved.language).toBe('ru'))
+    await act(async () => api.release())
+    await act(async () => {})
+    expect(i18n.language).toBe('ru')
+
+    // Ответ `uk` отброшен: при входе в Y настройки спрашиваются заново — уже после записи.
+    const again = reenter(queryClient, api, Y)
+    await waitFor(() => expect(api.reads).toEqual([X, Y, Y]))
+    await waitFor(() => expect(again.language).toBe('ru'))
+  })
+
+  it('GET того же проекта, разминувшийся с PUT, не откатывает выбор', async () => {
+    const api = server({ language: 'uk' })
+    api.hold()
+    const i18n = createI18n('uk')
+    const queryClient = newCache()
+    render(shell(queryClient, i18n, api, X))
+    fireEvent.click(screen.getByRole('button', { name: 'Російська' }))
+    await waitFor(() => expect(api.saved.language).toBe('ru'))
+    await act(async () => api.release())
+    await act(async () => {})
+    expect(i18n.language).toBe('ru')
+    expect(queryClient.getQueryData(['preferences', 'user-1', X])).toMatchObject({ language: 'ru' })
+  })
+
+  it('снятый выбор языка (`language: null`) — язык снова с сервера, кэш других проектов сброшен', async () => {
+    const api = server({ language: 'uk' })
+    const i18n = createI18n('uk')
+    const queryClient = newCache()
+    const view = render(shell(queryClient, i18n, api, X))
+    await waitFor(() => expect(api.reads).toEqual([X]))
+    view.rerender(shell(queryClient, i18n, api, Y))
+    await waitFor(() => expect(api.reads).toEqual([X, Y]))
+    view.rerender(shell(queryClient, i18n, api, X))
+    fireEvent.click(screen.getByRole('button', { name: 'Російська' }))
+    await waitFor(() => expect(i18n.language).toBe('ru'))
+    await act(async () => {})
+
+    fireEvent.click(screen.getByRole('button', { name: 'reset' }))
+    await waitFor(() => expect(api.updates).toEqual([{ language: 'ru' }, { language: null }]))
+    // Подставной сервер без своего выбора отвечает языком по умолчанию — `uk`.
+    await waitFor(() => expect(i18n.language).toBe('uk'))
+    expect(queryClient.getQueryData(['preferences', 'user-1', Y])).toBeUndefined()
+    view.rerender(shell(queryClient, i18n, api, Y))
+    await waitFor(() => expect(api.reads).toEqual([X, Y, Y]))
+  })
+
+  it('смена формата в X не переносит язык проекта X в кэш Y', async () => {
+    // Свой язык пользователь не выбирал: X — русский проект, Y — украинский.
+    const api = fakePreferencesApi(
+      { language: 'uk', dateFormat: 'dmy', timeFormat: '24h' },
+      { [X]: 'ru', [Y]: 'uk' },
+    )
+    const i18n = createI18n('uk')
+    const queryClient = newCache()
+    const view = render(shell(queryClient, i18n, api, X))
+    await waitFor(() => expect(i18n.language).toBe('ru'))
+    view.rerender(shell(queryClient, i18n, api, Y))
+    await waitFor(() => expect(i18n.language).toBe('uk'))
+    view.rerender(shell(queryClient, i18n, api, X))
+    await waitFor(() => expect(i18n.language).toBe('ru'))
+
+    fireEvent.click(screen.getByRole('button', { name: 'us' }))
+    await waitFor(() => expect(probe()).toBe('Dec 4, 2026 15:13 Friday'))
+    await waitFor(() =>
+      expect(queryClient.getQueryData(['preferences', 'user-1', Y])).toMatchObject({
+        dateFormat: 'us',
+      }),
+    )
+    view.rerender(shell(queryClient, i18n, api, Y))
+    await waitFor(() => expect(i18n.language).toBe('uk'))
+    expect(queryClient.getQueryData(['preferences', 'user-1', Y])).toMatchObject({
+      language: 'uk',
+      dateFormat: 'us',
+    })
+    expect(api.reads).toEqual([X, Y])
+  })
+
+  it('выбор одного пользователя не достаётся другому в той же вкладке', async () => {
+    const first = server({ language: 'uk' })
+    const second = server({ language: 'uk' })
+    const i18n = createI18n('uk')
+    const queryClient = newCache()
+    const view = render(shell(queryClient, i18n, first, X, 'user-1'))
+    await waitFor(() => expect(first.reads).toEqual([X]))
+    fireEvent.click(screen.getByRole('button', { name: 'Російська' }))
+    await waitFor(() => expect(first.saved.language).toBe('ru'))
+
+    view.rerender(shell(queryClient, i18n, second, X, 'user-2'))
+    await waitFor(() => expect(second.reads).toEqual([X]))
+    await waitFor(() => expect(i18n.language).toBe('uk'))
   })
 })
 
