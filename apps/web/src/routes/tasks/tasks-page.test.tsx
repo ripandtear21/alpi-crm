@@ -517,6 +517,9 @@ describe('экран «Задачі»: действия', () => {
         endDate: '2026-12-09',
       })
     }
+    // Тест — о выборе строк, не о колонках: одна колонка «Тема» вместо 13 по умолчанию (тикет
+    // crm-pipedrive-look/36), иначе 501 строка × 13 ячеек под нагрузкой не укладывается в 30 с.
+    window.localStorage.setItem(`alpi.tasks.columns.${ids.me}`, JSON.stringify(['subject']))
     renderPage()
     // 501 строка рисуется дольше секунды умолчания waitFor, когда тесты идут параллельно.
     await waitFor(async () => expect(await shownSubjects()).toHaveLength(501), {
