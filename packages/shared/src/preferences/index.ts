@@ -55,8 +55,18 @@ export type PreferencesErrorCode =
  * Другое решение владельца меняет только эту функцию.
  */
 export function defaultLanguage(projectLocale: string | null): Language {
-  void projectLocale
-  throw new Error('not implemented')
+  return isOneOf(LANGUAGES, projectLocale) ? projectLocale : FALLBACK_LANGUAGE
+}
+
+function isOneOf<T extends string>(values: readonly T[], value: unknown): value is T {
+  return (values as readonly unknown[]).includes(value)
+}
+
+/** Поля тела `PUT`: название поля → проверка значения. */
+const UPDATE_FIELDS: Record<keyof UserPreferencesUpdate, (value: unknown) => boolean> = {
+  language: (value) => value === null || isOneOf(LANGUAGES, value),
+  dateFormat: (value) => isOneOf(DATE_FORMATS, value),
+  timeFormat: (value) => isOneOf(TIME_FORMATS, value),
 }
 
 /** Разбор тела `PUT /api/me/preferences`: изменение или путь к полю с ошибкой. */
@@ -69,6 +79,14 @@ export type PreferencesUpdateParse =
  * или значение — путь этого поля.
  */
 export function parsePreferencesUpdate(raw: unknown): PreferencesUpdateParse {
-  void raw
-  throw new Error('not implemented')
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return { ok: false, path: '' }
+  const entries = Object.entries(raw)
+  if (entries.length === 0) return { ok: false, path: '' }
+  for (const [key, value] of entries) {
+    const valid = Object.hasOwn(UPDATE_FIELDS, key)
+      ? UPDATE_FIELDS[key as keyof UserPreferencesUpdate](value)
+      : false
+    if (!valid) return { ok: false, path: key }
+  }
+  return { ok: true, value: Object.fromEntries(entries) as UserPreferencesUpdate }
 }
