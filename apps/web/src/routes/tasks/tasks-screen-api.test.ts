@@ -5,7 +5,8 @@ import { screenQueryParams } from './tasks-screen-api.ts'
 // и с периодом. API с `filter_id` умолчания «только открытые» не имеет, явный `done` применяет и
 // с ним (решение владельца 2026-12-04, .scratch/crm-filters/spec.md, «API»), поэтому умолчание
 // держит экран: без галочки — `done=false` и с `filter_id` (тикет crm-filters/35). Условие по
-// `done` в выбранном фильтре — `done` не шлётся, выдачу решает фильтр.
+// `done` в выбранном фильтре — `done=all`, выдачу решает фильтр: без `done` API без `filter_id`
+// оставил бы только открытые.
 
 const FILTER = '00000000-0000-4000-9700-000000000001'
 const params = (query: Parameters<typeof screenQueryParams>[0]) =>
@@ -28,14 +29,16 @@ describe('screenQueryParams: done, filter_id и период', () => {
     })
   })
 
-  it('фильтр с условием по `done` — `done` не шлётся ни без галочки, ни с ней', () => {
+  it('фильтр с условием по `done` — `done=all` и без галочки, и с ней: выдачу решает фильтр', () => {
     for (const withDone of [false, true]) {
       expect(params({ types: [], withDone, filterId: FILTER, doneByFilter: true })).toEqual({
+        done: 'all',
         filter_id: FILTER,
       })
     }
     const done = { and: [{ field: 'done', op: 'eq' as const, value: true }] }
     expect(params({ types: [], withDone: false, filter: done, doneByFilter: true })).toEqual({
+      done: 'all',
       filter: JSON.stringify(done),
     })
   })

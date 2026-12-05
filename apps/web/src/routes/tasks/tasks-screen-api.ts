@@ -35,7 +35,7 @@ export interface TasksScreenQuery {
   withDone: boolean
   /**
    * В выбранном фильтре (сохранённом или в `filter`) есть условие по `done`: выдачу решает
-   * фильтр, `done` не шлётся, галочка «Показати виконані» недоступна.
+   * фильтр (`done=all`), галочка «Показати виконані» недоступна.
    */
   doneByFilter?: boolean
   /** Сохранённый фильтр задач меню «Фільтр» (`filter_id`). */
@@ -108,9 +108,9 @@ export function screenQueryParams(query: TasksScreenQuery): URLSearchParams {
   if (query.types.length > 0) params.set('type', query.types.join(','))
   // «Показати виконані» — `done=all`, без галочки — только открытые (`done=false`), и с
   // `filter_id` тоже: у API с ним умолчания нет (решение владельца 2026-12-04, spec.md, «API»),
-  // умолчание держит экран (тикет crm-filters/35). Условие по `done` в фильтре — `done` не шлётся:
-  // выполненные находит сам фильтр.
-  if (!query.doneByFilter) params.set('done', query.withDone ? 'all' : 'false')
+  // умолчание держит экран (тикет crm-filters/35). Условие по `done` в фильтре — `done=all`:
+  // выдачу решает фильтр. Без `done` API без `filter_id` оставил бы только открытые.
+  params.set('done', query.withDone || query.doneByFilter ? 'all' : 'false')
   if (query.filterId) params.set('filter_id', query.filterId)
   if (query.filter) params.set('filter', JSON.stringify(query.filter))
   return params

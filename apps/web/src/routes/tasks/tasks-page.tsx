@@ -668,20 +668,18 @@ export function TasksPage({
           value={types}
           onChange={(next) => refilter(() => setTypes(next))}
         />
-        <span title={doneByFilter ? t('screen.doneByFilter') : undefined}>
-          <Checkbox
-            label={t('screen.withDone')}
-            checked={withDone}
-            disabled={doneByFilter}
-            aria-describedby={doneByFilter ? doneHintId : undefined}
-            onChange={() => refilter(() => setWithDone((current) => !current))}
-          />
-          {doneByFilter && (
-            <span id={doneHintId} className="visually-hidden">
-              {t('screen.doneByFilter')}
-            </span>
-          )}
-        </span>
+        <Checkbox
+          label={t('screen.withDone')}
+          checked={withDone}
+          disabled={doneByFilter}
+          aria-describedby={doneByFilter ? doneHintId : undefined}
+          onChange={() => refilter(() => setWithDone((current) => !current))}
+        />
+        {doneByFilter && (
+          <span id={doneHintId} className="ui-field__hint">
+            {t('screen.doneByFilter')}
+          </span>
+        )}
         <Button size="sm" onClick={() => setColumnsOpen(true)}>
           {t('screen.columns.button')}
         </Button>
