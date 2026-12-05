@@ -46,6 +46,20 @@ export interface TeamSummary {
   memberUserIds: string[]
 }
 
+/**
+ * Команда в справочнике `GET /api/v1/teams` (тикеты crm-api/04, crm-filters/33): ключу API — по
+ * «сделки: смотреть», сессии — по праву смотреть сделки, задачи, контакты или организации (меню
+ * «Фільтр», вкладка «Власники»). Управление командами — `GET /teams`, тип TeamSummary.
+ */
+export interface ProjectTeam {
+  id: string
+  name: string
+  /** Тимлид. Только ключу API и сессии с правом «пользователи и роли: смотреть». */
+  leadUserId?: string
+  /** Участники, тимлид среди них. Только ключу API и сессии с «пользователи и роли: смотреть». */
+  memberUserIds?: string[]
+}
+
 /** Коды ошибок API участников и команд (вдобавок к кодам ролей: роль назначается там же). */
 export type MembersErrorCode =
   | 'INVALID_MEMBER'

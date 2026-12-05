@@ -1,7 +1,7 @@
 # Команды во вкладке «Власники» у менеджера и тимлида: `GET /v1/teams` по праву смотреть сделки
 
 Type: task
-Status: open
+Status: claimed 2026-12-05T15:37Z
 Branch: crm-filters/33
 Risk: high
 Blocked by: None — can start immediately
@@ -29,10 +29,20 @@ Source: owner-check fail 2026-12-05 of crm-filters 11, item 6 — 30-rework-11-i
 ## Done when
 
 - [ ] Тест API: менеджер (охват «свои», без «пользователи и роли») и тимлид получают `GET /v1/teams` → `200` с `id` и `name` всех команд проекта и без `leadUserId`, `memberUserIds`; администратор — с составом; роль без права смотреть сделки, задачи, контакты и организации — `403`; ключ API — как раньше; команды проекта B не видны в контексте A.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/members/members.test.ts apps/api/src/contacts/api-key.test.ts` exit 0 · mac - · c473d45
 - [ ] Тест меню: у менеджера во «Власники» есть «Команди» со всеми командами; выбор команды — кнопка «Фільтр: Команда 1», в адресе `team=`; звёздочка команде — она в «Обране».
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/filter-menu/filter-menu.test.tsx` exit 0 · mac - · c473d45
 - [ ] `GET /v1/openapi.json` описывает необязательные поля состава и право.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/members/members.test.ts` exit 0 · mac - · c473d45
 - [ ] `pnpm verify` зелёный.
 
 Проверка: линза безопасности (`security`) — какие данные о командах и участниках получает роль без права «пользователи и роли».
 
 ## Результат
+
+- `GET /v1/teams` сессии открыт по праву смотреть сделки, задачи, контакты или организации (и, как раньше, по «пользователи и роли: смотреть») — `apps/api/src/members/directory.ts`, `teamsView`. Ключ API — без изменений: «сделки: смотреть», ответ с составом.
+- Решено без владельца — подтвердить: без «пользователи и роли: смотреть» ответ — только `id` и `name` каждой команды, без `leadUserId` и `memberUserIds` (состав команд — данные управления участниками; меню нужны только названия).
+- Тип: вместо необязательных полей в `TeamSummary` — новый `ProjectTeam` (`packages/shared/src/members.ts`) для `/v1/teams`. `TeamSummary` остаётся типом `GET /teams` (настройки «Команди»), который по-прежнему требует «пользователи и роли: смотреть» и всегда отдаёт состав: `teams-page.tsx` читает `leadUserId` и `memberUserIds` без проверок, а необязательные поля в общем типе потребовали бы правок вне тикета. Настройки «Команди» ходят в `/teams`, не в `/v1/teams`, — правка их не касается.
+- OpenAPI: у схемы `Team` обязательны только `id` и `name`; у полей состава и у операции — описание права.
+- Меню не менялось: тесты `filter-menu.test.tsx` прогоняют ответ без состава через настоящий клиент меню — команды во «Власники», кнопка «Фільтр: Команда 1», звёздочка во «Обране».
+- Тест `apps/api/src/contacts/api-key.test.ts` утверждал прежний `403` менеджеру на `/v1/teams` — исправлен на `200` без состава.

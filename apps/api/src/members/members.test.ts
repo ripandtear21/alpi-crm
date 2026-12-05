@@ -735,6 +735,149 @@ describe('участники проекта', () => {
     })
   })
 
+  describe('справочник команд `GET /v1/teams` сессии (тикет crm-filters/33)', () => {
+    // Вкладка «Власники» меню «Фільтр»: названия команд нужны каждому, кто смотрит сделки,
+    // задачи, контакты или организации. Состав команды (тимлид, участники) — данные управления
+    // участниками: только с «пользователи и роли: смотреть».
+    let a: string
+    let b: string
+    let manager: SignedInUser
+    let lead: SignedInUser
+    let first: TeamSummary
+    let second: TeamSummary
+    let foreign: TeamSummary
+
+    /** Права только на перечисленные действия: ни охватов сверх «свои», ни отдельных прав. */
+    const only = (actions: Record<string, string[]>) =>
+      ({
+        ...MANAGER,
+        actions: {
+          ...Object.fromEntries(Object.keys(MANAGER.actions).map((k) => [k, []])),
+          ...actions,
+        },
+        standalone: [],
+      }) as unknown as RolePermissions
+
+    async function createTeam(project: string, name: string, leadUserId: string) {
+      const res = await systemOwner.api('POST', '/teams', {
+        project,
+        body: { name, leadUserId },
+      })
+      expect(res.status).toBe(201)
+      return (await res.json()) as TeamSummary
+    }
+
+    /** Участник проекта A с собственной ролью `permissions`. */
+    async function memberWithRole(name: string, permissions: RolePermissions) {
+      const role = await systemOwner.api('POST', '/roles', {
+        project: a,
+        body: { name, permissions },
+      })
+      expect(role.status).toBe(201)
+      const user = await h.signIn()
+      await h.addMember(a, user.id, 'manager')
+      const { id } = (await role.json()) as RoleSummary
+      const res = await systemOwner.api('PUT', `/members/${user.id}/role`, {
+        project: a,
+        body: { roleId: id },
+      })
+      expect(res.status).toBe(200)
+      return user
+    }
+
+    const teamsOf = async (user: SignedInUser, project = a) => {
+      const res = await user.api('GET', '/v1/teams', { project })
+      expect(res.status).toBe(200)
+      return ((await res.json()) as Record<string, unknown>[]).sort((x, y) =>
+        String(x.name).localeCompare(String(y.name)),
+      )
+    }
+
+    beforeAll(async () => {
+      a = (await h.createProject(systemOwner, 'Команди А')).id
+      b = (await h.createProject(systemOwner, 'Команди Б')).id
+      manager = await h.signIn()
+      await h.addMember(a, manager.id, 'manager')
+      lead = await h.signIn()
+      await h.addMember(a, lead.id, 'teamlead')
+      const other = await h.signIn()
+      await h.addMember(b, other.id, 'manager')
+      first = await createTeam(a, 'Команда 1', lead.id)
+      second = await createTeam(a, 'Команда 2', manager.id)
+      foreign = await createTeam(b, 'Чужа команда', other.id)
+    })
+
+    it('менеджер («свои») и тимлид получают id и название каждой команды проекта — без состава', async () => {
+      for (const user of [manager, lead]) {
+        expect(await teamsOf(user)).toEqual([
+          { id: first.id, name: 'Команда 1' },
+          { id: second.id, name: 'Команда 2' },
+        ])
+      }
+    })
+
+    it('с «пользователи и роли: смотреть» — с составом; администратор и роль только этого права', async () => {
+      const full = [
+        { id: first.id, name: 'Команда 1', leadUserId: lead.id, memberUserIds: [lead.id] },
+        { id: second.id, name: 'Команда 2', leadUserId: manager.id, memberUserIds: [manager.id] },
+      ]
+      expect(await teamsOf(systemOwner)).toEqual(full)
+      const hrOnly = await memberWithRole('Тільки кадри', only({ users_roles: ['view'] }))
+      expect(await teamsOf(hrOnly)).toEqual(full)
+    })
+
+    it('любое из прав смотреть сделки, задачи, контакты, организации открывает названия', async () => {
+      for (const resource of ['deals', 'tasks', 'contacts', 'organizations']) {
+        const user = await memberWithRole(`Тільки ${resource}`, only({ [resource]: ['view'] }))
+        expect([resource, await teamsOf(user)]).toEqual([
+          resource,
+          [
+            { id: first.id, name: 'Команда 1' },
+            { id: second.id, name: 'Команда 2' },
+          ],
+        ])
+      }
+    })
+
+    it('роль без права смотреть сделки, задачи, контакты и организации — 403', async () => {
+      // Товары и отчёты справочник не открывают.
+      const user = await memberWithRole(
+        'Без перегляду',
+        only({ products: ['view'], reports: ['view'] }),
+      )
+      const res = await user.api('GET', '/v1/teams', { project: a })
+      expect({ status: res.status, body: await problemOf(res) }).toEqual({
+        status: 403,
+        body: { code: 'PERMISSION_DENIED' },
+      })
+    })
+
+    it('команды другого проекта не видны ни менеджеру, ни администратору', async () => {
+      for (const user of [manager, systemOwner]) {
+        expect((await teamsOf(user)).map((t) => t.id)).not.toContain(foreign.id)
+      }
+      expect((await teamsOf(systemOwner, b)).map((t) => t.id)).toEqual([foreign.id])
+      // Участник проекта A в контексте проекта B — не участник: справочник закрыт.
+      expect((await manager.api('GET', '/v1/teams', { project: b })).status).toBe(403)
+    })
+
+    it('`GET /v1/openapi.json`: состав команды — необязательные поля, право в описании', async () => {
+      type Schema = { required?: string[]; properties: Record<string, { description?: string }> }
+      const doc = (await (await h.request('GET', '/v1/openapi.json')).json()) as {
+        paths: Record<string, Record<string, { description?: string }>>
+        components: { schemas: Record<string, Schema> }
+      }
+      const team = doc.components.schemas.Team as Schema
+      expect([...(team.required ?? [])].sort()).toEqual(['id', 'name'])
+      for (const field of ['leadUserId', 'memberUserIds']) {
+        expect(team.properties[field]?.description).toContain('«пользователи и роли: смотреть»')
+      }
+      const operation = doc.paths['/teams']?.get?.description ?? ''
+      expect(operation).toContain('смотреть сделки, задачи, контакты или организации')
+      expect(operation).toContain('«пользователи и роли: смотреть»')
+    })
+  })
+
   it('без права «пользователи и роли» — 403 на каждый маршрут участников и команд', async () => {
     const manager = await newMember('manager')
     const routes: ['GET' | 'POST' | 'PUT' | 'DELETE', string, unknown][] = [
