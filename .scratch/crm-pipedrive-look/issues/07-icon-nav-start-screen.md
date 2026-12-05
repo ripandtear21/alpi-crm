@@ -26,11 +26,16 @@ Source: решение владельца 2026-12-04 (пункт 2 — «кар�
 ## Done when
 
 - [ ] Тест каркаса: пункты в порядке Pipedrive, у каждой ссылки доступное имя, активный пункт отмечен `aria-current`; «Дублі» — только с правом.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/layout/app-layout.test.tsx` exit 0 · mac - · 8a6a4e5fd79298e84fd19b29ef86b893d9d2ed3d
 - [ ] Тест: адрес `/p/<код>/` открывает канбан.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/layout/app-layout.test.tsx` exit 0 · mac - · 8a6a4e5fd79298e84fd19b29ef86b893d9d2ed3d
 - [ ] Тест: на телефоне меню по кнопке показывает подписи.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/layout/app-layout.test.tsx` exit 0 · mac - · 8a6a4e5fd79298e84fd19b29ef86b893d9d2ed3d
 - [ ] Проверка axe без нарушений (как в существующих тестах экранов).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/layout/app-layout.test.tsx` exit 0 · mac - · 8a6a4e5fd79298e84fd19b29ef86b893d9d2ed3d
 - [ ] Скриншоты светлой и тёмной темы приложены к отчёту (1440 px и 390 px).
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · 8a6a4e5fd79298e84fd19b29ef86b893d9d2ed3d
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
 ## Результат
