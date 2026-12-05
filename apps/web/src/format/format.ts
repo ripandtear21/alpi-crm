@@ -99,9 +99,9 @@ interface Instant {
 // перед AM/PM — неразрывный пробел (время не рвётся на две строки), вокруг тире — обычные.
 function tidy(text: string): string {
   return text
-    .replace(/[  ](AM|PM)/g, ' $1')
-    .replace(/ /g, ' ')
-    .replace(/ /g, ' ')
+    .replace(/[ \u202f](AM|PM)/g, '\u00a0$1')
+    .replace(/\u202f/g, '\u00a0')
+    .replace(/\u2009/g, ' ')
 }
 
 // «грудень 2026 р.», «4 декабря 2026 г.» — ICU дописывает к году «р.»/«г.»; в интерфейсе их нет.

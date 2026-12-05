@@ -6,7 +6,7 @@ import { createFormat, DEFAULT_FORMAT_SETTINGS } from './format.ts'
 // `uk`/`ru`. Моменты времени — в поясе UTC, чтобы тест не зависел от пояса машины.
 
 /** Неразрывный пробел: между тысячами, перед «€» и перед AM/PM. */
-const N = ' '
+const N = '\u00a0'
 
 const MOMENT = '2026-12-04T15:13:07Z'
 const DAY = '2026-12-04'
