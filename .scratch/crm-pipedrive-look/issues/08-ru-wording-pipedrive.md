@@ -30,9 +30,9 @@ Source: решение владельца 2026-12-04 (пункт 1 — «всё 
 ## Done when
 
 - [ ] Таблица «было → стало» в «Результате» тикета.
-  - evidence: commit pass · crm-pipedrive-look/08: подписи меню «Фильтр» по-русски как в Pipedrive · - - · 5a31c10
+  - evidence: commit pass · crm-pipedrive-look/08: условие фильтра задач «Дата начала», как в форме задачи · - - · 8c928a9
 - [ ] Тест `apps/web/src/i18n/i18n.test.ts` проходит (ключи uk и ru совпадают).
-  - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts apps/web/src/routes/deals/kanban-page.test.tsx apps/web/src/components/timeline/timeline-chips.test.tsx --testTimeout=60000` exit 0 · mac - · 5a31c10
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts --testTimeout=60000` exit 0 · mac - · 8c928a9
 - [ ] Скриншот карточки сделки и списка сделок на русском, светлая тема, приложен к отчёту.
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
@@ -125,8 +125,8 @@ Source: решение владельца 2026-12-04 (пункт 1 — «всё 
 | filters.json | `fields.deals.wonAt` | Выиграно | Время выигрыша | §2.4 |
 | filters.json | `fields.deals.lostAt` | Проиграно | Время проигрыша | по аналогии с «Время выигрыша»; в описи нет |
 | filters.json | `fields.organizations.website` | Сайт | Веб-сайт | §4.5 |
-| filters.json | `fields.task.startDate` | Начало | Дата выполнения | §5.1 |
-| filters.json | `fields.task.doneAt` | Дата выполнения | Время выполнения | выбор по аналогии: в описи (§5.1) подпись обрезана («Время, когда задача была …»), а «Дата выполнения» теперь занята сроком задачи |
+| filters.json | `fields.task.startDate` | Начало | Дата начала | как поле формы задачи (`tasks.json` `form.startDate`): одно поле — одна подпись в форме и в фильтре |
+| filters.json | `fields.task.doneAt` | Дата выполнения | Время выполнения | выбор по аналогии: в описи (§5.1) подпись обрезана («Время, когда задача была …»); «Время выполнения» — короткая формулировка, рядом с «Дата начала» не путается |
 | filters.json | `values.priority.low`, `.medium`, `.high` | Низкая / Средняя / Высокая | Низкая важность / Средняя важность / Высокая важность | §5.3, как в `tasks.json` |
 | timeline.json | `filter.all` | Всё | Все | §3.4, чипы «Истории» |
 | timeline.json | `composer.note` | Заметка | Заметки | §3.4, вкладки composer |
