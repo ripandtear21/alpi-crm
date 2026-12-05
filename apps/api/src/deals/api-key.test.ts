@@ -3,6 +3,7 @@ import {
   type FieldDefinitionSummary,
   type FieldGroupSummary,
   fullPermissions,
+  type ListCount,
   type RolePermissions,
 } from '@alpi/shared'
 import { Hono } from 'hono'
@@ -456,6 +457,111 @@ describe('запросы сделок по ключу API', () => {
       expect({ status: disabled.status, body: await problemOf(disabled) }).toEqual({
         status: 422,
         body: { code: 'OWNER_NOT_MEMBER' },
+      })
+    })
+  })
+
+  describe('статус по умолчанию и счётчик у ключа (тикет crm-filters/37)', () => {
+    // Решения владельца 2026-12-05 (spec.md, «API»): ключ без status получает все сделки, кроме
+    // удалённых, как GET /deals Pipedrive; архивные — по-прежнему по archived (умолчание false);
+    // сессия без status — только открытые. GET /v1/deals/count открыт ключу.
+    let pipeline: Pipeline
+    const ids = { open: '', won: '', lost: '', archived: '', deleted: '', owned: '' }
+    const list = (query = '') => `/v1/deals?pipeline=${pipeline.id}&limit=200${query}`
+    const count = (query = '') => `/v1/deals/count?pipeline=${pipeline.id}${query}`
+    const asAdmin = (path: string) => admin.api('GET', path, { project: projectA })
+
+    async function idsOf(res: Promise<Response>): Promise<string[]> {
+      const page = await json<{ data: { id: string }[] }>(await res)
+      return page.data.map((d) => d.id).sort()
+    }
+
+    async function countOf(res: Promise<Response>): Promise<ListCount> {
+      return json<ListCount>(await res)
+    }
+
+    beforeAll(async () => {
+      pipeline = await createPipeline(projectA, ['Перший'])
+      ids.open = await seedDeal({ pipeline })
+      ids.won = await seedDeal({ pipeline, status: 'won' })
+      ids.lost = await seedDeal({ pipeline, status: 'lost' })
+      ids.archived = await seedDeal({ pipeline, status: 'won', archived: true })
+      ids.deleted = await seedDeal({ pipeline, status: 'lost' })
+      await h.owner
+        .updateTable('deal')
+        .set({ deleted_at: new Date() })
+        .where('id', '=', ids.deleted)
+        .execute()
+      ids.owned = await seedDeal({ pipeline, owner: manager.id, status: 'won' })
+    })
+
+    it('ключ без status — открытые, выигранные и проигранные, без удалённых и архивных; status=open — только открытые; сессия без status — только открытые', async () => {
+      const notDeleted = [ids.open, ids.won, ids.lost, ids.owned].sort()
+      expect(await idsOf(full.api('GET', list()))).toEqual(notDeleted)
+      expect(await idsOf(full.api('GET', list('&status=open')))).toEqual([ids.open])
+      expect(await idsOf(full.api('GET', list('&status=won')))).toEqual([ids.won, ids.owned].sort())
+      // Архивные — только по archived, удалённые — никогда.
+      expect(await idsOf(full.api('GET', list('&archived=any')))).toEqual(
+        [...notDeleted, ids.archived].sort(),
+      )
+      // Сессия (экраны) — как прежде.
+      expect(await idsOf(asAdmin(list()))).toEqual([ids.open])
+      expect(await idsOf(asAdmin(list('&status=any&archived=false')))).toEqual(notDeleted)
+    })
+
+    it('GET /v1/deals/count ключом — 200, число как у выдачи того же запроса; сессия — прежнее умолчание', async () => {
+      expect(await countOf(full.api('GET', count()))).toEqual({ count: 4, approximate: false })
+      expect(await countOf(full.api('GET', count('&status=open')))).toEqual({
+        count: 1,
+        approximate: false,
+      })
+      expect(await countOf(full.api('GET', count('&archived=any')))).toEqual({
+        count: 5,
+        approximate: false,
+      })
+      expect(await countOf(asAdmin(count()))).toEqual({ count: 1, approximate: false })
+      // Неверный параметр — 400, как у выдачи.
+      const bad = await full.api('GET', count('&status=nope'))
+      expect(bad.status).toBe(400)
+      expect(await problemOf(bad)).toMatchObject({
+        code: 'INVALID_DEAL',
+        details: { path: 'status' },
+      })
+    })
+
+    it('счётчик ключа с охватом «свои» — только сделки общей очереди; без «сделки: смотреть» — 403', async () => {
+      const queue = [ids.open, ids.won, ids.lost].sort()
+      expect(await idsOf(own.api('GET', list()))).toEqual(queue)
+      expect(await countOf(own.api('GET', count()))).toEqual({ count: 3, approximate: false })
+      const blind = await createApiKey(
+        h,
+        admin,
+        projectA,
+        await createRole(
+          h,
+          projectA,
+          permissions((p) => {
+            p.actions.deals = []
+          }),
+        ),
+      )
+      for (const path of [count(), list()]) {
+        const res = await blind.api('GET', path)
+        expect([path, res.status, await problemOf(res)]).toEqual([
+          path,
+          403,
+          { code: 'PERMISSION_DENIED' },
+        ])
+      }
+    })
+
+    it('ключ проекта B не считает сделки проекта A; его счётчик равен его выдаче', async () => {
+      expect(await countOf(keyB.api('GET', count()))).toEqual({ count: 0, approximate: false })
+      const idsB = await idsOf(keyB.api('GET', '/v1/deals?limit=200'))
+      expect(idsB).not.toContain(ids.open)
+      expect(await countOf(keyB.api('GET', '/v1/deals/count'))).toEqual({
+        count: idsB.length,
+        approximate: false,
       })
     })
   })
@@ -951,6 +1057,7 @@ describe('запросы сделок по ключу API', () => {
   describe('описание OpenAPI', () => {
     const OPEN_DEAL_ROUTES = [
       'get /deals',
+      'get /deals/count',
       'post /deals',
       'get /deals/{id}',
       'patch /deals/{id}',
@@ -1021,6 +1128,21 @@ describe('запросы сделок по ключу API', () => {
         paths: Record<string, Record<string, Described>>
       }>(await app.request('http://localhost/v1/openapi.json'))
     }
+
+    it('status у /deals и /deals/count: описание говорит, что у ключа умолчание any — все, кроме удалённых (тикет crm-filters/37)', async () => {
+      const app = createApp({ auth: h.auth, db: h.appDb })
+      type Operation = { parameters?: { name: string; description?: string }[] }
+      const doc = await json<{ paths: Record<string, Record<string, Operation>> }>(
+        await app.request('http://localhost/v1/openapi.json'),
+      )
+      for (const path of ['/deals', '/deals/count']) {
+        const operation = doc.paths[path]?.get
+        const status = operation?.parameters?.find((p) => p.name === 'status')?.description
+        expect([path, status]).toEqual([path, expect.stringMatching(/ключа[^.]*any/)])
+        expect([path, status]).toEqual([path, expect.stringMatching(/удал/i)])
+        expect(operation?.parameters?.map((p) => p.name)).toContain('filter_id')
+      }
+    })
 
     it('amount в PATCH /deals/{id} — только число: так сказано в описании, строка — 400', async () => {
       const doc = await document()

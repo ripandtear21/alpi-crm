@@ -612,7 +612,8 @@ describe('ключи API', () => {
         ['GET', '/audit'],
         ['GET', '/me'],
         ['GET', '/projects'],
-        ['GET', '/v1/deals/count'],
+        // Счётчик сделок открыл ключу тикет crm-filters/37; итоги списка ключу закрыты.
+        ['GET', '/v1/deals/totals'],
         // Карточку сделки открыл ключу тикет crm-api/03; история сделки ключу закрыта.
         ['GET', `/v1/deals/${dealOwnedA}/history`],
         ['GET', '/v1/no-such-route'],

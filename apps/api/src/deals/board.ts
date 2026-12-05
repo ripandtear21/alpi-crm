@@ -47,8 +47,9 @@ import type { DealContext, DealCurrency, DealStatus, DealsErrorCode } from './st
 //   owner=me|none|<id> ответственный: я, без ответственного (общая очередь), участник;
 //   contact=<uuid>     контакт — основной или участник сделки (карточка контакта, тикет 14);
 //   organization=<uuid> организация сделки (карточка организации, тикет 14);
-//   status=open|won|lost|any   по умолчанию open, а если в filter или filter_id есть условие
-//                      по статусу — any (тикет crm-filters/05);
+//   status=open|won|lost|any   по умолчанию у ключа API any — все, кроме удалённых, как в
+//                      Pipedrive (тикет crm-filters/37); у сессии open, а с условием по статусу
+//                      в filter или filter_id — any (тикет crm-filters/05);
 //   archived=false|true|any    по умолчанию false;
 //   limit=1…200        по умолчанию 50;
 //   cursor=<строка>    next_cursor предыдущей страницы, как есть;
@@ -261,7 +262,8 @@ async function readFilters(c: Ctx, ctx: DealContext): Promise<Result<DealFilters
   const organization = readUuidParam(c, 'organization')
   if (!organization.ok) return organization
   const rawStatus = c.req.query('status')
-  const explicitStatus = oneOf(STATUS_FILTERS, rawStatus, 'open')
+  // Умолчание: ключ API (actorId null) — any, сессия — open (комментарий в начале файла).
+  const explicitStatus = oneOf(STATUS_FILTERS, rawStatus, ctx.actorId === null ? 'any' : 'open')
   if (explicitStatus === undefined) return invalid('status')
   const archived = oneOf(ARCHIVED_FILTERS, c.req.query('archived'), 'false')
   if (archived === undefined) return invalid('archived')
@@ -282,8 +284,7 @@ async function readFilters(c: Ctx, ctx: DealContext): Promise<Result<DealFilters
   const applied = saved.value && savedListFilter('deals', saved.value, custom, me, invalid)
   if (applied && !applied.ok) return applied
   const combined = bothFilters(filter.filter, applied?.value.filter)
-  // Условие по статусу в фильтре снимает умолчание open (spec.md, «Статус»); status= в
-  // запросе сильнее фильтра.
+  // Условие по статусу в фильтре снимает умолчание сессии open; status= сильнее фильтра.
   const status =
     rawStatus !== undefined || combined === undefined || !mentionsField(combined, 'status')
       ? explicitStatus
