@@ -178,9 +178,7 @@ describe('условия-ссылки в редакторах фильтров (
     await renderAt('/deals/list', api)
     fireEvent.click(await screen.findByRole('button', { name: /^Фільтр: / }))
     fireEvent.click(await screen.findByRole('tab', { name: 'Фільтри' }))
-    fireEvent.click(
-      await screen.findByRole('menuitem', { name: 'Змінити «Передзвонити Вигадці»' }),
-    )
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Змінити «Передзвонити Вигадці»' }))
     const panel = await screen.findByRole('dialog', { name: 'Передзвонити Вигадці' })
     const rows = Array.from(panel.querySelectorAll<HTMLElement>('fieldset.filter-condition'))
     const selected = (row: HTMLElement | undefined) =>
