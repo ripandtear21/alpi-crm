@@ -19,6 +19,23 @@
   margin: 0;
 }
 
+/* «+ Задача» (тикет crm-pipedrive-look/35): зелёная, как в Pipedrive; заливка и текст — пара
+   --win-solid / --on-solid с контрастом AA, как у «Виграно» в карточке сделки. Стоит вплотную к
+   «Список / Календар»: свободное место шапки забирает заголовок, а не промежутки. */
+.tasks-page > .list-head h1 {
+  margin-right: auto;
+}
+
+.ui-button.tasks-create {
+  background: var(--win-solid);
+  color: var(--on-solid);
+  font-weight: 600;
+}
+
+.ui-button.tasks-create:hover {
+  background: color-mix(in srgb, var(--win-solid) 88%, black);
+}
+
 .tasks-filter {
   position: relative;
 }

@@ -1,0 +1,177 @@
+import type { TaskTypeIcon as IconKey } from '@alpi/shared'
+import { type CSSProperties, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import { Button } from '../../ui/button.tsx'
+import { Checkbox } from '../../ui/checkbox.tsx'
+import { cx } from '../../ui/cx.ts'
+import { TaskTypeIcon } from '../task-type-icon/task-type-icon.tsx'
+import './task-type-chips.css'
+
+// Чипы типов задач (тикет crm-pipedrive-look/35; docs/research/pipedrive-screens.md §5.1): кнопка
+// «Усі» и чипы-значки типов с мультивыбором, как на панели задач Pipedrive. Сколько влезает в
+// ширину ряда — чипами, остальные — в «▾» со списком и флажками. Ряд — на экранах «Задачі»
+// (список и календарь); выбор складывается с периодом и меню «Фільтр».
+//
+// - Ширина ряда — clientWidth корня (ResizeObserver); чип и «▾» — квадраты CHIP_PX, их размер
+//   задаёт отсюда переменная CSS, чтобы расчёт и вёрстка не разошлись.
+// - Ряд ещё не размечен (ширина 0) — все типы чипами.
+// - Список «▾» закрывается выбором, щелчком вне и Escape, как остальные списки экрана
+//   (тикет crm-tasks/15); фокус возвращается на «▾».
+
+/** Тип задачи для чипа: что нужно ряду из справочника типов. */
+export interface ChipType {
+  id: string
+  name: string
+  icon: IconKey
+}
+
+export interface TaskTypeChipsProps {
+  types: readonly ChipType[]
+  /** Выбранные типы; пусто — «Усі». */
+  value: readonly string[]
+  onChange: (value: string[]) => void
+}
+
+/** Сторона чипа и кнопки «▾», px. */
+const CHIP_PX = 32
+/** Зазор между кнопками ряда, px. */
+const GAP_PX = 4
+
+/** Сколько типов показать чипами при ширине ряда `width` и кнопке «Усі» шириной `allWidth`. */
+export function visibleChipCount(count: number, width: number, allWidth: number): number {
+  if (width <= 0) return count
+  const room = width - allWidth - GAP_PX
+  const step = CHIP_PX + GAP_PX
+  if (count * step - GAP_PX <= room) return count
+  // Не влезают все — справа ещё «▾».
+  return Math.max(0, Math.min(count, Math.floor((room - CHIP_PX) / step)))
+}
+
+export function TaskTypeChips({ types, value, onChange }: TaskTypeChipsProps) {
+  const { t } = useTranslation('tasks')
+  const root = useRef<HTMLFieldSetElement>(null)
+  const all = useRef<HTMLButtonElement>(null)
+  const moreButton = useRef<HTMLButtonElement>(null)
+  const listId = useId()
+  const [size, setSize] = useState({ width: 0, all: 0 })
+  const [open, setOpen] = useState(false)
+
+  useLayoutEffect(() => {
+    const element = root.current
+    if (!element) return
+    const measure = () =>
+      setSize({ width: element.clientWidth, all: all.current?.offsetWidth ?? 0 })
+    measure()
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', measure)
+      return () => window.removeEventListener('resize', measure)
+    }
+    const observer = new ResizeObserver(measure)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [])
+
+  useEffect(() => {
+    if (!open) return
+    const closeOutside = (event: PointerEvent) => {
+      if (!root.current?.contains(event.target as Node)) setOpen(false)
+    }
+    document.addEventListener('pointerdown', closeOutside)
+    return () => document.removeEventListener('pointerdown', closeOutside)
+  }, [open])
+
+  const shown = visibleChipCount(types.length, size.width, size.all)
+  const visible = types.slice(0, shown)
+  const hidden = types.slice(shown)
+  const hiddenSelected = hidden.filter((type) => value.includes(type.id)).length
+
+  const toggle = (id: string) =>
+    onChange(value.includes(id) ? value.filter((item) => item !== id) : [...value, id])
+
+  const close = () => {
+    setOpen(false)
+    moreButton.current?.focus()
+  }
+
+  return (
+    <fieldset
+      ref={root}
+      className="task-type-chips"
+      style={{ '--chip': `${CHIP_PX}px`, '--chip-gap': `${GAP_PX}px` } as CSSProperties}
+    >
+      <legend className="visually-hidden">{t('typeChips.label')}</legend>
+      <Button
+        ref={all}
+        size="sm"
+        variant={value.length === 0 ? 'primary' : 'secondary'}
+        aria-pressed={value.length === 0}
+        onClick={() => onChange([])}
+      >
+        {t('typeChips.all')}
+      </Button>
+      {visible.map((type) => {
+        const selected = value.includes(type.id)
+        return (
+          <button
+            key={type.id}
+            type="button"
+            className={cx('task-type-chip', selected && 'task-type-chip--on')}
+            aria-pressed={selected}
+            aria-label={type.name}
+            title={type.name}
+            onClick={() => toggle(type.id)}
+          >
+            <TaskTypeIcon icon={type.icon} size={18} />
+          </button>
+        )
+      })}
+      {hidden.length > 0 && (
+        <div className="task-type-chips__more">
+          <button
+            ref={moreButton}
+            type="button"
+            className={cx('task-type-chip', hiddenSelected > 0 && 'task-type-chip--on')}
+            aria-expanded={open}
+            aria-controls={listId}
+            aria-label={
+              hiddenSelected > 0
+                ? t('typeChips.moreSelected', { count: hiddenSelected })
+                : t('typeChips.more')
+            }
+            title={t('typeChips.more')}
+            onClick={() => setOpen((current) => !current)}
+          >
+            <span aria-hidden="true">▾</span>
+          </button>
+          {open && (
+            <fieldset
+              id={listId}
+              className="task-type-chips__list"
+              onKeyDown={(event) => {
+                if (event.key === 'Escape') close()
+              }}
+            >
+              <legend className="visually-hidden">{t('typeChips.more')}</legend>
+              {hidden.map((type) => (
+                <Checkbox
+                  key={type.id}
+                  label={
+                    <span className="task-type-chips__option">
+                      <TaskTypeIcon icon={type.icon} size={16} />
+                      {type.name}
+                    </span>
+                  }
+                  checked={value.includes(type.id)}
+                  onChange={() => {
+                    close()
+                    toggle(type.id)
+                  }}
+                />
+              ))}
+            </fieldset>
+          )}
+        </div>
+      )}
+    </fieldset>
+  )
+}

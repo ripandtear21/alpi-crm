@@ -1,7 +1,8 @@
 # Задачи: «+ Задача» и чипы-иконки типов в списке и календаре
 
 Type: task
-Status: open
+Status: claimed 2026-12-05T13:07Z
+Branch: crm-pipedrive-look/35
 Blocked by: —
 Source: решение владельца 2026-12-04 (пункт 2 — «чипы типов задач», «кнопки создания»); .scratch/crm-pipedrive-look/spec.md («Задачи»); docs/research/pipedrive-parity.md (строки 13.2, 13.3, 14.3); экран Pipedrive — docs/research/pipedrive-screens.md (§5.1 «Список задач», панель; §5.2 «Календарь»); после `crm-filters/18` (меню «Фільтр» на экране «Задачі», кнопки типов остаются)
 

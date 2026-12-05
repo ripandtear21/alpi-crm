@@ -92,6 +92,15 @@
     "plan": "Запланувати",
     "no": "Ні"
   },
+  "typeChips": {
+    "label": "Типи задач",
+    "all": "Усі",
+    "more": "Інші типи",
+    "moreSelected_one": "Інші типи, вибрано: {{count}}",
+    "moreSelected_few": "Інші типи, вибрано: {{count}}",
+    "moreSelected_many": "Інші типи, вибрано: {{count}}",
+    "moreSelected_other": "Інші типи, вибрано: {{count}}"
+  },
   "screen": {
     "title": "Задачі",
     "view": {
@@ -100,6 +109,8 @@
       "calendar": "Календар",
       "calendarSoon": "Календар — незабаром"
     },
+    "create": "Задача",
+    "createLabel": "Нова задача",
     "quick": {
       "label": "Швидкі фільтри",
       "todo": "Список справ",
@@ -112,9 +123,6 @@
     },
     "from": "З",
     "to": "По",
-    "typeAll": "Тип: усі",
-    "typeSome": "Тип: {{count}}",
-    "typeLegend": "Типи задач",
     "ownerAll": "Відповідальний: усі",
     "ownerSome": "Відповідальний: {{names}}",
     "ownerLegend": "Відповідальні",

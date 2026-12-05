@@ -28,6 +28,7 @@ import { useTaskErrorText } from '../../../components/task-form/task-errors.ts'
 import type { TaskDefaults } from '../../../components/task-form/task-form.tsx'
 import type { TaskChange } from '../../../components/task-form/tasks-api.ts'
 import { tasksQueryKey, useTasksApi } from '../../../components/task-form/tasks-api-context.tsx'
+import { TaskTypeChips } from '../../../components/task-type-chips/task-type-chips.tsx'
 import { Button, buttonClass } from '../../../ui/button.tsx'
 import { Notice } from '../../../ui/feedback.tsx'
 import { MultiFilter } from '../tasks-page-parts.tsx'
@@ -39,7 +40,8 @@ import './tasks-calendar-page.css'
 
 // Календарь «Задачі» (тикет crm-tasks/10; .scratch/crm-tasks/spec.md, пункт 8): виды «День»,
 // «Тиждень», «Місяць», кнопка «Сьогодні» и стрелки; фильтры по типу и ответственному — как в
-// списке; перетаскивание задачи на другое время или день — `PATCH /v1/tasks/:id`.
+// списке; перетаскивание задачи на другое время или день — `PATCH /v1/tasks/:id`. Тип —
+// ряд чипов, как в списке и в Pipedrive (тикет crm-pipedrive-look/35).
 //
 // - Задачи периода — `GET /v1/tasks?from&to` вместе с выполненными (они приглушены); неделя — с
 //   понедельника, месяц — полными неделями.
@@ -234,7 +236,6 @@ export function TasksCalendarPage({
         : formatDay(anchor, i18n.language, { month: 'long', year: 'numeric' })
 
   const ownerNames = new Map((filterOwners.data ?? []).map((o) => [o.id, o.name] as const))
-  const typeNames = new Map((taskTypes.data ?? []).map((type) => [type.id, type.name] as const))
   const days = daysFrom(from, to)
   const tasksOn = (date: string) => tasks.filter((task) => coversDay(task, date))
 
@@ -293,19 +294,7 @@ export function TasksCalendarPage({
         <h2 className="tasks-calendar__title" aria-live="polite">
           {upperFirst(title)}
         </h2>
-        <MultiFilter
-          label={
-            types.length === 0
-              ? tt('screen.typeAll')
-              : types.length === 1
-                ? `${tt('screen.column.type')}: ${typeNames.get(types[0] ?? '') ?? ''}`
-                : tt('screen.typeSome', { count: types.length })
-          }
-          legend={tt('screen.typeLegend')}
-          options={(taskTypes.data ?? []).map((type) => ({ id: type.id, label: type.name }))}
-          value={types}
-          onChange={setTypes}
-        />
+        <TaskTypeChips types={taskTypes.data ?? []} value={types} onChange={setTypes} />
         <MultiFilter
           label={
             owners.length === 0

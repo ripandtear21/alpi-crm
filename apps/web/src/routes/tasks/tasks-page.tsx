@@ -1,4 +1,5 @@
 import {
+  can,
   EMPTY_FILTER,
   type FilterGroup,
   type SavedFilterResponse,
@@ -36,6 +37,7 @@ import {
 } from '../../components/task-form/tasks-api.ts'
 import { tasksQueryKey, useTasksApi } from '../../components/task-form/tasks-api-context.tsx'
 import { useCompleteTask } from '../../components/task-form/use-complete-task.ts'
+import { TaskTypeChips } from '../../components/task-type-chips/task-type-chips.tsx'
 import { Button, buttonClass } from '../../ui/button.tsx'
 import { Checkbox } from '../../ui/checkbox.tsx'
 import { cx } from '../../ui/cx.ts'
@@ -56,7 +58,7 @@ import {
   storeTaskColumns,
   type TaskSortColumn,
 } from './task-columns.ts'
-import { AssignDialog, ColumnsDialog, MultiFilter } from './tasks-page-parts.tsx'
+import { AssignDialog, ColumnsDialog } from './tasks-page-parts.tsx'
 import {
   type BulkTaskRequest,
   BulkTasksError,
@@ -84,6 +86,9 @@ import './tasks-page.css'
 // «Додати умову» и счётчик; выбор меню складывается с быстрыми фильтрами и типом через «І»
 // (`filter_id` и `filter=` того же `GET /v1/tasks`). Выбор — в адресе и в памяти браузера
 // (tasks-selection.ts), по умолчанию — «Власники → Я».
+// Панель как в Pipedrive (тикет crm-pipedrive-look/35): зелёная «+ Задача» рядом с «Список /
+// Календар» (окно задачи без связей, при праве «задачі: створювати») и ряд чипов типов вместо
+// списка «Тип: усі»; выбор чипов идёт в тот же `types` запроса.
 //
 // - «Сьогодні», «Тиждень», «Прострочено» считает API в часовом поясе проекта (`period`,
 //   `overdue`): у клиента часового пояса проекта нет.
@@ -236,6 +241,7 @@ export function TasksPage({
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [notice, setNotice] = useState<{ kind: 'status' | 'alert'; text: string } | null>(null)
   const [openTaskId, setOpenTaskId] = useState<string | null>(null)
+  const [creating, setCreating] = useState(false)
   const [assignOpen, setAssignOpen] = useState(false)
 
   const saved = useSavedFilters(api.menu, projectId, 'tasks')
@@ -289,6 +295,7 @@ export function TasksPage({
   const visibilities: readonly SavedFilterVisibility[] = access.data
     ? allowedVisibilities(access.data.permissions, (teams.data ?? []).length > 0)
     : ['personal']
+  const canCreate = access.data !== undefined && can(access.data.permissions, 'tasks', 'create')
 
   // Адрес, который экран записал сам: другой адрес на том же экране — переход по ссылке.
   const written = useRef<string | null>(null)
@@ -567,6 +574,16 @@ export function TasksPage({
             {t('screen.view.calendar')}
           </a>
         </fieldset>
+        {canCreate && (
+          <Button
+            size="sm"
+            className="tasks-create"
+            aria-label={t('screen.createLabel')}
+            onClick={() => setCreating(true)}
+          >
+            <span aria-hidden="true">+</span> {t('screen.create')}
+          </Button>
+        )}
       </div>
 
       <fieldset className="tasks-quick">
@@ -635,16 +652,8 @@ export function TasksPage({
             </Field>
           </>
         )}
-        <MultiFilter
-          label={
-            types.length === 0
-              ? t('screen.typeAll')
-              : types.length === 1
-                ? `${t('screen.column.type')}: ${typeNames.get(types[0] ?? '') ?? ''}`
-                : t('screen.typeSome', { count: types.length })
-          }
-          legend={t('screen.typeLegend')}
-          options={(taskTypes.data ?? []).map((type) => ({ id: type.id, label: type.name }))}
+        <TaskTypeChips
+          types={taskTypes.data ?? []}
           value={types}
           onChange={(next) => refilter(() => setTypes(next))}
         />
@@ -869,9 +878,13 @@ export function TasksPage({
           preview={previewFilter}
         />
       )}
+      {/* Окно задачи: клик по теме — эта задача, «+ Задача» — новая без связей. */}
       <TaskDialog
-        open={openTaskId !== null}
-        onClose={() => setOpenTaskId(null)}
+        open={openTaskId !== null || creating}
+        onClose={() => {
+          setOpenTaskId(null)
+          setCreating(false)
+        }}
         projectId={projectId}
         currentUserId={userId}
         {...(openTaskId === null ? {} : { taskId: openTaskId })}
