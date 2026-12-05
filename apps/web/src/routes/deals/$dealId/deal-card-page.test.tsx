@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -992,6 +994,45 @@ describe('карточка сделки: «Заповніть» — важные
     fireEvent.click(within(contact).getByRole('button', { name: 'Заполнить «Роль у компанії»' }))
     await within(contact).findByRole('form', { name: 'Роль у компанії' })
     expect(await axeViolations(block)).toEqual([])
+  })
+
+  // Правка проверки PR #211: заголовки групп — h2, и правило `.app-layout__main h2`
+  // (layout/app-layout.css) делало их крупнее заголовка блока. happy-dom считает каскад со
+  // специфичностью, поэтому стили подключаются из файлов; общий каркас — последним, как худший
+  // порядок загрузки.
+  it('заголовки групп «Контакт» и «Організація» — мелкая подпись 12px, не крупный h2 каркаса', async () => {
+    const style = document.createElement('style')
+    style.textContent = [
+      '../../../styles/tokens.css',
+      '../../../styles/base.css',
+      './deal-card.css',
+      '../../../layout/app-layout.css',
+    ]
+      .map((path) => readFileSync(fileURLToPath(new URL(path, import.meta.url)), 'utf8'))
+      .join('\n')
+    document.head.append(style)
+    try {
+      const api = cardApi()
+      await renderCard({ api, fields: importantFields(api) })
+      const block = await toFillBlock()
+      for (const name of ['Контакт', 'Організація']) {
+        const heading = within(within(block).getByRole('region', { name })).getByRole('heading', {
+          level: 2,
+        })
+        // Правило каркаса до заголовка дотягивается — проверка не пустая.
+        expect(heading.closest('.app-layout__main')).not.toBeNull()
+        const font = getComputedStyle(heading)
+        expect([font.fontSize, font.fontWeight, font.lineHeight, font.textTransform]).toEqual([
+          '12px',
+          '600',
+          '18px',
+          'uppercase',
+        ])
+        expect(font.fontFamily).toContain('Fixel Text')
+      }
+    } finally {
+      style.remove()
+    }
   })
 })
 

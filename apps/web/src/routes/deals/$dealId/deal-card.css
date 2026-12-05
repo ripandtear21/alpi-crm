@@ -375,14 +375,16 @@
   margin-top: var(--s-3);
 }
 
-.deal-card__fill-head {
+/* Заголовок группы — h2, а `.app-layout__main h2` (layout/app-layout.css) задаёт крупный шрифт
+   экранных подзаголовков: селектор из двух классов специфичнее, а `font` целиком сбрасывает и
+   гарнитуру, и межстрочный интервал того правила. */
+.deal-card__fill-group > .deal-card__fill-head {
   display: flex;
   align-items: center;
   gap: var(--s-2);
   margin: 0 0 var(--s-1);
   color: var(--ink-3);
-  font-size: 12px;
-  font-weight: 600;
+  font: 600 12px / 18px var(--ff-text);
   letter-spacing: 0.04em;
   text-transform: uppercase;
 }
