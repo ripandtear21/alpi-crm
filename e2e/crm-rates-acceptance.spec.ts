@@ -22,7 +22,8 @@ import { startStack } from './support/stack-process.ts'
 // списка с фильтром этапа — тот же итог; шаги 3–5 — фильтр списка и канбана не сбрасывается
 // после карточки сделки и при переходе список ↔ канбан (тикет crm-filters/12); шаги 6–7 — меню
 // «Фільтр» списка (тикет crm-filters/08): выбор меню в адресе после карточки и в канбане, раскладка
-// меню на 1280, 375 и 320 px. Сценарий целиком, все пять шагов с расчётом итогов,
+// меню на 1280, 375 и 320 px; шаг 8 — панель канбана (тикет crm-filters/19): закреплённый
+// фильтр и «Сортувати за» после карточки сделки и «назад». Сценарий целиком, все пять шагов с расчётом итогов,
 // правилом выходных и задачей rates-nbu, — в apps/api/src/acceptance/crm-rates.acceptance.test.ts.
 // Своя база: стенд поднимается здесь.
 
@@ -173,7 +174,8 @@ test.describe
     test('4. список → канбан с тем же фильтром; карточка и «назад» — фильтр и карточки на месте', async () => {
       await page.getByRole('link', { name: 'Канбан', exact: true }).click()
       await waitForBoard(page)
-      await expect(page.getByRole('button', { name: 'Фільтр (2)' })).toBeVisible()
+      // Канбан с меню «Фільтр» (тикет crm-filters/19): условия списка — незбережений фильтр.
+      await expect(page.getByRole('button', { name: 'Незбережений фільтр (2)' })).toBeVisible()
       // Условие этапа — карточки только в его колонке; открытых столько же, сколько в списке.
       const stageColumn = column(page, stageName)
       await expect(stageColumn.locator('.kanban-col__count')).toHaveText(String(listTotal))
@@ -189,7 +191,7 @@ test.describe
       await page.goBack()
 
       await waitForBoard(page)
-      await expect(page.getByRole('button', { name: 'Фільтр (2)' })).toBeVisible()
+      await expect(page.getByRole('button', { name: 'Незбережений фільтр (2)' })).toBeVisible()
       await expect
         .poll(async () =>
           (
@@ -331,5 +333,96 @@ test.describe
         await expect(popup).toBeHidden()
       }
       await page.setViewportSize({ width: 1440, height: 900 })
+    })
+
+    // Панель канбана как в нашем Pipedrive (тикет crm-filters/19): закреплённый фильтр
+    // менеджера в строке над канбаном и «Сортувати за → Сума» со стрелкой — в адресе; после
+    // карточки сделки и «назад» выбор и порядок карточек те же.
+    test('8. канбан: закреплённый фильтр и «Сортувати за → Сума» — после карточки и «назад» на месте', async () => {
+      const PINNED = 'Канбан 19: воронка ALPI'
+      const projects = await json<{ id: string; code: string }[]>(
+        await page.request.get('/api/projects'),
+      )
+      const headers = { 'X-Project-Id': projects.find((p) => p.code === 'alpi')?.id ?? '' }
+      const pipelines = await json<Pipeline[]>(
+        await page.request.get('/api/v1/pipelines', { headers }),
+      )
+      const alpi = pipelines.find((p) => p.code === 'alpi')
+      if (!alpi) throw new Error('в seed нет воронки ALPI')
+      // Условие — воронка доски: в ней у менеджера заведомо есть сделки (beforeAll нашёл колонку
+      // с ними). Условие по сумме не годится: у сделок seed бывает сумма 0, и в CI у менеджера
+      // их не нашлось ни одной — колонки пустые.
+      const filter = await json<{ id: string }>(
+        await page.request.post('/api/v1/filters', {
+          headers,
+          data: {
+            type: 'deals',
+            name: PINNED,
+            visibility: 'personal',
+            conditions: { and: [{ field: 'pipeline', op: 'eq', value: alpi.id }] },
+          },
+        }),
+        201,
+      )
+      const pin = await page.request.put(`/api/v1/filters/${filter.id}/pin`, { headers })
+      expect(pin.status(), await pin.text()).toBe(204)
+      // Данные шага, а не экран: фильтр отдаёт открытые сделки менеджера — иначе пустой канбан
+      // ниже ничего не проверяет.
+      const matched = await json<{ count: number }>(
+        await page.request.get(`/api/v1/deals/count?filter_id=${filter.id}`, { headers }),
+      )
+      expect(matched.count, 'сохранённый фильтр шага 8 не нашёл ни одной сделки').toBeGreaterThan(0)
+
+      await page.goto('/p/alpi/deals')
+      await waitForBoard(page)
+      const pinned = page
+        .getByRole('toolbar', { name: 'Закріплені фільтри' })
+        .getByRole('button', { name: PINNED, exact: true })
+      await pinned.click()
+      await expect(pinned).toHaveAttribute('aria-pressed', 'true')
+      await expect(filterMenuButton(page)).toHaveAttribute('aria-label', `Фільтр: ${PINNED}`)
+      await expect.poll(() => new URL(page.url()).searchParams.get('filter_id')).toBe(filter.id)
+
+      // По умолчанию — «Створено», новые сверху; «Сума» сохраняет направление, стрелка меняет.
+      await page.getByRole('button', { name: 'Сортувати за: Створено' }).click()
+      await page.getByRole('menuitem', { name: 'Сума', exact: true }).click()
+      await expect(page.getByRole('button', { name: 'Сортувати за: Сума' })).toBeVisible()
+      await page.getByRole('button', { name: 'За спаданням' }).click()
+      await expect(page.getByRole('button', { name: 'За зростанням' })).toBeVisible()
+      await expect.poll(() => new URL(page.url()).searchParams.get('sort')).toBe('amount:asc')
+      await waitForBoard(page)
+      const titles = () =>
+        page
+          .locator('article.deal-card')
+          .evaluateAll((cards) => cards.map((card) => card.getAttribute('aria-label') ?? ''))
+      const before = await titles()
+      expect(before.length).toBeGreaterThan(0)
+
+      await page.locator('article.deal-card a.deal-card__title').first().click()
+      await expect(page).toHaveURL(/\/deals\/[0-9a-f-]{36}$/)
+      await page.goBack()
+
+      await waitForBoard(page)
+      await expect(pinned).toHaveAttribute('aria-pressed', 'true')
+      await expect(filterMenuButton(page)).toHaveAttribute('aria-label', `Фільтр: ${PINNED}`)
+      await expect(page.getByRole('button', { name: 'Сортувати за: Сума' })).toBeVisible()
+      await expect(page.getByRole('button', { name: 'За зростанням' })).toBeVisible()
+      const search = new URL(page.url()).searchParams
+      expect([search.get('filter_id'), search.get('sort')]).toEqual([filter.id, 'amount:asc'])
+      await expect.poll(titles).toEqual(before)
+      await screenshotsInThemes(page, 'kanban-pinned-sort')
+
+      // «Показати закриті угоди»: колонки шире окна прокручиваются внутри доски, сама страница
+      // по горизонтали не прокручивается. С закрытыми у колонок за краем окна появляются суммы, а
+      // скрытая подпись суммы (.visually-hidden, position: absolute) без опоры внутри колонки
+      // раздвигала страницу до 2318 px.
+      await page.getByRole('button', { name: 'Показати закриті угоди' }).click()
+      await expect(page.getByRole('button', { name: 'Сховати закриті угоди' })).toBeVisible()
+      await waitForBoard(page)
+      await expect(page.locator('.kanban-card--closed').first()).toBeVisible()
+      await expect
+        .poll(() => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth))
+        .toBeLessThanOrEqual(0)
+      await screenshotsInThemes(page, 'kanban-closed')
     })
   })

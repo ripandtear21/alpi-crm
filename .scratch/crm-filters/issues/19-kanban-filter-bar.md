@@ -1,7 +1,8 @@
 # Канбан как в Pipedrive: меню «Фільтр», строка закреплённых, «Сортувати за», «Додати умову», «Показати закриті угоди»
 
 Type: task
-Status: open
+Status: claimed 2026-12-04T23:24Z
+Branch: crm-filters/19
 Blocked by: 07, 08, 14, 24
 Source: решения владельца 2026-12-03 (запрос на эпик crm-filters, пункты 1, 2; ответ на вопросы спецификации 5 — канбан как в Pipedrive); .scratch/crm-filters/spec.md («Меню «Фільтр»» — канбан); docs/research/pipedrive-filters.md («Канбан»); ответ владельца 2026-12-03 «сортировка канбана по умолчанию — как в Pipedrive» (spec.md, ответ 13; docs/research/pipedrive.md:159, :166 — по дате следующей активности); выделено из тикета 08; после 14 — оба правят `kanban-page.tsx`
 
@@ -27,10 +28,18 @@ Source: решения владельца 2026-12-03 (запрос на эпик
 ## Done when
 
 - [ ] Тест экрана канбана: по умолчанию только открытые; «Показати закриті угоди» — в колонках и выигранные, и проигранные, повторное нажатие прячет их; быстрое условие «Статус = Програно» — только проигранные; выбор «Власники → Я» — только мои; счётчик равен сумме колонок.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/kanban-page.test.tsx` и `pnpm vitest run apps/web/src/routes/deals/list/lists.test.tsx` exit 0 · mac - · b9be60d8cdb2e6fc4eb7885d31cebe89cd92db5b
 - [ ] Тест: закреплённый фильтр в строке над канбаном, нажатие выбирает его и пишет `filter_id` в адрес.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/kanban-page.test.tsx` и `pnpm vitest run apps/web/src/routes/deals/list/lists.test.tsx` exit 0 · mac - · b9be60d8cdb2e6fc4eb7885d31cebe89cd92db5b
 - [ ] Тест сортировки: без выбора карточки в колонке по «Створено», новые сверху; «Сортувати за → Сума» и стрелка — по сумме в обе стороны; выбор сохраняется за пользователем (после перезагрузки и в новом браузерном контексте того же пользователя он тот же).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/kanban-page.test.tsx` и `pnpm vitest run apps/web/src/routes/deals/list/lists.test.tsx` exit 0 · mac - · b9be60d8cdb2e6fc4eb7885d31cebe89cd92db5b
 - [ ] Тест: выигранную карточку нельзя перетащить в другую колонку.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/kanban-page.test.tsx` и `pnpm vitest run apps/web/src/routes/deals/list/lists.test.tsx` exit 0 · mac - · b9be60d8cdb2e6fc4eb7885d31cebe89cd92db5b
 - [ ] Прогон Playwright: на канбане выбрать закреплённый фильтр и сортировку, открыть сделку, нажать «назад» — выбор на месте; вывод с кодом выхода приложен к отчёту.
+  - evidence: test-run pass · `pnpm exec playwright test e2e/crm-rates-acceptance.spec.ts --project=crm-rates` exit 0 · mac - · b9be60d8cdb2e6fc4eb7885d31cebe89cd92db5b
 - [ ] `pnpm verify` зелёный.
 
 ## Результат
+
+- Вне «Where in code» поправлен `apps/web/src/routes/deals/list/lists.test.tsx` (около строк 809–812): тест перехода «список → канбан с тем же фильтром» открывал редактор фильтра кнопкой, которой на канбане больше нет; теперь — через меню «Фільтр» и «+ Новий фільтр».
+- Шире окна страница с «Показати закриті угоди» больше не прокручивается: скрытая подпись суммы колонки (`.visually-hidden`, `position: absolute`) получила опору в `.kanban-col__sums` (`kanban.css`); закрепляет шаг 8 `e2e/crm-rates-acceptance.spec.ts`.

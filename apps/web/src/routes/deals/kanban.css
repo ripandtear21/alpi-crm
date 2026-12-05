@@ -77,6 +77,11 @@
 }
 
 .kanban-col__sums {
+  /*
+   * Опора для скрытой подписи суммы (.visually-hidden, position: absolute): без неё подпись
+   * колонки за краем окна считается от страницы и даёт ей горизонтальную прокрутку.
+   */
+  position: relative;
   display: flex;
   flex-wrap: wrap;
   column-gap: 10px;
@@ -261,4 +266,51 @@
   margin: 0;
   padding: 0;
   border: 0;
+}
+
+/*
+ * Панель канбана как в нашем Pipedrive (тикет crm-filters/19): незбережений фильтр и счётчик в
+ * панели; под ней — закреплённые фильтры, «Сортувати за» со стрелкой, «Показати закриті угоди»
+ * и строка «Додати умову».
+ */
+.kanban-unsaved,
+.kanban-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.kanban-count {
+  align-self: center;
+  color: var(--ink-2);
+  font-size: var(--fs-small);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.kanban-bar {
+  display: grid;
+  gap: var(--s-2);
+  margin-bottom: var(--s-4);
+}
+
+.kanban-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2) var(--s-3);
+}
+
+.kanban-closed {
+  margin-left: auto;
+}
+
+/* Выигранная и проигранная сделка (видны с «Показати закриті угоди» или условием статуса). */
+.kanban-card__status {
+  justify-self: start;
+  margin-bottom: 4px;
+}
+
+.kanban-card--closed > .deal-card {
+  opacity: 0.85;
 }

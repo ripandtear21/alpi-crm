@@ -1,9 +1,16 @@
 import {
+  DEFAULT_KANBAN_SORT,
   EMPTY_FILTER,
   type FieldDefinitionSummary,
   type FilterGroup,
+  groupParts,
+  KANBAN_SORT_COLUMNS,
+  type KanbanSort,
   type PipelineSummary,
+  parseKanbanSort,
   type RequiredFieldsMissing,
+  type SavedFilterResponse,
+  type SavedFilterVisibility,
   type StageSummary,
 } from '@alpi/shared'
 import {
@@ -23,6 +30,18 @@ import {
   useMissingFieldsText,
 } from '../../components/custom-fields/required-fields-form.tsx'
 import { DealCard } from '../../components/deal-card/deal-card.tsx'
+import { FilterMenu } from '../../components/filter-menu/filter-menu.tsx'
+import {
+  filterMenuKeys,
+  useSavedFilters,
+} from '../../components/filter-menu/filter-menu-queries.ts'
+import { PinnedFilters } from '../../components/filter-menu/pinned-filters.tsx'
+import { QuickConditions } from '../../components/filter-menu/quick-conditions.tsx'
+import {
+  ALL_SELECTION,
+  allowedVisibilities,
+  type FilterSelection,
+} from '../../components/filter-menu/selection.ts'
 import { NextTaskBadge } from '../../components/next-task/next-task-badge.tsx'
 import {
   projectHref,
@@ -35,15 +54,16 @@ import { Button, buttonClass } from '../../ui/button.tsx'
 import { cx } from '../../ui/cx.ts'
 import { Skeleton } from '../../ui/feedback.tsx'
 import { Field, Select } from '../../ui/field.tsx'
-import type { MenuItem } from '../../ui/menu.tsx'
+import { Menu, type MenuItem } from '../../ui/menu.tsx'
 import { Tabs } from '../../ui/tabs.tsx'
 import {
   type BoardDeal,
+  type BoardScope,
   type DealsApi,
   DealsApiError,
   type DealsPage,
-  type OwnerFilter,
   type StageAggregate,
+  type ViewSettings,
 } from './deals-api.ts'
 import {
   type CustomFormat,
@@ -51,8 +71,16 @@ import {
   formatCustomValue,
   liveFields,
 } from './list/custom-values.ts'
-import { conditionCount, FilterEditor } from './list/filter-editor.tsx'
-import { dealFilterFromSearch, dealFilterOptions, nextTaskFilter } from './list/filter-options.ts'
+import { conditionCount, FilterEditor, type SaveFilterRequest } from './list/filter-editor.tsx'
+import { dealFilterOptions, nextTaskFilter } from './list/filter-options.ts'
+import {
+  type KanbanMenuSearch,
+  type ListMenuSearch,
+  type ListMenuState,
+  listScope,
+  menuSearchOf,
+  menuStateFromSearch,
+} from './list/list-selection.ts'
 import { UahTotal } from './list/uah-total.tsx'
 import { LostDialog } from './lost-dialog.tsx'
 import { NewDealDialog } from './new-deal-dialog.tsx'
@@ -60,8 +88,8 @@ import './kanban.css'
 
 // Экран «Угоди» — канбан выбранной воронки (тикет crm-deals/11; spec.md MVP, раздел 5.1).
 //
-// - Колонки — действующие этапы воронки; карточки — открытые неархивные сделки, которые отдал
-//   API (охват соблюдает сервер). Каждая колонка грузит страницу из 50 и подгружает остальные
+// - Колонки — действующие этапы воронки; карточки — неархивные сделки, которые отдал API
+//   (охват соблюдает сервер). Каждая колонка грузит страницу из 50 и подгружает остальные
 //   при прокрутке, но не больше COLUMN_LIMIT: дальше — ссылка «ще N — відкрити списком».
 // - Шапка колонки — число и суммы по валютам из запроса агрегатов, а не из загруженных карточек.
 // - Перетаскивание между колонками — смена этапа, на «Виграно» — выигрыш, на «Програно» —
@@ -73,6 +101,13 @@ import './kanban.css'
 // - Обязательные поля (тикет crm-fields/04): отказ 422 смены этапа или выигрыша возвращает
 //   карточку на место и открывает форму заполнения незаполненных полей; «Зберегти» повторяет
 //   действие вместе со значениями, отмена оставляет карточку на месте.
+// - Панель как в нашем Pipedrive (тикет crm-filters/19; .scratch/crm-filters/spec.md, «Меню
+//   «Фільтр»» — канбан): меню «Фільтр» (тикет 07) вместо выбора ответственного, счётчик «N угод»
+//   — сумма колонок; под панелью — строка закреплённых фильтров, «Сортувати за» со стрелкой
+//   направления (поля и хранение выбора за пользователем — тикет 24), «Додати умову» и ссылка
+//   «Показати закриті угоди». Без неё и без условия по статусу — только открытые (умолчание
+//   API, тикет 05); выигранные и проигранные карточки — с отметкой статуса и не перетаскиваются
+//   (открыть заново — в карточке сделки).
 
 /** Сколько карточек колонка подгружает прокруткой; дальше — список с фильтром этапа. */
 export const COLUMN_LIMIT = 500
@@ -106,64 +141,132 @@ function storePipeline(projectId: string, pipelineId: string) {
 }
 
 /**
- * Параметры адреса канбана: воронка (тикет crm-deals/15), фильтр — JSON того же формата, что у
- * API, и ответственный (тикет crm-filters/12) — возврат из карточки сделки открывает тот же вид.
+ * Параметры адреса канбана: воронка (тикет crm-deals/15), выбор меню «Фільтр» (`filter_id`,
+ * `owner`, `team`, `q`, `filter` — тикеты crm-filters/12, 08), сортировка и «закрытые»
+ * (`sort`, `closed=1`).
  */
-export interface KanbanSearch {
-  pipeline?: string
-  filter?: string
-  owner?: string
-}
+export type KanbanSearch = KanbanMenuSearch
 
-/** Фильтр и ответственный канбана — то, что пишется в адрес и в память браузера. */
+/** Параметры адреса, которые пишет экран: пустые части выбора — явным undefined. */
+type AddressSearch = { [K in keyof KanbanSearch]?: KanbanSearch[K] | undefined }
+
+/**
+ * Адрес для маршрута. Маршрут сохраняет прежние параметры выбора, которых нет в новом адресе
+ * (router.tsx, keptKanbanParams); явный undefined их снимает — роутер не пишет undefined в
+ * адрес. Тип адреса маршрута undefined не допускает (exactOptionalPropertyTypes), отсюда
+ * приведение.
+ */
+const toRoute = (search: AddressSearch) => search as KanbanSearch
+
+/** Выбор канбана — то, что пишется в адрес и в память браузера. */
 interface KanbanView {
-  filter: FilterGroup
-  owner: OwnerFilter | undefined
+  /** Меню, быстрые условия и незбережений фильтр; воронка канбана — отдельно (всегда null). */
+  menu: ListMenuState
+  /** «Сортувати за» из адреса или выбранная на экране; null — настройка пользователя. */
+  sort: KanbanSort | null
+  /** «Показати закриті угоди». */
+  closed: boolean
 }
 
+const MENU_KEYS = ['filter_id', 'owner', 'team', 'q', 'filter'] as const
+/** Параметры адреса, по которым видно, что выбор канбана задан адресом, а не памятью браузера. */
+const VIEW_KEYS = [...MENU_KEYS, 'sort', 'closed'] as const
 const VIEW_STORAGE_KEY = 'alpi.kanban.view'
-/** «me», «none» или id пользователя; иное в адресе (старая закладка) — без ответственного. */
-const OWNER_PARAM = /^[\w-]{1,100}$/
+const EMPTY_MENU: ListMenuState = {
+  selection: ALL_SELECTION,
+  quick: [],
+  tree: EMPTY_FILTER,
+  pipeline: null,
+}
 
-function viewFromSearch(search: { filter?: unknown; owner?: unknown }): KanbanView {
-  const { owner } = search
+const sortName = (sort: KanbanSort) => `${sort.column}:${sort.direction}`
+const isDefaultSort = (sort: KanbanSort) => sortName(sort) === sortName(DEFAULT_KANBAN_SORT)
+
+/** `поле:направление` из адреса или памяти; негодное (старая закладка) — null. */
+function sortFromParam(raw: unknown): KanbanSort | null {
+  if (typeof raw !== 'string') return null
+  const [column, direction, ...rest] = raw.split(':')
+  return rest.length === 0 ? parseKanbanSort({ column, direction }) : null
+}
+
+/** Выбор меню из параметров (адрес или память браузера): только строки. */
+function menuOf(search: Record<string, unknown>): ListMenuState {
+  const strings: ListMenuSearch = {}
+  for (const key of MENU_KEYS) {
+    const value = search[key]
+    if (typeof value === 'string') strings[key] = value
+  }
+  return { ...menuStateFromSearch('deals', strings), pipeline: null }
+}
+
+function viewFromSearch(search: Record<string, unknown>): KanbanView {
   return {
-    filter: dealFilterFromSearch({ filter: search.filter }),
-    owner: typeof owner === 'string' && OWNER_PARAM.test(owner) ? owner : undefined,
+    menu: menuOf(search),
+    sort: sortFromParam(search.sort),
+    closed: search.closed === '1',
   }
 }
 
-function searchOfView({ filter, owner }: KanbanView): Pick<KanbanSearch, 'filter' | 'owner'> {
-  return {
-    ...(conditionCount(filter) > 0 ? { filter: JSON.stringify(filter) } : {}),
-    ...(owner !== undefined ? { owner } : {}),
+const storageKey = (userId: string, projectId: string) =>
+  `${VIEW_STORAGE_KEY}.${userId}.${projectId}`
+
+/** Последний выбор из памяти браузера (запись тикета 12 `{filter, owner}` читается так же). */
+function readStoredView(userId: string, projectId: string): Record<string, unknown> {
+  try {
+    const raw = window.localStorage.getItem(storageKey(userId, projectId))
+    const stored: unknown = raw ? JSON.parse(raw) : null
+    return typeof stored === 'object' && stored !== null ? (stored as Record<string, unknown>) : {}
+  } catch {
+    // Испорченная запись — без выбора.
+    return {}
   }
 }
 
 /**
- * Начальный вид: фильтр или ответственный в адресе важнее; без них — последний выбор этого
- * пользователя в проекте (переход по «Угоди» из меню), как воронка.
+ * Начальный выбор: параметры адреса важнее; без них — последний выбор этого пользователя в
+ * проекте (переход по «Угоди» из меню), как воронка. Сортировку из памяти браузера здесь не
+ * берём: настройка пользователя на сервере главнее (тикет 24) — память нужна, только если
+ * сервер настройку не отдал.
  */
-function initialView(search: KanbanSearch, userId: string, projectId: string): KanbanView {
-  if (search.filter !== undefined || search.owner !== undefined) return viewFromSearch(search)
-  try {
-    const raw = window.localStorage.getItem(`${VIEW_STORAGE_KEY}.${userId}.${projectId}`)
-    const stored: unknown = raw ? JSON.parse(raw) : null
-    if (typeof stored === 'object' && stored !== null) return viewFromSearch(stored)
-  } catch {
-    // Испорченная запись — без фильтра.
-  }
-  return { filter: EMPTY_FILTER, owner: undefined }
+function initialView(search: AddressSearch, stored: Record<string, unknown>): KanbanView {
+  if (VIEW_KEYS.some((key) => search[key] !== undefined)) return viewFromSearch(search)
+  return { ...viewFromSearch(stored), sort: null }
 }
 
-function storeView(userId: string, projectId: string, view: KanbanView) {
+/** Выбор → параметры адреса (воронка — отдельно); пустые части — явным undefined. */
+function searchOfView(view: KanbanView, sort: KanbanSort | null): AddressSearch {
+  const menu = menuSearchOf(view.menu)
+  return {
+    filter_id: menu.filter_id,
+    owner: menu.owner,
+    team: menu.team,
+    q: menu.q,
+    filter: menu.filter,
+    sort: sort && !isDefaultSort(sort) ? sortName(sort) : undefined,
+    closed: view.closed ? '1' : undefined,
+  }
+}
+
+/** Сравнимый вид параметров адреса: порядок ключей один, undefined и отсутствие — одно. */
+const ADDRESS_KEYS = ['pipeline', ...VIEW_KEYS] as const
+const addressKey = (search: AddressSearch) =>
+  JSON.stringify(ADDRESS_KEYS.map((key) => search[key] ?? null))
+
+function storeView(userId: string, projectId: string, search: AddressSearch) {
   try {
-    window.localStorage.setItem(
-      `${VIEW_STORAGE_KEY}.${userId}.${projectId}`,
-      JSON.stringify(searchOfView(view)),
-    )
+    window.localStorage.setItem(storageKey(userId, projectId), JSON.stringify(search))
   } catch {
-    // Не запомнили — вид остаётся в адресе.
+    // Не запомнили — выбор остаётся в адресе.
+  }
+}
+
+/** Выбор канбана → параметры выдачи колонок и агрегатов. */
+function boardScope(view: KanbanView): BoardScope {
+  const { filterId, filter } = listScope(view.menu)
+  return {
+    ...(filterId !== undefined ? { filterId } : {}),
+    ...(groupParts(filter).items.length > 0 ? { filter } : {}),
+    ...(view.closed ? { closed: true } : {}),
   }
 }
 
@@ -228,23 +331,17 @@ function Kanban({
 }
 
 /**
- * Адрес списка сделок с тем, что видно на канбане: воронка, этап колонки (если есть), фильтр
- * и выбранный ответственный (в списке это условие фильтра).
+ * Адрес списка сделок с тем, что видно на канбане: выбор меню, воронка и этап колонки (если
+ * есть) — список читает их теми же параметрами (list-selection.ts).
  */
 function listHref(
   projectCode: string,
   pipelineId: string,
   stageId: string | undefined,
-  filter: FilterGroup,
-  owner: OwnerFilter | undefined,
+  menu: ListMenuState,
 ): string {
-  const parts: FilterGroup[] = conditionCount(filter) > 0 ? [filter] : []
-  if (owner === 'none') parts.push({ and: [{ field: 'owner', op: 'empty' }] })
-  else if (owner !== undefined) parts.push({ and: [{ field: 'owner', op: 'eq', value: owner }] })
-  const params: Record<string, string> = { pipeline: pipelineId }
+  const params: Record<string, string> = { ...menuSearchOf({ ...menu, pipeline: pipelineId }) }
   if (stageId) params.stage = stageId
-  if (parts.length > 0)
-    params.filter = JSON.stringify(parts.length === 1 ? parts[0] : { and: parts })
   return projectHref(projectCode, `/deals/list?${new URLSearchParams(params)}`)
 }
 
@@ -252,8 +349,13 @@ function listHref(
 const boardKey = (projectId: string, ...rest: unknown[]) =>
   projectQueryKey(projectId, 'deals', 'board', ...rest)
 
-/** Позиция id этапа в ключе колонки: [project, id, deals, board, column, pipeline, stage, owner]. */
+/** Позиция id этапа в ключе колонки: [project, id, deals, board, column, pipeline, stage, …]. */
 const STAGE_IN_KEY = 6
+
+interface EditorState {
+  saved: SavedFilterResponse | null
+  value: FilterGroup
+}
 
 function Board({
   api,
@@ -270,6 +372,7 @@ function Board({
 } & SearchInAddress) {
   const { t, i18n } = useTranslation('deals')
   const { t: tl } = useTranslation('lists')
+  const { t: tFilters } = useTranslation('filters')
   const queryClient = useQueryClient()
   const phone = useMediaQuery(PHONE_QUERY)
   const nextTask = nextTaskFilter({
@@ -277,20 +380,21 @@ function Board({
     state: (state) => t(`nextTask.state.${state}`),
   })
   const [storedPipeline, setStoredPipeline] = useState(() => readStoredPipeline(projectId))
-  // Фильтр канбана — тот же формат и та же выдача API, что у списка сделок (тикет crm-deals/12);
-  // вместе с ответственным — в адресе и в памяти браузера (тикет crm-filters/12).
-  const [opened] = useState(() => initialView(search, userId, projectId))
+  // Выбор канбана — в адресе и в памяти браузера (тикеты crm-filters/12, 19); сортировка из
+  // памяти — только запасной вариант, если сервер не отдал настройку пользователя.
+  const [stored] = useState(() => readStoredView(userId, projectId))
+  const [opened] = useState(() => initialView(search, stored))
   const [view, setView] = useState(opened)
-  const { filter, owner } = view
+  const { menu, closed } = view
   const [notice, setNotice] = useState<Notice>(null)
   const [creating, setCreating] = useState(false)
   const [losing, setLosing] = useState<BoardDeal | null>(null)
   const [dragged, setDragged] = useState<BoardDeal | null>(null)
   const [filling, setFilling] = useState<Filling | null>(null)
   const missingText = useMissingFieldsText()
-  const [filterOpen, setFilterOpen] = useState(false)
-  const filterKey = JSON.stringify(filter)
-  const filters = conditionCount(filter)
+  const [editor, setEditor] = useState<EditorState | null>(null)
+  // Строка «Додати умову» держит черновики у себя: новый ключ — черновики заново из выбора.
+  const [quickKey, setQuickKey] = useState(0)
 
   const pipelines = useQuery({
     queryKey: boardKey(projectId, 'pipelines'),
@@ -302,40 +406,82 @@ function Board({
     queryFn: () => api.owners(projectId),
     retry: false,
   })
+  const teams = useQuery({
+    queryKey: boardKey(projectId, 'teams'),
+    queryFn: () => api.menu.teams(projectId),
+    retry: false,
+  })
+  const saved = useSavedFilters(api.menu, projectId, 'deals')
+  // «Сортувати за» (тикет crm-filters/24): адрес или выбор на экране, иначе настройка
+  // пользователя на сервере; пока её нет — колонки не грузятся (иначе порядок мигнёт).
+  const settingsKey = projectQueryKey(projectId, 'view-settings')
+  const settings = useQuery({
+    queryKey: settingsKey,
+    queryFn: () => api.viewSettings(projectId),
+    retry: false,
+    enabled: view.sort === null,
+  })
+  const sort: KanbanSort | null =
+    view.sort ??
+    settings.data?.dealKanbanSort ??
+    (settings.isError ? (sortFromParam(stored.sort) ?? DEFAULT_KANBAN_SORT) : null)
+
   const active = (pipelines.data ?? []).filter((p) => p.archivedAt === null)
   const pipeline =
     active.find((p) => p.id === (search.pipeline ?? storedPipeline)) ??
     active.find((p) => p.id === storedPipeline) ??
     active[0]
   // В адресе — показанный вид: воронка (и когда её там не было, и когда там чужая или архивная),
-  // фильтр и ответственный; запись заменяется, а не добавляется.
+  // выбор меню, сортировка и «закрытые»; запись заменяется, а не добавляется.
   const shownPipelineId = pipeline?.id
-  const shown = searchOfView(view)
-  const inAddress = JSON.stringify([search.pipeline, search.filter, search.owner])
-  const wanted = JSON.stringify([shownPipelineId, shown.filter, shown.owner])
+  const shown = searchOfView(view, sort)
+  const inAddress = addressKey(search)
+  const wanted = addressKey({ pipeline: shownPipelineId, ...shown })
   useEffect(() => {
-    if (shownPipelineId !== undefined && wanted !== inAddress) {
-      onSearchChange?.({ pipeline: shownPipelineId, ...searchOfView(view) })
+    if (shownPipelineId !== undefined && sort !== null && wanted !== inAddress) {
+      onSearchChange?.(toRoute({ pipeline: shownPipelineId, ...searchOfView(view, sort) }))
     }
-  }, [shownPipelineId, view, wanted, inAddress, onSearchChange])
-  useEffect(() => storeView(userId, projectId, view), [userId, projectId, view])
-  const ownerKey = owner ?? 'all'
+  }, [shownPipelineId, view, sort, wanted, inAddress, onSearchChange])
+  const storedKey = JSON.stringify(shown)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: запись — по смене выбора (storedKey)
+  useEffect(() => storeView(userId, projectId, shown), [userId, projectId, storedKey])
+
+  // Выбранного фильтра нет среди видимых (удалён или стал невидим) — выдачу с ним не просим.
+  const chosenId = menu.selection.kind === 'filter' ? menu.selection.id : null
+  const gone =
+    chosenId !== null && saved.isSuccess && !saved.data.some((filter) => filter.id === chosenId)
+  const ready = chosenId === null || (!saved.isPending && !gone)
+  const scope = boardScope(view)
+  const scopeKey = JSON.stringify(scope)
   const aggregates = useQuery({
-    queryKey: boardKey(projectId, 'aggregates', pipeline?.id, ownerKey, filterKey),
-    queryFn: () => api.aggregates(projectId, pipeline?.id ?? '', owner, filter),
-    enabled: pipeline !== undefined,
+    queryKey: boardKey(projectId, 'aggregates', pipeline?.id, scopeKey),
+    queryFn: () => api.aggregates(projectId, pipeline?.id ?? '', scope),
+    enabled: pipeline !== undefined && ready,
     retry: false,
   })
-  // Сервер отказал из-за фильтра или ответственного (400, 422 — например, условие по полю,
-  // которое убрали в архив): вид, с которым канбан открылся (адрес, память браузера), мог
-  // устареть — он молча сбрасывается, как негодный фильтр в адресе. Выбор пользователя на
-  // экране не сбрасывается. После сброса вид — уже не начальный объект, поэтому сброс один.
+  // Сервер отказал из-за выбора (400, 422 — например, условие по полю, которое убрали в архив):
+  // выбор, с которым канбан открылся (адрес, память браузера), мог устареть — он молча
+  // сбрасывается, как негодный фильтр в адресе. Выбор пользователя на экране не сбрасывается.
+  // После сброса вид — уже не начальный объект, поэтому сброс один.
   const rejected =
     aggregates.error instanceof DealsApiError &&
     (aggregates.error.status === 400 || aggregates.error.status === 422)
   useEffect(() => {
-    if (rejected && view === opened) setView({ filter: EMPTY_FILTER, owner: undefined })
+    if (rejected && view === opened) setView({ ...view, menu: EMPTY_MENU })
   }, [rejected, view, opened])
+  // Удалённый или ставший невидимым фильтр (нет в списке фильтров или выдача ответила 404) —
+  // «Усі угоди» с сообщением; быстрые условия, сортировка и «закрытые» остаются.
+  const notFound =
+    aggregates.error instanceof DealsApiError &&
+    aggregates.error.status === 404 &&
+    aggregates.error.code === 'FILTER_NOT_FOUND'
+  const lost = gone || (chosenId !== null && notFound)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: сброс — один раз на пропавший фильтр
+  useEffect(() => {
+    if (!lost) return
+    setNotice({ kind: 'status', text: tl('menu.gone', { all: tFilters('menu.all.deals') }) })
+    setView((prev) => ({ ...prev, menu: { ...prev.menu, selection: ALL_SELECTION } }))
+  }, [lost])
   // Пользовательские поля (тикет crm-fields/07): условия фильтра и до 3 полей на карточке,
   // их выбирает администратор в настройках воронки.
   const fields = useQuery({
@@ -350,7 +496,8 @@ function Board({
     retry: false,
   })
   // Права роли: поля групп «только чтение» форма заполнения показывает без правки (тикет
-  // crm-fields/04). Тот же ключ, что у карточки сделки и списков: один запрос на проект.
+  // crm-fields/04), видимости «Зберегти як фільтр». Тот же ключ, что у карточки сделки и
+  // списков: один запрос на проект.
   const access = useQuery({
     queryKey: projectQueryKey(projectId, 'access'),
     queryFn: () => api.access(projectId),
@@ -372,82 +519,215 @@ function Board({
     enabled: losing !== null,
     retry: false,
   })
+  const options = {
+    ...dealFilterOptions(active, owners.data ?? [], { teams: teams.data ?? [] }),
+    ...nextTask.options,
+  }
+  // Своей команды экран не знает: «Моя команда» предлагается, если в проекте есть команды; без
+  // команды сохранение отклонит сервер (как у списков, list-view.tsx).
+  const permissions = access.data?.permissions
+  const visibilities: readonly SavedFilterVisibility[] = permissions
+    ? allowedVisibilities(permissions, (teams.data ?? []).length > 0)
+    : ['personal']
+  const total = aggregates.data?.stages.reduce((sum, stage) => sum + stage.count, 0)
+  const unsaved = conditionCount(menu.tree)
+
+  function changeMenu(next: ListMenuState) {
+    setView({ ...view, menu: next })
+  }
+
+  /** Пункт меню «Фільтр» или закреплённый фильтр; снимает незбережений фильтр (один пункт). */
+  function select(selection: FilterSelection) {
+    setNotice(null)
+    const filter =
+      selection.kind === 'filter' ? saved.data?.find((f) => f.id === selection.id) : undefined
+    if (filter && filter.unavailableConditions > 0) {
+      setNotice({
+        kind: 'status',
+        text: tl('menu.unavailable', { name: filter.name, count: filter.unavailableConditions }),
+      })
+    }
+    changeMenu({ ...menu, selection, tree: EMPTY_FILTER })
+  }
+
+  /** «Застосувати» редактора — незбережений фильтр, меню переходит на «Усі». */
+  function applyTree(tree: FilterGroup) {
+    setEditor(null)
+    changeMenu({ ...menu, selection: ALL_SELECTION, tree })
+  }
+
+  async function refreshFilters() {
+    await queryClient.invalidateQueries({ queryKey: filterMenuKeys.all(projectId, 'deals') })
+  }
+
+  /** «Зберегти» и «Зберегти як новий» редактора: сохранённый фильтр становится выбором меню. */
+  async function saveFilter({ id, ...input }: SaveFilterRequest) {
+    const result =
+      id === null
+        ? await api.menu.createFilter(projectId, { type: 'deals', ...input })
+        : await api.menu.updateFilter(projectId, id, input)
+    await refreshFilters()
+    // Условия фильтра могли измениться: колонки с тем же filter_id перечитываются.
+    void queryClient.invalidateQueries({ queryKey: boardKey(projectId) })
+    setEditor(null)
+    setNotice({ kind: 'status', text: tl('menu.saved', { name: result.name }) })
+    changeMenu({ ...menu, selection: { kind: 'filter', id: result.id }, tree: EMPTY_FILTER })
+  }
+
+  async function deleteFilter(filter: SavedFilterResponse) {
+    await api.menu.deleteFilter(projectId, filter.id)
+    await refreshFilters()
+    setEditor(null)
+    setNotice({ kind: 'status', text: tl('menu.deleted') })
+    if (chosenId === filter.id) changeMenu({ ...menu, selection: ALL_SELECTION })
+  }
+
+  /** «Сортувати за» и стрелка: выбор — сразу на экране и за пользователем на сервере. */
+  function chooseSort(next: KanbanSort) {
+    setView({ ...view, sort: next })
+    const value: ViewSettings = { dealKanbanSort: next }
+    queryClient.setQueryData(settingsKey, value)
+    api.saveViewSettings(projectId, value).catch(() => {
+      setNotice({ kind: 'alert', text: t('kanban.sort.saveFailed') })
+    })
+  }
 
   const header = (
-    <div className="kanban-head">
-      <h1>{t('kanban.title')}</h1>
-      {pipeline && (
-        <div className="kanban-toolbar">
-          <Field label={t('kanban.pipeline')} className="kanban-toolbar__field">
-            <Select
-              size="sm"
-              value={pipeline.id}
-              onChange={(event) => {
-                storePipeline(projectId, event.target.value)
-                setStoredPipeline(event.target.value)
-                onSearchChange?.({ pipeline: event.target.value, ...searchOfView(view) })
-              }}
-            >
-              {active.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </Select>
-          </Field>
-          <Field label={t('kanban.owner')} className="kanban-toolbar__field">
-            <Select
-              size="sm"
-              value={ownerKey}
-              onChange={(event) =>
-                setView({
-                  filter,
-                  owner: event.target.value === 'all' ? undefined : event.target.value,
-                })
-              }
-            >
-              <option value="all">{t('kanban.ownerAll')}</option>
-              <option value="me">{t('kanban.ownerMe')}</option>
-              <option value="none">{t('kanban.ownerNone')}</option>
-              {(owners.data ?? [])
-                .filter((o) => o.id !== userId)
-                .map((o) => (
-                  <option key={o.id} value={o.id}>
-                    {o.name}
+    <>
+      <div className="kanban-head">
+        <h1>{t('kanban.title')}</h1>
+        {pipeline && (
+          <div className="kanban-toolbar">
+            <Field label={t('kanban.pipeline')} className="kanban-toolbar__field">
+              <Select
+                size="sm"
+                value={pipeline.id}
+                onChange={(event) => {
+                  storePipeline(projectId, event.target.value)
+                  setStoredPipeline(event.target.value)
+                  if (sort !== null) {
+                    onSearchChange?.(
+                      toRoute({ pipeline: event.target.value, ...searchOfView(view, sort) }),
+                    )
+                  }
+                }}
+              >
+                {active.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
                   </option>
                 ))}
-            </Select>
-          </Field>
-          <Button size="sm" onClick={() => setFilterOpen(true)}>
-            {filters > 0 ? tl('filter.buttonCount', { count: filters }) : tl('filter.button')}
-          </Button>
-          <a
-            className={buttonClass({ size: 'sm' })}
-            href={listHref(projectCode, pipeline.id, undefined, filter, owner)}
-          >
-            {tl('listView')}
-          </a>
-          <Button variant="primary" size="sm" onClick={() => setCreating(true)}>
-            {t('kanban.newDeal')}
-          </Button>
+              </Select>
+            </Field>
+            <FilterMenu
+              api={api.menu}
+              projectId={projectId}
+              type="deals"
+              selection={menu.selection}
+              onSelect={select}
+              owners={{ users: owners.data ?? [], teams: teams.data ?? [] }}
+              onCreate={() => setEditor({ saved: null, value: EMPTY_FILTER })}
+              onEdit={(filter) => setEditor({ saved: filter, value: filter.conditions })}
+            />
+            {unsaved > 0 && (
+              <span className="kanban-unsaved">
+                <Button size="sm" onClick={() => setEditor({ saved: null, value: menu.tree })}>
+                  {tl('menu.unsaved', { count: unsaved })}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="quiet"
+                  aria-label={tl('menu.clearUnsaved')}
+                  title={tl('menu.clearUnsaved')}
+                  onClick={() => applyTree(EMPTY_FILTER)}
+                >
+                  ×
+                </Button>
+              </span>
+            )}
+            {total !== undefined && (
+              <span className="kanban-count" role="status" aria-label={t('kanban.countLabel')}>
+                {t('count', { count: total })}
+              </span>
+            )}
+            <a
+              className={buttonClass({ size: 'sm' })}
+              href={listHref(projectCode, pipeline.id, undefined, menu)}
+            >
+              {tl('listView')}
+            </a>
+            <Button variant="primary" size="sm" onClick={() => setCreating(true)}>
+              {t('kanban.newDeal')}
+            </Button>
+          </div>
+        )}
+      </div>
+      {pipeline && (
+        <div className="kanban-bar">
+          <PinnedFilters
+            api={api.menu}
+            projectId={projectId}
+            type="deals"
+            selection={menu.selection}
+            onSelect={select}
+          />
+          <div className="kanban-options">
+            {sort !== null && (
+              <SortChoice
+                sort={sort}
+                onChange={chooseSort}
+                columnLabel={(column) => t(`kanban.sort.columns.${column}`)}
+              />
+            )}
+            <Button
+              size="sm"
+              variant="quiet"
+              className="kanban-closed"
+              onClick={() => setView({ ...view, closed: !closed })}
+            >
+              {closed ? t('kanban.hideClosed') : t('kanban.showClosed')}
+            </Button>
+          </div>
+          <QuickConditions
+            key={quickKey}
+            api={api.menu}
+            projectId={projectId}
+            entity="deals"
+            value={{ selection: menu.selection, quick: menu.quick }}
+            onChange={(quick) => changeMenu({ ...menu, quick })}
+            options={options}
+            customFields={customFields}
+            fieldLabels={nextTask.fieldLabels}
+            visibilities={visibilities}
+            onSaved={(filter) => {
+              setQuickKey((n) => n + 1)
+              changeMenu({
+                ...menu,
+                selection: { kind: 'filter', id: filter.id },
+                quick: [],
+                tree: EMPTY_FILTER,
+              })
+            }}
+          />
         </div>
       )}
-      {filterOpen && (
+      {editor && (
         <FilterEditor
           entity="deals"
           open
-          value={filter}
-          options={{ ...dealFilterOptions(active, owners.data ?? []), ...nextTask.options }}
+          value={editor.value}
+          options={options}
           fieldLabels={nextTask.fieldLabels}
           customFields={customFields}
-          onApply={(next) => {
-            setView({ filter: next, owner })
-            setFilterOpen(false)
-          }}
-          onClose={() => setFilterOpen(false)}
+          onApply={applyTree}
+          onClose={() => setEditor(null)}
+          saved={editor.saved}
+          visibilities={visibilities}
+          onSave={saveFilter}
+          onDelete={deleteFilter}
         />
       )}
-    </div>
+    </>
   )
 
   if (pipelines.isPending) {
@@ -540,7 +820,8 @@ function Board({
   }
 
   function moveDeal(deal: BoardDeal, stage: StageSummary, custom?: CustomValues) {
-    if (deal.stageId === stage.id) return
+    // Выигранную и проигранную открывают заново в карточке сделки, не на канбане.
+    if (deal.stageId === stage.id || deal.status !== 'open') return
     const moved = { ...deal, stageId: stage.id }
     void perform(
       () => api.changeStage(projectId, deal.id, stage.id, custom),
@@ -597,6 +878,7 @@ function Board({
   }
 
   function actionsFor(deal: BoardDeal): MenuItem[] {
+    if (deal.status !== 'open') return []
     return [
       ...stages
         .filter((stage) => stage.id !== deal.stageId)
@@ -619,8 +901,10 @@ function Board({
       projectCode={projectCode}
       pipeline={pipeline}
       stage={stage}
-      owner={owner}
-      filter={filter}
+      menu={menu}
+      scope={scope}
+      sort={sort}
+      ready={ready}
       aggregate={aggregateOf(stage.id)}
       rateDate={aggregates.data?.rateDate ?? null}
       phone={phone}
@@ -776,8 +1060,10 @@ function StageColumn({
   projectCode,
   pipeline,
   stage,
-  owner,
-  filter,
+  menu,
+  scope,
+  sort,
+  ready,
   aggregate,
   rateDate,
   phone,
@@ -797,8 +1083,13 @@ function StageColumn({
   projectCode: string
   pipeline: PipelineSummary
   stage: StageSummary
-  owner: OwnerFilter | undefined
-  filter: FilterGroup
+  /** Выбор меню — для ссылки «ще N — відкрити списком». */
+  menu: ListMenuState
+  scope: BoardScope
+  /** null — настройка пользователя ещё не пришла: колонка ждёт. */
+  sort: KanbanSort | null
+  /** false — выбранный сохранённый фильтр ещё не проверен по списку фильтров. */
+  ready: boolean
   aggregate: StageAggregate | undefined
   /** Дата курса НБУ итогов колонок (тикет crm-rates/02); null — курсов нет. */
   rateDate: string | null
@@ -821,20 +1112,21 @@ function StageColumn({
       'column',
       pipeline.id,
       stage.id,
-      owner ?? 'all',
-      JSON.stringify(filter),
+      JSON.stringify(scope),
+      sort && sortName(sort),
     ),
     queryFn: ({ pageParam }) =>
       api.stagePage(projectId, {
         pipelineId: pipeline.id,
         stageId: stage.id,
-        ...(owner === undefined ? {} : { owner }),
-        ...(conditionCount(filter) > 0 ? { filter } : {}),
+        ...scope,
+        ...(sort === null ? {} : { sort: sortName(sort) }),
         ...(pageParam === null ? {} : { cursor: pageParam }),
       }),
     initialPageParam: null as string | null,
     getNextPageParam: (last) => last.nextCursor,
     retry: false,
+    enabled: sort !== null && ready,
   })
   const items = deals.data?.pages.flatMap((page) => page.items) ?? []
   const count = aggregate?.count ?? 0
@@ -900,33 +1192,48 @@ function StageColumn({
         ) : items.length === 0 ? (
           <p className="kanban-col__empty">{t('kanban.empty')}</p>
         ) : (
-          items.map((deal) => (
-            <div
-              key={deal.id}
-              className={cx('kanban-card', deal.rottenSince !== null && 'kanban-card--rotten')}
-            >
-              {deal.rottenSince !== null && <RottenMark updatedAt={deal.updatedAt} />}
-              <DealCard
-                deal={deal}
-                href={projectHref(projectCode, `/deals/${deal.id}`)}
-                draggable={!phone}
-                dragging={dragged?.id === deal.id}
-                onDragStart={() => onDragStart(deal)}
-                onDragEnd={onDragEnd}
-                actions={actionsFor(deal)}
-                {...(deal.ownerId === null ? { onTake: () => onTake(deal) } : {})}
-                nextTask={
-                  <NextTaskBadge
-                    nextTask={deal.nextTask}
-                    projectId={projectId}
-                    currentUserId={userId}
-                    deal={deal}
-                  />
-                }
-              />
-              <CardFieldValues deal={deal} fields={cardFields} format={cardFormat} />
-            </div>
-          ))
+          items.map((deal) => {
+            // Выигранная и проигранная — с отметкой статуса, без перетаскивания и действий.
+            const open = deal.status === 'open'
+            return (
+              <div
+                key={deal.id}
+                className={cx(
+                  'kanban-card',
+                  deal.rottenSince !== null && 'kanban-card--rotten',
+                  !open && 'kanban-card--closed',
+                )}
+              >
+                {deal.rottenSince !== null && <RottenMark updatedAt={deal.updatedAt} />}
+                {!open && (
+                  <Badge
+                    tone={deal.status === 'won' ? 'win' : 'danger'}
+                    className="kanban-card__status"
+                  >
+                    {deal.status === 'won' ? t('card.status.won') : t('card.status.lost')}
+                  </Badge>
+                )}
+                <DealCard
+                  deal={deal}
+                  href={projectHref(projectCode, `/deals/${deal.id}`)}
+                  draggable={!phone && open}
+                  dragging={dragged?.id === deal.id}
+                  {...(open ? { onDragStart: () => onDragStart(deal), onDragEnd } : {})}
+                  actions={actionsFor(deal)}
+                  {...(deal.ownerId === null && open ? { onTake: () => onTake(deal) } : {})}
+                  nextTask={
+                    <NextTaskBadge
+                      nextTask={deal.nextTask}
+                      projectId={projectId}
+                      currentUserId={userId}
+                      deal={deal}
+                    />
+                  }
+                />
+                <CardFieldValues deal={deal} fields={cardFields} format={cardFormat} />
+              </div>
+            )
+          })
         )}
         {canLoadMore && (
           <div ref={sentinel} className="kanban-col__more">
@@ -941,10 +1248,7 @@ function StageColumn({
           </div>
         )}
         {!canLoadMore && deals.hasNextPage && rest > 0 && (
-          <a
-            className="kanban-col__list"
-            href={listHref(projectCode, pipeline.id, stage.id, filter, owner)}
-          >
+          <a className="kanban-col__list" href={listHref(projectCode, pipeline.id, stage.id, menu)}>
             {t('kanban.openAsList', { count: rest })}
           </a>
         )}
@@ -994,5 +1298,47 @@ function CardFieldValues({
         </div>
       ))}
     </dl>
+  )
+}
+
+/**
+ * «Сортувати за: …» и стрелка направления, как в нашем Pipedrive (тикет crm-filters/19; поля —
+ * KANBAN_SORT_COLUMNS тикета 24). Новое поле сохраняет направление; стрелка его меняет.
+ */
+function SortChoice({
+  sort,
+  onChange,
+  columnLabel,
+}: {
+  sort: KanbanSort
+  onChange: (sort: KanbanSort) => void
+  columnLabel: (column: KanbanSort['column']) => string
+}) {
+  const { t } = useTranslation('deals')
+  const desc = sort.direction === 'desc'
+  const direction = desc ? t('kanban.sort.desc') : t('kanban.sort.asc')
+  return (
+    <span className="kanban-sort">
+      <Menu
+        label={t('kanban.sort.label', { column: columnLabel(sort.column) })}
+        size="sm"
+        variant="quiet"
+        items={KANBAN_SORT_COLUMNS.map((column) => ({
+          id: column,
+          label: columnLabel(column),
+          onSelect: () => onChange({ column, direction: sort.direction }),
+        }))}
+      />
+      <Button
+        size="sm"
+        variant="quiet"
+        icon
+        aria-label={direction}
+        title={direction}
+        onClick={() => onChange({ ...sort, direction: desc ? 'asc' : 'desc' })}
+      >
+        <span aria-hidden="true">{desc ? '↓' : '↑'}</span>
+      </Button>
+    </span>
   )
 }

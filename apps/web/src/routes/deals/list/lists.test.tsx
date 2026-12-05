@@ -806,8 +806,10 @@ describe('канбан и фильтр', () => {
     ])
     await renderAt('/deals', fakeListsApi(), deals)
     await screen.findByRole('article', { name: 'Марко — курс' })
-    // Канбан — со своей кнопкой «Фільтр» до тикета crm-filters/19.
-    fireEvent.click(await screen.findByRole('button', { name: 'Фільтр' }))
+    // Канбан — с тем же меню «Фільтр», что у списка (тикет crm-filters/19).
+    fireEvent.click(await screen.findByRole('button', { name: /^Фільтр: / }))
+    const popup = await screen.findByRole('dialog', { name: 'Фільтр' })
+    fireEvent.click(within(popup).getByRole('button', { name: '+ Новий фільтр' }))
     const panel = await screen.findByRole('dialog', { name: 'Фільтр' })
     fireEvent.click(
       within(panel).getAllByRole('button', { name: 'Додати умову' })[0] as HTMLElement,

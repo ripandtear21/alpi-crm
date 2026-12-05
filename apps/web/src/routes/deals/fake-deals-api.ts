@@ -1,27 +1,37 @@
 import {
+  DEFAULT_KANBAN_SORT,
   type FieldDefinitionSummary,
   type FilterGroup,
   fullPermissions,
   type LostReasonGroupSummary,
+  mentionsField,
   type PipelineSummary,
   type ProjectAccess,
 } from '@alpi/shared'
 import {
+  type FakeFilterMenuApi,
+  fakeFilterMenuApi,
+} from '../../components/filter-menu/fake-filter-menu-api.ts'
+import {
   type BoardDeal,
+  type BoardScope,
   type ContactOption,
   type DealCurrency,
   type DealOwner,
   type DealsApi,
   DealsApiError,
   type NewDealInput,
-  type OwnerFilter,
   type PipelineAggregates,
+  type ViewSettings,
 } from './deals-api.ts'
 import { type FakeRates, fakeUahTotal, matchesFilter } from './list/fake-lists-api.ts'
 
 // Подставной клиент канбана для тестов: данные в памяти, как их отдаёт API (новые на этапе
 // сверху, страницы по `pageSize` с курсором), и журнал вызовов. `failNext` — следующее действие
 // (смена этапа, выигрыш, проигрыш, «взять», создание) отклоняется этим отказом.
+// Выбор канбана (тикет crm-filters/19) — как у API: `filterId` и `filter` через «І», статус по
+// умолчанию open, а с условием по статусу или «закрытыми» — любой; `sort` — пустые в конце при
+// обоих направлениях, равные — по id; без `sort` — порядок массива (новые на этапе сверху).
 
 /** Текущий пользователь подставного входа (routes/auth/fake-auth-api.ts). */
 export const FAKE_ME: DealOwner = { id: 'user-1', name: 'Власник' }
@@ -43,6 +53,11 @@ export interface FakeDealsCall {
 
 export interface FakeDealsApi extends DealsApi {
   deals: BoardDeal[]
+  menu: FakeFilterMenuApi
+  /** Настройки вида пользователя «на сервере»; null — строки нет (умолчание). */
+  settings: ViewSettings | null
+  /** Следующий `saveViewSettings` отклоняется этим отказом. */
+  failSettings: DealsApiError | null
   /** Пользовательские поля сделки (тикет crm-fields/07). */
   customFields: FieldDefinitionSummary[]
   /** Пользовательские поля контакта: «всегда» нового контакта формы «+ Угода» (тикет crm-fields/04). */
@@ -76,9 +91,11 @@ export function fakeDeal(fields: Partial<BoardDeal> = {}): BoardDeal {
     currency: 'EUR',
     ownerId: FAKE_ME.id,
     ownerName: FAKE_ME.name,
+    status: 'open',
     primaryContactId: '00000000-0000-4000-9400-000000000001',
     contactName: 'Ірина Вигадана',
     stageChangedAt: '2026-11-20T10:00:00.000000Z',
+    createdAt: '2026-11-20T10:00:00.000Z',
     nextTask: { state: 'none' },
     updatedAt: '2026-11-20T10:00:00.000Z',
     rottenSince: null,
@@ -149,20 +166,52 @@ export function fakeDealsApi(deals: BoardDeal[] = []): FakeDealsApi {
     return deal
   }
 
-  function matches(
-    deal: BoardDeal,
-    owner: OwnerFilter | undefined,
-    filter: FilterGroup | undefined,
-  ): boolean {
-    if (
-      filter &&
-      !matchesFilter('deals', { archivedAt: null, ...deal }, filter, api.customFields)
-    ) {
-      return false
+  /** Дерево выбора: условия сохранённого фильтра и `filter` через «І», как у API. */
+  function scopeTree({ filterId, filter }: BoardScope): FilterGroup {
+    const parts: FilterGroup[] = filter ? [filter] : []
+    if (filterId !== undefined) {
+      const saved = api.menu.saved.find((f) => f.id === filterId)
+      if (!saved) throw new DealsApiError(404, 'FILTER_NOT_FOUND')
+      if (saved.type !== 'deals') throw new DealsApiError(422, 'FILTER_TYPE_MISMATCH')
+      parts.unshift(saved.conditions)
     }
-    if (owner === undefined) return true
-    if (owner === 'none') return deal.ownerId === null
-    return deal.ownerId === (owner === 'me' ? FAKE_ME.id : owner)
+    return { and: parts }
+  }
+
+  function matcher(scope: BoardScope): (deal: BoardDeal) => boolean {
+    const tree = scopeTree(scope)
+    const anyStatus = scope.closed === true || mentionsField(tree, 'status')
+    return (deal) =>
+      (anyStatus || deal.status === 'open') &&
+      matchesFilter('deals', { archivedAt: null, ...deal }, tree, api.customFields)
+  }
+
+  /** Значение сделки для «Сортувати за»; чего подставной клиент не знает — пусто. */
+  function sortValue(deal: BoardDeal, column: string): unknown {
+    if (column === 'owner') return deal.ownerName
+    if (column === 'contact') return deal.contactName
+    if (column === 'nextTask') {
+      const next = deal.nextTask as { startDate?: string; startTime?: string | null } | null
+      return next?.startDate ? `${next.startDate}T${next.startTime ?? '24:00'}` : null
+    }
+    return (deal as unknown as Record<string, unknown>)[column]
+  }
+
+  function sorted(deals: BoardDeal[], sort: string | undefined): BoardDeal[] {
+    if (sort === undefined) return deals
+    const [column = '', direction] = sort.split(':')
+    const empty = (value: unknown) => value === null || value === undefined || value === ''
+    return [...deals].sort((a, b) => {
+      const left = sortValue(a, column)
+      const right = sortValue(b, column)
+      if (empty(left) !== empty(right)) return empty(left) ? 1 : -1
+      const order =
+        typeof left === 'number' && typeof right === 'number'
+          ? left - right
+          : String(left ?? '').localeCompare(String(right ?? ''))
+      const tie = order || a.id.localeCompare(b.id)
+      return direction === 'desc' ? -tie : tie
+    })
   }
 
   /** Как выдача канбана API: в `custom` только поля карточки воронки. */
@@ -177,6 +226,9 @@ export function fakeDealsApi(deals: BoardDeal[] = []): FakeDealsApi {
 
   const api: FakeDealsApi = {
     deals,
+    menu: fakeFilterMenuApi(),
+    settings: null,
+    failSettings: null,
     customFields: [],
     contactCustomFields: [],
     me: { userId: FAKE_ME.id, permissions: fullPermissions() },
@@ -214,10 +266,12 @@ export function fakeDealsApi(deals: BoardDeal[] = []): FakeDealsApi {
     async cardFields(_projectId, pipelineId) {
       return { fieldIds: api.cardFieldIds[pipelineId] ?? [] }
     },
-    async stagePage(_projectId, { pipelineId, stageId, owner, filter, cursor }) {
-      if (filter) api.calls.push({ action: 'stagePage', value: filter })
-      const column = api.deals.filter(
-        (d) => d.pipelineId === pipelineId && d.stageId === stageId && matches(d, owner, filter),
+    async stagePage(_projectId, { pipelineId, stageId, sort, cursor, ...scope }) {
+      if (scope.filter) api.calls.push({ action: 'stagePage', value: scope.filter })
+      const matches = matcher(scope)
+      const column = sorted(
+        api.deals.filter((d) => d.pipelineId === pipelineId && d.stageId === stageId && matches(d)),
+        sort,
       )
       const start = cursor === undefined ? 0 : Number(cursor)
       const items = column.slice(start, start + api.pageSize)
@@ -227,11 +281,12 @@ export function fakeDealsApi(deals: BoardDeal[] = []): FakeDealsApi {
         nextCursor: next < column.length ? String(next) : null,
       }
     },
-    async aggregates(_projectId, pipelineId, owner, filter) {
+    async aggregates(_projectId, pipelineId, scope) {
       const rates = api.rates
       const result: PipelineAggregates = { stages: [], rateDate: rates?.date ?? null }
+      const matches = matcher(scope)
       for (const deal of api.deals) {
-        if (deal.pipelineId !== pipelineId || !matches(deal, owner, filter)) continue
+        if (deal.pipelineId !== pipelineId || !matches(deal)) continue
         let stage = result.stages.find((s) => s.stageId === deal.stageId)
         if (!stage) {
           stage = { stageId: deal.stageId, count: 0, sums: {} }
@@ -245,6 +300,18 @@ export function fakeDealsApi(deals: BoardDeal[] = []): FakeDealsApi {
         for (const stage of result.stages) stage.totalUah = fakeUahTotal(stage.sums, rates)
       }
       return result
+    },
+    async viewSettings() {
+      return structuredClone(api.settings ?? { dealKanbanSort: DEFAULT_KANBAN_SORT })
+    },
+    async saveViewSettings(_projectId, settings) {
+      const failure = api.failSettings
+      if (failure) {
+        api.failSettings = null
+        throw failure
+      }
+      api.settings = structuredClone(settings)
+      return structuredClone(settings)
     },
     async changeStage(_projectId, dealId, stageId, custom) {
       api.calls.push({
@@ -262,14 +329,12 @@ export function fakeDealsApi(deals: BoardDeal[] = []): FakeDealsApi {
     async win(_projectId, dealId, custom) {
       api.calls.push({ action: 'win', dealId, ...(custom ? { custom } : {}) })
       failIfAsked()
-      find(dealId)
-      api.deals = api.deals.filter((d) => d.id !== dealId)
+      find(dealId).status = 'won'
     },
     async lose(_projectId, dealId, lostReasonId) {
       api.calls.push({ action: 'lose', dealId, value: lostReasonId })
       failIfAsked()
-      find(dealId)
-      api.deals = api.deals.filter((d) => d.id !== dealId)
+      find(dealId).status = 'lost'
     },
     async take(_projectId, dealId) {
       api.calls.push({ action: 'take', dealId })
