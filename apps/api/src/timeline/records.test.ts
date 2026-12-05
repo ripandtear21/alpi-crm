@@ -791,5 +791,174 @@ describe('заметки, файлы и лента', () => {
       )
       expect(organizationTasks.map((i) => i.id)).toEqual([forOrganization])
     })
+
+    // Числа чипов «Історії» (тикет crm-pipedrive-look/33): в первой странице ленты, по всей
+    // записи и независимо от фильтра `type`; корзина не считается, задачи — выполненные в охвате.
+    describe('счётчики чипов «Історії»', () => {
+      async function pageOf(user: SignedInUser, url: string, query = '') {
+        const res = await call(user, 'GET', `${url}/timeline${query}`, projectA)
+        expect(res.status, `${url}${query}`).toBe(200)
+        return (await res.json()) as TimelinePage
+      }
+
+      async function addNote(url: string, value: string): Promise<NoteView> {
+        const res = await call(manager1, 'POST', `${url}/notes`, projectA, { text: value })
+        expect(res.status).toBe(201)
+        return (await res.json()) as NoteView
+      }
+
+      async function addFile(url: string, name: string): Promise<FileView> {
+        const res = await upload(manager1, `${url}/files?name=${name}`, projectA, text('x'))
+        expect(res.status).toBe(201)
+        return (await res.json()) as FileView
+      }
+
+      it('сделка: заметки, файлы и выполненные задачи без корзины; задачи — в охвате чтения', async () => {
+        const { deal } = await createDeal(projectA, manager1.id)
+        const url = `/v1/deals/${deal}`
+        await addNote(url, 'Перша')
+        await addNote(url, 'Друга')
+        // Удаление пользователем стирает строку; в корзину кладёт ключ API (crm-history/02) —
+        // здесь корзина ставится прямо в базе: строка жива, но с `deleted_at`.
+        const trashedNote = await addNote(url, 'У кошик')
+        await h.owner
+          .updateTable('note')
+          .set({ deleted_at: new Date(), deleted_by: manager1.id })
+          .where('id', '=', trashedNote.id)
+          .execute()
+        await addFile(url, 'a.txt')
+        const trashedFile = await addFile(url, 'b.txt')
+        await h.owner
+          .updateTable('file')
+          .set({ deleted_at: new Date(), deleted_by: manager1.id })
+          .where('id', '=', trashedFile.id)
+          .execute()
+        // Стёртая пользователем заметка тоже не считается.
+        const erased = await addNote(url, 'Стерта')
+        const gone = await call(manager1, 'DELETE', `${url}/notes/${erased.id}`, projectA)
+        expect(gone.status).toBe(204)
+        await h.owner
+          .insertInto('change_log')
+          .values({
+            project_id: projectA,
+            entity_type: 'deal',
+            entity_id: deal,
+            actor_id: manager1.id,
+            field: 'title',
+            before: JSON.stringify('було'),
+            after: JSON.stringify('стало'),
+            occurred_at: new Date(),
+          })
+          .execute()
+
+        const typeId = await taskType()
+        const mine = await insertTask(typeId, manager1.id, 'Моя виконана', { deal })
+        await markDone(mine, manager1.id)
+        const colleagues = await insertTask(typeId, manager2.id, 'Колеги виконана', { deal })
+        await markDone(colleagues, manager2.id)
+        await insertTask(typeId, manager1.id, 'Ще відкрита', { deal })
+        const doneTrashed = await insertTask(typeId, manager1.id, 'Виконана, у кошику', { deal })
+        await markDone(doneTrashed, manager1.id)
+        expect((await call(head, 'DELETE', `/v1/tasks/${doneTrashed}`, projectA)).status).toBe(204)
+        const openTrashed = await insertTask(typeId, manager1.id, 'Відкрита, у кошику', { deal })
+        expect((await call(head, 'DELETE', `/v1/tasks/${openTrashed}`, projectA)).status).toBe(204)
+
+        // Менеджер с охватом задач «свои»: задача коллеги не считается.
+        expect((await pageOf(manager1, url)).counts).toEqual({ note: 2, task: 1, file: 1 })
+        // «Керівник» (охват «все») — обе выполненные; удалённые в корзину — нет.
+        expect((await pageOf(head, url)).counts).toEqual({ note: 2, task: 2, file: 1 })
+
+        // Роль без права «задачи: смотреть», но с охватом задач «все» и правом на сделки: сделку
+        // видит, задач в числе — ноль (как и в её ленте).
+        const blind = await h.signIn()
+        const { id: roleId } = await h.owner
+          .insertInto('role')
+          .values({
+            project_id: projectA,
+            name: `Без задач ${randomInt(1e9)}`,
+            permissions: JSON.stringify({
+              actions: { deals: ['view'], contacts: ['view'], tasks: [] },
+              scopes: {
+                deals: { read: 'all', write: 'all' },
+                tasks: { read: 'all', write: 'all' },
+              },
+            }),
+          })
+          .returning('id')
+          .executeTakeFirstOrThrow()
+        await h.owner
+          .insertInto('project_member')
+          .values({ project_id: projectA, user_id: blind.id, role_id: roleId })
+          .execute()
+        expect((await pageOf(blind, url)).counts).toEqual({ note: 2, task: 0, file: 1 })
+
+        // Фильтр `type` отбирает строки, но не числа.
+        for (const query of ['?type=note', '?type=change', '?type=task,file']) {
+          expect((await pageOf(manager1, url, query)).counts, query).toEqual({
+            note: 2,
+            task: 1,
+            file: 1,
+          })
+        }
+
+        // Числа — только у первой страницы.
+        const first = await pageOf(manager1, url, '?limit=1')
+        expect(first.counts).toEqual({ note: 2, task: 1, file: 1 })
+        expect(first.next_cursor).not.toBeNull()
+        const cursor = encodeURIComponent(first.next_cursor ?? '')
+        const second = await pageOf(manager1, url, `?limit=1&cursor=${cursor}`)
+        expect(second.data).toHaveLength(1)
+        expect(second).not.toHaveProperty('counts')
+      })
+
+      it('контакт и организация — числа своей записи; пустая запись — нули', async () => {
+        const { contact } = await createDeal(projectA, manager1.id)
+        const otherContact = (await createDeal(projectA, manager1.id)).contact
+        const organizationOf = async (name: string) =>
+          (
+            await h.owner
+              .insertInto('organization')
+              .values({ project_id: projectA, name })
+              .returning('id')
+              .executeTakeFirstOrThrow()
+          ).id
+        const organization = await organizationOf('ТОВ Лічильники')
+        const empty = await organizationOf('ТОВ Порожня')
+        const contactUrl = `/v1/contacts/${contact}`
+        const organizationUrl = `/v1/organizations/${organization}`
+        await addNote(contactUrl, 'Людині')
+        await addFile(contactUrl, 'c.txt')
+        await addNote(organizationUrl, 'Організації 1')
+        await addNote(organizationUrl, 'Організації 2')
+        await addFile(organizationUrl, 'o1.txt')
+        await addFile(organizationUrl, 'o2.txt')
+        await addFile(organizationUrl, 'o3.txt')
+        // Заметка другого человека — не в числах этого.
+        await addNote(`/v1/contacts/${otherContact}`, 'Іншій людині')
+
+        const typeId = await taskType()
+        const forContacts = await insertTask(typeId, manager1.id, 'Двом людям', {
+          contacts: [contact, otherContact],
+        })
+        await markDone(forContacts, manager1.id)
+        const forOrganization = await insertTask(typeId, manager1.id, 'Організації', {
+          organization,
+        })
+        await markDone(forOrganization, manager1.id)
+        await insertTask(typeId, manager1.id, 'Відкрита', { organization })
+
+        expect((await pageOf(manager1, contactUrl)).counts).toEqual({ note: 1, task: 1, file: 1 })
+        expect((await pageOf(manager1, organizationUrl)).counts).toEqual({
+          note: 2,
+          task: 1,
+          file: 3,
+        })
+        expect((await pageOf(manager1, `/v1/organizations/${empty}`)).counts).toEqual({
+          note: 0,
+          task: 0,
+          file: 0,
+        })
+      })
+    })
   })
 })

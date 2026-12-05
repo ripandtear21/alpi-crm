@@ -49,3 +49,27 @@ describe('клиент ленты: задачи «Фокуса»', () => {
     ])
   })
 })
+
+// Числа чипов «Історії» (тикет crm-pipedrive-look/33): API отдаёт их в первой странице ленты,
+// клиент передаёт их экрану вместе со строками; у следующих страниц чисел нет.
+describe('клиент ленты: числа чипов', () => {
+  it('первая страница — строки, курсор и числа; следующая — без чисел', async () => {
+    const counts = { note: 2, task: 12, file: 0 }
+    const { calls, fetchImpl } = recordingFetch([
+      { data: [], next_cursor: 'c2', counts },
+      { data: [], next_cursor: null },
+    ])
+    const api = createTimelineApi(fetchImpl)
+    expect(await api.page('project-1', 'deals', 'rec-1')).toEqual({
+      items: [],
+      nextCursor: 'c2',
+      counts,
+    })
+    const next = await api.page('project-1', 'deals', 'rec-1', { cursor: 'c2' })
+    expect(next.counts).toBeUndefined()
+    expect(calls.map((call) => call.url)).toEqual([
+      '/api/v1/deals/rec-1/timeline',
+      '/api/v1/deals/rec-1/timeline?cursor=c2',
+    ])
+  })
+})

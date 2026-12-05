@@ -40,6 +40,9 @@ import {
 // `change.operation`: её вид и, у отката одной операции, откаченная операция с действием её
 // массовой операции (тикет crm-history/07): экран помечает «скасування операції X».
 //
+// Первая страница (без `cursor`) несёт и `counts` — числа заметок, задач и файлов записи для
+// чипов «Історії» (тикет crm-pipedrive-look/33, countsOf).
+//
 // Порядок — (время, id) по убыванию; курсор — эта пара у последней строки страницы, время с
 // точностью базы (микросекунды): следующая страница начинается строго после неё, без повторов и
 // пропусков, даже если у нескольких строк одно время.
@@ -104,8 +107,22 @@ export interface TimelineOperation {
   undoOf: { id: string; action: string | null } | null
 }
 
-/** Страница выдачи `/api/v1` (packages/shared, Page). */
-export type TimelinePage = Page<TimelineItem>
+/**
+ * Числа по видам для чипов «Історії» (тикет crm-pipedrive-look/33): «Нотатки (N)», «Задачі (N)»,
+ * «Файли (N)». Считаются по всей записи, а не по странице и не по фильтру `type`: заметки и файлы
+ * не в корзине; задачи — выполненные, не в корзине и в охвате чтения задач роли.
+ */
+export interface TimelineCounts {
+  note: number
+  task: number
+  file: number
+}
+
+/**
+ * Страница выдачи `/api/v1` (packages/shared, Page). `counts` — только у первой страницы (без
+ * `cursor`): экран берёт числа чипов из того же ответа, без отдельного запроса.
+ */
+export type TimelinePage = Page<TimelineItem> & { counts?: TimelineCounts }
 
 interface TimelineRow {
   kind: TimelineKind
@@ -150,6 +167,44 @@ function readKinds(raw: string | undefined): TimelineKind[] | undefined {
   const kinds = raw.split(',').map((kind) => kind.trim())
   if (!kinds.every((kind) => TIMELINE_KINDS.some((known) => known === kind))) return undefined
   return TIMELINE_KINDS.filter((kind) => kinds.includes(kind))
+}
+
+/** Задача `tk` привязана к записи: у контакта — среди людей задачи, иначе — столбцом записи. */
+function taskLinked(type: EntityType, id: string) {
+  return type === 'contact'
+    ? sql`exists (select 1 from task_contact tc where tc.task_id = tk.id and tc.contact_id = ${id})`
+    : sql`${sql.ref(`tk.${ENTITY_COLUMN[type]}`)} = ${id}`
+}
+
+/**
+ * Числа чипов «Історії» (тикет crm-pipedrive-look/33) одним запросом: заметки и файлы записи не в
+ * корзине; задачи — выполненные, не в корзине и в охвате чтения задач (taskReadPredicate: без
+ * права «задачи: смотреть» — ноль). Удалённые задачи лента показывает, но в число не входят.
+ */
+async function countsOf(
+  c: Ctx,
+  type: EntityType,
+  id: string,
+  taskScope: TaskScopeRole,
+): Promise<TimelineCounts> {
+  const column = ENTITY_COLUMN[type]
+  const { rows } = await sql<{ note: string; task: string; file: string }>`
+    select
+      (select count(*) from note n
+        where ${sql.ref(`n.${column}`)} = ${id} and n.deleted_at is null) as note,
+      (select count(*) from task tk
+        where ${taskLinked(type, id)}
+          and tk.done_at is not null and tk.deleted_at is null
+          and ${taskReadPredicate(taskScope, sql.ref('tk.owner_id'))}) as task,
+      (select count(*) from file f
+        where ${sql.ref(`f.${column}`)} = ${id} and f.deleted_at is null) as file
+  `.execute(c.get('db'))
+  const row = rows[0]
+  return {
+    note: Number(row?.note ?? 0),
+    task: Number(row?.task ?? 0),
+    file: Number(row?.file ?? 0),
+  }
 }
 
 /**
@@ -199,10 +254,6 @@ function branch(
       // Выполненные и удалённые задачи записи в охвате чтения задач (тикет crm-tasks/06): одна
       // строка на задачу — удалённая показывается удалением (время и автор), иначе выполнением.
       // Задачи вне охвата и без права «задачи: смотреть» — taskReadPredicate (tasks/scope.ts).
-      const linked =
-        type === 'contact'
-          ? sql`exists (select 1 from task_contact tc where tc.task_id = tk.id and tc.contact_id = ${id})`
-          : sql`${sql.ref(`tk.${ENTITY_COLUMN[type]}`)} = ${id}`
       const inScope = taskScope ? taskReadPredicate(taskScope, sql.ref('tk.owner_id')) : sql`false`
       return sql`
         select 'task'::text as kind, tk.id, coalesce(tk.deleted_at, tk.done_at) as occurred_at,
@@ -213,7 +264,7 @@ function branch(
           null::timestamptz as updated_at, null::text as name, null::text as content_type,
           null::bigint as size, null::uuid as merged_deal_id, null::uuid as operation_id
         from task tk
-        where ${linked}
+        where ${taskLinked(type, id)}
           and (tk.done_at is not null or tk.deleted_at is not null)
           and ${inScope}`
     }
@@ -302,12 +353,15 @@ async function timeline(
         type,
       )
     : []
-  const taskScope: TaskScopeRole | null = kinds.includes('task')
-    ? {
-        permissions: c.get('access').permissions,
-        viewer: await requestViewer(c.get('db'), c.get('actor')),
-      }
-    : null
+  // Охват задач нужен задачам ленты и числам первой страницы (они не зависят от `type`).
+  const firstPage = cursor === undefined
+  const taskScope: TaskScopeRole | null =
+    kinds.includes('task') || firstPage
+      ? {
+          permissions: c.get('access').permissions,
+          viewer: await requestViewer(c.get('db'), c.get('actor')),
+        }
+      : null
   const mergedIds =
     type === 'deal' && kinds.includes('change')
       ? await mergedDealIds(c.get('db'), entity.value.id)
@@ -337,12 +391,14 @@ async function timeline(
   `.execute(c.get('db'))
   const page = rows.slice(0, limit)
   const last = page.at(-1)
+  const counts = firstPage && taskScope ? await countsOf(c, type, entity.value.id, taskScope) : null
   return ok({
     data: page.map(item),
     next_cursor:
       rows.length > limit && last
         ? encodePageCursor(TIMELINE_SORT, { v: last.cursor_at, id: last.id })
         : null,
+    ...(counts ? { counts } : {}),
   })
 }
 

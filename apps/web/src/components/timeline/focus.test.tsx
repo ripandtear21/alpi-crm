@@ -177,7 +177,7 @@ describe('«Фокус» на карточке сделки', () => {
       { tasks },
     )
     renderDeal({ tasks, timeline })
-    await userEvent.click(await screen.findByRole('button', { name: 'Задачі' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Задачі (1)' }))
 
     const history = await screen.findByRole('list', { name: 'Історія' })
     await within(history).findByText('Вже зроблено')

@@ -1,7 +1,8 @@
 # Чипы «Історії»: порядок Pipedrive и счётчики
 
 Type: task
-Status: open
+Status: claimed 2026-12-05T13:07Z
+Branch: crm-pipedrive-look/33
 Blocked by: —
 Source: .scratch/crm-pipedrive-look/spec.md («Карточка сделки»); docs/research/pipedrive-parity.md (строка 9.5); экран Pipedrive — docs/research/pipedrive-screens.md (§3.4 «История»: «Все», «Заметки (2)», «Задачи (12)», «Файлы», «Журнал изменений»)
 
@@ -17,14 +18,19 @@ Source: .scratch/crm-pipedrive-look/spec.md («Карточка сделки»);
 - `apps/api/src/timeline/timeline.ts`
 - `apps/web/src/locales/{uk,ru}/timeline.json`
 - тесты рядом
+- `apps/web/src/routes/deals/$dealId/deal-card-page.test.tsx` — только имя чипа «Нотатки (N)» в тесте ленты (разрешение оркестратора после раннего ревью 2026-12-05)
 
 ## Done when
 
 - [ ] Тест API: числа по видам верны для сделки, контакта, организации; удалённые в корзину не считаются.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/timeline/records.test.ts` exit 0 · mac - · 00ae9ef3e54a3d21dc2a00715d7471b6272be747
 - [ ] Тест ленты: чипы в порядке Pipedrive со счётчиками; добавление заметки увеличивает счётчик.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/timeline/timeline-chips.test.tsx` exit 0 · mac - · 00ae9ef3e54a3d21dc2a00715d7471b6272be747
 - [ ] Проверка axe без нарушений (как в существующих тестах экранов).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/timeline/timeline-chips.test.tsx` exit 0 (axe) · mac - · 00ae9ef3e54a3d21dc2a00715d7471b6272be747
 - [ ] Скриншоты светлой и тёмной темы приложены к отчёту (1440 px).
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · 00ae9ef3e54a3d21dc2a00715d7471b6272be747
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
 ## Результат
