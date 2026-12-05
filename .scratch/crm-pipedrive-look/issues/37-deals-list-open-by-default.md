@@ -1,7 +1,8 @@
 # Список сделок: по умолчанию открытые и «Показати закриті угоди»
 
 Type: task
-Status: open 2026-12-04T19:57Z
+Status: claimed 2026-12-05T18:54Z
+Branch: crm-pipedrive-look/37
 Blocked by: —
 Source: решение владельца 2026-12-04 по вопросу 5 spec.md — вариант А, как в Pipedrive: заменяет решение 2026-12-03 (`.scratch/crm-filters/spec.md:29`, ответ 2: «Список сделок по умолчанию показывает все статусы, статус выбирается фильтром»); .scratch/crm-pipedrive-look/spec.md (вопрос 5); docs/research/pipedrive-parity.md (замечание критика 7); экран Pipedrive — docs/research/pipedrive-screens.md (§2.4: «Показать закрытые сделки» под панелью); после `crm-filters/08` (там сделано «по умолчанию все статусы» по решению 2026-12-03, теперь заменённому)
 
@@ -22,6 +23,7 @@ Source: решение владельца 2026-12-04 по вопросу 5 spec.
 ## Done when
 
 - [ ] Тест: по умолчанию только открытые; ссылка показывает закрытые и прячет их; условие «Статус = Програно» показывает проигранные без ссылки; счётчик равен числу строк выдачи.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/lists.test.tsx apps/web/src/routes/deals/list/list-menu.test.tsx` exit 0 (describe «закрытые сделки в списке») · mac - · ad604b8f50585d22d696a4196eba94145f6128d5
 - [ ] Скриншот списка с закрытыми, светлая и тёмная тема, приложен к отчёту.
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 

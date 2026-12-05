@@ -110,12 +110,12 @@ afterEach(() => {
 })
 
 describe('список сделок: меню «Фільтр»', () => {
-  it('по умолчанию все статусы; «Усі програні» — только проигранные; счётчик равен числу строк; команда — сделки её участников', async () => {
+  it('по умолчанию открытые (тикет crm-pipedrive-look/37); «Усі програні» — только проигранные; счётчик равен числу строк; команда — сделки её участников', async () => {
     const { api, lost } = dealsApi()
     await renderAt('/p/alpi/deals/list', api)
-    await waitFor(async () => expect(await titles()).toHaveLength(4))
+    await waitFor(async () => expect(await titles()).toEqual(['Відкрита моя']))
     expect(screen.getByRole('button', { name: 'Фільтр: Усі угоди' })).toBeTruthy()
-    expect(await screen.findByText('4 угоди', { selector: '.list-count' })).toBeTruthy()
+    expect(await screen.findByText('1 угода', { selector: '.list-count' })).toBeTruthy()
     // Старых кнопок нет: «Фільтр (N)» и «Збережені фільтри» заменило меню.
     expect(screen.queryByRole('button', { name: 'Збережені фільтри' })).toBeNull()
 
@@ -129,6 +129,8 @@ describe('список сделок: меню «Фільтр»', () => {
       filter: { and: [] },
     })
 
+    // У команды только проигранная сделка: она — с «Показати закриті угоди».
+    fireEvent.click(screen.getByRole('button', { name: 'Показати закриті угоди' }))
     await choose('Власники', 'Франч')
     await waitFor(async () => expect(await titles()).toEqual(['Програна колеги']))
     expect(await screen.findByText('1 угода', { selector: '.list-count' })).toBeTruthy()
@@ -137,6 +139,7 @@ describe('список сделок: меню «Фільтр»', () => {
     }
     expect(last).toMatchObject({
       filter: { and: [{ field: 'owner', op: 'in_team', value: LIST_TEAM }] },
+      closed: true,
     })
     expect(last.filterId).toBeUndefined()
   }, 15_000)
@@ -164,7 +167,7 @@ describe('список сделок: меню «Фільтр»', () => {
     await renderAt('/p/alpi/deals/list', api, (r) => {
       router = r
     })
-    await waitFor(async () => expect(await titles()).toHaveLength(4))
+    await waitFor(async () => expect(await titles()).toEqual(['Відкрита моя']))
     const entries = router?.history.length
     await choose('Фільтри', 'Усі програні')
     fireEvent.change(await screen.findByRole('combobox', { name: 'Воронка' }), {
@@ -233,7 +236,7 @@ describe('список сделок: меню «Фільтр»', () => {
       ),
     ).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Фільтр: Усі угоди' })).toBeTruthy()
-    await waitFor(async () => expect(await titles()).toHaveLength(4))
+    await waitFor(async () => expect(await titles()).toEqual(['Відкрита моя']))
     expect(screen.queryByText('Не вдалося завантажити список. Оновіть сторінку.')).toBeNull()
     await waitFor(() => expect(router?.state.location.search).toEqual({}))
     // Память браузера тоже очищена: следующий заход без адреса не вернёт удалённый фильтр.
@@ -304,7 +307,7 @@ describe('список сделок: меню «Фільтр»', () => {
     await renderAt('/p/alpi/deals/list', api, (r) => {
       router = r
     })
-    await waitFor(async () => expect(await titles()).toHaveLength(4))
+    await waitFor(async () => expect(await titles()).toEqual(['Відкрита моя']))
     fireEvent.click(screen.getByRole('button', { name: 'Фільтр: Усі угоди' }))
     fireEvent.click(await screen.findByRole('button', { name: '+ Новий фільтр' }))
     const panel = await screen.findByRole('dialog', { name: 'Фільтр' })
@@ -340,7 +343,7 @@ describe('список сделок: меню «Фільтр»', () => {
     try {
       const { api } = dealsApi()
       await renderAt('/p/alpi/deals/list', api)
-      await waitFor(async () => expect(await titles()).toHaveLength(4))
+      await waitFor(async () => expect(await titles()).toEqual(['Відкрита моя']))
       async function saveNew(name: string) {
         fireEvent.click(screen.getByRole('button', { name: /^Фільтр: / }))
         fireEvent.click(await screen.findByRole('button', { name: '+ Новий фільтр' }))

@@ -381,10 +381,16 @@ export function fakeListsApi(
         return row[column]
       }
       const empty = (value: unknown) => value === null || value === undefined || value === ''
-      const filter =
-        entity === 'deals' && !mentionsField(tree, 'archived')
-          ? { and: [tree, { field: 'archived', op: 'eq' as const, value: false }] }
-          : tree
+      // Сделки — как сервер: без условия на архив архивные скрыты; без условия на статус и без
+      // `closed` — только открытые (тикет crm-pipedrive-look/37).
+      const defaults: FilterNode[] = []
+      if (entity === 'deals' && !mentionsField(tree, 'archived')) {
+        defaults.push({ field: 'archived', op: 'eq', value: false })
+      }
+      if (entity === 'deals' && !query.closed && !mentionsField(tree, 'status')) {
+        defaults.push({ field: 'status', op: 'eq', value: 'open' })
+      }
+      const filter = defaults.length > 0 ? { and: [tree, ...defaults] } : tree
       const rows = (api.rows[entity] as unknown as Record<string, unknown>[])
         .filter((row) => matchesFilter(entity, row, filter, custom, api.teamMembers))
         .sort((a, b) => {
@@ -456,8 +462,10 @@ export function fakeListsApi(
       else {
         const size = api.pageSize
         api.pageSize = Number.MAX_SAFE_INTEGER
+        // Массовая операция по фильтру берёт все статусы, как сервер (deals/bulk.ts).
         const all = await api.page(projectId, 'deals', {
           filter: input.selection.filter,
+          closed: true,
           sort: 'id:asc',
         })
         api.pageSize = size
