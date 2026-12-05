@@ -34,8 +34,11 @@ Source: owner-check fail 2026-12-05 of crm-filters 11, item 6 — 30-rework-11-i
 ## Done when
 
 - [ ] Тест: ключ API `GET /v1/deals` без `status` получает открытые, выигранные и проигранные сделки своего охвата, без удалённых и без архивных; с `status=open` — только открытые; с `filter_id` общего фильтра без условия статуса — те же id, что у администратора-сессии с `status=any&archived=false`; сессия без `status` — по-прежнему только открытые.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/api-key.test.ts apps/api/src/deals/filter-id.test.ts` exit 0 · mac - · 66454e927d09a1618740cd0872fb2c70eef2f761
 - [ ] Тест: ключ API `GET /v1/deals/count` (с `filter_id` и без) → `200`, число равно числу сделок той же выдачи `GET /v1/deals`; ключ с охватом «свои» — только свои; ключ без права «сделки: смотреть» — `403`; ключ проекта A не считает сделки проекта B.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/api-key.test.ts apps/api/src/deals/filter-id.test.ts` exit 0; `pnpm vitest run apps/api/src/api-keys/api-keys.test.ts` exit 0 · mac - · 66454e927d09a1618740cd0872fb2c70eef2f761
 - [ ] `GET /v1/openapi.json` содержит `/deals/count`, описание `status` говорит об умолчании для ключа.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/api-key.test.ts apps/api/src/deals/filter-id.test.ts` exit 0 · mac - · 66454e927d09a1618740cd0872fb2c70eef2f761
 - [ ] `pnpm verify` зелёный.
 
 Проверка: линза безопасности (`security`) — новый маршрут ключа не расширяет охват.
