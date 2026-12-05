@@ -448,9 +448,8 @@ describe('список сделок', () => {
     const href = new URL(link.getAttribute('href') ?? '', 'http://x')
     expect(href.pathname).toBe('/p/alpi/deals')
     expect(href.searchParams.get('pipeline')).toBe(LIST_PIPELINE)
-    expect(JSON.parse(href.searchParams.get('filter') ?? '""')).toEqual(
-      JSON.stringify({ and: [status] }),
-    )
+    // Условия — JSON без кавычек вокруг (тикет crm-filters/38): `filter={…}`, не `filter="{…}"`.
+    expect(JSON.parse(href.searchParams.get('filter') ?? '""')).toEqual({ and: [status] })
   })
 
   it('без параметров адреса список открывается с последним фильтром (тикет crm-filters/12)', async () => {

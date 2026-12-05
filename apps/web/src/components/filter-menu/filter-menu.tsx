@@ -36,6 +36,8 @@ export interface FilterMenuProps {
    * у экрана: у сделок `GET /v1/deals/owners`, у задач — владельцы задач (тикет 18).
    */
   owners?: OwnerDirectory
+  /** Id вошедшего пользователя: звёздочка у «Я» — его «Обране» человека, во «Обране» он — «Я». */
+  userId: string
   /** «+ Новий фільтр»: экран открывает редактор условий. */
   onCreate: () => void
   /** Карандаш (или просмотр у фильтра, который менять нельзя): экран открывает редактор. */
@@ -57,6 +59,12 @@ interface Row {
 const matches = (name: string, query: string) =>
   name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())
 
+// Люди и команды — по украинскому алфавиту (тикет crm-filters/38): сервер сортирует по кодам
+// символов, и «Ірина» оказывалась перед «Адміністратор».
+const collator = new Intl.Collator('uk')
+const byName = (list: readonly FavoriteTarget[]) =>
+  [...list].sort((a, b) => collator.compare(a.name, b.name))
+
 /** Фокус внутри списка: пункты строки, строки списка. */
 function menuItems(row: Element): HTMLElement[] {
   return Array.from(row.querySelectorAll<HTMLElement>('[role^="menuitem"]'))
@@ -69,6 +77,7 @@ export function FilterMenu({
   selection,
   onSelect,
   owners,
+  userId,
   onCreate,
   onEdit,
 }: FilterMenuProps) {
@@ -135,6 +144,8 @@ export function FilterMenu({
   const favoriteUsers = new Set((favorites.data?.users ?? []).map((u) => u.id))
   const favoriteTeams = new Set((favorites.data?.teams ?? []).map((u) => u.id))
   const filterList = filters.data ?? []
+  const people = byName(owners?.users ?? [])
+  const teams = byName(owners?.teams ?? [])
 
   function selectionName(): string {
     switch (selection.kind) {
@@ -246,8 +257,17 @@ export function FilterMenu({
     actions: [starAction({ kind: 'user', id: user.id }, user.name, favoriteUsers.has(user.id))],
   })
 
-  // «Усі» и «Я» — не люди и не команды: в «Обране» их не отметить (у API «Обране» —
-  // только фильтр, человек и команда).
+  // «Я» — «Обране» человека с id самого пользователя (тикет crm-filters/38); выбор — «Я».
+  const meRow: Row = {
+    key: 'me',
+    name: t('menu.me'),
+    selection: { kind: 'owner', userId: 'me' },
+    checked: selection.kind === 'owner' && selection.userId === 'me',
+    actions: [starAction({ kind: 'user', id: userId }, t('menu.me'), favoriteUsers.has(userId))],
+  }
+
+  // «Усі» — ни человек, ни команда: в «Обране» не отметить (у API «Обране» — только фильтр,
+  // человек и команда; звёздочка у «Усі» — вопрос владельцу в тикете crm-filters/38).
   const fixedRows: Row[] = [
     {
       key: 'all',
@@ -256,13 +276,14 @@ export function FilterMenu({
       checked: selection.kind === 'all',
       actions: [],
     },
-    {
-      key: 'me',
-      name: t('menu.me'),
-      selection: { kind: 'owner', userId: 'me' },
-      checked: selection.kind === 'owner' && selection.userId === 'me',
-      actions: [],
-    },
+    meRow,
+  ]
+  // Во «Обране» сам пользователь — строка «Я» первой среди людей, остальные — по алфавиту.
+  const favoriteUserRows = [
+    ...(favoriteUsers.has(userId) ? [meRow] : []),
+    ...byName(favorites.data?.users ?? [])
+      .filter((user) => user.id !== userId)
+      .map(userRow),
   ]
 
   const sections: Record<TabId, { title?: string; rows: Row[] }[]> = {
@@ -270,16 +291,16 @@ export function FilterMenu({
       {
         rows: [
           ...(favorites.data?.filters ?? []).map(filterRow),
-          ...(favorites.data?.teams ?? []).map(teamRow),
-          ...(favorites.data?.users ?? []).map(userRow),
+          ...byName(favorites.data?.teams ?? []).map(teamRow),
+          ...favoriteUserRows,
         ],
       },
     ],
     owners: owners
       ? [
           { rows: fixedRows },
-          { title: t('menu.teams'), rows: owners.teams.map(teamRow) },
-          { title: t('menu.people'), rows: owners.users.map(userRow) },
+          { title: t('menu.teams'), rows: teams.map(teamRow) },
+          { title: t('menu.people'), rows: people.map(userRow) },
         ]
       : [],
     filters: [{ rows: filterList.map(filterRow) }],
@@ -294,11 +315,11 @@ export function FilterMenu({
             { title: t('menu.owners'), rows: fixedRows.filter((row) => found(row.name)) },
             {
               title: t('menu.teams'),
-              rows: owners.teams.filter((team) => found(team.name)).map(teamRow),
+              rows: teams.filter((team) => found(team.name)).map(teamRow),
             },
             {
               title: t('menu.people'),
-              rows: owners.users.filter((user) => found(user.name)).map(userRow),
+              rows: people.filter((user) => found(user.name)).map(userRow),
             },
           ]
         : []),

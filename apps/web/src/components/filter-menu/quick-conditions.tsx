@@ -12,6 +12,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '../../ui/button.tsx'
+import { useAutoHide } from '../../ui/feedback.tsx'
 import {
   type ConditionDraft,
   ConditionRow,
@@ -76,6 +77,7 @@ export function QuickConditions({
   )
   const [saving, setSaving] = useState(false)
   const [savedName, setSavedName] = useState<string | null>(null)
+  useAutoHide(savedName, setSavedName)
 
   /** Заполненные условия черновиков — в том виде, в каком их примет сервер. */
   function complete(list: readonly Draft[]): FilterCondition[] {

@@ -194,6 +194,16 @@ describe('экран воронок', () => {
     await waitFor(() => expect(api.pipelines[0]?.stages[0]?.rottingDays).toBeNull())
   })
 
+  it('поле «Неактивна (днів)» каждого этапа находится по роли и имени, и выключенное (crm-filters/38)', async () => {
+    // Приёмка видела в дереве доступности безымянное поле; имя даёт `<label>` вокруг поля.
+    await renderAt('/settings/pipelines')
+    for (const name of ['Новий лід', 'Передано в роботу', 'Був на вебінарі']) {
+      const form = await screen.findByRole('form', { name: `Неактивність етапу «${name}»` })
+      const days = within(form).getByRole('spinbutton', { name: 'Неактивна (днів)' })
+      expect((days as HTMLInputElement).disabled).toBe(true)
+    }
+  })
+
   it('без права «сделки: смотреть» — сообщение; русский язык', async () => {
     await renderAt('/settings/pipelines', { language: 'ru', api: fakePipelinesApi({ deny: true }) })
     expect(await screen.findByText('Нет права «Сделки: смотреть» в этом проекте.')).toBeTruthy()

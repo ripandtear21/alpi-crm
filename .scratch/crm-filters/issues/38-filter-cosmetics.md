@@ -1,7 +1,7 @@
 # Косметика фильтров из приёмки: звёздочка у «Я», люди по алфавиту, исчезающее «Фільтр … збережено.», адрес без кавычек, имя поля «Неактивна (днів)»
 
 Type: task
-Status: open
+Status: claimed 2026-12-05T18:19Z
 Branch: crm-filters/38
 Risk: —
 Blocked by: None — can start immediately
@@ -26,13 +26,26 @@ Source: owner-check fail 2026-12-05 of crm-filters 11, item 6 — 30-rework-11-i
 - `apps/web/src/router.tsx` и тест маршрутов (`apps/web/src/router.test.tsx` или рядом)
 - `apps/web/src/routes/settings/pipelines-page.tsx` и его тест
 - `apps/web/src/locales/uk/filters.json`, `apps/web/src/locales/ru/filters.json` — подпись «Я» в «Обране», если нужна
+- `apps/web/src/ui/feedback.test.tsx`, `apps/web/src/routes/deals/list/list-menu.test.tsx` — тесты автоскрытия (на экране списка)
+- `apps/web/src/routes/deals/list/lists.test.tsx` — ссылка «Канбан»: `filter={…}` без JSON-кавычек
+- `.scratch/crm-filters/stories/38-filter-cosmetics.md` — Code story PR
 
 ## Done when
 
 - [ ] Тест меню: у «Я» есть звёздочка; нажатие — «Я» во «Обране»; люди во «Власники» идут по украинскому алфавиту («Адміністратор» перед «Ірина», «Ірина» после «Ігор»).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/filter-menu/filter-menu.test.tsx` exit 0 · mac - · 587173ec27be2893c8aa44067883a64ba97b785d
 - [ ] Тест: «Фільтр «…» збережено.» исчезает через 5 секунд (фейковые таймеры) и при выборе другого фильтра; сообщение об ошибке остаётся.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/ui/feedback.test.tsx apps/web/src/routes/deals/list/list-menu.test.tsx` exit 0 · mac - · 587173ec27be2893c8aa44067883a64ba97b785d
 - [ ] Тест роутера: выбор быстрого условия и «Показати закриті угоди» дают адрес `q=[…]` и `closed=1` без JSON-кавычек; старый адрес с `closed="1"` и `q="[…]"` открывает тот же выбор.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/router.test.tsx` exit 0 · mac - · 587173ec27be2893c8aa44067883a64ba97b785d
 - [ ] Тест: поле «Неактивна (днів)» находится по роли и имени.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/settings/pipelines-page.test.tsx` exit 0 · mac - · 587173ec27be2893c8aa44067883a64ba97b785d
 - [ ] `pnpm verify` зелёный.
 
 ## Результат
+
+1. «Я» во «Власники» получила звёздочку: это «Обране» человека с id вошедшего пользователя (`PUT/DELETE /v1/filter-favorites/users/:userId`). Меню получает id новым свойством `userId` от экрана (список, канбан, задачи). Во «Обране» эта запись подписана «Я», стоит первой среди людей и выбирает «Я». У «Усі» звёздочки нет — ждёт ответа владельца на вопрос выше; `spec.md` не менялся.
+2. Люди и команды сортирует само меню через `Intl.Collator('uk')` — во «Власники», «Обране» и поиске; кириллица идёт перед латиницей. Фильтры остаются в порядке API. Сервер не тронут.
+3. Новый хук `useAutoHide` в `apps/web/src/ui/feedback.tsx`: сообщение скрывается через 5 секунд (`NOTICE_HIDE_MS`). На трёх экранах автоскрытие помечено только у «Фільтр «…» збережено.» и «Фільтр видалено.» (поле `autoHide`). Остальные статусы (например «умова недоступна») и ошибки (`alert`) остаются. При выборе пункта меню сообщение и раньше сбрасывалось — теперь это закреплено тестом. Скрытый статус строки быстрых условий тоже исчезает через 5 секунд.
+4. У роутера свои `parseSearch` / `stringifySearch` (`apps/web/src/router.tsx`). Строки пишутся как есть, объекты — JSON. Из адреса значения читаются строками. Старое значение в JSON-кавычках (`closed="1"`, `q="[…]"`) читается без них. Ссылка «Канбан» из списка теперь пишет `filter={…}` без кавычек.
+5. Дефект в коде не подтвердился. Поле находится по роли `spinbutton` и имени «Неактивна (днів)» в форме каждого этапа, в том числе выключенное: имя даёт `<label>` вокруг поля. Пункт закрыт тестом, код поля не менялся.

@@ -33,7 +33,7 @@ import { Button } from '../../../ui/button.tsx'
 import { Checkbox } from '../../../ui/checkbox.tsx'
 import { cx } from '../../../ui/cx.ts'
 import { Dialog } from '../../../ui/dialog.tsx'
-import { Notice, Skeleton } from '../../../ui/feedback.tsx'
+import { Notice, Skeleton, useAutoHide } from '../../../ui/feedback.tsx'
 import { Select } from '../../../ui/field.tsx'
 import {
   customColumn,
@@ -223,7 +223,12 @@ export function ListView<E extends FilterEntity>({
   const [columnsOpen, setColumnsOpen] = useState(false)
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [allByFilter, setAllByFilter] = useState(false)
-  const [notice, setNotice] = useState<{ kind: 'status' | 'alert'; text: string } | null>(null)
+  const [notice, setNotice] = useState<{
+    kind: 'status' | 'alert'
+    text: string
+    autoHide?: true
+  } | null>(null)
+  useAutoHide(notice?.autoHide ? notice : null, setNotice)
 
   const listKey = projectQueryKey(projectId, 'lists', entity)
   const access = useQuery({
@@ -424,7 +429,7 @@ export function ListView<E extends FilterEntity>({
     // Условия фильтра могли измениться: выдача с тем же filter_id перечитывается.
     void queryClient.invalidateQueries({ queryKey: listKey })
     setEditor(null)
-    setNotice({ kind: 'status', text: t('menu.saved', { name: result.name }) })
+    setNotice({ kind: 'status', text: t('menu.saved', { name: result.name }), autoHide: true })
     changeMenu({ ...menu, selection: { kind: 'filter', id: result.id }, tree: EMPTY_FILTER })
   }
 
@@ -432,7 +437,7 @@ export function ListView<E extends FilterEntity>({
     await api.menu.deleteFilter(projectId, filter.id)
     await refreshFilters()
     setEditor(null)
-    setNotice({ kind: 'status', text: t('menu.deleted') })
+    setNotice({ kind: 'status', text: t('menu.deleted'), autoHide: true })
     if (chosenId === filter.id) changeMenu({ ...menu, selection: ALL_SELECTION })
   }
 
@@ -497,6 +502,7 @@ export function ListView<E extends FilterEntity>({
           selection={menu.selection}
           onSelect={select}
           {...(owners ? { owners } : {})}
+          userId={userId}
           onCreate={() => setEditor({ saved: null, value: EMPTY_FILTER })}
           onEdit={(filter) => setEditor({ saved: filter, value: filter.conditions })}
         />
