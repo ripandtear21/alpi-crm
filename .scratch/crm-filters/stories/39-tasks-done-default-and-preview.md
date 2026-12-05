@@ -89,3 +89,18 @@ Code: `apps/api/src/acceptance/crm-tasks.acceptance.test.ts:221-221` · key line
 2. Что покажет предпросмотр фильтра «Задача виконана = Так» при снятой галочке и почему?
    - Ответ: выполненные задачи: условие по `done` в дереве редактора даёт `doneByFilter`, и уходит `done=all` — выдачу решает фильтр.
    - Строки: `apps/web/src/routes/tasks/tasks-page.tsx:422-424`
+
+## 8. Что нашёл review и что осталось
+
+> VERIFIED
+> Noted: [low, вне диффа] apps/web/src/routes/tasks/tasks-page.tsx:420 — предпросмотр фильтра задач не учитывает быстрые фильтры списка («Власники», период): при «Власники: Я» число предпросмотра может расходиться со списком; тест сверяет только «Власники: Усі». [info] внешние клиенты ключа API, полагавшиеся на умолчание «только открытые», теперь получают и выполненные — решение владельца 2026-12-05.
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 63627
+>
+> Не проверено: мутант list.ts:209 повторно (проверены два мутанта предпросмотра); e2e локально.
+
+Code: `apps/web/src/routes/tasks/tasks-page.tsx:420-420` · key lines: 420
+
+```tsx
+    const found = await api.list(projectId, {
+```

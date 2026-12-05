@@ -1,7 +1,8 @@
 # Проигрыш: комментарий и причина свободным вводом — модель и API
 
 Type: task
-Status: claimed 2026-12-05T18:54Z
+Status: done 2026-12-05T23:15Z
+PR: #215
 Branch: crm-pipedrive-look/23
 Risk: high
 Blocked by: —
@@ -33,12 +34,16 @@ Source: решение владельца 2026-12-04 (пункт 2 — «окн�
 
 - [ ] Тест API: проиграть с причиной из справочника и комментарием; со свободной причиной; оба сразу и ни одного — 422; открыть заново — поля пусты.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/deals.test.ts` exit 0 · mac - · 1896600abbb5e48a3893e27ade4c4cb42c2c6531
+  - evidence: review pass · PR #215 · - - · 88df41e266287ff492aa3179551658ec5fb77222
 - [ ] Тест журнала: причина и комментарий в истории сделки.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/deals.test.ts` exit 0 · mac - · 1896600abbb5e48a3893e27ade4c4cb42c2c6531
+  - evidence: review pass · PR #215 · - - · 88df41e266287ff492aa3179551658ec5fb77222
 - [ ] Тест: ключ API с правом проигрывает со свободной причиной; без права — 403.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/api-key.test.ts` exit 0 · mac - · 1896600abbb5e48a3893e27ade4c4cb42c2c6531
+  - evidence: review pass · PR #215 · - - · 88df41e266287ff492aa3179551658ec5fb77222
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
   - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47570257696 · ci - · b3f17af
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47577836809 · ci - · 88df41e266287ff492aa3179551658ec5fb77222
 
 ## Результат
 

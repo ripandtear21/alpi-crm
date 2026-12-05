@@ -1,7 +1,8 @@
 # Видимость фильтра проекта меняет только администратор
 
 Type: task
-Status: claimed 2026-12-05T20:07Z
+Status: done 2026-12-05T23:15Z
+PR: #216
 Branch: crm-filters/41
 Risk: —
 Blocked by: None — can start immediately
@@ -23,9 +24,12 @@ Source: решение владельца 2026-12-05 (вопрос 1: «тимл
 
 - [ ] Тест API: неадминистратор с «общими фильтрами» и охватом «все» — `403` на создание фильтра `project` и на смену видимости на `project` и с `project`; администратор — `200`; тимлид меняет условия фильтра проекта — `200`.
   - evidence: test-run pass · `pnpm vitest run --testTimeout=60000 --hookTimeout=400000 apps/api/src/saved-filters/filters.test.ts apps/api/src/saved-filters/starter.test.ts apps/api/src/saved-filters/favorites.test.ts apps/api/src/saved-filters/api-key.test.ts apps/api/src/saved-filters/columns.test.ts` exit 0 (filters.test.ts «видимость проекта ставит и снимает только администратор») · mac - · 425648e19d9e1416e4d4dd365b038701fd81afbd
+  - evidence: review pass · PR #216 · - - · 99f988d5f28fce4d1a8d624094385af566afec63
 - [ ] Тест меню: «Увесь проєкт» в выборе видимости только у администратора.
   - evidence: test-run pass · `pnpm vitest run --testTimeout=60000 apps/web/src/components/filter-menu/selection.test.ts apps/web/src/components/filter-menu/save-filter-form.test.tsx apps/web/src/routes/deals/list/list-menu.test.tsx apps/web/src/routes/deals/list/lists.test.tsx` exit 0 · mac - · 425648e19d9e1416e4d4dd365b038701fd81afbd
+  - evidence: review pass · PR #216 · - - · 99f988d5f28fce4d1a8d624094385af566afec63
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47576469184 · ci - · 99f988d5f28fce4d1a8d624094385af566afec63
 
 ## Результат
 

@@ -146,3 +146,26 @@ Code: `apps/web/src/components/filter-menu/save-filter-form.tsx:50-55` · key li
 3. Почему ключ API с ролью «Керівник» по-прежнему создаёт фильтр проекта, а человек с той же ролью — нет?
    - Ответ: для ключа `setsProjectVisibility` берёт прежнее правило `sharesWithProject`, а для пользователя требует `isAdmin`.
    - Строки: `apps/api/src/saved-filters/store.ts:191-193`
+
+## 9. Что нашёл review и что осталось
+
+> VERIFIED
+> Noted: [low, долг] apps/api/src/saved-filters/openapi.ts:214,230 — описания POST/PATCH /v1/filters не говорят, что видимость `project` у пользователя меняет только администратор (руководитель по документации получит 403). [low, долг] packages/shared/src/permissions.ts:52-53,259-261 — комментарии про shared_filters устарели. [low] apps/web/src/.../selection.ts:102-111 — «администратор» = роль со всеми правами (shortcut:); роль, которой вручную включили все права, увидит «Увесь проєкт» и получит 403 от сервера.
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 135728
+>
+> Скриншоты (светлая и тёмная темы, тимлид и администратор): /tmp/cpl-wave/verify-f41/screens/.
+> Не проверено: тесты API вне saved-filters локально (по правилу лёгких прогонов, CI зелёный).
+
+Code: `apps/api/src/saved-filters/openapi.ts:214-214` · key lines: 214
+
+```ts
+    'personal — каждый, кто видит список; team и project — с правом «общие фильтры» (project — ещё и с охватом сделок «все»). Ключ сохраняет personal (только для себя) и project; team — 422 NO_TEAM. Значение «я» в условиях ключа — 400. Условие или столбец по полю, которого роль не видит, — 422 CUSTOM_FIELD_UNKNOWN. `columns` — столбцы списка, которые выбор фильтра ставит в списке (прав не добавляет).',
+```
+
+Code: `packages/shared/src/permissions.ts:52-53` · key lines: 52
+
+```ts
+
+/**
+```
