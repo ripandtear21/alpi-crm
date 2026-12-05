@@ -69,44 +69,87 @@ Code: `apps/web/src/format/format.ts:184-194` · key lines: 185, 186, 188, 189
 - Требование: [Done when](../issues/04-format-module-language.md#done-when), п. 1
 - Риски и пробелы test-ов: браузеры со старой ICU могут отличаться в других пробелах; тесты идут на ICU Node. Мутант `hour12` → `h11` красный.
 
-## 4. Поставщик: настройки с сервера, язык сервера главнее браузера, выбор не откатывается
+## 4. Поставщик: выбор в окне главнее ответа сервера, язык сервера главнее браузера
 
-Code: `apps/web/src/format/format-provider.tsx:59-84` · key lines: 65, 67, 75, 77, 80
+Code: `apps/web/src/format/format-provider.tsx:115-145` · key lines: 120, 121, 126, 132, 137, 141
 ```tsx
-  // Язык сервера главнее сохранённого в браузере. Только когда сервер ответил другим языком, чем
-  // в прошлый раз: выбор в переключателе до ответа на PUT не откатывается к прежнему языку
-  // сервера (эффект перезапускается и после смены языка — сравниваем с прошлым ответом).
-  const serverLanguage = data?.language
-  const appliedLanguage = useRef<string | undefined>(undefined)
+  // Выбор в этом окне — за пользователем: другой пользователь в той же вкладке его не получит.
+  const [choice, setChoice] = useState<{ userId: string; chosen: Partial<UserPreferences> }>({
+    userId,
+    chosen: {},
+  })
+  const chosen = choice.userId === userId ? choice.chosen : undefined
+  const preferences = useMemo(() => ({ ...data, ...chosen }), [data, chosen])
+
+  // Язык сервера главнее сохранённого в браузере; выбор в этом окне главнее ответа сервера.
+  const language = preferences.language
   useEffect(() => {
-    if (!serverLanguage || appliedLanguage.current === serverLanguage) return
-    appliedLanguage.current = serverLanguage
-    applyServerLanguage(i18n, serverLanguage)
-  }, [i18n, serverLanguage])
+    if (language) applyServerLanguage(i18n, language)
+  }, [i18n, language])
 
   const save = useCallback(
     (change: UserPreferencesUpdate) => {
       if (!api) return
-      // Ответ GET, который ещё в пути, не вернёт прежний язык поверх выбора: его отменяем,
-      // настройки придут ответом на PUT.
-      void queryClient.cancelQueries({ queryKey })
+      setChoice((previous) => ({
+        userId,
+        chosen: withChange(previous.userId === userId ? previous.chosen : {}, change),
+      }))
       api.update(change, projectId).then(
-        (saved) => queryClient.setQueryData(queryKey, saved),
-        // shortcut: отказ PUT не показывается — выбор действует до перезагрузки, потом снова
-        // настройки сервера; показать ошибку, когда настройки переедут в профиль (тикет 06).
+        (saved) => storeSaved(queryClient, userId, queryKey, change, saved),
+        // shortcut: отказ PUT не показывается — выбор действует в этом окне до перезагрузки,
+        // потом снова настройки сервера; показать ошибку, когда настройки переедут в профиль
+        // (тикет 06).
         () => undefined,
       )
     },
-    [api, projectId, queryClient, queryKey],
+    [api, userId, projectId, queryClient, queryKey],
   )
 ```
-- Что делает: язык из ответа `GET /api/me/preferences` ставится в i18n только при новом ответе с другим языком. Переключатель отменяет GET, который ещё в пути, и шлёт `PUT`; ответ `PUT` становится настройками в кеше. Пока ответа нет, `useFormat()` даёт `dmy` и `24h`, а язык — из `localStorage`.
-- Почему здесь: тикет, п. 2 и 3 — «`localStorage` — только до ответа сервера», «пока настройки грузятся — значения по умолчанию, без мигания».
-- Без него: без `cancelQueries` задержанный ответ GET со старым языком возвращал бы прежний язык поверх выбора; без сравнения с прошлым ответом эффект откатывал бы выбор сразу (он перезапускается и после смены языка).
+- Что делает: язык и формат — это ответ `GET /api/me/preferences`, а поверх него выбор, сделанный в этом окне (`save`). Язык из этого набора ставится в i18n и записывается в `localStorage`. Пока ответа нет, `useFormat()` даёт `dmy` и `24h`, а язык — из `localStorage`. Выбор привязан к id пользователя: другой пользователь в той же вкладке его не получит.
+- Почему здесь: тикет, п. 2 и 3 — «`localStorage` — только до ответа сервера», «пока настройки грузятся — значения по умолчанию, без мигания». Выбор поверх ответа сервера добавлен в раунде 1: проверяющий нашёл откат языка старым ответом другого проекта из кэша.
+- Без него: ответ GET, разминувшийся с PUT, или старый ответ другого проекта в кэше возвращал бы прежний язык поверх выбора; при отказе PUT язык откатывался бы сразу.
 - Требование: [Done when](../issues/04-format-module-language.md#done-when), п. 3, 4
-- Риски и пробелы test-ов: отказ `PUT` не показывается (комментарий `shortcut:`, до тикета 06). Мутанты без `applyServerLanguage`, без сравнения с прошлым ответом, без `cancelQueries` и с форматом без настроек красные в `format-provider.test.tsx`.
+- Риски и пробелы test-ов: отказ `PUT` не показывается (комментарий `shortcut:`, до тикета 06). Два быстрых PUT подряд могут вернуться не по порядку: окно покажет последний выбор, а в кэше может остаться предпоследний. Теста на это нет. Мутанты «без выбора поверх ответа» и «выбор без привязки к пользователю» красные в `format-provider.test.tsx`.
 
-## 5. Переключатель языка пишет настройки
+## 5. Ответ PUT — в кэш всех проектов пользователя
+
+Code: `apps/web/src/format/format-provider.tsx:62-88` · key lines: 71, 72, 75, 80, 82, 83
+```tsx
+async function storeSaved(
+  queryClient: QueryClient,
+  userId: string,
+  current: QueryKey,
+  change: UserPreferencesUpdate,
+  saved: UserPreferences,
+): Promise<void> {
+  // GET, который разминулся с PUT (любого проекта), мог прочитать настройки до записи: его ответ
+  // отбрасываем. Отменённый запрос без данных спросит сервер снова, когда проект откроют.
+  await queryClient.cancelQueries({ queryKey: ['preferences', userId] })
+  queryClient.setQueryData(current, saved)
+  const others = (key: QueryKey) => JSON.stringify(key) !== JSON.stringify(current)
+  const changed: Partial<UserPreferences> = {}
+  if (change.language) changed.language = saved.language
+  if (change.dateFormat) changed.dateFormat = saved.dateFormat
+  if (change.timeFormat) changed.timeFormat = saved.timeFormat
+  queryClient.setQueriesData<UserPreferences>(
+    { queryKey: ['preferences', userId], predicate: (query) => others(query.queryKey) },
+    (old) => old && { ...old, ...changed },
+  )
+  if (change.language === null) {
+    queryClient.removeQueries({
+      queryKey: ['preferences', userId],
+      predicate: (query) => others(query.queryKey),
+    })
+  }
+}
+```
+- Что делает: GET любого проекта, который ещё в пути, отменяется: он мог прочитать настройки до записи. Текущему проекту в кэш идёт весь ответ PUT. Другим проектам — только переданные поля: язык по умолчанию у каждого проекта свой. Снятый выбор языка (`null`) удаляет кэш других проектов.
+- Почему здесь: кэш с `staleTime: Infinity` разделён по проектам (язык проекта — тикет 03). Находка проверяющего в раунде 1: после PUT обновлялся только ключ текущего проекта.
+- Без него: после выхода и повторного входа в той же вкладке проект Y показал бы старый язык из кэша без нового запроса.
+- Требование: [Done when](../issues/04-format-module-language.md#done-when), п. 3
+- Риски и пробелы test-ов: снятие выбора (`null`) клиент пока не отправляет; ветка проверена тестом через `useSavePreferences`. Мутанты без отмены GET, без записи в другие проекты, с переносом языка проекта X в Y и без сброса кэша при `null` красные.
+
+## 6. Переключатель языка пишет настройки
 
 Code: `apps/web/src/layout/language-switcher.tsx:23-26` · key lines: 24, 25
 ```tsx
@@ -121,7 +164,7 @@ Code: `apps/web/src/layout/language-switcher.tsx:23-26` · key lines: 24, 25
 - Требование: [Что сделать](../issues/04-format-module-language.md#что-сделать), п. 3
 - Риски и пробелы test-ов: мутант без `savePreferences` красный.
 
-## 6. Каркас: поставщик с проектом из адреса
+## 7. Каркас: поставщик с проектом из адреса
 
 Code: `apps/web/src/router.tsx:217-224` · key lines: 219, 224
 ```tsx
@@ -140,25 +183,25 @@ Code: `apps/web/src/router.tsx:217-224` · key lines: 219, 224
 - Требование: [Что сделать](../issues/04-format-module-language.md#что-сделать), п. 2
 - Риски и пробелы test-ов: адрес без проекта (`/`) спрашивает настройки без проекта, затем с проектом после перехода; у пользователя без своего языка в русском проекте язык на мгновение может быть украинским. Тест `router.test.tsx` проверяет только GET с проектом и русскую шапку.
 
-## 7. Что сознательно не меняли
+## 8. Что сознательно не меняли
 
 - Вызовы `Intl` в экранах — тикеты 05, 39, 40; соответствие «вызов → функция» — в «Результате» тикета.
 - `formatMoney` из `deal-card.tsx` остался и вызывает модуль (тикет, п. 4); `formatMoney` из `deal-products.tsx` — тикет 05.
 - Переключатели языка и формата в профиле — тикет 06.
 
-## 8. Как проверено
+## 9. Как проверено
 
-- `pnpm vitest run apps/web/src/format apps/web/src/router.test.tsx` — exit 0, 92 теста.
-- `gate fast` — exit 0, `[gate] green (fast)`. Десять мутантов правил тикета красные.
+- `pnpm vitest run --no-file-parallelism apps/web/src/format apps/web/src/router.test.tsx apps/web/src/layout apps/web/src/i18n` — exit 0, 149 тестов (раунд 1).
+- `gate fast` — exit 0, `[gate] green (fast)`. Десять мутантов первого раунда и восемь мутантов раунда 1 красные.
 
 ## Проверить себя
 
 1. Почему срок сделки `2026-12-04` не сдвигается на 3 декабря у пользователя в Нью-Йорке, а момент `2026-12-04T22:30:00Z` у пользователя в Киеве показывается 5 декабря?
    - Ответ: строка `YYYY-MM-DD` — календарный день, она форматируется в UTC; момент времени — в поясе настроек или браузера.
    - Строки: `apps/web/src/format/format.ts:137-145`
-2. Пользователь нажал «RU» до того, как пришёл ответ GET с языком `uk`. Что не даёт ответу вернуть украинский?
-   - Ответ: переключатель отменяет GET в пути (`cancelQueries`), настройки приходят ответом `PUT`; язык ставится только при новом ответе с другим языком.
-   - Строки: `apps/web/src/format/format-provider.tsx:64-77`
+2. Пользователь выбрал «RU» в проекте X; кэш проекта Y хранит старый ответ с `uk`. Почему при переходе в Y язык остаётся русским и сейчас, и после повторного входа в каркас?
+   - Ответ: сейчас — выбор в окне лежит поверх ответа сервера; после повторного входа — ответ PUT записан и в кэш Y (только переданное поле `language`).
+   - Строки: `apps/web/src/format/format-provider.tsx:74-81`
 3. Почему при `12h` украинский интерфейс показывает «PM», а не «пп»?
    - Ответ: при `12h` время пишется по `en-US`, как в примере спецификации `3:13 PM`.
    - Строки: `apps/web/src/format/format.ts:186`
