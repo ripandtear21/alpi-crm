@@ -1,0 +1,187 @@
+import { render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { useState } from 'react'
+import { I18nextProvider } from 'react-i18next'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createI18n } from '../../i18n/index.ts'
+import { axeViolations } from '../filter-menu/axe.ts'
+import { type ChipType, TaskTypeChips } from './task-type-chips.tsx'
+
+// Чипы типов задач (тикет crm-pipedrive-look/35): «Усі», чипы-значки с мультивыбором, лишние
+// типы — в «▾» со списком и флажками, клавиатура и axe. Ширину в happy-dom не посчитать:
+// ширину ряда тесты задают подменой clientWidth.
+
+const TYPES: ChipType[] = [
+  { id: 'call', name: 'Дзвінок', icon: 'call' },
+  { id: 'meeting', name: 'Зустріч', icon: 'meeting' },
+  { id: 'email', name: 'Лист', icon: 'email' },
+  { id: 'lunch', name: 'Обід', icon: 'lunch' },
+]
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
+/** Ширина ряда чипов, px; остальные элементы — нулевой ширины, как в happy-dom. */
+function rowWidth(width: number) {
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    return this.classList.contains('task-type-chips') ? width : 0
+  })
+}
+
+/** Ряд с выбором в состоянии, как на экране; каждое onChange — в `changes`. */
+function Harness({ initial, changes }: { initial: string[]; changes: string[][] }) {
+  const [value, setValue] = useState(initial)
+  return (
+    <TaskTypeChips
+      types={TYPES}
+      value={value}
+      onChange={(next) => {
+        changes.push(next)
+        setValue(next)
+      }}
+    />
+  )
+}
+
+function setup(initial: string[] = []) {
+  const changes: string[][] = []
+  const view = render(
+    <I18nextProvider i18n={createI18n('uk')}>
+      <Harness initial={initial} changes={changes} />
+    </I18nextProvider>,
+  )
+  return { changes, user: userEvent.setup(), container: view.container }
+}
+
+const group = () => screen.getByRole('group', { name: 'Типи задач' })
+const chip = (name: string) => within(group()).getByRole('button', { name })
+const pressed = (element: HTMLElement) => element.getAttribute('aria-pressed')
+
+describe('чипы типов задач', () => {
+  it('два типа — оба выбраны; «Усі» снимает выбор', async () => {
+    const { changes, user } = setup()
+    expect(pressed(chip('Усі'))).toBe('true')
+    expect(pressed(chip('Дзвінок'))).toBe('false')
+
+    await user.click(chip('Дзвінок'))
+    await user.click(chip('Зустріч'))
+    expect(changes.at(-1)).toEqual(['call', 'meeting'])
+    expect(pressed(chip('Дзвінок'))).toBe('true')
+    expect(pressed(chip('Зустріч'))).toBe('true')
+    expect(pressed(chip('Усі'))).toBe('false')
+
+    // Повторное нажатие снимает один тип.
+    await user.click(chip('Дзвінок'))
+    expect(changes.at(-1)).toEqual(['meeting'])
+
+    await user.click(chip('Усі'))
+    expect(changes.at(-1)).toEqual([])
+    expect(pressed(chip('Усі'))).toBe('true')
+    expect(pressed(chip('Зустріч'))).toBe('false')
+  })
+
+  it('подсказка и доступное имя чипа — название типа, значок внутри', () => {
+    setup()
+    const call = chip('Дзвінок')
+    expect(call.getAttribute('title')).toBe('Дзвінок')
+    expect(call.querySelector('svg[data-icon="call"]')).not.toBeNull()
+  })
+
+  it('без ширины (ряд ещё не размечен) — все типы чипами, без «▾»', () => {
+    setup()
+    for (const type of TYPES) expect(chip(type.name)).toBeTruthy()
+    expect(within(group()).queryByRole('button', { name: /^Інші типи/ })).toBeNull()
+  })
+
+  it('все влезают — все чипами, без «▾»', () => {
+    rowWidth(1000)
+    setup()
+    for (const type of TYPES) expect(chip(type.name)).toBeTruthy()
+    expect(within(group()).queryByRole('button', { name: /^Інші типи/ })).toBeNull()
+  })
+
+  it('лишние типы — в «▾» со списком и флажками; выбор там складывается с чипами', async () => {
+    // 120 px: «Усі» (0 в happy-dom) + зазор, два чипа по 32 px с зазорами и «▾» 32 px.
+    rowWidth(120)
+    const { changes, user } = setup()
+    expect(chip('Дзвінок')).toBeTruthy()
+    expect(chip('Зустріч')).toBeTruthy()
+    expect(within(group()).queryByRole('button', { name: 'Лист' })).toBeNull()
+
+    await user.click(chip('Дзвінок'))
+    const more = chip('Інші типи')
+    expect(more.getAttribute('aria-expanded')).toBe('false')
+    await user.click(more)
+    expect(more.getAttribute('aria-expanded')).toBe('true')
+    const list = screen.getByRole('group', { name: 'Інші типи' })
+    expect(
+      within(list)
+        .getAllByRole('checkbox')
+        .map((box) => box.closest('label')?.textContent),
+    ).toEqual(['Лист', 'Обід'])
+
+    await user.click(within(list).getByRole('checkbox', { name: 'Обід' }))
+    expect(changes.at(-1)).toEqual(['call', 'lunch'])
+    // Список закрывается выбором, как остальные списки экрана (тикет crm-tasks/15); на «▾» —
+    // сколько выбрано в нём.
+    expect(screen.queryByRole('group', { name: 'Інші типи' })).toBeNull()
+    expect(chip('Інші типи, вибрано: 1')).toBeTruthy()
+
+    await user.click(chip('Інші типи, вибрано: 1'))
+    expect(
+      within(screen.getByRole('group', { name: 'Інші типи' })).getByRole('checkbox', {
+        name: 'Обід',
+      }),
+    ).toHaveProperty('checked', true)
+
+    // Щелчок вне списка закрывает его.
+    await user.click(document.body)
+    expect(screen.queryByRole('group', { name: 'Інші типи' })).toBeNull()
+  }, 15_000)
+
+  it('клавиатура: Tab по чипам, пробел и Enter выбирают; «▾» — Enter, Escape возвращает фокус', async () => {
+    rowWidth(120)
+    const { changes, user } = setup()
+    await user.tab()
+    expect(document.activeElement).toBe(chip('Усі'))
+    await user.tab()
+    expect(document.activeElement).toBe(chip('Дзвінок'))
+    await user.keyboard(' ')
+    expect(changes.at(-1)).toEqual(['call'])
+    await user.tab()
+    await user.keyboard('{Enter}')
+    expect(changes.at(-1)).toEqual(['call', 'meeting'])
+
+    await user.tab()
+    const more = chip('Інші типи')
+    expect(document.activeElement).toBe(more)
+    await user.keyboard('{Enter}')
+    expect(more.getAttribute('aria-expanded')).toBe('true')
+    await user.tab()
+    expect(document.activeElement).toBe(
+      within(screen.getByRole('group', { name: 'Інші типи' })).getByRole('checkbox', {
+        name: 'Лист',
+      }),
+    )
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('group', { name: 'Інші типи' })).toBeNull()
+    expect(document.activeElement).toBe(more)
+
+    await user.keyboard('{Enter}')
+    await user.tab()
+    await user.keyboard(' ')
+    expect(changes.at(-1)).toEqual(['call', 'meeting', 'email'])
+    expect(document.activeElement).toBe(chip('Інші типи, вибрано: 1'))
+  })
+
+  it('axe: ряд с выбранными чипами и открытым «▾» — без нарушений', async () => {
+    rowWidth(120)
+    const { user, container } = setup(['meeting'])
+    await user.click(chip('Інші типи'))
+    expect(screen.getByRole('group', { name: 'Інші типи' })).toBeTruthy()
+    expect(await axeViolations(container)).toEqual([])
+  })
+})

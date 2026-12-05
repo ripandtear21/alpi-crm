@@ -1,0 +1,77 @@
+/* Чипы типов задач (тикет crm-pipedrive-look/35). Размер чипа и зазор — переменные --chip и
+   --chip-gap из task-type-chips.tsx: по ним же считается, сколько чипов влезает. Ряд берёт
+   оставшуюся ширину панели (flex-basis 0), а не ширину своих чипов — иначе расчёт замкнулся бы
+   сам на себя. */
+.task-type-chips {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  gap: var(--chip-gap);
+  min-width: 12rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.task-type-chip {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: var(--chip);
+  height: var(--chip);
+  padding: 0;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-chip);
+  background: var(--surface);
+  color: var(--ink-2);
+  font: inherit;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast),
+    color var(--dur-fast);
+}
+
+.task-type-chip:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.task-type-chip--on,
+.task-type-chip--on:hover {
+  border-color: var(--accent-line);
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.task-type-chips__more {
+  position: relative;
+  flex: none;
+}
+
+/* Список «▾» открывается влево от кнопки: «▾» стоит в конце ряда, у правого края панели, и при
+   left: 0 список уходил за край экрана на 390 px. Шире экрана он тоже не бывает. */
+.task-type-chips__list {
+  position: absolute;
+  z-index: 10;
+  top: calc(100% + var(--s-1));
+  right: 0;
+  display: grid;
+  gap: var(--s-2);
+  min-width: min(220px, calc(100vw - 2rem));
+  max-width: calc(100vw - 2rem);
+  max-height: 320px;
+  margin: 0;
+  padding: var(--s-3);
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--r-panel);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.task-type-chips__option {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+}

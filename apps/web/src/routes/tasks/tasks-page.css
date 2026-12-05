@@ -19,6 +19,32 @@
   margin: 0;
 }
 
+/* Шапка списка задач (тикет crm-pipedrive-look/35): как на панели Pipedrive (§5.1),
+   «Список / Календар» и «+ Задача» — слева, сразу за заголовком, а не у правого края, как в
+   шапке других списков (space-between в lists.css). */
+.list-head.tasks-head {
+  justify-content: flex-start;
+}
+
+.tasks-head__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2) var(--s-3);
+}
+
+/* «+ Задача»: зелёная, как в Pipedrive; заливка и текст — пара --win-solid / --on-solid с
+   контрастом AA, как у «Виграно» в карточке сделки. */
+.ui-button.tasks-create {
+  background: var(--win-solid);
+  color: var(--on-solid);
+  font-weight: 600;
+}
+
+.ui-button.tasks-create:hover {
+  background: color-mix(in srgb, var(--win-solid) 88%, black);
+}
+
 .tasks-filter {
   position: relative;
 }

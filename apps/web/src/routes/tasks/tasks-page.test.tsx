@@ -4,6 +4,7 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { I18nextProvider } from 'react-i18next'
 import { beforeEach, describe, expect, it } from 'vitest'
+import { axeViolations } from '../../components/filter-menu/axe.ts'
 import {
   type FakeFilterMenuApi,
   fakeFilter,
@@ -87,6 +88,10 @@ async function expectSubjects(expected: string[]) {
 
 const quick = (name: string) =>
   within(screen.getByRole('group', { name: 'Швидкі фільтри' })).getByRole('button', { name })
+
+/** Чип ряда «Типи задач» (тикет crm-pipedrive-look/35): «Усі» или тип по названию. */
+const typeChip = (name: string) =>
+  within(screen.getByRole('group', { name: 'Типи задач' })).getByRole('button', { name })
 
 /** Выбрать пункт меню «Фільтр» на вкладке `tab`. */
 async function choose(tab: 'Обране' | 'Власники' | 'Фільтри', name: string) {
@@ -226,39 +231,99 @@ describe('экран «Задачі»: фильтры', () => {
       'Виконана сьогодні',
     ])
 
+    // Чипы типов (тикет crm-pipedrive-look/35) складываются с периодом и меню «Фільтр».
+    add('Передзвонити в четвер', {
+      startDate: '2026-12-03',
+      endDate: '2026-12-03',
+      typeId: CALLBACK,
+    })
     await userEvent.click(quick('Цей тиждень'))
-    await userEvent.click(screen.getByRole('button', { name: /^Тип:/ }))
-    await userEvent.click(await screen.findByRole('checkbox', { name: 'Зустріч' }))
+    await userEvent.click(typeChip('Зустріч'))
     await expectSubjects(['Завтрашня зустріч'])
     expect(screenApi.calls.list.at(-1)).toMatchObject({ types: [ids.meeting] })
-    // Список закрылся выбором (тикет crm-tasks/15): второе значение — открыв его снова.
-    await userEvent.click(screen.getByRole('button', { name: /^Тип:/ }))
-    await userEvent.click(await screen.findByRole('checkbox', { name: 'Дзвінок' }))
-    await waitFor(() =>
-      expect(screenApi.calls.list.at(-1)?.types.sort()).toEqual([ids.call, ids.meeting].sort()),
-    )
+    await userEvent.click(typeChip('Дзвінок'))
+    // Два типа — задачи обоих; «Передзвонити» третьего типа нет.
+    await expectSubjects([
+      'Вчорашній дзвінок',
+      'Сьогоднішній дзвінок',
+      'Завтрашня зустріч',
+      'Недільна задача',
+      'Кілька днів',
+      'Задача Олени',
+      'Виконана сьогодні',
+    ])
+    expect(screenApi.calls.list.at(-1)).toMatchObject({
+      types: [ids.meeting, ids.call],
+      period: 'this_week',
+      withDone: true,
+    })
+    expect(typeChip('Усі').getAttribute('aria-pressed')).toBe('false')
+
+    // «Усі» снимает выбор: снова все типы, включая «Передзвонити».
+    await userEvent.click(typeChip('Усі'))
+    await waitFor(() => expect(screenApi.calls.list.at(-1)).toMatchObject({ types: [] }))
+    expect(await shownSubjects()).toContain('Передзвонити в четвер')
+  }, 15_000)
+})
+
+describe('экран «Задачі»: «+ Задача» (тикет crm-pipedrive-look/35)', () => {
+  it('«+ Задача» рядом с «Список / Календар» создаёт задачу, она в списке', async () => {
+    renderPage()
+    await shownSubjects()
+    const create = await screen.findByRole('button', { name: 'Нова задача' })
+    expect(create.textContent).toBe('+ Задача')
+    // Как в Pipedrive (§5.1): «Список / Календар» и за ним «+ Задача» — одна группа сразу за
+    // заголовком, шапка прижимает её влево (правило — в тесте раскладки ниже).
+    const view = screen.getByRole('group', { name: 'Вигляд' })
+    expect(view.nextElementSibling).toBe(create)
+    const actions = view.parentElement
+    expect(actions?.classList.contains('tasks-head__actions')).toBe(true)
+    const title = screen.getByRole('heading', { level: 1, name: 'Задачі' })
+    expect(title.nextElementSibling).toBe(actions)
+    expect(title.parentElement?.classList.contains('tasks-head')).toBe(true)
+
+    await userEvent.click(create)
+    const dialog = await screen.findByRole('dialog', { name: 'Нова задача' })
+    const subject = await within(dialog).findByLabelText('Тема')
+    await userEvent.clear(subject)
+    await userEvent.type(subject, 'Нова задача з панелі')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
+
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Нова задача' })).toBeNull())
+    // Окно без связей: ни сделки, ни людей, ни организации.
+    expect(tasks.calls.create).toHaveLength(1)
+    expect(tasks.calls.create[0]).toMatchObject({
+      subject: 'Нова задача з панелі',
+      dealId: null,
+      organizationId: null,
+      contactIds: [],
+    })
+    await waitFor(async () => expect(await shownSubjects()).toContain('Нова задача з панелі'))
+  }, 15_000)
+
+  it('без права «задачі: створювати» кнопки нет', async () => {
+    screenApi.permissions.actions.tasks = ['view', 'edit']
+    renderPage()
+    await shownSubjects()
+    // Права уже пришли (тот же подставной ответ даёт кнопку в соседнем тесте).
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(screen.queryByRole('button', { name: 'Нова задача' })).toBeNull()
   })
+
+  it('axe: панель с чипами типов и «+ Задача» — без нарушений', async () => {
+    const { container } = renderPage()
+    await shownSubjects()
+    await screen.findByRole('button', { name: 'Нова задача' })
+    await userEvent.click(typeChip('Зустріч'))
+    const head = container.querySelector('.list-head')
+    const chips = screen.getByRole('group', { name: 'Типи задач' })
+    if (!head) throw new Error('нет шапки экрана')
+    expect(await axeViolations(head)).toEqual([])
+    expect(await axeViolations(chips)).toEqual([])
+  }, 15_000)
 })
 
 describe('экран «Задачі»: вид (тикет crm-tasks/15)', () => {
-  it('список «Тип» закрывается выбором и кликом вне списка', async () => {
-    renderPage()
-    await shownSubjects()
-    const button = screen.getByRole('button', { name: /^Тип:/ })
-    await userEvent.click(button)
-    expect(button.getAttribute('aria-expanded')).toBe('true')
-    await userEvent.click(screen.getByRole('heading', { level: 1, name: 'Задачі' }))
-    expect(button.getAttribute('aria-expanded')).toBe('false')
-    expect(screen.queryByRole('group', { name: 'Типи задач' })).toBeNull()
-
-    await userEvent.click(button)
-    await userEvent.click(await screen.findByRole('checkbox', { name: 'Зустріч' }))
-    expect(screen.getByRole('button', { name: /^Тип:/ }).getAttribute('aria-expanded')).toBe(
-      'false',
-    )
-    expect(screenApi.calls.list.at(-1)).toMatchObject({ types: [ids.meeting] })
-  })
-
   it('строка «Вибрано» встаёт в зарезервированное место: соседи таблицы не меняются', async () => {
     renderPage()
     await shownSubjects()

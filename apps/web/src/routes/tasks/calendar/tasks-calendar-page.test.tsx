@@ -371,6 +371,45 @@ describe('календарь «Задачі»: перетаскивание', ()
 })
 
 describe('календарь «Задачі»: фильтры', () => {
+  it('чипы типов, как в списке: два типа — задачи обоих, «Усі» снимает выбор (тикет crm-pipedrive-look/35)', async () => {
+    add('Зустріч з батьками', {
+      startDate: '2026-12-09',
+      endDate: '2026-12-09',
+      typeId: ids.meeting,
+    })
+    add('Дожати оплату', { startDate: '2026-12-09', endDate: '2026-12-09', typeId: ids.archived })
+    renderPage()
+    const wednesday = await day('середа, 9 грудня')
+    /** Темы строки «Без часу» среды: текст задачи начинается с темы, дальше могут быть значки. */
+    const shown = () =>
+      ['Підготувати договір', 'Зустріч з батьками', 'Дожати оплату'].filter((subject) =>
+        subjectsIn(allDayOf(wednesday)).some((text) => text.includes(subject)),
+      )
+    await waitFor(() =>
+      expect(shown()).toEqual(['Підготувати договір', 'Зустріч з батьками', 'Дожати оплату']),
+    )
+    const chips = screen.getByRole('group', { name: 'Типи задач' })
+    const chip = (name: string) => within(chips).getByRole('button', { name })
+    expect(chip('Усі').getAttribute('aria-pressed')).toBe('true')
+    expect(chip('Дзвінок').getAttribute('title')).toBe('Дзвінок')
+
+    await userEvent.click(chip('Зустріч'))
+    await userEvent.click(chip('Дзвінок'))
+    await waitFor(() =>
+      expect(calendarApi.calls.list.at(-1)).toMatchObject({ types: [ids.meeting, ids.call] }),
+    )
+    // Задачи обоих типов на месте, «Дожим» третьего типа — нет.
+    await waitFor(() => expect(shown()).toEqual(['Підготувати договір', 'Зустріч з батьками']))
+    expect(chip('Зустріч').getAttribute('aria-pressed')).toBe('true')
+
+    await userEvent.click(chip('Усі'))
+    await waitFor(() => expect(calendarApi.calls.list.at(-1)).toMatchObject({ types: [] }))
+    await waitFor(() =>
+      expect(shown()).toEqual(['Підготувати договір', 'Зустріч з батьками', 'Дожати оплату']),
+    )
+    expect(chip('Зустріч').getAttribute('aria-pressed')).toBe('false')
+  }, 15_000)
+
   it('смена фильтра ответственного перечитывает период', async () => {
     renderPage()
     await day('вівторок, 8 грудня')
