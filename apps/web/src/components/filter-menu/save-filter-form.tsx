@@ -50,6 +50,9 @@ export function SaveFilterForm({
   const offered = [
     ...new Set<SavedFilterVisibility>(['personal', ...visibilities, initialVisibility]),
   ]
+  // Видимость фильтра проекта ставит и снимает только администратор (тикет crm-filters/41): без
+  // права на «Увесь проєкт» её видно, но не сменить.
+  const locked = initialVisibility === 'project' && !visibilities.includes('project')
 
   async function submit(event: FormEvent) {
     event.preventDefault()
@@ -88,6 +91,7 @@ export function SaveFilterForm({
         <Select
           size="sm"
           value={visibility}
+          disabled={locked}
           onChange={(event) => setVisibility(event.target.value as SavedFilterVisibility)}
         >
           {offered.map((option) => (

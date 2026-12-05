@@ -292,39 +292,49 @@ describe('стартовые фильтры: обычные общие филь�
   describe('видимость и автор', () => {
     it('«Тільки я»: автором становится тот, кто меняет, фильтр виден только ему', async () => {
       const p = await freshProject()
+      // Снять видимость project может только администратор (тикет crm-filters/41).
+      const denied = await patch(teamlead, p.id, p.starters.stale, { visibility: 'personal' })
+      expect(denied.status).toBe(403)
+      expect(await stored(p.starters.stale)).toMatchObject({
+        visibility: 'project',
+        owner_id: null,
+      })
       const mine = await json<SavedFilterResponse>(
-        await patch(teamlead, p.id, p.starters.stale, { visibility: 'personal' }),
+        await patch(admin, p.id, p.starters.stale, { visibility: 'personal' }),
       )
       expect(mine).toMatchObject({
         visibility: 'personal',
         teamId: null,
-        ownerId: teamlead.id,
+        ownerId: admin.id,
         apiKeyId: null,
         canEdit: true,
       })
       expect(await stored(p.starters.stale)).toMatchObject({
-        owner_id: teamlead.id,
+        owner_id: admin.id,
         visibility: 'personal',
         builtin_key: 'stale',
       })
-      expect((await list(teamlead, p.id)).map((f) => f.id)).toContain(p.starters.stale)
-      for (const user of [manager, head, admin]) {
+      expect((await list(admin, p.id)).map((f) => f.id)).toContain(p.starters.stale)
+      for (const user of [manager, head, teamlead]) {
         expect((await list(user, p.id)).map((f) => f.id)).not.toContain(p.starters.stale)
         const res = await user.api('GET', `/v1/filters/${p.starters.stale}`, { project: p.id })
         expect(res.status).toBe(404)
       }
       const key = await keyOf(p.id, permissions())
       expect((await key.api('GET', `/v1/filters/${p.starters.stale}`)).status).toBe(404)
-      // Теперь это личный фильтр тимлида: руководитель его не меняет (не видит).
+      // Теперь это личный фильтр администратора: руководитель его не меняет (не видит).
       expect((await patch(head, p.id, p.starters.stale, { name: 'Чуже' })).status).toBe(404)
     })
 
     it('«Моя команда»: автор — тот, кто меняет; видит его команда, не видят другие', async () => {
       const p = await freshProject()
+      // Тимлид стартовый командным не делает: это снятие видимости project (crm-filters/41).
+      const denied = await patch(teamlead, p.id, p.starters.lost, { visibility: 'team' })
+      expect(denied.status).toBe(403)
       const ofTeam = await json<SavedFilterResponse>(
-        await patch(teamlead, p.id, p.starters.lost, { visibility: 'team' }),
+        await patch(admin, p.id, p.starters.lost, { visibility: 'team', teamId: p.teamId }),
       )
-      expect(ofTeam).toMatchObject({ visibility: 'team', teamId: p.teamId, ownerId: teamlead.id })
+      expect(ofTeam).toMatchObject({ visibility: 'team', teamId: p.teamId, ownerId: admin.id })
       expect((await list(manager, p.id)).map((f) => f.id)).toContain(p.starters.lost)
       expect((await list(head, p.id)).map((f) => f.id)).not.toContain(p.starters.lost)
     })

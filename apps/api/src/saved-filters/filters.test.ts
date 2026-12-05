@@ -90,6 +90,26 @@ describe('API /v1/filters сессией', () => {
     return rows.map((row) => row.id)
   }
 
+  /**
+   * Фильтр проекта сделок с автором `owner`, записанный прямо в базу: так он мог появиться до
+   * тикета crm-filters/41, когда фильтр проекта сохранял и руководитель.
+   */
+  async function projectFilterOf(owner: SignedInUser, name: string) {
+    const row = await h.owner
+      .insertInto('saved_filter')
+      .values({
+        project_id: projectA,
+        entity: 'deals',
+        name,
+        visibility: 'project',
+        owner_id: owner.id,
+        filter: JSON.stringify(OPEN),
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow()
+    return row.id
+  }
+
   /** id стартового фильтра «Усі програні» проекта. */
   async function builtin(projectId: string) {
     const row = await h.owner
@@ -129,7 +149,7 @@ describe('API /v1/filters сессией', () => {
     it('менеджер видит свои, своей команды, проекта и стартовые; чужие личные и фильтры чужой команды — нет, GET /:id на них — 404', async () => {
       const own = await created(member, { name: 'В Мої відкриті', visibility: 'personal' })
       const ofTeam = await created(teamlead, { name: 'В Команди', visibility: 'team' })
-      const ofProject = await created(head, { name: 'В Для всіх', visibility: 'project' })
+      const ofProject = await created(admin, { name: 'В Для всіх', visibility: 'project' })
       const ofOtherTeam = await created(head, {
         name: 'В Чужої команди',
         visibility: 'team',
@@ -404,7 +424,8 @@ describe('API /v1/filters сессией', () => {
         (await member.api('DELETE', `/v1/filters/${ofTeam.id}`, { project: projectA })).status,
       ).toBe(403)
 
-      const shared = await created(head, { name: 'Проєктний', visibility: 'project' })
+      // Фильтр проекта, который руководитель сохранил до тикета crm-filters/41.
+      const shared = { id: await projectFilterOf(head, 'Проєктний') }
       expect(
         (
           await admin.api('PATCH', `/v1/filters/${shared.id}`, {
@@ -445,6 +466,89 @@ describe('API /v1/filters сессией', () => {
       expect((await create(member, { name: 'М', visibility: 'project' })).status).toBe(403)
     })
 
+    it('видимость проекта ставит и снимает только администратор: руководитель — 403, условия своего фильтра проекта меняет (crm-filters/41)', async () => {
+      // Руководитель: «общие фильтры» и охват сделок «все», но не администратор.
+      const res = await create(head, { name: 'Керівника для всіх', visibility: 'project' })
+      expect(res.status).toBe(403)
+      expect(await problemOf(res)).toEqual({ code: 'PERMISSION_DENIED' })
+      const own = await created(head, { name: 'Керівника особистий', visibility: 'personal' })
+      const widen = await head.api('PATCH', `/v1/filters/${own.id}`, {
+        project: projectA,
+        body: { visibility: 'project' },
+      })
+      expect(widen.status).toBe(403)
+      expect(await problemOf(widen)).toEqual({ code: 'PERMISSION_DENIED' })
+
+      // Свой фильтр проекта (сохранён до тикета): видимость не снять, название и условия — можно,
+      // и с прежней видимостью в теле, как шлёт форма «Зберегти».
+      const shared = await projectFilterOf(head, 'Керівника проєктний')
+      for (const body of [
+        { visibility: 'personal' },
+        { visibility: 'team', teamId: teamA },
+        { name: 'Керівника (особистий)', visibility: 'personal' },
+      ]) {
+        const narrow = await head.api('PATCH', `/v1/filters/${shared}`, { project: projectA, body })
+        expect(narrow.status, JSON.stringify(body)).toBe(403)
+        expect(await problemOf(narrow)).toEqual({ code: 'PERMISSION_DENIED' })
+      }
+      const kept = await json<SavedFilterResponse>(
+        await head.api('PATCH', `/v1/filters/${shared}`, {
+          project: projectA,
+          body: { name: 'Керівника проєктний 2', conditions: WON, visibility: 'project' },
+        }),
+      )
+      expect(kept).toMatchObject({
+        name: 'Керівника проєктний 2',
+        conditions: WON,
+        visibility: 'project',
+        ownerId: head.id,
+      })
+
+      // Тимлид меняет условия стартового фильтра проекта (как после crm-filters/31), но не делает
+      // его личным или командным.
+      const starter = await builtin(projectA)
+      const edited = await json<SavedFilterResponse>(
+        await teamlead.api('PATCH', `/v1/filters/${starter}`, {
+          project: projectA,
+          body: { conditions: WON, visibility: 'project' },
+        }),
+      )
+      expect(edited).toMatchObject({ conditions: WON, visibility: 'project', ownerId: null })
+      for (const visibility of ['personal', 'team']) {
+        const narrow = await teamlead.api('PATCH', `/v1/filters/${starter}`, {
+          project: projectA,
+          body: { visibility },
+        })
+        expect(narrow.status, visibility).toBe(403)
+      }
+
+      // Администратор: создать фильтр проекта, перевести в project и обратно.
+      const ofAdmin = await created(admin, { name: 'Адміна для всіх', visibility: 'project' })
+      expect(ofAdmin).toMatchObject({ visibility: 'project', ownerId: admin.id })
+      const mine = await created(admin, { name: 'Адміна особистий', visibility: 'personal' })
+      const widened = await json<SavedFilterResponse>(
+        await admin.api('PATCH', `/v1/filters/${mine.id}`, {
+          project: projectA,
+          body: { visibility: 'project' },
+        }),
+      )
+      expect(widened.visibility).toBe('project')
+      const narrowed = await json<SavedFilterResponse>(
+        await admin.api('PATCH', `/v1/filters/${shared}`, {
+          project: projectA,
+          body: { visibility: 'personal' },
+        }),
+      )
+      expect(narrowed).toMatchObject({ visibility: 'personal', ownerId: head.id })
+      const stored = await h.owner
+        .selectFrom('saved_filter')
+        .select(['visibility', 'name'])
+        .where('id', 'in', [own.id, starter])
+        .orderBy('name')
+        .execute()
+      expect(stored.map((row) => row.visibility)).toEqual(['personal', 'project'])
+    })
+
     it('автор без права «общие фильтры» свой общий фильтр больше не меняет; администратор — да', async () => {
       const head0 = ROLE_TEMPLATES.find((t) => t.key === 'head')
       const permissions = structuredClone(head0?.permissions) as RolePermissions
@@ -462,8 +566,11 @@ describe('API /v1/filters сессией', () => {
         .insertInto('project_member')
         .values({ project_id: projectA, user_id: analyst.id, role_id: role.id })
         .execute()
-      const shared = await created(analyst, { name: 'Аналітика', visibility: 'project' })
-      expect(shared.canEdit).toBe(true)
+      const shared = { id: await projectFilterOf(analyst, 'Аналітика') }
+      const before = await json<SavedFilterResponse>(
+        await analyst.api('GET', `/v1/filters/${shared.id}`, { project: projectA }),
+      )
+      expect(before.canEdit).toBe(true)
 
       permissions.standalone = permissions.standalone.filter((p) => p !== 'shared_filters')
       await h.owner
@@ -509,15 +616,15 @@ describe('API /v1/filters сессией', () => {
 
   describe('журнал', () => {
     it('создание, изменение и удаление общего фильтра пишут журнал с автором-пользователем; личный — нет', async () => {
-      const shared = await created(head, { name: 'Журнал', visibility: 'project' })
+      const shared = await created(teamlead, { name: 'Журнал', visibility: 'team' })
       await json<SavedFilterResponse>(
-        await head.api('PATCH', `/v1/filters/${shared.id}`, {
+        await teamlead.api('PATCH', `/v1/filters/${shared.id}`, {
           project: projectA,
           body: { name: 'Журнал 2' },
         }),
       )
       expect(
-        (await head.api('DELETE', `/v1/filters/${shared.id}`, { project: projectA })).status,
+        (await teamlead.api('DELETE', `/v1/filters/${shared.id}`, { project: projectA })).status,
       ).toBe(204)
       const own = await created(member, { name: 'Без журналу', visibility: 'personal' })
       await json<SavedFilterResponse>(
@@ -537,21 +644,21 @@ describe('API /v1/filters сессией', () => {
       expect(rows).toEqual([
         {
           action: 'saved_filter.created',
-          actor_id: head.id,
+          actor_id: teamlead.id,
           actor_api_key_id: null,
           entity_type: 'saved_filter',
           entity_id: shared.id,
         },
         {
           action: 'saved_filter.updated',
-          actor_id: head.id,
+          actor_id: teamlead.id,
           actor_api_key_id: null,
           entity_type: 'saved_filter',
           entity_id: shared.id,
         },
         {
           action: 'saved_filter.deleted',
-          actor_id: head.id,
+          actor_id: teamlead.id,
           actor_api_key_id: null,
           entity_type: 'saved_filter',
           entity_id: shared.id,
