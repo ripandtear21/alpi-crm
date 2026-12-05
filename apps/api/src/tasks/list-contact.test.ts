@@ -118,12 +118,17 @@ describe('GET /v1/tasks: телефон и email контакта, просро�
     blind = await h.signIn()
     projectA = (await h.createProject(admin, 'Контакти задач')).id
     await h.addMember(projectA, mate.id, 'manager')
-    // Роль без права «контакты: смотреть», охват задач — все: задачи видит, людей — нет.
+    // Роль без права «контакты: смотреть», охват задач и контактов — все: задачи видит, а людей
+    // не видит только из-за права, не из-за охвата.
     await h.addMember(projectA, blind.id, 'manager')
     const noContacts = await createRole(h, projectA, {
       ...MANAGER,
       actions: { ...MANAGER.actions, contacts: [] },
-      scopes: { ...MANAGER.scopes, tasks: { read: 'all', write: 'own' } },
+      scopes: {
+        ...MANAGER.scopes,
+        tasks: { read: 'all', write: 'own' },
+        contacts: { read: 'all', write: 'own' },
+      },
     })
     await h.owner
       .updateTable('project_member')
