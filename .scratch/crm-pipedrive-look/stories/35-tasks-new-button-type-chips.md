@@ -47,11 +47,11 @@ Code: `apps/web/src/components/task-type-chips/task-type-chips.tsx:83-94` · key
 - Почему здесь: тикет, п. 2, требует мультивыбор, `aria-pressed`, подсказку и доступное имя. Закрытие выбором и щелчком вне — правило списков экрана из тикета crm-tasks/15.
 - Без него: выбор второго типа заменял бы первый, а выбранный в «▾» тип не был бы виден на панели.
 - Требование: [Что сделать](../issues/35-tasks-new-button-type-chips.md#что-сделать), п. 2; [Done when](../issues/35-tasks-new-button-type-chips.md#done-when), п. 1, 3
-- Риски и пробелы test-ов: стрелками по чипам ряд не управляется, только Tab, пробел и Enter. Тикет не просит стрелок. Архивные типы показываются чипами, как раньше показывались в списке «Тип».
+- Риски и пробелы test-ов: стрелками по чипам ряд не управляется, только Tab, пробел и Enter. Тикет не просит стрелок. Архивные типы показываются чипами, как раньше показывались в списке «Тип». Открытый список «▾» прижат к правому краю «▾» и не шире экрана без полей (`task-type-chips.css`, раунд 1 проверки PR #192: при `left: 0` он уходил за край на 390 px); проверка — `task-type-chips-css.test.ts` по тексту CSS.
 
 ## 4. Чипы на экранах вместо списка «Тип»
 
-Code: `apps/web/src/routes/tasks/tasks-page.tsx:655-659` · key lines: 658
+Code: `apps/web/src/routes/tasks/tasks-page.tsx:658-662` · key lines: 661
 ```tsx
         <TaskTypeChips
           types={taskTypes.data ?? []}
@@ -65,30 +65,48 @@ Code: `apps/web/src/routes/tasks/tasks-page.tsx:655-659` · key lines: 658
 - Требование: [Что сделать](../issues/35-tasks-new-button-type-chips.md#что-сделать), п. 3; [Done when](../issues/35-tasks-new-button-type-chips.md#done-when), п. 1, 2
 - Риски и пробелы test-ов: `MultiFilter` остался: календарь выбирает им ответственного. Ключи `screen.typeAll`, `screen.typeSome`, `screen.typeLegend` удалены из `tasks.json` обоих языков; других пользователей у них не было.
 
-## 5. «+ Задача» — только с правом создавать
+## 5. «+ Задача» слева на панели — только с правом создавать
 
-Code: `apps/web/src/routes/tasks/tasks-page.tsx:577-586` · key lines: 577, 582
+Code: `apps/web/src/routes/tasks/tasks-page.tsx:563-590` · key lines: 564, 566, 579
 ```tsx
-        {canCreate && (
-          <Button
-            size="sm"
-            className="tasks-create"
-            aria-label={t('screen.createLabel')}
-            onClick={() => setCreating(true)}
-          >
-            <span aria-hidden="true">+</span> {t('screen.create')}
-          </Button>
-        )}
+      {/* Панель как в Pipedrive (§5.1): «Список / Календар» и «+ Задача» — слева, за заголовком. */}
+      <div className="list-head tasks-head">
+        <h1>{t('screen.title')}</h1>
+        <div className="tasks-head__actions">
+          <fieldset className="tasks-view">
+            <legend className="visually-hidden">{t('screen.view.label')}</legend>
+            <Button size="sm" variant="primary" aria-pressed="true">
+              {t('screen.view.list')}
+            </Button>
+            <a
+              className={buttonClass({ size: 'sm' })}
+              href={projectHref(projectCode, '/tasks/calendar')}
+            >
+              {t('screen.view.calendar')}
+            </a>
+          </fieldset>
+          {canCreate && (
+            <Button
+              size="sm"
+              className="tasks-create"
+              aria-label={t('screen.createLabel')}
+              onClick={() => setCreating(true)}
+            >
+              <span aria-hidden="true">+</span> {t('screen.create')}
+            </Button>
+          )}
+        </div>
+      </div>
 ```
-- Что делает: зелёная кнопка «+ Задача» стоит сразу за переключателем «Список / Календар». `canCreate` — право «задачі: створювати» из того же `GET /v1/projects/:id/access`, что уже читал экран. Доступное имя — «Нова задача». Зелёный — пара `--win-solid` / `--on-solid` в `tasks-page.css`, как у «Виграно» в карточке сделки.
-- Почему здесь: тикет, п. 4: «зелёная «+ Задача» слева на панели рядом с переключателем»; «без права «создавать» задачи — нет».
+- Что делает: переключатель «Список / Календар» и зелёная «+ Задача» — одна группа `tasks-head__actions` сразу за заголовком. Шапка `tasks-head` в `tasks-page.css` прижимает заголовок и группу к левому краю (`justify-content: flex-start`) вместо `space-between` общей шапки списков из `lists.css`. `canCreate` — право «задачі: створювати» из того же `GET /v1/projects/:id/access`, что уже читал экран. Доступное имя кнопки — «Нова задача». Зелёный — пара `--win-solid` / `--on-solid` в `tasks-page.css`, как у «Виграно» в карточке сделки.
+- Почему здесь: тикет, п. 4: «зелёная «+ Задача» слева на панели рядом с переключателем»; «без права «создавать» задачи — нет». Первый вариант оставлял переключатель справа, проверка PR #192 вернула его (раунд 1).
 - Без него: со списка задач нельзя было бы создать задачу, а без проверки права кнопка открывала бы форму, которую API потом отклонит.
 - Требование: [Что сделать](../issues/35-tasks-new-button-type-chips.md#что-сделать), п. 4
-- Риски и пробелы test-ов: решает всё равно сервер. Кнопка скрыта, пока права не загрузились.
+- Риски и пробелы test-ов: решает всё равно сервер. Кнопка скрыта, пока права не загрузились. happy-dom не раскладывает страницу: порядок в DOM проверяет `tasks-page.test.tsx`, правило «слева» — `tasks-page-css.test.ts` по тексту CSS. Как шапка выглядит в браузере, тесты не видят.
 
 ## 6. Новая задача — то же окно задачи без связей
 
-Code: `apps/web/src/routes/tasks/tasks-page.tsx:881-891` · key lines: 883, 886, 890
+Code: `apps/web/src/routes/tasks/tasks-page.tsx:884-894` · key lines: 886, 889, 893
 ```tsx
       {/* Окно задачи: клик по теме — эта задача, «+ Задача» — новая без связей. */}
       <TaskDialog
@@ -126,9 +144,9 @@ export { TaskTypeIcon }
 ## 8. Что сознательно не меняли
 
 - В календаре осталась его кнопка «Нова задача» в панели: тикет просит «+ Задача» только в списке.
-- Переключатель «Список / Календар» остался справа в шапке, как в календаре. «+ Задача» встала вплотную к нему, свободное место забирает заголовок.
+- Шапка календаря не менялась: там переключатель «Список / Календар» по-прежнему справа. Тикет двигает панель только на списке задач.
 - `calendar.json` не менялся: подписи ряда чипов общие и лежат в `tasks.json` (`typeChips`).
-- Стиль «+ Задача» записан в `tasks-page.css`. Этого файла нет в разделе файлов тикета, но это таблица стилей экрана `tasks-page.tsx`, который в разделе есть.
+- Стиль «+ Задача» и раскладка шапки записаны в `tasks-page.css`. Этого файла нет в разделе файлов тикета, но это таблица стилей экрана `tasks-page.tsx`, который в разделе есть.
 
 ## 9. Как проверено
 
@@ -137,6 +155,7 @@ export { TaskTypeIcon }
 - `pnpm vitest run apps/web/src/i18n/i18n.test.ts apps/web/src/routes/settings/task-types-page.test.tsx` — exit 0.
 - `gate fast` — exit 0, `[gate] green` (lint и typecheck).
 - Пять мутантов красные: расчёт «все влезают», «Усі» без сброса, чип без снятия выбора, «▾» без закрытия выбором, «+ Задача» без проверки права.
+- Раунд 1 проверки (шапка слева, список «▾» на 390 px): `pnpm vitest run apps/web/src/routes/tasks/tasks-page-css.test.ts apps/web/src/components/task-type-chips/task-type-chips-css.test.ts apps/web/src/components/task-type-chips/task-type-chips.test.tsx apps/web/src/routes/tasks/tasks-page.test.tsx apps/web/src/routes/tasks/calendar/tasks-calendar-page.test.tsx --testTimeout=60000` — exit 0, 48 тестов; `gate fast` — exit 0. Четыре мутанта красные: `space-between` в шапке, `margin-left: auto` у группы действий, `left: 0` у списка «▾», шапка без класса `tasks-head`.
 
 ## Проверить себя
 
@@ -145,7 +164,7 @@ export { TaskTypeIcon }
    - Строки: `apps/web/src/components/task-type-chips/task-type-chips.tsx:41-48`
 2. Почему выбор чипов складывается с меню «Фільтр» без новой логики запроса?
    - Ответ: чипы пишут в то же состояние `types`, что раньше писал список «Тип», а оно уже входило в запрос вместе с периодом и фильтром.
-   - Строки: `apps/web/src/routes/tasks/tasks-page.tsx:655-659`
+   - Строки: `apps/web/src/routes/tasks/tasks-page.tsx:658-662`
 3. Почему со страницы настроек значок не просто удалён?
    - Ответ: его импортируют форма задачи, метка следующей задачи, лента и «Фокус», а их файлы вне тикета. Реэкспорт держит эти импорты, пока их не переведут на новый модуль.
    - Строки: `apps/web/src/routes/settings/task-types-page.tsx:30-33`
