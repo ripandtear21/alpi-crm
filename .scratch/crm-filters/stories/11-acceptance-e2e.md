@@ -170,3 +170,12 @@ Code: `playwright.config.ts:80-90` · key lines: 87, 88, 89
 3. Почему фильтр организаций «Угода: статус = Виграно» проверяется в «Франче», а не в ALPI?
    - Ответ: у ALPI в seed нет организаций. У «Франча» при объёме 1/20 нет выигранных сделок, поэтому сценарий сам выигрывает одну.
    - Строки: `apps/api/src/acceptance/crm-filters.acceptance.test.ts:1189-1201`
+
+## 9. Что нашёл review и что осталось
+
+> VERIFIED
+> Noted: [low] у пунктов «Задание CI зелёное», «pnpm verify зелёный» и «pnpm e2e проходит» нет evidence ci-check со ссылкой на зелёный CI — строки ci-check pass на запуск 47467361334 добавит документный PR при закрытии тикета.
+> Dismissed: none
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 104574 + 50574 = 155148
+> Не проверял: мутант list.ts:104 (шаги 8 и 10) — при глубине low повторён один мутант из двух; мутант без RottenMark в e2e — полный pnpm e2e локально запрещён; падение crm-history в запуске 47465757608 на 3510ae8; ручная приёмка владельцем.
