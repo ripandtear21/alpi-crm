@@ -15,6 +15,7 @@ import {
   MAX_FILE_BYTES,
   type TimelineApi,
   TimelineApiError,
+  type TimelineCounts,
   type TimelineEntity,
   type TimelineItem,
   type TimelineKind,
@@ -47,6 +48,10 @@ export function timelineQueryKey(projectId: string, entity: TimelineEntity, id: 
 const FILTERS = ['all', 'note', 'task', 'file', 'change'] as const
 type Filter = (typeof FILTERS)[number]
 
+/** Чипы со счётчиком: «Нотатки (N)»; у «Усе» и «Журнал змін» числа нет, как в Pipedrive. */
+const isCounted = (filter: Filter): filter is keyof TimelineCounts =>
+  filter === 'note' || filter === 'task' || filter === 'file'
+
 export interface TimelineProps {
   api: TimelineApi
   projectId: string
@@ -72,6 +77,12 @@ export function Timeline(props: TimelineProps) {
   const queryClient = useQueryClient()
   const root = timelineQueryKey(props.projectId, props.entity, props.id)
   const refresh = () => queryClient.invalidateQueries({ queryKey: root })
+  const pages = useHistoryPages(props, filter, root)
+  // Числа приходят с первой страницей выбранного фильтра; пока грузится страница другого
+  // фильтра, чипы держат прошлые числа, а не мигают без них.
+  const fresh = pages.data?.pages[0]?.counts
+  const [counts, setCounts] = useState<TimelineCounts | undefined>(fresh)
+  if (fresh && fresh !== counts) setCounts(fresh)
 
   return (
     <div className="timeline">
@@ -91,11 +102,13 @@ export function Timeline(props: TimelineProps) {
               aria-pressed={filter === value}
               onClick={() => setFilter(value)}
             >
-              {t(`filter.${value}`)}
+              {isCounted(value) && counts
+                ? t('filter.counted', { label: t(`filter.${value}`), n: counts[value] })
+                : t(`filter.${value}`)}
             </button>
           ))}
         </fieldset>
-        <History {...props} filter={filter} root={root} onChanged={refresh} />
+        <History {...props} filter={filter} pages={pages} onChanged={refresh} />
       </section>
     </div>
   )
@@ -242,17 +255,31 @@ function FileForm({
 
 // ---- История ------------------------------------------------------------------------------
 
-function History(props: TimelineProps & { filter: Filter; root: QueryKey; onChanged: () => void }) {
-  const { t } = useTranslation('timeline')
-  const { api, projectId, entity, id, filter, root } = props
+/** Страницы «Історії» выбранного фильтра; первая несёт и числа чипов. */
+function useHistoryPages(
+  { api, projectId, entity, id }: TimelineProps,
+  filter: Filter,
+  root: QueryKey,
+) {
   const kinds: TimelineKind[] | undefined = filter === 'all' ? undefined : [filter]
-  const pages = useInfiniteQuery({
+  return useInfiniteQuery({
     queryKey: [...root, filter],
     queryFn: ({ pageParam }) => api.page(projectId, entity, id, { kinds, cursor: pageParam }),
     initialPageParam: null as string | null,
     getNextPageParam: (last) => last.nextCursor,
     retry: false,
   })
+}
+
+function History(
+  props: TimelineProps & {
+    filter: Filter
+    pages: ReturnType<typeof useHistoryPages>
+    onChanged: () => void
+  },
+) {
+  const { t } = useTranslation('timeline')
+  const { filter, pages } = props
 
   if (pages.isPending) return <p className="timeline__empty">{t('loading')}</p>
   if (pages.isError) {

@@ -179,8 +179,9 @@ export function createTimelineApi(
       if (query.cursor) params.set('cursor', query.cursor)
       const search = params.size > 0 ? `?${params}` : ''
       const res = await send(projectId, 'GET', `${base(entity, id)}/timeline${search}`)
-      // Страница `/api/v1` — `{ data, next_cursor }` (тикет crm-api/02).
-      return readPage((await res.json()) as Page<TimelineItem>)
+      // Страница `/api/v1` — `{ data, next_cursor }` (тикет crm-api/02); у первой — и `counts`.
+      const body = (await res.json()) as Page<TimelineItem> & { counts?: TimelineCounts }
+      return { ...readPage(body), ...(body.counts ? { counts: body.counts } : {}) }
     },
     async addNote(projectId, entity, id, text) {
       await send(projectId, 'POST', `${base(entity, id)}/notes`, { json: { text } })

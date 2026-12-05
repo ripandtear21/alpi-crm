@@ -18,6 +18,7 @@ Source: .scratch/crm-pipedrive-look/spec.md («Карточка сделки»);
 - `apps/api/src/timeline/timeline.ts`
 - `apps/web/src/locales/{uk,ru}/timeline.json`
 - тесты рядом
+- `apps/web/src/routes/deals/$dealId/deal-card-page.test.tsx` — только имя чипа «Нотатки (N)» в тесте ленты (разрешение оркестратора после раннего ревью 2026-12-05)
 
 ## Done when
 

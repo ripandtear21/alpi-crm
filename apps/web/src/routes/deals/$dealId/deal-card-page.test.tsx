@@ -344,7 +344,7 @@ describe('карточка сделки: лента', () => {
       'Етап: Новий лід → Контакт',
     )
 
-    fireEvent.click(screen.getByRole('button', { name: 'Нотатки' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Нотатки (2)' }))
     await waitFor(async () =>
       expect(within(await historyList()).getAllByRole('listitem')).toHaveLength(2),
     )

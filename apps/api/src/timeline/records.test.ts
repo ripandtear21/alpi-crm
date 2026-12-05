@@ -856,6 +856,30 @@ describe('заметки, файлы и лента', () => {
         // «Керівник» (охват «все») — обе выполненные; удалённые в корзину — нет.
         expect((await pageOf(head, url)).counts).toEqual({ note: 2, task: 2, file: 1 })
 
+        // Роль без права «задачи: смотреть», но с охватом задач «все» и правом на сделки: сделку
+        // видит, задач в числе — ноль (как и в её ленте).
+        const blind = await h.signIn()
+        const { id: roleId } = await h.owner
+          .insertInto('role')
+          .values({
+            project_id: projectA,
+            name: `Без задач ${randomInt(1e9)}`,
+            permissions: JSON.stringify({
+              actions: { deals: ['view'], contacts: ['view'], tasks: [] },
+              scopes: {
+                deals: { read: 'all', write: 'all' },
+                tasks: { read: 'all', write: 'all' },
+              },
+            }),
+          })
+          .returning('id')
+          .executeTakeFirstOrThrow()
+        await h.owner
+          .insertInto('project_member')
+          .values({ project_id: projectA, user_id: blind.id, role_id: roleId })
+          .execute()
+        expect((await pageOf(blind, url)).counts).toEqual({ note: 2, task: 0, file: 1 })
+
         // Фильтр `type` отбирает строки, но не числа.
         for (const query of ['?type=note', '?type=change', '?type=task,file']) {
           expect((await pageOf(manager1, url, query)).counts, query).toEqual({
