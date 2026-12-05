@@ -1,0 +1,176 @@
+import {
+  DEFAULT_DATE_FORMAT,
+  DEFAULT_TIME_FORMAT,
+  type UserPreferences,
+  type UserPreferencesUpdate,
+} from '@alpi/shared'
+import {
+  keepPreviousData,
+  type QueryClient,
+  type QueryKey,
+  skipToken,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query'
+import {
+  createContext,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+} from 'react'
+import { useTranslation } from 'react-i18next'
+import { applyServerLanguage, DEFAULT_LANGUAGE, isLanguage } from '../i18n/index.ts'
+import { createFormat, type Format } from './format.ts'
+import type { PreferencesApi } from './preferences-api.ts'
+
+// Поставщик личных настроек в каркасе (тикет crm-pipedrive-look/04): `GET /api/me/preferences`
+// при входе в каркас (AppShell в router.tsx), формат дат и денег — хук `useFormat()`, язык
+// интерфейса — из ответа сервера. Пока настройки грузятся — формат по умолчанию (dmy, 24h) и язык,
+// сохранённый в браузере: экран рисуется сразу, без ожидания и без мигания; ответ меняет формат
+// и язык на месте, без перезагрузки.
+//
+// Кэш — по ключу ['preferences', id пользователя, id проекта]: язык того, кто свой не выбирал,
+// зависит от проекта. Выбор в этом окне (save) главнее любого ответа GET: ответ, который
+// разминулся с PUT, и старый ответ другого проекта в кэше не откатывают выбор.
+
+interface PreferencesContextValue {
+  /** Настройки с сервера и поверх них выбор в этом окне; до ответа и выбора — пусто. */
+  preferences: Partial<UserPreferences>
+  save(change: UserPreferencesUpdate): void
+}
+
+/** Выбор пользователя в этом окне: поля, которые он менял сам. `language: null` — снять выбор. */
+function withChange(
+  chosen: Partial<UserPreferences>,
+  change: UserPreferencesUpdate,
+): Partial<UserPreferences> {
+  const { language, ...formats } = change
+  const next: Partial<UserPreferences> = { ...chosen, ...formats }
+  if (language === null) delete next.language
+  else if (language !== undefined) next.language = language
+  return next
+}
+
+/**
+ * Ответ PUT — в кэш всех проектов пользователя. Текущему проекту — весь ответ. Другим — только
+ * переданные поля: язык по умолчанию у каждого проекта свой. Снятый выбор языка (`null`) —
+ * кэш других проектов удаляется: их язык снова спросится у сервера.
+ */
+async function storeSaved(
+  queryClient: QueryClient,
+  userId: string,
+  current: QueryKey,
+  change: UserPreferencesUpdate,
+  saved: UserPreferences,
+): Promise<void> {
+  // GET, который разминулся с PUT (любого проекта), мог прочитать настройки до записи: его ответ
+  // отбрасываем. Отменённый запрос без данных остаётся без данных и сам не повторяется: сервер
+  // спросят снова при следующем открытии проекта или при возврате фокуса в окно. Если это
+  // открытый сейчас проект (переход X→Y, пока шёл PUT), до этого он показывает прежние настройки
+  // и выбор в окне. Сейчас на экране этого не видно: переключатель всегда шлёт `language`, язык
+  // держит выбор в окне, а формат — прежние настройки того же пользователя; долг — тикету 06.
+  await queryClient.cancelQueries({ queryKey: ['preferences', userId] })
+  queryClient.setQueryData(current, saved)
+  const others = (key: QueryKey) => JSON.stringify(key) !== JSON.stringify(current)
+  const changed: Partial<UserPreferences> = {}
+  if (change.language) changed.language = saved.language
+  if (change.dateFormat) changed.dateFormat = saved.dateFormat
+  if (change.timeFormat) changed.timeFormat = saved.timeFormat
+  queryClient.setQueriesData<UserPreferences>(
+    { queryKey: ['preferences', userId], predicate: (query) => others(query.queryKey) },
+    (old) => old && { ...old, ...changed },
+  )
+  if (change.language === null) {
+    queryClient.removeQueries({
+      queryKey: ['preferences', userId],
+      predicate: (query) => others(query.queryKey),
+    })
+  }
+}
+
+const PreferencesContext = createContext<PreferencesContextValue | null>(null)
+
+export interface FormatProviderProps {
+  /** Клиент настроек; нет — формат по умолчанию и язык браузера (тесты экранов). */
+  api: PreferencesApi | undefined
+  /** В ключе кэша: после выхода и входа другим пользователем чужие настройки не покажутся. */
+  userId: string
+  /** Текущий проект: его язык — язык того, кто свой не выбирал. */
+  projectId: string | undefined
+  children: ReactNode
+}
+
+export function FormatProvider({ api, userId, projectId, children }: FormatProviderProps) {
+  const { i18n } = useTranslation()
+  const queryClient = useQueryClient()
+  const queryKey = useMemo(() => ['preferences', userId, projectId ?? null], [userId, projectId])
+  const { data } = useQuery({
+    queryKey,
+    queryFn: api ? () => api.get(projectId) : skipToken,
+    // Смена проекта не сбрасывает формат на значения по умолчанию, пока идёт новый запрос.
+    placeholderData: keepPreviousData,
+    // Настройки меняет только этот клиент (save), повторно спрашивать сервер незачем.
+    staleTime: Number.POSITIVE_INFINITY,
+  })
+
+  // Выбор в этом окне — за пользователем: другой пользователь в той же вкладке его не получит.
+  const [choice, setChoice] = useState<{ userId: string; chosen: Partial<UserPreferences> }>({
+    userId,
+    chosen: {},
+  })
+  const chosen = choice.userId === userId ? choice.chosen : undefined
+  const preferences = useMemo(() => ({ ...data, ...chosen }), [data, chosen])
+
+  // Язык сервера главнее сохранённого в браузере; выбор в этом окне главнее ответа сервера.
+  const language = preferences.language
+  useEffect(() => {
+    if (language) applyServerLanguage(i18n, language)
+  }, [i18n, language])
+
+  const save = useCallback(
+    (change: UserPreferencesUpdate) => {
+      if (!api) return
+      setChoice((previous) => ({
+        userId,
+        chosen: withChange(previous.userId === userId ? previous.chosen : {}, change),
+      }))
+      api.update(change, projectId).then(
+        (saved) => storeSaved(queryClient, userId, queryKey, change, saved),
+        // shortcut: отказ PUT не показывается — выбор действует в этом окне до перезагрузки,
+        // потом снова настройки сервера; показать ошибку, когда настройки переедут в профиль
+        // (тикет 06).
+        () => undefined,
+      )
+    },
+    [api, userId, projectId, queryClient, queryKey],
+  )
+
+  const value = useMemo(() => ({ preferences, save }), [preferences, save])
+  return <PreferencesContext.Provider value={value}>{children}</PreferencesContext.Provider>
+}
+
+/**
+ * Формат дат, времени, чисел и денег по личным настройкам и языку интерфейса. Вне FormatProvider
+ * и до ответа сервера — dmy и 24h.
+ */
+export function useFormat(): Format {
+  const { i18n } = useTranslation()
+  const preferences = useContext(PreferencesContext)?.preferences
+  const language = isLanguage(i18n.language) ? i18n.language : DEFAULT_LANGUAGE
+  const dateFormat = preferences?.dateFormat ?? DEFAULT_DATE_FORMAT
+  const timeFormat = preferences?.timeFormat ?? DEFAULT_TIME_FORMAT
+  return useMemo(
+    () => createFormat({ language, dateFormat, timeFormat }),
+    [language, dateFormat, timeFormat],
+  )
+}
+
+/** Сохранить личные настройки на сервере; вне каркаса (экраны входа) — ничего не делает. */
+export function useSavePreferences(): (change: UserPreferencesUpdate) => void {
+  return useContext(PreferencesContext)?.save ?? ignore
+}
+
+function ignore(): void {}

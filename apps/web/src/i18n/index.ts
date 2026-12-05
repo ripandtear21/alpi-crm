@@ -6,7 +6,10 @@ export const LANGUAGES = ['uk', 'ru'] as const
 export type Language = (typeof LANGUAGES)[number]
 export const DEFAULT_LANGUAGE: Language = 'uk'
 
-// Пока у пользователя нет настроек на сервере, выбранный язык живёт в localStorage браузера.
+// Язык интерфейса — из личных настроек на сервере (тикет crm-pipedrive-look/04): их читает
+// FormatProvider в каркасе (format/format-provider.tsx) и ставит applyServerLanguage. В
+// localStorage браузера — последний показанный язык: им рисуется первый экран до ответа сервера
+// и экраны входа, где настроек ещё нет.
 export const LANGUAGE_STORAGE_KEY = 'alpi.language'
 
 export function isLanguage(value: unknown): value is Language {
@@ -53,4 +56,12 @@ export function createI18n(language: Language = readStoredLanguage()): i18n {
     initAsync: false,
   })
   return instance
+}
+
+/**
+ * Язык из личных настроек сервера: главнее сохранённого в браузере. Сохраняется и в
+ * localStorage — следующая загрузка до ответа сервера начнётся с него.
+ */
+export function applyServerLanguage(instance: i18n, language: unknown): void {
+  if (isLanguage(language) && instance.language !== language) void instance.changeLanguage(language)
 }

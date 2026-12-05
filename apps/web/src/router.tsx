@@ -23,6 +23,8 @@ import { createProjectsApi, type ProjectsApi } from './components/project-switch
 import { createSearchApi, type SearchApi } from './components/search-bar/search-api.ts'
 import { NextTaskPromptProvider } from './components/task-form/next-task-prompt.tsx'
 import { createTimelineApi, type TimelineApi } from './components/timeline/timeline-api.ts'
+import { FormatProvider } from './format/format-provider.tsx'
+import type { PreferencesApi } from './format/preferences-api.ts'
 import { AppLayout } from './layout/app-layout.tsx'
 import { DelayedNoAccess, NoAccess } from './layout/no-access.tsx'
 import { SectionPlaceholder } from './layout/section-placeholder.tsx'
@@ -122,6 +124,11 @@ export interface RouterContext {
    * браузеру клиент передаёт main.tsx.
    */
   duplicatesCounter?: DuplicatesApi | undefined
+  /**
+   * Личные настройки — язык, формат дат и денег (тикет crm-pipedrive-look/04). Нет — формат по
+   * умолчанию и язык браузера: тестам маршрутов они не нужны, браузеру клиент передаёт main.tsx.
+   */
+  preferences?: PreferencesApi | undefined
   /** Экран «Задачі»: список, быстрые фильтры, массовые действия (тикет crm-tasks/09). */
   tasksScreen: TasksScreenApi
   /** Календарь «Задачі»: день, неделя, месяц, перетаскивание (тикет crm-tasks/10). */
@@ -196,7 +203,7 @@ const appRoute = createRoute({
 })
 
 function AppShell() {
-  const { projects, queryClient, search, webhookAlerts, duplicatesCounter } =
+  const { session, projects, queryClient, search, webhookAlerts, duplicatesCounter, preferences } =
     appRoute.useRouteContext()
   // Код проекта — из адреса (`/p/<код>/…`); шапке он нужен так же, как экрану.
   const code = useRouterState({
@@ -207,20 +214,29 @@ function AppShell() {
           | undefined
       )?.code,
   })
+  // Личные настройки (тикет crm-pipedrive-look/04) — с проектом из адреса: его язык получает
+  // тот, кто свой не выбирал.
+  const projectId = projects.find((project) => project.code === code)?.id
   // Провайдер кэша — тот же клиент, что в main.tsx: каркас (строка поиска) работает и там,
   // где выше провайдера нет (тесты маршрутов).
   return (
     <QueryClientProvider client={queryClient}>
-      <ToastProvider>
-        <CurrentProjectProvider projects={projects} code={code} queryClient={queryClient}>
-          {/* Окно «Запланувати наступну задачу» после «виконано» (тикет crm-tasks/08). */}
-          <NextTaskPromptProvider>
-            <AppLayout search={search} webhookAlerts={webhookAlerts} duplicates={duplicatesCounter}>
-              <Outlet />
-            </AppLayout>
-          </NextTaskPromptProvider>
-        </CurrentProjectProvider>
-      </ToastProvider>
+      <FormatProvider api={preferences} userId={session.user.id} projectId={projectId}>
+        <ToastProvider>
+          <CurrentProjectProvider projects={projects} code={code} queryClient={queryClient}>
+            {/* Окно «Запланувати наступну задачу» после «виконано» (тикет crm-tasks/08). */}
+            <NextTaskPromptProvider>
+              <AppLayout
+                search={search}
+                webhookAlerts={webhookAlerts}
+                duplicates={duplicatesCounter}
+              >
+                <Outlet />
+              </AppLayout>
+            </NextTaskPromptProvider>
+          </CurrentProjectProvider>
+        </ToastProvider>
+      </FormatProvider>
     </QueryClientProvider>
   )
 }
@@ -789,6 +805,8 @@ export interface AppRouterOptions {
   duplicates?: DuplicatesApi
   /** Счётчик дублей в шапке и пункт меню; в тестах маршрутов — нет. */
   duplicatesCounter?: DuplicatesApi
+  /** Личные настройки; в тестах маршрутов — нет (формат по умолчанию). */
+  preferences?: PreferencesApi
   /** В браузере — кэш из main.tsx; в тестах — новый на каждый роутер. */
   queryClient?: QueryClient
 }
@@ -816,6 +834,7 @@ export function createAppRouter({
   webhookAlerts,
   duplicates = createDuplicatesApi(),
   duplicatesCounter,
+  preferences,
   tasksScreen = createTasksScreenApi(),
   taskCalendar = createTaskCalendarApi(),
   queryClient = new QueryClient(),
@@ -842,6 +861,7 @@ export function createAppRouter({
     webhookAlerts,
     duplicates,
     duplicatesCounter,
+    preferences,
     tasksScreen,
     taskCalendar,
     queryClient,
