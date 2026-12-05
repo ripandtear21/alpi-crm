@@ -274,13 +274,21 @@ test.describe
       await pinned.click()
       await expect(pinned).toHaveAttribute('aria-pressed', 'true')
       await expect(filterMenuButton(admin)).toHaveAttribute('aria-label', 'Фільтр: Застояні')
+      // Карточки читаются только после того, как выбор дошёл до адреса и канбан перезагрузился:
+      // иначе это ещё карточки без фильтра.
+      await expect.poll(() => new URL(admin.url()).searchParams.get('filter_id')).toBe(staleId)
       await waitForBoard(admin)
-      const cards = admin.locator('article.deal-card')
-      await expect(cards.first()).toBeVisible()
-      await expect(cards.first().locator('.kanban-card__rotten')).toBeVisible()
-      await expect(admin.locator('article.deal-card:not(:has(.kanban-card__rotten))')).toHaveCount(
-        0,
+      // Отметка застоя — `span.kanban-card__rotten` в обёртке `.kanban-card` рядом со
+      // `article.deal-card`, а не внутри неё (kanban-page.tsx, RottenMark).
+      const cards = admin.locator('.kanban-card')
+      const marks = admin.locator('.kanban-card > .kanban-card__rotten')
+      await expect(marks.first()).toBeVisible()
+      await expect(marks.first()).toHaveAttribute(
+        'aria-label',
+        /^Неактивна \d+ (день|дні|днів|дня)$/,
       )
+      await expect.poll(() => marks.count()).toBe(await cards.count())
+      await expect(admin.locator('.kanban-card:not(.kanban-card--rotten)')).toHaveCount(0)
       await snapshot(admin, 'kanban-stale-pinned')
 
       // По умолчанию — «Створено», новые сверху; «Сума» и стрелка — в адресе.
