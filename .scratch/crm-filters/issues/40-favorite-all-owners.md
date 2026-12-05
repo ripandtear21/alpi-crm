@@ -22,7 +22,7 @@ Source: решение владельца 2026-12-05 (вопрос 4: «звёз
 - `apps/api/src/saved-filters/routes.ts`, `service.ts`, `store.ts`, `openapi.ts`, `favorites.test.ts`
 - `packages/shared/src` — тип записи «Обране», если он там
 - `apps/web/src/components/filter-menu/filter-menu.tsx`, его API-клиент и фейк, `filter-menu.test.tsx`
-- `apps/web/src/locales/{uk,ru}/filters.json`
+- `apps/web/src/locales/uk/filters.json`, `apps/web/src/locales/ru/filters.json`
 - `.scratch/crm-filters/stories/40-favorite-all-owners.md` — Code story PR
 
 ## Done when
