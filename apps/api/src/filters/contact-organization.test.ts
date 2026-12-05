@@ -356,6 +356,39 @@ describe('условия по связанным записям контакто
       )
     })
 
+    it('«Угода: причина програшу» — свободная причина как «другая»: «порожньо» её не находит (тикет crm-pipedrive-look/23)', async () => {
+      const group = await h.owner
+        .insertInto('lost_reason_group')
+        .values({ project_id: projectA, name: 'Клієнт' })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      const { id: reason } = await h.owner
+        .insertInto('lost_reason')
+        .values({ project_id: projectA, group_id: group.id, name: 'Дорого' })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      const withOpen = await contact()
+      const withReason = await contact()
+      const withText = await contact()
+      await deal({ contact: withOpen })
+      const lose = async (
+        dealId: string,
+        set: { lost_reason_id?: string; lost_reason_text?: string },
+      ) =>
+        h.owner
+          .updateTable('deal')
+          .set({ status: 'lost', lost_at: '2026-12-01T10:00:00Z', ...set })
+          .where('id', '=', dealId)
+          .execute()
+      await lose(await deal({ contact: withReason }), { lost_reason_id: reason })
+      await lose(await deal({ contact: withText }), { lost_reason_text: 'Інша' })
+      const all = [withOpen, withReason, withText]
+      expect(await matching('contacts', all, one('deal.lostReason', 'empty'))).toEqual([withOpen])
+      expect(await matching('contacts', all, one('deal.lostReason', 'eq', reason))).toEqual([
+        withReason,
+      ])
+    })
+
     it('«Задача: тип = Передзвонити»; две строки «Задача: …» могут подойти разным задачам', async () => {
       const both = await contact()
       const onlyMeeting = await contact()

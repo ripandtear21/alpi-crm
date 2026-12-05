@@ -1218,6 +1218,46 @@ describe('сделки', () => {
           expect.objectContaining({ field: 'lostComment', before: 'Подумає', after: 'Обрав інше' }),
         )
       })
+
+      it('фильтр «Причина проигрыша»: свободная причина — как «другая», «порожньо» её не находит', async () => {
+        const make = async (name: string) =>
+          (
+            await createDeal(admin, {
+              pipelineId: dirA.main.id,
+              contactId: (await createContact(admin, name)).id,
+            })
+          ).id
+        const open = await make('Фільтр-відкрита')
+        const byReason = await make('Фільтр-довідник')
+        const byText = await make('Фільтр-вільна')
+        await expectStatus(await act(admin, byReason, 'lose', { lostReasonId: dirA.reason }), 200)
+        // Свободная причина — прямо в базе: тест проверяет фильтр, а не обработчик проигрыша.
+        await h.owner
+          .updateTable('deal')
+          .set({ status: 'lost', lost_at: sql`now()`, lost_reason_text: 'Інша' })
+          .where('id', '=', byText)
+          .execute()
+        const ours = [open, byReason, byText]
+
+        const found = async (condition: Record<string, unknown>) => {
+          const filter = encodeURIComponent(JSON.stringify({ and: [condition] }))
+          const page = await json<{ data: { id: string }[] }>(
+            await call(
+              admin,
+              'GET',
+              `/v1/deals?pipeline=${dirA.main.id}&status=any&limit=200&filter=${filter}`,
+            ),
+          )
+          return page.data.map((d) => d.id).filter((id) => ours.includes(id))
+        }
+        expect(await found({ field: 'lostReason', op: 'empty' })).toEqual([open])
+        expect(await found({ field: 'lostReason', op: 'eq', value: dirA.reason })).toEqual([
+          byReason,
+        ])
+        expect(new Set(await found({ field: 'lostReason', op: 'not_empty' }))).toEqual(
+          new Set([byReason, byText]),
+        )
+      })
     })
 
     it('архив — отметка в любом статусе: статус и этап не меняются', async () => {
