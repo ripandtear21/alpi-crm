@@ -17,9 +17,10 @@ Source: находки проверяющих crm-filters/41 (PR #216) и crm-fi
 
 - `apps/api/src/saved-filters/openapi.ts`
 - `packages/shared/src/permissions.ts`
-- `apps/api/src/roles/access.ts`, `apps/api/src/projects/**` — `GET /project/access`
-- `apps/web/src/components/filter-menu/selection.ts`, его тесты
-- `apps/web/src/routes/tasks/tasks-page.tsx`, `apps/web/src/routes/tasks/tasks-page.test.tsx`
+- `apps/api/src/roles/access.ts` и маршрут доступа к проекту
+- `apps/web/src/components/filter-menu/selection.ts`
+- `apps/web/src/routes/tasks/tasks-page.tsx`
+- тесты рядом (пути тестов добавит оркестратор перед стартом)
 
 ## Done when
 

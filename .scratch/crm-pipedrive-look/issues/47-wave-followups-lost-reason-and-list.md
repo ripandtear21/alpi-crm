@@ -24,11 +24,11 @@ Source: отчёт волны crm-pipedrive-look (тикеты 04, 23, 29, 36, 3
 - `apps/api/src/export/deals.ts`, `apps/api/src/deals/board.ts`, `packages/shared/src/fields/index.ts`
 - `apps/api/src/deals/openapi.ts`, `apps/api/src/deals/store.ts`, `apps/api/src/deals/deals.ts`
 - `packages/db/migrations/0048_deal_lost_comment.ts`
-- `apps/web/src/router.tsx`, `apps/web/src/routes/deals/**`
+- `apps/web/src/router.tsx` и ссылка из канбана в список (найти по listHref) — п. 4
 - `apps/web/src/layout/app-layout.css`
-- `apps/web/src/format/**`, `apps/api/src/projects/**` — часовой пояс
-- `apps/web/src/routes/tasks/**`
-- тесты рядом
+- `apps/web/src/format/format-provider.tsx` и ответ проекта на сервере — часовой пояс, п. 6
+- `apps/web/src/routes/tasks/tasks-page.tsx` — п. 7
+- тесты рядом (пути тестов добавит оркестратор при разбиении)
 
 Тикет большой: перед стартом разбить на отдельные тикеты по пунктам (1–3 — API, 4–7 — веб).
 
