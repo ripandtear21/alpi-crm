@@ -57,7 +57,13 @@ import {
   listScope,
   previewTree,
 } from './list-selection.ts'
-import { type ListRows, type ListScope, type ListsApi, ListsApiError } from './lists-api.ts'
+import {
+  type ListRows,
+  type ListScope,
+  type ListsApi,
+  ListsApiError,
+  relatedConditionFields,
+} from './lists-api.ts'
 import './lists.css'
 
 // Список с колонками, сортировкой, курсорной подгрузкой и счётчиком (тикет crm-deals/12) —
@@ -283,6 +289,13 @@ export function ListView<E extends FilterEntity>({
     retry: false,
   })
   const customFields = liveFields(fields.data)
+  // Поля связанных записей (тикет crm-filters/34) — только в условиях фильтра, не в колонках.
+  const related = useQuery({
+    queryKey: projectQueryKey(projectId, 'lists', 'fields', entity, 'related'),
+    queryFn: () => relatedConditionFields(api, projectId, entity),
+    retry: false,
+  })
+  const conditionFields = [...customFields, ...(related.data ?? [])]
 
   const rows = page.data?.pages.flatMap((p) => p.items) ?? []
   const permissions = access.data?.permissions
@@ -555,7 +568,7 @@ export function ListView<E extends FilterEntity>({
         value={{ selection: menu.selection, quick: menu.quick }}
         onChange={(quick) => changeMenu({ ...menu, quick })}
         options={options}
-        customFields={customFields}
+        customFields={conditionFields}
         {...(fieldLabels ? { fieldLabels } : {})}
         visibilities={visibilities}
         onSaved={(filter) => {
@@ -717,7 +730,7 @@ export function ListView<E extends FilterEntity>({
           value={editor.value}
           options={options}
           {...(fieldLabels ? { fieldLabels } : {})}
-          customFields={customFields}
+          customFields={conditionFields}
           onApply={applyTree}
           onClose={() => setEditor(null)}
           saved={editor.saved}

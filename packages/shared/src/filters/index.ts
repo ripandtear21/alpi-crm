@@ -60,7 +60,10 @@
 // связанная запись, каждое — отдельно; «порожньо» — ни у одной записи нет значения (и записей
 // нет). Сделки и задачи — только в охвате того, кто смотрит (apps/api/src/filters/compile.ts).
 // Пользовательские поля — `deal.custom.<id>`, `organization.custom.<id>` (у контактов),
-// `contact.custom.<id>`, `deal.custom.<id>` (у организаций). Префиксы — один уровень.
+// `contact.custom.<id>`, `deal.custom.<id>` (у организаций). Префиксы — один уровень, кроме
+// регистраций сделок (тикет crm-filters/34): `deal.registration.<поле>` — поля регистраций
+// фильтра сделок; верно, если подходит хотя бы одна регистрация хотя бы одной сделки (в охвате).
+// Решено без владельца — подтвердить: владелец ищет регистрации в группе «Угода: …».
 
 import { TASK_BUSY_VALUES, TASK_PRIORITIES, TASK_RESULTS } from '../tasks/index.ts'
 import {
@@ -338,6 +341,21 @@ const TASK_RECORD_FIELDS = {
   contact: { type: 'id', nullable: true },
 } as const satisfies Record<string, FilterFieldSpec>
 
+/**
+ * Поля регистрации сделки (тикет crm-filters/16): у сделок — `registration.<поле>`, у контактов и
+ * организаций — `deal.registration.<поле>` (тикет crm-filters/34). Верно, если подходит хотя бы
+ * одна регистрация; «порожньо» — ни у одной регистрации нет значения (и регистраций нет).
+ */
+const REGISTRATION_FIELDS = {
+  /** «Дата реєстрації» — момент, который прислал источник заявок. */
+  registeredAt: { type: 'date', nullable: true },
+  form: { type: 'text', nullable: true },
+  pageUrl: { type: 'text', nullable: true },
+  utmSource: { type: 'text', nullable: true },
+  utmMedium: { type: 'text', nullable: true },
+  utmCampaign: { type: 'text', nullable: true },
+} as const satisfies Record<string, FilterFieldSpec>
+
 /** Системные поля фильтров по спискам и задачам. */
 export const FILTER_FIELDS = {
   deals: {
@@ -367,23 +385,17 @@ export const FILTER_FIELDS = {
     // `organization.custom.<id|код>` (filters/custom.ts).
     ...prefixed('contact', CONTACT_FILTER_FIELDS),
     ...prefixed('organization', ORGANIZATION_FILTER_FIELDS),
-    // Регистрации сделки: верно, если подходит хотя бы одна; «порожньо» — ни у одной
-    // регистрации нет значения (и сделки без регистраций).
-    /** «Дата реєстрації» — момент, который прислал источник заявок. */
-    'registration.registeredAt': { type: 'date', nullable: true },
-    'registration.form': { type: 'text', nullable: true },
-    'registration.pageUrl': { type: 'text', nullable: true },
-    'registration.utmSource': { type: 'text', nullable: true },
-    'registration.utmMedium': { type: 'text', nullable: true },
-    'registration.utmCampaign': { type: 'text', nullable: true },
+    ...prefixed('registration', REGISTRATION_FIELDS),
   },
   // ---- Связанные записи контакта и организации (тикет crm-filters/22) ----
-  // Сделки — поля самой сделки (без условий по её задачам, товарам и связанным записям); товары
-  // сделок — своим префиксом `product`, как у фильтра сделок.
+  // Сделки — поля самой сделки (без условий по её задачам, товарам и связанным записям) и её
+  // регистраций (`deal.registration.*`, тикет crm-filters/34); товары сделок — своим префиксом
+  // `product`, как у фильтра сделок.
   contacts: {
     ...CONTACT_FILTER_FIELDS,
     ...prefixed('organization', ORGANIZATION_FILTER_FIELDS),
     ...prefixed('deal', DEAL_RECORD_FIELDS),
+    ...prefixed('deal', prefixed('registration', REGISTRATION_FIELDS)),
     ...prefixed('task', TASK_LINK_FIELDS),
     product: DEAL_PRODUCT_FIELD,
     ...prefixed('product', PRODUCT_LINE_FIELDS),
@@ -392,6 +404,7 @@ export const FILTER_FIELDS = {
     ...ORGANIZATION_FILTER_FIELDS,
     ...prefixed('contact', CONTACT_FILTER_FIELDS),
     ...prefixed('deal', DEAL_RECORD_FIELDS),
+    ...prefixed('deal', prefixed('registration', REGISTRATION_FIELDS)),
     ...prefixed('task', TASK_LINK_FIELDS),
     product: DEAL_PRODUCT_FIELD,
     ...prefixed('product', PRODUCT_LINE_FIELDS),
@@ -408,6 +421,16 @@ export const FILTER_FIELDS = {
 } as const satisfies Record<ConditionEntity, Record<string, FilterFieldSpec>>
 
 export type FilterField<E extends ConditionEntity> = keyof (typeof FILTER_FIELDS)[E] & string
+
+/**
+ * Поле самой сделки — с «часом неактивності» (срок этапа сделки): у фильтра сделок — без
+ * префикса, у задач, контактов и организаций — `deal.<поле>` без вложенного префикса (не
+ * `deal.registration.*`, тикет crm-filters/34).
+ */
+export function isOwnDealField(entity: ConditionEntity, field: string): boolean {
+  const own = entity === 'deals' ? field : field.startsWith('deal.') ? field.slice(5) : null
+  return own !== null && !own.includes('.')
+}
 
 /**
  * Значение «увійшов на етап»: этап и, у сравнений по времени, момент ISO или относительная дата.
@@ -712,7 +735,7 @@ export function parseFilter(
       // «Час неактивності» — срок этапа самой сделки: у полей задачи, строки товара, контакта и
       // организации его нет; у полей сделки (`deal.<поле>`) фильтров задач, контактов и
       // организаций — есть.
-      const ownDealField = entity === 'deals' ? !field.includes('.') : field.startsWith('deal.')
+      const ownDealField = isOwnDealField(entity, field)
       const relative = readRelativeDate(ownDealField ? 'deals' : entity, operator, value.value)
       if (!relative.ok) return fail(`${path}.value${relative.path}`, relative.message)
       if (relative.value.relative === 'rotting' && !ownDealField) {

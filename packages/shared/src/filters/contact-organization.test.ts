@@ -55,18 +55,19 @@ describe('поля связанных записей контактов и ор�
       'product',
       'product.name',
       'product.price',
+      // Регистрации сделок (crm-filters/34) — исключение из одного уровня префикса.
+      'deal.registration.form',
     ]) {
       expect(keys, field).toContain(field)
     }
-    // Под `deal.` нет условий по задачам и товарам сделки, её контакту, организации и
-    // регистрациям; полей людей у контакта нет.
+    // Под `deal.` нет условий по задачам и товарам сделки, её контакту и организации; полей
+    // людей у контакта нет.
     for (const field of [
       'deal.nextTask',
       'deal.taskCount',
       'deal.product',
       'deal.task.type',
       'deal.contact.name',
-      'deal.registration.form',
       'contact.name',
       'registration.form',
     ]) {

@@ -1,18 +1,21 @@
 import {
   type ConditionEntity,
-  CUSTOM_FIELD_PREFIX,
+  customFieldKey,
   customOperators,
   type DateRangePart,
   FILTER_FIELDS,
   type FieldDefinitionSummary,
+  type FieldEntity,
   type FilterCondition,
   type FilterFieldSpec,
   type FilterOperator,
   type FilterValue,
   fieldName,
+  findCustomField,
+  isOwnDealField,
   isRelativeDate,
   operatorsOf,
-  parseCustomRef,
+  parseAnyCustomRef,
   RELATIVE_DATE_OPERATORS,
   RELATIVE_PERIODS,
   type RelativeDate,
@@ -36,7 +39,9 @@ import { RecordPicker, recordKindOf } from './record-picker.tsx'
 // (docs/research/pipedrive-filters.md, «Относительные даты») и «N днів тому / вперед». Поле-ссылка
 // (`type: 'id'`) — никогда не ввод id текстом (тикет crm-filters/32): справочник списком, запись
 // (организация, контакт, сделка) — поиском по названию; id, которого нет в справочнике, —
-// «запис недоступний».
+// «запис недоступний». Пользовательские поля связанных записей (тикет crm-filters/34) — в группе
+// своей записи («Угода: …», «Організація: …», «Контакт: …» / «Людина: …») с ключом
+// `<запись>.custom.<id>`; свои — в группе «Додаткові поля» с ключом `custom.<id>`.
 
 /** Вариант значения поля-справочника (воронка, этап, ответственный…). */
 export interface FilterOption {
@@ -61,12 +66,18 @@ export interface ConditionDraft {
   value: FilterValue | undefined
 }
 
+/**
+ * Пользовательское поле в условии: своё или связанной записи (`via` — сделка, контакт или
+ * организация; тикет crm-filters/34), как в каталоге фильтра сервера.
+ */
+export type ConditionField = FieldDefinitionSummary & { via?: FieldEntity }
+
 /** Что строке нужно знать о списке: сущность, варианты значений, пользовательские поля. */
 export interface ConditionContext {
   entity: ConditionEntity
   options: FilterOptions
-  /** Пользовательские поля сущности, видимые пользователю (не в архиве). */
-  customFields: readonly FieldDefinitionSummary[]
+  /** Пользовательские поля, видимые пользователю (не в архиве): свои и связанных записей. */
+  customFields: readonly ConditionField[]
   /** Подписи системных полей сверх переводов `filters:fields.*`. */
   fieldLabels?: Partial<Record<string, string>>
 }
@@ -120,23 +131,32 @@ function specOf(entity: ConditionEntity, field: string): FilterFieldSpec {
 
 const locale = (language: string): 'uk' | 'ru' => (language === 'ru' ? 'ru' : 'uk')
 
-/** Пользовательское поле условия `custom.<id|код>[.start|.end]` и часть периода; не оно — null. */
+/**
+ * Пользовательское поле условия `[<запись>.]custom.<id|код>[.start|.end]` и часть периода; не
+ * оно — null. Поле связанной записи — только по ключу с её префиксом, своё — только без префикса.
+ */
 export function customFieldOf(
   key: string,
-  fields: readonly FieldDefinitionSummary[],
-): { field: FieldDefinitionSummary; part?: DateRangePart } | null {
-  const ref = parseCustomRef(key)
+  fields: readonly ConditionField[],
+): { field: ConditionField; part?: DateRangePart } | null {
+  const ref = parseAnyCustomRef(key)
   if (!ref) return null
-  const field = fields.find((f) => f.id === ref.key || f.code === ref.key)
+  const field = findCustomField(fields, ref.key, ref.via)
   if (!field) return null
   return ref.part === undefined ? { field } : { field, part: ref.part }
 }
 
 /** Ключи условий по пользовательским полям: у периода «з — по» — ещё начало и конец. */
-function customConditionKeys(fields: readonly FieldDefinitionSummary[]): string[] {
+function customConditionKeys(fields: readonly ConditionField[]): string[] {
   return fields.flatMap((field) => {
-    const key = `${CUSTOM_FIELD_PREFIX}${field.id}`
-    return field.type === 'date_range' ? [key, `${key}.start`, `${key}.end`] : [key]
+    const key = customFieldKey(field.id, undefined, field.via)
+    return field.type === 'date_range'
+      ? [
+          key,
+          customFieldKey(field.id, 'start', field.via),
+          customFieldKey(field.id, 'end', field.via),
+        ]
+      : [key]
   })
 }
 
@@ -144,7 +164,7 @@ function customConditionKeys(fields: readonly FieldDefinitionSummary[]): string[
 export function operatorsFor(
   entity: ConditionEntity,
   field: string,
-  customFields: readonly FieldDefinitionSummary[],
+  customFields: readonly ConditionField[],
 ): readonly FilterOperator[] {
   const custom = customFieldOf(field, customFields)
   return custom
@@ -384,21 +404,25 @@ export function ConditionRow({
   const set = (value: FilterValue | undefined) => edit({ value })
   const custom = customFieldOf(condition.field, customFields)
 
-  function systemLabel(field: string): string {
-    const group = groupOf(entity, field)
+  function systemLabel(field: string, of: ConditionEntity = entity): string {
+    const group = groupOf(of, field)
     const fallback = fieldLabels[field] ?? field
     if (!field.includes('.')) {
-      return tx(`fields.${OWN_LABELS[entity]}.${field}`, { defaultValue: fallback })
+      return tx(`fields.${OWN_LABELS[of]}.${field}`, { defaultValue: fallback })
     }
     const [prefix, ...rest] = field.split('.')
     const name = rest.join('.')
     // Поля контакта, организации и сделки — подписи их собственных списков.
-    const list: Record<string, string> = {
+    const list: Partial<Record<string, ConditionEntity>> = {
       contact: 'contacts',
       organization: 'organizations',
       deal: 'deals',
     }
-    const own = `fields.${list[prefix ?? ''] ?? prefix}.${name}`
+    const inner = list[prefix ?? '']
+    // Регистрации сделок контакта и организации (тикет crm-filters/34): «Угода: Реєстрація: …» —
+    // подпись поля в фильтре сделок с префиксом записи.
+    if (inner && rest.length > 1) return `${t(`groups.${group}`)}: ${systemLabel(name, inner)}`
+    const own = `fields.${inner ?? prefix}.${name}`
     return `${t(`groups.${group}`)}: ${tx(own, { defaultValue: fallback })}`
   }
 
@@ -406,7 +430,10 @@ export function ConditionRow({
     const found = customFieldOf(field, customFields)
     if (!found) return systemLabel(field)
     const name = fieldName(found.field, locale(i18n.language))
-    return found.part === undefined ? name : t(`editor.range.${found.part}`, { name })
+    const label = found.part === undefined ? name : t(`editor.range.${found.part}`, { name })
+    // Поле связанной записи — с её группой: «Угода: Канал».
+    const { via } = found.field
+    return via ? `${t(`groups.${groupOf(entity, `${via}.custom`)}`)}: ${label}` : label
   }
 
   /** Подпись оператора: у дат, «увійшов на етап» и нескольких вариантов — своя. */
@@ -693,7 +720,7 @@ export function ConditionRow({
           key={field}
           value={condition.value}
           op={op}
-          rotting={entity === 'deals' ? !field.includes('.') : field.startsWith('deal.')}
+          rotting={isOwnDealField(entity, field)}
           any={false}
           day={false}
           disabled={readOnly}
@@ -717,12 +744,18 @@ export function ConditionRow({
 
   const control = valueControl()
   const systemFields = Object.keys(FILTER_FIELDS[entity])
-  const customKeys = customConditionKeys(customFields)
-  const known = systemFields.includes(condition.field) || customKeys.includes(condition.field)
+  const ownCustom = customFields.filter((field) => field.via === undefined)
+  const customKeys = customConditionKeys(ownCustom)
+  // Поля связанных записей — в конце группы своей записи.
+  const relatedKeys = customConditionKeys(customFields.filter((field) => field.via !== undefined))
+  const known =
+    systemFields.includes(condition.field) ||
+    customKeys.includes(condition.field) ||
+    relatedKeys.includes(condition.field)
   const groups = GROUPS[entity]
     .map((group) => ({
       group,
-      fields: systemFields.filter((field) => groupOf(entity, field) === group),
+      fields: [...systemFields, ...relatedKeys].filter((field) => groupOf(entity, field) === group),
     }))
     .filter(({ fields }) => fields.length > 0)
 

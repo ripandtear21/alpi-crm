@@ -454,7 +454,9 @@ const FIELD_SQL: { [E in ConditionEntity]: Record<string, FieldSql> } = {
   },
   // Поля `organization.*` и `deal.*` контакта, `contact.*` и `deal.*` организации — строки
   // FIELD_SQL их списков в подзапросе (relatedRecordCondition); задачи и товары — строки
-  // LIST_RELATED_ROWS (тикет crm-filters/22).
+  // LIST_RELATED_ROWS (тикет crm-filters/22). Регистрации сделок `deal.registration.*` (тикет
+  // crm-filters/34) — тем же путём: строки `registration.*` фильтра сделок по сделкам в охвате
+  // сделок, адрес страницы — ещё и только с контактом регистрации в охвате контактов.
   contacts: {
     name: {
       column: sql`concat_ws(' ', contact.first_name, contact.last_name)`,
