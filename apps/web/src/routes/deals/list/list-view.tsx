@@ -50,7 +50,13 @@ import {
   type FilterPreview,
   type SaveFilterRequest,
 } from './filter-editor.tsx'
-import { bulkFilter, EMPTY_MENU_STATE, type ListMenuState, listScope } from './list-selection.ts'
+import {
+  bulkFilter,
+  EMPTY_MENU_STATE,
+  type ListMenuState,
+  listScope,
+  previewTree,
+} from './list-selection.ts'
 import { type ListRows, type ListScope, type ListsApi, ListsApiError } from './lists-api.ts'
 import './lists.css'
 
@@ -360,8 +366,13 @@ export function ListView<E extends FilterEntity>({
     changeMenu({ ...menu, selection, tree: EMPTY_FILTER })
   }
 
-  /** «Попередній перегляд» редактора: первые 10 записей и число, мимо выдачи списка. */
-  async function previewFilter(filter: FilterGroup): Promise<FilterPreview> {
+  /**
+   * «Попередній перегляд» редактора: первые 10 записей и число, мимо выдачи списка. Условия
+   * редактора — с воронкой и быстрыми условиями выбора (тикет crm-filters/36), как выдача после
+   * сохранения фильтра.
+   */
+  async function previewFilter(conditions: FilterGroup): Promise<FilterPreview> {
+    const filter = previewTree(menu, conditions)
     const keys = shownColumns.slice(0, 3)
     const [page, total] = await Promise.all([
       api.page(projectId, entity, { filter, sort: defaultSort, limit: PREVIEW_ROWS }),

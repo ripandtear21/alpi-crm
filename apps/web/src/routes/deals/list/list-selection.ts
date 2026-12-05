@@ -174,10 +174,35 @@ export function menuSearchOf(state: ListMenuState): ListMenuSearch {
   }
 }
 
+/**
+ * Условие воронки выбора: пусто при «Усі воронки», одно `pipeline eq <id>` с выбранной. Одно на
+ * выдачу списка и «Попередній перегляд» редактора (тикет crm-filters/36), чтобы число
+ * предпросмотра совпадало со списком после сохранения фильтра.
+ */
+export function pipelineConditions(state: Pick<ListMenuState, 'pipeline'>): FilterCondition[] {
+  return state.pipeline !== null ? [{ field: 'pipeline', op: 'eq', value: state.pipeline }] : []
+}
+
+/**
+ * Дерево «Попереднього перегляду» редактора — то, что список покажет после «Зберегти»: воронка
+ * выбора, условия редактора и быстрые условия меню через «І», в порядке `bulkFilter` для
+ * сохранённого фильтра. «Зберегти» делает фильтр пунктом меню: владелец и команда меню им
+ * заменяются (spec.md, «Меню «Фільтр»») и в дерево не идут, а быстрые условия и воронка остаются
+ * в выдаче. Без воронки и быстрых условий — условия редактора как есть.
+ */
+export function previewTree(
+  state: Pick<ListMenuState, 'pipeline' | 'quick'>,
+  tree: FilterGroup,
+): FilterGroup {
+  const pipeline = pipelineConditions(state)
+  if (pipeline.length === 0 && state.quick.length === 0) return tree
+  // Корень «І» раскрывается в общую группу, «АБО» — одной группой, как в baseNodes.
+  return { and: [...pipeline, ...('and' in tree ? tree.and : [tree]), ...state.quick] }
+}
+
 /** Части выбора, которые не зависят от сохранённого фильтра: воронка и незбережений фильтр. */
 function baseNodes(state: ListMenuState): FilterNode[] {
-  const pipeline: FilterNode[] =
-    state.pipeline !== null ? [{ field: 'pipeline', op: 'eq', value: state.pipeline }] : []
+  const pipeline: FilterNode[] = pipelineConditions(state)
   // Корень «І» раскрывается в общую группу (не растёт вложенность), «АБО» — одной группой.
   const tree: FilterNode[] =
     state.selection.kind !== 'all' || isEmpty(state.tree)
