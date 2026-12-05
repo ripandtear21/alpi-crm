@@ -10,14 +10,25 @@ import { TASK_COLUMNS, type TaskColumn } from '@alpi/shared'
 // экспортируется для частей экрана (tasks-page-parts.tsx).
 export { TASK_COLUMNS, type TaskColumn } from '@alpi/shared'
 
+/**
+ * Колонки по умолчанию — 13, в порядке Pipedrive (тикет crm-pipedrive-look/36): Виконано, Тема,
+ * Тип, Угода, Результат, Контакт, Email і Телефон контакту, Організація, Дата, Тривалість,
+ * Відповідальний, Час виконання.
+ */
 export const DEFAULT_TASK_COLUMNS: readonly TaskColumn[] = [
   'done',
   'subject',
   'type',
   'deal',
+  'result',
   'contact',
+  'contactEmail',
+  'contactPhone',
+  'organization',
   'start',
+  'duration',
   'owner',
+  'doneAt',
 ]
 
 /** Сортировка экрана: по дате (началу), теме, ответственному. */

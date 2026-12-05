@@ -74,8 +74,24 @@ export interface TaskListQuery {
   filter_id?: string
 }
 
+/**
+ * Строка списка задач (тикет crm-pipedrive-look/36): задача и то, что показывает экран «Задачі».
+ */
+export interface TaskListItem extends TaskView {
+  /**
+   * Основной телефон первого человека задачи (`contactIds[0]`; нет основного — первый по
+   * алфавиту). null — телефона нет, у роли нет права «контакты: смотреть» или человек вне охвата
+   * контактов роли.
+   */
+  contactPhone: string | null
+  /** Основной email первого человека задачи — по тем же правилам, что `contactPhone`. */
+  contactEmail: string | null
+  /** Просрочена: открыта и её конец прошёл по времени проекта — как условие `overdue=true`. */
+  overdue: boolean
+}
+
 /** Страница списка задач; с `filter_id` — ещё число неприменённых условий фильтра. */
-export type TaskListPage = Page<TaskView> & { unavailableConditions?: number }
+export type TaskListPage = Page<TaskListItem> & { unavailableConditions?: number }
 
 const SORT = 'start:asc'
 
@@ -179,7 +195,13 @@ export async function listTasks(
   const page = found.slice(0, query.limit)
   const last = page.at(-1)
   return ok({
-    data: page.map(taskView),
+    // Заготовка интерфейса для раннего ревью: значения считает следующий коммит.
+    data: page.map((row) => ({
+      ...taskView(row),
+      contactPhone: null,
+      contactEmail: null,
+      overdue: false,
+    })),
     next_cursor:
       found.length > query.limit && last
         ? encodePageCursor(SORT, { v: last.sort_key, id: last.id })

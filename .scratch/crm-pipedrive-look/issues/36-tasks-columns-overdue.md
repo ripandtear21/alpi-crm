@@ -1,7 +1,8 @@
 # Список задач: 13 колонок Pipedrive, телефон и email контакта, просроченные красным
 
 Type: task
-Status: open
+Status: claimed 2026-12-05T18:54Z
+Branch: crm-pipedrive-look/36
 Blocked by: 35
 Source: решение владельца 2026-12-04 (пункт 2 — «колонки списков»); .scratch/crm-pipedrive-look/spec.md («Задачи»); docs/research/pipedrive-parity.md (строки 13.7, 13.8); экран Pipedrive — docs/research/pipedrive-screens.md (§5.1: колонки по умолчанию, «Строки»)
 

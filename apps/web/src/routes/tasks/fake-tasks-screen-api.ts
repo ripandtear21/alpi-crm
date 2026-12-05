@@ -18,6 +18,7 @@ import {
   BulkTasksError,
   MAX_BULK_TASKS,
   screenQueryParams,
+  type TaskListRow,
   type TasksScreenApi,
   type TasksScreenQuery,
 } from './tasks-screen-api.ts'
@@ -31,6 +32,9 @@ import {
 // применяются по `filterId`; условия `filter=` и сохранённых фильтров подставной клиент считает
 // сам — только поля `owner` («я» — `me`, команды — `teams`), `type`, `done` и `deal.stage` (этап
 // сделки задачи — `dealStages`); другое поле — ошибка теста, а не молча пропущенное условие.
+// Строка списка (тикет crm-pipedrive-look/36): телефон и email первого человека задачи — из
+// `contacts` (нет там — как вне охвата контактов роли: null), просрочка — открыта и день конца
+// раньше `today`.
 
 export interface FakeTasksScreenApi extends TasksScreenApi {
   denied: Set<string>
@@ -48,6 +52,8 @@ export interface FakeTasksScreenOptions {
   pipelines?: PipelineSummary[]
   /** Этапы сделок задач: id сделки → id этапа. */
   dealStages?: Readonly<Record<string, string>>
+  /** Основные телефон и email людей в охвате роли: id человека → они. */
+  contacts?: Readonly<Record<string, { phone?: string | null; email?: string | null }>>
 }
 
 function addDays(date: string, days: number): string {
@@ -130,9 +136,12 @@ function matches(task: Task, query: TasksScreenQuery, today: string, context: Co
   const range = periodRange(query, today)
   if (range && (task.endDate < range[0] || task.startDate > range[1])) return false
   // Просрочена: открыта и день конца прошёл (время подставной клиент не сравнивает).
-  if (query.overdue && (task.doneAt !== null || task.endDate >= today)) return false
+  if (query.overdue && !overdue(task, today)) return false
   return true
 }
+
+/** Просрочена: открыта и день конца раньше `today` (время подставной клиент не сравнивает). */
+const overdue = (task: Task, today: string) => task.doneAt === null && task.endDate < today
 
 export function fakeTasksScreenApi(
   tasks: FakeTasksApi,
@@ -167,7 +176,17 @@ export function fakeTasksScreenApi(
         .sort((a, b) =>
           `${a.startDate}${a.startTime ?? ''}`.localeCompare(`${b.startDate}${b.startTime ?? ''}`),
         )
-      return { tasks: structuredClone(found), truncated: false }
+      const rows: TaskListRow[] = found.map((task) => {
+        const first = task.contactIds[0]
+        const contact = first === undefined ? undefined : options.contacts?.[first]
+        return {
+          ...structuredClone(task),
+          contactPhone: contact?.phone ?? null,
+          contactEmail: contact?.email ?? null,
+          overdue: overdue(task, today),
+        }
+      })
+      return { tasks: rows, truncated: false }
     },
     async filterOwners() {
       return structuredClone(tasks.taskOwners)

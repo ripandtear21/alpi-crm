@@ -16,20 +16,24 @@ import type { SavedFilterType } from './index.ts'
 
 /**
  * Колонки экрана «Задачі» (тикет crm-tasks/09). Список здесь, а не в apps/web, чтобы API
- * проверял ключи столбцов фильтра задач (тикет crm-filters/23).
+ * проверял ключи столбцов фильтра задач (тикет crm-filters/23). Порядок — порядок показа:
+ * первые 13 — колонки Pipedrive по умолчанию (тикет crm-pipedrive-look/36), дальше — остальные.
  */
 export const TASK_COLUMNS = [
   'done',
   'subject',
   'type',
   'deal',
+  'result',
   'contact',
+  'contactEmail',
+  'contactPhone',
   'organization',
   'start',
   'duration',
   'owner',
+  'doneAt',
   'priority',
-  'result',
   'note',
   'createdAt',
 ] as const

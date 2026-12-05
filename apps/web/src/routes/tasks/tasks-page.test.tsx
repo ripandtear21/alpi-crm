@@ -40,6 +40,23 @@ const PIPELINE = '00000000-0000-4000-9400-000000000101'
 const STAGE_NEW = '00000000-0000-4000-9400-000000000111'
 const STAGE_TRIAL = '00000000-0000-4000-9400-000000000112'
 
+/** Колонки по умолчанию — 13, в порядке Pipedrive (тикет crm-pipedrive-look/36). */
+const PIPEDRIVE_HEADERS = [
+  'Виконано',
+  'Тема',
+  'Тип',
+  'Угода',
+  'Результат',
+  'Контакт',
+  'Email контакту',
+  'Телефон контакту',
+  'Організація',
+  'Дата',
+  'Тривалість',
+  'Відповідальний',
+  'Час виконання',
+]
+
 let tasks: FakeTasksApi
 let menuApi: FakeFilterMenuApi
 let screenApi: FakeTasksScreenApi
@@ -118,6 +135,7 @@ beforeEach(() => {
     teams: { [TEAM.id]: [ids.olena] },
     menu: menuApi,
     dealStages: { [ids.deal]: STAGE_TRIAL },
+    contacts: { [ids.contact]: { phone: '+380670000001', email: 'olha@example.com' } },
     pipelines: [
       {
         id: PIPELINE,
@@ -355,19 +373,19 @@ describe('экран «Задачі»: колонки и сортировка', 
     await userEvent.click(screen.getByRole('button', { name: 'Колонки' }))
     const dialog = await screen.findByRole('dialog', { name: 'Колонки' })
     await userEvent.click(within(dialog).getByRole('checkbox', { name: 'Тип' }))
-    await userEvent.click(within(dialog).getByRole('checkbox', { name: 'Організація' }))
+    await userEvent.click(within(dialog).getByRole('checkbox', { name: 'Важливість' }))
     await userEvent.click(within(dialog).getByRole('button', { name: 'Застосувати' }))
     await waitFor(() =>
       expect(within(table).queryByRole('columnheader', { name: 'Тип' })).toBeNull(),
     )
-    expect(within(table).getByRole('columnheader', { name: 'Організація' })).toBeTruthy()
+    expect(within(table).getByRole('columnheader', { name: 'Важливість' })).toBeTruthy()
 
     // «Перезагрузка»: экран заново, хранилище браузера — то же.
     first.unmount()
     renderPage()
     const again = await screen.findByRole('table', { name: 'Задачі' })
     expect(within(again).queryByRole('columnheader', { name: 'Тип' })).toBeNull()
-    expect(within(again).getByRole('columnheader', { name: 'Організація' })).toBeTruthy()
+    expect(within(again).getByRole('columnheader', { name: 'Важливість' })).toBeTruthy()
     expect(within(again).getByRole('columnheader', { name: /Тема/ })).toBeTruthy()
   })
 
@@ -401,7 +419,7 @@ describe('экран «Задачі»: колонки и сортировка', 
     await userEvent.click(within(table).getByRole('button', { name: 'Відповідальний' }))
     expect((await shownSubjects())[2]).toBe('Задача Олени')
     // Снова по дате: «Кілька днів» начинается вчера, раньше задач сегодняшнего дня.
-    await userEvent.click(within(table).getByRole('button', { name: 'Дата і час' }))
+    await userEvent.click(within(table).getByRole('button', { name: 'Дата' }))
     expect((await shownSubjects())[0]).toBe('Кілька днів')
   })
 })
@@ -787,15 +805,7 @@ describe('экран «Задачі»: столбцы фильтра и «Поп
     filters()
     renderPage()
     await shownSubjects()
-    expect(await headers()).toEqual([
-      'Виконано',
-      'Тема',
-      'Тип',
-      'Угода',
-      'Контакт',
-      'Дата і час',
-      'Відповідальний',
-    ])
+    expect(await headers()).toEqual(PIPEDRIVE_HEADERS)
     await choose('Фільтри', 'Мої стовпці')
     await waitFor(async () =>
       expect(await headers()).toEqual(['Відповідальний', 'Тема', 'Важливість']),
@@ -846,8 +856,173 @@ describe('экран «Задачі»: столбцы фильтра и «Поп
       expect(menuApi.calls.find((call) => call.method === 'POST')?.body).toMatchObject({
         type: 'tasks',
         name: 'Задачі зі стовпцями',
-        columns: ['done', 'subject', 'type', 'deal', 'contact', 'start', 'owner'],
+        columns: [
+          'done',
+          'subject',
+          'type',
+          'deal',
+          'result',
+          'contact',
+          'contactEmail',
+          'contactPhone',
+          'organization',
+          'start',
+          'duration',
+          'owner',
+          'doneAt',
+        ],
       }),
     )
   })
+})
+
+describe('экран «Задачі»: колонки Pipedrive и выделение строк (тикет crm-pipedrive-look/36)', () => {
+  /** Подписи столбцов таблицы задач по порядку (без столбца выбора строк). */
+  async function headers(): Promise<string[]> {
+    const table = await screen.findByRole('table', { name: 'Задачі' })
+    return within(table)
+      .getAllByRole('columnheader')
+      .filter((th) => !th.classList.contains('list-table__check'))
+      .map((th) => (th.textContent ?? '').replace(/[↑↓↕]/g, '').trim())
+  }
+
+  /** Строка таблицы задачи `subject`. */
+  async function rowOf(subject: string): Promise<HTMLElement> {
+    const table = await screen.findByRole('table', { name: 'Задачі' })
+    const row = await waitFor(() => {
+      const found = table.querySelector<HTMLElement>(`tr[data-subject="${subject}"]`)
+      if (!found) throw new Error(`нет строки «${subject}»`)
+      return found
+    })
+    return row
+  }
+
+  /** Ячейка строки `subject` под столбцом `header`. */
+  async function cellOf(subject: string, header: string): Promise<HTMLElement> {
+    const index = (await headers()).indexOf(header)
+    if (index < 0) throw new Error(`нет столбца «${header}»`)
+    // +1 — столбец выбора строк.
+    const cell = (await rowOf(subject)).querySelectorAll('td')[index + 1]
+    if (!cell) throw new Error(`нет ячейки «${header}» у «${subject}»`)
+    return cell as HTMLElement
+  }
+
+  /** Доступное описание кнопки темы строки (aria-describedby). */
+  function subjectDescription(row: HTMLElement): string {
+    const button = within(row).getByRole('button', { name: row.getAttribute('data-subject') ?? '' })
+    const ids = (button.getAttribute('aria-describedby') ?? '').split(' ').filter(Boolean)
+    return ids.map((id) => document.getElementById(id)?.textContent ?? '').join(' ')
+  }
+
+  it('колонки по умолчанию — 13, в порядке Pipedrive', async () => {
+    renderPage()
+    await shownSubjects()
+    expect(await headers()).toEqual(PIPEDRIVE_HEADERS)
+  })
+
+  it('телефон и email контакта — ссылки tel: и mailto:; контакт вне охвата — пусто', async () => {
+    add('Дзвінок Ользі', {
+      startDate: TODAY,
+      endDate: TODAY,
+      contactIds: [ids.contact],
+    })
+    add('Дзвінок без доступу', {
+      startDate: TODAY,
+      endDate: TODAY,
+      contactIds: [ids.otherContact],
+    })
+    renderPage()
+    await shownSubjects()
+    const phone = await cellOf('Дзвінок Ользі', 'Телефон контакту')
+    expect(within(phone).getByRole('link', { name: '+380670000001' }).getAttribute('href')).toBe(
+      'tel:+380670000001',
+    )
+    const email = await cellOf('Дзвінок Ользі', 'Email контакту')
+    expect(within(email).getByRole('link', { name: 'olha@example.com' }).getAttribute('href')).toBe(
+      'mailto:olha@example.com',
+    )
+    expect((await cellOf('Дзвінок без доступу', 'Телефон контакту')).textContent).toBe('')
+    expect((await cellOf('Дзвінок без доступу', 'Email контакту')).textContent).toBe('')
+  })
+
+  it('просроченная невыполненная — тема, сделка и контакт выделены, описание «Прострочено»; выполненная и сегодняшняя — нет', async () => {
+    add('Прострочена з угодою', {
+      startDate: '2026-12-02',
+      endDate: '2026-12-02',
+      dealId: ids.deal,
+      contactIds: [ids.contact],
+    })
+    add('Виконана вчора', {
+      startDate: '2026-12-02',
+      endDate: '2026-12-02',
+      dealId: ids.deal,
+      doneAt: '2026-12-02T10:00:00Z',
+    })
+    renderPage()
+    await shownSubjects()
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Показати виконані' }))
+
+    const overdue = await rowOf('Прострочена з угодою')
+    expect(overdue.classList.contains('tasks-row--overdue')).toBe(true)
+    expect(subjectDescription(overdue)).toBe('Прострочено')
+    expect(
+      (await cellOf('Прострочена з угодою', 'Угода')).querySelector('.tasks-overdue'),
+    ).not.toBeNull()
+    expect(
+      (await cellOf('Прострочена з угодою', 'Контакт')).querySelector('.tasks-overdue'),
+    ).not.toBeNull()
+
+    const done = await rowOf('Виконана вчора')
+    expect(done.classList.contains('tasks-row--overdue')).toBe(false)
+    expect(subjectDescription(done)).toBe('')
+    expect((await cellOf('Виконана вчора', 'Угода')).querySelector('.tasks-overdue')).toBeNull()
+
+    const today = await rowOf('Сьогоднішній дзвінок')
+    expect(today.classList.contains('tasks-row--overdue')).toBe(false)
+  })
+
+  it('метка «Нове» — у задачи, созданной за последние 24 часа', async () => {
+    const hour = 60 * 60_000
+    add('Щойно створена', {
+      startDate: TODAY,
+      endDate: TODAY,
+      createdAt: new Date(Date.now() - hour).toISOString(),
+    })
+    add('Створена позавчора', {
+      startDate: TODAY,
+      endDate: TODAY,
+      createdAt: new Date(Date.now() - 25 * hour).toISOString(),
+    })
+    renderPage()
+    await shownSubjects()
+    expect(within(await rowOf('Щойно створена')).getByText('Нове')).toBeTruthy()
+    expect(within(await rowOf('Створена позавчора')).queryByText('Нове')).toBeNull()
+  })
+
+  it('тема — со значком типа; «Час виконання» — у выполненной', async () => {
+    renderPage()
+    await shownSubjects()
+    const subject = await cellOf('Завтрашня зустріч', 'Тема')
+    expect(subject.querySelector('svg[data-icon="meeting"]')).not.toBeNull()
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Показати виконані' }))
+    await waitFor(async () =>
+      expect((await cellOf('Виконана сьогодні', 'Час виконання')).textContent).not.toBe(''),
+    )
+    expect((await cellOf('Сьогоднішній дзвінок', 'Час виконання')).textContent).toBe('')
+  })
+
+  it('axe: таблица с новыми колонками, просроченной строкой и меткой «Нове» — без нарушений', async () => {
+    add('Прострочена з угодою', {
+      startDate: '2026-12-02',
+      endDate: '2026-12-02',
+      dealId: ids.deal,
+      contactIds: [ids.contact],
+      createdAt: new Date().toISOString(),
+    })
+    renderPage()
+    await shownSubjects()
+    await rowOf('Прострочена з угодою')
+    const table = screen.getByRole('table', { name: 'Задачі' })
+    expect(await axeViolations(table)).toEqual([])
+  }, 15_000)
 })

@@ -554,6 +554,10 @@ export function TasksPage({
     result: (task) => (task.result ? t(`result.${task.result}`) : ''),
     note: (task) => <span className="tasks-note">{task.note ?? ''}</span>,
     createdAt: (task) => dateTime.format(new Date(task.createdAt)),
+    // Заготовка интерфейса для раннего ревью: ячейки заполняет следующий коммит.
+    contactEmail: () => '',
+    contactPhone: () => '',
+    doneAt: () => '',
   }
   const columnLabel = (column: TaskColumn) => t(`screen.column.${column}`)
 
