@@ -339,11 +339,19 @@ test.describe
     // менеджера в строке над канбаном и «Сортувати за → Сума» со стрелкой — в адресе; после
     // карточки сделки и «назад» выбор и порядок карточек те же.
     test('8. канбан: закреплённый фильтр и «Сортувати за → Сума» — после карточки и «назад» на месте', async () => {
-      const PINNED = 'Канбан 19: з сумою'
+      const PINNED = 'Канбан 19: воронка ALPI'
       const projects = await json<{ id: string; code: string }[]>(
         await page.request.get('/api/projects'),
       )
       const headers = { 'X-Project-Id': projects.find((p) => p.code === 'alpi')?.id ?? '' }
+      const pipelines = await json<Pipeline[]>(
+        await page.request.get('/api/v1/pipelines', { headers }),
+      )
+      const alpi = pipelines.find((p) => p.code === 'alpi')
+      if (!alpi) throw new Error('в seed нет воронки ALPI')
+      // Условие — воронка доски: в ней у менеджера заведомо есть сделки (beforeAll нашёл колонку
+      // с ними). Условие по сумме не годится: у сделок seed бывает сумма 0, и в CI у менеджера
+      // их не нашлось ни одной — колонки пустые.
       const filter = await json<{ id: string }>(
         await page.request.post('/api/v1/filters', {
           headers,
@@ -351,13 +359,19 @@ test.describe
             type: 'deals',
             name: PINNED,
             visibility: 'personal',
-            conditions: { and: [{ field: 'amount', op: 'gt', value: 0 }] },
+            conditions: { and: [{ field: 'pipeline', op: 'eq', value: alpi.id }] },
           },
         }),
         201,
       )
       const pin = await page.request.put(`/api/v1/filters/${filter.id}/pin`, { headers })
       expect(pin.status(), await pin.text()).toBe(204)
+      // Данные шага, а не экран: фильтр отдаёт открытые сделки менеджера — иначе пустой канбан
+      // ниже ничего не проверяет.
+      const matched = await json<{ count: number }>(
+        await page.request.get(`/api/v1/deals/count?filter_id=${filter.id}`, { headers }),
+      )
+      expect(matched.count, 'сохранённый фильтр шага 8 не нашёл ни одной сделки').toBeGreaterThan(0)
 
       await page.goto('/p/alpi/deals')
       await waitForBoard(page)
