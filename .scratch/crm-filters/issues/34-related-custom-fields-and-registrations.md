@@ -31,16 +31,16 @@ Source: owner-check fail 2026-12-05 of crm-filters 11, item 6 — 30-rework-11-i
 - `apps/web/src/components/filter-menu/condition-row.tsx` (ключи и группы полей с `via`)
 - `apps/web/src/locales/uk/filters.json`, `apps/web/src/locales/ru/filters.json`
 - `.scratch/crm-filters/spec.md` — абзацы из п. 3
-- Тесты, где уже живут проверки связанных записей контактов и организаций (добавлено исполнителем, вопрос оркестратору): `apps/api/src/filters/contact-organization.test.ts`, `packages/shared/src/filters/contact-organization.test.ts` (снято утверждение «нет `deal.registration.form`»), `apps/web/src/routes/deals/list/custom-fields.test.tsx`
+- Тесты, где уже живут проверки связанных записей контактов и организаций: `apps/api/src/filters/contact-organization.test.ts`, `packages/shared/src/filters/contact-organization.test.ts` (снято утверждение «нет `deal.registration.form`»), `apps/web/src/routes/deals/list/custom-fields.test.tsx`
 
 ## Done when
 
 - [ ] Тест API: фильтр контактов `deal.custom.<код> eq …` и `deal.registration.utmSource eq facebook` находит только людей, у чьих сделок (где он основной) это есть; менеджер с охватом «свои» — только по сделкам своего охвата, чужие сделки не раскрываются (сравнение с выдачей администратора, как в `related.test.ts`); то же для организаций; изоляция проектов — регистрации проекта B не влияют на фильтр в A.
-  - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/contact-organization.test.ts --testTimeout=60000 --hookTimeout=400000` exit 0 · mac - · f86326a86e7db5a1fa761244b9956a795799baa4
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/contact-organization.test.ts --maxWorkers=1 --testTimeout=60000 --hookTimeout=400000` exit 0 · mac - · e5b95621829c1325ae8a7ea6059bef788fe58b27
 - [ ] Тест редактора: в фильтре контактов в «Угода: …» есть пользовательские поля сделки и «Угода: Реєстрація: …»; в фильтре сделок — пользовательские поля контакта и организации; условие по пользовательскому полю сделки сохраняется с ключом `deal.custom.<id>` и снова открывается с подписью поля.
-  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/custom-fields.test.tsx --testTimeout=60000` exit 0 · mac - · f86326a86e7db5a1fa761244b9956a795799baa4
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/custom-fields.test.tsx apps/web/src/routes/deals/list/list-menu.test.tsx --maxWorkers=1 --testTimeout=60000` exit 0 · mac - · e5b95621829c1325ae8a7ea6059bef788fe58b27
 - [ ] Тест: поле, скрытое от роли, не предлагается в редакторе.
-  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/custom-fields.test.tsx` exit 0 и `pnpm vitest run apps/api/src/filters/contact-organization.test.ts` exit 0 · mac - · f86326a86e7db5a1fa761244b9956a795799baa4
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/custom-fields.test.tsx apps/web/src/routes/deals/list/list-menu.test.tsx --maxWorkers=1 --testTimeout=60000` exit 0 и `pnpm vitest run apps/api/src/filters/contact-organization.test.ts --maxWorkers=1 --testTimeout=60000 --hookTimeout=400000` exit 0 · mac - · e5b95621829c1325ae8a7ea6059bef788fe58b27
 - [ ] `pnpm verify` зелёный.
 
 Проверка: линза безопасности (`security`) — условия по сделкам и регистрациям не раскрывают записи вне охвата.
