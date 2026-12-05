@@ -1,7 +1,8 @@
 # Выбор из справочника вместо поля для ID в условиях «Тип задачі», «Організація», «Товар» и других полях-ссылках
 
 Type: task
-Status: claimed 2026-12-05T15:37Z
+Status: done 2026-12-05T18:05Z
+PR: #203
 Branch: crm-filters/32
 Risk: —
 Blocked by: None — can start immediately
@@ -33,10 +34,14 @@ Source: owner-check fail 2026-12-05 of crm-filters 11, item 6 — 30-rework-11-i
 
 - [ ] Тест редактора: в фильтрах сделок, контактов и организаций «Задача: Тип задачі» — список типов, выбор «Передзвонити» сохраняет его id; «Товар» — список товаров; «Контакт: Організація» (сделки) и «Організація» (контакты) — поиск по названию, выбор подсказки сохраняет id; при просмотре сохранённого фильтра — названия, а не id.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/reference-conditions.test.tsx apps/web/src/routes/tasks` exit 0 · mac - · c4e81da76907b6e4ff4dcf9a41ac9b704c685d05
+  - evidence: review pass · PR #203 · - - · 68287b2145434592b6a3bab28f3e9f3910102fe0
 - [ ] Тест-перебор: для каждого поля `type: 'id'` в `FILTER_FIELDS` каждой сущности строка условия не рисует текстовое поле (`textbox` без подсказок поиска).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/filter-menu/record-picker.test.tsx` exit 0 · mac - · c4e81da76907b6e4ff4dcf9a41ac9b704c685d05
+  - evidence: review pass · PR #203 · - - · 68287b2145434592b6a3bab28f3e9f3910102fe0
 - [ ] Тест: id удалённого товара, типа или организации в сохранённом фильтре показан как «запис недоступний», редактор не падает.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/filter-menu/record-picker.test.tsx apps/web/src/routes/deals/list/reference-conditions.test.tsx` exit 0 · mac - · c4e81da76907b6e4ff4dcf9a41ac9b704c685d05
+  - evidence: review pass · PR #203 · - - · 68287b2145434592b6a3bab28f3e9f3910102fe0
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47547259222 · ci - · 68287b2145434592b6a3bab28f3e9f3910102fe0
 
 ## Результат

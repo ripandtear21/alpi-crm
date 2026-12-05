@@ -104,3 +104,7 @@ Code: `apps/web/src/routes/tasks/tasks-page.tsx:671-682` · key lines: 674, 675,
 3. Откуда экран знает условия сохранённого фильтра, если в запросе списка только его `filter_id`?
    - Ответ: из списка фильтров меню (`saved.data`, `GET /v1/filters`), который уже загружен; по `chosenId` берутся `conditions` выбранного фильтра.
    - Строки: `apps/web/src/routes/tasks/tasks-page.tsx:256`
+
+## 7. Что нашёл review и что осталось
+
+> VERIFIED (725e379c58c91f069daea9626d7d66ea924bfa23): перебазирование без изменения диффа тикета — git patch-id совпадает с проверенным 1a69fac8c66f9b89a772882d1adcc71429850e6f (789aa556557cd8090a368b6fc4ffd528a8528159). CI зелёный: https://github.com/ripandtear21/alpi-crm/actions/runs/47546501208

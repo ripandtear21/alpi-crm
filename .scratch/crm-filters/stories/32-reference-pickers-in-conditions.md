@@ -183,3 +183,62 @@ Code: `apps/web/src/routes/deals/list/deals-list-page.tsx:381-392` · key lines:
 3. Почему 403 при чтении записи — не ошибка, а «записи нет»?
    - Ответ: запись вне охвата роли пользователь видеть не вправе; для фильтра это то же, что удалённая запись — показать «запис недоступний», а не падать.
    - Строки: `apps/web/src/components/filter-menu/filter-menu-api.ts:228-230`
+
+## 9. Что нашёл review и что осталось
+
+> REJECTED (671b42b)
+>
+> - `apps/web/src/routes/tasks/tasks-page.tsx:291-294` [med]: экран задач передаёт в `taskFilterOptions` только команды и типы задач. Товаров и причин проигрыша нет, поэтому «Угода: Товар» и «Угода: Причина програшу» в фильтре задач — пустой список (раньше можно было вписать id, теперь условие не собрать), а сохранённый фильтр с таким условием показывает «запис недоступний». Юнит-тесты передают товары сами и дыру не ловят. Исправление: `useConditionDirectories(api, projectId)` в tasks-page, `products` и `lostReasons` в `taskFilterOptions`; тест экрана задач.
+> - `apps/web/src/components/filter-menu/record-picker.tsx:142-176` [low]: чипы выбранных записей стоят над подписью «Значення», будто относятся к оператору (deals-saved-names-*.png). Вывести после поля поиска.
+> - `condition-row.tsx:686` [low, вопрос]: мигание «запис недоступний» при холодной загрузке с условием в адресе — на стенде не воспроизведено.
+>
+> Блокер владельца на стенде снят: в фильтре сделок «Тип задачі» — список из 22 типов, «Передзвонити» сохраняет id; текстовых полей в строке условия 0; «Контакт: Організація» по «Виг» находит «ТОВ Вигадана»; сохранённый фильтр показывает названия. API сверен: task-types archived=true, products с правом, /v1/search с охватом роли. Скриншоты — /tmp/claude-502/verify-f32/screens/. gate fast EXIT=0; vitest 26/26; мутант condition-row.tsx:671 красный.
+
+Code: `apps/web/src/routes/tasks/tasks-page.tsx:291-294` · key lines: 291
+
+```tsx
+    queryFn: () => api.pipelines(projectId),
+    retry: false,
+  })
+  const access = useQuery({
+```
+
+Code: `apps/web/src/components/filter-menu/record-picker.tsx:142-176` · key lines: 142
+
+```tsx
+      {/* Сначала поле поиска с подписью «Значення», под ним — выбранные записи. */}
+      {!disabled && (
+        <Combobox
+          label={t('editor.value')}
+          value={query}
+          onValueChange={setQuery}
+          options={hits}
+          onSelect={(option) => choose({ id: option.id, label: option.label })}
+          placeholder={t(multiple || ids.length === 0 ? 'record.search' : 'record.replace')}
+          emptyText={emptyText}
+        />
+      )}
+      {ids.length > 0 && (
+        // biome-ignore lint/a11y/useSemanticElements: группа выбранных записей, не поле формы
+        <div className="condition-values" role="group" aria-label={t('record.chosen')}>
+          {ids.map((id) => {
+            const name = nameOf(id)
+            return (
+              <Badge key={id}>
+                {name}
+                {!disabled && (
+                  <Button
+                    size="sm"
+                    variant="quiet"
+                    icon
+                    aria-label={t('record.remove', { name })}
+                    onClick={() => remove(id)}
+                  >
+                    ×
+                  </Button>
+                )}
+              </Badge>
+            )
+          })}
+        </div>
+```
