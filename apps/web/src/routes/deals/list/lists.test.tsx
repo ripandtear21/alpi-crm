@@ -136,8 +136,9 @@ describe('список сделок', () => {
   }, 15_000)
 
   it('сортировка по любой колонке: заголовок каждой колонки — кнопка, «Виграно» и «Програно» в обе стороны, пустые в конце (тикет crm-filters/24)', async () => {
+    // Закрытые — по ссылке «Показати закриті угоди» (тикет crm-pipedrive-look/37).
     const api = await renderAt(
-      '/deals/list',
+      '/deals/list?closed=1',
       fakeListsApi({
         deals: [
           fakeDealRow({ title: 'Пізня', status: 'won', wonAt: '2026-11-10T10:00:00.000Z' }),
@@ -251,10 +252,10 @@ describe('список сделок', () => {
       )
       expect(totals?.pathname).toBe('/api/v1/deals/totals')
       expect(count?.pathname).toBe('/api/v1/deals/count')
-      // Сохранённый фильтр — `filter_id` (тикет crm-filters/08), дерево — `filter=`.
+      // Сохранённый фильтр — `filter_id` (тикет crm-filters/08), дерево — `filter=`. Без
+      // «закрытых» `status` нет: сервер отдаёт открытые (тикет crm-pipedrive-look/37).
       for (const url of [totals, count]) {
         expect(Object.fromEntries(url?.searchParams ?? [])).toEqual({
-          status: 'any',
           archived: 'any',
           filter: JSON.stringify(filter),
           filter_id: filterId,
@@ -325,7 +326,8 @@ describe('список сделок', () => {
         ],
       }),
     )
-    await waitFor(async () => expect(await titles()).toHaveLength(2))
+    // По умолчанию — открытые; условие по статусу главнее (тикет crm-pipedrive-look/37).
+    await waitFor(async () => expect(await titles()).toEqual(['Відкрита']))
     const panel = await openEditor()
     fireEvent.click(
       within(panel).getAllByRole('button', { name: 'Додати умову' })[0] as HTMLElement,
@@ -368,7 +370,7 @@ describe('список сделок', () => {
         router = r
       },
     )
-    await waitFor(async () => expect(await titles()).toHaveLength(3))
+    await waitFor(async () => expect(await titles()).toEqual(['Відкрита']))
     const entries = router?.history.length
     const panel = await openEditor()
     fireEvent.click(
@@ -501,8 +503,8 @@ describe('список сделок', () => {
     await renderAt('/p/alpi/deals/list', api, undefined, undefined, (r) => {
       router = r
     })
-    // Обе строки: смена этапа одна, равные — по id по убыванию, как сервер (crm-filters/24).
-    await waitFor(async () => expect(await titles()).toEqual(['Відкрита', 'Виграна']))
+    // Список по умолчанию — открытые (тикет crm-pipedrive-look/37).
+    await waitFor(async () => expect(await titles()).toEqual(['Відкрита']))
     expect(screen.getByRole('button', { name: 'Фільтр: Усі угоди' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: /Незбережений фільтр/ })).toBeNull()
     expect(screen.queryByText('Не вдалося завантажити список. Оновіть сторінку.')).toBeNull()
@@ -560,9 +562,10 @@ describe('список сделок', () => {
     expect(
       await within(dialog).findByText('Готово: оброблено 5, з помилкою 0.', {}, { timeout: 5000 }),
     ).toBeTruthy()
+    // Без «закрытых» — только открытые, как видно в списке (тикет crm-pipedrive-look/37).
     expect(api.calls.find((c) => c.method === 'startBulk')?.value).toMatchObject({
       action: 'deals.archive',
-      selection: { filter: { and: [] } },
+      selection: { filter: { and: [{ field: 'status', op: 'eq', value: 'open' }] } },
     })
     expect(api.rows.deals.every((d) => d.archivedAt !== null)).toBe(true)
     fireEvent.click(
@@ -675,7 +678,7 @@ describe('список сделок', () => {
 
   it('колонка «Наступна задача»: метка в строке и сортировка с сервера (тикет crm-tasks/07)', async () => {
     const api = await renderAt(
-      '/deals/list',
+      '/deals/list?closed=1',
       fakeListsApi({
         deals: [
           fakeDealRow({ title: 'Сьогодні', nextTask: { state: 'today', hidden: true } }),
@@ -794,6 +797,147 @@ describe('список сделок', () => {
       .getAllByRole('option')
       .map((o) => o.textContent)
     expect(options).toEqual(['Тільки я', 'Моя команда', 'Увесь проєкт'])
+  })
+})
+
+describe('закрытые сделки в списке (тикет crm-pipedrive-look/37)', () => {
+  const rows = () => [
+    fakeDealRow({ title: 'Відкрита', amount: 100 }),
+    fakeDealRow({ title: 'Виграна', status: 'won', amount: 200 }),
+    fakeDealRow({ title: 'Програна', status: 'lost', amount: 300 }),
+  ]
+  const totals = () => screen.findByRole('status', { name: 'Підсумок за фільтром' })
+  const lastPage = (api: FakeListsApi) =>
+    api.calls.filter((c) => c.method === 'page').at(-1)?.value as Record<string, unknown>
+
+  it('по умолчанию только открытые; «Показати закриті угоди» добавляет выигранные и проигранные, «Сховати» прячет; счётчик и итог — по строкам выдачи', async () => {
+    let router: ReturnType<typeof createAppRouter> | undefined
+    const api = await renderAt(
+      '/p/alpi/deals/list',
+      fakeListsApi({ deals: rows() }),
+      undefined,
+      undefined,
+      (r) => {
+        router = r
+      },
+    )
+    await waitFor(async () => expect(await titles()).toEqual(['Відкрита']))
+    expect(screen.getByText('1 угода', { selector: '.list-count' })).toBeTruthy()
+    await waitFor(async () => expect((await totals()).textContent).toMatch(/1 угода/))
+    expect(lastPage(api)).not.toHaveProperty('closed')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Показати закриті угоди' }))
+    await waitFor(async () => expect(await titles()).toHaveLength(3))
+    expect(lastPage(api)).toMatchObject({ closed: true })
+    expect(await screen.findByText('3 угоди', { selector: '.list-count' })).toBeTruthy()
+    await waitFor(async () => expect((await totals()).textContent).toMatch(/3 угоди/))
+    await waitFor(() => expect(router?.state.location.search).toMatchObject({ closed: '1' }))
+    expect(window.localStorage.getItem(storedListFilters()[0] ?? '')).toContain('"closed":"1"')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Сховати закриті угоди' }))
+    await waitFor(async () => expect(await titles()).toEqual(['Відкрита']))
+    expect(await screen.findByText('1 угода', { selector: '.list-count' })).toBeTruthy()
+    await waitFor(() => expect(router?.state.location.search).not.toHaveProperty('closed'))
+    expect(screen.getByRole('button', { name: 'Показати закриті угоди' })).toBeTruthy()
+  }, 20_000)
+
+  it('условие «Статус = Програно» показывает проигранные без ссылки: условие главнее', async () => {
+    const lost = { and: [{ field: 'status', op: 'eq', value: 'lost' }] }
+    await renderAt(
+      `/p/alpi/deals/list?filter=${encodeURIComponent(JSON.stringify(lost))}`,
+      fakeListsApi({ deals: rows() }),
+    )
+    await waitFor(async () => expect(await titles()).toEqual(['Програна']))
+    expect(screen.getByText('1 угода', { selector: '.list-count' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Показати закриті угоди' })).toBeTruthy()
+  })
+
+  it('выбор из адреса `closed=1` и из памяти браузера; ссылка «Канбан» переносит его', async () => {
+    await renderAt('/p/alpi/deals/list?closed=1', fakeListsApi({ deals: rows() }))
+    await waitFor(async () => expect(await titles()).toHaveLength(3))
+    expect(screen.getByRole('button', { name: 'Сховати закриті угоди' })).toBeTruthy()
+    const link = await screen.findByRole('link', { name: 'Канбан' })
+    expect(new URL(link.getAttribute('href') ?? '', 'http://x').searchParams.get('closed')).toBe(
+      '1',
+    )
+    cleanup()
+
+    // Адрес без параметров — последний выбор из памяти браузера.
+    let router: ReturnType<typeof createAppRouter> | undefined
+    await renderAt(
+      '/p/alpi/deals/list',
+      fakeListsApi({ deals: rows() }),
+      undefined,
+      undefined,
+      (r) => {
+        router = r
+      },
+    )
+    await waitFor(async () => expect(await titles()).toHaveLength(3))
+    await waitFor(() => expect(router?.state.location.search).toMatchObject({ closed: '1' }))
+  }, 15_000)
+
+  it('«Масова дія → усі за фільтром» без закрытых берёт только открытые, как видно в списке', async () => {
+    const api = fakeListsApi({
+      deals: [...rows(), fakeDealRow({ title: 'Ще відкрита' })],
+    })
+    api.pageSize = 1
+    await renderAt('/deals/list', api)
+    await waitFor(async () => expect(await titles()).toHaveLength(1))
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Вибрати всі на сторінці' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Вибрати всі 2 за фільтром' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Масова дія' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Масова дія' })
+    expect(within(dialog).getByText('Усі записи за фільтром: 2')).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Запустити' }))
+    expect(
+      await within(dialog).findByText('Готово: оброблено 2, з помилкою 0.', {}, { timeout: 5000 }),
+    ).toBeTruthy()
+    expect(api.calls.find((c) => c.method === 'startBulk')?.value).toMatchObject({
+      selection: { filter: { and: [{ field: 'status', op: 'eq', value: 'open' }] } },
+    })
+    expect(api.rows.deals.filter((d) => d.archivedAt !== null).map((d) => d.title)).toEqual([
+      'Відкрита',
+      'Ще відкрита',
+    ])
+  }, 15_000)
+
+  it('«Масова дія → усі за фільтром» с закрытыми берёт все статусы', async () => {
+    const api = fakeListsApi({ deals: rows() })
+    api.pageSize = 1
+    await renderAt('/deals/list?closed=1', api)
+    await waitFor(async () => expect(await titles()).toHaveLength(1))
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Вибрати всі на сторінці' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Вибрати всі 3 за фільтром' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Масова дія' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Масова дія' })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Запустити' }))
+    expect(
+      await within(dialog).findByText('Готово: оброблено 3, з помилкою 0.', {}, { timeout: 5000 }),
+    ).toBeTruthy()
+    expect(api.calls.find((c) => c.method === 'startBulk')?.value).toMatchObject({
+      selection: { filter: { and: [] } },
+    })
+  }, 15_000)
+
+  it('клиент API: без закрытых — без `status` (сервер отдаёт открытые), с закрытыми — `status=any`', async () => {
+    const fetchImpl = vi.fn(
+      async (_input: RequestInfo | URL, _init?: RequestInit) =>
+        new Response(JSON.stringify({ count: 0, approximate: false }), { status: 200 }),
+    )
+    const filter = { and: [] }
+    const api = createListsApi(fetchImpl)
+    await api.count('project-1', 'deals', { filter })
+    await api.count('project-1', 'deals', { filter, closed: true })
+    await api.count('project-1', 'contacts', { filter })
+    const [open, all, contacts] = fetchImpl.mock.calls.map(([input]) =>
+      Object.fromEntries(new URL(String(input), 'http://localhost').searchParams),
+    )
+    expect(open).toEqual({ archived: 'any', filter: JSON.stringify(filter) })
+    expect(all).toEqual({ status: 'any', archived: 'any', filter: JSON.stringify(filter) })
+    expect(contacts).toEqual({ filter: JSON.stringify(filter) })
   })
 })
 

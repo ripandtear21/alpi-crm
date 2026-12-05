@@ -97,6 +97,12 @@ export interface ListScope {
   filter: FilterGroup
   /** id выбранного сохранённого фильтра; нет — фильтр не выбран. */
   filterId?: string
+  /**
+   * Сделки: «Показати закриті угоди» (тикет crm-pipedrive-look/37) — выигранные и проигранные
+   * вместе с открытыми (`status=any`). Нет — сервер отдаёт открытые, пока фильтр не ставит
+   * условие по статусу.
+   */
+  closed?: boolean
 }
 
 export interface ListQuery extends ListScope {
@@ -209,7 +215,7 @@ export interface ListsApi {
 /** Размер страницы списка. */
 export const LIST_PAGE_SIZE = 50
 
-/** Путь выдачи списка: у сделок — общая выдача канбана и списка, все статусы и архив по фильтру. */
+/** Путь выдачи списка: у сделок — общая выдача канбана и списка, статус и архив по фильтру. */
 const PAGE_PATH: Record<FilterEntity, string> = {
   deals: '/deals',
   contacts: '/contacts/list',
@@ -275,8 +281,15 @@ export async function relatedConditionFields(
   return lists.flat()
 }
 
-/** Параметры статуса и архива сделок: в списке их решает фильтр (архивные скрыты по умолчанию). */
-const DEAL_DEFAULTS = { status: 'any', archived: 'any' }
+/**
+ * Параметры статуса и архива сделок. Архив решает фильтр (архивные скрыты по умолчанию). Статус:
+ * без `status` сервер отдаёт открытые, а условие по статусу в фильтре снимает это умолчание;
+ * `closed` — все статусы (тикет crm-pipedrive-look/37, как канбан).
+ */
+const dealParams = (closed: boolean | undefined) => ({
+  status: closed ? 'any' : undefined,
+  archived: 'any',
+})
 
 function search(params: Record<string, string | undefined>): string {
   const query = new URLSearchParams()
@@ -325,8 +338,8 @@ export function createListsApi(fetchImpl: typeof fetch = (...args) => fetch(...a
     base?: string,
   ) => (await (await request(projectId, method, path, body, base)).json()) as T
 
-  const listParams = (entity: FilterEntity, { filter, filterId }: ListScope) => ({
-    ...(entity === 'deals' ? DEAL_DEFAULTS : {}),
+  const listParams = (entity: FilterEntity, { filter, filterId, closed }: ListScope) => ({
+    ...(entity === 'deals' ? dealParams(closed) : {}),
     filter: JSON.stringify(filter),
     filter_id: filterId,
   })

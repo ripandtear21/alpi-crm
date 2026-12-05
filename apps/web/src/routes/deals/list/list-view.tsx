@@ -168,6 +168,8 @@ export function ListView<E extends FilterEntity>({
   ownersTab = false,
   pipelines,
   countLabel,
+  closed = false,
+  belowPanel,
 }: {
   entity: E
   api: ListsApi
@@ -208,6 +210,13 @@ export function ListView<E extends FilterEntity>({
   pipelines?: readonly PipelineSummary[]
   /** Подпись счётчика; нет — «Знайдено: N». */
   countLabel?: (count: number) => string
+  /**
+   * Сделки: выигранные и проигранные вместе с открытыми (тикет crm-pipedrive-look/37) — в
+   * выдаче, счётчике, итоге и выгрузке (ListScope.closed).
+   */
+  closed?: boolean
+  /** Строка под панелью, рядом с «Додати умову» (ссылка «Показати закриті угоди»). */
+  belowPanel?: ReactNode
 }) {
   const { t, i18n } = useTranslation('lists')
   const { t: tFilters } = useTranslation('filters')
@@ -257,7 +266,7 @@ export function ListView<E extends FilterEntity>({
   const gone =
     chosenId !== null && saved.isSuccess && !saved.data.some((filter) => filter.id === chosenId)
   const ready = chosenId === null || (!saved.isPending && !gone)
-  const scope = listScope(menu)
+  const scope: ListScope = closed ? { ...listScope(menu), closed } : listScope(menu)
   const scopeKey = JSON.stringify(scope)
   const page = useInfiniteQuery({
     queryKey: [...listKey, 'page', scopeKey, sort],
@@ -587,6 +596,7 @@ export function ListView<E extends FilterEntity>({
           })
         }}
       />
+      {belowPanel}
       {notice && <Notice kind={notice.kind}>{notice.text}</Notice>}
       {selectable && selection && access.data && (
         <section className="list-selection" aria-label={t('select.actions')}>

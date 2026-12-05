@@ -1,5 +1,7 @@
 import {
   CUSTOM_FIELD_PREFIX,
+  type FilterGroup,
+  mentionsField,
   type PipelineSummary,
   type ProjectAccess,
   SORTABLE_COLUMNS,
@@ -42,19 +44,33 @@ import type { DealRow, ListOwner, ListScope, ListsApi } from './lists-api.ts'
 import { NextTaskCell } from './next-task-cell.tsx'
 import { UahTotal } from './uah-total.tsx'
 
-// Экран «Угоди — список» (тикет crm-deals/12): та же выдача API, что у канбана, со всеми
-// статусами; меню «Фільтр», воронка и быстрые условия (тикет crm-filters/08), сортировка, выбор
-// колонок, выгрузка и массовые действия.
+// Экран «Угоди — список» (тикет crm-deals/12): та же выдача API, что у канбана; меню «Фільтр»,
+// воронка и быстрые условия (тикет crm-filters/08), сортировка, выбор колонок, выгрузка и
+// массовые действия. По умолчанию — только открытые сделки, как в Pipedrive; «Показати закриті
+// угоди» добавляет выигранные и проигранные, условие по статусу в фильтре главнее ссылки
+// (тикет crm-pipedrive-look/37, как канбан тикета crm-filters/19).
 
-// Выбор меню и сортировка — в адресе (тикеты crm-filters/12, 08): возврат из карточки сделки
-// кнопкой «назад» открывает тот же список. Последний выбор — ещё и в памяти браузера на
-// пользователя и проект: адрес без параметров открывает список с ним.
+// Выбор меню, сортировка и «закрытые» — в адресе (тикеты crm-filters/12, 08,
+// crm-pipedrive-look/37): возврат из карточки сделки кнопкой «назад» открывает тот же список.
+// Последний выбор меню и «закрытые» — ещё и в памяти браузера на пользователя и проект: адрес без
+// параметров открывает список с ними.
 
 /** Параметры адреса списка: выбор меню «Фільтр» (тикет crm-filters/08), этап и сортировка. */
 export interface DealsListSearch extends ListMenuSearch {
   /** Этап из ссылки колонки канбана: становится быстрым условием. */
   stage?: string
   sort?: string
+  /**
+   * «Показати закриті угоди» (тикет crm-pipedrive-look/37), тот же параметр, что у канбана.
+   * validateSearch маршрута его не разбирает: значение адреса приходит строкой как есть, «закрытые»
+   * включает только `1`.
+   */
+  closed?: '1'
+}
+
+/** Вид списка сделок: вид ListView и «Показати закриті угоди». */
+interface DealsView extends ListViewState {
+  closed: boolean
 }
 
 type OnSearchChange = ((search: DealsListSearch) => void) | undefined
@@ -65,33 +81,41 @@ const MENU_STORAGE_KEY = 'alpi.list.filter'
 const menuStorageKey = (userId: string, projectId: string) =>
   `${MENU_STORAGE_KEY}.${userId}.${projectId}.deals`
 
+type StoredView = Pick<DealsView, 'menu' | 'closed'>
+
+const NO_STORED_VIEW: StoredView = { menu: EMPTY_MENU_STATE, closed: false }
+
 /**
- * Выбор из памяти браузера: параметры адреса (ListMenuSearch). Запись до тикета crm-filters/08 —
- * дерево условий (`{"and": …}`): оно открывается незбереженим фильтром.
+ * Выбор из памяти браузера: параметры адреса (ListMenuSearch и `closed`). Запись до тикета
+ * crm-filters/08 — дерево условий (`{"and": …}`): оно открывается незбереженим фильтром.
  */
-function storedMenu(userId: string, projectId: string): ListMenuState {
+function storedView(userId: string, projectId: string): StoredView {
   try {
     const raw = window.localStorage.getItem(menuStorageKey(userId, projectId))
     const stored: unknown = raw ? JSON.parse(raw) : null
-    if (typeof stored !== 'object' || stored === null) return EMPTY_MENU_STATE
+    if (typeof stored !== 'object' || stored === null) return NO_STORED_VIEW
     if ('and' in stored || 'or' in stored) {
-      return menuStateFromSearch('deals', { filter: JSON.stringify(stored) })
+      return {
+        menu: menuStateFromSearch('deals', { filter: JSON.stringify(stored) }),
+        closed: false,
+      }
     }
+    const values = stored as Record<string, unknown>
     const search: ListMenuSearch = {}
     for (const key of ['filter_id', 'owner', 'team', 'pipeline', 'q', 'filter'] as const) {
-      const value = (stored as Record<string, unknown>)[key]
+      const value = values[key]
       if (typeof value === 'string') search[key] = value
     }
-    return menuStateFromSearch('deals', search)
+    return { menu: menuStateFromSearch('deals', search), closed: values.closed === '1' }
   } catch {
-    return EMPTY_MENU_STATE
+    return NO_STORED_VIEW
   }
 }
 
-function storeMenu(userId: string, projectId: string, menu: ListMenuState) {
+function storeView(userId: string, projectId: string, { menu, closed }: StoredView) {
   try {
     const key = menuStorageKey(userId, projectId)
-    const search = menuSearchOf(menu)
+    const search = { ...menuSearchOf(menu), ...(closed ? { closed: '1' } : {}) }
     if (Object.keys(search).length > 0) window.localStorage.setItem(key, JSON.stringify(search))
     else window.localStorage.removeItem(key)
   } catch {
@@ -99,11 +123,24 @@ function storeMenu(userId: string, projectId: string, menu: ListMenuState) {
   }
 }
 
-/** Выбор при открытии: параметры адреса важнее; без них — последний выбор из памяти. */
-function initialMenu(search: DealsListSearch, userId: string, projectId: string): ListMenuState {
-  return hasMenuSearch(search)
-    ? menuStateFromSearch('deals', search)
-    : storedMenu(userId, projectId)
+/** Есть ли в адресе выбор: меню, этап или «закрытые»; нет — выбор из памяти браузера. */
+const hasViewSearch = (search: DealsListSearch) =>
+  hasMenuSearch(search) || search.closed !== undefined
+
+/** Вид по адресу с выбором. */
+function viewFromSearch(search: DealsListSearch): DealsView {
+  return {
+    menu: menuStateFromSearch('deals', search),
+    sort: sortFromSearch(search.sort),
+    closed: search.closed === '1',
+  }
+}
+
+/** Вид при открытии: параметры адреса важнее; без них — последний выбор из памяти. */
+function initialView(search: DealsListSearch, userId: string, projectId: string): DealsView {
+  return hasViewSearch(search)
+    ? viewFromSearch(search)
+    : { ...storedView(userId, projectId), sort: sortFromSearch(search.sort) }
 }
 
 /** Сортировка из адреса; негодная (старая закладка) — по умолчанию. */
@@ -123,19 +160,34 @@ function sortFromSearch(sort: string | undefined): string {
  * фильтр передаётся и пустым (без сохранённого фильтра): иначе канбан до тикета crm-filters/19
  * подставил бы свой последний выбор вместо выбора списка.
  */
-function kanbanSearch(menu: ListMenuState): KanbanMenuSearch {
-  const search = menuSearchOf(menu)
+function kanbanSearch(menu: ListMenuState, closed: boolean): KanbanMenuSearch {
+  const search: KanbanMenuSearch = {
+    ...menuSearchOf(menu),
+    ...(closed ? { closed: '1' as const } : {}),
+  }
   return search.filter_id === undefined && search.filter === undefined
     ? { ...search, filter: JSON.stringify(menu.tree) }
     : search
 }
 
 /** Параметры адреса списка по виду. */
-function searchOfView(view: ListViewState): DealsListSearch {
+function searchOfView(view: DealsView): DealsListSearch {
   return {
     ...menuSearchOf(view.menu),
     ...(view.sort !== DEFAULT_SORT ? { sort: view.sort } : {}),
+    ...(view.closed ? { closed: '1' as const } : {}),
   }
+}
+
+/**
+ * Массовая операция «усі за фільтром» по тому, что видно (тикет crm-pipedrive-look/37): сервер
+ * выбирает записи по дереву без умолчания «только открытые», поэтому без «закрытых» и без
+ * условия по статусу в дереве условие «Статус = відкрита» добавляется явно.
+ */
+function visibleBulkFilter(filter: FilterGroup, closed: boolean): FilterGroup {
+  if (closed || mentionsField(filter, 'status')) return filter
+  const open = { field: 'status', op: 'eq' as const, value: 'open' }
+  return 'and' in filter ? { and: [...filter.and, open] } : { and: [filter, open] }
 }
 
 export function DealsListPage({
@@ -210,17 +262,17 @@ function DealsListBody({
   const code = useProjectCode()
   // Вид, с которым открылся ListView (его состояние живёт в нём), и показанный выбор — для ссылки
   // «Канбан» и памяти браузера.
-  const [opened, setOpened] = useState<ListViewState>(() => ({
-    menu: initialMenu(search, userId, projectId),
-    sort: sortFromSearch(search.sort),
-  }))
-  const [shown, setShown] = useState<ListViewState>(opened)
+  const [opened, setOpened] = useState<DealsView>(() => initialView(search, userId, projectId))
+  const [shown, setShown] = useState<DealsView>(opened)
   // Сброс вида пересоздаёт ListView: выбор и сортировка живут в его состоянии.
   const [generation, setGeneration] = useState(0)
   // Адрес, который экран записал сам: другой адрес на том же экране — переход по ссылке.
   const written = useRef<string | null>(null)
 
-  useEffect(() => storeMenu(userId, projectId, shown.menu), [userId, projectId, shown.menu])
+  useEffect(
+    () => storeView(userId, projectId, { menu: shown.menu, closed: shown.closed }),
+    [userId, projectId, shown.menu, shown.closed],
+  )
 
   // Адрес сменился без нового экрана («Угоди → список» из меню, ссылка с выбором): ссылка с
   // выбором открывает его, адрес без выбора получает текущий выбор.
@@ -230,12 +282,12 @@ function DealsListBody({
     if (written.current === null) {
       written.current = searchKey
       // Выбор из памяти браузера — в адрес, чтобы «назад» и закладка вернули его же.
-      if (!hasMenuSearch(search)) write(opened)
+      if (!hasViewSearch(search)) write(opened)
       return
     }
     if (searchKey === written.current) return
-    if (hasMenuSearch(search)) {
-      const next = { menu: menuStateFromSearch('deals', search), sort: sortFromSearch(search.sort) }
+    if (hasViewSearch(search)) {
+      const next = viewFromSearch(search)
       setOpened(next)
       setShown(next)
       setGeneration((n) => n + 1)
@@ -243,15 +295,28 @@ function DealsListBody({
     } else write(shown)
   }, [searchKey])
 
-  function write(view: ListViewState) {
+  function write(view: DealsView) {
     const next = searchOfView(view)
     written.current = JSON.stringify(next)
     onSearchChange?.(next)
   }
 
   function changeView(view: ListViewState) {
-    setShown(view)
-    write(view)
+    const next = { ...view, closed: shown.closed }
+    setShown(next)
+    write(next)
+  }
+
+  /**
+   * «Показати / Сховати закриті угоди»: ListView открывается заново с текущим выбором — выбранные
+   * строки сбрасываются, как при смене фильтра.
+   */
+  function toggleClosed() {
+    const next = { ...shown, closed: !shown.closed }
+    setOpened(next)
+    setShown(next)
+    setGeneration((n) => n + 1)
+    write(next)
   }
 
   /**
@@ -263,7 +328,7 @@ function DealsListBody({
   function rejectView(view: ListViewState) {
     if (view.menu !== opened.menu || view.sort !== opened.sort) return
     if (Object.keys(menuSearchOf(view.menu)).length === 0 && view.sort === DEFAULT_SORT) return
-    const reset = { menu: EMPTY_MENU_STATE, sort: DEFAULT_SORT }
+    const reset = { menu: EMPTY_MENU_STATE, sort: DEFAULT_SORT, closed: opened.closed }
     setOpened(reset)
     setShown(reset)
     setGeneration((n) => n + 1)
@@ -401,7 +466,7 @@ function DealsListBody({
           <Link
             to="/p/$code/deals"
             params={{ code }}
-            search={kanbanSearch(shown.menu)}
+            search={kanbanSearch(shown.menu, shown.closed)}
             className="list-head__link"
           >
             {t('deals.kanban')}
@@ -411,6 +476,12 @@ function DealsListBody({
         defaultSort={DEFAULT_SORT}
         initialMenu={opened.menu}
         initialSort={opened.sort}
+        closed={opened.closed}
+        belowPanel={
+          <Button size="sm" variant="quiet" onClick={toggleClosed}>
+            {opened.closed ? t('deals.hideClosed') : t('deals.showClosed')}
+          </Button>
+        }
         onViewChange={changeView}
         onViewRejected={rejectView}
         options={options}
@@ -429,6 +500,7 @@ function DealsListBody({
             access={access}
             pipelines={pipelines.data ?? []}
             owners={owners.data ?? []}
+            closed={opened.closed}
           />
         )}
       />
@@ -438,7 +510,8 @@ function DealsListBody({
 
 /**
  * Строка итогов под списком (тикет crm-rates/02): число сделок фильтра (всех, не только
- * загруженных) и итог в гривнах по курсу НБУ; перечитывается при смене фильтра.
+ * загруженных) и итог в гривнах по курсу НБУ; перечитывается при смене фильтра и «закрытых»
+ * (`scope.closed`).
  */
 function DealTotalsRow({
   api,
@@ -474,6 +547,7 @@ function DealBulk({
   access,
   pipelines,
   owners,
+  closed,
 }: {
   api: ListsApi
   projectId: string
@@ -481,6 +555,7 @@ function DealBulk({
   access: ProjectAccess
   pipelines: PipelineSummary[]
   owners: ListOwner[]
+  closed: boolean
 }) {
   const { t } = useTranslation('lists')
   const queryClient = useQueryClient()
@@ -497,7 +572,11 @@ function DealBulk({
         <BulkDialog
           api={api}
           projectId={projectId}
-          selection={selection.selection}
+          selection={
+            'filter' in selection.selection
+              ? { filter: visibleBulkFilter(selection.selection.filter, closed) }
+              : selection.selection
+          }
           total={selection.count}
           actions={actions}
           pipelines={pipelines.filter((p) => p.archivedAt === null)}
