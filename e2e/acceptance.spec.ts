@@ -85,7 +85,7 @@ test.describe
     test('1. Вход администратором: пароль и код 2FA, проект ALPI', async () => {
       await signIn(page, seedUser(ADMIN))
       await page.getByLabel('Проєкт').selectOption({ label: 'ALPI' })
-      await expect(page).toHaveURL(/\/p\/alpi\/?$/)
+      await expect(page).toHaveURL(/\/p\/alpi\/deals(\?.*)?$/)
       await page.getByRole('navigation').getByRole('link', { name: 'Угоди' }).click()
       await expect(page).toHaveURL(/\/p\/alpi\/deals/)
       await expect(page.getByRole('heading', { name: 'Угоди', level: 1 })).toBeVisible()
@@ -302,7 +302,7 @@ test.describe
       managerContext = await newContext(browser)
       own = await managerContext.newPage()
       await signIn(own, manager)
-      await expect(own).toHaveURL(/\/p\/alpi\/?$/)
+      await expect(own).toHaveURL(/\/p\/alpi\/deals(\?.*)?$/)
 
       // Канбан: на каждой карточке — сам менеджер или общая очередь; чужих сделок нет.
       await own.goto('/p/alpi/deals')

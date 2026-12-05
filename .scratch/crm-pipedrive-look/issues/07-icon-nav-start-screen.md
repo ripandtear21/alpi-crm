@@ -1,7 +1,8 @@
 # Левая панель иконками в порядке Pipedrive и стартовый экран — канбан
 
 Type: task
-Status: open
+Status: claimed 2026-12-05T13:06Z
+Branch: crm-pipedrive-look/07
 Blocked by: —
 Source: решение владельца 2026-12-04 (пункт 2 — «каркас с иконками и подписями, как в Pipedrive»); .scratch/crm-pipedrive-look/spec.md («Каркас»; «Подтверждено владельцем 2026-12-04»: подписи, иконки); docs/research/pipedrive-parity.md (строка 1.1, замечание критика 6); экран Pipedrive — docs/research/pipedrive-screens.md (§1.1 «Левая панель»)
 
@@ -21,15 +22,26 @@ Source: решение владельца 2026-12-04 (пункт 2 — «кар�
 - `apps/web/src/router.tsx` (`indexRoute`)
 - `apps/web/src/locales/{uk,ru}/layout.json`
 - тесты рядом (`app-layout.test.tsx`)
+- `e2e/support/app.ts` (`signIn` ждёт канбан после входа) и ожидания стартового адреса в `e2e/acceptance.spec.ts`, `e2e/fields-acceptance.spec.ts` — добавлено в раунде 1 доработки (красный e2e в CI), с разрешения оркестратора
 
 ## Done when
 
 - [ ] Тест каркаса: пункты в порядке Pipedrive, у каждой ссылки доступное имя, активный пункт отмечен `aria-current`; «Дублі» — только с правом.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/layout/app-layout.test.tsx` exit 0 · mac - · 9543a71b7e253806ac99210faeb4afd3689d3fd7
 - [ ] Тест: адрес `/p/<код>/` открывает канбан.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/layout/app-layout.test.tsx` exit 0 · mac - · 9543a71b7e253806ac99210faeb4afd3689d3fd7
 - [ ] Тест: на телефоне меню по кнопке показывает подписи.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/layout/app-layout.test.tsx` exit 0 · mac - · 9543a71b7e253806ac99210faeb4afd3689d3fd7
 - [ ] Проверка axe без нарушений (как в существующих тестах экранов).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/layout/app-layout.test.tsx` exit 0 · mac - · 9543a71b7e253806ac99210faeb4afd3689d3fd7
 - [ ] Скриншоты светлой и тёмной темы приложены к отчёту (1440 px и 390 px).
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · 9543a71b7e253806ac99210faeb4afd3689d3fd7
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
 ## Результат
+
+- Левая панель — узкая полоса иконок (логотип, Угоди, Задачі, Контакти, Організації, Звіти, Налаштування, Дублі с правом); подпись — доступное имя ссылки и подсказка при наведении и фокусе, на телефоне — рядом с иконкой. Иконки — `apps/web/src/layout/nav-icons.tsx`.
+- Стартовый экран `/p/<код>/` переходит на канбан (`indexRoute` в `router.tsx`); заглушка `home-page.tsx` удалена вместе с маршрутом.
+- Вынужденное следствие нового стартового экрана (согласовано с оркестратором): в `apps/web/src/routes/auth/auth-pages.test.tsx` после входа ожидается `/p/alpi/deals` вместо `/p/alpi`.
+- Раунд 1 доработки (красный e2e в CI): помощник входа `signIn` в `e2e/support/app.ts` ждал старый стартовый адрес `/p/<код>/`; теперь ждёт `/p/<код>/deals` (с параметрами адреса) и заголовок «Угоди» канбана. Те же ожидания стартового адреса поправлены в `e2e/acceptance.spec.ts` и `e2e/fields-acceptance.spec.ts`.

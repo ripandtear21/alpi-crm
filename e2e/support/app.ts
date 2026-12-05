@@ -46,8 +46,10 @@ export async function signIn(page: Page, user: SeedUser) {
   await expect(page).toHaveURL(/\/sign-in\/two-factor$/)
   await page.getByLabel('Код', { exact: true }).fill(totp(user.totpSecret))
   await page.getByRole('button', { name: 'Підтвердити' }).click()
-  // После входа «/» ведёт в проект: /p/<код>/.
-  await expect(page).toHaveURL(/\/p\/[^/]+\/?$/)
+  // После входа стартовый экран — канбан проекта (тикет crm-pipedrive-look/07):
+  // /p/<код>/deals, канбан сам дописывает воронку в адрес (`?pipeline=…`).
+  await expect(page).toHaveURL(/\/p\/[^/]+\/deals(\?.*)?$/)
+  await expect(page.getByRole('heading', { name: 'Угоди', level: 1 })).toBeVisible()
 }
 
 /** Колонка этапа на канбане (широкий экран). */

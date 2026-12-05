@@ -142,9 +142,10 @@
 }
 
 .app-nav__link {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: var(--s-2);
+  gap: var(--s-3);
   padding: var(--s-2) var(--s-3);
   border-radius: var(--r-inner);
   color: var(--ink-3);
@@ -157,13 +158,67 @@
     background-color var(--dur-fast);
 }
 
+.app-nav__icon {
+  flex: none;
+}
+
 .app-nav__link:hover {
   color: var(--ink-2);
 }
 
+/* Активный пункт — квадрат акцентного цвета вокруг иконки, как в Pipedrive. */
 .app-nav__link.is-active {
-  background: var(--nav-on);
-  color: var(--nav-on-ink);
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+/* Логотип отделён от разделов, как в Pipedrive. */
+.app-nav__logo {
+  margin-bottom: var(--s-2);
+  color: var(--ink);
+}
+
+/*
+ * Широкий экран: узкая панель иконок (тикет crm-pipedrive-look/07, опись Pipedrive §1.1).
+ * Подпись пункта скрыта только визуально — она остаётся доступным именем ссылки — и всплывает
+ * подсказкой справа при наведении и фокусе с клавиатуры.
+ */
+.app-nav--rail {
+  z-index: var(--z-top);
+  justify-items: center;
+  gap: var(--s-1);
+  width: var(--s-9);
+  padding: var(--s-3) var(--s-2) var(--s-8);
+}
+
+.app-nav--rail .app-nav__link {
+  justify-content: center;
+  width: var(--s-8);
+  height: var(--s-8);
+  padding: 0;
+}
+
+.app-nav--rail .app-nav__label {
+  position: absolute;
+  top: 50%;
+  left: calc(100% + var(--s-2));
+  padding: var(--s-1) var(--s-2);
+  border-radius: var(--r-inner);
+  background: var(--ink);
+  color: var(--bg);
+  font-size: var(--fs-chip);
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  clip-path: inset(50%);
+  transform: translateY(-50%);
+  transition: opacity var(--dur-fast);
+}
+
+.app-nav--rail .app-nav__link:hover .app-nav__label,
+.app-nav--rail .app-nav__link:focus-visible .app-nav__label {
+  opacity: 1;
+  clip-path: none;
 }
 
 .app-layout__main {
