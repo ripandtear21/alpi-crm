@@ -46,8 +46,10 @@ export function fakePreferencesApi(
     },
     async get(projectId) {
       api.reads.push(projectId)
+      // Сервер отвечает тем, что хранил в момент запроса, даже если ответ задержался.
+      const answer = { ...api.saved }
       if (held) await new Promise<void>((resolve) => waiting.push(resolve))
-      return { ...api.saved }
+      return answer
     },
     async update(change) {
       api.updates.push(change)
