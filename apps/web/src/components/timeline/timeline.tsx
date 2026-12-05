@@ -40,8 +40,11 @@ export function timelineQueryKey(projectId: string, entity: TimelineEntity, id: 
   return projectQueryKey(projectId, 'timeline', entity, id)
 }
 
-/** Фильтр «Історії»: все виды или один. */
-const FILTERS = ['all', 'note', 'file', 'change', 'task'] as const
+/**
+ * Фильтр «Історії»: все виды или один. Порядок — как в Pipedrive (тикет crm-pipedrive-look/33):
+ * «Усе», «Нотатки (N)», «Задачі (N)», «Файли (N)», «Журнал змін».
+ */
+const FILTERS = ['all', 'note', 'task', 'file', 'change'] as const
 type Filter = (typeof FILTERS)[number]
 
 export interface TimelineProps {

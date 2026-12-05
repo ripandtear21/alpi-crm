@@ -1,7 +1,8 @@
 # Чипы «Історії»: порядок Pipedrive и счётчики
 
 Type: task
-Status: open
+Status: claimed 2026-12-05T13:07Z
+Branch: crm-pipedrive-look/33
 Blocked by: —
 Source: .scratch/crm-pipedrive-look/spec.md («Карточка сделки»); docs/research/pipedrive-parity.md (строка 9.5); экран Pipedrive — docs/research/pipedrive-screens.md (§3.4 «История»: «Все», «Заметки (2)», «Задачи (12)», «Файлы», «Журнал изменений»)
 

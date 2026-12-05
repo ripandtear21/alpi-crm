@@ -14,6 +14,9 @@ import {
 // Задачи («Фокус» и записи `task`, тикет crm-tasks/06) — из подставного клиента задач `tasks`,
 // общего с TasksApiProvider теста: «виконано» через него сразу видно в «Фокусе» и в истории.
 // Без него задач у записи нет.
+//
+// Страница отдаёт и числа чипов «Історії» (`counts`, тикет crm-pipedrive-look/33) — страница в
+// подставном клиенте одна, поэтому числа у каждой.
 
 export interface FakeTimelineApi extends TimelineApi {
   items: TimelineItem[]
@@ -96,10 +99,16 @@ export function fakeTimelineApi(
     calls: { deleteTask: [] },
     async page(_projectId, entity: TimelineEntity, id, query = {}) {
       const kinds = query.kinds && query.kinds.length > 0 ? query.kinds : null
-      const list = sorted(taskItems(entity, id)).filter(
-        (item) => !kinds || kinds.includes(item.kind),
-      )
-      return { items: structuredClone(list), nextCursor: null }
+      const all = sorted(taskItems(entity, id))
+      const list = all.filter((item) => !kinds || kinds.includes(item.kind))
+      // Числа чипов — по всей записи, как в API: задачи — только выполненные (не удалённые).
+      const count = (test: (item: TimelineItem) => boolean) => all.filter(test).length
+      const counts = {
+        note: count((item) => item.kind === 'note'),
+        task: count((item) => item.kind === 'task' && item.task?.state === 'done'),
+        file: count((item) => item.kind === 'file'),
+      }
+      return { items: structuredClone(list), nextCursor: null, counts }
     },
     async addNote(_projectId, _entity, _id, text) {
       const at = nextTime(api.items)
