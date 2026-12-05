@@ -1,7 +1,8 @@
 # Личные настройки пользователя: язык, формат дат и чисел, формат времени — модель и API
 
 Type: task
-Status: claimed 2026-12-05T13:06Z
+Status: done 2026-12-05T15:23Z
+PR: #193
 Branch: crm-pipedrive-look/03
 Risk: high
 Blocked by: —
@@ -25,12 +26,21 @@ Source: решение владельца 2026-12-04 (пункт 3 — «фор�
 
 - [ ] Тест: без строки — значения по умолчанию; `PUT` сохраняет, повторный `GET` и новая сессия того же пользователя видят то же.
   - evidence: test-run pass · `pnpm vitest run packages/shared/src/preferences/index.test.ts apps/api/src/preferences/preferences.test.ts --testTimeout 180000` exit 0 · mac - · aff056b85852349b51eeae5ce51452bb29b0a00c
+  - evidence: review pass · PR #193 · - - · c32a6155bcfbf699af0f4aa3d92781a411fd1974
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47535097718 · ci - · c32a6155bcfbf699af0f4aa3d92781a411fd1974
 - [ ] Тест: пользователь B не читает и не меняет настройки пользователя A никаким запросом (в запросе нет `user_id`, он берётся из сессии).
   - evidence: test-run pass · `pnpm vitest run packages/shared/src/preferences/index.test.ts apps/api/src/preferences/preferences.test.ts --testTimeout 180000` exit 0 · mac - · aff056b85852349b51eeae5ce51452bb29b0a00c
+  - evidence: review pass · PR #193 · - - · c32a6155bcfbf699af0f4aa3d92781a411fd1974
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47535097718 · ci - · c32a6155bcfbf699af0f4aa3d92781a411fd1974
 - [ ] Тест: ключ API — 403; неизвестный формат — 400 с `path`.
   - evidence: test-run pass · `pnpm vitest run packages/shared/src/preferences/index.test.ts apps/api/src/preferences/preferences.test.ts --testTimeout 180000` exit 0 · mac - · aff056b85852349b51eeae5ce51452bb29b0a00c
+  - evidence: review pass · PR #193 · - - · c32a6155bcfbf699af0f4aa3d92781a411fd1974
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47535097718 · ci - · c32a6155bcfbf699af0f4aa3d92781a411fd1974
 - [ ] Тест: `language` по умолчанию берётся из `project.default_locale`.
   - evidence: test-run pass · `pnpm vitest run packages/shared/src/preferences/index.test.ts apps/api/src/preferences/preferences.test.ts --testTimeout 180000` exit 0 · mac - · aff056b85852349b51eeae5ce51452bb29b0a00c
+  - evidence: review pass · PR #193 · - - · c32a6155bcfbf699af0f4aa3d92781a411fd1974
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47535097718 · ci - · c32a6155bcfbf699af0f4aa3d92781a411fd1974
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47535097718 · ci - · c32a6155bcfbf699af0f4aa3d92781a411fd1974
 
 ## Результат
