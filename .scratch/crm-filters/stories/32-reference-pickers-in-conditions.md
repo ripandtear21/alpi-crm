@@ -37,7 +37,7 @@ Code: `apps/web/src/components/filter-menu/condition-row.tsx:671-687` · key lin
 
 ## 3. Названия выбранных записей и «запис недоступний»
 
-Code: `apps/web/src/components/filter-menu/record-picker.tsx:70-92` · key lines: 70, 78, 86
+Code: `apps/web/src/components/filter-menu/record-picker.tsx:70-92` · key lines: 70, 78, 85
 ```tsx
   const unknownKey = ids.filter((id) => !labels.has(id)).join(',')
   useEffect(() => {
