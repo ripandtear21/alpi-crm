@@ -27,6 +27,7 @@ Source: решение владельца 2026-12-04 (пункт 2 — «окн�
 - `apps/api/src/events/deal-events.ts`, `packages/shared/src/events/index.ts` — событие `deal.lost` со свободной причиной (принято оркестратором 2026-12-05)
 - `apps/api/src/filters/compile.ts` — столбец `lostReason`: свободная причина не «порожньо» (принято оркестратором 2026-12-05)
 - `packages/db/src/project-isolation.test.ts`, `apps/api/src/events/events.test.ts`, `apps/api/src/filters/contact-organization.test.ts` — тесты (принято оркестратором 2026-12-05)
+- `apps/api/src/deals/updated-at-touch.test.ts`, `packages/db/src/user-preferences.test.ts` — тесты отката миграций, не завязанные на последнюю миграцию (красный CI, раунд 1; принято оркестратором 2026-12-05)
 
 ## Done when
 

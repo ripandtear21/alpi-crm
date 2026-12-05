@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createDb, type Database } from './index.ts'
 import { createMigrator, migrateToLatest } from './migrate.ts'
 import { createProject, withProject } from './project.ts'
-import { startTestDatabase, type TestDatabase } from './testing/index.ts'
+import { migrationsAfter, startTestDatabase, type TestDatabase } from './testing/index.ts'
 
 // Проигрыш с комментарием и причиной свободным вводом (тикет crm-pipedrive-look/23, миграция
 // 0048_deal_lost_comment): проверки базы — у проигранной сделки ровно одно из lost_reason_id и
@@ -270,11 +270,15 @@ describe('поля проигрыша сделки (0048_deal_lost_comment)', ()
       })
       .where('status', '=', 'lost')
       .execute()
+    // Откат до BEFORE снимает и все более поздние миграции: список — по папке миграций, чтобы
+    // следующая миграция не ломала этот тест.
+    const after = await migrationsAfter(owner, BEFORE)
+    expect(after[0]).toBe(MIGRATION)
     const down = await createMigrator(owner).migrateTo(BEFORE)
     expect(down.error).toBeUndefined()
-    expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
-      [MIGRATION, 'Down', 'Success'],
-    ])
+    expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual(
+      [...after].reverse().map((name) => [name, 'Down', 'Success']),
+    )
     const { rows } = await sql<{ name: string }>`
       select conname as name from pg_constraint
       where conrelid = 'public.deal'::regclass and conname like 'deal_lost%'
@@ -286,6 +290,8 @@ describe('поля проигрыша сделки (0048_deal_lost_comment)', ()
       'deal_lost_reason_fkey',
     ])
     const up = await migrateToLatest(owner)
-    expect(up.map((r) => [r.migrationName, r.status])).toEqual([[MIGRATION, 'Success']])
+    expect(up.map((r) => [r.migrationName, r.status])).toEqual(
+      after.map((name) => [name, 'Success']),
+    )
   })
 })

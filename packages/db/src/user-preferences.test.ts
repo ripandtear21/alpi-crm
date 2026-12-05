@@ -3,7 +3,7 @@ import { type Kysely, sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createDb, type Database } from './index.ts'
 import { createMigrator, migrateToLatest } from './migrate.ts'
-import { startTestDatabase, type TestDatabase } from './testing/index.ts'
+import { migrationsAfter, startTestDatabase, type TestDatabase } from './testing/index.ts'
 
 // Личные настройки пользователя (тикет crm-pipedrive-look/03, миграция 0047_user_preferences):
 // значения по умолчанию и проверки значений в базе, каскад при удалении пользователя, права роли
@@ -125,16 +125,22 @@ describe('личные настройки пользователя (0047_user_pr
   })
 
   it('откат убирает таблицу, повторное применение её возвращает', async () => {
+    // Откат до BEFORE снимает и все более поздние миграции: список — по папке миграций, чтобы
+    // следующая миграция не ломала этот тест.
+    const after = await migrationsAfter(owner, BEFORE)
+    expect(after[0]).toBe(MIGRATION)
     const down = await createMigrator(owner).migrateTo(BEFORE)
     expect(down.error).toBeUndefined()
-    expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
-      [MIGRATION, 'Down', 'Success'],
-    ])
+    expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual(
+      [...after].reverse().map((name) => [name, 'Down', 'Success']),
+    )
     const { rows } = await sql<{ exists: boolean }>`
       select to_regclass('public.user_preference') is not null as exists
     `.execute(owner)
     expect(rows[0]?.exists).toBe(false)
     const up = await migrateToLatest(owner)
-    expect(up.map((r) => [r.migrationName, r.status])).toEqual([[MIGRATION, 'Success']])
+    expect(up.map((r) => [r.migrationName, r.status])).toEqual(
+      after.map((name) => [name, 'Success']),
+    )
   })
 })

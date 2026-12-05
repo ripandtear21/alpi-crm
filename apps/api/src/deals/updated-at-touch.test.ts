@@ -436,7 +436,9 @@ describe('заметка, файл и выполненная задача сдв
         .map((name) => [name, 'Down', 'Success']),
     )
     await insertNote(projectA, { project_id: projectA, deal_id: deal })
-    expect(await updatedAt(deal)).toBe(OLD)
+    // Прямо из базы: код API читает столбцы более поздних миграций (например, 0048), которых
+    // после отката нет, — GET сделки здесь ответил бы 500.
+    expect(await storedUpdatedAt(deal)).toBe(OLD)
 
     await migrateToLatest(h.owner)
     await insertNote(projectA, { project_id: projectA, deal_id: deal })
