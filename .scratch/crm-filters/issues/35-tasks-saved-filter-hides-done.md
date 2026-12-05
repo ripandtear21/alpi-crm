@@ -1,7 +1,8 @@
 # «Задачі» с сохранённым фильтром: выполненные скрыты, пока «Показати виконані» не отмечена
 
 Type: task
-Status: claimed 2026-12-05T15:53Z
+Status: done 2026-12-05T18:05Z
+PR: #202
 Branch: crm-filters/35
 Risk: —
 Blocked by: None — can start immediately
@@ -30,9 +31,14 @@ Source: owner-check fail 2026-12-05 of crm-filters 11, item 6 — 30-rework-11-i
 
 - [ ] Тест параметров: без галочки с `filterId` — `done=false`; с галочкой — `done=all`; фильтр с условием по `done` — `done=all` (выдачу решает фильтр, и с filter_id, и без).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/tasks/tasks-screen-api.test.ts apps/web/src/routes/tasks/tasks-page.test.tsx apps/web/src/routes/tasks/tasks-route.test.tsx --testTimeout=60000` exit 0 · mac - · 7032dbe
+  - evidence: review pass · PR #202 · - - · 725e379c58c91f069daea9626d7d66ea924bfa23
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47546501208 · ci - · 725e379c58c91f069daea9626d7d66ea924bfa23
 - [ ] Тест экрана: сохранённый фильтр задач, у которого есть выполненные задачи, без галочки показывает только открытые, с галочкой — и выполненные; фильтр «Виконана = так» показывает выполненные, галочка недоступна.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/tasks/tasks-screen-api.test.ts apps/web/src/routes/tasks/tasks-page.test.tsx apps/web/src/routes/tasks/tasks-route.test.tsx --testTimeout=60000` exit 0 · mac - · 7032dbe
+  - evidence: review pass · PR #202 · - - · 725e379c58c91f069daea9626d7d66ea924bfa23
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47546501208 · ci - · 725e379c58c91f069daea9626d7d66ea924bfa23
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47546501208 · ci - · 725e379c58c91f069daea9626d7d66ea924bfa23
 
 ## Результат
 
