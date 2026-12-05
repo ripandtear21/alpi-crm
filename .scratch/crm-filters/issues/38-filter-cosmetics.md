@@ -33,9 +33,13 @@ Source: owner-check fail 2026-12-05 of crm-filters 11, item 6 — 30-rework-11-i
 ## Done when
 
 - [ ] Тест меню: у «Я» есть звёздочка; нажатие — «Я» во «Обране»; люди во «Власники» идут по украинскому алфавиту («Адміністратор» перед «Ірина», «Ірина» после «Ігор»).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/filter-menu/filter-menu.test.tsx` exit 0 · mac - · 587173ec27be2893c8aa44067883a64ba97b785d
 - [ ] Тест: «Фільтр «…» збережено.» исчезает через 5 секунд (фейковые таймеры) и при выборе другого фильтра; сообщение об ошибке остаётся.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/ui/feedback.test.tsx apps/web/src/routes/deals/list/list-menu.test.tsx` exit 0 · mac - · 587173ec27be2893c8aa44067883a64ba97b785d
 - [ ] Тест роутера: выбор быстрого условия и «Показати закриті угоди» дают адрес `q=[…]` и `closed=1` без JSON-кавычек; старый адрес с `closed="1"` и `q="[…]"` открывает тот же выбор.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/router.test.tsx` exit 0 · mac - · 587173ec27be2893c8aa44067883a64ba97b785d
 - [ ] Тест: поле «Неактивна (днів)» находится по роли и имени.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/settings/pipelines-page.test.tsx` exit 0 · mac - · 587173ec27be2893c8aa44067883a64ba97b785d
 - [ ] `pnpm verify` зелёный.
 
 ## Результат
