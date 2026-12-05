@@ -249,7 +249,7 @@ const ListQuerySchema = PageQuerySchema.extend({
   organization: Id.optional().openapi({ description: 'Организация' }),
   status: z.enum(STATUS_FILTERS).optional().openapi({
     description:
-      'По умолчанию open; если в `filter` или в сохранённом фильтре `filter_id` есть условие по полю status — any',
+      'По умолчанию у ключа API — any: открытые, выигранные и проигранные, как `GET /deals` Pipedrive (только открытые — `status=open`). Удалённые сделки не отдаются никогда, архивные — по `archived`. У сессии пользователя умолчание — open, а если в `filter` или в сохранённом фильтре `filter_id` есть условие по полю status — any',
   }),
   archived: z.enum(ARCHIVED_FILTERS).optional().openapi({ description: 'По умолчанию false' }),
   owner: z.string().min(1).max(100).optional().openapi({
@@ -356,6 +356,36 @@ export const listDealsRoute = keyRoute({
         pageSchema(BoardDealSchema).extend({ unavailableConditions: UnavailableConditionsSchema }),
         { data: [BOARD_DEAL_EXAMPLE], next_cursor: null },
       ),
+    },
+  },
+})
+
+/** Параметры счётчика — те же, что у выдачи, без страницы и курсора. */
+const CountQuerySchema = ListQuerySchema.omit({ limit: true, cursor: true })
+
+const ListCountSchema = z
+  .object({
+    count: z.number().int().min(0).openapi({ description: 'Число сделок выдачи' }),
+    approximate: z.boolean().openapi({
+      description: 'true — число выше порога точного подсчёта: оценка базы',
+    }),
+    unavailableConditions: UnavailableConditionsSchema,
+  })
+  .openapi('DealCount')
+
+export const countDealsRoute = keyRoute({
+  method: 'get',
+  path: '/count',
+  tags: ['Сделки'],
+  summary: 'Число сделок',
+  description:
+    'Сколько сделок вернёт `GET /v1/deals` с теми же параметрами: тот же охват чтения роли ключа, те же `status`, `archived`, `filter` и `filter_id` (невидимый ключу фильтр — 404 FILTER_NOT_FOUND, другой сущности — 422 FILTER_TYPE_MISMATCH). До порога — точное число, выше — оценка (`approximate: true`).',
+  middleware: [view],
+  request: { query: CountQuerySchema },
+  responses: {
+    200: {
+      description: 'Число сделок',
+      content: json(ListCountSchema, { count: 42, approximate: false }),
     },
   },
 })

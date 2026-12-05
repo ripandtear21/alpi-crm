@@ -449,11 +449,19 @@ describe('filter_id в списке сделок', () => {
       expect(viaParam.data.map((d) => d.id).sort()).toEqual(allLostIds().sort())
     })
 
-    it('без условия по статусу умолчание open прежнее; status= в запросе сильнее фильтра', async () => {
-      const open = await allPages(byKey(full), `/v1/deals?filter_id=${big.id}`)
+    it('без условия по статусу: ключ — все, кроме удалённых, как администратор с status=any&archived=false; сессия — open; status= в запросе сильнее фильтра', async () => {
+      // Решение владельца 2026-12-05 «а» (spec.md, «API»; тикет crm-filters/37).
+      const viaKey = await allPages(byKey(full), `/v1/deals?filter_id=${big.id}`)
+      expect(viaKey.sort()).toEqual([...deals.bigOpen, ...deals.bigLost].sort())
+      const admins = await allPages(
+        asAdmin,
+        `/v1/deals?status=any&archived=false&filter_id=${big.id}`,
+      )
+      expect(admins.sort()).toEqual(viaKey)
+      const session = await allPages(asAdmin, `/v1/deals?filter_id=${big.id}`)
+      expect(session.sort()).toEqual([...deals.bigOpen].sort())
+      const open = await allPages(byKey(full), `/v1/deals?status=open&filter_id=${big.id}`)
       expect(open.sort()).toEqual([...deals.bigOpen].sort())
-      const any = await allPages(byKey(full), `/v1/deals?status=any&filter_id=${big.id}`)
-      expect(any.sort()).toEqual([...deals.bigOpen, ...deals.bigLost].sort())
       const openLost = await json<Page>(
         await full.api('GET', `/v1/deals?status=open&filter_id=${allLost.id}`),
       )
@@ -486,6 +494,37 @@ describe('filter_id в списке сделок', () => {
       expect(lines).toHaveLength(expected + 1)
     })
 
+    it('счётчик ключом (тикет crm-filters/37): с filter_id — число той же выдачи; охват «команда» — только очередь; без условия по статусу — все, кроме удалённых', async () => {
+      const keyCount = async (key: KeyClient, path: string) =>
+        json<ListCount & { unavailableConditions?: number }>(await key.api('GET', path))
+      expect(await keyCount(full, `/v1/deals/count?filter_id=${allLost.id}`)).toEqual({
+        count: allLostIds().length,
+        approximate: false,
+        unavailableConditions: 0,
+      })
+      const teamIds = await allPages(byKey(teamKey), `/v1/deals?filter_id=${allLost.id}`)
+      expect((await keyCount(teamKey, `/v1/deals/count?filter_id=${allLost.id}`)).count).toBe(
+        teamIds.length,
+      )
+      const bigIds = await allPages(byKey(full), `/v1/deals?filter_id=${big.id}`)
+      expect((await keyCount(full, `/v1/deals/count?filter_id=${big.id}`)).count).toBe(
+        bigIds.length,
+      )
+      expect(bigIds).toHaveLength(deals.bigOpen.length + deals.bigLost.length)
+    })
+
+    it('счётчик ключом: невидимый фильтр — 404 FILTER_NOT_FOUND, фильтр другого проекта — 404, фильтр контактов — 422', async () => {
+      for (const [key, filter, status, code] of [
+        [full, personal.id, 404, 'FILTER_NOT_FOUND'],
+        [full, filterB.id, 404, 'FILTER_NOT_FOUND'],
+        [keyB, allLost.id, 404, 'FILTER_NOT_FOUND'],
+        [full, contactsFilter.id, 422, 'FILTER_TYPE_MISMATCH'],
+      ] as const) {
+        const res = await key.api('GET', `/v1/deals/count?filter_id=${filter}`)
+        expect([filter, res.status, await problemOf(res)]).toEqual([filter, status, { code }])
+      }
+    })
+
     it('чужой личный фильтр в счётчике, итогах, агрегатах и выгрузке — 404', async () => {
       for (const path of [
         `/v1/deals/totals?filter_id=${personal.id}`,
@@ -508,7 +547,7 @@ describe('filter_id в списке сделок', () => {
       const doc = await json<{ paths: Record<string, Record<string, Operation>> }>(
         await app.request('http://localhost/v1/openapi.json'),
       )
-      for (const path of ['/deals', '/contacts', '/organizations']) {
+      for (const path of ['/deals', '/deals/count', '/contacts', '/organizations']) {
         const operation = doc.paths[path]?.get
         const param = operation?.parameters?.find((p) => p.name === 'filter_id')
         expect([path, param?.in]).toEqual([path, 'query'])
