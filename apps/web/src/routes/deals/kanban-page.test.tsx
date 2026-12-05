@@ -933,9 +933,11 @@ describe('панель канбана как в Pipedrive (тикет crm-filter
       expect(screen.getByRole('button', { name: 'Сортувати за: Назва' })).toBeTruthy()
     })
 
-    it('по-русски: «Сортировать по: Создано»', async () => {
+    it('по-русски: «Сортировать по: Сделка создана»', async () => {
       await renderKanban({ deals: dated(), language: 'ru' })
-      expect(await screen.findByRole('button', { name: 'Сортировать по: Создано' })).toBeTruthy()
+      expect(
+        await screen.findByRole('button', { name: 'Сортировать по: Сделка создана' }),
+      ).toBeTruthy()
       expect(screen.getByRole('button', { name: 'По убыванию' })).toBeTruthy()
       expect(screen.getByRole('button', { name: 'Показать закрытые сделки' })).toBeTruthy()
     })

@@ -8,7 +8,7 @@
   "confirmDelete": "Да, удалить",
   "filter": {
     "label": "Что показать в истории",
-    "all": "Всё",
+    "all": "Все",
     "note": "Заметки",
     "file": "Файлы",
     "change": "Журнал изменений",
@@ -51,10 +51,10 @@
     "organizationId": "Организация",
     "possibleDuplicate": "Возможный дубль",
     "phones": "Телефоны",
-    "emails": "Email",
+    "emails": "Адрес электронной почты",
     "name": "Название",
     "address": "Адрес",
-    "website": "Сайт",
+    "website": "Веб-сайт",
     "archivedAt": "Архив",
     "deletedAt": "Корзина",
     "mergedContactId": "Объединён с контактом",
@@ -73,9 +73,9 @@
   },
   "composer": {
     "label": "Добавить в историю",
-    "note": "Заметка",
+    "note": "Заметки",
     "task": "Задача",
-    "file": "Файл"
+    "file": "Файлы"
   },
   "note": {
     "text": "Текст заметки",

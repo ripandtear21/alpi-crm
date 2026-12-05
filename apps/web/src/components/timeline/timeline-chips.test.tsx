@@ -120,7 +120,7 @@ describe('чипы «Історії»', () => {
     renderTimeline({ items: [note(1), file], tasks: dealTasks(), language: 'ru' })
     await waitFor(() =>
       expect(chipNames('ru')).toEqual([
-        'Всё',
+        'Все',
         'Заметки (1)',
         'Задачи (1)',
         'Файлы (1)',
