@@ -1,0 +1,254 @@
+import { fullPermissions, type UserPreferences } from '@alpi/shared'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
+import { createApiKey, createRole } from '../testing/api-key.ts'
+import { pathError, problemOf } from '../testing/problem.ts'
+import { totp } from '../testing/totp.ts'
+
+// Личные настройки по сессии (тикет crm-pipedrive-look/03) на настоящем PostgreSQL, API ходит
+// ролью приложения. Таблица user_preference — без RLS проекта, поэтому главное здесь — чужая
+// строка: пользователь B не читает и не меняет настройки пользователя A никаким запросом.
+// Имена и адреса — вымышленные.
+
+const DEFAULTS: UserPreferences = { language: 'uk', dateFormat: 'dmy', timeFormat: '24h' }
+
+describe('личные настройки по сессии', () => {
+  let h: ApiHarness
+  let admin: SignedInUser
+  let alice: SignedInUser
+  let bob: SignedInUser
+  /** Проект с украинским языком (по умолчанию). */
+  let projectUk: string
+  /** Проект с русским языком. */
+  let projectRu: string
+
+  async function json<T>(res: Response, status = 200): Promise<T> {
+    const text = await res.text()
+    expect(res.status, text).toBe(status)
+    return JSON.parse(text) as T
+  }
+
+  type Client = Pick<SignedInUser, 'api'>
+
+  const read = async (user: Client, project?: string) =>
+    json<UserPreferences>(
+      await user.api('GET', '/me/preferences', project === undefined ? {} : { project }),
+    )
+
+  const save = (user: Client, body: unknown, project?: string) =>
+    user.api('PUT', '/me/preferences', { body, ...(project === undefined ? {} : { project }) })
+
+  /** Новая сессия того же пользователя: другой «браузер», вход паролем и кодом 2FA. */
+  async function newSession(user: SignedInUser): Promise<Client> {
+    const browser = h.browser()
+    const signIn = await browser.api('POST', '/auth/sign-in/email', {
+      body: { email: user.email, password: user.password },
+    })
+    expect(signIn.status).toBe(200)
+    const verified = await browser.api('POST', '/auth/two-factor/verify-totp', {
+      body: { code: totp(user.totpSecret) },
+    })
+    expect(verified.status).toBe(200)
+    return browser
+  }
+
+  /** Строки таблицы пользователя `userId` — служебным подключением, мимо API. */
+  const rowsOf = (userId: string) =>
+    h.owner
+      .selectFrom('user_preference')
+      .select(['user_id', 'language', 'date_format', 'time_format'])
+      .where('user_id', '=', userId)
+      .execute()
+
+  beforeAll(async () => {
+    h = await startApiHarness('alpi_test_preferences')
+    admin = await h.signIn('owner')
+    alice = await h.signIn()
+    bob = await h.signIn()
+    projectUk = (await h.createProject(admin, 'Мова UK')).id
+    projectRu = (await h.createProject(admin, 'Мова RU')).id
+    await h.owner
+      .updateTable('project')
+      .set({ default_locale: 'ru' })
+      .where('id', '=', projectRu)
+      .execute()
+    for (const user of [alice, bob]) {
+      await h.addMember(projectUk, user.id)
+      await h.addMember(projectRu, user.id)
+    }
+  })
+
+  afterAll(async () => {
+    await h?.stop()
+  })
+
+  it('без входа — 401', async () => {
+    expect((await h.request('GET', '/me/preferences')).status).toBe(401)
+    expect((await h.request('PUT', '/me/preferences', { dateFormat: 'us' })).status).toBe(401)
+  })
+
+  it('строки нет — значения по умолчанию, строка не создаётся', async () => {
+    expect(await read(alice)).toEqual(DEFAULTS)
+    expect(await read(alice, projectUk)).toEqual(DEFAULTS)
+    expect(await rowsOf(alice.id)).toEqual([])
+  })
+
+  it('PUT сохраняет; повторный GET и новая сессия того же пользователя видят то же', async () => {
+    const saved = await json<UserPreferences>(
+      await save(alice, { language: 'ru', dateFormat: 'us', timeFormat: '12h' }),
+    )
+    expect(saved).toEqual({ language: 'ru', dateFormat: 'us', timeFormat: '12h' })
+    expect(await read(alice)).toEqual(saved)
+    // Настройки общие для всех проектов пользователя.
+    expect(await read(alice, projectUk)).toEqual(saved)
+    const again = await newSession(alice)
+    expect(await read(again)).toEqual(saved)
+
+    // Меняется только переданное поле; остальные остаются.
+    expect(await json<UserPreferences>(await save(again, { timeFormat: '24h' }))).toEqual({
+      language: 'ru',
+      dateFormat: 'us',
+      timeFormat: '24h',
+    })
+    expect(await read(alice)).toEqual({ language: 'ru', dateFormat: 'us', timeFormat: '24h' })
+    expect(await rowsOf(alice.id)).toEqual([
+      { user_id: alice.id, language: 'ru', date_format: 'us', time_format: '24h' },
+    ])
+  })
+
+  it('пользователь B не читает и не меняет настройки пользователя A никаким запросом', async () => {
+    await json(await save(alice, { language: 'ru', dateFormat: 'us', timeFormat: '12h' }))
+    const aliceRows = await rowsOf(alice.id)
+
+    // Чтение: у B — свои значения по умолчанию, как ни подставляй id пользователя A.
+    expect(await read(bob)).toEqual(DEFAULTS)
+    for (const path of [
+      `/me/preferences?userId=${alice.id}`,
+      `/me/preferences?user_id=${alice.id}`,
+      `/me/preferences/${alice.id}`,
+    ]) {
+      const res = await bob.api('GET', path)
+      if (res.status === 200) expect(await res.json(), path).toEqual(DEFAULTS)
+      else expect(res.status, path).toBe(404)
+    }
+
+    // Запись: id пользователя A в теле — неизвестное поле, 400; путь с id — 404.
+    for (const body of [
+      { userId: alice.id, dateFormat: 'dmy' },
+      { user_id: alice.id, dateFormat: 'dmy' },
+    ]) {
+      const res = await save(bob, body)
+      expect(res.status, JSON.stringify(body)).toBe(400)
+    }
+    const byPath = await bob.api('PUT', `/me/preferences/${alice.id}`, {
+      body: { dateFormat: 'dmy' },
+    })
+    expect(byPath.status).toBe(404)
+    // Своё изменение B пишет только в свою строку.
+    await json(await save(bob, { dateFormat: 'dmy', timeFormat: '24h', language: 'uk' }))
+
+    expect(await rowsOf(alice.id)).toEqual(aliceRows)
+    expect(await read(alice)).toEqual({ language: 'ru', dateFormat: 'us', timeFormat: '12h' })
+    expect(await rowsOf(bob.id)).toEqual([
+      { user_id: bob.id, language: 'uk', date_format: 'dmy', time_format: '24h' },
+    ])
+  })
+
+  it('ключ API — 403 API_KEY_NOT_ALLOWED на чтение и запись', async () => {
+    const key = await createApiKey(
+      h,
+      admin,
+      projectUk,
+      await createRole(h, projectUk, fullPermissions()),
+    )
+    for (const [method, body] of [
+      ['GET', undefined],
+      ['PUT', { dateFormat: 'us' }],
+    ] as const) {
+      const res = await key.api(method, '/me/preferences', {
+        project: projectUk,
+        ...(body ? { body } : {}),
+      })
+      expect(res.status, method).toBe(403)
+      expect((await problemOf(res)).code).toBe('API_KEY_NOT_ALLOWED')
+    }
+    expect(await rowsOf(admin.id)).toEqual([])
+  })
+
+  it('неизвестный формат и неверное тело — 400 INVALID_PREFERENCES с путём, настройки не меняются', async () => {
+    const before = await json<UserPreferences>(
+      await save(bob, { language: 'uk', dateFormat: 'dmy', timeFormat: '24h' }),
+    )
+    const bad: [unknown, string][] = [
+      [{ dateFormat: 'mdy' }, 'dateFormat'],
+      [{ dateFormat: null }, 'dateFormat'],
+      [{ timeFormat: '24' }, 'timeFormat'],
+      [{ language: 'en' }, 'language'],
+      [{ language: 1 }, 'language'],
+      // Неверное поле рядом с верным: не сохраняется ничего.
+      [{ timeFormat: '12h', dateFormat: 'iso' }, 'dateFormat'],
+      [{ timeFormat: '12h', theme: 'dark' }, 'theme'],
+      [{}, ''],
+      [null, ''],
+      [['us'], ''],
+      ['us', ''],
+    ]
+    for (const [body, path] of bad) {
+      const res = await save(bob, body)
+      expect(res.status, JSON.stringify(body)).toBe(400)
+      expect(await problemOf(res)).toEqual(pathError('INVALID_PREFERENCES', path))
+    }
+    expect(await read(bob)).toEqual(before)
+  })
+
+  describe('язык по умолчанию — язык проекта', () => {
+    let carol: SignedInUser
+
+    beforeAll(async () => {
+      carol = await h.signIn()
+      await h.addMember(projectUk, carol.id)
+      await h.addMember(projectRu, carol.id)
+    })
+
+    it('язык не выбран — project.default_locale текущего проекта; без проекта — украинский', async () => {
+      expect(await read(carol, projectRu)).toEqual({ ...DEFAULTS, language: 'ru' })
+      expect(await read(carol, projectUk)).toEqual(DEFAULTS)
+      expect(await read(carol)).toEqual(DEFAULTS)
+      // Сохранение форматов язык не фиксирует: он по-прежнему из проекта.
+      expect(
+        await json<UserPreferences>(await save(carol, { dateFormat: 'us' }, projectRu)),
+      ).toEqual({ language: 'ru', dateFormat: 'us', timeFormat: '24h' })
+      expect(await read(carol, projectUk)).toEqual({ ...DEFAULTS, dateFormat: 'us' })
+      expect((await rowsOf(carol.id))[0]?.language).toBeNull()
+    })
+
+    it('свой выбор главнее языка проекта; language: null возвращает язык проекта', async () => {
+      await json(await save(carol, { language: 'uk' }, projectRu))
+      expect((await read(carol, projectRu)).language).toBe('uk')
+      await json(await save(carol, { language: 'ru' }))
+      expect((await read(carol, projectUk)).language).toBe('ru')
+      expect(await json<UserPreferences>(await save(carol, { language: null }, projectRu))).toEqual(
+        { language: 'ru', dateFormat: 'us', timeFormat: '24h' },
+      )
+      expect((await read(carol, projectUk)).language).toBe('uk')
+    })
+
+    it('чужой, несуществующий и неверный проект, отключённое участие — как без проекта', async () => {
+      const outsider = await h.signIn()
+      expect((await read(outsider, projectRu)).language).toBe('uk')
+      expect((await read(outsider, '00000000-0000-4000-8000-000000000000')).language).toBe('uk')
+      expect((await read(outsider, 'not-a-uuid')).language).toBe('uk')
+
+      const leaver = await h.signIn()
+      await h.addMember(projectRu, leaver.id)
+      expect((await read(leaver, projectRu)).language).toBe('ru')
+      await h.owner
+        .updateTable('project_member')
+        .set({ disabled_at: new Date() })
+        .where('project_id', '=', projectRu)
+        .where('user_id', '=', leaver.id)
+        .execute()
+      expect((await read(leaver, projectRu)).language).toBe('uk')
+    })
+  })
+})

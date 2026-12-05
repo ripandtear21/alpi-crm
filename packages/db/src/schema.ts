@@ -1290,6 +1290,22 @@ export interface ViewSettingTable {
   updated_at: Timestamp
 }
 
+/**
+ * Личные настройки пользователя (migrations/0047_user_preferences.ts): строка на пользователя,
+ * общая для всех проектов, без RLS — запрос ограничивает `user_id` сессии. Строки нет — значения
+ * по умолчанию (packages/shared/src/preferences).
+ */
+export interface UserPreferenceTable {
+  user_id: string
+  /** 'uk' | 'ru'; null — не выбран, действует язык проекта (`project.default_locale`). */
+  language: string | null
+  /** 'dmy' | 'us'. */
+  date_format: Generated<string>
+  /** '24h' | '12h'. */
+  time_format: Generated<string>
+  updated_at: Timestamp
+}
+
 export interface Database {
   project: ProjectTable
   project_member: ProjectMemberTable
@@ -1357,4 +1373,5 @@ export interface Database {
   filter_favorite: FilterFavoriteTable
   filter_pin: FilterPinTable
   view_setting: ViewSettingTable
+  user_preference: UserPreferenceTable
 }

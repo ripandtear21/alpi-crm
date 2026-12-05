@@ -1,7 +1,8 @@
 # Личные настройки пользователя: язык, формат дат и чисел, формат времени — модель и API
 
 Type: task
-Status: open
+Status: claimed 2026-12-05T13:06Z
+Branch: crm-pipedrive-look/03
 Risk: high
 Blocked by: —
 Source: решение владельца 2026-12-04 (пункт 3 — «формат даты и денег — личная настройка, по умолчанию 04.12.2026 и 24 часа»); .scratch/crm-pipedrive-look/spec.md («Личные настройки: формат дат и денег», «Модель данных»; решение владельца 2026-12-04 по вопросу 4 — вариант А: язык проекта, ALPI и «Франч» — русский к переходу); docs/research/pipedrive-parity.md (строки 0.1, 0.3); docs/research/pipedrive-screens.md (§0)
