@@ -1,7 +1,8 @@
 # Чипы «Історії»: порядок Pipedrive и счётчики
 
 Type: task
-Status: claimed 2026-12-05T13:07Z
+Status: done 2026-12-05T16:14Z
+PR: #195
 Branch: crm-pipedrive-look/33
 Blocked by: —
 Source: .scratch/crm-pipedrive-look/spec.md («Карточка сделки»); docs/research/pipedrive-parity.md (строка 9.5); экран Pipedrive — docs/research/pipedrive-screens.md (§3.4 «История»: «Все», «Заметки (2)», «Задачи (12)», «Файлы», «Журнал изменений»)
@@ -24,13 +25,23 @@ Source: .scratch/crm-pipedrive-look/spec.md («Карточка сделки»);
 
 - [ ] Тест API: числа по видам верны для сделки, контакта, организации; удалённые в корзину не считаются.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/timeline/records.test.ts` exit 0 · mac - · 00ae9ef3e54a3d21dc2a00715d7471b6272be747
+  - evidence: review pass · PR #195 · - - · e45ba5e2bb75888aa74745236634afbf3f0c9f3f
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47535753392 · ci - · e45ba5e2bb75888aa74745236634afbf3f0c9f3f
 - [ ] Тест ленты: чипы в порядке Pipedrive со счётчиками; добавление заметки увеличивает счётчик.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/timeline/timeline-chips.test.tsx` exit 0 · mac - · 00ae9ef3e54a3d21dc2a00715d7471b6272be747
+  - evidence: review pass · PR #195 · - - · e45ba5e2bb75888aa74745236634afbf3f0c9f3f
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47535753392 · ci - · e45ba5e2bb75888aa74745236634afbf3f0c9f3f
 - [ ] Проверка axe без нарушений (как в существующих тестах экранов).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/timeline/timeline-chips.test.tsx` exit 0 (axe) · mac - · 00ae9ef3e54a3d21dc2a00715d7471b6272be747
+  - evidence: review pass · PR #195 · - - · e45ba5e2bb75888aa74745236634afbf3f0c9f3f
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47535753392 · ci - · e45ba5e2bb75888aa74745236634afbf3f0c9f3f
 - [ ] Скриншоты светлой и тёмной темы приложены к отчёту (1440 px).
+  - evidence: review pass · PR #195 · - - · e45ba5e2bb75888aa74745236634afbf3f0c9f3f
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · 00ae9ef3e54a3d21dc2a00715d7471b6272be747
+  - evidence: review pass · PR #195 · - - · e45ba5e2bb75888aa74745236634afbf3f0c9f3f
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47535753392 · ci - · e45ba5e2bb75888aa74745236634afbf3f0c9f3f
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47535753392 · ci - · e45ba5e2bb75888aa74745236634afbf3f0c9f3f
 
 ## Результат

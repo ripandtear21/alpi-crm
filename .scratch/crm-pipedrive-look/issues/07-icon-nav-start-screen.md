@@ -1,7 +1,8 @@
 # Левая панель иконками в порядке Pipedrive и стартовый экран — канбан
 
 Type: task
-Status: claimed 2026-12-05T13:06Z
+Status: done 2026-12-05T16:15Z
+PR: #189
 Branch: crm-pipedrive-look/07
 Blocked by: —
 Source: решение владельца 2026-12-04 (пункт 2 — «каркас с иконками и подписями, как в Pipedrive»); .scratch/crm-pipedrive-look/spec.md («Каркас»; «Подтверждено владельцем 2026-12-04»: подписи, иконки); docs/research/pipedrive-parity.md (строка 1.1, замечание критика 6); экран Pipedrive — docs/research/pipedrive-screens.md (§1.1 «Левая панель»)
@@ -28,16 +29,27 @@ Source: решение владельца 2026-12-04 (пункт 2 — «кар�
 
 - [ ] Тест каркаса: пункты в порядке Pipedrive, у каждой ссылки доступное имя, активный пункт отмечен `aria-current`; «Дублі» — только с правом.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/layout/app-layout.test.tsx` exit 0 · mac - · 9543a71b7e253806ac99210faeb4afd3689d3fd7
+  - evidence: review pass · PR #189 · - - · 08b2b3c319c572d818372bca6623e2dfb924a5e2
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47539107108 · ci - · 08b2b3c319c572d818372bca6623e2dfb924a5e2
 - [ ] Тест: адрес `/p/<код>/` открывает канбан.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/layout/app-layout.test.tsx` exit 0 · mac - · 9543a71b7e253806ac99210faeb4afd3689d3fd7
+  - evidence: review pass · PR #189 · - - · 08b2b3c319c572d818372bca6623e2dfb924a5e2
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47539107108 · ci - · 08b2b3c319c572d818372bca6623e2dfb924a5e2
 - [ ] Тест: на телефоне меню по кнопке показывает подписи.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/layout/app-layout.test.tsx` exit 0 · mac - · 9543a71b7e253806ac99210faeb4afd3689d3fd7
+  - evidence: review pass · PR #189 · - - · 08b2b3c319c572d818372bca6623e2dfb924a5e2
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47539107108 · ci - · 08b2b3c319c572d818372bca6623e2dfb924a5e2
 - [ ] Проверка axe без нарушений (как в существующих тестах экранов).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/layout/app-layout.test.tsx` exit 0 · mac - · 9543a71b7e253806ac99210faeb4afd3689d3fd7
+  - evidence: review pass · PR #189 · - - · 08b2b3c319c572d818372bca6623e2dfb924a5e2
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47539107108 · ci - · 08b2b3c319c572d818372bca6623e2dfb924a5e2
 - [ ] Скриншоты светлой и тёмной темы приложены к отчёту (1440 px и 390 px).
+  - evidence: review pass · PR #189 · - - · 08b2b3c319c572d818372bca6623e2dfb924a5e2
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · 9543a71b7e253806ac99210faeb4afd3689d3fd7
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47539107108 · ci - · 08b2b3c319c572d818372bca6623e2dfb924a5e2
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47539107108 · ci - · 08b2b3c319c572d818372bca6623e2dfb924a5e2
 
 ## Результат
 
