@@ -411,5 +411,18 @@ test.describe
       expect([search.get('filter_id'), search.get('sort')]).toEqual([filter.id, 'amount:asc'])
       await expect.poll(titles).toEqual(before)
       await screenshotsInThemes(page, 'kanban-pinned-sort')
+
+      // «Показати закриті угоди»: колонки шире окна прокручиваются внутри доски, сама страница
+      // по горизонтали не прокручивается. С закрытыми у колонок за краем окна появляются суммы, а
+      // скрытая подпись суммы (.visually-hidden, position: absolute) без опоры внутри колонки
+      // раздвигала страницу до 2318 px.
+      await page.getByRole('button', { name: 'Показати закриті угоди' }).click()
+      await expect(page.getByRole('button', { name: 'Сховати закриті угоди' })).toBeVisible()
+      await waitForBoard(page)
+      await expect(page.locator('.kanban-card--closed').first()).toBeVisible()
+      await expect
+        .poll(() => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth))
+        .toBeLessThanOrEqual(0)
+      await screenshotsInThemes(page, 'kanban-closed')
     })
   })

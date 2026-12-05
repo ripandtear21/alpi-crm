@@ -77,6 +77,11 @@
 }
 
 .kanban-col__sums {
+  /*
+   * Опора для скрытой подписи суммы (.visually-hidden, position: absolute): без неё подпись
+   * колонки за краем окна считается от страницы и даёт ей горизонтальную прокрутку.
+   */
+  position: relative;
   display: flex;
   flex-wrap: wrap;
   column-gap: 10px;

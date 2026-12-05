@@ -28,15 +28,13 @@ Source: решения владельца 2026-12-03 (запрос на эпик
 ## Done when
 
 - [ ] Тест экрана канбана: по умолчанию только открытые; «Показати закриті угоди» — в колонках и выигранные, и проигранные, повторное нажатие прячет их; быстрое условие «Статус = Програно» — только проигранные; выбор «Власники → Я» — только мои; счётчик равен сумме колонок.
-  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/kanban-page.test.tsx apps/web/src/routes/deals/list/lists.test.tsx` exit 0 · mac - · 3614f6a3a7cced7c8091bf604baa1a43339d0cb3
 - [ ] Тест: закреплённый фильтр в строке над канбаном, нажатие выбирает его и пишет `filter_id` в адрес.
-  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/kanban-page.test.tsx apps/web/src/routes/deals/list/lists.test.tsx` exit 0 · mac - · 3614f6a3a7cced7c8091bf604baa1a43339d0cb3
 - [ ] Тест сортировки: без выбора карточки в колонке по «Створено», новые сверху; «Сортувати за → Сума» и стрелка — по сумме в обе стороны; выбор сохраняется за пользователем (после перезагрузки и в новом браузерном контексте того же пользователя он тот же).
-  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/kanban-page.test.tsx apps/web/src/routes/deals/list/lists.test.tsx` exit 0 · mac - · 3614f6a3a7cced7c8091bf604baa1a43339d0cb3
 - [ ] Тест: выигранную карточку нельзя перетащить в другую колонку.
-  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/kanban-page.test.tsx apps/web/src/routes/deals/list/lists.test.tsx` exit 0 · mac - · 3614f6a3a7cced7c8091bf604baa1a43339d0cb3
 - [ ] Прогон Playwright: на канбане выбрать закреплённый фильтр и сортировку, открыть сделку, нажать «назад» — выбор на месте; вывод с кодом выхода приложен к отчёту.
-  - evidence: test-run pass · `pnpm exec playwright test e2e/crm-rates-acceptance.spec.ts --project=crm-rates` exit 0 · mac - · c44dac1ed2e668db20b0bc3465eab58fa69f1f4c
 - [ ] `pnpm verify` зелёный.
 
 ## Результат
+
+- Вне «Where in code» поправлен `apps/web/src/routes/deals/list/lists.test.tsx` (около строк 809–812): тест перехода «список → канбан с тем же фильтром» открывал редактор фильтра кнопкой, которой на канбане больше нет; теперь — через меню «Фільтр» и «+ Новий фільтр».
+- Шире окна страница с «Показати закриті угоди» больше не прокручивается: скрытая подпись суммы колонки (`.visually-hidden`, `position: absolute`) получила опору в `.kanban-col__sums` (`kanban.css`); закрепляет шаг 8 `e2e/crm-rates-acceptance.spec.ts`.
