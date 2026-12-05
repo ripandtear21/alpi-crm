@@ -1,4 +1,4 @@
-import type { CSSProperties, ReactNode } from 'react'
+import { type CSSProperties, type ReactNode, useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 import { cx } from './cx.ts'
 
@@ -73,4 +73,24 @@ export function Notice({ kind, children }: { kind: 'status' | 'alert'; children:
       {children}
     </p>
   )
+}
+
+/** Через сколько исчезает сообщение-статус о сохранении и удалении фильтра (тикет crm-filters/38). */
+export const NOTICE_HIDE_MS = 5000
+
+/**
+ * Автоскрытие сообщения: пока `value` не null, через `ms` вызывает `clear(null)`. Новое значение
+ * (другой объект или строка) начинает отсчёт заново. Вызов у экрана — одна строка:
+ * `useAutoHide(notice?.autoHide ? notice : null, setNotice)`; ошибки (`alert`) экран не помечает.
+ */
+export function useAutoHide(
+  value: object | string | null,
+  clear: (value: null) => void,
+  ms = NOTICE_HIDE_MS,
+) {
+  useEffect(() => {
+    if (value === null) return
+    const timer = setTimeout(() => clear(null), ms)
+    return () => clearTimeout(timer)
+  }, [value, clear, ms])
 }

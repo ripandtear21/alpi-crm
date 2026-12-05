@@ -1,9 +1,9 @@
 import { ROLE_TEMPLATES, type RolePermissions, type RoleTemplateKey } from '@alpi/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { fakeFilter } from '../../../components/filter-menu/fake-filter-menu-api.ts'
 import { fakeProjectsApi } from '../../../components/project-switcher/fake-projects-api.ts'
 import { createI18n } from '../../../i18n/index.ts'
@@ -333,6 +333,43 @@ describe('список сделок: меню «Фільтр»', () => {
     await waitFor(() => expect(router?.state.location.search).toEqual({ filter_id: created?.id }))
     expect(screen.queryByRole('button', { name: /Незбережений фільтр/ })).toBeNull()
   }, 15_000)
+
+  it('«Фільтр «…» збережено.» исчезает через 5 секунд и при выборе другого пункта меню (crm-filters/38)', async () => {
+    // Часы идут сами (запросы подставного API), `advanceTimersByTime` — перемотка до 5 секунд.
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const { api } = dealsApi()
+      await renderAt('/p/alpi/deals/list', api)
+      await waitFor(async () => expect(await titles()).toHaveLength(4))
+      async function saveNew(name: string) {
+        fireEvent.click(screen.getByRole('button', { name: /^Фільтр: / }))
+        fireEvent.click(await screen.findByRole('button', { name: '+ Новий фільтр' }))
+        const panel = await screen.findByRole('dialog', { name: 'Фільтр' })
+        fireEvent.click(
+          within(panel).getAllByRole('button', { name: 'Додати умову' })[0] as HTMLElement,
+        )
+        fireEvent.change(within(panel).getByLabelText('Поле'), { target: { value: 'status' } })
+        fireEvent.change(within(panel).getByLabelText('Значення'), { target: { value: 'won' } })
+        fireEvent.click(within(panel).getByRole('button', { name: 'Зберегти' }))
+        const form = within(panel).getByRole('form', { name: 'Зберегти фільтр' })
+        fireEvent.change(within(form).getByLabelText('Назва'), { target: { value: name } })
+        fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
+        return screen.findByText(`Фільтр «${name}» збережено.`)
+      }
+
+      expect((await saveNew('Виграні')).getAttribute('role')).toBe('status')
+      act(() => vi.advanceTimersByTime(4_000))
+      expect(screen.queryByText('Фільтр «Виграні» збережено.')).not.toBeNull()
+      act(() => vi.advanceTimersByTime(1_000))
+      expect(screen.queryByText('Фільтр «Виграні» збережено.')).toBeNull()
+
+      await saveNew('Виграні 2')
+      await choose('Фільтри', 'Усі програні')
+      expect(screen.queryByText('Фільтр «Виграні 2» збережено.')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  }, 20_000)
   it('«Застосувати» в редакторе сохранённого фильтра (карандаш): меню — «Усі угоди», незбережений фильтр — все условия отредактированного', async () => {
     const { api } = dealsApi()
     const mine = fakeFilter({

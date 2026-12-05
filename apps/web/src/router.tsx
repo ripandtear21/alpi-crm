@@ -7,6 +7,7 @@ import {
   Outlet,
   type RouterHistory,
   redirect,
+  stringifySearchWith,
   useRouterState,
 } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
@@ -293,6 +294,31 @@ const indexRoute = createRoute({
   },
 })
 
+/**
+ * Адрес без JSON-кавычек (тикет crm-filters/38; spec.md: `?closed=1`): роутер по умолчанию пишет
+ * строку, похожую на JSON или число, в кавычках (`closed="1"`, `q="[…]"`). Здесь строки пишутся
+ * как есть, объекты и массивы — JSON; значения адреса читаются строками (разбор — у
+ * `validateSearch` маршрута). Старые ссылки, где значение в JSON-кавычках, открываются так же.
+ */
+export const stringifySearch = stringifySearchWith(JSON.stringify)
+
+export function parseSearch(searchStr: string): Record<string, unknown> {
+  const search: Record<string, string> = {}
+  for (const [key, value] of new URLSearchParams(searchStr)) search[key] = unquoted(value)
+  return search
+}
+
+/** `"1"` → `1`, `"[…]"` → `[…]`; не JSON-строка — как есть. */
+function unquoted(value: string): string {
+  if (!value.startsWith('"')) return value
+  try {
+    const parsed: unknown = JSON.parse(value)
+    return typeof parsed === 'string' ? parsed : value
+  } catch {
+    return value
+  }
+}
+
 /** Строковый параметр адреса: всё остальное отбрасывается. */
 function stringParam(search: Record<string, unknown>, name: string): Record<string, string> {
   const value = search[name]
@@ -300,9 +326,9 @@ function stringParam(search: Record<string, unknown>, name: string): Record<stri
 }
 
 /**
- * Параметр с JSON (`filter` — условия, `q` — быстрые условия): роутер сам разбирает JSON в адресе
- * и отдаёт значение объектом или массивом (ссылка канбана «Список») или строкой (адрес, записанный
- * самим экраном) — вернём вид строки.
+ * Параметр с JSON (`filter` — условия, `q` — быстрые условия): из адреса приходит строкой
+ * (parseSearch), из ссылки или перехода в коде — объектом или массивом (ссылка канбана «Список»)
+ * — вернём вид строки.
  */
 function jsonParam(search: Record<string, unknown>, name: 'filter' | 'q'): Record<string, string> {
   const value = search[name]
@@ -349,7 +375,7 @@ const dealsRoute = createRoute({
   validateSearch: (search: Record<string, unknown>): KanbanSearch & KanbanMenuSearch => ({
     ...menuParams(search),
     ...stringParam(search, 'sort'),
-    // Роутер разбирает `closed=1` в число.
+    // Из адреса — строка `1`; число — у перехода в коде со значением 1.
     ...(search.closed === 1 || search.closed === '1' ? { closed: '1' as const } : {}),
   }),
   component: function DealsRoute() {
@@ -820,7 +846,8 @@ export function createAppRouter({
     taskCalendar,
     queryClient,
   }
-  return createRouter(history ? { routeTree, context, history } : { routeTree, context })
+  const options = { routeTree, context, parseSearch, stringifySearch }
+  return createRouter(history ? { ...options, history } : options)
 }
 
 declare module '@tanstack/react-router' {

@@ -43,7 +43,7 @@ import { TaskTypeChips } from '../../components/task-type-chips/task-type-chips.
 import { Button, buttonClass } from '../../ui/button.tsx'
 import { Checkbox } from '../../ui/checkbox.tsx'
 import { cx } from '../../ui/cx.ts'
-import { Notice } from '../../ui/feedback.tsx'
+import { Notice, useAutoHide } from '../../ui/feedback.tsx'
 import { Field, Input } from '../../ui/field.tsx'
 import {
   conditionCount,
@@ -242,7 +242,12 @@ export function TasksPage({
   const [columnsOpen, setColumnsOpen] = useState(false)
   const [sort, setSort] = useState<Sort>({ column: 'start', direction: 'asc' })
   const [selected, setSelected] = useState<Set<string>>(new Set())
-  const [notice, setNotice] = useState<{ kind: 'status' | 'alert'; text: string } | null>(null)
+  const [notice, setNotice] = useState<{
+    kind: 'status' | 'alert'
+    text: string
+    autoHide?: true
+  } | null>(null)
+  useAutoHide(notice?.autoHide ? notice : null, setNotice)
   const [openTaskId, setOpenTaskId] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
   const [assignOpen, setAssignOpen] = useState(false)
@@ -433,7 +438,7 @@ export function TasksPage({
     // Условия фильтра могли измениться: выдача с тем же filter_id перечитывается.
     void queryClient.invalidateQueries({ queryKey: tasksQueryKey(projectId, 'screen') })
     setEditor(null)
-    setNotice({ kind: 'status', text: tLists('menu.saved', { name: result.name }) })
+    setNotice({ kind: 'status', text: tLists('menu.saved', { name: result.name }), autoHide: true })
     changeMenu({ ...menu, selection: { kind: 'filter', id: result.id }, tree: EMPTY_FILTER })
   }
 
@@ -441,7 +446,7 @@ export function TasksPage({
     await api.menu.deleteFilter(projectId, filter.id)
     await refreshFilters()
     setEditor(null)
-    setNotice({ kind: 'status', text: tLists('menu.deleted') })
+    setNotice({ kind: 'status', text: tLists('menu.deleted'), autoHide: true })
     if (chosenId === filter.id) changeMenu({ ...menu, selection: ALL_SELECTION })
   }
 
@@ -625,6 +630,7 @@ export function TasksPage({
           selection={menu.selection}
           onSelect={select}
           owners={{ users: filterOwners.data ?? [], teams: teams.data ?? [] }}
+          userId={userId}
           onCreate={() => setEditor({ saved: null, value: EMPTY_FILTER })}
           onEdit={(filter) => setEditor({ saved: filter, value: filter.conditions })}
         />

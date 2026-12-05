@@ -12,6 +12,7 @@ import {
   fakeFilter,
   fakeFilterMenuApi,
   MENU_COLLEAGUE,
+  MENU_ME,
   MENU_OWNERS,
   MENU_TEAM,
   MENU_TEAM_ALPI,
@@ -98,6 +99,7 @@ function Harness({
         setSelection(next)
       }}
       {...(owners ? { owners } : {})}
+      userId={MENU_ME.id}
       onCreate={onCreate}
       onEdit={onEdit}
     />
@@ -194,14 +196,13 @@ describe('меню «Фільтр»', () => {
     expect(await within(popup()).findByText('Нічого не знайдено.')).toBeTruthy()
   })
 
-  it('звёздочка переносит человека во «Обране» и обратно; у «Усі» и «Я» звёздочки нет', async () => {
+  it('звёздочка переносит человека во «Обране» и обратно; у «Усі» звёздочки нет', async () => {
     const { user, api } = setup()
     await user.click(trigger())
     await openTab(user, 'Власники')
-    for (const name of ['Усі', 'Я']) {
-      const fixed = within(popup()).getByRole('group', { name })
-      expect(within(fixed).queryByRole('menuitemcheckbox')).toBeNull()
-    }
+    // «Усі» — ни человек, ни команда: в «Обране» не отметить (вопрос владельцу в тикете 38).
+    const all = within(popup()).getByRole('group', { name: 'Усі' })
+    expect(within(all).queryByRole('menuitemcheckbox')).toBeNull()
     await user.click(
       within(popup()).getByRole('menuitemcheckbox', {
         name: `Додати «${MENU_COLLEAGUE.name}» до обраного`,
@@ -226,6 +227,90 @@ describe('меню «Фільтр»', () => {
         "Позначте зірочкою фільтр, людину або команду — вони з'являться тут.",
       ),
     ).toBeTruthy()
+  })
+
+  it('звёздочка у «Я» — «Обране» человека с id пользователя; во «Обране» строка «Я» выбирает «Я» (crm-filters/38)', async () => {
+    const { user, api, selections } = setup()
+    await user.click(trigger())
+    await openTab(user, 'Власники')
+    const me = within(popup()).getByRole('group', { name: 'Я' })
+    await user.click(within(me).getByRole('menuitemcheckbox', { name: 'Додати «Я» до обраного' }))
+    expect(api.calls).toEqual([{ method: 'PUT', path: `/filter-favorites/users/${MENU_ME.id}` }])
+    // Тот же человек в «Люди» — тоже отмечен: это одна запись «Обране».
+    await waitFor(() =>
+      expect(
+        within(popup())
+          .getByRole('menuitemcheckbox', { name: `Прибрати «${MENU_ME.name}» з обраного` })
+          .getAttribute('aria-checked'),
+      ).toBe('true'),
+    )
+
+    await openTab(user, 'Обране')
+    await waitFor(() => expect(rowNames()).toEqual(['Я']))
+    await user.click(await row('Я'))
+    expect(selections.at(-1)).toEqual({ kind: 'owner', userId: 'me' })
+    expect(trigger('Я')).toBeTruthy()
+
+    await user.click(trigger('Я'))
+    await openTab(user, 'Обране')
+    expect((await row('Я')).getAttribute('aria-checked')).toBe('true')
+    await user.click(
+      within(popup()).getByRole('menuitemcheckbox', { name: 'Прибрати «Я» з обраного' }),
+    )
+    expect(api.calls.at(-1)).toEqual({
+      method: 'DELETE',
+      path: `/filter-favorites/users/${MENU_ME.id}`,
+    })
+  })
+
+  it('люди и команды — по украинскому алфавиту во «Власники», «Обране» и поиске (crm-filters/38)', async () => {
+    const people = [
+      { id: 'user-ira', name: 'Ірина Остапчук' },
+      { id: 'user-admin', name: 'Адміністратор' },
+      { id: 'user-ihor', name: 'Ігор Бондар' },
+      { id: 'user-yar', name: 'Ярослав Іванов' },
+      { id: 'user-yegor', name: 'Єгор Литвин' },
+    ]
+    const teams = [
+      { id: 'team-z', name: 'Західна' },
+      { id: 'team-a', name: 'Alpi' },
+      { id: 'team-b', name: 'Бровари' },
+    ]
+    const { user } = setup({ owners: { users: people, teams } })
+    await user.click(trigger())
+    await openTab(user, 'Власники')
+    const names = (group: string) =>
+      within(within(popup()).getByRole('group', { name: group }))
+        .getAllByRole('menuitemradio')
+        .map((item) => item.textContent?.trim())
+    const alphabet = [
+      'Адміністратор',
+      'Єгор Литвин',
+      'Ігор Бондар',
+      'Ірина Остапчук',
+      'Ярослав Іванов',
+    ]
+    await waitFor(() => expect(names('Люди')).toEqual(alphabet))
+    // Кириллица — перед латиницей, как в украинском алфавитном порядке.
+    expect(names('Команди')).toEqual(['Бровари', 'Західна', 'Alpi'])
+
+    for (const name of ['Ірина Остапчук', 'Адміністратор', 'Західна', 'Бровари']) {
+      await user.click(
+        within(popup()).getByRole('menuitemcheckbox', { name: `Додати «${name}» до обраного` }),
+      )
+    }
+    await openTab(user, 'Обране')
+    await waitFor(() =>
+      expect(rowNames()).toEqual(['Бровари', 'Західна', 'Адміністратор', 'Ірина Остапчук']),
+    )
+
+    await user.type(
+      within(popup()).getByRole('searchbox', { name: 'Пошук фільтрів, людей і команд' }),
+      'ор',
+    )
+    await waitFor(() =>
+      expect(names('Люди')).toEqual(['Адміністратор', 'Єгор Литвин', 'Ігор Бондар']),
+    )
   })
 
   it('звёздочка переносит фильтр и команду во «Обране» и обратно', async () => {

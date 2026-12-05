@@ -53,7 +53,7 @@ import { useMediaQuery } from '../../layout/use-media-query.ts'
 import { Badge } from '../../ui/badge.tsx'
 import { Button, buttonClass } from '../../ui/button.tsx'
 import { cx } from '../../ui/cx.ts'
-import { Skeleton } from '../../ui/feedback.tsx'
+import { Skeleton, useAutoHide } from '../../ui/feedback.tsx'
 import { Field, Select } from '../../ui/field.tsx'
 import { Menu, type MenuItem } from '../../ui/menu.tsx'
 import { Tabs } from '../../ui/tabs.tsx'
@@ -119,7 +119,8 @@ export const COLUMN_LIMIT = 500
 const PHONE_QUERY = '(max-width: 768px)'
 const PIPELINE_STORAGE_KEY = 'alpi.kanban.pipeline'
 
-type Notice = { kind: 'status' | 'alert'; text: string } | null
+/** `autoHide` — статус о сохранении и удалении фильтра исчезает сам (тикет crm-filters/38). */
+type Notice = { kind: 'status' | 'alert'; text: string; autoHide?: true } | null
 
 /** Открытая форма заполнения: отказ API и повтор действия со значениями. */
 interface Filling {
@@ -392,6 +393,7 @@ function Board({
   const [view, setView] = useState(opened)
   const { menu, closed } = view
   const [notice, setNotice] = useState<Notice>(null)
+  useAutoHide(notice?.autoHide ? notice : null, setNotice)
   const [creating, setCreating] = useState(false)
   const [losing, setLosing] = useState<BoardDeal | null>(null)
   const [dragged, setDragged] = useState<BoardDeal | null>(null)
@@ -576,7 +578,7 @@ function Board({
     // Условия фильтра могли измениться: колонки с тем же filter_id перечитываются.
     void queryClient.invalidateQueries({ queryKey: boardKey(projectId) })
     setEditor(null)
-    setNotice({ kind: 'status', text: tl('menu.saved', { name: result.name }) })
+    setNotice({ kind: 'status', text: tl('menu.saved', { name: result.name }), autoHide: true })
     changeMenu({ ...menu, selection: { kind: 'filter', id: result.id }, tree: EMPTY_FILTER })
   }
 
@@ -584,7 +586,7 @@ function Board({
     await api.menu.deleteFilter(projectId, filter.id)
     await refreshFilters()
     setEditor(null)
-    setNotice({ kind: 'status', text: tl('menu.deleted') })
+    setNotice({ kind: 'status', text: tl('menu.deleted'), autoHide: true })
     if (chosenId === filter.id) changeMenu({ ...menu, selection: ALL_SELECTION })
   }
 
@@ -633,6 +635,7 @@ function Board({
               selection={menu.selection}
               onSelect={select}
               owners={{ users: owners.data ?? [], teams: teams.data ?? [] }}
+              userId={userId}
               onCreate={() => setEditor({ saved: null, value: EMPTY_FILTER })}
               onEdit={(filter) => setEditor({ saved: filter, value: filter.conditions })}
             />
