@@ -29,7 +29,9 @@ Source: owner-check fail 2026-12-05 of crm-filters 11, item 6 — 30-rework-11-i
 ## Done when
 
 - [ ] Тест параметров: без галочки с `filterId` — `done=false`; с галочкой — `done=all`; фильтр с условием по `done` — без `done`.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/tasks/tasks-screen-api.test.ts apps/web/src/routes/tasks/tasks-page.test.tsx --testTimeout=60000` exit 0 · mac - · 6a16895e301d97819d54b399bb64e383b2b0c6cc
 - [ ] Тест экрана: сохранённый фильтр задач, у которого есть выполненные задачи, без галочки показывает только открытые, с галочкой — и выполненные; фильтр «Виконана = так» показывает выполненные, галочка недоступна.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/tasks/tasks-screen-api.test.ts apps/web/src/routes/tasks/tasks-page.test.tsx --testTimeout=60000` exit 0 · mac - · 6a16895e301d97819d54b399bb64e383b2b0c6cc
 - [ ] `pnpm verify` зелёный.
 
 ## Результат
