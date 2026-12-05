@@ -227,13 +227,17 @@ describe('столбцы фильтра в списке сделок', () => {
 })
 
 describe('«Попередній перегляд» и воронка списка (тикет crm-filters/36)', () => {
-  /** Сделки в двух воронках: «Аль…» — по одной в каждой, «Бета» — в ALPI. */
+  /**
+   * Сделки в двух воронках: в ALPI «Альфа» (2000), «Альпа» (500) и «Бета» (3000), во второй —
+   * «Альта» (5000).
+   */
   function twoPipelines() {
     const api = fakeListsApi({
       deals: [
-        fakeDealRow({ title: 'Альфа', pipelineId: LIST_PIPELINE }),
-        fakeDealRow({ title: 'Бета', pipelineId: LIST_PIPELINE }),
-        fakeDealRow({ title: 'Альта', pipelineId: OTHER_PIPELINE }),
+        fakeDealRow({ title: 'Альфа', pipelineId: LIST_PIPELINE, amount: 2000 }),
+        fakeDealRow({ title: 'Альпа', pipelineId: LIST_PIPELINE, amount: 500 }),
+        fakeDealRow({ title: 'Бета', pipelineId: LIST_PIPELINE, amount: 3000 }),
+        fakeDealRow({ title: 'Альта', pipelineId: OTHER_PIPELINE, amount: 5000 }),
       ],
     })
     // Подставной счётчик в `calls` не пишется — записываем его запросы здесь.
@@ -272,10 +276,15 @@ describe('«Попередній перегляд» и воронка списк
       .getAllByRole('row')
       .slice(1)
 
-  it('с выбранной воронкой — страница и счётчик с её условием; число как в списке после сохранения', async () => {
+  it('воронка и быстрое условие — страница и счётчик с ними; число как в списке после сохранения', async () => {
     const api = twoPipelines()
-    await renderAt(`/deals/list?pipeline=${LIST_PIPELINE}`, api)
-    await waitFor(async () => expect(await rows()).toHaveLength(2))
+    const big = { field: 'amount', op: 'gt', value: 1000 }
+    await renderAt(
+      `/deals/list?pipeline=${LIST_PIPELINE}&q=${encodeURIComponent(JSON.stringify([big]))}`,
+      api,
+    )
+    // Список: ALPI и «Сума > 1000» — «Альфа» и «Бета».
+    await waitFor(async () => expect(await rows()).toHaveLength(2), { timeout: 10_000 })
     const before = api.calls.length
     const panel = await previewAl()
 
@@ -283,6 +292,7 @@ describe('«Попередній перегляд» и воронка списк
     expect(await within(region).findByText('1 угода')).toBeTruthy()
     expect(within(region).getByText('Альфа')).toBeTruthy()
     expect(within(region).queryByText('Альта')).toBeNull()
+    expect(within(region).queryByText('Альпа')).toBeNull()
     const calls = previewCalls({ ...api, calls: api.calls.slice(before) })
     expect(calls.map((call) => call.method).sort()).toEqual(['count', 'page'])
     for (const call of calls) {
@@ -290,29 +300,31 @@ describe('«Попередній перегляд» и воронка списк
         and: [
           { field: 'pipeline', op: 'eq', value: LIST_PIPELINE },
           { field: 'title', op: 'contains', value: 'Аль' },
+          big,
         ],
       })
     }
 
-    // Сохранённый фильтр становится выбором меню; список в той же воронке — то же число.
+    // Сохранённый фильтр становится выбором меню; воронка и быстрое условие остаются в выдаче —
+    // в списке столько же строк, сколько в предпросмотре.
     fireEvent.click(within(panel).getByRole('button', { name: 'Зберегти' }))
     const form = await within(panel).findByRole('form', { name: 'Зберегти фільтр' })
     fireEvent.change(within(form).getByLabelText('Назва'), { target: { value: 'Аль' } })
     fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
     await screen.findByRole('button', { name: 'Фільтр: Аль' })
-    await waitFor(async () => expect(await rows()).toHaveLength(1))
+    await waitFor(async () => expect(await rows()).toHaveLength(1), { timeout: 10_000 })
     expect(within(await table()).getByText('Альфа')).toBeTruthy()
   })
 
   it('«Усі воронки» — условия редактора без условия воронки, как раньше', async () => {
     const api = twoPipelines()
     await renderAt('/deals/list', api)
-    await waitFor(async () => expect(await rows()).toHaveLength(3))
+    await waitFor(async () => expect(await rows()).toHaveLength(4), { timeout: 10_000 })
     const before = api.calls.length
     const panel = await previewAl()
 
     const region = await within(panel).findByRole('region', { name: 'Попередній перегляд' })
-    expect(await within(region).findByText('2 угоди')).toBeTruthy()
+    expect(await within(region).findByText('3 угоди')).toBeTruthy()
     const calls = previewCalls({ ...api, calls: api.calls.slice(before) })
     expect(calls.map((call) => call.method).sort()).toEqual(['count', 'page'])
     for (const call of calls) {

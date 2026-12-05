@@ -188,7 +188,7 @@ describe('воронка выбора и «Попередній перегляд
     expect(listScope(chosen).filter).toEqual({ and: pipelineConditions(chosen) })
   })
 
-  it('previewTree: без воронки — условия редактора как есть', () => {
+  it('previewTree: без воронки и быстрых условий — условия редактора как есть', () => {
     const either: FilterGroup = { or: [LOST, BIG] }
     expect(previewTree(EMPTY_MENU_STATE, WON)).toBe(WON)
     expect(previewTree(EMPTY_MENU_STATE, either)).toBe(either)
@@ -203,16 +203,29 @@ describe('воронка выбора и «Попередній перегляд
     expect(previewTree(chosen, either)).toEqual({ and: [pipeline, either] })
   })
 
-  it('previewTree совпадает с выдачей после сохранения: без владельца, команды и быстрых условий', () => {
+  it('previewTree: быстрые условия меню — после условий редактора, и без воронки', () => {
+    expect(previewTree(state({ quick: [BIG] }), WON)).toEqual({ and: [...WON.and, BIG] })
+    const either: FilterGroup = { or: [LOST, BIG] }
+    expect(previewTree(state({ quick: [BIG] }), either)).toEqual({ and: [either, BIG] })
+  })
+
+  it('previewTree совпадает с выдачей после «Зберегти»: воронка и быстрые остаются, команды нет', () => {
     const menu = state({
       selection: { kind: 'team', teamId: TEAM },
       quick: [BIG],
       pipeline: PIPELINE,
     })
     const tree = previewTree(menu, WON)
-    expect(tree).toEqual({ and: [{ field: 'pipeline', op: 'eq', value: PIPELINE }, ...WON.and] })
-    // Сохранённый фильтр с условиями WON становится выбором меню и заменяет команду и быстрые.
-    const saved = state({ selection: { kind: 'filter', id: FILTER }, pipeline: PIPELINE })
+    expect(tree).toEqual({
+      and: [{ field: 'pipeline', op: 'eq', value: PIPELINE }, ...WON.and, BIG],
+    })
+    // Состояние, которое даёт saveFilter (list-view.tsx): фильтр — пункт меню вместо команды,
+    // быстрые условия и воронка — прежние, незбережений фильтр снят.
+    const saved: ListMenuState = {
+      ...menu,
+      selection: { kind: 'filter', id: FILTER },
+      tree: { and: [] },
+    }
     expect(bulkFilter(saved, [{ id: FILTER, conditions: WON }])).toEqual(tree)
   })
 })

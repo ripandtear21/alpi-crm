@@ -368,7 +368,8 @@ export function ListView<E extends FilterEntity>({
 
   /**
    * «Попередній перегляд» редактора: первые 10 записей и число, мимо выдачи списка. Условия
-   * редактора — с воронкой выбора (тикет crm-filters/36), как выдача после сохранения фильтра.
+   * редактора — с воронкой и быстрыми условиями выбора (тикет crm-filters/36), как выдача после
+   * сохранения фильтра.
    */
   async function previewFilter(conditions: FilterGroup): Promise<FilterPreview> {
     const filter = previewTree(menu, conditions)

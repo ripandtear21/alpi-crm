@@ -184,18 +184,20 @@ export function pipelineConditions(state: Pick<ListMenuState, 'pipeline'>): Filt
 }
 
 /**
- * Дерево «Попереднього перегляду» редактора: условия редактора и воронка выбора через «І». Без
- * владельца, команды и быстрых условий меню — сохранённый фильтр их заменяет (spec.md, «Меню
- * «Фільтр»»). Без воронки — условия редактора как есть.
+ * Дерево «Попереднього перегляду» редактора — то, что список покажет после «Зберегти»: воронка
+ * выбора, условия редактора и быстрые условия меню через «І», в порядке `bulkFilter` для
+ * сохранённого фильтра. «Зберегти» делает фильтр пунктом меню: владелец и команда меню им
+ * заменяются (spec.md, «Меню «Фільтр»») и в дерево не идут, а быстрые условия и воронка остаются
+ * в выдаче. Без воронки и быстрых условий — условия редактора как есть.
  */
 export function previewTree(
-  state: Pick<ListMenuState, 'pipeline'>,
+  state: Pick<ListMenuState, 'pipeline' | 'quick'>,
   tree: FilterGroup,
 ): FilterGroup {
   const pipeline = pipelineConditions(state)
-  if (pipeline.length === 0) return tree
+  if (pipeline.length === 0 && state.quick.length === 0) return tree
   // Корень «І» раскрывается в общую группу, «АБО» — одной группой, как в baseNodes.
-  return { and: [...pipeline, ...('and' in tree ? tree.and : [tree])] }
+  return { and: [...pipeline, ...('and' in tree ? tree.and : [tree]), ...state.quick] }
 }
 
 /** Части выбора, которые не зависят от сохранённого фильтра: воронка и незбережений фильтр. */
