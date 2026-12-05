@@ -120,7 +120,9 @@ describe('личные настройки по сессии', () => {
     await json(await save(alice, { language: 'ru', dateFormat: 'us', timeFormat: '12h' }))
     const aliceRows = await rowsOf(alice.id)
 
-    // Чтение: у B — свои значения по умолчанию, как ни подставляй id пользователя A.
+    // Чтение: у B — свои значения по умолчанию, как ни подставляй id пользователя A. Путь с id
+    // своего маршрута не имеет и уходит в общий отказ (сейчас — 400 PROJECT_REQUIRED
+    // projectContext): годится любой отказ без данных A.
     expect(await read(bob)).toEqual(DEFAULTS)
     for (const path of [
       `/me/preferences?userId=${alice.id}`,
@@ -128,11 +130,13 @@ describe('личные настройки по сессии', () => {
       `/me/preferences/${alice.id}`,
     ]) {
       const res = await bob.api('GET', path)
-      if (res.status === 200) expect(await res.json(), path).toEqual(DEFAULTS)
-      else expect(res.status, path).toBe(404)
+      const text = await res.text()
+      if (res.status === 200) expect(JSON.parse(text), path).toEqual(DEFAULTS)
+      else expect(res.status, path).toBeGreaterThanOrEqual(400)
+      expect(text, path).not.toMatch(/"us"|"12h"|"ru"/)
     }
 
-    // Запись: id пользователя A в теле — неизвестное поле, 400; путь с id — 404.
+    // Запись: id пользователя A в теле — неизвестное поле, 400; путь с id — любой отказ.
     for (const body of [
       { userId: alice.id, dateFormat: 'dmy' },
       { user_id: alice.id, dateFormat: 'dmy' },
@@ -143,7 +147,7 @@ describe('личные настройки по сессии', () => {
     const byPath = await bob.api('PUT', `/me/preferences/${alice.id}`, {
       body: { dateFormat: 'dmy' },
     })
-    expect(byPath.status).toBe(404)
+    expect(byPath.status).toBeGreaterThanOrEqual(400)
     // Своё изменение B пишет только в свою строку.
     await json(await save(bob, { dateFormat: 'dmy', timeFormat: '24h', language: 'uk' }))
 
