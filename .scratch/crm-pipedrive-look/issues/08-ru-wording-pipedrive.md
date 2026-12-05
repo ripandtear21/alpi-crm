@@ -30,9 +30,9 @@ Source: решение владельца 2026-12-04 (пункт 1 — «всё 
 ## Done when
 
 - [ ] Таблица «было → стало» в «Результате» тикета.
-  - evidence: commit pass · crm-pipedrive-look/08: условие фильтра задач «Дата начала», как в форме задачи · - - · 8c928a9
+  - evidence: commit pass · crm-pipedrive-look/08: условие фильтра задач «Дата начала», как в форме задачи · - - · 6866a4a
 - [ ] Тест `apps/web/src/i18n/i18n.test.ts` проходит (ключи uk и ru совпадают).
-  - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts --testTimeout=60000` exit 0 · mac - · 8c928a9
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts --testTimeout=60000` exit 0 · mac - · 6866a4a
 - [ ] Скриншот карточки сделки и списка сделок на русском, светлая тема, приложен к отчёту.
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
