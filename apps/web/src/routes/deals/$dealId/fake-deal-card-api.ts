@@ -72,7 +72,7 @@ function fakeId(): string {
 export function accessOf(template: RoleTemplateKey, userId = USER_ID): ProjectAccess {
   const role = ROLE_TEMPLATES.find((item) => item.key === template)
   if (!role) throw new Error(`нет шаблона ${template}`)
-  return { userId, permissions: structuredClone(role.permissions) }
+  return { userId, teamId: null, permissions: structuredClone(role.permissions) }
 }
 
 /** Открытая сделка: 100 EUR, две строки «Курс» по 100 (сумма по товарам 200), один участник. */

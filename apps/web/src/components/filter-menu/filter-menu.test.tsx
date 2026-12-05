@@ -14,6 +14,7 @@ import {
   MENU_COLLEAGUE,
   MENU_OWNERS,
   MENU_TEAM,
+  MENU_TEAM_ALPI,
 } from './fake-filter-menu-api.ts'
 import { FilterMenu } from './filter-menu.tsx'
 import { createFilterMenuApi, type OwnerDirectory } from './filter-menu-api.ts'
@@ -140,6 +141,31 @@ describe('меню «Фільтр»', () => {
 
     await user.click(within(popup()).getByRole('menuitem', { name: 'Змінити «Гарячі ліди»' }))
     expect(onEdit).toHaveBeenCalledWith(expect.objectContaining({ id: HOT.id }))
+  })
+
+  it('администратор: командные фильтры обеих команд — «Моя команда» и название команды (crm-filters/31)', async () => {
+    const ofFranch = fakeFilter({ name: 'Ліди Франч', visibility: 'team', teamId: MENU_TEAM.id })
+    const ofAlpi = fakeFilter({
+      name: 'Ліди Alpi',
+      visibility: 'team',
+      teamId: MENU_TEAM_ALPI.id,
+      ownerId: MENU_COLLEAGUE.id,
+    })
+    const { user } = setup({ filters: [ofFranch, ofAlpi, BIG] })
+    await user.click(trigger())
+    await openTab(user, 'Фільтри')
+    await row('Ліди Alpi')
+    for (const [name, team] of [
+      ['Ліди Франч', MENU_TEAM.name],
+      ['Ліди Alpi', MENU_TEAM_ALPI.name],
+    ] as const) {
+      const group = within(popup()).getByRole('group', { name })
+      expect(within(group).getByText('Моя команда')).toBeTruthy()
+      expect(within(group).getByText(team).getAttribute('title')).toBe(`Команда «${team}»`)
+    }
+    // У фильтра проекта названия команды нет.
+    const big = within(popup()).getByRole('group', { name: 'Великі угоди' })
+    expect(within(big).queryByTitle(/^Команда/)).toBeNull()
   })
 
   it('поиск находит фильтр, человека и команду по части названия', async () => {

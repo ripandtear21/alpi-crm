@@ -170,6 +170,12 @@ export function FilterMenu({
   function filterRow(filter: SavedFilterResponse): Row {
     const pinned = filter.pinned === true
     const edit = t(filter.canEdit ? 'menu.edit' : 'menu.view', { name: filter.name })
+    // Командный фильтр — с названием команды: администратор видит фильтры всех команд
+    // (решение владельца 2026-12-05 «в», тикет crm-filters/31).
+    const team =
+      filter.visibility === 'team'
+        ? owners?.teams.find((item) => item.id === filter.teamId)?.name
+        : undefined
     return {
       key: `filter:${filter.id}`,
       name: filter.name,
@@ -183,6 +189,11 @@ export function FilterMenu({
             </span>
           )}
           <span className="filter-menu__meta">{t(`visibility.${filter.visibility}`)}</span>
+          {team !== undefined && (
+            <span className="filter-menu__meta" title={t('menu.teamName', { name: team })}>
+              {team}
+            </span>
+          )}
         </>
       ),
       actions: [

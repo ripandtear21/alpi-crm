@@ -5,6 +5,7 @@ import type {
   LostReasonGroupSummary,
   SavedFilterResponse,
   SavedFilterType,
+  SavedFilterVisibility,
 } from '@alpi/shared'
 import {
   type DirectoryItem,
@@ -143,6 +144,11 @@ export interface FakeFilterMenuApi extends FilterMenuApi {
   /** id закреплённых по порядку. */
   readonly pinIds: string[]
   readonly calls: FakeFilterMenuCall[]
+  /**
+   * Видимости, которые «сервер» разрешает задать автору (по умолчанию — все); другая при
+   * создании или смене видимости — 403 PERMISSION_DENIED, прежняя в PATCH — не смена.
+   */
+  visibilities: SavedFilterVisibility[]
   /** Следующий изменяющий вызов ответит отказом с этим кодом. */
   failNext(code: string): void
 }
@@ -189,11 +195,21 @@ export function fakeFilterMenuApi(
     return found
   }
 
-  return {
+  // Как API (apps/api/src/saved-filters/service.ts): видимость не из `visibilities` — 403 при
+  // создании и при смене; прежняя видимость в PATCH — не смена (тикет crm-filters/31).
+  const checkVisibility = (visibility: SavedFilterVisibility | undefined, current?: string) => {
+    if (visibility === undefined || visibility === current) return
+    if (!fake.visibilities.includes(visibility)) {
+      throw new FilterMenuApiError(403, 'PERMISSION_DENIED')
+    }
+  }
+
+  const fake: FakeFilterMenuApi = {
     saved,
     favoriteRefs,
     pinIds,
     calls,
+    visibilities: ['personal', 'team', 'project'],
     failNext: (code) => {
       failure = code
     },
@@ -243,6 +259,7 @@ export function fakeFilterMenuApi(
     },
     createFilter: async (_projectId, input: CreateSavedFilterInput) => {
       record('POST', '/filters', input)
+      checkVisibility(input.visibility)
       const created = fakeFilter({
         type: input.type,
         name: input.name,
@@ -257,6 +274,8 @@ export function fakeFilterMenuApi(
     updateFilter: async (_projectId, id, input) => {
       record('PATCH', `/filters/${id}`, input)
       const found = find(id)
+      if (!found.canEdit) throw new FilterMenuApiError(403, 'PERMISSION_DENIED')
+      checkVisibility(input.visibility, found.visibility)
       Object.assign(found, {
         ...(input.name === undefined ? {} : { name: input.name }),
         ...(input.visibility === undefined ? {} : { visibility: input.visibility }),
@@ -288,4 +307,5 @@ export function fakeFilterMenuApi(
     recordLabel: async (_projectId, kind, id) =>
       directory.records[kind].find((record) => record.id === id)?.label ?? null,
   }
+  return fake
 }

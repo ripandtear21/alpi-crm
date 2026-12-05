@@ -27,6 +27,8 @@ import type { MemberAccess } from '../roles/access.ts'
 // - фильтр с видимостью project — видят все участники и ключи проекта (стартовый фильтр без
 //   автора всегда project — проверка базы saved_filter_authorless_project);
 // - пользователь видит ещё свои фильтры и фильтры своей команды (team);
+// - администратор проекта видит фильтры team любой команды проекта, а чужие личные фильтры
+//   (пользователей и ключей) — нет (решение владельца 2026-12-05 «в», тикет crm-filters/31);
 // - ключ API видит ещё свои фильтры (api_key_id — он); личные и командные фильтры
 //   пользователей ключ не видит, фильтры других ключей с видимостью personal — тоже.
 // Невидимый фильтр отвечает так же, как несуществующий: 404 FILTER_NOT_FOUND.
@@ -36,9 +38,12 @@ import type { MemberAccess } from '../roles/access.ts'
 // «общие фильтры» (shared_filters). Стартовый фильтр без автора (тикет crm-filters/29) —
 // пользователь с «общими фильтрами» и ключ с «общими фильтрами» и охватом сделок «все».
 
-/** Кто смотрит фильтры: пользователь (с его командой в проекте) или ключ API (команды нет). */
+/**
+ * Кто смотрит фильтры: пользователь (с его командой в проекте и признаком администратора
+ * проекта) или ключ API (команды нет; роль ключа-администратора видимость не расширяет).
+ */
 export type SavedFilterViewer =
-  | { type: 'user'; userId: string; teamId: string | null }
+  | { type: 'user'; userId: string; teamId: string | null; isAdmin: boolean }
   | { type: 'api_key'; apiKeyId: string }
 
 /** Строка saved_filter, как её читают маршруты. */
@@ -80,19 +85,30 @@ export const SAVED_FILTER_COLUMNS = [
   'updated_by_api_key_id',
 ] as const
 
-/** Смотрящий по автору запроса: у пользователя — его команда в текущем проекте. */
+/**
+ * Смотрящий по автору запроса: у пользователя — его команда в текущем проекте и администратор
+ * ли его роль.
+ */
 export async function savedFilterViewer(
   db: Kysely<Database>,
   actor: RequestActor,
 ): Promise<SavedFilterViewer> {
   if (actor.type === 'api_key') return { type: 'api_key', apiKeyId: actor.apiKeyId }
-  // project_member под row-level security — строка участия в текущем проекте.
+  // project_member и role под row-level security — участие и роль в текущем проекте.
   const row = await db
-    .selectFrom('project_member')
-    .select('team_id')
-    .where('user_id', '=', actor.userId)
+    .selectFrom('project_member as m')
+    .leftJoin('role as r', (join) =>
+      join.onRef('r.id', '=', 'm.role_id').onRef('r.project_id', '=', 'm.project_id'),
+    )
+    .select(['m.team_id', 'r.is_admin'])
+    .where('m.user_id', '=', actor.userId)
     .executeTakeFirst()
-  return { type: 'user', userId: actor.userId, teamId: row?.team_id ?? null }
+  return {
+    type: 'user',
+    userId: actor.userId,
+    teamId: row?.team_id ?? null,
+    isAdmin: row?.is_admin === true,
+  }
 }
 
 /** Условие «фильтр виден смотрящему» (проект уже ограничила row-level security). */
@@ -100,13 +116,13 @@ function visibleTo(eb: ExpressionBuilder<Database, 'saved_filter'>, viewer: Save
   if (viewer.type === 'api_key') {
     return eb.or([eb('visibility', '=', 'project'), eb('api_key_id', '=', viewer.apiKeyId)])
   }
-  return eb.or([
-    eb('visibility', '=', 'project'),
-    eb('owner_id', '=', viewer.userId),
-    ...(viewer.teamId === null
+  // Администратор — team любой команды проекта (проект ограничила row-level security).
+  const ofTeam = viewer.isAdmin
+    ? [eb('visibility', '=', 'team')]
+    : viewer.teamId === null
       ? []
-      : [eb.and([eb('visibility', '=', 'team'), eb('team_id', '=', viewer.teamId)])]),
-  ])
+      : [eb.and([eb('visibility', '=', 'team'), eb('team_id', '=', viewer.teamId)])]
+  return eb.or([eb('visibility', '=', 'project'), eb('owner_id', '=', viewer.userId), ...ofTeam])
 }
 
 /**

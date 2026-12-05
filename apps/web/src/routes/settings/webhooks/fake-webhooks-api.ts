@@ -221,7 +221,7 @@ export function fakeWebhooksApi({
     failNextWith: null,
     missedEvents: 3,
     async access() {
-      return { userId: AUTHOR.id, permissions: structuredClone(permissions) }
+      return { userId: AUTHOR.id, teamId: null, permissions: structuredClone(permissions) }
     },
     async list() {
       return structuredClone(api.endpoints)

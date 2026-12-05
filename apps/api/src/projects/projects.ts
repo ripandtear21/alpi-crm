@@ -93,15 +93,27 @@ export function currentProjectRoutes() {
           .executeTakeFirstOrThrow()
         return c.json<ProjectSummary>(project)
       })
-      // Права самого пользователя в текущем проекте (роль участника): интерфейс прячет по ним
-      // кнопки, на которые нет права. Только свои права и только этого проекта — сервер всё
-      // равно проверяет каждый запрос сам.
+      // Права самого пользователя в текущем проекте (роль участника) и его команда: интерфейс
+      // прячет по ним кнопки, на которые нет права. Только свои права и только этого проекта —
+      // сервер всё равно проверяет каждый запрос сам.
       .get('/access', async (c) => {
         const userId = c.get('session').user.id
         const access = await loadMemberAccess(c.get('db'), userId)
         // projectContext уже проверил участие; пропасть оно могло только в этой же транзакции.
         if (!access) return c.json({ code: 'PERMISSION_DENIED' }, 403)
-        return c.json<ProjectAccess>({ userId, permissions: access.permissions })
+        // Команда пользователя в этом проекте (project_member под row-level security): форма
+        // сохранения фильтра предлагает по ней «Моя команда» (тикет crm-filters/31).
+        const member = await c
+          .get('db')
+          .selectFrom('project_member')
+          .select('team_id')
+          .where('user_id', '=', userId)
+          .executeTakeFirst()
+        return c.json<ProjectAccess>({
+          userId,
+          teamId: member?.team_id ?? null,
+          permissions: access.permissions,
+        })
       })
   )
 }

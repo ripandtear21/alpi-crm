@@ -1,3 +1,4 @@
+import { ROLE_TEMPLATES, type RolePermissions, type RoleTemplateKey } from '@alpi/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -415,6 +416,108 @@ describe('список сделок: меню «Фільтр»', () => {
     expect(screen.queryByRole('button', { name: /Незбережений фільтр/ })).toBeNull()
     await waitFor(() => expect(router?.state.location.search).toEqual({ team: LIST_TEAM }))
   }, 15_000)
+})
+
+describe('список сделок: видимость в форме «Зберегти» по своей команде (crm-filters/31)', () => {
+  /** Права роли-шаблона проекта. */
+  const role = (key: RoleTemplateKey): RolePermissions => {
+    const found = ROLE_TEMPLATES.find((item) => item.key === key)
+    if (!found) throw new Error(`нет шаблона ${key}`)
+    return structuredClone(found.permissions)
+  }
+
+  /** Варианты «Хто бачить» формы «Зберегти» нового фильтра. */
+  async function newFilterVisibilities(api: FakeListsApi): Promise<(string | null)[]> {
+    await renderAt('/p/alpi/deals/list', api)
+    fireEvent.click(await screen.findByRole('button', { name: /^Фільтр: / }))
+    fireEvent.click(await screen.findByRole('button', { name: '+ Новий фільтр' }))
+    const panel = await screen.findByRole('dialog', { name: 'Фільтр' })
+    fireEvent.click(
+      within(panel).getAllByRole('button', { name: 'Додати умову' })[0] as HTMLElement,
+    )
+    fireEvent.change(within(panel).getByLabelText('Поле'), { target: { value: 'status' } })
+    fireEvent.change(within(panel).getByLabelText('Значення'), { target: { value: 'won' } })
+    fireEvent.click(within(panel).getByRole('button', { name: 'Зберегти' }))
+    const form = within(panel).getByRole('form', { name: 'Зберегти фільтр' })
+    return within(within(form).getByLabelText('Хто бачить'))
+      .getAllByRole('option')
+      .map((o) => o.textContent)
+  }
+
+  it('тимлид со своей командой — «Моя команда»; с «общими фильтрами» без команды — нет; менеджер без права — только «Тільки я»', async () => {
+    const teamlead = fakeListsApi({ deals: [fakeDealRow()] }, role('teamlead'))
+    teamlead.teamId = LIST_TEAM
+    expect(await newFilterVisibilities(teamlead)).toEqual(['Тільки я', 'Моя команда'])
+    cleanup()
+
+    const noTeam = fakeListsApi({ deals: [fakeDealRow()] }, role('teamlead'))
+    noTeam.teamId = null
+    expect(await newFilterVisibilities(noTeam)).toEqual(['Тільки я'])
+    cleanup()
+
+    const manager = fakeListsApi({ deals: [fakeDealRow()] }, role('manager'))
+    manager.teamId = LIST_TEAM
+    expect(await newFilterVisibilities(manager)).toEqual(['Тільки я'])
+  }, 20_000)
+
+  it('тимлид сохраняет стартовый фильтр проекта из редактора без ошибки: видимость прежняя, название и условия новые', async () => {
+    const api = fakeListsApi({ deals: [fakeDealRow()] }, role('teamlead'))
+    api.teamId = LIST_TEAM
+    // Как сервер после crm-filters/31: тимлид задаёт только «Тільки я» и «Моя команда»;
+    // прежняя видимость «Увесь проєкт» в PATCH — не смена.
+    api.menu.visibilities = ['personal', 'team']
+    const starter = fakeFilter({
+      name: 'Усі відкриті без задач',
+      visibility: 'project',
+      ownerId: null,
+      canEdit: true,
+    })
+    api.menu.saved.push(starter)
+    await renderAt(`/p/alpi/deals/list?filter_id=${starter.id}`, api)
+    fireEvent.click(await screen.findByRole('button', { name: 'Фільтр: Усі відкриті без задач' }))
+    const popup = await screen.findByRole('dialog', { name: 'Фільтр' })
+    fireEvent.click(within(popup).getByRole('tab', { name: 'Фільтри' }))
+    fireEvent.click(
+      await within(popup).findByRole('menuitem', { name: 'Змінити «Усі відкриті без задач»' }),
+    )
+    const panel = await screen.findByRole('dialog', { name: 'Усі відкриті без задач' })
+    fireEvent.click(within(panel).getByRole('button', { name: 'Зберегти' }))
+    const form = within(panel).getByRole('form', { name: 'Зберегти фільтр' })
+    const visibility = within(form).getByLabelText('Хто бачить') as HTMLSelectElement
+    expect(visibility.value).toBe('project')
+    expect(
+      within(visibility)
+        .getAllByRole('option')
+        .map((o) => o.textContent),
+    ).toEqual(['Тільки я', 'Моя команда', 'Увесь проєкт'])
+    fireEvent.change(within(form).getByLabelText('Назва'), {
+      target: { value: 'Відкриті без задач' },
+    })
+    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
+
+    expect(await screen.findByRole('button', { name: 'Фільтр: Відкриті без задач' })).toBeTruthy()
+    expect(screen.queryByText('Не вдалося зберегти фільтр.')).toBeNull()
+    const patch = api.menu.calls.find((c) => c.method === 'PATCH')
+    expect(patch).toMatchObject({
+      path: `/filters/${starter.id}`,
+      body: { name: 'Відкриті без задач', visibility: 'project' },
+    })
+    expect(api.menu.saved.find((f) => f.id === starter.id)).toMatchObject({
+      name: 'Відкриті без задач',
+      visibility: 'project',
+    })
+  }, 15_000)
+
+  it('подставной API как сервер: смена видимости на недоступную — 403 PERMISSION_DENIED, фильтр прежний', async () => {
+    const api = fakeListsApi({ deals: [fakeDealRow()] }, role('teamlead'))
+    api.menu.visibilities = ['personal', 'team']
+    const ofTeam = fakeFilter({ name: 'Команда Франч', visibility: 'team', teamId: LIST_TEAM })
+    api.menu.saved.push(ofTeam)
+    await expect(
+      api.menu.updateFilter('project-1', ofTeam.id, { visibility: 'project' }),
+    ).rejects.toMatchObject({ status: 403, code: 'PERMISSION_DENIED' })
+    expect(ofTeam.visibility).toBe('team')
+  })
 })
 
 describe('списки контактов и организаций: меню «Фільтр»', () => {

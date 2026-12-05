@@ -89,17 +89,19 @@ export function selectionTree(
 
 /**
  * Видимости, с которыми пользователь может сохранить фильтр (как проверяет API,
- * apps/api/src/saved-filters/store.ts): «Тільки я» — всегда; «Моя команда» — с правом «общие
- * фильтры» и командой; «Увесь проєкт» — с правом «общие фильтры» и охватом чтения сделок «все».
+ * apps/api/src/saved-filters/service.ts): «Тільки я» — всегда; «Моя команда» — с правом «общие
+ * фильтры» и своей командой (`teamId` из `GET /project/access`; тикет crm-filters/31 — список
+ * команд проекта менеджеру и тимлиду не отдаётся); «Увесь проєкт» — с правом «общие фильтры» и
+ * охватом чтения сделок «все».
  */
 export function allowedVisibilities(
   permissions: RolePermissions,
-  hasTeam: boolean,
+  teamId: string | null,
 ): SavedFilterVisibility[] {
   if (!hasStandalone(permissions, 'shared_filters')) return ['personal']
   return [
     'personal',
-    ...(hasTeam ? (['team'] as const) : []),
+    ...(teamId !== null ? (['team'] as const) : []),
     ...(permissions.scopes.deals.read === 'all' ? (['project'] as const) : []),
   ]
 }

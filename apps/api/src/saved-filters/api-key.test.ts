@@ -156,6 +156,24 @@ describe('API /v1/filters по ключу API', () => {
     expect(adminList.map((f) => f.id)).not.toContain(own.id)
   })
 
+  it('ключ с ролью администратора — по-прежнему только фильтры проекта и свои (решение «в» касается пользователей, crm-filters/31)', async () => {
+    const adminRole = await h.owner
+      .selectFrom('role')
+      .select('id')
+      .where('project_id', '=', projectA)
+      .where('is_admin', '=', true)
+      .executeTakeFirstOrThrow()
+    const adminKey = await createApiKey(h, admin, projectA, adminRole.id)
+    const seen = await ids(adminKey)
+    expect(seen).toContain(userProject.id)
+    expect(seen).not.toContain(userPersonal.id)
+    expect(seen).not.toContain(userTeam.id)
+    for (const id of [userPersonal.id, userTeam.id]) {
+      expect((await adminKey.api('GET', `/v1/filters/${id}`)).status).toBe(404)
+      expect((await adminKey.api('GET', `/v1/deals?filter_id=${id}`)).status).toBe(404)
+    }
+  })
+
   it('ключ меняет и удаляет свой фильтр; чужой фильтр проекта — 403', async () => {
     const own = await json<SavedFilterResponse>(
       await create(plain, { name: 'Для зміни', visibility: 'personal' }),

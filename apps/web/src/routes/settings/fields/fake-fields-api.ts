@@ -149,7 +149,7 @@ export function fakeFieldsApi({
     failNext: null,
     failOn: [],
     async access() {
-      return { userId: fakeId(1), permissions: clone(permissions) }
+      return { userId: fakeId(1), teamId: null, permissions: clone(permissions) }
     },
     async groups(_projectId, entity) {
       return clone(

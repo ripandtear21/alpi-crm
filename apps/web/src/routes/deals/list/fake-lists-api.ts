@@ -158,6 +158,8 @@ export interface FakeListsApi extends ListsApi {
   trashItems: TrashItem[]
   calls: FakeListsCall[]
   permissions: RolePermissions
+  /** Своя команда в ответе `GET /project/access` (тикет crm-filters/31); null — без команды. */
+  teamId: string | null
   /** Размер страницы списка (курсор — смещение). */
   pageSize: number
   /** Сколько записей массовая операция обрабатывает за один опрос. */
@@ -315,12 +317,13 @@ export function fakeListsApi(
     rates: null,
     calls: [],
     permissions,
+    teamId: LIST_TEAM,
     pageSize: 50,
     bulkStep: 1000,
     failNext: null,
 
     async access() {
-      return { userId: LIST_ME.id, permissions: api.permissions }
+      return { userId: LIST_ME.id, teamId: api.teamId, permissions: api.permissions }
     },
     async pipelines() {
       return PIPELINES

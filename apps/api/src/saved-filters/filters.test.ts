@@ -1,12 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import {
   type FilterGroup,
+  fullPermissions,
   ROLE_TEMPLATES,
   type RolePermissions,
   type SavedFilterResponse,
 } from '@alpi/shared'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
+import { createApiKey, createRole } from '../testing/api-key.ts'
 import { problemOf } from '../testing/problem.ts'
 
 // API /v1/filters сессией (тикет crm-filters/04; .scratch/crm-filters/spec.md, «API») на
@@ -193,6 +195,94 @@ describe('API /v1/filters сессией', () => {
       // Чужая команда видит свой фильтр, но не фильтр команды А.
       expect(await ids(stranger)).toContain(ofOtherTeam.id)
       expect(await ids(stranger)).not.toContain(ofTeam.id)
+    })
+
+    it('администратор без команды видит командные фильтры обеих команд и меняет их; чужие личные (пользователя и ключа) — 404 (решение «в», crm-filters/31)', async () => {
+      const ofA = await created(teamlead, { name: 'А Команди А', visibility: 'team' })
+      const ofB = await created(head, { name: 'А Команди Б', visibility: 'team', teamId: teamB })
+      const foreign = await created(colleague, {
+        name: 'А Чужий особистий',
+        visibility: 'personal',
+      })
+      const key = await createApiKey(
+        h,
+        admin,
+        projectA,
+        await createRole(h, projectA, fullPermissions()),
+      )
+      const keyPersonal = await json<SavedFilterResponse>(
+        await key.api('POST', '/v1/filters', {
+          body: {
+            type: 'deals',
+            name: 'А Особистий ключа',
+            visibility: 'personal',
+            conditions: OPEN,
+          },
+        }),
+        201,
+      )
+      const adminTeam = await h.owner
+        .selectFrom('project_member')
+        .select('team_id')
+        .where('project_id', '=', projectA)
+        .where('user_id', '=', admin.id)
+        .executeTakeFirstOrThrow()
+      expect(adminTeam.team_id).toBeNull()
+
+      const seen = await list(admin)
+      expect(seen.map((f) => f.id)).toEqual(expect.arrayContaining([ofA.id, ofB.id]))
+      expect(seen.map((f) => f.id)).not.toContain(foreign.id)
+      expect(seen.map((f) => f.id)).not.toContain(keyPersonal.id)
+      expect(seen.find((f) => f.id === ofB.id)).toMatchObject({ teamId: teamB, canEdit: true })
+
+      for (const filter of [ofA, ofB]) {
+        const one = await json<SavedFilterResponse>(
+          await admin.api('GET', `/v1/filters/${filter.id}`, { project: projectA }),
+        )
+        expect(one).toMatchObject({ id: filter.id, visibility: 'team', canEdit: true })
+        const deals = await admin.api('GET', `/v1/deals?filter_id=${filter.id}`, {
+          project: projectA,
+        })
+        expect(deals.status, await deals.clone().text()).toBe(200)
+      }
+      // Команда фильтра остаётся прежней: администратор меняет название, не команду.
+      const renamed = await json<SavedFilterResponse>(
+        await admin.api('PATCH', `/v1/filters/${ofB.id}`, {
+          project: projectA,
+          body: { name: 'А Команди Б (адмін)', visibility: 'team' },
+        }),
+      )
+      expect(renamed).toMatchObject({
+        name: 'А Команди Б (адмін)',
+        visibility: 'team',
+        teamId: teamB,
+      })
+      expect(
+        (await admin.api('DELETE', `/v1/filters/${ofA.id}`, { project: projectA })).status,
+      ).toBe(204)
+
+      for (const id of [foreign.id, keyPersonal.id]) {
+        for (const method of ['GET', 'PATCH', 'DELETE'] as const) {
+          const res = await admin.api(method, `/v1/filters/${id}`, {
+            project: projectA,
+            ...(method === 'PATCH' ? { body: { name: 'Не можна' } } : {}),
+          })
+          expect(res.status, `${method} ${id}`).toBe(404)
+          expect(await problemOf(res)).toEqual({ code: 'FILTER_NOT_FOUND' })
+        }
+        const deals = await admin.api('GET', `/v1/deals?filter_id=${id}`, { project: projectA })
+        expect(deals.status).toBe(404)
+        expect(await problemOf(deals)).toMatchObject({ code: 'FILTER_NOT_FOUND' })
+      }
+
+      // Менеджер другой команды фильтр команды Б по-прежнему не видит; ключ — тоже.
+      expect((await member.api('GET', `/v1/filters/${ofB.id}`, { project: projectA })).status).toBe(
+        404,
+      )
+      expect(
+        (await member.api('GET', `/v1/deals?filter_id=${ofB.id}`, { project: projectA })).status,
+      ).toBe(404)
+      expect((await key.api('GET', `/v1/filters/${ofB.id}`)).status).toBe(404)
     })
 
     it('поиск q по названию без учёта регистра; фильтр другой сущности в списке не виден', async () => {

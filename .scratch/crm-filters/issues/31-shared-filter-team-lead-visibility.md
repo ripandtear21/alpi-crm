@@ -1,7 +1,7 @@
 # Тимлид сохраняет общий фильтр из интерфейса, «Моя команда» в форме, администратор видит фильтры всех команд
 
 Type: task
-Status: open
+Status: claimed 2026-12-05T17:25Z
 Branch: crm-filters/31
 Risk: high
 Blocked by: None — can start immediately

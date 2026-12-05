@@ -199,7 +199,7 @@ export function fakeTasksScreenApi(
       return structuredClone(options.pipelines ?? [])
     },
     async access() {
-      return { userId: context.me, permissions: structuredClone(api.permissions) }
+      return { userId: context.me, teamId: null, permissions: structuredClone(api.permissions) }
     },
   }
   return api

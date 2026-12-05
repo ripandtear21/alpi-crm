@@ -348,8 +348,9 @@ describe('проекты и контекст проекта', () => {
       const inA = await both.api('GET', '/project/access', { project: projectA.id })
       expect(inA.status).toBe(200)
       const accessA = (await inA.json()) as ProjectAccess
-      expect(Object.keys(accessA).sort()).toEqual(['permissions', 'userId'])
+      expect(Object.keys(accessA).sort()).toEqual(['permissions', 'teamId', 'userId'])
       expect(accessA.userId).toBe(both.id)
+      expect(accessA.teamId).toBeNull()
       // Менеджер: без «передачи сделок» и без удаления сделок.
       expect(accessA.permissions.standalone).not.toContain('transfer_deals')
       expect(accessA.permissions.actions.deals).toEqual(['view', 'create', 'edit'])
@@ -370,6 +371,43 @@ describe('проекты и контекст проекта', () => {
         headers: { origin: ORIGIN, [PROJECT_HEADER]: projectA.id },
       })
       expect(anonymous.status).toBe(401)
+    })
+
+    it('/project/access отдаёт команду пользователя в текущем проекте; команда другого проекта не возвращается (crm-filters/31)', async () => {
+      // Руководитель команды должен быть в ней (team_lead_in_team) — команда и состав одной
+      // транзакцией.
+      const teamA = await owner.transaction().execute(async (trx) => {
+        const team = await trx
+          .insertInto('team')
+          .values({ project_id: projectA.id, name: 'Команда А', lead_user_id: onlyA.id })
+          .returning('id')
+          .executeTakeFirstOrThrow()
+        await trx
+          .updateTable('project_member')
+          .set({ team_id: team.id })
+          .where('project_id', '=', projectA.id)
+          .where('user_id', 'in', [both.id, onlyA.id])
+          .execute()
+        return team
+      })
+      try {
+        const inA = await both.api('GET', '/project/access', { project: projectA.id })
+        expect(inA.status).toBe(200)
+        expect(((await inA.json()) as ProjectAccess).teamId).toBe(teamA.id)
+        // В B у того же пользователя команды нет — null, не команда проекта A.
+        const inB = await both.api('GET', '/project/access', { project: projectB.id })
+        expect(inB.status).toBe(200)
+        expect(((await inB.json()) as ProjectAccess).teamId).toBeNull()
+      } finally {
+        await owner.transaction().execute(async (trx) => {
+          await trx
+            .updateTable('project_member')
+            .set({ team_id: null })
+            .where('project_id', '=', projectA.id)
+            .execute()
+          await trx.deleteFrom('team').where('id', '=', teamA.id).execute()
+        })
+      }
     })
 
     it('без участия в проекте — 403 на любой запрос в его контексте', async () => {
