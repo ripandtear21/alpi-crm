@@ -78,6 +78,17 @@ export default defineConfig({
       use: { viewport: { width: 1440, height: 900 }, timezoneId: 'Europe/Kyiv' },
     },
     {
+      // Экраны сценария приёмки crm-filters (тикет crm-filters/11): меню «Фільтр» с вкладками и
+      // поиском, новый фильтр с относительной датой и группой «АБО», возврат из карточки сделки
+      // и переход в канбан, закреплённые, сортировка, «Показати закриті угоди» и отметка
+      // застоявшейся сделки на канбане, меню экрана «Задачі», «Попередній перегляд» и столбцы
+      // фильтра. Свой стенд и своя база; пояс браузера — пояс проекта seed. Трасса и снимки при
+      // падении — общие настройки `use` выше.
+      name: 'crm-filters',
+      testMatch: 'crm-filters-acceptance.spec.ts',
+      use: { viewport: { width: 1440, height: 900 }, timezoneId: 'Europe/Kyiv' },
+    },
+    {
       // Основной сценарий приёмки на общем стенде e2e/global-setup.ts.
       name: 'desktop',
       testMatch: 'acceptance.spec.ts',
