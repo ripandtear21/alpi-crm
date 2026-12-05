@@ -196,10 +196,12 @@ export function fakeFilterMenuApi(
   }
 
   // Как API (apps/api/src/saved-filters/service.ts): видимость не из `visibilities` — 403 при
-  // создании и при смене; прежняя видимость в PATCH — не смена (тикет crm-filters/31).
+  // создании и при смене; прежняя видимость в PATCH — не смена (тикет crm-filters/31); снять
+  // project — только с правом на project (тикет crm-filters/41).
   const checkVisibility = (visibility: SavedFilterVisibility | undefined, current?: string) => {
     if (visibility === undefined || visibility === current) return
-    if (!fake.visibilities.includes(visibility)) {
+    const leavesProject = current === 'project' && !fake.visibilities.includes('project')
+    if (leavesProject || !fake.visibilities.includes(visibility)) {
       throw new FilterMenuApiError(403, 'PERMISSION_DENIED')
     }
   }

@@ -171,14 +171,26 @@ export async function listVisibleFilters(
 }
 
 /**
- * Может ли роль сохранять фильтры с видимостью project и для чужой команды: право «общие
- * фильтры» и охват сделок «все» (или администратор).
+ * Может ли роль сохранять фильтры для чужой команды (и ключ API — с видимостью project, см.
+ * setsProjectVisibility): право «общие фильтры» и охват сделок «все» (или администратор).
  */
 export function sharesWithProject(access: MemberAccess): boolean {
   return (
     hasStandalone(access.permissions, 'shared_filters') &&
     (access.isAdmin || access.permissions.scopes.deals.read === 'all')
   )
+}
+
+/**
+ * Может ли смотрящий сделать фильтр видимым всему проекту или убрать у него эту видимость
+ * (решение владельца 2026-12-05, тикет crm-filters/41; spec.md, «Видимость фильтра проекта»):
+ * пользователь — только администратор проекта с «общими фильтрами»; ключ API — как прежде, по
+ * роли ключа (sharesWithProject).
+ */
+export function setsProjectVisibility(access: MemberAccess, viewer: SavedFilterViewer): boolean {
+  return viewer.type === 'user'
+    ? access.isAdmin && hasStandalone(access.permissions, 'shared_filters')
+    : sharesWithProject(access)
 }
 
 /** Автор ли смотрящий: пользователь — по owner_id, ключ — по api_key_id. */

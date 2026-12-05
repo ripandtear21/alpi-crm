@@ -116,8 +116,9 @@ describe('«Обране» и закреплённые фильтры', () => {
         .execute()
       return team.id
     })
-    shared = await create(head, { name: 'Б Спільний', visibility: 'project' })
-    second = await create(head, { name: 'А Другий', visibility: 'project' })
+    // Фильтр проекта сохраняет только администратор (тикет crm-filters/41).
+    shared = await create(admin, { name: 'Б Спільний', visibility: 'project' })
+    second = await create(admin, { name: 'А Другий', visibility: 'project' })
     foreign = await create(colleague, { name: 'Чужий особистий', visibility: 'personal' })
   })
 
@@ -233,7 +234,7 @@ describe('«Обране» и закреплённые фильтры', () => {
     })
 
     it('«Обране» и фильтры задач: фильтр задач отмечается и отдаётся с type=tasks', async () => {
-      const taskFilter = await create(head, {
+      const taskFilter = await create(admin, {
         type: 'tasks',
         name: 'Дзвінки',
         visibility: 'project',

@@ -3,6 +3,7 @@ import {
   type FilterGroup,
   fullPermissions,
   parseFilter,
+  ROLE_TEMPLATES,
   type RolePermissions,
 } from '@alpi/shared'
 import { describe, expect, it } from 'vitest'
@@ -115,12 +116,21 @@ describe('видимости при сохранении', () => {
     expect(allowedVisibilities(permissions(true, 'team'), null)).toEqual(['personal'])
   })
 
-  it('без команды — без «Моя команда»; охват «все» — с «Увесь проєкт»', () => {
-    expect(allowedVisibilities(permissions(true, 'all'), null)).toEqual(['personal', 'project'])
-    expect(allowedVisibilities(permissions(true, 'all'), TEAM_ID)).toEqual([
-      'personal',
-      'team',
-      'project',
-    ])
+  it('руководитель: право и охват сделок «все», но не администратор — без «Увесь проєкт» (crm-filters/41)', () => {
+    const head = ROLE_TEMPLATES.find((t) => t.key === 'head')?.permissions as RolePermissions
+    expect(head.scopes.deals.read).toBe('all')
+    expect(allowedVisibilities(head, null)).toEqual(['personal'])
+    expect(allowedVisibilities(head, TEAM_ID)).toEqual(['personal', 'team'])
+    // Почти все права, но без одного отдельного — тоже не администратор.
+    const almost: RolePermissions = {
+      ...fullPermissions(),
+      standalone: ['export', 'shared_filters'],
+    }
+    expect(allowedVisibilities(almost, null)).toEqual(['personal'])
+  })
+
+  it('администратор (все права) — «Увесь проєкт», с командой — и «Моя команда»', () => {
+    expect(allowedVisibilities(fullPermissions(), null)).toEqual(['personal', 'project'])
+    expect(allowedVisibilities(fullPermissions(), TEAM_ID)).toEqual(['personal', 'team', 'project'])
   })
 })

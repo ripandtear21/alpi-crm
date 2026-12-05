@@ -27,6 +27,7 @@ import {
   type SavedFilterRow,
   type SavedFilterViewer,
   savedFilterViewer,
+  setsProjectVisibility,
   sharesWithProject,
 } from './store.ts'
 
@@ -35,14 +36,17 @@ import {
 // пути `/v1/saved-filters` (legacy.ts). Видимость и права — store.ts.
 //
 // - Сохранить personal может каждый, кто видит список сущности; team — с правом «общие
-//   фильтры» и только для своей команды, для чужой — ещё и с охватом сделок «все»; project — с
-//   «общими фильтрами» и охватом сделок «все» (администратор, руководитель). Тимлиду — 403.
-// - Ключ API: personal — только для себя, project — по тем же правам роли ключа; team — 422
-//   NO_TEAM (команды у ключа нет); значение «я» в условиях — 400 (у ключа «я» нет).
+//   фильтры» и только для своей команды, для чужой — ещё и с охватом сделок «все»; project — только
+//   администратор (тикет crm-filters/41, решение владельца 2026-12-05). Он же один снимает
+//   видимость project; руководителю и тимлиду — 403.
+// - Ключ API: personal — только для себя, project — с «общими фильтрами» и охватом сделок «все»
+//   роли ключа; team — 422 NO_TEAM (команды у ключа нет); значение «я» в условиях — 400 (у ключа
+//   «я» нет).
 // - Условие по пользовательскому полю, которого смотрящий не видит, — 422 CUSTOM_FIELD_UNKNOWN;
 //   в ответе — без условий по недоступным полям, их число — `unavailableConditions`.
 // - PATCH с видимостью и командой, как сохранены, права на видимость не проверяет (тикет
-//   crm-filters/31); смена видимости — как при создании.
+//   crm-filters/31): название и условия фильтра project меняет и тимлид. Смена видимости — как
+//   при создании, а с project на другую — как постановка project.
 // - Стартовый фильтр без автора (тикет crm-filters/29) меняют и удаляют по правилу общих
 //   фильтров (canEditFilter); новой видимости personal или team автором становится тот, кто
 //   меняет.
@@ -168,7 +172,9 @@ async function placement(
 ): Promise<Result<string | null>> {
   if (visibility !== 'team' && teamId !== undefined) return invalid('teamId')
   if (visibility === 'personal') return ok(null)
-  if (visibility === 'project') return sharesWithProject(req.access) ? ok(null) : denied()
+  if (visibility === 'project') {
+    return setsProjectVisibility(req.access, req.viewer) ? ok(null) : denied()
+  }
   return teamFor(req, teamId)
 }
 
@@ -298,6 +304,11 @@ export async function updateFilter(
   const sameTeam = input.teamId === undefined || input.teamId.toLowerCase() === row.team_id
   const unchanged = visibility === row.visibility && sameTeam
   if (!unchanged && (input.visibility !== undefined || input.teamId !== undefined)) {
+    // Снять видимость project — то же право, что поставить её (тикет crm-filters/41).
+    const leavesProject = row.visibility === 'project' && visibility !== 'project'
+    if (leavesProject && !setsProjectVisibility(req.access, req.viewer)) {
+      return denied()
+    }
     const teamId = await placement(req, visibility, input.teamId)
     if (!teamId.ok) return teamId
     if (visibility !== row.visibility || teamId.value !== row.team_id) {
