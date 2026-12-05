@@ -2,20 +2,28 @@ import type {
   FieldDefinitionSummary,
   FilterGroup,
   KanbanCardFields,
+  KanbanSort,
   LostReasonGroupSummary,
   Page,
   PipelineSummary,
   ProjectAccess,
 } from '@alpi/shared'
 import { readPage } from '@alpi/shared'
+import {
+  createFilterMenuApi,
+  type FilterMenuApi,
+} from '../../components/filter-menu/filter-menu-api.ts'
 import type { NextTaskLabel } from '../../components/next-task/next-task-badge.tsx'
 import { projectHeaders } from '../../components/project-switcher/projects-api.ts'
 
 // Запросы канбана к API (apps/api/src/deals): `/api/v1/...` в контексте проекта. Отказ —
 // DealsApiError с кодом и подробностями ответа (список полей этапа, «клиент уже в работе у …»).
+// Меню «Фільтр» канбана (тикет crm-filters/19) — `/v1/filters` через клиент меню (`menu`),
+// «Сортувати за» — настройка вида пользователя `/v1/view-settings` (тикет crm-filters/24).
 
 export const DEAL_CURRENCIES = ['EUR', 'UAH', 'USD'] as const
 export type DealCurrency = (typeof DEAL_CURRENCIES)[number]
+export type DealStatus = 'open' | 'won' | 'lost'
 
 /** Карточка сделки на канбане (apps/api/src/deals/board.ts, BoardDeal). */
 export interface BoardDeal {
@@ -28,10 +36,13 @@ export interface BoardDeal {
   /** null — общая очередь. */
   ownerId: string | null
   ownerName: string | null
+  /** Выигранные и проигранные — на канбане только с «Показати закриті угоди» или условием. */
+  status: DealStatus
   primaryContactId: string
   /** null — контакт вне охвата контактов пользователя. */
   contactName: string | null
   stageChangedAt: string
+  createdAt: string
   /**
    * Значения полей карточки канбана воронки (до 3, тикет crm-fields/07): выдача канбана
    * отдаёт только их и только видимые пользователю; пустое поле не приходит.
@@ -73,16 +84,29 @@ export interface DealOwner {
   name: string
 }
 
-/** Фильтр ответственного: 'me' — я, 'none' — без ответственного, иначе id участника. */
-export type OwnerFilter = 'me' | 'none' | (string & {})
+/**
+ * Выбор канбана для выдачи колонок и агрегатов (тикет crm-filters/19): сохранённый фильтр
+ * `filter_id`, дерево `filter=` (владелец или команда меню, быстрые условия, незбережений
+ * фильтр — формат списка сделок) и «Показати закриті угоди» (`status=any`).
+ */
+export interface BoardScope {
+  filterId?: string
+  filter?: FilterGroup
+  /** «Показати закриті угоди»: и открытые, и выигранные, и проигранные. */
+  closed?: boolean
+}
 
-export interface StagePageQuery {
+export interface StagePageQuery extends BoardScope {
   pipelineId: string
   stageId: string
-  owner?: OwnerFilter
-  /** Фильтр канбана — тот же формат, что у списка сделок (тикет crm-deals/12). */
-  filter?: FilterGroup
+  /** `<поле>:<asc|desc>` — «Сортувати за» (KANBAN_SORT_COLUMNS). */
+  sort?: string
   cursor?: string
+}
+
+/** Настройки вида пользователя в проекте (`/v1/view-settings`, тикет crm-filters/24). */
+export interface ViewSettings {
+  dealKanbanSort: KanbanSort
 }
 
 /** Контакт в подсказках формы создания сделки. */
@@ -143,12 +167,12 @@ export interface DealsApi {
   /** Поля карточки канбана воронки, видимые пользователю, по порядку. */
   cardFields(projectId: string, pipelineId: string): Promise<KanbanCardFields>
   stagePage(projectId: string, query: StagePageQuery): Promise<DealsPage>
-  aggregates(
-    projectId: string,
-    pipelineId: string,
-    owner: OwnerFilter | undefined,
-    filter?: FilterGroup,
-  ): Promise<PipelineAggregates>
+  aggregates(projectId: string, pipelineId: string, scope: BoardScope): Promise<PipelineAggregates>
+  /** Свои настройки вида; строки нет — сортировка канбана «Створено», новые сверху. */
+  viewSettings(projectId: string): Promise<ViewSettings>
+  saveViewSettings(projectId: string, settings: ViewSettings): Promise<ViewSettings>
+  /** Меню «Фільтр», закреплённые и «Додати умову» канбана: `/v1/filters`. */
+  menu: FilterMenuApi
   /**
    * Смена этапа; `custom` — значения обязательных полей из формы заполнения (тикет
    * crm-fields/04), уходят тем же запросом.
@@ -210,6 +234,12 @@ export function createDealsApi(fetchImpl: typeof fetch = (...args) => fetch(...a
     filter && ('and' in filter ? filter.and : filter.or).length > 0
       ? JSON.stringify(filter)
       : undefined
+  /** Параметры выбора канбана; без «закрытых» `status` не шлётся — умолчание решает API. */
+  const scopeParams = ({ filterId, filter, closed }: BoardScope) => ({
+    filter_id: filterId,
+    filter: filterParam(filter),
+    status: closed ? 'any' : undefined,
+  })
   const action = (projectId: string, dealId: string, name: string, body: unknown = {}) =>
     send<unknown>(projectId, 'POST', `/deals/${dealId}/${name}`, body).then(() => undefined)
 
@@ -223,20 +253,19 @@ export function createDealsApi(fetchImpl: typeof fetch = (...args) => fetch(...a
     cardFields: (projectId, pipelineId) =>
       send(projectId, 'GET', `/pipelines/${pipelineId}/card-fields`),
     // Страница `/api/v1` — `{ data, next_cursor }` (тикет crm-api/02).
-    stagePage: async (projectId, { pipelineId, stageId, owner, filter, cursor }) =>
+    stagePage: async (projectId, { pipelineId, stageId, sort, cursor, ...scope }) =>
       readPage(
         await send<Page<BoardDeal>>(
           projectId,
           'GET',
-          `/deals?${query({ view: 'kanban', pipeline: pipelineId, stage: stageId, owner, filter: filterParam(filter), cursor })}`,
+          `/deals?${query({ view: 'kanban', pipeline: pipelineId, stage: stageId, ...scopeParams(scope), sort, cursor })}`,
         ),
       ),
-    aggregates: (projectId, pipelineId, owner, filter) =>
-      send(
-        projectId,
-        'GET',
-        `/pipelines/${pipelineId}/aggregates?${query({ owner, filter: filterParam(filter) })}`,
-      ),
+    aggregates: (projectId, pipelineId, scope) =>
+      send(projectId, 'GET', `/pipelines/${pipelineId}/aggregates?${query(scopeParams(scope))}`),
+    viewSettings: (projectId) => send(projectId, 'GET', '/view-settings'),
+    saveViewSettings: (projectId, settings) => send(projectId, 'PUT', '/view-settings', settings),
+    menu: createFilterMenuApi(fetchImpl),
     changeStage: (projectId, dealId, stageId, custom) =>
       action(projectId, dealId, 'stage', custom ? { stageId, custom } : { stageId }),
     win: (projectId, dealId, custom) => action(projectId, dealId, 'win', custom ? { custom } : {}),

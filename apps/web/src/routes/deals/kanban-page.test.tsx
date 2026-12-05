@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { I18nextProvider } from 'react-i18next'
 import { describe, expect, it } from 'vitest'
 import { fieldDef } from '../../components/custom-fields/fake-custom-fields-api.ts'
+import { fakeFilter, fakeFilterMenuApi } from '../../components/filter-menu/fake-filter-menu-api.ts'
 import {
   fakeProjectsApi,
   PROJECT_ALPI,
@@ -16,6 +17,7 @@ import { setViewportWidth } from '../../test/viewport.ts'
 import { fakeAuthApi } from '../auth/fake-auth-api.ts'
 import { type BoardDeal, DealsApiError } from './deals-api.ts'
 import {
+  FAKE_COLLEAGUE,
   FAKE_ME,
   type FakeDealsApi,
   fakeDeal,
@@ -24,6 +26,7 @@ import {
   REASON_EXPENSIVE,
   STAGE_CONTACT,
   STAGE_NEW,
+  STAGE_PAYMENT,
 } from './fake-deals-api.ts'
 
 // Канбан «Угоди» в настоящем дереве маршрутов (вошедший пользователь, подставные API).
@@ -497,17 +500,15 @@ describe('канбан воронки', () => {
     expect(within(column('Новий лід')).queryByRole('button', { name: 'Завантажити ще' })).toBeNull()
   })
 
-  it('фильтр «без відповідального» — общая очередь', async () => {
+  it('старая закладка с owner=none — общая очередь', async () => {
     await renderKanban({
       deals: [
         fakeDeal({ title: 'Моя' }),
         fakeDeal({ title: 'Нічия', ownerId: null, ownerName: null }),
       ],
+      path: '/p/alpi/deals?owner=none',
     })
-    await cardIn('Новий лід', 'Моя')
-    fireEvent.change(screen.getByRole('combobox', { name: 'Відповідальний' }), {
-      target: { value: 'none' },
-    })
+    await cardIn('Новий лід', 'Нічия')
     await waitFor(() =>
       expect(
         within(column('Новий лід'))
@@ -563,11 +564,41 @@ describe('канбан воронки', () => {
   })
 })
 
-describe('фильтр и ответственный канбана — в адресе и в памяти браузера (тикет crm-filters/12)', () => {
+/** Выбрать пункт меню «Фільтр» на вкладке `tab`. */
+async function choose(tab: 'Обране' | 'Власники' | 'Фільтри', name: string) {
+  fireEvent.click(await screen.findByRole('button', { name: /^Фільтр: / }))
+  const popup = await screen.findByRole('dialog', { name: 'Фільтр' })
+  fireEvent.click(within(popup).getByRole('tab', { name: tab }))
+  fireEvent.click(await within(popup).findByRole('menuitemradio', { name }))
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Фільтр' })).toBeNull())
+}
+
+/** Названия карточек колонки по порядку. */
+const titlesIn = (name: string) =>
+  within(column(name))
+    .queryAllByRole('article')
+    .map((a) => a.getAttribute('aria-label'))
+
+/** «N угод» панели канбана. */
+const counter = () => screen.getByRole('status', { name: 'Угод на канбані' }).textContent
+
+/** Сумма чисел в шапках колонок. */
+const columnsTotal = () =>
+  screen
+    .getAllByRole('region', { name: /^Етап / })
+    .reduce(
+      (sum, region) => sum + Number(region.querySelector('.kanban-col__count')?.textContent),
+      0,
+    )
+
+describe('выбор канбана — меню «Фільтр», в адресе и в памяти браузера (тикеты crm-filters/12, 19)', () => {
   const big = { and: [{ field: 'amount', op: 'gt', value: 500 }] }
 
+  /** «+ Новий фільтр» меню → условие «Сума > 500» → «Застосувати» (незбережений фильтр). */
   async function applyAmountFilter() {
-    fireEvent.click(screen.getByRole('button', { name: 'Фільтр' }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Фільтр: / }))
+    const popup = await screen.findByRole('dialog', { name: 'Фільтр' })
+    fireEvent.click(within(popup).getByRole('button', { name: '+ Новий фільтр' }))
     const panel = await screen.findByRole('dialog', { name: 'Фільтр' })
     fireEvent.click(
       within(panel).getAllByRole('button', { name: 'Додати умову' })[0] as HTMLElement,
@@ -576,23 +607,25 @@ describe('фильтр и ответственный канбана — в ад�
     fireEvent.change(within(panel).getByLabelText('Умова'), { target: { value: 'gt' } })
     fireEvent.change(within(panel).getByLabelText('Значення'), { target: { value: '500' } })
     fireEvent.click(within(panel).getByRole('button', { name: 'Застосувати' }))
+    await screen.findByRole('button', { name: 'Незбережений фільтр (1)' })
   }
 
+  // Колонка — «Створено», новые сверху: порядок карточек — порядок списка.
   const deals = () => [
-    fakeDeal({ title: 'Мала', amount: 100 }),
-    fakeDeal({ title: 'Велика', amount: 900 }),
-    fakeDeal({ title: 'Нічия велика', amount: 800, ownerId: null, ownerName: null }),
+    fakeDeal({ title: 'Мала', amount: 100, createdAt: '2026-11-03T10:00:00.000Z' }),
+    fakeDeal({ title: 'Велика', amount: 900, createdAt: '2026-11-02T10:00:00.000Z' }),
+    fakeDeal({
+      title: 'Нічия велика',
+      amount: 800,
+      ownerId: null,
+      ownerName: null,
+      createdAt: '2026-11-01T10:00:00.000Z',
+    }),
   ]
 
-  const shown = () =>
-    within(column('Новий лід'))
-      .getAllByRole('article')
-      .map((a) => a.getAttribute('aria-label'))
+  const shown = () => titlesIn('Новий лід')
 
-  const ownerValue = () =>
-    (screen.getByRole('combobox', { name: 'Відповідальний' }) as HTMLSelectElement).value
-
-  it('фильтр и ответственный пишутся в адрес без новой записи истории', async () => {
+  it('незбережений фильтр и «Власники → Я» пишутся в адрес без новой записи истории; пункт меню снимает фильтр', async () => {
     let router: ReturnType<typeof createAppRouter> | undefined
     await renderKanban({ deals: deals(), onRouter: (r) => (router = r) })
     await cardIn('Новий лід', 'Мала')
@@ -600,31 +633,36 @@ describe('фильтр и ответственный канбана — в ад�
     const entries = router?.history.length
 
     await applyAmountFilter()
-    fireEvent.change(screen.getByRole('combobox', { name: 'Відповідальний' }), {
-      target: { value: 'none' },
-    })
-
     await waitFor(() =>
       expect(router?.state.location.search).toEqual({
         pipeline: PIPELINE_ID,
         filter: JSON.stringify(big),
-        owner: 'none',
       }),
     )
+    await waitFor(() => expect(shown()).toEqual(['Велика', 'Нічия велика']))
+
+    // В меню выбран один пункт: «Власники → Я» снимает незбережений фильтр и в адресе.
+    await choose('Власники', 'Я')
+    await waitFor(() =>
+      expect(router?.state.location.search).toEqual({ pipeline: PIPELINE_ID, owner: 'me' }),
+    )
     expect(router?.history.length).toBe(entries)
-    await waitFor(() => expect(shown()).toEqual(['Нічия велика']))
+    await waitFor(() => expect(shown()).toEqual(['Мала', 'Велика']))
+    expect(screen.getByRole('button', { name: 'Фільтр: Я' })).toBeTruthy()
   })
 
-  it('адрес с фильтром и ответственным открывает канбан с ними', async () => {
+  it('адрес с фильтром и ответственным (закладка тикета 12) открывает канбан с ними', async () => {
     const filter = encodeURIComponent(JSON.stringify(big))
     const api = await renderKanban({
       deals: deals(),
       path: `/p/alpi/deals?pipeline=${PIPELINE_ID}&filter=${filter}&owner=none`,
     })
     await waitFor(() => expect(shown()).toEqual(['Нічия велика']))
-    expect(api.calls.find((c) => c.action === 'stagePage')?.value).toEqual(big)
-    expect(ownerValue()).toBe('none')
-    expect(screen.getByRole('button', { name: 'Фільтр (1)' })).toBeTruthy()
+    // Ответственный, уступивший место незбереженому фильтру, — быстрым условием.
+    expect(api.calls.find((c) => c.action === 'stagePage')?.value).toEqual({
+      and: [...big.and, { field: 'owner', op: 'empty' }],
+    })
+    expect(screen.getByRole('button', { name: 'Незбережений фільтр (1)' })).toBeTruthy()
   })
 
   it('«Угоди» без параметров восстанавливает последний выбор; параметры адреса важнее', async () => {
@@ -632,10 +670,8 @@ describe('фильтр и ответственный канбана — в ад�
     await renderKanban({ deals: deals() })
     await cardIn('Новий лід', 'Мала')
     await applyAmountFilter()
-    fireEvent.change(screen.getByRole('combobox', { name: 'Відповідальний' }), {
-      target: { value: 'none' },
-    })
-    await waitFor(() => expect(shown()).toEqual(['Нічия велика']))
+    fireEvent.click(screen.getByRole('button', { name: 'Показати закриті угоди' }))
+    await waitFor(() => expect(shown()).toEqual(['Велика', 'Нічия велика']))
     cleanup()
 
     await renderKanban({ deals: deals(), onRouter: (r) => (router = r) })
@@ -643,28 +679,29 @@ describe('фильтр и ответственный канбана — в ад�
       expect(router?.state.location.search).toEqual({
         pipeline: PIPELINE_ID,
         filter: JSON.stringify(big),
-        owner: 'none',
+        closed: '1',
       }),
     )
-    await waitFor(() => expect(shown()).toEqual(['Нічия велика']))
-    expect(ownerValue()).toBe('none')
-    expect(screen.getByRole('button', { name: 'Фільтр (1)' })).toBeTruthy()
+    await waitFor(() => expect(shown()).toEqual(['Велика', 'Нічия велика']))
+    expect(screen.getByRole('button', { name: 'Незбережений фільтр (1)' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Сховати закриті угоди' })).toBeTruthy()
     cleanup()
 
     // В адресе свой выбор — сохранённый не подмешивается.
     await renderKanban({ deals: deals(), path: '/p/alpi/deals?owner=me' })
     await cardIn('Новий лід', 'Мала')
-    expect(ownerValue()).toBe('me')
-    expect(screen.getByRole('button', { name: 'Фільтр' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Фільтр: Я' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /^Незбережений фільтр/ })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Показати закриті угоди' })).toBeTruthy()
   }, 15_000)
 
-  /** Агрегаты колонок отказывают (422) любому фильтру с условиями — фильтр устарел. */
+  /** Агрегаты колонок отказывают (422) любому фильтру с условием по сумме — фильтр устарел. */
   function rejectingFilters(api: FakeDealsApi): FakeDealsApi & { rejected: number } {
     const aggregates = api.aggregates
     const result = Object.assign(api, { rejected: 0 })
-    result.aggregates = (projectId, pipelineId, owner, filter) => {
-      if (!filter || !JSON.stringify(filter).includes('amount')) {
-        return aggregates(projectId, pipelineId, owner, filter)
+    result.aggregates = (projectId, pipelineId, scope) => {
+      if (!JSON.stringify(scope.filter ?? {}).includes('amount')) {
+        return aggregates(projectId, pipelineId, scope)
       }
       result.rejected += 1
       return Promise.reject(new DealsApiError(422, 'CUSTOM_FIELD_UNKNOWN'))
@@ -685,7 +722,7 @@ describe('фильтр и ответственный канбана — в ад�
     await renderKanban({ api, onRouter: (r) => (router = r) })
     await waitFor(() => expect(api.rejected).toBeGreaterThan(0))
     await waitFor(() => expect(shown()).toEqual(['Мала', 'Велика', 'Нічия велика']))
-    expect(screen.getByRole('button', { name: 'Фільтр' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Фільтр: Усі угоди' })).toBeTruthy()
     await waitFor(() => expect(router?.state.location.search).toEqual({ pipeline: PIPELINE_ID }))
   }, 15_000)
 
@@ -698,7 +735,7 @@ describe('фильтр и ответственный канбана — в ад�
     // Отказ дошёл до экрана (запрос отклонён, эффекты отработали); выбор пользователя остаётся.
     await act(() => new Promise((resolve) => setTimeout(resolve, 100)))
     await waitFor(() => expect(shown()).toEqual(['Велика', 'Нічия велика']))
-    expect(screen.getByRole('button', { name: 'Фільтр (1)' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Незбережений фільтр (1)' })).toBeTruthy()
   })
 
   it('негодный фильтр в адресе — молча без фильтра', async () => {
@@ -709,8 +746,213 @@ describe('фильтр и ответственный канбана — в ад�
       onRouter: (r) => (router = r),
     })
     await cardIn('Новий лід', 'Мала')
-    expect(screen.getByRole('button', { name: 'Фільтр' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Фільтр: Усі угоди' })).toBeTruthy()
     await waitFor(() => expect(router?.state.location.search).toEqual({ pipeline: PIPELINE_ID }))
+  })
+
+  it('удалённый сохранённый фильтр в адресе — «Усі угоди» с сообщением', async () => {
+    let router: ReturnType<typeof createAppRouter> | undefined
+    await renderKanban({
+      deals: deals(),
+      path: '/p/alpi/deals?filter_id=00000000-0000-4000-9700-00000000dead',
+      onRouter: (r) => (router = r),
+    })
+    expect(await screen.findByText(/Фільтр більше недоступний/)).toBeTruthy()
+    await waitFor(() => expect(shown()).toEqual(['Мала', 'Велика', 'Нічия велика']))
+    await waitFor(() => expect(router?.state.location.search).toEqual({ pipeline: PIPELINE_ID }))
+  })
+})
+
+describe('панель канбана как в Pipedrive (тикет crm-filters/19)', () => {
+  const statuses = () => [
+    fakeDeal({ title: 'Відкрита', amount: 100 }),
+    fakeDeal({ title: 'Виграна', amount: 200, status: 'won', nextTask: null }),
+    fakeDeal({ title: 'Програна', amount: 300, status: 'lost', nextTask: null }),
+    fakeDeal({ title: 'Відкрита на контакті', stageId: STAGE_CONTACT }),
+  ]
+
+  it('по умолчанию только открытые; «Показати закриті угоди» — и выигранные, и проигранные; повторное нажатие прячет; счётчик — сумма колонок', async () => {
+    let router: ReturnType<typeof createAppRouter> | undefined
+    await renderKanban({ deals: statuses(), onRouter: (r) => (router = r) })
+    await cardIn('Новий лід', 'Відкрита')
+    expect(titlesIn('Новий лід')).toEqual(['Відкрита'])
+    await waitFor(() => expect(counter()).toBe('2 угоди'))
+    expect(columnsTotal()).toBe(2)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Показати закриті угоди' }))
+    await waitFor(() =>
+      expect(titlesIn('Новий лід').sort()).toEqual(['Виграна', 'Відкрита', 'Програна']),
+    )
+    await waitFor(() => expect(counter()).toBe('4 угоди'))
+    expect(columnsTotal()).toBe(4)
+    // У закрытых — отметка статуса.
+    const won = await cardIn('Новий лід', 'Виграна')
+    expect(within(won.parentElement as HTMLElement).getByText('Виграна угода')).toBeTruthy()
+    const lost = await cardIn('Новий лід', 'Програна')
+    expect(within(lost.parentElement as HTMLElement).getByText('Програна угода')).toBeTruthy()
+    await waitFor(() =>
+      expect(router?.state.location.search).toEqual({ pipeline: PIPELINE_ID, closed: '1' }),
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Сховати закриті угоди' }))
+    await waitFor(() => expect(titlesIn('Новий лід')).toEqual(['Відкрита']))
+    await waitFor(() => expect(counter()).toBe('2 угоди'))
+    await waitFor(() => expect(router?.state.location.search).toEqual({ pipeline: PIPELINE_ID }))
+  })
+
+  it('быстрое условие «Статус = Програно» — только проигранные, без «закритих»', async () => {
+    await renderKanban({ deals: statuses() })
+    await cardIn('Новий лід', 'Відкрита')
+    const bar = screen.getByRole('group', { name: 'Швидкі умови' })
+    fireEvent.click(within(bar).getByRole('button', { name: 'Додати умову' }))
+    const row = bar.querySelector('fieldset.filter-condition') as HTMLElement
+    fireEvent.change(within(row).getByLabelText('Поле'), { target: { value: 'status' } })
+    fireEvent.change(within(row).getByLabelText('Значення'), { target: { value: 'lost' } })
+    await waitFor(() => expect(titlesIn('Новий лід')).toEqual(['Програна']))
+    expect(titlesIn('Контакт')).toEqual([])
+    await waitFor(() => expect(counter()).toBe('1 угода'))
+    expect(screen.getByRole('button', { name: 'Показати закриті угоди' })).toBeTruthy()
+  })
+
+  it('«Власники → Я» — только мои', async () => {
+    await renderKanban({
+      deals: [
+        fakeDeal({ title: 'Моя' }),
+        fakeDeal({
+          title: 'Колеги',
+          ownerId: FAKE_COLLEAGUE.id,
+          ownerName: FAKE_COLLEAGUE.name,
+        }),
+        fakeDeal({ title: 'Моя на оплаті', stageId: STAGE_PAYMENT }),
+      ],
+    })
+    await cardIn('Новий лід', 'Колеги')
+    await choose('Власники', 'Я')
+    await waitFor(() => expect(titlesIn('Новий лід')).toEqual(['Моя']))
+    expect(titlesIn('Оплата')).toEqual(['Моя на оплаті'])
+    await waitFor(() => expect(counter()).toBe('2 угоди'))
+    expect(columnsTotal()).toBe(2)
+  })
+
+  it('закреплённый фильтр — в строке над канбаном; нажатие выбирает его и пишет filter_id в адрес', async () => {
+    const pinned = fakeFilter({
+      name: 'Великі',
+      conditions: { and: [{ field: 'amount', op: 'gt', value: 500 }] },
+      pinned: true,
+    })
+    const other = fakeFilter({ name: 'Не закріплений' })
+    const api = fakeDealsApi([
+      fakeDeal({ title: 'Мала', amount: 100 }),
+      fakeDeal({ title: 'Велика', amount: 900 }),
+    ])
+    api.menu = fakeFilterMenuApi([pinned, other])
+    let router: ReturnType<typeof createAppRouter> | undefined
+    await renderKanban({ api, onRouter: (r) => (router = r) })
+    await cardIn('Новий лід', 'Мала')
+    const bar = await screen.findByRole('toolbar', { name: 'Закріплені фільтри' })
+    expect(
+      within(bar)
+        .getAllByRole('button')
+        .map((b) => b.textContent),
+    ).toEqual(['Великі'])
+    const button = within(bar).getByRole('button', { name: 'Великі' })
+    expect(button.getAttribute('aria-pressed')).toBe('false')
+
+    fireEvent.click(button)
+
+    await waitFor(() =>
+      expect(router?.state.location.search).toEqual({
+        pipeline: PIPELINE_ID,
+        filter_id: pinned.id,
+      }),
+    )
+    await waitFor(() => expect(titlesIn('Новий лід')).toEqual(['Велика']))
+    expect(button.getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByRole('button', { name: 'Фільтр: Великі' })).toBeTruthy()
+  })
+
+  describe('«Сортувати за»', () => {
+    const dated = () => [
+      fakeDeal({ title: 'Стара', amount: 300, createdAt: '2026-11-01T10:00:00.000Z' }),
+      fakeDeal({ title: 'Нова', amount: 100, createdAt: '2026-11-25T10:00:00.000Z' }),
+      fakeDeal({ title: 'Середня', amount: 900, createdAt: '2026-11-10T10:00:00.000Z' }),
+    ]
+
+    it('без выбора — «Створено», новые сверху; «Сума» и стрелка — по сумме в обе стороны; выбор — за пользователем', async () => {
+      const api = fakeDealsApi(dated())
+      let router: ReturnType<typeof createAppRouter> | undefined
+      await renderKanban({ api, onRouter: (r) => (router = r) })
+      await cardIn('Новий лід', 'Нова')
+      expect(titlesIn('Новий лід')).toEqual(['Нова', 'Середня', 'Стара'])
+      expect(screen.getByRole('button', { name: 'Сортувати за: Створено' })).toBeTruthy()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Сортувати за: Створено' }))
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Сума' }))
+      await waitFor(() => expect(titlesIn('Новий лід')).toEqual(['Середня', 'Стара', 'Нова']))
+      expect(screen.getByRole('button', { name: 'Сортувати за: Сума' })).toBeTruthy()
+
+      fireEvent.click(screen.getByRole('button', { name: 'За спаданням' }))
+      await waitFor(() => expect(titlesIn('Новий лід')).toEqual(['Нова', 'Стара', 'Середня']))
+      expect(screen.getByRole('button', { name: 'За зростанням' })).toBeTruthy()
+      await waitFor(() =>
+        expect(api.settings).toEqual({ dealKanbanSort: { column: 'amount', direction: 'asc' } }),
+      )
+      await waitFor(() =>
+        expect(router?.state.location.search).toEqual({
+          pipeline: PIPELINE_ID,
+          sort: 'amount:asc',
+        }),
+      )
+      cleanup()
+
+      // Перезагрузка с тем же адресом — тот же выбор.
+      await renderKanban({ api, path: `/p/alpi/deals?pipeline=${PIPELINE_ID}&sort=amount:asc` })
+      await cardIn('Новий лід', 'Нова')
+      expect(titlesIn('Новий лід')).toEqual(['Нова', 'Стара', 'Середня'])
+      cleanup()
+
+      // Новый браузерный контекст того же пользователя: памяти браузера нет — выбор с сервера.
+      window.localStorage.clear()
+      await renderKanban({ api })
+      await cardIn('Новий лід', 'Нова')
+      expect(titlesIn('Новий лід')).toEqual(['Нова', 'Стара', 'Середня'])
+      expect(screen.getByRole('button', { name: 'Сортувати за: Сума' })).toBeTruthy()
+      expect(screen.getByRole('button', { name: 'За зростанням' })).toBeTruthy()
+    }, 15_000)
+
+    it('настройка пользователя главнее памяти браузера', async () => {
+      const api = fakeDealsApi(dated())
+      api.settings = { dealKanbanSort: { column: 'title', direction: 'asc' } }
+      window.localStorage.setItem(
+        `alpi.kanban.view.${FAKE_ME.id}.${PROJECT_ALPI.id}`,
+        JSON.stringify({ sort: 'amount:desc' }),
+      )
+      await renderKanban({ api })
+      await cardIn('Новий лід', 'Нова')
+      expect(titlesIn('Новий лід')).toEqual(['Нова', 'Середня', 'Стара'])
+      expect(screen.getByRole('button', { name: 'Сортувати за: Назва' })).toBeTruthy()
+    })
+
+    it('по-русски: «Сортировать по: Создано»', async () => {
+      await renderKanban({ deals: dated(), language: 'ru' })
+      expect(await screen.findByRole('button', { name: 'Сортировать по: Создано' })).toBeTruthy()
+      expect(screen.getByRole('button', { name: 'По убыванию' })).toBeTruthy()
+      expect(screen.getByRole('button', { name: 'Показать закрытые сделки' })).toBeTruthy()
+    })
+  })
+
+  it('выигранную карточку нельзя перетащить в другую колонку', async () => {
+    const api = fakeDealsApi(statuses())
+    await renderKanban({ api, path: `/p/alpi/deals?pipeline=${PIPELINE_ID}&closed=1` })
+    const won = await cardIn('Новий лід', 'Виграна')
+    expect(won.getAttribute('draggable')).toBeNull()
+    drag(won, column('Контакт'))
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)))
+    expect(api.calls.filter((c) => c.action === 'changeStage')).toEqual([])
+    expect(screen.queryByText('Виграно', { selector: '.kanban-dropzone' })).toBeNull()
+    expect(titlesIn('Контакт')).toEqual(['Відкрита на контакті'])
+    // Открытая рядом — перетаскивается.
+    expect((await cardIn('Новий лід', 'Відкрита')).getAttribute('draggable')).toBe('true')
   })
 })
 

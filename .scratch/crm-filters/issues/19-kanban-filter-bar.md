@@ -1,7 +1,8 @@
 # Канбан как в Pipedrive: меню «Фільтр», строка закреплённых, «Сортувати за», «Додати умову», «Показати закриті угоди»
 
 Type: task
-Status: open
+Status: claimed 2026-12-04T23:24Z
+Branch: crm-filters/19
 Blocked by: 07, 08, 14, 24
 Source: решения владельца 2026-12-03 (запрос на эпик crm-filters, пункты 1, 2; ответ на вопросы спецификации 5 — канбан как в Pipedrive); .scratch/crm-filters/spec.md («Меню «Фільтр»» — канбан); docs/research/pipedrive-filters.md («Канбан»); ответ владельца 2026-12-03 «сортировка канбана по умолчанию — как в Pipedrive» (spec.md, ответ 13; docs/research/pipedrive.md:159, :166 — по дате следующей активности); выделено из тикета 08; после 14 — оба правят `kanban-page.tsx`
 
