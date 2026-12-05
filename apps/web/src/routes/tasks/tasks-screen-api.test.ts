@@ -2,11 +2,10 @@ import { describe, expect, it } from 'vitest'
 import { screenQueryParams } from './tasks-screen-api.ts'
 
 // Строка запроса экрана «Задачі»: как «Показати виконані» складывается с сохранённым фильтром
-// и с периодом. API с `filter_id` умолчания «только открытые» не имеет, явный `done` применяет и
-// с ним (решение владельца 2026-12-04, .scratch/crm-filters/spec.md, «API»), поэтому умолчание
-// держит экран: без галочки — `done=false` и с `filter_id` (тикет crm-filters/35). Условие по
-// `done` в выбранном фильтре — `done=all`, выдачу решает фильтр: без `done` API без `filter_id`
-// оставил бы только открытые.
+// и с периодом. Без `done` API отдаёт все задачи, и с `filter_id`, и без него; явный `done`
+// применяет всегда (решение владельца 2026-12-05, .scratch/crm-filters/spec.md, «API»), поэтому
+// умолчание держит экран: `done` в строке запроса всегда, без галочки — `done=false` (тикеты
+// crm-filters/35, 39). Условие по `done` в выбранном фильтре — `done=all`, выдачу решает фильтр.
 
 const FILTER = '00000000-0000-4000-9700-000000000001'
 const params = (query: Parameters<typeof screenQueryParams>[0]) =>

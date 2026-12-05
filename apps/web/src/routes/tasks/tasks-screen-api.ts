@@ -118,9 +118,9 @@ export function screenQueryParams(query: TasksScreenQuery): URLSearchParams {
   if (query.owners && query.owners.length > 0) params.set('owner', query.owners.join(','))
   if (query.types.length > 0) params.set('type', query.types.join(','))
   // «Показати виконані» — `done=all`, без галочки — только открытые (`done=false`), и с
-  // `filter_id` тоже: у API с ним умолчания нет (решение владельца 2026-12-04, spec.md, «API»),
-  // умолчание держит экран (тикет crm-filters/35). Условие по `done` в фильтре — `done=all`:
-  // выдачу решает фильтр. Без `done` API без `filter_id` оставил бы только открытые.
+  // `filter_id`, и без него: без `done` API отдаёт все задачи (решение владельца 2026-12-05,
+  // spec.md, «API»; тикет crm-filters/39), умолчание держит экран. Условие по `done` в фильтре —
+  // `done=all`: выдачу решает фильтр.
   params.set('done', query.withDone || query.doneByFilter ? 'all' : 'false')
   if (query.filterId) params.set('filter_id', query.filterId)
   if (query.filter) params.set('filter', JSON.stringify(query.filter))

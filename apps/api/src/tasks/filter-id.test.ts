@@ -363,7 +363,7 @@ describe('фильтры задач в /v1/tasks и /v1/filters', () => {
       expect(done).toEqual([])
     })
 
-    it('с filter_id умолчания «только открытые» нет; без filter_id и с явным done=false — есть', async () => {
+    it('без done — все задачи, и с filter_id, и без него, сессией и ключом; явный done=false — только открытые', async () => {
       // Выполненная задача администратора со своей темой: в другие проверки файла не попадает.
       const subject = 'Виконана задача 17'
       const { id: doneTask } = await h.owner
@@ -390,6 +390,11 @@ describe('фильтры задач в /v1/tasks и /v1/filters', () => {
           ],
         },
       })
+      // Сохранённый фильтр без условия по `done`: ему умолчание тоже не добавляет «открытые».
+      const subjectFilter = await createFilter(admin, projectA, {
+        name: 'Тема 17',
+        conditions: { and: [{ field: 'subject', op: 'eq', value: subject }] },
+      })
       const bySubject = q({ and: [{ field: 'subject', op: 'eq', value: subject }] })
       for (const caller of [byKey(full), asAdmin]) {
         // Сохранённый фильтр по выполненным находит их без done.
@@ -401,11 +406,21 @@ describe('фильтры задач в /v1/tasks и /v1/filters', () => {
         expect(await allPages(caller, `/v1/tasks?filter_id=${doneFilter.id}&done=true`)).toEqual([
           doneTask,
         ])
-        // Без filter_id умолчание прежнее: выполненные скрыты, и с filter= тоже.
-        expect(await allPages(caller, `/v1/tasks?filter=${bySubject}`)).toEqual([])
+        expect(await allPages(caller, `/v1/tasks?filter_id=${subjectFilter.id}`)).toEqual([
+          doneTask,
+        ])
+        // Без filter_id умолчания «только открытые» тоже нет (решение владельца 2026-12-05):
+        // без done — открытые и выполненные, и с filter=, и без фильтра.
+        expect(await allPages(caller, `/v1/tasks?filter=${bySubject}`)).toEqual([doneTask])
+        expect(await allPages(caller, `/v1/tasks?filter=${bySubject}&done=false`)).toEqual([])
         expect(await allPages(caller, `/v1/tasks?filter=${bySubject}&done=all`)).toEqual([doneTask])
-        expect(await allPages(caller, '/v1/tasks?done=false')).not.toContain(doneTask)
-        expect(await allPages(caller, '/v1/tasks')).not.toContain(doneTask)
+        const plain = await allPages(caller, '/v1/tasks')
+        expect(plain).toContain(doneTask)
+        expect(plain).toEqual(expect.arrayContaining(allCalls()))
+        const open = await allPages(caller, '/v1/tasks?done=false')
+        expect(open).not.toContain(doneTask)
+        expect(open).toEqual(expect.arrayContaining(allCalls()))
+        expect(await allPages(caller, '/v1/tasks?done=true')).toEqual([doneTask])
       }
     })
 

@@ -209,12 +209,16 @@ describe('приёмка crm-tasks: задачи от карточки до ко
     return deal.nextTask?.state ?? null
   }
 
-  /** Все задачи `GET /v1/tasks?<query>` глазами `who` (все страницы). */
+  /**
+   * Все задачи `GET /v1/tasks?<query>` глазами `who` (все страницы). Без `done` в `query` —
+   * открытые (`done=false`), как шлёт экран «Задачі» без «Показати виконані»: у API умолчания
+   * нет, без `done` он отдаёт все задачи (тикет crm-filters/39).
+   */
   async function tasks(who: Session, query: Record<string, string> = {}): Promise<TaskView[]> {
     const items: TaskView[] = []
     let cursor: string | null = null
     do {
-      const params = new URLSearchParams({ limit: '200', ...query })
+      const params = new URLSearchParams({ limit: '200', done: 'false', ...query })
       if (cursor !== null) params.set('cursor', cursor)
       const page: { data: TaskView[]; next_cursor: string | null } = await json(
         await who.api('GET', `/v1/tasks?${params}`),

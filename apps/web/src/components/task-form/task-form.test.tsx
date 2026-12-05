@@ -280,7 +280,12 @@ describe('Календар дня відповідального', () => {
     await within(day).findByText('Дзвінок Олени')
     expect(within(day).queryByText('Зустріч з батьками')).toBeNull()
     expect(api.calls.list).toContainEqual(
-      expect.objectContaining({ owner: ids.olena, from: '2026-12-10', to: '2026-12-10' }),
+      expect.objectContaining({
+        owner: ids.olena,
+        from: '2026-12-10',
+        to: '2026-12-10',
+        done: 'all',
+      }),
     )
   })
 })

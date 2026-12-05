@@ -120,10 +120,9 @@ function conditionMatches(task: Task, node: FilterNode, context: Context): boole
 }
 
 function matches(task: Task, query: TasksScreenQuery, today: string, context: Context): boolean {
-  // `done` — как его шлёт настоящий клиент (screenQueryParams); нет параметра — умолчание API
-  // (apps/api/src/tasks/list.ts): без `filter_id` — только открытые, с ним — без умолчания.
-  const done =
-    screenQueryParams(query).get('done') ?? (query.filterId === undefined ? 'false' : 'all')
+  // `done` — как его шлёт настоящий клиент (screenQueryParams); нет параметра — как API
+  // (apps/api/src/tasks/list.ts, тикет crm-filters/39): все задачи, и с `filter_id`, и без него.
+  const done = screenQueryParams(query).get('done') ?? 'all'
   if (done === 'false' && task.doneAt !== null) return false
   if (done === 'true' && task.doneAt === null) return false
   if (query.owners && query.owners.length > 0 && !query.owners.includes(task.ownerId)) {
