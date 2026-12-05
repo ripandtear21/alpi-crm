@@ -1,7 +1,8 @@
 # Пользовательские поля сделки и регистрации в «Угода: …» фильтров контактов и организаций; поля связанных записей в редакторе
 
 Type: task
-Status: claimed 2026-12-05T17:26Z
+Status: done 2026-12-05T18:45Z
+PR: #206
 Branch: crm-filters/34
 Risk: high
 Blocked by: None — can start immediately
@@ -37,11 +38,15 @@ Source: owner-check fail 2026-12-05 of crm-filters 11, item 6 — 30-rework-11-i
 
 - [ ] Тест API: фильтр контактов `deal.custom.<код> eq …` и `deal.registration.utmSource eq facebook` находит только людей, у чьих сделок (где он основной) это есть; менеджер с охватом «свои» — только по сделкам своего охвата, чужие сделки не раскрываются (сравнение с выдачей администратора, как в `related.test.ts`); то же для организаций; изоляция проектов — регистрации проекта B не влияют на фильтр в A.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/contact-organization.test.ts --maxWorkers=1 --testTimeout=60000 --hookTimeout=400000` exit 0 · mac - · c9f8589d48852b704777ce80c3e74f42ecb65c6b
+  - evidence: review pass · PR #206 · - - · 0806cd1331a2d598adda245a029448f5f3cbbfd5
 - [ ] Тест редактора: в фильтре контактов в «Угода: …» есть пользовательские поля сделки и «Угода: Реєстрація: …»; в фильтре сделок — пользовательские поля контакта и организации; условие по пользовательскому полю сделки сохраняется с ключом `deal.custom.<id>` и снова открывается с подписью поля.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/custom-fields.test.tsx apps/web/src/routes/deals/list/list-menu.test.tsx --maxWorkers=1 --testTimeout=60000` exit 0 · mac - · c9f8589d48852b704777ce80c3e74f42ecb65c6b
+  - evidence: review pass · PR #206 · - - · 0806cd1331a2d598adda245a029448f5f3cbbfd5
 - [ ] Тест: поле, скрытое от роли, не предлагается в редакторе.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/custom-fields.test.tsx apps/web/src/routes/deals/list/list-menu.test.tsx --maxWorkers=1 --testTimeout=60000` exit 0 и `pnpm vitest run apps/api/src/filters/contact-organization.test.ts --maxWorkers=1 --testTimeout=60000 --hookTimeout=400000` exit 0 · mac - · c9f8589d48852b704777ce80c3e74f42ecb65c6b
+  - evidence: review pass · PR #206 · - - · 0806cd1331a2d598adda245a029448f5f3cbbfd5
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47552573098 · ci - · 0806cd1331a2d598adda245a029448f5f3cbbfd5
 
 Проверка: линза безопасности (`security`) — условия по сделкам и регистрациям не раскрывают записи вне охвата.
 

@@ -1,7 +1,8 @@
 # Подписи ru как в Pipedrive: «Подробности», «Стоимость», «Владелец» и сверка словаря
 
 Type: task
-Status: claimed 2026-12-05T17:33Z
+Status: done 2026-12-05T18:45Z
+PR: #204
 Branch: crm-pipedrive-look/08
 Blocked by: —
 Source: решение владельца 2026-12-04 (пункт 1 — «всё выглядит как в Pipedrive»); .scratch/crm-pipedrive-look/spec.md («Общие правила»); docs/research/pipedrive-parity.md (строка 0.2); docs/research/pipedrive-screens.md (весь документ — надписи дословно)
@@ -31,10 +32,13 @@ Source: решение владельца 2026-12-04 (пункт 1 — «всё 
 
 - [ ] Таблица «было → стало» в «Результате» тикета.
   - evidence: commit pass · crm-pipedrive-look/08: условие фильтра задач «Дата начала», как в форме задачи · - - · 6866a4a
+  - evidence: review pass · PR #204 · - - · 3ae2a50218a88fc00e9cf04c407574894d508557
 - [ ] Тест `apps/web/src/i18n/i18n.test.ts` проходит (ключи uk и ru совпадают).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts --testTimeout=60000` exit 0 · mac - · 6866a4a
+  - evidence: review pass · PR #204 · - - · 3ae2a50218a88fc00e9cf04c407574894d508557
 - [ ] Скриншот карточки сделки и списка сделок на русском, светлая тема, приложен к отчёту.
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47553291327 · ci - · 3ae2a50218a88fc00e9cf04c407574894d508557
 
 ## Результат
 
