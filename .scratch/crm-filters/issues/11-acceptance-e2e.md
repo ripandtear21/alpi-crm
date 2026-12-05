@@ -1,7 +1,8 @@
 # Приёмка: меню «Фільтр», канбан, условия, фильтры задач, контактов и организаций, столбцы и предпросмотр, filter_id и /v1/filters ключом, перенос
 
 Type: task
-Status: claimed 2026-12-05T01:33Z
+Status: done 2026-12-05T02:39Z
+PR: #187
 Branch: crm-filters/11
 Blocked by: 01, 02, 03, 04, 05, 06, 07, 08, 09, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 29
 Source: решения владельца 2026-12-03 (запрос на эпик crm-filters; ответы на вопросы спецификации 1–7 и на «Решено без владельца — подтвердить» 8–13); .scratch/crm-filters/spec.md («Приёмка владельцем»); .scratch/crm-tasks/issues/13-acceptance-e2e.md (образец)
@@ -42,15 +43,21 @@ Source: решения владельца 2026-12-03 (запрос на эпик
 
 - [ ] Автотест проходит локально все 14 шагов; вывод с кодом выхода приложен к отчёту.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/acceptance/crm-filters.acceptance.test.ts` exit 0 (Tests 14 passed) · mac - · 759d744904b0dc3c8ff14bea67c28d0e60603502
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47467361334 · ci - · 09b8c1b267e0aee12f2f236624d6947c7e8ae4e8
 - [ ] `pnpm e2e` проходит прогон экранов локально, в том числе возврат из карточки сделки с сохранённым фильтром; вывод с кодом выхода приложен к отчёту.
   - evidence: test-run pass · `pnpm exec playwright test --project=crm-filters` exit 0 (6 passed), в том числе возврат из карточки сделки с сохранённым фильтром · mac - · b71aeb9f1685a0a2c612d1da30f369d6a802ee22
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47467361334 · ci - · 09b8c1b267e0aee12f2f236624d6947c7e8ae4e8
 - [ ] Тест падает, если сломать защиту: если `filter_id` перестаёт проверять видимость фильтра, шаг 10 красный; если `GET /v1/deals` с фильтром перестаёт применять охват, шаг 11 красный (проверено один раз, результат в «Результат»).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/acceptance/crm-filters.acceptance.test.ts` exit 1 на каждом из двух мутантов (шаг 10, шаг 11), exit 0 после отката; подробности в «Результат» · mac - · 759d744904b0dc3c8ff14bea67c28d0e60603502
+  - evidence: review pass · PR #187 · - - · 09b8c1b267e0aee12f2f236624d6947c7e8ae4e8
 - [ ] `pnpm seed` создаёт правдоподобные фильтры (тикет 10), и сценарий «Приёмка владельцем» проходится на них без ручной подготовки.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/acceptance/crm-filters.acceptance.test.ts` exit 0 на данных runSeed, фильтры seed в шагах 6, 8, 10 · mac - · 759d744904b0dc3c8ff14bea67c28d0e60603502
+  - evidence: review pass · PR #187 · - - · 09b8c1b267e0aee12f2f236624d6947c7e8ae4e8
 - [ ] Задание CI зелёное на ветке (ссылка на запуск).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47467361334 · ci - · 09b8c1b267e0aee12f2f236624d6947c7e8ae4e8
 - [ ] (manual) Владелец прошёл сценарий «Приёмка владельцем» из `spec.md` руками на `pnpm seed` с запросами ключа через `curl` или n8n, сверил меню «Фільтр», канбан и экран «Задачі» с нашим Pipedrive и подтвердил приёмку (отметка с датой в этом тикете).
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47467361334 · ci - · 09b8c1b267e0aee12f2f236624d6947c7e8ae4e8
 
 ## Результат
 
