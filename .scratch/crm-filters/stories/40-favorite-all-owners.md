@@ -160,3 +160,18 @@ Code: `apps/web/src/components/filter-menu/filter-menu.tsx:270-297` · key lines
 3. Отметка «Усі» стоит, но в «Обране» меню контактов её нет. Почему?
    - Ответ: строка «Усі» добавляется во «Обране» только при `owners`, а у контактов и организаций вкладки «Власники» нет.
    - Строки: `apps/web/src/components/filter-menu/filter-menu.tsx:293`
+
+## 7. Что нашёл review и что осталось
+
+> VERIFIED
+> Noted: [low] packages/db/migrations/0049_filter_favorite_all.ts:17 — в отчёте ссылка на пустую строку, вид `all` добавляется на :16; по сути верно.
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 69624
+>
+> Не проверено: скриншоты меню в светлой и тёмной теме (стенд требует полной сборки; пункты «Done when» скриншотов не требуют); gate локально.
+
+Code: `packages/db/migrations/0049_filter_favorite_all.ts:17-17` · key lines: 17
+
+```ts
+
+```

@@ -1,7 +1,8 @@
 # Задачи: `/v1/tasks` без `done` — все задачи; предпросмотр фильтра задач по галочке «Показати виконані»
 
 Type: task
-Status: claimed 2026-12-05T21:25Z
+Status: done 2026-12-05T23:15Z
+PR: #218
 Branch: crm-filters/39
 Risk: —
 Blocked by: None — can start immediately
@@ -27,11 +28,15 @@ Source: решение владельца 2026-12-05 (вопрос 3: «/v1/task
 
 - [ ] Тест API: без `done` — открытые и выполненные, без `filter_id` и с ним, сессией и ключом; явный `done=false` — только открытые.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/tasks/filter-id.test.ts` exit 0 · mac - · e805aeddfeb3346462bc108be53e1a8290e6fce8
+  - evidence: review pass · PR #218 · - - · 41b5909346e532642682238e835fd3553a9368e1
 - [ ] Тест экрана: при снятой «Показати виконані» предпросмотр фильтра показывает то же число, что список (без выполненных); при отмеченной — с выполненными.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/tasks/tasks-page.test.tsx` exit 0 · mac - · e805aeddfeb3346462bc108be53e1a8290e6fce8
+  - evidence: review pass · PR #218 · - - · 41b5909346e532642682238e835fd3553a9368e1
 - [ ] Тест: экран «Задачі» и прочие клиенты из п. 4 шлют `done` явно; выдача экрана не изменилась.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/tasks/tasks-screen-api.test.ts apps/web/src/components/timeline/timeline-api.test.ts apps/web/src/components/task-form/task-form.test.tsx --testTimeout=60000` exit 0 · mac - · e805aeddfeb3346462bc108be53e1a8290e6fce8
+  - evidence: review pass · PR #218 · - - · 41b5909346e532642682238e835fd3553a9368e1
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47578600751 · ci - · 41b5909346e532642682238e835fd3553a9368e1
 
 ## Результат
 

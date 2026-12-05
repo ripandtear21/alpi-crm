@@ -1,7 +1,8 @@
 # Звёздочка у «Усі» во «Власники»
 
 Type: task
-Status: claimed 2026-12-05T22:43Z
+Status: done 2026-12-05T23:15Z
+PR: #219
 Branch: crm-filters/40
 Risk: —
 Blocked by: None — can start immediately
@@ -28,10 +29,14 @@ Source: решение владельца 2026-12-05 (вопрос 4: «звёз
 
 - [ ] Тест базы: запись `all` без ссылок; вторая такая же у того же пользователя — отказ; изоляция проектов (запись проекта A не видна в B).
   - evidence: test-run pass · `pnpm vitest run packages/db/src/filter-favorite-all.test.ts packages/db/src/project-isolation.test.ts --testTimeout=180000` exit 0 · mac - · 9a1d788f6cb80f68067a4066e1ed1f96ca32f986
+  - evidence: review pass · PR #219 · - - · 5bf6bbf2851fbb32b04aadb5121a6d296604bd51
 - [ ] Тест API: `PUT`/`DELETE` «Усі» и список «Обране» с ней.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/saved-filters/favorites.test.ts apps/api/src/saved-filters/api-key.test.ts --testTimeout=60000` exit 0 · mac - · 9a1d788f6cb80f68067a4066e1ed1f96ca32f986
+  - evidence: review pass · PR #219 · - - · 5bf6bbf2851fbb32b04aadb5121a6d296604bd51
 - [ ] Тест меню: у «Усі» есть звёздочка; нажатие — «Усі» во «Обране»; выбор из «Обране» — как «Усі».
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/filter-menu/filter-menu.test.tsx --testTimeout=60000` exit 0 · mac - · 9a1d788f6cb80f68067a4066e1ed1f96ca32f986
+  - evidence: review pass · PR #219 · - - · 5bf6bbf2851fbb32b04aadb5121a6d296604bd51
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47580753526 · ci - · 5bf6bbf2851fbb32b04aadb5121a6d296604bd51
 
 ## Результат

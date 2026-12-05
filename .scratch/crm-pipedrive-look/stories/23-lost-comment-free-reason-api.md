@@ -178,3 +178,23 @@ Code: `apps/api/src/filters/compile.ts:408-414` · key lines: 411, 412
 3. Почему условие «порожньо» по причине проигрыша не находит сделку со свободной причиной?
    - Ответ: столбец фильтра подставляет нулевой uuid, если `lost_reason_id` пуст, а `lost_reason_text` есть, поэтому выражение не null.
    - Строки: `apps/api/src/filters/compile.ts:410-414`
+
+## 9. Что нашёл review и что осталось
+
+> NARROW: VERIFIED
+> Узкий раунд по REJECTED verify-23 (evidence на коммите до rebase): строки evidence пунктов 1–3 теперь на 1896600 (в ветке, merge-base --is-ancestor exit 0), пункт 4 — ci-check; CI ci-ok зелёный на d8157d4 (run 47575974411). Затем MAX-REVIEW: VERIFIED (комментарий выше).
+> Noted: см. группы MAX-REVIEW; вне тикета — CSV-экспорт apps/api/src/export/deals.ts:88, сортировка board.ts:456, зарезервированные коды полей packages/shared/src/fields/index.ts:116.
+> Review depth: max — Risk: high в шапке тикета
+> Review tokens: 403567 (verify-23 101116 + max-review 302451)
+
+Code: `apps/api/src/export/deals.ts:88-88` · key lines: 88
+
+```ts
+      return deal.lostReasonId === null ? null : (names.lostReasons.get(deal.lostReasonId) ?? null)
+```
+
+Code: `packages/shared/src/fields/index.ts:116-116` · key lines: 116
+
+```ts
+    'lost_reason_id',
+```

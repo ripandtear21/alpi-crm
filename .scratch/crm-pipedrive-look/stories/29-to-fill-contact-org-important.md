@@ -215,3 +215,19 @@ Code: `apps/web/src/routes/deals/$dealId/deal-card.css:378-390` · key lines: 38
 3. Почему у сделки без организации нет группы «Організація», хотя важные поля организаций в проекте есть?
    - Ответ: записи организации нет — `organization` равен null; запросы описаний не идут, список пуст, и группа не рисуется. Пустое поле «Організація» самой сделки стоит в стандартных полях.
    - Строки: `apps/web/src/routes/deals/$dealId/deal-sidebar.tsx:253`, `apps/web/src/routes/deals/$dealId/deal-sidebar.tsx:350`
+
+## 10. Что нашёл review и что осталось
+
+> VERIFIED
+> Noted: [low] apps/web/src/routes/deals/$dealId/deal-card-page.test.tsx — под нагрузкой машины (≈16 на 8 ядрах) два старых теста файла падают по лимитам ожидания (renderCard 1 с, axe 5000 ms); с увеличенными лимитами 7/7, CI зелёный. [low, вне тикета] apps/web/src/layout/app-layout.css:242 — глобальное правило `.app-layout__main h2` действует на все h2 экранов.
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 59984 (раунд 2)
+>
+> Скриншоты 1440 px, светлая и тёмная темы: /tmp/cpl-wave/verify-29-r2/screens/to-fill-light.png, to-fill-dark.png.
+> Не проверено: цвет и отступы заголовков групп тестом (только по скриншотам); штатный локальный прогон на ненагруженной машине.
+
+Code: `apps/web/src/layout/app-layout.css:242-242` · key lines: 242
+
+```css
+.app-layout__main h2 {
+```
