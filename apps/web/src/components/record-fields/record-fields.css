@@ -1,0 +1,104 @@
+/* Поля контакта с правкой на месте (тикет crm-pipedrive-look/30): карандаш появляется при
+   наведении на строку и при фокусе, как в Pipedrive; на сенсорном экране виден всегда. */
+
+.record-fields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-4);
+}
+
+.record-field__value,
+.record-field__edit {
+  border: 0;
+  background: none;
+  padding: 0 var(--s-1);
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  border-radius: var(--r-inner);
+}
+
+.record-field__value {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+  max-width: 100%;
+  margin-left: calc(-1 * var(--s-1));
+}
+
+.record-field__value:hover,
+.record-field__edit:hover {
+  background: var(--hover);
+}
+
+.record-field__edit {
+  min-width: var(--touch-min);
+  color: var(--ink-3);
+}
+
+.record-field__pencil {
+  color: var(--ink-3);
+}
+
+.record-field__pencil,
+.record-field__edit,
+.record-fields .custom-field__edit {
+  opacity: 0;
+}
+
+.record-field:hover .record-field__pencil,
+.record-field__value:focus-visible .record-field__pencil,
+.record-field:hover .record-field__edit,
+.record-field__edit:focus-visible,
+.record-fields .custom-field:hover .custom-field__edit,
+.record-fields .custom-field__edit:focus-visible {
+  opacity: 1;
+}
+
+/* Свои поля (custom-field-groups.tsx): тот же карандаш у значения-кнопки. */
+.record-fields .custom-field__value::after {
+  content: "✎";
+  margin-left: var(--s-2);
+  color: var(--ink-3);
+  opacity: 0;
+}
+
+.record-fields .custom-field:hover .custom-field__value::after,
+.record-fields .custom-field__value:focus-visible::after {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .record-field__pencil,
+  .record-field__edit,
+  .record-fields .custom-field__edit,
+  .record-fields .custom-field__value::after {
+    opacity: 1;
+  }
+}
+
+.record-field__linked,
+.record-field__list,
+.record-field__item {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-1) var(--s-2);
+}
+
+.record-field__empty {
+  color: var(--ink-3);
+}
+
+.record-field__form {
+  display: grid;
+  gap: var(--s-2);
+  width: 100%;
+}
+
+.record-field__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-1);
+}

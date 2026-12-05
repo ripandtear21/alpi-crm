@@ -1,9 +1,9 @@
-import { can, formatPhone } from '@alpi/shared'
+import { can } from '@alpi/shared'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link, useNavigate } from '@tanstack/react-router'
+import { useNavigate } from '@tanstack/react-router'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ContactFormDialog, contactName } from '../../../components/contact-form/contact-form.tsx'
+import { contactName } from '../../../components/contact-form/contact-form.tsx'
 import {
   type ContactRecord,
   type ContactsApi,
@@ -14,13 +14,12 @@ import { RecordDealsList } from '../../../components/contact-form/record-deals.t
 import { recordRights } from '../../../components/contact-form/record-rights.ts'
 import { CopyLinkButton } from '../../../components/copy-link/copy-link-button.tsx'
 import { useDescribeCustomChange } from '../../../components/custom-fields/custom-change.tsx'
-import { CustomFieldGroups } from '../../../components/custom-fields/custom-field-groups.tsx'
-import { customOf } from '../../../components/custom-fields/custom-fields-api.tsx'
 import {
   projectQueryKey,
   useCurrentProject,
   useProjectCode,
 } from '../../../components/project-switcher/current-project.tsx'
+import { RecordFields } from '../../../components/record-fields/record-fields.tsx'
 import { Focus } from '../../../components/timeline/focus.tsx'
 import { Timeline, timelineQueryKey } from '../../../components/timeline/timeline.tsx'
 import type { TimelineApi } from '../../../components/timeline/timeline-api.ts'
@@ -44,6 +43,9 @@ import '../../../components/contact-form/record-card.css'
 // email, язык общения, организация, группы пользовательских полей (тикет crm-fields/06) и сделки
 // контакта (основной или участник, с воронкой, этапом и статусом, кнопка «+ Угода»); справа —
 // лента (тикет 07) с заметками и файлами.
+//
+// Поля контакта правятся на месте, как в сделке (тикет crm-pipedrive-look/30,
+// components/record-fields): окна «Змінити» на карточке нет.
 //
 // Контакт меняется только действием пользователя (ADR 0003). Контакт вне охвата, удалённый и
 // несуществующий — один экран «немає доступу» без его данных: API отвечает на всё это 404.
@@ -86,7 +88,7 @@ export function ContactCardPage({
   )
 }
 
-type OpenDialog = 'edit' | 'remove' | 'deal' | 'merge' | null
+type OpenDialog = 'remove' | 'deal' | 'merge' | null
 
 function ContactCardScreen({
   api,
@@ -130,13 +132,6 @@ function ContactCardScreen({
     queryKey: dealsKey,
     queryFn: () => api.contactDeals(projectId, contactId),
     enabled: contact.isSuccess,
-    retry: false,
-  })
-  const organizationId = contact.data?.organizationId ?? null
-  const organization = useQuery({
-    queryKey: projectQueryKey(projectId, 'organization', organizationId),
-    queryFn: () => api.organization(projectId, organizationId ?? ''),
-    enabled: organizationId !== null,
     retry: false,
   })
   const owners = useQuery({
@@ -222,11 +217,6 @@ function ContactCardScreen({
             </Button>
           )}
           {rights.contactEdit && (
-            <Button size="sm" onClick={() => setDialog('edit')}>
-              {t('actions.edit')}
-            </Button>
-          )}
-          {rights.contactEdit && (
             <Button size="sm" onClick={() => setDialog('merge')}>
               {t('actions.merge')}
             </Button>
@@ -249,20 +239,18 @@ function ContactCardScreen({
             <h2 id="contact-details" className="record-card__block-head">
               {t('side.details')}
             </h2>
-            <ContactDetails contact={record} organizationName={organization.data?.name ?? null} />
+            <RecordFields
+              api={api}
+              projectId={projectId}
+              contact={record}
+              user={{ userId: user.id, name: user.name, disabled: false }}
+              permissions={access.data.permissions}
+              onSaved={(saved) => {
+                queryClient.setQueryData(contactKey, saved)
+                void refreshTimeline()
+              }}
+            />
           </section>
-          <CustomFieldGroups<ContactRecord>
-            entity="contact"
-            projectId={projectId}
-            user={{ userId: user.id, name: user.name, disabled: false }}
-            record={{ id: record.id, custom: customOf(record) }}
-            permissions={access.data.permissions}
-            canEdit={rights.contactEdit}
-            onSaved={(saved) => {
-              queryClient.setQueryData(contactKey, saved)
-              void refreshTimeline()
-            }}
-          />
           <section className="record-card__block" aria-labelledby="contact-deals">
             <h2 id="contact-deals" className="record-card__block-head">
               {t('deals.title')}
@@ -314,20 +302,6 @@ function ContactCardScreen({
           />
         </div>
       </div>
-      {dialog === 'edit' && (
-        <ContactFormDialog
-          api={api}
-          projectId={projectId}
-          contact={record}
-          canCreateOrganization={rights.organizationCreate}
-          onClose={() => setDialog(null)}
-          onSaved={(saved) => {
-            setDialog(null)
-            queryClient.setQueryData(contactKey, saved)
-            void refreshTimeline()
-          }}
-        />
-      )}
       {dialog === 'remove' && (
         <RemoveContactDialog
           api={api}
@@ -383,62 +357,6 @@ function ContactCardScreen({
         />
       )}
     </article>
-  )
-}
-
-function ContactDetails({
-  contact,
-  organizationName,
-}: {
-  contact: ContactRecord
-  organizationName: string | null
-}) {
-  const { t } = useTranslation('contact-card')
-  const code = useProjectCode()
-  return (
-    <dl className="record-card__rows">
-      {contact.phones.map((phone, index) => (
-        <div key={phone} className="record-card__row">
-          <dt>{t('side.phone')}</dt>
-          <dd>
-            <a href={`tel:${phone}`}>{formatPhone(phone)}</a>
-            {index === 0 && contact.phones.length > 1 && (
-              <span className="record-card__muted">{t('side.primary')}</span>
-            )}
-          </dd>
-        </div>
-      ))}
-      {contact.emails.map((email, index) => (
-        <div key={email} className="record-card__row">
-          <dt>{t('side.email')}</dt>
-          <dd>
-            <a href={`mailto:${email}`}>{email}</a>
-            {index === 0 && contact.emails.length > 1 && (
-              <span className="record-card__muted">{t('side.primary')}</span>
-            )}
-          </dd>
-        </div>
-      ))}
-      <div className="record-card__row">
-        <dt>{t('side.language')}</dt>
-        <dd>{contact.language ? t(`languages.${contact.language}`) : t('side.none')}</dd>
-      </div>
-      <div className="record-card__row">
-        <dt>{t('side.organization')}</dt>
-        <dd>
-          {contact.organizationId === null ? (
-            t('side.none')
-          ) : (
-            <Link
-              to="/p/$code/organizations/$organizationId"
-              params={{ code, organizationId: contact.organizationId }}
-            >
-              {organizationName ?? '…'}
-            </Link>
-          )}
-        </dd>
-      </div>
-    </dl>
   )
 }
 
