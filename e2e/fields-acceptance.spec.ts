@@ -262,7 +262,7 @@ test.describe
     test('1. Администратор заводит поле «один вариант» в новой группе и показывает его на канбане', async () => {
       await signIn(page, admin)
       await page.getByLabel('Проєкт').selectOption({ label: 'ALPI' })
-      await expect(page).toHaveURL(/\/p\/alpi\/?$/)
+      await expect(page).toHaveURL(/\/p\/alpi\/deals(\?.*)?$/)
       await openFieldsSettings(page)
 
       // Новая группа сделок.
@@ -434,7 +434,7 @@ test.describe
       managerContext = await newContext(browser, fieldsStack.baseURL)
       own = await managerContext.newPage()
       await signIn(own, manager)
-      await expect(own).toHaveURL(/\/p\/alpi\/?$/)
+      await expect(own).toHaveURL(/\/p\/alpi\/deals(\?.*)?$/)
 
       // Карточка сделки и лента.
       await own.goto(`/p/alpi/deals/${dealId}`)
