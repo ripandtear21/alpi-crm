@@ -54,8 +54,19 @@ export const MAX_SCREEN_TASKS = 1000
  */
 export const MAX_BULK_TASKS = 500
 
+/**
+ * Строка списка экрана (тикет crm-pipedrive-look/36): задача и то, что API считает для списка, —
+ * основные телефон и email первого человека задачи (null — нет или вне охвата контактов роли) и
+ * просрочка по времени проекта.
+ */
+export interface TaskListRow extends Task {
+  contactPhone: string | null
+  contactEmail: string | null
+  overdue: boolean
+}
+
 export interface TasksScreenPage {
-  tasks: Task[]
+  tasks: TaskListRow[]
   /** Задач больше MAX_SCREEN_TASKS: показаны первые по началу. */
   truncated: boolean
 }
@@ -156,13 +167,13 @@ export function createTasksScreenApi(
 
   return {
     async list(projectId, query) {
-      const tasks: Task[] = []
+      const tasks: TaskListRow[] = []
       let cursor: string | null = null
       do {
         const params = screenQueryParams(query)
         params.set('limit', String(PAGE_LIMIT))
         if (cursor) params.set('cursor', cursor)
-        const page: { data: Task[]; next_cursor: string | null } = await send(
+        const page: { data: TaskListRow[]; next_cursor: string | null } = await send(
           projectId,
           'GET',
           `/tasks?${params}`,

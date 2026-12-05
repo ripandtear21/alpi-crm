@@ -134,6 +134,31 @@ export const TaskSchema = z
   })
   .openapi('Task')
 
+/**
+ * Строка списка задач (тикет crm-pipedrive-look/36): задача и то, что показывает экран «Задачі»,
+ * — основные телефон и email первого человека задачи и признак просрочки по времени проекта.
+ */
+export const TaskListItemSchema = TaskSchema.extend({
+  contactPhone: z.string().nullable().openapi({
+    description:
+      'Основной телефон первого человека задачи (contactIds[0]; нет основного — первый по алфавиту); null — нет телефона, нет права «контакты: смотреть» или человек вне охвата контактов роли',
+  }),
+  contactEmail: z.string().nullable().openapi({
+    description: 'Основной email первого человека задачи — по тем же правилам, что contactPhone',
+  }),
+  overdue: z.boolean().openapi({
+    description:
+      'Просрочена: открыта и её конец прошёл по времени проекта (как `overdue=true` запроса)',
+  }),
+}).openapi('TaskListItem')
+
+const TASK_LIST_ITEM_EXAMPLE = {
+  ...TASK_EXAMPLE,
+  contactPhone: '+380670000001',
+  contactEmail: 'client@example.com',
+  overdue: false,
+}
+
 /** Строка запроса «значения через запятую»: каждое — по схеме `item`, до MAX_LIST_VALUES. */
 function CommaList(item: z.ZodType<string>) {
   return z
@@ -265,8 +290,10 @@ export const listTasksRoute = keyRoute({
     200: {
       description: 'Страница задач',
       content: jsonContent(
-        pageSchema(TaskSchema).extend({ unavailableConditions: UnavailableConditionsSchema }),
-        { data: [TASK_EXAMPLE], next_cursor: null },
+        pageSchema(TaskListItemSchema).extend({
+          unavailableConditions: UnavailableConditionsSchema,
+        }),
+        { data: [TASK_LIST_ITEM_EXAMPLE], next_cursor: null },
       ),
     },
   },

@@ -1,6 +1,7 @@
-import type { Page } from '@alpi/shared'
-import { sql } from 'kysely'
+import { can, type Page } from '@alpi/shared'
+import { type RawBuilder, sql } from 'kysely'
 import { ok, refuse } from '../contacts/http.ts'
+import { contactScopePredicate } from '../contacts/scope.ts'
 import {
   afterPosition,
   decodePageCursor,
@@ -38,6 +39,12 @@ import {
 // - Фильтр `filter=` / `filter_id` (тикет crm-filters/17, filters/tasks.ts) — ещё одно условие
 //   через «І»: охват чтения задач выше стоит всегда, фильтр его не расширяет. С `filter_id` нет
 //   умолчания «только открытые» (`done=false`): сохранённый фильтр работает как сохранён.
+// - Строка списка (тикет crm-pipedrive-look/36) — задача и то, что показывает экран «Задачі»:
+//   признак `overdue` (то же условие, что `overdue=true`) и основные телефон и email первого
+//   человека задачи (`contactIds[0]`). Телефон и email — только при праве «контакты: смотреть» и
+//   в охвате чтения контактов роли (contacts/scope.ts; слитый контакт охват отсекает), человек
+//   не в корзине; иначе null. Скрытых групп у телефона и email нет: роль скрывает только группы
+//   пользовательских полей (fields/access.ts).
 
 /** Период как сдвиг в днях от «сегодня» (`today`, `tomorrow`) или от понедельника недели. */
 const PERIOD_DAYS: Record<(typeof TASK_PERIODS)[number], readonly [number, number]> = {
@@ -74,8 +81,24 @@ export interface TaskListQuery {
   filter_id?: string
 }
 
+/**
+ * Строка списка задач (тикет crm-pipedrive-look/36): задача и то, что показывает экран «Задачі».
+ */
+export interface TaskListItem extends TaskView {
+  /**
+   * Основной телефон первого человека задачи (`contactIds[0]`; нет основного — первый по
+   * алфавиту). null — телефона нет, у роли нет права «контакты: смотреть» или человек вне охвата
+   * контактов роли.
+   */
+  contactPhone: string | null
+  /** Основной email первого человека задачи — по тем же правилам, что `contactPhone`. */
+  contactEmail: string | null
+  /** Просрочена: открыта и её конец прошёл по времени проекта — как условие `overdue=true`. */
+  overdue: boolean
+}
+
 /** Страница списка задач; с `filter_id` — ещё число неприменённых условий фильтра. */
-export type TaskListPage = Page<TaskView> & { unavailableConditions?: number }
+export type TaskListPage = Page<TaskListItem> & { unavailableConditions?: number }
 
 const SORT = 'start:asc'
 
@@ -95,6 +118,40 @@ export function realDate(value: string): boolean {
 
 const invalid = (path: string) => refuse(400, 'INVALID_TASK', { path })
 
+/**
+ * Просрочена: открыта и её конец прошёл по «сейчас» проекта `now`; конец — дата конца и время
+ * конца (нет — время начала), задача без времени просрочена со следующего дня после даты конца.
+ */
+const overdueAt = (now: RawBuilder<unknown>) => sql<boolean>`(task.done_at is null and case
+      when coalesce(task.end_time, task.start_time) is null then task.end_date < (${now})::date
+      else task.end_date + coalesce(task.end_time, task.start_time) < ${now}
+    end)`
+
+/** Основные телефон и email людей `ids`, которых роль видит; остальных в ответе нет. */
+async function contactDetails(
+  ctx: TaskContext,
+  ids: readonly string[],
+): Promise<Map<string, { phone: string | null; email: string | null }>> {
+  if (ids.length === 0 || !can(ctx.permissions, 'contacts', 'view')) return new Map()
+  // Основной — первым, дальше по алфавиту: та же очередь, что в списке и карточке контакта.
+  const first = (table: 'contact_phone' | 'contact_email', column: 'phone' | 'email') =>
+    sql<string | null>`(select x.${sql.ref(column)} from ${sql.table(table)} x
+      where x.contact_id = contact.id order by x.is_primary desc, x.${sql.ref(column)} limit 1)`
+  const rows = await ctx.db
+    .selectFrom('contact')
+    .select([
+      'contact.id',
+      first('contact_phone', 'phone').as('phone'),
+      first('contact_email', 'email').as('email'),
+    ])
+    .where('contact.id', 'in', [...ids])
+    .where('contact.project_id', '=', ctx.projectId)
+    .where('contact.deleted_at', 'is', null)
+    .where((eb) => contactScopePredicate(eb, ctx.permissions.scopes.contacts.read, ctx.viewer))
+    .execute()
+  return new Map(rows.map((row) => [row.id, { phone: row.phone, email: row.email }]))
+}
+
 export async function listTasks(
   ctx: TaskContext,
   query: TaskListQuery,
@@ -111,8 +168,12 @@ export async function listTasks(
     cursor = decodePageCursor(query.cursor, SORT, START_KEY.cast)
     if (!cursor) return invalid('cursor')
   }
+  // «Сейчас» — по часам процесса (тесты подменяют Date), в часовом поясе проекта.
+  const localNow = sql`(cast(${now.toISOString()} as timestamptz) at time zone
+    (select p.timezone from project p where p.id = ${ctx.projectId}))`
   let rows = selectTasks(ctx.db)
     .select(START_KEY.text.as('sort_key'))
+    .select(overdueAt(localNow).as('overdue'))
     .where('task.project_id', '=', ctx.projectId)
     .where('task.deleted_at', 'is', null)
     .where(taskReadPredicate(ctx))
@@ -126,9 +187,6 @@ export async function listTasks(
       query.type.split(',').map((id) => id.toLowerCase()),
     )
   }
-  // «Сейчас» — по часам процесса (тесты подменяют Date), в часовом поясе проекта.
-  const localNow = sql`(cast(${now.toISOString()} as timestamptz) at time zone
-    (select p.timezone from project p where p.id = ${ctx.projectId}))`
   if (query.deal !== undefined) rows = rows.where('task.deal_id', '=', query.deal)
   if (query.organization !== undefined) {
     rows = rows.where('task.organization_id', '=', query.organization)
@@ -161,11 +219,7 @@ export async function listTasks(
       .where(sql<boolean>`task.start_date <= ${base} + ${to}::int`)
   }
   if (query.overdue !== undefined) {
-    const now = localNow
-    const overdue = sql<boolean>`(task.done_at is null and case
-      when coalesce(task.end_time, task.start_time) is null then task.end_date < (${now})::date
-      else task.end_date + coalesce(task.end_time, task.start_time) < ${now}
-    end)`
+    const overdue = overdueAt(localNow)
     rows = rows.where(query.overdue === 'true' ? overdue : sql<boolean>`not ${overdue}`)
   }
   // Фильтр не расширяет охват: условие охвата чтения выше стоит всегда.
@@ -175,11 +229,23 @@ export async function listTasks(
     .orderBy(START_KEY.order)
     .orderBy('task.id')
     .limit(query.limit + 1)
-    .execute()) as (TaskRow & { sort_key: string })[]
+    .execute()) as (TaskRow & { sort_key: string; overdue: boolean })[]
   const page = found.slice(0, query.limit)
   const last = page.at(-1)
+  const contacts = await contactDetails(ctx, [
+    ...new Set(page.flatMap((row) => row.contact_ids.slice(0, 1))),
+  ])
   return ok({
-    data: page.map(taskView),
+    data: page.map((row) => {
+      const contact =
+        row.contact_ids[0] === undefined ? undefined : contacts.get(row.contact_ids[0])
+      return {
+        ...taskView(row),
+        contactPhone: contact?.phone ?? null,
+        contactEmail: contact?.email ?? null,
+        overdue: row.overdue,
+      }
+    }),
     next_cursor:
       found.length > query.limit && last
         ? encodePageCursor(SORT, { v: last.sort_key, id: last.id })
