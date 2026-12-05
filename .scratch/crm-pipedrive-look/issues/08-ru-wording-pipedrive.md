@@ -30,7 +30,9 @@ Source: решение владельца 2026-12-04 (пункт 1 — «всё 
 ## Done when
 
 - [ ] Таблица «было → стало» в «Результате» тикета.
+  - evidence: commit pass · crm-pipedrive-look/08: русские подписи как в Pipedrive — «Подробности», «Стоимость», «Владелец» · - - · 5652745
 - [ ] Тест `apps/web/src/i18n/i18n.test.ts` проходит (ключи uk и ru совпадают).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts apps/web/src/routes/deals/kanban-page.test.tsx --testTimeout=60000` exit 0 · mac - · 293b10357909ed620aecfcf52e15ced9acb08984
 - [ ] Скриншот карточки сделки и списка сделок на русском, светлая тема, приложен к отчёту.
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
