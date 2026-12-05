@@ -1,7 +1,8 @@
 # Кнопки «+ Людина» и «+ Організація» в списках и окно новой организации
 
 Type: task
-Status: open
+Status: claimed 2026-12-05T13:07Z
+Branch: crm-pipedrive-look/20
 Blocked by: —
 Source: решение владельца 2026-12-04 (пункт 2 — «кнопки создания»); .scratch/crm-pipedrive-look/spec.md («Списки»); docs/research/pipedrive-parity.md (строки 11.2, 12.1); экран Pipedrive — docs/research/pipedrive-screens.md (§4.2 «+ Человек», §4.4 «+ Организация»)
 

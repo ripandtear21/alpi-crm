@@ -1,6 +1,17 @@
-import { type QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
+import {
+  type QueryClient,
+  QueryClientProvider,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import type { OrganizationRecord } from '../../components/contact-form/contacts-api.ts'
+import { recordRights } from '../../components/contact-form/record-rights.ts'
+import { useContactsApi } from '../../components/organization-form/contacts-api-context.tsx'
+import { CreateToolbar } from '../../components/organization-form/create-toolbar.tsx'
+import { OrganizationDialog } from '../../components/organization-form/organization-dialog.tsx'
 import {
   projectQueryKey,
   useCurrentProject,
@@ -11,7 +22,9 @@ import { type ListColumnDef, ListView } from '../deals/list/list-view.tsx'
 import type { ListsApi, OrganizationRow } from '../deals/list/lists-api.ts'
 
 // Экран «Організації» — список организаций (тикет crm-deals/12): фильтр, сортировка,
-// колонки и выгрузка — общие со списком сделок.
+// колонки и выгрузка — общие со списком сделок. Зелёная «+ Організація» (тикет
+// crm-pipedrive-look/20) открывает окно новой организации; после сохранения организация
+// появляется в списке, а рядом с заголовком — сообщение со ссылкой на её карточку.
 
 export function OrganizationsListPage({
   api,
@@ -70,6 +83,17 @@ function OrganizationsListBody({
     queryFn: () => api.menu.teams(projectId),
     retry: false,
   })
+  // Права — тот же запрос, что у ListView: кэш общий, второго запроса нет.
+  const access = useQuery({
+    queryKey: projectQueryKey(projectId, 'access'),
+    queryFn: () => api.access(projectId),
+    retry: false,
+  })
+  const rights = access.data ? recordRights(access.data) : null
+  const contactsApi = useContactsApi()
+  const queryClient = useQueryClient()
+  const [creating, setCreating] = useState(false)
+  const [created, setCreated] = useState<OrganizationRecord | null>(null)
   const date = new Intl.DateTimeFormat(i18n.language, { dateStyle: 'short' })
 
   const columns: Record<string, ListColumnDef<OrganizationRow>> = {
@@ -88,18 +112,54 @@ function OrganizationsListBody({
   }
 
   return (
-    <ListView
-      entity="organizations"
-      api={api}
-      projectId={projectId}
-      userId={userId}
-      title={t('organizations.title')}
-      columns={columns}
-      defaultSort="name:asc"
-      options={relatedFilterOptions(pipelines.data ?? [], owners.data ?? [], {
-        teams: teams.data ?? [],
-      })}
-      rowTitle={(row) => row.name}
-    />
+    <>
+      <ListView
+        entity="organizations"
+        api={api}
+        projectId={projectId}
+        userId={userId}
+        title={t('organizations.title')}
+        toolbar={
+          <CreateToolbar
+            label={rights?.organizationCreate ? t('organizations.new') : null}
+            onCreate={() => setCreating(true)}
+            created={
+              created && (
+                <>
+                  {t('organizations.created')}{' '}
+                  <Link
+                    to="/p/$code/organizations/$organizationId"
+                    params={{ code, organizationId: created.id }}
+                  >
+                    {created.name}
+                  </Link>
+                </>
+              )
+            }
+          />
+        }
+        columns={columns}
+        defaultSort="name:asc"
+        options={relatedFilterOptions(pipelines.data ?? [], owners.data ?? [], {
+          teams: teams.data ?? [],
+        })}
+        rowTitle={(row) => row.name}
+      />
+      {creating && (
+        <OrganizationDialog
+          api={contactsApi}
+          projectId={projectId}
+          permissions={access.data?.permissions ?? null}
+          onClose={() => setCreating(false)}
+          onSaved={(organization) => {
+            setCreating(false)
+            setCreated(organization)
+            void queryClient.invalidateQueries({
+              queryKey: projectQueryKey(projectId, 'lists', 'organizations'),
+            })
+          }}
+        />
+      )}
+    </>
   )
 }
