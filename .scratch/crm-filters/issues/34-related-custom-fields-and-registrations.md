@@ -36,8 +36,11 @@ Source: owner-check fail 2026-12-05 of crm-filters 11, item 6 — 30-rework-11-i
 ## Done when
 
 - [ ] Тест API: фильтр контактов `deal.custom.<код> eq …` и `deal.registration.utmSource eq facebook` находит только людей, у чьих сделок (где он основной) это есть; менеджер с охватом «свои» — только по сделкам своего охвата, чужие сделки не раскрываются (сравнение с выдачей администратора, как в `related.test.ts`); то же для организаций; изоляция проектов — регистрации проекта B не влияют на фильтр в A.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/contact-organization.test.ts --testTimeout=60000 --hookTimeout=400000` exit 0 · mac - · f86326a86e7db5a1fa761244b9956a795799baa4
 - [ ] Тест редактора: в фильтре контактов в «Угода: …» есть пользовательские поля сделки и «Угода: Реєстрація: …»; в фильтре сделок — пользовательские поля контакта и организации; условие по пользовательскому полю сделки сохраняется с ключом `deal.custom.<id>` и снова открывается с подписью поля.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/custom-fields.test.tsx --testTimeout=60000` exit 0 · mac - · f86326a86e7db5a1fa761244b9956a795799baa4
 - [ ] Тест: поле, скрытое от роли, не предлагается в редакторе.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/custom-fields.test.tsx` exit 0 и `pnpm vitest run apps/api/src/filters/contact-organization.test.ts` exit 0 · mac - · f86326a86e7db5a1fa761244b9956a795799baa4
 - [ ] `pnpm verify` зелёный.
 
 Проверка: линза безопасности (`security`) — условия по сделкам и регистрациям не раскрывают записи вне охвата.
