@@ -6,14 +6,17 @@ import type {
   SavedFilterType,
 } from '@alpi/shared'
 import {
+  type DirectoryItem,
   type FavoriteRef,
   type FilterMenuApi,
   FilterMenuApiError,
   type OwnerDirectory,
+  type RecordKind,
 } from './filter-menu-api.ts'
 
 // Подставной API меню «Фільтр» для тестов: фильтры, «Обране» и закреплённые — в памяти,
-// журнал изменяющих вызовов.
+// журнал изменяющих вызовов; справочники условий-ссылок и записи для поиска (тикет
+// crm-filters/32) — MENU_DIRECTORY.
 // Имена вымышленные.
 
 export const MENU_ME: FavoriteTarget = { id: 'user-1', name: 'Власник' }
@@ -30,6 +33,46 @@ export const MENU_TEAM_ALPI: FavoriteTarget = {
 export const MENU_OWNERS: OwnerDirectory = {
   users: [MENU_ME, MENU_COLLEAGUE],
   teams: [MENU_TEAM, MENU_TEAM_ALPI],
+}
+
+/** Справочники и записи условий-ссылок: товары, типы задач, организации, контакты, сделки. */
+export interface MenuDirectory {
+  products: DirectoryItem[]
+  taskTypes: DirectoryItem[]
+  records: Record<RecordKind, { id: string; label: string }[]>
+}
+
+export const MENU_PRODUCT: DirectoryItem = {
+  id: '00000000-0000-4000-9700-0000000000c1',
+  name: 'Курс англійської',
+}
+export const MENU_TASK_TYPE: DirectoryItem = {
+  id: '00000000-0000-4000-9700-0000000000d1',
+  name: 'Передзвонити',
+}
+/** Тип в архиве: API отдаёт его с `?archived=true`. */
+export const MENU_ARCHIVED_TASK_TYPE: DirectoryItem = {
+  id: '00000000-0000-4000-9700-0000000000d2',
+  name: 'Факс',
+}
+export const MENU_ORGANIZATION = {
+  id: '00000000-0000-4000-9700-0000000000e1',
+  label: 'ТОВ Вигадка',
+}
+export const MENU_CONTACT = { id: '00000000-0000-4000-9700-0000000000e2', label: 'Ірина Тестова' }
+export const MENU_DEAL = { id: '00000000-0000-4000-9700-0000000000e3', label: 'Ірина — вебінар' }
+
+export const MENU_DIRECTORY: MenuDirectory = {
+  products: [MENU_PRODUCT],
+  taskTypes: [MENU_TASK_TYPE, MENU_ARCHIVED_TASK_TYPE],
+  records: {
+    organization: [
+      MENU_ORGANIZATION,
+      { id: '00000000-0000-4000-9700-0000000000e4', label: 'Альфа' },
+    ],
+    contact: [MENU_CONTACT],
+    deal: [MENU_DEAL],
+  },
 }
 
 let counter = 0
@@ -83,6 +126,7 @@ const sameRef = (a: FavoriteRef, b: FavoriteRef) => a.kind === b.kind && a.id ==
 export function fakeFilterMenuApi(
   filters: SavedFilterResponse[] = [],
   owners: OwnerDirectory = MENU_OWNERS,
+  directory: MenuDirectory = MENU_DIRECTORY,
 ): FakeFilterMenuApi {
   const saved = [...filters]
   const favoriteRefs: FavoriteRef[] = saved
@@ -201,5 +245,20 @@ export function fakeFilterMenuApi(
     },
     dealOwners: async () => [...owners.users],
     teams: async () => [...owners.teams],
+    products: async () => [...directory.products],
+    taskTypes: async () => [...directory.taskTypes],
+    // Как у API: короче 2 символов — пусто; ищет по началу любого слова названия.
+    searchRecords: async (_projectId, kind, query) => {
+      const text = query.trim().toLocaleLowerCase()
+      if (text.length < 2) return []
+      return directory.records[kind].filter((record) =>
+        record.label
+          .toLocaleLowerCase()
+          .split(/\s+/)
+          .some((word) => word.startsWith(text)),
+      )
+    },
+    recordLabel: async (_projectId, kind, id) =>
+      directory.records[kind].find((record) => record.id === id)?.label ?? null,
   }
 }

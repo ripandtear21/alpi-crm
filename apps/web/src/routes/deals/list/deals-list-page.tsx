@@ -14,6 +14,7 @@ import { Link } from '@tanstack/react-router'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { formatMoney } from '../../../components/deal-card/deal-card.tsx'
+import { RecordLookupProvider } from '../../../components/filter-menu/record-picker.tsx'
 import {
   projectQueryKey,
   useCurrentProject,
@@ -21,7 +22,7 @@ import {
 } from '../../../components/project-switcher/current-project.tsx'
 import { Button } from '../../../ui/button.tsx'
 import { allowedBulkActions, BulkDialog } from './bulk-dialog.tsx'
-import { dealFilterOptions, nextTaskFilter } from './filter-options.ts'
+import { dealFilterOptions, nextTaskFilter, useConditionDirectories } from './filter-options.ts'
 import {
   EMPTY_MENU_STATE,
   hasMenuSearch,
@@ -377,55 +378,61 @@ function DealsListBody({
     field: tDeals('nextTask.title'),
     state: (state) => tDeals(`nextTask.state.${state}`),
   })
+  const directories = useConditionDirectories(api, projectId)
   const options = {
-    ...dealFilterOptions(pipelines.data ?? [], owners.data ?? [], { teams: teams.data ?? [] }),
+    ...dealFilterOptions(pipelines.data ?? [], owners.data ?? [], {
+      teams: teams.data ?? [],
+      ...directories,
+    }),
     ...nextTask.options,
-    lostReason: [...reasonName].map(([value, label]) => ({ value, label })),
   }
 
   return (
-    <ListView
-      key={generation}
-      entity="deals"
-      api={api}
-      projectId={projectId}
-      userId={userId}
-      title={t('deals.title')}
-      toolbar={
-        <Link
-          to="/p/$code/deals"
-          params={{ code }}
-          search={kanbanSearch(shown.menu)}
-          className="list-head__link"
-        >
-          {t('deals.kanban')}
-        </Link>
-      }
-      columns={columns}
-      defaultSort={DEFAULT_SORT}
-      initialMenu={opened.menu}
-      initialSort={opened.sort}
-      onViewChange={changeView}
-      onViewRejected={rejectView}
-      options={options}
-      fieldLabels={nextTask.fieldLabels}
-      rowTitle={(row) => row.title}
-      selectable
-      ownersTab
-      pipelines={pipelines.data ?? []}
-      countLabel={(count) => tDeals('count', { count })}
-      footer={(scope) => <DealTotalsRow api={api} projectId={projectId} scope={scope} />}
-      renderSelection={(selection, access) => (
-        <DealBulk
-          api={api}
-          projectId={projectId}
-          selection={selection}
-          access={access}
-          pipelines={pipelines.data ?? []}
-          owners={owners.data ?? []}
-        />
-      )}
-    />
+    // Поиск записи у условий-ссылок «Організація», «Контакт» (тикет crm-filters/32).
+    <RecordLookupProvider api={api.menu} projectId={projectId}>
+      <ListView
+        key={generation}
+        entity="deals"
+        api={api}
+        projectId={projectId}
+        userId={userId}
+        title={t('deals.title')}
+        toolbar={
+          <Link
+            to="/p/$code/deals"
+            params={{ code }}
+            search={kanbanSearch(shown.menu)}
+            className="list-head__link"
+          >
+            {t('deals.kanban')}
+          </Link>
+        }
+        columns={columns}
+        defaultSort={DEFAULT_SORT}
+        initialMenu={opened.menu}
+        initialSort={opened.sort}
+        onViewChange={changeView}
+        onViewRejected={rejectView}
+        options={options}
+        fieldLabels={nextTask.fieldLabels}
+        rowTitle={(row) => row.title}
+        selectable
+        ownersTab
+        pipelines={pipelines.data ?? []}
+        countLabel={(count) => tDeals('count', { count })}
+        footer={(scope) => <DealTotalsRow api={api} projectId={projectId} scope={scope} />}
+        renderSelection={(selection, access) => (
+          <DealBulk
+            api={api}
+            projectId={projectId}
+            selection={selection}
+            access={access}
+            pipelines={pipelines.data ?? []}
+            owners={owners.data ?? []}
+          />
+        )}
+      />
+    </RecordLookupProvider>
   )
 }
 

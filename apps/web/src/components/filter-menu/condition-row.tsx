@@ -25,6 +25,7 @@ import { useTranslation } from 'react-i18next'
 import { Button } from '../../ui/button.tsx'
 import { Field, Input, Select } from '../../ui/field.tsx'
 import './filter-menu.css'
+import { RecordPicker, recordKindOf } from './record-picker.tsx'
 
 // Строка условия «поле — оператор — значение» (тикет crm-filters/07): общая у редактора условий
 // (routes/deals/list/filter-editor.tsx) и строки «Додати умову». Поля и операторы — те же белые
@@ -32,7 +33,10 @@ import './filter-menu.css'
 // spec.md «Операторы по типам полей», поля сгруппированы по записям: сделка, контакт,
 // организация, товар, задача, регистрация (тикеты 03, 16), «Етап — був» и «Увійшов на етап»
 // (тикет 15). Значение даты — точная дата или относительная (тикет 13): весь список Pipedrive
-// (docs/research/pipedrive-filters.md, «Относительные даты») и «N днів тому / вперед».
+// (docs/research/pipedrive-filters.md, «Относительные даты») и «N днів тому / вперед». Поле-ссылка
+// (`type: 'id'`) — никогда не ввод id текстом (тикет crm-filters/32): справочник списком, запись
+// (организация, контакт, сделка) — поиском по названию; id, которого нет в справочнике, —
+// «запис недоступний».
 
 /** Вариант значения поля-справочника (воронка, этап, ответственный…). */
 export interface FilterOption {
@@ -41,7 +45,8 @@ export interface FilterOption {
 }
 
 /**
- * Варианты значений по полям; поле без вариантов — ввод текстом. Ключ TEAMS_OPTION_KEY —
+ * Варианты значений по полям; поле без вариантов — ввод текстом (поле-ссылка — поиск записи или
+ * пустой список). Ключ TEAMS_OPTION_KEY —
  * команды проекта: значение оператора «належить команді» у полей-пользователей.
  */
 export type FilterOptions = Partial<Record<string, FilterOption[]>>
@@ -465,6 +470,17 @@ export function ConditionRow({
     )
   }
 
+  /** Справочник и выбранные id, которых в нём нет (удалены, не видны): «запис недоступний». */
+  function withUnknown(choices: FilterOption[]): FilterOption[] {
+    const chosen = Array.isArray(condition.value)
+      ? condition.value.map(String)
+      : typeof condition.value === 'string' && condition.value !== ''
+        ? [condition.value]
+        : []
+    const unknown = chosen.filter((id) => !choices.some((choice) => choice.value === id))
+    return [...choices, ...unknown.map((id) => ({ value: id, label: t('record.unavailable') }))]
+  }
+
   function booleanControl() {
     return (
       <Field label={t('editor.value')} className="condition-values__item">
@@ -651,6 +667,23 @@ export function ConditionRow({
           label: tx(`values.${key}.${v}`, { defaultValue: v }),
         }))
       return choiceControl(choices, isList(op))
+    }
+    if (spec.type === 'id') {
+      const kind = options[field] ? null : recordKindOf(field)
+      if (kind) {
+        return (
+          <RecordPicker
+            key={field}
+            kind={kind}
+            value={condition.value}
+            multiple={isList(op)}
+            disabled={readOnly}
+            onChange={set}
+          />
+        )
+      }
+      // Справочник ещё не пришёл или недоступен по правам — пустой список, но не ввод id.
+      return choiceControl(withUnknown(options[field] ?? []), isList(op))
     }
     const choices = options[field]
     if (choices) return choiceControl(choices, isList(op))

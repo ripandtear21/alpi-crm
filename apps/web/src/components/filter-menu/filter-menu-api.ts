@@ -8,10 +8,13 @@ import type {
   TeamSummary,
 } from '@alpi/shared'
 import { projectHeaders } from '../project-switcher/projects-api.ts'
+import type { SearchResults } from '../search-bar/search-api.ts'
 
 // Запросы меню «Фільтр» к API (тикет crm-filters/07; .scratch/crm-filters/spec.md, «API»):
 // фильтры `/v1/filters`, «Обране» `/v1/filter-favorites`, закреплённые `/v1/filter-pins`, а ещё
-// справочники вкладки «Власники» — люди по охвату чтения сделок и команды проекта. Снаружи всё —
+// справочники вкладки «Власники» — люди по охвату чтения сделок и команды проекта. Справочники
+// условий-ссылок (тикет crm-filters/32): товары каталога, типы задач (с архивными — название в
+// старом фильтре), поиск записи по названию и название записи по id. Снаружи всё —
 // `/api/v1/...` в контексте проекта; отказ — FilterMenuApiError с кодом RFC 9457.
 
 /** Строка «Обране»: фильтр, человек из «Власники» или команда. */
@@ -25,6 +28,34 @@ export interface OwnerDirectory {
   users: readonly FavoriteTarget[]
   teams: readonly FavoriteTarget[]
 }
+
+/** Запись, на которую ссылается условие по id: организация, контакт, сделка. */
+export type RecordKind = 'organization' | 'contact' | 'deal'
+
+/** Подсказка поиска записи: id и название. */
+export interface RecordHit {
+  id: string
+  label: string
+}
+
+/**
+ * Строка справочника условия: товар, тип задачи. Архивные тоже в списке: по ним ищут старые
+ * записи, и старый фильтр показывает их названием.
+ */
+export interface DirectoryItem {
+  id: string
+  name: string
+}
+
+/** Путь записи по её виду: `GET /v1/<путь>/{id}`. */
+const RECORD_PATH: Record<RecordKind, string> = {
+  organization: 'organizations',
+  contact: 'contacts',
+  deal: 'deals',
+}
+
+const fullName = (contact: { firstName: string; lastName: string | null }) =>
+  [contact.firstName, contact.lastName].filter(Boolean).join(' ')
 
 export class FilterMenuApiError extends Error {
   readonly status: number
@@ -73,6 +104,25 @@ export interface FilterMenuApi {
   dealOwners(projectId: string): Promise<FavoriteTarget[]>
   /** Команды проекта (`GET /v1/teams`). */
   teams(projectId: string): Promise<FavoriteTarget[]>
+  /** Товары каталога, с архивными (`GET /v1/products`). */
+  products(projectId: string): Promise<DirectoryItem[]>
+  /** Типы задач, с архивными (`GET /v1/task-types?archived=true`). */
+  taskTypes(projectId: string): Promise<DirectoryItem[]>
+  /**
+   * Записи вида `kind` по названию — быстрый поиск (`GET /v1/search?q=`, от 2 символов): охват
+   * роли держит сервер.
+   */
+  searchRecords(
+    projectId: string,
+    kind: RecordKind,
+    query: string,
+    signal?: AbortSignal,
+  ): Promise<RecordHit[]>
+  /**
+   * Название записи по id (`GET /v1/organizations|contacts|deals/{id}`); запись удалена, слита
+   * или вне охвата (404, 403) — null.
+   */
+  recordLabel(projectId: string, kind: RecordKind, id: string): Promise<string | null>
 }
 
 const FAVORITE_PATH: Record<FavoriteRef['kind'], (id: string) => string> = {
@@ -80,6 +130,8 @@ const FAVORITE_PATH: Record<FavoriteRef['kind'], (id: string) => string> = {
   user: (id) => `/filter-favorites/users/${id}`,
   team: (id) => `/filter-favorites/teams/${id}`,
 }
+
+const directoryItem = ({ id, name }: DirectoryItem): DirectoryItem => ({ id, name })
 
 export function createFilterMenuApi(
   fetchImpl: typeof fetch = (...args) => fetch(...args),
@@ -89,6 +141,7 @@ export function createFilterMenuApi(
     method: string,
     path: string,
     body?: unknown,
+    signal?: AbortSignal,
   ): Promise<Response> {
     const headers = projectHeaders(projectId)
     if (body !== undefined) headers.set('content-type', 'application/json')
@@ -97,6 +150,7 @@ export function createFilterMenuApi(
       headers,
       credentials: 'same-origin',
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      ...(signal ? { signal } : {}),
     })
     if (!res.ok) {
       const payload = (await res.json().catch(() => null)) as { code?: unknown } | null
@@ -136,5 +190,42 @@ export function createFilterMenuApi(
     dealOwners: (projectId) => json(projectId, 'GET', '/deals/owners'),
     teams: async (projectId) =>
       (await json<TeamSummary[]>(projectId, 'GET', '/teams')).map(({ id, name }) => ({ id, name })),
+    products: async (projectId) =>
+      (await json<DirectoryItem[]>(projectId, 'GET', '/products')).map(directoryItem),
+    taskTypes: async (projectId) =>
+      (await json<DirectoryItem[]>(projectId, 'GET', '/task-types?archived=true')).map(
+        directoryItem,
+      ),
+    searchRecords: async (projectId, kind, text, signal) => {
+      const path = `/search?${new URLSearchParams({ q: text })}`
+      const found = (await (
+        await request(projectId, 'GET', path, undefined, signal)
+      ).json()) as Partial<SearchResults>
+      if (kind === 'organization') {
+        return (found.organizations?.items ?? []).map((o) => ({ id: o.id, label: o.name }))
+      }
+      if (kind === 'contact') {
+        return (found.contacts?.items ?? []).map((c) => ({ id: c.id, label: fullName(c) }))
+      }
+      return (found.deals?.items ?? []).map((d) => ({ id: d.id, label: d.title }))
+    },
+    recordLabel: async (projectId, kind, id) => {
+      try {
+        const record = await json<{ name?: string; title?: string; firstName?: string }>(
+          projectId,
+          'GET',
+          `/${RECORD_PATH[kind]}/${encodeURIComponent(id)}`,
+        )
+        if (kind === 'contact') {
+          return fullName(record as { firstName: string; lastName: string | null })
+        }
+        return (kind === 'deal' ? record.title : record.name) ?? null
+      } catch (error) {
+        if (error instanceof FilterMenuApiError && (error.status === 404 || error.status === 403)) {
+          return null
+        }
+        throw error
+      }
+    },
   }
 }

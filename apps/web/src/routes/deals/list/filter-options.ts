@@ -2,16 +2,20 @@ import {
   EMPTY_FILTER,
   type FilterGroup,
   type FilterNode,
+  type LostReasonGroupSummary,
   NEXT_TASK_STATES,
   type NextTaskState,
   type PipelineSummary,
   parseFilter,
 } from '@alpi/shared'
+import { useQuery } from '@tanstack/react-query'
 import {
   type FilterOption,
   type FilterOptions,
   TEAMS_OPTION_KEY,
 } from '../../../components/filter-menu/condition-row.tsx'
+import type { FilterMenuApi } from '../../../components/filter-menu/filter-menu-api.ts'
+import { projectQueryKey } from '../../../components/project-switcher/current-project.tsx'
 
 // Варианты значений полей-справочников фильтра сделок и начальный фильтр из адреса — общие
 // для канбана и списка (тикет crm-deals/12); поле «Наступна задача» (тикет crm-tasks/07).
@@ -24,6 +28,49 @@ export interface DealFilterDirectories {
   products?: readonly { id: string; name: string }[]
   /** Типы задач: «Тип задачі». */
   taskTypes?: readonly { id: string; name: string }[]
+  /** Причины проигрыша: «Причина програшу» (тикет crm-filters/32). */
+  lostReasons?: readonly { id: string; name: string }[]
+}
+
+/** Причины проигрыша всех групп по порядку — справочник `lostReasons`. */
+export function lostReasonItems(
+  groups: readonly LostReasonGroupSummary[],
+): { id: string; name: string }[] {
+  return groups.flatMap((group) => group.reasons.map(({ id, name }) => ({ id, name })))
+}
+
+/**
+ * Справочники условий-ссылок экрана списка или канбана (тикет crm-filters/32): товары каталога,
+ * типы задач (с архивными — название в старом фильтре) и причины проигрыша. Справочник без
+ * права на него не приходит — условие показывает пустой список, а не ввод id.
+ */
+export function useConditionDirectories(
+  api: {
+    menu: Pick<FilterMenuApi, 'products' | 'taskTypes'>
+    lostReasons(projectId: string): Promise<LostReasonGroupSummary[]>
+  },
+  projectId: string,
+): Required<Pick<DealFilterDirectories, 'products' | 'taskTypes' | 'lostReasons'>> {
+  const products = useQuery({
+    queryKey: projectQueryKey(projectId, 'lists', 'products'),
+    queryFn: () => api.menu.products(projectId),
+    retry: false,
+  })
+  const taskTypes = useQuery({
+    queryKey: projectQueryKey(projectId, 'lists', 'task-types'),
+    queryFn: () => api.menu.taskTypes(projectId),
+    retry: false,
+  })
+  const lostReasons = useQuery({
+    queryKey: projectQueryKey(projectId, 'lists', 'lost-reasons'),
+    queryFn: () => api.lostReasons(projectId),
+    retry: false,
+  })
+  return {
+    products: products.data ?? [],
+    taskTypes: taskTypes.data ?? [],
+    lostReasons: lostReasonItems(lostReasons.data ?? []),
+  }
 }
 
 /**
@@ -43,7 +90,7 @@ export function dealFilterOptions(
     p.stages.map((s) => ({ value: s.id, label: `${p.name} — ${s.name}` })),
   )
   const people = owners.map(option)
-  const { teams, products, taskTypes } = directories
+  const { teams, products, taskTypes, lostReasons } = directories
   return {
     pipeline: pipelines.map((p) => ({ value: p.id, label: p.name })),
     stage: stages,
@@ -62,6 +109,7 @@ export function dealFilterOptions(
     ...(teams ? { [TEAMS_OPTION_KEY]: teams.map(option) } : {}),
     ...(products ? { product: products.map(option) } : {}),
     ...(taskTypes ? { 'task.type': taskTypes.map(option) } : {}),
+    ...(lostReasons ? { lostReason: lostReasons.map(option) } : {}),
   }
 }
 
@@ -81,9 +129,9 @@ export function nextTaskFilter(labels: {
 
 /**
  * Варианты значений полей связанных записей фильтров контактов и организаций (тикет
- * crm-filters/22): поля сделок `deal.*` (воронки, этапы, люди), задач `task.*`, товар `product`,
- * люди у полей-пользователей организации и людей; этапы — и у «Угода: етап — був» и «Угода:
- * увійшов на етап».
+ * crm-filters/22): поля сделок `deal.*` (воронки, этапы, причины проигрыша, люди), задач
+ * `task.*`, товар `product`, люди у полей-пользователей организации и людей; этапы — и у «Угода:
+ * етап — був» и «Угода: увійшов на етап».
  */
 export function relatedFilterOptions(
   pipelines: readonly PipelineSummary[],
@@ -98,7 +146,7 @@ export function relatedFilterOptions(
     ...(deal.stage ? { stage: deal.stage } : {}),
     ...(deal.stageEntered ? { stageEntered: deal.stageEntered } : {}),
     ...Object.fromEntries(
-      ['pipeline', 'stage'].flatMap((field) =>
+      ['pipeline', 'stage', 'lostReason'].flatMap((field) =>
         deal[field] ? [[`deal.${field}`, deal[field]]] : [],
       ),
     ),
@@ -127,6 +175,8 @@ export function taskFilterOptions(
   return {
     ...related,
     owner: people,
+    // Товар сделки задачи — `deal.product` (у контактов и организаций — `product`).
+    ...(related.product ? { 'deal.product': related.product } : {}),
     ...(taskTypes ? { type: taskTypes.map((t) => ({ value: t.id, label: t.name })) } : {}),
   }
 }

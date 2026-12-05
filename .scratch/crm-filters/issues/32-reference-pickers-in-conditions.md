@@ -1,7 +1,7 @@
 # Выбор из справочника вместо поля для ID в условиях «Тип задачі», «Організація», «Товар» и других полях-ссылках
 
 Type: task
-Status: open
+Status: claimed 2026-12-05T15:37Z
 Branch: crm-filters/32
 Risk: —
 Blocked by: None — can start immediately
