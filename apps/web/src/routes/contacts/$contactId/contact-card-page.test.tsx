@@ -22,6 +22,7 @@ import {
   fieldDef,
   fieldGroup,
 } from '../../../components/custom-fields/fake-custom-fields-api.ts'
+import { axeViolations } from '../../../components/filter-menu/axe.ts'
 import { fakeProjectsApi } from '../../../components/project-switcher/fake-projects-api.ts'
 import {
   type FakeTasksApi,
@@ -102,33 +103,59 @@ async function renderCard({
   return { api, kanban, router, merges }
 }
 
-async function openEdit() {
-  fireEvent.click(screen.getByRole('button', { name: 'Змінити' }))
-  return screen.findByRole('form', { name: 'Змінити контакт' })
+/** Правка поля на месте (тикет crm-pipedrive-look/30): карандаш поля открывает его форму. */
+async function editField(field: string) {
+  const details = await screen.findByRole('complementary', { name: 'Дані контакту' })
+  fireEvent.click(await within(details).findByRole('button', { name: `Змінити «${field}»` }))
+  return within(details).findByRole('form', { name: field })
 }
+
+describe('карточка контакта: поля правятся на месте (тикет crm-pipedrive-look/30)', () => {
+  it('имя правится на месте: заголовок меняется, окна «Змінити» нет', async () => {
+    const { api } = await renderCard()
+    expect(screen.queryByRole('button', { name: 'Змінити' })).toBeNull()
+    const form = await editField("Ім'я")
+    fireEvent.change(within(form).getByLabelText("Ім'я"), { target: { value: 'Олена' } })
+    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
+
+    await waitFor(() =>
+      expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Олена Мельник'),
+    )
+    expect(api.contacts[0]?.firstName).toBe('Олена')
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('axe: левая колонка с открытой правкой телефона — без нарушений', async () => {
+    await renderCard()
+    const form = await editField('Телефон')
+    const details = screen.getByRole('complementary', { name: 'Дані контакту' })
+    expect(within(form).getByLabelText('Телефон (основний)')).toBeTruthy()
+    expect(await axeViolations(details)).toEqual([])
+  })
+})
 
 describe('карточка контакта: телефоны', () => {
   it('телефон «067 123 45 67» сохраняется в E.164 и показывается как +380 67 123 4567', async () => {
     const { api } = await renderCard()
-    const form = await openEdit()
+    const form = await editField('Телефон')
     fireEvent.change(within(form).getByLabelText('Телефон (основний)'), {
       target: { value: '067 123 45 67' },
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Зберегти' }))
+    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
 
     const details = await screen.findByRole('complementary', { name: 'Дані контакту' })
     expect(await within(details).findByRole('link', { name: '+380 67 123 4567' })).toBeTruthy()
     expect(api.contacts[0]?.phones).toEqual(['+380671234567'])
-    expect(screen.queryByRole('form', { name: 'Змінити контакт' })).toBeNull()
+    expect(screen.queryByRole('form', { name: 'Телефон' })).toBeNull()
   })
 
   it('неразбираемый номер подсвечивается ошибкой у своего поля, запрос не уходит', async () => {
     const { api } = await renderCard()
-    const form = await openEdit()
+    const form = await editField('Телефон')
     fireEvent.change(within(form).getByLabelText('Телефон (основний)'), {
       target: { value: '12-34' },
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Зберегти' }))
+    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
 
     expect(await within(form).findByText('Не схоже на номер телефону.')).toBeTruthy()
     expect(within(form).getByLabelText('Телефон (основний)').getAttribute('aria-invalid')).toBe(
@@ -140,22 +167,22 @@ describe('карточка контакта: телефоны', () => {
   it('второй телефон можно сделать основным: он уходит первым', async () => {
     const api = fakeContactsApi({ contacts: [sampleContact({ phones: ['+380671234567'] })] })
     await renderCard({ api })
-    const form = await openEdit()
+    const form = await editField('Телефон')
     fireEvent.click(within(form).getByRole('button', { name: '+ Телефон' }))
     fireEvent.change(within(form).getByLabelText('Телефон'), { target: { value: '0501112233' } })
     fireEvent.click(within(form).getByRole('button', { name: 'Зробити основним' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Зберегти' }))
+    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
 
     await waitFor(() => expect(api.contacts[0]?.phones).toEqual(['+380501112233', '+380671234567']))
   })
 })
 
 describe('карточка контакта: организация', () => {
-  it('не больше одной: прежнюю убрать, новую создать из формы; ссылка ведёт в её карточку', async () => {
+  it('не больше одной: прежнюю убрать, новую создать на месте; ссылка ведёт в её карточку', async () => {
     const { api } = await renderCard()
     const details = screen.getByRole('complementary', { name: 'Дані контакту' })
     expect(await within(details).findByRole('link', { name: 'ТОВ Вигадана' })).toBeTruthy()
-    const form = await openEdit()
+    const form = await editField('Організація')
     expect(await within(form).findByText('ТОВ Вигадана')).toBeTruthy()
     expect(within(form).queryByRole('combobox', { name: 'Знайти організацію' })).toBeNull()
     fireEvent.click(within(form).getByRole('button', { name: 'Прибрати організацію' }))
@@ -166,7 +193,7 @@ describe('карточка контакта: организация', () => {
       await within(form).findByRole('option', { name: 'Створити організацію «Нова Фірма»' }),
     )
     expect(await within(form).findByText('Нова Фірма')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Зберегти' }))
+    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
 
     const created = api.organizations.find((org) => org.name === 'Нова Фірма')
     await waitFor(() => expect(api.contacts[0]?.organizationId).toBe(created?.id))
@@ -180,11 +207,11 @@ describe('карточка контакта: совпадения', () => {
     const api = fakeContactsApi()
     api.foreignPhones['+380679990011'] = 'Олена Коваль'
     await renderCard({ api })
-    const form = await openEdit()
+    const form = await editField('Телефон')
     fireEvent.change(within(form).getByLabelText('Телефон (основний)'), {
       target: { value: '+380 67 999 00 11' },
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Зберегти' }))
+    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
 
     const alert = await within(form).findByText(/Клієнт уже в роботі у Олена Коваль/)
     expect(alert.textContent).toBe('Клієнт уже в роботі у Олена Коваль.')
@@ -196,11 +223,11 @@ describe('карточка контакта: совпадения', () => {
     const api = fakeContactsApi()
     api.foreignPhones['+380679990011'] = null
     await renderCard({ api })
-    const form = await openEdit()
+    const form = await editField('Телефон')
     fireEvent.change(within(form).getByLabelText('Телефон (основний)'), {
       target: { value: '0679990011' },
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Зберегти' }))
+    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
     expect(await within(form).findByText('Клієнт уже в роботі в іншого менеджера.')).toBeTruthy()
   })
 
@@ -212,11 +239,11 @@ describe('карточка контакта: совпадения', () => {
       ],
     })
     await renderCard({ api })
-    const form = await openEdit()
+    const form = await editField('Телефон')
     fireEvent.change(within(form).getByLabelText('Телефон (основний)'), {
       target: { value: '(067) 123-45-67' },
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Зберегти' }))
+    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
 
     const link = await within(form).findByRole('link', { name: 'Відкрити існуючий' })
     expect(link.getAttribute('href')).toBe(`/p/alpi/contacts/${OTHER_CONTACT_ID}`)
@@ -333,7 +360,16 @@ describe('карточка контакта: доступ', () => {
     api.me.permissions.actions.contacts = ['view', 'create', 'edit']
     await renderCard({ api })
     expect(screen.queryByRole('button', { name: 'Видалити' })).toBeNull()
-    expect(screen.getByRole('button', { name: 'Змінити' })).toBeTruthy()
+    expect(await screen.findByRole('button', { name: "Змінити «Ім'я»" })).toBeTruthy()
+  })
+
+  it('без права «змінювати» поля видны без карандашей (тикет crm-pipedrive-look/30)', async () => {
+    const api = fakeContactsApi()
+    api.me.permissions.actions.contacts = ['view']
+    await renderCard({ api })
+    const details = screen.getByRole('complementary', { name: 'Дані контакту' })
+    expect(await within(details).findByRole('link', { name: 'iryna@example.test' })).toBeTruthy()
+    expect(within(details).queryAllByRole('button', { name: /^Змінити/ })).toEqual([])
   })
 })
 

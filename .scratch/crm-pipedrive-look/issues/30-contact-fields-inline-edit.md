@@ -1,7 +1,8 @@
 # Страница контакта: поля правятся на месте, как в сделке
 
 Type: task
-Status: open
+Status: claimed 2026-12-05T13:07Z
+Branch: crm-pipedrive-look/30
 Blocked by: —
 Source: решение владельца 2026-12-04 (пункт 1 — «работает как в Pipedrive»); .scratch/crm-pipedrive-look/spec.md («Карточка сделки», «Списки»); docs/research/pipedrive-parity.md (строка 11.9); экран Pipedrive — docs/research/pipedrive-screens.md (§4.3 «Страница контакта»: карандаш при наведении)
 
