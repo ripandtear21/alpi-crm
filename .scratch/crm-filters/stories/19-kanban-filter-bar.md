@@ -174,3 +174,26 @@ Code: `apps/web/src/routes/deals/kanban-page.tsx:1195-1221` · key lines: 1197, 
 3. Зачем экран пишет в адрес undefined, а не просто опускает параметр?
    - Ответ: маршрут подмешивает прежние параметры выбора; опущенный `filter_id` остался бы в адресе, undefined его снимает.
    - Строки: `apps/web/src/routes/deals/kanban-page.tsx:151`, `apps/web/src/routes/deals/kanban-page.tsx:159`
+
+## 10. Что нашёл review и что осталось
+
+> VERIFIED; debt: у пункта 6 «Done when» («pnpm verify зелёный») нет строки evidence — закрывается строкой ci-check на зелёный CI при закрытии тикета
+> Noted: [low] apps/web/src/routes/deals/list/lists.test.tsx:809-812 правлен вне «Where in code» (отмечено в «Результат»); [low] kanban-page.tsx 1344 строки (порог gate 1000); [low] apps/web/src/routes/deals/list/uah-total.tsx:45 — та же скрытая подпись с position: absolute без позиционированного предка (прокрутку не создаёт)
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 119234 + 49373 = 168607
+> - could not verify: полные pnpm test и pnpm verify (правило проекта) — за CI.
+
+Code: `apps/web/src/routes/deals/list/lists.test.tsx:809-812` · key lines: 809
+
+```tsx
+    // Канбан — с тем же меню «Фільтр», что у списка (тикет crm-filters/19).
+    fireEvent.click(await screen.findByRole('button', { name: /^Фільтр: / }))
+    const popup = await screen.findByRole('dialog', { name: 'Фільтр' })
+    fireEvent.click(within(popup).getByRole('button', { name: '+ Новий фільтр' }))
+```
+
+Code: `apps/web/src/routes/deals/list/uah-total.tsx:45-45` · key lines: 45
+
+```tsx
+    <span className="uah-total" title={hint}>
+```

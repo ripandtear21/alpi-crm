@@ -1,7 +1,8 @@
 # «Зберегти вибрані стовпці з фільтром» и «Попередній перегляд» в редакторе фильтра
 
 Type: task
-Status: claimed 2026-12-04T23:24Z
+Status: done 2026-12-05T01:24Z
+PR: #185
 Branch: crm-filters/23
 Blocked by: 04, 07, 08, 18, 22
 Source: ответ владельца 2026-12-03 на «Решено без владельца — подтвердить» (в редакторе фильтра Pipedrive — галочка «Сохранить выбранные столбцы с фильтром» и «Предварительный просмотр» — «тоже сделать»; spec.md, ответ 12); .scratch/crm-filters/spec.md («Модель данных» — `saved_filter.columns`, «Меню «Фільтр»», «API»); после 08, 18 и 22 — они правят `list-view.tsx`, экран «Задачі», `filter-menu/**` и `filter-editor.tsx`
@@ -31,18 +32,31 @@ Source: ответ владельца 2026-12-03 на «Решено без вл
 
 - [ ] Тест API: `POST` с `columns` сохраняет и `GET` отдаёт их в том же порядке; `PATCH` с `null` снимает; неизвестный ключ и столбец контактов у фильтра сделок — `400` с `path`; 51 столбец — `400`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/saved-filters/columns.test.ts` exit 0 · mac - · 7a9c76ff818f14b97e72c24132e66524f004cc5f
+  - evidence: review pass · PR #185 · - - · ad4f9cd340f49e8f77cc771736a2cf72201d4fa9
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47453574656 · ci - · ad4f9cd340f49e8f77cc771736a2cf72201d4fa9
 - [ ] Тест редактора: галочка сохраняет текущие столбцы; без галочки `columns` не отправляется; «Попередній перегляд» показывает первые записи и число по условиям, не сохраняя фильтр и не меняя список.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/filter-editor.test.tsx` exit 0 · mac - · 7a9c76ff818f14b97e72c24132e66524f004cc5f
+  - evidence: review pass · PR #185 · - - · ad4f9cd340f49e8f77cc771736a2cf72201d4fa9
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47453574656 · ci - · ad4f9cd340f49e8f77cc771736a2cf72201d4fa9
 - [ ] Тест списка сделок: выбрать фильтр со столбцами — столбцы фильтра на месте; сменить столбцы, выбрать другой фильтр без столбцов — столбцы не меняются; столбец удалённого пользовательского поля пропущен. То же — на экране «Задачі».
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/filter-columns.test.tsx` exit 0; `pnpm vitest run apps/web/src/routes/tasks/tasks-page.test.tsx` exit 0 · mac - · 7a9c76ff818f14b97e72c24132e66524f004cc5f
+  - evidence: review pass · PR #185 · - - · ad4f9cd340f49e8f77cc771736a2cf72201d4fa9
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47453574656 · ci - · ad4f9cd340f49e8f77cc771736a2cf72201d4fa9
 - [ ] Тест красный на мутанте: если выбор фильтра перестаёт ставить его столбцы, тест списка падает (проверено один раз, результат в «Результат»).
   - evidence: test-run pass · мутант list-view.tsx (выбор фильтра не ставит столбцы): `pnpm vitest run apps/web/src/routes/deals/list/filter-columns.test.tsx` exit 1, 2 теста красные · mac - · 7a9c76ff818f14b97e72c24132e66524f004cc5f
+  - evidence: review pass · PR #185 · - - · ad4f9cd340f49e8f77cc771736a2cf72201d4fa9
 - [ ] Миграция применяется на чистую базу и на базу с фильтрами и откатывается.
   - evidence: test-run pass · `pnpm vitest run packages/db/src/saved-filter-columns.test.ts` exit 0; `pnpm vitest run packages/db/src/project-isolation.test.ts` exit 0 · mac - · 7a9c76ff818f14b97e72c24132e66524f004cc5f
+  - evidence: review pass · PR #185 · - - · ad4f9cd340f49e8f77cc771736a2cf72201d4fa9
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47453574656 · ci - · ad4f9cd340f49e8f77cc771736a2cf72201d4fa9
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · 7a9c76ff818f14b97e72c24132e66524f004cc5f
+  - evidence: review pass · PR #185 · - - · ad4f9cd340f49e8f77cc771736a2cf72201d4fa9
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47453574656 · ci - · ad4f9cd340f49e8f77cc771736a2cf72201d4fa9
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47453574656 · ci - · ad4f9cd340f49e8f77cc771736a2cf72201d4fa9
 - [ ] Задание CI зелёное на ветке (ссылка на запуск).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47453574656 · ci - · ad4f9cd340f49e8f77cc771736a2cf72201d4fa9
 - [ ] (manual) Владелец сверил галочку и «Попередній перегляд» с редактором нашего Pipedrive (отметка с датой в этом тикете).
 
 ## Результат

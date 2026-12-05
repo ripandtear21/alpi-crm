@@ -196,3 +196,13 @@ Code: `apps/web/src/routes/deals/list/list-view.tsx:364-379` · key lines: 366, 
 3. Что происходит со столбцами, если снять галочку при изменении фильтра без столбцов?
    - Ответ: ничего: `columns` не отправляется, потому что у сохранённого фильтра `columns` пусто. `null` уходит только у фильтра, у которого столбцы были.
    - Строки: `apps/web/src/routes/deals/list/filter-editor.tsx:274-276`
+
+## 11. Что нашёл review и что осталось
+
+> VERIFIED
+> Noted: [low] filter-columns.test.tsx идут близко к таймауту Vitest 5 с — под нагрузкой возможен ложно-красный прогон.
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 90377
+> - could not verify: галочка в окне «Зберегти» экрана «Задачі» на скриншоте (за краем панели; покрыта tasks-page.test.tsx).
+> - could not verify: галочка уже стоит у сохранённого фильтра со столбцами — только по filter-editor.test.tsx.
+> - could not verify: пункт (manual), сверка с Pipedrive — за владельцем.
