@@ -232,6 +232,16 @@ function useSummary() {
       case 'task_type.reordered':
       case 'deal_label.reordered':
         return t('summary.reordered')
+      // Тикет crm-pipedrive-look/02: закрепление заметки — чья заметка (запись и её id).
+      case 'note.pinned':
+      case 'note.unpinned': {
+        const id = text(entry.details.recordId)
+        if (entry.details.recordType === 'contact') return t('summary.noteOfContact', { id })
+        if (entry.details.recordType === 'organization') {
+          return t('summary.noteOfOrganization', { id })
+        }
+        return t('summary.noteOfDeal', { id })
+      }
       case 'stage.reordered':
         return `${text(entry.details.pipeline)}: ${t('summary.reordered')}`
       case 'lost_reason.reordered':

@@ -78,6 +78,10 @@
       "reordered": "Изменён порядок меток сделок",
       "deleted": "Удалена метка сделки"
     },
+    "note": {
+      "pinned": "Закреплена заметка",
+      "unpinned": "Откреплена заметка"
+    },
     "project": {
       "preset_applied": "Применена стартовая настройка"
     },
@@ -166,6 +170,9 @@
     "iconChanged": "значок {{before}} → {{after}}",
     "colorChanged": "цвет {{before}} → {{after}}",
     "labelDeleted": "{{name}}, снята со сделок: {{count}}",
+    "noteOfDeal": "заметка сделки {{id}}",
+    "noteOfContact": "заметка контакта {{id}}",
+    "noteOfOrganization": "заметка организации {{id}}",
     "upsellOn": "отмечена как воронка допродаж",
     "upsellOff": "снята отметка воронки допродаж",
     "archived": "в архиве",

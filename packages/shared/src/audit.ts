@@ -52,6 +52,10 @@ export const PROJECT_AUDIT_ACTIONS = [
   'deal_label.reordered',
   /** Удаление настоящее, не в архив: метка снята со всех сделок (details.dealCount). */
   'deal_label.deleted',
+  // Тикет crm-pipedrive-look/02: закреплённые заметки (entity — note; details — запись заметки:
+  // recordType — deal, contact или organization, recordId). Кто закрепил, хранит только журнал.
+  'note.pinned',
+  'note.unpinned',
   /** Стартовая настройка проекта (`pnpm project-preset`): от имени системы. */
   'project.preset_applied',
   // Тикет crm-deals/03: окончательное удаление из корзины (в подробностях — ничего, только id).
