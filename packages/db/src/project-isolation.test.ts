@@ -75,6 +75,7 @@ const migrationNames = [
   '0051_note_pinned',
   '0053_record_owner',
   '0054_deal_lost_field_codes',
+  '0055_note_html',
 ]
 
 /**
@@ -431,7 +432,7 @@ describe('схема и изоляция проектов', () => {
           removed.push((await note({ author_api_key_id: apiKeyId })).id)
         }
 
-        // Откат до 0021: сначала 0054–0024 (коды полей проигрыша, владелец записи, закреплённые заметки, метки сделок, «Усі» в «Обране», поля проигрыша, личные настройки, столбцы фильтров,
+        // Откат до 0021: сначала 0055–0024 (заметки с форматированием, коды полей проигрыша, владелец записи, закреплённые заметки, метки сделок, «Усі» в «Обране», поля проигрыша, личные настройки, столбцы фильтров,
         // настройки вида, стартовые фильтры, история этапов, встроенные фильтры, индекс задач сделки,
         // «Час оновлення», модель фильтров,
         // уведомления, стартовые типы и задачи, курсы НБУ,
@@ -440,6 +441,7 @@ describe('схема и изоляция проектов', () => {
         const down = await createMigrator(scratch).migrateTo('0021_webhook_events')
         expect(down.error).toBeUndefined()
         expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
+          ['0055_note_html', 'Down', 'Success'],
           ['0054_deal_lost_field_codes', 'Down', 'Success'],
           ['0053_record_owner', 'Down', 'Success'],
           ['0051_note_pinned', 'Down', 'Success'],
@@ -518,6 +520,7 @@ describe('схема и изоляция проектов', () => {
           ['0051_note_pinned', 'Success'],
           ['0053_record_owner', 'Success'],
           ['0054_deal_lost_field_codes', 'Success'],
+          ['0055_note_html', 'Success'],
         ])
       } finally {
         await scratch.destroy()
