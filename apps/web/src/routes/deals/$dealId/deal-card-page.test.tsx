@@ -1637,9 +1637,12 @@ describe('карточка сделки: дни на этапах', () => {
       const background = (node: Element) => getComputedStyle(node).backgroundColor
       expect(background(done)).toBe(background(current))
       expect(background(current)).not.toBe('')
-      expect(['', 'transparent', 'rgba(0, 0, 0, 0)']).toContain(background(future))
-      const root = getComputedStyle(document.documentElement)
-      expect(getComputedStyle(future).color).toBe(root.getPropertyValue('--ink-3').trim())
+      expect(['transparent', 'rgba(0, 0, 0, 0)']).toContain(background(future))
+      // Цвет токена непустой — иначе сравнение ниже прошло бы впустую.
+      const ink3 = getComputedStyle(document.documentElement).getPropertyValue('--ink-3').trim()
+      expect(ink3).toMatch(/^#[0-9a-f]{6}$/i)
+      expect(getComputedStyle(future).color).toBe(ink3)
+      expect(getComputedStyle(current).color).not.toBe(ink3)
     } finally {
       style.remove()
     }

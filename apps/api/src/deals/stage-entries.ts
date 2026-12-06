@@ -1,8 +1,8 @@
 import { OpenAPIHono, z } from '@hono/zod-openapi'
-import { type Ctx, fail, type Outcome, typed } from '../contacts/http.ts'
+import { type Ctx, fail, type Outcome, ok, typed } from '../contacts/http.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { IdSchema, jsonContent, keyRoute, pathParams, validationHook } from '../openapi/openapi.ts'
-import type { EntityErrorCode } from '../timeline/entity.ts'
+import { type EntityErrorCode, entityFor } from '../timeline/entity.ts'
 
 // Дни сделки на этапах (тикет crm-pipedrive-look/34): `GET /v1/deals/:id/stage-entries` для
 // полосы этапов карточки сделки (apps/web, deal-header.tsx, «N дн. · Этап») и ключа API.
@@ -43,15 +43,58 @@ export interface StageEntry {
  * следующего по времени входа, последний — до `end`. Миллисекунды по id этапа; отрицательный
  * отрезок (вход позже `end`) — ноль.
  */
-export function timeByStage(_entries: readonly StageEntry[], _end: Date): Map<string, number> {
-  throw new Error('not implemented')
+export function timeByStage(entries: readonly StageEntry[], end: Date): Map<string, number> {
+  const sorted = [...entries].sort((a, b) => a.enteredAt.getTime() - b.enteredAt.getTime())
+  const time = new Map<string, number>()
+  sorted.forEach((entry, index) => {
+    const until = sorted[index + 1]?.enteredAt ?? end
+    const length = Math.max(0, until.getTime() - entry.enteredAt.getTime())
+    time.set(entry.stageId, (time.get(entry.stageId) ?? 0) + length)
+  })
+  return time
 }
+
+const DAY_MS = 86_400_000
 
 type Result<T> = Outcome<T, EntityErrorCode>
 
 /** Дни сделки `id` на этапах её текущей воронки; проверки — как у чтения сделки. */
-async function stageDays(_c: Ctx, _id: string): Promise<Result<StageDays[]>> {
-  throw new Error('not implemented')
+async function stageDays(c: Ctx, id: string): Promise<Result<StageDays[]>> {
+  const entity = await entityFor(c, 'deal', id, 'read')
+  if (!entity.ok) return entity
+  const db = c.get('db')
+  const deal = await db
+    .selectFrom('deal')
+    .select(['pipeline_id', 'status', 'won_at', 'lost_at'])
+    .where('id', '=', entity.value.id)
+    .executeTakeFirstOrThrow()
+  const entries = await db
+    .selectFrom('deal_stage_entry')
+    .select(['stage_id', 'entered_at'])
+    .where('deal_id', '=', entity.value.id)
+    .execute()
+  const stages = await db
+    .selectFrom('stage')
+    .select('id')
+    .where('pipeline_id', '=', deal.pipeline_id)
+    .where('deleted_at', 'is', null)
+    .orderBy('position')
+    .orderBy('id')
+    .execute()
+  // Конец последнего отрезка: у закрытой сделки — выигрыш или проигрыш, у открытой — сейчас.
+  const closedAt =
+    deal.status === 'won' ? deal.won_at : deal.status === 'lost' ? deal.lost_at : null
+  const end = closedAt === null ? new Date() : new Date(closedAt)
+  const time = timeByStage(
+    entries.map((row) => ({ stageId: row.stage_id, enteredAt: new Date(row.entered_at) })),
+    end,
+  )
+  return ok(
+    stages.flatMap((stage) => {
+      const ms = time.get(stage.id)
+      return ms === undefined ? [] : [{ stageId: stage.id, days: Math.floor(ms / DAY_MS) }]
+    }),
+  )
 }
 
 const EXAMPLE = [

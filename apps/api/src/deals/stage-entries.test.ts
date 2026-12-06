@@ -233,6 +233,30 @@ describe('GET /v1/deals/:id/stage-entries', () => {
     ])
   })
 
+  it('у проигранной сделки последний отрезок кончается проигрышем, а не сейчас', async () => {
+    const dealId = await createDeal({ stageId: pipeline.met })
+    await json(
+      await admin.api('POST', `/v1/deals/${dealId}/lose`, {
+        project: projectA,
+        body: { lostReasonText: 'Дорого' },
+      }),
+    )
+    await rewriteHistory(dealId, [
+      { stageId: pipeline.fresh, daysAgo: 10 + HOUR / DAY },
+      { stageId: pipeline.met, daysAgo: 8 + HOUR / DAY },
+    ])
+    await h.owner
+      .updateTable('deal')
+      .set({ lost_at: new Date(Date.now() - 6 * DAY) })
+      .where('id', '=', dealId)
+      .execute()
+
+    expect(await json<StageDays[]>(await get(admin, dealId))).toEqual([
+      { stageId: pipeline.fresh, days: 2 },
+      { stageId: pipeline.met, days: 2 },
+    ])
+  })
+
   it('сделка без истории — пустой список', async () => {
     const dealId = await createDeal()
     await rewriteHistory(dealId, [])
