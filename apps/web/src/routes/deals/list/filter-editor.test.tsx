@@ -15,7 +15,7 @@ import {
   type SavedFilterResponse,
   type SavedFilterVisibility,
 } from '@alpi/shared'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
 import { describe, expect, it, vi } from 'vitest'
 import { fakeFilter } from '../../../components/filter-menu/fake-filter-menu-api.ts'
@@ -973,6 +973,20 @@ describe('редактор условий: столбцы фильтра и «П
     // Условие изменилось — старый перегляд уходит.
     select(row, 'Значення', 'lost')
     expect(within(panel()).queryByRole('region', { name: 'Попередній перегляд' })).toBeNull()
+  })
+
+  it('«Попередній перегляд» — ссылка слева в подвале панели, кнопки сохранения — за ней (тикет crm-pipedrive-look/49)', () => {
+    const preview = vi.fn<(filter: FilterGroup) => Promise<FilterPreview>>()
+    for (const onSave of [vi.fn(async () => {}), undefined]) {
+      renderEditor({ preview, ...(onSave ? { onSave } : {}) })
+      const foot = panel().querySelector('.ui-dialog__foot')
+      const link = within(panel()).getByRole('button', { name: 'Попередній перегляд' })
+      expect(foot?.firstElementChild).toBe(link)
+      expect(link.classList.contains('ui-button--quiet')).toBe(true)
+      expect(link.classList.contains('ui-dialog__foot-start')).toBe(true)
+      expect(panel().querySelector('.ui-dialog__body')?.contains(link)).toBe(false)
+      cleanup()
+    }
   })
 
   it('«Попередній перегляд»: отказ сервера — текст под кнопкой; незаполненное условие — без запроса', async () => {

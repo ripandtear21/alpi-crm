@@ -1908,7 +1908,9 @@ describe('карточка сделки: подсказки задач (тике
     const form = await screen.findByRole('form', { name: 'Нова задача' })
     const type = await within(form).findByRole('button', { name: 'Задача' })
     expect(type.getAttribute('aria-pressed')).toBe('true')
-    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
+    // «Зберегти» — в подвале окна, вне <form> (тикет crm-pipedrive-look/49).
+    const dialog = form.closest('dialog') as HTMLElement
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
     await waitFor(() => expect(tasks.calls.create).toHaveLength(1))
     expect(tasks.calls.create[0]).toMatchObject({
       typeId: TASK_TYPE_ID,

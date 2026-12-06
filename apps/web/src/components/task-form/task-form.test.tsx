@@ -200,6 +200,14 @@ describe('Форма задачи: подстановка и типы', () => {
     expect(await within(organization).findByText('ТОВ Тестова школа')).toBeTruthy()
   })
 
+  it('вне окна (вкладка ленты) «Зберегти» — маленькая, в самой форме', async () => {
+    renderForm(fakeTasksApi())
+    const fields = await form()
+    const saveButton = within(fields).getByRole('button', { name: 'Зберегти' })
+    expect(saveButton.closest('.task-form__actions')).not.toBeNull()
+    expect(saveButton.classList.contains('ui-button--sm')).toBe(true)
+  })
+
   it('архивного типа нет среди кнопок; порядок — из настроек', async () => {
     const api = fakeTasksApi()
     renderForm(api)
@@ -370,6 +378,29 @@ describe('Окно задачи', () => {
     expect(api.calls.update[0]).toEqual({ taskId: task.id, change: { subject: 'Передзвонити' } })
     expect(api.calls.create).toHaveLength(0)
     await waitFor(() => expect(closed).toHaveLength(1))
+  })
+
+  it('«Скасувати» и «Зберегти» — в подвале окна, вне прокручиваемого тела (тикет crm-pipedrive-look/49)', async () => {
+    const api = fakeTasksApi()
+    const task = fakeTask({ subject: 'Дзвінок клієнту' })
+    api.tasks.push(task)
+    const { closed } = renderDialog(api, task.id)
+    await screen.findByDisplayValue('Дзвінок клієнту')
+
+    const dialog = screen.getByRole('dialog', { name: 'Змінити задачу' })
+    const foot = dialog.querySelector('.ui-dialog__foot')
+    const buttons = [...(foot?.querySelectorAll('button') ?? [])]
+    expect(buttons.map((button) => button.textContent)).toEqual(['Скасувати', 'Зберегти'])
+    const [cancel, saveButton] = buttons
+    expect(saveButton?.className).toBe('ui-button ui-button--primary')
+    expect(cancel?.className).toBe('ui-button ui-button--secondary')
+    expect(dialog.querySelector('.ui-dialog__body .task-form__actions')).toBeNull()
+    // Кнопка вне <form> отправляет форму атрибутом form.
+    expect(saveButton?.getAttribute('form')).toBe(
+      screen.getByRole('form', { name: 'Змінити задачу' }).id,
+    )
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Скасувати' }))
+    expect(closed).toHaveLength(1)
   })
 
   it('снятая галочка «виконано» открывает задачу снова', async () => {

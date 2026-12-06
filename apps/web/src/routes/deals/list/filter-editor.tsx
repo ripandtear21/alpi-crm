@@ -333,8 +333,21 @@ export function FilterEditor({
   )
 
   const canSave = Boolean(onSave) && !readOnly
+  // «Попередній перегляд» — ссылка слева в подвале, а не ещё одна кнопка ряда (тикет
+  // crm-pipedrive-look/49); результат — в теле панели.
+  const previewLink = preview && (
+    <Button
+      variant="quiet"
+      className="ui-dialog__foot-start"
+      disabled={shown.kind === 'loading'}
+      onClick={() => void showPreview()}
+    >
+      {t('editor.preview')}
+    </Button>
+  )
   const footer = onSave ? (
     <>
+      {previewLink}
       {saved && onDelete && saved.canEdit && (
         <Button variant="quiet" onClick={() => setStep({ kind: 'delete' })}>
           {t('editor.delete')}
@@ -358,6 +371,7 @@ export function FilterEditor({
     </>
   ) : (
     <>
+      {previewLink}
       <Button
         variant="quiet"
         onClick={() => {
@@ -458,17 +472,6 @@ export function FilterEditor({
               }
             >
               {t('editor.addGroup')}
-            </Button>
-          </div>
-        )}
-        {preview && (
-          <div className="filter-editor__actions">
-            <Button
-              size="sm"
-              disabled={shown.kind === 'loading'}
-              onClick={() => void showPreview()}
-            >
-              {t('editor.preview')}
             </Button>
           </div>
         )}

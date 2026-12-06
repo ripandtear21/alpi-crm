@@ -110,7 +110,7 @@ export function LostDialog({
             {t('lost.cancel')}
           </Button>
           <Button
-            variant="danger"
+            variant="danger-solid"
             type="submit"
             form={formId}
             disabled={choice === null}

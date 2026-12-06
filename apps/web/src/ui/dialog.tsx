@@ -1,4 +1,15 @@
-import { type MouseEvent, type ReactNode, useCallback, useEffect, useId, useRef } from 'react'
+import {
+  createContext,
+  type MouseEvent,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from 'react'
+import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { Button } from './button.tsx'
 import { cx } from './cx.ts'
@@ -25,6 +36,30 @@ export function Dialog(props: DialogProps) {
 /** Боковая панель: тот же диалог, прижатый к правому краю на всю высоту. */
 export function SidePanel(props: DialogProps) {
   return <DialogFrame {...props} side />
+}
+
+/**
+ * Подвал открытого окна для DialogActions: undefined — вне окна, null — окно есть, но подвал
+ * ещё не на странице (первая отрисовка).
+ */
+const FooterSlot = createContext<HTMLElement | null | undefined>(undefined)
+
+/**
+ * Кнопки формы, которая живёт в теле окна (тикет crm-pipedrive-look/49): внутри Dialog или
+ * SidePanel они переезжают в подвал — он всегда виден, тело прокручивается под ним; вне окна
+ * (та же форма во вкладке ленты) остаются на месте в обёртке className. Подвал лежит вне <form>:
+ * кнопке отправки нужен атрибут form={id формы}. Аргумент inFooter — где кнопки окажутся.
+ */
+export function DialogActions({
+  className,
+  children,
+}: {
+  className?: string
+  children: (inFooter: boolean) => ReactNode
+}) {
+  const foot = useContext(FooterSlot)
+  if (foot === undefined) return <div className={className}>{children(false)}</div>
+  return foot ? createPortal(children(true), foot) : null
 }
 
 /**
@@ -62,6 +97,7 @@ function DialogFrame({
   const pressedOnBackdrop = useRef(false)
   const addToastLayer = useToastLayer()
   const releaseToasts = useRef<(() => void) | undefined>(undefined)
+  const [foot, setFoot] = useState<HTMLDivElement | null>(null)
 
   // Закрывая диалог, React убирает <dialog> со страницы раньше, чем запускает очистку useEffect,
   // и область уведомлений ушла бы вместе с ним. Очистка ref-колбэка идёт до удаления узла —
@@ -164,6 +200,7 @@ function DialogFrame({
         <Button
           variant="quiet"
           icon
+          className="ui-dialog__close"
           aria-label={t('ui.close')}
           title={t('ui.close')}
           onClick={onClose}
@@ -171,8 +208,13 @@ function DialogFrame({
           <span aria-hidden="true">✕</span>
         </Button>
       </div>
-      <div className="ui-dialog__body">{children}</div>
-      {footer && <div className="ui-dialog__foot">{footer}</div>}
+      <div className="ui-dialog__body">
+        <FooterSlot value={foot}>{children}</FooterSlot>
+      </div>
+      {/* Подвал всегда на странице: в него переносят кнопки DialogActions. Пустой скрыт (:empty). */}
+      <div ref={setFoot} className="ui-dialog__foot">
+        {footer}
+      </div>
     </dialog>
   )
 }

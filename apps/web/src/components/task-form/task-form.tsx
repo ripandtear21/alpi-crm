@@ -5,7 +5,7 @@ import {
   TASK_RESULTS,
 } from '@alpi/shared'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { type FormEvent, useState } from 'react'
+import { type FormEvent, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useFormat } from '../../format/format-provider.tsx'
 // Значок типа живёт на экране «Типи задач» (тикет crm-tasks/02) и задуман общим для формы и
@@ -14,6 +14,7 @@ import { TaskTypeIcon } from '../../routes/settings/task-types-page.tsx'
 import { Button } from '../../ui/button.tsx'
 import { Checkbox } from '../../ui/checkbox.tsx'
 import { cx } from '../../ui/cx.ts'
+import { DialogActions } from '../../ui/dialog.tsx'
 import { Progress } from '../../ui/feedback.tsx'
 import { Field, Input, Select, Textarea } from '../../ui/field.tsx'
 import { projectQueryKey } from '../project-switcher/current-project.tsx'
@@ -136,6 +137,7 @@ function TaskFormBody({
   const queryClient = useQueryClient()
   const complete = useCompleteTask(projectId)
   const errorText = useTaskErrorText()
+  const formId = useId()
   // Архивный тип не предлагается; у старой задачи её тип остаётся кнопкой.
   const offered = types.filter((type) => type.archivedAt === null || type.id === task?.typeId)
   const [draft, setDraft] = useState<TaskDraft>(() =>
@@ -231,7 +233,13 @@ function TaskFormBody({
 
   return (
     <div className="task-form">
-      <form className="task-form__fields" aria-label={title} onSubmit={submit} noValidate>
+      <form
+        id={formId}
+        className="task-form__fields"
+        aria-label={title}
+        onSubmit={submit}
+        noValidate
+      >
         <Field label={t('form.subject')}>
           <Input
             value={draft.subject}
@@ -422,16 +430,32 @@ function TaskFormBody({
             {error}
           </p>
         )}
-        <div className="task-form__actions">
-          <Button type="submit" variant="primary" size="sm" busy={save.isPending}>
-            {t('form.save')}
-          </Button>
-          {onCancel && (
-            <Button size="sm" variant="quiet" onClick={onCancel}>
-              {cancelLabel ?? t('form.cancel')}
-            </Button>
+        {/* В окне задачи кнопки уходят в подвал окна (всегда виден): «Скасувати» — вторичная
+            слева, «Зберегти» — основная, обе обычной высоты; во вкладке ленты — маленькие здесь. */}
+        <DialogActions className="task-form__actions">
+          {(inFooter) => (
+            <>
+              {onCancel && (
+                <Button
+                  size={inFooter ? 'md' : 'sm'}
+                  variant={inFooter ? 'secondary' : 'quiet'}
+                  onClick={onCancel}
+                >
+                  {cancelLabel ?? t('form.cancel')}
+                </Button>
+              )}
+              <Button
+                type="submit"
+                form={formId}
+                variant="primary"
+                size={inFooter ? 'md' : 'sm'}
+                busy={save.isPending}
+              >
+                {t('form.save')}
+              </Button>
+            </>
           )}
-        </div>
+        </DialogActions>
       </form>
       <OwnerDay
         projectId={projectId}
