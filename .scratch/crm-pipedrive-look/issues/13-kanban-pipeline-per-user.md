@@ -32,3 +32,9 @@ Source: решение владельца 2026-12-04 по вопросу 7 spec.
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
 ## Результат
+
+- Миграция `0056_view_setting_kanban_view`: `view_setting.deal_kanban_pipeline_id` (ключ на воронку своего проекта, удаление воронки обнуляет только этот столбец) и `deal_kanban_selection` (jsonb-объект параметров адреса канбана).
+- API `/v1/view-settings`: запись стала частичной — меняются только пришедшие `dealKanbanSort`, `kanbanPipelineId`, `kanbanSelection`. Тело без единой настройки — 400 `INVALID_VIEW_SETTING` с путём `''` (раньше — `dealKanbanSort`). Архивная воронка читается как `null`; на запись — только действующая воронка проекта.
+- Клиент настроек вида — новый `apps/web/src/routes/deals/view-settings-api.ts` с контекстом (`useViewSettingsApi`), а не `deals-api.ts`: тот файл правит тикет 22 этой волны (принято ранней проверкой 2026-12-06). Канбан ждёт ответа сервера о настройках до первых запросов колонок; без ответа — память браузера.
+- Тестовая сеть `apps/web/src/test/setup.ts` отвечает на `/api/v1/view-settings` настройками без выбора: без этого канбан в тестах без провайдера (`router.test.tsx`, `deal-panel.test.tsx`, `lists.test.tsx`, `deal-card-page.test.tsx`) ждал бы ответа вечно. Файл вне трассы — решение исполнителя, вынесено в отчёт.
+- Долг на удаление после слияния тикета 22: `DealsApi.viewSettings`, `DealsApi.saveViewSettings` и тип `ViewSettings` в `apps/web/src/routes/deals/deals-api.ts` и их подстановки в `fake-deals-api.ts` (`settings`, `failSettings`, `viewSettings`, `saveViewSettings`) больше никем не вызываются.

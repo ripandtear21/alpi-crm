@@ -181,11 +181,17 @@ describe('настройки вида по сессии', () => {
       })
       // Выбор «Усі угоди» без условий — пустой объект; null снимает значение.
       await json(await save(rep, { kanbanSelection: {} }))
-      expect((await settings(rep)).kanbanSelection).toEqual({})
+      // Сортировка при сохранённой воронке воронку не снимает.
+      await json(await save(rep, { dealKanbanSort: { column: 'amount', direction: 'desc' } }))
+      expect(await settings(rep)).toEqual({
+        dealKanbanSort: { column: 'amount', direction: 'desc' },
+        kanbanPipelineId: upsell,
+        kanbanSelection: {},
+      })
       await json(await save(rep, { kanbanPipelineId: null, kanbanSelection: null }))
       expect(await settings(rep)).toEqual({
         ...DEFAULTS,
-        dealKanbanSort: { column: 'title', direction: 'asc' },
+        dealKanbanSort: { column: 'amount', direction: 'desc' },
       })
     })
 
