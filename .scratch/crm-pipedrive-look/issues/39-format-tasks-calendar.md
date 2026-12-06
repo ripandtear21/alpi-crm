@@ -23,6 +23,7 @@ Source: решение владельца 2026-12-04 (пункт 3); отзыв 
 - [ ] Тесты экрана задач, календаря (день, неделя, месяц), окна задачи и метки следующей задачи проходят; с настройкой `us` и `12h` календарь показывает «Thu», «December 2026», «3:13 PM».
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/tasks/calendar/tasks-calendar-page.test.tsx` exit 0 (13 tests, us/12h: Thu, December 2026, 3:13 PM); `pnpm vitest run apps/web/src/routes/tasks/tasks-page.test.tsx` exit 0 (39); `pnpm vitest run apps/web/src/components/task-form/task-form.test.tsx` exit 0 (18); next-task-badge, day-column, task-move, block-layout exit 0 · mac - · 1fa7195c2485ebb9411f899397b54be7c330b72b
 - [ ] Скриншоты списка задач и календаря (неделя) с `dmy`/`24h` и `us`/`12h`, светлая и тёмная тема, приложены к отчёту.
+  - evidence: screenshot pass · Playwright page.screenshot на собранном клиенте ветки (vite build + vite preview, API подменён), 1440x900: /tmp/cpl-w4/impl-39/shots/{tasks-list,calendar-week}-{dmy-24h,us-12h}-{light,dark}.png · mac dev · b5f9ba950e57d4a58900f13270475525d5932398
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
 ## Результат
