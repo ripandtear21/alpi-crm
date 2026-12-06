@@ -131,15 +131,18 @@ describe('заметки с форматированием в «Історії»
 
   it('внешний адрес картинки — превью нет и запроса к нему нет', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch')
-    renderTimeline(
-      apiWith([
-        note(
-          'зовнішня<img src="https://example.com/a.png" alt="a"><img src="//example.com/b.png" alt="b"><img src="data:image/png;base64,iVBORw0KGgo=" alt="c">',
-        ),
-      ]),
-    )
+    const api = apiWith([
+      note(
+        `зовнішня<img src="https://example.com/a.png" alt="a"><img src="//example.com/b.png" alt="b"><img src="data:image/png;base64,iVBORw0KGgo=" alt="c"><img src="${OURS}" alt="наша">`,
+      ),
+    ])
+    const download = vi.spyOn(api, 'downloadFile')
+    renderTimeline(api)
     const card = await noteCard('зовнішня')
-    expect(card.querySelector('img')).toBeNull()
+    // Превью только у нашего файла; содержимое запрошено только для него, через клиент API.
+    await within(card).findByRole('img', { name: 'наша' })
+    expect(card.querySelectorAll('img')).toHaveLength(1)
+    expect(download.mock.calls).toEqual([['project-1', 'deals', DEAL, FILE]])
     expect(document.querySelector('img[src*="example.com"], img[src^="data:"]')).toBeNull()
     expect(fetchSpy.mock.calls.map(([input]) => String(input))).not.toContainEqual(
       expect.stringContaining('example.com'),
@@ -167,6 +170,29 @@ describe('заметки с форматированием в «Історії»
         'deals',
         DEAL,
         '<p>Нова <b>нотатка</b></p>',
+      ),
+    )
+  })
+
+  it('«Змінити» своей заметки — редактор с её HTML; сохранение отправляет HTML', async () => {
+    const item = note('<p>Стара <b>нотатка</b></p>')
+    const api = apiWith([item])
+    const updateNote = vi.spyOn(api, 'updateNote')
+    renderTimeline(api, true)
+    const card = await noteCard('Стара')
+    fireEvent.click(within(card).getByRole('button', { name: 'Змінити' }))
+    const editor = await within(card).findByRole('textbox', { name: 'Текст нотатки' })
+    expect(editor.querySelector('b')?.textContent).toBe('нотатка')
+    editor.innerHTML = '<p>Нова <i>нотатка</i><script>alert(1)</script></p>'
+    fireEvent.input(editor)
+    fireEvent.click(within(card).getByRole('button', { name: 'Зберегти нотатку' }))
+    await waitFor(() =>
+      expect(updateNote).toHaveBeenCalledWith(
+        'project-1',
+        'deals',
+        DEAL,
+        item.id,
+        '<p>Нова <i>нотатка</i></p>',
       ),
     )
   })

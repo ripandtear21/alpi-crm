@@ -204,7 +204,9 @@ describe('NoteEditor: вставка из буфера', () => {
     expect(screen.queryByRole('button', { name: 'Зображення' })).toBeNull()
     select(editor, 'x')
     paste(editor, { files: [new File(['x'], 'a.png', { type: 'image/png' })] })
+    await waitFor(() => expect(editor.textContent).toBe('x'))
     expect(last()).not.toContain('<img')
+    expect(editor.querySelector('img')).toBeNull()
   })
 })
 
