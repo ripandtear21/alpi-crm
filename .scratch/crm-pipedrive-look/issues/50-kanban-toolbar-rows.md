@@ -37,9 +37,12 @@ Source: отчёт о проверке вёрстки `/Users/Bogdan/projects/al
 ## Done when
 
 - [ ] Тест канбана: порядок элементов в трёх строках как в §2.1; у выбора воронки есть доступное имя без видимой подписи; закреплённые фильтры — кнопки; «+ Угода» — вариант кнопки создания.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/kanban-page.test.tsx` exit 0 (describe тикета crm-pipedrive-look/50) · mac - · d04c7fadc94198254d42f02d33771394481c71f1
 - [ ] Скриншоты светлой и тёмной темы 1440 px и 390 px: все контролы строки на одной оси, высота 36 px, края строк совпадают с краями доски; панель не выше 3 строк.
 - [ ] Проверка axe без нарушений.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/kanban-page.test.tsx apps/web/src/components/page-toolbar` exit 0 (axe панели в happy-dom) · mac - · d04c7fadc94198254d42f02d33771394481c71f1
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 (новых строк нет) · mac - · d04c7fadc94198254d42f02d33771394481c71f1
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
 ## Результат
