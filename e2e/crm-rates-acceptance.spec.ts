@@ -172,7 +172,7 @@ test.describe
     })
 
     test('4. список → канбан с тем же фильтром; карточка и «назад» — фильтр и карточки на месте', async () => {
-      await page.getByRole('link', { name: 'Канбан', exact: true }).click()
+      await page.getByRole('link', { name: 'Воронка', exact: true }).click()
       await waitForBoard(page)
       // Канбан с меню «Фільтр» (тикет crm-filters/19): условия списка — незбережений фильтр.
       await expect(page.getByRole('button', { name: 'Незбережений фільтр (2)' })).toBeVisible()
@@ -283,7 +283,7 @@ test.describe
       await expect.poll(async () => (await columnValues(admin, 'Назва')).sort()).toEqual(titles)
 
       // Переход в канбан — тот же фильтр и те же быстрые условия в адресе.
-      await admin.getByRole('link', { name: 'Канбан', exact: true }).click()
+      await admin.getByRole('link', { name: 'Воронка', exact: true }).click()
       await waitForBoard(admin)
       await expect.poll(() => new URL(admin.url()).searchParams.get('filter_id')).toBe(filterId)
       expect(searchJson(admin.url(), 'q')).toEqual(q)

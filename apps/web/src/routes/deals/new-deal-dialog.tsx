@@ -103,7 +103,8 @@ export function NewDealDialog({
   /** Контакт выбран заранее (кнопка «+ Угода» в карточке контакта, тикет crm-deals/14). */
   contact?: ContactOption
   onClose: () => void
-  onCreated: () => void
+  /** Сделка создана: id и название — для сообщения со ссылкой (список сделок, тикет crm-pipedrive-look/12). */
+  onCreated: (deal: { id: string; title: string }) => void
 }) {
   const { t } = useTranslation('deals')
   const code = useProjectCode()
@@ -351,8 +352,8 @@ export function NewDealDialog({
     }
     setSending(true)
     try {
-      await api.create(projectId, input)
-      onCreated()
+      const created = await api.create(projectId, input)
+      onCreated({ id: created.id, title: input.title })
     } catch (failure) {
       const next = errorFor(failure)
       setError(next)

@@ -448,12 +448,14 @@ const dealsListRoute = createRoute({
     ...stringParam(search, 'sort'),
   }),
   component: function DealsListRoute() {
-    const { lists, session, queryClient } = dealsListRoute.useRouteContext()
+    const { lists, deals, session, queryClient } = dealsListRoute.useRouteContext()
     const search = dealsListRoute.useSearch()
     const navigate = dealsListRoute.useNavigate()
     return (
       <DealsListPage
         api={lists}
+        // Окно «Нова угода» кнопки «+ Угода» (тикет crm-pipedrive-look/12).
+        dealsApi={deals}
         userId={session.user.id}
         queryClient={queryClient}
         search={search}

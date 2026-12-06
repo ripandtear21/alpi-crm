@@ -4,6 +4,7 @@ import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { axeViolations } from '../../../components/filter-menu/axe.ts'
 import { fakeProjectsApi } from '../../../components/project-switcher/fake-projects-api.ts'
 import { fakePreferencesApi } from '../../../format/fake-preferences-api.ts'
 import type { PreferencesApi } from '../../../format/preferences-api.ts'
@@ -444,13 +445,21 @@ describe('список сделок', () => {
     expect(JSON.stringify(last.filter)).toContain(LIST_STAGE_CALL)
   })
 
-  it('ссылка «Канбан» переносит фильтр и воронку списка (тикет crm-filters/12)', async () => {
+  it('вид «Воронка» переключателя ведёт на канбан той же воронки с фильтром списка (тикеты crm-filters/12, crm-pipedrive-look/12)', async () => {
     const status = { field: 'status', op: 'eq', value: 'open' }
     await renderAt(
       `/p/alpi/deals/list?pipeline=${LIST_PIPELINE}&filter=${encodeURIComponent(JSON.stringify({ and: [status] }))}`,
       fakeListsApi({ deals: [fakeDealRow()] }),
     )
-    const link = await screen.findByRole('link', { name: 'Канбан' })
+    const views = await screen.findByRole('navigation', { name: 'Вид угод' })
+    // Слева на панели, в одной строке с меню «Фільтр» и счётчиком (pipedrive-screens.md §2.4).
+    expect(views.closest('.list-toolbar')).not.toBeNull()
+    expect(within(views).getByRole('link', { name: 'Список' }).getAttribute('aria-current')).toBe(
+      'page',
+    )
+    expect(screen.queryByRole('link', { name: 'Канбан' })).toBeNull()
+    const link = within(views).getByRole('link', { name: 'Воронка' })
+    expect(link.getAttribute('aria-current')).toBeNull()
     const href = new URL(link.getAttribute('href') ?? '', 'http://x')
     expect(href.pathname).toBe('/p/alpi/deals')
     expect(href.searchParams.get('pipeline')).toBe(LIST_PIPELINE)
@@ -804,6 +813,125 @@ describe('список сделок', () => {
   })
 })
 
+describe('«+ Угода» на панели списка (тикет crm-pipedrive-look/12)', () => {
+  const SECOND = '00000000-0000-4000-9400-000000000002'
+  const SECOND_STAGE = '00000000-0000-4000-9400-000000000021'
+
+  /** Подставной API списков с двумя воронками: ALPI (первая, по умолчанию) и «Друга воронка». */
+  function withTwoPipelines(api: FakeListsApi): FakeListsApi {
+    const pipelines = api.pipelines
+    api.pipelines = async (projectId) => {
+      const [first] = await pipelines(projectId)
+      if (!first) throw new Error('у подставного API нет воронки')
+      const stage = { id: SECOND_STAGE, pipelineId: SECOND, name: 'Перший етап', position: 1 }
+      return [first, { ...first, id: SECOND, name: 'Друга воронка', position: 2, stages: [stage] }]
+    }
+    return api
+  }
+
+  /** Подставной API сделок, у которого созданная сделка попадает и в выдачу списка. */
+  function dealsFeedingList(lists: FakeListsApi) {
+    const deals = fakeDealsApi()
+    const create = deals.create
+    deals.create = async (projectId, input) => {
+      const created = await create(projectId, input)
+      lists.rows.deals.unshift(
+        fakeDealRow({
+          id: created.id,
+          title: input.title,
+          pipelineId: input.pipelineId,
+          stageId: input.stageId,
+        }),
+      )
+      return created
+    }
+    return deals
+  }
+
+  function withoutDealCreate(permissions: RolePermissions): RolePermissions {
+    return {
+      ...permissions,
+      actions: {
+        ...permissions.actions,
+        deals: permissions.actions.deals.filter((action) => action !== 'create'),
+      },
+    }
+  }
+
+  async function openNewDeal(): Promise<HTMLElement> {
+    fireEvent.click(await screen.findByRole('button', { name: '+ Угода' }))
+    return screen.findByRole('form', { name: 'Нова угода' })
+  }
+
+  it('открывает «Нова угода» с воронкой списка; созданная угода — в списке и сообщение со ссылкой', async () => {
+    const lists = withTwoPipelines(fakeListsApi({ deals: [] }))
+    const deals = dealsFeedingList(lists)
+    await renderAt(`/p/alpi/deals/list?pipeline=${SECOND}`, lists, deals)
+    await table()
+    const form = await openNewDeal()
+    await waitFor(() =>
+      expect(
+        (within(form).getByRole('combobox', { name: 'Воронка' }) as HTMLSelectElement).value,
+      ).toBe(SECOND),
+    )
+    fireEvent.click(within(form).getByRole('button', { name: 'Новий контакт' }))
+    fireEvent.change(within(form).getByRole('textbox', { name: "Ім'я" }), {
+      target: { value: 'Ірина' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Створити угоду' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+    const sent = deals.calls.find((c) => c.action === 'create')?.value as {
+      pipelineId: string
+      title: string
+    }
+    expect(sent.pipelineId).toBe(SECOND)
+    const created = deals.deals[0]
+    if (!created) throw new Error('угода не створена')
+    await waitFor(async () => expect(await titles()).toContain(sent.title))
+    const message = await screen.findByText(/Угоду створено/)
+    const link = within(message).getByRole('link', { name: sent.title })
+    expect(link.getAttribute('href')).toBe(`/p/alpi/deals/${created.id}`)
+  })
+
+  it('без выбранной воронки — воронка по умолчанию (первая действующая)', async () => {
+    await renderAt('/p/alpi/deals/list', withTwoPipelines(fakeListsApi({ deals: [] })))
+    await table()
+    const form = await openNewDeal()
+    await waitFor(() =>
+      expect(
+        (within(form).getByRole('combobox', { name: 'Воронка' }) as HTMLSelectElement).value,
+      ).toBe(LIST_PIPELINE),
+    )
+  })
+
+  it('без права «угоди: створювати» кнопки нет, переключатель видов остаётся', async () => {
+    await renderAt(
+      '/p/alpi/deals/list',
+      fakeListsApi({ deals: [fakeDealRow()] }, withoutDealCreate(fullPermissions())),
+    )
+    await table()
+    expect(await screen.findByRole('navigation', { name: 'Вид угод' })).toBeTruthy()
+    // Права пришли (выгрузка CSV показывается по ним же), а кнопки «+ Угода» нет.
+    await screen.findByRole('button', { name: 'Вивантажити CSV' })
+    expect(screen.queryByRole('button', { name: '+ Угода' })).toBeNull()
+  })
+
+  it('панель с переключателем и кнопкой, окно — без нарушений axe', async () => {
+    await renderAt('/p/alpi/deals/list', fakeListsApi({ deals: [fakeDealRow()] }))
+    const button = await screen.findByRole('button', { name: '+ Угода' })
+    const toolbar = button.closest('.list-toolbar')
+    if (!toolbar) throw new Error('кнопка не в строке панели')
+    expect(
+      within(toolbar as HTMLElement).getByRole('navigation', { name: 'Вид угод' }),
+    ).toBeTruthy()
+    expect(await axeViolations(toolbar)).toEqual([])
+    fireEvent.click(button)
+    const dialog = await screen.findByRole('dialog', { name: 'Нова угода' })
+    expect(await axeViolations(dialog)).toEqual([])
+  })
+})
+
 describe('закрытые сделки в списке (тикет crm-pipedrive-look/37)', () => {
   const rows = () => [
     fakeDealRow({ title: 'Відкрита', amount: 100 }),
@@ -856,11 +984,11 @@ describe('закрытые сделки в списке (тикет crm-pipedriv
     expect(screen.getByRole('button', { name: 'Показати закриті угоди' })).toBeTruthy()
   })
 
-  it('выбор из адреса `closed=1` и из памяти браузера; ссылка «Канбан» переносит его', async () => {
+  it('выбор из адреса `closed=1` и из памяти браузера; вид «Воронка» переносит его', async () => {
     await renderAt('/p/alpi/deals/list?closed=1', fakeListsApi({ deals: rows() }))
     await waitFor(async () => expect(await titles()).toHaveLength(3))
     expect(screen.getByRole('button', { name: 'Сховати закриті угоди' })).toBeTruthy()
-    const link = await screen.findByRole('link', { name: 'Канбан' })
+    const link = await screen.findByRole('link', { name: 'Воронка' })
     expect(new URL(link.getAttribute('href') ?? '', 'http://x').searchParams.get('closed')).toBe(
       '1',
     )

@@ -38,6 +38,46 @@
   font-variant-numeric: tabular-nums;
 }
 
+/*
+ * Строка панели списка сделок (тикет crm-pipedrive-look/12, pipedrive-screens.md §2.4): слева
+ * переключатель видов и «+ Угода», справа меню «Фільтр», воронка, колонки и счётчик — в одну
+ * строку, контролы одной высоты --control-h (36 px).
+ */
+.list-toolbar__start {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  margin-right: auto;
+}
+
+.list-toolbar--start .ui-button,
+.list-toolbar--start .ui-select {
+  min-height: var(--control-h);
+}
+
+/* Выбор воронки — по ширине названия, а не на всю строку. */
+.list-toolbar--start > .ui-select {
+  width: auto;
+  max-width: 240px;
+}
+
+/* Счётчик — сразу за остальными контролами: свободное место забирает начало строки. */
+.list-toolbar--start > .list-count {
+  margin-left: 0;
+}
+
+/* Сегменты 30 px и рамка по 3 px — 36 px, как у кнопок строки. */
+.list-toolbar--start .view-switcher a {
+  height: 30px;
+}
+
+/* Сообщение о созданной сделке со ссылкой на неё (тикет crm-pipedrive-look/12). */
+.list-created {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: var(--fs-small);
+}
+
 .list-selection {
   display: flex;
   flex-wrap: wrap;
