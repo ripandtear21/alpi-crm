@@ -21,13 +21,13 @@ Source: решение владельца 2026-12-04 (пункт 2 — «лев�
 ## Done when
 
 - [ ] Тест: все поля контакта видны в сделке; правка своего поля контакта на месте сохраняется в контакт; «Змінити основний контакт» в меню; контакт вне охвата не раскрывается.
-  - evidence: test-run pass · `pnpm vitest run src/routes/deals/$dealId/deal-card-page.test.tsx` exit 0 · mac - · 66d05ded20f53b9e4144cd8e0e94abb68b6ad5e4
+  - evidence: test-run pass · `pnpm vitest run src/routes/deals/$dealId/deal-card-page.test.tsx src/components/record-fields/record-fields.test.tsx src/i18n/i18n.test.ts` exit 0 · mac - · a6e203ea0ac30eccd693e0b6a411585f3de86e2f
 - [ ] Проверка axe без нарушений (как в существующих тестах экранов).
-  - evidence: test-run pass · `pnpm vitest run src/routes/deals/$dealId/deal-card-page.test.tsx -t "тикет crm-pipedrive-look/31"` (axe) exit 0 · mac - · 66d05ded20f53b9e4144cd8e0e94abb68b6ad5e4
+  - evidence: test-run pass · `pnpm vitest run src/routes/deals/$dealId/deal-card-page.test.tsx -t "тикет crm-pipedrive-look/31"` (axe) exit 0 · mac - · a6e203ea0ac30eccd693e0b6a411585f3de86e2f
 - [ ] Скриншоты светлой и тёмной темы приложены к отчёту (1440 px).
-  - evidence: screenshot pass · Playwright page.screenshot на собранном клиенте, светлая и тёмная тема, 1440 px; пути — в отчёте исполнителя · mac dev · 66d05ded20f53b9e4144cd8e0e94abb68b6ad5e4 · scrub: 2026-12-06
+  - evidence: screenshot pass · Playwright page.screenshot на собранном клиенте, светлая и тёмная тема, 1440 px; пути — в отчёте исполнителя · mac dev · a6e203ea0ac30eccd693e0b6a411585f3de86e2f · scrub: 2026-12-06
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
-  - evidence: test-run pass · `pnpm vitest run src/i18n/i18n.test.ts` exit 0 · mac - · 66d05ded20f53b9e4144cd8e0e94abb68b6ad5e4
+  - evidence: test-run pass · `pnpm vitest run src/i18n/i18n.test.ts` exit 0 · mac - · a6e203ea0ac30eccd693e0b6a411585f3de86e2f
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
 ## Результат
@@ -37,3 +37,4 @@ Source: решение владельца 2026-12-04 (пункт 2 — «лев�
 - Клиент контактов — из контекста `useContactsApi()`: маршрут сделки получает только клиент сделки, `router.tsx` в волне правил тикет 06.
 - Вне списка файлов тикета: `deal-card.css` — правило имени контакта стало `.deal-card__contact > .deal-card__contact-name` со сбросом `font`, иначе h2 получал крупный шрифт каркаса. h2 нужен axe (heading-order): группы своих полей — h3.
 - Долг: тип `ContactCard` в `deal-card-api.ts` не называет язык и даты контакта, хотя API их отдаёт; `asContactRecord` в `deal-sidebar.tsx` достраивает запись. Расширить тип — отдельной правкой.
+- Доработка после проверки PR #224: `RecordFields` в блоке получил `key={contact.id}` — смена основного контакта закрывает открытую правку поля, черновик прежнего контакта не уходит в новый. e2e `fields-acceptance.spec.ts` ищет «Тільки заповнені» в блоке «Деталі»: у блока «Контакт» свой одноимённый переключатель.

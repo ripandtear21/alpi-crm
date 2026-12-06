@@ -87,9 +87,13 @@ Code: `apps/web/src/routes/deals/$dealId/deal-sidebar.tsx:919-941` · key lines:
 
 ## 4. Поля контакта — компонент тикета 30 в режиме сделки
 
-Code: `apps/web/src/routes/deals/$dealId/deal-sidebar.tsx:983-995` · key lines: 984, 986, 989, 993
+Code: `apps/web/src/routes/deals/$dealId/deal-sidebar.tsx:983-999` · key lines: 987, 988, 990, 993, 997
 ```tsx
+      {/* key: смена основного контакта сбрасывает открытые правки и черновики строк — иначе
+          «Зберегти» отправил бы черновик прежнего контакта в новый (он уже в кэше, заглушки
+          загрузки между ними нет). */}
       <RecordFields
+        key={contact.id}
         api={contactsApi}
         projectId={projectId}
         contact={asContactRecord(contact)}
@@ -107,7 +111,7 @@ Code: `apps/web/src/routes/deals/$dealId/deal-sidebar.tsx:983-995` · key lines:
 - Почему здесь: тикет называет `PrimaryContact` в `deal-sidebar.tsx` и компонент `components/record-fields/`. Клиент — из контекста, потому что маршрут сделки получает только клиент сделки, а `router.tsx` в этой волне правит тикет 06.
 - Без него: правка уходила бы в контакт, но блок и «Заповніть» показывали бы старые значения до перезагрузки.
 - Требование: [Что сделать](../issues/31-deal-contact-block-all-fields.md#что-сделать), [Done when](../issues/31-deal-contact-block-all-fields.md#done-when), п. 1
-- Риски и пробелы test-ов: мутанты «режим contact» и «ответ правки не в кэш» красные. «Тільки заповнені» блока «Контакт» хранится в том же ключе сессии, что и в «Деталях», но состояние у каждого блока своё: переключение в одном видно в другом только после перезагрузки.
+- Риски и пробелы test-ов: мутанты «режим contact» и «ответ правки не в кэш» красные. `key={contact.id}` добавлен по находке проверки PR #224: без него открытая правка прежнего контакта переживала смену основного контакта (новый уже в кэше) и «Зберегти» отправлял черновик в новый контакт; мутант «без key» красный. «Тільки заповнені» блока «Контакт» хранится в том же ключе сессии, что и в «Деталях», но состояние у каждого блока своё: переключение в одном видно в другом только после перезагрузки.
 
 ## 5. Контакт сделки как запись карточки контакта
 
@@ -158,9 +162,10 @@ Code: `apps/web/src/routes/deals/$dealId/deal-card.css:292-302` · key lines: 29
 
 ## 8. Как проверено
 
-- `pnpm vitest run src/routes/deals/$dealId/deal-card-page.test.tsx src/components/record-fields/record-fields.test.tsx src/i18n/i18n.test.ts` (из `apps/web`) — exit 0, 95 тестов.
+- `pnpm vitest run src/routes/deals/$dealId/deal-card-page.test.tsx src/components/record-fields/record-fields.test.tsx src/i18n/i18n.test.ts` (из `apps/web`) — exit 0, 96 тестов.
+- `pnpm exec playwright test --project fields` — exit 0, 7 passed (локатор «Тільки заповнені» сужен до блока «Деталі»).
 - Новые тесты тикета на коде до правки: 7 из 8 красные (зелёный — «вне охвата», это прежнее поведение).
-- Пять мутантов правил тикета красные.
+- Шесть мутантов правил тикета красные (с «без key» из доработки).
 - `gate fast` — exit 0, `[gate] green` (lint, typecheck).
 - Скриншоты светлой и тёмной темы 1440 px — Playwright на собранном клиенте со стендом e2e.
 
@@ -171,7 +176,10 @@ Code: `apps/web/src/routes/deals/$dealId/deal-card.css:292-302` · key lines: 29
    - Строки: `apps/web/src/routes/deals/$dealId/deal-sidebar.tsx:931-933`
 2. Почему после правки поля в блоке «Контакт» «Заповніть» сразу видит новое значение?
    - Ответ: ответ правки кладётся в кэш по ключу основного контакта сделки, а этот ключ читают и «Заповніть», и «Підсумок».
-   - Строки: `apps/web/src/routes/deals/$dealId/deal-sidebar.tsx:990-993`
-3. Когда меню «⋯» блока не показывается?
+   - Строки: `apps/web/src/routes/deals/$dealId/deal-sidebar.tsx:994-997`
+3. Что будет с открытой правкой поля, если сменить основной контакт на контакт, который уже в кэше?
+   - Ответ: правка закрывается, черновик пропадает: `key={contact.id}` пересоздаёт поля при смене контакта, поэтому черновик прежнего контакта не уйдёт в новый.
+   - Строки: `apps/web/src/routes/deals/$dealId/deal-sidebar.tsx:986-987`
+4. Когда меню «⋯» блока не показывается?
    - Ответ: без права менять сделку, пока контакт грузится и когда контакт вне охвата.
    - Строки: `apps/web/src/routes/deals/$dealId/deal-sidebar.tsx:849-850`
