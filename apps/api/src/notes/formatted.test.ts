@@ -186,6 +186,18 @@ describe('заметки с форматированием', () => {
     expect(await stored(note.id)).toBe('ціна &lt; 100 &amp; торг<br>завтра')
   })
 
+  it('простой текст с «<буква» без целого тега ключом — текст не теряется', async () => {
+    const dealId = await createDeal()
+    for (const [text, html] of [
+      ['if a<b then', 'if a&lt;b then'],
+      ['x <y\nAT&T;', 'x &lt;y<br>AT&amp;T;'],
+    ] as const) {
+      const note = await json<NoteView>(await addNote(key, dealId, text), 201)
+      expect(note.text, text).toBe(html)
+      expect(await stored(note.id), text).toBe(html)
+    }
+  })
+
   it('пустая после очистки — 400 INVALID_NOTE', async () => {
     const dealId = await createDeal()
     for (const text of [

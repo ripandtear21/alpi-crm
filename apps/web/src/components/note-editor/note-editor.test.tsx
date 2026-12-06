@@ -232,4 +232,14 @@ describe('NoteEditor: доступность', () => {
     renderEditor('<p>Привіт <b>світ</b></p>', fakeImages())
     expect(await axeViolations(document.body)).toEqual([])
   })
+
+  it('кнопки «Посилання» и «Зображення» — значки inline SVG, без эмодзи (дизайн-система)', () => {
+    renderEditor('<p>x</p>', fakeImages())
+    const toolbar = screen.getByRole('toolbar')
+    expect(toolbar.textContent ?? '').not.toMatch(/\p{Extended_Pictographic}/u)
+    for (const name of [/^Посилання$/, /^Зображення$/]) {
+      const button = screen.getByRole('button', { name })
+      expect(button.querySelector('svg[aria-hidden="true"]')).not.toBeNull()
+    }
+  })
 })

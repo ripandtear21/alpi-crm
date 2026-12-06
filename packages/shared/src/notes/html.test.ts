@@ -236,11 +236,38 @@ describe('простой текст', () => {
 
   it('noteHtmlFromInput: простой текст — экранируется, HTML — очищается', () => {
     expect(noteHtmlFromInput('  a < b\nc  ')).toBe('a &lt; b<br>c')
-    expect(noteHtmlFromInput('x<y')).toBe('x')
     expect(noteHtmlFromInput('<b>жирний</b><script>alert(1)</script>')).toBe('<b>жирний</b>')
-    // Ссылка на символ — признак HTML: редактор пишет «a &lt; b», а не «a < b».
+    // Ссылка на символ остаётся: редактор пишет однострочную заметку как «a &lt; b».
     expect(noteHtmlFromInput('a &lt; b')).toBe('a &lt; b')
     expect(noteHtmlFromInput('<script>alert(1)</script>')).toBe('')
+  })
+
+  // Правило (доработка после проверки PR): HTML — только вход с целым открывающим тегом из белого
+  // списка (и div, span, h1–h6) или с закрывающим тегом; остальной `<` — текст.
+  it.each([
+    ['if a<b then', 'if a&lt;b then'],
+    ['x <y', 'x &lt;y'],
+    ['x<y', 'x&lt;y'],
+    ['<3 і a>b', '&lt;3 і a&gt;b'],
+    ['ціна <100 грн\nзнижка', 'ціна &lt;100 грн<br>знижка'],
+    ['<script>alert(1)', '&lt;script&gt;alert(1)'],
+    ['<img src=x onerror=alert(1)', '&lt;img src=x onerror=alert(1)'],
+    ['AT&T; і R&D', 'AT&amp;T; і R&amp;D'],
+    ['a&copyb', 'a&amp;copyb'],
+    ['a &amp; b, &#60; &#x3C;', 'a &amp; b, &lt; &lt;'],
+  ])('noteHtmlFromInput: без целого тега — текст: %j', (input, expected) => {
+    expect(noteHtmlFromInput(input)).toBe(expected)
+  })
+
+  it.each([
+    ['a<b>c', 'a<b>c</b>'],
+    ['рядок<br/>другий', 'рядок<br>другий'],
+    ['<a href="https://example.com/">тут</a> і a<b', '<a href="https://example.com/">тут</a> і a'],
+    ['<P>абзац', '<p>абзац</p>'],
+    ['текст</div>', 'текст'],
+    ['<img src=x onerror=alert(1)>', ''],
+  ])('noteHtmlFromInput: с целым тегом — HTML: %j', (input, expected) => {
+    expect(noteHtmlFromInput(input)).toBe(expected)
   })
 })
 

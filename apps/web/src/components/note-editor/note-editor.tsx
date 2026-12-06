@@ -3,6 +3,7 @@ import {
   type ClipboardEvent,
   type DragEvent,
   type KeyboardEvent,
+  type ReactNode,
   useEffect,
   useId,
   useLayoutEffect,
@@ -14,6 +15,7 @@ import { Button } from '../../ui/button.tsx'
 import { cx } from '../../ui/cx.ts'
 import { Input } from '../../ui/field.tsx'
 import { noteImageNode, noteNodes, previewImages, readNoteHtml } from './note-dom.ts'
+import { ImageIcon, LinkIcon } from './note-editor-icons.tsx'
 import { isNoteImageType, MAX_IMAGE_BYTES, NOTE_IMAGE_TYPES } from './note-image.ts'
 import './note-editor.css'
 
@@ -384,20 +386,20 @@ export function NoteEditor(props: NoteEditorProps) {
     }
   }
 
-  const tools: { id: string; label: string; glyph: string; run: () => void }[] = [
+  const tools: { id: string; label: string; glyph: ReactNode; run: () => void }[] = [
     { id: 'bold', label: t('editor.bold'), glyph: 'B', run: () => toggleInline('b') },
     { id: 'italic', label: t('editor.italic'), glyph: 'I', run: () => toggleInline('i') },
     { id: 'underline', label: t('editor.underline'), glyph: 'U', run: () => toggleInline('u') },
     { id: 'strike', label: t('editor.strike'), glyph: 'S', run: () => toggleInline('s') },
     { id: 'bullets', label: t('editor.bulletList'), glyph: '•', run: () => toggleList('ul') },
     { id: 'numbers', label: t('editor.numberedList'), glyph: '1.', run: () => toggleList('ol') },
-    { id: 'link', label: t('editor.link'), glyph: '🔗', run: openLink },
+    { id: 'link', label: t('editor.link'), glyph: <LinkIcon />, run: openLink },
   ]
   if (images) {
     tools.push({
       id: 'image',
       label: t('editor.image'),
-      glyph: '🖼',
+      glyph: <ImageIcon />,
       run: () => {
         saved.current = currentRange()?.cloneRange() ?? null
         fileRef.current?.click()
