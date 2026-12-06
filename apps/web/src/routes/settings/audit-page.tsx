@@ -176,7 +176,14 @@ function useSummary() {
       case 'lost_reason_group.created':
       // Тикет crm-tasks/02: типы задач.
       case 'task_type.created':
+      // Тикет crm-pipedrive-look/41: метки сделок.
+      case 'deal_label.created':
         return text(after.name)
+      case 'deal_label.deleted':
+        return t('summary.labelDeleted', {
+          name: text(before.name),
+          count: typeof entry.details.dealCount === 'number' ? entry.details.dealCount : 0,
+        })
       case 'stage.created':
         return t('summary.inside', { parent: text(entry.details.pipeline), name: text(after.name) })
       case 'lost_reason.created':
@@ -190,7 +197,8 @@ function useSummary() {
       case 'stage.updated':
       case 'lost_reason_group.updated':
       case 'lost_reason.updated':
-      case 'task_type.updated': {
+      case 'task_type.updated':
+      case 'deal_label.updated': {
         const changes: string[] = []
         if ('name' in after) {
           changes.push(t('summary.renamed', { before: text(before.name), after: text(after.name) }))
@@ -198,6 +206,11 @@ function useSummary() {
         if ('icon' in after) {
           changes.push(
             t('summary.iconChanged', { before: text(before.icon), after: text(after.icon) }),
+          )
+        }
+        if ('color' in after) {
+          changes.push(
+            t('summary.colorChanged', { before: text(before.color), after: text(after.color) }),
           )
         }
         if ('code' in after) {
@@ -219,6 +232,7 @@ function useSummary() {
       case 'pipeline.reordered':
       case 'lost_reason_group.reordered':
       case 'task_type.reordered':
+      case 'deal_label.reordered':
         return t('summary.reordered')
       case 'stage.reordered':
         return `${text(entry.details.pipeline)}: ${t('summary.reordered')}`

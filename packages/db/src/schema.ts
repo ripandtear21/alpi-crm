@@ -1256,6 +1256,39 @@ export interface TaskContactTable {
 }
 
 /**
+ * Метка сделки (migrations/0050_deal_labels.ts) — справочник проекта. Название уникально в
+ * проекте без учёта регистра; цвет — ключ из DEAL_LABEL_COLORS (@alpi/shared). Удаление
+ * настоящее: связи со сделками уходят каскадом.
+ */
+export interface DealLabelTable {
+  id: Generated<string>
+  project_id: string
+  name: string
+  /** DealLabelColor (@alpi/shared, проверка в базе). */
+  color: string
+  /** Порядок в справочнике: 1, 2, 3… */
+  position: ColumnType<number, number | undefined, number>
+  created_at: ColumnType<Date, Date | string | undefined, never>
+  updated_at: Timestamp
+  /** Кто завёл; null — не пользователь (перенос из Pipedrive). */
+  created_by: ColumnType<string | null, string | null | undefined, never>
+}
+
+/**
+ * Метка на сделке (migrations/0050_deal_labels.ts): сделка и метка — того же проекта (составные
+ * внешние ключи). Строку не меняют, а удаляют и вставляют.
+ */
+export interface DealLabelLinkTable {
+  project_id: string
+  deal_id: string
+  label_id: string
+  created_at: ColumnType<Date, Date | string | undefined, never>
+  /** Автор — пользователь или ключ API: ровно одно из двух (проверка в базе). */
+  created_by: ColumnType<string | null, string | null | undefined, never>
+  created_by_api_key_id: ColumnType<string | null, string | null | undefined, never>
+}
+
+/**
  * Уведомление колокольчика (migrations/0038_notifications.ts) — получателю `user_id` в проекте.
  * Видно в контексте своего проекта; «только свои» держит условие `user_id` в запросах API.
  */
@@ -1379,6 +1412,8 @@ export interface Database {
   task_type: TaskTypeTable
   task: TaskTable
   task_contact: TaskContactTable
+  deal_label: DealLabelTable
+  deal_label_link: DealLabelLinkTable
   notification: NotificationTable
   notification_setting: NotificationSettingTable
   filter_favorite: FilterFavoriteTable

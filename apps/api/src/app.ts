@@ -13,6 +13,7 @@ import { type BulkDeps, bulkRoutes, NO_BULK } from './bulk/routes.ts'
 import { contactsRoutes } from './contacts/contacts.ts'
 import type { ContactDependents } from './contacts/dependents.ts'
 import { contactListRoutes } from './contacts/list.ts'
+import { dealLabelsRoutes } from './deal-labels/deal-labels.ts'
 import { dealsRoutes, pipelineAggregatesRoutes } from './deals/deals.ts'
 import { DEAL_CONTACT_DEPENDENTS } from './deals/dependents.ts'
 import { dealListRoutes } from './deals/list-routes.ts'
@@ -193,6 +194,9 @@ function v1Routes({
       // Агрегаты колонок канбана: /v1/pipelines/:id/aggregates (deals/board.ts).
       .route('/pipelines', pipelineAggregatesRoutes())
       .route('/lost-reasons', lostReasonsRoutes())
+      // Метки сделок (тикет crm-pipedrive-look/41): список — сессией и ключом API; изменение —
+      // только сессией с правом «воронки».
+      .route('/deal-labels', dealLabelsRoutes())
       // Типы задач (тикет crm-tasks/02): ключу API — только список.
       .route('/task-types', taskTypesRoutes())
       // Задачи (тикет crm-tasks/04): и сессией, и ключом API; восстановление и окончательное

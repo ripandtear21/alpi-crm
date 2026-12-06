@@ -72,6 +72,12 @@
       "updated": "Изменён тип задачи",
       "reordered": "Изменён порядок типов задач"
     },
+    "deal_label": {
+      "created": "Создана метка сделки",
+      "updated": "Изменена метка сделки",
+      "reordered": "Изменён порядок меток сделок",
+      "deleted": "Удалена метка сделки"
+    },
     "project": {
       "preset_applied": "Применена стартовая настройка"
     },
@@ -158,6 +164,8 @@
     "inside": "{{parent}}: {{name}}",
     "codeChanged": "код {{before}} → {{after}}",
     "iconChanged": "значок {{before}} → {{after}}",
+    "colorChanged": "цвет {{before}} → {{after}}",
+    "labelDeleted": "{{name}}, снята со сделок: {{count}}",
     "upsellOn": "отмечена как воронка допродаж",
     "upsellOff": "снята отметка воронки допродаж",
     "archived": "в архиве",

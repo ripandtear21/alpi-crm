@@ -1,7 +1,8 @@
 # Метки сделок: таблицы, RLS и справочник /v1/deal-labels
 
 Type: task
-Status: open
+Status: claimed 2026-12-06T04:02Z
+Branch: crm-pipedrive-look/41
 Risk: high
 Blocked by: —
 Source: перенесён из `crm-integrations-api/06` (решение оркестратора 2026-12-04 по новому порядку эпиков: `crm-filters` → `crm-pipedrive-look` → `crm-pipedrive-sync` → `crm-integrations-api`, решение владельца 2026-12-04; номер 06 в том эпике свободен); решение владельца 2026-12-04 (пункт 2 этого эпика — «карточка канбана и метки»; эпик `crm-integrations-api`, пункт 2 — метки для сервисов); .scratch/crm-pipedrive-look/spec.md («Модель данных» — метки; «Подтверждено владельцем 2026-12-04» — пределы и права справочника); docs/research/integrations/webhooks-leads.md и analytics-kwiga.md на ветке `docs/crm-integrations-api` (метка 66 «Назначена встреча», несколько меток у сделки); после эпика `crm-filters` (spec.md, первый абзац)
@@ -34,12 +35,26 @@ Source: перенесён из `crm-integrations-api/06` (решение орк
 ## Done when
 
 - [ ] Тест изоляции (`packages/db/src/project-isolation.test.ts`): метки и связи проекта A не видны в контексте B без фильтра в коде; связь с меткой чужого проекта не вставляется (составной ключ).
+  - evidence: test-run pass · `pnpm vitest run packages/db/src/project-isolation.test.ts apps/api/src/deal-labels/deal-labels.test.ts` exit 0 · mac - · 3e3b7740486e44547d3715cd95099f425f6b615d
 - [ ] Тест справочника на embedded PostgreSQL: администратор создаёт, переименовывает, меняет цвет и порядок, удаляет метку; занятое название — `409`; 101-я метка — `422`; менеджер без права «воронки» — `403`; удаление снимает метку со сделок и пишет запись в журнал.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deal-labels/deal-labels.test.ts` exit 0 · mac - · 3e3b7740486e44547d3715cd95099f425f6b615d
 - [ ] Тест ключом (образец — `apps/api/src/deals/api-key.test.ts`): `GET /v1/deal-labels` — `200`; `POST`, `PATCH`, `DELETE` ключом — `403 API_KEY_NOT_ALLOWED`; ключ проекта B меток проекта A не видит.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deal-labels/deal-labels.test.ts` exit 0 · mac - · 3e3b7740486e44547d3715cd95099f425f6b615d
 - [ ] Ограничение базы: связь без автора или с двумя авторами не вставляется.
+  - evidence: test-run pass · `pnpm vitest run packages/db/src/project-isolation.test.ts` exit 0 · mac - · 3e3b7740486e44547d3715cd95099f425f6b615d
 - [ ] `GET /v1/openapi.json` описывает `GET /v1/deal-labels`.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deal-labels/deal-labels.test.ts` exit 0 · mac - · 3e3b7740486e44547d3715cd95099f425f6b615d
 - [ ] `pnpm verify` зелёный (CI).
 
 Проверка: max-review и линза безопасности (`security`) — новые таблицы, RLS, составные ключи.
 
 ## Результат
+
+- Миграция `packages/db/migrations/0050_deal_labels.ts`: `deal_label` (уникальный индекс `deal_label_name_key` по `(project_id, lower(name))`, проверки `deal_label_name_valid` и `deal_label_color_values`) и `deal_label_link` (первичный ключ `(deal_id, label_id)`, составные ключи `deal_label_link_deal_fkey`, `deal_label_link_label_fkey`, `deal_label_link_api_key_fkey`, проверка `deal_label_link_one_author`); RLS `project_isolation` на обеих; права роли приложения — по списку столбцов, связь без правки.
+- Справочник `apps/api/src/deal-labels/deal-labels.ts`, описание `GET` — `apps/api/src/deal-labels/openapi.ts`; общие типы и 8 цветов — `packages/shared/src/deal-labels.ts`.
+- Предел 100 меток держит API под рекомендательной блокировкой проекта (`pg_advisory_xact_lock`) на время транзакции создания. Повтор названия, в том числе при гонке двух запросов, — нарушение индекса `deal_label_name_key` (23505), ответ `409 LABEL_NAME_TAKEN`.
+- `deal_label.created_by` может быть пустым: автор не пользователь (перенос из Pipedrive, `crm-pipedrive-sync/24`). Принято оркестратором.
+- Отступление от пункта 4 «Что сделать»: кроме `deal_label.created|updated|deleted` журнал пишет `deal_label.reordered` на `PUT /v1/deal-labels/order` (`details.after.ids`), как соседние справочники (типы задач, причины проигрыша); решение оркестратора по ранней проверке.
+- Ключи 8 цветов (`green`, `blue`, `red`, `yellow`, `orange`, `purple`, `pink`, `gray`) — принято без владельца, подтвердить.
+- Долг для тикета 42: внешний ключ `deal_label_link_api_key_fkey` без `on delete` — удаление ключа API, у которого есть связи меток (например, ключ seed), упрётся в него.
+- Вне перечня файлов, с разрешения оркестратора (красный CI, раунд 1): `apps/api/src/deals/deals.test.ts` — тест отката 0010_deals первым откатывает 0050_deal_labels: `deal_label_link` ссылается на `deal` составным ключом, без этого `drop table deal` отказывал.
