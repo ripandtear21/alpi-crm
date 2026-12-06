@@ -1202,6 +1202,43 @@ describe('карточка сделки: блок «Контакт» — все 
     expect(within(block).queryByRole('combobox', { name: 'Знайти контакт' })).toBeNull()
   })
 
+  // Находка проверки PR #224: новый основной контакт уже в кэше — заглушки загрузки нет, и без
+  // сброса полей открытая правка прежнего контакта сохранялась бы в новый.
+  it('смена основного контакта закрывает открытую правку поля: черновик не уходит в новый контакт', async () => {
+    const api = cardApi()
+    const { contacts } = await renderCard({ api, fields: contactFields(api) })
+    const block = await contactBlock()
+    const change = async (query: string, name: RegExp, id: string) => {
+      fireEvent.click(within(block).getByRole('button', { name: 'Дії з контактом' }))
+      fireEvent.click(
+        await within(block).findByRole('menuitem', { name: 'Змінити основний контакт' }),
+      )
+      const search = await within(block).findByRole('combobox', { name: 'Знайти контакт' })
+      fireEvent.change(search, { target: { value: query } })
+      fireEvent.mouseDown(await within(block).findByRole('option', { name }))
+      await waitFor(() => expect(api.deals[0]?.primaryContactId).toBe(id))
+    }
+    await within(block).findByRole('link', { name: 'Ірина Мельник' })
+
+    await change('Петро', /Петро Мельник/, PARTICIPANT_ID)
+    await within(block).findByRole('link', { name: 'Петро Мельник' })
+    fireEvent.click(within(block).getByRole('button', { name: 'Змінити «Email»' }))
+    const form = await within(block).findByRole('form', { name: 'Email' })
+    fireEvent.change(within(form).getByRole('textbox'), {
+      target: { value: 'race@example.com' },
+    })
+
+    // Ірина уже в кэше: блок показывает её сразу, без заглушки загрузки.
+    await change('Ірина', /Ірина Мельник/, CONTACT_ID)
+    await within(block).findByRole('link', { name: 'Ірина Мельник' })
+    expect(within(block).queryByRole('form', { name: 'Email' })).toBeNull()
+    expect(within(block).queryByDisplayValue('race@example.com')).toBeNull()
+    expect(contacts.calls).toEqual([])
+    expect(api.contacts.find((item) => item.id === CONTACT_ID)?.emails).toEqual([
+      'iryna@example.test',
+    ])
+  })
+
   it('без права менять сделку меню блока нет; без права менять контакты поля без карандашей', async () => {
     const api = cardApi()
     api.me.permissions.actions.deals = ['view']

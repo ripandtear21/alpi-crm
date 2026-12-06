@@ -980,7 +980,11 @@ function PrimaryContact({
         </div>
       )}
       <ActionError error={error} />
+      {/* key: смена основного контакта сбрасывает открытые правки и черновики строк — иначе
+          «Зберегти» отправил бы черновик прежнего контакта в новый (он уже в кэше, заглушки
+          загрузки между ними нет). */}
       <RecordFields
+        key={contact.id}
         api={contactsApi}
         projectId={projectId}
         contact={asContactRecord(contact)}
