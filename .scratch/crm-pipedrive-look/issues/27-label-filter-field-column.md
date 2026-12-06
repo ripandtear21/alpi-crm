@@ -18,9 +18,12 @@ Source: решение оркестратора 2026-12-04 по новому п�
 
 - `apps/web/src/routes/deals/list/filter-options.ts`
 - `packages/shared/src/filters/index.ts` (только `LIST_COLUMNS.deals`)
-- `apps/web/src/routes/deals/list/list-view.tsx` (ячейка)
-- `apps/web/src/locales/{uk,ru}/filters.json`
-- тесты рядом
+- `apps/web/src/routes/deals/list/deals-list-page.tsx` (ячейка колонки; ячейки задаются здесь, а не в `list-view.tsx`)
+- `apps/web/src/routes/deals/list/lists-api.ts`, `apps/web/src/routes/deals/list/fake-lists-api.ts` (`labelIds` в строке списка)
+- `apps/web/src/components/filter-menu/condition-row.tsx`, `apps/web/src/components/filter-menu/filter-menu.css` (значение поля типа `id_set`: флажки с чипами меток, подписи операторов)
+- `apps/web/src/routes/tasks/tasks-page.tsx` (одна строка: метки из `useConditionDirectories`)
+- `apps/web/src/locales/{uk,ru}/filters.json`, `apps/web/src/locales/{uk,ru}/lists.json` (заголовок колонки)
+- `packages/shared/src/filters/sort.test.ts` и другие тесты рядом
 
 ## Done when
 
