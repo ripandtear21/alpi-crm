@@ -1,7 +1,8 @@
 import { sql } from 'kysely'
 import { audit } from '../audit/record.ts'
-import { recordChanges } from '../change-log/record.ts'
+import { diffFields, type FieldChange, recordChanges } from '../change-log/record.ts'
 import { type Outcome, ok, refuse, UUID } from '../contacts/http.ts'
+import { LABELS_HISTORY_FIELD } from '../deals/labels.ts'
 import { ownerAllowed } from '../deals/scope.ts'
 import {
   type DealRow,
@@ -133,6 +134,11 @@ export async function checkedDealPair(
 export interface DealMergeResult {
   merge: MergeView
   deal: DealView
+  /**
+   * Метки слитой сделки, которые не поместились у оставшейся (больше MAX_LABELS_PER_DEAL,
+   * deals/labels.ts) и не перенесены, — в порядке справочника (тикет crm-pipedrive-look/42).
+   */
+  overLimitLabelIds: string[]
 }
 
 /** Состояние сделки для истории: ответ API и все пользовательские поля (без фильтра роли). */
@@ -143,6 +149,17 @@ async function snapshot(ctx: DealMergeContext, id: string): Promise<Snapshot<Dea
 
 /** Поля истории сделки и строки товаров. */
 const HISTORY_FIELDS = [...LOGGED_FIELDS, 'products'] as const
+
+/**
+ * «Было → стало» меток сделки (тикет crm-pipedrive-look/42): полем истории `labels`, как при
+ * постановке и снятии метки (deals/labels.ts), а не `labelIds` ответа API.
+ */
+function labelChanges(before: Snapshot<DealView>, after: Snapshot<DealView>): FieldChange[] {
+  return diffFields(before.view, after.view, ['labelIds']).map((change) => ({
+    ...change,
+    field: LABELS_HISTORY_FIELD,
+  }))
+}
 
 /**
  * Слияние сделки `mergedId` в `survivorId`. `parentId` — слияние контактов, в том же действии
@@ -172,12 +189,15 @@ export async function mergeDeals(
     .execute()
   const record = await insertMerge(ctx, 'deal', pair, items, parentId)
   const survivorAfter = await snapshot(ctx, pair.survivorId)
+  const mergedAfter = await snapshot(ctx, pair.mergedId)
   await recordChanges(ctx, { type: 'deal', id: pair.survivorId }, [
     ...changesOf(survivorBefore, survivorAfter, HISTORY_FIELDS),
+    ...labelChanges(survivorBefore, survivorAfter),
     { field: 'mergedDealId', before: null, after: pair.mergedId },
   ])
   await recordChanges(ctx, { type: 'deal', id: pair.mergedId }, [
-    ...changesOf(mergedBefore, await snapshot(ctx, pair.mergedId), HISTORY_FIELDS),
+    ...changesOf(mergedBefore, mergedAfter, HISTORY_FIELDS),
+    ...labelChanges(mergedBefore, mergedAfter),
     { field: 'mergedIntoId', before: null, after: pair.survivorId },
   ])
   await audit.record(ctx.db, ctx.projectId, {
@@ -194,7 +214,13 @@ export async function mergeDeals(
   await emitEvent(ctx, 'deal.merged', { deal_id: pair.survivorId, merged_deal_id: pair.mergedId })
   const [merge] = await mergeViews(ctx.db, [record])
   if (!merge) throw new Error('слияние пропало в той же транзакции')
-  return ok({ merge, deal: survivorAfter.view })
+  return ok({
+    merge,
+    deal: survivorAfter.view,
+    overLimitLabelIds: items
+      .filter((item) => item.kind === 'deal_label_over_limit')
+      .map((item) => item.itemId ?? ''),
+  })
 }
 
 // ---- Откат -----------------------------------------------------------------------------------
@@ -312,10 +338,12 @@ export async function undoDealMerge(
   const mergedAfter = await snapshot(ctx, pair.mergedId)
   await recordChanges(ctx, { type: 'deal', id: pair.survivorId }, [
     ...changesOf(survivorBefore, survivorAfter, HISTORY_FIELDS),
+    ...labelChanges(survivorBefore, survivorAfter),
     { field: 'mergedDealId', before: pair.mergedId, after: null },
   ])
   await recordChanges(ctx, { type: 'deal', id: pair.mergedId }, [
     ...changesOf(mergedBefore, mergedAfter, HISTORY_FIELDS),
+    ...labelChanges(mergedBefore, mergedAfter),
     { field: 'mergedIntoId', before: pair.survivorId, after: null },
   ])
   await audit.record(ctx.db, ctx.projectId, {

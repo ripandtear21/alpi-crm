@@ -37,7 +37,13 @@ import { type IsoDate, todayIn } from '../rates/dates.ts'
 import { rateOn } from '../rates/store.ts'
 import { loadNextTasks, type NextTask, nextTaskSortKey } from './next-task.ts'
 import { dealInScope, ownerInScope } from './scope.ts'
-import type { DealContext, DealCurrency, DealStatus, DealsErrorCode } from './store.ts'
+import {
+  type DealContext,
+  type DealCurrency,
+  type DealStatus,
+  type DealsErrorCode,
+  dealLabelIds,
+} from './store.ts'
 
 // Выдача сделок для канбана и агрегаты его колонок (тикет crm-deals/11).
 //
@@ -139,6 +145,11 @@ export interface BoardDeal {
    * dealRottenSinceSql).
    */
   rottenSince: string | null
+  /**
+   * Метки сделки (тикет crm-pipedrive-look/42): id в порядке справочника (`deal_label.position`),
+   * одним запросом на страницу (store.ts, dealLabelIds).
+   */
+  labelIds: string[]
 }
 
 /** Страница выдачи `/api/v1` (packages/shared, Page). */
@@ -726,6 +737,10 @@ export async function listDealsPage(
     page.map((row) => ({ id: row.id, status: row.status as DealStatus })),
     now,
   )
+  const labels = await dealLabelIds(
+    ctx.db,
+    page.map((row) => row.id),
+  )
   const only = customCodes === undefined ? undefined : new Set(customCodes)
   const custom = await visibleCustom(
     ctx,
@@ -765,6 +780,7 @@ export async function listDealsPage(
       nextTask: nextTasks.get(row.id) ?? null,
       updatedAt: new Date(row.updated_at).toISOString(),
       rottenSince: isoOrNull(row.rotten_since as Date | string | null),
+      labelIds: labels.get(row.id) ?? [],
     })),
     next_cursor: nextCursor,
   }

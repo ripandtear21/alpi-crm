@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { sql } from 'kysely'
 import type { ChangeAuthor } from '../change-log/record.ts'
-import type { DealCurrency } from '../deals/store.ts'
+import { MAX_LABELS_PER_DEAL } from '../deals/labels.ts'
+import { type DealCurrency, dealLabelIds } from '../deals/store.ts'
 import { PRICE_COLUMN } from '../products/products.ts'
 import {
   attachedRow,
@@ -31,6 +32,11 @@ import {
 //    слитой и вернутся с ней). Основной контакт слитой, если он другой, становится участником
 //    оставшейся (решено без владельца — подтвердить); контакт в корзине — нет.
 // 4. Заметки и файлы.
+// 5. Метки (тикет crm-pipedrive-look/42): у оставшейся — объединение меток обеих без повторов, не
+//    больше MAX_LABELS_PER_DEAL; не поместившиеся метки слитой (по порядку справочника) не
+//    переносятся и записываются в слияние видом `deal_label_over_limit`. У слитой метки остаются:
+//    оставшаяся получает свои строки deal_label_link (их строку не меняют, а ставят), откат их
+//    снимает.
 //
 // История слитой сделки не переносится строками (change_log только добавляется): лента и
 // история оставшейся показывают её с пометкой (deals/store.ts, mergedDealIds).
@@ -375,6 +381,73 @@ async function participantExists(actor: ChangeAuthor, item: MovedItem): Promise<
   return row !== undefined
 }
 
+// ---- 5. Метки --------------------------------------------------------------------------------
+
+/**
+ * Метки: план — метки слитой, которых нет у оставшейся, в порядке справочника; первые до предела
+ * — вид `deal_label` (id метки в `itemId`), остальные — `deal_label_over_limit` (не переносятся,
+ * называются в итоге). Перенос — новая строка метки у оставшейся от имени сливающего; откат —
+ * снять её, если ещё стоит (нет — `changed`, метка удалена из справочника — `gone`).
+ */
+const LABELS: MergeRegistryRow = {
+  kinds: ['deal_label', 'deal_label_over_limit'],
+  async plan(actor, pair) {
+    const labels = await dealLabelIds(actor.db, [pair.survivorId, pair.mergedId])
+    const present = new Set(labels.get(pair.survivorId) ?? [])
+    const fresh = (labels.get(pair.mergedId) ?? []).filter((id) => !present.has(id))
+    if (fresh.length === 0) return []
+    // FOR KEY SHARE: метку не удалят из справочника, пока строка у оставшейся не записана.
+    await actor.db
+      .selectFrom('deal_label')
+      .select('id')
+      .where('id', 'in', fresh)
+      .orderBy('id')
+      .forKeyShare()
+      .execute()
+    const room = Math.max(0, MAX_LABELS_PER_DEAL - present.size)
+    return [
+      ...fresh.slice(0, room).map((id) => moved('deal_label', { itemId: id })),
+      ...fresh.slice(room).map((id) => moved('deal_label_over_limit', { itemId: id })),
+    ]
+  },
+  async apply(actor, pair, items) {
+    const labels = items.filter((item) => item.kind === 'deal_label')
+    if (labels.length === 0) return
+    await actor.db
+      .insertInto('deal_label_link')
+      .values(
+        labels.map((item) => ({
+          project_id: actor.projectId,
+          deal_id: pair.survivorId,
+          label_id: item.itemId ?? '',
+          created_by: actor.actorId,
+        })),
+      )
+      .execute()
+  },
+  async restore(actor, pair, items) {
+    const skips: UndoSkip[] = []
+    // shortcut: строка метки без своего id — метку, которую сняли и снова поставили после
+    // слияния, откат снимет как перенесённую. Отличать по времени постановки, если это мешает.
+    for (const item of items.filter((i) => i.kind === 'deal_label')) {
+      const back = await actor.db
+        .deleteFrom('deal_label_link')
+        .where('deal_id', '=', pair.survivorId)
+        .where('label_id', '=', item.itemId ?? '')
+        .returning('label_id')
+        .executeTakeFirst()
+      if (back) continue
+      const label = await actor.db
+        .selectFrom('deal_label')
+        .select('id')
+        .where('id', '=', item.itemId ?? '')
+        .executeTakeFirst()
+      skips.push(skipped(item, label ? 'changed' : 'gone'))
+    }
+    return skips
+  },
+}
+
 // ---- 4. Заметки, файлы и регистрации: attachedRow (registry.ts) -----------------------------
 
 /** Реестр слияния сделок. Порядок — порядок слияния; откат идёт в обратном. */
@@ -382,6 +455,7 @@ export const DEAL_MERGE_REGISTRY: MergeRegistry = [
   FIELDS,
   PRODUCTS,
   PARTICIPANTS,
+  LABELS,
   attachedRow('note', 'deal_id'),
   attachedRow('file', 'deal_id'),
   attachedRow('registration', 'deal_id'),

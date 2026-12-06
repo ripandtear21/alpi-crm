@@ -687,6 +687,171 @@ describe('слияние сделок', () => {
     })
   })
 
+  // ---- Метки (тикет crm-pipedrive-look/42) --------------------------------------------------
+
+  describe('метки', () => {
+    async function createLabel(name: string): Promise<string> {
+      return (
+        await json<{ id: string }>(
+          await call(admin, 'POST', '/v1/deal-labels', { name, color: 'blue' }),
+          201,
+        )
+      ).id
+    }
+
+    /** Метки на сделке — служебным подключением, как их поставил бы администратор. */
+    async function link(dealId: string, labelIds: readonly string[]) {
+      if (labelIds.length === 0) return
+      await h.owner
+        .insertInto('deal_label_link')
+        .values(
+          labelIds.map((labelId) => ({
+            project_id: projectA,
+            deal_id: dealId,
+            label_id: labelId,
+            created_by: admin.id,
+          })),
+        )
+        .execute()
+    }
+
+    /** Метки сделки в базе (и у скрытой) в порядке справочника. */
+    const labelsOf = async (dealId: string) =>
+      (
+        await h.owner
+          .selectFrom('deal_label_link as l')
+          .innerJoin('deal_label as d', 'd.id', 'l.label_id')
+          .select('l.label_id')
+          .where('l.deal_id', '=', dealId)
+          .orderBy('d.position')
+          .orderBy('d.created_at')
+          .orderBy('d.id')
+          .execute()
+      ).map((row) => row.label_id)
+
+    /** Строки истории `labels` сделки — служебным подключением, по порядку записи. */
+    const labelHistory = (dealId: string) =>
+      h.owner
+        .selectFrom('change_log')
+        .select(['before', 'after', 'actor_id'])
+        .where('entity_type', '=', 'deal')
+        .where('entity_id', '=', dealId)
+        .where('field', '=', 'labels')
+        .orderBy('occurred_at')
+        .orderBy('id')
+        .execute()
+
+    it('метки A и A, B — у оставшейся A, B; откат возвращает обеим их метки', async () => {
+      const a = await createLabel(`Злиття А ${++counter}`)
+      const b = await createLabel(`Злиття Б ${counter}`)
+      const { survivor, merged } = await pair()
+      await link(survivor.id, [a])
+      await link(merged.id, [a, b])
+
+      const done = await json<DealMergeResult>(await merge(survivor.id, merged.id))
+      expect(done.deal.labelIds).toEqual([a, b])
+      expect(
+        (await json<DealView>(await call(admin, 'GET', `/v1/deals/${survivor.id}`))).labelIds,
+      ).toEqual([a, b])
+      // У скрытой сделки метки остаются: оставшаяся получила свои строки.
+      expect(await labelsOf(merged.id)).toEqual([a, b])
+      const items = await h.owner
+        .selectFrom('merge_moved_item')
+        .select(['kind', 'item_id'])
+        .where('merge_id', '=', done.merge.id)
+        .where('kind', 'like', 'deal_label%')
+        .execute()
+      expect(items).toEqual([{ kind: 'deal_label', item_id: b }])
+      expect(done.overLimitLabelIds).toEqual([])
+      // История оставшейся: было [a] → стало [a, b] от имени сливающего; у слитой меток не меняли.
+      expect(await labelHistory(survivor.id)).toEqual([
+        { before: [a], after: [a, b], actor_id: admin.id },
+      ])
+      expect(await labelHistory(merged.id)).toEqual([])
+
+      const back = await json<DealUndoResult>(await undo(done.merge.id))
+      expect(back.skipped).toEqual([])
+      expect(back.deal.labelIds).toEqual([a])
+      expect(back.mergedDeal.labelIds).toEqual([a, b])
+      expect(await labelsOf(survivor.id)).toEqual([a])
+      expect(await labelsOf(merged.id)).toEqual([a, b])
+      expect(await labelHistory(survivor.id)).toEqual([
+        { before: [a], after: [a, b], actor_id: admin.id },
+        { before: [a, b], after: [a], actor_id: admin.id },
+      ])
+      expect(await labelHistory(merged.id)).toEqual([])
+    })
+
+    it('больше 20 вместе: не поместившиеся метки второй (по порядку справочника) не переносятся и записаны в слияние', async () => {
+      const own: string[] = []
+      for (let i = 0; i < 19; i++) own.push(await createLabel(`Своя ${++counter}`))
+      const first = await createLabel(`Друга перша ${++counter}`)
+      const second = await createLabel(`Друга друга ${counter}`)
+      const third = await createLabel(`Друга третя ${counter}`)
+      const { survivor, merged } = await pair()
+      await link(survivor.id, own)
+      await link(merged.id, [third, own[0] ?? '', second, first])
+
+      // Предпросмотр называет то же, что слияние: перейдёт одна, две не поместятся.
+      const preview = await json<DealMergePreview>(
+        await call(admin, 'POST', `/v1/deals/${survivor.id}/merge/preview`, {
+          merge_deal_id: merged.id,
+        }),
+      )
+      expect(preview.labels).toBe(1)
+      expect(preview.overLimitLabelIds).toEqual([second, third])
+
+      const done = await json<DealMergeResult>(await merge(survivor.id, merged.id))
+      expect(done.deal.labelIds).toEqual([...own, first])
+      expect(done.overLimitLabelIds).toEqual([second, third])
+      const items = await h.owner
+        .selectFrom('merge_moved_item')
+        .select(['kind', 'item_id'])
+        .where('merge_id', '=', done.merge.id)
+        .where('kind', 'like', 'deal_label%')
+        .execute()
+      expect(items).toEqual(
+        expect.arrayContaining([
+          { kind: 'deal_label', item_id: first },
+          { kind: 'deal_label_over_limit', item_id: second },
+          { kind: 'deal_label_over_limit', item_id: third },
+        ]),
+      )
+      expect(items).toHaveLength(3)
+
+      const back = await json<DealUndoResult>(await undo(done.merge.id))
+      expect(back.skipped).toEqual([])
+      expect(back.deal.labelIds).toEqual(own)
+      expect(back.mergedDeal.labelIds).toEqual([own[0], first, second, third])
+    })
+
+    it('метку, перенесённую слиянием, сняли с оставшейся — откат её пропускает (changed); удалили из справочника — gone', async () => {
+      const removed = await createLabel(`Знята ${++counter}`)
+      const deleted = await createLabel(`Видалена ${counter}`)
+      const { survivor, merged } = await pair()
+      await link(merged.id, [removed, deleted])
+      const done = await json<DealMergeResult>(await merge(survivor.id, merged.id))
+      expect(done.deal.labelIds).toEqual([removed, deleted])
+
+      await h.owner
+        .deleteFrom('deal_label_link')
+        .where('deal_id', '=', survivor.id)
+        .where('label_id', '=', removed)
+        .execute()
+      await json(await call(admin, 'DELETE', `/v1/deal-labels/${deleted}`))
+
+      const back = await json<DealUndoResult>(await undo(done.merge.id))
+      expect(back.skipped).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ kind: 'deal_label', itemId: removed, reason: 'changed' }),
+          expect.objectContaining({ kind: 'deal_label', itemId: deleted, reason: 'gone' }),
+        ]),
+      )
+      expect(back.skipped).toHaveLength(2)
+      expect(back.mergedDeal.labelIds).toEqual([removed])
+    })
+  })
+
   // ---- История -----------------------------------------------------------------------------
 
   describe('история', () => {

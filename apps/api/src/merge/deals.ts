@@ -76,6 +76,13 @@ export interface DealMergePreview {
   /** Сколько строк товаров получат цену товара в валюте оставшейся сделки. */
   convertedProducts: number
   participants: number
+  /** Сколько меток слитой перейдёт к оставшейся (тикет crm-pipedrive-look/42). */
+  labels: number
+  /**
+   * Метки слитой, которые не поместятся у оставшейся (больше MAX_LABELS_PER_DEAL,
+   * deals/labels.ts) и не перейдут, — в порядке справочника.
+   */
+  overLimitLabelIds: string[]
   /** Основной контакт слитой, который станет участником оставшейся; null — не станет. */
   primaryContactId: string | null
   notes: number
@@ -111,6 +118,8 @@ async function preview(
       (item) => (item.value as { convertedPrice: string | null }).convertedPrice !== null,
     ).length,
     participants: of('deal_participant').length,
+    labels: of('deal_label').length,
+    overLimitLabelIds: of('deal_label_over_limit').map((item) => item.itemId ?? ''),
     primaryContactId: primary ? (primary.value as { contactId: string }).contactId : null,
     notes: of('note').length,
     files: of('file').length,

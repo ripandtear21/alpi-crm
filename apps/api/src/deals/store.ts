@@ -91,6 +91,10 @@ export type DealsErrorCode =
    * названия видимых роли полей и число скрытых. Сделка остаётся на месте.
    */
   | 'STAGE_REQUIREMENTS_MISSING'
+  /** Метки нет в справочнике проекта (тикет crm-pipedrive-look/42): чужая, удалённая, не uuid. */
+  | 'LABEL_NOT_FOUND'
+  /** У сделки уже MAX_LABELS_PER_DEAL меток (deals/labels.ts): новая не ставится. */
+  | 'DEAL_LABEL_LIMIT_REACHED'
 
 export type Result<T> = Outcome<T, DealsErrorCode | ContactsErrorCode>
 
@@ -178,6 +182,11 @@ export interface DealView {
   productsTotal: number
   /** Значения пользовательских полей по коду (fields/values.ts). */
   custom: CustomValues
+  /**
+   * Метки сделки (тикет crm-pipedrive-look/42): id меток в порядке справочника
+   * (`deal_label.position`); пусто — меток нет.
+   */
+  labelIds: string[]
 }
 
 /** Поля, изменения которых пишутся в историю сделки (change_log). */
@@ -375,10 +384,34 @@ export async function writableDeal(
   return ok(row)
 }
 
+/**
+ * Метки сделок `dealIds` (тикет crm-pipedrive-look/42) одним запросом: id меток каждой сделки в
+ * порядке справочника (`position`, затем время создания и id). Сделки без меток в ответе нет.
+ */
+export async function dealLabelIds(
+  db: Kysely<Database>,
+  dealIds: readonly string[],
+): Promise<Map<string, string[]>> {
+  const byDeal = new Map<string, string[]>()
+  if (dealIds.length === 0) return byDeal
+  const rows = await db
+    .selectFrom('deal_label_link as l')
+    .innerJoin('deal_label as d', 'd.id', 'l.label_id')
+    .select(['l.deal_id', 'l.label_id'])
+    .where('l.deal_id', 'in', [...dealIds])
+    .orderBy('d.position')
+    .orderBy('d.created_at')
+    .orderBy('d.id')
+    .execute()
+  for (const row of rows)
+    byDeal.set(row.deal_id, [...(byDeal.get(row.deal_id) ?? []), row.label_id])
+  return byDeal
+}
+
 const iso = (value: Date | string) => new Date(value).toISOString()
 const isoOrNull = (value: Date | string | null) => (value === null ? null : iso(value))
 
-/** Ответ API для строк сделок: участники и строки товаров — одним запросом на всех. */
+/** Ответ API для строк сделок: участники, строки товаров и метки — одним запросом на всех. */
 export async function dealViews(viewer: FieldViewer, rows: DealRow[]): Promise<DealView[]> {
   if (rows.length === 0) return []
   const { db } = viewer
@@ -429,6 +462,7 @@ export async function dealViews(viewer: FieldViewer, rows: DealRow[]): Promise<D
     'deal',
     rows.map((row) => row.custom),
   )
+  const labels = await dealLabelIds(db, ids)
   return rows.map((row, index) => ({
     id: row.id,
     title: row.title,
@@ -456,6 +490,7 @@ export async function dealViews(viewer: FieldViewer, rows: DealRow[]): Promise<D
     products: linesByDeal.get(row.id) ?? [],
     productsTotal: totals.get(row.id) ?? 0,
     custom: custom[index] ?? {},
+    labelIds: labels.get(row.id) ?? [],
   }))
 }
 
