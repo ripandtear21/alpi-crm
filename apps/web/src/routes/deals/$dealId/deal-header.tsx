@@ -351,7 +351,8 @@ function Owner({
   if (deal.ownerId !== null && !candidates.some((candidate) => candidate.id === deal.ownerId)) {
     candidates.push({ id: deal.ownerId, name })
   }
-  const transfer = (ownerId: string | null) => run(() => api.update(projectId, deal.id, { ownerId }))
+  const transfer = (ownerId: string | null) =>
+    run(() => api.update(projectId, deal.id, { ownerId }))
   // Нынешний ответственный в меню есть, но не выбирается: смена на него же ничего не меняет.
   const items: MenuItem[] = [
     ...candidates.map((candidate) => ({
