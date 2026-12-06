@@ -7,6 +7,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type FormEvent, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useFormat } from '../../format/format-provider.tsx'
 // Значок типа живёт на экране «Типи задач» (тикет crm-tasks/02) и задуман общим для формы и
 // списка; перенести его в components — отдельным тикетом.
 import { TaskTypeIcon } from '../../routes/settings/task-types-page.tsx'
@@ -457,13 +458,15 @@ function OwnerDay({
   subject: string
   ownerName: string
 }) {
-  const { t, i18n } = useTranslation('tasks')
+  const { t } = useTranslation('tasks')
+  const format = useFormat()
   const api = useTasksApi()
   const date = draft.startDate
+  const isDay = /^\d{4}-\d{2}-\d{2}$/.test(date)
   const day = useQuery({
     queryKey: tasksQueryKey(projectId, 'day', draft.ownerId, date),
     queryFn: () => api.list(projectId, { from: date, to: date, owner: draft.ownerId, done: 'all' }),
-    enabled: /^\d{4}-\d{2}-\d{2}$/.test(date),
+    enabled: isDay,
   })
   const own: DayColumnTask = {
     id: draftId,
@@ -477,14 +480,9 @@ function OwnerDay({
   }
   // Сохранённая копия этой задачи заменяется черновиком — его и подсвечиваем.
   const tasks = [...(day.data ?? []).filter((task) => task.id !== draftId), own]
-  const [year = 0, month = 1, dayOfMonth = 1] = date.split('-').map(Number)
-  const dateText = Number.isNaN(Date.UTC(year, month - 1, dayOfMonth))
-    ? date
-    : new Intl.DateTimeFormat(i18n.language, {
-        day: 'numeric',
-        month: 'long',
-        timeZone: 'UTC',
-      }).format(Date.UTC(year, month - 1, dayOfMonth))
+  // Дата — модулем формата (тикет crm-pipedrive-look/39): «10 груд.» / «Dec 10». Недописанная
+  // дата из поля — как есть.
+  const dateText = isDay ? format.formatDayMonth(date) : date
   return (
     <section className="task-form__day" aria-label={t('day.title')}>
       <h3 className="task-form__day-title">{dateText}</h3>

@@ -24,7 +24,7 @@
 .day-column__grid {
   position: relative;
   display: grid;
-  grid-template-columns: 44px 1fr;
+  grid-template-columns: var(--hours-width, 44px) 1fr;
   max-height: 360px;
   overflow-y: auto;
   border: 1px solid var(--line);
@@ -119,6 +119,12 @@
 .day-column__lane {
   position: relative;
   min-width: 0;
+}
+
+/* 12h: подпись «12:00 PM» шире «00:00» (тикет crm-pipedrive-look/39). Та же ширина — у сетки
+   недели календаря (tasks-calendar-page.css, .tasks-calendar__week--12h). */
+.day-column__grid--12h {
+  --hours-width: 64px;
 }
 
 .day-column__grid--no-hours {

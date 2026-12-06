@@ -25,8 +25,13 @@
 .tasks-calendar__head,
 .tasks-calendar__scroll {
   display: grid;
-  grid-template-columns: 44px repeat(var(--days), minmax(0, 1fr));
+  grid-template-columns: var(--hours-width, 44px) repeat(var(--days), minmax(0, 1fr));
   scrollbar-gutter: stable;
+}
+
+/* 12h: колонка подписей часов шире — как .day-column__grid--12h в day-column.css. */
+.tasks-calendar__week--12h {
+  --hours-width: 64px;
 }
 
 .tasks-calendar__head {

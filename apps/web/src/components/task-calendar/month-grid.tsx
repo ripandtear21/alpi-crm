@@ -1,4 +1,5 @@
 import { useTranslation } from 'react-i18next'
+import { useFormat } from '../../format/format-provider.tsx'
 import { cx } from '../../ui/cx.ts'
 import {
   carriesTask,
@@ -7,7 +8,7 @@ import {
   DraggableTask,
   TASK_DRAG_TYPE,
 } from './day-column.tsx'
-import { coversDay, daysFrom, formatDay } from './task-move.ts'
+import { coversDay, daysFrom } from './task-move.ts'
 import './month-grid.css'
 
 // Месяц календаря задач (тикет crm-tasks/10): недели с понедельника, в клетке дня — задачи
@@ -46,12 +47,12 @@ export function MonthGrid({
   onOpenDay,
   loading = false,
 }: MonthGridProps) {
-  const { t, i18n } = useTranslation('calendar')
+  const { t } = useTranslation('calendar')
+  const format = useFormat()
   const days = daysFrom(from, to)
   const sorted = [...tasks].sort((a, b) => startKey(a).localeCompare(startKey(b)))
-  const weekdays = days
-    .slice(0, 7)
-    .map((date) => formatDay(date, i18n.language, { weekday: 'short' }))
+  // Дни недели и даты — модулем формата (тикет crm-pipedrive-look/39): «чт» / «Thu».
+  const weekdays = days.slice(0, 7).map((date) => format.formatWeekday(date, 'short'))
 
   return (
     <div className="month-grid">
@@ -61,7 +62,7 @@ export function MonthGrid({
         </div>
       ))}
       {days.map((date) => {
-        const label = formatDay(date, i18n.language)
+        const label = format.formatDateLong(date)
         const dayTasks = sorted.filter((task) => coversDay(task, date))
         const shown = dayTasks.slice(0, MONTH_CELL_LIMIT)
         const hidden = dayTasks.length - shown.length
@@ -114,7 +115,7 @@ export function MonthGrid({
                   )}
                 >
                   {task.startTime && task.startDate === date && (
-                    <span className="day-column__time">{task.startTime} </span>
+                    <span className="day-column__time">{format.formatTime(task.startTime)} </span>
                   )}
                   {task.subject}
                 </DraggableTask>

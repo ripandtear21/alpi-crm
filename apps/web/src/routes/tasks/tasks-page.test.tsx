@@ -18,6 +18,9 @@ import {
 } from '../../components/task-form/fake-tasks-api.ts'
 import type { Task } from '../../components/task-form/tasks-api.ts'
 import { TasksApiProvider } from '../../components/task-form/tasks-api-context.tsx'
+import { fakePreferencesApi } from '../../format/fake-preferences-api.ts'
+import { FormatProvider } from '../../format/format-provider.tsx'
+import type { PreferencesApi } from '../../format/preferences-api.ts'
 import { createI18n } from '../../i18n/index.ts'
 import { type FakeTasksScreenApi, fakeTasksScreenApi } from './fake-tasks-screen-api.ts'
 import { TasksPage } from './tasks-page.tsx'
@@ -71,22 +74,30 @@ function add(subject: string, fields: Partial<Task> = {}): Task {
   return task
 }
 
-function renderPage(
-  props: { search?: TasksSearch; onSearchChange?: (search: TasksSearch) => void } = {},
-) {
+/** `preferences` — личные настройки формата; без них — dmy и 24h. */
+function renderPage({
+  preferences,
+  ...props
+}: {
+  search?: TasksSearch
+  onSearchChange?: (search: TasksSearch) => void
+  preferences?: PreferencesApi
+} = {}) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <I18nextProvider i18n={createI18n('uk')}>
       <QueryClientProvider client={queryClient}>
-        <TasksApiProvider api={tasks}>
-          <TasksPage
-            api={screenApi}
-            projectId={PROJECT}
-            projectCode="ALPI"
-            userId={ids.me}
-            {...props}
-          />
-        </TasksApiProvider>
+        <FormatProvider api={preferences} userId={ids.me} projectId={PROJECT}>
+          <TasksApiProvider api={tasks}>
+            <TasksPage
+              api={screenApi}
+              projectId={PROJECT}
+              projectCode="ALPI"
+              userId={ids.me}
+              {...props}
+            />
+          </TasksApiProvider>
+        </FormatProvider>
       </QueryClientProvider>
     </I18nextProvider>,
   )
@@ -1101,4 +1112,34 @@ describe('экран «Задачі»: колонки Pipedrive и выделе�
     const table = screen.getByRole('table', { name: 'Задачі' })
     expect(await axeViolations(table)).toEqual([])
   }, 15_000)
+})
+
+describe('экран «Задачі»: формат дат и времени (тикет crm-pipedrive-look/39)', () => {
+  /** Текст колонки «Дата» строки задачи (первая колонка — флажок выбора, у неё тоже ячейка). */
+  async function startOf(subject: string): Promise<string> {
+    await shownSubjects()
+    const table = screen.getByRole('table', { name: 'Задачі' })
+    const column = within(table)
+      .getAllByRole('columnheader')
+      .findIndex((th) => (th.textContent ?? '').replace(/[↑↓↕]/g, '').trim() === 'Дата')
+    const row = table.querySelector<HTMLElement>(`[data-subject="${subject}"]`)
+    if (!row || column < 0) throw new Error(`нет строки «${subject}» или колонки «Дата»`)
+    return within(row).getAllByRole('cell')[column]?.textContent ?? ''
+  }
+
+  it('dmy и 24h: «04.12.2026 10:00», период — «03.12.2026 – 08.12.2026»', async () => {
+    renderPage()
+    expect(await startOf('Сьогоднішній дзвінок')).toBe('04.12.2026 10:00')
+    expect(await startOf('Кілька днів')).toBe('03.12.2026 – 08.12.2026')
+  })
+
+  it('us и 12h: «Dec 4, 2026, 10:00 AM», период — «Dec 3, 2026 – Dec 8, 2026»', async () => {
+    renderPage({
+      preferences: fakePreferencesApi({ language: 'uk', dateFormat: 'us', timeFormat: '12h' }),
+    })
+    await waitFor(async () =>
+      expect(await startOf('Сьогоднішній дзвінок')).toBe('Dec 4, 2026, 10:00\u00a0AM'),
+    )
+    expect(await startOf('Кілька днів')).toBe('Dec 3, 2026 – Dec 8, 2026')
+  })
 })

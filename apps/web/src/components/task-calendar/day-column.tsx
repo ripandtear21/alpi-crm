@@ -8,6 +8,8 @@ import {
   useRef,
 } from 'react'
 import { useTranslation } from 'react-i18next'
+import type { Format } from '../../format/format.ts'
+import { useFormat } from '../../format/format-provider.tsx'
 import { cx } from '../../ui/cx.ts'
 import { type BlockLane, blockLanes, type TimedBlock } from './block-layout.ts'
 import './day-column.css'
@@ -103,8 +105,11 @@ function blockStyle(block: TimedBlock, { lane, lanes }: BlockLane): CSSPropertie
   }
 }
 
-function timeText(task: DayColumnTask): string {
-  return task.endTime ? `${task.startTime}–${task.endTime}` : (task.startTime ?? '')
+/** Время блока по личной настройке 24h/12h: «10:00–11:30» / «10:00 AM–11:30 AM». */
+function timeText(task: DayColumnTask, format: Format): string {
+  if (task.startTime === null) return ''
+  const start = format.formatTime(task.startTime)
+  return task.endTime ? `${start}–${format.formatTime(task.endTime)}` : start
 }
 
 /** Ячейки сетки календаря — по полчаса: начало HH:MM. */
@@ -265,6 +270,7 @@ export function DayHours({
 }) {
   const { t } = useTranslation('tasks')
   const { t: tc } = useTranslation('calendar')
+  const format = useFormat()
   const timed = tasks
     .filter((task) => !isAllDay(task))
     .sort((a, b) => (a.startTime ?? '').localeCompare(b.startTime ?? ''))
@@ -284,12 +290,19 @@ export function DayHours({
   }
 
   return (
-    <div className={cx('day-column__grid', !showHours && 'day-column__grid--no-hours')} ref={ref}>
+    <div
+      className={cx(
+        'day-column__grid',
+        format.settings.timeFormat === '12h' && 'day-column__grid--12h',
+        !showHours && 'day-column__grid--no-hours',
+      )}
+      ref={ref}
+    >
       {showHours && (
         <div className="day-column__hours" aria-hidden="true">
           {HOURS.map((hour) => (
             <span key={hour} className="day-column__hour">
-              {`${String(hour).padStart(2, '0')}:00`}
+              {format.formatTime(`${String(hour).padStart(2, '0')}:00`)}
             </span>
           ))}
         </div>
@@ -309,7 +322,7 @@ export function DayHours({
                   tabIndex={-1}
                   className="day-column__slot"
                   data-time={time}
-                  aria-label={tc('slot', { date: label, time })}
+                  aria-label={tc('slot', { date: label, time: format.formatTime(time) })}
                   onClick={() => actions.onCreate?.(date, time)}
                 />
               ) : (
@@ -322,7 +335,7 @@ export function DayHours({
           {timed.map((task) => {
             const content = (
               <>
-                <span className="day-column__time">{timeText(task)}</span> {task.subject}
+                <span className="day-column__time">{timeText(task, format)}</span> {task.subject}
               </>
             )
             return actions ? (

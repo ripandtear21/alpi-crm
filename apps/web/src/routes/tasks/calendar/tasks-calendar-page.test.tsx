@@ -12,6 +12,9 @@ import {
 } from '../../../components/task-form/fake-tasks-api.ts'
 import type { Task } from '../../../components/task-form/tasks-api.ts'
 import { TasksApiProvider } from '../../../components/task-form/tasks-api-context.tsx'
+import { fakePreferencesApi } from '../../../format/fake-preferences-api.ts'
+import { FormatProvider } from '../../../format/format-provider.tsx'
+import type { PreferencesApi } from '../../../format/preferences-api.ts'
 import { createI18n } from '../../../i18n/index.ts'
 import { type FakeTaskCalendarApi, fakeTaskCalendarApi } from './fake-calendar-api.ts'
 import { TasksCalendarPage } from './tasks-calendar-page.tsx'
@@ -33,27 +36,30 @@ function add(subject: string, fields: Partial<Task> = {}): Task {
   return task
 }
 
-function renderPage() {
+/** `preferences` — личные настройки формата; без них — dmy и 24h. */
+function renderPage(preferences?: PreferencesApi) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <I18nextProvider i18n={createI18n('uk')}>
       <QueryClientProvider client={queryClient}>
-        <TasksApiProvider api={tasks}>
-          <TasksCalendarPage
-            api={calendarApi}
-            projectId={PROJECT}
-            projectCode="ALPI"
-            userId={ids.me}
-            today={TODAY}
-          />
-        </TasksApiProvider>
+        <FormatProvider api={preferences} userId={ids.me} projectId={PROJECT}>
+          <TasksApiProvider api={tasks}>
+            <TasksCalendarPage
+              api={calendarApi}
+              projectId={PROJECT}
+              projectCode="ALPI"
+              userId={ids.me}
+              today={TODAY}
+            />
+          </TasksApiProvider>
+        </FormatProvider>
       </QueryClientProvider>
     </I18nextProvider>,
   )
 }
 
 /**
- * День (шапка и строка «Без часу») или клетка месяца по доступному имени («вівторок, 8 грудня»),
+ * День (шапка и строка «Без часу») или клетка месяца по доступному имени («вівторок, 8 грудня 2026»),
  * когда задачи загружены.
  */
 async function day(name: string): Promise<HTMLElement> {
@@ -62,7 +68,7 @@ async function day(name: string): Promise<HTMLElement> {
   return region
 }
 
-/** Часы дня — отдельная часть под шапкой, в прокрутке: «вівторок, 8 грудня — за годинами». */
+/** Часы дня — отдельная часть под шапкой, в прокрутке: «вівторок, 8 грудня 2026 — за годинами». */
 const hoursOf = (region: HTMLElement) =>
   screen.getByRole('region', { name: `${region.getAttribute('aria-label')} — за годинами` })
 
@@ -160,7 +166,7 @@ describe('календарь «Задачі»: виды', () => {
     )
     expect(viewButton('Тиждень').getAttribute('aria-pressed')).toBe('true')
 
-    const tuesday = await day('вівторок, 8 грудня')
+    const tuesday = await day('вівторок, 8 грудня 2026')
     await waitFor(() =>
       expect(calendarApi.calls.list.at(-1)).toEqual({
         from: '2026-12-07',
@@ -176,7 +182,7 @@ describe('календарь «Задачі»: виды', () => {
     expect(Number.parseFloat(call.style.height)).toBeCloseTo((90 / 1440) * 100, 3)
     expect(call.textContent).toContain('10:00–11:30')
 
-    const wednesday = await day('середа, 9 грудня')
+    const wednesday = await day('середа, 9 грудня 2026')
     expect(subjectsIn(allDayOf(wednesday))).toEqual([
       expect.stringContaining('Підготувати договір'),
     ])
@@ -184,17 +190,21 @@ describe('календарь «Задачі»: виды', () => {
 
     // Виставка 10–12 грудня — строкой сверху каждого своего дня и только их.
     // В названии пятницы — апостроф U+02BC, как его пишет Intl.
-    for (const name of ['четвер, 10 грудня', 'пʼятниця, 11 грудня', 'субота, 12 грудня']) {
+    for (const name of [
+      'четвер, 10 грудня 2026',
+      'пʼятниця, 11 грудня 2026',
+      'субота, 12 грудня 2026',
+    ]) {
       expect(subjectsIn(allDayOf(await day(name)))).toContainEqual(
         expect.stringContaining('Виставка'),
       )
     }
-    for (const name of ['середа, 9 грудня', 'неділя, 13 грудня']) {
+    for (const name of ['середа, 9 грудня 2026', 'неділя, 13 грудня 2026']) {
       expect(subjectsIn(allDayOf(await day(name))).join()).not.toContain('Виставка')
     }
 
     // Выполненная — приглушённая; чужая задача не попала: фильтр — «мои».
-    const thursday = await day('четвер, 10 грудня')
+    const thursday = await day('четвер, 10 грудня 2026')
     expect(taskItem(timedOf(thursday), 'Виконаний дзвінок').className).toContain(
       'day-column__task--done',
     )
@@ -204,13 +214,13 @@ describe('календарь «Задачі»: виды', () => {
   it('прокручиваются только часы: шапка дней и строки «Без часу» стоят над прокруткой', async () => {
     renderPage()
     const names = [
-      'понеділок, 7 грудня',
-      'вівторок, 8 грудня',
-      'середа, 9 грудня',
-      'четвер, 10 грудня',
-      'пʼятниця, 11 грудня',
-      'субота, 12 грудня',
-      'неділя, 13 грудня',
+      'понеділок, 7 грудня 2026',
+      'вівторок, 8 грудня 2026',
+      'середа, 9 грудня 2026',
+      'четвер, 10 грудня 2026',
+      'пʼятниця, 11 грудня 2026',
+      'субота, 12 грудня 2026',
+      'неділя, 13 грудня 2026',
     ]
     const days = await Promise.all(names.map((name) => day(name)))
     const scroller = hoursOf(days[0] as HTMLElement).parentElement as HTMLElement
@@ -224,7 +234,7 @@ describe('календарь «Задачі»: виды', () => {
     expect(scroller.contains(screen.getByText('Підготувати договір'))).toBe(false)
 
     await userEvent.click(viewButton('День'))
-    const today = await day('четвер, 10 грудня')
+    const today = await day('четвер, 10 грудня 2026')
     const dayScroller = hoursOf(today).parentElement as HTMLElement
     expect(dayScroller.contains(allDayOf(today))).toBe(false)
     expect(dayScroller.scrollTop).toBe(8 * 40)
@@ -232,21 +242,21 @@ describe('календарь «Задачі»: виды', () => {
 
   it('стрелки листают неделю, «Сьогодні» возвращает; «День» — один день', async () => {
     renderPage()
-    await day('вівторок, 8 грудня')
+    await day('вівторок, 8 грудня 2026')
     await userEvent.click(screen.getByRole('button', { name: 'Вперед' }))
-    await day('понеділок, 14 грудня')
+    await day('понеділок, 14 грудня 2026')
     expect(calendarApi.calls.list.at(-1)).toMatchObject({ from: '2026-12-14', to: '2026-12-20' })
     await userEvent.click(screen.getByRole('button', { name: 'Сьогодні' }))
-    await day('вівторок, 8 грудня')
+    await day('вівторок, 8 грудня 2026')
     expect(calendarApi.calls.list.at(-1)).toMatchObject({ from: '2026-12-07', to: '2026-12-13' })
 
     await userEvent.click(viewButton('День'))
     expect(viewButton('День').getAttribute('aria-pressed')).toBe('true')
-    await day('четвер, 10 грудня')
-    expect(screen.queryByRole('region', { name: 'вівторок, 8 грудня' })).toBeNull()
+    await day('четвер, 10 грудня 2026')
+    expect(screen.queryByRole('region', { name: 'вівторок, 8 грудня 2026' })).toBeNull()
     expect(calendarApi.calls.list.at(-1)).toMatchObject({ from: TODAY, to: TODAY })
     await userEvent.click(screen.getByRole('button', { name: 'Назад' }))
-    await day('середа, 9 грудня')
+    await day('середа, 9 грудня 2026')
     expect(calendarApi.calls.list.at(-1)).toMatchObject({ from: '2026-12-09', to: '2026-12-09' })
   })
 
@@ -255,21 +265,21 @@ describe('календарь «Задачі»: виды', () => {
       add(subject, { startDate: '2026-12-15', endDate: '2026-12-15' })
     }
     renderPage()
-    await day('вівторок, 8 грудня')
+    await day('вівторок, 8 грудня 2026')
     await userEvent.click(viewButton('Місяць'))
     // Сетка месяца — полные недели: с понедельника 30 листопада по неділю 3 січня.
-    const cell = await day('вівторок, 15 грудня')
+    const cell = await day('вівторок, 15 грудня 2026')
     expect(calendarApi.calls.list.at(-1)).toMatchObject({ from: '2026-11-30', to: '2027-01-03' })
     expect(within(cell).getAllByRole('listitem')).toHaveLength(3)
     const more = within(cell).getByRole('button', { name: /ще 2/i })
     expect(more.textContent).toBe('ще 2')
-    expect(subjectsIn(await day('вівторок, 8 грудня'))).toEqual([
+    expect(subjectsIn(await day('вівторок, 8 грудня 2026'))).toEqual([
       expect.stringContaining('Дзвінок клієнту'),
     ])
 
     await userEvent.click(more)
     expect(viewButton('День').getAttribute('aria-pressed')).toBe('true')
-    const opened = await day('вівторок, 15 грудня')
+    const opened = await day('вівторок, 15 грудня 2026')
     expect(subjectsIn(allDayOf(opened))).toHaveLength(5)
   })
 })
@@ -277,8 +287,8 @@ describe('календарь «Задачі»: виды', () => {
 describe('календарь «Задачі»: перетаскивание', () => {
   it('перенос на 15:00 другого дня — PATCH с новым началом и тем же концом через длительность', async () => {
     renderPage()
-    const tuesday = await day('вівторок, 8 грудня')
-    const wednesday = await day('середа, 9 грудня')
+    const tuesday = await day('вівторок, 8 грудня 2026')
+    const wednesday = await day('середа, 9 грудня 2026')
     const call = taskItem(timedOf(tuesday), 'Дзвінок клієнту')
     expect(call.getAttribute('draggable')).toBe('true')
     drag(call, slot(wednesday, '15:00'))
@@ -301,8 +311,8 @@ describe('календарь «Задачі»: перетаскивание', ()
 
   it('перенос в строку «без часу» снимает время', async () => {
     renderPage()
-    const tuesday = await day('вівторок, 8 грудня')
-    const thursday = await day('четвер, 10 грудня')
+    const tuesday = await day('вівторок, 8 грудня 2026')
+    const thursday = await day('четвер, 10 грудня 2026')
     drag(taskItem(timedOf(tuesday), 'Дзвінок клієнту'), allDayOf(thursday))
     await waitFor(() => expect(tasks.calls.update).toHaveLength(1))
     expect(tasks.calls.update[0]?.change).toEqual({
@@ -316,8 +326,8 @@ describe('календарь «Задачі»: перетаскивание', ()
   it('без права «задачі: змінювати» перетаскивания нет', async () => {
     calendarApi.permissions.actions.tasks = ['view', 'create']
     renderPage()
-    const tuesday = await day('вівторок, 8 грудня')
-    const wednesday = await day('середа, 9 грудня')
+    const tuesday = await day('вівторок, 8 грудня 2026')
+    const wednesday = await day('середа, 9 грудня 2026')
     // Права загружены: клик по пустому месту уже создаёт задачу.
     await waitFor(() => expect(slot(wednesday, '15:00').tagName).toBe('BUTTON'))
     const call = taskItem(timedOf(tuesday), 'Дзвінок клієнту')
@@ -340,12 +350,12 @@ describe('календарь «Задачі»: перетаскивание', ()
       { id: ids.olena, name: 'Олена Колега' },
     ]
     renderPage()
-    await day('вівторок, 8 грудня')
+    await day('вівторок, 8 грудня 2026')
     await userEvent.click(screen.getByRole('button', { name: /^Відповідальний:/ }))
     await userEvent.click(await screen.findByRole('checkbox', { name: 'Олена Колега' }))
-    const wednesday = await day('середа, 9 грудня')
+    const wednesday = await day('середа, 9 грудня 2026')
     const foreign = await waitFor(() => taskItem(timedOf(wednesday), 'Задача Олени'))
-    const own = taskItem(timedOf(await day('вівторок, 8 грудня')), 'Дзвінок клієнту')
+    const own = taskItem(timedOf(await day('вівторок, 8 грудня 2026')), 'Дзвінок клієнту')
     await waitFor(() => expect(own.getAttribute('draggable')).toBe('true'))
     expect(foreign.getAttribute('draggable')).not.toBe('true')
     drag(foreign, slot(wednesday, '15:00'))
@@ -355,7 +365,7 @@ describe('календарь «Задачі»: перетаскивание', ()
 
   it('клик по пустому месту — окно новой задачи с этим временем', async () => {
     renderPage()
-    const wednesday = await day('середа, 9 грудня')
+    const wednesday = await day('середа, 9 грудня 2026')
     await waitFor(() => expect(slot(wednesday, '15:00').tagName).toBe('BUTTON'))
     await userEvent.click(slot(wednesday, '15:00'))
     const dialog = await screen.findByRole('dialog', { name: 'Нова задача' })
@@ -379,7 +389,7 @@ describe('календарь «Задачі»: фильтры', () => {
     })
     add('Дожати оплату', { startDate: '2026-12-09', endDate: '2026-12-09', typeId: ids.archived })
     renderPage()
-    const wednesday = await day('середа, 9 грудня')
+    const wednesday = await day('середа, 9 грудня 2026')
     /** Темы строки «Без часу» среды: текст задачи начинается с темы, дальше могут быть значки. */
     const shown = () =>
       ['Підготувати договір', 'Зустріч з батьками', 'Дожати оплату'].filter((subject) =>
@@ -412,7 +422,7 @@ describe('календарь «Задачі»: фильтры', () => {
 
   it('смена фильтра ответственного перечитывает период', async () => {
     renderPage()
-    await day('вівторок, 8 грудня')
+    await day('вівторок, 8 грудня 2026')
     const before = calendarApi.calls.list.length
     await userEvent.click(screen.getByRole('button', { name: /^Відповідальний:/ }))
     await userEvent.click(await screen.findByRole('checkbox', { name: 'Олена Колега' }))
@@ -425,5 +435,56 @@ describe('календарь «Задачі»: фильтры', () => {
       withDone: true,
     })
     expect(await screen.findByText('Задача Олени', { exact: false })).toBeTruthy()
+  })
+})
+
+describe('календарь «Задачі»: формат дат и времени (тикет crm-pipedrive-look/39)', () => {
+  const title = () => screen.getByRole('heading', { level: 2 })
+
+  it('dmy и 24h: дни, «тиждень», «місяць» и время — как пишет модуль формата', async () => {
+    add('Зустріч', { startDate: TODAY, startTime: '15:13', endDate: TODAY, endTime: '16:00' })
+    renderPage()
+    const thursday = await day('четвер, 10 грудня 2026')
+    expect(title().textContent).toBe('7 – 13 груд. 2026')
+    expect(thursday.querySelector('.tasks-calendar__day-name')?.textContent).toBe('Чт 10')
+    expect(taskItem(timedOf(thursday), 'Зустріч').textContent).toContain('15:13–16:00')
+    expect(screen.getAllByText('15:00').length).toBeGreaterThan(0)
+    expect(document.querySelector('.tasks-calendar__week--12h')).toBeNull()
+
+    await userEvent.click(viewButton('Місяць'))
+    const cell = await day('четвер, 10 грудня 2026')
+    expect(title().textContent).toBe('Грудень 2026')
+    expect(screen.getAllByText('чт').length).toBe(1)
+    expect(taskItem(cell, 'Зустріч').textContent).toBe('15:13 Зустріч')
+
+    await userEvent.click(viewButton('День'))
+    await day('четвер, 10 грудня 2026')
+    expect(title().textContent).toBe('Четвер, 10 грудня 2026')
+  })
+
+  it('us и 12h: «Thu», «December 2026», «3:13 PM»', async () => {
+    add('Зустріч', { startDate: TODAY, startTime: '15:13', endDate: TODAY, endTime: '16:00' })
+    renderPage(fakePreferencesApi({ language: 'uk', dateFormat: 'us', timeFormat: '12h' }))
+    const thursday = await day('Thursday, December 10, 2026')
+    expect(title().textContent).toBe('Dec 7 – 13, 2026')
+    expect(thursday.querySelector('.tasks-calendar__day-name')?.textContent).toBe('Thu 10')
+    expect(taskItem(timedOf(thursday), 'Зустріч').textContent).toContain(
+      '3:13\u00a0PM–4:00\u00a0PM',
+    )
+    // Подписи часов — по 12h; запрос по тексту сводит неразрывный пробел к обычному.
+    expect(screen.getAllByText('3:00 PM').length).toBeGreaterThan(0)
+    // «12:00 PM» шире «00:00»: колонка подписей часов — шире (day-column.css, 12h).
+    expect(document.querySelector('.tasks-calendar__week--12h')).not.toBeNull()
+    expect(hoursOf(thursday).querySelector('.day-column__grid--12h')).not.toBeNull()
+
+    await userEvent.click(viewButton('Місяць'))
+    const cell = await day('Thursday, December 10, 2026')
+    expect(title().textContent).toBe('December 2026')
+    expect(screen.getAllByText('Thu').length).toBe(1)
+    expect(taskItem(cell, 'Зустріч').textContent).toBe('3:13\u00a0PM Зустріч')
+
+    await userEvent.click(viewButton('День'))
+    await day('Thursday, December 10, 2026')
+    expect(title().textContent).toBe('Thursday, December 10, 2026')
   })
 })

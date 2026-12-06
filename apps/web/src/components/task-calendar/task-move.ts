@@ -46,15 +46,6 @@ export function daysBetween(from: string, to: string): number {
   return Math.round((toMs(to) - toMs(from)) / DAY_MS)
 }
 
-/** Дата прописью на языке интерфейса; по умолчанию — «вівторок, 8 грудня». */
-export function formatDay(
-  date: string,
-  language: string,
-  options: Intl.DateTimeFormatOptions = { weekday: 'long', day: 'numeric', month: 'long' },
-): string {
-  return new Intl.DateTimeFormat(language, { ...options, timeZone: 'UTC' }).format(toMs(date))
-}
-
 /** Дни с `from` по `to` включительно. */
 export function daysFrom(from: string, to: string): string[] {
   return Array.from({ length: daysBetween(from, to) + 1 }, (_, index) => addDays(from, index))

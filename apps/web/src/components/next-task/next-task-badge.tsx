@@ -2,6 +2,7 @@ import type { NextTaskState } from '@alpi/shared'
 import { type QueryClient, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useFormat } from '../../format/format-provider.tsx'
 import { TaskTypeIcon } from '../../routes/settings/task-types-page.tsx'
 import { Button } from '../../ui/button.tsx'
 import { Checkbox } from '../../ui/checkbox.tsx'
@@ -176,7 +177,8 @@ function NearestTask({
   projectId: string
   onDone: () => void
 }) {
-  const { t, i18n } = useTranslation('deals')
+  const { t } = useTranslation('deals')
+  const format = useFormat()
   const api = useTasksApi()
   const queryClient = useQueryClient()
   const complete = useCompleteTask(projectId)
@@ -195,16 +197,15 @@ function NearestTask({
   }
   const date = nextTask.startDate ?? task.data.startDate
   const time = nextTask.startDate === undefined ? task.data.startTime : nextTask.startTime
-  // Дата задачи — календарная дата проекта: полдень UTC, чтобы пояс браузера не сдвинул день.
-  const day = new Intl.DateTimeFormat(i18n.language, {
-    dateStyle: 'medium',
-    timeZone: 'UTC',
-  }).format(new Date(`${date}T12:00:00Z`))
+  // Дата — календарный день проекта, время — на часах: модуль формата (тикет
+  // crm-pipedrive-look/39) не сдвигает их поясом браузера. «01.12.2026, 09:30» / «Dec 1, 2026,
+  // 9:30 AM».
+  const day = format.formatDate(date)
   return (
     <div className="next-task-dialog__task">
       <p className="next-task-dialog__subject">{task.data.subject}</p>
       <p className="next-task-dialog__when">
-        {day}, {time ?? t('nextTask.allDay')}
+        {day}, {time ? format.formatTime(time) : t('nextTask.allDay')}
       </p>
       <Checkbox
         label={t('nextTask.done')}
