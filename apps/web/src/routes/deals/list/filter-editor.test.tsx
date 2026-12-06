@@ -15,7 +15,7 @@ import {
   type SavedFilterResponse,
   type SavedFilterVisibility,
 } from '@alpi/shared'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
 import { describe, expect, it, vi } from 'vitest'
 import { fakeFilter } from '../../../components/filter-menu/fake-filter-menu-api.ts'
@@ -959,7 +959,9 @@ describe('редактор условий: столбцы фильтра и «П
     const row = addRow()
     select(row, 'Поле', 'status')
     select(row, 'Значення', 'won')
-    fireEvent.click(within(panel()).getByRole('button', { name: 'Попередній перегляд' }))
+    const link = within(panel()).getByRole('button', { name: 'Попередній перегляд' })
+    expect(link.className).toBe('ui-button ui-button--quiet ui-dialog__foot-start')
+    fireEvent.click(link)
 
     const region = await within(panel()).findByRole('region', { name: 'Попередній перегляд' })
     expect(await within(region).findByText('12 угод')).toBeTruthy()
@@ -975,20 +977,6 @@ describe('редактор условий: столбцы фильтра и «П
     expect(within(panel()).queryByRole('region', { name: 'Попередній перегляд' })).toBeNull()
   })
 
-  it('«Попередній перегляд» — ссылка слева в подвале панели, кнопки сохранения — за ней (тикет crm-pipedrive-look/49)', () => {
-    const preview = vi.fn<(filter: FilterGroup) => Promise<FilterPreview>>()
-    for (const onSave of [vi.fn(async () => {}), undefined]) {
-      renderEditor({ preview, ...(onSave ? { onSave } : {}) })
-      const foot = panel().querySelector('.ui-dialog__foot')
-      const link = within(panel()).getByRole('button', { name: 'Попередній перегляд' })
-      expect(foot?.firstElementChild).toBe(link)
-      expect(link.classList.contains('ui-button--quiet')).toBe(true)
-      expect(link.classList.contains('ui-dialog__foot-start')).toBe(true)
-      expect(panel().querySelector('.ui-dialog__body')?.contains(link)).toBe(false)
-      cleanup()
-    }
-  })
-
   it('«Попередній перегляд»: отказ сервера — текст под кнопкой; незаполненное условие — без запроса', async () => {
     const preview = vi.fn<(filter: FilterGroup) => Promise<FilterPreview>>(async () => {
       throw new Error('422')
@@ -996,7 +984,9 @@ describe('редактор условий: столбцы фильтра и «П
     renderEditor({ preview, entity: 'contacts' })
     const row = addRow()
     select(row, 'Поле', 'name')
-    fireEvent.click(within(panel()).getByRole('button', { name: 'Попередній перегляд' }))
+    const link = within(panel()).getByRole('button', { name: 'Попередній перегляд' })
+    expect(panel().querySelector('.ui-dialog__foot')?.firstElementChild).toBe(link)
+    fireEvent.click(link)
     expect(await within(panel()).findByText('Заповніть значення в усіх умовах.')).toBeTruthy()
     expect(preview).not.toHaveBeenCalled()
 
