@@ -3,7 +3,7 @@ import { startTestDatabase, type TestDatabase } from '@alpi/db/testing'
 import type { Kysely } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
-// Миграция 0055_note_html (тикет crm-pipedrive-look/45) на embedded PostgreSQL с данными: старые
+// Миграция 0057_note_html (тикет crm-pipedrive-look/45) на embedded PostgreSQL с данными: старые
 // заметки — простой текст — переводятся в HTML заметки: экранирование `&`, `<`, `>`, переносы
 // строк — `<br>`. Проверка базы на длину note.text поднимается с 20 000 до 100 000 символов:
 // после экранирования заметка бывает длиннее прежнего предела (решение оркестратора по раннему
@@ -11,8 +11,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 // меняет. down возвращает предел 20 000, только если все заметки в него влезают, иначе падает с
 // понятной ошибкой; тексты остаются HTML.
 
-const BEFORE = '0054_deal_lost_field_codes'
-const MIGRATION = '0055_note_html'
+const BEFORE = '0056_view_setting_kanban_view'
+const MIGRATION = '0057_note_html'
 
 describe(`миграция ${MIGRATION}`, () => {
   let testDb: TestDatabase

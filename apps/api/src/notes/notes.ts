@@ -69,7 +69,7 @@ import { MAX_NOTE_INPUT_LENGTH, MAX_NOTE_LENGTH, MAX_PINNED_NOTES, noteRoutes } 
 // Не больше MAX_PINNED_NOTES живых закреплённых у записи (заметки в корзине не считаются) —
 // 422 PIN_LIMIT_REACHED; счёт под рекомендательной блокировкой записи до конца транзакции.
 //
-// Заметки с форматированием (тикет crm-pipedrive-look/45; миграция 0055): note.text — HTML из
+// Заметки с форматированием (тикет crm-pipedrive-look/45; миграция 0057): note.text — HTML из
 // белого списка (sanitizeNoteHtml, @alpi/shared). Каждая запись текста — POST, PATCH и PUT —
 // проходит readText: очистка до проверки длины, картинки — только файлы-картинки проекта.
 

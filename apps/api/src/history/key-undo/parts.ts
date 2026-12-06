@@ -177,7 +177,7 @@ export const NOTE_UNDO_BASE: UndoHandlerPart = {
       if (field === 'text') {
         if (typeof value !== 'string') throw new UndoRefusal('INVALID_VALUE')
         // note.text — очищенный HTML (тикет crm-pipedrive-look/45). Прежний текст из истории
-        // проходит ту же нормализацию, что запись заметки: строки истории до миграции 0055 —
+        // проходит ту же нормализацию, что запись заметки: строки истории до миграции 0057 —
         // простой текст, а строка могла попасть в базу и мимо API.
         const text = await filterNoteImages(trx, ctx.projectId, noteHtmlFromInput(value))
         if (isNoteEmpty(text)) throw new UndoRefusal('INVALID_VALUE')
