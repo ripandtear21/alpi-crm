@@ -103,6 +103,14 @@
   font-size: 14px;
   cursor: pointer;
 }
+.note-editor__tool > span {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.note-editor__icon {
+  display: block;
+}
 .note-editor__tool:hover:not(:disabled) {
   background: var(--hover);
   color: var(--ink);

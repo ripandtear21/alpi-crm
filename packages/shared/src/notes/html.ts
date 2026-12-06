@@ -132,17 +132,57 @@ export function sanitizeNoteHtml(html: string, options: SanitizeNoteOptions = {}
     .replace(/(?:\s|<br>)+$/, '')
 }
 
-/** Похоже на HTML: есть тег, комментарий или ссылка на символ. */
-const LOOKS_LIKE_HTML = /<[a-z!/?]|&(?:#\d+|#x[\da-f]+|[a-z][a-z\d]*);/i
+/** Теги, по которым вход считается HTML: белый список и то, что очистка переводит в него. */
+const HTML_SIGN_TAGS = [
+  'p',
+  'br',
+  'b',
+  'strong',
+  'i',
+  'em',
+  'u',
+  's',
+  'strike',
+  'ul',
+  'ol',
+  'li',
+  'blockquote',
+  'a',
+  'img',
+  'div',
+  'span',
+  'h[1-6]',
+]
 
 /**
- * Текст заметки, как его прислал клиент или сервис, — в очищенный HTML. Простой текст (без тегов
- * и ссылок на символы, так пишут сервисы и старые клиенты) экранируется, переносы строк — `<br>`
- * (plainTextToNoteHtml); остальное считается HTML. Очищается в обоих случаях.
+ * Вход — HTML: целый открывающий тег из HTML_SIGN_TAGS (`<b>`, `<a href="…">`, `<br/>`) или
+ * любой закрывающий тег (`</script>`). `<` без целого тега (`if a<b then`, `x <y`, `<3`) — текст.
+ */
+const HTML_TAG = new RegExp(
+  `<(?:${HTML_SIGN_TAGS.join('|')})(?:\\s[^<>]*)?/?>|</[a-z][a-z\\d]*\\s*>`,
+  'i',
+)
+
+/** `&`, который не начинает ссылку на символ вида `&имя;`, `&#123;`, `&#x1F;`. */
+const BARE_AMPERSAND = /&(?!(?:[a-z][a-z\d]*|#\d+|#x[\da-f]+);)/gi
+
+/**
+ * Текст заметки, как его прислал клиент или сервис, — в очищенный HTML. Вход с тегом (HTML_TAG)
+ * очищается как HTML. Вход без тегов — текст: `<` и `>` экранируются, переносы строк — `<br>`,
+ * одиночный `&` — `&amp;`, а ссылки на символы (`&lt;`, `&amp;`) остаются: так пишет редактор
+ * однострочную заметку «a &lt; b». Цена: сервис, буквально написавший «&amp;», получит «&», как в
+ * миграции 0052. Очищается в обоих случаях.
  */
 export function noteHtmlFromInput(input: string): string {
   const text = input.trim()
-  return sanitizeNoteHtml(LOOKS_LIKE_HTML.test(text) ? text : plainTextToNoteHtml(text))
+  if (HTML_TAG.test(text)) return sanitizeNoteHtml(text)
+  return sanitizeNoteHtml(
+    text
+      .replace(BARE_AMPERSAND, '&amp;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;')
+      .replace(/\r\n|\r|\n/g, '<br>'),
+  )
 }
 
 /** Простой текст в HTML заметки: экранирование `&`, `<`, `>`, переносы строк — `<br>`. */

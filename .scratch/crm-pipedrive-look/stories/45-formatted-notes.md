@@ -59,27 +59,40 @@ export function sanitizeNoteHtml(html: string, options: SanitizeNoteOptions = {}
 
 ## 4. Простой текст сервисов и старых клиентов — экранированный, с `<br>`
 
-Code: `packages/shared/src/notes/html.ts:143-155` · key lines: 145, 151, 152, 153, 154
+Code: `packages/shared/src/notes/html.ts:161-186` · key lines: 162, 167, 178, 181, 182, 183, 184
 ```ts
+const HTML_TAG = new RegExp(
+  `<(?:${HTML_SIGN_TAGS.join('|')})(?:\\s[^<>]*)?/?>|</[a-z][a-z\\d]*\\s*>`,
+  'i',
+)
+
+/** `&`, который не начинает ссылку на символ вида `&имя;`, `&#123;`, `&#x1F;`. */
+const BARE_AMPERSAND = /&(?!(?:[a-z][a-z\d]*|#\d+|#x[\da-f]+);)/gi
+
+/**
+ * Текст заметки, как его прислал клиент или сервис, — в очищенный HTML. Вход с тегом (HTML_TAG)
+ * очищается как HTML. Вход без тегов — текст: `<` и `>` экранируются, переносы строк — `<br>`,
+ * одиночный `&` — `&amp;`, а ссылки на символы (`&lt;`, `&amp;`) остаются: так пишет редактор
+ * однострочную заметку «a &lt; b». Цена: сервис, буквально написавший «&amp;», получит «&», как в
+ * миграции 0052. Очищается в обоих случаях.
+ */
 export function noteHtmlFromInput(input: string): string {
   const text = input.trim()
-  return sanitizeNoteHtml(LOOKS_LIKE_HTML.test(text) ? text : plainTextToNoteHtml(text))
-}
-
-/** Простой текст в HTML заметки: экранирование `&`, `<`, `>`, переносы строк — `<br>`. */
-export function plainTextToNoteHtml(text: string): string {
-  return text
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replace(/\r\n|\r|\n/g, '<br>')
+  if (HTML_TAG.test(text)) return sanitizeNoteHtml(text)
+  return sanitizeNoteHtml(
+    text
+      .replace(BARE_AMPERSAND, '&amp;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;')
+      .replace(/\r\n|\r|\n/g, '<br>'),
+  )
 }
 ```
-- Что делает: вход без тегов, комментариев и ссылок на символы (`LOOKS_LIKE_HTML`, строка 136) считается простым текстом: `&`, `<`, `>` экранируются, переносы строк (`\r\n`, `\r`, `\n`) становятся `<br>`. Очистка идёт в обоих случаях.
-- Почему здесь: пункт 3 тикета требует сохранять простой текст «с переносами строк в `<br>`, с экранированием `<`, `>`, `&`». Миграция (шаг 8) переводит старые заметки так же.
-- Без него: «ціна < 100 & торг» сервиса разбиралась бы как HTML: часть после `<` могла пропасть, переносы строк — слиться в одну строку.
+- Что делает: HTML-ом считается только вход с целым открывающим тегом из белого списка (и `div`, `span`, `h1`–`h6`, которые очистка переводит в него) или с любым закрывающим тегом. Остальное — текст: `<` и `>` экранируются, переносы строк (`\r\n`, `\r`, `\n`) становятся `<br>`, одиночный `&` — `&amp;`, а ссылки на символы (`&lt;`, `&amp;`) остаются. Очистка идёт в обоих случаях.
+- Почему здесь: пункт 3 тикета требует сохранять простой текст «с переносами строк в `<br>`, с экранированием `<`, `>`, `&`». Правило «только целый тег» — доработка после проверки PR: прежнее «любое `<буква`» превращало «if a<b then» сервиса в «if a». Ссылки на символы остаются, потому что редактор пишет однострочную заметку без тегов как «a &lt; b» (комментарий на строках 169-175).
+- Без него: «if a<b then» или «x <y», записанные ключом API, молча теряли бы конец текста с ответом 201.
 - Требование: [Что сделать](../issues/45-formatted-notes.md#что-сделать), пункт 3
-- Риски и пробелы test-ов: простой текст, похожий на HTML (например «a <b> c» без закрытия), считается HTML и очищается — неоднозначность выбора; цена — потерянный тег-похожий фрагмент, а не XSS.
+- Риски и пробелы test-ов: правило зафиксировано таблицами в `html.test.ts` (текст: «if a<b then», «x <y», «<3», «AT&T;», «a&copyb», «<script>alert(1)» без закрытия; HTML: «a<b>c», «<br/>», «текст</div>») и записью ключом в `formatted.test.ts`. Мутанты «тег без `>`», «без закрывающего тега», «без экранирования одиночного `&`» и прежнее правило `/<[a-z]/` роняют тесты. Цена: сервис, буквально написавший «&amp;», получит «&»; «a <b then> c» — HTML.
 
 ## 5. Сервер: картинка остаётся, только если это живой файл-картинка проекта той же записи
 
@@ -269,13 +282,17 @@ export function noteNodes(html: string, target: Document = document): Node[] {
 - Строки истории (`change_log`) до 0052 миграция не переводит: их нормализует откат (шаг 7).
 - `apps/api/src/files/sniff.ts`: только читается (`ALLOWED_TYPES`).
 - Название заметки в корзине (`apps/api/src/trash/routes.ts`, `noteTrashTitle`) — доработка после красного CI: оно строилось из сырого `note.text` и показало бы `<br>` и `&lt;`; теперь — `noteToPlainText`, пробелы в один, первые 120 символов (кодовых точек). Других мест, где из `note.text` делается текст для людей, нет: лента и правка показывают HTML, названия истории, журнал, уведомления и поиск текст заметок не берут.
+- Чтение в корзине первых 4000 символов вместо всего `note.text` (предложение проверки, необязательное): не сделано. Обрезка HTML по смещению режет тег или ссылку на символ, а разницы в названии тест не увидит; цена — до 100 000 символов на заметку на странице корзины.
+- Значки кнопок «Посилання» и «Зображення» — inline SVG (`note-editor-icons.tsx`) вместо эмодзи: дизайн-система запрещает эмодзи (`docs/design/actum-design-system.md`, «Иконки интерфейса»).
 
 ## 13. Как проверено
 
-- `pnpm vitest run packages/shared/src/notes/html.test.ts` — 86 тестов, exit 0.
+- `pnpm vitest run packages/shared/src/notes/html.test.ts` — 102 теста, exit 0.
+- `pnpm vitest run apps/api/src/notes/formatted.test.ts` — 12 тестов, exit 0.
+- `pnpm vitest run apps/api/src/trash/attached.test.ts apps/api/src/trash/wiring.test.ts` — 19 тестов, exit 0; мутанты «сырой текст в названии» и «обрезка по UTF-16» роняют `attached.test.ts`.
+- `pnpm vitest run apps/web/src/components/note-editor/note-editor.test.tsx` — 19 тестов, exit 0; мутанты «эмодзи вместо значка» роняют его.
 - `pnpm vitest run apps/api/src/notes/` — exit 0; `apps/api/src/notes/migration.test.ts` под общей нагрузкой падал по таймауту 30 с, отдельно — exit 0.
 - `pnpm vitest run apps/api/src/history/key-undo/key-undo.test.ts` — 30 тестов, exit 0.
-- `pnpm vitest run apps/api/src/trash/attached.test.ts apps/api/src/trash/wiring.test.ts` — 19 тестов, exit 0; мутанты «сырой текст в названии» и «обрезка по UTF-16» роняют `attached.test.ts`.
 - `pnpm vitest run packages/db/src/project-isolation.test.ts` — 63 теста, exit 0.
 - `pnpm vitest run` по `note-editor`, папке `timeline`, `deal-card-page.test.tsx`, `contact-card-page.test.tsx` и `i18n.test.ts` — 162 теста, exit 0.
 - `pnpm --filter @alpi/web build` — exit 0. `gate fast` (lint и typecheck) — exit 0.
