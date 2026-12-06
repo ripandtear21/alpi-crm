@@ -1,6 +1,6 @@
 # Code story — crm-pipedrive-look 47: Долги волны 23 в API: свободная причина проигрыша в выгрузке, сортировке и кодах полей, длина после обрезки, откат 0048
 
-Kind: pr · Epic: crm-pipedrive-look · Ticket: 47 · PR: - · Language: ru
+Kind: pr · Epic: crm-pipedrive-look · Ticket: 47 · PR: #250 · Language: ru
 
 ## 1. Что было не так
 
