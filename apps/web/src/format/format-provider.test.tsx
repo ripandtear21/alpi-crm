@@ -356,6 +356,34 @@ describe('FormatProvider: смена проекта и пользователя'
     })
   })
 
+  it('формат сохранён в X, пока открыт Y с настройками в кэше, — Y не спрашивается снова', async () => {
+    const backend = fakePreferencesApi(
+      { language: 'uk', dateFormat: 'dmy', timeFormat: '24h' },
+      { [X]: 'ru', [Y]: 'uk' },
+    )
+    const { api, releasePut } = withHeldPut(backend)
+    const i18n = createI18n('uk')
+    const queryClient = newCache()
+    const view = render(shell(queryClient, i18n, api, X))
+    await waitFor(() => expect(i18n.language).toBe('ru'))
+    view.rerender(shell(queryClient, i18n, api, Y))
+    await waitFor(() => expect(i18n.language).toBe('uk'))
+    view.rerender(shell(queryClient, i18n, api, X))
+    await waitFor(() => expect(i18n.language).toBe('ru'))
+
+    fireEvent.click(screen.getByRole('button', { name: 'us' }))
+    view.rerender(shell(queryClient, i18n, api, Y))
+    await act(async () => releasePut())
+    await waitFor(() =>
+      expect(queryClient.getQueryData(['preferences', 'user-1', Y])).toMatchObject({
+        dateFormat: 'us',
+      }),
+    )
+    await act(async () => {})
+    expect(backend.reads).toEqual([X, Y])
+    expect(i18n.language).toBe('uk')
+  })
+
   it('выбор одного пользователя не достаётся другому в той же вкладке', async () => {
     const first = server({ language: 'uk' })
     const second = server({ language: 'uk' })

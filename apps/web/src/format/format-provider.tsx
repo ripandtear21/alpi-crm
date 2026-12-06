@@ -40,8 +40,9 @@ interface PreferencesContextValue {
   /** Настройки с сервера и поверх них выбор в этом окне; до ответа и выбора — пусто. */
   preferences: Partial<UserPreferences>
   /**
-   * Выбор действует в окне сразу; `PUT` — в фоне. Обещание: `true` — сервер сохранил, `false` —
-   * отказал (выбор действует в окне до перезагрузки). Не отклоняется.
+   * Выбор действует в окне сразу; `PUT` — в фоне. Обещание: `true` — сохранено или сохранять
+   * некуда (нет клиента настроек), `false` — сервер отказал (выбор действует в окне до
+   * перезагрузки). Не отклоняется.
    */
   save(change: UserPreferencesUpdate): Promise<boolean>
 }
@@ -71,11 +72,9 @@ async function storeSaved(
   saved: UserPreferences,
 ): Promise<void> {
   // GET, который разминулся с PUT (любого проекта), мог прочитать настройки до записи: его ответ
-  // отбрасываем. Отменённый запрос без данных остаётся без данных и сам не повторяется: сервер
-  // спросят снова при следующем открытии проекта или при возврате фокуса в окно. Если это
-  // открытый сейчас проект (переход X→Y, пока шёл PUT), до этого он показывает прежние настройки
-  // и выбор в окне. Сейчас на экране этого не видно: переключатель всегда шлёт `language`, язык
-  // держит выбор в окне, а формат — прежние настройки того же пользователя; долг — тикету 06.
+  // отбрасываем. Отменённый запрос без данных сам не повторяется: закрытый проект спросят снова,
+  // когда его откроют, а открытый сейчас (переход X→Y, пока шёл PUT, тикет 06) спрашиваем сразу
+  // ниже — иначе он показывал бы настройки X до возврата фокуса в окно.
   await queryClient.cancelQueries({ queryKey: ['preferences', userId] })
   queryClient.setQueryData(current, saved)
   const others = (key: QueryKey) => JSON.stringify(key) !== JSON.stringify(current)
@@ -93,6 +92,12 @@ async function storeSaved(
       predicate: (query) => others(query.queryKey),
     })
   }
+  // Открытый проект, чей GET отменён без данных, — спросить заново: ответ уже после записи.
+  void queryClient.refetchQueries({
+    queryKey: ['preferences', userId],
+    type: 'active',
+    predicate: (query) => others(query.queryKey) && query.state.data === undefined,
+  })
 }
 
 const PreferencesContext = createContext<PreferencesContextValue | null>(null)

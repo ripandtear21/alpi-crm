@@ -20,6 +20,11 @@ type MenuProps = {
   size?: ButtonSize
   /** К какому краю кнопки прижато меню. */
   align?: 'start' | 'end'
+  /**
+   * Блок над пунктами (например, имя и email в меню аватара): только показ — фокус на него не
+   * встаёт, стрелки его пропускают.
+   */
+  header?: ReactNode
 }
 
 /**
@@ -34,6 +39,7 @@ export function Menu({
   variant = 'secondary',
   size = 'md',
   align = 'start',
+  header,
 }: MenuProps) {
   const [open, setOpen] = useState(false)
   const [active, setActive] = useState(0)
@@ -135,6 +141,7 @@ export function Menu({
           className={cx('ui-popup', align === 'end' && 'ui-popup--end')}
           onKeyDown={onMenuKeyDown}
         >
+          {header && <div role="none">{header}</div>}
           {items.map((item, index) => (
             <button
               key={item.id}

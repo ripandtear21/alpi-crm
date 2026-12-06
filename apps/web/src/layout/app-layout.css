@@ -61,8 +61,10 @@
   border-radius: var(--r-block);
 }
 
-.app-header__prefs {
+/* Колокольчик и аватар — у правого края шапки. */
+.app-header__end {
   display: flex;
+  flex: none;
   align-items: center;
   gap: var(--s-2);
   margin-left: auto;
@@ -100,12 +102,17 @@
   color: var(--ink-3);
 }
 
+/* Меню аватара (тикет crm-pipedrive-look/06): кнопка ui/menu.tsx — круг с инициалами. */
 .app-header__avatar {
-  display: inline-grid;
   flex: none;
+}
+
+.app-header__avatar .ui-menu > button {
+  display: inline-grid;
   place-items: center;
   width: var(--avatar);
   height: var(--avatar);
+  min-height: 0;
   padding: 0;
   border: 0;
   border-radius: 50%;
@@ -113,9 +120,37 @@
   box-shadow: inset 0 0 0 1px var(--line-2);
   font: 500 var(--fs-label) var(--ff-text);
   color: var(--ink);
+  text-decoration: none;
 }
 
-.app-header__avatar:disabled,
+.app-header__avatar .ui-menu > button:hover,
+.app-header__avatar .ui-menu > button[aria-expanded="true"] {
+  background: var(--hover);
+  text-decoration: none;
+}
+
+/* Имя и email над пунктами меню. */
+.app-header__me {
+  display: grid;
+  gap: 2px;
+  max-width: var(--popup-min-w);
+  margin-bottom: var(--s-1);
+  padding: 8px 10px 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.app-header__me-name {
+  color: var(--ink);
+  font-weight: 600;
+  font-size: var(--fs-ui);
+}
+
+.app-header__me-email {
+  color: var(--ink-3);
+  font-size: var(--fs-meta);
+  overflow-wrap: anywhere;
+}
+
 .app-header__icon:disabled {
   opacity: 0.6;
 }
@@ -286,11 +321,6 @@
   .app-header__project select {
     width: 100%;
     max-width: none;
-  }
-
-  .app-header__prefs {
-    order: 1;
-    margin-left: 0;
   }
 
   .app-header__search {
