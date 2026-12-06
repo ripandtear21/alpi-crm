@@ -88,7 +88,7 @@ export function currentProjectRoutes() {
         const project = await c
           .get('db')
           .selectFrom('project')
-          .select(['id', 'code', 'name'])
+          .select(['id', 'code', 'name', 'timezone'])
           .where('id', '=', c.get('projectId'))
           .executeTakeFirstOrThrow()
         return c.json<ProjectSummary>(project)

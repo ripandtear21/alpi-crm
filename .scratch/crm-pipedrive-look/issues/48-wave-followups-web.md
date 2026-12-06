@@ -1,7 +1,8 @@
 # Долги волны 04/29/36/37 в вебе: параметр closed списка, каркас, часовой пояс, люди задачи
 
 Type: task
-Status: open
+Status: claimed 2026-12-06T20:15Z
+Branch: crm-pipedrive-look/48
 Blocked by: 11
 Risk: —
 Source: разбиение тикета 47 (`47-wave-followups-lost-reason-and-list.md`, п. 4–7; подтверждено владельцем 2026-12-06); исходно — отчёт волны crm-pipedrive-look (тикеты 04, 29, 36, 37), 2026-12-05 — находки проверяющих и max-review PR #215 вне объёма тикетов. Блокирован тикетом 11: п. 4 правит ссылку listHref в `apps/web/src/routes/deals/kanban-page.tsx`, который правит тикет 11.

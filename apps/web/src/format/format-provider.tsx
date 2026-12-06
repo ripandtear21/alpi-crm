@@ -109,6 +109,11 @@ export interface FormatProviderProps {
   userId: string
   /** Текущий проект: его язык — язык того, кто свой не выбирал. */
   projectId: string | undefined
+  /**
+   * Часовой пояс текущего проекта (IANA, тикет crm-pipedrive-look/48): моменты времени экранов —
+   * в нём. Нет (адрес без проекта, тесты экранов) — пояс браузера.
+   */
+  timeZone?: string | undefined
   children: ReactNode
 }
 
