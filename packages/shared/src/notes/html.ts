@@ -43,6 +43,10 @@ const IMAGE_SRC = new RegExp(
   'i',
 )
 
+// URL есть и в Node, и в браузере, но пакет собирается без библиотек DOM и типов Node (только
+// ES2023) — объявлена та часть, что нужна здесь.
+declare const URL: new (url: string) => { readonly protocol: string }
+
 /** Схемы адресов ссылок. */
 const LINK_PROTOCOLS = new Set(['http:', 'https:', 'mailto:', 'tel:'])
 
