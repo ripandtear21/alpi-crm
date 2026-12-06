@@ -30,12 +30,19 @@ Source: перенесён из `crm-integrations-api/10` (решение орк
 ## Done when
 
 - [ ] Тест на embedded PostgreSQL: ключ создаёт заметку с `pinned: true`, `GET ?pinned=true` отдаёт её; менеджер открепляет; ключ закрепляет заметку менеджера — `200`; ключ меняет текст заметки менеджера — `403`, как раньше.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/notes/pinned.test.ts` exit 0 · mac - · 011f65b7cebb38b1df7fbc76cfefd20297ca7418
 - [ ] Тест прав: ключ без «сделки: изменять» — `403`; сделка вне охвата изменения — `404`; заметка в корзине — `404`.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/notes/pinned.test.ts` exit 0 · mac - · 011f65b7cebb38b1df7fbc76cfefd20297ca7418
 - [ ] Тест: закрепление не меняет `deal.updated_at`; 101-я закреплённая заметка сделки — `422 PIN_LIMIT_REACHED`.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/notes/pinned.test.ts` exit 0 · mac - · 011f65b7cebb38b1df7fbc76cfefd20297ca7418
 - [ ] Тест изоляции: ключ проекта B не закрепляет заметку проекта A и не видит её в `?pinned=true`.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/notes/pinned.test.ts` exit 0 · mac - · 011f65b7cebb38b1df7fbc76cfefd20297ca7418
 - [ ] Тест для контакта и организации: закрепить, открепить, отбор.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/notes/pinned.test.ts` exit 0 · mac - · 011f65b7cebb38b1df7fbc76cfefd20297ca7418
 - [ ] Тест журнала: закрепление ключом пишет `note.pinned` с автором-ключом; экран журнала показывает подпись uk и ru.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/notes/pinned.test.ts apps/web/src/routes/settings/audit-page.test.tsx` exit 0 · mac - · 011f65b7cebb38b1df7fbc76cfefd20297ca7418
 - [ ] `GET /v1/openapi.json` описывает `pin`, `pinned` и `pinnedAt`.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/notes/pinned.test.ts` exit 0 · mac - · 011f65b7cebb38b1df7fbc76cfefd20297ca7418
 - [ ] `pnpm verify` зелёный (CI).
 
 Проверка: max-review и линза безопасности (`security`) — изменение чужих заметок ключом.
