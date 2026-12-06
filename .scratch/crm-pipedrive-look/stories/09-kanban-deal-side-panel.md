@@ -307,3 +307,11 @@ Code: `apps/web/src/components/deal-card/deal-card.css:5-16` · key lines: 5
 3. Почему нажатие на «Взяти в роботу» не открывает панель, хотя обработчик стоит на всей карточке?
    - Ответ: обработчик карточки пропускает нажатия, цель которых внутри кнопки, ссылки или меню (`INTERACTIVE`), а нажатие на заголовок уже отменено ссылкой (`defaultPrevented`).
    - Строки: `apps/web/src/components/deal-card/deal-card.tsx:77-81`
+
+## 15. Что нашёл review и что осталось
+
+> VERIFIED
+> Noted: вне диффа — routes/deals/$dealId/deal-card.css:37 глобальные .deal-card могут ложиться на карточку канбана (обратная утечка, файл тикета 34); второй h1 в панели; app-layout.css:270 перебивает .deal-card__title; не покрыты тестами Alt-нажатие, удаление сделки из панели, ?deal= другой воронки, COLUMN_LIMIT при подгрузке стрелкой
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 79622 + 84807 = 164429
+> Не смог проверить (could not verify): e2e acceptance.spec.ts:382 локально не запускался — только зелёный CI на голове; мутанты deal-panel.tsx:56, kanban-page.tsx:846, :862, :873, :881, deal-card-page.tsx:183 не повторялись; Alt-нажатие, удаление сделки из панели, ?deal= сделки другой воронки и COLUMN_LIMIT при подгрузке стрелкой тестами не покрыты.

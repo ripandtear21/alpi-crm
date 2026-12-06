@@ -1,7 +1,8 @@
 # Формат дат и времени через модуль: задачи и календарь
 
 Type: task
-Status: claimed 2026-12-06T02:18Z
+Status: done 2026-12-06T03:52Z
+PR: #226
 Branch: crm-pipedrive-look/39
 Blocked by: 04, 05
 Source: решение владельца 2026-12-04 (пункт 3); отзыв критика 2026-12-04, возражение 3 (тикет 05 разбит по областям: 05, 39, 40); .scratch/crm-pipedrive-look/spec.md («Личные настройки: формат дат и денег»); docs/research/pipedrive-parity.md (строки 0.3, 14.1)
@@ -20,11 +21,15 @@ Source: решение владельца 2026-12-04 (пункт 3); отзыв 
 
 - [ ] `grep` по перечисленным папкам не находит `Intl.DateTimeFormat`, `Intl.NumberFormat` и `toLocale*String`.
   - evidence: test-run pass · `! grep -rnE "Intl\.(DateTimeFormat|NumberFormat)|toLocale[A-Za-z]*String" apps/web/src/routes/tasks apps/web/src/components/task-calendar apps/web/src/components/task-form apps/web/src/components/next-task` exit 0 · mac - · 1fa7195c2485ebb9411f899397b54be7c330b72b
+  - evidence: review pass · PR #226 · - - · 7f1eb02bb3501ff8597a4ceab8670aa85a545e31
 - [ ] Тесты экрана задач, календаря (день, неделя, месяц), окна задачи и метки следующей задачи проходят; с настройкой `us` и `12h` календарь показывает «Thu», «December 2026», «3:13 PM».
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/tasks/calendar/tasks-calendar-page.test.tsx` exit 0 (13 tests, us/12h: Thu, December 2026, 3:13 PM); `pnpm vitest run apps/web/src/routes/tasks/tasks-page.test.tsx` exit 0 (39); `pnpm vitest run apps/web/src/components/task-form/task-form.test.tsx` exit 0 (18); next-task-badge, day-column, task-move, block-layout exit 0 · mac - · 1fa7195c2485ebb9411f899397b54be7c330b72b
+  - evidence: review pass · PR #226 · - - · 7f1eb02bb3501ff8597a4ceab8670aa85a545e31
 - [ ] Скриншоты списка задач и календаря (неделя) с `dmy`/`24h` и `us`/`12h`, светлая и тёмная тема, приложены к отчёту.
   - evidence: screenshot pass · Playwright page.screenshot на собранном клиенте ветки (vite build + vite preview, API подменён), 1440x900: /tmp/cpl-w4/impl-39/shots/{tasks-list,calendar-week}-{dmy-24h,us-12h}-{light,dark}.png · mac dev · b5f9ba950e57d4a58900f13270475525d5932398
+  - evidence: review pass · PR #226 · - - · 7f1eb02bb3501ff8597a4ceab8670aa85a545e31
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47600157742 · ci - · 7f1eb02bb3501ff8597a4ceab8670aa85a545e31
 
 ## Результат
 

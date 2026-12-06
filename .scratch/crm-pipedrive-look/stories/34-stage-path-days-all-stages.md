@@ -171,3 +171,13 @@ Code: `apps/web/src/routes/deals/$dealId/deal-card.css:124-135` · key lines: 13
 3. Сделку вернули с «Рішення» на «Контакт». Почему у «Рішення» нет дней, хотя в истории он есть?
    - Ответ: дни берутся только для этапов с индексом не больше текущего, а «Рішення» теперь впереди.
    - Строки: `apps/web/src/routes/deals/$dealId/deal-header.tsx:400-403`
+
+## 9. Что нашёл review и что осталось
+
+> VERIFIED
+> Noted: evidence тикета ссылается на 2635bd68 (до серверного rebase; патч = 366683c) — заменить коммитом только в .scratch/, agreed by the verifier; тесты «карточка сделки: статусы» (deal-card-page.test.tsx:175,258) падают по таймауту под нагрузкой вместе с embedded PostgreSQL — вне диффа
+> Consider: none
+> Dismissed: none
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 66935 + 67467 = 134402
+> Не смог проверить (could not verify): контраст --ink-3 в браузере не мерился; флакость двух старых тестов «карточка сделки: статусы» на origin/main не проверялась.
