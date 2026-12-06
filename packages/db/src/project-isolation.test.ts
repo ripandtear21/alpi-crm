@@ -5,6 +5,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createDb, createProject, type Database, withProject } from './index.ts'
 import { createMigrator, migrateToLatest } from './migrate.ts'
 import type {
+  DealLabelLinkTable,
+  DealLabelTable,
   FilterFavoriteTable,
   FilterPinTable,
   NotificationTable,
@@ -69,6 +71,7 @@ const migrationNames = [
   '0047_user_preferences',
   '0048_deal_lost_comment',
   '0049_filter_favorite_all',
+  '0050_deal_labels',
 ]
 
 /**
@@ -90,6 +93,13 @@ const TASK_TYPE_ICON_KEYS = [
   'bubble',
   'linegraph',
 ]
+
+/**
+ * Ключи цветов метки сделки, которые пускает deal_label_color_values (0050_deal_labels). Тот же
+ * список — DEAL_LABEL_COLORS в packages/shared/src/deal-labels.ts: @alpi/db от @alpi/shared не
+ * зависит, поэтому список повторён здесь и сверяется с проверкой таблицы.
+ */
+const DEAL_LABEL_COLOR_KEYS = ['green', 'blue', 'red', 'yellow', 'orange', 'purple', 'pink', 'gray']
 
 /** Значения task.priority, task.busy и task.result — как TASK_PRIORITIES, TASK_BUSY_VALUES, TASK_RESULTS. */
 const TASK_PRIORITY_KEYS = ['low', 'medium', 'high']
@@ -202,6 +212,9 @@ const tablesOfMigration = [
   'view_setting',
   // 0047_user_preferences
   'user_preference',
+  // 0050_deal_labels
+  'deal_label',
+  'deal_label_link',
 ]
 
 describe('схема и изоляция проектов', () => {
@@ -415,7 +428,7 @@ describe('схема и изоляция проектов', () => {
           removed.push((await note({ author_api_key_id: apiKeyId })).id)
         }
 
-        // Откат до 0021: сначала 0049–0024 («Усі» в «Обране», поля проигрыша, личные настройки, столбцы фильтров,
+        // Откат до 0021: сначала 0050–0024 (метки сделок, «Усі» в «Обране», поля проигрыша, личные настройки, столбцы фильтров,
         // настройки вида, стартовые фильтры, история этапов, встроенные фильтры, индекс задач сделки,
         // «Час оновлення», модель фильтров,
         // уведомления, стартовые типы и задачи, курсы НБУ,
@@ -424,6 +437,7 @@ describe('схема и изоляция проектов', () => {
         const down = await createMigrator(scratch).migrateTo('0021_webhook_events')
         expect(down.error).toBeUndefined()
         expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
+          ['0050_deal_labels', 'Down', 'Success'],
           ['0049_filter_favorite_all', 'Down', 'Success'],
           ['0048_deal_lost_comment', 'Down', 'Success'],
           ['0047_user_preferences', 'Down', 'Success'],
@@ -494,6 +508,7 @@ describe('схема и изоляция проектов', () => {
           ['0047_user_preferences', 'Success'],
           ['0048_deal_lost_comment', 'Success'],
           ['0049_filter_favorite_all', 'Success'],
+          ['0050_deal_labels', 'Success'],
         ])
       } finally {
         await scratch.destroy()
@@ -618,6 +633,8 @@ describe('схема и изоляция проектов', () => {
         { table: 'contact_phone', rls: true, policies: 1 },
         { table: 'custom_value', rls: true, policies: 1 },
         { table: 'deal', rls: true, policies: 1 },
+        { table: 'deal_label', rls: true, policies: 1 },
+        { table: 'deal_label_link', rls: true, policies: 1 },
         { table: 'deal_participant', rls: true, policies: 1 },
         { table: 'deal_product', rls: true, policies: 1 },
         { table: 'deal_stage_entry', rls: true, policies: 1 },
@@ -2493,6 +2510,350 @@ describe('схема и изоляция проектов', () => {
       await expect(
         withProject(app, projectB, (trx) =>
           trx.deleteFrom('view_setting').where('user_id', '=', 'user-1').execute(),
+        ),
+      ).rejects.toThrow(/permission denied/)
+    })
+  })
+
+  describe('метки сделок (deal_label, deal_label_link) для роли приложения', () => {
+    const labelTables = ['deal_label', 'deal_label_link'] as const
+
+    interface LabelWorld {
+      labelId: string
+      dealId: string
+      apiKeyId: string
+      pipelineId: string
+      stageId: string
+    }
+    const world = new Map<string, LabelWorld>()
+    const of = (projectId: string): LabelWorld => {
+      const found = world.get(projectId)
+      if (!found) throw new Error(`нет данных меток проекта ${projectId}`)
+      return found
+    }
+
+    /** Сделка, ключ API, метка и метка на сделке — служебной ролью. */
+    async function seedLabels(projectId: string, n: number): Promise<LabelWorld> {
+      const pipeline = await owner
+        .insertInto('pipeline')
+        .values({ project_id: projectId, code: 'labels_iso', name: 'Мітки', position: 91 })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      const stage = await owner
+        .insertInto('stage')
+        .values({ project_id: projectId, pipeline_id: pipeline.id, name: 'Новий', position: 1 })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      const apiKey = await owner
+        .insertInto('api_key')
+        .values({
+          project_id: projectId,
+          name: 'Ключ міток',
+          secret_hash: String(7 + n).repeat(64),
+          secret_prefix: `labels0${n}`,
+          created_by: 'user-1',
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      const label = await owner
+        .insertInto('deal_label')
+        .values({ project_id: projectId, name: 'Після зустрічі', color: 'green', position: 1 })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      const world = {
+        labelId: label.id,
+        dealId: '',
+        apiKeyId: apiKey.id,
+        pipelineId: pipeline.id,
+        stageId: stage.id,
+      }
+      world.dealId = await seedDeal(projectId, world, 'Угода з міткою')
+      await owner
+        .insertInto('deal_label_link')
+        .values({
+          project_id: projectId,
+          deal_id: world.dealId,
+          label_id: label.id,
+          created_by: 'user-1',
+        })
+        .execute()
+      return world
+    }
+
+    /** Сделка нового контакта в воронке меток проекта — служебной ролью. */
+    async function seedDeal(
+      projectId: string,
+      { pipelineId, stageId }: Pick<LabelWorld, 'pipelineId' | 'stageId'>,
+      title: string,
+    ): Promise<string> {
+      const contact = await owner
+        .insertInto('contact')
+        .values({ project_id: projectId, first_name: 'Мітка', last_name: 'Вигадана' })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      const deal = await owner
+        .insertInto('deal')
+        .values({
+          project_id: projectId,
+          title,
+          pipeline_id: pipelineId,
+          stage_id: stageId,
+          primary_contact_id: contact.id,
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      return deal.id
+    }
+
+    beforeAll(async () => {
+      world.set(projectA, await seedLabels(projectA, 0))
+      world.set(projectB, await seedLabels(projectB, 1))
+    })
+
+    /** Новая метка проекта B под ролью приложения; `values` меняет поля. */
+    const insertLabelInB = (values: Partial<Insertable<DealLabelTable>> = {}) =>
+      withProject(app, projectB, (trx) =>
+        trx
+          .insertInto('deal_label')
+          .values({ project_id: projectB, name: 'Нова', color: 'blue', position: 2, ...values })
+          .returning('id')
+          .executeTakeFirstOrThrow(),
+      )
+
+    /** Метка на сделке проекта B под ролью приложения; `values` меняет поля. */
+    const insertLinkInB = (values: Partial<Insertable<DealLabelLinkTable>>) =>
+      withProject(app, projectB, (trx) =>
+        trx
+          .insertInto('deal_label_link')
+          .values({
+            project_id: projectB,
+            deal_id: of(projectB).dealId,
+            label_id: of(projectB).labelId,
+            ...values,
+          })
+          .execute(),
+      )
+
+    it('select * без where: внутри withProject(A) — только строки A, внутри B — только B, без проекта — ноль', async () => {
+      for (const [projectId, other] of [
+        [projectA, projectB],
+        [projectB, projectA],
+      ] as const) {
+        for (const table of labelTables) {
+          const { rows } = await withProject(app, projectId, (trx) =>
+            sql<{ project_id: string }>`select * from ${sql.table(table)}`.execute(trx),
+          )
+          expect({ table, count: rows.length }).toEqual({ table, count: 1 })
+          expect({ table, foreign: rows.filter((r) => r.project_id === other).length }).toEqual({
+            table,
+            foreign: 0,
+          })
+        }
+        // Связь проекта A по id её метки в контексте B не найти.
+        const byId = await withProject(app, other, (trx) =>
+          trx
+            .selectFrom('deal_label_link')
+            .select('deal_id')
+            .where('label_id', '=', of(projectId).labelId)
+            .execute(),
+        )
+        expect(byId).toEqual([])
+      }
+      for (const table of labelTables) {
+        const outside = await sql`select * from ${sql.table(table)}`.execute(app)
+        expect({ table, rows: outside.rows }).toEqual({ table, rows: [] })
+      }
+    })
+
+    it('внутри withProject(B) нельзя записать метку и связь в проект A, а чужие строки не меняются', async () => {
+      await expect(insertLabelInB({ project_id: projectA })).rejects.toThrow(/row-level security/)
+      await expect(
+        insertLinkInB({
+          project_id: projectA,
+          deal_id: of(projectA).dealId,
+          label_id: of(projectA).labelId,
+          created_by: 'user-1',
+        }),
+      ).rejects.toThrow(/row-level security/)
+      // Чужие строки для update и delete невидимы: ничего не изменено.
+      const result = await withProject(app, projectB, async (trx) => ({
+        renamed: await trx
+          .updateTable('deal_label')
+          .set({ name: 'Захоплено' })
+          .where('id', '=', of(projectA).labelId)
+          .executeTakeFirst(),
+        deleted: await trx
+          .deleteFrom('deal_label_link')
+          .where('label_id', '=', of(projectA).labelId)
+          .executeTakeFirst(),
+      }))
+      expect(result.renamed.numUpdatedRows).toBe(0n)
+      expect(result.deleted.numDeletedRows).toBe(0n)
+      const label = await owner
+        .selectFrom('deal_label')
+        .select('name')
+        .where('id', '=', of(projectA).labelId)
+        .executeTakeFirstOrThrow()
+      expect(label.name).toBe('Після зустрічі')
+      const links = await owner
+        .selectFrom('deal_label_link')
+        .select('deal_id')
+        .where('label_id', '=', of(projectA).labelId)
+        .execute()
+      expect(links).toEqual([{ deal_id: of(projectA).dealId }])
+    })
+
+    it('связь с меткой, сделкой или ключом чужого проекта не вставляется (составные ключи)', async () => {
+      const dealB = await seedDeal(projectB, of(projectB), 'Угода без міток')
+      await expect(
+        insertLinkInB({ deal_id: dealB, label_id: of(projectA).labelId, created_by: 'user-1' }),
+      ).rejects.toThrow(/violates foreign key constraint "deal_label_link_label_fkey"/)
+      await expect(
+        insertLinkInB({ deal_id: of(projectA).dealId, created_by: 'user-1' }),
+      ).rejects.toThrow(/violates foreign key constraint "deal_label_link_deal_fkey"/)
+      await expect(
+        insertLinkInB({ deal_id: dealB, created_by_api_key_id: of(projectA).apiKeyId }),
+      ).rejects.toThrow(/violates foreign key constraint "deal_label_link_api_key_fkey"/)
+      // Своя метка на своей сделке — можно, ключом своего проекта; повтор пары — отказ.
+      await insertLinkInB({ deal_id: dealB, created_by_api_key_id: of(projectB).apiKeyId })
+      await expect(insertLinkInB({ deal_id: dealB, created_by: 'user-2' })).rejects.toThrow(
+        /duplicate key value violates unique constraint "deal_label_link_pkey"/,
+      )
+      await owner.deleteFrom('deal').where('id', '=', dealB).execute()
+    })
+
+    it('автор связи — ровно один: без автора и с двумя авторами не вставляется', async () => {
+      const label = await insertLabelInB({ name: 'Автор' })
+      await expect(insertLinkInB({ label_id: label.id })).rejects.toThrow(
+        /violates check constraint "deal_label_link_one_author"/,
+      )
+      await expect(
+        insertLinkInB({
+          label_id: label.id,
+          created_by: 'user-2',
+          created_by_api_key_id: of(projectB).apiKeyId,
+        }),
+      ).rejects.toThrow(/violates check constraint "deal_label_link_one_author"/)
+      await insertLinkInB({ label_id: label.id, created_by: 'user-2' })
+      await owner.deleteFrom('deal_label').where('id', '=', label.id).execute()
+    })
+
+    it('название 1–50 без пробелов по краям, уникально в проекте без учёта регистра; цвет — из восьми', async () => {
+      for (const name of ['', '   ', ' Пробіл', 'м'.repeat(51)]) {
+        await expect(insertLabelInB({ name }), JSON.stringify(name)).rejects.toThrow(
+          /violates check constraint "deal_label_name_valid"/,
+        )
+      }
+      await expect(insertLabelInB({ name: 'після ЗУСТРІЧІ' })).rejects.toThrow(
+        /duplicate key value violates unique constraint "deal_label_name_key"/,
+      )
+      await expect(insertLabelInB({ color: 'teal' })).rejects.toThrow(
+        /violates check constraint "deal_label_color_values"/,
+      )
+      const { rows } = await sql<{ definition: string }>`
+        select pg_get_constraintdef(oid) as definition from pg_constraint
+        where conname = 'deal_label_color_values' and conrelid = 'public.deal_label'::regclass
+      `.execute(owner)
+      expect(
+        [...(rows[0]?.definition ?? '').matchAll(/'([a-z_]+)'::text/g)].map((m) => m[1]).sort(),
+      ).toEqual([...DEAL_LABEL_COLOR_KEYS].sort())
+      // 50 символов — можно.
+      const ok = await insertLabelInB({ name: 'м'.repeat(50) })
+      await owner.deleteFrom('deal_label').where('id', '=', ok.id).execute()
+    })
+
+    it('удаление метки уносит её связи; окончательное удаление сделки — тоже, метка остаётся', async () => {
+      const label = await insertLabelInB({ name: 'Каскад' })
+      await insertLinkInB({ label_id: label.id, created_by: 'user-2' })
+      await withProject(app, projectB, (trx) =>
+        trx.deleteFrom('deal_label').where('id', '=', label.id).execute(),
+      )
+      const links = await owner
+        .selectFrom('deal_label_link')
+        .select('deal_id')
+        .where('label_id', '=', label.id)
+        .execute()
+      expect(links).toEqual([])
+
+      const temp = await seedDeal(projectB, of(projectB), 'Тимчасова')
+      await insertLinkInB({ deal_id: temp, created_by: 'user-2' })
+      await owner.deleteFrom('deal').where('id', '=', temp).execute()
+      const left = await owner
+        .selectFrom('deal_label_link')
+        .select('label_id')
+        .where('deal_id', '=', temp)
+        .execute()
+      expect(left).toEqual([])
+      const kept = await owner
+        .selectFrom('deal_label')
+        .select('id')
+        .where('id', '=', of(projectB).labelId)
+        .execute()
+      expect(kept).toHaveLength(1)
+    })
+
+    it('права роли приложения: метка — правка по списку столбцов, связь — без правки', async () => {
+      const tableGrants = async (table: string) =>
+        (
+          await sql<{ privilege: string }>`
+            select p.privilege_type as privilege
+            from pg_class c, aclexplode(c.relacl) p
+            where c.oid = ${`public.${table}`}::regclass and p.grantee = 'alpi_app'::regrole
+          `.execute(owner)
+        ).rows
+          .map((r) => r.privilege)
+          .sort()
+      const columnGrants = async (table: string) =>
+        (
+          await sql<{ grant: string }>`
+            select a.attname || ': ' || p.privilege_type as grant
+            from pg_attribute a, aclexplode(a.attacl) p
+            where a.attrelid = ${`public.${table}`}::regclass and p.grantee = 'alpi_app'::regrole
+          `.execute(owner)
+        ).rows
+          .map((r) => r.grant)
+          .sort()
+      const grantsOf = (privilege: string, columns: string[]) =>
+        columns.map((column) => `${column}: ${privilege}`)
+
+      expect(await tableGrants('deal_label')).toEqual(['DELETE', 'SELECT'])
+      expect(await columnGrants('deal_label')).toEqual(
+        [
+          ...grantsOf('INSERT', ['project_id', 'name', 'color', 'position', 'created_by']),
+          ...grantsOf('UPDATE', ['name', 'color', 'position', 'updated_at']),
+        ].sort(),
+      )
+      expect(await tableGrants('deal_label_link')).toEqual(['DELETE', 'SELECT'])
+      expect(await columnGrants('deal_label_link')).toEqual(
+        grantsOf('INSERT', [
+          'project_id',
+          'deal_id',
+          'label_id',
+          'created_by',
+          'created_by_api_key_id',
+        ]).sort(),
+      )
+
+      // Проект и автора метки роль приложения сменить не может; связь не правится вовсе.
+      for (const set of [{ project_id: projectA }, { created_by: 'user-2' }] as const) {
+        await expect(
+          withProject(app, projectB, (trx) =>
+            trx
+              .updateTable('deal_label')
+              .set(set as Updateable<DealLabelTable>)
+              .where('id', '=', of(projectB).labelId)
+              .execute(),
+          ),
+          JSON.stringify(set),
+        ).rejects.toThrow(/permission denied/)
+      }
+      await expect(
+        withProject(app, projectB, (trx) =>
+          trx
+            .updateTable('deal_label_link')
+            .set({ created_at: new Date() } as Updateable<DealLabelLinkTable>)
+            .where('label_id', '=', of(projectB).labelId)
+            .execute(),
         ),
       ).rejects.toThrow(/permission denied/)
     })

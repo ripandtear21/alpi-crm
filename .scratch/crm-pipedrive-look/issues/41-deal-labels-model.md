@@ -1,7 +1,8 @@
 # Метки сделок: таблицы, RLS и справочник /v1/deal-labels
 
 Type: task
-Status: open
+Status: claimed 2026-12-06T04:02Z
+Branch: crm-pipedrive-look/41
 Risk: high
 Blocked by: —
 Source: перенесён из `crm-integrations-api/06` (решение оркестратора 2026-12-04 по новому порядку эпиков: `crm-filters` → `crm-pipedrive-look` → `crm-pipedrive-sync` → `crm-integrations-api`, решение владельца 2026-12-04; номер 06 в том эпике свободен); решение владельца 2026-12-04 (пункт 2 этого эпика — «карточка канбана и метки»; эпик `crm-integrations-api`, пункт 2 — метки для сервисов); .scratch/crm-pipedrive-look/spec.md («Модель данных» — метки; «Подтверждено владельцем 2026-12-04» — пределы и права справочника); docs/research/integrations/webhooks-leads.md и analytics-kwiga.md на ветке `docs/crm-integrations-api` (метка 66 «Назначена встреча», несколько меток у сделки); после эпика `crm-filters` (spec.md, первый абзац)

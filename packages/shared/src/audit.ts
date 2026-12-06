@@ -43,6 +43,13 @@ export const PROJECT_AUDIT_ACTIONS = [
   /** Название, значок, архив или возврат из архива. */
   'task_type.updated',
   'task_type.reordered',
+  // Тикет crm-pipedrive-look/41: метки сделок (entity — deal_label; details — название и цвет,
+  // было/стало; у удаления — со скольких сделок метка снята).
+  'deal_label.created',
+  /** Название или цвет. */
+  'deal_label.updated',
+  /** Удаление настоящее, не в архив: метка снята со всех сделок (details.dealCount). */
+  'deal_label.deleted',
   /** Стартовая настройка проекта (`pnpm project-preset`): от имени системы. */
   'project.preset_applied',
   // Тикет crm-deals/03: окончательное удаление из корзины (в подробностях — ничего, только id).
