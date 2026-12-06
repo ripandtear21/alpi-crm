@@ -135,6 +135,7 @@
       "language": "Язык",
       "organization": "Организация",
       "possibleDuplicate": "Возможный дубль",
+      "owner": "Владелец",
       "createdBy": "Кто создал",
       "createdAt": "Создано",
       "updatedAt": "Изменено"
@@ -143,6 +144,7 @@
       "name": "Название",
       "address": "Адрес",
       "website": "Веб-сайт",
+      "owner": "Владелец",
       "createdBy": "Кто создал",
       "createdAt": "Создано",
       "updatedAt": "Изменено"
@@ -191,6 +193,7 @@
       "name": "Название",
       "address": "Адрес",
       "website": "Веб-сайт",
+      "owner": "Владелец",
       "createdAt": "Создано",
       "updatedAt": "Изменено"
     }

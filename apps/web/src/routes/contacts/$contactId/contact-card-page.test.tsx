@@ -1,3 +1,4 @@
+import type { MemberSummary } from '@alpi/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -703,5 +704,118 @@ describe('карточка контакта: «Фокус» (тикет crm-task
     const region = await screen.findByRole('region', { name: 'Фокус' })
     expect(await within(region).findByText('Задача запису')).toBeTruthy()
     expect(within(region).queryByText('Задача без запису')).toBeNull()
+  })
+})
+
+/** Участник проекта для списка `/members` (выдуманные имена). */
+function member(userId: string, name: string, disabled = false): MemberSummary {
+  return {
+    userId,
+    email: `${userId}@example.test`,
+    name,
+    roleId: 'role-1',
+    teamId: null,
+    acceptsNewDeals: true,
+    disabled,
+  }
+}
+
+const MEMBERS = [
+  member('user-1', 'Власник'),
+  member('user-2', 'Арсен Тестовий'),
+  member('user-3', 'Богдана Вигадана'),
+  member('user-4', 'Відключена Учасниця', true),
+]
+
+describe('карточка контакта: владелец (тикет crm-pipedrive-look/46)', () => {
+  const ownerRow = async () => {
+    const details = await screen.findByRole('complementary', { name: 'Дані контакту' })
+    const label = await within(details).findByText('Власник', { selector: 'dt' })
+    return label.parentElement as HTMLElement
+  }
+
+  it('«Власник» виден именем и правится на месте: выбор участника проекта', async () => {
+    const api = fakeContactsApi({ contacts: [sampleContact({ ownerId: 'user-2' })] })
+    await renderCard({ api, fields: fakeCustomFieldsApi({ members: MEMBERS }) })
+    expect(await within(await ownerRow()).findByText('Арсен Тестовий')).toBeTruthy()
+
+    const form = await editField('Власник')
+    const select = within(form).getByLabelText('Власник') as HTMLSelectElement
+    // Отключённых участников в выборе нет; «Без власника» — снять.
+    expect([...select.options].map((option) => option.textContent)).toEqual([
+      'Без власника',
+      'Власник',
+      'Арсен Тестовий',
+      'Богдана Вигадана',
+    ])
+    expect(select.value).toBe('user-2')
+    fireEvent.change(select, { target: { value: 'user-3' } })
+    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
+
+    await waitFor(() => expect(api.contacts[0]?.ownerId).toBe('user-3'))
+    expect(api.calls).toEqual([`updateContact:${CONTACT_ID}`])
+    expect(await within(await ownerRow()).findByText('Богдана Вигадана')).toBeTruthy()
+  })
+
+  it('«Без власника» снимает владельца; Escape отменяет правку без запроса', async () => {
+    const api = fakeContactsApi({ contacts: [sampleContact({ ownerId: 'user-2' })] })
+    await renderCard({ api, fields: fakeCustomFieldsApi({ members: MEMBERS }) })
+    let form = await editField('Власник')
+    fireEvent.change(within(form).getByLabelText('Власник'), { target: { value: 'user-3' } })
+    fireEvent.keyDown(within(form).getByLabelText('Власник'), { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('form', { name: 'Власник' })).toBeNull())
+    expect(api.calls).toEqual([])
+
+    form = await editField('Власник')
+    fireEvent.change(within(form).getByLabelText('Власник'), { target: { value: '' } })
+    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
+    await waitFor(() => expect(api.contacts[0]?.ownerId).toBeNull())
+    expect(await within(await ownerRow()).findByText('—')).toBeTruthy()
+  })
+
+  it('без списка участников (нет права «користувачі») — себя выбрать можно, чужой — «Інший менеджер»', async () => {
+    const api = fakeContactsApi({ contacts: [sampleContact({ ownerId: 'user-2' })] })
+    await renderCard({ api, fields: fakeCustomFieldsApi({ members: null }) })
+    expect(await within(await ownerRow()).findByText('Інший менеджер')).toBeTruthy()
+    const form = await editField('Власник')
+    const select = within(form).getByLabelText('Власник') as HTMLSelectElement
+    expect([...select.options].map((option) => [option.value, option.textContent])).toEqual([
+      ['', 'Без власника'],
+      ['user-1', 'Власник'],
+      ['user-2', 'Інший менеджер'],
+    ])
+    fireEvent.change(select, { target: { value: 'user-1' } })
+    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
+    await waitFor(() => expect(api.contacts[0]?.ownerId).toBe('user-1'))
+  })
+
+  it('отказ API OWNER_NOT_MEMBER — текстом под полем, правка остаётся открытой', async () => {
+    const api = fakeContactsApi({ contacts: [sampleContact({ ownerId: null })] })
+    api.updateContact = async () => {
+      throw new ContactsApiError(422, 'OWNER_NOT_MEMBER')
+    }
+    await renderCard({ api, fields: fakeCustomFieldsApi({ members: MEMBERS }) })
+    const form = await editField('Власник')
+    fireEvent.change(within(form).getByLabelText('Власник'), { target: { value: 'user-3' } })
+    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
+    expect((await within(form).findByRole('alert')).textContent).toBe(
+      'Власником може бути лише учасник проєкту.',
+    )
+  })
+
+  it('без права «змінювати» — только чтение: имя владельца без карандаша', async () => {
+    const api = fakeContactsApi({ contacts: [sampleContact({ ownerId: 'user-3' })] })
+    api.me.permissions.actions.contacts = ['view']
+    await renderCard({ api, fields: fakeCustomFieldsApi({ members: MEMBERS }) })
+    expect(await within(await ownerRow()).findByText('Богдана Вигадана')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Змінити «Власник»' })).toBeNull()
+  })
+
+  it('axe: строка «Власник» в правке — без нарушений', async () => {
+    const api = fakeContactsApi({ contacts: [sampleContact({ ownerId: 'user-2' })] })
+    await renderCard({ api, fields: fakeCustomFieldsApi({ members: MEMBERS }) })
+    await editField('Власник')
+    const details = screen.getByRole('complementary', { name: 'Дані контакту' })
+    expect(await axeViolations(details)).toEqual([])
   })
 })

@@ -19,6 +19,7 @@ import { createI18n } from '../../i18n/index.ts'
 import { createAppRouter } from '../../router.tsx'
 import { fakeAuthApi } from '../auth/fake-auth-api.ts'
 import { fakeListsApi, fakeOrganizationRow } from '../deals/list/fake-lists-api.ts'
+import type { OrganizationRow } from '../deals/list/lists-api.ts'
 
 // «+ Організація» и окно новой организации (тикет crm-pipedrive-look/20) в настоящем дереве
 // маршрутов: подставные клиенты списков, организаций и своих полей. Имена вымышленные.
@@ -54,11 +55,11 @@ function withoutCreate(permissions: RolePermissions): RolePermissions {
   }
 }
 
-async function renderOrganizations(permissions: RolePermissions = fullPermissions()) {
-  const lists = fakeListsApi(
-    { organizations: [fakeOrganizationRow({ name: 'Альфа' })] },
-    permissions,
-  )
+async function renderOrganizations(
+  permissions: RolePermissions = fullPermissions(),
+  organizations: OrganizationRow[] = [fakeOrganizationRow({ name: 'Альфа' })],
+) {
+  const lists = fakeListsApi({ organizations }, permissions)
   const contacts = fakeContactsApi()
   const sent: OrganizationInput[] = []
   const create = contacts.createOrganization.bind(contacts)
@@ -176,5 +177,29 @@ describe('«+ Організація» в списке организаций', 
     expect(await axeViolations(button.closest('.list-head') as Element)).toEqual([])
     const dialog = await openDialog()
     expect(await axeViolations(dialog)).toEqual([])
+  })
+})
+
+describe('колонка «Власник» списка организаций (тикет crm-pipedrive-look/46)', () => {
+  it('по умолчанию — последняя; имя владельца, без владельца — пустая ячейка', async () => {
+    await renderOrganizations(fullPermissions(), [
+      fakeOrganizationRow({ name: 'Альфа', ownerId: 'user-2', ownerName: 'Арсен Тестовий' }),
+      fakeOrganizationRow({ name: 'Бета', ownerId: null, ownerName: null }),
+    ])
+    const table = await screen.findByRole('table', { name: /за фільтром/ })
+    const headers = within(table)
+      .getAllByRole('columnheader')
+      .map((cell) => cell.textContent?.trim() ?? '')
+    expect(headers.at(-1)).toMatch(/^Власник/)
+    const ownerIndex = headers.length - 1
+    const cellsOf = (name: string) => {
+      const row = within(table).getByRole('link', { name }).closest('tr') as HTMLElement
+      return within(row).getAllByRole('cell')
+    }
+    const alpha = cellsOf('Альфа')
+    const beta = cellsOf('Бета')
+    expect(alpha[alpha.length - 1]?.textContent).toBe('Арсен Тестовий')
+    expect(beta[beta.length - 1]?.textContent).toBe('')
+    expect(ownerIndex).toBeGreaterThan(0)
   })
 })

@@ -111,6 +111,8 @@ function OrganizationsListBody({
     },
     address: { key: 'address', cell: (row) => row.address ?? '' },
     website: { key: 'website', cell: (row) => row.website ?? '' },
+    // «Власник» (тикет crm-pipedrive-look/46): имя владельца; без владельца — пустая ячейка.
+    owner: { key: 'owner', cell: (row) => row.ownerName ?? '' },
     createdAt: { key: 'createdAt', cell: (row) => format.formatDate(row.createdAt) },
     updatedAt: { key: 'updatedAt', cell: (row) => format.formatDate(row.updatedAt) },
   }

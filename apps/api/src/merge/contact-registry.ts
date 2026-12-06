@@ -16,8 +16,8 @@ import {
 // Что переходит при слиянии контактов (тикет crm-intake/01; пункты 23, 29; ADR 0005). Второй
 // контакт («слитый») скрывается, всё перечисленное ниже — у оставшегося:
 //
-// 1. Пустые поля оставшегося (фамилия, язык, организация, пользовательские поля) заполняются
-//    из слитого; заполненные не меняются. У слитого значения остаются.
+// 1. Пустые поля оставшегося (фамилия, язык, организация, владелец, пользовательские поля)
+//    заполняются из слитого; заполненные не меняются. У слитого значения остаются.
 // 2. Телефоны и email слитого, которых нет у оставшегося, переходят к нему не основными
 //    (у оставшегося без телефонов первый перешедший становится основным). Совпавшие остаются у
 //    слитого.
@@ -41,6 +41,8 @@ const PLAIN_FIELDS = {
   lastName: 'last_name',
   language: 'language',
   organizationId: 'organization_id',
+  // Владелец (тикет crm-pipedrive-look/46): пустой заполняется из слитого, как остальные поля.
+  ownerId: 'owner_id',
 } as const
 
 type PlainField = keyof typeof PLAIN_FIELDS
@@ -50,7 +52,7 @@ const isPlain = (field: string): field is PlainField => Object.hasOwn(PLAIN_FIEL
 async function contactRow(actor: ChangeAuthor, id: string) {
   return actor.db
     .selectFrom('contact')
-    .select(['last_name', 'language', 'organization_id', 'custom'])
+    .select(['last_name', 'language', 'organization_id', 'owner_id', 'custom'])
     .where('id', '=', id)
     .executeTakeFirstOrThrow()
 }

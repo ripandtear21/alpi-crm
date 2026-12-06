@@ -116,6 +116,8 @@ export function fakeOrganizationRow(fields: Partial<OrganizationRow> = {}): Orga
     name: 'ТОВ Вигадка',
     address: null,
     website: null,
+    ownerId: null,
+    ownerName: null,
     createdAt: '2026-11-01T10:00:00.000Z',
     updatedAt: '2026-11-01T10:00:00.000Z',
     ...fields,

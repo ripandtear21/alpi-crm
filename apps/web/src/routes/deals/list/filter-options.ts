@@ -102,6 +102,9 @@ export function dealFilterOptions(
         'task.createdBy',
         'contact.createdBy',
         'organization.createdBy',
+        // Владелец основного контакта и организации сделки (тикет crm-pipedrive-look/46).
+        'contact.owner',
+        'organization.owner',
       ].map((field) => [field, people]),
     ),
     ...(teams ? { [TEAMS_OPTION_KEY]: teams.map(option) } : {}),
@@ -180,8 +183,8 @@ export function taskFilterOptions(
 }
 
 /**
- * Ответственные и авторы — для контактов и организаций: «Хто створив» и поля-пользователи их
- * связанных записей (тикет crm-filters/22).
+ * Ответственные и авторы — для контактов и организаций: «Хто створив», «Власник» (тикет
+ * crm-pipedrive-look/46) и поля-пользователи их связанных записей (тикет crm-filters/22).
  */
 export function creatorFilterOptions(
   owners: readonly { id: string; name: string }[],
@@ -190,6 +193,9 @@ export function creatorFilterOptions(
   return Object.fromEntries(
     [
       'createdBy',
+      'owner',
+      'contact.owner',
+      'organization.owner',
       'deal.owner',
       'deal.createdBy',
       'task.owner',

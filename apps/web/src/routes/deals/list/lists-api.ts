@@ -73,6 +73,10 @@ export interface OrganizationRow {
   name: string
   address: string | null
   website: string | null
+  /** Владелец (тикет crm-pipedrive-look/46): id участника проекта; null — нет. */
+  ownerId: string | null
+  /** Имя владельца — колонка «Власник»; null — владельца нет. */
+  ownerName: string | null
   createdAt: string
   updatedAt: string
   custom?: CustomValues

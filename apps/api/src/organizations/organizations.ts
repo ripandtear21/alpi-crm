@@ -32,6 +32,7 @@ import {
   listOrganizationsRoute,
   patchOrganizationRoute,
 } from '../contacts/openapi.ts'
+import { checkOwner, defaultOwner, type OwnerErrorCode, readOwnerId } from '../contacts/owner.ts'
 import type { FieldViewer } from '../fields/access.ts'
 import { clearedRequired, missingRequired, requiredFieldsOutcome } from '../fields/requirements.ts'
 import {
@@ -59,6 +60,9 @@ import { organizationListRows, readOrganizationListQuery } from './list.ts'
 //
 // Ключ API (тикет crm-api/04) проходит на поиск по названию, чтение, создание и PATCH
 // (contacts/openapi.ts); удаление, восстановление и PUT — только сессия.
+//
+// Владелец (`ownerId`, тикет crm-pipedrive-look/46, contacts/owner.ts): действующий участник
+// проекта или null; ставит его тот, кто может создавать и изменять организацию.
 
 export type OrganizationsErrorCode =
   | 'PERMISSION_DENIED'
@@ -67,6 +71,8 @@ export type OrganizationsErrorCode =
   | 'NOT_IN_TRASH'
   /** Значения пользовательских полей (`custom`, fields/values.ts). */
   | CustomFieldErrorCode
+  /** Владелец — не действующий участник проекта (contacts/owner.ts). */
+  | OwnerErrorCode
 
 type Result<T> = Outcome<T, OrganizationsErrorCode>
 
@@ -78,6 +84,11 @@ export interface OrganizationView {
   website: string | null
   /** Значения пользовательских полей по коду (fields/values.ts). */
   custom: CustomValues
+  /**
+   * Владелец организации (тикет crm-pipedrive-look/46, contacts/owner.ts): участник проекта;
+   * null — нет. На видимость не влияет.
+   */
+  ownerId: string | null
   createdBy: string | null
   createdAt: string
   updatedAt: string
@@ -87,6 +98,7 @@ const LOGGED_FIELDS = [
   'name',
   'address',
   'website',
+  'ownerId',
 ] as const satisfies readonly (keyof OrganizationView)[]
 
 const MAX_NAME_LENGTH = 200
@@ -96,11 +108,13 @@ interface OrganizationInput {
   name?: string
   address?: string | null
   website?: string | null
+  /** Владелец — участник проекта; null — снять (contacts/owner.ts). */
+  ownerId?: string | null
   /** Значения пользовательских полей: меняются только переданные коды. */
   custom?: CustomValues
 }
 
-const INPUT_FIELDS = new Set(['name', 'address', 'website', 'custom'])
+const INPUT_FIELDS = new Set(['name', 'address', 'website', 'ownerId', 'custom'])
 
 function parseInput(body: Record<string, unknown>, create: boolean): Result<OrganizationInput> {
   const invalid = (path: string) => refuse(400, 'INVALID_ORGANIZATION', { path })
@@ -119,6 +133,9 @@ function parseInput(body: Record<string, unknown>, create: boolean): Result<Orga
     if (value === undefined) return invalid(field)
     input[field] = value
   }
+  const ownerId = readOwnerId(body.ownerId)
+  if (ownerId === false) return invalid('ownerId')
+  if (ownerId !== undefined) input.ownerId = ownerId
   const custom = readCustomInput(body.custom)
   if (custom === null) return invalid('custom')
   if (custom !== undefined) input.custom = custom
@@ -158,6 +175,7 @@ async function views(viewer: FieldViewer, rows: OrganizationRow[]): Promise<Orga
     address: row.address,
     website: row.website,
     custom: custom[index] ?? {},
+    ownerId: row.owner_id,
     createdBy: row.created_by,
     createdAt: new Date(row.created_at).toISOString(),
     updatedAt: new Date(row.updated_at).toISOString(),
@@ -191,7 +209,12 @@ async function updateOrganization(
 ): Promise<Result<OrganizationView>> {
   const row = await lockOrganization(ctx.db, id)
   if (!row || row.deleted_at !== null) return refuse(404, 'ORGANIZATION_NOT_FOUND')
-  const { custom: customInput, ...fields } = input
+  const { custom: customInput, ownerId, ...fields } = input
+  // Проверяется только новый владелец: прежний, отключённый после назначения, правке не мешает.
+  if (ownerId !== undefined) {
+    const owner = await checkOwner(ctx.db, ownerId, row.owner_id)
+    if (!owner.ok) return owner
+  }
   const custom = await prepareCustom(ctx, 'organization', row.custom, customInput ?? {})
   if (!custom.ok) return custom
   // Поле «всегда» не очищается (тикет crm-fields/04); правка других полей проходит.
@@ -204,6 +227,7 @@ async function updateOrganization(
     .updateTable('organization')
     .set({
       ...fields,
+      ...(ownerId === undefined ? {} : { owner_id: ownerId }),
       ...(changesCustom(custom.value) ? { custom: customUpdate(custom.value) } : {}),
       updated_at: sql`now()`,
     })
@@ -332,6 +356,9 @@ async function createOrganization(
     await missingRequired(ctx, { entity: 'organization' }, custom.value.set),
   )
   if (!required.ok) return required
+  // Без поля: сессией — тот, кто создаёт; ключом — без владельца.
+  const owner = await checkOwner(ctx.db, defaultOwner(input.ownerId, ctx.actorId), undefined)
+  if (!owner.ok) return owner
   const row = await ctx.db
     .insertInto('organization')
     .values({
@@ -340,6 +367,7 @@ async function createOrganization(
       address: input.address ?? null,
       website: input.website ?? null,
       custom: customInsert(custom.value),
+      owner_id: owner.value,
       created_by: ctx.actorId,
     })
     .returningAll()

@@ -22,7 +22,7 @@ import {
   ContactsApiError,
 } from '../contact-form/contacts-api.ts'
 import { CustomFieldGroups } from '../custom-fields/custom-field-groups.tsx'
-import { customOf } from '../custom-fields/custom-fields-api.tsx'
+import { customOf, useCustomFieldsApi } from '../custom-fields/custom-fields-api.tsx'
 import type { FieldMember } from '../custom-fields/field-editor.tsx'
 import { projectQueryKey, useProjectCode } from '../project-switcher/current-project.tsx'
 import '../contact-form/record-card.css'
@@ -30,7 +30,7 @@ import './record-fields.css'
 
 // Поля контакта с правкой на месте (тикет crm-pipedrive-look/30; spec.md эпика, «Карточка
 // сделки», «Списки»): стандартные поля — имя, фамилия, телефоны, email, язык общения,
-// организация — и свои поля по группам (custom-field-groups.tsx). Как в Pipedrive: карандаш при
+// организация, владелец (тикет 46; OwnerField — и у организации) — и свои поля по группам (custom-field-groups.tsx). Как в Pipedrive: карандаш при
 // наведении и фокусе, Enter сохраняет, Escape отменяет. Правка уходит запросом изменения
 // контакта только с этим полем; отказ API — текстом у поля, как в форме контакта
 // (contact-form.tsx: телефон в любом формате, «чужий клієнт», дубль телефона со ссылкой).
@@ -101,6 +101,17 @@ export function RecordFields({
           projectId={projectId}
           canCreateOrganization={can(permissions, 'organizations', 'create')}
         />
+        {/* Владелец (тикет crm-pipedrive-look/46) — на странице контакта; блок «Контакт» сделки
+            его не показывает, как блок персоны сделки в Pipedrive. */}
+        {mode === 'contact' && (
+          <OwnerRow
+            projectId={projectId}
+            ownerId={contact.ownerId ?? null}
+            user={user}
+            canEdit={canEdit}
+            save={async (ownerId) => row.save({ ownerId })}
+          />
+        )}
       </dl>
       <CustomFieldsEscape>
         <CustomFieldGroups<ContactRecord>
@@ -634,6 +645,98 @@ function OrganizationRow({
           emptyText={t('form.noOrganizations')}
         />
       )}
+    </EditableRow>
+  )
+}
+
+/** Строка «Власник» (тикет crm-pipedrive-look/46): контакт и организация. */
+export interface OwnerFieldProps {
+  projectId: string
+  /** Владелец записи; null — нет. */
+  ownerId: string | null
+  /** Вошедший пользователь: его имя известно и без списка участников. */
+  user: FieldMember
+  /** Право изменять запись: без него — только чтение. */
+  canEdit: boolean
+  /** Сохранить нового владельца (null — снять); отказ API — исключение. */
+  save: (ownerId: string | null) => Promise<void>
+}
+
+/**
+ * Владелец записи строкой полей с правкой на месте: выбор действующего участника проекта или
+ * «Без власника». Список участников — `/members` (право «користувачі і ролі: бачити»); без него —
+ * только вошедший пользователь и текущий владелец («Інший менеджер»).
+ */
+export function OwnerField({ projectId, ownerId, user, canEdit, save }: OwnerFieldProps) {
+  return (
+    <dl className="record-card__rows">
+      <OwnerRow projectId={projectId} ownerId={ownerId} user={user} canEdit={canEdit} save={save} />
+    </dl>
+  )
+}
+
+/** Строка «Власник» внутри списка строк полей (`<dl>`). */
+function OwnerRow({ projectId, ownerId, user, canEdit, save }: OwnerFieldProps) {
+  const { t } = useTranslation('contact-card')
+  const fieldsApi = useCustomFieldsApi()
+  const edit = useRowEdit((input) => save(input.ownerId ?? null))
+  const [draft, setDraft] = useState('')
+  // Тот же список и ключ, что у карточки сделки: без права «користувачі і ролі» — 403, и тогда
+  // известны только вошедший пользователь и id текущего владельца.
+  const members = useQuery({
+    queryKey: projectQueryKey(projectId, 'members'),
+    queryFn: () => fieldsApi.members(projectId),
+    retry: false,
+  })
+  const label = t('side.owner')
+  const nameOf = (id: string) =>
+    members.data?.find((member) => member.userId === id)?.name ??
+    (id === user.userId ? user.name : t('side.ownerHidden'))
+  const choices: { id: string; name: string }[] = members.data
+    ? members.data.filter((m) => !m.disabled).map((m) => ({ id: m.userId, name: m.name }))
+    : user.disabled
+      ? []
+      : [{ id: user.userId, name: user.name }]
+  // Текущий владелец, которого нет среди выбора (отключён или список недоступен), остаётся
+  // вариантом: правка не снимает его молча.
+  if (ownerId !== null && !choices.some((choice) => choice.id === ownerId)) {
+    choices.push({ id: ownerId, name: nameOf(ownerId) })
+  }
+
+  const submit = () => {
+    const next = draft === '' ? null : draft
+    if (next === ownerId) {
+      edit.close()
+      return
+    }
+    void edit.submit({ ownerId: next })
+  }
+
+  return (
+    <EditableRow
+      label={label}
+      view={ownerId === null ? <Empty /> : nameOf(ownerId)}
+      linked={false}
+      canEdit={canEdit}
+      edit={{
+        ...edit,
+        open: () => {
+          setDraft(ownerId ?? '')
+          edit.open()
+        },
+      }}
+      onSubmit={submit}
+    >
+      <Field label={label}>
+        <Select value={draft} onChange={(event) => setDraft(event.target.value)} autoFocus>
+          <option value="">{t('form.noOwner')}</option>
+          {choices.map((choice) => (
+            <option key={choice.id} value={choice.id}>
+              {choice.name}
+            </option>
+          ))}
+        </Select>
+      </Field>
     </EditableRow>
   )
 }

@@ -26,6 +26,7 @@ import {
   useCurrentProject,
   useProjectCode,
 } from '../../../components/project-switcher/current-project.tsx'
+import { OwnerField } from '../../../components/record-fields/record-fields.tsx'
 import { Focus } from '../../../components/timeline/focus.tsx'
 import { Timeline, timelineQueryKey } from '../../../components/timeline/timeline.tsx'
 import type { TimelineApi } from '../../../components/timeline/timeline-api.ts'
@@ -38,7 +39,8 @@ import { Field, Input } from '../../../ui/field.tsx'
 import '../../../components/contact-form/record-card.css'
 
 // Карточка организации (тикет crm-deals/14; spec.md MVP, раздел 5.2): название, адрес, сайт
-// (без права «організації: змінювати» — только чтение); группы пользовательских полей (тикет
+// (без права «організації: змінювати» — только чтение); владелец с правкой на месте (тикет
+// crm-pipedrive-look/46, components/record-fields); группы пользовательских полей (тикет
 // crm-fields/06); контакты организации в охвате пользователя (добавить существующий или нового,
 // убрать); сделки организации; лента.
 //
@@ -195,6 +197,18 @@ function OrganizationCardScreen({
             ) : (
               <OrganizationDetails organization={record} />
             )}
+            {/* Владелец (тикет crm-pipedrive-look/46): правка на месте, как у контакта. */}
+            <OwnerField
+              projectId={projectId}
+              ownerId={record.ownerId ?? null}
+              user={{ userId: user.id, name: user.name, disabled: false }}
+              canEdit={rights.organizationEdit}
+              save={async (ownerId) => {
+                const saved = await api.updateOrganization(projectId, record.id, { ownerId })
+                queryClient.setQueryData(organizationKey, saved)
+                void refreshTimeline()
+              }}
+            />
           </section>
           <CustomFieldGroups<OrganizationRecord>
             entity="organization"

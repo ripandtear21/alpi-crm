@@ -135,3 +135,23 @@ describe('варианты значений фильтра сделок', () => 
     expect(tasks['deal.product']).toEqual([{ value: 'c1', label: 'Курс' }])
   })
 })
+
+describe('люди у условия «Власник» (тикет crm-pipedrive-look/46)', () => {
+  const people = [{ id: 'user-2', name: 'Остап Тестовий' }]
+  const person = [{ value: 'user-2', label: 'Остап Тестовий' }]
+
+  it('контакты и организации: свой «Власник» и «Власник» связанной записи', () => {
+    const options = relatedFilterOptions(PIPELINES, people)
+    for (const field of ['owner', 'contact.owner', 'organization.owner']) {
+      expect(options[field], field).toEqual(person)
+    }
+  })
+
+  it('сделки и задачи: «Контакт: Власник», «Організація: Власник»', () => {
+    const lists = [dealFilterOptions(PIPELINES, people), taskFilterOptions(PIPELINES, people)]
+    for (const options of lists) {
+      expect(options['contact.owner']).toEqual(person)
+      expect(options['organization.owner']).toEqual(person)
+    }
+  })
+})
