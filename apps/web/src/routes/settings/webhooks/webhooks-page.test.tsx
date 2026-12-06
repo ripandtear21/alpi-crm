@@ -308,6 +308,8 @@ describe('экран вебхуков: журнал доставок', () => {
     fireEvent.click(within(card).getByRole('button', { name: 'Журнал доставок' }))
     const log = await within(card).findByRole('region', { name: 'Журнал доставок' })
     const failed = await within(log).findByRole('listitem', { name: /Угоду створено/ })
+    // Время доставки — модулем формата, с секундами (тикет crm-pipedrive-look/40).
+    expect(failed.getAttribute('aria-label')).toMatch(/ · \d{2}\.\d{2}\.\d{4} \d{2}:\d{2}:\d{2}$/)
     expect(failed.textContent).toContain('не доставлено')
     expect(failed.textContent).toContain('Спроб: 2')
     expect(failed.textContent).toContain('немає відповіді за 15 с')

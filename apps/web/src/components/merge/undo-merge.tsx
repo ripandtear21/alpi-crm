@@ -1,5 +1,6 @@
 import { type ReactNode, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useFormat } from '../../format/format-provider.tsx'
 import { Button } from '../../ui/button.tsx'
 import { Dialog } from '../../ui/dialog.tsx'
 import { type MergeRecord, mergeErrorCode, type UndoSkip } from './merge-api.tsx'
@@ -189,9 +190,9 @@ export function MergeList<Item extends MergeRecord>({
   /** Окно отката слияния `target`; `close` — закрыть его. */
   renderUndo: (target: UndoTarget, close: () => void) => ReactNode
 }) {
-  const { t, i18n } = useTranslation(ns)
+  const { t } = useTranslation(ns)
+  const format = useFormat()
   const [undoing, setUndoing] = useState<UndoTarget | null>(null)
-  const date = new Intl.DateTimeFormat(i18n.language, { dateStyle: 'short' })
   if (items.length === 0 && undoing === null) return null
   return (
     <section className={block.section} aria-labelledby={headingId}>
@@ -206,8 +207,8 @@ export function MergeList<Item extends MergeRecord>({
               <span>
                 {t('merge.listItem', {
                   ...named(name),
-                  date: date.format(new Date(item.mergedAt)),
-                  until: date.format(new Date(item.undoUntil)),
+                  date: format.formatDate(item.mergedAt),
+                  until: format.formatDate(item.undoUntil),
                 })}
               </span>
               {canUndo && (

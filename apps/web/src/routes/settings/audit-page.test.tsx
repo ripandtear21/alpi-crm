@@ -5,6 +5,8 @@ import { I18nextProvider } from 'react-i18next'
 import { describe, expect, it } from 'vitest'
 import { sampleContact } from '../../components/contact-form/fake-contacts-api.ts'
 import { fakeProjectsApi } from '../../components/project-switcher/fake-projects-api.ts'
+import { fakePreferencesApi } from '../../format/fake-preferences-api.ts'
+import type { PreferencesApi } from '../../format/preferences-api.ts'
 import { createI18n, type Language } from '../../i18n/index.ts'
 import { createAppRouter } from '../../router.tsx'
 import { fakeAuthApi } from '../auth/fake-auth-api.ts'
@@ -30,7 +32,12 @@ async function renderAudit(
   {
     merges = fakeMergesApi({ contacts: () => [] }),
     dealMerges = fakeDealMergesApi({ cards: fakeDealCardApi() }),
-  }: { merges?: FakeMergesApi; dealMerges?: FakeDealMergesApi } = {},
+    preferences,
+  }: {
+    merges?: FakeMergesApi
+    dealMerges?: FakeDealMergesApi
+    preferences?: PreferencesApi
+  } = {},
 ) {
   const queryClient = new QueryClient()
   const router = createAppRouter({
@@ -39,6 +46,7 @@ async function renderAudit(
     projects: fakeProjectsApi(),
     audit,
     queryClient,
+    ...(preferences ? { preferences } : {}),
   })
   render(
     <I18nextProvider i18n={createI18n(language)}>
@@ -245,6 +253,57 @@ describe('экран журнала', () => {
     expect(merges.calls).toContain(`undo ${record.id}`)
     // Откат слияния контактов идёт клиентом контактов, не сделок.
     expect(dealMerges.calls.filter((call) => call.startsWith('undo'))).toEqual([])
+  })
+
+  // Время записи и дата «з …» — модулем формата по личным настройкам (тикет
+  // crm-pipedrive-look/40); время записи — с секундами: порядок событий одной минуты. Моменты
+  // заданы по часам браузера: экран показывает их в поясе браузера.
+  describe('формат дат по личным настройкам', () => {
+    const caughtUp = {
+      id: '00000000-0000-4000-8000-000000000096',
+      occurredAt: new Date(2026, 10, 26, 15, 13, 7).toISOString(),
+      actor: null,
+      apiKey: null,
+      ip: null,
+      action: 'webhook_endpoint.caught_up' as const,
+      entityType: 'webhook_endpoint',
+      entityId: '00000000-0000-4000-8000-000000000097',
+      entityName: null,
+      details: {
+        url: 'https://hooks.example.test/n8n',
+        since: new Date(2026, 10, 21, 9, 5).toISOString(),
+        queued: 7,
+      },
+    }
+    /** Время и «что изменилось» первой записи. */
+    async function first(): Promise<string[]> {
+      const table = await screen.findByRole('table')
+      const cells = within(within(table).getAllByRole('row')[1] as HTMLElement).getAllByRole('cell')
+      return [cells[0]?.textContent ?? '', cells[3]?.textContent ?? '']
+    }
+
+    it('dmy и 24h (по умолчанию): «26.11.2026 15:13:07», «з 21.11.2026 09:05»', async () => {
+      await renderAudit('uk', fakeAuditApi({ first: [caughtUp] }))
+      expect(await first()).toEqual([
+        '26.11.2026 15:13:07',
+        'https://hooks.example.test/n8n: події з 21.11.2026 09:05, у черзі: 7',
+      ])
+    })
+
+    it('us и 12h: «Nov 26, 2026, 3:13:07 PM», «з Nov 21, 2026, 9:05 AM»', async () => {
+      const preferences = fakePreferencesApi({
+        language: 'uk',
+        dateFormat: 'us',
+        timeFormat: '12h',
+      })
+      await renderAudit('uk', fakeAuditApi({ first: [caughtUp] }), { preferences })
+      await waitFor(async () =>
+        expect(await first()).toEqual([
+          'Nov 26, 2026, 3:13:07\u00a0PM',
+          'https://hooks.example.test/n8n: події з Nov 21, 2026, 9:05\u00a0AM, у черзі: 7',
+        ]),
+      )
+    })
   })
 
   it('записи новые сверху: кто, действие, «было → стало»', async () => {

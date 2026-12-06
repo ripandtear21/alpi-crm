@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { projectQueryKey } from '../components/project-switcher/current-project.tsx'
 import { projectHeaders } from '../components/project-switcher/projects-api.ts'
 import { TaskDialog } from '../components/task-form/task-dialog.tsx'
+import { useFormat } from '../format/format-provider.tsx'
 import { Select } from '../ui/field.tsx'
 import './notifications-bell.css'
 
@@ -153,7 +154,8 @@ export function NotificationsBell({
   projectId: string
   currentUserId: string
 }) {
-  const { t, i18n } = useTranslation('layout')
+  const { t } = useTranslation('layout')
+  const format = useFormat()
   const api = useNotificationsApi()
   const queryClient = useQueryClient()
   const [open, setOpen] = useState(false)
@@ -215,7 +217,6 @@ export function NotificationsBell({
 
   const count = unread.data ?? 0
   const items = list.data?.pages.flatMap((page) => page.data) ?? []
-  const time = new Intl.DateTimeFormat(i18n.language, { dateStyle: 'short', timeStyle: 'short' })
 
   function openTask(item: NotificationItem) {
     if (!item.task) return
@@ -322,7 +323,7 @@ export function NotificationsBell({
                     )
                   )}
                   <time className="notifications__time" dateTime={item.createdAt}>
-                    {time.format(new Date(item.createdAt))}
+                    {format.formatDateTime(item.createdAt)}
                   </time>
                 </li>
               ))}

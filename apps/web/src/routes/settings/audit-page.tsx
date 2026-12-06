@@ -12,6 +12,7 @@ import {
   projectQueryKey,
   useCurrentProject,
 } from '../../components/project-switcher/current-project.tsx'
+import { useFormat } from '../../format/format-provider.tsx'
 import { type AuditApi, AuditApiError } from './audit-api.ts'
 import './audit.css'
 import './settings.css'
@@ -92,15 +93,12 @@ function part(details: Record<string, unknown>, key: 'before' | 'after') {
 
 /** Что именно изменилось — одной строкой. */
 function useSummary() {
-  const { t, i18n } = useTranslation('audit')
-  /** Дата «с …» из подробностей — коротко, в языке интерфейса; не дата — как есть. */
+  const { t } = useTranslation('audit')
+  const format = useFormat()
+  /** Дата «с …» из подробностей — по личным настройкам формата; не дата — как есть. */
   const sinceText = (value: unknown): string => {
     const since = Date.parse(text(value))
-    return Number.isNaN(since)
-      ? text(value)
-      : new Intl.DateTimeFormat(i18n.language, { dateStyle: 'short', timeStyle: 'short' }).format(
-          since,
-        )
+    return Number.isNaN(since) ? text(value) : format.formatDateTime(since)
   }
   const count = (value: unknown) => (typeof value === 'number' ? value : '')
   return (entry: AuditEntry<ProjectAuditAction>): string => {
@@ -319,7 +317,7 @@ function useSummary() {
 }
 
 function AuditLog({ api, projectId }: { api: AuditApi; projectId: string }) {
-  const { t, i18n } = useTranslation('audit')
+  const { t } = useTranslation('audit')
   const summary = useSummary()
   const [action, setAction] = useState<ProjectAuditAction | ''>('')
   const [actor, setActor] = useState('')
@@ -340,7 +338,7 @@ function AuditLog({ api, projectId }: { api: AuditApi; projectId: string }) {
     retry: false,
   })
 
-  const time = new Intl.DateTimeFormat(i18n.language, { dateStyle: 'short', timeStyle: 'medium' })
+  const format = useFormat()
   const now = Date.now()
 
   if (log.isError) {
@@ -415,7 +413,7 @@ function AuditLog({ api, projectId }: { api: AuditApi; projectId: string }) {
                 <tr key={entry.id}>
                   <td>
                     <time dateTime={entry.occurredAt}>
-                      {time.format(new Date(entry.occurredAt))}
+                      {format.formatDateTime(entry.occurredAt, { seconds: true })}
                     </time>
                   </td>
                   <td>

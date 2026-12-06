@@ -7,6 +7,7 @@ import {
   fakeProjectsApi,
   PROJECT_ALPI,
 } from '../../../components/project-switcher/fake-projects-api.ts'
+import { createFormat, DEFAULT_FORMAT_SETTINGS } from '../../../format/format.ts'
 import { createI18n, type Language } from '../../../i18n/index.ts'
 import { createAppRouter } from '../../../router.tsx'
 import { fakeAuthApi } from '../../auth/fake-auth-api.ts'
@@ -212,11 +213,11 @@ describe('история операций', () => {
     // Запись названа названием (тикет crm-build/16), а не началом id.
     expect(link.textContent).toBe('Угода «Поставка меблів»')
     expect(entry?.textContent).toContain('Змінено після операції')
-    // Кто и когда менял после операции.
-    const laterAt = new Intl.DateTimeFormat('uk', {
-      dateStyle: 'short',
-      timeStyle: 'short',
-    }).format(new Date('2026-11-20T15:30:00.000Z'))
+    // Кто и когда менял после операции: дата и время — модулем формата, dmy и 24h по умолчанию
+    // (тикет crm-pipedrive-look/40), в поясе машины, как на экране.
+    const laterAt = createFormat({ ...DEFAULT_FORMAT_SETTINGS, language: 'uk' }).formatDateTime(
+      '2026-11-20T15:30:00.000Z',
+    )
     expect(entry?.textContent).toContain(`(Олена, ${laterAt})`)
     const reverted = within(dialog).getByRole('region', { name: 'Повернули' })
     expect(

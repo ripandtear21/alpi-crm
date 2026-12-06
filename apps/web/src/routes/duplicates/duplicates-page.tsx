@@ -8,6 +8,7 @@ import { Link } from '@tanstack/react-router'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useCurrentProject } from '../../components/project-switcher/current-project.tsx'
+import { useFormat } from '../../format/format-provider.tsx'
 import { duplicatesQueryKey, useDuplicateCounts } from '../../layout/duplicates-counter.tsx'
 import { NoAccess } from '../../layout/no-access.tsx'
 import { Badge } from '../../ui/badge.tsx'
@@ -364,7 +365,8 @@ function MergeDialog({
   group: DuplicateGroup
   onClose: () => void
 }) {
-  const { t, i18n } = useTranslation('duplicates')
+  const { t } = useTranslation('duplicates')
+  const format = useFormat()
   const errorText = useErrorText()
   const queryClient = useQueryClient()
   // По умолчанию остаётся самая старая запись: у неё обычно история и сделки.
@@ -480,7 +482,7 @@ function MergeDialog({
                   {recordName(record)}{' '}
                   <span className="duplicates__meta">
                     {t('merge.created', {
-                      date: new Date(record.createdAt).toLocaleDateString(i18n.language),
+                      date: format.formatDate(record.createdAt),
                     })}
                     {isContact(record) &&
                       [...record.phones, ...record.emails].map((key) => ` · ${key}`).join('')}

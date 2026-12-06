@@ -14,6 +14,7 @@ import {
   useCurrentProject,
   useProjectCode,
 } from '../../components/project-switcher/current-project.tsx'
+import { useFormat } from '../../format/format-provider.tsx'
 import { Button } from '../../ui/button.tsx'
 import { Dialog } from '../../ui/dialog.tsx'
 import { Notice, Skeleton } from '../../ui/feedback.tsx'
@@ -136,7 +137,8 @@ function TrashTab({
   canRestore: boolean
   canPurge: boolean
 }) {
-  const { t, i18n } = useTranslation('lists')
+  const { t } = useTranslation('lists')
+  const format = useFormat()
   const queryClient = useQueryClient()
   const [notice, setNotice] = useState<{ kind: 'status' | 'alert'; text: string } | null>(null)
   const [purging, setPurging] = useState<TrashItem | null>(null)
@@ -148,8 +150,6 @@ function TrashTab({
     getNextPageParam: (last) => last.nextCursor,
     retry: false,
   })
-  const date = new Intl.DateTimeFormat(i18n.language, { dateStyle: 'short', timeStyle: 'short' })
-  const day = new Intl.DateTimeFormat(i18n.language, { dateStyle: 'short' })
   const rows = items.data?.pages.flatMap((page) => page.items) ?? []
   const attached = type === 'note' || type === 'file'
 
@@ -206,9 +206,9 @@ function TrashTab({
                 <tr key={item.id}>
                   <td>{item.title}</td>
                   {attached && <td>{item.record && <RecordLink record={item.record} />}</td>}
-                  <td>{date.format(new Date(item.deletedAt))}</td>
+                  <td>{format.formatDateTime(item.deletedAt)}</td>
                   <td>{item.deletedByName ?? ''}</td>
-                  <td>{day.format(new Date(item.purgeAt))}</td>
+                  <td>{format.formatDate(item.purgeAt)}</td>
                   {(canRestore || canPurge) && (
                     <td className="trash-actions">
                       {canRestore && (

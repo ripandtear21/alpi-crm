@@ -5,6 +5,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { fakeProjectsApi } from '../../../components/project-switcher/fake-projects-api.ts'
+import { fakePreferencesApi } from '../../../format/fake-preferences-api.ts'
+import type { PreferencesApi } from '../../../format/preferences-api.ts'
 import { createI18n } from '../../../i18n/index.ts'
 import { createAppRouter } from '../../../router.tsx'
 import { fakeAuthApi } from '../../auth/fake-auth-api.ts'
@@ -31,6 +33,7 @@ async function renderAt(
   deals = fakeDealsApi(),
   history: FakeHistoryApi = fakeHistoryApi(),
   onRouter?: (router: ReturnType<typeof createAppRouter>) => void,
+  preferences?: PreferencesApi,
 ) {
   const queryClient = new QueryClient()
   const router = createAppRouter({
@@ -40,6 +43,7 @@ async function renderAt(
     lists: api,
     deals,
     queryClient,
+    ...(preferences ? { preferences } : {}),
   })
   render(
     <I18nextProvider i18n={createI18n('uk')}>
@@ -1150,6 +1154,43 @@ describe('корзина', () => {
     await waitFor(() =>
       expect(screen.queryByRole('cell', { name: 'Передзвонити щодо курсу' })).toBeNull(),
     )
+  })
+
+  // Даты корзины — модулем формата по личным настройкам (тикет crm-pipedrive-look/40). Моменты
+  // заданы по часам браузера: экран показывает их в поясе браузера.
+  describe('формат дат по личным настройкам', () => {
+    const local: TrashItem = {
+      ...trashed,
+      deletedAt: new Date(2026, 10, 20, 15, 13).toISOString(),
+      purgeAt: new Date(2026, 11, 20, 15, 13).toISOString(),
+    }
+    /** «Видалено» и «Видалиться» строки записи. */
+    function dates(): string[] {
+      const row = screen.getByRole('cell', { name: local.title }).closest('tr') as HTMLElement
+      const cells = within(row).getAllByRole('cell')
+      return [cells[1]?.textContent ?? '', cells[3]?.textContent ?? '']
+    }
+
+    it('dmy и 24h (по умолчанию): «20.11.2026 15:13», «20.12.2026»', async () => {
+      const api = fakeListsApi()
+      api.trashItems = [local]
+      await renderAt('/settings/trash', api)
+      await screen.findByRole('cell', { name: local.title })
+      expect(dates()).toEqual(['20.11.2026 15:13', '20.12.2026'])
+    })
+
+    it('us и 12h: «Nov 20, 2026, 3:13 PM», «Dec 20, 2026»', async () => {
+      const api = fakeListsApi()
+      api.trashItems = [local]
+      const preferences = fakePreferencesApi({
+        language: 'uk',
+        dateFormat: 'us',
+        timeFormat: '12h',
+      })
+      await renderAt('/settings/trash', api, undefined, undefined, undefined, preferences)
+      await screen.findByRole('cell', { name: local.title })
+      await waitFor(() => expect(dates()).toEqual(['Nov 20, 2026, 3:13\u00a0PM', 'Dec 20, 2026']))
+    })
   })
 
   it('без права «Задачі: бачити» вкладки задач нет', async () => {

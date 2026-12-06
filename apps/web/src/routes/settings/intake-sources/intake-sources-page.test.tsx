@@ -283,6 +283,8 @@ describe('экран источников: журнал входящих', () =>
       HTMLElement,
       HTMLElement,
     ]
+    // Время запроса — модулем формата, с секундами (тикет crm-pipedrive-look/40).
+    expect(accepted.getAttribute('aria-label')).toMatch(/^\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}:\d{2} · /)
     expect(accepted.textContent).toContain('прийнято')
     expect(accepted.textContent).toContain('код 201')
     expect(accepted.textContent).toContain('form-0001')
