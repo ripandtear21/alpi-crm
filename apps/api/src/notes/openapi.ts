@@ -20,8 +20,22 @@ import { ENTITY_RESOURCE, type EntityType } from '../timeline/entity.ts'
 // Закреплённые заметки (тикет crm-pipedrive-look/02): закрепить и открепить любую заметку записи
 // (`PUT` и `DELETE .../pin`), `pinned` при создании, отбор `?pinned=` и `pinnedAt` в ответе.
 
-/** Наибольшая заметка (как в таблице note). */
+/** Наибольшая заметка — символов очищенного HTML (тикет crm-pipedrive-look/45). */
 export const MAX_NOTE_LENGTH = 20_000
+
+/**
+ * Наибольший текст заметки на входе, до очистки: разметка Pipedrive и вставок из буфера (style,
+ * class, span) после очистки уходит, предел — у очищенного HTML (MAX_NOTE_LENGTH).
+ */
+export const MAX_NOTE_INPUT_LENGTH = 100_000
+
+const NOTE_TEXT_DESCRIPTION =
+  'HTML из белого списка, очищается сервером: p, br, b/strong, i/em, u, s/strike, ul, ol, li, ' +
+  'blockquote, a (href — http, https, mailto, tel), img (src — путь файла CRM этого проекта ' +
+  '`/v1/{deals|contacts|organizations}/<id>/files/<id>`, картинка JPEG, PNG, WebP или GIF; alt). ' +
+  'Остальное удаляется, текст остаётся. Простой текст без тегов сохраняется экранированным, ' +
+  `переносы строк — <br>. Не больше ${MAX_NOTE_LENGTH} символов после очистки; пустая после ` +
+  'очистки — 400 INVALID_NOTE.'
 
 /** Больше закреплённых заметок у одной записи нельзя — как в Pipedrive. */
 export const MAX_PINNED_NOTES = 100
@@ -51,7 +65,7 @@ const PINNED_EXAMPLE = { ...NOTE_EXAMPLE, pinnedAt: '2026-11-04T10:25:00.000Z' }
 export const NoteSchema = z
   .object({
     id: IdSchema,
-    text: z.string(),
+    text: z.string().openapi({ description: NOTE_TEXT_DESCRIPTION }),
     authorId: z.string().nullable().openapi({ description: 'Автор-пользователь; null — ключ API' }),
     authorApiKeyId: IdSchema.nullable().openapi({ description: 'Автор — ключ API; иначе null' }),
     authorName: z.string().nullable().openapi({
@@ -65,7 +79,9 @@ export const NoteSchema = z
   })
   .openapi('Note')
 
-const NoteBody = z.strictObject({ text: z.string().max(MAX_NOTE_LENGTH) })
+const NoteBody = z.strictObject({
+  text: z.string().max(MAX_NOTE_INPUT_LENGTH).openapi({ description: NOTE_TEXT_DESCRIPTION }),
+})
 
 const CreateNoteBody = NoteBody.extend({
   pinned: z

@@ -122,7 +122,12 @@
   padding-top: 6px;
 }
 
-.timeline__note,
+/* Текст заметки — HTML (тикет crm-pipedrive-look/45, note-editor.css): переносы — <br> и
+   абзацы, не переводы строк исходника. */
+.timeline__note {
+  margin: 0 0 var(--s-2);
+}
+
 .timeline__change {
   font-size: 14px;
   line-height: 21px;

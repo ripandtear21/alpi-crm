@@ -1,5 +1,5 @@
 import type { Database } from '@alpi/db'
-import { can, type Page, type Resource } from '@alpi/shared'
+import { can, noteToPlainText, type Page, type Resource } from '@alpi/shared'
 import { Hono } from 'hono'
 import { type Kysely, sql } from 'kysely'
 import { type Ctx, fail, type Outcome, ok, readLimit, refuse } from '../contacts/http.ts'
@@ -97,6 +97,16 @@ interface Row {
 /** Начало текста заметки — её название в корзине. */
 const NOTE_TITLE_LENGTH = 120
 
+/**
+ * Название заметки в корзине: её текст без разметки (note.text — HTML, тикет
+ * crm-pipedrive-look/45), пробелы и переносы — один пробел, первые NOTE_TITLE_LENGTH символов
+ * (кодовых точек, как `left` в PostgreSQL: эмодзи не режется пополам).
+ */
+function noteTrashTitle(html: string): string {
+  const text = noteToPlainText(html).replace(/\s+/g, ' ')
+  return [...text].slice(0, NOTE_TITLE_LENGTH).join('')
+}
+
 /** Заметки или файлы в корзине, чья запись видна автору запроса. */
 async function attachedRows(
   c: Ctx,
@@ -109,17 +119,13 @@ async function attachedRows(
   const viewer = await resolveViewer(db, c.get('session').user.id, PROJECT_TEAMS)
   const key = timeKey('a.deleted_at')
   // Столбцы ссылок, корзины и id у note и file одинаковые: запрос пишется один раз, а
-  // различается только название (начало текста заметки или имя файла).
+  // различается только название (начало текста заметки или имя файла). Текст заметки — HTML:
+  // название из него делает noteTrashTitle после запроса.
   const table = `${type} as a` as 'note as a'
   let query = db
     .selectFrom(table)
     .select(['a.id', 'a.deleted_by', 'a.deal_id', 'a.contact_id', 'a.organization_id'])
-    .select(
-      (type === 'note'
-        ? sql<string>`left(regexp_replace(a.text, '\\s+', ' ', 'g'), ${NOTE_TITLE_LENGTH})`
-        : sql<string>`a.name`
-      ).as('title'),
-    )
+    .select((type === 'note' ? sql<string>`a.text` : sql<string>`a.name`).as('title'))
     .select(key.text.as('deleted_at'))
     .select(
       (type === 'note'
@@ -170,7 +176,8 @@ async function attachedRows(
     .orderBy('a.id', 'desc')
     .limit(limit + 1)
   if (cursor) query = query.where(afterPosition(key, 'desc', 'a.id', cursor))
-  return (await query.execute()) as Row[]
+  const rows = (await query.execute()) as Row[]
+  return type === 'note' ? rows.map((row) => ({ ...row, title: noteTrashTitle(row.title) })) : rows
 }
 
 /** Запись, к которой относится заметка или файл. */

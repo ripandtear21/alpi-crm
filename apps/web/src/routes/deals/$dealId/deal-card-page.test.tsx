@@ -397,9 +397,10 @@ describe('карточка сделки: лента', () => {
         .map((item) => item.getAttribute('aria-label')),
     ).toEqual(['Нотатка', 'Нотатка'])
 
-    fireEvent.change(screen.getByRole('textbox', { name: 'Текст нотатки' }), {
-      target: { value: 'Передзвонити в понеділок' },
-    })
+    // Поле заметки — редактор с форматированием (тикет crm-pipedrive-look/45): contentEditable.
+    const editor = screen.getByRole('textbox', { name: 'Текст нотатки' })
+    editor.textContent = 'Передзвонити в понеділок'
+    fireEvent.input(editor)
     fireEvent.click(screen.getByRole('button', { name: 'Зберегти нотатку' }))
     await waitFor(async () =>
       expect(within(await historyList()).getAllByRole('listitem')).toHaveLength(3),

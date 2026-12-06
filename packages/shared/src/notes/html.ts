@@ -1,0 +1,361 @@
+import { Parser } from 'htmlparser2'
+import sanitizeHtml from 'sanitize-html'
+
+// Заметки с форматированием (тикет crm-pipedrive-look/45; .scratch/crm-pipedrive-look/spec.md,
+// «Модель данных» — формат заметок): `note.text` хранит безопасное подмножество HTML. Очистка —
+// одна для сервера (каждая запись заметки, откат правки ключом, перенос из Pipedrive
+// `crm-pipedrive-sync/14`) и браузера (показ — второй раз, вставка из буфера в редактор).
+//
+// Белый список: p, br, b/strong, i/em, u, s/strike, ul, ol, li, blockquote, a (только href —
+// абсолютный адрес со схемой http, https, mailto, tel) и img — только с путём файла CRM
+// `/v1/{deals|contacts|organizations}/<uuid>/files/<uuid>` (атрибуты src и alt). Остальное
+// удаляется, текст внутри разрешённых родителей остаётся; содержимое script, style, textarea,
+// noscript, template и title — нет.
+//
+// Библиотека — sanitize-html (разбор — htmlparser2): белый список тегов, атрибутов и схем адресов,
+// одна и та же в Node и в браузере, без DOM. DOMPurify в Node требует jsdom, а под happy-dom в
+// тестах клиента работает ненадёжно; js-xss не экранирует `&` в тексте. Своего разбора HTML
+// здесь нет: регулярные выражения — только для пути файла и для выбора «простой текст или HTML»
+// в noteHtmlFromInput, после которого очистка идёт в обоих случаях. Все они линейны: без
+// вложенных повторов и без серии с `$` в конце (обрезка краёв — циклом, trimNoteEdges).
+
+/** Раздел API, к записи которого привязан файл картинки. */
+export const NOTE_IMAGE_RECORDS = ['deals', 'contacts', 'organizations'] as const
+export type NoteImageRecord = (typeof NOTE_IMAGE_RECORDS)[number]
+
+/** Картинка заметки — файл CRM: раздел и id записи, id файла. */
+export interface NoteImageRef {
+  record: NoteImageRecord
+  recordId: string
+  fileId: string
+}
+
+export interface SanitizeNoteOptions {
+  /**
+   * Оставить ли картинку файла CRM. По умолчанию остаются все `img` с путём файла CRM; сервер
+   * передаёт проверку по базе (filterNoteImages в apps/api/src/notes).
+   */
+  keepImage?: (ref: NoteImageRef) => boolean
+}
+
+const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+const IMAGE_SRC = new RegExp(
+  `^/v1/(${NOTE_IMAGE_RECORDS.join('|')})/(${UUID})/files/(${UUID})$`,
+  'i',
+)
+
+// URL есть и в Node, и в браузере, но пакет собирается без библиотек DOM и типов Node (только
+// ES2023) — объявлена та часть, что нужна здесь.
+declare const URL: new (url: string) => { readonly protocol: string }
+
+/** Схемы адресов ссылок. */
+const LINK_PROTOCOLS = new Set(['http:', 'https:', 'mailto:', 'tel:'])
+
+/**
+ * Адрес ссылки заметки годится: абсолютный, схема http, https, mailto или tel. Разбор — URL
+ * платформы: он, как браузер, отбрасывает пробелы и управляющие символы по краям и табуляции и
+ * переводы строк внутри (`java\tscript:` — это javascript:). Относительные и `//хост` без базы
+ * не разбираются.
+ */
+export function isSafeNoteLink(href: string | undefined): href is string {
+  if (href === undefined) return false
+  try {
+    return LINK_PROTOCOLS.has(new URL(href).protocol)
+  } catch {
+    return false
+  }
+}
+
+const BLOCK_TAGS = ['h1', 'h2', 'h3', 'h4', 'h5', 'h6']
+
+function baseOptions(keepImage: (ref: NoteImageRef) => boolean): sanitizeHtml.IOptions {
+  return {
+    allowedTags: [
+      'p',
+      'br',
+      'b',
+      'strong',
+      'i',
+      'em',
+      'u',
+      's',
+      'strike',
+      'ul',
+      'ol',
+      'li',
+      'blockquote',
+      'a',
+      'img',
+      // Строка редактора браузера и Pipedrive. В результат не попадает: divsToLines переводит
+      // её в `<br>`.
+      'div',
+    ],
+    allowedAttributes: { a: ['href'], img: ['src', 'alt'] },
+    allowedSchemes: ['http', 'https', 'mailto', 'tel'],
+    // Картинка — только путь без схемы; его проверяет exclusiveFilter.
+    allowedSchemesByTag: { img: [] },
+    allowProtocolRelative: false,
+    disallowedTagsMode: 'discard',
+    nonTextTags: ['script', 'style', 'textarea', 'option', 'noscript', 'template', 'title'],
+    parseStyleAttributes: false,
+    transformTags: {
+      a: (tagName, attribs) => ({
+        tagName,
+        attribs: isSafeNoteLink(attribs.href) ? { href: attribs.href } : {},
+      }),
+      ...Object.fromEntries(BLOCK_TAGS.map((tag) => [tag, 'p'])),
+    },
+    exclusiveFilter: (frame) => {
+      if (frame.tag !== 'img') return false
+      const ref = parseNoteImageSrc(frame.attribs.src ?? '')
+      return ref === null || !keepImage(ref)
+    },
+  }
+}
+
+const DEFAULT_OPTIONS = baseOptions(() => true)
+
+/**
+ * Очистка HTML заметки по белому списку. Результат — каноничный HTML: повторная очистка его не
+ * меняет; `br` и `img` записываются без косой черты (`<br>`), переносы строк по краям и пробелы
+ * по краям убраны.
+ */
+export function sanitizeNoteHtml(html: string, options: SanitizeNoteOptions = {}): string {
+  const clean = sanitizeHtml(
+    html,
+    options.keepImage ? baseOptions(options.keepImage) : DEFAULT_OPTIONS,
+  )
+  // sanitize-html пишет пустые элементы как `<br />`. В тексте и значениях атрибутов результата
+  // `>` всегда экранирован (`&gt;`), поэтому « />» встречается только в конце тега.
+  return trimNoteEdges(divsToLines(clean.replaceAll(' />', '>')))
+}
+
+/** Пробел по `\s` регулярных выражений: один символ — проверка за постоянное время. */
+const SPACE = /\s/
+
+/**
+ * Края заметки без пробелов и `<br>`. Циклом, а не регуляркой с `$`: `/(?:\s|<br>)+$/` на
+ * длинной серии пробелов или `<br>` внутри текста проверяет серию заново с каждого её символа —
+ * время растёт квадратично (100 000 пробелов — минуты). Здесь каждый символ смотрится один раз.
+ */
+function trimNoteEdges(html: string): string {
+  let start = 0
+  let end = html.length
+  while (start < end) {
+    if (SPACE.test(html.charAt(start))) start += 1
+    else if (end - start >= 4 && html.startsWith('<br>', start)) start += 4
+    else break
+  }
+  while (end > start) {
+    if (SPACE.test(html.charAt(end - 1))) end -= 1
+    else if (end - start >= 4 && html.startsWith('<br>', end - 4)) end -= 4
+    else break
+  }
+  return html.slice(start, end)
+}
+
+/** Блоки, которые сами начинают строку: после них и перед ними `<br>` не нужен. */
+const LINE_BLOCK_TAGS = new Set(['p', 'ul', 'ol', 'li', 'blockquote'])
+
+/** Текст только из пробелов HTML (пробел, табуляция, переводы строки) — в строке не виден. */
+function isHtmlSpace(text: string): boolean {
+  for (const char of text) if (!' \t\n\r\f'.includes(char)) return false
+  return true
+}
+
+/**
+ * `div` очищенного HTML — в `<br>`, как браузер показывает строки: блок `div` — отдельная
+ * строка. Перенос ставится только между строками: перед содержимым, если граница `div` прошла
+ * после другого содержимого той же строки. Пустой `div` с `<br>` (Enter в contentEditable
+ * Chromium: `a<div><br></div><div>b</div>`) — одна пустая строка (`a<br><br>b`), пустой `div` без
+ * `<br>` и пробелы между блоками не видны — их нет. Вход — результат sanitize-html: теги
+ * закрыты, у `div` нет атрибутов; остальное копируется как есть.
+ */
+function divsToLines(html: string): string {
+  if (!html.includes('<div')) return html
+  let out = ''
+  // На строке ещё нет видимого содержимого: начало заметки, после `<br>` или границы абзаца,
+  // списка, цитаты. Пробелы и открывающие теги начертания (`<b>`) содержимым не считаются.
+  let atLineStart = true
+  // После последнего содержимого прошла граница `div`.
+  let boundary = false
+  // Граница `div` после содержимого той же строки — перенос перед следующим содержимым.
+  const lineBreak = () => {
+    if (boundary && !atLineStart) {
+      out += '<br>'
+      atLineStart = true
+    }
+    boundary = false
+  }
+  const parser = new Parser(
+    {
+      onopentag(name) {
+        const raw = html.slice(parser.startIndex, parser.endIndex + 1)
+        if (name === 'div') {
+          boundary = true
+        } else if (LINE_BLOCK_TAGS.has(name)) {
+          out += raw
+          atLineStart = true
+          boundary = false
+        } else {
+          lineBreak()
+          out += raw
+          if (name === 'br') atLineStart = true
+          else if (name === 'img') atLineStart = false
+        }
+      },
+      ontext(text) {
+        if (isHtmlSpace(text)) {
+          if (!boundary) out += text
+          return
+        }
+        lineBreak()
+        out += text
+        atLineStart = false
+      },
+      onclosetag(name, isImplied) {
+        if (name === 'div') {
+          boundary = true
+          return
+        }
+        if (isImplied) return
+        out += html.slice(parser.startIndex, parser.endIndex + 1)
+        if (LINE_BLOCK_TAGS.has(name)) {
+          atLineStart = true
+          boundary = false
+        }
+      },
+    },
+    { decodeEntities: false },
+  )
+  parser.end(html)
+  return out
+}
+
+/** Теги, по которым вход считается HTML: белый список и то, что очистка переводит в него. */
+const HTML_SIGN_TAGS = [
+  'p',
+  'br',
+  'b',
+  'strong',
+  'i',
+  'em',
+  'u',
+  's',
+  'strike',
+  'ul',
+  'ol',
+  'li',
+  'blockquote',
+  'a',
+  'img',
+  'div',
+  'span',
+  'h[1-6]',
+]
+
+/**
+ * Вход — HTML: целый открывающий тег из HTML_SIGN_TAGS (`<b>`, `<a href="…">`, `<br/>`) или
+ * любой закрывающий тег (`</script>`). `<` без целого тега (`if a<b then`, `x <y`, `<3`) — текст.
+ */
+const HTML_TAG = new RegExp(
+  `<(?:${HTML_SIGN_TAGS.join('|')})(?:\\s[^<>]*)?/?>|</[a-z][a-z\\d]*\\s*>`,
+  'i',
+)
+
+/** `&`, который не начинает ссылку на символ вида `&имя;`, `&#123;`, `&#x1F;`. */
+const BARE_AMPERSAND = /&(?!(?:[a-z][a-z\d]*|#\d+|#x[\da-f]+);)/gi
+
+/**
+ * Текст заметки, как его прислал клиент или сервис, — в очищенный HTML. Вход с тегом (HTML_TAG)
+ * очищается как HTML. Вход без тегов — текст: `<` и `>` экранируются, переносы строк — `<br>`,
+ * одиночный `&` — `&amp;`, а ссылки на символы (`&lt;`, `&amp;`) остаются: так пишет редактор
+ * однострочную заметку «a &lt; b». Цена: сервис, буквально написавший «&amp;», получит «&», как в
+ * миграции 0055. Очищается в обоих случаях.
+ */
+export function noteHtmlFromInput(input: string): string {
+  const text = input.trim()
+  if (HTML_TAG.test(text)) return sanitizeNoteHtml(text)
+  return sanitizeNoteHtml(
+    text
+      .replace(BARE_AMPERSAND, '&amp;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;')
+      .replace(/\r\n|\r|\n/g, '<br>'),
+  )
+}
+
+/** Простой текст в HTML заметки: экранирование `&`, `<`, `>`, переносы строк — `<br>`. */
+export function plainTextToNoteHtml(text: string): string {
+  return text
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replace(/\r\n|\r|\n/g, '<br>')
+}
+
+const NEW_LINE_TAGS = new Set(['p', 'ul', 'ol', 'li', 'blockquote'])
+
+/**
+ * Текст заметки без разметки — для истории, уведомлений, подсказок и поиска: абзацы, `br`,
+ * пункты списков и цитаты — с новой строки, пункт списка — с «• », ссылки на символы раскрыты,
+ * картинки — их `alt`.
+ */
+export function noteToPlainText(html: string): string {
+  let out = ''
+  const newLine = () => {
+    if (out !== '' && !out.endsWith('\n')) out += '\n'
+  }
+  const parser = new Parser({
+    onopentag(name, attribs) {
+      if (name === 'br') out += '\n'
+      else if (name === 'img') out += attribs.alt ?? ''
+      else if (NEW_LINE_TAGS.has(name)) newLine()
+      if (name === 'li') out += '• '
+    },
+    ontext(text) {
+      out += text
+    },
+    onclosetag(name) {
+      if (NEW_LINE_TAGS.has(name)) newLine()
+    },
+  })
+  parser.end(sanitizeNoteHtml(html))
+  return out.trim()
+}
+
+/** Пустая заметка: без текста и без картинок. */
+export function isNoteEmpty(html: string): boolean {
+  return noteToPlainText(html) === '' && noteImageRefs(html).length === 0
+}
+
+/** Путь файла CRM для `src` картинки заметки. */
+export function noteImageSrc(ref: NoteImageRef): string {
+  return `/v1/${ref.record}/${ref.recordId}/files/${ref.fileId}`
+}
+
+/** Путь файла CRM из `src` картинки; другой адрес — null. */
+export function parseNoteImageSrc(src: string): NoteImageRef | null {
+  const match = IMAGE_SRC.exec(src)
+  if (!match) return null
+  const [, record = '', recordId = '', fileId = ''] = match
+  return {
+    record: record.toLowerCase() as NoteImageRecord,
+    recordId: recordId.toLowerCase(),
+    fileId: fileId.toLowerCase(),
+  }
+}
+
+/** Картинки (файлы CRM) очищенного HTML заметки — по порядку, без повторов. */
+export function noteImageRefs(html: string): NoteImageRef[] {
+  const refs = new Map<string, NoteImageRef>()
+  const parser = new Parser({
+    onopentag(name, attribs) {
+      if (name !== 'img') return
+      const ref = parseNoteImageSrc(attribs.src ?? '')
+      if (ref) refs.set(noteImageSrc(ref), ref)
+    },
+  })
+  parser.end(sanitizeNoteHtml(html))
+  return [...refs.values()]
+}

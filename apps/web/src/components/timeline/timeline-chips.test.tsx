@@ -140,9 +140,10 @@ describe('чипы «Історії»', () => {
     renderTimeline({ items: [note(1)] })
     await within(chipGroup()).findByRole('button', { name: 'Нотатки (1)' })
 
-    fireEvent.change(screen.getByRole('textbox', { name: 'Текст нотатки' }), {
-      target: { value: 'Передзвонити в понеділок' },
-    })
+    // Поле заметки — редактор с форматированием (тикет crm-pipedrive-look/45): contentEditable.
+    const editor = screen.getByRole('textbox', { name: 'Текст нотатки' })
+    editor.textContent = 'Передзвонити в понеділок'
+    fireEvent.input(editor)
     fireEvent.click(screen.getByRole('button', { name: 'Зберегти нотатку' }))
 
     expect(await within(chipGroup()).findByRole('button', { name: 'Нотатки (2)' })).toBeTruthy()
