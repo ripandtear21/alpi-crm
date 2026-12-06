@@ -32,6 +32,7 @@ Source: разбиение тикета 47 (`47-wave-followups-lost-reason-and-l
 ## Done when
 
 - [ ] Тест роутера: `closed` в адресе списка разбирается и переносится из канбана.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/router.test.tsx` exit 0 · mac - · 4d44996e988aace8e20edb3d510e8e5df0775896
 - [ ] `pnpm verify` зелёный.
 
 ## Результат
