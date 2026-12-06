@@ -1,0 +1,164 @@
+/* Заметки с форматированием (тикет crm-pipedrive-look/45): показ (NoteHtml) и редактор
+   (NoteEditor). Ссылки — синие, как в Pipedrive: в дизайн-системе синего токена нет, цвет
+   задан здесь для каждой темы (контраст с фоном ленты — больше 4.5:1). */
+
+.note-html {
+  --note-link: #8ab4ff;
+  font-size: 14px;
+  line-height: 21px;
+  overflow-wrap: anywhere;
+}
+:root[data-theme="light"] .note-html {
+  --note-link: #1d5bd6;
+}
+
+.note-html p,
+.note-html ul,
+.note-html ol,
+.note-html blockquote {
+  margin: 0 0 var(--s-2);
+}
+.note-html > :last-child {
+  margin-bottom: 0;
+}
+.note-html ul,
+.note-html ol {
+  padding-left: var(--s-5);
+}
+.note-html ul {
+  list-style: disc;
+}
+.note-html ol {
+  list-style: decimal;
+}
+.note-html blockquote {
+  padding-left: var(--s-3);
+  border-left: 3px solid var(--line-2);
+  color: var(--ink-2);
+}
+.note-html a {
+  color: var(--note-link);
+  text-decoration: underline;
+  text-decoration-color: currentColor;
+}
+
+/* Картинка — превью по ширине ленты, не выше 240 px. */
+.note-html__image-link {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: top;
+}
+.note-html__image,
+.note-editor__area img {
+  display: block;
+  max-width: 100%;
+  max-height: 240px;
+  object-fit: contain;
+  border-radius: var(--r-block);
+}
+.note-html__image--loading {
+  display: inline-block;
+  width: 160px;
+  height: 96px;
+  background: var(--hover);
+}
+.note-html__missing {
+  display: inline-block;
+  padding: var(--s-1) var(--s-2);
+  border: 1px dashed var(--line-2);
+  border-radius: var(--r-block);
+  color: var(--ink-2);
+  font-size: var(--fs-small);
+}
+
+/* Редактор */
+.note-editor {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.note-editor__box {
+  border-radius: var(--r-chip);
+  background: var(--raised);
+  box-shadow: 0 0 0 1px var(--line-2);
+}
+.note-editor__box:focus-within {
+  box-shadow: 0 0 0 1px var(--ink-3);
+}
+.note-editor__toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: var(--s-1);
+  border-bottom: 1px solid var(--line);
+}
+.note-editor__tool {
+  min-width: 28px;
+  height: 28px;
+  padding: 0 var(--s-1);
+  border: 0;
+  border-radius: var(--r-chip);
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 14px;
+  cursor: pointer;
+}
+.note-editor__tool:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--ink);
+}
+.note-editor__tool--bold {
+  font-weight: 700;
+}
+.note-editor__tool--italic {
+  font-style: italic;
+}
+.note-editor__tool--underline {
+  text-decoration: underline;
+}
+.note-editor__tool--strike {
+  text-decoration: line-through;
+}
+.note-editor__link {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+  padding: var(--s-2);
+  border-bottom: 1px solid var(--line);
+}
+.note-editor__link .ui-input {
+  flex: 1 1 200px;
+  width: auto;
+}
+.note-editor__area {
+  min-height: 84px;
+  max-height: 480px;
+  overflow-y: auto;
+  padding: var(--s-2) var(--s-3);
+  color: var(--ink);
+  outline: none;
+}
+.note-editor__area:focus-visible {
+  outline: var(--focus-w) solid var(--accent-line);
+  outline-offset: -2px;
+}
+.note-editor__area--empty::before {
+  content: attr(data-placeholder);
+  color: var(--ink-3);
+  pointer-events: none;
+}
+.note-editor__area[aria-invalid="true"] {
+  box-shadow: 0 0 0 1px var(--danger);
+}
+.note-editor__area img {
+  margin: var(--s-1) 0;
+}
+.note-editor__image--missing {
+  min-width: 120px;
+  min-height: 48px;
+  border: 1px dashed var(--line-2);
+}
+.note-editor--disabled .note-editor__area {
+  color: var(--ink-3);
+}

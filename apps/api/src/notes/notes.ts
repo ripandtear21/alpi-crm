@@ -31,12 +31,7 @@ import {
 } from '../timeline/entity.ts'
 import { trashAttached } from '../trash/attached.ts'
 import { filterNoteImages } from './images.ts'
-import {
-  MAX_NOTE_INPUT_LENGTH,
-  MAX_NOTE_LENGTH,
-  MAX_PINNED_NOTES,
-  noteRoutes,
-} from './openapi.ts'
+import { MAX_NOTE_INPUT_LENGTH, MAX_NOTE_LENGTH, MAX_PINNED_NOTES, noteRoutes } from './openapi.ts'
 
 // Заметки к сделке, контакту или организации (тикет crm-deals/07): `/v1/{deals|contacts|
 // organizations}/:id/notes`. Читает тот, кто видит запись; добавляет — кто может её менять.
@@ -199,11 +194,7 @@ async function readText(c: Ctx): Promise<Result<string>> {
   if (typeof body.text !== 'string' || body.text.length > MAX_NOTE_INPUT_LENGTH) {
     return refuse(400, 'INVALID_NOTE', { path: 'text' })
   }
-  const html = await filterNoteImages(
-    c.get('db'),
-    c.get('projectId'),
-    noteHtmlFromInput(body.text),
-  )
+  const html = await filterNoteImages(c.get('db'), c.get('projectId'), noteHtmlFromInput(body.text))
   if (isNoteEmpty(html) || html.length > MAX_NOTE_LENGTH) {
     return refuse(400, 'INVALID_NOTE', { path: 'text' })
   }

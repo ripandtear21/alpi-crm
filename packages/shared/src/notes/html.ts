@@ -47,11 +47,12 @@ const IMAGE_SRC = new RegExp(
 const LINK_PROTOCOLS = new Set(['http:', 'https:', 'mailto:', 'tel:'])
 
 /**
- * Адрес ссылки годится: абсолютный, схема из LINK_PROTOCOLS. Разбор — URL платформы: он, как
- * браузер, отбрасывает пробелы и управляющие символы по краям и табуляции и переводы строк
- * внутри (`java\tscript:` — это javascript:). Относительные и `//хост` не разбираются без базы.
+ * Адрес ссылки заметки годится: абсолютный, схема http, https, mailto или tel. Разбор — URL
+ * платформы: он, как браузер, отбрасывает пробелы и управляющие символы по краям и табуляции и
+ * переводы строк внутри (`java\tscript:` — это javascript:). Относительные и `//хост` без базы
+ * не разбираются.
  */
-function isSafeLink(href: string | undefined): href is string {
+export function isSafeNoteLink(href: string | undefined): href is string {
   if (href === undefined) return false
   try {
     return LINK_PROTOCOLS.has(new URL(href).protocol)
@@ -92,7 +93,7 @@ function baseOptions(keepImage: (ref: NoteImageRef) => boolean): sanitizeHtml.IO
     transformTags: {
       a: (tagName, attribs) => ({
         tagName,
-        attribs: isSafeLink(attribs.href) ? { href: attribs.href } : {},
+        attribs: isSafeNoteLink(attribs.href) ? { href: attribs.href } : {},
       }),
       // Строка редактора браузера и Pipedrive — `div`: начинается с новой строки. Абзацем её не
       // сделать: вложенные div дали бы вложенные p, а их браузер разбирает иначе.
