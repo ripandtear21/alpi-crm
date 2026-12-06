@@ -15,6 +15,7 @@ import {
 } from '@alpi/shared'
 import {
   type InfiniteData,
+  infiniteQueryOptions,
   type QueryClient,
   QueryClientProvider,
   useInfiniteQuery,
@@ -49,6 +50,7 @@ import {
   projectQueryKey,
   useCurrentProject,
 } from '../../components/project-switcher/current-project.tsx'
+import type { TimelineApi } from '../../components/timeline/timeline-api.ts'
 import { useFormat } from '../../format/format-provider.tsx'
 import { useMediaQuery } from '../../layout/use-media-query.ts'
 import { Badge } from '../../ui/badge.tsx'
@@ -58,6 +60,9 @@ import { Skeleton, useAutoHide } from '../../ui/feedback.tsx'
 import { Field, Select } from '../../ui/field.tsx'
 import { Menu, type MenuItem } from '../../ui/menu.tsx'
 import { Tabs } from '../../ui/tabs.tsx'
+import type { DealCardApi } from './$dealId/deal-card-api.ts'
+import type { CardUser } from './$dealId/deal-card-page.tsx'
+import { DealPanel } from './deal-panel.tsx'
 import {
   type BoardDeal,
   type BoardScope,
@@ -152,7 +157,24 @@ function storePipeline(projectId: string, pipelineId: string) {
  * `owner`, `team`, `q`, `filter` — тикеты crm-filters/12, 08), сортировка и «закрытые»
  * (`sort`, `closed=1`).
  */
-export type KanbanSearch = KanbanMenuSearch
+export type KanbanSearch = KanbanMenuSearch & {
+  /** Сделка, открытая в боковой панели (тикет crm-pipedrive-look/09). */
+  deal?: string
+}
+
+/**
+ * Сделка панели в адресе: `push` — открытие, новая запись истории («назад» закрывает панель);
+ * `replace` — стрелки и закрытие панели, открытой ссылкой; `back` — закрытие панели, открытой
+ * нажатием в этой вкладке: шаг назад по истории, чтобы не копить одинаковые записи канбана.
+ */
+export type OpenDeal = (dealId: string | undefined, how: 'push' | 'replace' | 'back') => void
+
+/** Что нужно боковой панели сделки: клиенты карточки и ленты, вошедший пользователь. */
+export interface KanbanPanelContext {
+  api: DealCardApi
+  timeline: TimelineApi
+  user: CardUser
+}
 
 /** Параметры адреса, которые пишет экран: пустые части выбора — явным undefined. */
 type AddressSearch = { [K in keyof KanbanSearch]?: KanbanSearch[K] | undefined }
@@ -287,6 +309,8 @@ export function KanbanPage({
   queryClient,
   search = {},
   onSearchChange,
+  panel,
+  onOpenDeal,
 }: {
   api: DealsApi
   userId: string
@@ -295,10 +319,21 @@ export function KanbanPage({
   search?: KanbanSearch
   /** Показан другой вид: адрес меняется на него без новой записи истории. */
   onSearchChange?: (search: KanbanSearch) => void
+  /** Боковая панель сделки; без неё нажатие на карточку — переход по ссылке. */
+  panel?: KanbanPanelContext
+  /** Сделка панели — в адресе (`deal`). */
+  onOpenDeal?: OpenDeal
 }) {
   return (
     <QueryClientProvider client={queryClient}>
-      <Kanban api={api} userId={userId} search={search} onSearchChange={onSearchChange} />
+      <Kanban
+        api={api}
+        userId={userId}
+        search={search}
+        onSearchChange={onSearchChange}
+        panel={panel}
+        onOpenDeal={onOpenDeal}
+      />
     </QueryClientProvider>
   )
 }
@@ -306,6 +341,8 @@ export function KanbanPage({
 type SearchInAddress = {
   search: KanbanSearch
   onSearchChange?: ((search: KanbanSearch) => void) | undefined
+  panel?: KanbanPanelContext | undefined
+  onOpenDeal?: OpenDeal | undefined
 }
 
 function Kanban({
@@ -313,6 +350,8 @@ function Kanban({
   userId,
   search,
   onSearchChange,
+  panel,
+  onOpenDeal,
 }: { api: DealsApi; userId: string } & SearchInAddress) {
   const { t } = useTranslation('deals')
   const { current } = useCurrentProject()
@@ -333,6 +372,8 @@ function Kanban({
       userId={userId}
       search={search}
       onSearchChange={onSearchChange}
+      panel={panel}
+      onOpenDeal={onOpenDeal}
     />
   )
 }
@@ -371,6 +412,8 @@ function Board({
   userId,
   search,
   onSearchChange,
+  panel,
+  onOpenDeal,
 }: {
   api: DealsApi
   projectId: string
@@ -743,6 +786,123 @@ function Board({
     </RecordLookupProvider>
   )
 
+  // ---- Боковая панель сделки (тикет crm-pipedrive-look/09) -------------------------------------
+  // Открытая сделка — в адресе (`deal`). Стрелки идут по колонке, откуда сделку открыли
+  // (`anchor`): сделка ушла из колонки (выиграна, другой этап) — соседи считаются от её
+  // последнего места. Открыта ссылкой — колонка по этапу сделки из карточки (тот же запрос).
+  const openDealId = panel ? search.deal : undefined
+  const [anchor, setAnchor] = useState<PanelAnchor | null>(null)
+  const [focusTitle, setFocusTitle] = useState(false)
+  const [openedHere, setOpenedHere] = useState(false)
+  const [returnFocus, setReturnFocus] = useState<string | null>(null)
+  const linked = useQuery({
+    queryKey: projectQueryKey(projectId, 'deal', openDealId),
+    queryFn: () => (panel ? panel.api.deal(projectId, openDealId ?? '') : Promise.reject()),
+    enabled: openDealId !== undefined && anchor === null,
+    retry: false,
+  })
+  const linkedStage =
+    linked.data && linked.data.pipelineId === pipeline?.id ? linked.data.stageId : undefined
+  const anchorStage = openDealId === undefined ? undefined : (anchor?.stageId ?? linkedStage)
+  const panelColumn = useInfiniteQuery({
+    ...columnQuery({
+      api,
+      projectId,
+      pipelineId: pipeline?.id ?? '',
+      stageId: anchorStage ?? '',
+      scope,
+      sort,
+    }),
+    enabled: anchorStage !== undefined && pipeline !== undefined && sort !== null && ready,
+  })
+  const panelItems = panelColumn.data?.pages.flatMap((page) => page.items) ?? []
+  const at = panelItems.findIndex((deal) => deal.id === openDealId)
+  useEffect(() => {
+    if (
+      anchorStage !== undefined &&
+      at >= 0 &&
+      (anchor?.index !== at || anchor.stageId !== anchorStage)
+    ) {
+      setAnchor({ stageId: anchorStage, index: at })
+    }
+  }, [anchor, anchorStage, at])
+  // Панель закрыта (×, Escape, «назад», удаление сделки): колонки перечитываются, фокус — на
+  // карточку сделки, которая была открыта.
+  const wasOpen = useRef(openDealId)
+  useEffect(() => {
+    if (wasOpen.current !== undefined && openDealId === undefined) {
+      setAnchor(null)
+      setOpenedHere(false)
+      void queryClient.invalidateQueries({ queryKey: boardKey(projectId) })
+    }
+    wasOpen.current = openDealId
+  }, [openDealId, queryClient, projectId])
+  useEffect(() => {
+    if (openDealId !== undefined || returnFocus === null) return
+    setReturnFocus(null)
+    const card = [...document.querySelectorAll<HTMLElement>('.kanban-card')].find(
+      (node) => node.dataset.dealId === returnFocus,
+    )
+    card?.querySelector<HTMLElement>('.deal-card__title')?.focus()
+  }, [openDealId, returnFocus])
+
+  /** Нажатие на карточку: панель с этой сделкой; соседи — по колонке `stageId`. */
+  function openDeal(deal: BoardDeal, stageId: string, index: number) {
+    setAnchor({ stageId, index })
+    setFocusTitle(true)
+    if (openDealId === undefined) setOpenedHere(true)
+    // Панель уже открыта — заменить сделку, иначе «назад» пришлось бы нажимать дважды.
+    onOpenDeal?.(deal.id, openDealId === undefined ? 'push' : 'replace')
+  }
+
+  function stepTo(deal: BoardDeal, index: number) {
+    if (anchorStage === undefined) return
+    setAnchor({ stageId: anchorStage, index })
+    setFocusTitle(false)
+    onOpenDeal?.(deal.id, 'replace')
+  }
+
+  function closePanel() {
+    if (openDealId === undefined) return
+    setReturnFocus(openDealId)
+    onOpenDeal?.(undefined, openedHere ? 'back' : 'replace')
+  }
+
+  // Место сделки в колонке: где она сейчас или, если ушла, где была.
+  const place = at >= 0 ? at : (anchor?.index ?? -1)
+  const nextPlace = at >= 0 ? place + 1 : place
+  const previousDeal = place > 0 ? panelItems[place - 1] : undefined
+  const nextDeal = place >= 0 ? panelItems[nextPlace] : undefined
+  const moreInColumn = panelColumn.hasNextPage && panelItems.length < COLUMN_LIMIT
+  const { fetchNextPage: fetchPanelPage } = panelColumn
+  const onPrevious = previousDeal ? () => stepTo(previousDeal, place - 1) : null
+  const onNext = nextDeal
+    ? () => stepTo(nextDeal, nextPlace)
+    : place >= 0 && moreInColumn
+      ? async () => {
+          // На краю загруженной части — следующая страница колонки.
+          const loaded = await fetchPanelPage()
+          const following = loaded.data?.pages.flatMap((page) => page.items)[nextPlace]
+          if (following) stepTo(following, nextPlace)
+        }
+      : null
+
+  const sidePanel = panel && openDealId !== undefined && (
+    <DealPanel
+      dealId={openDealId}
+      projectId={projectId}
+      projectCode={projectCode}
+      api={panel.api}
+      timeline={panel.timeline}
+      user={panel.user}
+      onPrevious={onPrevious}
+      onNext={onNext}
+      onClose={closePanel}
+      onChange={() => void queryClient.invalidateQueries({ queryKey: boardKey(projectId) })}
+      focusTitle={focusTitle}
+    />
+  )
+
   if (pipelines.isPending) {
     return (
       <section>
@@ -933,6 +1093,10 @@ function Board({
       onTake={takeDeal}
       cardFields={cardFields}
       cardFormat={cardFormat}
+      openDealId={openDealId}
+      {...(panel
+        ? { onOpen: (deal: BoardDeal, index: number) => openDeal(deal, stage.id, index) }
+        : {})}
     />
   )
 
@@ -1005,6 +1169,7 @@ function Board({
           onSubmit={(reasonId) => loseDeal(losing, reasonId)}
         />
       )}
+      {sidePanel}
       {creating && (
         <NewDealDialog
           api={api}
@@ -1066,6 +1231,54 @@ function DropZones({ onWin, onLose }: { onWin: () => void; onLose: () => void })
   )
 }
 
+/** Где в колонке открытая в панели сделка: этап колонки и последнее известное место. */
+interface PanelAnchor {
+  stageId: string
+  index: number
+}
+
+/**
+ * Запрос страниц колонки: им пользуются колонка и стрелки боковой панели — один ключ, один кэш.
+ * `enabled` задаёт тот, кто вызывает.
+ */
+function columnQuery({
+  api,
+  projectId,
+  pipelineId,
+  stageId,
+  scope,
+  sort,
+}: {
+  api: DealsApi
+  projectId: string
+  pipelineId: string
+  stageId: string
+  scope: BoardScope
+  sort: KanbanSort | null
+}) {
+  return infiniteQueryOptions({
+    queryKey: boardKey(
+      projectId,
+      'column',
+      pipelineId,
+      stageId,
+      JSON.stringify(scope),
+      sort && sortName(sort),
+    ),
+    queryFn: ({ pageParam }) =>
+      api.stagePage(projectId, {
+        pipelineId,
+        stageId,
+        ...scope,
+        ...(sort === null ? {} : { sort: sortName(sort) }),
+        ...(pageParam === null ? {} : { cursor: pageParam }),
+      }),
+    initialPageParam: null as string | null,
+    getNextPageParam: (last: DealsPage) => last.nextCursor,
+    retry: false,
+  })
+}
+
 function StageColumn({
   api,
   projectId,
@@ -1088,6 +1301,8 @@ function StageColumn({
   onTake,
   cardFields,
   cardFormat,
+  openDealId,
+  onOpen,
 }: {
   api: DealsApi
   projectId: string
@@ -1116,29 +1331,15 @@ function StageColumn({
   /** Поля карточки канбана воронки, видимые пользователю, по порядку. */
   cardFields: readonly FieldDefinitionSummary[]
   cardFormat: CustomFormat
+  /** Сделка, открытая в боковой панели: её карточка обведена. */
+  openDealId: string | undefined
+  /** Открыть сделку в панели; `index` — её место в колонке. Без панели — переход по ссылке. */
+  onOpen?: (deal: BoardDeal, index: number) => void
 }) {
   const { t } = useTranslation('deals')
   const [over, setOver] = useState(false)
   const deals = useInfiniteQuery({
-    queryKey: boardKey(
-      projectId,
-      'column',
-      pipeline.id,
-      stage.id,
-      JSON.stringify(scope),
-      sort && sortName(sort),
-    ),
-    queryFn: ({ pageParam }) =>
-      api.stagePage(projectId, {
-        pipelineId: pipeline.id,
-        stageId: stage.id,
-        ...scope,
-        ...(sort === null ? {} : { sort: sortName(sort) }),
-        ...(pageParam === null ? {} : { cursor: pageParam }),
-      }),
-    initialPageParam: null as string | null,
-    getNextPageParam: (last) => last.nextCursor,
-    retry: false,
+    ...columnQuery({ api, projectId, pipelineId: pipeline.id, stageId: stage.id, scope, sort }),
     enabled: sort !== null && ready,
   })
   const items = deals.data?.pages.flatMap((page) => page.items) ?? []
@@ -1205,12 +1406,13 @@ function StageColumn({
         ) : items.length === 0 ? (
           <p className="kanban-col__empty">{t('kanban.empty')}</p>
         ) : (
-          items.map((deal) => {
+          items.map((deal, index) => {
             // Выигранная и проигранная — с отметкой статуса, без перетаскивания и действий.
             const open = deal.status === 'open'
             return (
               <div
                 key={deal.id}
+                data-deal-id={deal.id}
                 className={cx(
                   'kanban-card',
                   deal.rottenSince !== null && 'kanban-card--rotten',
@@ -1234,6 +1436,8 @@ function StageColumn({
                   {...(open ? { onDragStart: () => onDragStart(deal), onDragEnd } : {})}
                   actions={actionsFor(deal)}
                   {...(deal.ownerId === null && open ? { onTake: () => onTake(deal) } : {})}
+                  {...(onOpen ? { onOpen: () => onOpen(deal, index) } : {})}
+                  active={deal.id === openDealId}
                   nextTask={
                     <NextTaskBadge
                       nextTask={deal.nextTask}

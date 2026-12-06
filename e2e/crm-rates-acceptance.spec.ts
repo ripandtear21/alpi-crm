@@ -186,9 +186,12 @@ test.describe
       ).sort()
       await expect(page.locator('article.deal-card')).toHaveCount(cardTitles.length)
 
+      // Карточка открывается в боковой панели (тикет crm-pipedrive-look/09), «назад» её закрывает.
       await cards.first().locator('a[href*="/deals/"]').first().click()
-      await expect(page).toHaveURL(/\/deals\/[0-9a-f-]{36}$/)
+      await expect(page).toHaveURL(/[?&]deal=[0-9a-f-]{36}/)
+      await expect(page.getByRole('dialog', { name: 'Панель угоди' })).toBeVisible()
       await page.goBack()
+      await expect(page.getByRole('dialog', { name: 'Панель угоди' })).toHaveCount(0)
 
       await waitForBoard(page)
       await expect(page.getByRole('button', { name: 'Незбережений фільтр (2)' })).toBeVisible()
@@ -398,9 +401,12 @@ test.describe
       const before = await titles()
       expect(before.length).toBeGreaterThan(0)
 
+      // Карточка открывается в боковой панели (тикет crm-pipedrive-look/09), «назад» её закрывает.
       await page.locator('article.deal-card a.deal-card__title').first().click()
-      await expect(page).toHaveURL(/\/deals\/[0-9a-f-]{36}$/)
+      await expect(page).toHaveURL(/[?&]deal=[0-9a-f-]{36}/)
+      await expect(page.getByRole('dialog', { name: 'Панель угоди' })).toBeVisible()
       await page.goBack()
+      await expect(page.getByRole('dialog', { name: 'Панель угоди' })).toHaveCount(0)
 
       await waitForBoard(page)
       await expect(pinned).toHaveAttribute('aria-pressed', 'true')

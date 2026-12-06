@@ -6,6 +6,7 @@ import {
   type RolePermissions,
 } from '@alpi/shared'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useDescribeCustomChange } from '../../../components/custom-fields/custom-change.tsx'
 import {
@@ -104,21 +105,45 @@ export function DealCardPage({
   )
 }
 
-function DealCardScreen({
-  api,
-  timeline,
-  projectId,
-  dealId,
-  user,
-}: {
+/** Экран сделки без маршрута: страница `/deals/<id>` и боковая панель канбана (тикет crm-pipedrive-look/09). */
+export interface DealCardScreenProps {
   api: DealCardApi
   timeline: TimelineApi
   projectId: string
   dealId: string
   user: CardUser
-}) {
+  /**
+   * Сделку изменили действием пользователя (этап, статус, поля, слияние): панель канбана
+   * перечитывает колонки. Страница сделки его не передаёт.
+   */
+  onChange?: () => void
+  /** Когда сделка загрузится — фокус на её заголовок (открытие панели канбана). */
+  focusTitle?: boolean
+}
+
+export function DealCardScreen({
+  api,
+  timeline,
+  projectId,
+  dealId,
+  user,
+  onChange,
+  focusTitle = false,
+}: DealCardScreenProps) {
   const { t } = useTranslation('deal-card')
   const queryClient = useQueryClient()
+  const article = useRef<HTMLElement>(null)
+  const focused = useRef(false)
+  // Фокус на заголовок, когда карточка показана (панель канбана): один раз. Заголовок — h1 шапки
+  // (deal-header.tsx); фокус программный, поэтому tabIndex -1, в порядок Tab он не попадает.
+  useEffect(() => {
+    if (!focusTitle || focused.current) return
+    const heading = article.current?.querySelector('h1')
+    if (!heading) return
+    focused.current = true
+    heading.tabIndex = -1
+    heading.focus()
+  })
   const dealKey = projectQueryKey(projectId, 'deal', dealId)
   const deal = useQuery({
     queryKey: dealKey,
@@ -160,6 +185,7 @@ function DealCardScreen({
     onSuccess: (changed) => {
       if (changed) queryClient.setQueryData(dealKey, changed)
       else queryClient.invalidateQueries({ queryKey: dealKey })
+      onChange?.()
     },
     onSettled: () =>
       queryClient.invalidateQueries({ queryKey: timelineQueryKey(projectId, 'deals', dealId) }),
@@ -178,6 +204,7 @@ function DealCardScreen({
     void queryClient.invalidateQueries({
       queryKey: registrationsQueryKey(projectId, { kind: 'deal', id: dealId }),
     })
+    onChange?.()
   }
 
   function ownerName(ownerId: string | null): string {
@@ -237,6 +264,7 @@ function DealCardScreen({
       ),
     replace: (changed) => {
       queryClient.setQueryData(dealKey, changed)
+      onChange?.()
       void queryClient.invalidateQueries({
         queryKey: timelineQueryKey(projectId, 'deals', dealId),
       })
@@ -246,7 +274,7 @@ function DealCardScreen({
   }
 
   return (
-    <article className="deal-card" aria-label={deal.data.title}>
+    <article ref={article} className="deal-card" aria-label={deal.data.title}>
       <DealHeader card={model} />
       <div className="deal-card__body">
         <DealSidebar card={model} />

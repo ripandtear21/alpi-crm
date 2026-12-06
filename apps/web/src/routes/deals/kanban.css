@@ -314,3 +314,62 @@
 .kanban-card--closed > .deal-card {
   opacity: 0.85;
 }
+
+/* Карточка, открытая в боковой панели (тикет crm-pipedrive-look/09): акцентная рамка. Селектор
+   с обёрткой — сильнее рамок застоя и закрытой сделки выше. */
+.deal-card--opens {
+  cursor: pointer;
+}
+
+.kanban-card > .deal-card--active,
+.kanban-card > .deal-card--active:hover {
+  box-shadow: 0 0 0 2px var(--accent-line);
+}
+
+/* Боковая панель сделки (тикет crm-pipedrive-look/09; pipedrive-screens.md §3.1): справа около
+   75 % ширины поверх канбана, канбан слева виден. Слева — вертикальная полоса кнопок, справа —
+   экран сделки со своей прокруткой. Диалоги внутри (нативный <dialog>) — в верхнем слое над ней. */
+.deal-panel {
+  position: fixed;
+  inset: 0 0 0 auto;
+  z-index: calc(var(--z-top) + 1);
+  display: flex;
+  width: 75vw;
+  background: var(--bg);
+  box-shadow: var(--shadow);
+}
+
+.deal-panel__rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--s-1);
+  padding: var(--s-3) var(--s-1);
+  border-right: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.deal-panel__rail .ui-button {
+  font-size: 18px;
+}
+
+.deal-panel__body {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+}
+
+/* Телефон: панель на весь экран, кнопки — строкой в шапке над карточкой сделки. */
+@media (max-width: 768px) {
+  .deal-panel {
+    flex-direction: column;
+    width: 100vw;
+  }
+
+  .deal-panel__rail {
+    flex-direction: row;
+    padding: var(--s-1) var(--s-3);
+    border-right: none;
+    border-bottom: 1px solid var(--line);
+  }
+}
