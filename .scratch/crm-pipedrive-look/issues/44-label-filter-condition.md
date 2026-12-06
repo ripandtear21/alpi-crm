@@ -1,7 +1,8 @@
 # Условие «Мітки» в фильтрах сделок и перенос его из Pipedrive
 
 Type: task
-Status: claimed 2026-12-06T05:47Z
+Status: done 2026-12-06T07:13Z
+PR: #234
 Branch: crm-pipedrive-look/44
 Blocked by: 41
 Source: перенесён из `crm-integrations-api/09` (решение оркестратора 2026-12-04 по новому порядку эпиков; номер 09 в том эпике свободен); решение владельца 2026-12-04 (пункт 2 — метки); .scratch/crm-pipedrive-look/spec.md («Модель данных» — метки); .scratch/crm-filters/spec.md («Операторы по типам полей» — несколько вариантов; «Чего нет в модели CRM» — метка); docs/research/integrations/analytics-kwiga.md на ветке `docs/crm-integrations-api` (lead-distributor пропускает сделки с меткой 66); после эпика `crm-filters` целиком — его цепочка правит те же файлы; тикеты 19, 27, 46 этого эпика правят `packages/shared/src/filters/**` — они в других волнах (spec.md, «Волны»)
@@ -24,13 +25,18 @@ Source: перенесён из `crm-integrations-api/09` (решение орк
 
 - [ ] Тест компилятора на embedded PostgreSQL: «Мітки — є A, B» (ровно набор), «не є A, B», «є будь-яка з A», «є всі A, B», «немає жодної з A», «порожньо», «не порожньо» дают верные сделки; фильтр контактов «Угода: мітки — є будь-яка з A» — верных людей.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/labels.test.ts` exit 0 · mac - · bcceabb45bf774fb7547d8a9fd45bb11d75559f1
+  - evidence: review pass · PR #234 · - - · 819fc9e8ebfec10cff2ad248667cff2777c50de4
 - [ ] Тест изоляции: условие с меткой проекта A в контексте B ничего не находит.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/labels.test.ts` exit 0 (describe «изоляция проектов») · mac - · bcceabb45bf774fb7547d8a9fd45bb11d75559f1
+  - evidence: review pass · PR #234 · - - · 819fc9e8ebfec10cff2ad248667cff2777c50de4
 - [ ] Тест `parseFilter`: неизвестный оператор и не-uuid значение — `INVALID_FILTER` с `path`.
   - evidence: test-run pass · `pnpm vitest run packages/shared/src/filters/index.test.ts apps/api/src/filters/labels.test.ts` exit 0 · mac - · bcceabb45bf774fb7547d8a9fd45bb11d75559f1
+  - evidence: review pass · PR #234 · - - · 819fc9e8ebfec10cff2ad248667cff2777c50de4
 - [ ] Тест переноса: фильтр Pipedrive с условием по метке «Назначена встреча» при метке CRM с тем же названием переносится, без неё — строка отчёта.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-filters/map.test.ts apps/api/src/pipedrive-filters/import.test.ts` exit 0 · mac - · bcceabb45bf774fb7547d8a9fd45bb11d75559f1
+  - evidence: review pass · PR #234 · - - · 819fc9e8ebfec10cff2ad248667cff2777c50de4
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47618878494 · ci - · 819fc9e8ebfec10cff2ad248667cff2777c50de4
 
 Проверка: линза безопасности (`security`) — новое условие компилятора, параметры запроса.
 

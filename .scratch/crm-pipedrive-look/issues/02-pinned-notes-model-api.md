@@ -1,7 +1,8 @@
 # Закреплённые заметки: столбец pinned_at, закрепить и открепить, отбор закреплённых — сессией и ключом
 
 Type: task
-Status: claimed 2026-12-06T05:47Z
+Status: done 2026-12-06T07:13Z
+PR: #233
 Branch: crm-pipedrive-look/02
 Risk: high
 Blocked by: 41
@@ -31,19 +32,27 @@ Source: перенесён из `crm-integrations-api/10` (решение орк
 
 - [ ] Тест на embedded PostgreSQL: ключ создаёт заметку с `pinned: true`, `GET ?pinned=true` отдаёт её; менеджер открепляет; ключ закрепляет заметку менеджера — `200`; ключ меняет текст заметки менеджера — `403`, как раньше.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/notes/pinned.test.ts` exit 0 · mac - · 011f65b7cebb38b1df7fbc76cfefd20297ca7418
+  - evidence: review pass · PR #233 · - - · 8a8cd531b02676440db46b610d2e72ad17a9288b
 - [ ] Тест прав: ключ без «сделки: изменять» — `403`; сделка вне охвата изменения — `404`; заметка в корзине — `404`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/notes/pinned.test.ts` exit 0 · mac - · 011f65b7cebb38b1df7fbc76cfefd20297ca7418
+  - evidence: review pass · PR #233 · - - · 8a8cd531b02676440db46b610d2e72ad17a9288b
 - [ ] Тест: закрепление не меняет `deal.updated_at`; 101-я закреплённая заметка сделки — `422 PIN_LIMIT_REACHED`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/notes/pinned.test.ts` exit 0 · mac - · 011f65b7cebb38b1df7fbc76cfefd20297ca7418
+  - evidence: review pass · PR #233 · - - · 8a8cd531b02676440db46b610d2e72ad17a9288b
 - [ ] Тест изоляции: ключ проекта B не закрепляет заметку проекта A и не видит её в `?pinned=true`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/notes/pinned.test.ts` exit 0 · mac - · 011f65b7cebb38b1df7fbc76cfefd20297ca7418
+  - evidence: review pass · PR #233 · - - · 8a8cd531b02676440db46b610d2e72ad17a9288b
 - [ ] Тест для контакта и организации: закрепить, открепить, отбор.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/notes/pinned.test.ts` exit 0 · mac - · 011f65b7cebb38b1df7fbc76cfefd20297ca7418
+  - evidence: review pass · PR #233 · - - · 8a8cd531b02676440db46b610d2e72ad17a9288b
 - [ ] Тест журнала: закрепление ключом пишет `note.pinned` с автором-ключом; экран журнала показывает подпись uk и ru.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/notes/pinned.test.ts apps/web/src/routes/settings/audit-page.test.tsx` exit 0 · mac - · 011f65b7cebb38b1df7fbc76cfefd20297ca7418
+  - evidence: review pass · PR #233 · - - · 8a8cd531b02676440db46b610d2e72ad17a9288b
 - [ ] `GET /v1/openapi.json` описывает `pin`, `pinned` и `pinnedAt`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/notes/pinned.test.ts` exit 0 · mac - · 011f65b7cebb38b1df7fbc76cfefd20297ca7418
+  - evidence: review pass · PR #233 · - - · 8a8cd531b02676440db46b610d2e72ad17a9288b
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47618865751 · ci - · 8a8cd531b02676440db46b610d2e72ad17a9288b
 
 Проверка: max-review и линза безопасности (`security`) — изменение чужих заметок ключом.
 

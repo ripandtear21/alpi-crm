@@ -150,3 +150,11 @@ Code: `apps/api/src/pipedrive-filters/map.ts:623-649` · key lines: 632, 633, 64
 3. Почему у поля `labels` значение `eq` — список, а у поля `stage` — одно id?
    - Ответ: у типа `id_set` все операторы со значением читаются списком: набор меток сравнивается целиком. У `id` списком читаются только `in` и `not_in`.
    - Строки: `packages/shared/src/filters/index.ts:740-754`
+
+## 7. Что нашёл review и что осталось
+
+> VERIFIED
+> Noted: выживший мутант compile.ts:364 (равенство dl.project_id = deal.project_id) эквивалентен — составной FK 0050_deal_labels.ts:72-75 и RLS; оставлен второй защитой.
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 65046
+> could not verify: полные pnpm test и pnpm e2e локально не запускались (rules.md); пункт «pnpm verify зелёный» закрыт зелёным ci-ok на 819fc9e.
