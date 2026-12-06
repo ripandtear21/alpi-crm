@@ -1,7 +1,8 @@
 # Меню аватара и страница «Особисті налаштування»
 
 Type: task
-Status: claimed 2026-12-05T23:37Z
+Status: done 2026-12-06T02:08Z
+PR: #222
 Branch: crm-pipedrive-look/06
 Blocked by: 03, 04
 Source: решение владельца 2026-12-04 (пункт 2 — «профиль»; пункт 3); .scratch/crm-pipedrive-look/spec.md («Каркас», «Профиль и личные настройки»); docs/research/pipedrive-parity.md (строки 1.8, 0.1, 0.3); экран Pipedrive — docs/research/pipedrive-screens.md (§1.4 «Меню пользователя», §0 «Персональные настройки»)
@@ -33,19 +34,25 @@ Source: решение владельца 2026-12-04 (пункт 2 — «про�
 - [ ] Тест меню: открывается мышью и клавиатурой, «Вийти» вызывает выход и ведёт на `/sign-in`, «Особисті налаштування» открывает страницу.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/layout/app-header.test.tsx` exit 0 · mac - · 785e0cd2bd6be3b837d727604722af15321b94e2
   - evidence: test-run pass · `pnpm vitest run apps/web/src/layout/app-header.test.tsx apps/web/src/routes/auth/auth-pages.test.tsx` exit 0 (раунд 1: выход при 503 настоящего клиента) · mac - · fd47c2beefe6015d72721b00c12f1905b9c6e6ef
+  - evidence: review pass · PR #222 · - - · e633e20f46baff8bd1c12e3613315616bcce6617
 - [ ] Тест страницы: смена формата и времени сохраняется и сразу меняет пример; смена языка меняет интерфейс без перезагрузки; ссылки на смену пароля и 2FA ведут по адресам.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/profile/profile-page.test.tsx` exit 0 · mac - · 785e0cd2bd6be3b837d727604722af15321b94e2
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/profile/profile-page.test.tsx` exit 0 (раунд 1: отказ PUT по полям) · mac - · fd47c2beefe6015d72721b00c12f1905b9c6e6ef
+  - evidence: review pass · PR #222 · - - · e633e20f46baff8bd1c12e3613315616bcce6617
 - [ ] Тест: смена формата дат в проекте X и переход в проект Y, пока `PUT` в пути, — Y получает свои настройки с сервера (п. 6).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/format/format-provider.test.tsx` exit 0 · mac - · 785e0cd2bd6be3b837d727604722af15321b94e2
+  - evidence: review pass · PR #222 · - - · e633e20f46baff8bd1c12e3613315616bcce6617
 - [ ] Проверка axe без нарушений (как в существующих тестах экранов).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/layout/app-header.test.tsx apps/web/src/routes/profile/profile-page.test.tsx` exit 0 (axeViolations) · mac - · 785e0cd2bd6be3b837d727604722af15321b94e2
+  - evidence: review pass · PR #222 · - - · e633e20f46baff8bd1c12e3613315616bcce6617
 - [ ] Скриншоты светлой и тёмной темы приложены к отчёту (1440 px и 390 px).
   - evidence: screenshot pass · Playwright page.screenshot на собранном клиенте ветки (vite build + vite preview, API подменён): /tmp/cpl-w3/impl-06/shots/{profile,menu}-{1440,390}-{light,dark}.png · mac dev · 785e0cd2bd6be3b837d727604722af15321b94e2
   - evidence: screenshot pass · раунд 1, переснято после конца анимации меню: /tmp/cpl-w3/impl-06/shots-r1b/{profile,menu}-{1440,390}-{light,dark}.png (Playwright на собранном клиенте ветки, API подменён) · mac dev · fd47c2beefe6015d72721b00c12f1905b9c6e6ef
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · 785e0cd2bd6be3b837d727604722af15321b94e2
+  - evidence: review pass · PR #222 · - - · e633e20f46baff8bd1c12e3613315616bcce6617
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47588634465 · ci - · e633e20f46baff8bd1c12e3613315616bcce6617
 
 ## Результат
 

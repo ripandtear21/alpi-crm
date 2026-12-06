@@ -1,7 +1,8 @@
 # Формат дат и денег через модуль: сделки, карточки записей и списки
 
 Type: task
-Status: claimed 2026-12-05T23:37Z
+Status: done 2026-12-06T02:08Z
+PR: #223
 Branch: crm-pipedrive-look/05
 Blocked by: 04
 Source: решение владельца 2026-12-04 (пункт 3); отзыв критика 2026-12-04, возражение 3 (тикет разбит по областям: 05, 39, 40); .scratch/crm-pipedrive-look/spec.md («Личные настройки: формат дат и денег»); docs/research/pipedrive-parity.md (строка 0.3)
@@ -23,11 +24,15 @@ Source: решение владельца 2026-12-04 (пункт 3); отзыв 
 
 - [ ] `grep` по перечисленным папкам не находит `Intl.DateTimeFormat`, `Intl.NumberFormat` и `toLocale*String`.
   - evidence: test-run pass · `grep -rnE "Intl\.(DateTimeFormat|NumberFormat)|toLocale[A-Za-z]*String" components/deal-card components/deal-products components/custom-fields components/timeline routes/deals routes/contacts routes/organizations` exit 1 (нет совпадений) · mac - · 0a592fb95a6f4f6f14394e0454ddb2298e8e3735
+  - evidence: review pass · PR #223 · - - · 33bc780f0523acaafd934fecb4fc0b68c2b7c301
 - [ ] Тесты канбана, списков, карточек сделки, контакта и организации проходят; с настройкой `us` и `12h` канбан и карточка сделки показывают `Dec 4, 2026`, `3:13 PM`, `€10,455`.
   - evidence: test-run pass · `pnpm vitest run --maxWorkers=2` по 23 тестовым файлам components/{custom-fields,timeline} и routes/{deals,contacts,organizations} (канбан, списки, карточки сделки, контакта и организации; us/12h — kanban-page.test.tsx и deal-card-page.test.tsx) exit 0 · mac - · 0a592fb95a6f4f6f14394e0454ddb2298e8e3735
   - evidence: gate pass · `gate fast` exit 0 · mac - · 0a592fb95a6f4f6f14394e0454ddb2298e8e3735
+  - evidence: review pass · PR #223 · - - · 33bc780f0523acaafd934fecb4fc0b68c2b7c301
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47586226620 · ci - · 33bc780f0523acaafd934fecb4fc0b68c2b7c301
 - [ ] Скриншоты канбана, списка сделок и карточки сделки с `dmy`/`24h` и `us`/`12h`, светлая и тёмная тема, приложены к отчёту.
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47586226620 · ci - · 33bc780f0523acaafd934fecb4fc0b68c2b7c301
 
 ## Результат
 

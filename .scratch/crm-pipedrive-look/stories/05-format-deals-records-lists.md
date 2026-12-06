@@ -113,3 +113,19 @@ Code: `apps/web/src/routes/deals/$dealId/merge/merge-deal-dialog.tsx:27-34` · k
 3. Почему дата задачи в списке больше не строится от полудня UTC?
    - Ответ: модуль сам читает строку `YYYY-MM-DD` как календарный день без сдвига пояса, так что обход с полуднем не нужен.
    - Строки: `apps/web/src/routes/deals/list/next-task-cell.tsx:25-27`
+
+## 9. Что нашёл review и что осталось
+
+> VERIFIED
+> Consider: [low] apps/web/src/components/timeline/focus.tsx:218 — «Фокус» при us пишет «Nov 28, 2026 6:00 PM» без запятой, лента — «Dec 4, 2026, 8:44 AM»; звать formatDateTime.
+> Noted: [low] снимки исполнителя с нулевыми суммами — формат денег на них не виден, проверен тестами и снимками проверяющего с суммой 10 455,50; [low] вне диффа: deal-changes.tsx показывает изменение товаров как «[object Object]», сумма в ленте «10 455,5» — было до тикета.
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 149394
+>
+> could not verify: «Фокус» при 12h и окно слияния контактов при us — тестов нет, окно слияния контактов не открывалось.
+
+Code: `apps/web/src/components/timeline/focus.tsx:218-218` · key lines: 218
+
+```tsx
+            {date} {task.startTime === null ? t('focus.allDay') : format.formatTime(task.startTime)}
+```
