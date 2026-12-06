@@ -1,7 +1,8 @@
 # Канбан: переключатель видов иконками и шапки колонок цепочкой шевронов
 
 Type: task
-Status: open
+Status: claimed 2026-12-06T14:03Z
+Branch: crm-pipedrive-look/11
 Blocked by: 10
 Source: решение владельца 2026-12-04 (пункт 1); .scratch/crm-pipedrive-look/spec.md («Канбан и боковая панель»; решение владельца 2026-12-04 по вопросу 2 — вариант А: «≈ N ₴ · M угод», суммы по валютам в подсказке); docs/research/pipedrive-parity.md (строки 3.1, 4.1, 4.2); экран Pipedrive — docs/research/pipedrive-screens.md (§2.1 панель над канбаном, §2.2 «Колонки этапов»); после `crm-filters/19`
 

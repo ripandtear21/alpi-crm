@@ -53,10 +53,11 @@ import {
   useCurrentProject,
 } from '../../components/project-switcher/current-project.tsx'
 import type { TimelineApi } from '../../components/timeline/timeline-api.ts'
+import { ViewSwitcher } from '../../components/view-switcher/view-switcher.tsx'
 import { useFormat } from '../../format/format-provider.tsx'
 import { useMediaQuery } from '../../layout/use-media-query.ts'
 import { Badge } from '../../ui/badge.tsx'
-import { Button, buttonClass } from '../../ui/button.tsx'
+import { Button } from '../../ui/button.tsx'
 import { cx } from '../../ui/cx.ts'
 import { Skeleton, useAutoHide } from '../../ui/feedback.tsx'
 import { Field, Select } from '../../ui/field.tsx'
@@ -395,6 +396,15 @@ function listHref(
   return projectHref(projectCode, `/deals/list?${new URLSearchParams(params)}`)
 }
 
+/** Адрес канбана с тем, что на нём выбрано: вид «Воронка» переключателя ведёт сюда же. */
+function boardHref(projectCode: string, pipelineId: string, search: AddressSearch): string {
+  const params = new URLSearchParams({ pipeline: pipelineId })
+  for (const [key, value] of Object.entries(search)) {
+    if (typeof value === 'string') params.set(key, value)
+  }
+  return projectHref(projectCode, `/deals?${params}`)
+}
+
 /** Ключи запросов канбана проекта: всё под одним префиксом, чтобы обновлять разом. */
 const boardKey = (projectId: string, ...rest: unknown[]) =>
   projectQueryKey(projectId, 'deals', 'board', ...rest)
@@ -652,7 +662,19 @@ function Board({
     // Поиск записи у условий-ссылок «Організація», «Контакт» (тикет crm-filters/32).
     <RecordLookupProvider api={api.menu} projectId={projectId}>
       <div className="kanban-head">
-        <h1>{t('kanban.title')}</h1>
+        {/* Слева на панели — виды «Воронка / Список» (тикет crm-pipedrive-look/11). */}
+        <div className="kanban-head__start">
+          {pipeline && (
+            <ViewSwitcher
+              current="pipeline"
+              hrefs={{
+                pipeline: boardHref(projectCode, pipeline.id, searchOfView(view, sort)),
+                list: listHref(projectCode, pipeline.id, undefined, menu),
+              }}
+            />
+          )}
+          <h1>{t('kanban.title')}</h1>
+        </div>
         {pipeline && (
           <div className="kanban-toolbar">
             <Field label={t('kanban.pipeline')} className="kanban-toolbar__field">
@@ -708,12 +730,6 @@ function Board({
                 {t('count', { count: total })}
               </span>
             )}
-            <a
-              className={buttonClass({ size: 'sm' })}
-              href={listHref(projectCode, pipeline.id, undefined, menu)}
-            >
-              {tl('listView')}
-            </a>
             <Button variant="primary" size="sm" onClick={() => setCreating(true)}>
               {t('kanban.newDeal')}
             </Button>
@@ -1372,7 +1388,6 @@ function StageColumn({
     return () => observer.disconnect()
   }, [canLoadMore, isFetchingNextPage, fetchNextPage])
 
-  const sums = Object.entries(aggregate?.sums ?? {})
   const dropProps =
     phone || !dragged
       ? {}
@@ -1386,22 +1401,23 @@ function StageColumn({
       aria-label={t('kanban.column', { name: stage.name })}
       {...dropProps}
     >
+      {/* Шапка как в Pipedrive (тикет crm-pipedrive-look/11): шеврон, название с «…» и полным
+          в подсказке, под ним серым одной строкой «≈ N ₴ · M угод». */}
       <header className="kanban-col__head">
-        <div className="kanban-col__name">
-          <h2>{stage.name}</h2>
-          <span className="kanban-col__count">{count}</span>
-        </div>
-        <div className="kanban-col__sums">
-          {sums.length === 0 ? (
-            t('kanban.noSums')
-          ) : (
-            <UahTotal
-              sums={aggregate?.sums ?? {}}
-              totalUah={aggregate?.totalUah}
-              rateDate={rateDate}
-            />
-          )}
-        </div>
+        <h2 className="kanban-col__name" title={stage.name}>
+          {stage.name}
+        </h2>
+        <p className="kanban-col__sums">
+          <UahTotal
+            sums={aggregate?.sums ?? {}}
+            totalUah={aggregate?.totalUah}
+            rateDate={rateDate}
+            compact
+          />
+          {' · '}
+          {/* Число — отдельным узлом: по нему e2e сверяет колонку со списком. */}
+          <span className="kanban-col__count">{count}</span> {t('kanban.deals', { count })}
+        </p>
       </header>
       <div className="kanban-col__cards">
         {deals.isPending ? (
