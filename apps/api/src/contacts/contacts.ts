@@ -71,7 +71,7 @@ import {
   patchContactRoute,
   searchContactsRoute,
 } from './openapi.ts'
-import type { OwnerErrorCode } from './owner.ts'
+import { checkOwner, defaultOwner, type OwnerErrorCode, readOwnerId } from './owner.ts'
 import { contactScopePredicate } from './scope.ts'
 
 // Контакты проекта (тикет crm-deals/03; spec.md, разделы 3.2 и 4): маршруты `/v1/contacts`
@@ -101,6 +101,8 @@ import { contactScopePredicate } from './scope.ts'
 // - Ключ API (тикет crm-api/04) проходит на поиск по телефону и email, чтение, создание и PATCH
 //   (contacts/openapi.ts); удаление, восстановление и PUT — только сессия. «Свои» контакты
 //   ключа — созданные им (contacts/scope.ts).
+// - Владелец (`ownerId`, тикет crm-pipedrive-look/46, contacts/owner.ts): действующий участник
+//   проекта или null, ставит его тот, кто может создавать и изменять контакт; охват не меняет.
 
 export type ContactsErrorCode =
   | 'PERMISSION_DENIED'
@@ -173,6 +175,7 @@ export const LOGGED_FIELDS = [
   'possibleDuplicate',
   'phones',
   'emails',
+  'ownerId',
 ] as const satisfies readonly (keyof ContactView)[]
 
 const MAX_NAME_LENGTH = 100
@@ -187,6 +190,8 @@ interface ContactInput {
   organizationId?: string | null
   phones?: string[]
   emails?: string[]
+  /** Владелец — участник проекта; null — снять (contacts/owner.ts). */
+  ownerId?: string | null
   /** Значения пользовательских полей: меняются только переданные коды. */
   custom?: CustomValues
 }
@@ -198,6 +203,7 @@ const INPUT_FIELDS = new Set([
   'organizationId',
   'phones',
   'emails',
+  'ownerId',
   'custom',
 ])
 
@@ -257,6 +263,9 @@ function parseInput(body: Record<string, unknown>, create: boolean): Result<Cont
     if (!keys.ok) return keys
     input[field] = keys.value
   }
+  const ownerId = readOwnerId(body.ownerId)
+  if (ownerId === false) return invalid('ownerId')
+  if (ownerId !== undefined) input.ownerId = ownerId
   const custom = readCustomInput(body.custom)
   if (custom === null) return invalid('custom')
   if (custom !== undefined) input.custom = custom
@@ -606,6 +615,8 @@ export interface NewContact {
   duplicateOf: string | null
   /** Колонка `custom` (customInsert); по умолчанию — пусто. */
   custom?: string
+  /** Владелец, уже проверенный (contacts/owner.ts); по умолчанию — нет. */
+  ownerId?: string | null
 }
 
 /**
@@ -629,6 +640,7 @@ export async function insertContact(
       possible_duplicate: contact.duplicateOf !== null,
       possible_duplicate_of: contact.duplicateOf,
       ...(contact.custom === undefined ? {} : { custom: contact.custom }),
+      owner_id: contact.ownerId ?? null,
       created_by: author.actorId,
       created_by_api_key_id: author.actorApiKeyId ?? null,
     })
@@ -655,6 +667,9 @@ async function createContact(
     await missingRequired(ctx, { entity: 'contact' }, custom.value.set),
   )
   if (!required.ok) return required
+  // Без поля: сессией — тот, кто создаёт; ключом — без владельца.
+  const owner = await checkOwner(ctx.db, defaultOwner(input.ownerId, ctx.actorId), undefined)
+  if (!owner.ok) return owner
   const keys = await checkKeys(ctx, input.phones ?? [], input.emails ?? [])
   if (!keys.ok) return keys
   const row = await insertContact(
@@ -668,6 +683,7 @@ async function createContact(
       emails: input.emails ?? [],
       duplicateOf: keys.value.duplicateOf,
       custom: customInsert(custom.value),
+      ownerId: owner.value,
     },
     (inserted) =>
       finishCustom(ctx, { type: 'contact', id: inserted.id }, custom.value, { history: false }),
@@ -693,6 +709,11 @@ async function updateContact(
   ) {
     return refuse(404, 'ORGANIZATION_NOT_FOUND')
   }
+  // Проверяется только новый владелец: прежний, отключённый после назначения, правке не мешает.
+  if (input.ownerId !== undefined) {
+    const owner = await checkOwner(ctx.db, input.ownerId, row.owner_id)
+    if (!owner.ok) return owner
+  }
   const custom = await prepareCustom(ctx, 'contact', row.custom, input.custom ?? {})
   if (!custom.ok) return custom
   // Поле «всегда» не очищается; правка других полей старого контакта с пустым полем проходит.
@@ -708,6 +729,7 @@ async function updateContact(
       ...(input.lastName === undefined ? {} : { last_name: input.lastName }),
       ...(input.language === undefined ? {} : { language: input.language }),
       ...(input.organizationId === undefined ? {} : { organization_id: input.organizationId }),
+      ...(input.ownerId === undefined ? {} : { owner_id: input.ownerId }),
       ...(changesCustom(custom.value) ? { custom: customUpdate(custom.value) } : {}),
       ...duplicateMark(row, keys.value.duplicateOf),
       updated_at: sql`now()`,

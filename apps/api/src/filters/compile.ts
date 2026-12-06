@@ -526,6 +526,8 @@ const FIELD_SQL: { [E in ConditionEntity]: Record<string, FieldSql> } = {
     language: { column: ref('contact.language'), cast: 'text' },
     organization: { column: ref('contact.organization_id'), cast: 'uuid' },
     possibleDuplicate: { truthy: sql<SqlBool>`(contact.possible_duplicate)` },
+    // Владелец (тикет crm-pipedrive-look/46): «я» — тот, кто смотрит; на охват не влияет.
+    owner: { column: ref('contact.owner_id'), cast: 'text', user: true },
     createdBy: { column: ref('contact.created_by'), cast: 'text', user: true },
     createdAt: { column: ref('contact.created_at'), cast: 'timestamptz' },
     updatedAt: { column: ref('contact.updated_at'), cast: 'timestamptz' },
@@ -536,6 +538,7 @@ const FIELD_SQL: { [E in ConditionEntity]: Record<string, FieldSql> } = {
     name: { column: ref('organization.name'), cast: 'text' },
     address: { column: ref('organization.address'), cast: 'text' },
     website: { column: ref('organization.website'), cast: 'text' },
+    owner: { column: ref('organization.owner_id'), cast: 'text', user: true },
     createdBy: { column: ref('organization.created_by'), cast: 'text', user: true },
     createdAt: { column: ref('organization.created_at'), cast: 'timestamptz' },
     updatedAt: { column: ref('organization.updated_at'), cast: 'timestamptz' },

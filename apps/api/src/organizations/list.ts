@@ -1,7 +1,7 @@
 import { type Database, withProject } from '@alpi/db'
 import { type FilterGroup, type ListCount, type ListSort, type Page, parseSort } from '@alpi/shared'
 import { Hono } from 'hono'
-import type { Kysely } from 'kysely'
+import { type Kysely, sql } from 'kysely'
 import { requestAuthor } from '../api-keys/actor.ts'
 import { recordInRequest } from '../audit/record.ts'
 import { type Ctx, fail, type Outcome, ok, readLimit, refuse } from '../contacts/http.ts'
@@ -54,7 +54,7 @@ import { requestViewer } from '../roles/scope.ts'
 import type { TaskScopeRole } from '../tasks/scope.ts'
 
 // Список организаций (тикет crm-deals/12): `GET /v1/organizations/list` — страница с фильтром,
-// сортировкой (name|createdAt|updatedAt, по умолчанию name:asc) и курсором,
+// сортировкой (name|owner|createdAt|updatedAt, по умолчанию name:asc) и курсором,
 // `GET /v1/organizations/count`, `GET /v1/organizations/export.csv` (право export). Охвата у
 // организаций нет; организации в корзине не показываются.
 
@@ -78,10 +78,18 @@ export type OrganizationListPage = Page<OrganizationListItem>
 
 type OrganizationSort = ListSort<'organizations'>
 
-/** Ключ сортировки по имени владельца (тикет crm-pipedrive-look/46). */
+/** Имя владельца строки `organization` (тикет crm-pipedrive-look/46); владельца нет — null. */
+const OWNER_NAME = sql<
+  string | null
+>`(select u.name from "user" u where u.id = organization.owner_id)`
+
+/**
+ * Ключ сортировки по имени владельца: пустой — пустая строка, как у поля «пользователь»
+ * (filters/custom.ts, customSortKey) — первым по возрастанию, последним по убыванию.
+ */
 function ownerNameKey(): SortKey {
-  // не реализовано: ранняя проверка тикета crm-pipedrive-look/46.
-  return textKey('organization.owner_id')
+  const order = sql`coalesce(${OWNER_NAME}, '')`
+  return { order, text: sql<string>`${order}`, cast: 'text' }
 }
 const DEFAULT_SORT: OrganizationSort = { column: 'name', direction: 'asc' }
 
@@ -217,6 +225,8 @@ export async function organizationListRows(
     ...(role ? { role } : {}),
   })
     .selectAll('organization')
+    // Имя владельца — тем же запросом, без запроса на строку.
+    .select(OWNER_NAME.as('owner_name'))
     .select(key.text.as('sort_value'))
     .orderBy(key.order, sort.direction)
     .orderBy('organization.id', sort.direction)
@@ -250,8 +260,7 @@ export async function listOrganizationsPage(
       address: row.address,
       website: row.website,
       ownerId: row.owner_id,
-      // не реализовано: ранняя проверка тикета crm-pipedrive-look/46 (имя — без N+1).
-      ownerName: null,
+      ownerName: row.owner_id === null ? null : row.owner_name,
       custom: custom[index] ?? {},
       createdAt: new Date(row.created_at).toISOString(),
       updatedAt: new Date(row.updated_at).toISOString(),
@@ -283,6 +292,8 @@ function organizationCell(
       return item.address
     case 'website':
       return item.website
+    case 'owner':
+      return item.ownerName
     case 'createdAt':
       return item.createdAt
     case 'updatedAt':
@@ -291,6 +302,9 @@ function organizationCell(
       return null
   }
 }
+
+/** Заголовок колонки «Власник» выгрузки организаций. */
+const OWNER_HEADER: Record<ExportLanguage, string> = { uk: 'Власник', ru: 'Владелец' }
 
 /** `GET /v1/organizations/export.csv`: порции — каждая в своей транзакции проекта. */
 export async function exportOrganizations(c: Ctx, rootDb: Kysely<Database>): Promise<Response> {
@@ -324,7 +338,12 @@ export async function exportOrganizations(c: Ctx, rootDb: Kysely<Database>): Pro
     },
   })
   async function* rows(): AsyncGenerator<string> {
-    yield UTF8_BOM + csvHeader(columns, language, customHeaders(columns, catalog, language))
+    yield UTF8_BOM +
+      csvHeader(columns, language, {
+        ...customHeaders(columns, catalog, language),
+        // Общий заголовок owner выгрузки — «Відповідальний» сделки; у организации — владелец.
+        owner: OWNER_HEADER[language],
+      })
     let cursor = start
     while (true) {
       const { page, names } = await withProject(rootDb, projectId, async (trx) => {

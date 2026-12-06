@@ -1,6 +1,6 @@
 import type { Database } from '@alpi/db'
 import type { Kysely } from 'kysely'
-import type { Outcome } from './http.ts'
+import { type Outcome, ok, refuse } from './http.ts'
 
 // Владелец контакта и организации (тикет crm-pipedrive-look/46; GLOSSARY.md — «Владелец
 // контакта», «Владелец организации»): менеджер, за которым числится запись, как «Владелец»
@@ -17,10 +17,13 @@ import type { Outcome } from './http.ts'
 
 export type OwnerErrorCode = 'OWNER_NOT_MEMBER'
 
-/** Значение `ownerId` из тела запроса: undefined — поля нет, null — снять; иначе — отказ. */
+/** Наибольшая длина id пользователя (как у ответственного сделки, deals/deals.ts). */
+const MAX_USER_ID = 100
+
+/** Значение `ownerId` из тела запроса: undefined — поля нет, null — снять; не годится — false. */
 export function readOwnerId(value: unknown): string | null | undefined | false {
-  void value
-  throw new Error('не реализовано: тикет crm-pipedrive-look/46')
+  if (value === undefined || value === null) return value
+  return typeof value === 'string' && value !== '' && value.length <= MAX_USER_ID ? value : false
 }
 
 /**
@@ -31,17 +34,27 @@ export function defaultOwner(
   requested: string | null | undefined,
   actorId: string | null,
 ): string | null {
-  void requested
-  void actorId
-  throw new Error('не реализовано: тикет crm-pipedrive-look/46')
+  return requested === undefined ? actorId : requested
 }
 
-/** Проверка владельца: null — снять; иначе — действующий участник проекта транзакции `db`. */
+/**
+ * Проверка владельца `requested` вместо `current` (undefined — запись создаётся). Тот же, что
+ * был, проходит без проверки, как у ответственного сделки: отключённый после назначения
+ * владелец не мешает правке других полей. Иначе null — снять, id — действующий участник
+ * проекта транзакции `db` (project_member под row-level security: участник другого проекта
+ * не найдётся).
+ */
 export async function checkOwner(
   db: Kysely<Database>,
-  ownerId: string | null,
+  requested: string | null,
+  current: string | null | undefined,
 ): Promise<Outcome<string | null, OwnerErrorCode>> {
-  void db
-  void ownerId
-  throw new Error('не реализовано: тикет crm-pipedrive-look/46')
+  if (requested === current || requested === null) return ok(requested)
+  const member = await db
+    .selectFrom('project_member')
+    .select('user_id')
+    .where('user_id', '=', requested)
+    .where('disabled_at', 'is', null)
+    .executeTakeFirst()
+  return member ? ok(requested) : refuse(422, 'OWNER_NOT_MEMBER')
 }

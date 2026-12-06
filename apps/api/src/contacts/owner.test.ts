@@ -165,6 +165,37 @@ describe('владелец контакта и организации', () => {
       expect(await history('contact', created.id, 'ownerId')).toEqual([])
     })
 
+    it('прежний владелец, уже отключённый, не мешает правке: PATCH с тем же ownerId — 200 без истории', async () => {
+      const created = await json<ContactView>(await contact(manager), 201)
+      // Владелец отключён после того, как его поставили: участие есть, но не действующее.
+      await h.owner
+        .updateTable('contact')
+        .set({ owner_id: disabled.id })
+        .where('id', '=', created.id)
+        .execute()
+      const same = await json<ContactView>(
+        await call(manager, 'PATCH', `/v1/contacts/${created.id}`, {
+          ownerId: disabled.id,
+          lastName: 'Вигадана',
+        }),
+      )
+      expect(same.ownerId).toBe(disabled.id)
+      expect(same.lastName).toBe('Вигадана')
+      // Правка карточки (PUT) другого поля — тоже.
+      expect(
+        (await call(manager, 'PUT', `/v1/contacts/${created.id}`, { language: 'uk' })).status,
+      ).toBe(200)
+      expect(await history('contact', created.id, 'ownerId')).toEqual([])
+      // Вернуть отключённого после смены уже нельзя: проверяется изменённое значение.
+      await json(
+        await call(manager, 'PATCH', `/v1/contacts/${created.id}`, { ownerId: colleague.id }),
+      )
+      const back = await call(manager, 'PATCH', `/v1/contacts/${created.id}`, {
+        ownerId: disabled.id,
+      })
+      expect(back.status).toBe(422)
+    })
+
     it('ownerId не строка или пустая строка — 400 с путём ownerId', async () => {
       const created = await json<ContactView>(await contact(manager), 201)
       for (const ownerId of [42, '', 'x'.repeat(101)]) {
@@ -357,12 +388,14 @@ describe('владелец контакта и организации', () => {
             type,
             visibility: 'project',
             name: `Мої ${type} ${++counter}`,
-            filter: { and: [{ field: 'owner', op: 'eq', value: 'me' }] },
+            conditions: { and: [{ field: 'owner', op: 'eq', value: 'me' }] },
           }),
           201,
         )
         const res = await keyA.api('GET', `/v1/${type}?filter_id=${saved.id}`)
         expect(res.status, type).toBe(400)
+        const code = type === 'contacts' ? 'INVALID_CONTACT' : 'INVALID_ORGANIZATION'
+        expect((await problemOf(res)).code, type).toBe(code)
       }
     })
   })
@@ -444,6 +477,24 @@ describe('владелец контакта и организации', () => {
       expect(foreign.status).toBe(404)
     })
 
+    it('прежний владелец, уже отключённый: PATCH с тем же ownerId — 200 без истории', async () => {
+      const created = await json<OrganizationView>(await organization(manager), 201)
+      await h.owner
+        .updateTable('organization')
+        .set({ owner_id: disabled.id })
+        .where('id', '=', created.id)
+        .execute()
+      const same = await json<OrganizationView>(
+        await call(manager, 'PATCH', `/v1/organizations/${created.id}`, {
+          ownerId: disabled.id,
+          address: 'м. Київ, вул. Вигадана, 3',
+        }),
+      )
+      expect(same.ownerId).toBe(disabled.id)
+      expect(same.address).toBe('м. Київ, вул. Вигадана, 3')
+      expect(await history('organization', created.id, 'ownerId')).toEqual([])
+    })
+
     it('без права «організації: змінювати» — 403', async () => {
       const created = await json<OrganizationView>(await organization(admin), 201)
       const res = await call(viewer, 'PATCH', `/v1/organizations/${created.id}`, {
@@ -515,7 +566,7 @@ describe('владелец контакта и организации', () => {
       )
       expect(res.status).toBe(200)
       const lines = (await res.text()).replace(/^﻿/, '').trim().split(/\r?\n/)
-      expect(lines[0]).toBe('Назва,Власник')
+      expect(lines[0]).toBe("Ім'я,Власник")
       expect(lines.slice(1)).toEqual([
         `${tag} 1,Богдана Вигадана`,
         `${tag} 2,Арсен Тестовий`,
