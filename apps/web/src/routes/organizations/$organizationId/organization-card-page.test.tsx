@@ -1,3 +1,4 @@
+import type { MemberSummary } from '@alpi/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -20,6 +21,7 @@ import {
   fieldDef,
   fieldGroup,
 } from '../../../components/custom-fields/fake-custom-fields-api.ts'
+import { axeViolations } from '../../../components/filter-menu/axe.ts'
 import { fakeProjectsApi } from '../../../components/project-switcher/fake-projects-api.ts'
 import {
   type FakeTasksApi,
@@ -277,5 +279,79 @@ describe('карточка организации: «Фокус» (тикет cr
     const region = await screen.findByRole('region', { name: 'Фокус' })
     expect(await within(region).findByText('Задача запису')).toBeTruthy()
     expect(within(region).queryByText('Задача без запису')).toBeNull()
+  })
+})
+
+/** Участник проекта для списка `/members` (выдуманные имена). */
+function member(userId: string, name: string): MemberSummary {
+  return {
+    userId,
+    email: `${userId}@example.test`,
+    name,
+    roleId: 'role-1',
+    teamId: null,
+    acceptsNewDeals: true,
+    disabled: false,
+  }
+}
+
+const MEMBERS = [
+  member('user-1', 'Власник'),
+  member('user-2', 'Арсен Тестовий'),
+  member('user-3', 'Богдана Вигадана'),
+]
+
+describe('карточка организации: владелец (тикет crm-pipedrive-look/46)', () => {
+  const ownerRow = async () => {
+    const label = await within(details()).findByText('Власник', { selector: 'dt' })
+    return label.parentElement as HTMLElement
+  }
+
+  function withOwner(ownerId: string | null, access = accessOf('admin')) {
+    const api = fakeContactsApi({ access })
+    api.organizations[0] = {
+      id: ORGANIZATION_ID,
+      name: 'ТОВ Вигадана',
+      address: null,
+      website: null,
+      ownerId,
+    }
+    return api
+  }
+
+  it('«Власник» виден именем и правится на месте', async () => {
+    const api = withOwner('user-2')
+    await renderCard({ api, fields: fakeCustomFieldsApi({ members: MEMBERS }) })
+    expect(await within(await ownerRow()).findByText('Арсен Тестовий')).toBeTruthy()
+
+    fireEvent.click(within(details()).getByRole('button', { name: 'Змінити «Власник»' }))
+    const form = await within(details()).findByRole('form', { name: 'Власник' })
+    const select = within(form).getByLabelText('Власник') as HTMLSelectElement
+    expect(select.value).toBe('user-2')
+    fireEvent.change(select, { target: { value: 'user-3' } })
+    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
+
+    await waitFor(() => expect(api.organizations[0]?.ownerId).toBe('user-3'))
+    expect(api.calls).toEqual([`updateOrganization:${ORGANIZATION_ID}`])
+    expect(await within(await ownerRow()).findByText('Богдана Вигадана')).toBeTruthy()
+  })
+
+  it('без права «організації: змінювати» — только чтение', async () => {
+    const access = accessOf('manager')
+    access.permissions.actions.organizations = ['view']
+    await renderCard({
+      api: withOwner('user-3', access),
+      fields: fakeCustomFieldsApi({ members: MEMBERS }),
+    })
+    expect(await within(await ownerRow()).findByText('Богдана Вигадана')).toBeTruthy()
+    expect(within(details()).queryByRole('button', { name: 'Змінити «Власник»' })).toBeNull()
+  })
+
+  it('axe: строка «Власник» в правке — без нарушений', async () => {
+    await renderCard({ api: withOwner(null), fields: fakeCustomFieldsApi({ members: MEMBERS }) })
+    expect(await within(await ownerRow()).findByText('—')).toBeTruthy()
+    fireEvent.click(within(details()).getByRole('button', { name: 'Змінити «Власник»' }))
+    await within(details()).findByRole('form', { name: 'Власник' })
+    expect(await axeViolations(details())).toEqual([])
   })
 })

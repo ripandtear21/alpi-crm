@@ -1,7 +1,8 @@
 # Владелец контакта и организации, как в Pipedrive: поле «Власник», API, условие фильтра, колонка в списке организаций
 
 Type: task
-Status: open
+Status: claimed 2026-12-06T09:49Z
+Branch: crm-pipedrive-look/46
 Risk: high
 Blocked by: 30, 44
 Source: решение владельца 2026-12-04 (ответ D: «поле и колонка „Власник“ у контактов — делаем, как в Pipedrive»; закрывает вопрос 6 spec.md вариантом В); .scratch/crm-pipedrive-look/spec.md («Модель данных» — владелец контакта; «Списки»; «Решения при внесении ответов — подтверждены владельцем 2026-12-04» — владелец при приёме заявок); решение владельца 2026-12-04 «как в Pipedrive» — владелец у организаций: поле «Владелец» организации, колонка в списке организаций, перенос из Pipedrive; docs/research/pipedrive-parity.md (строки 11.3, 11.7, 12.2, 12.3); экран Pipedrive — docs/research/pipedrive-screens.md (§4.2 «Список контактов», колонка «Владелец»; §4.4 «Список организаций», колонка «Владелец»); после 30 (тот же `contact-card-page.tsx`) и 44 (тот же язык условий `packages/shared/src/filters/**` и компилятор); колонку «Власник» в списке контактов делает тикет 19; колонку «Власник» в списке организаций — этот тикет (отдельного тикета колонок организаций нет); перенос владельца контакта и организации из Pipedrive — `crm-pipedrive-sync/09` (эпик идёт после этого)
@@ -28,6 +29,8 @@ Source: решение владельца 2026-12-04 (ответ D: «поле �
 - `apps/web/src/routes/contacts/$contactId/contact-card-page.tsx`, `apps/web/src/routes/organizations/$organizationId/organization-card-page.tsx`, `apps/web/src/routes/organizations/organizations-list-page.tsx`, `apps/web/src/routes/deals/list/filter-options.ts`, `lists-api.ts`, `fake-lists-api.ts`
 - `apps/web/src/locales/{uk,ru}/contact-card.json`, `organization-card.json`, `filters.json`, `lists.json`
 - `GLOSSARY.md`
+- `apps/web/src/components/contact-form/contacts-api.ts`, `apps/web/src/components/contact-form/fake-contacts-api.ts` — `ownerId` в типах клиента и фейке (разрешение оркестратора 2026-12-06)
+- `apps/web/src/components/record-fields/record-fields.tsx` — строка «Власник» через существующий EditableRow (разрешение оркестратора 2026-12-06)
 - тесты рядом
 
 ## Done when

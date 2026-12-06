@@ -71,6 +71,7 @@ import {
   patchContactRoute,
   searchContactsRoute,
 } from './openapi.ts'
+import type { OwnerErrorCode } from './owner.ts'
 import { contactScopePredicate } from './scope.ts'
 
 // Контакты проекта (тикет crm-deals/03; spec.md, разделы 3.2 и 4): маршруты `/v1/contacts`
@@ -128,6 +129,8 @@ export type ContactsErrorCode =
   | CustomFieldErrorCode
   /** Сохранённый фильтр `filter_id` не виден или другой сущности (contacts/list.ts). */
   | FilterIdErrorCode
+  /** Владелец — не действующий участник проекта (contacts/owner.ts). */
+  | OwnerErrorCode
 
 type Result<T> = Outcome<T, ContactsErrorCode>
 
@@ -151,6 +154,11 @@ export interface ContactView {
   emails: string[]
   /** Значения пользовательских полей по коду (fields/values.ts). */
   custom: CustomValues
+  /**
+   * Владелец контакта (тикет crm-pipedrive-look/46, contacts/owner.ts): участник проекта; null —
+   * нет. На охват видимости не влияет.
+   */
+  ownerId: string | null
   createdBy: string | null
   createdAt: string
   updatedAt: string
@@ -395,6 +403,7 @@ export async function contactViews(
     phones: phonesOf.get(row.id) ?? [],
     emails: emailsOf.get(row.id) ?? [],
     custom: custom[index] ?? {},
+    ownerId: row.owner_id,
     createdBy: row.created_by,
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),

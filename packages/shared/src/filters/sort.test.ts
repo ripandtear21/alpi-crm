@@ -25,7 +25,7 @@ describe('сортировка сделок', () => {
       expect(parseSort('deals', `${column}:asc`), column).not.toBeNull()
     }
     expect(parseSort('contacts', 'doneTaskCount:asc')).toBeNull()
-    expect(parseSort('organizations', 'owner:desc')).toBeNull()
+    expect(parseSort('organizations', 'productCount:desc')).toBeNull()
   })
 
   it('неизвестная колонка и неверное направление — null', () => {

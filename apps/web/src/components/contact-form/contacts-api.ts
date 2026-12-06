@@ -23,6 +23,11 @@ export interface ContactRecord {
   phones: string[]
   /** Основной — первым. */
   emails: string[]
+  /**
+   * Владелец контакта (тикет crm-pipedrive-look/46): id участника проекта; null — нет. API
+   * отдаёт всегда; нет поля — как null (записи старых фейков тестов).
+   */
+  ownerId?: string | null
   createdBy: string | null
   createdAt: string
   updatedAt: string
@@ -34,6 +39,8 @@ export interface OrganizationRecord {
   name: string
   address: string | null
   website: string | null
+  /** Владелец организации (тикет crm-pipedrive-look/46); нет поля — как null. */
+  ownerId?: string | null
 }
 
 /** Создание или изменение контакта: только названные поля. Телефоны — как ввёл пользователь. */
@@ -44,6 +51,8 @@ export interface ContactInput {
   organizationId?: string | null
   phones?: string[]
   emails?: string[]
+  /** Владелец — участник проекта; null — снять (тикет crm-pipedrive-look/46). */
+  ownerId?: string | null
   /** Значения пользовательских полей: поля «всегда» при создании (тикет crm-fields/04). */
   custom?: Record<string, unknown>
 }
@@ -52,6 +61,8 @@ export interface OrganizationInput {
   name?: string
   address?: string | null
   website?: string | null
+  /** Владелец — участник проекта; null — снять (тикет crm-pipedrive-look/46). */
+  ownerId?: string | null
 }
 
 export type DealStatus = 'open' | 'won' | 'lost'

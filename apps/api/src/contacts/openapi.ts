@@ -21,6 +21,7 @@ import {
 const EXAMPLE_IDS = {
   contact: '2e7c9a4b-5f1d-4c8e-a3b6-8d0f1e2c7a95',
   organization: '8c4f1b6e-3a7d-4e2b-b9c5-0a6d2f8e1c37',
+  owner: 'Xq7tR2mK9vLp4sWb',
 } as const
 
 const CONTACT_EXAMPLE = {
@@ -34,6 +35,7 @@ const CONTACT_EXAMPLE = {
   phones: ['+380670000001'],
   emails: ['olena.testova@example.test'],
   custom: { dzherelo: 'Сайт' },
+  ownerId: EXAMPLE_IDS.owner,
   createdBy: null,
   createdAt: '2026-11-04T10:00:00.000Z',
   updatedAt: '2026-11-04T10:15:00.000Z',
@@ -45,6 +47,7 @@ const ORGANIZATION_EXAMPLE = {
   address: 'м. Київ, вул. Вигадана, 1',
   website: 'https://school.example.test',
   custom: {},
+  ownerId: EXAMPLE_IDS.owner,
   createdBy: null,
   createdAt: '2026-11-04T09:00:00.000Z',
   updatedAt: '2026-11-04T09:00:00.000Z',
@@ -64,6 +67,28 @@ const CreatedBy = z.string().nullable().openapi({
   description: 'Кто создал (id пользователя); null — ключ API или система',
 })
 
+/** Владелец записи в ответе (тикет crm-pipedrive-look/46). */
+const OwnerOut = (record: 'контакт' | 'организация') =>
+  z
+    .string()
+    .nullable()
+    .openapi({
+      description: `Владелец — участник проекта (id пользователя), за которым числится ${record}, как «Владелец» в Pipedrive; null — нет. На видимость не влияет`,
+    })
+
+/** Владелец записи в теле запроса: участник проекта или null. */
+const OwnerIn = (record: 'контакта' | 'организации') =>
+  z
+    .string()
+    .min(1)
+    .max(100)
+    .nullable()
+    .optional()
+    .openapi({
+      description: `Владелец ${record} — действующий участник проекта (id пользователя), иначе 422 OWNER_NOT_MEMBER; null — снять. При создании без поля: сессией — тот, кто создаёт, ключом — без владельца. Изменение пишется в историю (поле ownerId)`,
+      example: EXAMPLE_IDS.owner,
+    })
+
 export const ContactSchema = z
   .object({
     id: IdSchema,
@@ -81,6 +106,7 @@ export const ContactSchema = z
     phones: z.array(z.string()).openapi({ description: 'E.164, основной — первым' }),
     emails: z.array(z.string()).openapi({ description: 'В нижнем регистре, основной — первым' }),
     custom: CustomOut,
+    ownerId: OwnerOut('контакт'),
     createdBy: CreatedBy,
     createdAt: IsoTimeSchema,
     updatedAt: IsoTimeSchema,
@@ -94,6 +120,7 @@ export const OrganizationSchema = z
     address: z.string().nullable(),
     website: z.string().nullable(),
     custom: CustomOut,
+    ownerId: OwnerOut('организация'),
     createdBy: CreatedBy,
     createdAt: IsoTimeSchema,
     updatedAt: IsoTimeSchema,
@@ -145,6 +172,7 @@ const ContactBody = {
   emails: z.array(z.string()).max(10).optional().openapi({
     description: 'Email; первый — основной. Передан — заменяет весь список',
   }),
+  ownerId: OwnerIn('контакта'),
   custom: Custom.optional(),
 }
 
@@ -154,6 +182,7 @@ const PatchContactBody = z.strictObject({ firstName: Text(100).optional(), ...Co
 const OrganizationBody = {
   address: Text(500).nullable().optional(),
   website: Text(500).nullable().optional(),
+  ownerId: OwnerIn('организации'),
   custom: Custom.optional(),
 }
 const CreateOrganizationBody = z.strictObject({ name: Text(200), ...OrganizationBody })

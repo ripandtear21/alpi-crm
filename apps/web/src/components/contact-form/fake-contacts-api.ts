@@ -55,6 +55,7 @@ export function sampleContact(overrides: Partial<ContactRecord> = {}): ContactRe
     possibleDuplicate: false,
     phones: [],
     emails: ['iryna@example.test'],
+    ownerId: USER_ID,
     createdBy: USER_ID,
     createdAt: '2026-11-01T10:00:00.000Z',
     updatedAt: '2026-11-01T10:00:00.000Z',
@@ -130,7 +131,9 @@ export function fakeContactsApi({
 
   const api: FakeContactsApi = {
     contacts: structuredClone(contacts),
-    organizations: [{ id: ORGANIZATION_ID, name: 'ТОВ Вигадана', address: null, website: null }],
+    organizations: [
+      { id: ORGANIZATION_ID, name: 'ТОВ Вигадана', address: null, website: null, ownerId: null },
+    ],
     deals: structuredClone(deals),
     participants: {},
     foreignPhones: {},
@@ -192,6 +195,7 @@ export function fakeContactsApi({
       if (input.organizationId !== undefined) found.organizationId = input.organizationId
       if (input.phones !== undefined) found.phones = phones
       if (input.emails !== undefined) found.emails = emails
+      if (input.ownerId !== undefined) found.ownerId = input.ownerId
       api.calls.push(`updateContact:${id}`)
       return structuredClone(found)
     },

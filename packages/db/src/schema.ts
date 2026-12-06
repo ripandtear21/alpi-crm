@@ -331,11 +331,16 @@ export interface OrganizationTable {
   /** Значения пользовательских полей по коду (migrations/0016_fields.ts): объект JSON. */
   custom: ColumnType<Record<string, unknown>, string | undefined, string>
   deleted_by: string | null
+  /**
+   * Владелец организации (migrations/0053_record_owner.ts): участник проекта или null. На
+   * видимость не влияет.
+   */
+  owner_id: ColumnType<string | null, string | null | undefined, string | null>
 }
 
 /**
  * Контакт — человек в проекте. Организация не больше одной; ответственного нет, охват
- * считается от `created_by`. `deleted_at` — в корзине.
+ * считается от `created_by`. `deleted_at` — в корзине. Владелец (`owner_id`) на охват не влияет.
  */
 export interface ContactTable {
   id: Generated<string>
@@ -363,6 +368,11 @@ export interface ContactTable {
   merged_at: ColumnType<Date | string | null, never, Date | string | null>
   /** С каким контактом связана отметка «возможный дубль»; null — не связана или его нет. */
   possible_duplicate_of: ColumnType<string | null, string | null | undefined, string | null>
+  /**
+   * Владелец контакта (migrations/0053_record_owner.ts): участник проекта или null — менеджер,
+   * за которым числится контакт, как «Владелец» персоны в Pipedrive.
+   */
+  owner_id: ColumnType<string | null, string | null | undefined, string | null>
 }
 
 /** Телефон контакта в E.164; не больше одного основного у контакта. */

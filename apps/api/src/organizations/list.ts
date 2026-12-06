@@ -63,6 +63,10 @@ export interface OrganizationListItem {
   name: string
   address: string | null
   website: string | null
+  /** Владелец (тикет crm-pipedrive-look/46): id участника проекта; null — нет. */
+  ownerId: string | null
+  /** Имя владельца — колонка «Власник»; null — владельца нет. */
+  ownerName: string | null
   /** Значения пользовательских полей по коду (fields/values.ts). */
   custom: CustomValues
   createdAt: string
@@ -73,10 +77,18 @@ export interface OrganizationListItem {
 export type OrganizationListPage = Page<OrganizationListItem>
 
 type OrganizationSort = ListSort<'organizations'>
+
+/** Ключ сортировки по имени владельца (тикет crm-pipedrive-look/46). */
+function ownerNameKey(): SortKey {
+  // не реализовано: ранняя проверка тикета crm-pipedrive-look/46.
+  return textKey('organization.owner_id')
+}
 const DEFAULT_SORT: OrganizationSort = { column: 'name', direction: 'asc' }
 
 const SORT_KEYS: Record<OrganizationSort['column'], SortKey> = {
   name: textKey('organization.name'),
+  // Имя владельца; пустой — пустая строка, как у поля «пользователь» (filters/custom.ts).
+  owner: ownerNameKey(),
   createdAt: timeKey('organization.created_at'),
   updatedAt: timeKey('organization.updated_at'),
 }
@@ -237,6 +249,9 @@ export async function listOrganizationsPage(
       name: row.name,
       address: row.address,
       website: row.website,
+      ownerId: row.owner_id,
+      // не реализовано: ранняя проверка тикета crm-pipedrive-look/46 (имя — без N+1).
+      ownerName: null,
       custom: custom[index] ?? {},
       createdAt: new Date(row.created_at).toISOString(),
       updatedAt: new Date(row.updated_at).toISOString(),

@@ -638,6 +638,30 @@ function OrganizationRow({
   )
 }
 
+/** Строка «Власник» (тикет crm-pipedrive-look/46): контакт и организация. */
+export interface OwnerFieldProps {
+  projectId: string
+  /** Владелец записи; null — нет. */
+  ownerId: string | null
+  /** Вошедший пользователь: его имя известно и без списка участников. */
+  user: FieldMember
+  /** Право изменять запись: без него — только чтение. */
+  canEdit: boolean
+  /** Сохранить нового владельца (null — снять); отказ API — исключение. */
+  save: (ownerId: string | null) => Promise<void>
+}
+
+/**
+ * Владелец записи строкой полей с правкой на месте: выбор действующего участника проекта или
+ * «Без власника». Список участников — `/members` (право «користувачі і ролі: бачити»); без него —
+ * только вошедший пользователь и текущий владелец («Інший менеджер»).
+ */
+export function OwnerField(props: OwnerFieldProps): ReactNode {
+  void props
+  // не реализовано: ранняя проверка тикета crm-pipedrive-look/46.
+  return null
+}
+
 function Empty() {
   const { t } = useTranslation('contact-card')
   return <span className="record-field__empty">{t('side.none')}</span>

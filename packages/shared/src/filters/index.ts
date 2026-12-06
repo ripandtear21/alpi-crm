@@ -211,6 +211,8 @@ const CONTACT_FILTER_FIELDS = {
   language: { type: 'enum', values: ['uk', 'ru'], nullable: true },
   organization: { type: 'id', nullable: true },
   possibleDuplicate: { type: 'boolean', extra: ['neq'] },
+  /** Владелец контакта (тикет crm-pipedrive-look/46): участник проекта или пусто. */
+  owner: { type: 'user', nullable: true },
   createdBy: { type: 'user', nullable: true },
   createdAt: { type: 'date' },
   updatedAt: { type: 'date' },
@@ -221,6 +223,8 @@ const ORGANIZATION_FILTER_FIELDS = {
   name: { type: 'text' },
   address: { type: 'text', nullable: true },
   website: { type: 'text', nullable: true },
+  /** Владелец организации (тикет crm-pipedrive-look/46): участник проекта или пусто. */
+  owner: { type: 'user', nullable: true },
   createdBy: { type: 'user', nullable: true },
   createdAt: { type: 'date' },
   updatedAt: { type: 'date' },
@@ -809,7 +813,8 @@ export const LIST_COLUMNS = {
     'createdAt',
     'updatedAt',
   ],
-  organizations: ['name', 'address', 'website', 'createdAt', 'updatedAt'],
+  // «Власник» — имя владельца организации (тикет crm-pipedrive-look/46).
+  organizations: ['name', 'address', 'website', 'owner', 'createdAt', 'updatedAt'],
 } as const satisfies Record<FilterEntity, readonly string[]>
 
 export type ListColumn<E extends FilterEntity> = (typeof LIST_COLUMNS)[E][number]
@@ -818,7 +823,8 @@ export type ListColumn<E extends FilterEntity> = (typeof LIST_COLUMNS)[E][number
 export const DEFAULT_LIST_COLUMNS: { [E in FilterEntity]: readonly ListColumn<E>[] } = {
   deals: ['title', 'stage', 'status', 'amount', 'owner', 'contact', 'createdAt'],
   contacts: ['name', 'phone', 'email', 'organization', 'createdAt'],
-  organizations: ['name', 'address', 'website', 'createdAt'],
+  // «Власник» — в конце, как «Владелец» в Pipedrive (тикет crm-pipedrive-look/46).
+  organizations: ['name', 'address', 'website', 'createdAt', 'owner'],
 }
 
 /**
@@ -842,7 +848,7 @@ const DEAL_SORT_EXTRA = [
 export const SORTABLE_COLUMNS = {
   deals: [...LIST_COLUMNS.deals, ...DEAL_SORT_EXTRA],
   contacts: ['name', 'createdAt', 'updatedAt'],
-  organizations: ['name', 'createdAt', 'updatedAt'],
+  organizations: ['name', 'owner', 'createdAt', 'updatedAt'],
 } as const satisfies {
   deals: readonly (ListColumn<'deals'> | (typeof DEAL_SORT_EXTRA)[number])[]
   contacts: readonly ListColumn<'contacts'>[]
