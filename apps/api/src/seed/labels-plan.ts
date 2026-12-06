@@ -39,12 +39,54 @@ export function emptyLabels(): LabelsPlan {
 export type LabelsProfile = readonly Omit<PlannedLabel, 'key'>[]
 
 /** Метки проекта ALPI: пять. */
-export const ALPI_LABELS: LabelsProfile = []
+export const ALPI_LABELS: LabelsProfile = [
+  { name: 'Призначена зустріч', color: 'blue' },
+  { name: 'VIP', color: 'purple' },
+  { name: 'Повторний клієнт', color: 'green' },
+  { name: 'Гарячий лід', color: 'red' },
+  { name: 'Чекає на оплату', color: 'yellow' },
+]
 
 /** Метки проекта «Франч»: четыре. */
-export const FRANCH_LABELS: LabelsProfile = []
+export const FRANCH_LABELS: LabelsProfile = [
+  { name: 'Призначена зустріч', color: 'blue' },
+  { name: 'VIP', color: 'purple' },
+  { name: 'Новий партнер', color: 'green' },
+  { name: 'Потребує дзвінка', color: 'orange' },
+]
+
+/** Доля сделок плана с метками. */
+const WITH_LABELS = 0.3
+/** Сколько меток у сделки с метками: одна или две — веса. */
+const COUNT_WEIGHTS = [70, 30] as const
 
 /** Заполняет `project.labels`: справочник `profile` и метки у части сделок плана. */
-export function addLabels(_project: ProjectPlan, _random: Random, _profile: LabelsProfile): void {
-  // Интерфейс для ранней проверки тестов: реализация — следующим коммитом.
+export function addLabels(project: ProjectPlan, random: Random, profile: LabelsProfile): void {
+  const labels = profile.map((label, n) => ({
+    key: `label-${String(n + 1).padStart(2, '0')}`,
+    ...label,
+  }))
+  const order = new Map(labels.map((label, n) => [label.key, n]))
+  const byPosition = (keys: Iterable<string>) =>
+    [...keys].sort((a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0))
+  const deals: PlannedDealLabels[] = []
+  for (const deal of project.deals) {
+    if (!random.chance(WITH_LABELS)) continue
+    const count = random.weighted(COUNT_WEIGHTS) + 1
+    const keys = new Set<string>()
+    while (keys.size < Math.min(count, labels.length)) keys.add(random.pick(labels).key)
+    deals.push({ dealKey: deal.key, labelKeys: byPosition(keys) })
+  }
+  // Метка, которая случайно не попала ни на одну сделку, — сделкам плана без меток по порядку:
+  // каждую метку справочника видно на канбане и в фильтре.
+  const used = new Set(deals.flatMap((d) => d.labelKeys))
+  const labelled = new Set(deals.map((d) => d.dealKey))
+  const free = project.deals.filter((deal) => !labelled.has(deal.key))
+  for (const label of labels) {
+    if (used.has(label.key)) continue
+    const deal = free.shift()
+    if (!deal) break
+    deals.push({ dealKey: deal.key, labelKeys: [label.key] })
+  }
+  project.labels = { labels, deals }
 }

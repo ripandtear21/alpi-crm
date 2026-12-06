@@ -1,5 +1,5 @@
 import { DEAL_LABEL_COLORS, MAX_DEAL_LABEL_NAME_LENGTH } from '@alpi/shared'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { buildSeedPlan } from './plan.ts'
 
 // План меток сделок pnpm seed (тикет crm-pipedrive-look/43): без базы — что labels-plan.ts
@@ -50,9 +50,28 @@ describe('план меток seed', () => {
     }
   })
 
-  it('то же зерно — те же метки на тех же сделках; остальной план метки не сдвигают', () => {
+  it('то же зерно — те же метки на тех же сделках', () => {
     const again = buildSeedPlan({ scale: 0.1, now: NOW })
     expect(again.projects.map((p) => p.labels)).toEqual(plan.projects.map((p) => p.labels))
-    expect(again.projects.map((p) => p.deals)).toEqual(plan.projects.map((p) => p.deals))
+  })
+
+  it('остальной план метки не сдвигают: без меток — те же люди, сделки, приём, история, задачи и фильтры', async () => {
+    // План той же сборки, где addLabels ничего не делает: всё, кроме меток, должно совпасть.
+    vi.resetModules()
+    vi.doMock('./labels-plan.ts', async (importOriginal) => ({
+      ...(await importOriginal<typeof import('./labels-plan.ts')>()),
+      addLabels: () => {},
+    }))
+    try {
+      const { buildSeedPlan: withoutLabels } = await import('./plan.ts')
+      const bare = withoutLabels({ scale: 0.1, now: NOW })
+      expect(bare.projects.every((p) => p.labels.labels.length === 0)).toBe(true)
+      const rest = (p: (typeof plan.projects)[number]) => ({ ...p, labels: null })
+      expect(plan.projects.map(rest)).toEqual(bare.projects.map(rest))
+      expect(plan.users).toEqual(bare.users)
+    } finally {
+      vi.doUnmock('./labels-plan.ts')
+      vi.resetModules()
+    }
   })
 })

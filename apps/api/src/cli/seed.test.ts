@@ -659,10 +659,22 @@ describe('pnpm seed', () => {
         const links = await projectLabelLinks(project)
         const planned = await plannedIds('deal', project)
         const labelled = new Set(links.map((l) => l.deal_id))
-        // Метки — у части сделок плана, не у всех и не у одной.
+        // Метки — у части сделок плана, не у всех и не у одной; только у сделок seed (в том числе
+        // готовых дублей приёма: их ключи не `deal-…`).
         expect(labelled.size, code).toBeGreaterThan(planned.size / 10)
         expect(labelled.size, code).toBeLessThan(planned.size)
-        expect([...labelled].filter((id) => !planned.has(id))).toEqual([])
+        const seeded = new Set(
+          (
+            await h.owner
+              .selectFrom('external_link')
+              .select('entity_id')
+              .where('project_id', '=', project)
+              .where('source', '=', SEED_SOURCE)
+              .where('entity_type', '=', 'deal')
+              .execute()
+          ).map((r) => r.entity_id),
+        )
+        expect([...labelled].filter((id) => !seeded.has(id))).toEqual([])
         // Каждая метка проекта стоит хотя бы на одной сделке.
         const used = new Set(links.map((l) => l.label_id))
         expect(labels.filter((l) => !used.has(l.id)).map((l) => l.name)).toEqual([])

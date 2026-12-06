@@ -192,9 +192,6 @@ export interface ProjectCounts {
   deals: number
   /** Сделки плана, которые база не приняла: у человека уже есть открытая сделка в воронке. */
   skippedDeals: number
-  /** Метки справочника и метки, поставленные на сделки (тикет crm-pipedrive-look/43). */
-  labels: number
-  labelLinks: number
 }
 
 /**
@@ -534,7 +531,8 @@ export async function writeProject(
       return [...done]
     })
 
-    const labels = await writeLabels(db, pid, plan.labels, adminId, deals.ids, createdDeals)
+    // Метки сделок (тикет crm-pipedrive-look/43) — после сделок: ставятся сделкам плана.
+    await writeLabels(db, pid, plan.labels, adminId, deals.ids, createdDeals)
 
     return {
       products: products.created,
@@ -542,8 +540,6 @@ export async function writeProject(
       contacts: contacts.created,
       deals: deals.created,
       skippedDeals: plan.deals.length - deals.ids.size,
-      labels: labels.labels,
-      labelLinks: labels.links,
     }
   })
   await analyzeWritten(serviceDb)
@@ -650,10 +646,7 @@ export interface ResetOutcome {
   deletedProjects: string[]
   /** Проекты, где удалены только записи seed: в них есть записи, созданные руками. */
   keptProjects: string[]
-  deleted: Record<
-    'products' | 'organizations' | 'contacts' | 'deals' | 'tasks' | 'filters' | 'labels',
-    number
-  >
+  deleted: Record<'products' | 'organizations' | 'contacts' | 'deals' | 'tasks' | 'filters', number>
   /** Записи seed, оставленные потому, что на них ссылаются записи, созданные руками. */
   kept: Record<'deal' | 'contact' | 'organization' | 'product', number>
 }
@@ -675,15 +668,7 @@ export async function resetProjects(serviceDb: Db): Promise<ResetOutcome> {
   const outcome: ResetOutcome = {
     deletedProjects: [],
     keptProjects: [],
-    deleted: {
-      products: 0,
-      organizations: 0,
-      contacts: 0,
-      deals: 0,
-      tasks: 0,
-      filters: 0,
-      labels: 0,
-    },
+    deleted: { products: 0, organizations: 0, contacts: 0, deals: 0, tasks: 0, filters: 0 },
     kept: { deal: 0, contact: 0, organization: 0, product: 0 },
   }
   for (const project of projects) {
@@ -784,7 +769,7 @@ export async function resetProjects(serviceDb: Db): Promise<ResetOutcome> {
       }
       // Метки seed (тикет crm-pipedrive-look/43) — после сделок: метки удалённых сделок ушли с
       // ними, и оставшиеся строки меток видно.
-      const labels = await resetLabels(db, pid)
+      await resetLabels(db, pid)
       // Источники seed; слияния, пары дублей и отметки «не дубль», чьих записей больше нет.
       await sql`
         delete from intake_source s where s.project_id = ${pid} and ${marked('intake_source', 's.id')}
@@ -856,7 +841,6 @@ export async function resetProjects(serviceDb: Db): Promise<ResetOutcome> {
       outcome.deleted.products += products.rows.length
       outcome.deleted.tasks += tasks.rows.length
       outcome.deleted.filters += filters
-      outcome.deleted.labels += labels
       for (const table of ['deal', 'contact', 'organization', 'product'] as const) {
         const { rows } = await sql<{ n: number }>`
           select count(*)::int as n from external_link l
@@ -996,7 +980,8 @@ async function deleteSeedApiKeys(db: Trx, pid: string, keys: string[]): Promise<
  * Есть ли в проекте записи, созданные не командой seed: сделки, контакты, организации, товары,
  * заметки, файлы, массовые операции, источники регистраций, задачи (после удаления задач seed —
  * только ручные), фильтры кроме стартовых, «Обране» и закреплённые (после удаления их seed —
- * только ручные), типы задач не из стартового набора; участники проекта, команды, строки товаров и участники
+ * только ручные), метки сделок (после удаления меток seed — ручные и метки seed на ручных
+ * сделках), типы задач не из стартового набора; участники проекта, команды, строки товаров и участники
  * сделок без пометки seed; свои роли, воронки и пользовательские поля
  * не из стартовой настройки. Сам проект seed помечен ссылкой только тогда, когда его создал seed.
  */

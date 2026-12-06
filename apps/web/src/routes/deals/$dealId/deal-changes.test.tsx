@@ -5,7 +5,7 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router'
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
 import { describe, expect, it } from 'vitest'
 import { DealLabelsApiProvider } from '../../../components/deal-labels/deal-labels-api.tsx'
@@ -72,26 +72,29 @@ function setup(
 }
 
 const row = () => screen.findByTestId('change')
+/** Строка истории дошла до текста `text`: названия меток приходят со справочником. */
+const expectRow = (text: string) =>
+  waitFor(() => expect(screen.getByTestId('change').textContent).toBe(text))
 
 describe('история сделки: изменение меток', () => {
   it('показывает названия меток «було → стало» в порядке записи', async () => {
     setup({ field: 'labels', before: [VIP.id], after: [VIP.id, MEETING.id] })
-    expect((await row()).textContent).toBe('Мітки: VIP → VIP, Призначена зустріч')
+    await expectRow('Мітки: VIP → VIP, Призначена зустріч')
   })
 
   it('пустой список — прочерк', async () => {
     setup({ field: 'labels', before: [], after: [MEETING.id] })
-    expect((await row()).textContent).toBe('Мітки: — → Призначена зустріч')
+    await expectRow('Мітки: — → Призначена зустріч')
   })
 
   it('метки, которой больше нет в справочнике, — «видалена мітка»', async () => {
     setup({ field: 'labels', before: [VIP.id, DELETED_ID], after: [VIP.id] })
-    expect((await row()).textContent).toBe('Мітки: VIP, видалена мітка → VIP')
+    await expectRow('Мітки: VIP, видалена мітка → VIP')
   })
 
   it('по-русски — «Метки» и «удалённая метка»', async () => {
     setup({ field: 'labels', before: [DELETED_ID], after: [] }, { language: 'ru' })
-    expect((await row()).textContent).toBe('Метки: удалённая метка → —')
+    await expectRow('Метки: удалённая метка → —')
   })
 
   it('пока справочник не пришёл, удалённой метку не называет', async () => {
@@ -106,7 +109,7 @@ describe('история сделки: изменение меток', () => {
 
   it('строка другого поля справочник меток не запрашивает', async () => {
     const { labels } = setup({ field: 'title', before: 'Стара', after: 'Нова' })
-    expect((await row()).textContent).toBe('Назва: Стара → Нова')
+    await expectRow('Назва: Стара → Нова')
     expect(labels.calls.filter((call) => call.method === 'list')).toEqual([])
   })
 })
