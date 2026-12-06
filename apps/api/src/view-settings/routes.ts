@@ -23,10 +23,27 @@ export type ViewSettingsErrorCode =
   /** Тело запроса не той формы: `details.path` — какое поле. */
   'INVALID_VIEW_SETTING'
 
+/** Параметры выбора канбана — те же, что в адресе канбана (apps/web, KanbanMenuSearch). */
+export const KANBAN_SELECTION_KEYS = [
+  'filter_id',
+  'owner',
+  'team',
+  'q',
+  'filter',
+  'closed',
+] as const
+
+/** Выбор меню «Фільтр» канбана, быстрые условия, незбережений фильтр и «закриті»: строки адреса. */
+export type KanbanSelection = Partial<Record<(typeof KANBAN_SELECTION_KEYS)[number], string>>
+
 /** Настройки вида пользователя в проекте. */
 export interface ViewSettings {
   /** «Сортувати за» канбана сделок. */
   dealKanbanSort: KanbanSort
+  /** Воронка канбана; null — не выбиралась, неизвестна или в архиве. */
+  kanbanPipelineId: string | null
+  /** Выбор канбана; null — не выбирался. */
+  kanbanSelection: KanbanSelection | null
 }
 
 type Result<T> = Outcome<T, ViewSettingsErrorCode>
@@ -51,7 +68,11 @@ function settingsOf(
           column: row.deal_kanban_sort_column,
           direction: row.deal_kanban_sort_direction,
         })
-  return { dealKanbanSort: sort ?? DEFAULT_KANBAN_SORT }
+  return {
+    dealKanbanSort: sort ?? DEFAULT_KANBAN_SORT,
+    kanbanPipelineId: null,
+    kanbanSelection: null,
+  }
 }
 
 async function readSettings(c: Ctx): Promise<ViewSettings> {
