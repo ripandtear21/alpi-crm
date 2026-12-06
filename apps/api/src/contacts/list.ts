@@ -1,6 +1,7 @@
 import { type Database, withProject } from '@alpi/db'
 import {
   type ConditionEntity,
+  can,
   type FilterGroup,
   type ListCount,
   type ListSort,
@@ -15,6 +16,7 @@ import { Hono } from 'hono'
 import { type Kysely, sql } from 'kysely'
 import { requestAuthor } from '../api-keys/actor.ts'
 import { recordInRequest } from '../audit/record.ts'
+import { dealInScope } from '../deals/scope.ts'
 import {
   type CsvValue,
   csvHeader,
@@ -58,6 +60,7 @@ import {
   type SavedFilterRow,
   savedFilterViewer,
 } from '../saved-filters/store.ts'
+import { taskReadPredicate } from '../tasks/scope.ts'
 import { type Ctx, fail, type Outcome, ok, type Refusal, readLimit, refuse, UUID } from './http.ts'
 import { contactScopePredicate } from './scope.ts'
 
@@ -154,11 +157,11 @@ export interface ContactListItem {
   /** Имя владельца — колонка «Власник» (тикет crm-pipedrive-look/19); null — владельца нет. */
   ownerName: string | null
   /**
-   * Закрытые (выигранные и проигранные) сделки, где контакт основной, — только в охвате сделок
-   * того, кто смотрит. Только если колонка запрошена (`columns`).
+   * Закрытые (выигранные и проигранные) сделки, где контакт основной, — не в архиве, только в
+   * охвате сделок того, кто смотрит. Только если колонка запрошена (`columns`).
    */
   closedDeals?: number
-  /** Открытые сделки, где контакт основной, в охвате сделок; только если колонка запрошена. */
+  /** Открытые сделки, где контакт основной, не в архиве, в охвате сделок; если запрошена. */
   openDeals?: number
   /**
    * Дата (YYYY-MM-DD) ближайшей невыполненной задачи контакта в охвате задач того, кто смотрит;
@@ -372,6 +375,8 @@ export async function contactListRows(
   const key = sortKey(sort, catalog)
   let query = baseQuery(ctx, { filter, custom: catalog, timezone })
     .selectAll('contact')
+    // Имя владельца — тем же запросом, без запроса на строку.
+    .select(OWNER_NAME.as('owner_name'))
     .select(key.text.as('sort_value'))
     .orderBy(key.order, sort.direction)
     .orderBy('contact.id', sort.direction)
@@ -392,17 +397,85 @@ export async function contactListRows(
 /**
  * Считаемые колонки `columns` контактов `ids` (тикет crm-pipedrive-look/19): по запросу на
  * колонку-группу (сделки, задачи) на всю страницу, без запроса на строку. Сделки — где контакт
- * основной, не в корзине, не слитые, в охвате чтения сделок того, кто смотрит (и роль может
- * смотреть сделки); задачи — люди задачи (`task_contact`), не выполненные, не в корзине, в охвате
+ * основной, не в корзине, не в архиве, не слитые, в охвате чтения сделок того, кто смотрит (и
+ * роль может смотреть сделки); задачи — люди задачи (`task_contact`), не выполненные, не в корзине, в охвате
  * чтения задач.
  */
 export async function loadCounted(
-  _ctx: ContactListContext,
-  _ids: readonly string[],
-  _columns: readonly ContactCountedColumn[],
+  ctx: ContactListContext,
+  ids: readonly string[],
+  columns: readonly ContactCountedColumn[],
 ): Promise<Map<string, ContactCounted>> {
-  // Ранняя проверка: реализация — после вердикта на тесты и интерфейс.
-  return new Map()
+  const result = new Map<string, ContactCounted>()
+  if (ids.length === 0 || columns.length === 0) return result
+  const wantDeals = columns.includes('openDeals') || columns.includes('closedDeals')
+  const wantTask = columns.includes('nextTaskDate')
+  const [deals, tasks] = await Promise.all([
+    wantDeals ? countDeals(ctx, ids) : new Map<string, { open: number; closed: number }>(),
+    wantTask ? nextTaskDates(ctx, ids) : new Map<string, string>(),
+  ])
+  for (const id of ids) {
+    const counted: ContactCounted = {}
+    if (columns.includes('closedDeals')) counted.closedDeals = deals.get(id)?.closed ?? 0
+    if (columns.includes('openDeals')) counted.openDeals = deals.get(id)?.open ?? 0
+    if (wantTask) counted.nextTaskDate = tasks.get(id) ?? null
+    result.set(id, counted)
+  }
+  return result
+}
+
+/**
+ * Открытые и закрытые сделки контактов `ids` (контакт основной) одним запросом с группировкой.
+ * Сделки в архиве не считаются, как в списке сделок по умолчанию: колонка не показывает больше
+ * сделок, чем пользователь найдёт в списке (решено без владельца — подтвердить). Без права
+ * «угоди: дивитись» — ни одной сделки, как у условий фильтра по сделкам контакта.
+ */
+async function countDeals(
+  ctx: ContactListContext,
+  ids: readonly string[],
+): Promise<Map<string, { open: number; closed: number }>> {
+  if (!can(ctx.permissions, 'deals', 'view')) return new Map()
+  const rows = await ctx.db
+    .selectFrom('deal')
+    .select('deal.primary_contact_id as contact_id')
+    .select(sql<number>`cast(count(*) filter (where deal.status = 'open') as int)`.as('open'))
+    .select(
+      sql<number>`cast(count(*) filter (where deal.status in ('won', 'lost')) as int)`.as('closed'),
+    )
+    .where('deal.primary_contact_id', 'in', ids)
+    .where('deal.deleted_at', 'is', null)
+    .where('deal.merged_into_id', 'is', null)
+    .where('deal.archived_at', 'is', null)
+    .where(dealInScope(sql.ref('deal.owner_id'), ctx.permissions.scopes.deals.read, ctx.viewer))
+    .groupBy('deal.primary_contact_id')
+    .execute()
+  return new Map(rows.map((row) => [row.contact_id, { open: row.open, closed: row.closed }]))
+}
+
+/**
+ * Дата ближайшей невыполненной задачи контактов `ids` (люди задачи, `task_contact`) одним
+ * запросом с группировкой: задачи не в корзине, в охвате чтения задач (без права «задачі:
+ * дивитись» — ни одной). Просроченная задача — тоже ближайшая, как в Pipedrive.
+ */
+async function nextTaskDates(
+  ctx: ContactListContext,
+  ids: readonly string[],
+): Promise<Map<string, string>> {
+  const rows = await ctx.db
+    .selectFrom('task_contact as tc')
+    .innerJoin('task as t', (join) =>
+      join.onRef('t.project_id', '=', 'tc.project_id').onRef('t.id', '=', 'tc.task_id'),
+    )
+    .select('tc.contact_id')
+    // date — текстом: иначе драйвер сдвинет её часовым поясом.
+    .select(sql<string>`to_char(min(t.start_date), 'YYYY-MM-DD')`.as('start_date'))
+    .where('tc.contact_id', 'in', ids)
+    .where('t.done_at', 'is', null)
+    .where('t.deleted_at', 'is', null)
+    .where(taskReadPredicate(ctx, sql.ref('t.owner_id')))
+    .groupBy('tc.contact_id')
+    .execute()
+  return new Map(rows.map((row) => [row.contact_id, row.start_date]))
 }
 
 export async function listContactsPage(
@@ -464,7 +537,7 @@ export async function listContactsPage(
       language: row.language,
       possibleDuplicate: row.possible_duplicate,
       ownerId: row.owner_id,
-      ownerName: null,
+      ownerName: row.owner_id === null ? null : row.owner_name,
       ...counted.get(row.id),
       custom: custom[index] ?? {},
       createdAt: new Date(row.created_at).toISOString(),
@@ -511,9 +584,36 @@ function contactCell(
       return item.createdAt
     case 'updatedAt':
       return item.updatedAt
+    case 'closedDeals':
+      return item.closedDeals ?? null
+    case 'openDeals':
+      return item.openDeals ?? null
+    case 'nextTaskDate':
+      return item.nextTaskDate ?? null
+    case 'owner':
+      return item.ownerName
     default:
       return null
   }
+}
+
+/**
+ * Заголовки колонок выгрузки контактов (тикет crm-pipedrive-look/19). Общий заголовок owner
+ * выгрузки — «Відповідальний» сделки; у контакта — владелец.
+ */
+const CONTACT_HEADERS: Record<ExportLanguage, Record<string, string>> = {
+  uk: {
+    closedDeals: 'Закриті угоди',
+    openDeals: 'Відкриті угоди',
+    nextTaskDate: 'Дата наступної задачі',
+    owner: 'Власник',
+  },
+  ru: {
+    closedDeals: 'Закрытые сделки',
+    openDeals: 'Открытые сделки',
+    nextTaskDate: 'Дата следующей задачи',
+    owner: 'Владелец',
+  },
 }
 
 /** `GET /v1/contacts/export.csv`: как у сделок (export/deals.ts), порции — в своих транзакциях. */
@@ -521,7 +621,7 @@ export async function exportContacts(c: Ctx, rootDb: Kysely<Database>): Promise<
   const ctx = await contactListContext(c)
   const query = await readContactListQuery(c)
   if (!query.ok) return fail(c, query)
-  const { filter, custom: catalog, timezone, sort, cursor: start } = query.value
+  const { filter, custom: catalog, timezone, sort, cursor: start, counted = [] } = query.value
   const chosen = readColumns('contacts', c.req.query('columns'), catalog)
   if (!chosen.ok) {
     return fail(
@@ -541,7 +641,11 @@ export async function exportContacts(c: Ctx, rootDb: Kysely<Database>): Promise<
     details: { list: 'contacts', columns, sort: sortName(sort), ...(filter ? { filter } : {}) },
   })
   async function* rows(): AsyncGenerator<string> {
-    yield UTF8_BOM + csvHeader(columns, language, customHeaders(columns, catalog, language))
+    yield UTF8_BOM +
+      csvHeader(columns, language, {
+        ...customHeaders(columns, catalog, language),
+        ...CONTACT_HEADERS[language],
+      })
     let cursor = start
     while (true) {
       const { page, names } = await withProject(rootDb, ctx.projectId, async (trx) => {
@@ -553,6 +657,8 @@ export async function exportContacts(c: Ctx, rootDb: Kysely<Database>): Promise<
             timezone,
             sort,
             limit: EXPORT_BATCH,
+            // Только колонки выгрузки (readContactListQuery разобрал те же `columns`).
+            counted,
             ...(cursor ? { cursor } : {}),
           },
         )

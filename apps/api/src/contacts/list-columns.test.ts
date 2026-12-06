@@ -210,21 +210,30 @@ describe('колонки списка контактов: сделки, след
       // Контакт менеджера (он автор — контакт в его охвате «свои»).
       target = await contact({ name: 'Числа Перший', createdBy: manager.id, owner: manager.id })
       empty = await contact({ name: 'Числа Другий', createdBy: manager.id })
-      // Открытые: менеджера, коллеги (вне охвата «свои»), общей очереди, менеджера в архиве.
+      // Открытые: менеджера, коллеги (вне охвата «свои»), общей очереди.
       await deal({ contact: target, owner: manager.id })
       await deal({ contact: target, owner: colleague.id, funnel: 1 })
       await deal({ contact: target, owner: null, funnel: 2 })
-      await deal({ contact: target, owner: manager.id, archived: true })
       // Закрытые: выигранная менеджера, проигранная коллеги (вне охвата).
       await deal({ contact: target, owner: manager.id, status: 'won' })
       await deal({ contact: target, owner: colleague.id, status: 'lost' })
-      // Не считаются никем: в корзине; контакт — только участник, не основной.
+      // Не считаются никем: в архиве — открытая и выигранная, как в списке сделок по умолчанию
+      // (решение оркестратора, подтвердить с владельцем); в корзине; слитая с другой сделкой;
+      // контакт — только участник, не основной.
+      await deal({ contact: target, owner: manager.id, archived: true })
+      await deal({ contact: target, owner: manager.id, status: 'won', archived: true })
       await deal({ contact: target, owner: manager.id, deleted: true })
       const other = await contact({ createdBy: manager.id })
       const shared = await deal({ contact: other, owner: manager.id })
       await h.owner
         .insertInto('deal_participant')
         .values({ project_id: projectA, deal_id: shared, contact_id: target })
+        .execute()
+      const merged = await deal({ contact: target, owner: manager.id, status: 'won' })
+      await h.owner
+        .updateTable('deal')
+        .set({ merged_into_id: shared, merged_at: '2026-12-03T10:00:00Z' })
+        .where('id', '=', merged)
         .execute()
       // Задачи контакта: выполненная и удалённая — раньше всех, но не считаются; задача коллеги —
       // раньше задачи менеджера, но вне охвата задач менеджера.
@@ -238,8 +247,9 @@ describe('колонки списка контактов: сделки, след
     })
 
     it('администратор (охват «все»): все сделки и ближайшая задача', async () => {
-      const [first, second] = await rows(admin, 'Числа')
-      expect(first).toMatchObject({ id: target, closedDeals: 2, openDeals: 4 })
+      // По имени: «Другий» раньше «Перший».
+      const [second, first] = await rows(admin, 'Числа')
+      expect(first).toMatchObject({ id: target, closedDeals: 2, openDeals: 3 })
       expect(first?.nextTaskDate).toBe('2026-12-05')
       expect(second).toMatchObject({ id: empty, closedDeals: 0, openDeals: 0 })
       expect(second?.nextTaskDate).toBe('2026-12-20')
@@ -247,8 +257,8 @@ describe('колонки списка контактов: сделки, след
 
     it('менеджер с охватом «свои»: сделки и задачи коллеги не считаются', async () => {
       const [first] = await rows(manager, 'Числа Перший')
-      // Открытые: своя, общей очереди, своя в архиве; закрытые: своя выигранная.
-      expect(first).toMatchObject({ id: target, closedDeals: 1, openDeals: 3 })
+      // Открытые: своя и общей очереди; закрытые: своя выигранная.
+      expect(first).toMatchObject({ id: target, closedDeals: 1, openDeals: 2 })
       expect(first?.nextTaskDate).toBe('2026-12-08')
     })
 
@@ -259,7 +269,7 @@ describe('колонки списка контактов: сделки, след
 
     it('считаются только запрошенные колонки', async () => {
       const [only] = await rows(admin, 'Числа Перший', '&columns=name,openDeals')
-      expect(only?.openDeals).toBe(4)
+      expect(only?.openDeals).toBe(3)
       expect(only).not.toHaveProperty('closedDeals')
       expect(only).not.toHaveProperty('nextTaskDate')
       const [none] = await rows(admin, 'Числа Перший', '&columns=name,owner')
@@ -288,8 +298,8 @@ describe('колонки списка контактов: сделки, след
       const lines = (await res.text()).replace(/^﻿/, '').trim().split(/\r?\n/)
       expect(lines).toEqual([
         "Ім'я,Закриті угоди,Відкриті угоди,Дата наступної задачі,Власник",
-        'Числа Перший,2,4,2026-12-05,Богдана Вигадана',
         'Числа Другий,0,0,2026-12-20,',
+        'Числа Перший,2,3,2026-12-05,Богдана Вигадана',
       ])
       const ru = await get(
         admin,
