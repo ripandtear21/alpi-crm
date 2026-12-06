@@ -1350,6 +1350,20 @@ export interface ViewSettingTable {
   deal_kanban_sort_column: string
   /** 'asc' | 'desc'. */
   deal_kanban_sort_direction: string
+  /**
+   * Воронка канбана (migrations/0056_view_setting_kanban_view.ts); null — не выбиралась.
+   * Воронка своего проекта; архивную API читает как null.
+   */
+  deal_kanban_pipeline_id: ColumnType<string | null, string | null | undefined, string | null>
+  /**
+   * Выбор канбана в параметрах адреса (`filter_id`, `owner`, `team`, `q`, `filter`, `closed`);
+   * null — не выбирался. Запись — JSON-строкой.
+   */
+  deal_kanban_selection: ColumnType<
+    Record<string, unknown> | null,
+    string | null | undefined,
+    string | null
+  >
   updated_at: Timestamp
 }
 

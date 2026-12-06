@@ -38,6 +38,8 @@ import {
   STAGE_NEW,
   STAGE_PAYMENT,
 } from './fake-deals-api.ts'
+import { type FakeViewSettingsApi, fakeViewSettingsApi } from './fake-view-settings-api.ts'
+import { ViewSettingsApiProvider } from './view-settings-api.ts'
 
 // Канбан «Угоди» в настоящем дереве маршрутов (вошедший пользователь, подставные API).
 
@@ -48,6 +50,7 @@ async function renderKanban({
   path = '/p/alpi/deals',
   onRouter,
   preferences,
+  viewSettings = fakeViewSettingsApi(),
   labels = fakeDealLabelsApi(),
 }: {
   deals?: BoardDeal[]
@@ -59,6 +62,8 @@ async function renderKanban({
   preferences?: PreferencesApi
   /** Справочник меток для полосок карточек (тикет crm-pipedrive-look/10). */
   labels?: FakeDealLabelsApi
+  /** Настройки вида пользователя «на сервере» (тикеты crm-filters/24, crm-pipedrive-look/13). */
+  viewSettings?: FakeViewSettingsApi
 } = {}) {
   const queryClient = new QueryClient()
   const router = createAppRouter({
@@ -74,7 +79,9 @@ async function renderKanban({
       <QueryClientProvider client={queryClient}>
         <TasksApiProvider api={fakeTasksApi()}>
           <DealLabelsApiProvider api={labels}>
-            <RouterProvider router={router} />
+            <ViewSettingsApiProvider api={viewSettings}>
+              <RouterProvider router={router} />
+            </ViewSettingsApiProvider>
           </DealLabelsApiProvider>
         </TasksApiProvider>
       </QueryClientProvider>
@@ -784,6 +791,165 @@ describe('выбор канбана — меню «Фільтр», в адрес
   })
 })
 
+describe('воронка и выбор канбана за пользователем на сервере (тикет crm-pipedrive-look/13)', () => {
+  const SECOND = '00000000-0000-4000-9200-0000000000f2'
+
+  /** Подставной API с двумя воронками: первая — PIPELINE_ID, вторая — SECOND. */
+  async function twoPipelines(): Promise<FakeDealsApi> {
+    const api = fakeDealsApi([fakeDeal({ title: 'Моя' })])
+    const [first] = await api.pipelines(PROJECT_ALPI.id)
+    if (!first) throw new Error('у подставного API нет воронки')
+    api.pipelines = async () => [first, { ...first, id: SECOND, name: 'Друга воронка' }]
+    return api
+  }
+
+  const pipelineShown = async () =>
+    ((await screen.findByRole('combobox', { name: 'Воронка' })) as HTMLSelectElement).value
+  const saves = (server: FakeViewSettingsApi) =>
+    server.calls.flatMap((call) => (call.method === 'save' ? [call.change] : []))
+  const pipelineKey = `alpi.kanban.pipeline.${PROJECT_ALPI.id}`
+  const viewKey = `alpi.kanban.view.${FAKE_ME.id}.${PROJECT_ALPI.id}`
+
+  it('воронка и фильтр — те же после перезагрузки и в новом браузерном контексте; запись — раз на изменение', async () => {
+    const server = fakeViewSettingsApi()
+    await renderKanban({ api: await twoPipelines(), viewSettings: server })
+    await cardIn('Новий лід', 'Моя')
+    // Открытие без выбора ничего не пишет.
+    expect(saves(server)).toEqual([])
+
+    fireEvent.change(await screen.findByRole('combobox', { name: 'Воронка' }), {
+      target: { value: SECOND },
+    })
+    await waitFor(() => expect(saves(server)).toEqual([{ kanbanPipelineId: SECOND }]))
+    await choose('Власники', 'Я')
+    fireEvent.click(screen.getByRole('button', { name: 'Показати закриті угоди' }))
+    await waitFor(() =>
+      expect(saves(server)).toEqual([
+        { kanbanPipelineId: SECOND },
+        { kanbanSelection: { owner: 'me' } },
+        { kanbanSelection: { owner: 'me', closed: '1' } },
+      ]),
+    )
+    cleanup()
+
+    // Перезагрузка: тот же канбан, без новых записей.
+    await renderKanban({ api: await twoPipelines(), viewSettings: server })
+    expect(await pipelineShown()).toBe(SECOND)
+    expect(await screen.findByRole('button', { name: 'Фільтр: Я' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Сховати закриті угоди' })).toBeTruthy()
+    cleanup()
+
+    // Новый браузерный контекст того же пользователя: памяти браузера нет — всё с сервера.
+    window.localStorage.clear()
+    let router: ReturnType<typeof createAppRouter> | undefined
+    await renderKanban({
+      api: await twoPipelines(),
+      viewSettings: server,
+      onRouter: (r) => (router = r),
+    })
+    expect(await pipelineShown()).toBe(SECOND)
+    expect(await screen.findByRole('button', { name: 'Фільтр: Я' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Сховати закриті угоди' })).toBeTruthy()
+    await waitFor(() =>
+      expect(router?.state.location.search).toEqual({
+        pipeline: SECOND,
+        owner: 'me',
+        closed: '1',
+      }),
+    )
+    expect(saves(server)).toHaveLength(3)
+  }, 20_000)
+
+  it('адрес главнее настройки: воронка и выбор из адреса, показанное записывается на сервер', async () => {
+    const server = fakeViewSettingsApi({
+      kanbanPipelineId: SECOND,
+      kanbanSelection: { owner: 'me' },
+    })
+    await renderKanban({
+      api: await twoPipelines(),
+      viewSettings: server,
+      path: `/p/alpi/deals?pipeline=${PIPELINE_ID}&closed=1`,
+    })
+    expect(await pipelineShown()).toBe(PIPELINE_ID)
+    expect(await screen.findByRole('button', { name: 'Фільтр: Усі угоди' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Сховати закриті угоди' })).toBeTruthy()
+    await waitFor(() =>
+      expect(server.settings).toMatchObject({
+        kanbanPipelineId: PIPELINE_ID,
+        kanbanSelection: { closed: '1' },
+      }),
+    )
+    cleanup()
+
+    // В адресе только воронка — выбор меню с сервера.
+    await renderKanban({
+      api: await twoPipelines(),
+      viewSettings: fakeViewSettingsApi({
+        kanbanPipelineId: PIPELINE_ID,
+        kanbanSelection: { owner: 'me' },
+      }),
+      path: `/p/alpi/deals?pipeline=${SECOND}`,
+    })
+    expect(await pipelineShown()).toBe(SECOND)
+    expect(await screen.findByRole('button', { name: 'Фільтр: Я' })).toBeTruthy()
+  })
+
+  it('настройка на сервере главнее памяти браузера', async () => {
+    window.localStorage.setItem(pipelineKey, PIPELINE_ID)
+    window.localStorage.setItem(viewKey, JSON.stringify({ owner: 'none' }))
+    const server = fakeViewSettingsApi({
+      kanbanPipelineId: SECOND,
+      kanbanSelection: { owner: 'me' },
+    })
+    await renderKanban({ api: await twoPipelines(), viewSettings: server })
+    expect(await pipelineShown()).toBe(SECOND)
+    expect(await screen.findByRole('button', { name: 'Фільтр: Я' })).toBeTruthy()
+    expect(saves(server)).toEqual([])
+  })
+
+  it('сервер не отдал настройки или воронки нет среди действующих — память браузера, затем первая', async () => {
+    window.localStorage.setItem(pipelineKey, SECOND)
+    window.localStorage.setItem(viewKey, JSON.stringify({ owner: 'me' }))
+    const failing = fakeViewSettingsApi()
+    failing.failGet = new Error('сеть')
+    await renderKanban({ api: await twoPipelines(), viewSettings: failing })
+    expect(await pipelineShown()).toBe(SECOND)
+    expect(await screen.findByRole('button', { name: 'Фільтр: Я' })).toBeTruthy()
+    cleanup()
+
+    // Воронки сервера нет в списке (удалили между запросами) — память браузера.
+    await renderKanban({
+      api: await twoPipelines(),
+      viewSettings: fakeViewSettingsApi({
+        kanbanPipelineId: '00000000-0000-4000-9200-00000000dead',
+      }),
+    })
+    expect(await pipelineShown()).toBe(SECOND)
+    cleanup()
+
+    // Ни сервера, ни памяти — первая воронка.
+    window.localStorage.clear()
+    await renderKanban({
+      api: await twoPipelines(),
+      viewSettings: fakeViewSettingsApi({
+        kanbanPipelineId: '00000000-0000-4000-9200-00000000dead',
+      }),
+    })
+    expect(await pipelineShown()).toBe(PIPELINE_ID)
+  })
+
+  it('сохранённый фильтр с сервера стал невидим — «Усі угоди» с сообщением, на сервер — новый выбор', async () => {
+    const server = fakeViewSettingsApi({
+      kanbanSelection: { filter_id: '00000000-0000-4000-9700-00000000dead', closed: '1' },
+    })
+    await renderKanban({ api: await twoPipelines(), viewSettings: server })
+    expect(await screen.findByText(/Фільтр більше недоступний/)).toBeTruthy()
+    expect(await screen.findByRole('button', { name: 'Фільтр: Усі угоди' })).toBeTruthy()
+    // «Закриті» остаются, как у фильтра в адресе.
+    await waitFor(() => expect(server.settings?.kanbanSelection).toEqual({ closed: '1' }))
+  })
+})
+
 describe('панель канбана как в Pipedrive (тикет crm-filters/19)', () => {
   const statuses = () => [
     fakeDeal({ title: 'Відкрита', amount: 100 }),
@@ -901,8 +1067,9 @@ describe('панель канбана как в Pipedrive (тикет crm-filter
 
     it('без выбора — «Створено», новые сверху; «Сума» и стрелка — по сумме в обе стороны; выбор — за пользователем', async () => {
       const api = fakeDealsApi(dated())
+      const server = fakeViewSettingsApi()
       let router: ReturnType<typeof createAppRouter> | undefined
-      await renderKanban({ api, onRouter: (r) => (router = r) })
+      await renderKanban({ api, viewSettings: server, onRouter: (r) => (router = r) })
       await cardIn('Новий лід', 'Нова')
       expect(titlesIn('Новий лід')).toEqual(['Нова', 'Середня', 'Стара'])
       expect(screen.getByRole('button', { name: 'Сортувати за: Створено' })).toBeTruthy()
@@ -916,7 +1083,7 @@ describe('панель канбана как в Pipedrive (тикет crm-filter
       await waitFor(() => expect(titlesIn('Новий лід')).toEqual(['Нова', 'Стара', 'Середня']))
       expect(screen.getByRole('button', { name: 'За зростанням' })).toBeTruthy()
       await waitFor(() =>
-        expect(api.settings).toEqual({ dealKanbanSort: { column: 'amount', direction: 'asc' } }),
+        expect(server.settings?.dealKanbanSort).toEqual({ column: 'amount', direction: 'asc' }),
       )
       await waitFor(() =>
         expect(router?.state.location.search).toEqual({
@@ -927,14 +1094,18 @@ describe('панель канбана как в Pipedrive (тикет crm-filter
       cleanup()
 
       // Перезагрузка с тем же адресом — тот же выбор.
-      await renderKanban({ api, path: `/p/alpi/deals?pipeline=${PIPELINE_ID}&sort=amount:asc` })
+      await renderKanban({
+        api,
+        viewSettings: server,
+        path: `/p/alpi/deals?pipeline=${PIPELINE_ID}&sort=amount:asc`,
+      })
       await cardIn('Новий лід', 'Нова')
       expect(titlesIn('Новий лід')).toEqual(['Нова', 'Стара', 'Середня'])
       cleanup()
 
       // Новый браузерный контекст того же пользователя: памяти браузера нет — выбор с сервера.
       window.localStorage.clear()
-      await renderKanban({ api })
+      await renderKanban({ api, viewSettings: server })
       await cardIn('Новий лід', 'Нова')
       expect(titlesIn('Новий лід')).toEqual(['Нова', 'Стара', 'Середня'])
       expect(screen.getByRole('button', { name: 'Сортувати за: Сума' })).toBeTruthy()
@@ -943,12 +1114,12 @@ describe('панель канбана как в Pipedrive (тикет crm-filter
 
     it('настройка пользователя главнее памяти браузера', async () => {
       const api = fakeDealsApi(dated())
-      api.settings = { dealKanbanSort: { column: 'title', direction: 'asc' } }
+      const server = fakeViewSettingsApi({ dealKanbanSort: { column: 'title', direction: 'asc' } })
       window.localStorage.setItem(
         `alpi.kanban.view.${FAKE_ME.id}.${PROJECT_ALPI.id}`,
         JSON.stringify({ sort: 'amount:desc' }),
       )
-      await renderKanban({ api })
+      await renderKanban({ api, viewSettings: server })
       await cardIn('Новий лід', 'Нова')
       expect(titlesIn('Новий лід')).toEqual(['Нова', 'Середня', 'Стара'])
       expect(screen.getByRole('button', { name: 'Сортувати за: Назва' })).toBeTruthy()

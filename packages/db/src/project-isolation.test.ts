@@ -75,6 +75,7 @@ const migrationNames = [
   '0051_note_pinned',
   '0053_record_owner',
   '0054_deal_lost_field_codes',
+  '0056_view_setting_kanban_view',
 ]
 
 /**
@@ -431,7 +432,7 @@ describe('схема и изоляция проектов', () => {
           removed.push((await note({ author_api_key_id: apiKeyId })).id)
         }
 
-        // Откат до 0021: сначала 0054–0024 (коды полей проигрыша, владелец записи, закреплённые заметки, метки сделок, «Усі» в «Обране», поля проигрыша, личные настройки, столбцы фильтров,
+        // Откат до 0021: сначала 0056–0024 (воронка и выбор канбана, коды полей проигрыша, владелец записи, закреплённые заметки, метки сделок, «Усі» в «Обране», поля проигрыша, личные настройки, столбцы фильтров,
         // настройки вида, стартовые фильтры, история этапов, встроенные фильтры, индекс задач сделки,
         // «Час оновлення», модель фильтров,
         // уведомления, стартовые типы и задачи, курсы НБУ,
@@ -440,6 +441,7 @@ describe('схема и изоляция проектов', () => {
         const down = await createMigrator(scratch).migrateTo('0021_webhook_events')
         expect(down.error).toBeUndefined()
         expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
+          ['0056_view_setting_kanban_view', 'Down', 'Success'],
           ['0054_deal_lost_field_codes', 'Down', 'Success'],
           ['0053_record_owner', 'Down', 'Success'],
           ['0051_note_pinned', 'Down', 'Success'],
@@ -518,6 +520,7 @@ describe('схема и изоляция проектов', () => {
           ['0051_note_pinned', 'Success'],
           ['0053_record_owner', 'Success'],
           ['0054_deal_lost_field_codes', 'Success'],
+          ['0056_view_setting_kanban_view', 'Success'],
         ])
       } finally {
         await scratch.destroy()
@@ -2521,6 +2524,73 @@ describe('схема и изоляция проектов', () => {
           trx.deleteFrom('view_setting').where('user_id', '=', 'user-1').execute(),
         ),
       ).rejects.toThrow(/permission denied/)
+    })
+
+    // Воронка и выбор канбана (тикет crm-pipedrive-look/13, 0056_view_setting_kanban_view).
+    describe('воронка и выбор канбана', () => {
+      const pipelineIn = async (projectId: string, code: string) =>
+        (
+          await owner
+            .insertInto('pipeline')
+            .values({ project_id: projectId, code, name: 'Вид канбана', position: 95 })
+            .returning('id')
+            .executeTakeFirstOrThrow()
+        ).id
+
+      const updateInB = (values: {
+        deal_kanban_pipeline_id?: string | null
+        deal_kanban_selection?: string | null
+      }) =>
+        withProject(app, projectB, (trx) =>
+          trx
+            .updateTable('view_setting')
+            .set(values)
+            .where('user_id', '=', 'user-2')
+            .returning(['deal_kanban_pipeline_id', 'deal_kanban_selection'])
+            .executeTakeFirstOrThrow(),
+        )
+
+      it('роль приложения пишет воронку своего проекта и выбор; воронка чужого проекта — отказ ключа', async () => {
+        const ownPipeline = await pipelineIn(projectB, 'view-own')
+        const foreignPipeline = await pipelineIn(projectA, 'view-foreign')
+        expect(
+          await updateInB({
+            deal_kanban_pipeline_id: ownPipeline,
+            deal_kanban_selection: JSON.stringify({ owner: 'me', closed: '1' }),
+          }),
+        ).toEqual({
+          deal_kanban_pipeline_id: ownPipeline,
+          deal_kanban_selection: { owner: 'me', closed: '1' },
+        })
+        await expect(updateInB({ deal_kanban_pipeline_id: foreignPipeline })).rejects.toThrow(
+          /view_setting_kanban_pipeline_fkey/,
+        )
+      })
+
+      it('выбор — только объект; удалённая воронка обнуляет только воронку, строка остаётся', async () => {
+        for (const value of ['"owner=me"', '[]', '1']) {
+          await expect(updateInB({ deal_kanban_selection: value })).rejects.toThrow(
+            /view_setting_kanban_selection_object/,
+          )
+        }
+        const doomed = await pipelineIn(projectB, 'view-doomed')
+        await updateInB({
+          deal_kanban_pipeline_id: doomed,
+          deal_kanban_selection: JSON.stringify({ filter_id: 'x' }),
+        })
+        await owner.deleteFrom('pipeline').where('id', '=', doomed).execute()
+        const row = await owner
+          .selectFrom('view_setting')
+          .select(['deal_kanban_pipeline_id', 'deal_kanban_selection', 'deal_kanban_sort_column'])
+          .where('project_id', '=', projectB)
+          .where('user_id', '=', 'user-2')
+          .executeTakeFirstOrThrow()
+        expect(row).toEqual({
+          deal_kanban_pipeline_id: null,
+          deal_kanban_selection: { filter_id: 'x' },
+          deal_kanban_sort_column: 'title',
+        })
+      })
     })
   })
 

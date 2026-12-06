@@ -1,7 +1,8 @@
 # Воронка и фильтр канбана запоминаются за пользователем на сервере
 
 Type: task
-Status: open 2026-12-04T19:57Z
+Status: claimed 2026-12-06T17:26Z
+Branch: crm-pipedrive-look/13
 Blocked by: 11
 Source: решение владельца 2026-12-04 по вопросу 7 spec.md — вариант А: решение 2026-12-04 «всё как в Pipedrive» заменяет в этой части решение 2026-12-03 (`.scratch/crm-filters/spec.md:171`: выбор канбана и списка — «в адресе страницы … и в `localStorage` браузера …, не на сервере»); воронка и выбор меню канбана хранятся на сервере за пользователем; решение владельца 2026-12-04 (пункт 1); .scratch/crm-pipedrive-look/spec.md («Модель данных» — настройки вида); docs/research/pipedrive-parity.md (строки 3.10, 18.7); после `crm-filters/24` (таблица настроек вида и `apps/api/src/view-settings/**`) и `crm-filters/19` (выбор канбана в адресе и `localStorage`)
 
