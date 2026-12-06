@@ -111,7 +111,8 @@ function LabelNames({ value }: { value: unknown }) {
 
 ## 7. Как проверено
 
-- `pnpm vitest run apps/api/src/cli/seed.test.ts` — exit 0
+- `pnpm vitest run apps/api/src/cli/seed.test.ts` — 24 из 25 зелёные. Упал тест меток: готовые дубли приёма — тоже сделки плана, но с ключом не `deal-…`. Проверку исправили на «только сделки seed». После этого прогон `-t "ALPI: 3 воронки|метки сделок (тикет|метки, удалённые руками"` — exit 0. Код seed между прогонами не менялся.
+- Мутанты (каждый дал красный тест): без условия «новая сделка или новая метка», без `createdLabels`, без `not exists` в `resetLabels`, без ожидания справочника в `LabelNames`, `addLabels` на генераторе задач до `addTasks`.
 - `pnpm vitest run apps/api/src/seed/labels-plan.test.ts` — exit 0
 - `pnpm vitest run apps/web/src/routes/deals/$dealId/deal-changes.test.tsx apps/web/src/routes/deals/$dealId/deal-card-page.test.tsx apps/web/src/i18n/i18n.test.ts` — exit 0
 - `gate fast` (lint, typecheck) — exit 0
