@@ -190,3 +190,17 @@ function labelChanges(before: Snapshot<DealView>, after: Snapshot<DealView>): Fi
 3. Что не даёт двум одновременным `PUT` разных меток на сделке с 19 метками дать 21?
    - Ответ: `writableDeal` держит строку сделки FOR UPDATE до конца транзакции, и метки читаются после блокировки. Второй запрос ждёт и видит уже 20.
    - Строки: `apps/api/src/deals/labels.ts:119-125`
+
+## 10. Что нашёл review и что осталось
+
+> VERIFIED
+> Noted: apps/api/src/merge/deal-registry.ts:430 [low] debt — у связи метки со сделкой нет своего id: метку, перенесённую слиянием, затем снятую и поставленную снова, откат слияния снимет как перенесённую (записано в «Результат» тикета).
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 68049
+> could not verify: 8 мутантов исполнителя не повторены поимённо — сделан свой равноценный (writableDeal store.ts:380 → красный тест «охват изменения "свои" — 403»); пункт 8 (pnpm verify) — по зелёному CI PR #236 на 8e6a78c (ci-ok); полные pnpm test и e2e локально не запускались по правилу проекта.
+
+Code: `apps/api/src/merge/deal-registry.ts:430-430` · key lines: 430
+
+```ts
+    // shortcut: строка метки без своего id — метку, которую сняли и снова поставили после
+```
