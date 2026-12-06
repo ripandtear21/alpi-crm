@@ -25,7 +25,12 @@ Source: решение владельца 2026-12-04 (пункт 2 — «лев�
 - [ ] Проверка axe без нарушений (как в существующих тестах экранов).
   - evidence: test-run pass · `pnpm vitest run src/routes/deals/$dealId/deal-card-page.test.tsx -t "тикет crm-pipedrive-look/31"` (axe) exit 0 · mac - · a6e203ea0ac30eccd693e0b6a411585f3de86e2f
 - [ ] Скриншоты светлой и тёмной темы приложены к отчёту (1440 px).
-  - evidence: screenshot pass · Playwright page.screenshot на собранном клиенте, светлая и тёмная тема, 1440 px; пути — в отчёте исполнителя · mac dev · a6e203ea0ac30eccd693e0b6a411585f3de86e2f · scrub: 2026-12-06
+  - evidence: screenshot pass · `../evidence/31-contact-block-1440-light.png` — Playwright page.screenshot 1440x900 на стенде e2e/support/stack-process.ts (pnpm seed, сборка клиента ветки), блок «Контакт» сделки, «Тільки заповнені» включён; в шапке меню профиля · mac dev · 5e835b91f985452417151b53a7ce2970d855cd6b · scrub: 2026-12-06
+  - evidence: screenshot pass · `../evidence/31-contact-block-1440-dark.png` — то же, тёмная тема · mac dev · 5e835b91f985452417151b53a7ce2970d855cd6b · scrub: 2026-12-06
+  - evidence: screenshot pass · `../evidence/31-contact-all-fields-1440-light.png` — «Тільки заповнені» выключен: все поля контакта, группа своих полей «Зв'язок» 0/1 · mac dev · 5e835b91f985452417151b53a7ce2970d855cd6b · scrub: 2026-12-06
+  - evidence: screenshot pass · `../evidence/31-contact-all-fields-1440-dark.png` — то же, тёмная тема · mac dev · 5e835b91f985452417151b53a7ce2970d855cd6b · scrub: 2026-12-06
+  - evidence: screenshot pass · `../evidence/31-contact-menu-1440-light.png` — открыто меню «⋯» блока с пунктом «Змінити основний контакт» · mac dev · 5e835b91f985452417151b53a7ce2970d855cd6b · scrub: 2026-12-06
+  - evidence: screenshot pass · `../evidence/31-contact-menu-1440-dark.png` — то же, тёмная тема · mac dev · 5e835b91f985452417151b53a7ce2970d855cd6b · scrub: 2026-12-06
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
   - evidence: test-run pass · `pnpm vitest run src/i18n/i18n.test.ts` exit 0 · mac - · a6e203ea0ac30eccd693e0b6a411585f3de86e2f
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
