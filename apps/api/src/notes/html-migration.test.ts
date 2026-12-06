@@ -11,7 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 // меняет. down возвращает предел 20 000, только если все заметки в него влезают, иначе падает с
 // понятной ошибкой; тексты остаются HTML.
 
-const BEFORE = '0053_record_owner'
+const BEFORE = '0054_deal_lost_field_codes'
 const MIGRATION = '0055_note_html'
 
 describe(`миграция ${MIGRATION}`, () => {
