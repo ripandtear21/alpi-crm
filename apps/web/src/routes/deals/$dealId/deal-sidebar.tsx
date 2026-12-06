@@ -7,8 +7,18 @@ import {
   fieldName,
 } from '@alpi/shared'
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
-import { type FormEvent, type ReactNode, useCallback, useId, useState } from 'react'
+import { Link } from '@tanstack/react-router'
+import {
+  type FormEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from 'react'
 import { useTranslation } from 'react-i18next'
+import type { ContactRecord } from '../../../components/contact-form/contacts-api.ts'
 import {
   CustomFieldGroups,
   FilledOnlyToggle,
@@ -32,8 +42,13 @@ import {
 } from '../../../components/custom-fields/field-values.ts'
 import { useSaveErrorText } from '../../../components/custom-fields/save-error.ts'
 import { DealProducts } from '../../../components/deal-products/deal-products.tsx'
+import { useContactsApi } from '../../../components/organization-form/contacts-api-context.tsx'
 import { Participants } from '../../../components/participants/participants.tsx'
-import { projectQueryKey } from '../../../components/project-switcher/current-project.tsx'
+import {
+  projectQueryKey,
+  useProjectCode,
+} from '../../../components/project-switcher/current-project.tsx'
+import { RecordFields } from '../../../components/record-fields/record-fields.tsx'
 import { useFormat } from '../../../format/format-provider.tsx'
 import { ContactsIcon, OrganizationsIcon } from '../../../layout/nav-icons.tsx'
 import { Badge } from '../../../ui/badge.tsx'
@@ -41,6 +56,7 @@ import { Button } from '../../../ui/button.tsx'
 import { Combobox, type ComboboxOption } from '../../../ui/combobox.tsx'
 import { cx } from '../../../ui/cx.ts'
 import { Input, Select } from '../../../ui/field.tsx'
+import { Menu } from '../../../ui/menu.tsx'
 import {
   type ContactCard,
   DEAL_CURRENCIES,
@@ -57,7 +73,8 @@ import { Registrations } from './registrations/registrations.tsx'
 // важные поля сделки, основного контакта и организации с правкой на месте, тикет
 // crm-pipedrive-look/29), «Підсумок», «Деталі» (основные поля и группы пользовательских полей, тикеты
 // crm-fields/06 и crm-pipedrive-look/28), «Об'єднані угоди» (слияния за 30 дней с откатом, тикет
-// crm-intake/02; без слияний блока нет), «Контакт», «Організація», «Учасники», «Товари», заглушка
+// crm-intake/02; без слияний блока нет), «Контакт» (все поля основного контакта с правкой на
+// месте, тикет crm-pipedrive-look/31), «Організація», «Учасники», «Товари», заглушка
 // «Платежі» до своего эпика и «Реєстрації» (тикет crm-intake/09, registrations/registrations.tsx).
 // В шапке «Деталі» — переключатель «Тільки заповнені» (по умолчанию включён): пустые поля и
 // группы без заполненных полей скрыты; поиск главнее — найденное пустое поле видно.
@@ -135,9 +152,7 @@ export function DealSidebar({ card }: { card: DealCardModel }) {
         canUndo={card.rights.edit}
         onUndone={card.refresh}
       />
-      <Block title={t('contact.title')}>
-        <PrimaryContact card={card} contact={card.contact} hidden={card.contactHidden} />
-      </Block>
+      <ContactBlock card={card} />
       <Block title={t('organization.title')}>
         {organizationId === null ? (
           <p className="deal-card__stub">{t('organization.none')}</p>
@@ -184,7 +199,7 @@ function Block({
   title: string
   count?: number
   id?: string
-  /** Переключатель справа на строке заголовка — вне <summary>, чтобы не сворачивать блок. */
+  /** Переключатель или меню справа на строке заголовка — вне <summary>, чтобы не сворачивать блок. */
   toggle?: ReactNode
   children: ReactNode
 }) {
@@ -822,78 +837,162 @@ function ValueForm({ editor, onClose }: { editor: ValueEditor; onClose: () => vo
   )
 }
 
+/**
+ * Блок «Контакт» (тикет crm-pipedrive-look/31, pipedrive-screens.md §3.3, пункт 5): аватар с
+ * инициалами и имя-ссылка на карточку контакта, под ними — все поля контакта с правкой на месте
+ * (components/record-fields/ в режиме сделки). «Змінити основний контакт» — в меню «⋯» шапки.
+ */
+function ContactBlock({ card }: { card: DealCardModel }) {
+  const { t } = useTranslation('deal-card')
+  const [changing, setChanging] = useState(false)
+  const { contact } = card
+  const canChange = card.rights.edit && contact !== null && !card.contactHidden
+  return (
+    <Block
+      title={t('contact.title')}
+      toggle={
+        canChange ? (
+          <Menu
+            label={t('contact.actions')}
+            icon="⋯"
+            variant="quiet"
+            size="sm"
+            align="end"
+            items={[
+              { id: 'change', label: t('contact.change'), onSelect: () => setChanging(true) },
+            ]}
+          />
+        ) : undefined
+      }
+    >
+      <PrimaryContact
+        card={card}
+        contact={contact}
+        hidden={card.contactHidden}
+        changing={canChange && changing}
+        onChangingEnd={() => setChanging(false)}
+      />
+    </Block>
+  )
+}
+
+/**
+ * Основной контакт для полей контакта. Клиент сделки читает контакт тем же запросом и ключом кэша,
+ * что и карточка контакта (ответ — ContactView целиком), а тип ContactCard называет только поля,
+ * которые читала сделка. Недостающие в типе поля берутся из ответа; без них — пустые.
+ */
+function asContactRecord(contact: ContactCard): ContactRecord {
+  return { language: null, createdBy: null, createdAt: '', updatedAt: '', ...contact }
+}
+
+/** Инициалы аватара: первые буквы имени и фамилии. */
+function contactInitials(contact: ContactCard): string {
+  return [contact.firstName, contact.lastName ?? '']
+    .map((part) => part.trim()[0]?.toUpperCase() ?? '')
+    .join('')
+}
+
 function PrimaryContact({
   card,
   contact,
   hidden,
+  changing,
+  onChangingEnd,
 }: {
   card: DealCardModel
   contact: ContactCard | null
   hidden: boolean
+  /** Открыт поиск нового основного контакта (пункт меню блока). */
+  changing: boolean
+  onChangingEnd: () => void
 }) {
   const { t } = useTranslation('deal-card')
-  const [changing, setChanging] = useState(false)
+  const code = useProjectCode()
+  const contactsApi = useContactsApi()
+  const queryClient = useQueryClient()
   const [query, setQuery] = useState('')
   const [error, setError] = useState<unknown>(null)
   const search = useContactSearch(card)
   const [options, setOptions] = useState<ComboboxOption[]>([])
+  const changeRef = useRef<HTMLDivElement>(null)
+
+  // Пункт меню возвращает фокус на кнопку «⋯» — переводим его в поиск контакта.
+  useEffect(() => {
+    if (changing) changeRef.current?.querySelector('input')?.focus()
+  }, [changing])
 
   if (hidden) return <p className="deal-card__stub">{t('contact.hidden')}</p>
   if (!contact) return <p className="deal-card__stub">{t('loading')}</p>
 
+  const { projectId } = card
+  const name = contactName(contact)
   return (
     <div className="deal-card__contact">
-      <p className="deal-card__contact-name">
-        {contactName(contact)}
+      {/* Имя — заголовок второго уровня: шапки блоков колонки не заголовки, а группы своих полей
+          ниже — h3 (custom-field-groups.tsx; правило axe heading-order). */}
+      <h2 className="deal-card__contact-name">
+        <span className="deal-card__avatar" aria-hidden="true">
+          {contactInitials(contact)}
+        </span>
+        <Link to="/p/$code/contacts/$contactId" params={{ code, contactId: contact.id }}>
+          {name}
+        </Link>
         {contact.possibleDuplicate && <Badge tone="ask">{t('contact.duplicate')}</Badge>}
-      </p>
-      <dl className="deal-card__rows">
-        {contact.phones.map((phone) => (
-          <Row key={phone} label={t('contact.phone')}>
-            <a href={`tel:${phone}`}>{phone}</a>
-          </Row>
-        ))}
-        {contact.emails.map((email) => (
-          <Row key={email} label={t('contact.email')}>
-            <a href={`mailto:${email}`}>{email}</a>
-          </Row>
-        ))}
-      </dl>
-      {card.rights.edit &&
-        (changing ? (
-          <div className="deal-card__contact-change">
-            <Combobox
-              label={t('contact.search')}
-              value={query}
-              onValueChange={(value) => {
-                setQuery(value)
-                if (value.trim() === '') setOptions([])
-                else
-                  search(value.trim()).then(
-                    (found) => setOptions(found.filter((option) => option.id !== contact.id)),
-                    () => setOptions([]),
-                  )
-              }}
-              options={options}
-              emptyText={t('participants.notFound')}
-              onSelect={async (option) => {
-                const failure = await card.act(() =>
-                  card.api.update(card.projectId, card.deal.id, { primaryContactId: option.id }),
+      </h2>
+      {changing && (
+        <div className="deal-card__contact-change" ref={changeRef}>
+          <Combobox
+            label={t('contact.search')}
+            value={query}
+            onValueChange={(value) => {
+              setQuery(value)
+              if (value.trim() === '') setOptions([])
+              else
+                search(value.trim()).then(
+                  (found) => setOptions(found.filter((option) => option.id !== contact.id)),
+                  () => setOptions([]),
                 )
-                setError(failure)
-                if (!failure) setChanging(false)
-              }}
-            />
-            <Button size="sm" variant="quiet" onClick={() => setChanging(false)}>
-              {t('cancel')}
-            </Button>
-          </div>
-        ) : (
-          <Button size="sm" variant="quiet" onClick={() => setChanging(true)}>
-            {t('contact.change')}
+            }}
+            options={options}
+            emptyText={t('participants.notFound')}
+            onSelect={async (option) => {
+              const failure = await card.act(() =>
+                card.api.update(projectId, card.deal.id, { primaryContactId: option.id }),
+              )
+              setError(failure)
+              if (!failure) {
+                setQuery('')
+                setOptions([])
+                onChangingEnd()
+              }
+            }}
+          />
+          <Button
+            size="sm"
+            variant="quiet"
+            onClick={() => {
+              setError(null)
+              onChangingEnd()
+            }}
+          >
+            {t('cancel')}
           </Button>
-        ))}
+        </div>
+      )}
       <ActionError error={error} />
+      <RecordFields
+        api={contactsApi}
+        projectId={projectId}
+        contact={asContactRecord(contact)}
+        user={{ userId: card.user.id, name: card.user.name, disabled: false }}
+        permissions={card.permissions}
+        mode="deal"
+        onSaved={(saved) =>
+          // Ключ — как у запроса основного контакта в deal-card-page.tsx: «Заповніть» и «Підсумок»
+          // видят правку сразу.
+          queryClient.setQueryData(projectQueryKey(projectId, 'contact', contact.id), saved)
+        }
+      />
     </div>
   )
 }

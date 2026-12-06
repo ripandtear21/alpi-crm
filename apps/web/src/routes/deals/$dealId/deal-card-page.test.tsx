@@ -5,6 +5,10 @@ import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import {
+  type FakeContactsApi,
+  fakeContactsApi,
+} from '../../../components/contact-form/fake-contacts-api.ts'
 import { FILLED_ONLY_KEY } from '../../../components/custom-fields/custom-field-groups.tsx'
 import {
   CustomFieldsApiError,
@@ -17,6 +21,7 @@ import {
   fieldGroup,
 } from '../../../components/custom-fields/fake-custom-fields-api.ts'
 import { axeViolations } from '../../../components/filter-menu/axe.ts'
+import { ContactsApiProvider } from '../../../components/organization-form/contacts-api-context.tsx'
 import { fakeProjectsApi } from '../../../components/project-switcher/fake-projects-api.ts'
 import {
   type FakeTasksApi,
@@ -42,6 +47,7 @@ import {
   type FakeDealCardApi,
   fakeDealCardApi,
   OTHER_USER_ID,
+  PARTICIPANT_ID,
   PIPELINE_ID,
   STAGES,
   sampleDeal,
@@ -107,6 +113,24 @@ function timelineItems(): TimelineItem[] {
   ]
 }
 
+/**
+ * Клиент контактов над записями подставного API карточки: правка поля в блоке «Контакт» меняет
+ * тот же контакт, что читает сделка, — как на сервере, где у обоих клиентов один ContactView.
+ */
+function contactsOver(api: FakeDealCardApi): FakeContactsApi {
+  const contacts = fakeContactsApi({ contacts: [] })
+  contacts.contacts = api.contacts.map((contact) =>
+    Object.assign(contact, {
+      language: null,
+      createdBy: null,
+      createdAt: '2026-11-01T10:00:00.000Z',
+      updatedAt: '2026-11-01T10:00:00.000Z',
+    }),
+  )
+  contacts.organizations = api.organizations
+  return contacts
+}
+
 async function renderCard({
   api = fakeDealCardApi(),
   timeline = fakeTimelineApi(timelineItems()),
@@ -119,6 +143,7 @@ async function renderCard({
   language = 'uk',
   tasks = fakeTasksApi(),
   preferences,
+  contacts = contactsOver(api),
 }: {
   api?: FakeDealCardApi
   timeline?: FakeTimelineApi
@@ -137,6 +162,8 @@ async function renderCard({
   tasks?: FakeTasksApi
   /** Личные настройки формата (тикет crm-pipedrive-look/05); по умолчанию — dmy и 24h. */
   preferences?: PreferencesApi
+  /** Клиент контактов блока «Контакт» (тикет crm-pipedrive-look/31); по умолчанию — над `api`. */
+  contacts?: FakeContactsApi
 } = {}) {
   const queryClient = new QueryClient()
   const router = createAppRouter({
@@ -153,19 +180,21 @@ async function renderCard({
     <I18nextProvider i18n={createI18n(language)}>
       <QueryClientProvider client={queryClient}>
         <CustomFieldsApiProvider api={fields}>
-          <DealMergesApiProvider api={merges}>
-            <RegistrationsApiProvider api={registrations}>
-              <TasksApiProvider api={tasks}>
-                <RouterProvider router={router} />
-              </TasksApiProvider>
-            </RegistrationsApiProvider>
-          </DealMergesApiProvider>
+          <ContactsApiProvider api={contacts}>
+            <DealMergesApiProvider api={merges}>
+              <RegistrationsApiProvider api={registrations}>
+                <TasksApiProvider api={tasks}>
+                  <RouterProvider router={router} />
+                </TasksApiProvider>
+              </RegistrationsApiProvider>
+            </DealMergesApiProvider>
+          </ContactsApiProvider>
         </CustomFieldsApiProvider>
       </QueryClientProvider>
     </I18nextProvider>,
   )
   await screen.findByRole('heading', { level: 1 })
-  return { api, timeline, router, merges, registrations }
+  return { api, timeline, router, merges, registrations, contacts }
 }
 
 const historyList = () => screen.findByRole('list', { name: 'Історія' })
@@ -316,7 +345,8 @@ describe('карточка сделки: контакт и участники', 
       custom: {},
     })
     await renderCard({ api })
-    const phone = await screen.findByRole('link', { name: '+380501234567' })
+    // Телефон — в поле контакта (тикет crm-pipedrive-look/31): ссылка tel: с номером по группам.
+    const phone = await screen.findByRole('link', { name: '+380 50 123 4567' })
     expect(phone.getAttribute('href')).toBe('tel:+380501234567')
     expect(screen.getByText('можливий дубль')).toBeTruthy()
     await screen.findByText('Петро Мельник')
@@ -1035,6 +1065,206 @@ describe('карточка сделки: «Заповніть» — важные
         ])
         expect(font.fontFamily).toContain('Fixel Text')
       }
+    } finally {
+      style.remove()
+    }
+  })
+})
+
+describe('карточка сделки: блок «Контакт» — все поля контакта (тикет crm-pipedrive-look/31)', () => {
+  const PROFILE = fieldGroup({ nameUk: 'Профіль', nameRu: 'Профиль', entity: 'contact' })
+  const HOBBY = fieldDef({
+    groupId: PROFILE.id,
+    entity: 'contact',
+    code: 'hobby',
+    nameUk: 'Хобі',
+    nameRu: 'Хобби',
+  })
+  const CITY = fieldDef({
+    groupId: PROFILE.id,
+    entity: 'contact',
+    code: 'city',
+    nameUk: 'Місто',
+    nameRu: 'Город',
+    position: 2,
+  })
+
+  /** Свои поля контакта; правка меняет `custom` контакта подставного API карточки. */
+  function contactFields(api: FakeDealCardApi): FakeCustomFieldsApi {
+    return fakeCustomFieldsApi({
+      groups: [PROFILE],
+      fields: [HOBBY, CITY],
+      record: (entity, id) =>
+        entity === 'contact' ? api.contacts.find((item) => item.id === id) : undefined,
+    })
+  }
+
+  function cardApi(): FakeDealCardApi {
+    const api = fakeDealCardApi()
+    const contact = api.contacts.find((item) => item.id === CONTACT_ID)
+    if (contact) contact.custom = { hobby: 'Футбол' }
+    return api
+  }
+
+  /** Блок «Контакт» колонки — не группа «Контакт» внутри «Заповніть». */
+  async function contactBlock(title = 'Контакт') {
+    const summary = await waitFor(() => {
+      const found = [...document.querySelectorAll('.deal-card__block-head')].find(
+        (head) => head.textContent === title,
+      )
+      if (!found) throw new Error(`нет блока «${title}»`)
+      return found
+    })
+    const block = summary.closest('details')
+    if (!(block instanceof HTMLElement)) throw new Error(`нет блока «${title}»`)
+    return block
+  }
+
+  it('аватар и имя-ссылка, стандартные поля и группа своих полей со счётчиком', async () => {
+    const api = cardApi()
+    await renderCard({ api, fields: contactFields(api) })
+    const block = await contactBlock()
+
+    const name = await within(block).findByRole('link', { name: 'Ірина Мельник' })
+    expect(name.getAttribute('href')).toBe(`/p/alpi/contacts/${CONTACT_ID}`)
+    expect(block.querySelector('.deal-card__avatar')?.textContent).toBe('ІМ')
+    expect(within(block).getByText('можливий дубль')).toBeTruthy()
+    // Стандартные поля без строк имени и фамилии: их показывает ссылка в шапке.
+    const labels = [...block.querySelectorAll('dt')].map((dt) => dt.textContent)
+    expect(labels.slice(0, 4)).toEqual(['Телефон', 'Email', 'Мова спілкування', 'Організація'])
+    expect(labels).not.toContain("Ім'я")
+    expect(within(block).getByRole('link', { name: '+380 50 123 4567' })).toBeTruthy()
+    expect(within(block).getByRole('link', { name: 'iryna@example.test' })).toBeTruthy()
+    expect(await within(block).findByRole('link', { name: 'Студія Мельник' })).toBeTruthy()
+    // Группа своих полей со счётчиком «заполнено/всего»; «Тільки заповнені» прячет пустое поле.
+    expect(await within(block).findByText('1/2')).toBeTruthy()
+    expect(within(block).getByText('Футбол')).toBeTruthy()
+    expect(within(block).queryByText('Місто')).toBeNull()
+    fireEvent.click(within(block).getByRole('button', { name: 'Тільки заповнені' }))
+    expect(within(block).getByText('Місто')).toBeTruthy()
+  })
+
+  it('своё поле контакта правится на месте и сохраняется в контакт', async () => {
+    const api = cardApi()
+    const fields = contactFields(api)
+    await renderCard({ api, fields })
+    const block = await contactBlock()
+    fireEvent.click(await within(block).findByRole('button', { name: 'Змінити «Хобі»' }))
+    const form = await within(block).findByRole('form', { name: 'Хобі' })
+    fireEvent.change(within(form).getByLabelText('Хобі'), { target: { value: 'Шахи' } })
+    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
+
+    await waitFor(() => expect(within(block).queryByRole('form', { name: 'Хобі' })).toBeNull())
+    expect(fields.saves).toEqual([{ entity: 'contact', id: CONTACT_ID, custom: { hobby: 'Шахи' } }])
+    expect(api.contacts.find((item) => item.id === CONTACT_ID)?.custom).toEqual({ hobby: 'Шахи' })
+    expect(within(block).getByRole('button', { name: 'Змінити «Хобі»' }).textContent).toBe('Шахи')
+  })
+
+  it('стандартное поле контакта правится на месте запросом изменения контакта', async () => {
+    const api = cardApi()
+    const { contacts } = await renderCard({ api, fields: contactFields(api) })
+    const block = await contactBlock()
+    fireEvent.click(
+      await within(block).findByRole('button', { name: 'Змінити «Мова спілкування»' }),
+    )
+    const form = await within(block).findByRole('form', { name: 'Мова спілкування' })
+    fireEvent.change(within(form).getByLabelText('Мова спілкування'), { target: { value: 'ru' } })
+    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
+
+    await waitFor(() =>
+      expect(within(block).queryByRole('form', { name: 'Мова спілкування' })).toBeNull(),
+    )
+    expect(contacts.calls).toEqual([`updateContact:${CONTACT_ID}`])
+    expect(contacts.contacts.find((item) => item.id === CONTACT_ID)?.language).toBe('ru')
+    expect(
+      within(block).getByRole('button', { name: 'Змінити «Мова спілкування»' }).textContent,
+    ).not.toContain('—')
+  })
+
+  it('«Змінити основний контакт» — в меню «⋯» блока: поиск и выбор меняют основной контакт сделки', async () => {
+    const api = cardApi()
+    await renderCard({ api, fields: contactFields(api) })
+    const block = await contactBlock()
+    await within(block).findByRole('link', { name: 'Ірина Мельник' })
+    expect(within(block).queryByRole('button', { name: 'Змінити основний контакт' })).toBeNull()
+
+    fireEvent.click(within(block).getByRole('button', { name: 'Дії з контактом' }))
+    fireEvent.click(
+      await within(block).findByRole('menuitem', { name: 'Змінити основний контакт' }),
+    )
+    const search = await within(block).findByRole('combobox', { name: 'Знайти контакт' })
+    await waitFor(() => expect(document.activeElement).toBe(search))
+    fireEvent.change(search, { target: { value: 'Петро' } })
+    fireEvent.mouseDown(await within(block).findByRole('option', { name: /Петро Мельник/ }))
+
+    await waitFor(() => expect(api.deals[0]?.primaryContactId).toBe(PARTICIPANT_ID))
+    expect(await within(block).findByRole('link', { name: 'Петро Мельник' })).toBeTruthy()
+    expect(within(block).queryByRole('combobox', { name: 'Знайти контакт' })).toBeNull()
+  })
+
+  it('без права менять сделку меню блока нет; без права менять контакты поля без карандашей', async () => {
+    const api = cardApi()
+    api.me.permissions.actions.deals = ['view']
+    api.me.permissions.actions.contacts = ['view']
+    await renderCard({ api, fields: contactFields(api) })
+    const block = await contactBlock()
+    expect(await within(block).findByText('Футбол')).toBeTruthy()
+    expect(within(block).queryByRole('button', { name: 'Дії з контактом' })).toBeNull()
+    expect(within(block).queryByRole('button', { name: /^Змінити «/ })).toBeNull()
+  })
+
+  it('контакт вне охвата не раскрывается: текст «поза вашим доступом», без полей и меню', async () => {
+    const api = cardApi()
+    api.contacts = api.contacts.filter((item) => item.id !== CONTACT_ID)
+    await renderCard({ api, fields: contactFields(api) })
+    const block = await contactBlock()
+    expect(await within(block).findByText('Контакт поза вашим доступом.')).toBeTruthy()
+    expect(within(block).queryByRole('link')).toBeNull()
+    expect(within(block).queryByText('Хобі')).toBeNull()
+    expect(within(block).queryByRole('button', { name: 'Дії з контактом' })).toBeNull()
+  })
+
+  it('axe: блок с полями, открытой правкой и поиском контакта — без нарушений; тексты ru', async () => {
+    const api = cardApi()
+    await renderCard({ api, fields: contactFields(api), language: 'ru' })
+    const block = await contactBlock()
+    await within(block).findByText('Хобби')
+    expect(within(block).getByRole('button', { name: 'Действия с контактом' })).toBeTruthy()
+    expect(await axeViolations(block)).toEqual([])
+
+    fireEvent.click(within(block).getByRole('button', { name: 'Действия с контактом' }))
+    fireEvent.click(
+      await within(block).findByRole('menuitem', { name: 'Сменить основной контакт' }),
+    )
+    await within(block).findByRole('combobox', { name: 'Найти контакт' })
+    fireEvent.click(within(block).getByRole('button', { name: 'Изменить «Хобби»' }))
+    await within(block).findByRole('form', { name: 'Хобби' })
+    expect(await axeViolations(block)).toEqual([])
+  })
+
+  // Имя — h2 (группы своих полей ниже — h3), а правило `.app-layout__main h2` каркаса делает h2
+  // крупным подзаголовком экрана. Стили — из файлов, каркас последним, как в проверке «Заповніть».
+  it('имя контакта — заголовок h2 шрифтом 14px, не крупный h2 каркаса', async () => {
+    const style = document.createElement('style')
+    style.textContent = [
+      '../../../styles/tokens.css',
+      '../../../styles/base.css',
+      './deal-card.css',
+      '../../../layout/app-layout.css',
+    ]
+      .map((path) => readFileSync(fileURLToPath(new URL(path, import.meta.url)), 'utf8'))
+      .join('\n')
+    document.head.append(style)
+    try {
+      const api = cardApi()
+      await renderCard({ api, fields: contactFields(api) })
+      const block = await contactBlock()
+      const heading = await within(block).findByRole('heading', { level: 2 })
+      expect(heading.textContent).toContain('Ірина Мельник')
+      expect(heading.closest('.app-layout__main')).not.toBeNull()
+      const font = getComputedStyle(heading)
+      expect([font.fontSize, font.fontWeight, font.lineHeight]).toEqual(['14px', '600', '21px'])
+      expect(font.fontFamily).toContain('Fixel Text')
     } finally {
       style.remove()
     }

@@ -292,12 +292,15 @@
   width: 150px;
 }
 
-.deal-card__contact-name {
+/* Имя основного контакта — h2 (тикет crm-pipedrive-look/31): селектор из двух классов
+   специфичнее `.app-layout__main h2` (layout/app-layout.css), `font` целиком сбрасывает крупный
+   шрифт подзаголовка экрана — как у заголовков групп «Заповніть». */
+.deal-card__contact > .deal-card__contact-name {
   display: flex;
   align-items: center;
   gap: var(--s-2);
-  font-size: 14px;
-  font-weight: 600;
+  font: 600 14px / 21px var(--ff-text);
+  letter-spacing: normal;
   margin: 0 0 var(--s-2);
 }
 
