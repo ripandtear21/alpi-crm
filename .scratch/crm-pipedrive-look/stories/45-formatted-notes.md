@@ -458,3 +458,11 @@ export function noteNodes(html: string, target: Document = document): Node[] {
 4. Почему повторный запуск миграции 0057 не экранирует `&amp;` второй раз?
    - Ответ: условие `where` берёт только строки с `<`, `>` или переносом (кроме `<br>`) или с `&`, который не начинает `&amp;`, `&lt;`, `&gt;`. Переведённая строка этому условию не отвечает.
    - Строки: `packages/db/migrations/0057_note_html.ts:32-43`
+
+## 15. Что нашёл review и что осталось
+
+> VERIFIED
+> Noted: html.test.ts:465 [low] — эталон сверки sanitizerDepth запускает sanitize-html с её белым списком, а не с нашим; для глубины это не важно (повторный разбор iframe зависит только от discard); stories/45-formatted-notes.md:254 [low] — число упавших тестов мутанта «без остановки в очистке» неточно; откат ключом покрывает 2 из 3 входов с CDATA и iframe (нет `<b>a</b><![CDATA[` + `<i>`×33 330 в key-undo.test.ts, он есть в formatted.test.ts)
+> Noted: остановка TooDeep безопасна — onOpenTag/onCloseTag вне try библиотеки, catch в html.ts:180 даёт 400, обрезанного сохранения нет; соседние и вложенные iframe — линейно, до 0,25 с на 100 000 символов
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 81460
