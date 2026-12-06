@@ -1,7 +1,8 @@
 # Карточка сделки: шапка в одну строку и полоса этапов на всю ширину
 
 Type: task
-Status: open
+Status: claimed 2026-12-06T23:09Z
+Branch: crm-pipedrive-look/53
 Blocked by: —
 Source: отчёт о проверке вёрстки `/Users/Bogdan/projects/alpi-crm-screens/layout-fixes-2026-12-06.md` (п. 6, 8; скриншоты `02-kanban-deal-panel`, `06-deal-card`, `06b-deal-card-with-note` в `/Users/Bogdan/projects/alpi-crm-screens/all/`); экран Pipedrive — `docs/research/pipedrive-screens.md` §3.2
 

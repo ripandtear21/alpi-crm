@@ -17,7 +17,7 @@ import { WonDealHint } from '../../../components/task-form/won-deal-hint.tsx'
 import { Badge } from '../../../ui/badge.tsx'
 import { Button } from '../../../ui/button.tsx'
 import { cx } from '../../../ui/cx.ts'
-import { Input, Select } from '../../../ui/field.tsx'
+import { Input } from '../../../ui/field.tsx'
 import { Menu, type MenuItem } from '../../../ui/menu.tsx'
 import { type DealCard, DealCardApiError } from './deal-card-api.ts'
 import type { DealCardModel } from './deal-card-page.tsx'
@@ -26,9 +26,10 @@ import { ActionError } from './deal-errors.tsx'
 import { MergeDealDialog } from './merge/merge-deal-dialog.tsx'
 import { dealMergesQueryKey } from './merge/undo-deal-merge.tsx'
 
-// Шапка карточки на всю ширину, три строки: 1) название (правится на месте), ответственный,
-// «Виграно» / «Програно» или статус с «Відкрити знову» и «Створити допродаж», «…» (архив,
-// удаление); 2) путь этапов — нажатие меняет этап; 3) «Воронка → Етап» — смена воронки.
+// Шапка карточки на всю ширину, три строки: 1) название (правится на месте, длинное — с
+// многоточием), ответственный (смена — из меню у имени), «Виграно» / «Програно» или статус с
+// «Відкрити знову» и «Створити допродаж», «…» (архив, удаление); 2) путь этапов на всю ширину —
+// нажатие меняет этап; 3) «Воронка → Етап» — смена воронки (тикет crm-pipedrive-look/53).
 // Отказ 422 смены этапа или выигрыша о незаполненных обязательных полях (тикет crm-fields/04)
 // открывает форму заполнения; «Зберегти» повторяет действие вместе со значениями. После
 // выигрыша — подсказка «Запланувати задачу через 3 місяці?» (тикет crm-tasks/08). У проигранной
@@ -264,7 +265,10 @@ function Title({ card, onError }: { card: DealCardModel; onError: (error: unknow
   if (draft === null) {
     return (
       <div className="deal-card__title-wrap">
-        <h1 className="deal-card__title">{deal.title}</h1>
+        {/* Длинное название обрезается многоточием, полное — во всплывающей подсказке. */}
+        <h1 className="deal-card__title" title={deal.title}>
+          {deal.title}
+        </h1>
         {card.rights.edit && (
           <Button
             size="sm"
@@ -347,8 +351,24 @@ function Owner({
   if (deal.ownerId !== null && !candidates.some((candidate) => candidate.id === deal.ownerId)) {
     candidates.push({ id: deal.ownerId, name })
   }
-  return (
-    <div className="deal-card__owner">
+  const transfer = (ownerId: string | null) => run(() => api.update(projectId, deal.id, { ownerId }))
+  // Нынешний ответственный в меню есть, но не выбирается: смена на него же ничего не меняет.
+  const items: MenuItem[] = [
+    ...candidates.map((candidate) => ({
+      id: candidate.id,
+      label: candidate.name,
+      disabled: candidate.id === deal.ownerId,
+      onSelect: () => void transfer(candidate.id),
+    })),
+    {
+      id: QUEUE,
+      label: t('owner.queue'),
+      disabled: deal.ownerId === null,
+      onSelect: () => void transfer(null),
+    },
+  ]
+  const face = (
+    <>
       <span className="deal-card__avatar" aria-hidden="true">
         {deal.ownerId === null ? '—' : initials(name)}
       </span>
@@ -356,23 +376,30 @@ function Owner({
         <span className="deal-card__owner-name">{name}</span>
         <span className="deal-card__owner-label">{t('owner.label')}</span>
       </span>
-      {rights.transfer && (
-        <Select
+    </>
+  )
+  return (
+    <div className="deal-card__owner">
+      {rights.transfer ? (
+        // Смена ответственного — меню у имени, как «Передать право собственности» Pipedrive
+        // (тикет crm-pipedrive-look/53); отдельного выбора рядом нет.
+        <Menu
+          label={t('owner.change', { name })}
+          icon={
+            <>
+              {face}
+              <span className="deal-card__owner-caret" aria-hidden="true">
+                ▾
+              </span>
+            </>
+          }
+          items={items}
+          variant="quiet"
           size="sm"
-          aria-label={t('owner.change')}
-          value={deal.ownerId ?? QUEUE}
-          onChange={(event) => {
-            const ownerId = event.target.value === QUEUE ? null : event.target.value
-            void run(() => api.update(projectId, deal.id, { ownerId }))
-          }}
-        >
-          {candidates.map((candidate) => (
-            <option key={candidate.id} value={candidate.id}>
-              {candidate.name}
-            </option>
-          ))}
-          <option value={QUEUE}>{t('owner.queue')}</option>
-        </Select>
+          align="end"
+        />
+      ) : (
+        face
       )}
       {rights.take && (
         <Button size="sm" busy={card.busy} onClick={() => run(() => api.take(projectId, deal.id))}>
