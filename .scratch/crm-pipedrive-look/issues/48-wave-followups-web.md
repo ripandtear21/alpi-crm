@@ -24,7 +24,7 @@ Source: разбиение тикета 47 (`47-wave-followups-lost-reason-and-l
 - тесты рядом
 - Расширение (решение оркестратора 2026-12-06 после раннего ревью):
   - п. 1: `apps/web/src/routes/deals/list/list-view.tsx` (предпросмотр редактора — `previewFilter`), `apps/web/src/routes/deals/list/list-selection.ts` (тип `closed` — `'1' | undefined`), `apps/web/src/routes/deals/list/lists.test.tsx`;
-  - п. 2: `apps/web/src/layout/app-layout-css.test.ts` (новый);
+  - п. 2: `apps/web/src/layout/app-layout-css.test.ts` (новый), `apps/web/src/routes/deals/kanban-css.test.ts` (ждал прежний селектор `.app-layout__main h2`; доработка после красного CI);
   - п. 3: `packages/shared/src/index.ts` (`ProjectSummary.timezone`), `apps/api/src/projects/projects.ts`, `apps/api/src/projects/projects.test.ts`, `apps/web/src/components/project-switcher/fake-projects-api.ts`; тесты, ждавшие моменты в поясе браузера: `apps/web/src/routes/deals/kanban-page.test.tsx`, `apps/web/src/routes/deals/$dealId/deal-card-page.test.tsx`, `apps/web/src/routes/settings/audit-page.test.tsx`, `apps/web/src/routes/settings/history/history-page.test.tsx`;
   - п. 4 (телефон и email считает API): `apps/api/src/tasks/list.ts`, `apps/api/src/tasks/openapi.ts`, `apps/api/src/tasks/list-contact.test.ts`, `apps/web/src/routes/tasks/fake-tasks-screen-api.ts`, `apps/web/src/routes/tasks/tasks-screen-api.ts`. Правило: телефон и email — одного человека, первого по порядку `contactIds`, которого роль видит и у которого есть телефон или email (владелец подтвердит).
 - Code story: `.scratch/crm-pipedrive-look/stories/48-wave-followups-web.md`

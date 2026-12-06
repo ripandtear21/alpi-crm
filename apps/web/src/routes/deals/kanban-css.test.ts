@@ -74,9 +74,9 @@ describe('колонки канбана', () => {
     }
   })
 
-  it('название этапа — шрифт интерфейса 600 и сильнее правил h2 каркаса и base.css', () => {
-    // Название этапа — <h2>: каркас задаёт h2 шрифт заголовка (20px Display 500), и правило
-    // канбана с меньшим весом проигрывает ему, как бы ни было написано.
+  it('название этапа — шрифт интерфейса 600; правило h2 каркаса его не задевает, правила h2 base.css слабее', () => {
+    // Название этапа — <h2 class="kanban-col__name">: каркас задаёт шрифт заголовка (20px Display
+    // 500) только h2 без класса, base.css — всем h2; правило канбана с меньшим весом проиграло бы.
     const own = rules(css).filter(
       (rule) =>
         /(?:^|\s)font:/.test(rule.body) &&
@@ -95,9 +95,11 @@ describe('колонки канбана', () => {
       .flatMap(rules)
       .filter((rule) => /(?:^|[\s;])(?:font|font-size|font-weight|letter-spacing):/.test(rule.body))
       .flatMap((rule) => rule.selectors)
-      .filter((selector) => /(?:^|[\s>+~])h2$/.test(selector))
-    expect(global).toContain('.app-layout__main h2')
-    for (const selector of global) {
+      .filter((selector) => /(?:^|[\s>+~])h2(?::not\(\[class\]\))?$/.test(selector))
+    // Правило каркаса — только для h2 без класса (тикет crm-pipedrive-look/48): у названия этапа
+    // класс `kanban-col__name`, правило его не задевает. Остальные правила h2 — по весу.
+    expect(global).toContain('.app-layout__main h2:not([class])')
+    for (const selector of global.filter((s) => !s.endsWith('h2:not([class])'))) {
       expect(
         heavier(ownWeight, specificity(selector)),
         `${name.selectors} против ${selector}`,

@@ -162,6 +162,7 @@ Code: `apps/api/src/tasks/list.ts:237-250` · key lines: 237, 242, 243, 244
 - `pnpm vitest run apps/api/src/projects/projects.test.ts apps/api/src/tasks/list-contact.test.ts apps/api/src/tasks/api-key.test.ts apps/api/src/members/members.test.ts` — exit 0.
 - Тесты экранов, которые форматируют моменты в каркасе (`audit-page`, `deal-card-page`, `history-page`, календарь, `lost-dialog` и другие): exit 0. Календарь и `lost-dialog` под нагрузкой машины падали по лимиту ожидания, отдельным прогоном прошли.
 - Мутанты (условие снято, файл восстановлен из копии): `closedParam`, `closed` в `listHref`, `closed` в предпросмотре, `timeZone` в `AppShell`, правило одного человека в `list.ts`, селектор h2, пояс в `useFormat`, `timezone` в списке проектов — каждый ломает свой тест.
+- `apps/web/src/routes/deals/kanban-css.test.ts` ждал прежний селектор `.app-layout__main h2` (красный CI PR #261). Теперь он требует `.app-layout__main h2:not([class])` и сверяет вес названия этапа только с правилами h2 из base.css. Мутант «селектор каркаса без `:not([class])`» ломает этот тест. Все CSS-тесты веба (`*-css.test.ts`) и `deal-card-page.test.tsx` — exit 0.
 - `gate fast` (lint, typecheck) — exit 0.
 
 ## Проверить себя
