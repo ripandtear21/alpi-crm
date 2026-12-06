@@ -76,6 +76,7 @@ const migrationNames = [
   '0053_record_owner',
   '0054_deal_lost_field_codes',
   '0056_view_setting_kanban_view',
+  '0057_note_html',
 ]
 
 /**
@@ -432,7 +433,7 @@ describe('схема и изоляция проектов', () => {
           removed.push((await note({ author_api_key_id: apiKeyId })).id)
         }
 
-        // Откат до 0021: сначала 0056–0024 (воронка и выбор канбана, коды полей проигрыша, владелец записи, закреплённые заметки, метки сделок, «Усі» в «Обране», поля проигрыша, личные настройки, столбцы фильтров,
+        // Откат до 0021: сначала 0057–0024 (заметки с форматированием, воронка и выбор канбана, коды полей проигрыша, владелец записи, закреплённые заметки, метки сделок, «Усі» в «Обране», поля проигрыша, личные настройки, столбцы фильтров,
         // настройки вида, стартовые фильтры, история этапов, встроенные фильтры, индекс задач сделки,
         // «Час оновлення», модель фильтров,
         // уведомления, стартовые типы и задачи, курсы НБУ,
@@ -441,6 +442,7 @@ describe('схема и изоляция проектов', () => {
         const down = await createMigrator(scratch).migrateTo('0021_webhook_events')
         expect(down.error).toBeUndefined()
         expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
+          ['0057_note_html', 'Down', 'Success'],
           ['0056_view_setting_kanban_view', 'Down', 'Success'],
           ['0054_deal_lost_field_codes', 'Down', 'Success'],
           ['0053_record_owner', 'Down', 'Success'],
@@ -521,6 +523,7 @@ describe('схема и изоляция проектов', () => {
           ['0053_record_owner', 'Success'],
           ['0054_deal_lost_field_codes', 'Success'],
           ['0056_view_setting_kanban_view', 'Success'],
+          ['0057_note_html', 'Success'],
         ])
       } finally {
         await scratch.destroy()

@@ -136,14 +136,16 @@ export function fakeTimelineApi(
     },
     async uploadFile(_projectId, _entity, _id, file) {
       api.uploads.push(file)
+      const id = fakeId()
       api.items.push({
         kind: 'file',
-        id: fakeId(),
+        id,
         occurredAt: nextTime(api.items),
         actorId: api.actor.id,
         actorName: api.actor.name,
         file: { name: file.name, contentType: file.type, size: file.size },
       })
+      return { id }
     },
     async downloadFile() {
       return new Blob(['file'])

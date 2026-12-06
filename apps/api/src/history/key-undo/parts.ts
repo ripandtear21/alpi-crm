@@ -4,6 +4,7 @@ import { sql, type Transaction } from 'kysely'
 import { recordChanges } from '../../change-log/record.ts'
 import { removeLine } from '../../deals/lines.ts'
 import type { DealContext } from '../../deals/store.ts'
+import { noteTextFromInput } from '../../notes/note-text.ts'
 import { ENTITY_COLUMN, ENTITY_TYPES, type EntityType } from '../../timeline/entity.ts'
 import { type AttachedType, trashAttached } from '../../trash/attached.ts'
 import {
@@ -174,15 +175,20 @@ export const NOTE_UNDO_BASE: UndoHandlerPart = {
         .executeTakeFirst()
       if (!note) throw new UndoRefusal('NOTE_NOT_FOUND')
       if (field === 'text') {
-        if (typeof value !== 'string') throw new UndoRefusal('INVALID_VALUE')
-        if (note.text === value) continue
+        // note.text — очищенный HTML (тикет crm-pipedrive-look/45). Прежний текст из истории
+        // проходит ту же цепочку, что запись заметки (noteTextFromInput: пределы длины и
+        // вложенности, одна очистка, картинки проекта): строки истории до миграции 0057 —
+        // простой текст, а строка могла попасть в базу и мимо API. Не годится — INVALID_VALUE.
+        const text = await noteTextFromInput(trx, ctx.projectId, value)
+        if (text === null) throw new UndoRefusal('INVALID_VALUE')
+        if (note.text === text) continue
         await trx
           .updateTable('note')
-          .set({ text: value, updated_at: new Date() })
+          .set({ text, updated_at: new Date() })
           .where('id', '=', id)
           .execute()
         await recordChanges(author, { type: 'note', id }, [
-          { field: 'text', before: note.text, after: value },
+          { field: 'text', before: note.text, after: text },
         ])
       } else if (field === 'deletedAt') {
         // Ключ заметку только кладёт в корзину (null → время); вернуть из корзины может лишь
