@@ -64,6 +64,7 @@ import {
   type IntakeSourcesApi,
 } from './routes/settings/intake-sources/intake-sources-api.ts'
 import { IntakeSourcesPage } from './routes/settings/intake-sources/intake-sources-page.tsx'
+import { LabelsPage } from './routes/settings/labels-page.tsx'
 import { LostReasonsPage } from './routes/settings/lost-reasons-page.tsx'
 import { createMembersApi, type MembersApi } from './routes/settings/members-api.ts'
 import { MembersPage } from './routes/settings/members-page.tsx'
@@ -601,6 +602,17 @@ const lostReasonsRoute = createRoute({
   },
 })
 
+// Налаштування → Мітки (тикет crm-pipedrive-look/25): клиент меток — из контекста
+// (components/deal-labels), права — тем же запросом, что у списка настроек.
+const labelsRoute = createRoute({
+  getParentRoute: () => projectRoute,
+  path: 'settings/labels',
+  component: function LabelsRoute() {
+    const { fields } = labelsRoute.useRouteContext()
+    return <LabelsPage access={fields.access} />
+  },
+})
+
 // Налаштування → Типи задач (тикет crm-tasks/02).
 const taskTypesRoute = createRoute({
   getParentRoute: () => projectRoute,
@@ -773,6 +785,7 @@ const routeTree = rootRoute.addChildren([
       teamsRoute,
       pipelinesRoute,
       lostReasonsRoute,
+      labelsRoute,
       taskTypesRoute,
       productsRoute,
       fieldsSettingsRoute,

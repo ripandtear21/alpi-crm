@@ -1,0 +1,420 @@
+import {
+  ACTIONS,
+  can,
+  DEAL_LABEL_COLORS,
+  type DealLabelColor,
+  type DealLabelSummary,
+  MAX_DEAL_LABEL_NAME_LENGTH,
+  type ProjectAccess,
+  type RolePermissions,
+} from '@alpi/shared'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { type FormEvent, useId, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import { useDealLabelErrorText } from '../../components/deal-labels/deal-label-errors.ts'
+import {
+  DealLabelsApiError,
+  dealLabelsQueryKey,
+  useDealLabels,
+  useDealLabelsApi,
+} from '../../components/deal-labels/deal-labels-api.tsx'
+import { LabelChip } from '../../components/deal-labels/label-chip.tsx'
+import {
+  projectQueryKey,
+  useCurrentProject,
+} from '../../components/project-switcher/current-project.tsx'
+import { NoAccess } from '../../layout/no-access.tsx'
+import { Button } from '../../ui/button.tsx'
+import { Dialog } from '../../ui/dialog.tsx'
+import { Skeleton } from '../../ui/feedback.tsx'
+import { Field, Input, Select } from '../../ui/field.tsx'
+import { moved, type Notice, NoticeLine, OrderButtons } from './directory-controls.tsx'
+
+// Налаштування → Мітки (тикет crm-pipedrive-look/25): справочник меток сделок проекта на
+// клиенте тикета 01 (`/v1/deal-labels`). Список по порядку — цветная точка и название;
+// порядок — перетаскиванием строки или кнопками «Вище / Нижче» с клавиатуры; добавление,
+// переименование и смена цвета. Удаление настоящее, не в архив: метка снимается со всех сделок,
+// поэтому — с подтверждением, а после — сколько сделок её потеряли.
+// Экран и пункт меню — по праву «воронки» (`pipelines`), как запросы изменения справочника;
+// без него — «немає доступу». Кнопки — по действиям: создать, изменить, удалить. Каждое
+// действие проверяет и сервер.
+
+/** Экран открывается по праву «воронки» — любому действию, которое меняет справочник. */
+export function labelsSettingsAllowed(permissions: RolePermissions): boolean {
+  return ACTIONS.some((action) => action !== 'view' && can(permissions, 'pipelines', action))
+}
+
+export function LabelsPage({ access }: { access: (projectId: string) => Promise<ProjectAccess> }) {
+  const { t } = useTranslation('settings')
+  const { current } = useCurrentProject()
+  if (!current) {
+    return (
+      <section>
+        <h1>{t('labels.title')}</h1>
+        <p>{t('labels.noProject')}</p>
+      </section>
+    )
+  }
+  return <LabelsScreen key={current.id} access={access} projectId={current.id} />
+}
+
+function LabelsScreen({
+  access,
+  projectId,
+}: {
+  access: (projectId: string) => Promise<ProjectAccess>
+  projectId: string
+}) {
+  const { t } = useTranslation('settings')
+  const rights = useQuery({
+    queryKey: projectQueryKey(projectId, 'access'),
+    queryFn: () => access(projectId),
+    retry: false,
+  })
+  if (rights.isPending) {
+    return (
+      <section>
+        <h1>{t('labels.title')}</h1>
+        <Skeleton />
+      </section>
+    )
+  }
+  const permissions = rights.data?.permissions
+  if (!permissions || !labelsSettingsAllowed(permissions)) return <NoAccess />
+  return <LabelsEditor projectId={projectId} permissions={permissions} />
+}
+
+/** Отказ «такое название уже есть» — его показывает поле названия, а не строка сообщения. */
+function nameTaken(error: unknown): boolean {
+  return error instanceof DealLabelsApiError && error.code === 'LABEL_NAME_TAKEN'
+}
+
+/** Порядок `ids`, где `id` перенесён на место `target`. */
+function placed(ids: readonly string[], id: string, target: number): string[] {
+  const rest = ids.filter((other) => other !== id)
+  rest.splice(target, 0, id)
+  return rest
+}
+
+type Result = { ok: true } | { ok: false; error: unknown }
+
+function LabelsEditor({
+  projectId,
+  permissions,
+}: {
+  projectId: string
+  permissions: RolePermissions
+}) {
+  const { t } = useTranslation('settings')
+  const api = useDealLabelsApi()
+  const errorText = useDealLabelErrorText()
+  const queryClient = useQueryClient()
+  const labels = useDealLabels(projectId)
+  const [notice, setNotice] = useState<Notice>(null)
+  const [dragged, setDragged] = useState<string | null>(null)
+  const [deleting, setDeleting] = useState<DealLabelSummary | null>(null)
+  const allowed = {
+    create: can(permissions, 'pipelines', 'create'),
+    edit: can(permissions, 'pipelines', 'edit'),
+    delete: can(permissions, 'pipelines', 'delete'),
+  }
+
+  const change = useMutation({
+    mutationFn: (action: () => Promise<unknown>) => action(),
+    // Справочник читают канбан, карточки и фильтры: сброс кэша обновит и их.
+    onSettled: () => queryClient.invalidateQueries({ queryKey: dealLabelsQueryKey(projectId) }),
+  })
+
+  /**
+   * Выполняет изменение. Успех — сообщение `success` (по умолчанию «Збережено.»); отказ
+   * «название занято» возвращается вызвавшей форме — она покажет его у поля, остальные
+   * отказы — строкой сообщения.
+   */
+  const run = async <T,>(
+    action: () => Promise<T>,
+    success: (value: T) => string = () => t('directory.saved'),
+  ): Promise<Result> => {
+    setNotice(null)
+    try {
+      const value = (await change.mutateAsync(action)) as T
+      setNotice({ kind: 'status', text: success(value) })
+      return { ok: true }
+    } catch (error) {
+      if (!nameTaken(error)) setNotice({ kind: 'alert', text: errorText(error) })
+      return { ok: false, error }
+    }
+  }
+
+  if (labels.isPending) {
+    return (
+      <section>
+        <h1>{t('labels.title')}</h1>
+        <Skeleton label={t('labels.loading')} />
+      </section>
+    )
+  }
+  if (labels.isError) {
+    return (
+      <section>
+        <h1>{t('labels.title')}</h1>
+        <p className="ui-notice" role="alert">
+          {t('labels.failed')}
+        </p>
+      </section>
+    )
+  }
+
+  const ids = labels.data.map((label) => label.id)
+  const reorder = (order: string[]) => {
+    if (order.join() !== ids.join()) void run(() => api.reorder(projectId, order))
+  }
+  const remove = (label: DealLabelSummary) => {
+    setDeleting(null)
+    void run(
+      () => api.remove(projectId, label.id),
+      ({ dealCount }) =>
+        dealCount === 0
+          ? t('labels.deletedNoDeals', { name: label.name })
+          : t('labels.deleted', { name: label.name, count: dealCount }),
+    )
+  }
+
+  return (
+    <section className="directory">
+      <h1>{t('labels.title')}</h1>
+      <p className="directory__hint">{t('labels.hint')}</p>
+      <NoticeLine notice={notice} />
+      {labels.data.length === 0 && <p>{t('labels.empty')}</p>}
+      {labels.data.length > 0 && (
+        <ol className="directory__list" aria-label={t('labels.listLabel')}>
+          {labels.data.map((label, index) => (
+            <li
+              key={`${label.id}|${label.name}|${label.color}`}
+              aria-label={label.name}
+              draggable={allowed.edit}
+              onDragStart={(event) => {
+                event.dataTransfer?.setData('text/plain', label.id)
+                setDragged(label.id)
+              }}
+              onDragOver={(event) => event.preventDefault()}
+              onDrop={(event) => {
+                event.preventDefault()
+                const id = dragged ?? event.dataTransfer?.getData('text/plain') ?? null
+                setDragged(null)
+                if (allowed.edit && id && ids.includes(id)) reorder(placed(ids, id, index))
+              }}
+              onDragEnd={() => setDragged(null)}
+            >
+              <LabelChip label={label} variant="dot" />
+              <LabelForm
+                label={label}
+                editable={allowed.edit}
+                pending={change.isPending}
+                run={run}
+                onSave={(value) => api.update(projectId, label.id, value)}
+              />
+              {allowed.edit && (
+                <OrderButtons
+                  name={label.name}
+                  index={index}
+                  count={labels.data.length}
+                  pending={change.isPending}
+                  onMove={(delta) => reorder(moved(ids, index, delta))}
+                />
+              )}
+              {allowed.delete && (
+                <Button
+                  size="sm"
+                  type="button"
+                  variant="danger"
+                  aria-label={t('labels.deleteOf', { name: label.name })}
+                  disabled={change.isPending}
+                  onClick={() => setDeleting(label)}
+                >
+                  {t('labels.delete')}
+                </Button>
+              )}
+            </li>
+          ))}
+        </ol>
+      )}
+      {allowed.create && (
+        <CreateForm
+          pending={change.isPending}
+          run={run}
+          onCreate={(draft) => api.create(projectId, draft)}
+        />
+      )}
+      <Dialog
+        open={deleting !== null}
+        onClose={() => setDeleting(null)}
+        title={t('labels.deleteTitle', { name: deleting?.name ?? '' })}
+        footer={
+          <>
+            <Button type="button" onClick={() => setDeleting(null)}>
+              {t('directory.cancel')}
+            </Button>
+            <Button
+              type="button"
+              variant="danger"
+              onClick={() => {
+                if (deleting) remove(deleting)
+              }}
+            >
+              {t('labels.delete')}
+            </Button>
+          </>
+        }
+      >
+        <p>{t('labels.deleteWarning')}</p>
+      </Dialog>
+    </section>
+  )
+}
+
+/** Выбор цвета из восьми ключей справочника. */
+function ColorSelect({
+  label,
+  value,
+  disabled,
+  onChange,
+}: {
+  /** Без подписи — подпись даёт окружающий Field. */
+  label?: string
+  value: DealLabelColor
+  disabled?: boolean
+  onChange: (color: DealLabelColor) => void
+}) {
+  const { t } = useTranslation('settings')
+  return (
+    <Select
+      size="sm"
+      aria-label={label}
+      value={value}
+      disabled={disabled}
+      onChange={(event) => {
+        const color = DEAL_LABEL_COLORS.find((key) => key === event.target.value)
+        if (color) onChange(color)
+      }}
+    >
+      {DEAL_LABEL_COLORS.map((color) => (
+        <option key={color} value={color}>
+          {t(`labels.colors.${color}`)}
+        </option>
+      ))}
+    </Select>
+  )
+}
+
+type Run = <T>(action: () => Promise<T>) => Promise<Result>
+
+/** Строка метки: название с кнопкой «Перейменувати» и цвет, который сохраняется сразу. */
+function LabelForm({
+  label,
+  editable,
+  pending,
+  run,
+  onSave,
+}: {
+  label: DealLabelSummary
+  editable: boolean
+  pending: boolean
+  run: Run
+  onSave: (change: { name?: string; color?: DealLabelColor }) => Promise<unknown>
+}) {
+  const { t } = useTranslation('settings')
+  const errorText = useDealLabelErrorText()
+  const errorId = useId()
+  const [name, setName] = useState(label.name)
+  const [error, setError] = useState<string | null>(null)
+  const save = async (value: { name?: string; color?: DealLabelColor }) => {
+    setError(null)
+    const result = await run(() => onSave(value))
+    if (!result.ok && nameTaken(result.error)) setError(errorText(result.error))
+  }
+  if (!editable) return null
+  return (
+    <form
+      className="directory__rename"
+      onSubmit={(event: FormEvent) => {
+        event.preventDefault()
+        const trimmed = name.trim()
+        if (trimmed !== '' && trimmed !== label.name) void save({ name: trimmed })
+      }}
+    >
+      <Input
+        size="sm"
+        aria-label={t('labels.nameOf', { name: label.name })}
+        aria-describedby={error ? errorId : undefined}
+        aria-invalid={error ? true : undefined}
+        value={name}
+        maxLength={MAX_DEAL_LABEL_NAME_LENGTH}
+        required
+        onChange={(event) => setName(event.target.value)}
+      />
+      <ColorSelect
+        label={t('labels.colorOf', { name: label.name })}
+        value={label.color}
+        disabled={pending}
+        onChange={(color) => void save({ color })}
+      />
+      <Button size="sm" type="submit" disabled={pending}>
+        {t('labels.rename')}
+      </Button>
+      {error && (
+        <span id={errorId} className="ui-field__error" role="alert">
+          {error}
+        </span>
+      )}
+    </form>
+  )
+}
+
+function CreateForm({
+  pending,
+  run,
+  onCreate,
+}: {
+  pending: boolean
+  run: Run
+  onCreate: (draft: { name: string; color: DealLabelColor }) => Promise<unknown>
+}) {
+  const { t } = useTranslation('settings')
+  const errorText = useDealLabelErrorText()
+  const [name, setName] = useState('')
+  const [color, setColor] = useState<DealLabelColor>(DEAL_LABEL_COLORS[0])
+  const [error, setError] = useState<string | null>(null)
+  return (
+    <form
+      className="directory__card directory__settings"
+      aria-label={t('labels.new')}
+      onSubmit={async (event: FormEvent) => {
+        event.preventDefault()
+        const trimmed = name.trim()
+        if (trimmed === '') return
+        setError(null)
+        const result = await run(() => onCreate({ name: trimmed, color }))
+        // Очищается только после ответа API: при отказе введённое остаётся.
+        if (result.ok) setName('')
+        else if (nameTaken(result.error)) setError(errorText(result.error))
+      }}
+    >
+      <h2>{t('labels.new')}</h2>
+      <Field label={t('labels.name')} error={error}>
+        <Input
+          size="sm"
+          value={name}
+          maxLength={MAX_DEAL_LABEL_NAME_LENGTH}
+          required
+          onChange={(event) => setName(event.target.value)}
+        />
+      </Field>
+      <Field label={t('labels.color')}>
+        <ColorSelect value={color} onChange={setColor} />
+      </Field>
+      <Button size="sm" type="submit" variant="primary" disabled={pending}>
+        {t('labels.create')}
+      </Button>
+    </form>
+  )
+}
