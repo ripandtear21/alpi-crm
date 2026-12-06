@@ -15,10 +15,12 @@ Source: отчёт о проверке вёрстки `/Users/Bogdan/projects/al
 4. «Вивантажити CSV» — пункт меню «⋯» (как «Экспортировать результаты фильтра» в Pipedrive §2.4).
 5. «Налаштування стовпців» — шестерёнка в шапке таблицы: если тикет 15 её уже поставил, здесь только убрать старую кнопку из панели, если осталась.
 6. Отступ 12 px между строкой «Додати умову» и таблицей.
+7. Кнопки создания «+ Угода» (тикет 12 поставил её лавандовой), «+ Людина», «+ Організація» — зелёные, на варианте кнопки создания из тикета 50 (решение владельца 2026-12-06, записано в тикете 50).
+8. Видимые заголовки списков (`<h1>` в `list-view.tsx:521`, `contacts-list-page.tsx:55`, `organizations-list-page.tsx:53`) убрать: `<h1>` остаётся только для чтения с экрана (`.visually-hidden`). Название раздела в верхней панели выводит тикет 63 (решение владельца 2026-12-06, записано в тикете 50).
 
 ## Where in code
 
-- `apps/web/src/routes/deals/list/list-view.tsx` (заголовок и панель, `<h1>` на `:510`, CSV, кнопка колонок), `apps/web/src/routes/deals/list/lists.css`
+- `apps/web/src/routes/deals/list/list-view.tsx` (заголовок и панель, `<h1>` на `:521`, CSV, кнопка колонок), `apps/web/src/routes/deals/list/lists.css`
 - `apps/web/src/routes/deals/list/deals-list-page.tsx`
 - `apps/web/src/routes/contacts/contacts-list-page.tsx`, `apps/web/src/routes/organizations/organizations-list-page.tsx`
 - `apps/web/src/components/organization-form/create-toolbar.tsx`, `create-toolbar.css`
