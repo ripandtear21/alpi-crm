@@ -44,6 +44,7 @@ export interface AuthApi {
   enableTwoFactor(password: string): Promise<AuthResult<TwoFactorSetup>>
   /** Смена пароля; остальные сессии пользователя закрываются. */
   changePassword(currentPassword: string, newPassword: string): Promise<AuthResult>
+  /** Закрыть сессию. Отказ API (не 2xx) — ошибка: сессия на сервере не закрыта. */
   signOut(): Promise<void>
 }
 
@@ -104,7 +105,8 @@ export function createAuthApi(fetchImpl: typeof fetch = (...args) => fetch(...ar
     },
 
     async signOut() {
-      await post('/sign-out', {})
+      const res = await post('/sign-out', {})
+      if (!res.ok) throw new Error(`Выход не выполнен: API ответил ${res.status}`)
     },
   }
 }

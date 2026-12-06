@@ -12,7 +12,8 @@ function isTheme(value: unknown): value is Theme {
 
 const SYSTEM_DARK = '(prefers-color-scheme: dark)'
 
-function readSavedTheme(): Theme | null {
+/** Тема, которую пользователь выбрал в этом браузере; не выбирал — null (тема системы). */
+export function readSavedTheme(): Theme | null {
   try {
     const stored = window.localStorage.getItem(THEME_STORAGE_KEY)
     if (isTheme(stored)) return stored
@@ -54,4 +55,14 @@ export function storeTheme(theme: Theme): void {
   } catch {
     // Не запомнили — тема всё равно переключена до перезагрузки страницы.
   }
+}
+
+/** Забыть выбор: тема снова как в системе и дальше идёт за ней (followSystemTheme). */
+export function clearStoredTheme(): void {
+  try {
+    window.localStorage.removeItem(THEME_STORAGE_KEY)
+  } catch {
+    // localStorage недоступен — выбора в нём и не было.
+  }
+  applyTheme(readStoredTheme())
 }

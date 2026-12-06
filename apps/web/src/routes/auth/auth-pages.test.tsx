@@ -211,6 +211,37 @@ describe('экран настройки 2FA', () => {
   })
 })
 
+describe('«Увійти іншим користувачем» на настройке 2FA', () => {
+  // Вызов того же signOut, что и меню аватара (тикет crm-pipedrive-look/06): с ним signOut
+  // настоящего клиента стал отклоняться при отказе API.
+  function signOutFrom(signOut: AuthApi['signOut']) {
+    const router = renderAt(
+      '/two-factor-setup',
+      fakeAuthApi({ getSession: async () => WITHOUT_2FA, signOut }),
+    )
+    return router
+  }
+
+  it('сессия закрыта — экран входа', async () => {
+    const signOut = vi.fn(async () => {})
+    const router = signOutFrom(signOut)
+    fireEvent.click(await screen.findByRole('button', { name: 'Увійти іншим користувачем' }))
+    expect(await screen.findByRole('heading', { level: 1, name: 'Вхід' })).toBeTruthy()
+    expect(router.state.location.pathname).toBe('/sign-in')
+    expect(signOut).toHaveBeenCalledOnce()
+  })
+
+  it('API отказал — сообщение, экран настройки 2FA остаётся', async () => {
+    const failing = createAuthApi(async () => Response.json({}, { status: 503 }))
+    const router = signOutFrom(failing.signOut)
+    fireEvent.click(await screen.findByRole('button', { name: 'Увійти іншим користувачем' }))
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      'Не вдалося зв’язатися із сервером. Спробуйте ще раз.',
+    )
+    expect(router.state.location.pathname).toBe('/two-factor-setup')
+  })
+})
+
 describe('createAuthApi', () => {
   function apiAnswering(status: number, body: unknown) {
     const calls: { url: string; init: RequestInit | undefined }[] = []
@@ -245,6 +276,16 @@ describe('createAuthApi', () => {
       error: 'banned',
     })
     expect(await apiAnswering(500, {}).api.verifyTotp('1')).toEqual({ ok: false, error: 'failed' })
+  })
+
+  it('выход: POST /api/auth/sign-out; отказ API — ошибка, а не тихий успех', async () => {
+    const { api, calls } = apiAnswering(200, { success: true })
+    await expect(api.signOut()).resolves.toBeUndefined()
+    expect(calls[0]?.url).toBe('/api/auth/sign-out')
+    expect(calls[0]?.init?.method).toBe('POST')
+
+    await expect(apiAnswering(503, {}).api.signOut()).rejects.toThrow('503')
+    await expect(apiAnswering(403, {}).api.signOut()).rejects.toThrow('403')
   })
 
   it('включение 2FA достаёт секрет из totpURI', async () => {

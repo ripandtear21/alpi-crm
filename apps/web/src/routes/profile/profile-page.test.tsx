@@ -1,0 +1,292 @@
+import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { I18nextProvider } from 'react-i18next'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { axeViolations } from '../../components/filter-menu/axe.ts'
+import { fakeProjectsApi } from '../../components/project-switcher/fake-projects-api.ts'
+import { fakePreferencesApi } from '../../format/fake-preferences-api.ts'
+import type { PreferencesApi } from '../../format/preferences-api.ts'
+import { createI18n, LANGUAGE_STORAGE_KEY } from '../../i18n/index.ts'
+import {
+  type NotificationsApi,
+  NotificationsApiProvider,
+} from '../../layout/notifications-bell.tsx'
+import { THEME_STORAGE_KEY } from '../../layout/theme.ts'
+import { createAppRouter } from '../../router.tsx'
+import { fakeAuthApi } from '../auth/fake-auth-api.ts'
+
+// Страница «Особисті налаштування» (тикет crm-pipedrive-look/06; spec.md, «Профиль и личные
+// настройки»): имя и email только для чтения, язык, формат дат и чисел, формат времени, тема,
+// ссылки на смену пароля и 2FA. Изменение уходит `PUT /api/me/preferences` сразу и меняет экран
+// без перезагрузки.
+
+const quietNotifications: NotificationsApi = {
+  list: async () => ({ data: [], next_cursor: null }),
+  unreadCount: async () => 0,
+  markRead: async () => {},
+  reminderMinutes: async () => 15,
+  saveReminderMinutes: async (_projectId, minutes) => minutes,
+}
+
+/** Страница в настоящем каркасе; вошёл «Власник» (owner@example.test). */
+async function renderProfile(preferences: PreferencesApi = fakePreferencesApi()) {
+  const router = createAppRouter({
+    history: createMemoryHistory({ initialEntries: ['/p/alpi/profile'] }),
+    auth: fakeAuthApi(),
+    projects: fakeProjectsApi(),
+    preferences,
+  })
+  const i18n = createI18n('uk')
+  render(
+    <I18nextProvider i18n={i18n}>
+      <NotificationsApiProvider api={quietNotifications}>
+        <RouterProvider router={router} />
+      </NotificationsApiProvider>
+    </I18nextProvider>,
+  )
+  await screen.findByRole('heading', { level: 1, name: 'Особисті налаштування' })
+  return { router, i18n }
+}
+
+const select = (name: string) => screen.getByRole('combobox', { name }) as HTMLSelectElement
+
+/** Текст подсказки поля (пример формата): пробелы любого вида — обычные. */
+function example(name: string): string {
+  const id = select(name).getAttribute('aria-describedby') ?? ''
+  return (document.getElementById(id)?.textContent ?? '').replace(/\s/g, ' ')
+}
+
+const SYSTEM_DARK = '(prefers-color-scheme: dark)'
+
+/** Тема системы, которую тест меняет сам; остальные media-запросы — как были. */
+function fakeSystemTheme(dark: boolean) {
+  const listeners = new Set<(event: MediaQueryListEvent) => void>()
+  const list = {
+    matches: dark,
+    media: SYSTEM_DARK,
+    addEventListener: (_type: string, listener: (event: MediaQueryListEvent) => void) =>
+      listeners.add(listener),
+    removeEventListener: (_type: string, listener: (event: MediaQueryListEvent) => void) =>
+      listeners.delete(listener),
+  } as unknown as MediaQueryList
+  const original = window.matchMedia.bind(window)
+  vi.spyOn(window, 'matchMedia').mockImplementation((query) =>
+    query === SYSTEM_DARK ? list : original(query),
+  )
+  return {
+    change(next: boolean) {
+      ;(list as { matches: boolean }).matches = next
+      for (const listener of listeners) listener({ matches: next } as MediaQueryListEvent)
+    },
+  }
+}
+
+afterEach(() => {
+  delete document.documentElement.dataset.theme
+  window.localStorage.clear()
+  vi.restoreAllMocks()
+})
+
+describe('страница «Особисті налаштування»', () => {
+  it('имя и email — только для чтения; ссылки на смену пароля и 2FA ведут по адресам', async () => {
+    await renderProfile()
+    const main = screen.getByRole('main')
+
+    expect(within(main).getByText('Власник')).toBeTruthy()
+    expect(within(main).getByText('owner@example.test')).toBeTruthy()
+    expect(within(main).queryByRole('textbox')).toBeNull()
+    expect(within(main).getByRole('link', { name: 'Змінити пароль' }).getAttribute('href')).toBe(
+      '/change-password',
+    )
+    expect(
+      within(main).getByRole('link', { name: 'Двофакторна автентифікація' }).getAttribute('href'),
+    ).toBe('/two-factor-setup')
+    expect(await axeViolations(main)).toEqual([])
+  })
+
+  it('настройки с сервера выбраны в полях, под форматами — пример', async () => {
+    const api = fakePreferencesApi({ language: 'uk', dateFormat: 'us', timeFormat: '12h' })
+    await renderProfile(api)
+
+    await waitFor(() => expect(select('Формат дат і чисел').value).toBe('us'))
+    expect(select('Мова').value).toBe('uk')
+    expect(select('Формат часу').value).toBe('12h')
+    expect(example('Формат дат і чисел')).toBe('Приклад: Dec 4, 2026, €1,234.56')
+    expect(example('Формат часу')).toBe('Приклад: 3:13 PM')
+  })
+
+  it('смена формата дат сохраняется и сразу меняет пример', async () => {
+    const user = userEvent.setup()
+    const api = fakePreferencesApi()
+    await renderProfile(api)
+    await waitFor(() => expect(api.reads).toEqual(['00000000-0000-4000-8000-00000000000a']))
+    expect(select('Формат дат і чисел').value).toBe('dmy')
+    expect(example('Формат дат і чисел')).toBe('Приклад: 04.12.2026, 1 234,56 €')
+
+    await user.selectOptions(select('Формат дат і чисел'), 'us')
+    expect(example('Формат дат і чисел')).toBe('Приклад: Dec 4, 2026, €1,234.56')
+    await waitFor(() => expect(api.updates).toEqual([{ dateFormat: 'us' }]))
+    expect(api.saved.dateFormat).toBe('us')
+  })
+
+  it('смена формата времени сохраняется и сразу меняет пример', async () => {
+    const user = userEvent.setup()
+    const api = fakePreferencesApi()
+    await renderProfile(api)
+    expect(example('Формат часу')).toBe('Приклад: 15:13')
+
+    await user.selectOptions(select('Формат часу'), '12h')
+    expect(example('Формат часу')).toBe('Приклад: 3:13 PM')
+    await waitFor(() => expect(api.updates).toEqual([{ timeFormat: '12h' }]))
+  })
+
+  it('смена языка меняет интерфейс без перезагрузки и сохраняется', async () => {
+    const user = userEvent.setup()
+    const api = fakePreferencesApi()
+    const { i18n } = await renderProfile(api)
+
+    await user.selectOptions(select('Мова'), 'ru')
+    expect(await screen.findByRole('heading', { level: 1, name: 'Личные настройки' })).toBeTruthy()
+    expect(i18n.language).toBe('ru')
+    const nav = screen.getByRole('navigation', { name: 'Главное меню' })
+    expect(within(nav).getByRole('link', { name: 'Сделки' })).toBeTruthy()
+    expect(screen.getByRole('combobox', { name: 'Быстрый поиск' })).toBeTruthy()
+    expect(select('Язык').value).toBe('ru')
+    expect(window.localStorage.getItem(LANGUAGE_STORAGE_KEY)).toBe('ru')
+    await waitFor(() => expect(api.updates).toEqual([{ language: 'ru' }]))
+  })
+
+  it('отказ сервера — сообщение, выбор действует до перезагрузки', async () => {
+    const user = userEvent.setup()
+    const api = fakePreferencesApi()
+    const failing: PreferencesApi = {
+      get: api.get,
+      update: () => Promise.reject(new Error('503')),
+    }
+    await renderProfile(failing)
+
+    await user.selectOptions(select('Формат часу'), '12h')
+    expect(
+      await screen.findByText(
+        'Не вдалося зберегти налаштування. Вибір діє до перезавантаження сторінки.',
+      ),
+    ).toBeTruthy()
+    expect(example('Формат часу')).toBe('Приклад: 3:13 PM')
+  })
+})
+
+describe('отказ сервера при нескольких сохранениях подряд', () => {
+  const FAILED = 'Не вдалося зберегти налаштування. Вибір діє до перезавантаження сторінки.'
+
+  /** Клиент настроек, у которого каждый PUT ждёт решения теста: сохранить или отказать. */
+  function heldPuts() {
+    const backend = fakePreferencesApi()
+    const puts: ((ok: boolean) => void)[] = []
+    const api: PreferencesApi = {
+      get: backend.get,
+      update: (change, projectId) =>
+        new Promise((resolve, reject) => {
+          puts.push((ok) =>
+            ok ? resolve(backend.update(change, projectId)) : reject(new Error('503')),
+          )
+        }),
+    }
+    const answer = async (index: number, ok: boolean) => {
+      await act(async () => puts[index]?.(ok))
+    }
+    return { api, puts, answer }
+  }
+
+  it('отказ первого PUT не теряется из-за успеха второго по другому полю', async () => {
+    const user = userEvent.setup()
+    const { api, puts, answer } = heldPuts()
+    await renderProfile(api)
+    await user.selectOptions(select('Формат часу'), '12h')
+    await user.selectOptions(select('Формат дат і чисел'), 'us')
+    expect(puts).toHaveLength(2)
+
+    await answer(0, false)
+    await answer(1, true)
+    expect(screen.getByText(FAILED)).toBeTruthy()
+  })
+
+  it('новое успешное сохранение того же поля снимает сообщение', async () => {
+    const user = userEvent.setup()
+    const { api, answer } = heldPuts()
+    await renderProfile(api)
+    await user.selectOptions(select('Формат часу'), '12h')
+    await answer(0, false)
+    expect(screen.getByText(FAILED)).toBeTruthy()
+
+    await user.selectOptions(select('Формат часу'), '24h')
+    await answer(1, true)
+    expect(screen.queryByText(FAILED)).toBeNull()
+  })
+
+  it('ответ старого PUT того же поля, пришедший позже нового, не решает судьбу сообщения', async () => {
+    const user = userEvent.setup()
+    const { api, answer } = heldPuts()
+    await renderProfile(api)
+    await user.selectOptions(select('Формат часу'), '12h')
+    await user.selectOptions(select('Формат часу'), '24h')
+
+    // Новый отклонён, старый сохранён позже — отказ остаётся.
+    await answer(1, false)
+    await answer(0, true)
+    expect(screen.getByText(FAILED)).toBeTruthy()
+
+    // И наоборот: новый сохранён, старый отклонён позже — сообщения нет.
+    await user.selectOptions(select('Формат часу'), '12h')
+    await user.selectOptions(select('Формат часу'), '24h')
+    await answer(3, true)
+    await answer(2, false)
+    expect(screen.queryByText(FAILED)).toBeNull()
+  })
+})
+
+describe('тема на странице личных настроек', () => {
+  it('выбор не сохранён — «Як у системі»; светлая и тёмная ставятся на <html> и запоминаются', async () => {
+    const user = userEvent.setup()
+    await renderProfile()
+    expect(select('Тема').value).toBe('system')
+
+    await user.selectOptions(select('Тема'), 'dark')
+    expect(document.documentElement.dataset.theme).toBe('dark')
+    expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe('dark')
+
+    await user.selectOptions(select('Тема'), 'light')
+    expect(document.documentElement.dataset.theme).toBe('light')
+    expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe('light')
+  })
+
+  it('«Як у системі» забывает выбор, и тема идёт за системой без перезагрузки', async () => {
+    const user = userEvent.setup()
+    window.localStorage.setItem(THEME_STORAGE_KEY, 'light')
+    const system = fakeSystemTheme(true)
+    await renderProfile()
+    expect(select('Тема').value).toBe('light')
+
+    await user.selectOptions(select('Тема'), 'system')
+    expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBeNull()
+    expect(document.documentElement.dataset.theme).toBe('dark')
+
+    act(() => system.change(false))
+    expect(document.documentElement.dataset.theme).toBe('light')
+  })
+
+  it('каркас идёт за темой системы и вне страницы профиля, пока выбора нет', async () => {
+    const user = userEvent.setup()
+    const system = fakeSystemTheme(false)
+    await renderProfile()
+    await user.click(
+      within(screen.getByRole('navigation', { name: 'Головне меню' })).getByRole('link', {
+        name: 'Угоди',
+      }),
+    )
+    await screen.findByRole('heading', { level: 1, name: 'Угоди' })
+
+    act(() => system.change(true))
+    expect(document.documentElement.dataset.theme).toBe('dark')
+  })
+})
