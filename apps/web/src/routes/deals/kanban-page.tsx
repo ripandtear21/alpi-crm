@@ -72,6 +72,7 @@ import {
   type DealsApi,
   DealsApiError,
   type DealsPage,
+  type LoseInput,
   type StageAggregate,
 } from './deals-api.ts'
 import {
@@ -1133,10 +1134,10 @@ function BoardView({
     )
   }
 
-  function loseDeal(deal: BoardDeal, lostReasonId: string) {
+  function loseDeal(deal: BoardDeal, input: LoseInput) {
     setLosing(null)
     void perform(
-      () => api.lose(projectId, deal.id, lostReasonId),
+      () => api.lose(projectId, deal.id, input),
       () => editColumns(withoutDeal(deal.id)),
       t('kanban.lost', { title: deal.title }),
     )
@@ -1263,10 +1264,9 @@ function BoardView({
       )}
       {losing && (
         <LostDialog
-          deal={losing}
           groups={lostReasons.data}
           onClose={() => setLosing(null)}
-          onSubmit={(reasonId) => loseDeal(losing, reasonId)}
+          onSubmit={(input) => loseDeal(losing, input)}
         />
       )}
       {sidePanel}

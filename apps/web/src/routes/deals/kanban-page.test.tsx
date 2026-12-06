@@ -429,30 +429,26 @@ describe('канбан воронки', () => {
 
     fireEvent.dragStart(await cardIn('Новий лід', 'Програшна'))
     fireEvent.drop(screen.getByText('Програно'))
-    const dialog = await screen.findByRole('dialog', { name: 'Програти угоду «Програшна»' })
-    const submit = within(dialog).getByRole('button', { name: 'Програти' }) as HTMLButtonElement
+    // Окно «Позначити як програну» (тикет crm-pipedrive-look/24); его поиск, свободную причину и
+    // комментарий проверяет lost-dialog.test.tsx.
+    const dialog = await screen.findByRole('dialog', { name: 'Позначити як програну' })
+    const submit = within(dialog).getByRole('button', {
+      name: 'Позначити як програну',
+    }) as HTMLButtonElement
     expect(submit.disabled).toBe(true)
-    fireEvent.click(submit)
-    const group = (await within(dialog).findByRole('combobox', {
-      name: 'Група причин',
-    })) as HTMLSelectElement
-    // Архивная группа и архивная причина не предлагаются.
-    expect([...group.options].map((o) => o.textContent)).toEqual(['Виберіть…', 'Якість ліда'])
-    fireEvent.change(group, { target: { value: group.options[1]?.value } })
-    const reason = within(dialog).getByRole('combobox', { name: 'Причина' }) as HTMLSelectElement
-    expect([...reason.options].map((o) => o.textContent)).toEqual(['Виберіть…', 'Дорого'])
-    // Группа выбрана, причина — нет: всё ещё не отправляется.
+    const reason = await within(dialog).findByRole('combobox', { name: 'Причина програшу' })
     fireEvent.submit(dialog.querySelector('form') as HTMLFormElement)
     expect(api.calls.filter((c) => c.action === 'lose')).toEqual([])
 
-    fireEvent.change(reason, { target: { value: REASON_EXPENSIVE } })
+    fireEvent.change(reason, { target: { value: 'дорого' } })
+    fireEvent.mouseDown(within(dialog).getByRole('option', { name: 'Якість ліда | Дорого' }))
     expect(submit.disabled).toBe(false)
     fireEvent.click(submit)
     await waitFor(() =>
       expect(api.calls.at(-1)).toEqual({
         action: 'lose',
         dealId: lost.id,
-        value: REASON_EXPENSIVE,
+        value: { lostReasonId: REASON_EXPENSIVE },
       }),
     )
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())

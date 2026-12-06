@@ -17,9 +17,12 @@ import {
 } from './deal-card-api.ts'
 
 // Подставной клиент карточки сделки для тестов: данные в памяти и правила API, которые
-// проверяет экран — сделка вне охвата отвечает 404, проигрыш без причины — 422, допродажа к
+// проверяет экран — сделка вне охвата отвечает 404, проигрыш без причины или с двумя — 422, допродажа к
 // контакту с открытой сделкой в воронке — 409 OPEN_DEAL_EXISTS с id той сделки, «Підставити»
 // ставит сумму строк. `calls` — какие изменения ушли в API.
+
+/** Выигрыш и повторное открытие снимают причину и комментарий проигрыша, как API. */
+const LOST_CLEARED = { lostReasonId: null, lostReasonText: null, lostComment: null } as const
 
 export const DEAL_ID = '00000000-0000-4000-9200-000000000001'
 export const USER_ID = 'user-1'
@@ -90,6 +93,8 @@ export function sampleDeal(overrides: Partial<DealCard> = {}): DealCard {
     stageId: STAGES.contact,
     status: 'open',
     lostReasonId: null,
+    lostReasonText: null,
+    lostComment: null,
     amount: 100,
     currency: 'EUR',
     ownerId: USER_ID,
@@ -304,16 +309,21 @@ export function fakeDealCardApi({
         found.status = 'won'
         found.wonAt = new Date().toISOString()
         found.lostAt = null
-        found.lostReasonId = null
+        Object.assign(found, LOST_CLEARED)
       })
     },
-    async lose(_projectId, id, lostReasonId) {
-      if (!lostReasonId) throw new DealCardApiError(422, 'LOST_REASON_REQUIRED')
+    async lose(_projectId, id, input) {
+      const reasonId = 'lostReasonId' in input ? input.lostReasonId : null
+      const reasonText = 'lostReasonText' in input ? input.lostReasonText : null
+      if (!reasonId && !reasonText) throw new DealCardApiError(422, 'LOST_REASON_REQUIRED')
+      if (reasonId && reasonText) throw new DealCardApiError(422, 'LOST_REASON_CONFLICT')
       return change(id, 'lose', (found) => {
         found.status = 'lost'
         found.lostAt = new Date().toISOString()
         found.wonAt = null
-        found.lostReasonId = lostReasonId
+        found.lostReasonId = reasonId
+        found.lostReasonText = reasonText
+        if (input.lostComment !== undefined) found.lostComment = input.lostComment || null
       })
     },
     async reopen(_projectId, id) {
@@ -323,7 +333,7 @@ export function fakeDealCardApi({
         item.status = 'open'
         item.wonAt = null
         item.lostAt = null
-        item.lostReasonId = null
+        Object.assign(item, LOST_CLEARED)
       })
     },
     async archive(_projectId, id) {

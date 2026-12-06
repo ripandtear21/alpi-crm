@@ -17,98 +17,39 @@ import { useProjectCode } from '../../../components/project-switcher/current-pro
 import { Button } from '../../../ui/button.tsx'
 import { Dialog } from '../../../ui/dialog.tsx'
 import { Field, Input, Select } from '../../../ui/field.tsx'
+import type { LoseInput } from '../deals-api.ts'
+import { LostDialog } from '../lost-dialog.tsx'
 import type { DealCardModel } from './deal-card-page.tsx'
 import { ActionError } from './deal-errors.tsx'
 import { contactName } from './deal-sidebar.tsx'
 
-// Диалоги карточки: «Програно» (группа → причина), допродажа (воронка и название), смена
-// воронки и этапа, удаление в корзину.
-// Диалог «Програно» есть и у канбана (тикет 11): небольшое дублирование, отмечено в
-// результате тикета.
+// Диалоги карточки: «Позначити як програну» (общее с канбаном окно), допродажа (воронка и
+// название), смена воронки и этапа, удаление в корзину.
 
 const MAX_TITLE_LENGTH = 200
 
-/** «Програно»: без выбранной причины запрос не уходит. */
+/**
+ * «Позначити як програну» — то же окно, что на канбане (`../lost-dialog.tsx`, тикет
+ * crm-pipedrive-look/24); отказ API показывается в окне, успех его закрывает.
+ */
 export function LoseDialog({ card, onClose }: { card: DealCardModel; onClose: () => void }) {
-  const { t } = useTranslation('deal-card')
-  const groups = card.reasons
-    .filter((group) => group.archivedAt === null)
-    .map((group) => ({
-      ...group,
-      reasons: group.reasons.filter((reason) => reason.archivedAt === null),
-    }))
-    .filter((group) => group.reasons.length > 0)
-  const [groupId, setGroupId] = useState(groups.length === 1 ? (groups[0]?.id ?? '') : '')
-  const [reasonId, setReasonId] = useState('')
-  const [missing, setMissing] = useState(false)
   const [error, setError] = useState<unknown>(null)
-  const group = groups.find((item) => item.id === groupId)
 
-  const submit = async (event: FormEvent) => {
-    event.preventDefault()
-    if (reasonId === '') {
-      setMissing(true)
-      return
-    }
-    const failure = await card.act(() => card.api.lose(card.projectId, card.deal.id, reasonId))
+  const submit = async (input: LoseInput) => {
+    setError(null)
+    const failure = await card.act(() => card.api.lose(card.projectId, card.deal.id, input))
     if (failure) setError(failure)
     else onClose()
   }
 
   return (
-    <Dialog
-      open
+    <LostDialog
+      groups={card.reasons}
+      busy={card.busy}
+      error={<ActionError error={error} />}
       onClose={onClose}
-      title={t('lose.title')}
-      footer={
-        <>
-          <Button variant="quiet" onClick={onClose}>
-            {t('cancel')}
-          </Button>
-          <Button type="submit" form="deal-lose" variant="danger" busy={card.busy}>
-            {t('lose.submit')}
-          </Button>
-        </>
-      }
-    >
-      <form id="deal-lose" className="deal-card__dialog-form" onSubmit={submit} noValidate>
-        {groups.length === 0 && <p>{t('lose.noReasons')}</p>}
-        <Field label={t('lose.group')}>
-          <Select
-            value={groupId}
-            onChange={(event) => {
-              setGroupId(event.target.value)
-              setReasonId('')
-            }}
-          >
-            <option value="">{t('lose.chooseGroup')}</option>
-            {groups.map((item) => (
-              <option key={item.id} value={item.id}>
-                {item.name}
-              </option>
-            ))}
-          </Select>
-        </Field>
-        <Field
-          label={t('lose.reason')}
-          error={missing && reasonId === '' ? t('lose.required') : undefined}
-        >
-          <Select
-            value={reasonId}
-            disabled={!group}
-            onChange={(event) => setReasonId(event.target.value)}
-          >
-            <option value="">{t('lose.chooseReason')}</option>
-            {group?.reasons.map((reason) => (
-              <option key={reason.id} value={reason.id}>
-                {reason.name}
-              </option>
-            ))}
-          </Select>
-        </Field>
-        <ActionError error={error} />
-      </form>
-    </Dialog>
+      onSubmit={(input) => void submit(input)}
+    />
   )
 }
 

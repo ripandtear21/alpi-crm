@@ -6,6 +6,7 @@ import type {
   ProjectAccess,
 } from '@alpi/shared'
 import { projectHeaders } from '../../../components/project-switcher/projects-api.ts'
+import type { LoseInput } from '../deals-api.ts'
 
 // Запросы карточки сделки к API (тикет crm-deals/13): сделка и её действия
 // (apps/api/src/deals/deals.ts), воронки и причины проигрыша, контакты и организация сделки,
@@ -39,6 +40,10 @@ export interface DealCard {
   stageId: string
   status: DealStatus
   lostReasonId: string | null
+  /** Причина свободным вводом (тикет crm-pipedrive-look/23); у проигранной — она или lostReasonId. */
+  lostReasonText: string | null
+  /** Комментарий к проигрышу; у открытой и выигранной — null. */
+  lostComment: string | null
   amount: number
   currency: DealCurrency
   ownerId: string | null
@@ -160,7 +165,7 @@ export interface DealCardApi {
   /** Другая воронка; этап не задан — первый этап воронки. */
   move(projectId: string, dealId: string, pipelineId: string, stageId?: string): Promise<DealCard>
   win(projectId: string, dealId: string, custom?: Record<string, unknown>): Promise<DealCard>
-  lose(projectId: string, dealId: string, lostReasonId: string): Promise<DealCard>
+  lose(projectId: string, dealId: string, input: LoseInput): Promise<DealCard>
   reopen(projectId: string, dealId: string): Promise<DealCard>
   archive(projectId: string, dealId: string): Promise<DealCard>
   unarchive(projectId: string, dealId: string): Promise<DealCard>
@@ -260,7 +265,7 @@ export function createDealCardApi(
         stageId === undefined ? { pipelineId } : { pipelineId, stageId },
       ),
     win: (projectId, id, custom) => action(projectId, id, 'win', custom ? { custom } : {}),
-    lose: (projectId, id, lostReasonId) => action(projectId, id, 'lose', { lostReasonId }),
+    lose: (projectId, id, input) => action(projectId, id, 'lose', input),
     reopen: (projectId, id) => action(projectId, id, 'reopen'),
     archive: (projectId, id) => action(projectId, id, 'archive'),
     unarchive: (projectId, id) => action(projectId, id, 'unarchive'),
