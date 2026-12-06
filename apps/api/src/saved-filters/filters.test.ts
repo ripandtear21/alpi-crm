@@ -679,7 +679,14 @@ describe('API /v1/filters сессией', () => {
         'patch',
       ])
       const paths = Object.keys(doc.paths)
-      expect(paths.filter((p) => p.includes('favorite') || p.includes('pin'))).toEqual([])
+      // «Обране» (/filter-favorites) и закрепление фильтров — только сессией. Закрепление заметок
+      // (/{deals|contacts|organizations}/{id}/notes/{noteId}/pin, тикет crm-pipedrive-look/02)
+      // открыто ключу: проверка закрепления — только у путей фильтров.
+      expect(
+        paths.filter(
+          (p) => p.includes('favorite') || (p.startsWith('/filter') && p.includes('pin')),
+        ),
+      ).toEqual([])
     })
   })
 })
