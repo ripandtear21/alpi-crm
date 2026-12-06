@@ -398,6 +398,9 @@ test('Боковая панель сделки: три сделки стрелк
     }
   }
   if (!stage) throw new Error('в воронке ALPI нет колонки с четырьмя сделками')
+  // Имя этапа: на телефоне колонки — вкладками, нужна вкладка этой же колонки. «Новий лід» в
+  // шарде CI после основного сценария пуст (шаг 7 архивирует его), поэтому не первая вкладка.
+  const stageName = (await stage.getByRole('heading', { level: 2 }).textContent()) ?? ''
   const titles = await stage
     .locator('article.deal-card')
     .evaluateAll((cards) => cards.slice(0, 4).map((card) => card.getAttribute('aria-label') ?? ''))
@@ -428,12 +431,26 @@ test('Боковая панель сделки: три сделки стрелк
 
   // Телефон 390 px: панель на весь экран, кнопки — строкой в шапке панели.
   await page.setViewportSize({ width: 390, height: 844 })
+  const escaped = stageName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  await page
+    .getByRole('tablist', { name: 'Етапи' })
+    .getByRole('tab', { name: new RegExp(`^${escaped}\\s+\\d+$`) })
+    .click()
   const tab = page.getByRole('tabpanel')
-  await expect(tab.locator('article.deal-card').first()).toBeVisible()
+  await expect(tab.locator('article.deal-card').first()).toHaveAttribute(
+    'aria-label',
+    titles[0] ?? '',
+  )
   await tab.locator('article.deal-card a.deal-card__title').first().click()
-  await expect(heading).toBeVisible()
+  await expect(heading).toHaveText(titles[0] ?? '')
   const box = await panel.boundingBox()
   expect(box?.width).toBe(390)
+  // Кнопки — строкой в шапке, над экраном сделки.
+  const next = await panel.getByRole('button', { name: 'Наступна угода' }).boundingBox()
+  const title = await heading.boundingBox()
+  expect((next?.y ?? Number.POSITIVE_INFINITY) + (next?.height ?? 0)).toBeLessThanOrEqual(
+    title?.y ?? 0,
+  )
   await screenshotsInThemes(page, 'kanban-panel-390')
   await context.close()
 })

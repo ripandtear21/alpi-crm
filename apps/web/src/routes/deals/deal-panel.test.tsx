@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -350,6 +352,31 @@ describe('боковая панель сделки на канбане (тике
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Панель угоди' })).toBeNull())
     expect(router.state.location.search).not.toHaveProperty('deal')
     expect(screen.getByRole('region', { name: 'Етап Новий лід' })).toBeTruthy()
+  })
+
+  // Классы `.deal-card` и `.deal-card__title` есть и у карточки канбана, и у экрана сделки:
+  // правила карточки канбана не должны ложиться на экран сделки в панели (раунд 1 тикета).
+  it('стили карточки канбана не ложатся на экран сделки в панели', async () => {
+    const style = document.createElement('style')
+    // Путь — переменной: строку в `new URL(…, import.meta.url)` Vite заменяет адресом ресурса.
+    const path = '../../components/deal-card/deal-card.css'
+    style.textContent = readFileSync(fileURLToPath(new URL(path, import.meta.url)), 'utf8')
+    document.head.append(style)
+    try {
+      await renderBoard()
+      const panel = await openPanel('Друга')
+      const heading = await panelTitle(panel, 'Друга')
+      // Правило карточки канбана дотягивается до карточек — проверка не пустая.
+      const boardCard = await cardIn('Новий лід', 'Перша')
+      expect(getComputedStyle(boardCard).paddingTop).toBe('11px')
+      expect(getComputedStyle(within(boardCard).getByRole('link')).fontWeight).toBe('500')
+      const screenArticle = within(panel).getByRole('article', { name: 'Друга' })
+      expect(getComputedStyle(screenArticle).paddingTop).not.toBe('11px')
+      expect(getComputedStyle(screenArticle).display).not.toBe('grid')
+      expect(getComputedStyle(heading).fontWeight).not.toBe('500')
+    } finally {
+      style.remove()
+    }
   })
 
   it('axe: канбан с открытой панелью — без нарушений', async () => {
