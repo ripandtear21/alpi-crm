@@ -17,6 +17,13 @@ import {
   phoneOf,
 } from './intake-plan.ts'
 import {
+  ALPI_LABELS,
+  addLabels,
+  emptyLabels,
+  FRANCH_LABELS,
+  type LabelsPlan,
+} from './labels-plan.ts'
+import {
   BUSINESS_KINDS,
   BUSINESS_NAMES,
   CITIES,
@@ -151,6 +158,8 @@ export interface ProjectPlan {
   history: HistoryPlan
   tasks: TasksPlan
   filters: FiltersPlan
+  /** Метки сделок (тикет crm-pipedrive-look/43). */
+  labels: LabelsPlan
 }
 
 export interface SeedPlan {
@@ -258,6 +267,12 @@ export function buildSeedPlan(options: PlanOptions = {}): SeedPlan {
   // генератора, последними: сроки выбираются по датам сделок плана.
   addFilters(alpi, { adminKey, now })
   addFilters(franch, { adminKey, now })
+
+  // Метки сделок (тикет crm-pipedrive-look/43) — своим генератором: всё, что выше, при том же
+  // зерне не меняется.
+  const labelsRandom = createRandom((options.seed ?? DEFAULT_SEED) + LABELS_SEED_OFFSET)
+  addLabels(alpi, labelsRandom, ALPI_LABELS)
+  addLabels(franch, labelsRandom, FRANCH_LABELS)
 
   return { users, adminKey, projects: [alpi, franch] }
 }
@@ -502,6 +517,7 @@ function alpiPlan(
     history: emptyHistory(),
     tasks: emptyTasks(),
     filters: emptyFilters(),
+    labels: emptyLabels(),
   }
 }
 
@@ -513,6 +529,8 @@ const INTAKE_SEED_OFFSET = 10
 const HISTORY_SEED_OFFSET = 12
 /** Сдвиг зерна генератора задач (тикет crm-tasks/12). */
 const TASKS_SEED_OFFSET = 14
+/** Сдвиг зерна генератора меток сделок (тикет crm-pipedrive-look/43). */
+const LABELS_SEED_OFFSET = 16
 /** Доля сделок на первом этапе (лид ещё не обработан) с заполненными полями. */
 const UNTOUCHED_FILLED = 0.1
 /** Вероятность, что необязательное поле обработанной сделки заполнено. */
@@ -708,5 +726,6 @@ function franchPlan(
     history: emptyHistory(),
     tasks: emptyTasks(),
     filters: emptyFilters(),
+    labels: emptyLabels(),
   }
 }

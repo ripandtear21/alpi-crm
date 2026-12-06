@@ -4,6 +4,7 @@ import { type FieldType, type FieldValue, normalizeFieldValue } from '@alpi/shar
 import { type Kysely, type SqlBool, sql, type Transaction } from 'kysely'
 import { STARTER_TASK_TYPES } from '../task-types/starter.ts'
 import { resetFilters } from './filters-store.ts'
+import { resetLabels, writeLabels } from './labels-store.ts'
 import type { PlannedFieldValue, ProjectPlan } from './plan.ts'
 
 // Запись тестовых данных служебной ролью (владелец таблиц) — напрямую в таблицы, а не через
@@ -31,6 +32,10 @@ import type { PlannedFieldValue, ProjectPlan } from './plan.ts'
 // Фильтры (тикет crm-filters/10) пишет filters-store.ts, помечены так же. --reset удаляет
 // помеченные фильтры, «Обране» и закреплённые и снимает помеченные сроки неактивности этапов,
 // если их не меняли; стартовые фильтры проекта (builtin_key) и созданное людьми остаются.
+//
+// Метки сделок (тикет crm-pipedrive-look/43) пишет labels-store.ts той же транзакцией, что
+// сделки; метки помечены так же, метка на сделке — нет (у строки нет своего id), она уходит с
+// меткой или со сделкой. --reset удаляет метки seed (подробности — labels-store.ts).
 
 export const SEED_SOURCE = 'seed'
 
@@ -68,6 +73,8 @@ type SeedTable =
   | 'filter_favorite'
   | 'filter_pin'
   | 'stage'
+  // Метки сделок (тикет crm-pipedrive-look/43): справочник проекта.
+  | 'deal_label'
 
 /** Помеченные записи, которые --reset удаляет сам (остальное уходит с проектом). */
 const RESET_TABLES = [
@@ -185,6 +192,9 @@ export interface ProjectCounts {
   deals: number
   /** Сделки плана, которые база не приняла: у человека уже есть открытая сделка в воронке. */
   skippedDeals: number
+  /** Метки справочника и метки, поставленные на сделки (тикет crm-pipedrive-look/43). */
+  labels: number
+  labelLinks: number
 }
 
 /**
@@ -405,6 +415,8 @@ export async function writeProject(
 
     const customOf = await customResolver(db, pid, userId)
 
+    /** Ключи сделок, созданных этим запуском: им метки плана ставятся (labels-store.ts). */
+    const createdDeals = new Set<string>()
     const deals = await ensure(db, pid, 'deal', plan.deals, async (rows) => {
       const custom = new Map(rows.map(({ id, item }) => [id, customOf(item.custom)]))
       const inserted = await db
@@ -451,6 +463,7 @@ export async function writeProject(
         .execute()
       const done = new Set(inserted.map((r) => r.id))
       const kept = rows.filter((r) => done.has(r.id))
+      for (const { item } of kept) createdDeals.add(item.key)
       // Первое значение поля ставит ему first_value_at, как запись значений через API
       // (apps/api/src/fields/values.ts, finishCustom): после него код поля не меняется.
       const filled = [...new Set(kept.flatMap((r) => custom.get(r.id)?.fieldIds ?? []))]
@@ -521,12 +534,16 @@ export async function writeProject(
       return [...done]
     })
 
+    const labels = await writeLabels(db, pid, plan.labels, adminId, deals.ids, createdDeals)
+
     return {
       products: products.created,
       organizations: organizations.created,
       contacts: contacts.created,
       deals: deals.created,
       skippedDeals: plan.deals.length - deals.ids.size,
+      labels: labels.labels,
+      labelLinks: labels.links,
     }
   })
   await analyzeWritten(serviceDb)
@@ -633,7 +650,10 @@ export interface ResetOutcome {
   deletedProjects: string[]
   /** Проекты, где удалены только записи seed: в них есть записи, созданные руками. */
   keptProjects: string[]
-  deleted: Record<'products' | 'organizations' | 'contacts' | 'deals' | 'tasks' | 'filters', number>
+  deleted: Record<
+    'products' | 'organizations' | 'contacts' | 'deals' | 'tasks' | 'filters' | 'labels',
+    number
+  >
   /** Записи seed, оставленные потому, что на них ссылаются записи, созданные руками. */
   kept: Record<'deal' | 'contact' | 'organization' | 'product', number>
 }
@@ -655,7 +675,15 @@ export async function resetProjects(serviceDb: Db): Promise<ResetOutcome> {
   const outcome: ResetOutcome = {
     deletedProjects: [],
     keptProjects: [],
-    deleted: { products: 0, organizations: 0, contacts: 0, deals: 0, tasks: 0, filters: 0 },
+    deleted: {
+      products: 0,
+      organizations: 0,
+      contacts: 0,
+      deals: 0,
+      tasks: 0,
+      filters: 0,
+      labels: 0,
+    },
     kept: { deal: 0, contact: 0, organization: 0, product: 0 },
   }
   for (const project of projects) {
@@ -754,6 +782,9 @@ export async function resetProjects(serviceDb: Db): Promise<ResetOutcome> {
         contacts.rows.push(...contactPass.rows)
         if (dealPass.rows.length + contactPass.rows.length === 0) break
       }
+      // Метки seed (тикет crm-pipedrive-look/43) — после сделок: метки удалённых сделок ушли с
+      // ними, и оставшиеся строки меток видно.
+      const labels = await resetLabels(db, pid)
       // Источники seed; слияния, пары дублей и отметки «не дубль», чьих записей больше нет.
       await sql`
         delete from intake_source s where s.project_id = ${pid} and ${marked('intake_source', 's.id')}
@@ -811,6 +842,7 @@ export async function resetProjects(serviceDb: Db): Promise<ResetOutcome> {
         'saved_filter',
         'filter_favorite',
         'filter_pin',
+        'deal_label',
       ] as const) {
         await sql`
           delete from external_link l
@@ -824,6 +856,7 @@ export async function resetProjects(serviceDb: Db): Promise<ResetOutcome> {
       outcome.deleted.products += products.rows.length
       outcome.deleted.tasks += tasks.rows.length
       outcome.deleted.filters += filters
+      outcome.deleted.labels += labels
       for (const table of ['deal', 'contact', 'organization', 'product'] as const) {
         const { rows } = await sql<{ n: number }>`
           select count(*)::int as n from external_link l
@@ -1001,6 +1034,7 @@ async function hasHandMadeData(db: Trx, pid: string): Promise<boolean> {
       or exists (select 1 from saved_filter where project_id = ${pid} and builtin_key is null)
       or exists (select 1 from filter_favorite where project_id = ${pid})
       or exists (select 1 from filter_pin where project_id = ${pid})
+      or exists (select 1 from deal_label where project_id = ${pid})
       or exists (
         select 1 from task_type
         where project_id = ${pid} and not (name = any(${starterTypeNames}::text[]))
