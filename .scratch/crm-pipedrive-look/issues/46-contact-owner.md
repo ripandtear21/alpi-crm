@@ -1,7 +1,8 @@
 # Владелец контакта и организации, как в Pipedrive: поле «Власник», API, условие фильтра, колонка в списке организаций
 
 Type: task
-Status: claimed 2026-12-06T09:49Z
+Status: done 2026-12-06T11:35Z
+PR: #241
 Branch: crm-pipedrive-look/46
 Risk: high
 Blocked by: 30, 44
@@ -37,30 +38,43 @@ Source: решение владельца 2026-12-04 (ответ D: «поле �
 
 - [ ] Тест на embedded PostgreSQL: контакт, созданный менеджером, — его владелец; `PATCH` с `ownerId` участника меняет владельца и пишет историю; не участник — `422`; без права «контакты: изменять» — `403`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/contacts/owner.test.ts` exit 0 · mac - · a548fff96b2ca09956b781fd3ed691ab9809e89c
+  - evidence: review pass · PR #241 · - - · 48a644004d13b2de4ae81f748f729cd39159c28a
 - [ ] Тест ключом (образец — `apps/api/src/deals/api-key.test.ts`): `ownerId` в ответе, `POST` с `ownerId`; ключ проекта B не меняет контакт проекта A.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/contacts/owner.test.ts` exit 0 · mac - · a548fff96b2ca09956b781fd3ed691ab9809e89c
+  - evidence: review pass · PR #241 · - - · 48a644004d13b2de4ae81f748f729cd39159c28a
 - [ ] Тест изоляции: участник проекта A не ставится владельцем контакта проекта B.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/contacts/owner.test.ts` exit 0 · mac - · a548fff96b2ca09956b781fd3ed691ab9809e89c
+  - evidence: review pass · PR #241 · - - · 48a644004d13b2de4ae81f748f729cd39159c28a
 - [ ] Тест фильтра: «Власник = я», «Власник — будь-який з A, B», «порожньо» дают верных людей.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/contacts/owner.test.ts` exit 0 · mac - · a548fff96b2ca09956b781fd3ed691ab9809e89c
+  - evidence: review pass · PR #241 · - - · 48a644004d13b2de4ae81f748f729cd39159c28a
 - [ ] Тест слияния: пустой владелец заполняется из второго контакта, заполненный не меняется.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/contacts/owner.test.ts` exit 0 · mac - · a548fff96b2ca09956b781fd3ed691ab9809e89c
+  - evidence: review pass · PR #241 · - - · 48a644004d13b2de4ae81f748f729cd39159c28a
 - [ ] Тест карточки: «Власник» виден и правится на месте; без права — только чтение.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/contacts/$contactId/contact-card-page.test.tsx` exit 0 · mac - · a548fff96b2ca09956b781fd3ed691ab9809e89c
+  - evidence: review pass · PR #241 · - - · 48a644004d13b2de4ae81f748f729cd39159c28a
 - [ ] Тест организаций на embedded PostgreSQL: организация, созданная менеджером, — его владелец; `PATCH` с `ownerId` участника меняет владельца и пишет историю; не участник и участник проекта B — `422`; ключом — `ownerId` в ответе и в `POST`; без права «организации: изменять» — `403`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/contacts/owner.test.ts` exit 0 · mac - · a548fff96b2ca09956b781fd3ed691ab9809e89c
+  - evidence: review pass · PR #241 · - - · 48a644004d13b2de4ae81f748f729cd39159c28a
 - [ ] Тест фильтра и списка организаций: «Власник = я» и «порожньо» дают верные организации; колонка «Власник» показывает имя, пустая — пустая ячейка; запрос на 50 строк — фиксированное число запросов к базе; CSV содержит колонку.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/contacts/owner.test.ts` exit 0 · mac - · a548fff96b2ca09956b781fd3ed691ab9809e89c
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/organizations/organizations-list-page.test.tsx` exit 0 · mac - · a548fff96b2ca09956b781fd3ed691ab9809e89c
+  - evidence: review pass · PR #241 · - - · 48a644004d13b2de4ae81f748f729cd39159c28a
 - [ ] Тест карточки организации: «Власник» виден и правится на месте; без права — только чтение.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/organizations/$organizationId/organization-card-page.test.tsx` exit 0 · mac - · a548fff96b2ca09956b781fd3ed691ab9809e89c
+  - evidence: review pass · PR #241 · - - · 48a644004d13b2de4ae81f748f729cd39159c28a
 - [ ] Проверка axe без нарушений (как в существующих тестах экранов).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/contacts/$contactId/contact-card-page.test.tsx` exit 0 · mac - · a548fff96b2ca09956b781fd3ed691ab9809e89c
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/organizations/$organizationId/organization-card-page.test.tsx` exit 0 · mac - · a548fff96b2ca09956b781fd3ed691ab9809e89c
+  - evidence: review pass · PR #241 · - - · 48a644004d13b2de4ae81f748f729cd39159c28a
 - [ ] Скриншоты светлой и тёмной темы приложены к отчёту (1440 px).
+  - evidence: review pass · PR #241 · - - · 48a644004d13b2de4ae81f748f729cd39159c28a
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · a548fff96b2ca09956b781fd3ed691ab9809e89c
+  - evidence: review pass · PR #241 · - - · 48a644004d13b2de4ae81f748f729cd39159c28a
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47641745718 · ci - · 48a644004d13b2de4ae81f748f729cd39159c28a
 
 Проверка: max-review и линза безопасности (`security`) — новые столбцы с пользователем у контакта и организации, проверка участия, условие компилятора.
 
