@@ -17,7 +17,6 @@ import {
   addDays,
   coversDay,
   daysFrom,
-  formatDay,
   mondayOf,
   type TaskDropTarget,
   taskMove,
@@ -29,7 +28,9 @@ import type { TaskDefaults } from '../../../components/task-form/task-form.tsx'
 import type { TaskChange } from '../../../components/task-form/tasks-api.ts'
 import { tasksQueryKey, useTasksApi } from '../../../components/task-form/tasks-api-context.tsx'
 import { TaskTypeChips } from '../../../components/task-type-chips/task-type-chips.tsx'
+import { useFormat } from '../../../format/format-provider.tsx'
 import { Button, buttonClass } from '../../../ui/button.tsx'
+import { cx } from '../../../ui/cx.ts'
 import { Notice } from '../../../ui/feedback.tsx'
 import { MultiFilter } from '../tasks-page-parts.tsx'
 import type { TasksScreenQuery } from '../tasks-screen-api.ts'
@@ -80,7 +81,7 @@ function scrollToWorkday(element: HTMLDivElement | null) {
   if (element) element.scrollTop = HOUR_PX * FIRST_VISIBLE_HOUR
 }
 
-/** Первая буква — заглавная: Intl пишет месяц и день недели со строчной («30 листопада»). */
+/** Первая буква — заглавная: модуль формата пишет месяц и день недели со строчной («грудень»). */
 function upperFirst(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1)
 }
@@ -135,7 +136,8 @@ export function TasksCalendarPage({
   userId,
   today = todayIso(),
 }: TasksCalendarPageProps) {
-  const { t, i18n } = useTranslation('calendar')
+  const { t } = useTranslation('calendar')
+  const format = useFormat()
   const { t: tt } = useTranslation('tasks')
   const tasksApi = useTasksApi()
   const queryClient = useQueryClient()
@@ -218,22 +220,15 @@ export function TasksCalendarPage({
     onCreate: canCreate ? (date, time) => setDraft(newTaskDefaults(date, time, userId)) : undefined,
   }
 
+  // Даты — модулем формата по личным настройкам (тикет crm-pipedrive-look/39): «четвер, 10 грудня
+  // 2026» / «Thursday, December 10, 2026», «7 – 13 груд. 2026» / «Dec 7 – 13, 2026», «грудень
+  // 2026» / «December 2026».
   const title =
     view === 'day'
-      ? formatDay(anchor, i18n.language, {
-          weekday: 'long',
-          day: 'numeric',
-          month: 'long',
-          year: 'numeric',
-        })
+      ? format.formatDateLong(anchor)
       : view === 'week'
-        ? new Intl.DateTimeFormat(i18n.language, {
-            day: 'numeric',
-            month: 'long',
-            year: 'numeric',
-            timeZone: 'UTC',
-          }).formatRange(Date.parse(`${from}T00:00:00Z`), Date.parse(`${to}T00:00:00Z`))
-        : formatDay(anchor, i18n.language, { month: 'long', year: 'numeric' })
+        ? format.formatDateRange(from, to)
+        : format.formatMonthYear(anchor)
 
   const ownerNames = new Map((filterOwners.data ?? []).map((o) => [o.id, o.name] as const))
   const days = daysFrom(from, to)
@@ -336,18 +331,24 @@ export function TasksCalendarPage({
           }}
         />
       ) : (
-        <div className="tasks-calendar__week" style={{ '--days': days.length } as CSSProperties}>
+        <div
+          className={cx(
+            'tasks-calendar__week',
+            format.settings.timeFormat === '12h' && 'tasks-calendar__week--12h',
+          )}
+          style={{ '--days': days.length } as CSSProperties}
+        >
           {/* Шапка дней и строки «без часу» стоят над прокруткой: прокручиваются только часы. */}
           <div className="tasks-calendar__head">
             {days.map((date) => (
               <section
                 key={date}
                 className="tasks-calendar__day"
-                aria-label={formatDay(date, i18n.language)}
+                aria-label={format.formatDateLong(date)}
                 aria-busy={loading}
               >
                 <div className="tasks-calendar__day-name">
-                  {upperFirst(formatDay(date, i18n.language, { weekday: 'short', day: 'numeric' }))}
+                  {`${upperFirst(format.formatWeekday(date, 'short'))} ${Number(date.slice(8))}`}
                 </div>
                 <DayAllDay date={date} tasks={tasksOn(date)} actions={actions} />
               </section>
@@ -358,14 +359,14 @@ export function TasksCalendarPage({
               <section
                 key={date}
                 className="tasks-calendar__hours"
-                aria-label={t('hours', { date: formatDay(date, i18n.language) })}
+                aria-label={t('hours', { date: format.formatDateLong(date) })}
                 aria-busy={loading}
               >
                 <DayHours
                   date={date}
                   tasks={tasksOn(date)}
                   actions={actions}
-                  label={formatDay(date, i18n.language)}
+                  label={format.formatDateLong(date)}
                   showHours={index === 0}
                 />
               </section>

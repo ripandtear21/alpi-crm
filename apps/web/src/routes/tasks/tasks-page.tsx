@@ -41,6 +41,7 @@ import { tasksQueryKey, useTasksApi } from '../../components/task-form/tasks-api
 import { useCompleteTask } from '../../components/task-form/use-complete-task.ts'
 import { TaskTypeChips } from '../../components/task-type-chips/task-type-chips.tsx'
 import { TaskTypeIcon } from '../../components/task-type-icon/task-type-icon.tsx'
+import { useFormat } from '../../format/format-provider.tsx'
 import { Badge } from '../../ui/badge.tsx'
 import { Button, buttonClass } from '../../ui/button.tsx'
 import { Checkbox } from '../../ui/checkbox.tsx'
@@ -229,13 +230,14 @@ export function TasksPage({
   search = NO_SEARCH,
   onSearchChange,
 }: TasksPageProps) {
-  const { t, i18n } = useTranslation('tasks')
+  const { t } = useTranslation('tasks')
   const { t: tLists } = useTranslation('lists')
   const { t: tFilters } = useTranslation('filters')
   const tasksApi = useTasksApi()
   const queryClient = useQueryClient()
   const errorText = useTaskErrorText()
   const completeTask = useCompleteTask(projectId)
+  const format = useFormat()
 
   const [quick, setQuick] = useState<QuickFilter>('todo')
   const [range, setRange] = useState({ from: '', to: '' })
@@ -478,7 +480,7 @@ export function TasksPage({
     (['deal', 'contact', 'organization'] as const).filter((kind) => columns.includes(kind)),
   )
 
-  const collator = new Intl.Collator(i18n.language)
+  const collator = format.createCollator()
   const sorted = [...rows].sort((a, b) => {
     const by =
       sort.column === 'subject'
@@ -521,12 +523,6 @@ export function TasksPage({
     },
   })
 
-  const date = new Intl.DateTimeFormat(i18n.language, { dateStyle: 'short', timeZone: 'UTC' })
-  const dateTime = new Intl.DateTimeFormat(i18n.language, {
-    dateStyle: 'short',
-    timeStyle: 'short',
-  })
-  const day = (iso: string) => date.format(new Date(`${iso}T00:00:00Z`))
   const linkName = (kind: TaskLinkKind, id: string) => {
     const name = linkNames.get(`${kind}:${id}`)
     return name === undefined ? '…' : (name ?? t('screen.hidden'))
@@ -593,8 +589,15 @@ export function TasksPage({
     organization: (task) =>
       task.organizationId ? linkName('organization', task.organizationId) : '',
     start: (task) => {
-      const start = [day(task.startDate), task.startTime].filter(Boolean).join(' ')
-      return task.endDate === task.startDate ? start : `${start} – ${day(task.endDate)}`
+      // Дата — календарный день проекта, время — на часах: модуль формата не сдвигает их поясом
+      // (тикет crm-pipedrive-look/39). Между ними — как в formatDateTime: «08.12.2026 15:13»,
+      // «Dec 8, 2026, 3:13 PM».
+      const date = format.formatDate(task.startDate)
+      const gap = format.settings.dateFormat === 'us' ? ', ' : ' '
+      const start = task.startTime ? `${date}${gap}${format.formatTime(task.startTime)}` : date
+      return task.endDate === task.startDate
+        ? start
+        : `${start} – ${format.formatDate(task.endDate)}`
     },
     duration: (task) => {
       const minutes = durationMinutes(task)
@@ -604,8 +607,8 @@ export function TasksPage({
     priority: (task) => (task.priority ? t(`priority.${task.priority}`) : ''),
     result: (task) => (task.result ? t(`result.${task.result}`) : ''),
     note: (task) => <span className="tasks-note">{task.note ?? ''}</span>,
-    createdAt: (task) => dateTime.format(new Date(task.createdAt)),
-    doneAt: (task) => (task.doneAt ? dateTime.format(new Date(task.doneAt)) : ''),
+    createdAt: (task) => format.formatDateTime(task.createdAt),
+    doneAt: (task) => (task.doneAt ? format.formatDateTime(task.doneAt) : ''),
   }
   const columnLabel = (column: TaskColumn) => t(`screen.column.${column}`)
 

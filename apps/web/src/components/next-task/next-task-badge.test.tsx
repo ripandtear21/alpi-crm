@@ -3,6 +3,9 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { fakePreferencesApi } from '../../format/fake-preferences-api.ts'
+import { FormatProvider } from '../../format/format-provider.tsx'
+import type { PreferencesApi } from '../../format/preferences-api.ts'
 import { createI18n, type Language } from '../../i18n/index.ts'
 import { projectQueryKey } from '../project-switcher/current-project.tsx'
 import {
@@ -22,21 +25,27 @@ const DEAL = { id: ids.deal, title: 'Курс англійської' }
 
 function renderBadge(
   nextTask: NextTaskLabel | null,
-  { api = fakeTasksApi(), language = 'uk' }: { api?: FakeTasksApi; language?: Language } = {},
+  {
+    api = fakeTasksApi(),
+    language = 'uk',
+    preferences,
+  }: { api?: FakeTasksApi; language?: Language; preferences?: PreferencesApi | undefined } = {},
 ) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
   const view = render(
     <I18nextProvider i18n={createI18n(language)}>
       <QueryClientProvider client={queryClient}>
-        <TasksApiProvider api={api}>
-          <NextTaskBadge
-            nextTask={nextTask}
-            projectId={PROJECT}
-            currentUserId={ids.me}
-            deal={DEAL}
-          />
-        </TasksApiProvider>
+        <FormatProvider api={preferences} userId={ids.me} projectId={PROJECT}>
+          <TasksApiProvider api={api}>
+            <NextTaskBadge
+              nextTask={nextTask}
+              projectId={PROJECT}
+              currentUserId={ids.me}
+              deal={DEAL}
+            />
+          </TasksApiProvider>
+        </FormatProvider>
       </QueryClientProvider>
     </I18nextProvider>,
   )
@@ -153,5 +162,35 @@ describe('метка следующей задачи', () => {
     expect(within(dialog).queryByRole('checkbox', { name: 'Виконано' })).toBeNull()
     // Запланировать свою задачу к сделке можно и так.
     expect(within(dialog).getByRole('button', { name: '+ Заплануй задачу' })).toBeTruthy()
+  })
+})
+
+describe('метка следующей задачи: формат даты и времени (тикет crm-pipedrive-look/39)', () => {
+  async function when(preferences?: PreferencesApi): Promise<HTMLElement> {
+    const api = fakeTasksApi()
+    const task = fakeTask({ subject: 'Передзвонити', startDate: '2026-12-01', startTime: '15:13' })
+    api.tasks.push(task)
+    const nextTask: NextTaskLabel = {
+      state: 'overdue',
+      taskId: task.id,
+      startDate: '2026-12-01',
+      startTime: '15:13',
+    }
+    renderBadge(nextTask, { api, preferences })
+    await userEvent.click(screen.getByRole('button', { name: 'Наступна задача: прострочена' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Наступна задача' })
+    await within(dialog).findByText('Передзвонити')
+    return dialog.querySelector('.next-task-dialog__when') as HTMLElement
+  }
+
+  it('dmy и 24h: «01.12.2026, 15:13»', async () => {
+    expect((await when()).textContent).toBe('01.12.2026, 15:13')
+  })
+
+  it('us и 12h: «Dec 1, 2026, 3:13 PM»', async () => {
+    const shown = await when(
+      fakePreferencesApi({ language: 'uk', dateFormat: 'us', timeFormat: '12h' }),
+    )
+    await waitFor(() => expect(shown.textContent).toBe('Dec 1, 2026, 3:13\u00a0PM'))
   })
 })

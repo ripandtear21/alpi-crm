@@ -3,6 +3,9 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import userEvent from '@testing-library/user-event'
 import { I18nextProvider } from 'react-i18next'
 import { describe, expect, it } from 'vitest'
+import { fakePreferencesApi } from '../../format/fake-preferences-api.ts'
+import { FormatProvider } from '../../format/format-provider.tsx'
+import type { PreferencesApi } from '../../format/preferences-api.ts'
 import { createI18n } from '../../i18n/index.ts'
 import {
   type FakeTasksApi,
@@ -18,21 +21,28 @@ import { TasksApiProvider } from './tasks-api-context.tsx'
 // на несколько дней, «тривалість», «виконано» с «Результат», подстановка из сделки, архивный
 // тип и календарь дня ответственного справа.
 
-function renderForm(api: FakeTasksApi, props: Partial<TaskFormProps> = {}) {
+/** `preferences` — личные настройки формата; без них — dmy и 24h. */
+function renderForm(
+  api: FakeTasksApi,
+  props: Partial<TaskFormProps> = {},
+  preferences?: PreferencesApi,
+) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const saved: unknown[] = []
   render(
     <I18nextProvider i18n={createI18n('uk')}>
       <QueryClientProvider client={queryClient}>
-        <TasksApiProvider api={api}>
-          <TaskForm
-            projectId="project-1"
-            currentUserId={ids.me}
-            anchor={{ entity: 'deals', id: ids.deal }}
-            onSaved={(task) => saved.push(task)}
-            {...props}
-          />
-        </TasksApiProvider>
+        <FormatProvider api={preferences} userId={ids.me} projectId="project-1">
+          <TasksApiProvider api={api}>
+            <TaskForm
+              projectId="project-1"
+              currentUserId={ids.me}
+              anchor={{ entity: 'deals', id: ids.deal }}
+              onSaved={(task) => saved.push(task)}
+              {...props}
+            />
+          </TasksApiProvider>
+        </FormatProvider>
       </QueryClientProvider>
     </I18nextProvider>,
   )
@@ -375,5 +385,47 @@ describe('Окно задачи', () => {
 
     await waitFor(() => expect(api.calls.reopen).toEqual([task.id]))
     expect(api.calls.update).toHaveLength(0)
+  })
+})
+
+describe('Календар дня: формат даты и времени (тикет crm-pipedrive-look/39)', () => {
+  async function dayOf(preferences?: PreferencesApi) {
+    const api = fakeTasksApi()
+    api.tasks.push(
+      fakeTask({
+        subject: 'Зустріч',
+        startDate: '2026-12-10',
+        startTime: '15:13',
+        endDate: '2026-12-10',
+        endTime: '16:00',
+      }),
+    )
+    renderForm(api, {}, preferences)
+    await form()
+    setValue('Дата початку', '2026-12-10')
+    const day = screen.getByRole('region', { name: 'Календар дня' })
+    const item = (await within(day).findByText('Зустріч', { exact: false })).closest('li')
+    return { title: () => day.querySelector('h3')?.textContent, item: () => item?.textContent }
+  }
+
+  it('dmy и 24h: «10 груд.», «15:13–16:00»', async () => {
+    const { title, item } = await dayOf()
+    expect(title()).toBe('10 груд.')
+    expect(item()).toContain('15:13–16:00')
+  })
+
+  it('стёртая дата начала — заголовок пустой, форма на месте (модулю формата не передаётся)', async () => {
+    const { title } = await dayOf()
+    setValue('Дата початку', '')
+    expect(title()).toBe('')
+    expect(screen.getByRole('form', { name: 'Нова задача' })).toBeTruthy()
+  })
+
+  it('us и 12h: «Dec 10», «3:13 PM–4:00 PM»', async () => {
+    const { title, item } = await dayOf(
+      fakePreferencesApi({ language: 'uk', dateFormat: 'us', timeFormat: '12h' }),
+    )
+    await waitFor(() => expect(title()).toBe('Dec 10'))
+    expect(item()).toContain('3:13\u00a0PM–4:00\u00a0PM')
   })
 })
