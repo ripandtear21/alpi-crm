@@ -1,7 +1,8 @@
 # Метки сделок: таблицы, RLS и справочник /v1/deal-labels
 
 Type: task
-Status: claimed 2026-12-06T04:02Z
+Status: done 2026-12-06T05:37Z
+PR: #230
 Branch: crm-pipedrive-look/41
 Risk: high
 Blocked by: —
@@ -36,15 +37,21 @@ Source: перенесён из `crm-integrations-api/06` (решение орк
 
 - [ ] Тест изоляции (`packages/db/src/project-isolation.test.ts`): метки и связи проекта A не видны в контексте B без фильтра в коде; связь с меткой чужого проекта не вставляется (составной ключ).
   - evidence: test-run pass · `pnpm vitest run packages/db/src/project-isolation.test.ts apps/api/src/deal-labels/deal-labels.test.ts` exit 0 · mac - · 3e3b7740486e44547d3715cd95099f425f6b615d
+  - evidence: review pass · PR #230 · - - · 1798f3e6a1193ded7aa56ced18e78603a6d3b5f7
 - [ ] Тест справочника на embedded PostgreSQL: администратор создаёт, переименовывает, меняет цвет и порядок, удаляет метку; занятое название — `409`; 101-я метка — `422`; менеджер без права «воронки» — `403`; удаление снимает метку со сделок и пишет запись в журнал.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deal-labels/deal-labels.test.ts` exit 0 · mac - · 3e3b7740486e44547d3715cd95099f425f6b615d
+  - evidence: review pass · PR #230 · - - · 1798f3e6a1193ded7aa56ced18e78603a6d3b5f7
 - [ ] Тест ключом (образец — `apps/api/src/deals/api-key.test.ts`): `GET /v1/deal-labels` — `200`; `POST`, `PATCH`, `DELETE` ключом — `403 API_KEY_NOT_ALLOWED`; ключ проекта B меток проекта A не видит.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deal-labels/deal-labels.test.ts` exit 0 · mac - · 3e3b7740486e44547d3715cd95099f425f6b615d
+  - evidence: review pass · PR #230 · - - · 1798f3e6a1193ded7aa56ced18e78603a6d3b5f7
 - [ ] Ограничение базы: связь без автора или с двумя авторами не вставляется.
   - evidence: test-run pass · `pnpm vitest run packages/db/src/project-isolation.test.ts` exit 0 · mac - · 3e3b7740486e44547d3715cd95099f425f6b615d
+  - evidence: review pass · PR #230 · - - · 1798f3e6a1193ded7aa56ced18e78603a6d3b5f7
 - [ ] `GET /v1/openapi.json` описывает `GET /v1/deal-labels`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deal-labels/deal-labels.test.ts` exit 0 · mac - · 3e3b7740486e44547d3715cd95099f425f6b615d
+  - evidence: review pass · PR #230 · - - · 1798f3e6a1193ded7aa56ced18e78603a6d3b5f7
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47609317504 · ci - · 1798f3e6a1193ded7aa56ced18e78603a6d3b5f7
 
 Проверка: max-review и линза безопасности (`security`) — новые таблицы, RLS, составные ключи.
 

@@ -141,3 +141,13 @@ Code: `apps/web/src/routes/settings/history/history-page.test.tsx:216-221` · ke
 3. Почему дата подтверждения «наздогнати» не сдвигается поясом браузера?
    - Ответ: в поле лежит календарный день `YYYY-MM-DD`, а модуль такую строку показывает как есть, в UTC, а не как момент в поясе браузера.
    - Строки: `apps/web/src/routes/settings/webhooks/webhooks-page.tsx:751-752`
+
+## 10. Что нашёл review и что осталось
+
+> VERIFIED
+> Noted: [low] правило no-direct-intl.test.ts ищет по тексту — Intl['DateTimeFormat'] через скобки не поймает (подход задан тикетом); [low] пункт «pnpm verify зелёный» без строки ci-check — её пишет land; [low] три старых теста экранов (audit-page, api-keys-page, fields-page) упираются в 5-секундный таймаут под нагрузкой — возможные ложные падения CI.
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 88891
+> Не проверено (could not verify):
+> - not verified: вид us/12h на экранах ключей API, «Джерела», вебхуков, полей, дублей и слияний — только через модуль и правило.
+> - not verified: из 9 мутантов исполнителя повторён только тест-запрет.

@@ -169,3 +169,16 @@ export function dealLabelsRoutes() {
 3. Откуда ответ удаления знает число сделок, если связи уходят каскадом?
    - Ответ: связи считаются до удаления, пока метка заблокирована `FOR UPDATE`. Новая связь ждёт конца транзакции, поэтому число точное.
    - Строки: `apps/api/src/deal-labels/deal-labels.ts:250-262`
+
+## 10. Что нашёл review и что осталось
+
+> VERIFIED
+> Noted: [low] пункт «pnpm verify зелёный (CI)» без строки evidence ci-check — её пишет land из state file при закрытии тикета; [low] (security) первичный ключ deal_label_link (deal_id, label_id) без project_id — маршрут постановки меток (тикет 42) должен отвечать одинаково на повтор связи и на чужие id; [low] deal_label_link_api_key_fkey без on delete — долг тикету 42 (записан в «Результате»).
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 44035 + 60904 = 104939
+> Не проверено (could not verify):
+> - not verified: гонка двух запросов у предела 100 и у уникальности названия тестом не воспроизведена (защита — advisory lock и 23505 → 409).
+> - not verified: подписи deal_label.* на экране журнала (audit-page.tsx:180-235) прочитаны, не отрисованы.
+> - not verified: из 8+1 мутантов исполнителя повторён один (deal-labels.ts:141, красный).
+> - not verified: полные pnpm verify и e2e локально не запускались — зелёный CI на 1798f3e.
+> - not verified (security): мутации миграций не делались; маршрута записи deal_label_link через API в PR нет.
