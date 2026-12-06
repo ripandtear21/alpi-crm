@@ -26,10 +26,14 @@ Source: решение владельца 2026-12-04 (пункт 2 — «кар�
 ## Done when
 
 - [ ] Тест карточки: порядок строк как в Pipedrive; полоска метки с названием в доступном имени; инициалы и имя ответственного; организация скрыта, если её нет; дата меняется на время обновления при сортировке «Час оновлення».
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/deal-card/deal-card.test.tsx apps/web/src/routes/deals/kanban-page.test.tsx` exit 0 · mac - · 7661af8772e8ae656a15a353ceec4da0d501b204
 - [ ] Тест карточки: организация вне охвата (`organizationName: null`) не показывается.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/deal-card/deal-card.test.tsx` exit 0 · mac - · 7661af8772e8ae656a15a353ceec4da0d501b204
 - [ ] Проверка axe без нарушений (как в существующих тестах экранов).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/deal-card/deal-card.test.tsx apps/web/src/routes/deals/kanban-page.test.tsx` exit 0 · mac - · 7661af8772e8ae656a15a353ceec4da0d501b204
 - [ ] Скриншоты светлой и тёмной темы приложены к отчёту (1440 px и 390 px).
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · 7661af8772e8ae656a15a353ceec4da0d501b204
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
 ## Результат
