@@ -21,7 +21,7 @@ Source: отчёт волны crm-pipedrive-look (тикеты 04, 23, 29, 36, 3
 - `apps/api/src/deals/openapi.ts`, `apps/api/src/deals/store.ts`, `apps/api/src/deals/deals.ts`
 - `packages/db/migrations/0048_deal_lost_comment.ts`
 - `packages/db/migrations/0054_deal_lost_field_codes.ts` — база тоже запрещает коды системных полей (проверка `field_definition_code_not_system`, `0016_fields.ts`): новые коды сделки — новой миграцией (решение оркестратора 2026-12-06, номер 0054)
-- тесты рядом: `apps/api/src/deals/list-actions.test.ts` (выгрузка CSV), `apps/api/src/deals/sort.test.ts`, `apps/api/src/deals/api-key.test.ts`, `apps/api/src/deals/deals.test.ts`, `packages/shared/src/fields/fields.test.ts`, `apps/api/src/fields/fields.test.ts`, `packages/db/src/deal-lost.test.ts`, `packages/db/src/deal-lost-field-codes.test.ts` (миграция 0054)
+- тесты рядом: `apps/api/src/deals/list-actions.test.ts` (выгрузка CSV), `apps/api/src/deals/sort.test.ts`, `apps/api/src/deals/api-key.test.ts`, `apps/api/src/deals/deals.test.ts`, `packages/shared/src/fields/fields.test.ts`, `apps/api/src/fields/fields.test.ts`, `packages/db/src/deal-lost.test.ts`, `packages/db/src/deal-lost-field-codes.test.ts` (миграция 0054), `packages/db/src/project-isolation.test.ts` (список миграций и шагов отката — добавить 0054)
 - Code story: `.scratch/crm-pipedrive-look/stories/47-wave-followups-lost-reason-and-list.md`
 
 ## Done when

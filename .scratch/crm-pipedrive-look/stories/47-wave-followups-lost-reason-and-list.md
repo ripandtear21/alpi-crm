@@ -164,6 +164,7 @@ export async function down(db: Kysely<unknown>): Promise<void> {
 - `pnpm vitest run --no-file-parallelism apps/api/src/deals/sort.test.ts apps/api/src/deals/list-actions.test.ts apps/api/src/deals/api-key.test.ts apps/api/src/deals/deals.test.ts apps/api/src/fields/fields.test.ts` — exit 0.
 - Остальные тесты модуля сделок (`board`, `filter-id`, `labels`, `lines`, `next-task`, `stage-entries`, `transfer`, `updated-at-touch`) и `apps/api/src/http/http.test.ts` — exit 0.
 - Мутанты (условие снято или обращено, файл восстановлен из копии): отказ 0054, новые коды в списке 0054, отказ отката 0048, код `lost_comment` в `packages/shared`, свободная причина и столбец комментария в CSV, `lost_reason_text` в ключе сортировки, `.trim()` у причины и у комментария в схеме — каждый ломает свой тест.
+- `pnpm vitest run --no-file-parallelism packages/db/src/project-isolation.test.ts` — общий список миграций и шагов отката теперь включает 0054; exit 0 (тест полного отката на перегруженной машине прошёл отдельным прогоном).
 - `gate fast` (lint, typecheck) — exit 0.
 
 ## Проверить себя
