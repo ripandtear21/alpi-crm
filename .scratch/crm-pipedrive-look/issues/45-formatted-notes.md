@@ -57,3 +57,20 @@ Source: решение владельца 2026-12-04 (ответ C: «замет
 Проверка: max-review и линза безопасности (`security`) — хранимый HTML от пользователей, ключей API и Pipedrive (XSS), белый список, вставка из буфера, картинки — только из файлов CRM своего проекта, без внешних запросов.
 
 ## Результат
+
+**Библиотека очистки — `sanitize-html` 2.18.2** (разбор — `htmlparser2` 12.0.0, он же подключён напрямую для `noteToPlainText` и `noteImageRefs`), в `packages/shared/package.json`. Почему: белый список тегов, атрибутов и схем адресов из коробки, работает одинаково в Node и в браузере без DOM; DOMPurify в Node требует jsdom, а под happy-dom в тестах клиента ненадёжен; js-xss не экранирует `&` в тексте. Своего разбора HTML нет; регулярные выражения — только для пути файла CRM и выбора «простой текст или HTML» в `noteHtmlFromInput`, после которого очистка идёт в обоих случаях. Дополнительно к библиотеке: ссылка остаётся, только если `new URL(href)` даёт схему `http:`, `https:`, `mailto:` или `tel:` (относительные, `//хост`, `java\tscript:` — без `href`); `div` → `<br>` (строки редактора браузера и Pipedrive), `h1`–`h6` → `p`; канон — `<br>` без косой черты, переносы по краям убраны.
+
+Сделано:
+- `packages/shared/src/notes/html.ts` — `sanitizeNoteHtml(html, { keepImage })`, `noteHtmlFromInput`, `plainTextToNoteHtml`, `noteToPlainText`, `isNoteEmpty`, `isSafeNoteLink`, `noteImageSrc`, `parseNoteImageSrc`, `noteImageRefs`.
+- `apps/api/src/notes/images.ts` — `filterNoteImages(db, projectId, html)`: `img` остаётся, только если файл живой, в проекте, привязан к записи из пути и его тип — картинка из `ALLOWED_TYPES` (`files/sniff.ts`, без SVG).
+- `apps/api/src/notes/notes.ts` — `POST`, `PATCH`, `PUT` очищают текст до проверки длины; пустая — `400 INVALID_NOTE`; предел — 20 000 символов очищенного HTML, сырой ввод — до 100 000 (`MAX_NOTE_INPUT_LENGTH`). OpenAPI: описание `text`.
+- `packages/db/migrations/0052_note_html.ts` — перевод старых заметок; повторный `up` ничего не меняет; проверка базы на длину `note.text` — 100 000.
+- `apps/web/src/components/note-editor/` — `NoteEditor` (панель, Ctrl/⌘+B/I/U, ссылка, вставка и перетаскивание, картинки), `NoteHtml` (показ без `dangerouslySetInnerHTML`, ссылки синие, превью картинок через клиент API, «Зображення недоступне»). «Історія» (`timeline.tsx`) — поле заметки и «Змінити» редактором, текст — `NoteHtml`.
+
+Решено без владельца (оркестратор по раннему обзору, 2026-12-06) — подтвердить:
+- История правки ключом хранит очищенный HTML, а не `noteToPlainText`: откат (`history/key-undo/parts.ts`) пишет прежний текст обратно в `note.text`. Откат прогоняет прежний текст через ту же нормализацию, что запись заметки (простой текст — экранированный HTML с `<br>`, HTML — очистка и проверка картинок); пустой после неё — откат поля отклоняется (`INVALID_VALUE`).
+- Миграция 0052 переводит все заметки, включая длиннее 20 000 после экранирования, и поднимает проверку базы на `note.text` до 100 000 символов. `down` возвращает 20 000, только если все заметки влезают, иначе падает с понятной ошибкой; тексты остаются HTML.
+- `TimelineApi.uploadFile` отдаёт `{ id }` нового файла (`timeline-api.ts`, `fake-timeline-api.ts`).
+- «Фокус» не тронут: заметок в нём нет до тикета 32 — часть пункта 4 «Done when» про «Фокус» не проверена (not verified: в «Фокусі» нет заметок до тикета 32).
+
+Вне списка файлов тикета, но нужно для зелёного CI: `packages/db/src/project-isolation.test.ts` (список миграций — `0052_note_html`), `apps/web/src/routes/deals/$dealId/deal-card-page.test.tsx` и `timeline-chips.test.tsx` (поле заметки — contentEditable, не `textarea`).
