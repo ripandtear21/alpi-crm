@@ -164,6 +164,21 @@ describe('NoteEditor: форматирование', () => {
   })
 })
 
+describe('NoteEditor: строки (Enter)', () => {
+  // Enter в contentEditable Chromium оборачивает строку в div, пустая строка — `<div><br></div>`.
+  // Блок div — одна строка: после сохранения одна пустая строка остаётся одной (находка
+  // max-review PR #237: было `a<br><br><br>b`), строка перед текстом не сливается с ним.
+  it.each([
+    ['a, Enter, Enter, b', 'a<div><br></div><div>b</div>', 'a<br><br>b'],
+    ['строка, потом текст', '<div>b</div>c', 'b<br>c'],
+  ])('%s', async (_name, typed, saved) => {
+    const { editor, last } = renderEditor('')
+    editor.innerHTML = typed
+    fireEvent.input(editor)
+    await waitFor(() => expect(last()).toBe(saved))
+  })
+})
+
 describe('NoteEditor: вставка из буфера', () => {
   it('HTML со <script> — без скрипта, форматирование остаётся', async () => {
     const { editor, last } = renderEditor('<p>Привіт </p>')
