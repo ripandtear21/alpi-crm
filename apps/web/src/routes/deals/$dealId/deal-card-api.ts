@@ -87,6 +87,15 @@ export interface OrganizationCard {
   custom: Record<string, unknown>
 }
 
+/**
+ * Дни сделки на этапе текущей воронки (StageDays в apps/api/src/deals/stage-entries.ts): только
+ * этапы с историей входов, в порядке этапов воронки (тикет crm-pipedrive-look/34).
+ */
+export interface StageDays {
+  stageId: string
+  days: number
+}
+
 /** Изменение полей сделки: только названные поля. */
 export interface DealChange {
   title?: string
@@ -130,6 +139,8 @@ export interface DealCardApi {
   /** Права пользователя в текущем проекте. */
   access(projectId: string): Promise<ProjectAccess>
   deal(projectId: string, dealId: string): Promise<DealCard>
+  /** Дни на этапах текущей воронки; этапа без истории в ответе нет. */
+  stageDays(projectId: string, dealId: string): Promise<StageDays[]>
   update(projectId: string, dealId: string, change: DealChange): Promise<DealCard>
   /**
    * Смена этапа; `custom` — значения обязательных полей из формы заполнения (тикет
@@ -232,6 +243,7 @@ export function createDealCardApi(
   return {
     access: (projectId) => send(projectId, 'GET', '/project/access'),
     deal: (projectId, id) => send(projectId, 'GET', deal(id)),
+    stageDays: (projectId, id) => send(projectId, 'GET', `${deal(id)}/stage-entries`),
     update: (projectId, id, change) => send(projectId, 'PUT', deal(id), change),
     changeStage: (projectId, id, stageId, custom) =>
       action(projectId, id, 'stage', custom ? { stageId, custom } : { stageId }),

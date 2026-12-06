@@ -1118,6 +1118,8 @@ describe('запросы сделок по ключу API', () => {
       'post /deals/{id}/archive',
       'post /deals/{id}/unarchive',
       'post /deals/{id}/move',
+      // Дни сделки на этапах (тикет crm-pipedrive-look/34): только чтение.
+      'get /deals/{id}/stage-entries',
     ]
 
     it('содержит все маршруты сделок, открытые ключу, с примерами, и только их', async () => {

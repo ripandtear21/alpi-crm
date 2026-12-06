@@ -34,7 +34,6 @@ import { dealMergesQueryKey } from './merge/undo-deal-merge.tsx'
 // выигрыша — подсказка «Запланувати задачу через 3 місяці?» (тикет crm-tasks/08).
 
 const MAX_TITLE_LENGTH = 200
-const DAY_MS = 86_400_000
 /** Значение списка ответственных «в общую очередь». */
 const QUEUE = ''
 
@@ -66,6 +65,21 @@ export function DealHeader({ card }: { card: DealCardModel }) {
   const fields = useQuery({
     queryKey: fieldsQueryKey(card.projectId, 'deal'),
     queryFn: () => fieldsApi.fields(card.projectId, 'deal'),
+    retry: false,
+  })
+  // Дни на этапах (тикет crm-pipedrive-look/34): ключ — этап, его время и статус сделки, чтобы
+  // смена этапа, перенос, выигрыш, проигрыш и «Відкрити знову» перечитывали дни.
+  const stageDays = useQuery({
+    queryKey: [
+      'deal-stage-days',
+      card.projectId,
+      deal.id,
+      deal.stageId,
+      deal.stageChangedAt,
+      deal.status,
+    ],
+    queryFn: () => card.api.stageDays(card.projectId, deal.id),
+    select: (items) => new Map(items.map((item) => [item.stageId, item.days])),
     retry: false,
   })
 
@@ -184,7 +198,7 @@ export function DealHeader({ card }: { card: DealCardModel }) {
           )}
         </div>
       </div>
-      <StagePath card={card} place={place} />
+      <StagePath card={card} place={place} days={stageDays.data ?? null} />
       <p className="deal-card__row3">
         <PipelineLink card={card} onOpen={() => setOpened('move')} />
       </p>
@@ -365,19 +379,28 @@ function Owner({
   )
 }
 
-function StagePath({
-  card,
-  place,
-}: {
+interface StagePathProps {
   card: DealCardModel
   place: (title: string, action: Placing) => Promise<void>
-}) {
+  /**
+   * Дни на этапах текущей воронки по id этапа (ответ `stage-entries`, тикет
+   * crm-pipedrive-look/34). Этапа нет — у него только название; null — дни ещё не загружены
+   * или не пришли: только названия.
+   */
+  days: ReadonlyMap<string, number> | null
+}
+
+function StagePath({ card, place, days }: StagePathProps) {
   const { t } = useTranslation('deal-card')
   const { deal, api, projectId } = card
   const pipeline = card.pipelines.find((item) => item.id === deal.pipelineId)
   const stages = pipeline?.stages ?? []
   const current = stages.findIndex((stage) => stage.id === deal.stageId)
-  const days = Math.max(0, Math.floor((Date.now() - Date.parse(deal.stageChangedAt)) / DAY_MS))
+  /** «N дн. · Етап» — на пройденных и текущем, если у этапа есть история; иначе название. */
+  const label = (name: string, stageId: string, index: number) => {
+    const count = index <= current ? days?.get(stageId) : undefined
+    return count === undefined ? name : `${t('stages.days', { count })} · ${name}`
+  }
   return (
     <ol className="deal-card__path" aria-label={t('stages.label')}>
       {stages.map((stage, index) => (
@@ -399,11 +422,7 @@ function StagePath({
               )
             }}
           >
-            <span>
-              {index === current
-                ? `${t('stages.days', { count: days })} · ${stage.name}`
-                : stage.name}
-            </span>
+            <span>{label(stage.name, stage.id, index)}</span>
           </button>
         </li>
       ))}

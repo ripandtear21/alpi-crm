@@ -33,10 +33,7 @@
   },
   "stages": {
     "label": "Етапи воронки",
-    "days_one": "{{count}} день",
-    "days_few": "{{count}} дні",
-    "days_many": "{{count}} днів",
-    "days_other": "{{count}} дня"
+    "days": "{{count}} дн."
   },
   "lose": {
     "title": "Угода програна",

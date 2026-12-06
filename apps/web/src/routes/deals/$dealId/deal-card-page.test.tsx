@@ -210,7 +210,7 @@ describe('карточка сделки: статусы', () => {
     const { api } = await renderCard()
     const path = screen.getByRole('list', { name: 'Етапи воронки' })
     const current = within(path).getByRole('button', { current: 'step' })
-    expect(current.textContent).toBe('3 дні · Контакт')
+    await waitFor(() => expect(current.textContent).toBe('3 дн. · Контакт'))
     fireEvent.click(within(path).getByRole('button', { name: 'Рішення' }))
     await waitFor(() => expect(api.deals[0]?.stageId).toBe(STAGES.decision))
     expect(api.calls).toEqual(['stage'])
@@ -1539,5 +1539,112 @@ describe('карточка сделки: формат дат и денег по 
     await waitFor(() => expect(screen.getByTestId('deal-amount').textContent).toBe('€10,455'))
     expect(screen.getAllByText('Dec 4, 2026').length).toBe(2)
     await waitFor(() => expect(when()).toBe('Dec 4, 2026, 3:13\u00a0PM'))
+  })
+})
+
+// Полоса этапов (тикет crm-pipedrive-look/34): «N дн. · Етап» на пройденных и текущем — по
+// ответу `stage-entries`; будущие — только название, серым текстом без фона.
+describe('карточка сделки: дни на этапах', () => {
+  const stagesPath = () => screen.getByRole('list', { name: 'Етапи воронки' })
+  const stageTexts = () =>
+    within(stagesPath())
+      .getAllByRole('button')
+      .map((button) => button.textContent)
+
+  it('дни на пройденном и текущем, на будущем — только название', async () => {
+    await renderCard()
+    await waitFor(() =>
+      expect(stageTexts()).toEqual(['5 дн. · Новий лід', '3 дн. · Контакт', 'Рішення']),
+    )
+    expect(within(stagesPath()).getByRole('button', { current: 'step' }).textContent).toBe(
+      '3 дн. · Контакт',
+    )
+  })
+
+  it('этап, который сделка проходила, но он теперь впереди, — без дней', async () => {
+    const api = fakeDealCardApi()
+    api.stageDaysOf[DEAL_ID] = [
+      { stageId: STAGES.lead, days: 1 },
+      { stageId: STAGES.contact, days: 2 },
+      { stageId: STAGES.decision, days: 4 },
+    ]
+    await renderCard({ api })
+    await waitFor(() =>
+      expect(stageTexts()).toEqual(['1 дн. · Новий лід', '2 дн. · Контакт', 'Рішення']),
+    )
+  })
+
+  it('история только текущего этапа (сделка старше истории) — у пройденного только название', async () => {
+    const api = fakeDealCardApi()
+    api.stageDaysOf[DEAL_ID] = [{ stageId: STAGES.contact, days: 40 }]
+    await renderCard({ api })
+    await waitFor(() => expect(stageTexts()).toEqual(['Новий лід', '40 дн. · Контакт', 'Рішення']))
+  })
+
+  it('без истории — только названия, и у текущего тоже', async () => {
+    const api = fakeDealCardApi()
+    api.stageDaysOf = {}
+    let answered = 0
+    const stageDays = api.stageDays
+    api.stageDays = async (...args) => {
+      const days = await stageDays(...args)
+      answered += 1
+      return days
+    }
+    await renderCard({ api })
+    await waitFor(() => expect(answered).toBeGreaterThan(0))
+    // Ответ пришёл и отрисован: подождать ещё один круг событий.
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(stageTexts()).toEqual(['Новий лід', 'Контакт', 'Рішення'])
+  })
+
+  it('смена этапа перечитывает дни', async () => {
+    const { api } = await renderCard()
+    await waitFor(() => expect(stageTexts()[1]).toBe('3 дн. · Контакт'))
+    api.stageDaysOf[DEAL_ID] = [
+      { stageId: STAGES.lead, days: 5 },
+      { stageId: STAGES.contact, days: 3 },
+      { stageId: STAGES.decision, days: 0 },
+    ]
+    fireEvent.click(within(stagesPath()).getByRole('button', { name: 'Рішення' }))
+    await waitFor(() =>
+      expect(stageTexts()).toEqual(['5 дн. · Новий лід', '3 дн. · Контакт', '0 дн. · Рішення']),
+    )
+  })
+
+  it('ru: «N дн. · Этап»; axe полосы — без нарушений', async () => {
+    await renderCard({ language: 'ru' })
+    const path = screen.getByRole('list', { name: 'Этапы воронки' })
+    await waitFor(() =>
+      expect(within(path).getByRole('button', { current: 'step' }).textContent).toBe(
+        '3 дн. · Контакт',
+      ),
+    )
+    expect(await axeViolations(path)).toEqual([])
+  })
+
+  // Стили — из файлов, как в проверке заголовков групп выше: happy-dom считает каскад.
+  it('будущий этап — без фона, серым текстом; пройденный и текущий — зелёные', async () => {
+    const style = document.createElement('style')
+    style.textContent = ['../../../styles/tokens.css', './deal-card.css']
+      .map((path) => readFileSync(fileURLToPath(new URL(path, import.meta.url)), 'utf8'))
+      .join('\n')
+    document.head.append(style)
+    try {
+      await renderCard()
+      const [done, current, future] = within(stagesPath()).getAllByRole('button')
+      if (!done || !current || !future) throw new Error('нет трёх этапов')
+      const background = (node: Element) => getComputedStyle(node).backgroundColor
+      expect(background(done)).toBe(background(current))
+      expect(background(current)).not.toBe('')
+      expect(['transparent', 'rgba(0, 0, 0, 0)']).toContain(background(future))
+      // Цвет токена непустой — иначе сравнение ниже прошло бы впустую.
+      const ink3 = getComputedStyle(document.documentElement).getPropertyValue('--ink-3').trim()
+      expect(ink3).toMatch(/^#[0-9a-f]{6}$/i)
+      expect(getComputedStyle(future).color).toBe(ink3)
+      expect(getComputedStyle(current).color).not.toBe(ink3)
+    } finally {
+      style.remove()
+    }
   })
 })

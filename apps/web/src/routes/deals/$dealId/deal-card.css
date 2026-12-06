@@ -104,7 +104,10 @@
   margin: 0;
 }
 
-/* Полоса этапов 24 px: равные шевроны с остриём 6 px, пройденные и текущий — зелёные. */
+/*
+ * Полоса этапов 24 px: равные шевроны с остриём 6 px, пройденные и текущий — зелёные; будущие —
+ * серый текст без фона, как в Pipedrive (тикет crm-pipedrive-look/34).
+ */
 .deal-card__path {
   display: flex;
   list-style: none;
@@ -124,8 +127,8 @@
   height: 24px;
   border: 0;
   padding: 0 var(--s-3);
-  background: var(--raised);
-  color: var(--ink-2);
+  background: transparent;
+  color: var(--ink-3);
   font: inherit;
   font-size: 12px;
   clip-path: polygon(0 0, calc(100% - 6px) 0, 100% 50%, calc(100% - 6px) 100%, 0 100%, 6px 50%);
