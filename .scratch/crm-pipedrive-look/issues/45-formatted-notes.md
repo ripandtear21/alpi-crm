@@ -1,13 +1,7 @@
 # Заметки с форматированием, как в Pipedrive: хранение безопасного HTML, очистка, редактор, показ и превью картинок из файлов CRM
 
 Type: task
-Status: blocked 2026-12-06T17:16Z
-Blocked reason: max-review REJECTED, PR #237: notes.ts:197 — вложенные теги («<b>»×33 333, ~100 КБ) держат API 12–15 с на запрос: пять синхронных очисток sanitize-html до проверки предела 20 000; тот же путь у отката ключом (key-undo/parts.ts:182)
-Waits: owner
-Question: Доработать или слить PR #237 как есть?
-Options:
-- Доработать: ранняя проверка длины после noteHtmlFromInput, предел глубины или входа, без повторных очисток
-- Слить как есть
+Status: claimed 2026-12-06T21:37Z
 Branch: crm-pipedrive-look/45
 Risk: high
 Blocked by: 02, 33
