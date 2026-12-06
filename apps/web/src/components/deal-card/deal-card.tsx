@@ -1,3 +1,4 @@
+import type { DealLabelSummary } from '@alpi/shared'
 import type { DragEvent, MouseEvent, ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useFormat } from '../../format/format-provider.tsx'
@@ -6,13 +7,17 @@ import { Badge } from '../../ui/badge.tsx'
 import { Button } from '../../ui/button.tsx'
 import { cx } from '../../ui/cx.ts'
 import { Menu, type MenuItem } from '../../ui/menu.tsx'
+import { LabelStripe } from '../deal-labels/label-stripe.tsx'
 import './deal-card.css'
 
-// Карточка сделки на канбане (тикет crm-deals/11): название (ссылка на карточку сделки),
-// основной контакт, сумма с валютой, ответственный или «без відповідального» с кнопкой
-// «Взяти в роботу», метка следующей задачи (тикет crm-tasks/07: её передаёт канбан — ей нужны
-// проект и пользователь) и меню действий — смена этапа, выигрыш, проигрыш: на телефоне
-// перетаскивания нет, а с клавиатуры так удобнее.
+// Карточка сделки на канбане (тикет crm-deals/11; вид Pipedrive — тикет crm-pipedrive-look/10,
+// docs/research/pipedrive-screens.md, §2.3). Сверху вниз: полоска меток (подсказка — названия),
+// название (ссылка на карточку сделки, до 4 строк), организация, основной контакт, дата
+// («Створено» или «Час оновлення» — по сортировке канбана), плашка «Виграно» / «Програно» у
+// закрытой, сумма с валютой. Внизу слева — круг с инициалами ответственного (подсказка — имя) или
+// «без відповідального» с кнопкой «Взяти в роботу», справа — метка следующей задачи (тикет
+// crm-tasks/07: её передаёт канбан — ей нужны проект и пользователь) и меню действий — смена
+// этапа, выигрыш, проигрыш: на телефоне перетаскивания нет, а с клавиатуры так удобнее.
 
 /** Кнопки, ссылки и меню внутри карточки: их нажатие панель не открывает. */
 const INTERACTIVE = 'a, button, input, select, textarea, [role="menu"], [role="menuitem"]'
@@ -20,6 +25,19 @@ const INTERACTIVE = 'a, button, input, select, textarea, [role="menu"], [role="m
 /** Обычное нажатие: левая кнопка без Ctrl/⌘, Shift и Alt. */
 const plainClick = (event: MouseEvent) =>
   event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey
+
+/** Инициалы для круга ответственного: первые буквы первых двух слов имени, заглавные. */
+function initials(name: string): string {
+  return name
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((word) => Array.from(word)[0]?.toUpperCase() ?? '')
+    .join('')
+}
+
+/** Какую дату показывает карточка: «Створено» или «Час оновлення». */
+export type DealCardDate = 'createdAt' | 'updatedAt'
 
 export interface DealCardProps {
   deal: BoardDeal
@@ -43,6 +61,13 @@ export interface DealCardProps {
   onOpen?: () => void
   /** Сделка открыта в панели: акцентная рамка, `aria-current`. */
   active?: boolean
+  /** Справочник меток проекта (useDealLabels): по нему полоска меток сделки. */
+  labels?: readonly DealLabelSummary[]
+  /**
+   * Дата на карточке: по умолчанию «Створено»; канбан с сортировкой по «Час оновлення»
+   * показывает время обновления (решение владельца 2026-12-04, spec.md эпика).
+   */
+  date?: DealCardDate
 }
 
 export function DealCard({
@@ -57,9 +82,13 @@ export function DealCard({
   nextTask,
   onOpen,
   active = false,
+  labels = [],
+  date = 'createdAt',
 }: DealCardProps) {
   const { t } = useTranslation('deals')
   const format = useFormat()
+  const dateValue = deal[date]
+  const ownerName = deal.ownerName ?? ''
   return (
     // biome-ignore lint/a11y/useKeyWithClickEvents: с клавиатуры сделку открывает заголовок-ссылка
     <article
@@ -88,6 +117,7 @@ export function DealCard({
       }}
       onDragEnd={onDragEnd}
     >
+      <LabelStripe labelIds={deal.labelIds} labels={labels} />
       <a
         className="deal-card__title"
         href={href}
@@ -101,6 +131,11 @@ export function DealCard({
       >
         {deal.title}
       </a>
+      {deal.organizationName !== null && (
+        <span className="deal-card__meta deal-card__org" title={deal.organizationName}>
+          {deal.organizationName}
+        </span>
+      )}
       {deal.contactName === null ? (
         <span className="deal-card__meta">{t('card.contactHidden')}</span>
       ) : (
@@ -108,12 +143,18 @@ export function DealCard({
           <span className="deal-card__meta">{deal.contactName}</span>
         )
       )}
-      <div className="deal-card__row">
-        <span className="deal-card__amount">{format.formatMoney(deal.amount, deal.currency)}</span>
-        <span className="deal-card__task" data-slot="next-task">
-          {nextTask}
-        </span>
-      </div>
+      <span className="deal-card__meta deal-card__date">
+        <span className="visually-hidden">{t(`card.date.${date}`)}: </span>
+        <time dateTime={dateValue}>
+          {date === 'updatedAt' ? format.formatDateTime(dateValue) : format.formatDate(dateValue)}
+        </time>
+      </span>
+      {deal.status !== 'open' && (
+        <Badge tone={deal.status === 'won' ? 'win' : 'danger'} className="deal-card__status">
+          {deal.status === 'won' ? t('card.status.won') : t('card.status.lost')}
+        </Badge>
+      )}
+      <span className="deal-card__amount">{format.formatMoney(deal.amount, deal.currency)}</span>
       <div className="deal-card__row">
         {deal.ownerId === null ? (
           <span className="deal-card__queue">
@@ -125,16 +166,29 @@ export function DealCard({
             )}
           </span>
         ) : (
-          <span className="deal-card__meta">{deal.ownerName}</span>
+          // Имя — для экранного диктора и e2e (acceptance.spec.ts читает `.deal-card__row
+          // .deal-card__meta`), на экране — круг с инициалами и подсказка.
+          <span className="deal-card__owner-ring" title={ownerName}>
+            <span className="deal-card__initials" aria-hidden="true">
+              {initials(ownerName) || '?'}
+            </span>
+            <span className="visually-hidden">{t('card.owner')}: </span>
+            <span className="deal-card__meta visually-hidden">{ownerName}</span>
+          </span>
         )}
-        <Menu
-          label={t('card.actions', { title: deal.title })}
-          icon={<span aria-hidden="true">⋯</span>}
-          items={actions}
-          variant="quiet"
-          size="sm"
-          align="end"
-        />
+        <span className="deal-card__end">
+          <span className="deal-card__task" data-slot="next-task">
+            {nextTask}
+          </span>
+          <Menu
+            label={t('card.actions', { title: deal.title })}
+            icon={<span aria-hidden="true">⋯</span>}
+            items={actions}
+            variant="quiet"
+            size="sm"
+            align="end"
+          />
+        </span>
       </div>
     </article>
   )

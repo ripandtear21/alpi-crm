@@ -95,10 +95,12 @@ export function fakeDeal(fields: Partial<BoardDeal> = {}): BoardDeal {
     primaryContactId: '00000000-0000-4000-9400-000000000001',
     contactName: 'Ірина Вигадана',
     stageChangedAt: '2026-11-20T10:00:00.000000Z',
+    organizationName: null,
     createdAt: '2026-11-20T10:00:00.000Z',
     nextTask: { state: 'none' },
     updatedAt: '2026-11-20T10:00:00.000Z',
     rottenSince: null,
+    labelIds: [],
     ...fields,
   }
 }
@@ -190,6 +192,7 @@ export function fakeDealsApi(deals: BoardDeal[] = []): FakeDealsApi {
   function sortValue(deal: BoardDeal, column: string): unknown {
     if (column === 'owner') return deal.ownerName
     if (column === 'contact') return deal.contactName
+    if (column === 'organization') return deal.organizationName
     if (column === 'nextTask') {
       const next = deal.nextTask as { startDate?: string; startTime?: string | null } | null
       return next?.startDate ? `${next.startDate}T${next.startTime ?? '24:00'}` : null

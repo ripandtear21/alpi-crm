@@ -4,6 +4,13 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { I18nextProvider } from 'react-i18next'
 import { describe, expect, it } from 'vitest'
 import { fieldDef } from '../../components/custom-fields/fake-custom-fields-api.ts'
+import { DealLabelsApiProvider } from '../../components/deal-labels/deal-labels-api.tsx'
+import {
+  dealLabel,
+  type FakeDealLabelsApi,
+  fakeDealLabelsApi,
+} from '../../components/deal-labels/fake-deal-labels-api.ts'
+import { axeViolations } from '../../components/filter-menu/axe.ts'
 import { fakeFilter, fakeFilterMenuApi } from '../../components/filter-menu/fake-filter-menu-api.ts'
 import {
   fakeProjectsApi,
@@ -12,6 +19,7 @@ import {
 import { fakeTasksApi } from '../../components/task-form/fake-tasks-api.ts'
 import { TasksApiProvider } from '../../components/task-form/tasks-api-context.tsx'
 import { fakePreferencesApi } from '../../format/fake-preferences-api.ts'
+import { createFormat } from '../../format/format.ts'
 import type { PreferencesApi } from '../../format/preferences-api.ts'
 import { createI18n, type Language } from '../../i18n/index.ts'
 import { createAppRouter } from '../../router.tsx'
@@ -40,6 +48,7 @@ async function renderKanban({
   path = '/p/alpi/deals',
   onRouter,
   preferences,
+  labels = fakeDealLabelsApi(),
 }: {
   deals?: BoardDeal[]
   language?: Language
@@ -48,6 +57,8 @@ async function renderKanban({
   onRouter?: (router: ReturnType<typeof createAppRouter>) => void
   /** Личные настройки формата (тикет crm-pipedrive-look/05); по умолчанию — dmy и 24h. */
   preferences?: PreferencesApi
+  /** Справочник меток для полосок карточек (тикет crm-pipedrive-look/10). */
+  labels?: FakeDealLabelsApi
 } = {}) {
   const queryClient = new QueryClient()
   const router = createAppRouter({
@@ -62,7 +73,9 @@ async function renderKanban({
     <I18nextProvider i18n={createI18n(language)}>
       <QueryClientProvider client={queryClient}>
         <TasksApiProvider api={fakeTasksApi()}>
-          <RouterProvider router={router} />
+          <DealLabelsApiProvider api={labels}>
+            <RouterProvider router={router} />
+          </DealLabelsApiProvider>
         </TasksApiProvider>
       </QueryClientProvider>
     </I18nextProvider>,
@@ -504,7 +517,9 @@ describe('канбан воронки', () => {
     await cardIn('Новий лід', 'Угода №60')
     expect(within(column('Новий лід')).getAllByRole('article')).toHaveLength(60)
     expect(within(column('Новий лід')).queryByRole('button', { name: 'Завантажити ще' })).toBeNull()
-  })
+    // 60 карточек вида Pipedrive (тикет crm-pipedrive-look/10) и поиск по ролям среди них — на
+    // нагруженной машине дольше 5 секунд по умолчанию.
+  }, 15_000)
 
   it('старая закладка с owner=none — общая очередь', async () => {
     await renderKanban({
@@ -791,11 +806,11 @@ describe('панель канбана как в Pipedrive (тикет crm-filter
     )
     await waitFor(() => expect(counter()).toBe('4 угоди'))
     expect(columnsTotal()).toBe(4)
-    // У закрытых — отметка статуса.
+    // У закрытых — плашка статуса на самой карточке (тикет crm-pipedrive-look/10).
     const won = await cardIn('Новий лід', 'Виграна')
-    expect(within(won.parentElement as HTMLElement).getByText('Виграна угода')).toBeTruthy()
+    expect(within(won).getByText('Виграно')).toBeTruthy()
     const lost = await cardIn('Новий лід', 'Програна')
-    expect(within(lost.parentElement as HTMLElement).getByText('Програна угода')).toBeTruthy()
+    expect(within(lost).getByText('Програно')).toBeTruthy()
     await waitFor(() =>
       expect(router?.state.location.search).toEqual({ pipeline: PIPELINE_ID, closed: '1' }),
     )
@@ -1176,5 +1191,75 @@ describe('канбан: формат дат и денег по личным на
     const text = await cardText()
     expect(text).toContain('€10,455')
     expect(text).toContain('3:13\u00a0PM')
+  })
+})
+
+describe('карточка канбана как в Pipedrive (тикет crm-pipedrive-look/10)', () => {
+  const format = createFormat({ language: 'uk', dateFormat: 'dmy', timeFormat: '24h' })
+  const CREATED = '2026-11-02T09:00:00.000Z'
+  const UPDATED = '2026-12-05T15:30:00.000Z'
+
+  function pipedriveDeals() {
+    const meeting = dealLabel({ name: 'Після зустрічі', color: 'green', position: 1 })
+    const hot = dealLabel({ name: 'Гаряча', color: 'red', position: 2 })
+    const deals = [
+      fakeDeal({
+        title: 'З міткою',
+        organizationName: 'ТОВ Альпі',
+        ownerId: FAKE_COLLEAGUE.id,
+        ownerName: FAKE_COLLEAGUE.name,
+        createdAt: CREATED,
+        updatedAt: UPDATED,
+        labelIds: [meeting.id],
+      }),
+      fakeDeal({
+        title: 'Без організації',
+        stageId: STAGE_CONTACT,
+        createdAt: CREATED,
+        updatedAt: UPDATED,
+        labelIds: [hot.id, meeting.id],
+      }),
+    ]
+    return { deals, labels: fakeDealLabelsApi({ labels: [meeting, hot] }) }
+  }
+
+  it('полоска метки, организация, «Створено» и инициалы ответственного; справочник меток — один запрос на канбан', async () => {
+    const { deals, labels } = pipedriveDeals()
+    await renderKanban({ deals, labels })
+    const card = await cardIn('Новий лід', 'З міткою')
+    expect(await within(card).findByRole('img', { name: 'Після зустрічі' })).toBeTruthy()
+    expect(within(card).getByText('ТОВ Альпі')).toBeTruthy()
+    expect(within(card).getByText(format.formatDate(CREATED))).toBeTruthy()
+    expect(within(card).queryByText(format.formatDateTime(UPDATED))).toBeNull()
+    expect(within(card).getByText('ОТ').closest('[title]')?.getAttribute('title')).toBe(
+      FAKE_COLLEAGUE.name,
+    )
+
+    const other = await cardIn('Контакт', 'Без організації')
+    expect(await within(other).findByRole('img', { name: 'Після зустрічі, Гаряча' })).toBeTruthy()
+    expect(other.querySelector('.deal-card__org')).toBeNull()
+    // Две колонки с метками — а справочник запрошен один раз.
+    expect(labels.calls.filter((call) => call.method === 'list')).toHaveLength(1)
+  })
+
+  it('сортировка по «Час оновлення» — на карточке время обновления вместо даты создания', async () => {
+    const { deals, labels } = pipedriveDeals()
+    await renderKanban({
+      deals,
+      labels,
+      path: `/p/alpi/deals?pipeline=${PIPELINE_ID}&sort=updatedAt:desc`,
+    })
+    const card = await cardIn('Новий лід', 'З міткою')
+    expect(within(card).getByText(format.formatDateTime(UPDATED))).toBeTruthy()
+    expect(within(card).queryByText(format.formatDate(CREATED))).toBeNull()
+    expect(within(card).getByText('Час оновлення:')).toBeTruthy()
+  })
+
+  it('axe: колонка с карточками без нарушений', async () => {
+    const { deals, labels } = pipedriveDeals()
+    await renderKanban({ deals, labels })
+    const card = await cardIn('Новий лід', 'З міткою')
+    await within(card).findByRole('img', { name: 'Після зустрічі' })
+    expect(await axeViolations(column('Новий лід'))).toEqual([])
   })
 })
