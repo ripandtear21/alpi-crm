@@ -406,6 +406,8 @@ describe('экран вебхуков: «наздогнати події з да
       name: 'Наздогнати події вебхука «n8n: нові угоди»?',
     })
     expect(dialog.textContent).toContain('лише тих типів, на які він підписаний зараз')
+    // День из поля — модулем формата, dmy по умолчанию: «ДД.ММ.РРРР» (тикет crm-pipedrive-look/40).
+    expect(dialog.textContent).toContain(today.split('-').reverse().join('.'))
     fireEvent.click(within(dialog).getByRole('button', { name: 'Наздогнати' }))
     expect(await within(log).findByText('У чергу поставлено подій: 3.')).toBeTruthy()
     const call = api.calls.at(-1)
