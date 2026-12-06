@@ -18,6 +18,10 @@ const DEAL = '0b6f1c1e-4c1a-4d6e-9a43-2f1f4f6c0a11'
 const FILE = '5d2e7a90-1b3c-4f5e-8a7b-9c0d1e2f3a4b'
 const OUR_IMAGE = `/v1/deals/${DEAL}/files/${FILE}`
 
+/** Опасное в очищенном HTML: теги вне белого списка с исполняемым содержимым, on*, javascript:. */
+const DANGEROUS =
+  /<(script|img|svg|style|math|iframe|noscript|textarea|template)|\son\w+\s*=|javascript:/i
+
 /** Очистка с проверкой неподвижности результата. */
 function clean(html: string): string {
   const once = sanitizeNoteHtml(html)
@@ -48,6 +52,15 @@ describe('sanitizeNoteHtml: опасное удаляется', () => {
     ],
     ['ссылка data:', '<a href="data:text/html,<script>alert(1)</script>">клік</a>', '<a>клік</a>'],
     ['ссылка vbscript:', '<a href="vbscript:msgbox(1)">клік</a>', '<a>клік</a>'],
+    ['javascript: с &#x61;', '<a href="jav&#x61;script:alert(1)">клік</a>', '<a>клік</a>'],
+    ['javascript&colon;', '<a href="javascript&colon;alert(1)">клік</a>', '<a>клік</a>'],
+    ['java<TAB>script:', '<a href="java\tscript:alert(1)">клік</a>', '<a>клік</a>'],
+    ['java&#9;script:', '<a href="java&#9;script:alert(1)">клік</a>', '<a>клік</a>'],
+    ['&#1;javascript:', '<a href="&#1;javascript:alert(1)">клік</a>', '<a>клік</a>'],
+    ['ссылка без схемы //host', '<a href="//example.com">клік</a>', '<a>клік</a>'],
+    ['относительная ссылка', '<a href="/settings">клік</a>', '<a>клік</a>'],
+    ['ссылка без схемы', '<a href="example.com">клік</a>', '<a>клік</a>'],
+    ['ссылка ftp:', '<a href="ftp://example.com">клік</a>', '<a>клік</a>'],
     ['комментарий', 'до<!-- <script>alert(1)</script> -->після', 'допісля'],
     ['form и input', '<form action="/x"><input value="v">текст</form>', 'текст'],
     [
@@ -64,6 +77,32 @@ describe('sanitizeNoteHtml: опасное удаляется', () => {
     expect(clean('<span>один</span> <font color="red">два</font>')).toBe('один два')
     expect(clean('<h1>Заголовок</h1>')).toContain('Заголовок')
     expect(clean('<table><tr><td>клітинка</td></tr></table>')).toContain('клітинка')
+  })
+
+  // Мутационный XSS и испорченная разметка: в результате нет ни одного опасного тега или
+  // атрибута, а повторная очистка его не меняет (clean это проверяет).
+  it.each([
+    [
+      'noscript с title',
+      '<noscript><p title="</noscript><img src=x onerror=alert(1)>"></p></noscript>',
+    ],
+    ['svg со style', '<svg><style><img src=x onerror=alert(1)></style></svg>'],
+    ['math и style', '<math><mtext><table><mglyph><style><img src=x onerror=alert(1)>'],
+    ['вложенный script', '<scr<script>ipt>alert(1)</scr</script>ipt>'],
+    ['незакрытый script', '<script>alert(1)'],
+    ['textarea', '<textarea><img src=x onerror=alert(1)></textarea>'],
+    ['template', '<template><img src=x onerror=alert(1)></template>'],
+    ['атрибут без кавычек', '<b onmouseover=alert(1)>x</b>'],
+    ['лишняя кавычка в атрибуте', '<a href="https://example.com/" onclick="x()"">л</a>'],
+    ['обратная кавычка', '<img src=`x` onerror=alert(1)>'],
+    ['CDATA', '<![CDATA[<img src=x onerror=alert(1)>]]>'],
+  ])('%s — без опасного', (_name, input) => {
+    expect(clean(input)).not.toMatch(DANGEROUS)
+  })
+
+  it('незакрытые теги закрываются', () => {
+    expect(clean('<b><i>x')).toBe('<b><i>x</i></b>')
+    expect(clean('<ul><li>один<li>два</ul>')).toBe('<ul><li>один</li><li>два</li></ul>')
   })
 
   it('экранирует текст: результат не открывает новых тегов', () => {

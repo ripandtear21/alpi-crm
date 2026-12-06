@@ -1042,6 +1042,49 @@ describe('откат изменений ключа API за период', () =>
       ])
     })
 
+    // Тикет crm-pipedrive-look/45: note.text — HTML заметки. Строки истории до миграции 0052 —
+    // простой текст; строка истории могла попасть в базу и мимо API. Откат прогоняет прежний
+    // текст через ту же нормализацию, что запись заметки: простой текст — экранированный HTML с
+    // <br>, HTML — sanitizeNoteHtml.
+    it.each([
+      ['простой текст из истории до миграции', 'a < b\nc', 'a &lt; b<br>c'],
+      [
+        'HTML со <script> и onclick',
+        '<b onclick="x()">було</b><script>alert(1)</script>',
+        '<b>було</b>',
+      ],
+    ])(
+      'откат правки ключом: прежний текст — %s — в note.text очищенным HTML',
+      async (_name, before, expected) => {
+        const key = await newKey()
+        const [dealId = ''] = await seedDeals(1)
+        const note = await addNote(key, dealId)
+        await pause()
+        const from = new Date()
+        await pause()
+        await editNote(key, dealId, note, '<i>правка ключем</i>')
+        const to = after()
+        await sql`
+        update change_log set before = ${JSON.stringify(before)}::jsonb
+        where entity_type = 'note' and entity_id = ${note} and field = 'text'
+      `.execute(h.owner)
+
+        const report = await undoKey(key.id, from, to)
+
+        expect(await noteRow(note)).toEqual({ text: expected, deleted_at: null })
+        expect(itemsOf(report.items, note)).toEqual([
+          expect.objectContaining({ field: 'text', outcome: 'reverted', reason: null }),
+        ])
+        expect(await undoRows(note, report.started.undoId)).toEqual([
+          expect.objectContaining({
+            field: 'text',
+            before: '<i>правка ключем</i>',
+            after: expected,
+          }),
+        ])
+      },
+    )
+
     it('ключ в периоде удалил свою старую заметку — после отката она снова в ленте записи, не в корзине; в истории `deletedAt` от отката', async () => {
       const key = await newKey()
       const [dealId = ''] = await seedDeals(1)

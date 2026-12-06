@@ -86,6 +86,40 @@ describe('заметки с форматированием', () => {
     return id
   }
 
+  /** Файл-картинка контакта или организации проекта A прямо в базе. */
+  async function createRecordFile(record: 'contacts' | 'organizations'): Promise<{
+    recordId: string
+    fileId: string
+  }> {
+    const { id: recordId } =
+      record === 'contacts'
+        ? await h.owner
+            .insertInto('contact')
+            .values({ project_id: projectA, first_name: `Клієнт ${randomInt(1e9)}` })
+            .returning('id')
+            .executeTakeFirstOrThrow()
+        : await h.owner
+            .insertInto('organization')
+            .values({ project_id: projectA, name: `Організація ${randomInt(1e9)}` })
+            .returning('id')
+            .executeTakeFirstOrThrow()
+    const fileId = randomUUID()
+    await h.owner
+      .insertInto('file')
+      .values({
+        id: fileId,
+        project_id: projectA,
+        ...(record === 'contacts' ? { contact_id: recordId } : { organization_id: recordId }),
+        name: 'фото.jpg',
+        content_type: 'image/jpeg',
+        size: 100,
+        storage_key: `${projectA}/${fileId}`,
+        author_id: admin.id,
+      })
+      .execute()
+    return { recordId, fileId }
+  }
+
   const img = (dealId: string, fileId: string) =>
     `<img src="/v1/deals/${dealId}/files/${fileId}" alt="схема">`
 
@@ -185,6 +219,8 @@ describe('заметки с форматированием', () => {
     const foreign = await createFile(dealB, 'image/png', { projectId: projectB })
     const pdf = await createFile(dealId, 'application/pdf')
     const trashed = await createFile(dealId, 'image/gif', { trashed: true })
+    // SVG — не картинка из ALLOWED_TYPES (files/sniff.ts): проверка по списку, не по `image/%`.
+    const svg = await createFile(dealId, 'image/svg+xml')
 
     const kept = await json<NoteView>(
       await addNote(session, dealId, `<p>схема ${img(dealId, ours)}</p>`),
@@ -205,6 +241,7 @@ describe('заметки с форматированием', () => {
       ['несуществующий', img(dealId, randomUUID())],
       ['PDF', img(dealId, pdf)],
       ['в корзине', img(dealId, trashed)],
+      ['SVG', img(dealId, svg)],
       ['путь не той записи', img(otherDeal, ours)],
     ]) {
       const note = await json<NoteView>(await addNote(key, dealId, `<p>текст ${src}</p>`), 201)
@@ -213,33 +250,45 @@ describe('заметки с форматированием', () => {
     }
   })
 
+  it('картинки файлов контакта и организации остаются; путь не того раздела — удаляется', async () => {
+    const dealId = await createDeal()
+    const contact = await createRecordFile('contacts')
+    const organization = await createRecordFile('organizations')
+    const src = (record: string, file: { recordId: string; fileId: string }) =>
+      `<img src="/v1/${record}/${file.recordId}/files/${file.fileId}">`
+    const html = `а${src('contacts', contact)}б${src('organizations', organization)}в${src('organizations', contact)}г${src('deals', organization)}д`
+    const note = await json<NoteView>(await addNote(session, dealId, html), 201)
+    expect(note.text).toBe(`а${src('contacts', contact)}б${src('organizations', organization)}вгд`)
+  })
+
   it('filterNoteImages напрямую: те же случаи в транзакции проекта', async () => {
     const dealId = await createDeal()
     const dealB = await createDeal(projectB)
     const ours = await createFile(dealId, 'image/jpeg')
     const foreign = await createFile(dealB, 'image/png', { projectId: projectB })
     const pdf = await createFile(dealId, 'application/pdf')
-    const html = `<p>а${img(dealId, ours)}б${img(dealB, foreign)}в${img(dealId, randomUUID())}г${img(dealId, pdf)}<img src="https://example.com/a.png">д</p>`
+    const svg = await createFile(dealId, 'image/svg+xml')
+    const html = `<p>а${img(dealId, ours)}б${img(dealB, foreign)}в${img(dealId, randomUUID())}г${img(dealId, pdf)}<img src="https://example.com/a.png">д${img(dealId, svg)}е</p>`
 
     const viaApp = await withProject(h.appDb, projectA, (trx) =>
       filterNoteImages(trx, projectA, html),
     )
-    expect(viaApp).toBe(`<p>а${img(dealId, ours)}бвгд</p>`)
+    expect(viaApp).toBe(`<p>а${img(dealId, ours)}бвгде</p>`)
     // Владелец таблиц (перенос из Pipedrive) RLS не видит — проект отбирает сама функция.
     expect(await filterNoteImages(h.owner, projectB, html)).toBe(
-      `<p>аб${img(dealB, foreign)}вгд</p>`,
+      `<p>аб${img(dealB, foreign)}вгде</p>`,
     )
     expect(await filterNoteImages(h.owner, projectA, '<b>без картинок</b>')).toBe(
       '<b>без картинок</b>',
     )
   })
 
-  it('правка ключом пишет в историю прежний и новый HTML заметки', async () => {
+  it('правка ключом пишет в историю прежний и новый очищенный HTML заметки', async () => {
     const dealId = await createDeal()
-    const note = await json<NoteView>(await addNote(key, dealId, '<b>було</b>'), 201)
+    const note = await json<NoteView>(await addNote(key, dealId, 'було < 5\nрядок'), 201)
     await json<NoteView>(
       await key.api('PATCH', `/v1/deals/${dealId}/notes/${note.id}`, {
-        body: { text: '<i>стало</i>' },
+        body: { text: '<i onclick="x()">стало</i><script>alert(1)</script>' },
       }),
     )
     const rows = await h.owner
@@ -249,6 +298,6 @@ describe('заметки с форматированием', () => {
       .where('entity_id', '=', note.id)
       .where('field', '=', 'text')
       .execute()
-    expect(rows).toEqual([{ before: '<b>було</b>', after: '<i>стало</i>' }])
+    expect(rows).toEqual([{ before: 'було &lt; 5<br>рядок', after: '<i>стало</i>' }])
   })
 })
