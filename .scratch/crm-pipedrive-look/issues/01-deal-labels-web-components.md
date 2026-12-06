@@ -1,7 +1,8 @@
 # Метки в вебе: клиент справочника меток, чип, полоска и выбор меток
 
 Type: task
-Status: open
+Status: claimed 2026-12-06T09:50Z
+Branch: crm-pipedrive-look/01
 Blocked by: 41, 42
 Source: решение владельца 2026-12-04 (пункт 2 — «карточка канбана и метки»); решение оркестратора 2026-12-04 по новому порядку эпиков: модель и API меток — тикеты 41, 42 этого эпика (перенесены из `crm-integrations-api/06`, `07`), здесь только интерфейс; .scratch/crm-pipedrive-look/spec.md («Модель данных» — контракт меток); после 41 (справочник `/v1/deal-labels`) и 42 (`labelIds`, метки на сделке по одной); docs/research/pipedrive-parity.md (строка 4.7); docs/research/pipedrive-screens.md (§2.3 — полоска и подсказка)
 
@@ -25,11 +26,17 @@ Source: решение владельца 2026-12-04 (пункт 2 — «кар�
 ## Done when
 
 - [ ] Тест выбора: поставить и снять метку — по одному запросу `PUT` / `DELETE`; ошибка `DEAL_LABEL_LIMIT_REACHED` возвращает флажок и показывает сообщение; поиск находит метку по части названия; без права — только чтение.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/deal-labels/label-picker.test.tsx` exit 0 · mac - · e1d8c55b3954fee5a10e3037edcc4344a6ee370d
 - [ ] Тест полоски: две метки — два цвета, названия в доступном имени; удалённая из справочника метка не показывается.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/deal-labels/label-stripe.test.tsx` exit 0 · mac - · e1d8c55b3954fee5a10e3037edcc4344a6ee370d
 - [ ] Тест цветов: каждый из 8 ключей имеет цвет в обеих темах, контраст подписи чипа не ниже 4.5:1.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/deal-labels/deal-labels-css.test.ts` exit 0 · mac - · e1d8c55b3954fee5a10e3037edcc4344a6ee370d
 - [ ] Проверка axe без нарушений (как в существующих тестах экранов).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/deal-labels/label-picker.test.tsx apps/web/src/components/deal-labels/label-stripe.test.tsx` exit 0 (тесты axe) · mac - · e1d8c55b3954fee5a10e3037edcc4344a6ee370d
 - [ ] Скриншоты светлой и тёмной темы приложены к отчёту (1440 px).
+  - evidence: screenshot pass · Playwright page.screenshot 1440x900 страницы-стенда с LabelStripe, LabelChip и LabelPicker из ветки (vite build + vite preview, API — фейк), светлая и тёмная тема, приложены к отчёту · mac dev · e1d8c55b3954fee5a10e3037edcc4344a6ee370d · scrub: 2026-12-06
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · e1d8c55b3954fee5a10e3037edcc4344a6ee370d
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
 ## Результат
