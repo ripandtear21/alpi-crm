@@ -1,7 +1,9 @@
 # Блок «Контакт» в сделке: все поля контакта с правкой на месте
 
 Type: task
-Status: claimed 2026-12-06T00:37Z
+Status: blocked 2026-12-06T02:07Z
+Blocked reason: второй REJECTED проверки PR #224: evidence пункта 3 (скриншоты) называет a6e203e, а снимки сняты на коммите до rebase; код (key={contact.id}) проверен. Решение владельца: принять строку evidence на a0dbc84 со снимками проверяющего /tmp/cpl-w3/verify-31/screens/ или переснять на 5e835b9 — затем слить #224
+Waits: owner
 Branch: crm-pipedrive-look/31
 Blocked by: 29, 30
 Source: решение владельца 2026-12-04 (пункт 2 — «левая колонка сделки»); .scratch/crm-pipedrive-look/spec.md («Карточка сделки»); docs/research/pipedrive-parity.md (строка 8.5); экран Pipedrive — docs/research/pipedrive-screens.md (§3.3 «Контакт»)
