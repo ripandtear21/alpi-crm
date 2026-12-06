@@ -15,6 +15,9 @@ import {
 import { Link } from '@tanstack/react-router'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useDealLabels } from '../../../components/deal-labels/deal-labels-api.tsx'
+import { LabelChip } from '../../../components/deal-labels/label-chip.tsx'
+import { labelsOf } from '../../../components/deal-labels/label-stripe.tsx'
 import { RecordLookupProvider } from '../../../components/filter-menu/record-picker.tsx'
 import {
   projectQueryKey,
@@ -351,6 +354,8 @@ function DealsListBody({
     queryFn: () => api.menu.teams(projectId),
     retry: false,
   })
+  // Справочник меток — колонка «Мітки» (тикет crm-pipedrive-look/27); тот же кэш, что у фильтра.
+  const labels = useDealLabels(projectId).data ?? []
   const lostReasons = useQuery({
     queryKey: projectQueryKey(projectId, 'lists', 'lost-reasons'),
     queryFn: () => api.lostReasons(projectId),
@@ -436,6 +441,24 @@ function DealsListBody({
           deal={row}
         />
       ),
+    },
+    // Чипы меток в порядке справочника; метки, которой в справочнике уже нет, не видно.
+    labels: {
+      key: 'labels',
+      cell: (row) => {
+        const shown = labelsOf(row.labelIds, labels)
+        return shown.length === 0 ? (
+          ''
+        ) : (
+          <ul className="deal-label-picker__chips">
+            {shown.map((label) => (
+              <li key={label.id}>
+                <LabelChip label={label} />
+              </li>
+            ))}
+          </ul>
+        )
+      },
     },
   }
 
