@@ -1,0 +1,182 @@
+/*
+ * Метки сделок (тикет crm-pipedrive-look/01): чип, полоска и выбор меток.
+ *
+ * Цвет метки — ключ из packages/shared/src/deal-labels.ts (DEAL_LABEL_COLORS), здесь — его токены
+ * в обеих темах, как в styles/tokens.css:
+ * - --deal-label-<ключ> — сам цвет: точка чипа и часть полоски на карточке;
+ * - --deal-label-<ключ>-wash — подложка плашки (полупрозрачная, как --win-wash);
+ * - --deal-label-<ключ>-ink — подпись на подложке: контраст не ниже 4,5 : 1 на всех фонах темы
+ *   (deal-labels-css.test.ts).
+ * Класс .deal-label--<ключ> переводит токены ключа в общие --deal-label, --deal-label-wash и
+ * --deal-label-ink, которые читают чип и полоска.
+ */
+:root,
+:root[data-theme="dark"] {
+  --deal-label-green: #5ccb8f;
+  --deal-label-green-wash: rgb(92 203 143 / 0.16);
+  --deal-label-green-ink: #7dd9a6;
+  --deal-label-blue: #5b9cf5;
+  --deal-label-blue-wash: rgb(91 156 245 / 0.16);
+  --deal-label-blue-ink: #8ab8ff;
+  --deal-label-red: #ff7a7a;
+  --deal-label-red-wash: rgb(255 122 122 / 0.16);
+  --deal-label-red-ink: #ff9b9b;
+  --deal-label-yellow: #f2c94c;
+  --deal-label-yellow-wash: rgb(242 201 76 / 0.14);
+  --deal-label-yellow-ink: #f5d76e;
+  --deal-label-orange: #ffa24d;
+  --deal-label-orange-wash: rgb(255 162 77 / 0.15);
+  --deal-label-orange-ink: #ffb877;
+  --deal-label-purple: #b69cff;
+  --deal-label-purple-wash: rgb(182 156 255 / 0.16);
+  --deal-label-purple-ink: #c9b8ff;
+  --deal-label-pink: #f47fc0;
+  --deal-label-pink-wash: rgb(244 127 192 / 0.16);
+  --deal-label-pink-ink: #f9a2d2;
+  --deal-label-gray: #9aa1ab;
+  --deal-label-gray-wash: rgb(154 161 171 / 0.16);
+  --deal-label-gray-ink: #c0c5cc;
+}
+:root[data-theme="light"] {
+  --deal-label-green: #2e9e5e;
+  --deal-label-green-wash: rgb(46 158 94 / 0.14);
+  --deal-label-green-ink: #15663a;
+  --deal-label-blue: #2f6fd6;
+  --deal-label-blue-wash: rgb(47 111 214 / 0.12);
+  --deal-label-blue-ink: #1c4fa3;
+  --deal-label-red: #d64545;
+  --deal-label-red-wash: rgb(214 69 69 / 0.12);
+  --deal-label-red-ink: #a32020;
+  --deal-label-yellow: #d9a400;
+  --deal-label-yellow-wash: rgb(217 164 0 / 0.18);
+  --deal-label-yellow-ink: #6e5100;
+  --deal-label-orange: #e07a1f;
+  --deal-label-orange-wash: rgb(224 122 31 / 0.14);
+  --deal-label-orange-ink: #8f4405;
+  --deal-label-purple: #7e62e0;
+  --deal-label-purple-wash: rgb(126 98 224 / 0.13);
+  --deal-label-purple-ink: #5537c2;
+  --deal-label-pink: #d6458f;
+  --deal-label-pink-wash: rgb(214 69 143 / 0.12);
+  --deal-label-pink-ink: #a3266a;
+  --deal-label-gray: #7b818b;
+  --deal-label-gray-wash: rgb(123 129 139 / 0.14);
+  --deal-label-gray-ink: #484e58;
+}
+
+.deal-label--green {
+  --deal-label: var(--deal-label-green);
+  --deal-label-wash: var(--deal-label-green-wash);
+  --deal-label-ink: var(--deal-label-green-ink);
+}
+.deal-label--blue {
+  --deal-label: var(--deal-label-blue);
+  --deal-label-wash: var(--deal-label-blue-wash);
+  --deal-label-ink: var(--deal-label-blue-ink);
+}
+.deal-label--red {
+  --deal-label: var(--deal-label-red);
+  --deal-label-wash: var(--deal-label-red-wash);
+  --deal-label-ink: var(--deal-label-red-ink);
+}
+.deal-label--yellow {
+  --deal-label: var(--deal-label-yellow);
+  --deal-label-wash: var(--deal-label-yellow-wash);
+  --deal-label-ink: var(--deal-label-yellow-ink);
+}
+.deal-label--orange {
+  --deal-label: var(--deal-label-orange);
+  --deal-label-wash: var(--deal-label-orange-wash);
+  --deal-label-ink: var(--deal-label-orange-ink);
+}
+.deal-label--purple {
+  --deal-label: var(--deal-label-purple);
+  --deal-label-wash: var(--deal-label-purple-wash);
+  --deal-label-ink: var(--deal-label-purple-ink);
+}
+.deal-label--pink {
+  --deal-label: var(--deal-label-pink);
+  --deal-label-wash: var(--deal-label-pink-wash);
+  --deal-label-ink: var(--deal-label-pink-ink);
+}
+.deal-label--gray {
+  --deal-label: var(--deal-label-gray);
+  --deal-label-wash: var(--deal-label-gray-wash);
+  --deal-label-ink: var(--deal-label-gray-ink);
+}
+
+/* Чип: плашка с названием или цветная точка с названием. */
+.deal-label-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+  font-size: var(--fs-ui);
+  line-height: 1.4;
+}
+.deal-label-chip__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.deal-label-chip--pill {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--deal-label-wash);
+  color: var(--deal-label-ink);
+}
+.deal-label-chip--dot {
+  color: var(--ink);
+}
+.deal-label-chip__dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--deal-label);
+}
+
+/* Полоска во всю ширину карточки: метки делят её поровну, каждая своим цветом. */
+.deal-label-stripe {
+  display: flex;
+  width: 100%;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 2px;
+}
+.deal-label-stripe__part {
+  flex: 1 1 0;
+  background: var(--deal-label);
+}
+
+/* Выбор меток: поиск и список с флажками. */
+.deal-label-picker {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  min-width: var(--popup-min-w);
+}
+.deal-label-picker__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1);
+  max-height: var(--popup-max-h);
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  border: 0;
+}
+.deal-label-picker__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.deal-label-picker__empty {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: var(--fs-ui);
+}

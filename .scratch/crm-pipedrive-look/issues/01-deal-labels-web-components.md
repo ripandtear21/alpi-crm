@@ -1,7 +1,8 @@
 # Метки в вебе: клиент справочника меток, чип, полоска и выбор меток
 
 Type: task
-Status: open
+Status: claimed 2026-12-06T09:50Z
+Branch: crm-pipedrive-look/01
 Blocked by: 41, 42
 Source: решение владельца 2026-12-04 (пункт 2 — «карточка канбана и метки»); решение оркестратора 2026-12-04 по новому порядку эпиков: модель и API меток — тикеты 41, 42 этого эпика (перенесены из `crm-integrations-api/06`, `07`), здесь только интерфейс; .scratch/crm-pipedrive-look/spec.md («Модель данных» — контракт меток); после 41 (справочник `/v1/deal-labels`) и 42 (`labelIds`, метки на сделке по одной); docs/research/pipedrive-parity.md (строка 4.7); docs/research/pipedrive-screens.md (§2.3 — полоска и подсказка)
 

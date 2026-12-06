@@ -1,0 +1,306 @@
+import { type DealLabelSummary, fullPermissions, type RolePermissions } from '@alpi/shared'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { useState } from 'react'
+import { I18nextProvider } from 'react-i18next'
+import { describe, expect, it } from 'vitest'
+import { createI18n } from '../../i18n/index.ts'
+import { axeViolations } from '../filter-menu/axe.ts'
+import { DealLabelsApiError, DealLabelsApiProvider, useDealLabels } from './deal-labels-api.tsx'
+import { dealLabel, type FakeDealLabelsApi, fakeDealLabelsApi } from './fake-deal-labels-api.ts'
+import { LabelPicker } from './label-picker.tsx'
+
+// Выбор меток (тикет crm-pipedrive-look/01): поставить и снять — по одному запросу PUT / DELETE,
+// отказ возвращает флажок и показывает сообщение, поиск по части названия, без права — только
+// чтение, режим «до создания сделки» — без запросов; справочник — один запрос на экран.
+
+const PROJECT_ID = '00000000-0000-4000-9500-0000000000aa'
+const DEAL_ID = '00000000-0000-4000-9500-0000000000bb'
+
+const HOT = dealLabel({ name: 'Гарячий клієнт', color: 'red', position: 1 })
+const AFTER = dealLabel({ name: 'Після зустрічі', color: 'blue', position: 2 })
+const VIP = dealLabel({ name: 'VIP', color: 'purple', position: 3 })
+const LABELS = [HOT, AFTER, VIP]
+
+/** Права без «угоди: змінювати» и «угоди: створювати». */
+function viewOnly(): RolePermissions {
+  const permissions = fullPermissions()
+  permissions.actions.deals = ['view']
+  return permissions
+}
+
+/** Карточка в миниатюре: метки сделки в состоянии, onChange заменяет их. */
+function Harness({
+  dealId,
+  initial,
+  permissions,
+  changes,
+}: {
+  dealId: string | null
+  initial: string[]
+  permissions: RolePermissions
+  changes: string[][]
+}) {
+  const [value, setValue] = useState(initial)
+  return (
+    <LabelPicker
+      projectId={PROJECT_ID}
+      permissions={permissions}
+      dealId={dealId}
+      value={value}
+      onChange={(next) => {
+        changes.push(next)
+        setValue(next)
+      }}
+    />
+  )
+}
+
+function setup({
+  dealId = DEAL_ID,
+  initial = [],
+  permissions = fullPermissions(),
+  labels = LABELS,
+  api = fakeDealLabelsApi({ labels, deals: { [DEAL_ID]: initial } }),
+}: {
+  dealId?: string | null
+  initial?: string[]
+  permissions?: RolePermissions
+  labels?: DealLabelSummary[]
+  api?: FakeDealLabelsApi
+} = {}) {
+  const changes: string[][] = []
+  const view = render(
+    <QueryClientProvider client={new QueryClient()}>
+      <I18nextProvider i18n={createI18n('uk')}>
+        <DealLabelsApiProvider api={api}>
+          <Harness dealId={dealId} initial={initial} permissions={permissions} changes={changes} />
+        </DealLabelsApiProvider>
+      </I18nextProvider>
+    </QueryClientProvider>,
+  )
+  return { api, changes, user: userEvent.setup(), container: view.container }
+}
+
+const box = (name: string) => screen.getByRole<HTMLInputElement>('checkbox', { name })
+const checked = (name: string) => box(name).checked
+const writes = (api: FakeDealLabelsApi) => api.calls.filter((call) => call.method !== 'list')
+
+describe('выбор меток сделки', () => {
+  it('поставить и снять метку — по одному запросу PUT и DELETE', async () => {
+    const { api, changes, user } = setup({ initial: [AFTER.id] })
+    await screen.findByRole('checkbox', { name: 'Гарячий клієнт' })
+    expect(checked('Гарячий клієнт')).toBe(false)
+    expect(checked('Після зустрічі')).toBe(true)
+
+    await user.click(box('Гарячий клієнт'))
+    await waitFor(() => expect(changes).toHaveLength(1))
+    expect(writes(api)).toEqual([{ method: 'addToDeal', dealId: DEAL_ID, labelId: HOT.id }])
+    // Ответ сервера — метки сделки в порядке справочника.
+    expect(changes[0]).toEqual([HOT.id, AFTER.id])
+    expect(checked('Гарячий клієнт')).toBe(true)
+
+    await user.click(box('Після зустрічі'))
+    await waitFor(() => expect(changes).toHaveLength(2))
+    expect(writes(api).at(-1)).toEqual({
+      method: 'removeFromDeal',
+      dealId: DEAL_ID,
+      labelId: AFTER.id,
+    })
+    expect(writes(api)).toHaveLength(2)
+    expect(changes[1]).toEqual([HOT.id])
+    expect(checked('Після зустрічі')).toBe(false)
+    expect(api.deals.get(DEAL_ID)).toEqual([HOT.id])
+  })
+
+  it('DEAL_LABEL_LIMIT_REACHED возвращает флажок и показывает сообщение', async () => {
+    const { api, changes, user } = setup()
+    await screen.findByRole('checkbox', { name: 'VIP' })
+    api.failNext = new DealLabelsApiError(422, 'DEAL_LABEL_LIMIT_REACHED')
+
+    await user.click(box('VIP'))
+    expect((await screen.findByRole('alert')).textContent).toContain(
+      'В угоди вже 20 міток — більше поставити не можна.',
+    )
+    expect(checked('VIP')).toBe(false)
+    expect(box('VIP').disabled).toBe(false)
+    expect(changes).toEqual([])
+    expect(writes(api)).toEqual([{ method: 'addToDeal', dealId: DEAL_ID, labelId: VIP.id }])
+  })
+
+  it('отказ снятия возвращает флажок', async () => {
+    const { api, user } = setup({ initial: [VIP.id] })
+    await screen.findByRole('checkbox', { name: 'VIP' })
+    api.failNext = new DealLabelsApiError(500, '')
+
+    await user.click(box('VIP'))
+    expect((await screen.findByRole('alert')).textContent).toContain(
+      'Не вдалося зберегти мітку. Спробуйте ще раз.',
+    )
+    expect(checked('VIP')).toBe(true)
+  })
+
+  it('метки уже нет в справочнике — сообщение и справочник перечитывается', async () => {
+    const { api, user } = setup()
+    await screen.findByRole('checkbox', { name: 'VIP' })
+    // Метку удалили в другой вкладке: справочник на экране старый.
+    api.labels = api.labels.filter((label) => label.id !== VIP.id)
+
+    await user.click(box('VIP'))
+    expect((await screen.findByRole('alert')).textContent).toContain('Цієї мітки вже немає.')
+    await waitFor(() => expect(screen.queryByRole('checkbox', { name: 'VIP' })).toBeNull())
+    expect(api.calls.filter((call) => call.method === 'list')).toHaveLength(2)
+  })
+
+  it('поиск находит метку по части названия без учёта регистра', async () => {
+    const { user } = setup()
+    await screen.findByRole('checkbox', { name: 'VIP' })
+
+    await user.type(screen.getByRole('searchbox', { name: 'Пошук мітки' }), 'зустр')
+    expect(screen.getAllByRole('checkbox')).toHaveLength(1)
+    expect(box('Після зустрічі')).toBeTruthy()
+    expect(screen.queryByRole('checkbox', { name: 'VIP' })).toBeNull()
+
+    await user.clear(screen.getByRole('searchbox', { name: 'Пошук мітки' }))
+    await user.type(screen.getByRole('searchbox', { name: 'Пошук мітки' }), 'ГАРЯЧ')
+    expect(screen.getAllByRole('checkbox')).toHaveLength(1)
+    expect(box('Гарячий клієнт')).toBeTruthy()
+
+    await user.type(screen.getByRole('searchbox', { name: 'Пошук мітки' }), 'xyz')
+    expect(screen.queryAllByRole('checkbox')).toHaveLength(0)
+    expect(screen.getByText('Мітку не знайдено.')).toBeTruthy()
+  })
+
+  it('без права «угоди: змінювати» — только чтение: чипы выбранных, без флажков и поиска', async () => {
+    const { api } = setup({ initial: [HOT.id, VIP.id], permissions: viewOnly() })
+    const list = await screen.findByRole('list', { name: 'Мітки' })
+    expect(
+      within(list)
+        .getAllByRole('listitem')
+        .map((item) => item.textContent),
+    ).toEqual(['Гарячий клієнт', 'VIP'])
+    expect(screen.queryAllByRole('checkbox')).toHaveLength(0)
+    expect(screen.queryByRole('searchbox')).toBeNull()
+    expect(writes(api)).toEqual([])
+  })
+
+  it('без права и без меток — «Без міток»', async () => {
+    setup({ permissions: viewOnly() })
+    expect(await screen.findByText('Без міток')).toBeTruthy()
+  })
+
+  it('до создания сделки — выбор уходит наружу без запросов, в порядке справочника', async () => {
+    const { api, changes, user } = setup({ dealId: null })
+    await screen.findByRole('checkbox', { name: 'VIP' })
+
+    await user.click(box('VIP'))
+    await user.click(box('Гарячий клієнт'))
+    await user.click(box('VIP'))
+    expect(changes).toEqual([[VIP.id], [HOT.id, VIP.id], [HOT.id]])
+    expect(checked('Гарячий клієнт')).toBe(true)
+    expect(writes(api)).toEqual([])
+  })
+
+  it('до создания сделки — 21-я метка не ставится, сообщение о пределе', async () => {
+    const many = Array.from({ length: 21 }, (_, index) =>
+      dealLabel({ name: `Мітка ${index + 1}`, position: index + 1 }),
+    )
+    const chosen = many.slice(0, 20).map((label) => label.id)
+    const { api, changes, user } = setup({ dealId: null, labels: many, initial: chosen })
+    await screen.findByRole('checkbox', { name: 'Мітка 21' })
+
+    await user.click(box('Мітка 21'))
+    expect(screen.getByRole('alert').textContent).toContain(
+      'В угоди вже 20 міток — більше поставити не можна.',
+    )
+    expect(checked('Мітка 21')).toBe(false)
+    expect(changes).toEqual([])
+    expect(writes(api)).toEqual([])
+  })
+
+  it('без права «угоди: створювати» окно «Нова угода» показывает выбор только для чтения', async () => {
+    setup({ dealId: null, permissions: viewOnly() })
+    expect(await screen.findByText('Без міток')).toBeTruthy()
+    expect(screen.queryAllByRole('checkbox')).toHaveLength(0)
+  })
+
+  it('в проекте нет меток — подсказка вместо списка', async () => {
+    setup({ labels: [] })
+    expect(await screen.findByText('У проєкті ще немає міток.')).toBeTruthy()
+    expect(screen.queryByRole('searchbox')).toBeNull()
+  })
+
+  it('справочник не загрузился — сообщение', async () => {
+    const api = fakeDealLabelsApi({ labels: LABELS })
+    api.failNext = new DealLabelsApiError(500, '')
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <I18nextProvider i18n={createI18n('uk')}>
+          <DealLabelsApiProvider api={api}>
+            <LabelPicker
+              projectId={PROJECT_ID}
+              permissions={fullPermissions()}
+              dealId={DEAL_ID}
+              value={[]}
+              onChange={() => {}}
+            />
+          </DealLabelsApiProvider>
+        </I18nextProvider>
+      </QueryClientProvider>,
+    )
+    expect((await screen.findByRole('alert')).textContent).toContain(
+      'Не вдалося завантажити мітки.',
+    )
+  })
+
+  it('axe без нарушений: выбор и только чтение', async () => {
+    const edit = setup({ initial: [HOT.id] })
+    await screen.findByRole('checkbox', { name: 'VIP' })
+    expect(await axeViolations(edit.container)).toEqual([])
+    edit.container.remove()
+
+    const read = setup({ initial: [HOT.id], permissions: viewOnly() })
+    await within(read.container).findByRole('list', { name: 'Мітки' })
+    expect(await axeViolations(read.container)).toEqual([])
+  })
+})
+
+/** Два подписчика справочника на одном экране, как карточки канбана. */
+function TwoReaders() {
+  const first = useDealLabels(PROJECT_ID)
+  const second = useDealLabels(PROJECT_ID)
+  return (
+    <p>
+      {first.data?.length ?? '-'}/{second.data?.length ?? '-'}
+    </p>
+  )
+}
+
+describe('справочник меток', () => {
+  it('один запрос на экран: подписчики делят кэш проекта', async () => {
+    const api = fakeDealLabelsApi({ labels: LABELS })
+    const client = new QueryClient()
+    const tree = (
+      <QueryClientProvider client={client}>
+        <DealLabelsApiProvider api={api}>
+          <TwoReaders />
+        </DealLabelsApiProvider>
+      </QueryClientProvider>
+    )
+    const view = render(tree)
+    expect(await screen.findByText('3/3')).toBeTruthy()
+    // Ещё один экранный блок подключился позже — справочник берётся из кэша.
+    view.rerender(
+      <QueryClientProvider client={client}>
+        <DealLabelsApiProvider api={api}>
+          <TwoReaders />
+          <TwoReaders />
+        </DealLabelsApiProvider>
+      </QueryClientProvider>,
+    )
+    expect(await screen.findAllByText('3/3')).toHaveLength(2)
+    expect(api.calls).toEqual([{ method: 'list' }])
+  })
+})

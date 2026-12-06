@@ -5,6 +5,7 @@ import ruCommon from '../locales/ru/common.json'
 import ruContactCard from '../locales/ru/contact-card.json'
 import ruCustomFields from '../locales/ru/custom-fields.json'
 import ruDealCard from '../locales/ru/deal-card.json'
+import ruDealLabels from '../locales/ru/deal-labels.json'
 import ruDeals from '../locales/ru/deals.json'
 import ruDuplicates from '../locales/ru/duplicates.json'
 import ruFieldsSettings from '../locales/ru/fields-settings.json'
@@ -27,6 +28,7 @@ import ukCommon from '../locales/uk/common.json'
 import ukContactCard from '../locales/uk/contact-card.json'
 import ukCustomFields from '../locales/uk/custom-fields.json'
 import ukDealCard from '../locales/uk/deal-card.json'
+import ukDealLabels from '../locales/uk/deal-labels.json'
 import ukDeals from '../locales/uk/deals.json'
 import ukDuplicates from '../locales/uk/duplicates.json'
 import ukFieldsSettings from '../locales/uk/fields-settings.json'
@@ -67,6 +69,7 @@ const uk = {
   calendar: ukCalendar,
   filters: ukFilters,
   profile: ukProfile,
+  'deal-labels': ukDealLabels,
 }
 
 // Русский обязан повторять структуру украинского: пропущенный ключ — ошибка typecheck.
@@ -93,6 +96,7 @@ const ru: typeof uk = {
   calendar: ruCalendar,
   filters: ruFilters,
   profile: ruProfile,
+  'deal-labels': ruDealLabels,
 }
 
 export const resources = { uk, ru }
