@@ -15,6 +15,7 @@ import {
   projectQueryKey,
   useCurrentProject,
 } from '../../components/project-switcher/current-project.tsx'
+import { useFormat } from '../../format/format-provider.tsx'
 import { Button } from '../../ui/button.tsx'
 import { Dialog } from '../../ui/dialog.tsx'
 import { Field, Input, Select } from '../../ui/field.tsx'
@@ -212,10 +213,10 @@ function ApiKeyCard({
   /** Откат изменений ключа за период; нет — кнопки нет (не администратор). */
   onUndo?: () => void
 }) {
-  const { t, i18n } = useTranslation('settings')
+  const { t } = useTranslation('settings')
   const roleName = useRoleName()
-  const date = new Intl.DateTimeFormat(i18n.language, { dateStyle: 'short', timeStyle: 'short' })
-  const when = (value: string | null, none: string) => (value ? date.format(new Date(value)) : none)
+  const format = useFormat()
+  const when = (value: string | null, none: string) => (value ? format.formatDateTime(value) : none)
   const revoked = apiKey.revokedAt !== null
   const expired =
     !revoked && apiKey.expiresAt !== null && Date.parse(apiKey.expiresAt) <= Date.now()
@@ -240,7 +241,7 @@ function ApiKeyCard({
         <dd>
           {t('apiKeys.createdBy', {
             name: apiKey.createdBy.name,
-            date: date.format(new Date(apiKey.createdAt)),
+            date: format.formatDateTime(apiKey.createdAt),
           })}
         </dd>
         <dt>{t('apiKeys.expires')}</dt>

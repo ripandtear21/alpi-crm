@@ -13,6 +13,7 @@ import {
   projectQueryKey,
   useProjectCode,
 } from '../../../components/project-switcher/current-project.tsx'
+import { useFormat } from '../../../format/format-provider.tsx'
 import { Button } from '../../../ui/button.tsx'
 import { Dialog } from '../../../ui/dialog.tsx'
 import { Notice, Progress } from '../../../ui/feedback.tsx'
@@ -106,11 +107,10 @@ export function usePersonName(projectId: string): (id: string | null) => string 
   return (id) => (id === null ? null : (byId.get(id) ?? null))
 }
 
-/** Дата и время по-местному. */
+/** Дата и время по личным настройкам формата. */
 export function useFormatWhen(): (iso: string) => string {
-  const { i18n } = useTranslation()
-  const format = new Intl.DateTimeFormat(i18n.language, { dateStyle: 'short', timeStyle: 'short' })
-  return (iso) => format.format(new Date(iso))
+  const format = useFormat()
+  return (iso) => format.formatDateTime(iso)
 }
 
 /** Текст отказа API отката. */

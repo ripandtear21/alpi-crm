@@ -308,6 +308,8 @@ describe('экран вебхуков: журнал доставок', () => {
     fireEvent.click(within(card).getByRole('button', { name: 'Журнал доставок' }))
     const log = await within(card).findByRole('region', { name: 'Журнал доставок' })
     const failed = await within(log).findByRole('listitem', { name: /Угоду створено/ })
+    // Время доставки — модулем формата, с секундами (тикет crm-pipedrive-look/40).
+    expect(failed.getAttribute('aria-label')).toMatch(/ · \d{2}\.\d{2}\.\d{4} \d{2}:\d{2}:\d{2}$/)
     expect(failed.textContent).toContain('не доставлено')
     expect(failed.textContent).toContain('Спроб: 2')
     expect(failed.textContent).toContain('немає відповіді за 15 с')
@@ -404,6 +406,8 @@ describe('экран вебхуков: «наздогнати події з да
       name: 'Наздогнати події вебхука «n8n: нові угоди»?',
     })
     expect(dialog.textContent).toContain('лише тих типів, на які він підписаний зараз')
+    // День из поля — модулем формата, dmy по умолчанию: «ДД.ММ.РРРР» (тикет crm-pipedrive-look/40).
+    expect(dialog.textContent).toContain(today.split('-').reverse().join('.'))
     fireEvent.click(within(dialog).getByRole('button', { name: 'Наздогнати' }))
     expect(await within(log).findByText('У чергу поставлено подій: 3.')).toBeTruthy()
     const call = api.calls.at(-1)

@@ -9,6 +9,9 @@ import {
   fakeTasksApi,
 } from '../components/task-form/fake-tasks-api.ts'
 import { TasksApiProvider } from '../components/task-form/tasks-api-context.tsx'
+import { fakePreferencesApi } from '../format/fake-preferences-api.ts'
+import { FormatProvider } from '../format/format-provider.tsx'
+import type { PreferencesApi } from '../format/preferences-api.ts'
 import { createI18n } from '../i18n/index.ts'
 import {
   createNotificationsApi,
@@ -80,17 +83,23 @@ function item(fields: Partial<NotificationItem> & Pick<NotificationItem, 'id'>):
   }
 }
 
-function renderBell(server: ReturnType<typeof fakeServer>, tasks: FakeTasksApi = fakeTasksApi()) {
+function renderBell(
+  server: ReturnType<typeof fakeServer>,
+  tasks: FakeTasksApi = fakeTasksApi(),
+  preferences?: PreferencesApi,
+) {
   return render(
     <I18nextProvider i18n={createI18n('uk')}>
       <QueryClientProvider
         client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
       >
-        <TasksApiProvider api={tasks}>
-          <NotificationsApiProvider api={createNotificationsApi(server.fetchImpl)}>
-            <NotificationsBell projectId={PROJECT} currentUserId={FAKE_TASK_IDS.me} />
-          </NotificationsApiProvider>
-        </TasksApiProvider>
+        <FormatProvider api={preferences} userId={FAKE_TASK_IDS.me} projectId={PROJECT}>
+          <TasksApiProvider api={tasks}>
+            <NotificationsApiProvider api={createNotificationsApi(server.fetchImpl)}>
+              <NotificationsBell projectId={PROJECT} currentUserId={FAKE_TASK_IDS.me} />
+            </NotificationsApiProvider>
+          </TasksApiProvider>
+        </FormatProvider>
       </QueryClientProvider>
     </I18nextProvider>,
   )
@@ -146,6 +155,28 @@ describe('колокольчик', () => {
       }),
     )
     await waitFor(() => expect(within(bell()).queryByText('2')).toBeNull())
+  })
+
+  // Время уведомления — модулем формата по личным настройкам (тикет crm-pipedrive-look/40).
+  // 15:13 по часам браузера: момент показывается в поясе браузера.
+  it('время уведомления: dmy и 24h — «03.12.2026 15:13», us и 12h — «Dec 3, 2026, 3:13 PM»', async () => {
+    const createdAt = new Date(2026, 11, 3, 15, 13).toISOString()
+    async function time() {
+      const panel = await screen.findByRole('dialog', { name: 'Сповіщення' })
+      const text = await within(panel).findByText('Вам призначили задачу')
+      return () => text.closest('li')?.querySelector('time')?.textContent
+    }
+
+    const plain = renderBell(fakeServer([item({ id: 'n-1', createdAt })]))
+    fireEvent.click(bell())
+    expect((await time())()).toBe('03.12.2026 15:13')
+    plain.unmount()
+
+    const preferences = fakePreferencesApi({ language: 'uk', dateFormat: 'us', timeFormat: '12h' })
+    renderBell(fakeServer([item({ id: 'n-1', createdAt })]), fakeTasksApi(), preferences)
+    fireEvent.click(bell())
+    const shown = await time()
+    await waitFor(() => expect(shown()).toBe('Dec 3, 2026, 3:13\u00a0PM'))
   })
 
   it('пустой список — «Сповіщень немає.», числа нет', async () => {

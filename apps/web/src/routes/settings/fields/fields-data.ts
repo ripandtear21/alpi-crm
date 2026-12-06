@@ -9,6 +9,7 @@ import {
 import { type QueryKey, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { projectQueryKey } from '../../../components/project-switcher/current-project.tsx'
+import { useFormat } from '../../../format/format-provider.tsx'
 import { FieldsApiError, type FieldsSettingsApi } from './fields-api.ts'
 
 // Данные экрана полей: ключи кэша, общие запросы вкладок и текст отказа API.
@@ -80,7 +81,6 @@ export function useLocalName() {
 }
 
 export function useDateText() {
-  const { i18n } = useTranslation()
-  const format = new Intl.DateTimeFormat(i18n.language, { dateStyle: 'medium' })
-  return (date: Date | string) => format.format(new Date(date))
+  const format = useFormat()
+  return (date: Date | string) => format.formatDate(date)
 }

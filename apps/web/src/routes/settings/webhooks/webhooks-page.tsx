@@ -21,6 +21,7 @@ import {
   projectQueryKey,
   useCurrentProject,
 } from '../../../components/project-switcher/current-project.tsx'
+import { useFormat } from '../../../format/format-provider.tsx'
 import { NoAccess } from '../../../layout/no-access.tsx'
 import { Badge } from '../../../ui/badge.tsx'
 import { Button } from '../../../ui/button.tsx'
@@ -96,10 +97,10 @@ function useLanguage(): Language {
   return i18n.language === 'ru' ? 'ru' : 'uk'
 }
 
+/** `medium` — с секундами: журнал доставок, где важен порядок событий одной минуты. */
 function useDateFormat(timeStyle: 'short' | 'medium' = 'short') {
-  const { i18n } = useTranslation()
-  const format = new Intl.DateTimeFormat(i18n.language, { dateStyle: 'short', timeStyle })
-  return (value: string) => format.format(new Date(value))
+  const format = useFormat()
+  return (value: string) => format.formatDateTime(value, { seconds: timeStyle === 'medium' })
 }
 
 function useErrorText() {
@@ -697,6 +698,7 @@ function DeliveryLog({
 }) {
   const { t } = useTranslation('webhooks')
   const language = useLanguage()
+  const format = useFormat()
   const errorText = useErrorText()
   const queryClient = useQueryClient()
   const [state, setState] = useState<WebhookDeliveryState | ''>('')
@@ -746,8 +748,8 @@ function DeliveryLog({
 
   const deliveries = log.data?.pages.flatMap((page) => page.data) ?? []
   const bound = catchUpBound(endpoint)
-  const dayFormat = new Intl.DateTimeFormat(language, { dateStyle: 'long' })
-  const catchUpDate = catchUpDay === '' ? '' : dayFormat.format(new Date(`${catchUpDay}T00:00:00`))
+  // День `YYYY-MM-DD` из поля — календарный: модуль формата пишет его без сдвига поясом.
+  const catchUpDate = catchUpDay === '' ? '' : format.formatDate(catchUpDay)
 
   const runCatchUp = () => {
     setConfirmCatchUp(false)
