@@ -34,19 +34,26 @@ Source: решение владельца 2026-12-04 (ответ C: «замет
 
 - [ ] **Тест очистки HTML** (`packages/shared/src/notes/html.test.ts`, Vitest): `<script>`, `<iframe>`, `<svg onload>`, `<img src onerror>`, атрибуты `on*`, `style`, ссылки `javascript:` и `data:` — удаляются; `b`, `i`, `u`, `s`, списки, абзацы, цитата и ссылка `https` — сохраняются; текст внутри удалённых тегов, кроме `script` и `style`, — остаётся; повторная очистка результата его не меняет.
   - evidence: test-run pass · `pnpm vitest run packages/shared/src/notes/html.test.ts` exit 0 · mac - · 24736550981cbed4163a20ef1f039a0bb6c4db36
+  - evidence: test-run pass · `pnpm vitest run packages/shared/src/notes/html.test.ts` exit 0 · mac - · 781e5f24d995dcc7d9ca367c02ef48407269223c
 - [ ] Тест API на embedded PostgreSQL: сессия и ключ API пишут заметку с `<b>` и `<script>` — в ответе и в базе `<b>` есть, `<script>` нет; простой текст с `<` и переносами сохраняется экранированным с `<br>`; пустая после очистки — `400 INVALID_NOTE`; 20 001 символ после очистки — `400`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/notes/formatted.test.ts` exit 0 · mac - · 24736550981cbed4163a20ef1f039a0bb6c4db36
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/notes/formatted.test.ts` exit 0 · mac - · 781e5f24d995dcc7d9ca367c02ef48407269223c
 - [ ] Тест миграции: старая заметка «a < b\nc» после миграции — `a &lt; b<br>c`; повторный запуск ничего не меняет.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/notes/html-migration.test.ts` exit 0 · mac - · 24736550981cbed4163a20ef1f039a0bb6c4db36
+  - evidence: test-run pass · `pnpm vitest run --no-file-parallelism apps/api/src/notes/html-migration.test.ts` exit 0 · mac - · 781e5f24d995dcc7d9ca367c02ef48407269223c
 - [ ] Тест ленты и «Фокуса»: жирный, список и ссылка показываются форматированными; ссылка открывается в новой вкладке с `rel="noopener noreferrer nofollow"`; строка с `<img onerror>`, подложенная в фейк API, не исполняется и не показывается.
 - [ ] **Тест картинок** (очистка, Vitest): `<img src="/v1/deals/<uuid>/files/<uuid>" alt="x" onerror="…">` — остаётся с `src` и `alt`, без `onerror`; `img` с `https://example.com/a.png`, `//example.com/a.png`, `data:image/png;base64,…`, `javascript:` — удаляется.
   - evidence: test-run pass · `pnpm vitest run packages/shared/src/notes/html.test.ts` exit 0 · mac - · 24736550981cbed4163a20ef1f039a0bb6c4db36
+  - evidence: test-run pass · `pnpm vitest run packages/shared/src/notes/html.test.ts` exit 0 · mac - · 781e5f24d995dcc7d9ca367c02ef48407269223c
 - [ ] Тест API на embedded PostgreSQL: заметка с картинкой из файла сделки этого проекта — `img` сохранён; с путём файла другого проекта, несуществующего файла или файла не-картинки (PDF) — `img` удалён, остальной текст сохранён. Тот же случай — прямым вызовом `filterNoteImages`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/notes/formatted.test.ts` exit 0 · mac - · 24736550981cbed4163a20ef1f039a0bb6c4db36
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/notes/formatted.test.ts` exit 0 · mac - · 781e5f24d995dcc7d9ca367c02ef48407269223c
 - [ ] Тест ленты: картинка из нашего файла показана превью и открывается в новой вкладке; заметка с внешним адресом картинки, подложенная в фейк API мимо сервера, — превью нет и запроса к внешнему адресу нет (проверка — перехват `fetch`/загрузок картинок в тесте или Playwright `page.on('request')`); удалённый файл — подпись «Зображення недоступне».
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/timeline/timeline-notes.test.tsx` exit 0 · mac - · 24736550981cbed4163a20ef1f039a0bb6c4db36
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/timeline/timeline-notes.test.tsx` exit 0 · mac - · 781e5f24d995dcc7d9ca367c02ef48407269223c
 - [ ] Тест редактора: кнопки и клавиши ставят жирный, курсив, список, ссылку; вставка HTML с `<script>` из буфера — без скрипта; вставка картинки из буфера загружает файл записи и вставляет превью; вставка HTML с внешней `<img src="https://…">` — картинка удалена.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/note-editor/note-editor.test.tsx` exit 0 · mac - · 24736550981cbed4163a20ef1f039a0bb6c4db36
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/note-editor/note-editor.test.tsx` exit 0 · mac - · 781e5f24d995dcc7d9ca367c02ef48407269223c
 - [ ] Проверка axe без нарушений (как в существующих тестах экранов).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/note-editor/note-editor.test.tsx apps/web/src/components/timeline/timeline-notes.test.tsx` exit 0 · mac - · 24736550981cbed4163a20ef1f039a0bb6c4db36
 - [ ] Скриншоты светлой и тёмной темы приложены к отчёту (1440 px).
@@ -58,7 +65,7 @@ Source: решение владельца 2026-12-04 (ответ C: «замет
 
 ## Результат
 
-**Библиотека очистки — `sanitize-html` 2.18.2** (разбор — `htmlparser2` 12.0.0, он же подключён напрямую для `noteToPlainText` и `noteImageRefs`), в `packages/shared/package.json`. Почему: белый список тегов, атрибутов и схем адресов из коробки, работает одинаково в Node и в браузере без DOM; DOMPurify в Node требует jsdom, а под happy-dom в тестах клиента ненадёжен; js-xss не экранирует `&` в тексте. Своего разбора HTML нет; регулярные выражения — только для пути файла CRM и выбора «простой текст или HTML» в `noteHtmlFromInput`, после которого очистка идёт в обоих случаях. Дополнительно к библиотеке: ссылка остаётся, только если `new URL(href)` даёт схему `http:`, `https:`, `mailto:` или `tel:` (относительные, `//хост`, `java\tscript:` — без `href`); `div` → `<br>` (строки редактора браузера и Pipedrive), `h1`–`h6` → `p`; канон — `<br>` без косой черты, переносы по краям убраны.
+**Библиотека очистки — `sanitize-html` 2.18.2** (разбор — `htmlparser2` 12.0.0, он же подключён напрямую для `noteToPlainText` и `noteImageRefs`), в `packages/shared/package.json`. Почему: белый список тегов, атрибутов и схем адресов из коробки, работает одинаково в Node и в браузере без DOM; DOMPurify в Node требует jsdom, а под happy-dom в тестах клиента ненадёжен; js-xss не экранирует `&` в тексте. Своего разбора HTML нет; регулярные выражения — только для пути файла CRM и выбора «простой текст или HTML» в `noteHtmlFromInput`, после которого очистка идёт в обоих случаях. Дополнительно к библиотеке: ссылка остаётся, только если `new URL(href)` даёт схему `http:`, `https:`, `mailto:` или `tel:` (относительные, `//хост`, `java\tscript:` — без `href`); `div` — строка (строки редактора браузера и Pipedrive): перенос `<br>` между соседними строками, пустой `div` с `<br>` — одна пустая строка, `h1`–`h6` → `p`; канон — `<br>` без косой черты, переносы по краям убраны.
 
 Сделано:
 - `packages/shared/src/notes/html.ts` — `sanitizeNoteHtml(html, { keepImage })`, `noteHtmlFromInput`, `plainTextToNoteHtml`, `noteToPlainText`, `isNoteEmpty`, `isSafeNoteLink`, `noteImageSrc`, `parseNoteImageSrc`, `noteImageRefs`.
@@ -88,3 +95,5 @@ Source: решение владельца 2026-12-04 (ответ C: «замет
 - Долги (Consider): откат 0055 и повторный up экранирует заметки с тегами (отката вне тестов нет); убран `white-space: pre-wrap` у текста заметки; таблица из буфера склеивается; заметка только с картинкой без названия в корзине; откат правки ключом не проверяет предел 20 000; белый список тегов в трёх копиях; корзина читает весь `note.text`.
 
 Владелец 2026-12-06: доработать обе находки max-review, узкий раунд разрешён.
+
+Доработка после max-review (2026-12-06, узкий раунд): обрезка краёв в `sanitizeNoteHtml` — циклом (`trimNoteEdges`), а не регуляркой `/(?:\s|<br>)+$/`: время линейно, 100 000 пробелов посреди заметки — миллисекунды вместо 84 с. Другие регулярки `html.ts` (путь файла, `HTML_TAG`, одиночный `&`, переносы строк) без вложенных повторов и без серии перед `$` — линейны. `div` переводит в переносы `divsToLines`: блок — одна строка, `a<div><br></div><div>b</div>` → `a<br><br>b`, `<div>b</div>c` → `b<br>c`. Миграция после rebase на main перенумерована в `0055_note_html` (0053 в main, 0054 — у тикета 47).
