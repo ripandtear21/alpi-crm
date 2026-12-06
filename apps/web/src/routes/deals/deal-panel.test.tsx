@@ -138,7 +138,11 @@ const panelTitle = async (panel: HTMLElement, title: string) =>
 const arrow = (panel: HTMLElement, name: 'Попередня угода' | 'Наступна угода') =>
   within(panel).getByRole('button', { name }) as HTMLButtonElement
 
-describe('боковая панель сделки на канбане (тикет crm-pipedrive-look/09)', () => {
+// Каждый тест грузит канбан и полный экран сделки (лента, «Фокус», поля), стрелки — по экрану на
+// сделку: под нагрузкой параллельного прогона это дольше 5 секунд по умолчанию.
+describe('боковая панель сделки на канбане (тикет crm-pipedrive-look/09)', {
+  timeout: 20_000,
+}, () => {
   it('нажатие на карточку открывает панель с этой сделкой, пишет deal в адрес, фокус — на заголовок', async () => {
     const { board, router } = await renderBoard()
     const panel = await openPanel('Друга')
@@ -162,6 +166,20 @@ describe('боковая панель сделки на канбане (тике
     const panel = await screen.findByRole('dialog', { name: 'Панель угоди' })
     await panelTitle(panel, 'Третя')
     expect(router.state.location.search).toMatchObject({ deal: idOf(board, 'Третя') })
+  })
+
+  it('кнопки внутри карточки («Взяти в роботу», «⋯») панель не открывают', async () => {
+    const board = fakeDealsApi([
+      fakeDeal({ title: 'Без власника', ownerId: null, ownerName: null }),
+      ...deals(),
+    ])
+    const { router } = await renderBoard({ board })
+    const queued = await cardIn('Новий лід', 'Без власника')
+    fireEvent.click(within(queued).getByRole('button', { name: 'Взяти в роботу' }))
+    fireEvent.click(within(queued).getByRole('button', { name: 'Дії з угодою «Без власника»' }))
+    await act(async () => {})
+    expect(screen.queryByRole('dialog', { name: 'Панель угоди' })).toBeNull()
+    expect(router.state.location.search).not.toHaveProperty('deal')
   })
 
   it('«⌄» и «⌃» идут по колонке; на первой и последней кнопка недоступна', async () => {
@@ -240,6 +258,20 @@ describe('боковая панель сделки на канбане (тике
     expect(screen.getByRole('dialog', { name: 'Панель угоди' })).toBeTruthy()
   })
 
+  it('Escape в поле названия сделки отменяет правку, панель остаётся', async () => {
+    await renderBoard()
+    const panel = await openPanel('Друга')
+    await panelTitle(panel, 'Друга')
+    fireEvent.click(within(panel).getByRole('button', { name: 'Змінити назву' }))
+    const input = within(panel).getByRole('textbox', { name: 'Назва угоди' })
+
+    fireEvent.keyDown(input, { key: 'Escape' })
+
+    await panelTitle(panel, 'Друга')
+    expect(within(panel).queryByRole('textbox', { name: 'Назва угоди' })).toBeNull()
+    expect(screen.getByRole('dialog', { name: 'Панель угоди' })).toBe(panel)
+  })
+
   it('Ctrl, ⌘, Shift и средняя кнопка на заголовке не открывают панель — это ссылка на страницу', async () => {
     const { router } = await renderBoard()
     const link = await titleLink('Друга')
@@ -288,7 +320,9 @@ describe('боковая панель сделки на канбане (тике
     await panelTitle(panel, 'Друга')
     fireEvent.click(within(panel).getByRole('button', { name: 'Виграно' }))
 
-    await waitFor(() => expect(screen.queryByRole('article', { name: 'Друга' })).toBeNull())
+    // Карточка ушла из колонки канбана (в панели — своя статья сделки с тем же именем).
+    const column = screen.getByRole('region', { name: 'Етап Новий лід' })
+    await waitFor(() => expect(within(column).queryByRole('article', { name: 'Друга' })).toBeNull())
     expect(screen.getByRole('dialog', { name: 'Панель угоди' })).toBeTruthy()
     expect(arrow(panel, 'Наступна угода').disabled).toBe(false)
   })

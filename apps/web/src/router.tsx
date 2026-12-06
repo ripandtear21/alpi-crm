@@ -8,6 +8,7 @@ import {
   type RouterHistory,
   redirect,
   stringifySearchWith,
+  useRouter,
   useRouterState,
 } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
@@ -402,6 +403,7 @@ const dealsRoute = createRoute({
     const { deals, dealCard, timeline, session, queryClient } = dealsRoute.useRouteContext()
     const search = dealsRoute.useSearch()
     const navigate = dealsRoute.useNavigate()
+    const router = useRouter()
     return (
       <KanbanPage
         api={deals}
@@ -417,14 +419,19 @@ const dealsRoute = createRoute({
           })
         }
         panel={{ api: dealCard, timeline, user: session.user }}
-        // Открытие — новая запись истории («назад» закрывает панель); стрелки и закрытие — нет.
-        onOpenDeal={(dealId, { replace }) =>
+        // Открытие — новая запись истории («назад» закрывает панель); стрелки и закрытие — нет;
+        // панель, открытая нажатием в этой вкладке, закрывается шагом назад.
+        onOpenDeal={(dealId, how) => {
+          if (how === 'back') {
+            router.history.back()
+            return
+          }
           void navigate({
             search: ({ deal: _, ...prev }) =>
               dealId === undefined ? prev : { ...prev, deal: dealId },
-            replace,
+            replace: how === 'replace',
           })
-        }
+        }}
       />
     )
   },

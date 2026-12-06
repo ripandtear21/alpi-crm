@@ -1,4 +1,4 @@
-import type { DragEvent, ReactNode } from 'react'
+import type { DragEvent, MouseEvent, ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useFormat } from '../../format/format-provider.tsx'
 import type { BoardDeal } from '../../routes/deals/deals-api.ts'
@@ -13,6 +13,13 @@ import './deal-card.css'
 // «Взяти в роботу», метка следующей задачи (тикет crm-tasks/07: её передаёт канбан — ей нужны
 // проект и пользователь) и меню действий — смена этапа, выигрыш, проигрыш: на телефоне
 // перетаскивания нет, а с клавиатуры так удобнее.
+
+/** Кнопки, ссылки и меню внутри карточки: их нажатие панель не открывает. */
+const INTERACTIVE = 'a, button, input, select, textarea, [role="menu"], [role="menuitem"]'
+
+/** Обычное нажатие: левая кнопка без Ctrl/⌘, Shift и Alt. */
+const plainClick = (event: MouseEvent) =>
+  event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey
 
 export interface DealCardProps {
   deal: BoardDeal
@@ -48,17 +55,30 @@ export function DealCard({
   actions,
   onTake,
   nextTask,
+  onOpen,
+  active = false,
 }: DealCardProps) {
   const { t } = useTranslation('deals')
   const format = useFormat()
   return (
+    // biome-ignore lint/a11y/useKeyWithClickEvents: с клавиатуры сделку открывает заголовок-ссылка
     <article
       className={cx(
         'deal-card',
         draggable && 'deal-card--draggable',
         dragging && 'deal-card--dragging',
+        onOpen && 'deal-card--opens',
+        active && 'deal-card--active',
       )}
       aria-label={deal.title}
+      aria-current={active || undefined}
+      // Нажатие на свободное место карточки — то же, что на заголовок. С клавиатуры карточку
+      // открывает заголовок-ссылка, поэтому у самой карточки обработчика клавиш нет.
+      onClick={(event: MouseEvent) => {
+        if (!onOpen || event.defaultPrevented || !plainClick(event)) return
+        if (event.target instanceof Element && event.target.closest(INTERACTIVE)) return
+        onOpen()
+      }}
       draggable={draggable || undefined}
       onDragStart={(event: DragEvent) => {
         // В happy-dom и старых браузерах dataTransfer может не быть: id хранит сам канбан.
@@ -68,7 +88,17 @@ export function DealCard({
       }}
       onDragEnd={onDragEnd}
     >
-      <a className="deal-card__title" href={href} draggable={false}>
+      <a
+        className="deal-card__title"
+        href={href}
+        draggable={false}
+        onClick={(event) => {
+          // Ctrl/⌘, Shift, Alt и не левая кнопка — браузер открывает ссылку как обычно.
+          if (!onOpen || !plainClick(event)) return
+          event.preventDefault()
+          onOpen()
+        }}
+      >
         {deal.title}
       </a>
       {deal.contactName === null ? (

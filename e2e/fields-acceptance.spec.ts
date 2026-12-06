@@ -369,7 +369,9 @@ test.describe
       )
       await expect(boardCard(column(page, START_STAGE), dealId)).toHaveCount(0)
 
-      await dealLink(card, dealId).click()
+      // Нажатие на карточку канбана открывает боковую панель (тикет crm-pipedrive-look/09):
+      // страница сделки — по ссылке карточки.
+      await page.goto((await dealLink(card, dealId).getAttribute('href')) ?? '')
       await expect(page).toHaveURL(new RegExp(`/p/alpi/deals/${dealId}$`))
       await expect(cardField(page).locator('dd')).toContainText('Теплий')
       const history = page.getByRole('list', { name: 'Історія' })

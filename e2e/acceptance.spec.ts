@@ -134,7 +134,10 @@ test.describe
     })
 
     test('4. Карточка: строка товара, «Сума по товарах», «Підставити», заметка — в ленте', async () => {
-      await dealLink(column(page, 'Був на вебінарі'), dealId).click()
+      // Нажатие на карточку канбана открывает боковую панель (тикет crm-pipedrive-look/09):
+      // страница сделки — по ссылке карточки.
+      const href = await dealLink(column(page, 'Був на вебінарі'), dealId).getAttribute('href')
+      await page.goto(href ?? '')
       await expect(page).toHaveURL(new RegExp(`/p/alpi/deals/${dealId}$`))
       await expect(page.getByTestId('deal-amount')).toHaveText(uah('1 000'))
 
@@ -361,3 +364,76 @@ test.describe
       }
     })
   })
+
+/** Снимки экрана (видимая часть) в светлой и тёмной теме — вложения отчёта Playwright. */
+async function screenshotsInThemes(page: Page, name: string) {
+  for (const colorScheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme })
+    await expect(page.locator('html')).toHaveAttribute('data-theme', colorScheme)
+    const path = test.info().outputPath(`${name}-${colorScheme}.png`)
+    await page.screenshot({ path })
+    await test.info().attach(`${name}-${colorScheme}`, { path, contentType: 'image/png' })
+  }
+  await page.emulateMedia({ colorScheme: null })
+}
+
+// Боковая панель сделки на канбане (тикет crm-pipedrive-look/09): своя вкладка администратора,
+// данные pnpm seed не меняются — сделки только открываются.
+test('Боковая панель сделки: три сделки стрелкой «⌄», «назад» браузера закрывает панель', async ({
+  browser,
+}) => {
+  const context = await newContext(browser)
+  const page = await context.newPage()
+  await signIn(page, seedUser(ADMIN))
+  await page.goto('/p/alpi/deals')
+  await page.getByLabel('Воронка', { exact: true }).selectOption({ label: 'ALPI' })
+  await waitForBoard(page)
+
+  // Колонка, где хотя бы четыре сделки: открыть первую и пройти ещё три стрелкой.
+  let stage: Locator | undefined
+  for (const candidate of await page.locator('.kanban-col').all()) {
+    if ((await candidate.locator('article.deal-card').count()) >= 4) {
+      stage = candidate
+      break
+    }
+  }
+  if (!stage) throw new Error('в воронке ALPI нет колонки с четырьмя сделками')
+  const titles = await stage
+    .locator('article.deal-card')
+    .evaluateAll((cards) => cards.slice(0, 4).map((card) => card.getAttribute('aria-label') ?? ''))
+
+  await stage.locator('article.deal-card a.deal-card__title').first().click()
+  const panel = page.getByRole('dialog', { name: 'Панель угоди' })
+  const heading = panel.getByRole('heading', { level: 1 })
+  await expect(heading).toHaveText(titles[0] ?? '')
+  await expect(heading).toBeFocused()
+  await expect(page).toHaveURL(/[?&]deal=[0-9a-f-]{36}/)
+  await expect(panel.getByRole('button', { name: 'Попередня угода' })).toBeDisabled()
+  await expect(stage.locator('article.deal-card[aria-current="true"]')).toHaveCount(1)
+  await screenshotsInThemes(page, 'kanban-panel-1440')
+
+  for (const title of titles.slice(1)) {
+    await panel.getByRole('button', { name: 'Наступна угода' }).click()
+    await expect(heading).toHaveText(title)
+  }
+
+  await page.goBack()
+  await expect(panel).toHaveCount(0)
+  await expect(page).not.toHaveURL(/[?&]deal=/)
+  await waitForBoard(page)
+  await expect(stage.locator('article.deal-card').first()).toHaveAttribute(
+    'aria-label',
+    titles[0] ?? '',
+  )
+
+  // Телефон 390 px: панель на весь экран, кнопки — строкой в шапке панели.
+  await page.setViewportSize({ width: 390, height: 844 })
+  const tab = page.getByRole('tabpanel')
+  await expect(tab.locator('article.deal-card').first()).toBeVisible()
+  await tab.locator('article.deal-card a.deal-card__title').first().click()
+  await expect(heading).toBeVisible()
+  const box = await panel.boundingBox()
+  expect(box?.width).toBe(390)
+  await screenshotsInThemes(page, 'kanban-panel-390')
+  await context.close()
+})
