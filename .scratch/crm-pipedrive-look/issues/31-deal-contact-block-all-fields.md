@@ -1,9 +1,7 @@
 # Блок «Контакт» в сделке: все поля контакта с правкой на месте
 
 Type: task
-Status: blocked 2026-12-06T02:07Z
-Blocked reason: второй REJECTED проверки PR #224: evidence пункта 3 (скриншоты) называет a6e203e, а снимки сняты на коммите до rebase; код (key={contact.id}) проверен. Решение владельца: принять строку evidence на a0dbc84 со снимками проверяющего /tmp/cpl-w3/verify-31/screens/ или переснять на 5e835b9 — затем слить #224
-Waits: owner
+Status: claimed 2026-12-06T15:42Z
 Branch: crm-pipedrive-look/31
 Blocked by: 29, 30
 Source: решение владельца 2026-12-04 (пункт 2 — «левая колонка сделки»); .scratch/crm-pipedrive-look/spec.md («Карточка сделки»); docs/research/pipedrive-parity.md (строка 8.5); экран Pipedrive — docs/research/pipedrive-screens.md (§3.3 «Контакт»)
@@ -40,3 +38,4 @@ Source: решение владельца 2026-12-04 (пункт 2 — «лев�
 - Вне списка файлов тикета: `deal-card.css` — правило имени контакта стало `.deal-card__contact > .deal-card__contact-name` со сбросом `font`, иначе h2 получал крупный шрифт каркаса. h2 нужен axe (heading-order): группы своих полей — h3.
 - Долг: тип `ContactCard` в `deal-card-api.ts` не называет язык и даты контакта, хотя API их отдаёт; `asContactRecord` в `deal-sidebar.tsx` достраивает запись. Расширить тип — отдельной правкой.
 - Доработка после проверки PR #224: `RecordFields` в блоке получил `key={contact.id}` — смена основного контакта закрывает открытую правку поля, черновик прежнего контакта не уходит в новый. e2e `fields-acceptance.spec.ts` ищет «Тільки заповнені» в блоке «Деталі»: у блока «Контакт» свой одноимённый переключатель.
+- Владелец 2026-12-06: переснять скриншоты на актуальном коммите PR и слить.
