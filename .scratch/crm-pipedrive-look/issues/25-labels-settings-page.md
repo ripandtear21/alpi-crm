@@ -23,9 +23,12 @@ Source: решение владельца 2026-12-04 (пункт 2 — «мет�
 ## Done when
 
 - [ ] Тест страницы: добавить, переименовать, перекрасить, переставить; удалить с подтверждением — сообщение с числом сделок; повтор имени — ошибка у поля (`LABEL_NAME_TAKEN`); без права «воронки» — «нет доступа».
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/settings/labels-page.test.tsx` exit 0 · mac - · b76b1665b90f3918000328a648a02ce038a8ab80
 - [ ] Проверка axe без нарушений (как в существующих тестах экранов).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/settings/labels-page.test.tsx` exit 0 (axe: экран со списком — без нарушений) · mac - · b76b1665b90f3918000328a648a02ce038a8ab80
 - [ ] Скриншоты светлой и тёмной темы приложены к отчёту (1440 px).
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · b76b1665b90f3918000328a648a02ce038a8ab80
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
 ## Результат
