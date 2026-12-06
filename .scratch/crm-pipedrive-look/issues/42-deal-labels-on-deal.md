@@ -1,7 +1,8 @@
 # Метки на сделке: labelIds в ответах, поставить и снять метку по одной — сессией и ключом
 
 Type: task
-Status: open
+Status: claimed 2026-12-06T07:22Z
+Branch: crm-pipedrive-look/42
 Risk: high
 Blocked by: 41
 Source: перенесён из `crm-integrations-api/07` (решение оркестратора 2026-12-04 по новому порядку эпиков; номер 07 в том эпике свободен); решение владельца 2026-12-04 (пункт 2 этого эпика — метки; эпик `crm-integrations-api`, пункт 2 — метки для сервисов); .scratch/crm-pipedrive-look/spec.md («Модель данных» — метки на сделке; «Подтверждено владельцем 2026-12-04» — по одной, без замены набора); docs/research/integrations/webhooks-leads.md и analytics-kwiga.md на ветке `docs/crm-integrations-api` (метку 66 ставят и снимают, не трогая остальные); тикет 23 этого эпика правит те же `apps/api/src/deals/deals.ts`, `board.ts`, `openapi.ts` — они в разных волнах (spec.md, «Волны»)

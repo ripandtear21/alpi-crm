@@ -47,17 +47,26 @@ import { mergedRefusal } from '../merge/merged.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { inSavepoint, sqlState } from '../roles/roles.ts'
 import { dealAggregates, dealOwners, listDeals, projectToday } from './board.ts'
+import {
+  deleteDealLabel,
+  insertDealLabels,
+  lockLabels,
+  putDealLabel,
+  readLabelIds,
+} from './labels.ts'
 import { addLine, productsTotalChange, removeLine, updateLine } from './lines.ts'
 import {
   archiveRoute,
   createDealRoute,
   dealInputHook,
+  deleteDealLabelRoute,
   getDealRoute,
   listDealsRoute,
   loseRoute,
   moveRoute,
   ownerRoute,
   patchDealRoute,
+  putDealLabelRoute,
   reopenRoute,
   stageRoute,
   unarchiveRoute,
@@ -522,7 +531,7 @@ async function insertDeal(
   return ok(await dealView(ctx, row))
 }
 
-const CREATE_KEYS = [...FIELD_KEYS, 'pipelineId', 'stageId', 'contactId', 'contact']
+const CREATE_KEYS = [...FIELD_KEYS, 'pipelineId', 'stageId', 'contactId', 'contact', 'labelIds']
 
 /**
  * Создать сделку с существующим контактом (`contactId`) или новым (`contact` — тело как у
@@ -562,6 +571,14 @@ async function createDeal(
   }
   const custom = readCustomInput(body.custom)
   if (custom === null) return invalid('custom')
+  // Метки (тикет crm-pipedrive-look/42) — до новой сделки и нового контакта: чужая — 404.
+  const labelIds = readLabelIds(body.labelIds)
+  if (!labelIds.ok) return labelIds
+  const labels = labelIds.value ?? []
+  if (labels.length > 0) {
+    const locked = await lockLabels(ctx, labels)
+    if (!locked.ok) return locked
+  }
   const title = fields.value.title
 
   return rollbackOnRefusal(ctx, async () => {
@@ -571,7 +588,7 @@ async function createDeal(
       if (!created.ok) return created
       id = created.value.id
     }
-    return insertDeal(
+    const deal = await insertDeal(
       ctx,
       {
         title,
@@ -587,6 +604,9 @@ async function createDeal(
       },
       requirements,
     )
+    if (!deal.ok || labels.length === 0) return deal
+    await insertDealLabels(ctx, deal.value.id, labels)
+    return ok(await dealView(ctx, await reloadDeal(ctx, deal.value.id)))
   })
 }
 
@@ -1230,9 +1250,11 @@ async function removeParticipant(
 export interface DealHistoryEntry {
   id: string
   occurredAt: string
-  /** Кто изменил; null — система. */
+  /** Кто изменил; null — ключ API (`actorApiKeyId`) или система. */
   actorId: string | null
   actorName: string | null
+  /** Ключ API, который изменил (тикет crm-pipedrive-look/42); null — не ключ. */
+  actorApiKeyId: string | null
   field: string
   before: unknown
   after: unknown
@@ -1278,6 +1300,7 @@ async function dealHistory(c: Ctx, ctx: DealContext, id: string) {
       'l.occurred_at',
       'l.actor_id',
       'u.name',
+      'l.actor_api_key_id',
       'l.field',
       'l.before',
       'l.after',
@@ -1302,6 +1325,7 @@ async function dealHistory(c: Ctx, ctx: DealContext, id: string) {
         occurredAt: new Date(r.occurred_at).toISOString(),
         actorId: r.actor_id,
         actorName: r.name,
+        actorApiKeyId: r.actor_api_key_id,
         field: r.field,
         before: r.before,
         after: r.after,
@@ -1415,6 +1439,18 @@ export function dealsRoutes({
     moveRoute,
     async (c) =>
       typed(respond(c, await moveDeal(c, await dealContext(c), id(c), stageRequirements))),
+    dealInputHook,
+  )
+  // Метки на сделке по одной (тикет crm-pipedrive-look/42, deals/labels.ts).
+  const labelId = (c: Ctx) => c.req.param('labelId') ?? ''
+  app.openapi(
+    putDealLabelRoute,
+    async (c) => typed(respond(c, await putDealLabel(await dealContext(c), id(c), labelId(c)))),
+    dealInputHook,
+  )
+  app.openapi(
+    deleteDealLabelRoute,
+    async (c) => typed(respond(c, await deleteDealLabel(await dealContext(c), id(c), labelId(c)))),
     dealInputHook,
   )
   app.post('/:id/take', edit, async (c) =>

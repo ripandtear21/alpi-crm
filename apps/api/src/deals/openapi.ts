@@ -6,6 +6,7 @@ import { UnavailableConditionsSchema } from '../contacts/openapi.ts'
 import { requirePermission } from '../middleware/permissions.ts'
 import { keyRoute, PageQuerySchema, pageSchema } from '../openapi/openapi.ts'
 import { ARCHIVED_FILTERS, STATUS_FILTERS } from './board.ts'
+import { MAX_LABELS_PER_DEAL } from './labels.ts'
 import { DATE, DEAL_CURRENCIES, DEAL_STATUSES, MAX_AMOUNT, MAX_TITLE_LENGTH } from './store.ts'
 
 // Запросы сделок, открытые ключу API (тикет crm-api/03), в описании OpenAPI. Каждый маршрут —
@@ -50,6 +51,7 @@ const EXAMPLE_IDS = {
   owner: 'Xq7tR2mK9vLp4sWb',
   task: '7e3a9c5d-2b8f-4d1a-9c6e-4f0b7a2d8e19',
   taskType: '1a5d8f3c-6e2b-4a9d-8f7c-2b9e4d1a6c50',
+  label: 'b6e1d3a9-4c7f-4e2a-9d8b-1f5c0a7e3b26',
 } as const
 
 const DEAL_EXAMPLE = {
@@ -79,6 +81,7 @@ const DEAL_EXAMPLE = {
   products: [],
   productsTotal: 0,
   custom: { dzherelo: 'Сайт' },
+  labelIds: [EXAMPLE_IDS.label],
 }
 
 const BOARD_DEAL_EXAMPLE = {
@@ -113,6 +116,7 @@ const BOARD_DEAL_EXAMPLE = {
   },
   updatedAt: '2026-11-20T09:30:00.000Z',
   rottenSince: '2026-11-27T09:30:00.000Z',
+  labelIds: [EXAMPLE_IDS.label],
 }
 
 // ---- Схемы ----------------------------------------------------------------------------------
@@ -136,6 +140,11 @@ const Custom = z.record(z.string(), z.unknown()).openapi({
   description:
     'Значения пользовательских полей по коду. Меняются только переданные коды; null — очистить. Код скрытой для роли ключа группы — 422 CUSTOM_FIELD_UNKNOWN, группы «только чтение» — 403',
   example: { dzherelo: 'Сайт' },
+})
+
+const LabelIds = z.array(Id).openapi({
+  description:
+    'Метки сделки — id из справочника `GET /v1/deal-labels`, в порядке справочника; пусто — меток нет',
 })
 
 const IdParams = z.object({
@@ -196,6 +205,7 @@ export const DealSchema = z
     custom: z.record(z.string(), z.unknown()).openapi({
       description: 'Значения пользовательских полей по коду; полей скрытых групп нет',
     }),
+    labelIds: LabelIds,
   })
   .openapi('Deal')
 
@@ -256,6 +266,7 @@ const BoardDealSchema = z
         '(rottingDays этапа) в календарных днях пояса проекта. null — у этапа нет срока, ' +
         'сделка не открыта или ещё не застоялась',
     }),
+    labelIds: LabelIds,
   })
   .openapi('DealListItem')
 
@@ -309,6 +320,12 @@ const CreateBodySchema = z.strictObject({
   }),
   expectedCloseDate: CloseDate.optional(),
   custom: Custom.optional(),
+  labelIds: z
+    .array(Id)
+    .optional()
+    .openapi({
+      description: `Метки новой сделки — id из справочника \`GET /v1/deal-labels\`, не больше ${MAX_LABELS_PER_DEAL} (больше — 422 DEAL_LABEL_LIMIT_REACHED); повтор id считается один раз. Метки нет в справочнике проекта — 404 LABEL_NOT_FOUND, сделка не создаётся`,
+    }),
 })
 
 const PatchBodySchema = z.strictObject({
@@ -455,6 +472,38 @@ export const patchDealRoute = keyRoute({
     ...body(PatchBodySchema, { amount: 14000, expectedCloseDate: '2026-12-15' }, true),
   },
   responses: dealResponse('Сделка после изменения'),
+})
+
+const LabelParams = IdParams.extend({
+  labelId: z.string().openapi({
+    param: { name: 'labelId', in: 'path' },
+    format: 'uuid',
+    example: EXAMPLE_IDS.label,
+  }),
+})
+
+const LABEL_RULES = `Метка — из справочника \`GET /v1/deal-labels\` своего проекта, иначе 404 LABEL_NOT_FOUND. Право — «сделки: изменять» и сделка в охвате изменения роли ключа (вне охвата чтения — 404). Изменение видно в истории сделки (поле \`labels\`) и сдвигает «Час оновлення»; набор меток не заменяется — только эта метка.`
+
+export const putDealLabelRoute = keyRoute({
+  method: 'put',
+  path: '/{id}/labels/{labelId}',
+  tags: ['Сделки'],
+  summary: 'Поставить метку',
+  description: `Ставит сделке одну метку, остальные не трогает. Уже стоит — тот же ответ, без записи в историю. У сделки уже ${MAX_LABELS_PER_DEAL} меток — 422 DEAL_LABEL_LIMIT_REACHED. ${LABEL_RULES}`,
+  middleware: [edit],
+  request: { params: LabelParams },
+  responses: dealResponse('Сделка с меткой'),
+})
+
+export const deleteDealLabelRoute = keyRoute({
+  method: 'delete',
+  path: '/{id}/labels/{labelId}',
+  tags: ['Сделки'],
+  summary: 'Снять метку',
+  description: `Снимает со сделки одну метку, остальные не трогает. Не стояла — 200 с той же сделкой, без записи в историю. ${LABEL_RULES}`,
+  middleware: [edit],
+  request: { params: LabelParams },
+  responses: dealResponse('Сделка без метки'),
 })
 
 export const stageRoute = action(
