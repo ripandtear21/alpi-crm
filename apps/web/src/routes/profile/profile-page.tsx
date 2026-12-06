@@ -6,7 +6,7 @@ import {
   type UserPreferencesUpdate,
 } from '@alpi/shared'
 import { Link } from '@tanstack/react-router'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useFormat, usePreferences, useSavePreferences } from '../../format/format-provider.tsx'
 import { DEFAULT_LANGUAGE, isLanguage, LANGUAGES } from '../../i18n/index.ts'
@@ -35,7 +35,12 @@ export function ProfilePage({ user }: { user: ProfileUser }) {
   const format = useFormat()
   const preferences = usePreferences()
   const savePreferences = useSavePreferences()
-  const [failed, setFailed] = useState(false)
+  // Поля, последнее сохранение которых сервер отклонил: пока такое есть — сообщение об отказе.
+  const [failed, setFailed] = useState<ReadonlySet<string>>(() => new Set())
+  // Номер последнего сохранения каждого поля: ответ старого PUT, пришедший позже нового, не
+  // решает, отклонено ли поле.
+  const lastSave = useRef(new Map<string, number>())
+  const saves = useRef(0)
   const [theme, setTheme] = useState(readThemeChoice)
 
   const language = isLanguage(i18n.resolvedLanguage) ? i18n.resolvedLanguage : DEFAULT_LANGUAGE
@@ -43,7 +48,21 @@ export function ProfilePage({ user }: { user: ProfileUser }) {
   const timeFormat = preferences.timeFormat ?? DEFAULT_TIME_FORMAT
 
   async function save(change: UserPreferencesUpdate) {
-    setFailed(!(await savePreferences(change)))
+    saves.current += 1
+    const id = saves.current
+    const fields = Object.keys(change)
+    for (const field of fields) lastSave.current.set(field, id)
+    const saved = await savePreferences(change)
+    const latest = fields.filter((field) => lastSave.current.get(field) === id)
+    if (latest.length === 0) return
+    setFailed((previous) => {
+      const next = new Set(previous)
+      for (const field of latest) {
+        if (saved) next.delete(field)
+        else next.add(field)
+      }
+      return next
+    })
   }
 
   return (
@@ -135,7 +154,7 @@ export function ProfilePage({ user }: { user: ProfileUser }) {
             ))}
           </Select>
         </Field>
-        {failed && <Notice kind="alert">{t('saveFailed')}</Notice>}
+        {failed.size > 0 && <Notice kind="alert">{t('saveFailed')}</Notice>}
       </section>
 
       <section className="profile-page__panel" aria-labelledby="profile-security">

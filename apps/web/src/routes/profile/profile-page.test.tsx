@@ -176,6 +176,75 @@ describe('страница «Особисті налаштування»', () =>
   })
 })
 
+describe('отказ сервера при нескольких сохранениях подряд', () => {
+  const FAILED = 'Не вдалося зберегти налаштування. Вибір діє до перезавантаження сторінки.'
+
+  /** Клиент настроек, у которого каждый PUT ждёт решения теста: сохранить или отказать. */
+  function heldPuts() {
+    const backend = fakePreferencesApi()
+    const puts: ((ok: boolean) => void)[] = []
+    const api: PreferencesApi = {
+      get: backend.get,
+      update: (change, projectId) =>
+        new Promise((resolve, reject) => {
+          puts.push((ok) =>
+            ok ? resolve(backend.update(change, projectId)) : reject(new Error('503')),
+          )
+        }),
+    }
+    const answer = async (index: number, ok: boolean) => {
+      await act(async () => puts[index]?.(ok))
+    }
+    return { api, puts, answer }
+  }
+
+  it('отказ первого PUT не теряется из-за успеха второго по другому полю', async () => {
+    const user = userEvent.setup()
+    const { api, puts, answer } = heldPuts()
+    await renderProfile(api)
+    await user.selectOptions(select('Формат часу'), '12h')
+    await user.selectOptions(select('Формат дат і чисел'), 'us')
+    expect(puts).toHaveLength(2)
+
+    await answer(0, false)
+    await answer(1, true)
+    expect(screen.getByText(FAILED)).toBeTruthy()
+  })
+
+  it('новое успешное сохранение того же поля снимает сообщение', async () => {
+    const user = userEvent.setup()
+    const { api, answer } = heldPuts()
+    await renderProfile(api)
+    await user.selectOptions(select('Формат часу'), '12h')
+    await answer(0, false)
+    expect(screen.getByText(FAILED)).toBeTruthy()
+
+    await user.selectOptions(select('Формат часу'), '24h')
+    await answer(1, true)
+    expect(screen.queryByText(FAILED)).toBeNull()
+  })
+
+  it('ответ старого PUT того же поля, пришедший позже нового, не решает судьбу сообщения', async () => {
+    const user = userEvent.setup()
+    const { api, answer } = heldPuts()
+    await renderProfile(api)
+    await user.selectOptions(select('Формат часу'), '12h')
+    await user.selectOptions(select('Формат часу'), '24h')
+
+    // Новый отклонён, старый сохранён позже — отказ остаётся.
+    await answer(1, false)
+    await answer(0, true)
+    expect(screen.getByText(FAILED)).toBeTruthy()
+
+    // И наоборот: новый сохранён, старый отклонён позже — сообщения нет.
+    await user.selectOptions(select('Формат часу'), '12h')
+    await user.selectOptions(select('Формат часу'), '24h')
+    await answer(3, true)
+    await answer(2, false)
+    expect(screen.queryByText(FAILED)).toBeNull()
+  })
+})
+
 describe('тема на странице личных настроек', () => {
   it('выбор не сохранён — «Як у системі»; светлая и тёмная ставятся на <html> и запоминаются', async () => {
     const user = userEvent.setup()

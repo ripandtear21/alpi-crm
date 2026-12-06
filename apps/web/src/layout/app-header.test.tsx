@@ -7,7 +7,7 @@ import { axeViolations } from '../components/filter-menu/axe.ts'
 import { fakeProjectsApi } from '../components/project-switcher/fake-projects-api.ts'
 import { createI18n } from '../i18n/index.ts'
 import { createAppRouter } from '../router.tsx'
-import type { AuthApi } from '../routes/auth/auth-api.ts'
+import { type AuthApi, createAuthApi } from '../routes/auth/auth-api.ts'
 import { fakeAuthApi } from '../routes/auth/fake-auth-api.ts'
 import { initials } from './app-header.tsx'
 import { type NotificationsApi, NotificationsApiProvider } from './notifications-bell.tsx'
@@ -125,6 +125,22 @@ describe('меню аватара', () => {
     await user.click(avatar)
     await user.click(screen.getByRole('menuitem', { name: 'Вийти' }))
     expect(await screen.findByText('Не вдалося вийти. Спробуйте ще раз.')).toBeTruthy()
+    expect(router.state.location.pathname).toBe('/p/alpi/deals')
+  })
+
+  it('настоящий клиент входа: API ответил 503 на выход — сообщение, адрес не меняется', async () => {
+    const user = userEvent.setup()
+    const calls: string[] = []
+    const real = createAuthApi(async (input) => {
+      calls.push(String(input))
+      return Response.json({}, { status: 503 })
+    })
+    const { router, avatar } = await renderApp(fakeAuthApi({ signOut: real.signOut }))
+
+    await user.click(avatar)
+    await user.click(screen.getByRole('menuitem', { name: 'Вийти' }))
+    expect(await screen.findByText('Не вдалося вийти. Спробуйте ще раз.')).toBeTruthy()
+    expect(calls).toEqual(['/api/auth/sign-out'])
     expect(router.state.location.pathname).toBe('/p/alpi/deals')
   })
 
