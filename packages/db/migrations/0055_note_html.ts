@@ -49,7 +49,7 @@ export async function down(db: Kysely<unknown>): Promise<void> {
   const over = Number(rows[0]?.count ?? 0)
   if (over > 0) {
     throw new Error(
-      `0052_note_html down: ${over} заметок длиннее 20 000 символов — предел 20 000 не вернуть; ` +
+      `0055_note_html down: ${over} заметок длиннее 20 000 символов — предел 20 000 не вернуть; ` +
         'сократите или удалите их и повторите откат',
     )
   }
