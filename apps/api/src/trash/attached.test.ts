@@ -407,6 +407,28 @@ describe('корзина заметок и файлов', () => {
       expect(page.data.find((i) => i.id === note.id)?.title).toBe(expected)
     })
 
+    it('название заметки с форматированием — текст без разметки, ссылки на символы раскрыты (crm-pipedrive-look/45)', async () => {
+      const deal = await createDeal(projectA, null)
+      const html =
+        '<p><b>Ціна</b> &lt; 100 &amp; <a href="https://example.com">торг</a></p>' +
+        '<ul><li>пункт</li></ul>'
+      const res = await call(admin, 'POST', `/v1/deals/${deal}/notes`, projectA, { text: html })
+      const note = await json<NoteView>(res, 201)
+      expect(await toTrash('note', note.id)).toBe(true)
+      const page = await json<TrashPage>(await call(admin, 'GET', '/v1/trash?type=note&limit=200'))
+      expect(page.data.find((i) => i.id === note.id)?.title).toBe('Ціна < 100 & торг • пункт')
+    })
+
+    it('название заметки режется по символам, а не по половинкам эмодзи', async () => {
+      const deal = await createDeal(projectA, null)
+      const text = `${'х'.repeat(119)}😀кінець`
+      const res = await call(admin, 'POST', `/v1/deals/${deal}/notes`, projectA, { text })
+      const note = await json<NoteView>(res, 201)
+      expect(await toTrash('note', note.id)).toBe(true)
+      const page = await json<TrashPage>(await call(admin, 'GET', '/v1/trash?type=note&limit=200'))
+      expect(page.data.find((i) => i.id === note.id)?.title).toBe(`${'х'.repeat(119)}😀`)
+    })
+
     it('через 30 дней задача очистки стирает заметку окончательно, раньше — нет', async () => {
       const deal = await createDeal(projectA, null)
       const note = await addNote(deal)
