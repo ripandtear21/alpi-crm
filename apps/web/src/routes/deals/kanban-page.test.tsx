@@ -122,7 +122,7 @@ describe('канбан воронки', () => {
     expect(within(card).getByText('Власник')).toBeTruthy()
     expect(within(card).getByText(/100/).textContent).toMatch(/€/)
     const head = column('Новий лід').querySelector('header') as HTMLElement
-    await waitFor(() => expect(head.textContent).toMatch(/Новий лід\s*2/))
+    await waitFor(() => expect(head.textContent).toMatch(/Новий лід.*2 угоди/))
     expect(head.textContent).toMatch(/100[^0-9]*€/)
     expect(head.textContent).toMatch(/250[^0-9]*₴/)
     const queued = await cardIn('Новий лід', 'Марко — курс')
@@ -153,12 +153,12 @@ describe('канбан воронки', () => {
       expect(head('Новий лід').textContent).not.toMatch(/недоступний/)
       // 10 × 45.5 = 455.
       expect(head('Контакт').textContent).toMatch(/≈\s*455\s*₴/)
-      expect(within(column('Оплата')).getByText('сум немає')).toBeTruthy()
+      expect(head('Оплата').textContent).toMatch(/0\s*₴ · 0 угод/)
     })
 
     it('без курса: суммы по валютам и пометка «курс НБУ недоступний»', async () => {
       await renderKanban({ deals: deals() })
-      await waitFor(() => expect(head('Новий лід').textContent).toMatch(/Новий лід\s*3/))
+      await waitFor(() => expect(head('Новий лід').textContent).toMatch(/Новий лід.*3 угоди/))
       const text = head('Новий лід').textContent ?? ''
       expect(text).toMatch(/100[^0-9]*€/)
       expect(text).toMatch(/20[^0-9]*\$/)
@@ -1261,5 +1261,103 @@ describe('карточка канбана как в Pipedrive (тикет crm-pi
     const card = await cardIn('Новий лід', 'З міткою')
     await within(card).findByRole('img', { name: 'Після зустрічі' })
     expect(await axeViolations(column('Новий лід'))).toEqual([])
+  })
+})
+
+describe('панель и колонки канбана как в Pipedrive (тикет crm-pipedrive-look/11)', () => {
+  const RATES = { date: '2026-11-27', EUR: 45.5, USD: 41.25 }
+  const head = (name: string) => column(name).querySelector('header') as HTMLElement
+  /** Строка итога под названием этапа: «≈ N ₴ · M угод». */
+  const summary = (name: string) => head(name).querySelector('.kanban-col__sums') as HTMLElement
+  /** Видимый текст строки итога — без скрытой подсказки для читалки. */
+  function visibleSummary(name: string) {
+    const copy = summary(name).cloneNode(true) as HTMLElement
+    for (const hidden of copy.querySelectorAll('.visually-hidden')) hidden.remove()
+    return (copy.textContent ?? '').replace(/\s+/g, ' ').trim()
+  }
+
+  it('переключатель видов слева на панели; «Список» ведёт на список той же воронки', async () => {
+    await renderKanban()
+    const views = await screen.findByRole('navigation', { name: 'Вид угод' })
+    const pipeline = within(views).getByRole('link', { name: 'Воронка' })
+    expect(pipeline.getAttribute('aria-current')).toBe('page')
+    const list = within(views).getByRole('link', { name: 'Список' })
+    expect(list.getAttribute('aria-current')).toBeNull()
+    const href = new URL(list.getAttribute('href') ?? '', 'http://test')
+    expect(href.pathname).toBe('/p/alpi/deals/list')
+    expect(href.searchParams.get('pipeline')).toBe(PIPELINE_ID)
+    // Слева: раньше заголовка и выбора воронки; прежней кнопки «Список» на панели нет.
+    const title = screen.getByRole('heading', { level: 1 })
+    expect(views.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(screen.getAllByRole('link', { name: 'Список' })).toEqual([list])
+  })
+
+  it('шапка: название с подсказкой и одна строка «≈ N ₴ · M угод» со склонением; подсказка — суммы по валютам', async () => {
+    const api = fakeDealsApi([
+      fakeDeal({ title: 'Євро', amount: 100, currency: 'EUR' }),
+      fakeDeal({ title: 'Гривня', amount: 250, currency: 'UAH', stageId: STAGE_CONTACT }),
+      fakeDeal({ title: 'Долар', amount: 20, currency: 'USD', stageId: STAGE_CONTACT }),
+    ])
+    api.rates = RATES
+    await renderKanban({ api })
+    // 100 × 45.5 = 4550.
+    await waitFor(() => expect(visibleSummary('Новий лід')).toMatch(/^≈ 4\s550\s₴ · 1 угода$/))
+    // 250 + 20 × 41.25 = 1075.
+    expect(visibleSummary('Контакт')).toMatch(/^≈ 1\s075\s₴ · 2 угоди$/)
+    const name = within(head('Новий лід')).getByRole('heading', { level: 2, name: 'Новий лід' })
+    expect(name.getAttribute('title')).toBe('Новий лід')
+    const hint = within(head('Контакт')).getByTitle(/курс НБУ на 27\.11\.2026/)
+    expect(hint.getAttribute('title')).toMatch(/250\s*₴/)
+    expect(hint.getAttribute('title')).toMatch(/20\s*\$/)
+    // Пустая колонка — нули, без подсказки.
+    expect(visibleSummary('Оплата')).toMatch(/^0\s₴ · 0 угод$/)
+    expect(summary('Оплата').querySelector('[title]')).toBeNull()
+  })
+
+  it('без курса: суммы по валютам одной строкой, «курс НБУ недоступний» — в подсказке', async () => {
+    await renderKanban({
+      deals: [
+        fakeDeal({ title: 'Євро', amount: 100, currency: 'EUR' }),
+        fakeDeal({ title: 'Гривня', amount: 250, currency: 'UAH' }),
+      ],
+    })
+    await waitFor(() => expect(visibleSummary('Новий лід')).toMatch(/ · 2 угоди$/))
+    expect(visibleSummary('Новий лід')).toMatch(/^100\s€ · 250\s₴ · 2 угоди$/)
+    const hint = within(summary('Новий лід')).getByTitle(/курс НБУ недоступний/)
+    expect(hint.getAttribute('title')).toMatch(/100\s*€/)
+  })
+
+  it('склонение для 5 и 21 сделки', async () => {
+    const many = (count: number, stageId: string) =>
+      Array.from({ length: count }, (_, index) =>
+        fakeDeal({ title: `Угода ${index}`, amount: 1, currency: 'UAH', stageId }),
+      )
+    const api = fakeDealsApi([...many(21, STAGE_NEW), ...many(5, STAGE_PAYMENT)])
+    api.rates = RATES
+    await renderKanban({ api })
+    await waitFor(() => expect(visibleSummary('Новий лід')).toMatch(/ · 21 угода$/))
+    expect(visibleSummary('Оплата')).toMatch(/ · 5 угод$/)
+  })
+
+  it('по-русски: «сделка» со склонением и имена видов', async () => {
+    const api = fakeDealsApi([fakeDeal({ title: 'Євро', amount: 100, currency: 'EUR' })])
+    api.rates = RATES
+    await renderKanban({ api, language: 'ru' })
+    const views = await screen.findByRole('navigation', { name: 'Вид сделок' })
+    expect(within(views).getByRole('link', { name: 'Воронка' })).toBeTruthy()
+    const region = await screen.findByRole('region', { name: 'Этап Новий лід' })
+    await waitFor(() =>
+      expect(region.querySelector('.kanban-col__sums')?.textContent).toMatch(/· 1 сделка$/),
+    )
+  })
+
+  it('axe: панель и шапки колонок без нарушений', async () => {
+    const api = fakeDealsApi([fakeDeal({ title: 'Євро', amount: 100, currency: 'EUR' })])
+    api.rates = RATES
+    await renderKanban({ api })
+    await waitFor(() => expect(visibleSummary('Новий лід')).toMatch(/1 угода$/))
+    expect(await axeViolations(document.querySelector('.kanban-head') as Element)).toEqual([])
+    expect(await axeViolations(head('Новий лід'))).toEqual([])
+    expect(await axeViolations(head('Оплата'))).toEqual([])
   })
 })

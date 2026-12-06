@@ -1,0 +1,29 @@
+/* Переключатель видов «Воронка / Список» (тикет crm-pipedrive-look/11): сегменты .ui-segmented
+ * из ui.css, только вместо кнопок — ссылки-иконки. */
+.view-switcher a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 26px;
+  border-radius: var(--r-inner);
+  color: var(--ink-3);
+  transition:
+    background-color var(--dur-fast),
+    color var(--dur-fast);
+}
+
+.view-switcher a:hover {
+  color: var(--ink-2);
+}
+
+/* Выбранный вид — как текущий пункт меню (--nav-on*): серый --hover на светлой теме не виден. */
+.view-switcher a[aria-current="page"] {
+  background: var(--nav-on);
+  color: var(--nav-on-ink);
+}
+
+.view-switcher a:focus-visible {
+  outline: var(--focus-w) solid var(--accent);
+  outline-offset: var(--focus-offset);
+}
