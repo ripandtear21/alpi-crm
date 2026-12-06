@@ -64,6 +64,11 @@
 // регистраций сделок (тикет crm-filters/34): `deal.registration.<поле>` — поля регистраций
 // фильтра сделок; верно, если подходит хотя бы одна регистрация хотя бы одной сделки (в охвате).
 // Решено без владельца — подтвердить: владелец ищет регистрации в группе «Угода: …».
+//
+// Метки сделки (тикет crm-pipedrive-look/44): поле `labels` типа `id_set` — восемь операторов
+// поля с несколькими вариантами, значение — список id меток (до FILTER_LIMITS.listValues); у
+// контактов, организаций и задач — `deal.labels`. Метки — строки deal_label_link
+// (packages/db/migrations/0050_deal_labels.ts), SQL — apps/api/src/filters/compile.ts.
 
 import { TASK_BUSY_VALUES, TASK_PRIORITIES, TASK_RESULTS } from '../tasks/index.ts'
 import {
@@ -517,6 +522,8 @@ export function mentionsField(node: FilterNode, field: string): boolean {
 function readScalar(spec: FilterFieldSpec, value: unknown): string | number | boolean | null {
   switch (spec.type) {
     case 'id':
+    case 'id_set':
+      // У id_set — один элемент списка значения (метка сделки).
       return typeof value === 'string' && UUID.test(value) ? value.toLowerCase() : null
     case 'user':
       return typeof value === 'string' && value !== '' && value.length <= MAX_USER_ID ? value : null
@@ -543,8 +550,6 @@ function readScalar(spec: FilterFieldSpec, value: unknown): string | number | bo
     case 'stage_entry':
       // Значение — объект StageEntryValue, его читает readStageEntry.
       return null
-    case 'id_set':
-      throw new Error('не реализовано: значение поля id_set (тикет crm-pipedrive-look/44)')
   }
 }
 
@@ -732,7 +737,9 @@ export function parseFilter(
       if (!entry.ok) return fail(`${path}.value${entry.path}`, entry.message)
       return { field, op: operator, value: entry.value }
     }
-    if (operator === 'in' || operator === 'not_in') {
+    // Список значений: «є серед» / «немає серед» и все операторы набора (id_set — метки сделки:
+    // eq / neq — ровно этот набор, contains / not_contains — все указанные).
+    if (operator === 'in' || operator === 'not_in' || spec.type === 'id_set') {
       const list = value.value
       if (!Array.isArray(list) || list.length === 0 || list.length > FILTER_LIMITS.listValues) {
         return fail(`${path}.value`, 'ожидается непустой список значений')

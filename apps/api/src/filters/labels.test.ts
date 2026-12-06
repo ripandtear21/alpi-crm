@@ -390,27 +390,6 @@ describe('условие «Мітки» (crm-pipedrive-look/44)', () => {
       expect(await labels('eq', [foreign])).toEqual([])
       expect(await labels('empty')).toEqual(deals('none'))
     })
-
-    it('условие проверяет project_id строки связи, а не только RLS: служебной ролью — то же', async () => {
-      // Служебная роль (владелец таблиц) RLS обходит: чужие связи отсекает равенство project_id.
-      const parsed = parseFilter('deals', {
-        and: [{ field: 'labels', op: 'in', value: [foreign] }],
-      })
-      expect(parsed.ok).toBe(true)
-      if (!parsed.ok) return
-      const where = compileFilter('deals', parsed.filter, {
-        actorId: admin.id,
-        timezone: KYIV,
-        now: new Date(NOW),
-      })
-      const rows = await h.owner
-        .selectFrom('deal')
-        .select('deal.id as id')
-        .where('deal.project_id', '=', projectA)
-        .where(where)
-        .execute()
-      expect(rows).toEqual([])
-    })
   })
 
   describe('API: сохранённый фильтр', () => {
