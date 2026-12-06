@@ -35,10 +35,14 @@ Source: отчёт о проверке вёрстки `/Users/Bogdan/projects/al
 ## Done when
 
 - [ ] Тест шапки: одна строка — заголовок, владелец, «Виграно», «Програно», «⋯»; отдельного выбора владельца нет, смена владельца из меню у имени работает; у длинного заголовка полное название в `title`.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/$dealId/deal-card-page.test.tsx` exit 0 (describe «шапка в одну строку и полоса этапов») · mac - · 1f5e376f6980ed77648a5e343da732f54679e2aa
 - [ ] Тест полосы: каждому этапу полное название в `title`.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/$dealId/deal-card-page.test.tsx` exit 0 (тест «каждому этапу полосы — полное название в title») · mac - · 1f5e376f6980ed77648a5e343da732f54679e2aa
 - [ ] Скриншоты светлой и тёмной темы 1440 px и 390 px: страница `/deals/<id>` и боковая панель канбана — заголовок в одну строку, аватар круглый 32×32, полоса на всю ширину, названия этапов не обрезаны при свободном месте.
 - [ ] Проверка axe без нарушений.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/$dealId/deal-card-page.test.tsx` exit 0 (axe шапки uk и ru, с открытым меню владельца) · mac - · 1f5e376f6980ed77648a5e343da732f54679e2aa
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · 1f5e376f6980ed77648a5e343da732f54679e2aa
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
 ## Результат
