@@ -257,6 +257,40 @@ describe('поля проигрыша сделки (0048_deal_lost_comment)', ()
     expect(await row(other)).toMatchObject({ status: 'open', lost_reason_id: null })
   })
 
+  it('откат отказывает, пока у сделок есть комментарий к проигрышу: ничего не снято (тикет crm-pipedrive-look/47)', async () => {
+    // Сделка с причиной из справочника проходит прежнюю проверку — откат упал бы только на
+    // комментарии, который он удаляет вместе со столбцом.
+    const deal = await openDeal(projectA)
+    await update(projectA.id, deal, {
+      ...lost,
+      lost_reason_id: projectA.reasonId,
+      lost_comment: 'Повернеться навесні',
+    })
+    await owner
+      .updateTable('deal')
+      .set({
+        status: 'open',
+        lost_at: null,
+        lost_reason_id: null,
+        lost_reason_text: null,
+        lost_comment: null,
+      })
+      .where('status', '=', 'lost')
+      .where('lost_reason_text', 'is not', null)
+      .execute()
+    const down = await createMigrator(owner).migrateTo(BEFORE)
+    expect(String(down.error)).toMatch(/комментари/)
+    expect(await row(deal)).toMatchObject({
+      status: 'lost',
+      lost_reason_id: projectA.reasonId,
+      lost_comment: 'Повернеться навесні',
+    })
+    const { rows } = await sql<{ name: string }>`
+      select name from kysely_migration where name = ${MIGRATION}
+    `.execute(owner)
+    expect(rows).toHaveLength(1)
+  })
+
   it('откат возвращает прежнюю проверку, повторное применение — новые столбцы', async () => {
     // Сделки со свободной причиной откат не пропустит: проверяем на базе без них.
     await owner

@@ -32,7 +32,7 @@ describe('сортировка сделок (тикет crm-filters/24)', () => 
   let mate: SignedInUser
   let projectId: string
   let counter = 0
-  /** Сделки D0…D6 по порядку вставки. */
+  /** Сделки D0…D7 по порядку вставки. */
   let deals: string[] = []
   /** Ключи сортировки по колонке: id сделки → значение (null — пусто). */
   const keys = new Map<string, Map<string, Key>>()
@@ -176,6 +176,8 @@ describe('сортировка сделок (тикет crm-filters/24)', () => 
       stage: number
       status: 'open' | 'won' | 'lost'
       lostReason?: string
+      /** Причина проигрыша свободным вводом (вместо lostReason). */
+      lostReasonText?: string
       amount: number
       currency: 'EUR' | 'UAH' | 'USD'
       owner: string | null
@@ -335,6 +337,26 @@ describe('сортировка сделок (тикет crm-filters/24)', () => 
         ],
         products: 0,
       },
+      // Свободная причина проигрыша (тикет crm-pipedrive-look/47): сортируется по её тексту.
+      {
+        title: 'Зета',
+        pipeline: agents,
+        stage: 1,
+        status: 'lost',
+        lostReasonText: 'Вже купив',
+        amount: 300,
+        currency: 'EUR',
+        owner: mate.id,
+        contact: 'Зоя',
+        organization: null,
+        createdAt: at(8),
+        updatedAt: at(26),
+        stageChangedAt: at(12),
+        closedAt: at(14),
+        expectedClose: null,
+        tasks: [],
+        products: 0,
+      },
     ]
 
     deals = []
@@ -353,6 +375,7 @@ describe('сортировка сделок (тикет crm-filters/24)', () => 
           stage_id: seed.pipeline.stages[seed.stage - 1] ?? '',
           status: seed.status,
           lost_reason_id: seed.lostReason ?? null,
+          lost_reason_text: seed.lostReasonText ?? null,
           won_at: seed.status === 'won' ? (seed.closedAt ?? null) : null,
           lost_at: seed.status === 'lost' ? (seed.closedAt ?? null) : null,
           amount: seed.amount,
@@ -455,7 +478,11 @@ describe('сортировка сделок (тикет crm-filters/24)', () => 
       stageChangedAt: (s) => iso(s.stageChangedAt),
       wonAt: (s) => (s.status === 'won' ? iso(s.closedAt) : null),
       lostAt: (s) => (s.status === 'lost' ? iso(s.closedAt) : null),
-      lostReason: (s) => (s.lostReason === undefined ? null : (reasons.get(s.lostReason) ?? null)),
+      // Причина из справочника — по названию, свободная — по тексту.
+      lostReason: (s) =>
+        s.lostReason === undefined
+          ? (s.lostReasonText ?? null)
+          : (reasons.get(s.lostReason) ?? null),
       archivedAt: (s) => iso(s.archivedAt),
       nextTask,
       updatedAt: (s) => iso(s.updatedAt),
