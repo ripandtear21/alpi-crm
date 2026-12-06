@@ -1,7 +1,8 @@
 # Поле «Мітки» в редакторе фильтра и колонка «Мітки» в списке сделок
 
 Type: task
-Status: claimed 2026-12-06T14:03Z
+Status: done 2026-12-06T22:20Z
+PR: #249
 Branch: crm-pipedrive-look/27
 Blocked by: 01, 44
 Source: решение оркестратора 2026-12-04 по новому порядку эпиков: условие «Мітки», его компилятор и перенос — тикет 44 этого эпика (перенесён из `crm-integrations-api/09`), здесь только интерфейс; .scratch/crm-pipedrive-look/spec.md («Модель данных», «Списки»); docs/research/pipedrive-parity.md (строки 4.7, 5.5); docs/research/pipedrive-screens.md (§2.4 — колонки списка); после 44 (условие `labels`) и 42 (`labelIds` в строке списка, через 01); после `crm-filters/23` и `crm-filters/24` (редактор и `LIST_COLUMNS`)
@@ -29,14 +30,19 @@ Source: решение оркестратора 2026-12-04 по новому п�
 
 - [ ] Тест редактора: каждый из восьми операторов, в том числе «Мітки = A» (`eq`) для приёмки spec.md, собирается в дерево, которое принимает `parseFilter`; удалённая метка — «видалена мітка».
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/label-conditions.test.tsx apps/web/src/routes/deals/list/filter-options.test.ts` exit 0 · mac - · 21d44e4e85b55841ba8e7bb8d0b42e1252c6f89e
+  - evidence: review pass · PR #249 · - - · b7aaaac4c44947a60ea1cd809f4a7d173239f84f
 - [ ] Тест списка: колонка «Мітки» показывает чипы меток строки.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/label-conditions.test.tsx apps/web/src/routes/deals/list/lists.test.tsx packages/shared/src/filters/sort.test.ts` exit 0 · mac - · 21d44e4e85b55841ba8e7bb8d0b42e1252c6f89e
+  - evidence: review pass · PR #249 · - - · b7aaaac4c44947a60ea1cd809f4a7d173239f84f
 - [ ] Проверка axe без нарушений (как в существующих тестах экранов).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/label-conditions.test.tsx` exit 0 (axeViolations редактора и таблицы) · mac - · 21d44e4e85b55841ba8e7bb8d0b42e1252c6f89e
+  - evidence: review pass · PR #249 · - - · b7aaaac4c44947a60ea1cd809f4a7d173239f84f
 - [ ] Скриншоты светлой и тёмной темы приложены к отчёту (1440 px).
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · 21d44e4e85b55841ba8e7bb8d0b42e1252c6f89e
+  - evidence: review pass · PR #249 · - - · b7aaaac4c44947a60ea1cd809f4a7d173239f84f
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47708506991 · ci - · b7aaaac4c44947a60ea1cd809f4a7d173239f84f
 
 ## Результат
 
