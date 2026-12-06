@@ -116,15 +116,34 @@ describe('экран меток сделок', () => {
     expect(api.calls).toEqual([])
   })
 
-  it('список по порядку: цветная точка и название у каждой метки', async () => {
+  it('список по порядку: строка — точка цвета и поле названия, название не повторяется', async () => {
     await renderAt('/settings/labels')
     expect(await shownNames()).toEqual(['Гаряча', 'VIP', 'Чекає'])
     const hot = await row('Гаряча')
-    expect(hot.querySelector('.deal-label-chip--dot.deal-label--red')).not.toBeNull()
+    expect(hot.querySelector('.labels__dot.deal-label--red')).not.toBeNull()
+    // Название — только в поле правки: чипа с тем же текстом рядом нет.
+    expect(hot.querySelector('.deal-label-chip')).toBeNull()
+    expect(within(hot).queryByText('Гаряча')).toBeNull()
     expect(
-      (within(hot).getByRole('combobox', { name: 'Колір мітки «Гаряча»' }) as HTMLSelectElement)
+      (within(hot).getByRole('textbox', { name: 'Назва мітки «Гаряча»' }) as HTMLInputElement)
         .value,
-    ).toBe('red')
+    ).toBe('Гаряча')
+    // Поле, цвет и «Перейменувати» — в одной форме строки, у которой узкий список цвета (labels.css).
+    const select = within(hot).getByRole('combobox', { name: 'Колір мітки «Гаряча»' })
+    expect((select as HTMLSelectElement).value).toBe('red')
+    expect(select.closest('form')?.classList.contains('labels__rename')).toBe(true)
+  })
+
+  it('без права правки: точка с названием, поля правки и стрелок нет', async () => {
+    const permissions = fullPermissions()
+    permissions.actions.pipelines = ['view', 'delete']
+    await renderAt('/settings/labels', { permissions })
+    const hot = await row('Гаряча')
+    expect(hot.querySelector('.deal-label-chip--dot.deal-label--red')?.textContent).toBe('Гаряча')
+    expect(hot.querySelector('.labels__dot')).toBeNull()
+    expect(within(hot).queryByRole('textbox')).toBeNull()
+    expect(within(hot).queryByRole('combobox')).toBeNull()
+    expect(within(hot).getByRole('button', { name: 'Видалити мітку «Гаряча»' })).toBeTruthy()
   })
 
   it('добавление: название и цвет, метка в конце списка, поле очищается', async () => {

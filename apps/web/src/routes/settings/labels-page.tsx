@@ -29,9 +29,11 @@ import { Dialog } from '../../ui/dialog.tsx'
 import { Skeleton } from '../../ui/feedback.tsx'
 import { Field, Input, Select } from '../../ui/field.tsx'
 import { moved, type Notice, NoticeLine, OrderButtons } from './directory-controls.tsx'
+import './labels.css'
 
 // Налаштування → Мітки (тикет crm-pipedrive-look/25): справочник меток сделок проекта на
-// клиенте тикета 01 (`/v1/deal-labels`). Список по порядку — цветная точка и название;
+// клиенте тикета 01 (`/v1/deal-labels`). Список по порядку, строка в один ряд, как у «Причин
+// програшу»: цветная точка и поле названия (без права правки — точка с названием);
 // порядок — перетаскиванием строки или кнопками «Вище / Нижче» с клавиатуры; добавление,
 // переименование и смена цвета. Удаление настоящее, не в архив: метка снимается со всех сделок,
 // поэтому — с подтверждением, а после — сколько сделок её потеряли.
@@ -205,7 +207,15 @@ function LabelsEditor({
               }}
               onDragEnd={() => setDragged(null)}
             >
-              <LabelChip label={label} variant="dot" />
+              {allowed.edit ? (
+                // Название уже в поле правки — рядом только цвет, без второго названия.
+                <span
+                  className={`labels__dot deal-label-chip__dot deal-label--${label.color}`}
+                  aria-hidden="true"
+                />
+              ) : (
+                <LabelChip label={label} variant="dot" />
+              )}
               <LabelForm
                 label={label}
                 editable={allowed.edit}
@@ -335,7 +345,7 @@ function LabelForm({
   if (!editable) return null
   return (
     <form
-      className="directory__rename"
+      className="directory__rename labels__rename"
       onSubmit={(event: FormEvent) => {
         event.preventDefault()
         const trimmed = name.trim()
