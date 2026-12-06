@@ -663,6 +663,15 @@ export interface NoteTable {
   deleted_by: string | null
   /** …или ключ API (migrations/0034); не вместе с `deleted_by`, только с `deleted_at`. */
   deleted_by_api_key_id: ColumnType<string | null, string | null | undefined, string | null>
+  /**
+   * Закреплена с этого момента; null — не закреплена (migrations/0051, тикет
+   * crm-pipedrive-look/02). Кто закрепил, не хранится — это в журнале проекта.
+   */
+  pinned_at: ColumnType<
+    Date | string | null,
+    Date | string | null | undefined,
+    Date | string | null
+  >
 }
 
 /**

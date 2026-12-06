@@ -62,6 +62,8 @@ export type NotesErrorCode =
   /** Тело запроса не той формы: `details.path` — какое поле. */
   | 'INVALID_NOTE'
   | 'NOTE_NOT_FOUND'
+  /** У записи уже MAX_PINNED_NOTES закреплённых заметок (тикет crm-pipedrive-look/02). */
+  | 'PIN_LIMIT_REACHED'
 
 type Result<T> = Outcome<T, NotesErrorCode>
 
@@ -77,6 +79,8 @@ export interface NoteView {
   authorName: string | null
   createdAt: string
   updatedAt: string
+  /** Закреплена с этого момента; null — не закреплена (тикет crm-pipedrive-look/02). */
+  pinnedAt: string | null
 }
 
 type NoteRow = Selectable<Database['note']> & { author_name: string | null; cursor_at: string }
@@ -95,6 +99,7 @@ function view(row: NoteRow): NoteView {
     authorName: row.author_name,
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),
+    pinnedAt: row.pinned_at === null ? null : iso(row.pinned_at),
   }
 }
 
@@ -317,6 +322,14 @@ async function trashedNote(
     : refuse(404, 'NOTE_NOT_FOUND')
 }
 
+/**
+ * Закрепить (`pinned: true`) или открепить заметку `:noteId` записи `:id` — любую заметку записи,
+ * с правом «изменять» запись (маршрут) и записью в охвате изменения.
+ */
+async function pinNote(_c: Ctx, _type: EntityType, _pinned: boolean): Promise<Result<NoteView>> {
+  throw new Error('not implemented')
+}
+
 /** Маршруты заметок записи вида `type`; монтируются на путь раздела (`/v1/deals`…). */
 export function notesRoutes(type: EntityType) {
   const resource = ENTITY_RESOURCE[type]
@@ -328,6 +341,8 @@ export function notesRoutes(type: EntityType) {
   app.openapi(routes.list, async (c) => respond(c, await listNotes(c, type)), hook)
   app.openapi(routes.create, async (c) => respond(c, await createNote(c, type), 201), hook)
   app.openapi(routes.update, async (c) => respond(c, await updateNote(c, type)), hook)
+  app.openapi(routes.pin, async (c) => respond(c, await pinNote(c, type, true)), hook)
+  app.openapi(routes.unpin, async (c) => respond(c, await pinNote(c, type, false)), hook)
   // Своя заметка удаляется с правом «изменять», чужая — с правом «удалять»: проверка в ownNote.
   app.openapi(
     routes.remove,

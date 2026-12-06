@@ -147,6 +147,51 @@ describe('экран журнала', () => {
     expect((await rows())[0]).toMatch(/^Робот n8n \(ключ API\) \| Зміна через ключ API \| /)
   })
 
+  describe('закрепление заметки (тикет crm-pipedrive-look/02): действие и чья заметка', () => {
+    const pinEntries = [
+      {
+        id: '00000000-0000-4000-8000-000000000096',
+        occurredAt: '2026-12-06T12:02:00.000Z',
+        actor: null,
+        apiKey: { id: 'k-1', name: 'Робот n8n' },
+        ip: '203.0.113.9',
+        action: 'note.pinned' as const,
+        entityType: 'note',
+        entityId: '00000000-0000-4000-8000-000000000095',
+        entityName: null,
+        details: { recordType: 'deal', recordId: 'd-1' },
+      },
+      {
+        id: '00000000-0000-4000-8000-000000000094',
+        occurredAt: '2026-12-06T12:01:00.000Z',
+        actor: { id: 'u-head', name: 'Петро', email: 'petro@example.test' },
+        apiKey: null,
+        ip: '203.0.113.7',
+        action: 'note.unpinned' as const,
+        entityType: 'note',
+        entityId: '00000000-0000-4000-8000-000000000095',
+        entityName: null,
+        details: { recordType: 'contact', recordId: 'c-1' },
+      },
+    ]
+
+    it('uk', async () => {
+      await renderAudit('uk', fakeAuditApi({ first: pinEntries }))
+      expect((await rows()).slice(0, 2)).toEqual([
+        'Робот n8n (ключ API) | Закріплено нотатку | нотатка угоди d-1',
+        'Петро | Відкріплено нотатку | нотатка контакту c-1',
+      ])
+    })
+
+    it('ru', async () => {
+      await renderAudit('ru', fakeAuditApi({ first: pinEntries }))
+      expect((await rows()).slice(0, 2)).toEqual([
+        'Робот n8n (ключ API) | Закреплена заметка | заметка сделки d-1',
+        'Петро | Откреплена заметка | заметка контакта c-1',
+      ])
+    })
+  })
+
   it('«догнать события с даты» (тикет crm-api/09): адрес, дата и сколько поставлено', async () => {
     const caughtUp = {
       id: '00000000-0000-4000-8000-000000000098',

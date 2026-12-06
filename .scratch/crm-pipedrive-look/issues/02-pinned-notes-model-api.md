@@ -1,7 +1,8 @@
 # Закреплённые заметки: столбец pinned_at, закрепить и открепить, отбор закреплённых — сессией и ключом
 
 Type: task
-Status: open
+Status: claimed 2026-12-06T05:47Z
+Branch: crm-pipedrive-look/02
 Risk: high
 Blocked by: 41
 Source: перенесён из `crm-integrations-api/10` (решение оркестратора 2026-12-04 по новому порядку эпиков; номер 10 в том эпике свободен; номер 02 этого эпика, снятый раньше, восстановлен — это та же работа, модель закреплённых заметок); решение владельца 2026-12-04 (пункт 2 — «закреплённые заметки»; эпик `crm-integrations-api`, пункт 2 — закрепления для сервисов); .scratch/crm-pipedrive-look/spec.md («Модель данных» — закреплённые заметки; «Подтверждено владельцем 2026-12-04» — чужие заметки и предел); docs/research/integrations/webhooks-leads.md и analytics-kwiga.md на ветке `docs/crm-integrations-api` (webhooks закрепляет заметку встречи и открепляет при отмене; support-form читает закреплённые); после 41 — у него миграция, `packages/db/src/schema.ts`, коды журнала и `GLOSSARY.md`

@@ -16,9 +16,15 @@ import { ENTITY_RESOURCE, type EntityType } from '../timeline/entity.ts'
 // описании OpenAPI: список, создание, изменение и удаление своей заметки. Файлы ключу не
 // открыты. Те же маршруты обслуживают сессию apps/web (кроме PUT — только сессия). Примеры —
 // выдуманные.
+//
+// Закреплённые заметки (тикет crm-pipedrive-look/02): закрепить и открепить любую заметку записи
+// (`PUT` и `DELETE .../pin`), `pinned` при создании, отбор `?pinned=` и `pinnedAt` в ответе.
 
 /** Наибольшая заметка (как в таблице note). */
 export const MAX_NOTE_LENGTH = 20_000
+
+/** Больше закреплённых заметок у одной записи нельзя — как в Pipedrive. */
+export const MAX_PINNED_NOTES = 100
 
 const TAGS = { deal: 'Сделки', contact: 'Контакты', organization: 'Организации' } as const
 const RECORD = { deal: 'сделки', contact: 'контакта', organization: 'организации' } as const
@@ -37,7 +43,10 @@ const NOTE_EXAMPLE = {
   authorName: 'Інтеграція n8n',
   createdAt: '2026-11-04T10:20:00.000Z',
   updatedAt: '2026-11-04T10:20:00.000Z',
+  pinnedAt: null,
 }
+
+const PINNED_EXAMPLE = { ...NOTE_EXAMPLE, pinnedAt: '2026-11-04T10:25:00.000Z' }
 
 export const NoteSchema = z
   .object({
@@ -50,10 +59,29 @@ export const NoteSchema = z
     }),
     createdAt: IsoTimeSchema,
     updatedAt: IsoTimeSchema,
+    pinnedAt: IsoTimeSchema.nullable().openapi({
+      description: 'Закреплена с этого момента; null — не закреплена',
+    }),
   })
   .openapi('Note')
 
 const NoteBody = z.strictObject({ text: z.string().max(MAX_NOTE_LENGTH) })
+
+const CreateNoteBody = NoteBody.extend({
+  pinned: z
+    .boolean()
+    .optional()
+    .openapi({
+      description: `true — сразу закрепить; у записи не больше ${MAX_PINNED_NOTES} закреплённых заметок`,
+    }),
+})
+
+const NotesQuery = PageQuerySchema.extend({
+  pinned: z
+    .enum(['true', 'false'])
+    .optional()
+    .openapi({ description: 'true — только закреплённые, false — только незакреплённые' }),
+})
 
 const RecordParams = pathParams({ id: EXAMPLE_IDS.record })
 const NoteParams = pathParams({ id: EXAMPLE_IDS.record, noteId: EXAMPLE_IDS.note })
@@ -73,9 +101,10 @@ export function noteRoutes(type: EntityType) {
       path: '/{id}/notes',
       tags,
       summary: `Заметки ${record}`,
-      description: 'Новые сверху; курсорная выдача. Запись вне охвата чтения — 404.',
+      description:
+        'Новые сверху; курсорная выдача. `?pinned=` — отбор закреплённых или незакреплённых, порядок тот же. Запись вне охвата чтения — 404.',
       middleware: [requirePermission(resource, 'view')],
-      request: { params: RecordParams, query: PageQuerySchema },
+      request: { params: RecordParams, query: NotesQuery },
       responses: {
         200: {
           description: 'Страница заметок',
@@ -91,7 +120,10 @@ export function noteRoutes(type: EntityType) {
       description:
         'Автор заметки — ключ запроса. Нужно право «изменять» и запись в охвате изменения. Заметку ключом создают только этим маршрутом, у своей записи: общего `POST /v1/notes` для ключа нет — 403 `API_KEY_NOT_ALLOWED`.',
       middleware: [requirePermission(resource, 'edit')],
-      request: { params: RecordParams, ...jsonBody(NoteBody, { text: NOTE_EXAMPLE.text }) },
+      request: {
+        params: RecordParams,
+        ...jsonBody(CreateNoteBody, { text: NOTE_EXAMPLE.text, pinned: true }),
+      },
       responses: noteResponse(201, 'Заметка создана'),
     }),
     update: keyRoute({
@@ -114,6 +146,29 @@ export function noteRoutes(type: EntityType) {
       middleware: [requirePermission(resource, 'view')],
       request: { params: NoteParams },
       responses: { 204: { description: 'Заметка удалена' } },
+    }),
+    pin: keyRoute({
+      method: 'put',
+      path: '/{id}/notes/{noteId}/pin',
+      tags,
+      summary: `Закрепить заметку ${record}`,
+      description: `Любую заметку записи, не только свою: право «изменять» и запись в охвате изменения. Повтор ничего не меняет. Заметка в корзине — 404 \`NOTE_NOT_FOUND\`; у записи уже ${MAX_PINNED_NOTES} закреплённых — 422 \`PIN_LIMIT_REACHED\`. «Час оновлення» сделки не сдвигает.`,
+      middleware: [requirePermission(resource, 'edit')],
+      request: { params: NoteParams },
+      responses: {
+        200: { description: 'Заметка', content: jsonContent(NoteSchema, PINNED_EXAMPLE) },
+      },
+    }),
+    unpin: keyRoute({
+      method: 'delete',
+      path: '/{id}/notes/{noteId}/pin',
+      tags,
+      summary: `Открепить заметку ${record}`,
+      description:
+        'Любую заметку записи, с теми же правами, что закрепление. Повтор ничего не меняет. Заметка в корзине — 404 `NOTE_NOT_FOUND`.',
+      middleware: [requirePermission(resource, 'edit')],
+      request: { params: NoteParams },
+      responses: noteResponse(200, 'Заметка'),
     }),
   }
 }
