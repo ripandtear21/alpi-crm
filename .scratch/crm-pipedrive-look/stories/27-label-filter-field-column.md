@@ -128,3 +128,10 @@ const DEAL_SORTED_COLUMNS = LIST_COLUMNS.deals.filter(
 3. Почему серверу не понадобилось правило сортировки для новой колонки?
    - Ответ: `labels` исключена из `SORTABLE_COLUMNS.deals` через `DEAL_UNSORTED`, а тип `SortableColumn<'deals'>` и `DEAL_SORT_SPECS` выводятся из этого списка.
    - Строки: `packages/shared/src/filters/index.ts:861-867`
+
+## 8. Что нашёл review и что осталось
+
+> VERIFIED
+> Noted: проверка сужена до rebase на 7d4d1946 (тикеты 12 и 48 в main): колонка меток в общем объекте колонок (deals-list-page.tsx:421, ячейка :490-506) не обходится переключателем видов; ключи переводов lists.json и filters.json не задвоены; tasks-page.tsx:318-327 целы; прежний вердикт VERIFIED на 0ec6d9fe остаётся в силе
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 34694
