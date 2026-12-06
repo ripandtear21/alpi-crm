@@ -370,9 +370,10 @@ function menuParams(search: Record<string, unknown>): ListMenuSearch {
 }
 
 /** Параметры канбана, которые сам канбан пока не пишет (тикет crm-filters/19 начнёт). */
-function keptKanbanParams(search: KanbanMenuSearch): KanbanMenuSearch {
-  const { filter_id, team, q, sort, closed } = search
+function keptKanbanParams(search: KanbanSearch): KanbanSearch {
+  const { filter_id, team, q, sort, closed, deal } = search
   return {
+    ...(deal === undefined ? {} : { deal }),
     ...(filter_id === undefined ? {} : { filter_id }),
     ...(team === undefined ? {} : { team }),
     ...(q === undefined ? {} : { q }),
@@ -394,9 +395,11 @@ const dealsRoute = createRoute({
     ...stringParam(search, 'sort'),
     // Из адреса — строка `1`; число — у перехода в коде со значением 1.
     ...(search.closed === 1 || search.closed === '1' ? { closed: '1' as const } : {}),
+    // Сделка в боковой панели (тикет crm-pipedrive-look/09); id проверяет API карточки.
+    ...stringParam(search, 'deal'),
   }),
   component: function DealsRoute() {
-    const { deals, session, queryClient } = dealsRoute.useRouteContext()
+    const { deals, dealCard, timeline, session, queryClient } = dealsRoute.useRouteContext()
     const search = dealsRoute.useSearch()
     const navigate = dealsRoute.useNavigate()
     return (
@@ -411,6 +414,15 @@ const dealsRoute = createRoute({
           void navigate({
             search: (prev) => ({ ...keptKanbanParams(prev), ...next }),
             replace: true,
+          })
+        }
+        panel={{ api: dealCard, timeline, user: session.user }}
+        // Открытие — новая запись истории («назад» закрывает панель); стрелки и закрытие — нет.
+        onOpenDeal={(dealId, { replace }) =>
+          void navigate({
+            search: ({ deal: _, ...prev }) =>
+              dealId === undefined ? prev : { ...prev, deal: dealId },
+            replace,
           })
         }
       />

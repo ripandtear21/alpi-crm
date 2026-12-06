@@ -49,6 +49,7 @@ import {
   projectQueryKey,
   useCurrentProject,
 } from '../../components/project-switcher/current-project.tsx'
+import type { TimelineApi } from '../../components/timeline/timeline-api.ts'
 import { useFormat } from '../../format/format-provider.tsx'
 import { useMediaQuery } from '../../layout/use-media-query.ts'
 import { Badge } from '../../ui/badge.tsx'
@@ -58,6 +59,8 @@ import { Skeleton, useAutoHide } from '../../ui/feedback.tsx'
 import { Field, Select } from '../../ui/field.tsx'
 import { Menu, type MenuItem } from '../../ui/menu.tsx'
 import { Tabs } from '../../ui/tabs.tsx'
+import type { DealCardApi } from './$dealId/deal-card-api.ts'
+import type { CardUser } from './$dealId/deal-card-page.tsx'
 import {
   type BoardDeal,
   type BoardScope,
@@ -152,7 +155,20 @@ function storePipeline(projectId: string, pipelineId: string) {
  * `owner`, `team`, `q`, `filter` — тикеты crm-filters/12, 08), сортировка и «закрытые»
  * (`sort`, `closed=1`).
  */
-export type KanbanSearch = KanbanMenuSearch
+export type KanbanSearch = KanbanMenuSearch & {
+  /** Сделка, открытая в боковой панели (тикет crm-pipedrive-look/09). */
+  deal?: string
+}
+
+/** Открыть сделку в панели или закрыть панель (undefined); replace — без новой записи истории. */
+export type OpenDeal = (dealId: string | undefined, options: { replace: boolean }) => void
+
+/** Что нужно боковой панели сделки: клиенты карточки и ленты, вошедший пользователь. */
+export interface KanbanPanelContext {
+  api: DealCardApi
+  timeline: TimelineApi
+  user: CardUser
+}
 
 /** Параметры адреса, которые пишет экран: пустые части выбора — явным undefined. */
 type AddressSearch = { [K in keyof KanbanSearch]?: KanbanSearch[K] | undefined }
@@ -287,6 +303,8 @@ export function KanbanPage({
   queryClient,
   search = {},
   onSearchChange,
+  panel: _panel,
+  onOpenDeal: _onOpenDeal,
 }: {
   api: DealsApi
   userId: string
@@ -295,6 +313,10 @@ export function KanbanPage({
   search?: KanbanSearch
   /** Показан другой вид: адрес меняется на него без новой записи истории. */
   onSearchChange?: (search: KanbanSearch) => void
+  /** Боковая панель сделки; без неё нажатие на карточку — переход по ссылке. */
+  panel?: KanbanPanelContext
+  /** Сделка панели — в адресе (`deal`). */
+  onOpenDeal?: OpenDeal
 }) {
   return (
     <QueryClientProvider client={queryClient}>

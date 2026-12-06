@@ -29,6 +29,13 @@ export interface DealCardProps {
   onTake?: () => void
   /** Метка следующей задачи (components/next-task) — в слот `next-task`. */
   nextTask?: ReactNode
+  /**
+   * Открыть сделку в боковой панели канбана (тикет crm-pipedrive-look/09): обычное нажатие на
+   * карточку или заголовок. Ctrl/⌘, Shift и средняя кнопка — как у ссылки (новая вкладка).
+   */
+  onOpen?: () => void
+  /** Сделка открыта в панели: акцентная рамка, `aria-current`. */
+  active?: boolean
 }
 
 export function DealCard({

@@ -104,19 +104,23 @@ export function DealCardPage({
   )
 }
 
-function DealCardScreen({
-  api,
-  timeline,
-  projectId,
-  dealId,
-  user,
-}: {
+/** Экран сделки без маршрута: страница `/deals/<id>` и боковая панель канбана (тикет crm-pipedrive-look/09). */
+export interface DealCardScreenProps {
   api: DealCardApi
   timeline: TimelineApi
   projectId: string
   dealId: string
   user: CardUser
-}) {
+  /**
+   * Сделку изменили действием пользователя (этап, статус, поля, слияние): панель канбана
+   * перечитывает колонки. Страница сделки его не передаёт.
+   */
+  onChange?: () => void
+  /** Когда сделка загрузится — фокус на её заголовок (открытие панели канбана). */
+  focusTitle?: boolean
+}
+
+export function DealCardScreen({ api, timeline, projectId, dealId, user }: DealCardScreenProps) {
   const { t } = useTranslation('deal-card')
   const queryClient = useQueryClient()
   const dealKey = projectQueryKey(projectId, 'deal', dealId)

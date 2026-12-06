@@ -1,7 +1,8 @@
 # Боковая панель сделки на канбане со стрелками «предыдущая / следующая»
 
 Type: task
-Status: open
+Status: claimed 2026-12-06T02:18Z
+Branch: crm-pipedrive-look/09
 Blocked by: —
 Source: решение владельца 2026-12-04 (пункт 2 — «боковая панель сделки на канбане со стрелками»); .scratch/crm-pipedrive-look/spec.md («Канбан и боковая панель»); docs/research/pipedrive-parity.md (строка 1.10); экран Pipedrive — docs/research/pipedrive-screens.md (§3.1 «Боковая панель», §0 «Где открывается запись»); после `crm-filters/19` (правит `kanban-page.tsx`)
 
