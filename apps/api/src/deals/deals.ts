@@ -94,6 +94,8 @@ import {
   lockDealChains,
   lockDealContacts,
   MAX_AMOUNT,
+  MAX_LOST_COMMENT_LENGTH,
+  MAX_LOST_REASON_TEXT_LENGTH,
   MAX_TITLE_LENGTH,
   mergedDealIds,
   type OpenDealTarget,
@@ -870,10 +872,6 @@ async function changeStage(
  * deal_lost_reason, migrations/0048_deal_lost_comment.ts).
  */
 const LOST_CLEARED = { lost_reason_id: null, lost_reason_text: null, lost_comment: null } as const
-
-/** Наибольшая длина причины свободным вводом и комментария к проигрышу (та же миграция). */
-const MAX_LOST_REASON_TEXT_LENGTH = 200
-const MAX_LOST_COMMENT_LENGTH = 2000
 
 /**
  * Выиграть: статус, won_at; причина, комментарий проигрыша и lost_at снимаются. Этап не

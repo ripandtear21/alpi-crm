@@ -519,6 +519,58 @@ describe('массовые действия, выгрузка, корзина', 
       expect(contactsText.startsWith("\uFEFFІм'я,Телефон\r\n")).toBe(true)
     })
 
+    it('причина проигрыша — из справочника или свободная, комментарий — отдельным столбцом (тикет crm-pipedrive-look/47)', async () => {
+      const pipeline = await createPipeline(projectA)
+      const group = await h.owner
+        .insertInto('lost_reason_group')
+        .values({ project_id: projectA, name: 'Клієнт' })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      const reason = await h.owner
+        .insertInto('lost_reason')
+        .values({ project_id: projectA, group_id: group.id, name: 'Дорого' })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      const deal = { pipeline: pipeline.id, stage: pipeline.lead, owner: null }
+      const [free] = await seed(projectA, { ...deal, title: 'Вільна причина' })
+      const [listed] = await seed(projectA, { ...deal, title: 'Причина з довідника' })
+      await seed(projectA, { ...deal, title: 'Відкрита' })
+      const lost = { status: 'lost', lost_at: new Date() }
+      await h.owner
+        .updateTable('deal')
+        .set({
+          ...lost,
+          lost_reason_text: 'Переїхав за кордон',
+          lost_comment: 'Повернеться навесні, «можливо»',
+        })
+        .where('id', '=', free ?? '')
+        .execute()
+      await h.owner
+        .updateTable('deal')
+        .set({ ...lost, lost_reason_id: reason.id })
+        .where('id', '=', listed ?? '')
+        .execute()
+      const filter = encodeURIComponent(
+        JSON.stringify({ and: [{ field: 'pipeline', op: 'eq', value: pipeline.id }] }),
+      )
+      const read = async (lang: string) => {
+        const res = await call(
+          admin,
+          'GET',
+          `/v1/deals/export.csv?status=any&archived=any&sort=title:asc&columns=title,lostReason&lang=${lang}&filter=${filter}`,
+        )
+        expect(res.status).toBe(200)
+        return (await res.text()).trimEnd().split('\r\n')
+      }
+      expect(await read('uk')).toEqual([
+        'Назва,Причина програшу,Коментар до програшу',
+        'Відкрита,,',
+        'Вільна причина,Переїхав за кордон,"Повернеться навесні, «можливо»"',
+        'Причина з довідника,Дорого,',
+      ])
+      expect((await read('ru'))[0]).toBe('Название,Причина проигрыша,Комментарий к проигрышу')
+    })
+
     it('выгрузка проекта A не содержит записей B; больше одной порции — без пропусков', async () => {
       const pipelineB = await createPipeline(projectB)
       await seed(projectB, {

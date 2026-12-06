@@ -1122,6 +1122,18 @@ describe('сделки', () => {
           lostReasonText: 'я'.repeat(200),
           lostComment: 'я'.repeat(2000),
         })
+        // Длина — после обрезки пробелов по краям (тикет crm-pipedrive-look/47; ключ API —
+        // api-key.test.ts).
+        const trimmed = await json<DealView>(
+          await act(admin, deal.id, 'lose', {
+            lostReasonText: ` ${'ю'.repeat(200)} `,
+            lostComment: `\n${'ю'.repeat(2000)} `,
+          }),
+        )
+        expect(trimmed).toMatchObject({
+          lostReasonText: 'ю'.repeat(200),
+          lostComment: 'ю'.repeat(2000),
+        })
       })
 
       it('смена причины у проигранной: новая заменяет прежнюю; комментарий без ключа остаётся, null — снимается', async () => {

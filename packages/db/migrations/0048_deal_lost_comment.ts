@@ -15,7 +15,9 @@ import { type Kysely, sql } from 'kysely'
 // - Роль приложения меняет оба столбца (проигрыш, смена причины, открыть заново, выигрыш); при
 //   вставке их нет — новая сделка открыта. RLS project_isolation на deal действует и для них.
 // - Откат: сделки, проигранные со свободной причиной, не проходят прежнюю проверку — откат с
-//   ними падает, данные не теряются молча.
+//   ними падает. Комментарий проигрыша прежняя проверка не видит, поэтому откат сам отказывает,
+//   пока у сделок есть комментарии (тикет crm-pipedrive-look/47): иначе drop column удалил бы их
+//   молча. Данные не теряются молча ни в одном из случаев.
 
 export async function up(db: Kysely<unknown>): Promise<void> {
   await sql`
@@ -40,6 +42,15 @@ export async function up(db: Kysely<unknown>): Promise<void> {
 }
 
 export async function down(db: Kysely<unknown>): Promise<void> {
+  const { rows } = await sql<{ n: string }>`
+    select count(*) as n from deal where lost_comment is not null
+  `.execute(db)
+  const withComment = Number(rows[0]?.n ?? 0)
+  if (withComment > 0) {
+    throw new Error(
+      `откат 0048_deal_lost_comment: у ${withComment} сделок есть комментарий к проигрышу — откат удалил бы их; перенесите комментарии и повторите`,
+    )
+  }
   // Права на столбцы уходят вместе со столбцами.
   await sql`
     alter table deal

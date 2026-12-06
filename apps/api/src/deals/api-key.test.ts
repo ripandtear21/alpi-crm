@@ -15,7 +15,7 @@ import type { PermissionsEnv } from '../middleware/permissions.ts'
 import { projectContext } from '../middleware/project-context.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
 import { createApiKey, createRole, type KeyClient } from '../testing/api-key.ts'
-import { problemOf, requiredErrors } from '../testing/problem.ts'
+import { pathError, problemOf, requiredErrors } from '../testing/problem.ts'
 import type { DealView } from './store.ts'
 
 // Запросы сделок по ключу API (тикет crm-api/03) на настоящем PostgreSQL, API ходит ролью
@@ -424,6 +424,35 @@ describe('запросы сделок по ключу API', () => {
       expect(foreign.status).toBe(404)
       const foreignLose = await keyB.api('POST', `/v1/deals/${deal}/lose`, { body })
       expect(foreignLose.status).toBe(404)
+    })
+
+    it('длина причины и комментария — после обрезки пробелов, как у сессии (тикет crm-pipedrive-look/47)', async () => {
+      const deal = await seedDeal()
+      const lost = await json<DealView>(
+        await full.api('POST', `/v1/deals/${deal}/lose`, {
+          body: {
+            lostReasonText: ` ${'я'.repeat(200)} `,
+            lostComment: `\n${'я'.repeat(2000)} `,
+          },
+        }),
+      )
+      expect(lost).toMatchObject({
+        status: 'lost',
+        lostReasonText: 'я'.repeat(200),
+        lostComment: 'я'.repeat(2000),
+      })
+      // Длиннее и после обрезки — 400 INVALID_DEAL с путём к полю, как у сессии.
+      for (const [body, path] of [
+        [{ lostReasonText: ` ${'я'.repeat(201)} ` }, 'lostReasonText'],
+        [{ lostReasonText: 'Дорого', lostComment: ` ${'я'.repeat(2001)}` }, 'lostComment'],
+      ] as const) {
+        const res = await full.api('POST', `/v1/deals/${deal}/lose`, { body })
+        expect([path, res.status, await problemOf(res)]).toEqual([
+          path,
+          400,
+          pathError('INVALID_DEAL', path),
+        ])
+      }
     })
 
     it('охват «свои»: ключ видит и меняет только сделки общей очереди', async () => {

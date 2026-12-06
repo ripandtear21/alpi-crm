@@ -79,6 +79,13 @@ describe('fieldCodeProblem', () => {
     expect(fieldCodeProblem('organization', 'website')).toBe('system')
     expect(fieldCodeProblem('contact', 'title')).toBeNull()
   })
+
+  it('коды свободной причины и комментария проигрыша (тикет crm-pipedrive-look/47) заняты у сделки', () => {
+    for (const code of ['lost_reason_text', 'lost_comment']) {
+      expect(fieldCodeProblem('deal', code), code).toBe('system')
+      expect(fieldCodeProblem('contact', code), code).toBeNull()
+    }
+  })
 })
 
 describe('названия, варианты, редактируемость кода', () => {

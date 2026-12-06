@@ -24,6 +24,13 @@ export type DealCurrency = (typeof DEAL_CURRENCIES)[number]
 export const DEFAULT_CURRENCY: DealCurrency = 'EUR'
 
 export const MAX_TITLE_LENGTH = 200
+/**
+ * Наибольшая длина причины проигрыша свободным вводом и комментария к проигрышу — после обрезки
+ * пробелов по краям (migrations/0048_deal_lost_comment.ts). Одни для разбора тела (deals.ts) и
+ * схемы OpenAPI (openapi.ts): иначе ключ API и сессия разошлись бы.
+ */
+export const MAX_LOST_REASON_TEXT_LENGTH = 200
+export const MAX_LOST_COMMENT_LENGTH = 2000
 /** numeric(14, 2): до триллиона без копейки. */
 export const MAX_AMOUNT = 999_999_999_999.99
 /** Ожидаемая дата закрытия: YYYY-MM-DD (существующий день проверяет разбор тела). */

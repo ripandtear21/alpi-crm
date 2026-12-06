@@ -7,7 +7,15 @@ import { requirePermission } from '../middleware/permissions.ts'
 import { keyRoute, PageQuerySchema, pageSchema } from '../openapi/openapi.ts'
 import { ARCHIVED_FILTERS, STATUS_FILTERS } from './board.ts'
 import { MAX_LABELS_PER_DEAL } from './labels.ts'
-import { DATE, DEAL_CURRENCIES, DEAL_STATUSES, MAX_AMOUNT, MAX_TITLE_LENGTH } from './store.ts'
+import {
+  DATE,
+  DEAL_CURRENCIES,
+  DEAL_STATUSES,
+  MAX_AMOUNT,
+  MAX_LOST_COMMENT_LENGTH,
+  MAX_LOST_REASON_TEXT_LENGTH,
+  MAX_TITLE_LENGTH,
+} from './store.ts'
 
 // Запросы сделок, открытые ключу API (тикет crm-api/03), в описании OpenAPI. Каждый маршрут —
 // keyRoute (openapi/openapi.ts): отметка «доступно ключу» первым обработчиком и схема, которая
@@ -542,13 +550,24 @@ export const loseRoute = action(
       description:
         'Причина из справочника проекта; вместе с `lostReasonText` — 422 LOST_REASON_CONFLICT',
     }),
-    lostReasonText: z.string().max(200).nullable().optional().openapi({
-      description:
-        'Причина свободным вводом, до 200 символов; пробелы по краям обрезаются, пустая — 400 INVALID_DEAL',
-    }),
-    lostComment: z.string().max(2000).nullable().optional().openapi({
-      description: 'Комментарий к проигрышу, до 2000 символов; null или пустая строка — убрать',
-    }),
+    lostReasonText: z
+      .string()
+      .trim()
+      .max(MAX_LOST_REASON_TEXT_LENGTH)
+      .nullable()
+      .optional()
+      .openapi({
+        description: `Причина свободным вводом, до ${MAX_LOST_REASON_TEXT_LENGTH} символов без пробелов по краям (они обрезаются); пустая — 400 INVALID_DEAL`,
+      }),
+    lostComment: z
+      .string()
+      .trim()
+      .max(MAX_LOST_COMMENT_LENGTH)
+      .nullable()
+      .optional()
+      .openapi({
+        description: `Комментарий к проигрышу, до ${MAX_LOST_COMMENT_LENGTH} символов без пробелов по краям (они обрезаются); null или пустая строка — убрать`,
+      }),
   }),
   { lostReasonId: EXAMPLE_IDS.lostReason, lostComment: 'Обрали курс у конкурента' },
   true,

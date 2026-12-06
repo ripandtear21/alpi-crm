@@ -468,8 +468,13 @@ const DEAL_SORT_SPECS: Record<Exclude<SortableColumn<'deals'>, 'nextTask'>, Deal
   stageChangedAt: timeSpec('deal.stage_changed_at'),
   wonAt: timeSpec('deal.won_at', true),
   lostAt: timeSpec('deal.lost_at', true),
+  // Причина из справочника — по названию, свободная (тикет crm-pipedrive-look/47) — по тексту:
+  // у проигранной сделки ровно одна из них (0048_deal_lost_comment).
   lostReason: textSpec(
-    sql`(select r.name from lost_reason r where r.id = deal.lost_reason_id)`,
+    sql`coalesce(
+      (select r.name from lost_reason r where r.id = deal.lost_reason_id),
+      deal.lost_reason_text
+    )`,
     true,
   ),
   archivedAt: timeSpec('deal.archived_at', true),

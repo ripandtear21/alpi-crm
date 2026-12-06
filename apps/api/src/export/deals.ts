@@ -48,6 +48,24 @@ async function loadNames(db: Kysely<Database>): Promise<Names> {
   return { pipelines: map(pipelines), stages: map(stages), lostReasons: map(reasons) }
 }
 
+/**
+ * Комментарий к проигрышу (тикет crm-pipedrive-look/47) — отдельный столбец файла сразу за
+ * причиной проигрыша: колонки списка у него нет, выбор колонки lostReason выгружает оба.
+ * Только у сделок — заголовки контактов и организаций (csv.ts) не меняются.
+ */
+const LOST_COMMENT_COLUMN = 'lostComment'
+const LOST_COMMENT_HEADER: Record<ExportLanguage, string> = {
+  uk: 'Коментар до програшу',
+  ru: 'Комментарий к проигрышу',
+}
+
+/** Столбцы файла по выбранным колонкам: за lostReason — комментарий к проигрышу. */
+function fileColumns(columns: readonly string[]): string[] {
+  return columns.flatMap((column) =>
+    column === 'lostReason' ? [column, LOST_COMMENT_COLUMN] : [column],
+  )
+}
+
 function dealCell(
   deal: BoardDeal,
   column: string,
@@ -84,8 +102,13 @@ function dealCell(
       return deal.wonAt
     case 'lostAt':
       return deal.lostAt
+    // Причина из справочника — названием, свободная (тикет crm-pipedrive-look/47) — текстом.
     case 'lostReason':
-      return deal.lostReasonId === null ? null : (names.lostReasons.get(deal.lostReasonId) ?? null)
+      return deal.lostReasonId === null
+        ? deal.lostReasonText
+        : (names.lostReasons.get(deal.lostReasonId) ?? null)
+    case LOST_COMMENT_COLUMN:
+      return deal.lostComment
     case 'archivedAt':
       return deal.archivedAt
     default:
@@ -132,8 +155,13 @@ export async function exportDeals(c: Ctx, rootDb: Kysely<Database>): Promise<Res
   })
 
   const { projectId } = ctx
+  const cells = fileColumns(columns)
   async function* rows(): AsyncGenerator<string> {
-    yield UTF8_BOM + csvHeader(columns, language, customHeaders(columns, catalog, language))
+    yield UTF8_BOM +
+      csvHeader(cells, language, {
+        ...customHeaders(columns, catalog, language),
+        [LOST_COMMENT_COLUMN]: LOST_COMMENT_HEADER[language],
+      })
     let cursor = start
     while (true) {
       const { page, customNames } = await withProject(rootDb, projectId, async (trx) => {
@@ -149,7 +177,7 @@ export async function exportDeals(c: Ctx, rootDb: Kysely<Database>): Promise<Res
       if (page.data.length > 0) {
         yield page.data
           .map((deal) =>
-            csvRow(columns.map((column) => dealCell(deal, column, names, language, custom))),
+            csvRow(cells.map((column) => dealCell(deal, column, names, language, custom))),
           )
           .join('')
       }

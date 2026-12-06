@@ -114,6 +114,10 @@ export const SYSTEM_FIELD_CODES: Record<FieldEntity, readonly string[]> = {
     'owner_id',
     'lost_reason',
     'lost_reason_id',
+    // Свободная причина и комментарий проигрыша (тикет crm-pipedrive-look/47; в базе — миграция
+    // 0054_deal_lost_field_codes).
+    'lost_reason_text',
+    'lost_comment',
     'contact',
     'primary_contact',
     'primary_contact_id',
