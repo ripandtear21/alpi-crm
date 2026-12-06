@@ -203,3 +203,12 @@ export function AppHeader({ menuToggle, search, duplicates }: AppHeaderProps) {
 3. Что увидит пользователь, если сервер не закрыл сессию по «Вийти»?
    - Ответ: уведомление об ошибке; адрес не меняется, экрана входа нет.
    - Строки: `apps/web/src/layout/app-header.tsx:84-88`
+
+## 11. Что нашёл review и что осталось
+
+> VERIFIED
+> Noted: оба пункта первого раунда исправлены (снимки меню — /tmp/cpl-w3/impl-06/shots-r1b/; signOut проверяет res.ok, auth-api.ts:107-110); пункт Consider (отказ по полям, profile-page.tsx:38-66) исправлен сверх списка.
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 98492 + 54406 = 152898
+>
+> could not verify: снимки страницы профиля второго раунда не открывались (страница в доработке не менялась); полные pnpm test и e2e не запускались по правилу проекта.
