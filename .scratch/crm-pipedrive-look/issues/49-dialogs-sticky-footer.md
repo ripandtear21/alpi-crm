@@ -31,8 +31,10 @@ Source: отчёт о проверке вёрстки `/Users/Bogdan/projects/al
 ## Done when
 
 - [ ] Тест `Dialog`: подвал вне прокручиваемого тела; при высоком теле кнопки подвала в пределах окна (проверка разметки и классов).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/ui/dialog.test.tsx` exit 0 (40 tests) · mac - · e78d9ffdff5f6af9a5b9d762eb1f2fd8785a4c96
 - [ ] Скриншоты светлой и тёмной темы 1440 px × 800 px и 390 px: «Нова угода», «Додати задачу», редактор фильтра, «Позначити як програну» — кнопки сохранения видны без прокрутки, тело прокручивается.
 - [ ] Проверка axe без нарушений на окнах выше.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/task-form apps/web/src/routes/deals/list/filter-editor.test.tsx apps/web/src/routes/deals/lost-dialog.test.tsx apps/web/src/routes/deals/new-deal-dialog.test.tsx` exit 0 (axe-core в happy-dom, без правила контраста) · mac - · e78d9ffdff5f6af9a5b9d762eb1f2fd8785a4c96
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
 ## Результат
