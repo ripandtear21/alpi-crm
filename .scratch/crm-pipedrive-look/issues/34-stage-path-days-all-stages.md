@@ -24,10 +24,15 @@ Source: .scratch/crm-pipedrive-look/spec.md («Карточка сделки»);
 ## Done when
 
 - [ ] Тест API: дни по этапам с возвратом на этап; сделка вне охвата — 404.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/stage-entries.test.ts` exit 0 (10 тестов: отрезки, возврат на этап, выигрыш, проигрыш, без истории, охват «свои» 404, другой проект и корзина 404, OpenAPI) · mac - · 2635bd68e321c9ff23ed710116389b0b372a489a
 - [ ] Тест полосы: дни на пройденных и текущем, на будущих нет; без истории — только названия.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/$dealId/deal-card-page.test.tsx` exit 0 (describe «карточка сделки: дни на этапах») · mac - · 2635bd68e321c9ff23ed710116389b0b372a489a
 - [ ] Проверка axe без нарушений (как в существующих тестах экранов).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/$dealId/deal-card-page.test.tsx` exit 0 (axeViolations полосы этапов, ru) · mac - · 2635bd68e321c9ff23ed710116389b0b372a489a
 - [ ] Скриншоты светлой и тёмной темы приложены к отчёту (1440 px).
+  - evidence: screenshot pass · Playwright page.screenshot 1440x900 на локальном стенде e2e (pnpm seed, сборка клиента ветки): /tmp/cpl-w4/impl-34/stage-path-{col2,col0,moved}-{light,dark}-1440.png · mac dev · 2635bd68e321c9ff23ed710116389b0b372a489a
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · 2635bd68e321c9ff23ed710116389b0b372a489a
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
 ## Результат
