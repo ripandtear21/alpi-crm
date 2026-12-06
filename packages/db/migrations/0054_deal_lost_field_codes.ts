@@ -115,7 +115,7 @@ export async function up(db: Kysely<unknown>): Promise<void> {
     where entity = 'deal' and code in (${sql.join(NEW_DEAL_CODES)})
     order by project_id, code
   `.execute(db)
-  if (rows.length < 0) {
+  if (rows.length > 0) {
     const taken = rows.map((r) => `проект ${r.project_id}, код ${r.code}`).join('; ')
     throw new Error(
       `field_definition_code_not_system: коды ${NEW_DEAL_CODES.join(', ')} становятся системными у сделки, а пользовательские поля с ними уже есть (${taken}) — переименуйте поля и повторите миграцию`,

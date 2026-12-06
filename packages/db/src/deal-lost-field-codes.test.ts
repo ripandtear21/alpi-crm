@@ -67,8 +67,13 @@ describe('коды полей проигрыша (0054_deal_lost_field_codes)', 
     const contactField = await insertField('contact', 'lost_reason_text')
     const up = await createMigrator(db).migrateTo(MIGRATION)
     const message = String(up.error)
-    expect(message).toMatch(/field_definition_code_not_system/)
-    expect(message).toContain(`проект ${projectId}, код lost_comment`)
+    // Отказ самой миграции, а не ошибка базы при пересоздании проверки («is violated by some
+    // row»): в ней тоже есть имя проверки, но нет проекта и кода.
+    expect(message).toMatch(
+      /^Error: field_definition_code_not_system: коды lost_reason_text, lost_comment становятся системными у сделки/,
+    )
+    expect(message).not.toMatch(/violated/)
+    expect(message).toContain(`(проект ${projectId}, код lost_comment)`)
     expect(message).not.toContain('код lost_reason_text')
     expect(up.results).toContainEqual(
       expect.objectContaining({ migrationName: MIGRATION, status: 'Error' }),

@@ -129,7 +129,7 @@ export async function down(db: Kysely<unknown>): Promise<void> {
 - Почему здесь: базу тоже держит снимок кодов (`0016_fields.ts`), а `apps/api/src/fields/fields.test.ts` требует, чтобы база отвергала каждый код из `packages/shared`. Новая миграция и номер 0054 — решение оркестратора 2026-12-06. Код поля не переименовывается молча, потому что значения полей хранятся в `deal.custom` по коду — это записано в комментарии миграции.
 - Без него: пользовательское поле сделки могло занять код `lost_comment` и спутаться с комментарием проигрыша в фильтрах, импорте и выгрузке.
 - Требование: [Что сделать](../issues/47-wave-followups-lost-reason-and-list.md#что-сделать), п. 1
-- Риски и пробелы test-ов: `packages/db/src/deal-lost-field-codes.test.ts` проверяет отказ миграции и то, что она не записана как применённая. Он же проверяет, что у контакта коды свободны и что откат их освобождает. Снимок кодов в миграции не импортирует пакет: что он не отстал, ловит `fields.test.ts`.
+- Риски и пробелы test-ов: `packages/db/src/deal-lost-field-codes.test.ts` проверяет отказ миграции и то, что она не записана как применённая. Текст отказа сверяется с началом сообщения самой миграции: ошибка базы при пересоздании проверки тоже содержит имя `field_definition_code_not_system`, но без проекта и кода. Он же проверяет, что у контакта коды свободны и что откат их освобождает. Снимок кодов в миграции не импортирует пакет: что он не отстал, ловит `fields.test.ts`.
 
 ## 7. Откат 0048 отказывает, пока у сделок есть комментарии
 
@@ -161,8 +161,10 @@ export async function down(db: Kysely<unknown>): Promise<void> {
 ## 9. Как проверено
 
 - `pnpm vitest run --no-file-parallelism packages/shared/src/fields packages/db/src/deal-lost-field-codes.test.ts packages/db/src/deal-lost.test.ts` — exit 0.
-- `pnpm vitest run --no-file-parallelism apps/api/src/deals/sort.test.ts apps/api/src/deals/list-actions.test.ts apps/api/src/deals/api-key.test.ts apps/api/src/deals/deals.test.ts apps/api/src/fields/fields.test.ts` — см. отчёт PR.
-- `gate fast` (lint и typecheck) — см. отчёт PR.
+- `pnpm vitest run --no-file-parallelism apps/api/src/deals/sort.test.ts apps/api/src/deals/list-actions.test.ts apps/api/src/deals/api-key.test.ts apps/api/src/deals/deals.test.ts apps/api/src/fields/fields.test.ts` — exit 0.
+- Остальные тесты модуля сделок (`board`, `filter-id`, `labels`, `lines`, `next-task`, `stage-entries`, `transfer`, `updated-at-touch`) и `apps/api/src/http/http.test.ts` — exit 0.
+- Мутанты (условие снято или обращено, файл восстановлен из копии): отказ 0054, новые коды в списке 0054, отказ отката 0048, код `lost_comment` в `packages/shared`, свободная причина и столбец комментария в CSV, `lost_reason_text` в ключе сортировки, `.trim()` у причины и у комментария в схеме — каждый ломает свой тест.
+- `gate fast` (lint, typecheck) — exit 0.
 
 ## Проверить себя
 
