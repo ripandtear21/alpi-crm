@@ -23,9 +23,13 @@ Source: перенесён из `crm-integrations-api/09` (решение орк
 ## Done when
 
 - [ ] Тест компилятора на embedded PostgreSQL: «Мітки — є A, B» (ровно набор), «не є A, B», «є будь-яка з A», «є всі A, B», «немає жодної з A», «порожньо», «не порожньо» дают верные сделки; фильтр контактов «Угода: мітки — є будь-яка з A» — верных людей.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/labels.test.ts` exit 0 · mac - · bcceabb45bf774fb7547d8a9fd45bb11d75559f1
 - [ ] Тест изоляции: условие с меткой проекта A в контексте B ничего не находит.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/labels.test.ts` exit 0 (describe «изоляция проектов») · mac - · bcceabb45bf774fb7547d8a9fd45bb11d75559f1
 - [ ] Тест `parseFilter`: неизвестный оператор и не-uuid значение — `INVALID_FILTER` с `path`.
+  - evidence: test-run pass · `pnpm vitest run packages/shared/src/filters/index.test.ts apps/api/src/filters/labels.test.ts` exit 0 · mac - · bcceabb45bf774fb7547d8a9fd45bb11d75559f1
 - [ ] Тест переноса: фильтр Pipedrive с условием по метке «Назначена встреча» при метке CRM с тем же названием переносится, без неё — строка отчёта.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-filters/map.test.ts apps/api/src/pipedrive-filters/import.test.ts` exit 0 · mac - · bcceabb45bf774fb7547d8a9fd45bb11d75559f1
 - [ ] `pnpm verify` зелёный (CI).
 
 Проверка: линза безопасности (`security`) — новое условие компилятора, параметры запроса.
