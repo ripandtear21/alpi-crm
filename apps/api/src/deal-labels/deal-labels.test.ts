@@ -118,6 +118,13 @@ describe('метки сделок /v1/deal-labels', () => {
       })
       const second = await createLabel(projectA, 'Гаряча', 'red')
       expect(second.position).toBe(2)
+      // Автор метки — пользователь сессии.
+      const stored = await h.owner
+        .selectFrom('deal_label')
+        .select(['project_id', 'created_by'])
+        .where('id', '=', created.id)
+        .executeTakeFirstOrThrow()
+      expect(stored).toEqual({ project_id: projectA, created_by: admin.id })
 
       const renamed = await json<DealLabelSummary>(
         await call('PATCH', `/deal-labels/${created.id}`, { name: 'Призначена зустріч' }),
@@ -175,6 +182,15 @@ describe('метки сделок /v1/deal-labels', () => {
       const bad = await call('PUT', '/deal-labels/order', { ids: 'все' })
       expect(bad.status).toBe(400)
       expect(await problemOf(bad)).toMatchObject({ code: 'INVALID_INPUT' })
+
+      // Журнал: одна запись о новом порядке — только удачной перестановки.
+      const log = await h.owner
+        .selectFrom('audit_log')
+        .select(['details', 'actor_id'])
+        .where('project_id', '=', projectB)
+        .where('action', '=', 'deal_label.reordered')
+        .execute()
+      expect(log).toEqual([{ details: { after: { ids } }, actor_id: admin.id }])
     })
 
     it('удаление настоящее: метка снята со всех сделок, ответ — их число, запись в журнал', async () => {
