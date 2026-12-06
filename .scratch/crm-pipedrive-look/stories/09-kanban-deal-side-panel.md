@@ -260,18 +260,41 @@ Code: `apps/web/src/routes/deals/$dealId/deal-card-page.tsx:185-189` · key line
 - Требование: [Что сделать](../issues/09-kanban-deal-side-panel.md#что-сделать), пункт 6; [Done when](../issues/09-kanban-deal-side-panel.md#done-when), пункт 3
 - Риски и пробелы test-ов: мутант «без `onChange` после действия» красный в тестах смены этапа и выигрыша.
 
-## 12. Что сознательно не меняли
+## 12. Стили карточки канбана — только внутри `.kanban-card` (раунд 1)
+
+Code: `apps/web/src/components/deal-card/deal-card.css:5-16` · key lines: 5
+```css
+.kanban-card > .deal-card {
+  position: relative;
+  display: grid;
+  gap: var(--s-2);
+  padding: 11px 12px;
+  border-radius: var(--r-chip);
+  background: var(--raised);
+  box-shadow: 0 0 0 1px var(--line);
+  transition:
+    box-shadow var(--dur-fast),
+    background-color var(--dur-fast);
+}
+```
+- Что делает: все правила `components/deal-card/deal-card.css` теперь начинаются с обёртки канбана `.kanban-card`. Классы `.deal-card`, `.deal-card__title` и `.deal-card__row` есть и у экрана сделки, и раньше отступ, фон, рамка и `display: grid` карточки канбана ложились на статью экрана сделки: на странице сделки и в панели (на 390 px экран был шире окна).
+- Почему здесь: замечание оркестратора в раунде 1: чинить на стороне карточки канбана, `routes/deals/$dealId/deal-card.css` принадлежит тикету 34.
+- Без него: экран сделки в панели и на странице получал оформление карточки канбана.
+- Требование: [Что сделать](../issues/09-kanban-deal-side-panel.md#что-сделать), пункты 1 и 7
+- Риски и пробелы test-ов: тест «стили карточки канбана не ложатся на экран сделки в панели» подключает файл стилей в happy-dom; мутант «правила без обёртки» красный. Правила экрана сделки по-прежнему ложатся на карточку канбана там, где она свои свойства не задаёт.
+
+## 13. Что сознательно не меняли
 
 - `deal-header.tsx` и `deal-sidebar.tsx` не трогали: первый принадлежит тикету 34 волны, второй правит открытый PR #224. Второй h1 в панели (заголовок сделки рядом с «Угоди») остался: это разметка шапки сделки.
-- Глобальные классы `.deal-card` и `.deal-card__title` есть и у карточки канбана, и у экрана сделки. Стили карточки канбана ложатся и на статью экрана сделки, на странице так же, как в панели. Переименование — вне списка файлов тикета.
+- Классы `.deal-card` и `.deal-card__title` не переименованы: на них опираются e2e и `kanban.css`; стили карточки канбана ограничены обёрткой (шаг 12).
 - Три e2e-сценария нажимали на заголовок карточки, чтобы попасть на страницу сделки. Теперь `acceptance.spec.ts` и `fields-acceptance.spec.ts` переходят по `href` ссылки, а `crm-rates-acceptance.spec.ts` открывает сделку в панели и закрывает её кнопкой «назад».
 
-## 13. Как проверено
+## 14. Как проверено
 
-- `pnpm vitest run` по `deal-panel.test.tsx`, `kanban-page.test.tsx`, `deal-card-page.test.tsx`, `i18n.test.ts` — exit 0, 128 тестов.
-- Восемь мутантов правил панели — каждый даёт exit 1 в `deal-panel.test.tsx`.
+- `pnpm vitest run` по `deal-panel.test.tsx`, `kanban-page.test.tsx`, `deal-card-page.test.tsx`, `i18n.test.ts` — exit 0, 129 тестов.
+- Девять мутантов (восемь правил панели и стили без обёртки) — каждый даёт exit 1 в `deal-panel.test.tsx`.
 - `gate fast` — exit 0 (lint, typecheck).
-- `pnpm exec playwright test --project desktop -g "Боковая панель сделки"` — exit 0 на собранном клиенте и данных `pnpm seed`. Снимки 1440 и 390 px, светлая и тёмная тема, — вложения прогона.
+- `pnpm exec playwright test --project desktop -g "Боковая панель сделки"` — exit 0 на собранном клиенте и данных `pnpm seed`. Снимки 1440 и 390 px, светлая и тёмная тема, — вложения прогона. На 390 px сценарий открывает вкладку той же колонки, что на 1440 px: в шарде CI после основного сценария «Новий лід» пуст (раунд 1).
 
 ## Проверить себя
 
