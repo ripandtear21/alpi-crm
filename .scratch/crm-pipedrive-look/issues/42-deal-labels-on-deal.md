@@ -1,7 +1,8 @@
 # Метки на сделке: labelIds в ответах, поставить и снять метку по одной — сессией и ключом
 
 Type: task
-Status: claimed 2026-12-06T07:22Z
+Status: done 2026-12-06T09:34Z
+PR: #236
 Branch: crm-pipedrive-look/42
 Risk: high
 Blocked by: 41
@@ -30,19 +31,27 @@ Source: перенесён из `crm-integrations-api/07` (решение орк
 
 - [ ] Тест на embedded PostgreSQL: ключ ставит метку A, менеджер ставит метку B, ключ снимает A — у сделки остаётся B; повторная постановка и снятие ничего не пишут в историю.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/labels.test.ts` exit 0 · mac - · 6612dd273d03db0a7d7d3004ef1ae4b034c6d7c5
+  - evidence: review pass · PR #236 · - - · 8e6a78cdf801ab4a3d6c791de0c66590815f50aa
 - [ ] Тест: `labelIds` в `GET /v1/deals/{id}`, в строке `GET /v1/deals` и в выдаче канбана; `POST /v1/deals` с `labelIds` создаёт сделку с метками.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/labels.test.ts` exit 0 · mac - · 6612dd273d03db0a7d7d3004ef1ae4b034c6d7c5
+  - evidence: review pass · PR #236 · - - · 8e6a78cdf801ab4a3d6c791de0c66590815f50aa
 - [ ] Тест прав: ключ без «сделки: изменять» — `403`; ключ с охватом «свои» на чужой сделке — `404`; метка другого проекта — `404 LABEL_NOT_FOUND`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/labels.test.ts` exit 0 · mac - · 6612dd273d03db0a7d7d3004ef1ae4b034c6d7c5
+  - evidence: review pass · PR #236 · - - · 8e6a78cdf801ab4a3d6c791de0c66590815f50aa
 - [ ] Тест изоляции: ключ проекта B не ставит метку на сделку проекта A и не видит её `labelIds`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/labels.test.ts` exit 0 · mac - · 6612dd273d03db0a7d7d3004ef1ae4b034c6d7c5
+  - evidence: review pass · PR #236 · - - · 8e6a78cdf801ab4a3d6c791de0c66590815f50aa
 - [ ] Тест слияния (`deal-merge.test.ts`): у сделок метки A и A, B — у оставшейся A, B; откат слияния возвращает обеим их метки.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/merge/deal-merge.test.ts` exit 0 · mac - · 6612dd273d03db0a7d7d3004ef1ae4b034c6d7c5
+  - evidence: review pass · PR #236 · - - · 8e6a78cdf801ab4a3d6c791de0c66590815f50aa
 - [ ] Тест истории: изменение меток видно в `GET /v1/deals/{id}/history` с автором-ключом.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/labels.test.ts` exit 0 · mac - · 6612dd273d03db0a7d7d3004ef1ae4b034c6d7c5
+  - evidence: review pass · PR #236 · - - · 8e6a78cdf801ab4a3d6c791de0c66590815f50aa
 - [ ] `GET /v1/openapi.json` описывает два маршрута, `labelIds` в ответах и в `POST /v1/deals`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/labels.test.ts` exit 0 · mac - · 6612dd273d03db0a7d7d3004ef1ae4b034c6d7c5
+  - evidence: review pass · PR #236 · - - · 8e6a78cdf801ab4a3d6c791de0c66590815f50aa
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47626334435 · ci - · 8e6a78cdf801ab4a3d6c791de0c66590815f50aa
 
 Проверка: max-review и линза безопасности (`security`) — запись ключом, охват изменения.
 
