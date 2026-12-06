@@ -31,11 +31,25 @@ Source: решение владельца 2026-12-04 (пункт 2 — «про�
 ## Done when
 
 - [ ] Тест меню: открывается мышью и клавиатурой, «Вийти» вызывает выход и ведёт на `/sign-in`, «Особисті налаштування» открывает страницу.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/layout/app-header.test.tsx` exit 0 · mac - · 785e0cd2bd6be3b837d727604722af15321b94e2
 - [ ] Тест страницы: смена формата и времени сохраняется и сразу меняет пример; смена языка меняет интерфейс без перезагрузки; ссылки на смену пароля и 2FA ведут по адресам.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/profile/profile-page.test.tsx` exit 0 · mac - · 785e0cd2bd6be3b837d727604722af15321b94e2
 - [ ] Тест: смена формата дат в проекте X и переход в проект Y, пока `PUT` в пути, — Y получает свои настройки с сервера (п. 6).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/format/format-provider.test.tsx` exit 0 · mac - · 785e0cd2bd6be3b837d727604722af15321b94e2
 - [ ] Проверка axe без нарушений (как в существующих тестах экранов).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/layout/app-header.test.tsx apps/web/src/routes/profile/profile-page.test.tsx` exit 0 (axeViolations) · mac - · 785e0cd2bd6be3b837d727604722af15321b94e2
 - [ ] Скриншоты светлой и тёмной темы приложены к отчёту (1440 px и 390 px).
+  - evidence: screenshot pass · Playwright page.screenshot на собранном клиенте ветки (vite build + vite preview, API подменён): /tmp/cpl-w3/impl-06/shots/{profile,menu}-{1440,390}-{light,dark}.png · mac dev · 785e0cd2bd6be3b837d727604722af15321b94e2
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · 785e0cd2bd6be3b837d727604722af15321b94e2
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
 ## Результат
+
+- Меню аватара — `ui/menu.tsx` с новым необязательным `header` (имя и email над пунктами; фокус на него не встаёт). Вне проекта пункта «Особисті налаштування» нет: страница живёт в адресе проекта.
+- Страница `/p/<код>/profile` — `routes/profile/profile-page.tsx`: поля-списки «Мова», «Формат дат і чисел», «Формат часу», «Тема»; под форматами — пример текущего выбора (дата и сумма 1234,56 €, время 15:13). Отказ `PUT` показывается сообщением под полями (закрыт `shortcut:` тикета 04 в `format-provider.tsx`).
+- Тема «Як у системі» — `clearStoredTheme()` в `layout/theme.ts`; подписка на тему системы перенесена из переключателя темы в шапку каркаса (`app-header.tsx`). Переключатели языка и темы остались на экранах входа.
+- П. 6: после `PUT` активный запрос другого проекта, отменённый без данных, спрашивается снова (`refetchQueries`, `format-provider.tsx`); проект с данными в кэше повторно не спрашивается.
+- Решено без владельца, подтвердить (решения оркестратора 2026-12-06):
+  1. Ссылки «Змінити пароль» и «Двофакторна автентифікація» — только адреса `/change-password` и `/two-factor-setup`. Долг: эти маршруты открываются лишь при первом входе (временный пароль, 2FA не включена); пользователь со сменённым паролем и включённой 2FA попадает с них на `/`. Смена пароля и управление 2FA для такого пользователя — отдельный тикет.
+  2. Вне списка файлов разрешены `apps/web/src/ui/menu.tsx` (prop `header`) и `apps/web/src/layout/theme.ts` (`readSavedTheme`, `clearStoredTheme`); стили шапки — `layout/app-layout.css`.
