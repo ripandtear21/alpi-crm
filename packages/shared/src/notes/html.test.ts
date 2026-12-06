@@ -1,0 +1,229 @@
+import { describe, expect, it } from 'vitest'
+import {
+  isNoteEmpty,
+  noteHtmlFromInput,
+  noteImageRefs,
+  noteImageSrc,
+  noteToPlainText,
+  parseNoteImageSrc,
+  plainTextToNoteHtml,
+  sanitizeNoteHtml,
+} from './html.ts'
+
+// Очистка HTML заметки (тикет crm-pipedrive-look/45): белый список, картинки только из файлов CRM,
+// простой текст, текст без разметки. Каждый результат очистки проверяется и на неподвижность:
+// повторная очистка его не меняет.
+
+const DEAL = '0b6f1c1e-4c1a-4d6e-9a43-2f1f4f6c0a11'
+const FILE = '5d2e7a90-1b3c-4f5e-8a7b-9c0d1e2f3a4b'
+const OUR_IMAGE = `/v1/deals/${DEAL}/files/${FILE}`
+
+/** Очистка с проверкой неподвижности результата. */
+function clean(html: string): string {
+  const once = sanitizeNoteHtml(html)
+  expect(sanitizeNoteHtml(once), `повторная очистка ${JSON.stringify(once)}`).toBe(once)
+  return once
+}
+
+describe('sanitizeNoteHtml: опасное удаляется', () => {
+  it.each([
+    ['<script>', 'до<script>alert(1)</script>після', 'допісля'],
+    ['<style>', 'до<style>p{color:red}</style>після', 'допісля'],
+    ['<iframe>', 'до<iframe src="https://example.com"></iframe>після', 'допісля'],
+    ['<object>', 'до<object data="x.swf"></object>після', 'допісля'],
+    ['<svg onload>', 'до<svg onload="alert(1)"><circle r="1"/></svg>після', 'допісля'],
+    ['<img src onerror>', 'до<img src="x" onerror="alert(1)">після', 'допісля'],
+    ['атрибуты on*', '<p onclick="alert(1)" onmouseover="x()">текст</p>', '<p>текст</p>'],
+    ['style и class', '<b style="color:red" class="big">жирний</b>', '<b>жирний</b>'],
+    ['ссылка javascript:', '<a href="javascript:alert(1)">клік</a>', '<a>клік</a>'],
+    [
+      'ссылка javascript: с регистром и пробелами',
+      '<a href=" JaVaScRiPt:alert(1)">клік</a>',
+      '<a>клік</a>',
+    ],
+    [
+      'ссылка javascript: через ссылки на символы',
+      '<a href="&#106;avascript:alert(1)">клік</a>',
+      '<a>клік</a>',
+    ],
+    ['ссылка data:', '<a href="data:text/html,<script>alert(1)</script>">клік</a>', '<a>клік</a>'],
+    ['ссылка vbscript:', '<a href="vbscript:msgbox(1)">клік</a>', '<a>клік</a>'],
+    ['комментарий', 'до<!-- <script>alert(1)</script> -->після', 'допісля'],
+    ['form и input', '<form action="/x"><input value="v">текст</form>', 'текст'],
+    [
+      'meta refresh',
+      '<meta http-equiv="refresh" content="0;url=https://example.com">текст',
+      'текст',
+    ],
+  ])('%s', (_name, input, expected) => {
+    expect(clean(input)).toBe(expected)
+  })
+
+  it('текст внутри удалённых тегов остаётся, кроме script и style', () => {
+    expect(clean('<div><span>один</span> <font color="red">два</font></div>')).toContain('один')
+    expect(clean('<span>один</span> <font color="red">два</font>')).toBe('один два')
+    expect(clean('<h1>Заголовок</h1>')).toContain('Заголовок')
+    expect(clean('<table><tr><td>клітинка</td></tr></table>')).toContain('клітинка')
+  })
+
+  it('экранирует текст: результат не открывает новых тегов', () => {
+    expect(clean('1 &lt; 2 &amp;&amp; 3 &gt; 2')).toBe('1 &lt; 2 &amp;&amp; 3 &gt; 2')
+    expect(clean('&lt;script&gt;alert(1)&lt;/script&gt;')).toBe(
+      '&lt;script&gt;alert(1)&lt;/script&gt;',
+    )
+    expect(clean('<b title="&quot;><script>">x</b>')).toBe('<b>x</b>')
+  })
+})
+
+describe('sanitizeNoteHtml: белый список сохраняется', () => {
+  it.each([
+    ['b', '<b>жирний</b>'],
+    ['strong', '<strong>жирний</strong>'],
+    ['i', '<i>курсив</i>'],
+    ['em', '<em>курсив</em>'],
+    ['u', '<u>підкреслений</u>'],
+    ['s', '<s>закреслений</s>'],
+    ['strike', '<strike>закреслений</strike>'],
+    ['маркированный список', '<ul><li>один</li><li>два</li></ul>'],
+    ['нумерованный список', '<ol><li>один</li><li>два</li></ol>'],
+    ['абзацы', '<p>перший</p><p>другий</p>'],
+    ['перенос строки', 'рядок<br>рядок'],
+    ['цитата', '<blockquote>цитата</blockquote>'],
+    ['ссылка https', '<a href="https://example.com/a?b=1&amp;c=2">посилання</a>'],
+    ['ссылка http', '<a href="http://example.com">посилання</a>'],
+    ['ссылка mailto', '<a href="mailto:info@example.com">лист</a>'],
+    ['ссылка tel', '<a href="tel:+380441234567">дзвінок</a>'],
+    ['вложенное', '<p><b><i>жирний курсив</i></b> і <a href="https://example.com">лінк</a></p>'],
+  ])('%s', (_name, html) => {
+    expect(clean(html)).toBe(html)
+  })
+
+  it('у ссылки остаётся только href', () => {
+    expect(
+      clean(
+        '<a href="https://example.com" target="_top" rel="opener" name="x" onclick="y()">л</a>',
+      ),
+    ).toBe('<a href="https://example.com">л</a>')
+  })
+
+  it('br в любой записи — каноничный <br>', () => {
+    expect(clean('a<br/>b<br />c<BR>d')).toBe('a<br>b<br>c<br>d')
+  })
+})
+
+describe('картинки — только файлы CRM', () => {
+  it('img с путём файла CRM остаётся с src и alt, без onerror и прочего', () => {
+    expect(
+      clean(`<img src="${OUR_IMAGE}" alt="x" onerror="alert(1)" width="900" style="x" title="t">`),
+    ).toBe(`<img src="${OUR_IMAGE}" alt="x">`)
+  })
+
+  it.each(['deals', 'contacts', 'organizations'])('раздел %s', (record) => {
+    const src = `/v1/${record}/${DEAL}/files/${FILE}`
+    expect(clean(`<p><img src="${src}"></p>`)).toBe(`<p><img src="${src}"></p>`)
+  })
+
+  it.each([
+    ['https', 'https://example.com/a.png'],
+    ['http', 'http://example.com/a.png'],
+    ['протокол-относительный', '//example.com/a.png'],
+    ['data:', 'data:image/png;base64,iVBORw0KGgo='],
+    ['blob:', 'blob:https://example.com/5d2e7a90'],
+    ['javascript:', 'javascript:alert(1)'],
+    ['путь вне файлов CRM', '/v1/deals/x/notes'],
+    ['чужой раздел', `/v1/tasks/${DEAL}/files/${FILE}`],
+    ['не uuid', `/v1/deals/1/files/2`],
+    ['хвост после id', `${OUR_IMAGE}/../../x`],
+    ['запрос после id', `${OUR_IMAGE}?x=1`],
+    ['обход каталога', `/v1/deals/${DEAL}/files/../../../${FILE}`],
+    ['полный адрес нашего пути', `https://example.com${OUR_IMAGE}`],
+    ['без src', ''],
+  ])('img с адресом «%s» удаляется целиком', (_name, src) => {
+    const html = `до<img src="${src}" alt="картинка">після`
+    expect(clean(html)).toBe('допісля')
+  })
+
+  it('img без src удаляется', () => {
+    expect(clean('до<img alt="картинка">після')).toBe('допісля')
+  })
+
+  it('srcset и прочие источники не переживают очистку', () => {
+    expect(clean(`<img src="${OUR_IMAGE}" srcset="https://example.com/a.png 2x">`)).toBe(
+      `<img src="${OUR_IMAGE}">`,
+    )
+    expect(clean('<picture><source srcset="https://example.com/a.png"></picture>')).toBe('')
+    expect(clean('<video poster="https://example.com/a.png"></video>')).toBe('')
+  })
+
+  it('keepImage решает, какие файлы CRM остаются', () => {
+    const other = `/v1/contacts/${DEAL}/files/${DEAL}`
+    const html = `<img src="${OUR_IMAGE}"><img src="${other}">`
+    expect(sanitizeNoteHtml(html, { keepImage: (ref) => ref.fileId === FILE })).toBe(
+      `<img src="${OUR_IMAGE}">`,
+    )
+  })
+
+  it('noteImageSrc и parseNoteImageSrc — обратные друг другу; чужой адрес — null', () => {
+    const ref = { record: 'deals' as const, recordId: DEAL, fileId: FILE }
+    expect(noteImageSrc(ref)).toBe(OUR_IMAGE)
+    expect(parseNoteImageSrc(OUR_IMAGE)).toEqual(ref)
+    expect(parseNoteImageSrc(OUR_IMAGE.toUpperCase().replace('/V1/DEALS/', '/v1/deals/'))).toEqual(
+      ref,
+    )
+    expect(parseNoteImageSrc('https://example.com/a.png')).toBeNull()
+    expect(parseNoteImageSrc(`${OUR_IMAGE}/`)).toBeNull()
+  })
+
+  it('noteImageRefs — картинки по порядку, без повторов', () => {
+    const second = `/v1/organizations/${FILE}/files/${DEAL}`
+    expect(
+      noteImageRefs(
+        `<p><img src="${OUR_IMAGE}">a<img src="${second}"><img src="${OUR_IMAGE}"></p>`,
+      ),
+    ).toEqual([
+      { record: 'deals', recordId: DEAL, fileId: FILE },
+      { record: 'organizations', recordId: FILE, fileId: DEAL },
+    ])
+  })
+})
+
+describe('простой текст', () => {
+  it('экранирование и переносы строк в <br>', () => {
+    expect(plainTextToNoteHtml('a < b\nc')).toBe('a &lt; b<br>c')
+    expect(plainTextToNoteHtml('Tom & Jerry > 1\r\nдругий\rтретій')).toBe(
+      'Tom &amp; Jerry &gt; 1<br>другий<br>третій',
+    )
+  })
+
+  it('noteHtmlFromInput: простой текст — экранируется, HTML — очищается', () => {
+    expect(noteHtmlFromInput('  a < b\nc  ')).toBe('a &lt; b<br>c')
+    expect(noteHtmlFromInput('x<y')).toBe('x')
+    expect(noteHtmlFromInput('<b>жирний</b><script>alert(1)</script>')).toBe('<b>жирний</b>')
+    // Ссылка на символ — признак HTML: редактор пишет «a &lt; b», а не «a < b».
+    expect(noteHtmlFromInput('a &lt; b')).toBe('a &lt; b')
+    expect(noteHtmlFromInput('<script>alert(1)</script>')).toBe('')
+  })
+})
+
+describe('noteToPlainText', () => {
+  it('без разметки, с переносами, ссылки на символы раскрыты', () => {
+    expect(
+      noteToPlainText(
+        '<p><b>Дзвінок</b> клієнту</p><ul><li>ціна &lt; 100</li><li>знижка</li></ul>рядок<br>рядок',
+      ),
+    ).toBe('Дзвінок клієнту\n• ціна < 100\n• знижка\nрядок\nрядок')
+  })
+
+  it('картинка — её alt', () => {
+    expect(noteToPlainText(`див.<img src="${OUR_IMAGE}" alt="схема"> вище`)).toBe('див.схема вище')
+  })
+})
+
+describe('isNoteEmpty', () => {
+  it('пусто: нет текста и картинок', () => {
+    expect(isNoteEmpty('')).toBe(true)
+    expect(isNoteEmpty('<p> </p><br>')).toBe(true)
+    expect(isNoteEmpty('<p>x</p>')).toBe(false)
+    expect(isNoteEmpty(`<img src="${OUR_IMAGE}">`)).toBe(false)
+  })
+})
