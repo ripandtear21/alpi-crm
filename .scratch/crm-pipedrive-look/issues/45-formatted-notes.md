@@ -41,6 +41,7 @@ Source: решение владельца 2026-12-04 (ответ C: «замет
 - [ ] Тест миграции: старая заметка «a < b\nc» после миграции — `a &lt; b<br>c`; повторный запуск ничего не меняет.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/notes/html-migration.test.ts` exit 0 · mac - · 24736550981cbed4163a20ef1f039a0bb6c4db36
   - evidence: test-run pass · `pnpm vitest run --no-file-parallelism apps/api/src/notes/html-migration.test.ts` exit 0 · mac - · 781e5f24d995dcc7d9ca367c02ef48407269223c
+  - evidence: test-run pass · `pnpm vitest run --no-file-parallelism apps/api/src/notes/html-migration.test.ts` exit 0 · mac - · a59ac688d92a637c5c42dc336c7c5737611d6ebd
 - [ ] Тест ленты и «Фокуса»: жирный, список и ссылка показываются форматированными; ссылка открывается в новой вкладке с `rel="noopener noreferrer nofollow"`; строка с `<img onerror>`, подложенная в фейк API, не исполняется и не показывается.
 - [ ] **Тест картинок** (очистка, Vitest): `<img src="/v1/deals/<uuid>/files/<uuid>" alt="x" onerror="…">` — остаётся с `src` и `alt`, без `onerror`; `img` с `https://example.com/a.png`, `//example.com/a.png`, `data:image/png;base64,…`, `javascript:` — удаляется.
   - evidence: test-run pass · `pnpm vitest run packages/shared/src/notes/html.test.ts` exit 0 · mac - · 24736550981cbed4163a20ef1f039a0bb6c4db36
