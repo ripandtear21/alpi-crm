@@ -3,6 +3,7 @@ import {
   customFieldKey,
   customOperators,
   type DateRangePart,
+  type DealLabelColor,
   FILTER_FIELDS,
   type FieldDefinitionSummary,
   type FieldEntity,
@@ -26,7 +27,9 @@ import {
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '../../ui/button.tsx'
+import { Checkbox } from '../../ui/checkbox.tsx'
 import { Field, Input, Select } from '../../ui/field.tsx'
+import { LabelChip } from '../deal-labels/label-chip.tsx'
 import './filter-menu.css'
 import { RecordPicker, recordKindOf } from './record-picker.tsx'
 
@@ -41,12 +44,16 @@ import { RecordPicker, recordKindOf } from './record-picker.tsx'
 // (организация, контакт, сделка) — поиском по названию; id, которого нет в справочнике, —
 // «запис недоступний». Пользовательские поля связанных записей (тикет crm-filters/34) — в группе
 // своей записи («Угода: …», «Організація: …», «Контакт: …» / «Людина: …») с ключом
-// `<запись>.custom.<id>`; свои — в группе «Додаткові поля» с ключом `custom.<id>`.
+// `<запись>.custom.<id>`; свои — в группе «Додаткові поля» с ключом `custom.<id>`. «Мітки» (поле
+// типа `id_set`, тикет crm-pipedrive-look/27) — флажки с чипами меток, значение — всегда список;
+// метка, которой уже нет в справочнике, — «видалена мітка».
 
 /** Вариант значения поля-справочника (воронка, этап, ответственный…). */
 export interface FilterOption {
   value: string
   label: string
+  /** Цвет метки сделки (поле «Мітки», тикет crm-pipedrive-look/27): вариант — чип метки. */
+  color?: DealLabelColor
 }
 
 /**
@@ -197,7 +204,10 @@ export function changeCondition(
     next.value = undefined
   }
   if (change.op !== undefined && change.op !== current.op) {
-    const multi = customFieldOf(next.field, context.customFields)?.field.type === 'multi_option'
+    // У нескольких вариантов и набора меток значение — список при любом операторе.
+    const multi =
+      customFieldOf(next.field, context.customFields)?.field.type === 'multi_option' ||
+      specOf(context.entity, next.field).type === 'id_set'
     const shapeChanged =
       (!multi && isList(current.op) !== isList(change.op)) ||
       (current.op === 'between') !== (change.op === 'between') ||
@@ -436,7 +446,7 @@ export function ConditionRow({
     return via ? `${t(`groups.${groupOf(entity, `${via}.custom`)}`)}: ${label}` : label
   }
 
-  /** Подпись оператора: у дат, «увійшов на етап» и нескольких вариантов — своя. */
+  /** Подпись оператора: у дат, «увійшов на етап», нескольких вариантов и меток — своя. */
   function opLabel(op: FilterOperator): string {
     const generic = tx(`ops.${op}`)
     const type = custom ? custom.field.type : specOf(entity, condition.field).type
@@ -450,7 +460,9 @@ export function ConditionRow({
           ? 'stageEntered'
           : type === 'multi_option'
             ? 'multi'
-            : null
+            : type === 'id_set'
+              ? 'labels'
+              : null
     return kind ? tx(`opsByType.${kind}.${op}`, { defaultValue: generic }) : generic
   }
 
@@ -506,6 +518,49 @@ export function ConditionRow({
         : []
     const unknown = chosen.filter((id) => !choices.some((choice) => choice.value === id))
     return [...choices, ...unknown.map((id) => ({ value: id, label: t('record.unavailable') }))]
+  }
+
+  /**
+   * Набор меток («Мітки»): флажок с чипом на каждую метку справочника в его порядке; выбранный id,
+   * которого в справочнике нет (метку удалили после сохранения фильтра), — «видалена мітка».
+   */
+  function labelSetControl(choices: FilterOption[]) {
+    const selected = Array.isArray(condition.value) ? condition.value.map(String) : []
+    const gone = selected.filter((id) => !choices.some((choice) => choice.value === id))
+    const items: FilterOption[] = [
+      ...choices,
+      ...gone.map((id) => ({ value: id, label: t('editor.deletedLabel') })),
+    ]
+    const toggle = (id: string, on: boolean) => {
+      const next = items
+        .map((item) => item.value)
+        .filter((value) => (value === id ? on : selected.includes(value)))
+      set(next.length === 0 ? undefined : next)
+    }
+    return (
+      <fieldset className="ui-field condition-values__item deal-label-picker__list">
+        <legend className="ui-field__label">{t('editor.value')}</legend>
+        {items.length === 0 ? (
+          <p className="deal-label-picker__empty">{t('editor.noLabels')}</p>
+        ) : (
+          items.map((item) => (
+            <Checkbox
+              key={item.value}
+              label={
+                item.color ? (
+                  <LabelChip label={{ name: item.label, color: item.color }} variant="dot" />
+                ) : (
+                  item.label
+                )
+              }
+              checked={selected.includes(item.value)}
+              disabled={readOnly}
+              onChange={(event) => toggle(item.value, event.currentTarget.checked)}
+            />
+          ))
+        )}
+      </fieldset>
+    )
   }
 
   function booleanControl() {
@@ -679,6 +734,7 @@ export function ConditionRow({
     const { field, op } = condition
     const spec = specOf(entity, field)
     if (spec.type === 'stage_entry') return stageEntryControl()
+    if (spec.type === 'id_set') return labelSetControl(options[field] ?? [])
     if (op === 'in_team') return choiceControl(teams, false)
     if (op === 'was') return choiceControl(options.stage ?? [], true)
     if (spec.type === 'boolean') return booleanControl()

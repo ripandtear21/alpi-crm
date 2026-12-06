@@ -89,6 +89,7 @@ export function fakeDealRow(fields: Partial<DealRow> = {}): DealRow {
     lostAt: null,
     archivedAt: null,
     nextTask: fields.status === 'won' || fields.status === 'lost' ? null : { state: 'none' },
+    labelIds: [],
     ...fields,
   }
 }
