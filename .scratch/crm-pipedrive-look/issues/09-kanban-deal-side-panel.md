@@ -31,19 +31,19 @@ Source: решение владельца 2026-12-04 (пункт 2 — «бок�
 ## Done when
 
 - [ ] Тест канбана: нажатие на карточку открывает панель с этой сделкой и пишет `deal` в адрес; «⌄» и «⌃» идут по колонке; на первой и последней — кнопка недоступна; Escape и «×» закрывают и возвращают фокус на карточку.
-  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/deal-panel.test.tsx` exit 0 (16 тестов, раунд 1) · mac - · 4209682
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/deal-panel.test.tsx` exit 0 (16 тестов, раунд 1) · mac - · 5a7c9065ee65cee38083bea07d7962d7b46fa694
 - [ ] Тест: Ctrl-нажатие на заголовок не открывает панель (ссылка ведёт на страницу сделки).
-  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/deal-panel.test.tsx` exit 0 (16 тестов, раунд 1) · mac - · 4209682
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/deal-panel.test.tsx` exit 0 (16 тестов, раунд 1) · mac - · 5a7c9065ee65cee38083bea07d7962d7b46fa694
 - [ ] Тест: смена этапа в панели переносит карточку в другую колонку канбана.
-  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/deal-panel.test.tsx` exit 0 (16 тестов, раунд 1) · mac - · 4209682
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/deal-panel.test.tsx` exit 0 (16 тестов, раунд 1) · mac - · 5a7c9065ee65cee38083bea07d7962d7b46fa694
 - [ ] Прогон Playwright: открыть сделку с канбана, пройти три сделки стрелкой «⌄», нажать «назад» браузера — панель закрыта, канбан на месте; вывод с кодом выхода приложен к отчёту.
-  - evidence: test-run pass · `pnpm exec playwright test --project desktop -g "Боковая панель сделки"` exit 0 (1 passed, раунд 1) · mac dev · 4209682
+  - evidence: test-run pass · `pnpm exec playwright test --project desktop -g "Боковая панель сделки"` exit 0 (1 passed, раунд 1) · mac dev · 5a7c9065ee65cee38083bea07d7962d7b46fa694
 - [ ] Проверка axe без нарушений (как в существующих тестах экранов).
-  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/deal-panel.test.tsx` exit 0 (16 тестов, раунд 1) · mac - · 4209682
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/deal-panel.test.tsx` exit 0 (16 тестов, раунд 1) · mac - · 5a7c9065ee65cee38083bea07d7962d7b46fa694
 - [ ] Скриншоты светлой и тёмной темы приложены к отчёту (1440 px и 390 px).
-  - evidence: screenshot pass · снимки Playwright kanban-panel-1440 и kanban-panel-390, светлая и тёмная тема, раунд 1, приложены к отчёту · mac dev · 4209682 · scrub: 2026-12-06
+  - evidence: screenshot pass · снимки Playwright kanban-panel-1440 и kanban-panel-390, светлая и тёмная тема, раунд 1, приложены к отчёту · mac dev · 5a7c9065ee65cee38083bea07d7962d7b46fa694 · scrub: 2026-12-06
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
-  - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 (раунд 1) · mac - · 4209682
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 (раунд 1) · mac - · 5a7c9065ee65cee38083bea07d7962d7b46fa694
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
 ## Результат
