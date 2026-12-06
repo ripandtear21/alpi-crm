@@ -3,6 +3,8 @@ import { type QueryKey, useInfiniteQuery, useMutation, useQueryClient } from '@t
 import { Link } from '@tanstack/react-router'
 import { type ChangeEvent, type FormEvent, type ReactNode, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import type { Format } from '../../format/format.ts'
+import { useFormat } from '../../format/format-provider.tsx'
 import { TaskTypeIcon } from '../../routes/settings/task-types-page.tsx'
 import { Button } from '../../ui/button.tsx'
 import { cx } from '../../ui/cx.ts'
@@ -315,12 +317,10 @@ function History(
 const ICONS: Record<TimelineKind, string> = { note: '✎', file: '⎙', change: '↻', task: '✓' }
 
 function TimelineRow(props: TimelineProps & { item: TimelineItem; onChanged: () => void }) {
-  const { t, i18n } = useTranslation('timeline')
+  const { t } = useTranslation('timeline')
+  const format = useFormat()
   const { item, currentUserId, canWrite, canDeleteOthers } = props
-  const when = new Intl.DateTimeFormat(i18n.language, {
-    dateStyle: 'short',
-    timeStyle: 'short',
-  }).format(new Date(item.occurredAt))
+  const when = format.formatDateTime(item.occurredAt)
   const own = item.actorId !== null && item.actorId === currentUserId
   // Своё меняет и удаляет тот, кто может менять запись; чужое удаляет право «удалять».
   const canDelete = own ? canWrite : canDeleteOthers
@@ -431,7 +431,8 @@ const isKnown = (field: string): field is KnownField =>
   KNOWN_FIELDS.some((known) => known === field)
 
 function RawChange({ field, before, after }: NonNullable<TimelineItem['change']>) {
-  const { t, i18n } = useTranslation('timeline')
+  const { t } = useTranslation('timeline')
+  const format = useFormat()
   const raw = (value: unknown) => (value === null || value === undefined ? '—' : String(value))
   if (!isKnown(field)) {
     return (
@@ -462,10 +463,7 @@ function RawChange({ field, before, after }: NonNullable<TimelineItem['change']>
         return t('values.contact')
       case 'archivedAt':
       case 'deletedAt':
-        return new Intl.DateTimeFormat(i18n.language, {
-          dateStyle: 'short',
-          timeStyle: 'short',
-        }).format(new Date(String(value)))
+        return format.formatDateTime(String(value))
       default:
         return String(value)
     }
@@ -593,12 +591,11 @@ function NoteBody({
   )
 }
 
-function formatSize(bytes: number, language: string): string {
-  const format = (value: number) =>
-    new Intl.NumberFormat(language, { maximumFractionDigits: 1 }).format(value)
+function formatSize(bytes: number, format: Format): string {
+  const size = (value: number) => format.formatNumber(value, { maximumFractionDigits: 1 })
   if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${format(bytes / 1024)} KB`
-  return `${format(bytes / 1024 / 1024)} MB`
+  if (bytes < 1024 * 1024) return `${size(bytes / 1024)} KB`
+  return `${size(bytes / 1024 / 1024)} MB`
 }
 
 function FileBody({
@@ -616,7 +613,8 @@ function FileBody({
   canDelete: boolean
   onChanged: () => void
 }) {
-  const { t, i18n } = useTranslation('timeline')
+  const { t } = useTranslation('timeline')
+  const format = useFormat()
   const errorText = useErrorText()
   const download = useMutation({
     mutationFn: () => api.downloadFile(projectId, entity, id, item.id),
@@ -645,7 +643,7 @@ function FileBody({
         >
           {file.name}
         </Button>
-        <span className="timeline__file-size">{formatSize(file.size, i18n.language)}</span>
+        <span className="timeline__file-size">{formatSize(file.size, format)}</span>
       </p>
       {canDelete && (
         <div className="timeline__actions">

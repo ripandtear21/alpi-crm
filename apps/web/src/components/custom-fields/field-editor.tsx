@@ -8,6 +8,7 @@ import {
   type MemberSummary,
 } from '@alpi/shared'
 import { useTranslation } from 'react-i18next'
+import { useFormat } from '../../format/format-provider.tsx'
 import { Badge } from '../../ui/badge.tsx'
 import { Checkbox } from '../../ui/checkbox.tsx'
 import { Input, Select, Textarea } from '../../ui/field.tsx'
@@ -47,6 +48,9 @@ function optionOf(field: Pick<FieldDefinitionSummary, 'options'>, id: unknown) {
   return field.options.find((option) => option.id === id)
 }
 
+/** Значение поля «время»: `HH:MM`, как проверяет сервер (packages/shared/src/fields/values.ts). */
+const CLOCK = /^\d{2}:\d{2}$/
+
 /** id вариантов в значении — для «один вариант» и «несколько вариантов». */
 function optionIds(value: unknown): string[] {
   if (typeof value === 'string') return [value]
@@ -62,13 +66,9 @@ export function useFormatFieldValue(): (
   value: unknown,
   members: readonly FieldMember[] | null,
 ) => string {
-  const { t, i18n } = useTranslation('custom-fields')
+  const { t } = useTranslation('custom-fields')
   const locale = useFieldLocale()
-  const language = i18n.language
-  const day = (text: string) =>
-    new Intl.DateTimeFormat(language, { dateStyle: 'medium', timeZone: 'UTC' }).format(
-      new Date(`${text}T00:00:00Z`),
-    )
+  const format = useFormat()
   const optionName = (field: Pick<FieldDefinitionSummary, 'options'>, id: string) => {
     const option = optionOf(field, id)
     return option ? fieldName(option, locale) : t('value.unknownOption')
@@ -78,19 +78,21 @@ export function useFormatFieldValue(): (
     if (isEmptyFieldValue(value)) return t('value.none')
     switch (field.type) {
       case 'number':
-        return typeof value === 'number' ? new Intl.NumberFormat(language).format(value) : '?'
+        return typeof value === 'number' ? format.formatNumber(value) : '?'
       case 'money':
         return isObject(value) && typeof value.amount === 'number'
-          ? new Intl.NumberFormat(language, {
-              style: 'currency',
-              currency: String(value.currency),
-            }).format(value.amount)
+          ? format.formatMoney(value.amount, String(value.currency))
           : '?'
       case 'date':
-        return typeof value === 'string' ? day(value) : '?'
+        // Календарный день `YYYY-MM-DD`: модуль пишет его без сдвига пояса.
+        return typeof value === 'string' ? format.formatDate(value) : '?'
+      case 'time':
+        // Время на часах `HH:MM` — по настройке 24h/12h; другое (не должно приходить) — как есть.
+        if (typeof value !== 'string') return '?'
+        return CLOCK.test(value) ? format.formatTime(value) : value
       case 'date_range':
         return isObject(value) && typeof value.from === 'string' && typeof value.to === 'string'
-          ? `${day(value.from)} – ${day(value.to)}`
+          ? `${format.formatDate(value.from)} – ${format.formatDate(value.to)}`
           : '?'
       case 'single_option':
       case 'multi_option':

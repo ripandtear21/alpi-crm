@@ -1,6 +1,6 @@
 import type { DragEvent, ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { createFormat, DEFAULT_FORMAT_SETTINGS } from '../../format/format.ts'
+import { useFormat } from '../../format/format-provider.tsx'
 import type { BoardDeal } from '../../routes/deals/deals-api.ts'
 import { Badge } from '../../ui/badge.tsx'
 import { Button } from '../../ui/button.tsx'
@@ -13,17 +13,6 @@ import './deal-card.css'
 // «Взяти в роботу», метка следующей задачи (тикет crm-tasks/07: её передаёт канбан — ей нужны
 // проект и пользователь) и меню действий — смена этапа, выигрыш, проигрыш: на телефоне
 // перетаскивания нет, а с клавиатуры так удобнее.
-
-/**
- * Сумма с валютой по правилам языка интерфейса: «1 200,50 €». Запись — модуль формата в виде
- * `dmy` (тикет crm-pipedrive-look/04); вызовы переходят на `useFormat().formatMoney` в тикете 05.
- */
-export function formatMoney(amount: number, currency: string, language: string): string {
-  return createFormat({
-    ...DEFAULT_FORMAT_SETTINGS,
-    language: language === 'ru' ? 'ru' : 'uk',
-  }).formatMoney(amount, currency)
-}
 
 export interface DealCardProps {
   deal: BoardDeal
@@ -53,7 +42,8 @@ export function DealCard({
   onTake,
   nextTask,
 }: DealCardProps) {
-  const { t, i18n } = useTranslation('deals')
+  const { t } = useTranslation('deals')
+  const format = useFormat()
   return (
     <article
       className={cx(
@@ -82,9 +72,7 @@ export function DealCard({
         )
       )}
       <div className="deal-card__row">
-        <span className="deal-card__amount">
-          {formatMoney(deal.amount, deal.currency, i18n.language)}
-        </span>
+        <span className="deal-card__amount">{format.formatMoney(deal.amount, deal.currency)}</span>
         <span className="deal-card__task" data-slot="next-task">
           {nextTask}
         </span>

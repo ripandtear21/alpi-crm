@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useMergeErrorText } from '../../../../components/merge/undo-merge.tsx'
 import { projectQueryKey } from '../../../../components/project-switcher/current-project.tsx'
+import { useFormat } from '../../../../format/format-provider.tsx'
 import { Button } from '../../../../ui/button.tsx'
 import { Combobox } from '../../../../ui/combobox.tsx'
 import { Dialog } from '../../../../ui/dialog.tsx'
@@ -20,18 +21,20 @@ type DealSide = Pick<DealCard, 'id' | 'title'>
 
 /** Подпись поля, которое заполнит слияние. */
 function useFieldLabel() {
-  const { t, i18n } = useTranslation('deal-card')
+  const { t } = useTranslation('deal-card')
+  const format = useFormat()
   return (field: string, value: unknown): string => {
     if (field === 'amount') {
       const { amount, currency } = (value ?? {}) as { amount?: number; currency?: string }
-      const sum = new Intl.NumberFormat(i18n.language, { maximumFractionDigits: 2 }).format(
-        Number(amount ?? 0),
-      )
-      return `${t('fields.amount')}: ${sum} ${currency ?? ''}`.trim()
+      const sum = Number(amount ?? 0)
+      // Без валюты (старая запись) — одно число: Intl не пишет деньги без кода валюты.
+      const shown = currency
+        ? format.formatMoney(sum, currency)
+        : format.formatNumber(sum, { maximumFractionDigits: 2 })
+      return `${t('fields.amount')}: ${shown}`
     }
     if (field === 'expectedCloseDate' && typeof value === 'string') {
-      const date = new Intl.DateTimeFormat(i18n.language, { dateStyle: 'short', timeZone: 'UTC' })
-      return `${t('fields.expectedCloseDate')}: ${date.format(new Date(`${value}T00:00:00Z`))}`
+      return `${t('fields.expectedCloseDate')}: ${format.formatDate(value)}`
     }
     if (field === 'organizationId') return t('fields.organizationId')
     const code = field.startsWith('custom.') ? field.slice('custom.'.length) : field

@@ -15,13 +15,13 @@ import {
 import { Link } from '@tanstack/react-router'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { formatMoney } from '../../../components/deal-card/deal-card.tsx'
 import { RecordLookupProvider } from '../../../components/filter-menu/record-picker.tsx'
 import {
   projectQueryKey,
   useCurrentProject,
   useProjectCode,
 } from '../../../components/project-switcher/current-project.tsx'
+import { useFormat } from '../../../format/format-provider.tsx'
 import { Button } from '../../../ui/button.tsx'
 import { allowedBulkActions, BulkDialog } from './bulk-dialog.tsx'
 import { dealFilterOptions, nextTaskFilter, useConditionDirectories } from './filter-options.ts'
@@ -257,7 +257,8 @@ function DealsListBody({
   search: DealsListSearch
   onSearchChange: OnSearchChange
 }) {
-  const { t, i18n } = useTranslation('lists')
+  const { t } = useTranslation('lists')
+  const format = useFormat()
   const { t: tDeals } = useTranslation('deals')
   const code = useProjectCode()
   // Вид, с которым открылся ListView (его состояние живёт в нём), и показанный выбор — для ссылки
@@ -366,8 +367,7 @@ function DealsListBody({
   for (const group of lostReasons.data ?? []) {
     for (const reason of group.reasons) reasonName.set(reason.id, reason.name)
   }
-  const date = new Intl.DateTimeFormat(i18n.language, { dateStyle: 'short' })
-  const at = (value: string | null) => (value ? date.format(new Date(value)) : '')
+  const at = (value: string | null) => (value ? format.formatDate(value) : '')
 
   const columns: Record<string, ListColumnDef<DealRow>> = {
     title: {
@@ -384,7 +384,7 @@ function DealsListBody({
     amount: {
       key: 'amount',
       numeric: true,
-      cell: (row) => formatMoney(row.amount, row.currency, i18n.language),
+      cell: (row) => format.formatMoney(row.amount, row.currency),
     },
     currency: { key: 'currency', cell: (row) => row.currency },
     owner: { key: 'owner', cell: (row) => row.ownerName ?? t('queue') },

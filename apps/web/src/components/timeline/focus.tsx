@@ -2,6 +2,7 @@ import { can, type RolePermissions } from '@alpi/shared'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useFormat } from '../../format/format-provider.tsx'
 import { TaskTypeIcon } from '../../routes/settings/task-types-page.tsx'
 import { Button } from '../../ui/button.tsx'
 import { cx } from '../../ui/cx.ts'
@@ -172,7 +173,8 @@ function FocusItem({
   onOpen: () => void
   onDeleted: () => void
 }) {
-  const { t, i18n } = useTranslation('timeline')
+  const { t } = useTranslation('timeline')
+  const format = useFormat()
   const taskErrorText = useTaskErrorText()
   const complete = useCompleteTask(projectId)
   const remove = useMutation({
@@ -180,10 +182,7 @@ function FocusItem({
     onSuccess: onDeleted,
   })
   const due = taskDue(task)
-  const date = new Intl.DateTimeFormat(i18n.language, {
-    dateStyle: 'medium',
-    timeZone: 'UTC',
-  }).format(new Date(`${task.startDate}T00:00:00Z`))
+  const date = format.formatDate(task.startDate)
   const error = complete.isError
     ? taskErrorText(complete.error)
     : remove.isError
@@ -216,7 +215,7 @@ function FocusItem({
         )}
         <p className="focus__meta">
           <span className={cx('focus__when', `focus__when--${due}`)} data-due={due}>
-            {date} {task.startTime ?? t('focus.allDay')}
+            {date} {task.startTime === null ? t('focus.allDay') : format.formatTime(task.startTime)}
           </span>
           {owner && <span>{owner.name}</span>}
         </p>

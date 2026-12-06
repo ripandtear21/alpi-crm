@@ -6,6 +6,7 @@ import {
   projectQueryKey,
   useProjectCode,
 } from '../../../../components/project-switcher/current-project.tsx'
+import { useFormat } from '../../../../format/format-provider.tsx'
 import { Button } from '../../../../ui/button.tsx'
 import { Skeleton } from '../../../../ui/feedback.tsx'
 import {
@@ -65,9 +66,8 @@ function ExtraRows({ extra }: { extra: Record<string, unknown> }) {
 }
 
 function useDateTime() {
-  const { i18n } = useTranslation()
-  const format = new Intl.DateTimeFormat(i18n.language, { dateStyle: 'short', timeStyle: 'short' })
-  return (iso: string) => format.format(new Date(iso))
+  const format = useFormat()
+  return (iso: string) => format.formatDateTime(iso)
 }
 
 function Watch({ view }: { view: RegistrationWatch | null }) {

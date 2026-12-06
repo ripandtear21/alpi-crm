@@ -18,6 +18,7 @@ import {
   useCurrentProject,
   useProjectCode,
 } from '../../components/project-switcher/current-project.tsx'
+import { useFormat } from '../../format/format-provider.tsx'
 import { relatedFilterOptions, useConditionDirectories } from '../deals/list/filter-options.ts'
 import { type ListColumnDef, ListView } from '../deals/list/list-view.tsx'
 import type { ListsApi, OrganizationRow } from '../deals/list/lists-api.ts'
@@ -66,7 +67,8 @@ function OrganizationsListBody({
   projectId: string
   userId: string
 }) {
-  const { t, i18n } = useTranslation('lists')
+  const { t } = useTranslation('lists')
+  const format = useFormat()
   const code = useProjectCode()
   const owners = useQuery({
     queryKey: projectQueryKey(projectId, 'lists', 'owners'),
@@ -97,7 +99,6 @@ function OrganizationsListBody({
   const queryClient = useQueryClient()
   const [creating, setCreating] = useState(false)
   const [created, setCreated] = useState<OrganizationRecord | null>(null)
-  const date = new Intl.DateTimeFormat(i18n.language, { dateStyle: 'short' })
 
   const columns: Record<string, ListColumnDef<OrganizationRow>> = {
     name: {
@@ -110,8 +111,8 @@ function OrganizationsListBody({
     },
     address: { key: 'address', cell: (row) => row.address ?? '' },
     website: { key: 'website', cell: (row) => row.website ?? '' },
-    createdAt: { key: 'createdAt', cell: (row) => date.format(new Date(row.createdAt)) },
-    updatedAt: { key: 'updatedAt', cell: (row) => date.format(new Date(row.updatedAt)) },
+    createdAt: { key: 'createdAt', cell: (row) => format.formatDate(row.createdAt) },
+    updatedAt: { key: 'updatedAt', cell: (row) => format.formatDate(row.updatedAt) },
   }
 
   return (

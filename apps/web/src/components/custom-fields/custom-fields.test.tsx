@@ -193,15 +193,14 @@ describe('редакторы 15 типов: значение сохраняет�
         change(within(form).getByLabelText(`${name}: Валюта`), 'UAH')
       },
       saved: { amount: 1200.5, currency: 'UAH' },
-      shown: new Intl.NumberFormat('uk', { style: 'currency', currency: 'UAH' }).format(1200.5),
+      // Модуль формата (dmy): разделитель тысяч и перед знаком валюты — неразрывный пробел.
+      shown: '1\u00a0200,50\u00a0₴',
     },
     {
       type: 'date',
       fill: (form, name) => change(within(form).getByLabelText(name), '2026-11-25'),
       saved: '2026-11-25',
-      shown: new Intl.DateTimeFormat('uk', { dateStyle: 'medium', timeZone: 'UTC' }).format(
-        new Date('2026-11-25T00:00:00Z'),
-      ),
+      shown: '25.11.2026',
     },
     {
       type: 'time',
@@ -216,10 +215,7 @@ describe('редакторы 15 типов: значение сохраняет�
         change(within(form).getByLabelText(`${name}: по`), '2026-11-05')
       },
       saved: { from: '2026-11-01', to: '2026-11-05' },
-      shown: (() => {
-        const day = new Intl.DateTimeFormat('uk', { dateStyle: 'medium', timeZone: 'UTC' })
-        return `${day.format(new Date('2026-11-01T00:00:00Z'))} – ${day.format(new Date('2026-11-05T00:00:00Z'))}`
-      })(),
+      shown: '01.11.2026 – 05.11.2026',
     },
     {
       type: 'single_option',

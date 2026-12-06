@@ -4,9 +4,9 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { contactName } from '../../../components/contact-form/contact-form.tsx'
 import type { ContactRecord, ContactsApi } from '../../../components/contact-form/contacts-api.ts'
-import { formatMoney } from '../../../components/deal-card/deal-card.tsx'
 import { useMergeErrorText } from '../../../components/merge/undo-merge.tsx'
 import { projectQueryKey } from '../../../components/project-switcher/current-project.tsx'
+import { useFormat } from '../../../format/format-provider.tsx'
 import { Button } from '../../../ui/button.tsx'
 import { Combobox } from '../../../ui/combobox.tsx'
 import { Dialog } from '../../../ui/dialog.tsx'
@@ -261,7 +261,8 @@ export function DealPairs({
   pairs: DealPairPreview[]
   onSwap: (pair: DealPairPreview) => void
 }) {
-  const { t, i18n } = useTranslation('contact-card')
+  const { t } = useTranslation('contact-card')
+  const format = useFormat()
   if (pairs.length === 0) return null
   const deal = (item: MergePairDeal | null, kept: boolean) =>
     item && (
@@ -270,7 +271,7 @@ export function DealPairs({
         <dd>
           {item.title}
           <span className="merge-pair__amount">
-            {formatMoney(item.amount, item.currency, i18n.language)}
+            {format.formatMoney(item.amount, item.currency)}
           </span>
         </dd>
       </div>

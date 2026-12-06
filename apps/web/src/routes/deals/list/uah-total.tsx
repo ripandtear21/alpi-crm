@@ -1,9 +1,9 @@
 import { useTranslation } from 'react-i18next'
-import { formatMoney } from '../../../components/deal-card/deal-card.tsx'
+import { useFormat } from '../../../format/format-provider.tsx'
 import type { DealCurrency } from '../deals-api.ts'
 
 // Итог сделок в гривнах по курсу НБУ (тикет crm-rates/02) — шапка колонки канбана и строка
-// итогов списка сделок: «≈ N ₴», подсказка — суммы по валютам и «курс НБУ на ДД.ММ.РРРР».
+// итогов списка сделок: «≈ N ₴», подсказка — суммы по валютам и «курс НБУ на <дата>» (дата — по личным настройкам).
 // Курса нет — суммы по валютам, как раньше, и пометка «курс НБУ недоступний».
 
 export interface UahTotalProps {
@@ -15,16 +15,11 @@ export interface UahTotalProps {
   rateDate: string | null
 }
 
-/** ГГГГ-ММ-ДД → ДД.ММ.РРРР: календарная дата строкой, без часового пояса. */
-function formatRateDate(date: string): string {
-  const [year, month, day] = date.split('-')
-  return `${day}.${month}.${year}`
-}
-
 export function UahTotal({ sums, totalUah, rateDate }: UahTotalProps) {
-  const { t, i18n } = useTranslation('deals')
+  const { t } = useTranslation('deals')
+  const format = useFormat()
   const bySum = Object.entries(sums).map(
-    ([currency, amount]) => [currency, formatMoney(amount ?? 0, currency, i18n.language)] as const,
+    ([currency, amount]) => [currency, format.formatMoney(amount ?? 0, currency)] as const,
   )
   if (totalUah === undefined || rateDate === null) {
     return (
@@ -38,12 +33,13 @@ export function UahTotal({ sums, totalUah, rateDate }: UahTotalProps) {
   }
   const hint = [
     ...bySum.map(([, text]) => text),
-    t('totals.rate', { date: formatRateDate(rateDate) }),
+    // Дата курса — календарный день ГГГГ-ММ-ДД: модуль пишет его без сдвига пояса.
+    t('totals.rate', { date: format.formatDate(rateDate) }),
   ].join(' · ')
   // Подсказка — title для мыши и тот же текст скрыто для скринридера (title он читает не всегда).
   return (
     <span className="uah-total" title={hint}>
-      {t('totals.uah', { amount: formatMoney(totalUah, 'UAH', i18n.language) })}
+      {t('totals.uah', { amount: format.formatMoney(totalUah, 'UAH') })}
       <span className="visually-hidden"> ({hint})</span>
     </span>
   )

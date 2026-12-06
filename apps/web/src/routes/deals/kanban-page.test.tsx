@@ -11,6 +11,8 @@ import {
 } from '../../components/project-switcher/fake-projects-api.ts'
 import { fakeTasksApi } from '../../components/task-form/fake-tasks-api.ts'
 import { TasksApiProvider } from '../../components/task-form/tasks-api-context.tsx'
+import { fakePreferencesApi } from '../../format/fake-preferences-api.ts'
+import type { PreferencesApi } from '../../format/preferences-api.ts'
 import { createI18n, type Language } from '../../i18n/index.ts'
 import { createAppRouter } from '../../router.tsx'
 import { setViewportWidth } from '../../test/viewport.ts'
@@ -37,12 +39,15 @@ async function renderKanban({
   api = fakeDealsApi(deals),
   path = '/p/alpi/deals',
   onRouter,
+  preferences,
 }: {
   deals?: BoardDeal[]
   language?: Language
   api?: FakeDealsApi
   path?: string
   onRouter?: (router: ReturnType<typeof createAppRouter>) => void
+  /** Личные настройки формата (тикет crm-pipedrive-look/05); по умолчанию — dmy и 24h. */
+  preferences?: PreferencesApi
 } = {}) {
   const queryClient = new QueryClient()
   const router = createAppRouter({
@@ -50,6 +55,7 @@ async function renderKanban({
     auth: fakeAuthApi(),
     projects: fakeProjectsApi(),
     deals: api,
+    ...(preferences ? { preferences } : {}),
     queryClient,
   })
   render(
@@ -1137,5 +1143,38 @@ describe('форма «+ Угода»', () => {
     expect(screen.getByRole('heading', { level: 1, name: 'Сделки' })).toBeTruthy()
     expect(await screen.findByRole('region', { name: 'Этап Новий лід' })).toBeTruthy()
     expect(screen.getByRole('button', { name: '+ Сделка' })).toBeTruthy()
+  })
+})
+
+describe('канбан: формат дат и денег по личным настройкам (тикет crm-pipedrive-look/05)', () => {
+  // Карточка: сумма, поля «дата» и «время» на карточке воронки.
+  function board() {
+    const api = fakeDealsApi([
+      fakeDeal({ title: 'Формат', amount: 10455, custom: { due: '2026-12-04', call: '15:13' } }),
+    ])
+    const due = fieldDef({ groupId: 'g', code: 'due', type: 'date', nameUk: 'Дедлайн' })
+    const call = fieldDef({ groupId: 'g', code: 'call', type: 'time', nameUk: 'Дзвінок' })
+    api.customFields = [due, call]
+    api.cardFieldIds = { [PIPELINE_ID]: [due.id, call.id] }
+    return api
+  }
+  const cardText = async () =>
+    ((await cardIn('Новий лід', 'Формат')).parentElement as HTMLElement).textContent ?? ''
+
+  it('dmy и 24h (по умолчанию): 10 455 €, 04.12.2026, 15:13', async () => {
+    await renderKanban({ api: board() })
+    await waitFor(async () => expect(await cardText()).toContain('04.12.2026'))
+    const text = await cardText()
+    expect(text).toContain('10\u00a0455\u00a0€')
+    expect(text).toContain('15:13')
+  })
+
+  it('us и 12h: €10,455, Dec 4, 2026, 3:13 PM', async () => {
+    const preferences = fakePreferencesApi({ language: 'uk', dateFormat: 'us', timeFormat: '12h' })
+    await renderKanban({ api: board(), preferences })
+    await waitFor(async () => expect(await cardText()).toContain('Dec 4, 2026'))
+    const text = await cardText()
+    expect(text).toContain('€10,455')
+    expect(text).toContain('3:13\u00a0PM')
   })
 })
