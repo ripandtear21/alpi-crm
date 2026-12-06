@@ -489,7 +489,7 @@ describe('карточка сделки: лента', () => {
 describe('карточка сделки: права', () => {
   it('менеджер без «передачи сделок» и без права удалять не видит этих кнопок', async () => {
     await renderCard({ api: fakeDealCardApi({ role: 'manager' }) })
-    expect(screen.queryByRole('combobox', { name: 'Змінити відповідального' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /змінити відповідального/ })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Інші дії з угодою' }))
     const menu = await screen.findByRole('menu')
     expect(
@@ -513,8 +513,8 @@ describe('карточка сделки: права', () => {
   it('администратор меняет ответственного, удаляет сделку и чужие заметки', async () => {
     const api = fakeDealCardApi({ role: 'admin' })
     const { router } = await renderCard({ api })
-    const owner = screen.getByRole('combobox', { name: 'Змінити відповідального' })
-    fireEvent.change(owner, { target: { value: '' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Власник — змінити відповідального' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Загальна черга' }))
     await waitFor(() => expect(api.deals[0]?.ownerId).toBeNull())
     expect(screen.getByText('Загальна черга', { selector: '.deal-card__owner-name' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Взяти в роботу' })).toBeTruthy()
@@ -2099,6 +2099,193 @@ describe('карточка сделки: дни на этапах', () => {
       expect(ink3).toMatch(/^#[0-9a-f]{6}$/i)
       expect(getComputedStyle(future).color).toBe(ink3)
       expect(getComputedStyle(current).color).not.toBe(ink3)
+    } finally {
+      style.remove()
+    }
+  })
+})
+
+// Шапка в одну строку и полоса этапов на всю ширину (тикет crm-pipedrive-look/53): владелец — меню
+// у имени вместо отдельного выбора, длинное название обрезается, полное — в `title`.
+describe('карточка сделки: шапка в одну строку и полоса этапов', () => {
+  const headRow = () => {
+    const row = screen.getByRole('heading', { level: 1 }).closest('.deal-card__row1')
+    if (!(row instanceof HTMLElement)) throw new Error('нет первой строки шапки')
+    return row
+  }
+  const head = () => {
+    const header = screen.getByRole('heading', { level: 1 }).closest('header')
+    if (!header) throw new Error('нет шапки')
+    return header
+  }
+  const OLENA = {
+    userId: OTHER_USER_ID,
+    email: 'olena@example.test',
+    name: 'Олена Коваль',
+    roleId: 'manager',
+    teamId: null,
+    acceptsNewDeals: true,
+    disabled: false,
+  }
+
+  it('одна строка: название, владелец, «Виграно», «Програно», «⋯»; отдельного выбора владельца нет', async () => {
+    await renderCard({ api: fakeDealCardApi({ role: 'admin' }) })
+    const row = headRow()
+    expect(within(row).getByRole('heading', { level: 1 }).textContent).toBe(TITLE)
+    for (const name of [
+      'Власник — змінити відповідального',
+      'Виграно',
+      'Програно',
+      'Інші дії з угодою',
+    ]) {
+      expect(within(row).getByRole('button', { name })).toBeTruthy()
+    }
+    // Меню у имени: имя и подпись «Власник» — внутри кнопки, рядом выбора нет.
+    const owner = within(row).getByRole('button', { name: 'Власник — змінити відповідального' })
+    expect(owner.getAttribute('aria-haspopup')).toBe('menu')
+    expect(owner.querySelector('.deal-card__owner-name')?.textContent).toBe('Власник')
+    expect(screen.queryByRole('combobox', { name: /відповідальн/i })).toBeNull()
+    expect(head().querySelector('select')).toBeNull()
+  })
+
+  it('смена владельца из меню у имени: другой участник, общая очередь; нынешний не выбирается', async () => {
+    const api = fakeDealCardApi({ role: 'admin' })
+    api.memberList = [OLENA]
+    await renderCard({ api })
+    fireEvent.click(screen.getByRole('button', { name: 'Власник — змінити відповідального' }))
+    const menu = await screen.findByRole('menu', { name: 'Власник — змінити відповідального' })
+    const items = within(menu).getAllByRole('menuitem')
+    // Сначала вошедший пользователь, затем участники, в конце — общая очередь.
+    expect(items.map((item) => item.textContent)).toEqual([
+      'Власник',
+      'Олена Коваль',
+      'Загальна черга',
+    ])
+    expect(items.map((item) => item.getAttribute('aria-disabled'))).toEqual(['true', null, null])
+
+    fireEvent.click(within(menu).getByRole('menuitem', { name: 'Олена Коваль' }))
+    await waitFor(() => expect(api.deals[0]?.ownerId).toBe(OTHER_USER_ID))
+    const next = await screen.findByRole('button', {
+      name: 'Олена Коваль — змінити відповідального',
+    })
+    expect(next.querySelector('.deal-card__avatar')?.textContent).toBe('ОК')
+
+    fireEvent.click(next)
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Загальна черга' }))
+    await waitFor(() => expect(api.deals[0]?.ownerId).toBeNull())
+    expect(
+      await screen.findByRole('button', { name: 'Загальна черга — змінити відповідального' }),
+    ).toBeTruthy()
+  })
+
+  it('без права передачи — имя и подпись без меню', async () => {
+    await renderCard({ api: fakeDealCardApi({ role: 'manager' }) })
+    const row = headRow()
+    expect(row.querySelector('.deal-card__owner-name')?.textContent).toBe('Власник')
+    expect(row.querySelector('.deal-card__owner [aria-haspopup="menu"]')).toBeNull()
+  })
+
+  it('длинное название — полное в title', async () => {
+    const api = fakeDealCardApi()
+    const long = `${'Дуже довга назва угоди '.repeat(8)}— курс`
+    const deal = api.deals[0]
+    if (!deal) throw new Error('нет сделки')
+    deal.title = long
+    await renderCard({ api })
+    const heading = screen.getByRole('heading', { level: 1 })
+    expect(heading.textContent).toBe(long)
+    expect(heading.getAttribute('title')).toBe(long)
+  })
+
+  it('каждому этапу полосы — полное название в title', async () => {
+    await renderCard()
+    const path = screen.getByRole('list', { name: 'Етапи воронки' })
+    await waitFor(() =>
+      expect(within(path).getByRole('button', { current: 'step' }).textContent).toBe(
+        '3 дн. · Контакт',
+      ),
+    )
+    expect(
+      within(path)
+        .getAllByRole('button')
+        .map((button) => button.getAttribute('title')),
+    ).toEqual(['Новий лід', 'Контакт', 'Рішення'])
+  })
+
+  it('axe шапки без нарушений, и с открытым меню владельца', async () => {
+    await renderCard({ api: fakeDealCardApi({ role: 'admin' }) })
+    expect(await axeViolations(head())).toEqual([])
+    fireEvent.click(screen.getByRole('button', { name: 'Власник — змінити відповідального' }))
+    await screen.findByRole('menu')
+    expect(await axeViolations(head())).toEqual([])
+  })
+
+  it('ru: меню владельца — «… — передать право собственности»; axe без нарушений', async () => {
+    await renderCard({ api: fakeDealCardApi({ role: 'admin' }), language: 'ru' })
+    expect(
+      within(head()).getByRole('button', { name: 'Власник — передать право собственности' }),
+    ).toBeTruthy()
+    expect(await axeViolations(head())).toEqual([])
+  })
+
+  // Стили — из файлов, как в проверках выше: happy-dom считает каскад, но не раскладку, поэтому
+  // проверяются правила, от которых раскладка зависит.
+  it('стили: строка без переноса, название с многоточием 26 px, аватар 32×32, этапы 30 px на всю ширину', async () => {
+    const style = document.createElement('style')
+    style.textContent = [
+      '../../../styles/tokens.css',
+      '../../../styles/base.css',
+      '../../../ui/ui.css',
+      './deal-card.css',
+      '../../../layout/app-layout.css',
+    ]
+      .map((path) => readFileSync(fileURLToPath(new URL(path, import.meta.url)), 'utf8'))
+      .join('\n')
+    document.head.append(style)
+    try {
+      await renderCard({ api: fakeDealCardApi({ role: 'admin' }) })
+      const css = (node: Element | null | undefined) => {
+        if (!node) throw new Error('нет элемента')
+        return getComputedStyle(node)
+      }
+      const row = headRow()
+      expect([css(row).flexWrap, css(row).alignItems]).toEqual(['nowrap', 'center'])
+
+      const heading = screen.getByRole('heading', { level: 1 })
+      // Правило каркаса `.app-layout__main h1` до заголовка дотягивается — проверка не пустая.
+      expect(heading.closest('.app-layout__main')).not.toBeNull()
+      const title = css(heading)
+      expect([title.fontSize, title.whiteSpace, title.textOverflow, title.overflow]).toEqual([
+        '26px',
+        'nowrap',
+        'ellipsis',
+        'hidden',
+      ])
+      expect(css(row.querySelector('.deal-card__title-wrap')).minWidth).toMatch(/^0(px)?$/)
+      expect(css(row.querySelector('.deal-card__head-actions')).flexWrap).toBe('nowrap')
+
+      const avatar = css(row.querySelector('.deal-card__avatar'))
+      expect([avatar.width, avatar.height, avatar.borderRadius, avatar.flexShrink]).toEqual([
+        '32px',
+        '32px',
+        '50%',
+        '0',
+      ])
+      expect(css(row.querySelector('.deal-card__owner-name')).whiteSpace).toBe('nowrap')
+
+      const path = screen.getByRole('list', { name: 'Етапи воронки' })
+      for (const item of path.querySelectorAll('.deal-card__path-item')) {
+        expect([css(item).flexGrow, css(item).flexShrink]).toEqual(['1', '1'])
+      }
+      expect(css(within(path).getAllByRole('button')[0]).height).toBe('30px')
+
+      const crumbs = screen.getByRole('button', { name: 'Воронка ALPI → Контакт' })
+      const accent = getComputedStyle(document.documentElement)
+        .getPropertyValue('--accent-text')
+        .trim()
+      expect(accent).toMatch(/^#[0-9a-f]{6}$/i)
+      expect(css(crumbs).color).toBe(accent)
+      expect(css(crumbs.parentElement).fontSize).toBe('13px')
     } finally {
       style.remove()
     }

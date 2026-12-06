@@ -1,5 +1,5 @@
 /* Карточка сделки (тикет crm-deals/13): раскладка Pipedrive, стиль Actum. Шапка на всю ширину
-   (≈148 px, три строки); слева колонка ≈480 px со своей прокруткой, справа лента до 1200 px с
+   (три строки); слева колонка ≈480 px со своей прокруткой, справа лента до 1200 px с
    отступом 24. На узком экране — одна колонка, блоки друг под другом. */
 
 .deal-card {
@@ -17,9 +17,14 @@
   background: var(--surface);
 }
 
+/*
+ * Строка 1 — одна строка, как в Pipedrive (тикет crm-pipedrive-look/53): название занимает
+ * свободное место и обрезается многоточием, справа — владелец, «Виграно», «Програно», «⋯»; всё по
+ * центру строки. Переносится только на узком экране (ниже).
+ */
 .deal-card__row1 {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--s-3);
@@ -29,17 +34,31 @@
 .deal-card__title-form {
   display: flex;
   align-items: center;
-  gap: var(--s-2);
+  gap: var(--s-1);
   min-width: 0;
-  flex: 1 1 320px;
+  flex: 1;
 }
 
-.deal-card__title {
-  font-size: 25px;
-  line-height: 38px;
-  font-weight: 600;
+/* Класс с родителем: правило `.app-layout__main h1` каркаса (52 px, перенос) сильнее одного класса. */
+.deal-card__head .deal-card__title {
+  flex: 0 1 auto;
+  min-width: 0;
   margin: 0;
-  overflow-wrap: anywhere;
+  font-family: inherit;
+  font-size: 26px;
+  line-height: 32px;
+  font-weight: 600;
+  letter-spacing: normal;
+  overflow: hidden;
+  overflow-wrap: normal;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Карандаш 16 px вплотную к названию. */
+.deal-card__title-wrap .ui-button {
+  flex: none;
+  font-size: 16px;
 }
 
 .deal-card__title-form .ui-input {
@@ -49,7 +68,8 @@
 
 .deal-card__head-actions {
   display: flex;
-  flex-wrap: wrap;
+  flex: none;
+  flex-wrap: nowrap;
   align-items: center;
   gap: var(--s-2);
 }
@@ -71,9 +91,18 @@
   margin-right: var(--s-2);
 }
 
+/* Кнопка меню владельца: аватар, имя с подписью и «▾», текст слева. */
+.deal-card__owner .ui-menu > .ui-button {
+  gap: var(--s-2);
+  justify-content: flex-start;
+  text-align: left;
+}
+
+/* Аватар не сжимается в овал, когда строке тесно. */
 .deal-card__avatar {
   display: grid;
   place-items: center;
+  flex: none;
   width: 32px;
   height: 32px;
   border-radius: 50%;
@@ -91,22 +120,30 @@
 
 .deal-card__owner-name {
   font-size: 14px;
+  white-space: nowrap;
 }
 
 .deal-card__owner-label,
+.deal-card__owner-caret,
 .deal-card__row3 {
   color: var(--ink-3);
   font-size: 12px;
   line-height: 18px;
+  white-space: nowrap;
 }
 
+/* Строка 3: «Воронка → Етап» 13 px, ссылкой (§3.2 docs/research/pipedrive-screens.md). */
 .deal-card__row3 {
   margin: 0;
+  font-size: var(--fs-meta);
+  white-space: normal;
 }
 
 /*
- * Полоса этапов 24 px: равные шевроны с остриём 6 px, пройденные и текущий — зелёные; будущие —
- * серый текст без фона, как в Pipedrive (тикет crm-pipedrive-look/34).
+ * Полоса этапов 30 px на всю ширину: равные шевроны (flex: 1 1 0) с остриём 6 px, пройденные и
+ * текущий — зелёные; будущие — серый текст без фона, как в Pipedrive (тикет crm-pipedrive-look/34;
+ * решение владельца 2026-12-06 в тикете crm-pipedrive-look/53 — серых шевронов нет). Полное
+ * название этапа — в `title`.
  */
 .deal-card__path {
   display: flex;
@@ -124,7 +161,7 @@
 .deal-card__stage {
   display: block;
   width: 100%;
-  height: 24px;
+  height: 30px;
   border: 0;
   padding: 0 var(--s-3);
   background: transparent;
@@ -167,8 +204,15 @@
   padding: 0;
   color: inherit;
   font: inherit;
+}
+
+button.deal-card__pipeline {
+  color: var(--accent-text);
   cursor: pointer;
-  text-decoration: underline dotted;
+}
+
+button.deal-card__pipeline:hover {
+  text-decoration: underline;
 }
 
 .deal-card__body {
@@ -437,6 +481,18 @@
 @media (max-width: 900px) {
   .deal-card__head {
     padding: var(--s-3) var(--s-4);
+  }
+
+  /* На телефоне название — своей строкой (по-прежнему одной, с многоточием), кнопки — под ним. */
+  .deal-card__row1,
+  .deal-card__head-actions {
+    flex-wrap: wrap;
+  }
+
+  .deal-card__title-wrap,
+  .deal-card__title-form,
+  .deal-card__head-actions {
+    flex: 1 1 100%;
   }
 
   .deal-card__body {
