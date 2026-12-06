@@ -395,15 +395,57 @@ describe('экран «Задачі»: колонки и сортировка', 
     )
     expect(within(table).getByRole('columnheader', { name: 'Важливість' })).toBeTruthy()
 
-    // «Перезагрузка»: экран заново, хранилище браузера — то же.
+    // Выбор — на сервере (тикет crm-pipedrive-look/14), браузер его не хранит.
+    await waitFor(() => expect(screenApi.savedColumns).toContain('priority'))
+    expect(screenApi.savedColumns).not.toContain('type')
+    expect(window.localStorage.getItem(`alpi.tasks.columns.${ids.me}`)).toBeNull()
+
+    // «Перезагрузка» в новом браузерном контексте: экран заново, хранилище браузера пусто,
+    // сервер — тот же.
     first.unmount()
+    window.localStorage.clear()
     renderPage()
     const again = await screen.findByRole('table', { name: 'Задачі' })
+    await waitFor(() =>
+      expect(within(again).getByRole('columnheader', { name: 'Важливість' })).toBeTruthy(),
+    )
     expect(within(again).queryByRole('columnheader', { name: 'Тип' })).toBeNull()
-    expect(within(again).getByRole('columnheader', { name: 'Важливість' })).toBeTruthy()
     expect(within(again).getByRole('columnheader', { name: /Тема/ })).toBeTruthy()
     // 13 колонок по умолчанию (тикет crm-pipedrive-look/36): под нагрузкой — дольше 5 с.
   }, 15_000)
+
+  it('колонки с сервера — в сохранённом порядке, а не в порядке TASK_COLUMNS (тикет crm-pipedrive-look/14)', async () => {
+    screenApi.savedColumns = ['owner', 'subject', 'done']
+    renderPage()
+    const table = await screen.findByRole('table', { name: 'Задачі' })
+    await waitFor(() =>
+      expect(
+        within(table)
+          .getAllByRole('columnheader')
+          .filter((th) => !th.classList.contains('list-table__check'))
+          .map((th) => (th.textContent ?? '').replace(/[↑↓↕]/g, '').trim()),
+      ).toEqual(['Відповідальний', 'Тема', 'Виконано']),
+    )
+    expect(screenApi.calls.saveColumns).toEqual([])
+  })
+
+  it('старый выбор из браузера переносится на сервер один раз и удаляется из браузера (тикет crm-pipedrive-look/14)', async () => {
+    window.localStorage.setItem(`alpi.tasks.columns.${ids.me}`, JSON.stringify(['subject', 'done']))
+    const first = renderPage()
+    await waitFor(() => expect(screenApi.calls.saveColumns).toEqual([['subject', 'done']]))
+    expect(window.localStorage.getItem(`alpi.tasks.columns.${ids.me}`)).toBeNull()
+    const table = await screen.findByRole('table', { name: 'Задачі' })
+    expect(within(table).queryByRole('columnheader', { name: 'Тип' })).toBeNull()
+
+    first.unmount()
+    renderPage()
+    const again = await screen.findByRole('table', { name: 'Задачі' })
+    await waitFor(() =>
+      expect(within(again).getByRole('columnheader', { name: /Тема/ })).toBeTruthy(),
+    )
+    expect(within(again).queryByRole('columnheader', { name: 'Тип' })).toBeNull()
+    expect(screenApi.calls.saveColumns).toHaveLength(1)
+  })
 
   it('сортировка по теме: по возрастанию, повторный клик — по убыванию', async () => {
     renderPage()
@@ -829,9 +871,9 @@ describe('экран «Задачі»: столбцы фильтра и «Поп
     await waitFor(async () =>
       expect(await headers()).toEqual(['Відповідальний', 'Тема', 'Важливість']),
     )
-    expect(
-      JSON.parse(window.localStorage.getItem(`alpi.tasks.columns.${ids.me}`) ?? 'null'),
-    ).toEqual(['owner', 'subject', 'priority'])
+    // Запоминаются на сервере (тикет crm-pipedrive-look/14), браузер их не хранит.
+    await waitFor(() => expect(screenApi.savedColumns).toEqual(['owner', 'subject', 'priority']))
+    expect(window.localStorage.getItem(`alpi.tasks.columns.${ids.me}`)).toBeNull()
 
     await userEvent.click(screen.getByRole('button', { name: 'Колонки' }))
     const dialog = await screen.findByRole('dialog', { name: 'Колонки' })

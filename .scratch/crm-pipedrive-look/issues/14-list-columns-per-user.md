@@ -1,7 +1,8 @@
 # Колонки списков сделок, контактов, организаций и задач — за пользователем на сервере
 
 Type: task
-Status: open
+Status: claimed 2026-12-06T23:09Z
+Branch: crm-pipedrive-look/14
 Blocked by: 13
 Source: .scratch/crm-pipedrive-look/spec.md («Модель данных» — настройки вида, «Списки»); docs/research/pipedrive-parity.md (строки 5.7, 18.7, замечание критика 8); после `crm-filters/23` (столбцы фильтра) и `crm-filters/24`
 

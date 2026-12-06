@@ -38,7 +38,17 @@ import {
 
 export interface FakeTasksScreenApi extends TasksScreenApi {
   denied: Set<string>
-  calls: { list: TasksScreenQuery[]; bulk: BulkTaskRequest[] }
+  calls: {
+    list: TasksScreenQuery[]
+    bulk: BulkTaskRequest[]
+    /** Записи колонок экрана по порядку (тикет crm-pipedrive-look/14). */
+    saveColumns: (string[] | null)[]
+  }
+  /**
+   * Колонки экрана «на сервере» (настройка вида одного пользователя): тот же объект между двумя
+   * рендерами — другой браузер того же пользователя; null — по умолчанию.
+   */
+  savedColumns: string[] | null
   menu: FakeFilterMenuApi
   permissions: RolePermissions
 }
@@ -155,7 +165,8 @@ export function fakeTasksScreenApi(
   const menu = options.menu ?? fakeFilterMenuApi()
   const api: FakeTasksScreenApi = {
     denied: new Set(),
-    calls: { list: [], bulk: [] },
+    calls: { list: [], bulk: [], saveColumns: [] },
+    savedColumns: null,
     menu,
     permissions: fullPermissions(),
     async list(_projectId, query) {
@@ -219,6 +230,14 @@ export function fakeTasksScreenApi(
     },
     async access() {
       return { userId: context.me, teamId: null, permissions: structuredClone(api.permissions) }
+    },
+    async columns() {
+      return api.savedColumns === null ? null : [...api.savedColumns]
+    },
+    async saveColumns(_projectId, columns) {
+      api.calls.saveColumns.push(columns === null ? null : [...columns])
+      api.savedColumns = columns === null ? null : [...columns]
+      return columns === null ? null : [...columns]
     },
   }
   return api

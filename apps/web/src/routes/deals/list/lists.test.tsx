@@ -20,6 +20,7 @@ import {
   fakeDealRow,
   fakeListsApi,
   fakeOrganizationRow,
+  LIST_ME,
   LIST_PIPELINE,
   LIST_STAGE_CALL,
 } from './fake-lists-api.ts'
@@ -764,18 +765,93 @@ describe('список сделок', () => {
     })
   })
 
-  it('выбор колонок запоминается для пользователя', async () => {
-    await renderAt('/deals/list', fakeListsApi({ deals: [fakeDealRow()] }))
-    fireEvent.click(await screen.findByRole('button', { name: 'Колонки' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Колонки списку' })
-    fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Воронка' }))
-    fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Контакт' }))
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Готово' }))
-    expect(await screen.findByRole('columnheader', { name: 'Воронка' })).toBeTruthy()
-    expect(screen.queryByRole('columnheader', { name: 'Контакт' })).toBeNull()
-    const stored = Object.keys(window.localStorage).find((k) => k.startsWith('alpi.list.columns.'))
-    expect(stored?.endsWith('.deals')).toBe(true)
-    expect(JSON.parse(window.localStorage.getItem(stored ?? '') ?? '[]')).toContain('pipeline')
+  describe('колонки — за пользователем на сервере (тикет crm-pipedrive-look/14)', () => {
+    /** Подписи колонок таблицы по порядку (без колонки выбора строк). */
+    async function headers(): Promise<string[]> {
+      return within(await table())
+        .getAllByRole('columnheader')
+        .filter((th) => !th.classList.contains('list-table__check'))
+        .map((th) => (th.textContent ?? '').replace(/[↑↓↕]/g, '').trim())
+    }
+
+    const legacyKey = (entity: string) => `alpi.list.columns.${LIST_ME.id}.${entity}`
+
+    it('выбор колонок переживает перезагрузку и новый браузерный контекст того же пользователя', async () => {
+      const api = fakeListsApi({ deals: [fakeDealRow()] })
+      await renderAt('/deals/list', api)
+      fireEvent.click(await screen.findByRole('button', { name: 'Колонки' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Колонки списку' })
+      fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Воронка' }))
+      fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Контакт' }))
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Готово' }))
+      expect(await screen.findByRole('columnheader', { name: 'Воронка' })).toBeTruthy()
+      expect(screen.queryByRole('columnheader', { name: 'Контакт' })).toBeNull()
+      // Выбор ушёл на сервер, браузер его не хранит.
+      await waitFor(() => expect(api.savedColumns.deals).toContain('pipeline'))
+      expect(api.savedColumns.deals).not.toContain('contact')
+      expect(Object.keys(window.localStorage).filter((k) => k.includes('.columns.'))).toEqual([])
+
+      // Новый браузерный контекст: экран заново, хранилище браузера пусто, сервер — тот же.
+      cleanup()
+      window.localStorage.clear()
+      await renderAt('/deals/list', api)
+      await waitFor(async () => expect(await headers()).toContain('Воронка'))
+      expect(await headers()).not.toContain('Контакт')
+    }, 15_000)
+
+    it('колонки с сервера — в сохранённом порядке, у каждого списка свои', async () => {
+      const api = fakeListsApi({
+        deals: [fakeDealRow()],
+        contacts: [fakeContactRow()],
+      })
+      api.savedColumns = { deals: ['amount', 'title', 'stage'], contacts: ['email', 'name'] }
+      await renderAt('/deals/list', api)
+      await waitFor(async () => expect(await headers()).toEqual(['Сума', 'Назва', 'Етап']))
+      cleanup()
+      await renderAt('/contacts', api)
+      await waitFor(async () => expect(await headers()).toEqual(['Email', "Ім'я"]))
+      expect(api.columnSaves).toEqual([])
+    }, 15_000)
+
+    it('старый выбор из браузера переносится на сервер один раз и удаляется из браузера', async () => {
+      const api = fakeListsApi({ deals: [fakeDealRow()] })
+      window.localStorage.setItem(legacyKey('deals'), JSON.stringify(['title', 'pipeline']))
+      await renderAt('/deals/list', api)
+      await waitFor(() =>
+        expect(api.columnSaves).toEqual([{ entity: 'deals', columns: ['title', 'pipeline'] }]),
+      )
+      expect(await headers()).toEqual(['Назва', 'Воронка'])
+      expect(window.localStorage.getItem(legacyKey('deals'))).toBeNull()
+
+      // Повторное открытие: переносить нечего, колонки — с сервера.
+      cleanup()
+      await renderAt('/deals/list', api)
+      await waitFor(async () => expect(await headers()).toEqual(['Назва', 'Воронка']))
+      expect(api.columnSaves).toHaveLength(1)
+    }, 15_000)
+
+    it('на сервере уже есть выбор — старый выбор браузера не переносится, а удаляется', async () => {
+      const api = fakeListsApi({ deals: [fakeDealRow()] })
+      api.savedColumns = { deals: ['amount', 'title'] }
+      window.localStorage.setItem(legacyKey('deals'), JSON.stringify(['title', 'pipeline']))
+      await renderAt('/deals/list', api)
+      await waitFor(async () => expect(await headers()).toEqual(['Сума', 'Назва']))
+      await waitFor(() => expect(window.localStorage.getItem(legacyKey('deals'))).toBeNull())
+      expect(api.columnSaves).toEqual([])
+    })
+
+    it('«Як було» — сброс к колонкам по умолчанию и на сервере', async () => {
+      const api = fakeListsApi({ deals: [fakeDealRow()] })
+      api.savedColumns = { deals: ['amount', 'title'] }
+      await renderAt('/deals/list', api)
+      await waitFor(async () => expect(await headers()).toEqual(['Сума', 'Назва']))
+      fireEvent.click(screen.getByRole('button', { name: 'Колонки' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Колонки списку' })
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Як було' }))
+      await waitFor(async () => expect(await headers()).toHaveLength(7))
+      await waitFor(() => expect(api.columnSaves).toEqual([{ entity: 'deals', columns: null }]))
+      expect(api.savedColumns.deals).toBeUndefined()
+    })
   })
 
   it('сохранение из редактора: без права «спільні фільтри» — только «Тільки я»; фильтр в «Фільтри» меню', async () => {

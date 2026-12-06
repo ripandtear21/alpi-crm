@@ -23,6 +23,8 @@ import type { CustomValues } from './custom-values.ts'
 // фильтром, сортировкой и курсором, счётчик, выгрузка CSV, массовые операции и корзина. Всё —
 // `/api/v1/...` в контексте проекта; отказ — ListsApiError с кодом. Сохранённые фильтры, «Обране»
 // и закреплённые — `/v1/filters` через клиент меню «Фільтр» (`menu`, тикет crm-filters/08).
+// Выбор колонок — настройка вида пользователя `/v1/view-settings/columns/<список>` (тикет
+// crm-pipedrive-look/14).
 
 /** Строка списка сделок (apps/api/src/deals/board.ts, BoardDeal). */
 export interface DealRow {
@@ -221,6 +223,17 @@ export interface ListsApi {
   /** Итог сделок по выбору: число, суммы по валютам и итог в гривнах по курсу НБУ. */
   dealTotals(projectId: string, scope: ListScope): Promise<DealTotals>
   exportCsv(projectId: string, entity: FilterEntity, query: ExportQuery): Promise<Blob>
+  /**
+   * Колонки списка пользователя на сервере (`/v1/view-settings/columns/<entity>`, тикет
+   * crm-pipedrive-look/14): упорядоченные ключи; null — не выбирались (по умолчанию).
+   */
+  columns(projectId: string, entity: FilterEntity): Promise<string[] | null>
+  /** Записать колонки списка; null — сбросить к колонкам по умолчанию. Ответ — после записи. */
+  saveColumns(
+    projectId: string,
+    entity: FilterEntity,
+    columns: readonly string[] | null,
+  ): Promise<string[] | null>
   /** Меню «Фільтр»: сохранённые фильтры, «Обране», закреплённые, люди и команды. */
   menu: FilterMenuApi
   startBulk(projectId: string, input: BulkStart): Promise<BulkJob>
@@ -228,6 +241,11 @@ export interface ListsApi {
   trash(projectId: string, type: TrashType, cursor?: string): Promise<ListPage<TrashItem>>
   restore(projectId: string, item: TrashItem): Promise<void>
   purge(projectId: string, item: TrashItem): Promise<void>
+}
+
+/** Ответ `/v1/view-settings/columns/<список>` (apps/api/src/view-settings/routes.ts). */
+interface ListColumnsSetting {
+  columns: string[] | null
 }
 
 /** Размер страницы списка. */
@@ -399,6 +417,15 @@ export function createListsApi(fetchImpl: typeof fetch = (...args) => fetch(...a
           })}`,
         )
       ).blob(),
+    columns: async (projectId, entity) =>
+      (await json<ListColumnsSetting>(projectId, 'GET', `/view-settings/columns/${entity}`))
+        .columns,
+    saveColumns: async (projectId, entity, columns) =>
+      (
+        await json<ListColumnsSetting>(projectId, 'PUT', `/view-settings/columns/${entity}`, {
+          columns,
+        })
+      ).columns,
     menu: createFilterMenuApi(fetchImpl),
     startBulk: (projectId, input) => json(projectId, 'POST', '/bulk-jobs', input),
     bulkJob: (projectId, id) => json(projectId, 'GET', `/bulk-jobs/${id}`),

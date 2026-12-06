@@ -164,6 +164,16 @@ export interface FakeListsApi extends ListsApi {
   customFields: FieldDefinitionSummary[]
   trashItems: TrashItem[]
   calls: FakeListsCall[]
+  /**
+   * Колонки списков «на сервере» (настройка вида одного пользователя, тикет
+   * crm-pipedrive-look/14): тот же объект между двумя рендерами — другой браузер того же
+   * пользователя. Списка нет — колонки по умолчанию.
+   */
+  savedColumns: Partial<Record<FilterEntity, string[]>>
+  /** Записи колонок по порядку (отдельно от `calls`: запись идёт и при открытии — перенос). */
+  columnSaves: { entity: FilterEntity; columns: string[] | null }[]
+  /** Чтение колонок отклоняется этим отказом (сервер не ответил). */
+  failColumns: Error | null
   permissions: RolePermissions
   /** Своя команда в ответе `GET /project/access` (тикет crm-filters/31); null — без команды. */
   teamId: string | null
@@ -325,6 +335,9 @@ export function fakeListsApi(
     trashItems: [],
     rates: null,
     calls: [],
+    savedColumns: {},
+    columnSaves: [],
+    failColumns: null,
     permissions,
     teamId: LIST_TEAM,
     pageSize: 50,
@@ -454,6 +467,16 @@ export function fakeListsApi(
             rateDate: rates.date,
           }
         : { count: page.items.length, sums, rateDate: null }
+    },
+    async columns(_projectId, entity) {
+      if (api.failColumns) throw api.failColumns
+      return structuredClone(api.savedColumns[entity] ?? null)
+    },
+    async saveColumns(_projectId, entity, columns) {
+      api.columnSaves.push({ entity, columns: columns === null ? null : [...columns] })
+      if (columns === null) delete api.savedColumns[entity]
+      else api.savedColumns[entity] = [...columns]
+      return columns === null ? null : [...columns]
     },
     async exportCsv(_projectId, entity, query) {
       api.calls.push({ method: 'exportCsv', entity, value: query })
