@@ -1,5 +1,6 @@
 import {
   CUSTOM_FIELD_PREFIX,
+  can,
   type FilterGroup,
   mentionsField,
   type PipelineSummary,
@@ -17,12 +18,16 @@ import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { RecordLookupProvider } from '../../../components/filter-menu/record-picker.tsx'
 import {
+  projectHref,
   projectQueryKey,
   useCurrentProject,
   useProjectCode,
 } from '../../../components/project-switcher/current-project.tsx'
+import { ViewSwitcher } from '../../../components/view-switcher/view-switcher.tsx'
 import { useFormat } from '../../../format/format-provider.tsx'
 import { Button } from '../../../ui/button.tsx'
+import type { DealsApi } from '../deals-api.ts'
+import { NewDealDialog } from '../new-deal-dialog.tsx'
 import { allowedBulkActions, BulkDialog } from './bulk-dialog.tsx'
 import { dealFilterOptions, nextTaskFilter, useConditionDirectories } from './filter-options.ts'
 import {
@@ -48,7 +53,8 @@ import { UahTotal } from './uah-total.tsx'
 // воронка и быстрые условия (тикет crm-filters/08), сортировка, выбор колонок, выгрузка и
 // массовые действия. По умолчанию — только открытые сделки, как в Pipedrive; «Показати закриті
 // угоди» добавляет выигранные и проигранные, условие по статусу в фильтре главнее ссылки
-// (тикет crm-pipedrive-look/37, как канбан тикета crm-filters/19).
+// (тикет crm-pipedrive-look/37, как канбан тикета crm-filters/19). Слева на панели — переключатель
+// видов и «+ Угода» (тикет crm-pipedrive-look/12).
 
 // Выбор меню, сортировка и «закрытые» — в адресе (тикеты crm-filters/12, 08,
 // crm-pipedrive-look/37): возврат из карточки сделки кнопкой «назад» открывает тот же список.
@@ -170,6 +176,16 @@ function kanbanSearch(menu: ListMenuState, closed: boolean): KanbanMenuSearch {
     : search
 }
 
+/** Адрес с параметрами: пустые значения не пишутся. */
+function hrefWith(code: string, path: string, search: object): string {
+  const params = new URLSearchParams()
+  for (const [key, value] of Object.entries(search)) {
+    if (typeof value === 'string') params.set(key, value)
+  }
+  const query = params.toString()
+  return projectHref(code, query === '' ? path : `${path}?${query}`)
+}
+
 /** Параметры адреса списка по виду. */
 function searchOfView(view: DealsView): DealsListSearch {
   return {
@@ -192,12 +208,15 @@ function visibleBulkFilter(filter: FilterGroup, closed: boolean): FilterGroup {
 
 export function DealsListPage({
   api,
+  dealsApi,
   userId,
   queryClient,
   search,
   onSearchChange,
 }: {
   api: ListsApi
+  /** Клиент сделок: окно «Нова угода» кнопки «+ Угода» (тикет crm-pipedrive-look/12). */
+  dealsApi: DealsApi
   userId: string
   queryClient: QueryClient
   search: DealsListSearch
@@ -206,18 +225,26 @@ export function DealsListPage({
 }) {
   return (
     <QueryClientProvider client={queryClient}>
-      <DealsList api={api} userId={userId} search={search} onSearchChange={onSearchChange} />
+      <DealsList
+        api={api}
+        dealsApi={dealsApi}
+        userId={userId}
+        search={search}
+        onSearchChange={onSearchChange}
+      />
     </QueryClientProvider>
   )
 }
 
 function DealsList({
   api,
+  dealsApi,
   userId,
   search,
   onSearchChange,
 }: {
   api: ListsApi
+  dealsApi: DealsApi
   userId: string
   search: DealsListSearch
   onSearchChange: OnSearchChange
@@ -236,6 +263,7 @@ function DealsList({
     <DealsListBody
       key={current.id}
       api={api}
+      dealsApi={dealsApi}
       projectId={current.id}
       userId={userId}
       search={search}
@@ -246,12 +274,14 @@ function DealsList({
 
 function DealsListBody({
   api,
+  dealsApi,
   projectId,
   userId,
   search,
   onSearchChange,
 }: {
   api: ListsApi
+  dealsApi: DealsApi
   projectId: string
   userId: string
   search: DealsListSearch
@@ -261,8 +291,9 @@ function DealsListBody({
   const format = useFormat()
   const { t: tDeals } = useTranslation('deals')
   const code = useProjectCode()
-  // Вид, с которым открылся ListView (его состояние живёт в нём), и показанный выбор — для ссылки
-  // «Канбан» и памяти браузера.
+  const queryClient = useQueryClient()
+  // Вид, с которым открылся ListView (его состояние живёт в нём), и показанный выбор — для
+  // переключателя видов и памяти браузера.
   const [opened, setOpened] = useState<DealsView>(() => initialView(search, userId, projectId))
   const [shown, setShown] = useState<DealsView>(opened)
   // Сброс вида пересоздаёт ListView: выбор и сортировка живут в его состоянии.
@@ -356,6 +387,20 @@ function DealsListBody({
     queryFn: () => api.lostReasons(projectId),
     retry: false,
   })
+  // Права — тот же запрос, что у ListView: кэш общий, второго запроса нет.
+  const access = useQuery({
+    queryKey: projectQueryKey(projectId, 'access'),
+    queryFn: () => api.access(projectId),
+    retry: false,
+  })
+  const [creating, setCreating] = useState(false)
+  const [created, setCreated] = useState<{ id: string; title: string } | null>(null)
+  // «+ Угода» (тикет crm-pipedrive-look/12): окно открывается с воронкой списка, если выбрана одна
+  // действующая, иначе с воронкой по умолчанию — первой действующей, как у «+ Угода» в карточке
+  // контакта. Без права «угоди: створювати» и без действующих воронок кнопки нет.
+  const active = (pipelines.data ?? []).filter((p) => p.archivedAt === null)
+  const newDealPipeline = active.find((p) => p.id === shown.menu.pipeline) ?? active[0]
+  const canCreate = access.data !== undefined && can(access.data.permissions, 'deals', 'create')
 
   const pipelineName = new Map<string, string>()
   const stageName = new Map<string, string>()
@@ -463,14 +508,35 @@ function DealsListBody({
         userId={userId}
         title={t('deals.title')}
         toolbar={
-          <Link
-            to="/p/$code/deals"
-            params={{ code }}
-            search={kanbanSearch(shown.menu, shown.closed)}
-            className="list-head__link"
-          >
-            {t('deals.kanban')}
-          </Link>
+          // Область стоит всегда: читалка объявляет текст, добавленный в уже стоящую.
+          <p className="list-created" role="status">
+            {created && (
+              <>
+                {t('deals.created')}{' '}
+                <Link to="/p/$code/deals/$dealId" params={{ code, dealId: created.id }}>
+                  {created.title}
+                </Link>
+              </>
+            )}
+          </p>
+        }
+        // Слева на панели, как в Pipedrive (pipedrive-screens.md §2.4): виды «Воронка / Список»
+        // и «+ Угода». «Воронка» — канбан с выбором списка: воронка, фильтр, «закрытые».
+        start={
+          <>
+            <ViewSwitcher
+              current="list"
+              hrefs={{
+                pipeline: hrefWith(code, '/deals', kanbanSearch(shown.menu, shown.closed)),
+                list: hrefWith(code, '/deals/list', searchOfView(shown)),
+              }}
+            />
+            {canCreate && newDealPipeline && (
+              <Button variant="primary" size="sm" onClick={() => setCreating(true)}>
+                {t('deals.new')}
+              </Button>
+            )}
+          </>
         }
         columns={columns}
         defaultSort={DEFAULT_SORT}
@@ -504,6 +570,26 @@ function DealsListBody({
           />
         )}
       />
+      {creating && newDealPipeline && (
+        <NewDealDialog
+          api={dealsApi}
+          projectId={projectId}
+          pipelines={active}
+          pipelineId={newDealPipeline.id}
+          owners={owners.data ?? []}
+          userId={userId}
+          onClose={() => setCreating(false)}
+          onCreated={(deal) => {
+            setCreating(false)
+            setCreated(deal)
+            // Список, его итог и канбан перечитываются: новая сделка видна сразу.
+            void queryClient.invalidateQueries({
+              queryKey: projectQueryKey(projectId, 'lists', 'deals'),
+            })
+            void queryClient.invalidateQueries({ queryKey: projectQueryKey(projectId, 'deals') })
+          }}
+        />
+      )}
     </RecordLookupProvider>
   )
 }

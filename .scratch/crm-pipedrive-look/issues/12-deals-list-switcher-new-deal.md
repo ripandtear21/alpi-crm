@@ -1,7 +1,8 @@
 # Список сделок: переключатель видов и «+ Угода» слева на панели
 
 Type: task
-Status: open
+Status: claimed 2026-12-06T19:27Z
+Branch: crm-pipedrive-look/12
 Blocked by: 11
 Source: решение владельца 2026-12-04 (пункт 2 — «кнопки создания»); .scratch/crm-pipedrive-look/spec.md («Списки»); docs/research/pipedrive-parity.md (строки 3.1, 5.1); экран Pipedrive — docs/research/pipedrive-screens.md (§2.4 «Список сделок», панель); после `crm-filters/08`
 

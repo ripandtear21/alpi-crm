@@ -181,8 +181,8 @@ describe('список сделок: меню «Фільтр»', () => {
     )
     expect(router?.history.length).toBe(entries)
 
-    // Ссылка «Канбан» несёт тот же выбор.
-    const link = await screen.findByRole('link', { name: 'Канбан' })
+    // Вид «Воронка» переключателя (тикет crm-pipedrive-look/12) несёт тот же выбор.
+    const link = await screen.findByRole('link', { name: 'Воронка' })
     const href = new URL(link.getAttribute('href') ?? '', 'http://x')
     expect(href.searchParams.get('filter_id')).toBe(lost.id)
     expect(href.searchParams.get('pipeline')).toBe(LIST_PIPELINE)

@@ -231,7 +231,7 @@ test.describe
       await expect.poll(() => listCount(page)).toBe(total)
       await expect.poll(async () => (await columnValues(page, 'Назва')).sort()).toEqual(titles)
 
-      await page.getByRole('link', { name: 'Канбан', exact: true }).click()
+      await page.getByRole('link', { name: 'Воронка', exact: true }).click()
       await waitForBoard(page)
       await expect(filterMenuButton(page)).toHaveAttribute('aria-label', `Фільтр: ${SAVED}`)
       await expect.poll(() => new URL(page.url()).searchParams.get('filter_id')).toBe(filterId)

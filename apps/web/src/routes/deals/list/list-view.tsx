@@ -154,6 +154,7 @@ export function ListView<E extends FilterEntity>({
   userId,
   title,
   toolbar,
+  start,
   columns,
   defaultSort,
   initialMenu = EMPTY_MENU_STATE,
@@ -177,8 +178,13 @@ export function ListView<E extends FilterEntity>({
   projectId: string
   userId: string
   title: string
-  /** Дополнительные кнопки рядом с заголовком (например, «Канбан»). */
+  /** Дополнительные кнопки рядом с заголовком (например, «+ Людина»). */
   toolbar?: ReactNode
+  /**
+   * Начало строки панели слева, перед меню «Фільтр» (тикет crm-pipedrive-look/12): у списка
+   * сделок — переключатель видов и «+ Угода», как в Pipedrive (pipedrive-screens.md §2.4).
+   */
+  start?: ReactNode
   columns: Record<string, ListColumnDef<ListRows[E]>>
   defaultSort: string
   /** Выбор меню «Фільтр» при открытии (из адреса или памяти браузера). */
@@ -510,7 +516,8 @@ export function ListView<E extends FilterEntity>({
         <h1>{title}</h1>
         {toolbar}
       </div>
-      <div className="list-toolbar">
+      <div className={start ? 'list-toolbar list-toolbar--start' : 'list-toolbar'}>
+        {start && <div className="list-toolbar__start">{start}</div>}
         <FilterMenu
           api={api.menu}
           projectId={projectId}
