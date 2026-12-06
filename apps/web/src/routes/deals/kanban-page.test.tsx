@@ -834,7 +834,7 @@ describe('воронка и выбор канбана за пользовате�
 
     // Перезагрузка: тот же канбан, без новых записей.
     await renderKanban({ api: await twoPipelines(), viewSettings: server })
-    expect(await pipelineShown()).toBe(SECOND)
+    await waitFor(async () => expect(await pipelineShown()).toBe(SECOND))
     expect(await screen.findByRole('button', { name: 'Фільтр: Я' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Сховати закриті угоди' })).toBeTruthy()
     cleanup()
@@ -847,7 +847,7 @@ describe('воронка и выбор канбана за пользовате�
       viewSettings: server,
       onRouter: (r) => (router = r),
     })
-    expect(await pipelineShown()).toBe(SECOND)
+    await waitFor(async () => expect(await pipelineShown()).toBe(SECOND))
     expect(await screen.findByRole('button', { name: 'Фільтр: Я' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Сховати закриті угоди' })).toBeTruthy()
     await waitFor(() =>
@@ -870,7 +870,7 @@ describe('воронка и выбор канбана за пользовате�
       viewSettings: server,
       path: `/p/alpi/deals?pipeline=${PIPELINE_ID}&closed=1`,
     })
-    expect(await pipelineShown()).toBe(PIPELINE_ID)
+    await waitFor(async () => expect(await pipelineShown()).toBe(PIPELINE_ID))
     expect(await screen.findByRole('button', { name: 'Фільтр: Усі угоди' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Сховати закриті угоди' })).toBeTruthy()
     await waitFor(() =>
@@ -890,7 +890,7 @@ describe('воронка и выбор канбана за пользовате�
       }),
       path: `/p/alpi/deals?pipeline=${SECOND}`,
     })
-    expect(await pipelineShown()).toBe(SECOND)
+    await waitFor(async () => expect(await pipelineShown()).toBe(SECOND))
     expect(await screen.findByRole('button', { name: 'Фільтр: Я' })).toBeTruthy()
   })
 
@@ -902,7 +902,7 @@ describe('воронка и выбор канбана за пользовате�
       kanbanSelection: { owner: 'me' },
     })
     await renderKanban({ api: await twoPipelines(), viewSettings: server })
-    expect(await pipelineShown()).toBe(SECOND)
+    await waitFor(async () => expect(await pipelineShown()).toBe(SECOND))
     expect(await screen.findByRole('button', { name: 'Фільтр: Я' })).toBeTruthy()
     expect(saves(server)).toEqual([])
   })
@@ -913,7 +913,7 @@ describe('воронка и выбор канбана за пользовате�
     const failing = fakeViewSettingsApi()
     failing.failGet = new Error('сеть')
     await renderKanban({ api: await twoPipelines(), viewSettings: failing })
-    expect(await pipelineShown()).toBe(SECOND)
+    await waitFor(async () => expect(await pipelineShown()).toBe(SECOND))
     expect(await screen.findByRole('button', { name: 'Фільтр: Я' })).toBeTruthy()
     cleanup()
 
@@ -924,7 +924,7 @@ describe('воронка и выбор канбана за пользовате�
         kanbanPipelineId: '00000000-0000-4000-9200-00000000dead',
       }),
     })
-    expect(await pipelineShown()).toBe(SECOND)
+    await waitFor(async () => expect(await pipelineShown()).toBe(SECOND))
     cleanup()
 
     // Ни сервера, ни памяти — первая воронка.
@@ -935,7 +935,7 @@ describe('воронка и выбор канбана за пользовате�
         kanbanPipelineId: '00000000-0000-4000-9200-00000000dead',
       }),
     })
-    expect(await pipelineShown()).toBe(PIPELINE_ID)
+    await waitFor(async () => expect(await pipelineShown()).toBe(PIPELINE_ID))
   })
 
   it('сохранённый фильтр с сервера стал невидим — «Усі угоди» с сообщением, на сервер — новый выбор', async () => {

@@ -14,7 +14,7 @@ import { projectHeaders } from '../../components/project-switcher/projects-api.t
  * Выбор канбана — те же параметры, что в адресе канбана: меню «Фільтр» (`filter_id`, `owner`,
  * `team`), быстрые условия (`q`), незбережений фильтр (`filter`) и «закриті» (`closed: '1'`).
  */
-export interface KanbanSelection {
+export type KanbanSelection = {
   filter_id?: string
   owner?: string
   team?: string

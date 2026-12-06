@@ -1,18 +1,25 @@
 import { DEFAULT_KANBAN_SORT, type KanbanSort, parseKanbanSort } from '@alpi/shared'
 import { Hono } from 'hono'
 import { sql } from 'kysely'
-import { type Ctx, fail, type Outcome, ok, readBody, refuse } from '../contacts/http.ts'
+import { type Ctx, fail, type Outcome, ok, readBody, refuse, UUID } from '../contacts/http.ts'
 import type { PermissionsEnv } from '../middleware/permissions.ts'
 
-// Настройки вида пользователя в проекте (тикет crm-filters/24): `/v1/view-settings` (снаружи —
-// /api/v1/view-settings). Хранятся на сервере за пользователем в проекте (таблица view_setting,
-// migrations/0045_view_settings.ts), а не в браузере.
+// Настройки вида пользователя в проекте (тикеты crm-filters/24, crm-pipedrive-look/13):
+// `/v1/view-settings` (снаружи — /api/v1/view-settings). Хранятся на сервере за пользователем в
+// проекте (таблица view_setting, migrations/0045_view_settings.ts и 0056_view_setting_kanban_view.ts),
+// а не в браузере: на другом компьютере открывается свой канбан.
 //
-// - GET / — свои настройки: `{ dealKanbanSort: { column, direction } }`; строки нет — по
-//   умолчанию «Створено», новые сверху (DEFAULT_KANBAN_SORT, @alpi/shared).
-// - PUT / { dealKanbanSort: { column, direction } } — сохранить «Сортувати за» канбана сделок:
-//   поле из KANBAN_SORT_COLUMNS, направление asc | desc; иначе 400 INVALID_VIEW_SETTING с
-//   `details.path`. Ответ — сохранённые настройки.
+// - GET / — свои настройки: `{ dealKanbanSort, kanbanPipelineId, kanbanSelection }`. Строки нет —
+//   сортировка по умолчанию «Створено», новые сверху (DEFAULT_KANBAN_SORT, @alpi/shared), воронка
+//   и выбор — null. Воронка, которой больше нет среди действующих (в архиве), — null.
+// - PUT / — записать изменённые настройки; что не пришло, не меняется:
+//   - `dealKanbanSort: { column, direction }` — «Сортувати за» канбана сделок: поле из
+//     KANBAN_SORT_COLUMNS, направление asc | desc;
+//   - `kanbanPipelineId` — id действующей воронки проекта или null;
+//   - `kanbanSelection` — выбор канбана в параметрах его адреса (KANBAN_SELECTION_KEYS, строки,
+//     `closed` — только '1') или null.
+//   Неверная часть — 400 INVALID_VIEW_SETTING с `details.path` (тело не объект или без единой
+//   настройки — путь ''), и ничего не записывается. Ответ — все настройки после записи.
 // - Каждый запрос — с условием `user_id = текущий` (кроме RLS проекта): другой участник того же
 //   проекта чужой выбор не видит и не меняет.
 // - Только по сессии: маршрутов с отметкой apiKeyRoute здесь нет, ключ API получает 403
@@ -33,8 +40,16 @@ export const KANBAN_SELECTION_KEYS = [
   'closed',
 ] as const
 
+type SelectionKey = (typeof KANBAN_SELECTION_KEYS)[number]
+
 /** Выбор меню «Фільтр» канбана, быстрые условия, незбережений фильтр и «закриті»: строки адреса. */
-export type KanbanSelection = Partial<Record<(typeof KANBAN_SELECTION_KEYS)[number], string>>
+export type KanbanSelection = Partial<Record<SelectionKey, string>>
+
+/**
+ * Наибольшая длина выбора в JSON: незбережений фильтр — дерево условий в строке адреса; предел
+ * держит строку таблицы небольшой.
+ */
+export const MAX_KANBAN_SELECTION_LENGTH = 64_000
 
 /** Настройки вида пользователя в проекте. */
 export interface ViewSettings {
@@ -57,39 +72,129 @@ function userOf(c: Ctx): string {
   return actor.userId
 }
 
+const isSelectionKey = (key: string): key is SelectionKey =>
+  (KANBAN_SELECTION_KEYS as readonly string[]).includes(key)
+
+/** Выбор канбана из тела или базы; не та форма — null. */
+function parseSelection(raw: unknown): KanbanSelection | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
+  const selection: KanbanSelection = {}
+  for (const [key, value] of Object.entries(raw)) {
+    if (!isSelectionKey(key) || typeof value !== 'string') return null
+    if (key === 'closed' && value !== '1') return null
+    selection[key] = value
+  }
+  return JSON.stringify(selection).length <= MAX_KANBAN_SELECTION_LENGTH ? selection : null
+}
+
+interface SettingsRow {
+  deal_kanban_sort_column: string
+  deal_kanban_sort_direction: string
+  /** Воронка, если она действующая; архивная или неизвестная — null. */
+  pipeline_id: string | null
+  deal_kanban_selection: Record<string, unknown> | null
+}
+
 /** Строка базы → настройки; значение, которое API больше не знает, — как строки нет. */
-function settingsOf(
-  row: { deal_kanban_sort_column: string; deal_kanban_sort_direction: string } | undefined,
-): ViewSettings {
-  const sort =
-    row === undefined
-      ? null
-      : parseKanbanSort({
-          column: row.deal_kanban_sort_column,
-          direction: row.deal_kanban_sort_direction,
-        })
+function settingsOf(row: SettingsRow | undefined): ViewSettings {
+  if (row === undefined) {
+    return { dealKanbanSort: DEFAULT_KANBAN_SORT, kanbanPipelineId: null, kanbanSelection: null }
+  }
+  const sort = parseKanbanSort({
+    column: row.deal_kanban_sort_column,
+    direction: row.deal_kanban_sort_direction,
+  })
   return {
     dealKanbanSort: sort ?? DEFAULT_KANBAN_SORT,
-    kanbanPipelineId: null,
-    kanbanSelection: null,
+    kanbanPipelineId: row.pipeline_id,
+    kanbanSelection: parseSelection(row.deal_kanban_selection),
   }
 }
 
 async function readSettings(c: Ctx): Promise<ViewSettings> {
   const row = await c
     .get('db')
-    .selectFrom('view_setting')
-    .select(['deal_kanban_sort_column', 'deal_kanban_sort_direction'])
-    .where('project_id', '=', c.get('projectId'))
-    .where('user_id', '=', userOf(c))
+    .selectFrom('view_setting as v')
+    // Только действующая воронка проекта: архивная читается как отсутствие значения.
+    .leftJoin('pipeline as p', (join) =>
+      join
+        .onRef('p.project_id', '=', 'v.project_id')
+        .onRef('p.id', '=', 'v.deal_kanban_pipeline_id')
+        .on('p.archived_at', 'is', null),
+    )
+    .select([
+      'v.deal_kanban_sort_column',
+      'v.deal_kanban_sort_direction',
+      'p.id as pipeline_id',
+      'v.deal_kanban_selection',
+    ])
+    .where('v.project_id', '=', c.get('projectId'))
+    .where('v.user_id', '=', userOf(c))
     .executeTakeFirst()
   return settingsOf(row)
 }
 
-async function saveSettings(c: Ctx): Promise<Result<ViewSettings>> {
-  const sort = parseKanbanSort((await readBody(c))?.dealKanbanSort)
-  if (!sort) return invalid('dealKanbanSort')
+/** Что записать: только пришедшие настройки. */
+interface Change {
+  sort?: KanbanSort
+  pipelineId?: string | null
+  selection?: KanbanSelection | null
+}
+
+/** Тело PUT → изменение; неверная часть — отказ с её путём. */
+function parseChange(body: Record<string, unknown> | null): Result<Change> {
+  if (body === null) return invalid('')
+  const change: Change = {}
+  if ('dealKanbanSort' in body) {
+    const sort = parseKanbanSort(body.dealKanbanSort)
+    if (!sort) return invalid('dealKanbanSort')
+    change.sort = sort
+  }
+  if ('kanbanPipelineId' in body) {
+    const id = body.kanbanPipelineId
+    if (id !== null && (typeof id !== 'string' || !UUID.test(id))) {
+      return invalid('kanbanPipelineId')
+    }
+    change.pipelineId = id === null ? null : id.toLowerCase()
+  }
+  if ('kanbanSelection' in body) {
+    const raw = body.kanbanSelection
+    const selection = raw === null ? null : parseSelection(raw)
+    if (raw !== null && selection === null) return invalid('kanbanSelection')
+    change.selection = selection
+  }
+  return Object.keys(change).length === 0 ? invalid('') : ok(change)
+}
+
+/** Воронка проекта и не в архиве (RLS и условие проекта: чужую не видно). */
+async function activePipeline(c: Ctx, id: string): Promise<boolean> {
   const row = await c
+    .get('db')
+    .selectFrom('pipeline')
+    .select('id')
+    .where('project_id', '=', c.get('projectId'))
+    .where('id', '=', id)
+    .where('archived_at', 'is', null)
+    .executeTakeFirst()
+  return row !== undefined
+}
+
+async function saveSettings(c: Ctx): Promise<Result<ViewSettings>> {
+  const parsed = parseChange(await readBody(c))
+  if (!parsed.ok) return parsed
+  const change = parsed.value
+  if (typeof change.pipelineId === 'string' && !(await activePipeline(c, change.pipelineId))) {
+    return invalid('kanbanPipelineId')
+  }
+  const selection =
+    change.selection === undefined
+      ? undefined
+      : change.selection === null
+        ? null
+        : JSON.stringify(change.selection)
+  // Новая строка без сортировки получает сортировку по умолчанию — то же, что строки нет.
+  const sort = change.sort ?? DEFAULT_KANBAN_SORT
+  await c
     .get('db')
     .insertInto('view_setting')
     .values({
@@ -97,17 +202,28 @@ async function saveSettings(c: Ctx): Promise<Result<ViewSettings>> {
       user_id: userOf(c),
       deal_kanban_sort_column: sort.column,
       deal_kanban_sort_direction: sort.direction,
+      ...(change.pipelineId !== undefined ? { deal_kanban_pipeline_id: change.pipelineId } : {}),
+      ...(selection !== undefined ? { deal_kanban_selection: selection } : {}),
     })
     .onConflict((oc) =>
       oc.columns(['project_id', 'user_id']).doUpdateSet((eb) => ({
-        deal_kanban_sort_column: eb.ref('excluded.deal_kanban_sort_column'),
-        deal_kanban_sort_direction: eb.ref('excluded.deal_kanban_sort_direction'),
+        ...(change.sort
+          ? {
+              deal_kanban_sort_column: eb.ref('excluded.deal_kanban_sort_column'),
+              deal_kanban_sort_direction: eb.ref('excluded.deal_kanban_sort_direction'),
+            }
+          : {}),
+        ...(change.pipelineId !== undefined
+          ? { deal_kanban_pipeline_id: eb.ref('excluded.deal_kanban_pipeline_id') }
+          : {}),
+        ...(selection !== undefined
+          ? { deal_kanban_selection: eb.ref('excluded.deal_kanban_selection') }
+          : {}),
         updated_at: sql`now()`,
       })),
     )
-    .returning(['deal_kanban_sort_column', 'deal_kanban_sort_direction'])
-    .executeTakeFirstOrThrow()
-  return ok(settingsOf(row))
+    .execute()
+  return ok(await readSettings(c))
 }
 
 const respond = <T>(c: Ctx, outcome: Result<T>) =>
