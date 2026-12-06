@@ -1,8 +1,9 @@
 // Проект CRM, куда идёт перенос (тикет crm-filters/09): справочники, по которым условия Pipedrive
 // находят записи CRM, — участники (по email), воронки и этапы, причины проигрыша, товары, типы
-// задач, пользовательские поля с вариантами. Читается в транзакции проекта (withProject): строки
-// другого проекта row-level security не покажет. Каждый запрос ещё и сам ограничен `project_id`:
-// под ролью, которая обходит RLS, справочники другого проекта всё равно не попадут в сопоставление.
+// задач, метки сделок (тикет crm-pipedrive-look/44), пользовательские поля с вариантами. Читается
+// в транзакции проекта (withProject): строки другого проекта row-level security не покажет. Каждый
+// запрос ещё и сам ограничен `project_id`: под ролью, которая обходит RLS, справочники другого
+// проекта всё равно не попадут в сопоставление.
 
 import type { Database } from '@alpi/db'
 import type { FieldType } from '@alpi/shared'
@@ -41,6 +42,8 @@ export interface TargetCatalog {
   lostReasons: Array<{ id: string; name: string }>
   products: Array<{ id: string; name: string }>
   taskTypes: Array<{ id: string; name: string }>
+  /** Метки сделок (тикет crm-pipedrive-look/44). */
+  labels: Array<{ id: string; name: string }>
   /** Поля без архивных и без запрошенного удаления. */
   customFields: TargetCustomField[]
 }
@@ -90,6 +93,12 @@ export async function loadTarget(
     .where('project_id', '=', project.id)
     .where('archived_at', 'is', null)
     .execute()
+  const labels = await trx
+    .selectFrom('deal_label')
+    .select(['id', 'name'])
+    .where('project_id', '=', project.id)
+    .orderBy('position')
+    .execute()
   const fields = await trx
     .selectFrom('field_definition')
     .select(['id', 'code', 'entity', 'type'])
@@ -117,6 +126,7 @@ export async function loadTarget(
     lostReasons,
     products,
     taskTypes,
+    labels,
     customFields: fields.map((f) => ({
       id: f.id,
       code: f.code,

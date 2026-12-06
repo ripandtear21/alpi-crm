@@ -351,6 +351,16 @@ function stageEnteredCondition(
   return dateCondition('deals', last, condition.op, at, viewer)
 }
 
+// ---- Метки сделки (тикет crm-pipedrive-look/44) -----------------------------------------------
+
+/**
+ * «Мітки» (`labels`): условие по строкам deal_label_link сделки `deal` — подзапросы `exists`, id
+ * меток только параметром `uuid[]`.
+ */
+function labelsCondition(_condition: FilterCondition): RawBuilder<SqlBool> {
+  throw new Error('не реализовано: условие «Мітки» (тикет crm-pipedrive-look/44)')
+}
+
 /** Поля задачи `task.*` (строка t): у сделок, контактов и организаций — свои строки задач. */
 const TASK_LINK_SQL: Record<string, FieldSql> = {
   'task.type': { column: ref('t.type_id'), cast: 'uuid', via: 'task' },
@@ -413,6 +423,7 @@ const FIELD_SQL: { [E in ConditionEntity]: Record<string, FieldSql> } = {
       cast: 'uuid',
     },
     archived: { truthy: sql<SqlBool>`(deal.archived_at is not null)` },
+    labels: { lines: labelsCondition },
     nextTask: { computed: (viewer) => nextTaskStateSql(viewer.now ?? new Date()), cast: 'text' },
     // Начало следующей задачи — невыполненной не в корзине с самым ранним началом; подзапрос по
     // индексу task_deal_open_idx (migrations/0036_tasks.ts). Нет задач — null.

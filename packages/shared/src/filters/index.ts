@@ -107,7 +107,9 @@ export type ConditionEntity = (typeof CONDITION_ENTITIES)[number]
  *   или относительная дата (relative.ts) — считается в часовом поясе проекта;
  * - text — текст без учёта регистра;
  * - boolean — да / нет;
- * - stage_entry — вход на этап («увійшов на етап»): значение StageEntryValue.
+ * - stage_entry — вход на этап («увійшов на етап»): значение StageEntryValue;
+ * - id_set — набор записей справочника у записи (метки сделки, тикет crm-pipedrive-look/44):
+ *   операторы поля с несколькими вариантами, значение — непустой список uuid без повторов.
  */
 export type FilterFieldType =
   | 'id'
@@ -118,6 +120,7 @@ export type FilterFieldType =
   | 'text'
   | 'boolean'
   | 'stage_entry'
+  | 'id_set'
 
 export interface FilterFieldSpec {
   type: FilterFieldType
@@ -178,6 +181,9 @@ const OPERATORS_BY_TYPE: Record<FilterFieldType, readonly FilterOperator[]> = {
   text: ['eq', 'neq', 'contains', 'not_contains', 'starts_with', 'not_starts_with'],
   boolean: ['eq'],
   stage_entry: ['eq', 'neq', 'lt', 'lte', 'gt', 'gte'],
+  // Как у пользовательского поля «несколько вариантов» (customOperators): «є» — ровно этот набор,
+  // «не є», «є всі», «немає всіх», «є будь-яка з», «немає жодної з».
+  id_set: ['eq', 'neq', 'contains', 'not_contains', 'in', 'not_in'],
 }
 
 /** Операторы поля: по типу и свои, у пустого поля — ещё «пусто» и «не пусто». */
@@ -268,6 +274,12 @@ const DEAL_RECORD_FIELDS = {
   lostReason: { type: 'id', nullable: true },
   /** Архив; без условия на него (или на `archivedAt`) архивные сделки скрыты. */
   archived: { type: 'boolean' },
+  /**
+   * «Мітки» (тикет crm-pipedrive-look/44): метки сделки (deal_label_link, migrations/0050) —
+   * значение — список id меток; «порожньо» — без меток. Метка, удалённая после сохранения
+   * фильтра, ни у одной сделки не стоит: условие с ней не падает, а не совпадает.
+   */
+  labels: { type: 'id_set', nullable: true },
 } as const satisfies Record<string, FilterFieldSpec>
 
 /**
@@ -531,6 +543,8 @@ function readScalar(spec: FilterFieldSpec, value: unknown): string | number | bo
     case 'stage_entry':
       // Значение — объект StageEntryValue, его читает readStageEntry.
       return null
+    case 'id_set':
+      throw new Error('не реализовано: значение поля id_set (тикет crm-pipedrive-look/44)')
   }
 }
 

@@ -1,7 +1,8 @@
 # Условие «Мітки» в фильтрах сделок и перенос его из Pipedrive
 
 Type: task
-Status: open
+Status: claimed 2026-12-06T05:47Z
+Branch: crm-pipedrive-look/44
 Blocked by: 41
 Source: перенесён из `crm-integrations-api/09` (решение оркестратора 2026-12-04 по новому порядку эпиков; номер 09 в том эпике свободен); решение владельца 2026-12-04 (пункт 2 — метки); .scratch/crm-pipedrive-look/spec.md («Модель данных» — метки); .scratch/crm-filters/spec.md («Операторы по типам полей» — несколько вариантов; «Чего нет в модели CRM» — метка); docs/research/integrations/analytics-kwiga.md на ветке `docs/crm-integrations-api` (lead-distributor пропускает сделки с меткой 66); после эпика `crm-filters` целиком — его цепочка правит те же файлы; тикеты 19, 27, 46 этого эпика правят `packages/shared/src/filters/**` — они в других волнах (spec.md, «Волны»)
 

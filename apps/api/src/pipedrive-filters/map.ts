@@ -517,6 +517,8 @@ class Mapper {
           'no_option',
           `поле ${label}: связь с записью Pipedrive не переносится (записей нет в CRM), только «пусто»`,
         )
+      case 'label':
+        return this.labelCondition(node, pdField, op, condition, label)
       case 'stage_entered': {
         const stage = this.stageId(raws[0], label)
         if (!stage) return null
@@ -612,6 +614,20 @@ class Mapper {
       default:
         return missing()
     }
+  }
+
+  /**
+   * Метки сделки (тикет crm-pipedrive-look/44): метка Pipedrive → метка CRM по названию; нет
+   * метки с таким названием — причина в отчёт.
+   */
+  private labelCondition(
+    _node: (crmOp: FilterOperator, value?: FilterValue) => FilterNode,
+    _pdField: PdField,
+    _op: PdOperator,
+    _condition: Partial<PdCondition>,
+    _label: string,
+  ): FilterNode | null {
+    throw new Error('не реализовано: перенос условия по метке (тикет crm-pipedrive-look/44)')
   }
 
   /** Этап CRM для этапа Pipedrive: та же воронка по названию, этап в ней по названию. */

@@ -324,6 +324,9 @@ describe('списки и фильтры', () => {
           case 'stage_entry':
             // Этап «увійшов на етап»; время входа — ниже, в значении-объекте.
             return randomUUID()
+          case 'id_set':
+            // «Мітки» (crm-pipedrive-look/44): список id меток — ниже.
+            return randomUUID()
         }
       }
       for (const entity of FILTER_ENTITIES) {
@@ -333,7 +336,7 @@ describe('списки и фильтры', () => {
             seen.add(op)
             // «Належить команді» — id команды, а не пользователя.
             const one = op === 'in_team' ? randomUUID() : scalar(spec)
-            const listed = op === 'in' || op === 'not_in' || op === 'was'
+            const listed = op === 'in' || op === 'not_in' || op === 'was' || spec.type === 'id_set'
             // «Увійшов на етап» — объект { stage, at }: в параметрах и этап, и время.
             const at = `2026-03-04T07:08:${String(n % 60).padStart(2, '0')}Z`
             const entry = spec.type === 'stage_entry'
