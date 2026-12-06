@@ -134,7 +134,7 @@ function asContactRecord(contact: ContactCard): ContactRecord {
 
 ## 6. Стиль имени: h2 без крупного шрифта каркаса
 
-Code: `apps/web/src/routes/deals/$dealId/deal-card.css:292-302` · key lines: 295, 299
+Code: `apps/web/src/routes/deals/$dealId/deal-card.css:295-305` · key lines: 298, 302
 ```css
 /* Имя основного контакта — h2 (тикет crm-pipedrive-look/31): селектор из двух классов
    специфичнее `.app-layout__main h2` (layout/app-layout.css), `font` целиком сбрасывает крупный
