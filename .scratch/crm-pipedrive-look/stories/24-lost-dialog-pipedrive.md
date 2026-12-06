@@ -147,3 +147,11 @@ Code: `apps/web/src/routes/deals/$dealId/deal-header.tsx:251-256` · key lines: 
 3. Что покажет плашка шапки у сделки, проигранной со свободной причиной?
    - Ответ: «Програно: <свободная причина>»: причины с таким `lostReasonId` в справочнике нет, и берётся `lostReasonText`.
    - Строки: `apps/web/src/routes/deals/$dealId/deal-header.tsx:251-256`
+
+## 8. Что нашёл review и что осталось
+
+> VERIFIED
+> Noted: вне диффа — lost-dialog.tsx:124: при ошибке загрузки причин окно навсегда остаётся на «Завантаження причин…» (было и до PR); combobox открывает список только после ввода текста (ui/combobox.tsx:43), в Pipedrive — по щелчку; .ui-dialog overflow: auto обрезает длинный список подсказок (ui/ui.css:470-483); длинная свободная причина растягивает плашку «Програно» в шапке (deal-header.tsx:256)
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 102454
+> Не проверил: pnpm e2e и полный pnpm test (правило владельца — только CI); окно с настоящим API (стенд на фейковых API).
