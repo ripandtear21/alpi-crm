@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
   DEFAULT_KANBAN_SORT,
+  DEFAULT_LIST_COLUMNS,
   KANBAN_SORT_COLUMNS,
   LIST_COLUMNS,
+  parseColumns,
   parseKanbanSort,
   parseSort,
   SORTABLE_COLUMNS,
@@ -12,11 +14,23 @@ import {
 // канбана и сохранённый выбор канбана. SQL порядка — apps/api/src/deals/sort.test.ts.
 
 describe('сортировка сделок', () => {
-  it('каждая колонка списка сделок сортируется, в обе стороны', () => {
+  it('каждая колонка списка сделок, кроме «Мітки», сортируется, в обе стороны', () => {
     for (const column of LIST_COLUMNS.deals) {
+      if (column === 'labels') continue
       expect(parseSort('deals', `${column}:asc`), column).toEqual({ column, direction: 'asc' })
       expect(parseSort('deals', `${column}:desc`), column).toEqual({ column, direction: 'desc' })
     }
+  })
+
+  it('«Мітки» — колонка списка сделок без сортировки и не по умолчанию (тикет crm-pipedrive-look/27)', () => {
+    expect(LIST_COLUMNS.deals).toContain('labels')
+    expect(DEFAULT_LIST_COLUMNS.deals).not.toContain('labels')
+    expect(SORTABLE_COLUMNS.deals).not.toContain('labels')
+    expect(parseSort('deals', 'labels:asc')).toBeNull()
+    expect(parseColumns('deals', ['title', 'labels'])).toEqual({
+      ok: true,
+      columns: ['title', 'labels'],
+    })
   })
 
   it('поля канбана — среди полей сортировки сделок; у контактов и организаций их нет', () => {

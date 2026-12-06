@@ -155,3 +155,25 @@ describe('люди у условия «Власник» (тикет crm-pipedriv
     }
   })
 })
+
+describe('метки у условия «Мітки» (тикет crm-pipedrive-look/27)', () => {
+  const labels = [
+    { id: 'l1', name: 'Гаряча', color: 'red' as const, position: 1 },
+    { id: 'l2', name: 'VIP', color: 'purple' as const, position: 2 },
+  ]
+  const chips = [
+    { value: 'l1', label: 'Гаряча', color: 'red' },
+    { value: 'l2', label: 'VIP', color: 'purple' },
+  ]
+
+  it('сделки — `labels`, контакты, организации и задачи — `deal.labels`, с цветом метки', () => {
+    expect(dealFilterOptions(PIPELINES, [], { labels }).labels).toEqual(chips)
+    expect(relatedFilterOptions(PIPELINES, [], { labels })['deal.labels']).toEqual(chips)
+    expect(taskFilterOptions(PIPELINES, [], { labels })['deal.labels']).toEqual(chips)
+  })
+
+  it('без справочника меток варианта нет', () => {
+    expect(dealFilterOptions(PIPELINES, []).labels).toBeUndefined()
+    expect(relatedFilterOptions(PIPELINES, [])['deal.labels']).toBeUndefined()
+  })
+})
