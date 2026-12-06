@@ -1,8 +1,9 @@
 import type { Database } from '@alpi/db'
-import { can, type UndoLaterEdit } from '@alpi/shared'
+import { can, isNoteEmpty, noteHtmlFromInput, type UndoLaterEdit } from '@alpi/shared'
 import { sql, type Transaction } from 'kysely'
 import { recordChanges } from '../../change-log/record.ts'
 import { removeLine } from '../../deals/lines.ts'
+import { filterNoteImages } from '../../notes/images.ts'
 import type { DealContext } from '../../deals/store.ts'
 import { ENTITY_COLUMN, ENTITY_TYPES, type EntityType } from '../../timeline/entity.ts'
 import { type AttachedType, trashAttached } from '../../trash/attached.ts'
@@ -175,14 +176,19 @@ export const NOTE_UNDO_BASE: UndoHandlerPart = {
       if (!note) throw new UndoRefusal('NOTE_NOT_FOUND')
       if (field === 'text') {
         if (typeof value !== 'string') throw new UndoRefusal('INVALID_VALUE')
-        if (note.text === value) continue
+        // note.text — очищенный HTML (тикет crm-pipedrive-look/45). Прежний текст из истории
+        // проходит ту же нормализацию, что запись заметки: строки истории до миграции 0052 —
+        // простой текст, а строка могла попасть в базу и мимо API.
+        const text = await filterNoteImages(trx, ctx.projectId, noteHtmlFromInput(value))
+        if (isNoteEmpty(text)) throw new UndoRefusal('INVALID_VALUE')
+        if (note.text === text) continue
         await trx
           .updateTable('note')
-          .set({ text: value, updated_at: new Date() })
+          .set({ text, updated_at: new Date() })
           .where('id', '=', id)
           .execute()
         await recordChanges(author, { type: 'note', id }, [
-          { field: 'text', before: note.text, after: value },
+          { field: 'text', before: note.text, after: text },
         ])
       } else if (field === 'deletedAt') {
         // Ключ заметку только кладёт в корзину (null → время); вернуть из корзины может лишь
