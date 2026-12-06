@@ -10,10 +10,7 @@ import {
   parseFilter,
 } from '@alpi/shared'
 import { useQuery } from '@tanstack/react-query'
-import {
-  dealLabelsQueryKey,
-  useDealLabelsApi,
-} from '../../../components/deal-labels/deal-labels-api.tsx'
+import { useDealLabels } from '../../../components/deal-labels/deal-labels-api.tsx'
 import {
   type FilterOption,
   type FilterOptions,
@@ -57,7 +54,6 @@ export function useConditionDirectories(
   menu: Pick<FilterMenuApi, 'products' | 'taskTypes' | 'lostReasons'>,
   projectId: string,
 ): Required<Pick<DealFilterDirectories, 'products' | 'taskTypes' | 'lostReasons' | 'labels'>> {
-  const labelsApi = useDealLabelsApi()
   const key = (name: string) => projectQueryKey(projectId, 'filter-directories', name)
   const products = useQuery({
     queryKey: key('products'),
@@ -74,11 +70,7 @@ export function useConditionDirectories(
     queryFn: () => menu.lostReasons(projectId),
     retry: false,
   })
-  const labels = useQuery({
-    queryKey: dealLabelsQueryKey(projectId),
-    queryFn: () => labelsApi.list(projectId),
-    retry: false,
-  })
+  const labels = useDealLabels(projectId)
   return {
     products: products.data ?? [],
     taskTypes: taskTypes.data ?? [],
@@ -104,7 +96,7 @@ export function dealFilterOptions(
     p.stages.map((s) => ({ value: s.id, label: `${p.name} — ${s.name}` })),
   )
   const people = owners.map(option)
-  const { teams, products, taskTypes, lostReasons } = directories
+  const { teams, products, taskTypes, lostReasons, labels } = directories
   return {
     pipeline: pipelines.map((p) => ({ value: p.id, label: p.name })),
     stage: stages,
@@ -127,6 +119,10 @@ export function dealFilterOptions(
     ...(products ? { product: products.map(option) } : {}),
     ...(taskTypes ? { 'task.type': taskTypes.map(option) } : {}),
     ...(lostReasons ? { lostReason: lostReasons.map(option) } : {}),
+    // «Мітки» (тикет crm-pipedrive-look/27): вариант с цветом — строка условия рисует чип метки.
+    ...(labels
+      ? { labels: labels.map((l) => ({ value: l.id, label: l.name, color: l.color })) }
+      : {}),
   }
 }
 
@@ -146,7 +142,7 @@ export function nextTaskFilter(labels: {
 
 /**
  * Варианты значений полей связанных записей фильтров контактов и организаций (тикет
- * crm-filters/22): поля сделок `deal.*` (воронки, этапы, причины проигрыша, люди), задач
+ * crm-filters/22): поля сделок `deal.*` (воронки, этапы, причины проигрыша, метки, люди), задач
  * `task.*`, товар `product`, люди у полей-пользователей организации и людей; этапы — и у «Угода:
  * етап — був» и «Угода: увійшов на етап».
  */
@@ -163,7 +159,7 @@ export function relatedFilterOptions(
     ...(deal.stage ? { stage: deal.stage } : {}),
     ...(deal.stageEntered ? { stageEntered: deal.stageEntered } : {}),
     ...Object.fromEntries(
-      ['pipeline', 'stage', 'lostReason'].flatMap((field) =>
+      ['pipeline', 'stage', 'lostReason', 'labels'].flatMap((field) =>
         deal[field] ? [[`deal.${field}`, deal[field]]] : [],
       ),
     ),

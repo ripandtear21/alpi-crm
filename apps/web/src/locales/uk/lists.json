@@ -178,7 +178,8 @@
       "wonAt": "Виграно",
       "lostAt": "Програно",
       "lostReason": "Причина програшу",
-      "archivedAt": "Архів"
+      "archivedAt": "Архів",
+      "labels": "Мітки"
     },
     "contacts": {
       "name": "Ім'я",
