@@ -1529,8 +1529,79 @@ describe('панель и колонки канбана как в Pipedrive (т�
     api.rates = RATES
     await renderKanban({ api })
     await waitFor(() => expect(visibleSummary('Новий лід')).toMatch(/1 угода$/))
-    expect(await axeViolations(document.querySelector('.kanban-head') as Element)).toEqual([])
+    expect(await axeViolations(document.querySelector('.page-toolbar') as Element)).toEqual([])
     expect(await axeViolations(head('Новий лід'))).toEqual([])
     expect(await axeViolations(head('Оплата'))).toEqual([])
+  })
+})
+
+describe('панель над канбаном: три строки как в Pipedrive (тикет crm-pipedrive-look/50)', () => {
+  /** Контролы слота по порядку: имя для читалки (aria-label или текст); меню и окна не в счёт. */
+  function controls(slot: Element | null | undefined): string[] {
+    if (!slot) return []
+    return [...slot.querySelectorAll('a, button, select, [role="status"]')]
+      .filter((element) => !element.closest('.ui-popup'))
+      .map((element) => element.getAttribute('aria-label') ?? element.textContent?.trim() ?? '')
+  }
+
+  /** Канбан с закреплённым фильтром; строки панели — контролы слотов «слева» и «справа». */
+  async function renderPanel() {
+    const pinned = fakeFilter({
+      name: 'Великі',
+      conditions: { and: [{ field: 'amount', op: 'gt', value: 500 }] },
+      pinned: true,
+    })
+    const api = fakeDealsApi([fakeDeal({ title: 'Мала', amount: 100 })])
+    api.menu = fakeFilterMenuApi([pinned])
+    await renderKanban({ api })
+    await cardIn('Новий лід', 'Мала')
+    await screen.findByRole('toolbar', { name: 'Закріплені фільтри' })
+    await waitFor(() => expect(counter()).toBe('1 угода'))
+    return [...document.querySelectorAll('.page-toolbar > .page-toolbar__row')].map((row) => ({
+      start: controls(row.querySelector(':scope > .page-toolbar__start')),
+      end: controls(row.querySelector(':scope > .page-toolbar__end')),
+    }))
+  }
+
+  it('порядок §2.1: виды и «+ Угода» | счётчик, воронка, фильтр; закреплённые | сортировка; «Додати умову» | закрытые', async () => {
+    expect(await renderPanel()).toEqual([
+      {
+        start: ['Воронка', 'Список', '+ Угода'],
+        end: ['Угод на канбані', 'Воронка', expect.stringMatching(/^Фільтр: /)],
+      },
+      { start: ['Великі'], end: ['За спаданням', 'Сортувати за: Створено'] },
+      { start: ['Додати умову', 'Показати закриті угоди'], end: [] },
+    ])
+    // «Показати закриті угоди» — справа в строке «Додати умову».
+    const closed = screen.getByRole('button', { name: 'Показати закриті угоди' })
+    expect(closed.closest('.quick-conditions__aside')).not.toBeNull()
+  })
+
+  it('у выбора воронки нет видимой подписи, доступное имя — «Воронка»', async () => {
+    await renderPanel()
+    const select = screen.getByRole('combobox', { name: 'Воронка' })
+    expect(select.getAttribute('aria-label')).toBe('Воронка')
+    expect(document.querySelector('.page-toolbar label')).toBeNull()
+  })
+
+  it('закреплённые фильтры — кнопки-чипы, а не ссылки', async () => {
+    await renderPanel()
+    const bar = screen.getByRole('toolbar', { name: 'Закріплені фільтри' })
+    const chip = within(bar).getByRole('button', { name: 'Великі' })
+    expect(chip.tagName).toBe('BUTTON')
+    expect(chip.classList.contains('pinned-filters__item')).toBe(true)
+    expect(chip.classList.contains('ui-button--quiet')).toBe(false)
+  })
+
+  it('«+ Угода» — зелёная кнопка создания, а не главная лавандовая', async () => {
+    await renderPanel()
+    const create = screen.getByRole('button', { name: '+ Угода' })
+    expect(create.classList.contains('page-toolbar__create')).toBe(true)
+    expect(create.classList.contains('ui-button--primary')).toBe(false)
+  })
+
+  it('axe: панель с закреплёнными фильтрами без нарушений', async () => {
+    await renderPanel()
+    expect(await axeViolations(document.querySelector('.page-toolbar') as Element)).toEqual([])
   })
 })

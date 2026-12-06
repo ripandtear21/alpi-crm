@@ -1,11 +1,12 @@
 /* Переключатель видов «Воронка / Список» (тикет crm-pipedrive-look/11): сегменты .ui-segmented
- * из ui.css, только вместо кнопок — ссылки-иконки. */
+ * из ui.css, только вместо кнопок — ссылки-иконки. Ссылка 30 px и рамка 3 px сверху и снизу —
+ * 36 px, как у остальных контролов панели (тикет crm-pipedrive-look/50). */
 .view-switcher a {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 26px;
+  width: 32px;
+  height: 30px;
   border-radius: var(--r-inner);
   color: var(--ink-3);
   transition:

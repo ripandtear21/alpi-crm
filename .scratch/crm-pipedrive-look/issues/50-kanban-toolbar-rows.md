@@ -1,7 +1,8 @@
 # Панель над канбаном: три строки как в Pipedrive, одна высота контролов, края по доске
 
 Type: task
-Status: open
+Status: claimed 2026-12-06T23:09Z
+Branch: crm-pipedrive-look/50
 Blocked by: 12, 48
 Source: отчёт о проверке вёрстки `/Users/Bogdan/projects/alpi-crm-screens/layout-fixes-2026-12-06.md` (п. 1, 19; скриншоты `01-deals-kanban`, `22-manager-kanban`, `16-avatar-menu`, `03-deals-list` в `/Users/Bogdan/projects/alpi-crm-screens/all/`); экран Pipedrive — `docs/research/pipedrive-screens.md` §2.1. Блокирован тикетами 12 (панель списка сделок, в работе — общий компонент панели строится после неё) и 48 (п. 1 правит `kanban-page.tsx`).
 

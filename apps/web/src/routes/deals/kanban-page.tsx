@@ -48,6 +48,11 @@ import {
 } from '../../components/filter-menu/selection.ts'
 import { NextTaskBadge } from '../../components/next-task/next-task-badge.tsx'
 import {
+  CreateButton,
+  PageToolbar,
+  ToolbarRow,
+} from '../../components/page-toolbar/page-toolbar.tsx'
+import {
   projectHref,
   projectQueryKey,
   useCurrentProject,
@@ -60,7 +65,7 @@ import { Badge } from '../../ui/badge.tsx'
 import { Button } from '../../ui/button.tsx'
 import { cx } from '../../ui/cx.ts'
 import { Skeleton, useAutoHide } from '../../ui/feedback.tsx'
-import { Field, Select } from '../../ui/field.tsx'
+import { Select } from '../../ui/field.tsx'
 import { Menu, type MenuItem } from '../../ui/menu.tsx'
 import { Tabs } from '../../ui/tabs.tsx'
 import type { DealCardApi } from './$dealId/deal-card-api.ts'
@@ -751,126 +756,147 @@ function BoardView({
   const header = (
     // Поиск записи у условий-ссылок «Організація», «Контакт» (тикет crm-filters/32).
     <RecordLookupProvider api={api.menu} projectId={projectId}>
-      <div className="kanban-head">
-        {/* Слева на панели — виды «Воронка / Список» (тикет crm-pipedrive-look/11). */}
-        <div className="kanban-head__start">
-          {pipeline && (
-            <ViewSwitcher
-              current="pipeline"
-              hrefs={{
-                pipeline: boardHref(projectCode, pipeline.id, searchOfView(view, sort)),
-                list: listHref(projectCode, pipeline.id, undefined, menu, closed),
-              }}
-            />
-          )}
-          <h1>{t('kanban.title')}</h1>
-        </div>
-        {pipeline && (
-          <div className="kanban-toolbar">
-            <Field label={t('kanban.pipeline')} className="kanban-toolbar__field">
-              <Select
-                size="sm"
-                value={pipeline.id}
-                onChange={(event) => {
-                  storePipeline(projectId, event.target.value)
-                  setChosenPipeline(event.target.value)
-                  onSearchChange?.(
-                    toRoute({ pipeline: event.target.value, ...searchOfView(view, sort) }),
-                  )
-                }}
-              >
-                {active.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </Select>
-            </Field>
-            <FilterMenu
-              api={api.menu}
-              projectId={projectId}
-              type="deals"
-              selection={menu.selection}
-              onSelect={select}
-              owners={{ users: owners.data ?? [], teams: teams.data ?? [] }}
-              userId={userId}
-              onCreate={() => setEditor({ saved: null, value: EMPTY_FILTER })}
-              onEdit={(filter) => setEditor({ saved: filter, value: filter.conditions })}
-            />
-            {unsaved > 0 && (
-              <span className="kanban-unsaved">
-                <Button size="sm" onClick={() => setEditor({ saved: null, value: menu.tree })}>
-                  {tl('menu.unsaved', { count: unsaved })}
-                </Button>
-                <Button
+      {/*
+       * Панель в три строки, как в Pipedrive §2.1 (тикет crm-pipedrive-look/50): виды и «+ Угода» |
+       * счётчик, воронка, фильтр; закреплённые фильтры | сортировка; «Додати умову» | закрытые.
+       * Видимый <h1> остаётся до тикета 63 (название раздела уходит в верхнюю панель).
+       */}
+      <PageToolbar className="kanban-toolbar">
+        <ToolbarRow
+          start={
+            <>
+              {pipeline && (
+                <ViewSwitcher
+                  current="pipeline"
+                  hrefs={{
+                    pipeline: boardHref(projectCode, pipeline.id, searchOfView(view, sort)),
+                    list: listHref(projectCode, pipeline.id, undefined, menu, closed),
+                  }}
+                />
+              )}
+              <h1>{t('kanban.title')}</h1>
+              {pipeline && (
+                <CreateButton onClick={() => setCreating(true)}>{t('kanban.newDeal')}</CreateButton>
+              )}
+            </>
+          }
+          end={
+            pipeline && (
+              <>
+                {total !== undefined && (
+                  <span className="kanban-count" role="status" aria-label={t('kanban.countLabel')}>
+                    {t('count', { count: total })}
+                  </span>
+                )}
+                {/* Без видимой подписи, как в Pipedrive: имя «Воронка» — для читалки. */}
+                <Select
                   size="sm"
-                  variant="quiet"
-                  aria-label={tl('menu.clearUnsaved')}
-                  title={tl('menu.clearUnsaved')}
-                  onClick={() => applyTree(EMPTY_FILTER)}
+                  aria-label={t('kanban.pipeline')}
+                  className="kanban-toolbar__pipeline"
+                  value={pipeline.id}
+                  onChange={(event) => {
+                    storePipeline(projectId, event.target.value)
+                    setChosenPipeline(event.target.value)
+                    onSearchChange?.(
+                      toRoute({ pipeline: event.target.value, ...searchOfView(view, sort) }),
+                    )
+                  }}
                 >
-                  ×
-                </Button>
-              </span>
-            )}
-            {total !== undefined && (
-              <span className="kanban-count" role="status" aria-label={t('kanban.countLabel')}>
-                {t('count', { count: total })}
-              </span>
-            )}
-            <Button variant="primary" size="sm" onClick={() => setCreating(true)}>
-              {t('kanban.newDeal')}
-            </Button>
-          </div>
-        )}
-      </div>
-      {pipeline && (
-        <div className="kanban-bar">
-          <PinnedFilters
-            api={api.menu}
-            projectId={projectId}
-            type="deals"
-            selection={menu.selection}
-            onSelect={select}
-          />
-          <div className="kanban-options">
-            <SortChoice
-              sort={sort}
-              onChange={chooseSort}
-              columnLabel={(column) => t(`kanban.sort.columns.${column}`)}
+                  {active.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </Select>
+                <FilterMenu
+                  api={api.menu}
+                  projectId={projectId}
+                  type="deals"
+                  selection={menu.selection}
+                  onSelect={select}
+                  owners={{ users: owners.data ?? [], teams: teams.data ?? [] }}
+                  userId={userId}
+                  onCreate={() => setEditor({ saved: null, value: EMPTY_FILTER })}
+                  onEdit={(filter) => setEditor({ saved: filter, value: filter.conditions })}
+                />
+                {unsaved > 0 && (
+                  <span className="kanban-unsaved">
+                    <Button size="sm" onClick={() => setEditor({ saved: null, value: menu.tree })}>
+                      {tl('menu.unsaved', { count: unsaved })}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="quiet"
+                      icon
+                      aria-label={tl('menu.clearUnsaved')}
+                      title={tl('menu.clearUnsaved')}
+                      onClick={() => applyTree(EMPTY_FILTER)}
+                    >
+                      ×
+                    </Button>
+                  </span>
+                )}
+              </>
+            )
+          }
+        />
+        {pipeline && (
+          <>
+            <ToolbarRow
+              start={
+                <PinnedFilters
+                  api={api.menu}
+                  projectId={projectId}
+                  type="deals"
+                  selection={menu.selection}
+                  onSelect={select}
+                />
+              }
+              end={
+                <SortChoice
+                  sort={sort}
+                  onChange={chooseSort}
+                  columnLabel={(column) => t(`kanban.sort.columns.${column}`)}
+                />
+              }
             />
-            <Button
-              size="sm"
-              variant="quiet"
-              className="kanban-closed"
-              onClick={() => setView({ ...view, closed: !closed })}
-            >
-              {closed ? t('kanban.hideClosed') : t('kanban.showClosed')}
-            </Button>
-          </div>
-          <QuickConditions
-            key={quickKey}
-            api={api.menu}
-            projectId={projectId}
-            entity="deals"
-            value={{ selection: menu.selection, quick: menu.quick }}
-            onChange={(quick) => changeMenu({ ...menu, quick })}
-            options={options}
-            customFields={customFields}
-            fieldLabels={nextTask.fieldLabels}
-            visibilities={visibilities}
-            onSaved={(filter) => {
-              setQuickKey((n) => n + 1)
-              changeMenu({
-                ...menu,
-                selection: { kind: 'filter', id: filter.id },
-                quick: [],
-                tree: EMPTY_FILTER,
-              })
-            }}
-          />
-        </div>
-      )}
+            <ToolbarRow
+              start={
+                <QuickConditions
+                  key={quickKey}
+                  api={api.menu}
+                  projectId={projectId}
+                  entity="deals"
+                  value={{ selection: menu.selection, quick: menu.quick }}
+                  onChange={(quick) => changeMenu({ ...menu, quick })}
+                  options={options}
+                  customFields={customFields}
+                  fieldLabels={nextTask.fieldLabels}
+                  visibilities={visibilities}
+                  onSaved={(filter) => {
+                    setQuickKey((n) => n + 1)
+                    changeMenu({
+                      ...menu,
+                      selection: { kind: 'filter', id: filter.id },
+                      quick: [],
+                      tree: EMPTY_FILTER,
+                    })
+                  }}
+                  aside={
+                    <Button
+                      size="sm"
+                      variant="quiet"
+                      onClick={() => setView({ ...view, closed: !closed })}
+                    >
+                      {closed ? t('kanban.hideClosed') : t('kanban.showClosed')}
+                    </Button>
+                  }
+                />
+              }
+            />
+          </>
+        )}
+      </PageToolbar>
       {editor && (
         <FilterEditor
           entity="deals"
@@ -1643,17 +1669,8 @@ function SortChoice({
   const desc = sort.direction === 'desc'
   const direction = desc ? t('kanban.sort.desc') : t('kanban.sort.asc')
   return (
+    // «↓ Сортувати за: … ▾», как в Pipedrive §2.1: стрелка направления — перед полем.
     <span className="kanban-sort">
-      <Menu
-        label={t('kanban.sort.label', { column: columnLabel(sort.column) })}
-        size="sm"
-        variant="quiet"
-        items={KANBAN_SORT_COLUMNS.map((column) => ({
-          id: column,
-          label: columnLabel(column),
-          onSelect: () => onChange({ column, direction: sort.direction }),
-        }))}
-      />
       <Button
         size="sm"
         variant="quiet"
@@ -1664,6 +1681,17 @@ function SortChoice({
       >
         <span aria-hidden="true">{desc ? '↓' : '↑'}</span>
       </Button>
+      <Menu
+        label={t('kanban.sort.label', { column: columnLabel(sort.column) })}
+        size="sm"
+        variant="quiet"
+        align="end"
+        items={KANBAN_SORT_COLUMNS.map((column) => ({
+          id: column,
+          label: columnLabel(column),
+          onSelect: () => onChange({ column, direction: sort.direction }),
+        }))}
+      />
     </span>
   )
 }

@@ -185,6 +185,11 @@
   --win-solid: #218352;
   --lose-solid: #c93b3b;
   --on-solid: #ffffff;
+  /* Кнопка создания («+ Угода» и т. п.) — зелёная, как в Pipedrive (решение владельца 2026-12-06):
+     белый текст на заливке не ниже 4,5 : 1 (styles/tokens.test.ts). */
+  --create: #218352;
+  --create-hover: #1b6e45;
+  --create-ink: #ffffff;
   --nav-on: var(--hover);
   --nav-on-ink: var(--ink);
   --nav-on-meta: var(--ink-3);
@@ -232,6 +237,9 @@
   --win-solid: #17804a;
   --lose-solid: #b42318;
   --on-solid: #ffffff;
+  --create: #17804a;
+  --create-hover: #136b3e;
+  --create-ink: #ffffff;
   --nav-on: #e4daff;
   --nav-on-ink: #5537c2;
   --nav-on-meta: #5537c2;

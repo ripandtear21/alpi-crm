@@ -11,6 +11,17 @@ const css = readFileSync(
   'utf8',
 ).replace(/\/\*[\s\S]*?\*\//g, '')
 
+describe('переключатель видов: высота', () => {
+  // Тикет crm-pipedrive-look/50: ссылка 30 px + рамка .ui-segmented по 3 px = 36 px (--control-h),
+  // как у остальных контролов панели раздела.
+  it('ссылка — 30 px в высоту', () => {
+    const rule = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].find(
+      (match) => (match[1] ?? '').trim() === '.view-switcher a',
+    )?.[2]
+    expect(rule).toMatch(/(?:^|[\s;])height:\s*30px;/)
+  })
+})
+
 describe('переключатель видов: выбранный вид', () => {
   it('фон и текст — токены текущего пункта --nav-on и --nav-on-ink', () => {
     const rule = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].find(
