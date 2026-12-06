@@ -111,6 +111,23 @@ describe('NoteEditor: форматирование', () => {
     await waitFor(() => expect(last()).toContain(`<${tag}>Привіт</${tag}>`))
   })
 
+  it('Ctrl+B без выделения — набор дальше жирным; символ места курсора в HTML не попадает', async () => {
+    const { editor, last } = renderEditor('<p>Привіт</p>')
+    select(editor, 'Привіт')
+    window.getSelection()?.collapseToEnd()
+    fireEvent.keyDown(editor, { key: 'b', ctrlKey: true })
+    const bold = editor.querySelector('b')
+    expect(bold).not.toBeNull()
+    // Набор браузера — в узел под курсором; здесь его повторяем руками.
+    const caret = window.getSelection()?.getRangeAt(0)
+    expect(caret?.startContainer.parentNode).toBe(bold)
+    if (caret?.startContainer.nodeType === Node.TEXT_NODE) {
+      ;(caret.startContainer as Text).appendData('світ')
+    }
+    fireEvent.input(editor)
+    await waitFor(() => expect(last()).toBe('<p>Привіт<b>світ</b></p>'))
+  })
+
   it('повторное нажатие снимает жирный', async () => {
     const { editor, last } = renderEditor('<p>Привіт <b>світ</b></p>')
     select(editor, 'світ')

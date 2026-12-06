@@ -3,8 +3,8 @@ import { can, isNoteEmpty, noteHtmlFromInput, type UndoLaterEdit } from '@alpi/s
 import { sql, type Transaction } from 'kysely'
 import { recordChanges } from '../../change-log/record.ts'
 import { removeLine } from '../../deals/lines.ts'
-import { filterNoteImages } from '../../notes/images.ts'
 import type { DealContext } from '../../deals/store.ts'
+import { filterNoteImages } from '../../notes/images.ts'
 import { ENTITY_COLUMN, ENTITY_TYPES, type EntityType } from '../../timeline/entity.ts'
 import { type AttachedType, trashAttached } from '../../trash/attached.ts'
 import {

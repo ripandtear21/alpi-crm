@@ -1,7 +1,7 @@
-import { formatPhone } from '@alpi/shared'
+import { formatPhone, isNoteEmpty, noteImageSrc } from '@alpi/shared'
 import { type QueryKey, useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { type ChangeEvent, type FormEvent, type ReactNode, useState } from 'react'
+import { type ChangeEvent, type FormEvent, type ReactNode, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { Format } from '../../format/format.ts'
 import { useFormat } from '../../format/format-provider.tsx'
@@ -9,8 +9,10 @@ import { TaskTypeIcon } from '../../routes/settings/task-types-page.tsx'
 import { Button } from '../../ui/button.tsx'
 import { cx } from '../../ui/cx.ts'
 import { Progress } from '../../ui/feedback.tsx'
-import { Field, Input, Textarea } from '../../ui/field.tsx'
+import { Field, Input } from '../../ui/field.tsx'
 import { Tabs } from '../../ui/tabs.tsx'
+import { NoteEditor, type NoteImages } from '../note-editor/note-editor.tsx'
+import { NoteHtml } from '../note-editor/note-html.tsx'
 import { projectQueryKey, useProjectCode } from '../project-switcher/current-project.tsx'
 import { TaskForm } from '../task-form/task-form.tsx'
 import {
@@ -37,6 +39,11 @@ import './timeline.css'
 //
 // Изменение, сделанное откатом операции (тикет crm-history/07), помечено «скасування операції X»
 // со ссылкой на «Налаштування → Історія операцій»; автор строки — тот, кто откатил.
+//
+// Заметки с форматированием (тикет crm-pipedrive-look/45): поле заметки и «Змінити» — редактор
+// NoteEditor, текст в «Історії» — NoteHtml (вторая очистка на клиенте, превью картинок файлов
+// CRM). Картинка из редактора загружается файлом этой записи; превью — содержимое файла через
+// клиент ленты (запрос с заголовком проекта).
 
 /** Корень ключей кэша ленты записи: экран сбрасывает его после своих изменений записи. */
 export function timelineQueryKey(projectId: string, entity: TimelineEntity, id: string): QueryKey {
@@ -116,6 +123,20 @@ export function Timeline(props: TimelineProps) {
   )
 }
 
+/** Картинки заметок записи: загрузка файлом этой записи и содержимое файла CRM для превью. */
+function useNoteImages({ api, projectId, entity, id }: TimelineProps): NoteImages {
+  return useMemo(
+    () => ({
+      async upload(file: File) {
+        const { id: fileId } = await api.uploadFile(projectId, entity, id, file)
+        return noteImageSrc({ record: entity, recordId: id, fileId })
+      },
+      load: (ref) => api.downloadFile(projectId, ref.record, ref.recordId, ref.fileId),
+    }),
+    [api, projectId, entity, id],
+  )
+}
+
 function useErrorText() {
   const { t } = useTranslation('timeline')
   return (error: unknown) => {
@@ -165,43 +186,40 @@ function TaskTab({
   )
 }
 
-function NoteForm({
-  api,
-  projectId,
-  entity,
-  id,
-  onAdded,
-}: TimelineProps & { onAdded: () => void }) {
+function NoteForm(props: TimelineProps & { onAdded: () => void }) {
+  const { api, projectId, entity, id, onAdded } = props
   const { t } = useTranslation('timeline')
   const errorText = useErrorText()
+  const images = useNoteImages(props)
   const [text, setText] = useState('')
+  // Новый ключ — пустой редактор после сохранения.
+  const [round, setRound] = useState(0)
   const add = useMutation({
     mutationFn: (value: string) => api.addNote(projectId, entity, id, value),
     onSuccess: () => {
       setText('')
+      setRound((value) => value + 1)
       onAdded()
     },
   })
+  const save = () => {
+    if (!isNoteEmpty(text)) add.mutate(text)
+  }
   const submit = (event: FormEvent) => {
     event.preventDefault()
-    if (text.trim() === '') return
-    add.mutate(text.trim())
+    save()
   }
   return (
     <form className="timeline__form" onSubmit={submit} aria-label={t('composer.note')}>
-      <Field
+      <NoteEditor
+        key={round}
         label={t('note.text')}
-        error={add.isError ? errorText(add.error) : undefined}
-        className="timeline__field"
-      >
-        <Textarea
-          value={text}
-          rows={3}
-          maxLength={20_000}
-          placeholder={t('note.placeholder')}
-          onChange={(event) => setText(event.target.value)}
-        />
-      </Field>
+        placeholder={t('note.placeholder')}
+        images={images}
+        onChange={setText}
+        onSubmit={save}
+        {...(add.isError ? { error: errorText(add.error) } : {})}
+      />
       <div className="timeline__actions">
         <Button type="submit" variant="primary" size="sm" busy={add.isPending}>
           {t('note.save')}
@@ -506,25 +524,19 @@ function DeleteButton({
   )
 }
 
-function NoteBody({
-  api,
-  projectId,
-  entity,
-  id,
-  item,
-  note,
-  canEdit,
-  canDelete,
-  onChanged,
-}: TimelineProps & {
-  item: TimelineItem
-  note: NonNullable<TimelineItem['note']>
-  canEdit: boolean
-  canDelete: boolean
-  onChanged: () => void
-}) {
+function NoteBody(
+  props: TimelineProps & {
+    item: TimelineItem
+    note: NonNullable<TimelineItem['note']>
+    canEdit: boolean
+    canDelete: boolean
+    onChanged: () => void
+  },
+) {
+  const { api, projectId, entity, id, item, note, canEdit, canDelete, onChanged } = props
   const { t } = useTranslation('timeline')
   const errorText = useErrorText()
+  const images = useNoteImages(props)
   const [draft, setDraft] = useState<string | null>(null)
   const save = useMutation({
     mutationFn: (text: string) => api.updateNote(projectId, entity, id, item.id, text),
@@ -540,18 +552,26 @@ function NoteBody({
   const error = save.error ?? remove.error
 
   if (draft !== null) {
+    const submit = () => {
+      if (!isNoteEmpty(draft)) save.mutate(draft)
+    }
     return (
       <form
         className="timeline__form"
         aria-label={t('note.edit')}
         onSubmit={(event) => {
           event.preventDefault()
-          if (draft.trim() !== '') save.mutate(draft.trim())
+          submit()
         }}
       >
-        <Field label={t('note.text')} error={save.isError ? errorText(save.error) : undefined}>
-          <Textarea value={draft} rows={3} onChange={(event) => setDraft(event.target.value)} />
-        </Field>
+        <NoteEditor
+          label={t('note.text')}
+          initialHtml={note.text}
+          images={images}
+          onChange={setDraft}
+          onSubmit={submit}
+          {...(save.isError ? { error: errorText(save.error) } : {})}
+        />
         <div className="timeline__actions">
           <Button type="submit" size="sm" variant="primary" busy={save.isPending}>
             {t('note.save')}
@@ -565,7 +585,7 @@ function NoteBody({
   }
   return (
     <>
-      <p className="timeline__note">{note.text}</p>
+      <NoteHtml className="timeline__note" html={note.text} images={images} />
       {(canEdit || canDelete) && (
         <div className="timeline__actions">
           {canEdit && (
