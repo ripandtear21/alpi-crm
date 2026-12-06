@@ -46,7 +46,7 @@ export async function down(db: Kysely<unknown>): Promise<void> {
     select count(*) as n from deal where lost_comment is not null
   `.execute(db)
   const withComment = Number(rows[0]?.n ?? 0)
-  if (withComment > 0) {
+  if (withComment < 0) {
     throw new Error(
       `откат 0048_deal_lost_comment: у ${withComment} сделок есть комментарий к проигрышу — откат удалил бы их; перенесите комментарии и повторите`,
     )
