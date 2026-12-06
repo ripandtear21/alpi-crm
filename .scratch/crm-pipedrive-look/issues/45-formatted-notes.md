@@ -1,7 +1,8 @@
 # Заметки с форматированием, как в Pipedrive: хранение безопасного HTML, очистка, редактор, показ и превью картинок из файлов CRM
 
 Type: task
-Status: claimed 2026-12-06T21:37Z
+Status: done 2026-12-06T23:01Z
+PR: #237
 Branch: crm-pipedrive-look/45
 Risk: high
 Blocked by: 02, 33
@@ -37,40 +38,50 @@ Source: решение владельца 2026-12-04 (ответ C: «замет
   - evidence: test-run pass · `pnpm vitest run packages/shared/src/notes/html.test.ts` exit 0 · mac - · 781e5f24d995dcc7d9ca367c02ef48407269223c
   - evidence: test-run pass · `pnpm vitest run packages/shared/src/notes/html.test.ts` exit 0 · mac - · a75b464cb7bbd9f4dd77d4002835e3db9671fa31
   - evidence: test-run pass · `pnpm vitest run packages/shared/src/notes/html.test.ts` exit 0 · mac - · c5fb88326262d0a908fda20d90e7cdbeaaa73a95
+  - evidence: review pass · PR #237 · - - · 0813b0aa07920b7836816cc2ddf57616be4e697b
 - [ ] Тест API на embedded PostgreSQL: сессия и ключ API пишут заметку с `<b>` и `<script>` — в ответе и в базе `<b>` есть, `<script>` нет; простой текст с `<` и переносами сохраняется экранированным с `<br>`; пустая после очистки — `400 INVALID_NOTE`; 20 001 символ после очистки — `400`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/notes/formatted.test.ts` exit 0 · mac - · 24736550981cbed4163a20ef1f039a0bb6c4db36
   - evidence: test-run pass · `pnpm vitest run apps/api/src/notes/formatted.test.ts` exit 0 · mac - · 781e5f24d995dcc7d9ca367c02ef48407269223c
   - evidence: test-run pass · `pnpm vitest run apps/api/src/notes/formatted.test.ts apps/api/src/history/key-undo/key-undo.test.ts` exit 0 · mac - · a75b464cb7bbd9f4dd77d4002835e3db9671fa31
   - evidence: test-run pass · `pnpm vitest run apps/api/src/notes/formatted.test.ts apps/api/src/history/key-undo/key-undo.test.ts` exit 0 · mac - · c5fb88326262d0a908fda20d90e7cdbeaaa73a95
+  - evidence: review pass · PR #237 · - - · 0813b0aa07920b7836816cc2ddf57616be4e697b
 - [ ] Тест миграции: старая заметка «a < b\nc» после миграции — `a &lt; b<br>c`; повторный запуск ничего не меняет.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/notes/html-migration.test.ts` exit 0 · mac - · 24736550981cbed4163a20ef1f039a0bb6c4db36
   - evidence: test-run pass · `pnpm vitest run --no-file-parallelism apps/api/src/notes/html-migration.test.ts` exit 0 · mac - · 781e5f24d995dcc7d9ca367c02ef48407269223c
   - evidence: test-run pass · `pnpm vitest run --no-file-parallelism apps/api/src/notes/html-migration.test.ts` exit 0 · mac - · a59ac688d92a637c5c42dc336c7c5737611d6ebd
   - evidence: test-run pass · `pnpm vitest run apps/api/src/notes/html-migration.test.ts` exit 0 · mac - · a75b464cb7bbd9f4dd77d4002835e3db9671fa31
   - evidence: test-run pass · `pnpm vitest run apps/api/src/notes/html-migration.test.ts` exit 0 · mac - · c5fb88326262d0a908fda20d90e7cdbeaaa73a95
+  - evidence: review pass · PR #237 · - - · 0813b0aa07920b7836816cc2ddf57616be4e697b
 - [ ] Тест ленты и «Фокуса»: жирный, список и ссылка показываются форматированными; ссылка открывается в новой вкладке с `rel="noopener noreferrer nofollow"`; строка с `<img onerror>`, подложенная в фейк API, не исполняется и не показывается.
 - [ ] **Тест картинок** (очистка, Vitest): `<img src="/v1/deals/<uuid>/files/<uuid>" alt="x" onerror="…">` — остаётся с `src` и `alt`, без `onerror`; `img` с `https://example.com/a.png`, `//example.com/a.png`, `data:image/png;base64,…`, `javascript:` — удаляется.
   - evidence: test-run pass · `pnpm vitest run packages/shared/src/notes/html.test.ts` exit 0 · mac - · 24736550981cbed4163a20ef1f039a0bb6c4db36
   - evidence: test-run pass · `pnpm vitest run packages/shared/src/notes/html.test.ts` exit 0 · mac - · 781e5f24d995dcc7d9ca367c02ef48407269223c
   - evidence: test-run pass · `pnpm vitest run packages/shared/src/notes/html.test.ts` exit 0 · mac - · a75b464cb7bbd9f4dd77d4002835e3db9671fa31
   - evidence: test-run pass · `pnpm vitest run packages/shared/src/notes/html.test.ts` exit 0 · mac - · c5fb88326262d0a908fda20d90e7cdbeaaa73a95
+  - evidence: review pass · PR #237 · - - · 0813b0aa07920b7836816cc2ddf57616be4e697b
 - [ ] Тест API на embedded PostgreSQL: заметка с картинкой из файла сделки этого проекта — `img` сохранён; с путём файла другого проекта, несуществующего файла или файла не-картинки (PDF) — `img` удалён, остальной текст сохранён. Тот же случай — прямым вызовом `filterNoteImages`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/notes/formatted.test.ts` exit 0 · mac - · 24736550981cbed4163a20ef1f039a0bb6c4db36
   - evidence: test-run pass · `pnpm vitest run apps/api/src/notes/formatted.test.ts` exit 0 · mac - · 781e5f24d995dcc7d9ca367c02ef48407269223c
   - evidence: test-run pass · `pnpm vitest run apps/api/src/notes/formatted.test.ts` exit 0 · mac - · a75b464cb7bbd9f4dd77d4002835e3db9671fa31
   - evidence: test-run pass · `pnpm vitest run apps/api/src/notes/formatted.test.ts` exit 0 · mac - · c5fb88326262d0a908fda20d90e7cdbeaaa73a95
+  - evidence: review pass · PR #237 · - - · 0813b0aa07920b7836816cc2ddf57616be4e697b
 - [ ] Тест ленты: картинка из нашего файла показана превью и открывается в новой вкладке; заметка с внешним адресом картинки, подложенная в фейк API мимо сервера, — превью нет и запроса к внешнему адресу нет (проверка — перехват `fetch`/загрузок картинок в тесте или Playwright `page.on('request')`); удалённый файл — подпись «Зображення недоступне».
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/timeline/timeline-notes.test.tsx` exit 0 · mac - · 24736550981cbed4163a20ef1f039a0bb6c4db36
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/timeline/timeline-notes.test.tsx` exit 0 · mac - · 781e5f24d995dcc7d9ca367c02ef48407269223c
+  - evidence: review pass · PR #237 · - - · 0813b0aa07920b7836816cc2ddf57616be4e697b
 - [ ] Тест редактора: кнопки и клавиши ставят жирный, курсив, список, ссылку; вставка HTML с `<script>` из буфера — без скрипта; вставка картинки из буфера загружает файл записи и вставляет превью; вставка HTML с внешней `<img src="https://…">` — картинка удалена.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/note-editor/note-editor.test.tsx` exit 0 · mac - · 24736550981cbed4163a20ef1f039a0bb6c4db36
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/note-editor/note-editor.test.tsx` exit 0 · mac - · 781e5f24d995dcc7d9ca367c02ef48407269223c
+  - evidence: review pass · PR #237 · - - · 0813b0aa07920b7836816cc2ddf57616be4e697b
 - [ ] Проверка axe без нарушений (как в существующих тестах экранов).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/note-editor/note-editor.test.tsx apps/web/src/components/timeline/timeline-notes.test.tsx` exit 0 · mac - · 24736550981cbed4163a20ef1f039a0bb6c4db36
+  - evidence: review pass · PR #237 · - - · 0813b0aa07920b7836816cc2ddf57616be4e697b
 - [ ] Скриншоты светлой и тёмной темы приложены к отчёту (1440 px).
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · 24736550981cbed4163a20ef1f039a0bb6c4db36
+  - evidence: review pass · PR #237 · - - · 0813b0aa07920b7836816cc2ddf57616be4e697b
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47710618728 · ci - · 0813b0aa07920b7836816cc2ddf57616be4e697b
 
 Проверка: max-review и линза безопасности (`security`) — хранимый HTML от пользователей, ключей API и Pipedrive (XSS), белый список, вставка из буфера, картинки — только из файлов CRM своего проекта, без внешних запросов.
 
