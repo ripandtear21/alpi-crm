@@ -28,10 +28,18 @@ Source: решение оркестратора 2026-12-04 по новому п�
 ## Done when
 
 - [ ] Тест редактора: каждый из восьми операторов, в том числе «Мітки = A» (`eq`) для приёмки spec.md, собирается в дерево, которое принимает `parseFilter`; удалённая метка — «видалена мітка».
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/label-conditions.test.tsx apps/web/src/routes/deals/list/filter-options.test.ts` exit 0 · mac - · 21d44e4e85b55841ba8e7bb8d0b42e1252c6f89e
 - [ ] Тест списка: колонка «Мітки» показывает чипы меток строки.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/label-conditions.test.tsx apps/web/src/routes/deals/list/lists.test.tsx packages/shared/src/filters/sort.test.ts` exit 0 · mac - · 21d44e4e85b55841ba8e7bb8d0b42e1252c6f89e
 - [ ] Проверка axe без нарушений (как в существующих тестах экранов).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/label-conditions.test.tsx` exit 0 (axeViolations редактора и таблицы) · mac - · 21d44e4e85b55841ba8e7bb8d0b42e1252c6f89e
 - [ ] Скриншоты светлой и тёмной темы приложены к отчёту (1440 px).
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · 21d44e4e85b55841ba8e7bb8d0b42e1252c6f89e
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
 ## Результат
+
+- Редактор фильтра: поле «Мітки» в группе «Угода» (у контактов, организаций и задач — «Угода: Мітки», `deal.labels`). Значение — флажки с чипами меток (`LabelChip`, справочник `useDealLabels`) в порядке справочника; значение всегда список, смена оператора выбор не сбрасывает. Подписи восьми операторов — `filters:opsByType.labels`. Выбранная метка, которой нет в справочнике, — флажок «видалена мітка». Код — `apps/web/src/components/filter-menu/condition-row.tsx` (`labelSetControl`), варианты — `apps/web/src/routes/deals/list/filter-options.ts`.
+- Колонка `labels` в `LIST_COLUMNS.deals`, не по умолчанию и без сортировки (`DEAL_UNSORTED` в `packages/shared/src/filters/index.ts`). Ячейка — чипы меток строки (`labelIds` в `DealRow`), задана в `apps/web/src/routes/deals/list/deals-list-page.tsx`.
+- Не сделано здесь: CSV-выгрузка колонки `labels` (`apps/api/src/export/deals.ts`, файл тикета 47) даёт пустую колонку с заголовком `labels` — оркестратор вынес в отдельный долг. Скриншоты обеих тем (пункт 4) делает проверяющий.
