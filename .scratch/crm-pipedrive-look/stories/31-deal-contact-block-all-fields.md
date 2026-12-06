@@ -183,3 +183,19 @@ Code: `apps/web/src/routes/deals/$dealId/deal-card.css:295-305` · key lines: 29
 4. Когда меню «⋯» блока не показывается?
    - Ответ: без права менять сделку, пока контакт грузится и когда контакт вне охвата.
    - Строки: `apps/web/src/routes/deals/$dealId/deal-sidebar.tsx:849-850`
+
+## 9. Что нашёл review и что осталось
+
+> NARROW: VERIFIED
+> Голова 403899d2 после rebase на 63b9ac51 (защита main требует актуальную ветку): range-diff — все 8 коммитов «=», изменения кода совпадают с проверенной головой 8a06c813, отличаются только номера строк в заголовках @@.
+> Noted: после тикета 09 блок «Контакт» с правкой на месте виден и в боковой панели канбана (apps/web/src/routes/deals/deal-panel.tsx:108); работает тем же компонентом и кэшем, скриншотами этот вид не покрыт [low]
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 38159
+>
+> could not verify: блок «Контакт» внутри боковой панели канбана (deal-panel.tsx:108, после тикета 09) скриншотами не снимался
+
+Code: `apps/web/src/routes/deals/deal-panel.tsx:108-108` · key lines: 108
+
+```tsx
+        <DealCardScreen
+```

@@ -232,3 +232,13 @@ Code: `apps/web/src/components/view-switcher/view-switcher.css:21-24` · key lin
 3. Что покажет шапка колонки, когда курса НБУ нет?
    - Ответ: суммы по валютам через «·» и число сделок; «курс НБУ недоступний» — только в подсказке и скрытом тексте.
    - Строки: `apps/web/src/routes/deals/list/uah-total.tsx:46-59`
+
+## 12. Что нашёл review и что осталось
+
+> VERIFIED
+> Второй раунд: все три пункта первого раунда исправлены (kanban.css:105, deal-card.css:9,88,127-139; kanban.css:78-85; kanban.css:65, view-switcher.css:21-24); правки deal-card.css касаются только .kanban-card (kanban-page.tsx:1440).
+> Noted: в тёмной теме --nav-on равен --hover, выбранный вид выделен слабо — вопрос к токенам дизайн-системы, не к тикету [low]
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 117881 + 60140 = 178021
+>
+> could not verify: девять CSS-мутантов исполнителя не повторялись; полные pnpm test и e2e — на CI

@@ -178,3 +178,18 @@ export async function down(db: Kysely<unknown>): Promise<void> {
 3. Почему `coalesce` в ключе сортировки не смешивает две причины одной сделки?
    - Ответ: проверка базы из 0048 оставляет у проигранной сделки ровно одну из `lost_reason_id` и `lost_reason_text`, а у открытой и выигранной — ни одной.
    - Строки: `apps/api/src/deals/board.ts:474-477`
+
+## 10. Что нашёл review и что осталось
+
+> VERIFIED
+> Noted: .scratch/crm-pipedrive-look/issues/47-wave-followups-lost-reason-and-list.md:36 [low] — пункт «pnpm verify зелёный» закрывается evidence ci-check при закрытии тикета; .scratch/crm-pipedrive-look/stories/47-wave-followups-lost-reason-and-list.md:3 [low] — в шапке Code story «PR: -» вместо #250
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 75615 + 77361 = 152976
+>
+> could not verify: мутанты исполнителя не повторены — копии shared нужен node_modules, мигратор берёт папку миграций рядом с src/migrate.ts; deals.test.ts, fields.test.ts и project-isolation.test.ts локально не запускались, их покрывает CI
+
+Code: `.scratch/crm-pipedrive-look/issues/47-wave-followups-lost-reason-and-list.md:36-36` · key lines: 36
+
+```md
+
+```

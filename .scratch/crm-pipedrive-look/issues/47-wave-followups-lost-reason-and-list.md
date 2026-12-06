@@ -1,7 +1,8 @@
 # Долги волны 23 в API: свободная причина проигрыша в выгрузке, сортировке и кодах полей, длина после обрезки, откат 0048
 
 Type: task
-Status: claimed 2026-12-06T14:03Z
+Status: done 2026-12-06T17:17Z
+PR: #250
 Branch: crm-pipedrive-look/47
 Blocked by: None — can start immediately
 Risk: —
@@ -28,11 +29,18 @@ Source: отчёт волны crm-pipedrive-look (тикеты 04, 23, 29, 36, 3
 
 - [ ] Тест экспорта: сделка со свободной причиной и комментарием — причина и комментарий в CSV.
   - evidence: test-run pass · `pnpm vitest run --no-file-parallelism apps/api/src/deals/list-actions.test.ts` exit 0 · mac - · 11ecaf468556e8a48d52bc167f9a4e32b0df4a35
+  - evidence: review pass · PR #250 · - - · f9a5a6d203ef945fe8cbf3b04ec6726df6b0cc54
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47672511456 · ci - · f9a5a6d203ef945fe8cbf3b04ec6726df6b0cc54
 - [ ] Тест сортировки: сделки со свободной причиной сортируются по тексту причины.
   - evidence: test-run pass · `pnpm vitest run --no-file-parallelism apps/api/src/deals/sort.test.ts` exit 0 · mac - · 11ecaf468556e8a48d52bc167f9a4e32b0df4a35
+  - evidence: review pass · PR #250 · - - · f9a5a6d203ef945fe8cbf3b04ec6726df6b0cc54
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47672511456 · ci - · f9a5a6d203ef945fe8cbf3b04ec6726df6b0cc54
 - [ ] Тест API: причина из 200 символов с пробелом по краю принимается и ключом, и сессией.
   - evidence: test-run pass · `pnpm vitest run --no-file-parallelism apps/api/src/deals/api-key.test.ts apps/api/src/deals/deals.test.ts` exit 0 · mac - · 11ecaf468556e8a48d52bc167f9a4e32b0df4a35
+  - evidence: review pass · PR #250 · - - · f9a5a6d203ef945fe8cbf3b04ec6726df6b0cc54
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47672511456 · ci - · f9a5a6d203ef945fe8cbf3b04ec6726df6b0cc54
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47672511456 · ci - · f9a5a6d203ef945fe8cbf3b04ec6726df6b0cc54
 
 ## Результат
 

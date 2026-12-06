@@ -1,7 +1,8 @@
 # Канбан: переключатель видов иконками и шапки колонок цепочкой шевронов
 
 Type: task
-Status: claimed 2026-12-06T14:03Z
+Status: done 2026-12-06T17:16Z
+PR: #248
 Branch: crm-pipedrive-look/11
 Blocked by: 10
 Source: решение владельца 2026-12-04 (пункт 1); .scratch/crm-pipedrive-look/spec.md («Канбан и боковая панель»; решение владельца 2026-12-04 по вопросу 2 — вариант А: «≈ N ₴ · M угод», суммы по валютам в подсказке); docs/research/pipedrive-parity.md (строки 3.1, 4.1, 4.2); экран Pipedrive — docs/research/pipedrive-screens.md (§2.1 панель над канбаном, §2.2 «Колонки этапов»); после `crm-filters/19`
@@ -29,15 +30,24 @@ Source: решение владельца 2026-12-04 (пункт 1); .scratch/cr
 
 - [ ] Тест канбана: переключатель видов слева, «Список» ведёт на список с той же воронкой; шапка колонки — название и одна строка итога с числом и склонением для 1, 2, 5, 21 сделки; подсказка — суммы по валютам.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/kanban-page.test.tsx` exit 0 · mac - · ebdc4c125d73fe1a4246a339d0222ec2df0c8f7a
+  - evidence: review pass · PR #248 · - - · 7d6d08c4c957b6769cbd461db015fa8615d1cefe
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47671720219 · ci - · 7d6d08c4c957b6769cbd461db015fa8615d1cefe
 - [ ] Тест переключателя видов: управляется с клавиатуры, выбранный вид отмечен.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/view-switcher/view-switcher.test.tsx` exit 0 · mac - · ebdc4c125d73fe1a4246a339d0222ec2df0c8f7a
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/view-switcher/view-switcher.test.tsx apps/web/src/components/view-switcher/view-switcher-css.test.ts` exit 0 · mac - · 28898d9dd73365fc719c022ef66245ac32a9cb5b
+  - evidence: review pass · PR #248 · - - · 7d6d08c4c957b6769cbd461db015fa8615d1cefe
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47671720219 · ci - · 7d6d08c4c957b6769cbd461db015fa8615d1cefe
 - [ ] Проверка axe без нарушений (как в существующих тестах экранов).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/view-switcher/view-switcher.test.tsx apps/web/src/routes/deals/kanban-page.test.tsx` exit 0 (axe) · mac - · ebdc4c125d73fe1a4246a339d0222ec2df0c8f7a
+  - evidence: review pass · PR #248 · - - · 7d6d08c4c957b6769cbd461db015fa8615d1cefe
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47671720219 · ci - · 7d6d08c4c957b6769cbd461db015fa8615d1cefe
 - [ ] Скриншоты светлой и тёмной темы приложены к отчёту (1440 px).
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · ebdc4c125d73fe1a4246a339d0222ec2df0c8f7a
+  - evidence: review pass · PR #248 · - - · 7d6d08c4c957b6769cbd461db015fa8615d1cefe
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47671720219 · ci - · 7d6d08c4c957b6769cbd461db015fa8615d1cefe
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47671720219 · ci - · 7d6d08c4c957b6769cbd461db015fa8615d1cefe
 
 ## Результат
 
