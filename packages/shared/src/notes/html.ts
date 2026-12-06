@@ -16,7 +16,8 @@ import sanitizeHtml from 'sanitize-html'
 // одна и та же в Node и в браузере, без DOM. DOMPurify в Node требует jsdom, а под happy-dom в
 // тестах клиента работает ненадёжно; js-xss не экранирует `&` в тексте. Своего разбора HTML
 // здесь нет: регулярные выражения — только для пути файла и для выбора «простой текст или HTML»
-// в noteHtmlFromInput, после которого очистка идёт в обоих случаях.
+// в noteHtmlFromInput, после которого очистка идёт в обоих случаях. Все они линейны: без
+// вложенных повторов и без серии с `$` в конце (обрезка краёв — циклом, trimNoteEdges).
 
 /** Раздел API, к записи которого привязан файл картинки. */
 export const NOTE_IMAGE_RECORDS = ['deals', 'contacts', 'organizations'] as const
@@ -85,6 +86,9 @@ function baseOptions(keepImage: (ref: NoteImageRef) => boolean): sanitizeHtml.IO
       'blockquote',
       'a',
       'img',
+      // Строка редактора браузера и Pipedrive. В результат не попадает: divsToLines переводит
+      // её в `<br>`.
+      'div',
     ],
     allowedAttributes: { a: ['href'], img: ['src', 'alt'] },
     allowedSchemes: ['http', 'https', 'mailto', 'tel'],
@@ -99,9 +103,6 @@ function baseOptions(keepImage: (ref: NoteImageRef) => boolean): sanitizeHtml.IO
         tagName,
         attribs: isSafeNoteLink(attribs.href) ? { href: attribs.href } : {},
       }),
-      // Строка редактора браузера и Pipedrive — `div`: начинается с новой строки. Абзацем её не
-      // сделать: вложенные div дали бы вложенные p, а их браузер разбирает иначе.
-      div: () => ({ tagName: 'br', attribs: {} }),
       ...Object.fromEntries(BLOCK_TAGS.map((tag) => [tag, 'p'])),
     },
     exclusiveFilter: (frame) => {
@@ -126,10 +127,109 @@ export function sanitizeNoteHtml(html: string, options: SanitizeNoteOptions = {}
   )
   // sanitize-html пишет пустые элементы как `<br />`. В тексте и значениях атрибутов результата
   // `>` всегда экранирован (`&gt;`), поэтому « />» встречается только в конце тега.
-  return clean
-    .replaceAll(' />', '>')
-    .replace(/^(?:\s|<br>)+/, '')
-    .replace(/(?:\s|<br>)+$/, '')
+  return trimNoteEdges(divsToLines(clean.replaceAll(' />', '>')))
+}
+
+/** Пробел по `\s` регулярных выражений: один символ — проверка за постоянное время. */
+const SPACE = /\s/
+
+/**
+ * Края заметки без пробелов и `<br>`. Циклом, а не регуляркой с `$`: `/(?:\s|<br>)+$/` на
+ * длинной серии пробелов или `<br>` внутри текста проверяет серию заново с каждого её символа —
+ * время растёт квадратично (100 000 пробелов — минуты). Здесь каждый символ смотрится один раз.
+ */
+function trimNoteEdges(html: string): string {
+  let start = 0
+  let end = html.length
+  while (start < end) {
+    if (SPACE.test(html.charAt(start))) start += 1
+    else if (end - start >= 4 && html.startsWith('<br>', start)) start += 4
+    else break
+  }
+  while (end > start) {
+    if (SPACE.test(html.charAt(end - 1))) end -= 1
+    else if (end - start >= 4 && html.startsWith('<br>', end - 4)) end -= 4
+    else break
+  }
+  return html.slice(start, end)
+}
+
+/** Блоки, которые сами начинают строку: после них и перед ними `<br>` не нужен. */
+const LINE_BLOCK_TAGS = new Set(['p', 'ul', 'ol', 'li', 'blockquote'])
+
+/** Текст только из пробелов HTML (пробел, табуляция, переводы строки) — в строке не виден. */
+function isHtmlSpace(text: string): boolean {
+  for (const char of text) if (!' \t\n\r\f'.includes(char)) return false
+  return true
+}
+
+/**
+ * `div` очищенного HTML — в `<br>`, как браузер показывает строки: блок `div` — отдельная
+ * строка. Перенос ставится только между строками: перед содержимым, если граница `div` прошла
+ * после другого содержимого той же строки. Пустой `div` с `<br>` (Enter в contentEditable
+ * Chromium: `a<div><br></div><div>b</div>`) — одна пустая строка (`a<br><br>b`), пустой `div` без
+ * `<br>` и пробелы между блоками не видны — их нет. Вход — результат sanitize-html: теги
+ * закрыты, у `div` нет атрибутов; остальное копируется как есть.
+ */
+function divsToLines(html: string): string {
+  if (!html.includes('<div')) return html
+  let out = ''
+  // На строке ещё нет видимого содержимого: начало заметки, после `<br>` или границы абзаца,
+  // списка, цитаты. Пробелы и открывающие теги начертания (`<b>`) содержимым не считаются.
+  let atLineStart = true
+  // После последнего содержимого прошла граница `div`.
+  let boundary = false
+  // Граница `div` после содержимого той же строки — перенос перед следующим содержимым.
+  const lineBreak = () => {
+    if (boundary && !atLineStart) {
+      out += '<br>'
+      atLineStart = true
+    }
+    boundary = false
+  }
+  const parser = new Parser(
+    {
+      onopentag(name) {
+        const raw = html.slice(parser.startIndex, parser.endIndex + 1)
+        if (name === 'div') {
+          boundary = true
+        } else if (LINE_BLOCK_TAGS.has(name)) {
+          out += raw
+          atLineStart = true
+          boundary = false
+        } else {
+          lineBreak()
+          out += raw
+          if (name === 'br') atLineStart = true
+          else if (name === 'img') atLineStart = false
+        }
+      },
+      ontext(text) {
+        if (isHtmlSpace(text)) {
+          if (!boundary) out += text
+          return
+        }
+        lineBreak()
+        out += text
+        atLineStart = false
+      },
+      onclosetag(name, isImplied) {
+        if (name === 'div') {
+          boundary = true
+          return
+        }
+        if (isImplied) return
+        out += html.slice(parser.startIndex, parser.endIndex + 1)
+        if (LINE_BLOCK_TAGS.has(name)) {
+          atLineStart = true
+          boundary = false
+        }
+      },
+    },
+    { decodeEntities: false },
+  )
+  parser.end(html)
+  return out
 }
 
 /** Теги, по которым вход считается HTML: белый список и то, что очистка переводит в него. */

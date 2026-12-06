@@ -150,6 +150,90 @@ describe('sanitizeNoteHtml: белый список сохраняется', () 
   })
 })
 
+describe('div — строка редактора', () => {
+  // Блок div — одна строка: перенос ставится между соседними строками, пустой div с <br> (Enter в
+  // contentEditable Chromium) — одна пустая строка, пустой div без <br> и пробелы между блоками не
+  // видны. Находка max-review PR #237: `a<div><br></div><div>b</div>` давало `a<br><br><br>b`.
+  it.each([
+    ['Enter, Enter в редакторе', 'a<div><br></div><div>b</div>', 'a<br><br>b'],
+    ['строка, потом текст', '<div>b</div>c', 'b<br>c'],
+    ['текст, потом строка', 'a<div>b</div>', 'a<br>b'],
+    ['две строки', '<div>a</div><div>b</div>', 'a<br>b'],
+    ['две пустые строки', 'a<div><br></div><div><br></div><div>b</div>', 'a<br><br><br>b'],
+    ['br в конце строки не даёт пустой строки', '<div>x<br></div><div>y</div>', 'x<br>y'],
+    ['два br в строке — пустая строка', '<div>x<br><br></div><div>y</div>', 'x<br><br>y'],
+    ['пустой div без br не виден', 'a<div></div>b', 'a<br>b'],
+    ['пробелы между блоками (Pipedrive)', '<div>a</div>\n  <div>b</div>', 'a<br>b'],
+    ['вложенные div', '<div><div>a</div></div><div>b</div>', 'a<br>b'],
+    ['начертание в строках', '<div><b>a</b></div><div><i>b</i></div>', '<b>a</b><br><i>b</i>'],
+    ['div внутри b', '<b>a<div>c</div></b>d', '<b>a<br>c</b><br>d'],
+    ['b вокруг строк', '<b><div>a</div><div>b</div></b>', '<b>a<br>b</b>'],
+    ['после абзаца перенос не нужен', '<p>a</p><div>b</div>c', '<p>a</p>b<br>c'],
+    [
+      'строки в пункте списка',
+      '<ul><li><div>a</div><div>b</div></li></ul>',
+      '<ul><li>a<br>b</li></ul>',
+    ],
+    [
+      'картинка — содержимое строки',
+      `<div><img src="${OUR_IMAGE}" alt=""></div><div>b</div>`,
+      `<img src="${OUR_IMAGE}" alt=""><br>b`,
+    ],
+    [
+      'ссылки на символы не раскрываются',
+      '<div>a &lt; b</div><div>&amp;</div>',
+      'a &lt; b<br>&amp;',
+    ],
+  ])('%s', (_name, input, expected) => {
+    expect(clean(input)).toBe(expected)
+  })
+
+  it('Enter, Enter — в тексте без разметки одна пустая строка', () => {
+    expect(noteToPlainText('a<div><br></div><div>b</div>')).toBe('a\n\nb')
+  })
+})
+
+describe('длинные серии пробелов и переносов — линейное время', { timeout: 30_000 }, () => {
+  // Находка max-review PR #237: обрезка хвоста `/(?:\s|<br>)+$/` проверяла серию заново с каждого
+  // её символа — 30 000 пробелов посреди текста — 7,6 с на вызов, а вход API — до 100 000
+  // символов. Бюджет с запасом на медленный CI; квадратичный вариант тратит на эти входы минуты.
+  // Сама sanitize-html линейна, но не быстра: ~10 мкс на тег, поэтому <br> — 25 000, а не 100 000.
+  const BUDGET_MS = 2000
+
+  function timed<T>(run: () => T): { result: T; ms: number } {
+    const started = Date.now()
+    const result = run()
+    return { result, ms: Date.now() - started }
+  }
+
+  it('100 000 пробелов посреди текста', () => {
+    const input = `a${' '.repeat(100_000)}b`
+    const { result, ms } = timed(() => sanitizeNoteHtml(input))
+    expect(result).toBe(input)
+    expect(ms).toBeLessThan(BUDGET_MS)
+  })
+
+  it('25 000 <br> посреди текста (100 000 символов)', () => {
+    const input = `a${'<br>'.repeat(25_000)}b`
+    const { result, ms } = timed(() => sanitizeNoteHtml(input))
+    expect(result).toBe(input)
+    expect(ms).toBeLessThan(BUDGET_MS)
+  })
+
+  it('запись заметки: 25 000 переносов строк простым текстом', () => {
+    const input = `a${'\n'.repeat(25_000)}b`
+    const { result, ms } = timed(() => noteHtmlFromInput(input))
+    expect(result).toBe(`a${'<br>'.repeat(25_000)}b`)
+    expect(ms).toBeLessThan(BUDGET_MS)
+  })
+
+  it('края по-прежнему обрезаются: пробелы и <br> вперемешку', () => {
+    expect(clean(' \n<br> <br/>a <br> b<br>\t<br> ')).toBe('a <br> b')
+    expect(clean('<br><br>')).toBe('')
+    expect(clean(`${' '.repeat(100_000)}a${'<br>'.repeat(25_000)}`)).toBe('a')
+  })
+})
+
 describe('картинки — только файлы CRM', () => {
   it('img с путём файла CRM остаётся с src и alt, без onerror и прочего', () => {
     expect(
