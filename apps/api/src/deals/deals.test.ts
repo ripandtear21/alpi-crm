@@ -14,6 +14,7 @@ import { down as downRegistrationIntake } from '../../../../packages/db/migratio
 import { down as downTasks } from '../../../../packages/db/migrations/0036_tasks.ts'
 import { down as downNotifications } from '../../../../packages/db/migrations/0038_notifications.ts'
 import { down as downStageEntries } from '../../../../packages/db/migrations/0043_deal_stage_entry.ts'
+import { down as downDealLabels } from '../../../../packages/db/migrations/0050_deal_labels.ts'
 import type { ContactView } from '../contacts/contacts.ts'
 import {
   type ApiHarness,
@@ -1833,7 +1834,9 @@ describe('сделки', () => {
           // читает deal. Ещё раньше — 0038_notifications (уведомления ссылаются на задачи),
           // 0036_tasks (задачи ссылаются на deal) и 0028_registration_intake: регистрации
           // ссылаются на deal. Самой первой — 0043_deal_stage_entry: история этапов ссылается
-          // на deal и вешает на неё триггеры.
+          // на deal и вешает на неё триггеры. А до неё — 0050_deal_labels: метки на сделках
+          // ссылаются на deal составным ключом (тикет crm-pipedrive-look/41).
+          await downDealLabels(trx as unknown as Kysely<unknown>)
           await downStageEntries(trx as unknown as Kysely<unknown>)
           await downNotifications(trx as unknown as Kysely<unknown>)
           await downTasks(trx as unknown as Kysely<unknown>)

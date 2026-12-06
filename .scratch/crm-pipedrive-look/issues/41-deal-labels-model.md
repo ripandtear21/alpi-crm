@@ -57,3 +57,4 @@ Source: перенесён из `crm-integrations-api/06` (решение орк
 - Отступление от пункта 4 «Что сделать»: кроме `deal_label.created|updated|deleted` журнал пишет `deal_label.reordered` на `PUT /v1/deal-labels/order` (`details.after.ids`), как соседние справочники (типы задач, причины проигрыша); решение оркестратора по ранней проверке.
 - Ключи 8 цветов (`green`, `blue`, `red`, `yellow`, `orange`, `purple`, `pink`, `gray`) — принято без владельца, подтвердить.
 - Долг для тикета 42: внешний ключ `deal_label_link_api_key_fkey` без `on delete` — удаление ключа API, у которого есть связи меток (например, ключ seed), упрётся в него.
+- Вне перечня файлов, с разрешения оркестратора (красный CI, раунд 1): `apps/api/src/deals/deals.test.ts` — тест отката 0010_deals первым откатывает 0050_deal_labels: `deal_label_link` ссылается на `deal` составным ключом, без этого `drop table deal` отказывал.

@@ -155,6 +155,7 @@ export function dealLabelsRoutes() {
 - `pnpm vitest run packages/db/src/project-isolation.test.ts apps/api/src/deal-labels/deal-labels.test.ts` — 76 тестов, exit 0.
 - `pnpm vitest run apps/web/src/routes/settings/audit-page.test.tsx packages/shared/src/permissions.test.ts` — exit 0.
 - `gate fast` (lint и typecheck) — exit 0.
+- `pnpm vitest run apps/api/src/deals/deals.test.ts` — exit 0: тест отката 0010_deals первым откатывает 0050_deal_labels (раунд 1 после красного CI; без этого `drop table deal` отказывал из-за `deal_label_link`).
 - Мутанты (8): простые ключи метки и сделки, без RLS на связи, автор `>= 1`, предел `>`, имя индекса названия, неполный порядок, право удаления — каждый роняет хотя бы один тест.
 
 ## Проверить себя
