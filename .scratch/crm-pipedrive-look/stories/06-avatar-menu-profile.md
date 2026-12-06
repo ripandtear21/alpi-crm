@@ -64,9 +64,24 @@ Code: `apps/web/src/layout/app-header.tsx:81-90` · key lines: 83, 86, 87, 89
 - Почему здесь: тикет называет `layout/app-header.tsx` и требует «`auth.signOut()` и переход на `/sign-in`». Почему при отказе не переходить — не записано в тикете; решение исполнителя: экран входа при живой сессии ввёл бы в заблуждение.
 - Без него: аватар оставался бы выключенным, выйти из каркаса было бы нельзя.
 - Требование: [Что сделать](../issues/06-avatar-menu-profile.md#что-сделать), пункт 1; [Done when](../issues/06-avatar-menu-profile.md#done-when), пункт 1
-- Риски и пробелы test-ов: мутант «переход и при отказе» красный в `app-header.test.tsx`. Кэш запросов при выходе не чистится — как и в экране настройки 2FA: ключи кэша содержат id пользователя.
+- Риски и пробелы test-ов: мутант «переход и при отказе» красный в `app-header.test.tsx`. Отказ проверен и с настоящим `createAuthApi`, которому `fetch` отвечает 503 (шаг 4). Кэш запросов при выходе не чистится — как и в экране настройки 2FA: ключи кэша содержат id пользователя.
 
-## 4. Блок над пунктами меню
+## 4. Отказ API на выход — ошибка клиента входа (раунд 1)
+
+Code: `apps/web/src/routes/auth/auth-api.ts:107-110` · key lines: 109
+```ts
+    async signOut() {
+      const res = await post('/sign-out', {})
+      if (!res.ok) throw new Error(`Выход не выполнен: API ответил ${res.status}`)
+    },
+```
+- Что делает: `signOut` настоящего клиента входа отклоняется, если `/api/auth/sign-out` ответил не 2xx. Раньше ответ не читался, и 5xx или 403 выглядели как успешный выход.
+- Почему здесь: замечание проверяющего PR #222 (раунд 1): меню аватара ловит отказ, но настоящий клиент его не сообщал. Правку `auth-api.ts` вне списка файлов разрешил оркестратор.
+- Без него: при отказе сервера меню уводило бы на `/sign-in` при открытой сессии.
+- Требование: [Что сделать](../issues/06-avatar-menu-profile.md#что-сделать), пункт 1
+- Риски и пробелы test-ов: второй вызывающий — «Увійти іншим користувачем» на настройке 2FA: при отказе теперь сообщение «Не вдалося зв’язатися із сервером» и экран остаётся, успех ведёт на вход, как раньше (`auth-pages.test.tsx`). Мутант «без проверки `res.ok`» даёт три красных теста: `createAuthApi`, меню с 503 и настройка 2FA с 503.
+
+## 5. Блок над пунктами меню
 
 Code: `apps/web/src/ui/menu.tsx:138-145` · key lines: 144
 ```tsx
@@ -85,15 +100,18 @@ Code: `apps/web/src/ui/menu.tsx:138-145` · key lines: 144
 - Требование: [Что сделать](../issues/06-avatar-menu-profile.md#что-сделать), пункт 1
 - Риски и пробелы test-ов: axe по шапке с открытым меню — без нарушений (`app-header.test.tsx`). Другие меню `header` не передают, их разметка не изменилась (`menu.test.tsx` зелёный).
 
-## 5. Страница: выбор применяется сразу, отказ сервера виден
+## 6. Страница: выбор применяется сразу, отказ сервера виден по полям
 
-Code: `apps/web/src/routes/profile/profile-page.tsx:34-47` · key lines: 36, 39, 42, 43, 46
+Code: `apps/web/src/routes/profile/profile-page.tsx:36-66` · key lines: 36, 39, 42, 54, 56, 61, 62
 ```tsx
-  const { t, i18n } = useTranslation('profile')
-  const format = useFormat()
   const preferences = usePreferences()
   const savePreferences = useSavePreferences()
-  const [failed, setFailed] = useState(false)
+  // Поля, последнее сохранение которых сервер отклонил: пока такое есть — сообщение об отказе.
+  const [failed, setFailed] = useState<ReadonlySet<string>>(() => new Set())
+  // Номер последнего сохранения каждого поля: ответ старого PUT, пришедший позже нового, не
+  // решает, отклонено ли поле.
+  const lastSave = useRef(new Map<string, number>())
+  const saves = useRef(0)
   const [theme, setTheme] = useState(readThemeChoice)
 
   const language = isLanguage(i18n.resolvedLanguage) ? i18n.resolvedLanguage : DEFAULT_LANGUAGE
@@ -101,16 +119,30 @@ Code: `apps/web/src/routes/profile/profile-page.tsx:34-47` · key lines: 36, 39,
   const timeFormat = preferences.timeFormat ?? DEFAULT_TIME_FORMAT
 
   async function save(change: UserPreferencesUpdate) {
-    setFailed(!(await savePreferences(change)))
+    saves.current += 1
+    const id = saves.current
+    const fields = Object.keys(change)
+    for (const field of fields) lastSave.current.set(field, id)
+    const saved = await savePreferences(change)
+    const latest = fields.filter((field) => lastSave.current.get(field) === id)
+    if (latest.length === 0) return
+    setFailed((previous) => {
+      const next = new Set(previous)
+      for (const field of latest) {
+        if (saved) next.delete(field)
+        else next.add(field)
+      }
+      return next
+    })
   }
 ```
-- Что делает: поля страницы читают действующие настройки (`usePreferences()` — ответ сервера и поверх него выбор в окне) и сохраняют через `useSavePreferences()`. Выбор применяется в окне сразу, `PUT` идёт в фоне; `save` теперь возвращает `false` при отказе, и под полями появляется сообщение. Примеры под форматами строятся тем же `useFormat()`, что и экраны, поэтому меняются вместе с выбором.
-- Почему здесь: тикет называет `routes/profile/**` и `format-provider.tsx`; показать отказ `PUT` на странице профиля просил `shortcut:` тикета 04.
-- Без него: пример не менялся бы при выборе, а отказ сервера оставался бы незаметным до перезагрузки.
+- Что делает: поля страницы читают действующие настройки (`usePreferences()` — ответ сервера и поверх него выбор в окне) и сохраняют через `useSavePreferences()`. Выбор применяется в окне сразу, `PUT` идёт в фоне; `save` возвращает `false` при отказе. Страница помнит поля, последнее сохранение которых отклонено, и показывает сообщение, пока такие есть. Ответ старого `PUT` поля, пришедший после нового, ничего не решает (номер сохранения в `lastSave`). Примеры под форматами строятся тем же `useFormat()`, что и экраны.
+- Почему здесь: тикет называет `routes/profile/**` и `format-provider.tsx`; показать отказ `PUT` на странице профиля просил `shortcut:` тикета 04. Учёт по полям — замечание проверяющего PR #222 (раунд 1, Consider): при двух `PUT` подряд флаг ставил последний ответ.
+- Без него: отказ первого `PUT` терялся бы за успехом второго, а опоздавший ответ старого `PUT` перекрывал бы ответ нового.
 - Требование: [Что сделать](../issues/06-avatar-menu-profile.md#что-сделать), пункт 2; [Done when](../issues/06-avatar-menu-profile.md#done-when), пункт 2
-- Риски и пробелы test-ов: мутанты «отказ не показывается» и «пример времени не по формату» красные в `profile-page.test.tsx`. Формат примера денег (`1 234,56 €`, `€1,234.56`) проверен только для `uk`.
+- Риски и пробелы test-ов: мутанты «отказ не показывается», «последний ответ решает за всех», «без номера сохранения», «успех не снимает отказ» и «пример времени не по формату» красные в `profile-page.test.tsx`. Формат примера денег (`1 234,56 €`, `€1,234.56`) проверен только для `uk`.
 
-## 6. Тема «Як у системі»
+## 7. Тема «Як у системі»
 
 Code: `apps/web/src/routes/profile/theme-choice.ts:10-19` · key lines: 12, 17
 ```ts
@@ -131,7 +163,7 @@ export function storeThemeChoice(choice: ThemeChoice): void {
 - Требование: [Что сделать](../issues/06-avatar-menu-profile.md#что-сделать), пункт 2
 - Риски и пробелы test-ов: мутант «`system` не стирает выбор» красный в `profile-page.test.tsx`.
 
-## 7. Подписка на тему системы — в шапке каркаса
+## 8. Подписка на тему системы — в шапке каркаса
 
 Code: `apps/web/src/layout/app-header.tsx:28-32` · key lines: 32
 ```tsx
@@ -147,18 +179,18 @@ export function AppHeader({ menuToggle, search, duplicates }: AppHeaderProps) {
 - Требование: [Что сделать](../issues/06-avatar-menu-profile.md#что-сделать), пункт 3
 - Риски и пробелы test-ов: мутант «без подписки в шапке» красный в `profile-page.test.tsx` (тест «каркас идёт за темой системы и вне страницы профиля»).
 
-## 8. Что сознательно не меняли
+## 9. Что сознательно не меняли
 
 - Маршруты `/change-password` и `/two-factor-setup` не трогали: ссылки ведут по адресам, но пускают туда только при первом входе. Это долг в «Результате» тикета (решение оркестратора, подтвердить).
 - `LanguageSwitcher` и `ThemeSwitcher` остались: ими пользуются экраны входа (`routes/auth/auth-screen.tsx`).
 - Тест «переключение языка меняет тексты шапки, меню и страницы» из `app-layout.test.tsx` перенесён в `profile-page.test.tsx`: язык теперь меняется на странице.
 
-## 9. Как проверено
+## 10. Как проверено
 
-- `pnpm vitest run` по семи файлам (`format-provider`, `app-header`, `profile-page`, `app-layout`, `i18n`, `menu`, `theme-switcher`) — exit 0, 71 тест.
-- Восемь мутантов правил тикета — каждый даёт exit 1 в тестах своего модуля.
+- `pnpm vitest run` по девяти файлам (`format-provider`, `app-header`, `profile-page`, `app-layout`, `i18n`, `menu`, `theme-switcher`, `auth-pages`, `change-password-page`) — exit 0, 95 тестов.
+- Двенадцать мутантов правил тикета (восемь в первом раунде, четыре в раунде 1) — каждый даёт exit 1 в тестах своего модуля.
 - `gate fast` — exit 0 (lint, typecheck).
-- Скриншоты страницы и открытого меню, светлая и тёмная тема, 1440 и 390 px — Playwright на собранном клиенте с подменённым API, ошибок страницы нет.
+- Скриншоты страницы и открытого меню, светлая и тёмная тема, 1440 и 390 px — Playwright на собранном клиенте с подменённым API, ошибок страницы нет; снимок меню — после конца анимации появления (palette-in, 160 мс).
 
 ## Проверить себя
 
