@@ -31,6 +31,7 @@ Source: решение владельца 2026-12-04 (пункт 1); .scratch/cr
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/kanban-page.test.tsx` exit 0 · mac - · ebdc4c125d73fe1a4246a339d0222ec2df0c8f7a
 - [ ] Тест переключателя видов: управляется с клавиатуры, выбранный вид отмечен.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/view-switcher/view-switcher.test.tsx` exit 0 · mac - · ebdc4c125d73fe1a4246a339d0222ec2df0c8f7a
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/view-switcher/view-switcher.test.tsx apps/web/src/components/view-switcher/view-switcher-css.test.ts` exit 0 · mac - · 28898d9dd73365fc719c022ef66245ac32a9cb5b
 - [ ] Проверка axe без нарушений (как в существующих тестах экранов).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/view-switcher/view-switcher.test.tsx apps/web/src/routes/deals/kanban-page.test.tsx` exit 0 (axe) · mac - · ebdc4c125d73fe1a4246a339d0222ec2df0c8f7a
 - [ ] Скриншоты светлой и тёмной темы приложены к отчёту (1440 px).
