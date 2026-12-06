@@ -120,3 +120,13 @@ Code: `apps/web/src/components/task-form/task-form.tsx:483-485` · key lines: 48
 3. Почему дата и время задачи на экране «Задачі» не идут одним вызовом `formatDateTime`?
    - Ответ: `formatDateTime` ждёт момент времени, а у задачи отдельно календарный день проекта и время на часах. Как есть, без поясов, модуль пишет их только порознь: `YYYY-MM-DD` через `formatDate`, `HH:MM` через `formatTime`.
    - Строки: `apps/web/src/routes/tasks/tasks-page.tsx:591-601`
+
+## 9. Что нашёл review и что осталось
+
+> VERIFIED
+> Consider: none
+> Noted: tasks-calendar-page.test.tsx:243 и task-form.test.tsx укладываются в таймаут 5 с впритык — под нагрузкой возможны ложные падения (вне диффа)
+> Dismissed: none
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 60114
+> Не смог проверить (could not verify): календарь на русском интерфейсе и колонки «Створено» и «Час виконання» на экране — только тестами; полные pnpm test и pnpm e2e локально не запускались по правилу проекта, их покрывает зелёный CI на head.

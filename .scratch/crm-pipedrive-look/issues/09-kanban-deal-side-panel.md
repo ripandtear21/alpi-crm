@@ -1,7 +1,8 @@
 # Боковая панель сделки на канбане со стрелками «предыдущая / следующая»
 
 Type: task
-Status: claimed 2026-12-06T02:18Z
+Status: done 2026-12-06T03:52Z
+PR: #228
 Branch: crm-pipedrive-look/09
 Blocked by: —
 Source: решение владельца 2026-12-04 (пункт 2 — «боковая панель сделки на канбане со стрелками»); .scratch/crm-pipedrive-look/spec.md («Канбан и боковая панель»); docs/research/pipedrive-parity.md (строка 1.10); экран Pipedrive — docs/research/pipedrive-screens.md (§3.1 «Боковая панель», §0 «Где открывается запись»); после `crm-filters/19` (правит `kanban-page.tsx`)
@@ -32,18 +33,26 @@ Source: решение владельца 2026-12-04 (пункт 2 — «бок�
 
 - [ ] Тест канбана: нажатие на карточку открывает панель с этой сделкой и пишет `deal` в адрес; «⌄» и «⌃» идут по колонке; на первой и последней — кнопка недоступна; Escape и «×» закрывают и возвращают фокус на карточку.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/deal-panel.test.tsx` exit 0 (16 тестов, раунд 1) · mac - · 5a7c9065ee65cee38083bea07d7962d7b46fa694
+  - evidence: review pass · PR #228 · - - · aa330bd901a9cdcb1c57fa3c5b7b02b43cdaa988
 - [ ] Тест: Ctrl-нажатие на заголовок не открывает панель (ссылка ведёт на страницу сделки).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/deal-panel.test.tsx` exit 0 (16 тестов, раунд 1) · mac - · 5a7c9065ee65cee38083bea07d7962d7b46fa694
+  - evidence: review pass · PR #228 · - - · aa330bd901a9cdcb1c57fa3c5b7b02b43cdaa988
 - [ ] Тест: смена этапа в панели переносит карточку в другую колонку канбана.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/deal-panel.test.tsx` exit 0 (16 тестов, раунд 1) · mac - · 5a7c9065ee65cee38083bea07d7962d7b46fa694
+  - evidence: review pass · PR #228 · - - · aa330bd901a9cdcb1c57fa3c5b7b02b43cdaa988
 - [ ] Прогон Playwright: открыть сделку с канбана, пройти три сделки стрелкой «⌄», нажать «назад» браузера — панель закрыта, канбан на месте; вывод с кодом выхода приложен к отчёту.
   - evidence: test-run pass · `pnpm exec playwright test --project desktop -g "Боковая панель сделки"` exit 0 (1 passed, раунд 1) · mac dev · 5a7c9065ee65cee38083bea07d7962d7b46fa694
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47604731262 · ci - · aa330bd901a9cdcb1c57fa3c5b7b02b43cdaa988
 - [ ] Проверка axe без нарушений (как в существующих тестах экранов).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/deal-panel.test.tsx` exit 0 (16 тестов, раунд 1) · mac - · 5a7c9065ee65cee38083bea07d7962d7b46fa694
+  - evidence: review pass · PR #228 · - - · aa330bd901a9cdcb1c57fa3c5b7b02b43cdaa988
 - [ ] Скриншоты светлой и тёмной темы приложены к отчёту (1440 px и 390 px).
   - evidence: screenshot pass · снимки Playwright kanban-panel-1440 и kanban-panel-390, светлая и тёмная тема, раунд 1, приложены к отчёту · mac dev · 5a7c9065ee65cee38083bea07d7962d7b46fa694 · scrub: 2026-12-06
+  - evidence: review pass · PR #228 · - - · aa330bd901a9cdcb1c57fa3c5b7b02b43cdaa988
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 (раунд 1) · mac - · 5a7c9065ee65cee38083bea07d7962d7b46fa694
+  - evidence: review pass · PR #228 · - - · aa330bd901a9cdcb1c57fa3c5b7b02b43cdaa988
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47604731262 · ci - · aa330bd901a9cdcb1c57fa3c5b7b02b43cdaa988
 
 ## Результат
