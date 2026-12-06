@@ -268,12 +268,14 @@ export function noteNodes(html: string, target: Document = document): Node[] {
 - Тип столбца `note.text` и `schema.ts`: столбец остаётся `text`.
 - Строки истории (`change_log`) до 0052 миграция не переводит: их нормализует откат (шаг 7).
 - `apps/api/src/files/sniff.ts`: только читается (`ALLOWED_TYPES`).
+- Название заметки в корзине (`apps/api/src/trash/routes.ts`, `noteTrashTitle`) — доработка после красного CI: оно строилось из сырого `note.text` и показало бы `<br>` и `&lt;`; теперь — `noteToPlainText`, пробелы в один, первые 120 символов (кодовых точек). Других мест, где из `note.text` делается текст для людей, нет: лента и правка показывают HTML, названия истории, журнал, уведомления и поиск текст заметок не берут.
 
 ## 13. Как проверено
 
 - `pnpm vitest run packages/shared/src/notes/html.test.ts` — 86 тестов, exit 0.
 - `pnpm vitest run apps/api/src/notes/` — exit 0; `apps/api/src/notes/migration.test.ts` под общей нагрузкой падал по таймауту 30 с, отдельно — exit 0.
 - `pnpm vitest run apps/api/src/history/key-undo/key-undo.test.ts` — 30 тестов, exit 0.
+- `pnpm vitest run apps/api/src/trash/attached.test.ts apps/api/src/trash/wiring.test.ts` — 19 тестов, exit 0; мутанты «сырой текст в названии» и «обрезка по UTF-16» роняют `attached.test.ts`.
 - `pnpm vitest run packages/db/src/project-isolation.test.ts` — 63 теста, exit 0.
 - `pnpm vitest run` по `note-editor`, папке `timeline`, `deal-card-page.test.tsx`, `contact-card-page.test.tsx` и `i18n.test.ts` — 162 теста, exit 0.
 - `pnpm --filter @alpi/web build` — exit 0. `gate fast` (lint и typecheck) — exit 0.
