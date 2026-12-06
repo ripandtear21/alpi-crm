@@ -51,3 +51,10 @@
   align-self: stretch;
   min-width: 0;
 }
+
+/* В строке с чипами или открытым выбором подпись «Мітки» — у первой строки чипов, а не по
+   центру высокой строки (.deal-card__row выравнивает по центру). */
+.deal-card__row:has(.deal-summary-labels__chips, .deal-summary-labels__picker) > dt {
+  align-self: start;
+  padding-top: 2px;
+}
