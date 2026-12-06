@@ -1,15 +1,15 @@
-import { useTranslation } from 'react-i18next'
 import {
   NextTaskBadge,
   type NextTaskBadgeProps,
 } from '../../../components/next-task/next-task-badge.tsx'
+import { useFormat } from '../../../format/format-provider.tsx'
 
 // Ячейка колонки «Наступна задача» списка сделок (тикет crm-tasks/15): цветная метка и рядом —
 // дата ближайшей задачи и время, если оно есть, как в Pipedrive. У сделки без задач и у задачи вне
 // охвата пользователя даты нет: API её не отдаёт.
 
 export function NextTaskCell(props: NextTaskBadgeProps) {
-  const { i18n } = useTranslation()
+  const format = useFormat()
   const { nextTask } = props
   if (!nextTask) return null
   const { startDate, startTime } = nextTask
@@ -22,13 +22,9 @@ export function NextTaskCell(props: NextTaskBadgeProps) {
           data-state={nextTask.state}
           dateTime={startTime ? `${startDate}T${startTime}` : startDate}
         >
-          {/* Дата — календарная дата проекта: полдень UTC, чтобы пояс браузера не сдвинул день. */}
-          {new Intl.DateTimeFormat(i18n.language, {
-            day: 'numeric',
-            month: 'short',
-            timeZone: 'UTC',
-          }).format(new Date(`${startDate}T12:00:00Z`))}
-          {startTime ? `, ${startTime}` : ''}
+          {/* Дата — календарный день проекта, время — на часах: модуль не сдвигает их поясом. */}
+          {format.formatDayMonth(startDate)}
+          {startTime ? `, ${format.formatTime(startTime)}` : ''}
         </time>
       )}
     </span>

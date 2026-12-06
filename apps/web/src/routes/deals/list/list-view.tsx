@@ -29,6 +29,7 @@ import {
   type FilterSelection,
 } from '../../../components/filter-menu/selection.ts'
 import { projectQueryKey } from '../../../components/project-switcher/current-project.tsx'
+import { useFormat } from '../../../format/format-provider.tsx'
 import { Button } from '../../../ui/button.tsx'
 import { Checkbox } from '../../../ui/checkbox.tsx'
 import { cx } from '../../../ui/cx.ts'
@@ -219,6 +220,7 @@ export function ListView<E extends FilterEntity>({
   belowPanel?: ReactNode
 }) {
   const { t, i18n } = useTranslation('lists')
+  const formatter = useFormat()
   const { t: tFilters } = useTranslation('filters')
   const queryClient = useQueryClient()
   const [menu, setMenu] = useState<ListMenuState>(initialMenu)
@@ -318,11 +320,16 @@ export function ListView<E extends FilterEntity>({
   const visibilities: readonly SavedFilterVisibility[] = permissions
     ? allowedVisibilities(permissions, access.data?.teamId ?? null)
     : ['personal']
-  const number = new Intl.NumberFormat(i18n.language)
   const users = new Map(
     (options.owner ?? options.createdBy ?? []).map((u) => [u.value, u.label] as const),
   )
-  const format = { language: i18n.language, users, yes: t('filter.yes'), no: t('filter.no') }
+  const format = {
+    language: i18n.language,
+    formatter,
+    users,
+    yes: t('filter.yes'),
+    no: t('filter.no'),
+  }
   const allColumns: Record<string, ListColumnDef<ListRows[E]>> = { ...columns }
   for (const field of customFields) {
     allColumns[customColumn(field)] = {
@@ -570,7 +577,7 @@ export function ListView<E extends FilterEntity>({
             {countLabel
               ? `${count.data.approximate ? '≈ ' : ''}${countLabel(count.data.count)}`
               : t(count.data.approximate ? 'countApprox' : 'count', {
-                  total: number.format(count.data.count),
+                  total: formatter.formatNumber(count.data.count),
                 })}
           </span>
         )}

@@ -49,6 +49,7 @@ import {
   projectQueryKey,
   useCurrentProject,
 } from '../../components/project-switcher/current-project.tsx'
+import { useFormat } from '../../format/format-provider.tsx'
 import { useMediaQuery } from '../../layout/use-media-query.ts'
 import { Badge } from '../../ui/badge.tsx'
 import { Button, buttonClass } from '../../ui/button.tsx'
@@ -377,6 +378,7 @@ function Board({
   userId: string
 } & SearchInAddress) {
   const { t, i18n } = useTranslation('deals')
+  const format = useFormat()
   const { t: tl } = useTranslation('lists')
   const { t: tFilters } = useTranslation('filters')
   const queryClient = useQueryClient()
@@ -516,6 +518,7 @@ function Board({
   )
   const cardFormat: CustomFormat = {
     language: i18n.language,
+    formatter: format,
     users: new Map((owners.data ?? []).map((o) => [o.id, o.name] as const)),
     yes: t('card.yes'),
     no: t('card.no'),

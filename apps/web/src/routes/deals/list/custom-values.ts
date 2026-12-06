@@ -9,7 +9,7 @@ import {
   fieldName,
   parseCustomRef,
 } from '@alpi/shared'
-import { formatMoney } from '../../../components/deal-card/deal-card.tsx'
+import type { Format } from '../../../format/format.ts'
 
 // Пользовательские поля в списках, фильтре и на карточке канбана (тикет crm-fields/07):
 // ключи колонок и условий `custom.<id>` (у интервала дат в условии — `.start` / `.end`) и
@@ -68,6 +68,8 @@ export function customColumnSortable(key: string, fields: readonly FieldDefiniti
 
 export interface CustomFormat {
   language: string
+  /** Даты, числа и деньги — по личным настройкам (`useFormat()`). */
+  formatter: Format
   /** Имена пользователей по id — для полей типа «пользователь». */
   users: ReadonlyMap<string, string>
   yes: string
@@ -76,11 +78,10 @@ export interface CustomFormat {
 
 const locale = (language: string): 'uk' | 'ru' => (language === 'ru' ? 'ru' : 'uk')
 
-function formatDate(value: unknown, language: string): string {
+function formatDate(value: unknown, formatter: Format): string {
   if (typeof value !== 'string') return ''
-  const date = new Date(`${value}T00:00:00`)
-  if (Number.isNaN(date.getTime())) return value
-  return new Intl.DateTimeFormat(language, { dateStyle: 'short' }).format(date)
+  if (Number.isNaN(new Date(`${value}T00:00:00`).getTime())) return value
+  return formatter.formatDate(value)
 }
 
 function optionName(field: FieldDefinitionSummary, id: unknown, language: string): string {
@@ -95,22 +96,26 @@ export function formatCustomValue(
   format: CustomFormat,
 ): string {
   if (value === undefined || value === null) return ''
-  const { language } = format
+  const { language, formatter } = format
   switch (field.type) {
     case 'number':
-      return typeof value === 'number' ? new Intl.NumberFormat(language).format(value) : ''
+      return typeof value === 'number' ? formatter.formatNumber(value) : ''
     case 'money': {
       const money = value as { amount?: unknown; currency?: unknown }
       return typeof money.amount === 'number' && typeof money.currency === 'string'
-        ? formatMoney(money.amount, money.currency, language)
+        ? formatter.formatMoney(money.amount, money.currency)
         : ''
     }
     case 'date':
-      return formatDate(value, language)
+      return formatDate(value, formatter)
+    case 'time':
+      // Время на часах `HH:MM` — по настройке 24h/12h; другое (не должно приходить) — как есть.
+      if (typeof value !== 'string') return ''
+      return /^\d{2}:\d{2}$/.test(value) ? formatter.formatTime(value) : value
     case 'date_range': {
       const range = value as { from?: unknown; to?: unknown }
-      const from = formatDate(range.from, language)
-      const to = formatDate(range.to, language)
+      const from = formatDate(range.from, formatter)
+      const to = formatDate(range.to, formatter)
       return from || to ? `${from} — ${to}` : ''
     }
     case 'single_option':

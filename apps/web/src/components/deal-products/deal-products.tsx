@@ -1,6 +1,7 @@
 import type { ProductSummary } from '@alpi/shared'
 import { type FormEvent, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useFormat } from '../../format/format-provider.tsx'
 import { Button } from '../../ui/button.tsx'
 import { Field, Input, Select } from '../../ui/field.tsx'
 import './deal-products.css'
@@ -11,11 +12,6 @@ import './deal-products.css'
 
 /** Наибольшее количество в строке — как в API (MAX_QUANTITY в apps/api/src/deals/lines.ts). */
 const MAX_QUANTITY = 1_000_000
-
-/** Деньги в валюте: «1 200,50 €» по языку интерфейса. */
-export function formatMoney(value: number, currency: string, language: string): string {
-  return new Intl.NumberFormat(language, { style: 'currency', currency }).format(value)
-}
 
 export interface ProductLine {
   id: string
@@ -58,10 +54,11 @@ function readQuantity(value: string): number | undefined {
 }
 
 export function DealProducts(props: DealProductsProps) {
-  const { t, i18n } = useTranslation('deal-card')
+  const { t } = useTranslation('deal-card')
+  const format = useFormat()
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const money = (value: number) => formatMoney(value, props.currency, i18n.language)
+  const money = (value: number) => format.formatMoney(value, props.currency)
 
   const run = async (action: () => Promise<unknown>): Promise<boolean> => {
     setError(null)

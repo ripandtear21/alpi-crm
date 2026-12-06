@@ -18,6 +18,7 @@ import {
   useCurrentProject,
   useProjectCode,
 } from '../../components/project-switcher/current-project.tsx'
+import { useFormat } from '../../format/format-provider.tsx'
 import { relatedFilterOptions, useConditionDirectories } from '../deals/list/filter-options.ts'
 import { type ListColumnDef, ListView } from '../deals/list/list-view.tsx'
 import type { ContactRow, ListsApi } from '../deals/list/lists-api.ts'
@@ -67,7 +68,8 @@ function ContactsListBody({
   projectId: string
   userId: string
 }) {
-  const { t, i18n } = useTranslation('lists')
+  const { t } = useTranslation('lists')
+  const format = useFormat()
   const code = useProjectCode()
   const owners = useQuery({
     queryKey: projectQueryKey(projectId, 'lists', 'owners'),
@@ -98,7 +100,6 @@ function ContactsListBody({
   const queryClient = useQueryClient()
   const [creating, setCreating] = useState(false)
   const [created, setCreated] = useState<ContactRecord | null>(null)
-  const date = new Intl.DateTimeFormat(i18n.language, { dateStyle: 'short' })
   const name = (row: ContactRow) => [row.firstName, row.lastName].filter(Boolean).join(' ')
 
   const columns: Record<string, ListColumnDef<ContactRow>> = {
@@ -135,8 +136,8 @@ function ContactsListBody({
       key: 'possibleDuplicate',
       cell: (row) => (row.possibleDuplicate ? t('filter.yes') : ''),
     },
-    createdAt: { key: 'createdAt', cell: (row) => date.format(new Date(row.createdAt)) },
-    updatedAt: { key: 'updatedAt', cell: (row) => date.format(new Date(row.updatedAt)) },
+    createdAt: { key: 'createdAt', cell: (row) => format.formatDate(row.createdAt) },
+    updatedAt: { key: 'updatedAt', cell: (row) => format.formatDate(row.updatedAt) },
   }
 
   return (

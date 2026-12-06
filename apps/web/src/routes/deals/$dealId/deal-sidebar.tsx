@@ -31,9 +31,10 @@ import {
   problemKey,
 } from '../../../components/custom-fields/field-values.ts'
 import { useSaveErrorText } from '../../../components/custom-fields/save-error.ts'
-import { DealProducts, formatMoney } from '../../../components/deal-products/deal-products.tsx'
+import { DealProducts } from '../../../components/deal-products/deal-products.tsx'
 import { Participants } from '../../../components/participants/participants.tsx'
 import { projectQueryKey } from '../../../components/project-switcher/current-project.tsx'
+import { useFormat } from '../../../format/format-provider.tsx'
 import { ContactsIcon, OrganizationsIcon } from '../../../layout/nav-icons.tsx'
 import { Badge } from '../../../ui/badge.tsx'
 import { Button } from '../../../ui/button.tsx'
@@ -569,9 +570,10 @@ function Summary({
   organizationName: string | null
   matches: (label: string) => boolean
 }) {
-  const { t, i18n } = useTranslation('deal-card')
+  const { t } = useTranslation('deal-card')
+  const format = useFormat()
   const { deal } = card
-  const money = (value: number) => formatMoney(value, deal.currency, i18n.language)
+  const money = (value: number) => format.formatMoney(value, deal.currency)
   const rows: [string, ReactNode][] = [
     [
       t('fields.amount'),
@@ -594,11 +596,7 @@ function Summary({
     ],
     [
       t('fields.expectedCloseDate'),
-      deal.expectedCloseDate
-        ? new Intl.DateTimeFormat(i18n.language, { dateStyle: 'medium', timeZone: 'UTC' }).format(
-            new Date(`${deal.expectedCloseDate}T00:00:00Z`),
-          )
-        : t('summary.empty'),
+      deal.expectedCloseDate ? format.formatDate(deal.expectedCloseDate) : t('summary.empty'),
     ],
   ]
   return (
@@ -709,7 +707,8 @@ function Details({
   /** «Тільки заповнені»: без поиска пустые поля скрыты. */
   filledOnly: boolean
 }) {
-  const { t, i18n } = useTranslation('deal-card')
+  const { t } = useTranslation('deal-card')
+  const format = useFormat()
   const { deal, rights } = card
   const editors = useDealEditors(card)
   const fields = [
@@ -719,7 +718,7 @@ function Details({
       node: (
         <EditableValue
           editor={editors.amount}
-          shown={formatMoney(deal.amount, deal.currency, i18n.language)}
+          shown={format.formatMoney(deal.amount, deal.currency)}
           canEdit={rights.edit}
         />
       ),
@@ -735,7 +734,9 @@ function Details({
       node: (
         <EditableValue
           editor={editors.expectedCloseDate}
-          shown={deal.expectedCloseDate ?? t('summary.empty')}
+          shown={
+            deal.expectedCloseDate ? format.formatDate(deal.expectedCloseDate) : t('summary.empty')
+          }
           canEdit={rights.edit}
         />
       ),
@@ -743,9 +744,7 @@ function Details({
     {
       label: t('fields.createdAt'),
       filled: true,
-      node: new Intl.DateTimeFormat(i18n.language, { dateStyle: 'medium' }).format(
-        new Date(deal.createdAt),
-      ),
+      node: format.formatDate(deal.createdAt),
     },
   ]
   const shown = fields.filter((field) =>

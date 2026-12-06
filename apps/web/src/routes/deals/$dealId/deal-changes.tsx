@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import '../../../components/merge/merge.css'
 import type { TimelineItem } from '../../../components/timeline/timeline-api.ts'
+import { useFormat } from '../../../format/format-provider.tsx'
 
 // Строка «було → стало» в ленте сделки: поле — подписью карточки, id этапа, воронки, причины и
 // ответственного — названиями, даты и суммы — по языку интерфейса. Поле, которого карточка не
@@ -47,7 +48,8 @@ export function useDescribeChange({
   reasons: LostReasonGroupSummary[]
   ownerName: (ownerId: string | null) => string
 }): (change: Change) => ReactNode {
-  const { t, i18n } = useTranslation('deal-card')
+  const { t } = useTranslation('deal-card')
+  const format = useFormat()
   const stages = new Map(
     pipelines.flatMap((pipeline) => pipeline.stages.map((stage) => [stage.id, stage.name])),
   )
@@ -55,11 +57,6 @@ export function useDescribeChange({
   const reasonNames = new Map(
     reasons.flatMap((group) => group.reasons.map((reason) => [reason.id, reason.name])),
   )
-  const dateTime = new Intl.DateTimeFormat(i18n.language, {
-    dateStyle: 'short',
-    timeStyle: 'short',
-  })
-  const date = new Intl.DateTimeFormat(i18n.language, { dateStyle: 'short', timeZone: 'UTC' })
 
   function value(field: KnownField, raw: unknown): string {
     if (raw === null || raw === undefined || raw === '') return '—'
@@ -76,16 +73,14 @@ export function useDescribeChange({
       case 'status':
         return text === 'open' || text === 'won' || text === 'lost' ? t(`status.${text}`) : text
       case 'amount':
-        return new Intl.NumberFormat(i18n.language, { maximumFractionDigits: 2 }).format(
-          Number(text),
-        )
+        return format.formatNumber(Number(text), { maximumFractionDigits: 2 })
       case 'expectedCloseDate':
-        return date.format(new Date(`${text}T00:00:00Z`))
+        return format.formatDate(text)
       case 'wonAt':
       case 'lostAt':
       case 'archivedAt':
       case 'deletedAt':
-        return dateTime.format(new Date(text))
+        return format.formatDateTime(text)
       case 'participants':
         return String(Array.isArray(raw) ? raw.length : text)
       case 'primaryContactId':

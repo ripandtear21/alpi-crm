@@ -29,6 +29,8 @@ import {
   fakeTimelineApi,
 } from '../../../components/timeline/fake-timeline-api.ts'
 import type { TimelineItem } from '../../../components/timeline/timeline-api.ts'
+import { fakePreferencesApi } from '../../../format/fake-preferences-api.ts'
+import type { PreferencesApi } from '../../../format/preferences-api.ts'
 import { createI18n, type Language } from '../../../i18n/index.ts'
 import { createAppRouter } from '../../../router.tsx'
 import { setViewportWidth } from '../../../test/viewport.ts'
@@ -116,6 +118,7 @@ async function renderCard({
   registrations = fakeRegistrationsApi(),
   language = 'uk',
   tasks = fakeTasksApi(),
+  preferences,
 }: {
   api?: FakeDealCardApi
   timeline?: FakeTimelineApi
@@ -132,6 +135,8 @@ async function renderCard({
   language?: Language
   /** Задачи (тикет crm-tasks/06): клиент задач «Фокуса» и окна задачи. */
   tasks?: FakeTasksApi
+  /** Личные настройки формата (тикет crm-pipedrive-look/05); по умолчанию — dmy и 24h. */
+  preferences?: PreferencesApi
 } = {}) {
   const queryClient = new QueryClient()
   const router = createAppRouter({
@@ -141,6 +146,7 @@ async function renderCard({
     deals: kanban,
     dealCard: api,
     timeline,
+    ...(preferences ? { preferences } : {}),
     queryClient,
   })
   render(
@@ -278,12 +284,11 @@ describe('карточка сделки: статусы', () => {
 describe('карточка сделки: товары', () => {
   it('«Підставити» видна при расхождении сумм; после нажатия сумма сделки равна сумме строк', async () => {
     const { api } = await renderCard()
-    expect(screen.getByTestId('deal-amount').textContent).toMatch(/^100,00\s(€|EUR)$/)
-    expect(screen.getByTestId('products-total').textContent).toMatch(/^200,00\s(€|EUR)$/)
+    // Целые суммы — без «,00», знак валюты узкий (модуль формата, тикет crm-pipedrive-look/05).
+    expect(screen.getByTestId('deal-amount').textContent).toBe('100\u00a0€')
+    expect(screen.getByTestId('products-total').textContent).toBe('200\u00a0€')
     fireEvent.click(screen.getByRole('button', { name: 'Підставити' }))
-    await waitFor(() =>
-      expect(screen.getByTestId('deal-amount').textContent).toMatch(/^200,00\s(€|EUR)$/),
-    )
+    await waitFor(() => expect(screen.getByTestId('deal-amount').textContent).toBe('200\u00a0€'))
     expect(api.deals[0]?.amount).toBe(200)
     expect(api.calls).toEqual(['applyProductsTotal'])
     expect(screen.queryByRole('button', { name: 'Підставити' })).toBeNull()
@@ -1074,7 +1079,7 @@ describe('карточка сделки: слияние (тикет crm-intake/0
         .getAllByRole('listitem')
         .map((item) => item.textContent),
     ).toEqual([
-      'Заповниться: Сума: 300 EUR',
+      'Заповниться: Сума: 300\u00a0€',
       '0 рядків товарів',
       '0 учасників',
       '2 нотатки',
@@ -1499,5 +1504,40 @@ describe('карточка сделки: подсказки задач (тике
       expect(screen.queryByRole('dialog', { name: 'Запланувати наступну задачу' })).toBeNull(),
     )
     expect(tasks.calls.create).toEqual([])
+  })
+})
+
+describe('карточка сделки: формат дат и денег по личным настройкам (тикет crm-pipedrive-look/05)', () => {
+  // 15:13 по часам браузера: момент записи ленты показывается в поясе браузера.
+  const occurredAt = new Date(2026, 11, 4, 15, 13).toISOString()
+  const card = () =>
+    fakeDealCardApi({ deals: [sampleDeal({ amount: 10455, expectedCloseDate: '2026-12-04' })] })
+  const timeline = () =>
+    fakeTimelineApi([
+      {
+        kind: 'note',
+        id: '00000000-0000-4000-9300-100000000051',
+        occurredAt,
+        actorId: USER_ID,
+        actorName: 'Власник',
+        note: { text: 'Нотатка про формат', updatedAt: occurredAt },
+      },
+    ])
+  const when = () => document.querySelector(`time[datetime="${occurredAt}"]`)?.textContent
+
+  it('dmy и 24h (по умолчанию): 10 455 €, 04.12.2026, 04.12.2026 15:13', async () => {
+    await renderCard({ api: card(), timeline: timeline() })
+    expect(screen.getByTestId('deal-amount').textContent).toBe('10\u00a0455\u00a0€')
+    // Сводка и «Деталі»: срок закрытия — календарный день.
+    expect(screen.getAllByText('04.12.2026').length).toBe(2)
+    await waitFor(() => expect(when()).toBe('04.12.2026 15:13'))
+  })
+
+  it('us и 12h: €10,455, Dec 4, 2026, Dec 4, 2026, 3:13 PM', async () => {
+    const preferences = fakePreferencesApi({ language: 'uk', dateFormat: 'us', timeFormat: '12h' })
+    await renderCard({ api: card(), timeline: timeline(), preferences })
+    await waitFor(() => expect(screen.getByTestId('deal-amount').textContent).toBe('€10,455'))
+    expect(screen.getAllByText('Dec 4, 2026').length).toBe(2)
+    await waitFor(() => expect(when()).toBe('Dec 4, 2026, 3:13\u00a0PM'))
   })
 })
