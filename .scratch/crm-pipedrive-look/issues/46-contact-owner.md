@@ -36,17 +36,30 @@ Source: решение владельца 2026-12-04 (ответ D: «поле �
 ## Done when
 
 - [ ] Тест на embedded PostgreSQL: контакт, созданный менеджером, — его владелец; `PATCH` с `ownerId` участника меняет владельца и пишет историю; не участник — `422`; без права «контакты: изменять» — `403`.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/contacts/owner.test.ts` exit 0 · mac - · a548fff96b2ca09956b781fd3ed691ab9809e89c
 - [ ] Тест ключом (образец — `apps/api/src/deals/api-key.test.ts`): `ownerId` в ответе, `POST` с `ownerId`; ключ проекта B не меняет контакт проекта A.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/contacts/owner.test.ts` exit 0 · mac - · a548fff96b2ca09956b781fd3ed691ab9809e89c
 - [ ] Тест изоляции: участник проекта A не ставится владельцем контакта проекта B.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/contacts/owner.test.ts` exit 0 · mac - · a548fff96b2ca09956b781fd3ed691ab9809e89c
 - [ ] Тест фильтра: «Власник = я», «Власник — будь-який з A, B», «порожньо» дают верных людей.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/contacts/owner.test.ts` exit 0 · mac - · a548fff96b2ca09956b781fd3ed691ab9809e89c
 - [ ] Тест слияния: пустой владелец заполняется из второго контакта, заполненный не меняется.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/contacts/owner.test.ts` exit 0 · mac - · a548fff96b2ca09956b781fd3ed691ab9809e89c
 - [ ] Тест карточки: «Власник» виден и правится на месте; без права — только чтение.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/contacts/$contactId/contact-card-page.test.tsx` exit 0 · mac - · a548fff96b2ca09956b781fd3ed691ab9809e89c
 - [ ] Тест организаций на embedded PostgreSQL: организация, созданная менеджером, — его владелец; `PATCH` с `ownerId` участника меняет владельца и пишет историю; не участник и участник проекта B — `422`; ключом — `ownerId` в ответе и в `POST`; без права «организации: изменять» — `403`.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/contacts/owner.test.ts` exit 0 · mac - · a548fff96b2ca09956b781fd3ed691ab9809e89c
 - [ ] Тест фильтра и списка организаций: «Власник = я» и «порожньо» дают верные организации; колонка «Власник» показывает имя, пустая — пустая ячейка; запрос на 50 строк — фиксированное число запросов к базе; CSV содержит колонку.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/contacts/owner.test.ts` exit 0 · mac - · a548fff96b2ca09956b781fd3ed691ab9809e89c
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/organizations/organizations-list-page.test.tsx` exit 0 · mac - · a548fff96b2ca09956b781fd3ed691ab9809e89c
 - [ ] Тест карточки организации: «Власник» виден и правится на месте; без права — только чтение.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/organizations/$organizationId/organization-card-page.test.tsx` exit 0 · mac - · a548fff96b2ca09956b781fd3ed691ab9809e89c
 - [ ] Проверка axe без нарушений (как в существующих тестах экранов).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/contacts/$contactId/contact-card-page.test.tsx` exit 0 · mac - · a548fff96b2ca09956b781fd3ed691ab9809e89c
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/organizations/$organizationId/organization-card-page.test.tsx` exit 0 · mac - · a548fff96b2ca09956b781fd3ed691ab9809e89c
 - [ ] Скриншоты светлой и тёмной темы приложены к отчёту (1440 px).
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · a548fff96b2ca09956b781fd3ed691ab9809e89c
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
 Проверка: max-review и линза безопасности (`security`) — новые столбцы с пользователем у контакта и организации, проверка участия, условие компилятора.
