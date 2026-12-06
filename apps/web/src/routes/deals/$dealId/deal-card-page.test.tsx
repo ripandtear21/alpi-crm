@@ -243,18 +243,18 @@ describe('карточка сделки: статусы', () => {
     expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(TITLE)
 
     fireEvent.click(screen.getByRole('button', { name: 'Програно' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Угода програна' })
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Позначити програною' }))
-    expect((await within(dialog).findByRole('alert')).textContent).toBe('Оберіть причину програшу.')
+    // Общее с канбаном окно (тикет crm-pipedrive-look/24, проверки — routes/deals/lost-dialog.test.tsx).
+    const dialog = await screen.findByRole('dialog', { name: 'Позначити як програну' })
+    const submit = within(dialog).getByRole('button', { name: 'Позначити як програну' })
+    expect((submit as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.submit(dialog.querySelector('form') as HTMLFormElement)
     expect(api.calls).not.toContain('lose')
 
-    fireEvent.change(within(dialog).getByRole('combobox', { name: 'Група причин' }), {
-      target: { value: api.reasonGroups[0]?.id },
+    fireEvent.change(within(dialog).getByRole('combobox', { name: 'Причина програшу' }), {
+      target: { value: 'дорого' },
     })
-    fireEvent.change(within(dialog).getByRole('combobox', { name: 'Причина' }), {
-      target: { value: api.reasonGroups[0]?.reasons[0]?.id },
-    })
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Позначити програною' }))
+    fireEvent.mouseDown(within(dialog).getByRole('option', { name: 'Гроші | Дорого' }))
+    fireEvent.click(submit)
 
     await screen.findByText('Програно: Дорого')
     expect(api.calls).toEqual(['lose'])

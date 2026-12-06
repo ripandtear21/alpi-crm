@@ -31,7 +31,9 @@ import { dealMergesQueryKey } from './merge/undo-deal-merge.tsx'
 // удаление); 2) путь этапов — нажатие меняет этап; 3) «Воронка → Етап» — смена воронки.
 // Отказ 422 смены этапа или выигрыша о незаполненных обязательных полях (тикет crm-fields/04)
 // открывает форму заполнения; «Зберегти» повторяет действие вместе со значениями. После
-// выигрыша — подсказка «Запланувати задачу через 3 місяці?» (тикет crm-tasks/08).
+// выигрыша — подсказка «Запланувати задачу через 3 місяці?» (тикет crm-tasks/08). У проигранной
+// — причина (из справочника или свободная) на плашке и комментарий под «Воронка → Етап»
+// (тикет crm-pipedrive-look/24).
 
 const MAX_TITLE_LENGTH = 200
 /** Значение списка ответственных «в общую очередь». */
@@ -202,6 +204,11 @@ export function DealHeader({ card }: { card: DealCardModel }) {
       <p className="deal-card__row3">
         <PipelineLink card={card} onOpen={() => setOpened('move')} />
       </p>
+      {deal.status === 'lost' && deal.lostComment && (
+        <p className="deal-card__row3 deal-card__lost-comment">
+          {t('status.lostComment', { comment: deal.lostComment })}
+        </p>
+      )}
       <ActionError error={error} />
       {wonOn !== null && deal.status === 'won' && can(card.permissions, 'tasks', 'create') && (
         <WonDealHint
@@ -242,14 +249,11 @@ function StatusBadge({ card }: { card: DealCardModel }) {
   const { t } = useTranslation('deal-card')
   const { deal } = card
   if (deal.status === 'won') return <Badge tone="win">{t('status.won')}</Badge>
-  const reason = card.reasons
-    .flatMap((group) => group.reasons)
-    .find((item) => item.id === deal.lostReasonId)
-  return (
-    <Badge tone="danger">
-      {reason ? t('status.lostWith', { reason: reason.name }) : t('status.lost')}
-    </Badge>
-  )
+  // Причина из справочника или свободным вводом (тикет crm-pipedrive-look/24).
+  const reason =
+    card.reasons.flatMap((group) => group.reasons).find((item) => item.id === deal.lostReasonId)
+      ?.name ?? deal.lostReasonText
+  return <Badge tone="danger">{reason ? t('status.lostWith', { reason }) : t('status.lost')}</Badge>
 }
 
 function Title({ card, onError }: { card: DealCardModel; onError: (error: unknown) => void }) {

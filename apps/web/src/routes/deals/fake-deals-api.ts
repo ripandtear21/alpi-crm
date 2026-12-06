@@ -343,8 +343,8 @@ export function fakeDealsApi(deals: BoardDeal[] = []): FakeDealsApi {
       failIfAsked()
       find(dealId).status = 'won'
     },
-    async lose(_projectId, dealId, lostReasonId) {
-      api.calls.push({ action: 'lose', dealId, value: lostReasonId })
+    async lose(_projectId, dealId, input) {
+      api.calls.push({ action: 'lose', dealId, value: input })
       failIfAsked()
       find(dealId).status = 'lost'
     },

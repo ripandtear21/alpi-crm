@@ -27,6 +27,14 @@ export const DEAL_CURRENCIES = ['EUR', 'UAH', 'USD'] as const
 export type DealCurrency = (typeof DEAL_CURRENCIES)[number]
 export type DealStatus = 'open' | 'won' | 'lost'
 
+/**
+ * Тело проигрыша (тикет crm-pipedrive-look/23): ровно одна причина — из справочника
+ * (`lostReasonId`) или свободным вводом (`lostReasonText`); комментарий необязателен.
+ */
+export type LoseInput = ({ lostReasonId: string } | { lostReasonText: string }) & {
+  lostComment?: string
+}
+
 /** Карточка сделки на канбане (apps/api/src/deals/board.ts, BoardDeal). */
 export interface BoardDeal {
   id: string
@@ -210,7 +218,7 @@ export interface DealsApi {
     custom?: Record<string, unknown>,
   ): Promise<void>
   win(projectId: string, dealId: string, custom?: Record<string, unknown>): Promise<void>
-  lose(projectId: string, dealId: string, lostReasonId: string): Promise<void>
+  lose(projectId: string, dealId: string, input: LoseInput): Promise<void>
   take(projectId: string, dealId: string): Promise<void>
   create(projectId: string, input: NewDealInput): Promise<{ id: string }>
   searchContacts(projectId: string, text: string): Promise<ContactOption[]>
@@ -300,7 +308,7 @@ export function createDealsApi(fetchImpl: typeof fetch = (...args) => fetch(...a
     changeStage: (projectId, dealId, stageId, custom) =>
       action(projectId, dealId, 'stage', custom ? { stageId, custom } : { stageId }),
     win: (projectId, dealId, custom) => action(projectId, dealId, 'win', custom ? { custom } : {}),
-    lose: (projectId, dealId, lostReasonId) => action(projectId, dealId, 'lose', { lostReasonId }),
+    lose: (projectId, dealId, input) => action(projectId, dealId, 'lose', input),
     take: (projectId, dealId) => action(projectId, dealId, 'take'),
     create: (projectId, input) => send(projectId, 'POST', '/deals', input),
     searchContacts: (projectId, text) =>

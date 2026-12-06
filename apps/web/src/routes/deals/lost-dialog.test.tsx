@@ -1,0 +1,340 @@
+import type { LostReasonGroupSummary } from '@alpi/shared'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import type { ReactNode } from 'react'
+import { I18nextProvider } from 'react-i18next'
+import { describe, expect, it, vi } from 'vitest'
+import { fakeContactsApi } from '../../components/contact-form/fake-contacts-api.ts'
+import { CustomFieldsApiProvider } from '../../components/custom-fields/custom-fields-api.tsx'
+import { fakeCustomFieldsApi } from '../../components/custom-fields/fake-custom-fields-api.ts'
+import { DealLabelsApiProvider } from '../../components/deal-labels/deal-labels-api.tsx'
+import { fakeDealLabelsApi } from '../../components/deal-labels/fake-deal-labels-api.ts'
+import { axeViolations } from '../../components/filter-menu/axe.ts'
+import { ContactsApiProvider } from '../../components/organization-form/contacts-api-context.tsx'
+import { fakeProjectsApi } from '../../components/project-switcher/fake-projects-api.ts'
+import { fakeTasksApi } from '../../components/task-form/fake-tasks-api.ts'
+import { TasksApiProvider } from '../../components/task-form/tasks-api-context.tsx'
+import { fakeTimelineApi } from '../../components/timeline/fake-timeline-api.ts'
+import { createI18n, type Language } from '../../i18n/index.ts'
+import { createAppRouter } from '../../router.tsx'
+import { fakeAuthApi } from '../auth/fake-auth-api.ts'
+import { DEAL_ID, type FakeDealCardApi, fakeDealCardApi } from './$dealId/fake-deal-card-api.ts'
+import { DealMergesApiProvider } from './$dealId/merge/deal-merges-api.tsx'
+import { fakeDealMergesApi } from './$dealId/merge/fake-deal-merges-api.ts'
+import { fakeRegistrationsApi } from './$dealId/registrations/fake-registrations-api.ts'
+import { RegistrationsApiProvider } from './$dealId/registrations/registrations-api.tsx'
+import type { LoseInput } from './deals-api.ts'
+import { fakeDeal, fakeDealsApi } from './fake-deals-api.ts'
+import { LostDialog } from './lost-dialog.tsx'
+
+// Окно «Позначити як програну» (тикет crm-pipedrive-look/24): одно поле причины с поиском по
+// «Група | Причина», свободная причина «Інша причина: …» уходит как `lostReasonText`,
+// необязательный комментарий — как `lostComment`. Одно и то же окно на канбане и в карточке.
+
+const LEAD = '00000000-0000-4000-9700-000000000001'
+const MONEY = '00000000-0000-4000-9700-000000000002'
+const OLD = '00000000-0000-4000-9700-000000000003'
+const NOT_ACTUAL = '00000000-0000-4000-9700-000000000011'
+const NO_ANSWER = '00000000-0000-4000-9700-000000000012'
+const STALE = '00000000-0000-4000-9700-000000000013'
+const EXPENSIVE = '00000000-0000-4000-9700-000000000021'
+const FORGOTTEN = '00000000-0000-4000-9700-000000000031'
+
+const reason = (id: string, groupId: string, name: string, position: number, archived = false) => ({
+  id,
+  groupId,
+  name,
+  position,
+  archivedAt: archived ? '2026-11-01T10:00:00.000Z' : null,
+})
+
+/** Справочник не по порядку: окно ставит группы и причины по `position`. */
+const GROUPS: LostReasonGroupSummary[] = [
+  {
+    id: MONEY,
+    name: 'Гроші',
+    position: 2,
+    archivedAt: null,
+    reasons: [reason(EXPENSIVE, MONEY, 'Дорого', 1)],
+  },
+  {
+    id: LEAD,
+    name: 'Якість ліда',
+    position: 1,
+    archivedAt: null,
+    reasons: [
+      reason(NO_ANSWER, LEAD, 'Не відповідає', 2),
+      reason(STALE, LEAD, 'Застаріла заявка', 3, true),
+      reason(NOT_ACTUAL, LEAD, 'Не актуально', 1),
+    ],
+  },
+  {
+    id: OLD,
+    name: 'Архівна група',
+    position: 3,
+    archivedAt: '2026-11-01T10:00:00.000Z',
+    reasons: [reason(FORGOTTEN, OLD, 'Забута причина', 1)],
+  },
+]
+
+function renderDialog({
+  groups = GROUPS,
+  language = 'uk',
+}: {
+  groups?: LostReasonGroupSummary[]
+  language?: Language
+} = {}) {
+  const onSubmit = vi.fn<(input: LoseInput) => void>()
+  const onClose = vi.fn()
+  render(
+    <I18nextProvider i18n={createI18n(language)}>
+      <LostDialog groups={groups} onClose={onClose} onSubmit={onSubmit} />
+    </I18nextProvider>,
+  )
+  const dialog = screen.getByRole('dialog')
+  return { dialog, onSubmit, onClose }
+}
+
+function type(dialog: HTMLElement, text: string) {
+  fireEvent.change(within(dialog).getByRole('combobox', { name: 'Причина програшу' }), {
+    target: { value: text },
+  })
+}
+
+const offered = (dialog: HTMLElement) =>
+  within(dialog)
+    .queryAllByRole('option')
+    .map((option) => option.textContent)
+
+const submitButton = (dialog: HTMLElement) =>
+  within(dialog).getByRole('button', { name: 'Позначити як програну' }) as HTMLButtonElement
+
+describe('окно «Позначити як програну»', () => {
+  it('заголовок, поле причины, комментарий, подпись о настройках, «Скасувати»', () => {
+    const { dialog, onClose } = renderDialog()
+    expect(within(dialog).getByRole('heading', { name: 'Позначити як програну' })).toBeTruthy()
+    expect(within(dialog).getByRole('combobox', { name: 'Причина програшу' })).toBeTruthy()
+    const comment = within(dialog).getByRole('textbox', { name: "Коментар (необов'язково)" })
+    expect(comment.tagName).toBe('TEXTAREA')
+    expect(
+      within(dialog).getByText('Причини програшу налаштовує адміністратор у «Налаштуваннях».'),
+    ).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Скасувати' }))
+    expect(onClose).toHaveBeenCalled()
+  })
+
+  it('поиск по части названия причины и по части названия группы; список плоский «Група | Причина» в порядке справочника', () => {
+    const { dialog } = renderDialog()
+    type(dialog, 'дорог')
+    expect(offered(dialog)).toEqual(['Гроші | Дорого', 'Інша причина: дорог'])
+    type(dialog, 'якість')
+    expect(offered(dialog)).toEqual([
+      'Якість ліда | Не актуально',
+      'Якість ліда | Не відповідає',
+      'Інша причина: якість',
+    ])
+    // Слова из группы и причины вместе.
+    type(dialog, 'ліда відпов')
+    expect(offered(dialog)[0]).toBe('Якість ліда | Не відповідає')
+    expect(offered(dialog)).toHaveLength(2)
+  })
+
+  it('архивные причины и причины архивной группы не предлагаются', () => {
+    const { dialog } = renderDialog()
+    type(dialog, 'застаріла')
+    expect(offered(dialog)).toEqual(['Інша причина: застаріла'])
+    type(dialog, 'забута')
+    expect(offered(dialog)).toEqual(['Інша причина: забута'])
+    type(dialog, 'архівна')
+    expect(offered(dialog)).toEqual(['Інша причина: архівна'])
+  })
+
+  it('без причины кнопка недоступна и запрос не уходит; правка текста снимает выбор', () => {
+    const { dialog, onSubmit } = renderDialog()
+    const submit = submitButton(dialog)
+    expect(submit.disabled).toBe(true)
+    fireEvent.submit(dialog.querySelector('form') as HTMLFormElement)
+    // Текст введён, но пункт не выбран — причины ещё нет.
+    type(dialog, 'дорог')
+    expect(submit.disabled).toBe(true)
+    fireEvent.mouseDown(within(dialog).getByRole('option', { name: 'Гроші | Дорого' }))
+    expect(submit.disabled).toBe(false)
+    type(dialog, 'Гроші | Дорог')
+    expect(submit.disabled).toBe(true)
+    fireEvent.submit(dialog.querySelector('form') as HTMLFormElement)
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('выбранная причина и комментарий уходят в запрос', () => {
+    const { dialog, onSubmit } = renderDialog()
+    type(dialog, 'не акт')
+    fireEvent.mouseDown(within(dialog).getByRole('option', { name: 'Якість ліда | Не актуально' }))
+    expect(
+      (within(dialog).getByRole('combobox', { name: 'Причина програшу' }) as HTMLInputElement)
+        .value,
+    ).toBe('Якість ліда | Не актуально')
+    fireEvent.change(within(dialog).getByRole('textbox', { name: "Коментар (необов'язково)" }), {
+      target: { value: '  Купили курс\nу конкурента  ' },
+    })
+    fireEvent.click(submitButton(dialog))
+    expect(onSubmit).toHaveBeenCalledWith({
+      lostReasonId: NOT_ACTUAL,
+      lostComment: 'Купили курс\nу конкурента',
+    })
+  })
+
+  it('свободная причина уходит как lostReasonText; пустой комментарий не отправляется', () => {
+    const { dialog, onSubmit } = renderDialog()
+    type(dialog, '  Переїхали в інше місто ')
+    fireEvent.mouseDown(
+      within(dialog).getByRole('option', { name: 'Інша причина: Переїхали в інше місто' }),
+    )
+    fireEvent.click(submitButton(dialog))
+    expect(onSubmit).toHaveBeenCalledWith({ lostReasonText: 'Переїхали в інше місто' })
+  })
+
+  it('стрелки и Enter выбирают пункт с клавиатуры', () => {
+    const { dialog, onSubmit } = renderDialog()
+    type(dialog, 'дорого')
+    const field = within(dialog).getByRole('combobox', { name: 'Причина програшу' })
+    fireEvent.keyDown(field, { key: 'ArrowDown' })
+    fireEvent.keyDown(field, { key: 'Enter' })
+    fireEvent.click(submitButton(dialog))
+    expect(onSubmit).toHaveBeenCalledWith({ lostReasonId: EXPENSIVE })
+  })
+
+  it('текст совпал с причиной из списка — «Інша причина» не предлагается', () => {
+    const { dialog } = renderDialog()
+    type(dialog, 'дорого')
+    expect(offered(dialog)).toEqual(['Гроші | Дорого'])
+    type(dialog, 'гроші | дорого')
+    expect(offered(dialog)).toEqual(['Гроші | Дорого'])
+  })
+
+  it('справочник пуст — свободная причина всё равно доступна', () => {
+    const { dialog, onSubmit } = renderDialog({ groups: [] })
+    type(dialog, 'Інше')
+    fireEvent.mouseDown(within(dialog).getByRole('option', { name: 'Інша причина: Інше' }))
+    fireEvent.click(submitButton(dialog))
+    expect(onSubmit).toHaveBeenCalledWith({ lostReasonText: 'Інше' })
+  })
+
+  it('свободная причина длиннее 200 символов не предлагается', () => {
+    const { dialog } = renderDialog()
+    type(dialog, 'я'.repeat(201))
+    expect(offered(dialog)).toEqual([])
+    expect(within(dialog).getByRole('status').textContent).toBe('Причина — не довше 200 символів.')
+  })
+
+  it('по-русски: заголовок и «Другая причина»', () => {
+    const { dialog } = renderDialog({ language: 'ru' })
+    expect(within(dialog).getByRole('heading', { name: 'Пометить как проигранную' })).toBeTruthy()
+    fireEvent.change(within(dialog).getByRole('combobox', { name: 'Причина проигрыша' }), {
+      target: { value: 'Переезд' },
+    })
+    expect(offered(dialog)).toEqual(['Другая причина: Переезд'])
+  })
+
+  it('axe: нарушений нет — пустое окно и окно с открытым списком', async () => {
+    const { dialog } = renderDialog()
+    expect(await axeViolations(dialog)).toEqual([])
+    type(dialog, 'якість')
+    expect(await axeViolations(dialog)).toEqual([])
+  })
+})
+
+function providers(children: ReactNode, cards: FakeDealCardApi) {
+  return (
+    <I18nextProvider i18n={createI18n('uk')}>
+      <CustomFieldsApiProvider api={fakeCustomFieldsApi()}>
+        <ContactsApiProvider api={fakeContactsApi()}>
+          <DealMergesApiProvider api={fakeDealMergesApi({ cards })}>
+            <RegistrationsApiProvider api={fakeRegistrationsApi()}>
+              <TasksApiProvider api={fakeTasksApi()}>
+                <DealLabelsApiProvider api={fakeDealLabelsApi()}>{children}</DealLabelsApiProvider>
+              </TasksApiProvider>
+            </RegistrationsApiProvider>
+          </DealMergesApiProvider>
+        </ContactsApiProvider>
+      </CustomFieldsApiProvider>
+    </I18nextProvider>
+  )
+}
+
+function renderAt(path: string, cards = fakeDealCardApi(), kanban = fakeDealsApi()) {
+  const queryClient = new QueryClient()
+  const router = createAppRouter({
+    history: createMemoryHistory({ initialEntries: [path] }),
+    auth: fakeAuthApi(),
+    projects: fakeProjectsApi(),
+    deals: kanban,
+    dealCard: cards,
+    timeline: fakeTimelineApi(),
+    queryClient,
+  })
+  render(
+    providers(
+      <QueryClientProvider client={queryClient}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+      cards,
+    ),
+  )
+  return { cards, kanban }
+}
+
+/** Признаки окна: заголовок, поле причины, поле комментария, кнопка. */
+async function anatomy(dialog: HTMLElement) {
+  await within(dialog).findByRole('combobox', { name: 'Причина програшу' })
+  return {
+    className: dialog.className,
+    title: within(dialog).getByRole('heading').textContent,
+    fields: [
+      within(dialog).getByRole('combobox').closest('label')?.textContent,
+      within(dialog).getByRole('textbox', { name: "Коментар (необов'язково)" }).tagName,
+    ],
+    buttons: within(dialog)
+      .getAllByRole('button')
+      .map((button) => button.textContent)
+      .filter((text) => text !== ''),
+  }
+}
+
+describe('одно окно на канбане и в карточке сделки', () => {
+  it('канбан и карточка открывают одно и то же окно; из карточки свободная причина и комментарий доходят до шапки', async () => {
+    const deal = fakeDeal({ title: 'Програшна' })
+    renderAt('/p/alpi/deals', fakeDealCardApi(), fakeDealsApi([deal]))
+    const card = await screen.findByRole('article', { name: 'Програшна' }, { timeout: 5000 })
+    fireEvent.dragStart(card)
+    fireEvent.drop(screen.getByText('Програно'))
+    const onBoard = await anatomy(
+      await screen.findByRole('dialog', { name: 'Позначити як програну' }),
+    )
+    cleanup()
+
+    const { cards } = renderAt(`/p/alpi/deals/${DEAL_ID}`)
+    await screen.findByRole('heading', { level: 1 }, { timeout: 5000 })
+    fireEvent.click(screen.getByRole('button', { name: 'Програно' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Позначити як програну' })
+    expect(await anatomy(dialog)).toEqual(onBoard)
+    expect(onBoard.className).toContain('lost-dialog')
+
+    type(dialog, 'Переїхали')
+    fireEvent.mouseDown(within(dialog).getByRole('option', { name: 'Інша причина: Переїхали' }))
+    fireEvent.change(within(dialog).getByRole('textbox', { name: "Коментар (необов'язково)" }), {
+      target: { value: 'Повернуться навесні' },
+    })
+    fireEvent.click(submitButton(dialog))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    const saved = cards.deals.find((item) => item.id === DEAL_ID)
+    expect(saved).toMatchObject({
+      status: 'lost',
+      lostReasonId: null,
+      lostReasonText: 'Переїхали',
+      lostComment: 'Повернуться навесні',
+    })
+    expect(await screen.findByText('Програно: Переїхали')).toBeTruthy()
+    expect(screen.getByText('Коментар до програшу: Повернуться навесні')).toBeTruthy()
+  })
+})

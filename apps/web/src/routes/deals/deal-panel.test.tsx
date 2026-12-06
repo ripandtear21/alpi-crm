@@ -269,11 +269,13 @@ describe('боковая панель сделки на канбане (тике
     const panel = await openPanel('Друга')
     await panelTitle(panel, 'Друга')
     fireEvent.click(within(panel).getByRole('button', { name: 'Програно' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Угода програна' })
+    const dialog = await screen.findByRole('dialog', { name: 'Позначити як програну' })
 
     fireEvent.keyDown(dialog, { key: 'Escape' })
 
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Угода програна' })).toBeNull())
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'Позначити як програну' })).toBeNull(),
+    )
     expect(screen.getByRole('dialog', { name: 'Панель угоди' })).toBeTruthy()
   })
 

@@ -198,10 +198,11 @@ test.describe
       const lostId = await dealIdOf(lostCard.getByRole('link', { name: lostTitle, exact: true }))
       await lostCard.getByRole('button', { name: `Дії з угодою «${lostTitle}»` }).click()
       await page.getByRole('menuitem', { name: 'Програти' }).click()
-      const lose = page.getByRole('dialog', { name: `Програти угоду «${lostTitle}»` })
-      await lose.getByLabel('Група причин').selectOption({ label: 'Якість ліда' })
-      await lose.getByLabel('Причина', { exact: true }).selectOption({ label: 'Не актуально' })
-      await lose.getByRole('button', { name: 'Програти' }).click()
+      // Окно «Позначити як програну» (тикет crm-pipedrive-look/24): причина — поиском «Група | Причина».
+      const lose = page.getByRole('dialog', { name: 'Позначити як програну' })
+      await lose.getByRole('combobox', { name: 'Причина програшу' }).fill('не актуал')
+      await lose.getByRole('option', { name: 'Якість ліда | Не актуально', exact: true }).click()
+      await lose.getByRole('button', { name: 'Позначити як програну' }).click()
       await expect(lose).toBeHidden()
       await expect(page.getByText(`Угоду «${lostTitle}» програно.`)).toBeVisible()
 

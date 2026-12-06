@@ -1,7 +1,8 @@
 # Окно «Програно» как в Pipedrive: одно поле с поиском, свободная причина, комментарий
 
 Type: task
-Status: open
+Status: claimed 2026-12-06T18:46Z
+Branch: crm-pipedrive-look/24
 Blocked by: 23, 13
 Source: решение владельца 2026-12-04 (пункт 2 — «окно „Проиграно“»); .scratch/crm-pipedrive-look/spec.md («Окно „Програно“»); docs/research/pipedrive-parity.md (строка 10.1); экран Pipedrive — docs/research/pipedrive-screens.md (§3.5 «Окно „Проиграно“»)
 
