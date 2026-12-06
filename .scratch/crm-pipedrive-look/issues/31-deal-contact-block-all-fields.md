@@ -1,7 +1,8 @@
 # Блок «Контакт» в сделке: все поля контакта с правкой на месте
 
 Type: task
-Status: open
+Status: claimed 2026-12-06T00:37Z
+Branch: crm-pipedrive-look/31
 Blocked by: 29, 30
 Source: решение владельца 2026-12-04 (пункт 2 — «левая колонка сделки»); .scratch/crm-pipedrive-look/spec.md («Карточка сделки»); docs/research/pipedrive-parity.md (строка 8.5); экран Pipedrive — docs/research/pipedrive-screens.md (§3.3 «Контакт»)
 
@@ -20,9 +21,19 @@ Source: решение владельца 2026-12-04 (пункт 2 — «лев�
 ## Done when
 
 - [ ] Тест: все поля контакта видны в сделке; правка своего поля контакта на месте сохраняется в контакт; «Змінити основний контакт» в меню; контакт вне охвата не раскрывается.
+  - evidence: test-run pass · `pnpm vitest run src/routes/deals/$dealId/deal-card-page.test.tsx` exit 0 · mac - · 66d05ded20f53b9e4144cd8e0e94abb68b6ad5e4
 - [ ] Проверка axe без нарушений (как в существующих тестах экранов).
+  - evidence: test-run pass · `pnpm vitest run src/routes/deals/$dealId/deal-card-page.test.tsx -t "тикет crm-pipedrive-look/31"` (axe) exit 0 · mac - · 66d05ded20f53b9e4144cd8e0e94abb68b6ad5e4
 - [ ] Скриншоты светлой и тёмной темы приложены к отчёту (1440 px).
+  - evidence: screenshot pass · Playwright page.screenshot на собранном клиенте, светлая и тёмная тема, 1440 px; пути — в отчёте исполнителя · mac dev · 66d05ded20f53b9e4144cd8e0e94abb68b6ad5e4 · scrub: 2026-12-06
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
+  - evidence: test-run pass · `pnpm vitest run src/i18n/i18n.test.ts` exit 0 · mac - · 66d05ded20f53b9e4144cd8e0e94abb68b6ad5e4
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
 ## Результат
+
+- Блок «Контакт» (`ContactBlock` и `PrimaryContact` в `deal-sidebar.tsx`): аватар с инициалами и имя-ссылка на карточку контакта (заголовок h2), под ними — `RecordFields` в режиме `deal`: телефоны, email, язык, организация и группы своих полей со счётчиками и своим переключателем «Тільки заповнені». Правка уходит в контакт, ответ кладётся в кэш основного контакта сделки — «Заповніть» и «Підсумок» видят её сразу.
+- «Змінити основний контакт» — пункт меню «⋯» в шапке блока; после выбора фокус в поле поиска контакта. Меню нет без права менять сделку и для контакта вне охвата (там прежний текст «поза вашим доступом»).
+- Клиент контактов — из контекста `useContactsApi()`: маршрут сделки получает только клиент сделки, `router.tsx` в волне правил тикет 06.
+- Вне списка файлов тикета: `deal-card.css` — правило имени контакта стало `.deal-card__contact > .deal-card__contact-name` со сбросом `font`, иначе h2 получал крупный шрифт каркаса. h2 нужен axe (heading-order): группы своих полей — h3.
+- Долг: тип `ContactCard` в `deal-card-api.ts` не называет язык и даты контакта, хотя API их отдаёт; `asContactRecord` в `deal-sidebar.tsx` достраивает запись. Расширить тип — отдельной правкой.
