@@ -1,7 +1,8 @@
 # Карточка канбана как в Pipedrive: метка, организация, дата, аватар ответственного
 
 Type: task
-Status: open
+Status: claimed 2026-12-06T11:44Z
+Branch: crm-pipedrive-look/10
 Blocked by: 01, 09
 Source: решение владельца 2026-12-04 (пункт 2 — «карточка канбана и метки»); .scratch/crm-pipedrive-look/spec.md («Канбан и боковая панель»; «Подтверждено владельцем 2026-12-04»: дата на карточке); docs/research/pipedrive-parity.md (строки 4.4, 4.7); экран Pipedrive — docs/research/pipedrive-screens.md (§2.3 «Карточка сделки на канбане»); после `crm-filters/19` и `crm-filters/24` (сортировка канбана); после 42 (`labelIds` в выдаче канбана) — через 01
 

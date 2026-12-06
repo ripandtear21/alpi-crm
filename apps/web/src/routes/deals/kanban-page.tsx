@@ -1,5 +1,6 @@
 import {
   DEFAULT_KANBAN_SORT,
+  type DealLabelSummary,
   EMPTY_FILTER,
   type FieldDefinitionSummary,
   type FilterGroup,
@@ -31,6 +32,7 @@ import {
   useMissingFieldsText,
 } from '../../components/custom-fields/required-fields-form.tsx'
 import { DealCard } from '../../components/deal-card/deal-card.tsx'
+import { useDealLabels } from '../../components/deal-labels/deal-labels-api.tsx'
 import { FilterMenu } from '../../components/filter-menu/filter-menu.tsx'
 import {
   filterMenuKeys,
@@ -1342,6 +1344,11 @@ function StageColumn({
     ...columnQuery({ api, projectId, pipelineId: pipeline.id, stageId: stage.id, scope, sort }),
     enabled: sort !== null && ready,
   })
+  // Справочник меток для полосок карточек: кэш по проекту — один запрос на весь канбан, сколько
+  // бы ни было колонок. Пока он не пришёл (или не пришёл совсем), карточки без полосок.
+  const labels = useDealLabels(projectId).data ?? NO_LABELS
+  // Дата на карточке — «Час оновлення», когда канбан им и отсортирован, иначе «Створено».
+  const date = sort?.column === 'updatedAt' ? 'updatedAt' : 'createdAt'
   const items = deals.data?.pages.flatMap((page) => page.items) ?? []
   const count = aggregate?.count ?? 0
   const canLoadMore = deals.hasNextPage && items.length < COLUMN_LIMIT
@@ -1407,7 +1414,7 @@ function StageColumn({
           <p className="kanban-col__empty">{t('kanban.empty')}</p>
         ) : (
           items.map((deal, index) => {
-            // Выигранная и проигранная — с отметкой статуса, без перетаскивания и действий.
+            // Выигранная и проигранная — без перетаскивания; плашку статуса рисует карточка.
             const open = deal.status === 'open'
             return (
               <div
@@ -1420,14 +1427,6 @@ function StageColumn({
                 )}
               >
                 {deal.rottenSince !== null && <RottenMark updatedAt={deal.updatedAt} />}
-                {!open && (
-                  <Badge
-                    tone={deal.status === 'won' ? 'win' : 'danger'}
-                    className="kanban-card__status"
-                  >
-                    {deal.status === 'won' ? t('card.status.won') : t('card.status.lost')}
-                  </Badge>
-                )}
                 <DealCard
                   deal={deal}
                   href={projectHref(projectCode, `/deals/${deal.id}`)}
@@ -1438,6 +1437,8 @@ function StageColumn({
                   {...(deal.ownerId === null && open ? { onTake: () => onTake(deal) } : {})}
                   {...(onOpen ? { onOpen: () => onOpen(deal, index) } : {})}
                   active={deal.id === openDealId}
+                  labels={labels}
+                  date={date}
                   nextTask={
                     <NextTaskBadge
                       nextTask={deal.nextTask}
@@ -1475,6 +1476,9 @@ function StageColumn({
 }
 
 const DAY_MS = 86_400_000
+
+/** Пустой справочник меток — одна ссылка, чтобы карточки не получали новый массив на каждый рендер. */
+const NO_LABELS: readonly DealLabelSummary[] = []
 
 /**
  * Красная отметка застоявшейся сделки (тикет crm-filters/14) с подсказкой «Неактивна N днів»,

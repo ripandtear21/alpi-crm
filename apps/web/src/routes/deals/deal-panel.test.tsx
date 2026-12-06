@@ -386,11 +386,11 @@ describe('боковая панель сделки на канбане (тике
       // Правило карточки канбана дотягивается до карточек — проверка не пустая.
       const boardCard = await cardIn('Новий лід', 'Перша')
       expect(getComputedStyle(boardCard).paddingTop).toBe('11px')
-      expect(getComputedStyle(within(boardCard).getByRole('link')).fontWeight).toBe('500')
+      expect(getComputedStyle(within(boardCard).getByRole('link')).fontWeight).toBe('600')
       const screenArticle = within(panel).getByRole('article', { name: 'Друга' })
       expect(getComputedStyle(screenArticle).paddingTop).not.toBe('11px')
       expect(getComputedStyle(screenArticle).display).not.toBe('grid')
-      expect(getComputedStyle(heading).fontWeight).not.toBe('500')
+      expect(getComputedStyle(heading).fontWeight).not.toBe('600')
     } finally {
       style.remove()
     }

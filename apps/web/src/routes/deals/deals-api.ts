@@ -42,6 +42,8 @@ export interface BoardDeal {
   /** null — контакт вне охвата контактов пользователя. */
   contactName: string | null
   stageChangedAt: string
+  /** Организация сделки; null — организации нет или она вне охвата пользователя. */
+  organizationName: string | null
   createdAt: string
   /**
    * Значения полей карточки канбана воронки (до 3, тикет crm-fields/07): выдача канбана
@@ -57,6 +59,11 @@ export interface BoardDeal {
    * null — у этапа нет срока неактивности или сделка ещё не застоялась.
    */
   rottenSince: string | null
+  /**
+   * Метки сделки (тикет crm-pipedrive-look/42): id в порядке справочника; полоску на карточке
+   * рисует components/deal-labels/label-stripe.tsx по справочнику проекта.
+   */
+  labelIds: string[]
 }
 
 export interface DealsPage {

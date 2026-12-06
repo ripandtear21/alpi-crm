@@ -5,7 +5,8 @@
 .kanban-card > .deal-card {
   position: relative;
   display: grid;
-  gap: var(--s-2);
+  /* Строк у карточки вида Pipedrive много — между ними узкий зазор, как там. */
+  gap: var(--s-1);
   padding: 11px 12px;
   border-radius: var(--r-chip);
   background: var(--raised);
@@ -34,7 +35,13 @@
 }
 
 .kanban-card .deal-card__title {
-  font-weight: 500;
+  /* Заголовок жирным, не длиннее 4 строк (как в Pipedrive) — дальше многоточие. */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  line-clamp: 4;
+  overflow: hidden;
+  font-weight: 600;
   font-size: var(--fs-ui);
   line-height: 1.3;
   color: var(--ink);
@@ -52,6 +59,23 @@
   overflow-wrap: anywhere;
 }
 
+/* Организация — одной строкой с многоточием; полное название — в подсказке. */
+.kanban-card .deal-card__org {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow-wrap: normal;
+}
+
+.kanban-card .deal-card__date {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Плашка «Виграно» / «Програно» — по ширине текста, не во всю сетку карточки. */
+.kanban-card .deal-card__status {
+  justify-self: start;
+}
+
 .kanban-card .deal-card__row {
   display: flex;
   align-items: center;
@@ -63,6 +87,28 @@
 .kanban-card .deal-card__amount {
   font-variant-numeric: tabular-nums;
   font-size: var(--fs-ui);
+}
+
+/* Круг с инициалами ответственного (как аватар в шапке, layout/app-layout.css). */
+.kanban-card .deal-card__owner-ring {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: var(--avatar);
+  height: var(--avatar);
+  border-radius: 50%;
+  background: var(--accent-wash);
+  box-shadow: inset 0 0 0 1px var(--line-2);
+  color: var(--accent-text);
+  font: 600 var(--fs-chip) / 1 var(--ff-text);
+}
+
+/* Справа в нижней строке — метка следующей задачи и меню «⋯». */
+.kanban-card .deal-card__end {
+  display: flex;
+  align-items: center;
+  gap: var(--s-1);
+  margin-left: auto;
 }
 
 .kanban-card .deal-card__queue {
