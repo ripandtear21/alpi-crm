@@ -39,3 +39,5 @@ Source: разбиение тикета 47 (`47-wave-followups-lost-reason-and-l
   - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47701129433 · ci - · f4701c2c149da6b3ecd97f3c9b40ea7b32e52022
 
 ## Результат
+
+Решение владельца 2026-12-06: телефон и email строки задачи — от одного контакта (первого видимого роли, у которого есть телефон или email) — подтверждено.
