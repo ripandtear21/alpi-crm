@@ -3,6 +3,7 @@ import {
   customFieldKey,
   customOperators,
   type DateRangePart,
+  type DealLabelColor,
   FILTER_FIELDS,
   type FieldDefinitionSummary,
   type FieldEntity,
@@ -47,6 +48,8 @@ import { RecordPicker, recordKindOf } from './record-picker.tsx'
 export interface FilterOption {
   value: string
   label: string
+  /** Цвет метки сделки (поле «Мітки», тикет crm-pipedrive-look/27): вариант — чип метки. */
+  color?: DealLabelColor
 }
 
 /**

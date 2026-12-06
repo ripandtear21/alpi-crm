@@ -1,4 +1,5 @@
 import {
+  type DealLabelSummary,
   EMPTY_FILTER,
   type FilterGroup,
   type FilterNode,
@@ -9,6 +10,10 @@ import {
   parseFilter,
 } from '@alpi/shared'
 import { useQuery } from '@tanstack/react-query'
+import {
+  dealLabelsQueryKey,
+  useDealLabelsApi,
+} from '../../../components/deal-labels/deal-labels-api.tsx'
 import {
   type FilterOption,
   type FilterOptions,
@@ -30,6 +35,8 @@ export interface DealFilterDirectories {
   taskTypes?: readonly { id: string; name: string }[]
   /** Причины проигрыша: «Причина програшу» (тикет crm-filters/32). */
   lostReasons?: readonly { id: string; name: string }[]
+  /** Метки сделок проекта по порядку справочника: «Мітки» (тикет crm-pipedrive-look/27). */
+  labels?: readonly DealLabelSummary[]
 }
 
 /** Причины проигрыша всех групп по порядку — справочник `lostReasons`. */
@@ -41,13 +48,16 @@ export function lostReasonItems(
 
 /**
  * Справочники условий-ссылок экрана (тикет crm-filters/32): товары каталога, типы задач (с
- * архивными — название в старом фильтре) и причины проигрыша — через клиент меню «Фільтр».
- * Справочник без права на него не приходит — условие показывает пустой список, а не ввод id.
+ * архивными — название в старом фильтре) и причины проигрыша — через клиент меню «Фільтр»;
+ * метки сделок (тикет crm-pipedrive-look/27) — через клиент меток (deal-labels-api.tsx), тот же
+ * кэш, что у карточек канбана. Справочник без права на него не приходит — условие показывает
+ * пустой список, а не ввод id.
  */
 export function useConditionDirectories(
   menu: Pick<FilterMenuApi, 'products' | 'taskTypes' | 'lostReasons'>,
   projectId: string,
-): Required<Pick<DealFilterDirectories, 'products' | 'taskTypes' | 'lostReasons'>> {
+): Required<Pick<DealFilterDirectories, 'products' | 'taskTypes' | 'lostReasons' | 'labels'>> {
+  const labelsApi = useDealLabelsApi()
   const key = (name: string) => projectQueryKey(projectId, 'filter-directories', name)
   const products = useQuery({
     queryKey: key('products'),
@@ -64,10 +74,16 @@ export function useConditionDirectories(
     queryFn: () => menu.lostReasons(projectId),
     retry: false,
   })
+  const labels = useQuery({
+    queryKey: dealLabelsQueryKey(projectId),
+    queryFn: () => labelsApi.list(projectId),
+    retry: false,
+  })
   return {
     products: products.data ?? [],
     taskTypes: taskTypes.data ?? [],
     lostReasons: lostReasonItems(lostReasons.data ?? []),
+    labels: labels.data ?? [],
   }
 }
 

@@ -1,7 +1,8 @@
 # Поле «Мітки» в редакторе фильтра и колонка «Мітки» в списке сделок
 
 Type: task
-Status: open
+Status: claimed 2026-12-06T14:03Z
+Branch: crm-pipedrive-look/27
 Blocked by: 01, 44
 Source: решение оркестратора 2026-12-04 по новому порядку эпиков: условие «Мітки», его компилятор и перенос — тикет 44 этого эпика (перенесён из `crm-integrations-api/09`), здесь только интерфейс; .scratch/crm-pipedrive-look/spec.md («Модель данных», «Списки»); docs/research/pipedrive-parity.md (строки 4.7, 5.5); docs/research/pipedrive-screens.md (§2.4 — колонки списка); после 44 (условие `labels`) и 42 (`labelIds` в строке списка, через 01); после `crm-filters/23` и `crm-filters/24` (редактор и `LIST_COLUMNS`)
 
