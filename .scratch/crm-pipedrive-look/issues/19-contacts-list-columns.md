@@ -25,10 +25,14 @@ Source: решение владельца 2026-12-04 (пункт 2 — «кол�
 ## Done when
 
 - [ ] Тест API: числа сделок и дата задачи верны; сделки и задачи вне охвата менеджера с охватом «свои» не считаются; запрос на 50 строк — фиксированное число запросов к базе.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/contacts/list-columns.test.ts` exit 0 · mac - · b98e304a0cbccd10fbf88f46a7d841e66ff6b413
 - [ ] Тест списка: колонки по умолчанию в порядке Pipedrive, с «Власник»; контакт без владельца — пустая ячейка.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/contacts/contacts-list-page.test.tsx` exit 0 · mac - · b98e304a0cbccd10fbf88f46a7d841e66ff6b413
 - [ ] Проверка axe без нарушений (как в существующих тестах экранов).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/contacts/contacts-list-page.test.tsx` exit 0 · mac - · b98e304a0cbccd10fbf88f46a7d841e66ff6b413
 - [ ] Скриншоты светлой и тёмной темы приложены к отчёту (1440 px).
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · b98e304a0cbccd10fbf88f46a7d841e66ff6b413
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
 ## Результат
