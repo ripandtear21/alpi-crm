@@ -21,9 +21,9 @@ import sanitizeHtml from 'sanitize-html'
 //
 // Вход заметки (запись API, откат правки ключом) очищается один раз: readNoteInput до очистки
 // отклоняет HTML глубже MAX_NOTE_DEPTH и собирает картинки для проверки по базе, затем одна
-// sanitizeNoteHtml, а проверки результата (isCleanNoteEmpty) только разбирают его. Разбор и
-// очистка на глубокой вложенности квадратичны: «<b>»×33 333 (~100 КБ) — секунды на каждую
-// очистку (находка max-review PR #237).
+// sanitizeNoteInput — тоже с пределом вложенности, а проверки результата (isCleanNoteEmpty)
+// только разбирают его. Разбор и очистка на глубокой вложенности квадратичны: «<b>»×33 333
+// (~100 КБ) — секунды на каждую очистку (находка max-review PR #237).
 
 /** Раздел API, к записи которого привязан файл картинки. */
 export const NOTE_IMAGE_RECORDS = ['deals', 'contacts', 'organizations'] as const
@@ -74,6 +74,24 @@ export function isSafeNoteLink(href: string | undefined): href is string {
 
 const BLOCK_TAGS = ['h1', 'h2', 'h3', 'h4', 'h5', 'h6']
 
+/**
+ * Настройки htmlparser2 — те же у очистки и у разбора до неё (collectImageRefs): умолчание
+ * sanitize-html 2.18.2 (`htmlParserDefaults` в её index.js), записанное явно.
+ */
+const PARSER_OPTIONS = { decodeEntities: true }
+
+/**
+ * HTML в том виде, в каком его разбирает sanitize-html 2.18.2: до разбора она пишет `<![CDATA[`
+ * как `<!&#91;CDATA[` (index.js, GHSA-2rjc-9xvg-45j7), и htmlparser2 читает его как комментарий
+ * до первого `>`. Без замены htmlparser2 читает CDATA до `]]>` или конца входа, и разбор до
+ * очистки не увидел бы того, что увидит очистка (находка проверки PR #237: «<![CDATA[» и
+ * «<i>»×33 333). Других замен входа до разбора у sanitize-html 2.18.2 нет. Повторная замена
+ * ничего не меняет.
+ */
+function asSanitizeParses(html: string): string {
+  return html.replaceAll('<![CDATA[', '<!&#91;CDATA[')
+}
+
 function baseOptions(keepImage: (ref: NoteImageRef) => boolean): sanitizeHtml.IOptions {
   return {
     allowedTags: [
@@ -102,6 +120,7 @@ function baseOptions(keepImage: (ref: NoteImageRef) => boolean): sanitizeHtml.IO
     allowedSchemesByTag: { img: [] },
     allowProtocolRelative: false,
     disallowedTagsMode: 'discard',
+    parser: PARSER_OPTIONS,
     nonTextTags: ['script', 'style', 'textarea', 'option', 'noscript', 'template', 'title'],
     parseStyleAttributes: false,
     transformTags: {
@@ -127,10 +146,44 @@ const DEFAULT_OPTIONS = baseOptions(() => true)
  * по краям убраны.
  */
 export function sanitizeNoteHtml(html: string, options: SanitizeNoteOptions = {}): string {
-  const clean = sanitizeHtml(
-    html,
-    options.keepImage ? baseOptions(options.keepImage) : DEFAULT_OPTIONS,
+  return canonical(
+    sanitizeHtml(html, options.keepImage ? baseOptions(options.keepImage) : DEFAULT_OPTIONS),
   )
+}
+
+/**
+ * Очистка входа заметки (readNoteInput) — sanitizeNoteHtml с пределом вложенности, одним запуском
+ * sanitize-html. null — очистка дошла до тега глубже MAX_NOTE_DEPTH: она останавливается на нём,
+ * и стек разбора не растёт дальше предела. Глубину считают обработчики onOpenTag и onCloseTag
+ * самой sanitize-html — они видят ровно её разбор, включая повторный разбор содержимого
+ * удалённого `<iframe>` как HTML (htmlparser2 читает его как сырой текст, и разбор до очистки
+ * этой вложенности не видит).
+ */
+export function sanitizeNoteInput(
+  input: NoteInput,
+  options: SanitizeNoteOptions = {},
+): string | null {
+  let depth = 0
+  try {
+    const clean = sanitizeHtml(input.html, {
+      ...(options.keepImage ? baseOptions(options.keepImage) : DEFAULT_OPTIONS),
+      onOpenTag() {
+        depth += 1
+        if (depth > MAX_NOTE_DEPTH) throw new TooDeep()
+      },
+      onCloseTag() {
+        depth -= 1
+      },
+    })
+    return canonical(clean)
+  } catch (error) {
+    if (error instanceof TooDeep) return null
+    throw error
+  }
+}
+
+/** Результат sanitize-html — в каноничный HTML заметки. */
+function canonical(clean: string): string {
   // sanitize-html пишет пустые элементы как `<br />`. В тексте и значениях атрибутов результата
   // `>` всегда экранирован (`&gt;`), поэтому « />» встречается только в конце тега.
   return trimNoteEdges(divsToLines(clean.replaceAll(' />', '>')))
@@ -279,9 +332,12 @@ const BARE_AMPERSAND = /&(?!(?:[a-z][a-z\d]*|#\d+|#x[\da-f]+);)/gi
  */
 export const MAX_NOTE_DEPTH = 100
 
-/** Вход заметки, разобранный до очистки (readNoteInput). */
+/** Вход заметки, разобранный до очистки (readNoteInput, readNoteHtml). */
 export interface NoteInput {
-  /** Строка для sanitizeNoteHtml: HTML входа или экранированный простой текст. */
+  /**
+   * Строка для sanitizeNoteInput: HTML входа в том виде, в каком его разбирает sanitize-html
+   * (asSanitizeParses), или экранированный простой текст. Её же разобрал поиск картинок.
+   */
   html: string
   /** Картинки файлов CRM во входе по порядку, без повторов: их проверяют по базе до очистки. */
   imageRefs: NoteImageRef[]
@@ -289,10 +345,10 @@ export interface NoteInput {
 
 /**
  * Текст заметки, как его прислал клиент или сервис, — к очистке, без неё. Вход с тегом (HTML_TAG) —
- * HTML: разбирается до первого тега глубже MAX_NOTE_DEPTH — тогда null, и вход не очищают. Вход
- * без тегов — текст: `<` и `>` экранируются, переносы строк — `<br>`, одиночный `&` — `&amp;`, а
- * ссылки на символы (`&lt;`, `&amp;`) остаются: так пишет редактор однострочную заметку
- * «a &lt; b». Цена: сервис, буквально написавший «&amp;», получит «&», как в миграции 0057.
+ * HTML (readNoteHtml). Вход без тегов — текст: `<` и `>` экранируются, переносы строк — `<br>`,
+ * одиночный `&` — `&amp;`, а ссылки на символы (`&lt;`, `&amp;`) остаются: так пишет редактор
+ * однострочную заметку «a &lt; b». Цена: сервис, буквально написавший «&amp;», получит «&», как в
+ * миграции 0057.
  */
 export function readNoteInput(input: string): NoteInput | null {
   const text = input.trim()
@@ -304,25 +360,27 @@ export function readNoteInput(input: string): NoteInput | null {
       .replace(/\r\n|\r|\n/g, '<br>')
     return { html, imageRefs: [] }
   }
-  const imageRefs = scanNoteHtml(text)
-  return imageRefs && { html: text, imageRefs }
+  return readNoteHtml(text)
 }
 
 /**
- * HTML до очистки: картинки файлов CRM в нём (по порядку, без повторов) — для проверки по базе до
- * очистки. null — теги вложены глубже MAX_NOTE_DEPTH; такой HTML не очищают.
+ * HTML до очистки: строка в том виде, в каком её разберёт sanitize-html (asSanitizeParses), и
+ * картинки файлов CRM в ней — для проверки по базе до очистки. null — теги вложены глубже
+ * MAX_NOTE_DEPTH: разбор останавливается на первом таком теге, и такой HTML не очищают.
  */
-export function scanNoteHtml(html: string): NoteImageRef[] | null {
-  return collectImageRefs(html, MAX_NOTE_DEPTH)
+export function readNoteHtml(html: string): NoteInput | null {
+  const parsed = asSanitizeParses(html)
+  const imageRefs = collectImageRefs(parsed, MAX_NOTE_DEPTH)
+  return imageRefs && { html: parsed, imageRefs }
 }
 
 /**
  * Текст заметки, как его прислал клиент или сервис, — в очищенный HTML (readNoteInput и одна
- * sanitizeNoteHtml). null — HTML вложен глубже MAX_NOTE_DEPTH.
+ * sanitizeNoteInput). null — HTML вложен глубже MAX_NOTE_DEPTH.
  */
 export function noteHtmlFromInput(input: string, options: SanitizeNoteOptions = {}): string | null {
   const read = readNoteInput(input)
-  return read && sanitizeNoteHtml(read.html, options)
+  return read && sanitizeNoteInput(read, options)
 }
 
 /** Простой текст в HTML заметки: экранирование `&`, `<`, `>`, переносы строк — `<br>`. */
@@ -410,25 +468,31 @@ class TooDeep extends Error {}
  * Картинки (файлы CRM) HTML — разбором, без очистки: по порядку, без повторов. null — теги
  * вложены глубже `maxDepth`: разбор останавливается на первом таком теге, поэтому стек разбора
  * не растёт дальше предела и время линейно и на «<b>»×33 333. Разбор — тот же htmlparser2 с теми
- * же настройками, что у sanitize-html: картинки, которые увидит очистка, есть в списке, а
- * картинку не из списка очистка всё равно удалит (keepImage её не найдёт).
+ * же настройками (PARSER_OPTIONS), что у sanitize-html, а вход readNoteHtml заранее приводит к
+ * виду, который разбирает она (asSanitizeParses): события разбора те же, что у очистки. Глубже
+ * этого разбора очистка заходит только в содержимое удалённого `<iframe>` — его она разбирает
+ * ещё раз как HTML; предел там держит sanitizeNoteInput. Картинку, которой нет в списке,
+ * очистка удалит (keepImage её не найдёт).
  */
 function collectImageRefs(html: string, maxDepth: number): NoteImageRef[] | null {
   const refs = new Map<string, NoteImageRef>()
   let depth = 0
-  const parser = new Parser({
-    onopentag(name, attribs) {
-      depth += 1
-      if (depth > maxDepth) throw new TooDeep()
-      if (name !== 'img') return
-      const ref = parseNoteImageSrc(attribs.src ?? '')
-      if (ref) refs.set(noteImageSrc(ref), ref)
+  const parser = new Parser(
+    {
+      onopentag(name, attribs) {
+        depth += 1
+        if (depth > maxDepth) throw new TooDeep()
+        if (name !== 'img') return
+        const ref = parseNoteImageSrc(attribs.src ?? '')
+        if (ref) refs.set(noteImageSrc(ref), ref)
+      },
+      // И явное закрытие, и подразумеваемое: пустые элементы (br, img), <p> перед <p>, конец входа.
+      onclosetag() {
+        depth -= 1
+      },
     },
-    // И явное закрытие, и подразумеваемое: пустые элементы (br, img), <p> перед <p>, конец входа.
-    onclosetag() {
-      depth -= 1
-    },
-  })
+    PARSER_OPTIONS,
+  )
   try {
     parser.end(html)
   } catch (error) {

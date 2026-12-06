@@ -1,5 +1,5 @@
 import type { Database } from '@alpi/db'
-import { type NoteImageRef, noteImageSrc, sanitizeNoteHtml, scanNoteHtml } from '@alpi/shared'
+import { type NoteImageRef, noteImageSrc, readNoteHtml, sanitizeNoteInput } from '@alpi/shared'
 import type { Kysely } from 'kysely'
 import { ALLOWED_TYPES } from '../files/sniff.ts'
 
@@ -7,7 +7,7 @@ import { ALLOWED_TYPES } from '../files/sniff.ts'
 // только если это файл CRM проекта заметки — живой (не в корзине), привязанный к записи из пути
 // `/v1/{deals|contacts|organizations}/<запись>/files/<файл>`, и его тип — картинка из
 // ALLOWED_TYPES (apps/api/src/files/sniff.ts: JPEG, PNG, WebP, GIF; SVG там нет). Остальные `img`
-// удаляются, остальной текст остаётся. Файлы ищутся до очистки (картинки входа — scanNoteHtml),
+// удаляются, остальной текст остаётся. Файлы ищутся до очистки (картинки входа — readNoteHtml),
 // и очистка одна — с ответом базы в keepImage. Вызывают текст заметки из ввода (note-text.ts:
 // запись заметки и откат правки ключом) и перенос заметок из Pipedrive `crm-pipedrive-sync/14`,
 // который пишет заметки мимо API (filterNoteImages).
@@ -59,15 +59,16 @@ export async function findNoteImages(
 
 /**
  * HTML заметки без картинок, которых нет среди файлов-картинок проекта `projectId`, — одной
- * очисткой (sanitizeNoteHtml), так что на вход годится любой HTML. HTML глубже MAX_NOTE_DEPTH
- * (@alpi/shared) очищается без картинок; отклонить такой вход — дело вызывающего, как делает
- * noteTextFromInput. `db` — как у findNoteImages.
+ * очисткой (sanitizeNoteInput), так что на вход годится любой HTML. null — теги вложены глубже
+ * MAX_NOTE_DEPTH (@alpi/shared): такой HTML не очищается. `db` — как у findNoteImages.
  */
 export async function filterNoteImages(
   db: Kysely<Database>,
   projectId: string,
   html: string,
-): Promise<string> {
-  const keepImage = await findNoteImages(db, projectId, scanNoteHtml(html) ?? [])
-  return sanitizeNoteHtml(html, { keepImage })
+): Promise<string | null> {
+  const read = readNoteHtml(html)
+  if (read === null) return null
+  const keepImage = await findNoteImages(db, projectId, read.imageRefs)
+  return sanitizeNoteInput(read, { keepImage })
 }

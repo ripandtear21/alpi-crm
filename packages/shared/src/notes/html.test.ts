@@ -1,3 +1,4 @@
+import sanitizeHtml from 'sanitize-html'
 import { describe, expect, it } from 'vitest'
 import {
   isCleanNoteEmpty,
@@ -9,9 +10,10 @@ import {
   noteToPlainText,
   parseNoteImageSrc,
   plainTextToNoteHtml,
+  readNoteHtml,
   readNoteInput,
   sanitizeNoteHtml,
-  scanNoteHtml,
+  sanitizeNoteInput,
 } from './html.ts'
 
 // Очистка HTML заметки (тикет crm-pipedrive-look/45): белый список, картинки только из файлов CRM,
@@ -402,7 +404,7 @@ describe('вход заметки: вложенность до очистки', 
     })
     expect(readNoteInput(nested(MAX_NOTE_DEPTH + 1))).toBeNull()
     expect(noteHtmlFromInput(nested(MAX_NOTE_DEPTH + 1))).toBeNull()
-    expect(scanNoteHtml(nested(MAX_NOTE_DEPTH + 1))).toBeNull()
+    expect(readNoteHtml(nested(MAX_NOTE_DEPTH + 1))).toBeNull()
   })
 
   it('«<b>»×33 333 (~100 КБ) — null быстро', () => {
@@ -449,5 +451,103 @@ describe('вход заметки: вложенность до очистки', 
     const input = `<p>а<img src="${OUR_IMAGE}">б</p>`
     expect(noteHtmlFromInput(input)).toBe(`<p>а<img src="${OUR_IMAGE}">б</p>`)
     expect(noteHtmlFromInput(input, { keepImage: () => false })).toBe('<p>аб</p>')
+  })
+})
+
+describe('разбор до очистки видит то же, что очистка', () => {
+  // Находка проверки PR #237: sanitize-html до разбора пишет `<![CDATA[` как `<!&#91;CDATA[`, а
+  // разбор до очистки получал строку без замены — htmlparser2 прятал в CDATA всё до `]]>`, и
+  // «<i>»×33 333 после CDATA доходил до очистки. Ещё одно место, где очистка заходит глубже
+  // разбора, — содержимое удалённого `<iframe>`: она разбирает его ещё раз как HTML.
+
+  /** Наибольшая глубина тегов, которую видит сама sanitize-html (её обработчики разбора). */
+  function sanitizerDepth(html: string): number {
+    let depth = 0
+    let max = 0
+    sanitizeHtml(html, {
+      disallowedTagsMode: 'discard',
+      onOpenTag() {
+        depth += 1
+        max = Math.max(max, depth)
+      },
+      onCloseTag() {
+        depth -= 1
+      },
+    })
+    return max
+  }
+
+  const tags = (depth: number) => '<b>'.repeat(depth)
+  /** Обёртки вложенности: места, где разбор HTML читает вход не как обычные теги. */
+  const CONTEXTS: Record<string, (nested: string) => string> = {
+    'без обёртки': (s) => s,
+    'после <![CDATA[': (s) => `<b>a</b><![CDATA[${s}`,
+    'внутри <![CDATA[ … ]]>': (s) => `<![CDATA[${s}]]>`,
+    'после <![cdata[ строчными': (s) => `<b>a</b><![cdata[${s}`,
+    'в <svg> после <![CDATA[': (s) => `<svg><![CDATA[${s}]]></svg>`,
+    'в комментарии': (s) => `<!-- ${s} -->`,
+    'после незакрытого комментария': (s) => `<!-- ${s}`,
+    'после <!x': (s) => `<!x ${s}`,
+    'после <?x': (s) => `<?x ${s}`,
+    'в <script>': (s) => `<script>${s}</script>`,
+    'в <style>': (s) => `<style>${s}</style>`,
+    'в <textarea>': (s) => `<textarea>${s}</textarea>`,
+    'в <title>': (s) => `<title>${s}</title>`,
+    'в <xmp>': (s) => `<xmp>${s}</xmp>`,
+    'в <noscript>': (s) => `<noscript>${s}</noscript>`,
+    'в незакрытом <script>': (s) => `<script>${s}`,
+    'в атрибуте': (s) => `<b title="${s}">x</b>`,
+    'в атрибуте без кавычек и с <': (s) => `<a title=<b>${s}`,
+    'в незакрытом теге': (s) => `<b ${s}`,
+    'в <svg>': (s) => `<svg>${s}</svg>`,
+    'в <math>': (s) => `<math>${s}`,
+    'в <iframe>': (s) => `<iframe>${s}</iframe>`,
+    'в незакрытом <iframe>': (s) => `<iframe>${s}`,
+    'в <iframe> внутри <iframe>': (s) => `<iframe><iframe>${s}`,
+  }
+  const cases = Object.entries(CONTEXTS).flatMap(([name, wrap]) =>
+    [MAX_NOTE_DEPTH - 1, MAX_NOTE_DEPTH, MAX_NOTE_DEPTH + 1].map(
+      (depth) => [`${name}, ${depth} тегов`, wrap(tags(depth))] as const,
+    ),
+  )
+
+  it.each(cases)('%s: вход отклоняется, только если очистка видит глубже предела', (_n, input) => {
+    const read = readNoteHtml(input)
+    const refused = read === null || sanitizeNoteInput(read) === null
+    expect(refused).toBe(sanitizerDepth(input) > MAX_NOTE_DEPTH)
+  })
+
+  it.each(cases.filter(([name]) => !name.includes('iframe')))(
+    '%s: разбор до очистки — та же глубина, что у очистки (без <iframe>)',
+    (_n, input) => {
+      expect(readNoteHtml(input) === null).toBe(sanitizerDepth(input) > MAX_NOTE_DEPTH)
+    },
+  )
+
+  it('строка разбора до очистки — та, что уходит в очистку: <![CDATA[ записан как у sanitize-html', () => {
+    expect(readNoteHtml('<b>a</b><![CDATA[x]]>')?.html).toBe('<b>a</b><!&#91;CDATA[x]]>')
+    expect(noteHtmlFromInput('<b>a</b><![CDATA[x]]>')).toBe(
+      sanitizeNoteHtml('<b>a</b><![CDATA[x]]>'),
+    )
+  })
+
+  it.each([
+    ['<![CDATA[ и «<b>»×33 330', `<![CDATA[${'<b>'.repeat(33_330)}`],
+    ['<b>a</b><![CDATA[ и «<i>»×33 330', `<b>a</b><![CDATA[${'<i>'.repeat(33_330)}`],
+    ['<b>a</b><![CDATA[ и «<x>»×33 330', `<b>a</b><![CDATA[${'<x>'.repeat(33_330)}`],
+  ])('%s — null до очистки, быстро', (_name, input) => {
+    const started = Date.now()
+    expect(readNoteInput(input)).toBeNull()
+    expect(Date.now() - started).toBeLessThan(500)
+  })
+
+  it('<iframe> и «<b>»×33 330 — разбор до очистки видит текст, очистка останавливается на 101-м теге', () => {
+    const input = `<iframe>${'<b>'.repeat(33_330)}`
+    const read = readNoteInput(input)
+    expect(read).not.toBeNull()
+    const started = Date.now()
+    expect(read && sanitizeNoteInput(read)).toBeNull()
+    expect(noteHtmlFromInput(input)).toBeNull()
+    expect(Date.now() - started).toBeLessThan(500)
   })
 })

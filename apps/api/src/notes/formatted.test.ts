@@ -378,6 +378,22 @@ describe('заметки с форматированием', () => {
       },
     )
 
+    // Находка проверки PR #237: разбор до очистки читал `<![CDATA[` до `]]>` или конца входа,
+    // а sanitize-html — как комментарий до первого `>`, и вложенность после CDATA доходила до
+    // очистки. Содержимое удалённого `<iframe>` разбор до очистки видит текстом, а очистка
+    // разбирает его ещё раз как HTML — там предел держит сама очистка (одна, остановленная).
+    it.each([
+      ['<![CDATA[ и «<b>»×33 330', `<![CDATA[${'<b>'.repeat(33_330)}`, 0],
+      ['<b>a</b><![CDATA[ и «<i>»×33 330', `<b>a</b><![CDATA[${'<i>'.repeat(33_330)}`, 0],
+      ['<iframe> и «<b>»×33 330', `<iframe>${'<b>'.repeat(33_330)}`, 1],
+    ] as const)('%s — 400 быстро, без лишних очисток', async (_name, input, runs) => {
+      const dealId = await createDeal()
+      const { res, ms } = await timed(() => addNote(key, dealId, input))
+      await expectRefused(res)
+      expect(ms).toBeLessThan(BUDGET_MS)
+      expect(sanitizeRuns.count).toBe(runs)
+    })
+
     it('вложенность: MAX_NOTE_DEPTH тегов — можно, на один глубже — 400', async () => {
       const dealId = await createDeal()
       const nested = (depth: number) => `${'<b>'.repeat(depth)}текст${'</b>'.repeat(depth)}`
