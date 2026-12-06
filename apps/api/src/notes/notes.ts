@@ -1,5 +1,5 @@
 import type { Database } from '@alpi/db'
-import type { Page } from '@alpi/shared'
+import { isNoteEmpty, noteHtmlFromInput, type Page } from '@alpi/shared'
 import { OpenAPIHono } from '@hono/zod-openapi'
 import { type Selectable, sql } from 'kysely'
 import { requestAuthor } from '../api-keys/actor.ts'
@@ -30,7 +30,13 @@ import {
   targetValues,
 } from '../timeline/entity.ts'
 import { trashAttached } from '../trash/attached.ts'
-import { MAX_NOTE_LENGTH, MAX_PINNED_NOTES, noteRoutes } from './openapi.ts'
+import { filterNoteImages } from './images.ts'
+import {
+  MAX_NOTE_INPUT_LENGTH,
+  MAX_NOTE_LENGTH,
+  MAX_PINNED_NOTES,
+  noteRoutes,
+} from './openapi.ts'
 
 // Заметки к сделке, контакту или организации (тикет crm-deals/07): `/v1/{deals|contacts|
 // organizations}/:id/notes`. Читает тот, кто видит запись; добавляет — кто может её менять.
@@ -46,6 +52,8 @@ import { MAX_NOTE_LENGTH, MAX_PINNED_NOTES, noteRoutes } from './openapi.ts'
 // История заметки (change_log, вид 'note'; тикет crm-history/12) — для отката правок и удалений
 // заметки ключом (тикет crm-history/13):
 // - правка ключом — строка `text` «прежний текст → новый» (текст не изменился — строки нет);
+//   текст — очищенный HTML заметки, как в note.text (тикет crm-pipedrive-look/45): откат пишет
+//   его обратно в note.text (history/key-undo/parts.ts), простой текст потерял бы форматирование;
 // - удаление ключом кладёт заметку в корзину (trash/attached.ts, кто положил —
 //   note.deleted_by_api_key_id) и пишет `deletedAt` `null → время`; ответ тот же — 204;
 // - восстановление из корзины (по сессии) — `deletedAt` «время → null» у любой заметки: возврат
@@ -65,6 +73,10 @@ import { MAX_NOTE_LENGTH, MAX_PINNED_NOTES, noteRoutes } from './openapi.ts'
 // триггер deal_touch (0040) его не видит, «Час оновлення» сделки не сдвигается, событий нет.
 // Не больше MAX_PINNED_NOTES живых закреплённых у записи (заметки в корзине не считаются) —
 // 422 PIN_LIMIT_REACHED; счёт под рекомендательной блокировкой записи до конца транзакции.
+//
+// Заметки с форматированием (тикет crm-pipedrive-look/45; миграция 0052): note.text — HTML из
+// белого списка (sanitizeNoteHtml, @alpi/shared). Каждая запись текста — POST, PATCH и PUT —
+// проходит readText: очистка до проверки длины, картинки — только файлы-картинки проекта.
 
 export { MAX_NOTE_LENGTH }
 
@@ -175,14 +187,27 @@ function recordPin(c: Ctx, entity: EntityRef, noteId: string, pinned: boolean): 
   })
 }
 
+/**
+ * Текст заметки из тела запроса — очищенный HTML (тикет crm-pipedrive-look/45): простой текст
+ * экранируется, HTML очищается по белому списку (noteHtmlFromInput), картинки остаются только из
+ * файлов-картинок проекта (filterNoteImages). Пустая после очистки или длиннее MAX_NOTE_LENGTH —
+ * 400 INVALID_NOTE.
+ */
 async function readText(c: Ctx): Promise<Result<string>> {
   const body = await readBody(c)
   if (!body) return refuse(400, 'INVALID_NOTE', { path: '' })
-  const text = typeof body.text === 'string' ? body.text.trim() : ''
-  if (text === '' || text.length > MAX_NOTE_LENGTH) {
+  if (typeof body.text !== 'string' || body.text.length > MAX_NOTE_INPUT_LENGTH) {
     return refuse(400, 'INVALID_NOTE', { path: 'text' })
   }
-  return ok(text)
+  const html = await filterNoteImages(
+    c.get('db'),
+    c.get('projectId'),
+    noteHtmlFromInput(body.text),
+  )
+  if (isNoteEmpty(html) || html.length > MAX_NOTE_LENGTH) {
+    return refuse(400, 'INVALID_NOTE', { path: 'text' })
+  }
+  return ok(html)
 }
 
 /** Заметки записи: новые сверху, курсорная выдача `/api/v1` (`?limit=`, `?cursor=`). */
