@@ -5,6 +5,8 @@
 .kanban-card > .deal-card {
   position: relative;
   display: grid;
+  /* Колонка карточки не шире самой карточки: длинное содержимое не растягивает её. */
+  grid-template-columns: minmax(0, 1fr);
   /* Строк у карточки вида Pipedrive много — между ними узкий зазор, как там. */
   gap: var(--s-1);
   padding: 11px 12px;
@@ -76,8 +78,14 @@
   justify-self: start;
 }
 
+/*
+ * Нижняя строка переносится: в узкой колонке канбана (тикет crm-pipedrive-look/11) у сделки без
+ * ответственного «без відповідального», «Взяти в роботу», метка задачи и «⋯» в одну строку не
+ * помещаются и раздвигали бы колонку.
+ */
 .kanban-card .deal-card__row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--s-2);
@@ -116,6 +124,18 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--s-2);
+  min-width: 0;
+}
+
+/* Плашка и кнопка очереди не шире карточки; длинная подпись плашки обрезается «…». */
+.kanban-card .deal-card__queue > * {
+  max-width: 100%;
+}
+
+.kanban-card .deal-card__queue > .ui-badge {
+  display: inline-block;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .kanban-card .deal-card__task:empty {

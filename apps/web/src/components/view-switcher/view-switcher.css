@@ -17,9 +17,10 @@
   color: var(--ink-2);
 }
 
+/* Выбранный вид — как текущий пункт меню (--nav-on*): серый --hover на светлой теме не виден. */
 .view-switcher a[aria-current="page"] {
-  background: var(--hover);
-  color: var(--ink);
+  background: var(--nav-on);
+  color: var(--nav-on-ink);
 }
 
 .view-switcher a:focus-visible {
