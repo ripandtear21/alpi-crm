@@ -1,7 +1,8 @@
 # Воронка и фильтр канбана запоминаются за пользователем на сервере
 
 Type: task
-Status: claimed 2026-12-06T17:26Z
+Status: done 2026-12-06T18:36Z
+PR: #254
 Branch: crm-pipedrive-look/13
 Blocked by: 11
 Source: решение владельца 2026-12-04 по вопросу 7 spec.md — вариант А: решение 2026-12-04 «всё как в Pipedrive» заменяет в этой части решение 2026-12-03 (`.scratch/crm-filters/spec.md:171`: выбор канбана и списка — «в адресе страницы … и в `localStorage` браузера …, не на сервере»); воронка и выбор меню канбана хранятся на сервере за пользователем; решение владельца 2026-12-04 (пункт 1); .scratch/crm-pipedrive-look/spec.md («Модель данных» — настройки вида); docs/research/pipedrive-parity.md (строки 3.10, 18.7); после `crm-filters/24` (таблица настроек вида и `apps/api/src/view-settings/**`) и `crm-filters/19` (выбор канбана в адресе и `localStorage`)
@@ -28,11 +29,18 @@ Source: решение владельца 2026-12-04 по вопросу 7 spec.
 
 - [ ] Тест API: настройка сохраняется за пользователем в проекте; другой пользователь её не видит; тест изоляции по проекту (если добавлены столбцы — существующий тест таблицы дополнен).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/view-settings/view-settings.test.ts` exit 0; `pnpm vitest run --no-file-parallelism packages/db/src/project-isolation.test.ts` exit 0 · mac - · 8f758700f4e369eb9c8aa69c808f167a65129acd
+  - evidence: review pass · PR #254 · - - · 2498fd2c36e44d39f835efb3a6112399a642728b
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47684248439 · ci - · 2498fd2c36e44d39f835efb3a6112399a642728b
 - [ ] Тест канбана: выбранная воронка и фильтр после перезагрузки и в новом браузерном контексте того же пользователя те же; адрес главнее настройки.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/kanban-page.test.tsx` exit 0 · mac - · 8f758700f4e369eb9c8aa69c808f167a65129acd
+  - evidence: review pass · PR #254 · - - · 2498fd2c36e44d39f835efb3a6112399a642728b
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47684248439 · ci - · 2498fd2c36e44d39f835efb3a6112399a642728b
 - [ ] Скриншоты не нужны: вид экрана не меняется.
   - evidence: commit pass · crm-pipedrive-look/13: воронка и выбор канбана за пользователем на сервере — разметка экрана не менялась · - - · 8f758700f4e369eb9c8aa69c808f167a65129acd
+  - evidence: review pass · PR #254 · - - · 2498fd2c36e44d39f835efb3a6112399a642728b
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
+  - evidence: review pass · PR #254 · - - · 2498fd2c36e44d39f835efb3a6112399a642728b
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47684248439 · ci - · 2498fd2c36e44d39f835efb3a6112399a642728b
 
 ## Результат
 

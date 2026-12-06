@@ -144,3 +144,18 @@ Code: `apps/web/src/routes/deals/new-deal-dialog.tsx:275-289` · key lines: 276,
 2. Что уйдёт в `labelIds`, если сервер ответил `LABEL_NOT_FOUND` и пользователь снова нажал «Створити угоду»?
    - Ответ: Только метки, которые остались в перечитанном справочнике. `labelsOf` отбрасывает id, которых в справочнике больше нет.
    - Строки: `apps/web/src/routes/deals/new-deal-dialog.tsx:323-327`
+
+## 8. Что нашёл review и что осталось
+
+> VERIFIED
+> Noted: apps/web/src/routes/deals/new-deal-dialog.tsx:456 [low] — подпись «Організація» в fieldset сдвинута на ~2 px вправо относительно «Назва» и «Мітки»; apps/web/src/routes/contacts/$contactId/contact-card-page.tsx:339-352 [low] — «+ Угода» в карточке контакта не передаёт organizationId (вне файлов тикета, долг); нет тестов на отказ createOrganization, повтор после LABEL_NOT_FOUND и путь INVALID_DEAL labelIds.N [low]
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 221149 + 59925 = 281074
+>
+> could not verify: 5 из 8 мутантов исполнителя не повторены; вид окна в запущенном приложении (скриншоты — разметка happy-dom в Chromium)
+
+Code: `apps/web/src/routes/deals/new-deal-dialog.tsx:456-456` · key lines: 456
+
+```tsx
+        <fieldset className="kanban-form__required">
+```

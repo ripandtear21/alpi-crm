@@ -114,3 +114,12 @@ Code: `apps/web/src/routes/deals/$dealId/deal-summary-labels.tsx:49-59` · key l
 3. Почему Escape в поиске меток не закрывает панель сделки на канбане?
    - Ответ: обработчик строки помечает Escape `preventDefault()`, а панель на документе пропускает событие с `defaultPrevented`.
    - Строки: `apps/web/src/routes/deals/$dealId/deal-summary-labels.tsx:49-59`
+
+## 8. Что нашёл review и что осталось
+
+> VERIFIED
+> Noted: apps/web/src/routes/deals/$dealId/deal-summary-labels.tsx:1 и .css [low] — новые файлы вне раздела «Where in code»; вынесены из deal-sidebar.tsx (>1000 строк) по брифу оркестратора; нет тестов, что панель канбана перечитывает колонки после смены меток и что Escape не закрывает саму панель [low]; deal-summary-labels.tsx:63 [low] — ключ кэша сделки повторяет deal-card-page.tsx:142
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 200928 + 64403 = 265331
+>
+> could not verify: перечитывание колонок канбана и Escape в панели канбана — тестов нет; скриншоты не пересняты, оценены приложенные

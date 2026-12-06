@@ -228,3 +228,44 @@ Code: `apps/web/src/routes/deals/kanban-page.tsx:571-596` · key lines: 576, 577
 3. Почему воронку другого проекта не получится сохранить даже прямой записью в базу?
    - Ответ: ключ `(project_id, deal_kanban_pipeline_id)` ссылается на `pipeline (project_id, id)`, а пара с чужим проектом в таблице воронок не найдётся.
    - Строки: `packages/db/migrations/0056_view_setting_kanban_view.ts:22-24`
+
+## 10. Что нашёл review и что осталось
+
+> VERIFIED
+> Consider: apps/web/src/routes/deals/kanban-page.tsx:585 [low] — открытие по ссылке ?pipeline=B не записывает воронку, если на сервере её ещё нет, но перезаписывает, если она там есть (несимметрично) — согласовано с проверяющим
+> Noted: apps/web/src/routes/deals/kanban-page.tsx:576-595 [low] — открытие канбана по ссылке перезаписывает сохранённые на сервере воронку и фильтр («адрес главнее настройки»); Code story и «Результат» тикета этого не говорят — проверяющий снял блокировку; kanban-page.tsx:548 [low] — запасная сортировка из памяти браузера на месте, формулировка «removed» отчёта неточна; deals-api.ts:114-116,179-180,273-274 и fake-deals-api.ts:57-60,307-317 [low] — мёртвый код старого клиента настроек вида (долг); e2e — сценарий в новом контексте без явного выбора воронки унаследует её через сервер (сейчас таких нет) [low]
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 156267 + 68013 + 254586 + 86561 + 87419 = 652846
+>
+> could not verify: пропуск ошибки записи на сервер без сообщения и вечная заглушка при зависшем запросе — без тестов
+
+Code: `apps/web/src/routes/deals/kanban-page.tsx:585-585` · key lines: 585
+
+```tsx
+    if (last.pipeline !== null && last.pipeline !== shownPipelineId) {
+```
+
+Code: `apps/web/src/routes/deals/kanban-page.tsx:576-595` · key lines: 576
+
+```tsx
+  const synced = useRef({
+    pipeline: settings?.kanbanPipelineId ?? null,
+    selection: selectionKey(settings?.kanbanSelection ?? selectionOf(opened)),
+  })
+  // biome-ignore lint/correctness/useExhaustiveDependencies: запись — по смене воронки или выбора
+  useEffect(() => {
+    if (shownPipelineId === undefined) return
+    const last = synced.current
+    const change: ViewSettingsChange = {}
+    if (last.pipeline !== null && last.pipeline !== shownPipelineId) {
+      change.kanbanPipelineId = shownPipelineId
+    }
+    if (last.selection !== selectionNow) change.kanbanSelection = selection
+    synced.current = { pipeline: shownPipelineId, selection: selectionNow }
+    if (Object.keys(change).length === 0) return
+    queryClient.setQueryData<ViewSettings>(settingsKey(projectId), (prev) =>
+      prev ? { ...prev, ...change } : prev,
+    )
+    // Не записалось — выбор остаётся на экране, в адресе и в памяти браузера: сообщения нет.
+    viewSettings.save(projectId, change).catch(() => undefined)
+```
