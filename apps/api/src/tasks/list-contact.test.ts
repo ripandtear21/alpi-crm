@@ -5,7 +5,7 @@ import { createRole } from '../testing/api-key.ts'
 import type { TaskListItem } from './list.ts'
 
 // Строка списка задач для экрана «Задачі» (тикет crm-pipedrive-look/36) на настоящем PostgreSQL:
-// основные телефон и email первого человека задачи — только в охвате контактов роли и при праве
+// основные телефон и email человека задачи — только в охвате контактов роли и при праве
 // «контакты: смотреть»; признак просрочки — по времени проекта (Europe/Kyiv), как `overdue=true`.
 // Имена, номера и адреса — выдуманные.
 
@@ -302,22 +302,23 @@ describe('GET /v1/tasks: телефон и email контакта, просро�
     expect(contactOf(list.get('Злитому клієнту'))).toEqual({ phone: null, email: null })
   })
 
-  it('несколько людей: телефон и email — первого по порядку `contactIds`, у кого они есть', async () => {
+  it('несколько людей: телефон и email — одного человека, первого по порядку `contactIds`, у кого есть телефон или email', async () => {
     const list = await rows(admin)
-    // Первый человек без телефона и email — берутся у второго.
+    // Первый человек без телефона и email — оба берутся у второго.
     expect(contactOf(list.get('Перший без звʼязку'))).toEqual({
       phone: '+380670000013',
       email: 'both@example.com',
     })
-    // Телефон есть только у одного, email — только у другого.
+    // Телефон есть только у первого (…11), email — только у второго (…12): строка — первого
+    // человека, email чужого человека в неё не подмешивается.
     expect(contactOf(list.get('Телефон і пошта в різних'))).toEqual({
       phone: '+380670000011',
-      email: 'only.mail@example.com',
+      email: null,
     })
-    // Телефон у обоих — первого по порядку (id …11 раньше …13); email — только у второго.
+    // Первый по порядку (…11) — с телефоном, без email; email второго (…13) не берётся.
     expect(contactOf(list.get('Обидва з телефоном'))).toEqual({
       phone: '+380670000011',
-      email: 'both@example.com',
+      email: null,
     })
     expect(contactOf(list.get('Чужий і свій'))).toEqual({
       phone: '+380670000021',

@@ -67,7 +67,8 @@ export interface ListMenuSearch {
 /** Параметры адреса канбана: выбор меню и ещё сортировка и «закрытые» (их читает тикет 19). */
 export interface KanbanMenuSearch extends ListMenuSearch {
   sort?: string
-  closed?: '1'
+  /** undefined — разбор адреса отбросил другое значение (router.tsx, тикет crm-pipedrive-look/48). */
+  closed?: '1' | undefined
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i

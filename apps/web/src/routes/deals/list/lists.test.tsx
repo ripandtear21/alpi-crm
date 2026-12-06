@@ -1306,10 +1306,11 @@ describe('корзина', () => {
   // Даты корзины — модулем формата по личным настройкам (тикет crm-pipedrive-look/40). Моменты
   // заданы по часам браузера: экран показывает их в поясе браузера.
   describe('формат дат по личным настройкам', () => {
+    // Моменты — в поясе проекта (тикет crm-pipedrive-look/48): Europe/Kyiv, зимой UTC+2.
     const local: TrashItem = {
       ...trashed,
-      deletedAt: new Date(2026, 10, 20, 15, 13).toISOString(),
-      purgeAt: new Date(2026, 11, 20, 15, 13).toISOString(),
+      deletedAt: '2026-11-20T13:13:00.000Z',
+      purgeAt: '2026-12-20T13:13:00.000Z',
     }
     /** «Видалено» и «Видалиться» строки записи. */
     function dates(): string[] {

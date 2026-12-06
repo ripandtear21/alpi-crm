@@ -32,9 +32,9 @@ import {
 // применяются по `filterId`; условия `filter=` и сохранённых фильтров подставной клиент считает
 // сам — только поля `owner` («я» — `me`, команды — `teams`), `type`, `done` и `deal.stage` (этап
 // сделки задачи — `dealStages`); другое поле — ошибка теста, а не молча пропущенное условие.
-// Строка списка (тикет crm-pipedrive-look/36): телефон и email первого человека задачи — из
-// `contacts` (нет там — как вне охвата контактов роли: null), просрочка — открыта и день конца
-// раньше `today`.
+// Строка списка (тикет crm-pipedrive-look/36): телефон и email одного человека задачи — первого по
+// порядку `contactIds`, у кого в `contacts` есть телефон или email (тикет 48, как API; нет там —
+// как вне охвата контактов роли), просрочка — открыта и день конца раньше `today`.
 
 export interface FakeTasksScreenApi extends TasksScreenApi {
   denied: Set<string>
@@ -176,8 +176,9 @@ export function fakeTasksScreenApi(
           `${a.startDate}${a.startTime ?? ''}`.localeCompare(`${b.startDate}${b.startTime ?? ''}`),
         )
       const rows: TaskListRow[] = found.map((task) => {
-        const first = task.contactIds[0]
-        const contact = first === undefined ? undefined : options.contacts?.[first]
+        const contact = task.contactIds
+          .map((id) => options.contacts?.[id])
+          .find((found) => Boolean(found?.phone || found?.email))
         return {
           ...structuredClone(task),
           contactPhone: contact?.phone ?? null,

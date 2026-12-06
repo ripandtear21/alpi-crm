@@ -392,17 +392,20 @@ function Kanban({
 }
 
 /**
- * Адрес списка сделок с тем, что видно на канбане: выбор меню, воронка и этап колонки (если
- * есть) — список читает их теми же параметрами (list-selection.ts).
+ * Адрес списка сделок с тем, что видно на канбане: выбор меню, воронка, этап колонки (если
+ * есть) и «закрытые» (тикет crm-pipedrive-look/48) — список читает их теми же параметрами
+ * (list-selection.ts, `closed` — router.tsx).
  */
 function listHref(
   projectCode: string,
   pipelineId: string,
   stageId: string | undefined,
   menu: ListMenuState,
+  closed: boolean,
 ): string {
   const params: Record<string, string> = { ...menuSearchOf({ ...menu, pipeline: pipelineId }) }
   if (stageId) params.stage = stageId
+  if (closed) params.closed = '1'
   return projectHref(projectCode, `/deals/list?${new URLSearchParams(params)}`)
 }
 
@@ -756,7 +759,7 @@ function BoardView({
               current="pipeline"
               hrefs={{
                 pipeline: boardHref(projectCode, pipeline.id, searchOfView(view, sort)),
-                list: listHref(projectCode, pipeline.id, undefined, menu),
+                list: listHref(projectCode, pipeline.id, undefined, menu, closed),
               }}
             />
           )}
@@ -1564,7 +1567,10 @@ function StageColumn({
           </div>
         )}
         {!canLoadMore && deals.hasNextPage && rest > 0 && (
-          <a className="kanban-col__list" href={listHref(projectCode, pipeline.id, stage.id, menu)}>
+          <a
+            className="kanban-col__list"
+            href={listHref(projectCode, pipeline.id, stage.id, menu, scope.closed === true)}
+          >
             {t('kanban.openAsList', { count: rest })}
           </a>
         )}

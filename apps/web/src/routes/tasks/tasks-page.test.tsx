@@ -1032,6 +1032,21 @@ describe('экран «Задачі»: колонки Pipedrive и выделе�
     expect((await cellOf('Дзвінок без доступу', 'Email контакту')).textContent).toBe('')
   }, 15_000)
 
+  // Тикет crm-pipedrive-look/48: первый человек вне охвата — телефон и email следующего.
+  it('несколько людей: первый вне охвата — телефон и email того, кого роль видит', async () => {
+    add('Дзвінок двом', {
+      startDate: TODAY,
+      endDate: TODAY,
+      contactIds: [ids.otherContact, ids.contact],
+    })
+    renderPage()
+    await shownSubjects()
+    const phone = await cellOf('Дзвінок двом', 'Телефон контакту')
+    expect(within(phone).getByRole('link', { name: '+380670000001' })).toBeTruthy()
+    const email = await cellOf('Дзвінок двом', 'Email контакту')
+    expect(within(email).getByRole('link', { name: 'olha@example.com' })).toBeTruthy()
+  }, 15_000)
+
   it('просроченная невыполненная — тема, сделка и контакт выделены, описание «Прострочено»; выполненная и сегодняшняя — нет', async () => {
     add('Прострочена з угодою', {
       startDate: '2026-12-02',

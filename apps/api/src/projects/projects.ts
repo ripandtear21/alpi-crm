@@ -34,7 +34,7 @@ export async function listUserProjects(
   userId: string,
 ): Promise<ProjectSummary[]> {
   const { rows } = await sql<ProjectSummary>`
-    select id, code, name from public.user_projects(${userId}) order by name, code
+    select id, code, name, timezone from public.user_projects(${userId}) order by name, code
   `.execute(db)
   return rows
 }
@@ -62,7 +62,7 @@ export function projectsRoutes(db: Kysely<Database>) {
         // типов не остаётся. Типы вставляются в контексте нового проекта — так их пускает RLS.
         const created = await db.transaction().execute(async (trx) => {
           const { rows } = await sql<ProjectSummary>`
-            select id, code, name from public.create_project(${code}, ${name}, ${user.id})
+            select id, code, name, timezone from public.create_project(${code}, ${name}, ${user.id})
           `.execute(trx)
           const project = rows[0]
           if (!project) throw new Error('create_project не вернула проект')
