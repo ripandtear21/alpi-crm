@@ -27,8 +27,11 @@ Source: отчёт волны crm-pipedrive-look (тикеты 04, 23, 29, 36, 3
 ## Done when
 
 - [ ] Тест экспорта: сделка со свободной причиной и комментарием — причина и комментарий в CSV.
+  - evidence: test-run pass · `pnpm vitest run --no-file-parallelism apps/api/src/deals/list-actions.test.ts` exit 0 · mac - · 11ecaf468556e8a48d52bc167f9a4e32b0df4a35
 - [ ] Тест сортировки: сделки со свободной причиной сортируются по тексту причины.
+  - evidence: test-run pass · `pnpm vitest run --no-file-parallelism apps/api/src/deals/sort.test.ts` exit 0 · mac - · 11ecaf468556e8a48d52bc167f9a4e32b0df4a35
 - [ ] Тест API: причина из 200 символов с пробелом по краю принимается и ключом, и сессией.
+  - evidence: test-run pass · `pnpm vitest run --no-file-parallelism apps/api/src/deals/api-key.test.ts apps/api/src/deals/deals.test.ts` exit 0 · mac - · 11ecaf468556e8a48d52bc167f9a4e32b0df4a35
 - [ ] `pnpm verify` зелёный.
 
 ## Результат
