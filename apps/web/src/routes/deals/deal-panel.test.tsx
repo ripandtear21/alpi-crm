@@ -247,6 +247,23 @@ describe('боковая панель сделки на канбане (тике
     await waitFor(async () => expect(document.activeElement).toBe(await titleLink('Друга')))
   })
 
+  it('панель, открытая нажатием, закрывается шагом назад: в истории не остаётся лишней записи', async () => {
+    const { router } = await renderBoard()
+    await waitFor(() => expect(router.state.location.search).toHaveProperty('pipeline'))
+    const index = () => (router.history.location.state as { __TSR_index?: number }).__TSR_index
+    const before = index()
+    const panel = await openPanel('Друга')
+    await panelTitle(panel, 'Друга')
+    expect(index()).toBe((before ?? 0) + 1)
+
+    fireEvent.click(within(panel).getByRole('button', { name: 'Закрити' }))
+
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Панель угоди' })).toBeNull())
+    // Запись с deal снята, а не заменена записью канбана: история на том же месте, что до открытия.
+    expect(index()).toBe(before)
+    expect(router.state.location.search).not.toHaveProperty('deal')
+  })
+
   it('Escape в диалоге внутри панели закрывает только диалог', async () => {
     await renderBoard()
     const panel = await openPanel('Друга')
