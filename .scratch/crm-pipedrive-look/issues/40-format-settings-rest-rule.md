@@ -1,7 +1,8 @@
 # Формат дат через модуль: настройки и остальное, тест-запрет прямых Intl вне модуля
 
 Type: task
-Status: claimed 2026-12-06T05:18Z
+Status: done 2026-12-06T05:37Z
+PR: #231
 Branch: crm-pipedrive-look/40
 Blocked by: 05, 39
 Source: решение владельца 2026-12-04 (пункт 3); отзыв критика 2026-12-04, возражение 3 (тест-запрет — в последнем из тикетов 05, 39, 40); .scratch/crm-pipedrive-look/spec.md («Личные настройки: формат дат и денег»); docs/research/pipedrive-parity.md (строка 0.3)
@@ -20,12 +21,16 @@ Source: решение владельца 2026-12-04 (пункт 3); отзыв 
 
 - [ ] Тест-правило проходит; намеренно добавленный вызов `Intl.DateTimeFormat` в экран роняет его (проверено и откачено, вывод в отчёте).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/format/no-direct-intl.test.ts` exit 0 (2 tests); с вставленным new Intl.DateTimeFormat в trash-page.tsx — exit 1 «apps/web/src/routes/settings/trash-page.tsx:142: const probe = new Intl.DateTimeFormat(…)», вставка откачена · mac - · 45ef451
+  - evidence: review pass · PR #231 · - - · 8af1c81d39059b3bd604c953ed6eb87f10a29f55
 - [ ] Тесты настроек, корзины, журнала, дублей и колокольчика проходят.
   - evidence: test-run pass · `pnpm vitest run` audit-page.test.tsx, lists.test.tsx (корзина), notifications-bell.test.tsx, duplicates-page.test.tsx, history-page.test.tsx, api-keys-page.test.tsx, fields-page.test.tsx, intake-sources-page.test.tsx, webhooks-page.test.tsx exit 0; us/12h: «Nov 26, 2026, 3:13:07 PM», «Nov 20, 2026, 3:13 PM», «Dec 3, 2026, 3:13 PM» · mac - · 45ef451
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/settings/webhooks/webhooks-page.test.tsx` exit 0 (22 tests, день подтверждения «наздогнати» — «ДД.ММ.РРРР») · mac - · 8c66eb8
+  - evidence: review pass · PR #231 · - - · 8af1c81d39059b3bd604c953ed6eb87f10a29f55
 - [ ] Скриншот журнала и корзины с `us`/`12h`, светлая и тёмная тема, приложен к отчёту.
   - evidence: screenshot pass · Playwright page.screenshot на собранном клиенте ветки (vite build + vite preview, API подменён), 1440x900: `../evidence/40-audit-us-12h-light.png` `../evidence/40-audit-us-12h-dark.png` `../evidence/40-trash-us-12h-light.png` `../evidence/40-trash-us-12h-dark.png` · mac dev · 45ef451 · scrub: 2026-12-06
+  - evidence: review pass · PR #231 · - - · 8af1c81d39059b3bd604c953ed6eb87f10a29f55
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47612779400 · ci - · 8af1c81d39059b3bd604c953ed6eb87f10a29f55
 
 ## Результат
 
