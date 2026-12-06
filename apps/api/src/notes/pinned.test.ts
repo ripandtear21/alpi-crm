@@ -43,6 +43,8 @@ describe('закреплённые заметки', () => {
   let keyB: KeyClient
   /** Сессия менеджера проекта A. */
   let session: Client
+  /** Сессия администратора проекта A: менеджер видит контакты только своих сделок. */
+  let adminSession: Client
 
   async function json<T>(res: Response, status = 200): Promise<T> {
     const text = await res.text()
@@ -200,6 +202,10 @@ describe('закреплённые заметки', () => {
       api: (method: Method, path: string, options: RequestOptions = {}) =>
         manager.api(method, path, { ...options, project: projectA }),
     }
+    adminSession = {
+      api: (method: Method, path: string, options: RequestOptions = {}) =>
+        admin.api(method, path, { ...options, project: projectA }),
+    }
   })
 
   afterAll(async () => {
@@ -308,7 +314,15 @@ describe('закреплённые заметки', () => {
         .where('id', '=', pinnedTrashed ?? '')
         .execute()
       const elsewhere = await addNote(full, other)
+      // Заметка контакта и организации по пути сделки: запись заметки сверяется по виду и id.
+      const contactNote = await addNote(full, `/v1/contacts/${await createContact()}`)
+      const organizationNote = await addNote(
+        full,
+        `/v1/organizations/${await createOrganization()}`,
+      )
       for (const res of [
+        await pin(full, deal, contactNote.id),
+        await pin(full, deal, organizationNote.id),
         await pin(full, deal, trashed ?? ''),
         await unpin(full, deal, pinnedTrashed ?? ''),
         await pin(full, deal, elsewhere.id),
@@ -378,7 +392,9 @@ describe('закреплённые заметки', () => {
       expect((await json<NoteView>(await pin(full, deal, extra ?? ''))).pinnedAt).not.toBeNull()
       // Предел — у каждой записи свой.
       const otherDeal = `/v1/deals/${await createDeal()}`
-      await addNote(full, otherDeal, { text: 'Інша угода', pinned: true })
+      const elsewhere = await addNote(full, otherDeal, { text: 'Інша угода', pinned: true })
+      expect(elsewhere.pinnedAt).not.toBeNull()
+      expect(await listed(full, otherDeal, true)).toEqual([elsewhere.id])
     })
 
     it('заметка в корзине в предел не входит', async () => {
@@ -390,7 +406,9 @@ describe('закреплённые заметки', () => {
         .set({ deleted_at: new Date(), deleted_by: manager.id })
         .where('id', '=', pinnedIds[0] ?? '')
         .execute()
-      await addNote(full, deal, { text: 'Замість видаленої', pinned: true })
+      const created = await addNote(full, deal, { text: 'Замість видаленої', pinned: true })
+      expect(created.pinnedAt).not.toBeNull()
+      expect(await listed(full, deal, true)).toContain(created.id)
     })
   })
 
@@ -421,7 +439,7 @@ describe('закреплённые заметки', () => {
     expect(created.pinnedAt).not.toBeNull()
     expect((await json<NoteView>(await pin(full, path, note.id))).pinnedAt).not.toBeNull()
     expect(await listed(full, path, true)).toEqual([note.id, created.id])
-    expect((await json<NoteView>(await unpin(session, path, created.id))).pinnedAt).toBeNull()
+    expect((await json<NoteView>(await unpin(adminSession, path, created.id))).pinnedAt).toBeNull()
     expect(await listed(full, path, true)).toEqual([note.id])
     expect(await listed(full, path, false)).toEqual([created.id])
   })

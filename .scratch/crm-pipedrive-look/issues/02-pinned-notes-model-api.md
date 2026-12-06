@@ -41,3 +41,16 @@ Source: перенесён из `crm-integrations-api/10` (решение орк
 Проверка: max-review и линза безопасности (`security`) — изменение чужих заметок ключом.
 
 ## Результат
+
+- Миграция `packages/db/migrations/0051_note_pinned.ts`: `note.pinned_at timestamptz null`, частичные индексы `note_pinned_{deal,contact,organization}_idx` на `(project_id, <запись>) where pinned_at is not null`, роли приложения — `insert (pinned_at)` и `update (pinned_at)`. Тип — `NoteTable.pinned_at` в `packages/db/src/schema.ts`. Список миграций в `packages/db/src/project-isolation.test.ts` дополнен `0051_note_pinned` (тест перечисляет все миграции; файла нет в «Where in code», правка механическая).
+- `apps/api/src/notes/notes.ts`: `pinNote` — `PUT` и `DELETE /v1/{deals|contacts|organizations}/:id/notes/:noteId/pin`, идемпотентны, ответ — заметка; `pinned: true` при создании (`readPinned`); отбор `?pinned=true|false` в `listNotes` с прежним порядком и курсором; `pinnedAt` в `NoteView`. Описание OpenAPI — `apps/api/src/notes/openapi.ts` (`pin`, `unpin`, `CreateNoteBody`, `NotesQuery`, `pinnedAt` в схеме `Note`).
+- Права: право «изменять» запись (маршрут) и запись в охвате изменения (`entityFor(..., 'write')`); любая заметка записи — и пользователем, и ключом. Текст чужой заметки ключ по-прежнему не меняет (403).
+- Предел `MAX_PINNED_NOTES = 100` живых закреплённых на запись (заметки в корзине не считаются) — `422 PIN_LIMIT_REACHED`, счёт под рекомендательной блокировкой записи (`pinAllowed`). Повтор закрепления уже закреплённой при пределе — 200.
+- Журнал: `note.pinned` и `note.unpinned` (`packages/shared/src/audit.ts`), entity — `note`, details — `recordType`, `recordId`; пишутся только при изменении, создание с `pinned: true` пишет `note.pinned`. Подписи — `apps/web/src/routes/settings/audit-page.tsx`, `apps/web/src/locales/{uk,ru}/audit.json`.
+- «Час оновлення» сделки: триггер `deal_touch` (0040) — только `after insert on note`; закрепление и открепление — update, тест подтверждает, что `deal.updated_at` не меняется.
+- Термин «Закреплённая заметка» — `GLOSSARY.md`.
+- Решено без владельца, подтвердить: сделка, видимая ключу или пользователю, но вне охвата изменения, — `403 PERMISSION_DENIED`, вне охвата чтения — `404 DEAL_NOT_FOUND`, как у `POST .../notes` (решение оркестратора 2026-12-06).
+- Долг (вне тикета):
+  - восстановление заметки из корзины (`restoreNote`) возвращает её закреплённой и пределом не ограничено — у записи может стать больше 100 закреплённых;
+  - слияние контактов и сделок (`apps/api/src/merge`) переносит заметки вместе с `pinned_at` — у оставшейся записи может стать больше 100 закреплённых;
+  - откат операций ключа (`crm-history/13`) не возвращает закрепление: оно не пишется в историю записи (`change_log`), только в журнал проекта.

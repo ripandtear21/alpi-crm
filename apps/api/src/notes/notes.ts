@@ -3,6 +3,7 @@ import type { Page } from '@alpi/shared'
 import { OpenAPIHono } from '@hono/zod-openapi'
 import { type Selectable, sql } from 'kysely'
 import { requestAuthor } from '../api-keys/actor.ts'
+import { recordInRequest } from '../audit/record.ts'
 import { type FieldChange, recordChanges } from '../change-log/record.ts'
 import {
   type Ctx,
@@ -29,7 +30,7 @@ import {
   targetValues,
 } from '../timeline/entity.ts'
 import { trashAttached } from '../trash/attached.ts'
-import { MAX_NOTE_LENGTH, noteRoutes } from './openapi.ts'
+import { MAX_NOTE_LENGTH, MAX_PINNED_NOTES, noteRoutes } from './openapi.ts'
 
 // Заметки к сделке, контакту или организации (тикет crm-deals/07): `/v1/{deals|contacts|
 // organizations}/:id/notes`. Читает тот, кто видит запись; добавляет — кто может её менять.
@@ -54,6 +55,16 @@ import { MAX_NOTE_LENGTH, noteRoutes } from './openapi.ts'
 // меняет только её автор (ownedBy), операции у сессии нет; удаление по сессии стирает сразу.
 // Строки истории заметки стирает триггер базы вместе со строкой note (миграция 0034): текст не
 // живёт дольше заметки. Строки `updatedAt` и `deleted`, записанные до тикета 12, остаются.
+//
+// Закреплённые заметки (тикет crm-pipedrive-look/02; миграция 0051): `PUT` и `DELETE
+// .../notes/:noteId/pin`, `pinned: true` при создании, отбор `?pinned=`. Закрепить и открепить
+// можно любую заметку записи, не только свою, — и пользователем, и ключом: право «изменять»
+// запись (маршрут) и запись в охвате изменения; текст по-прежнему меняет только автор. Повтор
+// ничего не меняет и в журнал не пишется. Кто закрепил, не хранится: закрепление и открепление
+// пишутся в журнал проекта (note.pinned, note.unpinned) с автором запроса. Это update заметки:
+// триггер deal_touch (0040) его не видит, «Час оновлення» сделки не сдвигается, событий нет.
+// Не больше MAX_PINNED_NOTES живых закреплённых у записи (заметки в корзине не считаются) —
+// 422 PIN_LIMIT_REACHED; счёт под рекомендательной блокировкой записи до конца транзакции.
 
 export { MAX_NOTE_LENGTH }
 
@@ -128,6 +139,42 @@ function ownedBy(c: Ctx, note: NoteRow): boolean {
     : note.author_api_key_id === actor.apiKeyId
 }
 
+/** `pinned` тела создания: необязательный boolean (по умолчанию — не закреплять). */
+async function readPinned(c: Ctx): Promise<Result<boolean>> {
+  const pinned = (await readBody(c))?.pinned
+  if (pinned === undefined) return ok(false)
+  return typeof pinned === 'boolean' ? ok(pinned) : refuse(400, 'INVALID_NOTE', { path: 'pinned' })
+}
+
+/**
+ * Можно ли закрепить у записи ещё одну заметку. Рекомендательная блокировка записи держится до
+ * конца транзакции: параллельное закрепление у той же записи ждёт и считает уже с этой.
+ */
+async function pinAllowed(c: Ctx, entity: EntityRef): Promise<Result<null>> {
+  const db = c.get('db')
+  await sql`select pg_advisory_xact_lock(hashtextextended(${`note_pin:${entity.id}`}, 0))`.execute(
+    db,
+  )
+  const { count } = await db
+    .selectFrom('note')
+    .select((eb) => eb.fn.countAll<string>().as('count'))
+    .where('project_id', '=', c.get('projectId'))
+    .where(ENTITY_COLUMN[entity.type], '=', entity.id)
+    .where('pinned_at', 'is not', null)
+    .where('deleted_at', 'is', null)
+    .executeTakeFirstOrThrow()
+  return Number(count) < MAX_PINNED_NOTES ? ok(null) : refuse(422, 'PIN_LIMIT_REACHED')
+}
+
+/** Закрепление или открепление заметки `noteId` записи `entity` — в журнал проекта. */
+function recordPin(c: Ctx, entity: EntityRef, noteId: string, pinned: boolean): Promise<void> {
+  return recordInRequest(c, {
+    action: pinned ? 'note.pinned' : 'note.unpinned',
+    entity: { type: 'note', id: noteId },
+    details: { recordType: entity.type, recordId: entity.id },
+  })
+}
+
 async function readText(c: Ctx): Promise<Result<string>> {
   const body = await readBody(c)
   if (!body) return refuse(400, 'INVALID_NOTE', { path: '' })
@@ -146,9 +193,17 @@ async function listNotes(c: Ctx, type: EntityType): Promise<Result<Page<NoteView
   const cursor =
     rawCursor === undefined ? undefined : decodePageCursor(rawCursor, NOTES_SORT, 'timestamptz')
   if (rawCursor !== undefined && !cursor) return refuse(400, 'INVALID_NOTE', { path: 'cursor' })
+  const pinned = c.req.query('pinned')
+  if (pinned !== undefined && pinned !== 'true' && pinned !== 'false') {
+    return refuse(400, 'INVALID_NOTE', { path: 'pinned' })
+  }
   const entity = await entityFor(c, type, c.req.param('id') ?? '', 'read')
   if (!entity.ok) return entity
   let query = selectNotes(c, entity.value)
+  if (pinned !== undefined) {
+    query = query.where('note.pinned_at', pinned === 'true' ? 'is not' : 'is', null)
+  }
+  query = query
     .orderBy('note.created_at', 'desc')
     .orderBy('note.id', 'desc')
     .limit(limit + 1)
@@ -172,8 +227,14 @@ async function listNotes(c: Ctx, type: EntityType): Promise<Result<Page<NoteView
 async function createNote(c: Ctx, type: EntityType): Promise<Result<NoteView>> {
   const text = await readText(c)
   if (!text.ok) return text
+  const pinned = await readPinned(c)
+  if (!pinned.ok) return pinned
   const entity = await entityFor(c, type, c.req.param('id') ?? '', 'write')
   if (!entity.ok) return entity
+  if (pinned.value) {
+    const allowed = await pinAllowed(c, entity.value)
+    if (!allowed.ok) return allowed
+  }
   const actor = c.get('actor')
   const { id } = await c
     .get('db')
@@ -182,12 +243,14 @@ async function createNote(c: Ctx, type: EntityType): Promise<Result<NoteView>> {
       project_id: c.get('projectId'),
       ...targetValues(entity.value),
       text: text.value,
+      pinned_at: pinned.value ? sql<Date>`now()` : null,
       ...(actor.type === 'user'
         ? { author_id: actor.userId }
         : { author_id: null, author_api_key_id: actor.apiKeyId }),
     })
     .returning('id')
     .executeTakeFirstOrThrow()
+  if (pinned.value) await recordPin(c, entity.value, id, true)
   return ok(
     view(await selectNotes(c, entity.value).where('note.id', '=', id).executeTakeFirstOrThrow()),
   )
@@ -326,8 +389,36 @@ async function trashedNote(
  * Закрепить (`pinned: true`) или открепить заметку `:noteId` записи `:id` — любую заметку записи,
  * с правом «изменять» запись (маршрут) и записью в охвате изменения.
  */
-async function pinNote(_c: Ctx, _type: EntityType, _pinned: boolean): Promise<Result<NoteView>> {
-  throw new Error('not implemented')
+async function pinNote(c: Ctx, type: EntityType, pinned: boolean): Promise<Result<NoteView>> {
+  // Строка записи — до строки заметки, как в ownNote (слияние держит записи и переносит заметки).
+  const entity = await entityFor(c, type, c.req.param('id') ?? '', 'write')
+  if (!entity.ok) return entity
+  const noteId = c.req.param('noteId') ?? ''
+  const note = UUID.test(noteId)
+    ? await selectNotes(c, entity.value)
+        .where('note.id', '=', noteId)
+        .forUpdate('note')
+        .executeTakeFirst()
+    : undefined
+  if (!note) return refuse(404, 'NOTE_NOT_FOUND')
+  if ((note.pinned_at !== null) !== pinned) {
+    if (pinned) {
+      const allowed = await pinAllowed(c, entity.value)
+      if (!allowed.ok) return allowed
+    }
+    await c
+      .get('db')
+      .updateTable('note')
+      .set({ pinned_at: pinned ? sql<Date>`now()` : null })
+      .where('id', '=', note.id)
+      .execute()
+    await recordPin(c, entity.value, note.id, pinned)
+  }
+  return ok(
+    view(
+      await selectNotes(c, entity.value).where('note.id', '=', note.id).executeTakeFirstOrThrow(),
+    ),
+  )
 }
 
 /** Маршруты заметок записи вида `type`; монтируются на путь раздела (`/v1/deals`…). */
