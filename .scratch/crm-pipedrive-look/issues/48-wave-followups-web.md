@@ -1,7 +1,8 @@
 # Долги волны 04/29/36/37 в вебе: параметр closed списка, каркас, часовой пояс, люди задачи
 
 Type: task
-Status: claimed 2026-12-06T20:15Z
+Status: done 2026-12-06T21:11Z
+PR: #261
 Branch: crm-pipedrive-look/48
 Blocked by: 11
 Risk: —
@@ -33,6 +34,8 @@ Source: разбиение тикета 47 (`47-wave-followups-lost-reason-and-l
 
 - [ ] Тест роутера: `closed` в адресе списка разбирается и переносится из канбана.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/router.test.tsx` exit 0 · mac - · 4d44996e988aace8e20edb3d510e8e5df0775896
+  - evidence: review pass · PR #261 · - - · f4701c2c149da6b3ecd97f3c9b40ea7b32e52022
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47701129433 · ci - · f4701c2c149da6b3ecd97f3c9b40ea7b32e52022
 
 ## Результат
