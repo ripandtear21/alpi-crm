@@ -128,3 +128,11 @@ function LabelNames({ value }: { value: unknown }) {
 3. Почему история не пишет «видалена мітка», пока справочник грузится?
    - Ответ: До ответа справочника имён нет вообще, и любой id выглядел бы удалённым. Поэтому до ответа выводится «…», а id на экран не попадают.
    - Строки: `apps/web/src/routes/deals/$dealId/deal-changes.tsx:139-141`
+
+## 8. Что нашёл review и что осталось
+
+> VERIFIED
+> Dismissed: [low] у пункта «pnpm verify зелёный (CI)» нет строки evidence — строку ci-check pass со ссылкой на зелёный запуск 47652858992 пишет land в документах закрытия (prs[].evidence), а не исполнитель.
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 92367
+> could not verify: остальные 20 тестов seed.test.ts локально не запускались (полный файл прогнал CI); мутанты исполнителя в labels-store.ts не повторялись; дизайн-спецификации для строки истории не было — сравнение с соседними строками.

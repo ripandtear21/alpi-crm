@@ -200,3 +200,24 @@ Code: `apps/web/src/routes/contacts/contacts-list-page.tsx:144-158` · key lines
 3. Сколько запросов к базе добавляют три колонки, и почему это число не зависит от размера страницы?
    - Ответ: не больше двух — сделки и задачи, каждый с `group by` по всем id страницы; без запрошенных колонок — ни одного.
    - Строки: `apps/api/src/contacts/list.ts:413-416`
+
+## 10. Что нашёл review и что осталось
+
+> VERIFIED
+> Consider: [low] apps/api/src/contacts/list.ts:332 — неизвестная колонка в columns теперь даёт 400 и на публичном GET /v1/contacts?filter_id= (contacts.ts:970), где параметр раньше игнорировался; под риском только клиент по ключу API с лишним columns. Возможная правка — разбирать columns только в /list и в выгрузке.
+> Noted: [low] .scratch/crm-pipedrive-look/stories/19-contacts-list-columns.md:147 — в Code story одно поле говорит «не записано» и тут же даёт причину «так ведёт себя Pipedrive»; источник есть только в «Результат» тикета.
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 80710
+> Could not verify: заполненную ячейку «Власник» и колонку «Організація» на стенде — seed не ставит контактам owner_id и почти не даёт организаций; имя владельца проверяют только тесты API и экрана.
+
+Code: `apps/api/src/contacts/list.ts:332-332` · key lines: 332
+
+```ts
+  const counted = readCounted(c.req.query('columns'), custom)
+```
+
+Code: `.scratch/crm-pipedrive-look/stories/19-contacts-list-columns.md:147-147` · key lines: 147
+
+```md
+- Почему здесь: тикет, пункт 2: «дата ближайшей невыполненной задачи контакта». Задачи контакта — `task_contact`, так же их берут условия фильтра контактов по задачам (`filters/compile.ts`, тикет crm-filters/22). Почему просроченная задача входит в дату — не записано: так ведёт себя Pipedrive.
+```

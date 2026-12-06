@@ -104,3 +104,17 @@ Code: `apps/web/src/routes/deals/kanban-page.tsx:1347-1351` · key lines: 1349, 
 3. Когда карточка показывает время, а не только дату?
    - Ответ: когда канбан отсортирован по «Час оновлення» — тогда показывается `updatedAt` через `formatDateTime`.
    - Строки: `apps/web/src/routes/deals/kanban-page.tsx:1351`, `apps/web/src/components/deal-card/deal-card.tsx:149`
+
+## 7. Что нашёл review и что осталось
+
+> VERIFIED
+> Noted: apps/web/src/routes/deals/kanban.css:309 — правило .kanban-card__status больше не используется (мёртвый CSS, файл вне трассы тикета); функция инициалов в трёх местах (app-header.tsx:129, deal-header.tsx:317, deal-card.tsx:30) — кандидат в общий модуль.
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 75191
+> Could not verify: строка организации на живом стенде (у сделок seed в первых колонках нет организации; обрезка — CSS deal-card.css:63-68 и тест); плашка «Виграно»/«Програно» на скриншотах (закрытые сделки не включались); время теста «колонка грузит 50» на базе.
+
+Code: `apps/web/src/routes/deals/kanban.css:309-309` · key lines: 309
+
+```css
+.kanban-card__status {
+```
