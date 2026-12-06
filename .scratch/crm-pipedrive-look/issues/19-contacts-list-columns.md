@@ -1,7 +1,8 @@
 # Колонки списка контактов: открытые и закрытые сделки, дата следующей задачи, «Власник»
 
 Type: task
-Status: open
+Status: claimed 2026-12-06T11:44Z
+Branch: crm-pipedrive-look/19
 Blocked by: 46
 Source: решение владельца 2026-12-04 (пункт 2 — «колонки списков»); .scratch/crm-pipedrive-look/spec.md («Списки»; решение владельца 2026-12-04, ответ D — «Власник» у контактов, как в Pipedrive); docs/research/pipedrive-parity.md (строка 11.3); экран Pipedrive — docs/research/pipedrive-screens.md (§4.2 «Список контактов»); после `crm-filters/24` (правит `LIST_COLUMNS`); после 46 (владелец контакта `ownerId` в API и условие фильтра)
 
@@ -24,10 +25,19 @@ Source: решение владельца 2026-12-04 (пункт 2 — «кол�
 ## Done when
 
 - [ ] Тест API: числа сделок и дата задачи верны; сделки и задачи вне охвата менеджера с охватом «свои» не считаются; запрос на 50 строк — фиксированное число запросов к базе.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/contacts/list-columns.test.ts` exit 0 · mac - · b98e304a0cbccd10fbf88f46a7d841e66ff6b413
 - [ ] Тест списка: колонки по умолчанию в порядке Pipedrive, с «Власник»; контакт без владельца — пустая ячейка.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/contacts/contacts-list-page.test.tsx` exit 0 · mac - · b98e304a0cbccd10fbf88f46a7d841e66ff6b413
 - [ ] Проверка axe без нарушений (как в существующих тестах экранов).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/contacts/contacts-list-page.test.tsx` exit 0 · mac - · b98e304a0cbccd10fbf88f46a7d841e66ff6b413
 - [ ] Скриншоты светлой и тёмной темы приложены к отчёту (1440 px).
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · b98e304a0cbccd10fbf88f46a7d841e66ff6b413
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
 ## Результат
+
+- Сделки в архиве в «Закриті угоди» и «Відкриті угоди» не считаются — как список сделок по умолчанию и правило «одна открытая неархивная сделка» (crm-deals/05): колонка не показывает больше сделок, чем пользователь найдёт в списке. Решено без владельца, подтвердить (решение оркестратора на ранней проверке 2026-12-06). Не считаются и сделки в корзине и слитые с другой сделкой.
+- «Дата наступної задачі» — по людям задачи (`task_contact`), как условия фильтра контактов по задачам (crm-filters/22); просроченная невыполненная задача — тоже ближайшая, как в Pipedrive.
+- Выдача `/v1/contacts/list` считает только колонки из параметра `columns`, без него — все. Экран пока `columns` не передаёт (`list-view.tsx` вне трассы): параметр колонок списка в `ListView` — тикет 16. До него экран получает все три колонки — два запроса на страницу, без запроса на строку.
+- OpenAPI не менялся: `/v1/contacts/list` — маршрут только для сессии, его нет в `/api/v1/openapi.json`; `ownerId` в `ContactSchema` уже добавил тикет 46.

@@ -12,6 +12,7 @@ import { createI18n } from '../../i18n/index.ts'
 import { createAppRouter } from '../../router.tsx'
 import { fakeAuthApi } from '../auth/fake-auth-api.ts'
 import { fakeContactRow, fakeListsApi } from '../deals/list/fake-lists-api.ts'
+import type { ContactRow } from '../deals/list/lists-api.ts'
 
 // «+ Людина» в списке контактов (тикет crm-pipedrive-look/20) в настоящем дереве маршрутов:
 // подставные клиенты списков и контактов; созданный контакт попадает и в выдачу списка.
@@ -29,11 +30,11 @@ function withoutCreate(permissions: RolePermissions): RolePermissions {
   }
 }
 
-async function renderContacts(permissions: RolePermissions = fullPermissions()) {
-  const lists = fakeListsApi(
-    { contacts: [fakeContactRow({ firstName: 'Ірина', lastName: 'Мельник' })] },
-    permissions,
-  )
+async function renderContacts(
+  permissions: RolePermissions = fullPermissions(),
+  rows: ContactRow[] = [fakeContactRow({ firstName: 'Ірина', lastName: 'Мельник' })],
+) {
+  const lists = fakeListsApi({ contacts: rows }, permissions)
   const contacts = fakeContactsApi({
     contacts: [sampleContact({ phones: ['+380671234567'] })],
   })
@@ -122,5 +123,100 @@ describe('«+ Людина» в списке контактов', () => {
     fireEvent.click(button)
     const dialog = await screen.findByRole('dialog', { name: 'Новий контакт' })
     expect(await axeViolations(dialog)).toEqual([])
+  })
+})
+
+// Колонки как в Pipedrive (тикет crm-pipedrive-look/19): набор и порядок по умолчанию, числа
+// сделок, дата следующей задачи и «Власник»; у контакта без владельца ячейка пустая.
+describe('колонки списка контактов', () => {
+  const rows = () => [
+    fakeContactRow({
+      firstName: 'Ірина',
+      lastName: 'Мельник',
+      email: 'iryna@example.test',
+      organizationId: '00000000-0000-4000-9800-000000000001',
+      organizationName: 'ТОВ Вигадка',
+      ownerId: 'user-2',
+      ownerName: 'Остап Тестовий',
+      closedDeals: 2,
+      openDeals: 3,
+      nextTaskDate: '2026-12-08',
+    }),
+    fakeContactRow({
+      firstName: 'Павло',
+      lastName: 'Безвласний',
+      ownerId: null,
+      ownerName: null,
+      closedDeals: 0,
+      openDeals: 0,
+      nextTaskDate: null,
+    }),
+  ]
+
+  /** Заголовки колонок данных: без колонки флажков и без значка сортировки (aria-hidden). */
+  function headers(table: HTMLElement): string[] {
+    return within(table)
+      .getAllByRole('columnheader')
+      .filter((th) => !within(th).queryByRole('checkbox'))
+      .map((th) => (th.textContent ?? '').replace(/[↕↑↓]/g, '').trim())
+  }
+
+  /** Ячейки строки контакта `name`, без ячейки флажка. */
+  function cells(table: HTMLElement, name: string): string[] {
+    const link = within(table).getByRole('link', { name })
+    const row = link.closest('tr') as HTMLElement
+    return within(row)
+      .getAllByRole('cell')
+      .filter((td) => !within(td).queryByRole('checkbox'))
+      .map((td) => (td.textContent ?? '').trim())
+  }
+
+  it('по умолчанию — колонки Pipedrive по порядку, с «Власник»', async () => {
+    await renderContacts(fullPermissions(), rows())
+    const table = await screen.findByRole('table', { name: /за фільтром/ })
+    await within(table).findByRole('link', { name: 'Ірина Мельник' })
+    expect(headers(table)).toEqual([
+      "Ім'я",
+      'Організація',
+      'Email',
+      'Телефон',
+      'Закриті угоди',
+      'Відкриті угоди',
+      'Дата наступної задачі',
+      'Власник',
+    ])
+  })
+
+  it('числа сделок, дата задачи и имя владельца; без владельца — пустая ячейка', async () => {
+    await renderContacts(fullPermissions(), rows())
+    const table = await screen.findByRole('table', { name: /за фільтром/ })
+    await within(table).findByRole('link', { name: 'Ірина Мельник' })
+    expect(cells(table, 'Ірина Мельник')).toEqual([
+      'Ірина Мельник',
+      'ТОВ Вигадка',
+      'iryna@example.test',
+      '+380671234567',
+      '2',
+      '3',
+      '08.12.2026',
+      'Остап Тестовий',
+    ])
+    expect(cells(table, 'Павло Безвласний')).toEqual([
+      'Павло Безвласний',
+      '',
+      '',
+      '+380671234567',
+      '0',
+      '0',
+      '',
+      '',
+    ])
+  })
+
+  it('таблица с новыми колонками — без нарушений axe', async () => {
+    await renderContacts(fullPermissions(), rows())
+    const table = await screen.findByRole('table', { name: /за фільтром/ })
+    await within(table).findByRole('link', { name: 'Ірина Мельник' })
+    expect(await axeViolations(table)).toEqual([])
   })
 })

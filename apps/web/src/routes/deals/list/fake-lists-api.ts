@@ -104,6 +104,8 @@ export function fakeContactRow(fields: Partial<ContactRow> = {}): ContactRow {
     organizationName: null,
     language: null,
     possibleDuplicate: false,
+    ownerId: null,
+    ownerName: null,
     createdAt: '2026-11-01T10:00:00.000Z',
     updatedAt: '2026-11-01T10:00:00.000Z',
     ...fields,
@@ -209,6 +211,8 @@ function fieldValue(
     return [row.firstName, row.lastName].filter(Boolean).join(' ')
   }
   if (entity === 'contacts' && field === 'organization') return row.organizationId
+  // Условие «Власник» контакта и организации — по id владельца, как сервер.
+  if (entity !== 'deals' && field === 'owner') return row.ownerId
   return row[field]
 }
 
@@ -379,6 +383,8 @@ export function fakeListsApi(
         if (entity === 'deals' && (column === 'owner' || column === 'contact')) {
           return row[`${column}Name`]
         }
+        // «Власник» контакта и организации — по имени владельца (тикеты 46, 19).
+        if (column === 'owner') return row.ownerName
         if (entity === 'deals' && column === 'organization') return row.organizationName
         return row[column]
       }

@@ -27,7 +27,8 @@ import type { ContactRow, ListsApi } from '../deals/list/lists-api.ts'
 // фильтр, сортировка, колонки и выгрузка — общие со списком сделок. Зелёная «+ Людина»
 // (тикет crm-pipedrive-look/20) открывает форму нового контакта; как в Pipedrive, после
 // сохранения контакт появляется в списке, а рядом с заголовком — сообщение со ссылкой на его
-// карточку.
+// карточку. Колонки по умолчанию — как в Pipedrive (тикет crm-pipedrive-look/19): закрытые и
+// открытые сделки, дата следующей задачи и «Власник».
 
 export function ContactsListPage({
   api,
@@ -101,6 +102,8 @@ function ContactsListBody({
   const [creating, setCreating] = useState(false)
   const [created, setCreated] = useState<ContactRecord | null>(null)
   const name = (row: ContactRow) => [row.firstName, row.lastName].filter(Boolean).join(' ')
+  const count = (value: number | undefined) =>
+    value === undefined ? '' : format.formatNumber(value)
 
   const columns: Record<string, ListColumnDef<ContactRow>> = {
     name: {
@@ -138,6 +141,21 @@ function ContactsListBody({
     },
     createdAt: { key: 'createdAt', cell: (row) => format.formatDate(row.createdAt) },
     updatedAt: { key: 'updatedAt', cell: (row) => format.formatDate(row.updatedAt) },
+    // Как в Pipedrive (тикет crm-pipedrive-look/19): сделки и задачи в охвате пользователя
+    // считает сервер; колонки, которых он не считал, — пустые.
+    closedDeals: { key: 'closedDeals', cell: (row) => count(row.closedDeals) },
+    openDeals: { key: 'openDeals', cell: (row) => count(row.openDeals) },
+    nextTaskDate: {
+      key: 'nextTaskDate',
+      cell: (row) =>
+        row.nextTaskDate ? (
+          <time dateTime={row.nextTaskDate}>{format.formatDate(row.nextTaskDate)}</time>
+        ) : (
+          ''
+        ),
+    },
+    // «Власник»: имя владельца контакта; без владельца — пустая ячейка.
+    owner: { key: 'owner', cell: (row) => row.ownerName ?? '' },
   }
 
   return (

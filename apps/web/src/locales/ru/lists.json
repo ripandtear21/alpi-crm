@@ -187,7 +187,11 @@
       "language": "Язык",
       "possibleDuplicate": "Возможный дубль",
       "createdAt": "Создано",
-      "updatedAt": "Изменено"
+      "updatedAt": "Изменено",
+      "closedDeals": "Закрытые сделки",
+      "openDeals": "Открытые сделки",
+      "nextTaskDate": "Дата следующей задачи",
+      "owner": "Владелец"
     },
     "organizations": {
       "name": "Название",

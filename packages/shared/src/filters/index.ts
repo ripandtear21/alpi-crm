@@ -812,6 +812,13 @@ export const LIST_COLUMNS = {
     'possibleDuplicate',
     'createdAt',
     'updatedAt',
+    // Как в Pipedrive (тикет crm-pipedrive-look/19): число закрытых (выигранных и проигранных) и
+    // открытых сделок не в архиве, где контакт основной, дата ближайшей невыполненной задачи
+    // контакта — по сделкам и задачам в охвате того, кто смотрит; «Власник» — имя владельца.
+    'closedDeals',
+    'openDeals',
+    'nextTaskDate',
+    'owner',
   ],
   // «Власник» — имя владельца организации (тикет crm-pipedrive-look/46).
   organizations: ['name', 'address', 'website', 'owner', 'createdAt', 'updatedAt'],
@@ -822,7 +829,17 @@ export type ListColumn<E extends FilterEntity> = (typeof LIST_COLUMNS)[E][number
 /** Колонки по умолчанию, пока пользователь не выбрал свои. */
 export const DEFAULT_LIST_COLUMNS: { [E in FilterEntity]: readonly ListColumn<E>[] } = {
   deals: ['title', 'stage', 'status', 'amount', 'owner', 'contact', 'createdAt'],
-  contacts: ['name', 'phone', 'email', 'organization', 'createdAt'],
+  // Набор и порядок Pipedrive (тикет crm-pipedrive-look/19, ответ владельца D).
+  contacts: [
+    'name',
+    'organization',
+    'email',
+    'phone',
+    'closedDeals',
+    'openDeals',
+    'nextTaskDate',
+    'owner',
+  ],
   // «Власник» — в конце, как «Владелец» в Pipedrive (тикет crm-pipedrive-look/46).
   organizations: ['name', 'address', 'website', 'createdAt', 'owner'],
 }
@@ -847,7 +864,8 @@ const DEAL_SORT_EXTRA = [
  */
 export const SORTABLE_COLUMNS = {
   deals: [...LIST_COLUMNS.deals, ...DEAL_SORT_EXTRA],
-  contacts: ['name', 'createdAt', 'updatedAt'],
+  // «Власник» контакта — по имени владельца (тикет crm-pipedrive-look/19).
+  contacts: ['name', 'owner', 'createdAt', 'updatedAt'],
   organizations: ['name', 'owner', 'createdAt', 'updatedAt'],
 } as const satisfies {
   deals: readonly (ListColumn<'deals'> | (typeof DEAL_SORT_EXTRA)[number])[]
