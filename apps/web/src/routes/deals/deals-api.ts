@@ -20,6 +20,8 @@ import { projectHeaders } from '../../components/project-switcher/projects-api.t
 // DealsApiError с кодом и подробностями ответа (список полей этапа, «клиент уже в работе у …»).
 // Меню «Фільтр» канбана (тикет crm-filters/19) — `/v1/filters` через клиент меню (`menu`),
 // «Сортувати за» — настройка вида пользователя `/v1/view-settings` (тикет crm-filters/24).
+// Окно «Нова угода» (тикет crm-pipedrive-look/22): поиск и создание организации —
+// `/v1/organizations`, как форма контакта (components/contact-form/contacts-api.ts).
 
 export const DEAL_CURRENCIES = ['EUR', 'UAH', 'USD'] as const
 export type DealCurrency = (typeof DEAL_CURRENCIES)[number]
@@ -122,6 +124,17 @@ export interface ContactOption {
   firstName: string
   lastName: string | null
   phones: string[]
+  /**
+   * Организация контакта (ContactView API): окно «Нова угода» подставляет её в сделку. Нет
+   * поля — организация неизвестна (контакт передан без неё), как null.
+   */
+  organizationId?: string | null
+}
+
+/** Организация в поиске окна «Нова угода» (OrganizationView API, без адреса и сайта). */
+export interface OrganizationOption {
+  id: string
+  name: string
 }
 
 export interface NewContactInput {
@@ -144,6 +157,12 @@ export interface NewDealInput {
   contact?: NewContactInput
   /** Значения пользовательских полей: обязательные на выбранном этапе (тикет crm-fields/04). */
   custom?: Record<string, unknown>
+  /** Организация сделки (тикет crm-pipedrive-look/22); нет поля — без организации. */
+  organizationId?: string | null
+  /** Ожидаемая дата закрытия, ГГГГ-ММ-ДД; нет поля — без даты. */
+  expectedCloseDate?: string | null
+  /** Метки сделки — id справочника `/v1/deal-labels`, до 20; нет поля — без меток. */
+  labelIds?: string[]
 }
 
 export class DealsApiError extends Error {
@@ -195,6 +214,11 @@ export interface DealsApi {
   take(projectId: string, dealId: string): Promise<void>
   create(projectId: string, input: NewDealInput): Promise<{ id: string }>
   searchContacts(projectId: string, text: string): Promise<ContactOption[]>
+  /** Организация по id: название организации выбранного контакта. */
+  organization(projectId: string, organizationId: string): Promise<OrganizationOption>
+  searchOrganizations(projectId: string, text: string): Promise<OrganizationOption[]>
+  /** Новая организация из поиска «Нова угода»: только название. */
+  createOrganization(projectId: string, name: string): Promise<OrganizationOption>
 }
 
 export function createDealsApi(fetchImpl: typeof fetch = (...args) => fetch(...args)): DealsApi {
@@ -281,5 +305,10 @@ export function createDealsApi(fetchImpl: typeof fetch = (...args) => fetch(...a
     create: (projectId, input) => send(projectId, 'POST', '/deals', input),
     searchContacts: (projectId, text) =>
       send(projectId, 'GET', `/contacts?${query({ q: text, limit: '10' })}`),
+    organization: (projectId, id) =>
+      send(projectId, 'GET', `/organizations/${encodeURIComponent(id)}`),
+    searchOrganizations: (projectId, text) =>
+      send(projectId, 'GET', `/organizations?${query({ q: text, limit: '10' })}`),
+    createOrganization: (projectId, name) => send(projectId, 'POST', '/organizations', { name }),
   }
 }

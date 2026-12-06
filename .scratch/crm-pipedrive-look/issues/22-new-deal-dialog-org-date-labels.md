@@ -1,7 +1,8 @@
 # Окно «Нова угода»: организация, ожидаемая дата закрытия, метки
 
 Type: task
-Status: open
+Status: claimed 2026-12-06T17:26Z
+Branch: crm-pipedrive-look/22
 Blocked by: 01
 Source: .scratch/crm-pipedrive-look/spec.md («Канбан и боковая панель», «Модель данных»); docs/research/pipedrive-parity.md (замечание критика 9, строка 4.7); экран Pipedrive — стандартное окно «+ Сделка» (в нашем аккаунте не открывали, опись docs/research/pipedrive-screens.md §8 «Не проверено»); после 42 (`labelIds` в `POST /v1/deals`) — через 01
 

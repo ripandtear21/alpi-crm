@@ -131,7 +131,14 @@
     "contactExists": "Контакт с таким телефоном уже есть — найдите его в поиске.",
     "invalidPhone": "Телефон не похож на номер.",
     "invalidField": "Проверьте поле «{{field}}».",
-    "requiredFields": "Заполните обязательные поля."
+    "requiredFields": "Заполните обязательные поля.",
+    "organization": "Организация",
+    "organizationPlaceholder": "Название организации",
+    "noOrganizations": "Ничего не найдено",
+    "createOrganization": "Создать организацию «{{name}}»",
+    "clearOrganization": "Убрать организацию",
+    "labels": "Метки",
+    "expectedCloseDate": "Ожидаемая дата закрытия"
   },
   "fields": {
     "title": "заголовок",
@@ -147,7 +154,8 @@
     "stageId": "этап",
     "firstName": "имя",
     "lastName": "фамилия",
-    "phones": "телефон"
+    "phones": "телефон",
+    "labelIds": "метки"
   },
   "errors": {
     "STAGE_REQUIREMENTS_MISSING": "Этап требует заполнить: {{fields}}.",
@@ -164,7 +172,10 @@
     "OWNER_NOT_MEMBER": "Владелец больше не работает в проекте.",
     "OPEN_DEAL_EXISTS": "У этого клиента уже есть открытая сделка в этой воронке.",
     "unknown": "Не удалось сохранить. Попробуйте ещё раз.",
-    "REQUIRED_FIELDS_MISSING": "Заполните обязательные поля: {{fields}}."
+    "REQUIRED_FIELDS_MISSING": "Заполните обязательные поля: {{fields}}.",
+    "ORGANIZATION_NOT_FOUND": "Организации больше нет. Выберите другую.",
+    "DEAL_LABEL_LIMIT_REACHED": "Сделке можно поставить не больше 20 меток.",
+    "LABEL_NOT_FOUND": "Одной из меток уже нет. Проверьте метки ещё раз."
   },
   "fill": {
     "stage": "Заполните поля для этапа «{{stage}}»",

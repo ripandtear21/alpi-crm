@@ -131,7 +131,14 @@
     "contactExists": "Контакт з таким телефоном уже є — знайдіть його в пошуку.",
     "invalidPhone": "Телефон не схожий на номер.",
     "invalidField": "Перевірте поле «{{field}}».",
-    "requiredFields": "Заповніть обов’язкові поля."
+    "requiredFields": "Заповніть обов’язкові поля.",
+    "organization": "Організація",
+    "organizationPlaceholder": "Назва організації",
+    "noOrganizations": "Нічого не знайдено",
+    "createOrganization": "Створити організацію «{{name}}»",
+    "clearOrganization": "Прибрати організацію",
+    "labels": "Мітки",
+    "expectedCloseDate": "Очікувана дата закриття"
   },
   "fields": {
     "title": "назва",
@@ -147,7 +154,8 @@
     "stageId": "етап",
     "firstName": "ім'я",
     "lastName": "прізвище",
-    "phones": "телефон"
+    "phones": "телефон",
+    "labelIds": "мітки"
   },
   "errors": {
     "STAGE_REQUIREMENTS_MISSING": "Етап вимагає заповнити: {{fields}}.",
@@ -164,7 +172,10 @@
     "OWNER_NOT_MEMBER": "Відповідальний більше не працює в проєкті.",
     "OPEN_DEAL_EXISTS": "У цього клієнта вже є відкрита угода в цій воронці.",
     "unknown": "Не вдалося зберегти. Спробуйте ще раз.",
-    "REQUIRED_FIELDS_MISSING": "Заповніть обов’язкові поля: {{fields}}."
+    "REQUIRED_FIELDS_MISSING": "Заповніть обов’язкові поля: {{fields}}.",
+    "ORGANIZATION_NOT_FOUND": "Організації більше немає. Виберіть іншу.",
+    "DEAL_LABEL_LIMIT_REACHED": "Угоді можна поставити не більше 20 міток.",
+    "LABEL_NOT_FOUND": "Однієї з міток уже немає. Перевірте мітки ще раз."
   },
   "fill": {
     "stage": "Заповніть поля для етапу «{{stage}}»",
