@@ -21,6 +21,7 @@ import {
   type DealsApi,
   DealsApiError,
   type NewDealInput,
+  type OrganizationOption,
   type PipelineAggregates,
   type ViewSettings,
 } from './deals-api.ts'
@@ -32,6 +33,8 @@ import { type FakeRates, fakeUahTotal, matchesFilter } from './list/fake-lists-a
 // Выбор канбана (тикет crm-filters/19) — как у API: `filterId` и `filter` через «І», статус по
 // умолчанию open, а с условием по статусу или «закрытыми» — любой; `sort` — пустые в конце при
 // обоих направлениях, равные — по id; без `sort` — порядок массива (новые на этапе сверху).
+// Организации окна «Нова угода» (тикет crm-pipedrive-look/22) — `organizations`: поиск по части
+// названия, создание добавляет в список; созданная сделка получает метки и название организации.
 
 /** Текущий пользователь подставного входа (routes/auth/fake-auth-api.ts). */
 export const FAKE_ME: DealOwner = { id: 'user-1', name: 'Власник' }
@@ -42,9 +45,11 @@ export const STAGE_NEW = '00000000-0000-4000-9200-000000000011'
 export const STAGE_CONTACT = '00000000-0000-4000-9200-000000000012'
 export const STAGE_PAYMENT = '00000000-0000-4000-9200-000000000013'
 export const REASON_EXPENSIVE = '00000000-0000-4000-9200-000000000031'
+/** Организация контакта «Марко Вигаданий» из `contacts` по умолчанию. */
+export const ORGANIZATION_ID = '00000000-0000-4000-9200-000000000041'
 
 export interface FakeDealsCall {
-  action: 'changeStage' | 'win' | 'lose' | 'take' | 'create' | 'stagePage'
+  action: 'changeStage' | 'win' | 'lose' | 'take' | 'create' | 'createOrganization' | 'stagePage'
   dealId?: string
   value?: unknown
   /** Значения обязательных полей, ушедшие вместе с действием (тикет crm-fields/04). */
@@ -70,6 +75,8 @@ export interface FakeDealsApi extends DealsApi {
   failNext: DealsApiError | null
   pageSize: number
   contacts: ContactOption[]
+  /** Организации проекта: поиск и создание из окна «Нова угода». */
+  organizations: OrganizationOption[]
   /** Курсы НБУ для итогов колонок (тикет crm-rates/02); null — курсов нет. */
   rates: FakeRates | null
 }
@@ -246,8 +253,10 @@ export function fakeDealsApi(deals: BoardDeal[] = []): FakeDealsApi {
         firstName: 'Марко',
         lastName: 'Вигаданий',
         phones: ['+380671112233'],
+        organizationId: ORGANIZATION_ID,
       },
     ],
+    organizations: [{ id: ORGANIZATION_ID, name: 'ТОВ «Вигадана школа»' }],
     async pipelines() {
       return structuredClone(PIPELINES)
     },
@@ -359,6 +368,9 @@ export function fakeDealsApi(deals: BoardDeal[] = []): FakeDealsApi {
         ownerId: input.ownerId,
         ownerName: input.ownerId === FAKE_ME.id ? FAKE_ME.name : FAKE_COLLEAGUE.name,
         contactName: contact ? `${contact.firstName} ${contact.lastName ?? ''}`.trim() : null,
+        organizationName:
+          api.organizations.find((org) => org.id === input.organizationId)?.name ?? null,
+        labelIds: input.labelIds ?? [],
       })
       api.deals = [deal, ...api.deals]
       return { id: deal.id }
@@ -368,6 +380,24 @@ export function fakeDealsApi(deals: BoardDeal[] = []): FakeDealsApi {
       return api.contacts.filter((c) =>
         `${c.firstName} ${c.lastName ?? ''}`.toLowerCase().includes(needle),
       )
+    },
+    async organization(_projectId, organizationId) {
+      const found = api.organizations.find((org) => org.id === organizationId)
+      if (!found) throw new DealsApiError(404, 'ORGANIZATION_NOT_FOUND')
+      return structuredClone(found)
+    },
+    async searchOrganizations(_projectId, text) {
+      const needle = text.trim().toLocaleLowerCase()
+      return structuredClone(
+        api.organizations.filter((org) => org.name.toLocaleLowerCase().includes(needle)),
+      )
+    },
+    async createOrganization(_projectId, name) {
+      api.calls.push({ action: 'createOrganization', value: name })
+      failIfAsked()
+      const created = { id: fakeDealId().replace('-9300-', '-9600-'), name: name.trim() }
+      api.organizations.push(created)
+      return structuredClone(created)
     },
   }
   return api

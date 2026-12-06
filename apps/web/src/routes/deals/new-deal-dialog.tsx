@@ -1,5 +1,5 @@
-import type { PipelineSummary } from '@alpi/shared'
-import { useQuery } from '@tanstack/react-query'
+import { can, type PipelineSummary } from '@alpi/shared'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { type FormEvent, type ReactNode, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { FieldDraft } from '../../components/custom-fields/field-values.ts'
@@ -16,13 +16,17 @@ import {
   RequiredFieldInputs,
   useMissingFieldsText,
 } from '../../components/custom-fields/required-fields-form.tsx'
+import '../../components/contact-form/record-card.css'
+import { dealLabelsQueryKey, useDealLabels } from '../../components/deal-labels/deal-labels-api.tsx'
+import { LabelPicker } from '../../components/deal-labels/label-picker.tsx'
+import { labelsOf } from '../../components/deal-labels/label-stripe.tsx'
 import {
   projectHref,
   projectQueryKey,
   useProjectCode,
 } from '../../components/project-switcher/current-project.tsx'
 import { Button } from '../../ui/button.tsx'
-import { Combobox } from '../../ui/combobox.tsx'
+import { Combobox, type ComboboxOption } from '../../ui/combobox.tsx'
 import { Dialog } from '../../ui/dialog.tsx'
 import { Field, Input, Select } from '../../ui/field.tsx'
 import {
@@ -33,6 +37,7 @@ import {
   type DealsApi,
   DealsApiError,
   type NewDealInput,
+  type OrganizationOption,
 } from './deals-api.ts'
 
 // Форма «+ Угода» (тикет crm-deals/11): контакт — найти существующий или ввести нового, воронка
@@ -43,6 +48,12 @@ import {
 // на выбранном этапе выбранной воронки, а у нового контакта — его поля «всегда»; сразу в форме,
 // без них запрос не уходит. Поля групп «только чтение» — строкой, без правки и без отправки.
 // Остальное (поля скрытых от роли групп) решает сервер: отказ 422 — текстом со списком.
+// Организация, ожидаемая дата закрытия и метки (тикет crm-pipedrive-look/22), порядок полей —
+// как в окне «+ Сделка» Pipedrive: контакт, организация, название, стоимость, воронка и этап,
+// метки, дата. Организация по умолчанию — организация выбранного контакта, пока пользователь
+// сам её не выбрал или не убрал; новая — из поиска, с правом «організації: створювати». Метки —
+// LabelPicker в режиме «до создания сделки». Пустые поля не отправляются; отказ API по этим
+// полям показывается у поля.
 
 const AMOUNT = /^\d{1,12}([.,]\d{1,2})?$/
 
@@ -50,10 +61,24 @@ function contactName(contact: { firstName: string; lastName: string | null }): s
   return [contact.firstName, contact.lastName].filter(Boolean).join(' ')
 }
 
+const NEW_ORGANIZATION = 'new-organization'
+
+/** Поля окна, у которых показывается отказ API; без поля — общим сообщением внизу формы. */
+type ErrorField = 'organization' | 'labels' | 'expectedCloseDate'
+
 interface FormError {
   text: string
   /** Ссылка на открытую сделку того же клиента. */
   dealId?: string
+  field?: ErrorField
+}
+
+/** Поле окна по пути ошибки API (`organizationId`, `expectedCloseDate`, `labelIds.N`). */
+function fieldOfPath(path: string): ErrorField | undefined {
+  if (path === 'organizationId') return 'organization'
+  if (path === 'expectedCloseDate') return 'expectedCloseDate'
+  if (path === 'labelIds' || path.startsWith('labelIds.')) return 'labels'
+  return undefined
 }
 
 export function NewDealDialog({
@@ -82,6 +107,7 @@ export function NewDealDialog({
 }) {
   const { t } = useTranslation('deals')
   const code = useProjectCode()
+  const queryClient = useQueryClient()
   const formId = useId()
   const [search, setSearch] = useState(contact ? contactName(contact) : '')
   const [chosen, setChosen] = useState<ContactOption | null>(contact ?? null)
@@ -96,6 +122,12 @@ export function NewDealDialog({
   const [amount, setAmount] = useState('')
   const [currency, setCurrency] = useState<DealCurrency>('EUR')
   const [ownerId, setOwnerId] = useState(userId)
+  // null — организацию пользователь убрал; undefined — не трогал, действует организация контакта.
+  const [pickedOrganization, setPickedOrganization] = useState<OrganizationOption | null>()
+  const [organizationSearch, setOrganizationSearch] = useState('')
+  const [expectedCloseDate, setExpectedCloseDate] = useState('')
+  const [labelIds, setLabelIds] = useState<string[]>([])
+  const dealLabels = useDealLabels(projectId)
   const [error, setError] = useState<FormError | null>(null)
   const [sending, setSending] = useState(false)
   const missingText = useMissingFieldsText()
@@ -119,6 +151,7 @@ export function NewDealDialog({
     retry: false,
   })
   const permissions = access.data?.permissions ?? null
+  const canCreateOrganization = permissions !== null && can(permissions, 'organizations', 'create')
   const { editable: required, readOnly } = splitByAccess(
     pipeline ? requiredOnStage(fields.data ?? [], pipeline, stageId) : [],
     permissions,
@@ -142,6 +175,55 @@ export function NewDealDialog({
     enabled: !isNewContact && chosen === null && text.length >= 2,
     retry: false,
   })
+
+  // Организация выбранного контакта: название — отдельным запросом.
+  const contactOrganizationId = (!isNewContact && chosen?.organizationId) || null
+  const contactOrganization = useQuery({
+    queryKey: projectQueryKey(projectId, 'organization', contactOrganizationId),
+    queryFn: () => api.organization(projectId, contactOrganizationId ?? ''),
+    enabled: contactOrganizationId !== null && pickedOrganization === undefined,
+    retry: false,
+  })
+  const organization: OrganizationOption | null =
+    pickedOrganization !== undefined
+      ? pickedOrganization
+      : contactOrganizationId === null
+        ? null
+        : { id: contactOrganizationId, name: contactOrganization.data?.name ?? '…' }
+  const organizationText = organizationSearch.trim()
+  const organizationSuggestions = useQuery({
+    queryKey: projectQueryKey(projectId, 'organizations', 'search', organizationText),
+    queryFn: () => api.searchOrganizations(projectId, organizationText),
+    enabled: organization === null && organizationText.length >= 1,
+    retry: false,
+  })
+  const organizationOptions: ComboboxOption[] = [
+    ...(organizationSuggestions.data ?? []).map((org) => ({ id: org.id, label: org.name })),
+    ...(canCreateOrganization && organizationText !== ''
+      ? [
+          {
+            id: NEW_ORGANIZATION,
+            label: t('newDeal.createOrganization', { name: organizationText }),
+          },
+        ]
+      : []),
+  ]
+
+  async function chooseOrganization(option: ComboboxOption) {
+    setError(null)
+    if (option.id !== NEW_ORGANIZATION) {
+      setPickedOrganization({ id: option.id, name: option.label })
+      setOrganizationSearch('')
+      return
+    }
+    try {
+      const created = await api.createOrganization(projectId, organizationText)
+      setPickedOrganization({ id: created.id, name: created.name })
+      setOrganizationSearch('')
+    } catch (failure) {
+      setError({ ...errorFor(failure), field: 'organization' })
+    }
+  }
 
   const name = isNewContact
     ? contactName({ firstName: firstName.trim(), lastName: lastName.trim() || null })
@@ -190,10 +272,21 @@ export function NewDealDialog({
         return { text: t('newDeal.contactExists') }
       case 'INVALID_PHONE':
         return { text: t('newDeal.invalidPhone') }
+      case 'ORGANIZATION_NOT_FOUND':
+        return { text: t('errors.ORGANIZATION_NOT_FOUND'), field: 'organization' }
+      case 'DEAL_LABEL_LIMIT_REACHED':
+      case 'LABEL_NOT_FOUND':
+        return { text: t(`errors.${failure.code}`), field: 'labels' }
       case 'INVALID_DEAL':
       case 'INVALID_CONTACT': {
         const path = typeof failure.details.path === 'string' ? failure.details.path : ''
-        return { text: t('newDeal.invalidField', { field: t(`fields.${path}`, path) }) }
+        const field = failure.code === 'INVALID_DEAL' ? fieldOfPath(path) : undefined
+        // `labelIds.N` — ошибка одной метки: в тексте поле «мітки» целиком.
+        const key = field === 'labels' ? 'labelIds' : path
+        return {
+          text: t('newDeal.invalidField', { field: t(`fields.${key}`, key) }),
+          ...(field ? { field } : {}),
+        }
       }
       default:
         return { text: t(`errors.${failure.code}`, { defaultValue: t('errors.unknown') }) }
@@ -227,6 +320,11 @@ export function NewDealDialog({
       setError({ text: t('newDeal.requiredFields') })
       return
     }
+    // Только метки, что есть в справочнике: удалённая (после отказа LABEL_NOT_FOUND справочник
+    // перечитан) больше не уходит.
+    const chosenLabelIds = dealLabels.data
+      ? labelsOf(labelIds, dealLabels.data).map((label) => label.id)
+      : labelIds
     const input: NewDealInput = {
       title: titleValue.trim(),
       pipelineId: pipeline.id,
@@ -247,17 +345,27 @@ export function NewDealDialog({
           }
         : { contactId: chosen?.id ?? '' }),
       ...(Object.keys(collected.custom).length > 0 ? { custom: collected.custom } : {}),
+      ...(organization ? { organizationId: organization.id } : {}),
+      ...(expectedCloseDate !== '' ? { expectedCloseDate } : {}),
+      ...(chosenLabelIds.length > 0 ? { labelIds: chosenLabelIds } : {}),
     }
     setSending(true)
     try {
       await api.create(projectId, input)
       onCreated()
     } catch (failure) {
-      setError(errorFor(failure))
+      const next = errorFor(failure)
+      setError(next)
+      // Метку удалили, пока окно было открыто: справочник перечитывается, выбор — без неё.
+      if (failure instanceof DealsApiError && failure.code === 'LABEL_NOT_FOUND') {
+        void queryClient.invalidateQueries({ queryKey: dealLabelsQueryKey(projectId) })
+      }
     } finally {
       setSending(false)
     }
   }
+
+  const fieldError = (field: ErrorField) => (error?.field === field ? error.text : undefined)
 
   let contactBlock: ReactNode
   if (isNewContact) {
@@ -345,6 +453,57 @@ export function NewDealDialog({
         onSubmit={(e) => void submit(e)}
       >
         {contactBlock}
+        <fieldset className="kanban-form__required">
+          <legend className="ui-field__label">{t('newDeal.organization')}</legend>
+          {organization ? (
+            <div className="record-form__organization">
+              <span>{organization.name}</span>
+              <Button
+                variant="quiet"
+                size="sm"
+                onClick={() => {
+                  setPickedOrganization(null)
+                  if (error?.field === 'organization') setError(null)
+                }}
+              >
+                {t('newDeal.clearOrganization')}
+              </Button>
+            </div>
+          ) : (
+            <Combobox
+              label={t('newDeal.organization')}
+              hideLabel
+              value={organizationSearch}
+              onValueChange={setOrganizationSearch}
+              options={organizationOptions}
+              onSelect={(option) => void chooseOrganization(option)}
+              placeholder={t('newDeal.organizationPlaceholder')}
+              emptyText={t('newDeal.noOrganizations')}
+            />
+          )}
+          {fieldError('organization') && (
+            <span className="ui-field__error" role="alert">
+              {fieldError('organization')}
+            </span>
+          )}
+        </fieldset>
+        <Field label={t('newDeal.dealTitle')}>
+          <Input value={titleValue} onChange={(e) => setTitle(e.target.value)} maxLength={200} />
+        </Field>
+        <div className="kanban-form__pair">
+          <Field label={t('newDeal.amount')}>
+            <Input inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} />
+          </Field>
+          <Field label={t('newDeal.currency')}>
+            <Select value={currency} onChange={(e) => setCurrency(e.target.value as DealCurrency)}>
+              {DEAL_CURRENCIES.map((code) => (
+                <option key={code} value={code}>
+                  {code}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        </div>
         <Field label={t('newDeal.pipeline')}>
           <Select
             value={pipeline?.id ?? ''}
@@ -385,23 +544,34 @@ export function NewDealDialog({
             />
           </fieldset>
         )}
-        <Field label={t('newDeal.dealTitle')}>
-          <Input value={titleValue} onChange={(e) => setTitle(e.target.value)} maxLength={200} />
-        </Field>
-        <div className="kanban-form__pair">
-          <Field label={t('newDeal.amount')}>
-            <Input inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} />
-          </Field>
-          <Field label={t('newDeal.currency')}>
-            <Select value={currency} onChange={(e) => setCurrency(e.target.value as DealCurrency)}>
-              {DEAL_CURRENCIES.map((code) => (
-                <option key={code} value={code}>
-                  {code}
-                </option>
-              ))}
-            </Select>
-          </Field>
+        {/* Доступное имя «Мітки» у списка флажков — его legend внутри LabelPicker; видимая
+            подпись здесь скрыта от чтения с экрана, чтобы имя не звучало дважды. */}
+        <div className="ui-field">
+          <span className="ui-field__label" aria-hidden="true">
+            {t('newDeal.labels')}
+          </span>
+          {permissions && (
+            <LabelPicker
+              projectId={projectId}
+              permissions={permissions}
+              dealId={null}
+              value={labelIds}
+              onChange={setLabelIds}
+            />
+          )}
+          {fieldError('labels') && (
+            <span className="ui-field__error" role="alert">
+              {fieldError('labels')}
+            </span>
+          )}
         </div>
+        <Field label={t('newDeal.expectedCloseDate')} error={fieldError('expectedCloseDate')}>
+          <Input
+            type="date"
+            value={expectedCloseDate}
+            onChange={(e) => setExpectedCloseDate(e.target.value)}
+          />
+        </Field>
         <Field label={t('newDeal.owner')}>
           <Select value={ownerId} onChange={(e) => setOwnerId(e.target.value)}>
             {ownerOptions.map((owner) => (
@@ -415,7 +585,7 @@ export function NewDealDialog({
             ))}
           </Select>
         </Field>
-        {error && (
+        {error && !error.field && (
           <p className="ui-notice" role="alert">
             {error.text}
             {error.dealId && (
