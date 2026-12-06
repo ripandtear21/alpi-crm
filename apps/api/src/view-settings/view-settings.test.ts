@@ -9,6 +9,14 @@ import type { ViewSettings } from './routes.ts'
 // приложения: «Сортувати за» канбана запоминается за пользователем в проекте. Главное — чужой
 // выбор: другой участник того же проекта и тот же пользователь в другом проекте его не видят.
 // Ключ API — 403. Имена — вымышленные.
+// Воронка и выбор канбана (тикет crm-pipedrive-look/13) — те же правила; неизвестная, чужая или
+// архивная воронка — как отсутствие значения.
+
+const DEFAULTS: ViewSettings = {
+  dealKanbanSort: { column: 'createdAt', direction: 'desc' },
+  kanbanPipelineId: null,
+  kanbanSelection: null,
+}
 
 describe('настройки вида по сессии', () => {
   let h: ApiHarness
@@ -44,28 +52,23 @@ describe('настройки вида по сессии', () => {
   })
 
   it('строки нет — «Створено», новые сверху', async () => {
-    expect(await settings(mate)).toEqual({
-      dealKanbanSort: { column: 'createdAt', direction: 'desc' },
-    })
+    expect(await settings(mate)).toEqual(DEFAULTS)
   })
 
   it('сохранённая сортировка возвращается тому же пользователю в том же проекте; другой участник и другой проект её не видят', async () => {
     const saved = await json<ViewSettings>(
       await save(mate, { dealKanbanSort: { column: 'amount', direction: 'asc' } }),
     )
-    expect(saved).toEqual({ dealKanbanSort: { column: 'amount', direction: 'asc' } })
+    expect(saved).toEqual({ ...DEFAULTS, dealKanbanSort: { column: 'amount', direction: 'asc' } })
     expect(await settings(mate)).toEqual(saved)
     // Другой участник того же проекта — по умолчанию.
-    expect(await settings(admin)).toEqual({
-      dealKanbanSort: { column: 'createdAt', direction: 'desc' },
-    })
+    expect(await settings(admin)).toEqual(DEFAULTS)
     // Тот же пользователь в другом проекте — по умолчанию.
-    expect(await settings(mate, projectB)).toEqual({
-      dealKanbanSort: { column: 'createdAt', direction: 'desc' },
-    })
+    expect(await settings(mate, projectB)).toEqual(DEFAULTS)
     // Повторное сохранение заменяет выбор, а не добавляет строку.
     await json(await save(mate, { dealKanbanSort: { column: 'owner', direction: 'desc' } }))
     expect(await settings(mate)).toEqual({
+      ...DEFAULTS,
       dealKanbanSort: { column: 'owner', direction: 'desc' },
     })
     const rows = await h.owner
@@ -94,7 +97,10 @@ describe('настройки вида по сессии', () => {
     for (const column of columns) {
       for (const direction of ['asc', 'desc'] as const) {
         const body = { dealKanbanSort: { column, direction } }
-        expect(await json<ViewSettings>(await save(admin, body, projectB))).toEqual(body)
+        expect(await json<ViewSettings>(await save(admin, body, projectB))).toEqual({
+          ...DEFAULTS,
+          ...body,
+        })
       }
     }
   })
@@ -102,8 +108,10 @@ describe('настройки вида по сессии', () => {
   it('неверное тело — 400 INVALID_VIEW_SETTING с путём, выбор не меняется', async () => {
     await json(await save(admin, { dealKanbanSort: { column: 'title', direction: 'asc' } }))
     const bad: [unknown, string][] = [
-      [null, 'dealKanbanSort'],
-      [{}, 'dealKanbanSort'],
+      // Тело не объект или без единой настройки — путь пустой (всё тело).
+      [null, ''],
+      [{}, ''],
+      [{ pipeline: 'x' }, ''],
       [{ dealKanbanSort: 'title:asc' }, 'dealKanbanSort'],
       [{ dealKanbanSort: { column: 'title' } }, 'dealKanbanSort'],
       [{ dealKanbanSort: { column: 'title', direction: 'up' } }, 'dealKanbanSort'],
@@ -117,7 +125,120 @@ describe('настройки вида по сессии', () => {
       expect(await problemOf(res)).toEqual(pathError('INVALID_VIEW_SETTING', path))
     }
     expect(await settings(admin)).toEqual({
+      ...DEFAULTS,
       dealKanbanSort: { column: 'title', direction: 'asc' },
+    })
+  })
+
+  describe('воронка и выбор канбана (тикет crm-pipedrive-look/13)', () => {
+    let rep: SignedInUser
+    let other: SignedInUser
+    let sales: string
+    let upsell: string
+    let foreign: string
+
+    const pipeline = async (project: string, code: string) =>
+      (
+        await h.owner
+          .insertInto('pipeline')
+          .values({ project_id: project, code, name: `Воронка ${code}`, position: 50 })
+          .returning('id')
+          .executeTakeFirstOrThrow()
+      ).id
+
+    beforeAll(async () => {
+      rep = await h.signIn()
+      other = await h.signIn()
+      for (const user of [rep, other]) {
+        await h.addMember(projectA, user.id, 'manager')
+        await h.addMember(projectB, user.id, 'manager')
+      }
+      sales = await pipeline(projectA, 'view-sales')
+      upsell = await pipeline(projectA, 'view-upsell')
+      foreign = await pipeline(projectB, 'view-foreign')
+    })
+
+    const selection = { filter_id: '0d9b7d62-6f4a-4a59-9d0b-0b6b8b0e1a11', closed: '1' }
+
+    it('воронка и выбор сохраняются за пользователем в проекте; другой участник и другой проект их не видят', async () => {
+      const saved = await json<ViewSettings>(
+        await save(rep, { kanbanPipelineId: sales, kanbanSelection: selection }),
+      )
+      expect(saved).toEqual({ ...DEFAULTS, kanbanPipelineId: sales, kanbanSelection: selection })
+      // «Новый браузер» того же пользователя — те же значения с сервера.
+      expect(await settings(rep)).toEqual(saved)
+      expect(await settings(other)).toEqual(DEFAULTS)
+      expect(await settings(rep, projectB)).toEqual(DEFAULTS)
+    })
+
+    it('сохранение одной настройки не трогает остальные', async () => {
+      await json(await save(rep, { dealKanbanSort: { column: 'title', direction: 'asc' } }))
+      await json(await save(rep, { kanbanPipelineId: upsell }))
+      expect(await settings(rep)).toEqual({
+        dealKanbanSort: { column: 'title', direction: 'asc' },
+        kanbanPipelineId: upsell,
+        kanbanSelection: selection,
+      })
+      // Выбор «Усі угоди» без условий — пустой объект; null снимает значение.
+      await json(await save(rep, { kanbanSelection: {} }))
+      // Сортировка при сохранённой воронке воронку не снимает.
+      await json(await save(rep, { dealKanbanSort: { column: 'amount', direction: 'desc' } }))
+      expect(await settings(rep)).toEqual({
+        dealKanbanSort: { column: 'amount', direction: 'desc' },
+        kanbanPipelineId: upsell,
+        kanbanSelection: {},
+      })
+      await json(await save(rep, { kanbanPipelineId: null, kanbanSelection: null }))
+      expect(await settings(rep)).toEqual({
+        ...DEFAULTS,
+        dealKanbanSort: { column: 'amount', direction: 'desc' },
+      })
+    })
+
+    it('воронка, ставшая архивной, читается как отсутствие значения', async () => {
+      const archived = await pipeline(projectA, 'view-archived')
+      await json(await save(other, { kanbanPipelineId: archived }))
+      await h.owner
+        .updateTable('pipeline')
+        .set({ archived_at: new Date() })
+        .where('id', '=', archived)
+        .execute()
+      expect((await settings(other)).kanbanPipelineId).toBeNull()
+    })
+
+    it('неизвестная, чужая или архивная воронка и неверный выбор — 400 с путём, сохранённое не меняется', async () => {
+      await json(await save(other, { kanbanPipelineId: sales, kanbanSelection: { owner: 'me' } }))
+      const archived = await pipeline(projectA, 'view-archived-2')
+      await h.owner
+        .updateTable('pipeline')
+        .set({ archived_at: new Date() })
+        .where('id', '=', archived)
+        .execute()
+      const bad: [unknown, string][] = [
+        [{ kanbanPipelineId: 'sales' }, 'kanbanPipelineId'],
+        [{ kanbanPipelineId: 42 }, 'kanbanPipelineId'],
+        [{ kanbanPipelineId: '6a1f0c3e-0000-4000-8000-000000000000' }, 'kanbanPipelineId'],
+        [{ kanbanPipelineId: foreign }, 'kanbanPipelineId'],
+        [{ kanbanPipelineId: archived }, 'kanbanPipelineId'],
+        [{ kanbanSelection: 'owner=me' }, 'kanbanSelection'],
+        [{ kanbanSelection: ['me'] }, 'kanbanSelection'],
+        [{ kanbanSelection: { owner: 1 } }, 'kanbanSelection'],
+        [{ kanbanSelection: { stage: 'x' } }, 'kanbanSelection'],
+        [{ kanbanSelection: { closed: 'yes' } }, 'kanbanSelection'],
+        [{ kanbanSelection: { filter: 'x'.repeat(70_000) } }, 'kanbanSelection'],
+        // Неверная часть отклоняет всё тело: верная воронка рядом не сохраняется.
+        [{ kanbanPipelineId: upsell, kanbanSelection: { owner: [] } }, 'kanbanSelection'],
+      ]
+      for (const [body, path] of bad) {
+        const res = await save(other, body)
+        expect(res.status, JSON.stringify(body).slice(0, 200)).toBe(400)
+        expect(await problemOf(res)).toEqual(pathError('INVALID_VIEW_SETTING', path))
+      }
+      expect(await settings(other)).toEqual({
+        ...DEFAULTS,
+        kanbanPipelineId: sales,
+        kanbanSelection: { owner: 'me' },
+      })
     })
   })
 

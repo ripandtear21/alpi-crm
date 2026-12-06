@@ -73,7 +73,6 @@ import {
   DealsApiError,
   type DealsPage,
   type StageAggregate,
-  type ViewSettings,
 } from './deals-api.ts'
 import {
   type CustomFormat,
@@ -98,6 +97,12 @@ import {
 import { UahTotal } from './list/uah-total.tsx'
 import { LostDialog } from './lost-dialog.tsx'
 import { NewDealDialog } from './new-deal-dialog.tsx'
+import {
+  type KanbanSelection,
+  useViewSettingsApi,
+  type ViewSettings,
+  type ViewSettingsChange,
+} from './view-settings-api.ts'
 import './kanban.css'
 
 // Экран «Угоди» — канбан выбранной воронки (тикет crm-deals/11; spec.md MVP, раздел 5.1).
@@ -122,6 +127,10 @@ import './kanban.css'
 //   «Показати закриті угоди». Без неё и без условия по статусу — только открытые (умолчание
 //   API, тикет 05); выигранные и проигранные карточки — с отметкой статуса и не перетаскиваются
 //   (открыть заново — в карточке сделки).
+// - Воронка, выбор меню «Фільтр» и сортировка запоминаются за пользователем на сервере
+//   (view-settings-api.ts; тикеты crm-filters/24, crm-pipedrive-look/13): на другом компьютере
+//   открывается свой канбан. Порядок — адрес, настройка на сервере, память браузера, первая
+//   воронка.
 
 /** Сколько карточек колонка подгружает прокруткой; дальше — список с фильтром этапа. */
 export const COLUMN_LIMIT = 500
@@ -417,7 +426,60 @@ interface EditorState {
   value: FilterGroup
 }
 
-function Board({
+type BoardProps = {
+  api: DealsApi
+  projectId: string
+  projectCode: string
+  userId: string
+} & SearchInAddress
+
+/** Ключ настроек вида пользователя в проекте: один запрос на проект. */
+const settingsKey = (projectId: string) => projectQueryKey(projectId, 'view-settings')
+
+/**
+ * Канбан открывается после ответа сервера о настройках вида (тикеты crm-filters/24,
+ * crm-pipedrive-look/13): сортировка, воронка и выбор пользователя нужны до первых запросов
+ * колонок, иначе порядок и воронка мигнут. Сервер не ответил — канбан открывается по памяти
+ * браузера.
+ */
+function Board(props: BoardProps) {
+  const { t } = useTranslation('deals')
+  const viewSettings = useViewSettingsApi()
+  const settings = useQuery({
+    queryKey: settingsKey(props.projectId),
+    queryFn: () => viewSettings.get(props.projectId),
+    retry: false,
+  })
+  if (settings.isPending) {
+    return (
+      <section>
+        <h1>{t('kanban.title')}</h1>
+        <Skeleton label={t('kanban.loading')} />
+      </section>
+    )
+  }
+  return <BoardView {...props} settings={settings.data ?? null} />
+}
+
+/** Выбор канбана для настройки на сервере: параметры адреса без воронки и сортировки. */
+function selectionOf(view: KanbanView): KanbanSelection {
+  const { filter_id, owner, team, q, filter } = menuSearchOf(view.menu)
+  return {
+    ...(filter_id !== undefined ? { filter_id } : {}),
+    ...(owner !== undefined ? { owner } : {}),
+    ...(team !== undefined ? { team } : {}),
+    ...(q !== undefined ? { q } : {}),
+    ...(filter !== undefined ? { filter } : {}),
+    ...(view.closed ? { closed: '1' as const } : {}),
+  }
+}
+
+/** Сравнимый вид выбора: порядок ключей один (jsonb в базе свой порядок не хранит). */
+const SELECTION_KEYS = ['filter_id', 'owner', 'team', 'q', 'filter', 'closed'] as const
+const selectionKey = (selection: KanbanSelection) =>
+  JSON.stringify(SELECTION_KEYS.map((key) => selection[key] ?? null))
+
+function BoardView({
   api,
   projectId,
   projectCode,
@@ -426,12 +488,11 @@ function Board({
   onSearchChange,
   panel,
   onOpenDeal,
-}: {
-  api: DealsApi
-  projectId: string
-  projectCode: string
-  userId: string
-} & SearchInAddress) {
+  settings,
+}: BoardProps & {
+  /** Настройки вида с сервера; null — сервер их не отдал. */
+  settings: ViewSettings | null
+}) {
   const { t, i18n } = useTranslation('deals')
   const format = useFormat()
   const { t: tl } = useTranslation('lists')
@@ -442,11 +503,16 @@ function Board({
     field: t('nextTask.title'),
     state: (state) => t(`nextTask.state.${state}`),
   })
-  const [storedPipeline, setStoredPipeline] = useState(() => readStoredPipeline(projectId))
-  // Выбор канбана — в адресе и в памяти браузера (тикеты crm-filters/12, 19); сортировка из
-  // памяти — только запасной вариант, если сервер не отдал настройку пользователя.
+  const viewSettings = useViewSettingsApi()
+  // Воронка без адреса: настройка пользователя на сервере, затем память браузера, затем первая
+  // (тикет crm-pipedrive-look/13). Смена воронки на экране — новая настройка.
+  const [chosenPipeline, setChosenPipeline] = useState(settings?.kanbanPipelineId ?? null)
+  const [storedPipeline] = useState(() => readStoredPipeline(projectId))
+  // Выбор канбана: адрес, иначе настройка пользователя на сервере (тикет crm-pipedrive-look/13),
+  // иначе память браузера (тикеты crm-filters/12, 19). Сортировка из памяти — только если сервер
+  // не отдал настройки.
   const [stored] = useState(() => readStoredView(userId, projectId))
-  const [opened] = useState(() => initialView(search, stored))
+  const [opened] = useState(() => initialView(search, settings?.kanbanSelection ?? stored))
   const [view, setView] = useState(opened)
   const { menu, closed } = view
   const [notice, setNotice] = useState<Notice>(null)
@@ -477,22 +543,14 @@ function Board({
   })
   const saved = useSavedFilters(api.menu, projectId, 'deals')
   // «Сортувати за» (тикет crm-filters/24): адрес или выбор на экране, иначе настройка
-  // пользователя на сервере; пока её нет — колонки не грузятся (иначе порядок мигнёт).
-  const settingsKey = projectQueryKey(projectId, 'view-settings')
-  const settings = useQuery({
-    queryKey: settingsKey,
-    queryFn: () => api.viewSettings(projectId),
-    retry: false,
-    enabled: view.sort === null,
-  })
-  const sort: KanbanSort | null =
-    view.sort ??
-    settings.data?.dealKanbanSort ??
-    (settings.isError ? (sortFromParam(stored.sort) ?? DEFAULT_KANBAN_SORT) : null)
+  // пользователя на сервере (Board ждёт её ответа), иначе память браузера.
+  const sort: KanbanSort =
+    view.sort ?? settings?.dealKanbanSort ?? sortFromParam(stored.sort) ?? DEFAULT_KANBAN_SORT
 
   const active = (pipelines.data ?? []).filter((p) => p.archivedAt === null)
   const pipeline =
-    active.find((p) => p.id === (search.pipeline ?? storedPipeline)) ??
+    active.find((p) => p.id === search.pipeline) ??
+    active.find((p) => p.id === chosenPipeline) ??
     active.find((p) => p.id === storedPipeline) ??
     active[0]
   // В адресе — показанный вид: воронка (и когда её там не было, и когда там чужая или архивная),
@@ -502,13 +560,40 @@ function Board({
   const inAddress = addressKey(search)
   const wanted = addressKey({ pipeline: shownPipelineId, ...shown })
   useEffect(() => {
-    if (shownPipelineId !== undefined && sort !== null && wanted !== inAddress) {
+    if (shownPipelineId !== undefined && wanted !== inAddress) {
       onSearchChange?.(toRoute({ pipeline: shownPipelineId, ...searchOfView(view, sort) }))
     }
   }, [shownPipelineId, view, sort, wanted, inAddress, onSearchChange])
   const storedKey = JSON.stringify(shown)
   // biome-ignore lint/correctness/useExhaustiveDependencies: запись — по смене выбора (storedKey)
   useEffect(() => storeView(userId, projectId, shown), [userId, projectId, storedKey])
+
+  // Воронка и выбор — за пользователем на сервере (тикет crm-pipedrive-look/13): запись — только
+  // когда показанное отличается от уже сохранённого, одним запросом на изменение. Без настройки
+  // на сервере (или без ответа) точка отсчёта — показанное при открытии: открытие не пишет.
+  const selection = selectionOf(view)
+  const selectionNow = selectionKey(selection)
+  const synced = useRef({
+    pipeline: settings?.kanbanPipelineId ?? null,
+    selection: selectionKey(settings?.kanbanSelection ?? selectionOf(opened)),
+  })
+  // biome-ignore lint/correctness/useExhaustiveDependencies: запись — по смене воронки или выбора
+  useEffect(() => {
+    if (shownPipelineId === undefined) return
+    const last = synced.current
+    const change: ViewSettingsChange = {}
+    if (last.pipeline !== null && last.pipeline !== shownPipelineId) {
+      change.kanbanPipelineId = shownPipelineId
+    }
+    if (last.selection !== selectionNow) change.kanbanSelection = selection
+    synced.current = { pipeline: shownPipelineId, selection: selectionNow }
+    if (Object.keys(change).length === 0) return
+    queryClient.setQueryData<ViewSettings>(settingsKey(projectId), (prev) =>
+      prev ? { ...prev, ...change } : prev,
+    )
+    // Не записалось — выбор остаётся на экране, в адресе и в памяти браузера: сообщения нет.
+    viewSettings.save(projectId, change).catch(() => undefined)
+  }, [shownPipelineId, selectionNow])
 
   // Выбранного фильтра нет среди видимых (удалён или стал невидим) — выдачу с ним не просим.
   const chosenId = menu.selection.kind === 'filter' ? menu.selection.id : null
@@ -651,9 +736,10 @@ function Board({
   /** «Сортувати за» и стрелка: выбор — сразу на экране и за пользователем на сервере. */
   function chooseSort(next: KanbanSort) {
     setView({ ...view, sort: next })
-    const value: ViewSettings = { dealKanbanSort: next }
-    queryClient.setQueryData(settingsKey, value)
-    api.saveViewSettings(projectId, value).catch(() => {
+    queryClient.setQueryData<ViewSettings>(settingsKey(projectId), (prev) =>
+      prev ? { ...prev, dealKanbanSort: next } : prev,
+    )
+    viewSettings.save(projectId, { dealKanbanSort: next }).catch(() => {
       setNotice({ kind: 'alert', text: t('kanban.sort.saveFailed') })
     })
   }
@@ -683,12 +769,10 @@ function Board({
                 value={pipeline.id}
                 onChange={(event) => {
                   storePipeline(projectId, event.target.value)
-                  setStoredPipeline(event.target.value)
-                  if (sort !== null) {
-                    onSearchChange?.(
-                      toRoute({ pipeline: event.target.value, ...searchOfView(view, sort) }),
-                    )
-                  }
+                  setChosenPipeline(event.target.value)
+                  onSearchChange?.(
+                    toRoute({ pipeline: event.target.value, ...searchOfView(view, sort) }),
+                  )
                 }}
               >
                 {active.map((p) => (
@@ -746,13 +830,11 @@ function Board({
             onSelect={select}
           />
           <div className="kanban-options">
-            {sort !== null && (
-              <SortChoice
-                sort={sort}
-                onChange={chooseSort}
-                columnLabel={(column) => t(`kanban.sort.columns.${column}`)}
-              />
-            )}
+            <SortChoice
+              sort={sort}
+              onChange={chooseSort}
+              columnLabel={(column) => t(`kanban.sort.columns.${column}`)}
+            />
             <Button
               size="sm"
               variant="quiet"
@@ -831,7 +913,7 @@ function Board({
       scope,
       sort,
     }),
-    enabled: anchorStage !== undefined && pipeline !== undefined && sort !== null && ready,
+    enabled: anchorStage !== undefined && pipeline !== undefined && ready,
   })
   const panelItems = panelColumn.data?.pages.flatMap((page) => page.items) ?? []
   const at = panelItems.findIndex((deal) => deal.id === openDealId)

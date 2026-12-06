@@ -1,7 +1,8 @@
 # Воронка и фильтр канбана запоминаются за пользователем на сервере
 
 Type: task
-Status: open 2026-12-04T19:57Z
+Status: claimed 2026-12-06T17:26Z
+Branch: crm-pipedrive-look/13
 Blocked by: 11
 Source: решение владельца 2026-12-04 по вопросу 7 spec.md — вариант А: решение 2026-12-04 «всё как в Pipedrive» заменяет в этой части решение 2026-12-03 (`.scratch/crm-filters/spec.md:171`: выбор канбана и списка — «в адресе страницы … и в `localStorage` браузера …, не на сервере»); воронка и выбор меню канбана хранятся на сервере за пользователем; решение владельца 2026-12-04 (пункт 1); .scratch/crm-pipedrive-look/spec.md («Модель данных» — настройки вида); docs/research/pipedrive-parity.md (строки 3.10, 18.7); после `crm-filters/24` (таблица настроек вида и `apps/api/src/view-settings/**`) и `crm-filters/19` (выбор канбана в адресе и `localStorage`)
 
@@ -26,8 +27,17 @@ Source: решение владельца 2026-12-04 по вопросу 7 spec.
 ## Done when
 
 - [ ] Тест API: настройка сохраняется за пользователем в проекте; другой пользователь её не видит; тест изоляции по проекту (если добавлены столбцы — существующий тест таблицы дополнен).
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/view-settings/view-settings.test.ts` exit 0; `pnpm vitest run --no-file-parallelism packages/db/src/project-isolation.test.ts` exit 0 · mac - · 8f758700f4e369eb9c8aa69c808f167a65129acd
 - [ ] Тест канбана: выбранная воронка и фильтр после перезагрузки и в новом браузерном контексте того же пользователя те же; адрес главнее настройки.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/kanban-page.test.tsx` exit 0 · mac - · 8f758700f4e369eb9c8aa69c808f167a65129acd
 - [ ] Скриншоты не нужны: вид экрана не меняется.
+  - evidence: commit pass · crm-pipedrive-look/13: воронка и выбор канбана за пользователем на сервере — разметка экрана не менялась · - - · 8f758700f4e369eb9c8aa69c808f167a65129acd
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
 ## Результат
+
+- Миграция `0056_view_setting_kanban_view`: `view_setting.deal_kanban_pipeline_id` (ключ на воронку своего проекта, удаление воронки обнуляет только этот столбец) и `deal_kanban_selection` (jsonb-объект параметров адреса канбана).
+- API `/v1/view-settings`: запись стала частичной — меняются только пришедшие `dealKanbanSort`, `kanbanPipelineId`, `kanbanSelection`. Тело без единой настройки — 400 `INVALID_VIEW_SETTING` с путём `''` (раньше — `dealKanbanSort`). Архивная воронка читается как `null`; на запись — только действующая воронка проекта.
+- Клиент настроек вида — новый `apps/web/src/routes/deals/view-settings-api.ts` с контекстом (`useViewSettingsApi`), а не `deals-api.ts`: тот файл правит тикет 22 этой волны (принято ранней проверкой 2026-12-06). Канбан ждёт ответа сервера о настройках до первых запросов колонок; без ответа — память браузера.
+- Тестовая сеть `apps/web/src/test/setup.ts` отвечает на `/api/v1/view-settings` настройками без выбора: без этого канбан в тестах без провайдера (`router.test.tsx`, `deal-panel.test.tsx`, `lists.test.tsx`, `deal-card-page.test.tsx`) ждал бы ответа вечно. Файл вне трассы — решение исполнителя, вынесено в отчёт.
+- Долг на удаление после слияния тикета 22: `DealsApi.viewSettings`, `DealsApi.saveViewSettings` и тип `ViewSettings` в `apps/web/src/routes/deals/deals-api.ts` и их подстановки в `fake-deals-api.ts` (`settings`, `failSettings`, `viewSettings`, `saveViewSettings`) больше никем не вызываются.

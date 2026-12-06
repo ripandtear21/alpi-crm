@@ -21,9 +21,19 @@ afterEach(() => {
 //   не ответил): запрос экрана остаётся в загрузке, отмена (signal) его отклоняет. Не отказ сразу:
 //   отказ — ошибка экрана, и её предупреждение появлялось бы раньше проверяемого в тесте
 //   (webhook-alert-banner.test.tsx ищет первое role="alert"), а раньше его задерживала сеть.
+// - Запросы к /api/v1/view-settings получают настройки вида без выбора (тикет
+//   crm-pipedrive-look/13): канбан ждёт их ответа до первых запросов колонок, а клиент настроек —
+//   из контекста (routes/deals/view-settings-api.ts), не из createAppRouter. Запись принимается и
+//   не запоминается.
 // Тесты, которые подставляют клиент провайдером или подменяют fetch сами, сюда не доходят.
 // Запросы на другие адреса идут как были.
 const NOTIFICATIONS_PATH = '/api/v1/notifications'
+const VIEW_SETTINGS_PATH = '/api/v1/view-settings'
+const NO_VIEW_SETTINGS = {
+  dealKanbanSort: { column: 'createdAt', direction: 'desc' },
+  kanbanPipelineId: null,
+  kanbanSelection: null,
+}
 const pageFetch = globalThis.fetch
 
 function quietNotifications(method: string, path: string, body: unknown): unknown {
@@ -47,6 +57,10 @@ function unanswered(signal: AbortSignal | null | undefined): Promise<Response> {
 globalThis.fetch = async (input, init) => {
   const url = new URL(input instanceof Request ? input.url : String(input), window.location.href)
   if (url.origin !== window.location.origin) return pageFetch(input, init)
+  if (url.pathname === VIEW_SETTINGS_PATH) {
+    const change = typeof init?.body === 'string' ? (JSON.parse(init.body) as object) : {}
+    return Response.json({ ...NO_VIEW_SETTINGS, ...change })
+  }
   if (!url.pathname.startsWith(NOTIFICATIONS_PATH)) return unanswered(init?.signal)
   // Клиент уведомлений шлёт адрес строкой, тело — строкой JSON.
   const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as unknown) : null
