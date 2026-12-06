@@ -22,7 +22,10 @@ Source: решение владельца 2026-12-04 (пункт 3); отзыв 
 ## Done when
 
 - [ ] `grep` по перечисленным папкам не находит `Intl.DateTimeFormat`, `Intl.NumberFormat` и `toLocale*String`.
+  - evidence: test-run pass · `grep -rnE "Intl\.(DateTimeFormat|NumberFormat)|toLocale[A-Za-z]*String" components/deal-card components/deal-products components/custom-fields components/timeline routes/deals routes/contacts routes/organizations` exit 1 (нет совпадений) · mac - · 0a592fb95a6f4f6f14394e0454ddb2298e8e3735
 - [ ] Тесты канбана, списков, карточек сделки, контакта и организации проходят; с настройкой `us` и `12h` канбан и карточка сделки показывают `Dec 4, 2026`, `3:13 PM`, `€10,455`.
+  - evidence: test-run pass · `pnpm vitest run --maxWorkers=2` по 23 тестовым файлам components/{custom-fields,timeline} и routes/{deals,contacts,organizations} (канбан, списки, карточки сделки, контакта и организации; us/12h — kanban-page.test.tsx и deal-card-page.test.tsx) exit 0 · mac - · 0a592fb95a6f4f6f14394e0454ddb2298e8e3735
+  - evidence: gate pass · `gate fast` exit 0 · mac - · 0a592fb95a6f4f6f14394e0454ddb2298e8e3735
 - [ ] Скриншоты канбана, списка сделок и карточки сделки с `dmy`/`24h` и `us`/`12h`, светлая и тёмная тема, приложены к отчёту.
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 

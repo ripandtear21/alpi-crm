@@ -27,7 +27,7 @@ function useFieldLabel() {
     if (field === 'amount') {
       const { amount, currency } = (value ?? {}) as { amount?: number; currency?: string }
       const sum = Number(amount ?? 0)
-      // Без валюты (старая запись) — одно число: Intl не пишет деньги без кода валюты.
+      // Без валюты — одно число: Intl не пишет деньги без кода валюты (было «N» без кода).
       const shown = currency
         ? format.formatMoney(sum, currency)
         : format.formatNumber(sum, { maximumFractionDigits: 2 })
