@@ -1,13 +1,17 @@
 import { describe, expect, it } from 'vitest'
 import {
+  isCleanNoteEmpty,
   isNoteEmpty,
+  MAX_NOTE_DEPTH,
   noteHtmlFromInput,
   noteImageRefs,
   noteImageSrc,
   noteToPlainText,
   parseNoteImageSrc,
   plainTextToNoteHtml,
+  readNoteInput,
   sanitizeNoteHtml,
+  scanNoteHtml,
 } from './html.ts'
 
 // Очистка HTML заметки (тикет crm-pipedrive-look/45): белый список, картинки только из файлов CRM,
@@ -375,5 +379,75 @@ describe('isNoteEmpty', () => {
     expect(isNoteEmpty('<p> </p><br>')).toBe(true)
     expect(isNoteEmpty('<p>x</p>')).toBe(false)
     expect(isNoteEmpty(`<img src="${OUR_IMAGE}">`)).toBe(false)
+  })
+
+  it('isCleanNoteEmpty — то же для очищенного HTML, без очистки', () => {
+    expect(isCleanNoteEmpty('')).toBe(true)
+    expect(isCleanNoteEmpty('<p> </p><br>')).toBe(true)
+    expect(isCleanNoteEmpty('<p>x</p>')).toBe(false)
+    expect(isCleanNoteEmpty(`<img src="${OUR_IMAGE}">`)).toBe(false)
+  })
+})
+
+describe('вход заметки: вложенность до очистки', () => {
+  // Находка max-review PR #237: разбор и очистка на глубокой вложенности квадратичны —
+  // «<b>»×33 333 (~100 КБ) — секунды на очистку. readNoteInput отклоняет такой вход разбором до
+  // первого тега глубже MAX_NOTE_DEPTH, не очищая его. Бюджет — с запасом на медленный CI.
+  const nested = (depth: number) => `${'<b>'.repeat(depth)}x${'</b>'.repeat(depth)}`
+
+  it('MAX_NOTE_DEPTH тегов — можно, на один глубже — null', () => {
+    expect(readNoteInput(nested(MAX_NOTE_DEPTH))).toEqual({
+      html: nested(MAX_NOTE_DEPTH),
+      imageRefs: [],
+    })
+    expect(readNoteInput(nested(MAX_NOTE_DEPTH + 1))).toBeNull()
+    expect(noteHtmlFromInput(nested(MAX_NOTE_DEPTH + 1))).toBeNull()
+    expect(scanNoteHtml(nested(MAX_NOTE_DEPTH + 1))).toBeNull()
+  })
+
+  it('«<b>»×33 333 (~100 КБ) — null быстро', () => {
+    const input = '<b>'.repeat(33_333)
+    const started = Date.now()
+    expect(readNoteInput(input)).toBeNull()
+    expect(Date.now() - started).toBeLessThan(500)
+  })
+
+  it('пустые элементы, подразумеваемое закрытие и закрытые теги вложенность не копят', () => {
+    const depth = MAX_NOTE_DEPTH * 2
+    for (const input of [
+      'a<br>'.repeat(depth),
+      `<p>а${'<p>б'.repeat(depth)}`,
+      `<ul>${'<li>пункт'.repeat(depth)}</ul>`,
+      '<b>x</b>'.repeat(depth),
+      `<img src="${OUR_IMAGE}">`.repeat(depth),
+      `${'</p>'.repeat(depth)}x`,
+    ]) {
+      expect(readNoteInput(input), input.slice(0, 40)).not.toBeNull()
+    }
+  })
+
+  it('простой текст тегами не считается: «<Item>» вне белого списка', () => {
+    const input = 'List<Item> '.repeat(MAX_NOTE_DEPTH * 2)
+    expect(readNoteInput(input)).toEqual({
+      html: 'List&lt;Item&gt; '.repeat(MAX_NOTE_DEPTH * 2).trim(),
+      imageRefs: [],
+    })
+  })
+
+  it('картинки файлов CRM входа — до очистки, по порядку, без повторов', () => {
+    const other = `/v1/contacts/${FILE}/files/${DEAL}`
+    const read = readNoteInput(
+      `<p><img src="${OUR_IMAGE}"><img src="https://example.com/a.png"><img src="${other}"><img src="${OUR_IMAGE}"></p>`,
+    )
+    expect(read?.imageRefs).toEqual([
+      { record: 'deals', recordId: DEAL, fileId: FILE },
+      { record: 'contacts', recordId: FILE, fileId: DEAL },
+    ])
+  })
+
+  it('noteHtmlFromInput передаёт keepImage в очистку', () => {
+    const input = `<p>а<img src="${OUR_IMAGE}">б</p>`
+    expect(noteHtmlFromInput(input)).toBe(`<p>а<img src="${OUR_IMAGE}">б</p>`)
+    expect(noteHtmlFromInput(input, { keepImage: () => false })).toBe('<p>аб</p>')
   })
 })

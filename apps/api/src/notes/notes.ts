@@ -1,5 +1,5 @@
 import type { Database } from '@alpi/db'
-import { isNoteEmpty, noteHtmlFromInput, type Page } from '@alpi/shared'
+import type { Page } from '@alpi/shared'
 import { OpenAPIHono } from '@hono/zod-openapi'
 import { type Selectable, sql } from 'kysely'
 import { requestAuthor } from '../api-keys/actor.ts'
@@ -30,8 +30,8 @@ import {
   targetValues,
 } from '../timeline/entity.ts'
 import { trashAttached } from '../trash/attached.ts'
-import { filterNoteImages } from './images.ts'
-import { MAX_NOTE_INPUT_LENGTH, MAX_NOTE_LENGTH, MAX_PINNED_NOTES, noteRoutes } from './openapi.ts'
+import { noteTextFromInput } from './note-text.ts'
+import { MAX_NOTE_LENGTH, MAX_PINNED_NOTES, noteRoutes } from './openapi.ts'
 
 // Заметки к сделке, контакту или организации (тикет crm-deals/07): `/v1/{deals|contacts|
 // organizations}/:id/notes`. Читает тот, кто видит запись; добавляет — кто может её менять.
@@ -71,7 +71,8 @@ import { MAX_NOTE_INPUT_LENGTH, MAX_NOTE_LENGTH, MAX_PINNED_NOTES, noteRoutes } 
 //
 // Заметки с форматированием (тикет crm-pipedrive-look/45; миграция 0057): note.text — HTML из
 // белого списка (sanitizeNoteHtml, @alpi/shared). Каждая запись текста — POST, PATCH и PUT —
-// проходит readText: очистка до проверки длины, картинки — только файлы-картинки проекта.
+// проходит readText (noteTextFromInput): одна очистка, длина и вложенность входа проверяются до неё,
+// длина очищенного HTML — сразу после; картинки — только файлы-картинки проекта.
 
 export { MAX_NOTE_LENGTH }
 
@@ -183,22 +184,16 @@ function recordPin(c: Ctx, entity: EntityRef, noteId: string, pinned: boolean): 
 }
 
 /**
- * Текст заметки из тела запроса — очищенный HTML (тикет crm-pipedrive-look/45): простой текст
- * экранируется, HTML очищается по белому списку (noteHtmlFromInput), картинки остаются только из
- * файлов-картинок проекта (filterNoteImages). Пустая после очистки или длиннее MAX_NOTE_LENGTH —
- * 400 INVALID_NOTE.
+ * Текст заметки из тела запроса — очищенный HTML (тикет crm-pipedrive-look/45, noteTextFromInput):
+ * простой текст экранируется, HTML очищается по белому списку, картинки остаются только из
+ * файлов-картинок проекта. Ввод длиннее MAX_NOTE_INPUT_LENGTH, глубже MAX_NOTE_DEPTH, пустой после
+ * очистки или длиннее MAX_NOTE_LENGTH — 400 INVALID_NOTE.
  */
 async function readText(c: Ctx): Promise<Result<string>> {
   const body = await readBody(c)
   if (!body) return refuse(400, 'INVALID_NOTE', { path: '' })
-  if (typeof body.text !== 'string' || body.text.length > MAX_NOTE_INPUT_LENGTH) {
-    return refuse(400, 'INVALID_NOTE', { path: 'text' })
-  }
-  const html = await filterNoteImages(c.get('db'), c.get('projectId'), noteHtmlFromInput(body.text))
-  if (isNoteEmpty(html) || html.length > MAX_NOTE_LENGTH) {
-    return refuse(400, 'INVALID_NOTE', { path: 'text' })
-  }
-  return ok(html)
+  const html = await noteTextFromInput(c.get('db'), c.get('projectId'), body.text)
+  return html === null ? refuse(400, 'INVALID_NOTE', { path: 'text' }) : ok(html)
 }
 
 /** Заметки записи: новые сверху, курсорная выдача `/api/v1` (`?limit=`, `?cursor=`). */

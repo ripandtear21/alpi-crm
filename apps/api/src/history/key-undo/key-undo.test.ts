@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { type Database, withProject } from '@alpi/db'
 import {
   fullPermissions,
+  MAX_NOTE_DEPTH,
   type Page,
   type UndoCounts,
   type UndoErrorCode,
@@ -1080,6 +1081,49 @@ describe('откат изменений ключа API за период', () =>
             field: 'text',
             before: '<i>правка ключем</i>',
             after: expected,
+          }),
+        ])
+      },
+    )
+
+    // Находка max-review PR #237: откат шёл своей копией цепочки записи заметки — пять очисток
+    // sanitize-html и без предела 20 000; «<b>»×33 333 в истории держал задание 12–15 с. Теперь
+    // откат и запись — одна функция (notes/note-text.ts): вложенность глубже MAX_NOTE_DEPTH
+    // отклоняется до очистки, длина очищенного HTML — сразу после единственной очистки.
+    it.each([
+      ['«<b>»×33 333 (~100 КБ)', '<b>'.repeat(33_333)],
+      [
+        `вложенность глубже ${MAX_NOTE_DEPTH}`,
+        `${'<b>'.repeat(MAX_NOTE_DEPTH + 1)}було${'</b>'.repeat(MAX_NOTE_DEPTH + 1)}`,
+      ],
+      ['20 001 символ после очистки', `<b>${'x'.repeat(20_001 - 7)}</b>`],
+    ])(
+      'откат правки ключом: прежний текст — %s — отказ INVALID_VALUE быстро, заметка не меняется',
+      async (_name, before) => {
+        const key = await newKey()
+        const [dealId = ''] = await seedDeals(1)
+        const note = await addNote(key, dealId)
+        await pause()
+        const from = new Date()
+        await pause()
+        await editNote(key, dealId, note, '<i>правка ключем</i>')
+        const to = after()
+        await sql`
+        update change_log set before = ${JSON.stringify(before)}::jsonb
+        where entity_type = 'note' and entity_id = ${note} and field = 'text'
+      `.execute(h.owner)
+
+        const started = performance.now()
+        const report = await undoKey(key.id, from, to)
+        // Весь откат (запрос, задание, отчёт); бюджет — с запасом на медленный CI.
+        expect(performance.now() - started).toBeLessThan(2000)
+
+        expect(await noteRow(note)).toEqual({ text: '<i>правка ключем</i>', deleted_at: null })
+        expect(itemsOf(report.items, note)).toEqual([
+          expect.objectContaining({
+            outcome: 'skipped',
+            reason: 'REFUSED',
+            detail: 'INVALID_VALUE',
           }),
         ])
       },

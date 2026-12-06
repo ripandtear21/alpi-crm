@@ -1,10 +1,10 @@
 import type { Database } from '@alpi/db'
-import { can, isNoteEmpty, noteHtmlFromInput, type UndoLaterEdit } from '@alpi/shared'
+import { can, type UndoLaterEdit } from '@alpi/shared'
 import { sql, type Transaction } from 'kysely'
 import { recordChanges } from '../../change-log/record.ts'
 import { removeLine } from '../../deals/lines.ts'
 import type { DealContext } from '../../deals/store.ts'
-import { filterNoteImages } from '../../notes/images.ts'
+import { noteTextFromInput } from '../../notes/note-text.ts'
 import { ENTITY_COLUMN, ENTITY_TYPES, type EntityType } from '../../timeline/entity.ts'
 import { type AttachedType, trashAttached } from '../../trash/attached.ts'
 import {
@@ -175,12 +175,12 @@ export const NOTE_UNDO_BASE: UndoHandlerPart = {
         .executeTakeFirst()
       if (!note) throw new UndoRefusal('NOTE_NOT_FOUND')
       if (field === 'text') {
-        if (typeof value !== 'string') throw new UndoRefusal('INVALID_VALUE')
         // note.text — очищенный HTML (тикет crm-pipedrive-look/45). Прежний текст из истории
-        // проходит ту же нормализацию, что запись заметки: строки истории до миграции 0057 —
-        // простой текст, а строка могла попасть в базу и мимо API.
-        const text = await filterNoteImages(trx, ctx.projectId, noteHtmlFromInput(value))
-        if (isNoteEmpty(text)) throw new UndoRefusal('INVALID_VALUE')
+        // проходит ту же цепочку, что запись заметки (noteTextFromInput: пределы длины и
+        // вложенности, одна очистка, картинки проекта): строки истории до миграции 0057 —
+        // простой текст, а строка могла попасть в базу и мимо API. Не годится — INVALID_VALUE.
+        const text = await noteTextFromInput(trx, ctx.projectId, value)
+        if (text === null) throw new UndoRefusal('INVALID_VALUE')
         if (note.text === text) continue
         await trx
           .updateTable('note')

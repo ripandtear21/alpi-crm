@@ -1,7 +1,7 @@
 import { randomInt, randomUUID } from 'node:crypto'
 import { withProject } from '@alpi/db'
-import { fullPermissions } from '@alpi/shared'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { fullPermissions, MAX_NOTE_DEPTH } from '@alpi/shared'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { Method, RequestOptions } from '../testing/api-harness.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
 import { createApiKey, createRole, type KeyClient } from '../testing/api-key.ts'
@@ -14,6 +14,22 @@ import type { NoteView } from './notes.ts'
 // (sanitizeNoteHtml) до проверки длины; простой текст экранируется, переносы — `<br>`; пустая
 // после очистки — 400 INVALID_NOTE; картинка остаётся, только если это файл-картинка CRM проекта
 // заметки (filterNoteImages). Имена и тексты — выдуманные.
+
+/**
+ * Сколько раз работала sanitize-html (находка max-review PR #237: пять очисток на одну запись).
+ * Мок — по пути пакета у @alpi/shared: из apps/api пакет sanitize-html не виден (pnpm), и мок по
+ * имени не достаёт импорт в packages/shared/src/notes/html.ts. Обёртка зовёт настоящую очистку.
+ */
+const sanitizeRuns = vi.hoisted(() => ({ count: 0 }))
+
+vi.mock('../../../../packages/shared/node_modules/sanitize-html', async (importOriginal) => {
+  const original = (await importOriginal()) as { default: (...args: unknown[]) => string }
+  const counted = Object.assign((...args: unknown[]) => {
+    sanitizeRuns.count += 1
+    return original.default(...args)
+  }, original.default)
+  return { default: counted }
+})
 
 type Client = Pick<KeyClient, 'api'>
 
@@ -311,5 +327,107 @@ describe('заметки с форматированием', () => {
       .where('field', '=', 'text')
       .execute()
     expect(rows).toEqual([{ before: 'було &lt; 5<br>рядок', after: '<i>стало</i>' }])
+  })
+
+  // Находка max-review PR #237: «<b>»×33 333 (~100 КБ, лимит тела его пропускает) проходил пять
+  // очисток sanitize-html, и только потом — предел 20 000; один запрос держал API 12–15 с.
+  // Теперь вложенность глубже MAX_NOTE_DEPTH отклоняется до очистки, очистка — одна, длина
+  // очищенного HTML проверяется сразу после неё. Бюджет — с запасом на медленный CI.
+  describe('пределы входа: вложенность до очистки, одна очистка на запись', () => {
+    const BUDGET_MS = 1000
+
+    async function timed(run: () => Promise<Response>): Promise<{ res: Response; ms: number }> {
+      sanitizeRuns.count = 0
+      const started = performance.now()
+      const res = await run()
+      return { res, ms: performance.now() - started }
+    }
+
+    async function expectRefused(res: Response) {
+      expect(res.status).toBe(400)
+      expect(await problemOf(res)).toMatchObject({
+        code: 'INVALID_NOTE',
+        details: { path: 'text' },
+      })
+    }
+
+    it.each([
+      ['сессия, POST', () => session, 'POST'],
+      ['ключ API, PATCH', () => key, 'PATCH'],
+      ['сессия, PUT', () => session, 'PUT'],
+    ] as const)(
+      '%s: «<b>»×33 333 (~100 КБ) — 400 быстро, без очистки',
+      async (_name, client, method) => {
+        const dealId = await createDeal()
+        const note = await json<NoteView>(await addNote(client(), dealId, 'перший'), 201)
+        const input = '<b>'.repeat(33_333)
+        expect(input.length).toBeGreaterThan(99_000)
+
+        const { res, ms } = await timed(() =>
+          method === 'POST'
+            ? addNote(client(), dealId, input)
+            : client().api(method, `/v1/deals/${dealId}/notes/${note.id}`, {
+                body: { text: input },
+              }),
+        )
+
+        await expectRefused(res)
+        expect(ms).toBeLessThan(BUDGET_MS)
+        expect(sanitizeRuns.count).toBe(0)
+        expect(await stored(note.id)).toBe('перший')
+      },
+    )
+
+    it('вложенность: MAX_NOTE_DEPTH тегов — можно, на один глубже — 400', async () => {
+      const dealId = await createDeal()
+      const nested = (depth: number) => `${'<b>'.repeat(depth)}текст${'</b>'.repeat(depth)}`
+      const fits = await json<NoteView>(await addNote(key, dealId, nested(MAX_NOTE_DEPTH)), 201)
+      expect(fits.text).toBe(nested(MAX_NOTE_DEPTH))
+      await expectRefused(await addNote(key, dealId, nested(MAX_NOTE_DEPTH + 1)))
+      // Пустые элементы и подразумеваемое закрытие вложенность не копят.
+      const flat = `${'рядок<br>'.repeat(MAX_NOTE_DEPTH * 2)}<p>а<p>б${'<p>в'.repeat(MAX_NOTE_DEPTH * 2)}`
+      expect((await addNote(key, dealId, flat)).status).toBe(201)
+      // Простой текст тегами не считается: «<Item>» — не тег белого списка.
+      const plain = 'List<Item> '.repeat(MAX_NOTE_DEPTH * 2).trim()
+      const text = await json<NoteView>(await addNote(key, dealId, plain), 201)
+      expect(text.text).toBe('List&lt;Item&gt; '.repeat(MAX_NOTE_DEPTH * 2).trim())
+    })
+
+    it('100 КБ без глубокой вложенности, длиннее 20 000 после очистки — 400 после одной очистки', async () => {
+      const dealId = await createDeal()
+      // Латиница: кириллица — два байта в UTF-8, и тело длиннее MAX_BODY_BYTES (413).
+      const input = '<b>x</b>'.repeat(12_500)
+      expect(input.length).toBe(100_000)
+
+      const { res, ms } = await timed(() => addNote(session, dealId, input))
+
+      await expectRefused(res)
+      expect(sanitizeRuns.count).toBe(1)
+      expect(ms).toBeLessThan(2 * BUDGET_MS)
+    })
+
+    it('одна очистка на запись: с картинками проекта и чужими, HTML и простой текст', async () => {
+      const dealId = await createDeal()
+      const ours = await createFile(dealId, 'image/png')
+      const html = `<p onclick="x()">схема ${img(dealId, ours)}${img(dealId, randomUUID())}</p>`
+
+      const created = await timed(() => addNote(key, dealId, html))
+      const note = await json<NoteView>(created.res, 201)
+      expect(note.text).toBe(`<p>схема ${img(dealId, ours)}</p>`)
+      expect(sanitizeRuns.count).toBe(1)
+
+      const edited = await timed(() =>
+        key.api('PATCH', `/v1/deals/${dealId}/notes/${note.id}`, {
+          body: { text: 'ціна < 100\nзавтра' },
+        }),
+      )
+      expect((await json<NoteView>(edited.res)).text).toBe('ціна &lt; 100<br>завтра')
+      expect(sanitizeRuns.count).toBe(1)
+
+      // Пустая после очистки — тоже одна очистка: пустоту проверяет разбор, не вторая очистка.
+      const empty = await timed(() => addNote(session, dealId, '<p> </p><script>x</script>'))
+      await expectRefused(empty.res)
+      expect(sanitizeRuns.count).toBe(1)
+    })
   })
 })

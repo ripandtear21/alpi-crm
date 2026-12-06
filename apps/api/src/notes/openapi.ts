@@ -1,3 +1,4 @@
+import { MAX_NOTE_DEPTH } from '@alpi/shared'
 import { z } from '@hono/zod-openapi'
 import { requirePermission } from '../middleware/permissions.ts'
 import {
@@ -34,8 +35,9 @@ const NOTE_TEXT_DESCRIPTION =
   'blockquote, a (href — http, https, mailto, tel), img (src — путь файла CRM этого проекта ' +
   '`/v1/{deals|contacts|organizations}/<id>/files/<id>`, картинка JPEG, PNG, WebP или GIF; alt). ' +
   'Остальное удаляется, текст остаётся. Простой текст без тегов сохраняется экранированным, ' +
-  `переносы строк — <br>. Не больше ${MAX_NOTE_LENGTH} символов после очистки; пустая после ` +
-  'очистки — 400 INVALID_NOTE.'
+  `переносы строк — <br>. Не больше ${MAX_NOTE_INPUT_LENGTH} символов на входе, теги вложены не ` +
+  `глубже ${MAX_NOTE_DEPTH}, не больше ${MAX_NOTE_LENGTH} символов после очистки; иначе или ` +
+  'пустая после очистки — 400 INVALID_NOTE.'
 
 /** Больше закреплённых заметок у одной записи нельзя — как в Pipedrive. */
 export const MAX_PINNED_NOTES = 100
