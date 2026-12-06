@@ -56,8 +56,9 @@ export const MAX_BULK_TASKS = 500
 
 /**
  * Строка списка экрана (тикет crm-pipedrive-look/36): задача и то, что API считает для списка, —
- * основные телефон и email первого человека задачи (null — нет или вне охвата контактов роли) и
- * просрочка по времени проекта.
+ * основные телефон и email одного человека задачи — первого по порядку contactIds, которого роль
+ * видит и у которого они есть (тикет crm-pipedrive-look/48; null — нет), — и просрочка по времени
+ * проекта.
  */
 export interface TaskListRow extends Task {
   contactPhone: string | null

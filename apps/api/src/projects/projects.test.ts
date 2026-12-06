@@ -239,6 +239,29 @@ describe('проекты и контекст проекта', () => {
       expect(await again.json()).toEqual({ code: 'PROJECT_CODE_TAKEN' })
     })
 
+    it('часовой пояс проекта — в ответе создания, списка «мои проекты» и текущего проекта (тикет crm-pipedrive-look/48)', async () => {
+      const systemOwner = await signedInUser('owner')
+      const res = await systemOwner.api('POST', '/projects', {
+        body: { code: 'tz-check', name: 'Часовий пояс' },
+      })
+      expect(res.status).toBe(201)
+      const created = (await res.json()) as ProjectSummary
+      expect(created.timezone).toBe('Europe/Kyiv')
+
+      await owner
+        .updateTable('project')
+        .set({ timezone: 'Asia/Tokyo' })
+        .where('id', '=', created.id)
+        .execute()
+      const mine = (await (await systemOwner.api('GET', '/projects')).json()) as ProjectSummary[]
+      expect(mine.find((project) => project.id === created.id)).toEqual({
+        ...created,
+        timezone: 'Asia/Tokyo',
+      })
+      const current = await systemOwner.api('GET', '/project', { project: created.id })
+      expect(await current.json()).toEqual({ ...created, timezone: 'Asia/Tokyo' })
+    })
+
     it('пользователь, не владелец системы, проект не создаёт', async () => {
       const manager = await signedInUser()
       const res = await manager.api('POST', '/projects', {

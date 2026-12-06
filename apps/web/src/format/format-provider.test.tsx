@@ -166,6 +166,53 @@ describe('FormatProvider', () => {
   })
 })
 
+// Часовой пояс проекта (тикет crm-pipedrive-look/48): моменты времени — в поясе проекта, который
+// каркас передаёт поставщику; календарный день и время на часах не сдвигаются.
+
+/** 2026-12-03 22:30 UTC: в Токио (UTC+9) — 4 декабря, 07:30; в UTC — 3-е, 22:30; в Киеве — 4-е. */
+const MOMENT = '2026-12-03T22:30:00.000Z'
+
+/** Момент времени, календарный день и время на часах — по текущему формату. */
+function MomentProbe() {
+  const format = useFormat()
+  return (
+    <output data-testid="moment">
+      {`${format.formatDateTime(MOMENT)} | ${format.formatDate('2026-12-04')} ${format.formatTime('15:13')}`}
+    </output>
+  )
+}
+
+describe('FormatProvider: часовой пояс проекта', () => {
+  function renderIn(timeZone: string | undefined) {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <I18nextProvider i18n={createI18n('uk')}>
+        <QueryClientProvider client={queryClient}>
+          <FormatProvider
+            api={undefined}
+            userId="user-1"
+            projectId={PROJECT_ID}
+            timeZone={timeZone}
+          >
+            <MomentProbe />
+          </FormatProvider>
+        </QueryClientProvider>
+      </I18nextProvider>,
+    )
+    return () => screen.getByTestId('moment').textContent
+  }
+
+  it('момент времени — в поясе проекта; день и время на часах — как есть', () => {
+    const moment = renderIn('Asia/Tokyo')
+    expect(moment()).toBe('04.12.2026 07:30 | 04.12.2026 15:13')
+  })
+
+  it('другой пояс проекта — другой день и час того же момента', () => {
+    const moment = renderIn('America/New_York')
+    expect(moment()).toBe('03.12.2026 17:30 | 04.12.2026 15:13')
+  })
+})
+
 describe('FormatProvider: смена проекта и пользователя', () => {
   // Кэш настроек — по проекту (язык по умолчанию у каждого проекта свой). Выбор пользователя
   // общий для всех проектов: ни старый ответ другого проекта в кэше, ни GET, разминувшийся с PUT,

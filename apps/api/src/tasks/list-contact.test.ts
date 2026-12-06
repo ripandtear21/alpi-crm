@@ -5,7 +5,7 @@ import { createRole } from '../testing/api-key.ts'
 import type { TaskListItem } from './list.ts'
 
 // Строка списка задач для экрана «Задачі» (тикет crm-pipedrive-look/36) на настоящем PostgreSQL:
-// основные телефон и email первого человека задачи — только в охвате контактов роли и при праве
+// основные телефон и email человека задачи — только в охвате контактов роли и при праве
 // «контакты: смотреть»; признак просрочки — по времени проекта (Europe/Kyiv), как `overdue=true`.
 // Имена, номера и адреса — выдуманные.
 
@@ -29,11 +29,14 @@ describe('GET /v1/tasks: телефон и email контакта, просро�
       phones?: [string, boolean][]
       emails?: [string, boolean][]
       deleted?: boolean
+      /** Свой id: порядок людей задачи (`contactIds`) — по id. */
+      id?: string
     },
   ): Promise<string> {
     const { id } = await h.owner
       .insertInto('contact')
       .values({
+        ...(fields.id ? { id: fields.id } : {}),
         project_id: projectA,
         first_name: 'Клієнт',
         last_name: lastName,
@@ -62,6 +65,8 @@ describe('GET /v1/tasks: телефон и email контакта, просро�
     fields: {
       owner: string
       contactId?: string
+      /** Несколько людей задачи (тикет crm-pipedrive-look/48). */
+      contactIds?: string[]
       date?: string
       time?: string
       done?: boolean
@@ -83,10 +88,13 @@ describe('GET /v1/tasks: телефон и email контакта, просро�
       })
       .returning('id')
       .executeTakeFirstOrThrow()
-    if (fields.contactId) {
+    for (const contactId of [
+      ...(fields.contactId ? [fields.contactId] : []),
+      ...(fields.contactIds ?? []),
+    ]) {
       await h.owner
         .insertInto('task_contact')
-        .values({ project_id: projectA, task_id: id, contact_id: fields.contactId })
+        .values({ project_id: projectA, task_id: id, contact_id: contactId })
         .execute()
     }
   }
@@ -205,6 +213,47 @@ describe('GET /v1/tasks: телефон и email контакта, просро�
     await insertTask('Сьогодні о 00:10', { owner: mate.id, date: '2026-12-04', time: '00:10' })
     await insertTask('Сьогодні о 10:00', { owner: mate.id, date: '2026-12-04', time: '10:00' })
     await insertTask('Сьогодні на день', { owner: mate.id, date: '2026-12-04' })
+
+    // Несколько людей задачи (тикет crm-pipedrive-look/48): свои id задают их порядок в
+    // `contactIds` (по id), номера и адреса — у разных людей.
+    const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
+    const silent = await insertContact('Без звʼязку', { createdBy: admin.id, id: id(10) })
+    const phoneOnly = await insertContact('Тільки телефон', {
+      createdBy: admin.id,
+      id: id(11),
+      phones: [['+380670000011', true]],
+    })
+    const mailOnly = await insertContact('Тільки пошта', {
+      createdBy: admin.id,
+      id: id(12),
+      emails: [['only.mail@example.com', true]],
+    })
+    const both = await insertContact('Обидва', {
+      createdBy: admin.id,
+      id: id(13),
+      phones: [['+380670000013', true]],
+      emails: [['both@example.com', true]],
+    })
+    // Первый по порядку — вне охвата менеджера, второй — свой.
+    const foreignFirst = await insertContact('Чужий перший', {
+      createdBy: admin.id,
+      id: id(1),
+      phones: [['+380670000021', true]],
+      emails: [['foreign.first@example.com', true]],
+    })
+    const ownSecond = await insertContact('Свій другий', {
+      createdBy: mate.id,
+      id: id(2),
+      phones: [['+380670000022', true]],
+      emails: [['own.second@example.com', true]],
+    })
+    await insertTask('Перший без звʼязку', { owner: admin.id, contactIds: [both, silent] })
+    await insertTask('Телефон і пошта в різних', {
+      owner: admin.id,
+      contactIds: [mailOnly, phoneOnly],
+    })
+    await insertTask('Обидва з телефоном', { owner: admin.id, contactIds: [both, phoneOnly] })
+    await insertTask('Чужий і свій', { owner: mate.id, contactIds: [ownSecond, foreignFirst] })
   })
 
   afterAll(async () => {
@@ -251,6 +300,39 @@ describe('GET /v1/tasks: телефон и email контакта, просро�
     expect(contactOf(list.get('Клієнт у кошику'))).toEqual({ phone: null, email: null })
     expect(list.get('Злитому клієнту')).toBeDefined()
     expect(contactOf(list.get('Злитому клієнту'))).toEqual({ phone: null, email: null })
+  })
+
+  it('несколько людей: телефон и email — одного человека, первого по порядку `contactIds`, у кого есть телефон или email', async () => {
+    const list = await rows(admin)
+    // Первый человек без телефона и email — оба берутся у второго.
+    expect(contactOf(list.get('Перший без звʼязку'))).toEqual({
+      phone: '+380670000013',
+      email: 'both@example.com',
+    })
+    // Телефон есть только у первого (…11), email — только у второго (…12): строка — первого
+    // человека, email чужого человека в неё не подмешивается.
+    expect(contactOf(list.get('Телефон і пошта в різних'))).toEqual({
+      phone: '+380670000011',
+      email: null,
+    })
+    // Первый по порядку (…11) — с телефоном, без email; email второго (…13) не берётся.
+    expect(contactOf(list.get('Обидва з телефоном'))).toEqual({
+      phone: '+380670000011',
+      email: null,
+    })
+    expect(contactOf(list.get('Чужий і свій'))).toEqual({
+      phone: '+380670000021',
+      email: 'foreign.first@example.com',
+    })
+  })
+
+  it('несколько людей: первый вне охвата контактов роли — телефон и email следующего, своего', async () => {
+    const list = await rows(mate)
+    expect(list.get('Чужий і свій')?.contactIds).toHaveLength(2)
+    expect(contactOf(list.get('Чужий і свій'))).toEqual({
+      phone: '+380670000022',
+      email: 'own.second@example.com',
+    })
   })
 
   it('просрочена — открытая, чей конец прошёл по времени проекта', async () => {

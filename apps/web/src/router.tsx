@@ -218,13 +218,19 @@ function AppShell() {
       )?.code,
   })
   // Личные настройки (тикет crm-pipedrive-look/04) — с проектом из адреса: его язык получает
-  // тот, кто свой не выбирал.
-  const projectId = projects.find((project) => project.code === code)?.id
+  // тот, кто свой не выбирал; моменты времени экранов — в его часовом поясе (тикет 48).
+  const project = projects.find((candidate) => candidate.code === code)
+  const projectId = project?.id
   // Провайдер кэша — тот же клиент, что в main.tsx: каркас (строка поиска) работает и там,
   // где выше провайдера нет (тесты маршрутов).
   return (
     <QueryClientProvider client={queryClient}>
-      <FormatProvider api={preferences} userId={session.user.id} projectId={projectId}>
+      <FormatProvider
+        api={preferences}
+        userId={session.user.id}
+        projectId={projectId}
+        timeZone={project?.timezone}
+      >
         <ToastProvider>
           <CurrentProjectProvider projects={projects} code={code} queryClient={queryClient}>
             {/* Окно «Запланувати наступну задачу» после «виконано» (тикет crm-tasks/08). */}
@@ -371,6 +377,16 @@ function menuParams(search: Record<string, unknown>): ListMenuSearch {
   }
 }
 
+/**
+ * «Показати закриті угоди» (`closed`) канбана и списка сделок (тикеты crm-filters/08,
+ * crm-pipedrive-look/37 и 48): из адреса — строка `1`, из перехода в коде — и число 1. Другое
+ * значение — не выбор: явный undefined перекрывает сырое значение адреса (роутер кладёт в поиск
+ * маршрута и параметры, которые validateSearch не вернул), и экран берёт выбор из памяти браузера.
+ */
+function closedParam(search: Record<string, unknown>): { closed: '1' } | { closed?: undefined } {
+  return search.closed === 1 || search.closed === '1' ? { closed: '1' } : { closed: undefined }
+}
+
 /** Параметры канбана, которые сам канбан пока не пишет (тикет crm-filters/19 начнёт). */
 function keptKanbanParams(search: KanbanSearch): KanbanSearch {
   const { filter_id, team, q, sort, closed, deal } = search
@@ -395,8 +411,7 @@ const dealsRoute = createRoute({
   validateSearch: (search: Record<string, unknown>): KanbanSearch & KanbanMenuSearch => ({
     ...menuParams(search),
     ...stringParam(search, 'sort'),
-    // Из адреса — строка `1`; число — у перехода в коде со значением 1.
-    ...(search.closed === 1 || search.closed === '1' ? { closed: '1' as const } : {}),
+    ...closedParam(search),
     // Сделка в боковой панели (тикет crm-pipedrive-look/09); id проверяет API карточки.
     ...stringParam(search, 'deal'),
   }),
@@ -446,6 +461,8 @@ const dealsListRoute = createRoute({
     ...menuParams(search),
     ...stringParam(search, 'stage'),
     ...stringParam(search, 'sort'),
+    // «Закрытые» — тем же разбором, что у канбана (тикет crm-pipedrive-look/48).
+    ...closedParam(search),
   }),
   component: function DealsListRoute() {
     const { lists, deals, session, queryClient } = dealsListRoute.useRouteContext()

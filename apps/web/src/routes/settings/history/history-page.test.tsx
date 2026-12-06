@@ -214,10 +214,12 @@ describe('история операций', () => {
     expect(link.textContent).toBe('Угода «Поставка меблів»')
     expect(entry?.textContent).toContain('Змінено після операції')
     // Кто и когда менял после операции: дата и время — модулем формата, dmy и 24h по умолчанию
-    // (тикет crm-pipedrive-look/40), в поясе машины, как на экране.
-    const laterAt = createFormat({ ...DEFAULT_FORMAT_SETTINGS, language: 'uk' }).formatDateTime(
-      '2026-11-20T15:30:00.000Z',
-    )
+    // (тикет crm-pipedrive-look/40), в поясе проекта, как на экране (тикет 48).
+    const laterAt = createFormat({
+      ...DEFAULT_FORMAT_SETTINGS,
+      language: 'uk',
+      timeZone: PROJECT_ALPI.timezone,
+    }).formatDateTime('2026-11-20T15:30:00.000Z')
     expect(entry?.textContent).toContain(`(Олена, ${laterAt})`)
     const reverted = within(dialog).getByRole('region', { name: 'Повернули' })
     expect(

@@ -68,10 +68,9 @@ export interface DealsListSearch extends ListMenuSearch {
   sort?: string
   /**
    * «Показати закриті угоди» (тикет crm-pipedrive-look/37), тот же параметр, что у канбана.
-   * validateSearch маршрута его не разбирает: значение адреса приходит строкой как есть, «закрытые»
-   * включает только `1`.
+   * validateSearch маршрута разбирает его тем же разбором, что у канбана (тикет 48): `1` или ничего.
    */
-  closed?: '1'
+  closed?: '1' | undefined
 }
 
 /** Вид списка сделок: вид ListView и «Показати закриті угоди». */

@@ -32,6 +32,12 @@ export interface ProjectSummary {
   id: string
   code: string
   name: string
+  /**
+   * Часовой пояс проекта (IANA, `Europe/Kyiv` по умолчанию): в нём сервер считает «сегодня» и
+   * относительные даты (docs/adr/0007-otnositelnye-daty-v-filtrakh.md), а клиент показывает
+   * моменты времени (тикет crm-pipedrive-look/48).
+   */
+  timezone: string
 }
 
 /**

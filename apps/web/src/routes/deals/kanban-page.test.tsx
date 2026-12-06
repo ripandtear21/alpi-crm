@@ -1362,7 +1362,13 @@ describe('канбан: формат дат и денег по личным на
 })
 
 describe('карточка канбана как в Pipedrive (тикет crm-pipedrive-look/10)', () => {
-  const format = createFormat({ language: 'uk', dateFormat: 'dmy', timeFormat: '24h' })
+  // Моменты — в поясе проекта (тикет crm-pipedrive-look/48).
+  const format = createFormat({
+    language: 'uk',
+    dateFormat: 'dmy',
+    timeFormat: '24h',
+    timeZone: PROJECT_ALPI.timezone,
+  })
   const CREATED = '2026-11-02T09:00:00.000Z'
   const UPDATED = '2026-12-05T15:30:00.000Z'
 

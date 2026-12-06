@@ -1963,8 +1963,8 @@ describe('карточка сделки: подсказки задач (тике
 })
 
 describe('карточка сделки: формат дат и денег по личным настройкам (тикет crm-pipedrive-look/05)', () => {
-  // 15:13 по часам браузера: момент записи ленты показывается в поясе браузера.
-  const occurredAt = new Date(2026, 11, 4, 15, 13).toISOString()
+  // 15:13 по Киеву (UTC+2): момент записи ленты — в поясе проекта (тикет crm-pipedrive-look/48).
+  const occurredAt = '2026-12-04T13:13:00.000Z'
   const card = () =>
     fakeDealCardApi({ deals: [sampleDeal({ amount: 10455, expectedCloseDate: '2026-12-04' })] })
   const timeline = () =>

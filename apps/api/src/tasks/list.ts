@@ -88,12 +88,13 @@ export interface TaskListQuery {
  */
 export interface TaskListItem extends TaskView {
   /**
-   * Основной телефон первого человека задачи (`contactIds[0]`; нет основного — первый по
-   * алфавиту). null — телефона нет, у роли нет права «контакты: смотреть» или человек вне охвата
-   * контактов роли.
+   * Основной телефон человека задачи (нет основного — первый по алфавиту). Человек один на оба
+   * поля: первый по порядку `contactIds`, которого роль видит и у которого есть телефон или email
+   * (тикет crm-pipedrive-look/48). null — у него нет телефона, у роли нет права «контакты:
+   * смотреть» или ни один человек задачи не в охвате контактов роли.
    */
   contactPhone: string | null
-  /** Основной email первого человека задачи — по тем же правилам, что `contactPhone`. */
+  /** Основной email того же человека, что у `contactPhone`; null — у него email нет. */
   contactEmail: string | null
   /** Просрочена: открыта и её конец прошёл по времени проекта — как условие `overdue=true`. */
   overdue: boolean
@@ -233,13 +234,14 @@ export async function listTasks(
     .execute()) as (TaskRow & { sort_key: string; overdue: boolean })[]
   const page = found.slice(0, query.limit)
   const last = page.at(-1)
-  const contacts = await contactDetails(ctx, [
-    ...new Set(page.flatMap((row) => row.contact_ids.slice(0, 1))),
-  ])
+  const contacts = await contactDetails(ctx, [...new Set(page.flatMap((row) => row.contact_ids))])
   return ok({
     data: page.map((row) => {
-      const contact =
-        row.contact_ids[0] === undefined ? undefined : contacts.get(row.contact_ids[0])
+      // Телефон и email — одного человека (тикет crm-pipedrive-look/48): первого по порядку
+      // contactIds, которого роль видит и у которого есть телефон или email.
+      const contact = row.contact_ids
+        .map((id) => contacts.get(id))
+        .find((found) => found !== undefined && (found.phone !== null || found.email !== null))
       return {
         ...taskView(row),
         contactPhone: contact?.phone ?? null,

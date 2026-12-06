@@ -45,6 +45,8 @@ interface PreferencesContextValue {
    * перезагрузки). Не отклоняется.
    */
   save(change: UserPreferencesUpdate): Promise<boolean>
+  /** Часовой пояс текущего проекта; нет — пояс браузера. */
+  timeZone: string | undefined
 }
 
 /** Выбор пользователя в этом окне: поля, которые он менял сам. `language: null` — снять выбор. */
@@ -109,10 +111,21 @@ export interface FormatProviderProps {
   userId: string
   /** Текущий проект: его язык — язык того, кто свой не выбирал. */
   projectId: string | undefined
+  /**
+   * Часовой пояс текущего проекта (IANA, тикет crm-pipedrive-look/48): моменты времени экранов —
+   * в нём. Нет (адрес без проекта, тесты экранов) — пояс браузера.
+   */
+  timeZone?: string | undefined
   children: ReactNode
 }
 
-export function FormatProvider({ api, userId, projectId, children }: FormatProviderProps) {
+export function FormatProvider({
+  api,
+  userId,
+  projectId,
+  timeZone,
+  children,
+}: FormatProviderProps) {
   const { i18n } = useTranslation()
   const queryClient = useQueryClient()
   const queryKey = useMemo(() => ['preferences', userId, projectId ?? null], [userId, projectId])
@@ -159,23 +172,26 @@ export function FormatProvider({ api, userId, projectId, children }: FormatProvi
     [api, userId, projectId, queryClient, queryKey],
   )
 
-  const value = useMemo(() => ({ preferences, save }), [preferences, save])
+  const value = useMemo(() => ({ preferences, save, timeZone }), [preferences, save, timeZone])
   return <PreferencesContext.Provider value={value}>{children}</PreferencesContext.Provider>
 }
 
 /**
  * Формат дат, времени, чисел и денег по личным настройкам и языку интерфейса. Вне FormatProvider
- * и до ответа сервера — dmy и 24h.
+ * и до ответа сервера — dmy и 24h. Моменты времени — в часовом поясе проекта (тикет
+ * crm-pipedrive-look/48); вне FormatProvider и без проекта — в поясе браузера.
  */
 export function useFormat(): Format {
   const { i18n } = useTranslation()
-  const preferences = useContext(PreferencesContext)?.preferences
+  const context = useContext(PreferencesContext)
+  const preferences = context?.preferences
+  const timeZone = context?.timeZone
   const language = isLanguage(i18n.language) ? i18n.language : DEFAULT_LANGUAGE
   const dateFormat = preferences?.dateFormat ?? DEFAULT_DATE_FORMAT
   const timeFormat = preferences?.timeFormat ?? DEFAULT_TIME_FORMAT
   return useMemo(
-    () => createFormat({ language, dateFormat, timeFormat }),
-    [language, dateFormat, timeFormat],
+    () => createFormat({ language, dateFormat, timeFormat, timeZone }),
+    [language, dateFormat, timeFormat, timeZone],
   )
 }
 

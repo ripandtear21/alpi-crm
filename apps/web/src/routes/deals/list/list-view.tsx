@@ -411,11 +411,16 @@ export function ListView<E extends FilterEntity>({
    * сохранения фильтра.
    */
   async function previewFilter(conditions: FilterGroup): Promise<FilterPreview> {
-    const filter = previewTree(menu, conditions)
+    // «Закрытые» — как у выдачи списка (тикет crm-pipedrive-look/48): предпросмотр считает то же,
+    // что список покажет после «Застосувати».
+    const scoped: ListScope = {
+      filter: previewTree(menu, conditions),
+      ...(closed ? { closed } : {}),
+    }
     const keys = shownColumns.slice(0, 3)
     const [page, total] = await Promise.all([
-      api.page(projectId, entity, { filter, sort: defaultSort, limit: PREVIEW_ROWS }),
-      api.count(projectId, entity, { filter }),
+      api.page(projectId, entity, { ...scoped, sort: defaultSort, limit: PREVIEW_ROWS }),
+      api.count(projectId, entity, scoped),
     ])
     return {
       headers: keys.map(columnLabel),

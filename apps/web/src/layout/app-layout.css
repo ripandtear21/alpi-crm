@@ -274,7 +274,9 @@
   overflow-wrap: anywhere;
 }
 
-.app-layout__main h2 {
+/* Подзаголовок экрана — h2 без своего класса (тикет crm-pipedrive-look/48). h2 с классом
+   (заголовок окна, колонки канбана, блоков карточки, ленты) оформляет свой компонент. */
+.app-layout__main h2:not([class]) {
   font: 500 var(--fs-h3) / var(--lh-h3) var(--ff-display);
   letter-spacing: var(--tr-h3);
 }

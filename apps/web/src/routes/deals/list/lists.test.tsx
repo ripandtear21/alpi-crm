@@ -1054,6 +1054,25 @@ describe('закрытые сделки в списке (тикет crm-pipedriv
     })
   }, 15_000)
 
+  // Тикет crm-pipedrive-look/48: предпросмотр считает то же, что покажет список.
+  it('«Попередній перегляд» редактора считает по «закрытым» так же, как список', async () => {
+    const api = fakeListsApi({ deals: rows() })
+    await renderAt('/deals/list?closed=1', api)
+    await waitFor(async () => expect(await titles()).toHaveLength(3))
+
+    const panel = await openEditor()
+    fireEvent.click(
+      within(panel).getAllByRole('button', { name: 'Додати умову' })[0] as HTMLElement,
+    )
+    fireEvent.change(within(panel).getByLabelText('Поле'), { target: { value: 'currency' } })
+    fireEvent.change(within(panel).getByLabelText('Значення'), { target: { value: 'EUR' } })
+    fireEvent.click(within(panel).getByRole('button', { name: 'Попередній перегляд' }))
+    const region = await within(panel).findByRole('region', { name: 'Попередній перегляд' })
+    expect(within(region).getByText('3 угоди')).toBeTruthy()
+    const preview = api.calls.filter((c) => c.method === 'page').at(-1)?.value
+    expect(preview).toMatchObject({ limit: 10, closed: true })
+  }, 15_000)
+
   it('клиент API: без закрытых — без `status` (сервер отдаёт открытые), с закрытыми — `status=any`', async () => {
     const fetchImpl = vi.fn(
       async (_input: RequestInfo | URL, _init?: RequestInit) =>
@@ -1287,10 +1306,11 @@ describe('корзина', () => {
   // Даты корзины — модулем формата по личным настройкам (тикет crm-pipedrive-look/40). Моменты
   // заданы по часам браузера: экран показывает их в поясе браузера.
   describe('формат дат по личным настройкам', () => {
+    // Моменты — в поясе проекта (тикет crm-pipedrive-look/48): Europe/Kyiv, зимой UTC+2.
     const local: TrashItem = {
       ...trashed,
-      deletedAt: new Date(2026, 10, 20, 15, 13).toISOString(),
-      purgeAt: new Date(2026, 11, 20, 15, 13).toISOString(),
+      deletedAt: '2026-11-20T13:13:00.000Z',
+      purgeAt: '2026-12-20T13:13:00.000Z',
     }
     /** «Видалено» и «Видалиться» строки записи. */
     function dates(): string[] {

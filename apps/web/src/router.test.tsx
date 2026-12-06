@@ -3,7 +3,12 @@ import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, it } from 'vitest'
-import { fakeProjectsApi, PROJECT_ALPI } from './components/project-switcher/fake-projects-api.ts'
+import {
+  fakeProjectsApi,
+  PROJECT_ALPI,
+  PROJECT_FRANCH,
+} from './components/project-switcher/fake-projects-api.ts'
+import type { ProjectsApi } from './components/project-switcher/projects-api.ts'
 import { fakeTasksApi } from './components/task-form/fake-tasks-api.ts'
 import { TasksApiProvider } from './components/task-form/tasks-api-context.tsx'
 import { fakePreferencesApi } from './format/fake-preferences-api.ts'
@@ -12,6 +17,7 @@ import { createI18n } from './i18n/index.ts'
 import { createAppRouter, parseSearch, stringifySearch } from './router.tsx'
 import { fakeAuthApi } from './routes/auth/fake-auth-api.ts'
 import { fakeDeal, fakeDealsApi, PIPELINE_ID } from './routes/deals/fake-deals-api.ts'
+import { type FakeListsApi, fakeDealRow, fakeListsApi } from './routes/deals/list/fake-lists-api.ts'
 
 // Адрес без JSON-кавычек (тикет crm-filters/38; spec.md: `?closed=1`): роутер пишет строки как
 // есть — `q=[…]`, `closed=1`, а не `q="[…]"`, `closed="1"`; старые ссылки с кавычками
@@ -21,13 +27,19 @@ type AppRouter = ReturnType<typeof createAppRouter>
 
 const LOST = [{ field: 'status', op: 'eq', value: 'lost' }]
 
-async function renderAt(path: string, preferences?: PreferencesApi): Promise<AppRouter> {
+async function renderAt(
+  path: string,
+  preferences?: PreferencesApi,
+  /** Список сделок и проекты пользователя; нет — список ходит в API, проекты — подставные. */
+  extra: { lists?: FakeListsApi; projects?: ProjectsApi } = {},
+): Promise<AppRouter> {
   const queryClient = new QueryClient()
   const router = createAppRouter({
     ...(preferences ? { preferences } : {}),
+    ...(extra.lists ? { lists: extra.lists } : {}),
     history: createMemoryHistory({ initialEntries: [path] }),
     auth: fakeAuthApi(),
-    projects: fakeProjectsApi(),
+    projects: extra.projects ?? fakeProjectsApi(),
     deals: fakeDealsApi([
       fakeDeal({ title: 'Відкрита' }),
       fakeDeal({ title: 'Програна', status: 'lost', nextTask: null }),
@@ -129,5 +141,88 @@ describe('личные настройки в каркасе', () => {
     await renderAt('/p/alpi/deals', preferences)
     expect(preferences.reads).toContain(PROJECT_ALPI.id)
     expect(await screen.findByRole('link', { name: 'Сделки' })).toBeTruthy()
+  })
+})
+
+// Параметр `closed` списка сделок (тикет crm-pipedrive-look/48, долг тикета 37): маршрут списка
+// разбирает его, как маршрут канбана, а ссылка канбана «Список» переносит его в список.
+describe('«Показати закриті угоди» в адресе списка сделок', () => {
+  const listRows = () =>
+    fakeListsApi({
+      deals: [
+        fakeDealRow({ id: 'deal-open', title: 'Відкрита' }),
+        fakeDealRow({ id: 'deal-won', title: 'Виграна', status: 'won' }),
+      ],
+    })
+  const lastPage = (api: FakeListsApi) =>
+    api.calls.filter((call) => call.method === 'page' && call.entity === 'deals').at(-1)?.value
+
+  it('`closed=1` в адресе списка разбирается маршрутом: открыты и закрытые сделки', async () => {
+    const lists = listRows()
+    const router = await renderAt('/p/alpi/deals/list?closed=1', undefined, { lists })
+    expect(await screen.findByRole('button', { name: 'Сховати закриті угоди' })).toBeTruthy()
+    expect(router.state.matches.at(-1)?.search).toEqual({ closed: '1' })
+    await waitFor(() => expect(lastPage(lists)).toMatchObject({ closed: true }))
+    expect(new URLSearchParams(router.history.location.search).get('closed')).toBe('1')
+  })
+
+  it('`closed` с другим значением — не выбор: список открывается с выбором из памяти браузера', async () => {
+    // «Показати закриті угоди» запоминается в памяти браузера.
+    await renderAt('/p/alpi/deals/list', undefined, { lists: listRows() })
+    fireEvent.click(await screen.findByRole('button', { name: 'Показати закриті угоди' }))
+    expect(await screen.findByRole('button', { name: 'Сховати закриті угоди' })).toBeTruthy()
+    cleanup()
+
+    const lists = listRows()
+    const router = await renderAt('/p/alpi/deals/list?closed=0', undefined, { lists })
+    expect(router.state.matches.at(-1)?.search).not.toHaveProperty('closed', '0')
+    expect(await screen.findByRole('button', { name: 'Сховати закриті угоди' })).toBeTruthy()
+    await waitFor(() => expect(lastPage(lists)).toMatchObject({ closed: true }))
+    await waitFor(() =>
+      expect(new URLSearchParams(router.history.location.search).get('closed')).toBe('1'),
+    )
+  })
+
+  it('ссылка канбана «Список» переносит `closed=1`; список по ней — с закрытыми', async () => {
+    await renderAt(`/p/alpi/deals?pipeline=${PIPELINE_ID}&closed=1`)
+    const views = await screen.findByRole('navigation', { name: 'Вид угод' })
+    const href = within(views).getByRole('link', { name: 'Список' }).getAttribute('href') ?? ''
+    const target = new URL(href, 'http://test')
+    expect(target.pathname).toBe('/p/alpi/deals/list')
+    expect(target.searchParams.get('closed')).toBe('1')
+    expect(target.searchParams.get('pipeline')).toBe(PIPELINE_ID)
+    cleanup()
+    window.localStorage.clear()
+
+    const lists = listRows()
+    await renderAt(`${target.pathname}${target.search}`, undefined, { lists })
+    expect(await screen.findByRole('button', { name: 'Сховати закриті угоди' })).toBeTruthy()
+    await waitFor(() => expect(lastPage(lists)).toMatchObject({ closed: true }))
+  })
+
+  it('канбан без «закрытых» — ссылка «Список» без `closed`', async () => {
+    await renderAt(`/p/alpi/deals?pipeline=${PIPELINE_ID}`)
+    const views = await screen.findByRole('navigation', { name: 'Вид угод' })
+    const href = within(views).getByRole('link', { name: 'Список' }).getAttribute('href') ?? ''
+    expect(new URL(href, 'http://test').searchParams.has('closed')).toBe(false)
+  })
+})
+
+// Часовой пояс проекта (тикет crm-pipedrive-look/48, долг тикета 04): каркас берёт его из
+// проекта в адресе, моменты времени экранов показываются в нём, а не в поясе браузера.
+describe('даты в часовом поясе проекта', () => {
+  it('«Створено» списка сделок — день в поясе проекта', async () => {
+    // 2026-12-03 12:00 UTC — на Киритимати (UTC+14) уже 4 декабря, 02:00; в UTC и Киеве — 3-е.
+    const lists = fakeListsApi({
+      deals: [fakeDealRow({ title: 'Нова', createdAt: '2026-12-03T12:00:00.000Z' })],
+    })
+    const projects = fakeProjectsApi([
+      { ...PROJECT_ALPI, timezone: 'Pacific/Kiritimati' },
+      PROJECT_FRANCH,
+    ])
+    await renderAt('/p/alpi/deals/list', undefined, { lists, projects })
+    const row = (await screen.findByRole('link', { name: 'Нова' })).closest('tr') as HTMLElement
+    expect(within(row).getByText('04.12.2026')).toBeTruthy()
+    expect(within(row).queryByText('03.12.2026')).toBeNull()
   })
 })

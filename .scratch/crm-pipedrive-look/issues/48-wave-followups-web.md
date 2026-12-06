@@ -1,7 +1,8 @@
 # Долги волны 04/29/36/37 в вебе: параметр closed списка, каркас, часовой пояс, люди задачи
 
 Type: task
-Status: open
+Status: claimed 2026-12-06T20:15Z
+Branch: crm-pipedrive-look/48
 Blocked by: 11
 Risk: —
 Source: разбиение тикета 47 (`47-wave-followups-lost-reason-and-list.md`, п. 4–7; подтверждено владельцем 2026-12-06); исходно — отчёт волны crm-pipedrive-look (тикеты 04, 29, 36, 37), 2026-12-05 — находки проверяющих и max-review PR #215 вне объёма тикетов. Блокирован тикетом 11: п. 4 правит ссылку listHref в `apps/web/src/routes/deals/kanban-page.tsx`, который правит тикет 11.
@@ -21,10 +22,17 @@ Source: разбиение тикета 47 (`47-wave-followups-lost-reason-and-l
 - `apps/web/src/format/format-provider.tsx`, `apps/web/src/format/format-provider.test.tsx` и ответ проекта на сервере — часовой пояс, п. 3
 - `apps/web/src/routes/tasks/tasks-page.tsx`, `apps/web/src/routes/tasks/tasks-page.test.tsx` — п. 4
 - тесты рядом
+- Расширение (решение оркестратора 2026-12-06 после раннего ревью):
+  - п. 1: `apps/web/src/routes/deals/list/list-view.tsx` (предпросмотр редактора — `previewFilter`), `apps/web/src/routes/deals/list/list-selection.ts` (тип `closed` — `'1' | undefined`), `apps/web/src/routes/deals/list/lists.test.tsx`;
+  - п. 2: `apps/web/src/layout/app-layout-css.test.ts` (новый), `apps/web/src/routes/deals/kanban-css.test.ts` (ждал прежний селектор `.app-layout__main h2`; доработка после красного CI);
+  - п. 3: `packages/shared/src/index.ts` (`ProjectSummary.timezone`), `apps/api/src/projects/projects.ts`, `apps/api/src/projects/projects.test.ts`, `apps/web/src/components/project-switcher/fake-projects-api.ts`; тесты, ждавшие моменты в поясе браузера: `apps/web/src/routes/deals/kanban-page.test.tsx`, `apps/web/src/routes/deals/$dealId/deal-card-page.test.tsx`, `apps/web/src/routes/settings/audit-page.test.tsx`, `apps/web/src/routes/settings/history/history-page.test.tsx`;
+  - п. 4 (телефон и email считает API): `apps/api/src/tasks/list.ts`, `apps/api/src/tasks/openapi.ts`, `apps/api/src/tasks/list-contact.test.ts`, `apps/web/src/routes/tasks/fake-tasks-screen-api.ts`, `apps/web/src/routes/tasks/tasks-screen-api.ts`. Правило: телефон и email — одного человека, первого по порядку `contactIds`, которого роль видит и у которого есть телефон или email (владелец подтвердит).
+- Code story: `.scratch/crm-pipedrive-look/stories/48-wave-followups-web.md`
 
 ## Done when
 
 - [ ] Тест роутера: `closed` в адресе списка разбирается и переносится из канбана.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/router.test.tsx` exit 0 · mac - · 4d44996e988aace8e20edb3d510e8e5df0775896
 - [ ] `pnpm verify` зелёный.
 
 ## Результат
