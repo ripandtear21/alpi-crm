@@ -1,7 +1,9 @@
 import type { LostReasonGroupSummary, PipelineSummary } from '@alpi/shared'
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useDealLabels } from '../../../components/deal-labels/deal-labels-api.tsx'
 import '../../../components/merge/merge.css'
+import { useCurrentProject } from '../../../components/project-switcher/current-project.tsx'
 import type { TimelineItem } from '../../../components/timeline/timeline-api.ts'
 import { useFormat } from '../../../format/format-provider.tsx'
 
@@ -11,6 +13,11 @@ import { useFormat } from '../../../format/format-provider.tsx'
 //
 // Изменения сделки, слитой в эту (тикет crm-intake/02), лента оставшейся показывает с пометкой
 // «зі злитої угоди»: API отдаёт их с `change.mergedDealId`.
+//
+// Метки (тикет crm-pipedrive-look/43): API пишет изменение поля `labels` списками id в порядке
+// справочника (apps/api/src/deals/labels.ts), лента показывает названия из справочника проекта;
+// id, которого в справочнике уже нет, — «видалена мітка». Справочник запрашивает только строка
+// меток (LabelNames), строки других полей его не ждут.
 
 type Change = NonNullable<TimelineItem['change']>
 
@@ -33,6 +40,7 @@ const KNOWN_FIELDS = [
   'participants',
   'mergedDealId',
   'mergedIntoId',
+  'labels',
 ] as const
 type KnownField = (typeof KNOWN_FIELDS)[number]
 
@@ -95,6 +103,14 @@ export function useDescribeChange({
   }
 
   return (change) => {
+    if (change.field === 'labels') {
+      return (
+        <>
+          {t('fields.labels')}: <LabelNames value={change.before} /> →{' '}
+          <LabelNames value={change.after} />
+        </>
+      )
+    }
     if (!isKnown(change.field)) {
       return (
         <>
@@ -110,6 +126,19 @@ export function useDescribeChange({
       </>
     )
   }
+}
+
+/** Значение поля `labels` в строке истории: названия меток через запятую, пусто — «—». */
+function LabelNames({ value }: { value: unknown }) {
+  const { t } = useTranslation('deal-card')
+  const projectId = useCurrentProject().current?.id ?? ''
+  const labels = useDealLabels(projectId)
+  if (!Array.isArray(value)) return <b>{String(value ?? '—')}</b>
+  if (value.length === 0) return <b>—</b>
+  // Пока справочник не пришёл, ни названий, ни «видалена мітка»: id людям не показываются.
+  if (!labels.data) return <b>…</b>
+  const names = new Map(labels.data.map((label) => [label.id, label.name]))
+  return <b>{value.map((id) => names.get(String(id)) ?? t('changes.deletedLabel')).join(', ')}</b>
 }
 
 /** id сделки, слитой в эту, из изменения которой строка; null — своё изменение. */

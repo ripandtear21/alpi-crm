@@ -135,6 +135,8 @@ describe('pnpm seed', () => {
     'history_operation_created',
     'history_operation_record',
     'history_undo_item',
+    'deal_label',
+    'deal_label_link',
   ] as const
 
   /** Вывод первого запуска seed: команды и консоли процесса (журнал сервера). */
@@ -607,6 +609,119 @@ describe('pnpm seed', () => {
     expect(phones.filter((p) => !/^\+(38070\d{7}|4870\d{7})$/.test(p.phone))).toEqual([])
     expect(phones.filter((p) => normalizePhone(p.phone) !== p.phone)).toEqual([])
   })
+
+  /** Метки проекта (справочник) с пометкой seed, в порядке справочника. */
+  async function projectLabels(project: string) {
+    return h.owner
+      .selectFrom('deal_label as d')
+      .leftJoin('external_link as l', (join) =>
+        join
+          .onRef('l.project_id', '=', 'd.project_id')
+          .on('l.source', '=', SEED_SOURCE)
+          .on('l.entity_type', '=', 'deal_label')
+          .on(sql<SqlBool>`l.entity_id = d.id::text`),
+      )
+      .select(['d.id', 'd.name', 'd.color', 'd.position', 'd.created_by', 'l.external_id as key'])
+      .where('d.project_id', '=', project)
+      .orderBy('d.position')
+      .execute()
+  }
+
+  /** Метки на сделках проекта: сделка, метка, автор. */
+  async function projectLabelLinks(project: string) {
+    return h.owner
+      .selectFrom('deal_label_link')
+      .select(['deal_id', 'label_id', 'created_by', 'created_by_api_key_id'])
+      .where('project_id', '=', project)
+      .execute()
+  }
+
+  it(
+    'метки сделок (тикет crm-pipedrive-look/43): в каждом проекте 4–5 меток seed, каждая — на сделках плана своего проекта, у части сделок',
+    async () => {
+      const admin = await h.owner
+        .selectFrom('user')
+        .select('id')
+        .where('email', '=', 'seed.admin@example.com')
+        .executeTakeFirstOrThrow()
+      for (const code of ['alpi', 'franch']) {
+        const project = await projectId(code)
+        if (!project) throw new Error(`нет проекта ${code}`)
+        const labels = await projectLabels(project)
+        expect(labels.length, code).toBeGreaterThanOrEqual(4)
+        expect(labels.length, code).toBeLessThanOrEqual(5)
+        // Все метки проекта — seed: помечены ключом плана, завёл администратор seed.
+        expect(labels.filter((l) => l.key === null || !l.key.startsWith('label-'))).toEqual([])
+        expect(labels.every((l) => l.created_by === admin.id)).toBe(true)
+        expect(new Set(labels.map((l) => l.name.toLowerCase())).size).toBe(labels.length)
+        expect(labels.map((l) => l.position)).toEqual(labels.map((_, n) => n + 1))
+
+        const links = await projectLabelLinks(project)
+        const planned = await plannedIds('deal', project)
+        const labelled = new Set(links.map((l) => l.deal_id))
+        // Метки — у части сделок плана, не у всех и не у одной; только у сделок seed (в том числе
+        // готовых дублей приёма: их ключи не `deal-…`).
+        expect(labelled.size, code).toBeGreaterThan(planned.size / 10)
+        expect(labelled.size, code).toBeLessThan(planned.size)
+        const seeded = new Set(
+          (
+            await h.owner
+              .selectFrom('external_link')
+              .select('entity_id')
+              .where('project_id', '=', project)
+              .where('source', '=', SEED_SOURCE)
+              .where('entity_type', '=', 'deal')
+              .execute()
+          ).map((r) => r.entity_id),
+        )
+        expect([...labelled].filter((id) => !seeded.has(id))).toEqual([])
+        // Каждая метка проекта стоит хотя бы на одной сделке.
+        const used = new Set(links.map((l) => l.label_id))
+        expect(labels.filter((l) => !used.has(l.id)).map((l) => l.name)).toEqual([])
+        expect(
+          links.every((l) => l.created_by === admin.id && l.created_by_api_key_id === null),
+        ).toBe(true)
+      }
+    },
+    SLOW,
+  )
+
+  it(
+    'метки, удалённые руками со справочника, повторный seed создаёт заново и ставит на сделки плана; снятую руками со сделки метку не возвращает',
+    async () => {
+      const franch = await projectId('franch')
+      const alpi = await projectId('alpi')
+      if (!franch || !alpi) throw new Error('нет проекта')
+      // В ALPI человек снял метку со сделки seed: сделка и метка остались, метки на ней нет.
+      const [removed] = await projectLabelLinks(alpi)
+      if (!removed) throw new Error('в ALPI нет меток на сделках')
+      await h.owner
+        .deleteFrom('deal_label_link')
+        .where('deal_id', '=', removed.deal_id)
+        .where('label_id', '=', removed.label_id)
+        .execute()
+      const alpiLinks = (await projectLabelLinks(alpi)).length
+
+      const before = (await projectLabels(franch)).map((l) => ({ name: l.name, color: l.color }))
+      const linksBefore = (await projectLabelLinks(franch)).length
+      expect(before.length).toBeGreaterThan(0)
+      await h.owner.deleteFrom('deal_label').where('project_id', '=', franch).execute()
+      expect(await projectLabelLinks(franch)).toEqual([])
+
+      expect(await runSeed(deps, SCALE)).toBe(0)
+      expect((await projectLabels(franch)).map((l) => ({ name: l.name, color: l.color }))).toEqual(
+        before,
+      )
+      expect(await projectLabelLinks(franch)).toHaveLength(linksBefore)
+      expect(await projectLabelLinks(alpi)).toHaveLength(alpiLinks)
+      expect(
+        (await projectLabelLinks(alpi)).filter(
+          (l) => l.deal_id === removed.deal_id && l.label_id === removed.label_id,
+        ),
+      ).toEqual([])
+    },
+    SLOW,
+  )
 
   it(
     'источники, регистрации, журнал входящих, дубли каждого правила и слияния всех видов — в каждом проекте',
@@ -1708,6 +1823,91 @@ describe('pnpm seed', () => {
       // После --reset seed создаёт всё заново.
       expect(await runSeed(deps, SCALE)).toBe(0)
       expect((await plannedIds('deal', (await projectId('alpi')) ?? '')).size).toBe(500)
+    },
+    SLOW,
+  )
+
+  it(
+    '--reset удаляет только метки seed: ручная метка и метка seed на ручной сделке остаются, ручная метка держит проект',
+    async () => {
+      await freshSeed()
+      const alpi = await projectId('alpi')
+      const franch = await projectId('franch')
+      if (!alpi || !franch) throw new Error('нет проекта')
+      const admin = await h.owner
+        .selectFrom('user')
+        .select('id')
+        .where('email', '=', 'seed.admin@example.com')
+        .executeTakeFirstOrThrow()
+      const [kept, ...seedLabels] = await projectLabels(alpi)
+      if (!kept || seedLabels.length === 0) throw new Error('в ALPI нет меток seed')
+      const handLabel = await h.owner
+        .insertInto('deal_label')
+        .values({ project_id: alpi, name: 'Ручна мітка', color: 'gray', position: 99 })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      // Ручная сделка (выигранная: правило «одна открытая сделка» не мешает) с меткой seed и
+      // ручной меткой.
+      const stage = await h.owner
+        .selectFrom('stage')
+        .select(['id', 'pipeline_id'])
+        .where('project_id', '=', alpi)
+        .executeTakeFirstOrThrow()
+      const handContact = await h.owner
+        .insertInto('contact')
+        .values({ project_id: alpi, first_name: 'Ручний' })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      const handDeal = await h.owner
+        .insertInto('deal')
+        .values({
+          project_id: alpi,
+          title: 'Ручна угода з міткою',
+          pipeline_id: stage.pipeline_id,
+          stage_id: stage.id,
+          status: 'won',
+          won_at: new Date(),
+          primary_contact_id: handContact.id,
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      await h.owner
+        .insertInto('deal_label_link')
+        .values(
+          [kept.id, handLabel.id].map((labelId) => ({
+            project_id: alpi,
+            deal_id: handDeal.id,
+            label_id: labelId,
+            created_by: admin.id,
+          })),
+        )
+        .execute()
+      // В «Франч» руками заведена только метка: проект остаётся, метки seed уходят.
+      const franchHand = await h.owner
+        .insertInto('deal_label')
+        .values({ project_id: franch, name: 'Ручна', color: 'blue', position: 99 })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+
+      expect(await runSeed(deps, ['--reset'])).toBe(0)
+
+      expect(await projectId('alpi')).toBe(alpi)
+      expect((await projectLabels(alpi)).map((l) => l.id).sort()).toEqual(
+        [kept.id, handLabel.id].sort(),
+      )
+      // Сделки seed, которые сброс оставил (в них слиты другие), могут нести метку `kept`; меток
+      // удалённых seed на сделках нет.
+      const links = await projectLabelLinks(alpi)
+      expect(links.filter((l) => l.label_id !== kept.id && l.label_id !== handLabel.id)).toEqual([])
+      expect(
+        links
+          .filter((l) => l.deal_id === handDeal.id)
+          .map((l) => l.label_id)
+          .sort(),
+      ).toEqual([kept.id, handLabel.id].sort())
+      expect(await projectId('franch')).toBe(franch)
+      expect((await projectLabels(franch)).map((l) => l.id)).toEqual([franchHand.id])
+      expect(await projectLabelLinks(franch)).toEqual([])
     },
     SLOW,
   )
