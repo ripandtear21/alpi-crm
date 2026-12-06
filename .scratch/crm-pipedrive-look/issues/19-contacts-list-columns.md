@@ -1,7 +1,8 @@
 # Колонки списка контактов: открытые и закрытые сделки, дата следующей задачи, «Власник»
 
 Type: task
-Status: claimed 2026-12-06T11:44Z
+Status: done 2026-12-06T13:52Z
+PR: #246
 Branch: crm-pipedrive-look/19
 Blocked by: 46
 Source: решение владельца 2026-12-04 (пункт 2 — «колонки списков»); .scratch/crm-pipedrive-look/spec.md («Списки»; решение владельца 2026-12-04, ответ D — «Власник» у контактов, как в Pipedrive); docs/research/pipedrive-parity.md (строка 11.3); экран Pipedrive — docs/research/pipedrive-screens.md (§4.2 «Список контактов»); после `crm-filters/24` (правит `LIST_COLUMNS`); после 46 (владелец контакта `ownerId` в API и условие фильтра)
@@ -26,14 +27,20 @@ Source: решение владельца 2026-12-04 (пункт 2 — «кол�
 
 - [ ] Тест API: числа сделок и дата задачи верны; сделки и задачи вне охвата менеджера с охватом «свои» не считаются; запрос на 50 строк — фиксированное число запросов к базе.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/contacts/list-columns.test.ts` exit 0 · mac - · b98e304a0cbccd10fbf88f46a7d841e66ff6b413
+  - evidence: review pass · PR #246 · - - · bbbc8af95c64c05f55097d5fe6020a05af208d55
 - [ ] Тест списка: колонки по умолчанию в порядке Pipedrive, с «Власник»; контакт без владельца — пустая ячейка.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/contacts/contacts-list-page.test.tsx` exit 0 · mac - · b98e304a0cbccd10fbf88f46a7d841e66ff6b413
+  - evidence: review pass · PR #246 · - - · bbbc8af95c64c05f55097d5fe6020a05af208d55
 - [ ] Проверка axe без нарушений (как в существующих тестах экранов).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/contacts/contacts-list-page.test.tsx` exit 0 · mac - · b98e304a0cbccd10fbf88f46a7d841e66ff6b413
+  - evidence: review pass · PR #246 · - - · bbbc8af95c64c05f55097d5fe6020a05af208d55
 - [ ] Скриншоты светлой и тёмной темы приложены к отчёту (1440 px).
+  - evidence: review pass · PR #246 · - - · bbbc8af95c64c05f55097d5fe6020a05af208d55
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · b98e304a0cbccd10fbf88f46a7d841e66ff6b413
+  - evidence: review pass · PR #246 · - - · bbbc8af95c64c05f55097d5fe6020a05af208d55
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47654472994 · ci - · bbbc8af95c64c05f55097d5fe6020a05af208d55
 
 ## Результат
 
