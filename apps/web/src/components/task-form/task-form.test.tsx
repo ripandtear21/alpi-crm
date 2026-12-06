@@ -7,6 +7,7 @@ import { fakePreferencesApi } from '../../format/fake-preferences-api.ts'
 import { FormatProvider } from '../../format/format-provider.tsx'
 import type { PreferencesApi } from '../../format/preferences-api.ts'
 import { createI18n } from '../../i18n/index.ts'
+import { axeViolations } from '../filter-menu/axe.ts'
 import {
   type FakeTasksApi,
   fakeTask,
@@ -399,6 +400,7 @@ describe('Окно задачи', () => {
     expect(saveButton?.getAttribute('form')).toBe(
       screen.getByRole('form', { name: 'Змінити задачу' }).id,
     )
+    expect(await axeViolations(dialog)).toEqual([])
     await userEvent.click(within(dialog).getByRole('button', { name: 'Скасувати' }))
     expect(closed).toHaveLength(1)
   })

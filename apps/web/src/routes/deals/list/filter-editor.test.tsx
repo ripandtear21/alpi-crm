@@ -18,6 +18,7 @@ import {
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
 import { describe, expect, it, vi } from 'vitest'
+import { axeViolations } from '../../../components/filter-menu/axe.ts'
 import { fakeFilter } from '../../../components/filter-menu/fake-filter-menu-api.ts'
 import { createI18n } from '../../../i18n/index.ts'
 import {
@@ -968,6 +969,7 @@ describe('редактор условий: столбцы фильтра и «П
     expect(within(region).getAllByRole('row')).toHaveLength(11)
     expect(within(region).getByRole('columnheader', { name: 'Сума' })).toBeTruthy()
     expect(within(region).getByText('Угода 10')).toBeTruthy()
+    expect(await axeViolations(panel())).toEqual([])
     expect(preview).toHaveBeenCalledWith({ and: [{ field: 'status', op: 'eq', value: 'won' }] })
     expect(onSave).not.toHaveBeenCalled()
     expect(onApply).not.toHaveBeenCalled()
