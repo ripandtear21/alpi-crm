@@ -42,6 +42,8 @@ describe('метки на сделке', () => {
   let full: KeyClient
   let viewOnly: KeyClient
   let own: KeyClient
+  /** Ключ проекта A: смотрит все сделки, меняет только свои (у ключа «своих» нет). */
+  let readAllWriteOwn: KeyClient
   let keyB: KeyClient
   let counter = 0
 
@@ -184,6 +186,12 @@ describe('метки на сделке', () => {
       projectA,
       permissions((p) => {
         p.scopes.deals = { read: 'own', write: 'own' }
+      }),
+    )
+    readAllWriteOwn = await key(
+      projectA,
+      permissions((p) => {
+        p.scopes.deals = { read: 'all', write: 'own' }
       }),
     )
     keyB = await key(projectB, permissions())
@@ -423,6 +431,25 @@ describe('метки на сделке', () => {
         expect(await problemOf(res)).toEqual({ code: 'PERMISSION_DENIED' })
       }
       expect(await links(deal)).toEqual([])
+    })
+
+    it('ключ с охватом чтения «все», изменения «свои» на сделке менеджера — 403 PERMISSION_DENIED', async () => {
+      const label = await createLabel(projectA, 'Поза охватом зміни')
+      const deal = await seedDeal({ owner: manager.id })
+      await h.owner
+        .insertInto('deal_label_link')
+        .values({ project_id: projectA, deal_id: deal, label_id: label, created_by: admin.id })
+        .execute()
+      const other = await createLabel(projectA, 'Поза охватом зміни, друга')
+      for (const res of [
+        await put(readAllWriteOwn, deal, other),
+        await remove(readAllWriteOwn, deal, label),
+      ]) {
+        expect(res.status).toBe(403)
+        expect(await problemOf(res)).toEqual({ code: 'PERMISSION_DENIED' })
+      }
+      expect(await links(deal)).toEqual([label])
+      expect(await labelHistory(deal)).toEqual([])
     })
 
     it('ключ с охватом «свои» на сделке менеджера — 404, как несуществующая', async () => {

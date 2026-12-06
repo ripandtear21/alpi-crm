@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { sql } from 'kysely'
 import type { ChangeAuthor } from '../change-log/record.ts'
-import type { DealCurrency } from '../deals/store.ts'
+import { MAX_LABELS_PER_DEAL } from '../deals/labels.ts'
+import { type DealCurrency, dealLabelIds } from '../deals/store.ts'
 import { PRICE_COLUMN } from '../products/products.ts'
 import {
   attachedRow,
@@ -390,13 +391,60 @@ async function participantExists(actor: ChangeAuthor, item: MovedItem): Promise<
  */
 const LABELS: MergeRegistryRow = {
   kinds: ['deal_label', 'deal_label_over_limit'],
-  async plan() {
-    // Ранняя проверка тикета 42: интерфейс без реализации, тесты красные.
-    return []
+  async plan(actor, pair) {
+    const labels = await dealLabelIds(actor.db, [pair.survivorId, pair.mergedId])
+    const present = new Set(labels.get(pair.survivorId) ?? [])
+    const fresh = (labels.get(pair.mergedId) ?? []).filter((id) => !present.has(id))
+    if (fresh.length === 0) return []
+    // FOR KEY SHARE: метку не удалят из справочника, пока строка у оставшейся не записана.
+    await actor.db
+      .selectFrom('deal_label')
+      .select('id')
+      .where('id', 'in', fresh)
+      .orderBy('id')
+      .forKeyShare()
+      .execute()
+    const room = Math.max(0, MAX_LABELS_PER_DEAL - present.size)
+    return [
+      ...fresh.slice(0, room).map((id) => moved('deal_label', { itemId: id })),
+      ...fresh.slice(room).map((id) => moved('deal_label_over_limit', { itemId: id })),
+    ]
   },
-  async apply() {},
-  async restore() {
-    return []
+  async apply(actor, pair, items) {
+    const labels = items.filter((item) => item.kind === 'deal_label')
+    if (labels.length === 0) return
+    await actor.db
+      .insertInto('deal_label_link')
+      .values(
+        labels.map((item) => ({
+          project_id: actor.projectId,
+          deal_id: pair.survivorId,
+          label_id: item.itemId ?? '',
+          created_by: actor.actorId,
+        })),
+      )
+      .execute()
+  },
+  async restore(actor, pair, items) {
+    const skips: UndoSkip[] = []
+    // shortcut: строка метки без своего id — метку, которую сняли и снова поставили после
+    // слияния, откат снимет как перенесённую. Отличать по времени постановки, если это мешает.
+    for (const item of items.filter((i) => i.kind === 'deal_label')) {
+      const back = await actor.db
+        .deleteFrom('deal_label_link')
+        .where('deal_id', '=', pair.survivorId)
+        .where('label_id', '=', item.itemId ?? '')
+        .returning('label_id')
+        .executeTakeFirst()
+      if (back) continue
+      const label = await actor.db
+        .selectFrom('deal_label')
+        .select('id')
+        .where('id', '=', item.itemId ?? '')
+        .executeTakeFirst()
+      skips.push(skipped(item, label ? 'changed' : 'gone'))
+    }
+    return skips
   },
 }
 

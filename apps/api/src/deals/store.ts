@@ -389,11 +389,23 @@ export async function writableDeal(
  * порядке справочника (`position`, затем время создания и id). Сделки без меток в ответе нет.
  */
 export async function dealLabelIds(
-  _db: Kysely<Database>,
-  _dealIds: readonly string[],
+  db: Kysely<Database>,
+  dealIds: readonly string[],
 ): Promise<Map<string, string[]>> {
-  // Ранняя проверка тикета 42: интерфейс без реализации, тесты красные.
-  return new Map()
+  const byDeal = new Map<string, string[]>()
+  if (dealIds.length === 0) return byDeal
+  const rows = await db
+    .selectFrom('deal_label_link as l')
+    .innerJoin('deal_label as d', 'd.id', 'l.label_id')
+    .select(['l.deal_id', 'l.label_id'])
+    .where('l.deal_id', 'in', [...dealIds])
+    .orderBy('d.position')
+    .orderBy('d.created_at')
+    .orderBy('d.id')
+    .execute()
+  for (const row of rows)
+    byDeal.set(row.deal_id, [...(byDeal.get(row.deal_id) ?? []), row.label_id])
+  return byDeal
 }
 
 const iso = (value: Date | string) => new Date(value).toISOString()

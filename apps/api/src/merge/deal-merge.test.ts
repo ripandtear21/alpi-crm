@@ -729,6 +729,18 @@ describe('слияние сделок', () => {
           .execute()
       ).map((row) => row.label_id)
 
+    /** Строки истории `labels` сделки — служебным подключением, по порядку записи. */
+    const labelHistory = (dealId: string) =>
+      h.owner
+        .selectFrom('change_log')
+        .select(['before', 'after', 'actor_id'])
+        .where('entity_type', '=', 'deal')
+        .where('entity_id', '=', dealId)
+        .where('field', '=', 'labels')
+        .orderBy('occurred_at')
+        .orderBy('id')
+        .execute()
+
     it('метки A и A, B — у оставшейся A, B; откат возвращает обеим их метки', async () => {
       const a = await createLabel(`Злиття А ${++counter}`)
       const b = await createLabel(`Злиття Б ${counter}`)
@@ -750,6 +762,12 @@ describe('слияние сделок', () => {
         .where('kind', 'like', 'deal_label%')
         .execute()
       expect(items).toEqual([{ kind: 'deal_label', item_id: b }])
+      expect(done.overLimitLabelIds).toEqual([])
+      // История оставшейся: было [a] → стало [a, b] от имени сливающего; у слитой меток не меняли.
+      expect(await labelHistory(survivor.id)).toEqual([
+        { before: [a], after: [a, b], actor_id: admin.id },
+      ])
+      expect(await labelHistory(merged.id)).toEqual([])
 
       const back = await json<DealUndoResult>(await undo(done.merge.id))
       expect(back.skipped).toEqual([])
@@ -757,6 +775,11 @@ describe('слияние сделок', () => {
       expect(back.mergedDeal.labelIds).toEqual([a, b])
       expect(await labelsOf(survivor.id)).toEqual([a])
       expect(await labelsOf(merged.id)).toEqual([a, b])
+      expect(await labelHistory(survivor.id)).toEqual([
+        { before: [a], after: [a, b], actor_id: admin.id },
+        { before: [a, b], after: [a], actor_id: admin.id },
+      ])
+      expect(await labelHistory(merged.id)).toEqual([])
     })
 
     it('больше 20 вместе: не поместившиеся метки второй (по порядку справочника) не переносятся и записаны в слияние', async () => {
@@ -769,8 +792,18 @@ describe('слияние сделок', () => {
       await link(survivor.id, own)
       await link(merged.id, [third, own[0] ?? '', second, first])
 
+      // Предпросмотр называет то же, что слияние: перейдёт одна, две не поместятся.
+      const preview = await json<DealMergePreview>(
+        await call(admin, 'POST', `/v1/deals/${survivor.id}/merge/preview`, {
+          merge_deal_id: merged.id,
+        }),
+      )
+      expect(preview.labels).toBe(1)
+      expect(preview.overLimitLabelIds).toEqual([second, third])
+
       const done = await json<DealMergeResult>(await merge(survivor.id, merged.id))
       expect(done.deal.labelIds).toEqual([...own, first])
+      expect(done.overLimitLabelIds).toEqual([second, third])
       const items = await h.owner
         .selectFrom('merge_moved_item')
         .select(['kind', 'item_id'])
