@@ -25,10 +25,15 @@ Source: .scratch/crm-pipedrive-look/spec.md («Канбан и боковая п
 ## Done when
 
 - [ ] Тест окна: организация подставляется от контакта; новая организация создаётся из поиска; метки и дата уходят в `POST`; созданная сделка их имеет.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/new-deal-dialog.test.tsx` exit 0 · mac - · 040d9a2de008a9c475fb2b5b9449596e111140aa
 - [ ] Тест клиента: `createDeal` отправляет `organizationId`, `expectedCloseDate` и `labelIds`; ошибка API (`422`) показывается у поля.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/deals-api.test.ts apps/web/src/routes/deals/new-deal-dialog.test.tsx` exit 0 (клиент и отказ у поля) · mac - · 040d9a2de008a9c475fb2b5b9449596e111140aa
 - [ ] Проверка axe без нарушений (как в существующих тестах экранов).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/new-deal-dialog.test.tsx` exit 0 (тест axe окна) · mac - · 040d9a2de008a9c475fb2b5b9449596e111140aa
 - [ ] Скриншоты светлой и тёмной темы приложены к отчёту (1440 px).
+  - evidence: screenshot pass · Playwright page.screenshot 1440x1100 разметки окна из happy-dom (подставные API) с CSS vite build ветки, светлая и тёмная тема: .scratch/crm-pipedrive-look/evidence/22-new-deal-dialog-1440-light.png и -dark.png · mac dev · 040d9a2de008a9c475fb2b5b9449596e111140aa · scrub: 2026-12-06
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · 040d9a2de008a9c475fb2b5b9449596e111140aa
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
 ## Результат
