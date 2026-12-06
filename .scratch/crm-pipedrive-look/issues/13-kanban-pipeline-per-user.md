@@ -27,8 +27,11 @@ Source: решение владельца 2026-12-04 по вопросу 7 spec.
 ## Done when
 
 - [ ] Тест API: настройка сохраняется за пользователем в проекте; другой пользователь её не видит; тест изоляции по проекту (если добавлены столбцы — существующий тест таблицы дополнен).
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/view-settings/view-settings.test.ts` exit 0; `pnpm vitest run --no-file-parallelism packages/db/src/project-isolation.test.ts` exit 0 · mac - · 8f758700f4e369eb9c8aa69c808f167a65129acd
 - [ ] Тест канбана: выбранная воронка и фильтр после перезагрузки и в новом браузерном контексте того же пользователя те же; адрес главнее настройки.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/kanban-page.test.tsx` exit 0 · mac - · 8f758700f4e369eb9c8aa69c808f167a65129acd
 - [ ] Скриншоты не нужны: вид экрана не меняется.
+  - evidence: commit pass · crm-pipedrive-look/13: воронка и выбор канбана за пользователем на сервере — разметка экрана не менялась · - - · 8f758700f4e369eb9c8aa69c808f167a65129acd
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
 ## Результат
