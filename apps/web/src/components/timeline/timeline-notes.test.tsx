@@ -149,6 +149,15 @@ describe('заметки с форматированием в «Історії»
     )
   })
 
+  it('содержимое файла не картинка (SVG, HTML) — превью нет, подпись «Зображення недоступне»', async () => {
+    const api = apiWith([note(`svg<img src="${OURS}" alt="вектор">`)])
+    api.downloadFile = async () => new Blob(['<svg onload="alert(1)"/>'], { type: 'image/svg+xml' })
+    renderTimeline(api)
+    const card = await noteCard('svg')
+    await within(card).findByText('Зображення недоступне')
+    expect(card.querySelector('img')).toBeNull()
+  })
+
   it('удалённый файл — подпись «Зображення недоступне», без битой картинки', async () => {
     renderTimeline(apiWith([note(`видалений<img src="${DELETED}" alt="старе">`)]))
     const card = await noteCard('видалений')
