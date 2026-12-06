@@ -234,3 +234,28 @@ Code: `apps/web/src/components/record-fields/record-fields.tsx:686-704` · key l
 3. Почему список организаций с колонкой «Власник» делает одно и то же число запросов на 10 и на 50 строк?
    - Ответ: имя берётся коррелированным подзапросом в том же `select`, а не отдельным запросом на каждую строку.
    - Строки: `apps/api/src/organizations/list.ts:82-84`
+
+## 11. Что нашёл review и что осталось
+
+> VERIFIED
+> Consider: [low] apps/api/src/merge/contact-registry.ts:45 — слияние контактов впервые ставит владельцем оставшегося контакта отключённого участника (через PATCH было бы 422 OWNER_NOT_MEMBER); прав не даёт, ссылка в том же проекте — долг: правило и тест отдельным тикетом (agreed by the verifier, security-46). [low] .scratch/crm-pipedrive-look/issues/46-contact-owner.md:63-67 — в «Результат» не записаны: перенос отключённого владельца при слиянии, сортировка пустого владельца как пустой строки, отсутствие строки «Власник» в блоке «Контакт» карточки сделки (agreed by the verifier, verify-46).
+> Noted: [low] apps/web/src/routes/organizations/$organizationId/organization-card-page.tsx:200-211 — строка «Власник» стоит под кнопкой «Зберегти» формы организации, подпись в колонке подписей <dl> (agreed by the verifier, verify-46). Лента истории показывает сырой id владельца до слияния PR #237 (тикет 45).
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 129401 + 88991 = 218392
+> - could not verify: полные pnpm test и pnpm e2e локально не запускались (rules.md), их покрывает зелёный CI; тест отката миграции 0053 security-46 не запускал (вывод из правил PostgreSQL); токены дизайн-системы на скриншотах сверены на глаз.
+
+Code: `apps/api/src/merge/contact-registry.ts:45-45` · key lines: 45
+
+```ts
+  ownerId: 'owner_id',
+```
+
+Code: `.scratch/crm-pipedrive-look/issues/46-contact-owner.md:63-67` · key lines: 63
+
+```md
+- [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
+
+Проверка: max-review и линза безопасности (`security`) — новые столбцы с пользователем у контакта и организации, проверка участия, условие компилятора.
+
+## Результат
+```
