@@ -132,7 +132,8 @@ export function readPdRelative(code: unknown): RelativeDate | null {
  * - enum — значение из `values` (код Pipedrive → значение CRM);
  * - date — момент: дата Pipedrive — полночь в поясе проекта, или относительная дата;
  * - number, text, boolean — как есть;
- * - stage_entered — «увійшов на етап»: этап и время входа.
+ * - stage_entered — «увійшов на етап»: этап и время входа;
+ * - label — метки сделки (тикет crm-pipedrive-look/44): метка CRM с тем же названием.
  */
 export type SystemKind =
   | 'user'
@@ -148,6 +149,7 @@ export type SystemKind =
   | 'text'
   | 'boolean'
   | 'stage_entered'
+  | 'label'
 
 export type SystemTarget =
   | { field: string; kind: SystemKind; values?: Readonly<Record<string, string>> }
@@ -203,8 +205,10 @@ export const PD_SYSTEM_FIELDS: Readonly<Record<PdObject, Readonly<Record<string,
       channel: { notInCrm: 'канал происхождения' },
       channel_id: { notInCrm: 'канал происхождения' },
       probability: { notInCrm: 'вероятность' },
-      label: { notInCrm: 'метка' },
-      label_ids: { notInCrm: 'метка' },
+      // Метки сделки (тикет crm-pipedrive-look/44): `label` — одна метка (старый вид), `label_ids`
+      // — несколько; у людей и организаций меток в CRM нет.
+      label: { field: 'labels', kind: 'label' },
+      label_ids: { field: 'labels', kind: 'label' },
       visible_to: { notInCrm: 'видимость сделки' },
     },
     person: {

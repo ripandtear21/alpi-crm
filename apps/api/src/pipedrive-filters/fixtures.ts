@@ -334,6 +334,7 @@ export function alpiTarget(): TargetCatalog {
     lostReasons: [{ id: id.lostReason, name: 'Не дозвон' }],
     products: [{ id: id.product, name: 'Преміум' }],
     taskTypes: [{ id: id.taskType, name: 'Дзвінок' }],
+    labels: [],
     customFields: [
       {
         id: id.pervynnyiDotyk,
@@ -401,6 +402,7 @@ export function franchTarget(): TargetCatalog {
     lostReasons: [],
     products: [],
     taskTypes: [],
+    labels: [],
     customFields: [],
   }
 }

@@ -517,6 +517,8 @@ class Mapper {
           'no_option',
           `поле ${label}: связь с записью Pipedrive не переносится (записей нет в CRM), только «пусто»`,
         )
+      case 'label':
+        return this.labelCondition(node, pdField, op, condition, label)
       case 'stage_entered': {
         const stage = this.stageId(raws[0], label)
         if (!stage) return null
@@ -612,6 +614,38 @@ class Mapper {
       default:
         return missing()
     }
+  }
+
+  /**
+   * Метки сделки (тикет crm-pipedrive-look/44): метка Pipedrive → метка CRM по названию; нет
+   * метки с таким названием — причина в отчёт.
+   */
+  private labelCondition(
+    node: (crmOp: FilterOperator, value?: FilterValue) => FilterNode,
+    pdField: PdField,
+    op: PdOperator,
+    condition: Partial<PdCondition>,
+    label: string,
+  ): FilterNode | null {
+    // Операторы — как у пользовательского поля «несколько вариантов» (customCondition): «=» — ровно
+    // этот набор; «пусто» и «не пусто» разобраны раньше (systemCondition).
+    const crmOp = LABEL_OPERATORS[op]
+    if (!crmOp) return this.unknownOp(condition, label)
+    const ids: string[] = []
+    for (const raw of rawList(condition.value)) {
+      const name =
+        pdField.options.find((o) => String(o.id) === String(raw))?.label ??
+        (pdField.options.length === 0 && typeof raw === 'string' ? raw : undefined)
+      const found =
+        name === undefined
+          ? undefined
+          : this.target.labels.find((l) => normalizeName(l.name) === normalizeName(name))
+      // Название метки в пояснение не идёт: в пояснениях — только поля и коды (начало файла).
+      if (!found) return this.problem('no_option', `метки из условия поля ${label} нет в проекте`)
+      ids.push(found.id)
+    }
+    if (ids.length === 0) return this.problem('bad_value', `у поля ${label} нет значения`)
+    return node(crmOp, [...new Set(ids)])
   }
 
   /** Этап CRM для этапа Pipedrive: та же воронка по названию, этап в ней по названию. */
@@ -747,6 +781,16 @@ class Mapper {
 }
 
 const TEXT_TYPES: readonly string[] = ['text', 'long_text', 'phone', 'email', 'url', 'address']
+
+/** Оператор Pipedrive у меток сделки → оператор поля `labels` (тикет crm-pipedrive-look/44). */
+const LABEL_OPERATORS: Partial<Record<PdOperator, FilterOperator>> = {
+  eq: 'eq',
+  neq: 'neq',
+  in: 'in',
+  not_in: 'not_in',
+  contains: 'contains',
+  not_contains: 'not_contains',
+}
 
 /** Сущность пользовательских полей CRM по объекту условия Pipedrive. */
 const CUSTOM_ENTITY: Readonly<Record<PdObject, string>> = {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  type ConditionEntity,
   FILTER_ENTITIES,
   FILTER_FIELDS,
   FILTER_OPERATORS,
@@ -29,6 +30,17 @@ const ID_OPS = ['eq', 'neq', 'in', 'not_in'] as const
 const USER_OPS = [...ID_OPS, 'in_team', 'empty', 'not_empty'] as const
 const NUMBER_OPS = ['eq', 'neq', 'lt', 'lte', 'gt', 'gte'] as const
 const EMPTY = ['empty', 'not_empty'] as const
+/** Поле с несколькими вариантами (метки сделки, crm-pipedrive-look/44): восемь операторов. */
+const SET_OPS = [
+  'eq',
+  'neq',
+  'contains',
+  'not_contains',
+  'in',
+  'not_in',
+  'empty',
+  'not_empty',
+] as const
 
 /** Таблица spec.md по полям фильтра сделок: какие операторы принимает каждое системное поле. */
 const DEALS_EXPECTED: Record<string, readonly FilterOperator[]> = {
@@ -55,6 +67,8 @@ const DEALS_EXPECTED: Record<string, readonly FilterOperator[]> = {
   archivedAt: [...DATE_OPS, ...EMPTY],
   lostReason: [...ID_OPS, ...EMPTY],
   archived: ['eq'],
+  // «Мітки» (crm-pipedrive-look/44): как у пользовательского поля с несколькими вариантами.
+  labels: SET_OPS,
   nextTask: ID_OPS,
   // Задачи и товары сделки (crm-filters/03).
   nextTaskDate: [...DATE_OPS, ...EMPTY],
@@ -196,9 +210,11 @@ function sample(spec: FilterFieldSpec, op: FilterOperator): unknown {
         return op === 'eq' || op === 'neq'
           ? { stage: UUID }
           : { stage: UUID, at: '2026-03-01T00:00:00+02:00' }
+      case 'id_set':
+        return UUID
     }
   })()
-  return op === 'in' || op === 'not_in' ? [one] : one
+  return op === 'in' || op === 'not_in' || spec.type === 'id_set' ? [one] : one
 }
 
 const sorted = (ops: readonly string[]) => [...ops].sort()
@@ -344,6 +360,84 @@ describe('задачи и товары сделки (crm-filters/03)', () => {
         ],
       }),
     ).toMatchObject({ ok: true })
+  })
+})
+
+describe('«Мітки» (crm-pipedrive-look/44)', () => {
+  const LABEL_B = '9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d'
+  const SET_VALUE_OPS = ['eq', 'neq', 'contains', 'not_contains', 'in', 'not_in'] as const
+  const one = (entity: ConditionEntity, field: string, op: string, value?: unknown) =>
+    parseFilter(entity, { and: [value === undefined ? { field, op } : { field, op, value }] })
+
+  it('восемь операторов; значение — список uuid в нижнем регистре без повторов', () => {
+    for (const op of SET_VALUE_OPS) {
+      expect(one('deals', 'labels', op, [UUID, LABEL_B, UUID.toUpperCase()]), op).toEqual({
+        ok: true,
+        filter: { and: [{ field: 'labels', op, value: [UUID, LABEL_B] }] },
+      })
+    }
+    for (const op of EMPTY) {
+      expect(one('deals', 'labels', op), op).toEqual({
+        ok: true,
+        filter: { and: [{ field: 'labels', op }] },
+      })
+    }
+  })
+
+  it('через `deal.` — в фильтрах контактов, организаций и задач', () => {
+    for (const entity of ['contacts', 'organizations', 'tasks'] as const) {
+      expect(one(entity, 'deal.labels', 'in', [UUID]), entity).toEqual({
+        ok: true,
+        filter: { and: [{ field: 'deal.labels', op: 'in', value: [UUID] }] },
+      })
+    }
+  })
+
+  it('неизвестный оператор — ошибка с путём к оператору', () => {
+    for (const op of ['lt', 'starts_with', 'was', 'in_team', 'between', 'has', undefined]) {
+      expect(one('deals', 'labels', op as string, [UUID]), String(op)).toMatchObject({
+        ok: false,
+        error: { path: '.and.0.op' },
+      })
+    }
+    expect(one('contacts', 'deal.labels', 'gt', [UUID])).toMatchObject({
+      ok: false,
+      error: { path: '.and.0.op' },
+    })
+  })
+
+  it('не uuid, одно значение вместо списка, пустой и слишком длинный список — ошибка значения', () => {
+    const tooMany = Array.from(
+      { length: FILTER_LIMITS.listValues + 1 },
+      (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
+    )
+    for (const op of SET_VALUE_OPS) {
+      for (const value of [
+        undefined,
+        UUID,
+        'label-1',
+        [],
+        ['label-1'],
+        [UUID, 'Назначена встреча'],
+        [UUID, 5],
+        tooMany,
+        { id: UUID },
+      ]) {
+        expect(one('deals', 'labels', op, value), `${op} ${JSON.stringify(value)}`).toMatchObject({
+          ok: false,
+          error: { path: '.and.0.value' },
+        })
+      }
+    }
+    expect(one('tasks', 'deal.labels', 'in', ['label-1'])).toMatchObject({
+      ok: false,
+      error: { path: '.and.0.value' },
+    })
+    // «Порожньо» — без значения.
+    expect(one('deals', 'labels', 'empty', [UUID])).toMatchObject({
+      ok: false,
+      error: { path: '.and.0.value' },
+    })
   })
 })
 

@@ -10,6 +10,7 @@ import {
   pdCondition,
   pdFilter,
   pipedriveExport,
+  uuid,
 } from './fixtures.ts'
 import { type MapResult, mapFilter, type SkipReason } from './map.ts'
 import { type PdSource, readSource } from './source.ts'
@@ -305,5 +306,118 @@ describe('фильтры контактов и организаций: усло�
       pdFilter(702, 'Вигаданий', 1, '3', [pdCondition('deal', 11, '>', 1)], [], 'people'),
     )
     expect(reasons(mapFilter(only(source), source, alpiTarget()))).toEqual(['not_in_crm'])
+  })
+})
+
+describe('метки сделки (crm-pipedrive-look/44)', () => {
+  const LABEL_MEETING = uuid(90)
+  const LABEL_HOT = uuid(91)
+
+  /** Выгрузка с полями меток сделки Pipedrive (`label_ids` и старое `label`) и фильтрами. */
+  function sourceOf(...filters: ReturnType<typeof pdFilter>[]): PdSource {
+    const exported = pipedriveExport()
+    exported.dictionaries.dealFields = [
+      ...exported.dictionaries.dealFields,
+      {
+        id: 40,
+        key: 'label_ids',
+        name: 'Метка',
+        field_type: 'set',
+        options: [
+          { id: 7, label: 'Назначена встреча', color: 'green' },
+          { id: 8, label: 'Гаряча', color: 'red' },
+          { id: 9, label: 'Вигадана мітка', color: 'gray' },
+        ],
+      },
+      {
+        id: 41,
+        key: 'label',
+        name: 'Метка (стара)',
+        field_type: 'enum',
+        options: [{ id: 7, label: 'Назначена встреча', color: 'green' }],
+      },
+    ]
+    return readSource({ ...exported, filters })
+  }
+
+  const only = (source: PdSource) => source.filters[0] as PdSource['filters'][number]
+
+  /** Проект ALPI с метками CRM «Назначена встреча» и «Гаряча» (регистр не важен). */
+  const withLabels = (): TargetCatalog => ({
+    ...alpiTarget(),
+    labels: [
+      { id: LABEL_MEETING, name: 'назначена ВСТРЕЧА' },
+      { id: LABEL_HOT, name: 'Гаряча' },
+    ],
+  })
+
+  it('условие по метке «Назначена встреча» переносится, если в CRM есть метка с тем же названием', () => {
+    const source = sourceOf(
+      pdFilter(800, 'Зустрічі', 1, '3', [
+        pdCondition('deal', 40, '=', '7'),
+        pdCondition('deal', 41, '=', 7),
+      ]),
+    )
+    const result = mapped(mapFilter(only(source), source, withLabels()))
+    const expected: FilterGroup = {
+      and: [
+        { field: 'labels', op: 'eq', value: [LABEL_MEETING] },
+        { field: 'labels', op: 'eq', value: [LABEL_MEETING] },
+      ],
+    }
+    expect(result.filter).toEqual(expected)
+    expect(parseFilter('deals', result.filter)).toEqual({ ok: true, filter: expected })
+  })
+
+  it('операторы: несколько меток, «любой из», «ни одной из», «не є», «пусто»', () => {
+    const source = sourceOf(
+      pdFilter(801, 'Мітки', 1, '3', [
+        pdCondition('deal', 40, '=', '7,8'),
+        pdCondition('deal', 40, 'IN', '7,8'),
+        pdCondition('deal', 40, 'NOT IN', '8'),
+        pdCondition('deal', 40, '!=', '7'),
+        pdCondition('deal', 40, 'IS NULL', null),
+      ]),
+    )
+    const result = mapped(mapFilter(only(source), source, withLabels()))
+    expect(result.filter).toEqual({
+      and: [
+        { field: 'labels', op: 'eq', value: [LABEL_MEETING, LABEL_HOT] },
+        { field: 'labels', op: 'in', value: [LABEL_MEETING, LABEL_HOT] },
+        { field: 'labels', op: 'not_in', value: [LABEL_HOT] },
+        { field: 'labels', op: 'neq', value: [LABEL_MEETING] },
+        { field: 'labels', op: 'empty' },
+      ],
+    })
+  })
+
+  it('без метки CRM с тем же названием — строка отчёта «нет варианта», без названия метки', () => {
+    const source = sourceOf(pdFilter(802, 'Зустрічі', 1, '3', [pdCondition('deal', 40, '=', '7')]))
+    const result = mapFilter(only(source), source, alpiTarget())
+    expect(reasons(result)).toEqual(['no_option'])
+    // В пояснении — название поля Pipedrive, но не значение условия.
+    expect(result.ok ? '' : result.problems[0]?.detail).toContain('Метка')
+    expect(result.ok ? '' : result.problems[0]?.detail).not.toContain('Назначена встреча')
+    // Одна из меток условия есть в CRM, другой нет — тоже строка отчёта.
+    const partly = sourceOf(pdFilter(803, 'Мітки', 1, '3', [pdCondition('deal', 40, 'IN', '7,9')]))
+    expect(reasons(mapFilter(only(partly), partly, withLabels()))).toEqual(['no_option'])
+  })
+
+  it('оператор, которого нет у меток, — «неизвестный оператор»', () => {
+    const source = sourceOf(
+      pdFilter(804, 'Мітки', 1, '3', [pdCondition('deal', 40, "LIKE '$%'", '7')]),
+    )
+    expect(reasons(mapFilter(only(source), source, withLabels()))).toEqual(['unknown_operator'])
+  })
+
+  it('фильтр контактов: метка сделки — `deal.labels`', () => {
+    const source = sourceOf(
+      pdFilter(805, 'Люди зустрічей', 1, '3', [pdCondition('deal', 40, '=', '7')], [], 'people'),
+    )
+    const result = mapped(mapFilter(only(source), source, withLabels()))
+    expect(result.entity).toBe('contacts')
+    expect(result.filter).toEqual({
+      and: [{ field: 'deal.labels', op: 'eq', value: [LABEL_MEETING] }],
+    })
   })
 })

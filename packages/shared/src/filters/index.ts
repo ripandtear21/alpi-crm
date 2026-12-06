@@ -64,6 +64,11 @@
 // регистраций сделок (тикет crm-filters/34): `deal.registration.<поле>` — поля регистраций
 // фильтра сделок; верно, если подходит хотя бы одна регистрация хотя бы одной сделки (в охвате).
 // Решено без владельца — подтвердить: владелец ищет регистрации в группе «Угода: …».
+//
+// Метки сделки (тикет crm-pipedrive-look/44): поле `labels` типа `id_set` — восемь операторов
+// поля с несколькими вариантами, значение — список id меток (до FILTER_LIMITS.listValues); у
+// контактов, организаций и задач — `deal.labels`. Метки — строки deal_label_link
+// (packages/db/migrations/0050_deal_labels.ts), SQL — apps/api/src/filters/compile.ts.
 
 import { TASK_BUSY_VALUES, TASK_PRIORITIES, TASK_RESULTS } from '../tasks/index.ts'
 import {
@@ -107,7 +112,9 @@ export type ConditionEntity = (typeof CONDITION_ENTITIES)[number]
  *   или относительная дата (relative.ts) — считается в часовом поясе проекта;
  * - text — текст без учёта регистра;
  * - boolean — да / нет;
- * - stage_entry — вход на этап («увійшов на етап»): значение StageEntryValue.
+ * - stage_entry — вход на этап («увійшов на етап»): значение StageEntryValue;
+ * - id_set — набор записей справочника у записи (метки сделки, тикет crm-pipedrive-look/44):
+ *   операторы поля с несколькими вариантами, значение — непустой список uuid без повторов.
  */
 export type FilterFieldType =
   | 'id'
@@ -118,6 +125,7 @@ export type FilterFieldType =
   | 'text'
   | 'boolean'
   | 'stage_entry'
+  | 'id_set'
 
 export interface FilterFieldSpec {
   type: FilterFieldType
@@ -178,6 +186,9 @@ const OPERATORS_BY_TYPE: Record<FilterFieldType, readonly FilterOperator[]> = {
   text: ['eq', 'neq', 'contains', 'not_contains', 'starts_with', 'not_starts_with'],
   boolean: ['eq'],
   stage_entry: ['eq', 'neq', 'lt', 'lte', 'gt', 'gte'],
+  // Как у пользовательского поля «несколько вариантов» (customOperators): «є» — ровно этот набор,
+  // «не є», «є всі», «немає всіх», «є будь-яка з», «немає жодної з».
+  id_set: ['eq', 'neq', 'contains', 'not_contains', 'in', 'not_in'],
 }
 
 /** Операторы поля: по типу и свои, у пустого поля — ещё «пусто» и «не пусто». */
@@ -268,6 +279,12 @@ const DEAL_RECORD_FIELDS = {
   lostReason: { type: 'id', nullable: true },
   /** Архив; без условия на него (или на `archivedAt`) архивные сделки скрыты. */
   archived: { type: 'boolean' },
+  /**
+   * «Мітки» (тикет crm-pipedrive-look/44): метки сделки (deal_label_link, migrations/0050) —
+   * значение — список id меток; «порожньо» — без меток. Метка, удалённая после сохранения
+   * фильтра, ни у одной сделки не стоит: условие с ней не падает, а не совпадает.
+   */
+  labels: { type: 'id_set', nullable: true },
 } as const satisfies Record<string, FilterFieldSpec>
 
 /**
@@ -505,6 +522,8 @@ export function mentionsField(node: FilterNode, field: string): boolean {
 function readScalar(spec: FilterFieldSpec, value: unknown): string | number | boolean | null {
   switch (spec.type) {
     case 'id':
+    case 'id_set':
+      // У id_set — один элемент списка значения (метка сделки).
       return typeof value === 'string' && UUID.test(value) ? value.toLowerCase() : null
     case 'user':
       return typeof value === 'string' && value !== '' && value.length <= MAX_USER_ID ? value : null
@@ -718,7 +737,9 @@ export function parseFilter(
       if (!entry.ok) return fail(`${path}.value${entry.path}`, entry.message)
       return { field, op: operator, value: entry.value }
     }
-    if (operator === 'in' || operator === 'not_in') {
+    // Список значений: «є серед» / «немає серед» и все операторы набора (id_set — метки сделки:
+    // eq / neq — ровно этот набор, contains / not_contains — все указанные).
+    if (operator === 'in' || operator === 'not_in' || spec.type === 'id_set') {
       const list = value.value
       if (!Array.isArray(list) || list.length === 0 || list.length > FILTER_LIMITS.listValues) {
         return fail(`${path}.value`, 'ожидается непустой список значений')

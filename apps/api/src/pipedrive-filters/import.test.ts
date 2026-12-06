@@ -1,6 +1,6 @@
 import { withProject } from '@alpi/db'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { F, PD_USERS, pipedriveExport } from './fixtures.ts'
+import { F, PD_USERS, pdCondition, pdFilter, pipedriveExport } from './fixtures.ts'
 import { type ImportDatabase, startImportDatabase } from './fixtures-db.ts'
 import { type ImportReport, importFilters } from './import.ts'
 import { renderReport } from './report.ts'
@@ -209,6 +209,43 @@ describe('перенос фильтров Pipedrive в проект', () => {
     expect(report.rows.map((r) => r.pipedriveId)).toEqual([F.rotting])
   })
 
+  it('метка сделки (crm-pipedrive-look/44): переносится по названию метки CRM из базы, без неё — в отчёт', async () => {
+    const label = await db.owner
+      .insertInto('deal_label')
+      .values({ project_id: db.projects.alpi, name: 'Назначена встреча', color: 'green' })
+      .returning('id')
+      .executeTakeFirstOrThrow()
+    const exported = pipedriveExport()
+    exported.dictionaries.dealFields = [
+      ...exported.dictionaries.dealFields,
+      {
+        id: 40,
+        key: 'label_ids',
+        name: 'Метка',
+        field_type: 'set',
+        options: [{ id: 7, label: 'Назначена встреча', color: 'green' }],
+      },
+    ]
+    exported.filters = [
+      ...exported.filters,
+      // Владелец — Ірина: она в обоих проектах.
+      pdFilter(900, 'Зустрічі', 3, '3', [pdCondition('deal', 40, '=', '7')]),
+    ]
+    const only = new Set([900])
+    await importFilters(db.appDb, readSource(exported), { projectCode: 'alpi', apply: true, only })
+    expect((await imported(db.projects.alpi)).get(900)?.filter).toEqual({
+      and: [{ field: 'labels', op: 'eq', value: [label.id] }],
+    })
+    // У «Франча» такой метки нет: строка отчёта, фильтр не создан.
+    const franch = await importFilters(db.appDb, readSource(exported), {
+      projectCode: 'franch',
+      apply: false,
+      only,
+    })
+    expect(row(franch, 900).status).toBe('skipped')
+    expect(row(franch, 900).problems.map((p) => p.reason)).toEqual(['no_option'])
+  })
+
   it('неизвестный код проекта — ошибка, ничего не записано', async () => {
     await expect(
       importFilters(db.appDb, source(), { projectCode: 'nemaye', apply: true }),
@@ -262,6 +299,10 @@ describe('перенос фильтров Pipedrive в проект', () => {
       .insertInto('field_option')
       .values({ project_id: franch, field_id: field.id, name_uk: 'Партнер' })
       .execute()
+    await db.owner
+      .insertInto('deal_label')
+      .values({ project_id: franch, name: 'Франшиза', color: 'blue' })
+      .execute()
     const tables = [
       'project_member',
       'pipeline',
@@ -271,6 +312,7 @@ describe('перенос фильтров Pipedrive в проект', () => {
       'task_type',
       'field_definition',
       'field_option',
+      'deal_label',
     ] as const
     for (const table of tables) {
       const { count } = await db.owner

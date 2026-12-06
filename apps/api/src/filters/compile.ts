@@ -351,6 +351,60 @@ function stageEnteredCondition(
   return dateCondition('deals', last, condition.op, at, viewer)
 }
 
+// ---- Метки сделки (тикет crm-pipedrive-look/44) -----------------------------------------------
+//
+// Строки deal_label_link (migrations/0050_deal_labels.ts): метка на сделке, первичный ключ
+// (deal_id, label_id) — повторов нет. Строки чужого проекта отсекают и row-level security, и
+// равенство project_id со сделкой. Метка, удалённая после сохранения фильтра, уносит свои строки
+// каскадом: условие с её id не падает — у сделок её просто нет («є» / «є всі» с ней не
+// совпадают, «немає жодної з» — совпадает). Справочник меток здесь не читается.
+
+/** Метки сделки `deal`: `from … where …` (дальше — `and …`); dl — строка связи. */
+const DEAL_LABEL_ROWS = sql`from deal_label_link dl
+  where dl.project_id = deal.project_id and dl.deal_id = deal.id`
+
+/**
+ * «Мітки» (`labels`): «є» — ровно этот набор, «не є» — другой (и без меток), «є всі» — все
+ * указанные (другие не мешают), «немає всіх» — нет хотя бы одной, «є будь-яка з» / «немає
+ * жодної з», «порожньо» — без меток. Каждое — подзапрос `exists` по строкам сделки; список id
+ * меток — один параметр `uuid[]` (значения в текст SQL не попадают).
+ */
+function labelsCondition(condition: FilterCondition): RawBuilder<SqlBool> {
+  const listed = Array.isArray(condition.value) ? condition.value : []
+  const labels = () => CAST_ARRAY.uuid(listed)
+  const rows = (and: RawBuilder<SqlBool>) =>
+    sql<SqlBool>`exists (select 1 ${DEAL_LABEL_ROWS} and ${and})`
+  const anyLabel = rows(sql<SqlBool>`true`)
+  const anyOf = () => rows(sql<SqlBool>`dl.label_id = any(${labels()})`)
+  // «Є всі»: нет такой метки из списка, которой нет на сделке.
+  const allOf = () => sql<SqlBool>`not exists (select 1 from unnest(${labels()}) as wanted(id)
+    where not exists (select 1 ${DEAL_LABEL_ROWS} and dl.label_id = wanted.id))`
+  // «Ровно этот набор»: все из списка и ни одной другой.
+  const same = () =>
+    sql<SqlBool>`(${allOf()} and not ${rows(sql<SqlBool>`dl.label_id <> all(${labels()})`)})`
+  switch (condition.op) {
+    case 'eq':
+      return same()
+    case 'neq':
+      return sql<SqlBool>`(not ${same()})`
+    case 'contains':
+      return sql<SqlBool>`(${allOf()})`
+    case 'not_contains':
+      return sql<SqlBool>`(not ${allOf()})`
+    case 'in':
+      return anyOf()
+    case 'not_in':
+      return sql<SqlBool>`(not ${anyOf()})`
+    case 'empty':
+      return sql<SqlBool>`(not ${anyLabel})`
+    case 'not_empty':
+      return anyLabel
+    default:
+      // parseFilter пропускает у id_set только операторы выше.
+      throw new Error(`оператор ${condition.op} у меток сделки`)
+  }
+}
+
 /** Поля задачи `task.*` (строка t): у сделок, контактов и организаций — свои строки задач. */
 const TASK_LINK_SQL: Record<string, FieldSql> = {
   'task.type': { column: ref('t.type_id'), cast: 'uuid', via: 'task' },
@@ -413,6 +467,7 @@ const FIELD_SQL: { [E in ConditionEntity]: Record<string, FieldSql> } = {
       cast: 'uuid',
     },
     archived: { truthy: sql<SqlBool>`(deal.archived_at is not null)` },
+    labels: { lines: labelsCondition },
     nextTask: { computed: (viewer) => nextTaskStateSql(viewer.now ?? new Date()), cast: 'text' },
     // Начало следующей задачи — невыполненной не в корзине с самым ранним началом; подзапрос по
     // индексу task_deal_open_idx (migrations/0036_tasks.ts). Нет задач — null.
