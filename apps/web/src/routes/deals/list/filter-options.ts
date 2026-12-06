@@ -1,4 +1,5 @@
 import {
+  type DealLabelSummary,
   EMPTY_FILTER,
   type FilterGroup,
   type FilterNode,
@@ -9,6 +10,7 @@ import {
   parseFilter,
 } from '@alpi/shared'
 import { useQuery } from '@tanstack/react-query'
+import { useDealLabels } from '../../../components/deal-labels/deal-labels-api.tsx'
 import {
   type FilterOption,
   type FilterOptions,
@@ -30,6 +32,8 @@ export interface DealFilterDirectories {
   taskTypes?: readonly { id: string; name: string }[]
   /** Причины проигрыша: «Причина програшу» (тикет crm-filters/32). */
   lostReasons?: readonly { id: string; name: string }[]
+  /** Метки сделок проекта по порядку справочника: «Мітки» (тикет crm-pipedrive-look/27). */
+  labels?: readonly DealLabelSummary[]
 }
 
 /** Причины проигрыша всех групп по порядку — справочник `lostReasons`. */
@@ -41,13 +45,15 @@ export function lostReasonItems(
 
 /**
  * Справочники условий-ссылок экрана (тикет crm-filters/32): товары каталога, типы задач (с
- * архивными — название в старом фильтре) и причины проигрыша — через клиент меню «Фільтр».
- * Справочник без права на него не приходит — условие показывает пустой список, а не ввод id.
+ * архивными — название в старом фильтре) и причины проигрыша — через клиент меню «Фільтр»;
+ * метки сделок (тикет crm-pipedrive-look/27) — через клиент меток (deal-labels-api.tsx), тот же
+ * кэш, что у карточек канбана. Справочник без права на него не приходит — условие показывает
+ * пустой список, а не ввод id.
  */
 export function useConditionDirectories(
   menu: Pick<FilterMenuApi, 'products' | 'taskTypes' | 'lostReasons'>,
   projectId: string,
-): Required<Pick<DealFilterDirectories, 'products' | 'taskTypes' | 'lostReasons'>> {
+): Required<Pick<DealFilterDirectories, 'products' | 'taskTypes' | 'lostReasons' | 'labels'>> {
   const key = (name: string) => projectQueryKey(projectId, 'filter-directories', name)
   const products = useQuery({
     queryKey: key('products'),
@@ -64,10 +70,12 @@ export function useConditionDirectories(
     queryFn: () => menu.lostReasons(projectId),
     retry: false,
   })
+  const labels = useDealLabels(projectId)
   return {
     products: products.data ?? [],
     taskTypes: taskTypes.data ?? [],
     lostReasons: lostReasonItems(lostReasons.data ?? []),
+    labels: labels.data ?? [],
   }
 }
 
@@ -88,7 +96,7 @@ export function dealFilterOptions(
     p.stages.map((s) => ({ value: s.id, label: `${p.name} — ${s.name}` })),
   )
   const people = owners.map(option)
-  const { teams, products, taskTypes, lostReasons } = directories
+  const { teams, products, taskTypes, lostReasons, labels } = directories
   return {
     pipeline: pipelines.map((p) => ({ value: p.id, label: p.name })),
     stage: stages,
@@ -111,6 +119,10 @@ export function dealFilterOptions(
     ...(products ? { product: products.map(option) } : {}),
     ...(taskTypes ? { 'task.type': taskTypes.map(option) } : {}),
     ...(lostReasons ? { lostReason: lostReasons.map(option) } : {}),
+    // «Мітки» (тикет crm-pipedrive-look/27): вариант с цветом — строка условия рисует чип метки.
+    ...(labels
+      ? { labels: labels.map((l) => ({ value: l.id, label: l.name, color: l.color })) }
+      : {}),
   }
 }
 
@@ -130,7 +142,7 @@ export function nextTaskFilter(labels: {
 
 /**
  * Варианты значений полей связанных записей фильтров контактов и организаций (тикет
- * crm-filters/22): поля сделок `deal.*` (воронки, этапы, причины проигрыша, люди), задач
+ * crm-filters/22): поля сделок `deal.*` (воронки, этапы, причины проигрыша, метки, люди), задач
  * `task.*`, товар `product`, люди у полей-пользователей организации и людей; этапы — и у «Угода:
  * етап — був» и «Угода: увійшов на етап».
  */
@@ -147,7 +159,7 @@ export function relatedFilterOptions(
     ...(deal.stage ? { stage: deal.stage } : {}),
     ...(deal.stageEntered ? { stageEntered: deal.stageEntered } : {}),
     ...Object.fromEntries(
-      ['pipeline', 'stage', 'lostReason'].flatMap((field) =>
+      ['pipeline', 'stage', 'lostReason', 'labels'].flatMap((field) =>
         deal[field] ? [[`deal.${field}`, deal[field]]] : [],
       ),
     ),

@@ -802,6 +802,8 @@ export const LIST_COLUMNS = {
     'lostReason',
     'archivedAt',
     'nextTask',
+    // «Мітки» (тикет crm-pipedrive-look/27): метки сделки чипами; сортировки по ней нет.
+    'labels',
   ],
   contacts: [
     'name',
@@ -856,19 +858,28 @@ const DEAL_SORT_EXTRA = [
   'productCount',
 ] as const
 
+/** Колонки списка сделок без сортировки: «Мітки» — набор, а не одно значение (тикет 27). */
+const DEAL_UNSORTED = ['labels'] as const
+type DealUnsorted = (typeof DEAL_UNSORTED)[number]
+const DEAL_SORTED_COLUMNS = LIST_COLUMNS.deals.filter(
+  (column): column is Exclude<ListColumn<'deals'>, DealUnsorted> =>
+    !(DEAL_UNSORTED as readonly string[]).includes(column),
+)
+
 /**
- * Колонки, по которым список сортируется. У сделок — каждая колонка списка и поля «Сортувати
- * за» канбана (тикет crm-filters/24). Пустые значения (нет организации, не выиграна, без задач)
- * — в конце при обоих направлениях, равные — по id: курсор (значение и id последней строки)
- * однозначен и с пустыми значениями (apps/api/src/deals/board.ts).
+ * Колонки, по которым список сортируется. У сделок — каждая колонка списка, кроме «Мітки»
+ * (DEAL_UNSORTED), и поля «Сортувати за» канбана (тикет crm-filters/24). Пустые значения (нет
+ * организации, не выиграна, без задач) — в конце при обоих направлениях, равные — по id:
+ * курсор (значение и id последней строки) однозначен и с пустыми значениями
+ * (apps/api/src/deals/board.ts).
  */
 export const SORTABLE_COLUMNS = {
-  deals: [...LIST_COLUMNS.deals, ...DEAL_SORT_EXTRA],
+  deals: [...DEAL_SORTED_COLUMNS, ...DEAL_SORT_EXTRA],
   // «Власник» контакта — по имени владельца (тикет crm-pipedrive-look/19).
   contacts: ['name', 'owner', 'createdAt', 'updatedAt'],
   organizations: ['name', 'owner', 'createdAt', 'updatedAt'],
 } as const satisfies {
-  deals: readonly (ListColumn<'deals'> | (typeof DEAL_SORT_EXTRA)[number])[]
+  deals: readonly (Exclude<ListColumn<'deals'>, DealUnsorted> | (typeof DEAL_SORT_EXTRA)[number])[]
   contacts: readonly ListColumn<'contacts'>[]
   organizations: readonly ListColumn<'organizations'>[]
 }

@@ -49,6 +49,8 @@ export interface DealRow {
   custom?: CustomValues
   /** Метка следующей задачи (тикет crm-tasks/07); у выигранной и проигранной — null. */
   nextTask: NextTaskLabel | null
+  /** id меток сделки в порядке справочника (тикет crm-pipedrive-look/42; колонка — тикет 27). */
+  labelIds: string[]
 }
 
 /** Строка списка контактов (apps/api/src/contacts/list.ts). */

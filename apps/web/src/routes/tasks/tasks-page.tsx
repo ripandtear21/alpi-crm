@@ -315,13 +315,15 @@ export function TasksPage({
     queryFn: () => api.access(projectId),
     retry: false,
   })
-  // Товары и причины проигрыша — у условий «Угода: Товар», «Угода: Причина програшу» (crm-filters/32).
-  const { products, lostReasons } = useConditionDirectories(api.menu, projectId)
+  // Товары, причины проигрыша и метки — у условий «Угода: Товар», «Угода: Причина програшу»
+  // (crm-filters/32), «Угода: Мітки» (crm-pipedrive-look/27).
+  const { products, lostReasons, labels } = useConditionDirectories(api.menu, projectId)
   const options = taskFilterOptions(pipelines.data ?? [], filterOwners.data ?? [], {
     teams: teams.data ?? [],
     taskTypes: taskTypes.data ?? [],
     products,
     lostReasons,
+    labels,
   })
   // «Моя команда» — по своей команде из GET /project/access (тикет crm-filters/31).
   const visibilities: readonly SavedFilterVisibility[] = access.data
