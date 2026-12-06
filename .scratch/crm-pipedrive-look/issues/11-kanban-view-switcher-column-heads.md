@@ -27,10 +27,20 @@ Source: решение владельца 2026-12-04 (пункт 1); .scratch/cr
 ## Done when
 
 - [ ] Тест канбана: переключатель видов слева, «Список» ведёт на список с той же воронкой; шапка колонки — название и одна строка итога с числом и склонением для 1, 2, 5, 21 сделки; подсказка — суммы по валютам.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/kanban-page.test.tsx` exit 0 · mac - · ebdc4c125d73fe1a4246a339d0222ec2df0c8f7a
 - [ ] Тест переключателя видов: управляется с клавиатуры, выбранный вид отмечен.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/view-switcher/view-switcher.test.tsx` exit 0 · mac - · ebdc4c125d73fe1a4246a339d0222ec2df0c8f7a
 - [ ] Проверка axe без нарушений (как в существующих тестах экранов).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/view-switcher/view-switcher.test.tsx apps/web/src/routes/deals/kanban-page.test.tsx` exit 0 (axe) · mac - · ebdc4c125d73fe1a4246a339d0222ec2df0c8f7a
 - [ ] Скриншоты светлой и тёмной темы приложены к отчёту (1440 px).
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · ebdc4c125d73fe1a4246a339d0222ec2df0c8f7a
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
 ## Результат
+
+- Переключатель видов — `apps/web/src/components/view-switcher/view-switcher.tsx`: `nav` «Вид угод» с двумя ссылками-иконками «Воронка» и «Список», выбранная отмечена `aria-current="page"` и подсвечена. Имя ссылки — скрытым текстом, а не `aria-label`: e2e ищет выбор воронки через `getByLabel('Воронка')`, и `aria-label` у ссылки дал бы второе совпадение. На канбане стоит слева от заголовка «Угоди»; прежняя кнопка «Список» на панели убрана. «Воронка» ведёт на тот же канбан с выбором из адреса, «Список» — на список с той же воронкой и фильтром (`listHref`).
+- Колонки — 164 px через 4 px: на 1440 px (минус левая панель 216 px) помещается 7 колонок. Шапка — шеврон через `clip-path`, у первой колонки без выемки слева; на телефоне шапка прямоугольная, вкладки этапов не менялись.
+- Шапка: название с «…» и полным в `title`, ниже серым одной строкой «≈ N ₴ · M угод». Суммы по валютам и дата курса НБУ — в подсказке (`UahTotal` с `compact`). Без курса строка — суммы по валютам через «·», «курс НБУ недоступний» — в подсказке. Пустая колонка — «0 ₴ · 0 угод».
+- Число сделок осталось отдельным узлом `.kanban-col__count`, строка итога — классом `.kanban-col__sums`: по ним сверяют колонку e2e `acceptance.spec.ts` и `crm-rates-acceptance.spec.ts`. Поэтому склонение — отдельный ключ `kanban.deals_*` («угода / угоди / угод»), а не общий `count`.
+- Ключ `kanban.noSums` («сум немає») удалён. Ключ `lists:listView` больше не используется на канбане; файл `lists.json` вне трассы тикета, ключ оставлен — список подключит переключатель в тикете 12.
