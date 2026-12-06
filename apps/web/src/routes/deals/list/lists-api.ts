@@ -62,6 +62,18 @@ export interface ContactRow {
   organizationName: string | null
   language: string | null
   possibleDuplicate: boolean
+  /** Владелец (тикет crm-pipedrive-look/46): id участника проекта; null — нет. */
+  ownerId: string | null
+  /** Имя владельца — колонка «Власник» (тикет crm-pipedrive-look/19); null — владельца нет. */
+  ownerName: string | null
+  /**
+   * Сделки, где контакт основной, в охвате сделок пользователя (тикет crm-pipedrive-look/19):
+   * закрытые — выигранные и проигранные. Нет — сервер колонку не считал.
+   */
+  closedDeals?: number
+  openDeals?: number
+  /** Дата ближайшей невыполненной задачи контакта (YYYY-MM-DD) в охвате задач; null — нет. */
+  nextTaskDate?: string | null
   createdAt: string
   updatedAt: string
   custom?: CustomValues

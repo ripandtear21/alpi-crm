@@ -149,11 +149,37 @@ export interface ContactListItem {
   organizationName: string | null
   language: string | null
   possibleDuplicate: boolean
+  /** Владелец (тикет crm-pipedrive-look/46): id участника проекта; null — нет. */
+  ownerId: string | null
+  /** Имя владельца — колонка «Власник» (тикет crm-pipedrive-look/19); null — владельца нет. */
+  ownerName: string | null
+  /**
+   * Закрытые (выигранные и проигранные) сделки, где контакт основной, — только в охвате сделок
+   * того, кто смотрит. Только если колонка запрошена (`columns`).
+   */
+  closedDeals?: number
+  /** Открытые сделки, где контакт основной, в охвате сделок; только если колонка запрошена. */
+  openDeals?: number
+  /**
+   * Дата (YYYY-MM-DD) ближайшей невыполненной задачи контакта в охвате задач того, кто смотрит;
+   * null — таких задач нет. Только если колонка запрошена.
+   */
+  nextTaskDate?: string | null
   /** Значения пользовательских полей по коду (fields/values.ts). */
   custom: CustomValues
   createdAt: string
   updatedAt: string
 }
+
+/**
+ * Колонки списка контактов, которые считаются по сделкам и задачам (тикет crm-pipedrive-look/19):
+ * выдача считает только запрошенные в `columns`; без `columns` — все.
+ */
+export const CONTACT_COUNTED_COLUMNS = ['closedDeals', 'openDeals', 'nextTaskDate'] as const
+export type ContactCountedColumn = (typeof CONTACT_COUNTED_COLUMNS)[number]
+
+/** Значения считаемых колонок одного контакта: только запрошенные. */
+export type ContactCounted = Partial<Pick<ContactListItem, ContactCountedColumn>>
 
 /** Страница выдачи `/api/v1` (packages/shared, Page). */
 export type ContactListPage = Page<ContactListItem>
@@ -161,12 +187,26 @@ export type ContactListPage = Page<ContactListItem>
 type ContactSort = ListSort<'contacts'>
 const DEFAULT_SORT: ContactSort = { column: 'createdAt', direction: 'desc' }
 
+/** Имя владельца строки `contact` (тикет crm-pipedrive-look/46); владельца нет — null. */
+const OWNER_NAME = sql<string | null>`(select u.name from "user" u where u.id = contact.owner_id)`
+
+/**
+ * Ключ сортировки по имени владельца: пустой — пустая строка, как у организаций
+ * (organizations/list.ts) — первым по возрастанию, последним по убыванию.
+ */
+function ownerNameKey(): SortKey {
+  const order = sql`coalesce(${OWNER_NAME}, '')`
+  return { order, text: sql<string>`${order}`, cast: 'text' }
+}
+
 const SORT_KEYS: Record<ContactSort['column'], SortKey> = {
   name: {
     order: sql`concat_ws(' ', contact.first_name, contact.last_name)`,
     text: sql<string>`concat_ws(' ', contact.first_name, contact.last_name)`,
     cast: 'text',
   },
+  // Имя владельца (тикет crm-pipedrive-look/19); пустой — пустая строка, как у организаций.
+  owner: ownerNameKey(),
   createdAt: timeKey('contact.created_at'),
   updatedAt: timeKey('contact.updated_at'),
 }
@@ -195,6 +235,8 @@ export interface ContactListQuery {
   limit: number
   /** Только с `filter_id`: сколько условий сохранённого фильтра не применено. */
   unavailableConditions?: number
+  /** Какие считаемые колонки посчитать (тикет crm-pipedrive-look/19); нет — ни одной. */
+  counted?: readonly ContactCountedColumn[]
 }
 
 type Result<T> = Outcome<T, 'INVALID_CONTACT' | 'CUSTOM_FIELD_UNKNOWN' | FilterIdErrorCode>
@@ -227,6 +269,26 @@ export function withUnavailable<T extends object>(
   { unavailableConditions }: { unavailableConditions?: number },
 ): T & { unavailableConditions?: number } {
   return unavailableConditions === undefined ? body : { ...body, unavailableConditions }
+}
+
+/**
+ * Считаемые колонки из параметра `columns` (колонки списка через запятую, как у выгрузки): без
+ * параметра — все, с ним — только названные. Неизвестная колонка — 400 `columns`, поле вне
+ * каталога — 422.
+ */
+function readCounted(
+  raw: string | undefined,
+  custom: readonly CatalogField[],
+): Result<readonly ContactCountedColumn[]> {
+  if (raw === undefined) return ok(CONTACT_COUNTED_COLUMNS)
+  const chosen = readColumns('contacts', raw, custom)
+  if (!chosen.ok) {
+    return chosen.unknownCustomField === undefined
+      ? invalid('columns')
+      : unknownField(chosen.unknownCustomField)
+  }
+  const columns: readonly string[] = chosen.columns
+  return ok(CONTACT_COUNTED_COLUMNS.filter((column) => columns.includes(column)))
 }
 
 export async function readContactListQuery(c: Ctx): Promise<Result<ContactListQuery>> {
@@ -264,6 +326,8 @@ export async function readContactListQuery(c: Ctx): Promise<Result<ContactListQu
       ? undefined
       : decodePageCursor(rawCursor, sortName(sort), sortKey(sort, custom).cast)
   if (rawCursor !== undefined && cursor === undefined) return invalid('cursor')
+  const counted = readCounted(c.req.query('columns'), custom)
+  if (!counted.ok) return counted
   const timezone = await projectTimezone(c.get('db'), c.get('projectId'))
   return ok({
     filter: bothFilters(filter.filter, applied?.value.filter),
@@ -271,6 +335,7 @@ export async function readContactListQuery(c: Ctx): Promise<Result<ContactListQu
     timezone,
     sort,
     limit,
+    counted: counted.value,
     ...(cursor ? { cursor } : {}),
     ...(applied ? { unavailableConditions: applied.value.unavailableConditions } : {}),
   })
@@ -324,6 +389,22 @@ export async function contactListRows(
   return { rows: page, next_cursor: nextCursor }
 }
 
+/**
+ * Считаемые колонки `columns` контактов `ids` (тикет crm-pipedrive-look/19): по запросу на
+ * колонку-группу (сделки, задачи) на всю страницу, без запроса на строку. Сделки — где контакт
+ * основной, не в корзине, не слитые, в охвате чтения сделок того, кто смотрит (и роль может
+ * смотреть сделки); задачи — люди задачи (`task_contact`), не выполненные, не в корзине, в охвате
+ * чтения задач.
+ */
+export async function loadCounted(
+  _ctx: ContactListContext,
+  _ids: readonly string[],
+  _columns: readonly ContactCountedColumn[],
+): Promise<Map<string, ContactCounted>> {
+  // Ранняя проверка: реализация — после вердикта на тесты и интерфейс.
+  return new Map()
+}
+
 export async function listContactsPage(
   ctx: ContactListContext,
   query: ContactListQuery,
@@ -369,6 +450,7 @@ export async function listContactsPage(
     'contact',
     page.map((row) => row.custom),
   )
+  const counted = await loadCounted(ctx, ids, query.counted ?? [])
   return {
     data: page.map((row, index) => ({
       id: row.id,
@@ -381,6 +463,9 @@ export async function listContactsPage(
         row.organization_id === null ? null : (organizations.get(row.organization_id) ?? null),
       language: row.language,
       possibleDuplicate: row.possible_duplicate,
+      ownerId: row.owner_id,
+      ownerName: null,
+      ...counted.get(row.id),
       custom: custom[index] ?? {},
       createdAt: new Date(row.created_at).toISOString(),
       updatedAt: new Date(row.updated_at).toISOString(),

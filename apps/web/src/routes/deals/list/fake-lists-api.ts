@@ -104,6 +104,8 @@ export function fakeContactRow(fields: Partial<ContactRow> = {}): ContactRow {
     organizationName: null,
     language: null,
     possibleDuplicate: false,
+    ownerId: null,
+    ownerName: null,
     createdAt: '2026-11-01T10:00:00.000Z',
     updatedAt: '2026-11-01T10:00:00.000Z',
     ...fields,

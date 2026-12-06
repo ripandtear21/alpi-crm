@@ -1,7 +1,8 @@
 # Колонки списка контактов: открытые и закрытые сделки, дата следующей задачи, «Власник»
 
 Type: task
-Status: open
+Status: claimed 2026-12-06T11:44Z
+Branch: crm-pipedrive-look/19
 Blocked by: 46
 Source: решение владельца 2026-12-04 (пункт 2 — «колонки списков»); .scratch/crm-pipedrive-look/spec.md («Списки»; решение владельца 2026-12-04, ответ D — «Власник» у контактов, как в Pipedrive); docs/research/pipedrive-parity.md (строка 11.3); экран Pipedrive — docs/research/pipedrive-screens.md (§4.2 «Список контактов»); после `crm-filters/24` (правит `LIST_COLUMNS`); после 46 (владелец контакта `ownerId` в API и условие фильтра)
 
