@@ -8,12 +8,14 @@ import {
   useProjectCode,
 } from '../../components/project-switcher/current-project.tsx'
 import { fieldsSettingsAllowed } from './fields/fields-data.ts'
+import { labelsSettingsAllowed } from './labels-page.tsx'
 import './settings.css'
 
 // Настройки проекта: роли, пользователи, команды, журнал действий, история операций (тикет
-// crm-history/07), воронки, причины проигрыша, типы задач (тикет crm-tasks/02),
-// товары, поля, ключи API, вебхуки и источники регистраций; остальные подразделы придут со
-// своими тикетами. Пункт «Поля» — только с правом «поля» (тикет crm-fields/05), пункты «Вебхуки»
+// crm-history/07), воронки, причины проигрыша, метки сделок (тикет crm-pipedrive-look/25), типы
+// задач (тикет crm-tasks/02), товары, поля, ключи API, вебхуки и источники регистраций; остальные
+// подразделы придут со своими тикетами. Пункт «Мітки» — только с правом «воронки», пункт «Поля» —
+// только с правом «поля» (тикет crm-fields/05), пункты «Вебхуки»
 // (тикет crm-api/07) и «Джерела» (тикет crm-intake/07) — с правом «інтеграції: дивитися»: права
 // пользователя — `GET /project/access`.
 export function SettingsPage({
@@ -35,6 +37,7 @@ export function SettingsPage({
     enabled: projectId !== '',
   })
   const fieldsAllowed = rights.data ? fieldsSettingsAllowed(rights.data.permissions) : false
+  const labelsAllowed = rights.data ? labelsSettingsAllowed(rights.data.permissions) : false
   const integrationsAllowed = rights.data
     ? can(rights.data.permissions, 'integrations', 'view')
     : false
@@ -79,6 +82,13 @@ export function SettingsPage({
               {t('lostReasons.title')}
             </Link>
           </li>
+          {labelsAllowed && (
+            <li>
+              <Link to="/p/$code/settings/labels" params={{ code }}>
+                {t('labels.title')}
+              </Link>
+            </li>
+          )}
           <li>
             <Link to="/p/$code/settings/task-types" params={{ code }}>
               {t('taskTypes.title')}
