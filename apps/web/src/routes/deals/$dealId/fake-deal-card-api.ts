@@ -13,6 +13,7 @@ import {
   type DealCardApi,
   DealCardApiError,
   type OrganizationCard,
+  type StageDays,
 } from './deal-card-api.ts'
 
 // Подставной клиент карточки сделки для тестов: данные в памяти и правила API, которые
@@ -60,6 +61,11 @@ export interface FakeDealCardApi extends DealCardApi {
    * (`merged_into_id`, `merge_id`, `undo_until`), как API.
    */
   mergedInto: Record<string, Record<string, unknown>>
+  /**
+   * Дни на этапах (тикет crm-pipedrive-look/34): id сделки → ответ `stage-entries`; сделки нет
+   * в списке — истории нет, пустой ответ. По умолчанию у DEAL_ID: «Новий лід» 5, «Контакт» 3.
+   */
+  stageDaysOf: Record<string, StageDays[]>
 }
 
 let counter = 0
@@ -257,12 +263,22 @@ export function fakeDealCardApi({
     calls: [],
     required: {},
     sentCustom: [],
+    stageDaysOf: {
+      [DEAL_ID]: [
+        { stageId: STAGES.lead, days: 5 },
+        { stageId: STAGES.contact, days: 3 },
+      ],
+    },
 
     async access() {
       return structuredClone(api.me)
     },
     async deal(_projectId, id) {
       return structuredClone(deal(id))
+    },
+    async stageDays(_projectId, id) {
+      deal(id)
+      return structuredClone(api.stageDaysOf[id] ?? [])
     },
     async update(_projectId, id, fields) {
       return change(id, 'update', (found) => Object.assign(found, fields))

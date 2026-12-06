@@ -16,6 +16,7 @@ import { contactListRoutes } from './contacts/list.ts'
 import { dealsRoutes, pipelineAggregatesRoutes } from './deals/deals.ts'
 import { DEAL_CONTACT_DEPENDENTS } from './deals/dependents.ts'
 import { dealListRoutes } from './deals/list-routes.ts'
+import { stageEntriesRoutes } from './deals/stage-entries.ts'
 import { CUSTOM_FIELD_REQUIREMENTS, type StageRequirements } from './deals/stage-requirements.ts'
 import { duplicatesRoutes } from './duplicates/routes.ts'
 import type { WebhookDeliveryOptions } from './events/deliver.ts'
@@ -183,6 +184,8 @@ function v1Routes({
       .route('/filter-pins', filterPinsRoutes())
       .route('/trash', trashRoutes())
       .route('/deals', dealsRoutes({ stageRequirements }))
+      // Дни сделки на этапах текущей воронки (тикет crm-pipedrive-look/34): сессией и ключом API.
+      .route('/deals', stageEntriesRoutes())
       // Слияние сделок с откатом (тикет crm-intake/02) и откат слияний: только по сессии.
       .route('/deals', dealMergeRoutes())
       .route('/merges', mergesRoutes())

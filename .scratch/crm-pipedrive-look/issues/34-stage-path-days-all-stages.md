@@ -1,7 +1,8 @@
 # Полоса этапов: «N дн.» на каждом пройденном этапе
 
 Type: task
-Status: open
+Status: claimed 2026-12-06T02:18Z
+Branch: crm-pipedrive-look/34
 Blocked by: —
 Source: .scratch/crm-pipedrive-look/spec.md («Карточка сделки»); docs/research/pipedrive-parity.md (строка 7.8 — шевроны и цвета совпадают, дней на пройденных нет); экран Pipedrive — docs/research/pipedrive-screens.md (§3.2 «Строка 2 — полоса этапов»); опирается на `deal_stage_entry` (`crm-filters/15`)
 

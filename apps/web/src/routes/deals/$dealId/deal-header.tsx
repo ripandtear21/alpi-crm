@@ -184,7 +184,7 @@ export function DealHeader({ card }: { card: DealCardModel }) {
           )}
         </div>
       </div>
-      <StagePath card={card} place={place} />
+      <StagePath card={card} place={place} days={null} />
       <p className="deal-card__row3">
         <PipelineLink card={card} onOpen={() => setOpened('move')} />
       </p>
@@ -365,13 +365,18 @@ function Owner({
   )
 }
 
-function StagePath({
-  card,
-  place,
-}: {
+interface StagePathProps {
   card: DealCardModel
   place: (title: string, action: Placing) => Promise<void>
-}) {
+  /**
+   * Дни на этапах текущей воронки по id этапа (ответ `stage-entries`, тикет
+   * crm-pipedrive-look/34). Этапа нет — у него только название; null — дни ещё не загружены
+   * или не пришли: только названия.
+   */
+  days: ReadonlyMap<string, number> | null
+}
+
+function StagePath({ card, place }: StagePathProps) {
   const { t } = useTranslation('deal-card')
   const { deal, api, projectId } = card
   const pipeline = card.pipelines.find((item) => item.id === deal.pipelineId)
