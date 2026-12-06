@@ -66,6 +66,7 @@ import {
 } from './deal-card-api.ts'
 import type { DealCardModel } from './deal-card-page.tsx'
 import { ActionError, useCardErrorText } from './deal-errors.tsx'
+import { DealSummaryLabels } from './deal-summary-labels.tsx'
 import { DealMerges } from './merge/undo-deal-merge.tsx'
 import { Registrations } from './registrations/registrations.tsx'
 
@@ -609,6 +610,7 @@ function Summary({
           ` ${t('summary.participants', { count: deal.participants.length })}`}
       </>,
     ],
+    [t('fields.labels'), <DealSummaryLabels key="labels" card={card} />],
     [
       t('fields.expectedCloseDate'),
       deal.expectedCloseDate ? format.formatDate(deal.expectedCloseDate) : t('summary.empty'),

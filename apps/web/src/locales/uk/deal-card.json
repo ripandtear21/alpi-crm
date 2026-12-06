@@ -85,6 +85,9 @@
   "summary": {
     "title": "Підсумок",
     "productsTotal": "Сума по товарах",
+    "addLabels": "Додати мітки",
+    "editLabels": "Змінити мітки",
+    "labelsDone": "Готово",
     "empty": "Не вказано",
     "products_one": "{{count}} товар",
     "products_few": "{{count}} товари",

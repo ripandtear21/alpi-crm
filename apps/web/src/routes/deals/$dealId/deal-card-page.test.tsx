@@ -20,6 +20,15 @@ import {
   fieldDef,
   fieldGroup,
 } from '../../../components/custom-fields/fake-custom-fields-api.ts'
+import {
+  type DealLabelIds,
+  DealLabelsApiProvider,
+} from '../../../components/deal-labels/deal-labels-api.tsx'
+import {
+  dealLabel,
+  type FakeDealLabelsApi,
+  fakeDealLabelsApi,
+} from '../../../components/deal-labels/fake-deal-labels-api.ts'
 import { axeViolations } from '../../../components/filter-menu/axe.ts'
 import { ContactsApiProvider } from '../../../components/organization-form/contacts-api-context.tsx'
 import { fakeProjectsApi } from '../../../components/project-switcher/fake-projects-api.ts'
@@ -131,6 +140,30 @@ function contactsOver(api: FakeDealCardApi): FakeContactsApi {
   return contacts
 }
 
+/**
+ * Клиент меток над сделками подставного API карточки: поставленная или снятая метка меняет
+ * `labelIds` той же сделки, что читает карточка, — как на сервере (apps/api/src/deals/labels.ts).
+ */
+function labelsOver(
+  api: FakeDealCardApi,
+  labels: ReturnType<typeof dealLabel>[] = [],
+): FakeDealLabelsApi {
+  const fake = fakeDealLabelsApi({
+    labels,
+    deals: Object.fromEntries(api.deals.map((deal) => [deal.id, deal.labelIds])),
+  })
+  const sync = (view: DealLabelIds) => {
+    const deal = api.deals.find((item) => item.id === view.id)
+    if (deal) deal.labelIds = [...view.labelIds]
+    return view
+  }
+  const add = fake.addToDeal
+  const remove = fake.removeFromDeal
+  fake.addToDeal = async (...args) => sync(await add(...args))
+  fake.removeFromDeal = async (...args) => sync(await remove(...args))
+  return fake
+}
+
 async function renderCard({
   api = fakeDealCardApi(),
   timeline = fakeTimelineApi(timelineItems()),
@@ -144,6 +177,7 @@ async function renderCard({
   tasks = fakeTasksApi(),
   preferences,
   contacts = contactsOver(api),
+  labels = labelsOver(api),
 }: {
   api?: FakeDealCardApi
   timeline?: FakeTimelineApi
@@ -164,6 +198,8 @@ async function renderCard({
   preferences?: PreferencesApi
   /** Клиент контактов блока «Контакт» (тикет crm-pipedrive-look/31); по умолчанию — над `api`. */
   contacts?: FakeContactsApi
+  /** Метки «Підсумку» (тикет crm-pipedrive-look/26); по умолчанию — справочник пуст, над `api`. */
+  labels?: FakeDealLabelsApi
 } = {}) {
   const queryClient = new QueryClient()
   const router = createAppRouter({
@@ -184,7 +220,9 @@ async function renderCard({
             <DealMergesApiProvider api={merges}>
               <RegistrationsApiProvider api={registrations}>
                 <TasksApiProvider api={tasks}>
-                  <RouterProvider router={router} />
+                  <DealLabelsApiProvider api={labels}>
+                    <RouterProvider router={router} />
+                  </DealLabelsApiProvider>
                 </TasksApiProvider>
               </RegistrationsApiProvider>
             </DealMergesApiProvider>
@@ -194,7 +232,7 @@ async function renderCard({
     </I18nextProvider>,
   )
   await screen.findByRole('heading', { level: 1 })
-  return { api, timeline, router, merges, registrations, contacts }
+  return { api, timeline, router, merges, registrations, contacts, labels }
 }
 
 const historyList = () => screen.findByRole('list', { name: 'Історія' })
@@ -1305,6 +1343,156 @@ describe('карточка сделки: блок «Контакт» — все 
     } finally {
       style.remove()
     }
+  })
+})
+
+describe('карточка сделки: метки в «Підсумку» (тикет crm-pipedrive-look/26)', () => {
+  const HOT = dealLabel({ name: 'Гарячий клієнт', color: 'red', position: 1 })
+  const VIP = dealLabel({ name: 'VIP', color: 'purple', position: 2 })
+
+  function summaryBlock(title = 'Підсумок') {
+    const head = [...document.querySelectorAll('.deal-card__block-head')].find(
+      (item) => item.textContent === title,
+    )
+    const block = head?.closest('details')
+    if (!(block instanceof HTMLElement)) throw new Error(`нет блока «${title}»`)
+    return block
+  }
+
+  /** Названия чипов строки «Мітки» (без чипов выбора меток). */
+  function chipNames(block: HTMLElement, name = 'Мітки') {
+    const list = within(block).queryByRole('list', { name })
+    return list
+      ? within(list)
+          .getAllByRole('listitem')
+          .map((item) => item.textContent)
+      : []
+  }
+
+  const checkbox = (scope: HTMLElement, name: string) =>
+    within(scope).getByRole('checkbox', { name }) as HTMLInputElement
+
+  it('поставить две метки и снять одну — три запроса по одной метке, чипы верны; лента перечитана', async () => {
+    const api = fakeDealCardApi()
+    const labels = labelsOver(api, [HOT, VIP])
+    const timeline = fakeTimelineApi(timelineItems())
+    const page = timeline.page.bind(timeline)
+    let reads = 0
+    timeline.page = (...args) => {
+      reads += 1
+      return page(...args)
+    }
+    await renderCard({ api, labels, timeline })
+    const block = summaryBlock()
+    fireEvent.click(await within(block).findByRole('button', { name: 'Додати мітки' }))
+    const picker = await within(block).findByRole('group', { name: 'Мітки' })
+    await historyList()
+    const before = reads
+
+    fireEvent.click(checkbox(picker, 'VIP'))
+    await waitFor(() => expect(chipNames(block)).toEqual(['VIP']))
+    await waitFor(() => expect(checkbox(picker, 'VIP').disabled).toBe(false))
+    fireEvent.click(checkbox(picker, 'Гарячий клієнт'))
+    await waitFor(() => expect(chipNames(block)).toEqual(['Гарячий клієнт', 'VIP']))
+    await waitFor(() => expect(checkbox(picker, 'Гарячий клієнт').disabled).toBe(false))
+    fireEvent.click(checkbox(picker, 'VIP'))
+    await waitFor(() => expect(chipNames(block)).toEqual(['Гарячий клієнт']))
+
+    expect(labels.calls.filter((call) => call.method !== 'list')).toEqual([
+      { method: 'addToDeal', dealId: DEAL_ID, labelId: VIP.id },
+      { method: 'addToDeal', dealId: DEAL_ID, labelId: HOT.id },
+      { method: 'removeFromDeal', dealId: DEAL_ID, labelId: VIP.id },
+    ])
+    expect(api.deals[0]?.labelIds).toEqual([HOT.id])
+    expect(checkbox(picker, 'VIP').checked).toBe(false)
+    expect(checkbox(picker, 'Гарячий клієнт').checked).toBe(true)
+    // Изменение меток пишется в историю сделки (тикет 43): лента перечитывается.
+    await waitFor(() => expect(reads).toBeGreaterThan(before))
+
+    fireEvent.click(within(block).getByRole('button', { name: 'Готово' }))
+    expect(within(block).queryByRole('group', { name: 'Мітки' })).toBeNull()
+    const toggle = within(block).getByRole('button', { name: 'Змінити мітки' })
+    expect(document.activeElement).toBe(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it('Escape закрывает выбор меток, фокус — на кнопке', async () => {
+    const api = fakeDealCardApi({ deals: [sampleDeal({ labelIds: [VIP.id] })] })
+    await renderCard({ api, labels: labelsOver(api, [HOT, VIP]) })
+    const block = summaryBlock()
+    await waitFor(() => expect(chipNames(block)).toEqual(['VIP']))
+    const toggle = within(block).getByRole('button', { name: 'Змінити мітки' })
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    const picker = await within(block).findByRole('group', { name: 'Мітки' })
+    fireEvent.keyDown(checkbox(picker, 'VIP'), { key: 'Escape' })
+    expect(within(block).queryByRole('group', { name: 'Мітки' })).toBeNull()
+    expect(document.activeElement).toBe(toggle)
+  })
+
+  it('предел 20 меток: 21-я — сообщение DEAL_LABEL_LIMIT_REACHED, флажок снят, чипов 20', async () => {
+    const many = Array.from({ length: 21 }, (_, index) =>
+      dealLabel({ name: `Мітка ${index + 1}`, position: index + 1 }),
+    )
+    const api = fakeDealCardApi({
+      deals: [sampleDeal({ labelIds: many.slice(0, 20).map((label) => label.id) })],
+    })
+    const labels = labelsOver(api, many)
+    await renderCard({ api, labels })
+    const block = summaryBlock()
+    await waitFor(() => expect(chipNames(block)).toHaveLength(20))
+    fireEvent.click(within(block).getByRole('button', { name: 'Змінити мітки' }))
+    const picker = await within(block).findByRole('group', { name: 'Мітки' })
+    fireEvent.click(checkbox(picker, 'Мітка 21'))
+    expect((await within(block).findByRole('alert')).textContent).toBe(
+      'В угоди вже 20 міток — більше поставити не можна.',
+    )
+    await waitFor(() => expect(checkbox(picker, 'Мітка 21').disabled).toBe(false))
+    expect(checkbox(picker, 'Мітка 21').checked).toBe(false)
+    expect(chipNames(block)).toHaveLength(20)
+    expect(labels.calls.filter((call) => call.method !== 'list')).toEqual([
+      { method: 'addToDeal', dealId: DEAL_ID, labelId: many[20]?.id },
+    ])
+  })
+
+  it('без права «угоди: змінювати» — чипы без кнопки и без флажков', async () => {
+    const api = fakeDealCardApi({ deals: [sampleDeal({ labelIds: [VIP.id] })] })
+    api.me.permissions.actions.deals = ['view']
+    await renderCard({ api, labels: labelsOver(api, [HOT, VIP]) })
+    const block = summaryBlock()
+    await waitFor(() => expect(chipNames(block)).toEqual(['VIP']))
+    expect(within(block).queryByRole('button', { name: /мітки/i })).toBeNull()
+    expect(within(block).queryByRole('checkbox')).toBeNull()
+  })
+
+  it('менеджер у чужой сделки (охват «свои») — без кнопки; без меток — «Не вказано»', async () => {
+    const api = fakeDealCardApi({
+      role: 'manager',
+      deals: [sampleDeal({ ownerId: OTHER_USER_ID })],
+    })
+    await renderCard({ api, labels: labelsOver(api, [HOT, VIP]) })
+    const block = summaryBlock()
+    const row = await waitFor(() => {
+      const found = [...block.querySelectorAll('.deal-card__row')].find(
+        (item) => item.querySelector('dt')?.textContent === 'Мітки',
+      )
+      if (!found) throw new Error('нет строки «Мітки»')
+      return found as HTMLElement
+    })
+    await waitFor(() => expect(row.querySelector('dd')?.textContent).toBe('Не вказано'))
+    expect(within(block).queryByRole('button', { name: /мітки/i })).toBeNull()
+  })
+
+  it('axe: строка с чипами и открытый выбор меток — без нарушений; тексты ru', async () => {
+    const api = fakeDealCardApi({ deals: [sampleDeal({ labelIds: [VIP.id] })] })
+    await renderCard({ api, labels: labelsOver(api, [HOT, VIP]), language: 'ru' })
+    const block = summaryBlock('Сводка')
+    await waitFor(() => expect(chipNames(block, 'Метки')).toEqual(['VIP']))
+    expect(await axeViolations(block)).toEqual([])
+    fireEvent.click(within(block).getByRole('button', { name: 'Изменить метки' }))
+    await within(block).findByRole('group', { name: 'Метки' })
+    expect(within(block).getByRole('button', { name: 'Готово' })).toBeTruthy()
+    expect(await axeViolations(block)).toEqual([])
   })
 })
 

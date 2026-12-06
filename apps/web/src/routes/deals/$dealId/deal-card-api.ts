@@ -58,6 +58,11 @@ export interface DealCard {
   productsTotal: number
   /** Значения пользовательских полей по коду (тикет crm-fields/02), без скрытых от роли групп. */
   custom: Record<string, unknown>
+  /**
+   * id меток сделки в порядке справочника (тикет crm-pipedrive-look/42). Меняются по одной через
+   * клиент меток (components/deal-labels/deal-labels-api.tsx) — «Підсумок», тикет 26.
+   */
+  labelIds: string[]
 }
 
 /** Контакт (ContactView в apps/api/src/contacts/contacts.ts). */
