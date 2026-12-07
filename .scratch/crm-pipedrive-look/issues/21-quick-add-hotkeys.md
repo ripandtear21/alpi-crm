@@ -29,8 +29,10 @@ Source: решение владельца 2026-12-04 (пункт 2 — «„+“
 
 - [ ] Тест меню: пункты с клавишами; каждый пункт открывает своё окно; пункт без права скрыт.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/layout/quick-add.test.tsx` exit 0 · mac - · d261227d
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/layout/quick-add.test.tsx` exit 0 · mac - · 7c0430d0
 - [ ] Тест клавиш: D открывает окно сделки; в поле ввода «d» печатается и окна нет; с Ctrl — ничего.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/layout/quick-add.test.tsx` exit 0 · mac - · d261227d
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/layout/quick-add.test.tsx` exit 0 · mac - · 7c0430d0
 - [ ] Тест окна заметки: выбрать сделку поиском, сохранить — заметка в её ленте.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/note-form/quick-note-dialog.test.tsx` exit 0 · mac - · 2919a3e95ae6695c16f59910ed3a1b4d861f00ea
 - [ ] Прогон Playwright: на списке задач нажать P — создать контакт; нажать N — заметка к нему; вывод с кодом выхода приложен к отчёту.
