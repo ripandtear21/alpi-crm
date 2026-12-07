@@ -185,3 +185,30 @@ Code: `apps/web/src/components/task-form/task-form.tsx:261-299` · key lines: 26
 3. Откуда у поля «Контакт» доступное имя, если видимая подпись скрыта от читалки?
    - Ответ: из скрытой подписи самого поиска (`Combobox` с `hideLabel`); видимая — только для глаз, чтобы имя не звучало дважды.
    - Строки: `apps/web/src/routes/deals/new-deal-dialog.tsx:438-455`
+
+## 8. Что нашёл review и что осталось
+
+> VERIFIED
+> Consider: [low] apps/web/src/components/deal-labels/label-picker.tsx:258 — открытый список меток уходит под нижнюю панель окна «Нова угода» на 1440×900, пятая метка видна только после прокрутки; исправление — scrollIntoView({block:'nearest'}) у панели; [low] apps/web/src/components/task-form/task-form.css:26 — подписи формы задачи 13px/600 по тикету, подписи «Нової угоди» 14px/500 по дизайн-системе (ui.css:143): стиль подписей двух форм разный — решает владелец
+> Noted: [low] apps/web/src/components/task-form/task-form.css:104 — на 390 px «Важливість» и «Показувати як» по 169 px, время в две строки — адаптация узкого экрана; высота полей 36 px, а не 38 из тикета — токен --control-h дизайн-системы (tokens.css:263); new-deal-dialog.css вне «Where in code» — заменяет импорт чужого record-card.css; axe формы задачи: scrollable-region-focusable на .day-column__grid из day-column.tsx — файл не тронут, нарушение было до PR
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 91002
+> Не проверил: axe формы задачи на сборке main; быстрое добавление и календарь задач в браузере.
+
+Code: `apps/web/src/components/deal-labels/label-picker.tsx:258-258` · key lines: 258
+
+```tsx
+          {picker}
+```
+
+Code: `apps/web/src/components/task-form/task-form.css:26-26` · key lines: 26
+
+```css
+.task-form__label,
+```
+
+Code: `apps/web/src/components/task-form/task-form.css:104-104` · key lines: 104
+
+```css
+@media (max-width: 480px) {
+```

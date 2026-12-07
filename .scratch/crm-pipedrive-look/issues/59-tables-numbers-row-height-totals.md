@@ -1,7 +1,7 @@
 # Таблицы: шапка на одной оси, числа вправо, строки ниже, итог и действия на своих местах
 
 Type: task
-Status: claimed 2026-12-07T12:01Z
+Status: done 2026-12-07T13:12Z
 PR: #299
 Branch: crm-pipedrive-look/59
 Blocked by: 51, 57
@@ -41,9 +41,13 @@ Source: отчёт о проверке вёрстки `/Users/Bogdan/projects/al
 
 - [ ] Тест таблицы: числовые колонки и их заголовки помечены выравниванием вправо (класс или атрибут колонки).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/ui/table.test.tsx apps/web/src/routes/contacts/contacts-list-page.test.tsx apps/web/src/routes/deals/list/lists.test.tsx` exit 0 · mac - · 19a89c1f15179513b2bee747257ca47bcce524b2
+  - evidence: review pass · PR #299 · - - · 116375f6e14be685feed1f5c08dd1d49f4fc758a
 - [ ] Скриншоты светлой и тёмной темы 1440 px и 390 px: список сделок, контактов, корзина — чекбокс шапки на оси подписей, суммы и их заголовки справа, строка не выше 36 px, «Показати ще» по центру, действия корзины справа.
+  - evidence: review pass · PR #299 · - - · 116375f6e14be685feed1f5c08dd1d49f4fc758a
 - [ ] Проверка axe без нарушений.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/lists.test.tsx apps/web/src/routes/contacts/contacts-list-page.test.tsx` exit 0 (axe на таблице корзины и контактов) · mac - · 19a89c1f15179513b2bee747257ca47bcce524b2
+  - evidence: review pass · PR #299 · - - · 116375f6e14be685feed1f5c08dd1d49f4fc758a
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47820447448 · ci - · 116375f6e14be685feed1f5c08dd1d49f4fc758a
 
 ## Результат
