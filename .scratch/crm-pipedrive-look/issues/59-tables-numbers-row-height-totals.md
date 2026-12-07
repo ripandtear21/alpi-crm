@@ -39,8 +39,10 @@ Source: отчёт о проверке вёрстки `/Users/Bogdan/projects/al
 ## Done when
 
 - [ ] Тест таблицы: числовые колонки и их заголовки помечены выравниванием вправо (класс или атрибут колонки).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/ui/table.test.tsx apps/web/src/routes/contacts/contacts-list-page.test.tsx apps/web/src/routes/deals/list/lists.test.tsx` exit 0 · mac - · 19a89c1f15179513b2bee747257ca47bcce524b2
 - [ ] Скриншоты светлой и тёмной темы 1440 px и 390 px: список сделок, контактов, корзина — чекбокс шапки на оси подписей, суммы и их заголовки справа, строка не выше 36 px, «Показати ще» по центру, действия корзины справа.
 - [ ] Проверка axe без нарушений.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/lists.test.tsx apps/web/src/routes/contacts/contacts-list-page.test.tsx` exit 0 (axe на таблице корзины и контактов) · mac - · 19a89c1f15179513b2bee747257ca47bcce524b2
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
 ## Результат
