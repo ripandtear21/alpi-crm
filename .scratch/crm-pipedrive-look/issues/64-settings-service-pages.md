@@ -1,7 +1,8 @@
 # Настройки воронок и меток, дубли, личные настройки, плитки настроек — выравнивание и сетки
 
 Type: task
-Status: open
+Status: claimed 2026-12-06T23:45Z
+Branch: crm-pipedrive-look/64
 Blocked by: —
 Source: отчёт о проверке вёрстки `/Users/Bogdan/projects/alpi-crm-screens/layout-fixes-2026-12-06.md` (п. 17, 24; скриншоты `17b-settings-pipelines`, `17c-settings-labels`, `19-duplicates`, `16b-personal-settings`, `17-settings-main`, `23-manager-settings` в `/Users/Bogdan/projects/alpi-crm-screens/all/`). Экранов Pipedrive у этих страниц в описи нет — раскладка по дизайн-системе `docs/design/actum-design-system.md`.
 

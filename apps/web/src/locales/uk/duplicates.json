@@ -30,7 +30,9 @@
     "pair": "{{a}} і {{b}}",
     "notDuplicate": "Не дубль",
     "notDuplicateLabel": "Не дубль: {{a}} і {{b}}",
-    "merge": "Об'єднати"
+    "merge": "Об'єднати",
+    "mergeLabel": "Об'єднати: {{a}} і {{b}}",
+    "mergeAll": "Об'єднати всі ({{count}})"
   },
   "merge": {
     "title": "Об'єднати записи",

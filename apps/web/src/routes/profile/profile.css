@@ -29,11 +29,19 @@
   font-size: var(--fs-meta);
 }
 
+/* Подпись и значение — по одной базовой линии: у подписи шрифт мельче, и по верху она стояла
+   на 1–2 px выше значения (тикет crm-pipedrive-look/64). */
 .profile-page__account {
   display: grid;
   grid-template-columns: max-content 1fr;
+  align-items: baseline;
   gap: var(--s-2) var(--s-4);
   margin: 0;
+}
+
+/* Списки — по ширине значений вроде «24 години», а не на всю панель (было 536 px). */
+.profile-page__panel .ui-select {
+  max-width: 320px;
 }
 
 .profile-page__account dt {

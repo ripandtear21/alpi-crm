@@ -3,6 +3,7 @@ import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, it } from 'vitest'
+import { axeViolations } from '../../components/filter-menu/axe.ts'
 import { fakeProjectsApi } from '../../components/project-switcher/fake-projects-api.ts'
 import { createI18n, type Language } from '../../i18n/index.ts'
 import { createAppRouter } from '../../router.tsx'
@@ -149,7 +150,7 @@ describe('экран «Дублі»', () => {
   it("«Об'єднати» группу из трёх: предпросмотр, два слияния в выбранную, откат каждого", async () => {
     const api = await renderAt('/duplicates')
     const group = await screen.findByRole('article', { name: 'Група схожих записів: 3' })
-    fireEvent.click(within(group).getByRole('button', { name: "Об'єднати" }))
+    fireEvent.click(within(group).getByRole('button', { name: "Об'єднати всі (3)" }))
     const dialog = await screen.findByRole('dialog', { name: "Об'єднати записи" })
     // По умолчанию остаётся самая старая запись (2); выбираем первую.
     const keep = within(dialog).getAllByRole('radio') as HTMLInputElement[]
@@ -195,7 +196,7 @@ describe('экран «Дублі»', () => {
     })
     await renderAt('/duplicates', { api })
     const group = await screen.findByRole('article', { name: 'Група схожих записів: 3' })
-    fireEvent.click(within(group).getByRole('button', { name: "Об'єднати" }))
+    fireEvent.click(within(group).getByRole('button', { name: "Об'єднати всі (3)" }))
     const dialog = await screen.findByRole('dialog', { name: "Об'єднати записи" })
     const pairs = await within(dialog).findByRole('region', {
       name: "Угоди, які теж буде об'єднано",
@@ -231,7 +232,7 @@ describe('экран «Дублі»', () => {
     })
     await renderAt('/duplicates', { api })
     const group = await screen.findByRole('article', { name: 'Група схожих записів: 3' })
-    fireEvent.click(within(group).getByRole('button', { name: "Об'єднати" }))
+    fireEvent.click(within(group).getByRole('button', { name: "Об'єднати всі (3)" }))
     const dialog = await screen.findByRole('dialog', { name: "Об'єднати записи" })
     expect(
       await within(dialog).findByText(/Немає права змінювати обидві угоди в цій воронці/),
@@ -247,7 +248,7 @@ describe('экран «Дублі»', () => {
     api.failNext('MERGE_DEAL_FORBIDDEN', 403)
     await renderAt('/duplicates', { api })
     const group = await screen.findByRole('article', { name: 'Група схожих записів: 3' })
-    fireEvent.click(within(group).getByRole('button', { name: "Об'єднати" }))
+    fireEvent.click(within(group).getByRole('button', { name: "Об'єднати всі (3)" }))
     const dialog = await screen.findByRole('dialog')
     expect(
       await within(dialog).findByText(
@@ -267,6 +268,75 @@ describe('экран «Дублі»', () => {
     await waitFor(() => expect(screen.queryByRole('article')).toBeNull())
     expect(api.calls).toEqual([`not-duplicate contact ${ID(1)} ${ID(2)}`])
     expect(await screen.findByText('Схожих контактів немає.')).toBeTruthy()
+  })
+
+  it("«Не дубль» и «Об'єднати» — в строке своей пары; пара из двух записей — без кнопки группы (crm-pipedrive-look/64)", async () => {
+    await renderAt('/duplicates')
+    const group = await screen.findByRole('article', { name: 'Група схожих записів: 3' })
+    const pairs = within(within(group).getByRole('list', { name: 'Пари' })).getAllByRole('listitem')
+    expect(pairs).toHaveLength(2)
+    const [first, second] = pairs as [HTMLElement, HTMLElement]
+    // Обе кнопки — внутри элемента своей пары, с именами записей этой пары.
+    expect(
+      within(first).getByRole('button', { name: 'Не дубль: Олена Коваленко і Олена Коваленко' }),
+    ).toBeTruthy()
+    expect(
+      within(first).getByRole('button', { name: "Об'єднати: Олена Коваленко і Олена Коваленко" }),
+    ).toBeTruthy()
+    expect(
+      within(second).getByRole('button', {
+        name: 'Не дубль: Олена Коваленко і Олена К. Коваленко',
+      }),
+    ).toBeTruthy()
+    expect(
+      within(second).getByRole('button', {
+        name: "Об'єднати: Олена Коваленко і Олена К. Коваленко",
+      }),
+    ).toBeTruthy()
+    // Группа из трёх записей сохраняет слияние всех сразу — отдельной кнопкой группы.
+    expect(within(group).getByRole('button', { name: "Об'єднати всі (3)" })).toBeTruthy()
+  })
+
+  it("группа из двух записей: одна пара с «Не дубль» и «Об'єднати», кнопки группы нет", async () => {
+    await renderAt('/duplicates', {
+      api: createFakeDuplicatesApi([DEALS], { contact: null, deal: 1 }),
+    })
+    const group = await screen.findByRole('article', { name: 'Група схожих записів: 2' })
+    const pair = within(within(group).getByRole('list', { name: 'Пари' })).getByRole('listitem')
+    expect(
+      within(pair).getByRole('button', { name: "Об'єднати: Курс AI і Курс AI повторно" }),
+    ).toBeTruthy()
+    expect(
+      within(pair).getByRole('button', { name: 'Не дубль: Курс AI і Курс AI повторно' }),
+    ).toBeTruthy()
+    expect(within(group).getAllByRole('button', { name: /^Об'єднати/ })).toHaveLength(1)
+  })
+
+  it("«Об'єднати» пары открывает окно только с её двумя записями", async () => {
+    const api = await renderAt('/duplicates')
+    const group = await screen.findByRole('article', { name: 'Група схожих записів: 3' })
+    fireEvent.click(
+      within(group).getByRole('button', {
+        name: "Об'єднати: Олена Коваленко і Олена К. Коваленко",
+      }),
+    )
+    const dialog = await screen.findByRole('dialog', { name: "Об'єднати записи" })
+    // Пара 2–3: по умолчанию остаётся самая старая — запись 2.
+    const keep = within(dialog).getAllByRole('radio') as HTMLInputElement[]
+    expect(keep).toHaveLength(2)
+    expect(keep.map((radio) => radio.checked)).toEqual([true, false])
+    fireEvent.click(within(dialog).getByRole('button', { name: "Об'єднати (1)" }))
+    await waitFor(() =>
+      expect(api.calls.filter((call) => call.startsWith('merge'))).toEqual([
+        `merge contact ${ID(2)} ${ID(3)}`,
+      ]),
+    )
+  })
+
+  it('axe: группы дублей — без нарушений', async () => {
+    await renderAt('/duplicates')
+    const group = await screen.findByRole('article', { name: 'Група схожих записів: 3' })
+    expect(await axeViolations(group)).toEqual([])
   })
 
   it('без права «изменять» ни на один раздел — нет счётчика, пункта меню и экрана', async () => {
@@ -291,7 +361,7 @@ describe('экран «Дублі»', () => {
     expect(await screen.findByRole('heading', { level: 1, name: 'Дубли' })).toBeTruthy()
     expect(await screen.findByRole('link', { name: 'Дублей: 2' })).toBeTruthy()
     const group = await screen.findByRole('article', { name: 'Группа похожих записей: 3' })
-    expect(within(group).getByRole('button', { name: 'Объединить' })).toBeTruthy()
+    expect(within(group).getByRole('button', { name: 'Объединить все (3)' })).toBeTruthy()
     expect(within(group).getAllByText('Одинаковый телефон')).toHaveLength(2)
     expect(screen.getByRole('tab', { name: 'Сделки: 1' })).toBeTruthy()
   })
@@ -301,7 +371,7 @@ describe('экран «Дублі»', () => {
     await renderAt('/duplicates')
     expect(await screen.findByRole('link', { name: 'Дублів: 2' })).toBeTruthy()
     const group = await screen.findByRole('article', { name: 'Група схожих записів: 3' })
-    fireEvent.click(within(group).getByRole('button', { name: "Об'єднати" }))
+    fireEvent.click(within(group).getByRole('button', { name: "Об'єднати всі (3)" }))
     expect(await screen.findByRole('dialog', { name: "Об'єднати записи" })).toBeTruthy()
   })
 })

@@ -27,7 +27,7 @@ import { NoAccess } from '../../layout/no-access.tsx'
 import { Button } from '../../ui/button.tsx'
 import { Dialog } from '../../ui/dialog.tsx'
 import { Skeleton } from '../../ui/feedback.tsx'
-import { Field, Input, Select } from '../../ui/field.tsx'
+import { Input, Select } from '../../ui/field.tsx'
 import { moved, type Notice, NoticeLine, OrderButtons } from './directory-controls.tsx'
 import './labels.css'
 
@@ -186,75 +186,80 @@ function LabelsEditor({
       <h1>{t('labels.title')}</h1>
       <p className="directory__hint">{t('labels.hint')}</p>
       <NoticeLine notice={notice} />
-      {labels.data.length === 0 && <p>{t('labels.empty')}</p>}
-      {labels.data.length > 0 && (
-        <ol className="directory__list" aria-label={t('labels.listLabel')}>
-          {labels.data.map((label, index) => (
-            <li
-              key={`${label.id}|${label.name}|${label.color}`}
-              aria-label={label.name}
-              draggable={allowed.edit}
-              onDragStart={(event) => {
-                event.dataTransfer?.setData('text/plain', label.id)
-                setDragged(label.id)
-              }}
-              onDragOver={(event) => event.preventDefault()}
-              onDrop={(event) => {
-                event.preventDefault()
-                const id = dragged ?? event.dataTransfer?.getData('text/plain') ?? null
-                setDragged(null)
-                if (allowed.edit && id && ids.includes(id)) reorder(placed(ids, id, index))
-              }}
-              onDragEnd={() => setDragged(null)}
-            >
-              {allowed.edit ? (
-                // Название уже в поле правки — рядом только цвет, без второго названия.
-                <span
-                  className={`labels__dot deal-label-chip__dot deal-label--${label.color}`}
-                  aria-hidden="true"
-                />
-              ) : (
-                <LabelChip label={label} variant="dot" />
-              )}
-              <LabelForm
-                label={label}
-                editable={allowed.edit}
-                pending={change.isPending}
-                run={run}
-                onSave={(value) => api.update(projectId, label.id, value)}
-              />
-              {allowed.edit && (
-                <OrderButtons
-                  name={label.name}
-                  index={index}
-                  count={labels.data.length}
+      {/* Список и строка «Нова мітка» — в одной карточке и на одной сетке колонок (labels.css):
+          поле новой метки той же ширины, что поля строк (тикет crm-pipedrive-look/64). */}
+      <div className="directory__card labels__card">
+        {labels.data.length === 0 && <p>{t('labels.empty')}</p>}
+        {labels.data.length > 0 && (
+          <ol className="directory__list labels__list" aria-label={t('labels.listLabel')}>
+            {labels.data.map((label, index) => (
+              <li
+                key={`${label.id}|${label.name}|${label.color}`}
+                aria-label={label.name}
+                draggable={allowed.edit}
+                onDragStart={(event) => {
+                  event.dataTransfer?.setData('text/plain', label.id)
+                  setDragged(label.id)
+                }}
+                onDragOver={(event) => event.preventDefault()}
+                onDrop={(event) => {
+                  event.preventDefault()
+                  const id = dragged ?? event.dataTransfer?.getData('text/plain') ?? null
+                  setDragged(null)
+                  if (allowed.edit && id && ids.includes(id)) reorder(placed(ids, id, index))
+                }}
+                onDragEnd={() => setDragged(null)}
+              >
+                {allowed.edit ? (
+                  // Название уже в поле правки — рядом только цвет, без второго названия.
+                  <span
+                    className={`labels__dot deal-label-chip__dot deal-label--${label.color}`}
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <LabelChip label={label} variant="dot" />
+                )}
+                <LabelForm
+                  label={label}
+                  editable={allowed.edit}
                   pending={change.isPending}
-                  onMove={(delta) => reorder(moved(ids, index, delta))}
+                  run={run}
+                  onSave={(value) => api.update(projectId, label.id, value)}
                 />
-              )}
-              {allowed.delete && (
-                <Button
-                  size="sm"
-                  type="button"
-                  variant="danger"
-                  aria-label={t('labels.deleteOf', { name: label.name })}
-                  disabled={change.isPending}
-                  onClick={() => setDeleting(label)}
-                >
-                  {t('labels.delete')}
-                </Button>
-              )}
-            </li>
-          ))}
-        </ol>
-      )}
-      {allowed.create && (
-        <CreateForm
-          pending={change.isPending}
-          run={run}
-          onCreate={(draft) => api.create(projectId, draft)}
-        />
-      )}
+                {allowed.edit && (
+                  <OrderButtons
+                    name={label.name}
+                    index={index}
+                    count={labels.data.length}
+                    pending={change.isPending}
+                    onMove={(delta) => reorder(moved(ids, index, delta))}
+                  />
+                )}
+                {allowed.delete && (
+                  <Button
+                    size="sm"
+                    type="button"
+                    variant="danger"
+                    className="labels__delete"
+                    aria-label={t('labels.deleteOf', { name: label.name })}
+                    disabled={change.isPending}
+                    onClick={() => setDeleting(label)}
+                  >
+                    {t('labels.delete')}
+                  </Button>
+                )}
+              </li>
+            ))}
+          </ol>
+        )}
+        {allowed.create && (
+          <CreateForm
+            pending={change.isPending}
+            run={run}
+            onCreate={(draft) => api.create(projectId, draft)}
+          />
+        )}
+      </div>
       <Dialog
         open={deleting !== null}
         onClose={() => setDeleting(null)}
@@ -289,8 +294,8 @@ function ColorSelect({
   disabled,
   onChange,
 }: {
-  /** Без подписи — подпись даёт окружающий Field. */
-  label?: string
+  /** Доступное имя списка: подписи над полями у строк нет. */
+  label: string
   value: DealLabelColor
   disabled?: boolean
   onChange: (color: DealLabelColor) => void
@@ -372,7 +377,7 @@ function LabelForm({
         {t('labels.rename')}
       </Button>
       {error && (
-        <span id={errorId} className="ui-field__error" role="alert">
+        <span id={errorId} className="ui-field__error labels__error" role="alert">
           {error}
         </span>
       )}
@@ -394,9 +399,10 @@ function CreateForm({
   const [name, setName] = useState('')
   const [color, setColor] = useState<DealLabelColor>(DEAL_LABEL_COLORS[0])
   const [error, setError] = useState<string | null>(null)
+  const errorId = useId()
   return (
     <form
-      className="directory__card directory__settings"
+      className="labels__new"
       aria-label={t('labels.new')}
       onSubmit={async (event: FormEvent) => {
         event.preventDefault()
@@ -409,22 +415,35 @@ function CreateForm({
         else if (nameTaken(result.error)) setError(errorText(result.error))
       }}
     >
-      <h2>{t('labels.new')}</h2>
-      <Field label={t('labels.name')} error={error}>
-        <Input
-          size="sm"
-          value={name}
-          maxLength={MAX_DEAL_LABEL_NAME_LENGTH}
-          required
-          onChange={(event) => setName(event.target.value)}
-        />
-      </Field>
-      <Field label={t('labels.color')}>
-        <ColorSelect value={color} onChange={setColor} />
-      </Field>
+      {/* Колонки строки метки: номер (здесь «+»), точка выбранного цвета, поле, цвет, кнопка.
+          Видимая подпись — заглушка «Нова мітка», имена полей — свои. */}
+      <span className="labels__plus" aria-hidden="true">
+        +
+      </span>
+      <span
+        className={`labels__dot deal-label-chip__dot deal-label--${color}`}
+        aria-hidden="true"
+      />
+      <Input
+        size="sm"
+        aria-label={t('labels.name')}
+        aria-describedby={error ? errorId : undefined}
+        aria-invalid={error ? true : undefined}
+        placeholder={t('labels.new')}
+        value={name}
+        maxLength={MAX_DEAL_LABEL_NAME_LENGTH}
+        required
+        onChange={(event) => setName(event.target.value)}
+      />
+      <ColorSelect label={t('labels.color')} value={color} onChange={setColor} />
       <Button size="sm" type="submit" variant="primary" disabled={pending}>
         {t('labels.create')}
       </Button>
+      {error && (
+        <span id={errorId} className="ui-field__error labels__error" role="alert">
+          {error}
+        </span>
+      )}
     </form>
   )
 }
