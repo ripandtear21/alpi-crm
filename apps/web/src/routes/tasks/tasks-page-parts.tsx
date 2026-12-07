@@ -1,6 +1,8 @@
 import { useQuery } from '@tanstack/react-query'
 import { type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { CreateButton } from '../../components/page-toolbar/page-toolbar.tsx'
+import { projectHref } from '../../components/project-switcher/current-project.tsx'
 import { tasksQueryKey, useTasksApi } from '../../components/task-form/tasks-api-context.tsx'
 import { Button } from '../../ui/button.tsx'
 import { Checkbox } from '../../ui/checkbox.tsx'
@@ -8,7 +10,55 @@ import { Dialog } from '../../ui/dialog.tsx'
 import { Field, Select } from '../../ui/field.tsx'
 
 // Части экрана «Задачі» (тикет crm-tasks/09): выпадающий фильтр с несколькими значениями,
-// окно «Передати задачі».
+// окно «Передати задачі», начало панели списка и календаря (тикет crm-pipedrive-look/52).
+
+/** Вид экрана задач. */
+export type TasksView = 'list' | 'calendar'
+
+const TASKS_VIEWS: readonly TasksView[] = ['list', 'calendar']
+const VIEW_PATH: Record<TasksView, string> = { list: '/tasks', calendar: '/tasks/calendar' }
+
+/**
+ * Начало первой строки панели задач — одно на списке и в календаре, как в Pipedrive (§5.1, §5.2):
+ * сегменты «Список | Календар», заголовок экрана и зелёная «+ Задача» (вариант кнопки создания
+ * панели, тикет crm-pipedrive-look/50). Виды — ссылки, текущий отмечен `aria-current`, как в
+ * переключателе видов сделок. Заголовок остаётся на месте до тикета 63 (название раздела уходит
+ * в верхнюю панель); без права «створювати» (`onCreate` нет) кнопки нет.
+ */
+export function TasksToolbarStart({
+  current,
+  projectCode,
+  heading,
+  onCreate,
+}: {
+  current: TasksView
+  projectCode: string
+  heading: ReactNode
+  onCreate?: (() => void) | undefined
+}) {
+  const { t } = useTranslation('tasks')
+  return (
+    <>
+      <nav className="ui-segmented tasks-switcher" aria-label={t('screen.view.label')}>
+        {TASKS_VIEWS.map((view) => (
+          <a
+            key={view}
+            href={projectHref(projectCode, VIEW_PATH[view])}
+            aria-current={view === current ? 'page' : undefined}
+          >
+            {t(`screen.view.${view}`)}
+          </a>
+        ))}
+      </nav>
+      {heading}
+      {onCreate && (
+        <CreateButton aria-label={t('screen.createLabel')} onClick={onCreate}>
+          <span aria-hidden="true">+</span> {t('screen.create')}
+        </CreateButton>
+      )}
+    </>
+  )
+}
 
 export interface FilterOption {
   id: string

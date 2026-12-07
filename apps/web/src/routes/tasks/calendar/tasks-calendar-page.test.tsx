@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import userEvent from '@testing-library/user-event'
 import { I18nextProvider } from 'react-i18next'
 import { beforeEach, describe, expect, it } from 'vitest'
+import { axeViolations } from '../../../components/filter-menu/axe.ts'
 import { TASK_DRAG_TYPE } from '../../../components/task-calendar/day-column.tsx'
 import {
   type FakeTasksApi,
@@ -16,6 +17,7 @@ import { fakePreferencesApi } from '../../../format/fake-preferences-api.ts'
 import { FormatProvider } from '../../../format/format-provider.tsx'
 import type { PreferencesApi } from '../../../format/preferences-api.ts'
 import { createI18n } from '../../../i18n/index.ts'
+import { expectedToolbarRows, toolbarShape } from '../tasks-toolbar-shape.ts'
 import { type FakeTaskCalendarApi, fakeTaskCalendarApi } from './fake-calendar-api.ts'
 import { TasksCalendarPage } from './tasks-calendar-page.tsx'
 
@@ -157,10 +159,10 @@ describe('календарь «Задачі»: виды', () => {
   it('неделя: задачи со временем — в своих часах; без времени и на несколько дней — строкой сверху каждого своего дня', async () => {
     renderPage()
     expect(await screen.findByRole('heading', { name: 'Задачі' })).toBeTruthy()
-    const screenView = screen.getByRole('group', { name: 'Вигляд' })
+    const screenView = screen.getByRole('navigation', { name: 'Вигляд' })
     expect(
-      within(screenView).getByRole('button', { name: 'Календар' }).getAttribute('aria-pressed'),
-    ).toBe('true')
+      within(screenView).getByRole('link', { name: 'Календар' }).getAttribute('aria-current'),
+    ).toBe('page')
     expect(within(screenView).getByRole('link', { name: 'Список' }).getAttribute('href')).toBe(
       '/p/ALPI/tasks',
     )
@@ -282,6 +284,45 @@ describe('календарь «Задачі»: виды', () => {
     const opened = await day('вівторок, 15 грудня 2026')
     expect(subjectsIn(allDayOf(opened))).toHaveLength(5)
   })
+})
+
+describe('календарь «Задачі»: панель (тикет crm-pipedrive-look/52)', () => {
+  it('та же панель, что над списком: «Список | Календар», «+ Задача» | счётчик и фильтр; типы | период', async () => {
+    const { container } = renderPage()
+    await day('вівторок, 8 грудня 2026')
+    const create = await screen.findByRole('button', { name: 'Нова задача' })
+    // Мои задачи недели, с выполненной; задача Олени — не в фильтре «Відповідальний».
+    await screen.findByText('4 задачі')
+    expect(toolbarShape(container)).toEqual(expectedToolbarRows('calendar'))
+    // «+ Задача» — та же зелёная кнопка создания, что на списке, а не серая «Нова задача».
+    expect(create.textContent).toBe('+ Задача')
+    expect(create.classList.contains('page-toolbar__create')).toBe(true)
+    const [first, second] = [...container.querySelectorAll('.tasks-toolbar .page-toolbar__row')]
+    if (!first || !second) throw new Error('нет строк панели')
+    expect(
+      within(first as HTMLElement).getByRole('button', { name: /^Відповідальний:/ }),
+    ).toBeTruthy()
+    const period = within(second as HTMLElement)
+    expect(period.getByRole('group', { name: 'Вигляд календаря' })).toBeTruthy()
+    expect(period.getByRole('button', { name: 'Сьогодні' })).toBeTruthy()
+    expect(period.getByRole('heading', { level: 2 }).textContent).toBe('7 – 13 груд. 2026')
+  })
+
+  it('«+ Задача» открывает окно новой задачи на выбранный день', async () => {
+    renderPage()
+    await day('вівторок, 8 грудня 2026')
+    await userEvent.click(await screen.findByRole('button', { name: 'Нова задача' }))
+    expect(await screen.findByRole('dialog', { name: 'Нова задача' })).toBeTruthy()
+  })
+
+  it('axe: панель календаря — без нарушений', async () => {
+    const { container } = renderPage()
+    await day('вівторок, 8 грудня 2026')
+    await screen.findByRole('button', { name: 'Нова задача' })
+    const toolbar = container.querySelector('.tasks-toolbar')
+    if (!toolbar) throw new Error('нет панели календаря')
+    expect(await axeViolations(toolbar)).toEqual([])
+  }, 15_000)
 })
 
 describe('календарь «Задачі»: перетаскивание', () => {

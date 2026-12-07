@@ -1,9 +1,63 @@
-/* Экран «Задачі» (тикет crm-tasks/09). Шапка, панель фильтров, выбор строк и таблица — классы
-   списков (routes/deals/list/lists.css); здесь — только своё. */
-.tasks-view,
+/* Экран «Задачі» (тикет crm-tasks/09) и его календарь. Панель — общая панель раздела
+   (components/page-toolbar), выбор строк и таблица — классы списков (routes/deals/list/lists.css);
+   здесь — только своё. */
+
+/*
+ * Панель задач (тикет crm-pipedrive-look/52; Pipedrive §5.1, §5.2) — одна на списке и в календаре.
+ * Отступ до таблицы или сетки — нижний отступ панели (--s-4, 16 px, page-toolbar.css): своих
+ * отступов снизу у строк нет. Видимый <h1> в первой строке — до тикета 63; отступ снизу дал бы
+ * строке лишнюю высоту.
+ */
+.tasks-toolbar h1 {
+  margin: 0;
+}
+
+/* «Список | Календар» — сегменты .ui-segmented: ссылка 30 px и рамка 3 px сверху и снизу — 36 px,
+   как остальные контролы первой строки. Текущий вид — как текущий пункт меню (--nav-on*), как в
+   переключателе видов сделок (view-switcher.css). */
+.tasks-switcher a {
+  display: inline-flex;
+  align-items: center;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: var(--r-inner);
+  color: var(--ink-3);
+  font-size: var(--fs-small);
+  text-decoration: none;
+  white-space: nowrap;
+  transition:
+    background-color var(--dur-fast),
+    color var(--dur-fast);
+}
+
+.tasks-switcher a:hover {
+  color: var(--ink-2);
+}
+
+.tasks-switcher a[aria-current="page"] {
+  background: var(--nav-on);
+  color: var(--nav-on-ink);
+  font-weight: 600;
+}
+
+.tasks-switcher a:focus-visible {
+  outline: var(--focus-w) solid var(--accent);
+  outline-offset: var(--focus-offset);
+}
+
+.tasks-count {
+  color: var(--ink-2);
+  font-size: var(--fs-small);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.tasks-filters,
+.tasks-period,
 .tasks-quick {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: var(--s-2);
   min-width: 0;
   margin: 0;
@@ -11,52 +65,120 @@
   border: 0;
 }
 
-.tasks-quick {
-  margin-bottom: var(--s-3);
+/* Ряд типов занимает «слева» второй строки, а не ширину всех своих чипов (flex-basis 0): иначе
+   «слева» шириной в 22 чипа не помещалось рядом с периодом, период уходил на свою строку, и ряд
+   опять видел всю ширину. Сколько чипов влезает, считает task-type-chips.tsx. */
+.tasks-toolbar .page-toolbar__start:has(> .task-type-chips) {
+  flex: 1 1 0;
+  min-width: 12rem;
 }
 
+/*
+ * Чипы панели — 30 px, как чипы типов: «Усі», период, вид календаря, «Сьогодні» и стрелки, и
+ * фильтр («Я ▾», «Відповідальний: … ▾») — пилюлей. Сильнее правила панели (36 px и --r-control,
+ * page-toolbar.css): у него на один класс меньше. Пункты всплывающих меню не трогаются.
+ */
+.tasks-toolbar :is(.task-type-chips, .tasks-period, .tasks-filters) .ui-button:not(.ui-popup *) {
+  height: 30px;
+  min-height: 30px;
+  padding-block: 0;
+  border-radius: var(--r-pill);
+}
+
+/* «Я ▾» — кнопка меню «Фільтр» обычного размера: шрифт и поля — как у чипов (кнопки sm). */
+.tasks-toolbar .filter-menu__trigger:not(.ui-popup *) {
+  padding-inline: var(--s-3);
+  font-size: var(--fs-small);
+}
+
+.tasks-toolbar .tasks-period .ui-input:not(.ui-popup *) {
+  height: 30px;
+  min-height: 30px;
+}
+
+/* «З» и «По» периода — подпись слева от поля, в строку с чипами. */
 .tasks-date {
+  display: flex;
+  align-items: center;
+  gap: var(--s-1);
   margin: 0;
 }
 
-/* Шапка списка задач (тикет crm-pipedrive-look/35): как на панели Pipedrive (§5.1),
-   «Список / Календар» и «+ Задача» — слева, сразу за заголовком, а не у правого края, как в
-   шапке других списков (space-between в lists.css). */
-.list-head.tasks-head {
-  justify-content: flex-start;
+.tasks-date .ui-input {
+  width: auto;
 }
 
-.tasks-head__actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--s-2) var(--s-3);
+/*
+ * Строка «Вибрано» не сдвигает таблицу (тикет crm-tasks/15) при любой ширине.
+ * - От 1281 px и без открытых условий: она в слоте «справа» строки «Додати умову», без отступов
+ *   сверху и снизу, — строка остаётся 36 px с выбором и без. «Слева» — flex-basis 0, поэтому
+ *   слот «справа» не уходит на свою строку.
+ * - До 1280 px слот «справа» переносится (на 390 px «Вибрано» удлиняла панель на 118 px,
+ *   проверка PR #280), а с открытым условием или формой «Зберегти як фільтр» «слева» меняет
+ *   высоту, когда «справа» забирает ширину. Тогда «Вибрано» — плашка вне потока, поверх страницы
+ *   у нижнего края экрана; странице — запас снизу, чтобы плашка не закрывала последние строки.
+ */
+.tasks-toolbar .list-selection {
+  margin: 0;
+  padding-block: 0;
 }
 
-/* «+ Задача»: зелёная, как в Pipedrive; заливка и текст — пара --win-solid / --on-solid с
-   контрастом AA, как у «Виграно» в карточке сделки. */
-.ui-button.tasks-create {
-  background: var(--win-solid);
-  color: var(--on-solid);
-  font-weight: 600;
+@media (min-width: 1281px) {
+  .tasks-toolbar .page-toolbar__start:has(> .quick-conditions) {
+    flex-basis: 0;
+  }
 }
 
-.ui-button.tasks-create:hover {
-  background: color-mix(in srgb, var(--win-solid) 88%, black);
+/* Открыты условия или форма сохранения: в .quick-conditions есть что-то кроме строки кнопок. */
+.tasks-toolbar
+  .page-toolbar__row:has(.quick-conditions > :not(.quick-conditions__actions))
+  .list-selection {
+  position: fixed;
+  z-index: var(--z-top);
+  right: var(--gutter);
+  bottom: var(--s-4);
+  left: var(--gutter);
+  padding: var(--s-2) var(--s-3);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.tasks-page:has(.quick-conditions > :not(.quick-conditions__actions)):has(.list-selection) {
+  padding-bottom: 8rem;
+}
+
+@media (max-width: 1280px) {
+  .tasks-toolbar .list-selection {
+    position: fixed;
+    z-index: var(--z-top);
+    right: var(--gutter);
+    bottom: var(--s-4);
+    left: var(--gutter);
+    padding: var(--s-2) var(--s-3);
+    background: var(--surface);
+    box-shadow: var(--shadow);
+  }
+
+  .tasks-page:has(.tasks-toolbar .list-selection) {
+    padding-bottom: 8rem;
+  }
 }
 
 .tasks-filter {
   position: relative;
 }
 
+/* Список фильтра открывается влево от кнопки: фильтр стоит у правого края первой строки панели
+   (тикет crm-pipedrive-look/52), и при left: 0 список уходил бы за край экрана. */
 .tasks-filter__list {
   position: absolute;
   z-index: 10;
   top: calc(100% + var(--s-1));
-  left: 0;
+  right: 0;
   display: grid;
   gap: var(--s-2);
-  min-width: 220px;
+  min-width: min(220px, calc(100vw - 2rem));
+  max-width: calc(100vw - 2rem);
   max-height: 320px;
   margin: 0;
   padding: var(--s-3);
@@ -122,15 +244,4 @@
 .tasks-limit {
   color: var(--danger);
   font-size: var(--fs-small);
-}
-
-/* Место строки «Вибрано» (тикет crm-tasks/15): зарезервировано и без выбора — строка
-   появляется, а таблица под указателем остаётся на месте. Высота — строка с кнопками sm. */
-.tasks-selection-slot {
-  min-height: 50px;
-  margin-bottom: var(--s-3);
-}
-
-.tasks-selection-slot > .list-selection {
-  margin-bottom: 0;
 }

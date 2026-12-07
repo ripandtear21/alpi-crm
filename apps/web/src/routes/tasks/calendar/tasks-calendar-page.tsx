@@ -2,10 +2,8 @@ import { can } from '@alpi/shared'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type CSSProperties, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import {
-  projectHref,
-  projectQueryKey,
-} from '../../../components/project-switcher/current-project.tsx'
+import { PageToolbar, ToolbarRow } from '../../../components/page-toolbar/page-toolbar.tsx'
+import { projectQueryKey } from '../../../components/project-switcher/current-project.tsx'
 import {
   DayAllDay,
   type DayColumnActions,
@@ -29,13 +27,12 @@ import type { TaskChange } from '../../../components/task-form/tasks-api.ts'
 import { tasksQueryKey, useTasksApi } from '../../../components/task-form/tasks-api-context.tsx'
 import { TaskTypeChips } from '../../../components/task-type-chips/task-type-chips.tsx'
 import { useFormat } from '../../../format/format-provider.tsx'
-import { Button, buttonClass } from '../../../ui/button.tsx'
+import { Button } from '../../../ui/button.tsx'
 import { cx } from '../../../ui/cx.ts'
 import { Notice } from '../../../ui/feedback.tsx'
-import { MultiFilter } from '../tasks-page-parts.tsx'
+import { MultiFilter, TasksToolbarStart } from '../tasks-page-parts.tsx'
 import type { TasksScreenQuery } from '../tasks-screen-api.ts'
 import type { TaskCalendarApi } from './calendar-api.ts'
-import '../../deals/list/lists.css'
 import '../tasks-page.css'
 import './tasks-calendar-page.css'
 
@@ -59,7 +56,7 @@ export type CalendarView = 'day' | 'week' | 'month'
 export interface TasksCalendarPageProps {
   api: TaskCalendarApi
   projectId: string
-  /** Код проекта — для ссылки «Список» (`/p/<код>/tasks`). */
+  /** Код проекта — для ссылок «Список | Календар» (`/p/<код>/tasks`). */
   projectCode: string
   /** Вошедший пользователь: фильтр «Відповідальний» по умолчанию и ответственный новой задачи. */
   userId: string
@@ -236,79 +233,98 @@ export function TasksCalendarPage({
 
   return (
     <section className="tasks-calendar">
-      <div className="list-head">
-        <h1>{t('title')}</h1>
-        <fieldset className="tasks-view">
-          <legend className="visually-hidden">{t('screen.label')}</legend>
-          <a className={buttonClass({ size: 'sm' })} href={projectHref(projectCode, '/tasks')}>
-            {t('screen.list')}
-          </a>
-          <Button size="sm" variant="primary" aria-pressed="true">
-            {t('screen.calendar')}
-          </Button>
-        </fieldset>
-      </div>
-
-      <div className="list-toolbar">
-        <fieldset className="tasks-view">
-          <legend className="visually-hidden">{t('view.label')}</legend>
-          {VIEWS.map((item) => (
-            <Button
-              key={item}
-              size="sm"
-              variant={view === item ? 'primary' : 'secondary'}
-              aria-pressed={view === item}
-              onClick={() => setView(item)}
-            >
-              {t(`view.${item}`)}
-            </Button>
-          ))}
-        </fieldset>
-        <fieldset className="tasks-view">
-          <legend className="visually-hidden">{t('nav.label')}</legend>
-          <Button size="sm" onClick={() => setAnchor(today)}>
-            {t('nav.today')}
-          </Button>
-          <Button
-            size="sm"
-            icon
-            aria-label={t('nav.previous')}
-            onClick={() => setAnchor(step(view, anchor, -1))}
-          >
-            ‹
-          </Button>
-          <Button
-            size="sm"
-            icon
-            aria-label={t('nav.next')}
-            onClick={() => setAnchor(step(view, anchor, 1))}
-          >
-            ›
-          </Button>
-        </fieldset>
-        <h2 className="tasks-calendar__title" aria-live="polite">
-          {upperFirst(title)}
-        </h2>
-        <TaskTypeChips types={taskTypes.data ?? []} value={types} onChange={setTypes} />
-        <MultiFilter
-          label={
-            owners.length === 0
-              ? tt('screen.ownerAll')
-              : tt('screen.ownerSome', {
-                  names: owners.map((id) => ownerNames.get(id) ?? '…').join(', '),
-                })
+      {/*
+       * Панель — та же, что над списком задач (тикет crm-pipedrive-look/52; Pipedrive §5.2): виды,
+       * заголовок и «+ Задача» | счётчик и фильтр ответственного; типы | вид календаря, «Сьогодні»,
+       * стрелки и период. Видимый <h1> остаётся до тикета 63.
+       */}
+      <PageToolbar className="tasks-toolbar">
+        <ToolbarRow
+          start={
+            <TasksToolbarStart
+              current="calendar"
+              projectCode={projectCode}
+              heading={<h1>{t('title')}</h1>}
+              onCreate={
+                canCreate ? () => setDraft(newTaskDefaults(anchor, null, userId)) : undefined
+              }
+            />
           }
-          legend={tt('screen.ownerLegend')}
-          options={(filterOwners.data ?? []).map((owner) => ({ id: owner.id, label: owner.name }))}
-          value={owners}
-          onChange={setOwners}
+          end={
+            <>
+              {list.data && (
+                <span className="tasks-count" aria-live="polite">
+                  {tt('screen.count', { count: tasks.length })}
+                </span>
+              )}
+              <div className="tasks-filters">
+                <MultiFilter
+                  label={
+                    owners.length === 0
+                      ? tt('screen.ownerAll')
+                      : tt('screen.ownerSome', {
+                          names: owners.map((id) => ownerNames.get(id) ?? '…').join(', '),
+                        })
+                  }
+                  legend={tt('screen.ownerLegend')}
+                  options={(filterOwners.data ?? []).map((owner) => ({
+                    id: owner.id,
+                    label: owner.name,
+                  }))}
+                  value={owners}
+                  onChange={setOwners}
+                />
+              </div>
+            </>
+          }
         />
-        {canCreate && (
-          <Button size="sm" onClick={() => setDraft(newTaskDefaults(anchor, null, userId))}>
-            {t('newTask')}
-          </Button>
-        )}
-      </div>
+        <ToolbarRow
+          start={<TaskTypeChips types={taskTypes.data ?? []} value={types} onChange={setTypes} />}
+          end={
+            <div className="tasks-period">
+              <fieldset className="tasks-quick">
+                <legend className="visually-hidden">{t('view.label')}</legend>
+                {VIEWS.map((item) => (
+                  <Button
+                    key={item}
+                    size="sm"
+                    variant={view === item ? 'primary' : 'secondary'}
+                    aria-pressed={view === item}
+                    onClick={() => setView(item)}
+                  >
+                    {t(`view.${item}`)}
+                  </Button>
+                ))}
+              </fieldset>
+              <fieldset className="tasks-quick">
+                <legend className="visually-hidden">{t('nav.label')}</legend>
+                <Button size="sm" onClick={() => setAnchor(today)}>
+                  {t('nav.today')}
+                </Button>
+                <Button
+                  size="sm"
+                  icon
+                  aria-label={t('nav.previous')}
+                  onClick={() => setAnchor(step(view, anchor, -1))}
+                >
+                  ‹
+                </Button>
+                <Button
+                  size="sm"
+                  icon
+                  aria-label={t('nav.next')}
+                  onClick={() => setAnchor(step(view, anchor, 1))}
+                >
+                  ›
+                </Button>
+              </fieldset>
+              <h2 className="tasks-calendar__title" aria-live="polite">
+                {upperFirst(title)}
+              </h2>
+            </div>
+          }
+        />
+      </PageToolbar>
 
       {notice && <Notice kind="alert">{notice}</Notice>}
       {list.isError && <Notice kind="alert">{t('loadFailed')}</Notice>}
