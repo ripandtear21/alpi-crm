@@ -41,3 +41,8 @@ Source: отчёт о проверке вёрстки `~/projects/alpi-crm-scree
   - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47823907435 · ci - · 3ef6a5607cde65fd864d8a211479823b57d41ade
 
 ## Результат
+
+- Сделано PR #300. Поля обеих форм 36 px — высота поля дизайн-системы `--control-h` (`apps/web/src/styles/tokens.css`), не 38 px из п. 2: 38 снято с поля даты, которое в Chrome на 2 px выше.
+- Подписи: форма задачи — 13 px / 600 по п. 3; окно «Нова угода» осталось 14 px / 500 (`.ui-field__label` дизайн-системы). Решение владельца 2026-12-07: один стиль 13 px / 600 в обеих формах — окно «Нова угода» переводит тикет 66.
+- Долг (Consider проверки): открытый список меток в «Новій угоді» уходит под нижнюю панель окна при 1440×900, пятая метка видна только после прокрутки (`apps/web/src/components/deal-labels/label-picker.tsx`); исправление — прокрутить панель в видимую область. Входит в тикет 66.
+- Вне тикета: axe в форме задачи находит `scrollable-region-focusable` на `.day-column__grid` (`apps/web/src/components/task-calendar/day-column.tsx`) — было до PR. Тикета пока нет.

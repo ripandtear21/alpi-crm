@@ -29,6 +29,10 @@ Source: отчёт о проверке вёрстки `/Users/Bogdan/projects/al
 1. **Шрифт цифр.** Суммы в таблицах — основным шрифтом (Fixel) с `font-variant-numeric: tabular-nums`, не моноширинным Martian Mono дизайн-системы (`docs/design/actum-design-system.md:105`, `:1078`).
 2. **Итог под таблицей.** Итог списка в гривнах «≈ N ₴» (`uah-total.tsx`, решение `crm-rates`) остаётся на виду и в ⓘ у счётчика не прячется (в Pipedrive сумма — по ⓘ, `docs/research/pipedrive-screens.md:285`); только отступ 12–16 px от таблицы.
 
+2026-12-07 (ответ владельца на вопрос волны):
+
+3. **Цифры без `tabular-nums`.** Пункт 1 уточнён: Fixel обычными цифрами, `font-variant-numeric: normal`, как сделано в PR #299. С `tabular-nums` Fixel Text рисует перечёркнутый жирный ноль — ту самую жалобу п. 11. Спецификация, «Подтверждено владельцем 2026-12-07».
+
 ## Where in code
 
 - `apps/web/src/ui/table.tsx`, `apps/web/src/ui/ui.css` (`.ui-table*`)
@@ -51,3 +55,7 @@ Source: отчёт о проверке вёрстки `/Users/Bogdan/projects/al
   - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47820447448 · ci - · 116375f6e14be685feed1f5c08dd1d49f4fc758a
 
 ## Результат
+
+- Сделано PR #299. Цифры в ячейках — Fixel без `tabular-nums` (`apps/web/src/ui/ui.css`, правило `.ui-table :is(td, th).ui-table__num`): исполнитель отступил от решения 2026-12-06, проверяющий подтвердил перечёркнутый ноль снимками; владелец подтвердил отступление 2026-12-07.
+- Вне тикета: у итога и счётчика списка (`.list-totals`, `.list-count` в `lists.css`) и в `kanban.css`, `deal-card.css`, `tasks-page.css`, `day-column.css`, `deal-products.css` осталось `tabular-nums` — там ноль тоже перечёркнут («Ø задач»). Тикета пока нет.
+- Вне тикета: axe находит `label-content-name-mismatch` у кнопки «Профіль» в шапке приложения; на `members-page.tsx` кнопки в колонке «Стан» выходят за край карточки при 1440 px (было и до PR).
