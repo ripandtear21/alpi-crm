@@ -108,11 +108,60 @@
   width: auto;
 }
 
-/* «Вибрано» в строке «Додати умову» — без своих отступов сверху и снизу: высота строки та же,
-   36 px, с выбором и без, и таблица под указателем не сдвигается (тикет crm-tasks/15). */
+/*
+ * Строка «Вибрано» не сдвигает таблицу (тикет crm-tasks/15) при любой ширине.
+ * - От 1281 px и без открытых условий: она в слоте «справа» строки «Додати умову», без отступов
+ *   сверху и снизу, — строка остаётся 36 px с выбором и без. «Слева» — flex-basis 0, поэтому
+ *   слот «справа» не уходит на свою строку.
+ * - До 1280 px слот «справа» переносится (на 390 px «Вибрано» удлиняла панель на 118 px,
+ *   проверка PR #280), а с открытым условием или формой «Зберегти як фільтр» «слева» меняет
+ *   высоту, когда «справа» забирает ширину. Тогда «Вибрано» — плашка вне потока, поверх страницы
+ *   у нижнего края экрана; странице — запас снизу, чтобы плашка не закрывала последние строки.
+ */
 .tasks-toolbar .list-selection {
   margin: 0;
   padding-block: 0;
+}
+
+@media (min-width: 1281px) {
+  .tasks-toolbar .page-toolbar__start:has(> .quick-conditions) {
+    flex-basis: 0;
+  }
+}
+
+/* Открыты условия или форма сохранения: в .quick-conditions есть что-то кроме строки кнопок. */
+.tasks-toolbar
+  .page-toolbar__row:has(.quick-conditions > :not(.quick-conditions__actions))
+  .list-selection {
+  position: fixed;
+  z-index: var(--z-top);
+  right: var(--gutter);
+  bottom: var(--s-4);
+  left: var(--gutter);
+  padding: var(--s-2) var(--s-3);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.tasks-page:has(.quick-conditions > :not(.quick-conditions__actions)):has(.list-selection) {
+  padding-bottom: 8rem;
+}
+
+@media (max-width: 1280px) {
+  .tasks-toolbar .list-selection {
+    position: fixed;
+    z-index: var(--z-top);
+    right: var(--gutter);
+    bottom: var(--s-4);
+    left: var(--gutter);
+    padding: var(--s-2) var(--s-3);
+    background: var(--surface);
+    box-shadow: var(--shadow);
+  }
+
+  .tasks-page:has(.tasks-toolbar .list-selection) {
+    padding-bottom: 8rem;
+  }
 }
 
 .tasks-filter {

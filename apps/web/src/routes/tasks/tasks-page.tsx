@@ -778,7 +778,8 @@ export function TasksPage({
           }
           end={
             <>
-              {/* «Вибрано» (crm-tasks/15) — в строке той же высоты: таблица не сдвигается. */}
+              {/* «Вибрано» не сдвигает таблицу (crm-tasks/15): от 1281 px без условий — в этой
+                  строке, иначе — плашкой у низа экрана поверх страницы (tasks-page.css). */}
               {selected.size > 0 && (
                 <section className="list-selection" aria-label={t('screen.select.actions')}>
                   <span>{t('screen.select.count', { count: selected.size })}</span>

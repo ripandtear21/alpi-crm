@@ -98,3 +98,66 @@ describe('панель задач: раскладка', () => {
     expect(selection).toContain('padding-block: 0;')
   })
 })
+
+/** Текст блока `@media <query> { … }` файла стилей задач. */
+function mediaBlock(query: string): string {
+  const head = `@media ${query} {`
+  const start = css.indexOf(head)
+  expect(start, head).toBeGreaterThan(-1)
+  let depth = 0
+  for (let index = start + head.length - 1; index < css.length; index += 1) {
+    if (css[index] === '{') depth += 1
+    if (css[index] === '}') {
+      depth -= 1
+      if (depth === 0) return css.slice(start + head.length, index)
+    }
+  }
+  throw new Error(`блок ${head} не закрыт`)
+}
+
+// Проверка PR #280: на 390 px слот «справа» строки «Додати умову» переносился, и появление
+// «Вибрано» сдвигало таблицу на 118 px. Требование crm-tasks/15 — таблица не сдвигается при
+// любой ширине: в строке «Вибрано» стоит, только когда строка заведомо не меняет высоту (от
+// 1281 px и без открытых условий), иначе — плашка вне потока. Два блока @media делят ширины без
+// зазора. Положение таблицы на 390–1920 px с выбором и без замерено в headless Chromium.
+const OVERLAY_SELECTOR =
+  '.tasks-toolbar .page-toolbar__row:has(.quick-conditions > :not(.quick-conditions__actions)) .list-selection'
+
+/** Плашка вне потока: у нижнего края экрана, непрозрачная, над страницей, но под окнами. */
+function expectOverlay(rule: string) {
+  expect(rule).toContain('position: fixed;')
+  expect(rule).toContain('bottom: var(--s-4);')
+  expect(rule).toContain('background: var(--surface);')
+  expect(rule).toContain('z-index: var(--z-top);')
+}
+
+describe('«Вибрано» не сдвигает таблицу (тикет crm-tasks/15)', () => {
+  it('до 1280 px — плашка вне потока у нижнего края экрана; странице — запас снизу', () => {
+    const narrow = mediaBlock('(max-width: 1280px)')
+    expectOverlay(body('.tasks-toolbar .list-selection', narrow))
+    expect(body('.tasks-page:has(.tasks-toolbar .list-selection)', narrow)).toContain(
+      'padding-bottom:',
+    )
+  })
+
+  it('открыто условие или форма сохранения — плашка при любой ширине: «слева» меняет высоту', () => {
+    expectOverlay(body(OVERLAY_SELECTOR))
+    expect(
+      body(
+        '.tasks-page:has(.quick-conditions > :not(.quick-conditions__actions)):has(.list-selection)',
+      ),
+    ).toContain('padding-bottom:')
+    // Сильнее правила строки (отступы 0): у него меньше классов.
+    expect(classCount(OVERLAY_SELECTOR)).toBeGreaterThan(
+      classCount('.tasks-toolbar .list-selection'),
+    )
+  })
+
+  it('от 1281 px — в строке «Додати умову»; «слева» с flex-basis 0, и «справа» не переносится', () => {
+    const wide = mediaBlock('(min-width: 1281px)')
+    expect(body('.tasks-toolbar .page-toolbar__start:has(> .quick-conditions)', wide)).toContain(
+      'flex-basis: 0;',
+    )
+    expect(wide).not.toMatch(/position:/)
+  })
+})
