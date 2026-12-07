@@ -9,7 +9,7 @@ import {
   type SavedFilterVisibility,
 } from '@alpi/shared'
 import { useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
+import { type ReactNode, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '../../ui/button.tsx'
 import { useAutoHide } from '../../ui/feedback.tsx'
@@ -46,6 +46,11 @@ export interface QuickConditionsProps {
   visibilities: readonly SavedFilterVisibility[]
   /** Фильтр сохранён: экран выбирает его и снимает быстрые условия. */
   onSaved: (filter: SavedFilterResponse) => void
+  /**
+   * Справа в строке «Додати умову» — например, «Показати закриті угоди» канбана (тикет
+   * crm-pipedrive-look/50, строка 3 панели Pipedrive §2.1).
+   */
+  aside?: ReactNode
 }
 
 interface Draft extends ConditionDraft {
@@ -69,6 +74,7 @@ export function QuickConditions({
   fieldLabels = {},
   visibilities,
   onSaved,
+  aside,
 }: QuickConditionsProps) {
   const { t } = useTranslation('filters')
   const queryClient = useQueryClient()
@@ -135,6 +141,7 @@ export function QuickConditions({
             {t('quick.saveAsFilter')}
           </Button>
         )}
+        {aside != null && <div className="quick-conditions__aside">{aside}</div>}
       </div>
       {saving && (
         <SaveFilterForm

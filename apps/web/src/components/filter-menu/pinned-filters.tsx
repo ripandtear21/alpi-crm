@@ -2,7 +2,6 @@ import type { SavedFilterResponse, SavedFilterType } from '@alpi/shared'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { type KeyboardEvent, useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { buttonClass } from '../../ui/button.tsx'
 import { cx } from '../../ui/cx.ts'
 import { Notice } from '../../ui/feedback.tsx'
 import type { FilterMenuApi } from './filter-menu-api.ts'
@@ -13,8 +12,8 @@ import './filter-menu.css'
 // Строка закреплённых фильтров (тикет crm-filters/07; spec.md, «Меню «Фільтр»», канбан):
 // закреплённые пользователем фильтры по его порядку. Порядок берётся из `GET /v1/filter-pins`
 // (флаг `pinned` ответа `GET /v1/filters` порядка не несёт — там встроенные и алфавит).
-// Нажатие выбирает фильтр, выбранный подсвечен (aria-pressed); перетаскивание или Ctrl +
-// стрелка с клавиатуры меняет порядок — `PUT /v1/filter-pins/order`; отказ возвращает прежний.
+// Фильтры — чипы-кнопки (тикет crm-pipedrive-look/50). Нажатие выбирает фильтр, выбранный
+// подсвечен (aria-pressed); перетаскивание или Ctrl + стрелка с клавиатуры меняет порядок — `PUT /v1/filter-pins/order`; отказ возвращает прежний.
 // Клавиатура — панель инструментов (role="toolbar"): в порядке Tab одна кнопка, стрелки влево и
 // вправо, Home и End двигают фокус. Подключает тикет 19.
 
@@ -122,7 +121,6 @@ export function PinnedFilters({ api, projectId, type, selection, onSelect }: Pin
             aria-keyshortcuts="Control+ArrowLeft Control+ArrowRight"
             tabIndex={filter.id === current ? 0 : -1}
             className={cx(
-              buttonClass({ variant: 'quiet', size: 'sm' }),
               'pinned-filters__item',
               dragged === filter.id && 'pinned-filters__item--dragging',
             )}

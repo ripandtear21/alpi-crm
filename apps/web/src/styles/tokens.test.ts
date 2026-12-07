@@ -12,12 +12,19 @@ const css = readFileSync(
   fileURLToPath(import.meta.url).replace(/tokens\.test\.ts$/, 'tokens.css'),
   'utf8',
 )
-const lightBlock = css.slice(css.indexOf(':root[data-theme="light"]'))
-const light = lightBlock.slice(0, lightBlock.indexOf('}'))
+/** Тело первого блока, который начинается с `selector`. */
+function block(selector: string): string {
+  const rest = css.slice(css.indexOf(selector))
+  return rest.slice(0, rest.indexOf('}'))
+}
+const themes = {
+  light: block(':root[data-theme="light"]'),
+  dark: block(':root,\n:root[data-theme="dark"]'),
+}
 
-function token(name: string): string {
-  const match = light.match(new RegExp(`--${name}:\\s*([^;]+);`))
-  if (!match?.[1]) throw new Error(`в светлой теме нет токена --${name}`)
+function token(name: string, theme: keyof typeof themes = 'light'): string {
+  const match = themes[theme].match(new RegExp(`--${name}:\\s*([^;]+);`))
+  if (!match?.[1]) throw new Error(`в теме ${theme} нет токена --${name}`)
   return match[1].trim()
 }
 
@@ -57,5 +64,25 @@ describe('токены светлой темы', () => {
         expect(contrast(text, wash)).toBeGreaterThanOrEqual(AA)
       })
     }
+  }
+})
+
+// Зелёная кнопка создания («+ Угода», «+ Людина», «+ Організація», «+ Задача»; тикет
+// crm-pipedrive-look/50, решение владельца 2026-12-06): текст на заливке — не ниже AA в обеих
+// темах, и в покое, и под курсором.
+describe('токены кнопки создания', () => {
+  for (const theme of ['light', 'dark'] as const) {
+    for (const fill of ['create', 'create-hover']) {
+      it(`${theme}: --create-ink на --${fill} — не ниже AA`, () => {
+        const text = parse(token('create-ink', theme))
+        expect(contrast(text, parse(token(fill, theme)))).toBeGreaterThanOrEqual(AA)
+      })
+    }
+
+    it(`${theme}: заливка зелёная — зелёный канал сильнее красного и синего`, () => {
+      const [r, g, b] = parse(token('create', theme))
+      expect(g).toBeGreaterThan(r)
+      expect(g).toBeGreaterThan(b)
+    })
   }
 })

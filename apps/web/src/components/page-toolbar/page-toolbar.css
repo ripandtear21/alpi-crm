@@ -1,0 +1,76 @@
+/* Панель раздела (тикет crm-pipedrive-look/50; docs/research/pipedrive-screens.md §2.1).
+   Строки без горизонтального отступа: их края — края контейнера, а значит и доски под панелью. */
+.page-toolbar {
+  display: grid;
+  gap: var(--s-2);
+  margin-bottom: var(--s-4);
+}
+
+.page-toolbar__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2) var(--s-4);
+  min-width: 0;
+}
+
+.page-toolbar__start,
+.page-toolbar__end {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+  min-width: 0;
+}
+
+/* «Слева» занимает остаток строки. Его содержимое этим не растягивается: оно остаётся шириной
+   по своему содержимому, пока ему не задано своё flex-правило (как у «Додати умову» ниже). */
+.page-toolbar__start {
+  flex: 1 1 auto;
+}
+
+/* Строка «Додати умову» заполняет «слева» целиком, иначе fieldset шириной в свои кнопки и
+   слот `aside` («Показати закриті угоди», margin-left: auto в filter-menu.css) некуда сдвинуть
+   вправо: кнопка стояла сразу за «Додати умову» (проверка PR #266). */
+.page-toolbar__start > .quick-conditions {
+  flex: 1 1 auto;
+}
+
+.page-toolbar__end {
+  justify-content: flex-end;
+  margin-left: auto;
+}
+
+/*
+ * Кнопки, выборы и поля строки — одной высоты 36 px и одного радиуса: в ui.css у маленьких кнопок
+ * и выбора своя высота (28–33 px), у полей радиус --r-chip. Пункты всплывающих меню и окон
+ * (.ui-popup) не трогаются. Касанием — 44 px, как во всём интерфейсе (ui.css, pointer: coarse).
+ */
+.page-toolbar :is(.ui-button, .ui-select, .ui-input):not(.ui-popup *) {
+  min-height: var(--control-h);
+  border-radius: var(--r-control);
+}
+
+@media (pointer: coarse) {
+  .page-toolbar :is(.ui-button, .ui-select, .ui-input):not(.ui-popup *) {
+    min-height: var(--touch-min);
+  }
+}
+
+/* Тихие кнопки — ссылки панели («Сортувати за», «Показати закриті угоди»): без горизонтального
+   отступа, текст стоит ровно по краю строки. */
+.page-toolbar .ui-button--quiet:not(.ui-button--icon):not(.ui-popup *) {
+  padding-inline: 0;
+}
+
+/* Кнопка создания: зелёная, как в Pipedrive, без тени (решение владельца 2026-12-06). */
+.page-toolbar__create {
+  background: var(--create);
+  color: var(--create-ink);
+  font-weight: 600;
+  box-shadow: none;
+}
+
+.page-toolbar__create:hover:not(:disabled) {
+  background: var(--create-hover);
+}

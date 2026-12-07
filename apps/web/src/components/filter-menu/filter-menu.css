@@ -154,13 +154,38 @@
   gap: var(--s-2);
 }
 
+/* Закреплённый фильтр — чип 30 px, как в Pipedrive §2.1 (тикет crm-pipedrive-look/50; раньше —
+   тихая кнопка-ссылка). Выбранный — цветом текущего пункта (--nav-on*), как вид в переключателе. */
 .pinned-filters__item {
+  display: inline-flex;
+  align-items: center;
+  height: 30px;
+  margin: 0;
+  padding: 0 var(--s-3);
+  border: 0;
+  border-radius: var(--r-control);
+  background: var(--surface);
+  box-shadow: 0 0 0 1px var(--line-2);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--fs-small);
+  line-height: 1.25;
+  white-space: nowrap;
   cursor: grab;
+  transition:
+    background-color var(--dur-fast),
+    color var(--dur-fast);
+}
+
+.pinned-filters__item:hover {
+  background: var(--hover);
 }
 
 .pinned-filters__item[aria-pressed="true"] {
-  box-shadow: inset 0 0 0 1px var(--accent-solid);
-  color: var(--accent-solid);
+  background: var(--nav-on);
+  box-shadow: none;
+  color: var(--nav-on-ink);
+  font-weight: 600;
 }
 
 .pinned-filters__item--dragging {
@@ -177,7 +202,16 @@
 .filter-save__actions {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: var(--s-2);
+}
+
+/* Справа в строке «Додати умову» (тикет crm-pipedrive-look/50): «Показати закриті угоди». */
+.quick-conditions__aside {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  margin-left: auto;
 }
 
 .filter-save {
