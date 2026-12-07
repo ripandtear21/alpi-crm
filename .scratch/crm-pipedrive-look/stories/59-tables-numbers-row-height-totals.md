@@ -213,3 +213,11 @@ Code: `apps/web/src/routes/contacts/contacts-list-page.tsx:146-148` · key lines
 3. Что держало строку списка сделок на 48 px даже после уменьшения отступов ячейки, и почему на телефоне это ограничение возвращено?
    - Ответ: ячейка правки `.list-cell` с минимальной высотой 44 px. На сенсорном экране 44 px — цель нажатия, поэтому в `pointer: coarse` высота прежняя.
    - Строки: `apps/web/src/routes/deals/list/lists.css:79-87`
+
+## 9. Что нашёл review и что осталось
+
+> VERIFIED
+> Noted: Code story в шапке — `PR: -`, хотя PR #299 открыт; axe находит label-content-name-mismatch у кнопки «Профіль» в шапке приложения — вне тикета, PR шапку не трогает; цифры в ячейках — Fixel без tabular-nums (ui.css:732) вместо решения владельца 2026-12-06: с tabular-nums Fixel Text рисует перечёркнутый ноль (снимки zoom-normal/zoom-tabular проверяющего), ждёт подтверждения владельца
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 86737
+> Could not verify: axe у кнопки «Профіль» на собранном main (выведено из диффа).

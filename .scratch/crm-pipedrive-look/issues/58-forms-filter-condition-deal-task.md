@@ -1,7 +1,8 @@
 # Формы: поля «Нової угоди» и «Додати задачу» на одной сетке
 
 Type: task
-Status: claimed 2026-12-07T12:01Z
+Status: done 2026-12-07T13:12Z
+PR: #300
 Branch: crm-pipedrive-look/58
 Blocked by: 49
 Source: отчёт о проверке вёрстки `~/projects/alpi-crm-screens/layout-fixes-2026-12-06.md` (п. 14; скриншоты `05b-filter-editor-condition`, `08-new-deal-dialog`, `15-add-task-form` в `~/projects/alpi-crm-screens/all/`); экраны Pipedrive — `docs/research/pipedrive-screens.md` §5.3 (окно задачи), окно «+ Сделка» не осматривали (§8). Блокирован: 49 правит `task-form.tsx`, `task-form.css`, `new-deal-dialog.tsx`. Условие фильтра (бывший п. 1) перенесено в тикет 65 — редактор фильтра как в Pipedrive (просьба владельца 2026-12-07).
@@ -25,12 +26,18 @@ Source: отчёт о проверке вёрстки `~/projects/alpi-crm-scree
 
 - [ ] Тест «Нової угоди»: метки выбираются из выпадающего списка и показываются чипами; «Новий контакт» открывает создание контакта как раньше.
   - evidence: test-run pass · `pnpm vitest run src/routes/deals/new-deal-dialog.test.tsx src/components/deal-labels/label-picker.test.tsx` exit 0 · mac - · 0152bb1f69f2664b8861036b17a177b1a8235726
+  - evidence: review pass · PR #300 · - - · 3ef6a5607cde65fd864d8a211479823b57d41ade
 - [ ] Тест формы задачи: у каждого поля одна подпись (доступные имена без дублей).
   - evidence: test-run pass · `pnpm vitest run src/components/task-form/task-form.test.tsx src/components/task-type-chips/task-type-chips.test.tsx` exit 0 · mac - · 0152bb1f69f2664b8861036b17a177b1a8235726
+  - evidence: review pass · PR #300 · - - · 3ef6a5607cde65fd864d8a211479823b57d41ade
 - [ ] Скриншоты светлой и тёмной темы 1440 px и 390 px двух форм: поля одной высоты на одной сетке, подписи одного стиля.
+  - evidence: review pass · PR #300 · - - · 3ef6a5607cde65fd864d8a211479823b57d41ade
 - [ ] Проверка axe без нарушений.
+  - evidence: review pass · PR #300 · - - · 3ef6a5607cde65fd864d8a211479823b57d41ade
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
   - evidence: test-run pass · `pnpm vitest run src/i18n/i18n.test.ts` exit 0 · mac - · 0152bb1f69f2664b8861036b17a177b1a8235726
+  - evidence: review pass · PR #300 · - - · 3ef6a5607cde65fd864d8a211479823b57d41ade
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47823907435 · ci - · 3ef6a5607cde65fd864d8a211479823b57d41ade
 
 ## Результат
