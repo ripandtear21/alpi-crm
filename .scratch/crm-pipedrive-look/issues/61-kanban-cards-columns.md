@@ -40,10 +40,20 @@ Source: отчёт о проверке вёрстки `/Users/Bogdan/projects/al
 ## Done when
 
 - [ ] Тест карточки: без владельца «Взяти в роботу» в нижней строке; высота разметки карточки не растёт на строку.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/deal-card/deal-card.test.tsx apps/web/src/components/deal-card/deal-card-css.test.ts` exit 0 · mac - · 4a9ec94373d25a27929f52050baf27d1cabc8443
 - [ ] Тест колонки: у пустого этапа итог «≈ 0 ₴ · 0 угод» в том же формате, что у непустого.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/kanban-page.test.tsx apps/web/src/routes/deals/kanban-css.test.ts` exit 0 · mac - · 4a9ec94373d25a27929f52050baf27d1cabc8443
 - [ ] Скриншоты светлой и тёмной темы 1440 px и 390 px канбана менеджера: колонки до низа доски, пустая колонка без блока с рамкой, карточки без владельца той же высоты; боковая панель — иконки с шагом 32 px.
 - [ ] Проверка axe без нарушений.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/deal-card/deal-card.test.tsx apps/web/src/routes/deals/kanban-page.test.tsx apps/web/src/routes/deals/deal-panel.test.tsx` exit 0 · mac - · 4a9ec94373d25a27929f52050baf27d1cabc8443
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · 4a9ec94373d25a27929f52050baf27d1cabc8443
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
 ## Результат
+
+- Плашка «без відповідального» стоит в строке суммы справа (`deal-card.tsx`, `.deal-card__money`), а не в нижней строке с «Взяти в роботу», как просил п. 3. В колонке 184 px у карточки 152 px ширины; плашка (около 126 px), кнопка (около 93 px), метка задачи и «⋯» (по 24 px) в одну строку не помещаются, а перенос вернул бы лишнюю строку. Плашка остаётся (решение владельца 2026-12-06), карточка без ответственного той же высоты, что с ответственным; у длинной суммы плашка обрезается «…», полный текст — в подсказке. Если плашка нужна именно в нижней строке — это вопрос владельцу: тогда либо карточка выше на строку, либо шире колонка (тикет 11).
+- Нижняя строка не переносится: «Взяти в роботу» 24 px (12 px шрифт) слева, метка задачи и «⋯» по 24 px справа; если места меньше, кнопка обрезается «…».
+- Пустой этап: подпись «Угод немає.» оставлена бледной, без рамки — по ней ждут загрузку e2e (`e2e/acceptance.spec.ts:284`).
+- Итог пустого этапа «≈ 0 ₴» рисует `kanban-page.tsx`; `list/uah-total.tsx` не тронут (тикет 59).
+- Скриншоты (стенд на фейках, Playwright, 1440 и 390 px, обе темы) приложены к отчёту исполнителя; строки evidence для п. 3 нет — пиксели не проверял человек.
