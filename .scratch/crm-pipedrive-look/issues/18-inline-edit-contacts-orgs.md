@@ -2,6 +2,7 @@
 
 Type: task
 Status: claimed 2026-12-07T07:16Z
+PR: #288
 Branch: crm-pipedrive-look/18
 Blocked by: 17
 Source: решение владельца 2026-12-04 (пункт 2 — «правка в ячейке»); .scratch/crm-pipedrive-look/spec.md («Списки»); docs/research/pipedrive-parity.md (строка 5.8); экран Pipedrive — docs/research/pipedrive-screens.md (§4.2, §4.4 — списки как у сделок)
