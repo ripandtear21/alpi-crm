@@ -25,14 +25,14 @@ Source: отчёт о проверке вёрстки `/Users/Bogdan/projects/al
 ## Done when
 
 - [ ] Тест поиска: при 10 найденных сделках видно 6 и ссылку «ще 4», ссылка показывает остальные.
-  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/search-bar/search-bar.test.tsx` exit 0 · mac - · 7d203487220bea2aa162b3a9c2f0bce53d9c9f95
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/search-bar/search-bar.test.tsx` exit 0 · mac - · fb50eba48cf6099ec723ffdfcc9371bdb5a540e0
 - [ ] Тест меню: выбранный пункт помечен (`aria-checked`/`aria-selected`) и залит.
-  - evidence: test-run pass · `pnpm vitest run apps/web/src/ui/menu.test.tsx apps/web/src/components/filter-menu/` exit 0 · mac - · 7d203487220bea2aa162b3a9c2f0bce53d9c9f95
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/ui/menu.test.tsx apps/web/src/components/filter-menu/` exit 0 · mac - · fb50eba48cf6099ec723ffdfcc9371bdb5a540e0
 - [ ] Скриншоты светлой и тёмной темы 1440 px и 390 px: открытое меню фильтра на списке сделок и панель поиска — ничего не обрезано, фон непрозрачный, есть тень прокрутки; плашки «Програна» и «Архів» одной высоты.
 - [ ] Проверка axe без нарушений.
-  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/search-bar/search-bar.test.tsx apps/web/src/components/filter-menu/filter-menu.test.tsx` exit 0 · mac - · 7d203487220bea2aa162b3a9c2f0bce53d9c9f95
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/search-bar/search-bar.test.tsx apps/web/src/components/filter-menu/filter-menu.test.tsx` exit 0 · mac - · fb50eba48cf6099ec723ffdfcc9371bdb5a540e0
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
-  - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · 7d203487220bea2aa162b3a9c2f0bce53d9c9f95
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · fb50eba48cf6099ec723ffdfcc9371bdb5a540e0
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
 ## Результат

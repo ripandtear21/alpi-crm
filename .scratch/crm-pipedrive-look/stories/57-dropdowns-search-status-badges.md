@@ -1,6 +1,6 @@
 # Code story — crm-pipedrive-look 57: Выпадающие списки и глобальный поиск не обрезаются; плашки статуса одного вида
 
-Kind: pr · Epic: crm-pipedrive-look · Ticket: 57 · PR: - · Language: ru
+Kind: pr · Epic: crm-pipedrive-look · Ticket: 57 · PR: #297 · Language: ru
 
 ## 1. Что было не так
 
