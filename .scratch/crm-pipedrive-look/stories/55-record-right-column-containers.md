@@ -224,3 +224,20 @@ Code: `apps/web/src/routes/deals/$dealId/deal-card.css:233-250` · key lines: 23
 3. Почему у правой колонки нет поля справа, а у левой — слева?
    - Ответ: шапка стала карточкой на всю ширину тела; без боковых полей с этих сторон карточки правой колонки кончаются на её правом краю, а левая колонка начинается от её левого края.
    - Строки: `apps/web/src/routes/deals/$dealId/deal-card.css:233-244`
+
+## 9. Что нашёл review и что осталось
+
+> VERIFIED
+> Noted: [low] apps/web/src/components/timeline/timeline.tsx:735 — меню «⋯» последней заметки «Історії» обрезается нижним краем прокручиваемой колонки (.record-card__main overflow-y: auto), пункт «Видалити нотатку» виден после прокрутки; обрезка была и до PR, выпадающие списки без обрезки — тикет 57.
+> Noted: [low] общий локальный прогон тестов ленты под нагрузкой машины даёт тайм-ауты 5 с (focus-pinned, deal-panel); по файлам и в CI зелёные.
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 101618
+> Could not verify: axe для страниц целиком в браузере не запускался — только компонентные тесты;
+> Could not verify: кольцо фокуса у текстовых кнопок без поля на снимке не смотрелось;
+> Could not verify: полные pnpm test / pnpm e2e локально не запускались — результат CI.
+
+Code: `apps/web/src/components/timeline/timeline.tsx:735-735` · key lines: 735
+
+```tsx
+  // Меню «⋯» заметки (тикет crm-pipedrive-look/55, как «…» заметки Pipedrive): «Закріпити» /
+```

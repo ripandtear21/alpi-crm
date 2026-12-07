@@ -1,7 +1,8 @@
 # Правка в ячейке: список сделок
 
 Type: task
-Status: claimed 2026-12-07T05:50Z
+Status: done 2026-12-07T06:58Z
+PR: #286
 Branch: crm-pipedrive-look/17
 Blocked by: 16
 Source: решение владельца 2026-12-04 (пункт 2 — «колонки списков и правка в ячейке»); .scratch/crm-pipedrive-look/spec.md («Списки»); docs/research/pipedrive-parity.md (строка 5.8); экран Pipedrive — docs/research/pipedrive-screens.md (§2.4: «Наведение на ячейку: синяя рамка и карандаш»)
@@ -30,15 +31,22 @@ Source: решение владельца 2026-12-04 (пункт 2 — «кол�
 
 - [ ] Тест: правка суммы, даты, ответственного, своего поля в ячейке сохраняется (`PATCH`) и видна в строке; Escape отменяет; поле без права не правится.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/inline-cell.test.tsx` exit 0 · mac - · 979b8443cf651477851eb8c24828623487e5ac2c
+  - evidence: review pass · PR #286 · - - · 3c4810911cb2c94a82d3c21ceb549d63b5e55644
 - [ ] Тест: смена этапа с обязательными полями открывает окно «Заповніть поля…».
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/inline-cell.test.tsx` exit 0 · mac - · 979b8443cf651477851eb8c24828623487e5ac2c
+  - evidence: review pass · PR #286 · - - · 3c4810911cb2c94a82d3c21ceb549d63b5e55644
 - [ ] Тест: с клавиатуры — Tab до ячейки, Enter, ввод, Enter.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/inline-cell.test.tsx` exit 0 · mac - · 979b8443cf651477851eb8c24828623487e5ac2c
+  - evidence: review pass · PR #286 · - - · 3c4810911cb2c94a82d3c21ceb549d63b5e55644
 - [ ] Проверка axe без нарушений (как в существующих тестах экранов).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/inline-cell.test.tsx` exit 0 · mac - · 979b8443cf651477851eb8c24828623487e5ac2c
+  - evidence: review pass · PR #286 · - - · 3c4810911cb2c94a82d3c21ceb549d63b5e55644
 - [ ] Скриншоты светлой и тёмной темы приложены к отчёту (1440 px).
+  - evidence: review pass · PR #286 · - - · 3c4810911cb2c94a82d3c21ceb549d63b5e55644
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · 979b8443cf651477851eb8c24828623487e5ac2c
+  - evidence: review pass · PR #286 · - - · 3c4810911cb2c94a82d3c21ceb549d63b5e55644
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47765447668 · ci - · 3c4810911cb2c94a82d3c21ceb549d63b5e55644
 
 ## Результат
