@@ -24,10 +24,14 @@ Source: отчёт о проверке вёрстки `/Users/Bogdan/projects/al
 ## Done when
 
 - [ ] Тест месяца: при 6 задачах в дне видно не больше помещающихся и «ще N»; у плашек полное название в `title`.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/tasks/calendar/tasks-calendar-page.test.tsx apps/web/src/components/task-calendar/day-column.test.tsx apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · 90719b3e769b413d0bfc854773a0c6c06ea0fa94
 - [ ] Тест недели: полоса без времени подписана «Весь день», лишнее — за «ще N».
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/tasks/calendar/tasks-calendar-page.test.tsx apps/web/src/components/task-calendar/day-column.test.tsx apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · 90719b3e769b413d0bfc854773a0c6c06ea0fa94
 - [ ] Скриншоты светлой и тёмной темы 1440 px и 390 px недели и месяца: плашки с многоточием, строки месяца одной высоты, дни выровнены одинаково.
 - [ ] Проверка axe без нарушений.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/tasks/calendar/tasks-calendar-page.test.tsx apps/web/src/components/task-calendar/day-column.test.tsx apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · 90719b3e769b413d0bfc854773a0c6c06ea0fa94
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/tasks/calendar/tasks-calendar-page.test.tsx apps/web/src/components/task-calendar/day-column.test.tsx apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · 90719b3e769b413d0bfc854773a0c6c06ea0fa94
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
 ## Результат
