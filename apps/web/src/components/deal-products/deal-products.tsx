@@ -1,5 +1,5 @@
 import type { ProductSummary } from '@alpi/shared'
-import { type FormEvent, useState } from 'react'
+import { type FormEvent, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useFormat } from '../../format/format-provider.tsx'
 import { Button } from '../../ui/button.tsx'
@@ -230,6 +230,7 @@ function NewLine({
   const [productId, setProductId] = useState('')
   const [quantity, setQuantity] = useState('1')
   const [price, setPrice] = useState('')
+  const hintId = useId()
   // Архивный товар в новую строку не ставится (API ответит 422) — его и не предлагаем.
   const active = (catalogue ?? []).filter((product) => product.archivedAt === null)
   const chosen = active.find((product) => product.id === productId)
@@ -253,56 +254,57 @@ function NewLine({
   }
 
   return (
+    // Поля и «Додати товар» — одной строкой по верху; подсказка цены — под всей строкой, чтобы
+    // не выталкивать поле «Ціна» выше соседних (тикет crm-pipedrive-look/54).
     <form className="deal-products__new" aria-label={t('products.add')} onSubmit={submit}>
-      <Field label={t('products.product')}>
-        <Select
-          size="sm"
-          value={productId}
-          onChange={(event) => setProductId(event.target.value)}
-          disabled={catalogue === undefined}
-        >
-          <option value="">{t('products.choose')}</option>
-          {active.map((product) => (
-            <option key={product.id} value={product.id}>
-              {product.name}
-            </option>
-          ))}
-        </Select>
-      </Field>
-      <Field label={t('products.quantity')}>
-        <Input
-          size="sm"
-          type="number"
-          min={1}
-          max={MAX_QUANTITY}
-          step={1}
-          value={quantity}
-          onChange={(event) => setQuantity(event.target.value)}
-        />
-      </Field>
-      <Field
-        label={t('products.unitPrice')}
-        hint={
-          chosen && catalogPrice === null
-            ? t('products.noCatalogPrice', { currency })
-            : t('products.priceHint')
-        }
-      >
-        <Input
-          size="sm"
-          type="number"
-          min={0}
-          step="0.01"
-          placeholder={catalogPrice === null ? '' : String(catalogPrice)}
-          value={price}
-          onChange={(event) => setPrice(event.target.value)}
-        />
-      </Field>
-      <div>
+      <div className="deal-products__new-row">
+        <Field label={t('products.product')}>
+          <Select
+            size="sm"
+            value={productId}
+            onChange={(event) => setProductId(event.target.value)}
+            disabled={catalogue === undefined}
+          >
+            <option value="">{t('products.choose')}</option>
+            {active.map((product) => (
+              <option key={product.id} value={product.id}>
+                {product.name}
+              </option>
+            ))}
+          </Select>
+        </Field>
+        <Field label={t('products.quantity')}>
+          <Input
+            size="sm"
+            type="number"
+            min={1}
+            max={MAX_QUANTITY}
+            step={1}
+            value={quantity}
+            onChange={(event) => setQuantity(event.target.value)}
+          />
+        </Field>
+        <Field label={t('products.unitPrice')}>
+          <Input
+            size="sm"
+            type="number"
+            min={0}
+            step="0.01"
+            aria-describedby={hintId}
+            placeholder={catalogPrice === null ? '' : String(catalogPrice)}
+            value={price}
+            onChange={(event) => setPrice(event.target.value)}
+          />
+        </Field>
         <Button type="submit" size="sm" variant="primary" busy={busy} disabled={!chosen}>
           {t('products.addButton')}
         </Button>
       </div>
+      <p id={hintId} className="deal-products__hint">
+        {chosen && catalogPrice === null
+          ? t('products.noCatalogPrice', { currency })
+          : t('products.priceHint')}
+      </p>
     </form>
   )
 }

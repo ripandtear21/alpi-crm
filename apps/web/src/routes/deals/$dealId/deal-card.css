@@ -244,35 +244,49 @@ button.deal-card__pipeline:hover {
 }
 
 .deal-card__block {
+  position: relative;
   border-bottom: 1px solid var(--line);
 }
 
+/* Заголовок раздела — 16 px semibold, как на странице контакта (record-card.css). */
 .deal-card__block-head {
   display: flex;
   align-items: center;
   gap: var(--s-2);
   min-height: 56px;
-  font-size: 16px;
-  font-weight: 600;
+  font: 600 16px / 24px var(--ff-text);
+  letter-spacing: normal;
   cursor: pointer;
+}
+
+/* Действия блока («Тільки заповнені», «⋯») — справа на строке заголовка, вне <summary>. */
+.deal-card__block-actions {
+  position: absolute;
+  top: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--s-1);
+  min-height: 56px;
 }
 
 .deal-card__block-body {
   padding-bottom: var(--s-4);
 }
 
+/* Группа «Основне» в «Деталях» — как группы своих полей (custom-fields.css): без рамки и
+   отступов, иначе её значения сдвинуты относительно соседних блоков. */
 .deal-card__group {
-  border: 1px solid var(--line);
-  border-radius: var(--r-block);
-  padding: 0 var(--s-3);
+  border-bottom: 1px solid var(--line);
 }
 
 .deal-card__group-head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  gap: var(--s-2);
   min-height: 48px;
   cursor: pointer;
+  font-size: var(--fs-ui);
   font-weight: 600;
 }
 
@@ -286,26 +300,49 @@ button.deal-card__pipeline:hover {
   margin: 0;
 }
 
-.deal-card__row {
+/*
+ * Строка «подпись — значение» (тикет crm-pipedrive-look/54) — одна сетка во всех блоках колонки
+ * сделки и карточки контакта: здесь («Підсумок», «Деталі», «Заповніть»), у своих полей
+ * (custom-fields.css) и у полей контакта (record-card.css) — одни и те же числа. Подпись — как в
+ * Pipedrive: колонка 110 px, серый текст по правому краю, длинная переносится; значение — слева,
+ * по baseline первой строки подписи. Строка не ниже 36 px. Правила — только внутри колонки
+ * (`.deal-card__side`): класс `.deal-card__row` есть и у нижней строки карточки канбана
+ * (components/deal-card), и без родителя отступы сетки ложились бы на неё.
+ */
+.deal-card__side .deal-card__row,
+.deal-card__side .deal-card__fill-row {
   display: grid;
-  grid-template-columns: 100px minmax(0, 1fr);
-  gap: var(--s-3);
-  align-items: center;
-  min-height: 32px;
+  grid-template-columns: 110px minmax(0, 1fr);
+  column-gap: var(--s-3);
+  align-items: baseline;
+  align-content: center;
+  min-height: 36px;
+  padding: var(--s-1) var(--s-2);
+  border-radius: var(--r-inner);
 }
 
-.deal-card__row dt {
+.deal-card__side .deal-card__row dt,
+.deal-card__side .deal-card__fill-row dt {
   color: var(--ink-3);
   font-size: 12px;
   line-height: 18px;
   text-align: right;
+  overflow-wrap: break-word;
 }
 
-.deal-card__row dd {
+.deal-card__side .deal-card__row dd,
+.deal-card__side .deal-card__fill-row dd {
+  min-width: 0;
   margin: 0;
   font-size: 14px;
   line-height: 21px;
   overflow-wrap: anywhere;
+}
+
+/* Пустое значение — 14 px серым, как «—» у полей контакта и своих полей. */
+.deal-card__empty {
+  color: var(--ink-3);
+  font-size: 14px;
 }
 
 .deal-card__value {
@@ -321,6 +358,21 @@ button.deal-card__pipeline:hover {
 
 .deal-card__value:hover {
   background: var(--hover);
+}
+
+/*
+ * Сенсорный экран: кнопки получают высоту касания 44 px (styles/base.css). Кнопка значения в строке
+ * сетки (и «Додати мітки» в «Підсумку») остаётся целью 44 px, но отрицательные поля сводят её
+ * высоту в раскладке к строке текста (21 px), как у карандаша «Заповніть» ниже: строки с кнопкой
+ * и без неё одной высоты (тикет crm-pipedrive-look/54).
+ */
+@media (pointer: coarse) {
+  .deal-card__value,
+  .deal-card__side .deal-card__row .deal-summary-labels__toggle {
+    min-height: var(--touch-min);
+    margin-top: calc((21px - var(--touch-min)) / 2);
+    margin-bottom: calc((21px - var(--touch-min)) / 2);
+  }
 }
 
 .deal-card__value-form,
@@ -348,35 +400,21 @@ button.deal-card__pipeline:hover {
   margin: 0 0 var(--s-2);
 }
 
-/* «Заповніть» (тикет crm-pipedrive-look/29): строка — точка, подпись, «—», карандаш при
-   наведении и фокусе; группы «Контакт» и «Організація» со значком. */
+/* «Заповніть» (тикет crm-pipedrive-look/29): строка — точка и подпись в общей сетке колонки
+   (выше), «—», карандаш при наведении и фокусе; группы «Контакт» и «Організація» со значком. */
 .deal-card__fill {
   margin: 0;
 }
 
-.deal-card__fill-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: var(--s-3);
-  align-items: center;
-  min-height: 32px;
-}
-
-.deal-card__fill-row dt {
-  display: flex;
-  align-items: center;
-  gap: var(--s-2);
-  color: var(--ink-2);
-  font-size: 14px;
-  line-height: 21px;
-}
-
+/* Точка — перед первой строкой подписи. */
 .deal-card__fill-dot {
-  flex: none;
+  display: inline-block;
   width: 8px;
   height: 8px;
+  margin-right: var(--s-2);
   border-radius: 50%;
   background: var(--ask);
+  vertical-align: 1px;
 }
 
 .deal-card__fill-row dd {
@@ -384,18 +422,15 @@ button.deal-card__pipeline:hover {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--s-1);
-  margin: 0;
-  font-size: 14px;
-  line-height: 21px;
 }
 
-.deal-card__fill-empty {
-  color: var(--ink-3);
-}
-
+/* Карандаш — цель касания 44 px, но строку не растягивает: отрицательные поля сводят его высоту
+   в раскладке к строке текста (21 px), и строки с карандашом и без него одной высоты. */
 .deal-card__fill-edit {
   min-width: var(--touch-min);
   min-height: var(--touch-min);
+  margin-top: calc((21px - var(--touch-min)) / 2);
+  margin-bottom: calc((21px - var(--touch-min)) / 2);
   border: 0;
   border-radius: var(--r-inner);
   background: none;
@@ -439,10 +474,11 @@ button.deal-card__pipeline:hover {
   text-transform: uppercase;
 }
 
+/* Пустое состояние блока — 14 px серым, как пустые значения (тикет crm-pipedrive-look/54). */
 .deal-card__stub {
   color: var(--ink-3);
-  font-size: 12px;
-  line-height: 18px;
+  font-size: 14px;
+  line-height: 21px;
   margin: 0;
 }
 

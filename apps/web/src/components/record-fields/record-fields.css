@@ -69,6 +69,21 @@
   opacity: 1;
 }
 
+/*
+ * Сенсорный экран: кнопки получают высоту касания 44 px (styles/base.css). Кнопки значения и
+ * карандаш остаются целью 44 px, но отрицательные поля сводят их высоту в раскладке к строке
+ * текста (21 px): строки с кнопкой и без неё одной высоты (тикет crm-pipedrive-look/54, тот же
+ * приём, что у карандаша «Заповніть» в deal-card.css).
+ */
+@media (pointer: coarse) {
+  .record-field__value,
+  .record-field__edit {
+    min-height: var(--touch-min);
+    margin-top: calc((21px - var(--touch-min)) / 2);
+    margin-bottom: calc((21px - var(--touch-min)) / 2);
+  }
+}
+
 @media (hover: none) {
   .record-field__pencil,
   .record-field__edit,
@@ -85,10 +100,28 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--s-1) var(--s-2);
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* Карандаш — на строке значения: длинный телефон или email обрезается многоточием (полный — в
+   title), а не уводит карандаш на вторую строку (тикет crm-pipedrive-look/54). Несколько значений
+   по-прежнему идут друг под другом. */
+.record-field__linked,
+.record-field__item {
+  flex-wrap: nowrap;
+}
+
+.record-field__item > a {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .record-field__empty {
   color: var(--ink-3);
+  font-size: 14px;
 }
 
 .record-field__form {

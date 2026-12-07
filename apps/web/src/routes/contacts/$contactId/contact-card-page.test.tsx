@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import type { MemberSummary } from '@alpi/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
@@ -817,5 +819,128 @@ describe('карточка контакта: владелец (тикет crm-pi
     await editField('Власник')
     const details = screen.getByRole('complementary', { name: 'Дані контакту' })
     expect(await axeViolations(details)).toEqual([])
+  })
+})
+
+// Левая колонка (тикет crm-pipedrive-look/54): та же сетка «подпись — значение», что в сделке,
+// «Тільки заповнені» — в заголовке раздела, заголовки разделов — 16 px semibold.
+describe('карточка контакта: левая колонка — одна сетка и заголовки разделов', () => {
+  afterEach(() => window.sessionStorage.clear())
+
+  const GROUP = fieldGroup({ entity: 'contact', nameUk: 'Про клієнта' })
+
+  /** Свои поля контакта; значения — в `custom` самого контакта (contactsApi ниже). */
+  function fields(): FakeCustomFieldsApi {
+    return fakeCustomFieldsApi({
+      groups: [GROUP],
+      fields: [
+        fieldDef({ entity: 'contact', groupId: GROUP.id, code: 'hobby', nameUk: 'Хобі' }),
+        fieldDef({
+          entity: 'contact',
+          groupId: GROUP.id,
+          code: 'city',
+          nameUk: 'Місто',
+          position: 2,
+        }),
+      ],
+    })
+  }
+
+  /** Контакт с одним заполненным своим полем («Хобі») и одним пустым («Місто»). */
+  function contactsApi(): FakeContactsApi {
+    const api = fakeContactsApi()
+    const contact = api.contacts.find((item) => item.id === CONTACT_ID)
+    if (contact) Object.assign(contact, { custom: { hobby: 'Шахи' } })
+    return api
+  }
+
+  /** CSS колонки из файлов: happy-dom считает каскад, но не раскладку. */
+  function columnStyles(): () => void {
+    const style = document.createElement('style')
+    style.textContent = [
+      '../../../styles/tokens.css',
+      '../../../styles/base.css',
+      '../../../ui/ui.css',
+      '../../../layout/app-layout.css',
+      '../../../components/contact-form/record-card.css',
+      '../../../components/record-fields/record-fields.css',
+      '../../../components/custom-fields/custom-fields.css',
+    ]
+      .map((path) => readFileSync(fileURLToPath(new URL(path, import.meta.url)), 'utf8'))
+      .join('\n')
+    document.head.append(style)
+    return () => style.remove()
+  }
+
+  it('«Тільки заповнені» — в заголовке раздела «Контакт», рядом с h2; в теле раздела его нет', async () => {
+    const api = contactsApi()
+    await renderCard({ api, fields: fields() })
+    const section = await screen.findByRole('region', { name: 'Контакт' })
+    await within(section).findByText('Шахи')
+    const toggles = within(section).getAllByRole('button', { name: 'Тільки заповнені' })
+    expect(toggles).toHaveLength(1)
+    const head = toggles[0]?.parentElement
+    expect(head?.className).toBe('record-card__block-head')
+    expect(head?.parentElement).toBe(section)
+    expect(within(head as HTMLElement).getByRole('heading', { level: 2 }).textContent).toBe(
+      'Контакт',
+    )
+    // Переключатель в заголовке управляет своими полями раздела: пустое «Місто» появляется.
+    expect(within(section).queryByText('Місто')).toBeNull()
+    fireEvent.click(toggles[0] as HTMLElement)
+    expect(await within(section).findByText('Місто')).toBeTruthy()
+  })
+
+  it('строки полей — сетка сделки: подпись 110 px справа, значение по baseline; заголовки 16 px semibold', async () => {
+    window.sessionStorage.setItem(FILLED_ONLY_KEY, 'false')
+    const remove = columnStyles()
+    try {
+      const api = contactsApi()
+      await renderCard({ api, fields: fields() })
+      const side = screen.getByRole('complementary', { name: 'Дані контакту' })
+      await within(side).findByText('Шахи')
+      const rows = [...within(side).getByRole('region', { name: 'Контакт' }).querySelectorAll('dt')]
+        .map((dt) => dt.parentElement)
+        .filter((row): row is HTMLElement => row instanceof HTMLElement)
+      expect(new Set(rows.map((row) => row.classList[0]))).toEqual(
+        new Set(['record-card__row', 'custom-field']),
+      )
+      for (const row of rows) {
+        const grid = getComputedStyle(row)
+        const label = getComputedStyle(row.querySelector('dt') as Element)
+        expect(
+          [
+            grid.gridTemplateColumns,
+            grid.columnGap,
+            grid.alignItems,
+            grid.minHeight,
+            grid.paddingLeft,
+            label.textAlign,
+            label.fontSize,
+          ],
+          row.textContent ?? '',
+        ).toEqual(['110px minmax(0, 1fr)', '12px', 'baseline', '36px', '8px', 'right', '12px'])
+      }
+
+      const headings = within(side).getAllByRole('heading', { level: 2 })
+      expect(headings.length).toBeGreaterThan(1)
+      for (const heading of headings) {
+        // Правило каркаса до заголовка дотягивается — проверка не пустая.
+        expect(heading.closest('.app-layout__main')).not.toBeNull()
+        const font = getComputedStyle(heading)
+        expect([font.fontSize, font.fontWeight], heading.textContent ?? '').toEqual(['16px', '600'])
+        expect(font.fontFamily).toContain('Fixel Text')
+      }
+    } finally {
+      remove()
+    }
+  })
+
+  it('axe: раздел с переключателем в заголовке — без нарушений', async () => {
+    const api = contactsApi()
+    await renderCard({ api, fields: fields() })
+    const side = screen.getByRole('complementary', { name: 'Дані контакту' })
+    await within(side).findByText('Шахи')
+    expect(await axeViolations(side)).toEqual([])
   })
 })

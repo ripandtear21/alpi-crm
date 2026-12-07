@@ -162,10 +162,17 @@ export interface CustomFieldGroupsProps<T extends object> {
    */
   matches?: (label: string) => boolean
   /**
-   * Режим «Тільки заповнені», когда переключатель — в шапке блока карточки (сделка: «Деталі»).
-   * Не задан — блок держит режим сам (useFilledOnly) и рисует свой переключатель над группами.
+   * Режим «Тільки заповнені», когда переключатель — в заголовке раздела карточки (сделка:
+   * «Деталі» и «Контакт», страница контакта — тикет crm-pipedrive-look/54). Не задан — блок держит
+   * режим сам (useFilledOnly) и рисует свой переключатель над группами (страница организации).
    */
   filledOnly?: boolean
+  /**
+   * Уровень заголовков групп: 3 (по умолчанию) — под заголовком раздела h2 (страница контакта,
+   * блок «Контакт» сделки под именем-h2); 2 — в «Деталях» сделки, где шапка блока не заголовок и
+   * выше только h1 сделки (правило axe heading-order).
+   */
+  headingLevel?: 2 | 3
   /** Ответ API на правку — запись целиком; карточка кладёт её в свой кэш. */
   onSaved: (record: T) => void
 }
@@ -290,6 +297,7 @@ function FieldGroupBlock<T extends object>({
   const bodyId = useId()
   const name = fieldName(group, locale)
   const requiredHint = useRequiredHint(props.deal?.pipelineId, props.pipelines ?? [])
+  const Heading = props.headingLevel === 2 ? 'h2' : 'h3'
   const save = async (field: FieldDefinitionSummary, value: FieldValue | null) => {
     const saved = await api.save<T>(props.projectId, props.entity, props.record.id, {
       [field.code]: value,
@@ -301,7 +309,7 @@ function FieldGroupBlock<T extends object>({
   const choosable = members ?? [props.user]
   return (
     <section className="custom-fields__group" aria-label={name}>
-      <h3 className="custom-fields__head">
+      <Heading className="custom-fields__head">
         <button
           type="button"
           className="custom-fields__toggle"
@@ -317,7 +325,7 @@ function FieldGroupBlock<T extends object>({
         </button>
         <span className="custom-fields__count">{t('groups.count', { filled, total })}</span>
         {readOnly && <Badge>{t('groups.readOnly')}</Badge>}
-      </h3>
+      </Heading>
       {!collapsed && (
         <dl id={bodyId} className="custom-fields__rows">
           {fields.map((field) => (

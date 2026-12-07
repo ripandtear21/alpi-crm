@@ -1,11 +1,12 @@
 /*
  * Пользовательские поля в карточках сделки, контакта и организации (тикет crm-fields/06):
  * блоки групп, строки «название — значение», правка на месте. Только токены из
- * styles/tokens.css; буквальные px — волосяные линии и ширина подписи, как у строк карточек.
- * До 480 px подпись встаёт над значением — поля идут одной колонкой.
+ * styles/tokens.css; буквальные px — волосяные линии и сетка строки, как у строк карточек.
  * Вид «Подробностей» Pipedrive (тикет crm-pipedrive-look/28): счётчик «заполнено/всего» у группы,
  * переключатель «Тільки заповнені», подпись серым и вправо в колонке 110 px, варианты — серые
- * чипы, ссылки — акцентным цветом.
+ * чипы, ссылки — акцентным цветом. Строка — общая сетка колонки карточки (тикет
+ * crm-pipedrive-look/54, .deal-card__row в deal-card.css): на любой ширине подпись слева от
+ * значения и переносится.
  */
 
 .custom-fields {
@@ -50,24 +51,11 @@
   font-weight: 400;
 }
 
-/* Свой переключатель блока (контакт, организация) — справа над группами. */
+/* Свой переключатель блока (организация) — справа над группами. В сделке и на странице
+   контакта переключатель — в заголовке раздела, его рисует карточка. */
 .custom-fields__bar {
   display: flex;
   justify-content: flex-end;
-}
-
-/* Переключатель в шапке блока карточки (сделка — «Деталі»): справа на строке заголовка. */
-.custom-fields__with-toggle {
-  position: relative;
-}
-
-.custom-fields__head-toggle {
-  position: absolute;
-  top: 0;
-  right: 0;
-  display: flex;
-  align-items: center;
-  min-height: 56px;
 }
 
 .custom-fields__filled-only[aria-pressed="true"] {
@@ -77,7 +65,6 @@
 
 .custom-fields__rows {
   display: grid;
-  gap: var(--s-1);
   margin: 0;
   padding-bottom: var(--s-4);
 }
@@ -85,9 +72,10 @@
 .custom-field {
   display: grid;
   grid-template-columns: 110px minmax(0, 1fr);
-  gap: var(--s-3);
-  align-items: start;
-  min-height: 32px;
+  column-gap: var(--s-3);
+  align-items: baseline;
+  align-content: center;
+  min-height: 36px;
   padding: var(--s-1) var(--s-2);
   border-radius: var(--r-inner);
 }
@@ -103,6 +91,7 @@
   font-size: 12px;
   line-height: 18px;
   text-align: right;
+  overflow-wrap: break-word;
 }
 
 .custom-field__hint {
@@ -115,6 +104,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--s-1) var(--s-2);
+  min-width: 0;
   margin: 0;
   font-size: 14px;
   line-height: 21px;
@@ -143,6 +133,20 @@
   color: var(--ink-3);
 }
 
+/*
+ * Сенсорный экран: кнопки получают высоту касания 44 px (styles/base.css). Значение-кнопка и
+ * карандаш остаются целью 44 px, но отрицательные поля сводят их высоту в раскладке к строке
+ * текста (21 px): строки с кнопкой и без неё одной высоты (тикет crm-pipedrive-look/54).
+ */
+@media (pointer: coarse) {
+  .custom-field__value,
+  .custom-field__edit {
+    min-height: var(--touch-min);
+    margin-top: calc((21px - var(--touch-min)) / 2);
+    margin-bottom: calc((21px - var(--touch-min)) / 2);
+  }
+}
+
 .custom-field__linked,
 .custom-field__options,
 .custom-field__option {
@@ -150,6 +154,21 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--s-1);
+}
+
+/* Ссылка (телефон, email, сайт) с карандашом — одной строкой: длинная обрезается многоточием, а
+   не уводит карандаш на вторую строку (тикет crm-pipedrive-look/54). */
+.custom-field__linked {
+  flex-wrap: nowrap;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.custom-field__linked > a {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .custom-field__option {
@@ -196,17 +215,6 @@
 .custom-field__error {
   width: 100%;
   margin: 0;
-}
-
-@media (max-width: 480px) {
-  .custom-field {
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--s-1);
-  }
-
-  .custom-field dt {
-    text-align: left;
-  }
 }
 
 /* Форма заполнения обязательных полей (тикет crm-fields/04). */
