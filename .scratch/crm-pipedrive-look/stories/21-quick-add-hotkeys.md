@@ -179,3 +179,15 @@ Code: `apps/web/src/components/note-form/quick-note-dialog.tsx:130-134` · key l
 3. Как меню, открытое клавишей «+», ставит фокус на первый пункт, а не на тот, что был выбран в прошлый раз?
    - Ответ: при переходе `open` в true без своей клавиши `openedAt` пуст, и `active` сбрасывается на первый доступный пункт.
    - Строки: `apps/web/src/ui/menu.tsx:89-102`
+
+## 10. Что нашёл review и что осталось
+
+> VERIFIED; debt: [low] строки evidence доработки (`.scratch/crm-pipedrive-look/issues/21-quick-add-hotkeys.md:33,37,44`) ссылаются на 9c3c7fed, ушедший из ветки после перебазирования (код совпадает с 974feeec) — land пишет evidence на слитый коммит
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 47108
+
+Code: `.scratch/crm-pipedrive-look/issues/21-quick-add-hotkeys.md:33-33` · key lines: 33
+
+```md
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/layout/quick-add.test.tsx` exit 0 · mac - · 9c3c7fed4ab18d5b7a40924065e0b2eeaf3a42d9
+```
