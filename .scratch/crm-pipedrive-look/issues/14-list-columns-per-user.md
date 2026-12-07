@@ -26,8 +26,16 @@ Source: .scratch/crm-pipedrive-look/spec.md («Модель данных» — �
 ## Done when
 
 - [ ] Тест API: наборы колонок сохраняются и читаются в порядке; неизвестный ключ — 400; другой пользователь их не видит.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/view-settings/view-settings.test.ts` exit 0; `pnpm vitest run packages/db/src/project-isolation.test.ts` exit 0 · mac - · 52eabcdadf921dd5c0245a90cc879f8e3fc29a92
 - [ ] Тест списка: выбор колонок переживает перезагрузку и новый браузерный контекст того же пользователя; колонки фильтра главнее; старый выбор из `localStorage` перенесён один раз.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/lists.test.tsx` exit 0; `pnpm vitest run apps/web/src/routes/deals/list/lists.test.tsx apps/web/src/routes/deals/list/filter-columns.test.tsx` exit 0; `pnpm vitest run apps/web/src/routes/deals/list/custom-fields.test.tsx apps/web/src/routes/tasks/tasks-page.test.tsx` exit 0 · mac - · 52eabcdadf921dd5c0245a90cc879f8e3fc29a92
 - [ ] Скриншоты не нужны: вид экрана не меняется.
+  - evidence: commit pass · crm-pipedrive-look/14: колонки списков и задач за пользователем на сервере — разметка экранов не менялась · - - · 52eabcdadf921dd5c0245a90cc879f8e3fc29a92
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
 ## Результат
+
+- Миграция `0058_view_setting_list_columns`: `view_setting.list_columns` — jsonb-объект `{ deals?, contacts?, organizations?, tasks? }` с массивами ключей колонок; база проверяет форму (`view_setting_list_columns_shape`), ключи — API.
+- API: отдельные маршруты `GET` и `PUT /v1/view-settings/columns/:list` (`deals`, `contacts`, `organizations`, `tasks`; другой список — 404); общий `GET /v1/view-settings` не менялся. Ключи проверяет `parseFilterColumns` по одному (до 100, без повторов); неизвестный ключ и поле не из каталога роли — 400 `INVALID_VIEW_SETTING` с путём `columns.<номер>` (в `/v1/filters` такое поле — 422 `CUSTOM_FIELD_UNKNOWN`; расхождение принято на раннем просмотре). Запись меняет только свой список.
+- Веб: общий хук `apps/web/src/routes/deals/list/stored-columns.ts` (`useStoredColumns`) для списков и экрана «Задачі» (`useTaskColumns` в `task-columns.ts`, правка `tasks-page.tsx`). Колонки выбранного фильтра записываются на сервер как ручной выбор (как раньше в браузер). Старый выбор из `localStorage` переносится на сервер один раз, только после успешного пустого ответа; при ошибке чтения не переносится.
+- Порядок колонок с сервера сохраняется; окно «Колонки» по-прежнему ставит выбранные колонки в порядке списка — перестановка в тикете 15.
