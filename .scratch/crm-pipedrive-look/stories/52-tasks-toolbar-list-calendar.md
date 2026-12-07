@@ -163,3 +163,12 @@ Code: `apps/web/src/routes/tasks/tasks-page.css:150-164` · key lines: 152, 155,
 3. Что вернёт `visibleChipCount(22, 0, 0)` и почему не 22?
    Answer: 14: до разметки показывается не больше `MAX_CHIPS`, остальные сразу в «▾».
    Lines: `apps/web/src/components/task-type-chips/task-type-chips.tsx:46-47`
+
+## 9. Что нашёл review и что осталось
+
+> VERIFIED
+> Noted: [low] не проверены невысокие окна (ниже ~520 px): нижняя плашка «Вибрано» могла бы наехать на нижние значки левой колонки навигации
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 61412
+>
+> Could not verify: полный pnpm test и pnpm e2e локально не запускались (CI зелёный); невысокие окна ниже ~520 px не проверены.

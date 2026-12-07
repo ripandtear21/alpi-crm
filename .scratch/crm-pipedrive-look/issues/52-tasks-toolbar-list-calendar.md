@@ -1,7 +1,8 @@
 # Задачи: одна панель для списка и календаря
 
 Type: task
-Status: open
+Status: done 2026-12-07T05:35Z
+PR: #280
 Blocked by: 15, 48, 50
 Source: отчёт о проверке вёрстки `/Users/Bogdan/projects/alpi-crm-screens/layout-fixes-2026-12-06.md` (п. 3; скриншоты `13-tasks-list`, `14-calendar-week` в `/Users/Bogdan/projects/alpi-crm-screens/all/`); экраны Pipedrive — `docs/research/pipedrive-screens.md` §5.1, §5.2; spec («Задачи», `.scratch/crm-pipedrive-look/spec.md:170`). Блокирован: 15 и 48 правят `tasks-page.tsx`; 50 — общий компонент панели.
 
@@ -33,11 +34,15 @@ Source: отчёт о проверке вёрстки `/Users/Bogdan/projects/al
 
 - [ ] Тест: на списке и календаре одна и та же панель — переключатель и «+ Задача» слева в одном порядке; типов в ряду не больше 14, остальные в «▾».
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/tasks/tasks-page.test.tsx apps/web/src/routes/tasks/calendar/tasks-calendar-page.test.tsx apps/web/src/components/task-type-chips --testTimeout=30000` exit 0 (describe тикета crm-pipedrive-look/52: одна форма панели, не больше 14 чипов) · mac - · 926cd87bd6873bc7bed26917775a4449df0e6b16
+  - evidence: review pass · PR #280 · - - · d0a9a60630e14be10f0013e828a9a4a91cb3ec13
 - [ ] Скриншоты светлой и тёмной темы 1440 px и 390 px списка и календаря: панель в 2 ряда, переключатель на одном месте, отступ до таблицы 12–16 px.
 - [ ] Проверка axe без нарушений.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/tasks/tasks-page.test.tsx apps/web/src/routes/tasks/calendar/tasks-calendar-page.test.tsx --testTimeout=30000` exit 0 (axe панели списка и календаря в happy-dom) · mac - · 926cd87bd6873bc7bed26917775a4449df0e6b16
+  - evidence: review pass · PR #280 · - - · d0a9a60630e14be10f0013e828a9a4a91cb3ec13
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 (из calendar.json uk и ru убраны неиспользуемые screen.* и newTask) · mac - · 926cd87bd6873bc7bed26917775a4449df0e6b16
+  - evidence: review pass · PR #280 · - - · d0a9a60630e14be10f0013e828a9a4a91cb3ec13
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47752704309 · ci - · d0a9a60630e14be10f0013e828a9a4a91cb3ec13
 
 ## Результат
