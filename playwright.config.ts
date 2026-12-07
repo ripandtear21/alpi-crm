@@ -89,6 +89,15 @@ export default defineConfig({
       use: { viewport: { width: 1440, height: 900 }, timezoneId: 'Europe/Kyiv' },
     },
     {
+      // Быстрое добавление «+» в шапке (тикет crm-pipedrive-look/21): на экране «Задачі» P —
+      // новый контакт, N — заметка к нему; снимки меню в светлой и тёмной теме. Общий стенд
+      // e2e/global-setup.ts; свой контакт с уникальным именем — сделок и данных основного
+      // сценария не трогает, поэтому от desktop не зависит.
+      name: 'quick-add',
+      testMatch: 'quick-add.spec.ts',
+      use: { viewport: { width: 1440, height: 900 } },
+    },
+    {
       // Основной сценарий приёмки на общем стенде e2e/global-setup.ts.
       name: 'desktop',
       testMatch: 'acceptance.spec.ts',

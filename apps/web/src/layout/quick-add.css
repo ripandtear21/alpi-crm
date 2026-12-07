@@ -1,0 +1,25 @@
+/* Быстрое добавление «+» в шапке (тикет crm-pipedrive-look/21): кнопка-значок справа от поиска,
+ * в меню у пункта иконка слева и клавиша справа, как в Pipedrive. */
+.quick-add {
+  flex: none;
+}
+
+.quick-add .ui-popup__item {
+  color: var(--ink);
+}
+
+.quick-add .ui-popup__item .app-nav__icon {
+  color: var(--ink-2);
+}
+
+/* Клавиша пункта — справа, моноширинной меткой. */
+.quick-add__key {
+  margin-left: auto;
+  padding: 0 var(--s-1);
+  border: 1px solid var(--line);
+  border-radius: var(--r-inner);
+  color: var(--ink-3);
+  font-family: var(--ff-meta);
+  font-size: var(--fs-meta);
+  line-height: 1.5;
+}
