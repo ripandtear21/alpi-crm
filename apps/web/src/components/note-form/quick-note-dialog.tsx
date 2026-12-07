@@ -119,7 +119,7 @@ export function QuickNoteDialog({
     mutationFn: (target: QuickNoteRecord) =>
       timeline.addNote(projectId, target.entity, target.id, text),
     onSuccess: (_result, target) => {
-      // Лента записи и «Фокус» перечитываются, если открыты.
+      // Лента записи перечитывается, если она открыта.
       void queryClient.invalidateQueries({
         queryKey: projectQueryKey(projectId, 'timeline', target.entity, target.id),
       })

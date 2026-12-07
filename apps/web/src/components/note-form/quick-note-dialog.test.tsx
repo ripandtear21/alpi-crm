@@ -165,6 +165,23 @@ describe('окно «Нова нотатка»', () => {
     expect(onSaved).not.toHaveBeenCalled()
   })
 
+  it('текст без записи не сохраняется: «Зберегти нотатку» недоступна, пока запись не выбрана', async () => {
+    const user = userEvent.setup()
+    const { timeline } = renderDialog()
+    const addNote = vi.spyOn(timeline, 'addNote')
+    const box = await dialog()
+    const save = within(box).getByRole('button', { name: 'Зберегти нотатку' })
+    write(box, '<p>Без запису</p>')
+    expect(save.hasAttribute('disabled')).toBe(true)
+    await user.type(within(box).getByRole('combobox', { name: 'Пошук запису' }), 'Альф')
+    fireEvent.mouseDown(await within(box).findByRole('option', { name: /Альфа Лінгва/ }))
+    expect(save.hasAttribute('disabled')).toBe(false)
+    // Запись убрали — снова недоступна.
+    await user.click(within(box).getByRole('button', { name: 'Прибрати «Альфа Лінгва»' }))
+    expect(save.hasAttribute('disabled')).toBe(true)
+    expect(addNote).not.toHaveBeenCalled()
+  })
+
   it('«Скасувати» закрывает окно', async () => {
     const user = userEvent.setup()
     const { onClose } = renderDialog()
