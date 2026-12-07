@@ -10,7 +10,8 @@ import { CustomFieldsApiProvider } from '../components/custom-fields/custom-fiel
 import { fakeCustomFieldsApi } from '../components/custom-fields/fake-custom-fields-api.ts'
 import { axeViolations } from '../components/filter-menu/axe.ts'
 import { ContactsApiProvider } from '../components/organization-form/contacts-api-context.tsx'
-import { fakeProjectsApi } from '../components/project-switcher/fake-projects-api.ts'
+import { projectQueryKey } from '../components/project-switcher/current-project.tsx'
+import { fakeProjectsApi, PROJECT_ALPI } from '../components/project-switcher/fake-projects-api.ts'
 import { fakeSearchApi } from '../components/search-bar/fake-search-api.ts'
 import { fakeTasksApi } from '../components/task-form/fake-tasks-api.ts'
 import { TasksApiProvider } from '../components/task-form/tasks-api-context.tsx'
@@ -18,7 +19,7 @@ import { fakeTimelineApi } from '../components/timeline/fake-timeline-api.ts'
 import { createI18n } from '../i18n/index.ts'
 import { createAppRouter } from '../router.tsx'
 import { fakeAuthApi } from '../routes/auth/fake-auth-api.ts'
-import { fakeDealsApi } from '../routes/deals/fake-deals-api.ts'
+import { type FakeDealsApi, fakeDealsApi } from '../routes/deals/fake-deals-api.ts'
 import {
   noteEntities,
   QUICK_ADD_KEYS,
@@ -61,9 +62,8 @@ function withoutNotes(): RolePermissions {
   }
 }
 
-async function renderApp(permissions: RolePermissions = fullPermissions()) {
-  const deals = fakeDealsApi()
-  deals.me = { ...deals.me, permissions }
+/** Каркас на экране «Звіти» с подставными клиентами; `deals` отдаёт права шапке. */
+async function mountApp(deals: FakeDealsApi, queryClient = new QueryClient()) {
   const router = createAppRouter({
     history: createMemoryHistory({ initialEntries: ['/p/alpi/reports'] }),
     auth: fakeAuthApi(),
@@ -71,7 +71,7 @@ async function renderApp(permissions: RolePermissions = fullPermissions()) {
     deals,
     timeline: fakeTimelineApi(),
     search: fakeSearchApi(),
-    queryClient: new QueryClient(),
+    queryClient,
   })
   render(
     <I18nextProvider i18n={createI18n('uk')}>
@@ -85,6 +85,12 @@ async function renderApp(permissions: RolePermissions = fullPermissions()) {
     </I18nextProvider>,
   )
   await screen.findByRole('heading', { level: 1, name: 'Звіти' })
+}
+
+async function renderApp(permissions: RolePermissions = fullPermissions()) {
+  const deals = fakeDealsApi()
+  deals.me = { ...deals.me, permissions }
+  await mountApp(deals)
   // Кнопка появляется с правами проекта: до них клавиши ничего не делают.
   const plus = await within(screen.getByRole('banner')).findByRole('button', {
     name: 'Швидке додавання',
@@ -302,5 +308,38 @@ describe('права пунктов', () => {
     expect(noteEntities(fullPermissions())).toEqual(['deals', 'contacts', 'organizations'])
     expect(noteEntities(without('contacts', 'edit'))).toEqual(['deals', 'organizations'])
     expect(Object.keys(QUICK_ADD_KEYS)).toEqual(['deal', 'task', 'contact', 'organization', 'note'])
+  })
+})
+
+describe('права «+» и права экрана', () => {
+  // Регрессия (CI PR #271): шапка спрашивала права под ключом кэша экранов
+  // `projectQueryKey(id, 'access')`, но своим клиентом сделок. В тестах экранов клиент сделок —
+  // настоящий, и его запрос не получает ответа (test/setup.ts): экран, читавший права под тем же
+  // ключом, ждал этот зависший запрос и не показывался; где клиент сделок подставной — экран
+  // видел права шапки вместо своих.
+  it('зависший запрос прав шапки не держит запрос прав экрана, и права экрана — его собственные', async () => {
+    const deals = fakeDealsApi()
+    let asked = 0
+    deals.access = () => {
+      asked += 1
+      return new Promise(() => {})
+    }
+    const queryClient = new QueryClient()
+    await mountApp(deals, queryClient)
+    await waitFor(() => expect(asked).toBe(1))
+    // Шапка ждёт права — кнопки нет.
+    expect(
+      within(screen.getByRole('banner')).queryByRole('button', { name: 'Швидке додавання' }),
+    ).toBeNull()
+
+    const own = { ...deals.me, permissions: withoutNotes() }
+    const answer = await Promise.race([
+      queryClient.fetchQuery({
+        queryKey: projectQueryKey(PROJECT_ALPI.id, 'access'),
+        queryFn: async () => own,
+      }),
+      new Promise((resolve) => setTimeout(() => resolve('завис'), 1000)),
+    ])
+    expect(answer).toEqual(own)
   })
 })

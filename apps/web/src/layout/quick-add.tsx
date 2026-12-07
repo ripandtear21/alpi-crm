@@ -26,8 +26,8 @@ import './quick-add.css'
 // «Угода — D, Задача — A, Контакт — P, Організація — O, Нотатка — N» и сами клавиши на любом
 // экране проекта. Окна — те же, что у списков и карточек: «Нова угода» (тикет 22), окно задачи,
 // «Новий контакт» и «Нова організація» (тикет 20); «Нова нотатка» — components/note-form.
-// Пункт без права не показывается, и его клавиша ничего не делает. Права — тот же запрос
-// `access`, что у экранов (общий кэш); решает всё равно сервер.
+// Пункт без права не показывается, и его клавиша ничего не делает. Права — запрос `access`
+// клиента сделок под своим ключом кэша (quickAddKey); решает всё равно сервер.
 // shortcut: кнопка — главная (лавандовая), а не зелёная: токены кнопки создания приходят с
 // тикетом crm-pipedrive-look/50 (PR #266, ещё не в main); перевести вместе с остальными.
 
@@ -109,6 +109,15 @@ export function quickAddShortcut(
   return KIND_OF_CODE[event.code] ?? null
 }
 
+/**
+ * Ключи кэша «+» — свои, не ключи экранов (`access`, `pipelines`, `deals/owners`): шапка читает
+ * их клиентом сделок, а экран под тем же ключом — своим клиентом. Общий ключ отдаёт экрану
+ * ответ чужого клиента, а зависший запрос шапки держит и экран (регрессия CI PR #271).
+ */
+function quickAddKey(projectId: string, what: 'access' | 'pipelines' | 'owners') {
+  return projectQueryKey(projectId, 'quick-add', what)
+}
+
 type RouteApis = {
   deals?: DealsApi
   timeline?: TimelineApi
@@ -143,7 +152,7 @@ function QuickAddMenu({
 }) {
   const { t } = useTranslation('layout')
   const access = useQuery({
-    queryKey: projectQueryKey(projectId, 'access'),
+    queryKey: quickAddKey(projectId, 'access'),
     queryFn: () => apis.deals.access(projectId),
     retry: false,
   })
@@ -318,8 +327,8 @@ function QuickAddDialog({
 }
 
 /**
- * «Нова угода» тикета 22: воронки и ответственные — те же запросы, что у карточки контакта
- * (общий кэш). Воронка — первая действующая, этап и воронку можно сменить в окне.
+ * «Нова угода» тикета 22: воронки и ответственные — клиентом сделок, под своими ключами кэша.
+ * Воронка — первая действующая, этап и воронку можно сменить в окне.
  */
 function QuickDealDialog({
   deals,
@@ -337,12 +346,12 @@ function QuickDealDialog({
   const { t } = useTranslation('layout')
   const toast = useToast()
   const pipelines = useQuery({
-    queryKey: projectQueryKey(projectId, 'pipelines'),
+    queryKey: quickAddKey(projectId, 'pipelines'),
     queryFn: () => deals.pipelines(projectId),
     retry: false,
   })
   const owners = useQuery({
-    queryKey: projectQueryKey(projectId, 'deals', 'owners'),
+    queryKey: quickAddKey(projectId, 'owners'),
     queryFn: () => deals.owners(projectId),
     retry: false,
   })
