@@ -6,3 +6,98 @@
   flex: none;
   width: auto;
 }
+
+/* Список меток и строка «Нова мітка» — в одной карточке на общей сетке колонок (тикет
+   crm-pipedrive-look/64): строки и форма добавления берут колонки карточки через subgrid, поэтому
+   поле новой метки той же ширины, что поля строк, а списки цвета и кнопки стоят столбиками.
+   Колонки: номер, точка, название, цвет, кнопка формы, стрелки, «Видалити». */
+.labels__card {
+  display: grid;
+  grid-template-columns: auto auto minmax(8rem, 1fr) auto auto auto auto;
+  gap: var(--s-3) var(--s-2);
+  align-items: center;
+}
+
+.labels__card > p {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+
+.labels__list,
+.labels__list li,
+.labels__rename,
+.labels__new {
+  display: grid;
+  grid-template-columns: subgrid;
+  align-items: center;
+  column-gap: var(--s-2);
+}
+
+.labels__list,
+.labels__list li,
+.labels__new {
+  grid-column: 1 / -1;
+}
+
+.labels__rename {
+  grid-column: 3 / 6;
+}
+
+/* Без права правки на месте точки и поля — точка с названием. */
+.labels__list .deal-label-chip {
+  grid-column: 2 / 6;
+}
+
+.labels__list .directory__order {
+  grid-column: 6;
+}
+
+.labels__delete {
+  grid-column: 7;
+}
+
+.labels__rename .labels__error {
+  grid-column: 1 / -1;
+}
+
+.labels__new .labels__error {
+  grid-column: 3 / -1;
+}
+
+.labels__plus {
+  min-width: var(--s-5);
+  color: var(--ink-3);
+  font: 400 var(--fs-meta) / var(--lh-meta) var(--ff-meta);
+}
+
+/* На узком экране сетка из семи колонок не помещается: строки снова переносятся по флексу. */
+@media (max-width: 40rem) {
+  .labels__card {
+    display: flex;
+  }
+
+  .labels__list {
+    display: flex;
+  }
+
+  .labels__list li,
+  .labels__rename,
+  .labels__new {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s-2);
+  }
+
+  .labels__rename,
+  .labels__new .ui-input {
+    flex: 1 1 12rem;
+  }
+
+  .labels__rename .ui-input {
+    flex: 1 1 10rem;
+  }
+
+  .labels__error {
+    flex-basis: 100%;
+  }
+}

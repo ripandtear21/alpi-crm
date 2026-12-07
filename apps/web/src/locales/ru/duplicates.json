@@ -30,7 +30,9 @@
     "pair": "{{a}} и {{b}}",
     "notDuplicate": "Не дубль",
     "notDuplicateLabel": "Не дубль: {{a}} и {{b}}",
-    "merge": "Объединить"
+    "merge": "Объединить",
+    "mergeLabel": "Объединить: {{a}} и {{b}}",
+    "mergeAll": "Объединить все ({{count}})"
   },
   "merge": {
     "title": "Объединить записи",

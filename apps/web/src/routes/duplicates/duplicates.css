@@ -1,6 +1,6 @@
 /* Экран «Дублі» (тикет crm-intake/05): группы карточками одна под другой; записи и пары —
    списками, длинные имена, телефоны и email переносятся в любом месте; на узком экране (375 px)
-   кнопка «Не дубль» уходит под текст пары. */
+   кнопки пары уходят под её текст. */
 
 .duplicates {
   display: flex;
@@ -27,13 +27,16 @@
   align-self: flex-start;
 }
 
+/* Карточка группы — на фоне поверхности, как панели настроек (тикет crm-pipedrive-look/64):
+   прежняя прозрачная карточка с рамкой терялась на фоне страницы. */
 .duplicates__group {
   display: flex;
   flex-direction: column;
   gap: var(--s-3);
   padding: var(--s-4);
-  border: 1px solid var(--line);
   border-radius: var(--r-block);
+  background: var(--surface);
+  box-shadow: var(--shadow);
   min-width: 0;
   overflow-wrap: anywhere;
 }
@@ -73,13 +76,26 @@
   border-top: 1px solid var(--line);
 }
 
-.duplicates__pairs li,
 .duplicates__done li {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--s-2);
+}
+
+/* Строка пары: название и причины, сразу за ними — «Не дубль» и «Об'єднати» этой пары, а не
+   у правого края карточки в тысяче пикселей от неё (тикет crm-pipedrive-look/64). */
+.duplicates__pairs li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2) var(--s-4);
+}
+
+.duplicates__pairs > :not(:first-child) {
+  padding-top: var(--s-2);
+  border-top: 1px solid var(--line);
 }
 
 .duplicates__actions {

@@ -3,32 +3,81 @@
  * пояснения и метки. Только токены из styles/tokens.css.
  */
 
-/* Оглавление настроек: плитки-ссылки. */
+/* Оглавление настроек (тикет crm-pipedrive-look/64): плитки со значком и описанием на всю
+   ширину страницы, колонка не уже 260 px. Нажимается вся плитка: ссылка растянута на неё. */
 .settings-index {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
   gap: var(--s-3);
-  max-width: var(--content-w);
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.settings-index a {
-  display: block;
+.settings-index__tile {
+  position: relative;
+  display: flex;
+  gap: var(--s-3);
+  align-items: flex-start;
+  min-width: 0;
   padding: var(--s-4) var(--s-5);
   border-radius: var(--r-block);
   background: var(--surface);
   box-shadow: var(--shadow);
+  transition: background-color var(--dur-fast);
+}
+
+.settings-index__tile:hover {
+  background: var(--hover);
+}
+
+.settings-index__tile:has(a:focus-visible) {
+  outline: var(--focus-w) solid var(--accent-line);
+  outline-offset: var(--focus-offset);
+}
+
+.settings-index__icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: var(--s-8);
+  height: var(--s-8);
+  border-radius: var(--r-control);
+  background: var(--accent-wash);
+  color: var(--accent-text);
+}
+
+.settings-index__body {
+  display: grid;
+  gap: var(--s-1);
+  min-width: 0;
+}
+
+.settings-index__body a {
   color: var(--ink);
   font-size: var(--fs-ui);
   font-weight: 500;
   text-decoration: none;
-  transition: background-color var(--dur-fast);
+  overflow-wrap: anywhere;
 }
 
-.settings-index a:hover {
-  background: var(--hover);
+/* Ссылка накрывает всю плитку; рамку фокуса рисует плитка. */
+.settings-index__body a::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+
+.settings-index__body a:focus-visible {
+  outline: none;
+}
+
+.settings-index__text {
+  color: var(--ink-3);
+  font-size: var(--fs-small);
+  overflow-wrap: anywhere;
 }
 
 /* Панель: карточка группы полей или элемента справочника. */

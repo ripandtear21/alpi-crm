@@ -36,6 +36,31 @@ li.directory__card--archived {
   min-width: 0;
 }
 
+/* Форма с подписанными полями: флажок и кнопка стоят по низу полей, а не по середине пары
+   «подпись — поле» (тикет crm-pipedrive-look/64: были на 15 px выше полей). */
+.directory__settings {
+  align-items: flex-end;
+}
+
+/* Флажок с подписью справа — высотой с поле, чтобы стоять на одной линии с ним. Селектор
+   сильнее общего правила подписей из settings.css, которое подключается позже. */
+.directory .directory__settings label.directory__check {
+  flex-wrap: nowrap;
+  min-height: 32px;
+}
+
+/* Мелкие поля и кнопки экранов справочников — одной высоты, 32 px: строки не скачут. На
+   сенсорном экране остаётся увеличенная высота из ui.css. */
+@media (pointer: fine) {
+  .directory :is(.ui-input--sm, .ui-select--sm, .ui-button--sm) {
+    min-height: 32px;
+  }
+
+  .directory .ui-button--sm.ui-button--icon {
+    min-width: 32px;
+  }
+}
+
 .directory__rename .ui-input,
 .directory__settings .ui-input {
   flex: 1 1 12rem;
@@ -88,4 +113,63 @@ li.directory__card--archived {
 .directory__order {
   display: inline-flex;
   gap: var(--s-1);
+}
+
+/* Выключенная стрелка (первая «выше», последняя «ниже») — с той же рамкой, только бледнее:
+   общий стиль выключенной кнопки рамку снимает. */
+.directory__order .ui-button:disabled {
+  box-shadow: 0 0 0 1px var(--line-2);
+  opacity: 0.4;
+}
+
+/* Этапы воронки — таблица (тикет crm-pipedrive-look/64): одна строка заголовков, строки по
+   центру. Обёртка прокручивает таблицу вбок на узком экране, страница вбок не едет. */
+.directory__stages {
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.directory__stages .ui-table :is(td, th) {
+  padding-block: var(--s-2);
+}
+
+.directory__stages .ui-table :is(td, th):first-child {
+  padding-left: 0;
+}
+
+.directory__stages .ui-table :is(td, th):last-child {
+  padding-right: 0;
+}
+
+.directory__stages .ui-table tbody tr:hover {
+  background: none;
+}
+
+.directory__stages td > .directory__rename,
+.directory__stages td > .directory__settings {
+  flex-wrap: nowrap;
+  align-items: center;
+}
+
+.directory__stages .directory__rename .ui-input {
+  flex: 1 1 12rem;
+  min-width: 10rem;
+}
+
+.directory__stages .directory__days {
+  flex: none;
+  width: 6rem;
+}
+
+.directory__number {
+  width: var(--s-5);
+  color: var(--ink-3);
+  font: 400 var(--fs-meta) / var(--lh-meta) var(--ff-meta);
+  letter-spacing: var(--tr-num);
+}
+
+/* Строка подтверждения удаления этапа — продолжение строки этапа, без своей черты сверху. */
+.directory__stages tr:has(+ .directory__confirm) td {
+  border-bottom: 0;
 }

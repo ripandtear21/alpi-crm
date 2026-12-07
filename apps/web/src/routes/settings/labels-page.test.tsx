@@ -163,6 +163,21 @@ describe('экран меток сделок', () => {
     expect(name.value).toBe('')
   })
 
+  it('список — в карточке; «Нова мітка» — строкой той же сетки под списком (crm-pipedrive-look/64)', async () => {
+    await renderAt('/settings/labels')
+    const card = (await list()).closest('.labels__card') as HTMLElement
+    expect(card.classList.contains('directory__card')).toBe(true)
+    const form = screen.getByRole('form', { name: 'Нова мітка' })
+    expect(card.contains(form)).toBe(true)
+    // Строка добавления — точка цвета, поле, список цвета и кнопка, как у строки метки.
+    expect(form.classList.contains('labels__new')).toBe(true)
+    expect(form.querySelector('.labels__dot.deal-label--green')).not.toBeNull()
+    fireEvent.change(addForm().getByRole('combobox', { name: 'Колір' }), {
+      target: { value: 'blue' },
+    })
+    expect(form.querySelector('.labels__dot.deal-label--blue')).not.toBeNull()
+  })
+
   it('повтор названия при добавлении — ошибка у поля, введённое остаётся', async () => {
     await renderAt('/settings/labels')
     await list()

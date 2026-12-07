@@ -3,6 +3,7 @@ import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
 import { describe, expect, it } from 'vitest'
+import { axeViolations } from '../../components/filter-menu/axe.ts'
 import { fakeProjectsApi } from '../../components/project-switcher/fake-projects-api.ts'
 import { createI18n, type Language } from '../../i18n/index.ts'
 import { createAppRouter } from '../../router.tsx'
@@ -39,7 +40,7 @@ async function renderAt(
 }
 
 function stageNames(pipeline: string): string[] {
-  const list = screen.getByRole('list', { name: `Етапи воронки ${pipeline}` })
+  const list = screen.getByRole('table', { name: `Етапи воронки ${pipeline}` })
   return within(list)
     .getAllByRole('textbox')
     .map((input) => (input as HTMLInputElement).value)
@@ -48,7 +49,7 @@ function stageNames(pipeline: string): string[] {
 describe('экран воронок', () => {
   it('воронка с этапами по порядку; этап двигается кнопками', async () => {
     const api = await renderAt('/settings/pipelines')
-    await screen.findByRole('list', { name: 'Етапи воронки ALPI' })
+    await screen.findByRole('table', { name: 'Етапи воронки ALPI' })
     expect(stageNames('ALPI')).toEqual(['Новий лід', 'Передано в роботу', 'Був на вебінарі'])
 
     fireEvent.click(screen.getByRole('button', { name: 'Нижче: Новий лід' }))
@@ -76,7 +77,8 @@ describe('экран воронок', () => {
       target: { value: 'autowebinars' },
     })
     fireEvent.click(within(form).getByRole('button', { name: 'Створити воронку' }))
-    await screen.findByRole('list', { name: 'Етапи воронки Автовебінари' })
+    // У новой воронки этапов нет: таблицы ещё нет, есть её карточка.
+    await screen.findByRole('article', { name: 'Автовебінари' })
     expect(api.pipelines.map((p) => p.code)).toEqual(['alpi', 'autowebinars'])
 
     const newStage = screen.getByRole('textbox', { name: 'Новий етап воронки Автовебінари' })
@@ -98,7 +100,7 @@ describe('экран воронок', () => {
 
   it('удаление этапа — после подтверждения; отказ «есть открытые сделки» показан', async () => {
     const api = await renderAt('/settings/pipelines')
-    await screen.findByRole('list', { name: 'Етапи воронки ALPI' })
+    await screen.findByRole('table', { name: 'Етапи воронки ALPI' })
 
     api.failNextWith = 'STAGE_HAS_OPEN_DEALS'
     fireEvent.click(screen.getByRole('button', { name: 'Видалити етап «Був на вебінарі»' }))
@@ -126,7 +128,7 @@ describe('экран воронок', () => {
 
     fireEvent.change(code, { target: { value: 'dubl' } })
     fireEvent.click(within(form).getByRole('button', { name: 'Створити воронку' }))
-    await screen.findByRole('list', { name: 'Етапи воронки Дубль' })
+    await screen.findByRole('article', { name: 'Дубль' })
     expect(api.pipelines.map((p) => p.code)).toEqual(['alpi', 'dubl'])
     expect([name.value, code.value]).toEqual(['', ''])
   })
@@ -202,6 +204,55 @@ describe('экран воронок', () => {
       const days = within(form).getByRole('spinbutton', { name: 'Неактивна (днів)' })
       expect((days as HTMLInputElement).disabled).toBe(true)
     }
+  })
+
+  it('этапы — таблица с одной строкой заголовков; у полей строк свои имена, «Видалити етап» — значок (crm-pipedrive-look/64)', async () => {
+    await renderAt('/settings/pipelines')
+    const table = await screen.findByRole('table', { name: 'Етапи воронки ALPI' })
+    const rows = within(table).getAllByRole('row')
+    // Подписи — один раз, в строке заголовков; у строк этапов подписей над полями нет.
+    const headerRows = rows.filter((row) => within(row).queryAllByRole('columnheader').length > 0)
+    expect(headerRows).toHaveLength(1)
+    expect(
+      within(headerRows[0] as HTMLElement)
+        .getAllByRole('columnheader')
+        .map((cell) => cell.textContent),
+    ).toEqual(['№', 'Назва', 'Неактивна (днів)', 'Порядок', 'Дії'])
+    expect(within(table).queryByText('Неактивна (днів)', { selector: 'label' })).toBeNull()
+
+    const stage = (
+      within(table).getByRole('textbox', { name: 'Назва етапу «Новий лід»' }) as HTMLElement
+    ).closest('tr') as HTMLElement
+    // Подпись ушла в заголовок, но доступное имя у каждого поля строки осталось.
+    const rotting = within(stage).getByRole('form', { name: 'Неактивність етапу «Новий лід»' })
+    expect(within(rotting).getByRole('spinbutton', { name: 'Неактивна (днів)' })).toBeTruthy()
+    expect(within(rotting).getByRole('checkbox', { name: 'вимкнено' })).toBeTruthy()
+    expect(within(stage).getByRole('button', { name: 'Вище: Новий лід' })).toBeTruthy()
+    // «Видалити етап» — кнопка-значок в последней ячейке строки, имя — в aria-label.
+    const remove = within(stage).getByRole('button', { name: 'Видалити етап «Новий лід»' })
+    expect(remove.textContent).toBe('')
+    expect(remove.querySelector('svg')).not.toBeNull()
+    expect(remove.closest('td')).toBe(stage.lastElementChild)
+  })
+
+  it('подтверждение удаления этапа — строкой под этапом, таблица не ломается', async () => {
+    await renderAt('/settings/pipelines')
+    const table = await screen.findByRole('table', { name: 'Етапи воронки ALPI' })
+    fireEvent.click(within(table).getByRole('button', { name: 'Видалити етап «Новий лід»' }))
+    const confirm = within(table).getByRole('button', { name: 'Так, видалити «Новий лід»' })
+    const confirmRow = confirm.closest('tr') as HTMLElement
+    expect(confirmRow.textContent).toMatch(/Етап зникне з канбану/)
+    const stageRow = confirmRow.previousElementSibling as HTMLElement
+    expect(within(stageRow).getByRole('textbox', { name: 'Назва етапу «Новий лід»' })).toBeTruthy()
+    fireEvent.click(within(confirmRow).getByRole('button', { name: 'Скасувати' }))
+    expect(within(table).queryByRole('button', { name: 'Так, видалити «Новий лід»' })).toBeNull()
+  })
+
+  it('axe: экран воронок — без нарушений', async () => {
+    await renderAt('/settings/pipelines')
+    const table = await screen.findByRole('table', { name: 'Етапи воронки ALPI' })
+    const section = table.closest('section') as Element
+    expect(await axeViolations(section)).toEqual([])
   })
 
   it('без права «сделки: смотреть» — сообщение; русский язык', async () => {
@@ -341,5 +392,23 @@ describe('экран причин проигрыша', () => {
     expect(within(nav).getByRole('link', { name: 'Причини програшу' }).getAttribute('href')).toBe(
       '/p/alpi/settings/lost-reasons',
     )
+  })
+
+  it('плитки разделов — значок и описание; имя ссылки — только название (crm-pipedrive-look/64)', async () => {
+    await renderAt('/settings')
+    const nav = await screen.findByRole('navigation', { name: 'Розділи налаштувань' })
+    const link = within(nav).getByRole('link', { name: 'Воронки' })
+    const tile = link.closest('li') as HTMLElement
+    expect(tile.querySelector('svg[aria-hidden="true"]')).not.toBeNull()
+    // Описание читается как описание ссылки, а не входит в её имя.
+    const describedBy = link.getAttribute('aria-describedby') ?? ''
+    expect(document.getElementById(describedBy)?.textContent).toBe(
+      'Етапи угод, неактивність етапів і поля на картці канбану.',
+    )
+    for (const item of within(nav).getAllByRole('link')) {
+      const id = item.getAttribute('aria-describedby') ?? ''
+      expect(document.getElementById(id)?.textContent, item.textContent ?? '').toBeTruthy()
+    }
+    expect(await axeViolations(nav)).toEqual([])
   })
 })

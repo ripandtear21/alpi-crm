@@ -37,7 +37,9 @@ import './duplicates.css'
 // владельца — подтвердить). Конфликтующие сделки контактов (тикет crm-intake/04) — блоком окна
 // слияния карточки контакта: какая сделка остаётся, «Поміняти» (`keep_deal_ids`); пара без права
 // на сделки — объяснение, и «Об'єднати» недоступна. Отказ сервера в предпросмотре или слиянии
-// показывается как пришёл. «Не дубль» — на паре.
+// показывается как пришёл. «Не дубль» и «Об'єднати» — в строке своей пары (тикет
+// crm-pipedrive-look/64): «Об'єднати» пары сливает только её две записи; у группы из трёх и
+// больше записей остаётся «Об'єднати всі (N)» — слияние всей группы.
 // Вкладки — только разделы, на которые у пользователя есть «змінювати» (счётчик в шапке).
 
 type GroupRecord = DuplicateContact | DuplicateDeal
@@ -157,7 +159,7 @@ function GroupList({
             projectId={projectId}
             code={code}
             group={group}
-            onMerge={() => setMerging(group)}
+            onMerge={setMerging}
           />
         ))}
         {groups.hasNextPage && (
@@ -202,6 +204,18 @@ function RecordLine({ record, code }: { record: GroupRecord; code: string }) {
   )
 }
 
+/** Группа для окна объединения одной пары: только две её записи и её причины. */
+function pairGroup(group: DuplicateGroup, pair: DuplicatePair): DuplicateGroup {
+  const ids = [pair.aId, pair.bId]
+  return {
+    ...group,
+    recordIds: ids,
+    reasons: pair.reasons,
+    pairs: [pair],
+    records: group.records.filter((record) => ids.includes(record.id)),
+  }
+}
+
 function GroupCard({
   api,
   projectId,
@@ -213,7 +227,8 @@ function GroupCard({
   projectId: string
   code: string
   group: DuplicateGroup
-  onMerge: () => void
+  /** Открыть окно объединения: для пары — группа из её двух записей, для всей группы — она. */
+  onMerge: (target: DuplicateGroup) => void
 }) {
   const { t } = useTranslation('duplicates')
   const errorText = useErrorText()
@@ -259,32 +274,50 @@ function GroupCard({
         ))}
       </ul>
       <ul className="duplicates__pairs" aria-label={t('group.pairs')}>
-        {group.pairs.map((pair) => (
-          <li key={`${pair.aId}:${pair.bId}`}>
-            <span>
-              {t('group.pair', { a: name(pair.aId), b: name(pair.bId) })}{' '}
-              <span className="duplicates__meta">
-                {pair.reasons.map((reason) => t(`reasons.${reason}`)).join(', ')}
+        {group.pairs.map((pair) => {
+          const names = { a: name(pair.aId), b: name(pair.bId) }
+          return (
+            <li key={`${pair.aId}:${pair.bId}`}>
+              <span>
+                {t('group.pair', names)}{' '}
+                <span className="duplicates__meta">
+                  {pair.reasons.map((reason) => t(`reasons.${reason}`)).join(', ')}
+                </span>
               </span>
-            </span>
-            <Button
-              size="sm"
-              variant="quiet"
-              busy={busyPair === `${pair.aId}:${pair.bId}`}
-              onClick={() => notDuplicate(pair)}
-              aria-label={t('group.notDuplicateLabel', { a: name(pair.aId), b: name(pair.bId) })}
-            >
-              {t('group.notDuplicate')}
-            </Button>
-          </li>
-        ))}
+              {/* Обе кнопки — в строке своей пары, рядом с её названием (тикет
+                  crm-pipedrive-look/64): видно, к какой паре они относятся. */}
+              <span className="duplicates__actions">
+                <Button
+                  size="sm"
+                  variant="quiet"
+                  busy={busyPair === `${pair.aId}:${pair.bId}`}
+                  onClick={() => notDuplicate(pair)}
+                  aria-label={t('group.notDuplicateLabel', names)}
+                >
+                  {t('group.notDuplicate')}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  onClick={() => onMerge(pairGroup(group, pair))}
+                  aria-label={t('group.mergeLabel', names)}
+                >
+                  {t('group.merge')}
+                </Button>
+              </span>
+            </li>
+          )
+        })}
       </ul>
       {error && <Notice kind="alert">{error}</Notice>}
-      <div className="duplicates__actions">
-        <Button variant="primary" onClick={onMerge}>
-          {t('group.merge')}
-        </Button>
-      </div>
+      {group.records.length > 2 && (
+        // Слияние всех записей группы сразу — отдельной кнопкой группы, не пары.
+        <div className="duplicates__actions">
+          <Button onClick={() => onMerge(group)}>
+            {t('group.mergeAll', { count: group.records.length })}
+          </Button>
+        </div>
+      )}
     </article>
   )
 }

@@ -39,7 +39,8 @@ import { RolesApiError } from './roles-api.ts'
 // каждый с правом «сделки: смотреть», менять — право «воронки и этапы»: отказ API показывается
 // сообщением. У каждой воронки — до 3 полей сделки на карточке канбана (тикет crm-fields/07).
 // У этапа — срок неактивности «Неактивна (днів)» с переключателем «вимкнено», как в Pipedrive
-// (тикет crm-filters/14): по нему канбан помечает застоявшиеся сделки.
+// (тикет crm-filters/14): по нему канбан помечает застоявшиеся сделки. Этапы — таблицей с одной
+// строкой заголовков, «Видалити етап» — значком в конце строки (тикет crm-pipedrive-look/64).
 
 export function PipelinesPage({ api }: { api: PipelinesApi }) {
   const { t } = useTranslation('settings')
@@ -207,22 +208,40 @@ function PipelineCard({
           onChange={(value) => onChange({ archived: value })}
         />
       </div>
-      {pipeline.stages.length === 0 && <p className="directory__hint">{t('pipelines.noStages')}</p>}
-      <ol className="directory__list" aria-label={t('pipelines.stagesOf', { name: pipeline.name })}>
-        {pipeline.stages.map((stage, stageIndex) => (
-          <StageRow
-            key={`${stage.id}|${stage.name}`}
-            stage={stage}
-            index={stageIndex}
-            count={pipeline.stages.length}
-            pending={pending}
-            onRename={(name) => onRenameStage(stage.id, name)}
-            onRotting={(days) => onStageRotting(stage.id, days)}
-            onMove={(delta) => onReorderStages(moved(stageIds, stageIndex, delta))}
-            onDelete={() => onDeleteStage(stage.id)}
-          />
-        ))}
-      </ol>
+      {pipeline.stages.length === 0 ? (
+        <p className="directory__hint">{t('pipelines.noStages')}</p>
+      ) : (
+        // Этапы — таблицей (тикет crm-pipedrive-look/64): подписи полей один раз в строке
+        // заголовков; на узком экране таблица прокручивается вбок внутри своей обёртки.
+        <div className="directory__stages">
+          <table className="ui-table" aria-label={t('pipelines.stagesOf', { name: pipeline.name })}>
+            <thead>
+              <tr>
+                <th scope="col">{t('pipelines.columns.number')}</th>
+                <th scope="col">{t('pipelines.name')}</th>
+                <th scope="col">{t('pipelines.rotting.days')}</th>
+                <th scope="col">{t('pipelines.columns.order')}</th>
+                <th scope="col">{t('pipelines.columns.actions')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {pipeline.stages.map((stage, stageIndex) => (
+                <StageRow
+                  key={`${stage.id}|${stage.name}`}
+                  stage={stage}
+                  index={stageIndex}
+                  count={pipeline.stages.length}
+                  pending={pending}
+                  onRename={(name) => onRenameStage(stage.id, name)}
+                  onRotting={(days) => onStageRotting(stage.id, days)}
+                  onMove={(delta) => onReorderStages(moved(stageIds, stageIndex, delta))}
+                  onDelete={() => onDeleteStage(stage.id)}
+                />
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
       <AddForm
         label={t('pipelines.newStageOf', { name: pipeline.name })}
         pending={pending}
@@ -280,12 +299,12 @@ function PipelineSettings({
           onChange={(event) => setCode(event.target.value)}
         />
       </label>
-      <label>
+      <label className="directory__check">
         <input
           type="checkbox"
           checked={isUpsell}
           onChange={(event) => setIsUpsell(event.target.checked)}
-        />{' '}
+        />
         {t('pipelines.upsell')}
       </label>
       <Button size="sm" type="submit" disabled={pending}>
@@ -316,53 +335,99 @@ function StageRow({
 }) {
   const { t } = useTranslation('settings')
   const [confirming, setConfirming] = useState(false)
+  const remove = t('pipelines.deleteStage', { name: stage.name })
   return (
-    <li>
-      <RenameForm
-        label={t('pipelines.stageName', { name: stage.name })}
-        value={stage.name}
-        submitLabel={t('pipelines.rename')}
-        pending={pending}
-        onSubmit={onRename}
-      />
-      <StageRottingForm
-        key={String(stage.rottingDays)}
-        stage={stage}
-        pending={pending}
-        onSave={onRotting}
-      />
-      <OrderButtons
-        name={stage.name}
-        index={index}
-        count={count}
-        pending={pending}
-        onMove={onMove}
-      />
-      {confirming ? (
-        <>
-          <span className="directory__hint">{t('pipelines.deleteHint')}</span>
+    <>
+      <tr>
+        <td className="directory__number">{index + 1}</td>
+        <td>
+          <RenameForm
+            label={t('pipelines.stageName', { name: stage.name })}
+            value={stage.name}
+            submitLabel={t('pipelines.rename')}
+            pending={pending}
+            onSubmit={onRename}
+          />
+        </td>
+        <td>
+          <StageRottingForm
+            key={String(stage.rottingDays)}
+            stage={stage}
+            pending={pending}
+            onSave={onRotting}
+          />
+        </td>
+        <td>
+          <OrderButtons
+            name={stage.name}
+            index={index}
+            count={count}
+            pending={pending}
+            onMove={onMove}
+          />
+        </td>
+        <td>
           <Button
             size="sm"
-            variant="danger"
+            icon
             type="button"
+            aria-label={remove}
+            title={remove}
+            aria-expanded={confirming}
             disabled={pending}
-            onClick={() => {
-              setConfirming(false)
-              onDelete()
-            }}
+            onClick={() => setConfirming(true)}
           >
-            {t('pipelines.confirmDelete', { name: stage.name })}
+            <TrashIcon />
           </Button>
-          <Button size="sm" type="button" onClick={() => setConfirming(false)}>
-            {t('directory.cancel')}
-          </Button>
-        </>
-      ) : (
-        <Button size="sm" type="button" disabled={pending} onClick={() => setConfirming(true)}>
-          {t('pipelines.deleteStage', { name: stage.name })}
-        </Button>
+        </td>
+      </tr>
+      {confirming && (
+        // Подтверждение — строкой под этапом, чтобы не раздвигать колонки таблицы.
+        <tr className="directory__confirm">
+          <td />
+          <td colSpan={4}>
+            <div className="directory__row">
+              <span className="directory__hint">{t('pipelines.deleteHint')}</span>
+              <Button
+                size="sm"
+                variant="danger"
+                type="button"
+                disabled={pending}
+                onClick={() => {
+                  setConfirming(false)
+                  onDelete()
+                }}
+              >
+                {t('pipelines.confirmDelete', { name: stage.name })}
+              </Button>
+              <Button size="sm" type="button" onClick={() => setConfirming(false)}>
+                {t('directory.cancel')}
+              </Button>
+            </div>
+          </td>
+        </tr>
       )}
-    </li>
+    </>
+  )
+}
+
+/** Значок «Видалити етап»: корзина по сетке 16 с обводкой 1.5, как значки левой панели. */
+function TrashIcon() {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path d="M2.75 4.25h10.5M6.25 4.25V2.75h3.5v1.5M4.25 4.25l.6 8.6c.05.7.6 1.15 1.25 1.15h3.8c.65 0 1.2-.45 1.25-1.15l.6-8.6M6.75 7v4.25M9.25 7v4.25" />
+    </svg>
   )
 }
 
@@ -393,23 +458,22 @@ function StageRottingForm({
         if (value !== stage.rottingDays) onSave(value)
       }}
     >
-      <label>
-        {t('pipelines.rotting.days')}{' '}
-        <input
-          className="ui-input ui-input--sm"
-          type="number"
-          inputMode="numeric"
-          min={STAGE_ROTTING_DAYS_MIN}
-          max={STAGE_ROTTING_DAYS_MAX}
-          step={1}
-          value={days}
-          disabled={off}
-          required={!off}
-          onChange={(event) => setDays(event.target.value)}
-        />
-      </label>
-      <label>
-        <input type="checkbox" checked={off} onChange={(event) => setOff(event.target.checked)} />{' '}
+      {/* Подпись поля — в заголовке колонки; доступное имя — своё (тикет crm-filters/38). */}
+      <input
+        className="ui-input ui-input--sm directory__days"
+        aria-label={t('pipelines.rotting.days')}
+        type="number"
+        inputMode="numeric"
+        min={STAGE_ROTTING_DAYS_MIN}
+        max={STAGE_ROTTING_DAYS_MAX}
+        step={1}
+        value={days}
+        disabled={off}
+        required={!off}
+        onChange={(event) => setDays(event.target.value)}
+      />
+      <label className="directory__check">
+        <input type="checkbox" checked={off} onChange={(event) => setOff(event.target.checked)} />
         {t('pipelines.rotting.off')}
       </label>
       <Button size="sm" type="submit" disabled={pending}>
@@ -462,7 +526,7 @@ function CreatePipelineForm({
           required
         />
       </label>
-      <label>
+      <label className="directory__check">
         <input type="checkbox" name="isUpsell" /> {t('pipelines.upsell')}
       </label>
       <Button size="sm" type="submit" variant="primary" disabled={pending}>
