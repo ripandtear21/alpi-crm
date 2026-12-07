@@ -33,10 +33,14 @@ Source: отчёт о проверке вёрстки `/Users/Bogdan/projects/al
 ## Done when
 
 - [ ] Тест воронок: у таблицы этапов одна строка заголовков, у полей строк доступные имена (подпись не потеряна при переносе в заголовок); «Видалити етап» — кнопка с доступным именем.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/settings/pipelines-page.test.tsx` exit 0 · mac - · b3baa090e3aa6914ec61ea6aa1dea2ec2c68ff2f
 - [ ] Тест дублей: «Не дубль» и «Об'єднати» внутри своей пары (в пределах её элемента).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/duplicates/duplicates-page.test.tsx` exit 0 · mac - · b3baa090e3aa6914ec61ea6aa1dea2ec2c68ff2f
 - [ ] Скриншоты светлой и тёмной темы 1440 px и 390 px: воронки, метки, дубли, личные настройки, главная настроек; плюс другие страницы на `directory.css` — без поломок.
 - [ ] Проверка axe без нарушений.
+  - evidence: test-run pass · `pnpm vitest run` pipelines-page, duplicates-page, labels-page tests (axe) exit 0 · mac - · b3baa090e3aa6914ec61ea6aa1dea2ec2c68ff2f
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · b3baa090e3aa6914ec61ea6aa1dea2ec2c68ff2f
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
 ## Результат
