@@ -120,7 +120,15 @@ describe('окно «Позначити як програну»', () => {
     expect(
       within(dialog).getByText('Причини програшу налаштовує адміністратор у «Налаштуваннях».'),
     ).toBeTruthy()
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Скасувати' }))
+    // Главная кнопка — красная с заливкой, как в Pipedrive; «Скасувати» — вторичная
+    // (тикет crm-pipedrive-look/49). Обе в подвале окна.
+    expect(submitButton(dialog).className).toBe('ui-button ui-button--danger-solid')
+    const cancel = within(dialog).getByRole('button', { name: 'Скасувати' })
+    expect(cancel.className).toBe('ui-button ui-button--secondary')
+    expect(cancel.closest('.ui-dialog__foot')).toBe(
+      submitButton(dialog).closest('.ui-dialog__foot'),
+    )
+    fireEvent.click(cancel)
     expect(onClose).toHaveBeenCalled()
   })
 

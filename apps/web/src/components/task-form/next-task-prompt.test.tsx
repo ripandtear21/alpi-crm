@@ -159,8 +159,9 @@ describe('окно «Запланувати наступну задачу»', ()
     await userEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
 
     const dialog = await promptDialog()
-    const next = await within(dialog).findByRole('form', { name: 'Нова задача' })
-    await userEvent.click(within(next).getByRole('button', { name: 'Зберегти' }))
+    await within(dialog).findByRole('form', { name: 'Нова задача' })
+    // Кнопки формы — в подвале окна, вне <form> (тикет crm-pipedrive-look/49).
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
     await waitFor(() => expect(api.calls.create).toHaveLength(1))
     expect(api.calls.create[0]).toMatchObject({
       typeId: ids.meeting,
@@ -185,9 +186,10 @@ describe('окно «Запланувати наступну задачу»', ()
     const { form } = await completeInForm(api, task)
     await userEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
 
-    const next = await within(await promptDialog()).findByRole('form', { name: 'Нова задача' })
+    const dialog = await promptDialog()
+    const next = await within(dialog).findByRole('form', { name: 'Нова задача' })
     await userEvent.click(within(next).getByRole('checkbox', { name: 'Позначити як виконане' }))
-    await userEvent.click(within(next).getByRole('button', { name: 'Зберегти' }))
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
     await waitFor(() => expect(api.calls.complete).toHaveLength(2))
     const created = api.tasks.at(-1)
     expect(api.calls.complete[1]?.taskId).toBe(created?.id)

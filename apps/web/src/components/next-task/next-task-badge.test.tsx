@@ -148,7 +148,9 @@ describe('метка следующей задачи', () => {
 
     const form = await screen.findByRole('form', { name: 'Нова задача' })
     await screen.findByRole('button', { name: 'Дзвінок' })
-    await userEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
+    // «Зберегти» — в подвале окна, вне <form> (тикет crm-pipedrive-look/49).
+    const dialog = form.closest('dialog') as HTMLElement
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
     await waitFor(() => expect(api.calls.create).toHaveLength(1))
     expect(api.calls.create[0]?.dealId).toBe(ids.deal)
     await waitFor(() => dealLabelsInvalidated(invalidate))

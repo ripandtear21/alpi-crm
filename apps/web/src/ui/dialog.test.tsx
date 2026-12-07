@@ -1,4 +1,6 @@
-import { act, configure, fireEvent, render, screen } from '@testing-library/react'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { act, configure, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { type ReactNode, useState } from 'react'
 import { I18nextProvider } from 'react-i18next'
@@ -6,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createI18n } from '../i18n/index.ts'
 import { Button } from './button.tsx'
 import { Combobox } from './combobox.tsx'
-import { Dialog, SidePanel } from './dialog.tsx'
+import { Dialog, DialogActions, SidePanel } from './dialog.tsx'
 import { Menu } from './menu.tsx'
 
 function DialogDemo({ side = false, children }: { side?: boolean; children?: ReactNode }) {
@@ -214,6 +216,72 @@ describe.each([
     expect(document.querySelector('dialog')).toBeNull()
   })
 
+  it('подвал — отдельная полоса после прокручиваемого тела, а не его часть', async () => {
+    const tall = <p>{'Длинное тело окна. '.repeat(400)}</p>
+    const { dialog } = await openDialog(false, tall)
+    const parts = [...dialog.children].map((part) => part.className)
+    expect(parts).toEqual(['ui-dialog__head', 'ui-dialog__body', 'ui-dialog__foot'])
+    const done = screen.getByRole('button', { name: 'Готово' })
+    expect(done.closest('.ui-dialog__foot')).not.toBeNull()
+    expect(done.closest('.ui-dialog__body')).toBeNull()
+  })
+
+  it.each([
+    { frame: 'окно', side: false },
+    { frame: 'боковая панель', side: true },
+  ])('кнопки формы из тела (DialogActions) попадают в подвал: $frame', async ({ side }) => {
+    const { dialog } = await openDialog(
+      side,
+      <form id="demo-form">
+        <DialogActions className="demo-actions">
+          {(inFooter) => (
+            <Button type="submit" form="demo-form">
+              {inFooter ? 'Сохранить в подвале' : 'Сохранить в теле'}
+            </Button>
+          )}
+        </DialogActions>
+      </form>,
+    )
+    const save = within(dialog).getByRole('button', { name: 'Сохранить в подвале' })
+    expect(save.closest('.ui-dialog__foot')).not.toBeNull()
+    expect(save.closest('.ui-dialog__body')).toBeNull()
+    // Своя кнопка подвала стоит первой, кнопки формы — за ней.
+    const foot = dialog.querySelector('.ui-dialog__foot')
+    expect([...(foot?.querySelectorAll('button') ?? [])].map((b) => b.textContent)).toEqual([
+      'Готово',
+      'Сохранить в подвале',
+    ])
+  })
+
+  it('DialogActions вне окна — кнопки на месте, в своей обёртке', () => {
+    render(
+      <DialogActions className="demo-actions">
+        {(inFooter) => <Button>{inFooter ? 'В подвале' : 'На месте'}</Button>}
+      </DialogActions>,
+    )
+    expect(screen.getByRole('button', { name: 'На месте' }).parentElement?.className).toBe(
+      'demo-actions',
+    )
+  })
+
+  it('без кнопок подвал пуст — его скрывает правило :empty', () => {
+    render(
+      <I18nextProvider i18n={createI18n('ru')}>
+        <Dialog open onClose={() => {}} title="Без подвала">
+          <p>Текст</p>
+        </Dialog>
+      </I18nextProvider>,
+    )
+    const dialog = screen.getByRole('dialog', { name: 'Без подвала' })
+    expect(dialog.querySelector('.ui-dialog__foot')?.childNodes.length).toBe(0)
+  })
+
+  it('крестик закрытия — нейтральная кнопка ui-dialog__close', async () => {
+    const { dialog } = await openDialog()
+    const close = within(dialog).getByRole('button', { name: 'Закрыть' })
+    expect(close.classList.contains('ui-dialog__close')).toBe(true)
+  })
+
   it('открытый с первой отрисовки остаётся открытым (своё закрытие под StrictMode — не повод закрыть)', () => {
     const onClose = vi.fn()
     render(
@@ -225,5 +293,59 @@ describe.each([
     )
     expect(onClose).not.toHaveBeenCalled()
     expect(screen.getByRole('dialog', { name: 'Сразу' }).hasAttribute('open')).toBe(true)
+  })
+})
+
+// Раскладку happy-dom не считает: что подвал виден при высоком теле, держат правила ui.css
+// (тикет crm-pipedrive-look/49) — окно колонкой не выше экрана, прокручивается только тело.
+const css = readFileSync(
+  fileURLToPath(import.meta.url).replace(/dialog\.test\.tsx$/, 'ui.css'),
+  'utf8',
+).replace(/\/\*[\s\S]*?\*\//g, '')
+
+function rule(selector: string): string {
+  const found = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].find(
+    (match) => (match[1] ?? '').trim() === selector,
+  )?.[2]
+  expect(found, selector).toBeDefined()
+  return found ?? ''
+}
+
+describe('раскладка окна: подвал всегда виден (ui.css)', () => {
+  it('открытое окно — колонка не выше экрана без 48 px, само не прокручивается', () => {
+    const open = rule('.ui-dialog[open]')
+    expect(open).toMatch(/display:\s*flex;/)
+    expect(open).toMatch(/flex-direction:\s*column;/)
+    const frame = rule('.ui-dialog')
+    expect(frame).toMatch(/max-height:\s*calc\(100dvh - 48px\);/)
+    expect(frame).toMatch(/overflow:\s*hidden;/)
+  })
+
+  it('прокручивается только тело; шапка и подвал не сжимаются', () => {
+    const body = rule('.ui-dialog__body')
+    expect(body).toMatch(/overflow:\s*auto;/)
+    expect(body).toMatch(/min-height:\s*0;/)
+    expect(body).toMatch(/flex:\s*1 1 auto;/)
+    const head = rule('.ui-dialog__head')
+    expect(head).toMatch(/flex:\s*none;/)
+    expect(head).toMatch(/align-items:\s*center;/)
+    const foot = rule('.ui-dialog__foot')
+    expect(foot).toMatch(/flex:\s*none;/)
+    expect(foot).toMatch(/border-top:\s*1px solid var\(--line\);/)
+    expect(foot).toMatch(/gap:\s*var\(--s-2\);/)
+    expect(rule('.ui-dialog__foot:empty')).toMatch(/display:\s*none;/)
+  })
+
+  it('боковая панель — во всю видимую высоту экрана', () => {
+    const side = rule('.ui-dialog--side')
+    expect(side).toMatch(/height:\s*100dvh;/)
+    expect(side).toMatch(/max-height:\s*none;/)
+  })
+
+  it('крестик нейтрально-серый, красная главная кнопка — с заливкой', () => {
+    expect(rule('.ui-dialog__close')).toMatch(/color:\s*var\(--ink-3\);/)
+    const solid = rule('.ui-button--danger-solid')
+    expect(solid).toMatch(/background:\s*var\(--danger\);/)
+    expect(solid).toMatch(/color:\s*var\(--danger-ink\);/)
   })
 })

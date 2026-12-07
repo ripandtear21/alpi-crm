@@ -1,7 +1,7 @@
 import type { ComponentPropsWithRef } from 'react'
 import { cx } from './cx.ts'
 
-export type ButtonVariant = 'primary' | 'secondary' | 'danger' | 'quiet'
+export type ButtonVariant = 'primary' | 'secondary' | 'danger' | 'danger-solid' | 'quiet'
 export type ButtonSize = 'md' | 'sm'
 
 type ButtonLook = {
@@ -34,7 +34,11 @@ type ButtonProps = ComponentPropsWithRef<'button'> &
     busy?: boolean
   }
 
-/** Кнопка: основная (primary), второстепенная (secondary, по умолчанию), опасная, тихая. */
+/**
+ * Кнопка: основная (primary), второстепенная (secondary, по умолчанию), опасная (danger —
+ * красная обводка, удаления), красная с заливкой (danger-solid — главное действие окна
+ * «Позначити як програну»), тихая.
+ */
 export function Button({
   variant,
   size,

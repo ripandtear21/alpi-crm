@@ -18,6 +18,7 @@ import {
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
 import { describe, expect, it, vi } from 'vitest'
+import { axeViolations } from '../../../components/filter-menu/axe.ts'
 import { fakeFilter } from '../../../components/filter-menu/fake-filter-menu-api.ts'
 import { createI18n } from '../../../i18n/index.ts'
 import {
@@ -959,13 +960,16 @@ describe('редактор условий: столбцы фильтра и «П
     const row = addRow()
     select(row, 'Поле', 'status')
     select(row, 'Значення', 'won')
-    fireEvent.click(within(panel()).getByRole('button', { name: 'Попередній перегляд' }))
+    const link = within(panel()).getByRole('button', { name: 'Попередній перегляд' })
+    expect(link.className).toBe('ui-button ui-button--quiet ui-dialog__foot-start')
+    fireEvent.click(link)
 
     const region = await within(panel()).findByRole('region', { name: 'Попередній перегляд' })
     expect(await within(region).findByText('12 угод')).toBeTruthy()
     expect(within(region).getAllByRole('row')).toHaveLength(11)
     expect(within(region).getByRole('columnheader', { name: 'Сума' })).toBeTruthy()
     expect(within(region).getByText('Угода 10')).toBeTruthy()
+    expect(await axeViolations(panel())).toEqual([])
     expect(preview).toHaveBeenCalledWith({ and: [{ field: 'status', op: 'eq', value: 'won' }] })
     expect(onSave).not.toHaveBeenCalled()
     expect(onApply).not.toHaveBeenCalled()
@@ -982,7 +986,9 @@ describe('редактор условий: столбцы фильтра и «П
     renderEditor({ preview, entity: 'contacts' })
     const row = addRow()
     select(row, 'Поле', 'name')
-    fireEvent.click(within(panel()).getByRole('button', { name: 'Попередній перегляд' }))
+    const link = within(panel()).getByRole('button', { name: 'Попередній перегляд' })
+    expect(panel().querySelector('.ui-dialog__foot')?.firstElementChild).toBe(link)
+    fireEvent.click(link)
     expect(await within(panel()).findByText('Заповніть значення в усіх умовах.')).toBeTruthy()
     expect(preview).not.toHaveBeenCalled()
 
