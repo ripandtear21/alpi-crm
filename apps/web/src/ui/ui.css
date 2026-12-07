@@ -670,14 +670,17 @@
   color: var(--ink-3);
   font-size: var(--fs-meta);
 }
+/* Шапка и строки — как в Pipedrive (тикет crm-pipedrive-look/59, pipedrive-screens.md §2.4):
+ * флажок шапки и подписи на одной оси (middle), строка не выше 36 px — 6 px сверху и снизу
+ * вокруг строки текста 14 px (≈22 px) и линия 1 px. */
 .ui-table th {
-  padding: 10px var(--s-3);
+  padding: var(--s-2) var(--s-3);
   border-bottom: 1px solid var(--line);
   text-align: left;
   font: 400 var(--fs-meta) / var(--lh-meta) var(--ff-text);
   color: var(--ink-3);
   white-space: nowrap;
-  vertical-align: bottom;
+  vertical-align: middle;
 }
 .ui-table tbody th {
   font: inherit;
@@ -687,7 +690,7 @@
   white-space: normal;
 }
 .ui-table td {
-  padding: 11px var(--s-3);
+  padding: 6px var(--s-3);
   border-bottom: 1px solid var(--line);
   vertical-align: middle;
 }
@@ -717,10 +720,16 @@
 .ui-table :is(td, th):last-child {
   padding-right: 18px;
 }
-.ui-table__num {
+/* Числа и деньги — по правому краю вместе с заголовком; основной шрифт обычной жирности, не
+ * Martian Mono (--ff-meta): отступление от дизайн-системы, решение владельца 2026-12-06 (тикет
+ * crm-pipedrive-look/59). Цифры — обычные: у Fixel Text цифры одной ширины (tabular-nums) —
+ * моноширинный набор с перечёркнутым нулём, тот самый вид, от которого тикет уходит.
+ * Селектор с th сильнее `.ui-table th { text-align: left }`. */
+.ui-table :is(td, th).ui-table__num {
   text-align: right;
-  font-family: var(--ff-meta);
-  letter-spacing: var(--tr-num);
+  font-family: var(--ff-text);
+  font-weight: 400;
+  font-variant-numeric: normal;
 }
 .ui-table__sort {
   display: inline-flex;

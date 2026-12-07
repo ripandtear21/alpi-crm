@@ -7,7 +7,7 @@ export type TableColumn<Row> = {
   cell: (row: Row) => ReactNode
   /** Есть — столбец сортируется кнопкой в заголовке. */
   sortValue?: (row: Row) => string | number
-  /** Числа и деньги: по правому краю, цифры Martian. */
+  /** Числа и деньги: ячейка и заголовок по правому краю, цифры — основным шрифтом. */
   numeric?: boolean
 }
 

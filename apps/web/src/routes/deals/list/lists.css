@@ -21,11 +21,13 @@
   max-width: 240px;
 }
 
+/* Итог «N угод ≈ N ₴» под таблицей — на виду, с отступом 12 px от неё (тикет crm-pipedrive-look/59,
+   решение владельца 2026-12-06: в ⓘ у счётчика не прячется). */
 .list-totals {
   display: flex;
   flex-wrap: wrap;
   column-gap: 10px;
-  margin: 0;
+  margin: var(--s-3) 0 0;
   color: var(--ink-2);
   font-size: var(--fs-small);
   font-variant-numeric: tabular-nums;
@@ -53,12 +55,42 @@
   white-space: nowrap;
 }
 
+/* Флажок — по центру строки, на оси подписей шапки: без отступа сверху у поля из .ui-check. */
 .list-table__check .ui-check {
+  display: flex;
+  align-items: center;
   margin: 0;
 }
 
+.list-table__check .ui-check input {
+  margin: 0;
+}
+
+/* Строка списка — в одну линию, как в Pipedrive: на узком экране таблица прокручивается вбок
+   (.ui-table-wrap), а не переносит значения и не растёт выше 36 px (тикет crm-pipedrive-look/59). */
+.list-table td,
+.trash-table td {
+  white-space: nowrap;
+}
+
+/* Ячейка правки в строке таблицы (inline-cell.css) — не выше строки текста с рамкой: строка
+   таблицы остаётся не выше 36 px (тикет crm-pipedrive-look/59). На сенсорном экране цель
+   нажатия прежняя — 44 px. */
+.list-table .list-cell {
+  min-height: 28px;
+}
+
+@media (pointer: coarse) {
+  .list-table .list-cell {
+    min-height: var(--touch-min);
+  }
+}
+
+/* «Показати ще» — по центру под таблицей. */
 .list-page > .ui-button {
-  margin-top: var(--s-3);
+  display: flex;
+  width: fit-content;
+  margin: var(--s-3) auto 0;
 }
 
 /* Редактор фильтра. */
@@ -157,10 +189,29 @@
   gap: var(--s-3);
 }
 
+.trash-tab > .ui-button {
+  justify-self: center;
+}
+
+/* Колонка действий — у правого края таблицы вместе с заголовком; кнопки компактные, чтобы
+   строка оставалась не выше 36 px (тикет crm-pipedrive-look/59). */
+.ui-table :is(td, th).trash-table__actions {
+  text-align: right;
+}
+
+.ui-table td.trash-table__actions {
+  padding-block: var(--s-1);
+}
+
 .trash-actions {
   display: flex;
-  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: var(--s-2);
+}
+
+.trash-actions .ui-button {
+  padding-block: 3px;
+  line-height: 20px;
 }
 
 /* Колонка «Наступна задача» (тикет crm-tasks/15): метка и дата ближайшей задачи в одну строку;
