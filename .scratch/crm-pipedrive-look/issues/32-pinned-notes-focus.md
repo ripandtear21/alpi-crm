@@ -1,7 +1,8 @@
 # Закреплённые заметки в «Фокусі» и «Закріпити» в «Історії»
 
 Type: task
-Status: open
+Status: claimed 2026-12-07T00:17Z
+Branch: crm-pipedrive-look/32
 Blocked by: 02, 45
 Source: решение владельца 2026-12-04 (пункт 2 — «закреплённые заметки»); .scratch/crm-pipedrive-look/spec.md («Карточка сделки»); docs/research/pipedrive-parity.md (строка 9.3); экран Pipedrive — docs/research/pipedrive-screens.md (§3.4 «Фокус», «Закреплённая заметка»); решение оркестратора 2026-12-04 по новому порядку эпиков: модель и API закрепления — тикет 02 этого эпика (восстановлен, перенесён из `crm-integrations-api/10`); после 02; после 45 (заметки с форматированием: «Змінити» — редактором тикета 45, текст — форматированный)
 
@@ -26,10 +27,14 @@ Source: решение владельца 2026-12-04 (пункт 2 — «зак�
 ## Done when
 
 - [ ] Тест: закрепить заметку в «Історії» — она в «Фокусі» сверху; «Відкріпити» — ушла; «Сховати всі» сворачивает; «Змінити» сохраняет текст; `PIN_LIMIT_REACHED` — сообщение.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/timeline/focus-pinned.test.tsx` exit 0 · mac - · db27a8f1a9193b7d81d2bfd73ba5e42e87c5aab1
 - [ ] Тест: без права «изменять» запись — пунктов «Закріпити» и «Змінити» нет; на чужой закреплённой заметке «Відкріпити» есть, «Змінити» — нет.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/timeline/focus-pinned.test.tsx` exit 0 · mac - · db27a8f1a9193b7d81d2bfd73ba5e42e87c5aab1
 - [ ] Проверка axe без нарушений (как в существующих тестах экранов).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/timeline/focus-pinned.test.tsx` exit 0 (axe test) · mac - · db27a8f1a9193b7d81d2bfd73ba5e42e87c5aab1
 - [ ] Скриншоты светлой и тёмной темы приложены к отчёту (1440 px).
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · db27a8f1a9193b7d81d2bfd73ba5e42e87c5aab1
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
 ## Результат
