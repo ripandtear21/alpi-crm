@@ -330,8 +330,10 @@ export function ListView<E extends FilterEntity>({
             f.via === 'contact' || f.via === 'organization',
         )
       : []
+  // Поля контакта и организации сделки ещё грузятся (ответ или отказ — уже нет).
+  const relatedPending = entity === 'deals' && related.isPending
   // Все поля колонок известны: свои поля списка и, у сделок, поля контакта и организации.
-  const fieldsKnown = fields.isSuccess && (entity !== 'deals' || !related.isPending)
+  const fieldsKnown = fields.isSuccess && !relatedPending
   const builtInColumns: readonly string[] = LIST_COLUMNS[entity]
   // Выбор колонок — настройка вида пользователя на сервере (тикет crm-pipedrive-look/14). Сервер
   // принимает колонки списка и поля из каталога роли (`fields` — уже без скрытых от роли);
@@ -430,9 +432,11 @@ export function ListView<E extends FilterEntity>({
     initialPageParam: null as string | null,
     getNextPageParam: (last) => last.nextCursor,
     retry: false,
-    // Выбранная колонка своего поля контакта или организации ждёт поля: иначе выдача ушла бы
-    // без неё и тут же повторилась.
-    enabled: ready && (fieldsKnown || !visible.some(isRelatedCustomColumn)),
+    // Выбранная колонка своего поля контакта или организации ждёт, пока грузятся поля
+    // связанных записей: иначе выдача ушла бы без неё и тут же повторилась. Только пока запрос
+    // идёт: упал — выдача без колонок, которые не удалось разобрать (их нет в allColumns), а не
+    // вечная загрузка. От полей самой сделки выдача не зависит, как до тикета 16.
+    enabled: ready && !(relatedPending && visible.some(isRelatedCustomColumn)),
   })
   const count = useQuery({
     queryKey: [...listKey, 'count', scopeKey],

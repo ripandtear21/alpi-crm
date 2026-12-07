@@ -1337,6 +1337,52 @@ describe('список сделок', () => {
       })
     })
 
+    /**
+     * Сделки с сохранёнными колонками телефона и своего поля контакта; `fail` — отказ на запрос
+     * полей сущности (как сервер с 500 или обрыв сети).
+     */
+    async function renderWithFailingFields(fail: Partial<Record<string, Error>>) {
+      const api = fakeListsApi({
+        deals: [
+          fakeDealRow({
+            title: 'Угода з контактом',
+            contactPhone: '+380671112233',
+            contactCustom: { misto: 'Київ' },
+          }),
+        ],
+      })
+      api.customFields = [relatedField(CONTACT_FIELD, 'contact', 'misto', 'Місто')]
+      api.savedColumns.deals = ['title', 'contact.phone', `contact.custom.${CONTACT_FIELD}`]
+      const fields = api.fields.bind(api)
+      api.fields = async (projectId, entity) => {
+        const error = fail[entity]
+        if (error) throw error
+        return fields(projectId, entity)
+      }
+      await renderAt('/deals/list', api)
+      return api
+    }
+
+    it('поля сделки не загрузились (500) — таблица есть, колонки контакта со значениями', async () => {
+      const api = await renderWithFailingFields({ deal: new ListsApiError(500, '') })
+      const list = await table()
+      expect(await within(list).findByRole('link', { name: '+380671112233' })).toBeTruthy()
+      expect(await within(list).findByText('Київ')).toBeTruthy()
+      expect(requestedColumns(api)).toEqual(['contact.phone', `contact.custom.${CONTACT_FIELD}`])
+    }, 15_000)
+
+    it('поля контакта не загрузились (обрыв сети) — таблица есть, без колонки своего поля контакта', async () => {
+      const api = await renderWithFailingFields({
+        contact: new TypeError('Failed to fetch'),
+        organization: new ListsApiError(500, ''),
+      })
+      const list = await table()
+      expect(await within(list).findByRole('link', { name: '+380671112233' })).toBeTruthy()
+      expect(screen.getByRole('columnheader', { name: 'Телефон (Контакт)' })).toBeTruthy()
+      expect(screen.queryByRole('columnheader', { name: 'Місто (Контакт)' })).toBeNull()
+      expect(requestedColumns(api)).toEqual(['contact.phone'])
+    }, 15_000)
+
     it('таблица и панель с колонками контакта и организации — без нарушений axe', async () => {
       const api = fakeListsApi({
         deals: [
