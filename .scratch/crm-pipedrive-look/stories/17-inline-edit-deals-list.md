@@ -232,3 +232,27 @@ Code: `apps/web/src/routes/deals/list/lists-api.ts:514-529` · key lines: 523, 5
 3. Роль может менять контакты, но не сделки. Какие карандаши она увидит в строке?
    - Ответ: только у колонок контакта: поля сделки проверяют `rights.edit`, поля контакта — право «контакти: змінювати».
    - Строки: `apps/web/src/routes/deals/list/inline-cell.tsx:515-542`
+
+## 11. Что нашёл review и что осталось
+
+> VERIFIED
+> Consider: [low] apps/web/src/routes/deals/list/inline-cell.css:51-58 — открытый редактор суммы шире ячейки: колонки сдвигаются на 30–50 px, имя ответственного переносится (скриншоты проверяющего list-hover-light.png и amount-editor-light.png); долг — задать полю ширину ячейки или наложить редактор поверх.
+> Noted: окно «Заповніть поля для етапу …» в браузере не открыто — в тестовых данных нет этапа с обязательными полями; покрыто тестом inline-cell.test.tsx:284.
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 103168
+> Could not verify: окно «Заповніть поля для етапу …» в браузере — в тестовых данных нет обязательных полей этапа, покрыто тестом;
+> Could not verify: фокус в тёмной теме не снимался;
+> Could not verify: правка меток, организации и полей контакта в браузере не проверялась.
+
+Code: `apps/web/src/routes/deals/list/inline-cell.css:51-58` · key lines: 51
+
+```css
+  cursor: auto;
+  flex-wrap: wrap;
+  padding-block: var(--s-1);
+}
+
+.list-cell--editing > * {
+  min-width: 0;
+}
+```

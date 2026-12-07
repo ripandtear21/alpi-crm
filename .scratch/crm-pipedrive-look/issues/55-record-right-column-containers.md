@@ -1,7 +1,8 @@
 # Правая колонка сделки, контакта и организации: один контейнер для «Нотатки», «Фокус», «Історія»
 
 Type: task
-Status: open
+Status: done 2026-12-07T06:58Z
+PR: #285
 Blocked by: 32, 45, 54, 56
 Source: отчёт о проверке вёрстки `/Users/Bogdan/projects/alpi-crm-screens/layout-fixes-2026-12-06.md` (п. 20, часть п. 22 про правую колонку; скриншоты `02-kanban-deal-panel`, `06-deal-card`, `06b-deal-card-with-note`, `12-organization-page` в `/Users/Bogdan/projects/alpi-crm-screens/all/`); экран Pipedrive — `docs/research/pipedrive-screens.md` §3.4. Блокирован: 32 (закреплённые заметки в «Фокусі») и 45 (заметки с форматированием, PR #237) правят `focus.tsx`, `timeline.tsx`, `timeline.css`; 54 правит `deal-card.css` (а через него — после 53); 56 правит шапки страниц контакта и организации в `record-card.css`.
 
@@ -27,12 +28,17 @@ Source: отчёт о проверке вёрстки `/Users/Bogdan/projects/al
 
 - [ ] Тест ленты: «Видалити нотатку» в меню «⋯» заметки и удаляет как раньше; чипы и вкладки композера — один компонент (роль и состояние выбранного).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/timeline/ apps/web/src/components/contact-form/record-card-layout.test.ts` exit 0 · mac - · 2f0a5a7fc9e8ea78e10d4a07b3491cb579425a5c
+  - evidence: review pass · PR #285 · - - · 825daa797d358e49940146438be1515a45f9cae8
 - [ ] Скриншоты светлой и тёмной темы 1440 px и 390 px: сделка, контакт, организация — у секций правой колонки один левый отступ, правый край шапки и колонок совпадает, верхи колонок на одной линии.
+  - evidence: review pass · PR #285 · - - · 825daa797d358e49940146438be1515a45f9cae8
 - [ ] Проверка axe без нарушений.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/timeline/ apps/web/src/components/contact-form/record-card-layout.test.ts` exit 0 (axe: заметка с меню и подтверждением, ряд чипов-вкладок) · mac - · 2f0a5a7fc9e8ea78e10d4a07b3491cb579425a5c
+  - evidence: review pass · PR #285 · - - · 825daa797d358e49940146438be1515a45f9cae8
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · 2f0a5a7fc9e8ea78e10d4a07b3491cb579425a5c
+  - evidence: review pass · PR #285 · - - · 825daa797d358e49940146438be1515a45f9cae8
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47762484840 · ci - · 825daa797d358e49940146438be1515a45f9cae8
 
 ## Результат
 

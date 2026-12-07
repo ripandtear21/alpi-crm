@@ -160,3 +160,20 @@ Code: `apps/web/src/routes/tasks/calendar/tasks-calendar-page.css:125-146` · ke
 3. Сколько задач без времени видно в дне недели при трёх и при четырёх задачах, и почему?
    - Ответ: при трёх — все три; при четырёх — две и «ще 2 ▾». Так полоса никогда не выше трёх строк.
    - Строки: `apps/web/src/routes/tasks/calendar/tasks-calendar-page.tsx:245-251`
+
+## 9. Что нашёл review и что осталось
+
+> VERIFIED
+> Consider: [low] apps/web/src/routes/tasks/calendar/tasks-calendar-page.css:128 — отступ padding-inline у названия дня на 390 px переносит «Ср 9», «Чт 10» и «ще 4 ▾» на две строки (скриншоты проверяющего week-390-*.png); долг, не доработка этого PR.
+> Noted: в отчёте исполнителя span.day-column__text назван удалённым, а дифф его добавляет (day-column.tsx:182) — неточность отчёта, не кода.
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 84725
+> Could not verify: развёрнутая полоса «Весь день» после ▾ не снималась (покрыта тестом);
+> Could not verify: e2e локально не запускался — зелёный CI 47760848263;
+> Could not verify: вид на main при 390 px не снимался; перенос связан с отступом по замеру.
+
+Code: `apps/web/src/routes/tasks/calendar/tasks-calendar-page.css:128-128` · key lines: 128
+
+```css
+  padding-inline: calc(var(--s-2) - 2px);
+```
