@@ -32,8 +32,10 @@ Source: решение владельца 2026-12-04 (пункт 2 — «кол�
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/related-columns.test.ts apps/api/src/view-settings/view-settings.test.ts` exit 0 · mac - · a8d760c982d00a51aa88d005ee7cacd5a11c96c6
 - [ ] Тест списка: добавить «Телефон (Контакт)» в панели — колонка с ссылкой `tel:`; своё поле организации — значение в ячейке.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/lists.test.tsx` exit 0 · mac - · a8d760c982d00a51aa88d005ee7cacd5a11c96c6
+  - evidence: test-run pass · `pnpm vitest run --fileParallelism=false apps/web/src/routes/deals/list apps/web/src/components/column-panel apps/web/src/i18n/i18n.test.ts` exit 0 (раунд 1, отказ запроса полей) · mac - · 85a281fda9803bc9200344494f3cbba4431b5fb8
 - [ ] Проверка axe без нарушений (как в существующих тестах экранов).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/lists.test.tsx` exit 0 (axe таблицы и панели с колонками контакта и организации) · mac - · a8d760c982d00a51aa88d005ee7cacd5a11c96c6
+  - evidence: test-run pass · `pnpm vitest run --fileParallelism=false apps/web/src/routes/deals/list apps/web/src/components/column-panel apps/web/src/i18n/i18n.test.ts` exit 0 (раунд 1) · mac - · 85a281fda9803bc9200344494f3cbba4431b5fb8
 - [ ] Скриншоты светлой и тёмной темы приложены к отчёту (1440 px).
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · a8d760c982d00a51aa88d005ee7cacd5a11c96c6
