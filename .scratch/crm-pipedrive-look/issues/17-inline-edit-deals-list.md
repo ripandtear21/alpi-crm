@@ -29,11 +29,16 @@ Source: решение владельца 2026-12-04 (пункт 2 — «кол�
 ## Done when
 
 - [ ] Тест: правка суммы, даты, ответственного, своего поля в ячейке сохраняется (`PATCH`) и видна в строке; Escape отменяет; поле без права не правится.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/inline-cell.test.tsx` exit 0 · mac - · 979b8443cf651477851eb8c24828623487e5ac2c
 - [ ] Тест: смена этапа с обязательными полями открывает окно «Заповніть поля…».
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/inline-cell.test.tsx` exit 0 · mac - · 979b8443cf651477851eb8c24828623487e5ac2c
 - [ ] Тест: с клавиатуры — Tab до ячейки, Enter, ввод, Enter.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/inline-cell.test.tsx` exit 0 · mac - · 979b8443cf651477851eb8c24828623487e5ac2c
 - [ ] Проверка axe без нарушений (как в существующих тестах экранов).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/inline-cell.test.tsx` exit 0 · mac - · 979b8443cf651477851eb8c24828623487e5ac2c
 - [ ] Скриншоты светлой и тёмной темы приложены к отчёту (1440 px).
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · 979b8443cf651477851eb8c24828623487e5ac2c
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
 ## Результат
