@@ -7,6 +7,7 @@ import { ContactFormDialog, contactName } from '../components/contact-form/conta
 import { QuickNoteDialog } from '../components/note-form/quick-note-dialog.tsx'
 import { useContactsApi } from '../components/organization-form/contacts-api-context.tsx'
 import { OrganizationDialog } from '../components/organization-form/organization-dialog.tsx'
+import { createButtonClass } from '../components/page-toolbar/page-toolbar.tsx'
 import {
   projectQueryKey,
   useCurrentProject,
@@ -28,8 +29,8 @@ import './quick-add.css'
 // «Новий контакт» и «Нова організація» (тикет 20); «Нова нотатка» — components/note-form.
 // Пункт без права не показывается, и его клавиша ничего не делает. Права — запрос `access`
 // клиента сделок под своим ключом кэша (quickAddKey); решает всё равно сервер.
-// shortcut: кнопка — главная (лавандовая), а не зелёная: токены кнопки создания приходят с
-// тикетом crm-pipedrive-look/50 (PR #266, ещё не в main); перевести вместе с остальными.
+// Кнопка «+» — зелёная кнопка создания (createButtonClass тикета 50; решение владельца
+// 2026-12-06: кнопки создания зелёные, как в Pipedrive).
 
 /** Пункты меню — в порядке Pipedrive. */
 export const QUICK_ADD_KINDS = ['deal', 'task', 'contact', 'organization', 'note'] as const
@@ -82,6 +83,15 @@ export type QuickAddKeyEvent = Pick<
   'key' | 'code' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey' | 'target'
 >
 
+/**
+ * Открытые слои-диалоги: модальные окна (`<dialog open>`, ui/dialog.tsx) и немодальные слои
+ * `role="dialog"` — боковая панель сделки (routes/deals/deal-panel.tsx), панель колокольчика,
+ * меню «Фільтр». Немодальные слои стоят в разметке только открытыми; закрытый `<dialog>` без
+ * `open` в разметке остаётся и не считается.
+ */
+const OPEN_DIALOG_LAYERS =
+  'dialog[open], [role="dialog"]:not(dialog):not([hidden]), [role="alertdialog"]:not(dialog):not([hidden])'
+
 /** Поля ввода, списки выбора и редакторы (в том числе редактор заметки): там буква — текст. */
 const TYPING_TARGETS = 'input, textarea, select, [contenteditable]:not([contenteditable="false"])'
 
@@ -102,7 +112,7 @@ export function quickAddShortcut(
 ): QuickAddKind | 'menu' | null {
   if (event.ctrlKey || event.metaKey || event.altKey) return null
   if (isTypingTarget(event.target)) return null
-  if (document.querySelector('dialog[open]')) return null
+  if (document.querySelector(OPEN_DIALOG_LAYERS)) return null
   // «+» на основной клавиатуре — с Shift, на цифровой — без.
   if (event.key === '+') return 'menu'
   if (event.shiftKey) return null
@@ -208,7 +218,7 @@ function QuickAddMenu({
         title={t('quickAdd.hint')}
         keyshortcuts="+"
         icon={<PlusIcon />}
-        variant="primary"
+        buttonClassName={createButtonClass('ui-button--icon')}
         items={items}
         open={menuOpen}
         onOpenChange={setMenuOpen}

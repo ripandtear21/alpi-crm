@@ -116,6 +116,9 @@ describe('меню «+» в шапке', () => {
     expect(plus.getAttribute('title')).toBe('Швидке додавання (клавіша +)')
     expect(plus.getAttribute('aria-keyshortcuts')).toBe('+')
     expect(plus.getAttribute('aria-haspopup')).toBe('menu')
+    // Зелёная кнопка создания тикета 50 (createButtonClass), а не главная лавандовая.
+    expect(plus.classList.contains('page-toolbar__create')).toBe(true)
+    expect(plus.classList.contains('ui-button--primary')).toBe(false)
 
     await user.click(plus)
     const menu = screen.getByRole('menu', { name: 'Швидке додавання' })
@@ -293,6 +296,24 @@ describe('quickAddShortcut', () => {
     dialog.remove()
     expect(quickAddShortcut(press({ key: 'd', code: 'KeyD' }), document)).toBe('deal')
   })
+
+  it('открыт немодальный слой role="dialog" (боковая панель сделки, колокольчик) — ничего', () => {
+    // Как routes/deals/deal-panel.tsx: <section role="dialog" aria-modal="false">.
+    const panel = document.createElement('section')
+    panel.setAttribute('role', 'dialog')
+    panel.setAttribute('aria-modal', 'false')
+    document.body.append(panel)
+    expect(quickAddShortcut(press({ key: 'd', code: 'KeyD' }), document)).toBeNull()
+    expect(quickAddShortcut(press({ key: '+', code: 'NumpadAdd' }), document)).toBeNull()
+    // Скрытый слой и закрытый <dialog> в разметке клавиши не глушат.
+    panel.hidden = true
+    expect(quickAddShortcut(press({ key: 'd', code: 'KeyD' }), document)).toBe('deal')
+    panel.remove()
+    const closed = document.createElement('dialog')
+    document.body.append(closed)
+    expect(quickAddShortcut(press({ key: 'd', code: 'KeyD' }), document)).toBe('deal')
+    closed.remove()
+  })
 })
 
 describe('права пунктов', () => {
@@ -341,5 +362,30 @@ describe('права «+» и права экрана', () => {
       new Promise((resolve) => setTimeout(() => resolve('завис'), 1000)),
     ])
     expect(answer).toEqual(own)
+  })
+
+  it('зависшие запросы воронок и ответственных окна «Нова угода» не держат запросы экрана', async () => {
+    const deals = fakeDealsApi()
+    let asked = 0
+    const hang = () => {
+      asked += 1
+      return new Promise<never>(() => {})
+    }
+    deals.pipelines = hang
+    deals.owners = hang
+    const queryClient = new QueryClient()
+    await mountApp(deals, queryClient)
+    await within(screen.getByRole('banner')).findByRole('button', { name: 'Швидке додавання' })
+    // D — окно сделки просит воронки и ответственных; ответа нет, окна ещё нет.
+    fireEvent.keyDown(document.body, { key: 'd', code: 'KeyD' })
+    await waitFor(() => expect(asked).toBe(2))
+
+    const settle = (queryKey: readonly unknown[]) =>
+      Promise.race([
+        queryClient.fetchQuery({ queryKey, queryFn: async () => 'своє' }),
+        new Promise((resolve) => setTimeout(() => resolve('завис'), 1000)),
+      ])
+    expect(await settle(projectQueryKey(PROJECT_ALPI.id, 'pipelines'))).toBe('своє')
+    expect(await settle(projectQueryKey(PROJECT_ALPI.id, 'deals', 'owners'))).toBe('своє')
   })
 })

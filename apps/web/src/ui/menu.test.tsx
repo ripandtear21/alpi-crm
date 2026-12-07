@@ -126,6 +126,19 @@ describe('всплывающее меню', () => {
     )
   })
 
+  it('buttonClassName заменяет классы вида variant/size; без него — как раньше', () => {
+    render(
+      <>
+        <Menu label="Створити" buttonClassName="ui-button my-create" variant="primary" items={[]} />
+        <Menu label="Дії" variant="quiet" size="sm" items={[]} />
+      </>,
+    )
+    expect(screen.getByRole('button', { name: 'Створити' }).className).toBe('ui-button my-create')
+    expect(screen.getByRole('button', { name: 'Дії' }).className).toBe(
+      'ui-button ui-button--quiet ui-button--sm',
+    )
+  })
+
   it('без title у кнопки-значка подсказка — её label, как раньше', () => {
     render(<Menu label="Дії" icon={<span aria-hidden="true">⋯</span>} items={[]} />)
     const trigger = screen.getByRole('button', { name: 'Дії' })

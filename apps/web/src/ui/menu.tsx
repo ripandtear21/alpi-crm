@@ -46,6 +46,11 @@ type MenuProps = {
   title?: string
   /** Клавиша кнопки для читалки (`aria-keyshortcuts`). */
   keyshortcuts?: string
+  /**
+   * Классы кнопки вместо вида `variant`/`size` — для кнопки своего вида, например зелёной кнопки
+   * создания (`createButtonClass`, components/page-toolbar).
+   */
+  buttonClassName?: string
 }
 
 /**
@@ -66,6 +71,7 @@ export function Menu({
   onOpenChange,
   title,
   keyshortcuts,
+  buttonClassName,
 }: MenuProps) {
   const [ownOpen, setOwnOpen] = useState(false)
   const open = openProp ?? ownOpen
@@ -171,7 +177,7 @@ export function Menu({
       <button
         ref={buttonRef}
         type="button"
-        className={buttonClass({ variant, size, icon: Boolean(icon) })}
+        className={buttonClassName ?? buttonClass({ variant, size, icon: Boolean(icon) })}
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
