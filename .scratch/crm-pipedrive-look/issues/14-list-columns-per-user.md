@@ -20,6 +20,7 @@ Source: .scratch/crm-pipedrive-look/spec.md («Модель данных» — �
 - новая миграция и `packages/db/src/schema.ts` — если в таблице настроек вида `crm-filters/24` нет места для наборов колонок
 - `apps/web/src/routes/deals/list/list-view.tsx`, `lists-api.ts`, `fake-lists-api.ts`
 - `apps/web/src/routes/tasks/task-columns.ts`, `tasks-screen-api.ts`, `fake-tasks-screen-api.ts`
+- `apps/web/src/routes/deals/list/stored-columns.ts` (новый: общий хук колонок списков и задач) и `apps/web/src/routes/tasks/tasks-page.tsx` (минимальная правка: колонки из хука вместо `localStorage`) — добавлено оркестратором после раннего просмотра
 - тесты рядом
 
 ## Done when

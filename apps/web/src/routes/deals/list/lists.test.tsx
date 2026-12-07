@@ -803,15 +803,56 @@ describe('список сделок', () => {
       const api = fakeListsApi({
         deals: [fakeDealRow()],
         contacts: [fakeContactRow()],
+        organizations: [fakeOrganizationRow()],
       })
-      api.savedColumns = { deals: ['amount', 'title', 'stage'], contacts: ['email', 'name'] }
+      api.savedColumns = {
+        deals: ['amount', 'title', 'stage'],
+        contacts: ['email', 'name'],
+        organizations: ['website', 'owner', 'name'],
+      }
       await renderAt('/deals/list', api)
       await waitFor(async () => expect(await headers()).toEqual(['Сума', 'Назва', 'Етап']))
       cleanup()
       await renderAt('/contacts', api)
       await waitFor(async () => expect(await headers()).toEqual(['Email', "Ім'я"]))
+      cleanup()
+      await renderAt('/organizations', api)
+      await waitFor(async () => expect(await headers()).toEqual(['Сайт', 'Власник', 'Назва']))
       expect(api.columnSaves).toEqual([])
-    }, 15_000)
+    }, 20_000)
+
+    it('выбор на экране главнее ответа сервера, пришедшего позже', async () => {
+      const api = fakeListsApi({ deals: [fakeDealRow()] })
+      api.savedColumns = { deals: ['stage', 'title'] }
+      // Сервер отвечает старым набором после того, как пользователь уже выбрал колонки.
+      let release: () => void = () => {}
+      api.columns = () =>
+        new Promise((resolve) => {
+          release = () => resolve(['stage', 'title'])
+        })
+      await renderAt('/deals/list', api)
+      fireEvent.click(await screen.findByRole('button', { name: 'Колонки' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Колонки списку' })
+      fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Воронка' }))
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Готово' }))
+      expect(await screen.findByRole('columnheader', { name: 'Воронка' })).toBeTruthy()
+      await act(async () => release())
+      await waitFor(() => expect(api.savedColumns.deals).toContain('pipeline'))
+      expect(await headers()).toContain('Воронка')
+      expect(await headers()).not.toEqual(['Етап', 'Назва'])
+    })
+
+    it('сервер не ответил колонками — показан старый выбор браузера, но на сервер он не переносится', async () => {
+      const api = fakeListsApi({ deals: [fakeDealRow()] })
+      api.failColumns = new ListsApiError(500, 'INTERNAL')
+      // На другом компьютере выбор мог быть уже сделан: перенос без ответа сервера его затёр бы.
+      window.localStorage.setItem(legacyKey('deals'), JSON.stringify(['title', 'pipeline']))
+      await renderAt('/deals/list', api)
+      await waitFor(async () => expect(await headers()).toEqual(['Назва', 'Воронка']))
+      expect(await titles()).toHaveLength(1)
+      expect(api.columnSaves).toEqual([])
+      expect(window.localStorage.getItem(legacyKey('deals'))).not.toBeNull()
+    })
 
     it('старый выбор из браузера переносится на сервер один раз и удаляется из браузера', async () => {
       const api = fakeListsApi({ deals: [fakeDealRow()] })

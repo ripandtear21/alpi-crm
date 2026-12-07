@@ -1,6 +1,7 @@
 import {
   DEFAULT_KANBAN_SORT,
   type KanbanSort,
+  parseFilterColumns,
   parseKanbanSort,
   SAVED_FILTER_TYPES,
   type SavedFilterType,
@@ -8,7 +9,8 @@ import {
 import { Hono } from 'hono'
 import { sql } from 'kysely'
 import { type Ctx, fail, type Outcome, ok, readBody, refuse, UUID } from '../contacts/http.ts'
-import type { PermissionsEnv } from '../middleware/permissions.ts'
+import { type CatalogField, loadConditionCatalog } from '../filters/custom.ts'
+import { type PermissionsEnv, requestAccess } from '../middleware/permissions.ts'
 
 // Настройки вида пользователя в проекте (тикеты crm-filters/24, crm-pipedrive-look/13):
 // `/v1/view-settings` (снаружи — /api/v1/view-settings). Хранятся на сервере за пользователем в
@@ -35,7 +37,12 @@ import type { PermissionsEnv } from '../middleware/permissions.ts'
 //   каталога списка; в ответе — `custom.<id>`) или null — сбросить к колонкам по умолчанию.
 //   Неизвестный ключ — 400 INVALID_VIEW_SETTING с `details.path` `columns.<номер>`, неверная форма —
 //   `columns` (тело не объект — ''). Колонки других списков и настройки канбана не меняются.
-//   Ответ — колонки после записи.
+//   Ответ — колонки после записи. Хранение — view_setting.list_columns
+//   (migrations/0058_view_setting_list_columns.ts).
+//   Расхождение со столбцами фильтра (`/v1/filters`, saved-filters/service.ts): там поле не из
+//   каталога роли — 422 CUSTOM_FIELD_UNKNOWN, как у условий фильтра, здесь — тот же 400 с путём,
+//   что и любой неизвестный ключ (тикет требует 400). Настройку вида пишет только свой экран, а
+//   не интеграции по ключу API, — отдельный код ему не нужен.
 // - Каждый запрос — с условием `user_id = текущий` (кроме RLS проекта): другой участник того же
 //   проекта чужой выбор не видит и не меняет.
 // - Только по сессии: маршрутов с отметкой apiKeyRoute здесь нет, ключ API получает 403
@@ -257,12 +264,88 @@ async function saveSettings(c: Ctx): Promise<Result<ViewSettings>> {
 const respond = <T>(c: Ctx, outcome: Result<T>) =>
   outcome.ok ? c.json(outcome.value as object) : fail(c, outcome)
 
-async function readColumns(_c: Ctx, _list: ColumnList): Promise<ListColumnsSetting> {
-  throw new Error('not implemented')
+/**
+ * Пользовательские поля, чьи колонки может показать список: каталог условий списка по роли (без
+ * архивных, удалённых и скрытых групп). У задач своих полей нет — каталог не нужен.
+ */
+async function columnCatalog(c: Ctx, list: ColumnList): Promise<CatalogField[]> {
+  if (list === 'tasks') return []
+  const access = await requestAccess(c)
+  return access ? loadConditionCatalog(c.get('db'), access.permissions, list) : []
 }
 
-async function saveColumns(_c: Ctx, _list: ColumnList): Promise<Result<ListColumnsSetting>> {
-  throw new Error('not implemented')
+/**
+ * Ключ колонки списка, как его хранит сервер (`custom.<код>` → `custom.<id>`); не колонка этого
+ * списка или поле не из каталога — null. Правила ключей — те же, что у столбцов фильтра
+ * (parseFilterColumns, @alpi/shared), кроме числа ключей.
+ */
+function columnKey(list: ColumnList, column: unknown, custom: readonly CatalogField[]) {
+  const parsed = parseFilterColumns(list, [column], custom)
+  return parsed.ok ? (parsed.columns?.[0] ?? null) : null
+}
+
+async function readColumns(c: Ctx, list: ColumnList): Promise<ListColumnsSetting> {
+  const row = await c
+    .get('db')
+    .selectFrom('view_setting')
+    .select('list_columns')
+    .where('project_id', '=', c.get('projectId'))
+    .where('user_id', '=', userOf(c))
+    .executeTakeFirst()
+  const saved = row?.list_columns[list]
+  if (!Array.isArray(saved)) return { columns: null }
+  // Поле удалено, в архиве или скрыто от роли — его колонка пропускается.
+  const custom = await columnCatalog(c, list)
+  const columns = saved.filter((column) => columnKey(list, column, custom) === column)
+  return { columns: columns.length > 0 ? columns : null }
+}
+
+/** Тело PUT колонок → ключи по порядку или null; неверная часть — отказ с её путём. */
+async function parseColumns(c: Ctx, list: ColumnList): Promise<Result<string[] | null>> {
+  const body = await readBody(c)
+  if (body === null) return invalid('')
+  const raw = body.columns
+  if (raw === null) return ok(null)
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_LIST_COLUMNS) {
+    return invalid('columns')
+  }
+  const custom = await columnCatalog(c, list)
+  const columns: string[] = []
+  for (const [index, column] of raw.entries()) {
+    const key = columnKey(list, column, custom)
+    if (key === null || columns.includes(key)) return invalid(`columns.${index}`)
+    columns.push(key)
+  }
+  return ok(columns)
+}
+
+async function saveColumns(c: Ctx, list: ColumnList): Promise<Result<ListColumnsSetting>> {
+  const parsed = await parseColumns(c, list)
+  if (!parsed.ok) return parsed
+  const columns = parsed.value
+  await c
+    .get('db')
+    .insertInto('view_setting')
+    .values({
+      project_id: c.get('projectId'),
+      user_id: userOf(c),
+      // Новая строка — с сортировкой канбана по умолчанию: то же, что строки нет.
+      deal_kanban_sort_column: DEFAULT_KANBAN_SORT.column,
+      deal_kanban_sort_direction: DEFAULT_KANBAN_SORT.direction,
+      list_columns: JSON.stringify(columns === null ? {} : { [list]: columns }),
+    })
+    .onConflict((oc) =>
+      oc.columns(['project_id', 'user_id']).doUpdateSet({
+        // Меняется только этот список: остальные наборы и настройки канбана — как были.
+        list_columns:
+          columns === null
+            ? sql`view_setting.list_columns - ${list}::text`
+            : sql`view_setting.list_columns || excluded.list_columns`,
+        updated_at: sql`now()`,
+      }),
+    )
+    .execute()
+  return ok({ columns })
 }
 
 /** Путь колонок: список из COLUMN_LISTS, другой — 404 приложения. */
