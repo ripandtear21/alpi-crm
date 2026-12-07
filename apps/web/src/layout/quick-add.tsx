@@ -1,10 +1,35 @@
-import type { RolePermissions } from '@alpi/shared'
-import type { TimelineEntity } from '../components/timeline/timeline-api.ts'
+import { can, type RolePermissions } from '@alpi/shared'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useRouteContext } from '@tanstack/react-router'
+import { type ReactNode, useEffect, useMemo, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import { ContactFormDialog, contactName } from '../components/contact-form/contact-form.tsx'
+import { QuickNoteDialog } from '../components/note-form/quick-note-dialog.tsx'
+import { useContactsApi } from '../components/organization-form/contacts-api-context.tsx'
+import { OrganizationDialog } from '../components/organization-form/organization-dialog.tsx'
+import {
+  projectQueryKey,
+  useCurrentProject,
+} from '../components/project-switcher/current-project.tsx'
+import type { SearchApi } from '../components/search-bar/search-api.ts'
+import { TaskDialog } from '../components/task-form/task-dialog.tsx'
+import type { TimelineApi, TimelineEntity } from '../components/timeline/timeline-api.ts'
+import type { DealsApi } from '../routes/deals/deals-api.ts'
+import { NewDealDialog } from '../routes/deals/new-deal-dialog.tsx'
+import { Menu, type MenuItem } from '../ui/menu.tsx'
+import { useToast } from '../ui/toast.tsx'
+import { ContactsIcon, DealsIcon, OrganizationsIcon, TasksIcon } from './nav-icons.tsx'
+import './quick-add.css'
 
 // Быстрое добавление «+» в шапке (тикет crm-pipedrive-look/21; Pipedrive — меню «+»,
 // docs/research/pipedrive-screens.md §1.3, без «Лід» и «Товар»): кнопка справа от поиска, меню
 // «Угода — D, Задача — A, Контакт — P, Організація — O, Нотатка — N» и сами клавиши на любом
-// экране проекта.
+// экране проекта. Окна — те же, что у списков и карточек: «Нова угода» (тикет 22), окно задачи,
+// «Новий контакт» и «Нова організація» (тикет 20); «Нова нотатка» — components/note-form.
+// Пункт без права не показывается, и его клавиша ничего не делает. Права — тот же запрос
+// `access`, что у экранов (общий кэш); решает всё равно сервер.
+// shortcut: кнопка — главная (лавандовая), а не зелёная: токены кнопки создания приходят с
+// тикетом crm-pipedrive-look/50 (PR #266, ещё не в main); перевести вместе с остальными.
 
 /** Пункты меню — в порядке Pipedrive. */
 export const QUICK_ADD_KINDS = ['deal', 'task', 'contact', 'organization', 'note'] as const
@@ -19,16 +44,36 @@ export const QUICK_ADD_KEYS: Record<QuickAddKind, string> = {
   note: 'N',
 }
 
+/**
+ * Пункт по физической клавише (`KeyboardEvent.code`), а не по букве: в украинской и русской
+ * раскладке клавиша D печатает «в», а окно сделки открываться должно так же.
+ */
+const KIND_OF_CODE: Record<string, QuickAddKind> = {
+  KeyD: 'deal',
+  KeyA: 'task',
+  KeyP: 'contact',
+  KeyO: 'organization',
+  KeyN: 'note',
+}
+
 /** Какие пункты роль видит; без права пункта нет, и его клавиша ничего не делает. */
 export type QuickAddRights = Record<QuickAddKind, boolean>
 
-export function quickAddRights(_permissions: RolePermissions): QuickAddRights {
-  throw new Error('not implemented')
+export function quickAddRights(permissions: RolePermissions): QuickAddRights {
+  return {
+    deal: can(permissions, 'deals', 'create'),
+    task: can(permissions, 'tasks', 'create'),
+    contact: can(permissions, 'contacts', 'create'),
+    organization: can(permissions, 'organizations', 'create'),
+    note: noteEntities(permissions).length > 0,
+  }
 }
 
+const NOTE_ENTITIES = ['deals', 'contacts', 'organizations'] as const
+
 /** Записи, к которым роль может добавить заметку (POST …/notes требует права «изменять»). */
-export function noteEntities(_permissions: RolePermissions): TimelineEntity[] {
-  throw new Error('not implemented')
+export function noteEntities(permissions: RolePermissions): TimelineEntity[] {
+  return NOTE_ENTITIES.filter((entity) => can(permissions, entity, 'edit'))
 }
 
 /** Нажатие клавиши, которое смотрит быстрое добавление. */
@@ -37,18 +82,336 @@ export type QuickAddKeyEvent = Pick<
   'key' | 'code' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey' | 'target'
 >
 
+/** Поля ввода, списки выбора и редакторы (в том числе редактор заметки): там буква — текст. */
+const TYPING_TARGETS = 'input, textarea, select, [contenteditable]:not([contenteditable="false"])'
+
+function isTypingTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false
+  if (target.closest(TYPING_TARGETS)) return true
+  return target instanceof HTMLElement && target.isContentEditable
+}
+
 /**
  * Что делает нажатие: «+» — открыть меню, D, A, P, O, N — окно пункта, остальное — ничего.
- * Ничего — и с Ctrl, ⌘ или Alt, и когда фокус в поле ввода или редакторе, и когда открыт диалог.
+ * Ничего — и с Ctrl, ⌘ или Alt, и когда фокус в поле ввода или редакторе, и когда открыт диалог
+ * (в том числе боковая панель сделки): клавиши окна — его собственные.
  */
 export function quickAddShortcut(
-  _event: QuickAddKeyEvent,
-  _document: Document,
+  event: QuickAddKeyEvent,
+  document: Document,
 ): QuickAddKind | 'menu' | null {
-  throw new Error('not implemented')
+  if (event.ctrlKey || event.metaKey || event.altKey) return null
+  if (isTypingTarget(event.target)) return null
+  if (document.querySelector('dialog[open]')) return null
+  // «+» на основной клавиатуре — с Shift, на цифровой — без.
+  if (event.key === '+') return 'menu'
+  if (event.shiftKey) return null
+  return KIND_OF_CODE[event.code] ?? null
+}
+
+type RouteApis = {
+  deals?: DealsApi
+  timeline?: TimelineApi
+  search?: SearchApi
+  session?: { user: { id: string } }
 }
 
 /** Кнопка «+» с меню, окна пунктов и клавиши; клиенты API — из контекста маршрута каркаса. */
 export function QuickAdd() {
-  return null
+  const { current } = useCurrentProject()
+  const { deals, timeline, search, session } = useRouteContext({ strict: false }) as RouteApis
+  // Вне проекта создавать негде — нет ни кнопки, ни клавиш.
+  if (!current || !deals || !timeline || !search || !session) return null
+  return (
+    <QuickAddMenu
+      key={current.id}
+      projectId={current.id}
+      userId={session.user.id}
+      apis={{ deals, timeline, search }}
+    />
+  )
+}
+
+function QuickAddMenu({
+  projectId,
+  userId,
+  apis,
+}: {
+  projectId: string
+  userId: string
+  apis: { deals: DealsApi; timeline: TimelineApi; search: SearchApi }
+}) {
+  const { t } = useTranslation('layout')
+  const access = useQuery({
+    queryKey: projectQueryKey(projectId, 'access'),
+    queryFn: () => apis.deals.access(projectId),
+    retry: false,
+  })
+  const permissions = access.data?.permissions
+  const rights = useMemo(() => (permissions ? quickAddRights(permissions) : null), [permissions])
+  // Один массив на права: поиск окна заметки не перезапускается от каждого рендера.
+  const noteTargets = useMemo(() => (permissions ? noteEntities(permissions) : []), [permissions])
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [dialog, setDialog] = useState<QuickAddKind | null>(null)
+
+  useEffect(() => {
+    if (!rights) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      const action = quickAddShortcut(event, document)
+      if (action === null) return
+      if (action === 'menu') {
+        event.preventDefault()
+        setMenuOpen(true)
+        return
+      }
+      if (!rights[action]) return
+      event.preventDefault()
+      setMenuOpen(false)
+      setDialog(action)
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [rights])
+
+  if (!rights || !permissions) return null
+  const kinds = QUICK_ADD_KINDS.filter((kind) => rights[kind])
+  if (kinds.length === 0) return null
+
+  const items: MenuItem[] = kinds.map((kind) => ({
+    id: kind,
+    label: (
+      <>
+        <KindIcon kind={kind} />
+        <span>{t(`quickAdd.items.${kind}`)}</span>
+        <span className="quick-add__key" aria-hidden="true">
+          {QUICK_ADD_KEYS[kind]}
+        </span>
+      </>
+    ),
+    keyshortcuts: QUICK_ADD_KEYS[kind],
+    onSelect: () => setDialog(kind),
+  }))
+
+  return (
+    <div className="quick-add">
+      <Menu
+        label={t('quickAdd.label')}
+        title={t('quickAdd.hint')}
+        keyshortcuts="+"
+        icon={<PlusIcon />}
+        variant="primary"
+        items={items}
+        open={menuOpen}
+        onOpenChange={setMenuOpen}
+      />
+      {dialog && (
+        <QuickAddDialog
+          kind={dialog}
+          projectId={projectId}
+          userId={userId}
+          apis={apis}
+          permissions={permissions}
+          noteTargets={noteTargets}
+          onClose={() => setDialog(null)}
+        />
+      )}
+    </div>
+  )
+}
+
+/** Окно пункта; после сохранения — сообщение и свежие списки, лента и канбан. */
+function QuickAddDialog({
+  kind,
+  projectId,
+  userId,
+  apis,
+  permissions,
+  noteTargets,
+  onClose,
+}: {
+  kind: QuickAddKind
+  projectId: string
+  userId: string
+  apis: { deals: DealsApi; timeline: TimelineApi; search: SearchApi }
+  permissions: RolePermissions
+  noteTargets: readonly TimelineEntity[]
+  onClose: () => void
+}) {
+  const { t } = useTranslation('layout')
+  const toast = useToast()
+  const queryClient = useQueryClient()
+  const contactsApi = useContactsApi()
+  const refresh = (...roots: string[]) => {
+    for (const root of roots) {
+      void queryClient.invalidateQueries({ queryKey: projectQueryKey(projectId, root) })
+    }
+  }
+  const done = (text: string) => {
+    onClose()
+    toast(text)
+  }
+
+  switch (kind) {
+    case 'deal':
+      return (
+        <QuickDealDialog
+          deals={apis.deals}
+          projectId={projectId}
+          userId={userId}
+          onClose={onClose}
+          onCreated={(deal) => {
+            refresh('deals', 'lists')
+            done(t('quickAdd.created.deal', { name: deal.title }))
+          }}
+        />
+      )
+    case 'task':
+      return (
+        <TaskDialog
+          open
+          projectId={projectId}
+          currentUserId={userId}
+          onClose={onClose}
+          // Окно закрывается само (onClose); списки задач оно сбрасывает тоже само.
+          onSaved={(task) => toast(t('quickAdd.created.task', { name: task.subject }))}
+        />
+      )
+    case 'contact':
+      return (
+        <ContactFormDialog
+          api={contactsApi}
+          projectId={projectId}
+          contact={null}
+          canCreateOrganization={can(permissions, 'organizations', 'create')}
+          onClose={onClose}
+          onSaved={(contact) => {
+            refresh('lists', 'contacts')
+            done(t('quickAdd.created.contact', { name: contactName(contact) }))
+          }}
+        />
+      )
+    case 'organization':
+      return (
+        <OrganizationDialog
+          api={contactsApi}
+          projectId={projectId}
+          permissions={permissions}
+          onClose={onClose}
+          onSaved={(organization) => {
+            refresh('lists', 'organizations')
+            done(t('quickAdd.created.organization', { name: organization.name }))
+          }}
+        />
+      )
+    case 'note':
+      return (
+        <QuickNoteDialog
+          projectId={projectId}
+          search={apis.search}
+          timeline={apis.timeline}
+          entities={noteTargets}
+          onClose={onClose}
+          onSaved={(record) => done(t('quickAdd.created.note', { name: record.name }))}
+        />
+      )
+  }
+}
+
+/**
+ * «Нова угода» тикета 22: воронки и ответственные — те же запросы, что у карточки контакта
+ * (общий кэш). Воронка — первая действующая, этап и воронку можно сменить в окне.
+ */
+function QuickDealDialog({
+  deals,
+  projectId,
+  userId,
+  onClose,
+  onCreated,
+}: {
+  deals: DealsApi
+  projectId: string
+  userId: string
+  onClose: () => void
+  onCreated: (deal: { id: string; title: string }) => void
+}) {
+  const { t } = useTranslation('layout')
+  const toast = useToast()
+  const pipelines = useQuery({
+    queryKey: projectQueryKey(projectId, 'pipelines'),
+    queryFn: () => deals.pipelines(projectId),
+    retry: false,
+  })
+  const owners = useQuery({
+    queryKey: projectQueryKey(projectId, 'deals', 'owners'),
+    queryFn: () => deals.owners(projectId),
+    retry: false,
+  })
+  const active = (pipelines.data ?? []).filter((pipeline) => pipeline.archivedAt === null)
+  const noPipeline = pipelines.isSuccess && active.length === 0
+
+  useEffect(() => {
+    if (!noPipeline) return
+    toast(t('quickAdd.noPipelines'), { tone: 'error' })
+    onClose()
+  }, [noPipeline, toast, t, onClose])
+
+  const first = active[0]
+  if (!first || owners.isPending) return null
+  return (
+    <NewDealDialog
+      api={deals}
+      projectId={projectId}
+      pipelines={active}
+      pipelineId={first.id}
+      owners={owners.data ?? []}
+      userId={userId}
+      onClose={onClose}
+      onCreated={onCreated}
+    />
+  )
+}
+
+function KindIcon({ kind }: { kind: QuickAddKind }): ReactNode {
+  switch (kind) {
+    case 'deal':
+      return <DealsIcon />
+    case 'task':
+      return <TasksIcon />
+    case 'contact':
+      return <ContactsIcon />
+    case 'organization':
+      return <OrganizationsIcon />
+    case 'note':
+      return <NoteIcon />
+  }
+}
+
+/** «Нотатка»: лист с загнутым углом и строками — по сетке иконок левой панели. */
+function NoteIcon() {
+  return (
+    <svg
+      className="app-nav__icon"
+      width="18"
+      height="18"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path d="M3.25 2.25h6.5l3 3v8.5h-9.5z" />
+      <path d="M9.75 2.25v3h3M5.75 8.25h4.5M5.75 10.75h3" />
+    </svg>
+  )
+}
+
+function PlusIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="none">
+      <path d="M8 3v10M3 8h10" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />
+    </svg>
+  )
 }

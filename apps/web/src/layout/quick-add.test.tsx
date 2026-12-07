@@ -114,7 +114,15 @@ describe('меню «+» в шапке', () => {
     await user.click(plus)
     const menu = screen.getByRole('menu', { name: 'Швидке додавання' })
     const items = within(menu).getAllByRole('menuitem')
-    // Подпись клавиши — только для глаз: доступное имя пункта — его название.
+    // Подпись клавиши — для глаз; читалке клавишу называет aria-keyshortcuts, доступное имя
+    // пункта — его название.
+    expect(items.map((item) => item.getAttribute('aria-keyshortcuts'))).toEqual([
+      'D',
+      'A',
+      'P',
+      'O',
+      'N',
+    ])
     expect(items.map((item) => within(item).getByText(/^[DAPON]$/).textContent)).toEqual([
       'D',
       'A',

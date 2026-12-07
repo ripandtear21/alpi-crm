@@ -1,0 +1,48 @@
+/* Окно «Нова нотатка» быстрого добавления (тикет crm-pipedrive-look/21): запись поиском сверху,
+ * под ней редактор заметки. Выбранная запись — плашкой, как привязки задачи. */
+.quick-note__form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+}
+
+.quick-note__record {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+.quick-note__chip {
+  display: inline-flex;
+  align-self: flex-start;
+  align-items: center;
+  gap: var(--s-1);
+  margin: 0;
+  padding: 2px var(--s-1) 2px var(--s-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r-pill);
+  background: var(--surface);
+  font-size: var(--fs-small);
+}
+
+.quick-note__kind {
+  color: var(--ink-3);
+}
+
+.quick-note__remove {
+  padding: 0 2px;
+  border: 0;
+  background: none;
+  color: var(--ink-3);
+  cursor: pointer;
+  font: inherit;
+  line-height: 1;
+}
+
+.quick-note__remove:hover {
+  color: var(--danger);
+}
