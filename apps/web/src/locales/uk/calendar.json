@@ -16,6 +16,13 @@
   "slot": "Нова задача: {{date}}, {{time}}",
   "allDaySlot": "Нова задача без часу: {{date}}",
   "openTask": "Відкрити задачу «{{subject}}»",
+  "allDay": {
+    "label": "Весь день",
+    "more": "ще {{count}}",
+    "moreLabel": "Ще {{count}} без часу, {{date}} — показати всі задачі без часу",
+    "expand": "Показати всі задачі без часу",
+    "collapse": "Згорнути задачі без часу"
+  },
   "month": {
     "more": "ще {{count}}",
     "moreLabel": "Ще {{count}} — відкрити {{date}}",
