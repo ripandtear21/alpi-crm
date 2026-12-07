@@ -20,6 +20,9 @@ Source: решение владельца 2026-12-04 (пункт 2 — «кол�
 
 - `apps/web/src/routes/deals/list/inline-cell.tsx` (новое)
 - `apps/web/src/routes/deals/list/list-view.tsx`, `lists-api.ts`, `fake-lists-api.ts`
+- `apps/web/src/routes/deals/list/inline-cell.css` (новое): рамка и карандаш ячейки
+- `apps/web/src/routes/deals/$dealId/deal-sidebar.tsx`: редакторы стандартных полей сделки — наружу (`dealValueEditors`), сохранение — параметром (решение оркестратора на раннем ревью)
+- `apps/web/src/routes/deals/$dealId/deal-rights.ts`: права по строке списка (`Pick<DealCard, 'ownerId' | 'status'>`)
 - `apps/web/src/locales/{uk,ru}/lists.json`
 - тесты рядом
 

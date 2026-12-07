@@ -60,6 +60,7 @@ import {
   type FilterPreview,
   type SaveFilterRequest,
 } from './filter-editor.tsx'
+import { useDealInlineEdit } from './inline-cell.tsx'
 import {
   bulkFilter,
   EMPTY_MENU_STATE,
@@ -465,6 +466,19 @@ export function ListView<E extends FilterEntity>({
       : (allColumns[key]?.label ?? t(`column.${entity}.${key}` as 'column.deals.title'))
   }
   const [sortColumn, sortDirection] = sort.split(':')
+  // Правка в ячейке (тикет crm-pipedrive-look/17): только список сделок; отказ — в live-область.
+  const inline = useDealInlineEdit({
+    enabled: entity === 'deals',
+    api,
+    projectId,
+    access: access.data,
+    fields: customFields,
+    relatedFields,
+    pipelines: pipelines ?? [],
+    owners: people.data ?? [],
+    columnLabel,
+    onFailed: (text) => setNotice({ kind: 'alert', text }),
+  })
 
   function changeMenu(next: ListMenuState) {
     setMenu(next)
@@ -855,7 +869,11 @@ export function ListView<E extends FilterEntity>({
                         )}
                         {shownColumns.map((key) => (
                           <td key={key} className={cx(allColumns[key]?.numeric && 'ui-table__num')}>
-                            {allColumns[key]?.cell(row)}
+                            {inline.cell(
+                              key,
+                              row as unknown as DealRow,
+                              allColumns[key]?.cell(row),
+                            )}
                           </td>
                         ))}
                       </tr>
@@ -896,6 +914,7 @@ export function ListView<E extends FilterEntity>({
           preview={previewFilter}
         />
       )}
+      {inline.dialog}
       {columnsOpen && (
         <ColumnPanel
           options={Object.keys(allColumns).map((key) => ({

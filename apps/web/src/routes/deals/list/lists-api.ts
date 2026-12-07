@@ -16,6 +16,7 @@ import {
 } from '../../../components/filter-menu/filter-menu-api.ts'
 import type { NextTaskLabel } from '../../../components/next-task/next-task-badge.tsx'
 import { projectHeaders } from '../../../components/project-switcher/projects-api.ts'
+import type { DealChange } from '../$dealId/deal-card-api.ts'
 import type { DealCurrency } from '../deals-api.ts'
 import type { CustomValues } from './custom-values.ts'
 
@@ -70,11 +71,7 @@ export interface DealRow {
  * запрос, что у карточки сделки: только названные поля; `ownerId: null` — в общую очередь,
  * `organizationId: null` — без организации, в `custom` — один код (null — убрать значение).
  */
-export interface DealCellChange {
-  title?: string
-  amount?: number
-  currency?: DealCurrency
-  ownerId?: string | null
+export type DealCellChange = DealChange & {
   organizationId?: string | null
   custom?: CustomValues
 }

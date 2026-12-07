@@ -630,31 +630,55 @@ function Summary({
   )
 }
 
-/** Правка стандартного поля сделки: поле ввода и сохранение. */
-interface ValueEditor {
+/**
+ * Правка стандартного поля сделки: поле ввода и сохранение. Те же редакторы правят ячейку списка
+ * сделок (routes/deals/list/inline-cell.tsx, тикет crm-pipedrive-look/17).
+ */
+export interface ValueEditor {
   label: string
   initial: string
   input: (value: string, set: (value: string) => void) => ReactNode
-  /** true — сохранено (форма закрывается). */
+  /** true — сохранено (форма закрывается); false — ввод не годится или отказ уже показан. */
   onSave: (value: string) => Promise<boolean>
 }
 
+/** Наибольшая длина названия сделки (как у API). */
+export const MAX_DEAL_TITLE_LENGTH = 200
+
+/** Стандартное поле сделки, которое правится редактором ValueEditor. */
+export type DealValueField = 'title' | 'amount' | 'currency' | 'expectedCloseDate'
+
 /**
- * Редакторы стандартных полей сделки — одни и те же в «Деталях» и «Заповніть». Отказ API —
- * `error`: у каждого блока свой экземпляр и своя ошибка.
+ * Редакторы стандартных полей сделки: поле ввода и проверка ввода. Сохранение — `save`: карточка
+ * сделки (useDealEditors) показывает отказ у блока, список сделок — в своей live-области.
+ * Пустое и неизменённое название ничего не сохраняет.
  */
-function useDealEditors(card: DealCardModel) {
-  const { t } = useTranslation('deal-card')
-  const { deal } = card
-  const [error, setError] = useState<unknown>(null)
-  const save = async (change: DealChange) => {
-    setError(null)
-    const failure = await card.act(() => card.api.update(card.projectId, deal.id, change))
-    setError(failure)
-    return failure === null
+export function dealValueEditors(
+  deal: Pick<DealCard, 'title' | 'amount' | 'expectedCloseDate'> & { currency: string },
+  label: (field: DealValueField) => string,
+  save: (change: DealChange) => Promise<boolean>,
+): Record<DealValueField, ValueEditor> {
+  const title: ValueEditor = {
+    label: label('title'),
+    initial: deal.title,
+    input: (value, set) => (
+      <Input
+        size="sm"
+        aria-label={label('title')}
+        maxLength={MAX_DEAL_TITLE_LENGTH}
+        value={value}
+        onChange={(event) => set(event.target.value)}
+      />
+    ),
+    onSave: (value) => {
+      const trimmed = value.trim()
+      return trimmed === '' || trimmed === deal.title
+        ? Promise.resolve(trimmed !== '')
+        : save({ title: trimmed })
+    },
   }
   const amount: ValueEditor = {
-    label: t('fields.amount'),
+    label: label('amount'),
     initial: String(deal.amount),
     input: (value, set) => (
       <Input
@@ -662,7 +686,7 @@ function useDealEditors(card: DealCardModel) {
         type="number"
         min={0}
         step="0.01"
-        aria-label={t('fields.amount')}
+        aria-label={label('amount')}
         value={value}
         onChange={(event) => set(event.target.value)}
       />
@@ -675,12 +699,12 @@ function useDealEditors(card: DealCardModel) {
     },
   }
   const currency: ValueEditor = {
-    label: t('fields.currency'),
+    label: label('currency'),
     initial: deal.currency,
     input: (value, set) => (
       <Select
         size="sm"
-        aria-label={t('fields.currency')}
+        aria-label={label('currency')}
         value={value}
         onChange={(event) => set(event.target.value)}
       >
@@ -697,20 +721,37 @@ function useDealEditors(card: DealCardModel) {
     },
   }
   const expectedCloseDate: ValueEditor = {
-    label: t('fields.expectedCloseDate'),
+    label: label('expectedCloseDate'),
     initial: deal.expectedCloseDate ?? '',
     input: (value, set) => (
       <Input
         size="sm"
         type="date"
-        aria-label={t('fields.expectedCloseDate')}
+        aria-label={label('expectedCloseDate')}
         value={value}
         onChange={(event) => set(event.target.value)}
       />
     ),
     onSave: (value) => save({ expectedCloseDate: value === '' ? null : value }),
   }
-  return { amount, currency, expectedCloseDate, error }
+  return { title, amount, currency, expectedCloseDate }
+}
+
+/**
+ * Редакторы стандартных полей сделки — одни и те же в «Деталях» и «Заповніть». Отказ API —
+ * `error`: у каждого блока свой экземпляр и своя ошибка.
+ */
+function useDealEditors(card: DealCardModel) {
+  const { t } = useTranslation('deal-card')
+  const { deal } = card
+  const [error, setError] = useState<unknown>(null)
+  const save = async (change: DealChange) => {
+    setError(null)
+    const failure = await card.act(() => card.api.update(card.projectId, deal.id, change))
+    setError(failure)
+    return failure === null
+  }
+  return { ...dealValueEditors(deal, (field) => t(`fields.${field}`), save), error }
 }
 
 /** «Деталі»: поля сделки, каждое правится на месте. */

@@ -11,6 +11,7 @@ import userEvent from '@testing-library/user-event'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, it } from 'vitest'
 import { axeViolations } from '../../../components/filter-menu/axe.ts'
+import { MENU_ORGANIZATION } from '../../../components/filter-menu/fake-filter-menu-api.ts'
 import { fakeProjectsApi } from '../../../components/project-switcher/fake-projects-api.ts'
 import { createI18n } from '../../../i18n/index.ts'
 import { createAppRouter } from '../../../router.tsx'
@@ -20,6 +21,7 @@ import {
   type FakeListsApi,
   fakeDealRow,
   fakeListsApi,
+  fakeOrganizationRow,
   LIST_COLLEAGUE,
   LIST_STAGE_CALL,
 } from './fake-lists-api.ts'
@@ -127,10 +129,12 @@ function setup(options: { permissions?: RolePermissions } = {}) {
   return { api, deal }
 }
 
-/** Права без «угоди: змінювати». */
-function readOnlyDeals(): RolePermissions {
+/** Права без «змінювати» у сделок или контактов. */
+function withoutEdit(resource: 'deals' | 'contacts'): RolePermissions {
   const permissions = fullPermissions()
-  permissions.actions.deals = permissions.actions.deals.filter((action) => action !== 'edit')
+  permissions.actions[resource] = permissions.actions[resource].filter(
+    (action) => action !== 'edit',
+  )
   return permissions
 }
 
@@ -163,7 +167,7 @@ describe('правка в ячейке списка сделок (тикет crm
     const { api, deal } = setup()
     await renderList(api)
     fireEvent.click(await pencil('Альфа', 'Поле close'))
-    const input = within(await rowOf('Альфа')).getByLabelText('Поле close')
+    const input = within(await rowOf('Альфа')).getByLabelText('Поле close', { selector: 'input' })
     fireEvent.change(input, { target: { value: '2026-12-20' } })
     fireEvent.blur(input)
 
@@ -212,14 +216,29 @@ describe('правка в ячейке списка сделок (тикет crm
     expect(updates(api)).toEqual([])
   })
 
-  it('без права «угоди: змінювати» ячейки не правятся: карандашей нет', async () => {
-    const { api } = setup({ permissions: readOnlyDeals() })
+  it('без права «угоди: змінювати» поля сделки не правятся; колонка контакта — по праву на контакт', async () => {
+    const { api, deal } = setup({ permissions: withoutEdit('deals') })
+    deal.contactPhone = '+380671234567'
     await renderList(api)
+    // Карандаш поля контакта есть: право «контакти: змінювати» осталось (пункт 2 тикета).
+    const phone = await pencil('Альфа', 'Телефон (Контакт)')
     const row = await rowOf('Альфа')
-    await within(row).findByText('Альфа')
-    expect(within(await table()).queryAllByRole('button', { name: /^Змінити/ })).toEqual([])
+    const edits = within(row)
+      .queryAllByRole('button', { name: /^Змінити/ })
+      .map((button) => button.getAttribute('aria-label'))
+    expect(edits).toEqual([phone.getAttribute('aria-label')])
     // Заголовок — ссылка на страницу сделки, как раньше.
     expect(within(row).getByRole('link', { name: 'Альфа' })).toBeTruthy()
+  })
+
+  it('без права «контакти: змінювати» колонка контакта не правится, поля сделки — да', async () => {
+    const { api, deal } = setup({ permissions: withoutEdit('contacts') })
+    deal.contactPhone = '+380671234567'
+    await renderList(api)
+    expect(await pencil('Альфа', 'Сума')).toBeTruthy()
+    expect(
+      within(await rowOf('Альфа')).queryByRole('button', { name: 'Змінити «Телефон (Контакт)»' }),
+    ).toBeNull()
   })
 
   it('поле группы «только чтение» не правится, остальные — да', async () => {
@@ -302,6 +321,30 @@ describe('правка в ячейке списка сделок (тикет crm
     await waitFor(() => expect(text(screen.getByRole('row', { name: /Альфа/ }))).toMatch(/2 500/))
     expect(updates(api)).toEqual([
       { method: 'updateDeal', entity: deal.id, value: { amount: 2500 } },
+    ])
+  })
+
+  it('организация сделки: поиск записи в ячейке, выбор, Enter — новая организация в строке', async () => {
+    const { api, deal } = setup()
+    api.rows.organizations = [
+      fakeOrganizationRow({ id: MENU_ORGANIZATION.id, name: MENU_ORGANIZATION.label }),
+    ]
+    api.savedColumns.deals = ['title', 'organization']
+    await renderList(api)
+    fireEvent.click(await pencil('Альфа', 'Організація'))
+    const group = within(await rowOf('Альфа')).getByRole('group', { name: 'Організація' })
+    const search = within(group).getByRole('combobox')
+    fireEvent.change(search, { target: { value: 'Виг' } })
+    fireEvent.mouseDown(await screen.findByRole('option', { name: MENU_ORGANIZATION.label }))
+    fireEvent.keyDown(search, { key: 'Enter' })
+
+    await waitFor(async () =>
+      expect(
+        within(await rowOf('Альфа')).getByRole('link', { name: MENU_ORGANIZATION.label }),
+      ).toBeTruthy(),
+    )
+    expect(updates(api)).toEqual([
+      { method: 'updateDeal', entity: deal.id, value: { organizationId: MENU_ORGANIZATION.id } },
     ])
   })
 
