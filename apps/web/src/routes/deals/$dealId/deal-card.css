@@ -305,10 +305,12 @@ button.deal-card__pipeline:hover {
  * сделки и карточки контакта: здесь («Підсумок», «Деталі», «Заповніть»), у своих полей
  * (custom-fields.css) и у полей контакта (record-card.css) — одни и те же числа. Подпись — как в
  * Pipedrive: колонка 110 px, серый текст по правому краю, длинная переносится; значение — слева,
- * по baseline первой строки подписи. Строка не ниже 36 px.
+ * по baseline первой строки подписи. Строка не ниже 36 px. Правила — только внутри колонки
+ * (`.deal-card__side`): класс `.deal-card__row` есть и у нижней строки карточки канбана
+ * (components/deal-card), и без родителя отступы сетки ложились бы на неё.
  */
-.deal-card__row,
-.deal-card__fill-row {
+.deal-card__side .deal-card__row,
+.deal-card__side .deal-card__fill-row {
   display: grid;
   grid-template-columns: 110px minmax(0, 1fr);
   column-gap: var(--s-3);
@@ -319,8 +321,8 @@ button.deal-card__pipeline:hover {
   border-radius: var(--r-inner);
 }
 
-.deal-card__row dt,
-.deal-card__fill-row dt {
+.deal-card__side .deal-card__row dt,
+.deal-card__side .deal-card__fill-row dt {
   color: var(--ink-3);
   font-size: 12px;
   line-height: 18px;
@@ -328,8 +330,8 @@ button.deal-card__pipeline:hover {
   overflow-wrap: break-word;
 }
 
-.deal-card__row dd,
-.deal-card__fill-row dd {
+.deal-card__side .deal-card__row dd,
+.deal-card__side .deal-card__fill-row dd {
   min-width: 0;
   margin: 0;
   font-size: 14px;
@@ -356,6 +358,21 @@ button.deal-card__pipeline:hover {
 
 .deal-card__value:hover {
   background: var(--hover);
+}
+
+/*
+ * Сенсорный экран: кнопки получают высоту касания 44 px (styles/base.css). Кнопка значения в строке
+ * сетки (и «Додати мітки» в «Підсумку») остаётся целью 44 px, но отрицательные поля сводят её
+ * высоту в раскладке к строке текста (21 px), как у карандаша «Заповніть» ниже: строки с кнопкой
+ * и без неё одной высоты (тикет crm-pipedrive-look/54).
+ */
+@media (pointer: coarse) {
+  .deal-card__value,
+  .deal-card__side .deal-card__row .deal-summary-labels__toggle {
+    min-height: var(--touch-min);
+    margin-top: calc((21px - var(--touch-min)) / 2);
+    margin-bottom: calc((21px - var(--touch-min)) / 2);
+  }
 }
 
 .deal-card__value-form,
@@ -412,7 +429,8 @@ button.deal-card__pipeline:hover {
 .deal-card__fill-edit {
   min-width: var(--touch-min);
   min-height: var(--touch-min);
-  margin-block: calc((21px - var(--touch-min)) / 2);
+  margin-top: calc((21px - var(--touch-min)) / 2);
+  margin-bottom: calc((21px - var(--touch-min)) / 2);
   border: 0;
   border-radius: var(--r-inner);
   background: none;

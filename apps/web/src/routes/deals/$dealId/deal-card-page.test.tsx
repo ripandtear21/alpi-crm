@@ -2420,6 +2420,21 @@ describe('левая колонка сделки: одна сетка «подп
           '12px',
         ])
       }
+
+      // Нижняя строка карточки канбана — тоже `.deal-card__row` (components/deal-card): сетка
+      // колонки сделки на неё не ложится.
+      const kanban = document.createElement('article')
+      kanban.className = 'deal-card'
+      kanban.innerHTML = '<div class="deal-card__row"><span>Власник</span></div>'
+      document.body.append(kanban)
+      try {
+        const row = getComputedStyle(kanban.firstElementChild as Element)
+        expect(row.display).not.toBe('grid')
+        expect(row.minHeight).not.toBe('36px')
+        expect(['', '0px']).toContain(row.paddingLeft)
+      } finally {
+        kanban.remove()
+      }
     } finally {
       remove()
     }
@@ -2508,6 +2523,89 @@ describe('левая колонка сделки: одна сетка «подп
       ])
     } finally {
       remove()
+    }
+  })
+
+  // Сенсорный экран: styles/base.css даёт кнопкам 44 px (`@media (pointer: coarse)`), happy-dom
+  // считает этот запрос по navigator.maxTouchPoints. Кнопка значения в строке сетки остаётся целью
+  // 44 px, а отрицательные поля сводят её высоту в раскладке к строке текста 21 px.
+  it('сенсорный экран: кнопки значений в сетке — цель 44 px, в раскладке строка текста; ссылка с карандашом — одной строкой', async () => {
+    window.sessionStorage.setItem(FILLED_ONLY_KEY, 'false')
+    Object.defineProperty(window.navigator, 'maxTouchPoints', { value: 5, configurable: true })
+    const remove = columnStyles()
+    try {
+      const api = cardApi()
+      const fields = columnFields(api)
+      fields.fieldList.push(
+        fieldDef({
+          groupId: DEAL_GROUP.id,
+          code: 'site',
+          nameUk: 'Сайт',
+          type: 'url',
+          position: 3,
+        }),
+      )
+      const deal = api.deals[0]
+      if (deal) deal.custom = { ...deal.custom, site: 'https://example.test/duzhe-dovga-storinka' }
+      await renderCard({ api, fields })
+      expect(window.matchMedia('(pointer: coarse)').matches).toBe(true)
+      await within(await block('Контакт')).findByText('Хобі')
+      await within(await block('Деталі')).findByRole('link', { name: /example\.test/ })
+
+      // happy-dom отдаёт calc() как есть: `calc((21px - 44px) / 2)` считается здесь.
+      const px = (value: string) => {
+        const plain = value.match(/^(-?[\d.]+)px$/)
+        if (plain) return Number(plain[1])
+        const half = value.match(/^calc\(\((-?[\d.]+)px - (-?[\d.]+)px\) \/ 2\)$/)
+        if (half) return (Number(half[1]) - Number(half[2])) / 2
+        throw new Error(`не px: ${value}`)
+      }
+      const buttons = [
+        ...side().querySelectorAll<HTMLElement>(
+          '.deal-card__value, .deal-card__fill-edit, .record-field__value, .record-field__edit, .custom-field__value, .custom-field__edit, .deal-card__row .deal-summary-labels__toggle',
+        ),
+      ]
+      expect(new Set(buttons.map((button) => button.classList[0]))).toEqual(
+        new Set([
+          'deal-card__value',
+          'deal-card__fill-edit',
+          'record-field__value',
+          'record-field__edit',
+          'custom-field__value',
+          'custom-field__edit',
+          'deal-summary-labels__toggle',
+        ]),
+      )
+      for (const button of buttons) {
+        const style = getComputedStyle(button)
+        const name = `${button.className}: ${button.getAttribute('aria-label')}`
+        expect(style.minHeight, name).toBe('44px')
+        // Высота в раскладке — строка текста значения (21 px), а не 44 px.
+        expect(px(style.minHeight) + px(style.marginTop) + px(style.marginBottom), name).toBe(21)
+      }
+
+      // Ссылка с карандашом — одной строкой: длинная обрезается многоточием, полный текст — в title.
+      for (const linked of side().querySelectorAll(
+        '.record-field__linked, .custom-field__linked',
+      )) {
+        expect(getComputedStyle(linked).flexWrap, linked.className).toBe('nowrap')
+      }
+      const email = within(await block('Контакт')).getByRole('link', {
+        name: 'iryna@example.test',
+      })
+      expect(email.getAttribute('title')).toBe('iryna@example.test')
+      const site = within(await block('Деталі')).getByRole('link', { name: /example\.test/ })
+      for (const link of [email, site]) {
+        const style = getComputedStyle(link)
+        expect([style.whiteSpace, style.textOverflow, style.overflow]).toEqual([
+          'nowrap',
+          'ellipsis',
+          'hidden',
+        ])
+      }
+    } finally {
+      remove()
+      Reflect.deleteProperty(window.navigator, 'maxTouchPoints')
     }
   })
 

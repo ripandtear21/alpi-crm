@@ -404,7 +404,9 @@ function KeysRow({ contact, canEdit, save, field }: RowProps & { field: 'phones'
       <span className="record-field__list">
         {values.map((value, index) => (
           <span key={value} className="record-field__item">
-            <a href={phone ? `tel:${value}` : `mailto:${value}`}>{shown[index]}</a>
+            <a href={phone ? `tel:${value}` : `mailto:${value}`} title={shown[index]}>
+              {shown[index]}
+            </a>
             {index === 0 && values.length > 1 && (
               <span className="record-card__muted">{t('side.primary')}</span>
             )}

@@ -133,6 +133,20 @@
   color: var(--ink-3);
 }
 
+/*
+ * Сенсорный экран: кнопки получают высоту касания 44 px (styles/base.css). Значение-кнопка и
+ * карандаш остаются целью 44 px, но отрицательные поля сводят их высоту в раскладке к строке
+ * текста (21 px): строки с кнопкой и без неё одной высоты (тикет crm-pipedrive-look/54).
+ */
+@media (pointer: coarse) {
+  .custom-field__value,
+  .custom-field__edit {
+    min-height: var(--touch-min);
+    margin-top: calc((21px - var(--touch-min)) / 2);
+    margin-bottom: calc((21px - var(--touch-min)) / 2);
+  }
+}
+
 .custom-field__linked,
 .custom-field__options,
 .custom-field__option {
@@ -140,6 +154,21 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--s-1);
+}
+
+/* Ссылка (телефон, email, сайт) с карандашом — одной строкой: длинная обрезается многоточием, а
+   не уводит карандаш на вторую строку (тикет crm-pipedrive-look/54). */
+.custom-field__linked {
+  flex-wrap: nowrap;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.custom-field__linked > a {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .custom-field__option {
