@@ -32,9 +32,12 @@ Source: отчёт о проверке вёрстки `/Users/Bogdan/projects/al
 ## Done when
 
 - [ ] Тест: на списке и календаре одна и та же панель — переключатель и «+ Задача» слева в одном порядке; типов в ряду не больше 14, остальные в «▾».
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/tasks/tasks-page.test.tsx apps/web/src/routes/tasks/calendar/tasks-calendar-page.test.tsx apps/web/src/components/task-type-chips --testTimeout=30000` exit 0 (describe тикета crm-pipedrive-look/52: одна форма панели, не больше 14 чипов) · mac - · 926cd87bd6873bc7bed26917775a4449df0e6b16
 - [ ] Скриншоты светлой и тёмной темы 1440 px и 390 px списка и календаря: панель в 2 ряда, переключатель на одном месте, отступ до таблицы 12–16 px.
 - [ ] Проверка axe без нарушений.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/tasks/tasks-page.test.tsx apps/web/src/routes/tasks/calendar/tasks-calendar-page.test.tsx --testTimeout=30000` exit 0 (axe панели списка и календаря в happy-dom) · mac - · 926cd87bd6873bc7bed26917775a4449df0e6b16
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 (из calendar.json uk и ru убраны неиспользуемые screen.* и newTask) · mac - · 926cd87bd6873bc7bed26917775a4449df0e6b16
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
 ## Результат
