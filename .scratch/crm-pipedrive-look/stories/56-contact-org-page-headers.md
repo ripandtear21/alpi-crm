@@ -258,3 +258,12 @@ Code: `apps/web/src/routes/organizations/$organizationId/organization-card-page.
 3. Почему нынешний владелец остаётся в меню, если его нельзя выбрать?
    - Ответ: так видно, кто владелец, даже если он отключён или списка участников нет («Інший менеджер»). Смена на него же ничего не меняет, поэтому пункт недоступен.
    - Строки: `apps/web/src/components/record-fields/record-fields.tsx:695-717`
+
+## 8. Что нашёл review и что осталось
+
+> VERIFIED
+> Noted: [low] .scratch/crm-pipedrive-look/stories/56-contact-org-page-headers.md, раздел 6 — фраза о переносе шапки на 390 px неверна для страницы контакта («Власник» и «+ Угода» в одной строке, «Скопіювати посилання» и «⋯» — на следующей; перенос даёт flex-wrap, record-card.css:274-277); поправить в коммите документов при закрытии тикета — agreed by the verifier
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 90087
+>
+> Could not verify: e2e локально не запускался (его гоняет CI, там зелёный); двойной быстрый выбор владельца не проверен; вид без прав на изменение подтверждён только тестами страниц, не снимком.

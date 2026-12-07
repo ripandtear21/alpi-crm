@@ -1,7 +1,8 @@
 # Колонки полей контакта и организации в списке сделок
 
 Type: task
-Status: claimed 2026-12-07T03:56Z
+Status: done 2026-12-07T05:35Z
+PR: #281
 Branch: crm-pipedrive-look/16
 Blocked by: 15
 Source: решение владельца 2026-12-04 (пункт 2 — «колонки списков»); .scratch/crm-pipedrive-look/spec.md («Списки»); docs/research/pipedrive-parity.md (строка 5.5); экран Pipedrive — docs/research/pipedrive-screens.md (§2.4: «Телефон (Person)», «Адрес электронной почты (Person)», значок человека); после `crm-filters/24` (правит `LIST_COLUMNS` и `board.ts`)
@@ -30,16 +31,22 @@ Source: решение владельца 2026-12-04 (пункт 2 — «кол�
 
 - [ ] Тест API: колонки контакта и организации отдаются только запрошенные; поле, скрытое от роли, не отдаётся; запрос с 3 такими колонками на 50 строк делает фиксированное число запросов к базе.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/related-columns.test.ts apps/api/src/view-settings/view-settings.test.ts` exit 0 · mac - · a8d760c982d00a51aa88d005ee7cacd5a11c96c6
+  - evidence: review pass · PR #281 · - - · e1c23634ee524cc18e3c44df76fc63a8d4a8867f
 - [ ] Тест списка: добавить «Телефон (Контакт)» в панели — колонка с ссылкой `tel:`; своё поле организации — значение в ячейке.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/lists.test.tsx` exit 0 · mac - · a8d760c982d00a51aa88d005ee7cacd5a11c96c6
   - evidence: test-run pass · `pnpm vitest run --fileParallelism=false apps/web/src/routes/deals/list apps/web/src/components/column-panel apps/web/src/i18n/i18n.test.ts` exit 0 (раунд 1, отказ запроса полей) · mac - · 85a281fda9803bc9200344494f3cbba4431b5fb8
+  - evidence: review pass · PR #281 · - - · e1c23634ee524cc18e3c44df76fc63a8d4a8867f
 - [ ] Проверка axe без нарушений (как в существующих тестах экранов).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/lists.test.tsx` exit 0 (axe таблицы и панели с колонками контакта и организации) · mac - · a8d760c982d00a51aa88d005ee7cacd5a11c96c6
   - evidence: test-run pass · `pnpm vitest run --fileParallelism=false apps/web/src/routes/deals/list apps/web/src/components/column-panel apps/web/src/i18n/i18n.test.ts` exit 0 (раунд 1) · mac - · 85a281fda9803bc9200344494f3cbba4431b5fb8
+  - evidence: review pass · PR #281 · - - · e1c23634ee524cc18e3c44df76fc63a8d4a8867f
 - [ ] Скриншоты светлой и тёмной темы приложены к отчёту (1440 px).
+  - evidence: review pass · PR #281 · - - · e1c23634ee524cc18e3c44df76fc63a8d4a8867f
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · a8d760c982d00a51aa88d005ee7cacd5a11c96c6
+  - evidence: review pass · PR #281 · - - · e1c23634ee524cc18e3c44df76fc63a8d4a8867f
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47756133915 · ci - · e1c23634ee524cc18e3c44df76fc63a8d4a8867f
 
 ## Результат
 
