@@ -211,3 +211,10 @@ Code: `apps/web/src/components/filter-menu/filter-menu.css:159-174` · key lines
 3. Почему `margin-left: auto` у слота `aside` сам по себе не прижимал «Показати закриті угоди» к правому краю?
    - Ответ: fieldset «Додати умову» был шириной в свои кнопки, и сдвигать было некуда. Правило `.page-toolbar__start > .quick-conditions` растягивает его на весь слот «слева».
    - Строки: `apps/web/src/components/page-toolbar/page-toolbar.css:32-37`
+
+## 10. Что нашёл review и что осталось
+
+> VERIFIED
+> Noted: [low] расхождение цифр замера без правила (246 px в Code story, 275 px в первом вердикте) — два разных замера, на вывод не влияет; скриншоты светлой и тёмной темы 1440/390 px (пункт 2) не сняты — нет браузерного профиля
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 44275

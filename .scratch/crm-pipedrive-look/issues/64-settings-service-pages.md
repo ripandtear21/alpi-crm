@@ -1,7 +1,8 @@
 # Настройки воронок и меток, дубли, личные настройки, плитки настроек — выравнивание и сетки
 
 Type: task
-Status: claimed 2026-12-06T23:45Z
+Status: done 2026-12-07T02:01Z
+PR: #270
 Branch: crm-pipedrive-look/64
 Blocked by: —
 Source: отчёт о проверке вёрстки `/Users/Bogdan/projects/alpi-crm-screens/layout-fixes-2026-12-06.md` (п. 17, 24; скриншоты `17b-settings-pipelines`, `17c-settings-labels`, `19-duplicates`, `16b-personal-settings`, `17-settings-main`, `23-manager-settings` в `/Users/Bogdan/projects/alpi-crm-screens/all/`). Экранов Pipedrive у этих страниц в описи нет — раскладка по дизайн-системе `docs/design/actum-design-system.md`.
@@ -34,13 +35,18 @@ Source: отчёт о проверке вёрстки `/Users/Bogdan/projects/al
 
 - [ ] Тест воронок: у таблицы этапов одна строка заголовков, у полей строк доступные имена (подпись не потеряна при переносе в заголовок); «Видалити етап» — кнопка с доступным именем.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/settings/pipelines-page.test.tsx` exit 0 · mac - · b3baa090e3aa6914ec61ea6aa1dea2ec2c68ff2f
+  - evidence: review pass · PR #270 · - - · c2d6c12a1dc618d311e47d7d8db995de5382fdd8
 - [ ] Тест дублей: «Не дубль» и «Об'єднати» внутри своей пары (в пределах её элемента).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/duplicates/duplicates-page.test.tsx` exit 0 · mac - · b3baa090e3aa6914ec61ea6aa1dea2ec2c68ff2f
+  - evidence: review pass · PR #270 · - - · c2d6c12a1dc618d311e47d7d8db995de5382fdd8
 - [ ] Скриншоты светлой и тёмной темы 1440 px и 390 px: воронки, метки, дубли, личные настройки, главная настроек; плюс другие страницы на `directory.css` — без поломок.
 - [ ] Проверка axe без нарушений.
   - evidence: test-run pass · `pnpm vitest run` pipelines-page, duplicates-page, labels-page tests (axe) exit 0 · mac - · b3baa090e3aa6914ec61ea6aa1dea2ec2c68ff2f
+  - evidence: review pass · PR #270 · - - · c2d6c12a1dc618d311e47d7d8db995de5382fdd8
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · b3baa090e3aa6914ec61ea6aa1dea2ec2c68ff2f
+  - evidence: review pass · PR #270 · - - · c2d6c12a1dc618d311e47d7d8db995de5382fdd8
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47728970152 · ci - · c2d6c12a1dc618d311e47d7d8db995de5382fdd8
 
 ## Результат
