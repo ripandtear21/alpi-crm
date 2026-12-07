@@ -180,3 +180,36 @@
   color: var(--ink-2);
   font-size: var(--fs-ui);
 }
+
+/*
+ * Закрытый выбор меток в форме (окно «Нова угода», тикет crm-pipedrive-look/58): поле — как
+ * выпадающий список формы (.ui-select: высота --control-h, рамка, стрелка), внутри чипы
+ * выбранных с переносом; список с поиском и флажками — панелью .ui-popup во всю ширину поля.
+ * Панель не прокручивается сама: прокручивается список флажков внутри (--popup-max-h).
+ */
+.deal-label-select {
+  position: relative;
+  min-width: 0;
+}
+/* Чип 22 px: с отступом 6 px поле — те же --control-h, что у соседних полей (не 38). */
+.deal-label-select__control {
+  display: flex;
+  align-items: center;
+  padding-block: 6px;
+  text-align: left;
+}
+.deal-label-select__value {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-1);
+  min-width: 0;
+}
+.deal-label-select__empty {
+  color: var(--ink-3);
+}
+.deal-label-select__popup {
+  right: 0;
+  max-height: none;
+  overflow: visible;
+  padding: var(--s-3);
+}

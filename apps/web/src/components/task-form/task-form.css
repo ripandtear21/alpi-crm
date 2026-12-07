@@ -1,5 +1,7 @@
 /* Форма задачи (тикет crm-tasks/05): поля слева, календарь дня ответственного справа; на узком
-   экране календарь уходит под поля. Токены Actum. */
+   экране календарь уходит под поля. Токены Actum.
+   Сетка полей (тикет crm-pipedrive-look/58): все поля обычной высоты (--control-h), подписи
+   полей и групп одного стиля — 13 px полужирные, отступ до поля как у .ui-field (6 px). */
 
 .task-form {
   display: grid;
@@ -21,43 +23,25 @@
   min-width: 0;
 }
 
+.task-form__label,
+.task-form .ui-field__label {
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* Подпись группы (legend): без отступов legend и с тем же зазором до поля, что у .ui-field. */
 .task-form__label {
-  color: var(--ink-2);
-  font-size: var(--fs-small);
   padding: 0;
-  margin-bottom: var(--s-1);
+  margin-bottom: 6px;
 }
 
-.task-form__types {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--s-1);
+/* Ряд типов в колонке формы: высота — по чипам (в шапке «Задач» ряд тянется по ширине). */
+.task-form .task-type-chips {
+  flex: none;
 }
 
-.task-form__type {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 36px;
-  height: 32px;
-  border: 1px solid var(--line);
-  border-radius: var(--r-control);
-  background: var(--surface);
-  color: var(--ink-2);
-  cursor: pointer;
-}
-
-.task-form__type:hover {
-  background: var(--hover);
-}
-
-.task-form__type--on {
-  border-color: var(--accent);
-  background: var(--accent-wash);
-  color: var(--accent-ink);
-}
-
-.task-form__when,
+.task-form__group,
 .task-form__links {
   border: 0;
   margin: 0;
@@ -65,11 +49,43 @@
   min-width: 0;
 }
 
-.task-form__when {
-  display: flex;
-  flex-wrap: wrap;
+/* Время одной строкой: [дата][час] – [час][дата], как в окне задачи Pipedrive (§5.3). Пары
+   делят ширину поровну, дата шире часа. На узком экране пары — друг под другом, без тире. */
+.task-form__time {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
   gap: var(--s-2);
-  align-items: flex-end;
+}
+
+.task-form__time-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: var(--s-2);
+}
+
+.task-form__time-pair--end {
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+}
+
+/* Поля даты и часа в Chrome на 2 px выше остальных (кнопка календаря и часов): высота — как у
+   остальных полей; на сенсорном экране min-height из ui.css всё равно больше. */
+.task-form__time .ui-input {
+  height: var(--control-h);
+}
+
+.task-form__time-dash {
+  color: var(--ink-3);
+}
+
+@media (max-width: 480px) {
+  .task-form__time {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .task-form__time-dash {
+    display: none;
+  }
 }
 
 .task-form__row {
@@ -77,6 +93,19 @@
   flex-wrap: wrap;
   gap: var(--s-3);
   align-items: flex-end;
+}
+
+/* «Важливість», «Показувати як», «Тривалість»: узкие поля одной ширины. */
+.task-form__narrow {
+  flex: none;
+  width: 160px;
+}
+
+@media (max-width: 480px) {
+  .task-form__narrow {
+    flex: 1 1 140px;
+    width: auto;
+  }
 }
 
 .task-form__chips {

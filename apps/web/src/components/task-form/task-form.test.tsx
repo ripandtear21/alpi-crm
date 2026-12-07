@@ -462,3 +462,102 @@ describe('Календар дня: формат даты и времени (ти
     expect(item()).toContain('3:13\u00a0PM–4:00\u00a0PM')
   })
 })
+
+/** Доступное имя поля: aria-labelledby, aria-label или его <label>. */
+function accessibleName(control: Element): string {
+  const by = control.getAttribute('aria-labelledby')
+  if (by) {
+    return by
+      .split(' ')
+      .map((id) => document.getElementById(id)?.textContent ?? '')
+      .join(' ')
+      .trim()
+  }
+  const label = control.getAttribute('aria-label')
+  if (label) return label
+  const labels = (control as HTMLInputElement).labels
+  return Array.from(labels ?? [], (item) => item.textContent ?? '')
+    .join(' ')
+    .trim()
+}
+
+/** Видимые подписи формы: подписи полей и групп без скрытых только для читалки. */
+function visibleCaptions(fields: HTMLElement): string[] {
+  return Array.from(fields.querySelectorAll('.ui-field__label, .task-form__label'))
+    .filter((caption) => !caption.matches('.visually-hidden, .vh'))
+    .map((caption) => {
+      // Подпись поиска с полем внутри (Combobox): видимый текст — без скрытой части.
+      const hidden = caption.querySelector(':scope > .vh, :scope > .visually-hidden')
+      return hidden ? '' : (caption.textContent ?? '').trim()
+    })
+    .filter((text) => text !== '')
+}
+
+// Тикет crm-pipedrive-look/58: подписи формы задачи одного стиля и без дублей; время — одной
+// строкой [дата][час] – [час][дата] (Pipedrive §5.3); типы — рядом чипов с «▾».
+describe('Форма задачи: подписи и сетка полей', () => {
+  it('у каждого поля одна подпись: доступные имена полей и видимые подписи не повторяются', async () => {
+    renderForm(fakeTasksApi())
+    const fields = await form()
+    const controls = Array.from(fields.querySelectorAll('input, select, textarea'))
+    const names = controls.map(accessibleName)
+    expect(names.every((name) => name !== '')).toBe(true)
+    expect(new Set(names).size).toBe(names.length)
+
+    const captions = visibleCaptions(fields)
+    expect(new Set(captions).size).toBe(captions.length)
+    expect(captions).toEqual(
+      expect.arrayContaining(['Тема', 'Тип', 'Час', 'Важливість', 'Показувати як', 'Тривалість']),
+    )
+    // Двойных подписей «Початок» / «Дата початку» больше нет: у полей времени — только имя.
+    for (const gone of ['Початок', 'Кінець', 'Дата початку', 'Час закінчення']) {
+      expect(captions).not.toContain(gone)
+    }
+  })
+
+  it('время — одной строкой: [дата початку][час початку] – [час закінчення][дата закінчення]', async () => {
+    renderForm(fakeTasksApi())
+    await form()
+    const time = screen.getByRole('group', { name: 'Час' })
+    const order = Array.from(time.querySelectorAll('input'), (input) => accessibleName(input))
+    expect(order).toEqual(['Дата початку', 'Час початку', 'Час закінчення', 'Дата закінчення'])
+    expect(time.textContent).toContain('–')
+    // Все поля формы — обычной высоты, без уменьшенных.
+    expect(document.querySelector('.task-form .ui-input--sm, .task-form .ui-select--sm')).toBeNull()
+  })
+
+  it('«Важливість», «Показувати як» и «Тривалість» — одним рядом узких полей', async () => {
+    renderForm(fakeTasksApi())
+    await form()
+    const labels = ['Важливість', 'Показувати як', 'Тривалість']
+    const rows = labels.map((label) => screen.getByLabelText(label).closest('.task-form__row'))
+    expect(rows[0]).not.toBeNull()
+    expect(new Set(rows).size).toBe(1)
+    for (const label of labels) {
+      const field = screen.getByLabelText(label).closest('.ui-field')
+      expect(field?.classList.contains('task-form__narrow')).toBe(true)
+    }
+  })
+
+  it('типы — ряд чипов одного выбора с видимой подписью «Тип», без «Усі»', async () => {
+    const api = fakeTasksApi()
+    renderForm(api)
+    await form()
+    const types = screen.getByRole('group', { name: 'Тип' })
+    expect(types.classList.contains('task-type-chips')).toBe(true)
+    expect(within(types).queryByRole('button', { name: 'Усі' })).toBeNull()
+    const pressed = (name: string) =>
+      within(types).getByRole('button', { name }).getAttribute('aria-pressed')
+    await userEvent.click(within(types).getByRole('button', { name: 'Зустріч' }))
+    expect(pressed('Зустріч')).toBe('true')
+    expect(pressed('Дзвінок')).toBe('false')
+    setValue('Дата початку', '2026-12-10')
+    expect(await save(api)).toMatchObject({ typeId: ids.meeting })
+  })
+
+  it('axe: форма с рядом времени и типов — без нарушений', async () => {
+    renderForm(fakeTasksApi())
+    const fields = await form()
+    expect(await axeViolations(fields)).toEqual([])
+  })
+})

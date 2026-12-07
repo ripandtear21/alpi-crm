@@ -1,7 +1,8 @@
 # Формы: поля «Нової угоди» и «Додати задачу» на одной сетке
 
 Type: task
-Status: open
+Status: claimed 2026-12-07T12:01Z
+Branch: crm-pipedrive-look/58
 Blocked by: 49
 Source: отчёт о проверке вёрстки `~/projects/alpi-crm-screens/layout-fixes-2026-12-06.md` (п. 14; скриншоты `05b-filter-editor-condition`, `08-new-deal-dialog`, `15-add-task-form` в `~/projects/alpi-crm-screens/all/`); экраны Pipedrive — `docs/research/pipedrive-screens.md` §5.3 (окно задачи), окно «+ Сделка» не осматривали (§8). Блокирован: 49 правит `task-form.tsx`, `task-form.css`, `new-deal-dialog.tsx`. Условие фильтра (бывший п. 1) перенесено в тикет 65 — редактор фильтра как в Pipedrive (просьба владельца 2026-12-07).
 

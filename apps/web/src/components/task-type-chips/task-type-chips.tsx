@@ -17,7 +17,11 @@ import './task-type-chips.css'
 //   задаёт отсюда переменная CSS, чтобы расчёт и вёрстка не разошлись.
 // - Ряд ещё не размечен (ширина 0) — чипами столько, сколько позволяет MAX_CHIPS.
 // - Список «▾» закрывается выбором, щелчком вне и Escape, как остальные списки экрана
-//   (тикет crm-tasks/15); фокус возвращается на «▾».
+//   (тикет crm-tasks/15); фокус возвращается на «▾». Escape отменяется: в окне (форма задачи)
+//   он закрывает только список, а не окно (ui/dialog.tsx пропускает отменённый Escape).
+// - Один тип (`single`, форма задачи, тикет crm-pipedrive-look/58; Pipedrive §5.3): без «Усі»,
+//   щелчок выбирает тип, а не переключает; выбранный тип из «▾» встаёт последним чипом ряда,
+//   чтобы выбор было видно. Подпись ряда — `legend`, с `legendClassName` она видна.
 
 /** Тип задачи для чипа: что нужно ряду из справочника типов. */
 export interface ChipType {
@@ -31,6 +35,12 @@ export interface TaskTypeChipsProps {
   /** Выбранные типы; пусто — «Усі». */
   value: readonly string[]
   onChange: (value: string[]) => void
+  /** Один тип: без «Усі», щелчок выбирает тип (`value` — [id]). */
+  single?: boolean
+  /** Подпись ряда вместо «Типи задач». */
+  legend?: string
+  /** Класс видимой подписи; без него подпись только для читалки. */
+  legendClassName?: string
 }
 
 /** Сторона чипа и кнопки «▾», px: 30, как остальные чипы панели задач (тикет crm-pipedrive-look/52). */
@@ -45,14 +55,22 @@ export const MAX_CHIPS = 14
 export function visibleChipCount(count: number, width: number, allWidth: number): number {
   const limit = Math.min(count, MAX_CHIPS)
   if (width <= 0) return limit
-  const room = width - allWidth - GAP_PX
+  // Без «Усі» (ряд одного типа) зазора перед первым чипом нет.
+  const room = width - (allWidth > 0 ? allWidth + GAP_PX : 0)
   const step = CHIP_PX + GAP_PX
   if (count <= MAX_CHIPS && count * step - GAP_PX <= room) return count
   // Не влезают все или их больше MAX_CHIPS — справа ещё «▾».
   return Math.max(0, Math.min(limit, Math.floor((room - CHIP_PX) / step)))
 }
 
-export function TaskTypeChips({ types, value, onChange }: TaskTypeChipsProps) {
+export function TaskTypeChips({
+  types,
+  value,
+  onChange,
+  single = false,
+  legend,
+  legendClassName,
+}: TaskTypeChipsProps) {
   const { t } = useTranslation('tasks')
   const root = useRef<HTMLFieldSetElement>(null)
   const all = useRef<HTMLButtonElement>(null)
@@ -86,12 +104,18 @@ export function TaskTypeChips({ types, value, onChange }: TaskTypeChipsProps) {
   }, [open])
 
   const shown = visibleChipCount(types.length, size.width, size.all)
-  const visible = types.slice(0, shown)
-  const hidden = types.slice(shown)
+  let visible = types.slice(0, shown)
+  // Выбранный тип ряда одного типа не прячется в «▾»: он встаёт на место последнего чипа.
+  const chosenHidden =
+    single && shown > 0 ? types.slice(shown).find((type) => value.includes(type.id)) : undefined
+  if (chosenHidden) visible = [...visible.slice(0, -1), chosenHidden]
+  const hidden = types.filter((type) => !visible.includes(type))
   const hiddenSelected = hidden.filter((type) => value.includes(type.id)).length
 
-  const toggle = (id: string) =>
-    onChange(value.includes(id) ? value.filter((item) => item !== id) : [...value, id])
+  const toggle = (id: string) => {
+    if (single) onChange([id])
+    else onChange(value.includes(id) ? value.filter((item) => item !== id) : [...value, id])
+  }
 
   const close = () => {
     setOpen(false)
@@ -104,16 +128,20 @@ export function TaskTypeChips({ types, value, onChange }: TaskTypeChipsProps) {
       className="task-type-chips"
       style={{ '--chip': `${CHIP_PX}px`, '--chip-gap': `${GAP_PX}px` } as CSSProperties}
     >
-      <legend className="visually-hidden">{t('typeChips.label')}</legend>
-      <Button
-        ref={all}
-        size="sm"
-        variant={value.length === 0 ? 'primary' : 'secondary'}
-        aria-pressed={value.length === 0}
-        onClick={() => onChange([])}
-      >
-        {t('typeChips.all')}
-      </Button>
+      <legend className={legendClassName ?? 'visually-hidden'}>
+        {legend ?? t('typeChips.label')}
+      </legend>
+      {!single && (
+        <Button
+          ref={all}
+          size="sm"
+          variant={value.length === 0 ? 'primary' : 'secondary'}
+          aria-pressed={value.length === 0}
+          onClick={() => onChange([])}
+        >
+          {t('typeChips.all')}
+        </Button>
+      )}
       {visible.map((type) => {
         const selected = value.includes(type.id)
         return (
@@ -153,7 +181,9 @@ export function TaskTypeChips({ types, value, onChange }: TaskTypeChipsProps) {
               id={listId}
               className="task-type-chips__list"
               onKeyDown={(event) => {
-                if (event.key === 'Escape') close()
+                if (event.key !== 'Escape') return
+                event.preventDefault()
+                close()
               }}
             >
               <legend className="visually-hidden">{t('typeChips.more')}</legend>

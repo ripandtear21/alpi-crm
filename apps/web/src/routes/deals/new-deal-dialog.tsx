@@ -16,9 +16,8 @@ import {
   RequiredFieldInputs,
   useMissingFieldsText,
 } from '../../components/custom-fields/required-fields-form.tsx'
-import '../../components/contact-form/record-card.css'
 import { dealLabelsQueryKey, useDealLabels } from '../../components/deal-labels/deal-labels-api.tsx'
-import { LabelPicker } from '../../components/deal-labels/label-picker.tsx'
+import { LabelSelect } from '../../components/deal-labels/label-picker.tsx'
 import { labelsOf } from '../../components/deal-labels/label-stripe.tsx'
 import {
   projectHref,
@@ -39,6 +38,7 @@ import {
   type NewDealInput,
   type OrganizationOption,
 } from './deals-api.ts'
+import './new-deal-dialog.css'
 
 // Форма «+ Угода» (тикет crm-deals/11): контакт — найти существующий или ввести нового, воронка
 // и этап, название (предзаполнено «Ім'я Прізвище — »), сумма и валюта, ответственный (по
@@ -54,6 +54,9 @@ import {
 // сам её не выбрал или не убрал; новая — из поиска, с правом «організації: створювати». Метки —
 // LabelPicker в режиме «до создания сделки». Пустые поля не отправляются; отказ API по этим
 // полям показывается у поля.
+// Сетка полей (тикет crm-pipedrive-look/58): подпись над полем, все поля обычной высоты, шаг
+// один; «Новий контакт» — справа в строке подписи «Контакт» (и «назад к поиску» — в строке
+// «Ім'я»), метки — закрытым выбором с чипами (LabelSelect), список открывается под ним.
 
 const AMOUNT = /^\d{1,12}([.,]\d{1,2})?$/
 
@@ -62,6 +65,16 @@ function contactName(contact: { firstName: string; lastName: string | null }): s
 }
 
 const NEW_ORGANIZATION = 'new-organization'
+
+/** Строка подписи поля с действием справа; `label` — сама подпись (label или span). */
+function LabelRow({ label, action }: { label: ReactNode; action: ReactNode }) {
+  return (
+    <div className="new-deal__label-row">
+      {label}
+      {action}
+    </div>
+  )
+}
 
 /** Поля окна, у которых показывается отказ API; без поля — общим сообщением внизу формы. */
 type ErrorField = 'organization' | 'labels' | 'expectedCloseDate'
@@ -110,6 +123,9 @@ export function NewDealDialog({
   const code = useProjectCode()
   const queryClient = useQueryClient()
   const formId = useId()
+  const firstNameId = useId()
+  const labelsLabelId = useId()
+  const labelsErrorId = useId()
   const [search, setSearch] = useState(contact ? contactName(contact) : '')
   const [chosen, setChosen] = useState<ContactOption | null>(contact ?? null)
   const [isNewContact, setIsNewContact] = useState(false)
@@ -372,9 +388,26 @@ export function NewDealDialog({
   if (isNewContact) {
     contactBlock = (
       <>
-        <Field label={t('newDeal.firstName')}>
-          <Input value={firstName} onChange={(e) => setFirstName(e.target.value)} maxLength={100} />
-        </Field>
+        <div className="ui-field">
+          <LabelRow
+            label={
+              <label htmlFor={firstNameId} className="ui-field__label">
+                {t('newDeal.firstName')}
+              </label>
+            }
+            action={
+              <Button variant="quiet" size="sm" onClick={() => setIsNewContact(false)}>
+                {t('newDeal.existingContact')}
+              </Button>
+            }
+          />
+          <Input
+            id={firstNameId}
+            value={firstName}
+            onChange={(e) => setFirstName(e.target.value)}
+            maxLength={100}
+          />
+        </div>
         <Field label={t('newDeal.lastName')}>
           <Input value={lastName} onChange={(e) => setLastName(e.target.value)} maxLength={100} />
         </Field>
@@ -396,16 +429,28 @@ export function NewDealDialog({
             />
           </fieldset>
         )}
-        <Button variant="quiet" size="sm" onClick={() => setIsNewContact(false)}>
-          {t('newDeal.existingContact')}
-        </Button>
       </>
     )
   } else {
+    // Видимая подпись — в строке с «Новий контакт»; доступное имя поля — подпись самого поиска
+    // (скрытая), поэтому видимая скрыта от читалки и не звучит дважды.
     contactBlock = (
-      <>
+      <div className="ui-field">
+        <LabelRow
+          label={
+            <span className="ui-field__label" aria-hidden="true">
+              {t('newDeal.contactSearch')}
+            </span>
+          }
+          action={
+            <Button variant="quiet" size="sm" onClick={() => setIsNewContact(true)}>
+              {t('newDeal.newContact')}
+            </Button>
+          }
+        />
         <Combobox
           label={t('newDeal.contactSearch')}
+          hideLabel
           value={search}
           onValueChange={(value) => {
             setSearch(value)
@@ -424,10 +469,7 @@ export function NewDealDialog({
           placeholder={t('newDeal.contactPlaceholder')}
           emptyText={t('newDeal.noContacts')}
         />
-        <Button variant="quiet" size="sm" onClick={() => setIsNewContact(true)}>
-          {t('newDeal.newContact')}
-        </Button>
-      </>
+      </div>
     )
   }
 
@@ -449,15 +491,17 @@ export function NewDealDialog({
     >
       <form
         id={formId}
-        className="kanban-form"
+        className="kanban-form new-deal"
         aria-label={t('newDeal.title')}
         onSubmit={(e) => void submit(e)}
       >
         {contactBlock}
-        <fieldset className="kanban-form__required">
+        {/* Группа с подписью и ошибкой; legend — без своих отступов (new-deal-dialog.css), иначе
+            подпись сдвинута на 2 px от подписей остальных полей. */}
+        <fieldset className="ui-field new-deal__group">
           <legend className="ui-field__label">{t('newDeal.organization')}</legend>
           {organization ? (
-            <div className="record-form__organization">
+            <div className="new-deal__chosen">
               <span>{organization.name}</span>
               <Button
                 variant="quiet"
@@ -545,23 +589,23 @@ export function NewDealDialog({
             />
           </fieldset>
         )}
-        {/* Доступное имя «Мітки» у списка флажков — его legend внутри LabelPicker; видимая
-            подпись здесь скрыта от чтения с экрана, чтобы имя не звучало дважды. */}
+        {/* Подпись «Мітки» начинает доступное имя закрытого выбора (дальше — выбранные метки). */}
         <div className="ui-field">
-          <span className="ui-field__label" aria-hidden="true">
+          <span id={labelsLabelId} className="ui-field__label">
             {t('newDeal.labels')}
           </span>
           {permissions && (
-            <LabelPicker
+            <LabelSelect
               projectId={projectId}
               permissions={permissions}
-              dealId={null}
+              labelledBy={labelsLabelId}
+              {...(fieldError('labels') ? { describedBy: labelsErrorId, invalid: true } : {})}
               value={labelIds}
               onChange={setLabelIds}
             />
           )}
           {fieldError('labels') && (
-            <span className="ui-field__error" role="alert">
+            <span id={labelsErrorId} className="ui-field__error" role="alert">
               {fieldError('labels')}
             </span>
           )}

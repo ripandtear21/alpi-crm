@@ -9,7 +9,7 @@ import { createI18n } from '../../i18n/index.ts'
 import { axeViolations } from '../filter-menu/axe.ts'
 import { DealLabelsApiError, DealLabelsApiProvider, useDealLabels } from './deal-labels-api.tsx'
 import { dealLabel, type FakeDealLabelsApi, fakeDealLabelsApi } from './fake-deal-labels-api.ts'
-import { LabelPicker } from './label-picker.tsx'
+import { LabelPicker, LabelSelect } from './label-picker.tsx'
 
 // Выбор меток (тикет crm-pipedrive-look/01): поставить и снять — по одному запросу PUT / DELETE,
 // отказ возвращает флажок и показывает сообщение, поиск по части названия, без права — только
@@ -302,5 +302,118 @@ describe('справочник меток', () => {
     )
     expect(await screen.findAllByText('3/3')).toHaveLength(2)
     expect(api.calls).toEqual([{ method: 'list' }])
+  })
+})
+
+/** Поле «Мітки» окна «Нова угода»: видимая подпись и закрытый выбор под ней. */
+function SelectField({
+  initial,
+  permissions,
+  changes,
+}: {
+  initial: string[]
+  permissions: RolePermissions
+  changes: string[][]
+}) {
+  const [value, setValue] = useState(initial)
+  return (
+    <div>
+      <span id="labels-label">Мітки</span>
+      <LabelSelect
+        projectId={PROJECT_ID}
+        permissions={permissions}
+        labelledBy="labels-label"
+        value={value}
+        onChange={(next) => {
+          changes.push(next)
+          setValue(next)
+        }}
+      />
+      <button type="button">Поза вибором</button>
+    </div>
+  )
+}
+
+function setupSelect({
+  initial = [],
+  permissions = fullPermissions(),
+}: {
+  initial?: string[]
+  permissions?: RolePermissions
+} = {}) {
+  const api = fakeDealLabelsApi({ labels: LABELS })
+  const changes: string[][] = []
+  const view = render(
+    <QueryClientProvider client={new QueryClient()}>
+      <I18nextProvider i18n={createI18n('uk')}>
+        <DealLabelsApiProvider api={api}>
+          <SelectField initial={initial} permissions={permissions} changes={changes} />
+        </DealLabelsApiProvider>
+      </I18nextProvider>
+    </QueryClientProvider>,
+  )
+  return { api, changes, user: userEvent.setup(), container: view.container }
+}
+
+// Тикет crm-pipedrive-look/58: метки окна «Нова угода» — закрытый выбор с чипами выбранных, список
+// с поиском и флажками (LabelPicker в режиме «до создания сделки») открывается под ним.
+describe('закрытый выбор меток (LabelSelect)', () => {
+  const control = () => screen.getByRole('button', { name: /^Мітки/ })
+
+  it('закрыт: чипы выбранных в порядке справочника; открыт — флажки, выбор уходит наружу без запросов', async () => {
+    const { api, changes, user } = setupSelect({ initial: [VIP.id, HOT.id] })
+    // Имя кнопки — подпись поля и видимый текст чипов (подпись в имени, WCAG 2.5.3).
+    await screen.findByRole('button', { name: 'Мітки Гарячий клієнт VIP' })
+    expect(control().getAttribute('aria-expanded')).toBe('false')
+    expect(screen.queryByRole('checkbox')).toBeNull()
+
+    await user.click(control())
+    expect(control().getAttribute('aria-expanded')).toBe('true')
+    // Фокус — в поиске списка: можно сразу набирать.
+    expect(document.activeElement).toBe(screen.getByRole('searchbox', { name: 'Пошук мітки' }))
+    await user.click(box('Після зустрічі'))
+    expect(changes.at(-1)).toEqual([HOT.id, AFTER.id, VIP.id])
+    const chips = () =>
+      Array.from(control().querySelectorAll('.deal-label-chip'), (chip) => chip.textContent)
+    expect(chips()).toEqual(['Гарячий клієнт', 'Після зустрічі', 'VIP'])
+    await user.click(box('Гарячий клієнт'))
+    expect(changes.at(-1)).toEqual([AFTER.id, VIP.id])
+    expect(writes(api)).toEqual([])
+  })
+
+  it('без выбранных — «Без міток»; Escape закрывает список, не окно вокруг, и возвращает фокус', async () => {
+    const { user } = setupSelect()
+    expect((await screen.findByRole('button', { name: 'Мітки Без міток' })).tagName).toBe('BUTTON')
+    const outer: KeyboardEvent[] = []
+    const listen = (event: KeyboardEvent) => outer.push(event)
+    document.addEventListener('keydown', listen)
+    await user.click(control())
+    await user.keyboard('{Escape}')
+    document.removeEventListener('keydown', listen)
+    expect(screen.queryByRole('checkbox')).toBeNull()
+    expect(outer.at(-1)?.defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(control())
+  })
+
+  it('щелчок вне выбора закрывает список', async () => {
+    const { user } = setupSelect()
+    await user.click(await screen.findByRole('button', { name: /^Мітки/ }))
+    expect(screen.getAllByRole('checkbox')).toHaveLength(3)
+    await user.click(screen.getByRole('button', { name: 'Поза вибором' }))
+    expect(screen.queryByRole('checkbox')).toBeNull()
+  })
+
+  it('без права «угоди: створювати» — чипы только для чтения, без кнопки', async () => {
+    setupSelect({ initial: [HOT.id], permissions: viewOnly() })
+    expect(await screen.findByRole('list', { name: 'Мітки' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /^Мітки/ })).toBeNull()
+  })
+
+  it('axe без нарушений: закрытый и открытый', async () => {
+    const { user, container } = setupSelect({ initial: [HOT.id] })
+    await screen.findByRole('button', { name: 'Мітки Гарячий клієнт' })
+    expect(await axeViolations(container)).toEqual([])
+    await user.click(control())
+    expect(await axeViolations(container)).toEqual([])
   })
 })

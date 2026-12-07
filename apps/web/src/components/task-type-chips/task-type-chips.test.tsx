@@ -5,7 +5,7 @@ import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createI18n } from '../../i18n/index.ts'
 import { axeViolations } from '../filter-menu/axe.ts'
-import { type ChipType, MAX_CHIPS, TaskTypeChips } from './task-type-chips.tsx'
+import { type ChipType, MAX_CHIPS, TaskTypeChips, visibleChipCount } from './task-type-chips.tsx'
 
 // Чипы типов задач (тикет crm-pipedrive-look/35): «Усі», чипы-значки с мультивыбором, лишние
 // типы — в «▾» со списком и флажками, клавиатура и axe. Ширину в happy-dom не посчитать:
@@ -220,6 +220,111 @@ describe('чипы типов задач', () => {
     const { user, container } = setup(['meeting'])
     await user.click(chip('Інші типи'))
     expect(screen.getByRole('group', { name: 'Інші типи' })).toBeTruthy()
+    expect(await axeViolations(container)).toEqual([])
+  })
+})
+
+/** Ряд формы задачи: один тип, видимая подпись «Тип», без «Усі». */
+function Single({
+  initial,
+  changes,
+  types,
+}: {
+  initial: string
+  changes: string[][]
+  types: ChipType[]
+}) {
+  const [value, setValue] = useState([initial])
+  return (
+    <TaskTypeChips
+      single
+      legend="Тип"
+      legendClassName="task-form__label"
+      types={types}
+      value={value}
+      onChange={(next) => {
+        changes.push(next)
+        setValue(next)
+      }}
+    />
+  )
+}
+
+function setupSingle(initial: string, types: ChipType[] = TYPES) {
+  const changes: string[][] = []
+  const view = render(
+    <I18nextProvider i18n={createI18n('uk')}>
+      <Single initial={initial} changes={changes} types={types} />
+    </I18nextProvider>,
+  )
+  return { changes, user: userEvent.setup(), container: view.container }
+}
+
+// Тикет crm-pipedrive-look/58: тип в форме задачи — тот же ряд чипов (Pipedrive §5.3: около 14
+// значков и «▾»), но выбор одного типа.
+describe('чипы типов задач: один тип (форма задачи)', () => {
+  const single = () => screen.getByRole('group', { name: 'Тип' })
+  const singleChip = (name: string) => within(single()).getByRole('button', { name })
+
+  it('без «Усі» нет и зазора перед первым чипом: 98 px — два чипа и «▾», с «Усі» — один', () => {
+    // 2 × 30 + 2 × 4 + «▾» 30 = 98.
+    expect(visibleChipCount(4, 98, 0)).toBe(2)
+    // «Усі» шириной 1 px + зазор 4 px — места уже на один чип.
+    expect(visibleChipCount(4, 98, 1)).toBe(1)
+  })
+
+  it('видимая подпись, без «Усі»; щелчок выбирает один тип, повторный не снимает', async () => {
+    const { changes, user } = setupSingle('call')
+    const legend = single().querySelector('legend')
+    expect(legend?.className).toBe('task-form__label')
+    expect(within(single()).queryByRole('button', { name: 'Усі' })).toBeNull()
+    expect(pressed(singleChip('Дзвінок'))).toBe('true')
+
+    await user.click(singleChip('Зустріч'))
+    expect(changes.at(-1)).toEqual(['meeting'])
+    expect(pressed(singleChip('Дзвінок'))).toBe('false')
+    expect(pressed(singleChip('Зустріч'))).toBe('true')
+
+    await user.click(singleChip('Зустріч'))
+    expect(changes.at(-1)).toEqual(['meeting'])
+  })
+
+  it('выбранный тип из «▾» встаёт последним чипом ряда; выбор в списке — один тип', async () => {
+    // Два чипа и «▾»: «Усі» в ряду формы нет.
+    rowWidth(110)
+    const { changes, user } = setupSingle('lunch')
+    const labels = () =>
+      within(single())
+        .getAllByRole('button')
+        .map((button) => button.getAttribute('aria-label'))
+    expect(labels()).toEqual(['Дзвінок', 'Обід', 'Інші типи'])
+    expect(pressed(singleChip('Обід'))).toBe('true')
+
+    await user.click(singleChip('Інші типи'))
+    const list = screen.getByRole('group', { name: 'Інші типи' })
+    await user.click(within(list).getByRole('checkbox', { name: 'Лист' }))
+    expect(changes.at(-1)).toEqual(['email'])
+    expect(labels()).toEqual(['Дзвінок', 'Лист', 'Інші типи'])
+  })
+
+  it('Escape в списке «▾» не закрывает окно вокруг: событие отменено', async () => {
+    rowWidth(110)
+    const { user } = setupSingle('call')
+    const outer: KeyboardEvent[] = []
+    const listen = (event: KeyboardEvent) => outer.push(event)
+    document.addEventListener('keydown', listen)
+    await user.click(singleChip('Інші типи'))
+    await user.tab()
+    await user.keyboard('{Escape}')
+    document.removeEventListener('keydown', listen)
+    expect(screen.queryByRole('group', { name: 'Інші типи' })).toBeNull()
+    expect(outer.at(-1)?.defaultPrevented).toBe(true)
+  })
+
+  it('axe: ряд формы с открытым «▾» — без нарушений', async () => {
+    rowWidth(110)
+    const { user, container } = setupSingle('call')
+    await user.click(singleChip('Інші типи'))
     expect(await axeViolations(container)).toEqual([])
   })
 })

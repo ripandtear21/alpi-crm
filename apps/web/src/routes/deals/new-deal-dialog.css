@@ -1,0 +1,54 @@
+/*
+ * Окно «Нова угода» (тикет crm-pipedrive-look/58): все поля на одной сетке — подпись над полем,
+ * поле высотой --control-h, шаг между полями один (gap формы .kanban-form).
+ * Строка подписи с действием справа («Новий контакт» у «Контакт», «Вибрати наявний контакт» у
+ * «Ім'я»): ссылка-кнопка без вертикальных отступов, чтобы строка была высотой с обычную подпись
+ * и шаг полей не менялся. На сенсорном экране кнопка остаётся высотой с палец (ui.css).
+ */
+.new-deal__label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-3);
+  min-width: 0;
+}
+
+.new-deal__label-row .ui-button {
+  flex: none;
+  padding-block: 0;
+}
+
+/* Сенсорный экран: кнопка высотой с палец (--touch-min, ui.css), но строку подписи не
+   раздвигает — лишняя высота уходит в отрицательные поля сверху и снизу. */
+@media (pointer: coarse) {
+  .new-deal__label-row .ui-button {
+    margin-block: calc((20px - var(--touch-min)) / 2);
+  }
+}
+
+/* Группа «Організація»: рамки и отступов fieldset нет; legend — без своих отступов по краям и
+   с тем же зазором до поля, что у подписи .ui-field (legend не участвует в сетке и gap). */
+.new-deal__group {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.new-deal__group > legend {
+  padding: 0;
+  margin-bottom: 6px;
+}
+
+/* Поле даты в Chrome на 2 px выше остальных (своя высота строки и кнопка календаря): высота —
+   как у остальных полей; на сенсорном экране min-height из ui.css всё равно больше. */
+.new-deal input[type="date"] {
+  height: var(--control-h);
+}
+
+/* Выбранная организация — строкой высотой с поле: шаг до следующего поля тот же. */
+.new-deal__chosen {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  min-height: var(--control-h);
+}
