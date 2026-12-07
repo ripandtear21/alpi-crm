@@ -2,7 +2,7 @@
 
 Type: task
 Status: open
-Blocked by: 21, 48, 50, 51, 52, 53, 57, 59, 60, 61, 62
+Blocked by: 21, 48, 50, 51, 52, 53, 57, 59, 60, 61, 62, 65
 Source: отчёт о проверке вёрстки `/Users/Bogdan/projects/alpi-crm-screens/layout-fixes-2026-12-06.md` (п. 18, 21; скриншоты всех экранов, для фона — `06-deal-card-full`, `10-contact-page-full`, `12-organization-page-full` в `/Users/Bogdan/projects/alpi-crm-screens/all/`); экран Pipedrive — `docs/research/pipedrive-screens.md` §1.2; spec «Каркас» (`.scratch/crm-pipedrive-look/spec.md:131`). Блокирован: 21 правит `app-header.tsx` (быстрое добавление «+»); 48 правит `app-layout.css` (п. 2); 57 правит `search-bar.css`; 53 и 61 правят `deal-header.tsx` и `deal-card.tsx`, где заменяется `initials`; 50, 51, 52, 59, 60, 62 правят страницы разделов, где скрывается `<h1>`.
 
 ## Что сделать
