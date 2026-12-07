@@ -1,7 +1,8 @@
 # Панель «Налаштування стовпців»: поиск, порядок перетаскиванием, вкладки «Угода / Контакт / Організація»
 
 Type: task
-Status: claimed 2026-12-07T02:11Z
+Status: done 2026-12-07T03:44Z
+PR: #277
 Branch: crm-pipedrive-look/15
 Blocked by: 14
 Source: решение владельца 2026-12-04 (пункт 2 — «колонки списков»); .scratch/crm-pipedrive-look/spec.md («Списки»); docs/research/pipedrive-parity.md (строка 5.7); экран Pipedrive — docs/research/pipedrive-screens.md (§2.4 «Настройка столбцов»); после `crm-filters/23`
@@ -30,15 +31,21 @@ Source: решение владельца 2026-12-04 (пункт 2 — «кол�
 
 - [ ] Тест панели: поиск находит колонку по части названия; флажок переносит колонку между «Видимі» и «Невидимі»; перетаскивание и клавиатура меняют порядок; «Скасувати» не меняет таблицу; «Стовпці за замовчуванням» возвращает набор по умолчанию.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/column-panel` exit 0 · mac - · bbc3ef78153befe9bad2244345dc5e60eed9ada7
+  - evidence: review pass · PR #277 · - - · c0565c867365e6bcdd068e51f945cc49ee307a23
 - [ ] Тест списка сделок и экрана задач: порядок колонок таблицы равен порядку в панели после «Зберегти».
   - evidence: test-run pass · `pnpm vitest run --maxWorkers=2 apps/web/src/routes/deals/list apps/web/src/routes/tasks` exit 0 · mac - · bbc3ef78153befe9bad2244345dc5e60eed9ada7
+  - evidence: review pass · PR #277 · - - · c0565c867365e6bcdd068e51f945cc49ee307a23
 - [ ] Проверка axe без нарушений (как в существующих тестах экранов).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/column-panel apps/web/src/routes/deals/list/lists.test.tsx apps/web/src/routes/tasks/tasks-page.test.tsx` exit 0 · mac - · bbc3ef78153befe9bad2244345dc5e60eed9ada7
+  - evidence: review pass · PR #277 · - - · c0565c867365e6bcdd068e51f945cc49ee307a23
 - [ ] Скриншоты светлой и тёмной темы приложены к отчёту (1440 px).
   - evidence: screenshot pass · Playwright 1440 px, light и dark: 15-deals-list-gear, 15-deals-column-panel, 15-deals-column-panel-search, 15-tasks-column-panel (в отчёте исполнителя) · mac dev · bbc3ef78153befe9bad2244345dc5e60eed9ada7
+  - evidence: review pass · PR #277 · - - · c0565c867365e6bcdd068e51f945cc49ee307a23
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · bbc3ef78153befe9bad2244345dc5e60eed9ada7
+  - evidence: review pass · PR #277 · - - · c0565c867365e6bcdd068e51f945cc49ee307a23
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47738747830 · ci - · c0565c867365e6bcdd068e51f945cc49ee307a23
 
 ## Результат
 

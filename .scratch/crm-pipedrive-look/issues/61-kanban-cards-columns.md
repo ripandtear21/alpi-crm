@@ -1,7 +1,8 @@
 # Канбан: карточки без владельца той же высоты, колонки до низа доски, шаг иконок боковой панели
 
 Type: task
-Status: claimed 2026-12-07T02:11Z
+Status: done 2026-12-07T03:44Z
+PR: #275
 Branch: crm-pipedrive-look/61
 Blocked by: 50
 Source: отчёт о проверке вёрстки `/Users/Bogdan/projects/alpi-crm-screens/layout-fixes-2026-12-06.md` (п. 4, 5 и часть п. 6 про иконки навигации боковой панели; скриншоты `01-deals-kanban`, `22-manager-kanban`, `02-kanban-deal-panel` в `/Users/Bogdan/projects/alpi-crm-screens/all/`); экран Pipedrive — `docs/research/pipedrive-screens.md` §2.2, §2.3, §3.1. Блокирован тикетом 50: оба правят `kanban-page.tsx` и `kanban.css` (а через него — после 12 и 48).
@@ -41,14 +42,20 @@ Source: отчёт о проверке вёрстки `/Users/Bogdan/projects/al
 
 - [ ] Тест карточки: без владельца «Взяти в роботу» в нижней строке; высота разметки карточки не растёт на строку.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/deal-card/deal-card.test.tsx apps/web/src/components/deal-card/deal-card-css.test.ts` exit 0 · mac - · 4a9ec94373d25a27929f52050baf27d1cabc8443
+  - evidence: review pass · PR #275 · - - · 349ac7a1a79396e9be2e09fd45ad82286ca2ddcc
 - [ ] Тест колонки: у пустого этапа итог «≈ 0 ₴ · 0 угод» в том же формате, что у непустого.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/kanban-page.test.tsx apps/web/src/routes/deals/kanban-css.test.ts` exit 0 · mac - · 4a9ec94373d25a27929f52050baf27d1cabc8443
+  - evidence: review pass · PR #275 · - - · 349ac7a1a79396e9be2e09fd45ad82286ca2ddcc
 - [ ] Скриншоты светлой и тёмной темы 1440 px и 390 px канбана менеджера: колонки до низа доски, пустая колонка без блока с рамкой, карточки без владельца той же высоты; боковая панель — иконки с шагом 32 px.
+  - evidence: review pass · PR #275 · - - · 349ac7a1a79396e9be2e09fd45ad82286ca2ddcc
 - [ ] Проверка axe без нарушений.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/deal-card/deal-card.test.tsx apps/web/src/routes/deals/kanban-page.test.tsx apps/web/src/routes/deals/deal-panel.test.tsx` exit 0 · mac - · 4a9ec94373d25a27929f52050baf27d1cabc8443
+  - evidence: review pass · PR #275 · - - · 349ac7a1a79396e9be2e09fd45ad82286ca2ddcc
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · 4a9ec94373d25a27929f52050baf27d1cabc8443
+  - evidence: review pass · PR #275 · - - · 349ac7a1a79396e9be2e09fd45ad82286ca2ddcc
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47736582281 · ci - · 349ac7a1a79396e9be2e09fd45ad82286ca2ddcc
 
 ## Результат
 

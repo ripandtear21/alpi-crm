@@ -182,3 +182,18 @@ Code: `apps/web/src/routes/deals/kanban.css:379-394` · key lines: 383, 390, 391
 3. Почему низ колонок задан через `min-height: calc(100vh - 290px)`, а не `min-height: 100%`?
    - Ответ: у доски нет заданной высоты, проценты считать не от чего. Нижняя граница высоты, равная пределу прокрутки, ставит низ всех колонок на одну линию.
    - Строки: `apps/web/src/routes/deals/kanban.css:100-109`
+
+## 9. Что нашёл review и что осталось
+
+> VERIFIED
+> Consider: [low] `apps/web/src/routes/deals/kanban.css:108` — на телефоне `min-height: calc(100vh - 290px)` уводит пустой низ колонки на 167 px ниже экрана; сбросить в `@media (max-width: 768px)` (`kanban.css:216`).
+> Noted: плашка «без відповідального» стоит в строке суммы, а не в нижней строке с «Взяти в роботу» (в 152 px не помещаются); решение владельца «плашку оставить» соблюдено — отступление от п. 3 ждёт подтверждения владельца.
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 76836
+> Could not verify: axe отдельно не запускался (есть в трёх зелёных тестовых файлах); закрытая сделка без владельца на стенде не видна — покрыта только тестом; проверки глазами в браузере нет; CI на head проверен оркестратором (ci-ok зелёный, run 47736582281).
+
+Code: `apps/web/src/routes/deals/kanban.css:108-108` · key lines: 108
+
+```css
+  min-height: calc(100vh - 290px);
+```
