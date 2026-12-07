@@ -1364,6 +1364,12 @@ export interface ViewSettingTable {
     string | null | undefined,
     string | null
   >
+  /**
+   * Колонки списков (migrations/0058_view_setting_list_columns.ts): `{ deals?, contacts?,
+   * organizations?, tasks? }` — упорядоченные ключи колонок; ключа нет — по умолчанию. Запись —
+   * JSON-строкой.
+   */
+  list_columns: ColumnType<Partial<Record<string, string[]>>, string | undefined, string>
   updated_at: Timestamp
 }
 

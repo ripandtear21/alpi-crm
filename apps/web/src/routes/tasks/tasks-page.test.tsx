@@ -1,6 +1,6 @@
 import { parseFilter } from '@alpi/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { I18nextProvider } from 'react-i18next'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -24,7 +24,7 @@ import type { PreferencesApi } from '../../format/preferences-api.ts'
 import { createI18n } from '../../i18n/index.ts'
 import { type FakeTasksScreenApi, fakeTasksScreenApi } from './fake-tasks-screen-api.ts'
 import { TasksPage } from './tasks-page.tsx'
-import { screenQueryParams, type TasksScreenQuery } from './tasks-screen-api.ts'
+import { BulkTasksError, screenQueryParams, type TasksScreenQuery } from './tasks-screen-api.ts'
 import type { TasksSearch } from './tasks-selection.ts'
 
 // Экран «Задачі» (тикет crm-tasks/09): быстрые фильтры, фильтр по типу, меню «Фільтр» в режиме
@@ -395,15 +395,90 @@ describe('экран «Задачі»: колонки и сортировка', 
     )
     expect(within(table).getByRole('columnheader', { name: 'Важливість' })).toBeTruthy()
 
-    // «Перезагрузка»: экран заново, хранилище браузера — то же.
+    // Выбор — на сервере (тикет crm-pipedrive-look/14), браузер его не хранит.
+    await waitFor(() => expect(screenApi.savedColumns).toContain('priority'))
+    expect(screenApi.savedColumns).not.toContain('type')
+    expect(window.localStorage.getItem(`alpi.tasks.columns.${ids.me}`)).toBeNull()
+
+    // «Перезагрузка» в новом браузерном контексте: экран заново, хранилище браузера пусто,
+    // сервер — тот же.
     first.unmount()
+    window.localStorage.clear()
     renderPage()
     const again = await screen.findByRole('table', { name: 'Задачі' })
+    await waitFor(() =>
+      expect(within(again).getByRole('columnheader', { name: 'Важливість' })).toBeTruthy(),
+    )
     expect(within(again).queryByRole('columnheader', { name: 'Тип' })).toBeNull()
-    expect(within(again).getByRole('columnheader', { name: 'Важливість' })).toBeTruthy()
     expect(within(again).getByRole('columnheader', { name: /Тема/ })).toBeTruthy()
     // 13 колонок по умолчанию (тикет crm-pipedrive-look/36): под нагрузкой — дольше 5 с.
   }, 15_000)
+
+  it('колонки с сервера — в сохранённом порядке, а не в порядке TASK_COLUMNS (тикет crm-pipedrive-look/14)', async () => {
+    screenApi.savedColumns = ['owner', 'subject', 'done']
+    renderPage()
+    const table = await screen.findByRole('table', { name: 'Задачі' })
+    await waitFor(() =>
+      expect(
+        within(table)
+          .getAllByRole('columnheader')
+          .filter((th) => !th.classList.contains('list-table__check'))
+          .map((th) => (th.textContent ?? '').replace(/[↑↓↕]/g, '').trim()),
+      ).toEqual(['Відповідальний', 'Тема', 'Виконано']),
+    )
+    expect(screenApi.calls.saveColumns).toEqual([])
+  })
+
+  it('старый выбор из браузера переносится на сервер один раз и удаляется из браузера (тикет crm-pipedrive-look/14)', async () => {
+    window.localStorage.setItem(`alpi.tasks.columns.${ids.me}`, JSON.stringify(['subject', 'done']))
+    const first = renderPage()
+    await waitFor(() => expect(screenApi.calls.saveColumns).toEqual([['subject', 'done']]))
+    expect(window.localStorage.getItem(`alpi.tasks.columns.${ids.me}`)).toBeNull()
+    const table = await screen.findByRole('table', { name: 'Задачі' })
+    expect(within(table).queryByRole('columnheader', { name: 'Тип' })).toBeNull()
+
+    first.unmount()
+    renderPage()
+    const again = await screen.findByRole('table', { name: 'Задачі' })
+    await waitFor(() =>
+      expect(within(again).getByRole('columnheader', { name: /Тема/ })).toBeTruthy(),
+    )
+    expect(within(again).queryByRole('columnheader', { name: 'Тип' })).toBeNull()
+    expect(screenApi.calls.saveColumns).toHaveLength(1)
+  })
+
+  it('старый выбор с повторами и незнакомыми колонками переносится без них: сервер такой набор отклонил бы', async () => {
+    const legacy = `alpi.tasks.columns.${ids.me}`
+    window.localStorage.setItem(legacy, JSON.stringify(['subject', 'gone', 'done', 'subject']))
+    renderPage()
+    await waitFor(() => expect(screenApi.savedColumns).toEqual(['subject', 'done']))
+    expect(screenApi.calls.saveColumns).toEqual([['subject', 'done']])
+    expect(window.localStorage.getItem(legacy)).toBeNull()
+  })
+
+  it('сервер отказал в переносе (400) — старый выбор удаляется; не ответил (5xx) — остаётся до следующего открытия', async () => {
+    const legacy = `alpi.tasks.columns.${ids.me}`
+    window.localStorage.setItem(legacy, JSON.stringify(['subject', 'done']))
+    screenApi.failColumnSaves = new BulkTasksError(503, 'UNAVAILABLE', null, [])
+    const first = renderPage()
+    await waitFor(() => expect(screenApi.calls.saveColumns).toHaveLength(1))
+    await act(async () => {})
+    expect(window.localStorage.getItem(legacy)).not.toBeNull()
+
+    first.unmount()
+    screenApi.failColumnSaves = new BulkTasksError(400, 'INVALID_VIEW_SETTING', 'columns.0', [])
+    const second = renderPage()
+    await waitFor(() => expect(screenApi.calls.saveColumns).toHaveLength(2))
+    await waitFor(() => expect(window.localStorage.getItem(legacy)).toBeNull())
+    expect(screenApi.savedColumns).toBeNull()
+
+    // Старого выбора больше нет — новое открытие ничего не пишет.
+    second.unmount()
+    renderPage()
+    await screen.findByRole('table', { name: 'Задачі' })
+    await act(async () => {})
+    expect(screenApi.calls.saveColumns).toHaveLength(2)
+  })
 
   it('сортировка по теме: по возрастанию, повторный клик — по убыванию', async () => {
     renderPage()
@@ -829,9 +904,9 @@ describe('экран «Задачі»: столбцы фильтра и «Поп
     await waitFor(async () =>
       expect(await headers()).toEqual(['Відповідальний', 'Тема', 'Важливість']),
     )
-    expect(
-      JSON.parse(window.localStorage.getItem(`alpi.tasks.columns.${ids.me}`) ?? 'null'),
-    ).toEqual(['owner', 'subject', 'priority'])
+    // Запоминаются на сервере (тикет crm-pipedrive-look/14), браузер их не хранит.
+    await waitFor(() => expect(screenApi.savedColumns).toEqual(['owner', 'subject', 'priority']))
+    expect(window.localStorage.getItem(`alpi.tasks.columns.${ids.me}`)).toBeNull()
 
     await userEvent.click(screen.getByRole('button', { name: 'Колонки' }))
     const dialog = await screen.findByRole('dialog', { name: 'Колонки' })

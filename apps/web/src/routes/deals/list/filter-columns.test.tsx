@@ -19,7 +19,8 @@ import {
 } from './fake-lists-api.ts'
 
 // Столбцы, сохранённые с фильтром, в списке сделок (тикет crm-filters/23) в настоящем дереве
-// маршрутов: выбор фильтра со столбцами ставит их вместо текущих и запоминает в браузере;
+// маршрутов: выбор фильтра со столбцами ставит их вместо текущих и запоминает на сервере (тикет
+// crm-pipedrive-look/14), колонки фильтра главнее сохранённых там;
 // фильтр без столбцов столбцы не меняет; столбец удалённого поля пропускается; «Зберегти» с
 // галочкой отправляет текущие столбцы; «Попередній перегляд» не меняет список. Имена
 // вымышленные.
@@ -115,7 +116,8 @@ afterEach(() => {
 
 describe('столбцы фильтра в списке сделок', () => {
   it('выбор фильтра со столбцами ставит их по порядку, столбец удалённого поля пропущен', async () => {
-    await renderAt('/deals/list', setup())
+    const api = setup()
+    await renderAt('/deals/list', api)
     await waitFor(async () =>
       expect(await headers()).toEqual([
         'Назва',
@@ -129,15 +131,25 @@ describe('столбцы фильтра в списке сделок', () => {
     )
     await choose('Зі стовпцями')
     await waitFor(async () => expect(await headers()).toEqual(['Сума', 'Назва', 'Бал']))
-    // Как ручной выбор — в памяти браузера пользователя.
-    const stored = JSON.parse(
-      window.localStorage.getItem(`alpi.list.columns.${LIST_ME.id}.deals`) ?? 'null',
-    ) as string[]
-    expect(stored.filter((key) => key !== `custom.${GONE}`)).toEqual([
-      'amount',
-      'title',
-      `custom.${SCORE}`,
-    ])
+    // Как ручной выбор — в настройке вида пользователя на сервере (тикет crm-pipedrive-look/14),
+    // без столбца удалённого поля: сервер такой ключ не примет.
+    await waitFor(() =>
+      expect(api.savedColumns.deals).toEqual(['amount', 'title', `custom.${SCORE}`]),
+    )
+    expect(window.localStorage.getItem(`alpi.list.columns.${LIST_ME.id}.deals`)).toBeNull()
+  })
+
+  it('колонки фильтра главнее настройки на сервере (тикет crm-pipedrive-look/14)', async () => {
+    const api = setup()
+    api.savedColumns = { deals: ['stage', 'title'] }
+    await renderAt('/deals/list', api)
+    await waitFor(async () => expect(await headers()).toEqual(['Етап', 'Назва']))
+    await choose('Зі стовпцями')
+    await waitFor(async () => expect(await headers()).toEqual(['Сума', 'Назва', 'Бал']))
+    // Фильтр без столбцов — столбцы остаются фильтра; на сервере — они же.
+    await choose('Без стовпців')
+    await waitFor(async () => expect(await headers()).toEqual(['Сума', 'Назва', 'Бал']))
+    expect(api.savedColumns.deals).toEqual(['amount', 'title', `custom.${SCORE}`])
   })
 
   it('сменить столбцы и выбрать фильтр без столбцов — столбцы не меняются; вернуться — столбцы фильтра', async () => {

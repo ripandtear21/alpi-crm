@@ -56,13 +56,7 @@ import {
 } from '../deals/list/filter-editor.tsx'
 import { taskFilterOptions, useConditionDirectories } from '../deals/list/filter-options.ts'
 import { type ListMenuState, listScope } from '../deals/list/list-selection.ts'
-import {
-  DEFAULT_TASK_COLUMNS,
-  readTaskColumns,
-  SORTABLE_TASK_COLUMNS,
-  storeTaskColumns,
-  type TaskSortColumn,
-} from './task-columns.ts'
+import { SORTABLE_TASK_COLUMNS, type TaskSortColumn, useTaskColumns } from './task-columns.ts'
 import { AssignDialog, ColumnsDialog } from './tasks-page-parts.tsx'
 import {
   type BulkTaskRequest,
@@ -250,9 +244,8 @@ export function TasksPage({
   const doneHintId = useId()
   // Префикс id описаний строк («Прострочено»): id задачи уникален только в пределах экрана.
   const rowIdPrefix = useId()
-  const [columns, setColumns] = useState<TaskColumn[]>(
-    () => readTaskColumns(userId) ?? [...DEFAULT_TASK_COLUMNS],
-  )
+  // Колонки — настройка вида пользователя на сервере (тикет crm-pipedrive-look/14).
+  const { columns, choose: setColumns } = useTaskColumns(api, projectId, userId)
   const [columnsOpen, setColumnsOpen] = useState(false)
   const [sort, setSort] = useState<Sort>({ column: 'start', direction: 'asc' })
   const [selected, setSelected] = useState<Set<string>>(new Set())
@@ -402,15 +395,12 @@ export function TasksPage({
         }),
       })
     }
-    // Столбцы фильтра (тикет crm-filters/23) — вместо текущих, по порядку фильтра, и в память
-    // браузера, как ручной выбор; незнакомые ключи пропускаются.
+    // Столбцы фильтра (тикет crm-filters/23) — вместо текущих, по порядку фильтра, и на сервер,
+    // как ручной выбор; незнакомые ключи пропускаются.
     const filterColumns = (filter?.columns ?? []).filter((key): key is TaskColumn =>
       (TASK_COLUMNS as readonly string[]).includes(key),
     )
-    if (filterColumns.length > 0) {
-      setColumns(filterColumns)
-      storeTaskColumns(userId, filterColumns)
-    }
+    if (filterColumns.length > 0) setColumns(filterColumns)
     changeMenu({ ...menu, selection, tree: EMPTY_FILTER })
   }
 
@@ -926,12 +916,10 @@ export function TasksPage({
           label={columnLabel}
           onApply={(next) => {
             setColumns(next)
-            storeTaskColumns(userId, next)
             setColumnsOpen(false)
           }}
           onReset={() => {
-            setColumns([...DEFAULT_TASK_COLUMNS])
-            storeTaskColumns(userId, null)
+            setColumns(null)
             setColumnsOpen(false)
           }}
           onClose={() => setColumnsOpen(false)}

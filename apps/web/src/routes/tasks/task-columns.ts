@@ -1,9 +1,12 @@
 // Колонки экрана «Задачі» (тикет crm-tasks/09): какие есть, какие видны по умолчанию и по каким
-// сортировать. Выбор хранится в браузере на пользователя — как колонки списков
-// (routes/deals/list/list-view.tsx, readColumns/storeColumns): не запомнили — выбор действует до
-// перезагрузки.
+// сортировать. Выбор хранится за пользователем на сервере — как колонки списков
+// (routes/deals/list/stored-columns.ts, тикет crm-pipedrive-look/14): не запомнили — выбор
+// действует до перезагрузки.
 
 import { TASK_COLUMNS, type TaskColumn } from '@alpi/shared'
+import { projectQueryKey } from '../../components/project-switcher/current-project.tsx'
+import { useStoredColumns } from '../deals/list/stored-columns.ts'
+import type { TasksScreenApi } from './tasks-screen-api.ts'
 
 // Сам список колонок — TASK_COLUMNS в packages/shared/src/saved-filters/columns.ts: по нему API
 // проверяет столбцы, сохранённые с фильтром задач (тикет crm-filters/23). Здесь он повторно
@@ -35,32 +38,38 @@ export const DEFAULT_TASK_COLUMNS: readonly TaskColumn[] = [
 export const SORTABLE_TASK_COLUMNS = ['start', 'subject', 'owner'] as const
 export type TaskSortColumn = (typeof SORTABLE_TASK_COLUMNS)[number]
 
+/** Ключ старого выбора колонок в браузере (до тикета crm-pipedrive-look/14): переносится на сервер. */
 const COLUMNS_KEY = 'alpi.tasks.columns'
 
-const isColumn = (value: unknown): value is TaskColumn =>
-  typeof value === 'string' && (TASK_COLUMNS as readonly string[]).includes(value)
+const isColumn = (value: string): value is TaskColumn =>
+  (TASK_COLUMNS as readonly string[]).includes(value)
 
-/** Сохранённые колонки пользователя `userId`; нет или испорчены — null (по умолчанию). */
-export function readTaskColumns(userId: string): TaskColumn[] | null {
-  try {
-    const raw = window.localStorage.getItem(`${COLUMNS_KEY}.${userId}`)
-    const parsed: unknown = raw ? JSON.parse(raw) : null
-    if (!Array.isArray(parsed)) return null
-    // Порядок — как в TASK_COLUMNS; неизвестные (колонку могли убрать) — пропускаются.
-    const columns = TASK_COLUMNS.filter((c) => parsed.filter(isColumn).includes(c))
-    return columns.length > 0 ? columns : null
-  } catch {
-    return null
-  }
+/** Колонки экрана и выбор новых (TaskColumn вместо строк StoredColumns). */
+export interface TaskColumns {
+  columns: TaskColumn[]
+  choose: (columns: readonly TaskColumn[] | null) => void
 }
 
-/** Запомнить колонки; null — сбросить к колонкам по умолчанию. */
-export function storeTaskColumns(userId: string, columns: readonly TaskColumn[] | null): void {
-  try {
-    const key = `${COLUMNS_KEY}.${userId}`
-    if (columns === null) window.localStorage.removeItem(key)
-    else window.localStorage.setItem(key, JSON.stringify(columns))
-  } catch {
-    // Не запомнили — выбор действует до перезагрузки.
-  }
+/**
+ * Колонки экрана пользователя: выбор на экране → настройка на сервере → по умолчанию, в
+ * сохранённом порядке; неизвестные ключи (колонку могли убрать) пропускаются.
+ */
+export function useTaskColumns(
+  api: TasksScreenApi,
+  projectId: string,
+  userId: string,
+): TaskColumns {
+  const stored = useStoredColumns(
+    {
+      queryKey: projectQueryKey(projectId, 'view-columns', 'tasks'),
+      read: () => api.columns(projectId),
+      save: (columns) => api.saveColumns(projectId, columns),
+      legacyKey: `${COLUMNS_KEY}.${userId}`,
+      // У задач своих полей нет: сервер принимает колонки TASK_COLUMNS.
+      writable: isColumn,
+    },
+    isColumn,
+    DEFAULT_TASK_COLUMNS,
+  )
+  return { columns: stored.columns.filter(isColumn), choose: stored.choose }
 }

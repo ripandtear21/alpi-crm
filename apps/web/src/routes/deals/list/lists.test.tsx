@@ -1,4 +1,4 @@
-import { fullPermissions, type RolePermissions } from '@alpi/shared'
+import { type FieldDefinitionSummary, fullPermissions, type RolePermissions } from '@alpi/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -20,6 +20,7 @@ import {
   fakeDealRow,
   fakeListsApi,
   fakeOrganizationRow,
+  LIST_ME,
   LIST_PIPELINE,
   LIST_STAGE_CALL,
 } from './fake-lists-api.ts'
@@ -764,18 +765,346 @@ describe('список сделок', () => {
     })
   })
 
-  it('выбор колонок запоминается для пользователя', async () => {
-    await renderAt('/deals/list', fakeListsApi({ deals: [fakeDealRow()] }))
-    fireEvent.click(await screen.findByRole('button', { name: 'Колонки' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Колонки списку' })
-    fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Воронка' }))
-    fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Контакт' }))
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Готово' }))
-    expect(await screen.findByRole('columnheader', { name: 'Воронка' })).toBeTruthy()
-    expect(screen.queryByRole('columnheader', { name: 'Контакт' })).toBeNull()
-    const stored = Object.keys(window.localStorage).find((k) => k.startsWith('alpi.list.columns.'))
-    expect(stored?.endsWith('.deals')).toBe(true)
-    expect(JSON.parse(window.localStorage.getItem(stored ?? '') ?? '[]')).toContain('pipeline')
+  describe('колонки — за пользователем на сервере (тикет crm-pipedrive-look/14)', () => {
+    /** Подписи колонок таблицы по порядку (без колонки выбора строк). */
+    async function headers(): Promise<string[]> {
+      return within(await table())
+        .getAllByRole('columnheader')
+        .filter((th) => !th.classList.contains('list-table__check'))
+        .map((th) => (th.textContent ?? '').replace(/[↑↓↕]/g, '').trim())
+    }
+
+    const legacyKey = (entity: string) => `alpi.list.columns.${LIST_ME.id}.${entity}`
+
+    it('выбор колонок переживает перезагрузку и новый браузерный контекст того же пользователя', async () => {
+      const api = fakeListsApi({ deals: [fakeDealRow()] })
+      await renderAt('/deals/list', api)
+      fireEvent.click(await screen.findByRole('button', { name: 'Колонки' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Колонки списку' })
+      fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Воронка' }))
+      fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Контакт' }))
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Готово' }))
+      expect(await screen.findByRole('columnheader', { name: 'Воронка' })).toBeTruthy()
+      expect(screen.queryByRole('columnheader', { name: 'Контакт' })).toBeNull()
+      // Выбор ушёл на сервер, браузер его не хранит.
+      await waitFor(() => expect(api.savedColumns.deals).toContain('pipeline'))
+      expect(api.savedColumns.deals).not.toContain('contact')
+      expect(Object.keys(window.localStorage).filter((k) => k.includes('.columns.'))).toEqual([])
+
+      // Новый браузерный контекст: экран заново, хранилище браузера пусто, сервер — тот же.
+      cleanup()
+      window.localStorage.clear()
+      await renderAt('/deals/list', api)
+      await waitFor(async () => expect(await headers()).toContain('Воронка'))
+      expect(await headers()).not.toContain('Контакт')
+    }, 15_000)
+
+    it('колонки с сервера — в сохранённом порядке, у каждого списка свои', async () => {
+      const api = fakeListsApi({
+        deals: [fakeDealRow()],
+        contacts: [fakeContactRow()],
+        organizations: [fakeOrganizationRow()],
+      })
+      api.savedColumns = {
+        deals: ['amount', 'title', 'stage'],
+        contacts: ['email', 'name'],
+        organizations: ['website', 'owner', 'name'],
+      }
+      await renderAt('/deals/list', api)
+      await waitFor(async () => expect(await headers()).toEqual(['Сума', 'Назва', 'Етап']))
+      cleanup()
+      await renderAt('/contacts', api)
+      await waitFor(async () => expect(await headers()).toEqual(['Email', "Ім'я"]))
+      cleanup()
+      await renderAt('/organizations', api)
+      await waitFor(async () => expect(await headers()).toEqual(['Сайт', 'Власник', 'Назва']))
+      expect(api.columnSaves).toEqual([])
+    }, 20_000)
+
+    it('выбор на экране главнее ответа сервера, пришедшего позже', async () => {
+      const api = fakeListsApi({ deals: [fakeDealRow()] })
+      api.savedColumns = { deals: ['stage', 'title'] }
+      // Сервер отвечает старым набором после того, как пользователь уже выбрал колонки.
+      let release: () => void = () => {}
+      api.columns = () =>
+        new Promise((resolve) => {
+          release = () => resolve(['stage', 'title'])
+        })
+      await renderAt('/deals/list', api)
+      fireEvent.click(await screen.findByRole('button', { name: 'Колонки' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Колонки списку' })
+      fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Воронка' }))
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Готово' }))
+      expect(await screen.findByRole('columnheader', { name: 'Воронка' })).toBeTruthy()
+      await act(async () => release())
+      await waitFor(() => expect(api.savedColumns.deals).toContain('pipeline'))
+      expect(await headers()).toContain('Воронка')
+      expect(await headers()).not.toEqual(['Етап', 'Назва'])
+    })
+
+    it('сервер не ответил колонками — показан старый выбор браузера, но на сервер он не переносится', async () => {
+      const api = fakeListsApi({ deals: [fakeDealRow()] })
+      api.failColumns = new ListsApiError(500, 'INTERNAL')
+      // На другом компьютере выбор мог быть уже сделан: перенос без ответа сервера его затёр бы.
+      window.localStorage.setItem(legacyKey('deals'), JSON.stringify(['title', 'pipeline']))
+      await renderAt('/deals/list', api)
+      await waitFor(async () => expect(await headers()).toEqual(['Назва', 'Воронка']))
+      expect(await titles()).toHaveLength(1)
+      expect(api.columnSaves).toEqual([])
+      expect(window.localStorage.getItem(legacyKey('deals'))).not.toBeNull()
+    })
+
+    it('старый выбор из браузера переносится на сервер один раз и удаляется из браузера', async () => {
+      const api = fakeListsApi({ deals: [fakeDealRow()] })
+      window.localStorage.setItem(legacyKey('deals'), JSON.stringify(['title', 'pipeline']))
+      await renderAt('/deals/list', api)
+      await waitFor(() =>
+        expect(api.columnSaves).toEqual([{ entity: 'deals', columns: ['title', 'pipeline'] }]),
+      )
+      expect(await headers()).toEqual(['Назва', 'Воронка'])
+      expect(window.localStorage.getItem(legacyKey('deals'))).toBeNull()
+
+      // Повторное открытие: переносить нечего, колонки — с сервера.
+      cleanup()
+      await renderAt('/deals/list', api)
+      await waitFor(async () => expect(await headers()).toEqual(['Назва', 'Воронка']))
+      expect(api.columnSaves).toHaveLength(1)
+    }, 15_000)
+
+    it('на сервере уже есть выбор — старый выбор браузера не переносится, а удаляется', async () => {
+      const api = fakeListsApi({ deals: [fakeDealRow()] })
+      api.savedColumns = { deals: ['amount', 'title'] }
+      window.localStorage.setItem(legacyKey('deals'), JSON.stringify(['title', 'pipeline']))
+      await renderAt('/deals/list', api)
+      await waitFor(async () => expect(await headers()).toEqual(['Сума', 'Назва']))
+      await waitFor(() => expect(window.localStorage.getItem(legacyKey('deals'))).toBeNull())
+      expect(api.columnSaves).toEqual([])
+    })
+
+    /** Поле сделки для колонок; `extra` — архив, группа и прочее. */
+    const dealField = (
+      id: string,
+      nameUk: string,
+      extra: Partial<FieldDefinitionSummary> = {},
+    ): FieldDefinitionSummary => ({
+      id,
+      entity: 'deal',
+      groupId: '00000000-0000-4000-9760-000000009999',
+      code: `field_${id.slice(-2)}`,
+      type: 'text',
+      nameUk,
+      nameRu: null,
+      position: 1,
+      pipelines: 'all',
+      required: { mode: 'none' },
+      isImportant: false,
+      isFrequentlyFiltered: false,
+      firstValueAt: null,
+      convertingTo: null,
+      archivedAt: null,
+      purgeRequestedAt: null,
+      options: [],
+      indexState: null,
+      indexError: null,
+      ...extra,
+    })
+
+    /** Обещание, которое тест разрешает сам. */
+    function deferred<T>() {
+      let resolve: (value: T) => void = () => {}
+      const promise = new Promise<T>((r) => {
+        resolve = r
+      })
+      return { promise, resolve }
+    }
+
+    /** Записи колонок, на которые сервер отвечает, когда тест разрешит. */
+    function heldSaves(api: FakeListsApi) {
+      const sent: { columns: string[] | null; answer: () => void }[] = []
+      api.saveColumns = (_projectId, entity, columns) => {
+        const value = columns === null ? null : [...columns]
+        const held = deferred<string[] | null>()
+        sent.push({
+          columns: value,
+          answer: () => {
+            if (value === null) delete api.savedColumns[entity]
+            else api.savedColumns[entity] = value
+            held.resolve(value)
+          },
+        })
+        return held.promise
+      }
+      return sent
+    }
+
+    it('старый выбор с полями в архиве, удалёнными и скрытыми от роли — на сервер без них, когда поля загрузились', async () => {
+      const LIVE = '00000000-0000-4000-9760-000000000001'
+      const ARCHIVED = '00000000-0000-4000-9760-000000000002'
+      const HIDDEN = '00000000-0000-4000-9760-000000000003'
+      const DELETED = '00000000-0000-4000-9760-000000000004'
+      const HIDDEN_GROUP = '00000000-0000-4000-9760-000000009998'
+      const api = fakeListsApi({ deals: [fakeDealRow()] })
+      api.customFields = [
+        dealField(LIVE, 'Бал'),
+        dealField(ARCHIVED, 'Архівне', { archivedAt: '2026-11-01T00:00:00.000Z' }),
+        dealField(HIDDEN, 'Приховане', { groupId: HIDDEN_GROUP }),
+      ]
+      api.permissions = { ...fullPermissions(), fieldGroups: { [HIDDEN_GROUP]: 'hidden' } }
+      window.localStorage.setItem(
+        legacyKey('deals'),
+        JSON.stringify([
+          'title',
+          `custom.${ARCHIVED}`,
+          `custom.${LIVE}`,
+          `custom.${HIDDEN}`,
+          `custom.${DELETED}`,
+          'pipeline',
+        ]),
+      )
+      // Поля отвечают позже настройки колонок: до них неизвестно, что сервер примет.
+      const fieldsGate = deferred<void>()
+      const fields = api.fields.bind(api)
+      api.fields = async (projectId, entity) => {
+        await fieldsGate.promise
+        return fields(projectId, entity)
+      }
+      let columnsRead = false
+      const columns = api.columns.bind(api)
+      api.columns = async (projectId, entity) => {
+        const saved = await columns(projectId, entity)
+        columnsRead = true
+        return saved
+      }
+      await renderAt('/deals/list', api)
+      await waitFor(() => expect(columnsRead).toBe(true))
+      await act(async () => {})
+      expect(api.columnSaves).toEqual([])
+
+      await act(async () => fieldsGate.resolve())
+      await waitFor(() =>
+        expect(api.savedColumns.deals).toEqual(['title', `custom.${LIVE}`, 'pipeline']),
+      )
+      expect(api.columnSaves).toHaveLength(1)
+      expect(window.localStorage.getItem(legacyKey('deals'))).toBeNull()
+      await waitFor(async () => expect(await headers()).toEqual(['Назва', 'Бал', 'Воронка']))
+
+      // Повторное открытие: переносить нечего, на сервер ничего не пишется.
+      cleanup()
+      await renderAt('/deals/list', api)
+      await waitFor(async () => expect(await headers()).toEqual(['Назва', 'Бал', 'Воронка']))
+      expect(api.columnSaves).toHaveLength(1)
+    }, 20_000)
+
+    it('сервер отказал в переносе (400) — старый выбор удаляется из браузера и больше не отправляется', async () => {
+      const api = fakeListsApi({ deals: [fakeDealRow()] })
+      api.failColumnSaves = new ListsApiError(400, 'INVALID_VIEW_SETTING', { path: 'columns.0' })
+      window.localStorage.setItem(legacyKey('deals'), JSON.stringify(['title', 'pipeline']))
+      await renderAt('/deals/list', api)
+      await waitFor(() => expect(api.columnSaves).toHaveLength(1))
+      await waitFor(() => expect(window.localStorage.getItem(legacyKey('deals'))).toBeNull())
+
+      // Повторное открытие: старого выбора нет — запросов записи нет.
+      cleanup()
+      await renderAt('/deals/list', api)
+      await waitFor(async () => expect(await headers()).toHaveLength(7))
+      await act(async () => {})
+      expect(api.columnSaves).toHaveLength(1)
+    }, 15_000)
+
+    it('запись переноса не дошла (5xx) — старый выбор остаётся и переносится при следующем открытии', async () => {
+      const api = fakeListsApi({ deals: [fakeDealRow()] })
+      api.failColumnSaves = new ListsApiError(503, 'UNAVAILABLE')
+      window.localStorage.setItem(legacyKey('deals'), JSON.stringify(['title', 'pipeline']))
+      await renderAt('/deals/list', api)
+      await waitFor(() => expect(api.columnSaves).toHaveLength(1))
+      await act(async () => {})
+      expect(window.localStorage.getItem(legacyKey('deals'))).not.toBeNull()
+
+      cleanup()
+      api.failColumnSaves = null
+      await renderAt('/deals/list', api)
+      await waitFor(() => expect(api.savedColumns.deals).toEqual(['title', 'pipeline']))
+      expect(api.columnSaves).toHaveLength(2)
+      expect(window.localStorage.getItem(legacyKey('deals'))).toBeNull()
+    }, 15_000)
+
+    it('записи колонок идут по одной: вторая ждёт ответа на первую, из ждущих уходит последняя', async () => {
+      const api = fakeListsApi({ deals: [fakeDealRow()] })
+      const sent = heldSaves(api)
+      await renderAt('/deals/list', api)
+      await waitFor(async () => expect(await headers()).toHaveLength(7))
+      const toggle = async (name: string) => {
+        fireEvent.click(screen.getByRole('button', { name: 'Колонки' }))
+        const dialog = await screen.findByRole('dialog', { name: 'Колонки списку' })
+        fireEvent.click(within(dialog).getByRole('checkbox', { name }))
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Готово' }))
+      }
+      await toggle('Воронка')
+      await toggle('Контакт')
+      await toggle('Воронка')
+      await waitFor(async () => expect(await headers()).not.toContain('Контакт'))
+      expect(await headers()).not.toContain('Воронка')
+      // Ушла только первая запись; вторая ждёт ответа на неё и заменена третьей.
+      expect(sent.map((s) => s.columns)).toHaveLength(1)
+      expect(sent[0]?.columns).toEqual(expect.arrayContaining(['pipeline', 'contact']))
+
+      await act(async () => sent[0]?.answer())
+      await waitFor(() => expect(sent).toHaveLength(2))
+      expect(sent[1]?.columns).not.toContain('pipeline')
+      expect(sent[1]?.columns).not.toContain('contact')
+      await act(async () => sent[1]?.answer())
+      await act(async () => {})
+      expect(sent).toHaveLength(2)
+      expect(api.savedColumns.deals).toEqual(sent[1]?.columns)
+    }, 15_000)
+
+    it('выбор во время переноса уходит после него, и ответ переноса не возвращает старый выбор', async () => {
+      const api = fakeListsApi({ deals: [fakeDealRow()] })
+      const sent = heldSaves(api)
+      window.localStorage.setItem(legacyKey('deals'), JSON.stringify(['title', 'pipeline']))
+      let router: ReturnType<typeof createAppRouter> | undefined
+      await renderAt('/p/alpi/deals/list', api, undefined, undefined, (r) => {
+        router = r
+      })
+      await waitFor(() => expect(sent).toHaveLength(1))
+      expect(sent[0]?.columns).toEqual(['title', 'pipeline'])
+
+      // Пока перенос без ответа, пользователь выбирает колонки: запись ждёт.
+      fireEvent.click(screen.getByRole('button', { name: 'Колонки' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Колонки списку' })
+      fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Сума' }))
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Готово' }))
+      await waitFor(async () => expect(await headers()).toEqual(['Назва', 'Воронка', 'Сума']))
+      expect(sent).toHaveLength(1)
+
+      await act(async () => sent[0]?.answer())
+      await waitFor(() => expect(sent).toHaveLength(2))
+      expect(sent[1]?.columns).toEqual(['title', 'pipeline', 'amount'])
+      await act(async () => sent[1]?.answer())
+      expect(api.savedColumns.deals).toEqual(['title', 'pipeline', 'amount'])
+      expect(await headers()).toEqual(['Назва', 'Воронка', 'Сума'])
+
+      // Уйти и вернуться: сервер ещё не ответил на новое чтение — виден кэш, и в нём выбор
+      // пользователя, а не перенесённый старый набор.
+      api.columns = () => new Promise(() => {})
+      await act(async () => router?.history.push('/p/alpi/contacts'))
+      await screen.findByRole('heading', { level: 1, name: /Контакти/ })
+      await act(async () => router?.history.push('/p/alpi/deals/list'))
+      await waitFor(async () => expect(await headers()).toEqual(['Назва', 'Воронка', 'Сума']))
+    }, 20_000)
+
+    it('«Як було» — сброс к колонкам по умолчанию и на сервере', async () => {
+      const api = fakeListsApi({ deals: [fakeDealRow()] })
+      api.savedColumns = { deals: ['amount', 'title'] }
+      await renderAt('/deals/list', api)
+      await waitFor(async () => expect(await headers()).toEqual(['Сума', 'Назва']))
+      fireEvent.click(screen.getByRole('button', { name: 'Колонки' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Колонки списку' })
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Як було' }))
+      await waitFor(async () => expect(await headers()).toHaveLength(7))
+      await waitFor(() => expect(api.columnSaves).toEqual([{ entity: 'deals', columns: null }]))
+      expect(api.savedColumns.deals).toBeUndefined()
+    })
   })
 
   it('сохранение из редактора: без права «спільні фільтри» — только «Тільки я»; фильтр в «Фільтри» меню', async () => {

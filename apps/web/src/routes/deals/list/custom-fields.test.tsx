@@ -147,9 +147,8 @@ describe('пользовательские поля в списке сделок
     )
     await waitFor(async () => expect(await titles()).toEqual(['Бета', 'Гама', 'Альфа']))
     expect(api.calls.at(-1)?.value).toMatchObject({ sort: `custom.${score.id}:desc` })
-    // Колонки полей запоминаются вместе с системными.
-    const stored = Object.keys(window.localStorage).find((k) => k.startsWith('alpi.list.columns.'))
-    expect(JSON.parse(window.localStorage.getItem(stored ?? '') ?? '[]')).toEqual(
+    // Колонки полей запоминаются вместе с системными — на сервере (тикет crm-pipedrive-look/14).
+    expect(api.savedColumns.deals).toEqual(
       expect.arrayContaining([`custom.${size.id}`, `custom.${score.id}`]),
     )
   }, 15_000)

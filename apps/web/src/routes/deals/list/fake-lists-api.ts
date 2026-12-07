@@ -1,4 +1,5 @@
 import {
+  CUSTOM_FIELD_PREFIX,
   can,
   FILTER_FIELD_ENTITY,
   type FieldDefinitionSummary,
@@ -9,6 +10,7 @@ import {
   fullPermissions,
   groupParts,
   isFilterGroup,
+  LIST_COLUMNS,
   mentionsField,
   type PipelineSummary,
   parseCustomRef,
@@ -164,6 +166,21 @@ export interface FakeListsApi extends ListsApi {
   customFields: FieldDefinitionSummary[]
   trashItems: TrashItem[]
   calls: FakeListsCall[]
+  /**
+   * Колонки списков «на сервере» (настройка вида одного пользователя, тикет
+   * crm-pipedrive-look/14): тот же объект между двумя рендерами — другой браузер того же
+   * пользователя. Списка нет — колонки по умолчанию.
+   */
+  savedColumns: Partial<Record<FilterEntity, string[]>>
+  /**
+   * Записи колонок по порядку, и отклонённые тоже (отдельно от `calls`: запись идёт и при
+   * открытии — перенос).
+   */
+  columnSaves: { entity: FilterEntity; columns: string[] | null }[]
+  /** Чтение колонок отклоняется этим отказом (сервер не ответил). */
+  failColumns: Error | null
+  /** Запись колонок отклоняется этим отказом (после проверки ключей). */
+  failColumnSaves: Error | null
   permissions: RolePermissions
   /** Своя команда в ответе `GET /project/access` (тикет crm-filters/31); null — без команды. */
   teamId: string | null
@@ -325,6 +342,10 @@ export function fakeListsApi(
     trashItems: [],
     rates: null,
     calls: [],
+    savedColumns: {},
+    columnSaves: [],
+    failColumns: null,
+    failColumnSaves: null,
     permissions,
     teamId: LIST_TEAM,
     pageSize: 50,
@@ -454,6 +475,40 @@ export function fakeListsApi(
             rateDate: rates.date,
           }
         : { count: page.items.length, sums, rateDate: null }
+    },
+    async columns(_projectId, entity) {
+      if (api.failColumns) throw api.failColumns
+      return structuredClone(api.savedColumns[entity] ?? null)
+    },
+    async saveColumns(_projectId, entity, columns) {
+      api.columnSaves.push({ entity, columns: columns === null ? null : [...columns] })
+      // Ключи проверяются, как на сервере (apps/api/src/view-settings/routes.ts, parseColumns):
+      // колонка списка или поле из каталога роли (не в архиве, не удалено, группа не скрыта),
+      // без повторов, от 1 до 100; иначе — 400 с путём неверной части.
+      if (columns !== null) {
+        if (columns.length === 0 || columns.length > 100) {
+          throw new ListsApiError(400, 'INVALID_VIEW_SETTING', { path: 'columns' })
+        }
+        const builtIn: readonly string[] = LIST_COLUMNS[entity]
+        const writable = (key: string) =>
+          builtIn.includes(key) ||
+          api.customFields.some(
+            (f) =>
+              `${CUSTOM_FIELD_PREFIX}${f.id}` === key &&
+              f.entity === FILTER_FIELD_ENTITY[entity] &&
+              f.archivedAt === null &&
+              f.purgeRequestedAt === null &&
+              fieldGroupAccess(api.permissions, { id: f.groupId, entity: f.entity }) !== 'hidden',
+          )
+        const bad = columns.findIndex((key, i) => !writable(key) || columns.indexOf(key) !== i)
+        if (bad !== -1) {
+          throw new ListsApiError(400, 'INVALID_VIEW_SETTING', { path: `columns.${bad}` })
+        }
+      }
+      if (api.failColumnSaves) throw api.failColumnSaves
+      if (columns === null) delete api.savedColumns[entity]
+      else api.savedColumns[entity] = [...columns]
+      return columns === null ? null : [...columns]
     },
     async exportCsv(_projectId, entity, query) {
       api.calls.push({ method: 'exportCsv', entity, value: query })

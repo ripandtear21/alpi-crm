@@ -104,6 +104,18 @@ export interface TasksScreenApi {
   access(projectId: string): Promise<ProjectAccess>
   /** Меню «Фільтр»: фильтры задач, «Обране», команды. */
   menu: FilterMenuApi
+  /**
+   * Колонки экрана пользователя на сервере (`/v1/view-settings/columns/tasks`, тикет
+   * crm-pipedrive-look/14): упорядоченные ключи; null — не выбирались (по умолчанию).
+   */
+  columns(projectId: string): Promise<string[] | null>
+  /** Записать колонки экрана; null — сбросить к колонкам по умолчанию. Ответ — после записи. */
+  saveColumns(projectId: string, columns: readonly string[] | null): Promise<string[] | null>
+}
+
+/** Ответ `/v1/view-settings/columns/tasks` (apps/api/src/view-settings/routes.ts). */
+interface ColumnsSetting {
+  columns: string[] | null
 }
 
 /** Размер страницы — наибольший, что принимает API (PAGE_LIMIT_MAX). */
@@ -192,5 +204,10 @@ export function createTasksScreenApi(
     pipelines: (projectId) => send(projectId, 'GET', '/pipelines'),
     access: (projectId) => send(projectId, 'GET', '/project/access', undefined, '/api'),
     menu: createFilterMenuApi(fetchImpl),
+    columns: async (projectId) =>
+      (await send<ColumnsSetting>(projectId, 'GET', '/view-settings/columns/tasks')).columns,
+    saveColumns: async (projectId, columns) =>
+      (await send<ColumnsSetting>(projectId, 'PUT', '/view-settings/columns/tasks', { columns }))
+        .columns,
   }
 }

@@ -65,14 +65,15 @@ import {
   ListsApiError,
   relatedConditionFields,
 } from './lists-api.ts'
+import { useStoredColumns } from './stored-columns.ts'
 import './lists.css'
 
 // Список с колонками, сортировкой, курсорной подгрузкой и счётчиком (тикет crm-deals/12) —
 // общий для сделок, контактов и организаций. Над таблицей — меню «Фільтр» (тикет crm-filters/08):
 // пункт меню (все, сохранённый фильтр, владелец, команда) или незбережений фильтр из редактора,
 // у сделок — воронка, и строка быстрых условий «Додати умову» (list-selection.ts); сохранённые
-// фильтры — `/v1/filters`. Выбор колонок запоминается у пользователя (в браузере, по
-// пользователю и списку). На узком экране (375 px) таблица прокручивается по горизонтали.
+// фильтры — `/v1/filters`. Выбор колонок запоминается за пользователем на сервере, у каждого
+// списка свой (stored-columns.ts, тикет crm-pipedrive-look/14). На узком экране (375 px) таблица прокручивается по горизонтали.
 // Пользовательские поля (тикет crm-fields/07): колонки и сортировка `custom.<id>`, условия
 // фильтра; сохранённый фильтр с недоступным полем отмечен в меню «умова недоступна».
 
@@ -103,37 +104,11 @@ interface EditorState {
   value: FilterGroup
 }
 
+/** Ключ старого выбора колонок в браузере (до тикета crm-pipedrive-look/14): переносится на сервер. */
 const COLUMNS_KEY = 'alpi.list.columns'
 
 /** Сколько записей показывает «Попередній перегляд» редактора. */
 const PREVIEW_ROWS = 10
-
-function readColumns(userId: string, entity: FilterEntity): string[] | null {
-  try {
-    const raw = window.localStorage.getItem(`${COLUMNS_KEY}.${userId}.${entity}`)
-    const parsed: unknown = raw ? JSON.parse(raw) : null
-    const known: readonly string[] = LIST_COLUMNS[entity]
-    if (!Array.isArray(parsed)) return null
-    // Колонки полей проверяются, когда поля загрузятся: поле могли убрать в архив.
-    const columns = parsed.filter(
-      (c): c is string =>
-        typeof c === 'string' && (known.includes(c) || c.startsWith(CUSTOM_FIELD_PREFIX)),
-    )
-    return columns.length > 0 ? columns : null
-  } catch {
-    return null
-  }
-}
-
-function storeColumns(userId: string, entity: FilterEntity, columns: string[] | null) {
-  try {
-    const key = `${COLUMNS_KEY}.${userId}.${entity}`
-    if (columns === null) window.localStorage.removeItem(key)
-    else window.localStorage.setItem(key, JSON.stringify(columns))
-  } catch {
-    // Не запомнили — выбор действует до перезагрузки.
-  }
-}
 
 /** Скачать файл из Blob: ссылка на объект в памяти, щелчок, освобождение. */
 function download(blob: Blob, filename: string) {
@@ -231,9 +206,6 @@ export function ListView<E extends FilterEntity>({
   const queryClient = useQueryClient()
   const [menu, setMenu] = useState<ListMenuState>(initialMenu)
   const [sort, setSort] = useState(initialSort)
-  const [visible, setVisible] = useState<string[]>(
-    () => readColumns(userId, entity) ?? [...DEFAULT_LIST_COLUMNS[entity]],
-  )
   const [editor, setEditor] = useState<EditorState | null>(null)
   // Строка «Додати умову» держит черновики у себя: новый ключ — черновики заново из выбора.
   const [quickKey, setQuickKey] = useState(0)
@@ -311,6 +283,24 @@ export function ListView<E extends FilterEntity>({
     retry: false,
   })
   const customFields = liveFields(fields.data)
+  const builtInColumns: readonly string[] = LIST_COLUMNS[entity]
+  // Выбор колонок — настройка вида пользователя на сервере (тикет crm-pipedrive-look/14). Сервер
+  // принимает колонки списка и поля из каталога роли (`fields` — уже без скрытых от роли);
+  // пока поля не загрузились, это неизвестно, и старый выбор браузера на сервер не переносится.
+  const stored = useStoredColumns(
+    {
+      queryKey: projectQueryKey(projectId, 'view-columns', entity),
+      read: () => api.columns(projectId, entity),
+      save: (columns) => api.saveColumns(projectId, entity, columns),
+      legacyKey: `${COLUMNS_KEY}.${userId}.${entity}`,
+      writable: fields.isSuccess
+        ? (key) => builtInColumns.includes(key) || customFields.some((f) => customColumn(f) === key)
+        : null,
+    },
+    (key) => builtInColumns.includes(key) || key.startsWith(CUSTOM_FIELD_PREFIX),
+    DEFAULT_LIST_COLUMNS[entity],
+  )
+  const visible = stored.columns
   // Поля связанных записей (тикет crm-filters/34) — только в условиях фильтра, не в колонках.
   const related = useQuery({
     queryKey: projectQueryKey(projectId, 'lists', 'fields', entity, 'related'),
@@ -389,19 +379,17 @@ export function ListView<E extends FilterEntity>({
         text: t('menu.unavailable', { name: filter.name, count: filter.unavailableConditions }),
       })
     }
-    // Столбцы фильтра (тикет crm-filters/23) — вместо текущих и в память браузера, как ручной
-    // выбор. Столбец поля, которого нет среди полей списка (удалено, скрыто от роли), не
-    // показывается (shownColumns); пока поля не загрузились, `custom.<id>` остаётся.
+    // Столбцы фильтра (тикет crm-filters/23) — вместо текущих и на сервер, как ручной выбор
+    // (тикет crm-pipedrive-look/14). Столбец поля, которого нет среди полей списка (удалено,
+    // скрыто от роли), не показывается (shownColumns); пока поля не загрузились, `custom.<id>`
+    // остаётся.
     const known: readonly string[] = LIST_COLUMNS[entity]
     const columns = (filter?.columns ?? []).filter((key) =>
       fields.isSuccess
         ? allColumns[key] !== undefined
         : known.includes(key) || key.startsWith(CUSTOM_FIELD_PREFIX),
     )
-    if (columns.length > 0) {
-      setVisible(columns)
-      storeColumns(userId, entity, columns)
-    }
+    if (columns.length > 0) stored.choose(columns)
     changeMenu({ ...menu, selection, tree: EMPTY_FILTER })
   }
 
@@ -782,13 +770,11 @@ export function ListView<E extends FilterEntity>({
           label={columnLabel}
           value={shownColumns}
           onApply={(next) => {
-            setVisible(next)
-            storeColumns(userId, entity, next)
+            stored.choose(next)
             setColumnsOpen(false)
           }}
           onReset={() => {
-            setVisible([...DEFAULT_LIST_COLUMNS[entity]])
-            storeColumns(userId, entity, null)
+            stored.choose(null)
             setColumnsOpen(false)
           }}
           onClose={() => setColumnsOpen(false)}

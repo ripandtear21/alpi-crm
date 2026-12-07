@@ -6,6 +6,7 @@ import {
   isFilterGroup,
   type PipelineSummary,
   type RolePermissions,
+  TASK_COLUMNS,
 } from '@alpi/shared'
 import {
   type FakeFilterMenuApi,
@@ -38,7 +39,19 @@ import {
 
 export interface FakeTasksScreenApi extends TasksScreenApi {
   denied: Set<string>
-  calls: { list: TasksScreenQuery[]; bulk: BulkTaskRequest[] }
+  calls: {
+    list: TasksScreenQuery[]
+    bulk: BulkTaskRequest[]
+    /** Записи колонок экрана по порядку, и отклонённые тоже (тикет crm-pipedrive-look/14). */
+    saveColumns: (string[] | null)[]
+  }
+  /**
+   * Колонки экрана «на сервере» (настройка вида одного пользователя): тот же объект между двумя
+   * рендерами — другой браузер того же пользователя; null — по умолчанию.
+   */
+  savedColumns: string[] | null
+  /** Запись колонок отклоняется этим отказом (после проверки ключей). */
+  failColumnSaves: Error | null
   menu: FakeFilterMenuApi
   permissions: RolePermissions
 }
@@ -155,7 +168,9 @@ export function fakeTasksScreenApi(
   const menu = options.menu ?? fakeFilterMenuApi()
   const api: FakeTasksScreenApi = {
     denied: new Set(),
-    calls: { list: [], bulk: [] },
+    calls: { list: [], bulk: [], saveColumns: [] },
+    savedColumns: null,
+    failColumnSaves: null,
     menu,
     permissions: fullPermissions(),
     async list(_projectId, query) {
@@ -219,6 +234,29 @@ export function fakeTasksScreenApi(
     },
     async access() {
       return { userId: context.me, teamId: null, permissions: structuredClone(api.permissions) }
+    },
+    async columns() {
+      return api.savedColumns === null ? null : [...api.savedColumns]
+    },
+    async saveColumns(_projectId, columns) {
+      api.calls.saveColumns.push(columns === null ? null : [...columns])
+      // Ключи проверяются, как на сервере (apps/api/src/view-settings/routes.ts, parseColumns):
+      // колонки TASK_COLUMNS без повторов, от 1 до 100; иначе — 400 с путём неверной части.
+      if (columns !== null) {
+        if (columns.length === 0 || columns.length > 100) {
+          throw new BulkTasksError(400, 'INVALID_VIEW_SETTING', 'columns', [])
+        }
+        const known: readonly string[] = TASK_COLUMNS
+        const bad = columns.findIndex(
+          (key, i) => !known.includes(key) || columns.indexOf(key) !== i,
+        )
+        if (bad !== -1) {
+          throw new BulkTasksError(400, 'INVALID_VIEW_SETTING', `columns.${bad}`, [])
+        }
+      }
+      if (api.failColumnSaves) throw api.failColumnSaves
+      api.savedColumns = columns === null ? null : [...columns]
+      return columns === null ? null : [...columns]
     },
   }
   return api

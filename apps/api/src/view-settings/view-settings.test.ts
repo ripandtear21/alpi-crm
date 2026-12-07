@@ -1,9 +1,9 @@
-import { fullPermissions } from '@alpi/shared'
+import { fullPermissions, type RolePermissions } from '@alpi/shared'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
 import { createApiKey, createRole } from '../testing/api-key.ts'
 import { pathError, problemOf } from '../testing/problem.ts'
-import type { ViewSettings } from './routes.ts'
+import { type ListColumnsSetting, MAX_LIST_COLUMNS, type ViewSettings } from './routes.ts'
 
 // Настройки вида по сессии (тикет crm-filters/24) на настоящем PostgreSQL, API ходит ролью
 // приложения: «Сортувати за» канбана запоминается за пользователем в проекте. Главное — чужой
@@ -11,6 +11,8 @@ import type { ViewSettings } from './routes.ts'
 // Ключ API — 403. Имена — вымышленные.
 // Воронка и выбор канбана (тикет crm-pipedrive-look/13) — те же правила; неизвестная, чужая или
 // архивная воронка — как отсутствие значения.
+// Колонки списков (тикет crm-pipedrive-look/14) — те же правила: порядок сохраняется, неизвестный
+// ключ — 400, колонка поля, которого роль больше не видит, при чтении пропускается.
 
 const DEFAULTS: ViewSettings = {
   dealKanbanSort: { column: 'createdAt', direction: 'desc' },
@@ -242,6 +244,211 @@ describe('настройки вида по сессии', () => {
     })
   })
 
+  describe('колонки списков (тикет crm-pipedrive-look/14)', () => {
+    let viewer: SignedInUser
+    let peer: SignedInUser
+    let dealGroup: string
+    let secretGroup: string
+    let score: { id: string; code: string }
+    let region: { id: string; code: string }
+    let secret: { id: string; code: string }
+    let city: { id: string; code: string }
+    let counter = 0
+
+    const columnsOf = async (user: SignedInUser, list: string, project = projectA) =>
+      json<ListColumnsSetting>(
+        await user.api('GET', `/v1/view-settings/columns/${list}`, { project }),
+      )
+
+    const saveColumns = (user: SignedInUser, list: string, body: unknown, project = projectA) =>
+      user.api('PUT', `/v1/view-settings/columns/${list}`, { project, body })
+
+    async function group(entity: string, name: string): Promise<string> {
+      const created = await json<{ id: string }>(
+        await admin.api('POST', '/v1/field-groups', {
+          project: projectA,
+          body: { entity, nameUk: name },
+        }),
+        201,
+      )
+      return created.id
+    }
+
+    async function field(groupId: string, code: string) {
+      return json<{ id: string; code: string }>(
+        await admin.api('POST', '/v1/fields', {
+          project: projectA,
+          body: { groupId, nameUk: `Поле ${code}`, code, type: 'text' },
+        }),
+        201,
+      )
+    }
+
+    /** Роль участника `user` в проекте A — новая роль с правами `permissions`. */
+    async function setRole(user: SignedInUser, permissions: RolePermissions) {
+      counter += 1
+      const role = await h.owner
+        .insertInto('role')
+        .values({
+          project_id: projectA,
+          name: `Колонки ${counter}`,
+          permissions: JSON.stringify(permissions),
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      await h.owner
+        .updateTable('project_member')
+        .set({ role_id: role.id })
+        .where('project_id', '=', projectA)
+        .where('user_id', '=', user.id)
+        .execute()
+    }
+
+    const hiding = (groupId: string): RolePermissions => ({
+      ...fullPermissions(),
+      fieldGroups: { [groupId]: 'hidden' },
+    })
+
+    beforeAll(async () => {
+      viewer = await h.signIn()
+      peer = await h.signIn()
+      for (const user of [viewer, peer]) {
+        await h.addMember(projectA, user.id, 'manager')
+        await h.addMember(projectB, user.id, 'manager')
+      }
+      dealGroup = await group('deal', 'Колонки угод')
+      secretGroup = await group('deal', 'Таємні колонки')
+      score = await field(dealGroup, 'col_score')
+      region = await field(dealGroup, 'col_region')
+      secret = await field(secretGroup, 'col_secret')
+      city = await field(await group('contact', 'Колонки контактів'), 'col_city')
+    })
+
+    it('не выбирались — null у каждого списка', async () => {
+      for (const list of ['deals', 'contacts', 'organizations', 'tasks']) {
+        expect(await columnsOf(viewer, list), list).toEqual({ columns: null })
+      }
+    })
+
+    it('наборы сохраняются и читаются в том же порядке; другой участник и другой проект их не видят', async () => {
+      const deals = ['amount', `custom.${score.id}`, 'title', 'labels', `custom.${region.id}`]
+      expect(await json(await saveColumns(viewer, 'deals', { columns: deals }))).toEqual({
+        columns: deals,
+      })
+      // Порядок задач — свой, не порядок TASK_COLUMNS.
+      const tasks = ['subject', 'owner', 'done', 'priority']
+      await json(await saveColumns(viewer, 'tasks', { columns: tasks }))
+      const contacts = ['owner', 'name', `custom.${city.id}`]
+      await json(await saveColumns(viewer, 'contacts', { columns: contacts }))
+      const organizations = ['website', 'name']
+      await json(await saveColumns(viewer, 'organizations', { columns: organizations }))
+
+      // «Новый браузер» того же пользователя — те же наборы с сервера.
+      expect(await columnsOf(viewer, 'deals')).toEqual({ columns: deals })
+      expect(await columnsOf(viewer, 'tasks')).toEqual({ columns: tasks })
+      expect(await columnsOf(viewer, 'contacts')).toEqual({ columns: contacts })
+      expect(await columnsOf(viewer, 'organizations')).toEqual({ columns: organizations })
+      // Другой участник того же проекта и тот же пользователь в другом проекте — по умолчанию.
+      expect(await columnsOf(peer, 'deals')).toEqual({ columns: null })
+      expect(await columnsOf(viewer, 'deals', projectB)).toEqual({ columns: null })
+      // Настройки канбана колонки не трогают.
+      expect(await settings(viewer)).toEqual(DEFAULTS)
+    })
+
+    it('код поля — в ответе `custom.<id>`; запись одного списка не трогает другие; null — по умолчанию', async () => {
+      await json(await saveColumns(peer, 'deals', { columns: ['title', 'stage'] }))
+      await json(await saveColumns(peer, 'tasks', { columns: ['done', 'subject'] }))
+      expect(
+        await json(
+          await saveColumns(peer, 'deals', { columns: [`custom.${score.code}`, 'title'] }),
+        ),
+      ).toEqual({ columns: [`custom.${score.id}`, 'title'] })
+      expect(await columnsOf(peer, 'tasks')).toEqual({ columns: ['done', 'subject'] })
+      // Сортировка канбана при сохранённых колонках колонки не снимает.
+      await json(await save(peer, { dealKanbanSort: { column: 'amount', direction: 'asc' } }))
+      expect(await columnsOf(peer, 'deals')).toEqual({ columns: [`custom.${score.id}`, 'title'] })
+      expect(await json(await saveColumns(peer, 'deals', { columns: null }))).toEqual({
+        columns: null,
+      })
+      expect(await columnsOf(peer, 'deals')).toEqual({ columns: null })
+      expect(await columnsOf(peer, 'tasks')).toEqual({ columns: ['done', 'subject'] })
+      expect((await settings(peer)).dealKanbanSort).toEqual({ column: 'amount', direction: 'asc' })
+    })
+
+    it('неизвестный ключ и неверная форма — 400 INVALID_VIEW_SETTING с путём, набор не меняется', async () => {
+      await json(await saveColumns(peer, 'contacts', { columns: ['name', 'email'] }))
+      const many = Array.from({ length: MAX_LIST_COLUMNS + 1 }, (_, i) => `custom.x${i}`)
+      const bad: [string, unknown, string][] = [
+        ['contacts', null, ''],
+        ['contacts', ['name'], ''],
+        ['contacts', {}, 'columns'],
+        ['contacts', { columns: 'name' }, 'columns'],
+        ['contacts', { columns: [] }, 'columns'],
+        ['contacts', { columns: many }, 'columns'],
+        ['contacts', { columns: ['name', 'nope'] }, 'columns.1'],
+        ['contacts', { columns: ['name', 7] }, 'columns.1'],
+        ['contacts', { columns: ['name', 'phone', 'name'] }, 'columns.2'],
+        // Колонка другого списка: «Етап» сделки у контактов.
+        ['contacts', { columns: ['stage'] }, 'columns.0'],
+        // Поле другой сущности и неизвестное поле.
+        ['contacts', { columns: [`custom.${score.id}`] }, 'columns.0'],
+        ['contacts', { columns: ['name', 'custom.no_such_field'] }, 'columns.1'],
+        ['contacts', { columns: ['name', 'custom.'] }, 'columns.1'],
+        // У задач пользовательских колонок нет.
+        ['tasks', { columns: ['subject', `custom.${score.id}`] }, 'columns.1'],
+        ['tasks', { columns: ['title'] }, 'columns.0'],
+      ]
+      for (const [list, body, path] of bad) {
+        const res = await saveColumns(peer, list, body)
+        expect(res.status, `${list} ${JSON.stringify(body).slice(0, 120)}`).toBe(400)
+        expect(await problemOf(res)).toEqual(pathError('INVALID_VIEW_SETTING', path))
+      }
+      expect(await columnsOf(peer, 'contacts')).toEqual({ columns: ['name', 'email'] })
+      expect(await columnsOf(peer, 'tasks')).toEqual({ columns: ['done', 'subject'] })
+    })
+
+    it('поле, которое роль не видит, сохранить нельзя', async () => {
+      const limited = await h.signIn()
+      await h.addMember(projectA, limited.id, 'manager')
+      await setRole(limited, hiding(secretGroup))
+      const res = await saveColumns(limited, 'deals', { columns: ['title', `custom.${secret.id}`] })
+      expect(res.status).toBe(400)
+      expect(await problemOf(res)).toEqual(pathError('INVALID_VIEW_SETTING', 'columns.1'))
+      expect(await columnsOf(limited, 'deals')).toEqual({ columns: null })
+    })
+
+    it('колонка поля в архиве или скрытого от роли при чтении пропускается; не осталось ни одной — null', async () => {
+      const reader = await h.signIn()
+      await h.addMember(projectA, reader.id, 'manager')
+      const archived = await field(dealGroup, 'col_archived')
+      await json(
+        await saveColumns(reader, 'deals', {
+          columns: [`custom.${archived.id}`, 'title', `custom.${secret.id}`, 'amount'],
+        }),
+      )
+      await json(
+        await admin.api('POST', `/v1/fields/${archived.id}/archive`, { project: projectA }),
+      )
+      expect(await columnsOf(reader, 'deals')).toEqual({
+        columns: ['title', `custom.${secret.id}`, 'amount'],
+      })
+      await setRole(reader, hiding(secretGroup))
+      expect(await columnsOf(reader, 'deals')).toEqual({ columns: ['title', 'amount'] })
+
+      await setRole(reader, fullPermissions())
+      await json(await saveColumns(reader, 'deals', { columns: [`custom.${secret.id}`] }))
+      await setRole(reader, hiding(secretGroup))
+      expect(await columnsOf(reader, 'deals')).toEqual({ columns: null })
+    })
+
+    it('неизвестный список — 404', async () => {
+      const res = await viewer.api('GET', '/v1/view-settings/columns/leads', { project: projectA })
+      expect(res.status).toBe(404)
+      const put = await saveColumns(viewer, 'leads', { columns: ['title'] })
+      expect(put.status).toBe(404)
+    })
+  })
+
   it('ключ API — 403 API_KEY_NOT_ALLOWED на каждом маршруте', async () => {
     const key = await createApiKey(
       h,
@@ -249,15 +456,17 @@ describe('настройки вида по сессии', () => {
       projectA,
       await createRole(h, projectA, fullPermissions()),
     )
-    for (const [method, body] of [
-      ['GET', undefined],
-      ['PUT', { dealKanbanSort: { column: 'amount', direction: 'asc' } }],
+    for (const [method, path, body] of [
+      ['GET', '/v1/view-settings', undefined],
+      ['PUT', '/v1/view-settings', { dealKanbanSort: { column: 'amount', direction: 'asc' } }],
+      ['GET', '/v1/view-settings/columns/deals', undefined],
+      ['PUT', '/v1/view-settings/columns/tasks', { columns: ['subject'] }],
     ] as const) {
-      const res = await key.api(method, '/v1/view-settings', {
+      const res = await key.api(method, path, {
         project: projectA,
         ...(body ? { body } : {}),
       })
-      expect(res.status, method).toBe(403)
+      expect(res.status, `${method} ${path}`).toBe(403)
       expect((await problemOf(res)).code).toBe('API_KEY_NOT_ALLOWED')
     }
   })

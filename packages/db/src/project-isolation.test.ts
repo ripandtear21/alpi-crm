@@ -77,6 +77,7 @@ const migrationNames = [
   '0054_deal_lost_field_codes',
   '0056_view_setting_kanban_view',
   '0057_note_html',
+  '0058_view_setting_list_columns',
 ]
 
 /**
@@ -433,7 +434,7 @@ describe('схема и изоляция проектов', () => {
           removed.push((await note({ author_api_key_id: apiKeyId })).id)
         }
 
-        // Откат до 0021: сначала 0057–0024 (заметки с форматированием, воронка и выбор канбана, коды полей проигрыша, владелец записи, закреплённые заметки, метки сделок, «Усі» в «Обране», поля проигрыша, личные настройки, столбцы фильтров,
+        // Откат до 0021: сначала 0058–0024 (колонки списков, заметки с форматированием, воронка и выбор канбана, коды полей проигрыша, владелец записи, закреплённые заметки, метки сделок, «Усі» в «Обране», поля проигрыша, личные настройки, столбцы фильтров,
         // настройки вида, стартовые фильтры, история этапов, встроенные фильтры, индекс задач сделки,
         // «Час оновлення», модель фильтров,
         // уведомления, стартовые типы и задачи, курсы НБУ,
@@ -442,6 +443,7 @@ describe('схема и изоляция проектов', () => {
         const down = await createMigrator(scratch).migrateTo('0021_webhook_events')
         expect(down.error).toBeUndefined()
         expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
+          ['0058_view_setting_list_columns', 'Down', 'Success'],
           ['0057_note_html', 'Down', 'Success'],
           ['0056_view_setting_kanban_view', 'Down', 'Success'],
           ['0054_deal_lost_field_codes', 'Down', 'Success'],
@@ -524,6 +526,7 @@ describe('схема и изоляция проектов', () => {
           ['0054_deal_lost_field_codes', 'Success'],
           ['0056_view_setting_kanban_view', 'Success'],
           ['0057_note_html', 'Success'],
+          ['0058_view_setting_list_columns', 'Success'],
         ])
       } finally {
         await scratch.destroy()
@@ -2593,6 +2596,55 @@ describe('схема и изоляция проектов', () => {
           deal_kanban_selection: { filter_id: 'x' },
           deal_kanban_sort_column: 'title',
         })
+      })
+    })
+
+    // Колонки списков (тикет crm-pipedrive-look/14, 0058_view_setting_list_columns).
+    describe('колонки списков', () => {
+      const columnsInB = (value: string) =>
+        withProject(app, projectB, (trx) =>
+          trx
+            .updateTable('view_setting')
+            .set({ list_columns: value })
+            .where('user_id', '=', 'user-2')
+            .returning('list_columns')
+            .executeTakeFirstOrThrow(),
+        )
+
+      it('роль приложения пишет наборы колонок своего проекта; из чужого проекта их не видно и не изменить', async () => {
+        const columns = { deals: ['amount', 'title'], tasks: ['subject', 'done'] }
+        expect(await columnsInB(JSON.stringify(columns))).toEqual({ list_columns: columns })
+        // Из проекта A строку проекта B не видно и не изменить.
+        const fromA = await withProject(app, projectA, (trx) =>
+          trx
+            .updateTable('view_setting')
+            .set({ list_columns: '{}' })
+            .where('user_id', '=', 'user-2')
+            .returning('list_columns')
+            .execute(),
+        )
+        expect(fromA).toEqual([])
+        const row = await owner
+          .selectFrom('view_setting')
+          .select('list_columns')
+          .where('project_id', '=', projectB)
+          .where('user_id', '=', 'user-2')
+          .executeTakeFirstOrThrow()
+        expect(row).toEqual({ list_columns: columns })
+      })
+
+      it('форма — объект известных списков с массивами строк', async () => {
+        for (const value of [
+          '[]',
+          '"deals"',
+          '{"leads": ["title"]}',
+          '{"deals": "title"}',
+          '{"deals": [1]}',
+          '{"tasks": [["done"]]}',
+        ]) {
+          await expect(columnsInB(value), value).rejects.toThrow(/view_setting_list_columns_shape/)
+        }
+        expect(await columnsInB('{}')).toEqual({ list_columns: {} })
       })
     })
   })
