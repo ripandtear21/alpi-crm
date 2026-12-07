@@ -1,0 +1,617 @@
+import {
+  can,
+  type FieldDefinitionSummary,
+  fieldGroupAccess,
+  fieldName,
+  type PipelineSummary,
+  type ProjectAccess,
+  type RequiredFieldsMissing,
+} from '@alpi/shared'
+import { useQueryClient } from '@tanstack/react-query'
+import {
+  type FocusEvent,
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
+  useEffect,
+  useRef,
+  useState,
+} from 'react'
+import { useTranslation } from 'react-i18next'
+import { visibleInPipeline } from '../../../components/custom-fields/custom-field-groups.tsx'
+import {
+  FieldEditor,
+  type FieldMember,
+  useFieldLocale,
+} from '../../../components/custom-fields/field-editor.tsx'
+import {
+  checkDraft,
+  type FieldDraft,
+  initialDraft,
+  problemKey,
+} from '../../../components/custom-fields/field-values.ts'
+import { readRequiredFieldsMissing } from '../../../components/custom-fields/required-fields.ts'
+import { RequiredFieldsDialog } from '../../../components/custom-fields/required-fields-form.tsx'
+import { LabelPicker } from '../../../components/deal-labels/label-picker.tsx'
+import { EditIcon } from '../../../components/filter-menu/filter-menu-icons.tsx'
+import { RecordPicker } from '../../../components/filter-menu/record-picker.tsx'
+import { projectQueryKey } from '../../../components/project-switcher/current-project.tsx'
+import { Button } from '../../../ui/button.tsx'
+import { Input, Select } from '../../../ui/field.tsx'
+import { dealRights } from '../$dealId/deal-rights.ts'
+import {
+  type DealValueField,
+  dealValueEditors,
+  type ValueEditor,
+} from '../$dealId/deal-sidebar.tsx'
+import { customColumn, relatedColumn } from './custom-values.ts'
+import {
+  type DealCellChange,
+  type DealRow,
+  type ListOwner,
+  type ListsApi,
+  ListsApiError,
+  type RelatedCellChange,
+  type RelatedFieldDefinition,
+} from './lists-api.ts'
+import './inline-cell.css'
+
+// Правка значения прямо в ячейке списка сделок (тикет crm-pipedrive-look/17, как таблица
+// Pipedrive — pipedrive-screens.md §2.4): при наведении и фокусе на ячейку изменяемого поля —
+// рамка акцентного цвета и карандаш; нажатие на ячейку или Enter на карандаше открывает редактор
+// поля в ячейке; Enter или уход фокуса сохраняет, Escape отменяет. Редакторы — те же, что в
+// карточке сделки: стандартные поля — dealValueEditors (deal-sidebar.tsx), свои поля —
+// FieldEditor с проверкой checkDraft, метки — LabelPicker; организация — поиск записи
+// RecordPicker (в карточке организацию сделки не меняют). Смена этапа с обязательными полями —
+// окно «Заповніть поля…» (RequiredFieldsDialog), как в шапке карточки. Права — dealRights
+// карточки; поля контакта и организации — по праву «змінювати» контакт и организацию и доступу
+// к группе поля. Отказ сохранения — прежнее значение и текст в live-области списка.
+
+/** Редактор поля в ячейке: черновик из значения строки, поле ввода и сохранение. */
+export interface CellEditor {
+  /** Черновик при открытии — значение строки. */
+  initial: FieldDraft
+  /** Поле ввода в ячейке; черновик держит InlineCell. */
+  input: (draft: FieldDraft, set: (draft: FieldDraft) => void) => ReactNode
+  /**
+   * Сохранить черновик (не равный `initial`). Отказ — исключение: ячейка закрывается с прежним
+   * значением, текст отказа — в live-области списка (`onFailed`).
+   */
+  save: (draft: FieldDraft) => Promise<void>
+}
+
+/** Черновик не прошёл проверку: текст для live-области. */
+export class CellInvalid extends Error {}
+
+const asText = (draft: FieldDraft) => (typeof draft === 'string' ? draft : '')
+
+/** Тот же черновик: правки не было — запроса нет. */
+const sameDraft = (a: FieldDraft, b: FieldDraft) => JSON.stringify(a) === JSON.stringify(b)
+
+/** Ячейка с правкой на месте: значение `children`, карандаш и редактор `editor`. */
+export function InlineCell({
+  label,
+  editor,
+  onFailed,
+  children,
+}: {
+  /** Подпись поля — имя редактора и кнопки «Змінити «…»». */
+  label: string
+  editor: CellEditor
+  /** Отказ сохранения: значение вернулось, текст — в live-область списка. */
+  onFailed: (error: unknown) => void
+  children: ReactNode
+}) {
+  const { t } = useTranslation('lists')
+  const [draft, setDraft] = useState<FieldDraft | null>(null)
+  const [saving, setSaving] = useState(false)
+  const formRef = useRef<HTMLFormElement>(null)
+  const pencilRef = useRef<HTMLButtonElement>(null)
+  // Открыт ли редактор сейчас (не по замыканию): Enter и уход фокуса не сохраняют дважды.
+  const openRef = useRef(false)
+  // Вернуть фокус на карандаш после закрытия: Enter и Escape — да, уход фокуса — нет.
+  const refocus = useRef(false)
+  const editing = draft !== null
+
+  useEffect(() => {
+    if (editing) {
+      formRef.current?.querySelector<HTMLElement>('input, select, textarea, button')?.focus()
+    } else if (refocus.current) {
+      refocus.current = false
+      pencilRef.current?.focus()
+    }
+  }, [editing])
+
+  const open = () => {
+    openRef.current = true
+    setDraft(editor.initial)
+  }
+  const close = (focusPencil: boolean) => {
+    openRef.current = false
+    refocus.current = focusPencil
+    setDraft(null)
+  }
+  const commit = async (focusPencil: boolean) => {
+    if (!openRef.current || draft === null || saving) return
+    if (sameDraft(draft, editor.initial)) {
+      close(focusPencil)
+      return
+    }
+    setSaving(true)
+    try {
+      await editor.save(draft)
+    } catch (error) {
+      onFailed(error)
+    } finally {
+      setSaving(false)
+      close(focusPencil)
+    }
+  }
+
+  if (draft === null) {
+    const editLabel = t('inline.edit', { field: label })
+    // Нажатие мимо ссылок и кнопок ячейки открывает редактор; с клавиатуры — карандаш.
+    const openByClick = (event: MouseEvent<HTMLDivElement>) => {
+      if (!(event.target as Element).closest('a, button, input, label')) open()
+    }
+    return (
+      // biome-ignore lint/a11y/useKeyWithClickEvents: с клавиатуры ячейку открывает кнопка-карандаш
+      // biome-ignore lint/a11y/noStaticElementInteractions: то же — это только крупная цель мыши
+      <div className="list-cell" onClick={openByClick}>
+        <span className="list-cell__value">{children}</span>
+        <Button
+          ref={pencilRef}
+          size="sm"
+          variant="quiet"
+          icon
+          className="list-cell__edit"
+          aria-label={editLabel}
+          title={editLabel}
+          onClick={open}
+        >
+          <EditIcon />
+        </Button>
+      </div>
+    )
+  }
+
+  const onKeyDown = (event: KeyboardEvent<HTMLFormElement>) => {
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      close(true)
+      return
+    }
+    const target = event.target as HTMLElement
+    if (
+      event.key === 'Enter' &&
+      !event.nativeEvent.isComposing &&
+      target.tagName !== 'TEXTAREA' &&
+      target.tagName !== 'BUTTON'
+    ) {
+      event.preventDefault()
+      void commit(true)
+    }
+  }
+  // Фокус ушёл из ячейки (не на другое поле того же редактора) — сохранить.
+  const onBlur = (event: FocusEvent<HTMLFormElement>) => {
+    const next = event.relatedTarget as Node | null
+    if (next && event.currentTarget.contains(next)) return
+    void commit(false)
+  }
+  return (
+    <form
+      ref={formRef}
+      className="list-cell list-cell--editing"
+      aria-label={label}
+      aria-busy={saving || undefined}
+      noValidate
+      onSubmit={(event) => {
+        event.preventDefault()
+        void commit(true)
+      }}
+      onKeyDown={onKeyDown}
+      onBlur={onBlur}
+    >
+      {editor.input(draft, setDraft)}
+    </form>
+  )
+}
+
+/** Правка ячеек списка сделок: ячейка колонки и окно «Заповніть поля…» смены этапа. */
+export interface DealInlineEdit {
+  /** Ячейка колонки `key`: значение с правкой, если поле правится этой ролью, иначе как есть. */
+  cell: (key: string, row: DealRow, shown: ReactNode) => ReactNode
+  /** Окно обязательных полей этапа; null — закрыто. */
+  dialog: ReactNode
+}
+
+/** Открытое окно обязательных полей: сделка, этап и чего не хватает. */
+interface Filling {
+  row: DealRow
+  stageId: string
+  stageName: string
+  missing: RequiredFieldsMissing
+}
+
+/** Стандартные поля сделки, которые правятся в ячейке тем же редактором, что в карточке. */
+const VALUE_COLUMNS: readonly string[] = ['title', 'amount', 'currency'] satisfies DealValueField[]
+
+/** Поля основного контакта и организации, которые правятся в ячейке (тикет 16). */
+const RELATED_INPUTS: Record<
+  string,
+  { record: 'contact' | 'organization'; change: keyof RelatedCellChange; type: string }
+> = {
+  'contact.phone': { record: 'contact', change: 'phone', type: 'tel' },
+  'contact.email': { record: 'contact', change: 'email', type: 'email' },
+  'organization.address': { record: 'organization', change: 'address', type: 'text' },
+  'organization.website': { record: 'organization', change: 'website', type: 'url' },
+}
+
+const RELATED_VALUE: Record<string, (row: DealRow) => string | null | undefined> = {
+  'contact.phone': (row) => row.contactPhone,
+  'contact.email': (row) => row.contactEmail,
+  'organization.address': (row) => row.organizationAddress,
+  'organization.website': (row) => row.organizationWebsite,
+}
+
+export function useDealInlineEdit({
+  enabled,
+  api,
+  projectId,
+  access,
+  fields,
+  relatedFields,
+  pipelines,
+  owners,
+  columnLabel,
+  onFailed,
+}: {
+  /** Только список сделок: у контактов и организаций — своя правка (тикет 18). */
+  enabled: boolean
+  api: ListsApi
+  projectId: string
+  /** Права роли; нет — ещё не загружены, ничего не правится. */
+  access: ProjectAccess | undefined
+  /** Свои поля сделки, видимые роли. */
+  fields: readonly FieldDefinitionSummary[]
+  /** Свои поля основного контакта и организации — колонки тикета 16. */
+  relatedFields: readonly (RelatedFieldDefinition & { via: 'contact' | 'organization' })[]
+  pipelines: readonly PipelineSummary[]
+  /** Кому можно передать сделку (`/deals/owners`); они же — участники для поля «користувач». */
+  owners: readonly ListOwner[]
+  /** Подпись колонки — подпись редактора. */
+  columnLabel: (key: string) => string
+  /** Текст отказа — в live-область списка. */
+  onFailed: (text: string) => void
+}): DealInlineEdit {
+  const { t } = useTranslation('lists')
+  const { t: tFields } = useTranslation('custom-fields')
+  const locale = useFieldLocale()
+  const queryClient = useQueryClient()
+  const [filling, setFilling] = useState<Filling | null>(null)
+  const [fillingBusy, setFillingBusy] = useState(false)
+  const members: FieldMember[] = owners.map((owner) => ({
+    userId: owner.id,
+    name: owner.name,
+    disabled: false,
+  }))
+
+  /** После сохранения: строка, счётчик и итог списка, канбан и карточка — заново с сервера. */
+  const refresh = () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: projectQueryKey(projectId, 'lists', 'deals') }),
+      queryClient.invalidateQueries({ queryKey: projectQueryKey(projectId, 'deals') }),
+    ])
+
+  const failText = (label: string, error: unknown) =>
+    error instanceof CellInvalid
+      ? error.message
+      : t(
+          error instanceof ListsApiError && error.status === 403
+            ? 'inline.denied'
+            : 'inline.failed',
+          {
+            field: label,
+          },
+        )
+
+  const updateDeal = async (row: DealRow, change: DealCellChange) => {
+    await api.updateDeal(projectId, row.id, change)
+    await refresh()
+  }
+
+  /**
+   * Смена этапа: отказ об обязательных полях открывает окно, его «Зберегти» повторяет смену со
+   * значениями (как шапка карточки, тикет crm-fields/04); другой отказ — наружу.
+   */
+  const changeStage = async (row: DealRow, stageId: string, custom?: Record<string, unknown>) => {
+    try {
+      await api.changeDealStage(projectId, row.id, stageId, custom)
+      await refresh()
+      return null
+    } catch (error) {
+      const missing =
+        error instanceof ListsApiError ? readRequiredFieldsMissing(error.code, error.details) : null
+      if (!missing) throw error
+      const stageName =
+        pipelines.flatMap((p) => p.stages).find((stage) => stage.id === stageId)?.name ?? ''
+      return { row, stageId, stageName, missing }
+    }
+  }
+
+  /** Редактор стандартного поля карточки в ячейке: «неправильне значення» — проверка карточки. */
+  const fromValueEditor = (editor: ValueEditor): CellEditor => ({
+    initial: editor.initial,
+    input: (draft, set) => editor.input(asText(draft), set),
+    save: async (draft) => {
+      if (!(await editor.onSave(asText(draft)))) {
+        throw new CellInvalid(t('inline.invalid', { field: editor.label }))
+      }
+    },
+  })
+
+  /** Своё поле записи: FieldEditor и проверка checkDraft, как в «Деталях» карточки. */
+  const customEditor = (
+    field: FieldDefinitionSummary,
+    label: string,
+    value: unknown,
+    save: (custom: Record<string, unknown>) => Promise<void>,
+  ): CellEditor => ({
+    initial: initialDraft(field.type, value),
+    input: (draft, set) => (
+      <FieldEditor
+        field={field}
+        label={label}
+        draft={draft}
+        onDraft={set}
+        value={value}
+        members={members}
+      />
+    ),
+    save: async (draft) => {
+      const users = new Map(members.map((member) => [member.userId, { disabled: false }]))
+      const checked = checkDraft(field, draft, { previous: value, users })
+      if (!checked.ok) {
+        throw new CellInvalid(
+          t('inline.invalidWith', {
+            field: label,
+            problem: tFields(`problems.${problemKey(field.type, checked.problem)}`),
+          }),
+        )
+      }
+      await save({ [field.code]: checked.value ?? null })
+    },
+  })
+
+  const textInput =
+    (label: string, type: string) => (draft: FieldDraft, set: (d: FieldDraft) => void) => (
+      <Input
+        size="sm"
+        type={type}
+        aria-label={label}
+        value={asText(draft)}
+        onChange={(event) => set(event.target.value)}
+      />
+    )
+
+  function editorFor(key: string, row: DealRow, label: string): CellEditor | null {
+    if (!access) return null
+    const { permissions } = access
+    const rights = dealRights(access, row)
+
+    if (VALUE_COLUMNS.includes(key)) {
+      if (!rights.edit) return null
+      // Колонки ожидаемой даты закрытия в списке нет: её редактор здесь не открывается.
+      const editors = dealValueEditors(
+        { ...row, expectedCloseDate: null },
+        (field) => columnLabel(field),
+        async (change) => {
+          await updateDeal(row, change)
+          return true
+        },
+      )
+      return fromValueEditor(editors[key as DealValueField])
+    }
+
+    if (key === 'owner') {
+      if (!rights.transfer) return null
+      const choices =
+        owners.some((owner) => owner.id === row.ownerId) || row.ownerId === null
+          ? owners
+          : [...owners, { id: row.ownerId, name: row.ownerName ?? row.ownerId }]
+      return {
+        initial: row.ownerId ?? '',
+        input: (draft, set) => (
+          <Select
+            size="sm"
+            aria-label={label}
+            value={asText(draft)}
+            onChange={(e) => set(e.target.value)}
+          >
+            <option value="">{t('queue')}</option>
+            {choices.map((owner) => (
+              <option key={owner.id} value={owner.id}>
+                {owner.name}
+              </option>
+            ))}
+          </Select>
+        ),
+        save: (draft) => updateDeal(row, { ownerId: asText(draft) === '' ? null : asText(draft) }),
+      }
+    }
+
+    if (key === 'stage') {
+      const pipeline = pipelines.find((p) => p.id === row.pipelineId)
+      if (!rights.edit || !pipeline) return null
+      return {
+        initial: row.stageId,
+        input: (draft, set) => (
+          <Select
+            size="sm"
+            aria-label={label}
+            value={asText(draft)}
+            onChange={(e) => set(e.target.value)}
+          >
+            {pipeline.stages.map((stage) => (
+              <option key={stage.id} value={stage.id}>
+                {stage.name}
+              </option>
+            ))}
+          </Select>
+        ),
+        save: async (draft) => {
+          const opened = await changeStage(row, asText(draft))
+          if (opened) setFilling(opened)
+        },
+      }
+    }
+
+    if (key === 'organization') {
+      if (!rights.edit) return null
+      return {
+        initial: row.organizationId ?? '',
+        input: (draft, set) => (
+          // biome-ignore lint/a11y/useSemanticElements: группа поиска и выбранной записи, не поле
+          <div role="group" aria-label={label}>
+            <RecordPicker
+              kind="organization"
+              value={asText(draft)}
+              multiple={false}
+              disabled={false}
+              onChange={(value) => set(typeof value === 'string' ? value : '')}
+            />
+          </div>
+        ),
+        save: (draft) =>
+          updateDeal(row, { organizationId: asText(draft) === '' ? null : asText(draft) }),
+      }
+    }
+
+    if (key === 'labels') {
+      if (!rights.edit) return null
+      // Метки ставятся и снимаются сразу каждым флажком, как в карточке (LabelPicker): «Зберегти»
+      // только перечитывает строку, Escape уже поставленные метки не откатывает.
+      return {
+        initial: row.labelIds,
+        input: (draft, set) => (
+          // biome-ignore lint/a11y/useSemanticElements: группа флажков меток с поиском
+          <div role="group" aria-label={label}>
+            <LabelPicker
+              projectId={projectId}
+              permissions={permissions}
+              dealId={row.id}
+              value={Array.isArray(draft) ? draft : []}
+              onChange={set}
+            />
+          </div>
+        ),
+        save: async () => {
+          await refresh()
+        },
+      }
+    }
+
+    const own = fields.find((field) => customColumn(field) === key)
+    if (own) {
+      const editable =
+        rights.edit &&
+        fieldGroupAccess(permissions, { id: own.groupId, entity: 'deal' }) === 'edit' &&
+        visibleInPipeline(own, row.pipelineId)
+      if (!editable) return null
+      return customEditor(own, fieldName(own, locale), row.custom?.[own.code], (custom) =>
+        updateDeal(row, { custom }),
+      )
+    }
+
+    const relatedInput = RELATED_INPUTS[key]
+    if (relatedInput) {
+      const id = relatedId(row, relatedInput.record)
+      const resource = relatedInput.record === 'contact' ? 'contacts' : 'organizations'
+      if (id === null || !can(permissions, resource, 'edit')) return null
+      return {
+        initial: RELATED_VALUE[key]?.(row) ?? '',
+        input: textInput(label, relatedInput.type),
+        save: async (draft) => {
+          await api.updateRelated(projectId, relatedInput.record, id, {
+            [relatedInput.change]: asText(draft),
+          })
+          await refresh()
+        },
+      }
+    }
+
+    const related = relatedFields.find((field) => relatedColumn(field, field.via) === key)
+    if (related) {
+      const id = relatedId(row, related.via)
+      if (
+        id === null ||
+        fieldGroupAccess(permissions, { id: related.groupId, entity: related.via }) !== 'edit'
+      ) {
+        return null
+      }
+      const values = related.via === 'contact' ? row.contactCustom : row.organizationCustom
+      return customEditor(related, label, values?.[related.code], async (custom) => {
+        await api.updateRelated(projectId, related.via, id, { custom })
+        await refresh()
+      })
+    }
+    return null
+  }
+
+  function cell(key: string, row: DealRow, shown: ReactNode): ReactNode {
+    if (!enabled) return shown
+    const label = columnLabel(key)
+    const editor = editorFor(key, row, label)
+    if (!editor) return shown
+    return (
+      <InlineCell
+        label={label}
+        editor={editor}
+        onFailed={(error) => onFailed(failText(label, error))}
+      >
+        {shown}
+      </InlineCell>
+    )
+  }
+
+  async function submitFilling(current: Filling, custom: Record<string, unknown>) {
+    setFillingBusy(true)
+    try {
+      setFilling(await changeStage(current.row, current.stageId, custom))
+    } catch (error) {
+      setFilling(null)
+      onFailed(failText(columnLabel('stage'), error))
+    } finally {
+      setFillingBusy(false)
+    }
+  }
+
+  const dialog =
+    enabled && filling && access ? (
+      <RequiredFieldsDialog
+        // Новый отказ — новая форма: черновики берутся из нового списка полей.
+        key={JSON.stringify(filling.missing)}
+        title={t('inline.fillStage', { stage: filling.stageName })}
+        missing={filling.missing}
+        fields={fields}
+        values={filling.row.custom ?? {}}
+        permissions={access.permissions}
+        members={members}
+        busy={fillingBusy}
+        onCancel={() => setFilling(null)}
+        onSubmit={(custom) => void submitFilling(filling, custom)}
+      />
+    ) : null
+
+  return { cell, dialog }
+}
+
+/**
+ * Запись поля контакта или организации сделки: основной контакт в охвате (имя пришло) или
+ * организация сделки; нет — ячейка не правится.
+ */
+function relatedId(row: DealRow, record: 'contact' | 'organization'): string | null {
+  if (record === 'contact') return row.contactName === null ? null : row.primaryContactId
+  return row.organizationId
+}

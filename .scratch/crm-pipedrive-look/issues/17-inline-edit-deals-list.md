@@ -1,7 +1,8 @@
 # Правка в ячейке: список сделок
 
 Type: task
-Status: open
+Status: claimed 2026-12-07T05:50Z
+Branch: crm-pipedrive-look/17
 Blocked by: 16
 Source: решение владельца 2026-12-04 (пункт 2 — «колонки списков и правка в ячейке»); .scratch/crm-pipedrive-look/spec.md («Списки»); docs/research/pipedrive-parity.md (строка 5.8); экран Pipedrive — docs/research/pipedrive-screens.md (§2.4: «Наведение на ячейку: синяя рамка и карандаш»)
 
@@ -19,17 +20,25 @@ Source: решение владельца 2026-12-04 (пункт 2 — «кол�
 
 - `apps/web/src/routes/deals/list/inline-cell.tsx` (новое)
 - `apps/web/src/routes/deals/list/list-view.tsx`, `lists-api.ts`, `fake-lists-api.ts`
+- `apps/web/src/routes/deals/list/inline-cell.css` (новое): рамка и карандаш ячейки
+- `apps/web/src/routes/deals/$dealId/deal-sidebar.tsx`: редакторы стандартных полей сделки — наружу (`dealValueEditors`), сохранение — параметром (решение оркестратора на раннем ревью)
+- `apps/web/src/routes/deals/$dealId/deal-rights.ts`: права по строке списка (`Pick<DealCard, 'ownerId' | 'status'>`)
 - `apps/web/src/locales/{uk,ru}/lists.json`
 - тесты рядом
 
 ## Done when
 
 - [ ] Тест: правка суммы, даты, ответственного, своего поля в ячейке сохраняется (`PATCH`) и видна в строке; Escape отменяет; поле без права не правится.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/inline-cell.test.tsx` exit 0 · mac - · 979b8443cf651477851eb8c24828623487e5ac2c
 - [ ] Тест: смена этапа с обязательными полями открывает окно «Заповніть поля…».
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/inline-cell.test.tsx` exit 0 · mac - · 979b8443cf651477851eb8c24828623487e5ac2c
 - [ ] Тест: с клавиатуры — Tab до ячейки, Enter, ввод, Enter.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/inline-cell.test.tsx` exit 0 · mac - · 979b8443cf651477851eb8c24828623487e5ac2c
 - [ ] Проверка axe без нарушений (как в существующих тестах экранов).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/inline-cell.test.tsx` exit 0 · mac - · 979b8443cf651477851eb8c24828623487e5ac2c
 - [ ] Скриншоты светлой и тёмной темы приложены к отчёту (1440 px).
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · 979b8443cf651477851eb8c24828623487e5ac2c
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
 ## Результат

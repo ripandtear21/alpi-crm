@@ -190,6 +190,11 @@ export interface FakeListsApi extends ListsApi {
   bulkStep: number
   /** Следующий вызов, меняющий данные, отклоняется этим отказом. */
   failNext: ListsApiError | null
+  /**
+   * Обязательные поля этапов (тикет crm-pipedrive-look/17): id этапа → коды своих полей сделки.
+   * Смена этапа без них — 422 STAGE_REQUIREMENTS_MISSING, как у API (deals/stage-requirements.ts).
+   */
+  stageRequirements: Record<string, string[]>
 }
 
 /** Свойство строки сделки → колонка поля контакта или организации (тикет crm-pipedrive-look/16). */
@@ -231,6 +236,19 @@ function withRequestedColumns(
     )
   }
   return result
+}
+
+/** Значения своих полей после правки: null — значение убрано. */
+function withCustom(
+  values: Readonly<Record<string, unknown>> | undefined,
+  change: Readonly<Record<string, unknown>>,
+): Record<string, unknown> {
+  const next: Record<string, unknown> = { ...values }
+  for (const [code, value] of Object.entries(change)) {
+    if (value === null) delete next[code]
+    else next[code] = value
+  }
+  return next
 }
 
 /** Значение строки для поля фильтра; `custom.<id>[.start|.end]` — из `custom` строки. */
@@ -372,6 +390,20 @@ export function fakeListsApi(
     if (saved.type !== entity) throw new ListsApiError(422, 'FILTER_TYPE_MISMATCH')
     return { and: [saved.conditions, filter] }
   }
+  /** Отказ `failNext` — один раз, следующему вызову, меняющему данные. */
+  const takeFailure = () => {
+    if (!api.failNext) return
+    const error = api.failNext
+    api.failNext = null
+    throw error
+  }
+  /** Сделка, которую роль может менять (как сервер: право «угоди: змінювати»), иначе отказ. */
+  const editableDeal = (dealId: string): DealRow => {
+    const deal = api.rows.deals.find((d) => d.id === dealId)
+    if (!deal) throw new ListsApiError(404, 'DEAL_NOT_FOUND')
+    if (!can(api.permissions, 'deals', 'edit')) throw new ListsApiError(403, 'PERMISSION_DENIED')
+    return deal
+  }
   const api: FakeListsApi = {
     rows: { deals: [], contacts: [], organizations: [], ...initial },
     menu: fakeFilterMenuApi([], {
@@ -392,6 +424,7 @@ export function fakeListsApi(
     pageSize: 50,
     bulkStep: 1000,
     failNext: null,
+    stageRequirements: {},
 
     async access() {
       return { userId: LIST_ME.id, teamId: api.teamId, permissions: api.permissions }
@@ -620,6 +653,63 @@ export function fakeListsApi(
       job.processed += portion.length
       job.status = job.processed >= job.ids.length ? 'done' : 'running'
       return { ...job }
+    },
+    async updateDeal(_projectId, dealId, change) {
+      api.calls.push({ method: 'updateDeal', entity: dealId, value: change })
+      takeFailure()
+      const deal = editableDeal(dealId)
+      const { custom, ...fields } = change
+      Object.assign(deal, fields)
+      if (change.ownerId !== undefined) {
+        deal.ownerName =
+          [LIST_ME, LIST_COLLEAGUE].find((owner) => owner.id === change.ownerId)?.name ?? null
+      }
+      if (change.organizationId !== undefined) {
+        deal.organizationName =
+          api.rows.organizations.find((o) => o.id === change.organizationId)?.name ?? null
+      }
+      if (custom) deal.custom = withCustom(deal.custom, custom)
+    },
+    async changeDealStage(_projectId, dealId, stageId, custom) {
+      api.calls.push({ method: 'changeDealStage', entity: dealId, value: { stageId, custom } })
+      takeFailure()
+      const deal = editableDeal(dealId)
+      const values = withCustom(deal.custom, custom ?? {})
+      const missing = (api.stageRequirements[stageId] ?? []).filter(
+        (code) => values[code] === undefined,
+      )
+      if (missing.length > 0) {
+        throw new ListsApiError(422, 'STAGE_REQUIREMENTS_MISSING', {
+          fields: missing,
+          names: missing.map((code) => ({ code, nameUk: code, nameRu: null })),
+          hiddenCount: 0,
+        })
+      }
+      deal.stageId = stageId
+      deal.custom = values
+    },
+    async updateRelated(_projectId, record, id, change) {
+      api.calls.push({ method: 'updateRelated', entity: `${record}:${id}`, value: change })
+      takeFailure()
+      if (!can(api.permissions, record === 'contact' ? 'contacts' : 'organizations', 'edit')) {
+        throw new ListsApiError(403, 'PERMISSION_DENIED')
+      }
+      const value = (text: string | null | undefined) =>
+        text === undefined ? undefined : text === null || text.trim() === '' ? null : text.trim()
+      for (const deal of api.rows.deals) {
+        if (record === 'contact' && deal.primaryContactId === id) {
+          if (change.phone !== undefined) deal.contactPhone = value(change.phone) ?? null
+          if (change.email !== undefined) deal.contactEmail = value(change.email) ?? null
+          if (change.custom) deal.contactCustom = withCustom(deal.contactCustom, change.custom)
+        }
+        if (record === 'organization' && deal.organizationId === id) {
+          if (change.address !== undefined) deal.organizationAddress = value(change.address) ?? null
+          if (change.website !== undefined) deal.organizationWebsite = value(change.website) ?? null
+          if (change.custom) {
+            deal.organizationCustom = withCustom(deal.organizationCustom, change.custom)
+          }
+        }
+      }
     },
     async trash(_projectId, type) {
       return { items: api.trashItems.filter((item) => item.type === type), nextCursor: null }

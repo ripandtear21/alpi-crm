@@ -3,7 +3,8 @@ import type { DealCard } from './deal-card-api.ts'
 
 // Что пользователь может сделать с этой сделкой — чтобы не показывать кнопки без права
 // (тикет crm-deals/13). Решает всё равно сервер (apps/api/src/deals/deals.ts): здесь только
-// видимость кнопок.
+// видимость кнопок. Те же права решают, какие ячейки строки правятся в списке сделок (тикет
+// crm-pipedrive-look/17): строке списка хватает ответственного и статуса.
 
 export interface DealRights {
   /** Менять поля, этап, статус, участников, товары, заметки и файлы. */
@@ -18,7 +19,10 @@ export interface DealRights {
   upsell: boolean
 }
 
-export function dealRights(access: ProjectAccess, deal: DealCard): DealRights {
+export function dealRights(
+  access: ProjectAccess,
+  deal: Pick<DealCard, 'ownerId' | 'status'>,
+): DealRights {
   const { permissions, userId } = access
   const scope = permissions.scopes.deals.write
   // Сделку общей очереди меняет каждый с правом на сделки; свою — всегда.

@@ -1,0 +1,58 @@
+/* Правка в ячейке списка сделок (тикет crm-pipedrive-look/17, pipedrive-screens.md §2.4): при
+   наведении и фокусе — рамка акцентного цвета и карандаш; карандаш всегда в порядке Tab, виден
+   при наведении и фокусе внутри ячейки. Рамка — внутри ячейки, строка не прыгает. */
+.list-cell {
+  display: flex;
+  align-items: center;
+  gap: var(--s-1);
+  min-height: var(--touch-min);
+  margin: calc(-1 * var(--s-1));
+  padding: 0 var(--s-1);
+  border: 1px solid transparent;
+  border-radius: var(--r-control);
+  cursor: pointer;
+}
+
+.list-cell:hover,
+.list-cell:focus-within,
+.list-cell--editing {
+  border-color: var(--accent-line);
+}
+
+.list-cell__value {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ui-table__num .list-cell__value {
+  text-align: right;
+}
+
+.list-cell__edit {
+  flex: none;
+  opacity: 0;
+}
+
+.list-cell:hover .list-cell__edit,
+.list-cell:focus-within .list-cell__edit {
+  opacity: 1;
+}
+
+/* Сенсорный экран: наведения нет — карандаш виден всегда. */
+@media (hover: none) {
+  .list-cell__edit {
+    opacity: 1;
+  }
+}
+
+.list-cell--editing {
+  cursor: auto;
+  flex-wrap: wrap;
+  padding-block: var(--s-1);
+}
+
+.list-cell--editing > * {
+  min-width: 0;
+}

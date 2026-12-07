@@ -1,0 +1,378 @@
+import {
+  type FieldDefinitionSummary,
+  type FieldType,
+  fullPermissions,
+  type RolePermissions,
+} from '@alpi/shared'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { I18nextProvider } from 'react-i18next'
+import { afterEach, describe, expect, it } from 'vitest'
+import { axeViolations } from '../../../components/filter-menu/axe.ts'
+import { MENU_ORGANIZATION } from '../../../components/filter-menu/fake-filter-menu-api.ts'
+import { fakeProjectsApi } from '../../../components/project-switcher/fake-projects-api.ts'
+import { createI18n } from '../../../i18n/index.ts'
+import { createAppRouter } from '../../../router.tsx'
+import { fakeAuthApi } from '../../auth/fake-auth-api.ts'
+import { fakeDealsApi } from '../fake-deals-api.ts'
+import {
+  type FakeListsApi,
+  fakeDealRow,
+  fakeListsApi,
+  fakeOrganizationRow,
+  LIST_COLLEAGUE,
+  LIST_STAGE_CALL,
+} from './fake-lists-api.ts'
+import { ListsApiError } from './lists-api.ts'
+
+// Правка в ячейке списка сделок (тикет crm-pipedrive-look/17): карандаш при наведении и фокусе,
+// редактор поля в ячейке, Enter и уход фокуса сохраняют, Escape отменяет; без права — карандаша
+// нет; смена этапа с обязательными полями — окно «Заповніть поля…». Настоящее дерево маршрутов,
+// подставные API.
+
+const GROUP = '00000000-0000-4000-9700-000000009999'
+const READ_ONLY_GROUP = '00000000-0000-4000-9700-000000009998'
+
+let counter = 0
+function fakeField(
+  code: string,
+  type: FieldType,
+  fields: Partial<FieldDefinitionSummary> = {},
+): FieldDefinitionSummary {
+  counter += 1
+  return {
+    id: `00000000-0000-4000-9710-${String(counter).padStart(12, '0')}`,
+    entity: 'deal',
+    groupId: GROUP,
+    code,
+    type,
+    nameUk: `Поле ${code}`,
+    nameRu: null,
+    position: counter,
+    pipelines: 'all',
+    required: { mode: 'none' },
+    isImportant: false,
+    isFrequentlyFiltered: false,
+    firstValueAt: null,
+    convertingTo: null,
+    archivedAt: null,
+    purgeRequestedAt: null,
+    options: [],
+    indexState: null,
+    indexError: null,
+    ...fields,
+  } as FieldDefinitionSummary
+}
+
+async function renderList(api: FakeListsApi) {
+  const queryClient = new QueryClient()
+  const router = createAppRouter({
+    history: createMemoryHistory({ initialEntries: ['/deals/list'] }),
+    auth: fakeAuthApi(),
+    projects: fakeProjectsApi(),
+    lists: api,
+    deals: fakeDealsApi(),
+    queryClient,
+  })
+  render(
+    <I18nextProvider i18n={createI18n('uk')}>
+      <QueryClientProvider client={queryClient}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>
+    </I18nextProvider>,
+  )
+  await screen.findByRole('heading', { level: 1 })
+}
+
+const table = () => screen.findByRole('table', { name: /за фільтром/ })
+
+/** Строка сделки по названию. */
+async function rowOf(title: string): Promise<HTMLElement> {
+  const found = within(await table())
+    .getAllByRole('row')
+    .find((row) => row.textContent?.includes(title))
+  if (!found) throw new Error(`нет строки «${title}»`)
+  return found
+}
+
+/** Текст строки: неразрывные и узкие пробелы — обычные. */
+const text = (element: HTMLElement) => (element.textContent ?? '').replace(/\s/g, ' ')
+
+/** Карандаш поля в строке. */
+const pencil = async (title: string, field: string) =>
+  within(await rowOf(title)).findByRole('button', { name: `Змінити «${field}»` })
+
+function setup(options: { permissions?: RolePermissions } = {}) {
+  const close = fakeField('close', 'date')
+  const note = fakeField('note', 'text')
+  const locked = fakeField('locked', 'text', { groupId: READ_ONLY_GROUP })
+  const budget = fakeField('budget', 'text')
+  const deal = fakeDealRow({ title: 'Альфа', amount: 1000, currency: 'EUR' })
+  const api = fakeListsApi(
+    { deals: [deal, fakeDealRow({ title: 'Бета' })] },
+    options.permissions ?? fullPermissions(),
+  )
+  api.customFields = [close, note, locked, budget]
+  api.permissions.fieldGroups = { ...api.permissions.fieldGroups, [READ_ONLY_GROUP]: 'read' }
+  api.savedColumns.deals = [
+    'title',
+    'stage',
+    'amount',
+    'owner',
+    `custom.${close.id}`,
+    `custom.${note.id}`,
+    `custom.${locked.id}`,
+    'contact.phone',
+  ]
+  return { api, deal }
+}
+
+/** Права без «змінювати» у сделок или контактов. */
+function withoutEdit(resource: 'deals' | 'contacts'): RolePermissions {
+  const permissions = fullPermissions()
+  permissions.actions[resource] = permissions.actions[resource].filter(
+    (action) => action !== 'edit',
+  )
+  return permissions
+}
+
+const updates = (api: FakeListsApi, method = 'updateDeal') =>
+  api.calls.filter((call) => call.method === method)
+
+afterEach(() => {
+  cleanup()
+  window.localStorage.clear()
+})
+
+describe('правка в ячейке списка сделок (тикет crm-pipedrive-look/17)', () => {
+  it('сумма: нажатие на карандаш — поле ввода в ячейке, Enter сохраняет, новая сумма в строке', async () => {
+    const { api, deal } = setup()
+    await renderList(api)
+    fireEvent.click(await pencil('Альфа', 'Сума'))
+    const input = within(await rowOf('Альфа')).getByRole('spinbutton', { name: 'Сума' })
+    expect(document.activeElement).toBe(input)
+    fireEvent.change(input, { target: { value: '1500' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    await waitFor(() => expect(text(screen.getByRole('row', { name: /Альфа/ }))).toMatch(/1 500/))
+    expect(updates(api)).toEqual([
+      { method: 'updateDeal', entity: deal.id, value: { amount: 1500 } },
+    ])
+    expect(within(await rowOf('Альфа')).queryByRole('spinbutton')).toBeNull()
+  })
+
+  it('своё поле-дата: уход фокуса сохраняет, дата в строке', async () => {
+    const { api, deal } = setup()
+    await renderList(api)
+    fireEvent.click(await pencil('Альфа', 'Поле close'))
+    const input = within(await rowOf('Альфа')).getByLabelText('Поле close', { selector: 'input' })
+    fireEvent.change(input, { target: { value: '2026-12-20' } })
+    fireEvent.blur(input)
+
+    await waitFor(() =>
+      expect(text(screen.getByRole('row', { name: /Альфа/ }))).toContain('20.12.2026'),
+    )
+    expect(updates(api)).toEqual([
+      { method: 'updateDeal', entity: deal.id, value: { custom: { close: '2026-12-20' } } },
+    ])
+  })
+
+  it('своё текстовое поле: Enter сохраняет; ответственный — выбор из списка', async () => {
+    const { api, deal } = setup()
+    await renderList(api)
+    fireEvent.click(await pencil('Альфа', 'Поле note'))
+    const note = within(await rowOf('Альфа')).getByRole('textbox', { name: 'Поле note' })
+    fireEvent.change(note, { target: { value: 'Тепла' } })
+    fireEvent.keyDown(note, { key: 'Enter' })
+    await waitFor(() => expect(text(screen.getByRole('row', { name: /Альфа/ }))).toContain('Тепла'))
+
+    fireEvent.click(await pencil('Альфа', 'Відповідальний'))
+    const owner = within(await rowOf('Альфа')).getByRole('combobox', { name: 'Відповідальний' })
+    fireEvent.change(owner, { target: { value: LIST_COLLEAGUE.id } })
+    fireEvent.keyDown(owner, { key: 'Enter' })
+    await waitFor(() =>
+      expect(text(screen.getByRole('row', { name: /Альфа/ }))).toContain(LIST_COLLEAGUE.name),
+    )
+    expect(updates(api)).toEqual([
+      { method: 'updateDeal', entity: deal.id, value: { custom: { note: 'Тепла' } } },
+      { method: 'updateDeal', entity: deal.id, value: { ownerId: LIST_COLLEAGUE.id } },
+    ])
+  })
+
+  it('Escape отменяет: запроса нет, прежнее значение, фокус — на карандаше', async () => {
+    const { api } = setup()
+    await renderList(api)
+    const edit = await pencil('Альфа', 'Сума')
+    fireEvent.click(edit)
+    const input = within(await rowOf('Альфа')).getByRole('spinbutton', { name: 'Сума' })
+    fireEvent.change(input, { target: { value: '999' } })
+    fireEvent.keyDown(input, { key: 'Escape' })
+
+    expect(within(await rowOf('Альфа')).queryByRole('spinbutton')).toBeNull()
+    expect(text(await rowOf('Альфа'))).toMatch(/1 000/)
+    expect(document.activeElement).toBe(await pencil('Альфа', 'Сума'))
+    expect(updates(api)).toEqual([])
+  })
+
+  it('без права «угоди: змінювати» поля сделки не правятся; колонка контакта — по праву на контакт', async () => {
+    const { api, deal } = setup({ permissions: withoutEdit('deals') })
+    deal.contactPhone = '+380671234567'
+    await renderList(api)
+    // Карандаш поля контакта есть: право «контакти: змінювати» осталось (пункт 2 тикета).
+    const phone = await pencil('Альфа', 'Телефон (Контакт)')
+    const row = await rowOf('Альфа')
+    const edits = within(row)
+      .queryAllByRole('button', { name: /^Змінити/ })
+      .map((button) => button.getAttribute('aria-label'))
+    expect(edits).toEqual([phone.getAttribute('aria-label')])
+    // Заголовок — ссылка на страницу сделки, как раньше.
+    expect(within(row).getByRole('link', { name: 'Альфа' })).toBeTruthy()
+  })
+
+  it('без права «контакти: змінювати» колонка контакта не правится, поля сделки — да', async () => {
+    const { api, deal } = setup({ permissions: withoutEdit('contacts') })
+    deal.contactPhone = '+380671234567'
+    await renderList(api)
+    expect(await pencil('Альфа', 'Сума')).toBeTruthy()
+    expect(
+      within(await rowOf('Альфа')).queryByRole('button', { name: 'Змінити «Телефон (Контакт)»' }),
+    ).toBeNull()
+  })
+
+  it('поле группы «только чтение» не правится, остальные — да', async () => {
+    const { api } = setup()
+    await renderList(api)
+    expect(await pencil('Альфа', 'Сума')).toBeTruthy()
+    expect(
+      within(await rowOf('Альфа')).queryByRole('button', { name: 'Змінити «Поле locked»' }),
+    ).toBeNull()
+  })
+
+  it('отказ сохранения: значение возвращается, сообщение — в live-области', async () => {
+    const { api } = setup()
+    api.failNext = new ListsApiError(500, 'INTERNAL')
+    await renderList(api)
+    fireEvent.click(await pencil('Альфа', 'Сума'))
+    const input = within(await rowOf('Альфа')).getByRole('spinbutton', { name: 'Сума' })
+    fireEvent.change(input, { target: { value: '1500' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    expect((await screen.findByRole('alert')).textContent).toMatch(/Сума/)
+    expect(within(await rowOf('Альфа')).queryByRole('spinbutton')).toBeNull()
+    expect(text(await rowOf('Альфа'))).toMatch(/1 000/)
+  })
+
+  it('заголовок — ссылка на сделку; карандаш у него — отдельная кнопка', async () => {
+    const { api, deal } = setup()
+    await renderList(api)
+    const row = await rowOf('Альфа')
+    expect(within(row).getByRole('link', { name: 'Альфа' }).getAttribute('href')).toContain(
+      `/deals/${deal.id}`,
+    )
+    fireEvent.click(await pencil('Альфа', 'Назва'))
+    const input = within(await rowOf('Альфа')).getByRole('textbox', { name: 'Назва' })
+    fireEvent.change(input, { target: { value: 'Альфа-2' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(await screen.findByRole('link', { name: 'Альфа-2' })).toBeTruthy()
+    expect(updates(api)).toEqual([
+      { method: 'updateDeal', entity: deal.id, value: { title: 'Альфа-2' } },
+    ])
+  })
+
+  it('смена этапа с обязательными полями открывает окно «Заповніть поля…»; «Зберегти» меняет этап', async () => {
+    const { api, deal } = setup()
+    api.stageRequirements[LIST_STAGE_CALL] = ['budget']
+    await renderList(api)
+    fireEvent.click(await pencil('Альфа', 'Етап'))
+    const stage = within(await rowOf('Альфа')).getByRole('combobox', { name: 'Етап' })
+    fireEvent.change(stage, { target: { value: LIST_STAGE_CALL } })
+    fireEvent.keyDown(stage, { key: 'Enter' })
+
+    const dialog = await screen.findByRole('dialog', { name: /Заповніть поля для етапу «Дзвінок»/ })
+    fireEvent.change(within(dialog).getByRole('textbox', { name: /Поле budget/ }), {
+      target: { value: '15 000' },
+    })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    await waitFor(async () => expect(text(await rowOf('Альфа'))).toContain('Дзвінок'))
+    expect(updates(api, 'changeDealStage').map((call) => call.value)).toEqual([
+      { stageId: LIST_STAGE_CALL, custom: undefined },
+      { stageId: LIST_STAGE_CALL, custom: { budget: '15 000' } },
+    ])
+    expect(api.rows.deals.find((d) => d.id === deal.id)?.stageId).toBe(LIST_STAGE_CALL)
+  })
+
+  it('с клавиатуры: Tab до ячейки суммы, Enter, ввод, Enter', async () => {
+    const { api, deal } = setup()
+    await renderList(api)
+    const target = await pencil('Альфа', 'Сума')
+    const user = userEvent.setup()
+    for (let i = 0; i < 80 && document.activeElement !== target; i += 1) await user.tab()
+    expect(document.activeElement).toBe(target)
+    await user.keyboard('{Enter}')
+    const input = within(await rowOf('Альфа')).getByRole('spinbutton', { name: 'Сума' })
+    expect(document.activeElement).toBe(input)
+    await user.clear(input)
+    await user.type(input, '2500{Enter}')
+
+    await waitFor(() => expect(text(screen.getByRole('row', { name: /Альфа/ }))).toMatch(/2 500/))
+    expect(updates(api)).toEqual([
+      { method: 'updateDeal', entity: deal.id, value: { amount: 2500 } },
+    ])
+  })
+
+  it('организация сделки: поиск записи в ячейке, выбор, Enter — новая организация в строке', async () => {
+    const { api, deal } = setup()
+    api.rows.organizations = [
+      fakeOrganizationRow({ id: MENU_ORGANIZATION.id, name: MENU_ORGANIZATION.label }),
+    ]
+    api.savedColumns.deals = ['title', 'organization']
+    await renderList(api)
+    fireEvent.click(await pencil('Альфа', 'Організація'))
+    const group = within(await rowOf('Альфа')).getByRole('group', { name: 'Організація' })
+    const search = within(group).getByRole('combobox')
+    fireEvent.change(search, { target: { value: 'Виг' } })
+    fireEvent.mouseDown(await screen.findByRole('option', { name: MENU_ORGANIZATION.label }))
+    fireEvent.keyDown(search, { key: 'Enter' })
+
+    await waitFor(async () =>
+      expect(
+        within(await rowOf('Альфа')).getByRole('link', { name: MENU_ORGANIZATION.label }),
+      ).toBeTruthy(),
+    )
+    expect(updates(api)).toEqual([
+      { method: 'updateDeal', entity: deal.id, value: { organizationId: MENU_ORGANIZATION.id } },
+    ])
+  })
+
+  it('колонка контакта правится как поле контакта: телефон основного контакта', async () => {
+    const { api, deal } = setup()
+    deal.contactPhone = '+380671234567'
+    await renderList(api)
+    fireEvent.click(await pencil('Альфа', 'Телефон (Контакт)'))
+    const input = within(await rowOf('Альфа')).getByRole('textbox', { name: 'Телефон (Контакт)' })
+    fireEvent.change(input, { target: { value: '+380501112233' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    await waitFor(async () => expect(text(await rowOf('Альфа'))).toContain('+380501112233'))
+    expect(updates(api, 'updateRelated')).toEqual([
+      {
+        method: 'updateRelated',
+        entity: `contact:${deal.primaryContactId}`,
+        value: { phone: '+380501112233' },
+      },
+    ])
+  })
+
+  it('таблица с карандашами и с открытым редактором — без нарушений axe', async () => {
+    const { api } = setup()
+    await renderList(api)
+    await pencil('Альфа', 'Сума')
+    expect(await axeViolations(await table())).toEqual([])
+    fireEvent.click(await pencil('Альфа', 'Сума'))
+    expect(await axeViolations(await table())).toEqual([])
+  })
+})

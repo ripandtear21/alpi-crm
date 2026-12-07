@@ -130,14 +130,14 @@ describe('список сделок', () => {
     expect(await screen.findByText('3 угоди', { selector: '.list-count' })).toBeTruthy()
     expect(await titles()).toHaveLength(3)
 
-    fireEvent.click(screen.getByRole('button', { name: /Сума/ }))
+    fireEvent.click(screen.getByRole('button', { name: /^Сума/ }))
     await waitFor(async () => expect(await titles()).toEqual(['Мала', 'Середня', 'Велика']))
     expect(api.calls.at(-1)).toMatchObject({ method: 'page', value: { sort: 'amount:asc' } })
     expect(screen.getByRole('columnheader', { name: /Сума/ }).getAttribute('aria-sort')).toBe(
       'ascending',
     )
 
-    fireEvent.click(screen.getByRole('button', { name: /Сума/ }))
+    fireEvent.click(screen.getByRole('button', { name: /^Сума/ }))
     await waitFor(async () => expect(await titles()).toEqual(['Велика', 'Середня', 'Мала']))
   }, 15_000)
 
@@ -391,7 +391,7 @@ describe('список сделок', () => {
     fireEvent.change(within(panel).getByLabelText('Значення'), { target: { value: 'won' } })
     fireEvent.click(within(panel).getByRole('button', { name: 'Застосувати' }))
     await waitFor(async () => expect(await titles()).toHaveLength(2))
-    fireEvent.click(screen.getByRole('button', { name: /Сума/ }))
+    fireEvent.click(screen.getByRole('button', { name: /^Сума/ }))
 
     await waitFor(async () => expect(await titles()).toEqual(['Виграна дешева', 'Виграна дорога']))
     const won = { and: [{ field: 'status', op: 'eq', value: 'won' }] }
