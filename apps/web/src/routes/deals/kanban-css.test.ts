@@ -60,6 +60,46 @@ describe('колонки канбана', () => {
     expect(body('.kanban-col__cards')).toMatch(/grid-template-columns:\s*minmax\(0,\s*1fr\);/)
   })
 
+  // Тикет crm-pipedrive-look/61: низ доски ровный — колонки одной высоты до низа доски, фон один,
+  // рамки нет; пустая колонка — бледная подпись без блока.
+  it('колонки на всю высоту доски: доска тянет колонки, область карточек занимает остаток', () => {
+    expect(body('.kanban-board')).toContain('align-items: stretch;')
+    const col = body('.kanban-col')
+    expect(col).toMatch(/display:\s*flex;/)
+    expect(col).toContain('flex-direction: column;')
+    const cards = body('.kanban-col__cards')
+    expect(cards).toContain('flex: 1;')
+    expect(cards).toContain('align-content: start;')
+    // Нижний край — у низа окна: высота области не меньше её предела прокрутки.
+    const limit = /max-height:\s*([^;]+);/.exec(cards)?.[1]
+    expect(limit).toBeDefined()
+    expect(cards).toContain(`min-height: ${limit};`)
+  })
+
+  it('колонка без рамки, фон один у всех колонок; пустая подпись — бледная, без рамки и фона', () => {
+    const cards = body('.kanban-col__cards')
+    expect(cards).not.toMatch(/box-shadow:|border:/)
+    expect(cards).toMatch(/background:\s*[^;]+;/)
+    // Фон задан только общим правилом: ни у одного другого правила колонки своего фона нет,
+    // кроме подсветки цели перетаскивания.
+    const own = rules(css).filter(
+      (rule) =>
+        rule.selectors.some((s) => /\.kanban-col(?:__cards|__empty)?$/.test(s)) &&
+        /background/.test(rule.body),
+    )
+    expect(own.map((rule) => rule.selectors.join(', '))).toEqual([
+      '.kanban-col__cards',
+      '.kanban-col--over .kanban-col__cards',
+    ])
+    const empty = body('.kanban-col__empty')
+    expect(empty).not.toMatch(/box-shadow:|border:|background/)
+    expect(empty).toContain('color: var(--ink-3);')
+  })
+
+  it('точка застоя не наезжает на заголовок: справа у заголовка 16 px', () => {
+    expect(body('.kanban-card--rotten .deal-card__title')).toContain('padding-right: 16px;')
+  })
+
   it('шапка — шеврон: стрелка справа, у не первой колонки — выемка слева', () => {
     expect(body('.kanban-col__head')).toMatch(/clip-path:\s*polygon\(/)
     expect(body('.kanban-col:first-child .kanban-col__head')).toMatch(/clip-path:\s*polygon\(/)
@@ -146,6 +186,18 @@ function contrast(a: Rgba, b: Rgba): number {
   const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x) as [number, number]
   return (hi + 0.05) / (lo + 0.05)
 }
+
+// Тикет crm-pipedrive-look/61: «×», «↗», «⌃», «⌄» на левом краю боковой панели — с шагом 32 px:
+// кнопки и ссылка 32 × 32 вплотную, без зазора.
+describe('кнопки на левом краю боковой панели сделки', () => {
+  it('шаг 32 px: кнопка 32 × 32, зазора нет', () => {
+    expect(body('.deal-panel__rail')).toContain('gap: 0;')
+    const button = body('.deal-panel__rail .ui-button')
+    expect(button).toContain('width: 32px;')
+    expect(button).toContain('height: 32px;')
+    expect(button).toContain('padding: 0;')
+  })
+})
 
 describe('фон шапки колонки', () => {
   const background = body('.kanban-col__head').match(/background:\s*var\(--([\w-]+)\);/)?.[1]

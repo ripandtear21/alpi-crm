@@ -1,7 +1,8 @@
 # Канбан: карточки без владельца той же высоты, колонки до низа доски, шаг иконок боковой панели
 
 Type: task
-Status: open
+Status: claimed 2026-12-07T02:11Z
+Branch: crm-pipedrive-look/61
 Blocked by: 50
 Source: отчёт о проверке вёрстки `/Users/Bogdan/projects/alpi-crm-screens/layout-fixes-2026-12-06.md` (п. 4, 5 и часть п. 6 про иконки навигации боковой панели; скриншоты `01-deals-kanban`, `22-manager-kanban`, `02-kanban-deal-panel` в `/Users/Bogdan/projects/alpi-crm-screens/all/`); экран Pipedrive — `docs/research/pipedrive-screens.md` §2.2, §2.3, §3.1. Блокирован тикетом 50: оба правят `kanban-page.tsx` и `kanban.css` (а через него — после 12 и 48).
 

@@ -24,21 +24,23 @@
  * Колонки как в Pipedrive (тикет crm-pipedrive-look/11, docs/research/pipedrive-screens.md §2.2):
  * узкие, почти вплотную — шапки читаются цепочкой этапов. 184 px через 4 px: на 1440 px (левая
  * панель 56 px) помещается 7 колонок целиком и край восьмой — видно, что дальше есть ещё; лишние
- * уходят под горизонтальную прокрутку.
+ * уходят под горизонтальную прокрутку. Колонки одной высоты до низа доски (тикет
+ * crm-pipedrive-look/61): доска тянет их, область карточек занимает остаток колонки.
  */
 .kanban-board {
   display: flex;
   gap: 4px;
   overflow-x: auto;
   padding: 2px 2px 24px;
-  align-items: flex-start;
+  align-items: stretch;
   scrollbar-width: thin;
 }
 
 .kanban-col {
   width: 184px;
   flex: none;
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: 4px;
 }
 
@@ -90,19 +92,25 @@
   white-space: nowrap;
 }
 
+/*
+ * Область карточек — до низа окна у каждой колонки (тикет crm-pipedrive-look/61): высота не меньше
+ * предела прокрутки, поэтому низ доски ровный и у пустой, и у полной колонки. Фон один у всех
+ * колонок, рамки нет — колонки отделяет зазор, как в Pipedrive.
+ */
 .kanban-col__cards {
   display: grid;
   /* Колонка сетки не шире колонки канбана: широкая карточка не раздвигает её и не даёт прокрутки. */
   grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  flex: 1;
   gap: var(--s-2);
   padding: var(--s-1);
-  min-height: 80px;
+  min-height: calc(100vh - 290px);
   max-height: calc(100vh - 290px);
   overflow-y: auto;
   scrollbar-width: thin;
   border-radius: var(--r-chip);
   background: color-mix(in srgb, var(--surface) 70%, transparent);
-  box-shadow: inset 0 0 0 1px var(--line);
   transition:
     box-shadow var(--dur-fast),
     background-color var(--dur-fast);
@@ -113,9 +121,10 @@
   background: var(--accent-wash);
 }
 
+/* Пустой этап — бледная подпись без своего блока (Pipedrive §2.2: только шапка и сумма). */
 .kanban-col__empty {
   margin: 0;
-  padding: var(--s-3);
+  padding: var(--s-2);
   color: var(--ink-3);
   font-size: var(--fs-small);
   text-align: center;
@@ -233,9 +242,10 @@
     0 0 0 1px var(--line-2);
 }
 
-/* Место под точку: длинное название не заходит под неё. */
+/* Место под точку (8 px в 8 px от края): длинное название не заходит под неё (тикет
+   crm-pipedrive-look/61 — было 12 px, текст подходил к точке вплотную). */
 .kanban-card--rotten .deal-card__title {
-  padding-right: 12px;
+  padding-right: 16px;
 }
 
 .kanban-card__rotten {
@@ -364,17 +374,22 @@
   box-shadow: var(--shadow);
 }
 
+/* Кнопки «×», «↗», «⌃», «⌄» — квадраты 32 × 32 вплотную: шаг ровно 32 px (тикет
+   crm-pipedrive-look/61). На сенсорном экране min-height из ui.css (44 px) главнее height. */
 .deal-panel__rail {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: var(--s-1);
+  gap: 0;
   padding: var(--s-3) var(--s-1);
   border-right: 1px solid var(--line);
   background: var(--surface);
 }
 
 .deal-panel__rail .ui-button {
+  width: 32px;
+  height: 32px;
+  padding: 0;
   font-size: 18px;
 }
 

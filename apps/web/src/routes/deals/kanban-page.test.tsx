@@ -1482,9 +1482,40 @@ describe('панель и колонки канбана как в Pipedrive (т�
     const hint = within(head('Контакт')).getByTitle(/курс НБУ на 27\.11\.2026/)
     expect(hint.getAttribute('title')).toMatch(/250\s*₴/)
     expect(hint.getAttribute('title')).toMatch(/20\s*\$/)
-    // Пустая колонка — нули, без подсказки.
-    expect(visibleSummary('Оплата')).toMatch(/^0\s₴ · 0 угод$/)
+    // Пустая колонка — в том же формате «≈ N ₴ · M угод» (тикет crm-pipedrive-look/61), без подсказки.
+    expect(visibleSummary('Оплата')).toMatch(/^≈ 0\s₴ · 0 угод$/)
     expect(summary('Оплата').querySelector('[title]')).toBeNull()
+  })
+
+  it('итог пустого этапа «≈ 0 ₴ · 0 угод» — в том же формате, что у непустого, и без курса (тикет crm-pipedrive-look/61)', async () => {
+    const api = fakeDealsApi([fakeDeal({ title: 'Гривня', amount: 250, currency: 'UAH' })])
+    api.rates = RATES
+    await renderKanban({ api })
+    await waitFor(() => expect(visibleSummary('Новий лід')).toMatch(/^≈ 250\s₴ · 1 угода$/))
+    // Тот же вид строки: «≈», сумма с ₴, «·», число и слово — и та же разметка суммы.
+    const shape = /^≈ [\d\s]+\s₴ · \d+ угод[аи]?$/
+    for (const name of ['Новий лід', 'Контакт', 'Оплата'])
+      expect(visibleSummary(name)).toMatch(shape)
+    expect(visibleSummary('Контакт')).toBe(visibleSummary('Оплата'))
+    expect(visibleSummary('Оплата')).toMatch(/^≈ 0\s₴ · 0 угод$/)
+    for (const name of ['Новий лід', 'Оплата']) {
+      expect(summary(name).querySelector('.uah-total'), name).not.toBeNull()
+    }
+    cleanup()
+
+    // Без курса НБУ у пустого этапа — тоже «≈ 0 ₴»: ноль в любой валюте — ноль.
+    await renderKanban({ deals: [fakeDeal({ title: 'Євро', amount: 100, currency: 'EUR' })] })
+    await waitFor(() => expect(visibleSummary('Новий лід')).toMatch(/ · 1 угода$/))
+    expect(visibleSummary('Оплата')).toMatch(/^≈ 0\s₴ · 0 угод$/)
+  })
+
+  it('пустой этап: бледная подпись «Угод немає.» без своего блока, у колонки нет пустых карточек', async () => {
+    await renderKanban({ deals: [fakeDeal({ title: 'Євро' })] })
+    await cardIn('Новий лід', 'Євро')
+    const empty = within(column('Оплата')).getByText('Угод немає.')
+    // Подпись — прямо в колонке карточек, не в отдельном блоке с рамкой.
+    expect(empty.parentElement?.classList.contains('kanban-col__cards')).toBe(true)
+    expect(column('Оплата').querySelectorAll('article')).toHaveLength(0)
   })
 
   it('без курса: суммы по валютам одной строкой, «курс НБУ недоступний» — в подсказке', async () => {

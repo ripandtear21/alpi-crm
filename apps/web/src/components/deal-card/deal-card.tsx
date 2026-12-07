@@ -14,8 +14,9 @@ import './deal-card.css'
 // docs/research/pipedrive-screens.md, §2.3). Сверху вниз: полоска меток (подсказка — названия),
 // название (ссылка на карточку сделки, до 4 строк), организация, основной контакт, дата
 // («Створено» или «Час оновлення» — по сортировке канбана), плашка «Виграно» / «Програно» у
-// закрытой, сумма с валютой. Внизу слева — круг с инициалами ответственного (подсказка — имя) или
-// «без відповідального» с кнопкой «Взяти в роботу», справа — метка следующей задачи (тикет
+// закрытой, сумма с валютой (у сделки без ответственного справа от неё — плашка
+// «без відповідального»). Внизу слева — круг с инициалами ответственного (подсказка — имя) или
+// кнопка «Взяти в роботу» на его месте (тикет crm-pipedrive-look/61), справа — метка следующей задачи (тикет
 // crm-tasks/07: её передаёт канбан — ей нужны проект и пользователь) и меню действий — смена
 // этапа, выигрыш, проигрыш: на телефоне перетаскивания нет, а с клавиатуры так удобнее.
 
@@ -154,17 +155,24 @@ export function DealCard({
           {deal.status === 'won' ? t('card.status.won') : t('card.status.lost')}
         </Badge>
       )}
-      <span className="deal-card__amount">{format.formatMoney(deal.amount, deal.currency)}</span>
+      {/* Строка суммы есть у каждой карточки: у сделки без ответственного справа в ней плашка
+          «без відповідального» (тикет crm-pipedrive-look/61) — карточка не выше остальных. Вид —
+          как у Badge tone="ask"; у Badge нет подсказки, а обрезанной «…» плашке она нужна. */}
+      <div className="deal-card__money">
+        <span className="deal-card__amount">{format.formatMoney(deal.amount, deal.currency)}</span>
+        {deal.ownerId === null && (
+          <span className="ui-badge ui-badge--ask" title={t('card.noOwner')}>
+            {t('card.noOwner')}
+          </span>
+        )}
+      </div>
       <div className="deal-card__row">
         {deal.ownerId === null ? (
-          <span className="deal-card__queue">
-            <Badge tone="ask">{t('card.noOwner')}</Badge>
-            {onTake && (
-              <Button size="sm" variant="secondary" onClick={onTake}>
-                {t('card.take')}
-              </Button>
-            )}
-          </span>
+          onTake && (
+            <Button size="sm" variant="secondary" className="deal-card__take" onClick={onTake}>
+              {t('card.take')}
+            </Button>
+          )
         ) : (
           // Имя — для экранного диктора и e2e (acceptance.spec.ts читает `.deal-card__row
           // .deal-card__meta`), на экране — круг с инициалами и подсказка.

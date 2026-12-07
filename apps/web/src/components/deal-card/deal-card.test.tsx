@@ -112,6 +112,44 @@ describe('карточка сделки на канбане', () => {
     expect(card.querySelector('.deal-card__initials')).toBeNull()
   })
 
+  it('без ответственного «Взяти в роботу» — в нижней строке на месте круга; строк столько же, сколько у карточки с ответственным (тикет crm-pipedrive-look/61)', () => {
+    // Строки сетки карточки — её прямые потомки.
+    const rows = (card: HTMLElement) =>
+      [...card.children].map((child) => child.className.replace(/\s.*/, ''))
+    const owned = rows(renderCard())
+    cleanup()
+    const card = renderCard({ ownerId: null, ownerName: null }, { onTake: () => {} })
+    expect(rows(card)).toEqual(owned)
+
+    const row = card.querySelector('.deal-card__row') as HTMLElement
+    const take = within(row).getByRole('button', { name: 'Взяти в роботу' })
+    // Слева — первой в строке, как круг с инициалами; справа — метка задачи и «⋯».
+    expect(row.firstElementChild).toBe(take)
+    expectInOrder([
+      take,
+      within(row).getByText('задача'),
+      within(row).getByRole('button', { name: 'Дії з угодою «Курс англійської для команди»' }),
+    ])
+    // Плашка «без відповідального» остаётся (решение владельца 2026-12-06) — в строке суммы, после
+    // суммы: в нижней строке рядом с кнопкой, задачей и «⋯» в колонке 184 px ей места нет.
+    const badge = within(card).getByText('без відповідального')
+    expect(row.contains(badge)).toBe(false)
+    const money = card.querySelector('.deal-card__money') as HTMLElement
+    expectInOrder([money.querySelector('.deal-card__amount') as HTMLElement, badge])
+    expect(money.contains(badge)).toBe(true)
+    expect(badge.getAttribute('title')).toBe('без відповідального')
+    // Имени ответственного в нижней строке нет: e2e читает его как `.deal-card__row .deal-card__meta`.
+    expect(row.querySelector('.deal-card__meta')).toBeNull()
+  })
+
+  it('без «Взяти в роботу» (закрытая сделка) нижняя строка слева пуста, плашка — в строке суммы', () => {
+    const card = renderCard({ ownerId: null, ownerName: null, status: 'won' })
+    const row = card.querySelector('.deal-card__row') as HTMLElement
+    expect(within(row).queryByRole('button', { name: 'Взяти в роботу' })).toBeNull()
+    const money = card.querySelector('.deal-card__money') as HTMLElement
+    expect(within(money).getByText('без відповідального')).toBeTruthy()
+  })
+
   it('организация вне охвата или без организации (organizationName: null) не показывается', () => {
     const card = renderCard({ organizationName: null })
     expect(card.querySelector('.deal-card__org')).toBeNull()

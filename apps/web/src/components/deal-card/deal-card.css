@@ -79,22 +79,60 @@
 }
 
 /*
- * Нижняя строка переносится: в узкой колонке канбана (тикет crm-pipedrive-look/11) у сделки без
- * ответственного «без відповідального», «Взяти в роботу», метка задачи и «⋯» в одну строку не
- * помещаются и раздвигали бы колонку.
+ * Нижняя строка — одна у всех карточек (тикет crm-pipedrive-look/61): слева круг ответственного
+ * или «Взяти в роботу», справа метка задачи и «⋯». Строка не переносится: в колонке 184 px
+ * (тикет crm-pipedrive-look/11) места не хватит — сжимается кнопка, текст обрезается «…».
  */
 .kanban-card .deal-card__row {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
-  gap: var(--s-2);
+  gap: var(--s-1);
+  min-width: 0;
   min-height: 24px;
 }
 
+/* «Взяти в роботу» на месте круга ответственного: высотой 24 px, как круг. block, а не flex
+   .ui-button: в flex текст — анонимный элемент, и «…» к нему не применяется. */
+.kanban-card .deal-card__take {
+  display: block;
+  height: 24px;
+  min-height: 0;
+  min-width: 0;
+  padding: 0 5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  /* 12 px, как итог в шапке колонки: «Взяти в роботу» целиком помещается в 96 px строки. */
+  font-size: 12px;
+  line-height: 24px;
+}
+
+/* Строка суммы: сумма слева, у сделки без ответственного справа — плашка «без відповідального». */
+.kanban-card .deal-card__money {
+  display: flex;
+  align-items: center;
+  gap: var(--s-1);
+  min-width: 0;
+}
+
 .kanban-card .deal-card__amount {
+  flex: none;
   font-variant-numeric: tabular-nums;
   font-size: var(--fs-ui);
+}
+
+/* Плашка занимает остаток строки и не шире его: длинная подпись обрезается «…», целиком — в
+   подсказке. У .ui-badge inline-flex: текст в нём — анонимный flex-элемент, «…» к нему не
+   применяется, поэтому block. */
+.kanban-card .deal-card__money > .ui-badge {
+  display: block;
+  min-width: 0;
+  margin-left: auto;
+  padding-inline: 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Круг с инициалами ответственного (как аватар в шапке, layout/app-layout.css). */
@@ -114,28 +152,21 @@
 /* Справа в нижней строке — метка следующей задачи и меню «⋯». */
 .kanban-card .deal-card__end {
   display: flex;
+  flex: none;
   align-items: center;
   gap: var(--s-1);
   margin-left: auto;
 }
 
-.kanban-card .deal-card__queue {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--s-2);
-  min-width: 0;
+/* Метка задачи и «⋯» — по 24 px, как круг и кнопка слева: в 152 px строки остаётся 96 px на
+   «Взяти в роботу». */
+.kanban-card .deal-card__task > .next-task {
+  min-width: 24px;
 }
 
-/* Плашка и кнопка очереди не шире карточки; длинная подпись плашки обрезается «…». */
-.kanban-card .deal-card__queue > * {
-  max-width: 100%;
-}
-
-.kanban-card .deal-card__queue > .ui-badge {
-  display: inline-block;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.kanban-card .deal-card__end .ui-menu > .ui-button {
+  min-width: 24px;
+  padding-inline: var(--s-1);
 }
 
 .kanban-card .deal-card__task:empty {
