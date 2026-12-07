@@ -163,3 +163,10 @@ Code: `apps/web/src/routes/deals/$dealId/deal-card.css:156-170` · key lines: 15
 3. Почему у аватара появился `flex: none`, если ширина и высота уже были 32 px?
    - Ответ: в тесной flex-строке элемент сжимается по ширине ниже заданной; так получился овал 22×32.
    - Строки: `apps/web/src/routes/deals/$dealId/deal-card.css:102-105`
+
+## 7. Что нашёл review и что осталось
+
+> VERIFIED
+> Noted: отдельного теста клавиатуры для меню владельца нет — оно на общем apps/web/src/ui/menu.tsx, клавиатуру покрывает menu.test.tsx; скриншоты светлой и тёмной темы (пункт 3) не сняты — нет браузерного профиля
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 60132
