@@ -187,7 +187,7 @@ function TrashTab({
         <p>{t('trash.empty')}</p>
       ) : (
         <div className="ui-table-wrap">
-          <table className="ui-table">
+          <table className="ui-table trash-table">
             <caption className="visually-hidden">
               {t('trash.caption')} — {t(`trash.types.${type}`)}
             </caption>
@@ -198,7 +198,11 @@ function TrashTab({
                 <th scope="col">{t('trash.deletedAt')}</th>
                 <th scope="col">{t('trash.deletedBy')}</th>
                 <th scope="col">{t('trash.purgeAt')}</th>
-                {(canRestore || canPurge) && <th scope="col">{t('trash.actions')}</th>}
+                {(canRestore || canPurge) && (
+                  <th scope="col" className="trash-table__actions">
+                    {t('trash.actions')}
+                  </th>
+                )}
               </tr>
             </thead>
             <tbody>
@@ -210,17 +214,19 @@ function TrashTab({
                   <td>{item.deletedByName ?? ''}</td>
                   <td>{format.formatDate(item.purgeAt)}</td>
                   {(canRestore || canPurge) && (
-                    <td className="trash-actions">
-                      {canRestore && (
-                        <Button size="sm" onClick={() => void act(item, 'restore')}>
-                          {t('trash.restore')}
-                        </Button>
-                      )}
-                      {canPurge && (
-                        <Button size="sm" variant="danger" onClick={() => setPurging(item)}>
-                          {t('trash.purge')}
-                        </Button>
-                      )}
+                    <td className="trash-table__actions">
+                      <div className="trash-actions">
+                        {canRestore && (
+                          <Button size="sm" onClick={() => void act(item, 'restore')}>
+                            {t('trash.restore')}
+                          </Button>
+                        )}
+                        {canPurge && (
+                          <Button size="sm" variant="danger" onClick={() => setPurging(item)}>
+                            {t('trash.purge')}
+                          </Button>
+                        )}
+                      </div>
                     </td>
                   )}
                 </tr>

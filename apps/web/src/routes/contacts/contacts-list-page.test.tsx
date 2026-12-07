@@ -262,6 +262,25 @@ describe('колонки списка контактов', () => {
     ])
   })
 
+  it('числа сделок и их заголовки — по правому краю (тикет crm-pipedrive-look/59)', async () => {
+    await renderContacts(fullPermissions(), rows())
+    const table = await screen.findByRole('table', { name: /за фільтром/ })
+    const link = await within(table).findByRole('link', { name: 'Ірина Мельник' })
+    const numeric = (element: HTMLElement) => element.classList.contains('ui-table__num')
+    const header = (name: string) =>
+      within(table)
+        .getAllByRole('columnheader')
+        .find((th) => (th.textContent ?? '').replace(/[↕↑↓]/g, '').trim() === name) as HTMLElement
+    expect(numeric(header('Закриті угоди'))).toBe(true)
+    expect(numeric(header('Відкриті угоди'))).toBe(true)
+    expect(numeric(header('Email'))).toBe(false)
+    const row = within(link.closest('tr') as HTMLElement)
+      .getAllByRole('cell')
+      .filter((td) => !within(td).queryByRole('checkbox'))
+    // Пятая и шестая ячейки — «Закриті угоди» и «Відкриті угоди», остальные — слева.
+    expect(row.map(numeric)).toEqual([false, false, false, false, true, true, false, false])
+  })
+
   it('таблица с новыми колонками — без нарушений axe', async () => {
     await renderContacts(fullPermissions(), rows())
     const table = await screen.findByRole('table', { name: /за фільтром/ })

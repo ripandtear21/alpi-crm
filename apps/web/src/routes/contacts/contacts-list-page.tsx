@@ -143,8 +143,9 @@ function ContactsListBody({
     updatedAt: { key: 'updatedAt', cell: (row) => format.formatDate(row.updatedAt) },
     // Как в Pipedrive (тикет crm-pipedrive-look/19): сделки и задачи в охвате пользователя
     // считает сервер; колонки, которых он не считал, — пустые.
-    closedDeals: { key: 'closedDeals', cell: (row) => count(row.closedDeals) },
-    openDeals: { key: 'openDeals', cell: (row) => count(row.openDeals) },
+    // Числа — по правому краю вместе с заголовком (тикет crm-pipedrive-look/59).
+    closedDeals: { key: 'closedDeals', numeric: true, cell: (row) => count(row.closedDeals) },
+    openDeals: { key: 'openDeals', numeric: true, cell: (row) => count(row.openDeals) },
     nextTaskDate: {
       key: 'nextTaskDate',
       cell: (row) =>

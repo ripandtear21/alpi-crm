@@ -1,7 +1,9 @@
 # Таблицы: шапка на одной оси, числа вправо, строки ниже, итог и действия на своих местах
 
 Type: task
-Status: open
+Status: claimed 2026-12-07T12:01Z
+PR: #299
+Branch: crm-pipedrive-look/59
 Blocked by: 51, 57
 Source: отчёт о проверке вёрстки `/Users/Bogdan/projects/alpi-crm-screens/layout-fixes-2026-12-06.md` (п. 11, 23; скриншоты `03-deals-list`, `03-deals-list-full`, `09-contacts-list`, `18-trash` в `/Users/Bogdan/projects/alpi-crm-screens/all/`); экран Pipedrive — `docs/research/pipedrive-screens.md` §2.4 (таблица). Блокирован: 51 правит `list-view.tsx`, `lists.css` и страницы списков (а через него — после цепочки `list-view.tsx` 14–18 и тикета 27); 57 правит `apps/web/src/ui/ui.css`.
 
@@ -38,8 +40,10 @@ Source: отчёт о проверке вёрстки `/Users/Bogdan/projects/al
 ## Done when
 
 - [ ] Тест таблицы: числовые колонки и их заголовки помечены выравниванием вправо (класс или атрибут колонки).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/ui/table.test.tsx apps/web/src/routes/contacts/contacts-list-page.test.tsx apps/web/src/routes/deals/list/lists.test.tsx` exit 0 · mac - · 19a89c1f15179513b2bee747257ca47bcce524b2
 - [ ] Скриншоты светлой и тёмной темы 1440 px и 390 px: список сделок, контактов, корзина — чекбокс шапки на оси подписей, суммы и их заголовки справа, строка не выше 36 px, «Показати ще» по центру, действия корзины справа.
 - [ ] Проверка axe без нарушений.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/lists.test.tsx apps/web/src/routes/contacts/contacts-list-page.test.tsx` exit 0 (axe на таблице корзины и контактов) · mac - · 19a89c1f15179513b2bee747257ca47bcce524b2
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
 ## Результат

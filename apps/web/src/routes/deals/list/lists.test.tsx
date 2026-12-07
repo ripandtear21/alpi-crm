@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { type FieldDefinitionSummary, fullPermissions, type RolePermissions } from '@alpi/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
@@ -2097,5 +2099,74 @@ describe('корзина', () => {
       `POST /api/v1/tasks/${trashed.id}/restore`,
       `DELETE /api/v1/tasks/${trashed.id}/permanent`,
     ])
+  })
+})
+
+// Итог, «Показати ще» и действия корзины (тикет crm-pipedrive-look/59): happy-dom стили не
+// считает, поэтому вид проверяется по правилам lists.css, как в ui/menu.test.tsx.
+const listsCss = readFileSync(
+  fileURLToPath(import.meta.url).replace(/lists\.test\.tsx$/, 'lists.css'),
+  'utf8',
+).replace(/\/\*[\s\S]*?\*\//g, '')
+
+/** Тело правила lists.css с селектором ровно `selector` (первое такое). */
+function listsRule(selector: string): string {
+  const found = [...listsCss.matchAll(/([^{}]+)\{([^{}]*)\}/g)].find(
+    (match) => (match[1] ?? '').trim().replace(/\s+/g, ' ') === selector,
+  )?.[2]
+  expect(found, selector).toBeDefined()
+  return found ?? ''
+}
+
+describe('итог, «Показати ще» и действия корзины на своих местах (тикет crm-pipedrive-look/59)', () => {
+  it('итог в гривнах — под таблицей с отступом 12 px', () => {
+    expect(listsRule('.list-totals')).toMatch(/margin:\s*var\(--s-3\) 0 0;/)
+  })
+
+  it('«Показати ще» — по центру под таблицей списка и корзины', () => {
+    const more = listsRule('.list-page > .ui-button')
+    expect(more).toMatch(/width:\s*fit-content;/)
+    expect(more).toMatch(/margin:\s*var\(--s-3\) auto 0;/)
+    expect(listsRule('.trash-tab > .ui-button')).toMatch(/justify-self:\s*center;/)
+  })
+
+  it('ячейка правки не растягивает строку таблицы выше 36 px; флажок по центру строки', () => {
+    // Значения не переносятся: на узком экране таблица прокручивается вбок, строка не растёт.
+    expect(listsRule('.list-table td, .trash-table td')).toMatch(/white-space:\s*nowrap;/)
+    expect(listsRule('.list-table .list-cell')).toMatch(/min-height:\s*28px;/)
+    expect(listsRule('.list-table__check .ui-check')).toMatch(/align-items:\s*center;/)
+    expect(listsRule('.list-table__check .ui-check input')).toMatch(/margin:\s*0;/)
+  })
+
+  it('корзина: колонка действий и её заголовок — у правого края, без нарушений axe', async () => {
+    expect(listsRule('.ui-table :is(td, th).trash-table__actions')).toMatch(/text-align:\s*right;/)
+    expect(listsRule('.trash-actions')).toMatch(/justify-content:\s*flex-end;/)
+
+    const api = fakeListsApi()
+    api.trashItems = [
+      {
+        type: 'deal',
+        id: '00000000-0000-4000-9b00-000000000059',
+        title: 'Вигадана угода',
+        deletedAt: '2026-11-22T10:00:00.000Z',
+        deletedByName: null,
+        purgeAt: '2026-12-22T10:00:00.000Z',
+        record: null,
+      },
+    ]
+    await renderAt('/settings/trash', api)
+    const restore = await screen.findByRole('button', { name: 'Відновити' })
+    // Кнопки — в обёртке с flex внутри ячейки: сама ячейка остаётся ячейкой таблицы.
+    const wrapper = restore.parentElement as HTMLElement
+    expect(wrapper.className).toBe('trash-actions')
+    expect(wrapper.parentElement?.tagName).toBe('TD')
+    expect(wrapper.parentElement?.className).toBe('trash-table__actions')
+    const table = screen.getByRole('table')
+    expect(
+      within(table)
+        .getByRole('columnheader', { name: 'Дії' })
+        .classList.contains('trash-table__actions'),
+    ).toBe(true)
+    expect(await axeViolations(table)).toEqual([])
   })
 })
