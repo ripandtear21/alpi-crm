@@ -199,3 +199,54 @@ Code: `apps/web/src/ui/ui.css:373-385` · key lines: 377, 378, 380, 384
 3. Что произойдёт, если нажать Enter на «ще 4»?
    - Ответ: группа развернётся, вариант «ще 4» исчезнет. Выделение останется на том же месте списка, то есть на седьмом результате.
    - Строки: `apps/web/src/components/search-bar/search-bar.tsx:50-53`
+
+## 9. Что нашёл review и что осталось
+
+> VERIFIED
+> Noted: [low] docs/design/actum-design-system.md:25,75 — дизайн-система требует статус текстом с цветной точкой, тикет просит плашки (apps/web/src/ui/ui.css:373-405) — решение владельца по тикету
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 107413
+
+Code: `docs/design/actum-design-system.md:25-25` · key lines: 25
+
+```md
+   - статус показывайте текстом и маленькой цветной точкой, а не плашкой;
+```
+
+Code: `apps/web/src/ui/ui.css:373-405` · key lines: 373
+
+```css
+.ui-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-1);
+  height: 20px;
+  padding: 0 var(--s-2);
+  border-radius: var(--r-tag);
+  font: 500 var(--fs-chip) / 20px var(--ff-meta);
+  letter-spacing: var(--tr-num);
+  white-space: nowrap;
+  color: var(--ink-2);
+  background: color-mix(in srgb, var(--ink) 7%, transparent);
+}
+.ui-badge--accent {
+  color: var(--accent-text);
+  background: var(--accent-wash);
+}
+.ui-badge--win {
+  color: var(--win);
+  background: var(--win-wash);
+}
+.ui-badge--danger {
+  color: var(--danger);
+  background: var(--danger-wash);
+}
+.ui-badge--ask {
+  color: var(--ask);
+  background: var(--ask-wash);
+}
+
+/* ---------- всплывающее меню и подсказки поиска ---------- */
+.ui-menu {
+  position: relative;
+```
