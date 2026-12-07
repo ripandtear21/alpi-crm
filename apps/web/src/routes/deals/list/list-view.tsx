@@ -37,6 +37,7 @@ import {
   allowedVisibilities,
   type FilterSelection,
 } from '../../../components/filter-menu/selection.ts'
+import { PageToolbar, ToolbarRow } from '../../../components/page-toolbar/page-toolbar.tsx'
 import { projectQueryKey } from '../../../components/project-switcher/current-project.tsx'
 import { useFormat } from '../../../format/format-provider.tsx'
 import { Button } from '../../../ui/button.tsx'
@@ -44,6 +45,7 @@ import { Checkbox } from '../../../ui/checkbox.tsx'
 import { cx } from '../../../ui/cx.ts'
 import { Notice, Skeleton, useAutoHide } from '../../../ui/feedback.tsx'
 import { Select } from '../../../ui/field.tsx'
+import { Menu } from '../../../ui/menu.tsx'
 import {
   customColumn,
   customColumnSortable,
@@ -662,107 +664,128 @@ export function ListView<E extends FilterEntity>({
 
   return (
     <section className="list-page">
-      <div className="list-head">
-        <h1>{title}</h1>
-        {!views && create}
-      </div>
-      <div className={views ? 'list-toolbar list-toolbar--start' : 'list-toolbar'}>
-        {views && (
-          <div className="list-toolbar__start">
-            {views}
-            {create}
-          </div>
-        )}
-        <FilterMenu
-          api={api.menu}
-          projectId={projectId}
-          type={entity}
-          selection={menu.selection}
-          onSelect={select}
-          {...(owners ? { owners } : {})}
-          userId={userId}
-          onCreate={() => setEditor({ saved: null, value: EMPTY_FILTER })}
-          onEdit={(filter) => setEditor({ saved: filter, value: filter.conditions })}
+      {/*
+       * Панель в две строки, как в Pipedrive §2.4 (тикет crm-pipedrive-look/51, общий компонент
+       * тикета 50): виды, заголовок и кнопка создания | счётчик, воронка, фильтр, «⋯»;
+       * «Додати умову» | «Показати закриті угоди». Видимый <h1> остаётся до тикета 63.
+       */}
+      <PageToolbar className="list-toolbar">
+        <ToolbarRow
+          start={
+            <>
+              {views}
+              <h1>{title}</h1>
+              {create}
+            </>
+          }
+          end={
+            <>
+              {count.data && (
+                <span className="list-count" aria-live="polite">
+                  {countLabel
+                    ? `${count.data.approximate ? '≈ ' : ''}${countLabel(count.data.count)}`
+                    : t(count.data.approximate ? 'countApprox' : 'count', {
+                        total: formatter.formatNumber(count.data.count),
+                      })}
+                </span>
+              )}
+              {pipelines && (
+                <Select
+                  size="sm"
+                  aria-label={t('menu.pipeline')}
+                  className="list-toolbar__pipeline"
+                  value={menu.pipeline ?? ''}
+                  onChange={(event) =>
+                    changeMenu({
+                      ...menu,
+                      pipeline: event.target.value === '' ? null : event.target.value,
+                    })
+                  }
+                >
+                  <option value="">{t('menu.allPipelines')}</option>
+                  {activePipelines.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                  {/* Воронка из адреса, которую убрали в архив, остаётся выбранной. */}
+                  {lostPipeline !== null && (
+                    <option value={lostPipeline}>
+                      {pipelines.find((p) => p.id === lostPipeline)?.name ?? lostPipeline}
+                    </option>
+                  )}
+                </Select>
+              )}
+              <FilterMenu
+                api={api.menu}
+                projectId={projectId}
+                type={entity}
+                selection={menu.selection}
+                onSelect={select}
+                {...(owners ? { owners } : {})}
+                userId={userId}
+                onCreate={() => setEditor({ saved: null, value: EMPTY_FILTER })}
+                onEdit={(filter) => setEditor({ saved: filter, value: filter.conditions })}
+              />
+              {unsaved > 0 && (
+                <span className="list-unsaved">
+                  <Button size="sm" onClick={() => setEditor({ saved: null, value: menu.tree })}>
+                    {t('menu.unsaved', { count: unsaved })}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="quiet"
+                    icon
+                    aria-label={t('menu.clearUnsaved')}
+                    title={t('menu.clearUnsaved')}
+                    onClick={() => applyTree(EMPTY_FILTER)}
+                  >
+                    ×
+                  </Button>
+                </span>
+              )}
+              {/* «Вивантажити CSV» — в «⋯», как «Экспортировать результаты фильтра» в Pipedrive
+                  §2.4; других пунктов нет, поэтому без права выгрузки нет и меню. */}
+              {canExport && (
+                <Menu
+                  label={t('toolbar.more')}
+                  icon={<span aria-hidden="true">⋯</span>}
+                  align="end"
+                  items={[
+                    { id: 'export', label: t('export.button'), onSelect: () => void exportCsv() },
+                  ]}
+                />
+              )}
+            </>
+          }
         />
-        {unsaved > 0 && (
-          <span className="list-unsaved">
-            <Button size="sm" onClick={() => setEditor({ saved: null, value: menu.tree })}>
-              {t('menu.unsaved', { count: unsaved })}
-            </Button>
-            <Button
-              size="sm"
-              variant="quiet"
-              aria-label={t('menu.clearUnsaved')}
-              title={t('menu.clearUnsaved')}
-              onClick={() => applyTree(EMPTY_FILTER)}
-            >
-              ×
-            </Button>
-          </span>
-        )}
-        {pipelines && (
-          <Select
-            size="sm"
-            aria-label={t('menu.pipeline')}
-            value={menu.pipeline ?? ''}
-            onChange={(event) =>
-              changeMenu({
-                ...menu,
-                pipeline: event.target.value === '' ? null : event.target.value,
-              })
-            }
-          >
-            <option value="">{t('menu.allPipelines')}</option>
-            {activePipelines.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-            {/* Воронка из адреса, которую убрали в архив, остаётся выбранной. */}
-            {lostPipeline !== null && (
-              <option value={lostPipeline}>
-                {pipelines.find((p) => p.id === lostPipeline)?.name ?? lostPipeline}
-              </option>
-            )}
-          </Select>
-        )}
-        {canExport && (
-          <Button size="sm" onClick={() => void exportCsv()}>
-            {t('export.button')}
-          </Button>
-        )}
-        {count.data && (
-          <span className="list-count" aria-live="polite">
-            {countLabel
-              ? `${count.data.approximate ? '≈ ' : ''}${countLabel(count.data.count)}`
-              : t(count.data.approximate ? 'countApprox' : 'count', {
-                  total: formatter.formatNumber(count.data.count),
-                })}
-          </span>
-        )}
-      </div>
-      <QuickConditions
-        key={quickKey}
-        api={api.menu}
-        projectId={projectId}
-        entity={entity}
-        value={{ selection: menu.selection, quick: menu.quick }}
-        onChange={(quick) => changeMenu({ ...menu, quick })}
-        options={options}
-        customFields={conditionFields}
-        {...(fieldLabels ? { fieldLabels } : {})}
-        visibilities={visibilities}
-        onSaved={(filter) => {
-          setQuickKey((n) => n + 1)
-          changeMenu({
-            ...menu,
-            selection: { kind: 'filter', id: filter.id },
-            quick: [],
-            tree: EMPTY_FILTER,
-          })
-        }}
-      />
-      {conditionsAside}
+        <ToolbarRow
+          start={
+            <QuickConditions
+              key={quickKey}
+              api={api.menu}
+              projectId={projectId}
+              entity={entity}
+              value={{ selection: menu.selection, quick: menu.quick }}
+              onChange={(quick) => changeMenu({ ...menu, quick })}
+              options={options}
+              customFields={conditionFields}
+              {...(fieldLabels ? { fieldLabels } : {})}
+              visibilities={visibilities}
+              onSaved={(filter) => {
+                setQuickKey((n) => n + 1)
+                changeMenu({
+                  ...menu,
+                  selection: { kind: 'filter', id: filter.id },
+                  quick: [],
+                  tree: EMPTY_FILTER,
+                })
+              }}
+              aside={conditionsAside}
+            />
+          }
+        />
+      </PageToolbar>
       {notice && <Notice kind={notice.kind}>{notice.text}</Notice>}
       {selectable && selection && access.data && (
         <section className="list-selection" aria-label={t('select.actions')}>

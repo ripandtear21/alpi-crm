@@ -24,7 +24,7 @@ import {
   LIST_PIPELINE,
   LIST_STAGE_CALL,
 } from './fake-lists-api.ts'
-import { expectInOrder, toolbarOf } from './list-toolbar-shape.ts'
+import { expectConditionsRow, expectInOrder, panelOf, toolbarOf } from './list-toolbar-shape.ts'
 import { createListsApi, ListsApiError, type TrashItem } from './lists-api.ts'
 
 // Списки сделок, контактов и организаций, фильтр, массовые действия и корзина (тикет
@@ -1581,8 +1581,7 @@ describe('«+ Угода» на панели списка (тикет crm-pipedr
   it('панель с переключателем и кнопкой, окно — без нарушений axe', async () => {
     await renderAt('/p/alpi/deals/list', fakeListsApi({ deals: [fakeDealRow()] }))
     const button = await screen.findByRole('button', { name: '+ Угода' })
-    const toolbar = button.closest('.page-toolbar')
-    if (!toolbar) throw new Error('кнопка не в панели')
+    const toolbar = panelOf(button)
     expect(
       within(toolbar as HTMLElement).getByRole('navigation', { name: 'Вид угод' }),
     ).toBeTruthy()
@@ -1602,8 +1601,13 @@ describe('панель списка сделок на общем компоне�
     expect(rows).toHaveLength(2)
     const [first, second] = rows
 
+    // Слева: виды, заголовок (его убирает тикет 63) и «+ Угода».
     const start = slot(first, 'start')
-    expectInOrder(within(start).getByRole('navigation', { name: 'Вид угод' }), create)
+    expectInOrder(
+      within(start).getByRole('navigation', { name: 'Вид угод' }),
+      within(start).getByRole('heading', { level: 1, name: 'Угоди — список' }),
+      create,
+    )
     // Зелёная кнопка создания панели (тикет 50), а не главная лавандовая кнопка.
     expect(create.classList).toContain('page-toolbar__create')
     expect(create.classList).not.toContain('ui-button--primary')
@@ -1617,11 +1621,13 @@ describe('панель списка сделок на общем компоне�
     // Ширина выбора воронки — правилом lists.css по этому классу (lists-css.test.ts).
     expect(pipeline.classList).toContain('list-toolbar__pipeline')
 
-    const conditions = slot(second, 'start')
-    expectInOrder(
-      within(conditions).getByRole('button', { name: 'Додати умову' }),
-      within(conditions).getByRole('button', { name: 'Показати закриті угоди' }),
+    // Вторая строка: «Додати умову» слева, «Показати закриті угоди» — справа (слот aside).
+    if (!second) throw new Error('нет второй строки панели')
+    expectConditionsRow(
+      second,
+      within(second).getByRole('button', { name: 'Показати закриті угоди' }),
     )
+    expect(within(second).getByRole('button', { name: 'Додати умову' })).toBeTruthy()
     // «Вивантажити CSV» — только пункт «⋯»; ссылки «Воронка продаж» на панели нет.
     expect(screen.queryByRole('button', { name: 'Вивантажити CSV' })).toBeNull()
     expect(screen.queryByRole('link', { name: /Воронка продаж/ })).toBeNull()
@@ -1647,6 +1653,9 @@ describe('панель списка сделок на общем компоне�
     const views = await screen.findByRole('navigation', { name: 'Вид угод' })
     const { rows, slot } = toolbarOf(views)
     expect(rows).toHaveLength(2)
+    const start = slot(rows[0], 'start')
+    expectInOrder(views, within(start).getByRole('heading', { level: 1, name: 'Угоди — список' }))
+    expect(within(start).queryByRole('button', { name: '+ Угода' })).toBeNull()
     expect(await within(slot(rows[0], 'end')).findByText('1 угода')).toBeTruthy()
   })
 })

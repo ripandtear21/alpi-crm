@@ -22,7 +22,12 @@ import { createI18n } from '../../i18n/index.ts'
 import { createAppRouter } from '../../router.tsx'
 import { fakeAuthApi } from '../auth/fake-auth-api.ts'
 import { fakeListsApi, fakeOrganizationRow } from '../deals/list/fake-lists-api.ts'
-import { expectInOrder, toolbarOf } from '../deals/list/list-toolbar-shape.ts'
+import {
+  expectConditionsRow,
+  expectInOrder,
+  panelOf,
+  toolbarOf,
+} from '../deals/list/list-toolbar-shape.ts'
 import type { OrganizationRow } from '../deals/list/lists-api.ts'
 
 // «+ Організація» и окно новой организации (тикет crm-pipedrive-look/20) в настоящем дереве
@@ -184,7 +189,9 @@ describe('«+ Організація» в списке организаций', 
     const { rows, slot } = toolbarOf(create)
     expect(rows).toHaveLength(2)
     const [first, second] = rows
-    expect(slot(first, 'start').contains(create)).toBe(true)
+    // Слева: заголовок (его убирает тикет 63) и кнопка создания.
+    const start = slot(first, 'start')
+    expectInOrder(within(start).getByRole('heading', { level: 1, name: 'Організації' }), create)
     const end = slot(first, 'end')
     const more = within(end).getByRole('button', { name: 'Інші дії зі списком' })
     expectInOrder(
@@ -192,7 +199,9 @@ describe('«+ Організація» в списке организаций', 
       within(end).getByRole('button', { name: /^Фільтр: / }),
       more,
     )
-    expect(within(slot(second, 'start')).getByRole('button', { name: 'Додати умову' })).toBeTruthy()
+    if (!second) throw new Error('нет второй строки панели')
+    expectConditionsRow(second)
+    expect(within(second).getByRole('button', { name: 'Додати умову' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Вивантажити CSV' })).toBeNull()
 
     fireEvent.click(more)
@@ -211,7 +220,7 @@ describe('«+ Організація» в списке организаций', 
   it('кнопка и окно — без нарушений axe', async () => {
     await renderOrganizations()
     const button = await screen.findByRole('button', { name: '+ Організація' })
-    expect(await axeViolations(button.closest('.page-toolbar') as Element)).toEqual([])
+    expect(await axeViolations(panelOf(button))).toEqual([])
     const dialog = await openDialog()
     expect(await axeViolations(dialog)).toEqual([])
   })

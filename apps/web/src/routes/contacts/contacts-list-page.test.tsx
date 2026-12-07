@@ -20,7 +20,12 @@ import { createI18n } from '../../i18n/index.ts'
 import { createAppRouter } from '../../router.tsx'
 import { fakeAuthApi } from '../auth/fake-auth-api.ts'
 import { fakeContactRow, fakeListsApi } from '../deals/list/fake-lists-api.ts'
-import { expectInOrder, toolbarOf } from '../deals/list/list-toolbar-shape.ts'
+import {
+  expectConditionsRow,
+  expectInOrder,
+  panelOf,
+  toolbarOf,
+} from '../deals/list/list-toolbar-shape.ts'
 import type { ContactRow } from '../deals/list/lists-api.ts'
 
 // «+ Людина» в списке контактов (тикет crm-pipedrive-look/20) в настоящем дереве маршрутов:
@@ -134,7 +139,9 @@ describe('«+ Людина» в списке контактов', () => {
     const { rows, slot } = toolbarOf(create)
     expect(rows).toHaveLength(2)
     const [first, second] = rows
-    expect(slot(first, 'start').contains(create)).toBe(true)
+    // Слева: заголовок (его убирает тикет 63) и кнопка создания.
+    const start = slot(first, 'start')
+    expectInOrder(within(start).getByRole('heading', { level: 1, name: 'Контакти' }), create)
     const end = slot(first, 'end')
     const more = within(end).getByRole('button', { name: 'Інші дії зі списком' })
     expectInOrder(
@@ -142,7 +149,9 @@ describe('«+ Людина» в списке контактов', () => {
       within(end).getByRole('button', { name: /^Фільтр: / }),
       more,
     )
-    expect(within(slot(second, 'start')).getByRole('button', { name: 'Додати умову' })).toBeTruthy()
+    if (!second) throw new Error('нет второй строки панели')
+    expectConditionsRow(second)
+    expect(within(second).getByRole('button', { name: 'Додати умову' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Вивантажити CSV' })).toBeNull()
 
     fireEvent.click(more)
@@ -159,7 +168,7 @@ describe('«+ Людина» в списке контактов', () => {
   it('кнопка и окно — без нарушений axe', async () => {
     await renderContacts()
     const button = await screen.findByRole('button', { name: '+ Людина' })
-    expect(await axeViolations(button.closest('.page-toolbar') as Element)).toEqual([])
+    expect(await axeViolations(panelOf(button))).toEqual([])
     fireEvent.click(button)
     const dialog = await screen.findByRole('dialog', { name: 'Новий контакт' })
     expect(await axeViolations(dialog)).toEqual([])
