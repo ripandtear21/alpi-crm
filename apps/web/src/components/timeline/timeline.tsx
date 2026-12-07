@@ -13,7 +13,9 @@ import {
   type FormEvent,
   type ReactNode,
   useContext,
+  useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -24,7 +26,7 @@ import { Button } from '../../ui/button.tsx'
 import { cx } from '../../ui/cx.ts'
 import { Progress } from '../../ui/feedback.tsx'
 import { Field, Input } from '../../ui/field.tsx'
-import { Menu } from '../../ui/menu.tsx'
+import { Menu, type MenuItem } from '../../ui/menu.tsx'
 import { Tabs } from '../../ui/tabs.tsx'
 import { NoteEditor, type NoteImages } from '../note-editor/note-editor.tsx'
 import { NoteHtml } from '../note-editor/note-html.tsx'
@@ -65,6 +67,11 @@ import './timeline.css'
 // «Закріпити» / «Відкріпити» (любая заметка записи при праве менять её), у закреплённой —
 // булавка; у поля заметки — «Закріплено N/100», как «2/100 notes» в Pipedrive. Что закреплено,
 // лента берёт из списка закреплённых (usePinnedNotes) — тот же запрос показывает «Фокус».
+//
+// Правая колонка записи (тикет crm-pipedrive-look/55): панель ввода, «Фокус» и «Історія» —
+// одинаковые карточки (timeline.css); чипы-фильтры «Історії» — тот же компонент Tabs, что вкладки
+// панели ввода (роль tab, выбранный — aria-selected), панель выбранного чипа — список истории.
+// «Видалити нотатку» — пункт меню «⋯» заметки рядом с «Закріпити»; подтверждение — на месте.
 
 /** Корень ключей кэша ленты записи: экран сбрасывает его после своих изменений записи. */
 export function timelineQueryKey(projectId: string, entity: TimelineEntity, id: string): QueryKey {
@@ -151,6 +158,7 @@ export function Timeline(props: TimelineProps) {
   const fresh = pages.data?.pages[0]?.counts
   const [counts, setCounts] = useState<TimelineCounts | undefined>(fresh)
   if (fresh && fresh !== counts) setCounts(fresh)
+  const history = <History {...props} filter={filter} pages={pages} onChanged={refresh} />
 
   return (
     <div className="timeline">
@@ -160,23 +168,21 @@ export function Timeline(props: TimelineProps) {
         <h2 id="timeline-history" className="timeline__title">
           {t('history')}
         </h2>
-        <fieldset className="timeline__chips">
-          <legend className="visually-hidden">{t('filter.label')}</legend>
-          {FILTERS.map((value) => (
-            <button
-              key={value}
-              type="button"
-              className={cx('timeline__chip', filter === value && 'timeline__chip--on')}
-              aria-pressed={filter === value}
-              onClick={() => setFilter(value)}
-            >
-              {isCounted(value) && counts
+        {/* Чипы-фильтры — те же вкладки, что у панели ввода (тикет crm-pipedrive-look/55): один
+            компонент и один стиль; панель выбранной вкладки — список «Історії». */}
+        <Tabs
+          label={t('filter.label')}
+          defaultValue={filter}
+          onChange={(value) => setFilter(FILTERS.find((known) => known === value) ?? 'all')}
+          tabs={FILTERS.map((value) => ({
+            id: value,
+            label:
+              isCounted(value) && counts
                 ? t('filter.counted', { label: t(`filter.${value}`), n: counts[value] })
-                : t(`filter.${value}`)}
-            </button>
-          ))}
-        </fieldset>
-        <History {...props} filter={filter} pages={pages} onChanged={refresh} />
+                : t(`filter.${value}`),
+            content: history,
+          }))}
+        />
       </section>
     </div>
   )
@@ -578,6 +584,36 @@ function RawChange({ field, before, after }: NonNullable<TimelineItem['change']>
   )
 }
 
+/**
+ * Подтверждение удаления на месте: «Так, видалити» и «Скасувати». Фокус встаёт на подтверждение —
+ * кнопка или пункт меню, которые его открыли, к этому времени уже скрыты.
+ */
+function ConfirmDelete({
+  busy,
+  onConfirm,
+  onCancel,
+}: {
+  busy: boolean
+  onConfirm: () => void
+  onCancel: () => void
+}) {
+  const { t } = useTranslation('timeline')
+  const confirm = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    confirm.current?.focus()
+  }, [])
+  return (
+    <span className="timeline__confirm">
+      <Button ref={confirm} size="sm" variant="danger" busy={busy} onClick={onConfirm}>
+        {t('confirmDelete')}
+      </Button>
+      <Button size="sm" variant="quiet" onClick={onCancel}>
+        {t('cancel')}
+      </Button>
+    </span>
+  )
+}
+
 /** Кнопка удаления с подтверждением на месте: первое нажатие спрашивает, второе удаляет. */
 function DeleteButton({
   label,
@@ -588,7 +624,6 @@ function DeleteButton({
   onConfirm: () => void
   busy: boolean
 }) {
-  const { t } = useTranslation('timeline')
   const [asking, setAsking] = useState(false)
   if (!asking) {
     return (
@@ -597,16 +632,7 @@ function DeleteButton({
       </Button>
     )
   }
-  return (
-    <span className="timeline__confirm">
-      <Button size="sm" variant="danger" busy={busy} onClick={onConfirm}>
-        {t('confirmDelete')}
-      </Button>
-      <Button size="sm" variant="quiet" onClick={() => setAsking(false)}>
-        {t('cancel')}
-      </Button>
-    </span>
-  )
+  return <ConfirmDelete busy={busy} onConfirm={onConfirm} onCancel={() => setAsking(false)} />
 }
 
 /** Булавка закреплённой заметки: одноцветный inline SVG цвета текста, как значки редактора. */
@@ -697,6 +723,8 @@ function NoteBody(
   const errorText = useErrorText()
   const images = useNoteImages(props)
   const [editing, setEditing] = useState(false)
+  // «Видалити нотатку» выбрана в меню — ждём подтверждения на месте.
+  const [asking, setAsking] = useState(false)
   const remove = useMutation({
     mutationFn: () => api.deleteNote(projectId, entity, id, item.id),
     onSuccess: onChanged,
@@ -704,6 +732,31 @@ function NoteBody(
   // Закрепить можно любую заметку записи: нужно право менять запись, авторство не важно.
   const pin = usePinNote(props, item.id)
   const error = remove.error ?? pin.error
+  // Меню «⋯» заметки (тикет crm-pipedrive-look/55, как «…» заметки Pipedrive): «Закріпити» /
+  // «Відкріпити» по праву менять запись, «Видалити нотатку» по праву удалить эту заметку.
+  const menu: MenuItem[] = [
+    ...(canWrite
+      ? [
+          {
+            id: 'pin',
+            label: pinned ? t('note.unpin') : t('note.pin'),
+            disabled: pin.isPending,
+            onSelect: () => pin.mutate(!pinned),
+          },
+        ]
+      : []),
+    ...(canDelete
+      ? [
+          {
+            id: 'delete',
+            label: t('note.delete'),
+            danger: true,
+            disabled: remove.isPending,
+            onSelect: () => setAsking(true),
+          },
+        ]
+      : []),
+  ]
 
   if (editing) {
     return (
@@ -725,34 +778,21 @@ function NoteBody(
   return (
     <>
       <NoteHtml className="timeline__note" html={note.text} images={images} />
-      {(canEdit || canDelete || canWrite) && (
+      {(canEdit || menu.length > 0) && (
         <div className="timeline__actions">
           {canEdit && (
             <Button size="sm" variant="quiet" onClick={() => setEditing(true)}>
               {t('note.edit')}
             </Button>
           )}
-          {canDelete && (
-            <DeleteButton
-              label={t('note.delete')}
+          {menu.length > 0 && (
+            <Menu label={t('note.actions')} icon="⋯" variant="quiet" size="sm" items={menu} />
+          )}
+          {asking && (
+            <ConfirmDelete
               busy={remove.isPending}
               onConfirm={() => remove.mutate()}
-            />
-          )}
-          {canWrite && (
-            <Menu
-              label={t('note.actions')}
-              icon="⋯"
-              variant="quiet"
-              size="sm"
-              items={[
-                {
-                  id: 'pin',
-                  label: pinned ? t('note.unpin') : t('note.pin'),
-                  disabled: pin.isPending,
-                  onSelect: () => pin.mutate(!pinned),
-                },
-              ]}
+              onCancel={() => setAsking(false)}
             />
           )}
         </div>

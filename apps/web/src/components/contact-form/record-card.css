@@ -1,10 +1,15 @@
 /* Карточки контакта и организации (тикет crm-deals/14) и форма контакта: раскладка карточки
    сделки (тикет 13) в стиле Actum — шапка на всю ширину, слева колонка полей и блоков ≈480 px,
-   справа лента. На узком экране — одна колонка, блоки друг под другом. */
+   справа лента. На узком экране — одна колонка, блоки друг под другом.
+
+   Общий контейнер страницы записи (тикет crm-pipedrive-look/55) — те же числа, что у сделки
+   (deal-card.css): шапка — карточка со скруглением карточек правой колонки, колонки — через
+   16 px под ней, обе с одной верхней линией; левая — от левого края шапки, правая — до правого. */
 
 .record-card {
   display: flex;
   flex-direction: column;
+  gap: var(--s-4);
   min-height: 0;
 }
 
@@ -18,7 +23,8 @@
   justify-content: space-between;
   gap: var(--s-3);
   padding: var(--s-4) var(--s-6);
-  border-bottom: 1px solid var(--line);
+  border: 1px solid var(--line);
+  border-radius: var(--r-block);
   background: var(--surface);
 }
 
@@ -95,7 +101,7 @@
 .record-card__side {
   border-right: 1px solid var(--line);
   overflow-y: auto;
-  padding: var(--s-4);
+  padding: var(--s-4) var(--s-6) var(--s-4) 0;
   display: flex;
   flex-direction: column;
   gap: var(--s-4);
@@ -103,11 +109,7 @@
 
 .record-card__main {
   overflow-y: auto;
-  padding: var(--s-6);
-}
-
-.record-card__main > * {
-  max-width: 1200px;
+  padding: var(--s-4) 0 var(--s-6) var(--s-6);
 }
 
 .record-card__block {
@@ -280,14 +282,16 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
+  /* Одна колонка: левая и правая части — во всю ширину шапки, правый край общий. */
   .record-card__side {
     border-right: 0;
     overflow-y: visible;
+    padding: var(--s-4) 0;
   }
 
   .record-card__main {
     overflow-y: visible;
-    padding: var(--s-4);
+    padding: var(--s-4) 0 0;
   }
 }
 

@@ -99,13 +99,13 @@ function renderTimeline({
 }
 
 const chipGroup = (language: Language = 'uk') =>
-  screen.getByRole('group', {
+  screen.getByRole('tablist', {
     name: language === 'uk' ? 'Що показати в історії' : 'Что показать в истории',
   })
 
 const chipNames = (language: Language = 'uk') =>
   within(chipGroup(language))
-    .getAllByRole('button')
+    .getAllByRole('tab')
     .map((chip) => chip.textContent)
 
 describe('чипы «Історії»', () => {
@@ -138,7 +138,7 @@ describe('чипы «Історії»', () => {
 
   it('добавление заметки увеличивает счётчик без перезагрузки', async () => {
     renderTimeline({ items: [note(1)] })
-    await within(chipGroup()).findByRole('button', { name: 'Нотатки (1)' })
+    await within(chipGroup()).findByRole('tab', { name: 'Нотатки (1)' })
 
     // Поле заметки — редактор с форматированием (тикет crm-pipedrive-look/45): contentEditable.
     const editor = screen.getByRole('textbox', { name: 'Текст нотатки' })
@@ -146,7 +146,7 @@ describe('чипы «Історії»', () => {
     fireEvent.input(editor)
     fireEvent.click(screen.getByRole('button', { name: 'Зберегти нотатку' }))
 
-    expect(await within(chipGroup()).findByRole('button', { name: 'Нотатки (2)' })).toBeTruthy()
+    expect(await within(chipGroup()).findByRole('tab', { name: 'Нотатки (2)' })).toBeTruthy()
   })
 
   it('выбранный чип помечен, числа остаются на месте, список — только этого вида', async () => {
@@ -154,7 +154,7 @@ describe('чипы «Історії»', () => {
       items: [note(1), note(2), file, change],
       tasks: dealTasks(),
     })
-    const notes = await within(chipGroup()).findByRole('button', { name: 'Нотатки (2)' })
+    const notes = await within(chipGroup()).findByRole('tab', { name: 'Нотатки (2)' })
     // Страница фильтра «Нотатки» придёт, когда тест её отпустит: пока она грузится, чипы держат
     // прошлые числа.
     const page = timeline.page
@@ -168,7 +168,7 @@ describe('чипы «Історії»', () => {
     }
     await userEvent.click(notes)
 
-    expect(notes.getAttribute('aria-pressed')).toBe('true')
+    expect(notes.getAttribute('aria-selected')).toBe('true')
     await screen.findByText('Завантаження історії…')
     expect(chipNames()).toEqual(['Усе', 'Нотатки (2)', 'Задачі (1)', 'Файли (1)', 'Журнал змін'])
     release()
@@ -185,7 +185,7 @@ describe('чипы «Історії»', () => {
   it('axe: «Історія» с чипами-счётчиками — без нарушений', async () => {
     renderTimeline({ items: [note(1), file, change], tasks: dealTasks() })
     // Сначала должны прийти числа: история без них прошла бы axe и так.
-    await within(chipGroup()).findByRole('button', { name: 'Нотатки (1)' })
+    await within(chipGroup()).findByRole('tab', { name: 'Нотатки (1)' })
     const section = chipGroup().closest('section') as Element
     expect(await axeViolations(section)).toEqual([])
   })

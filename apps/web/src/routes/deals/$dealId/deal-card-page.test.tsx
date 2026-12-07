@@ -424,7 +424,7 @@ describe('карточка сделки: лента', () => {
       'Етап: Новий лід → Контакт',
     )
 
-    fireEvent.click(screen.getByRole('button', { name: 'Нотатки (2)' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Нотатки (2)' }))
     await waitFor(async () =>
       expect(within(await historyList()).getAllByRole('listitem')).toHaveLength(2),
     )
@@ -486,6 +486,18 @@ describe('карточка сделки: лента', () => {
   })
 })
 
+/** Пункты меню «⋯» заметки (тикет crm-pipedrive-look/55: «Видалити нотатку» — там); Esc закрывает. */
+async function noteMenu(note: HTMLElement): Promise<(string | null)[]> {
+  fireEvent.click(within(note).getByRole('button', { name: 'Дії з нотаткою' }))
+  const menu = await screen.findByRole('menu', { name: 'Дії з нотаткою' })
+  const items = within(menu)
+    .getAllByRole('menuitem')
+    .map((item) => item.textContent)
+  fireEvent.keyDown(menu, { key: 'Escape' })
+  await waitFor(() => expect(screen.queryByRole('menu', { name: 'Дії з нотаткою' })).toBeNull())
+  return items
+}
+
 describe('карточка сделки: права', () => {
   it('менеджер без «передачи сделок» и без права удалять не видит этих кнопок', async () => {
     await renderCard({ api: fakeDealCardApi({ role: 'manager' }) })
@@ -501,12 +513,8 @@ describe('карточка сделки: права', () => {
     const notes = within(await historyList()).getAllByRole('article', { name: 'Нотатка' })
     const own = notes.find((note) => note.textContent?.includes('Своя нотатка'))
     const foreign = notes.find((note) => note.textContent?.includes('Чужа нотатка'))
-    expect(
-      within(own as HTMLElement).queryByRole('button', { name: 'Видалити нотатку' }),
-    ).toBeTruthy()
-    expect(
-      within(foreign as HTMLElement).queryByRole('button', { name: 'Видалити нотатку' }),
-    ).toBeNull()
+    expect(await noteMenu(own as HTMLElement)).toContain('Видалити нотатку')
+    expect(await noteMenu(foreign as HTMLElement)).not.toContain('Видалити нотатку')
     expect(within(foreign as HTMLElement).queryByRole('button', { name: 'Змінити' })).toBeNull()
   })
 
@@ -522,9 +530,7 @@ describe('карточка сделки: права', () => {
     const foreign = within(await historyList())
       .getAllByRole('article', { name: 'Нотатка' })
       .find((note) => note.textContent?.includes('Чужа нотатка'))
-    expect(
-      within(foreign as HTMLElement).getByRole('button', { name: 'Видалити нотатку' }),
-    ).toBeTruthy()
+    expect(await noteMenu(foreign as HTMLElement)).toContain('Видалити нотатку')
 
     fireEvent.click(screen.getByRole('button', { name: 'Інші дії з угодою' }))
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Видалити угоду' }))
@@ -2629,5 +2635,102 @@ describe('левая колонка сделки: одна сетка «подп
     await within(await block('Контакт')).findByRole('region', { name: 'Профіль' })
     await screen.findByRole('form', { name: 'Новий рядок товару' })
     expect(await axeViolations(side())).toEqual([])
+  })
+})
+
+// Общий контейнер страницы записи (тикет crm-pipedrive-look/55): шапка — карточка со скруглением
+// карточек правой колонки; одна верхняя линия у колонок; левая колонка — от левого края шапки,
+// карточки правой — до её правого края; на 390 px обе части во всю ширину шапки. Стили — из
+// файлов: happy-dom считает каскад, но не раскладку, поэтому проверяются поля и скругления.
+describe('карточка сделки: общий контейнер шапки и колонок', () => {
+  let style: HTMLStyleElement | null = null
+  afterEach(() => {
+    style?.remove()
+    style = null
+  })
+
+  function injectStyles() {
+    style = document.createElement('style')
+    style.textContent = [
+      '../../../styles/tokens.css',
+      '../../../styles/base.css',
+      '../../../ui/ui.css',
+      '../../../layout/app-layout.css',
+      '../../../components/timeline/timeline.css',
+      './deal-card.css',
+    ]
+      .map((path) => readFileSync(fileURLToPath(new URL(path, import.meta.url)), 'utf8'))
+      .join('\n')
+    document.head.append(style)
+  }
+
+  /** Шапка, обе колонки, первая карточка правой и панель ввода — их вычисленные стили. */
+  async function parts() {
+    const header = screen.getByRole('heading', { level: 1 }).closest('header')
+    const side = screen.getByRole('complementary', { name: 'Поля угоди' })
+    const main = side.nextElementSibling
+    const composer = await screen.findByRole('region', { name: 'Додати до історії' })
+    const first = main?.firstElementChild
+    if (!header?.parentElement || !main || !first) throw new Error('нет шапки или колонки')
+    return {
+      card: getComputedStyle(header.parentElement),
+      head: getComputedStyle(header),
+      side: getComputedStyle(side),
+      main: getComputedStyle(main),
+      first: getComputedStyle(first),
+      composer: getComputedStyle(composer),
+    }
+  }
+
+  it('1440 px: радиус шапки — как у карточек, один правый край и одна верхняя линия', async () => {
+    injectStyles()
+    setViewportWidth(1440)
+    await renderCard()
+    const { card, head, side, main, first, composer } = await parts()
+    expect([head.borderTopLeftRadius, head.borderTopWidth, head.borderTopStyle]).toEqual([
+      composer.borderTopLeftRadius,
+      composer.borderTopWidth,
+      composer.borderTopStyle,
+    ])
+    expect(head.borderTopLeftRadius).toBe('14px')
+    expect(card.getPropertyValue('gap')).toBe('16px')
+    // Одна верхняя линия: обе колонки начинаются на одном расстоянии от верха тела.
+    expect(side.paddingTop).toBe(main.paddingTop)
+    // Один правый край: у правой колонки нет поля справа и своего предела ширины карточек.
+    expect(main.paddingRight).toBe('0px')
+    expect(['', 'none']).toContain(first.maxWidth)
+    // Левая колонка — от левого края шапки.
+    expect(side.paddingLeft).toBe('0px')
+  })
+
+  it('390 px: левая и правая части во всю ширину шапки', async () => {
+    injectStyles()
+    setViewportWidth(390)
+    await renderCard()
+    const { side, main } = await parts()
+    expect([side.paddingLeft, side.paddingRight, main.paddingLeft, main.paddingRight]).toEqual([
+      '0px',
+      '0px',
+      '0px',
+      '0px',
+    ])
+  })
+
+  it('боковая панель канбана: контейнер отступает от краёв панели', () => {
+    injectStyles()
+    const body = document.createElement('div')
+    body.className = 'deal-panel__body'
+    body.innerHTML = '<article class="deal-card"></article>'
+    document.body.append(body)
+    try {
+      const card = getComputedStyle(body.firstElementChild as Element)
+      expect([card.paddingTop, card.paddingRight, card.paddingLeft]).toEqual([
+        '16px',
+        '16px',
+        '16px',
+      ])
+    } finally {
+      body.remove()
+    }
   })
 })

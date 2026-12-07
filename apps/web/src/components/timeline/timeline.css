@@ -1,5 +1,9 @@
 /* Лента записи (тикет crm-deals/13): колонка значков 56 px с пунктирной линией, карточки со
-   скруглением 8; текст 14/21, подписи 12/18 — токены Actum. */
+   скруглением 8; текст 14/21, подписи 12/18 — токены Actum.
+
+   Правая колонка записи (тикет crm-pipedrive-look/55): «Нотатки» (панель ввода), «Фокус» и
+   «Історія» — один приём, карточки с рамкой, скруглением блока и padding 16 px; левый край
+   содержимого у всех секций один. */
 
 .timeline {
   display: flex;
@@ -7,11 +11,21 @@
   gap: var(--s-5);
 }
 
-.timeline__composer {
+.timeline__composer,
+.timeline__history,
+.focus {
   border: 1px solid var(--line);
   border-radius: var(--r-block);
   background: var(--surface);
-  padding: var(--s-3) var(--s-4) var(--s-4);
+  padding: var(--s-4);
+  min-width: 0;
+}
+
+/* Вкладки панели ввода и чипы-фильтры «Історії» — один компонент Tabs (ui/tabs.tsx) и один стиль;
+   ряд переносится, а не уходит за край карточки. */
+.timeline .ui-tabs__list {
+  flex-wrap: wrap;
+  overflow-x: visible;
 }
 
 .timeline__form {
@@ -24,8 +38,19 @@
 .timeline__actions {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--s-2);
+  gap: var(--s-2) var(--s-3);
   align-items: center;
+}
+
+/* Текстовые действия («+ Заплануй задачу», «Змінити», «Скасувати», имя файла) — без
+   горизонтального поля: текст стоит по левому краю текста карточки, а не на 12 px правее.
+   Кнопка-значок «⋯» своё поле сохраняет. */
+.timeline__actions > .ui-button--quiet:not(.ui-button--icon),
+.timeline__confirm > .ui-button--quiet,
+.timeline__file > .ui-button--quiet,
+.focus__pinned-head > .ui-button--quiet {
+  padding-left: 0;
+  padding-right: 0;
 }
 
 .timeline__stub,
@@ -39,33 +64,6 @@
   font-size: 16px;
   font-weight: 600;
   margin: 0 0 var(--s-3);
-}
-
-.timeline__chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--s-2);
-  border: 0;
-  margin: 0 0 var(--s-4);
-  padding: 0;
-}
-
-.timeline__chip {
-  border: 1px solid var(--line);
-  border-radius: var(--r-pill);
-  background: var(--surface);
-  color: var(--ink-2);
-  font: inherit;
-  font-size: var(--fs-small);
-  min-height: 28px;
-  padding: 0 var(--s-3);
-  cursor: pointer;
-}
-
-.timeline__chip--on {
-  background: var(--accent-wash);
-  border-color: var(--accent-line);
-  color: var(--accent-text);
 }
 
 .timeline__list {
@@ -89,6 +87,10 @@
   top: 32px;
   bottom: 0;
   border-left: 1px dashed var(--line-2);
+}
+
+.timeline__item:last-child {
+  padding-bottom: 0;
 }
 
 .timeline__item:last-child::before {
@@ -175,14 +177,8 @@
   max-width: 100%;
 }
 
-/* Блок «Фокус» (тикет crm-tasks/06): невыполненные задачи записи над историей. */
-
-.focus {
-  border: 1px solid var(--line);
-  border-radius: var(--r-block);
-  background: var(--surface);
-  padding: var(--s-3) var(--s-4);
-}
+/* Блок «Фокус» (тикет crm-tasks/06): невыполненные задачи записи над историей; карточка — общая
+   с панелью ввода и «Історією» (выше). */
 
 .focus__empty {
   color: var(--ink-3);
