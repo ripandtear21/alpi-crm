@@ -5,7 +5,10 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { OrganizationInput } from '../../components/contact-form/contacts-api.ts'
-import { fakeContactsApi } from '../../components/contact-form/fake-contacts-api.ts'
+import {
+  fakeContactsApi,
+  ORGANIZATION_ID,
+} from '../../components/contact-form/fake-contacts-api.ts'
 import { CustomFieldsApiProvider } from '../../components/custom-fields/custom-fields-api.tsx'
 import {
   fakeCustomFieldsApi,
@@ -201,5 +204,187 @@ describe('колонка «Власник» списка организаций 
     expect(alpha[alpha.length - 1]?.textContent).toBe('Арсен Тестовий')
     expect(beta[beta.length - 1]?.textContent).toBe('')
     expect(ownerIndex).toBeGreaterThan(0)
+  })
+})
+
+// Правка в ячейке списка организаций (тикет crm-pipedrive-look/18): тот же механизм, что у
+// списка сделок (inline-cell.tsx). Название, адрес и сайт уходят запросом изменения организации
+// карточки (ContactsApi, одно поле), свои поля — `updateRelated`; подставные клиенты меняют и
+// строку подставного списка, как сервер.
+describe('правка в ячейке списка организаций', () => {
+  const READ_ONLY_GROUP = '00000000-0000-4000-9700-000000009998'
+  const segment = fieldDef({ entity: 'organization', groupId: group.id, code: 'segment' })
+  const locked = fieldDef({
+    entity: 'organization',
+    groupId: READ_ONLY_GROUP,
+    code: 'locked',
+    nameUk: 'Закрите',
+  })
+
+  async function renderEditable(permissions: RolePermissions = fullPermissions()) {
+    const lists = fakeListsApi(
+      {
+        organizations: [
+          fakeOrganizationRow({
+            id: ORGANIZATION_ID,
+            name: 'Альфа',
+            website: 'alfa.example.test',
+            custom: { segment: 'Школи', locked: 'Так' },
+          }),
+        ],
+      },
+      permissions,
+    )
+    lists.customFields = [{ ...segment, nameUk: 'Сегмент' }, locked]
+    lists.permissions.fieldGroups = { ...lists.permissions.fieldGroups, [READ_ONLY_GROUP]: 'read' }
+    lists.savedColumns.organizations = [
+      'name',
+      'address',
+      'website',
+      `custom.${segment.id}`,
+      `custom.${locked.id}`,
+    ]
+    const contacts = fakeContactsApi()
+    // Что ушло в запрос изменения организации; изменённая организация — и в строке списка.
+    const sent: OrganizationInput[] = []
+    const update = contacts.updateOrganization.bind(contacts)
+    contacts.updateOrganization = async (projectId, id, input) => {
+      const saved = await update(projectId, id, input)
+      sent.push(input)
+      const row = lists.rows.organizations.find((item) => item.id === id)
+      if (row) {
+        Object.assign(row, { name: saved.name, address: saved.address, website: saved.website })
+      }
+      return saved
+    }
+    const related = lists.updateRelated.bind(lists)
+    lists.updateRelated = async (projectId, record, id, change) => {
+      await related(projectId, record, id, change)
+      const row = lists.rows.organizations.find((item) => item.id === id)
+      if (row && change.custom) row.custom = { ...row.custom, ...change.custom }
+    }
+    const queryClient = new QueryClient()
+    const router = createAppRouter({
+      history: createMemoryHistory({ initialEntries: ['/p/alpi/organizations'] }),
+      auth: fakeAuthApi(),
+      projects: fakeProjectsApi(),
+      lists,
+      queryClient,
+    })
+    render(
+      <I18nextProvider i18n={createI18n('uk')}>
+        <QueryClientProvider client={queryClient}>
+          <ContactsApiProvider api={contacts}>
+            <RouterProvider router={router} />
+          </ContactsApiProvider>
+        </QueryClientProvider>
+      </I18nextProvider>,
+    )
+    const table = await screen.findByRole('table', { name: /за фільтром/ })
+    await within(table).findByRole('link', { name: 'Альфа' })
+    return { lists, contacts, sent }
+  }
+
+  const table = () => screen.findByRole('table', { name: /за фільтром/ })
+  /** Строка организации — последняя строка таблицы (строка данных одна). */
+  const row = async () => {
+    const rows = within(await table()).getAllByRole('row')
+    return rows[rows.length - 1] as HTMLElement
+  }
+  const pencil = async (field: string) =>
+    within(await row()).findByRole('button', { name: `Змінити «${field}»` })
+  const pencils = async () =>
+    within(await table())
+      .queryAllByRole('button', { name: /^Змінити/ })
+      .map((button) => button.getAttribute('aria-label'))
+
+  it('сайт: Enter сохраняет — новый сайт в строке, в запросе только сайт', async () => {
+    const { contacts, sent } = await renderEditable()
+    fireEvent.click(await pencil('Сайт'))
+    const input = within(await row()).getByRole('textbox', { name: 'Сайт' })
+    expect(document.activeElement).toBe(input)
+    fireEvent.change(input, { target: { value: 'https://alfa-school.example.test' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    await waitFor(async () =>
+      expect((await row()).textContent).toContain('https://alfa-school.example.test'),
+    )
+    expect(contacts.calls).toEqual([`updateOrganization:${ORGANIZATION_ID}`])
+    expect(sent).toEqual([{ website: 'https://alfa-school.example.test' }])
+    expect(within(await row()).queryByRole('textbox')).toBeNull()
+  })
+
+  it('название и адрес: уход фокуса сохраняет; пустой адрес — null', async () => {
+    const { sent } = await renderEditable()
+    fireEvent.click(await pencil('Назва'))
+    const name = within(await row()).getByRole('textbox', { name: 'Назва' })
+    fireEvent.change(name, { target: { value: 'Альфа-2' } })
+    fireEvent.blur(name)
+    expect(await within(await table()).findByRole('link', { name: 'Альфа-2' })).toBeTruthy()
+
+    fireEvent.click(await pencil('Адреса'))
+    const address = within(await row()).getByRole('textbox', { name: 'Адреса' })
+    fireEvent.change(address, { target: { value: 'Київ, вул. Вигадана, 1' } })
+    fireEvent.keyDown(address, { key: 'Enter' })
+    await waitFor(async () => expect((await row()).textContent).toContain('вул. Вигадана'))
+
+    fireEvent.click(await pencil('Адреса'))
+    const cleared = within(await row()).getByRole('textbox', { name: 'Адреса' })
+    fireEvent.change(cleared, { target: { value: '  ' } })
+    fireEvent.keyDown(cleared, { key: 'Enter' })
+    await waitFor(async () => expect((await row()).textContent).not.toContain('вул. Вигадана'))
+
+    expect(sent).toEqual([
+      { name: 'Альфа-2' },
+      { address: 'Київ, вул. Вигадана, 1' },
+      { address: null },
+    ])
+  })
+
+  it('пустое название не сохраняется: запроса нет, в live-области — «неправильне значення»', async () => {
+    const { contacts } = await renderEditable()
+    fireEvent.click(await pencil('Назва'))
+    const name = within(await row()).getByRole('textbox', { name: 'Назва' })
+    fireEvent.change(name, { target: { value: ' ' } })
+    fireEvent.keyDown(name, { key: 'Enter' })
+
+    expect((await screen.findByRole('alert')).textContent).toMatch(/неправильне значення/)
+    expect(await within(await table()).findByRole('link', { name: 'Альфа' })).toBeTruthy()
+    expect(contacts.calls).toEqual([])
+  })
+
+  it('своё поле сохраняется изменением организации; группа «только чтение» — без карандаша', async () => {
+    const { lists } = await renderEditable()
+    fireEvent.click(await pencil('Сегмент'))
+    const input = within(await row()).getByRole('textbox', { name: 'Сегмент' })
+    fireEvent.change(input, { target: { value: 'Курси' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    await waitFor(async () => expect((await row()).textContent).toContain('Курси'))
+    expect(lists.calls.filter((call) => call.method === 'updateRelated')).toEqual([
+      {
+        method: 'updateRelated',
+        entity: `organization:${ORGANIZATION_ID}`,
+        value: { custom: { segment: 'Курси' } },
+      },
+    ])
+    expect(await pencils()).not.toContain('Змінити «Закрите»')
+  })
+
+  it('без права «організації: змінювати» карандашей нет', async () => {
+    const permissions = fullPermissions()
+    permissions.actions.organizations = permissions.actions.organizations.filter(
+      (action) => action !== 'edit',
+    )
+    await renderEditable(permissions)
+    expect(await pencils()).toEqual([])
+  })
+
+  it('таблица с карандашами и с открытой правкой сайта — без нарушений axe', async () => {
+    await renderEditable()
+    await pencil('Сайт')
+    expect(await axeViolations(await table())).toEqual([])
+    fireEvent.click(await pencil('Сайт'))
+    expect(await axeViolations(await table())).toEqual([])
   })
 })

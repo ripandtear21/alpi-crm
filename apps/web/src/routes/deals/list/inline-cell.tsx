@@ -46,11 +46,13 @@ import {
 } from '../$dealId/deal-sidebar.tsx'
 import { customColumn, relatedColumn } from './custom-values.ts'
 import {
+  type ContactRow,
   type DealCellChange,
   type DealRow,
   type ListOwner,
   type ListsApi,
   ListsApiError,
+  type OrganizationRow,
   type RelatedCellChange,
   type RelatedFieldDefinition,
 } from './lists-api.ts'
@@ -605,6 +607,40 @@ export function useDealInlineEdit({
     ) : null
 
   return { cell, dialog }
+}
+
+/** Список контактов или организаций — своя правка в ячейке (тикет crm-pipedrive-look/18). */
+export type RecordListEntity = 'contacts' | 'organizations'
+
+/** Правка ячеек списка контактов или организаций. */
+export interface RecordInlineEdit {
+  /** Ячейка колонки `key`: значение с правкой, если поле правится этой ролью, иначе как есть. */
+  cell: (key: string, row: ContactRow | OrganizationRow, shown: ReactNode) => ReactNode
+}
+
+/**
+ * Правка в ячейке списка контактов и организаций (тикет crm-pipedrive-look/18) — тот же
+ * InlineCell, что у сделок. Стандартные поля сохраняются запросом изменения записи карточки
+ * (ContactsApi из контекста, одно поле), свои поля — `updateRelated`, как колонки полей контакта
+ * и организации в списке сделок. Права — «змінювати» контакты или организации и доступ к группе
+ * поля; поля скрытых групп в `fields` не приходят.
+ */
+export function useRecordInlineEdit(_options: {
+  /** Список; null — список сделок, у него своя правка (useDealInlineEdit). */
+  entity: RecordListEntity | null
+  api: ListsApi
+  projectId: string
+  /** Права роли; нет — ещё не загружены, ничего не правится. */
+  access: ProjectAccess | undefined
+  /** Свои поля записей списка, видимые роли. */
+  fields: readonly FieldDefinitionSummary[]
+  /** Подпись колонки — подпись редактора. */
+  columnLabel: (key: string) => string
+  /** Текст отказа — в live-область списка. */
+  onFailed: (text: string) => void
+}): RecordInlineEdit {
+  // Интерфейс для раннего ревью: правки ещё нет, ячейки — как были.
+  return { cell: (_key, _row, shown) => shown }
 }
 
 /**
