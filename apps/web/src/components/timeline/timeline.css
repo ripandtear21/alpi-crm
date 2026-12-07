@@ -255,6 +255,66 @@ button.focus__subject:hover {
   color: var(--win);
 }
 
+/* Закреплённые заметки «Фокуса» (тикет crm-pipedrive-look/32): над задачами; карточка светлее
+   фона блока, как «Закреплённая заметка» Pipedrive (опись §3.4). */
+
+.focus__pinned {
+  margin: 0 0 var(--s-3);
+}
+
+.focus__pinned-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-2);
+  color: var(--ink-2);
+  font-size: var(--fs-small);
+  margin: 0 0 var(--s-2);
+}
+
+.focus__notes {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+
+.focus__note {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--raised);
+  padding: var(--s-2) var(--s-3);
+  min-width: 0;
+}
+
+.focus__note-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+}
+
+.focus__note .timeline__note {
+  margin: var(--s-2) 0 0;
+}
+
+/* Булавка закреплённой заметки в «Історії» и счётчик закреплённых у поля заметки. */
+
+.timeline__pin {
+  display: inline-flex;
+  align-items: center;
+  color: var(--accent-text);
+}
+
+.timeline__pin-count {
+  color: var(--ink-3);
+  font-size: var(--fs-small);
+  margin-inline-start: auto;
+}
+
 .timeline__task {
   display: flex;
   align-items: center;

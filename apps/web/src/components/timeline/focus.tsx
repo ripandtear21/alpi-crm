@@ -7,14 +7,29 @@ import { TaskTypeIcon } from '../../routes/settings/task-types-page.tsx'
 import { Button } from '../../ui/button.tsx'
 import { cx } from '../../ui/cx.ts'
 import { Menu } from '../../ui/menu.tsx'
+import { NoteHtml } from '../note-editor/note-html.tsx'
 import { TaskDialog } from '../task-form/task-dialog.tsx'
 import { todayIso } from '../task-form/task-draft.ts'
 import { useTaskErrorText } from '../task-form/task-errors.ts'
 import type { Task, TaskOwner, TaskTypeSummary } from '../task-form/tasks-api.ts'
 import { tasksQueryKey, useTasksApi } from '../task-form/tasks-api-context.tsx'
 import { useCompleteTask } from '../task-form/use-complete-task.ts'
-import { timelineQueryKey } from './timeline.tsx'
-import { type TimelineApi, TimelineApiError, type TimelineEntity } from './timeline-api.ts'
+import {
+  NoteEditForm,
+  type TimelineRecord,
+  timelineQueryKey,
+  useErrorText,
+  useNoteImages,
+  usePinNote,
+  usePinnedNotes,
+  useTimelineCanWrite,
+} from './timeline.tsx'
+import {
+  type Note,
+  type TimelineApi,
+  TimelineApiError,
+  type TimelineEntity,
+} from './timeline-api.ts'
 
 // Блок «Фокус» карточки сделки, контакта и организации (тикет crm-tasks/06): над историей ленты —
 // невыполненные задачи записи в охвате чтения задач, по времени начала (так их отдаёт API). У
@@ -25,6 +40,14 @@ import { type TimelineApi, TimelineApiError, type TimelineEntity } from './timel
 // Кнопки — по правам роли на задачи; решает всё равно сервер. Ключи кэша «Фокуса» лежат под
 // корнем ленты записи: «виконано», сохранение формы и удаление сбрасывают ленту, и «Фокус»
 // перечитывается вместе с историей.
+//
+// Закреплённые заметки (тикет crm-pipedrive-look/32; Pipedrive — docs/research/pipedrive-screens.md
+// §3.4): над задачами — «N закріплених нотаток» и «Сховати всі» (сворачивает карточки до
+// заголовков; выбор помнится до конца сессии вкладки), затем карточки: дата и время, автор,
+// «Згорнути», «Змінити» (своя заметка при праве менять запись — API меняет текст только автору),
+// «Відкріпити» (любая заметка при этом праве), ниже — текст с форматированием. Право менять
+// запись «Фокус» берёт у ленты (useTimelineCanWrite). Закреплённые видны и без права на задачи:
+// тогда в блоке только они, а без них блока нет.
 
 export interface FocusProps {
   api: TimelineApi
@@ -32,9 +55,12 @@ export interface FocusProps {
   entity: TimelineEntity
   id: string
   currentUserId: string
-  /** Права роли: без «задачи: смотреть» блока нет; создать, изменить, удалить — по праву. */
+  /** Права роли на задачи: без «смотреть» задач в блоке нет; создать, изменить, удалить — по праву. */
   permissions: RolePermissions
 }
+
+/** Ключ sessionStorage «Сховати всі» закреплённых заметок: `'true'` — свёрнуты. */
+export const PINNED_HIDDEN_KEY = 'alpi.focus.pinnedHidden'
 
 type Due = 'overdue' | 'today' | 'future'
 
@@ -75,13 +101,167 @@ function taskRight(
 }
 
 export function Focus(props: FocusProps) {
-  if (!can(props.permissions, 'tasks', 'view')) return null
-  return <FocusBlock {...props} />
-}
-
-function FocusBlock({ api, projectId, entity, id, currentUserId, permissions }: FocusProps) {
   const { t } = useTranslation('timeline')
   const headingId = useId()
+  const pinned = usePinnedNotes(props).data ?? []
+  const canViewTasks = can(props.permissions, 'tasks', 'view')
+  if (!canViewTasks && pinned.length === 0) return null
+  return (
+    <section className="focus" aria-labelledby={headingId}>
+      <h2 id={headingId} className="timeline__title">
+        {t('focus.title')}
+      </h2>
+      {pinned.length > 0 && (
+        <PinnedNotes
+          api={props.api}
+          projectId={props.projectId}
+          entity={props.entity}
+          id={props.id}
+          currentUserId={props.currentUserId}
+          notes={pinned}
+        />
+      )}
+      {canViewTasks && <FocusTasks {...props} />}
+    </section>
+  )
+}
+
+/** «Сховати всі»: включено ли, и смена; выбор живёт до конца сессии вкладки. */
+function usePinnedHidden(): [boolean, (next: boolean) => void] {
+  const [hidden, setHidden] = useState(() => {
+    try {
+      return window.sessionStorage.getItem(PINNED_HIDDEN_KEY) === 'true'
+    } catch {
+      return false
+    }
+  })
+  const change = (next: boolean) => {
+    setHidden(next)
+    try {
+      window.sessionStorage.setItem(PINNED_HIDDEN_KEY, String(next))
+    } catch {
+      // sessionStorage недоступен: выбор живёт до перезагрузки.
+    }
+  }
+  return [hidden, change]
+}
+
+function PinnedNotes({
+  notes,
+  currentUserId,
+  ...record
+}: TimelineRecord & { notes: Note[]; currentUserId: string }) {
+  const { t } = useTranslation('timeline')
+  const [hidden, setHidden] = usePinnedHidden()
+  // «Згорнути» / «Розгорнути» одной карточки поверх «Сховати всі»; его нажатие их сбрасывает.
+  const [toggled, setToggled] = useState<Record<string, boolean>>({})
+  const collapsed = (noteId: string) => toggled[noteId] ?? hidden
+  return (
+    <div className="focus__pinned">
+      <div className="focus__pinned-head">
+        <span>{t('focus.pinnedCount', { count: notes.length })}</span>
+        <Button
+          size="sm"
+          variant="quiet"
+          onClick={() => {
+            setHidden(!hidden)
+            setToggled({})
+          }}
+        >
+          {hidden ? t('focus.showAll') : t('focus.hideAll')}
+        </Button>
+      </div>
+      <ul className="focus__notes" aria-label={t('focus.pinnedList')}>
+        {notes.map((note) => (
+          <PinnedNote
+            key={note.id}
+            {...record}
+            note={note}
+            own={note.authorId !== null && note.authorId === currentUserId}
+            collapsed={collapsed(note.id)}
+            onToggle={() => setToggled((value) => ({ ...value, [note.id]: !collapsed(note.id) }))}
+          />
+        ))}
+      </ul>
+    </div>
+  )
+}
+
+function PinnedNote({
+  note,
+  own,
+  collapsed,
+  onToggle,
+  ...record
+}: TimelineRecord & { note: Note; own: boolean; collapsed: boolean; onToggle: () => void }) {
+  const { t } = useTranslation('timeline')
+  const format = useFormat()
+  const errorText = useErrorText()
+  const images = useNoteImages(record)
+  const queryClient = useQueryClient()
+  const canWrite = useTimelineCanWrite()
+  const unpin = usePinNote(record, note.id)
+  const [editing, setEditing] = useState(false)
+  const author = note.authorApiKeyId
+    ? t('apiKeyActor', { name: note.authorName ?? '' })
+    : (note.authorName ?? t('system'))
+  return (
+    <li>
+      <article className="focus__note" aria-label={t('focus.pinnedNote')}>
+        <div className="focus__note-head">
+          <p className="focus__meta">
+            <time dateTime={note.createdAt}>{format.formatDateTime(note.createdAt)}</time>
+            <span>{author}</span>
+          </p>
+          <div className="timeline__actions">
+            <Button size="sm" variant="quiet" aria-expanded={!collapsed} onClick={onToggle}>
+              {collapsed ? t('focus.expand') : t('focus.collapse')}
+            </Button>
+            {own && canWrite && !editing && (
+              <Button size="sm" variant="quiet" onClick={() => setEditing(true)}>
+                {t('note.edit')}
+              </Button>
+            )}
+            {canWrite && (
+              <Button
+                size="sm"
+                variant="quiet"
+                busy={unpin.isPending}
+                onClick={() => unpin.mutate(false)}
+              >
+                {t('note.unpin')}
+              </Button>
+            )}
+          </div>
+        </div>
+        {editing ? (
+          <NoteEditForm
+            {...record}
+            noteId={note.id}
+            html={note.text}
+            onSaved={() => {
+              setEditing(false)
+              queryClient.invalidateQueries({
+                queryKey: timelineQueryKey(record.projectId, record.entity, record.id),
+              })
+            }}
+            onCancel={() => setEditing(false)}
+          />
+        ) : (
+          !collapsed && <NoteHtml className="timeline__note" html={note.text} images={images} />
+        )}
+        {unpin.isError && (
+          <p className="ui-notice" role="alert">
+            {errorText(unpin.error)}
+          </p>
+        )}
+      </article>
+    </li>
+  )
+}
+
+function FocusTasks({ api, projectId, entity, id, currentUserId, permissions }: FocusProps) {
+  const { t } = useTranslation('timeline')
   const tasksApi = useTasksApi()
   const queryClient = useQueryClient()
   const root = timelineQueryKey(projectId, entity, id)
@@ -105,10 +285,7 @@ function FocusBlock({ api, projectId, entity, id, currentUserId, permissions }: 
   })
 
   return (
-    <section className="focus" aria-labelledby={headingId}>
-      <h2 id={headingId} className="timeline__title">
-        {t('focus.title')}
-      </h2>
+    <>
       {open.isPending && <p className="timeline__empty">{t('focus.loading')}</p>}
       {open.isError && (
         <p className="ui-notice" role="alert">
@@ -148,7 +325,7 @@ function FocusBlock({ api, projectId, entity, id, currentUserId, permissions }: 
         currentUserId={currentUserId}
         {...(dialog?.taskId ? { taskId: dialog.taskId } : { anchor: { entity, id } })}
       />
-    </section>
+    </>
   )
 }
 

@@ -1,6 +1,8 @@
 import type { FakeTasksApi } from '../task-form/fake-tasks-api.ts'
 import type { Task } from '../task-form/tasks-api.ts'
 import {
+  MAX_PINNED_NOTES,
+  type Note,
   type TimelineApi,
   TimelineApiError,
   type TimelineEntity,
@@ -17,6 +19,10 @@ import {
 //
 // Первая страница (без курсора) отдаёт и числа чипов «Історії» (`counts`, тикет
 // crm-pipedrive-look/33), как API.
+//
+// Закреплённые заметки (тикет crm-pipedrive-look/32) — `pinned`: id заметки → время закрепления.
+// Как API: закрепить можно любую заметку, не больше MAX_PINNED_NOTES (422 PIN_LIMIT_REACHED),
+// заметки нет — 404 NOTE_NOT_FOUND; повтор ничего не меняет; удалённая заметка открепляется.
 
 export interface FakeTimelineApi extends TimelineApi {
   items: TimelineItem[]
@@ -26,6 +32,8 @@ export interface FakeTimelineApi extends TimelineApi {
   /** Задачи, удалённые через клиент: в истории — записью «видалено». */
   deletedTasks: { task: Task; at: string }[]
   calls: { deleteTask: string[] }
+  /** Закреплённые заметки: id → pinnedAt. */
+  pinned: Map<string, string>
 }
 
 let counter = 0
@@ -91,8 +99,22 @@ export function fakeTimelineApi(
     return found
   }
 
+  function noteView(item: TimelineItem): Note {
+    return {
+      id: item.id,
+      text: item.note?.text ?? '',
+      authorId: item.actorApiKeyId ? null : item.actorId,
+      authorApiKeyId: item.actorApiKeyId ?? null,
+      authorName: item.actorName,
+      createdAt: item.occurredAt,
+      updatedAt: item.note?.updatedAt ?? item.occurredAt,
+      pinnedAt: api.pinned.get(item.id) ?? null,
+    }
+  }
+
   const api: FakeTimelineApi = {
     items: structuredClone(items),
+    pinned: new Map(),
     uploads: [],
     actor: { id: 'user-1', name: 'Власник' },
     deletedTasks: [],
@@ -133,6 +155,23 @@ export function fakeTimelineApi(
     async deleteNote(_projectId, _entity, _id, noteId) {
       note(noteId)
       api.items = api.items.filter((item) => item.id !== noteId)
+      api.pinned.delete(noteId)
+    },
+    async pinnedNotes() {
+      // Новые сверху, как `…/notes` API.
+      return sorted()
+        .filter((item) => item.kind === 'note' && api.pinned.has(item.id))
+        .map(noteView)
+    },
+    async pinNote(_projectId, _entity, _id, noteId, pinned) {
+      const found = note(noteId)
+      if (pinned && !api.pinned.has(noteId)) {
+        if (api.pinned.size >= MAX_PINNED_NOTES)
+          throw new TimelineApiError(422, 'PIN_LIMIT_REACHED')
+        api.pinned.set(noteId, new Date().toISOString())
+      }
+      if (!pinned) api.pinned.delete(noteId)
+      return noteView(found)
     },
     async uploadFile(_projectId, _entity, _id, file) {
       api.uploads.push(file)

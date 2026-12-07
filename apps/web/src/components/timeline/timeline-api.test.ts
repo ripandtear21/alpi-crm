@@ -50,6 +50,51 @@ describe('клиент ленты: задачи «Фокуса»', () => {
   })
 })
 
+// Закреплённые заметки (тикет crm-pipedrive-look/32): список — `…/notes?pinned=true` всеми
+// страницами, закрепить — PUT, открепить — DELETE `…/notes/:noteId/pin`; отказ — код из тела.
+describe('клиент ленты: закреплённые заметки', () => {
+  it.each(['deals', 'contacts', 'organizations'] as const)(
+    '%s: закреплённые — ?pinned=true, все страницы, pinnedAt из ответа',
+    async (entity) => {
+      const pinned = { id: 'n1', text: '<p>a</p>', pinnedAt: '2026-12-01T10:00:00.000Z' }
+      const { calls, fetchImpl } = recordingFetch([
+        { data: [pinned], next_cursor: 'c2' },
+        { data: [{ ...pinned, id: 'n2' }], next_cursor: null },
+      ])
+      const notes = await createTimelineApi(fetchImpl).pinnedNotes('project-1', entity, 'rec-1')
+      expect(notes.map((note) => [note.id, note.pinnedAt])).toEqual([
+        ['n1', pinned.pinnedAt],
+        ['n2', pinned.pinnedAt],
+      ])
+      const [first, second] = calls.map((call) => new URL(call.url, 'http://x'))
+      expect(first?.pathname).toBe(`/api/v1/${entity}/rec-1/notes`)
+      expect(first?.searchParams.get('pinned')).toBe('true')
+      expect(first?.searchParams.get('limit')).toBe('200')
+      expect(second?.searchParams.get('cursor')).toBe('c2')
+    },
+  )
+
+  it('закрепить — PUT, открепить — DELETE …/notes/:noteId/pin', async () => {
+    const note = { id: 'n1', text: 'a', pinnedAt: null }
+    const { calls, fetchImpl } = recordingFetch([{ ...note, pinnedAt: 'x' }, note])
+    const api = createTimelineApi(fetchImpl)
+    expect((await api.pinNote('project-1', 'contacts', 'rec-1', 'n1', true)).pinnedAt).toBe('x')
+    expect((await api.pinNote('project-1', 'contacts', 'rec-1', 'n1', false)).pinnedAt).toBeNull()
+    expect(calls).toEqual([
+      { url: '/api/v1/contacts/rec-1/notes/n1/pin', method: 'PUT' },
+      { url: '/api/v1/contacts/rec-1/notes/n1/pin', method: 'DELETE' },
+    ])
+  })
+
+  it('422 PIN_LIMIT_REACHED — TimelineApiError с кодом', async () => {
+    const fetchImpl = (async () =>
+      new Response(JSON.stringify({ code: 'PIN_LIMIT_REACHED' }), { status: 422 })) as typeof fetch
+    await expect(
+      createTimelineApi(fetchImpl).pinNote('project-1', 'deals', 'rec-1', 'n1', true),
+    ).rejects.toMatchObject({ status: 422, code: 'PIN_LIMIT_REACHED' })
+  })
+})
+
 // Числа чипов «Історії» (тикет crm-pipedrive-look/33): API отдаёт их в первой странице ленты,
 // клиент передаёт их экрану вместе со строками; у следующих страниц чисел нет.
 describe('клиент ленты: числа чипов', () => {
