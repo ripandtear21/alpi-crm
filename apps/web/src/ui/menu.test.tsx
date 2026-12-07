@@ -1,8 +1,10 @@
-import { act, render, screen } from '@testing-library/react'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
-import { describe, expect, it, vi } from 'vitest'
-import { Menu } from './menu.tsx'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { Menu, popupShift } from './menu.tsx'
 
 function renderMenu() {
   const onEdit = vi.fn()
@@ -176,5 +178,119 @@ describe('всплывающее меню', () => {
     await user.keyboard('{ArrowUp}')
     expect(changes).toEqual([false, false, true])
     expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: 'В архив' }))
+  })
+})
+
+// Панель в пределах экрана (тикет crm-pipedrive-look/57): меню «Фільтр» у правого края панели
+// раздела уходило за экран на 20 px (e2e/crm-rates-acceptance, п. 7). happy-dom страницу не
+// раскладывает — место и ширина панели подставляются.
+describe('всплывающая панель в пределах экрана', () => {
+  it.each([
+    ['помещается — на месте', 100, 300, 1280, 0],
+    ['у правого края — влево до поля 16 px', 1100, 300, 1280, -136],
+    ['380 px от кнопки на 1280 px — влево', 920, 380, 1265, -51],
+    ['узкий экран: поле меньше 16 px, панель по центру', 16, 288, 305, -7.5],
+    ['шире экрана — от левого края', 40, 400, 320, -40],
+    ['левее поля — вправо', 4, 200, 1280, 12],
+  ])('%s', (_name, left, width, viewport, shift) => {
+    expect(popupShift(left, width, viewport)).toBe(shift)
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    // offsetParent в happy-dom нет: его задаёт тест ниже.
+    Reflect.deleteProperty(HTMLElement.prototype, 'offsetParent')
+  })
+
+  it('меню у правого края сдвигается при открытии и при смене ширины окна', async () => {
+    let anchorLeft = 1100
+    Object.defineProperty(HTMLElement.prototype, 'offsetParent', {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.parentElement
+      },
+    })
+    vi.spyOn(HTMLElement.prototype, 'offsetLeft', 'get').mockReturnValue(0)
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(300)
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1280)
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(
+      () => ({ left: anchorLeft }) as DOMRect,
+    )
+    const user = userEvent.setup()
+    const { trigger } = renderMenu()
+
+    await user.click(trigger)
+    const popup = screen.getByRole('menu', { name: 'Действия' })
+    expect(popup.style.translate).toBe('-136px 0')
+
+    anchorLeft = 200
+    fireEvent(window, new Event('resize'))
+    expect(popup.style.translate).toBe('')
+  })
+})
+
+// Вид панелей и плашек (тикет crm-pipedrive-look/57): happy-dom стили не считает, поэтому
+// проверяются правила ui.css, как в dialog.test.tsx.
+const css = readFileSync(
+  fileURLToPath(import.meta.url).replace(/menu\.test\.tsx$/, 'ui.css'),
+  'utf8',
+).replace(/\/\*[\s\S]*?\*\//g, '')
+
+/** Тело правила с селектором ровно `selector` (первое такое). */
+function rule(selector: string): string {
+  const found = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].find(
+    (match) => (match[1] ?? '').trim().replace(/\s+/g, ' ') === selector,
+  )?.[2]
+  expect(found, selector).toBeDefined()
+  return found ?? ''
+}
+
+describe('всплывающая панель и плашки (ui.css)', () => {
+  it('панель — не выше восьми строк, прокручивается сама', () => {
+    const popup = rule('.ui-popup')
+    expect(popup).toMatch(/--popup-row:\s*36px;/)
+    expect(popup).toMatch(/max-height:\s*calc\(var\(--popup-row\) \* 8 \+ 12px\);/)
+    expect(popup).toMatch(/overflow-y:\s*auto;/)
+    // Строка — ровно --popup-row: высота панели кратна строке.
+    const item = rule('.ui-popup__item')
+    expect(item).toMatch(/min-height:\s*var\(--popup-row\);/)
+    expect(item).toMatch(/padding:\s*calc\(\(var\(--popup-row\) - 20px\) \/ 2\) 10px;/)
+    expect(item).toMatch(/line-height:\s*20px;/)
+  })
+
+  it('фон непрозрачный, тень снизу — пока есть что прокручивать', () => {
+    const background = rule('.ui-popup, .ui-scroll-shadow')
+    // Последний слой — сплошной цвет панели: сквозь неё ничего не видно.
+    expect(background).toMatch(/var\(--surface\);\s*$/)
+    // Заглушка в конце содержимого (local) закрывает тень у края окна (scroll).
+    expect(background).toMatch(/var\(--surface\) 50%\) 0 100% \/ 100% 28px no-repeat local/)
+    expect(background).toMatch(
+      /var\(--line-2\), transparent\) 0 100% \/ 100% 14px no-repeat scroll/,
+    )
+  })
+
+  it('выбранный пункт залит целиком, без полоски слева', () => {
+    const checked = rule('.ui-popup__item[aria-checked="true"]')
+    expect(checked).toMatch(/background:\s*var\(--nav-on\);/)
+    expect(checked).toMatch(/color:\s*var\(--nav-on-ink\);/)
+    // Полоски слева у пунктов панели больше нет — ни у выбранного, ни у выделенного стрелками.
+    const itemRules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((match) =>
+      (match[1] ?? '').includes('.ui-popup__item'),
+    )
+    for (const match of itemRules) expect(match[2], match[1]).not.toContain('inset 2px')
+  })
+
+  it('плашки — одна высота и один вид, тон меняет только цвета', () => {
+    const badge = rule('.ui-badge')
+    expect(badge).toMatch(/height:\s*20px;/)
+    expect(badge).toMatch(/background:/)
+    expect(badge).not.toContain('box-shadow')
+    for (const tone of ['accent', 'win', 'danger', 'ask']) {
+      const declarations = rule(`.ui-badge--${tone}`)
+        .split(';')
+        .map((line) => line.trim().split(':')[0])
+        .filter(Boolean)
+      expect(declarations, tone).toEqual(['color', 'background'])
+    }
   })
 })

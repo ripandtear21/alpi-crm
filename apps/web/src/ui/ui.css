@@ -367,37 +367,37 @@
 }
 
 /* ---------- бейдж ---------- */
+/* Все плашки — одна высота 20 px и один вид: заливка без рамки, тон меняет только цвета
+ * (тикет crm-pipedrive-look/57: «Програна» и «Архів» были разной высоты — у нейтральной была
+ * рамка). Строка 20 px держит текст по центру и у плашки с display: block (карточка канбана). */
 .ui-badge {
   display: inline-flex;
   align-items: center;
   gap: var(--s-1);
-  padding: 1px var(--s-2);
+  height: 20px;
+  padding: 0 var(--s-2);
   border-radius: var(--r-tag);
-  font: 500 var(--fs-chip) / 1.5 var(--ff-meta);
+  font: 500 var(--fs-chip) / 20px var(--ff-meta);
   letter-spacing: var(--tr-num);
   white-space: nowrap;
   color: var(--ink-2);
-  box-shadow: 0 0 0 1px var(--line-2);
+  background: color-mix(in srgb, var(--ink) 7%, transparent);
 }
 .ui-badge--accent {
   color: var(--accent-text);
   background: var(--accent-wash);
-  box-shadow: none;
 }
 .ui-badge--win {
   color: var(--win);
   background: var(--win-wash);
-  box-shadow: none;
 }
 .ui-badge--danger {
   color: var(--danger);
   background: var(--danger-wash);
-  box-shadow: none;
 }
 .ui-badge--ask {
   color: var(--ask);
   background: var(--ask-wash);
-  box-shadow: none;
 }
 
 /* ---------- всплывающее меню и подсказки поиска ---------- */
@@ -405,52 +405,81 @@
   position: relative;
   display: inline-block;
 }
+/*
+ * Панель — непрозрачная, не выше восьми строк (высота кратна строке --popup-row, плюс отступы),
+ * прокручивается сама; пока ниже есть строки, у нижнего края — тень (тикет crm-pipedrive-look/57).
+ * Тень — фон: полоса у нижнего края окна прокрутки (scroll) под заглушкой цвета панели в конце
+ * содержимого (local). Доскроллили до конца — заглушка закрывает тень; прокрутки нет — тени нет.
+ * Тот же фон у списка, который прокручивается внутри панели (.ui-scroll-shadow).
+ */
 .ui-popup {
+  --popup-row: 36px;
   position: absolute;
   top: calc(100% + var(--s-2));
   left: 0;
   z-index: var(--z-dialog);
   min-width: var(--popup-min-w);
-  max-height: var(--popup-max-h);
+  max-height: calc(var(--popup-row) * 8 + 12px);
   overflow-y: auto;
+  overscroll-behavior: contain;
   margin: 0;
   padding: 6px;
   list-style: none;
   border-radius: var(--r-block);
-  background: var(--surface);
   box-shadow:
     0 0 0 1px var(--line-2),
     var(--shadow-drop);
   animation: palette-in 160ms var(--ease) both;
   transform-origin: top left;
 }
+.ui-popup,
+.ui-scroll-shadow {
+  background:
+    linear-gradient(transparent, var(--surface) 50%) 0 100% / 100% 28px no-repeat local,
+    linear-gradient(to top, var(--line-2), transparent) 0 100% / 100% 14px no-repeat scroll,
+    var(--surface);
+}
+@media (pointer: coarse) {
+  .ui-popup {
+    --popup-row: var(--touch-min);
+  }
+}
 .ui-popup--end {
   left: auto;
   right: 0;
   transform-origin: top right;
 }
+/* Строка — ровно --popup-row: строка текста 20 px по центру и у блочного пункта (название в
+ * меню «Фільтр»), плашка 20 px строку не раздвигает. */
 .ui-popup__item {
   display: flex;
   align-items: center;
   gap: 10px;
   width: 100%;
-  padding: 9px 10px;
+  min-height: var(--popup-row);
+  padding: calc((var(--popup-row) - 20px) / 2) 10px;
   border: 0;
   border-radius: var(--r-inner);
   background: none;
   color: var(--ink);
   font-size: var(--fs-ui);
+  line-height: 20px;
   text-align: left;
   cursor: pointer;
 }
+/* Пункт под стрелками (aria-selected в списке подсказок) — как под мышью, вся строка. */
 .ui-popup__item:hover,
 .ui-popup__item:focus-visible,
 .ui-popup__item[aria-selected="true"] {
   background: var(--hover);
   outline: none;
 }
-.ui-popup__item[aria-selected="true"] {
-  box-shadow: inset 2px 0 0 var(--accent-solid);
+/* Выбранный пункт (aria-checked: текущий фильтр в меню «Фільтр») залит целиком цветом
+ * текущего пункта, как выбранный вид и закреплённый фильтр; раньше — только полоска слева. */
+.ui-popup__item[aria-checked="true"] {
+  background: var(--nav-on);
+  color: var(--nav-on-ink);
+  font-weight: 600;
 }
 .ui-popup__item[aria-disabled="true"] {
   opacity: 0.45;

@@ -37,6 +37,10 @@
   grid-template-columns: minmax(0, 1fr);
   gap: var(--s-2);
   width: min(380px, calc(100vw - 2 * var(--gutter)));
+  /* Прокручивается только список, а не вся панель: поиск, вкладки и «+ Новий фільтр» на месте
+     (тикет crm-pipedrive-look/57: панель обрезала список посередине подписи «ЛЮДИ»). */
+  max-height: none;
+  overflow: visible;
   padding: var(--s-2);
 }
 
@@ -44,8 +48,17 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 2px;
-  max-height: min(360px, 50vh);
+  /* Восемь строк меню (строка и промежуток 2 px), тень снизу — от .ui-scroll-shadow (ui.css). */
+  max-height: calc((var(--popup-row) + 2px) * 8);
   overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* Низкий экран: пять строк, чтобы панель с поиском и вкладками помещалась по высоте. */
+@media (max-height: 640px) {
+  .filter-menu__list {
+    max-height: calc((var(--popup-row) + 2px) * 5);
+  }
 }
 
 .filter-menu__section {
@@ -75,6 +88,12 @@
   background: var(--hover);
 }
 
+/* Строка выбранного пункта залита целиком, вместе с кнопками действий: цвет — как у выбранного
+   пункта всплывающего меню (.ui-popup__item[aria-checked="true"] в ui.css). */
+.filter-menu__row:has(> .filter-menu__main[aria-checked="true"]) {
+  background: var(--nav-on);
+}
+
 /* Название: блок, а не flex от .ui-popup__item, — иначе многоточие не срабатывает. Остаток
    строки после кнопок достаётся ему, но не меньше 7em: раньше сжимаются метки (тикет
    crm-filters/08, ревью PR #169; раскладка на 1280, 375 и 320 px — e2e/crm-rates-acceptance). */
@@ -86,11 +105,6 @@
   text-align: start;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.filter-menu__main[aria-checked="true"] {
-  box-shadow: inset 2px 0 0 var(--accent-solid);
-  font-weight: 600;
 }
 
 .filter-menu__meta {

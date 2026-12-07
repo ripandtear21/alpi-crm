@@ -1,12 +1,13 @@
 import type { ProjectSummary } from '@alpi/shared'
 import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
-import { type KeyboardEvent, useEffect, useId, useState } from 'react'
+import { type KeyboardEvent, useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { MOBILE_MEDIA_QUERY, useMediaQuery } from '../../layout/use-media-query.ts'
 import { Badge } from '../../ui/badge.tsx'
 import { cx } from '../../ui/cx.ts'
 import { Dialog } from '../../ui/dialog.tsx'
+import { usePopupInViewport } from '../../ui/menu.tsx'
 import { projectQueryKey, useCurrentProject } from '../project-switcher/current-project.tsx'
 import {
   SEARCH_MAX_LENGTH,
@@ -27,10 +28,32 @@ import './search-bar.css'
 /** Пауза после ввода, после которой уходит запрос. */
 export const SEARCH_DEBOUNCE_MS = 250
 
+/**
+ * Строк группы до «ще N» (тикет crm-pipedrive-look/57, как в Pipedrive §1.6): 10 сделок
+ * выдачи заслоняли «Контакти» и «Організації» ниже — их не было видно без прокрутки.
+ */
+export const SEARCH_GROUP_ROWS = 6
+
 type Kind = 'deals' | 'contacts' | 'organizations'
 const KINDS: readonly Kind[] = ['deals', 'contacts', 'organizations']
 
 type Hit = { kind: Kind; id: string; label: string; deal?: SearchDealHit }
+
+/** Вариант списка: результат или «ще N» — показать остальные результаты группы. */
+type Entry = { hit: Hit; more?: never } | { hit?: never; more: { kind: Kind; count: number } }
+
+/** Варианты по группам: в свёрнутой группе — первые SEARCH_GROUP_ROWS и «ще N». */
+function entriesOf(hits: Hit[], expanded: ReadonlySet<Kind>) {
+  return KINDS.flatMap((kind) => {
+    const all = hits.filter((hit) => hit.kind === kind)
+    if (all.length === 0) return []
+    const shown = expanded.has(kind) ? all : all.slice(0, SEARCH_GROUP_ROWS)
+    const entries: Entry[] = shown.map((hit) => ({ hit }))
+    if (shown.length < all.length)
+      entries.push({ more: { kind, count: all.length - shown.length } })
+    return [{ kind, entries }]
+  })
+}
 
 function hitsOf(results: SearchResults): Hit[] {
   return [
@@ -139,6 +162,9 @@ function SearchBox({
   const [query, setQuery] = useState('')
   const [open, setOpen] = useState(false)
   const [active, setActive] = useState(-1)
+  // Группы, развёрнутые «ще N»; новый текст в поле сворачивает их.
+  const [expanded, setExpanded] = useState<ReadonlySet<Kind>>(() => new Set())
+  const popupRef = useRef<HTMLDivElement>(null)
 
   const trimmed = text.trim()
   useEffect(() => {
@@ -158,8 +184,20 @@ function SearchBox({
   // Результаты — только к тому, что сейчас в поле: пока пауза не прошла, старые не выбираются.
   const settled = searchable && query === trimmed
   const hits = settled && results.data ? hitsOf(results.data) : []
+  const groups = entriesOf(hits, expanded)
+  const entries = groups.flatMap((group) => group.entries)
   const showList = (open || inline) && trimmed.length >= SEARCH_MIN_LENGTH
-  const activeHit = showList ? hits[active] : undefined
+  const activeEntry = showList ? entries[active] : undefined
+
+  usePopupInViewport(showList && !inline, popupRef)
+
+  /** Enter или щелчок по варианту: результат открывается, «ще N» разворачивает группу. */
+  function pick(entry: Entry) {
+    if (entry.more) {
+      const { kind } = entry.more
+      setExpanded((current) => new Set(current).add(kind))
+    } else choose(entry.hit)
+  }
 
   function choose(hit: Hit) {
     setOpen(false)
@@ -183,16 +221,18 @@ function SearchBox({
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
       setOpen(true)
-      if (hits.length === 0) return
+      if (entries.length === 0) return
       const step = event.key === 'ArrowDown' ? 1 : -1
       setActive((index) =>
-        index === -1 && step === -1 ? hits.length - 1 : (index + step + hits.length) % hits.length,
+        index === -1 && step === -1
+          ? entries.length - 1
+          : (index + step + entries.length) % entries.length,
       )
       return
     }
-    if (event.key === 'Enter' && activeHit) {
+    if (event.key === 'Enter' && activeEntry) {
       event.preventDefault()
-      choose(activeHit)
+      pick(activeEntry)
       return
     }
     if (event.key === 'Escape' && showList && !inline) {
@@ -231,25 +271,22 @@ function SearchBox({
         aria-autocomplete="list"
         aria-expanded={showList && hits.length > 0}
         aria-controls={listId}
-        aria-activedescendant={activeHit ? optionId(active) : undefined}
+        aria-activedescendant={activeEntry ? optionId(active) : undefined}
         onChange={(event) => {
           setText(event.target.value)
           setOpen(true)
           setActive(-1)
+          setExpanded(new Set())
         }}
         onFocus={() => setOpen(true)}
         onKeyDown={onKeyDown}
         onBlur={() => setOpen(false)}
       />
       {showList && (
-        <div className="search-bar__popup ui-popup">
+        <div ref={popupRef} className="search-bar__popup ui-popup">
           {hits.length > 0 && (
             <div id={listId} role="listbox" aria-label={t('search.results')}>
-              {KINDS.map((kind) => {
-                const group = hits
-                  .map((hit, index) => ({ hit, index }))
-                  .filter(({ hit }) => hit.kind === kind)
-                if (group.length === 0) return null
+              {groups.map(({ kind, entries: groupEntries }) => {
                 const groupId = `${baseId}-${kind}`
                 return (
                   // biome-ignore lint/a11y/useSemanticElements: группа вариантов внутри listbox — role="group" по шаблону WAI-ARIA, <fieldset> там недопустим
@@ -257,24 +294,36 @@ function SearchBox({
                     <div id={groupId} role="presentation" className="search-bar__group">
                       {t(`search.groups.${kind}`)}
                     </div>
-                    {group.map(({ hit, index }) => (
-                      <div
-                        key={hit.id}
-                        id={optionId(index)}
-                        role="option"
-                        tabIndex={-1}
-                        aria-selected={index === active}
-                        className="ui-popup__item search-bar__item"
-                        // mousedown, а не click: поле не теряет фокус до выбора.
-                        onMouseDown={(event) => {
-                          event.preventDefault()
-                          choose(hit)
-                        }}
-                      >
-                        <span className="search-bar__label">{hit.label}</span>
-                        {hit.deal && <DealMarks deal={hit.deal} />}
-                      </div>
-                    ))}
+                    {groupEntries.map((entry) => {
+                      const index = entries.indexOf(entry)
+                      return (
+                        <div
+                          key={entry.hit ? entry.hit.id : 'more'}
+                          id={optionId(index)}
+                          role="option"
+                          tabIndex={-1}
+                          aria-selected={index === active}
+                          className={cx(
+                            'ui-popup__item',
+                            entry.hit ? 'search-bar__item' : 'search-bar__more',
+                          )}
+                          // mousedown, а не click: поле не теряет фокус до выбора.
+                          onMouseDown={(event) => {
+                            event.preventDefault()
+                            pick(entry)
+                          }}
+                        >
+                          {entry.hit ? (
+                            <>
+                              <span className="search-bar__label">{entry.hit.label}</span>
+                              {entry.hit.deal && <DealMarks deal={entry.hit.deal} />}
+                            </>
+                          ) : (
+                            t('search.showMore', { count: entry.more.count })
+                          )}
+                        </div>
+                      )
+                    })}
                   </div>
                 )
               })}

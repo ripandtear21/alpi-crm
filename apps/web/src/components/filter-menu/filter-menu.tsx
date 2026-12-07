@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next'
 import { Button, buttonClass } from '../../ui/button.tsx'
 import { cx } from '../../ui/cx.ts'
 import { Notice } from '../../ui/feedback.tsx'
+import { usePopupInViewport } from '../../ui/menu.tsx'
 import { Tabs } from '../../ui/tabs.tsx'
 import type { FavoriteRef, FilterMenuApi, OwnerDirectory } from './filter-menu-api.ts'
 import { EditIcon, PinIcon, StarIcon, ViewIcon } from './filter-menu-icons.tsx'
@@ -93,6 +94,7 @@ export function FilterMenu({
   const buttonRef = useRef<HTMLButtonElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
+  const popupRef = useRef<HTMLDivElement>(null)
   const popupId = useId()
 
   const filters = useSavedFilters(api, projectId, type)
@@ -120,6 +122,8 @@ export function FilterMenu({
   useEffect(() => {
     if (open) searchRef.current?.focus()
   }, [open])
+
+  usePopupInViewport(open, popupRef)
 
   useEffect(() => {
     if (!open) return
@@ -404,7 +408,7 @@ export function FilterMenu({
         ref={listRef}
         role="menu"
         aria-label={label}
-        className="filter-menu__list"
+        className="filter-menu__list ui-scroll-shadow"
         onKeyDown={onListKeyDown}
       >
         {visible.map((group) =>
@@ -465,6 +469,7 @@ export function FilterMenu({
       </button>
       {open && (
         <div
+          ref={popupRef}
           id={popupId}
           role="dialog"
           aria-label={t('menu.label')}

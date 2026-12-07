@@ -9,9 +9,13 @@
   border-radius: inherit;
 }
 
+/* Панель около 760 px, как в Pipedrive §1.6, но не уже поля и не шире экрана; по высоте — не
+   ниже края экрана (сдвиг по горизонтали — usePopupInViewport, ui/menu.tsx). Прокручивается
+   сама, тень снизу — от .ui-popup (тикет crm-pipedrive-look/57). */
 .search-bar__popup {
-  right: 0;
-  max-height: min(70vh, 480px);
+  width: min(760px, calc(100vw - 2 * var(--gutter)));
+  min-width: 100%;
+  max-height: min(calc(var(--popup-row) * 14 + 12px), calc(100dvh - var(--header-h) - var(--s-4)));
 }
 
 .search-bar__group {
@@ -38,6 +42,13 @@
   gap: var(--s-1);
 }
 
+/* «ще N» — ссылка под строками группы. */
+.search-bar__more {
+  color: var(--accent-text);
+  font-size: var(--fs-meta);
+  cursor: pointer;
+}
+
 /* Телефон: в шапке — кнопка в виде поля, поиск открывается во весь экран. */
 .search-bar__trigger {
   color: var(--ink-3);
@@ -55,6 +66,7 @@
 
 .search-bar--inline .search-bar__popup {
   position: static;
+  width: auto;
   max-height: none;
   margin-top: var(--s-2);
   box-shadow: 0 0 0 1px var(--line-2);
