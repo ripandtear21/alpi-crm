@@ -2,6 +2,7 @@
 
 Type: task
 Status: claimed 2026-12-07T12:01Z
+PR: #299
 Branch: crm-pipedrive-look/59
 Blocked by: 51, 57
 Source: отчёт о проверке вёрстки `/Users/Bogdan/projects/alpi-crm-screens/layout-fixes-2026-12-06.md` (п. 11, 23; скриншоты `03-deals-list`, `03-deals-list-full`, `09-contacts-list`, `18-trash` в `/Users/Bogdan/projects/alpi-crm-screens/all/`); экран Pipedrive — `docs/research/pipedrive-screens.md` §2.4 (таблица). Блокирован: 51 правит `list-view.tsx`, `lists.css` и страницы списков (а через него — после цепочки `list-view.tsx` 14–18 и тикета 27); 57 правит `apps/web/src/ui/ui.css`.
