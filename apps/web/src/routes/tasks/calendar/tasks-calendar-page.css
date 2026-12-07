@@ -36,9 +36,61 @@
   --hours-width: 64px;
 }
 
+/* Шапка — две строки: названия дней и полоса «Весь день». День — подсетка этих строк, поэтому
+   подпись «Весь день» в колонке часов стоит вровень с полосой (тикет crm-pipedrive-look/62). */
 .tasks-calendar__head {
+  grid-template-rows: auto auto;
+  row-gap: var(--s-1);
   overflow-y: hidden;
   border-bottom: 1px solid var(--line);
+}
+
+.tasks-calendar__all-day-label {
+  grid-column: 1;
+  grid-row: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 2px var(--s-1);
+  color: var(--ink-3);
+  font-size: var(--fs-small);
+  line-height: 1.2;
+}
+
+.tasks-calendar__fold,
+.tasks-calendar__more {
+  padding: 0 var(--s-1);
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: var(--fs-small);
+  cursor: pointer;
+}
+
+.tasks-calendar__fold:hover,
+.tasks-calendar__more:hover {
+  text-decoration: underline;
+}
+
+.tasks-calendar__fold:focus-visible,
+.tasks-calendar__more:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.tasks-calendar__all-day {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  min-width: 0;
+}
+
+.tasks-calendar__more {
+  align-self: flex-start;
 }
 
 .tasks-calendar__scroll {
@@ -53,7 +105,7 @@
 }
 
 /* Первый день начинается после колонки подписей часов; его часы — вместе с подписями. */
-.tasks-calendar__day:first-child {
+.tasks-calendar__day:first-of-type {
   grid-column: 2;
 }
 
@@ -63,16 +115,34 @@
 }
 
 .tasks-calendar__day {
-  display: flex;
-  flex-direction: column;
-  gap: var(--s-1);
+  display: grid;
+  grid-row: span 2;
+  grid-template-rows: subgrid;
+  row-gap: var(--s-1);
   padding: var(--s-1) 2px;
 }
 
+/* Название дня — по левому краю, как дни недели месяца (month-grid.css): текст с тем же отступом
+   от линии дня, var(--s-2). */
 .tasks-calendar__day-name {
+  padding-inline: calc(var(--s-2) - 2px);
   color: var(--ink-2);
   font-size: var(--fs-small);
-  text-align: center;
+}
+
+/* Задача без времени — одна строка с многоточием: полоса не выше трёх строк (ALL_DAY_LIMIT). */
+.tasks-calendar__all-day .day-column__open {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* Блок со временем — до двух строк с многоточием; короче часа — одна строка (day-column.css).
+   Полное название — в title (тикет crm-pipedrive-look/62). */
+.tasks-calendar__hours .day-column__block:not(.day-column__block--short) .day-column__text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
 }
 
 .tasks-calendar__hours .day-column__grid {

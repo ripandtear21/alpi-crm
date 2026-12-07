@@ -1,9 +1,13 @@
 /* Месяц календаря задач (тикет crm-tasks/10): семь колонок с понедельника; задачи — классами
-   колонки дня (day-column.css); токены Actum. */
+   колонки дня (day-column.css); токены Actum. Строки недель — одной высоты, не ниже 120 px:
+   в неё помещаются число дня, три задачи (MONTH_CELL_LIMIT) и «ще N» (тикет crm-pipedrive-look/62).
+   Строки 1fr в сетке без заданной высоты все растут до самой высокой. */
 
 .month-grid {
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));
+  grid-template-rows: auto;
+  grid-auto-rows: minmax(120px, 1fr);
   border-top: 1px solid var(--line);
   border-left: 1px solid var(--line);
   background: var(--surface);
@@ -24,7 +28,7 @@
   flex-direction: column;
   gap: 2px;
   min-width: 0;
-  min-height: 112px;
+  overflow: hidden;
   padding: var(--s-1);
   border-right: 1px solid var(--line);
   border-bottom: 1px solid var(--line);
@@ -85,8 +89,13 @@
   list-style: none;
 }
 
+/* Плашка — одна строка с многоточием. Многоточие ставит кнопка внутри плашки: текст — в ней,
+   а text-overflow действует только на строки самого блока. */
 .month-grid__tasks .day-column__task {
   overflow: hidden;
   white-space: nowrap;
+}
+
+.month-grid__tasks .day-column__open {
   text-overflow: ellipsis;
 }

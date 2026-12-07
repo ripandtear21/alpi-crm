@@ -75,7 +75,7 @@ const SHORT_BLOCK_MINUTES = 60
 const DAY_MINUTES = 24 * 60
 
 /** Без времени или на несколько дней — строкой сверху дня. */
-function isAllDay(task: DayColumnTask): boolean {
+export function isAllDay(task: DayColumnTask): boolean {
   return task.startTime === null || task.startDate !== task.endDate
 }
 
@@ -137,6 +137,8 @@ function dropTime(event: DragEvent<HTMLElement>): string | null {
 /**
  * Задача, которую можно открыть и перетащить. Без права (`canDrag`) задача не тащится: нет
  * `draggable`, а начатое всё же перетаскивание отменяется и не несёт id. Её берёт и месяц.
+ * Плашка календаря обрезает название многоточием — полное название в `title` кнопки
+ * (тикет crm-pipedrive-look/62).
  */
 export function DraggableTask({
   task,
@@ -169,8 +171,15 @@ export function DraggableTask({
         event.dataTransfer.effectAllowed = 'move'
       }}
     >
-      <button type="button" className="day-column__open" onClick={() => actions.onOpen(task.id)}>
-        {children}
+      <button
+        type="button"
+        className="day-column__open"
+        title={task.subject}
+        onClick={() => actions.onOpen(task.id)}
+      >
+        {/* Текст — отдельно от кнопки: неделя обрезает его до двух строк, а кнопка остаётся во
+            весь блок и открывает задачу кликом по любому месту блока. */}
+        <span className="day-column__text">{children}</span>
       </button>
     </li>
   )
@@ -239,6 +248,7 @@ export function DayAllDay({ date, tasks, highlightId, actions }: DayPartProps) {
           <li
             key={task.id}
             className={itemClass(task, highlightId)}
+            title={task.subject}
             aria-current={task.id === highlightId ? 'true' : undefined}
           >
             {task.subject}
@@ -354,6 +364,7 @@ export function DayHours({
                 key={task.id}
                 className={blockClass(task)}
                 style={styleOf(task)}
+                title={task.subject}
                 aria-current={task.id === highlightId ? 'true' : undefined}
               >
                 {content}

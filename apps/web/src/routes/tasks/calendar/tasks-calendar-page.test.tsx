@@ -286,6 +286,94 @@ describe('календарь «Задачі»: виды', () => {
   })
 })
 
+describe('календарь «Задачі»: плашки, строки месяца и «Весь день» (тикет crm-pipedrive-look/62)', () => {
+  const longSubject = 'Повторна зустріч 🔄 — Володимир Бойко, обговорити договір поставки'
+
+  it('месяц: при 6 задачах в дне — помещающиеся три и «ще 3»; полное название плашки — в title', async () => {
+    const subjects = [longSubject, 'Друга', 'Третя', 'Четверта', 'Пʼята', 'Шоста']
+    for (const subject of subjects) {
+      add(subject, { startDate: '2026-12-15', endDate: '2026-12-15' })
+    }
+    renderPage()
+    await day('вівторок, 8 грудня 2026')
+    await userEvent.click(viewButton('Місяць'))
+    const cell = await day('вівторок, 15 грудня 2026')
+    const items = within(cell).getAllByRole('listitem')
+    expect(items).toHaveLength(3)
+    expect(within(cell).getByRole('button', { name: /ще 3/i }).textContent).toBe('ще 3')
+    const titles = items.map((item) => within(item).getByRole('button').getAttribute('title'))
+    expect(titles).toEqual(subjects.slice(0, 3))
+  })
+
+  it('неделя: полоса без времени подписана «Весь день»; больше трёх задач — две и «ще N ▾», она разворачивает полосу', async () => {
+    for (const subject of [longSubject, 'Друга', 'Третя', 'Четверта']) {
+      add(subject, { startDate: '2026-12-08', endDate: '2026-12-08' })
+    }
+    for (const subject of ['Ранок', 'Обід']) {
+      add(subject, { startDate: '2026-12-09', endDate: '2026-12-09' })
+    }
+    const { container } = renderPage()
+    const tuesday = await day('вівторок, 8 грудня 2026')
+    const head = container.querySelector('.tasks-calendar__head')
+    if (!head) throw new Error('нет шапки недели')
+    expect(within(head as HTMLElement).getByText('Весь день')).toBeTruthy()
+
+    // Вторник: четыре задачи без времени — видны две и «ще 2 ▾».
+    expect(subjectsIn(allDayOf(tuesday))).toEqual([longSubject, 'Друга'])
+    const more = within(tuesday).getByRole('button', { name: /^Ще 2 без часу/ })
+    expect(more.textContent).toBe('ще 2 ▾')
+    expect(more.getAttribute('aria-expanded')).toBe('false')
+    // Полное название — в title кнопки плашки.
+    expect(within(taskItem(allDayOf(tuesday), 'Повторна зустріч')).getByRole('button').title).toBe(
+      longSubject,
+    )
+    // Среда: три задачи — помещаются все, без «ще».
+    const wednesday = await day('середа, 9 грудня 2026')
+    expect(subjectsIn(allDayOf(wednesday))).toHaveLength(3)
+    expect(within(wednesday).queryByRole('button', { name: /^Ще / })).toBeNull()
+
+    await userEvent.click(more)
+    expect(subjectsIn(allDayOf(tuesday))).toHaveLength(4)
+    expect(within(tuesday).queryByRole('button', { name: /^Ще / })).toBeNull()
+    const collapse = screen.getByRole('button', { name: 'Згорнути задачі без часу' })
+    expect(collapse.getAttribute('aria-expanded')).toBe('true')
+    await userEvent.click(collapse)
+    expect(subjectsIn(allDayOf(tuesday))).toHaveLength(2)
+    const expand = screen.getByRole('button', { name: 'Показати всі задачі без часу' })
+    expect(expand.getAttribute('aria-expanded')).toBe('false')
+
+    // «День» — день целиком: полоса не сворачивается.
+    await userEvent.click(viewButton('День'))
+    await userEvent.click(screen.getByRole('button', { name: 'Назад' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Назад' }))
+    expect(subjectsIn(allDayOf(await day('вівторок, 8 грудня 2026')))).toHaveLength(4)
+  })
+
+  it('неделя: у блока со временем полное название — в title', async () => {
+    renderPage()
+    const tuesday = await day('вівторок, 8 грудня 2026')
+    const call = taskItem(timedOf(tuesday), 'Дзвінок клієнту')
+    expect(within(call).getByRole('button').title).toBe('Дзвінок клієнту')
+  })
+
+  it('axe: шапка недели с полосой «Весь день» и месяц — без нарушений', async () => {
+    for (const subject of ['Перша', 'Друга', 'Третя', 'Четверта']) {
+      add(subject, { startDate: '2026-12-08', endDate: '2026-12-08' })
+    }
+    const { container } = renderPage()
+    await day('вівторок, 8 грудня 2026')
+    const head = container.querySelector('.tasks-calendar__head')
+    if (!head) throw new Error('нет шапки недели')
+    expect(await axeViolations(head)).toEqual([])
+
+    await userEvent.click(viewButton('Місяць'))
+    await day('вівторок, 15 грудня 2026')
+    const month = container.querySelector('.month-grid')
+    if (!month) throw new Error('нет сетки месяца')
+    expect(await axeViolations(month)).toEqual([])
+  }, 30_000)
+})
+
 describe('календарь «Задачі»: панель (тикет crm-pipedrive-look/52)', () => {
   it('та же панель, что над списком: «Список | Календар», «+ Задача» | счётчик и фильтр; типы | период', async () => {
     const { container } = renderPage()
