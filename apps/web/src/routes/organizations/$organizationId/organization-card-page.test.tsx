@@ -112,6 +112,7 @@ describe('карточка организации: поля и права', () =
     expect(within(details()).queryByRole('textbox')).toBeNull()
     expect(within(details()).getByText('Львів')).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Видалити' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Інші дії з організацією' })).toBeNull()
   })
 
   it('организация удалённая или несуществующая — «Немає доступу»', async () => {
@@ -225,14 +226,16 @@ describe('карточка организации: удаление', () => {
     const api = fakeContactsApi({ deals: [sampleDeal(), sampleDeal({ status: 'lost' })] })
     const { router } = await renderCard({ api })
     await screen.findByRole('list', { name: 'Угоди' })
-    fireEvent.click(screen.getByRole('button', { name: 'Видалити' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Інші дії з організацією' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Видалити' }))
     const dialog = await screen.findByRole('dialog', { name: 'Видалити організацію?' })
     expect(within(dialog).getByText(/контактів — 1, угод — 2/)).toBeTruthy()
     fireEvent.click(within(dialog).getByRole('button', { name: 'Скасувати' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(api.calls).toEqual([])
 
-    fireEvent.click(screen.getByRole('button', { name: 'Видалити' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Інші дії з організацією' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Видалити' }))
     const again = await screen.findByRole('dialog', { name: 'Видалити організацію?' })
     fireEvent.click(within(again).getByRole('button', { name: 'Видалити' }))
     await waitFor(() => expect(router.state.location.pathname).toBe('/p/alpi/contacts'))
@@ -301,12 +304,17 @@ const MEMBERS = [
   member('user-3', 'Богдана Вигадана'),
 ]
 
-describe('карточка организации: владелец (тикет crm-pipedrive-look/46)', () => {
-  const ownerRow = async () => {
-    const label = await within(details()).findByText('Власник', { selector: 'dt' })
-    return label.parentElement as HTMLElement
-  }
+/** Шапка страницы: строка с названием и действиями (тикет crm-pipedrive-look/56). */
+async function pageHead() {
+  const heading = await screen.findByRole('heading', { level: 1 })
+  return heading.closest('header') as HTMLElement
+}
 
+/** Кнопка «Власник: имя ▾» в шапке. */
+const ownerButton = (name: string) =>
+  screen.findByRole('button', { name: `Власник: ${name} — змінити` })
+
+describe('карточка организации: владелец в шапке (тикеты crm-pipedrive-look/46, 56)', () => {
   function withOwner(ownerId: string | null, access = accessOf('admin')) {
     const api = fakeContactsApi({ access })
     api.organizations[0] = {
@@ -319,21 +327,30 @@ describe('карточка организации: владелец (тикет 
     return api
   }
 
-  it('«Власник» виден именем и правится на месте', async () => {
+  it('«Власник: имя ▾» в шапке, не под формой; смена — пунктом меню, сразу', async () => {
     const api = withOwner('user-2')
     await renderCard({ api, fields: fakeCustomFieldsApi({ members: MEMBERS }) })
-    expect(await within(await ownerRow()).findByText('Арсен Тестовий')).toBeTruthy()
+    const button = await ownerButton('Арсен Тестовий')
+    expect(button.closest('header')).toBe(await pageHead())
+    expect(within(details()).queryByText('Власник', { selector: 'dt' })).toBeNull()
 
-    fireEvent.click(within(details()).getByRole('button', { name: 'Змінити «Власник»' }))
-    const form = await within(details()).findByRole('form', { name: 'Власник' })
-    const select = within(form).getByLabelText('Власник') as HTMLSelectElement
-    expect(select.value).toBe('user-2')
-    fireEvent.change(select, { target: { value: 'user-3' } })
-    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
+    fireEvent.click(button)
+    const menu = await screen.findByRole('menu', { name: 'Власник: Арсен Тестовий — змінити' })
+    expect(
+      within(menu)
+        .getAllByRole('menuitem')
+        .map((item) => [item.textContent, item.getAttribute('aria-disabled')]),
+    ).toEqual([
+      ['Власник', null],
+      ['Арсен Тестовий', 'true'],
+      ['Богдана Вигадана', null],
+      ['Без власника', null],
+    ])
+    fireEvent.click(within(menu).getByRole('menuitem', { name: 'Богдана Вигадана' }))
 
     await waitFor(() => expect(api.organizations[0]?.ownerId).toBe('user-3'))
     expect(api.calls).toEqual([`updateOrganization:${ORGANIZATION_ID}`])
-    expect(await within(await ownerRow()).findByText('Богдана Вигадана')).toBeTruthy()
+    expect(await ownerButton('Богдана Вигадана')).toBeTruthy()
   })
 
   it('без права «організації: змінювати» — только чтение', async () => {
@@ -343,15 +360,50 @@ describe('карточка организации: владелец (тикет 
       api: withOwner('user-3', access),
       fields: fakeCustomFieldsApi({ members: MEMBERS }),
     })
-    expect(await within(await ownerRow()).findByText('Богдана Вигадана')).toBeTruthy()
-    expect(within(details()).queryByRole('button', { name: 'Змінити «Власник»' })).toBeNull()
+    const head = await pageHead()
+    expect(await within(head).findByText('Богдана Вигадана')).toBeTruthy()
+    expect(head.querySelector('.record-card__owner')?.textContent).toBe('Власник: Богдана Вигадана')
+    expect(within(head).queryByRole('button', { name: /^Власник:/ })).toBeNull()
   })
 
-  it('axe: строка «Власник» в правке — без нарушений', async () => {
+  it('axe: шапка с открытым меню владельца — без нарушений', async () => {
     await renderCard({ api: withOwner(null), fields: fakeCustomFieldsApi({ members: MEMBERS }) })
-    expect(await within(await ownerRow()).findByText('—')).toBeTruthy()
-    fireEvent.click(within(details()).getByRole('button', { name: 'Змінити «Власник»' }))
-    await within(details()).findByRole('form', { name: 'Власник' })
-    expect(await axeViolations(details())).toEqual([])
+    fireEvent.click(await ownerButton('—'))
+    await screen.findByRole('menu')
+    expect(await axeViolations(await pageHead())).toEqual([])
+  })
+})
+
+// Шапка (тикет crm-pipedrive-look/56): «Видалити» — в меню «⋯», как в Pipedrive (§4.5
+// docs/research/pipedrive-screens.md); красной кнопки в строке нет.
+describe('карточка организации: шапка — «Власник», «Скопіювати посилання», «⋯»', () => {
+  it('порядок справа и ни одной главной или красной кнопки в строке', async () => {
+    await renderCard({ fields: fakeCustomFieldsApi({ members: MEMBERS }) })
+    const head = await pageHead()
+    await ownerButton('—')
+    const actions = head.querySelector('.record-card__actions') as HTMLElement
+    expect(
+      within(actions)
+        .getAllByRole('button')
+        .map((button) => button.getAttribute('aria-label') ?? button.textContent),
+    ).toEqual(['Власник: — — змінити', 'Скопіювати посилання', 'Інші дії з організацією'])
+    expect(head.querySelector('.ui-button--primary')).toBeNull()
+    expect(head.querySelector('.ui-button--danger')).toBeNull()
+  })
+
+  it('без права «видаляти» меню «⋯» нет', async () => {
+    const api = fakeContactsApi({ access: accessOf('admin') })
+    api.me.permissions.actions.organizations = ['view', 'edit']
+    await renderCard({ api })
+    await pageHead()
+    expect(screen.queryByRole('button', { name: 'Інші дії з організацією' })).toBeNull()
+  })
+
+  it('axe: шапка с открытым меню «⋯» — без нарушений', async () => {
+    await renderCard()
+    const head = await pageHead()
+    fireEvent.click(within(head).getByRole('button', { name: 'Інші дії з організацією' }))
+    await screen.findByRole('menu', { name: 'Інші дії з організацією' })
+    expect(await axeViolations(head)).toEqual([])
   })
 })

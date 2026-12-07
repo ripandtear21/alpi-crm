@@ -221,7 +221,9 @@ test.describe
       const d = await registered(registrationOf(dPerson))
 
       await page.goto(`/p/alpi/contacts/${c.contact_id}`)
-      await page.getByRole('button', { name: "Об'єднати з…" }).click()
+      // «Об'єднати з…» — в меню «⋯» шапки контакта (тикет crm-pipedrive-look/56).
+      await page.getByRole('button', { name: 'Інші дії з контактом' }).click()
+      await page.getByRole('menuitem', { name: "Об'єднати з…" }).click()
       const dialog = page.getByRole('dialog', { name: "Об'єднати контакти" })
       await dialog.getByRole('combobox', { name: "З яким контактом об'єднати" }).fill(dPerson.name)
       await dialog.getByRole('option', { name: new RegExp(dPerson.name) }).click()

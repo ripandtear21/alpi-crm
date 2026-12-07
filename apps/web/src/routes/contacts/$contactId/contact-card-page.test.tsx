@@ -106,6 +106,30 @@ async function renderCard({
   return { api, kanban, router, merges }
 }
 
+/** CSS страницы из файлов: happy-dom считает каскад, но не раскладку. */
+function pageStyles(): () => void {
+  const style = document.createElement('style')
+  style.textContent = [
+    '../../../styles/tokens.css',
+    '../../../styles/base.css',
+    '../../../ui/ui.css',
+    '../../../layout/app-layout.css',
+    '../../../components/contact-form/record-card.css',
+    '../../../components/record-fields/record-fields.css',
+    '../../../components/custom-fields/custom-fields.css',
+  ]
+    .map((path) => readFileSync(fileURLToPath(new URL(path, import.meta.url)), 'utf8'))
+    .join('\n')
+  document.head.append(style)
+  return () => style.remove()
+}
+
+/** Пункт меню «⋯» шапки (тикет crm-pipedrive-look/56): открыть меню и выбрать пункт. */
+async function chooseMore(item: string) {
+  fireEvent.click(screen.getByRole('button', { name: 'Інші дії з контактом' }))
+  fireEvent.click(await screen.findByRole('menuitem', { name: item }))
+}
+
 /** Правка поля на месте (тикет crm-pipedrive-look/30): карандаш поля открывает его форму. */
 async function editField(field: string) {
   const details = await screen.findByRole('complementary', { name: 'Дані контакту' })
@@ -307,7 +331,7 @@ describe('карточка контакта: удаление', () => {
     const api = withTwoDeals()
     await renderCard({ api })
     await screen.findByRole('list', { name: 'Угоди' })
-    fireEvent.click(screen.getByRole('button', { name: 'Видалити' }))
+    await chooseMore('Видалити')
 
     const dialog = await screen.findByRole('dialog', { name: 'Видалити контакт?' })
     const deps = within(dialog).getByRole('list')
@@ -328,7 +352,7 @@ describe('карточка контакта: удаление', () => {
     const ids = api.deals.map((deal) => deal.id).sort()
     const { router } = await renderCard({ api })
     await screen.findByRole('list', { name: 'Угоди' })
-    fireEvent.click(screen.getByRole('button', { name: 'Видалити' }))
+    await chooseMore('Видалити')
     const dialog = await screen.findByRole('dialog', { name: 'Видалити контакт?' })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Видалити разом з угодами' }))
 
@@ -341,7 +365,7 @@ describe('карточка контакта: удаление', () => {
     await renderCard({ api })
     await screen.findByRole('list', { name: 'Угоди' })
     api.deals.push(sampleDeal({ title: 'Ірина — нова' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Видалити' }))
+    await chooseMore('Видалити')
     const dialog = await screen.findByRole('dialog', { name: 'Видалити контакт?' })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Видалити разом з угодами' }))
 
@@ -358,10 +382,17 @@ describe('карточка контакта: доступ', () => {
     expect(screen.queryByText(/Мельник/)).toBeNull()
   })
 
-  it('менеджер без права «видаляти» не видит кнопки удаления', async () => {
+  it('менеджер без права «видаляти» не видит пункта удаления в «⋯»', async () => {
     const api = fakeContactsApi()
     api.me.permissions.actions.contacts = ['view', 'create', 'edit']
     await renderCard({ api })
+    fireEvent.click(screen.getByRole('button', { name: 'Інші дії з контактом' }))
+    const menu = await screen.findByRole('menu', { name: 'Інші дії з контактом' })
+    expect(
+      within(menu)
+        .getAllByRole('menuitem')
+        .map((item) => item.textContent),
+    ).toEqual(["Об'єднати з…"])
     expect(screen.queryByRole('button', { name: 'Видалити' })).toBeNull()
     expect(await screen.findByRole('button', { name: "Змінити «Ім'я»" })).toBeTruthy()
   })
@@ -414,7 +445,7 @@ describe('карточка контакта: слияние (тикет crm-inta
     sampleContact({ id: OTHER_CONTACT_ID, firstName: 'Олег', lastName: 'Коваль', emails: [] })
 
   async function chooseOther() {
-    fireEvent.click(screen.getByRole('button', { name: "Об'єднати з…" }))
+    await chooseMore("Об'єднати з…")
     const dialog = await screen.findByRole('dialog', { name: "Об'єднати контакти" })
     fireEvent.change(within(dialog).getByRole('combobox', { name: "З яким контактом об'єднати" }), {
       target: { value: 'Олег' },
@@ -634,6 +665,8 @@ describe('карточка контакта: слияние (тикет crm-inta
     merges.merges.push(sampleMerge({ survivorId: CONTACT_ID, mergedId: OTHER_CONTACT_ID }))
     await renderCard({ api, merges })
     await screen.findByRole('region', { name: "Об'єднання" })
+    // Ни «Об'єднати з…», ни «Видалити» (права «видаляти» тоже нет) — и меню «⋯» нет вовсе.
+    expect(screen.queryByRole('button', { name: 'Інші дії з контактом' })).toBeNull()
     expect(screen.queryByRole('button', { name: "Об'єднати з…" })).toBeNull()
     expect(screen.queryByRole('button', { name: "Скасувати об'єднання" })).toBeNull()
   })
@@ -729,96 +762,189 @@ const MEMBERS = [
   member('user-4', 'Відключена Учасниця', true),
 ]
 
-describe('карточка контакта: владелец (тикет crm-pipedrive-look/46)', () => {
-  const ownerRow = async () => {
-    const details = await screen.findByRole('complementary', { name: 'Дані контакту' })
-    const label = await within(details).findByText('Власник', { selector: 'dt' })
-    return label.parentElement as HTMLElement
-  }
+/** Шапка страницы: строка с названием и действиями (тикет crm-pipedrive-look/56). */
+async function pageHead() {
+  const heading = await screen.findByRole('heading', { level: 1 })
+  return heading.closest('header') as HTMLElement
+}
 
-  it('«Власник» виден именем и правится на месте: выбор участника проекта', async () => {
+/** Кнопка «Власник: имя ▾» в шапке. */
+const ownerButton = (name: string) =>
+  screen.findByRole('button', { name: `Власник: ${name} — змінити` })
+
+/** Пункты открытого меню: подпись и недоступность. */
+const menuItems = (menu: HTMLElement) =>
+  within(menu)
+    .getAllByRole('menuitem')
+    .map((item) => [item.textContent, item.getAttribute('aria-disabled')])
+
+describe('карточка контакта: владелец в шапке (тикеты crm-pipedrive-look/46, 56)', () => {
+  it('«Власник: имя ▾» в шапке, не в левой колонке; смена — пунктом меню, сразу', async () => {
     const api = fakeContactsApi({ contacts: [sampleContact({ ownerId: 'user-2' })] })
     await renderCard({ api, fields: fakeCustomFieldsApi({ members: MEMBERS }) })
-    expect(await within(await ownerRow()).findByText('Арсен Тестовий')).toBeTruthy()
+    const button = await ownerButton('Арсен Тестовий')
+    expect(button.closest('header')).toBe(await pageHead())
+    expect(button.textContent).toBe('Власник: Арсен Тестовий▾')
+    const details = screen.getByRole('complementary', { name: 'Дані контакту' })
+    expect(within(details).queryByText('Власник', { selector: 'dt' })).toBeNull()
 
-    const form = await editField('Власник')
-    const select = within(form).getByLabelText('Власник') as HTMLSelectElement
-    // Отключённых участников в выборе нет; «Без власника» — снять.
-    expect([...select.options].map((option) => option.textContent)).toEqual([
-      'Без власника',
-      'Власник',
-      'Арсен Тестовий',
-      'Богдана Вигадана',
+    fireEvent.click(button)
+    const menu = await screen.findByRole('menu', { name: 'Власник: Арсен Тестовий — змінити' })
+    // Отключённых участников нет; нынешний владелец не выбирается; «Без власника» — снять.
+    expect(menuItems(menu)).toEqual([
+      ['Власник', null],
+      ['Арсен Тестовий', 'true'],
+      ['Богдана Вигадана', null],
+      ['Без власника', null],
     ])
-    expect(select.value).toBe('user-2')
-    fireEvent.change(select, { target: { value: 'user-3' } })
-    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
+    fireEvent.click(within(menu).getByRole('menuitem', { name: 'Богдана Вигадана' }))
 
     await waitFor(() => expect(api.contacts[0]?.ownerId).toBe('user-3'))
     expect(api.calls).toEqual([`updateContact:${CONTACT_ID}`])
-    expect(await within(await ownerRow()).findByText('Богдана Вигадана')).toBeTruthy()
+    expect(await ownerButton('Богдана Вигадана')).toBeTruthy()
+    expect(screen.queryByRole('dialog')).toBeNull()
   })
 
-  it('«Без власника» снимает владельца; Escape отменяет правку без запроса', async () => {
+  it('«Без власника» снимает владельца; Escape закрывает меню без запроса', async () => {
     const api = fakeContactsApi({ contacts: [sampleContact({ ownerId: 'user-2' })] })
     await renderCard({ api, fields: fakeCustomFieldsApi({ members: MEMBERS }) })
-    let form = await editField('Власник')
-    fireEvent.change(within(form).getByLabelText('Власник'), { target: { value: 'user-3' } })
-    fireEvent.keyDown(within(form).getByLabelText('Власник'), { key: 'Escape' })
-    await waitFor(() => expect(screen.queryByRole('form', { name: 'Власник' })).toBeNull())
+    fireEvent.click(await ownerButton('Арсен Тестовий'))
+    let menu = await screen.findByRole('menu')
+    fireEvent.keyDown(menu, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
     expect(api.calls).toEqual([])
 
-    form = await editField('Власник')
-    fireEvent.change(within(form).getByLabelText('Власник'), { target: { value: '' } })
-    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
+    fireEvent.click(await ownerButton('Арсен Тестовий'))
+    menu = await screen.findByRole('menu')
+    fireEvent.click(within(menu).getByRole('menuitem', { name: 'Без власника' }))
     await waitFor(() => expect(api.contacts[0]?.ownerId).toBeNull())
-    expect(await within(await ownerRow()).findByText('—')).toBeTruthy()
+    fireEvent.click(await ownerButton('—'))
+    // Без владельца «Без власника» уже не выбирается.
+    expect(menuItems(await screen.findByRole('menu')).at(-1)).toEqual(['Без власника', 'true'])
   })
 
   it('без списка участников (нет права «користувачі») — себя выбрать можно, чужой — «Інший менеджер»', async () => {
     const api = fakeContactsApi({ contacts: [sampleContact({ ownerId: 'user-2' })] })
     await renderCard({ api, fields: fakeCustomFieldsApi({ members: null }) })
-    expect(await within(await ownerRow()).findByText('Інший менеджер')).toBeTruthy()
-    const form = await editField('Власник')
-    const select = within(form).getByLabelText('Власник') as HTMLSelectElement
-    expect([...select.options].map((option) => [option.value, option.textContent])).toEqual([
-      ['', 'Без власника'],
-      ['user-1', 'Власник'],
-      ['user-2', 'Інший менеджер'],
+    fireEvent.click(await ownerButton('Інший менеджер'))
+    const menu = await screen.findByRole('menu')
+    expect(menuItems(menu)).toEqual([
+      ['Власник', null],
+      ['Інший менеджер', 'true'],
+      ['Без власника', null],
     ])
-    fireEvent.change(select, { target: { value: 'user-1' } })
-    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
+    fireEvent.click(within(menu).getByRole('menuitem', { name: 'Власник' }))
     await waitFor(() => expect(api.contacts[0]?.ownerId).toBe('user-1'))
   })
 
-  it('отказ API OWNER_NOT_MEMBER — текстом под полем, правка остаётся открытой', async () => {
+  it('отказ API OWNER_NOT_MEMBER — текстом под надписью в шапке, владелец прежний', async () => {
     const api = fakeContactsApi({ contacts: [sampleContact({ ownerId: null })] })
     api.updateContact = async () => {
       throw new ContactsApiError(422, 'OWNER_NOT_MEMBER')
     }
     await renderCard({ api, fields: fakeCustomFieldsApi({ members: MEMBERS }) })
-    const form = await editField('Власник')
-    fireEvent.change(within(form).getByLabelText('Власник'), { target: { value: 'user-3' } })
-    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
-    expect((await within(form).findByRole('alert')).textContent).toBe(
+    fireEvent.click(await ownerButton('—'))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Богдана Вигадана' }))
+    const head = await pageHead()
+    expect((await within(head).findByRole('alert')).textContent).toBe(
       'Власником може бути лише учасник проєкту.',
     )
+    expect(await ownerButton('—')).toBeTruthy()
   })
 
-  it('без права «змінювати» — только чтение: имя владельца без карандаша', async () => {
+  it('без права «змінювати» — только чтение: «Власник: имя» без меню', async () => {
     const api = fakeContactsApi({ contacts: [sampleContact({ ownerId: 'user-3' })] })
     api.me.permissions.actions.contacts = ['view']
     await renderCard({ api, fields: fakeCustomFieldsApi({ members: MEMBERS }) })
-    expect(await within(await ownerRow()).findByText('Богдана Вигадана')).toBeTruthy()
-    expect(screen.queryByRole('button', { name: 'Змінити «Власник»' })).toBeNull()
+    const head = await pageHead()
+    expect(await within(head).findByText('Богдана Вигадана')).toBeTruthy()
+    expect(head.querySelector('.record-card__owner')?.textContent).toBe('Власник: Богдана Вигадана')
+    expect(within(head).queryByRole('button', { name: /^Власник:/ })).toBeNull()
   })
 
-  it('axe: строка «Власник» в правке — без нарушений', async () => {
+  it('axe: шапка с открытым меню владельца — без нарушений', async () => {
     const api = fakeContactsApi({ contacts: [sampleContact({ ownerId: 'user-2' })] })
     await renderCard({ api, fields: fakeCustomFieldsApi({ members: MEMBERS }) })
-    await editField('Власник')
-    const details = screen.getByRole('complementary', { name: 'Дані контакту' })
-    expect(await axeViolations(details)).toEqual([])
+    fireEvent.click(await ownerButton('Арсен Тестовий'))
+    await screen.findByRole('menu')
+    expect(await axeViolations(await pageHead())).toEqual([])
+  })
+})
+
+// Шапка (тикет crm-pipedrive-look/56): одна строка на оси заголовка, одна главная кнопка,
+// «Об'єднати з…» и «Видалити» — в меню «⋯», как в Pipedrive (§4.3 docs/research/pipedrive-screens.md).
+describe('карточка контакта: шапка — одна ось, одна главная кнопка, «⋯»', () => {
+  it('порядок справа: «Власник», «+ Угода» (единственная главная), «Скопіювати посилання», «⋯»', async () => {
+    await renderCard({ fields: fakeCustomFieldsApi({ members: MEMBERS }) })
+    const head = await pageHead()
+    await ownerButton('Власник')
+    const actions = head.querySelector('.record-card__actions') as HTMLElement
+    const buttons = within(actions).getAllByRole('button')
+    expect(
+      buttons.map((button) => button.getAttribute('aria-label') ?? button.textContent),
+    ).toEqual([
+      'Власник: Власник — змінити',
+      '+ Угода',
+      'Скопіювати посилання',
+      'Інші дії з контактом',
+    ])
+    expect(head.querySelectorAll('.ui-button--primary')).toHaveLength(1)
+    expect(head.querySelector('.ui-button--primary')?.textContent).toBe('+ Угода')
+    expect(head.querySelector('.ui-button--danger')).toBeNull()
+    expect(within(head).queryByRole('button', { name: 'Видалити' })).toBeNull()
+    expect(within(head).queryByRole('button', { name: "Об'єднати з…" })).toBeNull()
+
+    fireEvent.click(within(head).getByRole('button', { name: 'Інші дії з контактом' }))
+    const menu = await screen.findByRole('menu', { name: 'Інші дії з контактом' })
+    await waitFor(() =>
+      expect(menuItems(menu)).toEqual([
+        ["Об'єднати з…", null],
+        ['Видалити', null],
+      ]),
+    )
+    expect(within(menu).getByRole('menuitem', { name: 'Видалити' }).className).toContain(
+      'ui-popup__item--danger',
+    )
+  })
+
+  it('строка шапки по центру, отступ снизу равен верхнему; заголовок 26/32 px без поля снизу', async () => {
+    const remove = pageStyles()
+    try {
+      await renderCard()
+      const head = await pageHead()
+      const heading = within(head).getByRole('heading', { level: 1 })
+      // Правило каркаса `.app-layout__main h1` до заголовка дотягивается — проверка не пустая.
+      expect(heading.closest('.app-layout__main')).not.toBeNull()
+      const row = getComputedStyle(head)
+      expect([row.display, row.alignItems, row.paddingTop, row.paddingBottom]).toEqual([
+        'flex',
+        'center',
+        '16px',
+        '16px',
+      ])
+      const title = getComputedStyle(heading)
+      expect([title.marginBottom, title.fontSize, title.lineHeight, title.fontWeight]).toEqual([
+        '0px',
+        '26px',
+        '32px',
+        '600',
+      ])
+      const actions = getComputedStyle(head.querySelector('.record-card__actions') as Element)
+      expect([actions.display, actions.alignItems]).toEqual(['flex', 'center'])
+      for (const button of within(head).getAllByRole('button')) {
+        expect(getComputedStyle(button).minHeight, button.textContent ?? '').toBe('32px')
+      }
+    } finally {
+      remove()
+    }
+  })
+
+  it('axe: шапка с открытым меню «⋯» — без нарушений', async () => {
+    await renderCard({ fields: fakeCustomFieldsApi({ members: MEMBERS }) })
+    const head = await pageHead()
+    fireEvent.click(within(head).getByRole('button', { name: 'Інші дії з контактом' }))
+    await screen.findByRole('menu', { name: 'Інші дії з контактом' })
+    expect(await axeViolations(head)).toEqual([])
   })
 })
 
@@ -854,24 +980,6 @@ describe('карточка контакта: левая колонка — од�
     return api
   }
 
-  /** CSS колонки из файлов: happy-dom считает каскад, но не раскладку. */
-  function columnStyles(): () => void {
-    const style = document.createElement('style')
-    style.textContent = [
-      '../../../styles/tokens.css',
-      '../../../styles/base.css',
-      '../../../ui/ui.css',
-      '../../../layout/app-layout.css',
-      '../../../components/contact-form/record-card.css',
-      '../../../components/record-fields/record-fields.css',
-      '../../../components/custom-fields/custom-fields.css',
-    ]
-      .map((path) => readFileSync(fileURLToPath(new URL(path, import.meta.url)), 'utf8'))
-      .join('\n')
-    document.head.append(style)
-    return () => style.remove()
-  }
-
   it('«Тільки заповнені» — в заголовке раздела «Контакт», рядом с h2; в теле раздела его нет', async () => {
     const api = contactsApi()
     await renderCard({ api, fields: fields() })
@@ -893,7 +1001,7 @@ describe('карточка контакта: левая колонка — од�
 
   it('строки полей — сетка сделки: подпись 110 px справа, значение по baseline; заголовки 16 px semibold', async () => {
     window.sessionStorage.setItem(FILLED_ONLY_KEY, 'false')
-    const remove = columnStyles()
+    const remove = pageStyles()
     try {
       const api = contactsApi()
       await renderCard({ api, fields: fields() })

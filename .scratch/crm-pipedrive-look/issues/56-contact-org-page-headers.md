@@ -1,7 +1,8 @@
 # Шапки страниц контакта и организации: одна ось, одна главная кнопка, «Власник» в шапке
 
 Type: task
-Status: open
+Status: claimed 2026-12-07T03:56Z
+Branch: crm-pipedrive-look/56
 Blocked by: 54
 Source: отчёт о проверке вёрстки `/Users/Bogdan/projects/alpi-crm-screens/layout-fixes-2026-12-06.md` (п. 7; скриншоты `10-contact-page`, `12-organization-page` в `/Users/Bogdan/projects/alpi-crm-screens/all/`); экраны Pipedrive — `docs/research/pipedrive-screens.md` §4.3, §4.5. Блокирован тикетом 54: оба правят `contact-card-page.tsx` и `record-card.css`.
 
@@ -21,6 +22,7 @@ Source: отчёт о проверке вёрстки `/Users/Bogdan/projects/al
 - `apps/web/src/components/record-fields/record-fields.tsx` (`OwnerField`, если нужен вид для шапки)
 - `apps/web/src/locales/{uk,ru}/contact-card.json`, `organization-card.json`
 - тесты рядом
+- `e2e/crm-intake-acceptance.spec.ts` — шаг 8–9 нажимает «Об'єднати з…» в шапке контакта; теперь это пункт меню «⋯» (добавлено по решению оркестратора 2026-12-07)
 
 ## Done when
 

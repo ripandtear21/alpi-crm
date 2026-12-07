@@ -12,6 +12,7 @@ import { useTranslation } from 'react-i18next'
 import { Button } from '../../ui/button.tsx'
 import { Combobox, type ComboboxOption } from '../../ui/combobox.tsx'
 import { Field, Input, Select } from '../../ui/field.tsx'
+import { Menu, type MenuItem } from '../../ui/menu.tsx'
 import { FormErrorNotice, useContactError } from '../contact-form/contact-form.tsx'
 import {
   CONTACT_LANGUAGES,
@@ -30,7 +31,8 @@ import './record-fields.css'
 
 // Поля контакта с правкой на месте (тикет crm-pipedrive-look/30; spec.md эпика, «Карточка
 // сделки», «Списки»): стандартные поля — имя, фамилия, телефоны, email, язык общения,
-// организация, владелец (тикет 46; OwnerField — и у организации) — и свои поля по группам (custom-field-groups.tsx). Как в Pipedrive: карандаш при
+// организация — и свои поля по группам (custom-field-groups.tsx). Владелец (тикет 46) — не здесь, а
+// в шапке страниц контакта и организации (OwnerField, тикет 56). Как в Pipedrive: карандаш при
 // наведении и фокусе, Enter сохраняет, Escape отменяет. Правка уходит запросом изменения
 // контакта только с этим полем; отказ API — текстом у поля, как в форме контакта
 // (contact-form.tsx: телефон в любом формате, «чужий клієнт», дубль телефона со ссылкой).
@@ -107,17 +109,6 @@ export function RecordFields({
           projectId={projectId}
           canCreateOrganization={can(permissions, 'organizations', 'create')}
         />
-        {/* Владелец (тикет crm-pipedrive-look/46) — на странице контакта; блок «Контакт» сделки
-            его не показывает, как блок персоны сделки в Pipedrive. */}
-        {mode === 'contact' && (
-          <OwnerRow
-            projectId={projectId}
-            ownerId={contact.ownerId ?? null}
-            user={user}
-            canEdit={canEdit}
-            save={async (ownerId) => row.save({ ownerId })}
-          />
-        )}
       </dl>
       <CustomFieldsEscape>
         <CustomFieldGroups<ContactRecord>
@@ -658,7 +649,7 @@ function OrganizationRow({
   )
 }
 
-/** Строка «Власник» (тикет crm-pipedrive-look/46): контакт и организация. */
+/** «Власник» записи (тикет crm-pipedrive-look/46): контакт и организация. */
 export interface OwnerFieldProps {
   projectId: string
   /** Владелец записи; null — нет. */
@@ -671,25 +662,21 @@ export interface OwnerFieldProps {
   save: (ownerId: string | null) => Promise<void>
 }
 
+/** Пункт меню «Без власника»: id участника — uuid, с ним не совпадёт. */
+const NO_OWNER = 'no-owner'
+
 /**
- * Владелец записи строкой полей с правкой на месте: выбор действующего участника проекта или
- * «Без власника». Список участников — `/members` (право «користувачі і ролі: бачити»); без него —
- * только вошедший пользователь и текущий владелец («Інший менеджер»).
+ * Владелец записи в шапке страницы контакта и организации, как в Pipedrive (тикет
+ * crm-pipedrive-look/56): «Власник: имя ▾». С правом изменять запись — меню: действующие
+ * участники проекта и «Без власника», выбор сохраняется сразу, без окна. Без права — та же
+ * надпись без «▾», только чтение. Список участников — `/members` (право «користувачі і ролі:
+ * бачити»); без него — только вошедший пользователь и текущий владелец («Інший менеджер»).
  */
 export function OwnerField({ projectId, ownerId, user, canEdit, save }: OwnerFieldProps) {
-  return (
-    <dl className="record-card__rows">
-      <OwnerRow projectId={projectId} ownerId={ownerId} user={user} canEdit={canEdit} save={save} />
-    </dl>
-  )
-}
-
-/** Строка «Власник» внутри списка строк полей (`<dl>`). */
-function OwnerRow({ projectId, ownerId, user, canEdit, save }: OwnerFieldProps) {
   const { t } = useTranslation('contact-card')
   const fieldsApi = useCustomFieldsApi()
-  const edit = useRowEdit((input) => save(input.ownerId ?? null))
-  const [draft, setDraft] = useState('')
+  const contactError = useContactError()
+  const [error, setError] = useState<FormError | null>(null)
   // Тот же список и ключ, что у карточки сделки: без права «користувачі і ролі» — 403, и тогда
   // известны только вошедший пользователь и id текущего владельца.
   const members = useQuery({
@@ -697,7 +684,6 @@ function OwnerRow({ projectId, ownerId, user, canEdit, save }: OwnerFieldProps) 
     queryFn: () => fieldsApi.members(projectId),
     retry: false,
   })
-  const label = t('side.owner')
   const nameOf = (id: string) =>
     members.data?.find((member) => member.userId === id)?.name ??
     (id === user.userId ? user.name : t('side.ownerHidden'))
@@ -707,46 +693,65 @@ function OwnerRow({ projectId, ownerId, user, canEdit, save }: OwnerFieldProps) 
       ? []
       : [{ id: user.userId, name: user.name }]
   // Текущий владелец, которого нет среди выбора (отключён или список недоступен), остаётся
-  // вариантом: правка не снимает его молча.
+  // пунктом меню: его видно, но смена на него же ничего не меняет.
   if (ownerId !== null && !choices.some((choice) => choice.id === ownerId)) {
     choices.push({ id: ownerId, name: nameOf(ownerId) })
   }
+  const name = ownerId === null ? t('side.none') : nameOf(ownerId)
 
-  const submit = () => {
-    const next = draft === '' ? null : draft
-    if (next === ownerId) {
-      edit.close()
-      return
+  const choose = async (next: string | null) => {
+    setError(null)
+    try {
+      await save(next)
+    } catch (failure) {
+      setError(contactError(failure))
     }
-    void edit.submit({ ownerId: next })
   }
+  // Нынешний владелец в меню есть, но не выбирается, как в меню ответственного сделки.
+  const items: MenuItem[] = [
+    ...choices.map((choice) => ({
+      id: choice.id,
+      label: choice.name,
+      disabled: choice.id === ownerId,
+      onSelect: () => void choose(choice.id),
+    })),
+    {
+      id: NO_OWNER,
+      label: t('form.noOwner'),
+      disabled: ownerId === null,
+      onSelect: () => void choose(null),
+    },
+  ]
+  const face = (
+    <span className="record-card__owner-face">
+      <span className="record-card__owner-label">{t('side.ownerHead')}</span>{' '}
+      <span className="record-card__owner-name">{name}</span>
+    </span>
+  )
 
   return (
-    <EditableRow
-      label={label}
-      view={ownerId === null ? <Empty /> : nameOf(ownerId)}
-      linked={false}
-      canEdit={canEdit}
-      edit={{
-        ...edit,
-        open: () => {
-          setDraft(ownerId ?? '')
-          edit.open()
-        },
-      }}
-      onSubmit={submit}
-    >
-      <Field label={label}>
-        <Select value={draft} onChange={(event) => setDraft(event.target.value)} autoFocus>
-          <option value="">{t('form.noOwner')}</option>
-          {choices.map((choice) => (
-            <option key={choice.id} value={choice.id}>
-              {choice.name}
-            </option>
-          ))}
-        </Select>
-      </Field>
-    </EditableRow>
+    <div className="record-card__owner">
+      {canEdit ? (
+        <Menu
+          label={t('side.ownerChange', { name })}
+          icon={
+            <>
+              {face}
+              <span className="record-card__owner-caret" aria-hidden="true">
+                ▾
+              </span>
+            </>
+          }
+          items={items}
+          variant="quiet"
+          size="sm"
+          align="end"
+        />
+      ) : (
+        face
+      )}
+      <FormErrorNotice error={error} />
+    </div>
   )
 }
 
