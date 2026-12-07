@@ -300,7 +300,9 @@ export function ListView<E extends FilterEntity>({
     queryKey: projectQueryKey(projectId, 'lists', 'owners'),
     queryFn: () => api.owners(projectId),
     retry: false,
-    enabled: ownersTab,
+    // У контактов и организаций участники — варианты своего поля «користувач» при правке в
+    // ячейке (тикет crm-pipedrive-look/18); страницы этих списков уже читают тот же ключ.
+    enabled: ownersTab || entity !== 'deals',
   })
   const owners: OwnerDirectory | undefined = ownersTab
     ? { users: people.data ?? [], teams: teams.data ?? [] }
@@ -488,6 +490,7 @@ export function ListView<E extends FilterEntity>({
     projectId,
     access: access.data,
     fields: customFields,
+    owners: people.data ?? [],
     columnLabel,
     onFailed: (text) => setNotice({ kind: 'alert', text }),
   })

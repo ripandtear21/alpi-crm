@@ -298,31 +298,34 @@ describe('правка в ячейке списка контактов', () => {
       ],
     })
     // Что ушло в запрос изменения контакта; изменённый контакт — и в строке списка, как на сервере.
+    // Строка заменяется новым объектом: выдача подставного списка отдаёт сами строки, и правка
+    // на месте изменила бы и данные в кэше запроса, так что перечитывание не заметило бы разницы.
+    const changeRow = (id: string, change: (row: ContactRow) => Partial<ContactRow>) => {
+      lists.rows.contacts = lists.rows.contacts.map((item) =>
+        item.id === id ? { ...item, ...change(item) } : item,
+      )
+    }
     const sent: ContactInput[] = []
     const update = contacts.updateContact.bind(contacts)
     contacts.updateContact = async (projectId, id, input) => {
       const saved = await update(projectId, id, input)
       sent.push(input)
-      const row = lists.rows.contacts.find((item) => item.id === id)
-      if (row) {
-        Object.assign(row, {
-          firstName: saved.firstName,
-          lastName: saved.lastName,
-          phone: saved.phones[0] ?? null,
-          email: saved.emails[0] ?? null,
-          language: saved.language,
-          organizationId: saved.organizationId,
-          organizationName:
-            saved.organizationId === MENU_ORGANIZATION.id ? MENU_ORGANIZATION.label : null,
-        })
-      }
+      changeRow(id, () => ({
+        firstName: saved.firstName,
+        lastName: saved.lastName,
+        phone: saved.phones[0] ?? null,
+        email: saved.emails[0] ?? null,
+        language: saved.language,
+        organizationId: saved.organizationId,
+        organizationName:
+          saved.organizationId === MENU_ORGANIZATION.id ? MENU_ORGANIZATION.label : null,
+      }))
       return saved
     }
     const related = lists.updateRelated.bind(lists)
     lists.updateRelated = async (projectId, record, id, change) => {
       await related(projectId, record, id, change)
-      const row = lists.rows.contacts.find((item) => item.id === id)
-      if (row && change.custom) row.custom = { ...row.custom, ...change.custom }
+      changeRow(id, (row) => ({ custom: { ...row.custom, ...change.custom } }))
     }
     const queryClient = new QueryClient()
     const router = createAppRouter({
@@ -443,7 +446,7 @@ describe('правка в ячейке списка контактов', () => {
     expect(sent).toEqual([{ organizationId: MENU_ORGANIZATION.id }])
   })
 
-  it('своё поле сохраняется изменением контакта; группа «только чтение» и скрытая — без карандаша', async () => {
+  it('своё поле контакта сохраняется через updateRelated; группа «только чтение» и скрытая — без карандаша', async () => {
     const { lists } = await renderEditable()
     fireEvent.click(await pencil('Хобі'))
     const input = within(await row()).getByRole('textbox', { name: 'Хобі' })
@@ -470,7 +473,12 @@ describe('правка в ячейке списка контактов', () => {
       (action) => action !== 'edit',
     )
     await renderEditable(permissions)
+    // «+ Людина» видна только после загрузки прав (общий запрос с ListView): без этого
+    // ожидания карандашей не было бы и с правом.
+    expect(await screen.findByRole('button', { name: '+ Людина' })).toBeTruthy()
     expect(await pencils()).toEqual([])
+    // Ссылка на контакт и значения на месте — строка та же, только без правки.
+    expect((await row()).textContent).toContain('+380671234567')
   })
 
   it('таблица с карандашами и с открытой правкой имени — без нарушений axe', async () => {

@@ -220,6 +220,13 @@ describe('правка в ячейке списка организаций', () 
     code: 'locked',
     nameUk: 'Закрите',
   })
+  const HIDDEN_GROUP = '00000000-0000-4000-9700-000000009997'
+  const secret = fieldDef({
+    entity: 'organization',
+    groupId: HIDDEN_GROUP,
+    code: 'secret',
+    nameUk: 'Таємне',
+  })
 
   async function renderEditable(permissions: RolePermissions = fullPermissions()) {
     const lists = fakeListsApi(
@@ -229,39 +236,47 @@ describe('правка в ячейке списка организаций', () 
             id: ORGANIZATION_ID,
             name: 'Альфа',
             website: 'alfa.example.test',
-            custom: { segment: 'Школи', locked: 'Так' },
+            custom: { segment: 'Школи', locked: 'Так', secret: 'Ні' },
           }),
         ],
       },
       permissions,
     )
-    lists.customFields = [{ ...segment, nameUk: 'Сегмент' }, locked]
-    lists.permissions.fieldGroups = { ...lists.permissions.fieldGroups, [READ_ONLY_GROUP]: 'read' }
+    lists.customFields = [{ ...segment, nameUk: 'Сегмент' }, locked, secret]
+    lists.permissions.fieldGroups = {
+      ...lists.permissions.fieldGroups,
+      [READ_ONLY_GROUP]: 'read',
+      [HIDDEN_GROUP]: 'hidden',
+    }
     lists.savedColumns.organizations = [
       'name',
       'address',
       'website',
       `custom.${segment.id}`,
       `custom.${locked.id}`,
+      `custom.${secret.id}`,
     ]
     const contacts = fakeContactsApi()
     // Что ушло в запрос изменения организации; изменённая организация — и в строке списка.
+    // Строка заменяется новым объектом: выдача подставного списка отдаёт сами строки, и правка
+    // на месте изменила бы и данные в кэше запроса, так что перечитывание не заметило бы разницы.
+    const changeRow = (id: string, change: (row: OrganizationRow) => Partial<OrganizationRow>) => {
+      lists.rows.organizations = lists.rows.organizations.map((item) =>
+        item.id === id ? { ...item, ...change(item) } : item,
+      )
+    }
     const sent: OrganizationInput[] = []
     const update = contacts.updateOrganization.bind(contacts)
     contacts.updateOrganization = async (projectId, id, input) => {
       const saved = await update(projectId, id, input)
       sent.push(input)
-      const row = lists.rows.organizations.find((item) => item.id === id)
-      if (row) {
-        Object.assign(row, { name: saved.name, address: saved.address, website: saved.website })
-      }
+      changeRow(id, () => ({ name: saved.name, address: saved.address, website: saved.website }))
       return saved
     }
     const related = lists.updateRelated.bind(lists)
     lists.updateRelated = async (projectId, record, id, change) => {
       await related(projectId, record, id, change)
-      const row = lists.rows.organizations.find((item) => item.id === id)
-      if (row && change.custom) row.custom = { ...row.custom, ...change.custom }
+      changeRow(id, (row) => ({ custom: { ...row.custom, ...change.custom } }))
     }
     const queryClient = new QueryClient()
     const router = createAppRouter({
@@ -353,7 +368,7 @@ describe('правка в ячейке списка организаций', () 
     expect(contacts.calls).toEqual([])
   })
 
-  it('своё поле сохраняется изменением организации; группа «только чтение» — без карандаша', async () => {
+  it('своё поле организации сохраняется через updateRelated; группа «только чтение» и скрытая — без карандаша', async () => {
     const { lists } = await renderEditable()
     fireEvent.click(await pencil('Сегмент'))
     const input = within(await row()).getByRole('textbox', { name: 'Сегмент' })
@@ -369,6 +384,9 @@ describe('правка в ячейке списка организаций', () 
       },
     ])
     expect(await pencils()).not.toContain('Змінити «Закрите»')
+    expect(await pencils()).not.toContain('Змінити «Таємне»')
+    // Поле скрытой группы роль не видит вовсе: колонки нет.
+    expect(within(await table()).queryByRole('columnheader', { name: /Таємне/ })).toBeNull()
   })
 
   it('без права «організації: змінювати» карандашей нет', async () => {
@@ -377,7 +395,11 @@ describe('правка в ячейке списка организаций', () 
       (action) => action !== 'edit',
     )
     await renderEditable(permissions)
+    // «+ Організація» видна только после загрузки прав (общий запрос с ListView): без этого
+    // ожидания карандашей не было бы и с правом.
+    expect(await screen.findByRole('button', { name: '+ Організація' })).toBeTruthy()
     expect(await pencils()).toEqual([])
+    expect((await row()).textContent).toContain('alfa.example.test')
   })
 
   it('таблица с карандашами и с открытой правкой сайта — без нарушений axe', async () => {
