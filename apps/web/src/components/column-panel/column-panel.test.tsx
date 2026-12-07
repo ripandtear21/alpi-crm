@@ -53,7 +53,7 @@ function visibleList(panel: HTMLElement): HTMLElement {
 /** Подписи видимых колонок по порядку панели. */
 function visible(panel: HTMLElement): string[] {
   return within(visibleList(panel))
-    .getAllByRole('checkbox')
+    .queryAllByRole('checkbox')
     .map((box) => (box.closest('label')?.textContent ?? '').trim())
 }
 
@@ -208,6 +208,13 @@ describe('панель «Налаштування стовпців»', () => {
     expect(hidden(panel)).toEqual(['Сума', 'Воронка'])
     fireEvent.click(within(panel).getByRole('button', { name: 'Зберегти' }))
     expect(onSave).toHaveBeenCalledWith(null)
+  })
+
+  it('тот же набор по умолчанию в другом порядке сохраняется массивом, а не сбросом', () => {
+    const { panel, onSave } = renderPanel({ value: ['title', 'stage'] })
+    fireEvent.click(within(panel).getByRole('button', { name: 'Перемістити «Етап» вище' }))
+    fireEvent.click(within(panel).getByRole('button', { name: 'Зберегти' }))
+    expect(onSave).toHaveBeenCalledWith(['stage', 'title'])
   })
 
   it('без видимых колонок «Зберегти» недоступна', () => {

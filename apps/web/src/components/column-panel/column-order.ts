@@ -6,10 +6,12 @@
  * списка — список без изменений (тот же массив).
  */
 export function moveColumn(columns: readonly string[], key: string, offset: number): string[] {
-  void columns
-  void key
-  void offset
-  throw new Error('not implemented')
+  const from = columns.indexOf(key)
+  const to = from + offset
+  if (from < 0 || to < 0 || to >= columns.length) return columns as string[]
+  const next = columns.filter((column) => column !== key)
+  next.splice(to, 0, key)
+  return next
 }
 
 /**
@@ -17,15 +19,13 @@ export function moveColumn(columns: readonly string[], key: string, offset: numb
  * неё, вверх — перед ней. Нет одной из колонок или это одна колонка — список без изменений.
  */
 export function dropColumn(columns: readonly string[], dragged: string, target: string): string[] {
-  void columns
-  void dragged
-  void target
-  throw new Error('not implemented')
+  const from = columns.indexOf(dragged)
+  const to = columns.indexOf(target)
+  if (from < 0 || to < 0 || from === to) return columns as string[]
+  return moveColumn(columns, dragged, to - from)
 }
 
 /** Флажок: видимая колонка уходит из списка, невидимая встаёт в конец. */
 export function toggleColumn(columns: readonly string[], key: string): string[] {
-  void columns
-  void key
-  throw new Error('not implemented')
+  return columns.includes(key) ? columns.filter((column) => column !== key) : [...columns, key]
 }

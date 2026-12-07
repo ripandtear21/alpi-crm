@@ -1,0 +1,126 @@
+/* Панель «Налаштування стовпців» и шестерёнка в шапке таблицы (тикет crm-pipedrive-look/15). */
+
+/* Шестерёнка — поверх правого края шапки таблицы; не уезжает при прокрутке таблицы вбок. */
+.column-frame {
+  position: relative;
+}
+
+.column-frame__gear {
+  position: absolute;
+  top: 5px;
+  right: 6px;
+  z-index: 1;
+  background: var(--surface);
+}
+
+/* Последний заголовок не уходит под шестерёнку. */
+.column-frame .ui-table thead th:last-child {
+  padding-right: 44px;
+}
+
+/* Панель непрозрачная с первого кадра: въезжает справа без нарастания прозрачности, сквозь неё
+   не видно таблицу (как у прежнего окна «Колонки» экрана задач). */
+.ui-dialog--side.column-panel {
+  background: var(--surface);
+}
+
+.ui-dialog--side.column-panel[open] {
+  animation-name: column-panel-in;
+}
+
+@keyframes column-panel-in {
+  from {
+    transform: translateX(24px);
+  }
+}
+
+.column-panel__section {
+  display: grid;
+  gap: var(--s-2);
+}
+
+.column-panel__heading {
+  margin: 0;
+  color: var(--ink-3);
+  font: 500 var(--fs-meta) / var(--lh-meta) var(--ff-text);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.column-panel__hint,
+.column-panel__empty {
+  margin: 0;
+  color: var(--ink-3);
+  font-size: var(--fs-meta);
+}
+
+/* Флажки — одним столбцом сверху вниз (отчёт о вёрстке 2026-12-06, п. 13). */
+.column-panel__list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.column-panel__item {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  min-height: 34px;
+  padding: 0 var(--s-1);
+  border-radius: var(--r-inner);
+}
+
+.column-panel__item .ui-check {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+}
+
+.column-panel__item--visible {
+  cursor: grab;
+}
+
+.column-panel__item--visible:hover,
+.column-panel__item--visible:focus-within {
+  background: var(--hover);
+}
+
+.column-panel__item.is-dragged {
+  opacity: 0.5;
+}
+
+/* Куда встанет перетаскиваемая колонка. */
+.column-panel__item.is-over {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+.column-panel__handle {
+  color: var(--ink-3);
+  letter-spacing: -0.2em;
+  user-select: none;
+}
+
+.column-panel__group {
+  color: var(--ink-3);
+  font-size: var(--fs-meta);
+}
+
+/* «Вище / нижче» видны при наведении и фокусе; для мыши порядок — перетаскиванием. */
+.column-panel__moves {
+  display: flex;
+  gap: 2px;
+  opacity: 0;
+}
+
+.column-panel__item:hover .column-panel__moves,
+.column-panel__item:focus-within .column-panel__moves {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .column-panel__moves {
+    opacity: 1;
+  }
+}

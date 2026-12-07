@@ -160,12 +160,13 @@ describe('столбцы фильтра в списке сделок', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Налаштування стовпців' }))
     const dialog = await screen.findByRole('dialog', { name: 'Налаштування стовпців' })
     fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Сума' }))
+    // Отмеченная в панели колонка встаёт в конец видимых (тикет crm-pipedrive-look/15).
     fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Етап' }))
     fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
-    await waitFor(async () => expect(await headers()).toEqual(['Назва', 'Етап', 'Бал']))
+    await waitFor(async () => expect(await headers()).toEqual(['Назва', 'Бал', 'Етап']))
 
     await choose('Без стовпців')
-    await waitFor(async () => expect(await headers()).toEqual(['Назва', 'Етап', 'Бал']))
+    await waitFor(async () => expect(await headers()).toEqual(['Назва', 'Бал', 'Етап']))
 
     await choose('Зі стовпцями')
     await waitFor(async () => expect(await headers()).toEqual(['Сума', 'Назва', 'Бал']))

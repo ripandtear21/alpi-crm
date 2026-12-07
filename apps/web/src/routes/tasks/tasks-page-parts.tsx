@@ -6,10 +6,9 @@ import { Button } from '../../ui/button.tsx'
 import { Checkbox } from '../../ui/checkbox.tsx'
 import { Dialog } from '../../ui/dialog.tsx'
 import { Field, Select } from '../../ui/field.tsx'
-import { TASK_COLUMNS, type TaskColumn } from './task-columns.ts'
 
 // Части экрана «Задачі» (тикет crm-tasks/09): выпадающий фильтр с несколькими значениями,
-// выбор колонок и окно «Передати задачі».
+// окно «Передати задачі».
 
 export interface FilterOption {
   id: string
@@ -85,64 +84,6 @@ export function MultiFilter({
         </fieldset>
       )}
     </div>
-  )
-}
-
-/** Выбор колонок: флажки, «Застосувати» и «За замовчуванням». */
-export function ColumnsDialog({
-  value,
-  label,
-  onApply,
-  onReset,
-  onClose,
-}: {
-  value: readonly TaskColumn[]
-  label: (column: TaskColumn) => string
-  onApply: (columns: TaskColumn[]) => void
-  onReset: () => void
-  onClose: () => void
-}) {
-  const { t } = useTranslation('tasks')
-  const [chosen, setChosen] = useState(() => new Set(value))
-  return (
-    <Dialog
-      open
-      onClose={onClose}
-      title={t('screen.columns.title')}
-      className="tasks-columns"
-      footer={
-        <>
-          <Button variant="quiet" onClick={onReset}>
-            {t('screen.columns.reset')}
-          </Button>
-          <Button
-            variant="primary"
-            disabled={chosen.size === 0}
-            onClick={() => onApply(TASK_COLUMNS.filter((column) => chosen.has(column)))}
-          >
-            {t('screen.columns.apply')}
-          </Button>
-        </>
-      }
-    >
-      <div className="list-columns">
-        {TASK_COLUMNS.map((column) => (
-          <Checkbox
-            key={column}
-            label={label(column)}
-            checked={chosen.has(column)}
-            onChange={() =>
-              setChosen((current) => {
-                const next = new Set(current)
-                if (next.has(column)) next.delete(column)
-                else next.add(column)
-                return next
-              })
-            }
-          />
-        ))}
-      </div>
-    </Dialog>
   )
 }
 
