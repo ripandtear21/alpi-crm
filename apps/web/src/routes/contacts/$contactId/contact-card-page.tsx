@@ -23,7 +23,7 @@ import {
   useCurrentProject,
   useProjectCode,
 } from '../../../components/project-switcher/current-project.tsx'
-import { RecordFields } from '../../../components/record-fields/record-fields.tsx'
+import { OwnerField, RecordFields } from '../../../components/record-fields/record-fields.tsx'
 import { Focus } from '../../../components/timeline/focus.tsx'
 import { Timeline, timelineQueryKey } from '../../../components/timeline/timeline.tsx'
 import type { TimelineApi } from '../../../components/timeline/timeline-api.ts'
@@ -32,6 +32,7 @@ import { Badge } from '../../../ui/badge.tsx'
 import { Button } from '../../../ui/button.tsx'
 import { Dialog } from '../../../ui/dialog.tsx'
 import { Skeleton } from '../../../ui/feedback.tsx'
+import { Menu, type MenuItem } from '../../../ui/menu.tsx'
 import {
   Registrations,
   registrationsQueryKey,
@@ -54,7 +55,10 @@ import '../../../components/contact-form/record-card.css'
 // Контакт меняется только действием пользователя (ADR 0003). Контакт вне охвата, удалённый и
 // несуществующий — один экран «немає доступу» без его данных: API отвечает на всё это 404.
 //
-// Слияние (тикет crm-intake/01): «Об'єднати з…» в шапке, слияния в этот контакт за 30 дней с
+// Шапка (тикет crm-pipedrive-look/56), как в Pipedrive: «Власник: имя ▾» с правкой на месте, одна
+// главная кнопка «+ Угода», «Скопіювати посилання» и меню «⋯» с «Об'єднати з…» и «Видалити».
+//
+// Слияние (тикет crm-intake/01): «Об'єднати з…» в меню «⋯» шапки, слияния в этот контакт за 30 дней с
 // «Скасувати об'єднання» слева; слитый контакт (404 CONTACT_MERGED) — страница «Контакт
 // об'єднано з X» со ссылкой на оставшийся и кнопкой отката.
 
@@ -204,6 +208,21 @@ function ContactCardScreen({
     .map(({ id, title }) => ({ id, title }))
   const refreshTimeline = () =>
     queryClient.invalidateQueries({ queryKey: timelineQueryKey(projectId, 'contacts', contactId) })
+  // «Об'єднати» и «Видалити» — в меню «⋯», как в Pipedrive (тикет crm-pipedrive-look/56).
+  const more: MenuItem[] = []
+  if (rights.contactEdit) {
+    more.push({ id: 'merge', label: t('actions.merge'), onSelect: () => setDialog('merge') })
+  }
+  if (rights.contactDelete) {
+    // Окно удаления показывает сделки, где контакт основной: до их загрузки пункт недоступен.
+    more.push({
+      id: 'remove',
+      label: t('actions.remove'),
+      danger: true,
+      disabled: contactDeals.isPending,
+      onSelect: () => setDialog('remove'),
+    })
+  }
 
   return (
     <article className="record-card" aria-label={name}>
@@ -217,26 +236,31 @@ function ContactCardScreen({
           )}
         </div>
         <div className="record-card__actions">
-          <CopyLinkButton />
+          <OwnerField
+            projectId={projectId}
+            ownerId={record.ownerId ?? null}
+            user={{ userId: user.id, name: user.name, disabled: false }}
+            canEdit={rights.contactEdit}
+            save={async (ownerId) => {
+              const saved = await api.updateContact(projectId, record.id, { ownerId })
+              queryClient.setQueryData(contactKey, saved)
+              void refreshTimeline()
+            }}
+          />
           {rights.dealCreate && activePipelines.length > 0 && (
             <Button variant="primary" size="sm" onClick={() => setDialog('deal')}>
               {t('actions.newDeal')}
             </Button>
           )}
-          {rights.contactEdit && (
-            <Button size="sm" onClick={() => setDialog('merge')}>
-              {t('actions.merge')}
-            </Button>
-          )}
-          {rights.contactDelete && (
-            <Button
-              variant="danger"
+          <CopyLinkButton />
+          {more.length > 0 && (
+            <Menu
+              label={t('actions.more')}
+              icon={<span aria-hidden="true">⋯</span>}
+              items={more}
               size="sm"
-              disabled={contactDeals.isPending}
-              onClick={() => setDialog('remove')}
-            >
-              {t('actions.remove')}
-            </Button>
+              align="end"
+            />
           )}
         </div>
       </header>

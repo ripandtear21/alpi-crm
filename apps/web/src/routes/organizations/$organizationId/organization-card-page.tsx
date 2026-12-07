@@ -36,13 +36,17 @@ import { Combobox } from '../../../ui/combobox.tsx'
 import { Dialog } from '../../../ui/dialog.tsx'
 import { Skeleton } from '../../../ui/feedback.tsx'
 import { Field, Input } from '../../../ui/field.tsx'
+import { Menu, type MenuItem } from '../../../ui/menu.tsx'
 import '../../../components/contact-form/record-card.css'
 
 // Карточка организации (тикет crm-deals/14; spec.md MVP, раздел 5.2): название, адрес, сайт
-// (без права «організації: змінювати» — только чтение); владелец с правкой на месте (тикет
-// crm-pipedrive-look/46, components/record-fields); группы пользовательских полей (тикет
+// (без права «організації: змінювати» — только чтение); группы пользовательских полей (тикет
 // crm-fields/06); контакты организации в охвате пользователя (добавить существующий или нового,
 // убрать); сделки организации; лента.
+//
+// Шапка (тикет crm-pipedrive-look/56), как в Pipedrive: «Власник: имя ▾» с правкой на месте (владелец
+// — тикет crm-pipedrive-look/46, components/record-fields), «Скопіювати посилання» и меню «⋯» с
+// «Видалити».
 //
 // Удаление — в корзину с предупреждением, сколько контактов и сделок с ней связано (видимых
 // пользователю). Организация удалённая или несуществующая — экран «немає доступу».
@@ -156,6 +160,19 @@ function OrganizationCardScreen({
     queryClient.invalidateQueries({
       queryKey: timelineQueryKey(projectId, 'organizations', organizationId),
     })
+  // «Видалити» — в меню «⋯», как в Pipedrive (тикет crm-pipedrive-look/56). Предупреждение окна
+  // считает контакты и сделки организации: до их загрузки пункт недоступен.
+  const more: MenuItem[] = rights.organizationDelete
+    ? [
+        {
+          id: 'remove',
+          label: t('actions.remove'),
+          danger: true,
+          disabled: contacts.isPending || deals.isPending,
+          onSelect: () => setDialog('remove'),
+        },
+      ]
+    : []
 
   return (
     <article className="record-card" aria-label={record.name}>
@@ -164,16 +181,26 @@ function OrganizationCardScreen({
           <h1 className="record-card__title">{record.name}</h1>
         </div>
         <div className="record-card__actions">
+          <OwnerField
+            projectId={projectId}
+            ownerId={record.ownerId ?? null}
+            user={{ userId: user.id, name: user.name, disabled: false }}
+            canEdit={rights.organizationEdit}
+            save={async (ownerId) => {
+              const saved = await api.updateOrganization(projectId, record.id, { ownerId })
+              queryClient.setQueryData(organizationKey, saved)
+              void refreshTimeline()
+            }}
+          />
           <CopyLinkButton />
-          {rights.organizationDelete && (
-            <Button
-              variant="danger"
+          {more.length > 0 && (
+            <Menu
+              label={t('actions.more')}
+              icon={<span aria-hidden="true">⋯</span>}
+              items={more}
               size="sm"
-              disabled={contacts.isPending || deals.isPending}
-              onClick={() => setDialog('remove')}
-            >
-              {t('actions.remove')}
-            </Button>
+              align="end"
+            />
           )}
         </div>
       </header>
@@ -197,18 +224,6 @@ function OrganizationCardScreen({
             ) : (
               <OrganizationDetails organization={record} />
             )}
-            {/* Владелец (тикет crm-pipedrive-look/46): правка на месте, как у контакта. */}
-            <OwnerField
-              projectId={projectId}
-              ownerId={record.ownerId ?? null}
-              user={{ userId: user.id, name: user.name, disabled: false }}
-              canEdit={rights.organizationEdit}
-              save={async (ownerId) => {
-                const saved = await api.updateOrganization(projectId, record.id, { ownerId })
-                queryClient.setQueryData(organizationKey, saved)
-                void refreshTimeline()
-              }}
-            />
           </section>
           <CustomFieldGroups<OrganizationRecord>
             entity="organization"

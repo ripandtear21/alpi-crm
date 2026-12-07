@@ -8,6 +8,9 @@
   min-height: 0;
 }
 
+/* Шапка — одна строка на оси заголовка (тикет crm-pipedrive-look/56): название слева, справа
+   «Власник: имя ▾», одна главная кнопка, «Скопіювати посилання» и «⋯». Отступ снизу равен
+   верхнему: у заголовка нет своего поля снизу. */
 .record-card__head {
   display: flex;
   flex-wrap: wrap;
@@ -28,18 +31,58 @@
   flex: 1 1 280px;
 }
 
-.record-card__title {
-  font-size: 25px;
-  line-height: 38px;
-  font-weight: 600;
+/* Заголовок — как у сделки (deal-card.css): 26/32 px semibold. Родитель в селекторе нужен:
+   правило каркаса `.app-layout__main h1` (40 px, поле 20 px снизу) иначе сильнее, и поле
+   сдвигало кнопки на 10 px ниже центра заголовка и давало пустую полосу под строкой. */
+.record-card__head .record-card__title {
   margin: 0;
+  font-family: inherit;
+  font-size: 26px;
+  line-height: 32px;
+  font-weight: 600;
+  letter-spacing: normal;
   overflow-wrap: anywhere;
 }
 
 .record-card__actions {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: var(--s-2);
+}
+
+/* Кнопки шапки одной высоты; меню — флекс, чтобы обёртка не добавляла строке высоты. */
+.record-card__actions .ui-button {
+  min-height: 32px;
+}
+
+.record-card__actions .ui-menu {
+  display: flex;
+}
+
+/* «Власник: имя ▾» (тикет crm-pipedrive-look/56): подпись серым, имя в одну строку. Отказ
+   сохранения — текстом под надписью. */
+.record-card__owner {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--s-1);
+  margin-right: var(--s-2);
+}
+
+.record-card__owner-face {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--s-1);
+  font-size: 14px;
+  line-height: 21px;
+  white-space: nowrap;
+}
+
+.record-card__owner-label,
+.record-card__owner-caret {
+  color: var(--ink-3);
+  font-size: 12px;
 }
 
 .record-card__body {
