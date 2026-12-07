@@ -27,9 +27,12 @@ Source: отчёт о проверке вёрстки `/Users/Bogdan/projects/al
 ## Done when
 
 - [ ] Тест страниц: «Об'єднати» и «Видалити» в меню «⋯» и работают как раньше; «Власник» в шапке меняется на месте; без права изменять запись — пунктов нет, владелец только читается.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/contacts/$contactId/contact-card-page.test.tsx apps/web/src/routes/organizations/$organizationId/organization-card-page.test.tsx` exit 0 (меню «⋯», владелец в шапке, права) · mac - · 8d4bebdc14629e1f7f9db65a0590852d8db8b936
 - [ ] Скриншоты светлой и тёмной темы 1440 px и 390 px: контакт и организация — кнопки на оси заголовка, одна главная кнопка, «Власник» в шапке.
 - [ ] Проверка axe без нарушений.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/contacts/$contactId/contact-card-page.test.tsx apps/web/src/routes/organizations/$organizationId/organization-card-page.test.tsx` exit 0 (axe шапки с открытыми меню «⋯» и «Власник») · mac - · 8d4bebdc14629e1f7f9db65a0590852d8db8b936
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · 8d4bebdc14629e1f7f9db65a0590852d8db8b936
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
 ## Результат
