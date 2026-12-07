@@ -24,10 +24,13 @@ Source: отчёт о проверке вёрстки `~/projects/alpi-crm-scree
 ## Done when
 
 - [ ] Тест «Нової угоди»: метки выбираются из выпадающего списка и показываются чипами; «Новий контакт» открывает создание контакта как раньше.
+  - evidence: test-run pass · `pnpm vitest run src/routes/deals/new-deal-dialog.test.tsx src/components/deal-labels/label-picker.test.tsx` exit 0 · mac - · 0152bb1f69f2664b8861036b17a177b1a8235726
 - [ ] Тест формы задачи: у каждого поля одна подпись (доступные имена без дублей).
+  - evidence: test-run pass · `pnpm vitest run src/components/task-form/task-form.test.tsx src/components/task-type-chips/task-type-chips.test.tsx` exit 0 · mac - · 0152bb1f69f2664b8861036b17a177b1a8235726
 - [ ] Скриншоты светлой и тёмной темы 1440 px и 390 px двух форм: поля одной высоты на одной сетке, подписи одного стиля.
 - [ ] Проверка axe без нарушений.
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
+  - evidence: test-run pass · `pnpm vitest run src/i18n/i18n.test.ts` exit 0 · mac - · 0152bb1f69f2664b8861036b17a177b1a8235726
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
 ## Результат
