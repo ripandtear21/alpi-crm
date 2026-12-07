@@ -1572,9 +1572,19 @@ describe('панель над канбаном: три строки как в Pi
       { start: ['Великі'], end: ['За спаданням', 'Сортувати за: Створено'] },
       { start: ['Додати умову', 'Показати закриті угоди'], end: [] },
     ])
-    // «Показати закриті угоди» — справа в строке «Додати умову».
+    // «Показати закриті угоди» — справа в строке «Додати умову». happy-dom не раскладывает
+    // страницу, поэтому проверяется разметка, на которую опираются правила: слот aside — последний
+    // в строке кнопок (margin-left: auto, filter-menu.css), а fieldset «Додати умову» — прямой
+    // потомок «слева» (`.page-toolbar__start > .quick-conditions` растягивает его на всю строку;
+    // правила — page-toolbar/page-toolbar-css.test.ts).
     const closed = screen.getByRole('button', { name: 'Показати закриті угоди' })
-    expect(closed.closest('.quick-conditions__aside')).not.toBeNull()
+    const aside = closed.closest('.quick-conditions__aside')
+    expect(aside).not.toBeNull()
+    expect(aside?.parentElement?.classList.contains('quick-conditions__actions')).toBe(true)
+    expect(aside?.nextElementSibling).toBeNull()
+    const quick = screen.getByRole('group', { name: 'Швидкі умови' })
+    expect(quick.classList.contains('quick-conditions')).toBe(true)
+    expect(quick.parentElement?.classList.contains('page-toolbar__start')).toBe(true)
   })
 
   it('у выбора воронки нет видимой подписи, доступное имя — «Воронка»', async () => {
