@@ -1,7 +1,8 @@
 # Карточка сделки, левая колонка: одна сетка «подпись — значение», строка товара, выравнивание действий
 
 Type: task
-Status: claimed 2026-12-07T02:11Z
+Status: done 2026-12-07T03:44Z
+PR: #276
 Branch: crm-pipedrive-look/54
 Blocked by: 53
 Source: отчёт о проверке вёрстки `/Users/Bogdan/projects/alpi-crm-screens/layout-fixes-2026-12-06.md` (п. 9, 10, часть п. 22 про левую колонку; скриншоты `02-kanban-deal-panel`, `06-deal-card`, `06-deal-card-full`, `06b-deal-card-with-note-full`, `10-contact-page` в `/Users/Bogdan/projects/alpi-crm-screens/all/`); экран Pipedrive — `docs/research/pipedrive-screens.md` §3.3, §4.3. Блокирован тикетом 53: оба правят `deal-card.css`.
@@ -42,10 +43,14 @@ Source: отчёт о проверке вёрстки `/Users/Bogdan/projects/al
 - [ ] Тест: переключатель «Тільки заповнені» — в заголовке раздела во всех блоках; подсказка поля «Ціна» вне строки полей.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/$dealId/deal-card-page.test.tsx apps/web/src/routes/contacts/$contactId/contact-card-page.test.tsx` exit 0 (describe «левая колонка сделки: одна сетка» и «карточка контакта: левая колонка») · mac - · 4d54441484de38c9afb0caa70418a946b7226903
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/$dealId/deal-card-page.test.tsx apps/web/src/routes/contacts/$contactId/contact-card-page.test.tsx` exit 0 (раунд 1: после rebase на main и правки для сенсорного экрана) · mac - · c9ce44a0f3d452407d815e251c1531b4af6d4c68
+  - evidence: review pass · PR #276 · - - · 446e4c28b7414a62dac216598c7a0ea9896d8a9e
 - [ ] Скриншоты светлой и тёмной темы 1440 px и 390 px: сделка (страница и боковая панель) и карточка контакта — значения всех блоков на одной вертикали, строки одной высоты, «Ціна» на одной линии с «Товар» и «Кількість».
+  - evidence: review pass · PR #276 · - - · 446e4c28b7414a62dac216598c7a0ea9896d8a9e
 - [ ] Проверка axe без нарушений.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/$dealId/deal-card-page.test.tsx apps/web/src/routes/contacts/$contactId/contact-card-page.test.tsx` exit 0 (axe левой колонки сделки и раздела «Контакт» страницы контакта) · mac - · 4d54441484de38c9afb0caa70418a946b7226903
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/$dealId/deal-card-page.test.tsx apps/web/src/routes/contacts/$contactId/contact-card-page.test.tsx` exit 0 (раунд 1: axe колонки сделки и раздела контакта) · mac - · c9ce44a0f3d452407d815e251c1531b4af6d4c68
+  - evidence: review pass · PR #276 · - - · 446e4c28b7414a62dac216598c7a0ea9896d8a9e
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47742785822 · ci - · 446e4c28b7414a62dac216598c7a0ea9896d8a9e
 
 ## Результат

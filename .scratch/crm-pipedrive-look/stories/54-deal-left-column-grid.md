@@ -266,3 +266,18 @@ Code: `apps/web/src/components/record-fields/record-fields.css:72-85` · key lin
 3. Почему у групп своих полей в «Деталях» уровень заголовка 2, а в блоке «Контакт» — 3?
    - Ответ: шапки блоков колонки — не заголовки; в «Контакте» над группами стоит имя контакта `h2`, а в «Деталях» над группами только `h1` сделки.
    - Строки: `apps/web/src/components/custom-fields/custom-field-groups.tsx:170-175`
+
+## 10. Что нашёл review и что осталось
+
+> VERIFIED
+> Noted: [low] `.scratch/crm-pipedrive-look/issues/54-deal-left-column-grid.md:43-44,47-48` — строки evidence ссылаются на 4d544414 и c9ce44a0 до перебазирования (патч тот же по range-diff); land пишет evidence на слитый коммит. Долги первого раунда: подсказка отмены в окне слияния 14 px через `.deal-card__stub` (`merge-deal-dialog.tsx:172`); у ссылки своего поля нет `title` при обрезке (`field-editor.tsx:139`); на сенсорном экране зона касания кнопок значений заходит на ~4 px в соседние строки.
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 74740
+> Could not verify: обрезка очень длинного телефона и ссылки своего поля — в seed таких данных нет; канбан на сборке main отдельно не запускался — сравнено внедрением правила из main.
+
+Code: `.scratch/crm-pipedrive-look/issues/54-deal-left-column-grid.md:43-44` · key lines: 43
+
+```md
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/$dealId/deal-card-page.test.tsx apps/web/src/routes/contacts/$contactId/contact-card-page.test.tsx` exit 0 (describe «левая колонка сделки: одна сетка» и «карточка контакта: левая колонка») · mac - · 4d54441484de38c9afb0caa70418a946b7226903
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/$dealId/deal-card-page.test.tsx apps/web/src/routes/contacts/$contactId/contact-card-page.test.tsx` exit 0 (раунд 1: после rebase на main и правки для сенсорного экрана) · mac - · c9ce44a0f3d452407d815e251c1531b4af6d4c68
+```

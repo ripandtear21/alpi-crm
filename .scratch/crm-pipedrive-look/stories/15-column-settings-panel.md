@@ -214,3 +214,20 @@ Code: `apps/web/src/components/column-panel/column-panel.css:3-19` · key lines:
 3. Что получат таблица и сервер, если пользователь переставил колонки и нажал «Скасувати»?
    - Ответ: ничего. Изменения жили только в черновике панели, «Скасувати» зовёт `onClose`, а `onSave` не вызывается.
    - Строки: `apps/web/src/components/column-panel/column-panel.tsx:160-174`
+
+## 11. Что нашёл review и что осталось
+
+> VERIFIED
+> Consider: [low] `apps/web/src/components/column-panel/column-panel.tsx:276-278` — при поиске, нашедшем колонки только среди видимых, раздел «Невидимі» остаётся пустым заголовком; показать строку `columnPanel.nothingFound`.
+> Noted: перетаскивание мышью, фокус после перестановки с клавиатуры, сохранение порядка после перезагрузки и прилипший подвал проверены проверяющим в настоящем Chromium.
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 97518
+> Could not verify: полные pnpm test и pnpm e2e не запускались по правилу владельца (CI ci-ok зелёный на голове, run 47738747830); сенсорный экран и узкая ширина не снимались — в тикете только 1440 px.
+
+Code: `apps/web/src/components/column-panel/column-panel.tsx:276-278` · key lines: 276
+
+```tsx
+          ) : shown.length === 0 ? (
+            <p className="column-panel__empty">{t('columnPanel.nothingFound')}</p>
+          ) : null
+```
