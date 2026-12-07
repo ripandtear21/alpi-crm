@@ -65,6 +65,33 @@ export interface DealRow {
   organizationCustom?: CustomValues
 }
 
+/**
+ * Правка сделки из ячейки списка (тикет crm-pipedrive-look/17) — `PUT /v1/deals/:id`, тот же
+ * запрос, что у карточки сделки: только названные поля; `ownerId: null` — в общую очередь,
+ * `organizationId: null` — без организации, в `custom` — один код (null — убрать значение).
+ */
+export interface DealCellChange {
+  title?: string
+  amount?: number
+  currency?: DealCurrency
+  ownerId?: string | null
+  organizationId?: string | null
+  custom?: CustomValues
+}
+
+/**
+ * Правка поля основного контакта или организации сделки из ячейки списка (тикет 17): телефон и
+ * email — основной (первый) у контакта, остальные остаются; адрес и сайт — у организации;
+ * `custom` — один код своего поля записи. null или пустая строка — убрать значение.
+ */
+export interface RelatedCellChange {
+  phone?: string | null
+  email?: string | null
+  address?: string | null
+  website?: string | null
+  custom?: CustomValues
+}
+
 /** Строка списка контактов (apps/api/src/contacts/list.ts). */
 export interface ContactRow {
   id: string
@@ -251,6 +278,25 @@ export interface ListsApi {
   ): Promise<string[] | null>
   /** Меню «Фільтр»: сохранённые фильтры, «Обране», закреплённые, люди и команды. */
   menu: FilterMenuApi
+  /** Правка полей сделки из ячейки списка (тикет crm-pipedrive-look/17). */
+  updateDeal(projectId: string, dealId: string, change: DealCellChange): Promise<void>
+  /**
+   * Смена этапа из ячейки (`POST /v1/deals/:id/stage`); `custom` — значения окна обязательных
+   * полей. Этап с незаполненными обязательными полями — 422 STAGE_REQUIREMENTS_MISSING.
+   */
+  changeDealStage(
+    projectId: string,
+    dealId: string,
+    stageId: string,
+    custom?: CustomValues,
+  ): Promise<void>
+  /** Правка поля основного контакта или организации сделки из ячейки списка (тикет 17). */
+  updateRelated(
+    projectId: string,
+    record: 'contact' | 'organization',
+    id: string,
+    change: RelatedCellChange,
+  ): Promise<void>
   startBulk(projectId: string, input: BulkStart): Promise<BulkJob>
   bulkJob(projectId: string, id: string): Promise<BulkJob>
   trash(projectId: string, type: TrashType, cursor?: string): Promise<ListPage<TrashItem>>
@@ -341,6 +387,19 @@ const dealParams = (closed: boolean | undefined) => ({
   status: closed ? 'any' : undefined,
   archived: 'any',
 })
+
+/**
+ * Основной (первый) телефон или email контакта заменён, остальные — как были; пусто — основной
+ * убран, следующий становится основным.
+ */
+export function replaceFirst(list: readonly string[], value: string | null): string[] {
+  const rest = list.slice(1)
+  return value === null || value.trim() === '' ? rest : [value.trim(), ...rest]
+}
+
+/** Пустая строка поля ввода — «убрать значение». */
+const orNull = (value: string | null) =>
+  value === null || value.trim() === '' ? null : value.trim()
 
 function search(params: Record<string, string | undefined>): string {
   const query = new URLSearchParams()
@@ -444,6 +503,33 @@ export function createListsApi(fetchImpl: typeof fetch = (...args) => fetch(...a
         })
       ).columns,
     menu: createFilterMenuApi(fetchImpl),
+    updateDeal: async (projectId, dealId, change) => {
+      await request(projectId, 'PUT', `/deals/${encodeURIComponent(dealId)}`, change)
+    },
+    changeDealStage: async (projectId, dealId, stageId, custom) => {
+      await request(
+        projectId,
+        'POST',
+        `/deals/${encodeURIComponent(dealId)}/stage`,
+        custom ? { stageId, custom } : { stageId },
+      )
+    },
+    updateRelated: async (projectId, record, id, change) => {
+      const path = `/${record === 'contact' ? 'contacts' : 'organizations'}/${encodeURIComponent(id)}`
+      const body: Record<string, unknown> = {}
+      if (change.custom) body.custom = change.custom
+      if (record === 'organization') {
+        if (change.address !== undefined) body.address = orNull(change.address)
+        if (change.website !== undefined) body.website = orNull(change.website)
+      } else if (change.phone !== undefined || change.email !== undefined) {
+        // Телефоны и email контакта — списки, а в строке сделки только основной: остальные
+        // берутся из записи, чтобы правка ячейки их не потеряла.
+        const contact = await json<{ phones: string[]; emails: string[] }>(projectId, 'GET', path)
+        if (change.phone !== undefined) body.phones = replaceFirst(contact.phones, change.phone)
+        if (change.email !== undefined) body.emails = replaceFirst(contact.emails, change.email)
+      }
+      await request(projectId, 'PUT', path, body)
+    },
     startBulk: (projectId, input) => json(projectId, 'POST', '/bulk-jobs', input),
     bulkJob: (projectId, id) => json(projectId, 'GET', `/bulk-jobs/${id}`),
     trash: async (projectId, type, cursor) =>

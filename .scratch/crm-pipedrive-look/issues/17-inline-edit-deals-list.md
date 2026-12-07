@@ -1,7 +1,8 @@
 # Правка в ячейке: список сделок
 
 Type: task
-Status: open
+Status: claimed 2026-12-07T05:50Z
+Branch: crm-pipedrive-look/17
 Blocked by: 16
 Source: решение владельца 2026-12-04 (пункт 2 — «колонки списков и правка в ячейке»); .scratch/crm-pipedrive-look/spec.md («Списки»); docs/research/pipedrive-parity.md (строка 5.8); экран Pipedrive — docs/research/pipedrive-screens.md (§2.4: «Наведение на ячейку: синяя рамка и карандаш»)
 
