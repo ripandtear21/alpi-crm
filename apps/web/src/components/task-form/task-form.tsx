@@ -8,17 +8,14 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type FormEvent, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useFormat } from '../../format/format-provider.tsx'
-// Значок типа живёт на экране «Типи задач» (тикет crm-tasks/02) и задуман общим для формы и
-// списка; перенести его в components — отдельным тикетом.
-import { TaskTypeIcon } from '../../routes/settings/task-types-page.tsx'
 import { Button } from '../../ui/button.tsx'
 import { Checkbox } from '../../ui/checkbox.tsx'
-import { cx } from '../../ui/cx.ts'
 import { DialogActions } from '../../ui/dialog.tsx'
 import { Progress } from '../../ui/feedback.tsx'
 import { Field, Input, Select, Textarea } from '../../ui/field.tsx'
 import { projectQueryKey } from '../project-switcher/current-project.tsx'
 import { DayColumn, type DayColumnTask } from '../task-calendar/day-column.tsx'
+import { TaskTypeChips } from '../task-type-chips/task-type-chips.tsx'
 import { LinkField } from './link-field.tsx'
 import {
   changedFields,
@@ -44,6 +41,11 @@ import './task-form.css'
 // карточки, вид как в нашем Pipedrive: тема, тип кнопками-значками, «з — по» с тривалістю,
 // важность, «вільно / зайнято», заметка, ответственный, сделка, люди, организация, «Позначити
 // як виконане» с «Результат»; справа — календарь дня ответственного на выбранную дату.
+// Сетка полей (тикет crm-pipedrive-look/58; Pipedrive §5.3): все поля обычной высоты, подписи
+// одного стиля (task-form.css) и по одной на поле; тип — ряд чипов с «▾» (TaskTypeChips в режиме
+// одного типа), время — одной строкой [дата][час] – [час][дата] под подписью «Час» (у самих
+// полей — только доступные имена), «Важливість», «Показувати як» и «Тривалість» — узкими полями
+// одним рядом.
 
 /** Начальные значения новой задачи (окно «следующая задача», клик по сетке календаря). */
 export interface TaskDefaults {
@@ -248,67 +250,80 @@ function TaskFormBody({
             onChange={(event) => set('subject', event.target.value)}
           />
         </Field>
-        <fieldset className="task-form__links">
-          <legend className="task-form__label">{t('form.type')}</legend>
-          <div className="task-form__types">
-            {offered.map((type) => (
-              <button
-                key={type.id}
-                type="button"
-                className={cx('task-form__type', draft.typeId === type.id && 'task-form__type--on')}
-                aria-label={type.name}
-                title={type.name}
-                aria-pressed={draft.typeId === type.id}
-                onClick={() => set('typeId', type.id)}
-              >
-                <TaskTypeIcon icon={type.icon} />
-              </button>
-            ))}
+        <TaskTypeChips
+          single
+          legend={t('form.type')}
+          legendClassName="task-form__label"
+          types={offered}
+          value={[draft.typeId]}
+          onChange={(value) => set('typeId', value[0] ?? '')}
+        />
+        <fieldset className="task-form__group">
+          <legend className="task-form__label">{t('form.time')}</legend>
+          <div className="task-form__time">
+            <div className="task-form__time-pair">
+              <Input
+                type="date"
+                aria-label={t('form.startDate')}
+                required
+                value={draft.startDate}
+                onChange={(event) => update(withStartDate(draft, event.target.value))}
+              />
+              <Input
+                type="time"
+                aria-label={t('form.startTime')}
+                value={draft.startTime}
+                onChange={(event) => update(withStartTime(draft, event.target.value))}
+              />
+            </div>
+            <span className="task-form__time-dash" aria-hidden="true">
+              –
+            </span>
+            <div className="task-form__time-pair task-form__time-pair--end">
+              <Input
+                type="time"
+                aria-label={t('form.endTime')}
+                disabled={draft.startTime === ''}
+                value={draft.endTime}
+                onChange={(event) => set('endTime', event.target.value)}
+              />
+              <Input
+                type="date"
+                aria-label={t('form.endDate')}
+                min={draft.startDate}
+                value={draft.endDate}
+                onChange={(event) => set('endDate', event.target.value)}
+              />
+            </div>
           </div>
         </fieldset>
-        <fieldset className="task-form__when">
-          <legend className="task-form__label">{t('form.start')}</legend>
-          <Field label={t('form.startDate')}>
-            <Input
-              type="date"
-              size="sm"
-              required
-              value={draft.startDate}
-              onChange={(event) => update(withStartDate(draft, event.target.value))}
-            />
-          </Field>
-          <Field label={t('form.startTime')}>
-            <Input
-              type="time"
-              size="sm"
-              value={draft.startTime}
-              onChange={(event) => update(withStartTime(draft, event.target.value))}
-            />
-          </Field>
-        </fieldset>
-        <fieldset className="task-form__when">
-          <legend className="task-form__label">{t('form.end')}</legend>
-          <Field label={t('form.endDate')}>
-            <Input
-              type="date"
-              size="sm"
-              min={draft.startDate}
-              value={draft.endDate}
-              onChange={(event) => set('endDate', event.target.value)}
-            />
-          </Field>
-          <Field label={t('form.endTime')}>
-            <Input
-              type="time"
-              size="sm"
-              disabled={draft.startTime === ''}
-              value={draft.endTime}
-              onChange={(event) => set('endTime', event.target.value)}
-            />
-          </Field>
-          <Field label={t('form.duration')}>
+        <div className="task-form__row">
+          <Field label={t('form.priority')} className="task-form__narrow">
             <Select
-              size="sm"
+              value={draft.priority}
+              onChange={(event) =>
+                set('priority', TASK_PRIORITIES.find((value) => value === event.target.value) ?? '')
+              }
+            >
+              <option value="">{t('form.priorityNone')}</option>
+              {TASK_PRIORITIES.map((value) => (
+                <option key={value} value={value}>
+                  {t(`priority.${value}`)}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <Field label={t('form.busy')} className="task-form__narrow">
+            <Select
+              value={draft.busy}
+              onChange={(event) => set('busy', event.target.value === 'free' ? 'free' : 'busy')}
+            >
+              <option value="busy">{t('busy.busy')}</option>
+              <option value="free">{t('busy.free')}</option>
+            </Select>
+          </Field>
+          <Field label={t('form.duration')} className="task-form__narrow">
+            <Select
               disabled={draft.startTime === ''}
               value={duration !== null && duration > 0 ? String(duration) : ''}
               onChange={(event) => update(withDuration(draft, Number(event.target.value)))}
@@ -323,34 +338,6 @@ function TaskFormBody({
               ))}
             </Select>
           </Field>
-        </fieldset>
-        <div className="task-form__row">
-          <Field label={t('form.priority')}>
-            <Select
-              size="sm"
-              value={draft.priority}
-              onChange={(event) =>
-                set('priority', TASK_PRIORITIES.find((value) => value === event.target.value) ?? '')
-              }
-            >
-              <option value="">{t('form.priorityNone')}</option>
-              {TASK_PRIORITIES.map((value) => (
-                <option key={value} value={value}>
-                  {t(`priority.${value}`)}
-                </option>
-              ))}
-            </Select>
-          </Field>
-          <Field label={t('form.busy')}>
-            <Select
-              size="sm"
-              value={draft.busy}
-              onChange={(event) => set('busy', event.target.value === 'free' ? 'free' : 'busy')}
-            >
-              <option value="busy">{t('busy.busy')}</option>
-              <option value="free">{t('busy.free')}</option>
-            </Select>
-          </Field>
         </div>
         <Field label={t('form.note')}>
           <Textarea
@@ -361,11 +348,7 @@ function TaskFormBody({
           />
         </Field>
         <Field label={t('form.owner')}>
-          <Select
-            size="sm"
-            value={draft.ownerId}
-            onChange={(event) => set('ownerId', event.target.value)}
-          >
+          <Select value={draft.ownerId} onChange={(event) => set('ownerId', event.target.value)}>
             {ownerOptions.map((owner) => (
               <option key={owner.id} value={owner.id}>
                 {owner.name}
@@ -409,7 +392,6 @@ function TaskFormBody({
           {draft.done && (
             <Field label={t('form.result')}>
               <Select
-                size="sm"
                 value={draft.result}
                 onChange={(event) =>
                   set('result', TASK_RESULTS.find((value) => value === event.target.value) ?? '')

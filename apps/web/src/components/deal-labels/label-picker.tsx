@@ -1,6 +1,6 @@
 import { can, type RolePermissions } from '@alpi/shared'
 import { useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
+import { Fragment, useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Checkbox } from '../../ui/checkbox.tsx'
 import { Notice, Skeleton } from '../../ui/feedback.tsx'
@@ -28,6 +28,7 @@ import './deal-labels.css'
 //   их отправит создание сделки (`POST /v1/deals` с `labelIds`); предел 20 меток — здесь же.
 // - Без права менять (у сделки — «угоди: змінювати», до создания — «угоди: створювати») —
 //   только чтение: выбранные метки чипами, без флажков и поиска. Охват роли проверяет сервер.
+// LabelSelect ниже — тот же выбор до создания сделки, свёрнутый в поле формы (тикет 58).
 
 export function LabelPicker({
   projectId,
@@ -149,6 +150,114 @@ export function LabelPicker({
         </>
       )}
       {error ? <Notice kind="alert">{error}</Notice> : null}
+    </div>
+  )
+}
+
+/**
+ * Закрытый выбор меток до создания сделки (окно «Нова угода», тикет crm-pipedrive-look/58): поле
+ * высотой с остальные поля формы, внутри — чипы выбранных меток; щелчок открывает под ним
+ * LabelPicker в режиме «до создания сделки» (поиск и флажки). Список закрывается Escape (его
+ * отменяем — окно вокруг остаётся открытым, ui/dialog.tsx) и щелчком вне; фокус — на поле.
+ * Без права «угоди: створювати», пока справочник грузится или не загрузился — сам LabelPicker:
+ * чипы для чтения, индикатор или сообщение.
+ */
+export function LabelSelect({
+  projectId,
+  permissions,
+  labelledBy,
+  describedBy,
+  invalid,
+  value,
+  onChange,
+}: {
+  projectId: string
+  permissions: RolePermissions
+  /** id видимой подписи поля: она начинает доступное имя кнопки. */
+  labelledBy: string
+  /** id ошибки поля. */
+  describedBy?: string
+  invalid?: boolean
+  value: readonly string[]
+  onChange: (labelIds: string[]) => void
+}) {
+  const { t } = useTranslation('deal-labels')
+  const labels = useDealLabels(projectId)
+  const [open, setOpen] = useState(false)
+  const root = useRef<HTMLDivElement>(null)
+  const control = useRef<HTMLButtonElement>(null)
+  const popupId = useId()
+  const valueId = useId()
+
+  useEffect(() => {
+    if (!open) return
+    root.current?.querySelector<HTMLInputElement>('.deal-label-select__popup input')?.focus()
+    const closeOutside = (event: PointerEvent) => {
+      if (!root.current?.contains(event.target as Node)) setOpen(false)
+    }
+    document.addEventListener('pointerdown', closeOutside)
+    return () => document.removeEventListener('pointerdown', closeOutside)
+  }, [open])
+
+  const picker = (
+    <LabelPicker
+      projectId={projectId}
+      permissions={permissions}
+      dealId={null}
+      value={value}
+      onChange={onChange}
+    />
+  )
+  if (!can(permissions, 'deals', 'create') || !labels.data) return picker
+  const chosen = labelsOf(value, labels.data)
+
+  const close = () => {
+    setOpen(false)
+    control.current?.focus()
+  }
+
+  return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: Escape из любого поля списка закрывает его, как у меню
+    <div
+      ref={root}
+      className="deal-label-select"
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape' || !open || event.defaultPrevented) return
+        event.preventDefault()
+        close()
+      }}
+    >
+      <button
+        ref={control}
+        type="button"
+        className="ui-select deal-label-select__control"
+        aria-labelledby={`${labelledBy} ${valueId}`}
+        aria-describedby={describedBy}
+        aria-invalid={invalid || undefined}
+        aria-expanded={open}
+        aria-controls={open ? popupId : undefined}
+        onClick={() => setOpen((current) => !current)}
+      >
+        {/* Имя — подпись поля и видимый текст чипов (WCAG 2.5.3 «подпись в имени»): чипы
+            разделены пробелом, чтобы названия в имени не слиплись. */}
+        <span id={valueId} className="deal-label-select__value">
+          {chosen.length === 0 ? (
+            <span className="deal-label-select__empty">{t('picker.none')}</span>
+          ) : (
+            chosen.map((label, index) => (
+              <Fragment key={label.id}>
+                {index > 0 && ' '}
+                <LabelChip label={label} />
+              </Fragment>
+            ))
+          )}
+        </span>
+      </button>
+      {open && (
+        <div id={popupId} className="ui-popup deal-label-select__popup">
+          {picker}
+        </div>
+      )}
     </div>
   )
 }

@@ -76,10 +76,24 @@ async function chooseMarko(form: HTMLElement) {
   fireEvent.mouseDown(await within(form).findByRole('option', { name: /Марко Вигаданий/ }))
 }
 
-/** Поле «Мітки»: список флажков LabelPicker (его группа «Мітки») с подписью и ошибкой. */
+/** Поле «Мітки» — закрытый выбор (кнопка с подписью поля в имени) с подписью и ошибкой. */
 async function labelsField(form: HTMLElement, name = 'Мітки') {
-  const group = await within(form).findByRole('group', { name })
-  return group.closest('.ui-field') as HTMLElement
+  const control = await within(form).findByRole('button', { name: new RegExp(`^${name} `) })
+  return control.closest('.ui-field') as HTMLElement
+}
+
+/** Открыть выбор меток, отметить метки и закрыть список Escape (окно остаётся открытым). */
+async function chooseLabels(form: HTMLElement, names: string[]) {
+  const control = within(await labelsField(form)).getByRole('button', { name: /^Мітки / })
+  fireEvent.click(control)
+  for (const name of names) {
+    fireEvent.click(await within(form).findByRole('checkbox', { name }))
+  }
+  fireEvent.keyDown(within(form).getByRole('searchbox', { name: 'Пошук мітки' }), {
+    key: 'Escape',
+  })
+  expect(within(form).queryByRole('checkbox')).toBeNull()
+  return control
 }
 
 const submit = () => fireEvent.click(screen.getByRole('button', { name: 'Створити угоду' }))
@@ -93,8 +107,12 @@ describe('окно «Нова угода»: организация, дата з�
     expect(await within(form).findByText('ТОВ «Вигадана школа»')).toBeTruthy()
     expect(within(form).queryByRole('combobox', { name: 'Організація' })).toBeNull()
 
-    fireEvent.click(await within(form).findByRole('checkbox', { name: 'VIP' }))
-    fireEvent.click(within(form).getByRole('checkbox', { name: 'Гарячий клієнт' }))
+    const labels = await chooseLabels(form, ['VIP', 'Гарячий клієнт'])
+    // Закрытый выбор показывает выбранные метки чипами, в порядке справочника.
+    expect(
+      Array.from(labels.querySelectorAll('.deal-label-chip'), (chip) => chip.textContent),
+    ).toEqual(['Гарячий клієнт', 'VIP'])
+    expect(screen.getByRole('dialog')).toBeTruthy()
     fireEvent.change(within(form).getByLabelText('Очікувана дата закриття'), {
       target: { value: '2026-12-31' },
     })
@@ -159,7 +177,7 @@ describe('окно «Нова угода»: организация, дата з�
   it('отказ API по меткам (422) — у поля «Мітки», по дате (400) — у поля даты', async () => {
     const { api, form } = await openDialog()
     await chooseMarko(form)
-    fireEvent.click(await within(form).findByRole('checkbox', { name: 'VIP' }))
+    await chooseLabels(form, ['VIP'])
     api.failNext = new DealsApiError(422, 'DEAL_LABEL_LIMIT_REACHED')
     submit()
     const labelsGroup = await labelsField(form)
@@ -220,7 +238,52 @@ describe('окно «Нова угода»: организация, дата з�
     const { form } = await openDialog()
     await chooseMarko(form)
     await within(form).findByText('ТОВ «Вигадана школа»')
+    const labels = await chooseLabels(form, ['VIP'])
+    expect(await axeViolations(screen.getByRole('dialog'))).toEqual([])
+    // И с открытым списком меток.
+    fireEvent.click(labels)
     await within(form).findByRole('checkbox', { name: 'VIP' })
     expect(await axeViolations(screen.getByRole('dialog'))).toEqual([])
+  })
+})
+
+// Тикет crm-pipedrive-look/58: поля окна на одной сетке — «Новий контакт» справа в строке
+// подписи «Контакт», метки — закрытым выбором, все поля обычной высоты.
+describe('окно «Нова угода»: одна сетка полей', { timeout: 20_000 }, () => {
+  it('«Новий контакт» — в строке подписи «Контакт» и открывает поля нового контакта, как раньше', async () => {
+    const { api, form } = await openDialog()
+    const newContact = within(form).getByRole('button', { name: 'Новий контакт' })
+    const row = newContact.closest('.new-deal__label-row') as HTMLElement
+    expect(row.querySelector('.ui-field__label')?.textContent).toBe('Контакт')
+    // Строка подписи — над полем поиска контакта, в том же поле формы.
+    const search = within(form).getByRole('combobox', { name: 'Контакт' })
+    expect(row.closest('.ui-field')?.contains(search)).toBe(true)
+
+    fireEvent.click(newContact)
+    expect(within(form).queryByRole('combobox', { name: 'Контакт' })).toBeNull()
+    const firstName = within(form).getByRole('textbox', { name: "Ім'я" })
+    // Вернуться к поиску — справа в строке подписи «Ім'я».
+    const existing = within(form).getByRole('button', { name: 'Вибрати наявний контакт' })
+    const firstNameRow = existing.closest('.new-deal__label-row')
+    expect(firstNameRow?.querySelector('label')?.textContent).toBe("Ім'я")
+    fireEvent.change(firstName, { target: { value: 'Ірина' } })
+    fireEvent.change(within(form).getByRole('textbox', { name: 'Прізвище' }), {
+      target: { value: 'Нова' },
+    })
+    submit()
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(api.calls[0]?.value).toMatchObject({
+      contact: { firstName: 'Ірина', lastName: 'Нова' },
+    })
+  })
+
+  it('все поля — обычной высоты, «Організація» — поле формы с подписью поля', async () => {
+    const { form } = await openDialog()
+    await labelsField(form)
+    expect(form.querySelector('.ui-input--sm, .ui-select--sm')).toBeNull()
+    // Группа «Організація» — поле формы с подписью поля (legend без своих отступов, CSS окна).
+    const organization = within(form).getByRole('group', { name: 'Організація' })
+    expect(organization.className).toBe('ui-field new-deal__group')
+    expect(organization.querySelector('legend')?.className).toBe('ui-field__label')
   })
 })
