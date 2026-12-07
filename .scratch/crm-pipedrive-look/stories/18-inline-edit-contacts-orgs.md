@@ -139,3 +139,10 @@ Code: `apps/web/src/routes/deals/list/inline-cell.tsx:687-701` · key lines: 689
 3. Что увидит пользователь, если введёт телефон другого контакта?
    - Ответ: ячейка закроется с прежним номером, а в live-области появится «Не вдалося зберегти «Телефон»: Контакт з цим телефоном уже є…».
    - Строки: `apps/web/src/routes/deals/list/inline-cell.tsx:687-701`
+
+## 8. Что нашёл review и что осталось
+
+> VERIFIED
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 69208
+> Не смог проверить: охват записей «свои»/«команда» на клиенте (сервер отвечает 403); сенсорные экраны; остальные пять мутаций исполнителя; pnpm verify и e2e локально — их прогнал CI головы PR (ci-ok pass).
