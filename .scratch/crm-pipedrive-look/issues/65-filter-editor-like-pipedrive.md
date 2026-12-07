@@ -23,7 +23,7 @@ Source: просьба владельца 2026-12-07 ~11:05Z «фильтры н
 - `apps/web/src/routes/deals/list/list-view.tsx`, `apps/web/src/routes/deals/kanban-page.tsx`, `apps/web/src/routes/tasks/tasks-page.tsx` — только место открытия редактора
 - `apps/web/src/ui/dialog.tsx` (новый, если нужен общий компонент модального окна), `apps/web/src/ui/ui.css`
 - `apps/web/src/locales/uk/filters.json`, `apps/web/src/locales/ru/filters.json`
-- `e2e/crm-filters-acceptance.spec.ts` — новый сценарий окна редактора (в существующем файле: новый e2e-файл потребовал бы своего проекта в `playwright.config.ts`); `e2e/crm-rates-acceptance.spec.ts`, `e2e/fields-acceptance.spec.ts`, `e2e/support/app.ts` — только селекторы, где они открывают боковую панель редактора
+- `e2e/crm-filters-acceptance.spec.ts` — новый сценарий окна редактора (в существующем файле: новому e2e-файлу понадобился бы свой проект в конфигурации Playwright, а её этот тикет не правит); `e2e/crm-rates-acceptance.spec.ts`, `e2e/fields-acceptance.spec.ts`, `e2e/support/app.ts` — только селекторы, где они открывают боковую панель редактора
 
 ## Done when
 
