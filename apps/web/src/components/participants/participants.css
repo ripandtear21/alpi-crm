@@ -38,12 +38,27 @@
   width: 140px;
 }
 
-.participants__role-text,
-.participants__empty {
+.participants__role-text {
   color: var(--ink-3);
   font-size: 12px;
   line-height: 18px;
   margin: 0;
+}
+
+/* Пустое состояние — 14 px серым, как пустые значения колонки (тикет crm-pipedrive-look/54). */
+.participants__empty {
+  color: var(--ink-3);
+  font-size: 14px;
+  line-height: 21px;
+  margin: 0;
+}
+
+/* «+ Учасник» и прочие действия блока — по левому краю текста, без отступов, как ссылки колонки
+   (тикет crm-pipedrive-look/54): кнопка не растягивается на всю ширину столбца. */
+.participants > .ui-button--quiet {
+  align-self: flex-start;
+  padding-right: 0;
+  padding-left: 0;
 }
 
 .participants__add,
@@ -58,5 +73,10 @@
 .participants__actions {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--s-2);
+  gap: var(--s-2) var(--s-4);
+}
+
+.participants__actions .ui-button--quiet {
+  padding-right: 0;
+  padding-left: 0;
 }

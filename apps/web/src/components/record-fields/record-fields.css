@@ -89,6 +89,7 @@
 
 .record-field__empty {
   color: var(--ink-3);
+  font-size: 14px;
 }
 
 .record-field__form {

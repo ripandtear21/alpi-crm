@@ -15,6 +15,10 @@ import { recordRights } from '../../../components/contact-form/record-rights.ts'
 import { CopyLinkButton } from '../../../components/copy-link/copy-link-button.tsx'
 import { useDescribeCustomChange } from '../../../components/custom-fields/custom-change.tsx'
 import {
+  FilledOnlyToggle,
+  useFilledOnly,
+} from '../../../components/custom-fields/custom-field-groups.tsx'
+import {
   projectQueryKey,
   useCurrentProject,
   useProjectCode,
@@ -111,6 +115,9 @@ function ContactCardScreen({
   const navigate = useNavigate()
   const code = useProjectCode()
   const [dialog, setDialog] = useState<OpenDialog>(null)
+  // «Тільки заповнені» своих полей — в заголовке раздела, как в блоках сделки (тикет
+  // crm-pipedrive-look/54).
+  const [filledOnly, setFilledOnly] = useFilledOnly()
   const contactKey = projectQueryKey(projectId, 'contact', contactId)
   const dealsKey = projectQueryKey(projectId, 'contact-deals', contactId)
   const contact = useQuery({
@@ -236,15 +243,19 @@ function ContactCardScreen({
       <div className="record-card__body">
         <aside className="record-card__side" aria-label={t('side.label')}>
           <section className="record-card__block" aria-labelledby="contact-details">
-            <h2 id="contact-details" className="record-card__block-head">
-              {t('side.details')}
-            </h2>
+            <div className="record-card__block-head">
+              <h2 id="contact-details" className="record-card__block-title">
+                {t('side.details')}
+              </h2>
+              <FilledOnlyToggle on={filledOnly} onChange={setFilledOnly} />
+            </div>
             <RecordFields
               api={api}
               projectId={projectId}
               contact={record}
               user={{ userId: user.id, name: user.name, disabled: false }}
               permissions={access.data.permissions}
+              filledOnly={filledOnly}
               onSaved={(saved) => {
                 queryClient.setQueryData(contactKey, saved)
                 void refreshTimeline()

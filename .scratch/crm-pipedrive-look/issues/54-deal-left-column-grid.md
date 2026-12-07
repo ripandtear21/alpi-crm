@@ -1,7 +1,8 @@
 # Карточка сделки, левая колонка: одна сетка «подпись — значение», строка товара, выравнивание действий
 
 Type: task
-Status: open
+Status: claimed 2026-12-07T02:11Z
+Branch: crm-pipedrive-look/54
 Blocked by: 53
 Source: отчёт о проверке вёрстки `/Users/Bogdan/projects/alpi-crm-screens/layout-fixes-2026-12-06.md` (п. 9, 10, часть п. 22 про левую колонку; скриншоты `02-kanban-deal-panel`, `06-deal-card`, `06-deal-card-full`, `06b-deal-card-with-note-full`, `10-contact-page` в `/Users/Bogdan/projects/alpi-crm-screens/all/`); экран Pipedrive — `docs/research/pipedrive-screens.md` §3.3, §4.3. Блокирован тикетом 53: оба правят `deal-card.css`.
 

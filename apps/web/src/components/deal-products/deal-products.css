@@ -37,11 +37,18 @@
   overflow-wrap: anywhere;
 }
 
-.deal-products__calc,
-.deal-products__empty {
+.deal-products__calc {
   color: var(--ink-3);
   font-size: 12px;
   line-height: 18px;
+  margin: 0;
+}
+
+/* Пустое состояние — 14 px серым, как пустые значения колонки (тикет crm-pipedrive-look/54). */
+.deal-products__empty {
+  color: var(--ink-3);
+  font-size: 14px;
+  line-height: 21px;
   margin: 0;
 }
 
@@ -71,19 +78,49 @@
 
 .deal-products__new {
   display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr);
   gap: var(--s-2);
-  align-items: end;
   border-top: 1px solid var(--line);
   padding-top: var(--s-3);
 }
 
-.deal-products__new > div:last-child {
-  grid-column: 1 / -1;
+/* Строка нового товара (тикет crm-pipedrive-look/54): «Товар», «Кількість», «Ціна» и «Додати
+   товар» на одной линии — поля по верху, все 36 px, кнопка по низу, на линии полей. Подсказка
+   цены — под всей строкой (.deal-products__hint), а не под полем. */
+.deal-products__new-row {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: var(--s-2);
+  align-items: start;
 }
 
+.deal-products__new-row .ui-input,
+.deal-products__new-row .ui-select {
+  min-height: 36px;
+}
+
+.deal-products__new-row > .ui-button {
+  align-self: end;
+  min-height: 36px;
+}
+
+.deal-products__hint {
+  margin: 0;
+  color: var(--ink-3);
+  font: 400 var(--fs-meta) / var(--lh-meta) var(--ff-text);
+}
+
+/* На телефоне: товар — своей строкой, количество и цена — по половине, кнопка — в конце. */
 @media (max-width: 480px) {
-  .deal-products__new {
-    grid-template-columns: minmax(0, 1fr);
+  .deal-products__new-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+
+  .deal-products__new-row > :first-child {
+    grid-column: 1 / -1;
+  }
+
+  .deal-products__new-row > .ui-button {
+    grid-column: 1 / -1;
+    justify-self: end;
   }
 }

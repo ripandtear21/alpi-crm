@@ -57,6 +57,11 @@ export interface RecordFieldsProps {
   /** Права роли в проекте: правка контакта, создание организации, доступ к группам полей. */
   permissions: RolePermissions
   mode?: RecordFieldsMode
+  /**
+   * Режим «Тільки заповнені» своих полей, когда переключатель — в заголовке раздела (тикет
+   * crm-pipedrive-look/54). Не задан — блок своих полей держит режим и переключатель сам.
+   */
+  filledOnly?: boolean
   /** Ответ API на правку — контакт целиком; экран кладёт его в свой кэш. */
   onSaved: (contact: ContactRecord) => void
 }
@@ -77,6 +82,7 @@ export function RecordFields({
   user,
   permissions,
   mode = 'contact',
+  filledOnly,
   onSaved,
 }: RecordFieldsProps) {
   const canEdit = can(permissions, 'contacts', 'edit')
@@ -121,6 +127,7 @@ export function RecordFields({
           record={{ id: contact.id, custom: customOf(contact) }}
           permissions={permissions}
           canEdit={canEdit}
+          {...(filledOnly === undefined ? {} : { filledOnly })}
           onSaved={onSaved}
         />
       </CustomFieldsEscape>

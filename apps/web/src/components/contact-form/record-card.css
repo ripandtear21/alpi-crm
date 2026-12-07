@@ -72,6 +72,8 @@
   padding-bottom: var(--s-4);
 }
 
+/* Заголовок раздела — 16 px semibold, как у блоков сделки (deal-card.css). Сам заголовок (h2) или
+   строка с h2 (.record-card__block-title) и действиями раздела справа («Тільки заповнені»). */
 .record-card__block-head {
   display: flex;
   align-items: center;
@@ -79,20 +81,32 @@
   gap: var(--s-2);
   min-height: 40px;
   margin: 0 0 var(--s-2);
-  font-size: 16px;
-  font-weight: 600;
+  font: 600 16px / 24px var(--ff-text);
+  letter-spacing: normal;
+}
+
+.record-card__block-title {
+  margin: 0;
+  font: inherit;
+  letter-spacing: inherit;
 }
 
 .record-card__rows {
   margin: 0;
 }
 
+/* Строка «подпись — значение» — общая сетка колонки карточки (тикет crm-pipedrive-look/54,
+   .deal-card__row в deal-card.css): подпись 110 px серым справа с переносом, значение по
+   baseline первой строки подписи, строка не ниже 36 px. */
 .record-card__row {
   display: grid;
-  grid-template-columns: 120px minmax(0, 1fr);
-  gap: var(--s-3);
-  align-items: center;
-  min-height: 32px;
+  grid-template-columns: 110px minmax(0, 1fr);
+  column-gap: var(--s-3);
+  align-items: baseline;
+  align-content: center;
+  min-height: 36px;
+  padding: var(--s-1) var(--s-2);
+  border-radius: var(--r-inner);
 }
 
 .record-card__row dt {
@@ -100,9 +114,11 @@
   font-size: 12px;
   line-height: 18px;
   text-align: right;
+  overflow-wrap: break-word;
 }
 
 .record-card__row dd {
+  min-width: 0;
   margin: 0;
   font-size: 14px;
   line-height: 21px;
@@ -235,9 +251,5 @@
 @media (max-width: 480px) {
   .record-form__pair {
     grid-template-columns: minmax(0, 1fr);
-  }
-
-  .record-card__row {
-    grid-template-columns: 96px minmax(0, 1fr);
   }
 }

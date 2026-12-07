@@ -2293,3 +2293,243 @@ describe('карточка сделки: шапка в одну строку и 
     }
   })
 })
+
+// Левая колонка (тикет crm-pipedrive-look/54): одна сетка «подпись — значение» во всех блоках —
+// подпись около 110 px серым справа с переносом, как в Pipedrive; строка нового товара в одну
+// линию; «Тільки заповнені» — в заголовке блока; один стиль пустых значений и заголовков.
+describe('левая колонка сделки: одна сетка «подпись — значение»', () => {
+  afterEach(() => window.sessionStorage.clear())
+
+  const DEAL_GROUP = fieldGroup({ nameUk: 'Анкета', entity: 'deal' })
+  const CONTACT_GROUP = fieldGroup({ nameUk: 'Профіль', entity: 'contact' })
+
+  /** Своё поле сделки (заполнено), важное пустое (в «Заповніть») и своё поле контакта. */
+  function columnFields(api: FakeDealCardApi): FakeCustomFieldsApi {
+    return fakeCustomFieldsApi({
+      groups: [DEAL_GROUP, CONTACT_GROUP],
+      record: (entity, id) =>
+        entity === 'deal'
+          ? api.deals.find((item) => item.id === id)
+          : api.contacts.find((item) => item.id === id),
+      fields: [
+        fieldDef({ groupId: DEAL_GROUP.id, code: 'source', nameUk: 'Джерело заявки' }),
+        fieldDef({
+          groupId: DEAL_GROUP.id,
+          code: 'budget',
+          nameUk: 'Бюджет',
+          position: 2,
+          isImportant: true,
+        }),
+        fieldDef({ groupId: CONTACT_GROUP.id, entity: 'contact', code: 'hobby', nameUk: 'Хобі' }),
+      ],
+    })
+  }
+
+  function cardApi(): FakeDealCardApi {
+    const api = fakeDealCardApi({ deals: [sampleDeal({ custom: { source: 'Instagram' } })] })
+    const contact = api.contacts.find((item) => item.id === CONTACT_ID)
+    if (contact) contact.custom = {}
+    return api
+  }
+
+  /** CSS колонки — из файлов, как в проверках выше: happy-dom считает каскад, но не раскладку. */
+  function columnStyles(): () => void {
+    const style = document.createElement('style')
+    style.textContent = [
+      '../../../styles/tokens.css',
+      '../../../styles/base.css',
+      '../../../ui/ui.css',
+      '../../../layout/app-layout.css',
+      './deal-card.css',
+      '../../../components/custom-fields/custom-fields.css',
+      '../../../components/record-fields/record-fields.css',
+      '../../../components/contact-form/record-card.css',
+      '../../../components/deal-products/deal-products.css',
+      '../../../components/participants/participants.css',
+    ]
+      .map((path) => readFileSync(fileURLToPath(new URL(path, import.meta.url)), 'utf8'))
+      .join('\n')
+    document.head.append(style)
+    return () => style.remove()
+  }
+
+  /** Блок колонки по заголовку (не группа «Контакт» внутри «Заповніть»). */
+  async function block(title: string) {
+    const summary = await waitFor(() => {
+      const found = [...document.querySelectorAll('.deal-card__block-head')].find(
+        (head) => head.firstElementChild?.textContent === title,
+      )
+      if (!found) throw new Error(`нет блока «${title}»`)
+      return found
+    })
+    const details = summary.closest('details')
+    if (!(details instanceof HTMLElement)) throw new Error(`нет блока «${title}»`)
+    return details
+  }
+
+  const side = () => screen.getByRole('complementary', { name: 'Поля угоди' })
+
+  it('все строки «подпись — значение» — одна сетка: подпись 110 px справа, значение по baseline', async () => {
+    window.sessionStorage.setItem(FILLED_ONLY_KEY, 'false')
+    const remove = columnStyles()
+    try {
+      const api = cardApi()
+      await renderCard({ api, fields: columnFields(api) })
+      // Загружены все блоки: «Заповніть», «Підсумок», «Деталі» со своей группой, «Контакт».
+      await within(await block('Контакт')).findByText('Хобі')
+      await within(await block('Деталі')).findByText('Instagram')
+      await within(await block('Заповніть')).findByText('Бюджет')
+
+      const rows = [...side().querySelectorAll('dt')]
+        .map((dt) => dt.parentElement)
+        .filter((row): row is HTMLElement => row instanceof HTMLElement)
+        // Регистрации — своя карточка со своей сеткой (registrations.css, вне тикета).
+        .filter((row) => row.closest('[class^="registrations"]') === null)
+      const kinds = new Set(rows.map((row) => row.classList[0]))
+      expect([...kinds].sort()).toEqual([
+        'custom-field',
+        'deal-card__fill-row',
+        'deal-card__row',
+        'record-card__row',
+      ])
+      for (const row of rows) {
+        const label = row.querySelector('dt')
+        if (!label) throw new Error('строка без подписи')
+        const grid = getComputedStyle(row)
+        const text = getComputedStyle(label)
+        expect(
+          [
+            grid.display,
+            grid.gridTemplateColumns,
+            grid.columnGap,
+            grid.alignItems,
+            grid.minHeight,
+            grid.paddingLeft,
+            text.textAlign,
+            text.fontSize,
+          ],
+          `${row.className}: ${label.textContent}`,
+        ).toEqual([
+          'grid',
+          '110px minmax(0, 1fr)',
+          '12px',
+          'baseline',
+          '36px',
+          '8px',
+          'right',
+          '12px',
+        ])
+      }
+    } finally {
+      remove()
+    }
+  })
+
+  it('«Тільки заповнені» — в заголовке «Деталей» и «Контакту», у «Контакту» рядом с «⋯»', async () => {
+    const api = cardApi()
+    await renderCard({ api, fields: columnFields(api) })
+    await within(await block('Деталі')).findByRole('region', { name: 'Анкета' })
+    await within(await block('Контакт')).findByRole('link', { name: 'Ірина Мельник' })
+    for (const title of ['Деталі', 'Контакт']) {
+      const details = await block(title)
+      const toggles = within(details).getAllByRole('button', { name: 'Тільки заповнені' })
+      expect(toggles).toHaveLength(1)
+      const actions = toggles[0]?.parentElement
+      expect(actions?.className).toBe('deal-card__block-actions')
+      expect(actions?.parentElement).toBe(details)
+      expect(actions?.previousElementSibling?.className).toBe('deal-card__block-head')
+    }
+    const contact = await block('Контакт')
+    const toggle = within(contact).getByRole('button', { name: 'Тільки заповнені' })
+    expect(
+      within(contact)
+        .getByRole('button', { name: 'Дії з контактом' })
+        .closest('.deal-card__block-actions'),
+    ).toBe(toggle.parentElement)
+    // Переключатель в заголовке управляет своими полями контакта: пустое «Хобі» появляется.
+    expect(toggle.getAttribute('aria-pressed')).toBe('true')
+    expect(within(contact).queryByText('Хобі')).toBeNull()
+    fireEvent.click(toggle)
+    expect(await within(contact).findByText('Хобі')).toBeTruthy()
+  })
+
+  it('строка нового товара: подсказка «Ціна» под всей строкой, «Додати товар» — в конце строки', async () => {
+    const remove = columnStyles()
+    try {
+      await renderCard()
+      const form = await screen.findByRole('form', { name: 'Новий рядок товару' })
+      const row = form.querySelector('.deal-products__new-row')
+      if (!(row instanceof HTMLElement)) throw new Error('нет строки полей')
+      const price = within(form).getByLabelText('Ціна')
+      const hint = document.getElementById(price.getAttribute('aria-describedby') ?? '')
+      expect(hint?.textContent).toBe('Порожньо — ціна з каталогу.')
+      expect(form.contains(hint)).toBe(true)
+      expect(row.contains(hint)).toBe(false)
+      expect(row.querySelector('.ui-field__hint')).toBeNull()
+      expect(row.lastElementChild?.textContent).toBe('Додати товар')
+      // Поля по верху строки и одной высоты 36 px; кнопка — по низу, на линии полей.
+      expect(getComputedStyle(row).alignItems).toBe('start')
+      for (const control of [within(form).getByLabelText('Товар'), price]) {
+        expect(getComputedStyle(control).minHeight).toBe('36px')
+      }
+      const button = within(row).getByRole('button', { name: 'Додати товар' })
+      expect(getComputedStyle(button).minHeight).toBe('36px')
+      expect(getComputedStyle(row.lastElementChild as Element).alignSelf).toBe('end')
+    } finally {
+      remove()
+    }
+  })
+
+  it('пустые значения — 14 px серым; «+ Учасник» — по левому краю текста, без отступа', async () => {
+    const remove = columnStyles()
+    try {
+      const api = fakeDealCardApi({
+        deals: [sampleDeal({ participants: [], products: [], productsTotal: 0 })],
+      })
+      await renderCard({ api })
+      const ink3 = getComputedStyle(document.documentElement).getPropertyValue('--ink-3').trim()
+      expect(ink3).toMatch(/^#[0-9a-f]{6}$/i)
+      const empties = [
+        await within(side()).findByText('Учасників немає.'),
+        within(side()).getByText('Товарів немає.'),
+        within(side()).getByText('Платежі з’являться разом із розділом платежів.'),
+        // «Не вказано» в «Підсумку»: дата закрытия не задана.
+        within(await block('Підсумок')).getByText('Не вказано'),
+      ]
+      for (const empty of empties) {
+        const font = getComputedStyle(empty)
+        expect([font.fontSize, font.color], empty.textContent ?? '').toEqual(['14px', ink3])
+      }
+      const add = getComputedStyle(within(side()).getByRole('button', { name: '+ Учасник' }))
+      expect([add.alignSelf, add.paddingLeft, add.paddingRight]).toEqual([
+        'flex-start',
+        '0px',
+        '0px',
+      ])
+    } finally {
+      remove()
+    }
+  })
+
+  it('заголовки блоков — 16 px semibold', async () => {
+    const remove = columnStyles()
+    try {
+      await renderCard()
+      const head = await block('Підсумок')
+      const font = getComputedStyle(head.querySelector('.deal-card__block-head') as Element)
+      expect([font.fontSize, font.fontWeight]).toEqual(['16px', '600'])
+      expect(font.fontFamily).toContain('Fixel Text')
+    } finally {
+      remove()
+    }
+  })
+
+  it('axe: колонка с переключателями в заголовках и строкой нового товара — без нарушений', async () => {
+    window.sessionStorage.setItem(FILLED_ONLY_KEY, 'false')
+    const api = cardApi()
+    await renderCard({ api, fields: columnFields(api) })
+    await within(await block('Контакт')).findByRole('region', { name: 'Профіль' })
+    await screen.findByRole('form', { name: 'Новий рядок товару' })
+    expect(await axeViolations(side())).toEqual([])
+  })
+})

@@ -54,7 +54,6 @@ import { ContactsIcon, OrganizationsIcon } from '../../../layout/nav-icons.tsx'
 import { Badge } from '../../../ui/badge.tsx'
 import { Button } from '../../../ui/button.tsx'
 import { Combobox, type ComboboxOption } from '../../../ui/combobox.tsx'
-import { cx } from '../../../ui/cx.ts'
 import { Input, Select } from '../../../ui/field.tsx'
 import { Menu } from '../../../ui/menu.tsx'
 import {
@@ -130,7 +129,7 @@ export function DealSidebar({ card }: { card: DealCardModel }) {
       </Block>
       <Block
         title={t('details.title')}
-        toggle={<FilledOnlyToggle on={filledOnly} onChange={setFilledOnly} />}
+        actions={<FilledOnlyToggle on={filledOnly} onChange={setFilledOnly} />}
       >
         <Details card={card} search={search} filledOnly={filledOnly} />
         <CustomFieldGroups<DealCard>
@@ -144,6 +143,7 @@ export function DealSidebar({ card }: { card: DealCardModel }) {
           pipelines={card.pipelines}
           {...(search ? { matches: search } : {})}
           filledOnly={filledOnly}
+          headingLevel={2}
           onSaved={card.replace}
         />
       </Block>
@@ -189,32 +189,32 @@ export function DealSidebar({ card }: { card: DealCardModel }) {
   )
 }
 
-/** Сворачиваемый блок колонки: заголовок 56 px, линия 1 px между блоками. */
+/**
+ * Сворачиваемый блок колонки: заголовок 56 px, линия 1 px между блоками. Действия блока
+ * («Тільки заповнені», «⋯») — справа на строке заголовка, у всех блоков одинаково (тикет
+ * crm-pipedrive-look/54).
+ */
 function Block({
   title,
   count,
   id,
-  toggle,
+  actions,
   children,
 }: {
   title: string
   count?: number
   id?: string
-  /** Переключатель или меню справа на строке заголовка — вне <summary>, чтобы не сворачивать блок. */
-  toggle?: ReactNode
+  /** Переключатель и меню справа на строке заголовка — вне <summary>, чтобы не сворачивать блок. */
+  actions?: ReactNode
   children: ReactNode
 }) {
   return (
-    <details
-      className={cx('deal-card__block', toggle !== undefined && 'custom-fields__with-toggle')}
-      open
-      id={id}
-    >
+    <details className="deal-card__block" open id={id}>
       <summary className="deal-card__block-head">
         <span>{title}</span>
         {count !== undefined && count > 0 && <Badge>{count}</Badge>}
       </summary>
-      {toggle !== undefined && <div className="custom-fields__head-toggle">{toggle}</div>}
+      {actions !== undefined && <div className="deal-card__block-actions">{actions}</div>}
       <div className="deal-card__block-body">{children}</div>
     </details>
   )
@@ -435,7 +435,7 @@ function FillRow({
       <dd>
         {form ?? (
           <>
-            <span className="deal-card__fill-empty">—</span>
+            <span className="deal-card__empty">—</span>
             {onEdit && (
               <button
                 type="button"
@@ -590,6 +590,7 @@ function Summary({
   const format = useFormat()
   const { deal } = card
   const money = (value: number) => format.formatMoney(value, deal.currency)
+  const empty = <span className="deal-card__empty">{t('summary.empty')}</span>
   const rows: [string, ReactNode][] = [
     [
       t('fields.amount'),
@@ -601,11 +602,11 @@ function Summary({
       </>,
     ],
     [t('summary.productsTotal'), money(deal.productsTotal)],
-    [t('fields.organizationId'), organizationName ?? t('summary.empty')],
+    [t('fields.organizationId'), organizationName ?? empty],
     [
       t('fields.primaryContactId'),
       <>
-        {contact ? contactName(contact) : '—'}
+        {contact ? contactName(contact) : <span className="deal-card__empty">—</span>}
         {deal.participants.length > 0 &&
           ` ${t('summary.participants', { count: deal.participants.length })}`}
       </>,
@@ -613,7 +614,7 @@ function Summary({
     [t('fields.labels'), <DealSummaryLabels key="labels" card={card} />],
     [
       t('fields.expectedCloseDate'),
-      deal.expectedCloseDate ? format.formatDate(deal.expectedCloseDate) : t('summary.empty'),
+      deal.expectedCloseDate ? format.formatDate(deal.expectedCloseDate) : empty,
     ],
   ]
   return (
@@ -752,7 +753,11 @@ function Details({
         <EditableValue
           editor={editors.expectedCloseDate}
           shown={
-            deal.expectedCloseDate ? format.formatDate(deal.expectedCloseDate) : t('summary.empty')
+            deal.expectedCloseDate ? (
+              format.formatDate(deal.expectedCloseDate)
+            ) : (
+              <span className="deal-card__empty">{t('summary.empty')}</span>
+            )
           }
           canEdit={rights.edit}
         />
@@ -847,23 +852,32 @@ function ValueForm({ editor, onClose }: { editor: ValueEditor; onClose: () => vo
 function ContactBlock({ card }: { card: DealCardModel }) {
   const { t } = useTranslation('deal-card')
   const [changing, setChanging] = useState(false)
+  // «Тільки заповнені» своих полей контакта — в заголовке блока рядом с «⋯», как у «Деталей»
+  // (тикет crm-pipedrive-look/54).
+  const [filledOnly, setFilledOnly] = useFilledOnly()
   const { contact } = card
-  const canChange = card.rights.edit && contact !== null && !card.contactHidden
+  const shown = contact !== null && !card.contactHidden
+  const canChange = card.rights.edit && shown
   return (
     <Block
       title={t('contact.title')}
-      toggle={
-        canChange ? (
-          <Menu
-            label={t('contact.actions')}
-            icon="⋯"
-            variant="quiet"
-            size="sm"
-            align="end"
-            items={[
-              { id: 'change', label: t('contact.change'), onSelect: () => setChanging(true) },
-            ]}
-          />
+      actions={
+        shown ? (
+          <>
+            <FilledOnlyToggle on={filledOnly} onChange={setFilledOnly} />
+            {canChange && (
+              <Menu
+                label={t('contact.actions')}
+                icon="⋯"
+                variant="quiet"
+                size="sm"
+                align="end"
+                items={[
+                  { id: 'change', label: t('contact.change'), onSelect: () => setChanging(true) },
+                ]}
+              />
+            )}
+          </>
         ) : undefined
       }
     >
@@ -871,6 +885,7 @@ function ContactBlock({ card }: { card: DealCardModel }) {
         card={card}
         contact={contact}
         hidden={card.contactHidden}
+        filledOnly={filledOnly}
         changing={canChange && changing}
         onChangingEnd={() => setChanging(false)}
       />
@@ -898,12 +913,15 @@ function PrimaryContact({
   card,
   contact,
   hidden,
+  filledOnly,
   changing,
   onChangingEnd,
 }: {
   card: DealCardModel
   contact: ContactCard | null
   hidden: boolean
+  /** «Тільки заповнені» своих полей контакта: переключатель — в заголовке блока. */
+  filledOnly: boolean
   /** Открыт поиск нового основного контакта (пункт меню блока). */
   changing: boolean
   onChangingEnd: () => void
@@ -993,6 +1011,7 @@ function PrimaryContact({
         user={{ userId: card.user.id, name: card.user.name, disabled: false }}
         permissions={card.permissions}
         mode="deal"
+        filledOnly={filledOnly}
         onSaved={(saved) =>
           // Ключ — как у запроса основного контакта в deal-card-page.tsx: «Заповніть» и «Підсумок»
           // видят правку сразу.
