@@ -21,6 +21,8 @@ Source: решение владельца 2026-12-04 (пункт 2 — «„+“
 - `apps/web/src/components/note-form/**` (новое)
 - `apps/web/src/locales/{uk,ru}/layout.json`
 - тесты рядом, `e2e/**`
+- `playwright.config.ts` — проект для `e2e/quick-add.spec.ts` (без него сценарий не запускается ни в CI, ни локально)
+- `apps/web/src/layout/quick-add.css` (новое), `apps/web/src/ui/menu.tsx` (необязательные props меню; решение оркестратора)
 
 ## Done when
 
