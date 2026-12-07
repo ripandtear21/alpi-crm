@@ -1,24 +1,24 @@
 /* Списки сделок, контактов и организаций, фильтр, массовые действия и корзина (тикет crm-deals/12).
    Таблица на узком экране прокручивается по горизонтали — это делает .ui-table-wrap. */
-.list-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--s-3) var(--s-5);
+/*
+ * Панель списка — общий компонент components/page-toolbar (тикеты crm-pipedrive-look/50, 51):
+ * две строки, контролы одной высоты 36 px и одного радиуса. От строки «Додати умову» до таблицы —
+ * 12 px; правило в два класса сильнее отступа панели (.page-toolbar, 16 px).
+ */
+.page-toolbar.list-toolbar {
   margin-bottom: var(--s-3);
 }
 
-.list-head h1 {
+/* Видимый заголовок в первой строке остаётся до тикета 63; отступ снизу дал бы строке лишнюю высоту. */
+.list-toolbar h1 {
   margin: 0;
 }
 
-.list-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--s-2) var(--s-3);
-  margin-bottom: var(--s-3);
+/* Выбор воронки — 200–240 px по названию; селектор сильнее `.ui-select { width: 100% }` из ui.css. */
+.list-toolbar .list-toolbar__pipeline {
+  width: auto;
+  min-width: 200px;
+  max-width: 240px;
 }
 
 .list-totals {
@@ -32,50 +32,9 @@
 }
 
 .list-count {
-  margin-left: auto;
   color: var(--ink-2);
   font-size: var(--fs-small);
   font-variant-numeric: tabular-nums;
-}
-
-/*
- * Строка панели списка сделок (тикет crm-pipedrive-look/12, pipedrive-screens.md §2.4): слева
- * переключатель видов и «+ Угода», справа меню «Фільтр», воронка, колонки и счётчик — в одну
- * строку, контролы одной высоты --control-h (36 px).
- */
-.list-toolbar__start {
-  display: flex;
-  align-items: center;
-  gap: var(--s-2);
-  margin-right: auto;
-}
-
-.list-toolbar--start .ui-button,
-.list-toolbar--start .ui-select {
-  min-height: var(--control-h);
-}
-
-/* Выбор воронки — по ширине названия, а не на всю строку. */
-.list-toolbar--start > .ui-select {
-  width: auto;
-  max-width: 240px;
-}
-
-/* Счётчик — сразу за остальными контролами: свободное место забирает начало строки. */
-.list-toolbar--start > .list-count {
-  margin-left: 0;
-}
-
-/* Сегменты 30 px и рамка по 3 px — 36 px, как у кнопок строки. */
-.list-toolbar--start .view-switcher a {
-  height: 30px;
-}
-
-/* Сообщение о созданной сделке со ссылкой на неё (тикет crm-pipedrive-look/12). */
-.list-created {
-  margin: 0;
-  color: var(--ink-2);
-  font-size: var(--fs-small);
 }
 
 .list-selection {

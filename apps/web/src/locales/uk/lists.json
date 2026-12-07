@@ -41,6 +41,9 @@
   "count": "Знайдено: {{total}}",
   "countApprox": "Знайдено: ≈ {{total}}",
   "listView": "Список",
+  "toolbar": {
+    "more": "Інші дії зі списком"
+  },
   "more": "Показати ще",
   "columnPanel": {
     "button": "Налаштування стовпців",

@@ -1,10 +1,11 @@
 import type { ReactNode } from 'react'
-import { Button } from '../../ui/button.tsx'
+import { CreateButton } from '../page-toolbar/page-toolbar.tsx'
 import './create-toolbar.css'
 
-// Кнопка создания записи в шапке списка контактов или организаций (тикет
-// crm-pipedrive-look/20): зелёная «+ Людина» / «+ Організація» и сообщение о созданной записи со
-// ссылкой на её карточку, как в Pipedrive. Без права создавать кнопки нет (`label` — null).
+// Кнопка создания записи на панели списка сделок, контактов или организаций (тикеты
+// crm-pipedrive-look/20, 51): зелёная «+ Угода» / «+ Людина» / «+ Організація» — вариант кнопки
+// создания панели (тикет 50) — и сообщение о созданной записи со ссылкой на её карточку, как в
+// Pipedrive. Без права создавать кнопки нет (`label` — null).
 
 export function CreateToolbar({
   label,
@@ -19,15 +20,11 @@ export function CreateToolbar({
 }) {
   return (
     <div className="create-toolbar">
+      {label !== null && <CreateButton onClick={onCreate}>{label}</CreateButton>}
       {/* Область стоит всегда: читалка объявляет текст, добавленный в уже стоящую. */}
       <p className="create-toolbar__created" role="status">
         {created}
       </p>
-      {label !== null && (
-        <Button variant="primary" size="sm" onClick={onCreate}>
-          {label}
-        </Button>
-      )}
     </div>
   )
 }

@@ -168,7 +168,7 @@ function ContactsListBody({
           projectId={projectId}
           userId={userId}
           title={t('contacts.title')}
-          toolbar={
+          create={
             <CreateToolbar
               label={rights?.contactCreate ? t('contacts.new') : null}
               onCreate={() => setCreating(true)}

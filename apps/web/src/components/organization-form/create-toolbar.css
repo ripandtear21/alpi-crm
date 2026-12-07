@@ -1,8 +1,9 @@
-/* Кнопка создания и сообщение о созданной записи в шапке списка (тикет crm-pipedrive-look/20). */
+/* Кнопка создания и сообщение о созданной записи на панели списка (тикеты crm-pipedrive-look/20,
+   51): в одной строке с остальным «слева», по центральной оси, как вся строка панели. */
 .create-toolbar {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
+  align-items: center;
   gap: var(--s-2) var(--s-3);
 }
 

@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ContactInput } from '../../components/contact-form/contacts-api.ts'
 import {
   CONTACT_ID,
@@ -20,13 +20,22 @@ import { createI18n } from '../../i18n/index.ts'
 import { createAppRouter } from '../../router.tsx'
 import { fakeAuthApi } from '../auth/fake-auth-api.ts'
 import { fakeContactRow, fakeListsApi } from '../deals/list/fake-lists-api.ts'
+import {
+  expectConditionsRow,
+  expectInOrder,
+  panelOf,
+  toolbarOf,
+} from '../deals/list/list-toolbar-shape.ts'
 import type { ContactRow } from '../deals/list/lists-api.ts'
 
 // «+ Людина» в списке контактов (тикет crm-pipedrive-look/20) в настоящем дереве маршрутов:
 // подставные клиенты списков и контактов; созданный контакт попадает и в выдачу списка.
 // Имена вымышленные.
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+})
 
 function withoutCreate(permissions: RolePermissions): RolePermissions {
   return {
@@ -119,6 +128,38 @@ describe('«+ Людина» в списке контактов', () => {
     expect(contacts.calls).toEqual([])
   })
 
+  it('панель в две строки (тикет crm-pipedrive-look/51): «+ Людина» и счётчик в первой, «Вивантажити CSV» — пункт «⋯»', async () => {
+    Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:test'), revokeObjectURL: vi.fn() })
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    const { lists } = await renderContacts()
+    const create = await screen.findByRole('button', { name: '+ Людина' })
+    // Зелёная кнопка создания панели (тикет 50), а не главная лавандовая кнопка.
+    expect(create.classList).toContain('page-toolbar__create')
+    expect(create.classList).not.toContain('ui-button--primary')
+    const { rows, slot } = toolbarOf(create)
+    expect(rows).toHaveLength(2)
+    const [first, second] = rows
+    // Слева: заголовок (его убирает тикет 63) и кнопка создания.
+    const start = slot(first, 'start')
+    expectInOrder(within(start).getByRole('heading', { level: 1, name: 'Контакти' }), create)
+    const end = slot(first, 'end')
+    const more = within(end).getByRole('button', { name: 'Інші дії зі списком' })
+    expectInOrder(
+      await within(end).findByText('Знайдено: 1'),
+      within(end).getByRole('button', { name: /^Фільтр: / }),
+      more,
+    )
+    if (!second) throw new Error('нет второй строки панели')
+    expectConditionsRow(second)
+    expect(within(second).getByRole('button', { name: 'Додати умову' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Вивантажити CSV' })).toBeNull()
+
+    fireEvent.click(more)
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Вивантажити CSV' }))
+    expect(await screen.findByText('Файл вивантажено.')).toBeTruthy()
+    expect(lists.calls.find((c) => c.method === 'exportCsv')).toMatchObject({ entity: 'contacts' })
+  })
+
   it('без права «контакти: створювати» кнопки нет', async () => {
     await renderContacts(withoutCreate(fullPermissions()))
     expect(screen.queryByRole('button', { name: '+ Людина' })).toBeNull()
@@ -127,7 +168,7 @@ describe('«+ Людина» в списке контактов', () => {
   it('кнопка и окно — без нарушений axe', async () => {
     await renderContacts()
     const button = await screen.findByRole('button', { name: '+ Людина' })
-    expect(await axeViolations(button.closest('.list-head') as Element)).toEqual([])
+    expect(await axeViolations(panelOf(button))).toEqual([])
     fireEvent.click(button)
     const dialog = await screen.findByRole('dialog', { name: 'Новий контакт' })
     expect(await axeViolations(dialog)).toEqual([])
