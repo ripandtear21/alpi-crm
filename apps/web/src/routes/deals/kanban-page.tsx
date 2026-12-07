@@ -1466,6 +1466,7 @@ function StageColumn({
   onOpen?: (deal: BoardDeal, index: number) => void
 }) {
   const { t } = useTranslation('deals')
+  const format = useFormat()
   const [over, setOver] = useState(false)
   const deals = useInfiniteQuery({
     ...columnQuery({ api, projectId, pipelineId: pipeline.id, stageId: stage.id, scope, sort }),
@@ -1519,12 +1520,20 @@ function StageColumn({
           {stage.name}
         </h2>
         <p className="kanban-col__sums">
-          <UahTotal
-            sums={aggregate?.sums ?? {}}
-            totalUah={aggregate?.totalUah}
-            rateDate={rateDate}
-            compact
-          />
+          {Object.keys(aggregate?.sums ?? {}).length === 0 ? (
+            // Пустой этап — тот же вид «≈ N ₴», что у остальных (тикет crm-pipedrive-look/61,
+            // решение владельца по итогу): ноль в любой валюте — ноль, подсказка не нужна.
+            <span className="uah-total">
+              {t('totals.uah', { amount: format.formatMoney(0, 'UAH') })}
+            </span>
+          ) : (
+            <UahTotal
+              sums={aggregate?.sums ?? {}}
+              totalUah={aggregate?.totalUah}
+              rateDate={rateDate}
+              compact
+            />
+          )}
           {' · '}
           {/* Число — отдельным узлом: по нему e2e сверяет колонку со списком. */}
           <span className="kanban-col__count">{count}</span> {t('kanban.deals', { count })}
