@@ -24,6 +24,7 @@ import {
   LIST_PIPELINE,
   LIST_STAGE_CALL,
 } from './fake-lists-api.ts'
+import { expectInOrder, toolbarOf } from './list-toolbar-shape.ts'
 import { createListsApi, ListsApiError, type TrashItem } from './lists-api.ts'
 
 // Списки сделок, контактов и организаций, фильтр, массовые действия и корзина (тикет
@@ -68,6 +69,15 @@ async function openEditor(): Promise<HTMLElement> {
   fireEvent.click(await screen.findByRole('button', { name: /^Фільтр: / }))
   fireEvent.click(await screen.findByRole('button', { name: '+ Новий фільтр' }))
   return screen.findByRole('dialog', { name: 'Фільтр' })
+}
+
+/** Кнопка меню «⋯» панели списка (тикет crm-pipedrive-look/51). */
+const moreMenu = () => screen.findByRole('button', { name: 'Інші дії зі списком' })
+
+/** «Вивантажити CSV» — пункт меню «⋯» панели, как в Pipedrive §2.4 (тикет crm-pipedrive-look/51). */
+async function exportFromMenu() {
+  fireEvent.click(await moreMenu())
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Вивантажити CSV' }))
 }
 
 async function titles(): Promise<string[]> {
@@ -459,7 +469,7 @@ describe('список сделок', () => {
     )
     const views = await screen.findByRole('navigation', { name: 'Вид угод' })
     // Слева на панели, в одной строке с меню «Фільтр» и счётчиком (pipedrive-screens.md §2.4).
-    expect(views.closest('.list-toolbar')).not.toBeNull()
+    expect(views.closest('.page-toolbar__row')).not.toBeNull()
     expect(within(views).getByRole('link', { name: 'Список' }).getAttribute('aria-current')).toBe(
       'page',
     )
@@ -602,7 +612,9 @@ describe('список сделок', () => {
       ),
     )
     await waitFor(async () => expect(await titles()).toEqual(['Одна']))
+    // Выгрузка — единственный пункт «⋯»: без права нет и самого меню (тикет crm-pipedrive-look/51).
     expect(screen.queryByRole('button', { name: 'Вивантажити CSV' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Інші дії зі списком' })).toBeNull()
     fireEvent.click(screen.getByRole('checkbox', { name: 'Вибрати «Одна»' }))
     expect(await screen.findByText('Вибрано: 1')).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Масова дія' })).toBeNull()
@@ -683,7 +695,7 @@ describe('список сделок', () => {
     Object.assign(URL, { createObjectURL: createUrl, revokeObjectURL: vi.fn() })
     const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
     const api = await renderAt('/deals/list', fakeListsApi({ deals: [fakeDealRow()] }))
-    fireEvent.click(await screen.findByRole('button', { name: 'Вивантажити CSV' }))
+    await exportFromMenu()
     expect(await screen.findByText('Файл вивантажено.')).toBeTruthy()
     expect(api.calls.find((c) => c.method === 'exportCsv')?.value).toEqual({
       filter: { and: [] },
@@ -1330,7 +1342,7 @@ describe('список сделок', () => {
       ]
       await renderAt('/deals/list', api)
       await within(await table()).findByRole('link', { name: '+380671112233' })
-      fireEvent.click(screen.getByRole('button', { name: 'Вивантажити CSV' }))
+      await exportFromMenu()
       await waitFor(() => expect(api.calls.some((c) => c.method === 'exportCsv')).toBe(true))
       expect(api.calls.find((c) => c.method === 'exportCsv')?.value).toMatchObject({
         columns: ['title', 'amount'],
@@ -1561,16 +1573,16 @@ describe('«+ Угода» на панели списка (тикет crm-pipedr
     )
     await table()
     expect(await screen.findByRole('navigation', { name: 'Вид угод' })).toBeTruthy()
-    // Права пришли (выгрузка CSV показывается по ним же), а кнопки «+ Угода» нет.
-    await screen.findByRole('button', { name: 'Вивантажити CSV' })
+    // Права пришли (меню «⋯» с выгрузкой CSV показывается по ним же), а кнопки «+ Угода» нет.
+    await moreMenu()
     expect(screen.queryByRole('button', { name: '+ Угода' })).toBeNull()
   })
 
   it('панель с переключателем и кнопкой, окно — без нарушений axe', async () => {
     await renderAt('/p/alpi/deals/list', fakeListsApi({ deals: [fakeDealRow()] }))
     const button = await screen.findByRole('button', { name: '+ Угода' })
-    const toolbar = button.closest('.list-toolbar')
-    if (!toolbar) throw new Error('кнопка не в строке панели')
+    const toolbar = button.closest('.page-toolbar')
+    if (!toolbar) throw new Error('кнопка не в панели')
     expect(
       within(toolbar as HTMLElement).getByRole('navigation', { name: 'Вид угод' }),
     ).toBeTruthy()
@@ -1578,6 +1590,64 @@ describe('«+ Угода» на панели списка (тикет crm-pipedr
     fireEvent.click(button)
     const dialog = await screen.findByRole('dialog', { name: 'Нова угода' })
     expect(await axeViolations(dialog)).toEqual([])
+  })
+})
+
+describe('панель списка сделок на общем компоненте (тикет crm-pipedrive-look/51)', () => {
+  it('две строки, как в Pipedrive §2.4: виды, «+ Угода» | счётчик, воронка, фильтр, «⋯»; «Додати умову» | закрытые', async () => {
+    await renderAt('/p/alpi/deals/list', fakeListsApi({ deals: [fakeDealRow()] }))
+    await table()
+    const create = await screen.findByRole('button', { name: '+ Угода' })
+    const { rows, slot } = toolbarOf(create)
+    expect(rows).toHaveLength(2)
+    const [first, second] = rows
+
+    const start = slot(first, 'start')
+    expectInOrder(within(start).getByRole('navigation', { name: 'Вид угод' }), create)
+    // Зелёная кнопка создания панели (тикет 50), а не главная лавандовая кнопка.
+    expect(create.classList).toContain('page-toolbar__create')
+    expect(create.classList).not.toContain('ui-button--primary')
+
+    const end = slot(first, 'end')
+    const count = await within(end).findByText('1 угода')
+    const pipeline = within(end).getByRole('combobox', { name: 'Воронка' })
+    const filter = within(end).getByRole('button', { name: /^Фільтр: / })
+    const more = within(end).getByRole('button', { name: 'Інші дії зі списком' })
+    expectInOrder(count, pipeline, filter, more)
+    // Ширина выбора воронки — правилом lists.css по этому классу (lists-css.test.ts).
+    expect(pipeline.classList).toContain('list-toolbar__pipeline')
+
+    const conditions = slot(second, 'start')
+    expectInOrder(
+      within(conditions).getByRole('button', { name: 'Додати умову' }),
+      within(conditions).getByRole('button', { name: 'Показати закриті угоди' }),
+    )
+    // «Вивантажити CSV» — только пункт «⋯»; ссылки «Воронка продаж» на панели нет.
+    expect(screen.queryByRole('button', { name: 'Вивантажити CSV' })).toBeNull()
+    expect(screen.queryByRole('link', { name: /Воронка продаж/ })).toBeNull()
+    fireEvent.click(more)
+    expect(await screen.findByRole('menuitem', { name: 'Вивантажити CSV' })).toBeTruthy()
+  })
+
+  it('без права «угоди: створювати» первая строка — виды и заголовок, счётчик остаётся в ней', async () => {
+    await renderAt(
+      '/p/alpi/deals/list',
+      fakeListsApi(
+        { deals: [fakeDealRow()] },
+        {
+          ...fullPermissions(),
+          actions: {
+            ...fullPermissions().actions,
+            deals: fullPermissions().actions.deals.filter((action) => action !== 'create'),
+          },
+        },
+      ),
+    )
+    await table()
+    const views = await screen.findByRole('navigation', { name: 'Вид угод' })
+    const { rows, slot } = toolbarOf(views)
+    expect(rows).toHaveLength(2)
+    expect(await within(slot(rows[0], 'end')).findByText('1 угода')).toBeTruthy()
   })
 })
 

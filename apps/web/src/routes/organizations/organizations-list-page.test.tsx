@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { OrganizationInput } from '../../components/contact-form/contacts-api.ts'
 import {
   fakeContactsApi,
@@ -22,12 +22,16 @@ import { createI18n } from '../../i18n/index.ts'
 import { createAppRouter } from '../../router.tsx'
 import { fakeAuthApi } from '../auth/fake-auth-api.ts'
 import { fakeListsApi, fakeOrganizationRow } from '../deals/list/fake-lists-api.ts'
+import { expectInOrder, toolbarOf } from '../deals/list/list-toolbar-shape.ts'
 import type { OrganizationRow } from '../deals/list/lists-api.ts'
 
 // «+ Організація» и окно новой организации (тикет crm-pipedrive-look/20) в настоящем дереве
 // маршрутов: подставные клиенты списков, организаций и своих полей. Имена вымышленные.
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+})
 
 const group = fieldGroup({ entity: 'organization' })
 const FIELDS = [
@@ -92,7 +96,7 @@ async function renderOrganizations(
     </I18nextProvider>,
   )
   await screen.findByRole('table', { name: /за фільтром/ })
-  return { contacts, sent }
+  return { contacts, sent, lists }
 }
 
 async function openDialog() {
@@ -169,6 +173,36 @@ describe('«+ Організація» в списке организаций', 
     expect(save.disabled).toBe(false)
   })
 
+  it('панель в две строки (тикет crm-pipedrive-look/51): «+ Організація» и счётчик в первой, «Вивантажити CSV» — пункт «⋯»', async () => {
+    Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:test'), revokeObjectURL: vi.fn() })
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    const { lists } = await renderOrganizations()
+    const create = await screen.findByRole('button', { name: '+ Організація' })
+    // Зелёная кнопка создания панели (тикет 50), а не главная лавандовая кнопка.
+    expect(create.classList).toContain('page-toolbar__create')
+    expect(create.classList).not.toContain('ui-button--primary')
+    const { rows, slot } = toolbarOf(create)
+    expect(rows).toHaveLength(2)
+    const [first, second] = rows
+    expect(slot(first, 'start').contains(create)).toBe(true)
+    const end = slot(first, 'end')
+    const more = within(end).getByRole('button', { name: 'Інші дії зі списком' })
+    expectInOrder(
+      await within(end).findByText('Знайдено: 1'),
+      within(end).getByRole('button', { name: /^Фільтр: / }),
+      more,
+    )
+    expect(within(slot(second, 'start')).getByRole('button', { name: 'Додати умову' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Вивантажити CSV' })).toBeNull()
+
+    fireEvent.click(more)
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Вивантажити CSV' }))
+    expect(await screen.findByText('Файл вивантажено.')).toBeTruthy()
+    expect(lists.calls.find((c) => c.method === 'exportCsv')).toMatchObject({
+      entity: 'organizations',
+    })
+  })
+
   it('без права «організації: створювати» кнопки нет', async () => {
     await renderOrganizations(withoutCreate(fullPermissions()))
     expect(screen.queryByRole('button', { name: '+ Організація' })).toBeNull()
@@ -177,7 +211,7 @@ describe('«+ Організація» в списке организаций', 
   it('кнопка и окно — без нарушений axe', async () => {
     await renderOrganizations()
     const button = await screen.findByRole('button', { name: '+ Організація' })
-    expect(await axeViolations(button.closest('.list-head') as Element)).toEqual([])
+    expect(await axeViolations(button.closest('.page-toolbar') as Element)).toEqual([])
     const dialog = await openDialog()
     expect(await axeViolations(dialog)).toEqual([])
   })

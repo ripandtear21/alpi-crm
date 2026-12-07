@@ -193,8 +193,8 @@ export function ListView<E extends FilterEntity>({
   projectId,
   userId,
   title,
-  toolbar,
-  start,
+  views,
+  create,
   columns,
   defaultSort,
   initialMenu = EMPTY_MENU_STATE,
@@ -211,20 +211,23 @@ export function ListView<E extends FilterEntity>({
   pipelines,
   countLabel,
   closed = false,
-  belowPanel,
+  conditionsAside,
 }: {
   entity: E
   api: ListsApi
   projectId: string
   userId: string
   title: string
-  /** Дополнительные кнопки рядом с заголовком (например, «+ Людина»). */
-  toolbar?: ReactNode
   /**
-   * Начало строки панели слева, перед меню «Фільтр» (тикет crm-pipedrive-look/12): у списка
-   * сделок — переключатель видов и «+ Угода», как в Pipedrive (pipedrive-screens.md §2.4).
+   * Переключатель видов — первым слева в первой строке панели, перед заголовком (тикет
+   * crm-pipedrive-look/12; только у сделок).
    */
-  start?: ReactNode
+  views?: ReactNode
+  /**
+   * Кнопка создания и сообщение о созданной записи — слева в первой строке панели, за заголовком
+   * (тикет crm-pipedrive-look/51): «+ Угода», «+ Людина», «+ Організація» (CreateToolbar).
+   */
+  create?: ReactNode
   columns: Record<string, ListColumnDef<ListRows[E]>>
   defaultSort: string
   /** Выбор меню «Фільтр» при открытии (из адреса или памяти браузера). */
@@ -262,8 +265,8 @@ export function ListView<E extends FilterEntity>({
    * выдаче, счётчике, итоге и выгрузке (ListScope.closed).
    */
   closed?: boolean
-  /** Строка под панелью, рядом с «Додати умову» (ссылка «Показати закриті угоди»). */
-  belowPanel?: ReactNode
+  /** Справа во второй строке панели, напротив «Додати умову» («Показати закриті угоди»). */
+  conditionsAside?: ReactNode
 }) {
   const { t, i18n } = useTranslation('lists')
   const formatter = useFormat()
@@ -661,10 +664,15 @@ export function ListView<E extends FilterEntity>({
     <section className="list-page">
       <div className="list-head">
         <h1>{title}</h1>
-        {toolbar}
+        {!views && create}
       </div>
-      <div className={start ? 'list-toolbar list-toolbar--start' : 'list-toolbar'}>
-        {start && <div className="list-toolbar__start">{start}</div>}
+      <div className={views ? 'list-toolbar list-toolbar--start' : 'list-toolbar'}>
+        {views && (
+          <div className="list-toolbar__start">
+            {views}
+            {create}
+          </div>
+        )}
         <FilterMenu
           api={api.menu}
           projectId={projectId}
@@ -754,7 +762,7 @@ export function ListView<E extends FilterEntity>({
           })
         }}
       />
-      {belowPanel}
+      {conditionsAside}
       {notice && <Notice kind={notice.kind}>{notice.text}</Notice>}
       {selectable && selection && access.data && (
         <section className="list-selection" aria-label={t('select.actions')}>

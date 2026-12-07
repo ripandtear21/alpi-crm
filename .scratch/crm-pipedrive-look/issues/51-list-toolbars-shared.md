@@ -1,7 +1,8 @@
 # Панели списков сделок, контактов и организаций — на общем компоненте панели
 
 Type: task
-Status: open
+Status: claimed 2026-12-07T08:07Z
+Branch: crm-pipedrive-look/51
 Blocked by: 12, 18, 27, 50
 Source: отчёт о проверке вёрстки `/Users/Bogdan/projects/alpi-crm-screens/layout-fixes-2026-12-06.md` (п. 2, часть п. 19 про список; скриншоты `03-deals-list`, `03-deals-list-full`, `09-contacts-list`, `11-organizations-list` в `/Users/Bogdan/projects/alpi-crm-screens/all/`); экраны Pipedrive — `docs/research/pipedrive-screens.md` §2.4 (панель), §4.2, §4.4. Блокирован: 12 — переключатель видов и «+ Угода» на панели списка сделок (в работе, `deals-list-page.tsx`); 50 — общий компонент панели; 18 — последний в цепочке `list-view.tsx` (14 → 15 → 16 → 17 → 18), правит и `contacts-list-page.tsx`, `organizations-list-page.tsx`; 27 — правит `list-view.tsx` (ячейка «Мітки», PR #249).
 

@@ -20,6 +20,7 @@ import { useDealLabels } from '../../../components/deal-labels/deal-labels-api.t
 import { LabelChip } from '../../../components/deal-labels/label-chip.tsx'
 import { labelsOf } from '../../../components/deal-labels/label-stripe.tsx'
 import { RecordLookupProvider } from '../../../components/filter-menu/record-picker.tsx'
+import { CreateToolbar } from '../../../components/organization-form/create-toolbar.tsx'
 import {
   projectHref,
   projectQueryKey,
@@ -529,43 +530,40 @@ function DealsListBody({
         projectId={projectId}
         userId={userId}
         title={t('deals.title')}
-        toolbar={
-          // Область стоит всегда: читалка объявляет текст, добавленный в уже стоящую.
-          <p className="list-created" role="status">
-            {created && (
-              <>
-                {t('deals.created')}{' '}
-                <Link to="/p/$code/deals/$dealId" params={{ code, dealId: created.id }}>
-                  {created.title}
-                </Link>
-              </>
-            )}
-          </p>
+        // Слева в первой строке панели, как в Pipedrive (pipedrive-screens.md §2.4): виды
+        // «Воронка / Список», заголовок и «+ Угода». «Воронка» — канбан с выбором списка: воронка,
+        // фильтр, «закрытые».
+        views={
+          <ViewSwitcher
+            current="list"
+            hrefs={{
+              pipeline: hrefWith(code, '/deals', kanbanSearch(shown.menu, shown.closed)),
+              list: hrefWith(code, '/deals/list', searchOfView(shown)),
+            }}
+          />
         }
-        // Слева на панели, как в Pipedrive (pipedrive-screens.md §2.4): виды «Воронка / Список»
-        // и «+ Угода». «Воронка» — канбан с выбором списка: воронка, фильтр, «закрытые».
-        start={
-          <>
-            <ViewSwitcher
-              current="list"
-              hrefs={{
-                pipeline: hrefWith(code, '/deals', kanbanSearch(shown.menu, shown.closed)),
-                list: hrefWith(code, '/deals/list', searchOfView(shown)),
-              }}
-            />
-            {canCreate && newDealPipeline && (
-              <Button variant="primary" size="sm" onClick={() => setCreating(true)}>
-                {t('deals.new')}
-              </Button>
-            )}
-          </>
+        create={
+          <CreateToolbar
+            label={canCreate && newDealPipeline ? t('deals.new') : null}
+            onCreate={() => setCreating(true)}
+            created={
+              created && (
+                <>
+                  {t('deals.created')}{' '}
+                  <Link to="/p/$code/deals/$dealId" params={{ code, dealId: created.id }}>
+                    {created.title}
+                  </Link>
+                </>
+              )
+            }
+          />
         }
         columns={columns}
         defaultSort={DEFAULT_SORT}
         initialMenu={opened.menu}
         initialSort={opened.sort}
         closed={opened.closed}
-        belowPanel={
+        conditionsAside={
           <Button size="sm" variant="quiet" onClick={toggleClosed}>
             {opened.closed ? t('deals.hideClosed') : t('deals.showClosed')}
           </Button>

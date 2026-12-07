@@ -127,7 +127,7 @@ function OrganizationsListBody({
           projectId={projectId}
           userId={userId}
           title={t('organizations.title')}
-          toolbar={
+          create={
             <CreateToolbar
               label={rights?.organizationCreate ? t('organizations.new') : null}
               onCreate={() => setCreating(true)}
