@@ -6,6 +6,7 @@ import {
   isFilterGroup,
   type PipelineSummary,
   type RolePermissions,
+  TASK_COLUMNS,
 } from '@alpi/shared'
 import {
   type FakeFilterMenuApi,
@@ -41,7 +42,7 @@ export interface FakeTasksScreenApi extends TasksScreenApi {
   calls: {
     list: TasksScreenQuery[]
     bulk: BulkTaskRequest[]
-    /** Записи колонок экрана по порядку (тикет crm-pipedrive-look/14). */
+    /** Записи колонок экрана по порядку, и отклонённые тоже (тикет crm-pipedrive-look/14). */
     saveColumns: (string[] | null)[]
   }
   /**
@@ -49,6 +50,8 @@ export interface FakeTasksScreenApi extends TasksScreenApi {
    * рендерами — другой браузер того же пользователя; null — по умолчанию.
    */
   savedColumns: string[] | null
+  /** Запись колонок отклоняется этим отказом (после проверки ключей). */
+  failColumnSaves: Error | null
   menu: FakeFilterMenuApi
   permissions: RolePermissions
 }
@@ -167,6 +170,7 @@ export function fakeTasksScreenApi(
     denied: new Set(),
     calls: { list: [], bulk: [], saveColumns: [] },
     savedColumns: null,
+    failColumnSaves: null,
     menu,
     permissions: fullPermissions(),
     async list(_projectId, query) {
@@ -236,6 +240,21 @@ export function fakeTasksScreenApi(
     },
     async saveColumns(_projectId, columns) {
       api.calls.saveColumns.push(columns === null ? null : [...columns])
+      // Ключи проверяются, как на сервере (apps/api/src/view-settings/routes.ts, parseColumns):
+      // колонки TASK_COLUMNS без повторов, от 1 до 100; иначе — 400 с путём неверной части.
+      if (columns !== null) {
+        if (columns.length === 0 || columns.length > 100) {
+          throw new BulkTasksError(400, 'INVALID_VIEW_SETTING', 'columns', [])
+        }
+        const known: readonly string[] = TASK_COLUMNS
+        const bad = columns.findIndex(
+          (key, i) => !known.includes(key) || columns.indexOf(key) !== i,
+        )
+        if (bad !== -1) {
+          throw new BulkTasksError(400, 'INVALID_VIEW_SETTING', `columns.${bad}`, [])
+        }
+      }
+      if (api.failColumnSaves) throw api.failColumnSaves
       api.savedColumns = columns === null ? null : [...columns]
       return columns === null ? null : [...columns]
     },

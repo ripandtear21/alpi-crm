@@ -206,20 +206,6 @@ export function ListView<E extends FilterEntity>({
   const queryClient = useQueryClient()
   const [menu, setMenu] = useState<ListMenuState>(initialMenu)
   const [sort, setSort] = useState(initialSort)
-  // Выбор колонок — настройка вида пользователя на сервере (тикет crm-pipedrive-look/14).
-  const stored = useStoredColumns(
-    {
-      queryKey: projectQueryKey(projectId, 'view-columns', entity),
-      read: () => api.columns(projectId, entity),
-      save: (columns) => api.saveColumns(projectId, entity, columns),
-      legacyKey: `${COLUMNS_KEY}.${userId}.${entity}`,
-    },
-    (key) =>
-      (LIST_COLUMNS[entity] as readonly string[]).includes(key) ||
-      key.startsWith(CUSTOM_FIELD_PREFIX),
-    DEFAULT_LIST_COLUMNS[entity],
-  )
-  const visible = stored.columns
   const [editor, setEditor] = useState<EditorState | null>(null)
   // Строка «Додати умову» держит черновики у себя: новый ключ — черновики заново из выбора.
   const [quickKey, setQuickKey] = useState(0)
@@ -297,6 +283,24 @@ export function ListView<E extends FilterEntity>({
     retry: false,
   })
   const customFields = liveFields(fields.data)
+  const builtInColumns: readonly string[] = LIST_COLUMNS[entity]
+  // Выбор колонок — настройка вида пользователя на сервере (тикет crm-pipedrive-look/14). Сервер
+  // принимает колонки списка и поля из каталога роли (`fields` — уже без скрытых от роли);
+  // пока поля не загрузились, это неизвестно, и старый выбор браузера на сервер не переносится.
+  const stored = useStoredColumns(
+    {
+      queryKey: projectQueryKey(projectId, 'view-columns', entity),
+      read: () => api.columns(projectId, entity),
+      save: (columns) => api.saveColumns(projectId, entity, columns),
+      legacyKey: `${COLUMNS_KEY}.${userId}.${entity}`,
+      writable: fields.isSuccess
+        ? (key) => builtInColumns.includes(key) || customFields.some((f) => customColumn(f) === key)
+        : null,
+    },
+    (key) => builtInColumns.includes(key) || key.startsWith(CUSTOM_FIELD_PREFIX),
+    DEFAULT_LIST_COLUMNS[entity],
+  )
+  const visible = stored.columns
   // Поля связанных записей (тикет crm-filters/34) — только в условиях фильтра, не в колонках.
   const related = useQuery({
     queryKey: projectQueryKey(projectId, 'lists', 'fields', entity, 'related'),

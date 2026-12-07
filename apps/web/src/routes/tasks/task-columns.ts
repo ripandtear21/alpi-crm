@@ -65,6 +65,8 @@ export function useTaskColumns(
       read: () => api.columns(projectId),
       save: (columns) => api.saveColumns(projectId, columns),
       legacyKey: `${COLUMNS_KEY}.${userId}`,
+      // У задач своих полей нет: сервер принимает колонки TASK_COLUMNS.
+      writable: isColumn,
     },
     isColumn,
     DEFAULT_TASK_COLUMNS,

@@ -1,6 +1,6 @@
 import { parseFilter } from '@alpi/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { I18nextProvider } from 'react-i18next'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -24,7 +24,7 @@ import type { PreferencesApi } from '../../format/preferences-api.ts'
 import { createI18n } from '../../i18n/index.ts'
 import { type FakeTasksScreenApi, fakeTasksScreenApi } from './fake-tasks-screen-api.ts'
 import { TasksPage } from './tasks-page.tsx'
-import { screenQueryParams, type TasksScreenQuery } from './tasks-screen-api.ts'
+import { BulkTasksError, screenQueryParams, type TasksScreenQuery } from './tasks-screen-api.ts'
 import type { TasksSearch } from './tasks-selection.ts'
 
 // Экран «Задачі» (тикет crm-tasks/09): быстрые фильтры, фильтр по типу, меню «Фільтр» в режиме
@@ -445,6 +445,39 @@ describe('экран «Задачі»: колонки и сортировка', 
     )
     expect(within(again).queryByRole('columnheader', { name: 'Тип' })).toBeNull()
     expect(screenApi.calls.saveColumns).toHaveLength(1)
+  })
+
+  it('старый выбор с повторами и незнакомыми колонками переносится без них: сервер такой набор отклонил бы', async () => {
+    const legacy = `alpi.tasks.columns.${ids.me}`
+    window.localStorage.setItem(legacy, JSON.stringify(['subject', 'gone', 'done', 'subject']))
+    renderPage()
+    await waitFor(() => expect(screenApi.savedColumns).toEqual(['subject', 'done']))
+    expect(screenApi.calls.saveColumns).toEqual([['subject', 'done']])
+    expect(window.localStorage.getItem(legacy)).toBeNull()
+  })
+
+  it('сервер отказал в переносе (400) — старый выбор удаляется; не ответил (5xx) — остаётся до следующего открытия', async () => {
+    const legacy = `alpi.tasks.columns.${ids.me}`
+    window.localStorage.setItem(legacy, JSON.stringify(['subject', 'done']))
+    screenApi.failColumnSaves = new BulkTasksError(503, 'UNAVAILABLE', null, [])
+    const first = renderPage()
+    await waitFor(() => expect(screenApi.calls.saveColumns).toHaveLength(1))
+    await act(async () => {})
+    expect(window.localStorage.getItem(legacy)).not.toBeNull()
+
+    first.unmount()
+    screenApi.failColumnSaves = new BulkTasksError(400, 'INVALID_VIEW_SETTING', 'columns.0', [])
+    const second = renderPage()
+    await waitFor(() => expect(screenApi.calls.saveColumns).toHaveLength(2))
+    await waitFor(() => expect(window.localStorage.getItem(legacy)).toBeNull())
+    expect(screenApi.savedColumns).toBeNull()
+
+    // Старого выбора больше нет — новое открытие ничего не пишет.
+    second.unmount()
+    renderPage()
+    await screen.findByRole('table', { name: 'Задачі' })
+    await act(async () => {})
+    expect(screenApi.calls.saveColumns).toHaveLength(2)
   })
 
   it('сортировка по теме: по возрастанию, повторный клик — по убыванию', async () => {
