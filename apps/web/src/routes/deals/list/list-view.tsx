@@ -1,6 +1,8 @@
 import {
   CUSTOM_FIELD_PREFIX,
+  DEAL_RELATED_COLUMNS,
   DEFAULT_LIST_COLUMNS,
+  type DealRelatedStandardColumn,
   EMPTY_FILTER,
   FILTER_FIELD_ENTITY,
   type FilterEntity,
@@ -9,6 +11,7 @@ import {
   LIST_COLUMNS,
   type PipelineSummary,
   type ProjectAccess,
+  parseDealRelatedColumn,
   type SavedFilterResponse,
   type SavedFilterVisibility,
   SORTABLE_COLUMNS,
@@ -21,6 +24,7 @@ import {
   ColumnPanel,
   ColumnTableFrame,
 } from '../../../components/column-panel/column-panel.tsx'
+import { RecordIcon } from '../../../components/column-panel/record-icon.tsx'
 import { FilterMenu } from '../../../components/filter-menu/filter-menu.tsx'
 import type { OwnerDirectory } from '../../../components/filter-menu/filter-menu-api.ts'
 import {
@@ -47,6 +51,7 @@ import {
   customFieldOf,
   formatCustomValue,
   liveFields,
+  relatedColumn,
 } from './custom-values.ts'
 import {
   conditionCount,
@@ -63,10 +68,12 @@ import {
   previewTree,
 } from './list-selection.ts'
 import {
+  type DealRow,
   type ListRows,
   type ListScope,
   type ListsApi,
   ListsApiError,
+  type RelatedFieldDefinition,
   relatedConditionFields,
 } from './lists-api.ts'
 import { useStoredColumns } from './stored-columns.ts'
@@ -87,6 +94,11 @@ export interface ListColumnDef<Row> {
   numeric?: boolean
   /** Подпись колонки, если её нет в переводах списков (`lists:column.*`). */
   label?: string
+  /**
+   * Колонка поля основного контакта или организации сделки (тикет crm-pipedrive-look/16): перед
+   * названием — значок человека или здания.
+   */
+  record?: 'contact' | 'organization'
 }
 
 /** Что показать над таблицей при выборе строк (массовые действия сделок). */
@@ -114,12 +126,47 @@ const COLUMNS_KEY = 'alpi.list.columns'
 /**
  * Вкладка «Невидимі» панели «Налаштування стовпців» для колонок списка (тикет
  * crm-pipedrive-look/15): колонки и свои поля списка — его типа записи. Колонки полей контакта и
- * организации в списке сделок добавляет тикет 16.
+ * организации в списке сделок (тикет 16) — во вкладках «Контакт» и «Організація» (`record`).
  */
 const COLUMN_GROUP: Record<FilterEntity, ColumnGroup> = {
   deals: 'deal',
   contacts: 'contact',
   organizations: 'organization',
+}
+
+/**
+ * Стандартные поля основного контакта и организации сделки (тикет crm-pipedrive-look/16): ячейка
+ * и подпись поля в переводах списков контактов и организаций. Телефон и email — ссылки `tel:` и
+ * `mailto:`.
+ */
+const DEAL_RELATED_CELLS: Record<
+  DealRelatedStandardColumn,
+  { label: string; cell: (row: DealRow) => ReactNode }
+> = {
+  'contact.phone': {
+    label: 'column.contacts.phone',
+    cell: (row) =>
+      row.contactPhone ? <a href={`tel:${row.contactPhone}`}>{row.contactPhone}</a> : '',
+  },
+  'contact.email': {
+    label: 'column.contacts.email',
+    cell: (row) =>
+      row.contactEmail ? <a href={`mailto:${row.contactEmail}`}>{row.contactEmail}</a> : '',
+  },
+  'organization.address': {
+    label: 'column.organizations.address',
+    cell: (row) => row.organizationAddress ?? '',
+  },
+  'organization.website': {
+    label: 'column.organizations.website',
+    cell: (row) => row.organizationWebsite ?? '',
+  },
+}
+
+/** Колонка своего поля контакта или организации сделки: `contact.custom.<id>`… (тикет 16). */
+const isRelatedCustomColumn = (key: string) => {
+  const related = parseDealRelatedColumn(key)
+  return related !== null && 'custom' in related
 }
 
 /** Сколько записей показывает «Попередній перегляд» редактора. */
@@ -263,41 +310,30 @@ export function ListView<E extends FilterEntity>({
   const ready = chosenId === null || (!saved.isPending && !gone)
   const scope: ListScope = closed ? { ...listScope(menu), closed } : listScope(menu)
   const scopeKey = JSON.stringify(scope)
-  const page = useInfiniteQuery({
-    queryKey: [...listKey, 'page', scopeKey, sort],
-    queryFn: ({ pageParam }) =>
-      api.page(projectId, entity, {
-        ...scope,
-        sort,
-        ...(pageParam === null ? {} : { cursor: pageParam }),
-      }),
-    initialPageParam: null as string | null,
-    getNextPageParam: (last) => last.nextCursor,
-    retry: false,
-    enabled: ready,
-  })
-  const count = useQuery({
-    queryKey: [...listKey, 'count', scopeKey],
-    queryFn: () => api.count(projectId, entity, scope),
-    // Без повторов: 404 удалённого фильтра сразу сбрасывает выбор на «Усі».
-    retry: false,
-    enabled: ready,
-  })
-  const notFound =
-    page.error instanceof ListsApiError &&
-    page.error.status === 404 &&
-    page.error.code === 'FILTER_NOT_FOUND'
-  const rejected =
-    page.error instanceof ListsApiError && (page.error.status === 400 || page.error.status === 422)
-  useEffect(() => {
-    if (rejected) onViewRejected?.({ menu, sort })
-  }, [rejected, menu, sort, onViewRejected])
   const fields = useQuery({
     queryKey: projectQueryKey(projectId, 'lists', 'fields', entity),
     queryFn: () => api.fields(projectId, FILTER_FIELD_ENTITY[entity]),
     retry: false,
   })
   const customFields = liveFields(fields.data)
+  // Поля связанных записей (тикет crm-filters/34) — в условиях фильтра; у сделок свои поля
+  // основного контакта и организации — ещё и колонки (тикет crm-pipedrive-look/16).
+  const related = useQuery({
+    queryKey: projectQueryKey(projectId, 'lists', 'fields', entity, 'related'),
+    queryFn: () => relatedConditionFields(api, projectId, entity),
+    retry: false,
+  })
+  const relatedFields: (RelatedFieldDefinition & { via: 'contact' | 'organization' })[] =
+    entity === 'deals'
+      ? (related.data ?? []).filter(
+          (f): f is RelatedFieldDefinition & { via: 'contact' | 'organization' } =>
+            f.via === 'contact' || f.via === 'organization',
+        )
+      : []
+  // Поля контакта и организации сделки ещё грузятся (ответ или отказ — уже нет).
+  const relatedPending = entity === 'deals' && related.isPending
+  // Все поля колонок известны: свои поля списка и, у сделок, поля контакта и организации.
+  const fieldsKnown = fields.isSuccess && !relatedPending
   const builtInColumns: readonly string[] = LIST_COLUMNS[entity]
   // Выбор колонок — настройка вида пользователя на сервере (тикет crm-pipedrive-look/14). Сервер
   // принимает колонки списка и поля из каталога роли (`fields` — уже без скрытых от роли);
@@ -308,23 +344,22 @@ export function ListView<E extends FilterEntity>({
       read: () => api.columns(projectId, entity),
       save: (columns) => api.saveColumns(projectId, entity, columns),
       legacyKey: `${COLUMNS_KEY}.${userId}.${entity}`,
-      writable: fields.isSuccess
-        ? (key) => builtInColumns.includes(key) || customFields.some((f) => customColumn(f) === key)
+      writable: fieldsKnown
+        ? (key) =>
+            builtInColumns.includes(key) ||
+            customFields.some((f) => customColumn(f) === key) ||
+            relatedFields.some((f) => relatedColumn(f, f.via) === key)
         : null,
     },
-    (key) => builtInColumns.includes(key) || key.startsWith(CUSTOM_FIELD_PREFIX),
+    (key) =>
+      builtInColumns.includes(key) ||
+      key.startsWith(CUSTOM_FIELD_PREFIX) ||
+      (entity === 'deals' && isRelatedCustomColumn(key)),
     DEFAULT_LIST_COLUMNS[entity],
   )
   const visible = stored.columns
-  // Поля связанных записей (тикет crm-filters/34) — только в условиях фильтра, не в колонках.
-  const related = useQuery({
-    queryKey: projectQueryKey(projectId, 'lists', 'fields', entity, 'related'),
-    queryFn: () => relatedConditionFields(api, projectId, entity),
-    retry: false,
-  })
   const conditionFields = [...customFields, ...(related.data ?? [])]
 
-  const rows = page.data?.pages.flatMap((p) => p.items) ?? []
   const permissions = access.data?.permissions
   const canExport = permissions ? hasStandalone(permissions, 'export') : false
   // «Моя команда» — по своей команде из GET /project/access (тикет crm-filters/31).
@@ -354,7 +389,72 @@ export function ListView<E extends FilterEntity>({
         ),
     }
   }
+  // Поля основного контакта и организации сделки (тикет crm-pipedrive-look/16): подпись —
+  // «Телефон (Контакт)», значения сервер отдаёт только для колонок из запроса (`columns`).
+  const relatedLabel = (record: 'contact' | 'organization', name: string) =>
+    t('column.related', { name, record: t(`columnPanel.group.${record}`) })
+  if (entity === 'deals') {
+    for (const key of DEAL_RELATED_COLUMNS) {
+      const record = key.startsWith('contact.') ? 'contact' : 'organization'
+      const { label, cell } = DEAL_RELATED_CELLS[key]
+      allColumns[key] = {
+        key,
+        record,
+        label: relatedLabel(record, t(label as 'column.deals.title')),
+        cell: (row) => cell(row as unknown as DealRow),
+      }
+    }
+    for (const field of relatedFields) {
+      const key = relatedColumn(field, field.via)
+      const values = field.via === 'contact' ? 'contactCustom' : 'organizationCustom'
+      allColumns[key] = {
+        key,
+        record: field.via,
+        label: relatedLabel(field.via, customFieldName(field, i18n.language)),
+        numeric: field.type === 'number' || field.type === 'money',
+        cell: (row) =>
+          formatCustomValue(field, (row as unknown as DealRow)[values]?.[field.code], format),
+      }
+    }
+  }
   const shownColumns = visible.filter((key) => allColumns[key])
+  // Колонки контакта и организации на экране — в запрос выдачи: без них сервер их не отдаёт.
+  const requestedColumns = shownColumns.filter((key) => allColumns[key]?.record)
+  const page = useInfiniteQuery({
+    queryKey: [...listKey, 'page', scopeKey, sort, requestedColumns.join(',')],
+    queryFn: ({ pageParam }) =>
+      api.page(projectId, entity, {
+        ...scope,
+        sort,
+        ...(requestedColumns.length > 0 ? { columns: requestedColumns } : {}),
+        ...(pageParam === null ? {} : { cursor: pageParam }),
+      }),
+    initialPageParam: null as string | null,
+    getNextPageParam: (last) => last.nextCursor,
+    retry: false,
+    // Выбранная колонка своего поля контакта или организации ждёт, пока грузятся поля
+    // связанных записей: иначе выдача ушла бы без неё и тут же повторилась. Только пока запрос
+    // идёт: упал — выдача без колонок, которые не удалось разобрать (их нет в allColumns), а не
+    // вечная загрузка. От полей самой сделки выдача не зависит, как до тикета 16.
+    enabled: ready && !(relatedPending && visible.some(isRelatedCustomColumn)),
+  })
+  const count = useQuery({
+    queryKey: [...listKey, 'count', scopeKey],
+    queryFn: () => api.count(projectId, entity, scope),
+    // Без повторов: 404 удалённого фильтра сразу сбрасывает выбор на «Усі».
+    retry: false,
+    enabled: ready,
+  })
+  const notFound =
+    page.error instanceof ListsApiError &&
+    page.error.status === 404 &&
+    page.error.code === 'FILTER_NOT_FOUND'
+  const rejected =
+    page.error instanceof ListsApiError && (page.error.status === 400 || page.error.status === 422)
+  useEffect(() => {
+    if (rejected) onViewRejected?.({ menu, sort })
+  }, [rejected, menu, sort, onViewRejected])
+  const rows = page.data?.pages.flatMap((p) => p.items) ?? []
   const sortableColumns: readonly string[] = SORTABLE_COLUMNS[entity]
   const isSortable = (key: string) =>
     sortableColumns.includes(key) || customColumnSortable(key, customFields)
@@ -400,9 +500,11 @@ export function ListView<E extends FilterEntity>({
     // остаётся.
     const known: readonly string[] = LIST_COLUMNS[entity]
     const columns = (filter?.columns ?? []).filter((key) =>
-      fields.isSuccess
+      fieldsKnown
         ? allColumns[key] !== undefined
-        : known.includes(key) || key.startsWith(CUSTOM_FIELD_PREFIX),
+        : known.includes(key) ||
+          key.startsWith(CUSTOM_FIELD_PREFIX) ||
+          (entity === 'deals' && isRelatedCustomColumn(key)),
     )
     if (columns.length > 0) stored.choose(columns)
     changeMenu({ ...menu, selection, tree: EMPTY_FILTER })
@@ -421,8 +523,14 @@ export function ListView<E extends FilterEntity>({
       ...(closed ? { closed } : {}),
     }
     const keys = shownColumns.slice(0, 3)
+    const relatedKeys = keys.filter((key) => allColumns[key]?.record)
     const [page, total] = await Promise.all([
-      api.page(projectId, entity, { ...scoped, sort: defaultSort, limit: PREVIEW_ROWS }),
+      api.page(projectId, entity, {
+        ...scoped,
+        sort: defaultSort,
+        limit: PREVIEW_ROWS,
+        ...(relatedKeys.length > 0 ? { columns: relatedKeys } : {}),
+      }),
       api.count(projectId, entity, scoped),
     ])
     return {
@@ -484,7 +592,9 @@ export function ListView<E extends FilterEntity>({
       const blob = await api.exportCsv(projectId, entity, {
         ...scope,
         sort,
-        columns: shownColumns,
+        // Колонок контакта и организации выгрузка не делает (тикет crm-pipedrive-look/16):
+        // сервер отказывает в них, а не пишет пустой столбец.
+        columns: shownColumns.filter((key) => !allColumns[key]?.record),
         lang: i18n.language === 'ru' ? 'ru' : 'uk',
       })
       download(blob, `${entity}-${new Date().toISOString().slice(0, 10)}.csv`)
@@ -668,7 +778,15 @@ export function ListView<E extends FilterEntity>({
                     </th>
                   )}
                   {shownColumns.map((key) => {
-                    const header = columnLabel(key)
+                    const record = allColumns[key]?.record
+                    const header = record ? (
+                      <>
+                        <RecordIcon record={record} />
+                        {columnLabel(key)}
+                      </>
+                    ) : (
+                      columnLabel(key)
+                    )
                     const active = sortColumn === key
                     return (
                       <th
@@ -783,7 +901,7 @@ export function ListView<E extends FilterEntity>({
           options={Object.keys(allColumns).map((key) => ({
             key,
             label: columnLabel(key),
-            group: COLUMN_GROUP[entity],
+            group: allColumns[key]?.record ?? COLUMN_GROUP[entity],
           }))}
           value={shownColumns}
           defaults={DEFAULT_LIST_COLUMNS[entity]}

@@ -275,6 +275,30 @@ const BoardDealSchema = z
         'сделка не открыта или ещё не застоялась',
     }),
     labelIds: LabelIds,
+    contactPhone: z.string().nullable().optional().openapi({
+      description:
+        'Колонка `contact.phone`: основной телефон основного контакта (нет основного — первый по алфавиту). Есть, только когда колонка в `columns`; null — телефона нет, контакт вне охвата контактов роли или у роли нет права смотреть контакты',
+    }),
+    contactEmail: z.string().nullable().optional().openapi({
+      description:
+        'Колонка `contact.email`: основной email основного контакта. Есть, только когда колонка в `columns`; null — как у contactPhone',
+    }),
+    contactCustom: z.record(z.string(), z.unknown()).optional().openapi({
+      description:
+        'Колонки `contact.custom.<код>`: значения пользовательских полей основного контакта по коду — только запрошенные в `columns`. Есть, когда запрошено хоть одно; `{}` — контакт вне охвата контактов роли',
+    }),
+    organizationAddress: z.string().nullable().optional().openapi({
+      description:
+        'Колонка `organization.address`: адрес организации сделки. Есть, только когда колонка в `columns`; null — адреса или организации нет, у роли нет права смотреть организации',
+    }),
+    organizationWebsite: z.string().nullable().optional().openapi({
+      description:
+        'Колонка `organization.website`: сайт организации сделки. Есть, только когда колонка в `columns`; null — как у organizationAddress',
+    }),
+    organizationCustom: z.record(z.string(), z.unknown()).optional().openapi({
+      description:
+        'Колонки `organization.custom.<код>`: значения пользовательских полей организации сделки по коду — только запрошенные в `columns`; `{}` — организации нет',
+    }),
   })
   .openapi('DealListItem')
 
@@ -298,6 +322,10 @@ const ListQuerySchema = PageQuerySchema.extend({
   filter_id: Id.optional().openapi({
     description:
       'id сохранённого фильтра сделок (`GET /v1/filters?type=deals`). Фильтр, не видимый ключу (личный или командный фильтр пользователя, фильтр другого ключа или проекта), — 404 FILTER_NOT_FOUND; фильтр контактов, организаций или задач — 422 FILTER_TYPE_MISMATCH. Вместе с `filter` — оба условия через «и». Охват роли ключа действует всегда: фильтр его не расширяет. Условие с me у ключа — 400; условие по полю, скрытому от роли ключа, не применяется — его число в `unavailableConditions` ответа',
+  }),
+  columns: z.string().optional().openapi({
+    description:
+      'Колонки списка через запятую, как у выгрузки: значения полей основного контакта и организации сделки отдаются только для перечисленных — `contact.phone`, `contact.email`, `organization.address`, `organization.website`, `contact.custom.<код>`, `organization.custom.<код>` (свойства contactPhone, contactEmail, contactCustom, organizationAddress, organizationWebsite, organizationCustom). Остальные свойства сделки отдаются всегда. Незнакомая колонка — 400; поле, которого роль не видит (скрытая группа, архив, нет права смотреть контакты или организации), — 422 CUSTOM_FIELD_UNKNOWN. Сортировки по этим колонкам нет',
   }),
   sort: z.string().optional().openapi({
     description:
@@ -402,8 +430,8 @@ export const listDealsRoute = keyRoute({
   },
 })
 
-/** Параметры счётчика — те же, что у выдачи, без страницы и курсора. */
-const CountQuerySchema = ListQuerySchema.omit({ limit: true, cursor: true })
+/** Параметры счётчика — те же, что у выдачи, без страницы, курсора и колонок. */
+const CountQuerySchema = ListQuerySchema.omit({ limit: true, cursor: true, columns: true })
 
 const ListCountSchema = z
   .object({

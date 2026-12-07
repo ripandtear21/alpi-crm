@@ -53,6 +53,16 @@ export interface DealRow {
   nextTask: NextTaskLabel | null
   /** id меток сделки в порядке справочника (тикет crm-pipedrive-look/42; колонка — тикет 27). */
   labelIds: string[]
+  // Колонки полей основного контакта и организации (тикет crm-pipedrive-look/16): сервер отдаёт
+  // свойство, только когда его колонка есть в `columns` запроса; контакт вне охвата — null и {}.
+  contactPhone?: string | null
+  contactEmail?: string | null
+  /** Свои поля контакта по коду — только запрошенные `contact.custom.<id>`. */
+  contactCustom?: CustomValues
+  organizationAddress?: string | null
+  organizationWebsite?: string | null
+  /** Свои поля организации по коду — только запрошенные `organization.custom.<id>`. */
+  organizationCustom?: CustomValues
 }
 
 /** Строка списка контактов (apps/api/src/contacts/list.ts). */
@@ -131,6 +141,11 @@ export interface ListQuery extends ListScope {
   cursor?: string
   /** Размер страницы; нет — LIST_PAGE_SIZE («Попередній перегляд» редактора — 10). */
   limit?: number
+  /**
+   * Колонки полей контакта и организации, которые показывает список сделок (`columns=`, тикет
+   * crm-pipedrive-look/16): их значения сервер отдаёт только по запросу. Пусто — параметра нет.
+   */
+  columns?: readonly string[]
 }
 
 export interface ExportQuery extends ListScope {
@@ -387,7 +402,7 @@ export function createListsApi(fetchImpl: typeof fetch = (...args) => fetch(...a
     lostReasons: (projectId) => json(projectId, 'GET', '/lost-reasons'),
     fields: (projectId, entity) => json(projectId, 'GET', `/fields?${search({ entity })}`),
     // Страница `/api/v1` — `{ data, next_cursor }` (тикет crm-api/02); экраны держат её как ListPage.
-    page: async (projectId, entity, { sort, cursor, limit = LIST_PAGE_SIZE, ...scope }) =>
+    page: async (projectId, entity, { sort, cursor, limit = LIST_PAGE_SIZE, columns, ...scope }) =>
       readPage(
         await json<Page<ListRows[typeof entity]>>(
           projectId,
@@ -397,6 +412,8 @@ export function createListsApi(fetchImpl: typeof fetch = (...args) => fetch(...a
             sort,
             limit: String(limit),
             cursor,
+            // Колонки контакта и организации (тикет crm-pipedrive-look/16): только у сделок.
+            columns: columns && columns.length > 0 ? columns.join(',') : undefined,
           })}`,
         ),
       ),

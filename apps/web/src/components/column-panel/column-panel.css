@@ -124,3 +124,12 @@
     opacity: 1;
   }
 }
+
+/* Значок записи перед названием колонки поля контакта или организации (тикет
+   crm-pipedrive-look/16, record-icon.tsx). */
+.record-icon {
+  flex: none;
+  margin-inline-end: var(--s-1);
+  vertical-align: -2px;
+  color: var(--ink-3);
+}
