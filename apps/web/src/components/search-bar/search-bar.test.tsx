@@ -9,6 +9,7 @@ import { createAppRouter } from '../../router.tsx'
 import { fakeAuthApi } from '../../routes/auth/fake-auth-api.ts'
 import { fakeDealsApi } from '../../routes/deals/fake-deals-api.ts'
 import { setViewportWidth } from '../../test/viewport.ts'
+import { axeViolations } from '../filter-menu/axe.ts'
 import {
   fakeProjectsApi,
   PROJECT_ALPI,
@@ -180,6 +181,61 @@ describe('строка поиска в шапке', () => {
     expect(screen.queryByRole('listbox')).toBeNull()
     expect(field.getAttribute('aria-expanded')).toBe('false')
     expect(field.value).toBe('Ірина')
+  })
+
+  // Тикет crm-pipedrive-look/57: десять сделок выдачи заслоняли группы ниже. В группе — шесть
+  // строк и «ще N», «ще N» показывает остальные; стрелки проходят и по «ще N».
+  describe('10 найденных сделок: видно 6 и «ще 4»', () => {
+    const TEN: FakeSearchDeal[] = Array.from({ length: 10 }, (_, index) => ({
+      id: `00000000-0000-4000-9500-0000000001${String(index).padStart(2, '0')}`,
+      title: `Мельник — угода ${index + 1}`,
+      status: 'open',
+      archivedAt: null,
+      ownerId: 'user-1',
+    }))
+    const titles = TEN.map((deal) => deal.title)
+
+    function dealOptions(listbox: HTMLElement) {
+      return within(within(listbox).getByRole('group', { name: 'Угоди' })).getAllByRole('option')
+    }
+
+    it('щелчок по «ще 4» показывает остальные, «Контакти» — под сделками', async () => {
+      renderApp(fakeSearchApi({ deals: TEN, contacts: [CONTACT] }))
+      type(await searchField(), 'Мельник')
+      const listbox = await results()
+
+      expect(optionLabels(listbox)).toEqual([...titles.slice(0, 6), undefined, 'Ірина Мельник'])
+      const more = within(listbox).getByRole('option', { name: 'ще 4' })
+      expect(dealOptions(listbox).at(-1)).toBe(more)
+      expect(await axeViolations(listbox)).toEqual([])
+
+      fireEvent.mouseDown(more)
+
+      expect(optionLabels(listbox)).toEqual([...titles, 'Ірина Мельник'])
+      expect(within(listbox).queryByRole('option', { name: /^ще / })).toBeNull()
+    })
+
+    it('Enter на «ще 4» разворачивает группу, выделение — на седьмой сделке; новый текст сворачивает', async () => {
+      renderApp(fakeSearchApi({ deals: TEN }))
+      const field = await searchField()
+      type(field, 'Мельник')
+      const listbox = await results()
+      expect(dealOptions(listbox)).toHaveLength(7)
+
+      fireEvent.keyDown(field, { key: 'ArrowUp' })
+      expect(field.getAttribute('aria-activedescendant')).toBe(
+        within(listbox).getByRole('option', { name: 'ще 4' }).id,
+      )
+      fireEvent.keyDown(field, { key: 'Enter' })
+
+      expect(dealOptions(listbox).map((option) => option.textContent)).toEqual(titles)
+      const seventh = within(listbox).getByRole('option', { name: 'Мельник — угода 7' })
+      expect(field.getAttribute('aria-activedescendant')).toBe(seventh.id)
+      expect(seventh.getAttribute('aria-selected')).toBe('true')
+
+      type(field, 'Мельник —')
+      await waitFor(() => expect(dealOptions(screen.getByRole('listbox'))).toHaveLength(7))
+    })
   })
 
   it('менеджер «свої»: в списке только то, что вернул API, — чужих сделок нет', async () => {

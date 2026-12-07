@@ -285,7 +285,12 @@ describe('меню «Фільтр»', () => {
 
     await user.click(trigger('Усі угоди'))
     await openTab(user, 'Обране')
-    expect((await row('Усі')).getAttribute('aria-checked')).toBe('true')
+    const chosen = await row('Усі')
+    expect(chosen.getAttribute('aria-checked')).toBe('true')
+    // Заливку выбранного пункта и тень прокрутки списка дают общие правила ui.css (тикет
+    // crm-pipedrive-look/57; menu.test.tsx).
+    expect(chosen.classList.contains('ui-popup__item')).toBe(true)
+    expect(within(popup()).getByRole('menu').classList.contains('ui-scroll-shadow')).toBe(true)
     await user.click(
       within(popup()).getByRole('menuitemcheckbox', { name: 'Прибрати «Усі» з обраного' }),
     )

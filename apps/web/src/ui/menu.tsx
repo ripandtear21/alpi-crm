@@ -1,14 +1,53 @@
 import {
   type KeyboardEvent,
   type ReactNode,
+  type RefObject,
   useEffect,
   useEffectEvent,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
 } from 'react'
 import { type ButtonSize, type ButtonVariant, buttonClass } from './button.tsx'
 import { cx } from './cx.ts'
+
+/**
+ * Сдвиг всплывающей панели по горизонтали, px (0 — на месте): панель целиком на экране, с полем
+ * у края до 16 px. `left` и `width` — место и ширина панели без сдвига, `viewport` — ширина
+ * экрана без полосы прокрутки. Панель шире экрана встаёт от его левого края.
+ */
+export function popupShift(left: number, width: number, viewport: number): number {
+  const margin = Math.max(0, Math.min(16, (viewport - width) / 2))
+  if (left + width > viewport - margin) return Math.max(viewport - margin - width, 0) - left
+  if (left < margin) return margin - left
+  return 0
+}
+
+/**
+ * Держит открытую панель (.ui-popup) в пределах экрана: при открытии и при смене ширины окна
+ * сдвигает её свойством `translate` (тикет crm-pipedrive-look/57). Кнопка меню «Фільтр» стоит и
+ * у правого края панели раздела, и панель 380 px от её левого края уходила за экран
+ * (e2e/crm-rates-acceptance, п. 7); панель поиска шириной 760 px — тоже. Место считается по
+ * offsetLeft и offsetWidth — без масштаба анимации появления, который меняет
+ * getBoundingClientRect.
+ */
+export function usePopupInViewport(open: boolean, popupRef: RefObject<HTMLElement | null>) {
+  useLayoutEffect(() => {
+    const popup = popupRef.current
+    if (!open || !popup) return
+    const place = () => {
+      const parent = popup.offsetParent
+      if (!parent) return
+      const left = parent.getBoundingClientRect().left + popup.offsetLeft
+      const shift = popupShift(left, popup.offsetWidth, document.documentElement.clientWidth)
+      popup.style.translate = shift === 0 ? '' : `${shift}px 0`
+    }
+    place()
+    window.addEventListener('resize', place)
+    return () => window.removeEventListener('resize', place)
+  }, [open, popupRef])
+}
 
 export type MenuItem = {
   id: string
@@ -82,6 +121,7 @@ export function Menu({
   const rootRef = useRef<HTMLDivElement>(null)
   const buttonRef = useRef<HTMLButtonElement>(null)
   const itemRefs = useRef<(HTMLButtonElement | null)[]>([])
+  const popupRef = useRef<HTMLDivElement>(null)
   const menuId = useId()
 
   const enabled = items.flatMap((item, index) => (item.disabled ? [] : [index]))
@@ -104,6 +144,8 @@ export function Menu({
   useEffect(() => {
     if (open) itemRefs.current[active]?.focus()
   }, [open, active])
+
+  usePopupInViewport(open, popupRef)
 
   // Щелчок мимо меню закрывает его; функция-событие видит свежие open/onOpenChange родителя.
   const closeOutside = useEffectEvent(() => setOpen(false))
@@ -191,6 +233,7 @@ export function Menu({
       </button>
       {open && (
         <div
+          ref={popupRef}
           id={menuId}
           role="menu"
           aria-label={label}

@@ -59,3 +59,23 @@ describe('меню «Фільтр»: ширина строк', () => {
     expect(meta).toContain('text-overflow: ellipsis;')
   })
 })
+
+// Тикет crm-pipedrive-look/57: панель (max-height .ui-popup) обрезала список посередине подписи
+// «ЛЮДИ», у выбранного пункта была только полоска слева.
+describe('меню «Фільтр»: прокрутка и выбранная строка', () => {
+  it('панель сама не прокручивается и не обрезается — прокручивается список', () => {
+    const popup = body('.filter-menu__popup')
+    expect(popup).toContain('max-height: none;')
+    expect(popup).toContain('overflow: visible;')
+    const list = body('.filter-menu__list')
+    expect(list).toContain('max-height: calc((var(--popup-row) + 2px) * 8);')
+    expect(list).toContain('overflow-y: auto;')
+  })
+
+  it('строка выбранного пункта залита целиком, полоски слева нет', () => {
+    expect(body('.filter-menu__row:has(> .filter-menu__main[aria-checked="true"])')).toContain(
+      'background: var(--nav-on);',
+    )
+    expect(css).not.toContain('inset 2px 0 0')
+  })
+})
