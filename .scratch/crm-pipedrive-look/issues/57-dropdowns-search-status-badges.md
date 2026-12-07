@@ -1,7 +1,10 @@
 # Выпадающие списки и глобальный поиск не обрезаются; плашки статуса одного вида
 
 Type: task
-Status: open
+Status: blocked 2026-12-07T08:59Z
+Blocked reason: stuck: same wave after 2 continuations
+Waits: owner
+Action: Read why the Ticket got stuck and tell the Orchestrator to reopen or rewrite it
 Blocked by: 49
 Source: отчёт о проверке вёрстки `/Users/Bogdan/projects/alpi-crm-screens/layout-fixes-2026-12-06.md` (п. 12; скриншоты `04-deals-list-filter-menu`, `20-global-search` в `/Users/Bogdan/projects/alpi-crm-screens/all/`); экран Pipedrive — `docs/research/pipedrive-screens.md` §1.6 (поиск), §2.1 (выпадающие списки). Блокирован тикетом 49: оба правят `apps/web/src/ui/ui.css`.
 
