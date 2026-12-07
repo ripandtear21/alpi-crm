@@ -16,6 +16,11 @@ import {
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ReactNode, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import {
+  type ColumnGroup,
+  ColumnPanel,
+  ColumnTableFrame,
+} from '../../../components/column-panel/column-panel.tsx'
 import { FilterMenu } from '../../../components/filter-menu/filter-menu.tsx'
 import type { OwnerDirectory } from '../../../components/filter-menu/filter-menu-api.ts'
 import {
@@ -33,7 +38,6 @@ import { useFormat } from '../../../format/format-provider.tsx'
 import { Button } from '../../../ui/button.tsx'
 import { Checkbox } from '../../../ui/checkbox.tsx'
 import { cx } from '../../../ui/cx.ts'
-import { Dialog } from '../../../ui/dialog.tsx'
 import { Notice, Skeleton, useAutoHide } from '../../../ui/feedback.tsx'
 import { Select } from '../../../ui/field.tsx'
 import {
@@ -106,6 +110,17 @@ interface EditorState {
 
 /** Ключ старого выбора колонок в браузере (до тикета crm-pipedrive-look/14): переносится на сервер. */
 const COLUMNS_KEY = 'alpi.list.columns'
+
+/**
+ * Вкладка «Невидимі» панели «Налаштування стовпців» для колонок списка (тикет
+ * crm-pipedrive-look/15): колонки и свои поля списка — его типа записи. Колонки полей контакта и
+ * организации в списке сделок добавляет тикет 16.
+ */
+const COLUMN_GROUP: Record<FilterEntity, ColumnGroup> = {
+  deals: 'deal',
+  contacts: 'contact',
+  organizations: 'organization',
+}
 
 /** Сколько записей показывает «Попередній перегляд» редактора. */
 const PREVIEW_ROWS = 10
@@ -564,9 +579,6 @@ export function ListView<E extends FilterEntity>({
             )}
           </Select>
         )}
-        <Button size="sm" onClick={() => setColumnsOpen(true)}>
-          {t('columns.button')}
-        </Button>
         {canExport && (
           <Button size="sm" onClick={() => void exportCsv()}>
             {t('export.button')}
@@ -635,105 +647,107 @@ export function ListView<E extends FilterEntity>({
       ) : page.isError ? (
         <Notice kind="alert">{denied ? t('noAccess') : t('loadFailed')}</Notice>
       ) : (
-        <div className="ui-table-wrap">
-          <table className="ui-table list-table">
-            <caption className="visually-hidden">
-              {t(`${entity}.caption` as 'deals.caption')}
-            </caption>
-            <thead>
-              <tr>
-                {selectable && (
-                  <th scope="col" className="list-table__check">
-                    <Checkbox
-                      label={<span className="visually-hidden">{t('select.all')}</span>}
-                      checked={allLoadedSelected || allByFilter}
-                      onChange={() => {
-                        setAllByFilter(false)
-                        setSelected(allLoadedSelected ? new Set() : new Set(loadedIds))
-                      }}
-                    />
-                  </th>
-                )}
-                {shownColumns.map((key) => {
-                  const header = columnLabel(key)
-                  const active = sortColumn === key
-                  return (
-                    <th
-                      key={key}
-                      scope="col"
-                      className={cx(allColumns[key]?.numeric && 'ui-table__num')}
-                      aria-sort={
-                        isSortable(key)
-                          ? active
-                            ? sortDirection === 'asc'
-                              ? 'ascending'
-                              : 'descending'
-                            : 'none'
-                          : undefined
-                      }
-                    >
-                      {isSortable(key) ? (
-                        <button
-                          type="button"
-                          className="ui-table__sort"
-                          onClick={() => toggleSort(key)}
-                        >
-                          {header}
-                          <span aria-hidden="true">
-                            {active ? (sortDirection === 'asc' ? '↑' : '↓') : '↕'}
-                          </span>
-                        </button>
-                      ) : (
-                        header
-                      )}
-                    </th>
-                  )
-                })}
-              </tr>
-            </thead>
-            <tbody>
-              {rows.length === 0 ? (
+        <ColumnTableFrame onOpen={() => setColumnsOpen(true)}>
+          <div className="ui-table-wrap">
+            <table className="ui-table list-table">
+              <caption className="visually-hidden">
+                {t(`${entity}.caption` as 'deals.caption')}
+              </caption>
+              <thead>
                 <tr>
-                  <td colSpan={shownColumns.length + (selectable ? 1 : 0)}>{t('empty')}</td>
+                  {selectable && (
+                    <th scope="col" className="list-table__check">
+                      <Checkbox
+                        label={<span className="visually-hidden">{t('select.all')}</span>}
+                        checked={allLoadedSelected || allByFilter}
+                        onChange={() => {
+                          setAllByFilter(false)
+                          setSelected(allLoadedSelected ? new Set() : new Set(loadedIds))
+                        }}
+                      />
+                    </th>
+                  )}
+                  {shownColumns.map((key) => {
+                    const header = columnLabel(key)
+                    const active = sortColumn === key
+                    return (
+                      <th
+                        key={key}
+                        scope="col"
+                        className={cx(allColumns[key]?.numeric && 'ui-table__num')}
+                        aria-sort={
+                          isSortable(key)
+                            ? active
+                              ? sortDirection === 'asc'
+                                ? 'ascending'
+                                : 'descending'
+                              : 'none'
+                            : undefined
+                        }
+                      >
+                        {isSortable(key) ? (
+                          <button
+                            type="button"
+                            className="ui-table__sort"
+                            onClick={() => toggleSort(key)}
+                          >
+                            {header}
+                            <span aria-hidden="true">
+                              {active ? (sortDirection === 'asc' ? '↑' : '↓') : '↕'}
+                            </span>
+                          </button>
+                        ) : (
+                          header
+                        )}
+                      </th>
+                    )
+                  })}
                 </tr>
-              ) : (
-                rows.map((row) => {
-                  const id = (row as { id: string }).id
-                  return (
-                    <tr key={id}>
-                      {selectable && (
-                        <td className="list-table__check">
-                          <Checkbox
-                            label={
-                              <span className="visually-hidden">
-                                {t('select.row', { title: rowTitle(row) })}
-                              </span>
-                            }
-                            checked={allByFilter || selected.has(id)}
-                            onChange={() => {
-                              setAllByFilter(false)
-                              setSelected((current) => {
-                                const next = new Set(current)
-                                if (next.has(id)) next.delete(id)
-                                else next.add(id)
-                                return next
-                              })
-                            }}
-                          />
-                        </td>
-                      )}
-                      {shownColumns.map((key) => (
-                        <td key={key} className={cx(allColumns[key]?.numeric && 'ui-table__num')}>
-                          {allColumns[key]?.cell(row)}
-                        </td>
-                      ))}
-                    </tr>
-                  )
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {rows.length === 0 ? (
+                  <tr>
+                    <td colSpan={shownColumns.length + (selectable ? 1 : 0)}>{t('empty')}</td>
+                  </tr>
+                ) : (
+                  rows.map((row) => {
+                    const id = (row as { id: string }).id
+                    return (
+                      <tr key={id}>
+                        {selectable && (
+                          <td className="list-table__check">
+                            <Checkbox
+                              label={
+                                <span className="visually-hidden">
+                                  {t('select.row', { title: rowTitle(row) })}
+                                </span>
+                              }
+                              checked={allByFilter || selected.has(id)}
+                              onChange={() => {
+                                setAllByFilter(false)
+                                setSelected((current) => {
+                                  const next = new Set(current)
+                                  if (next.has(id)) next.delete(id)
+                                  else next.add(id)
+                                  return next
+                                })
+                              }}
+                            />
+                          </td>
+                        )}
+                        {shownColumns.map((key) => (
+                          <td key={key} className={cx(allColumns[key]?.numeric && 'ui-table__num')}>
+                            {allColumns[key]?.cell(row)}
+                          </td>
+                        ))}
+                      </tr>
+                    )
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </ColumnTableFrame>
       )}
       {footer?.(scope)}
       {page.hasNextPage && (
@@ -765,79 +779,21 @@ export function ListView<E extends FilterEntity>({
         />
       )}
       {columnsOpen && (
-        <ColumnsDialog
-          available={Object.keys(allColumns)}
-          label={columnLabel}
+        <ColumnPanel
+          options={Object.keys(allColumns).map((key) => ({
+            key,
+            label: columnLabel(key),
+            group: COLUMN_GROUP[entity],
+          }))}
           value={shownColumns}
-          onApply={(next) => {
+          defaults={DEFAULT_LIST_COLUMNS[entity]}
+          onSave={(next) => {
             stored.choose(next)
-            setColumnsOpen(false)
-          }}
-          onReset={() => {
-            stored.choose(null)
             setColumnsOpen(false)
           }}
           onClose={() => setColumnsOpen(false)}
         />
       )}
     </section>
-  )
-}
-
-function ColumnsDialog({
-  available,
-  label,
-  value,
-  onApply,
-  onReset,
-  onClose,
-}: {
-  available: string[]
-  label: (key: string) => string
-  value: string[]
-  onApply: (columns: string[]) => void
-  onReset: () => void
-  onClose: () => void
-}) {
-  const { t } = useTranslation('lists')
-  const [chosen, setChosen] = useState(() => new Set(value))
-  return (
-    <Dialog
-      open
-      onClose={onClose}
-      title={t('columns.title')}
-      footer={
-        <>
-          <Button variant="quiet" onClick={onReset}>
-            {t('columns.reset')}
-          </Button>
-          <Button
-            variant="primary"
-            disabled={chosen.size === 0}
-            onClick={() => onApply(available.filter((key) => chosen.has(key)))}
-          >
-            {t('columns.apply')}
-          </Button>
-        </>
-      }
-    >
-      <div className="list-columns">
-        {available.map((key) => (
-          <Checkbox
-            key={key}
-            label={label(key)}
-            checked={chosen.has(key)}
-            onChange={() =>
-              setChosen((current) => {
-                const next = new Set(current)
-                if (next.has(key)) next.delete(key)
-                else next.add(key)
-                return next
-              })
-            }
-          />
-        ))}
-      </div>
-    </Dialog>
   )
 }

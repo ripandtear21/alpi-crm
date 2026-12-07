@@ -1,7 +1,8 @@
 # Панель «Налаштування стовпців»: поиск, порядок перетаскиванием, вкладки «Угода / Контакт / Організація»
 
 Type: task
-Status: open
+Status: claimed 2026-12-07T02:11Z
+Branch: crm-pipedrive-look/15
 Blocked by: 14
 Source: решение владельца 2026-12-04 (пункт 2 — «колонки списков»); .scratch/crm-pipedrive-look/spec.md («Списки»); docs/research/pipedrive-parity.md (строка 5.7); экран Pipedrive — docs/research/pipedrive-screens.md (§2.4 «Настройка столбцов»); после `crm-filters/23`
 
@@ -21,15 +22,27 @@ Source: решение владельца 2026-12-04 (пункт 2 — «кол�
 - `apps/web/src/routes/deals/list/list-view.tsx`
 - `apps/web/src/routes/tasks/tasks-page.tsx`
 - `apps/web/src/locales/{uk,ru}/lists.json`, `tasks.json`
+- `apps/web/src/routes/tasks/tasks-page-parts.tsx`, `apps/web/src/routes/tasks/tasks-page.css`, `apps/web/src/routes/deals/list/lists.css` — удаление старого окна «Колонки» (решение оркестратора 2026-12-07 на ранней проверке)
+- `e2e/fields-acceptance.spec.ts` — приёмка полей открывала старое окно «Колонки списку» (добавлено исполнителем: без правки e2e в CI упадёт)
 - тесты рядом
 
 ## Done when
 
 - [ ] Тест панели: поиск находит колонку по части названия; флажок переносит колонку между «Видимі» и «Невидимі»; перетаскивание и клавиатура меняют порядок; «Скасувати» не меняет таблицу; «Стовпці за замовчуванням» возвращает набор по умолчанию.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/column-panel` exit 0 · mac - · bbc3ef78153befe9bad2244345dc5e60eed9ada7
 - [ ] Тест списка сделок и экрана задач: порядок колонок таблицы равен порядку в панели после «Зберегти».
+  - evidence: test-run pass · `pnpm vitest run --maxWorkers=2 apps/web/src/routes/deals/list apps/web/src/routes/tasks` exit 0 · mac - · bbc3ef78153befe9bad2244345dc5e60eed9ada7
 - [ ] Проверка axe без нарушений (как в существующих тестах экранов).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/column-panel apps/web/src/routes/deals/list/lists.test.tsx apps/web/src/routes/tasks/tasks-page.test.tsx` exit 0 · mac - · bbc3ef78153befe9bad2244345dc5e60eed9ada7
 - [ ] Скриншоты светлой и тёмной темы приложены к отчёту (1440 px).
+  - evidence: screenshot pass · Playwright 1440 px, light и dark: 15-deals-list-gear, 15-deals-column-panel, 15-deals-column-panel-search, 15-tasks-column-panel (в отчёте исполнителя) · mac dev · bbc3ef78153befe9bad2244345dc5e60eed9ada7
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · bbc3ef78153befe9bad2244345dc5e60eed9ada7
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
 ## Результат
+
+- Панель `components/column-panel/` (боковая, подвал с кнопками прилипает к низу): поиск по части названия — среди видимых и во всех вкладках невидимых; «Видимі (N)» одним столбцом, порядок — перетаскиванием, кнопками «вище / нижче» и Alt + ↑ / ↓ на флажке, новое место объявляет live-область; «Стовпці за замовчуванням», «Скасувати», «Зберегти». Если набор и порядок совпали с колонками по умолчанию, «Зберегти» сбрасывает выбор (на сервер уходит null); тот же набор в другом порядке сохраняется списком.
+- Шестерёнка «Налаштування стовпців» — кнопкой поверх правого угла шапки таблицы, а не отдельной колонкой: строки и подсчёт ячеек в тестах не меняются (решение оркестратора на ранней проверке).
+- Вкладки «Невидимі»: в списках — по типу записи списка (сделки — «Угода», контакты — «Контакт», организации — «Організація»; колонки полей контакта и организации в сделках — тикет 16). На экране задач — «Задача» и «Контакт» (Email и телефон контакта), как «Задача / Контакт» в Pipedrive (решение оркестратора на ранней проверке).
+- Старое окно «Колонки» удалено в обоих экранах (`ColumnsDialog`, `.tasks-columns`, `.list-columns`, ключи `lists.columns.*` и `tasks.screen.columns.*`).

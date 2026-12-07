@@ -17,6 +17,11 @@ import {
 } from '@tanstack/react-query'
 import { type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import {
+  type ColumnOption,
+  ColumnPanel,
+  ColumnTableFrame,
+} from '../../components/column-panel/column-panel.tsx'
 import { FilterMenu } from '../../components/filter-menu/filter-menu.tsx'
 import {
   filterMenuKeys,
@@ -56,8 +61,13 @@ import {
 } from '../deals/list/filter-editor.tsx'
 import { taskFilterOptions, useConditionDirectories } from '../deals/list/filter-options.ts'
 import { type ListMenuState, listScope } from '../deals/list/list-selection.ts'
-import { SORTABLE_TASK_COLUMNS, type TaskSortColumn, useTaskColumns } from './task-columns.ts'
-import { AssignDialog, ColumnsDialog } from './tasks-page-parts.tsx'
+import {
+  DEFAULT_TASK_COLUMNS,
+  SORTABLE_TASK_COLUMNS,
+  type TaskSortColumn,
+  useTaskColumns,
+} from './task-columns.ts'
+import { AssignDialog } from './tasks-page-parts.tsx'
 import {
   type BulkTaskRequest,
   BulkTasksError,
@@ -140,6 +150,16 @@ const isPeriod = (filter: QuickFilter): filter is QuickFilter & TaskPeriod =>
   PERIODS.includes(filter)
 
 type Sort = { column: TaskSortColumn; direction: 'asc' | 'desc' }
+
+/**
+ * Колонки полей контакта — во вкладке «Контакт» невидимых панели «Налаштування стовпців», как
+ * «Email (Person)» и «Телефон (Person)» в Pipedrive; остальные — во вкладке «Задача» (тикет
+ * crm-pipedrive-look/15).
+ */
+const CONTACT_TASK_COLUMNS: ReadonlySet<TaskColumn> = new Set(['contactEmail', 'contactPhone'])
+
+const isTaskColumn = (key: string): key is TaskColumn =>
+  (TASK_COLUMNS as readonly string[]).includes(key)
 
 /** Часть отбора от быстрого фильтра. */
 function quickQuery(
@@ -738,9 +758,6 @@ export function TasksPage({
             {t('screen.doneByFilter')}
           </span>
         )}
-        <Button size="sm" onClick={() => setColumnsOpen(true)}>
-          {t('screen.columns.button')}
-        </Button>
         {list.data && (
           <span className="list-count" aria-live="polite">
             {t('screen.count', { count: rows.length })}
@@ -816,110 +833,115 @@ export function TasksPage({
       </div>
 
       {list.isError && <Notice kind="alert">{t('screen.loadFailed')}</Notice>}
-      <div className="ui-table-wrap">
-        <table className="ui-table list-table">
-          <caption className="visually-hidden">{t('screen.caption')}</caption>
-          <thead>
-            <tr>
-              <th scope="col" className="list-table__check">
-                <Checkbox
-                  label={<span className="visually-hidden">{t('screen.select.all')}</span>}
-                  checked={allSelected}
-                  disabled={visibleIds.length === 0}
-                  onChange={() => setSelected(allSelected ? new Set() : new Set(visibleIds))}
-                />
-              </th>
-              {columns.map((column) => {
-                const sortable = (SORTABLE_TASK_COLUMNS as readonly string[]).includes(column)
-                const active = sort.column === column
-                return (
-                  <th
-                    key={column}
-                    scope="col"
-                    aria-sort={
-                      sortable
-                        ? active
-                          ? sort.direction === 'asc'
-                            ? 'ascending'
-                            : 'descending'
-                          : 'none'
-                        : undefined
-                    }
-                  >
-                    {sortable ? (
-                      <button
-                        type="button"
-                        className="ui-table__sort"
-                        onClick={() =>
-                          setSort({
-                            column: column as TaskSortColumn,
-                            direction: active && sort.direction === 'asc' ? 'desc' : 'asc',
-                          })
-                        }
-                      >
-                        {columnLabel(column)}
-                        <span aria-hidden="true">
-                          {active ? (sort.direction === 'asc' ? '↑' : '↓') : '↕'}
-                        </span>
-                      </button>
-                    ) : (
-                      columnLabel(column)
-                    )}
-                  </th>
-                )
-              })}
-            </tr>
-          </thead>
-          <tbody>
-            {list.isPending ? (
+      <ColumnTableFrame onOpen={() => setColumnsOpen(true)}>
+        <div className="ui-table-wrap">
+          <table className="ui-table list-table">
+            <caption className="visually-hidden">{t('screen.caption')}</caption>
+            <thead>
               <tr>
-                <td colSpan={columns.length + 1}>{t('screen.loading')}</td>
-              </tr>
-            ) : sorted.length === 0 ? (
-              <tr>
-                <td colSpan={columns.length + 1}>{t('screen.empty')}</td>
-              </tr>
-            ) : (
-              sorted.map((task) => (
-                <tr
-                  key={task.id}
-                  data-subject={task.subject}
-                  className={cx(
-                    task.doneAt !== null && 'tasks-row--done',
-                    task.overdue && 'tasks-row--overdue',
-                  )}
-                >
-                  <td className="list-table__check">
-                    <Checkbox
-                      label={
-                        <span className="visually-hidden">
-                          {t('screen.select.row', { subject: task.subject })}
-                        </span>
+                <th scope="col" className="list-table__check">
+                  <Checkbox
+                    label={<span className="visually-hidden">{t('screen.select.all')}</span>}
+                    checked={allSelected}
+                    disabled={visibleIds.length === 0}
+                    onChange={() => setSelected(allSelected ? new Set() : new Set(visibleIds))}
+                  />
+                </th>
+                {columns.map((column) => {
+                  const sortable = (SORTABLE_TASK_COLUMNS as readonly string[]).includes(column)
+                  const active = sort.column === column
+                  return (
+                    <th
+                      key={column}
+                      scope="col"
+                      aria-sort={
+                        sortable
+                          ? active
+                            ? sort.direction === 'asc'
+                              ? 'ascending'
+                              : 'descending'
+                            : 'none'
+                          : undefined
                       }
-                      checked={selected.has(task.id)}
-                      onChange={() => toggle(task.id)}
-                    />
-                  </td>
-                  {columns.map((column) => (
-                    <td key={column}>{cells[column](task)}</td>
-                  ))}
+                    >
+                      {sortable ? (
+                        <button
+                          type="button"
+                          className="ui-table__sort"
+                          onClick={() =>
+                            setSort({
+                              column: column as TaskSortColumn,
+                              direction: active && sort.direction === 'asc' ? 'desc' : 'asc',
+                            })
+                          }
+                        >
+                          {columnLabel(column)}
+                          <span aria-hidden="true">
+                            {active ? (sort.direction === 'asc' ? '↑' : '↓') : '↕'}
+                          </span>
+                        </button>
+                      ) : (
+                        columnLabel(column)
+                      )}
+                    </th>
+                  )
+                })}
+              </tr>
+            </thead>
+            <tbody>
+              {list.isPending ? (
+                <tr>
+                  <td colSpan={columns.length + 1}>{t('screen.loading')}</td>
                 </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-      </div>
+              ) : sorted.length === 0 ? (
+                <tr>
+                  <td colSpan={columns.length + 1}>{t('screen.empty')}</td>
+                </tr>
+              ) : (
+                sorted.map((task) => (
+                  <tr
+                    key={task.id}
+                    data-subject={task.subject}
+                    className={cx(
+                      task.doneAt !== null && 'tasks-row--done',
+                      task.overdue && 'tasks-row--overdue',
+                    )}
+                  >
+                    <td className="list-table__check">
+                      <Checkbox
+                        label={
+                          <span className="visually-hidden">
+                            {t('screen.select.row', { subject: task.subject })}
+                          </span>
+                        }
+                        checked={selected.has(task.id)}
+                        onChange={() => toggle(task.id)}
+                      />
+                    </td>
+                    {columns.map((column) => (
+                      <td key={column}>{cells[column](task)}</td>
+                    ))}
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </ColumnTableFrame>
 
       {columnsOpen && (
-        <ColumnsDialog
+        <ColumnPanel
+          options={TASK_COLUMNS.map(
+            (key): ColumnOption => ({
+              key,
+              label: columnLabel(key),
+              group: CONTACT_TASK_COLUMNS.has(key) ? 'contact' : 'task',
+            }),
+          )}
           value={columns}
-          label={columnLabel}
-          onApply={(next) => {
-            setColumns(next)
-            setColumnsOpen(false)
-          }}
-          onReset={() => {
-            setColumns(null)
+          defaults={DEFAULT_TASK_COLUMNS}
+          onSave={(next) => {
+            setColumns(next?.filter(isTaskColumn) ?? null)
             setColumnsOpen(false)
           }}
           onClose={() => setColumnsOpen(false)}

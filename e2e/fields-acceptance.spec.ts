@@ -399,10 +399,11 @@ test.describe
       const total = await listCount(page)
       expect(total).toBeGreaterThan(1)
 
-      await page.getByRole('button', { name: 'Колонки', exact: true }).click()
-      const columns = page.getByRole('dialog', { name: 'Колонки списку' })
-      await columns.getByLabel(FIELD, { exact: true }).check()
-      await columns.getByRole('button', { name: 'Готово' }).click()
+      await page.getByRole('button', { name: 'Налаштування стовпців', exact: true }).click()
+      const columns = page.getByRole('dialog', { name: 'Налаштування стовпців' })
+      // Флажок невидимой колонки переносит её в «Видимі» — новым пунктом, поэтому click, а не check.
+      await columns.getByLabel(FIELD, { exact: true }).click()
+      await columns.getByRole('button', { name: 'Зберегти' }).click()
       await expect(columns).toBeHidden()
 
       await applyFilter(page, [{ field: FIELD, op: 'одне з', value: 'Теплий', kind: 'choice' }])
@@ -454,12 +455,12 @@ test.describe
       await expect(history.getByText(FIELD)).toHaveCount(0)
       await expect(history.getByText('Теплий')).toHaveCount(0)
 
-      // Список: ни столбца, ни выбора в «Колонки», ни условия в фильтре.
+      // Список: ни столбца, ни выбора в «Налаштування стовпців», ни условия в фильтре.
       await own.goto('/p/alpi/deals/list')
       await listCount(own)
       await expect(own.locator('table.list-table thead')).not.toContainText(FIELD)
-      await own.getByRole('button', { name: 'Колонки', exact: true }).click()
-      const columns = own.getByRole('dialog', { name: 'Колонки списку' })
+      await own.getByRole('button', { name: 'Налаштування стовпців', exact: true }).click()
+      const columns = own.getByRole('dialog', { name: 'Налаштування стовпців' })
       await expect(columns.getByLabel('Якість ліда', { exact: true })).toBeVisible()
       await expect(columns.getByLabel(FIELD, { exact: true })).toHaveCount(0)
       await own.keyboard.press('Escape')
@@ -510,8 +511,8 @@ test.describe
       await page.goto('/p/alpi/deals/list')
       await listCount(page)
       await expect(page.locator('table.list-table thead')).not.toContainText(FIELD)
-      await page.getByRole('button', { name: 'Колонки', exact: true }).click()
-      const columns = page.getByRole('dialog', { name: 'Колонки списку' })
+      await page.getByRole('button', { name: 'Налаштування стовпців', exact: true }).click()
+      const columns = page.getByRole('dialog', { name: 'Налаштування стовпців' })
       await expect(columns.getByLabel('Якість ліда', { exact: true })).toBeVisible()
       await expect(columns.getByLabel(FIELD, { exact: true })).toHaveCount(0)
       await page.keyboard.press('Escape')

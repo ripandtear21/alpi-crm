@@ -371,12 +371,15 @@ describe('экран «Задачі»: вид (тикет crm-tasks/15)', () => 
     expect(layout()).toEqual(before)
   })
 
-  it('окно «Колонки» — со своим непрозрачным классом', async () => {
+  it('«Налаштування стовпців» — боковая панель со своим непрозрачным классом (тикет crm-pipedrive-look/15)', async () => {
     renderPage()
     await shownSubjects()
-    await userEvent.click(screen.getByRole('button', { name: 'Колонки' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Колонки' })
-    expect(dialog.classList.contains('tasks-columns')).toBe(true)
+    // Старой кнопки «Колонки» в строке панели больше нет — шестерёнка в шапке таблицы.
+    expect(screen.queryByRole('button', { name: 'Колонки' })).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Налаштування стовпців' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Налаштування стовпців' })
+    expect(dialog.classList.contains('ui-dialog--side')).toBe(true)
+    expect(dialog.classList.contains('column-panel')).toBe(true)
   })
 })
 
@@ -385,11 +388,11 @@ describe('экран «Задачі»: колонки и сортировка', 
     const first = renderPage()
     const table = await screen.findByRole('table', { name: 'Задачі' })
     expect(within(table).getByRole('columnheader', { name: 'Тип' })).toBeTruthy()
-    await userEvent.click(screen.getByRole('button', { name: 'Колонки' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Колонки' })
+    await userEvent.click(screen.getByRole('button', { name: 'Налаштування стовпців' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Налаштування стовпців' })
     await userEvent.click(within(dialog).getByRole('checkbox', { name: 'Тип' }))
     await userEvent.click(within(dialog).getByRole('checkbox', { name: 'Важливість' }))
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Застосувати' }))
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
     await waitFor(() =>
       expect(within(table).queryByRole('columnheader', { name: 'Тип' })).toBeNull(),
     )
@@ -908,10 +911,10 @@ describe('экран «Задачі»: столбцы фильтра и «Поп
     await waitFor(() => expect(screenApi.savedColumns).toEqual(['owner', 'subject', 'priority']))
     expect(window.localStorage.getItem(`alpi.tasks.columns.${ids.me}`)).toBeNull()
 
-    await userEvent.click(screen.getByRole('button', { name: 'Колонки' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Колонки' })
+    await userEvent.click(screen.getByRole('button', { name: 'Налаштування стовпців' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Налаштування стовпців' })
     await userEvent.click(within(dialog).getByRole('checkbox', { name: 'Важливість' }))
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Застосувати' }))
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
     await waitFor(async () => expect(await headers()).not.toContain('Важливість'))
     const changed = await headers()
 
@@ -1202,6 +1205,79 @@ describe('экран «Задачі»: колонки Pipedrive и выделе�
     const table = screen.getByRole('table', { name: 'Задачі' })
     expect(await axeViolations(table)).toEqual([])
   }, 15_000)
+})
+
+describe('экран «Задачі»: панель «Налаштування стовпців» (тикет crm-pipedrive-look/15)', () => {
+  async function headers(): Promise<string[]> {
+    const table = await screen.findByRole('table', { name: 'Задачі' })
+    return within(table)
+      .getAllByRole('columnheader')
+      .filter((th) => !th.classList.contains('list-table__check'))
+      .map((th) => (th.textContent ?? '').replace(/[↑↓↕]/g, '').trim())
+  }
+
+  function panelOrder(panel: HTMLElement): string[] {
+    return within(within(panel).getByRole('list', { name: /^Видимі/ }))
+      .getAllByRole('checkbox')
+      .map((box) => (box.closest('label')?.textContent ?? '').trim())
+  }
+
+  async function openPanel(): Promise<HTMLElement> {
+    await userEvent.click(screen.getByRole('button', { name: 'Налаштування стовпців' }))
+    return screen.findByRole('dialog', { name: 'Налаштування стовпців' })
+  }
+
+  it('порядок колонок таблицы после «Зберегти» равен порядку в панели и уходит на сервер', async () => {
+    renderPage()
+    await shownSubjects()
+    expect(await headers()).toEqual(PIPEDRIVE_HEADERS)
+    const panel = await openPanel()
+    expect(panelOrder(panel)).toEqual(PIPEDRIVE_HEADERS)
+
+    await userEvent.click(
+      within(panel).getByRole('button', { name: 'Перемістити «Відповідальний» вище' }),
+    )
+    await userEvent.click(within(panel).getByRole('button', { name: 'Перемістити «Тема» вище' }))
+    // «Важливість» — во вкладке «Задача» невидимых, встаёт в конец видимых.
+    await userEvent.click(within(panel).getByRole('checkbox', { name: 'Важливість' }))
+    const order = panelOrder(panel)
+    expect(order.slice(0, 2)).toEqual(['Тема', 'Виконано'])
+    expect(order.at(-1)).toBe('Важливість')
+    await userEvent.click(within(panel).getByRole('button', { name: 'Зберегти' }))
+
+    await waitFor(async () => expect(await headers()).toEqual(order))
+    await waitFor(() => expect(screenApi.savedColumns).toHaveLength(order.length))
+    expect(screenApi.savedColumns?.slice(0, 2)).toEqual(['subject', 'done'])
+    expect(screenApi.savedColumns?.at(-1)).toBe('priority')
+  })
+
+  it('«Скасувати» не меняет таблицу; «Стовпці за замовчуванням» возвращает 13 колонок Pipedrive', async () => {
+    screenApi.savedColumns = ['owner', 'subject']
+    renderPage()
+    await shownSubjects()
+    await waitFor(async () => expect(await headers()).toEqual(['Відповідальний', 'Тема']))
+
+    let panel = await openPanel()
+    await userEvent.click(within(panel).getByRole('button', { name: 'Перемістити «Тема» вище' }))
+    await userEvent.click(within(panel).getByRole('button', { name: 'Скасувати' }))
+    expect(await headers()).toEqual(['Відповідальний', 'Тема'])
+    expect(screenApi.savedColumns).toEqual(['owner', 'subject'])
+
+    panel = await openPanel()
+    expect(panelOrder(panel)).toEqual(['Відповідальний', 'Тема'])
+    await userEvent.click(within(panel).getByRole('button', { name: 'Стовпці за замовчуванням' }))
+    expect(panelOrder(panel)).toEqual(PIPEDRIVE_HEADERS)
+    await userEvent.click(within(panel).getByRole('button', { name: 'Зберегти' }))
+    await waitFor(async () => expect(await headers()).toEqual(PIPEDRIVE_HEADERS))
+    await waitFor(() => expect(screenApi.savedColumns).toBeNull())
+  })
+
+  it('панель на экране задач — без нарушений axe', async () => {
+    renderPage()
+    await shownSubjects()
+    const panel = await openPanel()
+    expect(await axeViolations(panel)).toEqual([])
+  })
 })
 
 describe('экран «Задачі»: формат дат и времени (тикет crm-pipedrive-look/39)', () => {
