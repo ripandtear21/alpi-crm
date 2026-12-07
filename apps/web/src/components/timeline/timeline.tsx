@@ -1,7 +1,21 @@
 import { formatPhone, isNoteEmpty, noteImageSrc } from '@alpi/shared'
-import { type QueryKey, useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import {
+  type QueryKey,
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { type ChangeEvent, type FormEvent, type ReactNode, useMemo, useState } from 'react'
+import {
+  type ChangeEvent,
+  createContext,
+  type FormEvent,
+  type ReactNode,
+  useContext,
+  useMemo,
+  useState,
+} from 'react'
 import { useTranslation } from 'react-i18next'
 import type { Format } from '../../format/format.ts'
 import { useFormat } from '../../format/format-provider.tsx'
@@ -10,6 +24,7 @@ import { Button } from '../../ui/button.tsx'
 import { cx } from '../../ui/cx.ts'
 import { Progress } from '../../ui/feedback.tsx'
 import { Field, Input } from '../../ui/field.tsx'
+import { Menu } from '../../ui/menu.tsx'
 import { Tabs } from '../../ui/tabs.tsx'
 import { NoteEditor, type NoteImages } from '../note-editor/note-editor.tsx'
 import { NoteHtml } from '../note-editor/note-html.tsx'
@@ -17,6 +32,7 @@ import { projectQueryKey, useProjectCode } from '../project-switcher/current-pro
 import { TaskForm } from '../task-form/task-form.tsx'
 import {
   MAX_FILE_BYTES,
+  MAX_PINNED_NOTES,
   type TimelineApi,
   TimelineApiError,
   type TimelineCounts,
@@ -44,10 +60,53 @@ import './timeline.css'
 // NoteEditor, текст в «Історії» — NoteHtml (вторая очистка на клиенте, превью картинок файлов
 // CRM). Картинка из редактора загружается файлом этой записи; превью — содержимое файла через
 // клиент ленты (запрос с заголовком проекта).
+//
+// Закреплённые заметки (тикет crm-pipedrive-look/32): у заметки «Історії» — меню «⋯» с пунктом
+// «Закріпити» / «Відкріпити» (любая заметка записи при праве менять её), у закреплённой —
+// булавка; у поля заметки — «Закріплено N/100», как «2/100 notes» в Pipedrive. Что закреплено,
+// лента берёт из списка закреплённых (usePinnedNotes) — тот же запрос показывает «Фокус».
 
 /** Корень ключей кэша ленты записи: экран сбрасывает его после своих изменений записи. */
 export function timelineQueryKey(projectId: string, entity: TimelineEntity, id: string): QueryKey {
   return projectQueryKey(projectId, 'timeline', entity, id)
+}
+
+/** Запись ленты: клиент, проект, вид и id — всё, что нужно запросам её заметок. */
+export type TimelineRecord = Pick<TimelineProps, 'api' | 'projectId' | 'entity' | 'id'>
+
+/**
+ * Право менять запись для блока из пропа `focus` («Фокус», focus.tsx): экраны считают его для
+ * ленты (`canWrite`), «Фокус» читает его отсюда — один расчёт на экран. Вне ленты — false.
+ */
+const CanWriteContext = createContext(false)
+
+export function useTimelineCanWrite(): boolean {
+  return useContext(CanWriteContext)
+}
+
+/** Закреплённые заметки записи: один запрос на «Фокус», булавки «Історії» и счётчик. */
+export function usePinnedNotes({ api, projectId, entity, id }: TimelineRecord) {
+  return useQuery({
+    queryKey: [...timelineQueryKey(projectId, entity, id), 'pinned'],
+    queryFn: () => api.pinnedNotes(projectId, entity, id),
+  })
+}
+
+/**
+ * Закрепить (`true`) или открепить (`false`) заметку. После ответа — и после 404 (заметку уже
+ * убрали) — лента записи перечитывается вся: «Фокус», булавки, счётчик и «Історія».
+ */
+export function usePinNote({ api, projectId, entity, id }: TimelineRecord, noteId: string) {
+  const queryClient = useQueryClient()
+  const refresh = () =>
+    queryClient.invalidateQueries({ queryKey: timelineQueryKey(projectId, entity, id) })
+  return useMutation({
+    mutationFn: (pinned: boolean) => api.pinNote(projectId, entity, id, noteId, pinned),
+    onSuccess: refresh,
+    onError: (error) => {
+      if (error instanceof TimelineApiError && error.status === 404) refresh()
+    },
+  })
 }
 
 /**
@@ -96,7 +155,7 @@ export function Timeline(props: TimelineProps) {
   return (
     <div className="timeline">
       {props.canWrite && <Composer {...props} onAdded={refresh} />}
-      {props.focus}
+      <CanWriteContext.Provider value={props.canWrite}>{props.focus}</CanWriteContext.Provider>
       <section className="timeline__history" aria-labelledby="timeline-history">
         <h2 id="timeline-history" className="timeline__title">
           {t('history')}
@@ -124,7 +183,7 @@ export function Timeline(props: TimelineProps) {
 }
 
 /** Картинки заметок записи: загрузка файлом этой записи и содержимое файла CRM для превью. */
-function useNoteImages({ api, projectId, entity, id }: TimelineProps): NoteImages {
+export function useNoteImages({ api, projectId, entity, id }: TimelineRecord): NoteImages {
   return useMemo(
     () => ({
       async upload(file: File) {
@@ -137,7 +196,8 @@ function useNoteImages({ api, projectId, entity, id }: TimelineProps): NoteImage
   )
 }
 
-function useErrorText() {
+/** Текст отказа API по его коду; незнакомый — «Не вдалося виконати дію». */
+export function useErrorText() {
   const { t } = useTranslation('timeline')
   return (error: unknown) => {
     const code = error instanceof TimelineApiError ? error.code : ''
@@ -191,6 +251,7 @@ function NoteForm(props: TimelineProps & { onAdded: () => void }) {
   const { t } = useTranslation('timeline')
   const errorText = useErrorText()
   const images = useNoteImages(props)
+  const pinned = usePinnedNotes(props)
   const [text, setText] = useState('')
   // Новый ключ — пустой редактор после сохранения.
   const [round, setRound] = useState(0)
@@ -224,6 +285,11 @@ function NoteForm(props: TimelineProps & { onAdded: () => void }) {
         <Button type="submit" variant="primary" size="sm" busy={add.isPending}>
           {t('note.save')}
         </Button>
+        {pinned.data && (
+          <span className="timeline__pin-count">
+            {t('note.pinnedCount', { n: pinned.data.length, max: MAX_PINNED_NOTES })}
+          </span>
+        )}
       </div>
     </form>
   )
@@ -300,6 +366,8 @@ function History(
 ) {
   const { t } = useTranslation('timeline')
   const { filter, pages } = props
+  const pinned = usePinnedNotes(props)
+  const pinnedIds = new Set(pinned.data?.map((note) => note.id))
 
   if (pages.isPending) return <p className="timeline__empty">{t('loading')}</p>
   if (pages.isError) {
@@ -315,7 +383,12 @@ function History(
     <>
       <ol className="timeline__list" aria-label={t('history')}>
         {items.map((item) => (
-          <TimelineRow key={`${item.kind}-${item.id}`} item={item} {...props} />
+          <TimelineRow
+            key={`${item.kind}-${item.id}`}
+            item={item}
+            pinned={item.kind === 'note' && pinnedIds.has(item.id)}
+            {...props}
+          />
         ))}
       </ol>
       {pages.hasNextPage && (
@@ -334,10 +407,12 @@ function History(
 
 const ICONS: Record<TimelineKind, string> = { note: '✎', file: '⎙', change: '↻', task: '✓' }
 
-function TimelineRow(props: TimelineProps & { item: TimelineItem; onChanged: () => void }) {
+function TimelineRow(
+  props: TimelineProps & { item: TimelineItem; pinned: boolean; onChanged: () => void },
+) {
   const { t } = useTranslation('timeline')
   const format = useFormat()
-  const { item, currentUserId, canWrite, canDeleteOthers } = props
+  const { item, pinned, currentUserId, canWrite, canDeleteOthers } = props
   const when = format.formatDateTime(item.occurredAt)
   const own = item.actorId !== null && item.actorId === currentUserId
   // Своё меняет и удаляет тот, кто может менять запись; чужое удаляет право «удалять».
@@ -364,6 +439,16 @@ function TimelineRow(props: TimelineProps & { item: TimelineItem; onChanged: () 
           <UndoMark operation={item.change.operation} />
         )}
         <p className="timeline__meta">
+          {pinned && (
+            <span
+              className="timeline__pin"
+              role="img"
+              aria-label={t('note.pinned')}
+              title={t('note.pinned')}
+            >
+              <PinIcon />
+            </span>
+          )}
           <time dateTime={item.occurredAt}>{when}</time>
           <span>
             {item.actorApiKeyId
@@ -524,72 +609,126 @@ function DeleteButton({
   )
 }
 
+/** Булавка закреплённой заметки: одноцветный inline SVG цвета текста, как значки редактора. */
+export function PinIcon() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 16 16"
+      aria-hidden="true"
+      focusable="false"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M5.5 2h5" />
+      <path d="M6.5 2v4l-2 3h7l-2-3V2" />
+      <path d="M8 9v5" />
+    </svg>
+  )
+}
+
+/** «Змінити» заметки: редактор с её HTML; «Зберегти нотатку» отправляет новый текст. */
+export function NoteEditForm(
+  props: TimelineRecord & {
+    noteId: string
+    html: string
+    onSaved: () => void
+    onCancel: () => void
+  },
+) {
+  const { api, projectId, entity, id, noteId, html, onSaved, onCancel } = props
+  const { t } = useTranslation('timeline')
+  const errorText = useErrorText()
+  const images = useNoteImages(props)
+  const [draft, setDraft] = useState(html)
+  const save = useMutation({
+    mutationFn: (text: string) => api.updateNote(projectId, entity, id, noteId, text),
+    onSuccess: onSaved,
+  })
+  const submit = () => {
+    if (!isNoteEmpty(draft)) save.mutate(draft)
+  }
+  return (
+    <form
+      className="timeline__form"
+      aria-label={t('note.edit')}
+      onSubmit={(event) => {
+        event.preventDefault()
+        submit()
+      }}
+    >
+      <NoteEditor
+        label={t('note.text')}
+        initialHtml={html}
+        images={images}
+        onChange={setDraft}
+        onSubmit={submit}
+        {...(save.isError ? { error: errorText(save.error) } : {})}
+      />
+      <div className="timeline__actions">
+        <Button type="submit" size="sm" variant="primary" busy={save.isPending}>
+          {t('note.save')}
+        </Button>
+        <Button size="sm" variant="quiet" onClick={onCancel}>
+          {t('cancel')}
+        </Button>
+      </div>
+    </form>
+  )
+}
+
 function NoteBody(
   props: TimelineProps & {
     item: TimelineItem
     note: NonNullable<TimelineItem['note']>
+    pinned: boolean
     canEdit: boolean
     canDelete: boolean
     onChanged: () => void
   },
 ) {
-  const { api, projectId, entity, id, item, note, canEdit, canDelete, onChanged } = props
+  const { api, projectId, entity, id, item, note, pinned, canWrite, canEdit, canDelete } = props
+  const { onChanged } = props
   const { t } = useTranslation('timeline')
   const errorText = useErrorText()
   const images = useNoteImages(props)
-  const [draft, setDraft] = useState<string | null>(null)
-  const save = useMutation({
-    mutationFn: (text: string) => api.updateNote(projectId, entity, id, item.id, text),
-    onSuccess: () => {
-      setDraft(null)
-      onChanged()
-    },
-  })
+  const [editing, setEditing] = useState(false)
   const remove = useMutation({
     mutationFn: () => api.deleteNote(projectId, entity, id, item.id),
     onSuccess: onChanged,
   })
-  const error = save.error ?? remove.error
+  // Закрепить можно любую заметку записи: нужно право менять запись, авторство не важно.
+  const pin = usePinNote(props, item.id)
+  const error = remove.error ?? pin.error
 
-  if (draft !== null) {
-    const submit = () => {
-      if (!isNoteEmpty(draft)) save.mutate(draft)
-    }
+  if (editing) {
     return (
-      <form
-        className="timeline__form"
-        aria-label={t('note.edit')}
-        onSubmit={(event) => {
-          event.preventDefault()
-          submit()
+      <NoteEditForm
+        api={api}
+        projectId={projectId}
+        entity={entity}
+        id={id}
+        noteId={item.id}
+        html={note.text}
+        onSaved={() => {
+          setEditing(false)
+          onChanged()
         }}
-      >
-        <NoteEditor
-          label={t('note.text')}
-          initialHtml={note.text}
-          images={images}
-          onChange={setDraft}
-          onSubmit={submit}
-          {...(save.isError ? { error: errorText(save.error) } : {})}
-        />
-        <div className="timeline__actions">
-          <Button type="submit" size="sm" variant="primary" busy={save.isPending}>
-            {t('note.save')}
-          </Button>
-          <Button size="sm" variant="quiet" onClick={() => setDraft(null)}>
-            {t('cancel')}
-          </Button>
-        </div>
-      </form>
+        onCancel={() => setEditing(false)}
+      />
     )
   }
   return (
     <>
       <NoteHtml className="timeline__note" html={note.text} images={images} />
-      {(canEdit || canDelete) && (
+      {(canEdit || canDelete || canWrite) && (
         <div className="timeline__actions">
           {canEdit && (
-            <Button size="sm" variant="quiet" onClick={() => setDraft(note.text)}>
+            <Button size="sm" variant="quiet" onClick={() => setEditing(true)}>
               {t('note.edit')}
             </Button>
           )}
@@ -598,6 +737,22 @@ function NoteBody(
               label={t('note.delete')}
               busy={remove.isPending}
               onConfirm={() => remove.mutate()}
+            />
+          )}
+          {canWrite && (
+            <Menu
+              label={t('note.actions')}
+              icon="⋯"
+              variant="quiet"
+              size="sm"
+              items={[
+                {
+                  id: 'pin',
+                  label: pinned ? t('note.unpin') : t('note.pin'),
+                  disabled: pin.isPending,
+                  onSelect: () => pin.mutate(!pinned),
+                },
+              ]}
             />
           )}
         </div>

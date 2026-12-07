@@ -12,6 +12,11 @@ import type { Task, TaskOwner } from '../task-form/tasks-api.ts'
 // (`/tasks/owners?for=filter`) и удаляет задачу в корзину. Типы задач, отметка «виконано» и окно
 // задачи — клиент задач из контекста (useTasksApi, useCompleteTask, TaskDialog тикета
 // crm-tasks/05).
+//
+// Закреплённые заметки (тикет crm-pipedrive-look/32; контракт — тикет 02,
+// apps/api/src/notes/notes.ts): список — `…/notes?pinned=true`, закрепить — `PUT`, открепить —
+// `DELETE …/notes/:noteId/pin`. Строки ленты не знают, закреплена ли заметка: «Історія» берёт это
+// из того же списка закреплённых.
 
 /** Вид записи — сегмент пути API. */
 export type TimelineEntity = 'deals' | 'contacts' | 'organizations'
@@ -75,6 +80,24 @@ export interface TimelineCounts {
   file: number
 }
 
+/** Наибольшее число закреплённых заметок записи — MAX_PINNED_NOTES API (notes/openapi.ts). */
+export const MAX_PINNED_NOTES = 100
+
+/** Заметка, как её отдают `…/notes` и `…/notes/:noteId/pin` (apps/api/src/notes/notes.ts, NoteView). */
+export interface Note {
+  id: string
+  text: string
+  /** Автор-пользователь; null — автор ключ API. */
+  authorId: string | null
+  authorApiKeyId: string | null
+  /** Имя пользователя или название ключа. */
+  authorName: string | null
+  createdAt: string
+  updatedAt: string
+  /** Закреплена с этого момента; null — не закреплена. */
+  pinnedAt: string | null
+}
+
 export interface TimelinePage {
   items: TimelineItem[]
   nextCursor: string | null
@@ -116,6 +139,19 @@ export interface TimelineApi {
     text: string,
   ): Promise<void>
   deleteNote(projectId: string, entity: TimelineEntity, id: string, noteId: string): Promise<void>
+  /** Закреплённые заметки записи, новые сверху (их не больше MAX_PINNED_NOTES). */
+  pinnedNotes(projectId: string, entity: TimelineEntity, id: string): Promise<Note[]>
+  /**
+   * Закрепить (`pinned: true`) или открепить заметку записи — любую, с правом менять запись.
+   * Отказы: 422 PIN_LIMIT_REACHED, 404 NOTE_NOT_FOUND.
+   */
+  pinNote(
+    projectId: string,
+    entity: TimelineEntity,
+    id: string,
+    noteId: string,
+    pinned: boolean,
+  ): Promise<Note>
   /**
    * Загрузка: тело запроса — сам файл, имя — в `?name=`; ответ — id нового файла (картинка
    * заметки встаёт в текст путём этого файла, тикет crm-pipedrive-look/45).
@@ -144,8 +180,8 @@ const TASK_FILTER: Record<TimelineEntity, string> = {
   organizations: 'organization',
 }
 
-/** Страница списка задач — наибольшая, что принимает API (PAGE_LIMIT_MAX). */
-const TASKS_PAGE_LIMIT = 200
+/** Страница списков задач и заметок — наибольшая, что принимает API (PAGE_LIMIT_MAX). */
+const PAGE_LIMIT = 200
 
 export function createTimelineApi(
   fetchImpl: typeof fetch = (...args) => fetch(...args),
@@ -200,6 +236,24 @@ export function createTimelineApi(
     async deleteNote(projectId, entity, id, noteId) {
       await send(projectId, 'DELETE', `${base(entity, id)}/notes/${noteId}`)
     },
+    async pinnedNotes(projectId, entity, id) {
+      const notes: Note[] = []
+      let cursor: string | null = null
+      do {
+        const params = new URLSearchParams({ pinned: 'true', limit: String(PAGE_LIMIT) })
+        if (cursor) params.set('cursor', cursor)
+        const res = await send(projectId, 'GET', `${base(entity, id)}/notes?${params}`)
+        const page = (await res.json()) as Page<Note>
+        notes.push(...page.data)
+        cursor = page.next_cursor
+      } while (cursor)
+      return notes
+    },
+    async pinNote(projectId, entity, id, noteId, pinned) {
+      const path = `${base(entity, id)}/notes/${encodeURIComponent(noteId)}/pin`
+      const res = await send(projectId, pinned ? 'PUT' : 'DELETE', path)
+      return (await res.json()) as Note
+    },
     async uploadFile(projectId, entity, id, file) {
       const name = encodeURIComponent(file.name)
       const res = await send(projectId, 'POST', `${base(entity, id)}/files?name=${name}`, {
@@ -222,7 +276,7 @@ export function createTimelineApi(
         const params = new URLSearchParams({
           [TASK_FILTER[entity]]: id,
           done: 'false',
-          limit: String(TASKS_PAGE_LIMIT),
+          limit: String(PAGE_LIMIT),
         })
         if (cursor) params.set('cursor', cursor)
         const res = await send(projectId, 'GET', `/tasks?${params}`)
