@@ -21,9 +21,9 @@ Source: просьба владельца 2026-12-07 ~11:05Z «фильтры н
 - `apps/web/src/routes/deals/list/filter-editor.tsx` (окно вместо панели), `filter-editor.test.tsx`
 - `apps/web/src/components/filter-menu/condition-row.tsx`, `filter-menu.css`, `filter-menu.tsx` (как открывается редактор), `save-filter-form.tsx` (имя и видимость уходят в окно), `record-picker.tsx` (чипы значений); `apps/web/src/routes/deals/list/filter-columns.test.tsx`, тесты рядом (`filter-menu.test.tsx`, `save-filter-form.test.tsx`, `record-picker.test.tsx`)
 - `apps/web/src/routes/deals/list/list-view.tsx`, `apps/web/src/routes/deals/kanban-page.tsx`, `apps/web/src/routes/tasks/tasks-page.tsx` — только место открытия редактора
-- `apps/web/src/ui/` — если нужен общий компонент модального окна
-- `apps/web/src/locales/{uk,ru}/filters.json`
-- `e2e/` — новый файл сценария редактора фильтра; существующие e2e-файлы, которые открывают боковую панель редактора, — только селекторы
+- `apps/web/src/ui/dialog.tsx` (новый, если нужен общий компонент модального окна), `apps/web/src/ui/ui.css`
+- `apps/web/src/locales/uk/filters.json`, `apps/web/src/locales/ru/filters.json`
+- `e2e/crm-filters-acceptance.spec.ts` — новый сценарий окна редактора (в существующем файле: новый e2e-файл потребовал бы своего проекта в `playwright.config.ts`); `e2e/crm-rates-acceptance.spec.ts`, `e2e/fields-acceptance.spec.ts`, `e2e/support/app.ts` — только селекторы, где они открывают боковую панель редактора
 
 ## Done when
 
@@ -31,7 +31,7 @@ Source: просьба владельца 2026-12-07 ~11:05Z «фильтры н
 - [ ] Тест строки условия: объект, поле, оператор и корзина в одной строке, значение — строкой ниже; несколько значений списка показываются чипами, × убирает чип; удаление по кнопке с доступным именем.
 - [ ] Тест: сохранённый фильтр с вложенной группой открывается только для чтения с пояснением.
 - [ ] Тест: у нового фильтра нет «Видалити» и «Зберегти як новий»; «Зберегти як новий» создаёт второй фильтр, исходный не меняется; имя, видимость и флажок столбцов сохраняются из окна (тесты `filter-columns.test.tsx` проходят на окне).
-- [ ] e2e: создать фильтр в окне на списке сделок, сохранить, открыть снова — условия на своих местах.
+- [ ] e2e (`crm-filters-acceptance.spec.ts`): создать фильтр в окне на списке сделок, сохранить, открыть снова — условия на своих местах.
 - [ ] Скриншоты светлой и тёмной темы 1440 px и 390 px: окно нового фильтра и окно сохранённого с двумя условиями в «ВСЕ» и одним в «ЛЮБОЕ» — сверка со скриншотом владельца.
 - [ ] Проверка axe без нарушений (окно: роль dialog, имя, фокус).
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).

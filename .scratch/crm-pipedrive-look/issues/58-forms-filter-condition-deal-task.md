@@ -17,7 +17,7 @@ Source: отчёт о проверке вёрстки `~/projects/alpi-crm-scree
 - `apps/web/src/components/deal-labels/label-picker.tsx`, `deal-labels.css`
 - `apps/web/src/components/task-form/task-form.tsx`, `task-form.css`, `link-field.tsx`
 - `apps/web/src/components/task-type-chips/**` (если ряд типов формы берёт этот компонент)
-- `apps/web/src/locales/{uk,ru}/deals.json`, `tasks.json`
+- `apps/web/src/locales/uk/deals.json`, `apps/web/src/locales/ru/deals.json`, `apps/web/src/locales/uk/tasks.json`, `apps/web/src/locales/ru/tasks.json`
 - тесты рядом (`label-picker.test.tsx`, тесты формы задачи и окна сделки)
 
 ## Done when
