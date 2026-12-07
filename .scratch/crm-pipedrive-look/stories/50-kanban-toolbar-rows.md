@@ -9,7 +9,7 @@ Kind: pr · Epic: crm-pipedrive-look · Ticket: 50 · PR: - · Language: ru
 
 ## 2. Общая панель: одна высота и один радиус, ссылки без отступа
 
-Code: `apps/web/src/components/page-toolbar/page-toolbar.css:41-64` · key lines: 41, 42, 54, 55, 60
+Code: `apps/web/src/components/page-toolbar/page-toolbar.css:49-72` · key lines: 49, 50, 62, 63, 68
 ```css
 .page-toolbar :is(.ui-button, .ui-select, .ui-input):not(.ui-popup *) {
   min-height: var(--control-h);
@@ -130,13 +130,34 @@ Code: `apps/web/src/routes/deals/kanban-page.tsx:885-893` · key lines: 885, 889
                     </Button>
                   }
 ```
-- Что делает: кнопка закрытых сделок уходит в новый слот `aside` компонента `QuickConditions`. Слот рисуется в строке его кнопок справа (`.quick-conditions__aside`, `margin-left: auto`).
+- Что делает: кнопка закрытых сделок уходит в новый слот `aside` компонента `QuickConditions`. Слот стоит последним в строке его кнопок (`.quick-conditions__aside`). К правому краю панели его прижимает `margin-left: auto`, но только вместе с правилом шага 6: без него сдвигать некуда.
 - Почему здесь: тикет называет `quick-conditions.tsx`. Черновики условий `QuickConditions` выводит над своими кнопками. Если поставить «Показати закриті угоди» в правый слот строки панели, то с открытыми условиями кнопка встала бы посередине по высоте, а не в строке «Додати умову».
 - Без него: «Показати закриті угоди» стояла во второй строке рядом с сортировкой.
 - Требование: [Что сделать](../issues/50-kanban-toolbar-rows.md#что-сделать), п. 2
 - Риски и пробелы test-ов: слот необязательный. Списки и задачи, где `QuickConditions` тоже используется, не меняются.
 
-## 6. Закреплённые фильтры — чипы 30 px
+## 6. Строка «Додати умову» на всю ширину панели
+
+Code: `apps/web/src/components/page-toolbar/page-toolbar.css:28-37` · key lines: 35, 36
+```css
+.page-toolbar__start {
+  flex: 1 1 auto;
+}
+
+/* Строка «Додати умову» заполняет «слева» целиком, иначе fieldset шириной в свои кнопки и
+   слот `aside` («Показати закриті угоди», margin-left: auto в filter-menu.css) некуда сдвинуть
+   вправо: кнопка стояла сразу за «Додати умову» (проверка PR #266). */
+.page-toolbar__start > .quick-conditions {
+  flex: 1 1 auto;
+}
+```
+- Что делает: слот «слева» занимает остаток строки, а fieldset «Додати умову» внутри него растягивается на всю ширину слота. Строка его кнопок становится шириной во всю панель, и `margin-left: auto` слота `aside` уводит «Показати закриті угоди» к правому краю.
+- Почему здесь: тикет называет `components/page-toolbar/**`. Проверка PR #266 нашла, что без этого правила кнопка стоит сразу за «Додати умову»: правый край кнопки 275 px при строке 1198 px. Правило в стилях панели, потому что fieldset растягивается только внутри её слота. Списки и задачи выводят `QuickConditions` вне панели, и правило их не задевает.
+- Без него: fieldset — обычный flex-элемент шириной в свои кнопки, `margin-left: auto` ничего не сдвигает.
+- Требование: [Что сделать](../issues/50-kanban-toolbar-rows.md#что-сделать), п. 2, строка 3
+- Риски и пробелы test-ов: happy-dom не раскладывает страницу, поэтому `page-toolbar-css.test.ts` проверяет правила, а тест канбана — разметку, на которую они опираются. Положение кнопки замерено в headless Chromium с настоящими стилями (шаг «Как проверено»). Автотеста с раскладкой нет.
+
+## 7. Закреплённые фильтры — чипы 30 px
 
 Code: `apps/web/src/components/filter-menu/filter-menu.css:159-174` · key lines: 162, 164, 168
 ```css
@@ -163,28 +184,30 @@ Code: `apps/web/src/components/filter-menu/filter-menu.css:159-174` · key lines
 - Требование: [Что сделать](../issues/50-kanban-toolbar-rows.md#что-сделать), п. 2
 - Риски и пробелы test-ов: внутренний отступ чипа 12 px оставлен: п. 4 тикета («у чипов нет горизонтального padding») прочитан как «край первого чипа — край доски». Чип без внутреннего отступа выглядел бы как текст на фоне.
 
-## 7. Что сознательно не меняли
+## 8. Что сознательно не меняли
 
 - Видимый `<h1>` «Угоди» — его прячет тикет 63.
 - `ui/button.tsx` и `ui/ui.css`: их правит тикет 49 той же волны. Вид кнопки создания — класс `page-toolbar__create` и токены, а не новый вариант `Button`.
 - Списки и задачи на панели — тикеты 51 и 52.
 - Кнопка «⋯» на канбане: для неё нет действий.
 
-## 8. Как проверено
+## 9. Как проверено
 
 - `pnpm vitest run apps/web/src/routes/deals/kanban-page.test.tsx apps/web/src/i18n/i18n.test.ts apps/web/src/components/page-toolbar apps/web/src/components/filter-menu/pinned-filters.test.tsx apps/web/src/components/filter-menu/quick-conditions.test.tsx` — exit 0 (100 тестов).
 - `pnpm vitest run apps/web/src/styles/tokens.test.ts apps/web/src/components/view-switcher apps/web/src/components/filter-menu` — exit 0. Под нагрузкой машины часть тестов `filter-menu.test.tsx` и `record-picker.test.tsx` падала по лимиту 5 с. С `--testTimeout=30000` прошли.
 - Мутанты (файл восстановлен из копии): `aria-label` выбора воронки снят; чипу вернули `ui-button--quiet`; `CreateButton` с `ui-button--primary`; стрелка сортировки после меню; `aside` без своего класса; светлый `--create` `#4caf50`; строка без `align-items: center`; пустой слот «справа» выводится. Каждый мутант ломает свой тест.
 - `gate fast` (lint, typecheck) — exit 0.
+- Доработка после проверки PR #266. `pnpm vitest run apps/web/src/components/page-toolbar/page-toolbar-css.test.ts` и `pnpm vitest run apps/web/src/routes/deals/kanban-page.test.tsx` — exit 0. Мутанты: правило `.page-toolbar__start > .quick-conditions` убрано — красный `page-toolbar-css.test.ts`; содержимое «слева» обёрнуто лишним `div` в `ToolbarRow` — красный тест порядка панели канбана.
+- Замер в headless Chromium с настоящими `tokens.css`, `ui.css`, `filter-menu.css` и `page-toolbar.css`: при строке 1200 px и 390 px, с черновиком условия и без него правый край «Показати закриті угоди» совпадает с правым краем строки. Без нового правила кнопка стоит на 246 px при любой ширине строки.
 
 ## Проверить себя
 
 1. Почему чип закреплённого фильтра не использует класс `ui-button`?
    - Ответ: внутри `.page-toolbar` все `.ui-button` получают высоту 36 px, а чип по тикету 30 px.
-   - Строки: `apps/web/src/components/page-toolbar/page-toolbar.css:41-44`
+   - Строки: `apps/web/src/components/page-toolbar/page-toolbar.css:49-52`
 2. Почему «Показати закриті угоди» передана в `QuickConditions`, а не в правый слот третьей строки?
    - Ответ: черновики условий выводятся над кнопкой «Додати умову». В правом слоте строки кнопка встала бы по центру высоты всего блока, а не рядом с «Додати умову».
    - Строки: `apps/web/src/routes/deals/kanban-page.tsx:885-893`
-3. Что проверяет тест токенов кнопки создания и почему не взят яркий зелёный Pipedrive?
-   - Ответ: контраст белого текста на `--create` и `--create-hover` не ниже 4,5 : 1 в обеих темах. Яркий зелёный этот порог не проходит.
-   - Строки: `apps/web/src/styles/tokens.css:188-192`
+3. Почему `margin-left: auto` у слота `aside` сам по себе не прижимал «Показати закриті угоди» к правому краю?
+   - Ответ: fieldset «Додати умову» был шириной в свои кнопки, и сдвигать было некуда. Правило `.page-toolbar__start > .quick-conditions` растягивает его на весь слот «слева».
+   - Строки: `apps/web/src/components/page-toolbar/page-toolbar.css:32-37`
