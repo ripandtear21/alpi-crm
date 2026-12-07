@@ -160,3 +160,11 @@ Code: `apps/web/src/routes/deals/list/lists.css:3-23` · key lines: 8, 9, 13, 18
 3. Почему правило отступа до таблицы написано как `.page-toolbar.list-toolbar`, а не `.list-toolbar`?
    Answer: у `.page-toolbar` свой `margin-bottom` 16 px в одном классе; два класса сильнее при любом порядке подключения стилей.
    Lines: `apps/web/src/routes/deals/list/lists.css:8-10`
+
+## 9. Что нашёл review и что осталось
+
+> VERIFIED
+> Consider: [low] на 390 px первая строка панели сделок переносится на 4 визуальные строки (168 px; apps/web/src/routes/deals/list/list-view.tsx:672-788). Логических строк две, горизонтального переполнения нет. Читать ли пункт «панель в 2 строки» на 390 px как две видимые строки — решение владельца.
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 82579
+> Не проверял: тесты при полной параллельности; pnpm build целиком; hasTouch на 390 px; axe в настоящем браузере.
