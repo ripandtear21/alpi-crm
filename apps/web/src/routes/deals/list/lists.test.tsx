@@ -1175,16 +1175,187 @@ describe('список сделок', () => {
       expect(api.columnSaves).toEqual([])
     })
 
-    it('панель на экране списка — без нарушений axe; невидимые — во вкладке «Угода»', async () => {
+    it('панель на экране списка — без нарушений axe; невидимые — во вкладках «Угода», «Контакт», «Організація»', async () => {
       await renderAt('/deals/list', fakeListsApi({ deals: [fakeDealRow()] }))
       const panel = await openPanel()
+      // Колонки полей контакта и организации (тикет crm-pipedrive-look/16) — своими вкладками.
       expect(
         within(within(panel).getByRole('tablist'))
           .getAllByRole('tab')
           .map((tab) => tab.textContent),
-      ).toEqual(['Угода'])
+      ).toEqual(['Угода', 'Контакт', 'Організація'])
       expect(await axeViolations(panel)).toEqual([])
     })
+  })
+
+  describe('колонки полей контакта и организации (тикет crm-pipedrive-look/16)', () => {
+    const ORG_FIELD = '00000000-0000-4000-9770-000000000001'
+    const CONTACT_FIELD = '00000000-0000-4000-9770-000000000002'
+
+    /** Своё поле контакта или организации: вкладка «Контакт» / «Організація» панели. */
+    const relatedField = (
+      id: string,
+      entity: 'contact' | 'organization',
+      code: string,
+      nameUk: string,
+    ): FieldDefinitionSummary => ({
+      id,
+      entity,
+      groupId: '00000000-0000-4000-9770-000000009999',
+      code,
+      type: 'text',
+      nameUk,
+      nameRu: null,
+      position: 1,
+      pipelines: 'all',
+      required: { mode: 'none' },
+      isImportant: false,
+      isFrequentlyFiltered: false,
+      firstValueAt: null,
+      convertingTo: null,
+      archivedAt: null,
+      purgeRequestedAt: null,
+      options: [],
+      indexState: null,
+      indexError: null,
+    })
+
+    async function openPanel(): Promise<HTMLElement> {
+      fireEvent.click(await screen.findByRole('button', { name: 'Налаштування стовпців' }))
+      return screen.findByRole('dialog', { name: 'Налаштування стовпців' })
+    }
+
+    /** Отметить колонку `name` во вкладке `tab` «Невидимі» и сохранить. */
+    async function addColumn(tab: string, name: string) {
+      const panel = await openPanel()
+      fireEvent.click(within(panel).getByRole('tab', { name: tab }))
+      const list = await within(panel).findByRole('list', { name: `Невидимі: ${tab}` })
+      fireEvent.click(within(list).getByRole('checkbox', { name }))
+      fireEvent.click(within(panel).getByRole('button', { name: 'Зберегти' }))
+      await waitFor(() =>
+        expect(screen.queryByRole('dialog', { name: 'Налаштування стовпців' })).toBeNull(),
+      )
+    }
+
+    /** Колонки контакта и организации, которые просил последний запрос страницы. */
+    const requestedColumns = (api: FakeListsApi) =>
+      (
+        api.calls.filter((call) => call.method === 'page').at(-1)?.value as
+          | { columns?: readonly string[] }
+          | undefined
+      )?.columns ?? []
+
+    it('«Телефон (Контакт)» из вкладки «Контакт» — колонка со ссылкой tel:, сервер получает колонку в запросе', async () => {
+      const api = fakeListsApi({
+        deals: [
+          fakeDealRow({
+            title: 'Угода з телефоном',
+            contactPhone: '+380671112233',
+            contactEmail: 'olena@example.com',
+          }),
+        ],
+      })
+      await renderAt('/deals/list', api)
+      await table()
+      // Пока колонки нет, её значения не просят.
+      expect(requestedColumns(api)).toEqual([])
+      expect(screen.queryByRole('link', { name: '+380671112233' })).toBeNull()
+
+      await addColumn('Контакт', 'Телефон (Контакт)')
+
+      const header = await screen.findByRole('columnheader', { name: 'Телефон (Контакт)' })
+      // Перед названием — значок человека, он не входит в доступное имя.
+      expect(header.querySelector('svg[aria-hidden="true"]')).not.toBeNull()
+      // Сортировки по колонке контакта нет.
+      expect(header.getAttribute('aria-sort')).toBeNull()
+      const link = await within(await table()).findByRole('link', { name: '+380671112233' })
+      expect(link.getAttribute('href')).toBe('tel:+380671112233')
+      expect(requestedColumns(api)).toEqual(['contact.phone'])
+      await waitFor(() => expect(api.savedColumns.deals).toContain('contact.phone'))
+      // Email не запрошен — его в выдаче нет.
+      expect(screen.queryByText('olena@example.com')).toBeNull()
+    }, 15_000)
+
+    it('своё поле организации из вкладки «Організація» — значение в ячейке; email контакта — ссылка mailto:', async () => {
+      const api = fakeListsApi({
+        deals: [
+          fakeDealRow({
+            title: 'Угода з організацією',
+            contactEmail: 'olena@example.com',
+            organizationCustom: { galuz: 'Освіта' },
+            contactCustom: { misto: 'Київ' },
+          }),
+        ],
+      })
+      api.customFields = [
+        relatedField(ORG_FIELD, 'organization', 'galuz', 'Галузь'),
+        relatedField(CONTACT_FIELD, 'contact', 'misto', 'Місто'),
+      ]
+      api.savedColumns.deals = ['title', 'contact.email']
+      await renderAt('/deals/list', api)
+      const mail = await within(await table()).findByRole('link', { name: 'olena@example.com' })
+      expect(mail.getAttribute('href')).toBe('mailto:olena@example.com')
+
+      await addColumn('Організація', 'Галузь (Організація)')
+
+      const header = await screen.findByRole('columnheader', { name: 'Галузь (Організація)' })
+      expect(header.querySelector('svg[aria-hidden="true"]')).not.toBeNull()
+      await waitFor(async () =>
+        expect(
+          within(await table())
+            .getAllByRole('cell')
+            .map((cell) => cell.textContent),
+        ).toContain('Освіта'),
+      )
+      expect(requestedColumns(api)).toEqual(['contact.email', `organization.custom.${ORG_FIELD}`])
+      await waitFor(() =>
+        expect(api.savedColumns.deals).toEqual([
+          'title',
+          'contact.email',
+          `organization.custom.${ORG_FIELD}`,
+        ]),
+      )
+      // Поле контакта не выбрано — его значения в таблице нет.
+      expect(screen.queryByText('Київ')).toBeNull()
+    }, 15_000)
+
+    it('таблица и панель с колонками контакта и организации — без нарушений axe', async () => {
+      const api = fakeListsApi({
+        deals: [
+          fakeDealRow({
+            contactPhone: '+380671112233',
+            contactEmail: 'olena@example.com',
+            organizationAddress: 'Київ, вул. Вигадана, 1',
+            organizationWebsite: 'https://vyhadka.example',
+            organizationCustom: { galuz: 'Освіта' },
+          }),
+        ],
+      })
+      api.customFields = [relatedField(ORG_FIELD, 'organization', 'galuz', 'Галузь')]
+      api.savedColumns.deals = [
+        'title',
+        'contact.phone',
+        'contact.email',
+        'organization.address',
+        'organization.website',
+        `organization.custom.${ORG_FIELD}`,
+      ]
+      await renderAt('/deals/list', api)
+      await within(await table()).findByText('Освіта')
+      for (const name of [
+        'Телефон (Контакт)',
+        'Email (Контакт)',
+        'Адреса (Організація)',
+        'Сайт (Організація)',
+      ]) {
+        expect(screen.getByRole('columnheader', { name })).toBeTruthy()
+      }
+      expect(within(await table()).getByText('Київ, вул. Вигадана, 1')).toBeTruthy()
+      expect(await axeViolations(await table())).toEqual([])
+      const panel = await openPanel()
+      fireEvent.click(within(panel).getByRole('tab', { name: 'Організація' }))
+      expect(await axeViolations(panel)).toEqual([])
+    }, 15_000)
   })
 
   it('сохранение из редактора: без права «спільні фільтри» — только «Тільки я»; фильтр в «Фільтри» меню', async () => {

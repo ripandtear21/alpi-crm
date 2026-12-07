@@ -1,7 +1,8 @@
 # Колонки полей контакта и организации в списке сделок
 
 Type: task
-Status: open
+Status: claimed 2026-12-07T03:56Z
+Branch: crm-pipedrive-look/16
 Blocked by: 15
 Source: решение владельца 2026-12-04 (пункт 2 — «колонки списков»); .scratch/crm-pipedrive-look/spec.md («Списки»); docs/research/pipedrive-parity.md (строка 5.5); экран Pipedrive — docs/research/pipedrive-screens.md (§2.4: «Телефон (Person)», «Адрес электронной почты (Person)», значок человека); после `crm-filters/24` (правит `LIST_COLUMNS` и `board.ts`)
 

@@ -192,6 +192,47 @@ export interface FakeListsApi extends ListsApi {
   failNext: ListsApiError | null
 }
 
+/** Свойство строки сделки → колонка поля контакта или организации (тикет crm-pipedrive-look/16). */
+const RELATED_VALUES = {
+  contactPhone: 'contact.phone',
+  contactEmail: 'contact.email',
+  organizationAddress: 'organization.address',
+  organizationWebsite: 'organization.website',
+} as const
+
+/** Свои поля контакта и организации в строке сделки: свойство → запись. */
+const RELATED_CUSTOM = { contactCustom: 'contact', organizationCustom: 'organization' } as const
+
+/**
+ * Строка сделки, как её отдаёт сервер с `columns`: значения полей контакта и организации — только
+ * запрошенных колонок (apps/api/src/deals/board.ts), свои поля — только запрошенные коды.
+ */
+function withRequestedColumns(
+  row: Record<string, unknown>,
+  columns: readonly string[],
+  fields: readonly FieldDefinitionSummary[],
+): Record<string, unknown> {
+  const result = { ...row }
+  for (const [key, column] of Object.entries(RELATED_VALUES)) {
+    if (!columns.includes(column)) delete result[key]
+    else result[key] = row[key] ?? null
+  }
+  for (const [key, record] of Object.entries(RELATED_CUSTOM)) {
+    const codes = fields
+      .filter((f) => f.entity === record && columns.includes(`${record}.custom.${f.id}`))
+      .map((f) => f.code)
+    if (codes.length === 0) {
+      delete result[key]
+      continue
+    }
+    const values = (row[key] ?? {}) as Record<string, unknown>
+    result[key] = Object.fromEntries(
+      Object.entries(values).filter(([code]) => codes.includes(code)),
+    )
+  }
+  return result
+}
+
 /** Значение строки для поля фильтра; `custom.<id>[.start|.end]` — из `custom` строки. */
 function fieldValue(
   entity: FilterEntity,
@@ -387,6 +428,7 @@ export function fakeListsApi(
         sort: string
         cursor?: string
         limit?: number
+        columns?: readonly string[]
       },
     ) {
       api.calls.push({ method: 'page', entity, value: query })
@@ -438,8 +480,11 @@ export function fakeListsApi(
         })
       const start = query.cursor === undefined ? 0 : Number(query.cursor)
       const next = start + (query.limit ?? api.pageSize)
+      const items = rows.slice(start, next)
       return {
-        items: rows.slice(start, next) as unknown as ListRows[E][],
+        items: (entity === 'deals'
+          ? items.map((row) => withRequestedColumns(row, query.columns ?? [], api.customFields))
+          : items) as unknown as ListRows[E][],
         nextCursor: next < rows.length ? String(next) : null,
       }
     },
@@ -490,12 +535,23 @@ export function fakeListsApi(
           throw new ListsApiError(400, 'INVALID_VIEW_SETTING', { path: 'columns' })
         }
         const builtIn: readonly string[] = LIST_COLUMNS[entity]
+        // У сделок — ещё свои поля основного контакта и организации (тикет
+        // crm-pipedrive-look/16): `contact.custom.<id>`, `organization.custom.<id>`.
+        const prefixes: Partial<Record<string, string>> = {
+          [FILTER_FIELD_ENTITY[entity]]: CUSTOM_FIELD_PREFIX,
+          ...(entity === 'deals'
+            ? {
+                contact: `contact.${CUSTOM_FIELD_PREFIX}`,
+                organization: `organization.${CUSTOM_FIELD_PREFIX}`,
+              }
+            : {}),
+        }
         const writable = (key: string) =>
           builtIn.includes(key) ||
           api.customFields.some(
             (f) =>
-              `${CUSTOM_FIELD_PREFIX}${f.id}` === key &&
-              f.entity === FILTER_FIELD_ENTITY[entity] &&
+              prefixes[f.entity] !== undefined &&
+              `${prefixes[f.entity]}${f.id}` === key &&
               f.archivedAt === null &&
               f.purgeRequestedAt === null &&
               fieldGroupAccess(api.permissions, { id: f.groupId, entity: f.entity }) !== 'hidden',

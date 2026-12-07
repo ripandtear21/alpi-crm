@@ -81,6 +81,7 @@ import {
   hasOwnCustomFields,
   parseAnyCustomRef,
   parseCustomRef,
+  type RelatedCustomRecord,
   readCustomValue,
 } from './custom.ts'
 import { FILTER_LIMITS } from './limits.ts'
@@ -827,6 +828,40 @@ export const LIST_COLUMNS = {
 } as const satisfies Record<FilterEntity, readonly string[]>
 
 export type ListColumn<E extends FilterEntity> = (typeof LIST_COLUMNS)[E][number]
+
+/**
+ * Стандартные поля основного контакта и организации сделки — колонки списка сделок (тикет
+ * crm-pipedrive-look/16, как «Телефон (Person)» в Pipedrive). Свои поля этих записей — колонки
+ * `contact.custom.<id>`, `organization.custom.<id>` (поля каталога сделок с отметкой `via`).
+ * Сортировки по ним нет.
+ */
+export const DEAL_RELATED_COLUMNS = [
+  'contact.phone',
+  'contact.email',
+  'organization.address',
+  'organization.website',
+] as const
+
+export type DealRelatedStandardColumn = (typeof DEAL_RELATED_COLUMNS)[number]
+
+/**
+ * Колонка списка сделок по полю основного контакта или организации сделки: стандартное поле
+ * (`field`) или своё поле записи (`custom` — id или код, как в ключе колонки).
+ */
+export type DealRelatedColumn =
+  | { record: 'contact'; field: 'phone' | 'email' }
+  | { record: 'organization'; field: 'address' | 'website' }
+  | { record: RelatedCustomRecord; custom: string }
+
+/**
+ * Разбор ключа колонки списка сделок `contact.phone`, `contact.email`, `organization.address`,
+ * `organization.website`, `contact.custom.<id|код>`, `organization.custom.<id|код>`; другая
+ * колонка — null.
+ */
+export function parseDealRelatedColumn(column: string): DealRelatedColumn | null {
+  void column
+  throw new Error('not implemented: crm-pipedrive-look/16')
+}
 
 /** Колонки по умолчанию, пока пользователь не выбрал свои. */
 export const DEFAULT_LIST_COLUMNS: { [E in FilterEntity]: readonly ListColumn<E>[] } = {

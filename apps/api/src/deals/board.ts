@@ -150,6 +150,22 @@ export interface BoardDeal {
    * одним запросом на страницу (store.ts, dealLabelIds).
    */
   labelIds: string[]
+  // Колонки полей основного контакта и организации (тикет crm-pipedrive-look/16): свойство есть,
+  // только когда его колонку просит `columns=`. Контакт вне охвата контактов роли или без права
+  // «контакти: дивитись» (организация — без права «організації: дивитись», сделка без
+  // организации) — null и `{}`, как у `contactName`.
+  /** Основной телефон контакта (`contact.phone`); нет основного — первый по алфавиту. */
+  contactPhone?: string | null
+  /** Основной email контакта (`contact.email`). */
+  contactEmail?: string | null
+  /** Свои поля контакта по коду — только запрошенные `contact.custom.<id>` (fields/values.ts). */
+  contactCustom?: CustomValues
+  /** Адрес организации (`organization.address`). */
+  organizationAddress?: string | null
+  /** Сайт организации (`organization.website`). */
+  organizationWebsite?: string | null
+  /** Свои поля организации по коду — только запрошенные `organization.custom.<id>`. */
+  organizationCustom?: CustomValues
 }
 
 /** Страница выдачи `/api/v1` (packages/shared, Page). */
@@ -643,6 +659,12 @@ export async function listDealsPage(
     sort?: DealSort
     /** Отдавать в `custom` только эти коды (карточка канбана); нет — все видимые. */
     customCodes?: readonly string[]
+    /**
+     * Колонки списка после parseColumns (ключи пользовательских полей — с id): по колонкам
+     * контакта и организации (`contact.phone`, `organization.custom.<id>`…) строки получают их
+     * значения (тикет crm-pipedrive-look/16); нет — без них.
+     */
+    columns?: readonly string[]
   },
 ): Promise<DealsPage> {
   const key = dealSortKey(sort, ctx, filters.custom)
@@ -797,6 +819,11 @@ export interface DealsQuery {
   sort: DealSort
   cursor?: Cursor
   limit: number
+  /**
+   * `columns=` выдачи (тикет crm-pipedrive-look/16): колонки списка по parseColumns; нет
+   * параметра — нет. Выдача берёт из них колонки контакта и организации.
+   */
+  columns?: string[]
 }
 
 /** Параметры выдачи `GET /v1/deals` (их же читают счётчик и выгрузка). */

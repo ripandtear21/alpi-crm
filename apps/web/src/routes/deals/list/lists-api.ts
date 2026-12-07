@@ -53,6 +53,16 @@ export interface DealRow {
   nextTask: NextTaskLabel | null
   /** id меток сделки в порядке справочника (тикет crm-pipedrive-look/42; колонка — тикет 27). */
   labelIds: string[]
+  // Колонки полей основного контакта и организации (тикет crm-pipedrive-look/16): сервер отдаёт
+  // свойство, только когда его колонка есть в `columns` запроса; контакт вне охвата — null и {}.
+  contactPhone?: string | null
+  contactEmail?: string | null
+  /** Свои поля контакта по коду — только запрошенные `contact.custom.<id>`. */
+  contactCustom?: CustomValues
+  organizationAddress?: string | null
+  organizationWebsite?: string | null
+  /** Свои поля организации по коду — только запрошенные `organization.custom.<id>`. */
+  organizationCustom?: CustomValues
 }
 
 /** Строка списка контактов (apps/api/src/contacts/list.ts). */
@@ -131,6 +141,11 @@ export interface ListQuery extends ListScope {
   cursor?: string
   /** Размер страницы; нет — LIST_PAGE_SIZE («Попередній перегляд» редактора — 10). */
   limit?: number
+  /**
+   * Колонки полей контакта и организации, которые показывает список сделок (`columns=`, тикет
+   * crm-pipedrive-look/16): их значения сервер отдаёт только по запросу. Пусто — параметра нет.
+   */
+  columns?: readonly string[]
 }
 
 export interface ExportQuery extends ListScope {
