@@ -20,9 +20,17 @@ Source: решение владельца 2026-12-04 (пункт 2 — «пра�
 ## Done when
 
 - [ ] Тест: правка телефона контакта и сайта организации в ячейке сохраняется; без права — карандаша нет; дубль телефона показывает ошибку API и возвращает значение.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/contacts/contacts-list-page.test.tsx apps/web/src/routes/organizations/organizations-list-page.test.tsx` exit 0 · mac - · 6adbec047415e58cfcbc97d79bf5b940aefa6747
 - [ ] Проверка axe без нарушений (как в существующих тестах экранов).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/contacts/contacts-list-page.test.tsx apps/web/src/routes/organizations/organizations-list-page.test.tsx` exit 0 · mac - · 6adbec047415e58cfcbc97d79bf5b940aefa6747
 - [ ] Скриншоты светлой и тёмной темы приложены к отчёту (1440 px).
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · 6adbec047415e58cfcbc97d79bf5b940aefa6747
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
 ## Результат
+
+- Правка в ячейке списков контактов и организаций — `useRecordInlineEdit` в `apps/web/src/routes/deals/list/inline-cell.tsx`, тот же `InlineCell`, что у сделок; `ListView` выбирает хук по типу списка.
+- Стандартные поля сохраняются запросом изменения записи карточки (`ContactsApi.updateContact` / `updateOrganization`, одно поле). Телефон и email: перед записью контакт читается, заменяется только основной элемент (`replaceFirst`). Свои поля — `ListsApi.updateRelated`, как колонки полей контакта и организации в списке сделок (решение раннего ревью).
+- Отказ API контакта — его текстом через `useContactError` (дубль телефона — «Контакт з цим телефоном уже є»), новый ключ `lists:inline.failedWith`.
+- Скриншоты 1440 px светлой и тёмной темы сняты Playwright на своём стенде и приложены к отчёту исполнителя; пункт 3 ждёт просмотра человеком.
