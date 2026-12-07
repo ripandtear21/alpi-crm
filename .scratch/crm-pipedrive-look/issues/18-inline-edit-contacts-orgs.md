@@ -1,7 +1,7 @@
 # Правка в ячейке: списки контактов и организаций
 
 Type: task
-Status: claimed 2026-12-07T07:16Z
+Status: done 2026-12-07T07:57Z
 PR: #288
 Branch: crm-pipedrive-look/18
 Blocked by: 17
@@ -22,12 +22,17 @@ Source: решение владельца 2026-12-04 (пункт 2 — «пра�
 
 - [ ] Тест: правка телефона контакта и сайта организации в ячейке сохраняется; без права — карандаша нет; дубль телефона показывает ошибку API и возвращает значение.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/contacts/contacts-list-page.test.tsx apps/web/src/routes/organizations/organizations-list-page.test.tsx` exit 0 · mac - · 6adbec047415e58cfcbc97d79bf5b940aefa6747
+  - evidence: review pass · PR #288 · - - · ac5a336910b4ffbb55da81ac6e0cde9ed456f851
 - [ ] Проверка axe без нарушений (как в существующих тестах экранов).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/contacts/contacts-list-page.test.tsx apps/web/src/routes/organizations/organizations-list-page.test.tsx` exit 0 · mac - · 6adbec047415e58cfcbc97d79bf5b940aefa6747
+  - evidence: review pass · PR #288 · - - · ac5a336910b4ffbb55da81ac6e0cde9ed456f851
 - [ ] Скриншоты светлой и тёмной темы приложены к отчёту (1440 px).
+  - evidence: review pass · PR #288 · - - · ac5a336910b4ffbb55da81ac6e0cde9ed456f851
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · 6adbec047415e58cfcbc97d79bf5b940aefa6747
+  - evidence: review pass · PR #288 · - - · ac5a336910b4ffbb55da81ac6e0cde9ed456f851
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47774229809 · ci - · ac5a336910b4ffbb55da81ac6e0cde9ed456f851
 
 ## Результат
 
