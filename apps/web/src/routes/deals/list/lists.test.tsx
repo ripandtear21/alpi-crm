@@ -1811,7 +1811,8 @@ describe('списки контактов и организаций', () => {
     )
     expect(await screen.findByRole('heading', { name: 'Контакти' })).toBeTruthy()
     expect(await screen.findByRole('link', { name: 'Анна Коваль' })).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: /Ім'я/ }))
+    // Заголовок колонки; карандаши ячеек «Змінити «Ім'я»» (тикет crm-pipedrive-look/18) — не он.
+    fireEvent.click(screen.getByRole('button', { name: /^Ім'я/ }))
     await waitFor(() =>
       expect(api.calls.at(-1)).toMatchObject({ entity: 'contacts', value: { sort: 'name:asc' } }),
     )

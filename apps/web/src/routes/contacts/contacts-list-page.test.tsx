@@ -4,8 +4,16 @@ import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, it } from 'vitest'
-import { fakeContactsApi, sampleContact } from '../../components/contact-form/fake-contacts-api.ts'
+import type { ContactInput } from '../../components/contact-form/contacts-api.ts'
+import {
+  CONTACT_ID,
+  fakeContactsApi,
+  OTHER_CONTACT_ID,
+  sampleContact,
+} from '../../components/contact-form/fake-contacts-api.ts'
+import { fieldDef } from '../../components/custom-fields/fake-custom-fields-api.ts'
 import { axeViolations } from '../../components/filter-menu/axe.ts'
+import { MENU_ORGANIZATION } from '../../components/filter-menu/fake-filter-menu-api.ts'
 import { ContactsApiProvider } from '../../components/organization-form/contacts-api-context.tsx'
 import { fakeProjectsApi } from '../../components/project-switcher/fake-projects-api.ts'
 import { createI18n } from '../../i18n/index.ts'
@@ -218,5 +226,266 @@ describe('колонки списка контактов', () => {
     const table = await screen.findByRole('table', { name: /за фільтром/ })
     await within(table).findByRole('link', { name: 'Ірина Мельник' })
     expect(await axeViolations(table)).toEqual([])
+  })
+})
+
+// Правка в ячейке списка контактов (тикет crm-pipedrive-look/18): тот же механизм, что у списка
+// сделок (inline-cell.tsx). Стандартные поля уходят запросом изменения контакта карточки
+// (ContactsApi, одно поле), свои поля — `updateRelated`; подставные клиенты меняют и строку
+// подставного списка, как сервер.
+describe('правка в ячейке списка контактов', () => {
+  const READ_ONLY_GROUP = '00000000-0000-4000-9700-000000009998'
+  const HIDDEN_GROUP = '00000000-0000-4000-9700-000000009997'
+  const hobby = fieldDef({
+    entity: 'contact',
+    groupId: '00000000-0000-4000-9700-000000009999',
+    code: 'hobby',
+    nameUk: 'Хобі',
+  })
+  const locked = fieldDef({
+    entity: 'contact',
+    groupId: READ_ONLY_GROUP,
+    code: 'locked',
+    nameUk: 'Закрите',
+  })
+  const secret = fieldDef({
+    entity: 'contact',
+    groupId: HIDDEN_GROUP,
+    code: 'secret',
+    nameUk: 'Таємне',
+  })
+
+  async function renderEditable(permissions: RolePermissions = fullPermissions()) {
+    const lists = fakeListsApi(
+      {
+        contacts: [
+          fakeContactRow({
+            id: CONTACT_ID,
+            firstName: 'Ірина',
+            lastName: 'Мельник',
+            phone: '+380671234567',
+            email: 'iryna@example.test',
+            language: 'uk',
+            custom: { hobby: 'Гори', locked: 'Ні' },
+          }),
+        ],
+      },
+      permissions,
+    )
+    lists.customFields = [hobby, locked, secret]
+    lists.permissions.fieldGroups = {
+      ...lists.permissions.fieldGroups,
+      [READ_ONLY_GROUP]: 'read',
+      [HIDDEN_GROUP]: 'hidden',
+    }
+    lists.savedColumns.contacts = [
+      'name',
+      'phone',
+      'email',
+      'organization',
+      'language',
+      `custom.${hobby.id}`,
+      `custom.${locked.id}`,
+      `custom.${secret.id}`,
+    ]
+    const contacts = fakeContactsApi({
+      contacts: [
+        sampleContact({
+          phones: ['+380671234567', '+380501112233'],
+          emails: ['iryna@example.test', 'home@example.test'],
+        }),
+        sampleContact({ id: OTHER_CONTACT_ID, firstName: 'Павло', phones: ['+380935556677'] }),
+      ],
+    })
+    // Что ушло в запрос изменения контакта; изменённый контакт — и в строке списка, как на сервере.
+    // Строка заменяется новым объектом: выдача подставного списка отдаёт сами строки, и правка
+    // на месте изменила бы и данные в кэше запроса, так что перечитывание не заметило бы разницы.
+    const changeRow = (id: string, change: (row: ContactRow) => Partial<ContactRow>) => {
+      lists.rows.contacts = lists.rows.contacts.map((item) =>
+        item.id === id ? { ...item, ...change(item) } : item,
+      )
+    }
+    const sent: ContactInput[] = []
+    const update = contacts.updateContact.bind(contacts)
+    contacts.updateContact = async (projectId, id, input) => {
+      const saved = await update(projectId, id, input)
+      sent.push(input)
+      changeRow(id, () => ({
+        firstName: saved.firstName,
+        lastName: saved.lastName,
+        phone: saved.phones[0] ?? null,
+        email: saved.emails[0] ?? null,
+        language: saved.language,
+        organizationId: saved.organizationId,
+        organizationName:
+          saved.organizationId === MENU_ORGANIZATION.id ? MENU_ORGANIZATION.label : null,
+      }))
+      return saved
+    }
+    const related = lists.updateRelated.bind(lists)
+    lists.updateRelated = async (projectId, record, id, change) => {
+      await related(projectId, record, id, change)
+      changeRow(id, (row) => ({ custom: { ...row.custom, ...change.custom } }))
+    }
+    const queryClient = new QueryClient()
+    const router = createAppRouter({
+      history: createMemoryHistory({ initialEntries: ['/p/alpi/contacts'] }),
+      auth: fakeAuthApi(),
+      projects: fakeProjectsApi(),
+      lists,
+      queryClient,
+    })
+    render(
+      <I18nextProvider i18n={createI18n('uk')}>
+        <QueryClientProvider client={queryClient}>
+          <ContactsApiProvider api={contacts}>
+            <RouterProvider router={router} />
+          </ContactsApiProvider>
+        </QueryClientProvider>
+      </I18nextProvider>,
+    )
+    const table = await screen.findByRole('table', { name: /за фільтром/ })
+    await within(table).findByRole('link', { name: 'Ірина Мельник' })
+    return { lists, contacts, sent }
+  }
+
+  const table = () => screen.findByRole('table', { name: /за фільтром/ })
+  /** Строка контакта — последняя строка таблицы (строка данных одна). */
+  const row = async () => {
+    const rows = within(await table()).getAllByRole('row')
+    return rows[rows.length - 1] as HTMLElement
+  }
+  const pencil = async (field: string) =>
+    within(await row()).findByRole('button', { name: `Змінити «${field}»` })
+  const pencils = async () =>
+    within(await table())
+      .queryAllByRole('button', { name: /^Змінити/ })
+      .map((button) => button.getAttribute('aria-label'))
+
+  it('телефон: Enter сохраняет — новый номер в строке, остальные телефоны контакта на месте', async () => {
+    const { contacts, sent } = await renderEditable()
+    fireEvent.click(await pencil('Телефон'))
+    const input = within(await row()).getByRole('textbox', { name: 'Телефон' })
+    expect(document.activeElement).toBe(input)
+    fireEvent.change(input, { target: { value: '+380509998877' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    await waitFor(async () => expect((await row()).textContent).toContain('+380509998877'))
+    expect(contacts.calls).toEqual([`updateContact:${CONTACT_ID}`])
+    expect(sent).toEqual([{ phones: ['+380509998877', '+380501112233'] }])
+    expect(within(await row()).queryByRole('textbox')).toBeNull()
+  })
+
+  it('дубль телефона: текст отказа API в live-области, в ячейке — прежний номер', async () => {
+    const { contacts } = await renderEditable()
+    fireEvent.click(await pencil('Телефон'))
+    const input = within(await row()).getByRole('textbox', { name: 'Телефон' })
+    fireEvent.change(input, { target: { value: '+380935556677' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toContain('Телефон')
+    expect(alert.textContent).toContain('Контакт з цим телефоном уже є')
+    expect(within(await row()).queryByRole('textbox')).toBeNull()
+    expect((await row()).textContent).toContain('+380671234567')
+    expect(contacts.calls).toEqual([])
+  })
+
+  it('email, имя и язык: в запросе только своё поле, новое значение в строке', async () => {
+    const { sent } = await renderEditable()
+    fireEvent.click(await pencil('Email'))
+    const email = within(await row()).getByRole('textbox', { name: 'Email' })
+    fireEvent.change(email, { target: { value: 'work@example.test' } })
+    fireEvent.keyDown(email, { key: 'Enter' })
+    await waitFor(async () => expect((await row()).textContent).toContain('work@example.test'))
+
+    fireEvent.click(await pencil("Ім'я"))
+    expect(within(await row()).getByRole('textbox', { name: "Ім'я" })).toBeTruthy()
+    const lastName = within(await row()).getByRole('textbox', { name: 'Прізвище' })
+    fireEvent.change(lastName, { target: { value: 'Коваль' } })
+    fireEvent.keyDown(lastName, { key: 'Enter' })
+    expect(await within(await table()).findByRole('link', { name: 'Ірина Коваль' })).toBeTruthy()
+
+    fireEvent.click(await pencil('Мова'))
+    const language = within(await row()).getByRole('combobox', { name: 'Мова' })
+    fireEvent.change(language, { target: { value: 'ru' } })
+    fireEvent.keyDown(language, { key: 'Enter' })
+    await waitFor(async () => expect((await row()).textContent).toContain('Російська'))
+
+    expect(sent).toEqual([
+      { emails: ['work@example.test', 'home@example.test'] },
+      { firstName: 'Ірина', lastName: 'Коваль' },
+      { language: 'ru' },
+    ])
+  })
+
+  it('пустое имя не сохраняется: запроса нет, в live-области — «неправильне значення»', async () => {
+    const { contacts } = await renderEditable()
+    fireEvent.click(await pencil("Ім'я"))
+    const firstName = within(await row()).getByRole('textbox', { name: "Ім'я" })
+    fireEvent.change(firstName, { target: { value: '  ' } })
+    fireEvent.keyDown(firstName, { key: 'Enter' })
+
+    expect((await screen.findByRole('alert')).textContent).toMatch(/неправильне значення/)
+    expect(await within(await table()).findByRole('link', { name: 'Ірина Мельник' })).toBeTruthy()
+    expect(contacts.calls).toEqual([])
+  })
+
+  it('организация контакта: поиск записи в ячейке, выбор, Enter — организация в строке', async () => {
+    const { sent } = await renderEditable()
+    fireEvent.click(await pencil('Організація'))
+    const group = within(await row()).getByRole('group', { name: 'Організація' })
+    const search = within(group).getByRole('combobox')
+    fireEvent.change(search, { target: { value: 'Виг' } })
+    fireEvent.mouseDown(await screen.findByRole('option', { name: MENU_ORGANIZATION.label }))
+    fireEvent.keyDown(search, { key: 'Enter' })
+
+    expect(
+      await within(await table()).findByRole('link', { name: MENU_ORGANIZATION.label }),
+    ).toBeTruthy()
+    expect(sent).toEqual([{ organizationId: MENU_ORGANIZATION.id }])
+  })
+
+  it('своё поле контакта сохраняется через updateRelated; группа «только чтение» и скрытая — без карандаша', async () => {
+    const { lists } = await renderEditable()
+    fireEvent.click(await pencil('Хобі'))
+    const input = within(await row()).getByRole('textbox', { name: 'Хобі' })
+    fireEvent.change(input, { target: { value: 'Море' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    await waitFor(async () => expect((await row()).textContent).toContain('Море'))
+    expect(lists.calls.filter((call) => call.method === 'updateRelated')).toEqual([
+      {
+        method: 'updateRelated',
+        entity: `contact:${CONTACT_ID}`,
+        value: { custom: { hobby: 'Море' } },
+      },
+    ])
+    expect(await pencils()).not.toContain('Змінити «Закрите»')
+    expect(await pencils()).not.toContain('Змінити «Таємне»')
+    // Поле скрытой группы роль не видит вовсе: колонки нет.
+    expect(within(await table()).queryByRole('columnheader', { name: /Таємне/ })).toBeNull()
+  })
+
+  it('без права «контакти: змінювати» карандашей нет', async () => {
+    const permissions = fullPermissions()
+    permissions.actions.contacts = permissions.actions.contacts.filter(
+      (action) => action !== 'edit',
+    )
+    await renderEditable(permissions)
+    // «+ Людина» видна только после загрузки прав (общий запрос с ListView): без этого
+    // ожидания карандашей не было бы и с правом.
+    expect(await screen.findByRole('button', { name: '+ Людина' })).toBeTruthy()
+    expect(await pencils()).toEqual([])
+    // Ссылка на контакт и значения на месте — строка та же, только без правки.
+    expect((await row()).textContent).toContain('+380671234567')
+  })
+
+  it('таблица с карандашами и с открытой правкой имени — без нарушений axe', async () => {
+    await renderEditable()
+    await pencil('Телефон')
+    expect(await axeViolations(await table())).toEqual([])
+    fireEvent.click(await pencil("Ім'я"))
+    expect(await axeViolations(await table())).toEqual([])
   })
 })

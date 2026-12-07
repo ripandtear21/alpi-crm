@@ -60,7 +60,7 @@ import {
   type FilterPreview,
   type SaveFilterRequest,
 } from './filter-editor.tsx'
-import { useDealInlineEdit } from './inline-cell.tsx'
+import { useDealInlineEdit, useRecordInlineEdit } from './inline-cell.tsx'
 import {
   bulkFilter,
   EMPTY_MENU_STATE,
@@ -69,11 +69,13 @@ import {
   previewTree,
 } from './list-selection.ts'
 import {
+  type ContactRow,
   type DealRow,
   type ListRows,
   type ListScope,
   type ListsApi,
   ListsApiError,
+  type OrganizationRow,
   type RelatedFieldDefinition,
   relatedConditionFields,
 } from './lists-api.ts'
@@ -298,7 +300,9 @@ export function ListView<E extends FilterEntity>({
     queryKey: projectQueryKey(projectId, 'lists', 'owners'),
     queryFn: () => api.owners(projectId),
     retry: false,
-    enabled: ownersTab,
+    // У контактов и организаций участники — варианты своего поля «користувач» при правке в
+    // ячейке (тикет crm-pipedrive-look/18); страницы этих списков уже читают тот же ключ.
+    enabled: ownersTab || entity !== 'deals',
   })
   const owners: OwnerDirectory | undefined = ownersTab
     ? { users: people.data ?? [], teams: teams.data ?? [] }
@@ -475,6 +479,17 @@ export function ListView<E extends FilterEntity>({
     fields: customFields,
     relatedFields,
     pipelines: pipelines ?? [],
+    owners: people.data ?? [],
+    columnLabel,
+    onFailed: (text) => setNotice({ kind: 'alert', text }),
+  })
+  // Правка в ячейке списков контактов и организаций (тикет crm-pipedrive-look/18).
+  const recordInline = useRecordInlineEdit({
+    entity: entity === 'deals' ? null : entity,
+    api,
+    projectId,
+    access: access.data,
+    fields: customFields,
     owners: people.data ?? [],
     columnLabel,
     onFailed: (text) => setNotice({ kind: 'alert', text }),
@@ -869,11 +884,17 @@ export function ListView<E extends FilterEntity>({
                         )}
                         {shownColumns.map((key) => (
                           <td key={key} className={cx(allColumns[key]?.numeric && 'ui-table__num')}>
-                            {inline.cell(
-                              key,
-                              row as unknown as DealRow,
-                              allColumns[key]?.cell(row),
-                            )}
+                            {entity === 'deals'
+                              ? inline.cell(
+                                  key,
+                                  row as unknown as DealRow,
+                                  allColumns[key]?.cell(row),
+                                )
+                              : recordInline.cell(
+                                  key,
+                                  row as ContactRow | OrganizationRow,
+                                  allColumns[key]?.cell(row),
+                                )}
                           </td>
                         ))}
                       </tr>

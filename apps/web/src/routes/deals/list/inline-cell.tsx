@@ -18,6 +18,13 @@ import {
   useState,
 } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useContactError } from '../../../components/contact-form/contact-form.tsx'
+import {
+  CONTACT_LANGUAGES,
+  type ContactInput,
+  ContactsApiError,
+  type OrganizationInput,
+} from '../../../components/contact-form/contacts-api.ts'
 import { visibleInPipeline } from '../../../components/custom-fields/custom-field-groups.tsx'
 import {
   FieldEditor,
@@ -35,6 +42,7 @@ import { RequiredFieldsDialog } from '../../../components/custom-fields/required
 import { LabelPicker } from '../../../components/deal-labels/label-picker.tsx'
 import { EditIcon } from '../../../components/filter-menu/filter-menu-icons.tsx'
 import { RecordPicker } from '../../../components/filter-menu/record-picker.tsx'
+import { useContactsApi } from '../../../components/organization-form/contacts-api-context.tsx'
 import { projectQueryKey } from '../../../components/project-switcher/current-project.tsx'
 import { Button } from '../../../ui/button.tsx'
 import { Input, Select } from '../../../ui/field.tsx'
@@ -46,13 +54,16 @@ import {
 } from '../$dealId/deal-sidebar.tsx'
 import { customColumn, relatedColumn } from './custom-values.ts'
 import {
+  type ContactRow,
   type DealCellChange,
   type DealRow,
   type ListOwner,
   type ListsApi,
   ListsApiError,
+  type OrganizationRow,
   type RelatedCellChange,
   type RelatedFieldDefinition,
+  replaceFirst,
 } from './lists-api.ts'
 import './inline-cell.css'
 
@@ -218,6 +229,55 @@ export function InlineCell({
   )
 }
 
+/** Однострочное поле ввода в ячейке: черновик — строка. */
+const textInput =
+  (label: string, type: string) => (draft: FieldDraft, set: (d: FieldDraft) => void) => (
+    <Input
+      size="sm"
+      type={type}
+      aria-label={label}
+      value={asText(draft)}
+      onChange={(event) => set(event.target.value)}
+    />
+  )
+
+/** Своё поле записи в ячейке: FieldEditor и проверка checkDraft, как в «Деталях» карточки. */
+function useCustomCellEditor(members: FieldMember[]) {
+  const { t } = useTranslation('lists')
+  const { t: tFields } = useTranslation('custom-fields')
+  return (
+    field: FieldDefinitionSummary,
+    label: string,
+    value: unknown,
+    save: (custom: Record<string, unknown>) => Promise<void>,
+  ): CellEditor => ({
+    initial: initialDraft(field.type, value),
+    input: (draft, set) => (
+      <FieldEditor
+        field={field}
+        label={label}
+        draft={draft}
+        onDraft={set}
+        value={value}
+        members={members}
+      />
+    ),
+    save: async (draft) => {
+      const users = new Map(members.map((member) => [member.userId, { disabled: false }]))
+      const checked = checkDraft(field, draft, { previous: value, users })
+      if (!checked.ok) {
+        throw new CellInvalid(
+          t('inline.invalidWith', {
+            field: label,
+            problem: tFields(`problems.${problemKey(field.type, checked.problem)}`),
+          }),
+        )
+      }
+      await save({ [field.code]: checked.value ?? null })
+    },
+  })
+}
+
 /** Правка ячеек списка сделок: ячейка колонки и окно «Заповніть поля…» смены этапа. */
 export interface DealInlineEdit {
   /** Ячейка колонки `key`: значение с правкой, если поле правится этой ролью, иначе как есть. */
@@ -286,7 +346,6 @@ export function useDealInlineEdit({
   onFailed: (text: string) => void
 }): DealInlineEdit {
   const { t } = useTranslation('lists')
-  const { t: tFields } = useTranslation('custom-fields')
   const locale = useFieldLocale()
   const queryClient = useQueryClient()
   const [filling, setFilling] = useState<Filling | null>(null)
@@ -351,49 +410,7 @@ export function useDealInlineEdit({
     },
   })
 
-  /** Своё поле записи: FieldEditor и проверка checkDraft, как в «Деталях» карточки. */
-  const customEditor = (
-    field: FieldDefinitionSummary,
-    label: string,
-    value: unknown,
-    save: (custom: Record<string, unknown>) => Promise<void>,
-  ): CellEditor => ({
-    initial: initialDraft(field.type, value),
-    input: (draft, set) => (
-      <FieldEditor
-        field={field}
-        label={label}
-        draft={draft}
-        onDraft={set}
-        value={value}
-        members={members}
-      />
-    ),
-    save: async (draft) => {
-      const users = new Map(members.map((member) => [member.userId, { disabled: false }]))
-      const checked = checkDraft(field, draft, { previous: value, users })
-      if (!checked.ok) {
-        throw new CellInvalid(
-          t('inline.invalidWith', {
-            field: label,
-            problem: tFields(`problems.${problemKey(field.type, checked.problem)}`),
-          }),
-        )
-      }
-      await save({ [field.code]: checked.value ?? null })
-    },
-  })
-
-  const textInput =
-    (label: string, type: string) => (draft: FieldDraft, set: (d: FieldDraft) => void) => (
-      <Input
-        size="sm"
-        type={type}
-        aria-label={label}
-        value={asText(draft)}
-        onChange={(event) => set(event.target.value)}
-      />
-    )
+  const customEditor = useCustomCellEditor(members)
 
   function editorFor(key: string, row: DealRow, label: string): CellEditor | null {
     if (!access) return null
@@ -606,6 +623,258 @@ export function useDealInlineEdit({
 
   return { cell, dialog }
 }
+
+/** Список контактов или организаций — своя правка в ячейке (тикет crm-pipedrive-look/18). */
+export type RecordListEntity = 'contacts' | 'organizations'
+
+/** Правка ячеек списка контактов или организаций. */
+export interface RecordInlineEdit {
+  /** Ячейка колонки `key`: значение с правкой, если поле правится этой ролью, иначе как есть. */
+  cell: (key: string, row: ContactRow | OrganizationRow, shown: ReactNode) => ReactNode
+}
+
+/**
+ * Правка в ячейке списка контактов и организаций (тикет crm-pipedrive-look/18) — тот же
+ * InlineCell, что у сделок. Стандартные поля сохраняются запросом изменения записи карточки
+ * (ContactsApi из контекста, одно поле), свои поля — `updateRelated`, как колонки полей контакта
+ * и организации в списке сделок. Права — «змінювати» контакты или организации и доступ к группе
+ * поля; поля скрытых групп в `fields` не приходят.
+ */
+export function useRecordInlineEdit({
+  entity,
+  api,
+  projectId,
+  access,
+  fields,
+  owners,
+  columnLabel,
+  onFailed,
+}: {
+  /** Список; null — список сделок, у него своя правка (useDealInlineEdit). */
+  entity: RecordListEntity | null
+  api: ListsApi
+  projectId: string
+  /** Права роли; нет — ещё не загружены, ничего не правится. */
+  access: ProjectAccess | undefined
+  /** Свои поля записей списка, видимые роли. */
+  fields: readonly FieldDefinitionSummary[]
+  /** Участники проекта (`/deals/owners`) — варианты своего поля «користувач». */
+  owners: readonly ListOwner[]
+  /** Подпись колонки — подпись редактора. */
+  columnLabel: (key: string) => string
+  /** Текст отказа — в live-область списка. */
+  onFailed: (text: string) => void
+}): RecordInlineEdit {
+  const { t } = useTranslation('lists')
+  const { t: tCard } = useTranslation('contact-card')
+  const queryClient = useQueryClient()
+  const contactsApi = useContactsApi()
+  const contactError = useContactError()
+  const customEditor = useCustomCellEditor(
+    owners.map((owner) => ({ userId: owner.id, name: owner.name, disabled: false })),
+  )
+  const record = entity === 'contacts' ? 'contact' : 'organization'
+
+  /** После сохранения: строки списка и карточка записи — заново с сервера. */
+  const refresh = () =>
+    Promise.all([
+      queryClient.invalidateQueries({
+        queryKey: projectQueryKey(projectId, 'lists', entity ?? ''),
+      }),
+      queryClient.invalidateQueries({ queryKey: projectQueryKey(projectId, record) }),
+    ])
+
+  /** Текст отказа: проверка ввода, нет права, отказ API записи — его текстом, как в форме контакта. */
+  const failText = (label: string, error: unknown) => {
+    if (error instanceof CellInvalid) return error.message
+    if (
+      (error instanceof ListsApiError || error instanceof ContactsApiError) &&
+      error.status === 403
+    ) {
+      return t('inline.denied', { field: label })
+    }
+    if (error instanceof ContactsApiError) {
+      if (INVALID_INPUT.includes(error.code)) return t('inline.invalid', { field: label })
+      return t('inline.failedWith', { field: label, problem: contactError(error).text })
+    }
+    return t('inline.failed', { field: label })
+  }
+
+  /** Обязательное текстовое поле: пустое — «неправильне значення», запроса нет. */
+  const required = (label: string, draft: FieldDraft) => {
+    const value = asText(draft).trim()
+    if (value === '') throw new CellInvalid(t('inline.invalid', { field: label }))
+    return value
+  }
+
+  function contactEditor(key: string, row: ContactRow, label: string): CellEditor | null {
+    const save = async (input: ContactInput) => {
+      await contactsApi.updateContact(projectId, row.id, input)
+      await refresh()
+    }
+    if (key === 'name') {
+      const firstLabel = tCard('form.firstName')
+      const lastLabel = tCard('form.lastName')
+      const parts = (draft: FieldDraft) => (Array.isArray(draft) ? draft : ['', ''])
+      return {
+        initial: [row.firstName, row.lastName ?? ''],
+        input: (draft, set) => {
+          const [first = '', last = ''] = parts(draft)
+          return (
+            <>
+              <Input
+                size="sm"
+                aria-label={firstLabel}
+                value={first}
+                onChange={(event) => set([event.target.value, last])}
+              />
+              <Input
+                size="sm"
+                aria-label={lastLabel}
+                value={last}
+                onChange={(event) => set([first, event.target.value])}
+              />
+            </>
+          )
+        },
+        save: async (draft) => {
+          const [first = '', last = ''] = parts(draft)
+          const lastName = last.trim()
+          await save({
+            firstName: required(label, first),
+            lastName: lastName === '' ? null : lastName,
+          })
+        },
+      }
+    }
+    if (key === 'phone' || key === 'email') {
+      const list = key === 'phone' ? 'phones' : 'emails'
+      return {
+        initial: row[key] ?? '',
+        input: textInput(label, key === 'phone' ? 'tel' : 'email'),
+        save: async (draft) => {
+          // В строке только основной телефон или email, а PUT заменяет список целиком: остальные
+          // берутся из записи прямо перед записью, чтобы правка ячейки их не потеряла.
+          const contact = await contactsApi.contact(projectId, row.id)
+          await save({ [list]: replaceFirst(contact[list], asText(draft)) })
+        },
+      }
+    }
+    if (key === 'organization') {
+      return {
+        initial: row.organizationId ?? '',
+        input: (draft, set) => (
+          // biome-ignore lint/a11y/useSemanticElements: группа поиска и выбранной записи, не поле
+          <div role="group" aria-label={label}>
+            <RecordPicker
+              kind="organization"
+              value={asText(draft)}
+              multiple={false}
+              disabled={false}
+              onChange={(value) => set(typeof value === 'string' ? value : '')}
+            />
+          </div>
+        ),
+        save: (draft) => save({ organizationId: asText(draft) === '' ? null : asText(draft) }),
+      }
+    }
+    if (key === 'language') {
+      return {
+        initial: row.language ?? '',
+        input: (draft, set) => (
+          <Select
+            size="sm"
+            aria-label={label}
+            value={asText(draft)}
+            onChange={(event) => set(event.target.value)}
+          >
+            <option value="">{tCard('form.noLanguage')}</option>
+            {CONTACT_LANGUAGES.map((code) => (
+              <option key={code} value={code}>
+                {t(`values.language.${code}`)}
+              </option>
+            ))}
+          </Select>
+        ),
+        save: (draft) => {
+          const language = CONTACT_LANGUAGES.find((code) => code === asText(draft)) ?? null
+          return save({ language })
+        },
+      }
+    }
+    return null
+  }
+
+  function organizationEditor(key: string, row: OrganizationRow, label: string): CellEditor | null {
+    const save = async (input: OrganizationInput) => {
+      await contactsApi.updateOrganization(projectId, row.id, input)
+      await refresh()
+    }
+    if (key === 'name') {
+      return {
+        initial: row.name,
+        input: textInput(label, 'text'),
+        save: (draft) => save({ name: required(label, draft) }),
+      }
+    }
+    if (key === 'address' || key === 'website') {
+      return {
+        initial: row[key] ?? '',
+        input: textInput(label, key === 'website' ? 'url' : 'text'),
+        save: (draft) => {
+          const value = asText(draft).trim()
+          return save({ [key]: value === '' ? null : value })
+        },
+      }
+    }
+    return null
+  }
+
+  function editorFor(key: string, row: ContactRow | OrganizationRow, label: string) {
+    if (!access || !entity) return null
+    const { permissions } = access
+    if (!can(permissions, entity, 'edit')) return null
+    const own = fields.find((field) => customColumn(field) === key)
+    if (own) {
+      // Группа «только чтение» не правится; поля скрытых групп сервер в `fields` не отдаёт.
+      if (fieldGroupAccess(permissions, { id: own.groupId, entity: record }) !== 'edit') {
+        return null
+      }
+      return customEditor(own, label, row.custom?.[own.code], async (custom) => {
+        await api.updateRelated(projectId, record, row.id, { custom })
+        await refresh()
+      })
+    }
+    return entity === 'contacts'
+      ? contactEditor(key, row as ContactRow, label)
+      : organizationEditor(key, row as OrganizationRow, label)
+  }
+
+  function cell(key: string, row: ContactRow | OrganizationRow, shown: ReactNode): ReactNode {
+    const label = columnLabel(key)
+    const editor = editorFor(key, row, label)
+    if (!editor) return shown
+    return (
+      <InlineCell
+        label={label}
+        editor={editor}
+        onFailed={(error) => onFailed(failText(label, error))}
+      >
+        {shown}
+      </InlineCell>
+    )
+  }
+
+  return { cell }
+}
+
+/** Отказ API записи из-за самого ввода (телефон, email, поля записи) — «неправильне значення». */
+const INVALID_INPUT: readonly string[] = [
+  'INVALID_PHONE',
+  'INVALID_EMAIL',
+  'INVALID_CONTACT',
+  'INVALID_ORGANIZATION',
+]
 
 /**
  * Запись поля контакта или организации сделки: основной контакт в охвате (имя пришло) или
