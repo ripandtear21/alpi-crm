@@ -40,8 +40,10 @@ Source: отчёт о проверке вёрстки `/Users/Bogdan/projects/al
 ## Done when
 
 - [ ] Тест: переключатель «Тільки заповнені» — в заголовке раздела во всех блоках; подсказка поля «Ціна» вне строки полей.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/$dealId/deal-card-page.test.tsx apps/web/src/routes/contacts/$contactId/contact-card-page.test.tsx` exit 0 (describe «левая колонка сделки: одна сетка» и «карточка контакта: левая колонка») · mac - · 4d54441484de38c9afb0caa70418a946b7226903
 - [ ] Скриншоты светлой и тёмной темы 1440 px и 390 px: сделка (страница и боковая панель) и карточка контакта — значения всех блоков на одной вертикали, строки одной высоты, «Ціна» на одной линии с «Товар» и «Кількість».
 - [ ] Проверка axe без нарушений.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/$dealId/deal-card-page.test.tsx apps/web/src/routes/contacts/$contactId/contact-card-page.test.tsx` exit 0 (axe левой колонки сделки и раздела «Контакт» страницы контакта) · mac - · 4d54441484de38c9afb0caa70418a946b7226903
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
 ## Результат
