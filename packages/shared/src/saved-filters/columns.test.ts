@@ -74,10 +74,50 @@ describe('parseFilterColumns', () => {
       path: 'columns.1',
       unknownCustomField: `custom.${CITY}`,
     })
-    expect(parseFilterColumns('deals', ['contact.custom.city'], CATALOG)).toMatchObject({
+    // Поле контакта своим столбцом у контактов не ищется: у фильтра контактов нет `via` contact.
+    expect(parseFilterColumns('contacts', ['contact.custom.city'], CATALOG)).toMatchObject({
       ok: false,
       path: 'columns.0',
     })
+  })
+
+  it('у сделок — колонки полей основного контакта и организации (тикет crm-pipedrive-look/16)', () => {
+    expect(
+      parseFilterColumns(
+        'deals',
+        ['title', 'contact.phone', 'contact.custom.city', 'organization.website'],
+        CATALOG,
+      ),
+    ).toEqual({
+      ok: true,
+      columns: ['title', 'contact.phone', `contact.custom.${CITY}`, 'organization.website'],
+    })
+    // Поле контакта не бывает полем организации; своё поле сделки — не `contact.custom.…`.
+    expect(parseFilterColumns('deals', ['organization.custom.city'], CATALOG)).toMatchObject({
+      ok: false,
+      path: 'columns.0',
+      unknownCustomField: 'organization.custom.city',
+    })
+    expect(parseFilterColumns('deals', ['title', 'contact.custom.score'], CATALOG)).toMatchObject({
+      ok: false,
+      path: 'columns.1',
+      unknownCustomField: 'contact.custom.score',
+    })
+    // Поле, скрытое от роли, в каталог не попадает.
+    expect(parseFilterColumns('deals', ['contact.custom.city'], [])).toMatchObject({
+      ok: false,
+      path: 'columns.0',
+      unknownCustomField: 'contact.custom.city',
+    })
+    // Повтор по коду и id — ошибка повтора; `deal.custom.…` у сделок — незнакомый столбец.
+    expect(
+      parseFilterColumns('deals', ['contact.custom.city', `contact.custom.${CITY}`], CATALOG),
+    ).toMatchObject({ ok: false, path: 'columns.1' })
+    const own = parseFilterColumns('deals', ['deal.custom.score'], CATALOG)
+    expect(own).toMatchObject({ ok: false, path: 'columns.0' })
+    expect(own).not.toHaveProperty('unknownCustomField')
+    // Колонки контакта сделки у контактов и организаций нет.
+    expect(parseFilterColumns('contacts', ['contact.phone'])).toMatchObject({ ok: false })
   })
 
   it('не массив, пустой, больше 50, не строка, повтор — ошибка', () => {
@@ -107,6 +147,13 @@ describe('availableFilterColumns', () => {
       availableFilterColumns(['title', `custom.${gone}`, `custom.${SCORE}`, 'amount'], CATALOG),
     ).toEqual(['title', `custom.${SCORE}`, 'amount'])
     expect(availableFilterColumns([`custom.${gone}`], CATALOG)).toBeNull()
+    // Поля контакта и организации сделки (тикет crm-pipedrive-look/16) — так же.
+    expect(
+      availableFilterColumns(
+        ['contact.phone', `contact.custom.${CITY}`, `organization.custom.${CITY}`],
+        CATALOG,
+      ),
+    ).toEqual(['contact.phone', `contact.custom.${CITY}`])
     expect(availableFilterColumns(null, CATALOG)).toBeNull()
   })
 })

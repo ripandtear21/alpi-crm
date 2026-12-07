@@ -30,6 +30,15 @@ export function liveFields(
 export const customColumn = (field: Pick<FieldDefinitionSummary, 'id'>) =>
   `${CUSTOM_FIELD_PREFIX}${field.id}`
 
+/**
+ * Ключ колонки своего поля основного контакта или организации в списке сделок (тикет
+ * crm-pipedrive-look/16): `contact.custom.<id>`, `organization.custom.<id>`.
+ */
+export const relatedColumn = (
+  field: Pick<FieldDefinitionSummary, 'id'>,
+  record: 'contact' | 'organization',
+) => `${record}.${CUSTOM_FIELD_PREFIX}${field.id}`
+
 /** Поле колонки или условия `custom.<id>[.start|.end]` и часть интервала; не поле — null. */
 export function customFieldOf(
   key: string,

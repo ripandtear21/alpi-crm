@@ -402,7 +402,7 @@ export function createListsApi(fetchImpl: typeof fetch = (...args) => fetch(...a
     lostReasons: (projectId) => json(projectId, 'GET', '/lost-reasons'),
     fields: (projectId, entity) => json(projectId, 'GET', `/fields?${search({ entity })}`),
     // Страница `/api/v1` — `{ data, next_cursor }` (тикет crm-api/02); экраны держат её как ListPage.
-    page: async (projectId, entity, { sort, cursor, limit = LIST_PAGE_SIZE, ...scope }) =>
+    page: async (projectId, entity, { sort, cursor, limit = LIST_PAGE_SIZE, columns, ...scope }) =>
       readPage(
         await json<Page<ListRows[typeof entity]>>(
           projectId,
@@ -412,6 +412,8 @@ export function createListsApi(fetchImpl: typeof fetch = (...args) => fetch(...a
             sort,
             limit: String(limit),
             cursor,
+            // Колонки контакта и организации (тикет crm-pipedrive-look/16): только у сделок.
+            columns: columns && columns.length > 0 ? columns.join(',') : undefined,
           })}`,
         ),
       ),

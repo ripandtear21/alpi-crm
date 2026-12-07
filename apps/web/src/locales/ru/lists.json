@@ -221,7 +221,8 @@
       "owner": "Владелец",
       "createdAt": "Создано",
       "updatedAt": "Изменено"
-    }
+    },
+    "related": "{{name}} ({{record}})"
   },
   "queue": "Без владельца",
   "outOfScope": "вне вашего охвата",

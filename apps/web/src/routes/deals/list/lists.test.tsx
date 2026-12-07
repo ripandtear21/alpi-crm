@@ -1319,6 +1319,24 @@ describe('список сделок', () => {
       expect(screen.queryByText('Київ')).toBeNull()
     }, 15_000)
 
+    it('«Вивантажити CSV» не передаёт колонки контакта и организации: выгрузка их не делает', async () => {
+      const api = fakeListsApi({ deals: [fakeDealRow({ contactPhone: '+380671112233' })] })
+      api.customFields = [relatedField(ORG_FIELD, 'organization', 'galuz', 'Галузь')]
+      api.savedColumns.deals = [
+        'title',
+        'contact.phone',
+        'amount',
+        `organization.custom.${ORG_FIELD}`,
+      ]
+      await renderAt('/deals/list', api)
+      await within(await table()).findByRole('link', { name: '+380671112233' })
+      fireEvent.click(screen.getByRole('button', { name: 'Вивантажити CSV' }))
+      await waitFor(() => expect(api.calls.some((c) => c.method === 'exportCsv')).toBe(true))
+      expect(api.calls.find((c) => c.method === 'exportCsv')?.value).toMatchObject({
+        columns: ['title', 'amount'],
+      })
+    })
+
     it('таблица и панель с колонками контакта и организации — без нарушений axe', async () => {
       const api = fakeListsApi({
         deals: [

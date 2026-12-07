@@ -441,6 +441,53 @@ describe('настройки вида по сессии', () => {
       expect(await columnsOf(reader, 'deals')).toEqual({ columns: null })
     })
 
+    it('колонки полей контакта и организации у сделок сохраняются и читаются обратно; скрытые от роли — нет (тикет crm-pipedrive-look/16)', async () => {
+      const owner = await h.signIn()
+      await h.addMember(projectA, owner.id, 'manager')
+      const contactSecretGroup = await group('contact', 'Таємне контакту')
+      const contactSecret = await field(contactSecretGroup, 'col_contact_secret')
+      const industry = await field(await group('organization', 'Колонки організацій'), 'col_galuz')
+      const saved = await json<ListColumnsSetting>(
+        await saveColumns(owner, 'deals', {
+          columns: [
+            'title',
+            'contact.phone',
+            `contact.custom.${city.code}`,
+            'organization.address',
+            `organization.custom.${industry.id}`,
+            `contact.custom.${contactSecret.id}`,
+          ],
+        }),
+      )
+      const keys = [
+        'title',
+        'contact.phone',
+        `contact.custom.${city.id}`,
+        'organization.address',
+        `organization.custom.${industry.id}`,
+        `contact.custom.${contactSecret.id}`,
+      ]
+      expect(saved).toEqual({ columns: keys })
+      expect(await columnsOf(owner, 'deals')).toEqual({ columns: keys })
+      // Группа контакта скрыта от роли — колонка при чтении пропускается, сохранить её нельзя.
+      await setRole(owner, hiding(contactSecretGroup))
+      expect(await columnsOf(owner, 'deals')).toEqual({ columns: keys.slice(0, 5) })
+      const res = await saveColumns(owner, 'deals', {
+        columns: ['title', `contact.custom.${contactSecret.id}`],
+      })
+      expect(res.status).toBe(400)
+      expect(await problemOf(res)).toEqual(pathError('INVALID_VIEW_SETTING', 'columns.1'))
+      // Поле контакта не колонка организации, колонки контакта сделки — не колонки контактов.
+      for (const [list, columns] of [
+        ['deals', [`organization.custom.${city.id}`]],
+        ['contacts', ['contact.phone']],
+        ['contacts', [`contact.custom.${city.id}`]],
+      ] as const) {
+        const bad = await saveColumns(owner, list, { columns })
+        expect(bad.status, `${list} ${columns[0]}`).toBe(400)
+      }
+    })
+
     it('неизвестный список — 404', async () => {
       const res = await viewer.api('GET', '/v1/view-settings/columns/leads', { project: projectA })
       expect(res.status).toBe(404)

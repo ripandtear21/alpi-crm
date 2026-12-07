@@ -301,6 +301,23 @@ describe('колонки полей контакта и организации �
     await rows(dealsOnly, 'organization.custom.galuz', 422)
   })
 
+  it('выгрузка CSV колонок контакта и организации не делает: такая колонка — 400 INVALID_DEAL с путём columns', async () => {
+    for (const columns of ['title,contact.phone', 'organization.address', 'contact.custom.misto']) {
+      const res = await admin.api(
+        'GET',
+        `/v1/deals/export.csv?columns=${encodeURIComponent(columns)}&lang=uk`,
+        { project: projectA },
+      )
+      expect(res.status, columns).toBe(400)
+      expect(await res.json()).toMatchObject({ code: 'INVALID_DEAL', details: { path: 'columns' } })
+    }
+    const plain = await admin.api('GET', '/v1/deals/export.csv?columns=title&lang=uk', {
+      project: projectA,
+    })
+    expect(plain.status).toBe(200)
+    await plain.text()
+  })
+
   it('незнакомая колонка — 400', async () => {
     await rows(admin, 'contact.name', 400)
     await rows(admin, 'deal.custom.misto', 400)

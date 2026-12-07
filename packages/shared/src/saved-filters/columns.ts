@@ -3,7 +3,9 @@ import {
   customFieldKey,
   findCustomField,
   LIST_COLUMNS,
+  parseAnyCustomRef,
   parseCustomRef,
+  relatedColumnRef,
 } from '../filters/index.ts'
 import type { SavedFilterType } from './index.ts'
 
@@ -11,7 +13,8 @@ import type { SavedFilterType } from './index.ts'
 // «Модель данных», `saved_filter.columns`): галочка «Зберегти вибрані стовпці з фільтром»
 // редактора. Набор и порядок столбцов; null — фильтр столбцы не меняет. Ключи — столбцы списка
 // сущности: у сделок, контактов и организаций — LIST_COLUMNS и `custom.<id>` своих
-// пользовательских полей, у задач — TASK_COLUMNS (своих пользовательских полей у задачи нет).
+// пользовательских полей (у сделок ещё `contact.custom.<id>`, `organization.custom.<id>` — тикет
+// crm-pipedrive-look/16), у задач — TASK_COLUMNS (своих пользовательских полей у задачи нет).
 // Ограничение длины повторено проверкой базы (packages/db/migrations/0046_saved_filter_columns.ts).
 
 /**
@@ -85,15 +88,16 @@ export function parseFilterColumns(
   for (const [index, column] of raw.entries()) {
     const path = `columns.${index}`
     if (typeof column !== 'string') return { ok: false, path, message: 'ожидается строка' }
-    const ref = type === 'tasks' ? null : parseCustomRef(column)
+    // У сделок — ещё свои поля основного контакта и организации (тикет crm-pipedrive-look/16).
+    const ref = type === 'tasks' ? null : (parseCustomRef(column) ?? relatedColumnRef(type, column))
     let key = column
     if (ref) {
       if (ref.part) return { ok: false, path, message: 'неизвестный столбец' }
-      const found = findCustomField(custom, ref.key)
+      const found = findCustomField(custom, ref.key, ref.via)
       if (!found) {
         return { ok: false, path, message: 'неизвестное поле', unknownCustomField: column }
       }
-      key = customFieldKey(found.id)
+      key = customFieldKey(found.id, undefined, ref.via)
     } else if (!known.includes(column)) {
       return { ok: false, path, message: 'неизвестный столбец' }
     }
@@ -113,8 +117,9 @@ export function availableFilterColumns(
 ): string[] | null {
   if (columns === null) return null
   const shown = columns.filter((column) => {
-    const ref = parseCustomRef(column)
-    return !ref || findCustomField(custom, ref.key) !== undefined
+    // Поле основного контакта или организации сделки — по каталогу его записи (`via`).
+    const ref = parseAnyCustomRef(column)
+    return !ref || findCustomField(custom, ref.key, ref.via) !== undefined
   })
   return shown.length > 0 ? shown : null
 }

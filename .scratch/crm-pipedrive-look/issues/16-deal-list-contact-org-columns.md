@@ -21,6 +21,9 @@ Source: решение владельца 2026-12-04 (пункт 2 — «кол�
 - `apps/web/src/routes/deals/list/list-view.tsx`, `custom-values.ts`, `lists-api.ts`, `fake-lists-api.ts`
 - `apps/web/src/components/column-panel/**` (вкладки)
 - `apps/web/src/locales/{uk,ru}/lists.json`
+- `packages/shared/src/saved-filters/columns.ts` (ключи `contact.custom.<id>`, `organization.custom.<id>` в колонках панели и фильтра; вердикт раннего просмотра 2026-12-07)
+- `apps/api/src/view-settings/routes.ts` (колонки панели на сервере)
+- `apps/api/src/export/csv.ts` (ответ выгрузки на колонки контакта и организации)
 - тесты рядом
 
 ## Done when
@@ -33,3 +36,8 @@ Source: решение владельца 2026-12-04 (пункт 2 — «кол�
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
 ## Результат
+
+- Ключи колонок списка сделок: `contact.phone`, `contact.email`, `organization.address`, `organization.website` (`DEAL_RELATED_COLUMNS` в `LIST_COLUMNS.deals`, без сортировки) и свои поля `contact.custom.<id>`, `organization.custom.<id>` — поля каталога сделок с отметкой `via` (`parseColumns`, `parseDealRelatedColumn`, `relatedColumnRef` в `packages/shared/src/filters/index.ts`). Те же ключи принимают колонки панели на сервере и столбцы сохранённого фильтра (`parseFilterColumns`, `availableFilterColumns` в `packages/shared/src/saved-filters/columns.ts`); `apps/api/src/view-settings/routes.ts` менять не пришлось — его каталог уже с полями контакта и организации.
+- `GET /v1/deals?columns=a,b,…`: значения отдаются только для перечисленных колонок контакта и организации — свойства `contactPhone`, `contactEmail`, `contactCustom`, `organizationAddress`, `organizationWebsite`, `organizationCustom`; телефон и email — основные (нет основного — первый по алфавиту), как в списке контактов. Без `columns=` свойств нет. Значения читаются теми же запросами контактов и организаций страницы, что имена: страница на 50 строк с тремя такими колонками делает столько же запросов к базе, что на 5. Контакт вне охвата контактов роли — null и `{}`, как `contactName`; без права «контакти: дивитись» / «організації: дивитись» стандартные поля — null, свои поля таких записей не в каталоге — 422 `CUSTOM_FIELD_UNKNOWN`, как поле скрытой от роли группы. Незнакомая колонка — 400. Описано в OpenAPI (`apps/api/src/deals/openapi.ts`), у счётчика параметра нет.
+- Выгрузка CSV колонок контакта и организации не делает: `GET /v1/deals/export.csv` с такой колонкой отвечает 400 `INVALID_DEAL` с путём `columns` (`readColumns` в `apps/api/src/export/csv.ts`), а не пишет пустой столбец; «Вивантажити CSV» списка их не передаёт (вердикт раннего просмотра: выбрать «400 или пропуск»; выбран отказ — клиент ключа API узнаёт, что колонки нет, вместо пустого столбца).
+- Список сделок: колонки во вкладках «Контакт» и «Організація» панели «Налаштування стовпців»; подпись — «Телефон (Контакт)», «Галузь (Організація)» (`column.related` в `lists.json`), перед ней в шапке — значок человека или здания (`components/column-panel/record-icon.tsx`). Телефон и email — ссылки `tel:` и `mailto:`. Колонки на экране уходят в запрос страницы (`columns`), их значения сервер отдаёт только так; выбранная колонка своего поля контакта или организации ждёт загрузки полей, чтобы выдача не повторялась.

@@ -1,11 +1,14 @@
 import type { Database } from '@alpi/db'
 import {
+  can,
   type FilterGroup,
   type ListCount,
   type ListSort,
   mentionsField,
   type Page,
+  parseColumns,
   parseCustomRef,
+  parseDealRelatedColumn,
   parseSort,
   type SortableColumn,
   type SortDirection,
@@ -75,7 +78,13 @@ import {
 //                      stageChangedAt:desc. Пустые значения — в конце при обоих направлениях,
 //                      равные — по id (DEAL_SORT_SPECS ниже);
 //   view=kanban        выдача канбана (нужен pipeline): `custom` — только поля карточки канбана
-//                      этой воронки (pipelines/card-fields.ts, тикет crm-fields/07).
+//                      этой воронки (pipelines/card-fields.ts, тикет crm-fields/07);
+//   columns=<a,b,…>    колонки списка (parseColumns): значения полей основного контакта и
+//                      организации (`contact.phone`, `contact.email`, `organization.address`,
+//                      `organization.website`, `contact.custom.<id|код>`,
+//                      `organization.custom.<id|код>`) отдаются только для перечисленных — тем же
+//                      запросом контактов и организаций страницы, что имена (тикет
+//                      crm-pipedrive-look/16). Незнакомая колонка — 400.
 // Условие, сортировка или колонка по пользовательскому полю, которого пользователь не видит
 // (скрытая группа, архив, неизвестный код), — 422 CUSTOM_FIELD_UNKNOWN (filters/custom.ts).
 // Ответ — { data: BoardDeal[], next_cursor: string | null } (тикет crm-api/02); null — конец.
@@ -639,6 +648,63 @@ function afterCursor(key: DealSortKey, direction: SortDirection, cursor: Cursor)
 const isoOrNull = (value: Date | string | null) =>
   value === null ? null : new Date(value).toISOString()
 
+/** Что из полей основного контакта и организации просят колонки выдачи (тикет 16). */
+interface RelatedRequest {
+  contactPhone: boolean
+  contactEmail: boolean
+  /** Свои поля контакта из каталога (видимые роли): их коды попадают в `contactCustom`. */
+  contactCustom: CatalogField[] | null
+  organizationAddress: boolean
+  organizationWebsite: boolean
+  organizationCustom: CatalogField[] | null
+}
+
+/**
+ * Колонки контакта и организации из `columns` (ключи после parseColumns, поля — с id): поле,
+ * которого нет в каталоге `custom`, не отдаётся (parseColumns такую колонку не пропускает).
+ */
+function relatedRequest(
+  columns: readonly string[],
+  custom: readonly CatalogField[],
+): RelatedRequest {
+  const request: RelatedRequest = {
+    contactPhone: false,
+    contactEmail: false,
+    contactCustom: null,
+    organizationAddress: false,
+    organizationWebsite: false,
+    organizationCustom: null,
+  }
+  for (const column of columns) {
+    const related = parseDealRelatedColumn(column)
+    if (!related) continue
+    if ('custom' in related) {
+      const field = custom.find((f) => f.via === related.record && f.id === related.custom)
+      if (!field) continue
+      const key = related.record === 'contact' ? 'contactCustom' : 'organizationCustom'
+      request[key] = [...(request[key] ?? []), field]
+    } else if (related.record === 'contact') {
+      request[related.field === 'phone' ? 'contactPhone' : 'contactEmail'] = true
+    } else {
+      request[related.field === 'address' ? 'organizationAddress' : 'organizationWebsite'] = true
+    }
+  }
+  return request
+}
+
+/** Значения своих полей `fields` записи по коду: только поля, у которых значение есть. */
+function pickCustom(values: CustomValues | undefined, fields: readonly CatalogField[]) {
+  if (!values) return {}
+  return Object.fromEntries(
+    fields.flatMap((f) => (Object.hasOwn(values, f.code) ? [[f.code, values[f.code]]] : [])),
+  )
+}
+
+/** Основной телефон или email контакта: основной первым, дальше по алфавиту (как в списке контактов). */
+const firstOf = (table: 'contact_phone' | 'contact_email', column: 'phone' | 'email') =>
+  sql<string | null>`(select x.${sql.ref(column)} from ${sql.table(table)} x
+    where x.contact_id = contact.id order by x.is_primary desc, x.${sql.ref(column)} limit 1)`
+
 /**
  * Страница сделок по `filters` после курсора `cursor`, `limit` штук, в порядке `sort` (по
  * умолчанию — канбана), с дополнительным условием `extra`.
@@ -652,6 +718,7 @@ export async function listDealsPage(
     extra,
     sort = DEFAULT_DEAL_SORT,
     customCodes,
+    columns = [],
   }: {
     cursor?: Cursor
     limit: number
@@ -726,6 +793,16 @@ export async function listDealsPage(
             .execute()
         ).map((u) => [u.id, u.name]),
   )
+  // Колонки контакта и организации (тикет crm-pipedrive-look/16) — тем же запросом, что имена:
+  // число запросов не растёт со страницей. Стандартные поля — только с правом смотреть записи;
+  // свои поля без этого права в каталог не попадают (filters/custom.ts, relatedRecordVisible).
+  const want = relatedRequest(columns, filters.custom ?? [])
+  const contactDetails =
+    (want.contactPhone || want.contactEmail || want.contactCustom !== null) &&
+    can(ctx.permissions, 'contacts', 'view')
+  const organizationDetails =
+    (want.organizationAddress || want.organizationWebsite || want.organizationCustom !== null) &&
+    can(ctx.permissions, 'organizations', 'view')
   // Имя контакта — только если пользователь видит сам контакт (охват контактов бывает уже).
   const contactIds = [...new Set(page.map((row) => row.primary_contact_id))]
   const contacts = new Map(
@@ -734,13 +811,28 @@ export async function listDealsPage(
       : (
           await ctx.db
             .selectFrom('contact')
-            .select(['id', 'first_name', 'last_name'])
-            .where('id', 'in', contactIds)
+            .select(['contact.id', 'contact.first_name', 'contact.last_name'])
+            .$if(contactDetails, (qb) =>
+              qb.select([
+                'contact.custom',
+                firstOf('contact_phone', 'phone').as('phone'),
+                firstOf('contact_email', 'email').as('email'),
+              ]),
+            )
+            .where('contact.id', 'in', contactIds)
             .where((eb) =>
               contactScopePredicate(eb, ctx.permissions.scopes.contacts.read, ctx.viewer),
             )
             .execute()
-        ).map((row) => [row.id, [row.first_name, row.last_name].filter(Boolean).join(' ')]),
+        ).map((row) => [
+          row.id,
+          {
+            name: [row.first_name, row.last_name].filter(Boolean).join(' '),
+            phone: row.phone ?? null,
+            email: row.email ?? null,
+            custom: row.custom,
+          },
+        ]),
   )
   // Организации охвата нет; организация в корзине — без имени, как удалённая.
   const organizationIds = [
@@ -753,11 +845,30 @@ export async function listDealsPage(
           await ctx.db
             .selectFrom('organization')
             .select(['id', 'name'])
+            .$if(organizationDetails, (qb) => qb.select(['address', 'website', 'custom']))
             .where('id', 'in', organizationIds)
             .where('deleted_at', 'is', null)
             .execute()
-        ).map((row) => [row.id, row.name]),
+        ).map((row) => [row.id, row]),
   )
+  /** Свойства колонок контакта и организации строки — только запрошенные. */
+  const relatedOf = (contactId: string, organizationId: string | null) => {
+    const contact = contactDetails ? contacts.get(contactId) : undefined
+    const organization =
+      organizationDetails && organizationId !== null ? organizations.get(organizationId) : undefined
+    return {
+      ...(want.contactPhone ? { contactPhone: contact?.phone ?? null } : {}),
+      ...(want.contactEmail ? { contactEmail: contact?.email ?? null } : {}),
+      ...(want.contactCustom
+        ? { contactCustom: pickCustom(contact?.custom, want.contactCustom) }
+        : {}),
+      ...(want.organizationAddress ? { organizationAddress: organization?.address ?? null } : {}),
+      ...(want.organizationWebsite ? { organizationWebsite: organization?.website ?? null } : {}),
+      ...(want.organizationCustom
+        ? { organizationCustom: pickCustom(organization?.custom, want.organizationCustom) }
+        : {}),
+    }
+  }
   // Метка следующей задачи — на момент запроса в часовом поясе проекта (deals/next-task.ts).
   const nextTasks = await loadNextTasks(
     ctx,
@@ -791,11 +902,13 @@ export async function listDealsPage(
       ownerName: row.owner_id === null ? null : (owners.get(row.owner_id) ?? null),
       status: row.status as DealStatus,
       primaryContactId: row.primary_contact_id,
-      contactName: contacts.get(row.primary_contact_id) ?? null,
+      contactName: contacts.get(row.primary_contact_id)?.name ?? null,
       stageChangedAt: row.stage_changed_at,
       organizationId: row.organization_id,
       organizationName:
-        row.organization_id === null ? null : (organizations.get(row.organization_id) ?? null),
+        row.organization_id === null
+          ? null
+          : (organizations.get(row.organization_id)?.name ?? null),
       lostReasonId: row.lost_reason_id,
       lostReasonText: row.lost_reason_text,
       lostComment: row.lost_comment,
@@ -808,6 +921,7 @@ export async function listDealsPage(
       updatedAt: new Date(row.updated_at).toISOString(),
       rottenSince: isoOrNull(row.rotten_since as Date | string | null),
       labelIds: labels.get(row.id) ?? [],
+      ...relatedOf(row.primary_contact_id, row.organization_id),
     })),
     next_cursor: nextCursor,
   }
@@ -842,7 +956,30 @@ export async function readDealsQuery(c: Ctx, ctx: DealContext): Promise<Result<D
   const rawCursor = c.req.query('cursor')
   const cursor = rawCursor === undefined ? undefined : decodeCursor(rawCursor, sort, custom)
   if (rawCursor !== undefined && cursor === undefined) return invalid('cursor')
-  return ok({ filters: filters.value, sort, limit, ...(cursor ? { cursor } : {}) })
+  // Колонки списка (тикет crm-pipedrive-look/16): по ним выдача отдаёт поля контакта и
+  // организации. Поле, которого роль не видит, — 422, как в условии и сортировке.
+  const rawColumns = c.req.query('columns')
+  let columns: string[] | undefined
+  if (rawColumns !== undefined) {
+    const chosen = parseColumns(
+      'deals',
+      rawColumns.split(',').filter((column) => column !== ''),
+      custom,
+    )
+    if (!chosen.ok) {
+      return chosen.unknownCustomField === undefined
+        ? invalid('columns')
+        : unknownField(chosen.unknownCustomField)
+    }
+    columns = chosen.columns
+  }
+  return ok({
+    filters: filters.value,
+    sort,
+    limit,
+    ...(cursor ? { cursor } : {}),
+    ...(columns ? { columns } : {}),
+  })
 }
 
 /** Ответ списка с `filter_id`: сколько условий сохранённого фильтра не применено. */

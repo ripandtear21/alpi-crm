@@ -3,6 +3,7 @@ import {
   DEFAULT_LIST_COLUMNS,
   type FilterEntity,
   parseColumns,
+  parseDealRelatedColumn,
 } from '@alpi/shared'
 
 // Выгрузка списков в CSV (тикет crm-deals/12): текущие колонки и фильтр списка, с охватом
@@ -42,7 +43,10 @@ export function csvRow(values: readonly CsvValue[]): string {
 /**
  * Колонки выгрузки из параметра `columns=a,b,c`; нет параметра — колонки по умолчанию.
  * Пользовательские поля — `custom.<id|код>` из каталога `custom` (тикет crm-fields/07); поле не
- * из каталога — `unknownCustomField` (ответ 422 CUSTOM_FIELD_UNKNOWN).
+ * из каталога — `unknownCustomField` (ответ 422 CUSTOM_FIELD_UNKNOWN). Колонок полей контакта и
+ * организации сделки (`contact.phone`, `organization.custom.<id>`…, тикет crm-pipedrive-look/16)
+ * выгрузка не делает: такая колонка — отказ (400), а не пустой столбец в файле; список сделок
+ * их в выгрузку не передаёт.
  */
 export function readColumns(
   entity: FilterEntity,
@@ -50,11 +54,15 @@ export function readColumns(
   custom: readonly CustomFilterField[] = [],
 ): { ok: true; columns: string[] } | { ok: false; unknownCustomField?: string } {
   if (raw === undefined) return { ok: true, columns: [...DEFAULT_LIST_COLUMNS[entity]] }
-  return parseColumns(
+  const chosen = parseColumns(
     entity,
     raw.split(',').filter((column) => column !== ''),
     custom,
   )
+  if (chosen.ok && chosen.columns.some((column) => parseDealRelatedColumn(column) !== null)) {
+    return { ok: false }
+  }
+  return chosen
 }
 
 export function readLanguage(raw: string | undefined): ExportLanguage | null {

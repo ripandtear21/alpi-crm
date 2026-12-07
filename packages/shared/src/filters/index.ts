@@ -73,6 +73,7 @@
 import { TASK_BUSY_VALUES, TASK_PRIORITIES, TASK_RESULTS } from '../tasks/index.ts'
 import {
   CUSTOM_FIELD_VIAS,
+  type CustomFieldRef,
   type CustomFilterField,
   customFieldKey,
   customOperators,
@@ -81,6 +82,7 @@ import {
   hasOwnCustomFields,
   parseAnyCustomRef,
   parseCustomRef,
+  RELATED_CUSTOM_RECORDS,
   type RelatedCustomRecord,
   readCustomValue,
 } from './custom.ts'
@@ -784,51 +786,6 @@ export function parseFilter(
 
 // ---- Колонки и сортировка списков -------------------------------------------------------------
 
-/** Колонки списков: ключ — для выбора колонок, сортировки и выгрузки CSV. */
-export const LIST_COLUMNS = {
-  deals: [
-    'title',
-    'pipeline',
-    'stage',
-    'status',
-    'amount',
-    'currency',
-    'owner',
-    'contact',
-    'organization',
-    'createdAt',
-    'stageChangedAt',
-    'wonAt',
-    'lostAt',
-    'lostReason',
-    'archivedAt',
-    'nextTask',
-    // «Мітки» (тикет crm-pipedrive-look/27): метки сделки чипами; сортировки по ней нет.
-    'labels',
-  ],
-  contacts: [
-    'name',
-    'phone',
-    'email',
-    'organization',
-    'language',
-    'possibleDuplicate',
-    'createdAt',
-    'updatedAt',
-    // Как в Pipedrive (тикет crm-pipedrive-look/19): число закрытых (выигранных и проигранных) и
-    // открытых сделок не в архиве, где контакт основной, дата ближайшей невыполненной задачи
-    // контакта — по сделкам и задачам в охвате того, кто смотрит; «Власник» — имя владельца.
-    'closedDeals',
-    'openDeals',
-    'nextTaskDate',
-    'owner',
-  ],
-  // «Власник» — имя владельца организации (тикет crm-pipedrive-look/46).
-  organizations: ['name', 'address', 'website', 'owner', 'createdAt', 'updatedAt'],
-} as const satisfies Record<FilterEntity, readonly string[]>
-
-export type ListColumn<E extends FilterEntity> = (typeof LIST_COLUMNS)[E][number]
-
 /**
  * Стандартные поля основного контакта и организации сделки — колонки списка сделок (тикет
  * crm-pipedrive-look/16, как «Телефон (Person)» в Pipedrive). Свои поля этих записей — колонки
@@ -859,9 +816,79 @@ export type DealRelatedColumn =
  * колонка — null.
  */
 export function parseDealRelatedColumn(column: string): DealRelatedColumn | null {
-  void column
-  throw new Error('not implemented: crm-pipedrive-look/16')
+  if (Object.hasOwn(DEAL_RELATED_STANDARD, column)) {
+    return DEAL_RELATED_STANDARD[column as DealRelatedStandardColumn]
+  }
+  const ref = relatedColumnRef('deals', column)
+  if (!ref || ref.part !== undefined) return null
+  return { record: ref.via as RelatedCustomRecord, custom: ref.key }
 }
+
+const DEAL_RELATED_STANDARD: Record<DealRelatedStandardColumn, DealRelatedColumn> = {
+  'contact.phone': { record: 'contact', field: 'phone' },
+  'contact.email': { record: 'contact', field: 'email' },
+  'organization.address': { record: 'organization', field: 'address' },
+  'organization.website': { record: 'organization', field: 'website' },
+}
+
+/**
+ * Ссылка колонки списка `entity` на своё поле основного контакта или организации сделки
+ * (`contact.custom.<id|код>`, `organization.custom.<id|код>`, с `via`): только у сделок; другая
+ * колонка — null.
+ */
+export function relatedColumnRef(entity: FilterEntity, column: string): CustomFieldRef | null {
+  if (entity !== 'deals') return null
+  const ref = parseAnyCustomRef(column)
+  const records: readonly string[] = RELATED_CUSTOM_RECORDS
+  return ref?.via !== undefined && records.includes(ref.via) ? ref : null
+}
+
+/** Колонки списков: ключ — для выбора колонок, сортировки и выгрузки CSV. */
+export const LIST_COLUMNS = {
+  deals: [
+    'title',
+    'pipeline',
+    'stage',
+    'status',
+    'amount',
+    'currency',
+    'owner',
+    'contact',
+    'organization',
+    'createdAt',
+    'stageChangedAt',
+    'wonAt',
+    'lostAt',
+    'lostReason',
+    'archivedAt',
+    'nextTask',
+    // «Мітки» (тикет crm-pipedrive-look/27): метки сделки чипами; сортировки по ней нет.
+    'labels',
+    // Поля основного контакта и организации (тикет crm-pipedrive-look/16), без сортировки.
+    ...DEAL_RELATED_COLUMNS,
+  ],
+  contacts: [
+    'name',
+    'phone',
+    'email',
+    'organization',
+    'language',
+    'possibleDuplicate',
+    'createdAt',
+    'updatedAt',
+    // Как в Pipedrive (тикет crm-pipedrive-look/19): число закрытых (выигранных и проигранных) и
+    // открытых сделок не в архиве, где контакт основной, дата ближайшей невыполненной задачи
+    // контакта — по сделкам и задачам в охвате того, кто смотрит; «Власник» — имя владельца.
+    'closedDeals',
+    'openDeals',
+    'nextTaskDate',
+    'owner',
+  ],
+  // «Власник» — имя владельца организации (тикет crm-pipedrive-look/46).
+  organizations: ['name', 'address', 'website', 'owner', 'createdAt', 'updatedAt'],
+} as const satisfies Record<FilterEntity, readonly string[]>
+
+export type ListColumn<E extends FilterEntity> = (typeof LIST_COLUMNS)[E][number]
 
 /** Колонки по умолчанию, пока пользователь не выбрал свои. */
 export const DEFAULT_LIST_COLUMNS: { [E in FilterEntity]: readonly ListColumn<E>[] } = {
@@ -893,8 +920,12 @@ const DEAL_SORT_EXTRA = [
   'productCount',
 ] as const
 
-/** Колонки списка сделок без сортировки: «Мітки» — набор, а не одно значение (тикет 27). */
-const DEAL_UNSORTED = ['labels'] as const
+/**
+ * Колонки списка сделок без сортировки: «Мітки» — набор, а не одно значение (тикет 27); поля
+ * контакта и организации (тикет crm-pipedrive-look/16) — сортировки по ним нет, как в
+ * `crm-filters/24`.
+ */
+const DEAL_UNSORTED = ['labels', ...DEAL_RELATED_COLUMNS] as const
 type DealUnsorted = (typeof DEAL_UNSORTED)[number]
 const DEAL_SORTED_COLUMNS = LIST_COLUMNS.deals.filter(
   (column): column is Exclude<ListColumn<'deals'>, DealUnsorted> =>
@@ -997,7 +1028,9 @@ export function parseKanbanSort(raw: unknown): KanbanSort | null {
 
 /**
  * Колонки списка из перечня `raw` (выгрузка: `columns=a,b,c`): системные — из LIST_COLUMNS,
- * пользовательские — `custom.<id|код>` из каталога `custom` (в ответе — `custom.<id>`).
+ * пользовательские — `custom.<id|код>` из каталога `custom` (в ответе — `custom.<id>`), у сделок —
+ * ещё свои поля контакта и организации `contact.custom.<id|код>`, `organization.custom.<id|код>`
+ * (поля каталога с `via`, в ответе — с id; тикет crm-pipedrive-look/16).
  * Повторы убираются. Пустой перечень, незнакомая колонка — `{ ok: false }`; пользовательское
  * поле не из каталога — ещё и `unknownCustomField` (API отвечает 422, как на неизвестный код).
  */
@@ -1009,11 +1042,11 @@ export function parseColumns(
   const known: readonly string[] = LIST_COLUMNS[entity]
   const columns: string[] = []
   for (const column of raw) {
-    const ref = parseCustomRef(column)
-    const found = ref && !ref.part ? findCustomField(custom, ref.key) : undefined
+    const ref = parseCustomRef(column) ?? relatedColumnRef(entity, column)
+    const found = ref && !ref.part ? findCustomField(custom, ref.key, ref.via) : undefined
     if (ref && !found) return { ok: false, unknownCustomField: column }
     if (!ref && !known.includes(column)) return { ok: false }
-    const key = found ? customFieldKey(found.id) : column
+    const key = found ? customFieldKey(found.id, undefined, ref?.via) : column
     if (!columns.includes(key)) columns.push(key)
   }
   return columns.length === 0 ? { ok: false } : { ok: true, columns }
