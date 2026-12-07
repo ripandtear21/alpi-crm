@@ -157,11 +157,11 @@ describe('столбцы фильтра в списке сделок', () => {
     await choose('Зі стовпцями')
     await waitFor(async () => expect(await headers()).toEqual(['Сума', 'Назва', 'Бал']))
 
-    fireEvent.click(screen.getByRole('button', { name: 'Колонки' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Колонки списку' })
+    fireEvent.click(screen.getByRole('button', { name: 'Налаштування стовпців' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Налаштування стовпців' })
     fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Сума' }))
     fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Етап' }))
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Готово' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
     await waitFor(async () => expect(await headers()).toEqual(['Назва', 'Етап', 'Бал']))
 
     await choose('Без стовпців')

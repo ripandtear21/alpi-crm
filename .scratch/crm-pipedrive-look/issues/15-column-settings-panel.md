@@ -1,7 +1,8 @@
 # Панель «Налаштування стовпців»: поиск, порядок перетаскиванием, вкладки «Угода / Контакт / Організація»
 
 Type: task
-Status: open
+Status: claimed 2026-12-07T02:11Z
+Branch: crm-pipedrive-look/15
 Blocked by: 14
 Source: решение владельца 2026-12-04 (пункт 2 — «колонки списков»); .scratch/crm-pipedrive-look/spec.md («Списки»); docs/research/pipedrive-parity.md (строка 5.7); экран Pipedrive — docs/research/pipedrive-screens.md (§2.4 «Настройка столбцов»); после `crm-filters/23`
 

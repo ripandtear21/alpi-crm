@@ -156,12 +156,12 @@ describe('список сделок', () => {
     )
     await waitFor(async () => expect(await titles()).toHaveLength(4))
     // Все колонки списка — видимы.
-    fireEvent.click(await screen.findByRole('button', { name: 'Колонки' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Колонки списку' })
+    fireEvent.click(await screen.findByRole('button', { name: 'Налаштування стовпців' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Налаштування стовпців' })
     for (const box of within(dialog).getAllByRole('checkbox') as HTMLInputElement[]) {
       if (!box.checked) fireEvent.click(box)
     }
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Готово' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
     const headers = (await screen.findAllByRole('columnheader')).filter(
       (th) => !within(th).queryByRole('checkbox'),
     )
@@ -706,10 +706,10 @@ describe('список сделок', () => {
         ],
       }),
     )
-    fireEvent.click(await screen.findByRole('button', { name: 'Колонки' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Колонки списку' })
+    fireEvent.click(await screen.findByRole('button', { name: 'Налаштування стовпців' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Налаштування стовпців' })
     fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Наступна задача' }))
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Готово' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
     expect(await screen.findByRole('columnheader', { name: /Наступна задача/ })).toBeTruthy()
     const row = (title: string) =>
       screen.getByRole('link', { name: title }).closest('tr') as HTMLElement
@@ -779,11 +779,11 @@ describe('список сделок', () => {
     it('выбор колонок переживает перезагрузку и новый браузерный контекст того же пользователя', async () => {
       const api = fakeListsApi({ deals: [fakeDealRow()] })
       await renderAt('/deals/list', api)
-      fireEvent.click(await screen.findByRole('button', { name: 'Колонки' }))
-      const dialog = await screen.findByRole('dialog', { name: 'Колонки списку' })
+      fireEvent.click(await screen.findByRole('button', { name: 'Налаштування стовпців' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Налаштування стовпців' })
       fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Воронка' }))
       fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Контакт' }))
-      fireEvent.click(within(dialog).getByRole('button', { name: 'Готово' }))
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
       expect(await screen.findByRole('columnheader', { name: 'Воронка' })).toBeTruthy()
       expect(screen.queryByRole('columnheader', { name: 'Контакт' })).toBeNull()
       // Выбор ушёл на сервер, браузер его не хранит.
@@ -831,10 +831,10 @@ describe('список сделок', () => {
           release = () => resolve(['stage', 'title'])
         })
       await renderAt('/deals/list', api)
-      fireEvent.click(await screen.findByRole('button', { name: 'Колонки' }))
-      const dialog = await screen.findByRole('dialog', { name: 'Колонки списку' })
+      fireEvent.click(await screen.findByRole('button', { name: 'Налаштування стовпців' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Налаштування стовпців' })
       fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Воронка' }))
-      fireEvent.click(within(dialog).getByRole('button', { name: 'Готово' }))
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
       expect(await screen.findByRole('columnheader', { name: 'Воронка' })).toBeTruthy()
       await act(async () => release())
       await waitFor(() => expect(api.savedColumns.deals).toContain('pipeline'))
@@ -1034,10 +1034,10 @@ describe('список сделок', () => {
       await renderAt('/deals/list', api)
       await waitFor(async () => expect(await headers()).toHaveLength(7))
       const toggle = async (name: string) => {
-        fireEvent.click(screen.getByRole('button', { name: 'Колонки' }))
-        const dialog = await screen.findByRole('dialog', { name: 'Колонки списку' })
+        fireEvent.click(screen.getByRole('button', { name: 'Налаштування стовпців' }))
+        const dialog = await screen.findByRole('dialog', { name: 'Налаштування стовпців' })
         fireEvent.click(within(dialog).getByRole('checkbox', { name }))
-        fireEvent.click(within(dialog).getByRole('button', { name: 'Готово' }))
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
       }
       await toggle('Воронка')
       await toggle('Контакт')
@@ -1070,10 +1070,10 @@ describe('список сделок', () => {
       expect(sent[0]?.columns).toEqual(['title', 'pipeline'])
 
       // Пока перенос без ответа, пользователь выбирает колонки: запись ждёт.
-      fireEvent.click(screen.getByRole('button', { name: 'Колонки' }))
-      const dialog = await screen.findByRole('dialog', { name: 'Колонки списку' })
+      fireEvent.click(screen.getByRole('button', { name: 'Налаштування стовпців' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Налаштування стовпців' })
       fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Сума' }))
-      fireEvent.click(within(dialog).getByRole('button', { name: 'Готово' }))
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
       await waitFor(async () => expect(await headers()).toEqual(['Назва', 'Воронка', 'Сума']))
       expect(sent).toHaveLength(1)
 
@@ -1093,17 +1093,97 @@ describe('список сделок', () => {
       await waitFor(async () => expect(await headers()).toEqual(['Назва', 'Воронка', 'Сума']))
     }, 20_000)
 
-    it('«Як було» — сброс к колонкам по умолчанию и на сервере', async () => {
+    it('«Стовпці за замовчуванням» и «Зберегти» — сброс к колонкам по умолчанию и на сервере', async () => {
       const api = fakeListsApi({ deals: [fakeDealRow()] })
       api.savedColumns = { deals: ['amount', 'title'] }
       await renderAt('/deals/list', api)
       await waitFor(async () => expect(await headers()).toEqual(['Сума', 'Назва']))
-      fireEvent.click(screen.getByRole('button', { name: 'Колонки' }))
-      const dialog = await screen.findByRole('dialog', { name: 'Колонки списку' })
-      fireEvent.click(within(dialog).getByRole('button', { name: 'Як було' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Налаштування стовпців' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Налаштування стовпців' })
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Стовпці за замовчуванням' }))
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
       await waitFor(async () => expect(await headers()).toHaveLength(7))
       await waitFor(() => expect(api.columnSaves).toEqual([{ entity: 'deals', columns: null }]))
       expect(api.savedColumns.deals).toBeUndefined()
+    })
+  })
+
+  describe('панель «Налаштування стовпців» (тикет crm-pipedrive-look/15)', () => {
+    async function headers(): Promise<string[]> {
+      return within(await table())
+        .getAllByRole('columnheader')
+        .filter((th) => !th.classList.contains('list-table__check'))
+        .map((th) => (th.textContent ?? '').replace(/[↑↓↕]/g, '').trim())
+    }
+
+    /** Подписи видимых колонок панели по порядку. */
+    function panelOrder(panel: HTMLElement): string[] {
+      return within(within(panel).getByRole('list', { name: /^Видимі/ }))
+        .getAllByRole('checkbox')
+        .map((box) => (box.closest('label')?.textContent ?? '').trim())
+    }
+
+    async function openPanel(): Promise<HTMLElement> {
+      fireEvent.click(await screen.findByRole('button', { name: 'Налаштування стовпців' }))
+      return screen.findByRole('dialog', { name: 'Налаштування стовпців' })
+    }
+
+    it('шестерёнка открывает панель; порядок колонок таблицы после «Зберегти» равен порядку в панели и уходит на сервер', async () => {
+      const api = fakeListsApi({ deals: [fakeDealRow()] })
+      await renderAt('/deals/list', api)
+      await waitFor(async () => expect(await headers()).toHaveLength(7))
+      // Старой кнопки «Колонки» в строке панели больше нет.
+      expect(screen.queryByRole('button', { name: 'Колонки' })).toBeNull()
+      const before = await headers()
+      const panel = await openPanel()
+      expect(panelOrder(panel)).toEqual(before)
+
+      fireEvent.click(
+        within(panel).getByRole('button', { name: `Перемістити «${before[2]}» вище` }),
+      )
+      fireEvent.click(within(panel).getByRole('checkbox', { name: 'Воронка' }))
+      const last = panelOrder(panel).at(-1) as string
+      fireEvent.click(within(panel).getByRole('button', { name: `Перемістити «${last}» вище` }))
+      const order = panelOrder(panel)
+      expect(order).not.toEqual(before)
+      fireEvent.click(within(panel).getByRole('button', { name: 'Зберегти' }))
+
+      await waitFor(() =>
+        expect(screen.queryByRole('dialog', { name: 'Налаштування стовпців' })).toBeNull(),
+      )
+      await waitFor(async () => expect(await headers()).toEqual(order))
+      await waitFor(() => expect(api.columnSaves).toHaveLength(1))
+      expect(api.savedColumns.deals).toHaveLength(order.length)
+      expect(api.savedColumns.deals?.at(-2)).toBe('pipeline')
+    }, 15_000)
+
+    it('«Скасувати» не меняет таблицу и ничего не сохраняет', async () => {
+      const api = fakeListsApi({ deals: [fakeDealRow()] })
+      await renderAt('/deals/list', api)
+      await waitFor(async () => expect(await headers()).toHaveLength(7))
+      const before = await headers()
+      const panel = await openPanel()
+      fireEvent.click(within(panel).getByRole('checkbox', { name: 'Воронка' }))
+      fireEvent.click(
+        within(panel).getByRole('button', { name: `Перемістити «${before[1]}» вище` }),
+      )
+      fireEvent.click(within(panel).getByRole('button', { name: 'Скасувати' }))
+      await waitFor(() =>
+        expect(screen.queryByRole('dialog', { name: 'Налаштування стовпців' })).toBeNull(),
+      )
+      expect(await headers()).toEqual(before)
+      expect(api.columnSaves).toEqual([])
+    })
+
+    it('панель на экране списка — без нарушений axe; невидимые — во вкладке «Угода»', async () => {
+      await renderAt('/deals/list', fakeListsApi({ deals: [fakeDealRow()] }))
+      const panel = await openPanel()
+      expect(
+        within(within(panel).getByRole('tablist'))
+          .getAllByRole('tab')
+          .map((tab) => tab.textContent),
+      ).toEqual(['Угода'])
+      expect(await axeViolations(panel)).toEqual([])
     })
   })
 
