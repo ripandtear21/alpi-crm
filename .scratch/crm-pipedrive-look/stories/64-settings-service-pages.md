@@ -268,3 +268,10 @@ function Tile({
 3. Почему описание плитки настроек не входит в имя ссылки, хотя нажимается вся плитка?
    - Ответ: описание лежит вне ссылки и связано с ней через `aria-describedby`. Ссылку на всю плитку растягивает только CSS.
    - Строки: `apps/web/src/routes/settings/settings-page.tsx:252-260`
+
+## 13. Что нашёл review и что осталось
+
+> VERIFIED
+> Noted: [low] строки evidence пунктов 1, 2, 4, 5 в тикете ссылаются на коммит b3baa090, ушедший из ветки после серверного перебазирования оркестратором (код идентичен) — при слиянии land пишет evidence на слитый коммит, agreed by the verifier; [low] у пункта 6 нет строки evidence — её пишет land (ci-check), agreed by the verifier; два теста дублей упали в одном прогоне под нагрузкой, два повтора зелёные; скриншоты (пункт 3) не сняты — нет браузерного профиля
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 65811

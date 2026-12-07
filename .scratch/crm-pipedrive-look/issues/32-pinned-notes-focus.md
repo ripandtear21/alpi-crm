@@ -1,7 +1,8 @@
 # Закреплённые заметки в «Фокусі» и «Закріпити» в «Історії»
 
 Type: task
-Status: claimed 2026-12-07T00:17Z
+Status: done 2026-12-07T02:00Z
+PR: #272
 Branch: crm-pipedrive-look/32
 Blocked by: 02, 45
 Source: решение владельца 2026-12-04 (пункт 2 — «закреплённые заметки»); .scratch/crm-pipedrive-look/spec.md («Карточка сделки»); docs/research/pipedrive-parity.md (строка 9.3); экран Pipedrive — docs/research/pipedrive-screens.md (§3.4 «Фокус», «Закреплённая заметка»); решение оркестратора 2026-12-04 по новому порядку эпиков: модель и API закрепления — тикет 02 этого эпика (восстановлен, перенесён из `crm-integrations-api/10`); после 02; после 45 (заметки с форматированием: «Змінити» — редактором тикета 45, текст — форматированный)
@@ -28,13 +29,18 @@ Source: решение владельца 2026-12-04 (пункт 2 — «зак�
 
 - [ ] Тест: закрепить заметку в «Історії» — она в «Фокусі» сверху; «Відкріпити» — ушла; «Сховати всі» сворачивает; «Змінити» сохраняет текст; `PIN_LIMIT_REACHED` — сообщение.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/timeline/focus-pinned.test.tsx` exit 0 · mac - · db27a8f1a9193b7d81d2bfd73ba5e42e87c5aab1
+  - evidence: review pass · PR #272 · - - · e2a6d804499d52f51b13c5c97ae6de5c91850d38
 - [ ] Тест: без права «изменять» запись — пунктов «Закріпити» и «Змінити» нет; на чужой закреплённой заметке «Відкріпити» есть, «Змінити» — нет.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/timeline/focus-pinned.test.tsx` exit 0 · mac - · db27a8f1a9193b7d81d2bfd73ba5e42e87c5aab1
+  - evidence: review pass · PR #272 · - - · e2a6d804499d52f51b13c5c97ae6de5c91850d38
 - [ ] Проверка axe без нарушений (как в существующих тестах экранов).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/timeline/focus-pinned.test.tsx` exit 0 (axe test) · mac - · db27a8f1a9193b7d81d2bfd73ba5e42e87c5aab1
+  - evidence: review pass · PR #272 · - - · e2a6d804499d52f51b13c5c97ae6de5c91850d38
 - [ ] Скриншоты светлой и тёмной темы приложены к отчёту (1440 px).
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · db27a8f1a9193b7d81d2bfd73ba5e42e87c5aab1
+  - evidence: review pass · PR #272 · - - · e2a6d804499d52f51b13c5c97ae6de5c91850d38
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47728335734 · ci - · e2a6d804499d52f51b13c5c97ae6de5c91850d38
 
 ## Результат

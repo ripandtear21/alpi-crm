@@ -243,3 +243,15 @@ Code: `apps/web/src/routes/deals/list/list-view.tsx:290-303` · key lines: 296, 
 3. Почему перенос не начинается, пока не загрузились поля списка?
    - Ответ: до них неизвестно, какие колонки полей сервер примет; одна колонка удалённого или скрытого поля — и сервер отклонит весь набор.
    - Строки: `apps/web/src/routes/deals/list/stored-columns.ts:137-140`
+
+## 12. Что нашёл review и что осталось
+
+> VERIFIED; debt: [low] очередь записей колонок хранится в состоянии компонента (`apps/web/src/routes/deals/list/stored-columns.ts:123`, `useState(serialWriter)`): если уйти с экрана, пока запись в пути, и сразу выбрать колонки после повторного открытия, старая запись может прийти позже новой и перезаписать её — держать очередь на уровне модуля с ключом по `queryKey`
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 52858
+
+Code: `apps/web/src/routes/deals/list/stored-columns.ts:123-123` · key lines: 123
+
+```ts
+  const [write] = useState(serialWriter)
+```

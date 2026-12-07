@@ -1,7 +1,8 @@
 # Колонки списков сделок, контактов, организаций и задач — за пользователем на сервере
 
 Type: task
-Status: claimed 2026-12-06T23:09Z
+Status: done 2026-12-07T02:01Z
+PR: #269
 Branch: crm-pipedrive-look/14
 Blocked by: 13
 Source: .scratch/crm-pipedrive-look/spec.md («Модель данных» — настройки вида, «Списки»); docs/research/pipedrive-parity.md (строки 5.7, 18.7, замечание критика 8); после `crm-filters/23` (столбцы фильтра) и `crm-filters/24`
@@ -28,13 +29,17 @@ Source: .scratch/crm-pipedrive-look/spec.md («Модель данных» — �
 - [ ] Тест API: наборы колонок сохраняются и читаются в порядке; неизвестный ключ — 400; другой пользователь их не видит.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/view-settings/view-settings.test.ts` exit 0; `pnpm vitest run packages/db/src/project-isolation.test.ts` exit 0 · mac - · 52eabcdadf921dd5c0245a90cc879f8e3fc29a92
   - evidence: test-run pass · `pnpm vitest run apps/api/src/view-settings/view-settings.test.ts` exit 0 · mac - · 2b2d10c5cc641bee1706cf86bcbd48887efaacd6
+  - evidence: review pass · PR #269 · - - · 7579cd301db2c45c3ac0713db1a14bd2cfeaa942
 - [ ] Тест списка: выбор колонок переживает перезагрузку и новый браузерный контекст того же пользователя; колонки фильтра главнее; старый выбор из `localStorage` перенесён один раз.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/lists.test.tsx` exit 0; `pnpm vitest run apps/web/src/routes/deals/list/lists.test.tsx apps/web/src/routes/deals/list/filter-columns.test.tsx` exit 0; `pnpm vitest run apps/web/src/routes/deals/list/custom-fields.test.tsx apps/web/src/routes/tasks/tasks-page.test.tsx` exit 0 · mac - · 52eabcdadf921dd5c0245a90cc879f8e3fc29a92
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/lists.test.tsx` exit 0; `pnpm vitest run apps/web/src/routes/deals/list/filter-columns.test.tsx` exit 0; `pnpm vitest run apps/web/src/routes/tasks/tasks-page.test.tsx` exit 0 · mac - · 2b2d10c5cc641bee1706cf86bcbd48887efaacd6
+  - evidence: review pass · PR #269 · - - · 7579cd301db2c45c3ac0713db1a14bd2cfeaa942
 - [ ] Скриншоты не нужны: вид экрана не меняется.
   - evidence: commit pass · crm-pipedrive-look/14: колонки списков и задач за пользователем на сервере — разметка экранов не менялась · - - · 52eabcdadf921dd5c0245a90cc879f8e3fc29a92
   - evidence: commit pass · crm-pipedrive-look/14: перенос старого выбора колонок без недоступных полей, отказ 400 его удаляет, записи по одной — разметка экранов не менялась · - - · 2b2d10c5cc641bee1706cf86bcbd48887efaacd6
+  - evidence: review pass · PR #269 · - - · 7579cd301db2c45c3ac0713db1a14bd2cfeaa942
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47731681290 · ci - · 7579cd301db2c45c3ac0713db1a14bd2cfeaa942
 
 ## Результат
 

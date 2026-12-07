@@ -1,7 +1,8 @@
 # Окна и боковые панели: кнопки сохранения всегда видны, подвал прилипает к низу
 
 Type: task
-Status: claimed 2026-12-06T23:09Z
+Status: done 2026-12-07T02:01Z
+PR: #267
 Branch: crm-pipedrive-look/49
 Blocked by: —
 Source: отчёт о проверке вёрстки `/Users/Bogdan/projects/alpi-crm-screens/layout-fixes-2026-12-06.md` (п. 13; скриншоты `05-filter-editor`, `07-lost-dialog`, `08-new-deal-dialog`, `15-add-task-form`, `21-column-settings` в `/Users/Bogdan/projects/alpi-crm-screens/all/`), снят с main `cabf0c3b`; самый срочный пункт отчёта — без кнопок сохранения окно нельзя закончить
@@ -32,10 +33,13 @@ Source: отчёт о проверке вёрстки `/Users/Bogdan/projects/al
 
 - [ ] Тест `Dialog`: подвал вне прокручиваемого тела; при высоком теле кнопки подвала в пределах окна (проверка разметки и классов).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/ui/dialog.test.tsx` exit 0 (40 tests) · mac - · e78d9ffdff5f6af9a5b9d762eb1f2fd8785a4c96
+  - evidence: review pass · PR #267 · - - · 8290c7f728d6895284d938c456facbc813d91d24
 - [ ] Скриншоты светлой и тёмной темы 1440 px × 800 px и 390 px: «Нова угода», «Додати задачу», редактор фильтра, «Позначити як програну» — кнопки сохранения видны без прокрутки, тело прокручивается.
 - [ ] Проверка axe без нарушений на окнах выше.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/task-form apps/web/src/routes/deals/list/filter-editor.test.tsx apps/web/src/routes/deals/lost-dialog.test.tsx apps/web/src/routes/deals/new-deal-dialog.test.tsx` exit 0 (axe-core в happy-dom, без правила контраста) · mac - · e78d9ffdff5f6af9a5b9d762eb1f2fd8785a4c96
+  - evidence: review pass · PR #267 · - - · 8290c7f728d6895284d938c456facbc813d91d24
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/47729483476 · ci - · 8290c7f728d6895284d938c456facbc813d91d24
 
 ## Результат
 
