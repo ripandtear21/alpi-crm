@@ -261,8 +261,13 @@ describe('закреплённые заметки: «Історія» и «Фо�
     expect(within(card).queryByRole('button', { name: 'Відкріпити' })).toBeNull()
     expect(within(card).getByRole('button', { name: 'Згорнути' })).toBeTruthy()
     const free = await historyNote('Чужа вільна')
-    expect(within(free).getByRole('button', { name: 'Видалити нотатку' })).toBeTruthy()
-    expect(within(free).queryByRole('button', { name: 'Дії з нотаткою' })).toBeNull()
+    // «Видалити нотатку» — в меню «⋯» заметки (тикет crm-pipedrive-look/55), «Закріпити» там нет.
+    await userEvent.click(within(free).getByRole('button', { name: 'Дії з нотаткою' }))
+    expect(
+      within(await screen.findByRole('menu'))
+        .getAllByRole('menuitem')
+        .map((item) => item.textContent),
+    ).toEqual(['Видалити нотатку'])
     expect(within(free).queryByRole('button', { name: 'Змінити' })).toBeNull()
     // Счётчик — у поля заметки, а его без права нет.
     expect(screen.queryByText(/Закріплено \d+\/100/)).toBeNull()

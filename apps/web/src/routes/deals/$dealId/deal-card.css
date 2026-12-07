@@ -1,10 +1,17 @@
 /* Карточка сделки (тикет crm-deals/13): раскладка Pipedrive, стиль Actum. Шапка на всю ширину
-   (три строки); слева колонка ≈480 px со своей прокруткой, справа лента до 1200 px с
-   отступом 24. На узком экране — одна колонка, блоки друг под другом. */
+   (три строки); слева колонка ≈480 px со своей прокруткой, справа лента. На узком экране — одна
+   колонка, блоки друг под другом.
+
+   Общий контейнер страницы записи (тикет crm-pipedrive-look/55; те же числа у контакта и
+   организации, record-card.css): шапка — карточка с рамкой и скруглением карточек правой колонки
+   (--r-block); под ней через 16 px — колонки. Обе колонки начинаются на 16 px ниже верха тела
+   (одна верхняя линия); левая колонка — от левого края шапки, карточки правой — до её правого
+   края (один правый край, без своего предела ширины). */
 
 .deal-card {
   display: flex;
   flex-direction: column;
+  gap: var(--s-4);
   min-height: 0;
 }
 
@@ -13,7 +20,8 @@
   flex-direction: column;
   gap: var(--s-3);
   padding: var(--s-4) var(--s-6);
-  border-bottom: 1px solid var(--line);
+  border: 1px solid var(--line);
+  border-radius: var(--r-block);
   background: var(--surface);
 }
 
@@ -225,18 +233,20 @@ button.deal-card__pipeline:hover {
 .deal-card__side {
   border-right: 1px solid var(--line);
   overflow-y: auto;
-  padding: var(--s-4);
+  padding: var(--s-4) var(--s-6) var(--s-4) 0;
   display: flex;
   flex-direction: column;
 }
 
 .deal-card__main {
   overflow-y: auto;
-  padding: var(--s-6);
+  padding: var(--s-4) 0 var(--s-6) var(--s-6);
 }
 
-.deal-card__main > * {
-  max-width: 1200px;
+/* Боковая панель сделки на канбане (routes/deals/deal-panel.tsx): у панели нет полей каркаса,
+   поэтому контейнер отступает от её краёв сам — шапка-карточка не прилипает к краю панели. */
+.deal-panel__body > .deal-card {
+  padding: var(--s-4);
 }
 
 .deal-card__filter {
@@ -535,14 +545,16 @@ button.deal-card__pipeline:hover {
     grid-template-columns: minmax(0, 1fr);
   }
 
+  /* Одна колонка: левая и правая части — во всю ширину шапки, правый край общий. */
   .deal-card__side {
     border-right: 0;
     overflow-y: visible;
+    padding: var(--s-4) 0;
   }
 
   .deal-card__main {
     overflow-y: visible;
-    padding: var(--s-4);
+    padding: var(--s-4) 0 0;
   }
 
   /* На телефоне полоса этапов прокручивается вбок, подпись текущего видна целиком. */
