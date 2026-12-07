@@ -1,10 +1,7 @@
 # Выпадающие списки и глобальный поиск не обрезаются; плашки статуса одного вида
 
 Type: task
-Status: blocked 2026-12-07T09:34Z
-Blocked reason: правит те же файлы, что открытый PR #271 (тикет 21 — быстрое добавление и клавиши): apps/web/src/ui/menu.tsx, menu.test.tsx, locales/{uk,ru}/layout.json; #271 перебазирован на голову 987b2c85, и отметка владельца owner (стояла на прежней голове 8f03fa2b) на новую голову не перенеслась — land его не сливает
-Waits: owner
-Action: Нажмите Allow verification change в карточке PR #271 в worfy (голова 987b2c85: меняет playwright.config.ts). После слияния #271 тикет 57 вернётся в волну
+Status: open 2026-12-07T10:16Z
 Blocked by: 49
 Source: отчёт о проверке вёрстки `/Users/Bogdan/projects/alpi-crm-screens/layout-fixes-2026-12-06.md` (п. 12; скриншоты `04-deals-list-filter-menu`, `20-global-search` в `/Users/Bogdan/projects/alpi-crm-screens/all/`); экран Pipedrive — `docs/research/pipedrive-screens.md` §1.6 (поиск), §2.1 (выпадающие списки). Блокирован тикетом 49: оба правят `apps/web/src/ui/ui.css`.
 
