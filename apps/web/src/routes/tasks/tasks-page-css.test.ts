@@ -1,34 +1,100 @@
 import { readFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
-// Шапка списка задач (тикет crm-pipedrive-look/35, правка проверки PR #192): «Список / Календар»
-// и «+ Задача» стоят слева, сразу за заголовком, как на панели Pipedrive (§5.1). Шапка списков
-// (lists.css, .list-head) разносит детей по краям (space-between); экран задач это отменяет.
-// happy-dom страницу не раскладывает, поэтому проверяются правила файла; порядок в DOM
-// проверяет tasks-page.test.tsx.
-const css = readFileSync(
-  fileURLToPath(import.meta.url).replace(/tasks-page-css\.test\.ts$/, 'tasks-page.css'),
+// Панель задач (тикет crm-pipedrive-look/52): одна на списке и в календаре, на общей панели
+// раздела (components/page-toolbar). happy-dom страницу не раскладывает, поэтому проверяются
+// правила файлов; порядок в DOM проверяют tasks-page.test.tsx и tasks-calendar-page.test.tsx,
+// высоту и оси на 1440 и 390 px — скриншоты (Done when тикета).
+
+const here = dirname(fileURLToPath(import.meta.url))
+
+/** Файл стилей по пути от папки этого теста, без комментариев. */
+function stylesheet(relative: string): string {
+  return readFileSync(resolve(here, relative), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+}
+
+const css = stylesheet('./tasks-page.css')
+const toolbarCss = stylesheet('../../components/page-toolbar/page-toolbar.css')
+const chipsTsx = readFileSync(
+  resolve(here, '../../components/task-type-chips/task-type-chips.tsx'),
   'utf8',
 )
-const plain = css.replace(/\/\*[\s\S]*?\*\//g, '')
-const rules = [...plain.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((match) => ({
-  selector: (match[1] ?? '').trim(),
-  body: match[2] ?? '',
-}))
 
-describe('шапка списка задач: действия слева', () => {
-  it('шапка прижимает заголовок и группу действий к левому краю', () => {
-    const head = rules.find((rule) => rule.selector === '.list-head.tasks-head')
-    expect(head?.body).toContain('justify-content: flex-start;')
-  })
+const rules = (source: string) =>
+  [...source.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((match) => ({
+    selector: (match[1] ?? '').replace(/\s+/g, ' ').trim(),
+    body: match[2] ?? '',
+  }))
 
-  it('никакое правило не отодвигает действия вправо', () => {
-    const pushing = rules.filter(
+/** Тело правила с селектором ровно `selector` в файле `source`. */
+function body(selector: string, source = css): string {
+  const found = rules(source).find((rule) => rule.selector === selector)
+  expect(found, selector).toBeDefined()
+  return found?.body ?? ''
+}
+
+/** Специфичность селектора без псевдоэлементов: классы, атрибуты и псевдоклассы (у :is и :not — самый сильный аргумент). */
+function classCount(selector: string): number {
+  let rest = selector
+  let count = 0
+  for (const match of selector.matchAll(/:(?:is|not)\(([^()]*)\)/g)) {
+    const inner = (match[1] ?? '').split(',').map((part) => classCount(part.trim()))
+    count += Math.max(0, ...inner)
+    rest = rest.replace(match[0], ' ')
+  }
+  return count + (rest.match(/\.[\w-]+|\[[^\]]+\]|:[\w-]+/g) ?? []).length
+}
+
+describe('панель задач: раскладка', () => {
+  it('отступ до таблицы — нижний отступ панели 16 px; у строк задач своих отступов снизу нет', () => {
+    expect(body('.page-toolbar', toolbarCss)).toContain('margin-bottom: var(--s-4);')
+    const pushing = rules(css).filter(
       (rule) =>
-        /(tasks-head|list-head)/.test(rule.selector) &&
-        /margin-(left|right|inline-start|inline-end): auto/.test(rule.body),
+        /tasks-(quick|period|filters|toolbar)/.test(rule.selector) &&
+        (/margin-(bottom|block)/.test(rule.body) ||
+          (/margin:/.test(rule.body) && !/margin: 0;/.test(rule.body))),
     )
     expect(pushing.map((rule) => rule.selector)).toEqual([])
+    expect(css).not.toMatch(/tasks-selection-slot/)
+  })
+
+  it('чипы, период и фильтр («Я ▾») — 30 px пилюлей, сильнее правила панели 36 px', () => {
+    const selector =
+      '.tasks-toolbar :is(.task-type-chips, .tasks-period, .tasks-filters) .ui-button:not(.ui-popup *)'
+    const pill = body(selector)
+    expect(pill).toContain('min-height: 30px;')
+    expect(pill).toContain('height: 30px;')
+    expect(pill).toContain('border-radius: var(--r-pill);')
+    const panel = '.page-toolbar :is(.ui-button, .ui-select, .ui-input):not(.ui-popup *)'
+    body(panel, toolbarCss)
+    expect(classCount(selector)).toBeGreaterThan(classCount(panel))
+    // Чипы типов — тоже 30 px.
+    expect(chipsTsx).toMatch(/const CHIP_PX = 30\b/)
+  })
+
+  it('«Список | Календар»: сегмент 30 px в рамке .ui-segmented — 36 px, как кнопки первой строки', () => {
+    expect(body('.tasks-switcher a')).toContain('height: 30px;')
+    expect(body('.tasks-switcher a[aria-current="page"]')).toContain('background: var(--nav-on);')
+  })
+
+  it('ряд типов берёт остаток второй строки (flex-basis 0), а не ширину всех чипов', () => {
+    expect(body('.tasks-toolbar .page-toolbar__start:has(> .task-type-chips)')).toContain(
+      'flex: 1 1 0;',
+    )
+  })
+
+  it('список фильтра ответственного у правого края строки открывается влево и не шире экрана', () => {
+    const list = body('.tasks-filter__list')
+    expect(list).toContain('right: 0;')
+    expect(list).not.toMatch(/(^|[\s;])left:/)
+    expect(list).toContain('max-width: calc(100vw - 2rem);')
+  })
+
+  it('«Вибрано» в строке «Додати умову» — без отступов сверху и снизу', () => {
+    const selection = body('.tasks-toolbar .list-selection')
+    expect(selection).toContain('margin: 0;')
+    expect(selection).toContain('padding-block: 0;')
   })
 })

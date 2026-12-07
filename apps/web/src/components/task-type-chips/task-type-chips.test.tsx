@@ -1,11 +1,11 @@
-import { render, screen, within } from '@testing-library/react'
+import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createI18n } from '../../i18n/index.ts'
 import { axeViolations } from '../filter-menu/axe.ts'
-import { type ChipType, TaskTypeChips } from './task-type-chips.tsx'
+import { type ChipType, MAX_CHIPS, TaskTypeChips } from './task-type-chips.tsx'
 
 // Чипы типов задач (тикет crm-pipedrive-look/35): «Усі», чипы-значки с мультивыбором, лишние
 // типы — в «▾» со списком и флажками, клавиатура и axe. Ширину в happy-dom не посчитать:
@@ -32,11 +32,19 @@ function rowWidth(width: number) {
 }
 
 /** Ряд с выбором в состоянии, как на экране; каждое onChange — в `changes`. */
-function Harness({ initial, changes }: { initial: string[]; changes: string[][] }) {
+function Harness({
+  initial,
+  changes,
+  types,
+}: {
+  initial: string[]
+  changes: string[][]
+  types: ChipType[]
+}) {
   const [value, setValue] = useState(initial)
   return (
     <TaskTypeChips
-      types={TYPES}
+      types={types}
       value={value}
       onChange={(next) => {
         changes.push(next)
@@ -46,11 +54,11 @@ function Harness({ initial, changes }: { initial: string[]; changes: string[][] 
   )
 }
 
-function setup(initial: string[] = []) {
+function setup(initial: string[] = [], types: ChipType[] = TYPES) {
   const changes: string[][] = []
   const view = render(
     <I18nextProvider i18n={createI18n('uk')}>
-      <Harness initial={initial} changes={changes} />
+      <Harness initial={initial} changes={changes} types={types} />
     </I18nextProvider>,
   )
   return { changes, user: userEvent.setup(), container: view.container }
@@ -103,8 +111,38 @@ describe('чипы типов задач', () => {
     expect(within(group()).queryByRole('button', { name: /^Інші типи/ })).toBeNull()
   })
 
+  // Тикет crm-pipedrive-look/52 (spec эпика, «Задачи»; Pipedrive §5.1): 22 значка одним рядом не
+  // читаются — сверх MAX_CHIPS типы уходят в «▾», даже если ряд шире.
+  it(`типов больше ${MAX_CHIPS} — в ряду ${MAX_CHIPS} чипов, остальные в «▾», и на широком ряду, и до разметки`, async () => {
+    const many: ChipType[] = Array.from({ length: 22 }, (_, index) => ({
+      id: `type-${index + 1}`,
+      name: `Тип ${index + 1}`,
+      icon: 'task' as const,
+    }))
+    expect(MAX_CHIPS).toBeLessThanOrEqual(14)
+    expect(MAX_CHIPS).toBeGreaterThanOrEqual(12)
+    for (const width of [0, 4000]) {
+      vi.restoreAllMocks()
+      if (width > 0) rowWidth(width)
+      const { user } = setup([], many)
+      const chips = within(group())
+        .getAllByRole('button')
+        .filter((button) => /^Тип \d+$/.test(button.getAttribute('aria-label') ?? ''))
+      expect(chips.map((button) => button.getAttribute('aria-label'))).toEqual(
+        many.slice(0, MAX_CHIPS).map((type) => type.name),
+      )
+      await user.click(chip('Інші типи'))
+      expect(
+        within(screen.getByRole('group', { name: 'Інші типи' }))
+          .getAllByRole('checkbox')
+          .map((box) => box.closest('label')?.textContent),
+      ).toEqual(many.slice(MAX_CHIPS).map((type) => type.name))
+      cleanup()
+    }
+  })
+
   it('лишние типы — в «▾» со списком и флажками; выбор там складывается с чипами', async () => {
-    // 120 px: «Усі» (0 в happy-dom) + зазор, два чипа по 32 px с зазорами и «▾» 32 px.
+    // 120 px: «Усі» (0 в happy-dom) + зазор, два чипа по 30 px с зазорами и «▾» 30 px.
     rowWidth(120)
     const { changes, user } = setup()
     expect(chip('Дзвінок')).toBeTruthy()

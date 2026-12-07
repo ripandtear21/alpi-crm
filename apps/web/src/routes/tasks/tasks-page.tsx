@@ -34,7 +34,8 @@ import {
   allowedVisibilities,
   type FilterSelection,
 } from '../../components/filter-menu/selection.ts'
-import { projectHref, projectQueryKey } from '../../components/project-switcher/current-project.tsx'
+import { PageToolbar, ToolbarRow } from '../../components/page-toolbar/page-toolbar.tsx'
+import { projectQueryKey } from '../../components/project-switcher/current-project.tsx'
 import { TaskDialog } from '../../components/task-form/task-dialog.tsx'
 import { useTaskErrorText } from '../../components/task-form/task-errors.ts'
 import {
@@ -48,7 +49,7 @@ import { TaskTypeChips } from '../../components/task-type-chips/task-type-chips.
 import { TaskTypeIcon } from '../../components/task-type-icon/task-type-icon.tsx'
 import { useFormat } from '../../format/format-provider.tsx'
 import { Badge } from '../../ui/badge.tsx'
-import { Button, buttonClass } from '../../ui/button.tsx'
+import { Button } from '../../ui/button.tsx'
 import { Checkbox } from '../../ui/checkbox.tsx'
 import { cx } from '../../ui/cx.ts'
 import { Notice, useAutoHide } from '../../ui/feedback.tsx'
@@ -67,7 +68,7 @@ import {
   type TaskSortColumn,
   useTaskColumns,
 } from './task-columns.ts'
-import { AssignDialog } from './tasks-page-parts.tsx'
+import { AssignDialog, TasksToolbarStart } from './tasks-page-parts.tsx'
 import {
   type BulkTaskRequest,
   BulkTasksError,
@@ -645,192 +646,192 @@ export function TasksPage({
 
   return (
     <section className="tasks-page">
-      {/* Панель как в Pipedrive (§5.1): «Список / Календар» и «+ Задача» — слева, за заголовком. */}
-      <div className="list-head tasks-head">
-        <h1>{t('screen.title')}</h1>
-        <div className="tasks-head__actions">
-          <fieldset className="tasks-view">
-            <legend className="visually-hidden">{t('screen.view.label')}</legend>
-            <Button size="sm" variant="primary" aria-pressed="true">
-              {t('screen.view.list')}
-            </Button>
-            <a
-              className={buttonClass({ size: 'sm' })}
-              href={projectHref(projectCode, '/tasks/calendar')}
-            >
-              {t('screen.view.calendar')}
-            </a>
-          </fieldset>
-          {canCreate && (
-            <Button
-              size="sm"
-              className="tasks-create"
-              aria-label={t('screen.createLabel')}
-              onClick={() => setCreating(true)}
-            >
-              <span aria-hidden="true">+</span> {t('screen.create')}
-            </Button>
-          )}
-        </div>
-      </div>
-
-      <fieldset className="tasks-quick">
-        <legend className="visually-hidden">{t('screen.quick.label')}</legend>
-        {QUICK_FILTERS.map((filter) => (
-          <Button
-            key={filter}
-            size="sm"
-            variant={quick === filter ? 'primary' : 'secondary'}
-            aria-pressed={quick === filter}
-            onClick={() => refilter(() => setQuick(filter))}
-          >
-            {t(`screen.quick.${filter}`)}
-          </Button>
-        ))}
-      </fieldset>
-
-      <div className="list-toolbar">
-        <FilterMenu
-          api={api.menu}
-          projectId={projectId}
-          type="tasks"
-          selection={menu.selection}
-          onSelect={select}
-          owners={{ users: filterOwners.data ?? [], teams: teams.data ?? [] }}
-          userId={userId}
-          onCreate={() => setEditor({ saved: null, value: EMPTY_FILTER })}
-          onEdit={(filter) => setEditor({ saved: filter, value: filter.conditions })}
+      {/* Панель как в Pipedrive §5.1 (тикет crm-pipedrive-look/52): строки 1–2 — как в календаре
+          (tasks-page-parts.tsx); третья — «Додати умову» | «Вибрано» и «Показати виконані». */}
+      <PageToolbar className="tasks-toolbar">
+        <ToolbarRow
+          start={
+            <TasksToolbarStart
+              current="list"
+              projectCode={projectCode}
+              heading={<h1>{t('screen.title')}</h1>}
+              onCreate={canCreate ? () => setCreating(true) : undefined}
+            />
+          }
+          end={
+            <>
+              {list.data && (
+                <span className="tasks-count" aria-live="polite">
+                  {t('screen.count', { count: rows.length })}
+                </span>
+              )}
+              <div className="tasks-filters">
+                <FilterMenu
+                  api={api.menu}
+                  projectId={projectId}
+                  type="tasks"
+                  selection={menu.selection}
+                  onSelect={select}
+                  owners={{ users: filterOwners.data ?? [], teams: teams.data ?? [] }}
+                  userId={userId}
+                  onCreate={() => setEditor({ saved: null, value: EMPTY_FILTER })}
+                  onEdit={(filter) => setEditor({ saved: filter, value: filter.conditions })}
+                />
+                {unsaved > 0 && (
+                  <span className="list-unsaved">
+                    <Button size="sm" onClick={() => setEditor({ saved: null, value: menu.tree })}>
+                      {tLists('menu.unsaved', { count: unsaved })}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="quiet"
+                      aria-label={tLists('menu.clearUnsaved')}
+                      title={tLists('menu.clearUnsaved')}
+                      onClick={() => applyTree(EMPTY_FILTER)}
+                    >
+                      ×
+                    </Button>
+                  </span>
+                )}
+              </div>
+            </>
+          }
         />
-        {unsaved > 0 && (
-          <span className="list-unsaved">
-            <Button size="sm" onClick={() => setEditor({ saved: null, value: menu.tree })}>
-              {tLists('menu.unsaved', { count: unsaved })}
-            </Button>
-            <Button
-              size="sm"
-              variant="quiet"
-              aria-label={tLists('menu.clearUnsaved')}
-              title={tLists('menu.clearUnsaved')}
-              onClick={() => applyTree(EMPTY_FILTER)}
-            >
-              ×
-            </Button>
-          </span>
-        )}
-        {quick === 'period' && (
-          <>
-            <Field label={t('screen.from')} className="tasks-date">
-              <Input
-                type="date"
-                size="sm"
-                value={range.from}
-                onChange={(event) =>
-                  refilter(() => setRange((r) => ({ ...r, from: event.target.value })))
-                }
+        <ToolbarRow
+          start={
+            <TaskTypeChips
+              types={taskTypes.data ?? []}
+              value={types}
+              onChange={(next) => refilter(() => setTypes(next))}
+            />
+          }
+          end={
+            <div className="tasks-period">
+              <fieldset className="tasks-quick">
+                <legend className="visually-hidden">{t('screen.quick.label')}</legend>
+                {QUICK_FILTERS.map((filter) => (
+                  <Button
+                    key={filter}
+                    size="sm"
+                    variant={quick === filter ? 'primary' : 'secondary'}
+                    aria-pressed={quick === filter}
+                    onClick={() => refilter(() => setQuick(filter))}
+                  >
+                    {t(`screen.quick.${filter}`)}
+                  </Button>
+                ))}
+              </fieldset>
+              {quick === 'period' && (
+                <>
+                  <Field label={t('screen.from')} className="tasks-date">
+                    <Input
+                      type="date"
+                      size="sm"
+                      value={range.from}
+                      onChange={(event) =>
+                        refilter(() => setRange((r) => ({ ...r, from: event.target.value })))
+                      }
+                    />
+                  </Field>
+                  <Field label={t('screen.to')} className="tasks-date">
+                    <Input
+                      type="date"
+                      size="sm"
+                      value={range.to}
+                      onChange={(event) =>
+                        refilter(() => setRange((r) => ({ ...r, to: event.target.value })))
+                      }
+                    />
+                  </Field>
+                </>
+              )}
+            </div>
+          }
+        />
+        <ToolbarRow
+          start={
+            // Поиск записи у условий «Угода», «Організація», «Контакт» (тикет crm-filters/32).
+            <RecordLookupProvider api={api.menu} projectId={projectId}>
+              <QuickConditions
+                key={quickKey}
+                api={api.menu}
+                projectId={projectId}
+                entity="tasks"
+                value={{ selection: menu.selection, quick: menu.quick }}
+                onChange={(next) => {
+                  setNotice(null)
+                  changeMenu({ ...menu, quick: next })
+                }}
+                options={options}
+                visibilities={visibilities}
+                onSaved={(filter) => {
+                  setQuickKey((n) => n + 1)
+                  changeMenu({
+                    ...menu,
+                    selection: { kind: 'filter', id: filter.id },
+                    quick: [],
+                    tree: EMPTY_FILTER,
+                  })
+                }}
               />
-            </Field>
-            <Field label={t('screen.to')} className="tasks-date">
-              <Input
-                type="date"
-                size="sm"
-                value={range.to}
-                onChange={(event) =>
-                  refilter(() => setRange((r) => ({ ...r, to: event.target.value })))
-                }
+            </RecordLookupProvider>
+          }
+          end={
+            <>
+              {/* «Вибрано» (crm-tasks/15) — в строке той же высоты: таблица не сдвигается. */}
+              {selected.size > 0 && (
+                <section className="list-selection" aria-label={t('screen.select.actions')}>
+                  <span>{t('screen.select.count', { count: selected.size })}</span>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    disabled={overLimit}
+                    busy={bulk.isPending && !assignOpen}
+                    onClick={() => bulk.mutate({ action: 'complete', ids: [...selected] })}
+                  >
+                    {t('screen.bulk.complete')}
+                  </Button>
+                  <Button
+                    size="sm"
+                    disabled={overLimit}
+                    onClick={() => {
+                      bulk.reset()
+                      setAssignOpen(true)
+                    }}
+                  >
+                    {t('screen.bulk.assign')}
+                  </Button>
+                  <Button size="sm" variant="quiet" onClick={() => setSelected(new Set())}>
+                    {t('screen.select.clear')}
+                  </Button>
+                  {overLimit && (
+                    <span className="tasks-limit" role="status">
+                      {t('screen.select.limit', { max: MAX_BULK_TASKS })}
+                    </span>
+                  )}
+                </section>
+              )}
+              <Checkbox
+                label={t('screen.withDone')}
+                checked={withDone}
+                disabled={doneByFilter}
+                aria-describedby={doneByFilter ? doneHintId : undefined}
+                onChange={() => refilter(() => setWithDone((current) => !current))}
               />
-            </Field>
-          </>
-        )}
-        <TaskTypeChips
-          types={taskTypes.data ?? []}
-          value={types}
-          onChange={(next) => refilter(() => setTypes(next))}
+              {doneByFilter && (
+                <span id={doneHintId} className="ui-field__hint">
+                  {t('screen.doneByFilter')}
+                </span>
+              )}
+            </>
+          }
         />
-        <Checkbox
-          label={t('screen.withDone')}
-          checked={withDone}
-          disabled={doneByFilter}
-          aria-describedby={doneByFilter ? doneHintId : undefined}
-          onChange={() => refilter(() => setWithDone((current) => !current))}
-        />
-        {doneByFilter && (
-          <span id={doneHintId} className="ui-field__hint">
-            {t('screen.doneByFilter')}
-          </span>
-        )}
-        {list.data && (
-          <span className="list-count" aria-live="polite">
-            {t('screen.count', { count: rows.length })}
-          </span>
-        )}
-      </div>
-      {/* Поиск записи у условий «Угода», «Організація», «Контакт» (тикет crm-filters/32). */}
-      <RecordLookupProvider api={api.menu} projectId={projectId}>
-        <QuickConditions
-          key={quickKey}
-          api={api.menu}
-          projectId={projectId}
-          entity="tasks"
-          value={{ selection: menu.selection, quick: menu.quick }}
-          onChange={(next) => {
-            setNotice(null)
-            changeMenu({ ...menu, quick: next })
-          }}
-          options={options}
-          visibilities={visibilities}
-          onSaved={(filter) => {
-            setQuickKey((n) => n + 1)
-            changeMenu({
-              ...menu,
-              selection: { kind: 'filter', id: filter.id },
-              quick: [],
-              tree: EMPTY_FILTER,
-            })
-          }}
-        />
-      </RecordLookupProvider>
+      </PageToolbar>
 
       {notice && <Notice kind={notice.kind}>{notice.text}</Notice>}
       {list.data?.truncated && (
         <Notice kind="status">{t('screen.truncated', { count: rows.length })}</Notice>
       )}
-
-      {/* Место строки «Вибрано» зарезервировано (тикет crm-tasks/15): её появление не сдвигает
-          таблицу под указателем. */}
-      <div className="tasks-selection-slot">
-        {selected.size > 0 && (
-          <section className="list-selection" aria-label={t('screen.select.actions')}>
-            <span>{t('screen.select.count', { count: selected.size })}</span>
-            <Button
-              size="sm"
-              variant="primary"
-              disabled={overLimit}
-              busy={bulk.isPending && !assignOpen}
-              onClick={() => bulk.mutate({ action: 'complete', ids: [...selected] })}
-            >
-              {t('screen.bulk.complete')}
-            </Button>
-            <Button
-              size="sm"
-              disabled={overLimit}
-              onClick={() => {
-                bulk.reset()
-                setAssignOpen(true)
-              }}
-            >
-              {t('screen.bulk.assign')}
-            </Button>
-            <Button size="sm" variant="quiet" onClick={() => setSelected(new Set())}>
-              {t('screen.select.clear')}
-            </Button>
-            {overLimit && (
-              <span className="tasks-limit" role="status">
-                {t('screen.select.limit', { max: MAX_BULK_TASKS })}
-              </span>
-            )}
-          </section>
-        )}
-      </div>
 
       {list.isError && <Notice kind="alert">{t('screen.loadFailed')}</Notice>}
       <ColumnTableFrame onOpen={() => setColumnsOpen(true)}>

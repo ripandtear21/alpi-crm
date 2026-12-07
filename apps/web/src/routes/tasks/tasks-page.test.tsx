@@ -26,6 +26,7 @@ import { type FakeTasksScreenApi, fakeTasksScreenApi } from './fake-tasks-screen
 import { TasksPage } from './tasks-page.tsx'
 import { BulkTasksError, screenQueryParams, type TasksScreenQuery } from './tasks-screen-api.ts'
 import type { TasksSearch } from './tasks-selection.ts'
+import { expectedToolbarRows, toolbarShape } from './tasks-toolbar-shape.ts'
 
 // Экран «Задачі» (тикет crm-tasks/09): быстрые фильтры, фильтр по типу, меню «Фільтр» в режиме
 // задач (тикет crm-filters/18: «Власники», команды, сохранённые фильтры задач, редактор),
@@ -198,10 +199,10 @@ describe('экран «Задачі»: фильтры', () => {
     })
     expect(screen.getByText('6 задач')).toBeTruthy()
     // Календарь — отдельный экран (тикет 10): ссылка на него; список выбран.
-    const view = screen.getByRole('group', { name: 'Вигляд' })
-    expect(within(view).getByRole('button', { name: 'Список' }).getAttribute('aria-pressed')).toBe(
-      'true',
-    )
+    const view = screen.getByRole('navigation', { name: 'Вигляд' })
+    const list = within(view).getByRole('link', { name: 'Список' })
+    expect(list.getAttribute('aria-current')).toBe('page')
+    expect(list.getAttribute('href')).toBe('/p/ALPI/tasks')
     expect(within(view).getByRole('link', { name: 'Календар' }).getAttribute('href')).toBe(
       '/p/ALPI/tasks/calendar',
     )
@@ -305,15 +306,8 @@ describe('экран «Задачі»: «+ Задача» (тикет crm-pipedr
     await shownSubjects()
     const create = await screen.findByRole('button', { name: 'Нова задача' })
     expect(create.textContent).toBe('+ Задача')
-    // Как в Pipedrive (§5.1): «Список / Календар» и за ним «+ Задача» — одна группа сразу за
-    // заголовком, шапка прижимает её влево (правило — в тесте раскладки ниже).
-    const view = screen.getByRole('group', { name: 'Вигляд' })
-    expect(view.nextElementSibling).toBe(create)
-    const actions = view.parentElement
-    expect(actions?.classList.contains('tasks-head__actions')).toBe(true)
-    const title = screen.getByRole('heading', { level: 1, name: 'Задачі' })
-    expect(title.nextElementSibling).toBe(actions)
-    expect(title.parentElement?.classList.contains('tasks-head')).toBe(true)
+    // Зелёная кнопка создания панели (тикет crm-pipedrive-look/50), как «+ Угода» на канбане.
+    expect(create.classList.contains('page-toolbar__create')).toBe(true)
 
     await userEvent.click(create)
     const dialog = await screen.findByRole('dialog', { name: 'Нова задача' })
@@ -348,26 +342,65 @@ describe('экран «Задачі»: «+ Задача» (тикет crm-pipedr
     await shownSubjects()
     await screen.findByRole('button', { name: 'Нова задача' })
     await userEvent.click(typeChip('Зустріч'))
-    const head = container.querySelector('.list-head')
-    const chips = screen.getByRole('group', { name: 'Типи задач' })
-    if (!head) throw new Error('нет шапки экрана')
-    expect(await axeViolations(head)).toEqual([])
-    expect(await axeViolations(chips)).toEqual([])
+    const toolbar = container.querySelector('.tasks-toolbar')
+    if (!toolbar) throw new Error('нет панели экрана')
+    expect(await axeViolations(toolbar)).toEqual([])
   }, 15_000)
 })
 
+describe('экран «Задачі»: панель (тикет crm-pipedrive-look/52)', () => {
+  it('та же панель, что в календаре: «Список | Календар», «+ Задача» | счётчик и фильтр; типы | период', async () => {
+    const { container } = renderPage()
+    await shownSubjects()
+    await screen.findByRole('button', { name: 'Нова задача' })
+    const rows = toolbarShape(container)
+    expect(rows.slice(0, 2)).toEqual(expectedToolbarRows('list'))
+    // Счётчик и «Я ▾» — справа в первой строке; период — справа во второй.
+    const [first, second] = [...container.querySelectorAll('.tasks-toolbar .page-toolbar__row')]
+    if (!first || !second) throw new Error('нет строк панели')
+    expect(within(first as HTMLElement).getByText('6 задач')).toBeTruthy()
+    expect(within(first as HTMLElement).getByRole('button', { name: 'Фільтр: Я' })).toBeTruthy()
+    expect(
+      within(second as HTMLElement).getByRole('group', { name: 'Швидкі фільтри' }),
+    ).toBeTruthy()
+    // Третья строка — «Додати умову» и справа «Показати виконані»; больше строк нет.
+    expect(rows).toHaveLength(3)
+    expect(rows[2]?.start).toEqual(['quick-conditions'])
+    expect(
+      within(
+        container.querySelector('.tasks-toolbar .page-toolbar__row:last-child') as HTMLElement,
+      ).getByRole('checkbox', { name: 'Показати виконані' }),
+    ).toBeTruthy()
+  })
+
+  it('«Період» — поля «З» и «По» во второй строке, за чипами периода', async () => {
+    const { container } = renderPage()
+    await shownSubjects()
+    await userEvent.click(quick('Період'))
+    const period = container.querySelector('.tasks-toolbar .tasks-period')
+    if (!period) throw new Error('нет периода на панели')
+    expect(within(period as HTMLElement).getByLabelText('З')).toBeTruthy()
+    expect(within(period as HTMLElement).getByLabelText('По')).toBeTruthy()
+  })
+})
+
 describe('экран «Задачі»: вид (тикет crm-tasks/15)', () => {
-  it('строка «Вибрано» встаёт в зарезервированное место: соседи таблицы не меняются', async () => {
-    renderPage()
+  it('строка «Вибрано» встаёт в строку «Додати умову» панели: соседи таблицы не меняются', async () => {
+    const { container } = renderPage()
     await shownSubjects()
     const table = screen.getByRole('table', { name: 'Задачі' })
     const page = table.closest('section') as HTMLElement
     const layout = () => [...page.children].map((child) => child.className)
     const before = layout()
-    expect(page.querySelector('.tasks-selection-slot')).not.toBeNull()
+    const rows = () => toolbarShape(container).length
+    expect(rows()).toBe(3)
     await userEvent.click(screen.getByRole('checkbox', { name: 'Вибрати «Вчорашній дзвінок»' }))
     const bar = screen.getByRole('region', { name: 'Дії з вибраними' })
-    expect(bar.parentElement?.classList.contains('tasks-selection-slot')).toBe(true)
+    // Тикет crm-pipedrive-look/52: не отдельное место над таблицей (зазор 60 px), а слот «справа»
+    // строки «Додати умову», перед «Показати виконані».
+    expect(bar.parentElement?.classList.contains('page-toolbar__end')).toBe(true)
+    expect(bar.closest('.page-toolbar__row')?.querySelector('.quick-conditions')).not.toBeNull()
+    expect(rows()).toBe(3)
     expect(layout()).toEqual(before)
   })
 

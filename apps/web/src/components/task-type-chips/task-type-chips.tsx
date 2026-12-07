@@ -9,12 +9,13 @@ import './task-type-chips.css'
 
 // Чипы типов задач (тикет crm-pipedrive-look/35; docs/research/pipedrive-screens.md §5.1): кнопка
 // «Усі» и чипы-значки типов с мультивыбором, как на панели задач Pipedrive. Сколько влезает в
-// ширину ряда — чипами, остальные — в «▾» со списком и флажками. Ряд — на экранах «Задачі»
-// (список и календарь); выбор складывается с периодом и меню «Фільтр».
+// ширину ряда, но не больше MAX_CHIPS, — чипами, остальные — в «▾» со списком и флажками
+// (spec эпика, «Задачи»; тикет crm-pipedrive-look/52). Ряд — на экранах «Задачі» (список и
+// календарь); выбор складывается с периодом и меню «Фільтр».
 //
 // - Ширина ряда — clientWidth корня (ResizeObserver); чип и «▾» — квадраты CHIP_PX, их размер
 //   задаёт отсюда переменная CSS, чтобы расчёт и вёрстка не разошлись.
-// - Ряд ещё не размечен (ширина 0) — все типы чипами.
+// - Ряд ещё не размечен (ширина 0) — чипами столько, сколько позволяет MAX_CHIPS.
 // - Список «▾» закрывается выбором, щелчком вне и Escape, как остальные списки экрана
 //   (тикет crm-tasks/15); фокус возвращается на «▾».
 
@@ -32,19 +33,23 @@ export interface TaskTypeChipsProps {
   onChange: (value: string[]) => void
 }
 
-/** Сторона чипа и кнопки «▾», px. */
-const CHIP_PX = 32
+/** Сторона чипа и кнопки «▾», px: 30, как остальные чипы панели задач (тикет crm-pipedrive-look/52). */
+const CHIP_PX = 30
 /** Зазор между кнопками ряда, px. */
 const GAP_PX = 4
 
+/** Больше типов чипами не показывается даже на широком экране: 22 значка одним рядом не читаются. */
+export const MAX_CHIPS = 14
+
 /** Сколько типов показать чипами при ширине ряда `width` и кнопке «Усі» шириной `allWidth`. */
 export function visibleChipCount(count: number, width: number, allWidth: number): number {
-  if (width <= 0) return count
+  const limit = Math.min(count, MAX_CHIPS)
+  if (width <= 0) return limit
   const room = width - allWidth - GAP_PX
   const step = CHIP_PX + GAP_PX
-  if (count * step - GAP_PX <= room) return count
-  // Не влезают все — справа ещё «▾».
-  return Math.max(0, Math.min(count, Math.floor((room - CHIP_PX) / step)))
+  if (count <= MAX_CHIPS && count * step - GAP_PX <= room) return count
+  // Не влезают все или их больше MAX_CHIPS — справа ещё «▾».
+  return Math.max(0, Math.min(limit, Math.floor((room - CHIP_PX) / step)))
 }
 
 export function TaskTypeChips({ types, value, onChange }: TaskTypeChipsProps) {
