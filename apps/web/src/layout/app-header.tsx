@@ -12,6 +12,7 @@ import { useToast } from '../ui/toast.tsx'
 import { NAV_ID } from './app-nav.tsx'
 import { DuplicatesCounter } from './duplicates-counter.tsx'
 import { NotificationsBell } from './notifications-bell.tsx'
+import { QuickAdd } from './quick-add.tsx'
 import { followSystemTheme } from './theme.ts'
 
 type AppHeaderProps = {
@@ -22,7 +23,8 @@ type AppHeaderProps = {
   duplicates?: DuplicatesApi | undefined
 }
 
-// Шапка: переключатель проекта, строка поиска, счётчик дублей, колокольчик уведомлений (тикет
+// Шапка: переключатель проекта, строка поиска, «+» быстрого добавления (тикет
+// crm-pipedrive-look/21), счётчик дублей, колокольчик уведомлений (тикет
 // crm-tasks/11) и меню аватара (тикет crm-pipedrive-look/06). Язык и тема — на странице
 // «Особисті налаштування»; тему системы каркас отслеживает здесь, на любом экране.
 export function AppHeader({ menuToggle, search, duplicates }: AppHeaderProps) {
@@ -51,6 +53,7 @@ export function AppHeader({ menuToggle, search, duplicates }: AppHeaderProps) {
       </span>
       <ProjectSwitcher />
       <SearchBar api={search} />
+      <QuickAdd />
       {duplicates && <DuplicatesCounter api={duplicates} />}
       <div className="app-header__end">
         <HeaderBell />
