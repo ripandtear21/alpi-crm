@@ -29,10 +29,15 @@ Source: решение владельца 2026-12-04 (пункт 2 — «кол�
 ## Done when
 
 - [ ] Тест панели: поиск находит колонку по части названия; флажок переносит колонку между «Видимі» и «Невидимі»; перетаскивание и клавиатура меняют порядок; «Скасувати» не меняет таблицу; «Стовпці за замовчуванням» возвращает набор по умолчанию.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/column-panel` exit 0 · mac - · bbc3ef78153befe9bad2244345dc5e60eed9ada7
 - [ ] Тест списка сделок и экрана задач: порядок колонок таблицы равен порядку в панели после «Зберегти».
+  - evidence: test-run pass · `pnpm vitest run --maxWorkers=2 apps/web/src/routes/deals/list apps/web/src/routes/tasks` exit 0 · mac - · bbc3ef78153befe9bad2244345dc5e60eed9ada7
 - [ ] Проверка axe без нарушений (как в существующих тестах экранов).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/column-panel apps/web/src/routes/deals/list/lists.test.tsx apps/web/src/routes/tasks/tasks-page.test.tsx` exit 0 · mac - · bbc3ef78153befe9bad2244345dc5e60eed9ada7
 - [ ] Скриншоты светлой и тёмной темы приложены к отчёту (1440 px).
+  - evidence: screenshot pass · Playwright 1440 px, light и dark: 15-deals-list-gear, 15-deals-column-panel, 15-deals-column-panel-search, 15-tasks-column-panel (в отчёте исполнителя) · mac dev · bbc3ef78153befe9bad2244345dc5e60eed9ada7
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · bbc3ef78153befe9bad2244345dc5e60eed9ada7
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
 ## Результат
