@@ -1,10 +1,15 @@
+import { inspect } from 'node:util'
 import { describe, expect, it } from 'vitest'
 import {
   createPipedriveClient,
   PIPEDRIVE_API_URL,
   PIPEDRIVE_MAX_ATTEMPTS,
   PIPEDRIVE_MIN_INTERVAL_MS,
+  PIPEDRIVE_ORIGIN,
+  PipedriveBlocked,
+  PipedriveBudgetExceeded,
   PipedriveError,
+  requestWeight,
 } from './client.ts'
 
 // Клиент API Pipedrive для выгрузки фильтров (тикет crm-filters/20). Сеть не ходит: fetch
@@ -217,3 +222,344 @@ describe('createPipedriveClient', () => {
     expect(() => createPipedriveClient({ token: '  ' })).toThrow(PipedriveError)
   })
 })
+
+// Тикет crm-pipedrive-sync/01: API v2, страницы курсором, учёт бюджета токенов.
+
+/** Страница списка v2: данные и курсор следующей страницы. */
+const v2Page = (data: unknown[], nextCursor: string | null, headers: Record<string, string> = {}) =>
+  json({ success: true, data, additional_data: { next_cursor: nextCursor } }, 200, headers)
+
+/** Страница списка v1 без продолжения. */
+const v1Page = (data: unknown[]) =>
+  json({
+    success: true,
+    data,
+    additional_data: { pagination: { more_items_in_collection: false } },
+  })
+
+describe('createPipedriveClient: API v2 и курсор', () => {
+  it('getAllCursor проходит три страницы по next_cursor и останавливается на пустом курсоре', async () => {
+    const { fetch, calls } = fakeFetch((url) => {
+      const cursor = url.searchParams.get('cursor')
+      if (cursor === null) return v2Page([{ id: 1 }, { id: 2 }], 'c2')
+      if (cursor === 'c2') return v2Page([{ id: 3 }], 'c3')
+      if (cursor === 'c3') return v2Page([{ id: 4 }], null)
+      throw new Error(`неожиданный курсор ${cursor}`)
+    })
+    const client = createPipedriveClient({ token: TOKEN, fetch, ...fakeClock() })
+
+    const seen: unknown[][] = []
+    for await (const page of client.getAllCursor('/api/v2/deals', { status: 'open' })) {
+      seen.push(page)
+      // Итератор ленивый: следующая страница запрашивается, только когда её просят.
+      expect(calls).toHaveLength(seen.length)
+    }
+
+    expect(seen).toEqual([[{ id: 1 }, { id: 2 }], [{ id: 3 }], [{ id: 4 }]])
+    expect(calls.map((c) => c.url)).toEqual([
+      `${PIPEDRIVE_ORIGIN}/api/v2/deals?status=open&limit=500`,
+      `${PIPEDRIVE_ORIGIN}/api/v2/deals?status=open&limit=500&cursor=c2`,
+      `${PIPEDRIVE_ORIGIN}/api/v2/deals?status=open&limit=500&cursor=c3`,
+    ])
+    for (const call of calls) {
+      expect(call.method).toBe('GET')
+      expect(call.headers.get('x-api-token')).toBe(TOKEN)
+      expect(call.url).not.toContain(TOKEN)
+    }
+  })
+
+  it('getAllCursor: пустая строка курсора и data = null — конец; не список и повтор курсора — ошибка', async () => {
+    const empty = fakeFetch(() => v2Page([{ id: 1 }], ''))
+    const pagesOfEmpty: unknown[][] = []
+    const emptyClient = createPipedriveClient({ token: TOKEN, fetch: empty.fetch, ...fakeClock() })
+    for await (const page of emptyClient.getAllCursor('/api/v2/persons')) pagesOfEmpty.push(page)
+    expect(pagesOfEmpty).toEqual([[{ id: 1 }]])
+
+    const nullData = fakeFetch(() => json({ success: true, data: null }))
+    const nullPages: unknown[][] = []
+    const nullClient = createPipedriveClient({
+      token: TOKEN,
+      fetch: nullData.fetch,
+      ...fakeClock(),
+    })
+    for await (const page of nullClient.getAllCursor('/api/v2/persons')) nullPages.push(page)
+    expect(nullPages).toEqual([])
+
+    const odd = fakeFetch(() => json({ success: true, data: { id: 1 } }))
+    const oddClient = createPipedriveClient({ token: TOKEN, fetch: odd.fetch, ...fakeClock() })
+    await expect(collect(oddClient.getAllCursor('/api/v2/persons'))).rejects.toBeInstanceOf(
+      PipedriveError,
+    )
+
+    const loop = fakeFetch(() => v2Page([{ id: 1 }], 'same'))
+    const loopClient = createPipedriveClient({ token: TOKEN, fetch: loop.fetch, ...fakeClock() })
+    await expect(collect(loopClient.getAllCursor('/api/v2/persons'))).rejects.toThrow(/курсор/)
+    expect(loop.calls).toHaveLength(2)
+  })
+
+  it('один экземпляр ходит и в v1, и в v2: путь с префиксом версии — от корня API', async () => {
+    const { fetch, calls } = fakeFetch(() => v1Page([]))
+    const client = createPipedriveClient({ token: TOKEN, fetch, ...fakeClock() })
+    await client.get('/users')
+    await client.get('/api/v2/deals/7')
+    await client.get('/v1/deals/7/changelog')
+    await client.get('/api/v1/notes')
+    expect(calls.map((c) => c.url)).toEqual([
+      `${PIPEDRIVE_API_URL}/users`,
+      `${PIPEDRIVE_ORIGIN}/api/v2/deals/7`,
+      `${PIPEDRIVE_ORIGIN}/v1/deals/7/changelog`,
+      `${PIPEDRIVE_ORIGIN}/api/v1/notes`,
+    ])
+  })
+
+  it('baseUrl: свой адрес v1 принимается; без https, с логином, запросом или фрагментом — нет', async () => {
+    const { fetch, calls } = fakeFetch(() => v1Page([]))
+    const client = createPipedriveClient({
+      token: TOKEN,
+      fetch,
+      baseUrl: 'https://acme.pipedrive.com/api/v1',
+      ...fakeClock(),
+    })
+    await client.get('/users')
+    await client.get('/api/v2/stages')
+    expect(calls.map((c) => c.url)).toEqual([
+      'https://acme.pipedrive.com/api/v1/users',
+      'https://acme.pipedrive.com/api/v2/stages',
+    ])
+
+    for (const baseUrl of [
+      'http://api.pipedrive.com/v1',
+      'https://user:pass@api.pipedrive.com/v1',
+      'https://api.pipedrive.com/v1?x=1',
+      'https://api.pipedrive.com/v1#x',
+      'не адрес',
+    ]) {
+      expect(() => createPipedriveClient({ token: TOKEN, baseUrl })).toThrow(PipedriveError)
+    }
+  })
+})
+
+describe('createPipedriveClient: бюджет токенов', () => {
+  it('вес запроса: v2-список 10, v1-список 20, changelog 20, скачивание файла 20, остальное 10', () => {
+    expect(requestWeight('/api/v2/deals', 'list')).toBe(10)
+    expect(requestWeight('/filters', 'list')).toBe(20)
+    expect(requestWeight('/v1/notes', 'list')).toBe(20)
+    expect(requestWeight('/v1/deals/7/changelog', 'list')).toBe(20)
+    expect(requestWeight('/v1/files/7/download', 'one')).toBe(20)
+    expect(requestWeight('/api/v2/deals/7', 'one')).toBe(10)
+    expect(requestWeight('/filters/helpers', 'one')).toBe(10)
+  })
+
+  it('две страницы v2 и одна v1 — 40 токенов; maxTokens = 30 — третий запрос не уходит', async () => {
+    const answer = (url: URL) =>
+      url.pathname.startsWith('/api/v2/')
+        ? v2Page([{ id: 1 }], url.searchParams.get('cursor') ? null : 'c2')
+        : v1Page([{ id: 9 }])
+
+    const free = fakeFetch(answer)
+    const client = createPipedriveClient({ token: TOKEN, fetch: free.fetch, ...fakeClock() })
+    await collect(client.getAllCursor('/api/v2/deals'))
+    await client.getAll('/users')
+    expect(free.calls).toHaveLength(3)
+    expect(client.budget().spent).toBe(40)
+    expect(client.budget().spentToday).toBe(40)
+    expect(client.budget().maxTokens).toBeNull()
+
+    const capped = fakeFetch(answer)
+    const cappedClient = createPipedriveClient({
+      token: TOKEN,
+      fetch: capped.fetch,
+      maxTokens: 30,
+      ...fakeClock(),
+    })
+    await collect(cappedClient.getAllCursor('/api/v2/deals'))
+    const error = await cappedClient.getAll('/users').catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(PipedriveBudgetExceeded)
+    expect(error).toBeInstanceOf(PipedriveError)
+    expect(capped.calls).toHaveLength(2)
+    expect(cappedClient.budget()).toMatchObject({ spent: 20, maxTokens: 30 })
+  })
+
+  it('остаток из заголовков x-ratelimit-* и дневной остаток видны в budget()', async () => {
+    const { fetch } = fakeFetch((_url, n) =>
+      n === 1
+        ? v2Page([], null, {
+            'x-ratelimit-limit': '80',
+            'x-ratelimit-remaining': '70',
+            'x-ratelimit-reset': '2',
+            'x-daily-requests-left': '2699990',
+          })
+        : v1Page([]),
+    )
+    const client = createPipedriveClient({ token: TOKEN, fetch, ...fakeClock() })
+    expect(client.budget()).toMatchObject({
+      spent: 0,
+      limit: null,
+      remaining: null,
+      resetSeconds: null,
+      dailyRemaining: null,
+    })
+
+    await collect(client.getAllCursor('/api/v2/deals'))
+    expect(client.budget()).toMatchObject({
+      spent: 10,
+      limit: 80,
+      remaining: 70,
+      resetSeconds: 2,
+      dailyRemaining: 2_699_990,
+    })
+
+    // Ответ без заголовков лимита не стирает последний известный остаток.
+    await client.get('/users')
+    expect(client.budget()).toMatchObject({ spent: 20, remaining: 70, dailyRemaining: 2_699_990 })
+  })
+
+  it('счётчик за сутки обнуляется со сменой суток (UTC), общий расход — нет', async () => {
+    const clock = fakeClock()
+    let shift = 0
+    const { fetch } = fakeFetch(() => v1Page([]))
+    const client = createPipedriveClient({
+      token: TOKEN,
+      fetch,
+      sleep: clock.sleep,
+      now: () => Date.UTC(2026, 11, 12, 23, 59, 0) + shift,
+    })
+    await client.get('/users')
+    expect(client.budget()).toMatchObject({ spent: 10, spentToday: 10 })
+    shift = 2 * 60_000
+    await client.get('/users')
+    expect(client.budget()).toMatchObject({ spent: 20, spentToday: 10 })
+  })
+
+  it('maxTokens — только положительное число', () => {
+    for (const maxTokens of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() => createPipedriveClient({ token: TOKEN, maxTokens })).toThrow(PipedriveError)
+    }
+  })
+})
+
+describe('createPipedriveClient: всплеск и блокировка', () => {
+  it('requestsPerSecond задаёт промежуток между запросами; по умолчанию — 10 в секунду', async () => {
+    expect(PIPEDRIVE_MIN_INTERVAL_MS).toBe(100)
+    const clock = fakeClock()
+    const { fetch } = fakeFetch(() => v1Page([]))
+    const client = createPipedriveClient({ token: TOKEN, fetch, requestsPerSecond: 4, ...clock })
+    await client.get('/users')
+    await client.get('/users')
+    await client.get('/users')
+    expect(clock.waits).toEqual([250, 250])
+
+    for (const requestsPerSecond of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() => createPipedriveClient({ token: TOKEN, requestsPerSecond })).toThrow(
+        PipedriveError,
+      )
+    }
+  })
+
+  it('429, затем 403 — PipedriveBlocked без повторов, и дальше клиент запросов не шлёт', async () => {
+    const { fetch, calls } = fakeFetch((_url, n) =>
+      n === 1 ? json({}, 429, { 'x-ratelimit-reset': '1' }) : json({}, 403),
+    )
+    const client = createPipedriveClient({ token: TOKEN, fetch, ...fakeClock() })
+
+    const error = await client.get('/api/v2/deals').catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(PipedriveBlocked)
+    expect(error).toBeInstanceOf(PipedriveError)
+    expect(calls).toHaveLength(2)
+
+    await expect(client.get('/users')).rejects.toBeInstanceOf(PipedriveBlocked)
+    await expect(collect(client.getAllCursor('/api/v2/deals'))).rejects.toBeInstanceOf(
+      PipedriveBlocked,
+    )
+    expect(calls).toHaveLength(2)
+  })
+
+  it('403 без предшествующего 429 — обычная ошибка доступа, не блокировка', async () => {
+    const { fetch, calls } = fakeFetch(() => json({}, 403))
+    const client = createPipedriveClient({ token: TOKEN, fetch, ...fakeClock() })
+    const error = await client.get('/users').catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(PipedriveError)
+    expect(error).not.toBeInstanceOf(PipedriveBlocked)
+    await expect(client.get('/users')).rejects.toThrow(/403/)
+    expect(calls).toHaveLength(2)
+  })
+})
+
+describe('createPipedriveClient: токен нигде не виден', () => {
+  it('в тексте всех ошибок клиента (сеть, 401, 429, 403, не JSON, бюджет, блокировка) нет токена', async () => {
+    const leaky = { 'x-echo': TOKEN }
+    const scenarios: Array<{
+      name: string
+      answer: (url: URL, n: number) => Response
+      options?: { maxTokens?: number }
+      run?: (c: ReturnType<typeof createPipedriveClient>) => Promise<unknown>
+    }> = [
+      {
+        name: 'сеть',
+        answer: () => {
+          throw new TypeError(`fetch failed ${TOKEN}`)
+        },
+      },
+      { name: '401', answer: () => json({ error: TOKEN }, 401, leaky) },
+      { name: '429 подряд', answer: () => json({ error: TOKEN }, 429, leaky) },
+      {
+        name: '429 дневной',
+        answer: () => json({ error: TOKEN }, 429, { ...leaky, 'retry-after': '7200' }),
+      },
+      { name: '403', answer: () => json({ error: TOKEN }, 403, leaky) },
+      {
+        name: '429 и 403',
+        answer: (_url, n) => (n === 1 ? json({}, 429) : json({ error: TOKEN }, 403, leaky)),
+      },
+      { name: 'не JSON', answer: () => new Response(`<html>${TOKEN}</html>`, { status: 200 }) },
+      {
+        name: 'курсор не список',
+        answer: () => json({ success: true, data: TOKEN }),
+        run: (c) => collect(c.getAllCursor('/api/v2/deals')),
+      },
+      {
+        name: 'бюджет',
+        answer: () => v1Page([]),
+        options: { maxTokens: 5 },
+      },
+    ]
+    for (const scenario of scenarios) {
+      const { fetch } = fakeFetch(scenario.answer)
+      const client = createPipedriveClient({
+        token: TOKEN,
+        fetch,
+        ...scenario.options,
+        ...fakeClock(),
+      })
+      const error = await (scenario.run ?? ((c) => c.get('/users')))(client).catch(
+        (e: unknown) => e,
+      )
+      expect(error, scenario.name).toBeInstanceOf(PipedriveError)
+      const err = error as Error
+      for (const text of [err.message, String(err), err.stack ?? '', inspect(err)]) {
+        expect(text, scenario.name).not.toContain(TOKEN)
+      }
+    }
+  })
+
+  it('токена нет ни в строке клиента, ни в его JSON, ни в budget()', async () => {
+    const { fetch } = fakeFetch(() => v2Page([], null, { 'x-ratelimit-remaining': '1' }))
+    const client = createPipedriveClient({ token: TOKEN, fetch, ...fakeClock() })
+    await collect(client.getAllCursor('/api/v2/deals'))
+    for (const text of [
+      String(client),
+      JSON.stringify(client),
+      inspect(client, { depth: 5, showHidden: true }),
+      JSON.stringify(client.budget()),
+    ]) {
+      expect(text).not.toContain(TOKEN)
+    }
+  })
+})
+
+/** Все страницы асинхронного итератора — в массив. */
+async function collect<T>(pages: AsyncIterable<T>): Promise<T[]> {
+  const out: T[] = []
+  for await (const page of pages) out.push(page)
+  return out
+}

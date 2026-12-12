@@ -1,33 +1,44 @@
 // Клиент API Pipedrive для выгрузки фильтров (тикет crm-filters/20; .scratch/crm-filters/spec.md,
-// «Перенос фильтров из Pipedrive» — «Выгрузка»). Только чтение: метод всегда GET, адрес постоянный
-// и не берётся из ввода, путь — только из букв, цифр и «/». Filters API у Pipedrive есть только в
-// v1 (docs/research/pipedrive.md:226).
+// «Перенос фильтров из Pipedrive» — «Выгрузка») и для синхронизации (тикет crm-pipedrive-sync/01;
+// .scratch/crm-pipedrive-sync/spec.md, «Лимиты API»). Только чтение: метод всегда GET, адрес
+// постоянный и не берётся из ввода, путь — только из букв, цифр и «/». Filters API у Pipedrive есть
+// только в v1 (docs/research/pipedrive.md:226); основные сущности с 2026-08-01 — только в v2
+// (docs/research/pipedrive-sync.md, раздел 2). Один экземпляр ходит в обе версии: путь без префикса
+// версии идёт от `baseUrl` (по умолчанию v1), путь с префиксом `/api/v2/`, `/api/v1/` или `/v1/` —
+// от корня того же хоста.
 //
 // Токен — в заголовке `x-api-token`, не в адресе. Редиректы запрещены: fetch переносит свои
 // заголовки на новый адрес, и токен ушёл бы чужому хосту. В тексте ошибок — метод, путь и код
-// ответа, без тела ответа и без токена.
+// ответа, без тела ответа, без заголовков и без токена.
 //
-// Лимиты Pipedrive (docs/research/pipedrive.md:231): окно в 2 секунды на токен (на Lite — 20
-// запросов) и дневной бюджет. Между запросами — пауза не меньше PIPEDRIVE_MIN_INTERVAL_MS, это
-// держит в окне даже Lite; на `429` — пауза по `retry-after` или `x-ratelimit-reset` и повтор.
+// Лимиты Pipedrive (docs/research/pipedrive-sync.md, раздел 3.1): окно в 2 секунды на токен и
+// дневной бюджет в токенах. Между запросами — пауза 1000 / requestsPerSecond мс (по умолчанию
+// 10 запросов в секунду); на `429` — пауза по `retry-after` или `x-ratelimit-reset` и повтор;
+// `403` после `429` — блокировка Cloudflare: клиент останавливается до следующего запуска.
+// Расход считается по весу запроса (`requestWeight`), предел — опция `maxTokens`.
 
-export const PIPEDRIVE_API_URL = 'https://api.pipedrive.com/v1'
+export const PIPEDRIVE_ORIGIN = 'https://api.pipedrive.com'
+export const PIPEDRIVE_API_URL = `${PIPEDRIVE_ORIGIN}/v1`
 
 /** Сколько ждать ответа на один запрос, мс. */
 export const PIPEDRIVE_TIMEOUT_MS = 30_000
-/** Наименьший промежуток между запросами, мс: 20 запросов за 2 секунды — лимит тарифа Lite. */
-export const PIPEDRIVE_MIN_INTERVAL_MS = 100
+/** Всплеск по умолчанию: не больше 10 запросов в секунду (spec.md, «Лимиты API»). */
+export const PIPEDRIVE_REQUESTS_PER_SECOND = 10
+/** Наименьший промежуток между запросами при всплеске по умолчанию, мс. */
+export const PIPEDRIVE_MIN_INTERVAL_MS = 1000 / PIPEDRIVE_REQUESTS_PER_SECOND
 /** Сколько раз пробовать запрос, на который Pipedrive отвечает `429`. */
 export const PIPEDRIVE_MAX_ATTEMPTS = 5
 /** Дольше этого на `429` не ждём: значит, исчерпан дневной бюджет, повтор бесполезен. */
 export const PIPEDRIVE_MAX_RETRY_WAIT_MS = 60_000
-/** Размер страницы списков (максимум Pipedrive). */
+/** Размер страницы списков (максимум Pipedrive и для start/limit v1, и для курсора v2). */
 const PAGE_LIMIT = 500
-/** Предохранитель от бесконечной пагинации. */
+/** Предохранитель от бесконечной пагинации start/limit. */
 const MAX_PAGES = 1000
 
 /** Путь запроса: «/» и сегменты из букв и цифр — без «..», «//», «?», «#» и «@». */
 const SAFE_PATH = /^(\/[A-Za-z0-9]+)+$/
+/** Путь с префиксом версии API — идёт от корня хоста, а не от `baseUrl`. */
+const VERSIONED_PATH = /^\/(api\/v[12]|v1)\//
 
 export type Query = Record<string, string | number>
 
@@ -38,9 +49,43 @@ export interface PipedriveClient {
   getAll(path: string, query?: Query): Promise<unknown[]>
 }
 
+/** Расход токенов этим клиентом и последний остаток, который сообщил Pipedrive. */
+export interface PipedriveBudget {
+  /** Израсходовано этим клиентом за всё время, токенов. */
+  spent: number
+  /** Израсходовано этим клиентом за текущие сутки (UTC), токенов. */
+  spentToday: number
+  /** Предел расхода этим клиентом (`maxTokens`); `null` — без предела. */
+  maxTokens: number | null
+  /** `x-ratelimit-limit` последнего ответа, где он был. */
+  limit: number | null
+  /** `x-ratelimit-remaining` последнего ответа, где он был. */
+  remaining: number | null
+  /** `x-ratelimit-reset`, секунды до сброса окна. */
+  resetSeconds: number | null
+  /** `x-daily-requests-left` — дневной остаток, если Pipedrive его прислал. */
+  dailyRemaining: number | null
+}
+
+export interface PipedriveSyncClient extends PipedriveClient {
+  /**
+   * Страницы списка по курсору (`additional_data.next_cursor`, `limit` 500) — по одной, по мере
+   * чтения: загрузка не держит весь список в памяти. Курсор в `query` — продолжение с него.
+   */
+  getAllCursor(path: string, query?: Query): AsyncIterable<unknown[]>
+  /** Израсходованные токены и последний известный остаток. */
+  budget(): PipedriveBudget
+}
+
 export interface PipedriveClientOptions {
   /** Токен API Pipedrive; берётся только из переменной окружения вызывающим кодом. */
   token: string
+  /** Адрес API v1 для путей без префикса версии; только https. По умолчанию PIPEDRIVE_API_URL. */
+  baseUrl?: string
+  /** Сколько запросов в секунду самое большее; по умолчанию PIPEDRIVE_REQUESTS_PER_SECOND. */
+  requestsPerSecond?: number
+  /** Предел расхода этим клиентом, токенов; запрос сверх него не уходит. */
+  maxTokens?: number
   /** Подменяется в тестах; сеть в тестах не ходит. */
   fetch?: typeof fetch
   /** Пауза; подменяется в тестах. */
@@ -55,21 +100,92 @@ export class PipedriveError extends Error {
   override name = 'PipedriveError'
 }
 
+/** Запрос превысил бы предел `maxTokens` — он не отправлен. */
+export class PipedriveBudgetExceeded extends PipedriveError {
+  override name = 'PipedriveBudgetExceeded'
+}
+
+/** `403` после `429`: Cloudflare блокирует запросы, клиент больше ничего не шлёт. */
+export class PipedriveBlocked extends PipedriveError {
+  override name = 'PipedriveBlocked'
+}
+
+/** Вид запроса для веса: страница списка или один объект. */
+export type RequestKind = 'list' | 'one'
+
+/**
+ * Вес запроса в токенах (docs/research/pipedrive-sync.md, раздел 2): страница списка v2 — 10,
+ * страница списка v1 — 20, changelog — 20, скачивание файла — 20, остальное — 10.
+ */
+export function requestWeight(path: string, kind: RequestKind): number {
+  if (/\/(changelog|download)$/.test(path)) return 20
+  if (kind === 'list') return path.startsWith('/api/v2/') ? 10 : 20
+  return 10
+}
+
 const realSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
-export function createPipedriveClient(options: PipedriveClientOptions): PipedriveClient {
+export function createPipedriveClient(options: PipedriveClientOptions): PipedriveSyncClient {
   const token = options.token.trim()
   if (!token) throw new PipedriveError('Пустой токен API Pipedrive')
+  const base = parseBaseUrl(options.baseUrl ?? PIPEDRIVE_API_URL)
+  const requestsPerSecond = options.requestsPerSecond ?? PIPEDRIVE_REQUESTS_PER_SECOND
+  if (!Number.isFinite(requestsPerSecond) || requestsPerSecond <= 0) {
+    throw new PipedriveError('requestsPerSecond — положительное число')
+  }
+  const minIntervalMs = 1000 / requestsPerSecond
+  const maxTokens = options.maxTokens ?? null
+  if (maxTokens !== null && (!Number.isFinite(maxTokens) || maxTokens <= 0)) {
+    throw new PipedriveError('maxTokens — положительное число')
+  }
   const doFetch = options.fetch ?? fetch
   const sleep = options.sleep ?? realSleep
   const now = options.now ?? Date.now
   const timeoutMs = options.timeoutMs ?? PIPEDRIVE_TIMEOUT_MS
   let lastRequestAt: number | null = null
 
+  let spent = 0
+  let spentToday = 0
+  let today = utcDay(now())
+  const seen = {
+    limit: null as number | null,
+    remaining: null as number | null,
+    resetSeconds: null as number | null,
+    dailyRemaining: null as number | null,
+  }
+  /** Последний ответ был `429` (до первого успешного): `403` после него — блокировка. */
+  let rateLimited = false
+  let blocked = false
+
+  /** Учесть вес запроса перед отправкой; сверх `maxTokens` — ошибка, запрос не уходит. */
+  function charge(weight: number, what: string): void {
+    if (blocked) throw blockedError()
+    if (maxTokens !== null && spent + weight > maxTokens) {
+      throw new PipedriveBudgetExceeded(
+        `Бюджет токенов Pipedrive исчерпан: израсходовано ${spent} из ${maxTokens}, ${what} стоит ${weight}`,
+      )
+    }
+    const day = utcDay(now())
+    if (day !== today) {
+      today = day
+      spentToday = 0
+    }
+    spent += weight
+    spentToday += weight
+  }
+
+  /** Запомнить остаток из заголовков ответа; отсутствующий заголовок не стирает прежний. */
+  function remember(headers: Headers): void {
+    seen.limit = headerNumber(headers, 'x-ratelimit-limit') ?? seen.limit
+    seen.remaining = headerNumber(headers, 'x-ratelimit-remaining') ?? seen.remaining
+    seen.resetSeconds = headerNumber(headers, 'x-ratelimit-reset') ?? seen.resetSeconds
+    seen.dailyRemaining = headerNumber(headers, 'x-daily-requests-left') ?? seen.dailyRemaining
+  }
+
   /** Один запрос без повторов: ответ fetch, исключение — только PipedriveError. */
   async function send(url: URL, what: string): Promise<Response> {
     if (lastRequestAt !== null) {
-      const wait = lastRequestAt + PIPEDRIVE_MIN_INTERVAL_MS - now()
+      const wait = lastRequestAt + minIntervalMs - now()
       if (wait > 0) await sleep(wait)
     }
     lastRequestAt = now()
@@ -95,15 +211,23 @@ export function createPipedriveClient(options: PipedriveClientOptions): Pipedriv
   }
 
   /** Тело ответа `GET <path>` с повторами на `429`. */
-  async function request(path: string, query: Query | undefined): Promise<Record<string, unknown>> {
+  async function request(
+    path: string,
+    query: Query | undefined,
+    kind: RequestKind,
+  ): Promise<Record<string, unknown>> {
     if (!SAFE_PATH.test(path)) throw new PipedriveError(`Недопустимый путь запроса к Pipedrive`)
-    const url = new URL(PIPEDRIVE_API_URL + path)
+    const url = new URL((VERSIONED_PATH.test(path) ? base.origin : base.href) + path)
     for (const [key, value] of Object.entries(query ?? {})) url.searchParams.set(key, String(value))
     const what = `GET ${path}`
+    const weight = requestWeight(path, kind)
 
     for (let attempt = 1; ; attempt++) {
+      charge(weight, what)
       const res = await send(url, what)
+      remember(res.headers)
       if (res.status === 429) {
+        rateLimited = true
         await res.body?.cancel()
         const wait = retryWaitMs(res.headers, attempt)
         if (wait > PIPEDRIVE_MAX_RETRY_WAIT_MS) {
@@ -119,12 +243,18 @@ export function createPipedriveClient(options: PipedriveClientOptions): Pipedriv
         await sleep(wait)
         continue
       }
+      if (res.status === 403 && rateLimited) {
+        await res.body?.cancel()
+        blocked = true
+        throw blockedError()
+      }
       if (!res.ok) {
         await res.body?.cancel()
         throw new PipedriveError(
           `Pipedrive ответил ${res.status} на ${what}${statusHint(res.status)}`,
         )
       }
+      rateLimited = false
       let body: unknown
       try {
         body = await res.json()
@@ -144,14 +274,14 @@ export function createPipedriveClient(options: PipedriveClientOptions): Pipedriv
 
   return {
     async get(path, query) {
-      return (await request(path, query)).data
+      return (await request(path, query, 'one')).data
     },
 
     async getAll(path, query) {
       const items: unknown[] = []
       let start = 0
       for (let page = 0; page < MAX_PAGES; page++) {
-        const body = await request(path, { ...query, start, limit: PAGE_LIMIT })
+        const body = await request(path, { ...query, start, limit: PAGE_LIMIT }, 'list')
         if (body.data === null || body.data === undefined) return items
         if (!Array.isArray(body.data)) {
           throw new PipedriveError(`Pipedrive прислал не список: GET ${path}`)
@@ -166,7 +296,66 @@ export function createPipedriveClient(options: PipedriveClientOptions): Pipedriv
       }
       throw new PipedriveError(`Слишком много страниц: GET ${path}`)
     },
+
+    async *getAllCursor(path, query) {
+      let cursor: string | null = null
+      for (;;) {
+        const pageQuery: Query = { ...query, limit: PAGE_LIMIT }
+        if (cursor !== null) pageQuery.cursor = cursor
+        const body = await request(path, pageQuery, 'list')
+        if (body.data === null || body.data === undefined) return
+        if (!Array.isArray(body.data)) {
+          throw new PipedriveError(`Pipedrive прислал не список: GET ${path}`)
+        }
+        yield body.data
+        const next = (body.additional_data as { next_cursor?: unknown } | null | undefined)
+          ?.next_cursor
+        if (typeof next !== 'string' || next === '') return
+        // Тот же курсор ещё раз — бесконечный обход; число страниц не ограничено, а это — да.
+        if (next === cursor) throw new PipedriveError(`Pipedrive вернул тот же курсор: GET ${path}`)
+        cursor = next
+      }
+    },
+
+    budget() {
+      return { spent, spentToday, maxTokens, ...seen }
+    },
   }
+}
+
+/** Адрес API для путей без версии: только https, без логина, запроса и фрагмента. */
+function parseBaseUrl(raw: string): { origin: string; href: string } {
+  let url: URL
+  try {
+    url = new URL(raw)
+  } catch {
+    throw new PipedriveError('Адрес API Pipedrive (baseUrl) не разобран')
+  }
+  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) {
+    throw new PipedriveError(
+      'Адрес API Pipedrive (baseUrl) — только https, без логина, запроса и фрагмента',
+    )
+  }
+  return { origin: url.origin, href: url.origin + url.pathname.replace(/\/+$/, '') }
+}
+
+function blockedError(): PipedriveBlocked {
+  return new PipedriveBlocked(
+    'Pipedrive заблокировал запросы (403 после 429): остановка до следующего запуска',
+  )
+}
+
+/** Сутки UTC, к которым относится момент `ms`: «2026-12-12». */
+function utcDay(ms: number): string {
+  return new Date(ms).toISOString().slice(0, 10)
+}
+
+/** Неотрицательное число из заголовка; нет заголовка или не число — `null`. */
+function headerNumber(headers: Headers, name: string): number | null {
+  const raw = headers.get(name)
+  if (raw === null || raw.trim() === '') return null
+  const value = Number(raw)
+  return Number.isFinite(value) && value >= 0 ? value : null
 }
 
 /** Пауза перед повтором после `429`, мс: `retry-after`, иначе `x-ratelimit-reset`, иначе 2 с × попытка. */
