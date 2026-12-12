@@ -39,9 +39,12 @@ Source: отчёт о проверке вёрстки `/Users/Bogdan/projects/al
 ## Done when
 
 - [ ] Тест `initials`: «Анна (тестовий)» → «А», «Анна Коваль» → «АК», имя без букв → первая буква email; во всех трёх местах одна функция.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/ui/initials.test.ts` exit 0; одна функция ui/initials.ts в app-header.tsx, deal-card.tsx, deal-header.tsx · mac - · cf184b1776590ba354257a1d94fc0baad4df94e4
 - [ ] Тест шапки: знака-логотипа в шапке нет, ссылка-логотип в левой панели есть; слева в шапке название раздела по адресу (канбан, список сделок, контакты, организации, задачи, страница сделки); на этих экранах `<h1>` есть и скрыт визуально.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/layout/app-header.test.tsx apps/web/src/layout/app-layout.test.tsx` exit 0 · mac - · cf184b1776590ba354257a1d94fc0baad4df94e4
 - [ ] Скриншоты светлой и тёмной темы 1440 px и 390 px: контролы шапки одной высоты на одной оси, счётчик не налезает на колокольчик; длинная страница сделки прокручена вниз — фон без границы.
 - [ ] Проверка axe без нарушений.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/layout/app-header.test.tsx apps/web/src/layout/notifications-bell.test.tsx` exit 0 (axe шапки и колокольчика со счётчиком) и axe-core на стенде e2e: канбан 1440 px в обеих темах и 390 px в тёмной, список, контакты, организации, задачи, календарь и настройки 1440 px в светлой — 0 нарушений; канбан 390 px в светлой — 1 нарушение color-contrast у числа на вкладке этапа (.ui-badge), вне этого тикета · mac - · cf184b1776590ba354257a1d94fc0baad4df94e4
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
 ## Результат
