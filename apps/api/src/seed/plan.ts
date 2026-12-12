@@ -31,6 +31,7 @@ import {
   LAST_NAMES,
   PARTICIPANT_ROLES,
 } from './names.ts'
+import { emptyNotes, type NotesPlan } from './notes-plan.ts'
 import { createRandom, type Random } from './random.ts'
 import { addTasks, emptyTasks, type TasksPlan } from './tasks-plan.ts'
 
@@ -92,6 +93,8 @@ export interface PlannedOrganization {
   name: string
   address: string
   website: string | null
+  /** Владелец — ключ пользователя (owners-plan.ts); нет или null — без владельца. */
+  ownerKey?: string | null
 }
 
 export interface PlannedContact {
@@ -104,6 +107,8 @@ export interface PlannedContact {
   email: string | null
   /** Отметка «возможный дубль» со ссылкой на контакт плана с этим ключом. */
   duplicateOfKey?: string
+  /** Владелец — ключ пользователя (owners-plan.ts); нет или null — без владельца. */
+  ownerKey?: string | null
 }
 
 export type DealStatus = 'open' | 'won' | 'lost'
@@ -160,6 +165,8 @@ export interface ProjectPlan {
   filters: FiltersPlan
   /** Метки сделок (тикет crm-pipedrive-look/43). */
   labels: LabelsPlan
+  /** Заметки сделок: закреплённая, с форматированием, с картинкой (тикет crm-pipedrive-look/38). */
+  notes: NotesPlan
 }
 
 export interface SeedPlan {
@@ -518,6 +525,7 @@ function alpiPlan(
     tasks: emptyTasks(),
     filters: emptyFilters(),
     labels: emptyLabels(),
+    notes: emptyNotes(),
   }
 }
 
@@ -727,5 +735,6 @@ function franchPlan(
     tasks: emptyTasks(),
     filters: emptyFilters(),
     labels: emptyLabels(),
+    notes: emptyNotes(),
   }
 }
