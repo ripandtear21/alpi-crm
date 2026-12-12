@@ -1,5 +1,11 @@
 import { randomBytes } from 'node:crypto'
-import { type APIResponse, type BrowserContext, test as base, type Page } from '@playwright/test'
+import {
+  type APIResponse,
+  type BrowserContext,
+  test as base,
+  type Locator,
+  type Page,
+} from '@playwright/test'
 import { PROJECT_TIMEZONE } from '../apps/api/src/acceptance/task-clock.ts'
 import {
   chooseFilter,
@@ -377,5 +383,76 @@ test.describe
         }),
       )
       expect(saved[0]?.columns?.length ?? 0).toBeGreaterThan(0)
+    })
+
+    test('7. окно редактора как в Pipedrive (тикет crm-pipedrive-look/65): условия во «ВСЕ» и «ЛЮБОЕ», имя в окне, сохранить, открыть снова — условия на своих местах', async () => {
+      await page.goto('/p/alpi/deals/list')
+      await resetFilter(page)
+      await filterMenuButton(page).click()
+      await page.getByRole('button', { name: '+ Новий фільтр' }).click()
+      const dialog = page.getByRole('dialog', { name: 'Новий фільтр' })
+      await expect(dialog).toBeVisible()
+      const all = dialog.getByRole('region', { name: 'Відповідають УСІМ цим умовам' })
+      const any = dialog.getByRole('region', { name: 'І відповідають БУДЬ-ЯКІЙ із цих умов' })
+      const field = (row: Locator) => row.getByLabel('Поле', { exact: true })
+
+      await all.getByRole('button', { name: 'Додати умову' }).click()
+      let row = all.locator('fieldset.filter-condition').last()
+      await field(row).selectOption('status')
+      await row.getByLabel('Умова').selectOption('eq')
+      await row.getByLabel('Значення').selectOption('open')
+      await all.getByRole('button', { name: 'Додати умову' }).click()
+      row = all.locator('fieldset.filter-condition').last()
+      await field(row).selectOption('title')
+      await row.getByLabel('Умова').selectOption('contains')
+      await row.getByLabel('Значення').fill('Тест')
+      await any.getByRole('button', { name: 'Додати умову' }).click()
+      row = any.locator('fieldset.filter-condition').last()
+      await field(row).selectOption('nextTaskDate')
+      await row.getByLabel('Умова').selectOption('empty')
+
+      const name = `Вікно ${TAG}`
+      await dialog.getByLabel('Назва фільтра').fill(name)
+      await snapshot(page, 'filter-window-new')
+      await dialog.getByRole('button', { name: 'Зберегти', exact: true }).click()
+      await expect(dialog).toBeHidden()
+      await expect(filterMenuButton(page)).toHaveAttribute('aria-label', `Фільтр: ${name}`)
+      const saved = await json<Filter[]>(
+        await page.request.get(`/api/v1/filters?type=deals&q=${encodeURIComponent(name)}`, {
+          headers: headers(),
+        }),
+      )
+      expect(saved[0]?.conditions).toEqual({
+        and: [
+          { field: 'status', op: 'eq', value: 'open' },
+          { field: 'title', op: 'contains', value: 'Тест' },
+          { or: [{ field: 'nextTaskDate', op: 'empty' }] },
+        ],
+      })
+
+      // Открыть снова карандашом меню: условия — в своих блоках и по порядку.
+      await filterMenuButton(page).click()
+      const popup = page.getByRole('dialog', { name: 'Фільтр' })
+      await popup.getByRole('tab', { name: 'Фільтри' }).click()
+      await popup.getByRole('menuitem', { name: `Змінити «${name}»` }).click()
+      const again = page.getByRole('dialog', { name: `Редагувати фільтр «${name}»` })
+      await expect(again).toBeVisible()
+      const againAll = again
+        .getByRole('region', { name: 'Відповідають УСІМ цим умовам' })
+        .locator('fieldset.filter-condition')
+      const againAny = again
+        .getByRole('region', { name: 'І відповідають БУДЬ-ЯКІЙ із цих умов' })
+        .locator('fieldset.filter-condition')
+      await expect(againAll).toHaveCount(2)
+      await expect(field(againAll.nth(0))).toHaveValue('status')
+      await expect(againAll.nth(0).getByLabel('Значення')).toHaveValue('open')
+      await expect(field(againAll.nth(1))).toHaveValue('title')
+      await expect(againAll.nth(1).getByLabel('Значення')).toHaveValue('Тест')
+      await expect(againAny).toHaveCount(1)
+      await expect(field(againAny.nth(0))).toHaveValue('nextTaskDate')
+      await expect(again.getByLabel('Назва фільтра')).toHaveValue(name)
+      await snapshot(page, 'filter-window-saved')
+      await again.getByRole('button', { name: 'Закрити' }).click()
+      await expect(again).toBeHidden()
     })
   })

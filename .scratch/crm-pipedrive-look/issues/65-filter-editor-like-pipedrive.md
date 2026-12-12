@@ -1,7 +1,8 @@
 # Редактор фильтра — окно как в Pipedrive: блоки «ВСЕ» и «ЛЮБОЕ», имя и видимость в том же окне
 
 Type: task
-Status: open
+Status: claimed 2026-12-12T15:25Z
+Branch: crm-pipedrive-look/65
 Blocked by: 57, 59, 60
 Source: просьба владельца 2026-12-07 ~11:05Z «фильтры нужно сделать аналогично как в пайпдрайв» со скриншотом редактора Pipedrive `~/projects/alpi-crm-screens/pipedrive-filter-editor-2026-12-07.png`; наш редактор сейчас — `~/projects/alpi-crm-screens/all2/05-filter-editor.png`, `05b-filter-editor-condition.png`. Заменяет п. 1 тикета 58 («условие фильтра в одну строку»): в Pipedrive значение стоит отдельной строкой под условием. Блокирован: 57 правит `filter-menu.css`, 59 — `list-view.tsx`, 60 — `tasks-page.tsx`. Тикет 63 (те же страницы разделов) идёт после него.
 

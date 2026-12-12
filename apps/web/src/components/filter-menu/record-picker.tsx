@@ -41,6 +41,26 @@ export function recordKindOf(field: string): RecordKind | null {
   return last === 'organization' || last === 'contact' || last === 'deal' ? last : null
 }
 
+/** Выбранное значение-чип: значение условия и его подпись. */
+export interface ValueChip {
+  value: string
+  label: string
+}
+
+/**
+ * Чипы выбранных значений условия (тикет crm-pipedrive-look/65): у каждого × «Прибрати «…»»;
+ * общие у записей (RecordPicker) и списков строки условия. Только чтение — без ×.
+ */
+export function ValueChips(_props: {
+  items: readonly ValueChip[]
+  /** Имя группы чипов для чтения с экрана. */
+  label: string
+  disabled: boolean
+  onRemove: (value: string) => void
+}): ReactNode {
+  throw new Error('not implemented')
+}
+
 export function RecordPicker({
   kind,
   value,

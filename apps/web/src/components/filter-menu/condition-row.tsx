@@ -132,6 +132,26 @@ function groupOf(entity: ConditionEntity, field: string): Group {
   return prefix === 'contact' && people ? 'person' : (prefix as Group)
 }
 
+/**
+ * Объект условия — первый выбор строки, как в Pipedrive (тикет crm-pipedrive-look/65): запись,
+ * к полям которой относится условие. Пользовательские поля — в объекте своей записи.
+ */
+export type ConditionObject = Group
+
+/** Объекты условий списка по порядку: только те, чьи поля есть у сущности фильтра. */
+export function objectsOf(_entity: ConditionEntity): readonly ConditionObject[] {
+  throw new Error('not implemented')
+}
+
+/** Объект поля условия: системного — по префиксу, пользовательского — по его записи. */
+export function objectOf(
+  _entity: ConditionEntity,
+  _field: string,
+  _customFields: readonly ConditionField[],
+): ConditionObject {
+  throw new Error('not implemented')
+}
+
 function specOf(entity: ConditionEntity, field: string): FilterFieldSpec {
   return (FILTER_FIELDS[entity] as Record<string, FilterFieldSpec>)[field] ?? { type: 'text' }
 }

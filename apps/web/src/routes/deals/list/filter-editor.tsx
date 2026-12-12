@@ -1,6 +1,7 @@
 import {
   type ConditionEntity,
   type FieldDefinitionSummary,
+  type FilterCondition,
   type FilterGroup,
   type FilterNode,
   groupParts,
@@ -71,6 +72,29 @@ export interface FilterPreview {
   count: number
   /** Число — оценка базы (выше EXACT_COUNT_LIMIT): показывается с «≈». */
   approximate: boolean
+}
+
+/**
+ * Два постоянных блока окна (тикет crm-pipedrive-look/65): условия «Відповідають УСІМ цим
+ * умовам» и «І відповідають БУДЬ-ЯКІЙ із цих умов». Модель фильтра та же — дерево
+ * `{ and: [...all, { or: any }] }` (пустой «ЛЮБОЕ» — без `or`).
+ */
+export interface FilterBlocks {
+  all: FilterCondition[]
+  any: FilterCondition[]
+}
+
+/**
+ * Дерево фильтра → блоки окна без потерь смысла; null — дерево в два блока не укладывается
+ * (группы глубже, несколько `or`): окно показывает его только для чтения.
+ */
+export function toBlocks(_filter: FilterGroup): FilterBlocks | null {
+  throw new Error('not implemented')
+}
+
+/** Блоки окна → дерево фильтра `{ and: [...all, { or: any }] }`; пустой «ЛЮБОЕ» — без `or`. */
+export function fromBlocks(_blocks: FilterBlocks): FilterGroup {
+  throw new Error('not implemented')
 }
 
 interface DraftCondition extends ConditionDraft {
@@ -201,6 +225,11 @@ export function FilterEditor({
    * есть — кнопка под условиями. Отказ — текст под кнопкой.
    */
   preview?: (filter: FilterGroup) => Promise<FilterPreview>
+  /**
+   * Пользователь сессии: «Автор: <имя>» нового фильтра (имя — из вариантов `owner`). У
+   * сохранённого автор — его `ownerId`.
+   */
+  userId?: string
 }) {
   const { t } = useTranslation('filters')
   const [draft, setDraft] = useState<Draft>(() => toDraft(value))
