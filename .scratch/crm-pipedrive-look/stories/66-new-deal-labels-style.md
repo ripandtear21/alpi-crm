@@ -87,3 +87,17 @@ Code: `apps/web/src/components/deal-labels/label-picker.tsx:192-214` · key line
 3. Зачем повторная прокрутка проверяет `event.target`?
    - Ответ: `animationend` всплывает от дочерних элементов панели. Без проверки любая анимация внутри списка снова прокручивала бы тело окна.
    - Строки: `apps/web/src/components/deal-labels/label-picker.tsx:201-203`
+
+## 6. Что нашёл review и что осталось
+
+> VERIFIED
+> Noted: [low] apps/web/src/routes/deals/new-deal-dialog.test.tsx:331 — второй новый тест проходил и до правки (охраняет структуру, не новое поведение); фраза Code story «два новых теста были красными» верна для тестов new-deal-dialog.test.tsx:313 и label-picker.test.tsx:414; [low] высота строки подписи окна закреплена 21,7 px (new-deal-dialog.css:14-19), на 1,5 px выше, чем в форме задачи, — так пункт 1 тикета сохраняет шаг полей 80 / 87,7 px; разницы на снимках не видно; тело окна остаётся прокрученным после закрытия списка меток
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 66527
+> Не проверял: gate fast (не требовался брифом); CI — со слов оркестратора.
+
+Code: `apps/web/src/routes/deals/new-deal-dialog.test.tsx:331-331` · key lines: 331
+
+```tsx
+
+```

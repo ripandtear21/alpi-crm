@@ -215,3 +215,23 @@ Code: `apps/web/src/routes/tasks/tasks-page.css:204-227` · key lines: 206, 207,
 3. Что делало строку задач на 4 px выше строк других списков?
    - Ответ: галочка «Виконано» — `.ui-check` в строке текста на базовой линии с отступом 3 px сверху у поля. Её сделали гибким блоком по центру без отступов.
    - Строки: `apps/web/src/routes/tasks/tasks-page.css:217-227`
+
+## 9. Что нашёл review и что осталось
+
+> VERIFIED
+> Noted: [low] тень у правого края в тёмной теме едва различима (apps/web/src/routes/tasks/tasks-page.css:204-210, цвет текста 16 %); пределы ширины 240 px для текстовых ячеек и 260 px для сделки выбрал исполнитель, в тикете их нет; tasks-page.tsx вырос до 1039 строк — gate fast предупреждает о файле больше 1000 строк
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 67100
+> Не смог проверить: axe в Chromium (только happy-dom, тест tasks-page.test.tsx:1305).
+
+Code: `apps/web/src/routes/tasks/tasks-page.css:204-210` · key lines: 204
+
+```css
+.tasks-table-wrap {
+  background:
+    linear-gradient(to right, transparent, var(--surface) 50%) 100% 0 / 48px 100% no-repeat local,
+    linear-gradient(to left, color-mix(in srgb, var(--ink) 16%, transparent), transparent) 100% 0 /
+    24px 100% no-repeat scroll,
+    var(--surface);
+}
+```
