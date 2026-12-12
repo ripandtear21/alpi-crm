@@ -83,7 +83,7 @@ describe('ссылки Pipedrive', () => {
     await withSyncProject(sync.appDb, a.id, (trx) => link(trx, 'deal', merged, 103))
 
     const previous = await withSyncProject(sync.appDb, a.id, (trx) =>
-      relink(trx, 'deal', 103, survivor),
+      relink(trx, 'deal', survivor, 103),
     )
     expect(previous).toBe(merged)
     expect((await linksOf('103')).map((r) => r.entity_id)).toEqual([survivor])
@@ -92,10 +92,19 @@ describe('ссылки Pipedrive', () => {
     )
 
     const created = await withSyncProject(sync.appDb, a.id, (trx) =>
-      relink(trx, 'deal', 104, survivor),
+      relink(trx, 'deal', survivor, 104),
     )
     expect(created).toBe(null)
     expect((await linksOf('104')).map((r) => r.entity_id)).toEqual([survivor])
+
+    // Своих ссылок relink не удаляет: у основной записи теперь два id Pipedrive.
+    const ofA = await withSyncProject(sync.appDb, a.id, (trx) => linkedIds(trx, 'deal'))
+    expect([ofA.get('103'), ofA.get('104')]).toEqual([survivor, survivor])
+    // Повтор с той же записью — без изменений, прежняя запись — она же.
+    expect(
+      await withSyncProject(sync.appDb, a.id, (trx) => relink(trx, 'deal', survivor, 103)),
+    ).toBe(survivor)
+    expect(await linksOf('103')).toHaveLength(1)
   })
 
   it('linkedIds — ссылки типа только текущего проекта: id Pipedrive → id записи', async () => {
@@ -201,6 +210,41 @@ describe('проблемы синхронизации', () => {
     expect(await resolveIssue(sync.appDb, key)).toBe(1)
     expect((await issuesOf('302'))[0]?.resolved_at).toBeInstanceOf(Date)
     expect(await resolveIssue(sync.appDb, key)).toBe(0)
+  })
+
+  it('функции аккаунта трогают только строки без проекта: тот же ключ в проекте A не меняется', async () => {
+    const { a } = sync.projects
+    const key = { entity: 'deal', pipedriveId: 303, code: 'NO_ROUTE' }
+    await raiseIssue(sync.appDb, { ...key, projectId: a.id, blocking: false })
+    const [ofA] = await issuesOf('303')
+
+    // Функция аккаунта внутри withProject(A) пишет строку без проекта, а не строку A.
+    await withProject(sync.appDb, a.id, (trx) =>
+      sql`select pipedrive_account_issue_raise('deal', '303', 'NO_ROUTE', true)`.execute(trx),
+    )
+    await raiseIssue(sync.appDb, { ...key, projectId: null, blocking: true })
+    const both = await issuesOf('303')
+    expect(both.map((r) => [r.project_id, r.blocking, r.resolved_at])).toEqual([
+      [a.id, false, null],
+      [null, true, null],
+    ])
+    expect(both[0]?.last_seen_at).toEqual(ofA?.last_seen_at)
+
+    // Закрытие «без проекта» строку A не закрывает; закрытие в A — строку без проекта.
+    expect(await resolveIssue(sync.appDb, { ...key, projectId: null })).toBe(1)
+    const afterAccount = await issuesOf('303')
+    expect(afterAccount.map((r) => [r.project_id, r.resolved_at === null])).toEqual([
+      [a.id, true],
+      [null, false],
+    ])
+    await raiseIssue(sync.appDb, { ...key, projectId: null, blocking: true })
+    expect(await resolveIssue(sync.appDb, { ...key, projectId: a.id })).toBe(1)
+    const afterProject = await issuesOf('303')
+    expect(afterProject.map((r) => [r.project_id, r.resolved_at === null])).toEqual([
+      [a.id, false],
+      [null, false],
+      [null, true],
+    ])
   })
 
   it('проблема с именем вместо кода или id не пишется', async () => {

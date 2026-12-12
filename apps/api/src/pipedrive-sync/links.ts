@@ -1,5 +1,5 @@
-import type { Database } from '@alpi/db'
-import type { Kysely, Transaction } from 'kysely'
+import { type Database, withProject } from '@alpi/db'
+import { type Kysely, sql, type Transaction } from 'kysely'
 
 // Сопоставление id Pipedrive с записями CRM и проблемы синхронизации (тикет
 // crm-pipedrive-sync/02; spec.md, «Модель данных»). Одна точка для всех тикетов записи.
@@ -43,16 +43,28 @@ export type PipedriveEntityType = (typeof PIPEDRIVE_ENTITY_TYPES)[number]
 /** id записи Pipedrive: число или ключ (у полей — хэш, у вариантов — `<ключ>:<id>`). */
 export type PipedriveId = number | string
 
+/** Текущий проект транзакции: ссылка пишется в него (политика RLS требует того же). */
+const currentProject = sql<string>`nullif(current_setting('app.project_id', true), '')::uuid`
+
+/** Строки ссылок Pipedrive типа `entityType` в текущем проекте (RLS). */
+function pipedriveLinks(trx: Transaction<Database>, entityType: PipedriveEntityType) {
+  return trx
+    .selectFrom('external_link')
+    .where('entity_type', '=', entityType)
+    .where('source', '=', PIPEDRIVE_SOURCE)
+}
+
 /** id записи CRM, связанной с `pipedriveId` в текущем проекте; связи нет — `null`. */
 export async function findLinked(
   trx: Transaction<Database>,
   entityType: PipedriveEntityType,
   pipedriveId: PipedriveId,
 ): Promise<string | null> {
-  void trx
-  void entityType
-  void pipedriveId
-  throw new Error('not implemented')
+  const row = await pipedriveLinks(trx, entityType)
+    .select('entity_id')
+    .where('external_id', '=', String(pipedriveId))
+    .executeTakeFirst()
+  return row?.entity_id ?? null
 }
 
 /**
@@ -66,28 +78,58 @@ export async function link(
   entityId: string,
   pipedriveId: PipedriveId,
 ): Promise<void> {
-  void trx
-  void entityType
-  void entityId
-  void pipedriveId
-  throw new Error('not implemented')
+  const externalId = String(pipedriveId)
+  await trx
+    .insertInto('external_link')
+    .values({
+      project_id: currentProject,
+      entity_type: entityType,
+      entity_id: entityId,
+      source: PIPEDRIVE_SOURCE,
+      external_id: externalId,
+    })
+    .onConflict((oc) =>
+      oc.columns(['project_id', 'entity_type', 'source', 'external_id']).doNothing(),
+    )
+    .execute()
+  const linked = await findLinked(trx, entityType, externalId)
+  if (linked !== entityId) {
+    throw new Error(
+      `id Pipedrive ${entityType} ${externalId} уже связан с записью ${linked}; перевод ссылки — relink`,
+    )
+  }
 }
 
 /**
- * Переводит ссылку `pipedriveId` на запись `entityId` (объединение записей); ссылки не было —
- * создаёт. Возвращает прежнюю запись ссылки или `null`.
+ * Переводит ссылку `pipedriveId` на запись `entityId` (объединение записей): строка ссылки
+ * остаётся одна, меняется её запись. Ссылки не было — создаёт. Возвращает прежнюю запись
+ * ссылки или `null`. Другие ссылки записи `entityId` не трогает: после перевода у неё может
+ * быть несколько id Pipedrive.
  */
 export async function relink(
   trx: Transaction<Database>,
   entityType: PipedriveEntityType,
-  pipedriveId: PipedriveId,
   entityId: string,
+  pipedriveId: PipedriveId,
 ): Promise<string | null> {
-  void trx
-  void entityType
-  void pipedriveId
-  void entityId
-  throw new Error('not implemented')
+  const externalId = String(pipedriveId)
+  const previous = await pipedriveLinks(trx, entityType)
+    .select(['id', 'entity_id'])
+    .where('external_id', '=', externalId)
+    .forUpdate()
+    .executeTakeFirst()
+  if (!previous) {
+    await link(trx, entityType, entityId, externalId)
+    return null
+  }
+  if (previous.entity_id !== entityId) {
+    await trx
+      .updateTable('external_link')
+      .set({ entity_id: entityId, updated_at: sql`now()` })
+      .where('id', '=', previous.id)
+      .execute()
+  }
+  return previous.entity_id
 }
 
 /** Все ссылки типа `entityType` в текущем проекте: id Pipedrive → id записи CRM (для сверки). */
@@ -95,9 +137,8 @@ export async function linkedIds(
   trx: Transaction<Database>,
   entityType: PipedriveEntityType,
 ): Promise<Map<string, string>> {
-  void trx
-  void entityType
-  throw new Error('not implemented')
+  const rows = await pipedriveLinks(trx, entityType).select(['external_id', 'entity_id']).execute()
+  return new Map(rows.map((r) => [r.external_id, r.entity_id]))
 }
 
 /** Ключ проблемы синхронизации: без названий и имён — только сущность, id и код. */
@@ -122,14 +163,55 @@ export interface PipedriveIssue extends PipedriveIssueKey {
  * откатилась.
  */
 export async function raiseIssue(db: Kysely<Database>, issue: PipedriveIssue): Promise<void> {
-  void db
-  void issue
-  throw new Error('not implemented')
+  const pipedriveId = String(issue.pipedriveId)
+  const { projectId } = issue
+  if (projectId === null) {
+    await sql`
+      select pipedrive_account_issue_raise(${issue.entity}, ${pipedriveId}, ${issue.code},
+        ${issue.blocking})
+    `.execute(db)
+    return
+  }
+  await withProject(db, projectId, (trx) =>
+    trx
+      .insertInto('pipedrive_issue')
+      .values({
+        project_id: projectId,
+        entity: issue.entity,
+        pipedrive_id: pipedriveId,
+        code: issue.code,
+        blocking: issue.blocking,
+      })
+      .onConflict((oc) =>
+        oc
+          .columns(['entity', 'pipedrive_id', 'code', 'project_id'])
+          .where('resolved_at', 'is', null)
+          .doUpdateSet({ last_seen_at: sql`now()`, blocking: issue.blocking }),
+      )
+      .execute(),
+  )
 }
 
 /** Закрывает открытую проблему (`resolved_at`). Возвращает число закрытых строк (0 или 1). */
 export async function resolveIssue(db: Kysely<Database>, key: PipedriveIssueKey): Promise<number> {
-  void db
-  void key
-  throw new Error('not implemented')
+  const pipedriveId = String(key.pipedriveId)
+  const { projectId } = key
+  if (projectId === null) {
+    const { rows } = await sql<{ resolved: number }>`
+      select pipedrive_account_issue_resolve(${key.entity}, ${pipedriveId}, ${key.code}) as resolved
+    `.execute(db)
+    return rows[0]?.resolved ?? 0
+  }
+  const result = await withProject(db, projectId, (trx) =>
+    trx
+      .updateTable('pipedrive_issue')
+      .set({ resolved_at: sql`now()` })
+      .where('project_id', '=', projectId)
+      .where('entity', '=', key.entity)
+      .where('pipedrive_id', '=', pipedriveId)
+      .where('code', '=', key.code)
+      .where('resolved_at', 'is', null)
+      .executeTakeFirst(),
+  )
+  return Number(result.numUpdatedRows)
 }

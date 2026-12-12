@@ -24,10 +24,18 @@ export async function setPipedriveMirror(
   projectId: string,
   on: boolean,
 ): Promise<Selectable<ProjectTable>> {
-  void serviceDb
-  void projectId
-  void on
-  throw new Error('not implemented')
+  const row = await serviceDb
+    .updateTable('project')
+    .set({
+      pipedrive_mirror: on,
+      pipedrive_switched_at: on ? null : sql`now()`,
+      updated_at: sql`now()`,
+    })
+    .where('id', '=', projectId)
+    .returningAll()
+    .executeTakeFirst()
+  if (!row) throw new Error(`проекта ${projectId} нет`)
+  return row
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i

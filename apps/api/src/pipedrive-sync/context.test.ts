@@ -1,7 +1,7 @@
 import { type Database, withProject } from '@alpi/db'
 import { sql, type Transaction } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { applySourceTimes, withSyncProject } from './context.ts'
+import { applySourceTimes, SOURCE_TIME_COLUMNS, withSyncProject } from './context.ts'
 import { type SyncDatabase, type SyncProject, startSyncDatabase } from './test-db.ts'
 
 // Контекст записи синхронизации (тикет crm-pipedrive-sync/02): флаг app.sync_source, обход
@@ -126,6 +126,22 @@ describe('withSyncProject', () => {
 })
 
 describe('applySourceTimes (pipedrive_apply_source_times)', () => {
+  it('SOURCE_TIME_COLUMNS — ровно столбцы времени, которые роль приложения не вставляет (как SOURCE_TIMES 0059)', async () => {
+    const { rows } = await sql<{ table: string; column: string }>`
+      select c.table_name as "table", c.column_name as "column"
+      from information_schema.columns c
+      where c.table_schema = 'public'
+        and c.table_name in ('deal', 'contact', 'organization', 'note', 'file', 'task')
+        and c.column_name in ('created_at', 'updated_at', 'stage_changed_at')
+        and not has_column_privilege('alpi_app', c.table_name, c.column_name, 'INSERT')
+    `.execute(sync.owner)
+    const fromDb = rows.map((r) => `${r.table}.${r.column}`).sort()
+    const listed = Object.entries(SOURCE_TIME_COLUMNS)
+      .flatMap(([table, columns]) => columns.map((column) => `${table}.${column}`))
+      .sort()
+    expect(listed).toEqual(fromDb)
+  })
+
   it('сделка: created_at, updated_at, stage_changed_at из Pipedrive, вход в текущий этап — тоже', async () => {
     const { a } = sync.projects
     const dealId = await insertSyncedDeal(a, '501')
