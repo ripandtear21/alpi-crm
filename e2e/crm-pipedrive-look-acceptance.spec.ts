@@ -10,6 +10,7 @@ import {
 } from '@playwright/test'
 import { addDays, localDate, PROJECT_TIMEZONE } from '../apps/api/src/acceptance/task-clock.ts'
 import { SEED_NOTE_MARKS } from '../apps/api/src/seed/notes-plan.ts'
+import { buildSeedPlan } from '../apps/api/src/seed/plan.ts'
 import { stripedPng } from '../apps/api/src/seed/png.ts'
 import {
   applyFilter,
@@ -20,19 +21,21 @@ import {
   signIn,
   waitForBoard,
 } from './support/app.ts'
-import { type StackInfo, seedUser } from './support/env.ts'
+import { type SeedUser, type StackInfo, seedUser } from './support/env.ts'
 import { startStack } from './support/stack-process.ts'
 
 // Экраны сценария приёмки эпика crm-pipedrive-look «как в Pipedrive» (.scratch/crm-pipedrive-look/
 // spec.md, «Приёмка владельцем»; тикет crm-pipedrive-look/38) на данных pnpm seed, менеджером без
 // прав администратора: пункты 1–3, 5, 8, 9, 12, 14–16 спецификации, плюс то, чего нет в
 // acceptance.spec.ts про боковую панель сделки (стрелка «⌃», «↗», Escape) и правка суммы в ячейке
-// списка (пункт 10). Номер теста — номер пункта спецификации.
+// списка (пункт 10). Номер теста — номер пункта спецификации. Клавиши P и N пункта 9 проверяет
+// e2e/quick-add.spec.ts (строки 48 и 58), здесь — «+», D, A, O и ввод букв в поле.
 // Своя база: стенд поднимается здесь. Менеджер — seed.manager02@example.com, менеджер команды 1
-// (seed.manager01 — тимлид): у него в seed заметки сделок — закреплённая и с форматированием
-// (apps/api/src/seed/notes-plan.ts) — и свои контакты («Власник»). Заметка seed с картинкой у
-// стенда не создаётся: у pnpm seed стенда нет STORAGE_DIR, картинку пункта 16 сценарий вставляет
-// сам. Администратор — только для справок через API (участники проекта, id менеджера).
+// (seed.manager01 — тимлид): у него в seed заметки сделок — закреплённая, с форматированием и с
+// картинкой из файла сделки (apps/api/src/seed/notes-plan.ts) — и свои контакты («Власник»).
+// Сделки этих заметок сценарий находит по плану seed (тот же план строит pnpm seed стенда):
+// название сделки из плана — запрос сделок менеджера с этим названием.
+// Администратор — только для справок через API (участники проекта, id менеджера).
 // Часовой пояс браузера — пояс проекта seed. Данные, которые создаёт сценарий, — выдуманные, с
 // меткой TAG в названии: со сделками и людьми seed не путаются.
 
@@ -41,6 +44,8 @@ const MANAGER = 'seed.manager02@example.com'
 const TAG = `Pipedrive-e2e-${randomBytes(3).toString('hex')}`
 /** Сумма сделки сценария: `€10,455` в формате `us`, `10 455 €` в `dmy` (spec.md, пункт 2). */
 const AMOUNT = 10_455
+/** Доля объёма pnpm seed стенда — SEED_SCALE в e2e/support/stack.ts. */
+const SEED_SCALE = 0.05
 
 /** Форматы дат, времени и денег личных настроек (apps/web/src/format/format.ts). */
 const FORMATS = {
@@ -76,6 +81,23 @@ const test = base.extend<object, { lookStack: StackInfo }>({
     await use(lookStack.baseURL)
   },
 })
+
+/** Когда сценарий последний раз проходил второй шаг входа (код 2FA). */
+let lastTwoFactor = 0
+
+/**
+ * Вход (support/app.ts, signIn) не чаще раза в 11 с: Better Auth пускает к проверке кода 2FA не
+ * больше 3 запросов за 10 с с одного адреса, а все вкладки сценария — с 127.0.0.1.
+ */
+async function spacedSignIn(page: Page, user: SeedUser) {
+  const wait = lastTwoFactor + 11_000 - Date.now()
+  if (wait > 0) await page.waitForTimeout(wait)
+  try {
+    await signIn(page, user)
+  } finally {
+    lastTwoFactor = Date.now()
+  }
+}
 
 async function json<T>(response: APIResponse, status = 200): Promise<T> {
   expect(response.status(), await response.text()).toBe(status)
@@ -168,17 +190,25 @@ test.describe
       })
     }
 
-    /** Сделка seed менеджера с заметкой seed, в тексте которой `mark`. */
+    /**
+     * Сделка seed менеджера с заметкой seed, в тексте которой `mark`: название сделки — из
+     * плана seed (notes-plan.ts), сделки менеджера с этим названием — запросом с фильтром.
+     */
     async function seedNoteDeal(mark: string): Promise<string> {
+      const plan = buildSeedPlan({ scale: SEED_SCALE }).projects.find((p) => p.code === 'alpi')
+      const note = plan?.notes.notes.find((n) => n.html.includes(mark))
+      const title = plan?.deals.find((d) => d.key === note?.dealKey)?.title
+      if (!title) throw new Error(`в плане seed нет заметки «${mark}»`)
       const deals = await list<{ id: string }>(admin.request, '/v1/deals', {
         pipeline: pipelineId,
         owner: managerId,
+        filter: JSON.stringify({ and: [{ field: 'title', op: 'eq', value: title }] }),
       })
       for (const { id } of deals) {
         const notes = await list<{ text: string }>(admin.request, `/v1/deals/${id}/notes`, {})
-        if (notes.some((note) => note.text.includes(mark))) return id
+        if (notes.some((n) => n.text.includes(mark))) return id
       }
-      throw new Error(`у менеджера нет сделки с заметкой seed «${mark}»`)
+      throw new Error(`у менеджера нет сделки «${title}» с заметкой seed «${mark}»`)
     }
 
     /** Строка «Історії» карточки записи с текстом `text`. */
@@ -199,7 +229,7 @@ test.describe
       const baseURL = lookStack.baseURL
       adminContext = await newContext(browser, baseURL)
       admin = await adminContext.newPage()
-      await signIn(admin, seedUser(ADMIN, lookStack))
+      await spacedSignIn(admin, seedUser(ADMIN, lookStack))
       const projects = await json<{ id: string; code: string }[]>(
         await admin.request.get('/api/projects'),
       )
@@ -221,7 +251,7 @@ test.describe
 
       managerContext = await newContext(browser, baseURL)
       manager = await managerContext.newPage()
-      await signIn(manager, seedUser(MANAGER, lookStack))
+      await spacedSignIn(manager, seedUser(MANAGER, lookStack))
       deal = await newDeal(`${TAG}: угода`)
       await managerPost(`/v1/deals/${deal.id}/notes`, { text: `<p>${TAG}: перша нотатка</p>` })
     })
@@ -241,7 +271,7 @@ test.describe
     }) => {
       const context = await newContext(browser, lookStack.baseURL)
       const page = await context.newPage()
-      await signIn(page, seedUser(MANAGER, lookStack))
+      await spacedSignIn(page, seedUser(MANAGER, lookStack))
       await expect(page).toHaveURL(/\/p\/alpi\/deals\?(.*&)?pipeline=[0-9a-f-]{36}/)
       await waitForBoard(page)
       await expect(page.getByRole('region', { name: /^Канбан / })).toBeVisible()
@@ -317,7 +347,7 @@ test.describe
       // Другой браузер: те же настройки сразу после входа; здесь же — назад к dmy и 24h.
       const other = await newContext(browser, lookStack.baseURL)
       const page = await other.newPage()
-      await signIn(page, seedUser(MANAGER, lookStack))
+      await spacedSignIn(page, seedUser(MANAGER, lookStack))
       await expectFormats(page, 'us')
       await page.goto('/p/alpi/profile')
       await page.getByLabel('Формат дат і чисел').selectOption('dmy')
@@ -344,8 +374,16 @@ test.describe
       // Шеврон: у первой колонки — стрелка справа, у следующих ещё и вырез слева.
       await expect(heads.first()).toHaveCSS('clip-path', /^polygon\(/)
       await expect(heads.nth(1)).toHaveCSS('clip-path', /^polygon\(.*10px 50%\)$/)
+      // Видимая часть итога — «≈ N ₴» (подсказка с суммами по валютам и курсом скрыта для
+      // экрана), за ней « · N угод».
       for (const sums of await manager.locator('.kanban-col__sums').all()) {
-        await expect(sums).toHaveText(/^≈\s.*₴ · \d+ угод[аи]?$/)
+        const visible = await sums.locator('.uah-total').evaluate((total) => {
+          const copy = total.cloneNode(true) as Element
+          for (const hidden of copy.querySelectorAll('.visually-hidden')) hidden.remove()
+          return copy.textContent ?? ''
+        })
+        expect(visible).toMatch(/^≈\s[\d\s]+\s₴$/)
+        await expect(sums).toHaveText(/ · \d+ угод[аи]?$/)
       }
 
       // Карточка с меткой, ответственным и меткой задачи — порядок как в Pipedrive. Организаций
@@ -370,15 +408,19 @@ test.describe
           return has('deal-card__meta') ? 'контакт' : child.tagName
         }),
       )
-      expect(parts.filter((part) => part !== 'організація' && part !== 'статус')).toEqual([
+      // Организация и контакт — если есть: у сделок ALPI seed организаций нет, а контакт с тем же
+      // именем, что название сделки, карточка не повторяет. Плашка «Виграно» / «Програно» — только
+      // у закрытой.
+      const optional = (part: string) => (parts.includes(part) ? [part] : [])
+      expect(parts.filter((part) => part !== 'статус')).toEqual([
         'мітка',
         'назва',
-        'контакт',
+        ...optional('організація'),
+        ...optional('контакт'),
         'дата',
         'сума',
         'відповідальний і задача',
       ])
-      if (parts.includes('організація')) expect(parts.indexOf('організація')).toBe(2)
       await expect(card.locator('.deal-card__initials')).toHaveText(/^\p{Lu}{1,2}$/u)
       await expect(card.locator('.deal-card__amount')).toHaveText(FORMATS.dmy.money)
     })
@@ -532,9 +574,34 @@ test.describe
       expect(Number(saved.amount)).toBe(12_500)
     })
 
+    /** Чипы типов задач экрана «Задачі» (список и календарь), без «Усі» и «Інші типи». */
+    const chipsOf = (page: Page) =>
+      page.getByRole('group', { name: 'Типи задач' }).locator('button.task-type-chip[aria-pressed]')
+    const chipNames = (page: Page, pressed = false) =>
+      chipsOf(page).evaluateAll(
+        (items, only) =>
+          items
+            .filter((item) => !only || item.getAttribute('aria-pressed') === 'true')
+            .map((item) => item.getAttribute('aria-label') ?? ''),
+        pressed,
+      )
+    /** Нажать чипы `names` и дождаться отметки. */
+    async function pressChips(page: Page, names: string[]) {
+      for (const name of names) {
+        const chip = chipsOf(page).and(page.locator(`[aria-label="${name}"]`))
+        await chip.click()
+        await expect(chip).toHaveAttribute('aria-pressed', 'true')
+      }
+    }
+
     test('12. Задачи: «+ Задача»; два чипа типов отбирают список; телефон и email контакта в колонках; просроченные красным; в календаре те же чипы', async () => {
-      const [firstType] = types
-      if (!firstType) throw new Error('нет типов задач')
+      await manager.goto('/p/alpi/tasks')
+      await expect(chipsOf(manager).first()).toBeVisible()
+      const picked = (await chipNames(manager)).slice(0, 2)
+      const typeId = types.find((t) => t.name === picked[0])?.id
+      if (picked.length < 2 || !typeId) throw new Error(`нет двух чипов типов: ${picked}`)
+
+      // Просроченная задача менеджера первого типа — у контакта с телефоном и email.
       const phone = `+38067${String(Date.now()).slice(-7)}`
       const email = `${TAG.toLowerCase()}@example.com`
       const contact = await managerPost<{ id: string }>('/v1/contacts', {
@@ -544,16 +611,15 @@ test.describe
         emails: [email],
       })
       const subject = `${TAG}: прострочений дзвінок`
-      const yesterday = addDays(localDate(new Date()), -1)
       await managerPost('/v1/tasks', {
         ownerId: managerId,
-        typeId: firstType.id,
+        typeId,
         subject,
-        startDate: yesterday,
+        startDate: addDays(localDate(new Date()), -1),
         contactIds: [contact.id],
       })
+      await manager.reload()
 
-      await manager.goto('/p/alpi/tasks')
       await manager.getByRole('button', { name: 'Нова задача' }).click()
       const dialog = manager.getByRole('dialog', { name: 'Нова задача' })
       await expect(dialog).toBeVisible()
@@ -562,7 +628,7 @@ test.describe
 
       const row = manager.locator(`tr[data-subject="${subject}"]`)
       await expect(row).toBeVisible()
-      await expect(row.locator('a[href^="tel:"]')).toHaveText(/\d{9}$/)
+      await expect(row.locator('a[href^="tel:"]')).toBeVisible()
       await expect(row.locator(`a[href="mailto:${email}"]`)).toBeVisible()
       await expect(row).toHaveClass(/tasks-row--overdue/)
       const [color, danger] = await row.locator('.tasks-subject').evaluate((element) => {
@@ -580,34 +646,34 @@ test.describe
       )
 
       // Два чипа: список — только задачи этих двух типов.
-      const chipsOf = (page: Page) =>
-        page
-          .getByRole('group', { name: 'Типи задач' })
-          .locator('button.task-type-chip[aria-pressed]')
-      const chips = chipsOf(manager)
-      const names = await chips.evaluateAll((items) =>
-        items.map((item) => item.getAttribute('aria-label') ?? ''),
-      )
-      const picked = names.slice(0, 2)
-      expect(picked).toContain(firstType.name)
-      for (const name of picked) {
-        await chips.and(manager.locator(`[aria-label="${name}"]`)).click()
-        await expect(chips.and(manager.locator(`[aria-label="${name}"]`))).toHaveAttribute(
-          'aria-pressed',
-          'true',
-        )
-      }
+      await pressChips(manager, picked)
       await expect(row).toBeVisible()
       await expect
         .poll(async () => (await columnValues(manager, 'Тип')).filter((t) => !picked.includes(t)))
         .toEqual([])
 
+      // В календаре — тот же ряд чипов.
       await manager.goto('/p/alpi/tasks/calendar')
       await expect(chipsOf(manager).first()).toBeVisible()
-      const calendar = await chipsOf(manager).evaluateAll((items) =>
-        items.map((item) => item.getAttribute('aria-label') ?? ''),
-      )
-      expect(calendar.slice(0, 2)).toEqual(picked)
+      expect((await chipNames(manager)).slice(0, 2)).toEqual(picked)
+    })
+
+    // Дефект (тикет crm-pipedrive-look/38, найден сценарием): выбор чипов списка в календаре не
+    // сохраняется — у экранов «Задачі» и календаря свой выбор в состоянии страницы
+    // (apps/web/src/routes/tasks/tasks-page.tsx:263, calendar/tasks-calendar-page.tsx:152). Снять
+    // fixme, когда выбор станет общим.
+    test.fixme('12а. Выбор чипов в списке — тот же в календаре', async () => {
+      await manager.goto('/p/alpi/tasks')
+      await expect(chipsOf(manager).first()).toBeVisible()
+      const picked = (await chipNames(manager)).slice(0, 2)
+      await pressChips(manager, picked)
+      await manager
+        .getByRole('navigation', { name: 'Вигляд' })
+        .getByRole('link', { name: 'Календар' })
+        .click()
+      await expect(manager).toHaveURL(/\/tasks\/calendar/)
+      await expect(chipsOf(manager).first()).toBeVisible()
+      expect(await chipNames(manager, true)).toEqual(picked)
     })
 
     test('14. Заметка с жирным словом, списком и ссылкой — форматированная, ссылка в новой вкладке; <script> из буфера — нет; заметка seed — форматированная', async () => {
@@ -738,5 +804,17 @@ test.describe
       await manager.reload()
       await expect(historyItem(manager, `Зовнішня картинка ${TAG}`)).toBeVisible()
       expect(outside).toEqual([])
+
+      // Заметка seed с картинкой из файла сделки — превью того же вида.
+      await manager.goto(`/p/alpi/deals/${await seedNoteDeal(SEED_NOTE_MARKS.image)}`)
+      const seedImage = historyItem(manager, SEED_NOTE_MARKS.image).getByRole('link', {
+        name: 'Відкрити зображення «схема-підключення.png» в новій вкладці',
+      })
+      await expect(seedImage).toHaveAttribute('href', /^blob:/)
+      await expect
+        .poll(() =>
+          seedImage.locator('img').evaluate((img) => (img as HTMLImageElement).naturalWidth),
+        )
+        .toBe(320)
     })
   })

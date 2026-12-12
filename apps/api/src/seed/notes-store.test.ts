@@ -24,30 +24,26 @@ describe('заметки и владельцы pnpm seed', () => {
   let h: ApiHarness
   let deps: SeedDeps
   let storageDir = ''
-  const before = process.env.STORAGE_DIR
   const silent = { log: () => {}, error: () => {} }
 
   beforeAll(async () => {
     h = await startApiHarness('alpi_seed_notes_test')
     const dir = await mkdtemp(path.join(tmpdir(), 'alpi-seed-notes-'))
-    // Хранилище файлов seed — как у API: STORAGE_DIR окружения процесса.
+    // Хранилище файлов seed — как у API: STORAGE_DIR окружения seed.
     storageDir = path.join(dir, 'files')
-    process.env.STORAGE_DIR = storageDir
     deps = {
       serviceDb: h.owner,
       databaseUrl: h.appUrl,
       appDatabaseUrl: h.appUrl,
       auth: h.auth,
       authUrl: ORIGIN,
-      env: { NODE_ENV: 'test' },
+      env: { NODE_ENV: 'test', STORAGE_DIR: storageDir },
       credentialsFile: path.join(dir, 'creds.json'),
       out: silent,
     }
   })
 
   afterAll(async () => {
-    if (before === undefined) delete process.env.STORAGE_DIR
-    else process.env.STORAGE_DIR = before
     await h?.stop()
   })
 
@@ -61,7 +57,7 @@ describe('заметки и владельцы pnpm seed', () => {
     return row.id
   }
 
-  /** Заметки и файлы; помеченные ссылкой seed — отдельно. */
+  /** Заметки и файлы всего; ссылки seed на заметки и файлы. */
   async function counts() {
     const { rows } = await sql<{ notes: number; files: number; links: number }>`
       select
@@ -126,7 +122,8 @@ describe('заметки и владельцы pnpm seed', () => {
 
       expect(await seedNotes(await projectId('franch'))).toEqual([])
       const first = await counts()
-      expect(first).toEqual({ notes: 3, files: 1, links: 4 })
+      // Ещё заметки — у запросов тестового ключа API (history-store.ts), без пометки «note».
+      expect(first).toMatchObject({ files: 1, links: 4 })
 
       expect(await runSeed(deps, SCALE)).toBe(0)
       expect(await counts()).toEqual(first)
@@ -154,7 +151,7 @@ describe('заметки и владельцы pnpm seed', () => {
   )
 
   it(
-    '--reset удаляет заметки и файлы seed с содержимым; ручная заметка на сделке seed и сделка остаются',
+    '--reset удаляет заметки и файлы seed с содержимым и их сделки; ручная заметка на сделке seed держит её',
     async () => {
       const alpi = await projectId('alpi')
       const notes = await seedNotes(alpi)
@@ -162,7 +159,11 @@ describe('заметки и владельцы pnpm seed', () => {
       const [ref] = noteImageRefs(image?.text ?? '')
       const stored = path.join(storageDir, ...objectKey(alpi, ref?.fileId ?? '').split('/'))
       await access(stored)
-      const dealId = notes[0]?.deal_id ?? ''
+      // Ручная заметка — на сделке заметки с картинкой; сделки двух других заметок seed ничего,
+      // кроме заметок seed, не держит.
+      const dealId = image?.deal_id ?? ''
+      const others = notes.flatMap((n) => (n.deal_id && n.deal_id !== dealId ? [n.deal_id] : []))
+      expect(others).toHaveLength(2)
       const author = await h.owner
         .selectFrom('user')
         .select('id')
@@ -182,12 +183,12 @@ describe('заметки и владельцы pnpm seed', () => {
 
       expect(await counts()).toEqual({ notes: 1, files: 0, links: 0 })
       await expect(access(stored)).rejects.toThrow()
-      const deal = await h.owner
+      const deals = await h.owner
         .selectFrom('deal')
         .select('id')
-        .where('id', '=', dealId)
-        .executeTakeFirst()
-      expect(deal?.id).toBe(dealId)
+        .where('id', 'in', [dealId, ...others])
+        .execute()
+      expect(deals.map((d) => d.id)).toEqual([dealId])
     },
     SLOW,
   )

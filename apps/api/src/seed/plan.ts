@@ -31,7 +31,8 @@ import {
   LAST_NAMES,
   PARTICIPANT_ROLES,
 } from './names.ts'
-import { emptyNotes, type NotesPlan } from './notes-plan.ts'
+import { addNotes, emptyNotes, type NotesPlan } from './notes-plan.ts'
+import { addRecordOwners } from './owners-plan.ts'
 import { createRandom, type Random } from './random.ts'
 import { addTasks, emptyTasks, type TasksPlan } from './tasks-plan.ts'
 
@@ -58,7 +59,11 @@ import { addTasks, emptyTasks, type TasksPlan } from './tasks-plan.ts'
 //
 // Сохранённые фильтры эпика crm-filters (тикет crm-filters/10) — фильтры всех видимостей,
 // фильтр ключа API, фильтры задач, «Обране», закреплённые и сроки неактивности этапов — строит
-// filters-plan.ts последними, без генератора.
+// filters-plan.ts, без генератора.
+//
+// Владельцев контактов и организаций (owners-plan.ts) и заметки сделок seed.manager02 —
+// закреплённую, с форматированием и с картинкой (notes-plan.ts, тикет crm-pipedrive-look/38) —
+// план получает последними, без генератора.
 
 /** Зерно по умолчанию: менять — значит получить других людей при следующем запуске. */
 export const DEFAULT_SEED = 20261123
@@ -280,6 +285,14 @@ export function buildSeedPlan(options: PlanOptions = {}): SeedPlan {
   const labelsRandom = createRandom((options.seed ?? DEFAULT_SEED) + LABELS_SEED_OFFSET)
   addLabels(alpi, labelsRandom, ALPI_LABELS)
   addLabels(franch, labelsRandom, FRANCH_LABELS)
+
+  // Владельцы контактов и организаций и заметки сделок (тикет crm-pipedrive-look/38) — без
+  // генератора, по сделкам плана: всё, что выше, при том же зерне не меняется. Заметки — у
+  // seed.manager02, менеджера сценария приёмки e2e/crm-pipedrive-look-acceptance.spec.ts.
+  addRecordOwners(alpi)
+  addRecordOwners(franch)
+  addNotes(alpi, { authorKey: 'manager-02', now })
+  addNotes(franch, { authorKey: null, now })
 
   return { users, adminKey, projects: [alpi, franch] }
 }

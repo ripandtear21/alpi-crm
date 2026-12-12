@@ -10,10 +10,27 @@ import type { ProjectPlan } from './plan.ts'
 //   Контакт без таких сделок — без владельца.
 // - Владелец организации — владелец первого по порядку плана её контакта, у которого владелец
 //   есть; иначе — без владельца.
-// - Владелец пишется при создании записи (store.ts); владельца, которого поменяли руками,
-//   повторный запуск не трогает.
+// - Владелец пишется только при создании записи (store.ts). Повторный seed без --reset
+//   владельца не ставит: ни контактам и организациям, созданным до этого тикета, ни тем, кому
+//   его поменяли или сняли руками.
 
 /** Проставляет `ownerKey` контактам и организациям плана `project` (см. заголовок). */
-export function addRecordOwners(_project: ProjectPlan): void {
-  throw new Error('addRecordOwners: не реализовано')
+export function addRecordOwners(project: ProjectPlan): void {
+  const contactOwner = new Map<string, string>()
+  for (const deal of project.deals) {
+    if (deal.ownerKey !== null && !contactOwner.has(deal.contactKey)) {
+      contactOwner.set(deal.contactKey, deal.ownerKey)
+    }
+  }
+  const organizationOwner = new Map<string, string>()
+  for (const contact of project.contacts) {
+    contact.ownerKey = contactOwner.get(contact.key) ?? null
+    const { organizationKey, ownerKey } = contact
+    if (organizationKey !== null && ownerKey && !organizationOwner.has(organizationKey)) {
+      organizationOwner.set(organizationKey, ownerKey)
+    }
+  }
+  for (const organization of project.organizations) {
+    organization.ownerKey = organizationOwner.get(organization.key) ?? null
+  }
 }
