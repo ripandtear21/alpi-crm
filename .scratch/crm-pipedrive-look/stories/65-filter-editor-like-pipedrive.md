@@ -300,3 +300,28 @@ export function ValueChips({
 3. Какой видимостью сохранится копия фильтра проекта у пользователя, которому «Загальний фільтр» недоступен?
    - Ответ: личной: `allowed` ложно, и вместо выбранной видимости уходит `personal`.
    - Строки: `apps/web/src/routes/deals/list/filter-editor.tsx:314-323`
+
+## 10. Что нашёл review и что осталось
+
+> VERIFIED
+> Consider: apps/web/src/locales/uk/filters.json:100-101 [low] — «Назва фільтра» и «Видимість» без двоеточия, в п. 4 тикета с двоеточием; правка копеечная, но спорная по виду — в долг тикета.
+> Noted: пункты «Done when» про e2e и pnpm verify без строки evidence ci-check pass [low] — добавляются при закрытии по зелёному ci-ok на 62d0e535; apps/web/src/locales/uk/lists.json:100-102 [low] — старые ключи addGroup/remove/removeGroup вне диффа, проверить, используются ли.
+> Dismissed: «нет файла отчёта исполнителя» [high] — файл записал оркестратор после старта проверяющего; после его появления проверяющий досверил отчёт и снял находку (agreed by the verifier).
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 183 thousand
+> could not verify: полные pnpm test и pnpm e2e локально не запускались по правилу владельца — их покрывает CI (ci-ok зелёный на 62d0e535).
+
+Code: `apps/web/src/locales/uk/filters.json:100-101` · key lines: 100
+
+```json
+    "name": "Назва фільтра",
+    "visibility": "Видимість",
+```
+
+Code: `apps/web/src/locales/uk/lists.json:100-102` · key lines: 100
+
+```json
+    "addGroup": "Додати групу",
+    "remove": "Прибрати умову",
+    "removeGroup": "Прибрати групу",
+```

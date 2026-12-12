@@ -1,7 +1,8 @@
 # Редактор фильтра — окно как в Pipedrive: блоки «ВСЕ» и «ЛЮБОЕ», имя и видимость в том же окне
 
 Type: task
-Status: claimed 2026-12-12T15:25Z
+Status: done 2026-12-12T16:07Z
+PR: #306
 Branch: crm-pipedrive-look/65
 Blocked by: 57, 59, 60
 Source: просьба владельца 2026-12-07 ~11:05Z «фильтры нужно сделать аналогично как в пайпдрайв» со скриншотом редактора Pipedrive `~/projects/alpi-crm-screens/pipedrive-filter-editor-2026-12-07.png`; наш редактор сейчас — `~/projects/alpi-crm-screens/all2/05-filter-editor.png`, `05b-filter-editor-condition.png`. Заменяет п. 1 тикета 58 («условие фильтра в одну строку»): в Pipedrive значение стоит отдельной строкой под условием. Блокирован: 57 правит `filter-menu.css`, 59 — `list-view.tsx`, 60 — `tasks-page.tsx`. Тикет 63 (те же страницы разделов) идёт после него.
@@ -30,20 +31,31 @@ Source: просьба владельца 2026-12-07 ~11:05Z «фильтры н
 
 - [ ] Тест редактора: два блока; условие, добавленное в «ВСЕ», и условие в «ЛЮБОЕ» дают дерево `{and:[c1,{or:[c2]}]}`; метки «ДЕ»/«І»/«АБО» у строк.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/filter-editor.test.tsx` exit 0 · mac - · 98fad4490034c94a652898e1b95f5b2570b80763
+  - evidence: review pass · PR #306 · - - · 62d0e53591a7996419a59f02d379e0725c471902
 - [ ] Тест строки условия: объект, поле, оператор и корзина в одной строке, значение — строкой ниже; несколько значений списка показываются чипами, × убирает чип; удаление по кнопке с доступным именем.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/filter-menu/condition-row.test.tsx apps/web/src/components/filter-menu/record-picker.test.tsx` exit 0 · mac - · 98fad4490034c94a652898e1b95f5b2570b80763
+  - evidence: review pass · PR #306 · - - · 62d0e53591a7996419a59f02d379e0725c471902
 - [ ] Тест: сохранённый фильтр с вложенной группой открывается только для чтения с пояснением.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/filter-editor.test.tsx` exit 0 · mac - · 98fad4490034c94a652898e1b95f5b2570b80763
+  - evidence: review pass · PR #306 · - - · 62d0e53591a7996419a59f02d379e0725c471902
 - [ ] Тест: у нового фильтра нет «Видалити» и «Зберегти як новий»; «Зберегти як новий» создаёт второй фильтр, исходный не меняется; имя, видимость и флажок столбцов сохраняются из окна (тесты `filter-columns.test.tsx` проходят на окне).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/filter-editor.test.tsx apps/web/src/routes/deals/list/filter-columns.test.tsx` exit 0 · mac - · 98fad4490034c94a652898e1b95f5b2570b80763
+  - evidence: review pass · PR #306 · - - · 62d0e53591a7996419a59f02d379e0725c471902
 - [ ] e2e (`crm-filters-acceptance.spec.ts`): создать фильтр в окне на списке сделок, сохранить, открыть снова — условия на своих местах.
+  - evidence: review pass · PR #306 · - - · 62d0e53591a7996419a59f02d379e0725c471902
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/48994506684 · ci - · 62d0e53591a7996419a59f02d379e0725c471902
 - [ ] Скриншоты светлой и тёмной темы 1440 px и 390 px: окно нового фильтра и окно сохранённого с двумя условиями в «ВСЕ» и одним в «ЛЮБОЕ» — сверка со скриншотом владельца.
   - evidence: screenshot pass · Playwright-скрипт на стенде e2e/support/stack-process.ts: окно нового фильтра и сохранённого (два условия во «ВСЕ», одно в «ЛЮБОЕ»), светлая и тёмная тема, 1440 и 390 px; сверено со снимком Pipedrive владельца; все выборы строки 32 px, одна рамка · mac dev · 98fad4490034c94a652898e1b95f5b2570b80763
+  - evidence: review pass · PR #306 · - - · 62d0e53591a7996419a59f02d379e0725c471902
 - [ ] Проверка axe без нарушений (окно: роль dialog, имя, фокус).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/filter-editor.test.tsx` exit 0 (axe окна) и axe-core на стенде: окно нового и сохранённого фильтра, 1440 и 390 px, обе темы, 0 нарушений, фокус внутри окна · mac dev · 98fad4490034c94a652898e1b95f5b2570b80763
+  - evidence: review pass · PR #306 · - - · 62d0e53591a7996419a59f02d379e0725c471902
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
   - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · 98fad4490034c94a652898e1b95f5b2570b80763
+  - evidence: review pass · PR #306 · - - · 62d0e53591a7996419a59f02d379e0725c471902
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
+  - evidence: review pass · PR #306 · - - · 62d0e53591a7996419a59f02d379e0725c471902
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/48994506684 · ci - · 62d0e53591a7996419a59f02d379e0725c471902
 
 ## Результат
 
