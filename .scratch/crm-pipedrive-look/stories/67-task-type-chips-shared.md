@@ -152,3 +152,35 @@ Code: `e2e/crm-pipedrive-look-acceptance.spec.ts:666-690` · key lines: 671, 672
 3. Зачем тест 12а начинается с «Усі»?
    - Ответ: тест 12 в той же вкладке уже выбрал те же два чипа, и выбор теперь запоминается. Чип — переключатель: повторное нажатие сняло бы выбор.
    - Строки: `e2e/crm-pipedrive-look-acceptance.spec.ts:666-676`
+
+## 8. Что нашёл review и что осталось
+
+> VERIFIED
+> Все утверждения отчёта исполнителя подтвердились: выбор чипов типов задач хранится в памяти браузера отдельно для пользователя и проекта (apps/web/src/components/task-type-chips/task-type-choice.ts:20,35), оба экрана на хуке (apps/web/src/routes/tasks/tasks-page.tsx:301, apps/web/src/routes/tasks/calendar/tasks-calendar-page.tsx:164); довод про архивные типы верен (apps/web/src/components/task-form/tasks-api.ts:266); тест 12а прошёл в CI (e2e 3/3).
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 46832
+> Could not verify: полные pnpm test и pnpm e2e локально не запускались (правило владельца) — их покрывает зелёный CI; 9 мутантов исполнителя не пересчитаны, повторены два.
+
+Code: `apps/web/src/components/task-type-chips/task-type-choice.ts:20-20` · key lines: 20
+
+```ts
+const STORAGE_KEY = 'alpi.tasks.typeChips'
+```
+
+Code: `apps/web/src/routes/tasks/tasks-page.tsx:301-301` · key lines: 301
+
+```tsx
+  const { types, choose: chooseTypes } = useTaskTypeChoice(userId, projectId, taskTypes.data)
+```
+
+Code: `apps/web/src/routes/tasks/calendar/tasks-calendar-page.tsx:164-164` · key lines: 164
+
+```tsx
+  const { types, choose: chooseTypes } = useTaskTypeChoice(userId, projectId, taskTypes.data)
+```
+
+Code: `apps/web/src/components/task-form/tasks-api.ts:266-266` · key lines: 266
+
+```ts
+    types: (projectId) => send(projectId, 'GET', '/task-types?archived=true'),
+```

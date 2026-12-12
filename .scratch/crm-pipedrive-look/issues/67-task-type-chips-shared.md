@@ -1,7 +1,8 @@
 # Выбор чипов типов задач — общий для списка и календаря задач
 
 Type: bug
-Status: claimed 2026-12-12T20:16Z
+Status: done 2026-12-12T20:30Z
+PR: #314
 Branch: crm-pipedrive-look/67
 Blocked by: 38
 Source: решение владельца 2026-12-12 — завести тикет на дефект, найденный приёмочным сценарием тикета 38 (тест 12а в `test.fixme`, PR #310); спецификация, пункт 12 приёмки владельцем: «в календаре — те же чипы».
@@ -25,7 +26,10 @@ Source: решение владельца 2026-12-12 — завести тике
 
 - [ ] Тест компонента или экрана: выбор чипов в списке задач виден в календаре и обратно.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/task-type-chips apps/web/src/routes/tasks` exit 0 · mac - · dde14187415c0d12508b974f4b46ef0996d0fe26
+  - evidence: review pass · PR #314 · - - · 68424e9fac7caa5ac4f5ceb48243d1fadc174a85
 - [ ] Тест 12а приёмочного сценария без `test.fixme` проходит (CI PR на последнем коммите).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/49021843302 · ci - · 68424e9fac7caa5ac4f5ceb48243d1fadc174a85
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/49021843302 · ci - · 68424e9fac7caa5ac4f5ceb48243d1fadc174a85
 
 ## Результат
