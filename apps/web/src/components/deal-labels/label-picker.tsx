@@ -192,11 +192,25 @@ export function LabelSelect({
   useEffect(() => {
     if (!open) return
     root.current?.querySelector<HTMLInputElement>('.deal-label-select__popup input')?.focus()
+    // Список ниже поля может уйти под нижнюю панель окна «Нова угода» (тикет 66): прокручиваем
+    // тело окна так, чтобы список был виден. Сразу и ещё раз в конце анимации появления
+    // (.ui-popup, palette-in — scale от 0.96): пока она идёт, панель меньше, и тело окна не
+    // докручивается до её низа на 7–8 px. `?.` — в jsdom тестов scrollIntoView нет.
+    const popup = root.current?.querySelector<HTMLElement>('.deal-label-select__popup')
+    const reveal = () => popup?.scrollIntoView?.({ block: 'nearest' })
+    const revealAfterAnimation = (event: AnimationEvent) => {
+      if (event.target === popup) reveal()
+    }
+    reveal()
+    popup?.addEventListener('animationend', revealAfterAnimation)
     const closeOutside = (event: PointerEvent) => {
       if (!root.current?.contains(event.target as Node)) setOpen(false)
     }
     document.addEventListener('pointerdown', closeOutside)
-    return () => document.removeEventListener('pointerdown', closeOutside)
+    return () => {
+      popup?.removeEventListener('animationend', revealAfterAnimation)
+      document.removeEventListener('pointerdown', closeOutside)
+    }
   }, [open])
 
   const picker = (

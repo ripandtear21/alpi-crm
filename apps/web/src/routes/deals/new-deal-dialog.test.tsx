@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -285,5 +287,64 @@ describe('окно «Нова угода»: одна сетка полей', { t
     const organization = within(form).getByRole('group', { name: 'Організація' })
     expect(organization.className).toBe('ui-field new-deal__group')
     expect(organization.querySelector('legend')?.className).toBe('ui-field__label')
+  })
+})
+
+/** CSS файла по пути от теста, без комментариев. */
+function cssOf(relative: string): string {
+  return readFileSync(fileURLToPath(new URL(relative, import.meta.url)), 'utf8').replace(
+    /\/\*[\s\S]*?\*\//g,
+    '',
+  )
+}
+
+/** Тело правила с селектором ровно `selector` (первое такое). */
+function rule(css: string, selector: string): string {
+  const found = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].find(
+    (match) => (match[1] ?? '').trim().replace(/\s+/g, ' ') === selector,
+  )?.[2]
+  expect(found, selector).toBeDefined()
+  return found ?? ''
+}
+
+// Тикет crm-pipedrive-look/66 (решение владельца 2026-12-07): подписи окна «Нова угода» — 13 px,
+// жирность 600, цвет --ink, как в форме задачи; общая подпись поля дизайн-системы не меняется.
+describe('окно «Нова угода»: подписи как в форме задачи', { timeout: 20_000 }, () => {
+  it('правило окна — 13 px / 600 / --ink, общая .ui-field__label — прежние 14 px / 500', () => {
+    const label = rule(cssOf('./new-deal-dialog.css'), '.new-deal .ui-field__label')
+    expect(label).toMatch(/color:\s*var\(--ink\);/)
+    expect(label).toMatch(/font-size:\s*13px;/)
+    expect(label).toMatch(/font-weight:\s*600;/)
+    // Высота строки подписи — прежняя, от 14 px: шаг полей сетки тикета 58 не меняется.
+    expect(label).toMatch(/line-height:\s*calc\(var\(--fs-ui\) \* var\(--lh-body\)\);/)
+    // Тот же стиль, что у подписей формы задачи (тикет 58).
+    const task = rule(
+      cssOf('../../components/task-form/task-form.css'),
+      '.task-form__label, .task-form .ui-field__label',
+    )
+    expect(task).toMatch(/font-size:\s*13px;/)
+    expect(task).toMatch(/font-weight:\s*600;/)
+    const common = rule(cssOf('../../ui/ui.css'), '.ui-field__label')
+    expect(common).toMatch(/font-size:\s*var\(--fs-ui\);/)
+    expect(common).toMatch(/font-weight:\s*500;/)
+  })
+
+  it('подписи полей, legend «Організація» и подписи в строках с действием — под правилом окна', async () => {
+    const { form } = await openDialog()
+    await labelsField(form)
+    expect(form.classList.contains('new-deal')).toBe(true)
+    // Видимая подпись с этим текстом (скрытые подписи для читалки — не в счёт).
+    const label = (text: string) =>
+      Array.from(form.querySelectorAll('label, legend, span')).find(
+        (element) => element.textContent === text && !element.closest('.visually-hidden'),
+      )
+    for (const text of ['Контакт', 'Організація', 'Мітки']) {
+      expect(label(text)?.className, text).toBe('ui-field__label')
+    }
+    // Строка подписи «Ім'я» с «Вибрати наявний контакт» и обычные поля нового контакта.
+    fireEvent.click(within(form).getByRole('button', { name: 'Новий контакт' }))
+    for (const text of ["Ім'я", 'Прізвище']) {
+      expect(label(text)?.className, text).toBe('ui-field__label')
+    }
   })
 })
