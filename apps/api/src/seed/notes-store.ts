@@ -15,8 +15,9 @@ import { ensure, link, SEED_SOURCE, seededIds, type Trx } from './store.ts'
 //   картинки — тоже (`file`, ключ `note-…/image`).
 // - Картинка — файл сделки заметки: содержимое кладётся в хранилище файлов (STORAGE_DIR
 //   окружения seed, как у API) до строки file, в текст заметки — путь файла CRM
-//   (`/v1/deals/<id>/files/<id>`, noteImageSrc). Без хранилища (STORAGE_DIR не задана) заметка с
-//   картинкой не создаётся. Если транзакция seed потом откатится, содержимое останется в
+//   (`/v1/deals/<id>/files/<id>`, noteImageSrc). Без хранилища (STORAGE_DIR не задана) или если
+//   хранилище не приняло картинку (каталог не создать, нет прав), заметка с картинкой не
+//   создаётся, остальной seed идёт дальше; причина — в журнале seed (skipReason). Если транзакция seed потом откатится, содержимое останется в
 //   хранилище без строки file — как у API при сбое после записи.
 // - Заметка и файл сдвигают «Час оновлення» сделки (триггер deal_touch, 0040_deal_touch) на
 //   «сейчас»; seed ставит его на время заметки, если оно позже прежнего: заметка seed — из
@@ -30,8 +31,10 @@ import { ensure, link, SEED_SOURCE, seededIds, type Trx } from './store.ts'
 export interface NotesCounts {
   notes: number
   images: number
-  /** Заметки с картинкой, пропущенные без хранилища файлов. */
+  /** Заметки с картинкой, пропущенные: хранилища нет или запись в него не удалась. */
   skippedImages: number
+  /** Причина первого пропуска картинки — для журнала seed; null — пропусков нет. */
+  skipReason: string | null
 }
 
 /** Хранилище файлов API из окружения seed: STORAGE_DIR — абсолютный путь; иначе null. */
@@ -52,7 +55,7 @@ export async function writeNotes(
   dealIds: ReadonlyMap<string, string>,
   storage: FileStorage | null,
 ): Promise<NotesCounts> {
-  const counts: NotesCounts = { notes: 0, images: 0, skippedImages: 0 }
+  const counts: NotesCounts = { notes: 0, images: 0, skippedImages: 0, skipReason: null }
   const items = plan.notes.filter((note) => dealIds.has(note.dealKey))
   const touched = new Map<string, Date>()
   const { created } = await ensure(db, pid, 'note', items, async (rows) => {
@@ -61,9 +64,20 @@ export async function writeNotes(
       const dealId = dealIds.get(item.dealKey) ?? ''
       const authorId = userIds.get(item.authorKey)
       if (!authorId) throw new Error(`нет пользователя ${item.authorKey}`)
-      if (item.image && !storage) {
-        counts.skippedImages += 1
-        continue
+      let html = item.html
+      if (item.image) {
+        const image = storage
+          ? await writeImage(db, pid, item, dealId, authorId, storage)
+          : { error: 'не задана STORAGE_DIR' }
+        if ('error' in image) {
+          counts.skippedImages += 1
+          counts.skipReason ??= image.error
+          continue
+        }
+        html = sanitizeNoteHtml(
+          `${html}<p><img src="${noteImageSrc({ record: 'deals', recordId: dealId, fileId: image.fileId })}" alt="${item.image.name}"></p>`,
+        )
+        counts.images += 1
       }
       const deal = await db
         .selectFrom('deal')
@@ -72,14 +86,6 @@ export async function writeNotes(
         .executeTakeFirstOrThrow()
       const before = new Date(touched.get(dealId) ?? deal.updated_at)
       touched.set(dealId, before > item.createdAt ? before : item.createdAt)
-      let html = item.html
-      if (item.image && storage) {
-        const fileId = await writeImage(db, pid, item, dealId, authorId, storage)
-        html = sanitizeNoteHtml(
-          `${html}<p><img src="${noteImageSrc({ record: 'deals', recordId: dealId, fileId })}" alt="${item.image.name}"></p>`,
-        )
-        counts.images += 1
-      }
       await db
         .insertInto('note')
         .values({
@@ -105,7 +111,11 @@ export async function writeNotes(
   return counts
 }
 
-/** Картинка заметки — файл сделки: содержимое в хранилище, затем строка file с пометкой. */
+/**
+ * Картинка заметки — файл сделки: содержимое в хранилище, затем строка file с пометкой.
+ * Запись в хранилище не удалась (каталог STORAGE_DIR не создать, нет прав) — `{ error }`: в базу
+ * ничего не пишется, транзакция seed цела (хранилище — вне SQL), заметка пропускается.
+ */
 async function writeImage(
   db: Trx,
   pid: string,
@@ -113,22 +123,27 @@ async function writeImage(
   dealId: string,
   authorId: string,
   storage: FileStorage,
-): Promise<string> {
+): Promise<{ fileId: string } | { error: string }> {
   const image = note.image
   if (!image) throw new Error(`у заметки ${note.key} нет картинки`)
   const key = `${note.key}/image`
   // Файл уже есть (заметку удалили руками, файл остался) — заметка ссылается на него.
   const known = (await seededIds(db, pid, 'file')).get(key)
-  if (known) return known
+  if (known) return { fileId: known }
   const id = randomUUID()
   const content = stripedPng(image.width, image.height, image.top, image.bottom)
   const storageKey = objectKey(pid, id)
-  await storage.put(
-    storageKey,
-    (async function* () {
-      yield content
-    })(),
-  )
+  try {
+    await storage.put(
+      storageKey,
+      (async function* () {
+        yield content
+      })(),
+    )
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error)
+    return { error: `хранилище файлов не приняло картинку: ${reason}` }
+  }
   await db
     .insertInto('file')
     .values({
@@ -144,7 +159,7 @@ async function writeImage(
     })
     .execute()
   await link(db, pid, 'file', [{ id, key }])
-  return id
+  return { fileId: id }
 }
 
 /**

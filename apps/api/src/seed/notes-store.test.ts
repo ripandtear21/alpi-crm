@@ -1,4 +1,4 @@
-import { access, mkdtemp, readFile } from 'node:fs/promises'
+import { access, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { noteImageRefs } from '@alpi/shared'
@@ -189,6 +189,38 @@ describe('заметки и владельцы pnpm seed', () => {
         .where('id', 'in', [dealId, ...others])
         .execute()
       expect(deals.map((d) => d.id)).toEqual([dealId])
+    },
+    SLOW,
+  )
+
+  it(
+    'хранилище не принимает картинку — seed проходит: две заметки без картинки, картинка пропущена с причиной; следующий запуск с рабочим хранилищем её досоздаёт',
+    async () => {
+      // STORAGE_DIR внутри обычного файла: каталог хранилища не создать (как каталог без прав).
+      const dir = await mkdtemp(path.join(tmpdir(), 'alpi-seed-broken-'))
+      const blocker = path.join(dir, 'blocker')
+      await writeFile(blocker, '')
+      const lines: string[] = []
+      const broken: SeedDeps = {
+        ...deps,
+        env: { NODE_ENV: 'test', STORAGE_DIR: path.join(blocker, 'files') },
+        out: { log: (line) => lines.push(line), error: (line) => lines.push(line) },
+      }
+
+      expect(await runSeed(broken, SCALE)).toBe(0)
+      const alpi = await projectId('alpi')
+      const notes = await seedNotes(alpi)
+      const marks = (list: { text: string }[]) =>
+        Object.values(SEED_NOTE_MARKS).filter((mark) => list.some((n) => n.text.includes(mark)))
+      expect(marks(notes)).toEqual([SEED_NOTE_MARKS.pinned, SEED_NOTE_MARKS.formatted])
+      expect(await counts()).toMatchObject({ files: 0, links: 2 })
+      expect(lines.join('\n')).toMatch(
+        /«ALPI[^»]*»: создано заметок сделок 2, картинок 0; заметок с картинкой пропущено 1 \(хранилище файлов не приняло картинку: /,
+      )
+
+      expect(await runSeed(deps, SCALE)).toBe(0)
+      expect(marks(await seedNotes(alpi))).toEqual(Object.values(SEED_NOTE_MARKS))
+      expect(await counts()).toMatchObject({ files: 1, links: 4 })
     },
     SLOW,
   )
