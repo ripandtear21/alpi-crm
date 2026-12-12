@@ -27,11 +27,17 @@ Source: решения владельца 2026-12-04 (ADR 0008, полный п�
 ## Done when
 
 - [ ] Тест (поддельный `fetch`): `getAllCursor` проходит три страницы v2 по `next_cursor` и останавливается на пустом курсоре; запросы идут на `/api/v2/...`.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-filters/client.test.ts apps/api/src/pipedrive-filters/export.test.ts apps/api/src/cli/pipedrive-filters.test.ts` exit 0 · mac - · 995d680c7b422ca1ee1fc3fa9121eb9d0fe2844c
 - [ ] Тест: счётчик расхода после двух страниц v2 и одной v1 — 40; `maxTokens = 30` — третий запрос не уходит, ошибка `PipedriveBudgetExceeded`.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-filters/client.test.ts apps/api/src/pipedrive-filters/export.test.ts apps/api/src/cli/pipedrive-filters.test.ts` exit 0 · mac - · 995d680c7b422ca1ee1fc3fa9121eb9d0fe2844c
 - [ ] Тест: остаток из заголовков `x-ratelimit-*` виден в `budget()`.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-filters/client.test.ts apps/api/src/pipedrive-filters/export.test.ts apps/api/src/cli/pipedrive-filters.test.ts` exit 0 · mac - · 995d680c7b422ca1ee1fc3fa9121eb9d0fe2844c
 - [ ] Тест: `429`, затем `403` — `PipedriveBlocked` без новых запросов.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-filters/client.test.ts apps/api/src/pipedrive-filters/export.test.ts apps/api/src/cli/pipedrive-filters.test.ts` exit 0 · mac - · 995d680c7b422ca1ee1fc3fa9121eb9d0fe2844c
 - [ ] Тест: в тексте всех ошибок клиента (сеть, `401`, `429`, `403`, неверный JSON) нет строки токена.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-filters/client.test.ts apps/api/src/pipedrive-filters/export.test.ts apps/api/src/cli/pipedrive-filters.test.ts` exit 0 · mac - · 995d680c7b422ca1ee1fc3fa9121eb9d0fe2844c
 - [ ] Тест: прежние тесты `client.test.ts` и `export.test.ts` проходят без правок.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-filters/client.test.ts apps/api/src/pipedrive-filters/export.test.ts apps/api/src/cli/pipedrive-filters.test.ts` exit 0 · mac - · 995d680c7b422ca1ee1fc3fa9121eb9d0fe2844c
 - [ ] `pnpm verify` зелёный.
 
 Проверка: max-review и линза безопасности (`security`) — токен в ошибках и запросах.
