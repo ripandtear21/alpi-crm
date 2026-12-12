@@ -2,6 +2,7 @@
   "loading": "Завантаження угоди…",
   "save": "Зберегти",
   "cancel": "Скасувати",
+  "pipedriveNumber": "Pipedrive: № {{number}}",
   "title": {
     "label": "Назва угоди",
     "rename": "Змінити назву"

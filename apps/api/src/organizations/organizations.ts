@@ -10,7 +10,7 @@ import {
   purgeFromTrash,
   recordChanges,
 } from '../change-log/record.ts'
-import { pipedriveIds } from '../contacts/contacts.ts'
+import { pipedriveIds, pipedriveLinked, readPipedriveId } from '../contacts/contacts.ts'
 import {
   type Ctx,
   fail,
@@ -357,6 +357,23 @@ async function searchOrganizations(
   })
 }
 
+/**
+ * Организация вне корзины со ссылкой Pipedrive `pipedriveId` (тикет crm-pipedrive-sync/03): 0 или
+ * 1 строка. Ссылки другого проекта не видны (row-level security); охвата у организаций нет.
+ */
+async function organizationByPipedrive(
+  ctx: OrganizationContext,
+  pipedriveId: number,
+): Promise<OrganizationView[]> {
+  const rows = await ctx.db
+    .selectFrom('organization')
+    .selectAll()
+    .where('id', 'in', pipedriveLinked('organization', pipedriveId))
+    .where('deleted_at', 'is', null)
+    .execute()
+  return views(ctx, rows)
+}
+
 async function createOrganization(
   ctx: OrganizationContext,
   input: OrganizationInput,
@@ -410,13 +427,25 @@ export function organizationsRoutes() {
   const app = new OpenAPIHono<PermissionsEnv>()
   // С `name` — поиск (страница с курсором); с `filter_id` — организации сохранённого фильтра
   // по правилам списка (organizations/list.ts, тикет crm-filters/05; вместе с `name` — 400,
-  // решено без владельца); без них — прежняя выдача подсказок apps/web (массив, `?q=`), ключу
-  // она не открыта.
+  // решено без владельца); с `pipedrive_id` — организация по ссылке Pipedrive (тикет
+  // crm-pipedrive-sync/03; вместе с `name` или `filter_id` — 400); без них — прежняя выдача
+  // подсказок apps/web (массив, `?q=`), ключу она не открыта.
   app.openapi(
     listOrganizationsRoute,
     async (c) => {
       const ctx = organizationContext(c)
       const name = c.req.query('name')
+      const rawPipedriveId = c.req.query('pipedrive_id')
+      if (rawPipedriveId !== undefined) {
+        const pipedriveId = readPipedriveId(rawPipedriveId)
+        if (name !== undefined || c.req.query('filter_id') !== undefined || pipedriveId == null) {
+          return respond(c, refuse(400, 'INVALID_ORGANIZATION', { path: 'pipedrive_id' }))
+        }
+        return respond(
+          c,
+          ok({ data: await organizationByPipedrive(ctx, pipedriveId), next_cursor: null }),
+        )
+      }
       if (c.req.query('filter_id') !== undefined) {
         if (name !== undefined) {
           return respond(c, refuse(400, 'INVALID_ORGANIZATION', { path: 'filter_id' }))

@@ -111,7 +111,13 @@ describe('номер Pipedrive: ответы и отбор pipedrive_id', () => 
   }
 
   /** Ссылка Pipedrive записи `entityId` проекта `projectId` — служебным подключением. */
-  async function link(projectId: string, entity: Entity, entityId: string, pipedriveId: number) {
+  async function link(
+    projectId: string,
+    entity: Entity,
+    entityId: string,
+    pipedriveId: number,
+    createdAt?: Date,
+  ) {
     await h.owner
       .insertInto('external_link')
       .values({
@@ -120,6 +126,7 @@ describe('номер Pipedrive: ответы и отбор pipedrive_id', () => 
         entity_id: entityId,
         source: 'pipedrive',
         external_id: String(pipedriveId),
+        ...(createdAt ? { created_at: createdAt } : {}),
       })
       .execute()
   }
@@ -282,17 +289,109 @@ describe('номер Pipedrive: ответы и отбор pipedrive_id', () => 
       expect(session.data.map((d) => d.id)).toEqual([closed])
     })
 
-    it('сделка в корзине не находится', async () => {
-      const trashed = await deal()
-      await link(projectA, 'deal', trashed, 70004)
+    it('сделка, контакт и организация в корзине и слитые сделка и контакт не находятся', async () => {
+      const trashedDeal = await deal()
+      const mergedDeal = await deal()
+      const survivorDeal = await deal()
+      const trashedContact = await contact()
+      const mergedContact = await contact()
+      const survivorContact = await contact()
+      const trashedOrganization = await organization()
+      await link(projectA, 'deal', trashedDeal, 70004)
+      await link(projectA, 'deal', mergedDeal, 70005)
+      await link(projectA, 'contact', trashedContact, 70004)
+      await link(projectA, 'contact', mergedContact, 70005)
+      await link(projectA, 'organization', trashedOrganization, 70004)
+      const now = new Date()
       await h.owner
         .updateTable('deal')
-        .set({ deleted_at: new Date() })
-        .where('id', '=', trashed)
+        .set({ deleted_at: now })
+        .where('id', '=', trashedDeal)
         .execute()
-      expect((await json<Page<BoardDeal>>(await byPipedrive(full, 'deals', '70004'))).data).toEqual(
-        [],
+      await h.owner
+        .updateTable('deal')
+        .set({ merged_into_id: survivorDeal, merged_at: now })
+        .where('id', '=', mergedDeal)
+        .execute()
+      await h.owner
+        .updateTable('contact')
+        .set({ deleted_at: now })
+        .where('id', '=', trashedContact)
+        .execute()
+      await h.owner
+        .updateTable('contact')
+        .set({ merged_into_id: survivorContact, merged_at: now })
+        .where('id', '=', mergedContact)
+        .execute()
+      await h.owner
+        .updateTable('organization')
+        .set({ deleted_at: now })
+        .where('id', '=', trashedOrganization)
+        .execute()
+      for (const [list, value] of [
+        ['deals', '70004'],
+        ['deals', '70005'],
+        ['contacts', '70004'],
+        ['contacts', '70005'],
+        ['organizations', '70004'],
+      ] as const) {
+        const page = await json<Page<{ id: string }>>(await byPipedrive(full, list, value))
+        expect([list, value, page.data]).toEqual([list, value, []])
+      }
+    })
+
+    it('счётчик сделок принимает pipedrive_id', async () => {
+      const count = await json<{ count: number }>(
+        await full.api('GET', '/v1/deals/count?pipedrive_id=70001'),
       )
+      expect(count.count).toBe(1)
+      const none = await json<{ count: number }>(
+        await full.api('GET', '/v1/deals/count?pipedrive_id=99999999'),
+      )
+      expect(none.count).toBe(0)
+    })
+  })
+
+  describe('две ссылки у одной записи (объединение в Pipedrive)', () => {
+    it('pipedriveId — самая ранняя по времени создания ссылка, при равенстве — меньший номер', async () => {
+      const early = new Date('2026-12-01T10:00:00Z')
+      const late = new Date('2026-12-05T10:00:00Z')
+      // Победитель — своя ссылка 90020 раньше переведённой 90010 (номер проигравшей меньше).
+      const winner = await deal()
+      await link(projectA, 'deal', winner, 90020, early)
+      await link(projectA, 'deal', winner, 90010, late)
+      // Время создания одинаковое — меньший номер.
+      const tie = await deal()
+      await link(projectA, 'deal', tie, 90031, early)
+      await link(projectA, 'deal', tie, 90030, early)
+      // Контакт и организация — по тому же правилу.
+      const contactWinner = await contact()
+      await link(projectA, 'contact', contactWinner, 90020, early)
+      await link(projectA, 'contact', contactWinner, 90010, late)
+      const organizationWinner = await organization()
+      await link(projectA, 'organization', organizationWinner, 90020, early)
+      await link(projectA, 'organization', organizationWinner, 90010, late)
+
+      const one = async <T>(path: string) => json<T>(await full.api('GET', path))
+      expect((await one<DealView>(`/v1/deals/${winner}`)).pipedriveId).toBe(90020)
+      expect((await one<DealView>(`/v1/deals/${tie}`)).pipedriveId).toBe(90030)
+      const page = await one<Page<BoardDeal>>('/v1/deals?limit=200')
+      const row = (id: string) => page.data.find((item) => item.id === id)?.pipedriveId
+      expect([row(winner), row(tie)]).toEqual([90020, 90030])
+      expect((await one<ContactView>(`/v1/contacts/${contactWinner}`)).pipedriveId).toBe(90020)
+      expect(
+        (await one<OrganizationView>(`/v1/organizations/${organizationWinner}`)).pipedriveId,
+      ).toBe(90020)
+
+      // Номер проигравшей находит победителя — ссылка ведёт на него.
+      const ids = async (list: string, value: string) =>
+        (await json<Page<{ id: string }>>(await byPipedrive(full, list, value))).data.map(
+          (item) => item.id,
+        )
+      expect(await ids('deals', '90010')).toEqual([winner])
+      expect(await ids('deals', '90020')).toEqual([winner])
+      expect(await ids('contacts', '90010')).toEqual([contactWinner])
+      expect(await ids('organizations', '90010')).toEqual([organizationWinner])
     })
   })
 

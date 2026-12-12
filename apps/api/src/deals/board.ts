@@ -14,7 +14,12 @@ import {
   type SortDirection,
 } from '@alpi/shared'
 import { type Expression, type ExpressionBuilder, type RawBuilder, type SqlBool, sql } from 'kysely'
-import { type ContactsErrorCode, pipedriveIds } from '../contacts/contacts.ts'
+import {
+  type ContactsErrorCode,
+  pipedriveIds,
+  pipedriveLinked,
+  readPipedriveId,
+} from '../contacts/contacts.ts'
 import { type Ctx, type Outcome, ok, readLimit, refuse, UUID } from '../contacts/http.ts'
 import { bothFilters, readFilterId, savedListFilter, withUnavailable } from '../contacts/list.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
@@ -60,6 +65,10 @@ import {
 //                      Pipedrive (тикет crm-filters/37); у сессии open, а с условием по статусу
 //                      в filter или filter_id — any (тикет crm-filters/05);
 //   archived=false|true|any    по умолчанию false;
+//   pipedrive_id=<число> сделка со ссылкой Pipedrive с этим id (тикет crm-pipedrive-sync/03;
+//                      contacts/contacts.ts, pipedriveLinked): 0 или 1 сделка в охвате; без
+//                      status и archived — любой статус, в архиве и нет; тот же параметр — у
+//                      счётчика, канбана, агрегатов, итогов и выгрузки (общий readFilters);
 //   limit=1…200        по умолчанию 50;
 //   cursor=<строка>    next_cursor предыдущей страницы, как есть;
 //   filter=<JSON>      дерево условий фильтра (packages/shared/src/filters, тикет 12) — то же
@@ -311,11 +320,20 @@ async function readFilters(c: Ctx, ctx: DealContext): Promise<Result<DealFilters
   if (!contact.ok) return contact
   const organization = readUuidParam(c, 'organization')
   if (!organization.ok) return organization
+  // Сделка по id Pipedrive (тикет crm-pipedrive-sync/03): номер ищет одну сделку, какой бы она
+  // ни была, поэтому без `status` и `archived` — любой статус, в архиве и нет.
+  const pipedriveId = readPipedriveId(c.req.query('pipedrive_id'))
+  if (pipedriveId === null) return invalid('pipedrive_id')
+  const byPipedrive = pipedriveId !== undefined
   const rawStatus = c.req.query('status')
   // Умолчание: ключ API (actorId null) — any, сессия — open (комментарий в начале файла).
-  const explicitStatus = oneOf(STATUS_FILTERS, rawStatus, ctx.actorId === null ? 'any' : 'open')
+  const explicitStatus = oneOf(
+    STATUS_FILTERS,
+    rawStatus,
+    byPipedrive || ctx.actorId === null ? 'any' : 'open',
+  )
   if (explicitStatus === undefined) return invalid('status')
-  const archived = oneOf(ARCHIVED_FILTERS, c.req.query('archived'), 'false')
+  const archived = oneOf(ARCHIVED_FILTERS, c.req.query('archived'), byPipedrive ? 'any' : 'false')
   if (archived === undefined) return invalid('archived')
   const owner = c.req.query('owner')
   if (owner !== undefined && (owner === '' || owner.length > 100)) return invalid('owner')
@@ -347,6 +365,7 @@ async function readFilters(c: Ctx, ctx: DealContext): Promise<Result<DealFilters
   if (stage.value !== undefined) filters.stageId = stage.value
   if (contact.value !== undefined) filters.contactId = contact.value
   if (organization.value !== undefined) filters.organizationId = organization.value
+  if (pipedriveId !== undefined) filters.pipedriveId = pipedriveId
   if (owner !== undefined) {
     // У ключа API (actorId null) «я» нет: иначе owner=me выбрал бы общую очередь.
     if (owner === 'me' && ctx.actorId === null)
@@ -393,6 +412,9 @@ export function dealsWhere(
   }
   if (filters.organizationId !== undefined) {
     conditions.push(eb('deal.organization_id', '=', filters.organizationId))
+  }
+  if (filters.pipedriveId !== undefined) {
+    conditions.push(eb('deal.id', 'in', pipedriveLinked('deal', filters.pipedriveId)))
   }
   if (filters.ownerId === null) conditions.push(eb('deal.owner_id', 'is', null))
   else if (filters.ownerId !== undefined) {

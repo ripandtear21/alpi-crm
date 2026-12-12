@@ -2,6 +2,7 @@ import type { Database } from '@alpi/db'
 import { can, normalizePhone, type Scope } from '@alpi/shared'
 import { Hono } from 'hono'
 import { type Kysely, type RawBuilder, sql } from 'kysely'
+import { pipedriveLinked, pipedriveNumber } from '../contacts/contacts.ts'
 import { type Ctx, fail, likePattern, refuse } from '../contacts/http.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
 import { dealInScope } from '../deals/scope.ts'
@@ -19,6 +20,10 @@ import { PROJECT_TEAMS, resolveViewer, type Viewer } from '../roles/scope.ts'
 // - Вид запроса: с «@» — email контакта; из цифр (хотя бы одной), пробелов, скобок, «+», «-»
 //   и «.» — телефон контакта; остальное — название сделки, имя и фамилия контакта, название
 //   организации.
+// - Номер сделки Pipedrive (тикет crm-pipedrive-sync/03): запрос из одних цифр или «#» и цифр
+//   ещё и находит сделку со ссылкой Pipedrive с этим номером (целиком, не частью) — она первая в
+//   группе сделок. Название сделки ищется и таким запросом: цифры — как текст, поэтому название
+//   из цифр находится; контакт по цифрам по-прежнему ищется как телефон.
 // - Телефон, который normalizePhone приводит к E.164, ищется по номеру точно; неполный номер
 //   (`067123`) — по его цифрам как подстроке номера в E.164 (решено без владельца —
 //   подтвердить; результат тикета crm-deals/08).
@@ -94,9 +99,12 @@ export type SearchQuery = { q: string; pipedriveId: number | null } & (
   | { kind: 'phone-digits'; pattern: string }
 )
 
+/** Номер сделки Pipedrive в строке поиска: цифры, можно с «#» впереди. */
+const PIPEDRIVE_NUMBER = /^#?(\d+)$/
+
 export function parseQuery(q: string): SearchQuery {
-  // Заглушка ранней проверки тестов и интерфейса: номер Pipedrive ещё не распознаётся.
-  const pipedriveId = null
+  const digits = PIPEDRIVE_NUMBER.exec(q)?.[1]
+  const pipedriveId = digits === undefined ? null : pipedriveNumber(digits)
   if (q.includes('@'))
     return { q, pipedriveId, kind: 'email', pattern: likePattern(q.toLowerCase()) }
   if (PHONE_LIKE.test(q) && /\d/.test(q)) {
@@ -118,29 +126,35 @@ function candidates(view: string, match: RawBuilder<unknown>) {
   return sql<string>`(select id from ${sql.table(view)} where ${match} offset 0)`
 }
 
-/** Текст похож на запрос: подстрока или похожие слова (индекс gin_trgm_ops). */
-function textMatch(query: Extract<SearchQuery, { kind: 'text' }>) {
-  return sql`(text ilike ${query.pattern} or ${query.q} <% text)`
+/** Текст похож на запрос `q`: подстрока `pattern` или похожие слова (индекс gin_trgm_ops). */
+function textMatch(q: string, pattern: string) {
+  return sql`(text ilike ${pattern} or ${q} <% text)`
 }
 
 const CONTACT_NAME = sql`contact.first_name || ' ' || coalesce(contact.last_name, '')`
 
 export function dealsQuery(db: Kysely<Database>, query: SearchQuery, scope: Scope, viewer: Viewer) {
-  if (query.kind !== 'text') return null
-  return (
-    db
-      .selectFrom('deal')
-      .select(['id', 'title', 'status', 'archived_at'])
-      .where('id', 'in', candidates('deal_search', textMatch(query)))
-      .where('deleted_at', 'is', null)
-      // Слитая сделка скрыта (тикет crm-intake/02).
-      .where('merged_into_id', 'is', null)
-      .where(dealInScope(sql.ref('deal.owner_id'), scope, viewer))
-      .orderBy(sql`word_similarity(${query.q}, title)`, 'desc')
-      .orderBy('title')
-      .orderBy('id')
-      .limit(GROUP_SIZE + 1)
-  )
+  // Номер Pipedrive из одних цифр — запрос вида «телефон»: название ищется теми же цифрами.
+  if (query.kind !== 'text' && query.pipedriveId === null) return null
+  const pattern = query.kind === 'text' ? query.pattern : likePattern(query.q)
+  const titled = candidates('deal_search', textMatch(query.q, pattern))
+  const linked = query.pipedriveId === null ? null : pipedriveLinked('deal', query.pipedriveId)
+  // Одним подзапросом (UNION), а не OR двух: кандидаты названия по-прежнему берутся по индексу.
+  let ordered = db
+    .selectFrom('deal')
+    .select(['id', 'title', 'status', 'archived_at'])
+    .where('id', 'in', linked === null ? titled : sql<string>`(${titled} union ${linked})`)
+    .where('deleted_at', 'is', null)
+    // Слитая сделка скрыта (тикет crm-intake/02).
+    .where('merged_into_id', 'is', null)
+    .where(dealInScope(sql.ref('deal.owner_id'), scope, viewer))
+  // Сделка по номеру Pipedrive — первой.
+  if (linked !== null) ordered = ordered.orderBy(sql`deal.id in ${linked}`, 'desc')
+  return ordered
+    .orderBy(sql`word_similarity(${query.q}, title)`, 'desc')
+    .orderBy('title')
+    .orderBy('id')
+    .limit(GROUP_SIZE + 1)
 }
 
 export function contactsQuery(
@@ -151,7 +165,7 @@ export function contactsQuery(
 ) {
   const ids =
     query.kind === 'text'
-      ? candidates('contact_search', textMatch(query))
+      ? candidates('contact_search', textMatch(query.q, query.pattern))
       : query.kind === 'email'
         ? candidates('contact_email_search', sql`text like ${query.pattern}`)
         : query.kind === 'phone-digits'
@@ -181,7 +195,7 @@ export function organizationsQuery(db: Kysely<Database>, query: SearchQuery) {
   return db
     .selectFrom('organization')
     .select(['id', 'name'])
-    .where('id', 'in', candidates('organization_search', textMatch(query)))
+    .where('id', 'in', candidates('organization_search', textMatch(query.q, query.pattern)))
     .where('deleted_at', 'is', null)
     .orderBy(sql`word_similarity(${query.q}, name)`, 'desc')
     .orderBy('name')

@@ -2,6 +2,7 @@
   "loading": "Загрузка сделки…",
   "save": "Сохранить",
   "cancel": "Отмена",
+  "pipedriveNumber": "Pipedrive: № {{number}}",
   "title": {
     "label": "Название сделки",
     "rename": "Изменить название"

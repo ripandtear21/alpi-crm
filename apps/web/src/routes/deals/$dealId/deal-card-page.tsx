@@ -276,6 +276,12 @@ export function DealCardScreen({
   return (
     <article ref={article} className="deal-card" aria-label={deal.data.title}>
       <DealHeader card={model} />
+      {/* Номер сделки в Pipedrive (тикет crm-pipedrive-sync/03): только если он есть. */}
+      {typeof deal.data.pipedriveId === 'number' && (
+        <p className="deal-card__row3">
+          {t('pipedriveNumber', { number: String(deal.data.pipedriveId) })}
+        </p>
+      )}
       <div className="deal-card__body">
         <DealSidebar card={model} />
         <div className="deal-card__main">

@@ -460,7 +460,7 @@ export const countDealsRoute = keyRoute({
   tags: ['Сделки'],
   summary: 'Число сделок',
   description:
-    'Сколько сделок вернёт `GET /v1/deals` с теми же параметрами: тот же охват чтения роли ключа, те же `status`, `archived`, `filter` и `filter_id` (невидимый ключу фильтр — 404 FILTER_NOT_FOUND, другой сущности — 422 FILTER_TYPE_MISMATCH). До порога — точное число, выше — оценка (`approximate: true`).',
+    'Сколько сделок вернёт `GET /v1/deals` с теми же параметрами: тот же охват чтения роли ключа, те же `status`, `archived`, `filter`, `filter_id` и `pipedrive_id` (невидимый ключу фильтр — 404 FILTER_NOT_FOUND, другой сущности — 422 FILTER_TYPE_MISMATCH). До порога — точное число, выше — оценка (`approximate: true`).',
   middleware: [view],
   request: { query: CountQuerySchema },
   responses: {
