@@ -161,3 +161,50 @@ describe('«Вибрано» не сдвигает таблицу (тикет cr
     expect(wide).not.toMatch(/position:/)
   })
 })
+
+// Тикет crm-pipedrive-look/60: строка задачи — в одну строку, как строки таблиц тикета 59.
+// happy-dom ширины не считает: здесь — правила, ширины и высота строки — на скриншотах.
+describe('таблица задач: ширины, многоточие, прокрутка (тикет crm-pipedrive-look/60)', () => {
+  const clipped = (rule: string) => {
+    expect(rule).toContain('overflow: hidden;')
+    expect(rule).toContain('text-overflow: ellipsis;')
+    expect(rule).toContain('white-space: nowrap;')
+  }
+
+  it('«Тема» — от 240 до 280 px; текст темы — с многоточием, «Нове» и значок не сжимаются', () => {
+    const cell = body('.tasks-subject-cell')
+    expect(cell).toContain('display: flex;')
+    expect(cell).toContain('min-width: 240px;')
+    expect(cell).toContain('max-width: 280px;')
+    const subject = body('.tasks-subject')
+    clipped(subject)
+    expect(subject).toContain('min-width: 0;')
+    expect(body('.tasks-subject-cell > :is(svg, .tasks-new)')).toContain('flex: none;')
+  })
+
+  it('ячейки — в одну строку с многоточием; «Угода» не уже 180 px, остальные — по содержимому', () => {
+    const clip = body('.tasks-clip')
+    clipped(clip)
+    expect(clip).toContain('display: block;')
+    expect(clip).toMatch(/max-width: \d+px;/)
+    expect(clip).not.toMatch(/(^|[^-])width:/)
+    expect(body('.tasks-clip--deal')).toContain('min-width: 180px;')
+  })
+
+  it('обёртка таблицы: тень у правого края, пока есть что прокручивать; фокус с клавиатуры виден', () => {
+    const wrap = body('.tasks-table-wrap')
+    // Заглушка цвета таблицы в конце содержимого (local) закрывает тень у края окна (scroll).
+    expect(wrap).toMatch(/linear-gradient\(to right, transparent, var\(--surface\) 50%\)[^,]*local/)
+    expect(wrap).toMatch(
+      /linear-gradient\(to left, color-mix\(in srgb, var\(--ink\) \d+%, transparent\), transparent\)[^,]*scroll/,
+    )
+    expect(body('.tasks-table-wrap:focus-visible')).toContain('outline:')
+  })
+
+  it('галочка «Виконано» — по центру строки без отступа сверху: строка не растёт до 38 px', () => {
+    const check = body('.tasks-page .list-table td > .ui-check')
+    expect(check).toContain('display: flex;')
+    expect(check).toContain('align-items: center;')
+    expect(body('.tasks-page .list-table td > .ui-check input')).toContain('margin: 0;')
+  })
+})

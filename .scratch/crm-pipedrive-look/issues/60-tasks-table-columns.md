@@ -23,8 +23,10 @@ Source: отчёт о проверке вёрстки `/Users/Bogdan/projects/al
 ## Done when
 
 - [ ] Тест: у ячеек темы, сделки и контакта полный текст в `title`; «Нове» внутри ячейки темы.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/tasks/` exit 0 (99 tests, describe «ячейки в одну строку (тикет crm-pipedrive-look/60)») · mac - · e2ab794dd30637cb0149188ee45fc2680f50e927
 - [ ] Скриншоты светлой и тёмной темы 1440 px и 390 px: строка задачи в одну строку высотой как в тикете 59, последняя колонка видна прокруткой, тень у правого края.
 - [ ] Проверка axe без нарушений (прокручиваемая область доступна с клавиатуры).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/tasks/` exit 0 (axe на прокручиваемой области: region с именем, tabIndex 0) · mac - · e2ab794dd30637cb0149188ee45fc2680f50e927
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
 ## Результат

@@ -189,13 +189,70 @@
   box-shadow: var(--shadow);
 }
 
+/*
+ * Таблица задач (тикет crm-pipedrive-look/60; Pipedrive §5.1): строка — в одну линию высотой как
+ * строки таблиц тикета 59 (.list-table td — nowrap). Длинный текст не раздвигает колонку, а
+ * обрезается многоточием; полный — в подсказке title (tasks-page.tsx).
+ *
+ * Таблица шире экрана прокручивается вбок в .ui-table-wrap. Пока справа есть что прокручивать, у
+ * правого края — тень, как у прокручиваемых панелей (.ui-scroll-shadow в ui.css, только по
+ * горизонтали): полоса у края окна прокрутки (scroll) под заглушкой цвета таблицы в конце
+ * содержимого (local). Докрутили до конца — заглушка закрывает тень; прокрутки нет — тени нет.
+ * Ячейки прозрачные, поэтому фон обёртки виден под ними. Тень — цветом текста 16 %: --line-2
+ * у панелей на высоте таблицы в тёмной теме почти не видна (скриншоты тикета).
+ */
+.tasks-table-wrap {
+  background:
+    linear-gradient(to right, transparent, var(--surface) 50%) 100% 0 / 48px 100% no-repeat local,
+    linear-gradient(to left, color-mix(in srgb, var(--ink) 16%, transparent), transparent) 100% 0 /
+    24px 100% no-repeat scroll,
+    var(--surface);
+}
+
+.tasks-table-wrap:focus-visible {
+  outline: var(--focus-w) solid var(--accent);
+  outline-offset: var(--focus-offset);
+}
+
+/* Галочка «Виконано» — по центру строки, как флажок выбора (.list-table__check, lists.css): поле
+   .ui-check в строке текста на базовой линии и с отступом сверху вырастило строку до 38 px. */
+.tasks-page .list-table td > .ui-check {
+  display: flex;
+  align-items: center;
+  margin: 0;
+}
+
+.tasks-page .list-table td > .ui-check input {
+  margin: 0;
+}
+
+/* Ячейка с текстом: не шире 240 px — длинное название, список людей или email; короткое — по
+   содержимому. */
+.tasks-clip {
+  display: block;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* «Угода» — не уже 180 px, и пустая тоже (блок есть в каждой строке). */
+.tasks-clip--deal {
+  min-width: 180px;
+  max-width: 260px;
+}
+
 .tasks-subject {
+  min-width: 0;
+  overflow: hidden;
   padding: 0;
   border: 0;
   background: none;
   color: var(--ink);
   font: inherit;
   text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   cursor: pointer;
 }
 
@@ -209,15 +266,21 @@
   text-decoration: line-through;
 }
 
-/* Тема со значком типа и меткой «Нове» (тикет crm-pipedrive-look/36). */
+/* Тема со значком типа и меткой «Нове» (тикет crm-pipedrive-look/36). Колонка — от 240 до 280 px
+   (тикет crm-pipedrive-look/60): сжимается только текст темы, значок и «Нове» стоят сразу за ним. */
 .tasks-subject-cell {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: var(--s-2);
+  min-width: 240px;
+  max-width: 280px;
+}
+
+.tasks-subject-cell > :is(svg, .tasks-new) {
+  flex: none;
 }
 
 .tasks-subject-cell > svg {
-  flex: none;
   color: var(--ink-3);
 }
 
