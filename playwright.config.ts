@@ -98,6 +98,16 @@ export default defineConfig({
       use: { viewport: { width: 1440, height: 900 } },
     },
     {
+      // Экраны сценария приёмки crm-pipedrive-look (тикет crm-pipedrive-look/38) менеджером без
+      // прав администратора: вход и меню, личные настройки форматов, канбан и боковая панель,
+      // «Програно», закреплённые и форматированные заметки, «+» и клавиши, правка суммы в
+      // ячейке, задачи, «Власник», картинка в заметке. Свой стенд и своя база; пояс браузера —
+      // пояс проекта seed.
+      name: 'crm-pipedrive-look',
+      testMatch: 'crm-pipedrive-look-acceptance.spec.ts',
+      use: { viewport: { width: 1440, height: 900 }, timezoneId: 'Europe/Kyiv' },
+    },
+    {
       // Основной сценарий приёмки на общем стенде e2e/global-setup.ts.
       name: 'desktop',
       testMatch: 'acceptance.spec.ts',
