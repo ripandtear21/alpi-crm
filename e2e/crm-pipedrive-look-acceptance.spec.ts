@@ -561,7 +561,11 @@ test.describe
       const row = manager.locator('table.list-table tbody tr').filter({ hasText: deal.title })
       await expect(row).toHaveCount(1)
       const pencil = row.getByRole('button', { name: 'Змінити «Сума»' })
-      await row.locator('td').filter({ has: pencil }).hover()
+      // Фильтр `has` ищет внутренний локатор от ячейки, поэтому — от страницы, не от строки.
+      const amountCell = row
+        .locator('td')
+        .filter({ has: manager.getByRole('button', { name: 'Змінити «Сума»' }) })
+      await amountCell.hover()
       await expect(pencil).toBeVisible()
       await expect(pencil).toHaveCSS('opacity', '1')
       await pencil.click()
