@@ -142,3 +142,36 @@ Code: `apps/api/src/pipedrive-filters/client.ts:300-318` · key lines: 300
 3. Почему новые методы не добавлены в `PipedriveClient`?
    - Ответ: подставной клиент в `export.test.ts` объявлен как `PipedriveClient`; новые обязательные методы сломали бы typecheck теста, который тикет просит не менять.
    - Строки: `apps/api/src/pipedrive-filters/client.ts:45-78`, `apps/api/src/pipedrive-filters/export.test.ts:88-88`
+
+## 9. Что нашёл review и что осталось
+
+> VERIFIED
+> Consider: [low] `getAllCursor` не ограничен по числу страниц и ловит только повтор того же курсора (apps/api/src/pipedrive-filters/client.ts:300-318, :313): при чередовании двух курсоров без `maxTokens` обход бесконечен — хранить множество виденных курсоров или требовать `maxTokens` у фоновых загрузок (тикеты 15, 19).
+> Noted: [low] `get('/filters')` весит 10 вместо 20 по таблице тикета (client.ts:277) — список v1 по пути не отличить; сверка с настоящими весами — тикет 05.
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 60855
+> Could not verify: принимает ли настоящий Pipedrive заголовок x-api-token в v2 и отдаёт ли x-daily-requests-left — проверит пробный прогон (тикет 05).
+
+Code: `apps/api/src/pipedrive-filters/client.ts:300-318` · key lines: 300
+
+```ts
+    async *getAllCursor(path, query) {
+      let cursor: string | null = null
+      for (;;) {
+        const pageQuery: Query = { ...query, limit: PAGE_LIMIT }
+        if (cursor !== null) pageQuery.cursor = cursor
+        const body = await request(path, pageQuery, 'list')
+        if (body.data === null || body.data === undefined) return
+        if (!Array.isArray(body.data)) {
+          throw new PipedriveError(`Pipedrive прислал не список: GET ${path}`)
+        }
+        yield body.data
+        const next = (body.additional_data as { next_cursor?: unknown } | null | undefined)
+          ?.next_cursor
+        if (typeof next !== 'string' || next === '') return
+        // Тот же курсор ещё раз — бесконечный обход; число страниц не ограничено, а это — да.
+        if (next === cursor) throw new PipedriveError(`Pipedrive вернул тот же курсор: GET ${path}`)
+        cursor = next
+      }
+    },
+```

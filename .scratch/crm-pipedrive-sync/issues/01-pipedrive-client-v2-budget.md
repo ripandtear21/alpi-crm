@@ -1,7 +1,8 @@
 # Клиент Pipedrive: API v2, страницы курсором, учёт бюджета токенов
 
 Type: task
-Status: open
+Status: done 2026-12-12T23:31Z
+PR: #316
 Risk: high
 Blocked by: —
 Source: решения владельца 2026-12-04 (ADR 0008, полный перенос); .scratch/crm-pipedrive-sync/spec.md («Лимиты API»); docs/research/pipedrive-sync.md (разделы 2, 3); после слияния тикетов `crm-filters/09`, `22`, `29` (общий каталог `apps/api/src/pipedrive-filters/`)
@@ -28,17 +29,24 @@ Source: решения владельца 2026-12-04 (ADR 0008, полный п�
 
 - [ ] Тест (поддельный `fetch`): `getAllCursor` проходит три страницы v2 по `next_cursor` и останавливается на пустом курсоре; запросы идут на `/api/v2/...`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-filters/client.test.ts apps/api/src/pipedrive-filters/export.test.ts apps/api/src/cli/pipedrive-filters.test.ts` exit 0 · mac - · 995d680c7b422ca1ee1fc3fa9121eb9d0fe2844c
+  - evidence: review pass · PR #316 · - - · 147186473998836164aa87fbaca22e8027bc2108
 - [ ] Тест: счётчик расхода после двух страниц v2 и одной v1 — 40; `maxTokens = 30` — третий запрос не уходит, ошибка `PipedriveBudgetExceeded`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-filters/client.test.ts apps/api/src/pipedrive-filters/export.test.ts apps/api/src/cli/pipedrive-filters.test.ts` exit 0 · mac - · 995d680c7b422ca1ee1fc3fa9121eb9d0fe2844c
+  - evidence: review pass · PR #316 · - - · 147186473998836164aa87fbaca22e8027bc2108
 - [ ] Тест: остаток из заголовков `x-ratelimit-*` виден в `budget()`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-filters/client.test.ts apps/api/src/pipedrive-filters/export.test.ts apps/api/src/cli/pipedrive-filters.test.ts` exit 0 · mac - · 995d680c7b422ca1ee1fc3fa9121eb9d0fe2844c
+  - evidence: review pass · PR #316 · - - · 147186473998836164aa87fbaca22e8027bc2108
 - [ ] Тест: `429`, затем `403` — `PipedriveBlocked` без новых запросов.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-filters/client.test.ts apps/api/src/pipedrive-filters/export.test.ts apps/api/src/cli/pipedrive-filters.test.ts` exit 0 · mac - · 995d680c7b422ca1ee1fc3fa9121eb9d0fe2844c
+  - evidence: review pass · PR #316 · - - · 147186473998836164aa87fbaca22e8027bc2108
 - [ ] Тест: в тексте всех ошибок клиента (сеть, `401`, `429`, `403`, неверный JSON) нет строки токена.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-filters/client.test.ts apps/api/src/pipedrive-filters/export.test.ts apps/api/src/cli/pipedrive-filters.test.ts` exit 0 · mac - · 995d680c7b422ca1ee1fc3fa9121eb9d0fe2844c
+  - evidence: review pass · PR #316 · - - · 147186473998836164aa87fbaca22e8027bc2108
 - [ ] Тест: прежние тесты `client.test.ts` и `export.test.ts` проходят без правок.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-filters/client.test.ts apps/api/src/pipedrive-filters/export.test.ts apps/api/src/cli/pipedrive-filters.test.ts` exit 0 · mac - · 995d680c7b422ca1ee1fc3fa9121eb9d0fe2844c
+  - evidence: review pass · PR #316 · - - · 147186473998836164aa87fbaca22e8027bc2108
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/49023959585 · ci - · 147186473998836164aa87fbaca22e8027bc2108
 
 Проверка: max-review и линза безопасности (`security`) — токен в ошибках и запросах.
 
