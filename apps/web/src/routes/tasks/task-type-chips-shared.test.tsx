@@ -121,4 +121,21 @@ describe('чипы типов задач — один выбор на списо
     await waitFor(async () => expect(await pressed('Усі')).toBe(true))
     expect(await pressed('Зустріч')).toBe(false)
   })
+
+  it('архивный тип показан чипом на обоих экранах: его выбор виден, а не скрыт', async () => {
+    const list = openList()
+    await userEvent.click(await chip('Дожим'))
+    await waitFor(() =>
+      expect(screenApi.calls.list.at(-1)).toMatchObject({ types: [ids.archived] }),
+    )
+    expect(await pressed('Дожим')).toBe(true)
+    list.unmount()
+
+    openCalendar()
+    await waitFor(async () => expect(await pressed('Дожим')).toBe(true))
+    expect(await pressed('Усі')).toBe(false)
+    await waitFor(() =>
+      expect(calendarApi.calls.list.at(-1)).toMatchObject({ types: [ids.archived] }),
+    )
+  })
 })

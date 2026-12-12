@@ -18,7 +18,7 @@ Source: решение владельца 2026-12-12 — завести тике
 - `apps/web/src/routes/tasks/tasks-page.tsx`
 - `apps/web/src/routes/tasks/calendar/tasks-calendar-page.tsx`
 - `apps/web/src/components/task-type-chips/**` (если общий выбор живёт рядом с компонентом)
-- `e2e/crm-pipedrive-look-acceptance.spec.ts` (только снять `test.fixme` с 12а)
+- `e2e/crm-pipedrive-look-acceptance.spec.ts` (снять `test.fixme` с 12а; тест 12а — начать со сброса чипов «Усі»: тест 12 в той же вкладке оставляет выбор, теперь он запоминается — разрешено ранней проверкой 2026-12-12)
 - тесты рядом
 
 ## Done when

@@ -27,6 +27,7 @@ import type { TaskDefaults } from '../../../components/task-form/task-form.tsx'
 import type { TaskChange } from '../../../components/task-form/tasks-api.ts'
 import { tasksQueryKey, useTasksApi } from '../../../components/task-form/tasks-api-context.tsx'
 import { TaskTypeChips } from '../../../components/task-type-chips/task-type-chips.tsx'
+import { useTaskTypeChoice } from '../../../components/task-type-chips/task-type-choice.ts'
 import { useFormat } from '../../../format/format-provider.tsx'
 import { Button } from '../../../ui/button.tsx'
 import { cx } from '../../../ui/cx.ts'
@@ -149,12 +150,18 @@ export function TasksCalendarPage({
   const [view, setView] = useState<CalendarView>('week')
   const [anchor, setAnchor] = useState(today)
   const [owners, setOwners] = useState<string[]>([userId])
-  const [types, setTypes] = useState<string[]>([])
   const [openTaskId, setOpenTaskId] = useState<string | null>(null)
   const [draft, setDraft] = useState<TaskDefaults | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   /** Полоса «Весь день» недели развёрнута: видны все задачи без времени. */
   const [allDayOpen, setAllDayOpen] = useState(false)
+
+  const taskTypes = useQuery({
+    queryKey: tasksQueryKey(projectId, 'types'),
+    queryFn: () => tasksApi.types(projectId),
+  })
+  // Чипы типов — тот же выбор, что в списке задач (тикет crm-pipedrive-look/67).
+  const { types, choose: chooseTypes } = useTaskTypeChoice(userId, projectId, taskTypes.data)
 
   const { from, to } = periodOf(view, anchor)
   const query: TasksScreenQuery = { from, to, owners, types, withDone: true }
@@ -166,10 +173,6 @@ export function TasksCalendarPage({
   const filterOwners = useQuery({
     queryKey: tasksQueryKey(projectId, 'owners', 'filter'),
     queryFn: () => api.filterOwners(projectId),
-  })
-  const taskTypes = useQuery({
-    queryKey: tasksQueryKey(projectId, 'types'),
-    queryFn: () => tasksApi.types(projectId),
   })
   const access = useQuery({
     queryKey: projectQueryKey(projectId, 'access'),
@@ -299,7 +302,9 @@ export function TasksCalendarPage({
           }
         />
         <ToolbarRow
-          start={<TaskTypeChips types={taskTypes.data ?? []} value={types} onChange={setTypes} />}
+          start={
+            <TaskTypeChips types={taskTypes.data ?? []} value={types} onChange={chooseTypes} />
+          }
           end={
             <div className="tasks-period">
               <fieldset className="tasks-quick">

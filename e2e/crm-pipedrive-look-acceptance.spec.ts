@@ -663,13 +663,17 @@ test.describe
       expect((await chipNames(manager)).slice(0, 2)).toEqual(picked)
     })
 
-    // Дефект (тикет crm-pipedrive-look/38, найден сценарием): выбор чипов списка в календаре не
-    // сохраняется — у экранов «Задачі» и календаря свой выбор в состоянии страницы
-    // (apps/web/src/routes/tasks/tasks-page.tsx:263, calendar/tasks-calendar-page.tsx:152). Снять
-    // fixme, когда выбор станет общим.
-    test.fixme('12а. Выбор чипов в списке — тот же в календаре', async () => {
+    // Выбор чипов — один на список и календарь и запоминается (тикет crm-pipedrive-look/67): тест 12
+    // в этой же вкладке оставил два чипа выбранными, поэтому сначала «Усі».
+    test('12а. Выбор чипов в списке — тот же в календаре и после перезагрузки', async () => {
       await manager.goto('/p/alpi/tasks')
       await expect(chipsOf(manager).first()).toBeVisible()
+      const all = manager
+        .getByRole('group', { name: 'Типи задач' })
+        .getByRole('button', { name: 'Усі', exact: true })
+      await all.click()
+      await expect(all).toHaveAttribute('aria-pressed', 'true')
+      expect(await chipNames(manager, true)).toEqual([])
       const picked = (await chipNames(manager)).slice(0, 2)
       await pressChips(manager, picked)
       await manager
@@ -678,7 +682,11 @@ test.describe
         .click()
       await expect(manager).toHaveURL(/\/tasks\/calendar/)
       await expect(chipsOf(manager).first()).toBeVisible()
-      expect(await chipNames(manager, true)).toEqual(picked)
+      await expect.poll(() => chipNames(manager, true)).toEqual(picked)
+
+      await manager.reload()
+      await expect(chipsOf(manager).first()).toBeVisible()
+      await expect.poll(() => chipNames(manager, true)).toEqual(picked)
     })
 
     test('14. Заметка с жирным словом, списком и ссылкой — форматированная, ссылка в новой вкладке; <script> из буфера — нет; заметка seed — форматированная', async () => {

@@ -1,5 +1,5 @@
 import { act, renderHook } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { storedTaskTypes, storeTaskTypes, useTaskTypeChoice } from './task-type-choice.ts'
 
 // Общий выбор чипов типов задач (тикет crm-pipedrive-look/67): память браузера за пользователем и
@@ -11,6 +11,7 @@ const PROJECT = 'project-1'
 const CALL = '00000000-0000-4000-9400-000000000001'
 const MEETING = '00000000-0000-4000-9400-000000000002'
 const GONE = '00000000-0000-4000-9400-0000000000ff'
+const ARCHIVED = '00000000-0000-4000-9400-000000000003'
 
 describe('память выбора чипов', () => {
   it('без выбора — пусто («Усі»); запомненный выбор читается обратно', () => {
@@ -80,5 +81,27 @@ describe('useTaskTypeChoice', () => {
     expect(choice.result.current.types).toEqual([MEETING])
     choice.rerender({ project: PROJECT })
     expect(choice.result.current.types).toEqual([CALL])
+  })
+
+  it('память недоступна (setItem бросает) — выбор всё равно меняется на экране', () => {
+    const setItem = vi.spyOn(window.localStorage, 'setItem').mockImplementation(() => {
+      throw new DOMException('квота', 'QuotaExceededError')
+    })
+    try {
+      const choice = renderHook(() => useTaskTypeChoice(ME, PROJECT))
+      act(() => choice.result.current.choose([CALL]))
+      expect(choice.result.current.types).toEqual([CALL])
+      expect(setItem).toHaveBeenCalled()
+    } finally {
+      setItem.mockRestore()
+    }
+    expect(storedTaskTypes(ME, PROJECT)).toEqual([])
+  })
+
+  it('архивный тип справочника (он показан чипом) остаётся выбранным', () => {
+    storeTaskTypes(ME, PROJECT, [ARCHIVED])
+    const known = [{ id: CALL }, { id: ARCHIVED }]
+    const choice = renderHook(() => useTaskTypeChoice(ME, PROJECT, known))
+    expect(choice.result.current.types).toEqual([ARCHIVED])
   })
 })
