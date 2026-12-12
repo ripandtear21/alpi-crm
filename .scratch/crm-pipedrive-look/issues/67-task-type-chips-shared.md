@@ -24,6 +24,7 @@ Source: решение владельца 2026-12-12 — завести тике
 ## Done when
 
 - [ ] Тест компонента или экрана: выбор чипов в списке задач виден в календаре и обратно.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/task-type-chips apps/web/src/routes/tasks` exit 0 · mac - · dde14187415c0d12508b974f4b46ef0996d0fe26
 - [ ] Тест 12а приёмочного сценария без `test.fixme` проходит (CI PR на последнем коммите).
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
