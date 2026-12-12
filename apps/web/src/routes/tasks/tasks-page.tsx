@@ -46,6 +46,7 @@ import {
 import { tasksQueryKey, useTasksApi } from '../../components/task-form/tasks-api-context.tsx'
 import { useCompleteTask } from '../../components/task-form/use-complete-task.ts'
 import { TaskTypeChips } from '../../components/task-type-chips/task-type-chips.tsx'
+import { useTaskTypeChoice } from '../../components/task-type-chips/task-type-choice.ts'
 import { TaskTypeIcon } from '../../components/task-type-icon/task-type-icon.tsx'
 import { useFormat } from '../../format/format-provider.tsx'
 import { Badge } from '../../ui/badge.tsx'
@@ -260,7 +261,6 @@ export function TasksPage({
   const [editor, setEditor] = useState<EditorState | null>(null)
   // Строка «Додати умову» держит черновики у себя: новый ключ — черновики заново из выбора.
   const [quickKey, setQuickKey] = useState(0)
-  const [types, setTypes] = useState<string[]>([])
   const [withDone, setWithDone] = useState(false)
   const doneHintId = useId()
   // Префикс id описаний строк («Прострочено»): id задачи уникален только в пределах экрана.
@@ -293,6 +293,12 @@ export function TasksPage({
   const doneByFilter =
     mentionsField(scope.filter, 'done') ||
     (chosenConditions !== undefined && mentionsField(chosenConditions, 'done'))
+  const taskTypes = useQuery({
+    queryKey: tasksQueryKey(projectId, 'types'),
+    queryFn: () => tasksApi.types(projectId),
+  })
+  // Чипы типов — один выбор на список и календарь (тикет crm-pipedrive-look/67).
+  const { types, choose: chooseTypes } = useTaskTypeChoice(userId, projectId, taskTypes.data)
   const query: TasksScreenQuery = {
     types,
     withDone,
@@ -310,10 +316,6 @@ export function TasksPage({
   const filterOwners = useQuery({
     queryKey: tasksQueryKey(projectId, 'owners', 'filter'),
     queryFn: () => api.filterOwners(projectId),
-  })
-  const taskTypes = useQuery({
-    queryKey: tasksQueryKey(projectId, 'types'),
-    queryFn: () => tasksApi.types(projectId),
   })
   // Команды, воронки и права — для меню «Фільтр» и редактора условий.
   const teams = useQuery({
@@ -732,7 +734,7 @@ export function TasksPage({
             <TaskTypeChips
               types={taskTypes.data ?? []}
               value={types}
-              onChange={(next) => refilter(() => setTypes(next))}
+              onChange={(next) => refilter(() => chooseTypes(next))}
             />
           }
           end={
