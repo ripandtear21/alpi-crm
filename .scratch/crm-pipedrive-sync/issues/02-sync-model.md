@@ -1,7 +1,8 @@
 # Модель синхронизации: флаг зеркала, маршрут воронок, курсоры, вебхуки, проблемы, несопоставленные значения, время из Pipedrive
 
 Type: task
-Status: open
+Status: claimed 2026-12-12T20:37Z
+Branch: crm-pipedrive-sync/02
 Risk: high
 Blocked by: —
 Source: решения владельца 2026-12-04 (ADR 0008); .scratch/crm-pipedrive-sync/spec.md («Модель данных», «Запись»); docs/research/pipedrive-sync.md (раздел 4.1); отзыв на PR #172 (2026-12-04): права роли приложения на столбцы времени и на `project`, RLS у `pipedrive_issue`
@@ -38,14 +39,23 @@ Source: решения владельца 2026-12-04 (ADR 0008); .scratch/crm-pi
 ## Done when
 
 - [ ] Тест изоляции: строки `pipedrive_unmapped` и `pipedrive_issue` проекта A не видны и не меняются в контексте B; строка `pipedrive_issue` без проекта не видна роли приложения обычным `select` и видна через `pipedrive_account_issues()`.
+  - evidence: test-run pass · `pnpm vitest run packages/db/src/project-isolation.test.ts` exit 0 · mac - · 417b72d5f430aca6d8643dc3fee9a2d9571db226
 - [ ] Тест: `withSyncProject` — новая заметка к сделке не меняет `deal.updated_at`; та же вставка через `withProject` без флага — меняет (триггер 0040 работает как раньше).
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/context.test.ts` exit 0 · mac - · 417b72d5f430aca6d8643dc3fee9a2d9571db226
 - [ ] Тест: `link` дважды с тем же id Pipedrive — одна строка; `findLinked` в другом проекте — `null`; `relink` переводит ссылку на другую запись.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/links.test.ts` exit 0 · mac - · 417b72d5f430aca6d8643dc3fee9a2d9571db226
 - [ ] Тест: `raiseIssue` дважды — одна открытая проблема с обновлённым `last_seen_at`; `resolveIssue` закрывает её; то же для проблемы без проекта.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/links.test.ts` exit 0 · mac - · 417b72d5f430aca6d8643dc3fee9a2d9571db226
 - [ ] Тест `pipedrive_apply_source_times`: у перенесённой сделки после вставки `created_at`, `updated_at`, `stage_changed_at` — из Pipedrive, строка `deal_stage_entry` текущего этапа — со временем из Pipedrive; у заметки — `created_at` из Pipedrive. Ошибка без изменений: без флага `app.sync_source`; сделка без ссылки `pipedrive`; сделка другого проекта; столбец вне белого списка.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/context.test.ts` exit 0 · mac - · 417b72d5f430aca6d8643dc3fee9a2d9571db226
 - [ ] Тест: роль приложения не может напрямую вставить `deal.created_at` и изменить `project.pipedrive_mirror` (ошибка прав); `setPipedriveMirror` служебной ролью ставит и снимает флаг, снятие пишет `pipedrive_switched_at`.
+  - evidence: test-run pass · `pnpm vitest run packages/db/src/project-isolation.test.ts` exit 0 · mac - · 417b72d5f430aca6d8643dc3fee9a2d9571db226
 - [ ] Тест: `pipedrive_mirror` по умолчанию `false` у новых и существующих проектов.
+  - evidence: test-run pass · `pnpm vitest run packages/db/src/project-isolation.test.ts` exit 0 · mac - · 417b72d5f430aca6d8643dc3fee9a2d9571db226
 - [ ] `pnpm verify` зелёный.
 
 Проверка: max-review и линза безопасности (`security`) — RLS, функции `security definer`, права роли приложения на таблицы аккаунта и `project`, обход триггера только с флагом транзакции.
 
 ## Результат
+
+- Дополнение по решению оркестратора (PR #317): миграция 0059 добавляет индекс `external_link_entity_idx (project_id, entity_type, source, entity_id)`. Причина — тикет 03 читает номер Pipedrive по записи CRM на каждом ответе сделки, контакта, организации и на каждой странице списка (`pipedriveIds` в `apps/api/src/contacts/contacts.ts`), а после первичной загрузки (тикет 15) external_link вырастет; уникальный ключ таблицы начинается с `external_id` и этому поиску не помогает.

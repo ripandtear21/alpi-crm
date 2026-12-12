@@ -2,7 +2,8 @@ import { type Insertable, Kysely, PostgresDialect, sql, type Updateable } from '
 import { NO_MIGRATIONS } from 'kysely/migration'
 import pg from 'pg'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { createDb, createProject, type Database, withProject } from './index.ts'
+import { SOURCE_TIMES } from '../migrations/0059_pipedrive_sync_model.ts'
+import { createDb, createProject, type Database, setPipedriveMirror, withProject } from './index.ts'
 import { createMigrator, migrateToLatest } from './migrate.ts'
 import type {
   DealLabelLinkTable,
@@ -78,6 +79,7 @@ const migrationNames = [
   '0056_view_setting_kanban_view',
   '0057_note_html',
   '0058_view_setting_list_columns',
+  '0059_pipedrive_sync_model',
 ]
 
 /**
@@ -221,6 +223,12 @@ const tablesOfMigration = [
   // 0050_deal_labels
   'deal_label',
   'deal_label_link',
+  // 0059_pipedrive_sync_model
+  'pipedrive_route',
+  'pipedrive_cursor',
+  'pipedrive_inbox',
+  'pipedrive_issue',
+  'pipedrive_unmapped',
 ]
 
 describe('схема и изоляция проектов', () => {
@@ -434,7 +442,7 @@ describe('схема и изоляция проектов', () => {
           removed.push((await note({ author_api_key_id: apiKeyId })).id)
         }
 
-        // Откат до 0021: сначала 0058–0024 (колонки списков, заметки с форматированием, воронка и выбор канбана, коды полей проигрыша, владелец записи, закреплённые заметки, метки сделок, «Усі» в «Обране», поля проигрыша, личные настройки, столбцы фильтров,
+        // Откат до 0021: сначала 0059–0024 (модель синхронизации с Pipedrive, колонки списков, заметки с форматированием, воронка и выбор канбана, коды полей проигрыша, владелец записи, закреплённые заметки, метки сделок, «Усі» в «Обране», поля проигрыша, личные настройки, столбцы фильтров,
         // настройки вида, стартовые фильтры, история этапов, встроенные фильтры, индекс задач сделки,
         // «Час оновлення», модель фильтров,
         // уведомления, стартовые типы и задачи, курсы НБУ,
@@ -443,6 +451,7 @@ describe('схема и изоляция проектов', () => {
         const down = await createMigrator(scratch).migrateTo('0021_webhook_events')
         expect(down.error).toBeUndefined()
         expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
+          ['0059_pipedrive_sync_model', 'Down', 'Success'],
           ['0058_view_setting_list_columns', 'Down', 'Success'],
           ['0057_note_html', 'Down', 'Success'],
           ['0056_view_setting_kanban_view', 'Down', 'Success'],
@@ -527,6 +536,7 @@ describe('схема и изоляция проектов', () => {
           ['0056_view_setting_kanban_view', 'Success'],
           ['0057_note_html', 'Success'],
           ['0058_view_setting_list_columns', 'Success'],
+          ['0059_pipedrive_sync_model', 'Success'],
         ])
       } finally {
         await scratch.destroy()
@@ -683,6 +693,11 @@ describe('схема и изоляция проектов', () => {
         { table: 'notification', rls: true, policies: 1 },
         { table: 'notification_setting', rls: true, policies: 1 },
         { table: 'organization', rls: true, policies: 1 },
+        { table: 'pipedrive_issue', rls: true, policies: 1 },
+        // Таблица аккаунта (0059): project_id — куда ведёт маршрут воронки Pipedrive, а не
+        // принадлежность строки проекту; маршрут читается до выбора проекта.
+        { table: 'pipedrive_route', rls: false, policies: 0 },
+        { table: 'pipedrive_unmapped', rls: true, policies: 1 },
         { table: 'pipeline', rls: true, policies: 1 },
         { table: 'pipeline_card_field', rls: true, policies: 1 },
         { table: 'product', rls: true, policies: 1 },
@@ -2990,6 +3005,307 @@ describe('схема и изоляция проектов', () => {
             .execute(),
         ),
       ).rejects.toThrow(/permission denied/)
+    })
+  })
+
+  // Модель синхронизации с Pipedrive (тикет crm-pipedrive-sync/02, 0059_pipedrive_sync_model).
+  describe('синхронизация с Pipedrive (0059) для роли приложения', () => {
+    const unmapped = new Map<string, string>()
+    const issues = new Map<string, string>()
+    let accountIssueId = ''
+
+    beforeAll(async () => {
+      for (const projectId of [projectA, projectB]) {
+        const row = await owner
+          .insertInto('pipedrive_unmapped')
+          .values({
+            project_id: projectId,
+            entity_type: 'deal',
+            entity_id: `deal-${projectId}`,
+            data: JSON.stringify({ test_field: 'значення' }),
+          })
+          .returning('id')
+          .executeTakeFirstOrThrow()
+        unmapped.set(projectId, row.id)
+        const issue = await owner
+          .insertInto('pipedrive_issue')
+          .values({ project_id: projectId, entity: 'deal', pipedrive_id: '7', code: 'NO_CONTACT' })
+          .returning('id')
+          .executeTakeFirstOrThrow()
+        issues.set(projectId, issue.id)
+      }
+      const account = await owner
+        .insertInto('pipedrive_issue')
+        .values({ project_id: null, entity: 'deal', pipedrive_id: '8', code: 'NO_ROUTE' })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      accountIssueId = account.id
+    })
+
+    const idOf = (rows: Map<string, string>, projectId: string) => rows.get(projectId) ?? ''
+
+    it('pipedrive_unmapped и pipedrive_issue: строки A не видны и не меняются в контексте B', async () => {
+      for (const table of ['pipedrive_unmapped', 'pipedrive_issue'] as const) {
+        const ids = table === 'pipedrive_unmapped' ? unmapped : issues
+        const seen = await withProject(app, projectB, (trx) =>
+          sql<{ id: string }>`select id from ${sql.table(table)}`.execute(trx),
+        )
+        expect(seen.rows.map((r) => r.id)).toEqual([idOf(ids, projectB)])
+
+        const changed = await withProject(app, projectB, (trx) =>
+          sql`update ${sql.table(table)} set project_id = ${projectB} where id = ${idOf(ids, projectA)}`.execute(
+            trx,
+          ),
+        )
+        expect(changed.numAffectedRows).toBe(0n)
+        const row = await sql<{ project_id: string }>`
+          select project_id from ${sql.table(table)} where id = ${idOf(ids, projectA)}
+        `.execute(owner)
+        expect(row.rows).toEqual([{ project_id: projectA }])
+      }
+
+      const deleted = await withProject(app, projectB, (trx) =>
+        trx
+          .deleteFrom('pipedrive_unmapped')
+          .where('id', '=', idOf(unmapped, projectA))
+          .executeTakeFirst(),
+      )
+      expect(deleted.numDeletedRows).toBe(0n)
+
+      await expect(
+        withProject(app, projectB, (trx) =>
+          trx
+            .insertInto('pipedrive_unmapped')
+            .values({ project_id: projectA, entity_type: 'deal', entity_id: 'x', data: '{}' })
+            .execute(),
+        ),
+      ).rejects.toThrow(/row-level security/)
+      await expect(
+        withProject(app, projectB, (trx) =>
+          trx
+            .insertInto('pipedrive_issue')
+            .values({ project_id: projectA, entity: 'deal', pipedrive_id: '9', code: 'NO_CONTACT' })
+            .execute(),
+        ),
+      ).rejects.toThrow(/row-level security/)
+    })
+
+    it('проблема без проекта: роли приложения не видна обычным select, видна через pipedrive_account_issues()', async () => {
+      const inProject = await withProject(app, projectA, (trx) =>
+        trx.selectFrom('pipedrive_issue').select('id').execute(),
+      )
+      expect(inProject.map((r) => r.id)).toEqual([idOf(issues, projectA)])
+      expect(await app.selectFrom('pipedrive_issue').select('id').execute()).toEqual([])
+
+      await expect(
+        withProject(app, projectA, (trx) =>
+          trx
+            .insertInto('pipedrive_issue')
+            .values({ project_id: null, entity: 'deal', pipedrive_id: '9', code: 'NO_ROUTE' })
+            .execute(),
+        ),
+      ).rejects.toThrow(/row-level security/)
+
+      const expected = [
+        {
+          id: accountIssueId,
+          entity: 'deal',
+          pipedrive_id: '8',
+          code: 'NO_ROUTE',
+          blocking: false,
+          first_seen_at: expect.any(Date),
+          last_seen_at: expect.any(Date),
+          resolved_at: null,
+        },
+      ]
+      // Функция отдаёт только строки без проекта: и без проекта, и внутри withProject.
+      const plain = await sql`select * from pipedrive_account_issues()`.execute(app)
+      expect(plain.rows).toEqual(expected)
+      const inside = await withProject(app, projectA, (trx) =>
+        sql`select * from pipedrive_account_issues()`.execute(trx),
+      )
+      expect(inside.rows).toEqual(expected)
+    })
+
+    it('проблема — только id и код: имя или телефон в pipedrive_id и code база не пускает', async () => {
+      for (const values of [
+        { pipedrive_id: 'Іван Петренко', code: 'NO_CONTACT' },
+        { pipedrive_id: '+380 67 000 00 00', code: 'NO_CONTACT' },
+        { pipedrive_id: '7', code: 'Немає контакту' },
+      ]) {
+        await expect(
+          owner
+            .insertInto('pipedrive_issue')
+            .values({ project_id: projectA, entity: 'deal', ...values })
+            .execute(),
+        ).rejects.toThrow(/pipedrive_issue_.*_check/)
+      }
+    })
+
+    it('права роли приложения: таблицы аккаунта — select, insert, update, delete; проблемы — без delete', async () => {
+      const { rows } = await sql<{ table: string; privileges: string[] }>`
+        select t.name as "table", array_agg(p.privilege order by p.privilege) as privileges
+        from unnest(array['pipedrive_route', 'pipedrive_cursor', 'pipedrive_inbox',
+          'pipedrive_issue', 'pipedrive_unmapped']) as t(name)
+        cross join unnest(array['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE',
+          'REFERENCES', 'TRIGGER']) as p(privilege)
+        where has_table_privilege(${APP_USER}, t.name, p.privilege)
+        group by t.name
+        order by t.name
+      `.execute(owner)
+      const full = ['DELETE', 'INSERT', 'SELECT', 'UPDATE']
+      expect(rows).toEqual([
+        { table: 'pipedrive_cursor', privileges: full },
+        { table: 'pipedrive_inbox', privileges: full },
+        { table: 'pipedrive_issue', privileges: ['INSERT', 'SELECT', 'UPDATE'] },
+        { table: 'pipedrive_route', privileges: full },
+        { table: 'pipedrive_unmapped', privileges: full },
+      ])
+    })
+
+    it('индекс external_link_entity_idx: номер Pipedrive ищется по записи CRM', async () => {
+      const { rows } = await sql<{ definition: string }>`
+        select indexdef as definition from pg_indexes
+        where schemaname = 'public' and tablename = 'external_link'
+          and indexname = 'external_link_entity_idx'
+      `.execute(owner)
+      expect(rows).toHaveLength(1)
+      expect(rows[0]?.definition).toMatch(/\(project_id, entity_type, source, entity_id\)$/)
+    })
+
+    it('функции 0059 — security definer с фиксированным search_path, EXECUTE только у alpi_app', async () => {
+      const { rows } = await sql<{
+        name: string
+        definer: boolean
+        config: string[]
+        grantees: string[]
+      }>`
+        select p.proname as name, p.prosecdef as definer, p.proconfig as config,
+          array(
+            select case when a.grantee = 0 then 'PUBLIC' else a.grantee::regrole::text end
+            from aclexplode(p.proacl) a
+            where a.privilege_type = 'EXECUTE' and a.grantee <> p.proowner
+            order by 1
+          ) as grantees
+        from pg_proc p
+        join pg_namespace n on n.oid = p.pronamespace
+        where n.nspname = 'public' and p.proname like 'pipedrive%'
+        order by p.proname
+      `.execute(owner)
+      const definer = {
+        definer: true,
+        config: ['search_path=pg_catalog, pg_temp'],
+        grantees: ['alpi_app'],
+      }
+      expect(rows).toEqual([
+        { name: 'pipedrive_account_issue_raise', ...definer },
+        { name: 'pipedrive_account_issue_resolve', ...definer },
+        { name: 'pipedrive_account_issues', ...definer },
+        { name: 'pipedrive_apply_source_times', ...definer },
+      ])
+    })
+
+    it('белый список pipedrive_apply_source_times — ровно столбцы времени, которые роль приложения не вставляет', async () => {
+      const { rows } = await sql<{ table: string; column: string }>`
+        select c.table_name as "table", c.column_name as "column"
+        from information_schema.columns c
+        where c.table_schema = 'public'
+          and c.table_name in ('deal', 'contact', 'organization', 'note', 'file', 'task',
+            'deal_product')
+          and c.column_name in ('created_at', 'updated_at', 'stage_changed_at')
+          and not has_column_privilege('alpi_app', c.table_name, c.column_name, 'INSERT')
+        order by 1, 2
+      `.execute(owner)
+      const listed = Object.entries(SOURCE_TIMES)
+        .flatMap(([table, columns]) => columns.map((column) => ({ table, column })))
+        .sort((x, y) => `${x.table}.${x.column}`.localeCompare(`${y.table}.${y.column}`))
+      expect(rows).toEqual(listed)
+      // deal_product.created_at роль приложения вставляет сама — в списке его нет.
+      expect(listed.some((r) => r.table === 'deal_product')).toBe(false)
+    })
+
+    it('роль приложения не может вставить deal.created_at и изменить project.pipedrive_mirror', async () => {
+      await expect(
+        withProject(app, projectA, (trx) =>
+          sql`
+            insert into deal (project_id, title, pipeline_id, stage_id, primary_contact_id, created_at)
+            values (${projectA}, 'x', gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), now())
+          `.execute(trx),
+        ),
+      ).rejects.toThrow(/permission denied for table deal/)
+      await expect(
+        withProject(app, projectA, (trx) =>
+          trx
+            .updateTable('project')
+            .set({ pipedrive_mirror: true })
+            .where('id', '=', projectA)
+            .execute(),
+        ),
+      ).rejects.toThrow(/permission denied for table project/)
+      await expect(setPipedriveMirror(app, projectA, true)).rejects.toThrow(
+        /permission denied for table project/,
+      )
+    })
+
+    it('setPipedriveMirror служебной ролью ставит и снимает флаг, снятие пишет pipedrive_switched_at', async () => {
+      const { id } = await createProject(owner, { code: 'mirror', name: 'Дзеркало' })
+      const mirror = () =>
+        owner
+          .selectFrom('project')
+          .select(['pipedrive_mirror', 'pipedrive_switched_at'])
+          .where('id', '=', id)
+          .executeTakeFirstOrThrow()
+      expect(await mirror()).toEqual({ pipedrive_mirror: false, pipedrive_switched_at: null })
+
+      const on = await setPipedriveMirror(owner, id, true)
+      expect(on).toMatchObject({ id, pipedrive_mirror: true, pipedrive_switched_at: null })
+      expect(await mirror()).toEqual({ pipedrive_mirror: true, pipedrive_switched_at: null })
+
+      const before = Date.now()
+      const off = await setPipedriveMirror(owner, id, false)
+      expect(off.pipedrive_mirror).toBe(false)
+      expect(off.pipedrive_switched_at?.getTime()).toBeGreaterThanOrEqual(before - 1000)
+      expect(await mirror()).toEqual({
+        pipedrive_mirror: false,
+        pipedrive_switched_at: off.pipedrive_switched_at,
+      })
+
+      // Снова в зеркале: время выхода очищается.
+      expect(await setPipedriveMirror(owner, id, true)).toMatchObject({
+        pipedrive_mirror: true,
+        pipedrive_switched_at: null,
+      })
+
+      const missing = '00000000-0000-4000-8000-000000000000'
+      await expect(setPipedriveMirror(owner, missing, true)).rejects.toThrow(missing)
+    })
+
+    it('pipedrive_mirror по умолчанию false у новых и у существовавших до 0059 проектов', async () => {
+      const created = await createProject(owner, { code: 'fresh', name: 'Новий' })
+      expect(created.pipedrive_mirror).toBe(false)
+
+      await sql`create database mirror_default_check`.execute(owner)
+      const url = new URL(testDb.connectionString)
+      url.pathname = '/mirror_default_check'
+      const scratch = createDb(url.href)
+      try {
+        const to0058 = await createMigrator(scratch).migrateTo('0058_view_setting_list_columns')
+        expect(to0058.error).toBeUndefined()
+        await sql`insert into project (code, name) values ('old', 'Старий')`.execute(scratch)
+        const latest = await migrateToLatest(scratch)
+        expect(latest.map((r) => [r.migrationName, r.status])).toEqual([
+          ['0059_pipedrive_sync_model', 'Success'],
+        ])
+        const { rows } = await sql<{
+          pipedrive_mirror: boolean
+          pipedrive_switched_at: Date | null
+        }>`
+          select pipedrive_mirror, pipedrive_switched_at from project where code = 'old'
+        `.execute(scratch)
+        expect(rows).toEqual([{ pipedrive_mirror: false, pipedrive_switched_at: null }])
+      } finally {
+        await scratch.destroy()
+      }
     })
   })
 

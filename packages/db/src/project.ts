@@ -13,6 +13,31 @@ export async function createProject(
   return serviceDb.insertInto('project').values(values).returningAll().executeTakeFirstOrThrow()
 }
 
+/**
+ * Ставит (`on = true`) или снимает (`on = false`) зеркало Pipedrive у проекта (ADR 0008).
+ * Снятие записывает `pipedrive_switched_at` — время выхода из зеркала, постановка его очищает.
+ * `serviceDb` — подключение служебной ролью, как у `createProject`: роль приложения project только
+ * читает. Вызывают команда `load` (crm-pipedrive-sync/15) и день перехода. Проекта нет — ошибка.
+ */
+export async function setPipedriveMirror(
+  serviceDb: Kysely<Database>,
+  projectId: string,
+  on: boolean,
+): Promise<Selectable<ProjectTable>> {
+  const row = await serviceDb
+    .updateTable('project')
+    .set({
+      pipedrive_mirror: on,
+      pipedrive_switched_at: on ? null : sql`now()`,
+      updated_at: sql`now()`,
+    })
+    .where('id', '=', projectId)
+    .returningAll()
+    .executeTakeFirst()
+  if (!row) throw new Error(`проекта ${projectId} нет`)
+  return row
+}
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 /**
