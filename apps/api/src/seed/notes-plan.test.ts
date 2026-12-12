@@ -1,6 +1,6 @@
 import { noteToPlainText, sanitizeNoteHtml } from '@alpi/shared'
 import { describe, expect, it } from 'vitest'
-import { SEED_NOTE_MARKS } from './notes-plan.ts'
+import { addNotes, SEED_NOTE_MARKS } from './notes-plan.ts'
 import { buildSeedPlan } from './plan.ts'
 
 // План заметок и владельцев контактов и организаций pnpm seed (тикет crm-pipedrive-look/38):
@@ -49,6 +49,34 @@ describe('план заметок seed', () => {
     expect(notes.filter((n) => n.image !== null)).toEqual([image])
     expect(image?.image?.name).toMatch(/\.png$/)
     for (const note of notes) expect(sanitizeNoteHtml(note.html)).toBe(note.html)
+  })
+
+  it('закрытая, архивная, чужая сделка и сделка из операций seed заметку не получают', () => {
+    const project = structuredClone(alpi)
+    const [won, archived, other] = project.notes.notes.map((n) => n.dealKey)
+    for (const deal of project.deals) {
+      if (deal.key === won) deal.status = 'won'
+      if (deal.key === archived) deal.archived = true
+      if (deal.key === other) deal.ownerKey = 'manager-03'
+    }
+    addNotes(project, { authorKey: MANAGER, now: NOW })
+    const taken = project.notes.notes.map((n) => n.dealKey)
+    expect(taken).toHaveLength(3)
+    expect(taken.filter((key) => key === won || key === archived || key === other)).toEqual([])
+
+    const [busy] = taken
+    project.history.operations.push({
+      key: 'op-test',
+      action: 'deals.archive',
+      initiatorKey: MANAGER,
+      dealKeys: busy ? [busy] : [],
+      params: { kind: 'none' },
+      ageDays: 0,
+      edits: [],
+      undo: false,
+    })
+    addNotes(project, { authorKey: MANAGER, now: NOW })
+    expect(project.notes.notes.map((n) => n.dealKey)).not.toContain(busy)
   })
 
   it('план тот же при том же зерне; во «Франче» заметок нет', () => {

@@ -2,9 +2,11 @@ import { randomUUID } from 'node:crypto'
 import { applyProjectPreset, createProject, type Database, PROJECT_PRESETS } from '@alpi/db'
 import { type FieldType, type FieldValue, normalizeFieldValue } from '@alpi/shared'
 import { type Kysely, type SqlBool, sql, type Transaction } from 'kysely'
+import type { FileStorage } from '../storage/storage.ts'
 import { STARTER_TASK_TYPES } from '../task-types/starter.ts'
 import { resetFilters } from './filters-store.ts'
 import { resetLabels, writeLabels } from './labels-store.ts'
+import { type NotesCounts, resetNotes, writeNotes } from './notes-store.ts'
 import type { PlannedFieldValue, ProjectPlan } from './plan.ts'
 
 // Запись тестовых данных служебной ролью (владелец таблиц) — напрямую в таблицы, а не через
@@ -36,6 +38,11 @@ import type { PlannedFieldValue, ProjectPlan } from './plan.ts'
 // Метки сделок (тикет crm-pipedrive-look/43) пишет labels-store.ts той же транзакцией, что
 // сделки; метки помечены так же, метка на сделке — нет (у строки нет своего id), она уходит с
 // меткой или со сделкой. --reset удаляет метки seed (подробности — labels-store.ts).
+//
+// Владельцы контактов и организаций (тикет crm-pipedrive-look/38, owners-plan.ts) пишутся при
+// вставке записи. Заметки сделок и файл картинки (notes-store.ts) — той же транзакцией после
+// сделок, помечены так же; содержимое картинки — в хранилище файлов `storage`. --reset удаляет
+// заметки и файлы seed до сделок и содержимое файлов — после транзакции проекта.
 
 export const SEED_SOURCE = 'seed'
 
@@ -75,6 +82,9 @@ type SeedTable =
   | 'stage'
   // Метки сделок (тикет crm-pipedrive-look/43): справочник проекта.
   | 'deal_label'
+  // Заметки сделок и файл картинки заметки (тикет crm-pipedrive-look/38).
+  | 'note'
+  | 'file'
 
 /** Помеченные записи, которые --reset удаляет сам (остальное уходит с проектом). */
 const RESET_TABLES = [
@@ -192,17 +202,21 @@ export interface ProjectCounts {
   deals: number
   /** Сделки плана, которые база не приняла: у человека уже есть открытая сделка в воронке. */
   skippedDeals: number
+  /** Заметки сделок (notes-store.ts). */
+  notes: NotesCounts
 }
 
 /**
  * Создаёт проект плана со стартовой настройкой, участниками, командами, товарами, организациями,
- * контактами и сделками — одной транзакцией. Уже созданное не дублируется.
+ * контактами, сделками и заметками — одной транзакцией. Уже созданное не дублируется.
+ * `storage` — хранилище файлов для картинки заметки; null — заметка с картинкой не создаётся.
  */
 export async function writeProject(
   serviceDb: Db,
   plan: ProjectPlan,
   userIds: Map<string, string>,
   adminKey: string,
+  storage: FileStorage | null = null,
 ): Promise<ProjectCounts> {
   const userId = (key: string) => {
     const id = userIds.get(key)
@@ -316,6 +330,7 @@ export async function writeProject(
               name: item.name,
               address: item.address,
               website: item.website,
+              owner_id: item.ownerKey ? userId(item.ownerKey) : null,
               created_by: adminId,
             })),
           )
@@ -344,6 +359,7 @@ export async function writeProject(
             last_name: item.lastName,
             language: item.language,
             organization_id: orgId(item.organizationKey),
+            owner_id: item.ownerKey ? userId(item.ownerKey) : null,
             created_by: adminId,
           })),
         )
@@ -533,6 +549,8 @@ export async function writeProject(
 
     // Метки сделок (тикет crm-pipedrive-look/43) — после сделок: ставятся сделкам плана.
     await writeLabels(db, pid, plan.labels, adminId, deals.ids, createdDeals)
+    // Заметки сделок (тикет crm-pipedrive-look/38) — после сделок.
+    const notes = await writeNotes(db, pid, plan.notes, userIds, deals.ids, storage)
 
     return {
       products: products.created,
@@ -540,6 +558,7 @@ export async function writeProject(
       contacts: contacts.created,
       deals: deals.created,
       skippedDeals: plan.deals.length - deals.ids.size,
+      notes,
     }
   })
   await analyzeWritten(serviceDb)
@@ -655,9 +674,13 @@ export interface ResetOutcome {
  * Удаляет помеченные записи seed. Запись seed, на которую ссылается запись, созданная руками
  * (сделка, контакт, строка товара, участник сделки, заметка, файл), остаётся: каскад не уносит
  * ручное. Проект seed удаляется целиком, только если в нём не осталось ничего созданного не
- * командой — иначе остаются проект, его настройка, участники и команды.
+ * командой — иначе остаются проект, его настройка, участники и команды. Содержимое файлов seed
+ * удаляется из `storage` после транзакции проекта; null — содержимое остаётся в хранилище.
  */
-export async function resetProjects(serviceDb: Db): Promise<ResetOutcome> {
+export async function resetProjects(
+  serviceDb: Db,
+  storage: FileStorage | null = null,
+): Promise<ResetOutcome> {
   const projects = await serviceDb
     .selectFrom('external_link as l')
     .innerJoin('project as p', 'p.id', 'l.project_id')
@@ -672,7 +695,7 @@ export async function resetProjects(serviceDb: Db): Promise<ResetOutcome> {
     kept: { deal: 0, contact: 0, organization: 0, product: 0 },
   }
   for (const project of projects) {
-    await serviceDb.transaction().execute(async (db) => {
+    const storageKeys = await serviceDb.transaction().execute(async (db) => {
       const pid = project.id
       /** Строка `column` таблицы `table` помечена ссылкой seed. */
       const marked = (
@@ -720,6 +743,10 @@ export async function resetProjects(serviceDb: Db): Promise<ResetOutcome> {
       // Операции seed (тикет crm-history/08) — до сделок: заметки тестового ключа держали бы
       // сделки seed, строки истории и операции — ключ.
       const keys = await deleteSeedHistory(db, pid)
+
+      // Заметки и файлы seed (тикет crm-pipedrive-look/38) — до сделок: заметка и файл держат
+      // сделку (notes ниже).
+      const storageKeys = await resetNotes(db, pid)
 
       // Сделка seed остаётся, если к ней руками добавили заметку, файл, строку товара или
       // участника: иначе они ушли бы каскадом вместе со сделкой. Сделка, в которую слита другая
@@ -828,6 +855,8 @@ export async function resetProjects(serviceDb: Db): Promise<ResetOutcome> {
         'filter_favorite',
         'filter_pin',
         'deal_label',
+        'note',
+        'file',
       ] as const) {
         await sql`
           delete from external_link l
@@ -855,7 +884,10 @@ export async function resetProjects(serviceDb: Db): Promise<ResetOutcome> {
         await db.deleteFrom('project').where('id', '=', pid).execute()
         outcome.deletedProjects.push(project.name)
       }
+      return storageKeys
     })
+    // Содержимое файлов seed — после транзакции: откат транзакции его бы не вернул.
+    for (const key of storageKeys) await storage?.delete(key)
   }
   return outcome
 }
