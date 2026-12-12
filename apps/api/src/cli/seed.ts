@@ -314,7 +314,7 @@ export async function runSeed(deps: SeedDeps, args: string[]): Promise<number> {
       out.log(
         `«${project.name}»: создано заметок сделок ${n.notes}, картинок ${n.images}` +
           (n.skippedImages > 0
-            ? `; заметок с картинкой пропущено ${n.skippedImages} (не задана STORAGE_DIR)`
+            ? `; заметок с картинкой пропущено ${n.skippedImages} (${n.skipReason})`
             : ''),
       )
       const intake = await writeIntake(deps.serviceDb, appDb, project, adminId, knownKeys)

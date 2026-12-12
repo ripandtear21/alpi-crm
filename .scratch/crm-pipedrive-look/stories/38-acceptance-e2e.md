@@ -68,11 +68,22 @@ export function addNotes(project: ProjectPlan, options: NotesOptions): void {
 
 ## 4. Запись заметки и картинки
 
-Code: `apps/api/src/seed/notes-store.ts:64-82` · key lines: 64, 65, 74, 77, 78
+Code: `apps/api/src/seed/notes-store.ts:67-88` · key lines: 69, 70, 71, 72, 75, 88
 ```ts
-      if (item.image && !storage) {
-        counts.skippedImages += 1
-        continue
+      let html = item.html
+      if (item.image) {
+        const image = storage
+          ? await writeImage(db, pid, item, dealId, authorId, storage)
+          : { error: 'не задана STORAGE_DIR' }
+        if ('error' in image) {
+          counts.skippedImages += 1
+          counts.skipReason ??= image.error
+          continue
+        }
+        html = sanitizeNoteHtml(
+          `${html}<p><img src="${noteImageSrc({ record: 'deals', recordId: dealId, fileId: image.fileId })}" alt="${item.image.name}"></p>`,
+        )
+        counts.images += 1
       }
       const deal = await db
         .selectFrom('deal')
@@ -81,20 +92,12 @@ Code: `apps/api/src/seed/notes-store.ts:64-82` · key lines: 64, 65, 74, 77, 78
         .executeTakeFirstOrThrow()
       const before = new Date(touched.get(dealId) ?? deal.updated_at)
       touched.set(dealId, before > item.createdAt ? before : item.createdAt)
-      let html = item.html
-      if (item.image && storage) {
-        const fileId = await writeImage(db, pid, item, dealId, authorId, storage)
-        html = sanitizeNoteHtml(
-          `${html}<p><img src="${noteImageSrc({ record: 'deals', recordId: dealId, fileId })}" alt="${item.image.name}"></p>`,
-        )
-        counts.images += 1
-      }
 ```
-- Что делает: без хранилища файлов заметка с картинкой пропускается и считается в `skippedImages`. Иначе картинка сначала пишется файлом сделки (`writeImage`), а в текст заметки встаёт её путь CRM. «Час оновлення» сделки запоминается как прежний или время заметки, если оно позже. После цикла seed ставит его сделке.
+- Что делает: картинка сначала пишется файлом сделки (`writeImage`), а в текст заметки встаёт её путь CRM. Заметка с картинкой пропускается и считается в `skippedImages`, если хранилища нет (`STORAGE_DIR` не задана) или если хранилище не приняло картинку. Первая причина пропуска попадает в `skipReason` и в журнал seed. Остальной seed идёт дальше. «Час оновлення» сделки запоминается как прежний или время заметки, если оно позже. После цикла seed ставит его сделке.
 - Почему здесь: тикет просит заметку с картинкой из файла записи (сценарий 16). Заголовок файла записывает причину для «Час оновлення»: триггер `deal_touch` сдвинул бы его на «сейчас», и сортировка канбана и сроки неактивности других сценариев поменялись бы.
-- Без него: картинка ссылалась бы на файл, которого нет в хранилище API. Сценарий 16 показал бы «Зображення недоступне».
+- Без него: картинка ссылалась бы на файл, которого нет в хранилище API, и сценарий 16 показал бы «Зображення недоступне». Без пропуска при ошибке записи `pnpm seed` падал бы целиком, когда `STORAGE_DIR` задана, но каталог не создать (например, путь из `.env.example` без прав). Раньше seed в хранилище не писал и так не падал.
 - Требование: [Что сделать, п. 2](../issues/38-acceptance-e2e.md#что-сделать)
-- Риски и пробелы test-ов: `notes-store.test.ts` на базе проверяет заметки, файл и содержимое в хранилище; повторный запуск ничего не добавляет. Пути хранилища в тесте собираются через `path.join`, как в `storage.ts`, поэтому тест не зависит от разделителя Windows. Если транзакция seed откатится, содержимое картинки останется в хранилище без строки `file` (так же у API).
+- Риски и пробелы test-ов: `notes-store.test.ts` на базе проверяет заметки, файл и содержимое в хранилище; повторный запуск ничего не добавляет. Тест со `STORAGE_DIR` внутри обычного файла проверяет: seed проходит, две заметки созданы, картинка пропущена с причиной в журнале, следующий запуск с рабочим хранилищем её досоздаёт. Строка `file` и заметка пишутся только после удачной записи в хранилище, а хранилище — вне SQL: пойманная ошибка не ломает транзакцию seed. Пути хранилища в тесте собираются через `path.join`, как в `storage.ts`, поэтому тест не зависит от разделителя Windows. Если транзакция seed откатится, содержимое картинки останется в хранилище без строки `file` (так же у API).
 
 ## 5. Сброс `--reset`: заметки до сделок
 
@@ -128,7 +131,7 @@ Code: `apps/api/src/cli/seed.ts:176-180` · key lines: 177, 180
 - Почему здесь: стенд e2e запускает `runSeed` в своём процессе и передаёт окружение аргументом. Чтение `process.env` внутри seed не увидело бы каталог стенда. Бриф просил не трогать `runSeed`; правка минимальная, расхождение вынесено в отчёт.
 - Без него: на стенде e2e заметка с картинкой не создалась бы, сценарий 16 не нашёл бы превью.
 - Требование: [Что сделать, п. 2](../issues/38-acceptance-e2e.md#что-сделать)
-- Риски и пробелы test-ов: тесты `apps/api/src/cli/seed.test.ts` и `seed-nightly.test.ts` зелёные. Отдельного теста на «`STORAGE_DIR` не задана — заметка без картинки пропущена» через `runSeed` нет: ветку проверяет `writeNotes` в `notes-store.test.ts`.
+- Риски и пробелы test-ов: тесты `apps/api/src/cli/seed.test.ts` и `seed-nightly.test.ts` зелёные. Ветку «`STORAGE_DIR` не задана» проходит `apps/api/src/cli/seed.test.ts`: его окружение seed — без `STORAGE_DIR`. Число пропущенных картинок этот тест не проверяет.
 
 ## 7. Стенд e2e: тот же каталог файлов, что у API
 
@@ -179,11 +182,11 @@ async function spacedSignIn(page: Page, user: SeedUser) {
 
 ## 10. Как проверено
 
-- `pnpm vitest run apps/api/src/seed apps/api/src/cli/seed.test.ts apps/api/src/cli/seed-nightly.test.ts` — exit 0, 11 файлов, 64 теста.
+- `pnpm vitest run apps/api/src/seed apps/api/src/cli/seed.test.ts apps/api/src/cli/seed-nightly.test.ts` — exit 0, 11 файлов, 66 тестов (с тестом хранилища, которое не принимает картинку).
 - `pnpm vitest run apps/api/src/seed/notes-plan.test.ts` — exit 0, 7 тестов (после теста выбора сделок).
 - `pnpm exec tsc -p e2e/tsconfig.json --noEmit`, `pnpm exec tsc --noEmit` в `apps/api`, `pnpm --filter @alpi/web build` — exit 0.
 - `gate fast` — exit 0, lint и typecheck.
-- Четыре мутанта (владелец без проверки ответственного, выбор без `open`, выбор без исключения занятых сделок, `resetNotes` после сделок) — каждый ломает тесты.
+- Шесть мутантов (владелец без проверки ответственного, выбор без `open`, выбор без исключения занятых сделок, `resetNotes` после сделок, ошибка хранилища пробрасывается из `writeImage`, журнал без причины пропуска) — каждый ломает тесты.
 - `pnpm exec playwright test --project crm-pipedrive-look` — exit 1: шаг 1 прошёл, шаг 2 упал на ограничении частоты 2FA, остальные пропущены.
 - CI: шаг 3 упал на итоге колонки с копейками («≈ 516 855,47 ₴»), затем шаг 10 — на фильтре `has` с локатором от строки (ячейку с карандашом искал внутри ячейки). Оба исправлены в тесте.
 - Второй локальный прогон `pnpm exec playwright test --project crm-pipedrive-look` (разрешён оркестратором) — exit 0: 12 тестов прошли, 1 пропущен (12а, `test.fixme`).
@@ -194,9 +197,9 @@ async function spacedSignIn(page: Page, user: SeedUser) {
 1. Почему заметки seed не ставятся на сделки, которые трогают операции истории?
    - Ответ: операция может передать сделку другому менеджеру или закрыть её. Тогда заметка пропала бы из вида менеджера сценария.
    - Строки: `apps/api/src/seed/notes-plan.ts:103-104`
-2. Что будет с заметкой с картинкой, если seed запущен без `STORAGE_DIR`?
-   - Ответ: заметка не создаётся и считается в `skippedImages`: без хранилища картинка ссылалась бы на файл, которого нет.
-   - Строки: `apps/api/src/seed/notes-store.ts:64-66`
+2. Что будет с seed, если `STORAGE_DIR` задана, но каталог хранилища не создать?
+   - Ответ: `writeImage` ловит ошибку записи и возвращает `{ error }`. Заметка с картинкой не создаётся и считается в `skippedImages`, причина уходит в журнал, остальной seed идёт дальше. Строки `file` и заметки до этого не пишутся, поэтому транзакция цела.
+   - Строки: `apps/api/src/seed/notes-store.ts:69-75`
 3. Почему `--reset` удаляет заметки seed до сделок?
    - Ответ: сделка с заметкой считается сделкой с ручными данными и не удаляется. Заметки seed держали бы свои сделки.
    - Строки: `apps/api/src/seed/store.ts:747-749`
