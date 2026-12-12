@@ -31,6 +31,8 @@ import {
   LAST_NAMES,
   PARTICIPANT_ROLES,
 } from './names.ts'
+import { addNotes, emptyNotes, type NotesPlan } from './notes-plan.ts'
+import { addRecordOwners } from './owners-plan.ts'
 import { createRandom, type Random } from './random.ts'
 import { addTasks, emptyTasks, type TasksPlan } from './tasks-plan.ts'
 
@@ -57,7 +59,11 @@ import { addTasks, emptyTasks, type TasksPlan } from './tasks-plan.ts'
 //
 // Сохранённые фильтры эпика crm-filters (тикет crm-filters/10) — фильтры всех видимостей,
 // фильтр ключа API, фильтры задач, «Обране», закреплённые и сроки неактивности этапов — строит
-// filters-plan.ts последними, без генератора.
+// filters-plan.ts, без генератора.
+//
+// Владельцев контактов и организаций (owners-plan.ts) и заметки сделок seed.manager02 —
+// закреплённую, с форматированием и с картинкой (notes-plan.ts, тикет crm-pipedrive-look/38) —
+// план получает последними, без генератора.
 
 /** Зерно по умолчанию: менять — значит получить других людей при следующем запуске. */
 export const DEFAULT_SEED = 20261123
@@ -92,6 +98,8 @@ export interface PlannedOrganization {
   name: string
   address: string
   website: string | null
+  /** Владелец — ключ пользователя (owners-plan.ts); нет или null — без владельца. */
+  ownerKey?: string | null
 }
 
 export interface PlannedContact {
@@ -104,6 +112,8 @@ export interface PlannedContact {
   email: string | null
   /** Отметка «возможный дубль» со ссылкой на контакт плана с этим ключом. */
   duplicateOfKey?: string
+  /** Владелец — ключ пользователя (owners-plan.ts); нет или null — без владельца. */
+  ownerKey?: string | null
 }
 
 export type DealStatus = 'open' | 'won' | 'lost'
@@ -160,6 +170,8 @@ export interface ProjectPlan {
   filters: FiltersPlan
   /** Метки сделок (тикет crm-pipedrive-look/43). */
   labels: LabelsPlan
+  /** Заметки сделок: закреплённая, с форматированием, с картинкой (тикет crm-pipedrive-look/38). */
+  notes: NotesPlan
 }
 
 export interface SeedPlan {
@@ -273,6 +285,14 @@ export function buildSeedPlan(options: PlanOptions = {}): SeedPlan {
   const labelsRandom = createRandom((options.seed ?? DEFAULT_SEED) + LABELS_SEED_OFFSET)
   addLabels(alpi, labelsRandom, ALPI_LABELS)
   addLabels(franch, labelsRandom, FRANCH_LABELS)
+
+  // Владельцы контактов и организаций и заметки сделок (тикет crm-pipedrive-look/38) — без
+  // генератора, по сделкам плана: всё, что выше, при том же зерне не меняется. Заметки — у
+  // seed.manager02, менеджера сценария приёмки e2e/crm-pipedrive-look-acceptance.spec.ts.
+  addRecordOwners(alpi)
+  addRecordOwners(franch)
+  addNotes(alpi, { authorKey: 'manager-02', now })
+  addNotes(franch, { authorKey: null, now })
 
   return { users, adminKey, projects: [alpi, franch] }
 }
@@ -518,6 +538,7 @@ function alpiPlan(
     tasks: emptyTasks(),
     filters: emptyFilters(),
     labels: emptyLabels(),
+    notes: emptyNotes(),
   }
 }
 
@@ -727,5 +748,6 @@ function franchPlan(
     tasks: emptyTasks(),
     filters: emptyFilters(),
     labels: emptyLabels(),
+    notes: emptyNotes(),
   }
 }
