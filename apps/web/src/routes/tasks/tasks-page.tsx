@@ -265,6 +265,8 @@ export function TasksPage({
   const doneHintId = useId()
   // Префикс id описаний строк («Прострочено»): id задачи уникален только в пределах экрана.
   const rowIdPrefix = useId()
+  // Подпись таблицы — и имя прокручиваемой области вокруг неё.
+  const captionId = useId()
   // Колонки — настройка вида пользователя на сервере (тикет crm-pipedrive-look/14).
   const { columns, choose: setColumns } = useTaskColumns(api, projectId, userId)
   const [columnsOpen, setColumnsOpen] = useState(false)
@@ -549,9 +551,18 @@ export function TasksPage({
   }
 
   const now = Date.now()
+  /**
+   * Текст ячейки — в одну строку: не влез — многоточие, полный текст — в подсказке title (тикет
+   * crm-pipedrive-look/60). Пустой ячейке подсказка не нужна.
+   */
+  const clip = (text: string, className?: string, content: ReactNode = text) => (
+    <span className={cx('tasks-clip', className)} title={text === '' ? undefined : text}>
+      {content}
+    </span>
+  )
   /** Сделка и люди просроченной задачи — цветом опасности, как тема (класс строки). */
-  const overdueMark = (task: TaskListRow, text: string) =>
-    task.overdue && text !== '' ? <span className="tasks-overdue">{text}</span> : text
+  const overdueClip = (task: TaskListRow, text: string, className?: string) =>
+    clip(text, cx(className, task.overdue && text !== '' && 'tasks-overdue'))
 
   const cells: Record<TaskColumn, (task: TaskListRow) => ReactNode> = {
     done: (task) => (
@@ -573,6 +584,7 @@ export function TasksPage({
           <button
             type="button"
             className="tasks-subject"
+            title={task.subject}
             aria-describedby={task.overdue ? overdueId : undefined}
             onClick={() => setOpenTaskId(task.id)}
           >
@@ -591,16 +603,30 @@ export function TasksPage({
         </span>
       )
     },
-    type: (task) => typeNames.get(task.typeId) ?? '',
-    deal: (task) => overdueMark(task, task.dealId ? linkName('deal', task.dealId) : ''),
+    type: (task) => clip(typeNames.get(task.typeId) ?? ''),
+    // Пустая сделка — тоже блок 180 px: колонка не сужается, даже если сделки нет ни у одной задачи.
+    deal: (task) =>
+      overdueClip(task, task.dealId ? linkName('deal', task.dealId) : '', 'tasks-clip--deal'),
     contact: (task) =>
-      overdueMark(task, task.contactIds.map((id) => linkName('contact', id)).join(', ')),
+      overdueClip(task, task.contactIds.map((id) => linkName('contact', id)).join(', ')),
     contactEmail: (task) =>
-      task.contactEmail ? <a href={`mailto:${task.contactEmail}`}>{task.contactEmail}</a> : '',
+      task.contactEmail
+        ? clip(
+            task.contactEmail,
+            undefined,
+            <a href={`mailto:${task.contactEmail}`}>{task.contactEmail}</a>,
+          )
+        : '',
     contactPhone: (task) =>
-      task.contactPhone ? <a href={`tel:${task.contactPhone}`}>{task.contactPhone}</a> : '',
+      task.contactPhone
+        ? clip(
+            task.contactPhone,
+            undefined,
+            <a href={`tel:${task.contactPhone}`}>{task.contactPhone}</a>,
+          )
+        : '',
     organization: (task) =>
-      task.organizationId ? linkName('organization', task.organizationId) : '',
+      clip(task.organizationId ? linkName('organization', task.organizationId) : ''),
     start: (task) => {
       // Дата — календарный день проекта, время — на часах: модуль формата не сдвигает их поясом
       // (тикет crm-pipedrive-look/39). Между ними — как в formatDateTime: «08.12.2026 15:13»,
@@ -616,10 +642,14 @@ export function TasksPage({
       const minutes = durationMinutes(task)
       return minutes === null ? '' : durationText(minutes)
     },
-    owner: (task) => ownerNames.get(task.ownerId) ?? '',
+    owner: (task) => clip(ownerNames.get(task.ownerId) ?? ''),
     priority: (task) => (task.priority ? t(`priority.${task.priority}`) : ''),
     result: (task) => (task.result ? t(`result.${task.result}`) : ''),
-    note: (task) => <span className="tasks-note">{task.note ?? ''}</span>,
+    note: (task) => (
+      <span className="tasks-note" title={task.note || undefined}>
+        {task.note ?? ''}
+      </span>
+    ),
     createdAt: (task) => format.formatDateTime(task.createdAt),
     doneAt: (task) => (task.doneAt ? format.formatDateTime(task.doneAt) : ''),
   }
@@ -836,9 +866,18 @@ export function TasksPage({
 
       {list.isError && <Notice kind="alert">{t('screen.loadFailed')}</Notice>}
       <ColumnTableFrame onOpen={() => setColumnsOpen(true)}>
-        <div className="ui-table-wrap">
+        {/* Таблица шире экрана прокручивается вбок (тикет crm-pipedrive-look/60): область в порядке
+            Tab, чтобы прокрутить её стрелками, и с именем таблицы (<section> с именем — region). */}
+        <section
+          className="ui-table-wrap tasks-table-wrap"
+          aria-labelledby={captionId}
+          // biome-ignore lint/a11y/noNoninteractiveTabindex: прокручиваемая область должна быть доступна с клавиатуры (axe scrollable-region-focusable)
+          tabIndex={0}
+        >
           <table className="ui-table list-table">
-            <caption className="visually-hidden">{t('screen.caption')}</caption>
+            <caption id={captionId} className="visually-hidden">
+              {t('screen.caption')}
+            </caption>
             <thead>
               <tr>
                 <th scope="col" className="list-table__check">
@@ -928,7 +967,7 @@ export function TasksPage({
               )}
             </tbody>
           </table>
-        </div>
+        </section>
       </ColumnTableFrame>
 
       {columnsOpen && (

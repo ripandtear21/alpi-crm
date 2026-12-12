@@ -1241,6 +1241,73 @@ describe('экран «Задачі»: колонки Pipedrive и выделе�
     const table = screen.getByRole('table', { name: 'Задачі' })
     expect(await axeViolations(table)).toEqual([])
   }, 15_000)
+
+  // Тикет crm-pipedrive-look/60: ячейки — в одну строку с многоточием (tasks-page-css.test.ts),
+  // поэтому полный текст — в подсказке title; «Нове» — сразу за текстом темы.
+  describe('ячейки в одну строку (тикет crm-pipedrive-look/60)', () => {
+    it('у темы, сделки и контакта полный текст в title', async () => {
+      add('Довга тема дзвінка про продовження курсу англійської на наступний семестр', {
+        startDate: TODAY,
+        endDate: TODAY,
+        dealId: ids.deal,
+        contactIds: [ids.contact, ids.otherContact],
+      })
+      renderPage()
+      await shownSubjects()
+      const subject = 'Довга тема дзвінка про продовження курсу англійської на наступний семестр'
+      const subjectCell = await cellOf(subject, 'Тема')
+      expect(within(subjectCell).getByRole('button', { name: subject }).title).toBe(subject)
+      const deal = await cellOf(subject, 'Угода')
+      await waitFor(() =>
+        expect(deal.querySelector('.tasks-clip')?.getAttribute('title')).toBe('Курс англійської'),
+      )
+      const contact = await cellOf(subject, 'Контакт')
+      await waitFor(() =>
+        expect(contact.querySelector('.tasks-clip')?.getAttribute('title')).toBe(
+          'Олена Тестова, Петро Пробний',
+        ),
+      )
+      // Многоточие у каждой текстовой ячейки, а не только у трёх из пункта «Done when».
+      for (const header of ['Тип', 'Організація', 'Відповідальний', 'Email контакту']) {
+        const cell = await cellOf(subject, header)
+        const text = cell.textContent ?? ''
+        if (text !== '') expect(cell.querySelector('.tasks-clip')?.getAttribute('title')).toBe(text)
+      }
+    }, 15_000)
+
+    it('пустая сделка — без пустой подсказки', async () => {
+      renderPage()
+      await shownSubjects()
+      const deal = await cellOf('Сьогоднішній дзвінок', 'Угода')
+      expect(deal.textContent).toBe('')
+      expect(deal.querySelector('[title]')).toBeNull()
+    }, 15_000)
+
+    it('«Нове» — в ячейке темы сразу за кнопкой темы', async () => {
+      add('Щойно створена', {
+        startDate: TODAY,
+        endDate: TODAY,
+        createdAt: new Date().toISOString(),
+      })
+      renderPage()
+      await shownSubjects()
+      const cell = await cellOf('Щойно створена', 'Тема')
+      const badge = within(cell).getByText('Нове')
+      const button = within(cell).getByRole('button', { name: 'Щойно створена' })
+      expect(button.nextElementSibling).toBe(badge)
+    }, 15_000)
+
+    it('таблица — в прокручиваемой области: в порядке Tab, с именем таблицы; axe без нарушений', async () => {
+      renderPage()
+      await shownSubjects()
+      const table = screen.getByRole('table', { name: 'Задачі' })
+      const region = screen.getByRole('region', { name: 'Задачі' })
+      expect(region.contains(table)).toBe(true)
+      expect(region.classList.contains('tasks-table-wrap')).toBe(true)
+      expect(region.tabIndex).toBe(0)
+      expect(await axeViolations(region)).toEqual([])
+    }, 15_000)
+  })
 })
 
 describe('экран «Задачі»: панель «Налаштування стовпців» (тикет crm-pipedrive-look/15)', () => {
