@@ -172,7 +172,7 @@ export async function withSyncProject<T>(
 
 ## 7. Ссылки: link не перезаписывает, relink переводит
 
-Code: `apps/api/src/pipedrive-sync/links.ts:75-133` · key lines: 92, 96, 125, 128
+Code: `apps/api/src/pipedrive-sync/links.ts:75-143` · key lines: 91, 96, 131, 136
 ```ts
 export async function link(
   trx: Transaction<Database>,
@@ -207,6 +207,12 @@ export async function link(
  * остаётся одна, меняется её запись. Ссылки не было — создаёт. Возвращает прежнюю запись
  * ссылки или `null`. Другие ссылки записи `entityId` не трогает: после перевода у неё может
  * быть несколько id Pipedrive.
+ *
+ * Перенесённая ссылка получает `created_at` = момент перевода. Номер Pipedrive у записи
+ * показывается по самой ранней ссылке (`created_at`, затем меньший номер; тикет
+ * crm-pipedrive-sync/03), и собственная ссылка записи должна остаться первой, а не ссылка
+ * записи, которую Pipedrive удалил при объединении. `clock_timestamp()`, а не `now()`: и
+ * собственная ссылка, созданная в той же транзакции (`now()` — её начало), остаётся раньше.
  */
 export async function relink(
   trx: Transaction<Database>,
@@ -227,18 +233,22 @@ export async function relink(
   if (previous.entity_id !== entityId) {
     await trx
       .updateTable('external_link')
-      .set({ entity_id: entityId, updated_at: sql`now()` })
+      .set({
+        entity_id: entityId,
+        created_at: sql`clock_timestamp()`,
+        updated_at: sql`clock_timestamp()`,
+      })
       .where('id', '=', previous.id)
       .execute()
   }
   return previous.entity_id
 }
 ```
-- Что делает: `link` вставляет ссылку в текущий проект (`app.project_id`) и при повторе новой строки не создаёт. Если id Pipedrive уже связан с другой записью — ошибка. `relink` переводит существующую строку ссылки на другую запись (или создаёт её) и возвращает прежнюю запись. Порядок аргументов у обеих функций одинаковый: `(trx, type, entityId, pipedriveId)`.
-- Почему здесь: тикет, п. 4. Порядок аргументов `relink` выровнен с `link` по замечанию раннего ревью.
+- Что делает: `link` вставляет ссылку в текущий проект (`app.project_id`) и при повторе новой строки не создаёт. Если id Pipedrive уже связан с другой записью — ошибка. `relink` переводит существующую строку ссылки на другую запись (или создаёт её) и возвращает прежнюю запись. Перенесённой ссылке `relink` ставит `created_at = clock_timestamp()`, и она идёт после собственной ссылки записи. Порядок аргументов у обеих функций одинаковый: `(trx, type, entityId, pipedriveId)`.
+- Почему здесь: тикет, п. 4. Порядок аргументов `relink` выровнен с `link` по замечанию раннего ревью. Новое `created_at` — решение оркестратора после ревью PR #317. Тикет 03 показывает номер Pipedrive по самой ранней ссылке записи (`created_at`, затем меньший номер), и показан должен быть номер самой записи, а не номер записи, удалённой в Pipedrive при объединении. `clock_timestamp()`, а не `now()`: собственная ссылка, созданная в той же транзакции, получает `now()` — время начала транзакции — и остаётся раньше.
 - Без него: `link` молча перезаписывал бы связь при ошибке сопоставления.
 - Требование: [Что сделать, п. 4](../issues/02-sync-model.md#что-сделать)
-- Риски и пробелы test-ов: `relink` не удаляет ссылок основной записи. После объединения у неё может быть несколько id Pipedrive: тест это показывает, у записи остаются 103 и 104. Как выбирать номер для показа — правило тикета 03 этой волны.
+- Риски и пробелы test-ов: `relink` не удаляет ссылок основной записи. После объединения у неё может быть несколько id Pipedrive: тест это показывает, у записи остаются 103 и 104. Тест «перенесённая relink ссылка идёт после собственной» проверяет порядок запросом по `created_at` и номеру: ссылка №200 записи идёт раньше перенесённой №100, хотя №100 связана раньше. Через `pipedriveIds` тикета 03 порядок не проверен: тикета 03 ещё нет в main.
 
 ## 8. Флаг зеркала ставит служебная роль
 
@@ -277,7 +287,7 @@ export async function setPipedriveMirror(
 
 ## 10. Как проверено
 
-- `pnpm vitest run packages/db/src/project-isolation.test.ts apps/api/src/pipedrive-sync/context.test.ts apps/api/src/pipedrive-sync/links.test.ts` — exit 0 (96 тестов).
+- `pnpm vitest run packages/db/src/project-isolation.test.ts apps/api/src/pipedrive-sync/context.test.ts apps/api/src/pipedrive-sync/links.test.ts` — exit 0 (97 тестов).
 - `pnpm vitest run packages/db/src apps/api/src/deals/updated-at-touch.test.ts` — exit 0 (13 файлов): откаты миграций и «Час оновлення» без флага.
 - `gate fast` (lint, typecheck) — exit 0.
 - 8 мутантов (флаг, ссылка, проект в update, белый список, `project_id is null` у функций аккаунта, `pipedrive_switched_at`, ошибка `link`, пропуск `deal_touch`) — каждый красный.
