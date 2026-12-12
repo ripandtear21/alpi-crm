@@ -1,6 +1,6 @@
 import { type DealLabelSummary, fullPermissions, type RolePermissions } from '@alpi/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { I18nextProvider } from 'react-i18next'
@@ -407,6 +407,39 @@ describe('закрытый выбор меток (LabelSelect)', () => {
     setupSelect({ initial: [HOT.id], permissions: viewOnly() })
     expect(await screen.findByRole('list', { name: 'Мітки' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: /^Мітки/ })).toBeNull()
+  })
+
+  // Тикет crm-pipedrive-look/66: в окне «Нова угода» открытый список уходил под нижнюю панель
+  // окна — при открытии он прокручивается в видимую область тела окна.
+  it('при открытии список прокручивается в видимую область', async () => {
+    const { user } = setupSelect()
+    const calls: { element: Element; options: unknown }[] = []
+    // В jsdom scrollIntoView нет: подменяем на время теста и запоминаем, кого прокрутили.
+    const original = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView')
+    Element.prototype.scrollIntoView = function (this: Element, options?: unknown) {
+      calls.push({ element: this, options })
+    }
+    try {
+      await user.click(await screen.findByRole('button', { name: /^Мітки/ }))
+      const popup = document.getElementById(control().getAttribute('aria-controls') ?? '')
+      expect(popup).not.toBeNull()
+      expect(calls).toEqual([{ element: popup, options: { block: 'nearest' } }])
+      // Фокус по-прежнему в поиске списка.
+      const search = screen.getByRole('searchbox', { name: 'Пошук мітки' })
+      expect(document.activeElement).toBe(search)
+      // Пока идёт анимация появления, панель меньше: в её конце — ещё раз. Анимации внутри
+      // панели не в счёт.
+      fireEvent.animationEnd(search)
+      expect(calls).toHaveLength(1)
+      fireEvent.animationEnd(popup as HTMLElement)
+      expect(calls).toEqual([
+        { element: popup, options: { block: 'nearest' } },
+        { element: popup, options: { block: 'nearest' } },
+      ])
+    } finally {
+      if (original) Object.defineProperty(Element.prototype, 'scrollIntoView', original)
+      else Reflect.deleteProperty(Element.prototype, 'scrollIntoView')
+    }
   })
 
   it('axe без нарушений: закрытый и открытый', async () => {
