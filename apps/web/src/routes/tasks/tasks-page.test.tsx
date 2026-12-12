@@ -1275,11 +1275,16 @@ describe('экран «Задачі»: колонки Pipedrive и выделе�
       }
     }, 15_000)
 
-    it('пустая сделка — без пустой подсказки', async () => {
+    it('«Угода» — блок не уже 180 px и без сделки; пустая — без пустой подсказки', async () => {
+      add('Дзвінок з угодою', { startDate: TODAY, endDate: TODAY, dealId: ids.deal })
       renderPage()
       await shownSubjects()
+      // min-width 180 px — у класса .tasks-clip--deal (tasks-page-css.test.ts).
+      const withDeal = await cellOf('Дзвінок з угодою', 'Угода')
+      expect(withDeal.querySelector('.tasks-clip--deal')).not.toBeNull()
       const deal = await cellOf('Сьогоднішній дзвінок', 'Угода')
       expect(deal.textContent).toBe('')
+      expect(deal.querySelector('.tasks-clip--deal')).not.toBeNull()
       expect(deal.querySelector('[title]')).toBeNull()
     }, 15_000)
 
