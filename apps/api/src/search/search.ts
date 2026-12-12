@@ -139,7 +139,8 @@ export function dealsQuery(db: Kysely<Database>, query: SearchQuery, scope: Scop
   const pattern = query.kind === 'text' ? query.pattern : likePattern(query.q)
   const titled = candidates('deal_search', textMatch(query.q, pattern))
   const linked = query.pipedriveId === null ? null : pipedriveLinked('deal', query.pipedriveId)
-  // Одним подзапросом (UNION), а не OR двух: кандидаты названия по-прежнему берутся по индексу.
+  // Кандидаты по названию и по номеру — одним подзапросом (UNION): условие на id то же, что без
+  // номера.
   let ordered = db
     .selectFrom('deal')
     .select(['id', 'title', 'status', 'archived_at'])
