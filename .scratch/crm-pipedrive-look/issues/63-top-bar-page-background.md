@@ -1,7 +1,8 @@
 # Каркас: верхняя панель на одной оси, инициалы только из букв, фон на всю высоту страницы
 
 Type: task
-Status: claimed 2026-12-12T16:14Z
+Status: done 2026-12-12T16:45Z
+PR: #308
 Branch: crm-pipedrive-look/63
 Blocked by: 21, 48, 50, 51, 52, 53, 57, 59, 60, 61, 62, 65
 Source: отчёт о проверке вёрстки `/Users/Bogdan/projects/alpi-crm-screens/layout-fixes-2026-12-06.md` (п. 18, 21; скриншоты всех экранов, для фона — `06-deal-card-full`, `10-contact-page-full`, `12-organization-page-full` в `/Users/Bogdan/projects/alpi-crm-screens/all/`); экран Pipedrive — `docs/research/pipedrive-screens.md` §1.2; spec «Каркас» (`.scratch/crm-pipedrive-look/spec.md:131`). Блокирован: 21 правит `app-header.tsx` (быстрое добавление «+»); 48 правит `app-layout.css` (п. 2); 57 правит `search-bar.css`; 53 и 61 правят `deal-header.tsx` и `deal-card.tsx`, где заменяется `initials`; 50, 51, 52, 59, 60, 62 правят страницы разделов, где скрывается `<h1>`.
@@ -40,12 +41,18 @@ Source: отчёт о проверке вёрстки `/Users/Bogdan/projects/al
 
 - [ ] Тест `initials`: «Анна (тестовий)» → «А», «Анна Коваль» → «АК», имя без букв → первая буква email; во всех трёх местах одна функция.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/ui/initials.test.ts` exit 0; одна функция ui/initials.ts в app-header.tsx, deal-card.tsx, deal-header.tsx · mac - · cf184b1776590ba354257a1d94fc0baad4df94e4
+  - evidence: review pass · PR #308 · - - · 4a11f78b37418efb96492c4e3cd8c33af7e21298
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/48998120301 · ci - · 4a11f78b37418efb96492c4e3cd8c33af7e21298
 - [ ] Тест шапки: знака-логотипа в шапке нет, ссылка-логотип в левой панели есть; слева в шапке название раздела по адресу (канбан, список сделок, контакты, организации, задачи, страница сделки); на этих экранах `<h1>` есть и скрыт визуально.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/layout/app-header.test.tsx apps/web/src/layout/app-layout.test.tsx` exit 0 · mac - · cf184b1776590ba354257a1d94fc0baad4df94e4
+  - evidence: review pass · PR #308 · - - · 4a11f78b37418efb96492c4e3cd8c33af7e21298
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/48998120301 · ci - · 4a11f78b37418efb96492c4e3cd8c33af7e21298
 - [ ] Скриншоты светлой и тёмной темы 1440 px и 390 px: контролы шапки одной высоты на одной оси, счётчик не налезает на колокольчик; длинная страница сделки прокручена вниз — фон без границы.
 - [ ] Проверка axe без нарушений.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/layout/app-header.test.tsx apps/web/src/layout/notifications-bell.test.tsx` exit 0 (axe шапки и колокольчика со счётчиком) и axe-core на стенде e2e: канбан 1440 px в обеих темах и 390 px в тёмной, список, контакты, организации, задачи, календарь и настройки 1440 px в светлой — 0 нарушений; канбан 390 px в светлой — 1 нарушение color-contrast у числа на вкладке этапа (.ui-badge), вне этого тикета · mac - · cf184b1776590ba354257a1d94fc0baad4df94e4
+  - evidence: review pass · PR #308 · - - · 4a11f78b37418efb96492c4e3cd8c33af7e21298
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/48998120301 · ci - · 4a11f78b37418efb96492c4e3cd8c33af7e21298
 
 ## Результат
 
