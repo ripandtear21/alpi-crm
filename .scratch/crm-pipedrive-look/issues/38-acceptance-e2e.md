@@ -21,6 +21,7 @@ Source: .scratch/crm-pipedrive-look/spec.md («Приёмка владельце
 ## Done when
 
 - [ ] Прогон Playwright всех сценариев: вывод с кодом выхода приложен к отчёту.
+  - evidence: test-run pass · `pnpm exec playwright test --project crm-pipedrive-look` exit 0 (12 passed, 1 skipped: 12а test.fixme) · mac - · 8dbed1adf9262656540e34dbe5ce3e2701313299
 - [ ] Пункты ручной приёмки отмечены владельцем (evidence `owner-check`).
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
