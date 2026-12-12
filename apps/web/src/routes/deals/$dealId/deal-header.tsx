@@ -18,6 +18,7 @@ import { Badge } from '../../../ui/badge.tsx'
 import { Button } from '../../../ui/button.tsx'
 import { cx } from '../../../ui/cx.ts'
 import { Input } from '../../../ui/field.tsx'
+import { initials } from '../../../ui/initials.ts'
 import { Menu, type MenuItem } from '../../../ui/menu.tsx'
 import { type DealCard, DealCardApiError } from './deal-card-api.ts'
 import type { DealCardModel } from './deal-card-page.tsx'
@@ -320,15 +321,6 @@ function Title({ card, onError }: { card: DealCardModel; onError: (error: unknow
       </Button>
     </form>
   )
-}
-
-function initials(name: string): string {
-  return name
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((part) => part[0]?.toUpperCase() ?? '')
-    .join('')
 }
 
 function Owner({

@@ -50,7 +50,7 @@ function OrganizationsList({ api, userId }: { api: ListsApi; userId: string }) {
   if (!current) {
     return (
       <section>
-        <h1>{t('organizations.title')}</h1>
+        <h1 className="visually-hidden">{t('organizations.title')}</h1>
         <p>{t('noProject')}</p>
       </section>
     )

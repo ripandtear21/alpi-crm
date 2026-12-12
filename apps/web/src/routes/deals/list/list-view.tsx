@@ -667,14 +667,15 @@ export function ListView<E extends FilterEntity>({
       {/*
        * Панель в две строки, как в Pipedrive §2.4 (тикет crm-pipedrive-look/51, общий компонент
        * тикета 50): виды, заголовок и кнопка создания | счётчик, воронка, фильтр, «⋯»;
-       * «Додати умову» | «Показати закриті угоди». Видимый <h1> остаётся до тикета 63.
+       * «Додати умову» | «Показати закриті угоди». <h1> — только для чтения с экрана: название
+       * раздела — в верхней панели (тикет 63).
        */}
       <PageToolbar className="list-toolbar">
         <ToolbarRow
           start={
             <>
               {views}
-              <h1>{title}</h1>
+              <h1 className="visually-hidden">{title}</h1>
               {create}
             </>
           }

@@ -58,7 +58,9 @@ describe('каркас интерфейса', () => {
     await renderApp()
 
     const header = screen.getByRole('banner')
-    expect(within(header).getByText('Alpi CRM')).toBeTruthy()
+    // Слева — название раздела; логотип — только в левой панели (тикет crm-pipedrive-look/63).
+    expect(header.querySelector('.app-header__section')?.textContent).toBe('Угоди')
+    expect(within(header).queryByText('Alpi CRM')).toBeNull()
     expect(within(header).getByRole('combobox', { name: 'Проєкт' })).toBeTruthy()
     expect(within(header).getByRole('combobox', { name: 'Швидкий пошук' })).toBeTruthy()
     // Колокольчик включён (тикет crm-tasks/11).

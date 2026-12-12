@@ -52,7 +52,7 @@ function ContactsList({ api, userId }: { api: ListsApi; userId: string }) {
   if (!current) {
     return (
       <section>
-        <h1>{t('contacts.title')}</h1>
+        <h1 className="visually-hidden">{t('contacts.title')}</h1>
         <p>{t('noProject')}</p>
       </section>
     )

@@ -6,6 +6,7 @@ import type { BoardDeal } from '../../routes/deals/deals-api.ts'
 import { Badge } from '../../ui/badge.tsx'
 import { Button } from '../../ui/button.tsx'
 import { cx } from '../../ui/cx.ts'
+import { initials } from '../../ui/initials.ts'
 import { Menu, type MenuItem } from '../../ui/menu.tsx'
 import { LabelStripe } from '../deal-labels/label-stripe.tsx'
 import './deal-card.css'
@@ -26,16 +27,6 @@ const INTERACTIVE = 'a, button, input, select, textarea, [role="menu"], [role="m
 /** Обычное нажатие: левая кнопка без Ctrl/⌘, Shift и Alt. */
 const plainClick = (event: MouseEvent) =>
   event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey
-
-/** Инициалы для круга ответственного: первые буквы первых двух слов имени, заглавные. */
-function initials(name: string): string {
-  return name
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((word) => Array.from(word)[0]?.toUpperCase() ?? '')
-    .join('')
-}
 
 /** Какую дату показывает карточка: «Створено» или «Час оновлення». */
 export type DealCardDate = 'createdAt' | 'updatedAt'

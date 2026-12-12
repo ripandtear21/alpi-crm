@@ -9,7 +9,8 @@ import { createI18n } from '../i18n/index.ts'
 import { createAppRouter } from '../router.tsx'
 import { type AuthApi, createAuthApi } from '../routes/auth/auth-api.ts'
 import { fakeAuthApi } from '../routes/auth/fake-auth-api.ts'
-import { initials } from './app-header.tsx'
+import { setViewportWidth } from '../test/viewport.ts'
+import { sectionTitleKey } from './app-header.tsx'
 import { type NotificationsApi, NotificationsApiProvider } from './notifications-bell.tsx'
 
 // Меню аватара в шапке (тикет crm-pipedrive-look/06; Pipedrive — меню пользователя,
@@ -152,14 +153,101 @@ describe('меню аватара', () => {
   })
 })
 
-describe('инициалы аватара', () => {
+// Каркас по Pipedrive §1.2 (тикет crm-pipedrive-look/63): слева в шапке — название раздела по
+// адресу (текст, не заголовок), логотип — только первым пунктом левой панели; знак в шапке —
+// только на телефоне, где панель спрятана за кнопкой меню. Видимого <h1> на экранах разделов нет:
+// он остаётся для чтения с экрана.
+
+/** Каркас на адресе `path`; ждёт шапку с меню аватара. */
+async function renderAt(path: string) {
+  const router = createAppRouter({
+    history: createMemoryHistory({ initialEntries: [path] }),
+    auth: fakeAuthApi(),
+    projects: fakeProjectsApi(),
+  })
+  render(
+    <I18nextProvider i18n={createI18n('uk')}>
+      <NotificationsApiProvider api={quietNotifications}>
+        <RouterProvider router={router} />
+      </NotificationsApiProvider>
+    </I18nextProvider>,
+  )
+  const header = await screen.findByRole('banner')
+  await within(header).findByRole('button', { name: 'Профіль' })
+  return header
+}
+
+/** Название раздела в шапке; null — названия нет. */
+const sectionTitle = (header: HTMLElement) =>
+  header.querySelector('.app-header__section')?.textContent ?? null
+
+describe('название раздела в шапке', () => {
   it.each([
-    ['Власник', 'owner@example.test', 'В'],
-    ['Іван Петренко', 'ivan@example.test', 'ІП'],
-    ['  олена   марія  коваль ', 'olena@example.test', 'ОМ'],
-    ['', 'manager@example.test', 'M'],
-    ['   ', 'zoe@example.test', 'Z'],
-  ])('«%s», %s → %s', (name, email, expected) => {
-    expect(initials(name, email)).toBe(expected)
+    ['канбан', '/p/alpi/deals', 'Угоди'],
+    ['список сделок', '/p/alpi/deals/list', 'Угоди'],
+    ['контакты', '/p/alpi/contacts', 'Контакти'],
+    ['организации', '/p/alpi/organizations', 'Організації'],
+    ['задачи', '/p/alpi/tasks', 'Задачі'],
+    ['календарь задач', '/p/alpi/tasks/calendar', 'Задачі'],
+  ])('%s (%s): название раздела «%s», <h1> экрана скрыт визуально', async (_name, path, title) => {
+    const header = await renderAt(path)
+
+    await waitFor(() => expect(sectionTitle(header)).toBe(title))
+    // Название — текст, а не заголовок: заголовков в шапке нет.
+    expect(within(header).queryByRole('heading')).toBeNull()
+
+    const main = screen.getByRole('main')
+    const heading = await within(main).findByRole('heading', { level: 1 })
+    expect(heading.classList.contains('visually-hidden')).toBe(true)
+    expect(within(main).getAllByRole('heading', { level: 1 })).toEqual([heading])
+    expect(await axeViolations(header)).toEqual([])
+  })
+
+  it('страница сделки — название раздела «Угоди»', async () => {
+    const header = await renderAt('/p/alpi/deals/00000000-0000-4000-8000-000000000001')
+    await waitFor(() => expect(sectionTitle(header)).toBe('Угоди'))
+  })
+
+  it.each([
+    ['/p/alpi/deals', 'nav.deals'],
+    ['/p/alpi/deals/list', 'nav.deals'],
+    ['/p/alpi/deals/42', 'nav.deals'],
+    ['/p/alpi/contacts/7', 'nav.contacts'],
+    ['/p/alpi/organizations/7', 'nav.organizations'],
+    ['/p/alpi/tasks/calendar', 'nav.tasks'],
+    ['/p/alpi/reports', 'nav.reports'],
+    ['/p/alpi/settings/roles', 'nav.settings'],
+    ['/p/alpi/duplicates', 'nav.duplicates'],
+    ['/p/alpi/profile', 'profileMenu.settings'],
+    ['/p/alpi/', null],
+    ['/p/alpi/unknown', null],
+    ['/', null],
+    ['/sign-in', null],
+  ])('адрес %s → ключ %s', (path, key) => {
+    expect(sectionTitleKey(path)).toBe(key)
+  })
+})
+
+describe('логотип', () => {
+  it('широкий экран: знака в шапке нет, ссылка-логотип — первым пунктом левой панели', async () => {
+    setViewportWidth(1280)
+    const header = await renderAt('/p/alpi/deals')
+
+    expect(header.querySelector('.ui-mark')).toBeNull()
+    expect(within(header).queryByText('Alpi CRM')).toBeNull()
+    const nav = screen.getByRole('navigation', { name: 'Головне меню' })
+    const [first] = within(nav).getAllByRole('link')
+    expect(first?.textContent).toBe('Головна')
+    expect(first?.querySelector('.ui-mark')).not.toBeNull()
+  })
+
+  it('телефон: левая панель за кнопкой меню — знак в шапке есть, рядом название раздела', async () => {
+    setViewportWidth(390)
+    const header = await renderAt('/p/alpi/deals')
+
+    expect(header.querySelector('.app-header__brand .ui-mark')).not.toBeNull()
+    // Название приложения — доступное имя знака, на экране только знак.
+    expect(within(header).getByText('Alpi CRM').classList.contains('visually-hidden')).toBe(true)
+    await waitFor(() => expect(sectionTitle(header)).toBe('Угоди'))
   })
 })

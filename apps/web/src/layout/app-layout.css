@@ -28,15 +28,26 @@
   border-bottom: 1px solid var(--line);
 }
 
+/* Знак приложения — только на телефоне, где левая панель с логотипом спрятана за кнопкой меню
+ * (тикет crm-pipedrive-look/63); название приложения у знака скрыто визуально. */
 .app-header__brand {
   display: inline-flex;
   flex: none;
   align-items: center;
-  gap: var(--s-2);
-  padding-right: var(--s-1);
-  font: 700 var(--fs-logo) / 1 var(--ff-display);
+}
+
+/* Название раздела слева, как в Pipedrive §1.2 (тикет crm-pipedrive-look/63): текст, не
+ * заголовок — <h1> экрана скрыт визуально и остаётся для чтения с экрана. Шрифт — как у
+ * прежнего названия приложения на этом месте; размер подзаголовка (--fs-h3) — только у h2
+ * экранов (app-layout-css.test.ts). */
+.app-header__section {
+  flex: none;
+  min-width: 0;
+  overflow: hidden;
+  font: 600 var(--fs-logo) / 1.2 var(--ff-display);
   letter-spacing: var(--tr-logo);
   color: var(--ink);
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -50,8 +61,14 @@
   white-space: nowrap;
 }
 
+/* Контролы шапки — одной высоты 36 px на одной оси (тикет crm-pipedrive-look/63): список
+ * проекта, поле поиска (search-bar.css), «+», счётчик дублей, колокольчик; аватар — 32 px.
+ * Высота задана и на сенсорном экране, где поля по умолчанию 44 px. */
 .app-header__project select {
+  height: var(--control-h);
+  min-height: var(--control-h);
   max-width: var(--project-w);
+  padding-block: 0;
   text-overflow: ellipsis;
 }
 
@@ -61,12 +78,13 @@
   border-radius: var(--r-block);
 }
 
-/* Колокольчик и аватар — у правого края шапки. */
+/* Колокольчик и аватар — у правого края шапки. Счётчик уведомлений выступает за кнопку на 6 px
+ * (notifications-bell.css): промежуток 22 px оставляет от него до аватара 16 px. */
 .app-header__end {
   display: flex;
   flex: none;
   align-items: center;
-  gap: var(--s-2);
+  gap: calc(var(--s-4) + 6px);
   margin-left: auto;
 }
 
@@ -88,8 +106,11 @@
 /* Счётчик дублей (тикет crm-intake/05): короткая метка-ссылка; на телефоне — в первой строке
  * рядом со значками, текст не переносится. */
 .app-header__duplicates {
+  display: inline-flex;
   flex: none;
-  padding: var(--s-1) var(--s-2);
+  align-items: center;
+  height: var(--control-h);
+  padding: 0 var(--s-3);
   border-radius: var(--r-chip);
   box-shadow: inset 0 0 0 1px var(--line-2);
   font-size: var(--fs-chip);
@@ -107,11 +128,12 @@
   flex: none;
 }
 
+/* Круг 32 px — на 4 px меньше контролов шапки (тикет crm-pipedrive-look/63). */
 .app-header__avatar .ui-menu > button {
   display: inline-grid;
   place-items: center;
-  width: var(--avatar);
-  height: var(--avatar);
+  width: calc(var(--control-h) - var(--s-1));
+  height: calc(var(--control-h) - var(--s-1));
   min-height: 0;
   padding: 0;
   border: 0;
@@ -292,15 +314,24 @@
 
 /* Телефон: та же граница, что MOBILE_MEDIA_QUERY в use-media-query.ts */
 @media (max-width: 767px) {
-  /* Шапка в три строки: кнопка меню, название и значки; проект и настройки вида; поиск. */
+  /* Шапка в три строки: кнопка меню, знак, название раздела и значки; проект; поиск. */
   .app-header {
     flex-wrap: wrap;
     gap: var(--s-2);
     padding: var(--s-2) var(--gutter);
   }
 
-  .app-header__brand {
+  /* Название раздела занимает место между знаком и значками; не помещается — обрезается.
+   * Свободное место — только за названием: «+», дубли, колокольчик и аватар прижаты вправо. */
+  .app-header__section {
+    flex: 0 1 auto;
     margin-right: auto;
+    font-size: var(--fs-body);
+    font-weight: 600;
+  }
+
+  .app-header__section ~ .app-header__end {
+    margin-left: 0;
   }
 
   /* Проект — своей строкой: рядом с кнопками на 375 px название обрезалось. */
