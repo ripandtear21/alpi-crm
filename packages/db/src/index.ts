@@ -21,7 +21,7 @@ export {
   type ProjectPreset,
   presetCreatedAnything,
 } from './presets/project-preset.ts'
-export { createProject, withProject } from './project.ts'
+export { createProject, setPipedriveMirror, withProject } from './project.ts'
 export type {
   AccountTable,
   AuditLogTable,
@@ -39,6 +39,11 @@ export type {
   LostReasonGroupTable,
   LostReasonTable,
   OrganizationTable,
+  PipedriveCursorTable,
+  PipedriveInboxTable,
+  PipedriveIssueTable,
+  PipedriveRouteTable,
+  PipedriveUnmappedTable,
   PipelineTable,
   ProjectMemberTable,
   ProjectTable,

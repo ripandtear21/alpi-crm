@@ -1,7 +1,8 @@
 # Модель синхронизации: флаг зеркала, маршрут воронок, курсоры, вебхуки, проблемы, несопоставленные значения, время из Pipedrive
 
 Type: task
-Status: open
+Status: claimed 2026-12-12T20:37Z
+Branch: crm-pipedrive-sync/02
 Risk: high
 Blocked by: —
 Source: решения владельца 2026-12-04 (ADR 0008); .scratch/crm-pipedrive-sync/spec.md («Модель данных», «Запись»); docs/research/pipedrive-sync.md (раздел 4.1); отзыв на PR #172 (2026-12-04): права роли приложения на столбцы времени и на `project`, RLS у `pipedrive_issue`

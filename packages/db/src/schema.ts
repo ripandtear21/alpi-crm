@@ -20,6 +20,17 @@ export interface ProjectTable {
   timezone: Generated<string>
   created_at: Timestamp
   updated_at: Timestamp
+  /**
+   * Проект в зеркале Pipedrive (ADR 0008, 0059_pipedrive_sync_model). Ставит и снимает служебная
+   * роль (`setPipedriveMirror`).
+   */
+  pipedrive_mirror: Generated<boolean>
+  /** Когда проект вышел из зеркала Pipedrive; null — не выходил или снова в зеркале. */
+  pipedrive_switched_at: ColumnType<
+    Date | null,
+    Date | string | null | undefined,
+    Date | string | null
+  >
 }
 
 /** Доступ пользователя к проекту. Видна только в контексте своего проекта. */
@@ -1389,6 +1400,78 @@ export interface UserPreferenceTable {
   updated_at: Timestamp
 }
 
+/**
+ * Маршрут воронки Pipedrive в проект (0059_pipedrive_sync_model). Таблица аккаунта, без RLS:
+ * `project_id` — куда идут сделки воронки, а не принадлежность строки проекту.
+ */
+export interface PipedriveRouteTable {
+  id: Generated<string>
+  pipedrive_pipeline_id: number
+  project_id: string
+  /** Как называть воронку в проекте (`pipeline.code`). */
+  pipeline_code: string
+  created_at: Timestamp
+  updated_at: Timestamp
+}
+
+/** Состояние синхронизации по сущности Pipedrive. Таблица аккаунта, без RLS. */
+export interface PipedriveCursorTable {
+  entity: string
+  /** Наибольший `update_time` Pipedrive, записанный в CRM. */
+  last_update_time: Date | string | null
+  last_poll_at: Date | string | null
+  /** Последняя полная сверка. */
+  last_full_at: Date | string | null
+  /** Где остановилась фоновая загрузка истории или файлов. */
+  backfill_state: ColumnType<
+    Record<string, unknown> | null,
+    string | null | undefined,
+    string | null
+  >
+}
+
+/** Событие вебхука Pipedrive: без тела, только что перечитать. Таблица аккаунта, без RLS. */
+export interface PipedriveInboxTable {
+  id: Generated<string>
+  /** `meta.id` события: повтор не пишется. */
+  meta_id: string
+  entity: string
+  action: string
+  pipedrive_id: string
+  received_at: Timestamp
+  processed_at: Date | string | null
+}
+
+/**
+ * Проблема синхронизации: только id, коды и время. RLS по проекту; строки без проекта роли
+ * приложения не видны — их пишут и читают функции `pipedrive_account_issue_*` и
+ * `pipedrive_account_issues()`.
+ */
+export interface PipedriveIssueTable {
+  id: Generated<string>
+  project_id: string | null
+  /** Сущность Pipedrive (`deal`, `person`, `pipeline`…). */
+  entity: string
+  pipedrive_id: string
+  /** `NO_ROUTE`, `UNKNOWN_USER`, `PENDING_LINK`… */
+  code: string
+  blocking: Generated<boolean>
+  first_seen_at: Timestamp
+  last_seen_at: Timestamp
+  resolved_at: Date | string | null
+}
+
+/** Значение Pipedrive, которому нет места в CRM. RLS по проекту. */
+export interface PipedriveUnmappedTable {
+  id: Generated<string>
+  project_id: string
+  entity_type: string
+  entity_id: string
+  data: ColumnType<Record<string, unknown>, string | undefined, string>
+  created_at: Timestamp
+  updated_at: Timestamp
+}
+
 export interface Database {
   project: ProjectTable
   project_member: ProjectMemberTable
@@ -1459,4 +1542,9 @@ export interface Database {
   filter_pin: FilterPinTable
   view_setting: ViewSettingTable
   user_preference: UserPreferenceTable
+  pipedrive_route: PipedriveRouteTable
+  pipedrive_cursor: PipedriveCursorTable
+  pipedrive_inbox: PipedriveInboxTable
+  pipedrive_issue: PipedriveIssueTable
+  pipedrive_unmapped: PipedriveUnmappedTable
 }
