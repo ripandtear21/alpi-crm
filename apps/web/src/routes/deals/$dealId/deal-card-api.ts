@@ -68,6 +68,8 @@ export interface DealCard {
    * клиент меток (components/deal-labels/deal-labels-api.tsx) — «Підсумок», тикет 26.
    */
   labelIds: string[]
+  /** id сделки в Pipedrive (тикет crm-pipedrive-sync/03); null — сделки нет в Pipedrive. */
+  pipedriveId: number | null
 }
 
 /** Контакт (ContactView в apps/api/src/contacts/contacts.ts). */

@@ -10,6 +10,7 @@ import {
   purgeFromTrash,
   recordChanges,
 } from '../change-log/record.ts'
+import { pipedriveIds } from '../contacts/contacts.ts'
 import {
   type Ctx,
   fail,
@@ -89,6 +90,11 @@ export interface OrganizationView {
    * null — нет. На видимость не влияет.
    */
   ownerId: string | null
+  /**
+   * id организации в Pipedrive — внешняя ссылка проекта (тикет crm-pipedrive-sync/03,
+   * contacts/contacts.ts, pipedriveIds); null — ссылки нет.
+   */
+  pipedriveId: number | null
   createdBy: string | null
   createdAt: string
   updatedAt: string
@@ -169,6 +175,11 @@ async function views(viewer: FieldViewer, rows: OrganizationRow[]): Promise<Orga
     'organization',
     rows.map((row) => row.custom),
   )
+  const pipedrive = await pipedriveIds(
+    viewer.db,
+    'organization',
+    rows.map((row) => row.id),
+  )
   return rows.map((row, index) => ({
     id: row.id,
     name: row.name,
@@ -176,6 +187,7 @@ async function views(viewer: FieldViewer, rows: OrganizationRow[]): Promise<Orga
     website: row.website,
     custom: custom[index] ?? {},
     ownerId: row.owner_id,
+    pipedriveId: pipedrive.get(row.id) ?? null,
     createdBy: row.created_by,
     createdAt: new Date(row.created_at).toISOString(),
     updatedAt: new Date(row.updated_at).toISOString(),

@@ -14,7 +14,7 @@ import {
   type SortDirection,
 } from '@alpi/shared'
 import { type Expression, type ExpressionBuilder, type RawBuilder, type SqlBool, sql } from 'kysely'
-import type { ContactsErrorCode } from '../contacts/contacts.ts'
+import { type ContactsErrorCode, pipedriveIds } from '../contacts/contacts.ts'
 import { type Ctx, type Outcome, ok, readLimit, refuse, UUID } from '../contacts/http.ts'
 import { bothFilters, readFilterId, savedListFilter, withUnavailable } from '../contacts/list.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
@@ -159,6 +159,11 @@ export interface BoardDeal {
    * одним запросом на страницу (store.ts, dealLabelIds).
    */
   labelIds: string[]
+  /**
+   * id сделки в Pipedrive (тикет crm-pipedrive-sync/03): внешняя ссылка проекта, одним запросом
+   * на страницу (contacts/contacts.ts, pipedriveIds); null — ссылки нет.
+   */
+  pipedriveId: number | null
   // Колонки полей основного контакта и организации (тикет crm-pipedrive-look/16): свойство есть,
   // только когда его колонку просит `columns=`. Контакт вне охвата контактов роли или без права
   // «контакти: дивитись» (организация — без права «організації: дивитись», сделка без
@@ -229,6 +234,11 @@ export interface DealFilters {
   /** Контакт — основной или участник сделки. */
   contactId?: string
   organizationId?: string
+  /**
+   * Сделка со ссылкой Pipedrive с этим id (`pipedrive_id`, тикет crm-pipedrive-sync/03): 0 или 1
+   * сделка; без `status` и `archived` в запросе — любого статуса, в архиве и нет.
+   */
+  pipedriveId?: number
   status: (typeof STATUS_FILTERS)[number]
   archived: (typeof ARCHIVED_FILTERS)[number]
   /** Фильтр списка (тикет 12), уже проверенный parseFilter. */
@@ -879,6 +889,11 @@ export async function listDealsPage(
     ctx.db,
     page.map((row) => row.id),
   )
+  const pipedrive = await pipedriveIds(
+    ctx.db,
+    'deal',
+    page.map((row) => row.id),
+  )
   const only = customCodes === undefined ? undefined : new Set(customCodes)
   const custom = await visibleCustom(
     ctx,
@@ -921,6 +936,7 @@ export async function listDealsPage(
       updatedAt: new Date(row.updated_at).toISOString(),
       rottenSince: isoOrNull(row.rotten_since as Date | string | null),
       labelIds: labels.get(row.id) ?? [],
+      pipedriveId: pipedrive.get(row.id) ?? null,
       ...relatedOf(row.primary_contact_id, row.organization_id),
     })),
     next_cursor: nextCursor,

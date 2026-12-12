@@ -82,21 +82,29 @@ export interface SearchResponse {
   organizations: SearchGroup<OrganizationHit>
 }
 
-/** Что ищем: текст (`q` как есть и подстрока `pattern` для ILIKE), email или телефон. */
-type SearchQuery =
-  | { kind: 'text'; q: string; pattern: string }
+/**
+ * Что ищем: `q` — запрос как есть; текст (подстрока `pattern` для ILIKE), email или телефон.
+ * `pipedriveId` — номер сделки Pipedrive (тикет crm-pipedrive-sync/03): запрос — только цифры или
+ * «#» и цифры; null — запрос не номер.
+ */
+export type SearchQuery = { q: string; pipedriveId: number | null } & (
+  | { kind: 'text'; pattern: string }
   | { kind: 'email'; pattern: string }
   | { kind: 'phone'; e164: string }
   | { kind: 'phone-digits'; pattern: string }
+)
 
 export function parseQuery(q: string): SearchQuery {
-  if (q.includes('@')) return { kind: 'email', pattern: likePattern(q.toLowerCase()) }
+  // Заглушка ранней проверки тестов и интерфейса: номер Pipedrive ещё не распознаётся.
+  const pipedriveId = null
+  if (q.includes('@'))
+    return { q, pipedriveId, kind: 'email', pattern: likePattern(q.toLowerCase()) }
   if (PHONE_LIKE.test(q) && /\d/.test(q)) {
     const e164 = normalizePhone(q)
-    if (e164 !== null) return { kind: 'phone', e164 }
-    return { kind: 'phone-digits', pattern: likePattern(q.replace(/\D/g, '')) }
+    if (e164 !== null) return { q, pipedriveId, kind: 'phone', e164 }
+    return { q, pipedriveId, kind: 'phone-digits', pattern: likePattern(q.replace(/\D/g, '')) }
   }
-  return { kind: 'text', q, pattern: likePattern(q) }
+  return { q, pipedriveId, kind: 'text', pattern: likePattern(q) }
 }
 
 const empty = <T>(): SearchGroup<T> => ({ items: [], hasMore: false })

@@ -348,6 +348,23 @@ describe('карточка сделки: статусы', () => {
   })
 })
 
+describe('карточка сделки: номер Pipedrive (тикет crm-pipedrive-sync/03)', () => {
+  for (const language of ['uk', 'ru'] as const) {
+    it(`сделка с номером — строка «Pipedrive: № 12345» (${language})`, async () => {
+      await renderCard({
+        api: fakeDealCardApi({ deals: [sampleDeal({ pipedriveId: 12345 })] }),
+        language,
+      })
+      expect(screen.getByText('Pipedrive: № 12345')).toBeTruthy()
+    })
+  }
+
+  it('сделка без номера — строки нет', async () => {
+    await renderCard()
+    expect(screen.queryByText(/Pipedrive/)).toBeNull()
+  })
+})
+
 describe('карточка сделки: товары', () => {
   it('«Підставити» видна при расхождении сумм; после нажатия сумма сделки равна сумме строк', async () => {
     const { api } = await renderCard()

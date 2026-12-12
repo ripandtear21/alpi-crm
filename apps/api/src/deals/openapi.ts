@@ -2,7 +2,11 @@ import { NEXT_TASK_STATES } from '@alpi/shared'
 import type { Hook } from '@hono/zod-openapi'
 import { z } from '@hono/zod-openapi'
 import { fail, refuse } from '../contacts/http.ts'
-import { UnavailableConditionsSchema } from '../contacts/openapi.ts'
+import {
+  PipedriveIdOut,
+  PipedriveIdQuery,
+  UnavailableConditionsSchema,
+} from '../contacts/openapi.ts'
 import { requirePermission } from '../middleware/permissions.ts'
 import { keyRoute, PageQuerySchema, pageSchema } from '../openapi/openapi.ts'
 import { ARCHIVED_FILTERS, STATUS_FILTERS } from './board.ts'
@@ -90,6 +94,7 @@ const DEAL_EXAMPLE = {
   productsTotal: 0,
   custom: { dzherelo: 'Сайт' },
   labelIds: [EXAMPLE_IDS.label],
+  pipedriveId: 12345,
 }
 
 const BOARD_DEAL_EXAMPLE = {
@@ -125,6 +130,7 @@ const BOARD_DEAL_EXAMPLE = {
   updatedAt: '2026-11-20T09:30:00.000Z',
   rottenSince: '2026-11-27T09:30:00.000Z',
   labelIds: [EXAMPLE_IDS.label],
+  pipedriveId: 12345,
 }
 
 // ---- Схемы ----------------------------------------------------------------------------------
@@ -214,6 +220,7 @@ export const DealSchema = z
       description: 'Значения пользовательских полей по коду; полей скрытых групп нет',
     }),
     labelIds: LabelIds,
+    pipedriveId: PipedriveIdOut,
   })
   .openapi('Deal')
 
@@ -275,6 +282,7 @@ const BoardDealSchema = z
         'сделка не открыта или ещё не застоялась',
     }),
     labelIds: LabelIds,
+    pipedriveId: PipedriveIdOut,
     contactPhone: z.string().nullable().optional().openapi({
       description:
         'Колонка `contact.phone`: основной телефон основного контакта (нет основного — первый по алфавиту). Есть, только когда колонка в `columns`; null — телефона нет, контакт вне охвата контактов роли или у роли нет права смотреть контакты',
@@ -323,6 +331,9 @@ const ListQuerySchema = PageQuerySchema.extend({
     description:
       'id сохранённого фильтра сделок (`GET /v1/filters?type=deals`). Фильтр, не видимый ключу (личный или командный фильтр пользователя, фильтр другого ключа или проекта), — 404 FILTER_NOT_FOUND; фильтр контактов, организаций или задач — 422 FILTER_TYPE_MISMATCH. Вместе с `filter` — оба условия через «и». Охват роли ключа действует всегда: фильтр его не расширяет. Условие с me у ключа — 400; условие по полю, скрытому от роли ключа, не применяется — его число в `unavailableConditions` ответа',
   }),
+  pipedrive_id: PipedriveIdQuery(
+    'id сделки в Pipedrive: 0 или 1 сделка в охвате чтения роли. Без `status` и `archived` ищутся сделки любого статуса, в архиве и нет; переданные — действуют. Сделка в корзине и слитая не находятся.',
+  ),
   columns: z.string().optional().openapi({
     description:
       'Колонки списка через запятую, как у выгрузки: значения полей основного контакта и организации сделки отдаются только для перечисленных — `contact.phone`, `contact.email`, `organization.address`, `organization.website`, `contact.custom.<код>`, `organization.custom.<код>` (свойства contactPhone, contactEmail, contactCustom, organizationAddress, organizationWebsite, organizationCustom). Остальные свойства сделки отдаются всегда. Незнакомая колонка — 400; поле, которого роль не видит (скрытая группа, архив, нет права смотреть контакты или организации), — 422 CUSTOM_FIELD_UNKNOWN. Сортировки по этим колонкам нет',

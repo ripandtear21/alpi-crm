@@ -161,6 +161,11 @@ export interface ContactView {
    * нет. На охват видимости не влияет.
    */
   ownerId: string | null
+  /**
+   * id контакта (персоны) в Pipedrive — внешняя ссылка проекта (тикет crm-pipedrive-sync/03,
+   * pipedriveIds); null — ссылки нет.
+   */
+  pipedriveId: number | null
   createdBy: string | null
   createdAt: string
   updatedAt: string
@@ -335,6 +340,42 @@ async function notFound(ctx: ContactContext, id: string): Promise<Result<never>>
 
 const iso = (value: Date | string) => new Date(value).toISOString()
 
+// ---- Номер Pipedrive (тикет crm-pipedrive-sync/03, ADR 0008) --------------------------------
+// id записи в Pipedrive — внешняя ссылка `external_link` с `source = 'pipedrive'` (отдельного
+// столбца нет). Ссылки — под row-level security: запрос проекта видит только свои. Здесь же — для
+// сделок и организаций (deals/, organizations/): контакты — общий модуль записей CRM.
+
+/** Записи CRM, у которых бывает id Pipedrive в ответе и отборе. */
+export type PipedriveEntity = 'deal' | 'contact' | 'organization'
+
+/**
+ * Параметр `pipedrive_id`: нет — undefined; целое от 1 до 2^53 − 1 — число; иначе null (400 у
+ * вызывающего).
+ */
+export function readPipedriveId(_raw: string | undefined): number | null | undefined {
+  // Заглушка ранней проверки тестов и интерфейса: реализация — после ответа рецензента.
+  return undefined
+}
+
+/**
+ * Подзапрос id записей `entity` проекта со ссылкой Pipedrive `pipedriveId` (0 или 1 строка: ссылка
+ * уникальна в проекте) — для `where('id', 'in', …)`.
+ */
+export function pipedriveLinked(_entity: PipedriveEntity, _pipedriveId: number) {
+  // Заглушка ранней проверки тестов и интерфейса.
+  return sql<string>`(select null::uuid where false)`
+}
+
+/** id Pipedrive записей `entity` с id `ids` одним запросом; записи без ссылки в ответе нет. */
+export async function pipedriveIds(
+  _db: Kysely<Database>,
+  _entity: PipedriveEntity,
+  _ids: readonly string[],
+): Promise<Map<string, number>> {
+  // Заглушка ранней проверки тестов и интерфейса.
+  return new Map()
+}
+
 /**
  * Ответ API для строк контактов: телефоны и email — одним запросом на всех. Ссылка «возможный
  * дубль с» — только на контакт в охвате чтения `viewer.viewer` («чужой клиент» не выдаёт ни
@@ -398,6 +439,7 @@ export async function contactViews(
     'contact',
     rows.map((row) => row.custom),
   )
+  const pipedrive = await pipedriveIds(db, 'contact', ids)
   return rows.map((row, index) => ({
     id: row.id,
     firstName: row.first_name,
@@ -413,6 +455,7 @@ export async function contactViews(
     emails: emailsOf.get(row.id) ?? [],
     custom: custom[index] ?? {},
     ownerId: row.owner_id,
+    pipedriveId: pipedrive.get(row.id) ?? null,
     createdBy: row.created_by,
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),

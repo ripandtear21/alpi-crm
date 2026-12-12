@@ -1,7 +1,8 @@
 # Номер Pipedrive в карточке и поиске; сделка, контакт и организация по `pipedrive_id` через API
 
 Type: task
-Status: open
+Status: claimed 2026-12-12T20:37Z
+Branch: crm-pipedrive-sync/03
 Risk: high
 Blocked by: —
 Source: решение владельца 2026-12-04 (номер сделки Pipedrive виден в карточке и ищется; ADR 0008); .scratch/crm-pipedrive-sync/spec.md («API»); docs/research/pipedrive-sync.md (раздел 6, вопрос 9); решение оркестратора 2026-12-04 — поиск записей по id Pipedrive передан сюда из эпика `crm-integrations-api` (его тикет 13 удалён; `crm-integrations-api/spec.md` на ветке `docs/crm-integrations-api`, «Вне эпика»: сервисы хранят числовые id сделок и персон Pipedrive и должны найти запись по ним)

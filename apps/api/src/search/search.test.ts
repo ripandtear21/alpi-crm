@@ -197,6 +197,67 @@ describe('быстрый поиск', () => {
     })
   })
 
+  describe('номер сделки Pipedrive (тикет crm-pipedrive-sync/03)', () => {
+    /** Ссылка Pipedrive сделки `dealId` — служебным подключением. */
+    async function link(dealId: string, pipedriveId: string, project = projectA) {
+      await h.owner
+        .insertInto('external_link')
+        .values({
+          project_id: project,
+          entity_type: 'deal',
+          entity_id: dealId,
+          source: 'pipedrive',
+          external_id: pipedriveId,
+        })
+        .execute()
+    }
+
+    it('распознаёт номер: только цифры или «#» и цифры', () => {
+      expect(parseQuery('12345').pipedriveId).toBe(12345)
+      expect(parseQuery('#12345').pipedriveId).toBe(12345)
+      expect(parseQuery('9007199254740991').pipedriveId).toBe(9007199254740991)
+      for (const q of [
+        '12 345',
+        '+12345',
+        '#',
+        '##12',
+        '12345a',
+        'Курс 12345',
+        '0',
+        '9007199254740992',
+      ]) {
+        expect([q, parseQuery(q).pipedriveId]).toEqual([q, null])
+      }
+      // Цифры по-прежнему ищутся и как телефон контакта.
+      expect(parseQuery('12345')).toMatchObject({ kind: 'phone-digits' })
+    })
+
+    it('«12345» и «#12345» находят сделку по номеру первой; название из цифр — текстом', async () => {
+      const linked = await deal('Курс для Вигаданої', null)
+      const titled = await deal('Група 12345', null)
+      await link(linked, '12345')
+      for (const q of ['12345', '#12345']) {
+        expect([q, ids((await search(admin, q)).deals)[0]]).toEqual([q, linked])
+      }
+      expect(ids((await search(admin, '12345')).deals)).toEqual([linked, titled])
+      // Номер ищется целиком: часть номера сделку по ссылке не находит, название — находит.
+      const partial = ids((await search(admin, '123')).deals)
+      expect(partial).not.toContain(linked)
+      expect(partial).toContain(titled)
+    })
+
+    it('номер из другого проекта и сделка вне охвата не находятся', async () => {
+      const inB = await deal('Угода Б', null, projectB)
+      await link(inB, '54321', projectB)
+      expect(ids((await search(admin, '54321', projectA)).deals)).toEqual([])
+      expect(ids((await search(admin, '54321', projectB)).deals)).toEqual([inB])
+      const foreign = await deal('Угода колеги', colleague.id)
+      await link(foreign, '54322')
+      expect(ids((await search(manager, '54322')).deals)).toEqual([])
+      expect(ids((await search(colleague, '54322')).deals)).toEqual([foreign])
+    })
+  })
+
   it('контакт проекта Б с тем же телефоном не находится в проекте А', async () => {
     const inA = await contact({ firstName: 'Остап', phone: '+380509876543' })
     const inB = await contact({ firstName: 'Остап', phone: '+380509876543', project: projectB })
