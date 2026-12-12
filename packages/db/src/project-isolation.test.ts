@@ -3163,6 +3163,16 @@ describe('схема и изоляция проектов', () => {
       ])
     })
 
+    it('индекс external_link_entity_idx: номер Pipedrive ищется по записи CRM', async () => {
+      const { rows } = await sql<{ definition: string }>`
+        select indexdef as definition from pg_indexes
+        where schemaname = 'public' and tablename = 'external_link'
+          and indexname = 'external_link_entity_idx'
+      `.execute(owner)
+      expect(rows).toHaveLength(1)
+      expect(rows[0]?.definition).toMatch(/\(project_id, entity_type, source, entity_id\)$/)
+    })
+
     it('функции 0059 — security definer с фиксированным search_path, EXECUTE только у alpi_app', async () => {
       const { rows } = await sql<{
         name: string

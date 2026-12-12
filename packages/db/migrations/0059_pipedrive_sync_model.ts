@@ -119,6 +119,14 @@ export async function up(db: Kysely<unknown>): Promise<void> {
       on pipedrive_issue (entity, pipedrive_id, code, project_id) nulls not distinct
       where resolved_at is null
   `.execute(db)
+  // Номер Pipedrive записи CRM: ответы сделки, контакта, организации и страницы их списков ищут
+  // ссылку по записи (тикет crm-pipedrive-sync/03, pipedriveIds в apps/api/src/contacts/contacts.ts),
+  // а уникальный ключ external_link (0001) начинается с external_id и такому поиску не помогает.
+  // После первичной загрузки (тикет 15) в external_link — все перенесённые записи.
+  await sql`
+    create index external_link_entity_idx
+      on external_link (project_id, entity_type, source, entity_id)
+  `.execute(db)
   await sql`
     create table pipedrive_unmapped (
       id uuid primary key default gen_random_uuid(),
@@ -386,6 +394,7 @@ export async function down(db: Kysely<unknown>): Promise<void> {
   await sql`
     drop function public.pipedrive_account_issue_raise(text, text, text, boolean)
   `.execute(db)
+  await sql`drop index external_link_entity_idx`.execute(db)
   for (const table of [...PROJECT_TABLES, ...ACCOUNT_TABLES]) {
     await sql`drop table ${sql.table(table)}`.execute(db)
   }

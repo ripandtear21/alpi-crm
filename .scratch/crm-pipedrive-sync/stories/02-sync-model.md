@@ -6,6 +6,7 @@ Kind: pr · Epic: crm-pipedrive-sync · Ticket: 02 · PR: - · Language: ru
 
 В базе не было места для синхронизации с Pipedrive. Не было флага «проект в зеркале», маршрута воронки Pipedrive в проект, курсоров, входящих событий вебхука, проблем синхронизации и значений без пары в CRM. Тикетам записи (06–14) нужна единая точка для ссылок `external_link` и для проблем. Ещё два препятствия. Роль приложения не может вставить время записи из Pipedrive (`created_at`, `updated_at`, `stage_changed_at`). Триггер `deal_touch` (0040) сдвигал «Час оновлення» сделки при каждой заметке, в том числе перенесённой.
 - Требование: [Что сделать](../issues/02-sync-model.md#что-сделать)
+- Дополнение по решению оркестратора: миграция добавляет индекс `external_link_entity_idx` `(project_id, entity_type, source, entity_id)` — тикет 03 этой волны ищет номер Pipedrive по записи CRM на каждом ответе и странице списка (`pipedriveIds` в `apps/api/src/contacts/contacts.ts`), а уникальный ключ `external_link` начинается с `external_id` и такому поиску не помогает.
 
 ## 2. Проблемы синхронизации: только id и код, одна открытая на ключ
 
@@ -37,7 +38,7 @@ Code: `packages/db/migrations/0059_pipedrive_sync_model.ts:105-121` · key lines
 
 ## 3. RLS у проблем и несопоставленных значений; строки без проекта — только функциями аккаунта
 
-Code: `packages/db/migrations/0059_pipedrive_sync_model.ts:185-202` · key lines: 189, 191, 195, 196
+Code: `packages/db/migrations/0059_pipedrive_sync_model.ts:193-210` · key lines: 197, 199, 203, 204
 ```ts
     create function public.pipedrive_account_issue_resolve(
       p_entity text, p_pipedrive_id text, p_code text
@@ -66,7 +67,7 @@ Code: `packages/db/migrations/0059_pipedrive_sync_model.ts:185-202` · key lines
 
 ## 4. Время из Pipedrive: проверки до записи
 
-Code: `packages/db/migrations/0059_pipedrive_sync_model.ts:259-306` · key lines: 259, 264, 268, 278, 288, 300
+Code: `packages/db/migrations/0059_pipedrive_sync_model.ts:267-314` · key lines: 267, 272, 276, 286, 296, 308
 ```ts
       if coalesce(current_setting('app.sync_source', true), '') <> 'pipedrive' then
         raise exception
@@ -125,7 +126,7 @@ Code: `packages/db/migrations/0059_pipedrive_sync_model.ts:259-306` · key lines
 
 ## 5. deal_touch пропускает транзакцию синхронизации
 
-Code: `packages/db/migrations/0059_pipedrive_sync_model.ts:341-354` · key lines: 344, 345, 354
+Code: `packages/db/migrations/0059_pipedrive_sync_model.ts:349-362` · key lines: 352, 353, 362
 ```ts
 function dealTouch(skipSync: boolean) {
   const skip = skipSync
@@ -276,7 +277,7 @@ export async function setPipedriveMirror(
 
 ## 10. Как проверено
 
-- `pnpm vitest run packages/db/src/project-isolation.test.ts apps/api/src/pipedrive-sync/context.test.ts apps/api/src/pipedrive-sync/links.test.ts` — exit 0 (95 тестов).
+- `pnpm vitest run packages/db/src/project-isolation.test.ts apps/api/src/pipedrive-sync/context.test.ts apps/api/src/pipedrive-sync/links.test.ts` — exit 0 (96 тестов).
 - `pnpm vitest run packages/db/src apps/api/src/deals/updated-at-touch.test.ts` — exit 0 (13 файлов): откаты миграций и «Час оновлення» без флага.
 - `gate fast` (lint, typecheck) — exit 0.
 - 8 мутантов (флаг, ссылка, проект в update, белый список, `project_id is null` у функций аккаунта, `pipedrive_switched_at`, ошибка `link`, пропуск `deal_touch`) — каждый красный.
@@ -285,10 +286,10 @@ export async function setPipedriveMirror(
 
 1. Почему функция `pipedrive_account_issue_resolve` проверяет `project_id is null`, хотя таблица под RLS?
    - Ответ: функция `security definer` выполняется владельцем таблиц, на него политика не действует. Без условия она закрыла бы проблемы с тем же ключом во всех проектах.
-   - Строки: `packages/db/migrations/0059_pipedrive_sync_model.ts:195-197`
+   - Строки: `packages/db/migrations/0059_pipedrive_sync_model.ts:203-205`
 2. Что не даёт синхронизации проекта A поменять время сделки проекта B через подложную ссылку в A?
    - Ответ: `update` в функции идёт с условием `project_id = $3`, где `$3` — проект транзакции. Сделка B под это условие не подходит, ноль строк — исключение.
-   - Строки: `packages/db/migrations/0059_pipedrive_sync_model.ts:300-306`
+   - Строки: `packages/db/migrations/0059_pipedrive_sync_model.ts:308-314`
 3. Почему флаг `app.sync_source` не защищает `pipedrive_apply_source_times`?
    - Ответ: настройку транзакции выставляет любая роль, в том числе роль приложения из любого кода. Защита — проверки проекта и ссылки pipedrive перед записью.
-   - Строки: `packages/db/migrations/0059_pipedrive_sync_model.ts:288-295`
+   - Строки: `packages/db/migrations/0059_pipedrive_sync_model.ts:296-303`
