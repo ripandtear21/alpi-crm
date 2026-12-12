@@ -192,3 +192,69 @@ Code: `apps/web/src/routes/deals/$dealId/deal-card-page.tsx:279-284` · key line
 3. Что не даёт ключу проекта A найти запись проекта B с тем же номером?
    - Ответ: политика row-level security на `external_link` и на самих таблицах: подзапрос видит только ссылки проекта транзакции, явного `project_id` в нём нет.
    - Строки: `apps/api/src/contacts/contacts.ts:381-388`
+
+## 10. Что нашёл review и что осталось
+
+> VERIFIED
+>
+> Act on: ничего.
+>
+> Consider:
+> - `apps/api/src/contacts/contacts.ts:415` — [low] если у записи две ссылки на Pipedrive, побеждает самая ранняя по `created_at`. Если `relink` (тикет 02) не обновляет `created_at`, после объединения записей в Pipedrive карточка покажет номер проигравшей записи. Поиск по обоим номерам находит победителя (`apps/api/src/deals/pipedrive-id.test.ts:355`). Правило нужно закрепить в тикете 02: `relink` ставит `created_at = now()` или признак «перенесена».
+>
+> Noted:
+> - `apps/api/src/contacts/contacts.ts:420` — индекса по `entity_id` нет; его добавляет миграция 0059 тикета 02.
+> - `apps/api/src/search/search.ts:137` — запрос из одних цифр теперь ищет сделки и по названию; это заявлено в тикете и в Code story.
+> - `apps/api/src/deals/board.ts:323-336` — фильтр `pipedrive_id` работает в счётчике, канбане, итогах и выгрузке; охват роли сохраняется.
+> - Ограничения спецификации выполнены: номер хранится только в `external_link` с `source='pipedrive'`, токена в диффе нет, изоляция проектов покрыта тестами.
+>
+> Проверено: vitest по 3 файлам (130 тестов) exit 0, `pnpm lint` exit 0, `pnpm typecheck` exit 0, story-check exit 0, CI 49025540322 success на `93b52043`.
+> Не удалось проверить: мутанты не запускались; как `relink` из тикета 02 обращается с `created_at`.
+>
+> Review depth: low
+> Review tokens: 83372
+>
+> Could not verify: мутанты не запускались; как relink из тикета 02 обращается с created_at
+
+Code: `apps/api/src/contacts/contacts.ts:415-415` · key lines: 415
+
+```ts
+    .where('entity_id', 'in', [...ids])
+```
+
+Code: `apps/api/src/deals/pipedrive-id.test.ts:355-355` · key lines: 355
+
+```ts
+  describe('две ссылки у одной записи (объединение в Pipedrive)', () => {
+```
+
+Code: `apps/api/src/contacts/contacts.ts:420-420` · key lines: 420
+
+```ts
+  for (const row of rows) {
+```
+
+Code: `apps/api/src/search/search.ts:137-137` · key lines: 137
+
+```ts
+  // Номер Pipedrive из одних цифр — запрос вида «телефон»: название ищется теми же цифрами.
+```
+
+Code: `apps/api/src/deals/board.ts:323-336` · key lines: 323
+
+```ts
+  // Сделка по id Pipedrive (тикет crm-pipedrive-sync/03): номер ищет одну сделку, какой бы она
+  // ни была, поэтому без `status` и `archived` — любой статус, в архиве и нет.
+  const pipedriveId = readPipedriveId(c.req.query('pipedrive_id'))
+  if (pipedriveId === null) return invalid('pipedrive_id')
+  const byPipedrive = pipedriveId !== undefined
+  const rawStatus = c.req.query('status')
+  // Умолчание: ключ API (actorId null) — any, сессия — open (комментарий в начале файла).
+  const explicitStatus = oneOf(
+    STATUS_FILTERS,
+    rawStatus,
+    byPipedrive || ctx.actorId === null ? 'any' : 'open',
+  )
+  if (explicitStatus === undefined) return invalid('status')
+  const archived = oneOf(ARCHIVED_FILTERS, c.req.query('archived'), byPipedrive ? 'any' : 'false')
+```

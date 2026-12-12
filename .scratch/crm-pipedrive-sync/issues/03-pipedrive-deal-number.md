@@ -1,7 +1,8 @@
 # Номер Pipedrive в карточке и поиске; сделка, контакт и организация по `pipedrive_id` через API
 
 Type: task
-Status: claimed 2026-12-12T20:37Z
+Status: done 2026-12-12T23:38Z
+PR: #318
 Branch: crm-pipedrive-sync/03
 Risk: high
 Blocked by: —
@@ -34,6 +35,7 @@ Id Pipedrive записи — внешняя ссылка `external_link` (`enti
 
 - [ ] Тест API: сделка, контакт и организация со ссылкой `pipedrive` 12345 — `pipedriveId: 12345`; без ссылки — `null`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/pipedrive-id.test.ts` exit 0 · mac - · 6f98722a881dd6b3f44bfd0077dc7211d437d8ee
+  - evidence: review pass · PR #318 · - - · 8cd57a1f5628090cbc6da84d890d95f216d02d33
 - [ ] Тест ключом API: `GET /v1/deals?pipedrive_id=12345`, `/v1/contacts?pipedrive_id=…`, `/v1/organizations?pipedrive_id=…` находят запись; несуществующий id — пустой список; ссылка того же номера в другом проекте не находится; сделка вне охвата роли не отдаётся, контакт вне охвата — `outOfScope`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/pipedrive-id.test.ts` exit 0 · mac - · 6f98722a881dd6b3f44bfd0077dc7211d437d8ee
 - [ ] Тест: `pipedrive_id` вместе с `phone` или `name` — `400`; `pipedrive_id=abc` — `400`.
@@ -45,6 +47,7 @@ Id Pipedrive записи — внешняя ссылка `external_link` (`enti
 - [ ] `GET /v1/openapi.json` описывает `pipedriveId` и `pipedrive_id`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/pipedrive-id.test.ts` exit 0 · mac - · 6f98722a881dd6b3f44bfd0077dc7211d437d8ee
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/49040714680 · ci - · 8cd57a1f5628090cbc6da84d890d95f216d02d33
 
 Проверка: max-review и линза безопасности (`security`) — новый отбор ключом API не расширяет охват и не пересекает проекты.
 
