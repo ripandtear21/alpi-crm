@@ -194,8 +194,8 @@ export function LabelSelect({
     root.current?.querySelector<HTMLInputElement>('.deal-label-select__popup input')?.focus()
     // Список ниже поля может уйти под нижнюю панель окна «Нова угода» (тикет 66): прокручиваем
     // тело окна так, чтобы список был виден. Сразу и ещё раз в конце анимации появления
-    // (.ui-popup, palette-in): пока она идёт, панель меньше и тело окна не докручивается до её
-    // низа. `?.` — в jsdom тестов scrollIntoView нет.
+    // (.ui-popup, palette-in — scale от 0.96): пока она идёт, панель меньше, и тело окна не
+    // докручивается до её низа на 7–8 px. `?.` — в jsdom тестов scrollIntoView нет.
     const popup = root.current?.querySelector<HTMLElement>('.deal-label-select__popup')
     const reveal = () => popup?.scrollIntoView?.({ block: 'nearest' })
     const revealAfterAnimation = (event: AnimationEvent) => {
