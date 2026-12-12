@@ -1,4 +1,5 @@
 import {
+  type ConditionEntity,
   type FieldDefinitionSummary,
   type FieldEntity,
   type FieldType,
@@ -9,7 +10,7 @@ import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, it } from 'vitest'
-import { customFieldOf } from '../../../components/filter-menu/condition-row.tsx'
+import { customFieldOf, objectOf } from '../../../components/filter-menu/condition-row.tsx'
 import { fakeFilter } from '../../../components/filter-menu/fake-filter-menu-api.ts'
 import { fakeProjectsApi } from '../../../components/project-switcher/fake-projects-api.ts'
 import { createI18n } from '../../../i18n/index.ts'
@@ -92,7 +93,7 @@ const table = () => screen.findByRole('table', { name: /за фільтром/ }
 async function openEditor(): Promise<HTMLElement> {
   fireEvent.click(await screen.findByRole('button', { name: /^Фільтр: / }))
   fireEvent.click(await screen.findByRole('button', { name: '+ Новий фільтр' }))
-  return screen.findByRole('dialog', { name: 'Фільтр' })
+  return screen.findByRole('dialog', { name: 'Новий фільтр' })
 }
 
 async function titles(): Promise<string[]> {
@@ -257,11 +258,37 @@ describe('поля на карточке канбана', () => {
 })
 
 describe('поля связанных записей в условиях (crm-filters/34)', () => {
-  /** Подписи полей группы `group` в выборе «Поле» последней строки условия. */
-  function groupOptions(panel: HTMLElement, group: string): string[] {
-    const select = within(panel).getAllByLabelText('Поле').at(-1) as HTMLSelectElement
-    const found = [...select.querySelectorAll('optgroup')].find((g) => g.label === group)
-    return [...(found?.querySelectorAll('option') ?? [])].map((o) => o.textContent ?? '')
+  const lastRow = (panel: HTMLElement) =>
+    Array.from(panel.querySelectorAll<HTMLElement>('fieldset.filter-condition')).at(
+      -1,
+    ) as HTMLElement
+
+  /**
+   * Подписи полей объекта `object` в выборе «Поле» последней строки условия (тикет
+   * crm-pipedrive-look/65): объект выбирают первым, в «Поле» — только его поля, подписи без
+   * записи впереди; системные — сами по себе, пользовательские — в группе «Додаткові поля».
+   */
+  function objectFields(
+    panel: HTMLElement,
+    object: string,
+  ): { system: string[]; custom: string[] } {
+    const row = lastRow(panel)
+    fireEvent.change(within(row).getByLabelText("Об'єкт"), { target: { value: object } })
+    const select = within(row).getByLabelText('Поле') as HTMLSelectElement
+    const labels = (options: Iterable<Element>) => Array.from(options, (o) => o.textContent ?? '')
+    return {
+      system: labels(select.querySelectorAll(':scope > option')),
+      custom: labels(select.querySelectorAll('optgroup[label="Додаткові поля"] > option')),
+    }
+  }
+
+  /** Поле `field` в последней строке условия: сначала его объект. */
+  function chooseField(panel: HTMLElement, entity: ConditionEntity, field: string) {
+    const row = lastRow(panel)
+    fireEvent.change(within(row).getByLabelText("Об'єкт"), {
+      target: { value: objectOf(entity, field) },
+    })
+    fireEvent.change(within(row).getByLabelText('Поле'), { target: { value: field } })
   }
 
   function addCondition(panel: HTMLElement) {
@@ -279,22 +306,21 @@ describe('поля связанных записей в условиях (crm-fi
     await renderAt('/contacts', api)
     const panel = await openEditor()
     addCondition(panel)
-    await waitFor(() => expect(groupOptions(panel, 'Угода')).toContain('Угода: Канал угоди'))
-    expect(groupOptions(panel, 'Угода')).toEqual(
+    await waitFor(() => expect(objectFields(panel, 'deal').custom).toContain('Канал угоди'))
+    expect(objectFields(panel, 'deal').system).toEqual(
       expect.arrayContaining([
-        'Угода: Етап',
-        'Угода: Реєстрація: Дата реєстрації',
-        'Угода: Реєстрація: UTM source',
-        'Угода: Реєстрація: Сторінка',
+        'Етап',
+        'Реєстрація: Дата реєстрації',
+        'Реєстрація: UTM source',
+        'Реєстрація: Сторінка',
       ]),
     )
-    expect(groupOptions(panel, 'Організація')).toContain('Організація: Розмір')
-    // Свои поля — по-прежнему в «Додаткові поля», поля связанных записей там не повторяются.
-    expect(groupOptions(panel, 'Додаткові поля')).toEqual(['Вік'])
+    expect(objectFields(panel, 'organization').custom).toContain('Розмір')
+    // Свои поля — в «Додаткові поля» объекта самого списка, поля связанных записей там не
+    // повторяются.
+    expect(objectFields(panel, objectOf('contacts', `custom.${age.id}`)).custom).toEqual(['Вік'])
 
-    fireEvent.change(within(panel).getByLabelText('Поле'), {
-      target: { value: `deal.custom.${channel.id}` },
-    })
+    chooseField(panel, 'contacts', `deal.custom.${channel.id}`)
     expect(
       within(within(panel).getByLabelText('Умова'))
         .getAllByRole('option')
@@ -302,16 +328,15 @@ describe('поля связанных записей в условиях (crm-fi
     ).toContain('містить')
     fireEvent.change(within(panel).getByLabelText('Значення'), { target: { value: 'партнер' } })
     addCondition(panel)
-    fireEvent.change(within(panel).getAllByLabelText('Поле').at(-1) as HTMLElement, {
-      target: { value: 'deal.registration.utmSource' },
-    })
+    chooseField(panel, 'contacts', 'deal.registration.utmSource')
     fireEvent.change(within(panel).getAllByLabelText('Значення').at(-1) as HTMLElement, {
       target: { value: 'facebook' },
     })
+    // Название — поле самого окна, «Зберегти» — в его подвале (тикет crm-pipedrive-look/65).
+    fireEvent.change(within(panel).getByLabelText('Назва фільтра'), {
+      target: { value: 'Партнери' },
+    })
     fireEvent.click(within(panel).getByRole('button', { name: 'Зберегти' }))
-    const form = within(panel).getByRole('form', { name: 'Зберегти фільтр' })
-    fireEvent.change(within(form).getByLabelText('Назва'), { target: { value: 'Партнери' } })
-    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
 
     expect(await screen.findByRole('button', { name: 'Фільтр: Партнери' })).toBeTruthy()
     const created = api.menu.saved.find((f) => f.name === 'Партнери')
@@ -326,11 +351,19 @@ describe('поля связанных записей в условиях (crm-fi
     const popup = await screen.findByRole('dialog', { name: 'Фільтр' })
     fireEvent.click(within(popup).getByRole('tab', { name: 'Фільтри' }))
     fireEvent.click(await within(popup).findByRole('menuitem', { name: 'Змінити «Партнери»' }))
-    const again = await screen.findByRole('dialog', { name: 'Партнери' })
-    const selected = within(again)
-      .getAllByLabelText('Поле')
-      .map((s) => (s as HTMLSelectElement).selectedOptions[0]?.textContent)
-    expect(selected).toEqual(['Угода: Канал угоди', 'Угода: Реєстрація: UTM source'])
+    const again = await screen.findByRole('dialog', { name: 'Редагувати фільтр «Партнери»' })
+    const selected = (label: string) =>
+      within(again)
+        .getAllByLabelText(label)
+        .map((s) => (s as HTMLSelectElement).selectedOptions[0]?.textContent)
+    expect(selected("Об'єкт")).toEqual(['Угода', 'Угода'])
+    expect(selected('Поле')).toEqual(['Канал угоди', 'Реєстрація: UTM source'])
+    // Полная подпись поля — с записью впереди — в подписи строки условия.
+    const legends = Array.from(
+      again.querySelectorAll('fieldset.filter-condition > legend'),
+      (legend) => legend.textContent,
+    )
+    expect(legends).toEqual(['Угода: Канал угоди', 'Угода: Реєстрація: UTM source'])
   }, 15_000)
 
   it('поле связанной записи — только по ключу с её префиксом, своё — только без префикса', () => {
@@ -353,12 +386,10 @@ describe('поля связанных записей в условиях (crm-fi
     await renderAt('/deals/list', api)
     const panel = await openEditor()
     addCondition(panel)
-    await waitFor(() => expect(groupOptions(panel, 'Контакт')).toContain('Контакт: Вік'))
-    expect(groupOptions(panel, 'Організація')).toContain('Організація: Розмір')
-    expect(groupOptions(panel, 'Додаткові поля')).toEqual(['Поле score', 'Поле size'])
-    fireEvent.change(within(panel).getByLabelText('Поле'), {
-      target: { value: `contact.custom.${age.id}` },
-    })
+    await waitFor(() => expect(objectFields(panel, 'contact').custom).toContain('Вік'))
+    expect(objectFields(panel, 'organization').custom).toContain('Розмір')
+    expect(objectFields(panel, 'deal').custom).toEqual(['Поле score', 'Поле size'])
+    chooseField(panel, 'deals', `contact.custom.${age.id}`)
     fireEvent.change(within(panel).getByLabelText('Умова'), { target: { value: 'gt' } })
     fireEvent.change(within(panel).getByLabelText('Значення'), { target: { value: '30' } })
     fireEvent.click(within(panel).getByRole('button', { name: 'Застосувати' }))
@@ -385,8 +416,8 @@ describe('поля связанных записей в условиях (crm-fi
     await renderAt('/contacts', api)
     const panel = await openEditor()
     addCondition(panel)
-    await waitFor(() => expect(groupOptions(panel, 'Угода')).toContain('Угода: Відкрите поле'))
-    expect(groupOptions(panel, 'Угода')).not.toContain('Угода: Таємне поле')
+    await waitFor(() => expect(objectFields(panel, 'deal').custom).toContain('Відкрите поле'))
+    expect(objectFields(panel, 'deal').custom).not.toContain('Таємне поле')
     cleanup()
 
     const noDeals = fullPermissions()
@@ -398,10 +429,8 @@ describe('поля связанных записей в условиях (crm-fi
     const second = await openEditor()
     addCondition(second)
     // Поля организации пришли тем же запросом — значит, отказ по сделкам уже получен.
-    await waitFor(() =>
-      expect(groupOptions(second, 'Організація')).toContain('Організація: Розмір'),
-    )
-    expect(groupOptions(second, 'Угода')).toContain('Угода: Етап')
-    expect(groupOptions(second, 'Угода')).not.toContain('Угода: Відкрите поле')
+    await waitFor(() => expect(objectFields(second, 'organization').custom).toContain('Розмір'))
+    expect(objectFields(second, 'deal').system).toContain('Етап')
+    expect(objectFields(second, 'deal').custom).not.toContain('Відкрите поле')
   })
 })

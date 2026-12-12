@@ -1,4 +1,10 @@
-import { FILTER_FIELDS, type FilterOperator, type FilterValue } from '@alpi/shared'
+import {
+  FILTER_FIELDS,
+  type FilterFieldSpec,
+  type FilterOperator,
+  type FilterValue,
+  operatorsOf,
+} from '@alpi/shared'
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -97,9 +103,14 @@ describe('строка условия: раскладка как в Pipedrive', 
     fireEvent.change(within(row).getByRole('combobox', { name: "Об'єкт" }), {
       target: { value: 'contact' },
     })
-    const first = Object.keys(FILTER_FIELDS.deals).find((field) => field.startsWith('contact.'))
+    const fields = FILTER_FIELDS.deals as Record<string, FilterFieldSpec>
+    const first = Object.keys(fields).find((field) => field.startsWith('contact.')) as string
     expect(onChange).toHaveBeenCalledOnce()
-    expect(onChange.mock.calls[0]?.[0]).toMatchObject({ field: first, value: undefined })
+    expect(onChange.mock.calls[0]?.[0]).toMatchObject({
+      field: first,
+      op: operatorsOf(fields[first] as FilterFieldSpec)[0],
+      value: undefined,
+    })
   })
 
   it('несколько значений списка — чипами; × убирает чип', () => {
@@ -148,14 +159,12 @@ describe('объект поля условия', () => {
   })
 
   it('системное поле — по префиксу, своё пользовательское — объект списка', () => {
-    expect(objectOf('deals', 'title', [])).toBe('deal')
-    expect(objectOf('deals', 'product', [])).toBe('product')
-    expect(objectOf('deals', 'contact.name', [])).toBe('contact')
-    expect(objectOf('organizations', 'contact.language', [])).toBe('person')
-    expect(objectOf('contacts', 'name', [])).toBe('person')
-    expect(objectOf('deals', 'custom.00000000-0000-4000-9650-0000000000aa', [])).toBe('deal')
-    expect(objectOf('contacts', 'deal.custom.00000000-0000-4000-9650-0000000000aa', [])).toBe(
-      'deal',
-    )
+    expect(objectOf('deals', 'title')).toBe('deal')
+    expect(objectOf('deals', 'product')).toBe('product')
+    expect(objectOf('deals', 'contact.name')).toBe('contact')
+    expect(objectOf('organizations', 'contact.language')).toBe('person')
+    expect(objectOf('contacts', 'name')).toBe('person')
+    expect(objectOf('deals', 'custom.00000000-0000-4000-9650-0000000000aa')).toBe('deal')
+    expect(objectOf('contacts', 'deal.custom.00000000-0000-4000-9650-0000000000aa')).toBe('deal')
   })
 })

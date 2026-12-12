@@ -70,7 +70,7 @@ const table = () => screen.findByRole('table', { name: /за фільтром/ }
 async function openEditor(): Promise<HTMLElement> {
   fireEvent.click(await screen.findByRole('button', { name: /^Фільтр: / }))
   fireEvent.click(await screen.findByRole('button', { name: '+ Новий фільтр' }))
-  return screen.findByRole('dialog', { name: 'Фільтр' })
+  return screen.findByRole('dialog', { name: 'Новий фільтр' })
 }
 
 /** Кнопка меню «⋯» панели списка (тикет crm-pipedrive-look/51). */
@@ -1436,7 +1436,7 @@ describe('список сделок', () => {
     }, 15_000)
   })
 
-  it('сохранение из редактора: без права «спільні фільтри» — только «Тільки я»; фильтр в «Фільтри» меню', async () => {
+  it('сохранение из редактора: без права «спільні фільтри» — только «Особистий»; фильтр в «Фільтри» меню', async () => {
     const api = await renderAt(
       '/p/alpi/deals/list',
       fakeListsApi({ deals: [fakeDealRow()] }, without(fullPermissions(), ['shared_filters'])),
@@ -1447,14 +1447,13 @@ describe('список сделок', () => {
     )
     fireEvent.change(within(panel).getByLabelText('Поле'), { target: { value: 'status' } })
     fireEvent.change(within(panel).getByLabelText('Значення'), { target: { value: 'won' } })
-    fireEvent.click(within(panel).getByRole('button', { name: 'Зберегти' }))
-    const form = within(panel).getByRole('form', { name: 'Зберегти фільтр' })
-    const options = within(within(form).getByLabelText('Хто бачить'))
+    // Название и видимость — прямо в окне; «Зберегти» окна сохраняет.
+    const options = within(within(panel).getByLabelText('Видимість'))
       .getAllByRole('option')
       .map((o) => o.textContent)
-    expect(options).toEqual(['Тільки я'])
-    fireEvent.change(within(form).getByLabelText('Назва'), { target: { value: 'Мої' } })
-    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
+    expect(options).toEqual(['Особистий'])
+    fireEvent.change(within(panel).getByLabelText('Назва фільтра'), { target: { value: 'Мої' } })
+    fireEvent.click(within(panel).getByRole('button', { name: 'Зберегти' }))
     expect(await screen.findByRole('button', { name: 'Фільтр: Мої' })).toBeTruthy()
     expect(api.menu.saved.map((f) => [f.name, f.visibility])).toEqual([['Мої', 'personal']])
   })
@@ -1467,12 +1466,10 @@ describe('список сделок', () => {
     )
     fireEvent.change(within(panel).getByLabelText('Поле'), { target: { value: 'status' } })
     fireEvent.change(within(panel).getByLabelText('Значення'), { target: { value: 'won' } })
-    fireEvent.click(within(panel).getByRole('button', { name: 'Зберегти' }))
-    const form = within(panel).getByRole('form', { name: 'Зберегти фільтр' })
-    const options = within(within(form).getByLabelText('Хто бачить'))
+    const options = within(within(panel).getByLabelText('Видимість'))
       .getAllByRole('option')
       .map((o) => o.textContent)
-    expect(options).toEqual(['Тільки я', 'Моя команда', 'Увесь проєкт'])
+    expect(options).toEqual(['Особистий', 'Команда', 'Загальний фільтр'])
   })
 })
 
@@ -1834,7 +1831,7 @@ describe('канбан и фильтр', () => {
     fireEvent.click(await screen.findByRole('button', { name: /^Фільтр: / }))
     const popup = await screen.findByRole('dialog', { name: 'Фільтр' })
     fireEvent.click(within(popup).getByRole('button', { name: '+ Новий фільтр' }))
-    const panel = await screen.findByRole('dialog', { name: 'Фільтр' })
+    const panel = await screen.findByRole('dialog', { name: 'Новий фільтр' })
     fireEvent.click(
       within(panel).getAllByRole('button', { name: 'Додати умову' })[0] as HTMLElement,
     )

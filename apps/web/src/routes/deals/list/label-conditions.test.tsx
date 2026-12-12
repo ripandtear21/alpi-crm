@@ -1,4 +1,9 @@
-import { type FilterCondition, type FilterGroup, parseFilter } from '@alpi/shared'
+import {
+  type ConditionEntity,
+  type FilterCondition,
+  type FilterGroup,
+  parseFilter,
+} from '@alpi/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -10,6 +15,7 @@ import {
   fakeDealLabelsApi,
 } from '../../../components/deal-labels/fake-deal-labels-api.ts'
 import { axeViolations } from '../../../components/filter-menu/axe.ts'
+import { objectOf } from '../../../components/filter-menu/condition-row.tsx'
 import { fakeFilter } from '../../../components/filter-menu/fake-filter-menu-api.ts'
 import { fakeProjectsApi } from '../../../components/project-switcher/fake-projects-api.ts'
 import { createI18n } from '../../../i18n/index.ts'
@@ -39,7 +45,11 @@ afterEach(() => {
   window.localStorage.clear()
 })
 
+/** Сущность открытого экрана: по ней addCondition находит объект поля. */
+let entity: ConditionEntity = 'deals'
+
 async function renderAt(path: string, lists: FakeListsApi) {
+  entity = path.startsWith('/contacts') ? 'contacts' : 'deals'
   const queryClient = new QueryClient()
   const router = createAppRouter({
     history: createMemoryHistory({ initialEntries: [path] }),
@@ -67,15 +77,21 @@ async function renderAt(path: string, lists: FakeListsApi) {
 async function openNew(): Promise<HTMLElement> {
   fireEvent.click(await screen.findByRole('button', { name: /^Фільтр: / }))
   fireEvent.click(await screen.findByRole('button', { name: '+ Новий фільтр' }))
-  return screen.findByRole('dialog', { name: 'Фільтр' })
+  return screen.findByRole('dialog', { name: 'Новий фільтр' })
 }
 
-/** Новая строка условия с полем `field` и оператором `op`. */
+/**
+ * Новая строка условия в блоке «ВСЕ» (первая «Додати умову» окна) с полем `field` и оператором
+ * `op`: сначала объект поля — в выборе поля только поля объекта (тикет crm-pipedrive-look/65).
+ */
 function addCondition(panel: HTMLElement, field: string, op: string): HTMLElement {
   const add = within(panel).getAllByRole('button', { name: 'Додати умову' })
-  fireEvent.click(add.at(-1) as HTMLElement)
+  fireEvent.click(add[0] as HTMLElement)
   const rows = panel.querySelectorAll<HTMLElement>('fieldset.filter-condition')
   const row = rows[rows.length - 1] as HTMLElement
+  fireEvent.change(within(row).getByLabelText("Об'єкт"), {
+    target: { value: objectOf(entity, field) },
+  })
   fireEvent.change(within(row).getByLabelText('Поле'), { target: { value: field } })
   fireEvent.change(within(row).getByLabelText('Умова'), { target: { value: op } })
   return row
@@ -103,7 +119,8 @@ describe('поле «Мітки» в редакторе фильтра (crm-pipe
     const first = addCondition(panel, 'labels', 'eq')
     const field = within(first).getByLabelText('Поле') as HTMLSelectElement
     expect(field.selectedOptions[0]?.textContent).toBe('Мітки')
-    expect(field.selectedOptions[0]?.parentElement?.getAttribute('label')).toBe('Угода')
+    const object = within(first).getByLabelText("Об'єкт") as HTMLSelectElement
+    expect(object.selectedOptions[0]?.textContent).toBe('Угода')
     const ops = within(first).getByLabelText('Умова') as HTMLSelectElement
     expect(Array.from(ops.options, (o) => o.textContent)).toEqual([
       'є',
@@ -168,8 +185,12 @@ describe('поле «Мітки» в редакторе фильтра (crm-pipe
     await renderAt('/contacts', api)
     const panel = await openNew()
     const row = addCondition(panel, 'deal.labels', 'in')
+    // Объект «Угода», поле «Мітки»; полная подпись «Угода: Мітки» — в подписи строки условия.
+    const object = within(row).getByLabelText("Об'єкт") as HTMLSelectElement
+    expect(object.selectedOptions[0]?.textContent).toBe('Угода')
     const field = within(row).getByLabelText('Поле') as HTMLSelectElement
-    expect(field.selectedOptions[0]?.textContent).toBe('Угода: Мітки')
+    expect(field.selectedOptions[0]?.textContent).toBe('Мітки')
+    expect(row.querySelector(':scope > legend')?.textContent).toBe('Угода: Мітки')
     fireEvent.click(await within(row).findByRole('checkbox', { name: 'Гаряча' }))
     const filter = await appliedFilter(api, panel)
     expect((filter as { and: FilterCondition[] }).and).toContainEqual({
@@ -191,7 +212,7 @@ describe('поле «Мітки» в редакторе фильтра (crm-pipe
     fireEvent.click(await screen.findByRole('button', { name: /^Фільтр: / }))
     fireEvent.click(await screen.findByRole('tab', { name: 'Фільтри' }))
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Змінити «Гарячі»' }))
-    const panel = await screen.findByRole('dialog', { name: 'Гарячі' })
+    const panel = await screen.findByRole('dialog', { name: 'Редагувати фільтр «Гарячі»' })
     const hot = (await within(panel).findByRole('checkbox', { name: 'Гаряча' })) as HTMLInputElement
     const gone = within(panel).getByRole('checkbox', { name: 'видалена мітка' }) as HTMLInputElement
     expect(hot.checked).toBe(true)

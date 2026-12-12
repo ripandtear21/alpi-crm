@@ -51,14 +51,42 @@ export interface ValueChip {
  * Чипы выбранных значений условия (тикет crm-pipedrive-look/65): у каждого × «Прибрати «…»»;
  * общие у записей (RecordPicker) и списков строки условия. Только чтение — без ×.
  */
-export function ValueChips(_props: {
+export function ValueChips({
+  items,
+  label,
+  disabled,
+  onRemove,
+}: {
   items: readonly ValueChip[]
   /** Имя группы чипов для чтения с экрана. */
   label: string
   disabled: boolean
   onRemove: (value: string) => void
 }): ReactNode {
-  throw new Error('not implemented')
+  const { t } = useTranslation('filters')
+  if (items.length === 0) return null
+  return (
+    // biome-ignore lint/a11y/useSemanticElements: группа выбранных значений, не поле формы
+    <div className="value-chips" role="group" aria-label={label}>
+      {items.map((item) => (
+        <Badge key={item.value} className="value-chips__chip">
+          {item.label}
+          {!disabled && (
+            <Button
+              size="sm"
+              variant="quiet"
+              icon
+              className="value-chips__remove"
+              aria-label={t('record.remove', { name: item.label })}
+              onClick={() => onRemove(item.value)}
+            >
+              ×
+            </Button>
+          )}
+        </Badge>
+      ))}
+    </div>
+  )
 }
 
 export function RecordPicker({
@@ -171,30 +199,12 @@ export function RecordPicker({
           emptyText={emptyText}
         />
       )}
-      {ids.length > 0 && (
-        // biome-ignore lint/a11y/useSemanticElements: группа выбранных записей, не поле формы
-        <div className="condition-values" role="group" aria-label={t('record.chosen')}>
-          {ids.map((id) => {
-            const name = nameOf(id)
-            return (
-              <Badge key={id}>
-                {name}
-                {!disabled && (
-                  <Button
-                    size="sm"
-                    variant="quiet"
-                    icon
-                    aria-label={t('record.remove', { name })}
-                    onClick={() => remove(id)}
-                  >
-                    ×
-                  </Button>
-                )}
-              </Badge>
-            )
-          })}
-        </div>
-      )}
+      <ValueChips
+        items={ids.map((id) => ({ value: id, label: nameOf(id) }))}
+        label={t('record.chosen')}
+        disabled={disabled}
+        onRemove={remove}
+      />
     </div>
   )
 }

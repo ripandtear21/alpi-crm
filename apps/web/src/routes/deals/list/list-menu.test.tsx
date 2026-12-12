@@ -310,7 +310,7 @@ describe('список сделок: меню «Фільтр»', () => {
     await waitFor(async () => expect(await titles()).toEqual(['Відкрита моя']))
     fireEvent.click(screen.getByRole('button', { name: 'Фільтр: Усі угоди' }))
     fireEvent.click(await screen.findByRole('button', { name: '+ Новий фільтр' }))
-    const panel = await screen.findByRole('dialog', { name: 'Фільтр' })
+    const panel = await screen.findByRole('dialog', { name: 'Новий фільтр' })
     fireEvent.click(
       within(panel).getAllByRole('button', { name: 'Додати умову' })[0] as HTMLElement,
     )
@@ -325,11 +325,12 @@ describe('список сделок: меню «Фільтр»', () => {
     )
 
     fireEvent.click(screen.getByRole('button', { name: 'Незбережений фільтр (1)' }))
-    const again = await screen.findByRole('dialog', { name: 'Фільтр' })
+    const again = await screen.findByRole('dialog', { name: 'Новий фільтр' })
+    // Название — прямо в окне; «Зберегти» окна сохраняет новый фильтр.
+    fireEvent.change(within(again).getByLabelText('Назва фільтра'), {
+      target: { value: 'Виграні' },
+    })
     fireEvent.click(within(again).getByRole('button', { name: 'Зберегти' }))
-    const form = within(again).getByRole('form', { name: 'Зберегти фільтр' })
-    fireEvent.change(within(form).getByLabelText('Назва'), { target: { value: 'Виграні' } })
-    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
     expect(await screen.findByRole('button', { name: 'Фільтр: Виграні' })).toBeTruthy()
     const created = api.menu.saved.find((f) => f.name === 'Виграні')
     expect(created?.conditions).toEqual(won)
@@ -347,16 +348,16 @@ describe('список сделок: меню «Фільтр»', () => {
       async function saveNew(name: string) {
         fireEvent.click(screen.getByRole('button', { name: /^Фільтр: / }))
         fireEvent.click(await screen.findByRole('button', { name: '+ Новий фільтр' }))
-        const panel = await screen.findByRole('dialog', { name: 'Фільтр' })
+        const panel = await screen.findByRole('dialog', { name: 'Новий фільтр' })
         fireEvent.click(
           within(panel).getAllByRole('button', { name: 'Додати умову' })[0] as HTMLElement,
         )
         fireEvent.change(within(panel).getByLabelText('Поле'), { target: { value: 'status' } })
         fireEvent.change(within(panel).getByLabelText('Значення'), { target: { value: 'won' } })
+        fireEvent.change(within(panel).getByLabelText('Назва фільтра'), {
+          target: { value: name },
+        })
         fireEvent.click(within(panel).getByRole('button', { name: 'Зберегти' }))
-        const form = within(panel).getByRole('form', { name: 'Зберегти фільтр' })
-        fireEvent.change(within(form).getByLabelText('Назва'), { target: { value: name } })
-        fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
         return screen.findByText(`Фільтр «${name}» збережено.`)
       }
 
@@ -389,7 +390,7 @@ describe('список сделок: меню «Фільтр»', () => {
     const popup = await screen.findByRole('dialog', { name: 'Фільтр' })
     fireEvent.click(within(popup).getByRole('tab', { name: 'Фільтри' }))
     fireEvent.click(await within(popup).findByRole('menuitem', { name: 'Змінити «Мої програні»' }))
-    const panel = await screen.findByRole('dialog', { name: 'Мої програні' })
+    const panel = await screen.findByRole('dialog', { name: 'Редагувати фільтр «Мої програні»' })
     fireEvent.click(
       within(panel).getAllByRole('button', { name: 'Додати умову' })[0] as HTMLElement,
     )
@@ -458,7 +459,7 @@ describe('список сделок: меню «Фільтр»', () => {
   }, 15_000)
 })
 
-describe('список сделок: видимость в форме «Зберегти» по своей команде (crm-filters/31)', () => {
+describe('список сделок: «Видимість» окна фильтра по своей команде (crm-filters/31)', () => {
   /** Права роли-шаблона проекта. */
   const role = (key: RoleTemplateKey): RolePermissions => {
     const found = ROLE_TEMPLATES.find((item) => item.key === key)
@@ -466,45 +467,43 @@ describe('список сделок: видимость в форме «Збер
     return structuredClone(found.permissions)
   }
 
-  /** Варианты «Хто бачить» формы «Зберегти» нового фильтра. */
+  /** Варианты «Видимість» окна нового фильтра. */
   async function newFilterVisibilities(api: FakeListsApi): Promise<(string | null)[]> {
     await renderAt('/p/alpi/deals/list', api)
     fireEvent.click(await screen.findByRole('button', { name: /^Фільтр: / }))
     fireEvent.click(await screen.findByRole('button', { name: '+ Новий фільтр' }))
-    const panel = await screen.findByRole('dialog', { name: 'Фільтр' })
+    const panel = await screen.findByRole('dialog', { name: 'Новий фільтр' })
     fireEvent.click(
       within(panel).getAllByRole('button', { name: 'Додати умову' })[0] as HTMLElement,
     )
     fireEvent.change(within(panel).getByLabelText('Поле'), { target: { value: 'status' } })
     fireEvent.change(within(panel).getByLabelText('Значення'), { target: { value: 'won' } })
-    fireEvent.click(within(panel).getByRole('button', { name: 'Зберегти' }))
-    const form = within(panel).getByRole('form', { name: 'Зберегти фільтр' })
-    return within(within(form).getByLabelText('Хто бачить'))
+    return within(within(panel).getByLabelText('Видимість'))
       .getAllByRole('option')
       .map((o) => o.textContent)
   }
 
-  it('тимлид со своей командой — «Моя команда»; с «общими фильтрами» без команды — нет; менеджер без права — только «Тільки я»', async () => {
+  it('тимлид со своей командой — «Команда»; с «общими фильтрами» без команды — нет; менеджер без права — только «Особистий»', async () => {
     const teamlead = fakeListsApi({ deals: [fakeDealRow()] }, role('teamlead'))
     teamlead.teamId = LIST_TEAM
-    expect(await newFilterVisibilities(teamlead)).toEqual(['Тільки я', 'Моя команда'])
+    expect(await newFilterVisibilities(teamlead)).toEqual(['Особистий', 'Команда'])
     cleanup()
 
     const noTeam = fakeListsApi({ deals: [fakeDealRow()] }, role('teamlead'))
     noTeam.teamId = null
-    expect(await newFilterVisibilities(noTeam)).toEqual(['Тільки я'])
+    expect(await newFilterVisibilities(noTeam)).toEqual(['Особистий'])
     cleanup()
 
     const manager = fakeListsApi({ deals: [fakeDealRow()] }, role('manager'))
     manager.teamId = LIST_TEAM
-    expect(await newFilterVisibilities(manager)).toEqual(['Тільки я'])
+    expect(await newFilterVisibilities(manager)).toEqual(['Особистий'])
   }, 20_000)
 
   it('тимлид сохраняет стартовый фильтр проекта из редактора без ошибки: видимость прежняя, название и условия новые', async () => {
     const api = fakeListsApi({ deals: [fakeDealRow()] }, role('teamlead'))
     api.teamId = LIST_TEAM
-    // Как сервер после crm-filters/31: тимлид задаёт только «Тільки я» и «Моя команда»;
-    // прежняя видимость «Увесь проєкт» в PATCH — не смена.
+    // Как сервер после crm-filters/31: тимлид задаёт только «Особистий» и «Команда»;
+    // прежняя видимость «Загальний фільтр» в PATCH — не смена.
     api.menu.visibilities = ['personal', 'team']
     const starter = fakeFilter({
       name: 'Усі відкриті без задач',
@@ -520,20 +519,21 @@ describe('список сделок: видимость в форме «Збер
     fireEvent.click(
       await within(popup).findByRole('menuitem', { name: 'Змінити «Усі відкриті без задач»' }),
     )
-    const panel = await screen.findByRole('dialog', { name: 'Усі відкриті без задач' })
-    fireEvent.click(within(panel).getByRole('button', { name: 'Зберегти' }))
-    const form = within(panel).getByRole('form', { name: 'Зберегти фільтр' })
-    const visibility = within(form).getByLabelText('Хто бачить') as HTMLSelectElement
+    const panel = await screen.findByRole('dialog', {
+      name: 'Редагувати фільтр «Усі відкриті без задач»',
+    })
+    // Видимость — прямо в окне: прежняя «Загальний фільтр».
+    const visibility = within(panel).getByLabelText('Видимість') as HTMLSelectElement
     expect(visibility.value).toBe('project')
     expect(
       within(visibility)
         .getAllByRole('option')
         .map((o) => o.textContent),
-    ).toEqual(['Тільки я', 'Моя команда', 'Увесь проєкт'])
-    fireEvent.change(within(form).getByLabelText('Назва'), {
+    ).toEqual(['Особистий', 'Команда', 'Загальний фільтр'])
+    fireEvent.change(within(panel).getByLabelText('Назва фільтра'), {
       target: { value: 'Відкриті без задач' },
     })
-    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
+    fireEvent.click(within(panel).getByRole('button', { name: 'Зберегти' }))
 
     expect(await screen.findByRole('button', { name: 'Фільтр: Відкриті без задач' })).toBeTruthy()
     expect(screen.queryByText('Не вдалося зберегти фільтр.')).toBeNull()

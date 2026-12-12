@@ -964,6 +964,7 @@ export function ListView<E extends FilterEntity>({
           onDelete={deleteFilter}
           columns={shownColumns}
           preview={previewFilter}
+          userId={userId}
         />
       )}
       {inline.dialog}

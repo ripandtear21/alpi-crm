@@ -31,7 +31,8 @@ import { Checkbox } from '../../ui/checkbox.tsx'
 import { Field, Input, Select } from '../../ui/field.tsx'
 import { LabelChip } from '../deal-labels/label-chip.tsx'
 import './filter-menu.css'
-import { RecordPicker, recordKindOf } from './record-picker.tsx'
+import { ObjectIcon, TrashIcon } from './filter-menu-icons.tsx'
+import { RecordPicker, recordKindOf, ValueChips } from './record-picker.tsx'
 
 // Строка условия «поле — оператор — значение» (тикет crm-filters/07): общая у редактора условий
 // (routes/deals/list/filter-editor.tsx) и строки «Додати умову». Поля и операторы — те же белые
@@ -139,17 +140,18 @@ function groupOf(entity: ConditionEntity, field: string): Group {
 export type ConditionObject = Group
 
 /** Объекты условий списка по порядку: только те, чьи поля есть у сущности фильтра. */
-export function objectsOf(_entity: ConditionEntity): readonly ConditionObject[] {
-  throw new Error('not implemented')
+export function objectsOf(entity: ConditionEntity): readonly ConditionObject[] {
+  return GROUPS[entity]
 }
 
-/** Объект поля условия: системного — по префиксу, пользовательского — по его записи. */
-export function objectOf(
-  _entity: ConditionEntity,
-  _field: string,
-  _customFields: readonly ConditionField[],
-): ConditionObject {
-  throw new Error('not implemented')
+/**
+ * Объект поля условия: системного — по префиксу, пользовательского — по его записи (свои поля
+ * `custom.<id>` — объект самого списка, `<запись>.custom.<id>` — объект этой записи).
+ */
+export function objectOf(entity: ConditionEntity, field: string): ConditionObject {
+  const ref = parseAnyCustomRef(field)
+  if (!ref) return groupOf(entity, field)
+  return ref.via ? groupOf(entity, `${ref.via}.custom`) : OWN_GROUP[entity]
 }
 
 function specOf(entity: ConditionEntity, field: string): FilterFieldSpec {
@@ -434,7 +436,11 @@ export function ConditionRow({
   const set = (value: FilterValue | undefined) => edit({ value })
   const custom = customFieldOf(condition.field, customFields)
 
-  function systemLabel(field: string, of: ConditionEntity = entity): string {
+  /**
+   * Подпись системного поля. `short` — без записи впереди («Етап», а не «Угода: Етап»): в выборе
+   * поля запись уже выбрана объектом.
+   */
+  function systemLabel(field: string, of: ConditionEntity = entity, short = false): string {
     const group = groupOf(of, field)
     const fallback = fieldLabels[field] ?? field
     if (!field.includes('.')) {
@@ -442,6 +448,7 @@ export function ConditionRow({
     }
     const [prefix, ...rest] = field.split('.')
     const name = rest.join('.')
+    const withGroup = (label: string) => (short ? label : `${t(`groups.${group}`)}: ${label}`)
     // Поля контакта, организации и сделки — подписи их собственных списков.
     const list: Partial<Record<string, ConditionEntity>> = {
       contact: 'contacts',
@@ -451,19 +458,19 @@ export function ConditionRow({
     const inner = list[prefix ?? '']
     // Регистрации сделок контакта и организации (тикет crm-filters/34): «Угода: Реєстрація: …» —
     // подпись поля в фильтре сделок с префиксом записи.
-    if (inner && rest.length > 1) return `${t(`groups.${group}`)}: ${systemLabel(name, inner)}`
+    if (inner && rest.length > 1) return withGroup(systemLabel(name, inner))
     const own = `fields.${inner ?? prefix}.${name}`
-    return `${t(`groups.${group}`)}: ${tx(own, { defaultValue: fallback })}`
+    return withGroup(tx(own, { defaultValue: fallback }))
   }
 
-  function fieldLabel(field: string): string {
+  function fieldLabel(field: string, short = false): string {
     const found = customFieldOf(field, customFields)
-    if (!found) return systemLabel(field)
+    if (!found) return systemLabel(field, entity, short)
     const name = fieldName(found.field, locale(i18n.language))
     const label = found.part === undefined ? name : t(`editor.range.${found.part}`, { name })
     // Поле связанной записи — с её группой: «Угода: Канал».
     const { via } = found.field
-    return via ? `${t(`groups.${groupOf(entity, `${via}.custom`)}`)}: ${label}` : label
+    return via && !short ? `${t(`groups.${groupOf(entity, `${via}.custom`)}`)}: ${label}` : label
   }
 
   /** Подпись оператора: у дат, «увійшов на етап», нескольких вариантов и меток — своя. */
@@ -488,26 +495,44 @@ export function ConditionRow({
 
   function choiceControl(choices: FilterOption[], multiple: boolean) {
     if (multiple) {
+      // Несколько значений — чипы с × и выбор ещё одного (тикет crm-pipedrive-look/65); id,
+      // которого нет в справочнике, — «запис недоступний».
       const selected = Array.isArray(condition.value) ? condition.value.map(String) : []
+      const labelOf = (value: string) =>
+        choices.find((choice) => choice.value === value)?.label ?? t('record.unavailable')
+      const remove = (value: string) => {
+        const rest = selected.filter((other) => other !== value)
+        set(rest.length === 0 ? undefined : rest)
+      }
       return (
-        <Field label={t('editor.value')} className="condition-values__item">
-          <Select
-            size="sm"
-            multiple
+        <div className="condition-values__item condition-chips">
+          {!readOnly && (
+            <Field label={t('editor.value')}>
+              <Select
+                size="sm"
+                value=""
+                onChange={(event) => {
+                  if (event.target.value !== '') set([...selected, event.target.value])
+                }}
+              >
+                <option value="">{t('editor.choose')}</option>
+                {choices
+                  .filter((choice) => !selected.includes(choice.value))
+                  .map((choice) => (
+                    <option key={choice.value} value={choice.value}>
+                      {choice.label}
+                    </option>
+                  ))}
+              </Select>
+            </Field>
+          )}
+          <ValueChips
+            items={selected.map((value) => ({ value, label: labelOf(value) }))}
+            label={t('editor.chosen')}
             disabled={readOnly}
-            value={selected}
-            onChange={(event) => {
-              const values = Array.from(event.target.selectedOptions, (o) => o.value)
-              set(values.length === 0 ? undefined : values)
-            }}
-          >
-            {choices.map((choice) => (
-              <option key={choice.value} value={choice.value}>
-                {choice.label}
-              </option>
-            ))}
-          </Select>
-        </Field>
+            onRemove={remove}
+          />
+        </div>
       )
     }
     return (
@@ -819,73 +844,92 @@ export function ConditionRow({
   }
 
   const control = valueControl()
-  const systemFields = Object.keys(FILTER_FIELDS[entity])
-  const ownCustom = customFields.filter((field) => field.via === undefined)
-  const customKeys = customConditionKeys(ownCustom)
-  // Поля связанных записей — в конце группы своей записи.
-  const relatedKeys = customConditionKeys(customFields.filter((field) => field.via !== undefined))
-  const known =
-    systemFields.includes(condition.field) ||
-    customKeys.includes(condition.field) ||
-    relatedKeys.includes(condition.field)
-  const groups = GROUPS[entity]
-    .map((group) => ({
-      group,
-      fields: [...systemFields, ...relatedKeys].filter((field) => groupOf(entity, field) === group),
-    }))
-    .filter(({ fields }) => fields.length > 0)
+  // Объект строки (тикет crm-pipedrive-look/65): в выборе поля — только поля этой записи,
+  // системные, затем пользовательские («Додаткові поля»).
+  const object = objectOf(entity, condition.field)
+  const fieldsOf = (of: ConditionObject) => ({
+    system: Object.keys(FILTER_FIELDS[entity]).filter((field) => groupOf(entity, field) === of),
+    custom: customConditionKeys(customFields).filter((field) => objectOf(entity, field) === of),
+  })
+  const { system, custom: customKeys } = fieldsOf(object)
+  const known = system.includes(condition.field) || customKeys.includes(condition.field)
+
+  function chooseObject(next: ConditionObject) {
+    const fields = fieldsOf(next)
+    const first = fields.system[0] ?? fields.custom[0]
+    if (first !== undefined) edit({ field: first })
+  }
+
+  const option = (field: string) => (
+    <option key={field} value={field}>
+      {fieldLabel(field, true)}
+    </option>
+  )
 
   return (
     <fieldset className="filter-condition">
       <legend className="visually-hidden">{fieldLabel(condition.field)}</legend>
-      <Field label={t('editor.field')} className="filter-condition__field">
-        <Select
-          size="sm"
-          disabled={readOnly}
-          value={condition.field}
-          onChange={(event) => edit({ field: event.target.value })}
-        >
-          {!known && <option value={condition.field}>{fieldLabel(condition.field)}</option>}
-          {groups.map(({ group, fields }) => (
-            <optgroup key={group} label={t(`groups.${group}`)}>
-              {fields.map((field) => (
-                <option key={field} value={field}>
-                  {fieldLabel(field)}
-                </option>
-              ))}
-            </optgroup>
-          ))}
-          {customKeys.length > 0 && (
-            <optgroup label={t('groups.custom')}>
-              {customKeys.map((field) => (
-                <option key={field} value={field}>
-                  {fieldLabel(field)}
-                </option>
-              ))}
-            </optgroup>
-          )}
-        </Select>
-      </Field>
-      <Field label={t('editor.operator')} className="filter-condition__op">
-        <Select
-          size="sm"
-          disabled={readOnly}
-          value={condition.op}
-          onChange={(event) => edit({ op: event.target.value as FilterOperator })}
-        >
-          {operatorsFor(entity, condition.field, customFields).map((op) => (
-            <option key={op} value={op}>
-              {opLabel(op)}
-            </option>
-          ))}
-        </Select>
-      </Field>
+      <div className="filter-condition__line">
+        <Field label={t('editor.object')} className="filter-condition__object">
+          <span className="filter-condition__object-icon">
+            <ObjectIcon object={object} />
+          </span>
+          <Select
+            size="sm"
+            disabled={readOnly}
+            value={object}
+            onChange={(event) => chooseObject(event.target.value as ConditionObject)}
+          >
+            {objectsOf(entity).map((of) => (
+              <option key={of} value={of}>
+                {t(`groups.${of}`)}
+              </option>
+            ))}
+          </Select>
+        </Field>
+        <Field label={t('editor.field')} className="filter-condition__field">
+          <Select
+            size="sm"
+            disabled={readOnly}
+            value={condition.field}
+            onChange={(event) => edit({ field: event.target.value })}
+          >
+            {!known && <option value={condition.field}>{fieldLabel(condition.field, true)}</option>}
+            {system.map(option)}
+            {customKeys.length > 0 && (
+              <optgroup label={t('groups.custom')}>{customKeys.map(option)}</optgroup>
+            )}
+          </Select>
+        </Field>
+        <Field label={t('editor.operator')} className="filter-condition__op">
+          <Select
+            size="sm"
+            disabled={readOnly}
+            value={condition.op}
+            onChange={(event) => edit({ op: event.target.value as FilterOperator })}
+          >
+            {operatorsFor(entity, condition.field, customFields).map((op) => (
+              <option key={op} value={op}>
+                {opLabel(op)}
+              </option>
+            ))}
+          </Select>
+        </Field>
+        {!readOnly && (
+          <Button
+            size="sm"
+            variant="quiet"
+            icon
+            className="filter-condition__remove"
+            aria-label={t('editor.remove')}
+            title={t('editor.remove')}
+            onClick={onRemove}
+          >
+            <TrashIcon />
+          </Button>
+        )}
+      </div>
       {control && <div className="filter-condition__value condition-values">{control}</div>}
-      {!readOnly && (
-        <Button size="sm" variant="quiet" className="filter-condition__remove" onClick={onRemove}>
-          {t('editor.remove')}
-        </Button>
-      )}
     </fieldset>
   )
 }

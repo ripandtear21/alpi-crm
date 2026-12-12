@@ -129,18 +129,21 @@ export async function openFilterEditor(page: Page): Promise<Locator> {
     await filterMenuButton(page).click()
     await page.getByRole('button', { name: '+ Новий фільтр' }).click()
   }
-  return page.getByRole('dialog', { name: 'Фільтр' })
+  // Окно редактора по центру (тикет crm-pipedrive-look/65): у несохранённого — «Новий фільтр».
+  return page.getByRole('dialog', { name: 'Новий фільтр' })
+}
+
+/** Блок «Відповідають УСІМ цим умовам» окна редактора (тикет crm-pipedrive-look/65). */
+export function allConditions(panel: Locator): Locator {
+  return panel.getByRole('region', { name: 'Відповідають УСІМ цим умовам' })
 }
 
 /** Открывает редактор фильтра, добавляет условия (через «І») и применяет. */
 export async function applyFilter(page: Page, conditions: Condition[]) {
   const panel = await openFilterEditor(page)
   for (const condition of conditions) {
-    await panel
-      .locator('.filter-editor > .filter-editor__actions')
-      .getByText('Додати умову')
-      .click()
-    const row = panel.locator('fieldset.filter-condition').last()
+    await allConditions(panel).getByRole('button', { name: 'Додати умову' }).click()
+    const row = allConditions(panel).locator('fieldset.filter-condition').last()
     await row.getByLabel('Поле').selectOption({ label: condition.field })
     await row.getByLabel('Умова').selectOption({ label: condition.op })
     const value = row.getByLabel('Значення')
@@ -179,8 +182,8 @@ export async function resetFilter(page: Page) {
     await chooseFilter(page, 'Власники', 'Усі')
   }
   const quick = page.getByRole('group', { name: 'Швидкі умови' })
-  while ((await quick.getByRole('button', { name: 'Прибрати умову' }).count()) > 0) {
-    await quick.getByRole('button', { name: 'Прибрати умову' }).first().click()
+  while ((await quick.getByRole('button', { name: 'Видалити умову' }).count()) > 0) {
+    await quick.getByRole('button', { name: 'Видалити умову' }).first().click()
   }
   const pipeline = page.getByRole('combobox', { name: 'Воронка', exact: true })
   if (!onBoard(page) && (await pipeline.count()) > 0) await pipeline.selectOption('')
@@ -191,11 +194,10 @@ export async function resetFilter(page: Page) {
 /** Сохранить незбережений фильтр списка под именем `name` («Тільки я»). */
 export async function saveUnsavedFilter(page: Page, name: string) {
   await unsavedFilter(page).click()
-  const panel = page.getByRole('dialog', { name: 'Фільтр' })
+  const panel = page.getByRole('dialog', { name: 'Новий фільтр' })
+  // Название — прямо в окне редактора, отдельной формы сохранения нет (тикет crm-pipedrive-look/65).
+  await panel.getByLabel('Назва фільтра', { exact: true }).fill(name)
   await panel.getByRole('button', { name: 'Зберегти', exact: true }).click()
-  const form = panel.getByRole('form', { name: 'Зберегти фільтр' })
-  await form.getByLabel('Назва', { exact: true }).fill(name)
-  await form.getByRole('button', { name: 'Зберегти', exact: true }).click()
   await expect(panel).toBeHidden()
   await expect(filterMenuButton(page)).toHaveAttribute('aria-label', `Фільтр: ${name}`)
 }

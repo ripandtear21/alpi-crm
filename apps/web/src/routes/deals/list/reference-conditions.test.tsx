@@ -1,9 +1,10 @@
-import type { FilterCondition } from '@alpi/shared'
+import type { ConditionEntity, FilterCondition } from '@alpi/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, it } from 'vitest'
+import { objectOf } from '../../../components/filter-menu/condition-row.tsx'
 import {
   fakeFilter,
   MENU_ORGANIZATION,
@@ -31,7 +32,15 @@ afterEach(() => {
   window.localStorage.clear()
 })
 
+/** Сущность открытого экрана: по ней addCondition находит объект поля. */
+let entity: ConditionEntity = 'deals'
+
 async function renderAt(path: string, lists: FakeListsApi, deals = fakeDealsApi()) {
+  entity = path.startsWith('/contacts')
+    ? 'contacts'
+    : path.startsWith('/organizations')
+      ? 'organizations'
+      : 'deals'
   const queryClient = new QueryClient()
   const router = createAppRouter({
     history: createMemoryHistory({ initialEntries: [path] }),
@@ -57,15 +66,21 @@ async function renderAt(path: string, lists: FakeListsApi, deals = fakeDealsApi(
 async function openNew(): Promise<HTMLElement> {
   fireEvent.click(await screen.findByRole('button', { name: /^Фільтр: / }))
   fireEvent.click(await screen.findByRole('button', { name: '+ Новий фільтр' }))
-  return screen.findByRole('dialog', { name: 'Фільтр' })
+  return screen.findByRole('dialog', { name: 'Новий фільтр' })
 }
 
-/** Новая строка условия с полем `field` и оператором `op`. */
+/**
+ * Новая строка условия в блоке «ВСЕ» (первая «Додати умову» окна) с полем `field` и оператором
+ * `op`: сначала объект поля — в выборе поля только поля объекта (тикет crm-pipedrive-look/65).
+ */
 function addCondition(panel: HTMLElement, field: string, op: string): HTMLElement {
   const add = within(panel).getAllByRole('button', { name: 'Додати умову' })
-  fireEvent.click(add.at(-1) as HTMLElement)
+  fireEvent.click(add[0] as HTMLElement)
   const rows = panel.querySelectorAll<HTMLElement>('fieldset.filter-condition')
   const row = rows[rows.length - 1] as HTMLElement
+  fireEvent.change(within(row).getByLabelText("Об'єкт"), {
+    target: { value: objectOf(entity, field) },
+  })
   fireEvent.change(within(row).getByLabelText('Поле'), { target: { value: field } })
   fireEvent.change(within(row).getByLabelText('Умова'), { target: { value: op } })
   return row
@@ -114,7 +129,10 @@ describe('условия-ссылки в редакторах фильтров (
       target: { value: MENU_PRODUCT.id },
     })
     await findRecord(addCondition(panel, 'contact.organization', 'eq'), 'Виг', 'ТОВ Вигадка')
-    expect(within(panel).queryByRole('textbox')).toBeNull()
+    // Значение-ссылка — не ввод текстом: единственное текстовое поле окна — название фильтра.
+    expect(within(panel).getAllByRole('textbox')).toEqual([
+      within(panel).getByLabelText('Назва фільтра'),
+    ])
 
     expect(await appliedConditions(api, panel)).toEqual(
       expect.arrayContaining([
@@ -147,7 +165,10 @@ describe('условия-ссылки в редакторах фильтров (
     await choices(addCondition(panel, 'task.type', 'eq'), 'Передзвонити')
     await choices(addCondition(panel, 'product', 'in'), 'Курс англійської')
     await findRecord(addCondition(panel, 'deal.contact', 'eq'), 'Ір', 'Ірина Тестова')
-    expect(within(panel).queryByRole('textbox')).toBeNull()
+    // Значение-ссылка — не ввод текстом: единственное текстовое поле окна — название фильтра.
+    expect(within(panel).getAllByRole('textbox')).toEqual([
+      within(panel).getByLabelText('Назва фільтра'),
+    ])
   })
 
   it('канбан: тип задачи, товар и причина проигрыша — списки', async () => {
@@ -179,7 +200,9 @@ describe('условия-ссылки в редакторах фильтров (
     fireEvent.click(await screen.findByRole('button', { name: /^Фільтр: / }))
     fireEvent.click(await screen.findByRole('tab', { name: 'Фільтри' }))
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Змінити «Передзвонити Вигадці»' }))
-    const panel = await screen.findByRole('dialog', { name: 'Передзвонити Вигадці' })
+    const panel = await screen.findByRole('dialog', {
+      name: 'Редагувати фільтр «Передзвонити Вигадці»',
+    })
     const rows = Array.from(panel.querySelectorAll<HTMLElement>('fieldset.filter-condition'))
     const selected = (row: HTMLElement | undefined) =>
       Array.from(
@@ -187,13 +210,17 @@ describe('условия-ссылки в редакторах фильтров (
           .selectedOptions,
         (o) => o.textContent,
       )
+    // Несколько значений — чипы группы «Вибрані значення» (тикет crm-pipedrive-look/65).
+    const chips = (row: HTMLElement | undefined) =>
+      Array.from(
+        within(row as HTMLElement).getByRole('group', { name: 'Вибрані значення' }).children,
+        (chip) => chip.firstChild?.textContent,
+      )
     await waitFor(() => expect(selected(rows[0])).toEqual(['Передзвонити']))
     expect(
       await within(rows[1] as HTMLElement).findByText('ТОВ Вигадка', {}, { timeout: 5_000 }),
     ).toBeTruthy()
-    await waitFor(() =>
-      expect(selected(rows[2])).toEqual(['Курс англійської', 'запис недоступний']),
-    )
+    await waitFor(() => expect(chips(rows[2])).toEqual(['Курс англійської', 'запис недоступний']))
     expect(selected(rows[3])).toEqual(['запис недоступний'])
     expect(await within(rows[4] as HTMLElement).findByText('запис недоступний')).toBeTruthy()
     expect(within(panel).queryByText(GONE)).toBeNull()
