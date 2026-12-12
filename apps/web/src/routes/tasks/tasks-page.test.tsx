@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event'
 import { I18nextProvider } from 'react-i18next'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { axeViolations } from '../../components/filter-menu/axe.ts'
+import { objectOf } from '../../components/filter-menu/condition-row.tsx'
 import {
   type FakeFilterMenuApi,
   fakeFilter,
@@ -833,24 +834,33 @@ describe('экран «Задачі»: меню «Фільтр» (тикет crm
     await userEvent.click(await screen.findByRole('button', { name: /^Фільтр: / }))
     const popup = await screen.findByRole('dialog', { name: 'Фільтр' })
     await userEvent.click(within(popup).getByRole('button', { name: '+ Новий фільтр' }))
-    const editor = await screen.findByRole('dialog', { name: 'Фільтр' })
-    await userEvent.click(within(editor).getByRole('button', { name: 'Додати умову' }))
-    const field = within(editor).getByRole('combobox', { name: 'Поле' })
-    // Группы полей задачи: сама задача, сделка, контакт, организация.
+    const editor = await screen.findByRole('dialog', { name: 'Новий фільтр' })
+    await userEvent.click(
+      within(editor).getAllByRole('button', { name: 'Додати умову' })[0] as HTMLElement,
+    )
+    const object = within(editor).getByRole('combobox', { name: "Об'єкт" })
+    // Объекты условия задачи: сама задача, сделка, контакт, организация.
     expect(
-      within(field)
-        .getAllByRole('group')
-        .map((group) => group.getAttribute('label')),
+      within(object)
+        .getAllByRole('option')
+        .map((option) => option.textContent),
     ).toEqual(['Задача', 'Угода', 'Контакт', 'Організація'])
-    await userEvent.selectOptions(field, 'Угода: Етап')
+    // «Угода: Етап» — сначала объект «Угода», затем его поле «Етап».
+    await userEvent.selectOptions(object, objectOf('tasks', 'deal.stage'))
+    await userEvent.selectOptions(
+      within(editor).getByRole('combobox', { name: 'Поле' }),
+      'deal.stage',
+    )
     await userEvent.selectOptions(
       within(editor).getByRole('combobox', { name: 'Значення' }),
       'ALPI — Пробний урок',
     )
+    // Название — прямо в окне; «Зберегти» окна сохраняет новый фильтр.
+    await userEvent.type(
+      within(editor).getByRole('textbox', { name: 'Назва фільтра' }),
+      'Пробні уроки',
+    )
     await userEvent.click(within(editor).getByRole('button', { name: 'Зберегти' }))
-    const form = within(editor).getByRole('form', { name: 'Зберегти фільтр' })
-    await userEvent.type(within(form).getByRole('textbox', { name: 'Назва' }), 'Пробні уроки')
-    await userEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
 
     await waitFor(() => expect(menuApi.saved.map((f) => f.name)).toContain('Пробні уроки'))
     const created = menuApi.calls.find((call) => call.method === 'POST')
@@ -969,7 +979,7 @@ describe('экран «Задачі»: столбцы фильтра и «Поп
     const before = await shownSubjects()
     await userEvent.click(await screen.findByRole('button', { name: /^Фільтр: / }))
     await userEvent.click(await screen.findByRole('button', { name: '+ Новий фільтр' }))
-    const panel = await screen.findByRole('dialog', { name: 'Фільтр' })
+    const panel = await screen.findByRole('dialog', { name: 'Новий фільтр' })
     await userEvent.click(within(panel).getByRole('button', { name: 'Попередній перегляд' }))
     const region = await within(panel).findByRole('region', { name: 'Попередній перегляд' })
     // Без условий и без «Показати виконані» — все открытые задачи, которые видит роль (тикет 39).
@@ -979,13 +989,12 @@ describe('экран «Задачі»: столбцы фильтра и «Поп
     expect(await shownSubjects()).toEqual(before)
     expect(screen.getByRole('button', { name: 'Фільтр: Я' })).toBeTruthy()
 
-    await userEvent.click(within(panel).getByRole('button', { name: 'Зберегти' }))
-    const form = await within(panel).findByRole('form', { name: 'Зберегти фільтр' })
-    await userEvent.type(within(form).getByLabelText('Назва'), 'Задачі зі стовпцями')
+    // Название и галочка столбцов — прямо в окне; «Зберегти» окна сохраняет.
+    await userEvent.type(within(panel).getByLabelText('Назва фільтра'), 'Задачі зі стовпцями')
     await userEvent.click(
-      within(form).getByRole('checkbox', { name: 'Зберегти вибрані стовпці з фільтром' }),
+      within(panel).getByRole('checkbox', { name: 'Зберегти вибрані стовпці з фільтром' }),
     )
-    await userEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
+    await userEvent.click(within(panel).getByRole('button', { name: 'Зберегти' }))
     await waitFor(() =>
       expect(menuApi.calls.find((call) => call.method === 'POST')?.body).toMatchObject({
         type: 'tasks',
@@ -1016,13 +1025,17 @@ describe('экран «Задачі»: «Попередній перегляд»
     await userEvent.click(await screen.findByRole('button', { name: /^Фільтр: / }))
     const popup = await screen.findByRole('dialog', { name: 'Фільтр' })
     await userEvent.click(within(popup).getByRole('button', { name: '+ Новий фільтр' }))
-    const editor = await screen.findByRole('dialog', { name: 'Фільтр' })
+    const editor = await screen.findByRole('dialog', { name: 'Новий фільтр' })
     if (withDoneCondition) {
-      await userEvent.click(within(editor).getByRole('button', { name: 'Додати умову' }))
-      await userEvent.selectOptions(
-        within(editor).getByRole('combobox', { name: 'Поле' }),
-        'Задача виконана',
+      await userEvent.click(
+        within(editor).getAllByRole('button', { name: 'Додати умову' })[0] as HTMLElement,
       )
+      // Поле `done` — у объекта самой задачи.
+      await userEvent.selectOptions(
+        within(editor).getByRole('combobox', { name: "Об'єкт" }),
+        objectOf('tasks', 'done'),
+      )
+      await userEvent.selectOptions(within(editor).getByRole('combobox', { name: 'Поле' }), 'done')
       await userEvent.selectOptions(
         within(editor).getByRole('combobox', { name: 'Значення' }),
         'Так',

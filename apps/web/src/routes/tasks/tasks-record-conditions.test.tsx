@@ -3,6 +3,7 @@ import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, it } from 'vitest'
+import { objectOf } from '../../components/filter-menu/condition-row.tsx'
 import {
   fakeFilterMenuApi,
   MENU_LOST_REASON,
@@ -58,14 +59,20 @@ async function openNew(): Promise<HTMLElement> {
   await screen.findByRole('heading', { level: 1, name: 'Задачі' })
   fireEvent.click(await screen.findByRole('button', { name: /^Фільтр: / }))
   fireEvent.click(await screen.findByRole('button', { name: '+ Новий фільтр' }))
-  return screen.findByRole('dialog', { name: 'Фільтр' })
+  return screen.findByRole('dialog', { name: 'Новий фільтр' })
 }
 
-/** Новая строка условия с полем `field`. */
+/**
+ * Новая строка условия в блоке «ВСЕ» с полем `field`: сначала объект поля — в выборе поля только
+ * поля объекта (тикет crm-pipedrive-look/65).
+ */
 function addRow(panel: HTMLElement, field: string): HTMLElement {
   fireEvent.click(within(panel).getAllByRole('button', { name: 'Додати умову' })[0] as HTMLElement)
   const rows = panel.querySelectorAll<HTMLElement>('fieldset.filter-condition')
   const row = rows[rows.length - 1] as HTMLElement
+  fireEvent.change(within(row).getByLabelText("Об'єкт"), {
+    target: { value: objectOf('tasks', field) },
+  })
   fireEvent.change(within(row).getByLabelText('Поле'), { target: { value: field } })
   return row
 }
@@ -90,7 +97,10 @@ describe('экран «Задачі»: условия-ссылки на запи
         within(within(row).getByRole('group', { name: 'Вибрані записи' })).getByText(name),
       ).toBeTruthy()
     }
-    expect(within(panel).queryByRole('textbox')).toBeNull()
+    // Значение-ссылка — не ввод текстом: единственное текстовое поле окна — название фильтра.
+    expect(within(panel).getAllByRole('textbox')).toEqual([
+      within(panel).getByLabelText('Назва фільтра'),
+    ])
     fireEvent.click(within(panel).getByRole('button', { name: 'Застосувати' }))
     expect(screen.queryByText('Заповніть значення в усіх умовах.')).toBeNull()
   })

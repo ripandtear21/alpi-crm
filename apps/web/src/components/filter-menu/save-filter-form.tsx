@@ -6,8 +6,9 @@ import { Checkbox } from '../../ui/checkbox.tsx'
 import { Notice } from '../../ui/feedback.tsx'
 import { Field, Input, Select } from '../../ui/field.tsx'
 
-// Форма «Зберегти» фильтра: название и видимость — только доступные по правам
-// (allowedVisibilities). Общая у редактора условий и строки «Додати умову».
+// Форма «Зберегти» фильтра строки «Додати умову»: название и видимость — только доступные по
+// правам (allowedVisibilities). Окно редактора держит те же поля у себя (тикет
+// crm-pipedrive-look/65) и берёт отсюда выбор видимости.
 
 export interface SaveFilterFormProps {
   initialName?: string
@@ -31,6 +32,22 @@ export interface SaveFilterInput {
   saveColumns?: boolean
 }
 
+/**
+ * Видимости в выборе: «Тільки я», доступные по правам и видимость открытого фильтра — она
+ * остаётся в списке, даже если сейчас её выбрать нельзя. `locked` — видимость фильтра проекта
+ * ставит и снимает только администратор (тикет crm-filters/41): без права на «Увесь проєкт» её
+ * видно, но не сменить. Общая у этой формы и окна редактора (тикет crm-pipedrive-look/65).
+ */
+export function visibilityChoices(
+  visibilities: readonly SavedFilterVisibility[],
+  initial: SavedFilterVisibility,
+): { offered: SavedFilterVisibility[]; locked: boolean } {
+  return {
+    offered: [...new Set<SavedFilterVisibility>(['personal', ...visibilities, initial])],
+    locked: initial === 'project' && !visibilities.includes('project'),
+  }
+}
+
 export function SaveFilterForm({
   initialName = '',
   initialVisibility = 'personal',
@@ -46,13 +63,7 @@ export function SaveFilterForm({
   const [error, setError] = useState<string | null>(null)
   const [failed, setFailed] = useState(false)
   const [busy, setBusy] = useState(false)
-  // Видимость открытого фильтра остаётся в списке, даже если сейчас её выбрать нельзя.
-  const offered = [
-    ...new Set<SavedFilterVisibility>(['personal', ...visibilities, initialVisibility]),
-  ]
-  // Видимость фильтра проекта ставит и снимает только администратор (тикет crm-filters/41): без
-  // права на «Увесь проєкт» её видно, но не сменить.
-  const locked = initialVisibility === 'project' && !visibilities.includes('project')
+  const { offered, locked } = visibilityChoices(visibilities, initialVisibility)
 
   async function submit(event: FormEvent) {
     event.preventDefault()

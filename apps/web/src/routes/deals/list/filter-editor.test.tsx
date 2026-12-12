@@ -19,13 +19,16 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { I18nextProvider } from 'react-i18next'
 import { describe, expect, it, vi } from 'vitest'
 import { axeViolations } from '../../../components/filter-menu/axe.ts'
+import { objectOf } from '../../../components/filter-menu/condition-row.tsx'
 import { fakeFilter } from '../../../components/filter-menu/fake-filter-menu-api.ts'
 import { createI18n } from '../../../i18n/index.ts'
 import {
   FilterEditor,
   type FilterOptions,
   type FilterPreview,
+  fromBlocks,
   type SaveFilterRequest,
+  toBlocks,
 } from './filter-editor.tsx'
 import { dealFilterOptions, relatedFilterOptions } from './filter-options.ts'
 
@@ -138,16 +141,20 @@ const CUSTOM: FieldDefinitionSummary[] = [
   custom({ code: 'call_time', type: 'time', nameUk: 'Час дзвінка' }),
 ]
 
+/** Сущность открытого редактора: по ней select() находит объект поля. */
+let rendered: FilterEntity = 'deals'
+
 function renderEditor({
   entity = 'deals',
   value = { and: [] },
   options = OPTIONS,
   saved,
   visibilities,
-  onSave,
+  onSave = vi.fn(async () => {}),
   onDelete,
   columns,
   preview,
+  userId,
 }: {
   entity?: FilterEntity
   value?: FilterGroup
@@ -158,7 +165,9 @@ function renderEditor({
   onDelete?: (filter: SavedFilterResponse) => Promise<void>
   columns?: readonly string[]
   preview?: (filter: FilterGroup) => Promise<FilterPreview>
+  userId?: string
 } = {}) {
+  rendered = entity
   const onApply = vi.fn<(filter: FilterGroup) => void>()
   render(
     <I18nextProvider i18n={createI18n('uk')}>
@@ -172,10 +181,11 @@ function renderEditor({
         onClose={() => {}}
         {...(saved ? { saved } : {})}
         {...(visibilities ? { visibilities } : {})}
-        {...(onSave ? { onSave } : {})}
+        onSave={onSave}
         {...(onDelete ? { onDelete } : {})}
         {...(columns ? { columns } : {})}
         {...(preview ? { preview } : {})}
+        {...(userId ? { userId } : {})}
       />
     </I18nextProvider>,
   )
@@ -185,20 +195,26 @@ function renderEditor({
 const panel = () => screen.getByRole('dialog')
 const rows = () => Array.from(panel().querySelectorAll<HTMLElement>('fieldset.filter-condition'))
 
+/** Новое условие в блоке «ВСЕ» (первая «Додати умову» окна). */
 function addRow(): HTMLElement {
   const buttons = within(panel()).getAllByRole('button', { name: 'Додати умову' })
-  fireEvent.click(buttons.at(-1) as HTMLElement)
+  fireEvent.click(buttons[0] as HTMLElement)
   return rows().at(-1) as HTMLElement
 }
 
+/**
+ * Выбор в строке условия. «Поле» — сначала его объект (в выборе поля — только поля объекта,
+ * тикет crm-pipedrive-look/65); несколько значений — по одному в чипы.
+ */
 function select(row: HTMLElement, label: string, value: string | string[]) {
-  const control = within(row).getByLabelText(label) as HTMLSelectElement | HTMLInputElement
-  if (Array.isArray(value) && control instanceof HTMLSelectElement) {
-    for (const option of Array.from(control.options)) option.selected = value.includes(option.value)
-    fireEvent.change(control)
-    return
+  if (label === 'Поле' && typeof value === 'string') {
+    fireEvent.change(within(row).getByLabelText("Об'єкт"), {
+      target: { value: objectOf(rendered, value) },
+    })
   }
-  fireEvent.change(control, { target: { value } })
+  for (const one of Array.isArray(value) ? value : [value]) {
+    fireEvent.change(within(row).getByLabelText(label), { target: { value: one } })
+  }
 }
 
 function offeredOps(row: HTMLElement): string[] {
@@ -532,22 +548,20 @@ describe('редактор условий: относительные даты',
 })
 
 describe('редактор условий: поля связанных записей', { timeout: 30_000 }, () => {
-  it('поля сгруппированы по записям', () => {
+  it('поля разложены по объектам; свои пользовательские — «Додаткові поля» объекта «Угода»', () => {
     renderEditor()
     const row = addRow()
-    const groups = Array.from(
-      (within(row).getByLabelText('Поле') as HTMLSelectElement).querySelectorAll('optgroup'),
-      (group) => group.label,
+    const objects = Array.from(
+      (within(row).getByLabelText("Об'єкт") as HTMLSelectElement).options,
+      (option) => option.textContent,
     )
-    expect(groups).toEqual([
-      'Угода',
-      'Контакт',
-      'Організація',
-      'Товар',
-      'Задача',
-      'Реєстрація',
+    expect(objects).toEqual(['Угода', 'Контакт', 'Організація', 'Товар', 'Задача', 'Реєстрація'])
+    const field = within(row).getByLabelText('Поле') as HTMLSelectElement
+    expect(Array.from(field.querySelectorAll('optgroup'), (group) => group.label)).toEqual([
       'Додаткові поля',
     ])
+    expect(Array.from(field.options, (option) => option.value)).toContain(customKey('score'))
+    expect(Array.from(field.options, (option) => option.value)).not.toContain('contact.name')
   })
 
   it('контакт, организация, товар, задача, регистрация, «Етап — був», «Увійшов на етап» собираются', () => {
@@ -636,14 +650,17 @@ describe('редактор условий: связанные записи ко�
 
   function groupsOf(row: HTMLElement): string[] {
     return Array.from(
-      (within(row).getByLabelText('Поле') as HTMLSelectElement).querySelectorAll('optgroup'),
-      (group) => group.label,
+      (within(row).getByLabelText("Об'єкт") as HTMLSelectElement).options,
+      (option) => option.textContent ?? '',
     )
   }
 
-  function optionLabel(row: HTMLElement, value: string): string | null | undefined {
+  /** Подпись поля в выборе (после выбора его объекта) и полная — в легенде строки. */
+  function optionLabel(row: HTMLElement, value: string): [string | null | undefined, string] {
+    select(row, 'Поле', value)
     const control = within(row).getByLabelText('Поле') as HTMLSelectElement
-    return Array.from(control.options).find((option) => option.value === value)?.textContent
+    const short = Array.from(control.options).find((option) => option.value === value)?.textContent
+    return [short, row.querySelector('legend')?.textContent ?? '']
   }
 
   function build(steps: [string, FilterOperator, Fill | null][]) {
@@ -659,18 +676,18 @@ describe('редактор условий: связанные записи ко�
     renderEditor({ entity: 'contacts', options: related() })
     const row = addRow()
     expect(groupsOf(row)).toEqual(['Людина', 'Організація', 'Угода', 'Задача', 'Товар'])
-    expect(optionLabel(row, 'deal.stage')).toBe('Угода: Етап')
-    expect(optionLabel(row, 'task.type')).toBe('Задача: Тип задачі')
-    expect(optionLabel(row, 'product')).toBe('Товар')
-    expect(optionLabel(row, 'organization.name')).toBe('Організація: Назва')
+    expect(optionLabel(row, 'deal.stage')).toEqual(['Етап', 'Угода: Етап'])
+    expect(optionLabel(row, 'task.type')).toEqual(['Тип задачі', 'Задача: Тип задачі'])
+    expect(optionLabel(row, 'product')).toEqual(['Товар', 'Товар'])
+    expect(optionLabel(row, 'organization.name')).toEqual(['Назва', 'Організація: Назва'])
   })
 
   it('у организаций — группы «Організація», «Людина», «Угода», «Задача», «Товар»', () => {
     renderEditor({ entity: 'organizations', options: related() })
     const row = addRow()
     expect(groupsOf(row)).toEqual(['Організація', 'Людина', 'Угода', 'Задача', 'Товар'])
-    expect(optionLabel(row, 'contact.language')).toBe('Людина: Мова')
-    expect(optionLabel(row, 'deal.status')).toBe('Угода: Статус')
+    expect(optionLabel(row, 'contact.language')).toEqual(['Мова', 'Людина: Мова'])
+    expect(optionLabel(row, 'deal.status')).toEqual(['Статус', 'Угода: Статус'])
   })
 
   it('поля «Угода», «Задача», «Товар», «Організація» у контактов собираются в дерево parseFilter', () => {
@@ -749,7 +766,7 @@ describe('редактор условий: сохранение', () => {
     conditions: { and: [{ field: 'status', op: 'eq', value: 'lost' }] },
   })
 
-  it('фильтр без canEdit — только чтение и «Зберегти як новий»', async () => {
+  it('фильтр без canEdit — только чтение и «Зберегти як новий» с именем из окна', async () => {
     const onSave = vi.fn<(request: SaveFilterRequest) => Promise<void>>(async () => {})
     renderEditor({ saved: LOST, value: LOST.conditions, onSave, onDelete: vi.fn() })
     expect(
@@ -762,12 +779,10 @@ describe('редактор условий: сохранение', () => {
       expect(within(panel()).queryByRole('button', { name })).toBeNull()
     }
 
-    fireEvent.click(within(panel()).getByRole('button', { name: 'Зберегти як новий' }))
-    const form = await within(panel()).findByRole('form', { name: 'Зберегти фільтр' })
-    fireEvent.change(within(form).getByLabelText('Назва'), {
+    fireEvent.change(within(panel()).getByLabelText('Назва фільтра'), {
       target: { value: 'Мої програні' },
     })
-    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
+    fireEvent.click(within(panel()).getByRole('button', { name: 'Зберегти як новий' }))
     await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
     expect(onSave).toHaveBeenCalledWith({
       id: null,
@@ -777,15 +792,18 @@ describe('редактор условий: сохранение', () => {
     })
   })
 
-  it('видимость «Увесь проєкт» не предлагается без права', async () => {
-    renderEditor({ onSave: vi.fn(async () => {}), visibilities: ['personal', 'team'] })
-    fireEvent.click(within(panel()).getByRole('button', { name: 'Зберегти' }))
-    const form = await within(panel()).findByRole('form', { name: 'Зберегти фільтр' })
-    const visibility = within(form).getByLabelText('Хто бачить') as HTMLSelectElement
-    expect(Array.from(visibility.options, (o) => o.textContent)).toEqual([
-      'Тільки я',
-      'Моя команда',
-    ])
+  it('видимость «Загальний фільтр» не предлагается без права', () => {
+    renderEditor({ visibilities: ['personal', 'team'] })
+    const visibility = within(panel()).getByLabelText('Видимість') as HTMLSelectElement
+    expect(Array.from(visibility.options, (o) => o.textContent)).toEqual(['Особистий', 'Команда'])
+  })
+
+  it('фильтр проекта у неадминистратора: видимость видна, но не меняется', () => {
+    const shared = fakeFilter({ name: 'Спільний', visibility: 'project' })
+    renderEditor({ saved: shared, value: shared.conditions, visibilities: ['personal', 'team'] })
+    const visibility = within(panel()).getByLabelText('Видимість') as HTMLSelectElement
+    expect(visibility.value).toBe('project')
+    expect(visibility.disabled).toBe(true)
   })
 
   it('«Зберегти» меняет открытый фильтр, «Зберегти як новий» — создаёт', async () => {
@@ -797,12 +815,12 @@ describe('редактор условий: сохранение', () => {
       visibilities: ['personal', 'team', 'project'],
     })
     select(rows()[0] as HTMLElement, 'Значення', 'won')
+    expect((within(panel()).getByLabelText('Назва фільтра') as HTMLInputElement).value).toBe(
+      'Гарячі ліди',
+    )
+    expect((within(panel()).getByLabelText('Видимість') as HTMLSelectElement).value).toBe('team')
 
     fireEvent.click(within(panel()).getByRole('button', { name: 'Зберегти' }))
-    let form = await within(panel()).findByRole('form', { name: 'Зберегти фільтр' })
-    expect((within(form).getByLabelText('Назва') as HTMLInputElement).value).toBe('Гарячі ліди')
-    expect((within(form).getByLabelText('Хто бачить') as HTMLSelectElement).value).toBe('team')
-    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
     expect(onSave).toHaveBeenLastCalledWith({
       id: HOT.id,
@@ -811,11 +829,11 @@ describe('редактор условий: сохранение', () => {
       conditions: { and: [{ field: 'status', op: 'eq', value: 'won' }] },
     })
 
+    fireEvent.change(within(panel()).getByLabelText('Назва фільтра'), {
+      target: { value: 'Виграні' },
+    })
+    fireEvent.change(within(panel()).getByLabelText('Видимість'), { target: { value: 'project' } })
     fireEvent.click(within(panel()).getByRole('button', { name: 'Зберегти як новий' }))
-    form = await within(panel()).findByRole('form', { name: 'Зберегти фільтр' })
-    fireEvent.change(within(form).getByLabelText('Назва'), { target: { value: 'Виграні' } })
-    fireEvent.change(within(form).getByLabelText('Хто бачить'), { target: { value: 'project' } })
-    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(2))
     expect(onSave).toHaveBeenLastCalledWith({
       id: null,
@@ -830,15 +848,29 @@ describe('редактор условий: сохранение', () => {
     renderEditor({ onSave })
     addRow()
     select(rows()[0] as HTMLElement, 'Поле', 'amount')
+    fireEvent.change(within(panel()).getByLabelText('Назва фільтра'), {
+      target: { value: 'Суми' },
+    })
     fireEvent.click(within(panel()).getByRole('button', { name: 'Зберегти' }))
     expect(await within(panel()).findByText('Заповніть значення в усіх умовах.')).toBeTruthy()
-    expect(within(panel()).queryByRole('form')).toBeNull()
     expect(onSave).not.toHaveBeenCalled()
+  })
+
+  it('отказ сервера при сохранении — сообщение, окно открыто', async () => {
+    const onSave = vi.fn(async () => {
+      throw new Error('500')
+    })
+    renderEditor({ onSave })
+    fireEvent.change(within(panel()).getByLabelText('Назва фільтра'), {
+      target: { value: 'Порожній' },
+    })
+    fireEvent.click(within(panel()).getByRole('button', { name: 'Зберегти' }))
+    expect(await within(panel()).findByText('Не вдалося зберегти фільтр.')).toBeTruthy()
   })
 
   it('«Видалити» — после подтверждения', async () => {
     const onDelete = vi.fn<(filter: SavedFilterResponse) => Promise<void>>(async () => {})
-    renderEditor({ saved: HOT, value: HOT.conditions, onSave: vi.fn(), onDelete })
+    renderEditor({ saved: HOT, value: HOT.conditions, onDelete })
     fireEvent.click(within(panel()).getByRole('button', { name: 'Видалити' }))
     expect(
       within(panel()).getByText('Видалити фільтр «Гарячі ліди»? Відновити його не можна.'),
@@ -851,11 +883,15 @@ describe('редактор условий: сохранение', () => {
     await waitFor(() => expect(onDelete).toHaveBeenCalledWith(HOT))
   })
 
-  it('без onSave — как раньше: «Скинути» и «Застосувати»', () => {
-    renderEditor()
-    expect(within(panel()).getByRole('button', { name: 'Скинути' })).toBeTruthy()
-    expect(within(panel()).getByRole('button', { name: 'Застосувати' })).toBeTruthy()
-    expect(within(panel()).queryByRole('button', { name: 'Зберегти' })).toBeNull()
+  it('«Застосувати» — условия окна без сохранения', () => {
+    const onSave = vi.fn(async () => {})
+    const { onApply } = renderEditor({ onSave })
+    const row = addRow()
+    select(row, 'Поле', 'title')
+    select(row, 'Умова', 'contains')
+    select(row, 'Значення', 'курс')
+    expect(applied(onApply)).toEqual([{ field: 'title', op: 'contains', value: 'курс' }])
+    expect(onSave).not.toHaveBeenCalled()
   })
 })
 
@@ -863,15 +899,14 @@ describe('редактор условий: столбцы фильтра и «П
   const COLUMNS = ['title', 'amount', 'owner']
   const SAVE_COLUMNS = 'Зберегти вибрані стовпці з фільтром'
 
-  async function saveAs(name: string, check?: boolean) {
+  // Имя, видимость и галочка — в самом окне (тикет crm-pipedrive-look/65), формы сохранения нет.
+  const box = () =>
+    within(panel()).getByRole('checkbox', { name: SAVE_COLUMNS }) as HTMLInputElement
+
+  function saveAs(name: string, check?: boolean) {
+    fireEvent.change(within(panel()).getByLabelText('Назва фільтра'), { target: { value: name } })
+    if (check !== undefined && box().checked !== check) fireEvent.click(box())
     fireEvent.click(within(panel()).getByRole('button', { name: 'Зберегти' }))
-    const form = await within(panel()).findByRole('form', { name: 'Зберегти фільтр' })
-    fireEvent.change(within(form).getByLabelText('Назва'), { target: { value: name } })
-    if (check !== undefined) {
-      const box = within(form).getByRole('checkbox', { name: SAVE_COLUMNS }) as HTMLInputElement
-      if (box.checked !== check) fireEvent.click(box)
-    }
-    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
   }
 
   it('галочка сохраняет текущие столбцы списка в их порядке', async () => {
@@ -881,7 +916,7 @@ describe('редактор условий: столбцы фильтра и «П
       columns: COLUMNS,
       value: { and: [{ field: 'status', op: 'eq', value: 'open' }] },
     })
-    await saveAs('Відкриті зі стовпцями', true)
+    saveAs('Відкриті зі стовпцями', true)
     await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
     expect(onSave).toHaveBeenCalledWith({
       id: null,
@@ -895,12 +930,8 @@ describe('редактор условий: столбцы фильтра и «П
   it('без галочки `columns` не отправляется; у нового фильтра галочка не стоит', async () => {
     const onSave = vi.fn<(request: SaveFilterRequest) => Promise<void>>(async () => {})
     renderEditor({ onSave, columns: COLUMNS })
-    fireEvent.click(within(panel()).getByRole('button', { name: 'Зберегти' }))
-    const form = await within(panel()).findByRole('form', { name: 'Зберегти фільтр' })
-    const box = within(form).getByRole('checkbox', { name: SAVE_COLUMNS }) as HTMLInputElement
-    expect(box.checked).toBe(false)
-    fireEvent.change(within(form).getByLabelText('Назва'), { target: { value: 'Без стовпців' } })
-    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
+    expect(box().checked).toBe(false)
+    saveAs('Без стовпців')
     await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
     expect(onSave.mock.calls[0]?.[0]).not.toHaveProperty('columns')
   })
@@ -909,17 +940,14 @@ describe('редактор условий: столбцы фильтра и «П
     const WITH = fakeFilter({ name: 'Зі стовпцями', columns: ['stage', 'title'] })
     const onSave = vi.fn<(request: SaveFilterRequest) => Promise<void>>(async () => {})
     renderEditor({ saved: WITH, value: WITH.conditions, onSave, columns: COLUMNS })
+    expect(box().checked).toBe(true)
     fireEvent.click(within(panel()).getByRole('button', { name: 'Зберегти' }))
-    const form = await within(panel()).findByRole('form', { name: 'Зберегти фільтр' })
-    const box = within(form).getByRole('checkbox', { name: SAVE_COLUMNS }) as HTMLInputElement
-    expect(box.checked).toBe(true)
-    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
     expect(onSave).toHaveBeenLastCalledWith(
       expect.objectContaining({ id: WITH.id, columns: COLUMNS }),
     )
 
-    await saveAs('Зі стовпцями', false)
+    saveAs('Зі стовпцями', false)
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(2))
     expect(onSave).toHaveBeenLastCalledWith(expect.objectContaining({ id: WITH.id, columns: null }))
   })
@@ -928,21 +956,17 @@ describe('редактор условий: столбцы фильтра и «П
     const PLAIN = fakeFilter({ name: 'Без стовпців' })
     const onSave = vi.fn<(request: SaveFilterRequest) => Promise<void>>(async () => {})
     renderEditor({ saved: PLAIN, value: PLAIN.conditions, onSave, columns: COLUMNS })
+    expect(box().checked).toBe(false)
     fireEvent.click(within(panel()).getByRole('button', { name: 'Зберегти' }))
-    const form = await within(panel()).findByRole('form', { name: 'Зберегти фільтр' })
-    const box = within(form).getByRole('checkbox', { name: SAVE_COLUMNS }) as HTMLInputElement
-    expect(box.checked).toBe(false)
-    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
     await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
     expect(onSave.mock.calls[0]?.[0]).toMatchObject({ id: PLAIN.id, name: 'Без стовпців' })
     expect(onSave.mock.calls[0]?.[0]).not.toHaveProperty('columns')
   })
 
-  it('без `columns` (канбан) галочки нет', async () => {
+  it('без `columns` (канбан) галочки нет', () => {
     renderEditor({ onSave: vi.fn(async () => {}) })
-    fireEvent.click(within(panel()).getByRole('button', { name: 'Зберегти' }))
-    const form = await within(panel()).findByRole('form', { name: 'Зберегти фільтр' })
-    expect(within(form).queryByRole('checkbox', { name: SAVE_COLUMNS })).toBeNull()
+    expect(within(panel()).getByLabelText('Назва фільтра')).toBeTruthy()
+    expect(within(panel()).queryByRole('checkbox', { name: SAVE_COLUMNS })).toBeNull()
   })
 
   it('«Попередній перегляд» — первые записи и число по условиям, без сохранения и применения', async () => {
@@ -961,7 +985,8 @@ describe('редактор условий: столбцы фильтра и «П
     select(row, 'Поле', 'status')
     select(row, 'Значення', 'won')
     const link = within(panel()).getByRole('button', { name: 'Попередній перегляд' })
-    expect(link.className).toBe('ui-button ui-button--quiet ui-dialog__foot-start')
+    // Как в Pipedrive — кнопка справа в подвале, рядом с «Зберегти» (тикет crm-pipedrive-look/65).
+    expect(link.className).toBe('ui-button ui-button--secondary')
     fireEvent.click(link)
 
     const region = await within(panel()).findByRole('region', { name: 'Попередній перегляд' })
@@ -987,7 +1012,6 @@ describe('редактор условий: столбцы фильтра и «П
     const row = addRow()
     select(row, 'Поле', 'name')
     const link = within(panel()).getByRole('button', { name: 'Попередній перегляд' })
-    expect(panel().querySelector('.ui-dialog__foot')?.firstElementChild).toBe(link)
     fireEvent.click(link)
     expect(await within(panel()).findByText('Заповніть значення в усіх умовах.')).toBeTruthy()
     expect(preview).not.toHaveBeenCalled()
@@ -998,5 +1022,264 @@ describe('редактор условий: столбцы фильтра и «П
       await within(panel()).findByText('Не вдалося показати перегляд: перевірте умови.'),
     ).toBeTruthy()
     expect(preview).toHaveBeenCalledOnce()
+  })
+})
+
+describe('окно как в Pipedrive: блоки «ВСЕ» и «ЛЮБОЕ» (тикет crm-pipedrive-look/65)', () => {
+  const ALL = 'Відповідають УСІМ цим умовам'
+  const ANY = 'І відповідають БУДЬ-ЯКІЙ із цих умов'
+  const block = (name: string) => within(panel()).getByRole('region', { name })
+  const blockRows = (name: string) =>
+    Array.from(block(name).querySelectorAll<HTMLElement>('fieldset.filter-condition'))
+  const joins = (name: string) =>
+    Array.from(block(name).querySelectorAll('.filter-block__join'), (join) => join.textContent)
+  const optionTexts = (control: HTMLSelectElement) =>
+    Array.from(control.options, (option) => option.textContent)
+
+  function addTo(name: string): HTMLElement {
+    fireEvent.click(within(block(name)).getByRole('button', { name: 'Додати умову' }))
+    return blockRows(name).at(-1) as HTMLElement
+  }
+
+  function status(row: HTMLElement, value: string) {
+    select(row, 'Поле', 'status')
+    select(row, 'Умова', 'eq')
+    select(row, 'Значення', value)
+  }
+
+  function saveNamed(name: string) {
+    fireEvent.change(within(panel()).getByLabelText('Назва фільтра'), { target: { value: name } })
+    fireEvent.click(within(panel()).getByRole('button', { name: 'Зберегти' }))
+  }
+
+  const WON: FilterCondition = { field: 'status', op: 'eq', value: 'won' }
+  const LOST: FilterCondition = { field: 'status', op: 'eq', value: 'lost' }
+  const OPEN: FilterCondition = { field: 'status', op: 'eq', value: 'open' }
+  const BIG: FilterCondition = { field: 'amount', op: 'gt', value: 500 }
+
+  it('окно по центру: модальный диалог «Новий фільтр», не боковая панель; групп нет', () => {
+    renderEditor({ onSave: vi.fn(async () => {}) })
+    const dialog = screen.getByRole('dialog', { name: 'Новий фільтр' })
+    expect(dialog.classList.contains('ui-dialog--side')).toBe(false)
+    expect(within(dialog).getByRole('button', { name: 'Закрити' })).toBeTruthy()
+    expect(block(ALL)).toBeTruthy()
+    expect(block(ANY)).toBeTruthy()
+    expect(within(dialog).queryByRole('button', { name: 'Додати групу' })).toBeNull()
+    expect(within(dialog).queryByLabelText('Збіг')).toBeNull()
+  })
+
+  it('условие в «ВСЕ» и условие в «ЛЮБОЕ» — дерево {and:[c1,{or:[c2]}]}', async () => {
+    const onSave = vi.fn<(request: SaveFilterRequest) => Promise<void>>(async () => {})
+    renderEditor({ onSave })
+    status(addTo(ALL), 'won')
+    status(addTo(ANY), 'lost')
+    saveNamed('Два блоки')
+    await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
+    expect(onSave).toHaveBeenCalledWith({
+      id: null,
+      name: 'Два блоки',
+      visibility: 'personal',
+      conditions: { and: [WON, { or: [LOST] }] },
+    })
+  })
+
+  it('пустой «ЛЮБОЕ» — дерево без `or`', async () => {
+    const onSave = vi.fn<(request: SaveFilterRequest) => Promise<void>>(async () => {})
+    renderEditor({ onSave })
+    status(addTo(ALL), 'won')
+    saveNamed('Один блок')
+    await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
+    expect(onSave.mock.calls[0]?.[0].conditions).toEqual({ and: [WON] })
+  })
+
+  it('метки строк: «ДЕ» у первой, дальше «І» во «ВСЕ» и «АБО» в «ЛЮБОЕ»', () => {
+    renderEditor({
+      onSave: vi.fn(async () => {}),
+      value: { and: [WON, OPEN, { or: [LOST, BIG] }] },
+    })
+    expect(blockRows(ALL)).toHaveLength(2)
+    expect(blockRows(ANY)).toHaveLength(2)
+    expect(joins(ALL)).toEqual(['ДЕ', 'І'])
+    expect(joins(ANY)).toEqual(['ДЕ', 'АБО'])
+  })
+
+  it('удалить условие — корзиной строки; «Додати умову» — в каждом блоке', () => {
+    renderEditor({ onSave: vi.fn(async () => {}), value: { and: [WON, { or: [LOST, BIG] }] } })
+    fireEvent.click(
+      within(blockRows(ANY)[0] as HTMLElement).getByRole('button', { name: 'Видалити умову' }),
+    )
+    expect(blockRows(ANY)).toHaveLength(1)
+    // Осталось именно второе условие «ЛЮБОЕ» — «Сума більше 500».
+    const left = blockRows(ANY)[0] as HTMLElement
+    expect((within(left).getByLabelText('Поле') as HTMLSelectElement).value).toBe('amount')
+    expect((within(left).getByLabelText('Умова') as HTMLSelectElement).value).toBe('gt')
+    expect((within(left).getByLabelText('Значення') as HTMLInputElement).value).toBe('500')
+    expect(blockRows(ALL)).toHaveLength(1)
+    expect(within(block(ALL)).getByRole('button', { name: 'Додати умову' })).toBeTruthy()
+    expect(within(block(ANY)).getByRole('button', { name: 'Додати умову' })).toBeTruthy()
+  })
+
+  it('подсказки (i) объясняют блок одной фразой', () => {
+    renderEditor({ onSave: vi.fn(async () => {}) })
+    for (const name of [ALL, ANY]) {
+      const hint = within(block(name)).getByRole('button', { name: 'Підказка' })
+      const text = document.getElementById(hint.getAttribute('aria-describedby') ?? '')
+      expect(text?.textContent?.trim()).toMatch(/^[^.]+\.$/)
+    }
+  })
+
+  it('дерево ↔ блоки: без потерь — блоки, иначе null', () => {
+    expect(toBlocks({ and: [WON, { or: [LOST, BIG] }] })).toEqual({ all: [WON], any: [LOST, BIG] })
+    expect(toBlocks({ and: [] })).toEqual({ all: [], any: [] })
+    // `or` наверху из одних условий — тот же «ЛЮБОЕ»; вложенное `and` из условий — тот же «ВСЕ».
+    expect(toBlocks({ or: [WON, LOST] })).toEqual({ all: [], any: [WON, LOST] })
+    expect(toBlocks({ and: [WON, { and: [OPEN, BIG] }] })).toEqual({
+      all: [WON, OPEN, BIG],
+      any: [],
+    })
+    expect(toBlocks({ and: [{ or: [WON] }, { or: [LOST] }] })).toBeNull()
+    expect(toBlocks({ and: [WON, { or: [LOST, { and: [OPEN, BIG] }] }] })).toBeNull()
+    expect(toBlocks({ or: [WON, { and: [OPEN, BIG] }] })).toBeNull()
+
+    expect(fromBlocks({ all: [WON], any: [LOST] })).toEqual({ and: [WON, { or: [LOST] }] })
+    expect(fromBlocks({ all: [WON], any: [] })).toEqual({ and: [WON] })
+    expect(fromBlocks({ all: [], any: [] })).toEqual({ and: [] })
+  })
+
+  it('сохранённый фильтр с вложенной группой — только просмотр с пояснением', () => {
+    const grouped = fakeFilter({
+      name: 'Складний',
+      conditions: { and: [WON, { or: [LOST, { and: [OPEN, BIG] }] }] },
+    })
+    const onSave = vi.fn(async () => {})
+    renderEditor({ saved: grouped, value: grouped.conditions, onSave, onDelete: vi.fn() })
+    expect(
+      within(panel()).getByText('Фільтр створено з групами — тут його можна лише переглянути'),
+    ).toBeTruthy()
+    // Условия видны все, но поменять их нельзя.
+    expect(rows()).toHaveLength(4)
+    for (const row of rows()) {
+      expect((within(row).getByLabelText('Поле') as HTMLSelectElement).disabled).toBe(true)
+    }
+    expect(within(panel()).queryByRole('button', { name: 'Додати умову' })).toBeNull()
+    const saveAsNew = within(panel()).getByRole('button', {
+      name: 'Зберегти як новий',
+    }) as HTMLButtonElement
+    expect(saveAsNew.disabled).toBe(true)
+    const save = within(panel()).getByRole('button', { name: 'Зберегти' }) as HTMLButtonElement
+    expect(save.disabled).toBe(true)
+    fireEvent.click(saveAsNew)
+    expect(onSave).not.toHaveBeenCalled()
+  })
+
+  it('у нового фильтра нет «Видалити» и «Зберегти як новий»; «Зберегти» — главная', () => {
+    const preview = vi.fn(async () => ({ headers: [], rows: [], count: 0, approximate: false }))
+    renderEditor({ onSave: vi.fn(async () => {}), onDelete: vi.fn(), preview })
+    const dialog = screen.getByRole('dialog', { name: 'Новий фільтр' })
+    expect(within(dialog).queryByRole('button', { name: 'Видалити' })).toBeNull()
+    expect(within(dialog).queryByRole('button', { name: 'Зберегти як новий' })).toBeNull()
+    expect(within(dialog).getByRole('button', { name: 'Попередній перегляд' })).toBeTruthy()
+    expect(within(dialog).getByRole('button', { name: 'Зберегти' }).className).toContain(
+      'ui-button--primary',
+    )
+  })
+
+  it('сохранённый фильтр: заголовок «Редагувати фільтр «…»», «Видалити» красная первой в подвале', () => {
+    const hot = fakeFilter({ name: 'Гарячі ліди' })
+    renderEditor({
+      saved: hot,
+      value: hot.conditions,
+      onSave: vi.fn(async () => {}),
+      onDelete: vi.fn(),
+    })
+    const dialog = screen.getByRole('dialog', { name: 'Редагувати фільтр «Гарячі ліди»' })
+    const remove = within(dialog).getByRole('button', { name: 'Видалити' })
+    expect(remove.className).toContain('ui-button--danger')
+    expect(dialog.querySelector('.ui-dialog__foot')?.firstElementChild).toBe(remove)
+    expect(within(dialog).getByRole('button', { name: 'Зберегти як новий' })).toBeTruthy()
+  })
+
+  it('«Зберегти як новий» — новый фильтр с именем и видимостью из окна; исходный не меняется', async () => {
+    const hot = fakeFilter({ name: 'Гарячі ліди', visibility: 'team' })
+    const onSave = vi.fn<(request: SaveFilterRequest) => Promise<void>>(async () => {})
+    renderEditor({
+      saved: hot,
+      value: hot.conditions,
+      onSave,
+      visibilities: ['personal', 'team', 'project'],
+    })
+    const name = within(panel()).getByLabelText('Назва фільтра') as HTMLInputElement
+    const visibility = within(panel()).getByLabelText('Видимість') as HTMLSelectElement
+    expect(name.value).toBe('Гарячі ліди')
+    expect(visibility.value).toBe('team')
+    fireEvent.change(name, { target: { value: 'Виграні' } })
+    fireEvent.change(visibility, { target: { value: 'project' } })
+    fireEvent.click(within(panel()).getByRole('button', { name: 'Зберегти як новий' }))
+    await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
+    expect(onSave).toHaveBeenCalledWith({
+      id: null,
+      name: 'Виграні',
+      visibility: 'project',
+      conditions: hot.conditions,
+    })
+  })
+
+  it('«Зберегти» меняет открытый фильтр: имя и видимость — из окна', async () => {
+    const hot = fakeFilter({ name: 'Гарячі ліди' })
+    const onSave = vi.fn<(request: SaveFilterRequest) => Promise<void>>(async () => {})
+    renderEditor({ saved: hot, value: hot.conditions, onSave, visibilities: ['personal', 'team'] })
+    fireEvent.change(within(panel()).getByLabelText('Видимість'), { target: { value: 'team' } })
+    saveNamed('Гарячі')
+    await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
+    expect(onSave).toHaveBeenCalledWith({
+      id: hot.id,
+      name: 'Гарячі',
+      visibility: 'team',
+      conditions: hot.conditions,
+    })
+  })
+
+  it('видимость: «Особистий», «Команда», «Загальний фільтр» — по правам; замок у выбора', () => {
+    renderEditor({ onSave: vi.fn(async () => {}), visibilities: ['personal', 'team', 'project'] })
+    const visibility = within(panel()).getByLabelText('Видимість') as HTMLSelectElement
+    expect(optionTexts(visibility)).toEqual(['Особистий', 'Команда', 'Загальний фільтр'])
+    expect(visibility.closest('.filter-editor__visibility')?.querySelector('svg')).toBeTruthy()
+  })
+
+  it('без имени не сохраняется: «Вкажіть назву фільтра.»', async () => {
+    const onSave = vi.fn(async () => {})
+    renderEditor({ onSave })
+    fireEvent.click(within(panel()).getByRole('button', { name: 'Зберегти' }))
+    expect(await within(panel()).findByText('Вкажіть назву фільтра.')).toBeTruthy()
+    expect(onSave).not.toHaveBeenCalled()
+  })
+
+  it('«Автор: <имя>» — владелец сохранённого фильтра', () => {
+    const colleague = fakeFilter({ name: 'Колеги', ownerId: 'user-2' })
+    renderEditor({ saved: colleague, value: colleague.conditions, onSave: vi.fn(async () => {}) })
+    expect(within(panel()).getByText('Автор: Остап Тестовий')).toBeTruthy()
+  })
+
+  it('«Автор: <имя>» нового фильтра — пользователь сессии (userId)', () => {
+    renderEditor({ userId: 'user-2' })
+    expect(screen.getByRole('dialog', { name: 'Новий фільтр' })).toBeTruthy()
+    expect(within(panel()).getByText('Автор: Остап Тестовий')).toBeTruthy()
+  })
+
+  it('axe: окно с двумя условиями во «ВСЕ» и одним в «ЛЮБОЕ» — без нарушений, фокус внутри', async () => {
+    const hot = fakeFilter({
+      name: 'Гарячі ліди',
+      conditions: { and: [WON, BIG, { or: [LOST] }] },
+    })
+    renderEditor({
+      saved: hot,
+      value: hot.conditions,
+      onSave: vi.fn(async () => {}),
+      onDelete: vi.fn(),
+      columns: ['title'],
+    })
+    const dialog = screen.getByRole('dialog', { name: 'Редагувати фільтр «Гарячі ліди»' })
+    expect(dialog.contains(document.activeElement)).toBe(true)
+    expect(await axeViolations(dialog)).toEqual([])
   })
 })

@@ -1020,6 +1020,7 @@ export function TasksPage({
             onDelete={deleteFilter}
             columns={columns}
             preview={previewFilter}
+            userId={userId}
           />
         </RecordLookupProvider>
       )}

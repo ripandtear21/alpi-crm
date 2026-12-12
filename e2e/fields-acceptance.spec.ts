@@ -6,6 +6,7 @@ import {
   type Page,
 } from '@playwright/test'
 import {
+  allConditions,
   applyFilter,
   chooseFilter,
   column,
@@ -466,10 +467,7 @@ test.describe
       await own.keyboard.press('Escape')
       await expect(columns).toBeHidden()
       const panel = await openFilterEditor(own)
-      await panel
-        .locator('.filter-editor > .filter-editor__actions')
-        .getByText('Додати умову')
-        .click()
+      await allConditions(panel).getByRole('button', { name: 'Додати умову' }).click()
       const fieldSelect = panel.locator('fieldset.filter-condition').last().getByLabel('Поле')
       await expect(fieldSelect.locator('option', { hasText: 'Якість ліда' })).toHaveCount(1)
       await expect(fieldSelect.locator('option', { hasText: FIELD })).toHaveCount(0)

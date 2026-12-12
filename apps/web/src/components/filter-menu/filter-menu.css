@@ -253,3 +253,312 @@
   padding: 0;
   border: 0;
 }
+
+/* ---------- окно редактора фильтра (тикет crm-pipedrive-look/65) ----------
+   Окно по центру шире обычного диалога: в строке условия три выбора и корзина. На узком экране
+   (ui.css, max-width 640px) окно — лист снизу во всю ширину. */
+.filter-window {
+  --dialog-w: 820px;
+}
+
+.filter-editor {
+  display: grid;
+  gap: var(--s-4);
+}
+
+.filter-editor__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+}
+
+/* Блок «ВСЕ» / «ЛЮБОЕ»: заголовок с (i), под ним утопленная подложка со строками. */
+.filter-block {
+  display: grid;
+  gap: var(--s-2);
+}
+
+.filter-block__head {
+  display: flex;
+  align-items: center;
+  gap: var(--s-1);
+}
+
+.filter-block__title {
+  margin: 0;
+  font-size: var(--fs-ui);
+  font-weight: 600;
+}
+
+.filter-block__body {
+  display: grid;
+  gap: var(--s-2);
+  padding: var(--s-3);
+  border-radius: var(--r-inner);
+  background: var(--bg);
+  box-shadow: 0 0 0 1px var(--line);
+}
+
+.filter-block__list {
+  display: grid;
+  gap: var(--s-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* Строка блока: метка связки слева, условие справа. Метки строк связаны вертикальной линией —
+   она идёт от метки строки вниз до метки следующей. */
+.filter-block__item {
+  position: relative;
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr);
+  gap: var(--s-2);
+  align-items: start;
+}
+
+.filter-block__item:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  top: 20px;
+  bottom: calc(-1 * var(--s-3) - 8px);
+  left: 20px;
+  border-left: 1px solid var(--line-2);
+}
+
+.filter-block__join {
+  position: relative;
+  justify-self: center;
+  margin-top: 7px;
+  padding: 0 6px;
+  border-radius: var(--r-pill);
+  background: var(--surface);
+  box-shadow: 0 0 0 1px var(--line-2);
+  color: var(--ink-2);
+  font: 600 var(--fs-label) / 18px var(--ff-meta);
+  letter-spacing: 0.04em;
+}
+
+.filter-block__add {
+  justify-self: start;
+  color: var(--accent-text);
+}
+
+/* Строка условия: объект, поле, оператор и корзина в ряд, значение — строкой ниже во всю ширину
+   трёх выборов. Подписи выборов — только для чтения с экрана, как в Pipedrive. Все выборы и поле
+   значения одной высоты и с одной рамкой (.ui-select / .ui-input); тёмная рамка — это :hover. */
+.filter-condition {
+  display: grid;
+  gap: var(--s-2);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.filter-condition__line {
+  display: grid;
+  grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr) minmax(0, 1fr) 32px;
+  align-items: center;
+  gap: var(--s-2);
+}
+
+.filter-condition__line .ui-field__label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.filter-condition .ui-select--sm,
+.filter-condition .ui-input--sm {
+  height: 32px;
+  padding-block: 0;
+}
+
+.filter-condition__object,
+.filter-editor__visibility {
+  position: relative;
+}
+
+.filter-condition__object-icon,
+.filter-editor__lock {
+  position: absolute;
+  bottom: 0;
+  left: 10px;
+  display: inline-flex;
+  align-items: center;
+  height: 32px;
+  color: var(--ink-3);
+  pointer-events: none;
+}
+
+.filter-condition__object .ui-select {
+  padding-left: 32px;
+}
+
+.filter-condition__remove {
+  color: var(--ink-3);
+}
+
+.filter-condition__value {
+  margin-right: calc(32px + var(--s-2));
+}
+
+/* Чипы выбранных значений (списки и записи). */
+.condition-chips {
+  display: grid;
+  gap: var(--s-2);
+}
+
+.value-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-1);
+}
+
+.value-chips__chip {
+  height: 24px;
+  padding-right: 2px;
+  font-size: var(--fs-small);
+}
+
+.value-chips__remove {
+  width: 20px;
+  height: 20px;
+  min-height: 0;
+  padding: 0;
+}
+
+/* Название и видимость в одну строку, под ними галочка столбцов и автор. */
+.filter-editor__meta {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--s-4);
+}
+
+.filter-editor__lock {
+  height: var(--control-h);
+}
+
+.filter-editor__visibility .ui-select {
+  padding-left: 32px;
+}
+
+.filter-editor__columns {
+  display: flex;
+  align-items: center;
+  gap: var(--s-1);
+}
+
+.filter-editor__author {
+  margin: 0;
+  color: var(--ink-3);
+  font-size: var(--fs-meta);
+}
+
+/* «(i)»: подсказка одной фразой при наведении и фокусе. */
+.filter-hint {
+  position: relative;
+  display: inline-flex;
+}
+
+.filter-hint__button {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: none;
+  color: var(--ink-3);
+  cursor: help;
+}
+
+.filter-hint__button:hover,
+.filter-hint__button:focus-visible {
+  color: var(--ink);
+}
+
+.filter-hint__text {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 1;
+  width: max-content;
+  max-width: min(280px, 70vw);
+  padding: 6px 10px;
+  border-radius: var(--r-inner);
+  background: var(--ink);
+  color: var(--surface);
+  font-size: var(--fs-small);
+  font-weight: 400;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.filter-hint__button:hover + .filter-hint__text,
+.filter-hint__button:focus-visible + .filter-hint__text {
+  visibility: visible;
+}
+
+/* Сохранённое дерево, которое в два блока не укладывается: только просмотр. */
+.filter-tree {
+  display: grid;
+  gap: var(--s-2);
+  padding: var(--s-3);
+  border-radius: var(--r-inner);
+  box-shadow: 0 0 0 1px var(--line);
+}
+
+.filter-tree__op {
+  margin: 0;
+  color: var(--ink-3);
+  font-size: var(--fs-label);
+  font-weight: 600;
+}
+
+@media (max-width: 600px) {
+  .filter-block__item {
+    grid-template-columns: 32px minmax(0, 1fr);
+  }
+
+  .filter-block__item:not(:last-child)::before {
+    left: 16px;
+  }
+
+  .filter-condition__line {
+    grid-template-columns: minmax(0, 1fr) 32px;
+    grid-template-areas:
+      "object remove"
+      "field field"
+      "op op";
+  }
+
+  .filter-condition__object {
+    grid-area: object;
+  }
+
+  .filter-condition__field {
+    grid-area: field;
+  }
+
+  .filter-condition__op {
+    grid-area: op;
+  }
+
+  .filter-condition__remove {
+    grid-area: remove;
+  }
+
+  .filter-condition__value {
+    margin-right: 0;
+  }
+
+  .filter-editor__meta {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

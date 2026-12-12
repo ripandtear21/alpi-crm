@@ -136,8 +136,9 @@ describe('условия-ссылки: справочники и «запис н
       op: 'in',
       value: [MENU_PRODUCT.id, GONE],
     })
-    const select = screen.getByLabelText('Значення') as HTMLSelectElement
-    expect(Array.from(select.selectedOptions, (o) => o.textContent)).toEqual([
+    // Несколько значений — чипами (тикет crm-pipedrive-look/65).
+    const chosen = screen.getByRole('group', { name: 'Вибрані значення' })
+    expect(Array.from(chosen.children, (chip) => chip.firstChild?.textContent)).toEqual([
       'Курс англійської',
       'запис недоступний',
     ])
@@ -216,6 +217,25 @@ describe('поиск записи', () => {
     ])
     fireEvent.click(within(chosen).getByRole('button', { name: 'Прибрати «ТОВ Вигадка»' }))
     expect(onChange).toHaveBeenLastCalledWith(undefined)
+  })
+
+  it('несколько выбранных записей — чипы с × у каждого; × убирает только свою (тикет crm-pipedrive-look/65)', async () => {
+    const ALPHA = '00000000-0000-4000-9700-0000000000e4'
+    const { onChange } = renderPicker({ value: [MENU_ORGANIZATION.id, ALPHA], multiple: true })
+    const chosen = screen.getByRole('group', { name: 'Вибрані записи' })
+    await waitFor(() =>
+      expect(Array.from(chosen.children, (chip) => chip.textContent)).toEqual([
+        'ТОВ Вигадка×',
+        'Альфа×',
+      ]),
+    )
+    expect(
+      within(chosen)
+        .getAllByRole('button')
+        .map((button) => button.getAttribute('aria-label')),
+    ).toEqual(['Прибрати «ТОВ Вигадка»', 'Прибрати «Альфа»'])
+    fireEvent.click(within(chosen).getByRole('button', { name: 'Прибрати «Альфа»' }))
+    expect(onChange).toHaveBeenLastCalledWith([MENU_ORGANIZATION.id])
   })
 
   it('удалённая или невидимая запись — «запис недоступний», не id', async () => {

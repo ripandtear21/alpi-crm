@@ -623,7 +623,7 @@ describe('выбор канбана — меню «Фільтр», в адрес
     fireEvent.click(await screen.findByRole('button', { name: /^Фільтр: / }))
     const popup = await screen.findByRole('dialog', { name: 'Фільтр' })
     fireEvent.click(within(popup).getByRole('button', { name: '+ Новий фільтр' }))
-    const panel = await screen.findByRole('dialog', { name: 'Фільтр' })
+    const panel = await screen.findByRole('dialog', { name: 'Новий фільтр' })
     fireEvent.click(
       within(panel).getAllByRole('button', { name: 'Додати умову' })[0] as HTMLElement,
     )

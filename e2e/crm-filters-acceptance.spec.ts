@@ -1,7 +1,14 @@
 import { randomBytes } from 'node:crypto'
-import { type APIResponse, type BrowserContext, test as base, type Page } from '@playwright/test'
+import {
+  type APIResponse,
+  type BrowserContext,
+  test as base,
+  type Locator,
+  type Page,
+} from '@playwright/test'
 import { PROJECT_TIMEZONE } from '../apps/api/src/acceptance/task-clock.ts'
 import {
+  allConditions,
   chooseFilter,
   columnValues,
   expect,
@@ -18,7 +25,7 @@ import { startStack } from './support/stack-process.ts'
 
 // Экраны сценария приёмки эпика crm-filters (.scratch/crm-filters/spec.md, «Приёмка
 // владельцем»; тикет crm-filters/11) на данных pnpm seed: меню «Фільтр» с вкладками и поиском
-// (шаг 1), новый фильтр в редакторе с относительной датой и группой «АБО» (шаг 3), возврат из
+// (шаг 1), новый фильтр в редакторе с относительной датой и блоком «ЛЮБОЕ» (шаг 3), возврат из
 // карточки сделки с сохранённым фильтром и переход в канбан (замечание владельца из приёмки
 // crm-rates), канбан со строкой закреплённых, сортировкой, «Показати закриті угоди» и отметкой
 // застоявшейся сделки (шаги 4, 7), меню на экране «Задачі» (шаг 9), «Попередній перегляд» и
@@ -152,47 +159,45 @@ test.describe
       await expect(popup).toBeHidden()
     })
 
-    test('2. «+ Новий фільтр»: «Створено — цей тиждень» І група «АБО» І «Дата наступної задачі — порожнє»; сохранить «Тільки я»', async () => {
+    test('2. «+ Новий фільтр»: «Створено — цей тиждень» І «Дата наступної задачі — порожнє» во «ВСЕ», два условия по названию в «ЛЮБОЕ»; сохранить «Особистий»', async () => {
       const panel = await openFilterEditor(page)
-      const addTop = () =>
-        panel.locator('.filter-editor > .filter-editor__actions').getByText('Додати умову').click()
+      // Окно редактора как в Pipedrive (тикет crm-pipedrive-look/65): группа «АБО» — блок «ЛЮБОЕ».
+      const all = allConditions(panel)
+      const any = panel.getByRole('region', { name: 'І відповідають БУДЬ-ЯКІЙ із цих умов' })
 
-      await addTop()
-      let row = panel.locator('.filter-editor > fieldset.filter-condition').last()
-      await row.getByLabel('Поле').selectOption('createdAt')
+      await all.getByRole('button', { name: 'Додати умову' }).click()
+      let row = all.locator('fieldset.filter-condition').last()
+      await row.getByLabel('Поле', { exact: true }).selectOption('createdAt')
       await row.getByLabel('Умова').selectOption('eq')
       await row.getByLabel('Період').selectOption('period:this_week')
 
-      await panel.getByRole('button', { name: 'Додати групу' }).click()
-      const group = panel.getByRole('region', { name: 'Група умов' })
-      await group.getByLabel('Збіг').selectOption('or')
-      row = group.locator('fieldset.filter-condition').last()
-      await row.getByLabel('Поле').selectOption('title')
+      await any.getByRole('button', { name: 'Додати умову' }).click()
+      row = any.locator('fieldset.filter-condition').last()
+      await row.getByLabel('Поле', { exact: true }).selectOption('title')
       await row.getByLabel('Умова').selectOption('starts_with')
       await row.getByLabel('Значення').fill('Тест')
-      await group.getByRole('button', { name: 'Додати умову' }).click()
-      row = group.locator('fieldset.filter-condition').last()
-      await row.getByLabel('Поле').selectOption('title')
+      await any.getByRole('button', { name: 'Додати умову' }).click()
+      row = any.locator('fieldset.filter-condition').last()
+      await row.getByLabel('Поле', { exact: true }).selectOption('title')
       await row.getByLabel('Умова').selectOption('not_contains')
       await row.getByLabel('Значення').fill('VIP')
 
-      await addTop()
-      row = panel.locator('.filter-editor > fieldset.filter-condition').last()
-      await row.getByLabel('Поле').selectOption('nextTaskDate')
+      await all.getByRole('button', { name: 'Додати умову' }).click()
+      row = all.locator('fieldset.filter-condition').last()
+      await row.getByLabel('Поле', { exact: true }).selectOption('nextTaskDate')
       await row.getByLabel('Умова').selectOption('empty')
       await snapshot(page, 'filter-editor-or-group')
       await panel.getByRole('button', { name: 'Застосувати' }).click()
       await expect(panel).toBeHidden()
 
       await unsavedFilter(page).click()
+      await panel.getByLabel('Назва фільтра', { exact: true }).fill(SAVED)
       await panel.getByRole('button', { name: 'Зберегти', exact: true }).click()
-      const form = panel.getByRole('form', { name: 'Зберегти фільтр' })
-      await form.getByLabel('Назва', { exact: true }).fill(SAVED)
-      await form.getByRole('button', { name: 'Зберегти', exact: true }).click()
       await expect(panel).toBeHidden()
       await expect(filterMenuButton(page)).toHaveAttribute('aria-label', `Фільтр: ${SAVED}`)
 
-      // Сохранён тот же фильтр, что строит сценарий API (шаг 3), — личный.
+      // Сохранён тот же по смыслу фильтр, что строит сценарий API (шаг 3), — личный; блок
+      // «ЛЮБОЕ» окно пишет последним.
       const found = await json<(Filter & { visibility: string })[]>(
         await page.request.get(`/api/v1/filters?type=deals&q=${encodeURIComponent(TAG)}`, {
           headers: headers(),
@@ -205,13 +210,13 @@ test.describe
         conditions: {
           and: [
             { field: 'createdAt', op: 'eq', value: { relative: 'this_week' } },
+            { field: 'nextTaskDate', op: 'empty' },
             {
               or: [
                 { field: 'title', op: 'starts_with', value: 'Тест' },
                 { field: 'title', op: 'not_contains', value: 'VIP' },
               ],
             },
-            { field: 'nextTaskDate', op: 'empty' },
           ],
         },
       })
@@ -334,12 +339,9 @@ test.describe
       await resetFilter(page)
       const before = await listCount(page)
       const panel = await openFilterEditor(page)
-      await panel
-        .locator('.filter-editor > .filter-editor__actions')
-        .getByText('Додати умову')
-        .click()
-      const row = panel.locator('.filter-editor > fieldset.filter-condition').last()
-      await row.getByLabel('Поле').selectOption('status')
+      await allConditions(panel).getByRole('button', { name: 'Додати умову' }).click()
+      const row = allConditions(panel).locator('fieldset.filter-condition').last()
+      await row.getByLabel('Поле', { exact: true }).selectOption('status')
       await row.getByLabel('Умова').selectOption('eq')
       await row.getByLabel('Значення').selectOption('lost')
 
@@ -363,12 +365,11 @@ test.describe
       await panel.getByRole('button', { name: 'Застосувати' }).click()
       await expect(panel).toBeHidden()
       await unsavedFilter(page).click()
-      await panel.getByRole('button', { name: 'Зберегти', exact: true }).click()
-      const form = panel.getByRole('form', { name: 'Зберегти фільтр' })
+      // Название и галочка столбцов — в самом окне (тикет crm-pipedrive-look/65).
       const name = `Програні зі стовпцями ${TAG}`
-      await form.getByLabel('Назва', { exact: true }).fill(name)
-      await form.getByLabel('Зберегти вибрані стовпці з фільтром').check()
-      await form.getByRole('button', { name: 'Зберегти', exact: true }).click()
+      await panel.getByLabel('Назва фільтра', { exact: true }).fill(name)
+      await panel.getByLabel('Зберегти вибрані стовпці з фільтром').check()
+      await panel.getByRole('button', { name: 'Зберегти', exact: true }).click()
       await expect(panel).toBeHidden()
       await expect(filterMenuButton(page)).toHaveAttribute('aria-label', `Фільтр: ${name}`)
       const saved = await json<Filter[]>(
@@ -377,5 +378,76 @@ test.describe
         }),
       )
       expect(saved[0]?.columns?.length ?? 0).toBeGreaterThan(0)
+    })
+
+    test('7. окно редактора как в Pipedrive (тикет crm-pipedrive-look/65): условия во «ВСЕ» и «ЛЮБОЕ», имя в окне, сохранить, открыть снова — условия на своих местах', async () => {
+      await page.goto('/p/alpi/deals/list')
+      await resetFilter(page)
+      await filterMenuButton(page).click()
+      await page.getByRole('button', { name: '+ Новий фільтр' }).click()
+      const dialog = page.getByRole('dialog', { name: 'Новий фільтр' })
+      await expect(dialog).toBeVisible()
+      const all = dialog.getByRole('region', { name: 'Відповідають УСІМ цим умовам' })
+      const any = dialog.getByRole('region', { name: 'І відповідають БУДЬ-ЯКІЙ із цих умов' })
+      const field = (row: Locator) => row.getByLabel('Поле', { exact: true })
+
+      await all.getByRole('button', { name: 'Додати умову' }).click()
+      let row = all.locator('fieldset.filter-condition').last()
+      await field(row).selectOption('status')
+      await row.getByLabel('Умова').selectOption('eq')
+      await row.getByLabel('Значення').selectOption('open')
+      await all.getByRole('button', { name: 'Додати умову' }).click()
+      row = all.locator('fieldset.filter-condition').last()
+      await field(row).selectOption('title')
+      await row.getByLabel('Умова').selectOption('contains')
+      await row.getByLabel('Значення').fill('Тест')
+      await any.getByRole('button', { name: 'Додати умову' }).click()
+      row = any.locator('fieldset.filter-condition').last()
+      await field(row).selectOption('nextTaskDate')
+      await row.getByLabel('Умова').selectOption('empty')
+
+      const name = `Вікно ${TAG}`
+      await dialog.getByLabel('Назва фільтра').fill(name)
+      await snapshot(page, 'filter-window-new')
+      await dialog.getByRole('button', { name: 'Зберегти', exact: true }).click()
+      await expect(dialog).toBeHidden()
+      await expect(filterMenuButton(page)).toHaveAttribute('aria-label', `Фільтр: ${name}`)
+      const saved = await json<Filter[]>(
+        await page.request.get(`/api/v1/filters?type=deals&q=${encodeURIComponent(name)}`, {
+          headers: headers(),
+        }),
+      )
+      expect(saved[0]?.conditions).toEqual({
+        and: [
+          { field: 'status', op: 'eq', value: 'open' },
+          { field: 'title', op: 'contains', value: 'Тест' },
+          { or: [{ field: 'nextTaskDate', op: 'empty' }] },
+        ],
+      })
+
+      // Открыть снова карандашом меню: условия — в своих блоках и по порядку.
+      await filterMenuButton(page).click()
+      const popup = page.getByRole('dialog', { name: 'Фільтр' })
+      await popup.getByRole('tab', { name: 'Фільтри' }).click()
+      await popup.getByRole('menuitem', { name: `Змінити «${name}»` }).click()
+      const again = page.getByRole('dialog', { name: `Редагувати фільтр «${name}»` })
+      await expect(again).toBeVisible()
+      const againAll = again
+        .getByRole('region', { name: 'Відповідають УСІМ цим умовам' })
+        .locator('fieldset.filter-condition')
+      const againAny = again
+        .getByRole('region', { name: 'І відповідають БУДЬ-ЯКІЙ із цих умов' })
+        .locator('fieldset.filter-condition')
+      await expect(againAll).toHaveCount(2)
+      await expect(field(againAll.nth(0))).toHaveValue('status')
+      await expect(againAll.nth(0).getByLabel('Значення')).toHaveValue('open')
+      await expect(field(againAll.nth(1))).toHaveValue('title')
+      await expect(againAll.nth(1).getByLabel('Значення')).toHaveValue('Тест')
+      await expect(againAny).toHaveCount(1)
+      await expect(field(againAny.nth(0))).toHaveValue('nextTaskDate')
+      await expect(again.getByLabel('Назва фільтра')).toHaveValue(name)
+      await snapshot(page, 'filter-window-saved')
+      await again.getByRole('button', { name: 'Закрити' }).click()
+      await expect(again).toBeHidden()
     })
   })

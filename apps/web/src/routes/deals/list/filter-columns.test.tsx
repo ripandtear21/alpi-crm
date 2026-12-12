@@ -178,20 +178,49 @@ describe('столбцы фильтра в списке сделок', () => {
     await waitFor(async () => expect(await headers()).toHaveLength(7))
     fireEvent.click(screen.getByRole('button', { name: /^Фільтр: / }))
     fireEvent.click(await screen.findByRole('button', { name: '+ Новий фільтр' }))
-    const panel = await screen.findByRole('dialog', { name: 'Фільтр' })
-    fireEvent.click(within(panel).getByRole('button', { name: 'Зберегти' }))
-    const form = await within(panel).findByRole('form', { name: 'Зберегти фільтр' })
-    fireEvent.change(within(form).getByLabelText('Назва'), { target: { value: 'Мій набір' } })
+    // Имя и галочка — в самом окне редактора (тикет crm-pipedrive-look/65).
+    const panel = await screen.findByRole('dialog', { name: 'Новий фільтр' })
+    fireEvent.change(within(panel).getByLabelText('Назва фільтра'), {
+      target: { value: 'Мій набір' },
+    })
     fireEvent.click(
-      within(form).getByRole('checkbox', { name: 'Зберегти вибрані стовпці з фільтром' }),
+      within(panel).getByRole('checkbox', { name: 'Зберегти вибрані стовпці з фільтром' }),
     )
-    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
+    fireEvent.click(within(panel).getByRole('button', { name: 'Зберегти' }))
     await waitFor(() =>
       expect(api.menu.calls.find((call) => call.method === 'POST')?.body).toMatchObject({
         name: 'Мій набір',
         columns: ['title', 'stage', 'status', 'amount', 'owner', 'contact', 'createdAt'],
       }),
     )
+  })
+
+  it('«Зберегти як новий» в окне создаёт второй фильтр, исходный не меняется (тикет crm-pipedrive-look/65)', async () => {
+    const api = setup()
+    await renderAt('/deals/list', api)
+    await waitFor(async () => expect(await headers()).toHaveLength(7))
+    fireEvent.click(screen.getByRole('button', { name: /^Фільтр: / }))
+    const popup = await screen.findByRole('dialog', { name: 'Фільтр' })
+    fireEvent.click(within(popup).getByRole('tab', { name: 'Фільтри' }))
+    fireEvent.click(await within(popup).findByRole('menuitem', { name: 'Змінити «Без стовпців»' }))
+    const panel = await screen.findByRole('dialog', {
+      name: 'Редагувати фільтр «Без стовпців»',
+    })
+    fireEvent.change(within(panel).getByLabelText('Назва фільтра'), {
+      target: { value: 'Копія без стовпців' },
+    })
+    fireEvent.click(
+      within(panel).getByRole('checkbox', { name: 'Зберегти вибрані стовпці з фільтром' }),
+    )
+    fireEvent.click(within(panel).getByRole('button', { name: 'Зберегти як новий' }))
+    await screen.findByRole('button', { name: 'Фільтр: Копія без стовпців' })
+    const changes = api.menu.calls.filter((call) => call.method !== 'GET')
+    expect(changes.map((call) => call.method)).toEqual(['POST'])
+    expect(changes[0]?.body).toMatchObject({
+      name: 'Копія без стовпців',
+      columns: ['title', 'stage', 'status', 'amount', 'owner', 'contact', 'createdAt'],
+    })
+    expect(api.menu.saved.filter((filter) => filter.name === 'Без стовпців')).toHaveLength(1)
   })
 
   it('«Попередній перегляд» показывает записи и число, список и выбор меню не меняются', async () => {
@@ -206,7 +235,7 @@ describe('столбцы фильтра в списке сделок', () => {
     )
     fireEvent.click(screen.getByRole('button', { name: /^Фільтр: / }))
     fireEvent.click(await screen.findByRole('button', { name: '+ Новий фільтр' }))
-    const panel = await screen.findByRole('dialog', { name: 'Фільтр' })
+    const panel = await screen.findByRole('dialog', { name: 'Новий фільтр' })
     fireEvent.click(
       within(panel).getAllByRole('button', { name: 'Додати умову' })[0] as HTMLElement,
     )
@@ -266,7 +295,7 @@ describe('«Попередній перегляд» и воронка списк
   async function previewAl(): Promise<HTMLElement> {
     fireEvent.click(screen.getByRole('button', { name: /^Фільтр: / }))
     fireEvent.click(await screen.findByRole('button', { name: '+ Новий фільтр' }))
-    const panel = await screen.findByRole('dialog', { name: 'Фільтр' })
+    const panel = await screen.findByRole('dialog', { name: 'Новий фільтр' })
     fireEvent.click(
       within(panel).getAllByRole('button', { name: 'Додати умову' })[0] as HTMLElement,
     )
@@ -320,10 +349,8 @@ describe('«Попередній перегляд» и воронка списк
 
     // Сохранённый фильтр становится выбором меню; воронка и быстрое условие остаются в выдаче —
     // в списке столько же строк, сколько в предпросмотре.
+    fireEvent.change(within(panel).getByLabelText('Назва фільтра'), { target: { value: 'Аль' } })
     fireEvent.click(within(panel).getByRole('button', { name: 'Зберегти' }))
-    const form = await within(panel).findByRole('form', { name: 'Зберегти фільтр' })
-    fireEvent.change(within(form).getByLabelText('Назва'), { target: { value: 'Аль' } })
-    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
     await screen.findByRole('button', { name: 'Фільтр: Аль' })
     await waitFor(async () => expect(await rows()).toHaveLength(1), { timeout: 10_000 })
     expect(within(await table()).getByText('Альфа')).toBeTruthy()

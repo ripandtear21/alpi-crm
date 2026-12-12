@@ -911,6 +911,7 @@ function BoardView({
           visibilities={visibilities}
           onSave={saveFilter}
           onDelete={deleteFilter}
+          userId={userId}
         />
       )}
     </RecordLookupProvider>

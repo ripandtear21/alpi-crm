@@ -1,7 +1,8 @@
 # Редактор фильтра — окно как в Pipedrive: блоки «ВСЕ» и «ЛЮБОЕ», имя и видимость в том же окне
 
 Type: task
-Status: open
+Status: claimed 2026-12-12T15:25Z
+Branch: crm-pipedrive-look/65
 Blocked by: 57, 59, 60
 Source: просьба владельца 2026-12-07 ~11:05Z «фильтры нужно сделать аналогично как в пайпдрайв» со скриншотом редактора Pipedrive `~/projects/alpi-crm-screens/pipedrive-filter-editor-2026-12-07.png`; наш редактор сейчас — `~/projects/alpi-crm-screens/all2/05-filter-editor.png`, `05b-filter-editor-condition.png`. Заменяет п. 1 тикета 58 («условие фильтра в одну строку»): в Pipedrive значение стоит отдельной строкой под условием. Блокирован: 57 правит `filter-menu.css`, 59 — `list-view.tsx`, 60 — `tasks-page.tsx`. Тикет 63 (те же страницы разделов) идёт после него.
 
@@ -28,13 +29,33 @@ Source: просьба владельца 2026-12-07 ~11:05Z «фильтры н
 ## Done when
 
 - [ ] Тест редактора: два блока; условие, добавленное в «ВСЕ», и условие в «ЛЮБОЕ» дают дерево `{and:[c1,{or:[c2]}]}`; метки «ДЕ»/«І»/«АБО» у строк.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/filter-editor.test.tsx` exit 0 · mac - · 98fad4490034c94a652898e1b95f5b2570b80763
 - [ ] Тест строки условия: объект, поле, оператор и корзина в одной строке, значение — строкой ниже; несколько значений списка показываются чипами, × убирает чип; удаление по кнопке с доступным именем.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/filter-menu/condition-row.test.tsx apps/web/src/components/filter-menu/record-picker.test.tsx` exit 0 · mac - · 98fad4490034c94a652898e1b95f5b2570b80763
 - [ ] Тест: сохранённый фильтр с вложенной группой открывается только для чтения с пояснением.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/filter-editor.test.tsx` exit 0 · mac - · 98fad4490034c94a652898e1b95f5b2570b80763
 - [ ] Тест: у нового фильтра нет «Видалити» и «Зберегти як новий»; «Зберегти як новий» создаёт второй фильтр, исходный не меняется; имя, видимость и флажок столбцов сохраняются из окна (тесты `filter-columns.test.tsx` проходят на окне).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/filter-editor.test.tsx apps/web/src/routes/deals/list/filter-columns.test.tsx` exit 0 · mac - · 98fad4490034c94a652898e1b95f5b2570b80763
 - [ ] e2e (`crm-filters-acceptance.spec.ts`): создать фильтр в окне на списке сделок, сохранить, открыть снова — условия на своих местах.
 - [ ] Скриншоты светлой и тёмной темы 1440 px и 390 px: окно нового фильтра и окно сохранённого с двумя условиями в «ВСЕ» и одним в «ЛЮБОЕ» — сверка со скриншотом владельца.
+  - evidence: screenshot pass · Playwright-скрипт на стенде e2e/support/stack-process.ts: окно нового фильтра и сохранённого (два условия во «ВСЕ», одно в «ЛЮБОЕ»), светлая и тёмная тема, 1440 и 390 px; сверено со снимком Pipedrive владельца; все выборы строки 32 px, одна рамка · mac dev · 98fad4490034c94a652898e1b95f5b2570b80763
 - [ ] Проверка axe без нарушений (окно: роль dialog, имя, фокус).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/filter-editor.test.tsx` exit 0 (axe окна) и axe-core на стенде: окно нового и сохранённого фильтра, 1440 и 390 px, обе темы, 0 нарушений, фокус внутри окна · mac dev · 98fad4490034c94a652898e1b95f5b2570b80763
 - [ ] Переводы uk и ru полные (тест `apps/web/src/i18n/i18n.test.ts`).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/i18n/i18n.test.ts` exit 0 · mac - · 98fad4490034c94a652898e1b95f5b2570b80763
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
 
 ## Результат
+
+Сделано в ветке `crm-pipedrive-look/65`.
+
+- **Окно вместо панели.** `FilterEditor` (`apps/web/src/routes/deals/list/filter-editor.tsx`) — общий `Dialog` из `apps/web/src/ui/dialog.tsx` с классом `filter-window` (820 px; правила — `apps/web/src/components/filter-menu/filter-menu.css`, `.filter-window` и блок `@media (max-width: 600px)`). Заголовок «Новий фільтр» / «Редагувати фільтр «<имя>»». Списки сделок, контактов, организаций, канбан и задачи открывают то же окно; в `list-view.tsx`, `kanban-page.tsx`, `tasks-page.tsx` добавлен только `userId` для подписи «Автор».
+- **Блоки.** `toBlocks` переводит дерево в блоки «ВСЕ» / «ЛЮБОЕ», `fromBlocks` — обратно в `{ and: [...ВСЕ, { or: [...ЛЮБОЕ] }] }`; пустой «ЛЮБОЕ» — без `or`. Модель, сервер и `packages/shared/src/filters` не менялись.
+- **Расширение п. 6 (принято оркестратором).** `or` на верхнем уровне, в котором только простые условия, открывается как блок «ЛЮБОЕ»; вложенное `and` из одних условий становится частью «ВСЕ». Так открываются фильтры старого редактора со связкой «АБО». Любое другое дерево, которое не укладывается в два блока (группа в группе, второй `or`), показывается только для чтения с пояснением `editor.grouped`. «Зберегти» и «Зберегти як новий» у такого фильтра недоступны.
+- **Строка условия** (`apps/web/src/components/filter-menu/condition-row.tsx`): объект с иконкой (`ObjectIcon`), поле — только поля выбранного объекта (дополнительные поля — группа «Додаткові поля»), оператор, корзина «Видалити умову». Значение — строкой ниже. Несколько значений — чипы `ValueChips` (`apps/web/src/components/filter-menu/record-picker.tsx`) с кнопкой «Прибрати «…»». Подпись «одне з» и «Мітки» флажками оставлены как были (решение оркестратора).
+- **Рамка на `05b`.** Тёмная рамка на старом снимке — это `:hover` выбора (`box-shadow: 0 0 0 1px var(--ink-3)`, `apps/web/src/ui/ui.css:175-178`), а не потерянный фокус. На снимках стенда все выборы строки высотой 32 px, рамка одинаковая.
+- **Имя, видимость, столбцы, автор — в окне.** Варианты видимости дают `visibilityChoices` из `save-filter-form.tsx` (там же их берёт форма сохранения быстрых условий). Флажок «Зберегти вибрані стовпці з фільтром» ведёт себя как раньше (`filter-columns.test.tsx`).
+- **Низ окна.** «Видалити» с подтверждением — только у сохранённого фильтра с правом изменения. «Попередній перегляд», «Зберегти як новий» (только у сохранённого) и «Зберегти». «Застосувати» оставлена второй кнопкой рядом с «Зберегти» (решение оркестратора): на ней стоят сценарии e2e `applyFilter`.
+- **Вне «Where in code», с разрешения оркестратора.** `apps/web/src/routes/deals/list/lists.css` — удалены правила старой боковой панели. `apps/web/src/components/filter-menu/filter-menu-icons.tsx` — иконки корзины, замка, подсказки и объектов.
+- **Тесты соседних экранов переведены на окно.** Это новое имя окна, выбор объекта перед полем и чипы вместо `<select multiple>`: `reference-conditions.test.tsx`, `custom-fields.test.tsx`, `label-conditions.test.tsx`, `list-menu.test.tsx`, `lists.test.tsx` (`apps/web/src/routes/deals/list/`), `kanban-page.test.tsx`, `tasks-page.test.tsx`, `tasks-record-conditions.test.tsx`. e2e: `e2e/support/app.ts` (селекторы окна, `allConditions`), `e2e/fields-acceptance.spec.ts`, `e2e/crm-filters-acceptance.spec.ts` (шаги 2 и 6 на окне, новый шаг 7). `e2e/crm-rates-acceptance.spec.ts` правки не понадобились.
+- **Убрано:** боковая панель; «Збіг», «Додати групу» и правка вложенных групп; отдельная форма сохранения в редакторе; режим без `onSave` с «Скинути». «Прибрати умову» теперь «Видалити умову», и в быстрых условиях тоже.

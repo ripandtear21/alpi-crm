@@ -1,15 +1,17 @@
 import {
   type ConditionEntity,
   type FieldDefinitionSummary,
+  type FilterCondition,
   type FilterGroup,
   type FilterNode,
   groupParts,
   isFilterGroup,
   parseFilter,
+  SAVED_FILTER_NAME_MAX,
   type SavedFilterResponse,
   type SavedFilterVisibility,
 } from '@alpi/shared'
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   type ConditionDraft,
@@ -18,14 +20,13 @@ import {
   type FilterOptions,
   firstCondition,
 } from '../../../components/filter-menu/condition-row.tsx'
-import {
-  SaveFilterForm,
-  type SaveFilterInput,
-} from '../../../components/filter-menu/save-filter-form.tsx'
+import { InfoIcon, LockIcon } from '../../../components/filter-menu/filter-menu-icons.tsx'
+import { visibilityChoices } from '../../../components/filter-menu/save-filter-form.tsx'
 import { Button } from '../../../ui/button.tsx'
-import { SidePanel } from '../../../ui/dialog.tsx'
+import { Checkbox } from '../../../ui/checkbox.tsx'
+import { Dialog } from '../../../ui/dialog.tsx'
 import { Notice } from '../../../ui/feedback.tsx'
-import { Field, Select } from '../../../ui/field.tsx'
+import { Field, Input, Select } from '../../../ui/field.tsx'
 import './lists.css'
 
 export {
@@ -34,14 +35,15 @@ export {
   TEAMS_OPTION_KEY,
 } from '../../../components/filter-menu/condition-row.tsx'
 
-// Редактор фильтра списков и канбана (тикет crm-deals/12; меню «Фільтр» — тикет crm-filters/07):
-// условия «поле — оператор — значение» (строка условия — components/filter-menu/condition-row),
-// связка всего фильтра І/АБО и группы условий со своей связкой внутри. Собранный здесь фильтр
-// проверяет parseFilter до применения и сохранения. Из меню «Фільтр» редактор открывает
-// сохранённый фильтр: «Зберегти» (название и видимость — по правам), «Зберегти як новий»,
-// «Видалити»; фильтр, который менять нельзя (`canEdit` нет), — только для чтения и
-// «Зберегти як новий» (решение владельца 2026-12-04: у стартовых фильтров проекта особого
-// случая нет — права решает `canEdit` ответа API).
+// Редактор фильтра списков, канбана и задач (тикет crm-deals/12; меню «Фільтр» — crm-filters/07)
+// — окно по центру, как в Pipedrive (тикет crm-pipedrive-look/65): два постоянных блока
+// «Відповідають УСІМ цим умовам» и «І відповідають БУДЬ-ЯКІЙ із цих умов», под ними название,
+// видимость, галочка столбцов и автор; внизу «Видалити», «Попередній перегляд», «Зберегти як
+// новий», «Застосувати» и «Зберегти». Модель фильтра прежняя — дерево `{ and: [...ВСЕ, { or:
+// ЛЮБОЕ }] }`; сохранённое дерево, которое в два блока не укладывается, окно показывает только
+// для чтения. Собранный фильтр проверяет parseFilter до применения и сохранения. Фильтр, который
+// менять нельзя (`canEdit` нет), — только чтение и «Зберегти як новий» (решение владельца
+// 2026-12-04: у стартовых фильтров проекта особого случая нет — права решает `canEdit` ответа API).
 
 /**
  * «Зберегти» и «Зберегти як новий» редактора: `id` — изменить этот фильтр (`PATCH`), null —
@@ -73,65 +75,53 @@ export interface FilterPreview {
   approximate: boolean
 }
 
-interface DraftCondition extends ConditionDraft {
-  kind: 'condition'
-  key: number
+/**
+ * Два постоянных блока окна (тикет crm-pipedrive-look/65): условия «Відповідають УСІМ цим
+ * умовам» и «І відповідають БУДЬ-ЯКІЙ із цих умов». Модель фильтра та же — дерево
+ * `{ and: [...all, { or: any }] }` (пустой «ЛЮБОЕ» — без `or`).
+ */
+export interface FilterBlocks {
+  all: FilterCondition[]
+  any: FilterCondition[]
 }
 
-interface DraftGroup {
-  kind: 'group'
-  key: number
-  op: 'and' | 'or'
-  items: DraftCondition[]
+/** Условия узлов, если среди них нет групп; иначе null. */
+function plainConditions(nodes: readonly FilterNode[]): FilterCondition[] | null {
+  return nodes.every((node) => !isFilterGroup(node)) ? (nodes as FilterCondition[]) : null
 }
 
-interface Draft {
-  op: 'and' | 'or'
-  items: (DraftCondition | DraftGroup)[]
-}
-
-let keys = 0
-const nextKey = () => {
-  keys += 1
-  return keys
-}
-
-function newCondition(entity: ConditionEntity): DraftCondition {
-  return { kind: 'condition', key: nextKey(), ...firstCondition(entity) }
-}
-
-function toDraftCondition(node: { field: string; op: DraftCondition['op']; value?: unknown }) {
-  return {
-    kind: 'condition',
-    key: nextKey(),
-    field: node.field,
-    op: node.op,
-    value: node.value,
-  } as DraftCondition
-}
-
-/** Фильтр → черновик редактора: группы глубже второго уровня редактор раскрывает в условия. */
-function toDraft(filter: FilterGroup): Draft {
-  const flatten = (node: FilterNode): DraftCondition[] =>
-    isFilterGroup(node) ? groupParts(node).items.flatMap(flatten) : [toDraftCondition(node)]
+/**
+ * Дерево фильтра → блоки окна без потерь смысла; null — дерево в два блока не укладывается
+ * (группа внутри группы, несколько `or`): окно показывает его только для чтения. `or` наверху из
+ * одних условий — тот же блок «ЛЮБОЕ», вложенное `and` из одних условий — часть «ВСЕ» (решение
+ * оркестратора волны по тикету 65: так открываются фильтры старого редактора со связкой «АБО»).
+ */
+export function toBlocks(filter: FilterGroup): FilterBlocks | null {
   const { op, items } = groupParts(filter)
-  return {
-    op,
-    items: items.map((item) => {
-      if (!isFilterGroup(item)) return toDraftCondition(item)
-      const group = groupParts(item)
-      return { kind: 'group', key: nextKey(), op: group.op, items: group.items.flatMap(flatten) }
-    }),
+  if (op === 'or') {
+    const any = plainConditions(items)
+    return any ? { all: [], any } : null
   }
+  const all: FilterCondition[] = []
+  let any: FilterCondition[] | null = null
+  for (const item of items) {
+    if (!isFilterGroup(item)) {
+      all.push(item)
+      continue
+    }
+    const group = groupParts(item)
+    const conditions = plainConditions(group.items)
+    if (!conditions) return null
+    if (group.op === 'and') all.push(...conditions)
+    else if (any === null) any = conditions
+    else return null
+  }
+  return { all, any: any ?? [] }
 }
 
-function fromDraft(draft: Draft): FilterGroup {
-  const items: FilterNode[] = draft.items.map((item) => {
-    if (item.kind === 'condition') return conditionOf(item)
-    const conditions = item.items.map(conditionOf)
-    return item.op === 'and' ? { and: conditions } : { or: conditions }
-  })
-  return draft.op === 'and' ? { and: items } : { or: items }
+/** Блоки окна → дерево фильтра `{ and: [...all, { or: any }] }`; пустой «ЛЮБОЕ» — без `or`. */
+export function fromBlocks({ all, any }: FilterBlocks): FilterGroup {
+  return { and: any.length > 0 ? [...all, { or: any }] : [...all] }
 }
 
 /** Число условий фильтра — для кнопки «Фільтр (N)». */
@@ -141,8 +131,31 @@ export function conditionCount(filter: FilterGroup): number {
   return count(filter)
 }
 
-/** Что сейчас под условиями: ничего, форма сохранения или подтверждение удаления. */
-type Step = { kind: 'edit' } | { kind: 'save'; id: string | null } | { kind: 'delete' }
+interface DraftCondition extends ConditionDraft {
+  key: number
+}
+
+type BlockName = keyof FilterBlocks
+type Draft = Record<BlockName, DraftCondition[]>
+
+const BLOCKS: readonly BlockName[] = ['all', 'any']
+
+let keys = 0
+const nextKey = () => {
+  keys += 1
+  return keys
+}
+
+const toDraftCondition = (node: FilterCondition): DraftCondition => ({
+  key: nextKey(),
+  field: node.field,
+  op: node.op,
+  value: node.value,
+})
+
+function fromDraft(draft: Draft): FilterGroup {
+  return fromBlocks({ all: draft.all.map(conditionOf), any: draft.any.map(conditionOf) })
+}
 
 /** «Попередній перегляд»: нет, идёт запрос, ответ или отказ. */
 type PreviewState =
@@ -166,6 +179,7 @@ export function FilterEditor({
   onDelete,
   columns,
   preview,
+  userId,
 }: {
   entity: ConditionEntity
   open: boolean
@@ -178,6 +192,7 @@ export function FilterEditor({
   fieldLabels?: Partial<Record<string, string>>
   /** Пользовательские поля сущности, видимые пользователю (не в архиве). */
   customFields?: readonly FieldDefinitionSummary[]
+  /** «Застосувати»: условия окна — незбережений фильтр списка, без сохранения. */
   onApply: (filter: FilterGroup) => void
   onClose: () => void
   /**
@@ -187,29 +202,53 @@ export function FilterEditor({
   saved?: SavedFilterResponse | null
   /** Видимости, доступные по правам (allowedVisibilities); по умолчанию — «Тільки я». */
   visibilities?: readonly SavedFilterVisibility[]
-  /** Есть — кнопки «Зберегти» и «Зберегти як новий» (меню «Фільтр»); нет — только применить. */
-  onSave?: (request: SaveFilterRequest) => Promise<void>
+  /** «Зберегти» и «Зберегти як новий»: название, видимость и условия окна. */
+  onSave: (request: SaveFilterRequest) => Promise<void>
   /** «Видалити» открытого фильтра (окончательно). */
   onDelete?: (filter: SavedFilterResponse) => Promise<void>
   /**
-   * Текущие столбцы списка за редактором по порядку: есть — в окне «Зберегти» галочка
-   * «Зберегти вибрані стовпці з фільтром». Нет (канбан) — галочки нет.
+   * Текущие столбцы списка за редактором по порядку: есть — в окне галочка «Зберегти вибрані
+   * стовпці з фільтром». Нет (канбан) — галочки нет.
    */
   columns?: readonly string[]
   /**
    * Запрос «Попередній перегляд» по условиям редактора (без сохранения и без смены списка):
-   * есть — кнопка под условиями. Отказ — текст под кнопкой.
+   * есть — кнопка в подвале. Отказ — текст в окне.
    */
   preview?: (filter: FilterGroup) => Promise<FilterPreview>
+  /**
+   * Пользователь сессии: «Автор: <имя>» нового фильтра (имя — из вариантов `owner`). У
+   * сохранённого автор — его `ownerId`.
+   */
+  userId?: string
 }) {
   const { t } = useTranslation('filters')
-  const [draft, setDraft] = useState<Draft>(() => toDraft(value))
+  const id = useId()
+  const [blocks] = useState(() => toBlocks(value))
+  const [draft, setDraft] = useState<Draft>(() => ({
+    all: (blocks?.all ?? []).map(toDraftCondition),
+    any: (blocks?.any ?? []).map(toDraftCondition),
+  }))
+  // Права: без `canEdit` условия, «Зберегти» и «Видалити» недоступны, копия — можно.
+  const locked = saved !== null && !saved.canEdit
+  // Дерево не укладывается в два блока: только просмотр, сохранить нельзя ни так, ни копией.
+  const grouped = blocks === null
+  const readOnly = locked || grouped
+  // Изменяемый фильтр открывается со своей видимостью; новый и копия чужого — с доступной.
+  const initialVisibility = saved?.canEdit ? saved.visibility : (visibilities[0] ?? 'personal')
+  const [visibility, setVisibility] = useState<SavedFilterVisibility>(initialVisibility)
+  const [name, setName] = useState(saved?.name ?? '')
+  const [saveColumns, setSaveColumns] = useState(Boolean(saved?.columns))
+  const [nameError, setNameError] = useState<string | null>(null)
   const [invalid, setInvalid] = useState(false)
-  const [step, setStep] = useState<Step>({ kind: 'edit' })
+  const [busy, setBusy] = useState(false)
+  const [confirming, setConfirming] = useState(false)
   const [failed, setFailed] = useState<string | null>(null)
   const [shown, setShown] = useState<PreviewState>({ kind: 'none' })
-  const readOnly = saved !== null && !saved.canEdit
   const context = { entity, options, customFields, fieldLabels }
+  const choices = visibilityChoices(visibilities, initialVisibility)
+  const ownerId = saved ? saved.ownerId : (userId ?? null)
+  const author = options.owner?.find((option) => option.value === ownerId)?.label
 
   function update(change: (draft: Draft) => Draft) {
     setInvalid(false)
@@ -218,28 +257,21 @@ export function FilterEditor({
     setDraft(change)
   }
 
-  function replaceCondition(key: number, next: ConditionDraft) {
-    const apply = (item: DraftCondition): DraftCondition =>
-      item.key === key ? { ...item, ...next } : item
+  function replaceCondition(block: BlockName, key: number, next: ConditionDraft) {
     update((current) => ({
       ...current,
-      items: current.items.map((item) =>
-        item.kind === 'condition' ? apply(item) : { ...item, items: item.items.map(apply) },
-      ),
+      [block]: current[block].map((item) => (item.key === key ? { ...item, ...next } : item)),
     }))
   }
 
-  function removeCondition(key: number) {
+  function removeCondition(block: BlockName, key: number) {
+    update((current) => ({ ...current, [block]: current[block].filter((c) => c.key !== key) }))
+  }
+
+  function addCondition(block: BlockName) {
     update((current) => ({
       ...current,
-      items: current.items
-        .filter((item) => item.key !== key)
-        .map((item) =>
-          item.kind === 'group'
-            ? { ...item, items: item.items.filter((c) => c.key !== key) }
-            : item,
-        )
-        .filter((item) => item.kind === 'condition' || item.items.length > 0),
+      [block]: [...current[block], { key: nextKey(), ...firstCondition(entity) }],
     }))
   }
 
@@ -253,45 +285,60 @@ export function FilterEditor({
     return parsed.filter
   }
 
+  /** Условия для сохранения и перегляда: у фильтра только для чтения — сохранённые как есть. */
+  function conditions(): FilterGroup | null {
+    return readOnly && saved ? saved.conditions : checked()
+  }
+
   function apply() {
     const filter = checked()
     if (filter) onApply(filter)
-  }
-
-  function startSave(id: string | null) {
-    // Фильтр без права менять сохраняется копией как есть: его условия уже проверил сервер.
-    if (readOnly || checked()) {
-      setFailed(null)
-      setStep({ kind: 'save', id })
-    }
   }
 
   /**
    * Столбцы запроса «Зберегти» по галочке: стоит — текущие столбцы списка; снята у изменяемого
    * фильтра со столбцами — null (снять); иначе столбцы не отправляются.
    */
-  function columnsOf(saveColumns: boolean | undefined, id: string | null) {
-    if (!columns || saveColumns === undefined) return {}
+  function columnsOf(target: string | null) {
+    if (!columns) return {}
     if (saveColumns) return { columns: [...columns] }
-    return id !== null && saved?.columns ? { columns: null } : {}
+    return target !== null && saved?.columns ? { columns: null } : {}
   }
 
-  async function save({ saveColumns, ...input }: SaveFilterInput) {
-    if (step.kind !== 'save' || !onSave) return
-    const conditions = readOnly && saved ? saved.conditions : checked()
-    if (!conditions) return
-    await onSave({ id: step.id, ...input, conditions, ...columnsOf(saveColumns, step.id) })
-    setStep({ kind: 'edit' })
+  /** «Зберегти» (`target` — id открытого фильтра) и «Зберегти як новий» (`target` — null). */
+  async function save(target: string | null) {
+    if (grouped) return
+    const trimmed = name.trim()
+    setNameError(trimmed === '' ? t('save.nameRequired') : null)
+    const tree = conditions()
+    if (trimmed === '' || !tree) return
+    // Копия фильтра проекта у неадминистратора: «Увесь проєкт» ему недоступен — копия личная.
+    const allowed = target !== null || ['personal', ...visibilities].includes(visibility)
+    setFailed(null)
+    setBusy(true)
+    try {
+      await onSave({
+        id: target,
+        name: trimmed,
+        visibility: allowed ? visibility : 'personal',
+        conditions: tree,
+        ...columnsOf(target),
+      })
+    } catch {
+      setFailed(t('save.failed'))
+    } finally {
+      setBusy(false)
+    }
   }
 
-  /** «Попередній перегляд»: условия редактора (или открытого фильтра без права менять). */
+  /** «Попередній перегляд»: условия окна (или открытого фильтра только для чтения). */
   async function showPreview() {
     if (!preview) return
-    const conditions = readOnly && saved ? saved.conditions : checked()
-    if (!conditions) return
+    const tree = conditions()
+    if (!tree) return
     setShown({ kind: 'loading' })
     try {
-      setShown({ kind: 'shown', preview: await preview(conditions) })
+      setShown({ kind: 'shown', preview: await preview(tree) })
     } catch {
       setShown({ kind: 'failed' })
     }
@@ -301,197 +348,171 @@ export function FilterEditor({
     if (!saved || !onDelete) return
     try {
       await onDelete(saved)
-      setStep({ kind: 'edit' })
+      setConfirming(false)
     } catch {
       setFailed(t('editor.deleteFailed'))
     }
   }
 
-  const row = (condition: DraftCondition) => (
+  const row = (condition: ConditionDraft, key: string | number, block: BlockName | null) => (
     <ConditionRow
-      key={condition.key}
+      key={key}
       {...context}
       condition={condition}
       readOnly={readOnly}
-      onChange={(next) => replaceCondition(condition.key, next)}
-      onRemove={() => removeCondition(condition.key)}
+      onChange={(next) => block && replaceCondition(block, Number(key), next)}
+      onRemove={() => block && removeCondition(block, Number(key))}
     />
   )
 
-  const matchSelect = (op: 'and' | 'or', onChange: (op: 'and' | 'or') => void) => (
-    <Field label={t('editor.match')}>
-      <Select
-        size="sm"
-        value={op}
-        disabled={readOnly}
-        onChange={(event) => onChange(event.target.value as 'and' | 'or')}
-      >
-        <option value="and">{t('editor.and')}</option>
-        <option value="or">{t('editor.or')}</option>
-      </Select>
-    </Field>
+  const block = (which: BlockName) => (
+    <section key={which} className="filter-block" aria-labelledby={`${id}-${which}`}>
+      <div className="filter-block__head">
+        <h3 id={`${id}-${which}`} className="filter-block__title">
+          {t(`editor.blocks.${which}.title`)}
+        </h3>
+        <Hint text={t(`editor.blocks.${which}.hint`)} />
+      </div>
+      <div className="filter-block__body">
+        {draft[which].length > 0 && (
+          <ol className="filter-block__list">
+            {draft[which].map((condition, index) => (
+              <li key={condition.key} className="filter-block__item">
+                <span className="filter-block__join">
+                  {index === 0
+                    ? t('editor.where')
+                    : t(which === 'all' ? 'editor.joinAnd' : 'editor.joinOr')}
+                </span>
+                {row(condition, condition.key, which)}
+              </li>
+            ))}
+          </ol>
+        )}
+        {!readOnly && (
+          <Button
+            size="sm"
+            variant="quiet"
+            className="filter-block__add"
+            onClick={() => addCondition(which)}
+          >
+            <span aria-hidden="true">+</span> {t('editor.addCondition')}
+          </Button>
+        )}
+      </div>
+    </section>
   )
 
-  const canSave = Boolean(onSave) && !readOnly
-  // «Попередній перегляд» — ссылка слева в подвале, а не ещё одна кнопка ряда (тикет
-  // crm-pipedrive-look/49); результат — в теле панели.
-  const previewLink = preview && (
-    <Button
-      variant="quiet"
-      className="ui-dialog__foot-start"
-      disabled={shown.kind === 'loading'}
-      onClick={() => void showPreview()}
-    >
-      {t('editor.preview')}
-    </Button>
-  )
-  const footer = onSave ? (
+  const footer = (
     <>
-      {previewLink}
       {saved && onDelete && saved.canEdit && (
-        <Button variant="quiet" onClick={() => setStep({ kind: 'delete' })}>
+        <Button
+          variant="danger"
+          className="ui-dialog__foot-start"
+          onClick={() => setConfirming(true)}
+        >
           {t('editor.delete')}
         </Button>
       )}
+      {preview && (
+        <Button
+          variant="secondary"
+          disabled={shown.kind === 'loading'}
+          onClick={() => void showPreview()}
+        >
+          {t('editor.preview')}
+        </Button>
+      )}
       {saved && (
-        <Button variant="secondary" onClick={() => startSave(null)}>
+        <Button variant="secondary" disabled={grouped || busy} onClick={() => void save(null)}>
           {t('editor.saveAsNew')}
         </Button>
       )}
-      {canSave && (
-        <Button variant="secondary" onClick={() => startSave(saved?.id ?? null)}>
-          {t('editor.save')}
-        </Button>
-      )}
       {!readOnly && (
-        <Button variant="primary" onClick={apply}>
+        <Button variant="secondary" onClick={apply}>
           {t('editor.apply')}
         </Button>
       )}
-    </>
-  ) : (
-    <>
-      {previewLink}
-      <Button
-        variant="quiet"
-        onClick={() => {
-          setDraft({ op: 'and', items: [] })
-          onApply({ and: [] })
-        }}
-      >
-        {t('editor.clear')}
-      </Button>
-      <Button variant="primary" onClick={apply}>
-        {t('editor.apply')}
-      </Button>
+      {!locked && (
+        <Button
+          variant="primary"
+          disabled={grouped || busy}
+          onClick={() => void save(saved?.id ?? null)}
+        >
+          {t('editor.save')}
+        </Button>
+      )}
     </>
   )
 
   return (
-    <SidePanel
+    <Dialog
       open={open}
       onClose={onClose}
-      className="filter-panel"
-      title={saved ? saved.name : t('editor.title')}
+      className="filter-window"
+      title={saved ? t('editor.editTitle', { name: saved.name }) : t('editor.newTitle')}
       footer={footer}
     >
       <div className="filter-editor">
-        {readOnly && <Notice kind="status">{t('editor.readOnly')}</Notice>}
-        {matchSelect(draft.op, (op) => update((current) => ({ ...current, op })))}
-        {draft.items.map((item) =>
-          item.kind === 'condition' ? (
-            row(item)
-          ) : (
-            <section key={item.key} className="filter-group" aria-label={t('editor.group')}>
-              {matchSelect(item.op, (op) =>
-                update((current) => ({
-                  ...current,
-                  items: current.items.map((other) =>
-                    other.key === item.key && other.kind === 'group' ? { ...other, op } : other,
-                  ),
-                })),
-              )}
-              {item.items.map(row)}
-              {!readOnly && (
-                <div className="filter-editor__actions">
-                  <Button
-                    size="sm"
-                    onClick={() =>
-                      update((current) => ({
-                        ...current,
-                        items: current.items.map((other) =>
-                          other.key === item.key && other.kind === 'group'
-                            ? { ...other, items: [...other.items, newCondition(entity)] }
-                            : other,
-                        ),
-                      }))
-                    }
-                  >
-                    {t('editor.addCondition')}
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="quiet"
-                    onClick={() =>
-                      update((current) => ({
-                        ...current,
-                        items: current.items.filter((other) => other.key !== item.key),
-                      }))
-                    }
-                  >
-                    {t('editor.removeGroup')}
-                  </Button>
-                </div>
-              )}
-            </section>
-          ),
+        {locked && <Notice kind="status">{t('editor.readOnly')}</Notice>}
+        {grouped ? (
+          <>
+            <Notice kind="status">{t('editor.grouped')}</Notice>
+            <TreeView
+              node={value}
+              path="tree"
+              render={(condition, key) => row({ ...condition, value: condition.value }, key, null)}
+            />
+          </>
+        ) : (
+          BLOCKS.map(block)
         )}
-        {!readOnly && (
-          <div className="filter-editor__actions">
-            <Button
-              size="sm"
-              onClick={() =>
-                update((current) => ({
-                  ...current,
-                  items: [...current.items, newCondition(entity)],
-                }))
-              }
-            >
-              {t('editor.addCondition')}
-            </Button>
-            <Button
-              size="sm"
-              onClick={() =>
-                update((current) => ({
-                  ...current,
-                  items: [
-                    ...current.items,
-                    { kind: 'group', key: nextKey(), op: 'and', items: [newCondition(entity)] },
-                  ],
-                }))
-              }
-            >
-              {t('editor.addGroup')}
-            </Button>
-          </div>
-        )}
+        {invalid && <Notice kind="alert">{t('editor.invalid')}</Notice>}
         {shown.kind === 'loading' && <p role="status">{t('preview.loading')}</p>}
         {shown.kind === 'failed' && <Notice kind="alert">{t('preview.failed')}</Notice>}
         {shown.kind === 'shown' && <PreviewTable entity={entity} preview={shown.preview} />}
-        {invalid && <Notice kind="alert">{t('editor.invalid')}</Notice>}
-        {step.kind === 'save' && (
-          <SaveFilterForm
-            initialName={saved?.name ?? ''}
-            initialVisibility={
-              step.id !== null && saved ? saved.visibility : (visibilities[0] ?? 'personal')
-            }
-            visibilities={visibilities}
-            {...(columns ? { saveColumns: Boolean(saved?.columns) } : {})}
-            onSubmit={save}
-            onCancel={() => setStep({ kind: 'edit' })}
-          />
+        <div className="filter-editor__meta">
+          <Field
+            label={t('editor.name')}
+            error={nameError ?? undefined}
+            className="filter-editor__name"
+          >
+            <Input
+              value={name}
+              maxLength={SAVED_FILTER_NAME_MAX}
+              disabled={grouped}
+              onChange={(event) => setName(event.target.value)}
+            />
+          </Field>
+          <Field label={t('editor.visibility')} className="filter-editor__visibility">
+            <span className="filter-editor__lock">
+              <LockIcon />
+            </span>
+            <Select
+              value={visibility}
+              disabled={grouped || choices.locked}
+              onChange={(event) => setVisibility(event.target.value as SavedFilterVisibility)}
+            >
+              {choices.offered.map((option) => (
+                <option key={option} value={option}>
+                  {t(`editor.visibilities.${option}`)}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        </div>
+        {columns && (
+          <div className="filter-editor__columns">
+            <Checkbox
+              label={t('save.columns')}
+              checked={saveColumns}
+              disabled={grouped}
+              onChange={(event) => setSaveColumns(event.target.checked)}
+            />
+            <Hint text={t('editor.columnsHint')} />
+          </div>
         )}
-        {step.kind === 'delete' && saved && (
+        {author && <p className="filter-editor__author">{t('editor.author', { name: author })}</p>}
+        {confirming && saved && (
           <section
             className="filter-editor__confirm"
             aria-label={t('editor.deleteConfirm', { name: saved.name })}
@@ -501,7 +522,7 @@ export function FilterEditor({
               <Button variant="danger" size="sm" onClick={() => void remove()}>
                 {t('editor.delete')}
               </Button>
-              <Button variant="quiet" size="sm" onClick={() => setStep({ kind: 'edit' })}>
+              <Button variant="quiet" size="sm" onClick={() => setConfirming(false)}>
                 {t('editor.cancel')}
               </Button>
             </div>
@@ -509,7 +530,60 @@ export function FilterEditor({
         )}
         {failed && <Notice kind="alert">{failed}</Notice>}
       </div>
-    </SidePanel>
+    </Dialog>
+  )
+}
+
+/** «(i)»: кнопка с подсказкой одной фразой — видна при наведении и фокусе. */
+function Hint({ text }: { text: string }) {
+  const { t } = useTranslation('filters')
+  const id = useId()
+  return (
+    <span className="filter-hint">
+      <button
+        type="button"
+        className="filter-hint__button"
+        aria-label={t('editor.hint')}
+        aria-describedby={id}
+      >
+        <InfoIcon />
+      </button>
+      <span id={id} role="tooltip" className="filter-hint__text">
+        {text}
+      </span>
+    </span>
+  )
+}
+
+/**
+ * Сохранённое дерево, которое в два блока не укладывается: группы со связкой «І» / «АБО» и
+ * условия — только для просмотра.
+ */
+function TreeView({
+  node,
+  path,
+  render,
+}: {
+  node: FilterGroup
+  /** Место группы в дереве — ключи строк: дерево только для чтения, порядок не меняется. */
+  path: string
+  render: (condition: FilterCondition, key: string) => ReactNode
+}) {
+  const { t } = useTranslation('filters')
+  const { op, items } = groupParts(node)
+  return (
+    // biome-ignore lint/a11y/useSemanticElements: группа условий одной связки, не поле формы
+    <div className="filter-tree" role="group" aria-label={t(`editor.${op}`)}>
+      <p className="filter-tree__op">{t(`editor.${op}`)}</p>
+      {items.map((item, index) => {
+        const key = `${path}.${index}`
+        return isFilterGroup(item) ? (
+          <TreeView key={key} node={item} path={key} render={render} />
+        ) : (
+          render(item, key)
+        )
+      })}
+    </div>
   )
 }
 
