@@ -161,6 +161,11 @@ export interface ContactView {
    * нет. На охват видимости не влияет.
    */
   ownerId: string | null
+  /**
+   * id контакта (персоны) в Pipedrive — внешняя ссылка проекта (тикет crm-pipedrive-sync/03,
+   * pipedriveIds); null — ссылки нет.
+   */
+  pipedriveId: number | null
   createdBy: string | null
   createdAt: string
   updatedAt: string
@@ -335,6 +340,91 @@ async function notFound(ctx: ContactContext, id: string): Promise<Result<never>>
 
 const iso = (value: Date | string) => new Date(value).toISOString()
 
+// ---- Номер Pipedrive (тикет crm-pipedrive-sync/03, ADR 0008) --------------------------------
+// id записи в Pipedrive — внешняя ссылка `external_link` с `source = 'pipedrive'` (отдельного
+// столбца нет). Ссылки — под row-level security: запрос проекта видит только свои. Здесь же — для
+// сделок и организаций (deals/, organizations/): контакты — общий модуль записей CRM.
+
+/** Записи CRM, у которых бывает id Pipedrive в ответе и отборе. */
+export type PipedriveEntity = 'deal' | 'contact' | 'organization'
+
+/** `external_link.source` ссылок Pipedrive. */
+const PIPEDRIVE_SOURCE = 'pipedrive'
+
+/** Запись id Pipedrive в параметре и в `external_link.external_id`: только цифры. */
+const PIPEDRIVE_DIGITS = /^\d{1,16}$/
+
+/**
+ * id Pipedrive из строки цифр: целое от 1 до 2^53 − 1, иначе null. Больше 2^53 − 1 число JS
+ * теряет точность, и отбор нашёл бы чужой номер.
+ */
+export function pipedriveNumber(digits: string): number | null {
+  if (!PIPEDRIVE_DIGITS.test(digits)) return null
+  const id = Number(digits)
+  return id >= 1 && Number.isSafeInteger(id) ? id : null
+}
+
+/**
+ * Параметр `pipedrive_id`: нет — undefined; целое от 1 до 2^53 − 1 — число; иначе null (400 у
+ * вызывающего).
+ */
+export function readPipedriveId(raw: string | undefined): number | null | undefined {
+  return raw === undefined ? undefined : pipedriveNumber(raw)
+}
+
+/**
+ * Подзапрос id записей `entity` проекта со ссылкой Pipedrive `pipedriveId` (0 или 1 строка: ссылка
+ * уникальна в проекте, индекс уникальности external_link) — для `where('id', 'in', …)`. Проект —
+ * политикой row-level security: ссылки другого проекта запрос не видит. Номер сравнивается в
+ * десятичной записи без нулей впереди (String(число)).
+ */
+export function pipedriveLinked(entity: PipedriveEntity, pipedriveId: number) {
+  return sql<string>`(
+    select entity_id::uuid from external_link
+    where entity_type = ${entity}
+      and source = ${PIPEDRIVE_SOURCE}
+      and external_id = ${String(pipedriveId)}
+  )`
+}
+
+/**
+ * id Pipedrive записей `entity` с id `ids` одним запросом; записи без ссылки в ответе нет.
+ *
+ * У записи бывает две ссылки и больше: объединение в Pipedrive переводит ссылку проигравшей на
+ * победителя (spec.md, «Конфликты»; relink тикета 02, mergeLinked тикета 09), и у победителя
+ * остаётся и своя. Какая из них «своя», по строке не отличить: признака «ссылка переведена» в
+ * external_link нет. Поэтому правило детерминированное: самая ранняя по времени создания ссылка,
+ * при равенстве — меньший номер (id в Pipedrive выдаются по возрастанию). По номеру проигравшей
+ * запись находится отбором `pipedrive_id`: ссылка ведёт на победителя.
+ */
+export async function pipedriveIds(
+  db: Kysely<Database>,
+  entity: PipedriveEntity,
+  ids: readonly string[],
+): Promise<Map<string, number>> {
+  const byRecord = new Map<string, number>()
+  if (ids.length === 0) return byRecord
+  // shortcut: индекса external_link по entity_id нет, и запрос читает ссылки проекта подряд,
+  // нужен индекс (project_id, entity_type, source, entity_id), как только первичная загрузка
+  // Pipedrive (тикет crm-pipedrive-sync/15) наполнит external_link.
+  const rows = await db
+    .selectFrom('external_link')
+    .select(['entity_id', 'external_id'])
+    .where('entity_type', '=', entity)
+    .where('source', '=', PIPEDRIVE_SOURCE)
+    .where('entity_id', 'in', [...ids])
+    .orderBy('created_at')
+    .orderBy(sql`length(external_id)`)
+    .orderBy('external_id')
+    .execute()
+  for (const row of rows) {
+    if (byRecord.has(row.entity_id)) continue
+    const id = pipedriveNumber(row.external_id)
+    if (id !== null) byRecord.set(row.entity_id, id)
+  }
+  return byRecord
+}
+
 /**
  * Ответ API для строк контактов: телефоны и email — одним запросом на всех. Ссылка «возможный
  * дубль с» — только на контакт в охвате чтения `viewer.viewer` («чужой клиент» не выдаёт ни
@@ -398,6 +488,7 @@ export async function contactViews(
     'contact',
     rows.map((row) => row.custom),
   )
+  const pipedrive = await pipedriveIds(db, 'contact', ids)
   return rows.map((row, index) => ({
     id: row.id,
     firstName: row.first_name,
@@ -413,6 +504,7 @@ export async function contactViews(
     emails: emailsOf.get(row.id) ?? [],
     custom: custom[index] ?? {},
     ownerId: row.owner_id,
+    pipedriveId: pipedrive.get(row.id) ?? null,
     createdBy: row.created_by,
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),
@@ -891,7 +983,10 @@ async function listContacts(ctx: ContactContext, c: Ctx): Promise<Result<Contact
   return ok(await contactViews(ctx, await query.execute()))
 }
 
-/** Ответ поиска контакта по телефону или email (`GET /v1/contacts?phone=…&email=…`). */
+/**
+ * Ответ поиска контакта по телефону или email (`GET /v1/contacts?phone=…&email=…`) и по id
+ * Pipedrive (`?pipedrive_id=…`).
+ */
 export interface ContactSearchPage extends Page<ContactView> {
   /**
    * «Чужой клиент»: совпал контакт вне охвата чтения — без его id, имени, телефонов и email,
@@ -901,15 +996,16 @@ export interface ContactSearchPage extends Page<ContactView> {
 }
 
 /**
- * Поиск по точному телефону (любая запись номера, normalizePhone) и email (normalizeEmail, без
- * учёта регистра) среди контактов проекта вне корзины: видимые — в `data`, совпадение вне
- * охвата — `outOfScope` без данных контакта. Контакты другого проекта не видны вовсе
- * (row-level security).
+ * Поиск по точному телефону (любая запись номера, normalizePhone), email (normalizeEmail, без
+ * учёта регистра) или id Pipedrive (ссылка проекта, тикет crm-pipedrive-sync/03) среди контактов
+ * проекта вне корзины: видимые — в `data`, совпадение вне охвата — `outOfScope` без данных
+ * контакта. Контакты и ссылки другого проекта не видны вовсе (row-level security).
  */
 async function searchContacts(
   ctx: ContactContext,
   rawPhone: string | undefined,
   rawEmail: string | undefined,
+  pipedriveId?: number,
 ): Promise<Result<ContactSearchPage>> {
   let query = ctx.db
     .selectFrom('contact')
@@ -934,6 +1030,9 @@ async function searchContacts(
     query = query.where('id', 'in', (eb) =>
       eb.selectFrom('contact_email').select('contact_id').where('email', '=', email),
     )
+  }
+  if (pipedriveId !== undefined) {
+    query = query.where('id', 'in', pipedriveLinked('contact', pipedriveId))
   }
   const matched = (await query.execute()).map((row) => row.id)
   const visible =
@@ -1014,14 +1113,25 @@ export function contactsRoutes({
   const app = new OpenAPIHono<PermissionsEnv>()
   // С `phone` или `email` — поиск (страница и «чужой клиент»); с `filter_id` — контакты
   // сохранённого фильтра (тикет crm-filters/05; вместе с `phone`/`email` — 400, решено без
-  // владельца); без них — прежняя выдача карточек и подсказок apps/web (массив), ключу она не
-  // открыта.
+  // владельца); с `pipedrive_id` — контакт по ссылке Pipedrive, как поиск по телефону (тикет
+  // crm-pipedrive-sync/03; вместе с любым из трёх — 400); без них — прежняя выдача карточек и
+  // подсказок apps/web (массив), ключу она не открыта.
   app.openapi(
     searchContactsRoute,
     async (c) => {
       const phone = c.req.query('phone')
       const email = c.req.query('email')
       const ctx = await context(c)
+      const rawPipedriveId = c.req.query('pipedrive_id')
+      if (rawPipedriveId !== undefined) {
+        const pipedriveId = readPipedriveId(rawPipedriveId)
+        const alone =
+          phone === undefined && email === undefined && c.req.query('filter_id') === undefined
+        if (!alone || pipedriveId == null) {
+          return respond(c, refuse(400, 'INVALID_CONTACT', { path: 'pipedrive_id' }))
+        }
+        return respond(c, await searchContacts(ctx, undefined, undefined, pipedriveId))
+      }
       if (c.req.query('filter_id') !== undefined) {
         if (phone !== undefined || email !== undefined) {
           return respond(c, refuse(400, 'INVALID_CONTACT', { path: 'filter_id' }))

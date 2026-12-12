@@ -3,7 +3,7 @@ import type { ResourceScope, RolePermissions, Scope } from '@alpi/shared'
 import { type Kysely, sql } from 'kysely'
 import { requestAuthor } from '../api-keys/actor.ts'
 import type { ChangeAuthor } from '../change-log/record.ts'
-import type { ContactsErrorCode } from '../contacts/contacts.ts'
+import { type ContactsErrorCode, pipedriveIds } from '../contacts/contacts.ts'
 import { type Ctx, type Outcome, ok, refuse } from '../contacts/http.ts'
 import type { FieldViewer } from '../fields/access.ts'
 import { type CustomValues, visibleCustom } from '../fields/values.ts'
@@ -194,6 +194,11 @@ export interface DealView {
    * (`deal_label.position`); пусто — меток нет.
    */
   labelIds: string[]
+  /**
+   * id сделки в Pipedrive — внешняя ссылка проекта (тикет crm-pipedrive-sync/03,
+   * contacts/contacts.ts, pipedriveIds); null — ссылки нет.
+   */
+  pipedriveId: number | null
 }
 
 /** Поля, изменения которых пишутся в историю сделки (change_log). */
@@ -418,7 +423,10 @@ export async function dealLabelIds(
 const iso = (value: Date | string) => new Date(value).toISOString()
 const isoOrNull = (value: Date | string | null) => (value === null ? null : iso(value))
 
-/** Ответ API для строк сделок: участники, строки товаров и метки — одним запросом на всех. */
+/**
+ * Ответ API для строк сделок: участники, строки товаров, метки и id Pipedrive — одним запросом на
+ * всех.
+ */
 export async function dealViews(viewer: FieldViewer, rows: DealRow[]): Promise<DealView[]> {
   if (rows.length === 0) return []
   const { db } = viewer
@@ -470,6 +478,7 @@ export async function dealViews(viewer: FieldViewer, rows: DealRow[]): Promise<D
     rows.map((row) => row.custom),
   )
   const labels = await dealLabelIds(db, ids)
+  const pipedrive = await pipedriveIds(db, 'deal', ids)
   return rows.map((row, index) => ({
     id: row.id,
     title: row.title,
@@ -498,6 +507,7 @@ export async function dealViews(viewer: FieldViewer, rows: DealRow[]): Promise<D
     productsTotal: totals.get(row.id) ?? 0,
     custom: custom[index] ?? {},
     labelIds: labels.get(row.id) ?? [],
+    pipedriveId: pipedrive.get(row.id) ?? null,
   }))
 }
 

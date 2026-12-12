@@ -36,6 +36,7 @@ const CONTACT_EXAMPLE = {
   emails: ['olena.testova@example.test'],
   custom: { dzherelo: 'Сайт' },
   ownerId: EXAMPLE_IDS.owner,
+  pipedriveId: 12345,
   createdBy: null,
   createdAt: '2026-11-04T10:00:00.000Z',
   updatedAt: '2026-11-04T10:15:00.000Z',
@@ -48,6 +49,7 @@ const ORGANIZATION_EXAMPLE = {
   website: 'https://school.example.test',
   custom: {},
   ownerId: EXAMPLE_IDS.owner,
+  pipedriveId: null,
   createdBy: null,
   createdAt: '2026-11-04T09:00:00.000Z',
   updatedAt: '2026-11-04T09:00:00.000Z',
@@ -62,6 +64,27 @@ const Custom = z.record(z.string(), z.unknown()).openapi({
 const CustomOut = z.record(z.string(), z.unknown()).openapi({
   description: 'Значения пользовательских полей по коду; полей скрытых для роли групп нет',
 })
+
+/**
+ * Номер записи в Pipedrive в ответе (тикет crm-pipedrive-sync/03, ADR 0008): внешняя ссылка
+ * проекта с `source` pipedrive. И у сделок (deals/openapi.ts).
+ */
+export const PipedriveIdOut = z.number().int().nullable().openapi({
+  description:
+    'id записи в Pipedrive — внешняя ссылка проекта (перенос и синхронизация из Pipedrive); null — записи нет в Pipedrive',
+  example: 12345,
+})
+
+/** Параметр `pipedrive_id` списка: id записи в Pipedrive (тикет crm-pipedrive-sync/03). */
+export const PipedriveIdQuery = (description: string) =>
+  z
+    .string()
+    .regex(/^\d{1,16}$/)
+    .optional()
+    .openapi({
+      description: `${description} Значение — целое число от 1 до 2^53 − 1, иначе 400. Ищутся только ссылки своего проекта`,
+      example: '12345',
+    })
 
 const CreatedBy = z.string().nullable().openapi({
   description: 'Кто создал (id пользователя); null — ключ API или система',
@@ -107,6 +130,7 @@ export const ContactSchema = z
     emails: z.array(z.string()).openapi({ description: 'В нижнем регистре, основной — первым' }),
     custom: CustomOut,
     ownerId: OwnerOut('контакт'),
+    pipedriveId: PipedriveIdOut,
     createdBy: CreatedBy,
     createdAt: IsoTimeSchema,
     updatedAt: IsoTimeSchema,
@@ -121,6 +145,7 @@ export const OrganizationSchema = z
     website: z.string().nullable(),
     custom: CustomOut,
     ownerId: OwnerOut('организация'),
+    pipedriveId: PipedriveIdOut,
     createdBy: CreatedBy,
     createdAt: IsoTimeSchema,
     updatedAt: IsoTimeSchema,
@@ -206,13 +231,14 @@ export const searchContactsRoute = keyRoute({
   tags: ['Контакты'],
   summary: 'Найти контакт по телефону или email; контакты сохранённого фильтра',
   description:
-    'Точное совпадение по телефону (в любой записи: `067 123 45 67`, `+380671234567` и `(067) 123-45-67` — один номер) или email без учёта регистра; оба параметра — оба условия. Ответ — все совпадения одной страницей (`next_cursor` — null). Контакт вне охвата роли в `data` не попадает: вместо него — `outOfScope` («чужой клиент») без данных контакта.\n\nСохранённый фильтр — `filter_id` вместо `phone` и `email` (вместе с ними — 400): контакты фильтра в охвате роли, новые сверху (`createdAt` по убыванию), курсорная выдача (`limit`, `cursor`); `outOfScope` — null, контакт вне охвата в выдачу не попадает. Нужен `phone`, `email` или `filter_id`, иначе 400.',
+    'Точное совпадение по телефону (в любой записи: `067 123 45 67`, `+380671234567` и `(067) 123-45-67` — один номер) или email без учёта регистра; оба параметра — оба условия. Ответ — все совпадения одной страницей (`next_cursor` — null). Контакт вне охвата роли в `data` не попадает: вместо него — `outOfScope` («чужой клиент») без данных контакта.\n\nСохранённый фильтр — `filter_id` вместо `phone` и `email` (вместе с ними — 400): контакты фильтра в охвате роли, новые сверху (`createdAt` по убыванию), курсорная выдача (`limit`, `cursor`); `outOfScope` — null, контакт вне охвата в выдачу не попадает.\n\nКонтакт по id Pipedrive — `pipedrive_id` вместо `phone`, `email` и `filter_id` (вместе с ними — 400): 0 или 1 контакт одной страницей; контакт вне охвата роли — `outOfScope`, как при поиске по телефону. Нужен `phone`, `email`, `filter_id` или `pipedrive_id`, иначе 400.',
   middleware: [requirePermission('contacts', 'view')],
   request: {
     query: PageQuerySchema.partial().extend({
       phone: z.string().optional().openapi({ example: '067 000 00 01' }),
       email: z.string().optional().openapi({ example: 'olena.testova@example.test' }),
       filter_id: FilterIdSchema('contacts'),
+      pipedrive_id: PipedriveIdQuery('id контакта (персоны) в Pipedrive.'),
     }),
   },
   responses: {
@@ -281,12 +307,13 @@ export const listOrganizationsRoute = keyRoute({
   tags: ['Организации'],
   summary: 'Найти организацию по названию; организации сохранённого фильтра',
   description:
-    'Название содержит `name` (без учёта регистра), как фильтр «название» списка организаций (пустой — все организации). Сортировка — по названию; курсорная выдача.\n\nСохранённый фильтр — `filter_id` вместо `name` (вместе с ним — 400): организации фильтра по названию, курсорная выдача. Нужен `name` или `filter_id`, иначе 400.',
+    'Название содержит `name` (без учёта регистра), как фильтр «название» списка организаций (пустой — все организации). Сортировка — по названию; курсорная выдача.\n\nСохранённый фильтр — `filter_id` вместо `name` (вместе с ним — 400): организации фильтра по названию, курсорная выдача.\n\nОрганизация по id Pipedrive — `pipedrive_id` вместо `name` и `filter_id` (вместе с ними — 400): 0 или 1 организация одной страницей. Нужен `name`, `filter_id` или `pipedrive_id`, иначе 400.',
   middleware: [requirePermission('organizations', 'view')],
   request: {
     query: PageQuerySchema.extend({
       name: z.string().max(200).optional().openapi({ example: 'Тестова' }),
       filter_id: FilterIdSchema('organizations'),
+      pipedrive_id: PipedriveIdQuery('id организации в Pipedrive.'),
     }),
   },
   responses: {
