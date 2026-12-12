@@ -107,6 +107,41 @@ describe('ссылки Pipedrive', () => {
     expect(await linksOf('103')).toHaveLength(1)
   })
 
+  it('перенесённая relink ссылка идёт после собственной: самая ранняя ссылка записи — её номер', async () => {
+    const { a } = sync.projects
+    // Порядок показа номера в тикете 03: самая ранняя ссылка по created_at, затем меньший номер.
+    const firstLinkOf = async (entityId: string) => {
+      const rows = await sync.owner
+        .selectFrom('external_link')
+        .select('external_id')
+        .where('entity_type', '=', 'deal')
+        .where('source', '=', 'pipedrive')
+        .where('entity_id', '=', entityId)
+        .orderBy('created_at')
+        .orderBy(sql`external_id::bigint`)
+        .execute()
+      return rows.map((r) => r.external_id)
+    }
+
+    // №100 связан раньше №200, но с записью, которую Pipedrive удалит при объединении.
+    const merged = await sync.createDeal(a, 'Видалена в Pipedrive')
+    const survivor = await sync.createDeal(a, 'Залишилась')
+    await withSyncProject(sync.appDb, a.id, (trx) => link(trx, 'deal', merged, 100))
+    await withSyncProject(sync.appDb, a.id, (trx) => link(trx, 'deal', survivor, 200))
+    await withSyncProject(sync.appDb, a.id, (trx) => relink(trx, 'deal', survivor, 100))
+    expect(await firstLinkOf(survivor)).toEqual(['200', '100'])
+
+    // Собственная ссылка, созданная в той же транзакции, что и перевод, — тоже первая.
+    const merged2 = await sync.createDeal(a, 'Видалена 2')
+    const survivor2 = await sync.createDeal(a, 'Залишилась 2')
+    await withSyncProject(sync.appDb, a.id, (trx) => link(trx, 'deal', merged2, 110))
+    await withSyncProject(sync.appDb, a.id, async (trx) => {
+      await link(trx, 'deal', survivor2, 210)
+      await relink(trx, 'deal', survivor2, 110)
+    })
+    expect(await firstLinkOf(survivor2)).toEqual(['210', '110'])
+  })
+
   it('linkedIds — ссылки типа только текущего проекта: id Pipedrive → id записи', async () => {
     const { a, b } = sync.projects
     const inA = await sync.createDeal(a, 'A 201')

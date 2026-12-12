@@ -105,6 +105,12 @@ export async function link(
  * остаётся одна, меняется её запись. Ссылки не было — создаёт. Возвращает прежнюю запись
  * ссылки или `null`. Другие ссылки записи `entityId` не трогает: после перевода у неё может
  * быть несколько id Pipedrive.
+ *
+ * Перенесённая ссылка получает `created_at` = момент перевода. Номер Pipedrive у записи
+ * показывается по самой ранней ссылке (`created_at`, затем меньший номер; тикет
+ * crm-pipedrive-sync/03), и собственная ссылка записи должна остаться первой, а не ссылка
+ * записи, которую Pipedrive удалил при объединении. `clock_timestamp()`, а не `now()`: и
+ * собственная ссылка, созданная в той же транзакции (`now()` — её начало), остаётся раньше.
  */
 export async function relink(
   trx: Transaction<Database>,
@@ -125,7 +131,11 @@ export async function relink(
   if (previous.entity_id !== entityId) {
     await trx
       .updateTable('external_link')
-      .set({ entity_id: entityId, updated_at: sql`now()` })
+      .set({
+        entity_id: entityId,
+        created_at: sql`clock_timestamp()`,
+        updated_at: sql`clock_timestamp()`,
+      })
       .where('id', '=', previous.id)
       .execute()
   }
