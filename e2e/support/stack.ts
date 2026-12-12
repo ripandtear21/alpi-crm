@@ -118,7 +118,9 @@ async function start(): Promise<StackInfo> {
     } finally {
       await appDb.destroy()
     }
-    const env = { ...process.env, NODE_ENV: 'development' }
+    // STORAGE_DIR — тот же каталог, что у API ниже: картинку заметки seed (тикет
+    // crm-pipedrive-look/38) API отдаёт из него.
+    const env = { ...process.env, NODE_ENV: 'development', STORAGE_DIR: storageDir }
     const auth = createAuth({
       db: serviceDb,
       secret: authSecret,

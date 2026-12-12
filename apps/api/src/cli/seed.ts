@@ -21,7 +21,10 @@
 // crm-filters (тикет crm-filters/10): фильтры сделок всех видимостей, фильтр тестового ключа
 // API, фильтры задач, «Обране», закреплённые и сроки неактивности этапов с застоявшимися
 // сделками (seed/filters-store.ts); `--reset` удаляет только созданное seed — стартовые фильтры
-// проекта и созданное людьми остаются.
+// проекта и созданное людьми остаются. Эпик crm-pipedrive-look (тикет crm-pipedrive-look/38):
+// владельцы контактов и организаций, заметки сделок seed.manager02 — закреплённая, с
+// форматированием и с картинкой; картинка — файл сделки в хранилище STORAGE_DIR (без неё заметка
+// с картинкой не создаётся), `--reset` удаляет заметки и файлы seed вместе с содержимым.
 // На проде не запускается: NODE_ENV=production — отказ; нелокальная база — только с
 // --allow-remote.
 import { realpathSync } from 'node:fs'
@@ -41,6 +44,7 @@ import { writeFilters } from '../seed/filters-store.ts'
 import { SEED_API_KEY_NAME } from '../seed/history-plan.ts'
 import { writeHistory } from '../seed/history-store.ts'
 import { writeIntake } from '../seed/intake-store.ts'
+import { seedFileStorage } from '../seed/notes-store.ts'
 import { buildSeedPlan } from '../seed/plan.ts'
 import { planSeedRates, resetSeedRates, writeSeedRates } from '../seed/rates.ts'
 import { findSeedProject, resetProjects, writeProject } from '../seed/store.ts'
@@ -169,9 +173,11 @@ export async function runSeed(deps: SeedDeps, args: string[]): Promise<number> {
   const started = performance.now()
   const credentialsFile = deps.credentialsFile ?? DEFAULT_CREDENTIALS_FILE
   const plan = buildSeedPlan({ scale: parsed.scale, now: deps.now })
+  // Хранилище файлов API (STORAGE_DIR): картинка заметки seed (тикет crm-pipedrive-look/38).
+  const storage = seedFileStorage(env)
 
   if (parsed.reset) {
-    const projects = await resetProjects(deps.serviceDb)
+    const projects = await resetProjects(deps.serviceDb, storage)
     const users = await deleteSeedUsers(
       deps.serviceDb,
       plan.users.map((u) => u.email),
@@ -297,11 +303,18 @@ export async function runSeed(deps: SeedDeps, args: string[]): Promise<number> {
   const app = createApp({ auth: deps.auth, db: appDb })
   try {
     for (const project of plan.projects) {
-      const counts = await writeProject(deps.serviceDb, project, users.ids, plan.adminKey)
+      const counts = await writeProject(deps.serviceDb, project, users.ids, plan.adminKey, storage)
       out.log(
         `«${project.name}»: создано товаров ${counts.products}, организаций ${counts.organizations}, контактов ${counts.contacts}, сделок ${counts.deals}` +
           (counts.skippedDeals > 0
             ? `; пропущено сделок ${counts.skippedDeals} (у человека уже есть открытая сделка в воронке)`
+            : ''),
+      )
+      const n = counts.notes
+      out.log(
+        `«${project.name}»: создано заметок сделок ${n.notes}, картинок ${n.images}` +
+          (n.skippedImages > 0
+            ? `; заметок с картинкой пропущено ${n.skippedImages} (${n.skipReason})`
             : ''),
       )
       const intake = await writeIntake(deps.serviceDb, appDb, project, adminId, knownKeys)
