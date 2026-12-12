@@ -206,3 +206,23 @@ async function spacedSignIn(page: Page, user: SeedUser) {
 3. Почему `--reset` удаляет заметки seed до сделок?
    - Ответ: сделка с заметкой считается сделкой с ручными данными и не удаляется. Заметки seed держали бы свои сделки.
    - Строки: `apps/api/src/seed/store.ts:747-749`
+
+## 11. Что нашёл review и что осталось
+
+> NARROW: VERIFIED
+> Находка прошлого раунда («Час оновлення» сделки заметки seed с картинкой становился «сейчас») исправлена: `updated_at` читается до `writeImage` (apps/api/src/seed/notes-store.ts:68-72), время в `touched` — только после удачной записи картинки (:78-82, :89-90); тест `expectDealsAtNoteTime` (notes-store.test.ts:95-110, вызов :142) краснеет на мутанте «чтение после writeImage».
+> Noted: [low] нет теста на правило «пропущенная картинка сделку не трогает» (записано в «Рисках» Code story); [low] evidence пункта 1 Done when — локальный test-run вместо `ci-check pass` (заменяется при закрытии).
+> Review depth: low — default: the profile has no review.depth.wave
+> Review tokens: 39382
+>
+> Could not verify: полный прогон тестов папки apps/api/src/seed на голове 32c97a4f проверяющий не повторял (правило владельца — только затронутые файлы); теста на правило «пропущенная картинка сделку не трогает» нет.
+
+Code: `apps/api/src/seed/notes-store.ts:68-72` · key lines: 68
+
+```ts
+      const deal = await db
+        .selectFrom('deal')
+        .select('updated_at')
+        .where('id', '=', dealId)
+        .executeTakeFirstOrThrow()
+```

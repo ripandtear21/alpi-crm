@@ -1,7 +1,8 @@
 # Приёмка: сценарии «как в Pipedrive» автотестом и ручной список владельца
 
 Type: task
-Status: claimed 2026-12-12T19:25Z
+Status: done 2026-12-12T19:39Z
+PR: #310
 Branch: crm-pipedrive-look/38
 Blocked by: 01, 02, 03, 04, 05, 06, 07, 08, 09, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 39, 40, 41, 42, 43, 44, 45, 46, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66
 Source: .scratch/crm-pipedrive-look/spec.md («Приёмка владельцем: „как в Pipedrive“», «Готово, когда»); docs/research/pipedrive-parity.md; docs/research/pipedrive-screens.md; ручная сверка рядом с Pipedrive — `crm-build/17`
@@ -22,8 +23,11 @@ Source: .scratch/crm-pipedrive-look/spec.md («Приёмка владельце
 
 - [ ] Прогон Playwright всех сценариев: вывод с кодом выхода приложен к отчёту.
   - evidence: test-run pass · `pnpm exec playwright test --project crm-pipedrive-look` exit 0 (12 passed, 1 skipped: 12а test.fixme) · mac - · 8dbed1adf9262656540e34dbe5ce3e2701313299
+  - evidence: review pass · PR #310 · - - · 32c97a4fc2aa169d0d13b99b89cf285a9c8a8d5e
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/49016728328 · ci - · 32c97a4fc2aa169d0d13b99b89cf285a9c8a8d5e
 - [ ] Пункты ручной приёмки отмечены владельцем (evidence `owner-check`).
 - [ ] `pnpm verify` зелёный (CI PR на последнем коммите).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/49016728328 · ci - · 32c97a4fc2aa169d0d13b99b89cf285a9c8a8d5e
 
 ## Результат
 
