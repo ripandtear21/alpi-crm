@@ -91,6 +91,24 @@ describe('заметки и владельцы pnpm seed', () => {
     return rows
   }
 
+  /** У каждой из трёх заметок seed «Час оновлення» её сделки — время заметки, не «сейчас». */
+  async function expectDealsAtNoteTime(pid: string) {
+    const { rows } = await sql<{ text: string; created_at: Date; deal_updated_at: Date }>`
+      select n.text, n.created_at, d.updated_at as deal_updated_at
+      from note n
+      join deal d on d.id = n.deal_id
+      where n.project_id = ${pid} and exists (
+        select 1 from external_link l where l.source = ${SEED_SOURCE} and l.entity_type = 'note'
+          and l.entity_id = n.id::text
+      )
+    `.execute(h.owner)
+    for (const mark of Object.values(SEED_NOTE_MARKS)) {
+      const row = rows.find((r) => r.text.includes(mark))
+      expect(row?.created_at, mark).toBeInstanceOf(Date)
+      expect(row?.deal_updated_at, mark).toEqual(row?.created_at)
+    }
+  }
+
   it(
     'seed пишет три помеченные заметки менеджера сценария; картинка — файл сделки в хранилище; повторный запуск без дублей',
     async () => {
@@ -119,6 +137,9 @@ describe('заметки и владельцы pnpm seed', () => {
       const content = await readFile(path.join(storageDir, ...file.storage_key.split('/')))
       expect(detectContentType(content, file.name)).toBe('image/png')
       expect(Number(file.size)).toBe(content.length)
+      // Строка file и заметка сдвигают сделку на «сейчас» (deal_touch); seed возвращает её на
+      // время заметки — и у сделки заметки с картинкой.
+      await expectDealsAtNoteTime(alpi)
 
       expect(await seedNotes(await projectId('franch'))).toEqual([])
       const first = await counts()

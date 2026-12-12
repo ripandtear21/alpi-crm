@@ -64,6 +64,12 @@ export async function writeNotes(
       const dealId = dealIds.get(item.dealKey) ?? ''
       const authorId = userIds.get(item.authorKey)
       if (!authorId) throw new Error(`нет пользователя ${item.authorKey}`)
+      // «Час оновлення» сделки — до writeImage: строка file запускает deal_touch и ставит «сейчас».
+      const deal = await db
+        .selectFrom('deal')
+        .select('updated_at')
+        .where('id', '=', dealId)
+        .executeTakeFirstOrThrow()
       let html = item.html
       if (item.image) {
         const image = storage
@@ -79,11 +85,7 @@ export async function writeNotes(
         )
         counts.images += 1
       }
-      const deal = await db
-        .selectFrom('deal')
-        .select('updated_at')
-        .where('id', '=', dealId)
-        .executeTakeFirstOrThrow()
+      // Картинку пропустили (continue выше) — сделку не трогаем.
       const before = new Date(touched.get(dealId) ?? deal.updated_at)
       touched.set(dealId, before > item.createdAt ? before : item.createdAt)
       await db
