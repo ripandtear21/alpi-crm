@@ -375,14 +375,15 @@ test.describe
       await expect(heads.first()).toHaveCSS('clip-path', /^polygon\(/)
       await expect(heads.nth(1)).toHaveCSS('clip-path', /^polygon\(.*10px 50%\)$/)
       // Видимая часть итога — «≈ N ₴» (подсказка с суммами по валютам и курсом скрыта для
-      // экрана), за ней « · N угод».
+      // экрана), за ней « · N угод». Сумма — formatMoney в формате dmy: нецелая — с копейками
+      // через запятую («≈ 516 855,47 ₴»), разряды — неразрывным пробелом (\s его ловит).
       for (const sums of await manager.locator('.kanban-col__sums').all()) {
         const visible = await sums.locator('.uah-total').evaluate((total) => {
           const copy = total.cloneNode(true) as Element
           for (const hidden of copy.querySelectorAll('.visually-hidden')) hidden.remove()
           return copy.textContent ?? ''
         })
-        expect(visible).toMatch(/^≈\s[\d\s]+\s₴$/)
+        expect(visible).toMatch(/^≈\s\d[\d\s]*(,\d{2})?\s₴$/)
         await expect(sums).toHaveText(/ · \d+ угод[аи]?$/)
       }
 
