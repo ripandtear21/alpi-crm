@@ -255,7 +255,8 @@ export function TasksCalendarPage({
       {/*
        * Панель — та же, что над списком задач (тикет crm-pipedrive-look/52; Pipedrive §5.2): виды,
        * заголовок и «+ Задача» | счётчик и фильтр ответственного; типы | вид календаря, «Сьогодні»,
-       * стрелки и период. Видимый <h1> остаётся до тикета 63.
+       * стрелки и период. <h1> — только для чтения с экрана: название раздела — в верхней
+       * панели (тикет 63).
        */}
       <PageToolbar className="tasks-toolbar">
         <ToolbarRow
@@ -263,7 +264,7 @@ export function TasksCalendarPage({
             <TasksToolbarStart
               current="calendar"
               projectCode={projectCode}
-              heading={<h1>{t('title')}</h1>}
+              heading={<h1 className="visually-hidden">{t('title')}</h1>}
               onCreate={
                 canCreate ? () => setDraft(newTaskDefaults(anchor, null, userId)) : undefined
               }

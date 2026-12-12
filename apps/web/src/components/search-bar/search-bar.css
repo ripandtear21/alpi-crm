@@ -9,6 +9,15 @@
   border-radius: inherit;
 }
 
+/* В шапке поле, кнопка поиска на телефоне и неактивное поле вне проекта — 36 px, как остальные
+   контролы шапки (тикет crm-pipedrive-look/63), и на сенсорном экране тоже. */
+.app-header__search .search-bar__input,
+.ui-input.app-header__search {
+  height: var(--control-h);
+  min-height: var(--control-h);
+  padding-block: 0;
+}
+
 /* Панель около 760 px, как в Pipedrive §1.6, но не уже поля и не шире экрана; по высоте — не
    ниже края экрана (сдвиг по горизонтали — usePopupInViewport, ui/menu.tsx). Прокручивается
    сама, тень снизу — от .ui-popup (тикет crm-pipedrive-look/57). */

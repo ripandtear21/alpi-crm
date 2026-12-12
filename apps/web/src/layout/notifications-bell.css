@@ -1,18 +1,27 @@
-/* Колокольчик в шапке (тикет crm-tasks/11): число непрочитанных на кнопке и выпадающий список
- * под ней, прижатый к правому краю. */
+/* Колокольчик в шапке (тикет crm-tasks/11): число непрочитанных над углом кнопки и выпадающий
+ * список под ней, прижатый к правому краю. Блок — ровно по кнопке: от него считается положение
+ * счётчика. */
 .notifications {
   position: relative;
+  display: flex;
   flex: none;
 }
 
+/* Тихая кнопка (.ui-button--quiet) без своей высоты была 16 px — по иконке; в шапке все
+ * контролы 36 px на одной оси (тикет crm-pipedrive-look/63). */
 .notifications__button {
   position: relative;
+  height: var(--control-h);
 }
 
+/* Счётчик — над правым верхним углом кнопки, не на самом колокольчике (тикет
+ * crm-pipedrive-look/63); промежуток до аватара — в .app-header__end (app-layout.css). Нажатие
+ * по счётчику проходит к кнопке под ним. */
 .notifications__count {
   position: absolute;
-  top: -2px;
-  right: -2px;
+  top: -4px;
+  right: -6px;
+  pointer-events: none;
   min-width: 16px;
   padding: 0 4px;
   border-radius: 8px;

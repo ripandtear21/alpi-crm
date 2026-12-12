@@ -684,7 +684,7 @@ export function TasksPage({
             <TasksToolbarStart
               current="list"
               projectCode={projectCode}
-              heading={<h1>{t('screen.title')}</h1>}
+              heading={<h1 className="visually-hidden">{t('screen.title')}</h1>}
               onCreate={canCreate ? () => setCreating(true) : undefined}
             />
           }

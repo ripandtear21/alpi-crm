@@ -1,4 +1,4 @@
-import { useNavigate, useRouteContext } from '@tanstack/react-router'
+import { useNavigate, useRouteContext, useRouterState } from '@tanstack/react-router'
 import { useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useCurrentProject } from '../components/project-switcher/current-project.tsx'
@@ -7,9 +7,10 @@ import type { SearchApi } from '../components/search-bar/search-api.ts'
 import { SearchBar } from '../components/search-bar/search-bar.tsx'
 import type { AuthApi, SessionUser } from '../routes/auth/auth-api.ts'
 import type { DuplicatesApi } from '../routes/duplicates/duplicates-api.ts'
+import { initials } from '../ui/initials.ts'
 import { Menu, type MenuItem } from '../ui/menu.tsx'
 import { useToast } from '../ui/toast.tsx'
-import { NAV_ID } from './app-nav.tsx'
+import { NAV_ID, NAV_SECTIONS } from './app-nav.tsx'
 import { DuplicatesCounter } from './duplicates-counter.tsx'
 import { NotificationsBell } from './notifications-bell.tsx'
 import { QuickAdd } from './quick-add.tsx'
@@ -23,9 +24,11 @@ type AppHeaderProps = {
   duplicates?: DuplicatesApi | undefined
 }
 
-// Шапка: переключатель проекта, строка поиска, «+» быстрого добавления (тикет
-// crm-pipedrive-look/21), счётчик дублей, колокольчик уведомлений (тикет
-// crm-tasks/11) и меню аватара (тикет crm-pipedrive-look/06). Язык и тема — на странице
+// Шапка: название раздела слева (тикет crm-pipedrive-look/63, как в Pipedrive §1.2),
+// переключатель проекта, строка поиска, «+» быстрого добавления (тикет crm-pipedrive-look/21),
+// счётчик дублей, колокольчик уведомлений (тикет crm-tasks/11) и меню аватара (тикет
+// crm-pipedrive-look/06). Логотип — первым пунктом левой панели; в шапке знак есть только на
+// телефоне, где панель спрятана за кнопкой меню. Язык и тема — на странице
 // «Особисті налаштування»; тему системы каркас отслеживает здесь, на любом экране.
 export function AppHeader({ menuToggle, search, duplicates }: AppHeaderProps) {
   const { t } = useTranslation(['layout', 'common'])
@@ -47,10 +50,14 @@ export function AppHeader({ menuToggle, search, duplicates }: AppHeaderProps) {
           <MenuIcon open={menuToggle.open} />
         </button>
       )}
-      <span className="app-header__brand">
-        <span className="ui-mark" aria-hidden="true" />
-        {t('common:appName')}
-      </span>
+      {menuToggle && (
+        // Название приложения — доступное имя знака; на экране только знак.
+        <span className="app-header__brand">
+          <span className="ui-mark" aria-hidden="true" />
+          <span className="visually-hidden">{t('common:appName')}</span>
+        </span>
+      )}
+      <SectionTitle />
       <ProjectSwitcher />
       <SearchBar api={search} />
       <QuickAdd />
@@ -125,14 +132,39 @@ function AvatarMenu() {
   )
 }
 
+type SectionTitleKey =
+  | (typeof NAV_SECTIONS)[number]['label']
+  | 'nav.duplicates'
+  | 'profileMenu.settings'
+
+/** Разделы вне списка левой панели: у них тоже есть название в шапке. */
+const EXTRA_SECTIONS: Record<string, SectionTitleKey> = {
+  duplicates: 'nav.duplicates',
+  profile: 'profileMenu.settings',
+}
+
 /**
- * Инициалы для круга аватара: первые буквы первых двух слов имени, заглавные; без имени —
- * первая буква email.
+ * Ключ перевода (`layout`) названия раздела по адресу `/p/<код>/<раздел>/…`: страница записи
+ * (`/p/<код>/deals/<id>`) и вложенные экраны (`/p/<код>/settings/roles`) — раздел, к которому
+ * они относятся. Вне проекта и на неизвестном разделе — null, названия нет.
  */
-export function initials(name: string, email: string): string {
-  const words = name.trim().split(/\s+/).filter(Boolean)
-  const letters = words.length > 0 ? words.slice(0, 2).map((word) => word[0]) : [email[0] ?? '']
-  return letters.join('').toUpperCase()
+export function sectionTitleKey(pathname: string): SectionTitleKey | null {
+  const segment = /^\/p\/[^/]+\/([^/]+)/.exec(pathname)?.[1]
+  if (!segment) return null
+  const section = NAV_SECTIONS.find((item) => item.section === segment)
+  return section?.label ?? EXTRA_SECTIONS[segment] ?? null
+}
+
+/**
+ * Название раздела слева в шапке, как в Pipedrive (docs/research/pipedrive-screens.md §1.2).
+ * Это текст, а не заголовок: <h1> экрана остаётся для чтения с экрана (класс .visually-hidden).
+ */
+function SectionTitle() {
+  const { t } = useTranslation('layout')
+  const pathname = useRouterState({ select: (state) => state.location.pathname })
+  const key = sectionTitleKey(pathname)
+  if (!key) return null
+  return <span className="app-header__section">{t(key)}</span>
 }
 
 function MenuIcon({ open }: { open: boolean }) {

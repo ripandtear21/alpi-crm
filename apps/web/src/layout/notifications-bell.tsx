@@ -246,13 +246,20 @@ export function NotificationsBell({
         onClick={() => setOpen((value) => !value)}
       >
         <BellIcon />
-        {count > 0 && (
-          <span id={badgeId} className="notifications__count">
-            <span className="notifications__count-number">{count}</span>
-            <span className="notifications__sr">{t('notifications.unread', { count })}</span>
-          </span>
-        )}
       </button>
+      {/* Число — значок над углом кнопки, но вне её: видимый текст внутри кнопки, не входящий в
+          её имя «Сповіщення», axe считает нарушением (label-content-name-mismatch, тикет
+          crm-pipedrive-look/63). Для чтения с экрана — описание кнопки «Непрочитаних: N». */}
+      {count > 0 && (
+        <>
+          <span className="notifications__count" aria-hidden="true">
+            {count}
+          </span>
+          <span id={badgeId} className="notifications__sr">
+            {t('notifications.unread', { count })}
+          </span>
+        </>
+      )}
       {open && (
         <div
           id={panelId}

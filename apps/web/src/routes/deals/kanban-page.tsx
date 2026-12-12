@@ -376,7 +376,7 @@ function Kanban({
   if (!current) {
     return (
       <section>
-        <h1>{t('kanban.title')}</h1>
+        <h1 className="visually-hidden">{t('kanban.title')}</h1>
         <p>{t('kanban.noProject')}</p>
       </section>
     )
@@ -462,7 +462,7 @@ function Board(props: BoardProps) {
   if (settings.isPending) {
     return (
       <section>
-        <h1>{t('kanban.title')}</h1>
+        <h1 className="visually-hidden">{t('kanban.title')}</h1>
         <Skeleton label={t('kanban.loading')} />
       </section>
     )
@@ -759,7 +759,7 @@ function BoardView({
       {/*
        * Панель в три строки, как в Pipedrive §2.1 (тикет crm-pipedrive-look/50): виды и «+ Угода» |
        * счётчик, воронка, фильтр; закреплённые фильтры | сортировка; «Додати умову» | закрытые.
-       * Видимый <h1> остаётся до тикета 63 (название раздела уходит в верхнюю панель).
+       * <h1> — только для чтения с экрана: название раздела — в верхней панели (тикет 63).
        */}
       <PageToolbar className="kanban-toolbar">
         <ToolbarRow
@@ -774,7 +774,7 @@ function BoardView({
                   }}
                 />
               )}
-              <h1>{t('kanban.title')}</h1>
+              <h1 className="visually-hidden">{t('kanban.title')}</h1>
               {pipeline && (
                 <CreateButton onClick={() => setCreating(true)}>{t('kanban.newDeal')}</CreateButton>
               )}
