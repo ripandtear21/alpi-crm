@@ -303,3 +303,96 @@ export async function setPipedriveMirror(
 3. Почему флаг `app.sync_source` не защищает `pipedrive_apply_source_times`?
    - Ответ: настройку транзакции выставляет любая роль, в том числе роль приложения из любого кода. Защита — проверки проекта и ссылки pipedrive перед записью.
    - Строки: `packages/db/migrations/0059_pipedrive_sync_model.ts:296-303`
+
+## 11. Что нашёл review и что осталось
+
+> VERIFIED
+>
+> Оба пункта Act on прошлого вердикта (комментарий 7662042901) исправлены.
+>
+> Act on: ничего.
+>
+> Consider: ничего.
+>
+> Noted:
+> - `.scratch/crm-pipedrive-sync/issues/02-sync-model.md:42-54` — evidence пунктов 1–7 указывают на 417b72d5, предка head; код после него не менялся (`git diff 417b72d5 HEAD -- apps packages` пуст). Пункт 8 подтвердит ci-check при слиянии.
+> - `apps/api/src/pipedrive-sync/links.ts:136` — `relink` ставит перенесённой ссылке `created_at = clock_timestamp()`, поэтому собственная ссылка записи (default `now()`, `packages/db/migrations/0001_project_isolation.ts:71`) идёт первой даже в одной транзакции. Тикет 03 покажет номер оставшейся записи.
+> - `apps/api/src/pipedrive-sync/links.test.ts:110-143` — тест на оба случая (разные транзакции и одна).
+> - Цена: время первой привязки номера Pipedrive при переносе теряется.
+>
+> Проверено: vitest по 3 файлам (97 тестов) exit 0, `pnpm lint` exit 0, `pnpm typecheck` exit 0, story-check exit 0.
+> Не удалось проверить: мутанты проверяющий не запускал (исполнитель запускал: оба красные); порядок через `pipedriveIds` тикета 03 — тикета 03 ещё нет в main.
+>
+> Review depth: low
+> Review tokens: 41753
+>
+> Could not verify: мутанты проверяющий не запускал (исполнитель: оба красные); порядок через pipedriveIds тикета 03 проверен только чтением кода
+
+Code: `.scratch/crm-pipedrive-sync/issues/02-sync-model.md:42-54` · key lines: 42
+
+```md
+  - evidence: test-run pass · `pnpm vitest run packages/db/src/project-isolation.test.ts` exit 0 · mac - · 417b72d5f430aca6d8643dc3fee9a2d9571db226
+- [ ] Тест: `withSyncProject` — новая заметка к сделке не меняет `deal.updated_at`; та же вставка через `withProject` без флага — меняет (триггер 0040 работает как раньше).
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/context.test.ts` exit 0 · mac - · 417b72d5f430aca6d8643dc3fee9a2d9571db226
+- [ ] Тест: `link` дважды с тем же id Pipedrive — одна строка; `findLinked` в другом проекте — `null`; `relink` переводит ссылку на другую запись.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/links.test.ts` exit 0 · mac - · 417b72d5f430aca6d8643dc3fee9a2d9571db226
+- [ ] Тест: `raiseIssue` дважды — одна открытая проблема с обновлённым `last_seen_at`; `resolveIssue` закрывает её; то же для проблемы без проекта.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/links.test.ts` exit 0 · mac - · 417b72d5f430aca6d8643dc3fee9a2d9571db226
+- [ ] Тест `pipedrive_apply_source_times`: у перенесённой сделки после вставки `created_at`, `updated_at`, `stage_changed_at` — из Pipedrive, строка `deal_stage_entry` текущего этапа — со временем из Pipedrive; у заметки — `created_at` из Pipedrive. Ошибка без изменений: без флага `app.sync_source`; сделка без ссылки `pipedrive`; сделка другого проекта; столбец вне белого списка.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/context.test.ts` exit 0 · mac - · 417b72d5f430aca6d8643dc3fee9a2d9571db226
+- [ ] Тест: роль приложения не может напрямую вставить `deal.created_at` и изменить `project.pipedrive_mirror` (ошибка прав); `setPipedriveMirror` служебной ролью ставит и снимает флаг, снятие пишет `pipedrive_switched_at`.
+  - evidence: test-run pass · `pnpm vitest run packages/db/src/project-isolation.test.ts` exit 0 · mac - · 417b72d5f430aca6d8643dc3fee9a2d9571db226
+- [ ] Тест: `pipedrive_mirror` по умолчанию `false` у новых и существующих проектов.
+  - evidence: test-run pass · `pnpm vitest run packages/db/src/project-isolation.test.ts` exit 0 · mac - · 417b72d5f430aca6d8643dc3fee9a2d9571db226
+```
+
+Code: `apps/api/src/pipedrive-sync/links.ts:136-136` · key lines: 136
+
+```ts
+        created_at: sql`clock_timestamp()`,
+```
+
+Code: `packages/db/migrations/0001_project_isolation.ts:71-71` · key lines: 71
+
+```ts
+      created_at timestamptz not null default now(),
+```
+
+Code: `apps/api/src/pipedrive-sync/links.test.ts:110-143` · key lines: 110
+
+```ts
+  it('перенесённая relink ссылка идёт после собственной: самая ранняя ссылка записи — её номер', async () => {
+    const { a } = sync.projects
+    // Порядок показа номера в тикете 03: самая ранняя ссылка по created_at, затем меньший номер.
+    const firstLinkOf = async (entityId: string) => {
+      const rows = await sync.owner
+        .selectFrom('external_link')
+        .select('external_id')
+        .where('entity_type', '=', 'deal')
+        .where('source', '=', 'pipedrive')
+        .where('entity_id', '=', entityId)
+        .orderBy('created_at')
+        .orderBy(sql`external_id::bigint`)
+        .execute()
+      return rows.map((r) => r.external_id)
+    }
+
+    // №100 связан раньше №200, но с записью, которую Pipedrive удалит при объединении.
+    const merged = await sync.createDeal(a, 'Видалена в Pipedrive')
+    const survivor = await sync.createDeal(a, 'Залишилась')
+    await withSyncProject(sync.appDb, a.id, (trx) => link(trx, 'deal', merged, 100))
+    await withSyncProject(sync.appDb, a.id, (trx) => link(trx, 'deal', survivor, 200))
+    await withSyncProject(sync.appDb, a.id, (trx) => relink(trx, 'deal', survivor, 100))
+    expect(await firstLinkOf(survivor)).toEqual(['200', '100'])
+
+    // Собственная ссылка, созданная в той же транзакции, что и перевод, — тоже первая.
+    const merged2 = await sync.createDeal(a, 'Видалена 2')
+    const survivor2 = await sync.createDeal(a, 'Залишилась 2')
+    await withSyncProject(sync.appDb, a.id, (trx) => link(trx, 'deal', merged2, 110))
+    await withSyncProject(sync.appDb, a.id, async (trx) => {
+      await link(trx, 'deal', survivor2, 210)
+      await relink(trx, 'deal', survivor2, 110)
+    })
+    expect(await firstLinkOf(survivor2)).toEqual(['210', '110'])
+  })
+```

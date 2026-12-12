@@ -1,7 +1,8 @@
 # Модель синхронизации: флаг зеркала, маршрут воронок, курсоры, вебхуки, проблемы, несопоставленные значения, время из Pipedrive
 
 Type: task
-Status: claimed 2026-12-12T20:37Z
+Status: done 2026-12-12T23:49Z
+PR: #317
 Branch: crm-pipedrive-sync/02
 Risk: high
 Blocked by: —
@@ -53,6 +54,7 @@ Source: решения владельца 2026-12-04 (ADR 0008); .scratch/crm-pi
 - [ ] Тест: `pipedrive_mirror` по умолчанию `false` у новых и существующих проектов.
   - evidence: test-run pass · `pnpm vitest run packages/db/src/project-isolation.test.ts` exit 0 · mac - · 417b72d5f430aca6d8643dc3fee9a2d9571db226
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/49041790333 · ci - · 6422b174cdeb34fd6f1ce1621104979fa5c3d779
 
 Проверка: max-review и линза безопасности (`security`) — RLS, функции `security definer`, права роли приложения на таблицы аккаунта и `project`, обход триггера только с флагом транзакции.
 
