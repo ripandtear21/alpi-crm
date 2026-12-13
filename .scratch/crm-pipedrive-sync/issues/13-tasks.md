@@ -1,7 +1,8 @@
 # Задачи (activities)
 
 Type: task
-Status: open
+Status: claimed 2026-12-13T22:50Z
+Branch: crm-pipedrive-sync/13
 Blocked by: 11, 29
 Source: решение владельца 2026-12-04 (перенос задач; главное — сделки, контакты, задачи; ADR 0008); .scratch/crm-pipedrive-sync/spec.md («Запись»); .scratch/crm-tasks/spec.md (модель задачи)
 

@@ -1,0 +1,750 @@
+import { withProject } from '@alpi/db'
+import { sql } from 'kysely'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { createPipedriveClient } from '../pipedrive-filters/client.ts'
+import { indexDeals, projectTargets, upsertContact, upsertOrganization } from './contacts.ts'
+import { type DealSyncContext, trashLinked as trashDeal, upsertDeal } from './deals.ts'
+import { syncDictionaries } from './dictionaries.ts'
+import type { PdField } from './fields.ts'
+import { setRoute } from './routes.ts'
+import {
+  fetchTasks,
+  NO_OWNER,
+  scheduleOf,
+  type TaskSyncContext,
+  taskTypeIds,
+  toTask,
+  trashTask,
+  upsertTask,
+} from './tasks.ts'
+import { type SyncDatabase, startSyncDatabase } from './test-db.ts'
+import { type SyncedUser, upsertUser } from './users.ts'
+
+// Задачи из Pipedrive (тикет crm-pipedrive-sync/13): запись 1:1 с датами Pipedrive в проект
+// своей сделки или контакта. Pipedrive — поддельный fetch; данные выдуманные. Запись — ролью
+// приложения. Тесты идут по порядку и продолжают состояние базы.
+
+const TOKEN = 'vygadanyi-token-tasks-0123456789'
+
+/** Воронки Pipedrive: 1 — ALPI, 2 — «Франч». */
+const PIPELINE_ALPI = 1
+const PIPELINE_FRANCH = 2
+
+/** Пользователи Pipedrive. */
+const PD_OWNER = 601
+/** Без email: upsertUser его не сопоставляет. */
+const PD_NO_EMAIL = 603
+const PD_CREATOR = 604
+/** Ответственный только задачи «Франча». */
+const PD_FRANCH_OWNER = 605
+
+const T1 = '2025-03-01T08:00:00Z'
+const T2 = '2025-04-02T09:30:00Z'
+const T3 = '2025-05-03T10:45:00Z'
+const T4 = '2025-06-04T11:00:00Z'
+const T5 = '2025-07-05T12:15:00Z'
+
+const pipelines = [
+  { id: PIPELINE_ALPI, name: 'Школа AI', order_nr: 1, is_deleted: false },
+  { id: PIPELINE_FRANCH, name: 'Франч', order_nr: 2, is_deleted: false },
+]
+const stages = [
+  { id: 11, pipeline_id: PIPELINE_ALPI, name: 'Новий', order_nr: 1 },
+  { id: 21, pipeline_id: PIPELINE_FRANCH, name: 'Новий', order_nr: 1 },
+]
+const activityTypes = [
+  { id: 1, key_string: 'call', name: 'Дзвінок', icon_key: 'call', active_flag: true, order_nr: 1 },
+  {
+    id: 2,
+    key_string: 'meeting',
+    name: 'Зустріч',
+    icon_key: 'meeting',
+    active_flag: true,
+    order_nr: 2,
+  },
+]
+
+function person(id: number, extra: Record<string, unknown> = {}) {
+  return {
+    id,
+    name: `Особа ${id}`,
+    first_name: 'Особа',
+    last_name: String(id),
+    owner_id: null,
+    org_id: null,
+    phones: [],
+    emails: [],
+    add_time: T1,
+    update_time: T1,
+    is_deleted: false,
+    custom_fields: {},
+    ...extra,
+  }
+}
+
+/** Сделка Pipedrive v2: открытая в ALPI, этап 11, время T1–T2. */
+function deal(id: number, extra: Record<string, unknown> = {}) {
+  return {
+    id,
+    title: `Угода ${id}`,
+    owner_id: PD_OWNER,
+    creator_user_id: PD_CREATOR,
+    person_id: 901,
+    org_id: null,
+    pipeline_id: PIPELINE_ALPI,
+    stage_id: 11,
+    value: 100,
+    currency: 'UAH',
+    status: 'open',
+    is_deleted: false,
+    is_archived: false,
+    add_time: T1,
+    update_time: T2,
+    custom_fields: {},
+    ...extra,
+  }
+}
+
+/** Задача Pipedrive v2: «Дзвінок» на день 2025-03-10, ответственный PD_OWNER, время T1–T2. */
+function activity(id: number, extra: Record<string, unknown> = {}) {
+  return {
+    id,
+    subject: `Задача ${id}`,
+    type: 'call',
+    owner_id: PD_OWNER,
+    creator_user_id: PD_CREATOR,
+    deal_id: null,
+    lead_id: null,
+    person_id: null,
+    org_id: null,
+    participants: [],
+    due_date: '2025-03-10',
+    due_time: null,
+    duration: null,
+    busy: true,
+    done: false,
+    marked_as_done_time: null,
+    priority: null,
+    note: null,
+    is_deleted: false,
+    add_time: T1,
+    update_time: T2,
+    ...extra,
+  }
+}
+
+const organizations = [
+  {
+    id: 801,
+    name: 'ТОВ Вигадка',
+    owner_id: null,
+    address: null,
+    add_time: T1,
+    update_time: T1,
+    is_deleted: false,
+    custom_fields: {},
+  },
+]
+/** 901 — ALPI; 902 — «Франч»; 903 — без сделок (ALPI); 904 — оба проекта; 905 — для переноса. */
+const persons = [person(901, { org_id: 801 }), person(902), person(903), person(904), person(905)]
+/** Приходит позже задач (PENDING_LINK). */
+const latePerson = person(906)
+
+const deals = [
+  deal(1001, { person_id: 901, org_id: 801 }),
+  deal(2001, { person_id: 902, pipeline_id: PIPELINE_FRANCH, stage_id: 21 }),
+  deal(1002, { person_id: 904 }),
+  deal(2002, { person_id: 904, pipeline_id: PIPELINE_FRANCH, stage_id: 21 }),
+  deal(1003, { person_id: 905 }),
+  deal(1009, { person_id: 903 }),
+]
+/** Сделки указателя контактов: 905 — и во «Франче» (для переноса сделки 1003). */
+const indexedDeals = [
+  ...deals,
+  deal(9000, { person_id: 905, pipeline_id: PIPELINE_FRANCH, stage_id: 21 }),
+]
+
+/** Задачи поддельного Pipedrive. */
+const timed = activity(5001, {
+  subject: '  Передзвонити  ',
+  deal_id: 1001,
+  person_id: 901,
+  participants: [
+    { person_id: 901, primary: true },
+    { person_id: 903, primary: false },
+  ],
+  org_id: 801,
+  due_date: '2025-03-10',
+  due_time: '07:30',
+  duration: '00:45',
+  busy: false,
+  priority: 'High',
+  note: '<p>Уточнити <b>зручний</b> час</p><script>alert(1)</script>',
+})
+const allDay = activity(5002, { type: 'meeting', subject: '', person_id: 903 })
+const done = activity(5003, {
+  deal_id: 1001,
+  person_id: 901,
+  done: true,
+  marked_as_done_time: '2025-05-03 10:40:00',
+  update_time: T3,
+})
+
+/** Поддельный Pipedrive: списки одной страницей по курсору. */
+function fakePipedrive() {
+  const lists: Record<string, unknown[]> = { '/api/v2/activities': [timed, allDay, done] }
+  const fetch = (async (input: string | URL | Request) => {
+    const url = new URL(String(input))
+    const data = lists[url.pathname]
+    if (!data) return new Response('{}', { status: 404 })
+    const body = { success: true, data, additional_data: { next_cursor: null } }
+    return new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } })
+  }) as typeof globalThis.fetch
+  let now = 0
+  return createPipedriveClient({
+    token: TOKEN,
+    fetch,
+    now: () => now,
+    sleep: async (ms) => {
+      now += ms
+    },
+  })
+}
+
+let sync: SyncDatabase
+let alpi: string
+let franch: string
+let ctx: TaskSyncContext
+let dealCtx: DealSyncContext
+const users = new Map<number, SyncedUser>()
+
+/**
+ * Проект с заданным id: «Франч» по порядку id раньше ALPI, поэтому выбор ALPI для контакта в
+ * обоих проектах — не первый по порядку.
+ */
+async function newProject(code: string, id: string): Promise<string> {
+  await sync.owner.insertInto('project').values({ id, code, name: code }).execute()
+  return id
+}
+
+function userOf(pdId: number): string {
+  const user = users.get(pdId)
+  if (!user) throw new Error(`пользователь ${pdId} не сопоставлен`)
+  return user.userId
+}
+
+async function loadPersons(rawPersons: unknown[]) {
+  const index = indexDeals(indexedDeals, rawPersons)
+  const partyCtx = { db: sync.appDb, users, fields: new Map<string, PdField>() }
+  for (const raw of rawPersons) {
+    const id = (raw as { id: number }).id
+    await upsertContact(partyCtx, raw, await projectTargets(sync.appDb, 'contact', id, index))
+  }
+}
+
+beforeAll(async () => {
+  sync = await startSyncDatabase('alpi_sync_tasks_test')
+  franch = await newProject('franch', '00000000-0000-4000-8000-000000000001')
+  alpi = await newProject('alpi', 'ffffffff-ffff-4fff-bfff-ffffffffffff')
+  await setRoute(sync.appDb, { pipedrivePipelineId: PIPELINE_ALPI, projectCode: 'alpi' })
+  await setRoute(sync.appDb, { pipedrivePipelineId: PIPELINE_FRANCH, projectCode: 'franch' })
+  await syncDictionaries(sync.appDb, { pipelines, stages, activityTypes, products: [], deals })
+
+  for (const user of [
+    { id: PD_OWNER, email: 'pd-601@example.test', name: 'Менеджер 601', active: true },
+    { id: PD_NO_EMAIL, email: null, name: 'Без email', active: true },
+    { id: PD_CREATOR, email: 'pd-604@example.test', name: 'Автор 604', active: true },
+    { id: PD_FRANCH_OWNER, email: 'pd-605@example.test', name: 'Менеджер 605', active: true },
+  ]) {
+    const synced = await upsertUser(sync.appDb, user)
+    if (synced) users.set(synced.pipedriveId, synced)
+  }
+
+  const index = indexDeals(indexedDeals, persons)
+  const partyCtx = { db: sync.appDb, users, fields: new Map<string, PdField>() }
+  for (const raw of organizations) {
+    await upsertOrganization(
+      partyCtx,
+      raw,
+      await projectTargets(sync.appDb, 'organization', raw.id, index),
+    )
+  }
+  await loadPersons(persons)
+  dealCtx = { db: sync.appDb, users, fields: new Map() }
+  for (const raw of deals) await upsertDeal(dealCtx, raw)
+  ctx = { db: sync.appDb, users, taskTypes: taskTypeIds(activityTypes) }
+})
+
+afterAll(async () => {
+  await sync?.stop()
+})
+
+/** id записи CRM по ссылке Pipedrive в проекте — служебной ролью. */
+async function linked(entityType: string, externalId: string | number, projectId: string) {
+  const row = await sync.owner
+    .selectFrom('external_link')
+    .select('entity_id')
+    .where('project_id', '=', projectId)
+    .where('entity_type', '=', entityType)
+    .where('source', '=', 'pipedrive')
+    .where('external_id', '=', String(externalId))
+    .executeTakeFirst()
+  return row?.entity_id ?? null
+}
+
+/** Задача CRM по ссылке Pipedrive в проекте (даты — текстом) — служебной ролью. */
+async function taskIn(pipedriveId: number, projectId: string) {
+  const id = await linked('task', pipedriveId, projectId)
+  if (id === null) throw new Error(`нет копии задачи ${pipedriveId} в проекте`)
+  return sync.owner
+    .selectFrom('task')
+    .selectAll()
+    .select([
+      sql<string>`to_char(start_date, 'YYYY-MM-DD')`.as('start'),
+      sql<string>`to_char(end_date, 'YYYY-MM-DD')`.as('end'),
+    ])
+    .where('id', '=', id)
+    .executeTakeFirstOrThrow()
+}
+
+async function contactsOf(taskId: string) {
+  const rows = await sync.owner
+    .selectFrom('task_contact')
+    .select('contact_id')
+    .where('task_id', '=', taskId)
+    .execute()
+  return rows.map((r) => r.contact_id).sort()
+}
+
+async function openIssues(pipedriveId: number | string, entity = 'activity') {
+  const rows = await sync.owner
+    .selectFrom('pipedrive_issue')
+    .select(['code', 'project_id', 'blocking'])
+    .where('entity', '=', entity)
+    .where('pipedrive_id', '=', String(pipedriveId))
+    .where('resolved_at', 'is', null)
+    .orderBy('first_seen_at')
+    .execute()
+  return rows
+}
+
+async function count(table: 'task' | 'task_contact' | 'external_link') {
+  const row = await sync.owner
+    .selectFrom(table)
+    .select((eb) => eb.fn.countAll<string>().as('n'))
+    .executeTakeFirstOrThrow()
+  return Number(row.n)
+}
+
+const iso = (value: Date | string | null) => (value === null ? null : new Date(value).toISOString())
+const at = (value: string) => new Date(value).toISOString()
+
+describe('преобразование', () => {
+  it('люди, важность, заметка текстом и стандартные поля, которым нет места', () => {
+    const pd = toTask(timed)
+    expect(pd.subject).toBe('Передзвонити')
+    expect(pd.personPipedriveIds).toEqual([901, 903])
+    expect(pd.priority).toBe('high')
+    expect(pd.note).toBe('Уточнити зручний час')
+    expect([pd.dueTime, pd.durationMinutes, pd.busy]).toEqual(['07:30:00', 45, 'free'])
+    expect(pd.unmapped).toEqual({})
+
+    const odd = toTask(
+      activity(1, {
+        subject: 'Я'.repeat(300),
+        due_time: '25:00',
+        duration: 'довго',
+        due_date: '2025-02-30',
+        priority: 3,
+        lead_id: 'lead-uuid',
+        done: true,
+        type: ' ',
+      }),
+    )
+    expect(odd.subject).toHaveLength(255)
+    expect([odd.dueDate, odd.dueTime, odd.durationMinutes, odd.priority]).toEqual([
+      null,
+      null,
+      null,
+      null,
+    ])
+    expect(Object.keys(odd.unmapped).sort()).toEqual([
+      'due_date',
+      'due_time',
+      'duration',
+      'lead_id',
+      'priority',
+      'subject',
+    ])
+    expect(odd.typeKey).toBeNull()
+    // Выполнена без времени выполнения — время изменения.
+    expect(iso(odd.doneAt)).toBe(at(T2))
+    expect(toTask(activity(2, { subject: '   ' })).subject).toBeNull()
+    expect(toTask(activity(3, { owner_id: 0 })).ownerPipedriveId).toBeNull()
+  })
+
+  it('сроки — в часовом поясе проекта; без времени — на день; без даты — день создания', () => {
+    const base = { dueDate: '2025-03-10', dueTime: '07:30:00', durationMinutes: 45 }
+    const createdAt = new Date(T1)
+    // Зима: Киев UTC+2.
+    expect(scheduleOf({ ...base, createdAt }, 'Europe/Kyiv')).toEqual({
+      start_date: '2025-03-10',
+      start_time: '09:30:00',
+      end_date: '2025-03-10',
+      end_time: '10:15:00',
+    })
+    // Лето: UTC+3, через полночь — следующий день.
+    expect(
+      scheduleOf(
+        { dueDate: '2025-07-01', dueTime: '22:30:00', durationMinutes: 120, createdAt },
+        'Europe/Kyiv',
+      ),
+    ).toEqual({
+      start_date: '2025-07-02',
+      start_time: '01:30:00',
+      end_date: '2025-07-02',
+      end_time: '03:30:00',
+    })
+    expect(scheduleOf({ ...base, durationMinutes: null, createdAt }, 'UTC')).toEqual({
+      start_date: '2025-03-10',
+      start_time: '07:30:00',
+      end_date: '2025-03-10',
+      end_time: null,
+    })
+    expect(scheduleOf({ ...base, dueTime: null, createdAt }, 'Europe/Kyiv')).toEqual({
+      start_date: '2025-03-10',
+      start_time: null,
+      end_date: '2025-03-10',
+      end_time: null,
+    })
+    expect(
+      scheduleOf(
+        { ...base, dueDate: null, createdAt: new Date('2025-03-01T23:30:00Z') },
+        'Europe/Kyiv',
+      ),
+    ).toEqual({
+      start_date: '2025-03-02',
+      start_time: null,
+      end_date: '2025-03-02',
+      end_time: null,
+    })
+  })
+
+  it('ключи типов задач; запись не той формы — ошибка без данных записи', () => {
+    expect([...taskTypeIds(activityTypes)]).toEqual([
+      ['call', 1],
+      ['meeting', 2],
+    ])
+    expect(() => toTask({ subject: 'Секретна тема' })).toThrow(
+      /^Pipedrive activity: запись не той формы \(id\)$/,
+    )
+  })
+})
+
+describe('запись', () => {
+  it('задача на время, на день и выполненная — тип, сроки, выполнение, ответственный и связи', async () => {
+    const all = await fetchTasks(fakePipedrive())
+    expect(all.map((t) => (t as { id: number }).id)).toEqual([5001, 5002, 5003])
+    // Выполненная сначала приходит невыполненной версией.
+    await upsertTask(ctx, { ...done, done: false, marked_as_done_time: null, update_time: T2 })
+    const writes = []
+    for (const raw of all) writes.push(...(await upsertTask(ctx, raw)))
+    expect(writes.map((w) => [w.projectId, w.outcome])).toEqual([
+      [alpi, 'created'],
+      [alpi, 'created'],
+      [alpi, 'updated'],
+    ])
+
+    const t = await taskIn(5001, alpi)
+    expect(t.type_id).toBe(await linked('task_type', 1, alpi))
+    expect([t.subject, t.start, t.start_time, t.end, t.end_time]).toEqual([
+      'Передзвонити',
+      '2025-03-10',
+      '09:30:00',
+      '2025-03-10',
+      '10:15:00',
+    ])
+    expect([t.priority, t.busy, t.note]).toEqual(['high', 'free', 'Уточнити зручний час'])
+    expect([t.owner_id, t.created_by]).toEqual([userOf(PD_OWNER), userOf(PD_CREATOR)])
+    expect(t.deal_id).toBe(await linked('deal', 1001, alpi))
+    expect(t.organization_id).toBe(await linked('organization', 801, alpi))
+    expect(await contactsOf(t.id)).toEqual(
+      [await linked('contact', 901, alpi), await linked('contact', 903, alpi)].sort(),
+    )
+    expect([t.done_at, t.done_by, t.result, t.deleted_at]).toEqual([null, null, null, null])
+    expect([iso(t.created_at), iso(t.updated_at)]).toEqual([at(T1), at(T2)])
+
+    const day = await taskIn(5002, alpi)
+    expect(day.type_id).toBe(await linked('task_type', 2, alpi))
+    // Пустая тема — название типа, как у задачи CRM.
+    expect([day.subject, day.start, day.start_time, day.end, day.end_time]).toEqual([
+      'Зустріч',
+      '2025-03-10',
+      null,
+      '2025-03-10',
+      null,
+    ])
+    expect([day.busy, day.deal_id, day.organization_id]).toEqual(['busy', null, null])
+    expect(await contactsOf(day.id)).toEqual([await linked('contact', 903, alpi)])
+
+    const closed = await taskIn(5003, alpi)
+    expect(iso(closed.done_at)).toBe(at('2025-05-03T10:40:00Z'))
+    expect(iso(closed.updated_at)).toBe(at(T3))
+    expect(closed.done_by).toBeNull()
+    expect(await openIssues(5001)).toEqual([])
+  })
+
+  it('выполненная задача не сдвигает updated_at сделки; событий и журнала нет', async () => {
+    const dealId = await linked('deal', 1001, alpi)
+    const row = await sync.owner
+      .selectFrom('deal')
+      .select('updated_at')
+      .where('id', '=', dealId ?? '')
+      .executeTakeFirstOrThrow()
+    expect(iso(row.updated_at)).toBe(at(T2))
+    expect(await sync.owner.selectFrom('webhook_event').select('id').execute()).toEqual([])
+    expect(await sync.owner.selectFrom('change_log').select('id').execute()).toEqual([])
+  })
+
+  it('задача без сделки — в проекте контакта; контакт в обоих проектах — ALPI; изоляция', async () => {
+    const [franchWrite] = await upsertTask(
+      ctx,
+      activity(5004, { person_id: 902, owner_id: PD_FRANCH_OWNER }),
+    )
+    expect([franchWrite?.projectId, franchWrite?.outcome]).toEqual([franch, 'created'])
+    const t = await taskIn(5004, franch)
+    expect(await contactsOf(t.id)).toEqual([await linked('contact', 902, franch)])
+    expect(await linked('task', 5004, alpi)).toBeNull()
+    // Участие ответственному — только в проекте задачи.
+    const memberships = await sync.owner
+      .selectFrom('project_member')
+      .select('project_id')
+      .where('user_id', '=', userOf(PD_FRANCH_OWNER))
+      .execute()
+    expect(memberships.map((m) => m.project_id)).toEqual([franch])
+
+    const [both] = await upsertTask(ctx, activity(5005, { person_id: 904 }))
+    expect([both?.projectId, both?.outcome]).toEqual([alpi, 'created'])
+    expect(await linked('task', 5005, franch)).toBeNull()
+    expect(await contactsOf((await taskIn(5005, alpi)).id)).toEqual([
+      await linked('contact', 904, alpi),
+    ])
+
+    // Только организация (её копия — в ALPI).
+    const [org] = await upsertTask(ctx, activity(5010, { org_id: 801 }))
+    expect([org?.projectId, org?.outcome]).toEqual([alpi, 'created'])
+
+    // ALPI не видит задачу «Франча» и наоборот.
+    const seen = await withProject(sync.appDb, alpi, (trx) =>
+      trx.selectFrom('task').select('id').where('id', '=', t.id).execute(),
+    )
+    expect(seen).toEqual([])
+    const own = await withProject(sync.appDb, franch, (trx) =>
+      trx.selectFrom('task').select('id').execute(),
+    )
+    expect(own.map((r) => r.id)).toEqual([t.id])
+  })
+
+  it('повтор — без дублей; более старое update_time не перезаписывает', async () => {
+    const before = [await count('task'), await count('task_contact'), await count('external_link')]
+    const writes = []
+    for (const raw of [timed, allDay, done]) writes.push(...(await upsertTask(ctx, raw)))
+    expect(writes.map((w) => w.outcome)).toEqual(['unchanged', 'unchanged', 'unchanged'])
+    expect([
+      await count('task'),
+      await count('task_contact'),
+      await count('external_link'),
+    ]).toEqual(before)
+
+    const [old] = await upsertTask(
+      ctx,
+      activity(5001, { subject: 'Стара', deal_id: 1001, update_time: T1 }),
+    )
+    expect(old?.outcome).toBe('unchanged')
+    const t = await taskIn(5001, alpi)
+    expect([t.subject, iso(t.updated_at)]).toEqual(['Передзвонити', at(T2)])
+    expect(await contactsOf(t.id)).toHaveLength(2)
+
+    // Более старая невыполненная версия не снимает выполнение.
+    await upsertTask(ctx, { ...done, done: false, marked_as_done_time: null, update_time: T2 })
+    expect(iso((await taskIn(5003, alpi)).done_at)).toBe(at('2025-05-03T10:40:00Z'))
+  })
+
+  it('связанная запись не пришла — PENDING_LINK; следующий проход досвязывает', async () => {
+    // Участника 906 ещё нет: задача пишется без него, проблема не блокирующая.
+    const partial = activity(5006, {
+      deal_id: 1001,
+      person_id: 901,
+      participants: [{ person_id: 906, primary: false }],
+    })
+    const [first] = await upsertTask(ctx, partial)
+    expect(first?.outcome).toBe('created')
+    expect(await openIssues(5006)).toEqual([
+      { code: 'PENDING_LINK', project_id: alpi, blocking: false },
+    ])
+    // Новая версия, участника всё ещё нет: та же проблема остаётся открытой, новой нет.
+    const [newer] = await upsertTask(ctx, { ...partial, update_time: T3 })
+    expect(newer?.outcome).toBe('updated')
+    const allIssues = await sync.owner
+      .selectFrom('pipedrive_issue')
+      .select('resolved_at')
+      .where('entity', '=', 'activity')
+      .where('pipedrive_id', '=', '5006')
+      .execute()
+    expect(allIssues).toEqual([{ resolved_at: null }])
+    // Контакта задачи нет ни в одном проекте — проект не определить, задачи нет.
+    const [blocked] = await upsertTask(ctx, activity(5007, { person_id: 906 }))
+    expect([blocked?.projectId, blocked?.outcome]).toEqual([null, 'blocked'])
+    expect(await openIssues(5007)).toEqual([
+      { code: 'PENDING_LINK', project_id: null, blocking: true },
+    ])
+    // Более старая версия не досвязывает.
+    await loadPersons([latePerson])
+    await upsertTask(ctx, partial)
+    expect(await contactsOf((await taskIn(5006, alpi)).id)).toHaveLength(1)
+
+    const [again] = await upsertTask(ctx, { ...partial, update_time: T3 })
+    expect(again?.outcome).toBe('unchanged')
+    expect(await contactsOf((await taskIn(5006, alpi)).id)).toHaveLength(2)
+    expect(await openIssues(5006)).toEqual([])
+    const [late] = await upsertTask(ctx, activity(5007, { person_id: 906 }))
+    expect([late?.projectId, late?.outcome]).toEqual([alpi, 'created'])
+    expect(await openIssues(5007)).toEqual([])
+  })
+
+  it('сделка в корзине или не пришла — не связь: задача не пишется', async () => {
+    await trashDeal(sync.appDb, 1009, new Date(T3))
+    const [trashed] = await upsertTask(ctx, activity(5011, { deal_id: 1009, person_id: 903 }))
+    expect([trashed?.projectId, trashed?.outcome]).toEqual([null, 'blocked'])
+    const [missing] = await upsertTask(ctx, activity(5012, { deal_id: 7777 }))
+    expect(missing?.outcome).toBe('blocked')
+    expect(await linked('task', 5011, alpi)).toBeNull()
+    expect(await linked('task', 5012, alpi)).toBeNull()
+    expect(await openIssues(5012)).toEqual([
+      { code: 'PENDING_LINK', project_id: null, blocking: true },
+    ])
+    // Удаление закрывает проблему аккаунта.
+    await upsertTask(ctx, activity(5012, { deal_id: 7777, is_deleted: true, update_time: T3 }))
+    expect(await openIssues(5012)).toEqual([])
+  })
+
+  it('тип не сопоставлен, ответственный неизвестен или пуст — задача не пишется', async () => {
+    const [unknownType] = await upsertTask(ctx, activity(5013, { type: 'lunch', person_id: 903 }))
+    expect(unknownType?.outcome).toBe('blocked')
+    expect(await openIssues(5013)).toEqual([
+      { code: 'PENDING_LINK', project_id: alpi, blocking: true },
+    ])
+    expect(await linked('task', 5013, alpi)).toBeNull()
+
+    const [unknownOwner] = await upsertTask(
+      ctx,
+      activity(5014, { person_id: 903, owner_id: PD_NO_EMAIL }),
+    )
+    expect(unknownOwner?.outcome).toBe('blocked')
+    expect(await openIssues(PD_NO_EMAIL, 'user')).toEqual([
+      { code: 'UNKNOWN_USER', project_id: null, blocking: true },
+    ])
+
+    const [noOwner] = await upsertTask(
+      ctx,
+      activity(5015, { person_id: 903, owner_id: null, creator_user_id: null }),
+    )
+    expect(noOwner?.outcome).toBe('blocked')
+    expect(await openIssues(5015)).toEqual([{ code: NO_OWNER, project_id: alpi, blocking: true }])
+    expect(await linked('task', 5015, alpi)).toBeNull()
+
+    // Без ответственного — ответственный автор; запись закрывает проблему.
+    const [byCreator] = await upsertTask(
+      ctx,
+      activity(5015, { person_id: 903, owner_id: null, update_time: T3 }),
+    )
+    expect(byCreator?.outcome).toBe('created')
+    expect((await taskIn(5015, alpi)).owner_id).toBe(userOf(PD_CREATOR))
+    expect(await openIssues(5015)).toEqual([])
+
+    // Тип пришёл — блокирующая PENDING_LINK закрывается только записью.
+    const [typed] = await upsertTask(
+      ctx,
+      activity(5013, { type: 'meeting', person_id: 903, update_time: T3 }),
+    )
+    expect(typed?.outcome).toBe('created')
+    expect(await openIssues(5013)).toEqual([])
+  })
+
+  it('удаление — в корзину; более старая версия не возвращает, более новая — возвращает', async () => {
+    const [trashed] = await upsertTask(ctx, { ...allDay, is_deleted: true, update_time: T4 })
+    expect([trashed?.projectId, trashed?.outcome]).toEqual([alpi, 'trashed'])
+    let t = await taskIn(5002, alpi)
+    expect(t.deleted_at).not.toBeNull()
+    expect([t.deleted_by, iso(t.updated_at)]).toEqual([null, at(T4)])
+
+    const [older] = await upsertTask(ctx, { ...allDay, update_time: T3 })
+    expect(older?.outcome).toBe('unchanged')
+    // И та же версия удалённую не возвращает: живой копии в другом проекте нет.
+    await upsertTask(ctx, { ...allDay, update_time: T4 })
+    expect((await taskIn(5002, alpi)).deleted_at).not.toBeNull()
+
+    const [newer] = await upsertTask(ctx, { ...allDay, update_time: T5 })
+    expect(newer?.outcome).toBe('updated')
+    t = await taskIn(5002, alpi)
+    expect([t.deleted_at, iso(t.updated_at)]).toEqual([null, at(T5)])
+
+    // Удаление старше копии — копия не трогается.
+    const [stale] = await trashTask(sync.appDb, 5002, new Date(T4))
+    expect(stale?.outcome).toBe('unchanged')
+    expect((await taskIn(5002, alpi)).deleted_at).toBeNull()
+    expect(await trashTask(sync.appDb, 999_999)).toEqual([
+      { projectId: null, id: null, outcome: 'skipped' },
+    ])
+  })
+
+  it('сделку перенесли в другой проект — та же версия задачи переходит за ней', async () => {
+    const task = activity(5008, { deal_id: 1003, person_id: 905 })
+    const [first] = await upsertTask(ctx, task)
+    expect([first?.projectId, first?.outcome]).toEqual([alpi, 'created'])
+
+    await upsertDeal(
+      dealCtx,
+      deal(1003, { person_id: 905, pipeline_id: PIPELINE_FRANCH, stage_id: 21, update_time: T3 }),
+    )
+    const moved = await upsertTask(ctx, task)
+    expect(moved.map((w) => [w.projectId, w.outcome])).toEqual([
+      [franch, 'created'],
+      [alpi, 'trashed'],
+    ])
+    const inFranch = await taskIn(5008, franch)
+    expect(inFranch.deal_id).toBe(await linked('deal', 1003, franch))
+    expect(await contactsOf(inFranch.id)).toEqual([await linked('contact', 905, franch)])
+    expect((await taskIn(5008, alpi)).deleted_at).not.toBeNull()
+
+    // Перенос прервался (копию ALPI вернули) — повтор той же версии его доделывает.
+    await sync.owner
+      .updateTable('task')
+      .set({ deleted_at: null })
+      .where('id', '=', (await taskIn(5008, alpi)).id)
+      .execute()
+    const repeated = await upsertTask(ctx, task)
+    expect(repeated.map((w) => [w.projectId, w.outcome])).toEqual([
+      [franch, 'unchanged'],
+      [alpi, 'trashed'],
+    ])
+
+    // Сделку вернули в ALPI — копия ALPI из корзины, копия «Франча» в корзину.
+    await upsertDeal(dealCtx, deal(1003, { person_id: 905, update_time: T4 }))
+    const back = await upsertTask(ctx, task)
+    expect(back.map((w) => [w.projectId, w.outcome])).toEqual([
+      [alpi, 'updated'],
+      [franch, 'trashed'],
+    ])
+    const inAlpi = await taskIn(5008, alpi)
+    expect([inAlpi.deleted_at, inAlpi.deal_id]).toEqual([null, await linked('deal', 1003, alpi)])
+    expect((await taskIn(5008, franch)).deleted_at).not.toBeNull()
+  })
+
+  it('копия в другом проекте новее версии — версия устаревшая, ничего не пишется', async () => {
+    // 5004 записана во «Франче» с T2; опоздавшая версия T1 с контактом ALPI — ничего.
+    const [stale] = await upsertTask(ctx, activity(5004, { person_id: 903, update_time: T1 }))
+    expect([stale?.projectId, stale?.outcome]).toEqual([franch, 'unchanged'])
+    expect(await linked('task', 5004, alpi)).toBeNull()
+  })
+})
