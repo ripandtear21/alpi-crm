@@ -24,9 +24,13 @@ Source: расширенное ревью тикета 09 (PR #332, линза �
 ## Done when
 
 - [ ] Тест: контакт со строкой `pipedrive_unmapped` (`standard_fields` и `custom_fields`) переведён в корзину и окончательно удалён — строки нет.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/trash/purgers.test.ts apps/api/src/trash/wiring.test.ts apps/api/src/trash/attached.test.ts apps/api/src/trash/migration.test.ts` exit 0 · mac - · 90ae2136caf414d7c46fb7fe336bc2c551c20cdc
 - [ ] Тест: то же для организации и сделки.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/trash/purgers.test.ts apps/api/src/trash/wiring.test.ts apps/api/src/trash/attached.test.ts apps/api/src/trash/migration.test.ts` exit 0 · mac - · 90ae2136caf414d7c46fb7fe336bc2c551c20cdc
 - [ ] Тест: запись в корзине, срок не вышел — строка на месте.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/trash/purgers.test.ts apps/api/src/trash/wiring.test.ts apps/api/src/trash/attached.test.ts apps/api/src/trash/migration.test.ts` exit 0 · mac - · 90ae2136caf414d7c46fb7fe336bc2c551c20cdc
 - [ ] Тест изоляции: очистка в проекте A не трогает строку с тем же id Pipedrive в проекте B.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/trash/purgers.test.ts apps/api/src/trash/wiring.test.ts apps/api/src/trash/attached.test.ts apps/api/src/trash/migration.test.ts` exit 0 · mac - · 90ae2136caf414d7c46fb7fe336bc2c551c20cdc
 - [ ] `pnpm verify` зелёный.
 
 ## Результат
