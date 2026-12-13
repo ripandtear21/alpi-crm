@@ -28,13 +28,29 @@ Source: решение владельца 2026-12-04 (полный перено�
 ## Done when
 
 - [ ] Тест (поддельный Pipedrive): контакт со сделками в воронках ALPI и «Франч» — по копии в каждом проекте, обе со ссылкой на один id; контакт без сделок — в проекте по умолчанию.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/contacts.test.ts` exit 0 · mac - · 338efdd15a0b256249fef7b9dbf01f944d4e343d
 - [ ] Тест: телефоны, email, организация, пользовательские поля и даты — как в Pipedrive; `contact.owner_id` — участник проекта, соответствующий ответственному персоны Pipedrive (отключённый — отключённым участником); `organization.owner_id` — участник, соответствующий ответственному организации Pipedrive, в `pipedrive_unmapped` его нет; копия организации в проекте «Франч» получает владельца-участника «Франча».
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/contacts.test.ts` exit 0 · mac - · 338efdd15a0b256249fef7b9dbf01f944d4e343d
 - [ ] Тест: повтор — без дублей; запись со старым `update_time` не перезаписывает новую.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/contacts.test.ts` exit 0 · mac - · 338efdd15a0b256249fef7b9dbf01f944d4e343d
 - [ ] Тест: `mergeLinked` — ссылка у победителя, проигравшая в корзине; `trashLinked` — в корзине, не стёрта (окончательно её сотрёт обычная очистка корзины через 30 дней, `apps/api/src/jobs/jobs.ts:52`, — см. `spec.md`, «Конфликты»).
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/contacts.test.ts` exit 0 · mac - · 338efdd15a0b256249fef7b9dbf01f944d4e343d
 - [ ] Тест: исходящих событий нет, `change_log` пуст, пометок «возможный дубль» нет.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/contacts.test.ts` exit 0 · mac - · 338efdd15a0b256249fef7b9dbf01f944d4e343d
 - [ ] Тест изоляции: копия в проекте A не видна из B.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/contacts.test.ts` exit 0 · mac - · 338efdd15a0b256249fef7b9dbf01f944d4e343d
 - [ ] `pnpm verify` зелёный.
 
 Проверка: max-review и линза безопасности (`security`) — персональные данные, корзина, проекты.
 
 ## Результат
+
+- `apps/api/src/pipedrive-sync/contacts.ts`: `toOrganization`, `toPerson` (преобразование v2), `indexDeals` (воронки сделок из архива), `projectsOf`, `upsertOrganization`, `upsertContact`, `trashLinked`, `mergeLinked`; проект по умолчанию — `DEFAULT_PROJECT_CODE = 'alpi'`.
+- Проекты записи: проекты маршрутов воронок её сделок (удалённые сделки не в счёт, воронка без маршрута — тоже) и проекты, где копия уже есть; ничего — ALPI. Организация — ещё и в проектах своих персон (иначе у копии контакта не было бы организации). Без указателя сделок (опрос, тикет 16) — только по копиям в CRM.
+- Уже существующая копия обновляется, даже если сделок в её проекте больше нет: в корзину копию переводят только удаление и объединение в Pipedrive.
+- Ответственный не сопоставлен (`UNKNOWN_USER`, блокирующая) — копия в проекте не пишется и не меняется (`blocked`), как «блокирующая для его записей» тикета 06. После успешного `ensureMember` закрываются проектные `UNKNOWN_USER` и `MEMBER_NOT_DISABLED` этого пользователя; `MEMBER_NEEDS_REVIEW` не закрывается — доступ решает администратор.
+- Организации контакта в проекте нет — контакт без организации и проблема `PENDING_LINK` (не блокирующая); следующий проход досвязывает и при том же `update_time`.
+- Телефон или email, который не разбирается, имя или адрес длиннее предела столбца — в `pipedrive_unmapped` записи под ключом `standard_fields` (рядом с `custom_fields` тикета 08).
+- `is_deleted` в записи Pipedrive — копия в корзину (`trashed`), новая не создаётся; живая и более новая запись Pipedrive возвращает копию из корзины.
+- `mergeLinked`: копии победителя в проекте нет — копия проигравшей становится его копией (ссылка победителя на неё) и остаётся живой. Номер Pipedrive у такой копии показывается по самой ранней ссылке — останется номер проигравшей (`shortcut:` в коде).
+- `created_by` у копий не ставится (автора записи Pipedrive тикет не переносит): контакт без сделок виден только охвату «все». Нужно ли ставить автора или владельца — вопрос владельцу.
