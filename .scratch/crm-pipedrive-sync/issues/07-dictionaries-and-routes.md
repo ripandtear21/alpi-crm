@@ -25,11 +25,17 @@ Source: решения владельца 2026-12-04 (переход без пе
 ## Done when
 
 - [ ] Тест (поддельный Pipedrive): две воронки с маршрутами в ALPI и «Франч» — у каждого проекта своя воронка с этапами в порядке Pipedrive и сроком неактивности этапа.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/dictionaries.test.ts apps/api/src/pipedrive-sync/routes.test.ts` exit 0 · mac - · 12a4ea5b06e6bb90e6317d68943aeab0401a80c9
 - [ ] Тест: причины «АІ 3 Дорого» и «Франч | Ціна | Дорого» разложены на группу и причину; «Без причини» есть в каждом проекте.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/dictionaries.test.ts apps/api/src/pipedrive-sync/routes.test.ts` exit 0 · mac - · 12a4ea5b06e6bb90e6317d68943aeab0401a80c9
 - [ ] Тест: типы задач с отключёнными — отключённые в архиве.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/dictionaries.test.ts apps/api/src/pipedrive-sync/routes.test.ts` exit 0 · mac - · 12a4ea5b06e6bb90e6317d68943aeab0401a80c9
 - [ ] Тест: повтор — без дублей; переименование этапа в Pipedrive — переименован в CRM, сделки этапа на месте.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/dictionaries.test.ts apps/api/src/pipedrive-sync/routes.test.ts` exit 0 · mac - · 12a4ea5b06e6bb90e6317d68943aeab0401a80c9
 - [ ] Тест: воронка без маршрута в CRM не создаётся, проблема `NO_ROUTE` не поднимается до появления её сделок.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/dictionaries.test.ts apps/api/src/pipedrive-sync/routes.test.ts` exit 0 · mac - · 12a4ea5b06e6bb90e6317d68943aeab0401a80c9
 - [ ] Тест: исходящих событий CRM нет (`webhook_event` пуст).
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/dictionaries.test.ts apps/api/src/pipedrive-sync/routes.test.ts` exit 0 · mac - · 12a4ea5b06e6bb90e6317d68943aeab0401a80c9
 - [ ] `pnpm verify` зелёный.
 
 ## Результат
