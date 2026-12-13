@@ -1,7 +1,8 @@
 # Задачи (activities)
 
 Type: task
-Status: claimed 2026-12-13T22:50Z
+Status: done 2026-12-13T23:28Z
+PR: #342
 Branch: crm-pipedrive-sync/13
 Blocked by: 11, 29
 Source: решение владельца 2026-12-04 (перенос задач; главное — сделки, контакты, задачи; ADR 0008); .scratch/crm-pipedrive-sync/spec.md («Запись»); .scratch/crm-tasks/spec.md (модель задачи)
@@ -37,6 +38,7 @@ Source: решение владельца 2026-12-04 (перенос задач;
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/tasks.test.ts` exit 0 · mac - · 11e7cc81696c1d04da18b159ecf0e6e9b596d2cc
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/tasks.test.ts` exit 0 · mac - · a55b21fb37a5f33536526c585e5b52040e2c62dc
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/49178364008 · ci - · f2c7346ed4310a3aeb9763294de3b35c7412f4f0
 
 ## Результат
 
