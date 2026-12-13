@@ -1,7 +1,8 @@
 # Организации и контакты: копия в каждом проекте со сделками
 
 Type: task
-Status: claimed 2026-12-13T19:47Z
+Status: done 2026-12-13T20:39Z
+PR: #332
 Branch: crm-pipedrive-sync/09
 Risk: high
 Blocked by: 06, 07, 08
@@ -58,6 +59,7 @@ Source: решение владельца 2026-12-04 (полный перено�
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/contacts.test.ts` exit 0 · mac - · f64058d21d046f7dcc0930b97ef0633c3245af08
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/contacts.test.ts` exit 0 · mac - · 4298d45bb5d0a2ac5e55b1d0820a2d48f404f158
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/49160474542 · ci - · 0d6b7d8fd66b808a25d336543e95b0ae43126bdf
 
 Проверка: max-review и линза безопасности (`security`) — персональные данные, корзина, проекты.
 
