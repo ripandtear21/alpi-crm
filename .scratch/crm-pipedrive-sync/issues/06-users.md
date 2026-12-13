@@ -26,11 +26,17 @@ Source: возражение 3 критика (`docs/product/critic/crm-pipedriv
 ## Done when
 
 - [ ] Тест: активный пользователь Pipedrive без пары в CRM — создан, войти не может (нет `account`); участие в проекте с ролью «менеджер» появляется только после `ensureMember`.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/users.test.ts` exit 0 · mac - · b0d3eec7275c1bbeaba5a5b88ee4c92025799477
 - [ ] Тест: отключённый — участие с `disabled_at`; остаётся ответственным сделки (внешний ключ `deal_owner_fkey` выполняется).
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/users.test.ts` exit 0 · mac - · b0d3eec7275c1bbeaba5a5b88ee4c92025799477
 - [ ] Тест: существующий участник CRM с тем же email связывается, его роль, команда и пароль не меняются; отключение в Pipedrive отключает участие, повторное включение в Pipedrive — нет.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/users.test.ts` exit 0 · mac - · b0d3eec7275c1bbeaba5a5b88ee4c92025799477
 - [ ] Тест: повтор `upsertUser` и `ensureMember` — без дублей; ссылки в двух проектах независимы.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/users.test.ts` exit 0 · mac - · b0d3eec7275c1bbeaba5a5b88ee4c92025799477
 - [ ] Тест: конфликт email — проблема `UNKNOWN_USER`, пользователь не создан.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/users.test.ts` exit 0 · mac - · b0d3eec7275c1bbeaba5a5b88ee4c92025799477
 - [ ] Тест п. 6: администратор проекта в зеркале выдаёт временный пароль перенесённому участнику — участник входит и обязан сменить пароль (запрет записи в зеркале проверяет тикет 04, его здесь не ждём); повторная выдача — `409 MEMBER_HAS_PASSWORD`; участнику с паролем — `409`; менеджер без `users_roles: edit` — `403`; ключ API — `403`; участник другого проекта — `404`; пользователь, который состоит и в «Франче», — администратор только ALPI получает `403 MEMBER_IN_OTHER_PROJECTS`, администратор обоих проектов — пароль; пароля нет в журнале.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/members/members.test.ts apps/web/src/routes/settings/members-page.test.tsx` exit 0 · mac - · b0d3eec7275c1bbeaba5a5b88ee4c92025799477
 - [ ] `pnpm verify` зелёный.
 
 Проверка: max-review и линза безопасности (`security`) — создание пользователей, участие и роли.
