@@ -27,11 +27,17 @@ Source: решение владельца 2026-12-04 (перенос замет�
 ## Done when
 
 - [ ] Тест (поддельный Pipedrive): заметки сделки, контакта, организации — текст, автор, даты, привязка как в Pipedrive.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/notes.test.ts` exit 0 · mac - · fb496af3576c7a4bd1fd63adfd7f0a79bd9f55ce
 - [ ] Тест форматирования: заметка Pipedrive с `<b>`, `<i>`, `<u>`, списком `<ul><li>`, ссылкой `https://` и переносами строк хранится с той же разметкой (её видит `GET …/notes`).
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/notes.test.ts` exit 0 · mac - · fb496af3576c7a4bd1fd63adfd7f0a79bd9f55ce
 - [ ] Тест очистки HTML (отдельно): `<script>`, обработчики `on*` (`onerror`, `onclick`), ссылки `javascript:` и `data:`, атрибут `style`, `<iframe>`, `<object>`, `<svg>`, `<img>` с внешним адресом — удаляются общей функцией `crm-pipedrive-look/45`; в коде синхронизации нет своей очистки (проверка — тест вызывает ту же функцию, что маршрут заметок).
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/notes.test.ts` exit 0 · mac - · fb496af3576c7a4bd1fd63adfd7f0a79bd9f55ce
 - [ ] **Тест картинок:** заметка Pipedrive с картинкой из уже перенесённого файла — в `note.text` `img` с путём файла CRM; файл ещё не перенесён — заметка без `img`, исходный HTML в `pipedrive_unmapped`, после `convertNote` с перенесённым файлом — `img` на месте и строка `pipedrive_unmapped` снята; `img` с `https://example.com/a.png` — удалён, в `pipedrive_unmapped` не попал. `img` на файл CRM другого проекта или на файл-не-картинку (PDF) — удалён той же проверкой, что в маршруте заметок.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/notes.test.ts` exit 0 · mac - · fb496af3576c7a4bd1fd63adfd7f0a79bd9f55ce
 - [ ] Тест: `deal.updated_at` не сдвинулся на «сейчас»; событий нет.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/notes.test.ts` exit 0 · mac - · fb496af3576c7a4bd1fd63adfd7f0a79bd9f55ce
 - [ ] Тест: повтор — без дублей; старое `update_time` не перезаписывает.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/notes.test.ts` exit 0 · mac - · fb496af3576c7a4bd1fd63adfd7f0a79bd9f55ce
 - [ ] `pnpm verify` зелёный.
 
 Проверка: линза безопасности (`security`) — HTML заметок клиентов, адреса картинок.
