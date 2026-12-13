@@ -1,6 +1,7 @@
 import type {
   BulkJobProgress,
   CreatedMemberResponse,
+  MemberListEntry,
   MemberSummary,
   TeamSummary,
   TransferDealsRequest,
@@ -29,7 +30,7 @@ export interface NewMemberInput {
 }
 
 export interface MembersApi {
-  list(projectId: string): Promise<MemberSummary[]>
+  list(projectId: string): Promise<MemberListEntry[]>
   /** Добавить существующую учётную запись по email. */
   addExisting(projectId: string, input: NewMemberInput): Promise<MemberSummary>
   /** Завести учётную запись с временным паролем: он в ответе, один раз. */
@@ -42,6 +43,11 @@ export interface MembersApi {
   setAcceptsNewDeals(projectId: string, userId: string, value: boolean): Promise<MemberSummary>
   disable(projectId: string, userId: string): Promise<MemberSummary>
   enable(projectId: string, userId: string): Promise<MemberSummary>
+  /**
+   * Временный пароль участнику без пароля — перенесённому из Pipedrive (тикет
+   * crm-pipedrive-sync/06): он в ответе, один раз.
+   */
+  issueTemporaryPassword(projectId: string, userId: string): Promise<CreatedMemberResponse>
   /** Передать открытые сделки участника массовой операцией; toUserId null — в общую очередь. */
   transferDeals(
     projectId: string,
@@ -108,6 +114,8 @@ export function createMembersApi(
       send(projectId, 'PUT', `${member(userId)}/accepts-new-deals`, { acceptsNewDeals: value }),
     disable: (projectId, userId) => send(projectId, 'POST', `${member(userId)}/disable`),
     enable: (projectId, userId) => send(projectId, 'POST', `${member(userId)}/enable`),
+    issueTemporaryPassword: (projectId, userId) =>
+      send(projectId, 'POST', `${member(userId)}/temporary-password`),
     transferDeals: (projectId, userId, input) =>
       send(projectId, 'POST', `/v1${member(userId)}/transfer-deals`, input),
     bulkJob: (projectId, jobId) =>

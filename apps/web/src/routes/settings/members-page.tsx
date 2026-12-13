@@ -1,4 +1,4 @@
-import type { MemberSummary, RoleSummary, TeamSummary } from '@alpi/shared'
+import type { MemberListEntry, MemberSummary, RoleSummary, TeamSummary } from '@alpi/shared'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type FormEvent, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -17,8 +17,9 @@ import { Button } from '../../ui/button.tsx'
 // Настройки → пользователи: участники проекта с ролью, командой, приёмом новых сделок и
 // отключением; передача открытых сделок перед отключением (тикет crm-deals/09, диалог
 // transfer-deals-dialog.tsx); добавление существующего пользователя или новой учётной записи с
-// временным паролем (показывается один раз). Что кому можно, решает API (права и правила guard.ts):
-// экран показывает его отказ текстом.
+// временным паролем (показывается один раз); временный пароль участнику без пароля —
+// перенесённому из Pipedrive (тикет crm-pipedrive-sync/06). Что кому можно, решает API (права и
+// правила guard.ts): экран показывает его отказ текстом.
 
 /** Текст ошибки API: сначала коды участников, затем коды ролей. */
 export function useApiErrorText() {
@@ -171,6 +172,12 @@ function MembersEditor({
                   setMessage(null)
                   setTransferOf(member)
                 }}
+                onIssuePassword={() =>
+                  run(async () => {
+                    const issued = await api.issueTemporaryPassword(projectId, member.userId)
+                    setPassword({ email: issued.member.email, value: issued.temporaryPassword })
+                  })
+                }
               />
             ))}
           </tbody>
@@ -244,8 +251,9 @@ function MemberRow({
   onAccepts,
   onToggle,
   onTransfer,
+  onIssuePassword,
 }: {
-  member: MemberSummary
+  member: MemberListEntry
   roles: RoleSummary[]
   teams: TeamSummary[]
   roleName: (role: RoleSummary) => string
@@ -255,6 +263,7 @@ function MemberRow({
   onAccepts: (value: boolean) => void
   onToggle: () => void
   onTransfer: () => void
+  onIssuePassword: () => void
 }) {
   const { t } = useTranslation('settings')
   const who = member.name || member.email
@@ -316,6 +325,20 @@ function MemberRow({
             {' '}
             <Button size="sm" type="button" disabled={pending} onClick={onTransfer}>
               {t('members.transfer.open', { name: who })}
+            </Button>
+          </>
+        )}
+        {!member.disabled && !member.hasPassword && (
+          <>
+            {' '}
+            <Button
+              size="sm"
+              type="button"
+              disabled={pending}
+              aria-label={t('members.issuePasswordOf', { name: who })}
+              onClick={onIssuePassword}
+            >
+              {t('members.issuePassword')}
             </Button>
           </>
         )}
@@ -421,7 +444,10 @@ function AddMemberForm({
   )
 }
 
-/** Временный пароль новой учётной записи: показывается один раз, с кнопкой копирования. */
+/**
+ * Временный пароль новой учётной записи или перенесённого участника: показывается один раз, с
+ * кнопкой копирования.
+ */
 function TemporaryPassword({
   email,
   password,

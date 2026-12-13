@@ -1,5 +1,8 @@
+import { randomUUID } from 'node:crypto'
 import {
   type CreatedMemberResponse,
+  fullPermissions,
+  type MemberListEntry,
   type MemberSummary,
   type ProjectSummary,
   ROLE_TEMPLATES,
@@ -12,12 +15,15 @@ import { sql } from 'kysely'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { type AccessEnv, accessGuard } from '../auth/access-guard.ts'
 import { projectContext } from '../middleware/project-context.ts'
+import { withSyncProject } from '../pipedrive-sync/context.ts'
+import { ensureMember, upsertUser } from '../pipedrive-sync/users.ts'
 import {
   type ApiHarness,
   type SignedInUser,
   startApiHarness,
   type Target,
 } from '../testing/api-harness.ts'
+import { createApiKey, createRole as createKeyRole } from '../testing/api-key.ts'
 import { problemOf } from '../testing/problem.ts'
 import { totp } from '../testing/totp.ts'
 import { membersRoutes } from './members.ts'
@@ -110,6 +116,7 @@ describe('участники проекта', () => {
         teamId: null,
         acceptsNewDeals: true,
         disabled: false,
+        hasPassword: true,
       })
     })
 
@@ -875,6 +882,401 @@ describe('участники проекта', () => {
       const operation = doc.paths['/teams']?.get?.description ?? ''
       expect(operation).toContain('смотреть сделки, задачи, контакты или организации')
       expect(operation).toContain('«пользователи и роли: смотреть»')
+    })
+  })
+
+  describe('временный пароль перенесённому из Pipedrive участнику (тикет crm-pipedrive-sync/06)', () => {
+    let franch: string
+    let pipedriveId = 5000
+
+    /** Режим зеркала Pipedrive у проектов (флаг тикета 02; запрет записи — тикет 04). */
+    async function setMirror(ids: string[], value: boolean) {
+      await h.owner
+        .updateTable('project')
+        .set({ pipedrive_mirror: value })
+        .where('id', 'in', ids)
+        .execute()
+    }
+
+    beforeAll(async () => {
+      franch = (await h.createProject(systemOwner, 'Франч')).id
+      // Выдача — во время зеркала: участники вне запрета записи зеркала.
+      await setMirror([projectId, franch], true)
+    })
+
+    afterAll(async () => {
+      await setMirror([projectId, franch], false)
+    })
+
+    afterEach(() => {
+      vi.restoreAllMocks()
+    })
+
+    /** Пользователь, перенесённый синхронизацией (без пароля), — участник проектов `projects`. */
+    async function transferred(projects: string[], active = true) {
+      pipedriveId += 1
+      const email = `pd-${pipedriveId}@example.test`
+      const synced = await upsertUser(h.appDb, {
+        id: pipedriveId,
+        email,
+        name: `Перенесений ${pipedriveId}`,
+        active,
+      })
+      if (!synced) throw new Error('пользователь Pipedrive не сопоставлен')
+      for (const project of projects) {
+        const ensured = await withSyncProject(h.appDb, project, (trx) =>
+          ensureMember(trx, project, synced),
+        )
+        expect(ensured.userId).toBe(synced.userId)
+      }
+      return { id: synced.userId, email }
+    }
+
+    const issue = (userId: string, as: Pick<SignedInUser, 'api'> = systemOwner) =>
+      as.api('POST', `/members/${userId}/temporary-password`, { project: projectId })
+
+    async function accounts(userId: string) {
+      return h.owner
+        .selectFrom('account')
+        .select('password')
+        .where('user_id', '=', userId)
+        .execute()
+    }
+
+    /**
+     * Встал ли `pending` в очередь на блокировку строки (ждёт до 5 с): true — подключение базы
+     * ждёт блокировку; false — `pending` завершился раньше или ожидания нет.
+     */
+    async function blockedOnLock(pending: Promise<unknown>): Promise<boolean> {
+      let settled = false
+      pending.then(
+        () => {
+          settled = true
+        },
+        () => {
+          settled = true
+        },
+      )
+      for (let i = 0; i < 100 && !settled; i += 1) {
+        const { rows } = await sql<{ waiting: number }>`
+          select count(*)::int as waiting from pg_stat_activity
+          where wait_event_type = 'Lock' and datname = current_database()`.execute(h.owner)
+        if ((rows[0]?.waiting ?? 0) > 0) return true
+        await new Promise((resolve) => setTimeout(resolve, 50))
+      }
+      return false
+    }
+
+    async function listed(userId: string) {
+      const list = (await (await asAdmin('GET', '/members')).json()) as MemberListEntry[]
+      return list.find((m) => m.userId === userId)
+    }
+
+    it('администратор выдаёт пароль один раз: участник входит и обязан сменить пароль; пароля нет в журнале', async () => {
+      const user = await transferred([projectId])
+      expect(await listed(user.id)).toMatchObject({ hasPassword: false, disabled: false })
+      const logged: unknown[][] = []
+      for (const method of ['log', 'info', 'warn', 'error', 'debug'] as const) {
+        vi.spyOn(console, method).mockImplementation((...args: unknown[]) => {
+          logged.push(args)
+        })
+      }
+
+      const res = await issue(user.id)
+      expect(res.status).toBe(200)
+      expect(res.headers.get('cache-control')).toBe('no-store')
+      const issued = (await res.json()) as CreatedMemberResponse
+      const password = issued.temporaryPassword
+      expect(password).toMatch(/^[A-Za-z0-9_-]{16}$/)
+      expect(issued.member).toMatchObject({ userId: user.id, email: user.email, hasPassword: true })
+      expect(JSON.stringify(logged)).not.toContain(password)
+      const [account] = await accounts(user.id)
+      expect(account?.password).toBeTruthy()
+      expect(account?.password).not.toContain(password)
+      expect(
+        await h.owner
+          .selectFrom('user')
+          .select(['must_change_password', 'role'])
+          .where('id', '=', user.id)
+          .executeTakeFirstOrThrow(),
+      ).toEqual({ must_change_password: true, role: null })
+
+      // Участник входит временным паролем; до его смены — только смена пароля.
+      const browser = h.browser()
+      expect(
+        (
+          await browser.api('POST', '/auth/sign-in/email', {
+            body: { email: user.email, password },
+          })
+        ).status,
+      ).toBe(200)
+      expect(await refusal(await browser.api('GET', '/me'))).toEqual({
+        status: 403,
+        body: { code: 'PASSWORD_CHANGE_REQUIRED' },
+      })
+
+      // Журнал: факт выдачи, без пароля.
+      const journal = await h.owner
+        .selectFrom('audit_log')
+        .select(['action', 'actor_id', 'entity_type', 'details'])
+        .where('project_id', '=', projectId)
+        .where('entity_id', '=', user.id)
+        .execute()
+      expect(journal).toEqual([
+        {
+          action: 'member.password_issued',
+          actor_id: systemOwner.id,
+          entity_type: 'user',
+          details: {},
+        },
+      ])
+      expect(JSON.stringify(journal)).not.toContain(password)
+
+      // Повторная выдача — отказ, пароль прежний.
+      expect(await body(await issue(user.id))).toEqual({
+        status: 409,
+        body: { code: 'MEMBER_HAS_PASSWORD' },
+      })
+      expect(await accounts(user.id)).toEqual([account])
+      expect(await listed(user.id)).toMatchObject({ hasPassword: true })
+    })
+
+    it('выдача, пока другая держит учётную запись, — после её фиксации 409 MEMBER_HAS_PASSWORD: одна строка account, без записи в журнале', async () => {
+      const user = await transferred([projectId])
+      // Первая выдача — как issueTemporaryPassword после проверок: учётная запись заблокирована,
+      // строка account и must_change_password записаны, транзакция ещё не зафиксирована.
+      let release = () => {}
+      const released = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      let onLocked = () => {}
+      const locked = new Promise<void>((resolve) => {
+        onLocked = resolve
+      })
+      const first = h.owner.transaction().execute(async (trx) => {
+        await trx.selectFrom('user').select('id').where('id', '=', user.id).forUpdate().execute()
+        await trx
+          .insertInto('account')
+          .values({
+            id: randomUUID(),
+            account_id: user.id,
+            provider_id: 'credential',
+            user_id: user.id,
+            password: `scrypt-vygadanyi-${randomUUID()}`,
+          })
+          .execute()
+        await trx
+          .updateTable('user')
+          .set({ must_change_password: true })
+          .where('id', '=', user.id)
+          .execute()
+        onLocked()
+        await released
+      })
+      await locked
+
+      const second = issue(user.id)
+      const blocked = await blockedOnLock(second)
+      release()
+      await first
+      expect(blocked).toBe(true)
+      expect(await body(await second)).toEqual({
+        status: 409,
+        body: { code: 'MEMBER_HAS_PASSWORD' },
+      })
+      expect(await accounts(user.id)).toHaveLength(1)
+      const journal = await h.owner
+        .selectFrom('audit_log')
+        .select('id')
+        .where('entity_id', '=', user.id)
+        .where('action', '=', 'member.password_issued')
+        .execute()
+      expect(journal).toEqual([])
+    })
+
+    it('синхронизация заводит участие во «Франче», пока администратор только ALPI выдаёт пароль, — выдача ждёт её и получает 403 MEMBER_IN_OTHER_PROJECTS', async () => {
+      const user = await transferred([projectId])
+      const synced = { pipedriveId, userId: user.id, active: true, created: false }
+      const alpiAdmin = await newMember('admin')
+      let release = () => {}
+      const released = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      let onEnsured = () => {}
+      const ensured = new Promise<void>((resolve) => {
+        onEnsured = resolve
+      })
+      // Транзакция записи «Франча»: участие создано, транзакция ещё не зафиксирована. Выдача ждёт
+      // строку "user": её держит ensureMember (lockAccount), а вставка участия и сама держит её
+      // ссылкой project_member.user_id (FOR KEY SHARE) — проверка других проектов видит участие.
+      const ensuring = withSyncProject(h.appDb, franch, async (trx) => {
+        const result = await ensureMember(trx, franch, synced)
+        onEnsured()
+        await released
+        return result
+      })
+      await ensured
+
+      const issuing = issue(user.id, alpiAdmin)
+      const blocked = await blockedOnLock(issuing)
+      release()
+      expect(await ensuring).toEqual({ userId: user.id, issue: null })
+      expect(blocked).toBe(true)
+      expect(await body(await issuing)).toEqual({
+        status: 403,
+        body: { code: 'MEMBER_IN_OTHER_PROJECTS' },
+      })
+      expect(await accounts(user.id)).toEqual([])
+    })
+
+    it('запись синхронизации держит учётную запись администратора, а он выдаёт пароль, — без взаимоблокировки: пароль выдан, запись завершилась', async () => {
+      // X — администратор ALPI со своим паролем и пользователь Pipedrive; B — перенесённый без пароля.
+      const admin = await newMember('admin')
+      pipedriveId += 1
+      const x = await upsertUser(h.appDb, {
+        id: pipedriveId,
+        email: admin.email,
+        name: 'Адміністратор',
+        active: true,
+      })
+      if (!x) throw new Error('администратор не сопоставлен')
+      const user = await transferred([projectId])
+      const b = { pipedriveId, userId: user.id, active: true, created: false }
+      let release = () => {}
+      const released = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      let onHeld = () => {}
+      const held = new Promise<void>((resolve) => {
+        onHeld = resolve
+      })
+      // Запись синхронизации «Франча»: ответственный X (новое участие — строка X заблокирована
+      // до конца записи), потом автор B.
+      const syncing = withSyncProject(h.appDb, franch, async (trx) => {
+        const owner = await ensureMember(trx, franch, x)
+        onHeld()
+        await released
+        return [owner, await ensureMember(trx, franch, b)]
+      })
+      await held
+
+      // X выдаёт пароль B: журнал (actor_id → "user") не ждёт строку X.
+      const issuing = issue(user.id, admin)
+      const blocked = await blockedOnLock(issuing)
+      release()
+      const [issued, synced] = await Promise.allSettled([issuing, syncing])
+      expect(blocked).toBe(false)
+      expect(issued.status === 'fulfilled' ? issued.value.status : issued.reason).toBe(200)
+      // B уже с временным паролем — его новое участие во «Франче» отключено, решает администратор.
+      expect(synced.status === 'fulfilled' ? synced.value : synced.reason).toEqual([
+        { userId: x.userId, issue: null },
+        {
+          userId: user.id,
+          issue: expect.objectContaining({ code: 'MEMBER_NEEDS_REVIEW', projectId: franch }),
+        },
+      ])
+      expect(await accounts(user.id)).toHaveLength(1)
+    })
+
+    it('участнику с паролем — 409; участнику другого проекта и отключённому — 404', async () => {
+      const withPassword = await newMember()
+      expect(await body(await issue(withPassword.id))).toEqual({
+        status: 409,
+        body: { code: 'MEMBER_HAS_PASSWORD' },
+      })
+      const other = await transferred([franch])
+      expect(await body(await issue(other.id))).toEqual({
+        status: 404,
+        body: { code: 'MEMBER_NOT_FOUND' },
+      })
+      const disabled = await transferred([projectId], false)
+      expect(await listed(disabled.id)).toMatchObject({ disabled: true, hasPassword: false })
+      expect(await body(await issue(disabled.id))).toEqual({
+        status: 404,
+        body: { code: 'MEMBER_NOT_FOUND' },
+      })
+      expect(await body(await issue('no-such-user'))).toEqual({
+        status: 404,
+        body: { code: 'MEMBER_NOT_FOUND' },
+      })
+      for (const id of [other.id, disabled.id]) expect(await accounts(id)).toEqual([])
+    })
+
+    it('отключён в Pipedrive при включённом участии — 409 MEMBER_BANNED, пароля нет; включён обратно — блокировка снята, пароль выдаётся и участник входит', async () => {
+      const user = await transferred([projectId])
+      const pd = { id: pipedriveId, email: user.email, name: `Перенесений ${pipedriveId}` }
+      // Отключён в Pipedrive: синхронизация блокирует учётную запись, а участие ещё включено
+      // (ensureMember вызывается, только когда пользователь нужен записи).
+      await upsertUser(h.appDb, { ...pd, active: false })
+      expect(await listed(user.id)).toMatchObject({ disabled: false, hasPassword: false })
+
+      expect(await body(await issue(user.id))).toEqual({
+        status: 409,
+        body: { code: 'MEMBER_BANNED' },
+      })
+      expect(await accounts(user.id)).toEqual([])
+
+      // Включён в Pipedrive обратно: строки account нет — синхронизация снимает свою блокировку.
+      await upsertUser(h.appDb, { ...pd, active: true })
+      expect(
+        await h.owner
+          .selectFrom('user')
+          .select(['banned', 'ban_reason'])
+          .where('id', '=', user.id)
+          .executeTakeFirstOrThrow(),
+      ).toEqual({ banned: false, ban_reason: null })
+      const res = await issue(user.id)
+      expect(res.status).toBe(200)
+      const { temporaryPassword: password } = (await res.json()) as CreatedMemberResponse
+      expect(
+        (
+          await h.browser().api('POST', '/auth/sign-in/email', {
+            body: { email: user.email, password },
+          })
+        ).status,
+      ).toBe(200)
+    })
+
+    it('менеджер без «пользователи и роли: изменять» — 403; ключ API — 403', async () => {
+      const user = await transferred([projectId])
+      const manager = await newMember('manager')
+      expect(await refusal(await issue(user.id, manager))).toEqual({
+        status: 403,
+        body: { code: 'PERMISSION_DENIED' },
+      })
+      const key = await createApiKey(
+        h,
+        systemOwner,
+        projectId,
+        await createKeyRole(h, projectId, fullPermissions()),
+      )
+      const res = await issue(user.id, key)
+      expect(res.status).toBe(403)
+      expect((await problemOf(res)).code).toBe('API_KEY_NOT_ALLOWED')
+      expect(await accounts(user.id)).toEqual([])
+    })
+
+    it('пользователь и во «Франче»: администратору только ALPI — 403 MEMBER_IN_OTHER_PROJECTS; администратору обоих — пароль', async () => {
+      const user = await transferred([projectId, franch])
+      const alpiAdmin = await newMember('admin')
+      expect(await body(await issue(user.id, alpiAdmin))).toEqual({
+        status: 403,
+        body: { code: 'MEMBER_IN_OTHER_PROJECTS' },
+      })
+      expect(await accounts(user.id)).toEqual([])
+
+      const res = await issue(user.id)
+      expect(res.status).toBe(200)
+      expect(((await res.json()) as CreatedMemberResponse).member.userId).toBe(user.id)
+      expect(await accounts(user.id)).toHaveLength(1)
+      // Проверка «Франча» вернула транзакцию в ALPI: журнал записан в ALPI, во «Франче» — пусто.
+      const journal = await h.owner
+        .selectFrom('audit_log')
+        .select('project_id')
+        .where('entity_id', '=', user.id)
+        .where('action', '=', 'member.password_issued')
+        .execute()
+      expect(journal).toEqual([{ project_id: projectId }])
     })
   })
 

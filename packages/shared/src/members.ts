@@ -15,6 +15,15 @@ export interface MemberSummary {
 }
 
 /**
+ * Участник в списке `GET /members`: вдобавок — есть ли у учётной записи пароль. Без пароля —
+ * учётная запись, перенесённая из Pipedrive (тикет crm-pipedrive-sync/06): ей администратор может
+ * выдать временный пароль (`POST /members/:userId/temporary-password`).
+ */
+export interface MemberListEntry extends MemberSummary {
+  hasPassword: boolean
+}
+
+/**
  * Участник проекта в справочнике `GET /api/v1/users` (тикет crm-api/04): для ключа API и
  * интеграций. Пароли, 2FA и роли не отдаются.
  */
@@ -29,7 +38,10 @@ export interface ProjectUser {
   email?: string
 }
 
-/** Ответ `POST /members/new`: участник и временный пароль новой учётной записи. */
+/**
+ * Ответ `POST /members/new` (участник и временный пароль новой учётной записи) и
+ * `POST /members/:userId/temporary-password` (временный пароль перенесённому участнику).
+ */
 export interface CreatedMemberResponse {
   member: MemberSummary
   /** Показывается один раз: сервер его не хранит в открытом виде и не пишет в журнал. */
@@ -81,6 +93,18 @@ export type MembersErrorCode =
   | 'TEAM_LEAD_DISABLED'
   /** Получатель сделок не участник проекта или его участие отключено (тикет crm-deals/09). */
   | 'OWNER_NOT_MEMBER'
+  /** Временный пароль — только учётной записи без пароля (тикет crm-pipedrive-sync/06). */
+  | 'MEMBER_HAS_PASSWORD'
+  /**
+   * Учётная запись заблокирована (отключена в Pipedrive или администратором): временный пароль
+   * не выдаётся — войти она всё равно не может (тикет crm-pipedrive-sync/06).
+   */
+  | 'MEMBER_BANNED'
+  /**
+   * Пользователь состоит и в других проектах, а у выдающего временный пароль нет там права
+   * «пользователи и роли: изменять» над ним: учётная запись общая для всех проектов.
+   */
+  | 'MEMBER_IN_OTHER_PROJECTS'
 
 /** Тело `POST /v1/members/:userId/transfer-deals`: кому передать; null — в общую очередь. */
 export interface TransferDealsRequest {
