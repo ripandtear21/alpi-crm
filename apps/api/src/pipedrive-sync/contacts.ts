@@ -722,18 +722,20 @@ async function deletedInPipedrive(
 
 /**
  * Та же версия Pipedrive, но копия без владельца, а в этом проекте участие уже можно завести
- * (у записи появились здесь свои сделки): владелец ставится, `updated_at` не меняется.
+ * (у записи появились здесь свои сделки): владелец ставится, `updated_at` не меняется. Копия в
+ * корзине не трогается: участие ради записи, которую удалили, не заводится.
  */
 async function fillMissingOwner(
   trx: Transaction<Database>,
   entity: PartyEntity,
   target: ProjectTarget,
-  row: { id: string; owner_id: string | null },
+  row: { id: string; owner_id: string | null; deleted_at: Date | string | null },
   pd: PartyBase,
   users: ReadonlyMap<number, SyncedUser>,
   issues: PendingIssues,
 ): Promise<void> {
-  if (row.owner_id !== null || !target.addOwnerMember || pd.ownerPipedriveId === null) return
+  if (row.deleted_at !== null || row.owner_id !== null) return
+  if (!target.addOwnerMember || pd.ownerPipedriveId === null) return
   const owner = await resolveOwner(trx, target.projectId, pd.ownerPipedriveId, users, issues, true)
   if (!owner.ownerId) return
   if (entity === 'contact') {

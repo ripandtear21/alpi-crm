@@ -43,6 +43,16 @@ const PD_FRANCH_ONLY = 504
 const PD_LATE_OWNER = 505
 /** Ответственный организации, попавшей в проекты только через персон. */
 const PD_PERSONS_ONLY = 506
+/** Ответственный копии контакта, которому участие заводится позже. */
+const PD_LATE_CONTACT_OWNER = 507
+/** Ответственный, которому участие не положено и при той же версии. */
+const PD_NO_RIGHT = 508
+/** Ответственный, чья ссылка в ALPI ведёт на другую учётную запись. */
+const PD_LINK_CONFLICT = 509
+/** Ответственный копии в корзине. */
+const PD_TRASHED_OWNER = 510
+/** Учётная запись, на которую ведёт чужая ссылка PD_LINK_CONFLICT. */
+const PD_LINK_OTHER = 511
 
 const SOURCE_KEY = `c${'1'.padStart(39, '0')}`
 const ORG_KIND_KEY = `c${'2'.padStart(39, '0')}`
@@ -337,6 +347,26 @@ function upsertIn(entity: Party, raw: unknown, projects: string[] = [alpi]) {
   return entity === 'contact'
     ? upsertContact(ctxContacts, raw, targets(...projects))
     : upsertOrganization(ctxOrganizations, raw, targets(...projects))
+}
+
+/** Запись с явными признаками участия. */
+function writeTo(entity: Party, raw: unknown, list: ProjectTarget[]) {
+  return entity === 'contact'
+    ? upsertContact(ctxContacts, raw, list)
+    : upsertOrganization(ctxOrganizations, raw, list)
+}
+
+/** Активный пользователь Pipedrive `pdId`, сопоставленный с учётной записью CRM. */
+async function syncUser(pdId: number): Promise<SyncedUser> {
+  const synced = await upsertUser(sync.appDb, {
+    id: pdId,
+    email: `pd-${pdId}@example.test`,
+    name: `Менеджер ${pdId}`,
+    active: true,
+  })
+  if (!synced) throw new Error(`пользователь ${pdId} не сопоставлен`)
+  users.set(pdId, synced)
+  return synced
 }
 
 function rowOf(entity: Party, id: string) {
@@ -921,26 +951,77 @@ describe('запись', () => {
     })
   }
 
-  it('та же версия: копия без владельца получает его, когда в проекте можно завести участие', async () => {
-    const synced = await upsertUser(sync.appDb, {
-      id: PD_LATE_OWNER,
-      email: 'pd-505@example.test',
-      name: 'Менеджер 505',
-      active: true,
-    })
-    if (!synced) throw new Error('пользователь 505 не сопоставлен')
-    users.set(PD_LATE_OWNER, synced)
-    const raw = record('organization', 1130, { owner_id: PD_LATE_OWNER })
-    await upsertOrganization(ctxOrganizations, raw, [{ projectId: franch, addOwnerMember: false }])
-    const id = await copyIn('organization', 1130, franch)
-    const before = await organizationRow(id)
-    expect(before.owner_id).toBeNull()
+  for (const [entity, pdId, pdOwner] of [
+    ['organization', 1130, PD_LATE_OWNER],
+    ['contact', 1131, PD_LATE_CONTACT_OWNER],
+  ] as const) {
+    it(`${entity}, та же версия: копия без владельца получает его, когда в проекте можно завести участие`, async () => {
+      const synced = await syncUser(pdOwner)
+      const raw = record(entity, pdId, { owner_id: pdOwner })
+      await writeTo(entity, raw, [{ projectId: franch, addOwnerMember: false }])
+      const id = await copyIn(entity, pdId, franch)
+      const before = await rowOf(entity, id)
+      expect(before.owner_id).toBeNull()
 
-    const [write] = await upsertOrganization(ctxOrganizations, raw, targets(franch))
+      const [write] = await writeTo(entity, raw, targets(franch))
+      expect(write?.outcome).toBe('unchanged')
+      const after = await rowOf(entity, id)
+      expect(after.owner_id).toBe(synced.userId)
+      expect(new Date(after.updated_at).toISOString()).toBe(
+        new Date(before.updated_at).toISOString(),
+      )
+    })
+  }
+
+  it('та же версия без права на участие: участие не заводится, копия без владельца', async () => {
+    const synced = await syncUser(PD_NO_RIGHT)
+    const raw = record('organization', 1132, { owner_id: PD_NO_RIGHT })
+    const noRight = [{ projectId: alpi, addOwnerMember: false }]
+    await writeTo('organization', raw, noRight)
+    const [write] = await writeTo('organization', raw, noRight)
     expect(write?.outcome).toBe('unchanged')
-    const after = await organizationRow(id)
-    expect(after.owner_id).toBe(synced.userId)
-    expect(new Date(after.updated_at).toISOString()).toBe(new Date(before.updated_at).toISOString())
+    expect((await organizationRow(await copyIn('organization', 1132, alpi))).owner_id).toBeNull()
+    expect(await memberDisabled(alpi, synced.userId)).toBeUndefined()
+  })
+
+  it('та же версия: копия в корзине владельца не получает, участие не заводится', async () => {
+    const synced = await syncUser(PD_TRASHED_OWNER)
+    const raw = record('organization', 1133, { owner_id: PD_TRASHED_OWNER })
+    await writeTo('organization', raw, [{ projectId: franch, addOwnerMember: false }])
+    expect(await trashLinked(sync.appDb, 'organization', 1133)).toEqual([franch])
+    const [write] = await writeTo('organization', raw, targets(franch))
+    expect(write?.outcome).toBe('unchanged')
+    const row = await organizationRow(await copyIn('organization', 1133, franch))
+    expect(row.deleted_at).not.toBeNull()
+    expect(row.owner_id).toBeNull()
+    expect(await memberDisabled(franch, synced.userId)).toBeUndefined()
+  })
+
+  it('без права на участие ссылка ответственного на другую учётную запись не стирает владельца', async () => {
+    const active = syncedUser(PD_ACTIVE)
+    await syncUser(PD_LINK_CONFLICT)
+    const other = await syncUser(PD_LINK_OTHER)
+    // В ALPI id Pipedrive ответственного уже связан с учётной записью другого пользователя.
+    await sync.owner
+      .insertInto('external_link')
+      .values({
+        project_id: alpi,
+        entity_type: 'user',
+        entity_id: other.userId,
+        source: 'pipedrive',
+        external_id: String(PD_LINK_CONFLICT),
+      })
+      .execute()
+    await upsertIn('organization', record('organization', 1134, { owner_id: PD_ACTIVE }))
+    const [write] = await writeTo(
+      'organization',
+      record('organization', 1134, { owner_id: PD_LINK_CONFLICT, update_time: T2 }),
+      [{ projectId: alpi, addOwnerMember: false }],
+    )
+    expect(write?.outcome).toBe('updated')
+    expect((await organizationRow(await copyIn('organization', 1134, alpi))).owner_id).toBe(
+      active.userId,
+    )
   })
 
   it('организация без своих сделок: персона во «Франче» и персона без сделок — участие нигде не заводится', async () => {
