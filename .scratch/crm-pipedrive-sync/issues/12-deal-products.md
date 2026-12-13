@@ -1,7 +1,8 @@
 # Товары сделок
 
 Type: task
-Status: claimed 2026-12-13T22:50Z
+Status: done 2026-12-13T23:15Z
+PR: #341
 Branch: crm-pipedrive-sync/12
 Blocked by: 11, 29
 Source: решение владельца 2026-12-04 (перенос товаров; ADR 0008); .scratch/crm-pipedrive-sync/spec.md («Запись»); docs/research/pipedrive-sync.md (раздел 2: `GET /api/v2/deals/products?deal_ids=…`, до 100 сделок за запрос)
@@ -39,6 +40,7 @@ Source: решение владельца 2026-12-04 (перенос товар�
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deal-products.test.ts` exit 0 · mac - · e034c1a1c8062b56d3fbbf2f3acbe2396cb6998d
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deal-products.test.ts` exit 0 · mac - · d38b9808993a40e8166a3540bdafe59e7ef05fc1
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/49176991193 · ci - · b349e3d28dc64d684e68229d6f195c1b25907425
 
 ## Результат
 
