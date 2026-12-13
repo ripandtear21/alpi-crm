@@ -184,12 +184,20 @@ export interface LockedAccount {
   banned: boolean
   banReason: string | null
   hasPassword: boolean
+  /** Временный пароль ещё не сменён (`must_change_password`). */
+  mustChangePassword: boolean
 }
 
 /**
  * Блокирует строку `"user"` (по id или по нормализованному email) до конца транзакции и уже после
- * блокировки отдельным запросом читает блокировку учётной записи и наличие пароля; null — нет
- * такой учётной записи.
+ * блокировки отдельным запросом читает блокировку учётной записи, наличие пароля и
+ * `must_change_password`; null — нет такой учётной записи.
+ *
+ * Режим — `FOR NO KEY UPDATE`, а не `FOR UPDATE`: он не конфликтует с `FOR KEY SHARE`, который
+ * берёт каждая вставка со ссылкой на `"user"` (журнал — actor_id, сессия, disabled_by). С `FOR
+ * UPDATE` запись синхронизации, державшая строку администратора, и выдача пароля этим
+ * администратором (журнал ждёт его строку) взаимно блокировались — 40P01. Друг с другом
+ * выдача пароля, upsertUser и ensureMember по-прежнему идут по очереди.
  *
  * Отдельным запросом — потому что в READ COMMITTED подзапрос в том же `SELECT … FOR UPDATE`
  * видит снимок до ожидания блокировки: строку `account`, которую вставила транзакция, державшая
@@ -208,12 +216,17 @@ export async function lockAccount(
     .where((eb) =>
       'id' in by ? eb('id', '=', by.id) : eb(sql<string>`lower(email)`, '=', by.email),
     )
-    .forUpdate()
+    .forNoKeyUpdate()
     .executeTakeFirst()
   if (!locked) return null
   const row = await db
     .selectFrom('user as u')
-    .select(['u.banned', 'u.ban_reason', hasPassword('u.id').as('has_password')])
+    .select([
+      'u.banned',
+      'u.ban_reason',
+      'u.must_change_password',
+      hasPassword('u.id').as('has_password'),
+    ])
     .where('u.id', '=', locked.id)
     .executeTakeFirstOrThrow()
   return {
@@ -221,6 +234,7 @@ export async function lockAccount(
     banned: row.banned,
     banReason: row.ban_reason,
     hasPassword: Boolean(row.has_password),
+    mustChangePassword: row.must_change_password,
   }
 }
 

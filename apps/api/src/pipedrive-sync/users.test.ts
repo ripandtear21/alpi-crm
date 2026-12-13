@@ -331,9 +331,15 @@ describe('upsertUser и ensureMember', () => {
     expect(await accountsOf(synced.userId)).toHaveLength(1)
   })
 
-  it('учётной записи с паролем новое участие — отключённым, проблема MEMBER_NEEDS_REVIEW; повтор участие не трогает', async () => {
-    const email = `with-password-${randomUUID()}@example.test`
+  it('учётной записи с несменённым временным паролем новое участие — отключённым, проблема MEMBER_NEEDS_REVIEW; повтор участие не трогает', async () => {
+    const email = `temporary-password-${randomUUID()}@example.test`
     const existing = await crmUser(email)
+    // Временный пароль от администратора другого проекта: участник его ещё не сменил.
+    await sync.owner
+      .updateTable('user')
+      .set({ must_change_password: true })
+      .where('id', '=', existing.id)
+      .execute()
     const pd = pdUser({ email })
     const synced = await upsertOk(pd)
     const review = {
@@ -359,6 +365,44 @@ describe('upsertUser и ensureMember', () => {
       issue: null,
     })
     expect((await memberOf(sync.projects.b, existing.id))[0]?.disabled_at).not.toBeNull()
+  })
+
+  it('учётной записи со своим паролем новое участие — включённым, без проблемы', async () => {
+    const email = `own-password-${randomUUID()}@example.test`
+    const existing = await crmUser(email)
+    const synced = await upsertOk(pdUser({ email }))
+    expect(await ensure(sync.projects.b, synced)).toEqual({ userId: existing.id, issue: null })
+    expect(await memberOf(sync.projects.b, existing.id)).toEqual([
+      expect.objectContaining({ template_key: 'manager', disabled_at: null }),
+    ])
+  })
+
+  it('участие уже есть — ensureMember учётную запись не держит: upsertUser того же пользователя не ждёт конца записи', async () => {
+    const pd = pdUser()
+    const synced = await upsertOk(pd)
+    await ensure(sync.projects.a, synced)
+    let release = () => {}
+    const released = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let onEnsured = () => {}
+    const ensured = new Promise<void>((resolve) => {
+      onEnsured = resolve
+    })
+    const writing = withSyncProject(sync.appDb, sync.projects.a.id, async (trx) => {
+      const result = await ensureMember(trx, sync.projects.a.id, synced)
+      onEnsured()
+      await released
+      return result
+    })
+    await ensured
+    const upserting = upsertUser(sync.appDb, { ...pd, active: false })
+    const blocked = await blockedOnLock(upserting)
+    release()
+    expect(await writing).toEqual({ userId: synced.userId, issue: null })
+    await upserting
+    expect(blocked).toBe(false)
+    expect(await userRow(synced.userId)).toMatchObject({ banned: true })
   })
 
   it('новое участие ждёт выдачу пароля, которая держит учётную запись, и видит её пароль — участие отключено, MEMBER_NEEDS_REVIEW', async () => {

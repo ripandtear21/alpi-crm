@@ -1129,6 +1129,55 @@ describe('участники проекта', () => {
       expect(await accounts(user.id)).toEqual([])
     })
 
+    it('запись синхронизации держит учётную запись администратора, а он выдаёт пароль, — без взаимоблокировки: пароль выдан, запись завершилась', async () => {
+      // X — администратор ALPI со своим паролем и пользователь Pipedrive; B — перенесённый без пароля.
+      const admin = await newMember('admin')
+      pipedriveId += 1
+      const x = await upsertUser(h.appDb, {
+        id: pipedriveId,
+        email: admin.email,
+        name: 'Адміністратор',
+        active: true,
+      })
+      if (!x) throw new Error('администратор не сопоставлен')
+      const user = await transferred([projectId])
+      const b = { pipedriveId, userId: user.id, active: true, created: false }
+      let release = () => {}
+      const released = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      let onHeld = () => {}
+      const held = new Promise<void>((resolve) => {
+        onHeld = resolve
+      })
+      // Запись синхронизации «Франча»: ответственный X (новое участие — строка X заблокирована
+      // до конца записи), потом автор B.
+      const syncing = withSyncProject(h.appDb, franch, async (trx) => {
+        const owner = await ensureMember(trx, franch, x)
+        onHeld()
+        await released
+        return [owner, await ensureMember(trx, franch, b)]
+      })
+      await held
+
+      // X выдаёт пароль B: журнал (actor_id → "user") не ждёт строку X.
+      const issuing = issue(user.id, admin)
+      const blocked = await blockedOnLock(issuing)
+      release()
+      const [issued, synced] = await Promise.allSettled([issuing, syncing])
+      expect(blocked).toBe(false)
+      expect(issued.status === 'fulfilled' ? issued.value.status : issued.reason).toBe(200)
+      // B уже с временным паролем — его новое участие во «Франче» отключено, решает администратор.
+      expect(synced.status === 'fulfilled' ? synced.value : synced.reason).toEqual([
+        { userId: x.userId, issue: null },
+        {
+          userId: user.id,
+          issue: expect.objectContaining({ code: 'MEMBER_NEEDS_REVIEW', projectId: franch }),
+        },
+      ])
+      expect(await accounts(user.id)).toHaveLength(1)
+    })
+
     it('участнику с паролем — 409; участнику другого проекта и отключённому — 404', async () => {
       const withPassword = await newMember()
       expect(await body(await issue(withPassword.id))).toEqual({
