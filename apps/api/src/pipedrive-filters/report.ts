@@ -1,6 +1,8 @@
 // Отчёт переноса фильтров Pipedrive (тикет crm-filters/09) в Markdown: числа, причины и таблица
 // «id Pipedrive → id CRM» для `filter_id` в сценариях n8n. Итог строки отмечает совпадение со
-// стартовым фильтром проекта (тикет crm-filters/29). Без email и имён: пользователь — id
+// стартовым фильтром проекта (тикет crm-filters/29). Строка «сопоставлено по ссылке синхронизации»
+// — сколько условий нашли поле, вариант или пользователя по ссылке Pipedrive (тикет
+// crm-pipedrive-sync/10). Без email и имён: пользователь — id
 // CRM. JSON отчёта — сам ImportReport.
 
 import type { ImportReport, ReportRow, RowStatus } from './import.ts'
@@ -66,7 +68,8 @@ export function renderReport(report: ImportReport): string {
   lines.push(
     `- ${report.apply ? 'Перенесено' : 'Будет перенесено'} в проект ${report.project.code}: ${report.transferred}.`,
   )
-  lines.push(`- Не переносится: ${report.skipped}.`, '')
+  lines.push(`- Не переносится: ${report.skipped}.`)
+  lines.push(`- Сопоставлено по ссылке синхронизации: ${report.linkedConditions} условий.`, '')
 
   lines.push('## Почему не переносится', '')
   const reasons = SKIP_REASONS.filter((r) => (report.byReason[r] ?? 0) > 0)

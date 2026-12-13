@@ -369,6 +369,7 @@ export function alpiTarget(): TargetCatalog {
       },
       { id: id.telegram, code: 'telegram', entity: 'contact', type: 'text', options: [] },
     ],
+    links: noLinks(),
   }
 }
 
@@ -404,5 +405,11 @@ export function franchTarget(): TargetCatalog {
     taskTypes: [],
     labels: [],
     customFields: [],
+    links: noLinks(),
   }
+}
+
+/** Проект без ссылок синхронизации Pipedrive: сопоставление — только по таблице и email. */
+export function noLinks(): TargetCatalog['links'] {
+  return { fields: new Map(), options: new Map(), users: new Map() }
 }

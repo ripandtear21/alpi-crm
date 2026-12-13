@@ -246,6 +246,105 @@ describe('перенос фильтров Pipedrive в проект', () => {
     expect(row(franch, 900).problems.map((p) => p.reason)).toEqual(['no_option'])
   })
 
+  it('ссылки синхронизации (crm-pipedrive-sync/10): поле, вариант и пользователь — по ссылкам проекта; число в отчёте', async () => {
+    const { alpi, franch } = db.projects
+    const key = '7'.repeat(40)
+    const sql = await db.owner
+      .selectFrom('field_definition')
+      .select('id')
+      .where('project_id', '=', alpi)
+      .where('code', '=', 'sql')
+      .executeTakeFirstOrThrow()
+    const sql1 = await db.owner
+      .selectFrom('field_option')
+      .select('id')
+      .where('field_id', '=', sql.id)
+      .where('name_uk', '=', 'SQL1')
+      .executeTakeFirstOrThrow()
+    const pdLink = (projectId: string, type: string, entityId: string, externalId: string) => ({
+      project_id: projectId,
+      entity_type: type,
+      entity_id: entityId,
+      source: 'pipedrive',
+      external_id: externalId,
+    })
+    await db.owner
+      .insertInto('external_link')
+      .values([
+        pdLink(alpi, 'field', sql.id, key),
+        pdLink(alpi, 'field_option', sql1.id, `${key}:901`),
+        pdLink(alpi, 'user', 'u-iryna', '5'),
+        // У «Франча» тот же пользователь Pipedrive связан с Петром: в ALPI эта ссылка не видна.
+        pdLink(franch, 'user', 'u-petro', '5'),
+      ])
+      .execute()
+    // Поле переименовано в Pipedrive (названия нет в таблице codes.ts), у пользователя 5 email
+    // в CRM другой: сопоставить можно только по ссылкам.
+    const exported = pipedriveExport()
+    exported.dictionaries.dealFields = [
+      ...exported.dictionaries.dealFields,
+      {
+        id: 60,
+        key,
+        name: 'Кваліфікація (перейменоване)',
+        field_type: 'enum',
+        options: [{ id: 901, label: 'Перший рівень' }],
+      },
+    ]
+    exported.dictionaries.users = [
+      ...exported.dictionaries.users,
+      { id: 5, name: 'Ірина Нова', email: 'iryna.new@example.test', active_flag: true },
+    ]
+    exported.filters = [
+      ...exported.filters,
+      pdFilter(910, 'Кваліфіковані', 5, '1', [
+        pdCondition('deal', 60, '=', 901),
+        pdCondition('deal', 1, '=', 5),
+        pdCondition('deal', 9, "LIKE '%$%'", 'курс'),
+      ]),
+    ]
+    const only = new Set([910])
+
+    const dry = await importFilters(db.appDb, readSource(exported), {
+      projectCode: 'alpi',
+      apply: false,
+      only,
+    })
+    expect(row(dry, 910)).toMatchObject({
+      status: 'would_create',
+      ownerId: 'u-iryna',
+      linkedConditions: 2,
+    })
+    expect(dry.linkedConditions).toBe(2)
+    expect(renderReport(dry)).toContain('- Сопоставлено по ссылке синхронизации: 2 условий.')
+
+    // Ролью без row-level security — то же: ссылка «Франча» не попадает в сопоставление ALPI.
+    const asOwner = await importFilters(db.owner, readSource(exported), {
+      projectCode: 'alpi',
+      apply: true,
+      only,
+    })
+    expect(row(asOwner, 910)).toMatchObject({ status: 'created', ownerId: 'u-iryna' })
+    const created = (await imported(alpi)).get(910)
+    expect(created?.owner_id).toBe('u-iryna')
+    expect(created?.filter).toEqual({
+      and: [
+        { field: `custom.${sql.id}`, op: 'eq', value: sql1.id },
+        { field: 'owner', op: 'eq', value: 'u-iryna' },
+        { field: 'title', op: 'contains', value: 'курс' },
+      ],
+    })
+
+    // У «Франча» ссылок на поле нет: поле не сопоставлено, фильтр в отчёте.
+    const other = await importFilters(db.appDb, readSource(exported), {
+      projectCode: 'franch',
+      apply: false,
+      only,
+    })
+    expect(row(other, 910).status).toBe('skipped')
+    expect(other.linkedConditions).toBe(0)
+  })
+
   it('неизвестный код проекта — ошибка, ничего не записано', async () => {
     await expect(
       importFilters(db.appDb, source(), { projectCode: 'nemaye', apply: true }),
@@ -303,6 +402,26 @@ describe('перенос фильтров Pipedrive в проект', () => {
       .insertInto('deal_label')
       .values({ project_id: franch, name: 'Франшиза', color: 'blue' })
       .execute()
+    // Ссылки синхронизации «Франча» (crm-pipedrive-sync/10): поле и пользователь Pipedrive.
+    await db.owner
+      .insertInto('external_link')
+      .values([
+        {
+          project_id: franch,
+          entity_type: 'field',
+          entity_id: field.id,
+          source: 'pipedrive',
+          external_id: 'f'.repeat(40),
+        },
+        {
+          project_id: franch,
+          entity_type: 'user',
+          entity_id: 'u-petro',
+          source: 'pipedrive',
+          external_id: '2',
+        },
+      ])
+      .execute()
     const tables = [
       'project_member',
       'pipeline',
@@ -313,6 +432,7 @@ describe('перенос фильтров Pipedrive в проект', () => {
       'field_definition',
       'field_option',
       'deal_label',
+      'external_link',
     ] as const
     for (const table of tables) {
       const { count } = await db.owner
@@ -332,6 +452,8 @@ describe('перенос фильтров Pipedrive в проект', () => {
     const asOwner = await withProject(db.owner, project.id, (trx) => loadTarget(trx, project))
     expect(asOwner).toEqual(asApp)
     expect(asOwner.members.map((m) => m.userId).sort()).toEqual(['u-iryna', 'u-olena'])
+    expect(asOwner.links.users.has('2')).toBe(false)
+    expect(asOwner.links.fields.has('f'.repeat(40))).toBe(false)
   })
 
   it('ролью без row-level security перенос в ALPI не трогает «Франч» и не даёт фильтр чужому', async () => {

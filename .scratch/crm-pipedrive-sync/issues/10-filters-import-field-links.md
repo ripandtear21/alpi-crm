@@ -1,7 +1,8 @@
 # Перенос фильтров Pipedrive сопоставляет поля по ссылкам синхронизации
 
 Type: task
-Status: open
+Status: claimed 2026-12-13T19:46Z
+Branch: crm-pipedrive-sync/10
 Blocked by: 08
 Source: решение владельца 2026-12-04 (поля 1:1, ADR 0008); .scratch/crm-pipedrive-sync/spec.md («Расхождения с прежними документами»); после `crm-filters/09`, `22`, `29` (перенос фильтров и его таблица сопоставления)
 
