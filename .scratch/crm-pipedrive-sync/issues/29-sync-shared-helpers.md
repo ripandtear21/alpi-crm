@@ -1,7 +1,8 @@
 # Общие помощники синхронизации: удаление, объединение, владелец, проблемы
 
 Type: task
-Status: claimed 2026-12-13T22:09Z
+Status: done 2026-12-13T22:44Z
+PR: #339
 Branch: crm-pipedrive-sync/29
 Risk: high
 Blocked by: 11
@@ -36,6 +37,7 @@ Source: расширенное ревью тикетов 09 и 11 (линза у
   - evidence: commit pass · crm-pipedrive-sync/29: общие помощники синхронизации — удаление, объединение, владелец, проблемы (contacts.ts 798 строк, deals.ts 926) · - - · 25ca66d7a35eb31780c6643d7ab568bb58247a78
   - evidence: commit pass · crm-pipedrive-sync/29: форма общего API для тикетов 12–14 по итогам ревью (contacts.ts 813 строк, deals.ts 919) · - - · 5e1b774a
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/49173737724 · ci - · 38c4f99513fbc33ef8474cb0aeb50288eea455af
 
 ## Результат
 

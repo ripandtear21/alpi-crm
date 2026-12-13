@@ -282,3 +282,22 @@ export async function writeUnmappedSection(
 3. Почему `existingOwner` возвращает `undefined`, а не `null`, когда ответственного нельзя сопоставить?
    - Ответ: Kysely пропускает `undefined` в `set`, и прежний владелец копии остаётся; `null` стёр бы его.
    - Строки: `apps/api/src/pipedrive-sync/users.ts:371-391`
+
+## 12. Что нашёл review и что осталось
+
+> NARROW: VERIFIED
+>
+> Узкий круг (727ba5ea..38c4f995): все утверждения отчёта исполнителя подтвердились, поведение сохранено.
+>
+> Act on: ничего.
+>
+> Noted:
+> - Старые `contacts.test.ts` и `deals.test.ts` из `origin/main` на новом коде — 79/79 (в тесте контактов поправлены только импорты).
+> - UNMAPPED_FIELD открывается после коммита и последним: `flushIssues` после `withSyncProject` (`contacts.ts:592`, `:739`, `deals.ts:829`), сначала закрыть, потом открыть (`issues.ts:26-27`); проблемы кладутся сразу после `mapCustomValues` (`contacts.ts:554`, `:699`, `deals.ts:709`).
+> - `existingOwner` (`users.ts:371-391`) совпадает с прежней веткой без права на участие: несопоставимый ответственный даёт `ownerId` undefined, прежний владелец остаётся.
+> - `trashOrUnlink` в `trashLinked` контактов (`contacts.ts:762-763`, `trash-links.ts:149-159`) работает так же, как main.
+>
+> Проверено: `pnpm lint` exit 0, `pnpm typecheck` exit 0, `pnpm vitest run apps/api/src/pipedrive-sync/` exit 0 (215), мутанты порядка `flushIssues`, `existingOwner` и UNMAPPED_FIELD организации — красные.
+> Не удалось проверить: полный `pnpm test` локально — только CI по правилу владельца.
+>
+> Could not verify: полный pnpm test локально — только CI по правилу владельца.
