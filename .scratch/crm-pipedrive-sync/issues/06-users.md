@@ -26,29 +26,29 @@ Source: возражение 3 критика (`docs/product/critic/crm-pipedriv
 ## Done when
 
 - [ ] Тест: активный пользователь Pipedrive без пары в CRM — создан, войти не может (нет `account`); участие в проекте с ролью «менеджер» появляется только после `ensureMember`.
-  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/users.test.ts` exit 0 · mac - · 9bbbce2e
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/users.test.ts apps/api/src/members/members.test.ts apps/web/src/routes/settings/members-page.test.tsx` exit 0 · mac - · 61f2b081
   - evidence: test-run pass · `pnpm vitest run apps/api/src/middleware/mirror-mode.test.ts apps/api/src/pipedrive-sync/users.test.ts apps/api/src/members/members.test.ts apps/web/src/routes/settings/members-page.test.tsx` exit 0 · mac - · 6dc553cf
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/middleware/mirror-mode.test.ts apps/api/src/pipedrive-sync/users.test.ts apps/api/src/members/members.test.ts apps/web/src/routes/settings/members-page.test.tsx` exit 0 · mac - · d3531dc6
 - [ ] Тест: отключённый — участие с `disabled_at`; остаётся ответственным сделки (внешний ключ `deal_owner_fkey` выполняется).
-  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/users.test.ts` exit 0 · mac - · 9bbbce2e
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/users.test.ts apps/api/src/members/members.test.ts apps/web/src/routes/settings/members-page.test.tsx` exit 0 · mac - · 61f2b081
   - evidence: test-run pass · `pnpm vitest run apps/api/src/middleware/mirror-mode.test.ts apps/api/src/pipedrive-sync/users.test.ts apps/api/src/members/members.test.ts apps/web/src/routes/settings/members-page.test.tsx` exit 0 · mac - · 6dc553cf
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/middleware/mirror-mode.test.ts apps/api/src/pipedrive-sync/users.test.ts apps/api/src/members/members.test.ts apps/web/src/routes/settings/members-page.test.tsx` exit 0 · mac - · d3531dc6
 - [ ] Тест: существующий участник CRM с тем же email связывается, его роль, команда и пароль не меняются; отключение в Pipedrive отключает участие, повторное включение в Pipedrive — нет.
-  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/users.test.ts` exit 0 · mac - · 9bbbce2e
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/users.test.ts apps/api/src/members/members.test.ts apps/web/src/routes/settings/members-page.test.tsx` exit 0 · mac - · 61f2b081
   - evidence: test-run pass · `pnpm vitest run apps/api/src/middleware/mirror-mode.test.ts apps/api/src/pipedrive-sync/users.test.ts apps/api/src/members/members.test.ts apps/web/src/routes/settings/members-page.test.tsx` exit 0 · mac - · 6dc553cf
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/middleware/mirror-mode.test.ts apps/api/src/pipedrive-sync/users.test.ts apps/api/src/members/members.test.ts apps/web/src/routes/settings/members-page.test.tsx` exit 0 · mac - · d3531dc6
 - [ ] Тест: повтор `upsertUser` и `ensureMember` — без дублей; ссылки в двух проектах независимы.
-  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/users.test.ts` exit 0 · mac - · 9bbbce2e
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/users.test.ts apps/api/src/members/members.test.ts apps/web/src/routes/settings/members-page.test.tsx` exit 0 · mac - · 61f2b081
   - evidence: test-run pass · `pnpm vitest run apps/api/src/middleware/mirror-mode.test.ts apps/api/src/pipedrive-sync/users.test.ts apps/api/src/members/members.test.ts apps/web/src/routes/settings/members-page.test.tsx` exit 0 · mac - · 6dc553cf
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/middleware/mirror-mode.test.ts apps/api/src/pipedrive-sync/users.test.ts apps/api/src/members/members.test.ts apps/web/src/routes/settings/members-page.test.tsx` exit 0 · mac - · d3531dc6
 - [ ] Тест: конфликт email — проблема `UNKNOWN_USER`, пользователь не создан.
-  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/users.test.ts` exit 0 · mac - · 9bbbce2e
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/users.test.ts apps/api/src/members/members.test.ts apps/web/src/routes/settings/members-page.test.tsx` exit 0 · mac - · 61f2b081
   - evidence: test-run pass · `pnpm vitest run apps/api/src/middleware/mirror-mode.test.ts apps/api/src/pipedrive-sync/users.test.ts apps/api/src/members/members.test.ts apps/web/src/routes/settings/members-page.test.tsx` exit 0 · mac - · 6dc553cf
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/middleware/mirror-mode.test.ts apps/api/src/pipedrive-sync/users.test.ts apps/api/src/members/members.test.ts apps/web/src/routes/settings/members-page.test.tsx` exit 0 · mac - · d3531dc6
 - [ ] Тест п. 6: администратор проекта в зеркале выдаёт временный пароль перенесённому участнику — участник входит и обязан сменить пароль (запрет записи в зеркале проверяет тикет 04, его здесь не ждём); повторная выдача — `409 MEMBER_HAS_PASSWORD`; участнику с паролем — `409`; менеджер без `users_roles: edit` — `403`; ключ API — `403`; участник другого проекта — `404`; пользователь, который состоит и в «Франче», — администратор только ALPI получает `403 MEMBER_IN_OTHER_PROJECTS`, администратор обоих проектов — пароль; пароля нет в журнале.
-  - evidence: test-run pass · `pnpm vitest run apps/api/src/members/members.test.ts apps/web/src/routes/settings/members-page.test.tsx` exit 0 · mac - · 9bbbce2e
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/users.test.ts apps/api/src/members/members.test.ts apps/web/src/routes/settings/members-page.test.tsx` exit 0 · mac - · 61f2b081
   - evidence: test-run pass · `pnpm vitest run apps/api/src/middleware/mirror-mode.test.ts apps/api/src/pipedrive-sync/users.test.ts apps/api/src/members/members.test.ts apps/web/src/routes/settings/members-page.test.tsx` exit 0 · mac - · 6dc553cf
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/middleware/mirror-mode.test.ts apps/api/src/pipedrive-sync/users.test.ts apps/api/src/members/members.test.ts apps/web/src/routes/settings/members-page.test.tsx` exit 0 · mac - · d3531dc6
 - [ ] `pnpm verify` зелёный.
 
 Проверка: max-review и линза безопасности (`security`) — создание пользователей, участие и роли.
@@ -59,8 +59,19 @@ Source: возражение 3 критика (`docs/product/critic/crm-pipedriv
 
 Доработка по max-review (раунд 2, решение владельца 2026-12-13):
 
-- Пароль (`account`) и блокировку учётной записи все три места — выдача временного пароля, `upsertUser`, `ensureMember` — читают функцией `lockAccount` (`apps/api/src/members/service.ts`): сначала `SELECT … FOR UPDATE` строки `"user"`, потом отдельным запросом. Тесты гонок: вторая выдача, пока первая держит учётную запись, — `409 MEMBER_HAS_PASSWORD` и одна строка `account`; отключение в Pipedrive во время выдачи не блокирует учётную запись с паролем; новое участие ждёт выдачу и создаётся отключённым.
-- Новое участие учётной записи, у которой уже есть пароль, `ensureMember` создаёт отключённым и возвращает проблему `MEMBER_NEEDS_REVIEW` (не блокирующая; открывает её вызывающий, как `MEMBER_NOT_DISABLED`). Признак — любая строка `account`, а не только временный пароль: временный пароль после смены участником неотличим от своего, а пароль открывает все проекты учётной записи (ADR 0001). Подписи uk/ru нет: экрана проблем синхронизации ещё нет (тикет 21).
+- Пароль (`account`) и блокировку учётной записи все три места — выдача временного пароля, `upsertUser`, `ensureMember` — читают функцией `lockAccount` (`apps/api/src/members/service.ts`): сначала `SELECT … FOR NO KEY UPDATE` строки `"user"`, потом отдельным запросом. Тесты гонок: вторая выдача, пока первая держит учётную запись, — `409 MEMBER_HAS_PASSWORD` и одна строка `account`; отключение в Pipedrive во время выдачи не блокирует учётную запись с паролем; новое участие ждёт выдачу и создаётся отключённым.
+- Новое участие учётной записи с несменённым временным паролем (`must_change_password`) `ensureMember` создаёт отключённым и возвращает проблему `MEMBER_NEEDS_REVIEW` (не блокирующая; открывает её вызывающий, как `MEMBER_NOT_DISABLED`). Учётная запись со своим паролем получает включённое участие, как требует spec.md («активный — включённое»). Подписи uk/ru нет: экрана проблем синхронизации ещё нет (тикет 21).
+
+Доработка по max-review (раунд 3, PR #326 комментарий 7678526054):
+
+- `lockAccount` берёт `FOR NO KEY UPDATE`, а не `FOR UPDATE`: `FOR UPDATE` конфликтовал с `FOR KEY SHARE` вставок со ссылкой на `"user"` (журнал, сессия, `disabled_by`) — запись синхронизации, державшая строку администратора, и выдача пароля этим администратором взаимно блокировались (40P01, ответ 500). Тест: запись синхронизации держит учётную запись администратора, он выдаёт пароль — пароль выдан, запись завершилась. Выдача пароля, `upsertUser` и `ensureMember` между собой по-прежнему идут по очереди (тесты гонок раунда 2 зелёные).
+- `ensureMember` блокирует учётную запись только перед созданием участия; при существующем участии не держит её до конца записи (тест: `upsertUser` того же пользователя не ждёт).
+- Признак `MEMBER_NEEDS_REVIEW` сужен до несменённого временного пароля (решение max-review по словам владельца «с временным паролем» и spec.md: активный — включённое).
+
+Долг (не делался):
+
+- Параллельные записи синхронизации (опрос, сверка, догрузка истории, первичная загрузка) с теми же пользователями в обратном порядке могут взаимно блокироваться на вставках `project_member` и `external_link` (40P01). Тикеты 15/16 должны выполнять записи синхронизации по одной (advisory lock) или повторять запись при 40P01.
+- Проблема `MEMBER_NEEDS_REVIEW` не видна администратору до экрана проблем (тикет 21): в списке участников такое участие выглядит обычным отключённым.
 - Уникальный индекс `account(user_id, provider_id)` не добавлен: нужна миграция вне списка файлов тикета и без номера в брифе; двойную выдачу закрывает блокировка строки `"user"`. Если нужен — отдельным тикетом.
 - `lockAccount`, `setTransactionProject` и коды `TM002`/`AR002` экспортирует `members/service.ts`, `pipedrive-sync/users.ts` берёт их оттуда; выражение `hasPassword` — одно, внутри `members/service.ts` (`listMembers` и `lockAccount`).
 - Долг тикету 16 (после выдачи пароля отключение в Pipedrive не лишает входа, пока не сработает `ensureMember`) — не делался.
