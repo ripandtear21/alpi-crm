@@ -228,3 +228,80 @@ Code: `apps/api/src/pipedrive-sync/dictionaries.ts:484-523` · key lines: 487, 4
 3. Что защищает от маршрута, который уводит воронку в несуществующий проект или в чужую воронку?
    - Ответ: `setRoute` отказывает, если проекта с кодом нет, если код воронки занят маршрутом другой воронки Pipedrive или воронкой CRM без этой ссылки; RLS у таблицы нет, и пишет её только командная строка.
    - Строки: `apps/api/src/pipedrive-sync/routes.ts:109-130`
+
+## 9. Что нашёл review и что осталось
+
+> VERIFIED
+>
+> Act on: ничего.
+>
+> Consider:
+> - `apps/api/src/pipedrive-sync/dictionaries.ts:270-271`, `:236-242`, `:215` — нет теста на воронку, удалённую в Pipedrive (архив без сделок или `DELETED_IN_USE` при сделках). Код общий с этапом (`removeDeleted`, тест `:433`). Закрыть одним тестом в тикете 16 (опрос изменений).
+> - `apps/api/src/pipedrive-sync/dictionaries.ts:495`, `:506-513` — [low] при `TASK_TYPE_NAME_TAKEN` в проекте остаётся активный тип задачи с временным названием `pipedrive-<id>`. Лучше вставлять его сразу в архив. Теста нет.
+> - `apps/api/src/pipedrive-sync/dictionaries.ts:539-571` — товар уходит в архив только по `is_deleted`; пропавший из списка v2 товар не обрабатывается. Проверить на настоящем Pipedrive (тикет 23).
+>
+> Noted:
+> - Пункты 1–6 совпадают с тестами `dictionaries.test.ts:217`, `:296`, `:334`, `:384`, `:420`, `:515`; маршруты — `routes.test.ts:30`, `:56`, `:73`.
+> - `dictionaries.test.ts:515` («`webhook_event` пуст») ловит только будущий вызов `emitEvent`; `:420` — проблемы `NO_ROUTE` в модуле нет вообще.
+> - Тесты `dictionaries.test.ts` зависят от порядка и состояния базы.
+> - Ограничения спецификации соблюдены: запись через `withSyncProject` ролью приложения, ссылки только через `links.ts` с `String(id)`, токен поддельный, данные выдуманы.
+> - Правило групп причин проигрыша сверх примеров тикета описано в Code story; сверка — с пробным прогоном тикета 05.
+>
+> Проверено: vitest по 2 файлам (15 тестов) exit 0, `pnpm lint` exit 0, `pnpm typecheck` exit 0, story-check exit 0, мутант архива типа задачи — красный.
+> Не удалось проверить: названия полей Pipedrive v2 и возвращает ли v2 удалённые записи (нет токена, тикет 23).
+>
+> Review depth: low
+> Review tokens: 90216
+>
+> Could not verify: названия полей Pipedrive v2 и возвращает ли v2 удалённые записи (нет токена, тикет 23)
+
+Code: `apps/api/src/pipedrive-sync/dictionaries.ts:270-271` · key lines: 270
+
+```ts
+  for (const [pdId, id] of await linkedIds(trx, 'pipeline')) {
+    if (!live.has(Number(pdId))) await removeDeleted(pass, 'pipeline', id, pdId)
+```
+
+Code: `apps/api/src/pipedrive-sync/dictionaries.ts:495-495` · key lines: 495
+
+```ts
+            name: archived || taken !== undefined ? `pipedrive-${type.id}` : name,
+```
+
+Code: `apps/api/src/pipedrive-sync/dictionaries.ts:539-571` · key lines: 539
+
+```ts
+async function syncProducts(trx: Transaction<Database>, products: PdProduct[]) {
+  const linked = await linkedIds(trx, 'product')
+  for (const product of products) {
+    const values = {
+      name: fitName(product.name, PRODUCT_NAME_MAX, `Pipedrive ${product.id}`),
+      ...productPrices(product),
+    }
+    const archived = product.is_deleted === true
+    const id = linked.get(String(product.id))
+    if (id === undefined) {
+      const row = await trx
+        .insertInto('product')
+        .values({
+          project_id: currentProject,
+          ...values,
+          archived_at: archived ? sql`now()` : null,
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      await link(trx, 'product', row.id, product.id)
+    } else {
+      await trx
+        .updateTable('product')
+        .set({
+          ...values,
+          archived_at: archived ? sql`coalesce(archived_at, now())` : null,
+          updated_at: sql`now()`,
+        })
+        .where('id', '=', id)
+        .execute()
+    }
+  }
+  return products.length
+```
