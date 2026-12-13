@@ -2,7 +2,7 @@
 
 Type: task
 Status: open
-Blocked by: 11
+Blocked by: 11, 29
 Source: решение владельца 2026-12-04 (перенос задач; главное — сделки, контакты, задачи; ADR 0008); .scratch/crm-pipedrive-sync/spec.md («Запись»); .scratch/crm-tasks/spec.md (модель задачи)
 
 ## Что сделать
@@ -18,6 +18,7 @@ Source: решение владельца 2026-12-04 (перенос задач;
 ## Where in code
 
 - `apps/api/src/pipedrive-sync/tasks.ts` (новое) и тест
+- общие помощники удаления, объединения, владельца и проблем — из тикета 29, не копировать из contacts.ts/deals.ts
 - читает: `packages/db/migrations/0036_tasks.ts` (столбцы задачи), `apps/api/src/tasks/**` — не правит
 
 ## Done when

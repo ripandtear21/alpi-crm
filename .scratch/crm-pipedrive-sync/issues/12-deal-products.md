@@ -2,7 +2,7 @@
 
 Type: task
 Status: open
-Blocked by: 11
+Blocked by: 11, 29
 Source: решение владельца 2026-12-04 (перенос товаров; ADR 0008); .scratch/crm-pipedrive-sync/spec.md («Запись»); docs/research/pipedrive-sync.md (раздел 2: `GET /api/v2/deals/products?deal_ids=…`, до 100 сделок за запрос)
 
 ## Что сделать
@@ -18,6 +18,7 @@ Source: решение владельца 2026-12-04 (перенос товар�
 ## Where in code
 
 - `apps/api/src/pipedrive-sync/deal-products.ts` (новое) и тест
+- общие помощники удаления, объединения, владельца и проблем — из тикета 29, не копировать из contacts.ts/deals.ts
 
 ## Done when
 
