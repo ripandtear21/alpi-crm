@@ -15,6 +15,11 @@ export const PROJECT_AUDIT_ACTIONS = [
   /** Заведена новая учётная запись с временным паролем и добавлена в проект. */
   'member.created',
   'member.enabled',
+  /**
+   * Временный пароль выдан перенесённому из Pipedrive участнику без пароля (тикет
+   * crm-pipedrive-sync/06); самого пароля в записи нет.
+   */
+  'member.password_issued',
   'member.team_changed',
   'team.created',
   'team.updated',

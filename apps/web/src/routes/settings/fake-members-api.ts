@@ -1,4 +1,4 @@
-import type { BulkJobProgress, MemberSummary, TeamSummary } from '@alpi/shared'
+import type { BulkJobProgress, MemberListEntry, MemberSummary, TeamSummary } from '@alpi/shared'
 import { type MembersApi, MembersApiError } from './members-api.ts'
 import { RolesApiError } from './roles-api.ts'
 
@@ -13,7 +13,7 @@ export interface FakeMembersApi extends MembersApi {
   calls: { method: string; args: unknown[] }[]
   /** Следующее изменение отклоняется с этим кодом (409). */
   failNextWith: string | null
-  members: MemberSummary[]
+  members: MemberListEntry[]
   teams: TeamSummary[]
   /** Открытые сделки участников: отключение с ними — 409 HAS_OPEN_DEALS с числом. */
   openDeals: Record<string, number>
@@ -35,6 +35,7 @@ export function fakeMembersApi(): FakeMembersApi {
         teamId: null,
         acceptsNewDeals: true,
         disabled: false,
+        hasPassword: true,
       },
       {
         userId: 'user-2',
@@ -44,6 +45,7 @@ export function fakeMembersApi(): FakeMembersApi {
         teamId: null,
         acceptsNewDeals: true,
         disabled: false,
+        hasPassword: true,
       },
     ],
     teams: [],
@@ -54,7 +56,7 @@ export function fakeMembersApi(): FakeMembersApi {
     },
     async addExisting(_projectId, input) {
       record('addExisting', input)
-      const added: MemberSummary = {
+      const added: MemberListEntry = {
         userId: `user-${100 + nextId++}`,
         email: input.email,
         name: input.email,
@@ -62,13 +64,14 @@ export function fakeMembersApi(): FakeMembersApi {
         teamId: input.teamId,
         acceptsNewDeals: true,
         disabled: false,
+        hasPassword: true,
       }
       api.members.push(added)
       return structuredClone(added)
     },
     async create(_projectId, input) {
       record('create', input)
-      const member: MemberSummary = {
+      const member: MemberListEntry = {
         userId: `user-${100 + nextId++}`,
         email: input.email,
         name: input.name,
@@ -76,6 +79,7 @@ export function fakeMembersApi(): FakeMembersApi {
         teamId: input.teamId,
         acceptsNewDeals: true,
         disabled: false,
+        hasPassword: true,
       }
       api.members.push(member)
       return { member: structuredClone(member), temporaryPassword: 'Tmp-Pass-1234567' }
@@ -97,6 +101,14 @@ export function fakeMembersApi(): FakeMembersApi {
       return change('disable', userId, { disabled: true })
     },
     enable: (_p, userId) => change('enable', userId, { disabled: false }),
+    async issueTemporaryPassword(_projectId, userId) {
+      record('issueTemporaryPassword', userId)
+      const member = api.members.find((m) => m.userId === userId)
+      if (!member || member.disabled) throw new MembersApiError(404, 'MEMBER_NOT_FOUND')
+      if (member.hasPassword) throw new MembersApiError(409, 'MEMBER_HAS_PASSWORD')
+      member.hasPassword = true
+      return { member: structuredClone(member), temporaryPassword: 'Tmp-Pass-7654321' }
+    },
     async transferDeals(_projectId, userId, input) {
       record('transferDeals', userId, input)
       const total = api.openDeals[userId] ?? 0

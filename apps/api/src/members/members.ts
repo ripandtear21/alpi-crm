@@ -1,4 +1,4 @@
-import type { CreatedMemberResponse, MemberSummary } from '@alpi/shared'
+import type { CreatedMemberResponse, MemberListEntry } from '@alpi/shared'
 import type { Context } from 'hono'
 import { Hono } from 'hono'
 import type { Auth } from '../auth/auth.ts'
@@ -10,6 +10,7 @@ import {
   createMember,
   disableMember,
   enableMember,
+  issueTemporaryPassword,
   listMembers,
   type MemberContext,
   type MemberErrorCode,
@@ -84,7 +85,7 @@ export function membersRoutes({ auth, openDeals }: MembersDeps) {
   return (
     new Hono<PermissionsEnv>()
       .get('/', requirePermission('users_roles', 'view'), async (c) =>
-        c.json<MemberSummary[]>(await listMembers(c.get('db'))),
+        c.json<MemberListEntry[]>(await listMembers(c.get('db'))),
       )
       // Добавить существующую учётную запись по email.
       .post('/', requirePermission('users_roles', 'create'), async (c) => {
@@ -143,5 +144,14 @@ export function membersRoutes({ auth, openDeals }: MembersDeps) {
       .post('/:userId/enable', requirePermission('users_roles', 'edit'), async (c) =>
         respond(c, await enableMember(memberContext(c), c.req.param('userId'))),
       )
+      // Временный пароль перенесённому из Pipedrive участнику без пароля (тикет
+      // crm-pipedrive-sync/06). Только сессия: без отметки apiKeyRoute ключ API получает 403.
+      .post('/:userId/temporary-password', requirePermission('users_roles', 'edit'), async (c) => {
+        const outcome = await issueTemporaryPassword(memberContext(c), auth, c.req.param('userId'))
+        if (!outcome.ok) return fail(c, outcome.status, outcome.code)
+        // Пароль — только в этом ответе; не кэшировать.
+        c.header('cache-control', 'no-store')
+        return c.json<CreatedMemberResponse>(outcome.value, 200)
+      })
   )
 }

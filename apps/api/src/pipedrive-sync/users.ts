@@ -1,0 +1,248 @@
+import { randomUUID } from 'node:crypto'
+import type { Database } from '@alpi/db'
+import { type Kysely, sql, type Transaction } from 'kysely'
+import { normalizeEmail, normalizeName } from '../members/service.ts'
+import type { PipedriveClient } from '../pipedrive-filters/client.ts'
+import { inSavepoint, sqlState } from '../roles/roles.ts'
+import { findLinked, link, type PipedriveIssue, raiseIssue, resolveIssue } from './links.ts'
+
+// Пользователи Pipedrive (тикет crm-pipedrive-sync/06; spec.md, «Запись»; ADR 0008).
+//
+// - Учётная запись CRM (`"user"`) — общая для всех проектов (ADR 0001) и сопоставляется по
+//   email. Нет такой — синхронизация заводит её без строки `account`: войти нельзя до дня
+//   перехода (или до временного пароля администратора, POST /members/:userId/temporary-password).
+// - «Создан синхронизацией» = у учётной записи нет строки `account`: все другие пути (Better Auth,
+//   createMember, create-owner) создают её сразу с паролем. Только такую учётную запись
+//   синхронизация блокирует (`banned`), когда пользователь отключён в Pipedrive, и разблокирует,
+//   если блокировка её же. Существующего участника CRM синхронизация не блокирует.
+// - Участие в проекте — ensureMember, когда пользователь нужен записи (ответственный, автор), в
+//   транзакции записи (withSyncProject). Новое участие — роль «менеджер» проекта; роль, команду и
+//   «принимает новые сделки» синхронизация потом не меняет. Отключение в Pipedrive отключает
+//   участие; обратно синхронизация его не включает — это решает администратор.
+
+/** Сущность Pipedrive в проблемах синхронизации. */
+const USER_ENTITY = 'user'
+
+/** `ban_reason` блокировки, которую поставила синхронизация: снять её может только она. */
+export const SYNC_BAN_REASON = 'pipedrive: пользователь отключён в Pipedrive'
+
+/** Пользователь Pipedrive после разбора ответа `GET /v1/users`. */
+export interface PipedriveUser {
+  id: number
+  /** Нормализованный email (`normalizeEmail`); null — пустой или не email. */
+  email: string | null
+  name: string
+  /** `active_flag`: false — пользователь отключён в Pipedrive. */
+  active: boolean
+}
+
+/** Пользователь Pipedrive, сопоставленный с учётной записью CRM. */
+export interface SyncedUser {
+  pipedriveId: number
+  /** id учётной записи CRM (`user.id`). */
+  userId: string
+  active: boolean
+  /** Учётную запись завёл этот вызов upsertUser. */
+  created: boolean
+}
+
+/**
+ * Итог ensureMember. `userId` null — пользователя нельзя поставить в запись (проблема блокирующая);
+ * `issue` — проблема, которую вызывающий открывает `raiseIssue` своей транзакцией (не транзакцией
+ * записи: проблема должна остаться, даже если запись откатится).
+ */
+export interface EnsuredMember {
+  userId: string | null
+  issue: PipedriveIssue | null
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** Пользователи Pipedrive: `GET /v1/users` (без страниц — Pipedrive отдаёт всех сразу). */
+export async function fetchUsers(client: PipedriveClient): Promise<PipedriveUser[]> {
+  const data = await client.get('/users')
+  if (!Array.isArray(data)) throw new Error('Pipedrive: ответ /users — не список')
+  return data.map((item, index) => {
+    const id = isRecord(item) ? item.id : undefined
+    if (!isRecord(item) || typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0) {
+      // Без id нельзя ни сопоставить пользователя, ни открыть проблему: громкая ошибка.
+      throw new Error(`Pipedrive: у пользователя №${index} в /users нет целого id`)
+    }
+    const email = normalizeEmail(item.email)
+    return {
+      id,
+      email,
+      name: normalizeName(item.name) ?? email ?? `Pipedrive ${id}`,
+      active: item.active_flag === true,
+    }
+  })
+}
+
+/**
+ * Учётная запись CRM пользователя Pipedrive по email: есть — берётся (имя, email и пароль не
+ * меняются), нет — создаётся без пароля. Без email — проблема аккаунта `UNKNOWN_USER`
+ * (блокирующая для записей пользователя) и null. Новый активный пользователь — проблема
+ * `NEW_USER` (не блокирующая: роль решает администратор).
+ */
+export async function upsertUser(
+  db: Kysely<Database>,
+  pdUser: PipedriveUser,
+): Promise<SyncedUser | null> {
+  const key = { entity: USER_ENTITY, pipedriveId: pdUser.id, projectId: null }
+  const { email } = pdUser
+  if (email === null) {
+    await raiseIssue(db, { ...key, code: 'UNKNOWN_USER', blocking: true })
+    return null
+  }
+  const synced = await db.transaction().execute(async (trx) => {
+    const banned = !pdUser.active
+    // Строка блокируется: временный пароль (members/service.ts) блокирует её же, поэтому пароль
+    // не появится между проверкой account и блокировкой учётной записи.
+    const findExisting = () =>
+      trx
+        .selectFrom('user as u')
+        .select((eb) => [
+          'u.id',
+          'u.banned',
+          'u.ban_reason',
+          eb
+            .exists(eb.selectFrom('account as a').select('a.id').whereRef('a.user_id', '=', 'u.id'))
+            .as('hasAccount'),
+        ])
+        .where(sql<string>`lower(u.email)`, '=', email)
+        .forUpdate('u')
+        .executeTakeFirst()
+    let existing = await findExisting()
+    if (!existing) {
+      const inserted = await trx
+        .insertInto('user')
+        .values({
+          id: randomUUID(),
+          name: pdUser.name,
+          email,
+          banned,
+          ban_reason: banned ? SYNC_BAN_REASON : null,
+        })
+        .onConflict((oc) => oc.column('email').doNothing())
+        .returning('id')
+        .executeTakeFirst()
+      if (inserted) {
+        return { pipedriveId: pdUser.id, userId: inserted.id, active: pdUser.active, created: true }
+      }
+      // Учётную запись с этим email успели создать между поиском и вставкой.
+      existing = await findExisting()
+      if (!existing) throw new Error('учётная запись с этим email пропала в той же транзакции')
+    }
+    if (!existing.hasAccount) {
+      if (banned && !existing.banned) {
+        await trx
+          .updateTable('user')
+          .set({ banned: true, ban_reason: SYNC_BAN_REASON, updated_at: sql`now()` })
+          .where('id', '=', existing.id)
+          .execute()
+      } else if (!banned && existing.banned && existing.ban_reason === SYNC_BAN_REASON) {
+        await trx
+          .updateTable('user')
+          .set({ banned: false, ban_reason: null, updated_at: sql`now()` })
+          .where('id', '=', existing.id)
+          .execute()
+      }
+    }
+    return { pipedriveId: pdUser.id, userId: existing.id, active: pdUser.active, created: false }
+  })
+  await resolveIssue(db, { ...key, code: 'UNKNOWN_USER' })
+  if (synced.created && synced.active) {
+    await raiseIssue(db, { ...key, code: 'NEW_USER', blocking: false })
+  }
+  return synced
+}
+
+/** SQLSTATE отказов отключения участия: тимлид (0006_teams), последний администратор (0004). */
+const MEMBER_IS_TEAM_LEAD = 'TM002'
+const LAST_ADMIN = 'AR002'
+
+/**
+ * Участие пользователя `user` в проекте `projectId`, когда он нужен записи. `trx` — транзакция
+ * записи этого проекта (`withSyncProject`).
+ *
+ * - Ссылка `user` id Pipedrive в проекте уже на другом пользователе CRM, или этот пользователь
+ *   CRM связан с другим id Pipedrive (email в Pipedrive сменили на чужой) — `UNKNOWN_USER`,
+ *   блокирующая; ничего не меняется.
+ * - Участия нет — создаётся с ролью «менеджер», отключённому в Pipedrive — сразу с `disabled_at`.
+ * - Участие есть — роль и команда не меняются; отключён в Pipedrive — участие отключается,
+ *   обратно не включается. Отключить не дала база (тимлид, последний администратор) — участие
+ *   остаётся, проблема `MEMBER_NOT_DISABLED` (не блокирующая): решает администратор.
+ */
+export async function ensureMember(
+  trx: Transaction<Database>,
+  projectId: string,
+  user: SyncedUser,
+): Promise<EnsuredMember> {
+  const issue = (code: string, blocking: boolean): PipedriveIssue => ({
+    entity: USER_ENTITY,
+    pipedriveId: user.pipedriveId,
+    projectId,
+    code,
+    blocking,
+  })
+  const linked = await findLinked(trx, 'user', user.pipedriveId)
+  const otherLink = await trx
+    .selectFrom('external_link')
+    .select('id')
+    .where('project_id', '=', projectId)
+    .where('entity_type', '=', 'user')
+    .where('source', '=', 'pipedrive')
+    .where('entity_id', '=', user.userId)
+    .where('external_id', '<>', String(user.pipedriveId))
+    .executeTakeFirst()
+  if ((linked !== null && linked !== user.userId) || otherLink) {
+    return { userId: null, issue: issue('UNKNOWN_USER', true) }
+  }
+
+  const member = await trx
+    .selectFrom('project_member')
+    .select('disabled_at')
+    .where('project_id', '=', projectId)
+    .where('user_id', '=', user.userId)
+    .forUpdate()
+    .executeTakeFirst()
+  let problem: PipedriveIssue | null = null
+  if (!member) {
+    const role = await trx
+      .selectFrom('role')
+      .select('id')
+      .where('project_id', '=', projectId)
+      .where('template_key', '=', 'manager')
+      .executeTakeFirst()
+    if (!role) throw new Error(`в проекте ${projectId} нет роли «менеджер» (шаблон manager)`)
+    await trx
+      .insertInto('project_member')
+      .values({
+        project_id: projectId,
+        user_id: user.userId,
+        role_id: role.id,
+        team_id: null,
+        disabled_at: user.active ? null : sql<Date>`now()`,
+      })
+      .execute()
+  } else if (!user.active && member.disabled_at === null) {
+    try {
+      await inSavepoint(trx, () =>
+        trx
+          .updateTable('project_member')
+          .set({ disabled_at: sql`now()`, disabled_by: null, updated_at: sql`now()` })
+          .where('project_id', '=', projectId)
+          .where('user_id', '=', user.userId)
+          .execute(),
+      )
+    } catch (error) {
+      const state = sqlState(error)
+      if (state !== MEMBER_IS_TEAM_LEAD && state !== LAST_ADMIN) throw error
+      problem = issue('MEMBER_NOT_DISABLED', false)
+    }
+  }
+  await link(trx, 'user', user.userId, user.pipedriveId)
+  return { userId: user.userId, issue: problem }
+}

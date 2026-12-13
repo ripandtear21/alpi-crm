@@ -99,6 +99,73 @@ describe('экран пользователей', () => {
     expect(screen.queryByText('Tmp-Pass-1234567')).toBeNull()
   })
 
+  /** Подставной API с перенесёнными из Pipedrive участниками без пароля: включённым и отключённым. */
+  function withTransferred(): FakeMembersApi {
+    const api = fakeMembersApi()
+    const transferred = {
+      roleId: MANAGER_ROLE_ID,
+      teamId: null,
+      acceptsNewDeals: true,
+      hasPassword: false,
+    }
+    api.members.push(
+      {
+        ...transferred,
+        userId: 'user-pd',
+        email: 'pd@example.test',
+        name: 'Перенесений',
+        disabled: false,
+      },
+      {
+        ...transferred,
+        userId: 'user-pd-off',
+        email: 'pd-off@example.test',
+        name: 'Вимкнений',
+        disabled: true,
+      },
+    )
+    return api
+  }
+
+  it('перенесённый участник без пароля: «Видати тимчасовий пароль», пароль показан один раз (тикет crm-pipedrive-sync/06)', async () => {
+    const api = await renderAt('/settings/users', 'uk', withTransferred())
+    const issue = await screen.findByRole('button', {
+      name: 'Видати тимчасовий пароль: Перенесений',
+    })
+    expect(issue.textContent).toBe('Видати тимчасовий пароль')
+    // У участника с паролем и у отключённого кнопки нет.
+    for (const name of ['Олена', 'Власник', 'Вимкнений']) {
+      expect(screen.queryByRole('button', { name: `Видати тимчасовий пароль: ${name}` })).toBeNull()
+    }
+
+    fireEvent.click(issue)
+    const shown = await screen.findByRole('region', { name: 'Тимчасовий пароль' })
+    expect(shown.textContent).toContain('Tmp-Pass-7654321')
+    expect(shown.textContent).toContain('pd@example.test')
+    expect(api.calls).toContainEqual({ method: 'issueTemporaryPassword', args: ['user-pd'] })
+    // Пароль выдан — кнопки больше нет.
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('button', { name: 'Видати тимчасовий пароль: Перенесений' }),
+      ).toBeNull(),
+    )
+    fireEvent.click(within(shown).getByRole('button', { name: 'Готово, пароль передано' }))
+    expect(screen.queryByText('Tmp-Pass-7654321')).toBeNull()
+  })
+
+  it('отказ выдачи временного пароля — текст отказа API, пароля нет (ru)', async () => {
+    const api = withTransferred()
+    api.failNextWith = 'MEMBER_IN_OTHER_PROJECTS'
+    await renderAt('/settings/users', 'ru', api)
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Выдать временный пароль: Перенесений' }),
+    )
+    expect((await screen.findByRole('status')).textContent).toBe(
+      'Пользователь есть и в других проектах, где у вас нет права менять его. Пароль общий для всех проектов — выдать его может администратор всех этих проектов.',
+    )
+    expect(screen.queryByRole('region', { name: 'Временный пароль' })).toBeNull()
+  })
+
   it('отключение с открытыми сделками — текст отказа API (ru)', async () => {
     const api = fakeMembersApi()
     api.failNextWith = 'HAS_OPEN_DEALS'

@@ -127,6 +127,7 @@ function useSummary() {
       case 'member.created':
       case 'member.disabled':
       case 'member.enabled':
+      case 'member.password_issued':
         return entry.entityName ?? entry.entityId ?? ''
       case 'member.team_changed':
         return t('summary.teamChanged', {
