@@ -6,8 +6,10 @@ import {
   indexDeals,
   mergeLinked,
   type PartySyncContext,
+  type ProjectTarget,
   pdTime,
   projectsOf,
+  projectTargets,
   STANDARD_FIELDS_KEY,
   toPerson,
   trashLinked,
@@ -15,6 +17,7 @@ import {
   upsertOrganization,
 } from './contacts.ts'
 import { fetchPdFields, filledFieldKeys, type PdField, syncProjectFields } from './fields.ts'
+import { raiseIssue } from './links.ts'
 import { type SyncDatabase, startSyncDatabase } from './test-db.ts'
 import { type SyncedUser, upsertUser } from './users.ts'
 
@@ -34,6 +37,8 @@ const PD_ACTIVE = 501
 const PD_DISABLED = 502
 /** Ответственный без email: upsertUser его не сопоставляет. */
 const PD_NO_EMAIL = 503
+/** Менеджер «Франча», не участник ALPI. */
+const PD_FRANCH_ONLY = 504
 
 const SOURCE_KEY = `c${'1'.padStart(39, '0')}`
 const ORG_KIND_KEY = `c${'2'.padStart(39, '0')}`
@@ -67,6 +72,7 @@ const organizationFields = [
 const T1 = '2025-03-01T08:00:00Z'
 const T2 = '2025-04-02T09:30:00Z'
 const T3 = '2025-05-03T10:45:00Z'
+const T4 = '2025-06-04T11:00:00Z'
 
 const organizations = [
   {
@@ -309,6 +315,25 @@ async function memberDisabled(projectId: string, userId: string) {
   return row === undefined ? undefined : row.disabled_at !== null
 }
 
+type Party = 'contact' | 'organization'
+
+/** Новая запись Pipedrive сущности по образцу фикстуры: без ответственного, время T1. */
+function record(entity: Party, id: number, extra: Record<string, unknown> = {}) {
+  const base = entity === 'contact' ? byId(persons, 903) : byId(organizations, 802)
+  return { ...(base as object), id, owner_id: null, ...extra }
+}
+
+/** Запись в проекты `projects` (по умолчанию ALPI). */
+function upsertIn(entity: Party, raw: unknown, projects: string[] = [alpi]) {
+  return entity === 'contact'
+    ? upsertContact(ctxContacts, raw, projects)
+    : upsertOrganization(ctxOrganizations, raw, projects)
+}
+
+function rowOf(entity: Party, id: string) {
+  return entity === 'contact' ? contactRow(id) : organizationRow(id)
+}
+
 function syncedUser(pdId: number): SyncedUser {
   const user = users.get(pdId)
   if (!user) throw new Error(`пользователь ${pdId} не сопоставлен`)
@@ -382,6 +407,22 @@ describe('преобразование', () => {
     const person = toPerson({ id: 1, name: 'Тільки Повне Імʼя', update_time: T1 })
     expect(person.firstName).toBe('Тільки Повне Імʼя')
     expect(person.lastName).toBeNull()
+  })
+
+  it('только фамилия — она в имени, фамилия не повторяется', () => {
+    const person = toPerson({ id: 2, last_name: 'Прізвище', update_time: T1 })
+    expect([person.firstName, person.lastName]).toEqual(['Прізвище', null])
+  })
+
+  it('удалённая персона не тянет организацию в свои проекты', () => {
+    const own = indexDeals(
+      [],
+      [
+        { id: 5, org_id: 6, is_deleted: true },
+        { id: 7, org_id: 8 },
+      ],
+    )
+    expect([...own.organizationPersons.keys()]).toEqual([8])
   })
 
   it('запись не той формы — ошибка без данных записи', () => {
@@ -626,15 +667,198 @@ describe('запись', () => {
   })
 
   it('удалена в Pipedrive (is_deleted) — копия в корзину, новой копии нет', async () => {
-    const original = byId(pd.persons, 903) as Record<string, unknown>
+    await upsertIn('contact', record('contact', 1000))
     const writes = await upsertContact(
       ctxContacts,
-      { ...original, is_deleted: true, update_time: T3 },
+      record('contact', 1000, { is_deleted: true, update_time: T3 }),
       [alpi, franch],
     )
     expect(writes.map((w) => w.outcome)).toEqual(['trashed', 'skipped'])
-    expect((await contactRow(await copyIn('contact', 903, alpi))).deleted_at).not.toBeNull()
-    expect(await copies('contact', 903)).toHaveLength(1)
+    expect((await contactRow(await copyIn('contact', 1000, alpi))).deleted_at).not.toBeNull()
+    expect(await copies('contact', 1000)).toHaveLength(1)
+  })
+
+  for (const entity of ['contact', 'organization'] as const) {
+    it(`${entity}: удаление пишет update_time в updated_at — старая живая версия из корзины не возвращает, новая возвращает`, async () => {
+      const [created] = await upsertIn(entity, record(entity, 1001))
+      const id = created?.id ?? ''
+      const [deleted] = await upsertIn(
+        entity,
+        record(entity, 1001, { is_deleted: true, update_time: T3 }),
+      )
+      expect(deleted?.outcome).toBe('trashed')
+      let row = await rowOf(entity, id)
+      expect(row.deleted_at).not.toBeNull()
+      expect(new Date(row.updated_at).toISOString()).toBe(new Date(T3).toISOString())
+
+      const [stale] = await upsertIn(entity, record(entity, 1001, { update_time: T2 }))
+      expect(stale?.outcome).toBe('unchanged')
+      expect((await rowOf(entity, id)).deleted_at).not.toBeNull()
+
+      const [restored] = await upsertIn(entity, record(entity, 1001, { update_time: T4 }))
+      expect(restored?.outcome).toBe('updated')
+      row = await rowOf(entity, id)
+      expect(row.deleted_at).toBeNull()
+      expect(new Date(row.updated_at).toISOString()).toBe(new Date(T4).toISOString())
+    })
+
+    it(`${entity}: удаление id проигравшего после объединения не трогает живую копию победителя`, async () => {
+      // trashLinked (ночная сверка тикета 16).
+      await upsertIn(entity, record(entity, 1010))
+      await upsertIn(entity, record(entity, 1011))
+      const winner = await copyIn(entity, 1010, alpi)
+      await mergeLinked(sync.appDb, entity, 1011, 1010)
+      expect(await trashLinked(sync.appDb, entity, 1011)).toEqual([])
+      expect((await rowOf(entity, winner)).deleted_at).toBeNull()
+      expect(await copies(entity, 1011)).toEqual([])
+      // Сам победитель удалён — копия в корзину: других id у неё больше нет.
+      expect(await trashLinked(sync.appDb, entity, 1010)).toEqual([alpi])
+      expect((await rowOf(entity, winner)).deleted_at).not.toBeNull()
+
+      // is_deleted проигравшего в обычной записи.
+      await upsertIn(entity, record(entity, 1020))
+      await upsertIn(entity, record(entity, 1021))
+      const winner2 = await copyIn(entity, 1020, alpi)
+      await mergeLinked(sync.appDb, entity, 1021, 1020)
+      const [write] = await upsertIn(
+        entity,
+        record(entity, 1021, { is_deleted: true, update_time: T3 }),
+      )
+      expect(write).toEqual({ projectId: alpi, id: winner2, outcome: 'unlinked' })
+      expect((await rowOf(entity, winner2)).deleted_at).toBeNull()
+      expect(await copies(entity, 1021)).toEqual([])
+    })
+
+    it(`${entity}: копии победителя в проекте не было — удаление проигравшего оставляет её копию победителю`, async () => {
+      await upsertIn(entity, record(entity, 1030), [alpi])
+      await upsertIn(entity, record(entity, 1031), [franch])
+      const loserCopy = await copyIn(entity, 1031, franch)
+      await mergeLinked(sync.appDb, entity, 1031, 1030)
+      expect(await trashLinked(sync.appDb, entity, 1031)).toEqual([])
+      expect((await rowOf(entity, loserCopy)).deleted_at).toBeNull()
+      expect(await copies(entity, 1031)).toEqual([])
+      expect(await copies(entity, 1030)).toContainEqual({
+        project_id: franch,
+        entity_id: loserCopy,
+      })
+    })
+  }
+
+  it('объединение организаций переводит контакты проигравшей на победителя', async () => {
+    await upsertIn('organization', record('organization', 1040))
+    await upsertIn('organization', record('organization', 1041))
+    const [contact] = await upsertIn('contact', record('contact', 1042, { org_id: 1041 }))
+    await mergeLinked(sync.appDb, 'organization', 1041, 1040)
+    expect((await contactRow(contact?.id ?? '')).organization_id).toBe(
+      await copyIn('organization', 1040, alpi),
+    )
+  })
+
+  it('удаление и объединение персоны закрывают её PENDING_LINK', async () => {
+    const pending = async (pdId: number) =>
+      sync.owner
+        .selectFrom('pipedrive_issue')
+        .select('resolved_at')
+        .where('entity', '=', 'person')
+        .where('pipedrive_id', '=', String(pdId))
+        .where('code', '=', 'PENDING_LINK')
+        .executeTakeFirstOrThrow()
+    await upsertIn('contact', record('contact', 1050, { org_id: 9999 }))
+    expect((await pending(1050)).resolved_at).toBeNull()
+    await upsertIn('contact', record('contact', 1050, { is_deleted: true, update_time: T3 }))
+    expect((await pending(1050)).resolved_at).not.toBeNull()
+
+    await upsertIn('contact', record('contact', 1051, { org_id: 9999 }))
+    await upsertIn('contact', record('contact', 1052))
+    expect((await pending(1051)).resolved_at).toBeNull()
+    await mergeLinked(sync.appDb, 'contact', 1051, 1052)
+    expect((await pending(1051)).resolved_at).not.toBeNull()
+  })
+
+  it('в проекты записи входят проекты, где копия уже есть', async () => {
+    await upsertIn('contact', record('contact', 1060), [franch])
+    expect(await projectsOf(sync.appDb, 'contact', 1060, index)).toEqual([franch])
+    expect(await projectTargets(sync.appDb, 'contact', 1060, null)).toEqual([
+      { projectId: franch, addOwnerMember: false },
+    ])
+  })
+
+  it('после ensureMember проектные UNKNOWN_USER и MEMBER_NOT_DISABLED пользователя закрываются', async () => {
+    for (const code of ['UNKNOWN_USER', 'MEMBER_NOT_DISABLED']) {
+      await raiseIssue(sync.appDb, {
+        entity: 'user',
+        pipedriveId: PD_ACTIVE,
+        projectId: alpi,
+        code,
+        blocking: code === 'UNKNOWN_USER',
+      })
+    }
+    await upsertIn('organization', record('organization', 1070, { owner_id: PD_ACTIVE }))
+    const open = await sync.owner
+      .selectFrom('pipedrive_issue')
+      .select('code')
+      .where('entity', '=', 'user')
+      .where('pipedrive_id', '=', String(PD_ACTIVE))
+      .where('project_id', '=', alpi)
+      .where('resolved_at', 'is', null)
+      .execute()
+    expect(open).toEqual([])
+  })
+
+  it('организация во «Франче» по сделкам и в ALPI только через персону — в ALPI участие не заводится', async () => {
+    const synced = await upsertUser(sync.appDb, {
+      id: PD_FRANCH_ONLY,
+      email: 'pd-504@example.test',
+      name: 'Менеджер 504',
+      active: true,
+    })
+    if (!synced) throw new Error('пользователь 504 не сопоставлен')
+    users.set(PD_FRANCH_ONLY, synced)
+    const own = indexDeals(
+      [{ pipeline_id: PIPELINE_FRANCH, person_id: null, org_id: 1080 }],
+      [{ id: 1081, org_id: 1080 }],
+    )
+    const byProject = (t: ProjectTarget[]) =>
+      Object.fromEntries(t.map((x) => [x.projectId, x.addOwnerMember]))
+    const targets = await projectTargets(sync.appDb, 'organization', 1080, own)
+    expect(byProject(targets)).toEqual({ [alpi]: false, [franch]: true })
+    expect(await projectTargets(sync.appDb, 'contact', 1081, own)).toEqual([
+      { projectId: alpi, addOwnerMember: true },
+    ])
+
+    await upsertOrganization(
+      ctxOrganizations,
+      record('organization', 1080, { owner_id: PD_FRANCH_ONLY }),
+      targets,
+    )
+    expect((await organizationRow(await copyIn('organization', 1080, alpi))).owner_id).toBeNull()
+    expect(await memberDisabled(alpi, synced.userId)).toBeUndefined()
+    expect((await organizationRow(await copyIn('organization', 1080, franch))).owner_id).toBe(
+      synced.userId,
+    )
+    expect(await memberDisabled(franch, synced.userId)).toBe(false)
+
+    // Уже участник ALPI — владелец ставится и там.
+    await sync.owner
+      .insertInto('project_member')
+      .values({
+        project_id: alpi,
+        user_id: synced.userId,
+        role_id: sync.owner
+          .selectFrom('role')
+          .select('id')
+          .where('project_id', '=', alpi)
+          .where('template_key', '=', 'manager'),
+      })
+      .execute()
+    await upsertOrganization(
+      ctxOrganizations,
+      record('organization', 1080, { owner_id: PD_FRANCH_ONLY, update_time: T2 }),
+      targets,
+    )
+    expect((await organizationRow(await copyIn('organization', 1080, alpi))).owner_id).toBe(
+      synced.userId,
+    )
   })
 
   it('исходящих событий нет, change_log пуст, пометок «возможный дубль» нет', async () => {
