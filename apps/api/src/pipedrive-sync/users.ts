@@ -256,41 +256,49 @@ export async function ensureMember(
     return { userId: null, issue: issue('UNKNOWN_USER', true) }
   }
 
-  const member = await trx
-    .selectFrom('project_member')
-    .select('disabled_at')
-    .where('project_id', '=', projectId)
-    .where('user_id', '=', user.userId)
-    .forUpdate()
-    .executeTakeFirst()
+  const findMember = () =>
+    trx
+      .selectFrom('project_member')
+      .select('disabled_at')
+      .where('project_id', '=', projectId)
+      .where('user_id', '=', user.userId)
+      .forUpdate()
+      .executeTakeFirst()
+  let member = await findMember()
   let problem: PipedriveIssue | null = null
   if (!member) {
-    const role = await trx
-      .selectFrom('role')
-      .select('id')
-      .where('project_id', '=', projectId)
-      .where('template_key', '=', 'manager')
-      .executeTakeFirst()
-    if (!role) throw new Error(`в проекте ${projectId} нет роли «менеджер» (шаблон manager)`)
     // Учётная запись блокируется только здесь, перед новым участием: выдача пароля
     // (members/service.ts) ждёт этой транзакции и увидит новое участие в проверке других
     // проектов, а пароль, выданный раньше, lockAccount видит после ожидания блокировки. Строки
     // участия ещё нет, так что порядок «сначала "user", потом участие» не нарушается.
     const account = await lockAccount(trx, { id: user.userId })
     if (!account) throw new Error(`учётной записи ${user.userId} нет`)
-    const needsReview = user.active && account.mustChangePassword
-    if (needsReview) problem = issue('MEMBER_NEEDS_REVIEW', false)
-    await trx
-      .insertInto('project_member')
-      .values({
-        project_id: projectId,
-        user_id: user.userId,
-        role_id: role.id,
-        team_id: null,
-        disabled_at: user.active && !needsReview ? null : sql<Date>`now()`,
-      })
-      .execute()
-  } else if (!user.active && member.disabled_at === null) {
+    // Пока ждали блокировку, другая запись синхронизации могла создать это участие (она тоже
+    // держала учётную запись) — тогда участие уже есть, вставка дала бы 23505.
+    member = await findMember()
+    if (!member) {
+      const role = await trx
+        .selectFrom('role')
+        .select('id')
+        .where('project_id', '=', projectId)
+        .where('template_key', '=', 'manager')
+        .executeTakeFirst()
+      if (!role) throw new Error(`в проекте ${projectId} нет роли «менеджер» (шаблон manager)`)
+      const needsReview = user.active && account.mustChangePassword
+      if (needsReview) problem = issue('MEMBER_NEEDS_REVIEW', false)
+      await trx
+        .insertInto('project_member')
+        .values({
+          project_id: projectId,
+          user_id: user.userId,
+          role_id: role.id,
+          team_id: null,
+          disabled_at: user.active && !needsReview ? null : sql<Date>`now()`,
+        })
+        .execute()
+    }
+  }
+  if (member && !user.active && member.disabled_at === null) {
     try {
       await inSavepoint(trx, () =>
         trx

@@ -405,6 +405,38 @@ describe('upsertUser и ensureMember', () => {
     expect(await userRow(synced.userId)).toMatchObject({ banned: true })
   })
 
+  it('две записи синхронизации заводят участие одного нового пользователя в одном проекте — вторая ждёт первую и берёт её участие, без 23505', async () => {
+    const synced = await upsertOk(pdUser())
+    const project = sync.projects.b
+    let release = () => {}
+    const released = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let onEnsured = () => {}
+    const ensured = new Promise<void>((resolve) => {
+      onEnsured = resolve
+    })
+    const first = withSyncProject(sync.appDb, project.id, async (trx) => {
+      const result = await ensureMember(trx, project.id, synced)
+      onEnsured()
+      await released
+      return result
+    })
+    await ensured
+    const second = ensure(project, synced)
+    const blocked = await blockedOnLock(second)
+    release()
+    const results = await Promise.allSettled([first, second])
+    expect(blocked).toBe(true)
+    expect(results.map((r) => (r.status === 'fulfilled' ? r.value : String(r.reason)))).toEqual([
+      { userId: synced.userId, issue: null },
+      { userId: synced.userId, issue: null },
+    ])
+    expect(await memberOf(project, synced.userId)).toEqual([
+      expect.objectContaining({ template_key: 'manager', disabled_at: null }),
+    ])
+  })
+
   it('новое участие ждёт выдачу пароля, которая держит учётную запись, и видит её пароль — участие отключено, MEMBER_NEEDS_REVIEW', async () => {
     const pd = pdUser()
     const synced = await upsertOk(pd)
