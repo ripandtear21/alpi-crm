@@ -298,3 +298,40 @@ Code: `apps/api/src/cli/pipedrive-sync.ts:112-120` · key lines: 113, 120
 4. Шаг «товары каталога» ответил `404`. Что отчёт напишет у «Пакета» в строке «варианты, которых нет среди товаров каталога» и почему не «все варианты»?
    - Ответ: «не посчитано» — без прочитанного каталога сравнивать варианты не с чем; пустой каталог выдал бы все варианты как отсутствующие.
    - Строки: `apps/api/src/pipedrive-sync/probe.ts:476-478`, `apps/api/src/pipedrive-sync/probe.ts:483-489`
+
+## 14. Что нашёл review и что осталось
+
+> VERIFIED
+>
+> Пункты Act on повторного max-review (комментарий 7678463917) исправлены: при упавшем шаге или отсутствующем поле отчёт и итог пишут «не посчитано», а не 0.
+>
+> Act on: ничего.
+>
+> Consider:
+> - `apps/api/src/pipedrive-sync/probe.ts:486` — сочетание «каталог прочитан, шаг "поля" не прошёл» даёт «не посчитано» у «товары не среди вариантов»; отдельного теста нет (Code story это оговаривает).
+>
+> Noted:
+> - Три сценария воспроизведены на поддельном Pipedrive: каталог 403 → «не посчитано» в отчёте и итоге у каталога и «вариантов без товара»; `/v1/files` 500 → обе строки связи картинок с файлами «не посчитано»; нет `participants_count` → оба числа участников «не посчитано», подписчики посчитаны.
+> - Других мест, где неизвестное выводится как 0, не найдено (`customKeysSeen`, лиды, упавшие «поля» и «воронки и этапы»).
+> - `withoutIds` (`probe.ts:223`) покрывает единственный путь с номером — changelog сделки; query в текст ошибки клиент не пишет (`apps/api/src/pipedrive-filters/client.ts:225`).
+> - Вне диффа: `probe.ts:564` — файл без `file_size` считается как 0 байт; `probe.ts:868` — при упавшем шаге «воронки и этапы» отчёт пишет «нет в списке воронок».
+>
+> Проверено: vitest по 3 файлам (63 теста) exit 0, `pnpm lint` exit 0, `pnpm typecheck` exit 0, story-check exit 0, все 7 мутантов красные.
+> Не удалось проверить: есть ли `name` у строк `/api/v2/deals/products` в настоящем Pipedrive (`probe.ts:461`).
+>
+> Review depth: low
+> Review tokens: 88768
+>
+> Could not verify: хосты картинок, заголовки дневного 429 и поле name у /api/v2/deals/products у настоящего Pipedrive — ручной прогон владельца
+
+Code: `apps/api/src/pipedrive-sync/probe.ts:486-486` · key lines: 486
+
+```ts
+      catalogRead && fieldsRead
+```
+
+Code: `apps/api/src/pipedrive-filters/client.ts:225-225` · key lines: 225
+
+```ts
+    const url = new URL((VERSIONED_PATH.test(path) ? base.origin : base.href) + path)
+```
