@@ -2,6 +2,7 @@ import { type Database, withProject } from '@alpi/db'
 import { type Kysely, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
 import { pipedriveIds } from '../contacts/contacts.ts'
+import { DEAL_CURRENCIES, type DealStatus, MAX_AMOUNT, MAX_TITLE_LENGTH } from '../deals/store.ts'
 import type { PipedriveSyncClient, Query } from '../pipedrive-filters/client.ts'
 import { PENDING_LINK, pdTime, STANDARD_FIELDS_KEY } from './contacts.ts'
 import { applySourceTimes, withSyncProject } from './context.ts'
@@ -49,9 +50,6 @@ import { ensureMember, type SyncedUser } from './users.ts'
 // - Проблемы поднимаются после транзакции записи, своими транзакциями (links.ts): без названий и
 //   имён — только id и код.
 
-/** Валюты сделки CRM (`deal.currency`, 0010_deals). Другая валюта — UNKNOWN_CURRENCY (В13). */
-export const DEAL_CURRENCIES = ['EUR', 'UAH', 'USD'] as const
-
 /**
  * Сделка Pipedrive без контакта (В11): `stub` — контакт-заглушка NO_CONTACT_STUB_NAME, своя у
  * каждой сделки (иначе открытые сделки без контакта в воронке столкнулись бы на
@@ -79,10 +77,6 @@ const DEAL_ISSUE_CODES = [OPEN_DEAL_CONFLICT, UNKNOWN_CURRENCY, NO_CONTACT, PEND
 
 /** Сущность Pipedrive в проблемах и `pipedrive_unmapped`. */
 const ENTITY = 'deal'
-
-/** Пределы столбцов сделки (0010_deals): название, сумма numeric(14, 2) не меньше 0. */
-const TITLE_MAX = 200
-const AMOUNT_MAX = 999_999_999_999.99
 
 // Сделка Pipedrive v2 (`/api/v2/deals`, `/api/v2/deals/archived`): только нужные поля.
 const pipedriveId = z.number().int().positive()
@@ -114,8 +108,6 @@ const dealSchema = z.object({
   expected_close_date: z.string().nullish(),
   lost_reason: z.string().nullish(),
 })
-
-export type DealStatus = 'open' | 'won' | 'lost'
 
 /** Сделка Pipedrive в виде CRM. */
 export interface PdDeal {
@@ -179,13 +171,13 @@ export function toDeal(raw: unknown): PdDeal {
 
   const rawTitle = (pd.title ?? '').trim()
   let title = rawTitle === '' ? `Pipedrive ${pd.id}` : rawTitle
-  if (title.length > TITLE_MAX) {
+  if (title.length > MAX_TITLE_LENGTH) {
     unmapped.title = pd.title
-    title = title.slice(0, TITLE_MAX).trimEnd()
+    title = title.slice(0, MAX_TITLE_LENGTH).trimEnd()
   }
 
   let amount = Math.round((pd.value ?? 0) * 100) / 100
-  if (!Number.isFinite(amount) || amount < 0 || amount > AMOUNT_MAX) {
+  if (!Number.isFinite(amount) || amount < 0 || amount > MAX_AMOUNT) {
     unmapped.value = pd.value
     amount = 0
   }
@@ -274,6 +266,12 @@ export interface DealWrite {
   outcome: DealOutcome
 }
 
+/**
+ * Итог записи в проекте маршрута. `current` — там живая копия этой версии или новее: копии в
+ * других проектах можно класть в корзину (перенос), в том числе повтором той же версии.
+ */
+type RouteWrite = Omit<DealWrite, 'projectId'> & { current: boolean }
+
 /** Проблемы прохода записи: открыть и закрыть после транзакции. */
 interface PendingIssues {
   raise: PipedriveIssue[]
@@ -289,11 +287,6 @@ const dealKey = (projectId: string | null, pipedriveId: number | string, code: s
   projectId,
   code,
 })
-
-/** Закрыть все проблемы сделки `pipedriveId` в проекте (сделка удалена, слита, перенесена). */
-function resolveAll(issues: PendingIssues, projectId: string, pipedriveId: number | string) {
-  for (const code of DEAL_ISSUE_CODES) issues.resolve.push(dealKey(projectId, pipedriveId, code))
-}
 
 async function flushIssues(
   db: Kysely<Database>,
@@ -331,22 +324,26 @@ async function dealRow(trx: Transaction<Database>, pipedriveId: number) {
 type DealRow = NonNullable<Awaited<ReturnType<typeof dealRow>>>
 
 /**
- * Копии сделки Pipedrive `pipedriveId` по проектам: проект → id сделки по ссылке. Ссылки под
+ * id всех проектов по порядку. Копии и проблемы сделки ищутся в каждом: ссылки и проблемы под
  * RLS, поэтому каждый проект читается в своей транзакции.
  */
-export async function dealCopies(
-  db: Kysely<Database>,
-  pipedriveId: number,
-): Promise<Map<string, string>> {
-  // shortcut: проекты и ссылки читаются на каждую сделку (по транзакции на проект), when
-  // первичная загрузка (тикет 15) упрётся во время — читать ссылки один раз на проход.
-  const projects = await db.selectFrom('project').select('id').orderBy('id').execute()
-  const copies = new Map<string, string>()
-  for (const { id } of projects) {
-    const linked = await withProject(db, id, (trx) => findLinked(trx, 'deal', pipedriveId))
-    if (linked !== null) copies.set(id, linked)
-  }
-  return copies
+async function projectIds(db: Kysely<Database>): Promise<string[]> {
+  // shortcut: проекты, ссылки и проблемы читаются на каждую сделку (по транзакции на проект),
+  // when первичная загрузка (тикет 15) упрётся во время — читать ссылки один раз на проход.
+  const rows = await db.selectFrom('project').select('id').orderBy('id').execute()
+  return rows.map((r) => r.id)
+}
+
+/** Закрывает открытые проблемы сделки (DEAL_ISSUE_CODES) в проекте транзакции. */
+async function resolveDealIssues(trx: Transaction<Database>, pipedriveId: number | string) {
+  await trx
+    .updateTable('pipedrive_issue')
+    .set({ resolved_at: sql`now()` })
+    .where('entity', '=', ENTITY)
+    .where('pipedrive_id', '=', String(pipedriveId))
+    .where('code', 'in', [...DEAL_ISSUE_CODES])
+    .where('resolved_at', 'is', null)
+    .execute()
 }
 
 /** Сделка — в корзину (без автора: удалила синхронизация). Уже в корзине — без изменений. */
@@ -397,10 +394,12 @@ async function unlinkAbsorbed(trx: Transaction<Database>, id: string, pipedriveI
 
 /**
  * Копия сделки уходит из проекта транзакции: удалена в Pipedrive (`deletion`) или перенесена в
- * воронку другого проекта. Не основной id копии — снимается только его ссылка. Иначе, если
- * версия `updatedAt` новее копии, — копия в корзину и её `updated_at` = `updatedAt`: более
- * старая живая версия её из корзины не вернёт. При удалении снимаются и ссылки перенесённых в
- * копию id (unlinkAbsorbed); при переносе они остаются.
+ * воронку другого проекта. Не основной id копии — снимается только его ссылка. Копия новее
+ * версии `updatedAt` — не трогается. Иначе копия в корзину вместе со своей заглушкой (В11), и
+ * её `updated_at` = `updatedAt`: более старая живая версия её из корзины не вернёт. Та же
+ * версия кладёт в корзину и копию, которую вернули из корзины мимо синхронизации: повтор
+ * переноса доделывает прерванный. При удалении снимаются и ссылки перенесённых в копию id
+ * (unlinkAbsorbed); при переносе они остаются. `trashed` — копия ушла в корзину сейчас.
  */
 async function retireCopy(
   trx: Transaction<Database>,
@@ -410,11 +409,35 @@ async function retireCopy(
   deletion: boolean,
 ): Promise<DealOutcome> {
   if (await unlinkMerged(trx, row.id, pipedriveId)) return 'unlinked'
-  if (updatedAt !== null && !isNewer(updatedAt, row.updated_at)) return 'unchanged'
+  if (updatedAt !== null && isNewer(row.updated_at, updatedAt)) return 'unchanged'
   const moved = await trashRow(trx, row.id)
+  if (moved) await trashStubContact(trx, pipedriveId)
   if (deletion) await unlinkAbsorbed(trx, row.id, pipedriveId)
-  if (updatedAt !== null) await applySourceTimes(trx, 'deal', row.id, { updated_at: updatedAt })
-  return moved || updatedAt !== null ? 'trashed' : 'unchanged'
+  if (updatedAt !== null && isNewer(updatedAt, row.updated_at)) {
+    await applySourceTimes(trx, 'deal', row.id, { updated_at: updatedAt })
+  }
+  return moved ? 'trashed' : 'unchanged'
+}
+
+/**
+ * Сделка уходит из проекта `projectId` (retireCopy) — своя транзакция. Проблемы сделки там
+ * закрываются, и когда копии нет (сделку там так и не записали); не закрываются, только если
+ * копия новее версии `updatedAt` — сделка там жива, проблемы её.
+ */
+async function retireIn(
+  db: Kysely<Database>,
+  projectId: string,
+  pipedriveId: number,
+  updatedAt: Date | null,
+  deletion: boolean,
+): Promise<Omit<DealWrite, 'projectId'>> {
+  return withSyncProject(db, projectId, async (trx) => {
+    const row = await dealRow(trx, pipedriveId)
+    const outcome = row ? await retireCopy(trx, row, pipedriveId, updatedAt, deletion) : 'skipped'
+    const newer = row !== null && updatedAt !== null && isNewer(row.updated_at, updatedAt)
+    if (!(outcome === 'unchanged' && newer)) await resolveDealIssues(trx, pipedriveId)
+    return { id: row?.id ?? null, outcome }
+  })
 }
 
 /**
@@ -496,9 +519,10 @@ async function trashStubContact(trx: Transaction<Database>, dealPipedriveId: num
 }
 
 /**
- * Запись (контакт или организация) проекта транзакции по ссылке Pipedrive; нет — null. Копия
- * в корзине подходит: сделка Pipedrive на неё ссылается, а вернуть копию из корзины — дело
- * записи контакта или организации (тикет 09), не сделки.
+ * Живая запись (контакт или организация) проекта транзакции по ссылке Pipedrive; нет — null.
+ * Копия в корзине — тоже null (PENDING_LINK): живая сделка снова показала бы её через охват
+ * контактов (contacts/scope.ts), а очистка корзины её бы не стёрла. Вернуть копию из корзины —
+ * дело записи контакта или организации (тикет 09).
  */
 async function linkedParty(
   trx: Transaction<Database>,
@@ -510,8 +534,18 @@ async function linkedParty(
   // Копию могла стереть очистка корзины — ссылка осталась, записи нет.
   const row =
     entity === 'contact'
-      ? await trx.selectFrom('contact').select('id').where('id', '=', id).executeTakeFirst()
-      : await trx.selectFrom('organization').select('id').where('id', '=', id).executeTakeFirst()
+      ? await trx
+          .selectFrom('contact')
+          .select('id')
+          .where('id', '=', id)
+          .where('deleted_at', 'is', null)
+          .executeTakeFirst()
+      : await trx
+          .selectFrom('organization')
+          .select('id')
+          .where('id', '=', id)
+          .where('deleted_at', 'is', null)
+          .executeTakeFirst()
   return row?.id ?? null
 }
 
@@ -711,13 +745,12 @@ async function check(
     const live = pd.status === 'open' && pd.archivedAt === null
     const other =
       live && contact !== 'stub' ? await openRival(trx, pipelineId, contact, row?.id ?? null) : null
+    // OPEN_DEAL_CONFLICT закрывает только состоявшаяся запись (writeDeal): закрытая здесь, при
+    // блокировке позже вытесненная сделка осталась бы в архиве без проверки (displacedByConflict).
     if (other && !laterThan(pd, other)) {
       verdict(OPEN_DEAL_CONFLICT, false)
-    } else {
-      issues.resolve.push(key(OPEN_DEAL_CONFLICT))
-      if (other?.pipedriveId !== undefined) {
-        rival = { id: other.id, pipedriveId: other.pipedriveId }
-      }
+    } else if (other?.pipedriveId !== undefined) {
+      rival = { id: other.id, pipedriveId: other.pipedriveId }
     }
   }
 
@@ -744,11 +777,18 @@ async function writeDeal(
   pd: PdDeal,
   raw: unknown,
   issues: PendingIssues,
-): Promise<Omit<DealWrite, 'projectId'>> {
+): Promise<RouteWrite> {
   const row = await dealRow(trx, pd.pipedriveId)
   if (row && !isNewer(pd.updatedAt, row.updated_at) && !(await displacedByConflict(trx, row, pd))) {
-    // Та же версия, но организации в проекте раньше не было (PENDING_LINK) — досвязать.
-    if (row.organization_id === null && pd.organizationPipedriveId !== null) {
+    const live = row.deleted_at === null
+    // Та же версия, но организации в проекте раньше не было (PENDING_LINK) — досвязать. Только
+    // живой сделке и только той же версией: в более старой версии организация могла быть другой.
+    if (
+      live &&
+      sameTime(pd.updatedAt, row.updated_at) &&
+      row.organization_id === null &&
+      pd.organizationPipedriveId !== null
+    ) {
       const organizationId = await linkedParty(trx, 'organization', pd.organizationPipedriveId)
       if (organizationId !== null) {
         await trx
@@ -759,13 +799,14 @@ async function writeDeal(
         issues.resolve.push(dealKey(projectId, pd.pipedriveId, PENDING_LINK))
       }
     }
-    return { id: row.id, outcome: 'unchanged' }
+    return { id: row.id, outcome: 'unchanged', current: live }
   }
 
+  const blocked = { id: row?.id ?? null, outcome: 'blocked', current: false } as const
   const resolved = await check(trx, projectId, pd, row, ctx.noContact ?? NO_CONTACT_MODE, issues)
-  if (resolved === null) return { id: row?.id ?? null, outcome: 'blocked' }
+  if (resolved === null) return blocked
   const owner = await resolveOwner(trx, projectId, pd.ownerPipedriveId, ctx.users, issues)
-  if (owner.blocked) return { id: row?.id ?? null, outcome: 'blocked' }
+  if (owner.blocked) return blocked
 
   // Сделка изменена позже соперницы: соперница — в архив CRM с блокирующей проблемой (В12).
   if (resolved.rival) {
@@ -792,7 +833,7 @@ async function writeDeal(
     pipeline_id: resolved.pipelineId,
     stage_id: resolved.stageId,
     status: pd.status,
-    lost_reason_id: pd.status === 'lost' ? resolved.lostReasonId : null,
+    lost_reason_id: resolved.lostReasonId,
     amount: pd.amount,
     currency: pd.currency ?? '',
     owner_id: owner.ownerId,
@@ -860,20 +901,17 @@ async function writeDeal(
     updated_at: pd.updatedAt,
     stage_changed_at: pd.stageChangedAt,
   })
-  return { id, outcome: row ? 'updated' : 'created' }
-}
-
-/** Копия сделки в проекте `projectId` — строка (для сравнения версий) или null. */
-async function copyRow(db: Kysely<Database>, projectId: string, pipedriveId: number) {
-  return withProject(db, projectId, (trx) => dealRow(trx, pipedriveId))
+  issues.resolve.push(dealKey(projectId, pd.pipedriveId, OPEN_DEAL_CONFLICT))
+  return { id, outcome: row ? 'updated' : 'created', current: true }
 }
 
 /**
  * Пишет сделку Pipedrive `raw` (запись `/api/v2/deals` или `/api/v2/deals/archived`) в проект
  * маршрута её воронки — своя транзакция `withSyncProject`, затем проблемы. Удалённая в Pipedrive
  * — в корзину во всех проектах с копией. Перенесённая в воронку другого проекта — в новом
- * проекте пишется, в старых, когда новая записана, — в корзину. Контакты и организации пишутся
- * раньше сделок (spec.md, порядок зависимостей).
+ * проекте пишется, в остальных, когда в новом живая копия этой версии, — в корзину, и проблемы
+ * сделки там закрываются. Контакты и организации пишутся раньше сделок (spec.md, порядок
+ * зависимостей).
  */
 export async function upsertDeal(ctx: DealSyncContext, raw: unknown): Promise<DealWrite[]> {
   const pd = toDeal(raw)
@@ -886,79 +924,64 @@ export async function upsertDeal(ctx: DealSyncContext, raw: unknown): Promise<De
   await resolveIssue(ctx.db, dealKey(null, pd.pipedriveId, NO_ROUTE))
   const { projectId } = route
 
-  // Копии в других проектах (сделку переносили между проектами). Версия не новее одной из них
-  // — устаревшая: в проекте маршрута не пишется, иначе две копии были бы живыми.
-  const others: { projectId: string; row: DealRow }[] = []
-  for (const other of (await dealCopies(ctx.db, pd.pipedriveId)).keys()) {
-    if (other === projectId) continue
-    const row = await copyRow(ctx.db, other, pd.pipedriveId)
-    if (row) others.push({ projectId: other, row })
+  // Один проход по проектам: копии сделки. Копия в другом проекте новее этой версии — версия
+  // устаревшая (сделку с тех пор перенесли): в проекте маршрута не пишется, иначе живых копий
+  // было бы две.
+  const others: string[] = []
+  let own: DealRow | null = null
+  let stale = false
+  for (const id of await projectIds(ctx.db)) {
+    const row = await withProject(ctx.db, id, (trx) => dealRow(trx, pd.pipedriveId))
+    if (id === projectId) own = row
+    else {
+      others.push(id)
+      if (row && isNewer(row.updated_at, pd.updatedAt)) stale = true
+    }
   }
-  if (others.some((o) => !isNewer(pd.updatedAt, o.row.updated_at))) {
-    const own = await copyRow(ctx.db, projectId, pd.pipedriveId)
-    return [{ projectId, id: own?.id ?? null, outcome: 'unchanged' }]
-  }
+  if (stale) return [{ projectId, id: own?.id ?? null, outcome: 'unchanged' }]
 
   const issues = newIssues()
-  const write = await withSyncProject(ctx.db, projectId, (trx) =>
+  const { current, ...write } = await withSyncProject(ctx.db, projectId, (trx) =>
     writeDeal(trx, ctx, projectId, pd, raw, issues),
   )
   await flushIssues(ctx.db, projectId, issues)
   const writes: DealWrite[] = [{ projectId, ...write }]
-  if (write.outcome !== 'created' && write.outcome !== 'updated') return writes
+  if (!current) return writes
 
-  // Записана в новом проекте — копии в старых проектах в корзину.
+  // В проекте маршрута живая копия этой версии — копии в других проектах в корзину, проблемы
+  // сделки там закрываются. И при повторе той же версии: прерванный перенос доделывается.
   for (const other of others) {
-    const moved = newIssues()
-    const outcome = await withSyncProject(ctx.db, other.projectId, async (trx) => {
-      const row = await dealRow(trx, pd.pipedriveId)
-      return row ? retireCopy(trx, row, pd.pipedriveId, pd.updatedAt, false) : 'skipped'
-    })
-    if (outcome !== 'unchanged') resolveAll(moved, other.projectId, pd.pipedriveId)
-    await flushIssues(ctx.db, other.projectId, moved)
-    writes.push({ projectId: other.projectId, id: other.row.id, outcome })
+    const retired = await retireIn(ctx.db, other, pd.pipedriveId, pd.updatedAt, false)
+    if (retired.id !== null) writes.push({ projectId: other, ...retired })
   }
   return writes
 }
 
 /**
- * Сделка удалена в Pipedrive (`is_deleted`, `status = deleted`): во всех проектах с копией —
- * retireCopy с удалением; проблемы сделки закрываются там и в проекте маршрута.
+ * Сделка удалена в Pipedrive (`is_deleted`, `status = deleted`): во всех проектах — retireIn с
+ * удалением (копии в корзину, проблемы сделки закрываются и там, где копии нет). Итог — по
+ * проектам с копией; копии нигде нет — `skipped` в проекте маршрута.
  */
 async function deleteDeal(db: Kysely<Database>, pd: PdDeal): Promise<DealWrite[]> {
   await resolveIssue(db, dealKey(null, pd.pipedriveId, NO_ROUTE))
-  const copies = await dealCopies(db, pd.pipedriveId)
-  const route = await findRoute(db, pd.pipelinePipedriveId)
-  const projects = [...new Set([...copies.keys(), ...(route ? [route.projectId] : [])])].sort()
   const writes: DealWrite[] = []
-  for (const projectId of projects) {
-    const issues = newIssues()
-    const write = await withSyncProject(
-      db,
-      projectId,
-      async (trx): Promise<Omit<DealWrite, 'projectId'>> => {
-        const row = await dealRow(trx, pd.pipedriveId)
-        if (!row) return { id: null, outcome: 'skipped' }
-        return {
-          id: row.id,
-          outcome: await retireCopy(trx, row, pd.pipedriveId, pd.updatedAt, true),
-        }
-      },
-    )
-    if (write.outcome !== 'unchanged') resolveAll(issues, projectId, pd.pipedriveId)
-    await flushIssues(db, projectId, issues)
-    writes.push({ projectId, ...write })
+  for (const projectId of await projectIds(db)) {
+    const retired = await retireIn(db, projectId, pd.pipedriveId, pd.updatedAt, true)
+    if (retired.id !== null) writes.push({ projectId, ...retired })
   }
-  return writes
+  if (writes.length > 0) return writes
+  const route = await findRoute(db, pd.pipelinePipedriveId)
+  return [{ projectId: route?.projectId ?? null, id: null, outcome: 'skipped' }]
 }
 
 /**
  * Удаление в Pipedrive без записи сделки (тикет 16: вебхук или ночная сверка): копии во всех
  * проектах — в корзину, ссылка удалённого id остаётся, ссылки перенесённых в копию id
- * снимаются. Не стирает: окончательно сделку сотрёт очистка корзины через 30 дней. Удалён
- * перенесённый id копии (проигравший при объединении) — снимается только его ссылка. `updatedAt`
- * — время удаления в Pipedrive: копия новее его не трогается, и более старая живая версия
- * копию из корзины не вернёт. Возвращает проекты, где копия ушла в корзину.
+ * снимаются, проблемы сделки закрываются. Не стирает: окончательно сделку сотрёт очистка
+ * корзины через 30 дней. Удалён перенесённый id копии (проигравший при объединении) —
+ * снимается только его ссылка. `updatedAt` — время удаления в Pipedrive: копия новее его не
+ * трогается, и более старая живая версия копию из корзины не вернёт. Возвращает проекты, где
+ * копия ушла в корзину.
  */
 export async function trashLinked(
   db: Kysely<Database>,
@@ -966,24 +989,19 @@ export async function trashLinked(
   updatedAt: Date | null = null,
 ): Promise<string[]> {
   const trashed: string[] = []
-  for (const projectId of (await dealCopies(db, pipedriveId)).keys()) {
-    const issues = newIssues()
-    const outcome = await withSyncProject(db, projectId, async (trx) => {
-      const row = await dealRow(trx, pipedriveId)
-      return row ? retireCopy(trx, row, pipedriveId, updatedAt, true) : 'skipped'
-    })
-    if (outcome !== 'unchanged') resolveAll(issues, projectId, pipedriveId)
-    await flushIssues(db, projectId, issues)
-    if (outcome === 'trashed') trashed.push(projectId)
+  for (const projectId of await projectIds(db)) {
+    const retired = await retireIn(db, projectId, pipedriveId, updatedAt, true)
+    if (retired.outcome === 'trashed') trashed.push(projectId)
   }
   return trashed
 }
 
 /**
- * Объединение сделок в Pipedrive (`merged_to_id`; тикет 16): в каждом проекте с копией
+ * Объединение сделок в Pipedrive (`merged_to_id`; тикет 16): в каждом проекте со ссылкой
  * проигравшей `loserPipedriveId` её ссылки (и id, слитые в неё раньше) переводятся на копию
- * победителя `winnerPipedriveId`, проигравшая — в корзину. Копии победителя в проекте нет —
- * копия проигравшей становится его копией и остаётся живой. Проблемы проигравшей закрываются.
+ * победителя `winnerPipedriveId`, проигравшая — в корзину вместе со своей заглушкой (В11).
+ * Копии победителя в проекте нет — копия проигравшей становится его копией и остаётся живой.
+ * Проблемы проигравшей закрываются.
  */
 export async function mergeLinked(
   db: Kysely<Database>,
@@ -991,10 +1009,10 @@ export async function mergeLinked(
   winnerPipedriveId: number,
 ): Promise<void> {
   if (loserPipedriveId === winnerPipedriveId) return
-  for (const projectId of (await dealCopies(db, loserPipedriveId)).keys()) {
-    const issues = newIssues()
-    resolveAll(issues, projectId, loserPipedriveId)
+  for (const projectId of await projectIds(db)) {
     await withSyncProject(db, projectId, async (trx) => {
+      if ((await findLinked(trx, 'deal', loserPipedriveId)) === null) return
+      await resolveDealIssues(trx, loserPipedriveId)
       const loser = await dealRow(trx, loserPipedriveId)
       const winner = await dealRow(trx, winnerPipedriveId)
       if (winner && loser && winner.id !== loser.id) {
@@ -1006,7 +1024,7 @@ export async function mergeLinked(
           .where('entity_id', '=', loser.id)
           .execute()
         for (const { external_id } of absorbed) await relink(trx, 'deal', winner.id, external_id)
-        await trashRow(trx, loser.id)
+        if (await trashRow(trx, loser.id)) await trashStubContact(trx, loserPipedriveId)
       } else if (winner && !loser) {
         // Копию проигравшей уже стёрла очистка корзины: ссылка — победителю.
         await relink(trx, 'deal', winner.id, loserPipedriveId)
@@ -1024,6 +1042,5 @@ export async function mergeLinked(
           .execute()
       }
     })
-    await flushIssues(db, projectId, issues)
   }
 }

@@ -2,6 +2,8 @@ import { withProject } from '@alpi/db'
 import { sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createPipedriveClient } from '../pipedrive-filters/client.ts'
+import { purgeProjectTrash } from '../trash/purge.ts'
+import { PIPEDRIVE_UNMAPPED_PURGE, TRASH_PURGERS } from '../trash/purgers.ts'
 import { indexDeals, projectTargets, upsertContact, upsertOrganization } from './contacts.ts'
 import {
   type DealSyncContext,
@@ -133,8 +135,8 @@ const organizations = [
   },
 ]
 
-/** Персоны 901–930; 950 и организация 851 приходят позже (PENDING_LINK). */
-const persons = Array.from({ length: 30 }, (_, i) =>
+/** Персоны 901–940; 950 и организация 851 приходят позже (PENDING_LINK). */
+const persons = Array.from({ length: 40 }, (_, i) =>
   person(901 + i, i === 0 ? { org_id: 801 } : {}),
 )
 
@@ -861,6 +863,232 @@ describe('запись', () => {
     expect(await trashLinked(sync.appDb, 1100, new Date(T3))).toEqual([franch])
     const row = await dealRow(copy.id)
     expect([row.deleted_at === null, iso(row.updated_at)]).toEqual([false, at(T3)])
+  })
+
+  it('проблемы сделки в проекте без копии закрываются: перенос после UNKNOWN_CURRENCY, удаление после PENDING_LINK; при переносе — и в проекте старой копии', async () => {
+    // Валюта PLN в ALPI — копии нет; сделку перенесли во «Франч» с EUR.
+    await upsert(deal(1150, { person_id: 905, currency: 'PLN', status: 'won', won_time: T1 }))
+    expect(await openIssues(1150)).toEqual([
+      { code: 'UNKNOWN_CURRENCY', project_id: alpi, blocking: true },
+    ])
+    const [moved] = await upsert(
+      deal(1150, {
+        person_id: 905,
+        currency: 'EUR',
+        status: 'won',
+        won_time: T1,
+        pipeline_id: PIPELINE_FRANCH,
+        stage_id: 21,
+        update_time: T2,
+      }),
+    )
+    expect(moved?.outcome).toBe('created')
+    expect(await openIssues(1150)).toEqual([])
+
+    // Контакт не пришёл в ALPI — копии нет; сделку удалили уже из воронки «Франча».
+    await upsert(deal(1151, { person_id: 951 }))
+    expect(await openIssues(1151)).toEqual([
+      { code: 'PENDING_LINK', project_id: alpi, blocking: true },
+    ])
+    const writes = await upsert(
+      deal(1151, {
+        person_id: 951,
+        pipeline_id: PIPELINE_FRANCH,
+        stage_id: 21,
+        status: 'deleted',
+        update_time: T2,
+      }),
+    )
+    expect(writes).toEqual([{ projectId: franch, id: null, outcome: 'skipped' }])
+    expect(await openIssues(1151)).toEqual([])
+
+    // Копия в ALPI без организации (PENDING_LINK не блокирующая) — перенос её закрывает.
+    await upsert(deal(1152, { person_id: 905, org_id: 852, status: 'won', won_time: T1 }))
+    expect(await openIssues(1152)).toEqual([
+      { code: 'PENDING_LINK', project_id: alpi, blocking: false },
+    ])
+    await upsert(
+      deal(1152, {
+        person_id: 905,
+        status: 'won',
+        won_time: T1,
+        pipeline_id: PIPELINE_FRANCH,
+        stage_id: 21,
+        update_time: T2,
+      }),
+    )
+    expect(await openIssues(1152)).toEqual([])
+  })
+
+  it('прерванный перенос: старая копия снова жива — повтор той же версии кладёт её в корзину', async () => {
+    const won = { person_id: 905, status: 'won', won_time: T1 }
+    await upsert(deal(1153, won))
+    const old = await dealIn(1153, alpi)
+    const moved = { ...won, pipeline_id: PIPELINE_FRANCH, stage_id: 21, update_time: T2 }
+    await upsert(deal(1153, moved))
+    expect((await dealRow(old.id)).deleted_at).not.toBeNull()
+    // Шаг корзины старого проекта не прошёл (так его воспроизводит служебная роль).
+    await sync.owner
+      .updateTable('deal')
+      .set({ deleted_at: null })
+      .where('id', '=', old.id)
+      .execute()
+    const writes = await upsert(deal(1153, moved))
+    expect(writes.map((w) => [w.projectId, w.outcome])).toEqual([
+      [franch, 'unchanged'],
+      [alpi, 'trashed'],
+    ])
+    expect((await dealRow(old.id)).deleted_at).not.toBeNull()
+    expect((await dealIn(1153, franch)).deleted_at).toBeNull()
+  })
+
+  it('та же версия досвязывает организацию, более старая — нет', async () => {
+    await upsert(deal(1154, { person_id: 926, status: 'won', won_time: T1, update_time: T3 }))
+    const [older] = await upsert(
+      deal(1154, { person_id: 926, org_id: 801, status: 'won', won_time: T1, update_time: T2 }),
+    )
+    expect(older?.outcome).toBe('unchanged')
+    expect((await dealIn(1154)).organization_id).toBeNull()
+  })
+
+  it('заглушка уходит в корзину вместе со сделкой: удаление, перенос, проигрыш объединения; восстановление её возвращает', async () => {
+    const stubOf = async (dealPd: number, projectId: string = alpi) => {
+      const id = await linked('contact', stubContactKey(dealPd), projectId)
+      const row = await sync.owner
+        .selectFrom('contact')
+        .select('deleted_at')
+        .where('id', '=', id ?? '')
+        .executeTakeFirstOrThrow()
+      return row.deleted_at === null ? 'live' : 'trashed'
+    }
+    await upsert(deal(1160, { person_id: null }))
+    await upsert(deal(1160, { person_id: null, status: 'deleted', update_time: T2 }))
+    expect(await stubOf(1160)).toBe('trashed')
+    await upsert(deal(1160, { person_id: null, update_time: T3 }))
+    expect((await dealIn(1160)).deleted_at).toBeNull()
+    expect(await stubOf(1160)).toBe('live')
+
+    await upsert(deal(1161, { person_id: null }))
+    await upsert(
+      deal(1161, { person_id: null, pipeline_id: PIPELINE_FRANCH, stage_id: 21, update_time: T2 }),
+    )
+    expect(await stubOf(1161)).toBe('trashed')
+    expect(await stubOf(1161, franch)).toBe('live')
+
+    await upsert(deal(1162, { person_id: null }))
+    await upsert(deal(1163, { person_id: 927, status: 'won', won_time: T1 }))
+    await mergeLinked(sync.appDb, 1162, 1163)
+    expect(await stubOf(1162)).toBe('trashed')
+  })
+
+  it('вытесненная сделка: запись заблокирована по другой причине — OPEN_DEAL_CONFLICT не снимается', async () => {
+    await upsert(deal(1170, { person_id: 928, update_time: T1 }))
+    await upsert(deal(1171, { person_id: 928, update_time: T2 }))
+    await upsert(deal(1171, { person_id: 928, status: 'won', won_time: T3, update_time: T3 }))
+    const [blocked] = await upsert(deal(1170, { person_id: 928, owner_id: PD_NO_EMAIL }))
+    expect(blocked?.outcome).toBe('blocked')
+    expect(await openIssues(1170)).toEqual([
+      { code: 'OPEN_DEAL_CONFLICT', project_id: alpi, blocking: true },
+    ])
+    const [written] = await upsert(deal(1170, { person_id: 928 }))
+    expect(written?.outcome).toBe('updated')
+    expect((await dealIn(1170)).archived_at).toBeNull()
+    expect(await openIssues(1170)).toEqual([])
+  })
+
+  it('копия контакта в корзине — не связь: PENDING_LINK, сделки нет', async () => {
+    await sync.owner
+      .updateTable('contact')
+      .set({ deleted_at: sql`now()` })
+      .where('id', '=', (await linked('contact', 929, alpi)) ?? '')
+      .execute()
+    const [write] = await upsert(deal(1180, { person_id: 929 }))
+    expect(write?.outcome).toBe('blocked')
+    expect(await copies(1180)).toEqual([])
+    expect(await openIssues(1180)).toEqual([
+      { code: 'PENDING_LINK', project_id: alpi, blocking: true },
+    ])
+  })
+
+  it('открытую сделку CRM без ссылки Pipedrive синхронизация не вытесняет', async () => {
+    const { id } = await sync.owner
+      .insertInto('deal')
+      .values({
+        project_id: alpi,
+        title: 'Угода CRM',
+        pipeline_id: (await linked('pipeline', PIPELINE_ALPI, alpi)) ?? '',
+        stage_id: (await linked('stage', 11, alpi)) ?? '',
+        primary_contact_id: (await linked('contact', 930, alpi)) ?? '',
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow()
+    // Сделка CRM изменена раньше сделки Pipedrive: по времени её вытеснили бы.
+    await sync.owner.updateTable('deal').set({ updated_at: T1 }).where('id', '=', id).execute()
+    const [write] = await upsert(deal(1190, { person_id: 930, update_time: T5 }))
+    expect(write).toEqual({ projectId: alpi, id: null, outcome: 'blocked' })
+    expect(await openIssues(1190)).toEqual([
+      { code: 'OPEN_DEAL_CONFLICT', project_id: alpi, blocking: true },
+    ])
+    const crm = await dealRow(id)
+    expect([crm.status, crm.archived_at, crm.deleted_at]).toEqual(['open', null, null])
+  })
+
+  it('удаление старше копии — копия жива', async () => {
+    await upsert(deal(1191, { person_id: 926, status: 'won', won_time: T1, update_time: T3 }))
+    const id = (await dealIn(1191)).id
+    const writes = await upsert(deal(1191, { person_id: 926, status: 'deleted', update_time: T2 }))
+    expect(writes).toEqual([{ projectId: alpi, id, outcome: 'unchanged' }])
+    expect((await dealRow(id)).deleted_at).toBeNull()
+  })
+
+  it('ничья по update_time — открыта сделка с большим id Pipedrive, в любом порядке', async () => {
+    await upsert(deal(1201, { person_id: 931 }))
+    const [smaller] = await upsert(deal(1200, { person_id: 931 }))
+    expect(smaller?.outcome).toBe('blocked')
+    expect((await dealIn(1201)).archived_at).toBeNull()
+
+    await upsert(deal(1202, { person_id: 932 }))
+    const [bigger] = await upsert(deal(1203, { person_id: 932 }))
+    expect(bigger?.outcome).toBe('created')
+    expect((await dealIn(1202)).archived_at).not.toBeNull()
+    expect(await openIssues(1202)).toEqual([
+      { code: 'OPEN_DEAL_CONFLICT', project_id: alpi, blocking: true },
+    ])
+  })
+
+  it('строка pipedrive_unmapped сделки переживает очистку корзины (тикет 28): создание и перенос', async () => {
+    const extra = { title: 'Ю'.repeat(205), custom_fields: { [`c${'9'.padStart(39, '0')}`]: 'x' } }
+    await upsert(deal(1210, { person_id: 933, ...extra }))
+    const won = { person_id: 905, status: 'won', won_time: T1, ...extra }
+    await upsert(deal(1211, won))
+    await upsert(
+      deal(1211, { ...won, pipeline_id: PIPELINE_FRANCH, stage_id: 21, update_time: T2 }),
+    )
+    const unmapped = async () =>
+      (
+        await sync.owner
+          .selectFrom('pipedrive_unmapped')
+          .select(['project_id', 'entity_id', 'data'])
+          .where('entity_type', '=', 'deal')
+          .where('entity_id', 'in', ['1210', '1211'])
+          .execute()
+      )
+        .map(
+          (r) =>
+            `${r.project_id === alpi ? 'alpi' : 'franch'}:${r.entity_id}:${Object.keys(r.data).sort().join(',')}`,
+        )
+        .sort()
+    const before = await unmapped()
+    expect(before).toEqual([
+      'alpi:1210:custom_fields,standard_fields',
+      'alpi:1211:custom_fields,standard_fields',
+      'franch:1211:custom_fields,standard_fields',
+    ])
+    for (const project of [alpi, franch]) {
+      const deleted = await purgeProjectTrash(sync.appDb, project, TRASH_PURGERS)
+      expect(deleted).toHaveProperty(PIPEDRIVE_UNMAPPED_PURGE)
+    }
+    expect(await unmapped()).toEqual(before)
   })
 
   it('исходящих событий нет, журнал пуст; обязательные поля этапа не мешают записи', async () => {
