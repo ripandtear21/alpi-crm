@@ -272,3 +272,27 @@ async function retireIn(
 3. Как доделывается перенос, прерванный после записи в новом проекте?
    - Ответ: повтор той же версии видит живую копию в проекте маршрута (`current`) и снова кладёт копии других проектов в корзину.
    - Строки: `apps/api/src/pipedrive-sync/deals.ts:991-1012`
+
+## 9. Что нашёл review и что осталось
+
+> NARROW: VERIFIED
+>
+> Узкий круг 5 (30c8099d..429b1e8d): все утверждения отчёта исполнителя подтвердились.
+>
+> Act on: ничего.
+>
+> Noted:
+> - `apps/api/src/pipedrive-sync/deals.ts:464-465`: при `resolve && !newer` закрываются все проблемы; иначе копия, ушедшая в корзину, закрывает только неблокирующие (`:353`). `retireCopy` (`:436`) не кладёт в корзину копию новее версии, поэтому путь с `resolve=true` не изменился.
+> - Цена: блокирующая проблема самой старой версии остаётся открытой до следующей записи — долг (г) в «Результате» тикета вместе с требованием к тикету 16 (версия Pipedrive в `pipedrive_issue`).
+>
+> Проверено: vitest `deals.test.ts` с тестами ревью M1/R1/R2/R4 — 39 из 40 (красный только R2, принятый долг (а)); без них 36/36; 13 мутантов красные; `pnpm lint` exit 0; `pnpm typecheck` exit 0; story-check exit 0.
+> Не удалось проверить: полный `pnpm test` локально — только CI по правилу владельца.
+>
+> Could not verify: настоящий Pipedrive (тесты на поддельном); вызовы из тикетов 15/16 ещё не написаны.
+
+Code: `apps/api/src/pipedrive-sync/deals.ts:464-465` · key lines: 464
+
+```ts
+    if (resolve && !newer) await resolveDealIssues(trx, pipedriveId)
+    else if (outcome === 'trashed') await resolveDealIssues(trx, pipedriveId, true)
+```
