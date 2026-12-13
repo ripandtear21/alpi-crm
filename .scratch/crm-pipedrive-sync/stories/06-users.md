@@ -159,55 +159,63 @@ Code: `apps/api/src/pipedrive-sync/users.ts:245-257` · key lines: 245, 246, 253
 
 ## 6. Новое участие учётной записи с несменённым временным паролем — отключённым, проблема `MEMBER_NEEDS_REVIEW`
 
-Code: `apps/api/src/pipedrive-sync/users.ts:259-292` · key lines: 259, 264, 267, 279, 281, 282, 290
+Code: `apps/api/src/pipedrive-sync/users.ts:259-300` · key lines: 259, 267, 274, 278, 287, 288, 296
 ```ts
-  const member = await trx
-    .selectFrom('project_member')
-    .select('disabled_at')
-    .where('project_id', '=', projectId)
-    .where('user_id', '=', user.userId)
-    .forUpdate()
-    .executeTakeFirst()
+  const findMember = () =>
+    trx
+      .selectFrom('project_member')
+      .select('disabled_at')
+      .where('project_id', '=', projectId)
+      .where('user_id', '=', user.userId)
+      .forUpdate()
+      .executeTakeFirst()
+  let member = await findMember()
   let problem: PipedriveIssue | null = null
   if (!member) {
-    const role = await trx
-      .selectFrom('role')
-      .select('id')
-      .where('project_id', '=', projectId)
-      .where('template_key', '=', 'manager')
-      .executeTakeFirst()
-    if (!role) throw new Error(`в проекте ${projectId} нет роли «менеджер» (шаблон manager)`)
     // Учётная запись блокируется только здесь, перед новым участием: выдача пароля
     // (members/service.ts) ждёт этой транзакции и увидит новое участие в проверке других
     // проектов, а пароль, выданный раньше, lockAccount видит после ожидания блокировки. Строки
     // участия ещё нет, так что порядок «сначала "user", потом участие» не нарушается.
     const account = await lockAccount(trx, { id: user.userId })
     if (!account) throw new Error(`учётной записи ${user.userId} нет`)
-    const needsReview = user.active && account.mustChangePassword
-    if (needsReview) problem = issue('MEMBER_NEEDS_REVIEW', false)
-    await trx
-      .insertInto('project_member')
-      .values({
-        project_id: projectId,
-        user_id: user.userId,
-        role_id: role.id,
-        team_id: null,
-        disabled_at: user.active && !needsReview ? null : sql<Date>`now()`,
-      })
-      .execute()
+    // Пока ждали блокировку, другая запись синхронизации могла создать это участие (она тоже
+    // держала учётную запись) — тогда участие уже есть, вставка дала бы 23505.
+    member = await findMember()
+    if (!member) {
+      const role = await trx
+        .selectFrom('role')
+        .select('id')
+        .where('project_id', '=', projectId)
+        .where('template_key', '=', 'manager')
+        .executeTakeFirst()
+      if (!role) throw new Error(`в проекте ${projectId} нет роли «менеджер» (шаблон manager)`)
+      const needsReview = user.active && account.mustChangePassword
+      if (needsReview) problem = issue('MEMBER_NEEDS_REVIEW', false)
+      await trx
+        .insertInto('project_member')
+        .values({
+          project_id: projectId,
+          user_id: user.userId,
+          role_id: role.id,
+          team_id: null,
+          disabled_at: user.active && !needsReview ? null : sql<Date>`now()`,
+        })
+        .execute()
+    }
+  }
 ```
 
-- Что делает: участия нет — `ensureMember` блокирует учётную запись перед вставкой участия (строки участия ещё нет, так что порядок «сначала `"user"`, потом участие», как у выдачи пароля, не нарушается). Пользователь активен в Pipedrive, а временный пароль ещё не сменён (`must_change_password`) — участие «менеджер» создаётся отключённым, и вызывающему возвращается проблема `MEMBER_NEEDS_REVIEW` (не блокирующая). Со своим паролем участие включённое. Участие уже есть — учётная запись не блокируется, участие не трогается, проблема заново не поднимается.
+- Что делает: участия нет — `ensureMember` блокирует учётную запись перед вставкой участия (строки участия ещё нет, так что порядок «сначала `"user"`, потом участие», как у выдачи пароля, не нарушается). Пользователь активен в Pipedrive, а временный пароль ещё не сменён (`must_change_password`) — участие «менеджер» создаётся отключённым, и вызывающему возвращается проблема `MEMBER_NEEDS_REVIEW` (не блокирующая). Со своим паролем участие включённое. После ожидания блокировки участие читается заново: его могла создать другая запись синхронизации, которая держала ту же учётную запись, — тогда вставки нет, и дальше идёт ветка «участие есть». Участие уже есть — учётная запись не блокируется, участие не трогается, проблема заново не поднимается.
 - Почему здесь: решение владельца 2026-12-13 в тикете — «новое участие учётной записи с временным паролем синхронизация создаёт отключённым и поднимает проблему — против доступа во второй проект». Проверка `MEMBER_IN_OTHER_PROJECTS` (п. 6) идёт только в момент выдачи пароля, а пароль открывает все проекты учётной записи (ADR 0001). Признак сужен до `must_change_password` по max-review раунда 2: владелец сказал «с временным паролем», spec.md — «активный — включённое»; после смены пароль администратору другого проекта неизвестен. Блокировка только в ветке создания — тоже по max-review: иначе запись синхронизации держала бы учётные записи всех своих участников до конца. Код проблемы придуман здесь; экрана проблем ещё нет (тикет 21), поэтому подписи uk/ru нет.
 - Без него: администратор ALPI выдаёт пароль менеджеру, который пока только в ALPI; позже синхронизация «Франча» заводит ему включённое участие — и пароль, известный администратору ALPI, открывает «Франч». Без блокировки `"user"` в `ensureMember` выдача пароля, шедшая параллельно, не видна: участие создавалось включённым.
 - Требование: [Решение владельца 2026-12-13](../issues/06-users.md#done-when)
-- Риски и пробелы test-ов: мутант «не блокировать `"user"`» роняет два теста — новое участие ждёт выдачу пароля, и выдача ждёт новое участие (`403 MEMBER_IN_OTHER_PROJECTS`): с `FOR NO KEY UPDATE` ключ вставки участия выдачу уже не задерживает, держит только явная блокировка. Мутант «блокировать на каждом вызове» роняет тест, где `upsertUser` не ждёт записи с существующим участием. Две записи синхронизации с теми же пользователями в обратном порядке могут взаимно блокироваться на вставках участия и ссылок — долг тикетам 15/16 (записи по одной или повтор при 40P01). Проблема не видна до экрана проблем (тикет 21): в списке такое участие — обычное отключённое.
+- Риски и пробелы test-ов: мутант «не блокировать `"user"`» роняет два теста — новое участие ждёт выдачу пароля, и выдача ждёт новое участие (`403 MEMBER_IN_OTHER_PROJECTS`): с `FOR NO KEY UPDATE` ключ вставки участия выдачу уже не задерживает, держит только явная блокировка. Мутант «блокировать на каждом вызове» роняет тест, где `upsertUser` не ждёт записи с существующим участием. Мутант «не читать участие заново после блокировки» роняет тест двух записей одного нового пользователя в одном проекте (23505 `project_member_project_id_user_id_key`, найдено max-review раунда 3). Участие, созданное в ту же минуту экраном участников (`createMember`, `addExistingMember`), учётную запись не блокирует — такая гонка по-прежнему даёт 23505 и откат записи. Две записи синхронизации с теми же пользователями в обратном порядке могут взаимно блокироваться на вставках участия и ссылок — долг тикетам 15/16 (записи по одной или повтор при 40P01). Проблема не видна до экрана проблем (тикет 21): в списке такое участие — обычное отключённое.
 
 ## 7. Отключение участия без обратного включения
 
-Code: `apps/api/src/pipedrive-sync/users.ts:293-310` · key lines: 293, 294, 296, 304, 305, 306, 309
+Code: `apps/api/src/pipedrive-sync/users.ts:301-318` · key lines: 301, 302, 304, 312, 313, 314, 317
 ```ts
-  } else if (!user.active && member.disabled_at === null) {
+  if (member && !user.active && member.disabled_at === null) {
     try {
       await inSavepoint(trx, () =>
         trx
@@ -227,7 +235,7 @@ Code: `apps/api/src/pipedrive-sync/users.ts:293-310` · key lines: 293, 294, 296
   return { userId: user.userId, issue: problem }
 ```
 
-- Что делает: отключённый в Pipedrive — участие отключается (`disabled_at`), включённый обратно — участие не трогается. Если база не даёт отключить (тимлид — `TM002`, последний администратор — `AR002`, коды берутся из `members/service.ts`), участие остаётся, вызывающему уходит не блокирующая проблема `MEMBER_NOT_DISABLED`.
+- Что делает: участие есть (или его только что создала другая запись) и пользователь отключён в Pipedrive — участие отключается (`disabled_at`), включённый обратно — участие не трогается. Если база не даёт отключить (тимлид — `TM002`, последний администратор — `AR002`, коды берутся из `members/service.ts`), участие остаётся, вызывающему уходит не блокирующая проблема `MEMBER_NOT_DISABLED`.
 - Почему здесь: тикет, п. 3 — «участие отключается, обратно не включается»; роль и команда не меняются. Отказ базы в тикете не описан; точка сохранения `inSavepoint` — тот же приём, что в `members/service.ts`.
 - Без него: отключение тимлида в Pipedrive обрывало бы транзакцию записи сделки целиком.
 - Требование: [Что сделать, п. 3](../issues/06-users.md#что-сделать)
@@ -360,6 +368,7 @@ Code: `apps/web/src/routes/settings/members-page.tsx:331-344` · key lines: 331,
 - Раунд 1 после ревью: `pnpm vitest run apps/api/src/pipedrive-sync/users.test.ts apps/api/src/members/members.test.ts apps/web/src/routes/settings/members-page.test.tsx` — exit 0. Два мутанта — без отказа `MEMBER_BANNED` и без проверки чужой ссылки перед блокировкой — роняют по тесту.
 - Раунд 2 после max-review: `pnpm vitest run apps/api/src/pipedrive-sync/users.test.ts apps/api/src/members/members.test.ts apps/web/src/routes/settings/members-page.test.tsx` — exit 0, 63 теста; `pnpm vitest run apps/api/src/teams/teams.test.ts apps/api/src/deals/transfer.test.ts` — exit 0; `gate fast` — exit 0. Четыре мутанта — пароль в одном запросе с блокировкой у выдачи и у `upsertUser`, новое участие без взгляда на пароль, `ensureMember` без блокировки `"user"` — роняют по тесту.
 - Раунд 3 после max-review: `pnpm vitest run apps/api/src/middleware/mirror-mode.test.ts apps/api/src/pipedrive-sync/users.test.ts apps/api/src/members/members.test.ts apps/web/src/routes/settings/members-page.test.tsx` — exit 0, 77 тестов; `gate fast` — exit 0. Мутанты `FOR UPDATE` вместо `FOR NO KEY UPDATE` (40P01, ответ 500), блокировка учётной записи на каждом вызове `ensureMember`, `needsReview` по любому паролю — роняют по тесту; четыре мутанта раунда 2 снова красные.
+- Раунд 4 после max-review: тот же прогон плюс `apps/api/src/events/delivery.test.ts` — exit 0, 94 теста; `gate fast` — exit 0. Мутант «не читать участие заново после блокировки» роняет тест двух одновременных записей; мутанты раунда 3 и `ensureMember` без блокировки снова красные.
 
 ## Проверить себя
 
@@ -371,4 +380,4 @@ Code: `apps/web/src/routes/settings/members-page.tsx:331-344` · key lines: 331,
    - Строки: `apps/api/src/pipedrive-sync/users.ts:187-213`
 3. Пользователю выдали временный пароль в ALPI; потом синхронизация «Франча» ставит его ответственным сделки. Что будет с его участием во «Франче», и что — если он уже сменил пароль?
    - Ответ: пока пароль не сменён, участие «менеджер» создаётся отключённым и `ensureMember` возвращает `MEMBER_NEEDS_REVIEW`; после смены пароля (`must_change_password` снят) участие создаётся включённым.
-   - Строки: `apps/api/src/pipedrive-sync/users.ts:259-292`
+   - Строки: `apps/api/src/pipedrive-sync/users.ts:259-300`
