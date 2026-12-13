@@ -26,7 +26,7 @@ import {
   timeSchema,
 } from './pd-schema.ts'
 import { classifyImageUrl } from './probe.ts'
-import { projectIds } from './trash-links.ts'
+import { projectIds, trashRow } from './trash-links.ts'
 import { ensureOwner, type SyncedUser } from './users.ts'
 
 // Заметки из Pipedrive (тикет crm-pipedrive-sync/14; spec.md, «Запись»; ADR 0001, 0008).
@@ -290,7 +290,7 @@ async function crmFileSources(
     join file f on f.id::text = l.entity_id and f.project_id = l.project_id
     where l.entity_type = 'file'
       and l.source = ${PIPEDRIVE_SOURCE}
-      and l.external_id in (${sql.join(pdFileIds.map(String))})
+      and l.external_id = any(${pdFileIds.map(String)}::text[])
   `.execute(trx)
   const sources = new Map<number, string>()
   for (const row of rows) {
@@ -451,18 +451,11 @@ async function retireCopy(
   updatedAt: Date | null,
 ): Promise<NoteOutcome> {
   if (updatedAt !== null && isNewer(row.updated_at, updatedAt)) return 'unchanged'
-  // shortcut: свой запрос корзины вместо trashRow (trash-links.ts принимает только организацию,
-  // контакт и сделку), when trashRow примет 'note' (тикет 13 расширяет его тип) — вызвать его.
-  const moved = await trx
-    .updateTable('note')
-    .set({ deleted_at: sql`now()`, deleted_by: null })
-    .where('id', '=', row.id)
-    .where('deleted_at', 'is', null)
-    .executeTakeFirst()
+  const moved = await trashRow(trx, 'note', row.id)
   if (updatedAt !== null && isNewer(updatedAt, row.updated_at)) {
     await applySourceTimes(trx, 'note', row.id, { updated_at: updatedAt })
   }
-  return Number(moved.numUpdatedRows) > 0 ? 'trashed' : 'unchanged'
+  return moved ? 'trashed' : 'unchanged'
 }
 
 /**

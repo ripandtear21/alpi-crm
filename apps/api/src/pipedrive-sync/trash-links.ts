@@ -123,12 +123,12 @@ export async function unlinkAbsorbed(
 
 /**
  * Копия — в корзину (без автора: удалила синхронизация). Уже в корзине — без изменений.
- * Возвращает, ушла ли копия в корзину сейчас. Задачи (тикет 13) не объединяются, но в корзину
- * уходят так же.
+ * Возвращает, ушла ли копия в корзину сейчас. Задачи (тикет 13) и заметки (тикет 14) не
+ * объединяются, но в корзину уходят так же.
  */
 export async function trashRow(
   trx: Transaction<Database>,
-  entity: CopyEntity | 'task',
+  entity: CopyEntity | 'task' | 'note',
   id: string,
 ): Promise<boolean> {
   const result = await trx

@@ -53,11 +53,11 @@ function mapImgTags(html: string, fn: (attributes: string) => string): string {
 - Почему здесь: тикет, п. 2 — переписать `img` на путь файла CRM до очистки, иначе очистка его удалит. Один проход по строке — время линейно; ошибка резки (атрибут с `>`) уходит в безопасную сторону: адрес не заменён, картинку удаляет очистка, а годится ли файл (проект, тип), решает она же с проверкой по базе.
 - Без него: картинки, вставленные в заметки Pipedrive, пропали бы при переносе.
 - Требование: [Что сделать, п. 2](../issues/14-notes.md#что-сделать), [Done when, п. 4](../issues/14-notes.md#done-when)
-- Риски и пробелы test-ов: вид адреса картинки Pipedrive взят из пробного прогона (тикет 05) и поддельных данных; настоящие адреса сверит прогон с токеном.
+- Риски и пробелы test-ов: вид адреса картинки Pipedrive взят из пробного прогона (тикет 05) и поддельных данных; настоящие адреса сверит прогон с токеном. Тег `img` с `>` в атрибуте до `src` теряет картинку молча — без строки `pipedrive_unmapped` и без проблемы (долг в «Результате»).
 
 ## 4. Запись заметки — сделка, контакт, организация
 
-Code: `apps/api/src/pipedrive-sync/notes.ts:616-622` · key lines: 617, 618, 621
+Code: `apps/api/src/pipedrive-sync/notes.ts:609-615` · key lines: 610, 611, 614
 ```ts
 function targetKind(pd: PdNote, contactSomewhere: boolean): TargetKind {
   if (pd.dealPipedriveId !== null || pd.leadPipedriveId !== null) return 'deal'
@@ -76,7 +76,7 @@ function targetKind(pd: PdNote, contactSomewhere: boolean): TargetKind {
 
 ## 5. Та же версия доделывает перенос; смена сделки или контакта — UPDATE
 
-Code: `apps/api/src/pipedrive-sync/notes.ts:523-547` · key lines: 527, 528, 544, 546, 547
+Code: `apps/api/src/pipedrive-sync/notes.ts:516-540` · key lines: 520, 521, 537, 539, 540
 ```ts
   if (row && !isNewer(pd.updatedAt, row.updated_at)) {
     const live = row.deleted_at === null
@@ -113,7 +113,7 @@ Code: `apps/api/src/pipedrive-sync/notes.ts:523-547` · key lines: 527, 528, 544
 
 ## 6. Перенос между проектами и устаревшая версия
 
-Code: `apps/api/src/pipedrive-sync/notes.ts:677-708` · key lines: 680, 685, 693, 702, 704, 705
+Code: `apps/api/src/pipedrive-sync/notes.ts:670-701` · key lines: 673, 678, 686, 695, 697, 698
 ```ts
   const others = seen.filter((s) => s.projectId !== projectId)
   // Копия в другом проекте новее этой версии — версия устаревшая: не пишется, иначе живых копий
@@ -153,11 +153,11 @@ Code: `apps/api/src/pipedrive-sync/notes.ts:677-708` · key lines: 680, 685, 693
 - Почему здесь: то же правило у сделок (`deals.ts`, `upsertDeal`); бриф волны требует его у каждой сущности, которая переходит между проектами.
 - Без него: заметка перенесённой сделки осталась бы в старом проекте на копии в корзине.
 - Требование: [Что сделать, п. 6](../issues/14-notes.md#что-сделать)
-- Риски и пробелы test-ов: у `pipedrive_issue` нет версии (долг тикета 16): опоздавшая записанная версия закрывает проблемы других проектов.
+- Риски и пробелы test-ов: у `pipedrive_issue` нет версии (долг тикета 16): опоздавшая записанная версия закрывает проблемы других проектов. Сбой `flushIssues` после коммита оставляет проблему другого проекта открытой, повтор той же версии её не закроет — долг в «Результате».
 
 ## 7. convertNote — пересборка после переноса файла
 
-Code: `apps/api/src/pipedrive-sync/notes.ts:751-775` · key lines: 757, 758, 759, 763, 766
+Code: `apps/api/src/pipedrive-sync/notes.ts:744-768` · key lines: 750, 751, 752, 756, 759
 ```ts
 export async function convertNote(db: Kysely<Database>, pipedriveId: number): Promise<NoteWrite[]> {
   const writes: NoteWrite[] = []
@@ -194,7 +194,7 @@ export async function convertNote(db: Kysely<Database>, pipedriveId: number): Pr
 
 ## 8. Что сознательно не меняли
 
-- Общие модули (`trash-links.ts`, `fields.ts`, `users.ts`, `apps/api/src/notes/**`, `packages/shared/src/notes/**`) не правились. Корзина заметки — свой запрос в `retireCopy` с комментарием `shortcut:`: `trashRow` принимает только организацию, контакт и сделку; когда тикет 13 (PR #342) расширит его тип, вызвать его.
+- Общие модули (`fields.ts`, `users.ts`, `apps/api/src/notes/**`, `packages/shared/src/notes/**`) не правились. В `trash-links.ts` только тип `trashRow` расширен до `'note'`: корзина заметки (`retireCopy`) — общий `trashRow`, как у задач тикета 13.
 - Заметки в Pipedrive не объединяются — шагов объединения (`mergeLinkedCopies`) нет.
 - Закрепление заметок (`pinned_*_flag`) — тикет 25; комментарии к заметкам не переносятся (spec.md).
 
