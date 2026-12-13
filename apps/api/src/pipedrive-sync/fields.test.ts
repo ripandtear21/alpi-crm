@@ -6,6 +6,7 @@ import { withSyncProject } from './context.ts'
 import {
   crmFieldType,
   FIELD_DELETED,
+  FIELD_TYPE_CHANGED,
   fetchPdFields,
   filledFieldKeys,
   type MappedCustom,
@@ -564,6 +565,67 @@ describe('повтор прохода полей', () => {
     expect(await issues(project.id, gone.key)).toEqual([
       { entity: 'deal_field', code: FIELD_DELETED, blocking: false },
     ])
+  })
+})
+
+describe('смена типа поля в Pipedrive', () => {
+  it('varchar→enum и enum→varchar у заведённого поля: тип CRM прежний, проход не падает, остальные поля синхронизированы, значения нового вида — в pipedrive_unmapped', async () => {
+    const project = await newProject('Зміна типу')
+    const channel = newKey()
+    const status = newKey()
+    const other = newKey()
+    const first = [
+      field('Канал', 'varchar', { key: channel }),
+      field('Статус', 'enum', {
+        key: status,
+        options: [
+          { id: 101, label: 'Новий' },
+          { id: 102, label: 'Старий' },
+        ],
+      }),
+      field('Інше', 'varchar', { key: other }),
+    ]
+    await sync(project, first, [channel, status, other])
+
+    const second = [
+      field('Канал', 'enum', { key: channel, options: [{ id: 111, label: 'Сайт' }] }),
+      field('Статус', 'varchar', { key: status }),
+      field('Інше поле', 'varchar', { key: other }),
+      field('Нове поле', 'double'),
+    ]
+    const fresh = second[3]?.key ?? ''
+    const report = await sync(project, second, [channel, status, other, fresh])
+    expect(report.retyped).toEqual([channel, status])
+    expect(report.renamed).toEqual([other])
+    expect(report.created).toEqual([fresh])
+
+    const channelField = await crmField(project.id, channel)
+    expect(channelField?.type).toBe('text')
+    expect(channelField?.options).toEqual([])
+    const statusField = await crmField(project.id, status)
+    expect(statusField?.type).toBe('single_option')
+    expect(statusField?.options.map((o) => o.name_uk)).toEqual(['Новий', 'Старий'])
+    expect((await crmField(project.id, other))?.name_uk).toBe('Інше поле')
+    expect((await crmField(project.id, fresh))?.type).toBe('number')
+    for (const key of [channel, status]) {
+      expect(await issues(project.id, key)).toEqual([
+        { entity: 'deal_field', code: FIELD_TYPE_CHANGED, blocking: false },
+      ])
+    }
+
+    const mapped = await map(project, second, {
+      id: 9401,
+      custom_fields: { [channel]: 111, [status]: 'Будь-що', [other]: 'Текст', [fresh]: 5 },
+    })
+    expect(mapped.custom).toEqual({
+      [(await crmField(project.id, other))?.code ?? '']: 'Текст',
+      [(await crmField(project.id, fresh))?.code ?? '']: 5,
+    })
+    expect(mapped.unmappedFields.sort()).toEqual([channel, status].sort())
+    expect(await unmapped(project.id, 'deal', 9401)).toEqual({
+      [channel]: 111,
+      [status]: 'Будь-що',
+    })
   })
 })
 

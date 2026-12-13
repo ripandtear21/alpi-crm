@@ -71,6 +71,11 @@ export const PIPEDRIVE_FIELD_GROUP = 'Pipedrive'
 export const UNMAPPED_FIELD = 'UNMAPPED_FIELD'
 /** Проблема: связанного поля больше нет в Pipedrive; в CRM поле остаётся. */
 export const FIELD_DELETED = 'FIELD_DELETED'
+/**
+ * Проблема: тип связанного поля в Pipedrive сменился. Тип CRM остаётся прежним, значения нового
+ * вида уходят в `pipedrive_unmapped`.
+ */
+export const FIELD_TYPE_CHANGED = 'FIELD_TYPE_CHANGED'
 
 /** Путь описаний полей сущности CRM в API v2. */
 const PD_FIELD_PATHS: Record<FieldEntity, string> = {
@@ -186,6 +191,8 @@ export interface FieldSyncReport {
   optionsAdded: string[]
   /** Связанные поля, которых больше нет в Pipedrive (FIELD_DELETED). */
   deleted: string[]
+  /** Связанные поля, у которых в Pipedrive сменился тип (FIELD_TYPE_CHANGED). */
+  retyped: string[]
   /** Поля с данными в проекте, которым нет типа в CRM (UNMAPPED_FIELD). */
   unmapped: string[]
 }
@@ -212,6 +219,7 @@ export async function syncProjectFields(
     renamed: [],
     optionsAdded: [],
     deleted: [],
+    retyped: [],
     unmapped: [],
   }
   await withSyncProject(db, projectId, async (trx) => {
@@ -222,7 +230,7 @@ export async function syncProjectFields(
         ? []
         : await trx
             .selectFrom('field_definition')
-            .select(['id', 'name_uk', 'position', 'is_important', 'pipeline_visibility'])
+            .select(['id', 'type', 'name_uk', 'position', 'is_important', 'pipeline_visibility'])
             .where('entity', '=', entity)
             .where('id', 'in', linkedIdsSet)
             .execute()
@@ -244,14 +252,19 @@ export async function syncProjectFields(
     const seen = new Set<string>()
     for (const [index, pd] of fields.entries()) {
       seen.add(pd.key)
-      const type = crmFieldType(pd.type)
       if (isPurchaseField(entity, pd.name)) continue
+      const pdType = crmFieldType(pd.type)
+      const linkedId = fieldLinks.get(pd.key)
+      const existing = linkedId === undefined ? undefined : crmById.get(linkedId)
+      // Тип связанного поля — его тип в CRM: смена типа в Pipedrive не переносится (база не даёт
+      // вариантов полю без списка, field_option_type), значения нового вида mapCustomValues кладёт
+      // в pipedrive_unmapped.
+      const type = existing ? (existing.type as FieldType) : pdType
+      if (existing && pdType !== type) report.retyped.push(pd.key)
       if (type === null) {
         if (filled.has(pd.key)) report.unmapped.push(pd.key)
         continue
       }
-      const linkedId = fieldLinks.get(pd.key)
-      const existing = linkedId === undefined ? undefined : crmById.get(linkedId)
       if (!existing && !filled.has(pd.key)) continue
       const name = fieldName(pd.name, pd.key)
       const position = index + 1
@@ -298,7 +311,8 @@ export async function syncProjectFields(
             .execute()
         }
         // shortcut: смена типа поля в Pipedrive не переносится (тип CRM остаётся прежним, значения
-        // нового вида уходят в pipedrive_unmapped), when пробный прогон или опрос покажут такие поля.
+        // нового вида уходят в pipedrive_unmapped, проблема FIELD_TYPE_CHANGED), when пробный прогон
+        // или опрос покажут такие поля.
       }
       if (entity === 'deal') await writePipelines(trx, projectId, fieldId, pipelines)
       if (hasOptions(type)) {
@@ -321,6 +335,7 @@ export async function syncProjectFields(
   })
   for (const key of report.unmapped) await raiseIssue(db, issue(key, UNMAPPED_FIELD))
   for (const key of report.deleted) await raiseIssue(db, issue(key, FIELD_DELETED))
+  for (const key of report.retyped) await raiseIssue(db, issue(key, FIELD_TYPE_CHANGED))
   return report
 }
 
@@ -541,9 +556,12 @@ export async function mapCustomValues(
     }
     const linkedId = fieldLinks.get(key)
     const crm = linkedId === undefined ? undefined : crmFields.get(linkedId)
-    const value = crm
-      ? await convert(trx, key, crm.type as FieldType, raw, optionLinks, pd?.options ?? [])
-      : null
+    // Тип в Pipedrive сменился (FIELD_TYPE_CHANGED) — значение нового вида в CRM не пишется.
+    const sameType = !pd || crmFieldType(pd.type) === crm?.type
+    const value =
+      crm && sameType
+        ? await convert(trx, key, crm.type as FieldType, raw, optionLinks, pd?.options ?? [])
+        : null
     if (crm && value !== null) {
       custom[crm.code] = value
     } else {
