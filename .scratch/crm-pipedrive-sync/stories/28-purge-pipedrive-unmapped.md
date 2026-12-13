@@ -104,3 +104,73 @@ export async function purgeFromTrash(
 3. Почему крючок стоит в реестре последним, а не сразу после purger контактов?
    - Ответ: purger контактов стирает и скрытые сделки контакта уже после purger сделок; крючок после всех видит все стёртые в этом проходе записи, в той же транзакции.
    - Строки: `apps/api/src/trash/purgers.ts:221-225`
+
+## 7. Что нашёл review и что осталось
+
+> NARROW: VERIFIED
+>
+> Узкий круг (36594384..9aed3f7e): все утверждения отчёта исполнителя подтвердились. Крючок очистки стирает и строки слитых id, у которых синхронизация сняла ссылку; ручное «стереть из корзины» (`purgeFromTrash`) стирает строки записи в той же транзакции под RLS.
+>
+> Act on: ничего.
+>
+> Consider:
+> - Правило «строка без ссылки на живую запись стирается» держится на порядке записи: строка `pipedrive_unmapped` должна писаться в одной транзакции со ссылкой. Сейчас так у `contacts.ts:789`, `:935` (`relink` на `:811`, `:959`). Сделки тикета 11 должны писать так же — иначе строки полей брони (тикет 27) сотрёт суточная очистка. Требование передано в тикет 11.
+> - Гонка: синхронизация заново связывает слитый id одновременно с очисткой (`apps/api/src/trash/unmapped.ts:38-50`) — свежая строка может стереться, вернётся при следующей правке записи в Pipedrive. Окно узкое, описано в Code story.
+> - Сделки, которые ручное стирание контакта уносит мимо `purgeFromTrash` (`apps/api/src/deals/dependents.ts:35-39`), теряют строки только при суточной очистке (до 24 ч). Сейчас сделки строк не пишут.
+>
+> Noted:
+> - `apps/api/src/trash/unmapped.ts:61-75`: ручной путь соединяет по `project_id`, транзакция проекта запроса — изоляция в порядке.
+> - Строки слитых id удаляются сразу после `unlinkAbsorbed`; восстановление копии их не вернёт — данные устарели, так и задумано.
+>
+> Проверено: `pnpm lint` exit 0, `pnpm typecheck` exit 0, vitest `apps/api/src/trash/` exit 0 (29), contacts и deals exit 0 (74), четыре мутанта красные, story-check exit 0. CI 49164192203 зелёный.
+> Не удалось проверить: гонка разобрана только по коду; ручное стирание сделки и организации тестом не покрыто (тот же вызов).
+>
+> Could not verify: гонка повторной связи и очистки разобрана только по коду.
+
+Code: `apps/api/src/trash/unmapped.ts:38-50` · key lines: 38
+
+```ts
+    const { rows } = await sql<{ id: string }>`
+      delete from pipedrive_unmapped u
+      where u.entity_type = ${type}
+        and not exists (
+          select from external_link l
+          where l.project_id = u.project_id
+            and l.entity_type = u.entity_type
+            and l.source = ${PIPEDRIVE_SOURCE}
+            and l.external_id = u.entity_id
+            and exists (select from ${sql.table(type)} r where r.id::text = l.entity_id)
+        )
+      returning u.id
+    `.execute(trx)
+```
+
+Code: `apps/api/src/deals/dependents.ts:35-39` · key lines: 35
+
+```ts
+export async function purgeDealsLeft(db: Kysely<Database>, ids: readonly string[]) {
+  for (const id of ids) {
+    const left = await db.selectFrom('deal').select('id').where('id', '=', id).executeTakeFirst()
+    if (left) await sql`select purge_from_trash('deal', ${id}::uuid)`.execute(db)
+  }
+```
+
+Code: `apps/api/src/trash/unmapped.ts:61-75` · key lines: 61
+
+```ts
+export async function purgeRecordUnmapped(
+  trx: Kysely<Database>,
+  entity: { type: string; id: string },
+): Promise<void> {
+  await sql`
+    delete from pipedrive_unmapped u
+    using external_link l
+    where l.entity_type = ${entity.type}
+      and l.source = ${PIPEDRIVE_SOURCE}
+      and l.entity_id = ${entity.id}
+      and u.project_id = l.project_id
+      and u.entity_type = l.entity_type
+      and u.entity_id = l.external_id
+  `.execute(trx)
+}
+```
