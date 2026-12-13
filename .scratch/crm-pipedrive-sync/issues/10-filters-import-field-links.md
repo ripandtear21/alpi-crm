@@ -1,7 +1,8 @@
 # Перенос фильтров Pipedrive сопоставляет поля по ссылкам синхронизации
 
 Type: task
-Status: claimed 2026-12-13T19:46Z
+Status: done 2026-12-13T20:44Z
+PR: #331
 Branch: crm-pipedrive-sync/10
 Blocked by: 08
 Source: решение владельца 2026-12-04 (поля 1:1, ADR 0008); .scratch/crm-pipedrive-sync/spec.md («Расхождения с прежними документами»); после `crm-filters/09`, `22`, `29` (перенос фильтров и его таблица сопоставления)
@@ -31,5 +32,6 @@ Source: решение владельца 2026-12-04 (поля 1:1, ADR 0008); .
 - [ ] Прежние тесты `apps/api/src/pipedrive-filters/` проходят.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-filters/ apps/api/src/cli/pipedrive-filters.test.ts` exit 0 · mac - · 767e820cf90aa05e3a96ae3b8add1f1e8c819260
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/49156047629 · ci - · c48599f99b9178759f3cdf8e9ac3b22204e437b3
 
 ## Результат
