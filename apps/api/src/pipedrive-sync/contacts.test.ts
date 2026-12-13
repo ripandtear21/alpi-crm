@@ -891,6 +891,34 @@ describe('запись', () => {
       expect(await trashLinked(sync.appDb, entity, 1120)).toEqual([franch])
       expect((await rowOf(entity, copy)).deleted_at).not.toBeNull()
     })
+
+    it(`${entity}: победитель удалён раньше проигравшего и восстановлен — одна живая копия`, async () => {
+      await upsertIn(entity, record(entity, 1160))
+      await upsertIn(entity, record(entity, 1161))
+      const winner = await copyIn(entity, 1160, alpi)
+      await mergeLinked(sync.appDb, entity, 1161, 1160)
+      // Удаление победителя: копия в корзину, ссылка проигравшего снята.
+      await upsertIn(entity, record(entity, 1160, { is_deleted: true, update_time: T3 }))
+      expect((await rowOf(entity, winner)).deleted_at).not.toBeNull()
+      expect(await copies(entity, 1161)).toEqual([])
+      // Восстановление в Pipedrive возвращает ту же копию, второй не появляется.
+      const [restored] = await upsertIn(entity, record(entity, 1160, { update_time: T4 }))
+      expect(restored?.id).toBe(winner)
+      expect((await rowOf(entity, winner)).deleted_at).toBeNull()
+      expect(await copies(entity, 1160)).toEqual([{ project_id: alpi, entity_id: winner }])
+      // Сверка удаляет проигравшего: копия победителя остаётся живой.
+      expect(await trashLinked(sync.appDb, entity, 1161)).toEqual([])
+      expect((await rowOf(entity, winner)).deleted_at).toBeNull()
+
+      // Тот же путь через trashLinked: ссылка проигравшего снимается вместе с корзиной.
+      await upsertIn(entity, record(entity, 1170))
+      await upsertIn(entity, record(entity, 1171))
+      const kept = await copyIn(entity, 1170, alpi)
+      await mergeLinked(sync.appDb, entity, 1171, 1170)
+      expect(await trashLinked(sync.appDb, entity, 1170)).toEqual([alpi])
+      expect(await copies(entity, 1171)).toEqual([])
+      expect(await copies(entity, 1170)).toEqual([{ project_id: alpi, entity_id: kept }])
+    })
   }
 
   it('та же версия: копия без владельца получает его, когда в проекте можно завести участие', async () => {

@@ -636,7 +636,7 @@ function resolvePending(
  * id Pipedrive удалён. Если он не основной id копии (перенесённый: проигравший при объединении),
  * снимается только его ссылка — копию держит основной id. Основной — тот, чей номер показывает
  * карточка (`pipedriveIds`, тикет 03: самая ранняя ссылка, затем меньший номер); его удаление
- * кладёт копию в корзину, перенесённые ссылки её не спасают: Pipedrive их больше не пришлёт.
+ * кладёт копию в корзину, перенесённые ссылки её не спасают (их снимает `unlinkAbsorbed`).
  * Возвращает, снята ли только ссылка.
  */
 async function unlinkMerged(
@@ -649,6 +649,25 @@ async function unlinkMerged(
   if (primary === undefined || primary === pipedriveId) return false
   await unlink(trx, entity, pipedriveId)
   return true
+}
+
+/**
+ * Удалён основной id копии: снимаются ссылки перенесённых в неё id. Иначе после восстановления
+ * основного id в Pipedrive сверка удаления проигравшего нашла бы ту же копию по старой ссылке.
+ */
+async function unlinkAbsorbed(
+  trx: Transaction<Database>,
+  entity: PartyEntity,
+  id: string,
+  pipedriveId: number,
+) {
+  await trx
+    .deleteFrom('external_link')
+    .where('entity_type', '=', entity)
+    .where('source', '=', PIPEDRIVE_SOURCE)
+    .where('entity_id', '=', id)
+    .where('external_id', '<>', String(pipedriveId))
+    .execute()
 }
 
 /** Копия — в корзину (без автора: удалила синхронизация). Уже в корзине — без изменений. */
@@ -696,6 +715,7 @@ async function deletedInPipedrive(
   }
   if (!isNewer(pd.updatedAt, row.updated_at)) return { id: row.id, outcome: 'unchanged' }
   await trashRow(trx, entity, row.id)
+  await unlinkAbsorbed(trx, entity, row.id, pd.pipedriveId)
   await applySourceTimes(trx, entity, row.id, { updated_at: pd.updatedAt })
   return { id: row.id, outcome: 'trashed' }
 }
@@ -953,7 +973,7 @@ export async function upsertContact(
 
 /**
  * Удаление в Pipedrive (тикет 16; spec.md, «Конфликты»): копии записи во всех проектах — в
- * корзину, ссылка остаётся. Не стирает: окончательно запись сотрёт очистка корзины через 30
+ * корзину, ссылка удалённого id остаётся, ссылки перенесённых в копию id снимаются. Не стирает: окончательно запись сотрёт очистка корзины через 30
  * дней (`trash-purge`, apps/api/src/jobs/jobs.ts). Удалён перенесённый id копии (после
  * объединения id проигравшей ведёт на копию победителя) — снимается только его ссылка, копия
  * остаётся живой (unlinkMerged). Возвращает проекты, где копия ушла в корзину.
@@ -970,7 +990,9 @@ export async function trashLinked(
     const done = await withSyncProject(db, projectId, async (trx) => {
       const { row } = await linkedRow(trx, entity, pipedriveId)
       if (!row || (await unlinkMerged(trx, entity, row.id, pipedriveId))) return false
-      return trashRow(trx, entity, row.id)
+      const moved = await trashRow(trx, entity, row.id)
+      await unlinkAbsorbed(trx, entity, row.id, pipedriveId)
+      return moved
     })
     await flushIssues(db, projectId, entity, issues)
     if (done) trashed.push(projectId)
