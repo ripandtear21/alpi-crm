@@ -18,6 +18,7 @@ import {
   findLinked,
   link,
   linkedIds,
+  type PipedriveEntityType,
   type PipedriveIssue,
   raiseIssue,
 } from './links.ts'
@@ -625,17 +626,20 @@ async function convert(
   return result.ok ? result.value : null
 }
 
+/** Разделы `pipedrive_unmapped.data`: только эти ключи, имя раздела не приходит извне. */
+export type UnmappedSection = typeof CUSTOM_FIELDS_KEY | typeof STANDARD_FIELDS_KEY
+
 /**
- * Раздел `key` (CUSTOM_FIELDS_KEY, STANDARD_FIELDS_KEY) в `pipedrive_unmapped.data` записи
- * Pipedrive `pdId` сущности `entity` в проекте транзакции: заменяет его целиком, другие разделы
- * не трогает; пусто — убирает раздел. Пишется в транзакции записи копии, рядом с её ссылкой:
+ * Раздел `key` в `pipedrive_unmapped.data` записи Pipedrive `pdId` типа `entity` (тип ссылки,
+ * `external_link.entity_type`) в проекте транзакции: заменяет его целиком, другие разделы не
+ * трогает; пусто — убирает раздел. Пишется в транзакции записи копии, рядом с её ссылкой:
  * очистка корзины стирает строки без живой ссылки (тикет 28).
  */
 export async function writeUnmappedSection(
   trx: Transaction<Database>,
-  entity: FieldEntity,
+  entity: PipedriveEntityType,
   pdId: string,
-  key: string,
+  key: UnmappedSection,
   unmapped: Record<string, unknown>,
 ): Promise<void> {
   if (Object.keys(unmapped).length === 0) {
@@ -665,20 +669,30 @@ export async function writeUnmappedSection(
     .execute()
 }
 
-/** Проблемы UNMAPPED_FIELD по ключам полей (результат mapCustomValues) — своими транзакциями. */
+/**
+ * Проблемы UNMAPPED_FIELD (не блокирующие) по ключам полей `keys` (результат mapCustomValues),
+ * каждый ключ — один раз. Запись копии кладёт их в `PendingIssues.raise` (issues.ts).
+ */
+export function unmappedFieldIssues(
+  projectId: string,
+  entity: FieldEntity,
+  keys: readonly string[],
+): PipedriveIssue[] {
+  return [...new Set(keys)].map((key) => ({
+    entity: ISSUE_ENTITY[entity],
+    pipedriveId: key,
+    projectId,
+    code: UNMAPPED_FIELD,
+    blocking: false,
+  }))
+}
+
+/** Проблемы UNMAPPED_FIELD по ключам полей (unmappedFieldIssues) — своими транзакциями. */
 export async function raiseUnmappedFields(
   db: Kysely<Database>,
   projectId: string,
   entity: FieldEntity,
   keys: readonly string[],
 ): Promise<void> {
-  for (const key of new Set(keys)) {
-    await raiseIssue(db, {
-      entity: ISSUE_ENTITY[entity],
-      pipedriveId: key,
-      projectId,
-      code: UNMAPPED_FIELD,
-      blocking: false,
-    })
-  }
+  for (const issue of unmappedFieldIssues(projectId, entity, keys)) await raiseIssue(db, issue)
 }

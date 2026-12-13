@@ -320,70 +320,23 @@ export async function ensureMember(
 }
 
 /**
- * Владелец копии в проекте транзакции. `ownerId`: id учётной записи; null — без владельца;
- * undefined — владельца не менять (Kysely пропускает undefined в `set` и `values`: у новой
- * копии владельца нет, у прежней остаётся прежний). `blocked` — копию не писать.
- */
-export interface EnsuredOwner {
-  ownerId: string | null | undefined
-  blocked: boolean
-}
-
-/**
- * Владелец копии в проекте `projectId` (транзакция записи): участник, соответствующий
- * ответственному Pipedrive `ownerPipedriveId` (null — копия без владельца). Проблемы — в
- * `issues`, их открывает и закрывает вызывающий после транзакции (issues.ts).
- *
- * - `addMember: true` — участие можно завести (сделка — в проекте своей воронки; организация и
- *   контакт — в проектах своих сделок или в проекте по умолчанию): ensureMember. Пользователя
- *   нельзя сопоставить — UNKNOWN_USER (блокирующая), `blocked`: копия не пишется, прежняя версия
- *   с прежним владельцем остаётся. Сопоставлен — его проектные UNKNOWN_USER и
- *   MEMBER_NOT_DISABLED закрываются.
- * - `addMember: false` (ProjectTarget, contacts.ts) — участие не заводится и проблем нет:
- *   владелец — только уже существующий участник этого пользователя, иначе null. Ответственного
- *   нельзя сопоставить (нет учётной записи, ссылка пользователя ведёт на другую учётную запись) —
- *   `ownerId` undefined: несопоставимый ответственный прежнего владельца не стирает.
+ * Владелец копии в проекте `projectId`, где участие можно завести (сделка — в проекте своей
+ * воронки; организация и контакт — в проектах своих сделок или в проекте по умолчанию):
+ * участник, соответствующий ответственному Pipedrive `ownerPipedriveId` (ensureMember); null —
+ * копия без владельца. Пользователя нельзя сопоставить — UNKNOWN_USER (блокирующая), `blocked`:
+ * копия не пишется, прежняя версия с прежним владельцем остаётся. Сопоставлен — его проектные
+ * UNKNOWN_USER и MEMBER_NOT_DISABLED закрываются. Проблемы — в `issues`, их открывает и
+ * закрывает вызывающий после транзакции (issues.ts).
  */
 export async function ensureOwner(
   trx: Transaction<Database>,
   projectId: string,
   ownerPipedriveId: number | null,
   users: ReadonlyMap<number, SyncedUser>,
-  issues: Pick<PendingIssues, 'raise' | 'resolve'>,
-  options: { addMember: true },
-): Promise<{ ownerId: string | null; blocked: boolean }>
-export async function ensureOwner(
-  trx: Transaction<Database>,
-  projectId: string,
-  ownerPipedriveId: number | null,
-  users: ReadonlyMap<number, SyncedUser>,
-  issues: Pick<PendingIssues, 'raise' | 'resolve'>,
-  options: { addMember: boolean },
-): Promise<EnsuredOwner>
-export async function ensureOwner(
-  trx: Transaction<Database>,
-  projectId: string,
-  ownerPipedriveId: number | null,
-  users: ReadonlyMap<number, SyncedUser>,
-  issues: Pick<PendingIssues, 'raise' | 'resolve'>,
-  { addMember }: { addMember: boolean },
-): Promise<EnsuredOwner> {
+  issues: PendingIssues,
+): Promise<{ ownerId: string | null; blocked: boolean }> {
   if (ownerPipedriveId === null) return { ownerId: null, blocked: false }
   const user = users.get(ownerPipedriveId)
-  if (!addMember) {
-    if (!user) return { ownerId: undefined, blocked: false }
-    // Ссылка пользователя в проекте ведёт на другую учётную запись — тот же конфликт, что
-    // ensureMember называет UNKNOWN_USER: владельца не меняем.
-    const linked = await findLinked(trx, USER_ENTITY, ownerPipedriveId)
-    if (linked !== null && linked !== user.userId) return { ownerId: undefined, blocked: false }
-    const member = await trx
-      .selectFrom('project_member')
-      .select('user_id')
-      .where('project_id', '=', projectId)
-      .where('user_id', '=', user.userId)
-      .executeTakeFirst()
-    return { ownerId: member ? user.userId : null, blocked: false }
-  }
   if (!user) {
     // upsertUser не сопоставил пользователя (нет email) — проблема аккаунта.
     issues.raise.push({
@@ -405,4 +358,34 @@ export async function ensureOwner(
     issues.resolve.push({ ...key, code: 'MEMBER_NOT_DISABLED' })
   }
   return { ownerId: member.userId, blocked: false }
+}
+
+/**
+ * Владелец копии в проекте `projectId`, где участие заводить нельзя (ProjectTarget,
+ * contacts.ts): только уже существующий участник, соответствующий ответственному Pipedrive
+ * `ownerPipedriveId`, иначе null. Проблем нет. Ответственного нельзя сопоставить (нет учётной
+ * записи, ссылка пользователя ведёт на другую учётную запись) — undefined: владельца не менять.
+ * Kysely пропускает undefined в `set` и `values`, поэтому у прежней копии остаётся прежний
+ * владелец, а новая — без владельца; null стёр бы прежнего.
+ */
+export async function existingOwner(
+  trx: Transaction<Database>,
+  projectId: string,
+  ownerPipedriveId: number | null,
+  users: ReadonlyMap<number, SyncedUser>,
+): Promise<string | null | undefined> {
+  if (ownerPipedriveId === null) return null
+  const user = users.get(ownerPipedriveId)
+  if (!user) return undefined
+  // Ссылка пользователя в проекте ведёт на другую учётную запись — тот же конфликт, что
+  // ensureMember называет UNKNOWN_USER: владельца не меняем.
+  const linked = await findLinked(trx, USER_ENTITY, ownerPipedriveId)
+  if (linked !== null && linked !== user.userId) return undefined
+  const member = await trx
+    .selectFrom('project_member')
+    .select('user_id')
+    .where('project_id', '=', projectId)
+    .where('user_id', '=', user.userId)
+    .executeTakeFirst()
+  return member ? user.userId : null
 }

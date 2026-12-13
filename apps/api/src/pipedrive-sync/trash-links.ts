@@ -1,5 +1,5 @@
 import { type Database, withProject } from '@alpi/db'
-import { type Kysely, sql, type Transaction } from 'kysely'
+import { type ExpressionBuilder, type Kysely, sql, type Transaction } from 'kysely'
 import { pipedriveIds } from '../contacts/contacts.ts'
 import { withSyncProject } from './context.ts'
 import { findLinked, PIPEDRIVE_SOURCE, relink } from './links.ts'
@@ -34,20 +34,31 @@ export async function projectIds(db: Kysely<Database>): Promise<string[]> {
 }
 
 /**
- * Копии записи Pipedrive `pipedriveId` по проектам: проект → id записи CRM по ссылке (запись
- * могла уйти из базы очисткой корзины — ссылка остаётся).
+ * Проекты, где у записи Pipedrive `pipedriveId` есть ссылка (копия могла уйти из базы очисткой
+ * корзины — ссылка остаётся), по порядку.
  */
-export async function linkedCopies(
+export async function projectsWithLink(
   db: Kysely<Database>,
   entity: CopyEntity,
   pipedriveId: number,
-): Promise<Map<string, string>> {
-  const copies = new Map<string, string>()
+): Promise<string[]> {
+  const projects: string[] = []
   for (const id of await projectIds(db)) {
     const linked = await withProject(db, id, (trx) => findLinked(trx, entity, pipedriveId))
-    if (linked !== null) copies.set(id, linked)
+    if (linked !== null) projects.push(id)
   }
-  return copies
+  return projects
+}
+
+/** Ссылки Pipedrive копии `id`, кроме ссылки `pipedriveId`: отбор `external_link`. */
+function otherLinks(entity: CopyEntity, id: string, pipedriveId: number) {
+  return (eb: ExpressionBuilder<Database, 'external_link'>) =>
+    eb.and([
+      eb('entity_type', '=', entity),
+      eb('source', '=', PIPEDRIVE_SOURCE),
+      eb('entity_id', '=', id),
+      eb('external_id', '<>', String(pipedriveId)),
+    ])
 }
 
 /** Другие id Pipedrive копии `id` (после объединения у неё их несколько). */
@@ -60,16 +71,13 @@ export async function otherPipedriveIds(
   const rows = await trx
     .selectFrom('external_link')
     .select('external_id')
-    .where('entity_type', '=', entity)
-    .where('source', '=', PIPEDRIVE_SOURCE)
-    .where('entity_id', '=', id)
-    .where('external_id', '<>', String(pipedriveId))
+    .where(otherLinks(entity, id, pipedriveId))
     .execute()
   return rows.map((r) => r.external_id)
 }
 
 /** Снимает ссылку id Pipedrive в проекте транзакции; копия остаётся. */
-export async function unlink(trx: Transaction<Database>, entity: CopyEntity, pipedriveId: number) {
+async function unlink(trx: Transaction<Database>, entity: CopyEntity, pipedriveId: number) {
   await trx
     .deleteFrom('external_link')
     .where('entity_type', '=', entity)
@@ -109,10 +117,7 @@ export async function unlinkAbsorbed(
 ) {
   await trx
     .deleteFrom('external_link')
-    .where('entity_type', '=', entity)
-    .where('source', '=', PIPEDRIVE_SOURCE)
-    .where('entity_id', '=', id)
-    .where('external_id', '<>', String(pipedriveId))
+    .where(otherLinks(entity, id, pipedriveId))
     .execute()
 }
 
@@ -135,6 +140,25 @@ export async function trashRow(
 }
 
 /**
+ * Удалён id Pipedrive `pipedriveId` копии `id`, без проверки версии: не основной id —
+ * снимается только его ссылка (`unlinked`); основной — копия в корзину и ссылки перенесённых в
+ * неё id снимаются: `trashed` — ушла в корзину сейчас, `unchanged` — уже была там. Удаление со
+ * своей проверкой версии или шагами между (deletedInPipedrive в contacts.ts, retireCopy в
+ * deals.ts) собирает те же шаги само.
+ */
+export async function trashOrUnlink(
+  trx: Transaction<Database>,
+  entity: CopyEntity,
+  id: string,
+  pipedriveId: number,
+): Promise<'unlinked' | 'trashed' | 'unchanged'> {
+  if (await unlinkMerged(trx, entity, id, pipedriveId)) return 'unlinked'
+  const moved = await trashRow(trx, entity, id)
+  await unlinkAbsorbed(trx, entity, id, pipedriveId)
+  return moved ? 'trashed' : 'unchanged'
+}
+
+/**
  * Объединение без копии победителя в проекте: копия проигравшей `id` становится копией
  * победителя `winnerPipedriveId` (его ссылка на неё), и основным id становится победитель — его
  * номер в карточке (`pipedriveIds`) и его удаление кладёт копию в корзину. Ссылки проигравшей
@@ -151,10 +175,7 @@ export async function promoteWinner(
   await trx
     .updateTable('external_link')
     .set({ created_at: sql`clock_timestamp()`, updated_at: sql`clock_timestamp()` })
-    .where('entity_type', '=', entity)
-    .where('source', '=', PIPEDRIVE_SOURCE)
-    .where('entity_id', '=', id)
-    .where('external_id', '<>', String(winnerPipedriveId))
+    .where(otherLinks(entity, id, winnerPipedriveId))
     .execute()
 }
 
@@ -165,8 +186,11 @@ export interface MergeSteps<Row extends { id: string }> {
   row(trx: Transaction<Database>, pipedriveId: number): Promise<Row | null>
   /** В каждом проекте, до проверки ссылки проигравшей (сделка: закрыть её проблемы). */
   beforeLinkCheck?(trx: Transaction<Database>, loserPipedriveId: number): Promise<void>
-  /** Копия проигравшей поглощена копией победителя: ссылки уже переведены, до корзины. */
-  beforeTrash?(trx: Transaction<Database>, loser: Row, winner: Row): Promise<void>
+  /**
+   * Копия проигравшей поглощена копией победителя: ссылки уже переведены, до корзины. Может
+   * быть undefined: шаг выбирается по сущности (организации переводят контакты).
+   */
+  beforeTrash?: ((trx: Transaction<Database>, loser: Row, winner: Row) => Promise<void>) | undefined
   /** Копия проигравшей поглощена и уже в корзине. */
   afterTrash?(trx: Transaction<Database>, loser: Row, winner: Row): Promise<void>
   /** После транзакции проекта, где была ссылка проигравшей (проблемы — своими транзакциями). */

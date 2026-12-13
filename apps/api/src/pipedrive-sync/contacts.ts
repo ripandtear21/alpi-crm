@@ -7,12 +7,12 @@ import {
   mapCustomValues,
   type PdField,
   STANDARD_FIELDS_KEY,
+  unmappedFieldIssues,
   writeUnmappedSection,
 } from './fields.ts'
 import { flushIssues, newIssues, PENDING_LINK, type PendingIssues } from './issues.ts'
 import { findLinked, relink } from './links.ts'
 import {
-  idOrNull,
   isNewer,
   optionalIdSchema,
   parse,
@@ -22,13 +22,14 @@ import {
 } from './pd-schema.ts'
 import { listRoutes } from './routes.ts'
 import {
-  linkedCopies,
   mergeLinkedCopies,
+  projectsWithLink,
+  trashOrUnlink,
   trashRow,
   unlinkAbsorbed,
   unlinkMerged,
 } from './trash-links.ts'
-import { ensureOwner, type SyncedUser } from './users.ts'
+import { ensureOwner, existingOwner, type SyncedUser } from './users.ts'
 
 // Организации и контакты из Pipedrive (тикет crm-pipedrive-sync/09; spec.md, «Запись»; ADR 0001,
 // 0008).
@@ -174,7 +175,7 @@ export function toOrganization(raw: unknown): PdOrganization {
     pipedriveId: pd.id,
     name: name.value ?? `Pipedrive ${pd.id}`,
     address: address.value,
-    ownerPipedriveId: idOrNull(pd.owner_id),
+    ownerPipedriveId: pd.owner_id,
     ...pdTimes('organization', pd.id, pd.add_time, pd.update_time),
     deleted: pd.is_deleted === true,
     unmapped,
@@ -230,7 +231,7 @@ export function toPerson(raw: unknown): PdPerson {
     phones: phones.values,
     emails: emails.values,
     organizationPipedriveId: pd.org_id ?? null,
-    ownerPipedriveId: idOrNull(pd.owner_id),
+    ownerPipedriveId: pd.owner_id,
     ...pdTimes('person', pd.id, pd.add_time, pd.update_time),
     deleted: pd.is_deleted === true,
     unmapped,
@@ -321,7 +322,7 @@ export async function projectTargets(
   const targets = new Map<string, boolean>()
   const put = (projectId: string, addOwnerMember: boolean) =>
     targets.set(projectId, (targets.get(projectId) ?? false) || addOwnerMember)
-  for (const projectId of (await linkedCopies(db, entity, pipedriveId)).keys()) {
+  for (const projectId of await projectsWithLink(db, entity, pipedriveId)) {
     put(projectId, false)
   }
   let fallback: string | undefined
@@ -470,6 +471,27 @@ async function deletedInPipedrive(
 }
 
 /**
+ * Владелец копии в проекте `target`: с правом на участие — ensureOwner (заводит участие,
+ * `blocked` при UNKNOWN_USER); без него — только существующий участник (existingOwner): `ownerId`
+ * undefined при несопоставимом ответственном, и Kysely пропускает его — прежний владелец копии
+ * остаётся.
+ */
+async function ownerIn(
+  trx: Transaction<Database>,
+  target: ProjectTarget,
+  ownerPipedriveId: number | null,
+  users: ReadonlyMap<number, SyncedUser>,
+  issues: PendingIssues,
+): Promise<{ ownerId: string | null | undefined; blocked: boolean }> {
+  return target.addOwnerMember
+    ? ensureOwner(trx, target.projectId, ownerPipedriveId, users, issues)
+    : {
+        ownerId: await existingOwner(trx, target.projectId, ownerPipedriveId, users),
+        blocked: false,
+      }
+}
+
+/**
  * Та же версия Pipedrive, но копия без владельца, а в этом проекте участие уже можно завести
  * (у записи появились здесь свои сделки): владелец ставится, `updated_at` не меняется. Копия в
  * корзине не трогается: участие ради записи, которую удалили, не заводится.
@@ -485,9 +507,7 @@ async function fillMissingOwner(
 ): Promise<void> {
   if (row.deleted_at !== null || row.owner_id !== null) return
   if (!target.addOwnerMember || pd.ownerPipedriveId === null) return
-  const owner = await ensureOwner(trx, target.projectId, pd.ownerPipedriveId, users, issues, {
-    addMember: true,
-  })
+  const owner = await ensureOwner(trx, target.projectId, pd.ownerPipedriveId, users, issues)
   if (!owner.ownerId) return
   if (entity === 'contact') {
     await trx
@@ -517,7 +537,7 @@ export async function upsertOrganization(
   const pd = toOrganization(raw)
   const writes: PartyWrite[] = []
   for (const target of targets) {
-    const { projectId, addOwnerMember } = target
+    const { projectId } = target
     const issues = newIssues()
     const write = await withSyncProject(ctx.db, projectId, async (trx): Promise<CopyWrite> => {
       const { row } = await linkedRow(trx, 'organization', pd.pipedriveId)
@@ -528,14 +548,10 @@ export async function upsertOrganization(
         await fillMissingOwner(trx, 'organization', target, row, pd, ctx.users, issues)
         return { id: row.id, outcome: 'unchanged' }
       }
-      // Несопоставимый ответственный без права на участие — `ownerId` undefined: Kysely
-      // пропускает его, прежний владелец копии остаётся.
-      const owner = await ensureOwner(trx, projectId, pd.ownerPipedriveId, ctx.users, issues, {
-        addMember: addOwnerMember,
-      })
+      const owner = await ownerIn(trx, target, pd.ownerPipedriveId, ctx.users, issues)
       if (owner.blocked) return { id: row?.id ?? null, outcome: 'blocked' }
       const mapped = await mapCustomValues(trx, 'organization', raw, ctx.fields)
-      issues.unmappedFields.push(...mapped.unmappedFields)
+      issues.raise.push(...unmappedFieldIssues(projectId, 'organization', mapped.unmappedFields))
       const values = {
         name: pd.name,
         address: pd.address,
@@ -573,7 +589,7 @@ export async function upsertOrganization(
       })
       return { id, outcome: row ? 'updated' : 'created' }
     })
-    await flushIssues(ctx.db, projectId, 'organization', issues)
+    await flushIssues(ctx.db, issues)
     writes.push({ projectId, ...write })
   }
   return writes
@@ -656,7 +672,7 @@ export async function upsertContact(
   const pd = toPerson(raw)
   const writes: PartyWrite[] = []
   for (const target of targets) {
-    const { projectId, addOwnerMember } = target
+    const { projectId } = target
     const issues = newIssues()
     const write = await withSyncProject(ctx.db, projectId, async (trx): Promise<CopyWrite> => {
       const { row } = await linkedRow(trx, 'contact', pd.pipedriveId)
@@ -676,15 +692,11 @@ export async function upsertContact(
         }
         return { id: row.id, outcome: 'unchanged' }
       }
-      // Несопоставимый ответственный без права на участие — `ownerId` undefined: Kysely
-      // пропускает его, прежний владелец копии остаётся.
-      const owner = await ensureOwner(trx, projectId, pd.ownerPipedriveId, ctx.users, issues, {
-        addMember: addOwnerMember,
-      })
+      const owner = await ownerIn(trx, target, pd.ownerPipedriveId, ctx.users, issues)
       if (owner.blocked) return { id: row?.id ?? null, outcome: 'blocked' }
       const organizationId = await contactOrganization(trx, projectId, pd, issues)
       const mapped = await mapCustomValues(trx, 'contact', raw, ctx.fields)
-      issues.unmappedFields.push(...mapped.unmappedFields)
+      issues.raise.push(...unmappedFieldIssues(projectId, 'contact', mapped.unmappedFields))
       const values = {
         first_name: pd.firstName,
         last_name: pd.lastName,
@@ -724,7 +736,7 @@ export async function upsertContact(
       })
       return { id, outcome: row ? 'updated' : 'created' }
     })
-    await flushIssues(ctx.db, projectId, 'contact', issues)
+    await flushIssues(ctx.db, issues)
     writes.push({ projectId, ...write })
   }
   return writes
@@ -743,20 +755,30 @@ export async function trashLinked(
   pipedriveId: number,
 ): Promise<string[]> {
   const trashed: string[] = []
-  for (const projectId of (await linkedCopies(db, entity, pipedriveId)).keys()) {
+  for (const projectId of await projectsWithLink(db, entity, pipedriveId)) {
     const issues = newIssues()
     resolvePending(issues, entity, pipedriveId, projectId)
     const done = await withSyncProject(db, projectId, async (trx) => {
       const { row } = await linkedRow(trx, entity, pipedriveId)
-      if (!row || (await unlinkMerged(trx, entity, row.id, pipedriveId))) return false
-      const moved = await trashRow(trx, entity, row.id)
-      await unlinkAbsorbed(trx, entity, row.id, pipedriveId)
-      return moved
+      return row !== null && (await trashOrUnlink(trx, entity, row.id, pipedriveId)) === 'trashed'
     })
-    await flushIssues(db, projectId, entity, issues)
+    await flushIssues(db, issues)
     if (done) trashed.push(projectId)
   }
   return trashed
+}
+
+/** Объединение организаций: контакты проигравшей — на организацию-победителя (до её корзины). */
+async function moveContacts(
+  trx: Transaction<Database>,
+  loser: { id: string },
+  winner: { id: string },
+): Promise<void> {
+  await trx
+    .updateTable('contact')
+    .set({ organization_id: winner.id })
+    .where('organization_id', '=', loser.id)
+    .execute()
 }
 
 /**
@@ -777,19 +799,12 @@ export async function mergeLinked(
     {
       entity,
       row: async (trx, pipedriveId) => (await linkedRow(trx, entity, pipedriveId)).row,
-      beforeTrash: async (trx, loser, winner) => {
-        if (entity !== 'organization') return
-        await trx
-          .updateTable('contact')
-          .set({ organization_id: winner.id })
-          .where('organization_id', '=', loser.id)
-          .execute()
-      },
+      beforeTrash: entity === 'organization' ? moveContacts : undefined,
       // Проблемы — своими транзакциями, после транзакции проекта со ссылкой проигравшей.
       afterProject: async (projectId) => {
         const issues = newIssues()
         resolvePending(issues, entity, loserPipedriveId, projectId)
-        await flushIssues(db, projectId, entity, issues)
+        await flushIssues(db, issues)
       },
     },
     loserPipedriveId,

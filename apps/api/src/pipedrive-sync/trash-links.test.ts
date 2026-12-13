@@ -7,12 +7,11 @@ import { findLinked, relink } from './links.ts'
 import { type SyncDatabase, type SyncProject, startSyncDatabase } from './test-db.ts'
 import {
   type CopyEntity,
-  linkedCopies,
   type MergeSteps,
   mergeLinkedCopies,
+  projectsWithLink,
+  trashOrUnlink,
   trashRow,
-  unlinkAbsorbed,
-  unlinkMerged,
 } from './trash-links.ts'
 
 // Общие помощники удаления и объединения копий Pipedrive (тикет crm-pipedrive-sync/29) — для
@@ -77,18 +76,15 @@ const primaryOf = (entity: TestEntity, project: SyncProject, id: string) =>
   inProject(project, async (trx) => (await pipedriveIds(trx, entity, [id])).get(id))
 
 /**
- * Удаление id Pipedrive в проекте по правилам trash-links.ts (как trashLinked контактов и
- * retireCopy сделок): не основной id — снимается его ссылка; основной — копия в корзину,
- * ссылки перенесённых id снимаются.
+ * Удаление id Pipedrive в проекте (trashOrUnlink, как trashLinked контактов): ссылки нет —
+ * `no-link`; не основной id — снимается его ссылка; основной — копия в корзину, ссылки
+ * перенесённых id снимаются.
  */
 function deleteIn(entity: TestEntity, project: SyncProject, pipedriveId: number) {
   return inProject(project, async (trx) => {
     const id = await findLinked(trx, entity, pipedriveId)
     if (id === null) return 'no-link'
-    if (await unlinkMerged(trx, entity, id, pipedriveId)) return 'unlinked'
-    const moved = await trashRow(trx, entity, id)
-    await unlinkAbsorbed(trx, entity, id, pipedriveId)
-    return moved ? 'trashed' : 'already-trashed'
+    return trashOrUnlink(trx, entity, id, pipedriveId)
   })
 }
 
@@ -133,6 +129,8 @@ describe.each(ENTITIES)('$entity', ({ entity, base }) => {
     expect(await linksOf(entity, a, [pdPrimary])).toEqual({ [pdPrimary]: copy })
     // Уже в корзине — без изменений.
     expect(await inProject(a, (trx) => trashRow(trx, entity, copy))).toBe(false)
+    expect(await deleteIn(entity, a, pdPrimary)).toBe('unchanged')
+    expect(await isTrashed(entity, copy)).toBe(true)
   })
 
   it('ссылки одного времени: основной — меньший номер', async () => {
@@ -313,19 +311,15 @@ describe.each(ENTITIES)('$entity', ({ entity, base }) => {
     expect(calls).toEqual([])
   })
 
-  it('linkedCopies — проекты, где у id Pipedrive есть ссылка', async () => {
+  it('projectsWithLink — проекты, где у id Pipedrive есть ссылка, по порядку', async () => {
     const { a, b } = sync.projects
     const inA = await createCopy(entity, a)
     const inB = await createCopy(entity, b)
     await linkTo(entity, a, inA, base + 90)
     await linkTo(entity, b, inB, base + 90)
     await linkTo(entity, b, inB, base + 91)
-    expect(await linkedCopies(sync.appDb, entity, base + 90)).toEqual(
-      new Map([
-        [a.id, inA],
-        [b.id, inB],
-      ]),
-    )
-    expect(await linkedCopies(sync.appDb, entity, base + 91)).toEqual(new Map([[b.id, inB]]))
+    expect(await projectsWithLink(sync.appDb, entity, base + 90)).toEqual([a.id, b.id].sort())
+    expect(await projectsWithLink(sync.appDb, entity, base + 91)).toEqual([b.id])
+    expect(await projectsWithLink(sync.appDb, entity, base + 92)).toEqual([])
   })
 })

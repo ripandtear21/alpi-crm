@@ -10,12 +10,12 @@ import {
   mapCustomValues,
   type PdField,
   STANDARD_FIELDS_KEY,
+  unmappedFieldIssues,
   writeUnmappedSection,
 } from './fields.ts'
 import { flushIssues, newIssues, PENDING_LINK, type PendingIssues } from './issues.ts'
 import { findLinked, PIPEDRIVE_SOURCE, raiseIssue, relink, resolveIssue } from './links.ts'
 import {
-  idOrNull,
   isNewer,
   optionalIdSchema,
   parse,
@@ -198,10 +198,10 @@ export function toDeal(raw: unknown): PdDeal {
     archivedAt: pd.is_archived ? (pdTime(pd.archive_time) ?? updatedAt) : null,
     amount,
     currency: pd.currency?.trim() || null,
-    ownerPipedriveId: idOrNull(pd.owner_id),
-    creatorPipedriveId: idOrNull(pd.creator_user_id),
-    personPipedriveId: idOrNull(pd.person_id),
-    organizationPipedriveId: idOrNull(pd.org_id),
+    ownerPipedriveId: pd.owner_id,
+    creatorPipedriveId: pd.creator_user_id,
+    personPipedriveId: pd.person_id,
+    organizationPipedriveId: pd.org_id,
     wonAt: status === 'won' ? (pdTime(pd.won_time) ?? closedAt) : null,
     lostAt: status === 'lost' ? (pdTime(pd.lost_time) ?? closedAt) : null,
     lostReason: pd.lost_reason ?? null,
@@ -432,12 +432,7 @@ async function trashStubContact(trx: Transaction<Database>, contactId: string | 
     .where('external_id', 'like', `${STUB_KEY_PREFIX}%`)
     .executeTakeFirst()
   if (!stub) return
-  await trx
-    .updateTable('contact')
-    .set({ deleted_at: sql`now()`, deleted_by: null })
-    .where('id', '=', contactId)
-    .where('deleted_at', 'is', null)
-    .execute()
+  await trashRow(trx, 'contact', contactId)
 }
 
 /**
@@ -690,9 +685,7 @@ async function writeDeal(
   const blocked = { id: row?.id ?? null, outcome: 'blocked', current: false } as const
   const resolved = await check(trx, projectId, pd, row, ctx.noContact ?? NO_CONTACT_MODE, issues)
   if (resolved === null) return blocked
-  const owner = await ensureOwner(trx, projectId, pd.ownerPipedriveId, ctx.users, issues, {
-    addMember: true,
-  })
+  const owner = await ensureOwner(trx, projectId, pd.ownerPipedriveId, ctx.users, issues)
   if (owner.blocked) return blocked
 
   // Сделка изменена позже соперницы: соперница — в архив CRM с блокирующей проблемой (В12).
@@ -713,7 +706,7 @@ async function writeDeal(
       ? await ensureStubContact(trx, projectId, pd.pipedriveId)
       : resolved.contact
   const mapped = await mapCustomValues(trx, 'deal', raw, ctx.fields)
-  issues.unmappedFields.push(...mapped.unmappedFields)
+  issues.raise.push(...unmappedFieldIssues(projectId, ENTITY, mapped.unmappedFields))
 
   const values = {
     title: pd.title,
@@ -833,7 +826,7 @@ export async function upsertDeal(ctx: DealSyncContext, raw: unknown): Promise<De
   const { current, ...write } = await withSyncProject(ctx.db, projectId, (trx) =>
     writeDeal(trx, ctx, projectId, pd, raw, issues),
   )
-  await flushIssues(ctx.db, projectId, ENTITY, issues)
+  await flushIssues(ctx.db, issues)
   const writes: DealWrite[] = [{ projectId, ...write }]
   if (!current) return writes
 

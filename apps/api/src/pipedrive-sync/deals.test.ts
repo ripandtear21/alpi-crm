@@ -1091,6 +1091,17 @@ describe('запись', () => {
     expect(await unmapped()).toEqual(before)
   })
 
+  it('значение поля без места в CRM — UNMAPPED_FIELD (не блокирующая) в проекте записанной сделки', async () => {
+    const key = `u${'3'.padStart(39, '0')}`
+    const [write] = await upsert(
+      deal(1215, { person_id: 905, status: 'won', won_time: T1, custom_fields: { [key]: 'x' } }),
+    )
+    expect(write?.outcome).toBe('created')
+    expect(await issues(key, 'deal_field')).toEqual([
+      { code: 'UNMAPPED_FIELD', project_id: alpi, blocking: false, resolved_at: null },
+    ])
+  })
+
   it('повтор старой версии не закрывает проблемы более новой, заблокированной в другом проекте', async () => {
     const won = { person_id: 905, status: 'won', won_time: T1 }
     // Записана в ALPI с T1; с T2 перенесена во «Франч» с PLN — там запись заблокирована, копии нет.

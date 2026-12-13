@@ -7,8 +7,16 @@ import { z } from 'zod'
 /** id записи Pipedrive: целое больше нуля. */
 export const pipedriveIdSchema = z.number().int().positive()
 
-/** Необязательный id (пользователя, персоны, организации): 0 и null у Pipedrive — «нет». */
-export const optionalIdSchema = z.number().int().nonnegative().nullish()
+/**
+ * Необязательный id (пользователя, персоны, организации): 0, null и пусто у Pipedrive — «нет»,
+ * после разбора — null.
+ */
+export const optionalIdSchema = z
+  .number()
+  .int()
+  .nonnegative()
+  .nullish()
+  .transform((id) => id || null)
 
 /** Время Pipedrive строкой (`add_time`, `update_time`…); разбирает `pdTime`. */
 export const timeSchema = z.string().nullish()
@@ -50,13 +58,10 @@ export function pdTimes(
   return { createdAt: pdTime(add) ?? updatedAt, updatedAt }
 }
 
-/** id Pipedrive или null: 0 и пусто — «нет». */
-export const idOrNull = (id: number | null | undefined): number | null => (id ? id : null)
+/** Время `time` позже времени `than` (строка из базы — тоже время). */
+export const isNewer = (time: Date, than: Date | string): boolean =>
+  time.getTime() > new Date(than).getTime()
 
-/** Версия Pipedrive `pd` новее времени `stored` из базы. */
-export const isNewer = (pd: Date, stored: Date | string): boolean =>
-  pd.getTime() > new Date(stored).getTime()
-
-/** У версии Pipedrive `pd` то же время, что `stored` из базы. */
-export const sameTime = (pd: Date, stored: Date | string): boolean =>
-  pd.getTime() === new Date(stored).getTime()
+/** Время `time` равно времени `other` (строка из базы — тоже время). */
+export const sameTime = (time: Date, other: Date | string): boolean =>
+  time.getTime() === new Date(other).getTime()
