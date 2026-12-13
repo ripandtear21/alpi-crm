@@ -190,7 +190,7 @@ export async function convertNote(db: Kysely<Database>, pipedriveId: number): Pr
 - Почему здесь: тикет, п. 2 — экспорт `convertNote` для тикета 20 (файлы), который вызывает его после переноса файла.
 - Без него: заметка, чья картинка перенесена позже заметки, осталась бы без картинки до следующего изменения в Pipedrive.
 - Требование: [Что сделать, п. 2](../issues/14-notes.md#что-сделать), [Done when, п. 4](../issues/14-notes.md#done-when)
-- Риски и пробелы test-ов: исходный HTML лежит в `data.standard_fields.content`, а не в `data.html` из тикета: `writeUnmappedSection` (тикет 29) пишет только разделы `standard_fields` и `custom_fields`.
+- Риски и пробелы test-ов: исходный HTML лежит в `data.standard_fields.content`, а не в `data.html` из тикета: `writeUnmappedSection` (тикет 29) пишет только разделы из списка `UnmappedSection` (`fields.ts`), раздела для HTML заметки там нет.
 
 ## 8. Что сознательно не меняли
 
