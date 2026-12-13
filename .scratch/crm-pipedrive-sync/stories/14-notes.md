@@ -7,9 +7,9 @@ Kind: pr · Epic: crm-pipedrive-sync · Ticket: 14 · PR: - · Language: ru
 Заметки Pipedrive в CRM не переносились: в `apps/api/src/pipedrive-sync/` не было модуля заметок. Заметки — HTML с форматированием, личным текстом клиентов и картинками; по решению владельца 2026-12-04 они переносятся с форматированием, картинки показываются только из файлов CRM, внешние адреса браузер не запрашивает. Заметка в Pipedrive может быть привязана сразу к сделке, контакту и организации, а в CRM — ровно к одной записи одного проекта.
 - Требование: [Что сделать](../issues/14-notes.md#что-сделать)
 
-## 2. Текст — та же цепочка, что запись заметки в API
+## 2. Текст — те же функции, что запись заметки в API, предел длины — после очистки
 
-Code: `apps/api/src/pipedrive-sync/notes.ts:326-335` · key lines: 331, 332, 333, 334
+Code: `apps/api/src/pipedrive-sync/notes.ts:374-387` · key lines: 379, 380, 382, 383, 384, 385
 ```ts
 async function noteText(
   trx: Transaction<Database>,
@@ -17,107 +17,103 @@ async function noteText(
   content: string,
 ): Promise<{ text: string | null; pending: boolean }> {
   const { html, pending } = await withCrmImages(trx, content)
-  const text = await noteTextFromInput(trx, projectId, html)
-  if (text !== null || !pending) return { text, pending }
-  return { text: await noteTextFromInput(trx, projectId, PENDING_IMAGES_TEXT), pending }
+  const read = readNoteInput(html)
+  if (read === null) return { text: null, pending }
+  const keepImage = await findNoteImages(trx, projectId, read.imageRefs)
+  const clean = sanitizeNoteInput(read, { keepImage })
+  if (clean === null || clean.length > MAX_NOTE_LENGTH) return { text: null, pending }
+  if (isCleanNoteEmpty(clean)) return { text: pending ? PENDING_IMAGES_TEXT : null, pending }
+  return { text: clean, pending }
 }
 ```
 
-- Что делает: HTML Pipedrive (после замены адресов картинок, шаг 3) идёт в `noteTextFromInput` — функцию, которой пишут заметку маршруты API и откат правки ключом: пределы длины и вложенности, общая очистка `crm-pipedrive-look/45` и проверка картинок по файлам-картинкам проекта (`findNoteImages`). `null` — текст не годится: `writeNote` поднимает блокирующую `NOTE_TEXT_INVALID` и ничего не пишет. Если без картинок, ждущих перенос, текста не осталось, пишется заглушка `PENDING_IMAGES_TEXT`: пустую заметку база не примет (`0012_notes_files.ts`, `btrim(text) <> ''`).
-- Почему здесь: тикет требует общую функцию очистки и проверку `img`, «своей очистки синхронизация не заводит»; `noteTextFromInput` вызывает ту же проверку картинок, что `filterNoteImages`, и вдобавок те же пределы, что маршрут заметок.
+- Что делает: HTML Pipedrive (после замены адресов картинок, шаг 3) идёт через функции, из которых собран `noteTextFromInput` маршрутов заметок: разбор `readNoteInput` (предел вложенности), проверка картинок по файлам-картинкам проекта `findNoteImages`, одна общая очистка `sanitizeNoteInput` (`crm-pipedrive-look/45`), затем предел `MAX_NOTE_LENGTH` и пустота. `null` — текст не годится: `writeNote` поднимает блокирующую `NOTE_TEXT_INVALID` и ничего не пишет. Заглушка `PENDING_IMAGES_TEXT` — только когда после очистки пусто, а картинки ждут перенос: пустую заметку база не примет (`0012_notes_files.ts`, `btrim(text) <> ''`).
+- Почему здесь: тикет требует общую функцию очистки и проверку `img`, «своей очистки синхронизация не заводит». `noteTextFromInput` целиком не годится: её предел входа 100 000 символов до очистки блокировал бы заметку с большой картинкой `data:`, которую тикет (п. 2) ждёт вырезанной (находка ревью, круг 1). Общий модуль `apps/api/src/notes/` не правился.
 - Без него: синхронизация пишет заметки мимо API, и без очистки в `note.text` попали бы `<script>`, обработчики `on*` и внешние картинки.
 - Требование: [Что сделать, п. 1–2](../issues/14-notes.md#что-сделать), [Done when, пп. 2–3](../issues/14-notes.md#done-when)
-- Риски и пробелы test-ов: заметки длиннее 20 000 символов после очистки не переносятся (`NOTE_TEXT_INVALID`) — вопрос владельцу; длинный вход тестом не проверен.
+- Риски и пробелы test-ов: заметки длиннее 20 000 символов после очистки не переносятся (`NOTE_TEXT_INVALID`) — вопрос владельцу.
 
-## 3. Картинки — адрес файла Pipedrive меняется на путь файла CRM до очистки
+## 3. Картинки — адрес файла Pipedrive в img меняется на путь файла CRM до очистки
 
-Code: `apps/api/src/pipedrive-sync/notes.ts:296-318` · key lines: 302, 305, 308, 311, 312, 315
+Code: `apps/api/src/pipedrive-sync/notes.ts:323-332` · key lines: 325, 327, 328, 329, 331
 ```ts
-async function withCrmImages(
-  trx: Transaction<Database>,
-  content: string,
-): Promise<{ html: string; pending: boolean }> {
-  const fileIds = new Set<number>()
-  for (const match of content.matchAll(SRC_URL)) {
-    const fileId = classifyImageUrl(match[2] ?? '').fileId
-    if (fileId !== null) fileIds.add(fileId)
-  }
-  const sources = await crmFileSources(trx, [...fileIds])
-  let pending = false
-  const html = content.replace(SRC_URL, (whole, prefix: string, url: string) => {
-    const fileId = classifyImageUrl(url).fileId
-    if (fileId === null) return whole
-    const src = sources.get(fileId)
-    if (src === undefined) {
-      pending = true
-      return whole
-    }
-    return `${prefix}${src}`
-  })
-  return { html, pending }
+function mapImgTags(html: string, fn: (attributes: string) => string): string {
+  return html
+    .split('>')
+    .map((chunk) => {
+      const start = chunk.lastIndexOf('<')
+      if (start === -1 || !IMG_START.test(chunk.slice(start, start + 5))) return chunk
+      return chunk.slice(0, start) + fn(chunk.slice(start))
+    })
+    .join('>')
 }
 ```
 
-- Что делает: в атрибутах `src` ищет абсолютные адреса; id файла Pipedrive из адреса даёт `classifyImageUrl` пробного прогона (только хост `pipedrive.com` и число после `files`). По ссылкам `file` проекта заметки (`crmFileSources`, один запрос на заметку) адрес меняется на `/v1/{deals|contacts|organizations}/<запись>/files/<файл>`. Файла ещё нет — адрес остаётся (очистка удалит картинку) и `pending`: исходный HTML уйдёт в `pipedrive_unmapped`. Остальной HTML не меняется — это замена адреса, а не разбор: что из этого картинка и годится ли файл (проект, тип), решает очистка с проверкой по базе.
-- Почему здесь: тикет, п. 2 — переписать `img` на путь файла CRM до очистки, иначе очистка его удалит; регулярное выражение без вложенных повторов, время линейно.
-- Без него: картинки, вставленные в заметки Pipedrive, пропали бы при переносе; или их адреса Pipedrive (внешние для CRM) нужно было бы пропускать мимо очистки.
+- Что делает: находит атрибуты тегов `img` без разбора HTML: режет по `>` и смотрит хвост каждого куска от последнего `<`. В этих атрибутах `withCrmImages` ищет абсолютные адреса `src`; id файла Pipedrive даёт `classifyImageUrl` пробного прогона (только хост `pipedrive.com` и число после `files`), и по ссылкам `file` проекта заметки (`crmFileSources`, один запрос) адрес меняется на `/v1/{deals|contacts|organizations}/<запись>/files/<файл>`. Файла ещё нет — адрес остаётся (очистка удалит картинку) и `pending`: исходный HTML уйдёт в `pipedrive_unmapped`, если он не длиннее 100 000 символов, иначе — `NOTE_SOURCE_TOO_LONG`.
+- Почему здесь: тикет, п. 2 — переписать `img` на путь файла CRM до очистки, иначе очистка его удалит. Один проход по строке — время линейно; ошибка резки (атрибут с `>`) уходит в безопасную сторону: адрес не заменён, картинку удаляет очистка, а годится ли файл (проект, тип), решает она же с проверкой по базе.
+- Без него: картинки, вставленные в заметки Pipedrive, пропали бы при переносе.
 - Требование: [Что сделать, п. 2](../issues/14-notes.md#что-сделать), [Done when, п. 4](../issues/14-notes.md#done-when)
-- Риски и пробелы test-ов: вид адреса картинки Pipedrive взят из пробного прогона (тикет 05) и поддельных данных; настоящие адреса сверит прогон с токеном. Адрес файла Pipedrive в `src` другого тега (`iframe`) тоже меняется — тег удаляет очистка.
+- Риски и пробелы test-ов: вид адреса картинки Pipedrive взят из пробного прогона (тикет 05) и поддельных данных; настоящие адреса сверит прогон с токеном.
 
-## 4. Запись и проект заметки — без утечки в чужой проект
+## 4. Запись заметки — сделка, контакт, организация
 
-Code: `apps/api/src/pipedrive-sync/notes.ts:214-233` · key lines: 217, 218, 220, 227, 228, 229, 231
+Code: `apps/api/src/pipedrive-sync/notes.ts:616-622` · key lines: 617, 618, 621
 ```ts
-async function targetIn(trx: Transaction<Database>, pd: PdNote): Promise<Target | null | 'none'> {
-  const found = (column: Target['column'], id: string | null) =>
-    id === null ? null : { column, id }
-  if (pd.dealPipedriveId !== null) {
-    return found('deal_id', await liveRecord(trx, 'deal', pd.dealPipedriveId))
+function targetKind(pd: PdNote, contactSomewhere: boolean): TargetKind {
+  if (pd.dealPipedriveId !== null || pd.leadPipedriveId !== null) return 'deal'
+  if (pd.personPipedriveId !== null && (contactSomewhere || pd.organizationPipedriveId === null)) {
+    return 'contact'
   }
-  if (pd.leadPipedriveId !== null) {
-    return found('deal_id', await liveRecord(trx, 'lead', pd.leadPipedriveId))
-  }
-  const organizationId =
-    pd.organizationPipedriveId === null
-      ? null
-      : await liveRecord(trx, 'organization', pd.organizationPipedriveId)
-  if (pd.personPipedriveId !== null) {
-    if (pd.organizationPipedriveId !== null && organizationId === null) return null
-    return found('contact_id', await liveRecord(trx, 'contact', pd.personPipedriveId))
-  }
-  if (pd.organizationPipedriveId !== null) return found('organization_id', organizationId)
-  return 'none'
+  return 'organization'
 }
 ```
 
-- Что делает: заметка привязывается к сделке (как в карточке Pipedrive), иначе к сделке лида (ссылка `lead`, тикет 17), иначе к контакту, иначе к организации. Связь — только живая копия (копия в корзине не связь). Заметка контакта с организацией попадает только в проект, где живы обе. `upsertNote` проходит все проекты и выбирает проект с такой записью; их несколько — ALPI (`chooseProject`). Проекта нет — `PENDING_LINK` без проекта, заметка не пишется нигде: заметка сделки, которой ещё нет, не уходит в проект её контакта.
-- Почему здесь: тикет, п. 3 (к сделке, если она есть); проект записи и правило «не в проект, где одной из её записей нет» — общий бриф волны и решения владельца по задачам (тикет 13: копии в двух проектах — ALPI). Порядок «контакт раньше организации» и заметки лида — не записаны, решено без владельца.
+- Что делает: заметка привязывается к сделке (и сделке лида, ссылка `lead`), как в карточке Pipedrive; иначе к контакту; если живой копии контакта нет ни в одном проекте — к организации. `upsertNote` проходит все проекты, берёт те, где у этой записи живая копия (копия в корзине — не связь), и выбирает один: несколько — ALPI (`chooseProject`). Проекта нет — `PENDING_LINK` без проекта, заметка не пишется нигде: заметка сделки, которой ещё нет, не уходит в проект её контакта.
+- Почему здесь: тикет, п. 3 (к сделке, если она есть); «контакт, иначе организация» и ALPI при копиях в двух проектах — правило задач тикета 13 (подтверждено владельцем для задач); для заметок — решено без владельца, в «Результате».
 - Без него: заметка сделки «Франча» с контактом, у которого есть копия в ALPI, попала бы в ALPI, пока сделка не пришла.
 - Требование: [Что сделать, п. 3](../issues/14-notes.md#что-сделать), [Done when, п. 1](../issues/14-notes.md#done-when)
-- Риски и пробелы test-ов: заметка лида проверена только кодом (лидов ещё нет, тикет 17); выбор ALPI среди двух проектов проверен мутантом, но порядок проектов в тесте случайный (uuid).
+- Риски и пробелы test-ов: заметка лида проверена только кодом (лидов ещё нет, тикет 17).
 
-## 5. Та же версия только доделывает перенос
+## 5. Та же версия доделывает перенос; смена сделки или контакта — UPDATE
 
-Code: `apps/api/src/pipedrive-sync/notes.ts:467-473` · key lines: 467, 470, 471
+Code: `apps/api/src/pipedrive-sync/notes.ts:523-547` · key lines: 527, 528, 544, 546, 547
 ```ts
   if (row && !isNewer(pd.updatedAt, row.updated_at)) {
     const live = row.deleted_at === null
-    // Та же версия доделывает перенос к другой записи; более старая ничего не трогает.
-    if (!live || !sameTime(pd.updatedAt, row.updated_at) || attachedTo(row, target)) {
+    // Та же версия доделывает перенос: живая копия — к другой записи, копия в корзине — обратно
+    // из корзины (comeBack). Более старая версия ничего не трогает.
+    const finishMove = live ? !attachedTo(row, target) : comeBack
+    if (!sameTime(pd.updatedAt, row.updated_at) || !finishMove) {
       return { id: row.id, outcome: 'unchanged', current: live }
     }
   }
+
+  const { text, pending } = await noteText(trx, projectId, pd.content)
+  const textKey = noteKey(projectId, pd.pipedriveId, NOTE_TEXT_INVALID)
+  if (text === null) {
+    issues.raise.push({ ...textKey, blocking: true })
+    return blocked
+  }
+  const author = await ensureOwner(trx, projectId, pd.authorPipedriveId, ctx.users, issues)
+  if (author.blocked || author.ownerId === null) return blocked
+
+  // Сделку и контакт заметки роль приложения меняет сама (0026, 0027); организацию и автора —
+  // нет: тогда прежняя копия проекта уступает место новой.
+  const inPlace =
+    row !== null &&
+    row.author_id === author.ownerId &&
+    (row.organization_id === null ? kind !== 'organization' : attachedTo(row, target))
 ```
 
-- Что делает: версия не новее копии — ничего не пишется, кроме одного случая: та же версия, живая копия, а запись заметки сменилась (сделку слили — ссылка проигравшей ведёт на копию победителя). Тогда заметка переходит: в том же проекте копия заменяется новой (у роли приложения нет права менять `deal_id`, `organization_id` и автора заметки), ссылка переводится (`relink`).
-- Почему здесь: бриф волны — «повтор той же версии доделывает прерванный перенос», «более старая версия ничего не возвращает и не досвязывает».
-- Без него: после объединения сделок в Pipedrive заметка той же версии осталась бы на копии проигравшей в корзине и пропала бы из карточки.
+- Что делает: версия не новее копии — ничего не пишется, кроме двух случаев той же версии: живая копия привязана к другой записи (сделку слили) и копия в корзине, когда в другом проекте живая копия этой же версии (`comeBack`: сделку вернули в проект — это перенос, а не удаление). Сделку и контакт заметки роль приложения меняет сама (права 0026, 0027) — копия остаётся той же: id, `pinned_at`, история правок. Организацию и автора — нет: прежняя копия удаляется, вставляется новая.
+- Почему здесь: бриф волны — «повтор той же версии доделывает прерванный перенос», «более старая версия ничего не возвращает и не досвязывает»; обратный перенос и UPDATE — находки ревью, круг 1.
+- Без него: при переносе сделки ALPI → «Франч» → ALPI заметка осталась бы в ALPI в корзине, а во «Франче» — у сделки в корзине: её не видно нигде.
 - Требование: [Что сделать, п. 6](../issues/14-notes.md#что-сделать), [Done when, п. 6](../issues/14-notes.md#done-when)
-- Риски и пробелы test-ов: заменённая копия получает новый id; закрепление (`pinned_at`) ставит тикет 25 из Pipedrive, здесь оно не переносится.
+- Риски и пробелы test-ов: смена организации или автора стирает историю правок заметки (триггер `note_history_purge`) и `pinned_at` — в «Решено без владельца, подтвердить».
 
 ## 6. Перенос между проектами и устаревшая версия
 
-Code: `apps/api/src/pipedrive-sync/notes.ts:571-598` · key lines: 574, 581, 592, 594, 595
+Code: `apps/api/src/pipedrive-sync/notes.ts:677-708` · key lines: 680, 685, 693, 702, 704, 705
 ```ts
   const others = seen.filter((s) => s.projectId !== projectId)
   // Копия в другом проекте новее этой версии — версия устаревшая: не пишется, иначе живых копий
@@ -126,12 +122,16 @@ Code: `apps/api/src/pipedrive-sync/notes.ts:571-598` · key lines: 574, 581, 592
     const own = seen.find((s) => s.projectId === projectId)?.row ?? null
     return [{ projectId, id: own?.id ?? null, outcome: 'unchanged' }]
   }
+  // Живая копия этой же версии в другом проекте: заметку туда увёл перенос, а не удаление.
+  const comeBack = others.some(
+    (s) => s.row !== null && s.row.deleted_at === null && sameTime(s.row.updated_at, pd.updatedAt),
+  )
 
   // Запись заметки нашлась — связь есть (writeNote поднимет проблему снова, если она пропала).
   const issues = newIssues()
   issues.resolve.push(noteKey(null, pd.pipedriveId, PENDING_LINK))
   const { current, ...write } = await withSyncProject(ctx.db, projectId, (trx) =>
-    writeNote(trx, ctx, projectId, pd, issues),
+    writeNote(trx, ctx, projectId, pd, kind, comeBack, issues),
   )
   await flushIssues(ctx.db, issues)
   const writes: NoteWrite[] = [{ projectId, ...write }]
@@ -149,15 +149,15 @@ Code: `apps/api/src/pipedrive-sync/notes.ts:571-598` · key lines: 574, 581, 592
   return writes
 ```
 
-- Что делает: копия в другом проекте новее этой версии — версия устаревшая, не пишется (иначе живых копий было бы две). Иначе запись в проекте заметки; если там живая копия этой версии или новее, копии в других проектах уходят в корзину с `updated_at` = эта версия — и при повторе той же версии, так что прерванный перенос доделывается. Проблемы других проектов закрывает только состоявшаяся запись.
-- Почему здесь: то же правило у сделок (`deals.ts`, `upsertDeal`); бриф волны требует его у каждой сущности, которая переходит между проектами. Заметка переходит, когда её сделку перенесли в воронку другого проекта.
+- Что делает: копия в другом проекте новее этой версии — версия устаревшая, не пишется (иначе живых копий было бы две). Иначе запись в проекте заметки; если там живая копия этой версии или новее, копии в других проектах уходят в корзину с `updated_at` = эта версия — и при повторе той же версии, так что прерванный перенос доделывается. Проблемы других проектов закрывает только состоявшаяся запись — после транзакции (`flushIssues`).
+- Почему здесь: то же правило у сделок (`deals.ts`, `upsertDeal`); бриф волны требует его у каждой сущности, которая переходит между проектами.
 - Без него: заметка перенесённой сделки осталась бы в старом проекте на копии в корзине.
 - Требование: [Что сделать, п. 6](../issues/14-notes.md#что-сделать)
 - Риски и пробелы test-ов: у `pipedrive_issue` нет версии (долг тикета 16): опоздавшая записанная версия закрывает проблемы других проектов.
 
 ## 7. convertNote — пересборка после переноса файла
 
-Code: `apps/api/src/pipedrive-sync/notes.ts:641-665` · key lines: 647, 648, 653, 654, 656
+Code: `apps/api/src/pipedrive-sync/notes.ts:751-775` · key lines: 757, 758, 759, 763, 766
 ```ts
 export async function convertNote(db: Kysely<Database>, pipedriveId: number): Promise<NoteWrite[]> {
   const writes: NoteWrite[] = []
@@ -194,24 +194,24 @@ export async function convertNote(db: Kysely<Database>, pipedriveId: number): Pr
 
 ## 8. Что сознательно не меняли
 
-- Общие модули (`trash-links.ts`, `fields.ts`, `users.ts`, `apps/api/src/notes/**`, `packages/shared/src/notes/**`) не правились. Корзина заметки — свой запрос в `retireCopy`: `trashRow` принимает только организацию, контакт и сделку, а расширять его параллельно с тикетом 13 значило бы конфликт.
+- Общие модули (`trash-links.ts`, `fields.ts`, `users.ts`, `apps/api/src/notes/**`, `packages/shared/src/notes/**`) не правились. Корзина заметки — свой запрос в `retireCopy` с комментарием `shortcut:`: `trashRow` принимает только организацию, контакт и сделку; когда тикет 13 (PR #342) расширит его тип, вызвать его.
 - Заметки в Pipedrive не объединяются — шагов объединения (`mergeLinkedCopies`) нет.
 - Закрепление заметок (`pinned_*_flag`) — тикет 25; комментарии к заметкам не переносятся (spec.md).
 
 ## 9. Как проверено
 
-- `pnpm vitest run apps/api/src/pipedrive-sync/notes.test.ts` — exit 0, 20 тестов (API-стенд, настоящий PostgreSQL, запись ролью приложения).
-- Мутанты (8), каждый роняет `notes.test.ts`: заметка контакта без проверки организации в проекте; ALPI не выбирается среди двух проектов; та же версия не доделывает перенос к другой записи (первый прогон — выжил, добавлен тест объединения сделок); корзина без проверки версии; без проверки устаревшей версии; без заглушки картинок; строка `pipedrive_unmapped` не снимается; сделка не первой.
+- `pnpm vitest run apps/api/src/pipedrive-sync/notes.test.ts` — exit 0, 25 тестов (API-стенд, настоящий PostgreSQL, запись ролью приложения).
+- Мутанты круга 1 (8) и круга 2 (8), каждый роняет `notes.test.ts`. Круг 2: обратный перенос не возвращает копию; заглушка при любом `null` очистки; смена сделки или контакта через DELETE + INSERT; ALPI не выбирается (проверены оба порядка кандидатов); предел входа до очистки; заметка контакта без отката к организации; адрес файла в `src` любого тега; исходный HTML без предела длины.
 - `gate fast` — exit 0 (lint и typecheck).
 
 ## Проверить себя
 
-1. Заметка Pipedrive привязана к сделке, которой в CRM ещё нет, и к контакту, у которого есть копия в ALPI. Что запишет синхронизация?
-   - Ответ: ничего: сделка — запись заметки, проекта с её живой копией нет, поднимается `PENDING_LINK` без проекта; в ALPI заметка не попадает.
-   - Строки: `apps/api/src/pipedrive-sync/notes.ts:214-233`
+1. Сделку перенесли из ALPI во «Франч» и обратно, версия заметки та же. Где окажется заметка и почему копия ALPI не остаётся в корзине?
+   - Ответ: в ALPI: её копия той же версии в корзине, а во «Франче» живая копия этой же версии — значит, это перенос, а не удаление (`comeBack`); копия ALPI возвращается, копия «Франча» уходит в корзину.
+   - Строки: `apps/api/src/pipedrive-sync/notes.ts:523-547`
 2. Почему адрес картинки Pipedrive меняется до очистки, а не после?
    - Ответ: очистка оставляет `img` только с путём файла CRM проекта заметки; адрес Pipedrive для неё внешний, и картинка была бы удалена.
-   - Строки: `apps/api/src/pipedrive-sync/notes.ts:296-318`
-3. Когда та же версия заметки всё-таки пишется?
-   - Ответ: когда живая копия этой версии привязана не к той записи, что сейчас (сделку слили или перенесли): заметка переходит, старая копия заменяется или уходит в корзину.
-   - Строки: `apps/api/src/pipedrive-sync/notes.ts:467-473`
+   - Строки: `apps/api/src/pipedrive-sync/notes.ts:323-332`
+3. Почему синхронизация не вызывает `noteTextFromInput` целиком?
+   - Ответ: её предел входа (100 000 символов) стоит до очистки и заблокировал бы заметку, которую очистка укоротила бы до допустимой (большая картинка `data:`); остальные шаги — те же функции.
+   - Строки: `apps/api/src/pipedrive-sync/notes.ts:374-387`

@@ -10,8 +10,10 @@ import { mergeLinked, upsertDeal } from './deals.ts'
 import { syncDictionaries } from './dictionaries.ts'
 import type { PdField } from './fields.ts'
 import {
+  chooseProject,
   convertNote,
   fetchNotes,
+  NOTE_SOURCE_TOO_LONG,
   NOTE_TEXT_INVALID,
   PENDING_IMAGES_TEXT,
   toNote,
@@ -21,25 +23,25 @@ import {
 import { setRoute } from './routes.ts'
 import { type SyncedUser, upsertUser } from './users.ts'
 
-// Заметки из Pipedrive (тикет crm-pipedrive-sync/14): HTML Pipedrive через ту же цепочку, что
-// запись заметки в API (noteTextFromInput — общая очистка crm-pipedrive-look/45 и проверка
-// картинок по файлам проекта), картинки — файлы CRM, проект — проект записи заметки. Pipedrive —
-// поддельный fetch; данные выдуманные. Запись — ролью приложения. Тесты идут по порядку и
-// продолжают состояние базы.
+// Заметки из Pipedrive (тикет crm-pipedrive-sync/14): HTML Pipedrive через те же функции, что
+// запись заметки в API (общая очистка crm-pipedrive-look/45 и проверка картинок по файлам
+// проекта), картинки — файлы CRM, проект — проект записи заметки. Pipedrive — поддельный fetch;
+// данные выдуманные. Запись — ролью приложения. Тесты идут по порядку и продолжают состояние
+// базы.
 
 /**
- * Вызовы цепочки текста заметки API: синхронизация зовёт ту же функцию, что маршрут заметок.
- * Обёртка зовёт настоящую функцию.
+ * Запуски общей очистки sanitizeNoteInput (@alpi/shared) — той же, что у маршрута заметок
+ * (note-text.ts). Обёртка зовёт настоящую функцию.
  */
-const textCalls = vi.hoisted(() => ({ projects: [] as string[] }))
+const sanitizeRuns = vi.hoisted(() => ({ count: 0 }))
 
-vi.mock('../notes/note-text.ts', async (importOriginal) => {
-  const original = await importOriginal<typeof import('../notes/note-text.ts')>()
+vi.mock('@alpi/shared', async (importOriginal) => {
+  const original = await importOriginal<typeof import('@alpi/shared')>()
   return {
     ...original,
-    noteTextFromInput: (...args: Parameters<typeof original.noteTextFromInput>) => {
-      textCalls.projects.push(args[1])
-      return original.noteTextFromInput(...args)
+    sanitizeNoteInput: (...args: Parameters<typeof original.sanitizeNoteInput>) => {
+      sanitizeRuns.count += 1
+      return original.sanitizeNoteInput(...args)
     },
   }
 })
@@ -435,9 +437,9 @@ describe('запись', () => {
       '<p style="color:red">стиль</p><iframe src="https://evil.example/"></iframe>' +
       '<object data="https://evil.example/x.swf"></object><svg><circle r="1"/></svg>' +
       '<img src="https://example.com/a.png">'
-    textCalls.projects = []
+    sanitizeRuns.count = 0
     await upsertNote(ctx(), note(5011, { deal_id: 1001, content }))
-    expect(textCalls.projects).toEqual([alpi])
+    expect(sanitizeRuns.count).toBe(1)
     const text = (await noteIn(5011, alpi)).text
     for (const bad of [
       '<script',
@@ -589,18 +591,59 @@ describe('запись', () => {
     expect(await noteCount()).toBe(count)
   })
 
-  it('запись сменилась в том же проекте — копия одна, на новой записи', async () => {
-    await upsertNote(ctx(), note(5060, { person_id: 901 }))
+  it('сделка или контакт сменились в том же проекте — та же копия (id, закрепление, история); организация — новая копия', async () => {
+    const dealCtx = { db: h.appDb, users, fields: new Map<string, PdField>() }
+    await upsertDeal(dealCtx, deal(1010, { status: 'won', won_time: '2025-01-02T08:00:00Z' }))
+    await upsertNote(ctx(), note(5060, { deal_id: 1001 }))
     const old = await noteIn(5060, alpi)
+    // Закрепление и история правок заметки — служебной ролью, как если бы их поставил CRM.
+    await h.owner
+      .updateTable('note')
+      .set({ pinned_at: new Date(at(T2)) })
+      .where('id', '=', old.id)
+      .execute()
+    await h.owner
+      .insertInto('change_log')
+      .values({
+        project_id: alpi,
+        actor_id: admin.id,
+        entity_type: 'note',
+        entity_id: old.id,
+        field: 'text',
+        before: JSON.stringify('<p>Було</p>'),
+        after: JSON.stringify(old.text),
+      })
+      .execute()
+    const history = () =>
+      h.owner.selectFrom('change_log').select('id').where('entity_id', '=', old.id).execute()
     const count = await noteCount()
-    await upsertNote(ctx(), note(5060, { person_id: 903, update_time: T3 }))
-    const moved = await noteIn(5060, alpi)
-    expect(moved.contact_id).toBe(await linkedOrThrow('contact', 903, alpi))
+
+    // Другая сделка — UPDATE той же копии.
+    await upsertNote(ctx(), note(5060, { deal_id: 1010, update_time: T3 }))
+    const toDeal = await noteIn(5060, alpi)
+    expect([toDeal.id, toDeal.deal_id, iso(toDeal.pinned_at)]).toEqual([
+      old.id,
+      await linkedOrThrow('deal', 1010, alpi),
+      at(T2),
+    ])
+    // Контакт вместо сделки — тоже UPDATE.
+    await upsertNote(ctx(), note(5060, { person_id: 903, update_time: T4 }))
+    const toContact = await noteIn(5060, alpi)
+    expect([toContact.id, toContact.deal_id, toContact.contact_id]).toEqual([
+      old.id,
+      null,
+      await linkedOrThrow('contact', 903, alpi),
+    ])
+    expect(await history()).toHaveLength(1)
     expect(await noteCount()).toBe(count)
-    expect(
-      await h.owner.selectFrom('note').select('id').where('id', '=', old.id).execute(),
-    ).toEqual([])
-    expect(iso(moved.created_at)).toBe(at(T1))
+
+    // Организация: права на её столбец у роли приложения нет — новая копия, ссылка на неё.
+    await upsertNote(ctx(), note(5060, { org_id: 802, update_time: T5 }))
+    const toOrganization = await noteIn(5060, alpi)
+    expect(toOrganization.id).not.toBe(old.id)
+    expect(toOrganization.organization_id).toBe(await linkedOrThrow('organization', 802, alpi))
+    expect(iso(toOrganization.created_at)).toBe(at(T1))
+    expect(await noteCount()).toBe(count)
   })
 
   it('сделку перенесли в другой проект — та же версия заметки доделывает перенос', async () => {
@@ -635,6 +678,30 @@ describe('запись', () => {
       [franch, 'unchanged'],
       [alpi, 'unchanged'],
     ])
+
+    // Сделку вернули в ALPI: та же версия заметки возвращает копию ALPI из корзины, копия
+    // «Франча» (у сделки в корзине) — в корзину.
+    const franchCopy = await noteIn(5070, franch)
+    await upsertDeal(
+      { db: h.appDb, users, fields: new Map() },
+      deal(1006, {
+        status: 'won',
+        won_time: '2025-01-02T08:00:00Z',
+        update_time: '2025-03-01T08:00:00Z',
+      }),
+    )
+    const back = await upsertNote(ctx(), note(5070, { deal_id: 1006, update_time: T2 }))
+    expect(back).toEqual([
+      { projectId: alpi, id: old.id, outcome: 'updated' },
+      { projectId: franch, id: franchCopy.id, outcome: 'trashed' },
+    ])
+    const restored = await noteById(old.id)
+    expect([restored.deleted_at, restored.deal_id, iso(restored.updated_at)]).toEqual([
+      null,
+      await linkedOrThrow('deal', 1006, alpi),
+      at(T2),
+    ])
+    expect((await noteById(franchCopy.id)).deleted_at).not.toBeNull()
   })
 
   it('сделки слили в том же проекте — та же версия заметки переходит к копии победителя', async () => {
@@ -665,8 +732,8 @@ describe('запись', () => {
     expect(await upsertNote(ctx(), note(5080, { deal_id: 1999, person_id: 901 }))).toEqual([
       { projectId: null, id: null, outcome: 'blocked' },
     ])
-    // Контакт 902 только во «Франче», организация 802 — только в ALPI: общего проекта нет.
-    expect(await upsertNote(ctx(), note(5081, { person_id: 902, org_id: 802 }))).toEqual([
+    // Персоны 997 нет нигде и организации у заметки нет.
+    expect(await upsertNote(ctx(), note(5081, { person_id: 997 }))).toEqual([
       { projectId: null, id: null, outcome: 'blocked' },
     ])
     expect(await noteCount()).toBe(count)
@@ -682,6 +749,72 @@ describe('запись', () => {
     const writes = await upsertNote(ctx(), note(5080, { deal_id: 1999, person_id: 901 }))
     expect(writes.map((w) => [w.projectId, w.outcome])).toEqual([[alpi, 'created']])
     expect(await openIssues(5080)).toEqual([])
+  })
+
+  it('контакт и организация: проект контакта; живой копии контакта нет — организации', async () => {
+    // Контакт 902 только во «Франче», организация 802 — только в ALPI: к контакту, во «Франч».
+    const toContact = await upsertNote(ctx(), note(5083, { person_id: 902, org_id: 802 }))
+    expect(toContact.map((w) => [w.projectId, w.outcome])).toEqual([[franch, 'created']])
+    expect((await noteIn(5083, franch)).contact_id).toBe(
+      await linkedOrThrow('contact', 902, franch),
+    )
+    // Персоны 998 нет ни в одном проекте — к организации, в её проект.
+    const toOrganization = await upsertNote(ctx(), note(5084, { person_id: 998, org_id: 802 }))
+    expect(toOrganization.map((w) => [w.projectId, w.outcome])).toEqual([[alpi, 'created']])
+    expect(await noteIn(5084, alpi)).toMatchObject({
+      organization_id: await linkedOrThrow('organization', 802, alpi),
+      contact_id: null,
+    })
+    expect(await openIssues(5084)).toEqual([])
+  })
+
+  it('выбор проекта: ALPI среди кандидатов при любом их порядке, иначе первый', async () => {
+    const other = randomUUID()
+    expect(await chooseProject(h.appDb, [alpi, franch])).toBe(alpi)
+    expect(await chooseProject(h.appDb, [franch, alpi])).toBe(alpi)
+    expect(await chooseProject(h.appDb, [franch, other])).toBe(franch)
+    expect(await chooseProject(h.appDb, [other, franch])).toBe(other)
+    expect(await chooseProject(h.appDb, [franch])).toBe(franch)
+    expect(await chooseProject(h.appDb, [])).toBeNull()
+  })
+
+  it('заглушка — только когда без ждущих картинок текст пуст; длинный текст — NOTE_TEXT_INVALID', async () => {
+    const count = await noteCount()
+    const content = `<p>${'я'.repeat(20_001)}</p><img src="${PD_FILE_URL(7301)}">`
+    expect(
+      (await upsertNote(ctx(), note(5150, { deal_id: 1001, content }))).map((w) => w.outcome),
+    ).toEqual(['blocked'])
+    expect(await noteCount()).toBe(count)
+    expect(await openIssues(5150)).toEqual([
+      { code: NOTE_TEXT_INVALID, project_id: alpi, blocking: true },
+    ])
+    expect(await unmapped(5150)).toEqual([])
+  })
+
+  it('вход длиннее 100 000 символов, который очистка сокращает (картинка data:), — пишется', async () => {
+    const big = `<img src="data:image/png;base64,${'A'.repeat(110_000)}">`
+    await upsertNote(ctx(), note(5160, { deal_id: 1001, content: `<p>Текст</p>${big}` }))
+    expect((await noteIn(5160, alpi)).text).toBe('<p>Текст</p>')
+    expect(await openIssues(5160)).toEqual([])
+
+    // Плюс картинка, ждущая перенос: исходный HTML длиннее предела не хранится — проблема.
+    const pending = `<p>Текст</p>${big}<img src="${PD_FILE_URL(7302)}">`
+    await upsertNote(ctx(), note(5161, { deal_id: 1001, content: pending }))
+    expect((await noteIn(5161, alpi)).text).toBe('<p>Текст</p>')
+    expect(await unmapped(5161)).toEqual([])
+    expect(await openIssues(5161)).toEqual([
+      { code: NOTE_SOURCE_TOO_LONG, project_id: alpi, blocking: false },
+    ])
+    // Новая версия без неё — проблема закрыта.
+    await upsertNote(ctx(), note(5161, { deal_id: 1001, update_time: T3 }))
+    expect(await openIssues(5161)).toEqual([])
+  })
+
+  it('адрес файла Pipedrive вне img (iframe) — не картинка: исходный HTML не хранится', async () => {
+    const content = `<p>Вкладка</p><iframe src="${PD_FILE_URL(7303)}"></iframe>`
+    await upsertNote(ctx(), note(5170, { deal_id: 1001, content }))
+    expect((await noteIn(5170, alpi)).text).toBe('<p>Вкладка</p>')
+    expect(await unmapped(5170)).toEqual([])
   })
 
   it('сделка заметки в корзине — не связь (PENDING_LINK)', async () => {
