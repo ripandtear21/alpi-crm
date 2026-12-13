@@ -157,3 +157,70 @@ Code: `apps/api/src/pipedrive-filters/report.ts:72-72` · key lines: 72
 3. Ссылка `user` ведёт на пользователя CRM, который не участник проекта. Что получит условие?
    - Ответ: ссылка не берётся, ищется участник по email; не нашёлся — причина «нет пользователя».
    - Строки: `apps/api/src/pipedrive-filters/map.ts:308-318`
+
+## 10. Что нашёл review и что осталось
+
+> VERIFIED
+>
+> Проверка отчёта исполнителя (head c48599f9): все утверждения подтвердились. Перенос фильтров Pipedrive сначала ищет поле, вариант списка и пользователя по ссылкам синхронизации.
+>
+> Act on: ничего.
+>
+> Consider:
+> - `apps/api/src/pipedrive-filters/map.ts:456-461`: поля регистрации со ссылкой переносятся в связанное поле — верно до дня перехода (тикет 08 заводит «UTM Source», «Форма», «URL», «Дата регистрации» полями 1:1, spec.md:302). После перехода новые регистрации пишут UTM в `registration.*`, и перенесённый фильтр по связанному полю их не поймает — вопрос к эпику запуска.
+> - `apps/api/src/pipedrive-filters/map.ts:167`: причина «нет пользователя» в отчёте устарела — владельца теперь ищут ещё и по ссылке `user` (low).
+>
+> Noted:
+> - `apps/api/src/pipedrive-filters/target.ts:133-144`: отдельный запрос ссылок с `project_id` оправдан — FORCE RLS не включён (`packages/db/migrations/0001_project_isolation.ts:8`), это вторая линия защиты.
+> - `apps/api/src/pipedrive-filters/import.ts:78`: поле `linkedConditions` в JSON-отчёте только добавляет данные; поднимать `version` не нужно.
+>
+> Проверено: `pnpm lint` exit 0, `pnpm typecheck` exit 0, vitest `apps/api/src/pipedrive-filters/` и `apps/api/src/cli/pipedrive-filters.test.ts` exit 0 (113 тестов), приёмочный `crm-filters.acceptance.test.ts` exit 0 (14), gate fast green, story-check exit 0, 8 мутантов из 8 красные. CI 49156047629 зелёный.
+> Не удалось проверить: настоящая выгрузка Pipedrive со ссылками первичной загрузки (тикет 15 ещё не сделан).
+>
+> Could not verify: настоящая выгрузка Pipedrive (тикет 15 ещё не сделан).
+
+Code: `apps/api/src/pipedrive-filters/map.ts:456-461` · key lines: 456
+
+```ts
+    const linkedId = this.target.links.fields.get(field.key)
+    const linked = this.target.customFields.find((f) => f.id === linkedId && f.entity === entity)
+    if (linked) {
+      this.usedLink = true
+      return { custom: linked, field: `${via}custom.${linked.id}` }
+    }
+```
+
+Code: `apps/api/src/pipedrive-filters/map.ts:167-167` · key lines: 167
+
+```ts
+      reason: 'no_user',
+```
+
+Code: `apps/api/src/pipedrive-filters/target.ts:133-144` · key lines: 133
+
+```ts
+  // Ссылки — запросом с project_id, а не linkedIds (links.ts): та полагается только на
+  // row-level security, а под ролью, которая её обходит, вернула бы и ссылки другого проекта.
+  const linkRows = await trx
+    .selectFrom('external_link')
+    .select(['entity_type', 'external_id', 'entity_id'])
+    .where('project_id', '=', project.id)
+    .where('source', '=', PIPEDRIVE_SOURCE)
+    .where('entity_type', 'in', LINK_TYPES)
+    .execute()
+  const linksOf = (type: PipedriveEntityType) =>
+    new Map(linkRows.filter((r) => r.entity_type === type).map((r) => [r.external_id, r.entity_id]))
+  return {
+```
+
+Code: `packages/db/migrations/0001_project_isolation.ts:8-8` · key lines: 8
+
+```ts
+//   владельца не действуют (FORCE ROW LEVEL SECURITY не включён), поэтому служебный доступ
+```
+
+Code: `apps/api/src/pipedrive-filters/import.ts:78-78` · key lines: 78
+
+```ts
+  /** Условий перенесённых фильтров, сопоставленных по ссылке синхронизации Pipedrive. */
+```
