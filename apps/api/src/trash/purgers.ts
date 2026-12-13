@@ -3,6 +3,7 @@ import { sql, type Transaction } from 'kysely'
 import { recordChanges } from '../change-log/record.ts'
 import { purgeDealsLeft } from '../deals/dependents.ts'
 import { lockDealChains } from '../deals/store.ts'
+import { PIPEDRIVE_SOURCE } from '../pipedrive-sync/links.ts'
 import type { FileStorage } from '../storage/storage.ts'
 import type { TrashPurger, TrashRegistry } from './purge.ts'
 
@@ -207,22 +208,77 @@ export const TASK_PURGER: TrashPurger = {
   },
 }
 
+/** Ключ крючка pipedrive_unmapped в реестре корзины (последний, после всех записей). */
+export const PIPEDRIVE_UNMAPPED_PURGE = 'pipedrive_unmapped'
+
+/**
+ * Значения Pipedrive, которым нет места в CRM (`pipedrive_unmapped`: телефоны, email, имена,
+ * пользовательские поля — тикеты crm-pipedrive-sync/08, 09, 11), окончательно стёртых записей
+ * типов `types` (тикет crm-pipedrive-sync/28). Строка ключена (тип, id Pipedrive); запись CRM
+ * за ней — по ссылке Pipedrive (`external_link`) того же типа в проекте. Ссылка после стирания
+ * записи остаётся (её держит синхронизация: pipedrive-sync/contacts.ts, trashLinked), так что
+ * стёртая запись — это ссылка, у которой записи уже нет. Ссылка, переведённая объединением на
+ * другую живую копию (relink, mergeLinked), ведёт на живую запись — её строка остаётся. Тип —
+ * имя таблицы записи (`external_link.entity_type`, как в SOURCE_TIMES миграции 0059).
+ *
+ * Один крючок на весь реестр, последним: в той же транзакции проекта (withProject, RLS), после
+ * всех purger — и записей, которые стёр не свой purger (скрытые сделки уходят с контактом).
+ * Строки записей, стёртых вручную («стереть» в корзине) или до этого тикета, уходят при
+ * ближайшей очистке.
+ */
+function pipedriveUnmappedPurger(types: readonly string[]): TrashPurger {
+  return {
+    async purgeExpired(trx) {
+      let deleted = 0
+      for (const type of types) {
+        const { rows } = await sql<{ id: string }>`
+          delete from pipedrive_unmapped u
+          using external_link l
+          where u.entity_type = ${type}
+            and l.project_id = u.project_id
+            and l.entity_type = u.entity_type
+            and l.source = ${PIPEDRIVE_SOURCE}
+            and l.external_id = u.entity_id
+            and not exists (select from ${sql.table(type)} r where r.id::text = l.entity_id)
+          returning u.id
+        `.execute(trx)
+        deleted += rows.length
+      }
+      return deleted
+    },
+  }
+}
+
+/** Реестр из `purgers` и крючка pipedrive_unmapped по их типам — последним. */
+function withPipedriveUnmapped(purgers: ReadonlyArray<[string, TrashPurger]>): TrashRegistry {
+  const types = purgers.map(([type]) => type)
+  return new Map([...purgers, [PIPEDRIVE_UNMAPPED_PURGE, pipedriveUnmappedPurger(types)]])
+}
+
 /**
  * Записи в корзине: задачи (раньше сделок: окончательно удалённая сделка уносит и свои задачи,
  * а здесь они считаются своим типом), потом сделки, контакты, организации — в этом порядке.
  */
-export const TRASH_PURGERS: TrashRegistry = new Map([
+const RECORD_PURGERS: ReadonlyArray<[string, TrashPurger]> = [
   ['task', TASK_PURGER],
   ['deal', DEAL_PURGER],
   ['contact', CONTACT_PURGER],
   ['organization', ORGANIZATION_PURGER],
-])
+]
+
+/** Записи в корзине (RECORD_PURGERS) и крючок pipedrive_unmapped. */
+export const TRASH_PURGERS: TrashRegistry = withPipedriveUnmapped(RECORD_PURGERS)
 
 /**
- * Реестр корзины API: заметки и файлы (тикет crm-history/02), потом записи (TRASH_PURGERS).
- * Вложения — раньше записей: файл из корзины уходит вместе с объектом хранилища, а каскад от
- * окончательно удалённой записи объекты не трогает (migrations/0012).
+ * Реестр корзины API: заметки и файлы (тикет crm-history/02), потом записи (RECORD_PURGERS),
+ * потом крючок pipedrive_unmapped. Вложения — раньше записей: файл из корзины уходит вместе с
+ * объектом хранилища, а каскад от окончательно удалённой записи объекты не трогает
+ * (migrations/0012).
  */
 export function trashPurgers(storage: FileStorage): TrashRegistry {
-  return new Map([['note', NOTE_PURGER], ['file', filePurger(storage)], ...TRASH_PURGERS])
+  return withPipedriveUnmapped([
+    ['note', NOTE_PURGER],
+    ['file', filePurger(storage)],
+    ...RECORD_PURGERS,
+  ])
 }

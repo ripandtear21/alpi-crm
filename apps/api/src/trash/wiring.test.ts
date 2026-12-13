@@ -90,6 +90,7 @@ describe('рабочий запуск API', () => {
       'deal',
       'contact',
       'organization',
+      'pipedrive_unmapped',
     ])
     expect(seen.storages).toHaveLength(1)
     expect(seen.appStorage).toBe(seen.storages[0])

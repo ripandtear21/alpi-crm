@@ -1,7 +1,8 @@
 # Очистка pipedrive_unmapped при окончательном удалении записи
 
 Type: task
-Status: open
+Status: claimed 2026-12-13T20:51Z
+Branch: crm-pipedrive-sync/28
 Blocked by: 09
 Source: расширенное ревью тикета 09 (PR #332, линза безопасности, находка S2, понижена до low с условием завести этот тикет); spec.md:127 (удалённое стирается через 30 дней, как в Pipedrive)
 
