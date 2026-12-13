@@ -1,0 +1,164 @@
+# Code story — crm-pipedrive-sync 13: Задачи (activities)
+
+Kind: pr · Epic: crm-pipedrive-sync · Ticket: 13 · PR: - · Language: ru
+
+## 1. Что было не так
+
+Задачи Pipedrive (activities) в CRM не переносились: были сделки (тикет 11), контакты и организации (тикет 09), типы задач (тикет 07), но модуля записи задач не было. Задача CRM требует тип, ответственного-участника проекта и дату в часовом поясе проекта, а Pipedrive отдаёт тип ключом, срок — датой и временем UTC с длительностью, и задача может быть без сделки.
+- Требование: [Что сделать](../issues/13-tasks.md#что-сделать)
+
+## 2. Проект задачи — по её данным
+
+Code: `apps/api/src/pipedrive-sync/tasks.ts:397-418` · key lines: 399, 404, 406, 413, 415, 417
+```ts
+async function targetProject(db: Kysely<Database>, pd: PdTask): Promise<string | null> {
+  if (pd.dealPipedriveId !== null) {
+    const copies = await projectsWithLiveCopy(db, 'deal', pd.dealPipedriveId)
+    let best: (typeof copies)[number] | undefined
+    for (const copy of copies) {
+      if (!best || isNewer(new Date(copy.updatedAt), best.updatedAt)) best = copy
+    }
+    return best?.projectId ?? null
+  }
+  const person = pd.personPipedriveIds[0]
+  const party: [LinkedEntity, number] | null =
+    person !== undefined
+      ? ['contact', person]
+      : pd.organizationPipedriveId !== null
+        ? ['organization', pd.organizationPipedriveId]
+        : null
+  const fallback = await defaultProjectId(db)
+  if (party === null) return fallback
+  const projects = (await projectsWithLiveCopy(db, ...party)).map((c) => c.projectId)
+  if (projects.length <= 1) return projects[0] ?? null
+  return projects.includes(fallback) ? fallback : (projects[0] ?? null)
+}
+```
+
+- Что делает: задача со сделкой — в проект живой копии сделки (копий две, перенос не доделан — более новой); без сделки — в проект копии основной персоны, без персоны — организации; копии в нескольких проектах — ALPI (`defaultProjectId`); без связей — ALPI. Копия в корзине не считается (`projectsWithLiveCopy` берёт только `deleted_at is null`). null — проект не определить: вызывающий поднимает PENDING_LINK аккаунта и задачу не пишет.
+- Почему здесь: тикет, п. 3 — «проект — проект сделки; без сделки — проект контакта или организации; копии в двух проектах — ALPI»; спецификация, «Подтверждено владельцем 2026-12-04» — копию задачи в оба проекта не делаем, чтобы её не выполняли дважды.
+- Без него: задача попала бы в проект, где её сделки нет, или в оба проекта.
+- Требование: [Что сделать, п. 3](../issues/13-tasks.md#что-сделать)
+- Риски и пробелы test-ов: в тесте «Франч» по порядку id раньше ALPI — выбор ALPI не совпадает с «первым по порядку». Персона в двух проектах, но не в ALPI (такого по правилам контактов тикета 09 не бывает) — берётся первый по id проект; не проверено.
+
+## 3. Сроки — в часовом поясе проекта
+
+Code: `apps/api/src/pipedrive-sync/tasks.ts:277-295` · key lines: 281, 282, 285, 288, 290, 293
+```ts
+export function scheduleOf(
+  pd: Pick<PdTask, 'dueDate' | 'dueTime' | 'durationMinutes' | 'createdAt'>,
+  timeZone: string,
+): Schedule {
+  if (pd.dueDate === null) {
+    const { date } = zoned(pd.createdAt, timeZone)
+    return { start_date: date, start_time: null, end_date: date, end_time: null }
+  }
+  if (pd.dueTime === null) {
+    return { start_date: pd.dueDate, start_time: null, end_date: pd.dueDate, end_time: null }
+  }
+  const start = new Date(`${pd.dueDate}T${pd.dueTime}Z`)
+  const from = zoned(start, timeZone)
+  if (!pd.durationMinutes) {
+    return { start_date: from.date, start_time: from.time, end_date: from.date, end_time: null }
+  }
+  const to = zoned(new Date(start.getTime() + pd.durationMinutes * 60_000), timeZone)
+  return { start_date: from.date, start_time: from.time, end_date: to.date, end_time: to.time }
+}
+```
+
+- Что делает: `due_date` + `due_time` Pipedrive — момент UTC; начало и конец (через длительность) переводятся в пояс проекта (`project.timezone`) и могут уйти на следующий день. Без `due_time` — задача на день с той же датой; без длительности — без времени конца (как задача CRM без `endTime`); без даты — день создания (в CRM дата обязательна).
+- Почему здесь: модель задачи `crm-tasks` хранит время в поясе проекта (`0036_tasks.ts`, .scratch/crm-tasks/spec.md); то, что `due_time` в UTC, — `docs/research/integrations/franch-server.md`. Задача без даты на день создания — решено без владельца, записано в «Результат» тикета.
+- Без него: задача на 07:30 UTC показывалась бы в Киеве в 07:30 вместо 09:30 (зимой) или 10:30 (летом).
+- Требование: [Что сделать, п. 1](../issues/13-tasks.md#что-сделать)
+- Риски и пробелы test-ов: имена и формат полей v2 (`due_time` `HH:MM`, `duration` `HH:MM`) взяты из документации, настоящего ответа нет — проверят тикеты 05 и 15.
+
+## 4. Та же версия: досвязать или вернуть при переносе обратно
+
+Code: `apps/api/src/pipedrive-sync/tasks.ts:522-540` · key lines: 531, 534, 535, 536, 538
+```ts
+async function writeTask(
+  trx: Transaction<Database>,
+  ctx: TaskSyncContext,
+  projectId: string,
+  pd: PdTask,
+  liveElsewhere: boolean,
+  issues: PendingIssues,
+): Promise<TargetWrite> {
+  const row = await taskRow(trx, pd.pipedriveId)
+  if (row && !isNewer(pd.updatedAt, row.updated_at)) {
+    const same = sameTime(pd.updatedAt, row.updated_at)
+    const live = row.deleted_at === null
+    if (!(same && !live && liveElsewhere)) {
+      if (live && same && (await hasOpenIssue(trx, pd.pipedriveId, PENDING_LINK))) {
+        await fillPendingLinks(trx, projectId, pd, row, issues)
+      }
+      return { id: row.id, outcome: 'unchanged', current: live }
+    }
+  }
+```
+
+- Что делает: версия не новее копии — ничего не пишет, кроме двух случаев той же версии. Живая копия с открытой PENDING_LINK — досвязать организацию и людей, которых раньше не было. Копия в корзине, а живая копия задачи есть в другом проекте — это перенос сделки обратно: задача переписывается и возвращается из корзины. Удалённую в Pipedrive задачу та же версия не вернёт: после удаления живых копий нигде нет.
+- Почему здесь: у задачи `update_time` в Pipedrive не меняется, когда её сделку переносят в воронку другого проекта, поэтому переход задачи за сделкой делает та же версия (общие правила волны: «повтор той же версии доделывает прерванный перенос»).
+- Без него: после переноса сделки обратно задача осталась бы в корзине своего проекта, а живая — в проекте, где сделки уже нет.
+- Требование: [Что сделать, п. 4–5](../issues/13-tasks.md#что-сделать)
+- Риски и пробелы test-ов: проверка `same` в условии досвязывания при обычном ходе не достигается — более старую версию раньше отсекает проверка копий в `upsertTask` (мутант без `same` выжил); остаётся на случай гонки. Задачи, чья сделка переехала, сами не переезжают, пока синхронизация не перечитает задачу: это дело опроса и сверки (тикет 16).
+
+## 5. Копии в других проектах — в корзину, когда в проекте задачи живая копия этой версии
+
+Code: `apps/api/src/pipedrive-sync/tasks.ts:692-715` · key lines: 692, 696, 699, 700, 703, 708, 710, 711
+```ts
+  const liveElsewhere = seen.some(
+    (s) => s.projectId !== projectId && s.row !== null && s.row.deleted_at === null,
+  )
+  const issues = newIssues()
+  const { current, ...write } = await withSyncProject(ctx.db, projectId, (trx) =>
+    writeTask(trx, ctx, projectId, pd, liveElsewhere, issues),
+  )
+  const written = write.outcome === 'created' || write.outcome === 'updated'
+  if (current) issues.resolve.push(accountKey)
+  await flushIssues(ctx.db, issues)
+  const writes: TaskWrite[] = [{ projectId, ...write }]
+  if (!current) return writes
+
+  // В проекте задачи живая копия этой версии — копии в других проектах в корзину, и при повторе
+  // той же версии (прерванный перенос доделывается). Проблемы других проектов закрывает только
+  // состоявшаяся запись; проект без копии и без проблем задачи не трогается.
+  for (const other of seen) {
+    if (other.projectId === projectId) continue
+    if (other.row === null && !(written && other.issues)) continue
+    const retired = await retireIn(ctx.db, other.projectId, pd.pipedriveId, pd.updatedAt, written)
+    if (retired.id !== null) writes.push({ projectId: other.projectId, ...retired })
+  }
+  return writes
+}
+```
+
+- Что делает: запись — в транзакции `withSyncProject` (триггер `deal_touch` не сдвигает `updated_at` сделки, событий нет); проблемы — после неё. Когда в проекте задачи живая копия этой версии, копии в других проектах уходят в корзину (`retireIn`, их `updated_at` — время версии) — и при повторе той же версии. Проблемы аккаунта задачи (PENDING_LINK «проект не определить») закрываются, когда задача на месте.
+- Почему здесь: тот же порядок, что у сделок (`upsertDeal`, тикет 11); общие правила волны: проблемы в проекте без копии не оставлять навсегда, блокирующие закрывает только состоявшаяся запись.
+- Без него: после переноса сделки задачу выполняли бы в двух проектах.
+- Требование: [Что сделать, п. 2, 4, 5](../issues/13-tasks.md#что-сделать)
+- Риски и пробелы test-ов: у `pipedrive_issue` нет версии — проблему более новой версии в другом проекте закроет опоздавшая записанная версия (известный долг тикета 16, как у сделок).
+
+## 6. Что сознательно не меняли
+
+- Справочник типов (`dictionaries.ts`, тикет 07) связывает тип по id; задача называет тип ключом `key_string`. Соответствие ключ → id строит `taskTypeIds` в `tasks.ts` из того же ответа `/v1/activityTypes`, `dictionaries.ts` не тронут.
+- Общий помощник `trashRow` (`trash-links.ts`) принимает ещё `'task'` — одна строка типа; остальные помощники объединения про задачи не знают: задачи в Pipedrive не объединяются.
+- Важность (id варианта Pipedrive), «Результат», `done_by`, связь с лидом — решения без владельца, перечислены в «Результат» тикета.
+
+## 7. Как проверено
+
+- `pnpm vitest run apps/api/src/pipedrive-sync/tasks.test.ts apps/api/src/pipedrive-sync/trash-links.test.ts` — exit 0, 33 теста.
+- Мутанты `tasks.ts` (11): сделка в корзине считается связью; без возврата той же версии при переносе обратно; первый проект вместо ALPI; корзина без времени удаления; сроки в UTC вместо пояса проекта; PENDING_LINK закрывается и при недостающих людях; без ответственного-автора; проблема аккаунта не закрывается; без отсечения устаревшей версии; автор — ответственный — 10 убиты, выжил один (проверка `same`, шаг 4).
+- `gate fast` — exit 0 (lint и typecheck).
+
+## Проверить себя
+
+1. Сделку перенесли из ALPI во «Франч», задача сделки в Pipedrive не менялась. Что делает следующая запись той же версии задачи и почему без неё задача осталась бы в ALPI?
+   - Ответ: проект задачи — проект живой копии сделки, «Франч»; там копии нет — задача создаётся, а копия ALPI уходит в корзину. `update_time` задачи при переносе сделки не меняется, так что ждать более новой версии бесполезно.
+   - Строки: `apps/api/src/pipedrive-sync/tasks.ts:692-715`
+2. Почему та же версия возвращает задачу из корзины только при живой копии в другом проекте?
+   - Ответ: так отличается перенос обратно от удаления: удаление кладёт в корзину копии во всех проектах, и тогда живой копии нигде нет — та же версия удалённую задачу не вернёт.
+   - Строки: `apps/api/src/pipedrive-sync/tasks.ts:522-540`
+3. Контакт без сделки задачи есть и в ALPI, и во «Франче». Куда идёт задача и почему не в оба?
+   - Ответ: в ALPI — решение владельца: копию задачи в оба проекта не делаем, чтобы её не выполняли дважды.
+   - Строки: `apps/api/src/pipedrive-sync/tasks.ts:397-418`
