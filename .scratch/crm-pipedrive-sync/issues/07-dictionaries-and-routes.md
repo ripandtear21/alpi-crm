@@ -1,7 +1,8 @@
 # Справочники 1:1: маршрут воронок, воронки и этапы, причины проигрыша, типы задач, каталог товаров
 
 Type: task
-Status: open
+Status: done 2026-12-13T13:42Z
+PR: #322
 Blocked by: 01, 02
 Source: решения владельца 2026-12-04 (переход без переобучения, всё как в Pipedrive; ADR 0008); .scratch/crm-mvp/issues/11-import-readiness.md («Воронки, этапы, причины»); .scratch/crm-pipedrive-sync/spec.md («Запись»; решение владельца 2026-12-04 по вопросу В1 — все воронки, пустые архивными, «Курс» и «Авторіа» — в ALPI)
 
@@ -37,5 +38,6 @@ Source: решения владельца 2026-12-04 (переход без пе
 - [ ] Тест: исходящих событий CRM нет (`webhook_event` пуст).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/dictionaries.test.ts apps/api/src/pipedrive-sync/routes.test.ts` exit 0 · mac - · 12a4ea5b06e6bb90e6317d68943aeab0401a80c9
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/49044467750 · ci - · 6fedd7fce8791e9cbf9f45284cdfde2f26f95351
 
 ## Результат
