@@ -81,17 +81,26 @@ export function projectsRoutes(db: Kysely<Database>) {
 }
 
 /** Маршруты в контексте проекта: участие проверено, запросы — через транзакцию проекта. */
+/** Ответ `GET /project`: проект и его режим. */
+export interface CurrentProject extends ProjectSummary {
+  /**
+   * Проект в зеркале Pipedrive (тикет crm-pipedrive-sync/04, ADR 0008): данные проекта только
+   * для чтения до дня перехода; клиент показывает полосу над страницей.
+   */
+  pipedriveMirror: boolean
+}
+
 export function currentProjectRoutes() {
   return (
     new Hono<ProjectEnv>()
       .get('/', async (c) => {
-        const project = await c
+        const { pipedrive_mirror, ...project } = await c
           .get('db')
           .selectFrom('project')
-          .select(['id', 'code', 'name', 'timezone'])
+          .select(['id', 'code', 'name', 'timezone', 'pipedrive_mirror'])
           .where('id', '=', c.get('projectId'))
           .executeTakeFirstOrThrow()
-        return c.json<ProjectSummary>(project)
+        return c.json<CurrentProject>({ ...project, pipedriveMirror: pipedrive_mirror })
       })
       // Права самого пользователя в текущем проекте (роль участника) и его команда: интерфейс
       // прячет по ним кнопки, на которые нет права. Только свои права и только этого проекта —

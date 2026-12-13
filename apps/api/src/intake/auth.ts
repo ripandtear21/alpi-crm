@@ -33,6 +33,8 @@ import { handleWebinarView } from './webinar.ts'
 //   `Retry-After`, заголовки лимита — в каждом ответе источнику (http/rate-limit.ts). Счётчик
 //   свой, не общий с ключами API.
 // - Ни ключ, ни его отпечаток не пишутся ни в ответ, ни в журналы, ни в логи сервера.
+// - Источник проекта в зеркале Pipedrive — 409 PROJECT_MIRROR_READ_ONLY после проверки ключа и
+//   лимита (тикет crm-pipedrive-sync/04): неверный ключ не узнаёт, в зеркале ли проект.
 
 /** Источник запроса приёма: кто прислал, в какой проект и какую воронку. */
 export interface IntakeSource {
@@ -97,8 +99,8 @@ export function intakeSourceAuth(db: Kysely<Database>, limiter: RateLimiter) {
     for (const [name, value] of Object.entries(headers)) c.header(name, value)
     if (!limit.allowed) return rateLimited(c, limit)
 
-    await withProject(db, source.projectId, (trx) =>
-      trx
+    const mirror = await withProject(db, source.projectId, async (trx) => {
+      await trx
         .updateTable('intake_source')
         .set({ last_used_at: sql`now()` })
         .where('id', '=', source.id)
@@ -108,8 +110,17 @@ export function intakeSourceAuth(db: Kysely<Database>, limiter: RateLimiter) {
             eb('last_used_at', '<', sql<Date>`now() - ${LAST_USED_PRECISION}::interval`),
           ]),
         )
-        .execute(),
-    )
+        .execute()
+      const project = await trx
+        .selectFrom('project')
+        .select('pipedrive_mirror')
+        .where('id', '=', source.projectId)
+        .executeTakeFirst()
+      return project?.pipedrive_mirror !== false
+    })
+    // Проект в зеркале Pipedrive (тикет crm-pipedrive-sync/04, ADR 0008): регистрации до дня
+    // перехода идут в Pipedrive — отказ до обработчика, строки во входящих нет.
+    if (mirror) return problem(c, 409, 'PROJECT_MIRROR_READ_ONLY')
     c.set('intakeSource', source)
     await next()
     // Ответ, собранный не через контекст (new Response), заголовков контекста не несёт.

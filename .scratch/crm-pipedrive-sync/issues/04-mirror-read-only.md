@@ -1,7 +1,8 @@
 # Режим зеркала: записи из Pipedrive только для чтения до дня перехода
 
 Type: task
-Status: open
+Status: claimed 2026-12-13T00:00Z
+Branch: crm-pipedrive-sync/04
 Risk: high
 Blocked by: 02
 Source: решение владельца 2026-12-04 (до дня перехода CRM только показывает данные; ADR 0008); .scratch/crm-pipedrive-sync/spec.md («Режим только чтения»)

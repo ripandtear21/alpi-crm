@@ -259,7 +259,11 @@ describe('проекты и контекст проекта', () => {
         timezone: 'Asia/Tokyo',
       })
       const current = await systemOwner.api('GET', '/project', { project: created.id })
-      expect(await current.json()).toEqual({ ...created, timezone: 'Asia/Tokyo' })
+      expect(await current.json()).toEqual({
+        ...created,
+        timezone: 'Asia/Tokyo',
+        pipedriveMirror: false,
+      })
     })
 
     it('пользователь, не владелец системы, проект не создаёт', async () => {
@@ -364,7 +368,7 @@ describe('проекты и контекст проекта', () => {
     it('участнику текущий проект отвечает 200', async () => {
       const res = await onlyA.api('GET', '/project', { project: projectA.id })
       expect(res.status).toBe(200)
-      expect(await res.json()).toEqual(projectA)
+      expect(await res.json()).toEqual({ ...projectA, pipedriveMirror: false })
     })
 
     it('права пользователя — по его роли в текущем проекте, без чужих данных', async () => {
