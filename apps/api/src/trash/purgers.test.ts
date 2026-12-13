@@ -1,6 +1,8 @@
 import { randomInt } from 'node:crypto'
+import { withProject } from '@alpi/db'
 import { sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { relink } from '../pipedrive-sync/links.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
 import { purgeProjectTrash } from './purge.ts'
 import { PIPEDRIVE_UNMAPPED_PURGE, TRASH_PURGERS } from './purgers.ts'
@@ -208,16 +210,18 @@ describe('очистка pipedrive_unmapped при окончательном у
     )
   })
 
-  it('ссылка после объединения ведёт на живую копию — строка остаётся, хотя проигравшая стёрта', async () => {
-    // Объединение в Pipedrive (mergeLinked, pipedrive-sync/contacts.ts): ссылка id проигравшей
-    // переведена на копию победителя, проигравшая — в корзину без ссылок.
+  /** Объединение в Pipedrive, как mergeLinked (pipedrive-sync/contacts.ts): relink и корзина. */
+  async function mergeInPipedrive(project: string, winner: string, loser: string, loserPd: number) {
+    await withProject(h.appDb, project, (trx) => relink(trx, 'contact', winner, loserPd))
+    await trash(project, 'contact', loser)
+  }
+
+  it('объединение: ссылка проигравшей переведена relink на живую копию победителя — строка проигравшей остаётся, хотя её копия стёрта', async () => {
     const winner = await createContact(projectA)
     const loser = await createContact(projectA)
     const winnerPd = await linked(projectA, 'contact', winner)
-    const loserPd = ++pd
-    await link(projectA, 'contact', winner, loserPd)
-    await unmapped(projectA, 'contact', loserPd)
-    await trash(projectA, 'contact', loser)
+    const loserPd = await linked(projectA, 'contact', loser)
+    await mergeInPipedrive(projectA, winner, loser, loserPd)
 
     await purge(projectA)
 
@@ -227,34 +231,86 @@ describe('очистка pipedrive_unmapped при окончательном у
     )
   })
 
-  it('строку решает ссылка Pipedrive того же типа: ни организация с тем же номером, ни ссылка другого источника её не стирают', async () => {
+  it('P2 слит в P1, потом P1 удалён в Pipedrive: ссылка P2 снята, через 30 дней нет строк ни P1, ни P2', async () => {
+    const p1 = await createContact(projectA)
+    const p2 = await createContact(projectA)
+    const pd1 = await linked(projectA, 'contact', p1)
+    const pd2 = await linked(projectA, 'contact', p2)
+    await mergeInPipedrive(projectA, p1, p2, pd2)
+    // Удаление основного id P1 (trashLinked): копия в корзину, ссылки слитых в неё id снимаются
+    // (unlinkAbsorbed), ссылка самого P1 остаётся.
+    await h.owner
+      .deleteFrom('external_link')
+      .where('project_id', '=', projectA)
+      .where('entity_type', '=', 'contact')
+      .where('entity_id', '=', p1)
+      .where('external_id', '<>', String(pd1))
+      .execute()
+    await trash(projectA, 'contact', p1)
+
+    await purge(projectA)
+
+    expect(await exists('contact', p1)).toBe(false)
+    const left = await rows(projectA)
+    expect(left).not.toContain(`contact:${pd1}`)
+    expect(left).not.toContain(`contact:${pd2}`)
+  })
+
+  it('строку решает ссылка Pipedrive того же типа: ни организация с тем же номером, ни ссылка другого источника на живую запись её не держат', async () => {
     const contact = await createContact(projectA)
     const organization = await createOrganization(projectA)
-    const other = await createContact(projectA)
+    const gone = await createContact(projectA)
+    const kept = await createContact(projectA)
     const shared = await linked(projectA, 'contact', contact)
     // Стёртая организация с тем же номером Pipedrive, что у живого контакта.
     await linked(projectA, 'organization', organization, shared)
-    // Стёртый контакт со ссылкой не из Pipedrive на тот же номер.
-    await link(projectA, 'contact', other, shared, 'intake')
+    // Стёртый контакт; на его номер ещё ссылка не из Pipedrive — на живой контакт.
+    const gonePd = await linked(projectA, 'contact', gone)
+    await link(projectA, 'contact', kept, gonePd, 'intake')
     await trash(projectA, 'organization', organization)
-    await trash(projectA, 'contact', other)
+    await trash(projectA, 'contact', gone)
 
     await purge(projectA)
 
     expect(await exists('organization', organization)).toBe(false)
-    expect(await exists('contact', other)).toBe(false)
+    expect(await exists('contact', gone)).toBe(false)
     const left = await rows(projectA)
     expect(left).toContain(`contact:${shared}`)
     expect(left).not.toContain(`organization:${shared}`)
+    expect(left).not.toContain(`contact:${gonePd}`)
+  })
+
+  it('окончательное удаление контакта из корзины вручную — его строк (и слитого в него id) нет сразу, чужая строка на месте', async () => {
+    const gone = await createContact(projectA)
+    const other = await createContact(projectA)
+    const own = await linked(projectA, 'contact', gone)
+    const absorbed = await linked(projectA, 'contact', other)
+    await withProject(h.appDb, projectA, (trx) => relink(trx, 'contact', gone, absorbed))
+    const keptPd = await linked(projectA, 'contact', other)
+    // Ссылка не из Pipedrive у стираемого контакта на номер чужой строки — её не стирает.
+    await link(projectA, 'contact', gone, keptPd, 'intake')
+    await trash(projectA, 'contact', gone, false)
+
+    const res = await admin.api('DELETE', `/v1/contacts/${gone}/permanent`, { project: projectA })
+
+    expect(res.status).toBe(204)
+    expect(await exists('contact', gone)).toBe(false)
+    const left = await rows(projectA)
+    expect(left).not.toContain(`contact:${own}`)
+    expect(left).not.toContain(`contact:${absorbed}`)
+    expect(left).toContain(`contact:${keptPd}`)
   })
 
   it('изоляция: очистка проекта А не трогает строку с тем же id Pipedrive в проекте Б', async () => {
     const shared = 777_001
+    const orphan = 777_002
     const inA = await createContact(projectA)
     const inB = await createContact(projectB)
     await linked(projectA, 'contact', inA, shared)
     await linked(projectB, 'contact', inB, shared)
-    // В Б запись тоже пролежала дольше срока: стереть её может только очистка проекта Б.
+    // В Б запись тоже пролежала дольше срока, и есть строка без ссылки: стереть их может только
+    // очистка проекта Б.
+    await unmapped(projectB, 'contact', orphan)
     await trash(projectA, 'contact', inA)
     await trash(projectB, 'contact', inB)
 
@@ -262,10 +318,13 @@ describe('очистка pipedrive_unmapped при окончательном у
 
     expect(await rows(projectA)).not.toContain(`contact:${shared}`)
     expect(await exists('contact', inB)).toBe(true)
-    expect(await rows(projectB)).toContain(`contact:${shared}`)
+    expect(await rows(projectB)).toEqual(
+      expect.arrayContaining([`contact:${shared}`, `contact:${orphan}`]),
+    )
 
     await purge(projectB)
 
     expect(await rows(projectB)).not.toContain(`contact:${shared}`)
+    expect(await rows(projectB)).not.toContain(`contact:${orphan}`)
   })
 })

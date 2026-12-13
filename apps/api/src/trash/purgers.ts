@@ -3,9 +3,9 @@ import { sql, type Transaction } from 'kysely'
 import { recordChanges } from '../change-log/record.ts'
 import { purgeDealsLeft } from '../deals/dependents.ts'
 import { lockDealChains } from '../deals/store.ts'
-import { PIPEDRIVE_SOURCE } from '../pipedrive-sync/links.ts'
 import type { FileStorage } from '../storage/storage.ts'
 import type { TrashPurger, TrashRegistry } from './purge.ts'
+import { purgeOrphanUnmapped } from './unmapped.ts'
 
 // Окончательное удаление сделок, контактов и организаций из корзины через 30 дней (тикет
 // crm-deals/12, реестр тикета 04 — purge.ts). Удаляет функция базы purge_from_trash вместе с
@@ -212,47 +212,16 @@ export const TASK_PURGER: TrashPurger = {
 export const PIPEDRIVE_UNMAPPED_PURGE = 'pipedrive_unmapped'
 
 /**
- * Значения Pipedrive, которым нет места в CRM (`pipedrive_unmapped`: телефоны, email, имена,
- * пользовательские поля — тикеты crm-pipedrive-sync/08, 09, 11), окончательно стёртых записей
- * типов `types` (тикет crm-pipedrive-sync/28). Строка ключена (тип, id Pipedrive); запись CRM
- * за ней — по ссылке Pipedrive (`external_link`) того же типа в проекте. Ссылка после стирания
- * записи остаётся (её держит синхронизация: pipedrive-sync/contacts.ts, trashLinked), так что
- * стёртая запись — это ссылка, у которой записи уже нет. Ссылка, переведённая объединением на
- * другую живую копию (relink, mergeLinked), ведёт на живую запись — её строка остаётся. Тип —
- * имя таблицы записи (`external_link.entity_type`, как в SOURCE_TIMES миграции 0059).
- *
- * Один крючок на весь реестр, последним: в той же транзакции проекта (withProject, RLS), после
- * всех purger — и записей, которые стёр не свой purger (скрытые сделки уходят с контактом).
- * Строки записей, стёртых вручную («стереть» в корзине) или до этого тикета, уходят при
- * ближайшей очистке.
+ * Реестр из `purgers` и крючка pipedrive_unmapped по их типам — последним (тикет
+ * crm-pipedrive-sync/28; что стирает крючок — unmapped.ts, purgeOrphanUnmapped). Один крючок на
+ * весь реестр: в той же транзакции проекта (withProject), после всех purger — и записей, которые
+ * стёр не свой purger (скрытые сделки уходят с контактом). Строки, оставшиеся от записей,
+ * стёртых до этого тикета или мимо purgeFromTrash, уходят при ближайшей очистке.
  */
-function pipedriveUnmappedPurger(types: readonly string[]): TrashPurger {
-  return {
-    async purgeExpired(trx) {
-      let deleted = 0
-      for (const type of types) {
-        const { rows } = await sql<{ id: string }>`
-          delete from pipedrive_unmapped u
-          using external_link l
-          where u.entity_type = ${type}
-            and l.project_id = u.project_id
-            and l.entity_type = u.entity_type
-            and l.source = ${PIPEDRIVE_SOURCE}
-            and l.external_id = u.entity_id
-            and not exists (select from ${sql.table(type)} r where r.id::text = l.entity_id)
-          returning u.id
-        `.execute(trx)
-        deleted += rows.length
-      }
-      return deleted
-    },
-  }
-}
-
-/** Реестр из `purgers` и крючка pipedrive_unmapped по их типам — последним. */
 function withPipedriveUnmapped(purgers: ReadonlyArray<[string, TrashPurger]>): TrashRegistry {
   const types = purgers.map(([type]) => type)
-  return new Map([...purgers, [PIPEDRIVE_UNMAPPED_PURGE, pipedriveUnmappedPurger(types)]])
+  const hook: TrashPurger = { purgeExpired: (trx) => purgeOrphanUnmapped(trx, types) }
+  return new Map([...purgers, [PIPEDRIVE_UNMAPPED_PURGE, hook]])
 }
 
 /**
