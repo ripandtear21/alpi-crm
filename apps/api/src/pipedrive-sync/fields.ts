@@ -1,0 +1,669 @@
+import type { Database } from '@alpi/db'
+import {
+  FIELD_NAME_MAX_LENGTH,
+  type FieldEntity,
+  type FieldType,
+  type FieldValue,
+  fieldCodeFromName,
+  fieldCodeProblem,
+  fieldCodeWithSuffix,
+  hasOptions,
+  normalizeFieldValue,
+} from '@alpi/shared'
+import { type Kysely, sql, type Transaction } from 'kysely'
+import type { PipedriveSyncClient } from '../pipedrive-filters/client.ts'
+import { withSyncProject } from './context.ts'
+import { findLinked, link, linkedIds, type PipedriveIssue, raiseIssue } from './links.ts'
+
+// Поля 1:1 как в Pipedrive (тикет crm-pipedrive-sync/08; ADR 0008; spec.md, «Поля в проект»).
+//
+// - Описания: `/api/v2/dealFields`, `personFields`, `organizationFields` — только
+//   пользовательские поля (`is_custom_field`); системные поля Pipedrive у CRM — свои столбцы.
+// - Поле заводится в проекте, где у него есть непустые значения в записях проекта
+//   (заполненность считает вызывающий — `filledFieldKeys` по записям проекта, тикет 15).
+//   Название, порядок, порядок вариантов, «важное», видимость по воронкам — как в Pipedrive.
+//   Группы полей Pipedrive в API нет (ни v1, ни v2): все поля сущности ложатся в группу
+//   PIPEDRIVE_FIELD_GROUP.
+// - Ссылки: `field` — ключ-хэш поля, `field_option` — `<ключ>:<id варианта>` (десятичный).
+// - Поля брони и пакетов (PURCHASE_FIELDS, ответ владельца B 2026-12-04) не заводятся: их
+//   значения — в `pipedrive_unmapped`, строки товаров из них делает тикет 27. Поля оплаты
+//   («Страница оплаты», «Сделка WFP»…) — обычные поля сделки.
+// - Чему нет места в CRM (неподдержанный тип, поле или вариант без ссылки, значение не по
+//   правилам CRM) — в `pipedrive_unmapped.data.custom_fields` записи и проблема UNMAPPED_FIELD
+//   (не блокирующая). Удалённое в Pipedrive поле в CRM не удаляется — проблема FIELD_DELETED.
+
+/** Тип поля Pipedrive → тип поля CRM. Чего здесь нет — UNMAPPED_FIELD. */
+export const PD_FIELD_TYPES: Readonly<Record<string, FieldType>> = {
+  varchar: 'text',
+  varchar_auto: 'text',
+  text: 'long_text',
+  double: 'number',
+  monetary: 'money',
+  date: 'date',
+  daterange: 'date_range',
+  time: 'time',
+  enum: 'single_option',
+  set: 'multi_option',
+  phone: 'phone',
+  address: 'address',
+  user: 'user',
+}
+
+export function crmFieldType(pdType: string): FieldType | null {
+  return Object.hasOwn(PD_FIELD_TYPES, pdType) ? (PD_FIELD_TYPES[pdType] ?? null) : null
+}
+
+/**
+ * Поля сделки брони и пакетов — по названию в Pipedrive (ответ владельца B 2026-12-04;
+ * docs/research/pipedrive-fields-audit.md). Ключи сверяются с отчётом пробного прогона
+ * (тикет 05). Поля не заводятся, их значения — в `pipedrive_unmapped` без UNMAPPED_FIELD.
+ */
+export const PURCHASE_FIELDS = ['Пакет', 'Пакет послуг', 'Дата брони', 'Після броні'] as const
+
+export function isPurchaseField(entity: FieldEntity, name: string): boolean {
+  return entity === 'deal' && PURCHASE_FIELDS.some((n) => n === name.trim())
+}
+
+/** Группа полей CRM, в которую ложатся поля из Pipedrive. */
+export const PIPEDRIVE_FIELD_GROUP = 'Pipedrive'
+
+/** Проблема: значению поля нет места в CRM. */
+export const UNMAPPED_FIELD = 'UNMAPPED_FIELD'
+/** Проблема: связанного поля больше нет в Pipedrive; в CRM поле остаётся. */
+export const FIELD_DELETED = 'FIELD_DELETED'
+/**
+ * Проблема: тип связанного поля в Pipedrive сменился. Тип CRM остаётся прежним, значения нового
+ * вида уходят в `pipedrive_unmapped`.
+ */
+export const FIELD_TYPE_CHANGED = 'FIELD_TYPE_CHANGED'
+
+/** Путь описаний полей сущности CRM в API v2. */
+const PD_FIELD_PATHS: Record<FieldEntity, string> = {
+  deal: '/api/v2/dealFields',
+  contact: '/api/v2/personFields',
+  organization: '/api/v2/organizationFields',
+}
+
+/** Сущность проблемы поля (`pipedrive_issue.entity`). */
+const ISSUE_ENTITY: Record<FieldEntity, string> = {
+  deal: 'deal_field',
+  contact: 'person_field',
+  organization: 'organization_field',
+}
+
+/** Ключ поля: хэш из 40 знаков у пользовательских полей; без «:» — он разделяет ссылку варианта. */
+const FIELD_KEY = /^[0-9A-Za-z_]{1,100}$/
+
+/** Пользовательское поле Pipedrive. */
+export interface PdField {
+  /** Ключ-хэш (`field_code`). */
+  key: string
+  name: string
+  /** `field_type` Pipedrive. */
+  type: string
+  /** Варианты в порядке Pipedrive. */
+  options: { id: number; label: string }[]
+  important: boolean
+  /** Видимость по воронкам: во всех или id воронок Pipedrive. */
+  pipelines: 'all' | number[]
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** Описание поля из ответа `/api/v2/*Fields`; системное или без ключа и названия — null. */
+export function readPdField(raw: unknown): PdField | null {
+  if (!isObject(raw) || raw.is_custom_field !== true) return null
+  const { field_code: key, field_name: name, field_type: type } = raw
+  if (typeof key !== 'string' || !FIELD_KEY.test(key)) return null
+  if (typeof name !== 'string' || typeof type !== 'string') return null
+  const options = Array.isArray(raw.options)
+    ? raw.options.flatMap((o: unknown) =>
+        isObject(o) && Number.isSafeInteger(o.id) && typeof o.label === 'string'
+          ? [{ id: o.id as number, label: o.label }]
+          : [],
+      )
+    : []
+  const show = isObject(raw.ui_visibility) ? raw.ui_visibility.show_in_pipelines : undefined
+  const pipelines =
+    isObject(show) && show.show_in_all === false && Array.isArray(show.pipeline_ids)
+      ? show.pipeline_ids.filter((id: unknown): id is number => Number.isSafeInteger(id))
+      : 'all'
+  const important = isObject(raw.important_fields) && raw.important_fields.enabled === true
+  return { key, name, type, options, important, pipelines }
+}
+
+/** Пользовательские поля сущности в порядке Pipedrive. */
+export async function fetchPdFields(
+  client: Pick<PipedriveSyncClient, 'getAllCursor'>,
+  entity: FieldEntity,
+): Promise<PdField[]> {
+  const fields: PdField[] = []
+  for await (const page of client.getAllCursor(PD_FIELD_PATHS[entity], {
+    include_fields: 'ui_visibility,important_fields',
+  })) {
+    for (const raw of page) {
+      const field = readPdField(raw)
+      if (field) fields.push(field)
+    }
+  }
+  return fields
+}
+
+/** Пустое значение Pipedrive: null, пробелы, пустой список, объект без непустых частей. */
+function isEmpty(value: unknown): boolean {
+  if (value === null || value === undefined) return true
+  if (typeof value === 'string') return value.trim() === ''
+  if (Array.isArray(value)) return value.length === 0
+  if (isObject(value)) {
+    return 'value' in value ? isEmpty(value.value) : Object.values(value).every(isEmpty)
+  }
+  return false
+}
+
+/** `custom_fields` записи Pipedrive v2; нет — пусто. */
+function customFieldsOf(record: unknown): Record<string, unknown> {
+  return isObject(record) && isObject(record.custom_fields) ? record.custom_fields : {}
+}
+
+/**
+ * Ключи полей с непустыми значениями в записях `records` (записи Pipedrive v2 одного проекта).
+ * `into` — дополнить уже собранное (записи идут страницами).
+ */
+export function filledFieldKeys(
+  records: Iterable<unknown>,
+  into: Set<string> = new Set(),
+): Set<string> {
+  for (const record of records) {
+    for (const [key, value] of Object.entries(customFieldsOf(record))) {
+      if (!isEmpty(value)) into.add(key)
+    }
+  }
+  return into
+}
+
+/** Что сделал проход полей в проекте: ключи Pipedrive (без названий). */
+export interface FieldSyncReport {
+  created: string[]
+  renamed: string[]
+  /** Поля, у которых добавлены варианты. */
+  optionsAdded: string[]
+  /** Связанные поля, которых больше нет в Pipedrive (FIELD_DELETED). */
+  deleted: string[]
+  /** Связанные поля, у которых в Pipedrive сменился тип (FIELD_TYPE_CHANGED). */
+  retyped: string[]
+  /** Поля с данными в проекте, которым нет типа в CRM (UNMAPPED_FIELD). */
+  unmapped: string[]
+}
+
+const fieldName = (name: string, fallback: string) =>
+  name.trim().slice(0, FIELD_NAME_MAX_LENGTH).trim() || fallback
+
+const optionKey = (key: string, id: number) => `${key}:${id}`
+
+/**
+ * Проход полей сущности `entity` в проекте `projectId`: заводит поля из `fields` (порядок
+ * Pipedrive), у которых есть значения в проекте (`filled`), и обновляет уже связанные.
+ * Запись — одной транзакцией синхронизации; проблемы — после неё, своими транзакциями.
+ */
+export async function syncProjectFields(
+  db: Kysely<Database>,
+  projectId: string,
+  entity: FieldEntity,
+  fields: readonly PdField[],
+  filled: ReadonlySet<string>,
+): Promise<FieldSyncReport> {
+  const report: FieldSyncReport = {
+    created: [],
+    renamed: [],
+    optionsAdded: [],
+    deleted: [],
+    retyped: [],
+    unmapped: [],
+  }
+  await withSyncProject(db, projectId, async (trx) => {
+    const fieldLinks = await linkedIds(trx, 'field')
+    const linkedIdsSet = [...fieldLinks.values()]
+    const rows =
+      linkedIdsSet.length === 0
+        ? []
+        : await trx
+            .selectFrom('field_definition')
+            .select(['id', 'type', 'name_uk', 'position', 'is_important', 'pipeline_visibility'])
+            .where('entity', '=', entity)
+            .where('id', 'in', linkedIdsSet)
+            .execute()
+    const crmById = new Map(rows.map((r) => [r.id, r]))
+    const optionLinks = await linkedIds(trx, 'field_option')
+    const pipelineLinks =
+      entity === 'deal' ? await linkedIds(trx, 'pipeline') : new Map<string, string>()
+    const takenCodes = new Set(
+      (
+        await trx
+          .selectFrom('field_definition')
+          .select('code')
+          .where('entity', '=', entity)
+          .execute()
+      ).map((r) => r.code),
+    )
+    let groupId: string | null = null
+
+    const seen = new Set<string>()
+    for (const [index, pd] of fields.entries()) {
+      seen.add(pd.key)
+      if (isPurchaseField(entity, pd.name)) continue
+      const pdType = crmFieldType(pd.type)
+      const linkedId = fieldLinks.get(pd.key)
+      const existing = linkedId === undefined ? undefined : crmById.get(linkedId)
+      // Тип связанного поля — его тип в CRM: смена типа в Pipedrive не переносится (база не даёт
+      // вариантов полю без списка, field_option_type), значения нового вида mapCustomValues кладёт
+      // в pipedrive_unmapped.
+      const type = existing ? (existing.type as FieldType) : pdType
+      if (existing && pdType !== type) report.retyped.push(pd.key)
+      if (type === null) {
+        if (filled.has(pd.key)) report.unmapped.push(pd.key)
+        continue
+      }
+      if (!existing && !filled.has(pd.key)) continue
+      const name = fieldName(pd.name, pd.key)
+      const position = index + 1
+      // Воронки Pipedrive без маршрута в этот проект пропускаются; не осталось ни одной — поле
+      // видно во всех воронках, а не скрыто: значения в проекте у него есть.
+      const pipelines =
+        pd.pipelines === 'all'
+          ? []
+          : pd.pipelines.flatMap((id) => pipelineLinks.get(String(id)) ?? [])
+      let fieldId: string
+      if (!existing) {
+        groupId ??= await pipedriveGroup(trx, projectId, entity)
+        const code = freeCode(entity, name, takenCodes)
+        takenCodes.add(code)
+        const row = await trx
+          .insertInto('field_definition')
+          .values({
+            project_id: projectId,
+            entity,
+            group_id: groupId,
+            code,
+            name_uk: name,
+            type,
+            position,
+            is_important: pd.important,
+          })
+          .returning('id')
+          .executeTakeFirstOrThrow()
+        fieldId = row.id
+        await link(trx, 'field', fieldId, pd.key)
+        report.created.push(pd.key)
+      } else {
+        fieldId = existing.id
+        if (existing.name_uk !== name) report.renamed.push(pd.key)
+        if (
+          existing.name_uk !== name ||
+          existing.position !== position ||
+          existing.is_important !== pd.important
+        ) {
+          await trx
+            .updateTable('field_definition')
+            .set({ name_uk: name, position, is_important: pd.important, updated_at: sql`now()` })
+            .where('id', '=', fieldId)
+            .execute()
+        }
+        // shortcut: смена типа поля в Pipedrive не переносится (тип CRM остаётся прежним, значения
+        // нового вида уходят в pipedrive_unmapped, проблема FIELD_TYPE_CHANGED), when пробный прогон
+        // или опрос покажут такие поля.
+      }
+      if (entity === 'deal') await writePipelines(trx, projectId, fieldId, pipelines)
+      if (hasOptions(type)) {
+        const added = await syncOptions(trx, projectId, fieldId, pd, optionLinks)
+        if (added && existing) report.optionsAdded.push(pd.key)
+      }
+    }
+
+    for (const [key, id] of fieldLinks) {
+      if (!seen.has(key) && crmById.has(id)) report.deleted.push(key)
+    }
+  })
+
+  const issue = (key: string, code: string): PipedriveIssue => ({
+    entity: ISSUE_ENTITY[entity],
+    pipedriveId: key,
+    projectId,
+    code,
+    blocking: false,
+  })
+  for (const key of report.unmapped) await raiseIssue(db, issue(key, UNMAPPED_FIELD))
+  for (const key of report.deleted) await raiseIssue(db, issue(key, FIELD_DELETED))
+  for (const key of report.retyped) await raiseIssue(db, issue(key, FIELD_TYPE_CHANGED))
+  return report
+}
+
+/** Группа PIPEDRIVE_FIELD_GROUP сущности в текущем проекте; нет — заводит последней. */
+async function pipedriveGroup(
+  trx: Transaction<Database>,
+  projectId: string,
+  entity: FieldEntity,
+): Promise<string> {
+  const found = await trx
+    .selectFrom('field_group')
+    .select('id')
+    .where('entity', '=', entity)
+    .where('name_uk', '=', PIPEDRIVE_FIELD_GROUP)
+    .orderBy('position')
+    .executeTakeFirst()
+  if (found) return found.id
+  const max = await trx
+    .selectFrom('field_group')
+    .select((eb) => eb.fn.max('position').as('max'))
+    .where('entity', '=', entity)
+    .executeTakeFirst()
+  const row = await trx
+    .insertInto('field_group')
+    .values({
+      project_id: projectId,
+      entity,
+      name_uk: PIPEDRIVE_FIELD_GROUP,
+      position: Number(max?.max ?? 0) + 1,
+    })
+    .returning('id')
+    .executeTakeFirstOrThrow()
+  return row.id
+}
+
+/** Код из названия, как у конструктора полей: первый свободный из base, base_2, base_3… */
+function freeCode(entity: FieldEntity, name: string, taken: ReadonlySet<string>): string {
+  const base = fieldCodeFromName(name)
+  for (let n = 1; ; n += 1) {
+    const code = n === 1 ? base : fieldCodeWithSuffix(base, n)
+    if (!taken.has(code) && fieldCodeProblem(entity, code) === null) return code
+  }
+}
+
+/** Видимость поля сделки: пустой список — во всех воронках. Меняет, только если отличается. */
+async function writePipelines(
+  trx: Transaction<Database>,
+  projectId: string,
+  fieldId: string,
+  pipelines: readonly string[],
+): Promise<void> {
+  const current = await trx
+    .selectFrom('field_pipeline')
+    .select('pipeline_id')
+    .where('field_id', '=', fieldId)
+    .execute()
+  const want = new Set(pipelines)
+  if (current.length === want.size && current.every((r) => want.has(r.pipeline_id))) return
+  await trx.deleteFrom('field_pipeline').where('field_id', '=', fieldId).execute()
+  await trx
+    .updateTable('field_definition')
+    .set({ pipeline_visibility: want.size === 0 ? 'all' : 'selected' })
+    .where('id', '=', fieldId)
+    .execute()
+  if (want.size === 0) return
+  await trx
+    .insertInto('field_pipeline')
+    .values(
+      [...want].map((pipelineId) => ({
+        project_id: projectId,
+        field_id: fieldId,
+        pipeline_id: pipelineId,
+      })),
+    )
+    .execute()
+}
+
+/**
+ * Варианты поля в порядке Pipedrive: новые заводятся и связываются, связанные переименовываются
+ * и встают на место. Вариант, удалённый в Pipedrive, в CRM остаётся (значения его хранят).
+ * Возвращает, добавлен ли вариант.
+ */
+async function syncOptions(
+  trx: Transaction<Database>,
+  projectId: string,
+  fieldId: string,
+  pd: PdField,
+  optionLinks: ReadonlyMap<string, string>,
+): Promise<boolean> {
+  const rows = await trx
+    .selectFrom('field_option')
+    .select(['id', 'name_uk', 'position'])
+    .where('field_id', '=', fieldId)
+    .execute()
+  const byId = new Map(rows.map((r) => [r.id, r]))
+  let added = false
+  for (const [index, option] of pd.options.entries()) {
+    const name = fieldName(option.label, String(option.id))
+    const position = index + 1
+    const linked = optionLinks.get(optionKey(pd.key, option.id))
+    const row = linked === undefined ? undefined : byId.get(linked)
+    if (row) {
+      if (row.name_uk !== name || row.position !== position) {
+        await trx
+          .updateTable('field_option')
+          .set({ name_uk: name, position, updated_at: sql`now()` })
+          .where('id', '=', row.id)
+          .execute()
+      }
+      continue
+    }
+    const created = await trx
+      .insertInto('field_option')
+      .values({ project_id: projectId, field_id: fieldId, name_uk: name, position })
+      .returning('id')
+      .executeTakeFirstOrThrow()
+    await link(trx, 'field_option', created.id, optionKey(pd.key, option.id))
+    added = true
+  }
+  return added
+}
+
+/** Значения записи Pipedrive для `custom` и поля, чьи значения ушли в `pipedrive_unmapped`. */
+export interface MappedCustom {
+  /** Код поля CRM → значение, как лежит в `custom`. */
+  custom: Record<string, FieldValue>
+  /** Ключи полей Pipedrive для проблемы UNMAPPED_FIELD (поля брони и пакетов сюда не входят). */
+  unmappedFields: string[]
+}
+
+/** Целое из числа или десятичной строки (id Pipedrive); иначе null. */
+function pdInt(value: unknown): number | null {
+  if (isObject(value)) return pdInt(value.id ?? value.value)
+  const n = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value
+  return typeof n === 'number' && Number.isSafeInteger(n) ? n : null
+}
+
+/** Строка значения: строка, число или `value` составного значения v2. */
+function pdText(value: unknown): unknown {
+  if (isObject(value)) return pdText(value.value)
+  return typeof value === 'number' ? String(value) : value
+}
+
+function pdDate(value: unknown): unknown {
+  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}/.test(value) ? value.slice(0, 10) : value
+}
+
+/** Значение Pipedrive в вид CRM до проверки правилами типа (без вариантов и пользователей). */
+function candidate(type: FieldType, raw: unknown): unknown {
+  switch (type) {
+    case 'number': {
+      const value = pdText(raw)
+      return typeof value === 'string' && value.trim() !== '' ? Number(value) : value
+    }
+    case 'money': {
+      if (!isObject(raw)) return raw
+      const amount = Number(raw.value)
+      return { amount: Math.round(amount * 100) / 100, currency: raw.currency }
+    }
+    case 'date':
+      return pdDate(pdText(raw))
+    case 'date_range':
+      return isObject(raw) ? { from: pdDate(raw.value), to: pdDate(raw.until) } : raw
+    case 'time': {
+      const value = pdText(raw)
+      const m = typeof value === 'string' ? /^(\d{2}:\d{2})(:\d{2})?$/.exec(value) : null
+      return m ? m[1] : value
+    }
+    default:
+      return pdText(raw)
+  }
+}
+
+/**
+ * Значения записи Pipedrive v2 (`pdRecord.custom_fields`) в `custom` CRM по ссылкам полей и
+ * вариантов текущего проекта (транзакция `withSyncProject`). Чему нет места — в
+ * `pipedrive_unmapped` записи (`entity_type` — сущность CRM, `entity_id` — id Pipedrive),
+ * ключ `custom_fields` строки заменяется целиком. `fields` — описания полей сущности (ключ →
+ * поле): по ним узнаются поля брони и пакетов. Проблемы UNMAPPED_FIELD поднимает вызывающий
+ * после своей транзакции (`raiseUnmappedFields`). Пользуются тикеты 09 и 11.
+ */
+export async function mapCustomValues(
+  trx: Transaction<Database>,
+  entity: FieldEntity,
+  pdRecord: unknown,
+  fields: ReadonlyMap<string, PdField>,
+): Promise<MappedCustom> {
+  const pdId = isObject(pdRecord) ? pdInt(pdRecord.id) : null
+  if (pdId === null) throw new Error('запись Pipedrive без id')
+  const values = Object.entries(customFieldsOf(pdRecord)).filter(([, v]) => !isEmpty(v))
+
+  // shortcut: ссылки полей и вариантов читаются на каждую запись (три запроса), when первичная
+  // загрузка (тикет 15) упрётся во время — читать их один раз на проход.
+  const fieldLinks = values.length === 0 ? new Map<string, string>() : await linkedIds(trx, 'field')
+  const ids = values.flatMap(([key]) => fieldLinks.get(key) ?? [])
+  const crmFields = new Map(
+    (ids.length === 0
+      ? []
+      : await trx
+          .selectFrom('field_definition')
+          .select(['id', 'code', 'type'])
+          .where('entity', '=', entity)
+          .where('id', 'in', ids)
+          .execute()
+    ).map((r) => [r.id, r]),
+  )
+  const optionLinks =
+    values.length === 0 ? new Map<string, string>() : await linkedIds(trx, 'field_option')
+
+  const custom: Record<string, FieldValue> = {}
+  const unmapped: Record<string, unknown> = {}
+  const unmappedFields: string[] = []
+  for (const [key, raw] of values) {
+    const pd = fields.get(key)
+    if (pd && isPurchaseField(entity, pd.name)) {
+      unmapped[key] = raw
+      continue
+    }
+    const linkedId = fieldLinks.get(key)
+    const crm = linkedId === undefined ? undefined : crmFields.get(linkedId)
+    // Тип в Pipedrive сменился (FIELD_TYPE_CHANGED) — значение нового вида в CRM не пишется.
+    const sameType = !pd || crmFieldType(pd.type) === crm?.type
+    const value =
+      crm && sameType
+        ? await convert(trx, key, crm.type as FieldType, raw, optionLinks, pd?.options ?? [])
+        : null
+    if (crm && value !== null) {
+      custom[crm.code] = value
+    } else {
+      unmapped[key] = raw
+      unmappedFields.push(key)
+    }
+  }
+
+  await writeUnmapped(trx, entity, String(pdId), unmapped)
+  return { custom, unmappedFields }
+}
+
+/** Значение поля CRM типа `type` из значения Pipedrive; не ложится — null. */
+async function convert(
+  trx: Transaction<Database>,
+  key: string,
+  type: FieldType,
+  raw: unknown,
+  optionLinks: ReadonlyMap<string, string>,
+  order: PdField['options'],
+): Promise<FieldValue | null> {
+  if (type === 'single_option') {
+    const id = pdInt(raw)
+    return id === null ? null : (optionLinks.get(optionKey(key, id)) ?? null)
+  }
+  if (type === 'multi_option') {
+    const list = Array.isArray(raw) ? raw : typeof raw === 'string' ? raw.split(',') : [raw]
+    const pdIds: number[] = []
+    for (const item of list) {
+      const id = pdInt(typeof item === 'string' ? item.trim() : item)
+      if (id === null || !optionLinks.has(optionKey(key, id))) return null
+      if (!pdIds.includes(id)) pdIds.push(id)
+    }
+    // Порядок — порядок вариантов поля (у CRM он тот же, что в Pipedrive), как у
+    // normalizeFieldValue: тот же набор всегда даёт то же значение.
+    const rank = (id: number) => {
+      const i = order.findIndex((o) => o.id === id)
+      return i === -1 ? order.length : i
+    }
+    pdIds.sort((a, b) => rank(a) - rank(b))
+    const ids = pdIds.map((id) => optionLinks.get(optionKey(key, id)) ?? '')
+    return ids.length === 0 ? null : ids
+  }
+  if (type === 'user') {
+    const id = pdInt(raw)
+    return id === null ? null : findLinked(trx, 'user', id)
+  }
+  const result = normalizeFieldValue({ type }, candidate(type, raw))
+  return result.ok ? result.value : null
+}
+
+/** Текущий проект транзакции (политика RLS `pipedrive_unmapped` требует того же). */
+const currentProject = sql<string>`nullif(current_setting('app.project_id', true), '')::uuid`
+
+/** `pipedrive_unmapped.data.custom_fields` записи: заменяет целиком; пусто — убирает ключ. */
+async function writeUnmapped(
+  trx: Transaction<Database>,
+  entity: FieldEntity,
+  pdId: string,
+  unmapped: Record<string, unknown>,
+): Promise<void> {
+  if (Object.keys(unmapped).length === 0) {
+    await trx
+      .updateTable('pipedrive_unmapped')
+      .set({ data: sql`data - 'custom_fields'`, updated_at: sql`now()` })
+      .where('entity_type', '=', entity)
+      .where('entity_id', '=', pdId)
+      .where(sql<boolean>`data ? 'custom_fields'`)
+      .execute()
+    return
+  }
+  await trx
+    .insertInto('pipedrive_unmapped')
+    .values({
+      project_id: currentProject,
+      entity_type: entity,
+      entity_id: pdId,
+      data: JSON.stringify({ custom_fields: unmapped }),
+    })
+    .onConflict((oc) =>
+      oc.columns(['project_id', 'entity_type', 'entity_id']).doUpdateSet({
+        data: sql`pipedrive_unmapped.data || excluded.data`,
+        updated_at: sql`now()`,
+      }),
+    )
+    .execute()
+}
+
+/** Проблемы UNMAPPED_FIELD по ключам полей (результат mapCustomValues) — своими транзакциями. */
+export async function raiseUnmappedFields(
+  db: Kysely<Database>,
+  projectId: string,
+  entity: FieldEntity,
+  keys: readonly string[],
+): Promise<void> {
+  for (const key of new Set(keys)) {
+    await raiseIssue(db, {
+      entity: ISSUE_ENTITY[entity],
+      pipedriveId: key,
+      projectId,
+      code: UNMAPPED_FIELD,
+      blocking: false,
+    })
+  }
+}

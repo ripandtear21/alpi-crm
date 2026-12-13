@@ -139,7 +139,8 @@ export const PROJECT_PRESETS: Record<PresetKey, ProjectPreset> = {
       },
     ],
     lostReasonGroups: [{ name: 'Франч', reasons: ['Нецелевой', 'Другое'] }],
-    // Поля «Франча» заводятся при его переезде (docs/setup/alpi-start-fields.md, «Не заводится»).
+    // Поля «Франча» приходят из Pipedrive синхронизацией, 1:1 как в Pipedrive (ADR 0008;
+    // apps/api/src/pipedrive-sync/fields.ts): пресет полей не заводит.
     fieldGroups: [],
     fields: [],
   },

@@ -1,7 +1,8 @@
 # Поля 1:1 как в Pipedrive, в том числе поля «Франча»
 
 Type: task
-Status: open
+Status: claimed 2026-12-13T00:01Z
+Branch: crm-pipedrive-sync/08
 Blocked by: 01, 02
 Source: решения владельца 2026-12-04 (поля 1:1 на время перехода, чистка потом; поля «Франча» завести — сейчас их нет, `packages/db/src/presets/project-preset.ts:142`; ADR 0008); .scratch/crm-pipedrive-sync/spec.md («Подтверждено владельцем 2026-12-04»: поля в проект — только с данными; «Решения при внесении ответов — подтверждены владельцем 2026-12-04»: какие поля — бронь и пакеты); ответ владельца B 2026-12-04 — бронь, оплаты, пакеты — строки товаров сделки, отдельных полей нет (тикет 27); решение владельца 2026-12-04 «как в Pipedrive» — поля платёжной страницы («Страница оплаты», «Дата (страница оплаты)», «Сделка WFP», «Планирует оплату») — обычные поля сделки 1:1, видны в карточке; docs/research/pipedrive-fields-audit.md (строки «Пакет», «Пакет послуг», «Дата брони», «Після броні», «Страница оплаты»); docs/research/pipedrive-sync.md (раздел 4.1, п. 4)
 
@@ -28,12 +29,29 @@ Source: решения владельца 2026-12-04 (поля 1:1 на врем
 ## Done when
 
 - [ ] Тест (поддельный Pipedrive): поля сделки всех поддержанных типов заведены с тем же названием, группой и порядком вариантов; неподдержанный тип — `UNMAPPED_FIELD`, значение в `pipedrive_unmapped`.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/fields.test.ts` exit 0 · mac - · b4f9df9fc7774c8299acc7b9875972d8fbab490e
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/fields.test.ts` exit 0 · mac - · 4aee26b80931f084b46db705353d8cf2ca4fa448
 - [ ] Тест: поле с данными только в сделках воронки «Франч» заведено только в проекте «Франч»; поле без данных не заведено нигде.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/fields.test.ts` exit 0 · mac - · b4f9df9fc7774c8299acc7b9875972d8fbab490e
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/fields.test.ts` exit 0 · mac - · 4aee26b80931f084b46db705353d8cf2ca4fa448
 - [ ] Тест: `mapCustomValues` — вариант по id Pipedrive, несколько вариантов, сумма с валютой, интервал дат.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/fields.test.ts` exit 0 · mac - · b4f9df9fc7774c8299acc7b9875972d8fbab490e
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/fields.test.ts` exit 0 · mac - · 4aee26b80931f084b46db705353d8cf2ca4fa448
 - [ ] Тест: повтор — без дублей; новый вариант — добавлен; переименование — переименовано.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/fields.test.ts` exit 0 · mac - · b4f9df9fc7774c8299acc7b9875972d8fbab490e
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/fields.test.ts` exit 0 · mac - · 4aee26b80931f084b46db705353d8cf2ca4fa448
 - [ ] Тест: поля «Пакет», «Пакет послуг», «Дата брони», «Після броні» и прочие из `PURCHASE_FIELDS` не заведены ни в одном проекте, их значения — в `pipedrive_unmapped`, проблемы `UNMAPPED_FIELD` нет.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/fields.test.ts` exit 0 · mac - · b4f9df9fc7774c8299acc7b9875972d8fbab490e
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/fields.test.ts` exit 0 · mac - · 4aee26b80931f084b46db705353d8cf2ca4fa448
 - [ ] Тест: поля «Страница оплаты» (ссылка), «Дата (страница оплаты)», «Сделка WFP», «Планирует оплату» заведены в проекте, где у них есть значения, с тем же названием и типом; значения сделки — в `deal.custom` и видны в `GET /v1/deals/{id}`; в `pipedrive_unmapped` их нет.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/fields.test.ts` exit 0 · mac - · b4f9df9fc7774c8299acc7b9875972d8fbab490e
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/fields.test.ts` exit 0 · mac - · 4aee26b80931f084b46db705353d8cf2ca4fa448
 - [ ] Тест `apps/api/src/cli/project-preset.test.ts` проходит без правок (данные пресетов не менялись).
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/cli/project-preset.test.ts` exit 0 · mac - · b4f9df9fc7774c8299acc7b9875972d8fbab490e
 - [ ] `pnpm verify` зелёный.
 
 ## Результат
+
+- Решение без владельца (подтвердить): поле, которое в Pipedrive видно только в воронках без маршрута в этот проект, в CRM видно во всех воронках проекта — значения в проекте у него есть, скрыть их было бы хуже (`apps/api/src/pipedrive-sync/fields.ts`, `syncProjectFields`).
+- У полей Pipedrive нет группы в API — все поля сущности в группе «Pipedrive» (решение оркестратора, подтвердить владельцу).
+- Смена типа поля в Pipedrive не переносится: тип CRM остаётся прежним, значения нового вида — в `pipedrive_unmapped`, проблема `FIELD_TYPE_CHANGED` (не блокирующая).
