@@ -24,10 +24,15 @@ Source: решение владельца 2026-12-04 (перенос товар�
 ## Done when
 
 - [ ] Тест (поддельный Pipedrive): у сделки два товара — две строки с количеством и ценой; сумма сделки не изменилась.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deal-products.test.ts` exit 0 · mac - · e034c1a1c8062b56d3fbbf2f3acbe2396cb6998d
 - [ ] Тест: один товар удалён в Pipedrive — строка удалена; повтор без изменений — без изменений.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deal-products.test.ts` exit 0 · mac - · e034c1a1c8062b56d3fbbf2f3acbe2396cb6998d
 - [ ] Тест: запрос идёт пачкой по 100 сделок, сделки без товаров не запрашиваются.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deal-products.test.ts` exit 0 · mac - · e034c1a1c8062b56d3fbbf2f3acbe2396cb6998d
 - [ ] Тест: `webhook_event` пуст.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deal-products.test.ts` exit 0 · mac - · e034c1a1c8062b56d3fbbf2f3acbe2396cb6998d
 - [ ] Тест: строка товара без ссылки `deal_product` (её пишет тикет 27) при повторе не удаляется.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deal-products.test.ts` exit 0 · mac - · e034c1a1c8062b56d3fbbf2f3acbe2396cb6998d
 - [ ] `pnpm verify` зелёный.
 
 ## Результат
