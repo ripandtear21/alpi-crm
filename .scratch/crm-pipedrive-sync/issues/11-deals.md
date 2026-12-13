@@ -36,34 +36,42 @@ Source: решения владельца 2026-12-04 (полный перено�
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deals.test.ts` exit 0 · mac - · c1548d5ebbb5ecb8dca7143df4599ae81984596e
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deals.test.ts` exit 0 · mac - · 8465a861ce6198d69df5c027080d73786bd41d07
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deals.test.ts` exit 0 · mac - · 3443a903b7859bd8fe16a2063e53bbd57b5db585
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deals.test.ts` exit 0 · mac - · 44951671d2458d3a28b61c2b6929a4ef71e62b50
 - [ ] Тест: две открытые сделки одного контакта в одной воронке — в CRM одна открытая (последняя изменённая), проблема `OPEN_DEAL_CONFLICT` блокирующая; вторую закрыли в Pipedrive — следующий проход пишет её, проблема снята.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deals.test.ts` exit 0 · mac - · c1548d5ebbb5ecb8dca7143df4599ae81984596e
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deals.test.ts` exit 0 · mac - · 8465a861ce6198d69df5c027080d73786bd41d07
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deals.test.ts` exit 0 · mac - · 3443a903b7859bd8fe16a2063e53bbd57b5db585
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deals.test.ts` exit 0 · mac - · 44951671d2458d3a28b61c2b6929a4ef71e62b50
 - [ ] Тест: сделка без контакта, валюта `PLN`, воронка без маршрута — проблемы с кодами, строк в `deal` нет; прежняя версия сделки при новой ошибке не меняется.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deals.test.ts` exit 0 · mac - · c1548d5ebbb5ecb8dca7143df4599ae81984596e
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deals.test.ts` exit 0 · mac - · 8465a861ce6198d69df5c027080d73786bd41d07
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deals.test.ts` exit 0 · mac - · 3443a903b7859bd8fe16a2063e53bbd57b5db585
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deals.test.ts` exit 0 · mac - · 44951671d2458d3a28b61c2b6929a4ef71e62b50
 - [ ] Тест: у новой и у сменившей этап сделки строка `deal_stage_entry` текущего этапа — со временем `stage_change_time` из Pipedrive, не «сейчас».
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deals.test.ts` exit 0 · mac - · c1548d5ebbb5ecb8dca7143df4599ae81984596e
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deals.test.ts` exit 0 · mac - · 8465a861ce6198d69df5c027080d73786bd41d07
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deals.test.ts` exit 0 · mac - · 3443a903b7859bd8fe16a2063e53bbd57b5db585
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deals.test.ts` exit 0 · mac - · 44951671d2458d3a28b61c2b6929a4ef71e62b50
 - [ ] Тест: смена воронки на воронку другого проекта — старая в корзине, новая создана.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deals.test.ts` exit 0 · mac - · c1548d5ebbb5ecb8dca7143df4599ae81984596e
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deals.test.ts` exit 0 · mac - · 8465a861ce6198d69df5c027080d73786bd41d07
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deals.test.ts` exit 0 · mac - · 3443a903b7859bd8fe16a2063e53bbd57b5db585
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deals.test.ts` exit 0 · mac - · 44951671d2458d3a28b61c2b6929a4ef71e62b50
 - [ ] Тест: повтор — без дублей; старое `update_time` не перезаписывает.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deals.test.ts` exit 0 · mac - · c1548d5ebbb5ecb8dca7143df4599ae81984596e
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deals.test.ts` exit 0 · mac - · 8465a861ce6198d69df5c027080d73786bd41d07
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deals.test.ts` exit 0 · mac - · 3443a903b7859bd8fe16a2063e53bbd57b5db585
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deals.test.ts` exit 0 · mac - · 44951671d2458d3a28b61c2b6929a4ef71e62b50
 - [ ] Тест: `webhook_event` пуст; обязательные поля этапа не мешают записи.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deals.test.ts` exit 0 · mac - · c1548d5ebbb5ecb8dca7143df4599ae81984596e
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deals.test.ts` exit 0 · mac - · 8465a861ce6198d69df5c027080d73786bd41d07
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deals.test.ts` exit 0 · mac - · 3443a903b7859bd8fe16a2063e53bbd57b5db585
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deals.test.ts` exit 0 · mac - · 44951671d2458d3a28b61c2b6929a4ef71e62b50
 - [ ] Тест изоляции: сделка проекта A не видна из B.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deals.test.ts` exit 0 · mac - · c1548d5ebbb5ecb8dca7143df4599ae81984596e
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deals.test.ts` exit 0 · mac - · 8465a861ce6198d69df5c027080d73786bd41d07
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deals.test.ts` exit 0 · mac - · 3443a903b7859bd8fe16a2063e53bbd57b5db585
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deals.test.ts` exit 0 · mac - · 44951671d2458d3a28b61c2b6929a4ef71e62b50
 - [ ] `pnpm verify` зелёный.
 
 Проверка: max-review и линза безопасности (`security`) — потеря данных при ошибке записи, корзина, перенос между проектами.
