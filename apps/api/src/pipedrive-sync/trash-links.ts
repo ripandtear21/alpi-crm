@@ -1,0 +1,242 @@
+import { type Database, withProject } from '@alpi/db'
+import { type ExpressionBuilder, type Kysely, sql, type Transaction } from 'kysely'
+import { pipedriveIds } from '../contacts/contacts.ts'
+import { withSyncProject } from './context.ts'
+import { findLinked, PIPEDRIVE_SOURCE, relink } from './links.ts'
+
+// Ссылки и корзина копий Pipedrive: удаление и объединение (тикет crm-pipedrive-sync/29; правила —
+// тикеты 09 и 11, spec.md, «Конфликты»). Общее у организаций, контактов и сделок; тикеты 12, 13,
+// 14 берут отсюда.
+//
+// - У копии может быть несколько id Pipedrive: объединение переводит на копию победителя ссылки
+//   проигравшей. Основной id — тот, чей номер показывает карточка (`pipedriveIds`, тикет 03:
+//   самая ранняя ссылка по `created_at`, при равенстве — меньший номер).
+// - Корзину решает основной id. Удалён перенесённый id — снимается только его ссылка
+//   (unlinkMerged), копия жива. Удалён основной — копия в корзину, ссылки перенесённых в неё id
+//   снимаются (unlinkAbsorbed): иначе после восстановления основного id в Pipedrive удаление
+//   проигравшего нашло бы ту же копию по старой ссылке.
+// - Объединение без копии победителя в проекте: копия проигравшей становится копией победителя,
+//   и основным id становится победитель (promoteWinner).
+// - Всё — в транзакции проекта (`withSyncProject`), ссылки под RLS.
+
+/** Сущности CRM, копии которых синхронизация кладёт в корзину и объединяет. */
+export type CopyEntity = 'organization' | 'contact' | 'deal'
+
+/**
+ * id всех проектов по порядку. Ссылки и проблемы под RLS, поэтому каждый проект читается в
+ * своей транзакции.
+ */
+export async function projectIds(db: Kysely<Database>): Promise<string[]> {
+  // shortcut: проекты, ссылки и проблемы читаются на каждую запись (по транзакции на проект),
+  // when первичная загрузка (тикет 15) упрётся во время — читать ссылки один раз на проход.
+  const rows = await db.selectFrom('project').select('id').orderBy('id').execute()
+  return rows.map((r) => r.id)
+}
+
+/**
+ * Проекты, где у записи Pipedrive `pipedriveId` есть ссылка (копия могла уйти из базы очисткой
+ * корзины — ссылка остаётся), по порядку.
+ */
+export async function projectsWithLink(
+  db: Kysely<Database>,
+  entity: CopyEntity,
+  pipedriveId: number,
+): Promise<string[]> {
+  const projects: string[] = []
+  for (const id of await projectIds(db)) {
+    const linked = await withProject(db, id, (trx) => findLinked(trx, entity, pipedriveId))
+    if (linked !== null) projects.push(id)
+  }
+  return projects
+}
+
+/** Ссылки Pipedrive копии `id`, кроме ссылки `pipedriveId`: отбор `external_link`. */
+function otherLinks(entity: CopyEntity, id: string, pipedriveId: number) {
+  return (eb: ExpressionBuilder<Database, 'external_link'>) =>
+    eb.and([
+      eb('entity_type', '=', entity),
+      eb('source', '=', PIPEDRIVE_SOURCE),
+      eb('entity_id', '=', id),
+      eb('external_id', '<>', String(pipedriveId)),
+    ])
+}
+
+/** Другие id Pipedrive копии `id` (после объединения у неё их несколько). */
+export async function otherPipedriveIds(
+  trx: Transaction<Database>,
+  entity: CopyEntity,
+  id: string,
+  pipedriveId: number,
+): Promise<string[]> {
+  const rows = await trx
+    .selectFrom('external_link')
+    .select('external_id')
+    .where(otherLinks(entity, id, pipedriveId))
+    .execute()
+  return rows.map((r) => r.external_id)
+}
+
+/** Снимает ссылку id Pipedrive в проекте транзакции; копия остаётся. */
+async function unlink(trx: Transaction<Database>, entity: CopyEntity, pipedriveId: number) {
+  await trx
+    .deleteFrom('external_link')
+    .where('entity_type', '=', entity)
+    .where('source', '=', PIPEDRIVE_SOURCE)
+    .where('external_id', '=', String(pipedriveId))
+    .execute()
+}
+
+/**
+ * id Pipedrive удалён. Если он не основной id копии `id` (перенесённый: проигравший при
+ * объединении), снимается только его ссылка — копию держит основной id. Удаление основного
+ * кладёт копию в корзину (это делает вызывающий), перенесённые ссылки её не спасают.
+ * Возвращает, снята ли только ссылка.
+ */
+export async function unlinkMerged(
+  trx: Transaction<Database>,
+  entity: CopyEntity,
+  id: string,
+  pipedriveId: number,
+): Promise<boolean> {
+  const primary = (await pipedriveIds(trx, entity, [id])).get(id)
+  if (primary === undefined || primary === pipedriveId) return false
+  await unlink(trx, entity, pipedriveId)
+  return true
+}
+
+/**
+ * Удалён основной id `pipedriveId` копии `id`: снимаются ссылки перенесённых в неё id. Иначе
+ * после восстановления основного id в Pipedrive удаление проигравшего нашло бы ту же копию по
+ * старой ссылке.
+ */
+export async function unlinkAbsorbed(
+  trx: Transaction<Database>,
+  entity: CopyEntity,
+  id: string,
+  pipedriveId: number,
+) {
+  await trx
+    .deleteFrom('external_link')
+    .where(otherLinks(entity, id, pipedriveId))
+    .execute()
+}
+
+/**
+ * Копия — в корзину (без автора: удалила синхронизация). Уже в корзине — без изменений.
+ * Возвращает, ушла ли копия в корзину сейчас.
+ */
+export async function trashRow(
+  trx: Transaction<Database>,
+  entity: CopyEntity,
+  id: string,
+): Promise<boolean> {
+  const result = await trx
+    .updateTable(entity)
+    .set({ deleted_at: sql`now()`, deleted_by: null })
+    .where('id', '=', id)
+    .where('deleted_at', 'is', null)
+    .executeTakeFirst()
+  return Number(result.numUpdatedRows) > 0
+}
+
+/**
+ * Удалён id Pipedrive `pipedriveId` копии `id`, без проверки версии: не основной id —
+ * снимается только его ссылка (`unlinked`); основной — копия в корзину и ссылки перенесённых в
+ * неё id снимаются: `trashed` — ушла в корзину сейчас, `unchanged` — уже была там. Удаление со
+ * своей проверкой версии или шагами между (deletedInPipedrive в contacts.ts, retireCopy в
+ * deals.ts) собирает те же шаги само.
+ */
+export async function trashOrUnlink(
+  trx: Transaction<Database>,
+  entity: CopyEntity,
+  id: string,
+  pipedriveId: number,
+): Promise<'unlinked' | 'trashed' | 'unchanged'> {
+  if (await unlinkMerged(trx, entity, id, pipedriveId)) return 'unlinked'
+  const moved = await trashRow(trx, entity, id)
+  await unlinkAbsorbed(trx, entity, id, pipedriveId)
+  return moved ? 'trashed' : 'unchanged'
+}
+
+/**
+ * Объединение без копии победителя в проекте: копия проигравшей `id` становится копией
+ * победителя `winnerPipedriveId` (его ссылка на неё), и основным id становится победитель — его
+ * номер в карточке (`pipedriveIds`) и его удаление кладёт копию в корзину. Ссылки проигравшей
+ * (и слитых в неё раньше) — позже ссылки победителя: `clock_timestamp()` позже `now()` вставки,
+ * как в relink (links.ts).
+ */
+export async function promoteWinner(
+  trx: Transaction<Database>,
+  entity: CopyEntity,
+  id: string,
+  winnerPipedriveId: number,
+) {
+  await relink(trx, entity, id, winnerPipedriveId)
+  await trx
+    .updateTable('external_link')
+    .set({ created_at: sql`clock_timestamp()`, updated_at: sql`clock_timestamp()` })
+    .where(otherLinks(entity, id, winnerPipedriveId))
+    .execute()
+}
+
+/** Шаги объединения, свои у сущности (mergeLinkedCopies). */
+export interface MergeSteps<Row extends { id: string }> {
+  entity: CopyEntity
+  /** Копия по ссылке в проекте транзакции, под блокировкой; null — ссылки нет или запись стёрта. */
+  row(trx: Transaction<Database>, pipedriveId: number): Promise<Row | null>
+  /** В каждом проекте, до проверки ссылки проигравшей (сделка: закрыть её проблемы). */
+  beforeLinkCheck?(trx: Transaction<Database>, loserPipedriveId: number): Promise<void>
+  /**
+   * Копия проигравшей поглощена копией победителя: ссылки уже переведены, до корзины. Может
+   * быть undefined: шаг выбирается по сущности (организации переводят контакты).
+   */
+  beforeTrash?: ((trx: Transaction<Database>, loser: Row, winner: Row) => Promise<void>) | undefined
+  /** Копия проигравшей поглощена и уже в корзине. */
+  afterTrash?(trx: Transaction<Database>, loser: Row, winner: Row): Promise<void>
+  /** После транзакции проекта, где была ссылка проигравшей (проблемы — своими транзакциями). */
+  afterProject?(projectId: string): Promise<void>
+}
+
+/**
+ * Объединение в Pipedrive (`merged_to_id`; тикет 16): в каждом проекте со ссылкой проигравшей
+ * `loserPipedriveId` — своя транзакция `withSyncProject`:
+ * - есть копии обоих — ссылки проигравшей (и id, слитые в неё раньше) переводятся на копию
+ *   победителя `winnerPipedriveId`, проигравшая — в корзину;
+ * - копии проигравшей нет (её стёрла очистка корзины) — её ссылка переходит победителю;
+ * - копии победителя нет — копия проигравшей становится его копией и остаётся живой
+ *   (promoteWinner): её сделки и заметки в проекте не теряются.
+ * Повтор ничего не меняет: ссылка проигравшей уже ведёт на копию победителя.
+ */
+export async function mergeLinkedCopies<Row extends { id: string }>(
+  db: Kysely<Database>,
+  steps: MergeSteps<Row>,
+  loserPipedriveId: number,
+  winnerPipedriveId: number,
+): Promise<void> {
+  if (loserPipedriveId === winnerPipedriveId) return
+  const { entity } = steps
+  for (const projectId of await projectIds(db)) {
+    const linked = await withSyncProject(db, projectId, async (trx) => {
+      await steps.beforeLinkCheck?.(trx, loserPipedriveId)
+      if ((await findLinked(trx, entity, loserPipedriveId)) === null) return false
+      const loser = await steps.row(trx, loserPipedriveId)
+      const winner = await steps.row(trx, winnerPipedriveId)
+      if (winner && loser && winner.id !== loser.id) {
+        const absorbed = await otherPipedriveIds(trx, entity, loser.id, loserPipedriveId)
+        for (const pdId of [String(loserPipedriveId), ...absorbed]) {
+          await relink(trx, entity, winner.id, pdId)
+        }
+        await steps.beforeTrash?.(trx, loser, winner)
+        await trashRow(trx, entity, loser.id)
+        await steps.afterTrash?.(trx, loser, winner)
+      } else if (winner && !loser) {
+        // Копию проигравшей уже стёрла очистка корзины: ссылка — победителю.
+        await relink(trx, entity, winner.id, loserPipedriveId)
+      } else if (loser && !winner) {
+        await promoteWinner(trx, entity, loser.id, winnerPipedriveId)
+      }
+      return true
+    })
+    if (linked) await steps.afterProject?.(projectId)
+  }
+}

@@ -7,17 +7,22 @@ import {
   mergeLinked,
   type PartySyncContext,
   type ProjectTarget,
-  pdTime,
   projectsOf,
   projectTargets,
-  STANDARD_FIELDS_KEY,
   toPerson,
   trashLinked,
   upsertContact,
   upsertOrganization,
 } from './contacts.ts'
-import { fetchPdFields, filledFieldKeys, type PdField, syncProjectFields } from './fields.ts'
+import {
+  fetchPdFields,
+  filledFieldKeys,
+  type PdField,
+  STANDARD_FIELDS_KEY,
+  syncProjectFields,
+} from './fields.ts'
 import { raiseIssue } from './links.ts'
+import { pdTime } from './pd-schema.ts'
 import { type SyncDatabase, startSyncDatabase } from './test-db.ts'
 import { type SyncedUser, upsertUser } from './users.ts'
 
@@ -1068,6 +1073,24 @@ describe('запись', () => {
       active.userId,
     )
   })
+
+  for (const entity of ['contact', 'organization'] as const) {
+    it(`${entity}: значение поля без места в CRM — UNMAPPED_FIELD (не блокирующая) после записи`, async () => {
+      const key = `u${(entity === 'contact' ? '1' : '2').padStart(39, '0')}`
+      const id = entity === 'contact' ? 1180 : 1181
+      const [write] = await upsertIn(entity, record(entity, id, { custom_fields: { [key]: 'x' } }))
+      expect(write?.outcome).toBe('created')
+      const raised = await sync.owner
+        .selectFrom('pipedrive_issue')
+        .select(['code', 'project_id', 'blocking', 'resolved_at'])
+        .where('entity', '=', entity === 'contact' ? 'person_field' : 'organization_field')
+        .where('pipedrive_id', '=', key)
+        .execute()
+      expect(raised).toEqual([
+        { code: 'UNMAPPED_FIELD', project_id: alpi, blocking: false, resolved_at: null },
+      ])
+    })
+  }
 
   it('исходящих событий нет, change_log пуст, пометок «возможный дубль» нет', async () => {
     const events = await sync.owner.selectFrom('webhook_event').select('id').execute()

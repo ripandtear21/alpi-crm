@@ -13,7 +13,15 @@ import {
 import { type Kysely, sql, type Transaction } from 'kysely'
 import type { PipedriveSyncClient } from '../pipedrive-filters/client.ts'
 import { withSyncProject } from './context.ts'
-import { findLinked, link, linkedIds, type PipedriveIssue, raiseIssue } from './links.ts'
+import {
+  currentProject,
+  findLinked,
+  link,
+  linkedIds,
+  type PipedriveEntityType,
+  type PipedriveIssue,
+  raiseIssue,
+} from './links.ts'
 
 // Поля 1:1 как в Pipedrive (тикет crm-pipedrive-sync/08; ADR 0008; spec.md, «Поля в проект»).
 //
@@ -76,6 +84,11 @@ export const FIELD_DELETED = 'FIELD_DELETED'
  * вида уходят в `pipedrive_unmapped`.
  */
 export const FIELD_TYPE_CHANGED = 'FIELD_TYPE_CHANGED'
+
+/** Ключ `pipedrive_unmapped.data` для значений пользовательских полей (mapCustomValues). */
+export const CUSTOM_FIELDS_KEY = 'custom_fields'
+/** Ключ `pipedrive_unmapped.data` для стандартных полей, которые не легли в CRM (тикеты 09, 11). */
+export const STANDARD_FIELDS_KEY = 'standard_fields'
 
 /** Путь описаний полей сущности CRM в API v2. */
 const PD_FIELD_PATHS: Record<FieldEntity, string> = {
@@ -570,7 +583,7 @@ export async function mapCustomValues(
     }
   }
 
-  await writeUnmapped(trx, entity, String(pdId), unmapped)
+  await writeUnmappedSection(trx, entity, String(pdId), CUSTOM_FIELDS_KEY, unmapped)
   return { custom, unmappedFields }
 }
 
@@ -613,23 +626,29 @@ async function convert(
   return result.ok ? result.value : null
 }
 
-/** Текущий проект транзакции (политика RLS `pipedrive_unmapped` требует того же). */
-const currentProject = sql<string>`nullif(current_setting('app.project_id', true), '')::uuid`
+/** Разделы `pipedrive_unmapped.data`: только эти ключи, имя раздела не приходит извне. */
+export type UnmappedSection = typeof CUSTOM_FIELDS_KEY | typeof STANDARD_FIELDS_KEY
 
-/** `pipedrive_unmapped.data.custom_fields` записи: заменяет целиком; пусто — убирает ключ. */
-async function writeUnmapped(
+/**
+ * Раздел `key` в `pipedrive_unmapped.data` записи Pipedrive `pdId` типа `entity` (тип ссылки,
+ * `external_link.entity_type`) в проекте транзакции: заменяет его целиком, другие разделы не
+ * трогает; пусто — убирает раздел. Пишется в транзакции записи копии, рядом с её ссылкой:
+ * очистка корзины стирает строки без живой ссылки (тикет 28).
+ */
+export async function writeUnmappedSection(
   trx: Transaction<Database>,
-  entity: FieldEntity,
+  entity: PipedriveEntityType,
   pdId: string,
+  key: UnmappedSection,
   unmapped: Record<string, unknown>,
 ): Promise<void> {
   if (Object.keys(unmapped).length === 0) {
     await trx
       .updateTable('pipedrive_unmapped')
-      .set({ data: sql`data - 'custom_fields'`, updated_at: sql`now()` })
+      .set({ data: sql`data - ${key}::text`, updated_at: sql`now()` })
       .where('entity_type', '=', entity)
       .where('entity_id', '=', pdId)
-      .where(sql<boolean>`data ? 'custom_fields'`)
+      .where(sql<boolean>`data ? ${key}::text`)
       .execute()
     return
   }
@@ -639,7 +658,7 @@ async function writeUnmapped(
       project_id: currentProject,
       entity_type: entity,
       entity_id: pdId,
-      data: JSON.stringify({ custom_fields: unmapped }),
+      data: JSON.stringify({ [key]: unmapped }),
     })
     .onConflict((oc) =>
       oc.columns(['project_id', 'entity_type', 'entity_id']).doUpdateSet({
@@ -650,20 +669,30 @@ async function writeUnmapped(
     .execute()
 }
 
-/** Проблемы UNMAPPED_FIELD по ключам полей (результат mapCustomValues) — своими транзакциями. */
+/**
+ * Проблемы UNMAPPED_FIELD (не блокирующие) по ключам полей `keys` (результат mapCustomValues),
+ * каждый ключ — один раз. Запись копии кладёт их в `PendingIssues.raise` (issues.ts).
+ */
+export function unmappedFieldIssues(
+  projectId: string,
+  entity: FieldEntity,
+  keys: readonly string[],
+): PipedriveIssue[] {
+  return [...new Set(keys)].map((key) => ({
+    entity: ISSUE_ENTITY[entity],
+    pipedriveId: key,
+    projectId,
+    code: UNMAPPED_FIELD,
+    blocking: false,
+  }))
+}
+
+/** Проблемы UNMAPPED_FIELD по ключам полей (unmappedFieldIssues) — своими транзакциями. */
 export async function raiseUnmappedFields(
   db: Kysely<Database>,
   projectId: string,
   entity: FieldEntity,
   keys: readonly string[],
 ): Promise<void> {
-  for (const key of new Set(keys)) {
-    await raiseIssue(db, {
-      entity: ISSUE_ENTITY[entity],
-      pipedriveId: key,
-      projectId,
-      code: UNMAPPED_FIELD,
-      blocking: false,
-    })
-  }
+  for (const issue of unmappedFieldIssues(projectId, entity, keys)) await raiseIssue(db, issue)
 }

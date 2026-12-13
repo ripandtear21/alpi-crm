@@ -5,6 +5,7 @@ import { z } from 'zod'
 import type { PipedriveSyncClient } from '../pipedrive-filters/client.ts'
 import { withSyncProject } from './context.ts'
 import {
+  currentProject,
   findLinked,
   link,
   linkedIds,
@@ -13,6 +14,7 @@ import {
   relink,
   resolveIssue,
 } from './links.ts'
+import { parse, pipedriveIdSchema } from './pd-schema.ts'
 import { listRoutes, type PipedriveRoute } from './routes.ts'
 
 // Справочники 1:1 из Pipedrive (тикет crm-pipedrive-sync/07; spec.md, «Запись»; ADR 0008): воронки
@@ -49,9 +51,6 @@ export const TASK_TYPE_NAME_TAKEN = 'TASK_TYPE_NAME_TAKEN'
 
 const OWN_ISSUE_CODES = [DELETED_IN_USE, PIPELINE_CODE_TAKEN, TASK_TYPE_NAME_TAKEN]
 
-/** Проект транзакции: запись идёт в него (политика RLS требует того же). */
-const currentProject = sql<string>`nullif(current_setting('app.project_id', true), '')::uuid`
-
 /** Длина названий: воронка, этап, группа и причина, тип задачи — 80 (0008, 0036), товар — 200. */
 const NAME_MAX = 80
 const PRODUCT_NAME_MAX = 200
@@ -61,20 +60,19 @@ const ROTTING_DAYS_MAX = 3650
 /** Значок типа задачи, если `icon_key` Pipedrive нет среди TASK_TYPE_ICONS. */
 const FALLBACK_ICON = 'task'
 
-// Записи Pipedrive: только нужные поля, остальное отбрасывается. id — целое от 1: в ссылку оно
-// идёт канонической десятичной строкой.
-const pipedriveId = z.number().int().positive()
+// Записи Pipedrive: только нужные поля, остальное отбрасывается. id — целое от 1
+// (pipedriveIdSchema, pd-schema.ts): в ссылку оно идёт канонической десятичной строкой.
 const orderNr = z.number().int().nullish()
 
 const pipelineSchema = z.object({
-  id: pipedriveId,
+  id: pipedriveIdSchema,
   name: z.string(),
   order_nr: orderNr,
   is_deleted: z.boolean().nullish(),
 })
 const stageSchema = z.object({
-  id: pipedriveId,
-  pipeline_id: pipedriveId,
+  id: pipedriveIdSchema,
+  pipeline_id: pipedriveIdSchema,
   name: z.string(),
   order_nr: orderNr,
   is_deleted: z.boolean().nullish(),
@@ -82,20 +80,20 @@ const stageSchema = z.object({
   days_to_rotten: z.number().nullish(),
 })
 const activityTypeSchema = z.object({
-  id: pipedriveId,
+  id: pipedriveIdSchema,
   name: z.string(),
   icon_key: z.string().nullish(),
   active_flag: z.boolean(),
   order_nr: orderNr,
 })
 const productSchema = z.object({
-  id: pipedriveId,
+  id: pipedriveIdSchema,
   name: z.string(),
   is_deleted: z.boolean().nullish(),
   prices: z.array(z.object({ currency: z.string(), price: z.number().nullish() })).nullish(),
 })
 const dealSchema = z.object({
-  pipeline_id: pipedriveId,
+  pipeline_id: pipedriveIdSchema,
   lost_reason: z.string().nullish(),
 })
 
@@ -118,13 +116,7 @@ function parseAll<T>(schema: z.ZodType<T>, entity: string, items: Iterable<unkno
   const out: T[] = []
   let index = 0
   for (const item of items) {
-    const parsed = schema.safeParse(item)
-    if (!parsed.success) {
-      throw new Error(
-        `Pipedrive ${entity} №${index}: запись не той формы (${parsed.error.issues[0]?.path.join('.')})`,
-      )
-    }
-    out.push(parsed.data)
+    out.push(parse(schema, `${entity} №${index}`, item))
     index += 1
   }
   return out

@@ -11,6 +11,7 @@ import {
 } from '../members/service.ts'
 import type { PipedriveClient } from '../pipedrive-filters/client.ts'
 import { inSavepoint, sqlState } from '../roles/roles.ts'
+import type { PendingIssues } from './issues.ts'
 import {
   findLinked,
   link,
@@ -316,4 +317,75 @@ export async function ensureMember(
   }
   await link(trx, 'user', user.userId, user.pipedriveId)
   return { userId: user.userId, issue: problem }
+}
+
+/**
+ * Владелец копии в проекте `projectId`, где участие можно завести (сделка — в проекте своей
+ * воронки; организация и контакт — в проектах своих сделок или в проекте по умолчанию):
+ * участник, соответствующий ответственному Pipedrive `ownerPipedriveId` (ensureMember); null —
+ * копия без владельца. Пользователя нельзя сопоставить — UNKNOWN_USER (блокирующая), `blocked`:
+ * копия не пишется, прежняя версия с прежним владельцем остаётся. Сопоставлен — его проектные
+ * UNKNOWN_USER и MEMBER_NOT_DISABLED закрываются. Проблемы — в `issues`, их открывает и
+ * закрывает вызывающий после транзакции (issues.ts).
+ */
+export async function ensureOwner(
+  trx: Transaction<Database>,
+  projectId: string,
+  ownerPipedriveId: number | null,
+  users: ReadonlyMap<number, SyncedUser>,
+  issues: PendingIssues,
+): Promise<{ ownerId: string | null; blocked: boolean }> {
+  if (ownerPipedriveId === null) return { ownerId: null, blocked: false }
+  const user = users.get(ownerPipedriveId)
+  if (!user) {
+    // upsertUser не сопоставил пользователя (нет email) — проблема аккаунта.
+    issues.raise.push({
+      entity: USER_ENTITY,
+      pipedriveId: ownerPipedriveId,
+      projectId: null,
+      code: 'UNKNOWN_USER',
+      blocking: true,
+    })
+    return { ownerId: null, blocked: true }
+  }
+  const member = await ensureMember(trx, projectId, user)
+  if (member.issue) issues.raise.push(member.issue)
+  if (member.userId === null) return { ownerId: null, blocked: true }
+  const key = { entity: USER_ENTITY, pipedriveId: ownerPipedriveId, projectId }
+  issues.resolve.push({ ...key, code: 'UNKNOWN_USER' })
+  // Участие отключено или пользователь снова активен — проблема больше не о чем.
+  if (member.issue?.code !== 'MEMBER_NOT_DISABLED') {
+    issues.resolve.push({ ...key, code: 'MEMBER_NOT_DISABLED' })
+  }
+  return { ownerId: member.userId, blocked: false }
+}
+
+/**
+ * Владелец копии в проекте `projectId`, где участие заводить нельзя (ProjectTarget,
+ * contacts.ts): только уже существующий участник, соответствующий ответственному Pipedrive
+ * `ownerPipedriveId`, иначе null. Проблем нет. Ответственного нельзя сопоставить (нет учётной
+ * записи, ссылка пользователя ведёт на другую учётную запись) — undefined: владельца не менять.
+ * Kysely пропускает undefined в `set` и `values`, поэтому у прежней копии остаётся прежний
+ * владелец, а новая — без владельца; null стёр бы прежнего.
+ */
+export async function existingOwner(
+  trx: Transaction<Database>,
+  projectId: string,
+  ownerPipedriveId: number | null,
+  users: ReadonlyMap<number, SyncedUser>,
+): Promise<string | null | undefined> {
+  if (ownerPipedriveId === null) return null
+  const user = users.get(ownerPipedriveId)
+  if (!user) return undefined
+  // Ссылка пользователя в проекте ведёт на другую учётную запись — тот же конфликт, что
+  // ensureMember называет UNKNOWN_USER: владельца не меняем.
+  const linked = await findLinked(trx, USER_ENTITY, ownerPipedriveId)
+  if (linked !== null && linked !== user.userId) return undefined
+  const member = await trx
+    .selectFrom('project_member')
+    .select('user_id')
+    .where('project_id', '=', projectId)
+    .where('user_id', '=', user.userId)
+    .executeTakeFirst()
+  return member ? user.userId : null
 }

@@ -43,8 +43,12 @@ export type PipedriveEntityType = (typeof PIPEDRIVE_ENTITY_TYPES)[number]
 /** id записи Pipedrive: число или ключ (у полей — хэш, у вариантов — `<ключ>:<id>`). */
 export type PipedriveId = number | string
 
-/** Текущий проект транзакции: ссылка пишется в него (политика RLS требует того же). */
-const currentProject = sql<string>`nullif(current_setting('app.project_id', true), '')::uuid`
+/**
+ * Текущий проект транзакции (`app.project_id`): строки ссылок, справочников и
+ * `pipedrive_unmapped` пишутся в него (политика RLS требует того же). Одно место для всех
+ * модулей синхронизации.
+ */
+export const currentProject = sql<string>`nullif(current_setting('app.project_id', true), '')::uuid`
 
 /** Строки ссылок Pipedrive типа `entityType` в текущем проекте (RLS). */
 function pipedriveLinks(trx: Transaction<Database>, entityType: PipedriveEntityType) {
