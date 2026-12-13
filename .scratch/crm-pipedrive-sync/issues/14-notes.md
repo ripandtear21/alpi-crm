@@ -3,7 +3,7 @@
 Type: task
 Status: open
 Risk: high
-Blocked by: 11
+Blocked by: 11, 29
 Source: решение владельца 2026-12-04 (перенос заметок; ADR 0008); ответ владельца C 2026-12-04 — заметки с форматированием, как в Pipedrive, перенесённые показываются с форматированием: после `crm-pipedrive-look/45` (хранение безопасного подмножества HTML в `note.text`, общая функция очистки в `packages/shared/src/notes/`; номер другого эпика — здесь, а не в `Blocked by`); .scratch/crm-pipedrive-sync/spec.md («Запись»; «Подтверждено владельцем 2026-12-04»: комментарии к заметкам не переносятся); решение владельца 2026-12-04 «как в Pipedrive» — картинки в заметках показываются превью, только из файлов CRM, внешние адреса картинок не загружаются (правило `img` — `crm-pipedrive-look/45`); docs/research/pipedrive-sync.md (раздел 2: `GET /v1/notes`, `updated_since`)
 
 ## Что сделать
@@ -20,6 +20,7 @@ Source: решение владельца 2026-12-04 (перенос замет�
 ## Where in code
 
 - `apps/api/src/pipedrive-sync/notes.ts` (новое; экспорт `convertNote` для тикета 20) и тест
+- общие помощники удаления, объединения, владельца и проблем — из тикета 29, не копировать из contacts.ts/deals.ts
 - читает: `packages/db/migrations/0012_notes_files.ts`, `packages/shared/src/notes/**` (функция очистки `crm-pipedrive-look/45`), `apps/api/src/notes/**` — не правит
 
 ## Done when

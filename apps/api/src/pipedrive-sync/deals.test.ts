@@ -1091,6 +1091,112 @@ describe('запись', () => {
     expect(await unmapped()).toEqual(before)
   })
 
+  it('повтор старой версии не закрывает проблемы более новой, заблокированной в другом проекте', async () => {
+    const won = { person_id: 905, status: 'won', won_time: T1 }
+    // Записана в ALPI с T1; с T2 перенесена во «Франч» с PLN — там запись заблокирована, копии нет.
+    await upsert(deal(1300, won))
+    const pln = { ...won, currency: 'PLN', pipeline_id: PIPELINE_FRANCH, stage_id: 21 }
+    const [blocked] = await upsert(deal(1300, { ...pln, update_time: T2 }))
+    expect(blocked?.outcome).toBe('blocked')
+    const [replay] = await upsert(deal(1300, won))
+    expect(replay?.outcome).toBe('unchanged')
+    expect(await openIssues(1300)).toEqual([
+      { code: 'UNKNOWN_CURRENCY', project_id: franch, blocking: true },
+    ])
+
+    // Во «Франче» копия есть (в корзине после переноса в ALPI) — повтор той же версии ALPI
+    // доделывает только корзину, проблему версии T3 не закрывает.
+    const inFranch = { ...won, pipeline_id: PIPELINE_FRANCH, stage_id: 21 }
+    await upsert(deal(1301, inFranch))
+    await upsert(deal(1301, { ...won, update_time: T2 }))
+    await upsert(deal(1301, { ...inFranch, currency: 'PLN', update_time: T3 }))
+    const [again] = await upsert(deal(1301, { ...won, update_time: T2 }))
+    expect(again?.outcome).toBe('unchanged')
+    expect(await openIssues(1301)).toEqual([
+      { code: 'UNKNOWN_CURRENCY', project_id: franch, blocking: true },
+    ])
+  })
+
+  it('mergeLinked закрывает проблемы проигравшей и в проекте без её копии', async () => {
+    await upsert(deal(1310, { person_id: 905, currency: 'PLN', status: 'won', won_time: T1 }))
+    await upsert(deal(1311, { person_id: 905, status: 'won', won_time: T1 }))
+    expect(await openIssues(1310)).toEqual([
+      { code: 'UNKNOWN_CURRENCY', project_id: alpi, blocking: true },
+    ])
+    await mergeLinked(sync.appDb, 1310, 1311)
+    expect(await openIssues(1310)).toEqual([])
+  })
+
+  it('заглушка в корзину: копию раньше убрал пользователь CRM; копия проигравшей у победителя', async () => {
+    const stubOf = async (dealPd: number) => {
+      const id = await linked('contact', stubContactKey(dealPd), alpi)
+      const row = await sync.owner
+        .selectFrom('contact')
+        .select('deleted_at')
+        .where('id', '=', id ?? '')
+        .executeTakeFirstOrThrow()
+      return row.deleted_at === null ? 'live' : 'trashed'
+    }
+    await upsert(deal(1320, { person_id: null }))
+    await sync.owner
+      .updateTable('deal')
+      .set({ deleted_at: sql`now()` })
+      .where('id', '=', (await dealIn(1320)).id)
+      .execute()
+    await upsert(deal(1320, { person_id: null, status: 'deleted', update_time: T2 }))
+    expect(await stubOf(1320)).toBe('trashed')
+
+    // Копии победителя в проекте нет — копия проигравшей с её заглушкой становится его копией.
+    await upsert(deal(1330, { person_id: null }))
+    await mergeLinked(sync.appDb, 1330, 1331)
+    expect(await stubOf(1330)).toBe('live')
+    expect(await trashLinked(sync.appDb, 1331, new Date(T2))).toEqual([alpi])
+    expect(await stubOf(1330)).toBe('trashed')
+  })
+
+  it('организация в корзине — не связь; сделке в корзине та же версия организацию не досвязывает', async () => {
+    const org = (await linked('organization', 801, alpi)) ?? ''
+    await sync.owner
+      .updateTable('organization')
+      .set({ deleted_at: sql`now()` })
+      .where('id', '=', org)
+      .execute()
+    const won = { person_id: 926, org_id: 801, status: 'won', won_time: T1 }
+    const [write] = await upsert(deal(1340, won))
+    expect(write?.outcome).toBe('created')
+    const { id } = await dealIn(1340)
+    expect((await dealRow(id)).organization_id).toBeNull()
+    expect(await openIssues(1340)).toEqual([
+      { code: 'PENDING_LINK', project_id: alpi, blocking: false },
+    ])
+    await sync.owner
+      .updateTable('organization')
+      .set({ deleted_at: null })
+      .where('id', '=', org)
+      .execute()
+    // Пользователь CRM убрал сделку в корзину; её время — прежнее, из Pipedrive.
+    await sync.owner
+      .updateTable('deal')
+      .set({ deleted_at: sql`now()`, updated_at: T1 })
+      .where('id', '=', id)
+      .execute()
+    const [same] = await upsert(deal(1340, won))
+    expect(same?.outcome).toBe('unchanged')
+    expect((await dealRow(id)).organization_id).toBeNull()
+  })
+
+  it('удаление старше копии не закрывает проблемы её более новой версии', async () => {
+    const won = { person_id: 926, status: 'won', won_time: T1 }
+    await upsert(deal(1350, { ...won, update_time: T3 }))
+    const [blocked] = await upsert(deal(1350, { ...won, currency: 'PLN', update_time: T4 }))
+    expect(blocked?.outcome).toBe('blocked')
+    const [write] = await upsert(deal(1350, { ...won, status: 'deleted', update_time: T2 }))
+    expect(write?.outcome).toBe('unchanged')
+    expect(await openIssues(1350)).toEqual([
+      { code: 'UNKNOWN_CURRENCY', project_id: alpi, blocking: true },
+    ])
+  })
+
   it('исходящих событий нет, журнал пуст; обязательные поля этапа не мешают записи', async () => {
     await sync.owner
       .updateTable('field_definition')

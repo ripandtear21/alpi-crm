@@ -9,7 +9,7 @@ Kind: pr · Epic: crm-pipedrive-sync · Ticket: 11 · PR: - · Language: ru
 
 ## 2. Проект — по маршруту, устаревшая версия ничего не пишет
 
-Code: `apps/api/src/pipedrive-sync/deals.ts:916-941` · key lines: 918, 920, 938, 941
+Code: `apps/api/src/pipedrive-sync/deals.ts:942-971` · key lines: 944, 946, 969, 971
 ```ts
 export async function upsertDeal(ctx: DealSyncContext, raw: unknown): Promise<DealWrite[]> {
   const pd = toDeal(raw)
@@ -22,19 +22,23 @@ export async function upsertDeal(ctx: DealSyncContext, raw: unknown): Promise<De
   await resolveIssue(ctx.db, dealKey(null, pd.pipedriveId, NO_ROUTE))
   const { projectId } = route
 
-  // Один проход по проектам: копии сделки. Копия в другом проекте новее этой версии — версия
-  // устаревшая (сделку с тех пор перенесли): в проекте маршрута не пишется, иначе живых копий
-  // было бы две.
-  const others: string[] = []
+  // Один проход по проектам: копии сделки и её открытые проблемы. Копия в другом проекте новее
+  // этой версии — версия устаревшая (сделку с тех пор перенесли): в проекте маршрута не пишется,
+  // иначе живых копий было бы две.
+  const others: { projectId: string; copy: boolean; issues: boolean }[] = []
   let own: DealRow | null = null
   let stale = false
   for (const id of await projectIds(ctx.db)) {
-    const row = await withProject(ctx.db, id, (trx) => dealRow(trx, pd.pipedriveId))
-    if (id === projectId) own = row
-    else {
-      others.push(id)
-      if (row && isNewer(row.updated_at, pd.updatedAt)) stale = true
+    const seen = await withProject(ctx.db, id, async (trx) => ({
+      row: await dealRow(trx, pd.pipedriveId),
+      issues: id !== projectId && (await hasDealIssues(trx, pd.pipedriveId)),
+    }))
+    if (id === projectId) {
+      own = seen.row
+      continue
     }
+    others.push({ projectId: id, copy: seen.row !== null, issues: seen.issues })
+    if (seen.row && isNewer(seen.row.updated_at, pd.updatedAt)) stale = true
   }
   if (stale) return [{ projectId, id: own?.id ?? null, outcome: 'unchanged' }]
 ```
@@ -47,7 +51,7 @@ export async function upsertDeal(ctx: DealSyncContext, raw: unknown): Promise<De
 
 ## 3. Вторая открытая сделка: открыта последняя изменённая
 
-Code: `apps/api/src/pipedrive-sync/deals.ts:645-652` · key lines: 649, 650, 651
+Code: `apps/api/src/pipedrive-sync/deals.ts:673-680` · key lines: 677, 678, 679
 ```ts
 function laterThan(
   pd: PdDeal,
@@ -67,7 +71,7 @@ function laterThan(
 
 ## 4. Проигравшая — в архив CRM с блокирующей проблемой
 
-Code: `apps/api/src/pipedrive-sync/deals.ts:805-822` · key lines: 806, 807, 809, 815, 819
+Code: `apps/api/src/pipedrive-sync/deals.ts:833-850` · key lines: 834, 835, 837, 843, 847
 ```ts
   const blocked = { id: row?.id ?? null, outcome: 'blocked', current: false } as const
   const resolved = await check(trx, projectId, pd, row, ctx.noContact ?? NO_CONTACT_MODE, issues)
@@ -97,7 +101,7 @@ Code: `apps/api/src/pipedrive-sync/deals.ts:805-822` · key lines: 806, 807, 809
 
 ## 5. Время Pipedrive и вход в этап
 
-Code: `apps/api/src/pipedrive-sync/deals.ts:848-905` · key lines: 856, 873, 887, 897, 899, 904
+Code: `apps/api/src/pipedrive-sync/deals.ts:876-931` · key lines: 884, 899, 913, 923, 925, 930
 ```ts
   let id: string
   if (row) {
@@ -116,9 +120,7 @@ Code: `apps/api/src/pipedrive-sync/deals.ts:848-905` · key lines: 856, 873, 887
       })
       .where('id', '=', id)
       .execute()
-    if (row.primary_contact_id !== contactId && resolved.contact !== 'stub') {
-      await trashStubContact(trx, pd.pipedriveId)
-    }
+    if (row.primary_contact_id !== contactId) await trashStubContact(trx, row.primary_contact_id)
   } else {
     // `archived_at` роль приложения при вставке не пишет (0010_deals, DEAL_INSERTABLE).
     // Открытую архивную сделку сразу открытой не вставить: у контакта в воронке может быть
@@ -167,7 +169,7 @@ Code: `apps/api/src/pipedrive-sync/deals.ts:848-905` · key lines: 856, 873, 887
 
 ## 6. Перенос: копии в других проектах — в корзину, и при повторе той же версии
 
-Code: `apps/api/src/pipedrive-sync/deals.ts:944-957` · key lines: 949, 953, 954
+Code: `apps/api/src/pipedrive-sync/deals.ts:974-998` · key lines: 979, 985, 987, 994
 ```ts
   const { current, ...write } = await withSyncProject(ctx.db, projectId, (trx) =>
     writeDeal(trx, ctx, projectId, pd, raw, issues),
@@ -176,16 +178,27 @@ Code: `apps/api/src/pipedrive-sync/deals.ts:944-957` · key lines: 949, 953, 954
   const writes: DealWrite[] = [{ projectId, ...write }]
   if (!current) return writes
 
-  // В проекте маршрута живая копия этой версии — копии в других проектах в корзину, проблемы
-  // сделки там закрываются. И при повторе той же версии: прерванный перенос доделывается.
+  // В проекте маршрута живая копия этой версии — копии в других проектах в корзину. И при
+  // повторе той же версии: прерванный перенос доделывается. Проблемы сделки в других проектах
+  // закрывает только состоявшаяся запись: повтор старой версии не закрывает проблемы более
+  // новой, заблокированной в другом проекте. Проект без копии и без проблем не трогается.
+  const written = write.outcome === 'created' || write.outcome === 'updated'
   for (const other of others) {
-    const retired = await retireIn(ctx.db, other, pd.pipedriveId, pd.updatedAt, false)
-    if (retired.id !== null) writes.push({ projectId: other, ...retired })
+    if (!other.copy && !(written && other.issues)) continue
+    const retired = await retireIn(
+      ctx.db,
+      other.projectId,
+      pd.pipedriveId,
+      pd.updatedAt,
+      false,
+      written,
+    )
+    if (retired.id !== null) writes.push({ projectId: other.projectId, ...retired })
   }
   return writes
 ```
 
-- Что делает: в проекте маршрута живая копия этой версии (`current`) — во всех остальных проектах копия уходит в корзину и проблемы сделки закрываются. Повтор той же версии делает то же, поэтому перенос, прерванный между транзакциями, доделывается. Запись заблокирована — другие проекты не трогаются.
+- Что делает: в проекте маршрута живая копия этой версии (`current`) — в остальных проектах копия уходит в корзину. Проблемы сделки там закрывает только состоявшаяся запись (`written`): повтор старой версии не закрывает проблемы более новой, заблокированной в другом проекте. Проект без копии и без открытых проблем сделки не трогается — первый проход чтения отдаёт оба признака. Повтор той же версии делает то же, поэтому перенос, прерванный между транзакциями, доделывается. Запись заблокирована — другие проекты не трогаются.
 - Почему здесь: тикет, п. 4 — «ссылки в обоих проектах корректны»; каждая транзакция — один проект (`withSyncProject`), общей транзакции на два проекта нет.
 - Без него: сбой между записью в новом проекте и корзиной в старом оставил бы две живые копии навсегда — повтор той же версии ничего бы не делал.
 - Требование: [Что сделать, п. 4](../issues/11-deals.md#что-сделать)
@@ -193,12 +206,13 @@ Code: `apps/api/src/pipedrive-sync/deals.ts:944-957` · key lines: 949, 953, 954
 
 ## 7. Удаление и уход из проекта: копия в корзину с временем Pipedrive
 
-Code: `apps/api/src/pipedrive-sync/deals.ts:411-441` · key lines: 411, 412, 414, 415, 438
+Code: `apps/api/src/pipedrive-sync/deals.ts:424-455` · key lines: 424, 425, 428, 429, 453
 ```ts
   if (await unlinkMerged(trx, row.id, pipedriveId)) return 'unlinked'
   if (updatedAt !== null && isNewer(row.updated_at, updatedAt)) return 'unchanged'
   const moved = await trashRow(trx, row.id)
-  if (moved) await trashStubContact(trx, pipedriveId)
+  // И когда копию раньше убрал в корзину пользователь CRM: сделки в Pipedrive здесь больше нет.
+  await trashStubContact(trx, row.primary_contact_id)
   if (deletion) await unlinkAbsorbed(trx, row.id, pipedriveId)
   if (updatedAt !== null && isNewer(updatedAt, row.updated_at)) {
     await applySourceTimes(trx, 'deal', row.id, { updated_at: updatedAt })
@@ -207,9 +221,9 @@ Code: `apps/api/src/pipedrive-sync/deals.ts:411-441` · key lines: 411, 412, 414
 }
 
 /**
- * Сделка уходит из проекта `projectId` (retireCopy) — своя транзакция. Проблемы сделки там
- * закрываются, и когда копии нет (сделку там так и не записали); не закрываются, только если
- * копия новее версии `updatedAt` — сделка там жива, проблемы её.
+ * Сделка уходит из проекта `projectId` (retireCopy) — своя транзакция. С `resolve` проблемы
+ * сделки там закрываются, и когда копии нет (сделку там так и не записали); не закрываются,
+ * если копия новее версии `updatedAt` — сделка там жива, проблемы её.
  */
 async function retireIn(
   db: Kysely<Database>,
@@ -217,18 +231,18 @@ async function retireIn(
   pipedriveId: number,
   updatedAt: Date | null,
   deletion: boolean,
+  resolve: boolean,
 ): Promise<Omit<DealWrite, 'projectId'>> {
   return withSyncProject(db, projectId, async (trx) => {
     const row = await dealRow(trx, pipedriveId)
     const outcome = row ? await retireCopy(trx, row, pipedriveId, updatedAt, deletion) : 'skipped'
     const newer = row !== null && updatedAt !== null && isNewer(row.updated_at, updatedAt)
-    if (!(outcome === 'unchanged' && newer)) await resolveDealIssues(trx, pipedriveId)
+    if (resolve && !newer) await resolveDealIssues(trx, pipedriveId)
     return { id: row?.id ?? null, outcome }
   })
-}
 ```
 
-- Что делает: удалён не основной id копии (проигравший при объединении) — снимается только его ссылка. Копия новее версии — не трогается. Иначе копия в корзину вместе со своей заглушкой контакта, и её `updated_at` = время удаления или переноса: более старая живая версия её не вернёт. При удалении снимаются ссылки перенесённых в копию id. Проблемы сделки в проекте закрываются, и когда копии там нет.
+- Что делает: удалён не основной id копии (проигравший при объединении) — снимается только его ссылка. Копия новее версии — не трогается. Иначе копия в корзину вместе со своей заглушкой контакта, и её `updated_at` = время удаления или переноса: более старая живая версия её не вернёт. При удалении снимаются ссылки перенесённых в копию id. С `resolve` (удаление, состоявшаяся запись) проблемы сделки в проекте закрываются, и когда копии там нет, — но не когда копия новее версии. Заглушка ищется по контакту копии и уходит в корзину, даже если копию раньше убрал пользователь CRM.
 - Почему здесь: урок ревью тикета 09 (`unlinkMerged`/`unlinkAbsorbed` в `contacts.ts`): удаление победителя раньше проигравшего и удаление проигравшего не должны терять живую копию.
 - Без него: старая версия удалённой сделки вернула бы её из корзины; заглушка удалённой сделки осталась бы живым контактом; `PENDING_LINK` в проекте без копии висел бы после переноса.
 - Требование: [Что сделать, п. 4, 5](../issues/11-deals.md#что-сделать)
@@ -236,18 +250,18 @@ async function retireIn(
 
 ## 8. Как проверено
 
-- `pnpm vitest run apps/api/src/pipedrive-sync/deals.test.ts` — exit 0, 29 тестов.
+- `pnpm vitest run apps/api/src/pipedrive-sync/deals.test.ts` — exit 0, 34 теста.
 - `pnpm vitest run` по `deals.test.ts`, `contacts.test.ts`, `links.test.ts`, `apps/api/src/trash/purgers.test.ts` — exit 0, 90 тестов.
-- `gate fast` (lint, typecheck) — exit 0. Мутанты условий `deals.ts` (вытеснение, ничья, сделка CRM без ссылки, устаревшая версия, прерванный перенос, проблемы без копии, удаление старше копии, заглушка в корзину, организация той же версией, копия контакта в корзине) — красные.
+- `gate fast` (lint, typecheck) — exit 0. Мутанты условий `deals.ts` (вытеснение, ничья, сделка CRM без ссылки, устаревшая версия, прерванный перенос, проблемы без копии, удаление старше копии, заглушка в корзину, организация той же версией, копия контакта или организации в корзине, сделка в корзине, повтор старой версии, проблемы проигравшей при объединении) — красные.
 
 ## Проверить себя
 
 1. Почему проигравшая из пары открытых сделок уходит в архив CRM, а не в корзину?
    - Ответ: корзину через 30 дней стирает очистка, а архив не чистится и не мешает индексу одной открытой сделки.
-   - Строки: `apps/api/src/pipedrive-sync/deals.ts:812-817`
+   - Строки: `apps/api/src/pipedrive-sync/deals.ts:840-845`
 2. Что не даёт опоздавшей версии сделки, уже перенесённой в другой проект, завести вторую живую копию?
    - Ответ: копия в другом проекте новее пришедшей версии — версия считается устаревшей и ничего не пишет.
-   - Строки: `apps/api/src/pipedrive-sync/deals.ts:933-941`
+   - Строки: `apps/api/src/pipedrive-sync/deals.ts:959-971`
 3. Как доделывается перенос, прерванный после записи в новом проекте?
    - Ответ: повтор той же версии видит живую копию в проекте маршрута (`current`) и снова кладёт копии других проектов в корзину.
-   - Строки: `apps/api/src/pipedrive-sync/deals.ts:949-956`
+   - Строки: `apps/api/src/pipedrive-sync/deals.ts:979-997`
