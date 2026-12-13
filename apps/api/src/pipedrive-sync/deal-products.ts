@@ -396,6 +396,23 @@ interface LinkedLine {
   updatedAt: Date | string
 }
 
+/** Раздел DEAL_PRODUCTS_KEY `pipedrive_unmapped` сделки в проекте транзакции: id строки → запись. */
+async function unmappedSection(
+  trx: Transaction<Database>,
+  dealPipedriveId: number,
+): Promise<Record<string, unknown>> {
+  const row = await trx
+    .selectFrom('pipedrive_unmapped')
+    .select(sql<unknown>`data -> ${DEAL_PRODUCTS_KEY}::text`.as('section'))
+    .where('entity_type', '=', 'deal')
+    .where('entity_id', '=', String(dealPipedriveId))
+    .executeTakeFirst()
+  const section = row?.section
+  return section !== null && typeof section === 'object' && !Array.isArray(section)
+    ? (section as Record<string, unknown>)
+    : {}
+}
+
 /** Живой (не в архиве) товар каталога проекта по ссылке `product`; нет — null. */
 async function catalogProduct(trx: Transaction<Database>, productId: string | null) {
   if (productId === null) return null
@@ -489,20 +506,37 @@ async function writeLines(
     .execute()
   const byPipedriveId = new Map(current.map((line) => [line.pipedriveId, line]))
 
+  // Раздел DEAL_PRODUCTS_KEY — от той версии строки, что записана в CRM: версия, которая строку
+  // не записала (старше или товара нет), оставляет прежнюю запись раздела.
+  const previous = await unmappedSection(trx, dealPipedriveId)
   const unmapped: Record<string, unknown> = {}
   for (const item of expected) {
-    if (Object.keys(item.unmapped).length > 0) unmapped[item.pipedriveId] = item.unmapped
-    const line = byPipedriveId.get(String(item.pipedriveId))
+    const pdKey = String(item.pipedriveId)
+    const keepRecord = () => {
+      if (previous[pdKey] !== undefined) unmapped[pdKey] = previous[pdKey]
+    }
+    if (Object.keys(item.unmapped).length > 0) unmapped[pdKey] = item.unmapped
+    const line = byPipedriveId.get(pdKey)
     const older =
       line !== undefined &&
       item.updatedAt !== null &&
       isNewer(new Date(line.updatedAt), item.updatedAt)
+    // Записанная версия новее (у этой сделки или у другой, куда строку перенёс Pipedrive) —
+    // строка остаётся как есть.
+    if (older) {
+      delete unmapped[pdKey]
+      keepRecord()
+      result.unchanged += 1
+      continue
+    }
     const linkedProduct = await findLinked(trx, 'product', item.productPipedriveId)
 
     if (line && line.dealId === deal.id && line.productId === linkedProduct) {
-      // Та же строка: количество и цена, если версия Pipedrive не старше записанной.
+      // Та же строка: количество и цена; те же числа в более новой версии — только её время,
+      // иначе опоздавшая версия между записанной и этой прошла бы проверку `older`.
       const same = line.quantity === item.quantity && Number(line.unitPrice) === item.unitPrice
-      if (same || older) {
+      const newer = item.updatedAt !== null && isNewer(item.updatedAt, new Date(line.updatedAt))
+      if (same && !newer) {
         result.unchanged += 1
         continue
       }
@@ -518,14 +552,11 @@ async function writeLines(
       result.updated += 1
       continue
     }
-    // Товар сменился в более старой версии — записанная новее, остаётся.
-    if (line && line.dealId === deal.id && older) {
-      result.unchanged += 1
-      continue
-    }
     const productId = await catalogProduct(trx, linkedProduct)
     if (productId === null) {
-      // Прежняя строка (с прежним товаром) остаётся до записи этой.
+      // Прежняя строка (с прежним товаром) и её запись раздела остаются до записи этой.
+      delete unmapped[pdKey]
+      keepRecord()
       result.pending += 1
       continue
     }

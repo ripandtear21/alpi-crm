@@ -568,6 +568,59 @@ describe('writeDealProducts', () => {
     expect(cleared?.data ?? {}).toEqual({})
   })
 
+  it('те же числа в более новой версии сдвигают время строки: опоздавшая версия между ними ничего не пишет', async () => {
+    await upsertDeal(ctx, deal(1005, { products_count: 1 }))
+    const id = await dealId(1005)
+    const section = async () =>
+      (
+        await withProject(sync.appDb, alpi, (trx) =>
+          trx
+            .selectFrom('pipedrive_unmapped')
+            .select('data')
+            .where('entity_type', '=', 'deal')
+            .where('entity_id', '=', '1005')
+            .executeTakeFirst(),
+        )
+      )?.data
+    const raw = deal(1005, { products_count: 1 })
+
+    pdLines = [line(7601, 1005, BASIC, { quantity: 3, update_time: T2 })]
+    await pass([raw])
+    pdLines = [line(7601, 1005, BASIC, { quantity: 3, discount: 5, update_time: T3 })]
+    const [same] = await pass([raw])
+    expect(same).toMatchObject({ updated: 1, created: 0 })
+    const [row] = await lines(id)
+    expect(row && iso(row.updated_at)).toBe(iso(T3))
+    const withDiscount = { 7601: { discount: 5, discount_type: 'percentage' } }
+    expect(await section()).toEqual({ [DEAL_PRODUCTS_KEY]: withDiscount })
+
+    // Версия между T2 и T3 пришла последней — строка и раздел остаются от T3.
+    pdLines = [line(7601, 1005, BASIC, { quantity: 9, update_time: '2025-04-20T00:00:00Z' })]
+    const [late] = await pass([raw])
+    expect(late).toMatchObject({ updated: 0, unchanged: 1 })
+    expect(await lines(id)).toEqual([row])
+    expect(await section()).toEqual({ [DEAL_PRODUCTS_KEY]: withDiscount })
+
+    // Более новая версия с товаром не из каталога: строка не записана — прежняя строка и её
+    // запись раздела остаются.
+    pdLines = [line(7601, 1005, LATE + 3, { quantity: 2, update_time: '2025-06-01T00:00:00Z' })]
+    const [pending] = await pass([raw])
+    expect(pending).toMatchObject({ pending: 1 })
+    expect(await lines(id)).toEqual([row])
+    expect(await section()).toEqual({ [DEAL_PRODUCTS_KEY]: withDiscount })
+  })
+
+  it('старый список другой сделки не забирает строку, записанную позже', async () => {
+    await upsertDeal(ctx, deal(1006, { products_count: 1 }))
+    const owner = await dealId(1005)
+    const before = await lines(owner)
+    pdLines = [line(7601, 1006, BASIC, { quantity: 3, update_time: T1 })]
+    const [stale] = await pass([deal(1006, { products_count: 1 })])
+    expect(stale).toMatchObject({ created: 0, unchanged: 1 })
+    expect(await lines(await dealId(1006))).toEqual([])
+    expect(await lines(owner)).toEqual(before)
+  })
+
   it('запись синхронизации не создаёт событий и записей журнала', async () => {
     expect(await sync.owner.selectFrom('webhook_event').select('id').execute()).toEqual([])
     const logged = await sql<{ n: number }>`
