@@ -1,7 +1,8 @@
 # Очистка pipedrive_unmapped при окончательном удалении записи
 
 Type: task
-Status: claimed 2026-12-13T20:51Z
+Status: done 2026-12-13T22:03Z
+PR: #335
 Branch: crm-pipedrive-sync/28
 Blocked by: 09
 Source: расширенное ревью тикета 09 (PR #332, линза безопасности, находка S2, понижена до low с условием завести этот тикет); spec.md:127 (удалённое стирается через 30 дней, как в Pipedrive)
@@ -36,6 +37,7 @@ Source: расширенное ревью тикета 09 (PR #332, линза �
   - evidence: test-run pass · `pnpm vitest run apps/api/src/trash/purgers.test.ts apps/api/src/trash/wiring.test.ts apps/api/src/trash/attached.test.ts apps/api/src/trash/migration.test.ts` exit 0 · mac - · 90ae2136caf414d7c46fb7fe336bc2c551c20cdc
   - evidence: test-run pass · `pnpm vitest run apps/api/src/trash/ apps/api/src/contacts/contacts.test.ts apps/api/src/deals/deals.test.ts` exit 0 · mac - · f6eab7ba25eb94b43a2670f54afaa95273136b56
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/49164192203 · ci - · 9aed3f7edf25a3586e8c8773ce1bf833dad049b2
 
 ## Результат
 
