@@ -1,7 +1,8 @@
 # Режим зеркала: записи из Pipedrive только для чтения до дня перехода
 
 Type: task
-Status: claimed 2026-12-13T00:00Z
+Status: done 2026-12-13T14:07Z
+PR: #324
 Branch: crm-pipedrive-sync/04
 Risk: high
 Blocked by: 02
@@ -42,6 +43,7 @@ Source: решение владельца 2026-12-04 (до дня переход
 - [ ] Тест красный на мутанте: убрать `PATCH` из проверяемых методов — тест изменения сделки падает (проверено один раз, результат в «Результат»).
   - evidence: test-run pass · мутант PATCH в READ_METHODS: `pnpm vitest run apps/api/src/middleware/mirror-mode.test.ts` exit 1, 4 failed (PATCH /v1/deals/:id: expected 200 to be 409) · mac - · 27087c1e599e9c4b229d350f34398b6b8003943e
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/49118210980 · ci - · d41aa3677963bc6d57f48f3b327a7215aa90c626
 
 Проверка: max-review и линза безопасности (`security`) — обход запрета записи другим путём.
 
