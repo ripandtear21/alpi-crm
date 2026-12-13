@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import {
   type CreatedMemberResponse,
   fullPermissions,
@@ -942,6 +943,30 @@ describe('участники проекта', () => {
         .execute()
     }
 
+    /**
+     * Встал ли `pending` в очередь на блокировку строки (ждёт до 5 с): true — подключение базы
+     * ждёт блокировку; false — `pending` завершился раньше или ожидания нет.
+     */
+    async function blockedOnLock(pending: Promise<unknown>): Promise<boolean> {
+      let settled = false
+      pending.then(
+        () => {
+          settled = true
+        },
+        () => {
+          settled = true
+        },
+      )
+      for (let i = 0; i < 100 && !settled; i += 1) {
+        const { rows } = await sql<{ waiting: number }>`
+          select count(*)::int as waiting from pg_stat_activity
+          where wait_event_type = 'Lock' and datname = current_database()`.execute(h.owner)
+        if ((rows[0]?.waiting ?? 0) > 0) return true
+        await new Promise((resolve) => setTimeout(resolve, 50))
+      }
+      return false
+    }
+
     async function listed(userId: string) {
       const list = (await (await asAdmin('GET', '/members')).json()) as MemberListEntry[]
       return list.find((m) => m.userId === userId)
@@ -1014,6 +1039,94 @@ describe('участники проекта', () => {
       })
       expect(await accounts(user.id)).toEqual([account])
       expect(await listed(user.id)).toMatchObject({ hasPassword: true })
+    })
+
+    it('выдача, пока другая держит учётную запись, — после её фиксации 409 MEMBER_HAS_PASSWORD: одна строка account, без записи в журнале', async () => {
+      const user = await transferred([projectId])
+      // Первая выдача — как issueTemporaryPassword после проверок: учётная запись заблокирована,
+      // строка account и must_change_password записаны, транзакция ещё не зафиксирована.
+      let release = () => {}
+      const released = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      let onLocked = () => {}
+      const locked = new Promise<void>((resolve) => {
+        onLocked = resolve
+      })
+      const first = h.owner.transaction().execute(async (trx) => {
+        await trx.selectFrom('user').select('id').where('id', '=', user.id).forUpdate().execute()
+        await trx
+          .insertInto('account')
+          .values({
+            id: randomUUID(),
+            account_id: user.id,
+            provider_id: 'credential',
+            user_id: user.id,
+            password: `scrypt-vygadanyi-${randomUUID()}`,
+          })
+          .execute()
+        await trx
+          .updateTable('user')
+          .set({ must_change_password: true })
+          .where('id', '=', user.id)
+          .execute()
+        onLocked()
+        await released
+      })
+      await locked
+
+      const second = issue(user.id)
+      const blocked = await blockedOnLock(second)
+      release()
+      await first
+      expect(blocked).toBe(true)
+      expect(await body(await second)).toEqual({
+        status: 409,
+        body: { code: 'MEMBER_HAS_PASSWORD' },
+      })
+      expect(await accounts(user.id)).toHaveLength(1)
+      const journal = await h.owner
+        .selectFrom('audit_log')
+        .select('id')
+        .where('entity_id', '=', user.id)
+        .where('action', '=', 'member.password_issued')
+        .execute()
+      expect(journal).toEqual([])
+    })
+
+    it('синхронизация заводит участие во «Франче», пока администратор только ALPI выдаёт пароль, — выдача ждёт её и получает 403 MEMBER_IN_OTHER_PROJECTS', async () => {
+      const user = await transferred([projectId])
+      const synced = { pipedriveId, userId: user.id, active: true, created: false }
+      const alpiAdmin = await newMember('admin')
+      let release = () => {}
+      const released = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      let onEnsured = () => {}
+      const ensured = new Promise<void>((resolve) => {
+        onEnsured = resolve
+      })
+      // Транзакция записи «Франча»: участие создано, транзакция ещё не зафиксирована. Выдача ждёт
+      // строку "user": её держит ensureMember (lockAccount), а вставка участия и сама держит её
+      // ссылкой project_member.user_id (FOR KEY SHARE) — проверка других проектов видит участие.
+      const ensuring = withSyncProject(h.appDb, franch, async (trx) => {
+        const result = await ensureMember(trx, franch, synced)
+        onEnsured()
+        await released
+        return result
+      })
+      await ensured
+
+      const issuing = issue(user.id, alpiAdmin)
+      const blocked = await blockedOnLock(issuing)
+      release()
+      expect(await ensuring).toEqual({ userId: user.id, issue: null })
+      expect(blocked).toBe(true)
+      expect(await body(await issuing)).toEqual({
+        status: 403,
+        body: { code: 'MEMBER_IN_OTHER_PROJECTS' },
+      })
+      expect(await accounts(user.id)).toEqual([])
     })
 
     it('участнику с паролем — 409; участнику другого проекта и отключённому — 404', async () => {

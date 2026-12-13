@@ -121,9 +121,9 @@ const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 /** SQLSTATE: стандартные PostgreSQL и свои — из триггеров 0004_roles и 0006_teams. */
 const UNIQUE_VIOLATION = '23505'
 const FOREIGN_KEY_VIOLATION = '23503'
-const LAST_ADMIN = 'AR002'
+export const LAST_ADMIN = 'AR002'
 const TEAM_LEAD_DISABLED = 'TM001'
-const MEMBER_IS_TEAM_LEAD = 'TM002'
+export const MEMBER_IS_TEAM_LEAD = 'TM002'
 
 /** Права участника без роли: у нового участника прав ещё нет. */
 function noPermissions(): RolePermissions {
@@ -170,6 +170,61 @@ export async function checkTeamLeads(db: Kysely<Database>): Promise<void> {
 }
 
 /**
+ * Есть ли у учётной записи (`userIdColumn` — колонка с id `"user"`) строка `account`, то есть
+ * пароль. Нет — учётную запись завела синхронизация с Pipedrive, и в CRM она ни разу не входила:
+ * все другие пути (Better Auth, createMember, create-owner) создают её сразу с паролем.
+ */
+export function hasPassword(userIdColumn: string) {
+  return sql<boolean>`exists (select 1 from account where account.user_id = ${sql.ref(userIdColumn)})`
+}
+
+/** Учётная запись, заблокированная до конца транзакции (lockAccount). */
+export interface LockedAccount {
+  id: string
+  banned: boolean
+  banReason: string | null
+  hasPassword: boolean
+}
+
+/**
+ * Блокирует строку `"user"` (по id или по нормализованному email) до конца транзакции и уже после
+ * блокировки отдельным запросом читает блокировку учётной записи и наличие пароля; null — нет
+ * такой учётной записи.
+ *
+ * Отдельным запросом — потому что в READ COMMITTED подзапрос в том же `SELECT … FOR UPDATE`
+ * видит снимок до ожидания блокировки: строку `account`, которую вставила транзакция, державшая
+ * блокировку, он не увидит (две выдачи временного пароля; блокировка синхронизацией учётной
+ * записи, которой только что выдали пароль). Порядок блокировок у всех, кто меняет пароль,
+ * блокировку или участие учётной записи (issueTemporaryPassword, pipedrive-sync/users.ts):
+ * сначала `"user"`, потом строки участия — без взаимоблокировки.
+ */
+export async function lockAccount(
+  db: Kysely<Database>,
+  by: { id: string } | { email: string },
+): Promise<LockedAccount | null> {
+  const locked = await db
+    .selectFrom('user')
+    .select('id')
+    .where((eb) =>
+      'id' in by ? eb('id', '=', by.id) : eb(sql<string>`lower(email)`, '=', by.email),
+    )
+    .forUpdate()
+    .executeTakeFirst()
+  if (!locked) return null
+  const row = await db
+    .selectFrom('user as u')
+    .select(['u.banned', 'u.ban_reason', hasPassword('u.id').as('has_password')])
+    .where('u.id', '=', locked.id)
+    .executeTakeFirstOrThrow()
+  return {
+    id: locked.id,
+    banned: row.banned,
+    banReason: row.ban_reason,
+    hasPassword: Boolean(row.has_password),
+  }
+}
+
+/**
  * Участники проекта (или один — `userId`): по имени, затем по email. `hasPassword` — есть ли у
  * учётной записи строка `account` (нет — перенесена из Pipedrive и ни разу не входила).
  */
@@ -180,7 +235,7 @@ export async function listMembers(
   let query = db
     .selectFrom('project_member as m')
     .innerJoin('user as u', 'u.id', 'm.user_id')
-    .select((eb) => [
+    .select([
       'm.user_id',
       'u.email',
       'u.name',
@@ -188,11 +243,7 @@ export async function listMembers(
       'm.team_id',
       'm.accepts_new_deals',
       'm.disabled_at',
-      eb
-        .exists(
-          eb.selectFrom('account as a').select('a.id').whereRef('a.user_id', '=', 'm.user_id'),
-        )
-        .as('has_password'),
+      hasPassword('m.user_id').as('has_password'),
     ])
     .orderBy('u.name')
     .orderBy('u.email')
@@ -502,8 +553,14 @@ export async function createMember(
   return ok({ member: added.value, temporaryPassword: password })
 }
 
-/** Переключает проект транзакции (`app.project_id`): RLS показывает строки этого проекта. */
-async function setTransactionProject(db: Kysely<Database>, projectId: string): Promise<void> {
+/**
+ * Переключает проект транзакции (`app.project_id`): RLS показывает строки этого проекта; пустая
+ * строка — проект снят, строки проектов не видны.
+ */
+export async function setTransactionProject(
+  db: Kysely<Database>,
+  projectId: string,
+): Promise<void> {
   await sql`select set_config('app.project_id', ${projectId}, true)`.execute(db)
 }
 
@@ -563,19 +620,10 @@ export async function issueTemporaryPassword(
   auth: Auth,
   userId: string,
 ): Promise<Outcome<{ member: MemberSummary; temporaryPassword: string }>> {
-  // Сначала учётная запись: так две выдачи из разных проектов (и блокировка синхронизацией,
-  // pipedrive-sync/users.ts) идут по очереди, а не крест-накрест через строки участия.
-  const account = await ctx.db
-    .selectFrom('user as u')
-    .select((eb) => [
-      'u.banned',
-      eb
-        .exists(eb.selectFrom('account as a').select('a.id').whereRef('a.user_id', '=', 'u.id'))
-        .as('hasPassword'),
-    ])
-    .where('u.id', '=', userId)
-    .forUpdate('u')
-    .executeTakeFirst()
+  // Сначала учётная запись: так две выдачи из разных проектов, блокировка синхронизацией и новое
+  // участие синхронизации (pipedrive-sync/users.ts) идут по очереди, а не крест-накрест через
+  // строки участия; пароль и блокировку lockAccount читает уже после блокировки.
+  const account = await lockAccount(ctx.db, { id: userId })
   const target = account ? await lockMember(ctx.db, ctx.projectId, userId) : null
   if (!account || !target || target.disabled) return refuse(404, 'MEMBER_NOT_FOUND')
   const failure = checkMemberChange(ctx.actor, target, await guardGroups(ctx))

@@ -1,7 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import type { Database } from '@alpi/db'
 import { type Kysely, sql, type Transaction } from 'kysely'
-import { normalizeEmail, normalizeName } from '../members/service.ts'
+import {
+  LAST_ADMIN,
+  lockAccount,
+  MEMBER_IS_TEAM_LEAD,
+  normalizeEmail,
+  normalizeName,
+  setTransactionProject,
+} from '../members/service.ts'
 import type { PipedriveClient } from '../pipedrive-filters/client.ts'
 import { inSavepoint, sqlState } from '../roles/roles.ts'
 import { findLinked, link, type PipedriveIssue, raiseIssue, resolveIssue } from './links.ts'
@@ -20,8 +27,13 @@ import { findLinked, link, type PipedriveIssue, raiseIssue, resolveIssue } from 
 //   у учётной записи с блокировкой синхронизации.
 // - Участие в проекте — ensureMember, когда пользователь нужен записи (ответственный, автор), в
 //   транзакции записи (withSyncProject). Новое участие — роль «менеджер» проекта; роль, команду и
-//   «принимает новые сделки» синхронизация потом не меняет. Отключение в Pipedrive отключает
-//   участие; обратно синхронизация его не включает — это решает администратор.
+//   «принимает новые сделки» синхронизация потом не меняет. Учётной записи с паролем новое
+//   участие создаётся отключённым, с проблемой MEMBER_NEEDS_REVIEW: доступ решает администратор
+//   проекта. Отключение в Pipedrive отключает участие; обратно синхронизация его не включает —
+//   это решает администратор.
+// - Учётную запись (`"user"`) все блокируют первой и читают пароль уже после блокировки
+//   (lockAccount, members/service.ts): выдача пароля, блокировка синхронизацией и новое участие
+//   идут по очереди.
 
 /** Сущность Pipedrive в проблемах синхронизации. */
 const USER_ENTITY = 'user'
@@ -99,7 +111,7 @@ async function linkedToOtherPipedriveUser(
   const projects = await trx.selectFrom('project').select('id').orderBy('id').execute()
   let conflict = false
   for (const { id } of projects) {
-    await sql`select set_config('app.project_id', ${id}, true)`.execute(trx)
+    await setTransactionProject(trx, id)
     const row = await trx
       .selectFrom('external_link')
       .select('id')
@@ -118,7 +130,7 @@ async function linkedToOtherPipedriveUser(
       break
     }
   }
-  await sql`select set_config('app.project_id', '', true)`.execute(trx)
+  await setTransactionProject(trx, '')
   return conflict
 }
 
@@ -140,22 +152,10 @@ export async function upsertUser(
   }
   const synced = await db.transaction().execute(async (trx) => {
     const banned = !pdUser.active
-    // Строка блокируется: временный пароль (members/service.ts) блокирует её же, поэтому пароль
-    // не появится между проверкой account и блокировкой учётной записи.
-    const findExisting = () =>
-      trx
-        .selectFrom('user as u')
-        .select((eb) => [
-          'u.id',
-          'u.banned',
-          'u.ban_reason',
-          eb
-            .exists(eb.selectFrom('account as a').select('a.id').whereRef('a.user_id', '=', 'u.id'))
-            .as('hasAccount'),
-        ])
-        .where(sql<string>`lower(u.email)`, '=', email)
-        .forUpdate('u')
-        .executeTakeFirst()
+    // Строка блокируется: временный пароль (members/service.ts) блокирует её же, а пароль
+    // lockAccount читает уже после блокировки — пароль не появится между проверкой account и
+    // блокировкой учётной записи.
+    const findExisting = () => lockAccount(trx, { email })
     let existing = await findExisting()
     if (!existing) {
       const inserted = await trx
@@ -178,12 +178,12 @@ export async function upsertUser(
       if (!existing) throw new Error('учётная запись с этим email пропала в той же транзакции')
     }
     const ban = banned && !existing.banned
-    const unban = !banned && existing.banned && existing.ban_reason === SYNC_BAN_REASON
+    const unban = !banned && existing.banned && existing.banReason === SYNC_BAN_REASON
     // Блокировку синхронизация меняет только у учётной записи без пароля и только если та не
     // связана с другим пользователем Pipedrive: при таком конфликте (п. 4 тикета) ensureMember
     // вернёт UNKNOWN_USER, а чужую учётную запись блокировать или разблокировать нельзя.
     if (
-      !existing.hasAccount &&
+      !existing.hasPassword &&
       (ban || unban) &&
       !(await linkedToOtherPipedriveUser(trx, existing.id, pdUser.id))
     ) {
@@ -206,10 +206,6 @@ export async function upsertUser(
   return synced
 }
 
-/** SQLSTATE отказов отключения участия: тимлид (0006_teams), последний администратор (0004). */
-const MEMBER_IS_TEAM_LEAD = 'TM002'
-const LAST_ADMIN = 'AR002'
-
 /**
  * Участие пользователя `user` в проекте `projectId`, когда он нужен записи. `trx` — транзакция
  * записи этого проекта (`withSyncProject`).
@@ -218,6 +214,10 @@ const LAST_ADMIN = 'AR002'
  *   CRM связан с другим id Pipedrive (email в Pipedrive сменили на чужой) — `UNKNOWN_USER`,
  *   блокирующая; ничего не меняется.
  * - Участия нет — создаётся с ролью «менеджер», отключённому в Pipedrive — сразу с `disabled_at`.
+ *   У учётной записи уже есть пароль (временный — от администратора другого проекта, или свой) —
+ *   участие тоже создаётся отключённым и поднимается проблема `MEMBER_NEEDS_REVIEW` (не
+ *   блокирующая): пароль открывает все проекты учётной записи (ADR 0001), поэтому доступ в этот
+ *   проект решает его администратор, а не синхронизация.
  * - Участие есть — роль и команда не меняются; отключён в Pipedrive — участие отключается,
  *   обратно не включается. Отключить не дала база (тимлид, последний администратор) — участие
  *   остаётся, проблема `MEMBER_NOT_DISABLED` (не блокирующая): решает администратор.
@@ -248,6 +248,11 @@ export async function ensureMember(
     return { userId: null, issue: issue('UNKNOWN_USER', true) }
   }
 
+  // Сначала учётная запись, потом участие — тот же порядок, что у issueTemporaryPassword
+  // (members/service.ts): выдача пароля ждёт этой транзакции и увидит новое участие в проверке
+  // других проектов, а пароль, выданный раньше, lockAccount видит после ожидания блокировки.
+  const account = await lockAccount(trx, { id: user.userId })
+  if (!account) throw new Error(`учётной записи ${user.userId} нет`)
   const member = await trx
     .selectFrom('project_member')
     .select('disabled_at')
@@ -264,6 +269,8 @@ export async function ensureMember(
       .where('template_key', '=', 'manager')
       .executeTakeFirst()
     if (!role) throw new Error(`в проекте ${projectId} нет роли «менеджер» (шаблон manager)`)
+    const needsReview = user.active && account.hasPassword
+    if (needsReview) problem = issue('MEMBER_NEEDS_REVIEW', false)
     await trx
       .insertInto('project_member')
       .values({
@@ -271,7 +278,7 @@ export async function ensureMember(
         user_id: user.userId,
         role_id: role.id,
         team_id: null,
-        disabled_at: user.active ? null : sql<Date>`now()`,
+        disabled_at: user.active && !needsReview ? null : sql<Date>`now()`,
       })
       .execute()
   } else if (!user.active && member.disabled_at === null) {

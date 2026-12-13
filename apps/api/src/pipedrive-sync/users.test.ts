@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { withProject } from '@alpi/db'
+import { sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createPipedriveClient, PIPEDRIVE_API_URL } from '../pipedrive-filters/client.ts'
 import { withSyncProject } from './context.ts'
@@ -117,6 +118,68 @@ async function crmUser(email: string): Promise<{ id: string; passwordHash: strin
     })
     .execute()
   return { id, passwordHash }
+}
+
+/**
+ * Транзакция, как у выдачи временного пароля (members/service.ts): блокирует учётную запись,
+ * пишет строку account и must_change_password и держит блокировку до `release()`. `done` —
+ * фиксация.
+ */
+async function holdPasswordIssue(userId: string) {
+  let release = () => {}
+  const released = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  let onLocked = () => {}
+  const locked = new Promise<void>((resolve) => {
+    onLocked = resolve
+  })
+  const done = sync.owner.transaction().execute(async (trx) => {
+    await trx.selectFrom('user').select('id').where('id', '=', userId).forUpdate().execute()
+    await trx
+      .insertInto('account')
+      .values({
+        id: randomUUID(),
+        account_id: userId,
+        provider_id: 'credential',
+        user_id: userId,
+        password: `scrypt-vygadanyi-${randomUUID()}`,
+      })
+      .execute()
+    await trx
+      .updateTable('user')
+      .set({ must_change_password: true })
+      .where('id', '=', userId)
+      .execute()
+    onLocked()
+    await released
+  })
+  await locked
+  return { release, done }
+}
+
+/**
+ * Встал ли `pending` в очередь на блокировку строки (ждёт до 5 с): true — подключение базы
+ * ждёт блокировку; false — `pending` завершился раньше или ожидания нет.
+ */
+async function blockedOnLock(pending: Promise<unknown>): Promise<boolean> {
+  let settled = false
+  pending.then(
+    () => {
+      settled = true
+    },
+    () => {
+      settled = true
+    },
+  )
+  for (let i = 0; i < 100 && !settled; i += 1) {
+    const { rows } = await sql<{ waiting: number }>`
+      select count(*)::int as waiting from pg_stat_activity
+      where wait_event_type = 'Lock' and datname = current_database()`.execute(sync.owner)
+    if ((rows[0]?.waiting ?? 0) > 0) return true
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+  return false
 }
 
 async function roleId(project: SyncProject, templateKey: string): Promise<string> {
@@ -251,6 +314,67 @@ describe('upsertUser и ensureMember', () => {
     expect(await userRow(synced.userId)).toMatchObject({ banned: true })
     await upsertOk({ ...pd, active: true })
     expect(await userRow(synced.userId)).toMatchObject({ banned: false, ban_reason: null })
+  })
+
+  it('отключён в Pipedrive, пока администратор выдаёт пароль, — учётная запись с паролем не блокируется', async () => {
+    const pd = pdUser()
+    const synced = await upsertOk(pd)
+    const issuing = await holdPasswordIssue(synced.userId)
+    const disabling = upsertUser(sync.appDb, { ...pd, active: false })
+    const blocked = await blockedOnLock(disabling)
+    issuing.release()
+    await issuing.done
+    await disabling
+    expect(blocked).toBe(true)
+    // Пароль появился раньше блокировки синхронизации — блокировать уже нельзя (её никто не снимет).
+    expect(await userRow(synced.userId)).toMatchObject({ banned: false, ban_reason: null })
+    expect(await accountsOf(synced.userId)).toHaveLength(1)
+  })
+
+  it('учётной записи с паролем новое участие — отключённым, проблема MEMBER_NEEDS_REVIEW; повтор участие не трогает', async () => {
+    const email = `with-password-${randomUUID()}@example.test`
+    const existing = await crmUser(email)
+    const pd = pdUser({ email })
+    const synced = await upsertOk(pd)
+    const review = {
+      entity: 'user',
+      pipedriveId: pd.id,
+      projectId: sync.projects.a.id,
+      code: 'MEMBER_NEEDS_REVIEW',
+      blocking: false,
+    }
+    expect(await ensure(sync.projects.a, synced)).toEqual({ userId: existing.id, issue: review })
+    const [member] = await memberOf(sync.projects.a, existing.id)
+    expect(member?.template_key).toBe('manager')
+    expect(member?.disabled_at).not.toBeNull()
+    expect(await userLinks(sync.projects.a, existing.id)).toEqual([
+      { external_id: String(pd.id), source: 'pipedrive' },
+    ])
+    // Участие уже есть: синхронизация его не включает и проблему заново не поднимает.
+    expect(await ensure(sync.projects.a, synced)).toEqual({ userId: existing.id, issue: null })
+    expect(await memberOf(sync.projects.a, existing.id)).toEqual([member])
+    // Отключённому в Pipedrive участие и так отключено — решать администратору нечего.
+    expect(await ensure(sync.projects.b, { ...synced, active: false })).toEqual({
+      userId: existing.id,
+      issue: null,
+    })
+    expect((await memberOf(sync.projects.b, existing.id))[0]?.disabled_at).not.toBeNull()
+  })
+
+  it('новое участие ждёт выдачу пароля, которая держит учётную запись, и видит её пароль — участие отключено, MEMBER_NEEDS_REVIEW', async () => {
+    const pd = pdUser()
+    const synced = await upsertOk(pd)
+    const issuing = await holdPasswordIssue(synced.userId)
+    const ensuring = ensure(sync.projects.b, synced)
+    const blocked = await blockedOnLock(ensuring)
+    issuing.release()
+    await issuing.done
+    expect(await ensuring).toMatchObject({
+      userId: synced.userId,
+      issue: { code: 'MEMBER_NEEDS_REVIEW', projectId: sync.projects.b.id, blocking: false },
+    })
+    expect(blocked).toBe(true)
+    expect((await memberOf(sync.projects.b, synced.userId))[0]?.disabled_at).not.toBeNull()
   })
 
   it('существующий участник CRM с тем же email: связывается; роль, команда и пароль не меняются; отключение — только участия и без обратного включения', async () => {
