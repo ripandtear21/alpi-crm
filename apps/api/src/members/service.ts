@@ -551,8 +551,9 @@ async function deniedInOtherProjects(ctx: MemberContext, userId: string): Promis
  * Временный пароль участнику, у учётной записи которого пароля нет — перенесённому из Pipedrive
  * (тикет crm-pipedrive-sync/06): менеджер может заранее посмотреть CRM, пока проект — зеркало.
  * Только включённому участнику этого проекта (иначе 404), по правилам guard.ts (как изменение
- * участника), только без строки `account` (иначе 409 MEMBER_HAS_PASSWORD) и только если в других
- * проектах пользователя у выдающего те же права над ним (иначе 403 MEMBER_IN_OTHER_PROJECTS).
+ * участника), только без строки `account` (иначе 409 MEMBER_HAS_PASSWORD), только незаблокированной
+ * учётной записи (иначе 409 MEMBER_BANNED) и только если в других проектах пользователя у
+ * выдающего те же права над ним (иначе 403 MEMBER_IN_OTHER_PROJECTS).
  *
  * Пароль — как у createMember: случайный, с must_change_password; хэш — функцией Better Auth,
  * строка `account` и флаг пишутся в транзакции проекта вместе с журналом (без пароля).
@@ -566,11 +567,12 @@ export async function issueTemporaryPassword(
   // pipedrive-sync/users.ts) идут по очереди, а не крест-накрест через строки участия.
   const account = await ctx.db
     .selectFrom('user as u')
-    .select((eb) =>
+    .select((eb) => [
+      'u.banned',
       eb
         .exists(eb.selectFrom('account as a').select('a.id').whereRef('a.user_id', '=', 'u.id'))
         .as('hasPassword'),
-    )
+    ])
     .where('u.id', '=', userId)
     .forUpdate('u')
     .executeTakeFirst()
@@ -579,6 +581,11 @@ export async function issueTemporaryPassword(
   const failure = checkMemberChange(ctx.actor, target, await guardGroups(ctx))
   if (failure) return refuse(403, failure)
   if (account.hasPassword) return refuse(409, 'MEMBER_HAS_PASSWORD')
+  // Заблокированной учётной записи (отключён в Pipedrive — блокировка синхронизации, или
+  // заблокирован администратором) пароль не выдаётся: войти она не может, а строка `account`
+  // лишила бы синхронизацию права снять свою блокировку (pipedrive-sync/users.ts трогает
+  // блокировку только у учётной записи без пароля).
+  if (account.banned) return refuse(409, 'MEMBER_BANNED')
   if (await deniedInOtherProjects(ctx, userId)) return refuse(403, 'MEMBER_IN_OTHER_PROJECTS')
 
   const password = temporaryPassword()

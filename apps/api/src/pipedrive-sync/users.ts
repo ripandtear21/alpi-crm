@@ -14,7 +14,10 @@ import { findLinked, link, type PipedriveIssue, raiseIssue, resolveIssue } from 
 // - «Создан синхронизацией» = у учётной записи нет строки `account`: все другие пути (Better Auth,
 //   createMember, create-owner) создают её сразу с паролем. Только такую учётную запись
 //   синхронизация блокирует (`banned`), когда пользователь отключён в Pipedrive, и разблокирует,
-//   если блокировка её же. Существующего участника CRM синхронизация не блокирует.
+//   если блокировка её же; учётную запись, связанную с другим пользователем Pipedrive, не трогает.
+//   Существующего участника CRM синхронизация не блокирует. Заблокированной учётной записи
+//   временный пароль не выдаётся (409 MEMBER_BANNED), так что строка `account` не появляется
+//   у учётной записи с блокировкой синхронизации.
 // - Участие в проекте — ensureMember, когда пользователь нужен записи (ответственный, автор), в
 //   транзакции записи (withSyncProject). Новое участие — роль «менеджер» проекта; роль, команду и
 //   «принимает новые сделки» синхронизация потом не меняет. Отключение в Pipedrive отключает
@@ -81,6 +84,45 @@ export async function fetchUsers(client: PipedriveClient): Promise<PipedriveUser
 }
 
 /**
+ * Связана ли учётная запись `userId` хоть в одном проекте с другим id Pipedrive, или id
+ * `pipedriveId` — с другой учётной записью: тот же конфликт, что ensureMember видит в одном
+ * проекте. Ссылки `external_link` живут в проектах (RLS по app.project_id), поэтому транзакция
+ * по очереди переключается на каждый проект (как deniedInOtherProjects в members/service.ts), а
+ * после проверки снимает проект: дальше она меняет только `"user"`, у которого RLS нет.
+ */
+async function linkedToOtherPipedriveUser(
+  trx: Transaction<Database>,
+  userId: string,
+  pipedriveId: number,
+): Promise<boolean> {
+  const externalId = String(pipedriveId)
+  const projects = await trx.selectFrom('project').select('id').orderBy('id').execute()
+  let conflict = false
+  for (const { id } of projects) {
+    await sql`select set_config('app.project_id', ${id}, true)`.execute(trx)
+    const row = await trx
+      .selectFrom('external_link')
+      .select('id')
+      .where('project_id', '=', id)
+      .where('entity_type', '=', 'user')
+      .where('source', '=', 'pipedrive')
+      .where((eb) =>
+        eb.or([
+          eb.and([eb('entity_id', '=', userId), eb('external_id', '<>', externalId)]),
+          eb.and([eb('external_id', '=', externalId), eb('entity_id', '<>', userId)]),
+        ]),
+      )
+      .executeTakeFirst()
+    if (row) {
+      conflict = true
+      break
+    }
+  }
+  await sql`select set_config('app.project_id', '', true)`.execute(trx)
+  return conflict
+}
+
+/**
  * Учётная запись CRM пользователя Pipedrive по email: есть — берётся (имя, email и пароль не
  * меняются), нет — создаётся без пароля. Без email — проблема аккаунта `UNKNOWN_USER`
  * (блокирующая для записей пользователя) и null. Новый активный пользователь — проблема
@@ -135,20 +177,25 @@ export async function upsertUser(
       existing = await findExisting()
       if (!existing) throw new Error('учётная запись с этим email пропала в той же транзакции')
     }
-    if (!existing.hasAccount) {
-      if (banned && !existing.banned) {
-        await trx
-          .updateTable('user')
-          .set({ banned: true, ban_reason: SYNC_BAN_REASON, updated_at: sql`now()` })
-          .where('id', '=', existing.id)
-          .execute()
-      } else if (!banned && existing.banned && existing.ban_reason === SYNC_BAN_REASON) {
-        await trx
-          .updateTable('user')
-          .set({ banned: false, ban_reason: null, updated_at: sql`now()` })
-          .where('id', '=', existing.id)
-          .execute()
-      }
+    const ban = banned && !existing.banned
+    const unban = !banned && existing.banned && existing.ban_reason === SYNC_BAN_REASON
+    // Блокировку синхронизация меняет только у учётной записи без пароля и только если та не
+    // связана с другим пользователем Pipedrive: при таком конфликте (п. 4 тикета) ensureMember
+    // вернёт UNKNOWN_USER, а чужую учётную запись блокировать или разблокировать нельзя.
+    if (
+      !existing.hasAccount &&
+      (ban || unban) &&
+      !(await linkedToOtherPipedriveUser(trx, existing.id, pdUser.id))
+    ) {
+      await trx
+        .updateTable('user')
+        .set({
+          banned: ban,
+          ban_reason: ban ? SYNC_BAN_REASON : null,
+          updated_at: sql`now()`,
+        })
+        .where('id', '=', existing.id)
+        .execute()
     }
     return { pipedriveId: pdUser.id, userId: existing.id, active: pdUser.active, created: false }
   })

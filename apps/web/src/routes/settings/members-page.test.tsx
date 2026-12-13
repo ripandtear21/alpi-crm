@@ -166,6 +166,19 @@ describe('экран пользователей', () => {
     expect(screen.queryByRole('region', { name: 'Временный пароль' })).toBeNull()
   })
 
+  it('учётная запись заблокирована (отключена в Pipedrive) — текст отказа API, пароля нет (uk)', async () => {
+    const api = withTransferred()
+    api.failNextWith = 'MEMBER_BANNED'
+    await renderAt('/settings/users', 'uk', api)
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Видати тимчасовий пароль: Перенесений' }),
+    )
+    expect((await screen.findByRole('status')).textContent).toBe(
+      'Користувача заблоковано — наприклад, вимкнено в Pipedrive, — і він не зможе увійти. Увімкніть його в Pipedrive і дочекайтеся синхронізації, потім видайте пароль.',
+    )
+    expect(screen.queryByRole('region', { name: 'Тимчасовий пароль' })).toBeNull()
+  })
+
   it('отключение с открытыми сделками — текст отказа API (ru)', async () => {
     const api = fakeMembersApi()
     api.failNextWith = 'HAS_OPEN_DEALS'

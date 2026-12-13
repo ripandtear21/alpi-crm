@@ -1040,6 +1040,41 @@ describe('участники проекта', () => {
       for (const id of [other.id, disabled.id]) expect(await accounts(id)).toEqual([])
     })
 
+    it('отключён в Pipedrive при включённом участии — 409 MEMBER_BANNED, пароля нет; включён обратно — блокировка снята, пароль выдаётся и участник входит', async () => {
+      const user = await transferred([projectId])
+      const pd = { id: pipedriveId, email: user.email, name: `Перенесений ${pipedriveId}` }
+      // Отключён в Pipedrive: синхронизация блокирует учётную запись, а участие ещё включено
+      // (ensureMember вызывается, только когда пользователь нужен записи).
+      await upsertUser(h.appDb, { ...pd, active: false })
+      expect(await listed(user.id)).toMatchObject({ disabled: false, hasPassword: false })
+
+      expect(await body(await issue(user.id))).toEqual({
+        status: 409,
+        body: { code: 'MEMBER_BANNED' },
+      })
+      expect(await accounts(user.id)).toEqual([])
+
+      // Включён в Pipedrive обратно: строки account нет — синхронизация снимает свою блокировку.
+      await upsertUser(h.appDb, { ...pd, active: true })
+      expect(
+        await h.owner
+          .selectFrom('user')
+          .select(['banned', 'ban_reason'])
+          .where('id', '=', user.id)
+          .executeTakeFirstOrThrow(),
+      ).toEqual({ banned: false, ban_reason: null })
+      const res = await issue(user.id)
+      expect(res.status).toBe(200)
+      const { temporaryPassword: password } = (await res.json()) as CreatedMemberResponse
+      expect(
+        (
+          await h.browser().api('POST', '/auth/sign-in/email', {
+            body: { email: user.email, password },
+          })
+        ).status,
+      ).toBe(200)
+    })
+
     it('менеджер без «пользователи и роли: изменять» — 403; ключ API — 403', async () => {
       const user = await transferred([projectId])
       const manager = await newMember('manager')

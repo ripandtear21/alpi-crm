@@ -355,6 +355,75 @@ describe('upsertUser и ensureMember', () => {
     expect(await userLinks(project, lead.id)).toHaveLength(1)
   })
 
+  it('последнего администратора проекта, отключённого в Pipedrive, база отключить не даёт — участие остаётся, проблема не блокирующая', async () => {
+    // Отдельный проект: в нём этот пользователь — единственный администратор.
+    nextId += 1
+    const { id } = await sync.owner
+      .insertInto('project')
+      .values({ code: `sync-admin-${nextId}`, name: 'Один адміністратор' })
+      .returning('id')
+      .executeTakeFirstOrThrow()
+    // Воронка ensureMember не нужна: только id проекта.
+    const project: SyncProject = { id, pipelineId: '', stages: ['', ''] }
+    const email = `last-admin-${randomUUID()}@example.test`
+    const admin = await crmUser(email)
+    await sync.owner
+      .insertInto('project_member')
+      .values({
+        project_id: id,
+        user_id: admin.id,
+        role_id: await roleId(project, 'admin'),
+        team_id: null,
+      })
+      .execute()
+
+    const pd = pdUser({ email, active: false })
+    const synced = await upsertOk(pd)
+    expect(await ensure(project, synced)).toEqual({
+      userId: admin.id,
+      issue: {
+        entity: 'user',
+        pipedriveId: pd.id,
+        projectId: id,
+        code: 'MEMBER_NOT_DISABLED',
+        blocking: false,
+      },
+    })
+    const [member] = await memberOf(project, admin.id)
+    expect(member).toMatchObject({ template_key: 'admin', disabled_at: null })
+    expect(await userLinks(project, admin.id)).toEqual([
+      { external_id: String(pd.id), source: 'pipedrive' },
+    ])
+  })
+
+  it('двойник по email отключён в Pipedrive — учётную запись, связанную с другим id Pipedrive, синхронизация не блокирует и не разблокирует; только UNKNOWN_USER', async () => {
+    // Ссылка — только в проекте B: проверка конфликта в upsertUser обходит все проекты.
+    const project = sync.projects.b
+    const owner = pdUser()
+    const ownerSynced = await upsertOk(owner)
+    await ensure(project, ownerSynced)
+
+    const twin = pdUser({ email: owner.email, active: false })
+    const twinSynced = await upsertOk(twin)
+    expect(twinSynced.userId).toBe(ownerSynced.userId)
+    expect(await userRow(ownerSynced.userId)).toMatchObject({ banned: false, ban_reason: null })
+    expect(await ensure(project, twinSynced)).toMatchObject({
+      userId: null,
+      issue: { code: 'UNKNOWN_USER', projectId: project.id, blocking: true },
+    })
+    const [member] = await memberOf(project, ownerSynced.userId)
+    expect(member?.disabled_at).toBeNull()
+
+    // Обратный случай: владелец отключён в Pipedrive — блокировка его; включённый двойник её не
+    // снимает, а сам владелец, включённый обратно, — снимает.
+    await upsertOk({ ...owner, active: false })
+    expect(await userRow(ownerSynced.userId)).toMatchObject({ banned: true })
+    await upsertOk({ ...twin, active: true })
+    expect(await userRow(ownerSynced.userId)).toMatchObject({ banned: true })
+    await upsertOk({ ...owner, active: true })
+    expect(await userRow(ownerSynced.userId)).toMatchObject({ banned: false, ban_reason: null })
+  })
+
   it('повтор upsertUser и ensureMember — без дублей; ссылки в двух проектах независимы', async () => {
     const pd = pdUser()
     const first = await upsertOk(pd)
