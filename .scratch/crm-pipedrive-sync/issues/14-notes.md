@@ -1,7 +1,8 @@
 # Заметки
 
 Type: task
-Status: claimed 2026-12-13T22:50Z
+Status: done 2026-12-13T23:39Z
+PR: #343
 Branch: crm-pipedrive-sync/14
 Risk: high
 Blocked by: 11, 29
@@ -39,6 +40,7 @@ Source: решение владельца 2026-12-04 (перенос замет�
 - [ ] Тест: повтор — без дублей; старое `update_time` не перезаписывает.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/notes.test.ts` exit 0 · mac - · fe08dfea3fa90ecf5f849b32891bf4582c7c570d
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/49179453667 · ci - · 11ba4bf47f3cb1ed6ff7ba046699fe7d183dd78b
 
 Проверка: линза безопасности (`security`) — HTML заметок клиентов, адреса картинок.
 
