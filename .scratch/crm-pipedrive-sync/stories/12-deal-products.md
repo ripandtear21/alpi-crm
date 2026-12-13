@@ -74,7 +74,7 @@ Code: `apps/api/src/pipedrive-sync/deal-products.ts:352-373` · key lines: 353, 
 
 ## 4. Слитая сделка не решает за копию победителя
 
-Code: `apps/api/src/pipedrive-sync/deal-products.ts:451-466` · key lines: 460, 461, 463, 464
+Code: `apps/api/src/pipedrive-sync/deal-products.ts:468-483` · key lines: 477, 478, 480, 481
 ```ts
   const linkedDeal = await findLinked(trx, 'deal', dealPipedriveId)
   // Под блокировкой: запись сделки (deals.ts) не уведёт её в корзину посреди записи строк.
@@ -102,7 +102,7 @@ Code: `apps/api/src/pipedrive-sync/deal-products.ts:451-466` · key lines: 460, 
 
 ## 5. Только строки со ссылкой `deal_product`
 
-Code: `apps/api/src/pipedrive-sync/deal-products.ts:468-489` · key lines: 471, 481, 486
+Code: `apps/api/src/pipedrive-sync/deal-products.ts:485-506` · key lines: 488, 498, 503
 ```ts
   const wanted = expected.map((item) => String(item.pipedriveId))
   const current: LinkedLine[] = await trx
@@ -136,12 +136,39 @@ Code: `apps/api/src/pipedrive-sync/deal-products.ts:468-489` · key lines: 471, 
 
 ## 6. Добавить, обновить не старше, заменить, удалить
 
-Code: `apps/api/src/pipedrive-sync/deal-products.ts:502-551` · key lines: 505, 522, 527, 534, 535, 542, 543, 544
+Code: `apps/api/src/pipedrive-sync/deal-products.ts:509-582` · key lines: 511, 516, 526, 527, 528, 538, 539, 558, 559, 565, 573, 574
 ```ts
+  // Раздел DEAL_PRODUCTS_KEY — от той версии строки, что записана в CRM: версия, которая строку
+  // не записала (старше или товара нет), оставляет прежнюю запись раздела.
+  const previous = await unmappedSection(trx, dealPipedriveId)
+  const unmapped: Record<string, unknown> = {}
+  for (const item of expected) {
+    const pdKey = String(item.pipedriveId)
+    const keepRecord = () => {
+      if (previous[pdKey] !== undefined) unmapped[pdKey] = previous[pdKey]
+    }
+    if (Object.keys(item.unmapped).length > 0) unmapped[pdKey] = item.unmapped
+    const line = byPipedriveId.get(pdKey)
+    const older =
+      line !== undefined &&
+      item.updatedAt !== null &&
+      isNewer(new Date(line.updatedAt), item.updatedAt)
+    // Записанная версия новее (у этой сделки или у другой, куда строку перенёс Pipedrive) —
+    // строка остаётся как есть.
+    if (older) {
+      delete unmapped[pdKey]
+      keepRecord()
+      result.unchanged += 1
+      continue
+    }
+    const linkedProduct = await findLinked(trx, 'product', item.productPipedriveId)
+
     if (line && line.dealId === deal.id && line.productId === linkedProduct) {
-      // Та же строка: количество и цена, если версия Pipedrive не старше записанной.
+      // Та же строка: количество и цена; те же числа в более новой версии — только её время,
+      // иначе опоздавшая версия между записанной и этой прошла бы проверку `older`.
       const same = line.quantity === item.quantity && Number(line.unitPrice) === item.unitPrice
-      if (same || older) {
+      const newer = item.updatedAt !== null && isNewer(item.updatedAt, new Date(line.updatedAt))
+      if (same && !newer) {
         result.unchanged += 1
         continue
       }
@@ -157,14 +184,11 @@ Code: `apps/api/src/pipedrive-sync/deal-products.ts:502-551` · key lines: 505, 
       result.updated += 1
       continue
     }
-    // Товар сменился в более старой версии — записанная новее, остаётся.
-    if (line && line.dealId === deal.id && older) {
-      result.unchanged += 1
-      continue
-    }
     const productId = await catalogProduct(trx, linkedProduct)
     if (productId === null) {
-      // Прежняя строка (с прежним товаром) остаётся до записи этой.
+      // Прежняя строка (с прежним товаром) и её запись раздела остаются до записи этой.
+      delete unmapped[pdKey]
+      keepRecord()
       result.pending += 1
       continue
     }
@@ -190,11 +214,11 @@ Code: `apps/api/src/pipedrive-sync/deal-products.ts:502-551` · key lines: 505, 
   }
 ```
 
-- Что делает: та же строка — количество и цена, если `update_time` строки Pipedrive не старше записанного `updated_at`. Товар сменился — строка заменяется под той же ссылкой: у роли приложения есть `UPDATE` только на количество, цену и время (`0011_products.ts`), а товар строки не меняется. Товара нет в каталоге проекта или он в архиве — строка не пишется (`pending`, затем `PENDING_LINK`), прежняя остаётся. Строки синхронизации, которых в Pipedrive больше нет, удаляются вместе со ссылкой. Сумма сделки нигде не трогается.
-- Почему здесь: тикет, п. 2–4; правило «более старый `update_time` не перезаписывает новый» — общие правила эпика (`spec.md`).
-- Без него: старый ответ Pipedrive перезаписал бы новую строку (мутант `same || older` → `same` роняет тест повтора); без удаления строки, убранные в Pipedrive, остались бы в CRM навсегда.
+- Что делает: версия строки Pipedrive старше записанной в CRM (`update_time` против `updated_at`) — строка остаётся как есть, и у этой сделки, и у другой, где строка уже лежит. Та же строка — количество и цена; те же числа в более новой версии сдвигают только `updated_at`, иначе опоздавшая версия между записанной и этой прошла бы проверку и перезаписала строку. Товар сменился — строка заменяется под той же ссылкой: у роли приложения есть `UPDATE` только на количество, цену и время (`0011_products.ts`), а товар строки не меняется. Товара нет в каталоге проекта или он в архиве — строка не пишется (`pending`, затем `PENDING_LINK`), прежняя остаётся. Раздел `deal_products` в `pipedrive_unmapped` сделки — от той версии, что записана в CRM: версия, которая строку не записала (старше или `pending`), оставляет прежнюю запись раздела. Строки синхронизации, которых в Pipedrive больше нет, удаляются вместе со ссылкой. Сумма сделки нигде не трогается.
+- Почему здесь: тикет, п. 2–4; правило «более старый `update_time` не перезаписывает новый» — общие правила эпика (`spec.md`). Сдвиг времени при тех же числах, раздел от записанной версии и проверка версии у строки другой сделки — находки проверки отчёта (PR #341).
+- Без него: старый ответ Pipedrive перезаписал бы новую строку или стёр бы скидку новой версии из раздела; старый список товаров другой сделки забрал бы строку обратно. Мутанты (`same && !newer` → `same`; без сохранения прежней записи у старой версии и у `pending`; проверка версии только у своей сделки) роняют тесты «те же числа в более новой версии…» и «старый список другой сделки…».
 - Требование: [Что сделать, п. 3](../issues/12-deal-products.md#что-сделать)
-- Риски и пробелы test-ов: у удаления строки нет времени Pipedrive — удаляет любой ответ, где строки нет. Опоздавший старый ответ может удалить строку, добавленную позже; следующий проход её вернёт.
+- Риски и пробелы test-ов: у удаления строки нет времени Pipedrive — удаляет любой ответ, где строки нет. Опоздавший старый ответ может удалить строку, добавленную позже; следующий проход её вернёт. Строка `pending` не сдвигает своё время: опоздавшая версия между записанной и незаписанной может её переписать.
 
 ## 7. Что сознательно не меняли
 
@@ -204,18 +228,19 @@ Code: `apps/api/src/pipedrive-sync/deal-products.ts:502-551` · key lines: 505, 
 
 ## 8. Как проверено
 
-- `pnpm vitest run apps/api/src/pipedrive-sync/deal-products.test.ts apps/api/src/pipedrive-sync/fields.test.ts` — exit 0, 44 теста; `deals.test.ts` вместе с `fields.test.ts` — exit 0, 65 тестов.
+- `pnpm vitest run apps/api/src/pipedrive-sync/deal-products.test.ts apps/api/src/pipedrive-sync/fields.test.ts` — exit 0, 46 тестов; `deals.test.ts` вместе с `fields.test.ts` — exit 0, 65 тестов.
 - Мутанты (9), каждый роняет `deal-products.test.ts`: сделки с 0 товаров запрашиваются; удалённые запрашиваются; проблема проекта без копии не закрывается; проблема аккаунта не закрывается; архивный товар ставится в строку; нет проверки основного id; нет отбора по типу ссылки; более старая версия перезаписывает; удаляются и строки, которые есть в Pipedrive.
+- Мутанты доработки (4), каждый роняет `deal-products.test.ts`: те же числа в более новой версии не сдвигают время; старая версия пишет свою запись раздела; `pending` пишет свою запись раздела; проверка версии только у строки своей сделки.
 - `gate fast` — exit 0 (lint и typecheck).
 
 ## Проверить себя
 
 1. Почему проход со списком, где слитая в Pipedrive сделка ещё жива и у неё 0 товаров, не стирает строки сделки-победителя, хотя ссылка слитой ведёт на ту же копию?
    - Ответ: строки копии пишет только её основной id; у копии победителя основной — победитель, и запись по id слитой ничего не делает.
-   - Строки: `apps/api/src/pipedrive-sync/deal-products.ts:451-466`
+   - Строки: `apps/api/src/pipedrive-sync/deal-products.ts:468-483`
 2. Строка брони тикета 27 лежит в той же сделке. Почему повтор с пустым составом Pipedrive её не удаляет?
    - Ответ: выборка строк к удалению идёт через ссылку типа `deal_product`, а у строки брони ссылка `deal_product_field`.
-   - Строки: `apps/api/src/pipedrive-sync/deal-products.ts:468-489`
+   - Строки: `apps/api/src/pipedrive-sync/deal-products.ts:485-506`
 3. У строки в Pipedrive сменился товар на тот, которого нет в каталоге проекта. Что остаётся в CRM?
    - Ответ: прежняя строка с прежним товаром и открытая блокирующая `PENDING_LINK` строк сделки; заменится, когда товар появится в каталоге.
-   - Строки: `apps/api/src/pipedrive-sync/deal-products.ts:502-551`
+   - Строки: `apps/api/src/pipedrive-sync/deal-products.ts:509-582`
