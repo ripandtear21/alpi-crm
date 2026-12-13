@@ -25,11 +25,12 @@ import { ensureOwner, type SyncedUser } from './users.ts'
 // — 0036_tasks, .scratch/crm-tasks/spec.md).
 //
 // - Проект задачи — по её данным: проект живой копии её сделки; задача без сделки — проект её
-//   контакта (основной персоны), без контакта — организации; копии в нескольких проектах — проект
-//   по умолчанию ALPI (решение владельца 2026-12-04: копию задачи в оба проекта не делаем, чтобы
-//   её не выполняли дважды); без сделки, контакта и организации — тоже ALPI. Копия в корзине
-//   связью не считается. Проект не определить (сделки или контакта нет ни в одном проекте) —
-//   PENDING_LINK аккаунта (блокирующая), задача не пишется.
+//   контакта (основной персоны), без живой копии контакта — организации; копии в нескольких
+//   проектах — проект по умолчанию ALPI (решение владельца 2026-12-04: копию задачи в оба проекта
+//   не делаем, чтобы её не выполняли дважды); без сделки, контакта и организации — тоже ALPI.
+//   Копия в корзине связью не считается. Проект не определить (сделки, или ни контакта, ни
+//   организации нет живыми ни в одном проекте) — PENDING_LINK аккаунта (блокирующая), задача не
+//   пишется.
 // - Ответственный — участник проекта задачи (ensureOwner): участие заводится только здесь, в
 //   проекте, который задача получила по своим данным.
 // - Тип, сделка — без них задачу не записать: PENDING_LINK (блокирующая). Организации или людей
@@ -391,8 +392,10 @@ async function projectsWithLiveCopy(
 }
 
 /**
- * Проект задачи по её данным; null — не определить (сделки или контакта ещё нет ни в одном
- * проекте). Живых копий сделки несколько (перенос сделки не доделан) — проект более новой.
+ * Проект задачи по её данным; null — не определить (сделки, или ни контакта, ни организации
+ * задачи нет живыми ни в одном проекте). Живых копий сделки несколько (перенос сделки не
+ * доделан) — проект более новой. Без сделки — проект живой копии основной персоны, её нет
+ * (персону удалили в Pipedrive или она ещё не пришла) — организации.
  */
 async function targetProject(db: Kysely<Database>, pd: PdTask): Promise<string | null> {
   if (pd.dealPipedriveId !== null) {
@@ -403,18 +406,20 @@ async function targetProject(db: Kysely<Database>, pd: PdTask): Promise<string |
     }
     return best?.projectId ?? null
   }
+  const parties: [LinkedEntity, number][] = []
   const person = pd.personPipedriveIds[0]
-  const party: [LinkedEntity, number] | null =
-    person !== undefined
-      ? ['contact', person]
-      : pd.organizationPipedriveId !== null
-        ? ['organization', pd.organizationPipedriveId]
-        : null
+  if (person !== undefined) parties.push(['contact', person])
+  if (pd.organizationPipedriveId !== null) {
+    parties.push(['organization', pd.organizationPipedriveId])
+  }
   const fallback = await defaultProjectId(db)
-  if (party === null) return fallback
-  const projects = (await projectsWithLiveCopy(db, ...party)).map((c) => c.projectId)
-  if (projects.length <= 1) return projects[0] ?? null
-  return projects.includes(fallback) ? fallback : (projects[0] ?? null)
+  if (parties.length === 0) return fallback
+  for (const party of parties) {
+    const projects = (await projectsWithLiveCopy(db, ...party)).map((c) => c.projectId)
+    if (projects.length === 1) return projects[0] ?? null
+    if (projects.length > 1) return projects.includes(fallback) ? fallback : (projects[0] ?? null)
+  }
+  return null
 }
 
 /** Есть ли открытая проблема `code` задачи в проекте транзакции (null — любая из своих). */
@@ -532,6 +537,9 @@ async function writeTask(
     const same = sameTime(pd.updatedAt, row.updated_at)
     const live = row.deleted_at === null
     if (!(same && !live && liveElsewhere)) {
+      // Более старую версию обычно отсекает upsertTask до транзакции; `same` здесь — от гонки
+      // двух записей (копию между чтением и блокировкой переписала более новая версия; долг
+      // тикетов 15/16): устаревшая версия связи не досвязывает.
       if (live && same && (await hasOpenIssue(trx, pd.pipedriveId, PENDING_LINK))) {
         await fillPendingLinks(trx, projectId, pd, row, issues)
       }

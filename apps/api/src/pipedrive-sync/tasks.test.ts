@@ -144,9 +144,30 @@ const organizations = [
     is_deleted: false,
     custom_fields: {},
   },
+  // Организация персоны 902 — только во «Франче».
+  {
+    id: 802,
+    name: 'ТОВ Франч-Вигадка',
+    owner_id: null,
+    address: null,
+    add_time: T1,
+    update_time: T1,
+    is_deleted: false,
+    custom_fields: {},
+  },
 ]
-/** 901 — ALPI; 902 — «Франч»; 903 — без сделок (ALPI); 904 — оба проекта; 905 — для переноса. */
-const persons = [person(901, { org_id: 801 }), person(902), person(903), person(904), person(905)]
+/**
+ * 901 — ALPI; 902 — «Франч»; 903 — без сделок (ALPI); 904 — оба проекта; 905 — для переноса;
+ * 907 — без сделок, удалят в Pipedrive.
+ */
+const persons = [
+  person(901, { org_id: 801 }),
+  person(902, { org_id: 802 }),
+  person(903),
+  person(904),
+  person(905),
+  person(907),
+]
 /** Приходит позже задач (PENDING_LINK). */
 const latePerson = person(906)
 
@@ -534,6 +555,19 @@ describe('запись', () => {
     const [org] = await upsertTask(ctx, activity(5010, { org_id: 801 }))
     expect([org?.projectId, org?.outcome]).toEqual([alpi, 'created'])
 
+    // Контакт удалён в Pipedrive (живой копии нет нигде) — проект организации («Франч»), не ALPI.
+    await loadPersons([person(907, { is_deleted: true, update_time: T2 })])
+    expect(await linked('contact', 907, alpi)).not.toBeNull()
+    const [orphan] = await upsertTask(ctx, activity(5016, { person_id: 907, org_id: 802 }))
+    expect([orphan?.projectId, orphan?.outcome]).toEqual([franch, 'created'])
+    const viaOrg = await taskIn(5016, franch)
+    expect(viaOrg.organization_id).toBe(await linked('organization', 802, franch))
+    expect(await contactsOf(viaOrg.id)).toEqual([])
+    // Контакта в проекте нет — не блокирующая PENDING_LINK, проблемы аккаунта нет.
+    expect(await openIssues(5016)).toEqual([
+      { code: 'PENDING_LINK', project_id: franch, blocking: false },
+    ])
+
     // ALPI не видит задачу «Франча» и наоборот.
     const seen = await withProject(sync.appDb, alpi, (trx) =>
       trx.selectFrom('task').select('id').where('id', '=', t.id).execute(),
@@ -542,7 +576,7 @@ describe('запись', () => {
     const own = await withProject(sync.appDb, franch, (trx) =>
       trx.selectFrom('task').select('id').execute(),
     )
-    expect(own.map((r) => r.id)).toEqual([t.id])
+    expect(own.map((r) => r.id).sort()).toEqual([t.id, viaOrg.id].sort())
   })
 
   it('повтор — без дублей; более старое update_time не перезаписывает', async () => {
@@ -717,17 +751,39 @@ describe('запись', () => {
     expect(await contactsOf(inFranch.id)).toEqual([await linked('contact', 905, franch)])
     expect((await taskIn(5008, alpi)).deleted_at).not.toBeNull()
 
-    // Перенос прервался (копию ALPI вернули) — повтор той же версии его доделывает.
+    // Перенос прервался (копию ALPI вернули) — повтор той же версии его доделывает. Копия,
+    // ушедшая в корзину без записи, закрывает в старом проекте только не блокирующие проблемы:
+    // блокирующую могла поднять более новая версия.
     await sync.owner
       .updateTable('task')
       .set({ deleted_at: null })
       .where('id', '=', (await taskIn(5008, alpi)).id)
+      .execute()
+    await sync.owner
+      .insertInto('pipedrive_issue')
+      .values([
+        {
+          project_id: alpi,
+          entity: 'activity',
+          pipedrive_id: '5008',
+          code: 'PENDING_LINK',
+          blocking: false,
+        },
+        {
+          project_id: alpi,
+          entity: 'activity',
+          pipedrive_id: '5008',
+          code: NO_OWNER,
+          blocking: true,
+        },
+      ])
       .execute()
     const repeated = await upsertTask(ctx, task)
     expect(repeated.map((w) => [w.projectId, w.outcome])).toEqual([
       [franch, 'unchanged'],
       [alpi, 'trashed'],
     ])
+    expect(await openIssues(5008)).toEqual([{ code: NO_OWNER, project_id: alpi, blocking: true }])
 
     // Сделку вернули в ALPI — копия ALPI из корзины, копия «Франча» в корзину.
     await upsertDeal(dealCtx, deal(1003, { person_id: 905, update_time: T4 }))
@@ -739,6 +795,8 @@ describe('запись', () => {
     const inAlpi = await taskIn(5008, alpi)
     expect([inAlpi.deleted_at, inAlpi.deal_id]).toEqual([null, await linked('deal', 1003, alpi)])
     expect((await taskIn(5008, franch)).deleted_at).not.toBeNull()
+    // Состоявшаяся запись закрывает и блокирующую.
+    expect(await openIssues(5008)).toEqual([])
   })
 
   it('копия в другом проекте новее версии — версия устаревшая, ничего не пишется', async () => {
