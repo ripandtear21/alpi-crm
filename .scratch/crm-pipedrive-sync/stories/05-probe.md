@@ -9,7 +9,7 @@ Kind: pr · Epic: crm-pipedrive-sync · Ticket: 05 · PR: - · Language: ru
 
 ## 2. Заголовки лимита — обёртка над fetch
 
-Code: `apps/api/src/pipedrive-sync/probe.ts:172-191` · key lines: 176
+Code: `apps/api/src/pipedrive-sync/probe.ts:176-195` · key lines: 180
 ```ts
 export function recordLimitHeaders(inner: typeof fetch) {
   const seen = new Map<string, { first: string; last: string }>()
@@ -40,7 +40,7 @@ export function recordLimitHeaders(inner: typeof fetch) {
 
 ## 3. Предел расхода и неполный отчёт
 
-Code: `apps/api/src/pipedrive-sync/probe.ts:194-223` · key lines: 210
+Code: `apps/api/src/pipedrive-sync/probe.ts:198-227` · key lines: 214
 ```ts
 export async function probePipedrive(options: ProbeOptions): Promise<ProbeResult> {
   const recorder = recordLimitHeaders(options.fetch ?? fetch)
@@ -73,86 +73,137 @@ export async function probePipedrive(options: ProbeOptions): Promise<ProbeResult
   return result
 }
 ```
-- Что делает: создаёт клиента с пределом `maxTokens` (флаг `--max-tokens`, по умолчанию 100 000). Если клиент отказал отправить запрос сверх предела (`PipedriveBudgetExceeded`), заблокирован или Pipedrive ответил ошибкой на обязательный шаг, прогон останавливается, а то, что уже посчитано, остаётся в результате с причиной остановки.
+- Что делает: создаёт клиента с пределом `maxTokens` (флаг `--max-tokens`, по умолчанию 100 000). Если клиент отказал отправить запрос сверх предела (`PipedriveBudgetExceeded`), заблокирован, упёрся в дневной лимит Pipedrive или Pipedrive ответил ошибкой на обязательный шаг, прогон останавливается, а то, что уже посчитано, остаётся в результате с причиной остановки.
 - Почему здесь: п. 7 тикета и пункт «Done when» про `--max-tokens 50`. Писать неполный отчёт, а не ничего, — выбор этой реализации, в тикете он не записан.
 - Без него: прогон, упёршийся в предел на последнем шаге, терял бы всё посчитанное.
 - Требование: [Что сделать, п. 7](../issues/05-probe.md#что-сделать); [Done when](../issues/05-probe.md#done-when)
 - Риски и пробелы test-ов: расход считается по весу запроса из таблицы клиента (тикет 01), а не по настоящему счёту Pipedrive; `/v1/leads/archived` по документации стоит 40, клиент считает 20. Сутки клиент считает по UTC, Pipedrive — по поясу своего сервера; отчёт об этом пишет.
 
-## 4. Шаг, который не удался, не останавливает прогон
+## 4. Шаг, который не удался, не останавливает прогон — кроме бюджета, блокировки и дневного лимита
 
-Code: `apps/api/src/pipedrive-sync/probe.ts:231-240` · key lines: 236
+Code: `apps/api/src/pipedrive-sync/probe.ts:238-255` · key lines: 247, 253
 ```ts
-  async function stage(name: string, fn: () => Promise<void>): Promise<void> {
+  async function stage(name: string, fn: () => Promise<void>): Promise<boolean> {
     log(`Шаг: ${name}`)
     try {
       await fn()
+      return true
     } catch (error) {
-      if (error instanceof PipedriveBudgetExceeded || error instanceof PipedriveBlocked) throw error
+      if (
+        error instanceof PipedriveBudgetExceeded ||
+        error instanceof PipedriveBlocked ||
+        error instanceof PipedriveDailyLimit
+      ) {
+        throw error
+      }
       if (!(error instanceof PipedriveError)) throw error
       result.skipped.push({ stage: name, reason: error.message })
+      return false
     }
   }
 ```
-- Что делает: каждый шаг после пользователей идёт через `stage`. Ошибка ответа Pipedrive (например, `404` на `GET /v1/leads/archived`) записывается в раздел «Не посчитано», и прогон идёт дальше. Предел бюджета и блокировка пробрасываются и останавливают прогон. Ошибка не от Pipedrive (ошибка кода) тоже пробрасывается.
-- Почему здесь: не записано в тикете. В документах проекта не подтверждены `GET /v1/leads/archived`, `include_fields` у сделок v2 и поле `note_id` у файлов («Что не проверено» в `docs/research/pipedrive-sync.md`); один неверный путь не должен стоить владельцу целого прогона.
-- Без него: один отсутствующий эндпоинт обрывал бы отчёт на середине.
-- Требование: [Что сделать](../issues/05-probe.md#что-сделать)
-- Риски и пробелы test-ов: пользователи читаются без `stage` — их ошибка (например, `401`) останавливает прогон сразу; это проверено тестом CLI с ответом `401`.
+- Что делает: каждый шаг после пользователей идёт через `stage`. Ошибка ответа Pipedrive (например, `404` на `GET /v1/leads/archived`) записывается в раздел «Не посчитано», и прогон идёт дальше. Предел бюджета, блокировка и исчерпанный дневной лимит (`PipedriveDailyLimit`) пробрасываются и останавливают прогон: следующие запросы всё равно не прошли бы. Ошибка не от Pipedrive (ошибка кода) тоже пробрасывается. `stage` возвращает, прошёл ли шаг целиком: от этого зависят числа следующих шагов (шаг 6).
+- Почему здесь: продолжать после ошибки шага — не записано в тикете; в документах проекта не подтверждены `GET /v1/leads/archived`, `include_fields` у сделок v2 и поле `note_id` у файлов («Что не проверено» в `docs/research/pipedrive-sync.md`). Остановка на дневном лимите — решение владельца 2026-12-13 по max-review (тикет, раздел «Done when»).
+- Без него: один отсутствующий эндпоинт обрывал бы отчёт на середине. Без `PipedriveDailyLimit` в условии дневной `429` шёл бы как ошибка шага: прогон слал бы запросы дальше, каждый получал бы `429`, а команда выходила бы с кодом 0.
+- Требование: [Что сделать](../issues/05-probe.md#что-сделать); [Done when — решение владельца 2026-12-13](../issues/05-probe.md#done-when)
+- Риски и пробелы test-ов: пользователи читаются без `stage` — их ошибка (например, `401`) останавливает прогон сразу; это проверено тестом CLI с ответом `401`. Дневной лимит проверен на поддельном `429` с `retry-after: 7200`; какой заголовок шлёт настоящий Pipedrive на дневном лимите — покажет только настоящий прогон.
 
-## 5. Правила CRM на одном проходе по сделкам
+## 5. Дневной лимит — отдельный класс ошибки клиента
 
-Code: `apps/api/src/pipedrive-sync/probe.ts:311-320` · key lines: 312, 315
+Code: `apps/api/src/pipedrive-filters/client.ts:113-116` · key lines: 114
 ```ts
+/** `429` с ожиданием дольше `PIPEDRIVE_MAX_RETRY_WAIT_MS`: исчерпан дневной лимит, ждать часы. */
+export class PipedriveDailyLimit extends PipedriveError {
+  override name = 'PipedriveDailyLimit'
+}
+```
+- Что делает: клиент бросает `PipedriveDailyLimit` там, где раньше бросал общий `PipedriveError` с текстом про дневной лимит (`client.ts:239`) — на `429`, после которого ждать дольше минуты. Класс наследует `PipedriveError`, поэтому остальные места, которые ловят `PipedriveError`, ведут себя как раньше.
+- Почему здесь: бриф доработки просит отдельный класс в клиенте вместо сравнения текста ошибки; клиент назван в брифе.
+- Без него: пробный прогон отличал бы дневной лимит от прочих ошибок только по тексту сообщения.
+- Требование: [Done when — решение владельца 2026-12-13](../issues/05-probe.md#done-when)
+- Риски и пробелы test-ов: `429` с коротким ожиданием после пяти попыток — по-прежнему общий `PipedriveError`, и шаг попадает в «Не посчитано»; тест клиента проверяет, что это не `PipedriveDailyLimit`.
+
+## 6. Правила CRM на одном проходе по сделкам
+
+Code: `apps/api/src/pipedrive-sync/probe.ts:328-339` · key lines: 329, 332, 333
+```ts
+    // Архивная сделка — не открытая, даже со статусом open: в CRM она не в работе.
+    const open = status === 'open' && !deleted && !archived
     const person = id(d.person_id)
     if (person === null) {
       deals.withoutContact++
-      if (status === 'open' && !deleted) deals.withoutContactOpen++
-    } else if (status === 'open' && !deleted) {
+      if (open) deals.withoutContactOpen++
+    } else if (open) {
       const pair = `${person}:${pipeline}`
       pairs.set(pair, (pairs.get(pair) ?? 0) + 1)
     }
     inc(deals.currencies, currencyCode(d.currency))
     if (status === 'lost' && isEmptyValue(d.lost_reason)) deals.lostWithoutReason++
 ```
-- Что делает: для каждой сделки (обычные и архивные списки v2) считает сделки без контакта, открытые сделки по паре «контакт и воронка», валюты (только трёхбуквенный код, иное — «(не код ISO)») и проигранные без причины. В памяти — только счётчики и id; пары с двумя и больше сделками считаются после прохода (`probe.ts:369-376`).
-- Почему здесь: п. 2 тикета; пороги — решения владельца по вопросам В11, В12 и В13 (`spec.md`, раздел «Решения владельца 2026-12-04»).
-- Без него: решения «заглушка или новый тикет» (В11) и объём ручного сведения сделок (В12) принимались бы без чисел.
+- Что делает: для каждой сделки (обычные и архивные списки v2) считает сделки без контакта, открытые сделки по паре «контакт и воронка», валюты (только трёхбуквенный код, иное — «(не код ISO)») и проигранные без причины. Открытая — со статусом `open`, не удалённая и не архивная. В памяти — только счётчики и id; пары с двумя и больше сделками считаются после прохода.
+- Почему здесь: п. 2 тикета; пороги — решения владельца по вопросам В11, В12 и В13 (`spec.md`, раздел «Решения владельца 2026-12-04»). Архивные сделки исключены из открытых по замечанию max-review (PR #325); почему архивная сделка в CRM не в работе — не записано.
+- Без него: решения «заглушка или новый тикет» (В11) и объём ручного сведения сделок (В12) принимались бы без чисел; без `!archived` архивные открытые сделки раздували бы пары и «открытые без контакта».
 - Требование: [Что сделать, п. 2](../issues/05-probe.md#что-сделать); [В11–В13](../spec.md#решения-владельца-2026-12-04-по-вопросам-в1в16)
-- Риски и пробелы test-ов: удалённые сделки Pipedrive хранит 30 дней — они идут в столбец «Удалённые» и в пары не входят. Архивная открытая сделка в пару входит; так ли считает правило CRM — не записано.
+- Риски и пробелы test-ов: удалённые сделки Pipedrive хранит 30 дней — они идут в столбец «Удалённые» и в пары не входят. Архивные сделки со статусом `open` проверены тестом с двумя такими сделками одного контакта и одной без контакта.
 
-## 6. Адрес картинки — хост и шаблон без id и имён
+## 7. Неполные или неизвестные числа — «не посчитано», а не 0
 
-Code: `apps/api/src/pipedrive-sync/probe.ts:779-798` · key lines: 788, 792
+Code: `apps/api/src/pipedrive-sync/probe.ts:397-402` · key lines: 397, 401, 402
+```ts
+  deals.productsCounted = productsMissing === 0
+  // Шаг «сделки» или «поля» не прошёл целиком — числа неполные: в отчёт они не идут (шаг уже в
+  // разделе «Не посчитано»), а не выдаются за настоящие нули.
+  const dealNumbersKnown = dealsRead && fieldsRead
+  if (dealsRead) result.deals = deals
+  if (dealNumbersKnown) result.dealFields = dealCounter.stats()
+```
+- Что делает: `productsMissing` — сколько сделок пришло без `products_count`. Хоть одна — «с товарами» в разделе сделок, в разделе «Пакет» и в итоге пишется «не посчитано» (`dealsWithValueAndProducts` и `dealsWithMatchingProduct` — `null`, `probe.ts:458-459`). Шаг «сделки» не прошёл целиком — сделки, заполненность полей, поля брони и пакетов, раздел «Пакет» и changelog в результат не попадают; шаг «поля» не прошёл — нет заполненности полей и полей брони и пакетов.
+- Почему здесь: тикет просит «не посчитано» для чисел, которые не сосчитать (п. 1), и решение владельца 2026-12-13: нет `products_count` — раздел «Пакет» пишет «не посчитано», а не 0. Не выдавать числа неудавшегося шага — замечание max-review (PR #325).
+- Без него: при отказе Pipedrive прислать `products_count` отчёт показывал бы «из них с товарами: 0» — владелец решил бы, что у сделок с «Пакетом» нет товаров; при обрыве списка сделок — неполные числа как настоящие.
+- Требование: [Что сделать, п. 1 и 3](../issues/05-probe.md#что-сделать); [Done when — решение владельца 2026-12-13](../issues/05-probe.md#done-when)
+- Риски и пробелы test-ов: проверено на подделке, где `products_count` убран у всех сделок, и на `404` архивных сделок. Если Pipedrive пришлёт `products_count` только у части сделок, всё «с товарами» тоже будет «не посчитано» — так задумано, отдельного теста на смешанный случай нет. Неудавшийся шаг «поля» без теста.
+
+## 8. Адрес картинки — хост и шаблон без id и имён; id файла — только у адреса Pipedrive
+
+Code: `apps/api/src/pipedrive-sync/probe.ts:809-837` · key lines: 812, 824
 ```ts
   const host = url.hostname.toLowerCase()
-  const kind = /(^|\.)pipedrive(files)?\.com$|pipedrive/.test(host) ? 'Pipedrive' : 'внешний сайт'
+  // Только домен pipedrive.com и его поддомены: `pipedrive.example.org` или
+  // `pipedrive.com.example.org` — чужие сайты.
+  const fromPipedrive = /(^|\.)pipedrive\.com$/.test(host)
   const segments = url.pathname.split('/').filter(Boolean)
-  const numbers: number[] = []
-  const shown = segments.map((segment, index) => {
-    let decoded = segment
+  const decoded = segments.map((segment) => {
     try {
-      decoded = decodeURIComponent(segment)
-    } catch {}
-    if (/^\d+$/.test(decoded)) {
-      numbers.push(Number(decoded))
+      return decodeURIComponent(segment)
+    } catch {
+      return segment
+    }
+  })
+  let fileId: number | null = null
+  const shown = decoded.map((segment, index) => {
+    if (/^\d+$/.test(segment)) {
+      if (fromPipedrive && fileId === null && decoded[index - 1]?.toLowerCase() === 'files') {
+        fileId = Number(segment)
+      }
       return '{число}'
     }
-    if (KNOWN_SEGMENTS.has(decoded.toLowerCase())) return decoded.toLowerCase()
-    const ext = index === segments.length - 1 ? /\.([a-z0-9]{2,5})$/i.exec(decoded)?.[1] : undefined
+    if (KNOWN_SEGMENTS.has(segment.toLowerCase())) return segment.toLowerCase()
+    const ext = index === segments.length - 1 ? /\.([a-z0-9]{2,5})$/i.exec(segment)?.[1] : undefined
     return ext ? `{…}.${ext.toLowerCase()}` : '{…}'
   })
-  for (const value of url.searchParams.values())
-    if (/^\d+$/.test(value)) numbers.push(Number(value))
-  return { kind, pattern: `${url.protocol}//${host}/${shown.join('/')}`, numbers }
+  return {
+    kind: fromPipedrive ? 'Pipedrive' : 'внешний сайт',
+    pattern: `${url.protocol}//${host}/${shown.join('/')}`,
+    fileId,
+  }
 ```
-- Что делает: из адреса картинки оставляет хост и путь, где служебные слова из короткого списка (`api`, `files`, `download`, `images`…) показаны как есть, число — `{число}`, всё остальное — `{…}` (с расширением у последнего сегмента). Запрос отбрасывается. Числа из пути и запроса сверяются с id файлов из `/v1/files`.
-- Почему здесь: п. 9 тикета — «только хост и шаблон пути без id и имён».
-- Без него: имя клиента в пути картинки (`/photos/<имя>/…`) попало бы в отчёт.
-- Требование: [Что сделать, п. 9](../issues/05-probe.md#что-сделать)
-- Риски и пробелы test-ов: хост показывается целиком — личный домен на хосте картинки попал бы в отчёт; тикет хост просит. Сегмент из списка служебных слов показывается, даже если это чьё-то имя (`photo`, `media`).
+- Что делает: из адреса картинки оставляет хост и путь, где служебные слова из короткого списка (`api`, `files`, `download`, `images`…) показаны как есть, число — `{число}`, всё остальное — `{…}` (с расширением у последнего сегмента). Запрос отбрасывается. Адрес Pipedrive — только домен `pipedrive.com` и его поддомены. id файла (`fileId`) берётся только у адреса Pipedrive и только из числа сразу после сегмента `files`; с id файлов из `/v1/files` сверяется только он.
+- Почему здесь: п. 9 тикета — «только хост и шаблон пути без id и имён» и «есть ли такие файлы в `/v1/files`». Сверка только по адресу Pipedrive — решение владельца 2026-12-13 по max-review.
+- Без него: имя клиента в пути картинки (`/photos/<имя>/…`) попало бы в отчёт. Без `fromPipedrive` и `files` перед числом картинка `https://cdn.example.org/images/2024/1/a.png?w=100` «совпала» бы с файлом 1, 100 или 2024, а хост с «pipedrive» в имени считался бы адресом Pipedrive — число «картинок с id файла» было бы завышено.
+- Требование: [Что сделать, п. 9](../issues/05-probe.md#что-сделать); [Done when — решение владельца 2026-12-13](../issues/05-probe.md#done-when)
+- Риски и пробелы test-ов: хост показывается целиком — личный домен на хосте картинки попал бы в отчёт; тикет хост просит, инструкция велит просмотреть таблицу перед отправкой. Сегмент из списка служебных слов показывается, даже если это чьё-то имя (`photo`, `media`). Хост файлов Pipedrive вне `pipedrive.com` (например, хранилище S3) будет «внешним сайтом» — какие адреса на самом деле в наших заметках, покажет настоящий прогон.
 
-## 7. Токен — только из окружения, и в выводе его нет
+## 9. Токен — только из окружения, и в выводе его нет
 
 Code: `apps/api/src/cli/pipedrive-sync.ts:112-120` · key lines: 113, 120
 ```ts
@@ -172,18 +223,19 @@ Code: `apps/api/src/cli/pipedrive-sync.ts:112-120` · key lines: 113, 120
 - Требование: [Done when](../issues/05-probe.md#done-when)
 - Риски и пробелы test-ов: `redact` заменяет только точную строку токена; закодированный токен (например, в адресе) не заменился бы — клиент токен в адрес не кладёт.
 
-## 8. Что сознательно не меняли
+## 10. Что сознательно не меняли
 
-- Клиент `apps/api/src/pipedrive-filters/client.ts` и `apps/api/src/pipedrive-sync/context.ts` — бриф велит их только читать. Поэтому заголовки лимита снимает обёртка над `fetch`, а не клиент.
+- Клиент `apps/api/src/pipedrive-filters/client.ts` — только новый класс ошибки `PipedriveDailyLimit` (шаг 5), по брифу доработки; остальное в нём и `apps/api/src/pipedrive-sync/context.ts` бриф велит только читать. Поэтому заголовки лимита снимает обёртка над `fetch`, а не клиент. После дневного лимита сам клиент запросы не запрещает (как после блокировки) — останавливается пробный прогон.
 - Корневой `package.json`: ярлыка `pnpm pipedrive-sync` нет, команда запускается как `pnpm --filter @alpi/api pipedrive-sync probe` — так же, как `pipedrive-filters`. Файл не в списке файлов тикета.
 - База: пробный прогон в неё не ходит, поэтому `assertRestrictedRole` не вызывается. Комментарий в начале `cli/pipedrive-sync.ts` требует его от следующих подкоманд, которые пишут в базу.
 - Комментарии заметок не считаются: только запросом на каждую заметку — отчёт пишет «не посчитано».
 
-## 9. Как проверено
+## 11. Как проверено
 
-- `pnpm vitest run apps/api/src/cli/pipedrive-sync.test.ts apps/api/src/pipedrive-sync/probe.test.ts` — exit 0, 25 тестов, поддельный Pipedrive (`probe-fake.ts`), сеть не ходит.
+- `pnpm vitest run apps/api/src/cli/pipedrive-sync.test.ts apps/api/src/pipedrive-sync/probe.test.ts apps/api/src/pipedrive-filters/client.test.ts` — exit 0, 57 тестов, поддельный Pipedrive (`probe-fake.ts`), сеть не ходит.
 - gate fast (lint и typecheck) — exit 0.
-- Восемь мутантов (порог пары, сделка без контакта, причина проигрыша, нет токена, код выхода при остановке, предел бюджета в `stage`, `{число}` в адресе картинки, пустая строка поля) — все роняют тесты.
+- Первый круг: восемь мутантов (порог пары, сделка без контакта, причина проигрыша, нет токена, код выхода при остановке, предел бюджета в `stage`, `{число}` в адресе картинки, пустая строка поля) — все роняют тесты.
+- Доработка по max-review: семь мутантов — хост с «pipedrive» в имени снова Pipedrive; id файла из любого числа; «с товарами» без `productsCounted`; дневной лимит не в условии `stage`; клиент бросает общий `PipedriveError`; `result.deals` при неудавшемся шаге; архивные сделки в открытых — все роняют тесты.
 - `pnpm --filter @alpi/api pipedrive-sync probe` без токена — exit 1 и подсказка; с неизвестной командой — exit 2.
 - Прогон по настоящему Pipedrive не делался: это ручной шаг владельца.
 
@@ -191,10 +243,10 @@ Code: `apps/api/src/cli/pipedrive-sync.ts:112-120` · key lines: 113, 120
 
 1. Почему шаг «пользователи» не обёрнут в `stage`, а остальные обёрнуты?
    - Ответ: без пользователей нельзя посчитать неизвестных ответственных, а ошибка на первом же запросе (обычно `401` — токен не принят) значит, что и остальные шаги не пройдут; такой прогон останавливается сразу.
-   - Строки: `apps/api/src/pipedrive-sync/probe.ts:242-245`, `apps/api/src/pipedrive-sync/probe.ts:231-240`
-2. Что попадёт в отчёт, если прогон упрётся в `--max-tokens` на шаге заметок?
-   - Ответ: всё, что посчитали шаги до заметок, плюс раздел «Не посчитано» с причиной; команда выйдет с кодом 1.
-   - Строки: `apps/api/src/pipedrive-sync/probe.ts:210-219`, `apps/api/src/cli/pipedrive-sync.ts:136-144`
-3. Почему открытые сделки без контакта не попадают в пары «контакт и воронка»?
-   - Ответ: пара строится по id контакта; сделка без контакта считается отдельно, в «без контакта», и не может образовать пару.
-   - Строки: `apps/api/src/pipedrive-sync/probe.ts:311-318`
+   - Строки: `apps/api/src/pipedrive-sync/probe.ts:257-260`, `apps/api/src/pipedrive-sync/probe.ts:238-255`
+2. Что попадёт в отчёт, если Pipedrive на шаге задач ответит `429` с ожиданием в два часа?
+   - Ответ: всё, что посчитали шаги до задач, плюс «остановлено» с причиной про дневной лимит; лиды, файлы и заметки не запрашиваются; команда выйдет с кодом 1.
+   - Строки: `apps/api/src/pipedrive-sync/probe.ts:244-250`, `apps/api/src/pipedrive-sync/probe.ts:214-223`, `apps/api/src/cli/pipedrive-sync.ts:136-144`
+3. Картинка `https://pipedrive.example.org/v1/files/100/download`, в `/v1/files` есть файл 100. Совпадёт ли она с файлом и почему?
+   - Ответ: нет — хост не домен `pipedrive.com` и не его поддомен, поэтому это внешний сайт, и `fileId` у него не берётся.
+   - Строки: `apps/api/src/pipedrive-sync/probe.ts:812`, `apps/api/src/pipedrive-sync/probe.ts:824-826`

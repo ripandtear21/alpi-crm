@@ -32,12 +32,16 @@ Source: docs/research/pipedrive-sync.md (раздел 5, этап 0; «Что н
 
 - [ ] Тест (поддельный Pipedrive): отчёт содержит числа по воронкам, пары с двумя открытыми сделками, сделки без контакта, валюты, заполненность полей по воронкам, начало changelog и число заметок с картинками по видам адресов.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/cli/pipedrive-sync.test.ts apps/api/src/pipedrive-sync/probe.test.ts` exit 0 · mac - · ae121aa9f350e471207819d5dec3cdfd76b956a5
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/cli/pipedrive-sync.test.ts apps/api/src/pipedrive-sync/probe.test.ts apps/api/src/pipedrive-filters/client.test.ts` exit 0 · mac - · ada9d679d2bb326e4882b3407beb10135cd3c482
 - [ ] Тест: в отчёте и выводе нет ни одного имени, телефона, email, названия сделки или организации из поддельных данных и нет токена.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/cli/pipedrive-sync.test.ts apps/api/src/pipedrive-sync/probe.test.ts` exit 0 · mac - · ae121aa9f350e471207819d5dec3cdfd76b956a5
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/cli/pipedrive-sync.test.ts apps/api/src/pipedrive-sync/probe.test.ts apps/api/src/pipedrive-filters/client.test.ts` exit 0 · mac - · ada9d679d2bb326e4882b3407beb10135cd3c482
 - [ ] Тест: прогон не делает запросов, кроме `GET`; при `--max-tokens 50` останавливается с понятным сообщением.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/cli/pipedrive-sync.test.ts apps/api/src/pipedrive-sync/probe.test.ts` exit 0 · mac - · ae121aa9f350e471207819d5dec3cdfd76b956a5
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/cli/pipedrive-sync.test.ts apps/api/src/pipedrive-sync/probe.test.ts apps/api/src/pipedrive-filters/client.test.ts` exit 0 · mac - · ada9d679d2bb326e4882b3407beb10135cd3c482
 - [ ] Тест: без `PIPEDRIVE_API_TOKEN` — код выхода не 0 и сообщение, где задать токен.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/cli/pipedrive-sync.test.ts apps/api/src/pipedrive-sync/probe.test.ts` exit 0 · mac - · ae121aa9f350e471207819d5dec3cdfd76b956a5
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/cli/pipedrive-sync.test.ts apps/api/src/pipedrive-sync/probe.test.ts apps/api/src/pipedrive-filters/client.test.ts` exit 0 · mac - · ada9d679d2bb326e4882b3407beb10135cd3c482
 - [ ] Ручной шаг владельца: `pnpm pipedrive-sync probe` своим токеном; итог отчёта приложен в «Результат» (только числа).
 - [ ] `pnpm verify` зелёный.
 
@@ -53,3 +57,4 @@ Source: docs/research/pipedrive-sync.md (раздел 5, этап 0; «Что н
 - Команда запускается через `pnpm --filter @alpi/api pipedrive-sync probe`, как `pipedrive-filters`: в корневом `package.json` ярлыка `pnpm pipedrive-sync` нет — этот файл не в списке файлов тикета.
 - Что проверит только настоящий прогон: есть ли у v2 параметр `include_fields` для `products_count`, `participants_count`, `followers_count` (не прислал их — отчёт пишет «не посчитано»; отказал на параметр — весь шаг сделок попадёт в раздел «Не посчитано» с кодом ответа); приходят ли все `custom_fields` в списках v2 (отчёт показывает, сколько ключей пришло из скольких полей); есть ли `GET /v1/leads/archived` и поле `note_id` у файлов; совпадают ли сутки бюджета клиента (UTC) с сутками сервера Pipedrive; какие заголовки лимита приходят на самом деле.
 - Комментарии заметок не считаются: Pipedrive отдаёт их только запросом на каждую заметку.
+- Доработка по max-review (решение владельца 2026-12-13): картинка сверяется с файлом из `/v1/files` только на адресе `pipedrive.com` (и поддоменах) и только по числу после `files`; без `products_count` «с товарами» и раздел «Пакет» пишут «не посчитано»; дневной лимит (`429` с ожиданием дольше минуты, ошибка клиента `PipedriveDailyLimit`) останавливает прогон с кодом 1. Заодно: архивные сделки не считаются открытыми; если шаг «сделки» не прошёл, сделок, полей и changelog в отчёте нет.
