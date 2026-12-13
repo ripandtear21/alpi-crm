@@ -46,7 +46,7 @@ export async function lockAccount(
 
 ## 3. Блокировка — только учётной записи, созданной синхронизацией
 
-Code: `apps/api/src/pipedrive-sync/users.ts:180-206` · key lines: 180, 181, 186, 188, 193, 194, 202, 204
+Code: `apps/api/src/pipedrive-sync/users.ts:187-213` · key lines: 187, 188, 193, 195, 200, 201, 209, 211
 ```ts
     const ban = banned && !existing.banned
     const unban = !banned && existing.banned && existing.banReason === SYNC_BAN_REASON
@@ -85,7 +85,7 @@ Code: `apps/api/src/pipedrive-sync/users.ts:180-206` · key lines: 180, 181, 186
 
 ## 4. Чужую учётную запись синхронизация не блокирует и не разблокирует
 
-Code: `apps/api/src/pipedrive-sync/users.ts:105-135` · key lines: 111, 114, 123, 124, 128, 133
+Code: `apps/api/src/pipedrive-sync/users.ts:112-142` · key lines: 118, 121, 130, 131, 135, 140
 ```ts
 async function linkedToOtherPipedriveUser(
   trx: Transaction<Database>,
@@ -102,7 +102,7 @@ async function linkedToOtherPipedriveUser(
       .select('id')
       .where('project_id', '=', id)
       .where('entity_type', '=', 'user')
-      .where('source', '=', 'pipedrive')
+      .where('source', '=', PIPEDRIVE_SOURCE)
       .where((eb) =>
         eb.or([
           eb.and([eb('entity_id', '=', userId), eb('external_id', '<>', externalId)]),
@@ -128,7 +128,7 @@ async function linkedToOtherPipedriveUser(
 
 ## 5. Конфликт ссылок — блокирующая `UNKNOWN_USER`, а не ошибка
 
-Code: `apps/api/src/pipedrive-sync/users.ts:237-249` · key lines: 237, 238, 245, 247, 248
+Code: `apps/api/src/pipedrive-sync/users.ts:244-256` · key lines: 244, 245, 252, 254, 255
 ```ts
   const linked = await findLinked(trx, 'user', user.pipedriveId)
   const otherLink = await trx
@@ -136,7 +136,7 @@ Code: `apps/api/src/pipedrive-sync/users.ts:237-249` · key lines: 237, 238, 245
     .select('id')
     .where('project_id', '=', projectId)
     .where('entity_type', '=', 'user')
-    .where('source', '=', 'pipedrive')
+    .where('source', '=', PIPEDRIVE_SOURCE)
     .where('entity_id', '=', user.userId)
     .where('external_id', '<>', String(user.pipedriveId))
     .executeTakeFirst()
@@ -153,7 +153,7 @@ Code: `apps/api/src/pipedrive-sync/users.ts:237-249` · key lines: 237, 238, 245
 
 ## 6. Новое участие учётной записи с паролем — отключённым, проблема `MEMBER_NEEDS_REVIEW`
 
-Code: `apps/api/src/pipedrive-sync/users.ts:251-283` · key lines: 254, 256, 261, 272, 273, 281
+Code: `apps/api/src/pipedrive-sync/users.ts:258-290` · key lines: 261, 263, 268, 279, 280, 288
 ```ts
   // Сначала учётная запись, потом участие — тот же порядок, что у issueTemporaryPassword
   // (members/service.ts): выдача пароля ждёт этой транзакции и увидит новое участие в проверке
@@ -198,7 +198,7 @@ Code: `apps/api/src/pipedrive-sync/users.ts:251-283` · key lines: 254, 256, 261
 
 ## 7. Отключение участия без обратного включения
 
-Code: `apps/api/src/pipedrive-sync/users.ts:284-301` · key lines: 284, 285, 287, 295, 296, 297, 300
+Code: `apps/api/src/pipedrive-sync/users.ts:291-308` · key lines: 291, 292, 294, 302, 303, 304, 307
 ```ts
   } else if (!user.active && member.disabled_at === null) {
     try {
@@ -360,7 +360,7 @@ Code: `apps/web/src/routes/settings/members-page.tsx:331-344` · key lines: 331,
    - Строки: `apps/api/src/members/service.ts:201-225`
 2. Почему синхронизация не блокирует учётную запись, у которой есть строка `account`, даже если пользователь отключён в Pipedrive?
    - Ответ: строка `account` значит, что учётную запись завели не синхронизацией (или уже выдали пароль); такого участника CRM синхронизация не блокирует, только отключает его участие.
-   - Строки: `apps/api/src/pipedrive-sync/users.ts:180-206`
+   - Строки: `apps/api/src/pipedrive-sync/users.ts:187-213`
 3. Пользователю выдали временный пароль в ALPI; потом синхронизация «Франча» ставит его ответственным сделки. Что будет с его участием во «Франче»?
    - Ответ: участие «менеджер» создаётся отключённым, `ensureMember` возвращает проблему `MEMBER_NEEDS_REVIEW`; включает его администратор «Франча».
-   - Строки: `apps/api/src/pipedrive-sync/users.ts:251-283`
+   - Строки: `apps/api/src/pipedrive-sync/users.ts:258-290`
