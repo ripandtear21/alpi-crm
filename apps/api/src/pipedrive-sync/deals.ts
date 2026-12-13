@@ -434,9 +434,10 @@ async function retireCopy(
 }
 
 /**
- * Сделка уходит из проекта `projectId` (retireCopy) — своя транзакция. С `resolve` проблемы
- * сделки там закрываются, и когда копии нет (сделку там так и не записали); не закрываются,
- * если копия новее версии `updatedAt` — сделка там жива, проблемы её.
+ * Сделка уходит из проекта `projectId` (retireCopy) — своя транзакция. Проблемы сделки там
+ * закрываются, когда копия ушла в корзину сейчас, и с `resolve` — и когда копии нет (сделку там
+ * так и не записали); с `resolve` не закрываются, если копия новее версии `updatedAt` — сделка
+ * там жива, проблемы её.
  */
 async function retireIn(
   db: Kysely<Database>,
@@ -450,7 +451,9 @@ async function retireIn(
     const row = await dealRow(trx, pipedriveId)
     const outcome = row ? await retireCopy(trx, row, pipedriveId, updatedAt, deletion) : 'skipped'
     const newer = row !== null && updatedAt !== null && isNewer(row.updated_at, updatedAt)
-    if (resolve && !newer) await resolveDealIssues(trx, pipedriveId)
+    // Копия ушла в корзину только сейчас — перенос не был доделан: её проблемы закрываются и
+    // без `resolve`.
+    if (outcome === 'trashed' || (resolve && !newer)) await resolveDealIssues(trx, pipedriveId)
     return { id: row?.id ?? null, outcome }
   })
 }
@@ -978,10 +981,13 @@ export async function upsertDeal(ctx: DealSyncContext, raw: unknown): Promise<De
   const writes: DealWrite[] = [{ projectId, ...write }]
   if (!current) return writes
 
-  // В проекте маршрута живая копия этой версии — копии в других проектах в корзину. И при
-  // повторе той же версии: прерванный перенос доделывается. Проблемы сделки в других проектах
-  // закрывает только состоявшаяся запись: повтор старой версии не закрывает проблемы более
-  // новой, заблокированной в другом проекте. Проект без копии и без проблем не трогается.
+  // В проекте маршрута живая копия этой версии — копии в других проектах в корзину, и при
+  // повторе той же версии (прерванный перенос доделывается: копия, убранная в корзину сейчас,
+  // закрывает и свои проблемы). Проблемы проекта без копии и проблемы копии, уже лежащей в
+  // корзине, закрывает только состоявшаяся запись (`written`): повтор версии без записи не
+  // закрывает проблемы более новой версии, заблокированной там. Опоздавшая записанная версия
+  // их закроет — у проблемы нет версии сделки (долг тикета 16). Проект без копии и без
+  // открытых проблем сделки не трогается.
   const written = write.outcome === 'created' || write.outcome === 'updated'
   for (const other of others) {
     if (!other.copy && !(written && other.issues)) continue

@@ -1197,6 +1197,39 @@ describe('запись', () => {
     ])
   })
 
+  it('повтор прерванного переноса: копия старого проекта в корзину, её проблемы закрыты', async () => {
+    const won = { person_id: 905, org_id: 852, status: 'won', won_time: T1 }
+    await upsert(deal(1360, won))
+    const old = await dealIn(1360, alpi)
+    const moved = { ...won, pipeline_id: PIPELINE_FRANCH, stage_id: 21, update_time: T2 }
+    await upsert(deal(1360, moved))
+    // Шаг старого проекта не прошёл: копия жива, PENDING_LINK открыта (так — служебной ролью).
+    await sync.owner
+      .updateTable('deal')
+      .set({ deleted_at: null })
+      .where('id', '=', old.id)
+      .execute()
+    await sync.owner
+      .updateTable('pipedrive_issue')
+      .set({ resolved_at: null })
+      .where('entity', '=', 'deal')
+      .where('pipedrive_id', '=', '1360')
+      .where('project_id', '=', alpi)
+      .execute()
+    expect(await openIssues(1360)).toContainEqual({
+      code: 'PENDING_LINK',
+      project_id: alpi,
+      blocking: false,
+    })
+    const writes = await upsert(deal(1360, moved))
+    expect(writes.map((w) => [w.projectId, w.outcome])).toEqual([
+      [franch, 'unchanged'],
+      [alpi, 'trashed'],
+    ])
+    expect((await dealRow(old.id)).deleted_at).not.toBeNull()
+    expect((await openIssues(1360)).filter((i) => i.project_id === alpi)).toEqual([])
+  })
+
   it('исходящих событий нет, журнал пуст; обязательные поля этапа не мешают записи', async () => {
     await sync.owner
       .updateTable('field_definition')
