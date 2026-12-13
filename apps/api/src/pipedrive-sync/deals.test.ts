@@ -1230,6 +1230,30 @@ describe('запись', () => {
     expect((await openIssues(1360)).filter((i) => i.project_id === alpi)).toEqual([])
   })
 
+  it('повтор прерванного переноса не закрывает блокирующую проблему более новой версии', async () => {
+    const won = { person_id: 905, status: 'won', won_time: T1 }
+    await upsert(deal(1370, won))
+    const old = await dealIn(1370, alpi)
+    const moved = { ...won, pipeline_id: PIPELINE_FRANCH, stage_id: 21, update_time: T2 }
+    await upsert(deal(1370, moved))
+    // Шаг старого проекта не прошёл: копия ALPI жива с T1 (так — служебной ролью).
+    await sync.owner
+      .updateTable('deal')
+      .set({ deleted_at: null, updated_at: T1 })
+      .where('id', '=', old.id)
+      .execute()
+    const [blocked] = await upsert(deal(1370, { ...won, currency: 'PLN', update_time: T3 }))
+    expect(blocked?.outcome).toBe('blocked')
+    const writes = await upsert(deal(1370, moved))
+    expect(writes.map((w) => [w.projectId, w.outcome])).toEqual([
+      [franch, 'unchanged'],
+      [alpi, 'trashed'],
+    ])
+    expect(await openIssues(1370)).toEqual([
+      { code: 'UNKNOWN_CURRENCY', project_id: alpi, blocking: true },
+    ])
+  })
+
   it('исходящих событий нет, журнал пуст; обязательные поля этапа не мешают записи', async () => {
     await sync.owner
       .updateTable('field_definition')

@@ -334,8 +334,15 @@ async function projectIds(db: Kysely<Database>): Promise<string[]> {
   return rows.map((r) => r.id)
 }
 
-/** Закрывает открытые проблемы сделки (DEAL_ISSUE_CODES) в проекте транзакции. */
-async function resolveDealIssues(trx: Transaction<Database>, pipedriveId: number | string) {
+/**
+ * Закрывает открытые проблемы сделки (DEAL_ISSUE_CODES) в проекте транзакции; с
+ * `onlyNonBlocking` — только не блокирующие.
+ */
+async function resolveDealIssues(
+  trx: Transaction<Database>,
+  pipedriveId: number | string,
+  onlyNonBlocking = false,
+) {
   await trx
     .updateTable('pipedrive_issue')
     .set({ resolved_at: sql`now()` })
@@ -343,6 +350,7 @@ async function resolveDealIssues(trx: Transaction<Database>, pipedriveId: number
     .where('pipedrive_id', '=', String(pipedriveId))
     .where('code', 'in', [...DEAL_ISSUE_CODES])
     .where('resolved_at', 'is', null)
+    .$if(onlyNonBlocking, (qb) => qb.where('blocking', '=', false))
     .execute()
 }
 
@@ -434,10 +442,12 @@ async function retireCopy(
 }
 
 /**
- * Сделка уходит из проекта `projectId` (retireCopy) — своя транзакция. Проблемы сделки там
- * закрываются, когда копия ушла в корзину сейчас, и с `resolve` — и когда копии нет (сделку там
- * так и не записали); с `resolve` не закрываются, если копия новее версии `updatedAt` — сделка
- * там жива, проблемы её.
+ * Сделка уходит из проекта `projectId` (retireCopy) — своя транзакция. С `resolve` проблемы
+ * сделки там закрываются, и когда копии нет (сделку там так и не записали); не закрываются, если
+ * копия новее версии `updatedAt` — сделка там жива, проблемы её. Без `resolve` копия, ушедшая в
+ * корзину сейчас (перенос не был доделан), закрывает только не блокирующие проблемы: их оставляет
+ * лишь состоявшаяся запись копии, а её версия не новее этой. Блокирующую могла поднять более
+ * новая версия, которую не записали.
  */
 async function retireIn(
   db: Kysely<Database>,
@@ -451,9 +461,8 @@ async function retireIn(
     const row = await dealRow(trx, pipedriveId)
     const outcome = row ? await retireCopy(trx, row, pipedriveId, updatedAt, deletion) : 'skipped'
     const newer = row !== null && updatedAt !== null && isNewer(row.updated_at, updatedAt)
-    // Копия ушла в корзину только сейчас — перенос не был доделан: её проблемы закрываются и
-    // без `resolve`.
-    if (outcome === 'trashed' || (resolve && !newer)) await resolveDealIssues(trx, pipedriveId)
+    if (resolve && !newer) await resolveDealIssues(trx, pipedriveId)
+    else if (outcome === 'trashed') await resolveDealIssues(trx, pipedriveId, true)
     return { id: row?.id ?? null, outcome }
   })
 }
@@ -983,9 +992,9 @@ export async function upsertDeal(ctx: DealSyncContext, raw: unknown): Promise<De
 
   // В проекте маршрута живая копия этой версии — копии в других проектах в корзину, и при
   // повторе той же версии (прерванный перенос доделывается: копия, убранная в корзину сейчас,
-  // закрывает и свои проблемы). Проблемы проекта без копии и проблемы копии, уже лежащей в
-  // корзине, закрывает только состоявшаяся запись (`written`): повтор версии без записи не
-  // закрывает проблемы более новой версии, заблокированной там. Опоздавшая записанная версия
+  // закрывает свои не блокирующие проблемы). Остальные проблемы других проектов закрывает
+  // только состоявшаяся запись (`written`): повтор версии без записи не закрывает проблемы
+  // более новой версии, заблокированной там. Опоздавшая записанная версия
   // их закроет — у проблемы нет версии сделки (долг тикета 16). Проект без копии и без
   // открытых проблем сделки не трогается.
   const written = write.outcome === 'created' || write.outcome === 'updated'
