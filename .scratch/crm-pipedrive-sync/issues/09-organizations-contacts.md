@@ -29,16 +29,22 @@ Source: решение владельца 2026-12-04 (полный перено�
 
 - [ ] Тест (поддельный Pipedrive): контакт со сделками в воронках ALPI и «Франч» — по копии в каждом проекте, обе со ссылкой на один id; контакт без сделок — в проекте по умолчанию.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/contacts.test.ts` exit 0 · mac - · 338efdd15a0b256249fef7b9dbf01f944d4e343d
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/contacts.test.ts` exit 0 · mac - · 002f848b3c845fa8c15aa86c295bf453fa312879
 - [ ] Тест: телефоны, email, организация, пользовательские поля и даты — как в Pipedrive; `contact.owner_id` — участник проекта, соответствующий ответственному персоны Pipedrive (отключённый — отключённым участником); `organization.owner_id` — участник, соответствующий ответственному организации Pipedrive, в `pipedrive_unmapped` его нет; копия организации в проекте «Франч» получает владельца-участника «Франча».
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/contacts.test.ts` exit 0 · mac - · 338efdd15a0b256249fef7b9dbf01f944d4e343d
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/contacts.test.ts` exit 0 · mac - · 002f848b3c845fa8c15aa86c295bf453fa312879
 - [ ] Тест: повтор — без дублей; запись со старым `update_time` не перезаписывает новую.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/contacts.test.ts` exit 0 · mac - · 338efdd15a0b256249fef7b9dbf01f944d4e343d
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/contacts.test.ts` exit 0 · mac - · 002f848b3c845fa8c15aa86c295bf453fa312879
 - [ ] Тест: `mergeLinked` — ссылка у победителя, проигравшая в корзине; `trashLinked` — в корзине, не стёрта (окончательно её сотрёт обычная очистка корзины через 30 дней, `apps/api/src/jobs/jobs.ts:52`, — см. `spec.md`, «Конфликты»).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/contacts.test.ts` exit 0 · mac - · 338efdd15a0b256249fef7b9dbf01f944d4e343d
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/contacts.test.ts` exit 0 · mac - · 002f848b3c845fa8c15aa86c295bf453fa312879
 - [ ] Тест: исходящих событий нет, `change_log` пуст, пометок «возможный дубль» нет.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/contacts.test.ts` exit 0 · mac - · 338efdd15a0b256249fef7b9dbf01f944d4e343d
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/contacts.test.ts` exit 0 · mac - · 002f848b3c845fa8c15aa86c295bf453fa312879
 - [ ] Тест изоляции: копия в проекте A не видна из B.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/contacts.test.ts` exit 0 · mac - · 338efdd15a0b256249fef7b9dbf01f944d4e343d
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/contacts.test.ts` exit 0 · mac - · 002f848b3c845fa8c15aa86c295bf453fa312879
 - [ ] `pnpm verify` зелёный.
 
 Проверка: max-review и линза безопасности (`security`) — персональные данные, корзина, проекты.
