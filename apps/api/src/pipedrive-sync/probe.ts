@@ -18,6 +18,7 @@ import {
   PipedriveBlocked,
   type PipedriveBudget,
   PipedriveBudgetExceeded,
+  PipedriveDailyLimit,
   PipedriveError,
   type PipedriveSyncClient,
 } from '../pipedrive-filters/client.ts'
@@ -74,9 +75,10 @@ export interface PackageStat {
   name: string
   key: string
   dealsWithValue: number
-  dealsWithValueAndProducts: number
-  /** Сделок, где среди товаров есть товар с названием варианта поля. */
-  dealsWithMatchingProduct: number
+  /** `null` — не посчитано: Pipedrive прислал не у всех сделок `products_count`. */
+  dealsWithValueAndProducts: number | null
+  /** Сделок, где среди товаров есть товар с названием варианта поля; `null` — не посчитано. */
+  dealsWithMatchingProduct: number | null
   variantsWithoutProduct: string[]
 }
 
@@ -127,6 +129,8 @@ export interface ProbeResult {
     followersAbove0: number
     followersAbove1: number
     countsKnown: boolean
+    /** `products_count` пришёл у каждой сделки: иначе «с товарами» — не посчитано, а не 0. */
+    productsCounted: boolean
     customKeysSeen: number
   }
   dealFields?: FieldStat[]
@@ -227,15 +231,26 @@ async function collect(
   result: ProbeResult,
   log: (message: string) => void,
 ): Promise<void> {
-  /** Шаг: ошибка ответа Pipedrive записывается, и прогон идёт дальше; бюджет и блокировка — стоп. */
-  async function stage(name: string, fn: () => Promise<void>): Promise<void> {
+  /**
+   * Шаг: ошибка ответа Pipedrive записывается, и прогон идёт дальше; бюджет, блокировка и дневной
+   * лимит — стоп (следующие запросы тоже не пройдут). `true` — шаг прошёл целиком.
+   */
+  async function stage(name: string, fn: () => Promise<void>): Promise<boolean> {
     log(`Шаг: ${name}`)
     try {
       await fn()
+      return true
     } catch (error) {
-      if (error instanceof PipedriveBudgetExceeded || error instanceof PipedriveBlocked) throw error
+      if (
+        error instanceof PipedriveBudgetExceeded ||
+        error instanceof PipedriveBlocked ||
+        error instanceof PipedriveDailyLimit
+      ) {
+        throw error
+      }
       if (!(error instanceof PipedriveError)) throw error
       result.skipped.push({ stage: name, reason: error.message })
+      return false
     }
   }
 
@@ -266,7 +281,7 @@ async function collect(
   let dealFields: FieldDef[] = []
   let personFields: FieldDef[] = []
   let orgFields: FieldDef[] = []
-  await stage('поля', async () => {
+  const fieldsRead = await stage('поля', async () => {
     dealFields = fieldDefs(await readCursor(client, '/api/v2/dealFields'))
     personFields = fieldDefs(await readCursor(client, '/api/v2/personFields'))
     orgFields = fieldDefs(await readCursor(client, '/api/v2/organizationFields'))
@@ -290,6 +305,8 @@ async function collect(
   const dealIdsByYear = new Map<string, number[]>()
   const pairs = new Map<string, number>()
   const unknownOwners = new Set<number>()
+  /** Сделок без `products_count`: хоть одна — числа «с товарами» неизвестны, а не 0. */
+  let productsMissing = 0
 
   const addDeal = (d: Rec, archived: boolean) => {
     const dealId = id(d.id)
@@ -308,11 +325,13 @@ async function collect(
     row[column]++
     deals.byPipeline.set(pipeline, row)
 
+    // Архивная сделка — не открытая, даже со статусом open: в CRM она не в работе.
+    const open = status === 'open' && !deleted && !archived
     const person = id(d.person_id)
     if (person === null) {
       deals.withoutContact++
-      if (status === 'open' && !deleted) deals.withoutContactOpen++
-    } else if (status === 'open' && !deleted) {
+      if (open) deals.withoutContactOpen++
+    } else if (open) {
       const pair = `${person}:${pipeline}`
       pairs.set(pair, (pairs.get(pair) ?? 0) + 1)
     }
@@ -327,6 +346,7 @@ async function collect(
     const participants = numberOrNull(d.participants_count)
     const followers = numberOrNull(d.followers_count)
     if (products !== null || participants !== null || followers !== null) deals.countsKnown = true
+    if (products === null) productsMissing++
     if ((products ?? 0) > 0) deals.withProducts++
     if ((participants ?? 0) > 0) deals.participantsAbove0++
     if ((participants ?? 0) > 1) deals.participantsAbove1++
@@ -354,7 +374,7 @@ async function collect(
     }
   }
 
-  await stage('сделки', async () => {
+  const dealsRead = await stage('сделки', async () => {
     const query = { status: 'open,won,lost,deleted', include_fields: DEAL_INCLUDE_FIELDS }
     for await (const page of client.getAllCursor('/api/v2/deals', query)) {
       for (const d of list(page)) addDeal(d, false)
@@ -374,14 +394,19 @@ async function collect(
     stat.deals += count
     deals.openPairs.set(pipeline, stat)
   }
-  result.deals = deals
-  result.dealFields = dealCounter.stats()
+  deals.productsCounted = productsMissing === 0
+  // Шаг «сделки» или «поля» не прошёл целиком — числа неполные: в отчёт они не идут (шаг уже в
+  // разделе «Не посчитано»), а не выдаются за настоящие нули.
+  const dealNumbersKnown = dealsRead && fieldsRead
+  if (dealsRead) result.deals = deals
+  if (dealNumbersKnown) result.dealFields = dealCounter.stats()
 
-  result.keyFields = [
-    ...PACKAGE_FIELD_NAMES.map((name) => keyField(name, 'package')),
-    ...BOOKING_FIELD_NAMES.map((name) => keyField(name, 'booking')),
-    ...PAYMENT_FIELD_NAMES.map((name) => keyField(name, 'payment')),
-  ]
+  if (dealNumbersKnown)
+    result.keyFields = [
+      ...PACKAGE_FIELD_NAMES.map((name) => keyField(name, 'package')),
+      ...BOOKING_FIELD_NAMES.map((name) => keyField(name, 'booking')),
+      ...PAYMENT_FIELD_NAMES.map((name) => keyField(name, 'payment')),
+    ]
   function keyField(name: string, group: KeyFieldStat['group']): KeyFieldStat {
     return {
       name,
@@ -394,80 +419,82 @@ async function collect(
     }
   }
 
-  await stage('товары сделок с пакетом', async () => {
-    const candidates = new Set<number>()
-    for (const stat of packageDeals.values())
-      for (const dealId of stat.candidates.keys()) candidates.add(dealId)
-    const productNames = new Map<number, Set<string>>()
-    const ids = [...candidates]
-    for (let i = 0; i < ids.length; i += DEAL_PRODUCTS_BATCH) {
-      const batch = ids.slice(i, i + DEAL_PRODUCTS_BATCH)
-      for (const item of await readCursor(client, '/api/v2/deals/products', {
-        deal_ids: batch.join(','),
-      })) {
-        const dealId = id(item.deal_id)
-        if (dealId === null) continue
-        const productId = id(item.product_id)
-        const name = (productId !== null ? catalog.get(productId) : undefined) ?? text(item.name)
-        const names = productNames.get(dealId) ?? new Set<string>()
-        names.add(normalize(name))
-        productNames.set(dealId, names)
+  if (dealNumbersKnown)
+    await stage('товары сделок с пакетом', async () => {
+      const candidates = new Set<number>()
+      for (const stat of packageDeals.values())
+        for (const dealId of stat.candidates.keys()) candidates.add(dealId)
+      const productNames = new Map<number, Set<string>>()
+      const ids = [...candidates]
+      for (let i = 0; i < ids.length; i += DEAL_PRODUCTS_BATCH) {
+        const batch = ids.slice(i, i + DEAL_PRODUCTS_BATCH)
+        for (const item of await readCursor(client, '/api/v2/deals/products', {
+          deal_ids: batch.join(','),
+        })) {
+          const dealId = id(item.deal_id)
+          if (dealId === null) continue
+          const productId = id(item.product_id)
+          const name = (productId !== null ? catalog.get(productId) : undefined) ?? text(item.name)
+          const names = productNames.get(dealId) ?? new Set<string>()
+          names.add(normalize(name))
+          productNames.set(dealId, names)
+        }
       }
-    }
-    const catalogNames = new Set([...catalog.values()].map(normalize))
-    result.packages = packageFields.map((field) => {
-      const stat = packageDeals.get(field.code) ?? {
-        withValue: 0,
-        candidates: new Map<number, string[]>(),
-      }
-      let matching = 0
-      for (const [dealId, labels] of stat.candidates) {
-        const names = productNames.get(dealId)
-        if (names && labels.some((label) => names.has(normalize(label)))) matching++
-      }
-      return {
-        name: field.name,
-        key: field.code,
-        dealsWithValue: stat.withValue,
-        dealsWithValueAndProducts: stat.candidates.size,
-        dealsWithMatchingProduct: matching,
-        variantsWithoutProduct: [...field.options.values()].filter(
-          (label) => !catalogNames.has(normalize(label)),
-        ),
-      }
+      const catalogNames = new Set([...catalog.values()].map(normalize))
+      result.packages = packageFields.map((field) => {
+        const stat = packageDeals.get(field.code) ?? {
+          withValue: 0,
+          candidates: new Map<number, string[]>(),
+        }
+        let matching = 0
+        for (const [dealId, labels] of stat.candidates) {
+          const names = productNames.get(dealId)
+          if (names && labels.some((label) => names.has(normalize(label)))) matching++
+        }
+        return {
+          name: field.name,
+          key: field.code,
+          dealsWithValue: stat.withValue,
+          dealsWithValueAndProducts: deals.productsCounted ? stat.candidates.size : null,
+          dealsWithMatchingProduct: deals.productsCounted ? matching : null,
+          variantsWithoutProduct: [...field.options.values()].filter(
+            (label) => !catalogNames.has(normalize(label)),
+          ),
+        }
+      })
     })
-  })
   const variantNames = new Set(packageFields.flatMap((f) => [...f.options.values()].map(normalize)))
   result.products = {
     names: [...catalog.values()],
     notVariants: [...catalog.values()].filter((name) => !variantNames.has(normalize(name))),
   }
 
-  await stage('changelog сделок', async () => {
-    const fieldNames = new Map(dealFields.map((f) => [f.code, f.name]))
-    const samples: ChangelogSample[] = []
-    for (const { year, dealId } of pickChangelogDeals(dealIdsByYear, CHANGELOG_DEALS)) {
-      let entries = 0
-      let earliest: string | null = null
-      const fields = new Set<string>()
-      let pages = 0
-      let truncated = false
-      for await (const page of client.getAllCursor(`/v1/deals/${dealId}/changelog`)) {
-        for (const entry of list(page)) {
-          entries++
-          const time = /^(\d{4}-\d{2}-\d{2})/.exec(text(entry.time))?.[1] ?? null
-          if (time && (earliest === null || time < earliest)) earliest = time
-          fields.add(changelogFieldName(text(entry.field_key), fieldNames))
+  if (dealsRead)
+    await stage('changelog сделок', async () => {
+      const fieldNames = new Map(dealFields.map((f) => [f.code, f.name]))
+      const samples: ChangelogSample[] = []
+      for (const { year, dealId } of pickChangelogDeals(dealIdsByYear, CHANGELOG_DEALS)) {
+        let entries = 0
+        let earliest: string | null = null
+        const fields = new Set<string>()
+        let pages = 0
+        let truncated = false
+        for await (const page of client.getAllCursor(`/v1/deals/${dealId}/changelog`)) {
+          for (const entry of list(page)) {
+            entries++
+            const time = /^(\d{4}-\d{2}-\d{2})/.exec(text(entry.time))?.[1] ?? null
+            if (time && (earliest === null || time < earliest)) earliest = time
+            fields.add(changelogFieldName(text(entry.field_key), fieldNames))
+          }
+          if (++pages >= CHANGELOG_MAX_PAGES) {
+            truncated = true
+            break
+          }
         }
-        if (++pages >= CHANGELOG_MAX_PAGES) {
-          truncated = true
-          break
-        }
+        samples.push({ year, entries, earliest, fields: [...fields].sort(), truncated })
       }
-      samples.push({ year, entries, earliest, fields: [...fields].sort(), truncated })
-    }
-    result.changelog = samples
-  })
+      result.changelog = samples
+    })
 
   await stage('контакты', async () => {
     result.persons = await countPeople(client, '/api/v2/persons', personFields, userIds, (s) => {
@@ -542,7 +569,7 @@ async function collect(
       if (noteId !== null && notesWithFile.has(noteId)) withImgAndNoteFile++
       for (const src of sources) {
         const image = classifyImageUrl(src)
-        if (image.numbers.some((n) => fileIds.has(n))) imagesMatchingFileId++
+        if (image.fileId !== null && fileIds.has(image.fileId)) imagesMatchingFileId++
         const key = `${image.kind}\u0000${image.pattern}`
         const stat = patterns.get(key) ?? {
           kind: image.kind,
@@ -642,6 +669,7 @@ function newDealStats(): NonNullable<ProbeResult['deals']> {
     followersAbove0: 0,
     followersAbove1: 0,
     countsKnown: false,
+    productsCounted: false,
     customKeysSeen: 0,
   }
 }
@@ -754,48 +782,59 @@ const KNOWN_SEGMENTS = new Set([
 /**
  * Вид адреса картинки: хост и шаблон пути без id и имён. Служебные сегменты остаются, число —
  * `{число}`, остальное — `{…}`; у последнего сегмента остаётся расширение. Запрос и фрагмент
- * отбрасываются. `numbers` — числа из пути и запроса: по ним картинка сверяется с id файлов.
+ * отбрасываются. `fileId` — id файла Pipedrive: только у адреса самого Pipedrive (`pipedrive.com`
+ * или его поддомен) и только число сразу после сегмента `files` (`…/files/{id}/download`); любые
+ * другие числа (годы, размеры, параметры запроса, числа на чужих сайтах) с id файлов не сверяются.
  */
 export function classifyImageUrl(src: string): {
   kind: string
   pattern: string
-  numbers: number[]
+  fileId: number | null
 } {
   const trimmed = src.trim()
   if (/^data:/i.test(trimmed)) {
     const mime = /^data:([a-z]+\/[a-z0-9.+-]+)/i.exec(trimmed)?.[1]?.toLowerCase() ?? '?'
-    return { kind: 'встроена в заметку', pattern: `data:${mime}`, numbers: [] }
+    return { kind: 'встроена в заметку', pattern: `data:${mime}`, fileId: null }
   }
-  if (/^cid:/i.test(trimmed)) return { kind: 'вложение письма', pattern: 'cid:', numbers: [] }
+  if (/^cid:/i.test(trimmed)) return { kind: 'вложение письма', pattern: 'cid:', fileId: null }
   let url: URL
   try {
     url = new URL(trimmed)
   } catch {
-    return { kind: 'не адрес', pattern: '(относительный или не разобран)', numbers: [] }
+    return { kind: 'не адрес', pattern: '(относительный или не разобран)', fileId: null }
   }
   if (url.protocol !== 'https:' && url.protocol !== 'http:') {
-    return { kind: 'не адрес', pattern: `${url.protocol}…`, numbers: [] }
+    return { kind: 'не адрес', pattern: `${url.protocol}…`, fileId: null }
   }
   const host = url.hostname.toLowerCase()
-  const kind = /(^|\.)pipedrive(files)?\.com$|pipedrive/.test(host) ? 'Pipedrive' : 'внешний сайт'
+  // Только домен pipedrive.com и его поддомены: `pipedrive.example.org` или
+  // `pipedrive.com.example.org` — чужие сайты.
+  const fromPipedrive = /(^|\.)pipedrive\.com$/.test(host)
   const segments = url.pathname.split('/').filter(Boolean)
-  const numbers: number[] = []
-  const shown = segments.map((segment, index) => {
-    let decoded = segment
+  const decoded = segments.map((segment) => {
     try {
-      decoded = decodeURIComponent(segment)
-    } catch {}
-    if (/^\d+$/.test(decoded)) {
-      numbers.push(Number(decoded))
+      return decodeURIComponent(segment)
+    } catch {
+      return segment
+    }
+  })
+  let fileId: number | null = null
+  const shown = decoded.map((segment, index) => {
+    if (/^\d+$/.test(segment)) {
+      if (fromPipedrive && fileId === null && decoded[index - 1]?.toLowerCase() === 'files') {
+        fileId = Number(segment)
+      }
       return '{число}'
     }
-    if (KNOWN_SEGMENTS.has(decoded.toLowerCase())) return decoded.toLowerCase()
-    const ext = index === segments.length - 1 ? /\.([a-z0-9]{2,5})$/i.exec(decoded)?.[1] : undefined
+    if (KNOWN_SEGMENTS.has(segment.toLowerCase())) return segment.toLowerCase()
+    const ext = index === segments.length - 1 ? /\.([a-z0-9]{2,5})$/i.exec(segment)?.[1] : undefined
     return ext ? `{…}.${ext.toLowerCase()}` : '{…}'
   })
-  for (const value of url.searchParams.values())
-    if (/^\d+$/.test(value)) numbers.push(Number(value))
-  return { kind, pattern: `${url.protocol}//${host}/${shown.join('/')}`, numbers }
+  return {
+    kind: fromPipedrive ? 'Pipedrive' : 'внешний сайт',
+    pattern: `${url.protocol}//${host}/${shown.join('/')}`,
+    fileId,
+  }
 }
 
 // --- Отчёт ---
@@ -868,7 +907,9 @@ export function renderProbeReport(result: ProbeResult): string {
 
     lines.push('## Товары, участники и подписчики сделок', '')
     if (d.countsKnown) {
-      lines.push(`- Сделки с товарами (\`products_count > 0\`): ${d.withProducts}`)
+      lines.push(
+        `- Сделки с товарами (\`products_count > 0\`): ${d.productsCounted ? d.withProducts : 'не посчитано — `products_count` пришёл не у всех сделок'}`,
+      )
       lines.push(
         `- Сделки с участниками: \`participants_count > 0\` — ${d.participantsAbove0}, \`> 1\` (кроме основного контакта) — ${d.participantsAbove1}`,
       )
@@ -953,8 +994,12 @@ export function renderProbeReport(result: ProbeResult): string {
     for (const p of result.packages) {
       lines.push(`### «${cell(p.name)}» (\`${cell(p.key)}\`)`, '')
       lines.push(`- сделок со значением: ${p.dealsWithValue}`)
-      lines.push(`- из них с товарами: ${p.dealsWithValueAndProducts}`)
-      lines.push(`- из них уже с товаром этого пакета: ${p.dealsWithMatchingProduct}`)
+      lines.push(
+        `- из них с товарами: ${p.dealsWithValueAndProducts ?? 'не посчитано (Pipedrive не прислал `products_count`)'}`,
+      )
+      lines.push(
+        `- из них уже с товаром этого пакета: ${p.dealsWithMatchingProduct ?? 'не посчитано'}`,
+      )
       lines.push(
         `- варианты, которых нет среди товаров каталога: ${p.variantsWithoutProduct.length ? p.variantsWithoutProduct.map(cell).join(', ') : 'нет'}`,
         '',
@@ -1091,7 +1136,7 @@ export function probeSummary(result: ProbeResult): string[] {
     lines.push(`Валюты: ${formatCounts(d.currencies)}`)
     if (d.countsKnown) {
       lines.push(
-        `С товарами: ${d.withProducts}; с участниками сверх основного: ${d.participantsAbove1}; с подписчиками сверх одного: ${d.followersAbove1}`,
+        `С товарами: ${d.productsCounted ? d.withProducts : 'не посчитано'}; с участниками сверх основного: ${d.participantsAbove1}; с подписчиками сверх одного: ${d.followersAbove1}`,
       )
     }
   }
@@ -1125,7 +1170,7 @@ export function probeSummary(result: ProbeResult): string[] {
   }
   for (const p of result.packages ?? []) {
     lines.push(
-      `«${p.name}»: сделок ${p.dealsWithValue}, с товарами ${p.dealsWithValueAndProducts}, уже с товаром пакета ${p.dealsWithMatchingProduct}; вариантов без товара ${p.variantsWithoutProduct.length}`,
+      `«${p.name}»: сделок ${p.dealsWithValue}, с товарами ${p.dealsWithValueAndProducts ?? 'не посчитано'}, уже с товаром пакета ${p.dealsWithMatchingProduct ?? 'не посчитано'}; вариантов без товара ${p.variantsWithoutProduct.length}`,
     )
   }
   if (result.changelog?.length) {

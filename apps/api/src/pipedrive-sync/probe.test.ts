@@ -28,6 +28,44 @@ async function probe(maxTokens = 100_000) {
   return { fake, result, report, summary: probeSummary(result) }
 }
 
+/** Ответ подделки по пути — свой: `handler` получает путь и ответ подделки, `undefined` — как есть. */
+type Override = (path: string, real: () => Promise<Response>) => Promise<Response | undefined>
+
+async function probeWith(override: Override) {
+  const fake = fakePipedrive()
+  const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const real = () => fake.fetch(input, init)
+    return (await override(new URL(String(input)).pathname, real)) ?? real()
+  }) as typeof globalThis.fetch
+  const result = await probePipedrive({
+    token: FAKE_TOKEN,
+    maxTokens: 100_000,
+    now: NOW,
+    fetch,
+    sleep: noSleep,
+  })
+  return { fake, result, report: renderProbeReport(result), summary: probeSummary(result) }
+}
+
+/** Ответ подделки с изменённым `data`. */
+async function editData(res: Response, edit: (data: Array<Record<string, unknown>>) => unknown) {
+  const body = (await res.json()) as { data: Array<Record<string, unknown>> }
+  return new Response(JSON.stringify({ ...body, data: edit(body.data) }), {
+    status: res.status,
+    headers: res.headers,
+  })
+}
+
+const v1List = (data: unknown[]) =>
+  new Response(
+    JSON.stringify({
+      success: true,
+      data,
+      additional_data: { pagination: { more_items_in_collection: false } },
+    }),
+    { status: 200, headers: { 'content-type': 'application/json' } },
+  )
+
 describe('пробный прогон', () => {
   it('считает сделки по воронкам и статусам, с архивными и удалёнными', async () => {
     const { result, report } = await probe()
@@ -244,6 +282,97 @@ describe('пробный прогон', () => {
     ])
     expect(result.notes?.total).toBe(4)
   })
+
+  it('картинка совпадает с файлом из /v1/files только по id в адресе файла самого Pipedrive', async () => {
+    const { result } = await probeWith(async (path) => {
+      if (path === '/v1/files') {
+        return v1List([1, 100, 2024, 555].map((id) => ({ id, file_size: 10 })))
+      }
+      if (path !== '/v1/notes') return undefined
+      return v1List([
+        // Числа чужого сайта (год, номер, ширина) — не id файлов, хотя такие id есть.
+        { id: 6101, content: '<img src="https://cdn.example.org/images/2024/1/a.png?w=100">' },
+        // Хост с «pipedrive» в имени — не Pipedrive.
+        { id: 6102, content: '<img src="https://pipedrive.example.org/v1/files/100/download">' },
+        // Число в запросе адреса Pipedrive — не id файла.
+        { id: 6103, content: '<img src="https://x.pipedrive.com/api/v1/files/7/download?f=2024">' },
+        { id: 6104, content: '<img src="https://x.pipedrive.com/api/v1/files/555/download">' },
+      ])
+    })
+    expect(result.notes).toMatchObject({ withImg: 4, imagesMatchingFileId: 1 })
+  })
+
+  it('нет products_count у сделок — «с товарами» и раздел «Пакет» пишут «не посчитано», а не 0', async () => {
+    const { result, report, summary } = await probeWith(async (path, real) => {
+      if (path !== '/api/v2/deals' && path !== '/api/v2/deals/archived') return undefined
+      return editData(await real(), (deals) => deals.map(({ products_count: _, ...rest }) => rest))
+    })
+    expect(result.deals).toMatchObject({ countsKnown: true, productsCounted: false })
+    expect(result.packages?.find((p) => p.name === 'Пакет')).toMatchObject({
+      dealsWithValue: 2,
+      dealsWithValueAndProducts: null,
+      dealsWithMatchingProduct: null,
+    })
+    expect(report).toContain('- Сделки с товарами (`products_count > 0`): не посчитано')
+    expect(report).toContain('- из них с товарами: не посчитано')
+    expect(report).toContain('- из них уже с товаром этого пакета: не посчитано')
+    expect(report).not.toContain('- из них с товарами: 0')
+    const text = summary.join('\n')
+    expect(text).toContain('С товарами: не посчитано')
+    expect(text).toContain(
+      '«Пакет»: сделок 2, с товарами не посчитано, уже с товаром пакета не посчитано',
+    )
+  })
+
+  it('дневной лимит (429, ждать часы) останавливает прогон: больше ни одного запроса', async () => {
+    const { result, fake, report } = await probeWith(async (path) => {
+      if (path !== '/v1/leads') return undefined
+      return new Response('{}', { status: 429, headers: { 'retry-after': '7200' } })
+    })
+    expect(result.stopped).toMatch(/429 на GET \/v1\/leads: исчерпан дневной лимит/)
+    expect(result.skipped).toEqual([])
+    // Подделка видит все запросы, кроме подменённого: после лидов — ни заметок, ни файлов.
+    const paths = fake.requests.map((r) => r.url.pathname)
+    expect(paths).toContain('/api/v2/activities')
+    expect(paths.some((p) => p.startsWith('/v1/leads') || p === '/v1/files')).toBe(false)
+    expect(paths.includes('/v1/notes')).toBe(false)
+    expect(result.leads).toEqual({ active: null, archived: null })
+    expect(report).toMatch(/- остановлено: .*дневной лимит/)
+  })
+
+  it('шаг «сделки» не прошёл — сделок, полей, полей брони и changelog в отчёте нет, а не нули', async () => {
+    const { result, report, fake } = await probeWith(async (path) =>
+      path === '/api/v2/deals/archived' ? new Response('{}', { status: 404 }) : undefined,
+    )
+    expect(result.stopped).toBeNull()
+    expect(result.skipped).toEqual([
+      { stage: 'сделки', reason: 'Pipedrive ответил 404 на GET /api/v2/deals/archived' },
+    ])
+    expect(result.deals).toBeUndefined()
+    expect(result.dealFields).toBeUndefined()
+    expect(result.keyFields).toBeUndefined()
+    expect(result.packages).toBeUndefined()
+    expect(result.changelog).toBeUndefined()
+    expect(fake.requests.some((r) => r.url.pathname.endsWith('/changelog'))).toBe(false)
+    expect(report).not.toContain('## Поля брони, пакетов и оплаты')
+    // Остальные шаги идут дальше.
+    expect(result.notes?.total).toBe(4)
+  })
+
+  it('архивные сделки со статусом open — не открытые: не в парах и не в «открытых без контакта»', async () => {
+    const { result } = await probeWith(async (path, real) => {
+      if (path !== '/api/v2/deals/archived') return undefined
+      return editData(await real(), (deals) => {
+        const base = deals.find((d) => d.id === 1008) ?? {}
+        // Вторая архивная открытая сделка того же контакта в той же воронке и одна без контакта.
+        return [...deals, { ...base, id: 1009 }, { ...base, id: 1010, person_id: null }]
+      })
+    })
+    expect(result.deals?.total).toBe(10)
+    expect(result.deals?.openPairs.has('2')).toBe(false)
+    expect(result.deals?.withoutContact).toBe(2)
+    expect(result.deals?.withoutContactOpen).toBe(1)
+  })
 })
 
 describe('адреса картинок', () => {
@@ -251,13 +380,37 @@ describe('адреса картинок', () => {
     expect(classifyImageUrl('https://x.pipedrive.com/api/v1/files/42/download?t=abc')).toEqual({
       kind: 'Pipedrive',
       pattern: 'https://x.pipedrive.com/api/v1/files/{число}/download',
-      numbers: [42],
+      fileId: 42,
     })
     expect(classifyImageUrl('https://img.example.net/Olga%20Ivanova/selfie.JPG').pattern).toBe(
       'https://img.example.net/{…}/{…}.jpg',
     )
     expect(classifyImageUrl('cid:abc@mail').kind).toBe('вложение письма')
     expect(classifyImageUrl('/relative/olga.png').kind).toBe('не адрес')
+  })
+
+  it('Pipedrive — только домен pipedrive.com и его поддомены; id файла — только число после files', () => {
+    for (const src of [
+      'https://pipedrive.example.org/v1/files/5/download',
+      'https://pipedrive.com.example.org/v1/files/5/download',
+      'https://evilpipedrive.com/v1/files/5/download',
+      'https://cdn.example.org/images/2024/1/a.png?w=100',
+    ]) {
+      expect(classifyImageUrl(src)).toMatchObject({ kind: 'внешний сайт', fileId: null })
+    }
+    expect(classifyImageUrl('https://pipedrive.com/v1/files/5/download')).toMatchObject({
+      kind: 'Pipedrive',
+      fileId: 5,
+    })
+    expect(
+      classifyImageUrl('https://x.pipedrive.com/api/v1/files/7/download?f=2024'),
+    ).toMatchObject({
+      fileId: 7,
+    })
+    expect(classifyImageUrl('https://x.pipedrive.com/img/2024/12/a.png')).toMatchObject({
+      kind: 'Pipedrive',
+      fileId: null,
+    })
   })
 
   it('находит src в разных кавычках и регистре', () => {

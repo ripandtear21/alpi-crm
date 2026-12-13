@@ -101,6 +101,30 @@ describe('pipedrive-sync probe', () => {
     expect(errors.join('\n')).not.toContain(FAKE_TOKEN)
   })
 
+  it('дневной лимит Pipedrive (429, ждать часы) — код 1, отчёт неполный, дальше ни одного запроса', async () => {
+    const archive = mkdtempSync(join(tmpdir(), 'pipedrive-sync-'))
+    const fake = fakePipedrive()
+    const errors: string[] = []
+    const exit = await runPipedriveSyncCli(['probe'], {
+      env: { PIPEDRIVE_API_TOKEN: FAKE_TOKEN, PIPEDRIVE_SYNC_ARCHIVE_DIR: archive },
+      cwd: archive,
+      out: { log: () => {}, error: (m) => errors.push(m) },
+      fetch: (async (input: string | URL | Request, init?: RequestInit) =>
+        new URL(String(input)).pathname === '/api/v2/activities'
+          ? new Response('{}', { status: 429, headers: { 'retry-after': '7200' } })
+          : fake.fetch(input, init)) as typeof fetch,
+      now: () => NOW,
+      sleep: async () => {},
+    })
+    expect(exit).toBe(1)
+    expect(errors.join('\n')).toMatch(
+      /Пробный прогон остановлен: .*429 на GET \/api\/v2\/activities: исчерпан дневной лимит/,
+    )
+    expect(fake.requests.some((r) => r.url.pathname.startsWith('/v1/leads'))).toBe(false)
+    const report = readFileSync(join(archive, 'probe-2026-12-13.md'), 'utf8')
+    expect(report).toMatch(/- остановлено: .*дневной лимит/)
+  })
+
   it('неверные аргументы — код 2, аргумент не повторяется в выводе', async () => {
     for (const args of [
       [],
