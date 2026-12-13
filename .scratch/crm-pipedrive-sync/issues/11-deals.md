@@ -1,7 +1,8 @@
 # Сделки: запись 1:1 с датами Pipedrive, правила CRM как проблемы синхронизации
 
 Type: task
-Status: claimed 2026-12-13T20:50Z
+Status: done 2026-12-13T21:58Z
+PR: #336
 Branch: crm-pipedrive-sync/11
 Risk: high
 Blocked by: 07, 09
@@ -81,6 +82,7 @@ Source: решения владельца 2026-12-04 (полный перено�
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deals.test.ts` exit 0 · mac - · 44951671d2458d3a28b61c2b6929a4ef71e62b50
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deals.test.ts` exit 0 · mac - · 21768c76157c1cc8342dc245b1c013decf0e8f87
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/49168851203 · ci - · 429b1e8d6c1542a1142bb01b530bd0b630790e49
 
 Проверка: max-review и линза безопасности (`security`) — потеря данных при ошибке записи, корзина, перенос между проектами.
 
