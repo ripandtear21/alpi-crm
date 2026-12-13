@@ -1,7 +1,8 @@
 # Организации и контакты: копия в каждом проекте со сделками
 
 Type: task
-Status: open
+Status: claimed 2026-12-13T19:47Z
+Branch: crm-pipedrive-sync/09
 Risk: high
 Blocked by: 06, 07, 08
 Source: решение владельца 2026-12-04 (полный перенос контактов и организаций; история контактов не переносится; ADR 0008); .scratch/crm-pipedrive-sync/spec.md («Запись»; решение владельца 2026-12-04 по вопросу В8 — контакт без сделок в ALPI; решение владельца 2026-12-04 «как в Pipedrive» — владелец у организаций: поле, колонка, перенос); ответ владельца D 2026-12-04 — поле «Власник» у контактов, как в Pipedrive; владелец контакта и организации — после `crm-pipedrive-look/46` (`contact.owner_id`, `organization.owner_id`, `ownerId`; номер другого эпика — здесь, а не в `Blocked by`); docs/research/pipedrive-sync.md (раздел 4.1, п. 2)
