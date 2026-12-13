@@ -5,6 +5,7 @@ import { purgeDealsLeft } from '../deals/dependents.ts'
 import { lockDealChains } from '../deals/store.ts'
 import type { FileStorage } from '../storage/storage.ts'
 import type { TrashPurger, TrashRegistry } from './purge.ts'
+import { purgeOrphanUnmapped } from './unmapped.ts'
 
 // Окончательное удаление сделок, контактов и организаций из корзины через 30 дней (тикет
 // crm-deals/12, реестр тикета 04 — purge.ts). Удаляет функция базы purge_from_trash вместе с
@@ -207,22 +208,46 @@ export const TASK_PURGER: TrashPurger = {
   },
 }
 
+/** Ключ крючка pipedrive_unmapped в реестре корзины (последний, после всех записей). */
+export const PIPEDRIVE_UNMAPPED_PURGE = 'pipedrive_unmapped'
+
+/**
+ * Реестр из `purgers` и крючка pipedrive_unmapped по их типам — последним (тикет
+ * crm-pipedrive-sync/28; что стирает крючок — unmapped.ts, purgeOrphanUnmapped). Один крючок на
+ * весь реестр: в той же транзакции проекта (withProject), после всех purger — и записей, которые
+ * стёр не свой purger (скрытые сделки уходят с контактом). Строки, оставшиеся от записей,
+ * стёртых до этого тикета или мимо purgeFromTrash, уходят при ближайшей очистке.
+ */
+function withPipedriveUnmapped(purgers: ReadonlyArray<[string, TrashPurger]>): TrashRegistry {
+  const types = purgers.map(([type]) => type)
+  const hook: TrashPurger = { purgeExpired: (trx) => purgeOrphanUnmapped(trx, types) }
+  return new Map([...purgers, [PIPEDRIVE_UNMAPPED_PURGE, hook]])
+}
+
 /**
  * Записи в корзине: задачи (раньше сделок: окончательно удалённая сделка уносит и свои задачи,
  * а здесь они считаются своим типом), потом сделки, контакты, организации — в этом порядке.
  */
-export const TRASH_PURGERS: TrashRegistry = new Map([
+const RECORD_PURGERS: ReadonlyArray<[string, TrashPurger]> = [
   ['task', TASK_PURGER],
   ['deal', DEAL_PURGER],
   ['contact', CONTACT_PURGER],
   ['organization', ORGANIZATION_PURGER],
-])
+]
+
+/** Записи в корзине (RECORD_PURGERS) и крючок pipedrive_unmapped. */
+export const TRASH_PURGERS: TrashRegistry = withPipedriveUnmapped(RECORD_PURGERS)
 
 /**
- * Реестр корзины API: заметки и файлы (тикет crm-history/02), потом записи (TRASH_PURGERS).
- * Вложения — раньше записей: файл из корзины уходит вместе с объектом хранилища, а каскад от
- * окончательно удалённой записи объекты не трогает (migrations/0012).
+ * Реестр корзины API: заметки и файлы (тикет crm-history/02), потом записи (RECORD_PURGERS),
+ * потом крючок pipedrive_unmapped. Вложения — раньше записей: файл из корзины уходит вместе с
+ * объектом хранилища, а каскад от окончательно удалённой записи объекты не трогает
+ * (migrations/0012).
  */
 export function trashPurgers(storage: FileStorage): TrashRegistry {
-  return new Map([['note', NOTE_PURGER], ['file', filePurger(storage)], ...TRASH_PURGERS])
+  return withPipedriveUnmapped([
+    ['note', NOTE_PURGER],
+    ['file', filePurger(storage)],
+    ...RECORD_PURGERS,
+  ])
 }
