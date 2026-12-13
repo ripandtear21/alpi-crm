@@ -888,8 +888,23 @@ describe('участники проекта', () => {
     let franch: string
     let pipedriveId = 5000
 
+    /** Режим зеркала Pipedrive у проектов (флаг тикета 02; запрет записи — тикет 04). */
+    async function setMirror(ids: string[], value: boolean) {
+      await h.owner
+        .updateTable('project')
+        .set({ pipedrive_mirror: value })
+        .where('id', 'in', ids)
+        .execute()
+    }
+
     beforeAll(async () => {
       franch = (await h.createProject(systemOwner, 'Франч')).id
+      // Выдача — во время зеркала: участники вне запрета записи зеркала.
+      await setMirror([projectId, franch], true)
+    })
+
+    afterAll(async () => {
+      await setMirror([projectId, franch], false)
     })
 
     afterEach(() => {
