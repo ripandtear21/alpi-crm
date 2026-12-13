@@ -49,6 +49,11 @@ export interface ReportRow {
    * отдельно; null — не связан со стартовым.
    */
   starter: StarterNote | null
+  /**
+   * Условий, сопоставленных по ссылке синхронизации Pipedrive (тикет crm-pipedrive-sync/10); у
+   * не перенесённого — 0.
+   */
+  linkedConditions: number
   problems: Problem[]
 }
 
@@ -70,6 +75,8 @@ export interface ImportReport {
   /** Перенесено (или было бы перенесено) в этот проект. */
   transferred: number
   skipped: number
+  /** Условий перенесённых фильтров, сопоставленных по ссылке синхронизации Pipedrive. */
+  linkedConditions: number
   /** Сколько фильтров не перенесено по каждой причине (у фильтра бывает несколько причин). */
   byReason: Partial<Record<SkipReason, number>>
   rows: ReportRow[]
@@ -140,6 +147,7 @@ export async function importFilters(
           ownerId: mapped.ownerId,
           visibility: null,
           starter: null,
+          linkedConditions: 0,
           problems: mapped.problems,
         })
         continue
@@ -156,6 +164,7 @@ export async function importFilters(
           ownerId: mapped.ownerId,
           visibility: mapped.visibility,
           starter,
+          linkedConditions: mapped.linkedConditions,
           problems: [],
         })
 
@@ -195,6 +204,7 @@ export async function importFilters(
             ownerId: mapped.ownerId,
             visibility: null,
             starter: 'matched',
+            linkedConditions: 0,
             problems: [
               {
                 reason: 'unknown_visibility',
@@ -215,6 +225,7 @@ export async function importFilters(
           ownerId: mapped.ownerId,
           visibility: null,
           starter: null,
+          linkedConditions: 0,
           problems: [
             {
               reason: 'no_user',
@@ -287,6 +298,7 @@ export async function importFilters(
     considered: rows.length,
     transferred: rows.length - skipped,
     skipped,
+    linkedConditions: rows.reduce((sum, r) => sum + r.linkedConditions, 0),
     byReason,
     rows,
   }

@@ -16,6 +16,11 @@
 //
 // В пояснениях причин — названия полей и коды Pipedrive, но не значения условий: среди вариантов
 // полей Pipedrive есть имена сотрудников.
+//
+// Ссылки синхронизации (тикет crm-pipedrive-sync/10; target.ts, `links`): пользовательское поле,
+// вариант списка и пользователь ищутся сначала по ссылке `pipedrive` проекта, без ссылки (или
+// если запись ссылки в справочнике проекта не найдена: архивная, удалена, не участник) — по
+// прежним правилам: таблица codes.ts, название, email.
 
 import {
   CUSTOM_FIELD_VIAS,
@@ -98,6 +103,8 @@ export type MapResult =
       /** Владелец фильтра — id пользователя CRM. */
       ownerId: string
       filter: FilterGroup
+      /** Условий, у которых поле, вариант или пользователь найдены по ссылке синхронизации. */
+      linkedConditions: number
     }
   | {
       ok: false
@@ -177,7 +184,14 @@ export function mapFilter(filter: PdFilter, source: PdSource, target: TargetCata
       ownerId,
     )
   }
-  return { ok: true, entity, visibility, ownerId, filter: parsed.filter }
+  return {
+    ok: true,
+    entity,
+    visibility,
+    ownerId,
+    filter: parsed.filter,
+    linkedConditions: mapper.linkedConditions,
+  }
 }
 
 function countConditions(group: PdGroup): number {
@@ -199,6 +213,15 @@ type Resolved =
   | { custom: TargetCustomField; field: string }
 
 /** Значения условия: id и коды — по одному, строка с запятыми у списков — несколько. */
+/**
+ * id Pipedrive в ключе ссылки синхронизации: целое — десятичной записью без ведущих нулей (так
+ * пишет ссылки тикет crm-pipedrive-sync/08), иначе — как есть.
+ */
+function pdIdKey(raw: unknown): string {
+  const text = String(raw).trim()
+  return /^\d+$/.test(text) ? text.replace(/^0+(?=\d)/, '') : text
+}
+
 function rawList(value: unknown): unknown[] {
   if (Array.isArray(value)) return value
   if (typeof value === 'string' && value.includes(',')) {
@@ -247,6 +270,10 @@ const VALUELESS: readonly PdOperator[] = ['empty', 'not_empty']
 
 class Mapper {
   readonly problems: Problem[] = []
+  /** Сопоставленных условий, где сработала ссылка синхронизации. */
+  linkedConditions = 0
+  /** Сопоставление текущего условия использовало ссылку синхронизации. */
+  private usedLink = false
   private readonly source: PdSource
   private readonly target: TargetCatalog
   private readonly entity: FilterEntity
@@ -274,8 +301,16 @@ class Mapper {
     })
   }
 
-  /** Участник проекта с email пользователя Pipedrive `pdUserId`; нет — null. */
+  /**
+   * Участник проекта для пользователя Pipedrive `pdUserId`: по ссылке `user`, без неё — с тем же
+   * email; нет — null.
+   */
   member(pdUserId: unknown): string | null {
+    const linked = this.target.links.users.get(pdIdKey(pdUserId))
+    if (linked !== undefined && this.target.members.some((m) => m.userId === linked)) {
+      this.usedLink = true
+      return linked
+    }
     const id = Number(pdUserId)
     const email = this.source.users.find((u) => u.id === id)?.email
     if (!email) return null
@@ -356,7 +391,15 @@ class Mapper {
     return this.target.pipelines.find((p) => normalizeName(p.name) === normalizeName(name))
   }
 
+  /** Условие Pipedrive → условие CRM; считает условия, сопоставленные по ссылке. */
   private condition(raw: unknown): FilterNode | null {
+    this.usedLink = false
+    const node = this.mapCondition(raw)
+    if (node && this.usedLink) this.linkedConditions += 1
+    return node
+  }
+
+  private mapCondition(raw: unknown): FilterNode | null {
     if (typeof raw !== 'object' || raw === null) {
       return this.problem('bad_value', 'условие не той формы')
     }
@@ -398,13 +441,24 @@ class Mapper {
     return this.systemCondition(resolved.system, resolved.field, field, op, condition, label)
   }
 
-  /** Поле CRM для поля Pipedrive: системное по ключу, по названию или пользовательское. */
+  /**
+   * Поле CRM для поля Pipedrive: пользовательское по ссылке синхронизации; без неё — системное по
+   * ключу, по названию или пользовательское по таблице.
+   */
   private resolve(
     object: PdObject,
     field: PdField,
     prefix: string,
     label: string,
   ): Resolved | null {
+    const entity = CUSTOM_ENTITY[object]
+    const via = entity === OWN_ENTITY[this.entity] ? '' : `${entity}.`
+    const linkedId = this.target.links.fields.get(field.key)
+    const linked = this.target.customFields.find((f) => f.id === linkedId && f.entity === entity)
+    if (linked) {
+      this.usedLink = true
+      return { custom: linked, field: `${via}custom.${linked.id}` }
+    }
     const system = systemOf(object, field)
     if (system) {
       if ('notInCrm' in system) {
@@ -420,7 +474,6 @@ class Mapper {
       (f) => f.object === object && normalizeName(f.name) === name,
     )?.code
     if (!code) return this.problem('no_field', `поле ${label} не сопоставлено с полем CRM`)
-    const entity = CUSTOM_ENTITY[object]
     const custom = this.target.customFields.find((f) => f.code === code && f.entity === entity)
     if (!custom) {
       return this.problem(
@@ -428,7 +481,6 @@ class Mapper {
         `пользовательское поле ${label} (${code}) не заведено в проекте`,
       )
     }
-    const via = entity === OWN_ENTITY[this.entity] ? '' : `${entity}.`
     return { custom, field: `${via}custom.${custom.id}` }
   }
 
@@ -678,17 +730,12 @@ class Mapper {
       case 'single_option':
       case 'multi_option': {
         const ids: string[] = []
-        for (const name of labels()) {
-          const option =
-            name === undefined
-              ? undefined
-              : custom.options.find(
-                  (o) =>
-                    normalizeName(o.nameUk) === normalizeName(name) ||
-                    (o.nameRu !== null && normalizeName(o.nameRu) === normalizeName(name)),
-                )
-          if (!option) return this.problem('no_option', `варианта поля ${label} нет в проекте`)
-          ids.push(option.id)
+        const names = labels()
+        for (const [index, raw] of rawList(condition.value).entries()) {
+          const id =
+            this.linkedOption(custom, pdField, raw) ?? this.optionByName(custom, names[index])
+          if (!id) return this.problem('no_option', `варианта поля ${label} нет в проекте`)
+          ids.push(id)
         }
         if (ids.length === 0) return this.problem('bad_value', `у поля ${label} нет значения`)
         if (custom.type === 'multi_option') {
@@ -770,6 +817,28 @@ class Mapper {
         )
       }
     }
+  }
+
+  /** Вариант CRM по ссылке `<ключ>:<id варианта>`; нет ссылки или варианта в поле — undefined. */
+  private linkedOption(
+    custom: TargetCustomField,
+    pdField: PdField,
+    raw: unknown,
+  ): string | undefined {
+    const linked = this.target.links.options.get(`${pdField.key}:${pdIdKey(raw)}`)
+    if (linked === undefined || !custom.options.some((o) => o.id === linked)) return undefined
+    this.usedLink = true
+    return linked
+  }
+
+  /** Вариант CRM с тем же названием (uk или ru); нет — undefined. */
+  private optionByName(custom: TargetCustomField, name: string | undefined): string | undefined {
+    if (name === undefined) return undefined
+    return custom.options.find(
+      (o) =>
+        normalizeName(o.nameUk) === normalizeName(name) ||
+        (o.nameRu !== null && normalizeName(o.nameRu) === normalizeName(name)),
+    )?.id
   }
 
   private unknownOp(condition: Partial<PdCondition>, label: string): null {

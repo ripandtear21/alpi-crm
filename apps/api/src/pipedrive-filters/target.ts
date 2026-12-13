@@ -1,6 +1,7 @@
 // Проект CRM, куда идёт перенос (тикет crm-filters/09): справочники, по которым условия Pipedrive
 // находят записи CRM, — участники (по email), воронки и этапы, причины проигрыша, товары, типы
-// задач, метки сделок (тикет crm-pipedrive-look/44), пользовательские поля с вариантами. Читается
+// задач, метки сделок (тикет crm-pipedrive-look/44), пользовательские поля с вариантами и ссылки
+// синхронизации Pipedrive полей, вариантов и пользователей (тикет crm-pipedrive-sync/10). Читается
 // в транзакции проекта (withProject): строки другого проекта row-level security не покажет. Каждый
 // запрос ещё и сам ограничен `project_id`: под ролью, которая обходит RLS, справочники другого
 // проекта всё равно не попадут в сопоставление.
@@ -8,6 +9,7 @@
 import type { Database } from '@alpi/db'
 import type { FieldType } from '@alpi/shared'
 import type { Transaction } from 'kysely'
+import { PIPEDRIVE_SOURCE, type PipedriveEntityType } from '../pipedrive-sync/links.ts'
 
 export interface TargetMember {
   userId: string
@@ -46,6 +48,21 @@ export interface TargetCatalog {
   labels: Array<{ id: string; name: string }>
   /** Поля без архивных и без запрошенного удаления. */
   customFields: TargetCustomField[]
+  /**
+   * Ссылки синхронизации Pipedrive проекта (`external_link`, тикет crm-pipedrive-sync/08):
+   * id Pipedrive → id записи CRM. Сопоставление ищет поле, вариант и пользователя сначала по ним,
+   * без ссылки — по таблице codes.ts, названию и email (тикет crm-pipedrive-sync/10).
+   */
+  links: TargetLinks
+}
+
+export interface TargetLinks {
+  /** Ключ-хэш поля Pipedrive → id поля CRM. */
+  fields: ReadonlyMap<string, string>
+  /** `<ключ поля>:<id варианта>` → id варианта CRM. */
+  options: ReadonlyMap<string, string>
+  /** id пользователя Pipedrive → id пользователя CRM. */
+  users: ReadonlyMap<string, string>
 }
 
 /** Справочники проекта `project.id` в его транзакции; каждый запрос — с условием на project_id. */
@@ -113,6 +130,17 @@ export async function loadTarget(
     .where('archived_at', 'is', null)
     .orderBy('position')
     .execute()
+  // Ссылки — запросом с project_id, а не linkedIds (links.ts): та полагается только на
+  // row-level security, а под ролью, которая её обходит, вернула бы и ссылки другого проекта.
+  const linkRows = await trx
+    .selectFrom('external_link')
+    .select(['entity_type', 'external_id', 'entity_id'])
+    .where('project_id', '=', project.id)
+    .where('source', '=', PIPEDRIVE_SOURCE)
+    .where('entity_type', 'in', LINK_TYPES)
+    .execute()
+  const linksOf = (type: PipedriveEntityType) =>
+    new Map(linkRows.filter((r) => r.entity_type === type).map((r) => [r.external_id, r.entity_id]))
   return {
     projectId: project.id,
     code: project.code,
@@ -136,5 +164,13 @@ export async function loadTarget(
         .filter((o) => o.field_id === f.id)
         .map((o) => ({ id: o.id, nameUk: o.name_uk, nameRu: o.name_ru })),
     })),
+    links: {
+      fields: linksOf('field'),
+      options: linksOf('field_option'),
+      users: linksOf('user'),
+    },
   }
 }
+
+/** Типы ссылок, нужные сопоставлению фильтров. */
+const LINK_TYPES: PipedriveEntityType[] = ['field', 'field_option', 'user']

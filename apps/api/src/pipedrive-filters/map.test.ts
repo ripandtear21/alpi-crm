@@ -421,3 +421,163 @@ describe('метки сделки (crm-pipedrive-look/44)', () => {
     })
   })
 })
+
+describe('ссылки синхронизации Pipedrive (crm-pipedrive-sync/10)', () => {
+  const RENAMED_KEY = '7'.repeat(40)
+  const SQL_KEY = '3'.repeat(40)
+
+  /**
+   * Выгрузка с полем, переименованным в Pipedrive после синхронизации (его названия нет в таблице
+   * codes.ts), и пользователем Pipedrive, чей email в CRM другой.
+   */
+  function sourceOf(...filters: ReturnType<typeof pdFilter>[]): PdSource {
+    const exported = pipedriveExport()
+    exported.dictionaries.dealFields = [
+      ...exported.dictionaries.dealFields,
+      {
+        id: 60,
+        key: RENAMED_KEY,
+        name: 'Канал продажу (перейменоване)',
+        field_type: 'enum',
+        options: [
+          { id: 901, label: 'Перший канал' },
+          { id: 902, label: 'SQL3' },
+        ],
+      },
+    ]
+    exported.dictionaries.users = [
+      ...exported.dictionaries.users,
+      { id: 5, name: 'Ірина Нова', email: 'iryna.new@example.test', active_flag: true },
+    ]
+    return readSource({ ...exported, filters })
+  }
+
+  const only = (source: PdSource) => source.filters[0] as PdSource['filters'][number]
+
+  /** ALPI со ссылками: переименованное поле и его вариант — «Відділ продажів», Pipedrive 5 — Ірина. */
+  const withLinks = (patch: Partial<TargetCatalog['links']> = {}): TargetCatalog => ({
+    ...alpiTarget(),
+    links: {
+      fields: new Map([[RENAMED_KEY, ALPI_IDS.viddil]]),
+      options: new Map([[`${RENAMED_KEY}:901`, ALPI_IDS.viddil1]]),
+      users: new Map([['5', 'u-iryna']]),
+      ...patch,
+    },
+  })
+
+  it('поле с другим названием, чем в таблице, и его вариант — по ссылке; поле без ссылки — по таблице', () => {
+    const source = sourceOf(
+      pdFilter(900, 'Канал', 1, '3', [
+        pdCondition('deal', 60, '=', 901), // по ссылке: поле и вариант
+        pdCondition('deal', 22, '=', 101), // «Відділ продажів» без ссылки — по таблице
+        pdCondition('deal', 9, "LIKE '%$%'", 'курс'), // системное поле — без ссылки
+      ]),
+    )
+    const result = mapped(mapFilter(only(source), source, withLinks()))
+    const viddil = `custom.${ALPI_IDS.viddil}`
+    expect(result.filter).toEqual({
+      and: [
+        { field: viddil, op: 'eq', value: ALPI_IDS.viddil1 },
+        { field: viddil, op: 'eq', value: ALPI_IDS.viddil1 },
+        { field: 'title', op: 'contains', value: 'курс' },
+      ],
+    })
+    expect(result.linkedConditions).toBe(1)
+    // Без ссылок то же поле Pipedrive не сопоставлено: его названия в таблице нет.
+    expect(reasons(mapFilter(only(source), source, alpiTarget()))).toEqual(['no_field'])
+  })
+
+  it('ссылка поля важнее таблицы; ссылка на поле, которого в проекте нет, — снова таблица', () => {
+    // «SQL» по таблице — поле sql; ссылка ведёт на «Тип клієнта».
+    const source = sourceOf(
+      pdFilter(901, 'SQL', 1, '3', [pdCondition('deal', 28, 'IS NOT NULL', null)]),
+    )
+    const linked = mapped(
+      mapFilter(
+        only(source),
+        source,
+        withLinks({ fields: new Map([[SQL_KEY, ALPI_IDS.typKliienta]]) }),
+      ),
+    )
+    expect(linked.filter).toEqual({
+      and: [{ field: `custom.${ALPI_IDS.typKliienta}`, op: 'not_empty' }],
+    })
+    expect(linked.linkedConditions).toBe(1)
+    // Поле ссылки архивное или удалено (нет в справочнике проекта) — прежняя таблица.
+    const stale = mapped(
+      mapFilter(only(source), source, withLinks({ fields: new Map([[SQL_KEY, uuid(999)]]) })),
+    )
+    expect(stale.filter).toEqual({ and: [{ field: `custom.${ALPI_IDS.sql}`, op: 'not_empty' }] })
+    expect(stale.linkedConditions).toBe(0)
+    // Поле, которое таблица ведёт в поле регистрации («UTM Source»), со ссылкой — в связанное
+    // поле проекта: значения синхронизации лежат в нём.
+    const utm = sourceOf(pdFilter(905, 'UTM', 1, '3', [pdCondition('deal', 24, 'IS NULL', null)]))
+    const utmLinks = withLinks({ fields: new Map([['e'.repeat(40), ALPI_IDS.typKliienta]]) })
+    expect(mapped(mapFilter(only(utm), utm, utmLinks)).filter).toEqual({
+      and: [{ field: `custom.${ALPI_IDS.typKliienta}`, op: 'empty' }],
+    })
+    expect(mapped(mapFilter(only(utm), utm, alpiTarget())).filter).toEqual({
+      and: [{ field: 'registration.utmSource', op: 'empty' }],
+    })
+    // Ссылка поля сделки на поле контакта (другая сущность) не берётся — прежняя таблица.
+    const crossed = withLinks({ fields: new Map([['e'.repeat(40), ALPI_IDS.telegram]]) })
+    expect(mapped(mapFilter(only(utm), utm, crossed)).filter).toEqual({
+      and: [{ field: 'registration.utmSource', op: 'empty' }],
+    })
+  })
+
+  it('вариант списка — по ссылке `<ключ>:<id варианта>`; без ссылки — по названию', () => {
+    // Поле связано с «SQL»: 901 — по ссылке на SQL1 (названия «Перший канал» в CRM нет),
+    // 902 «SQL3» — по названию.
+    const sqlLinks = {
+      fields: new Map([[RENAMED_KEY, ALPI_IDS.sql]]),
+      options: new Map([[`${RENAMED_KEY}:901`, ALPI_IDS.sql1]]),
+    }
+    const source = sourceOf(
+      pdFilter(902, 'Варіанти', 1, '3', [pdCondition('deal', 60, 'IN', '901,902')]),
+    )
+    const result = mapped(mapFilter(only(source), source, withLinks(sqlLinks)))
+    expect(result.filter).toEqual({
+      and: [{ field: `custom.${ALPI_IDS.sql}`, op: 'in', value: [ALPI_IDS.sql1, ALPI_IDS.sql3] }],
+    })
+    expect(result.linkedConditions).toBe(1)
+    // id варианта с ведущим нулём — та же ссылка (id в ссылках без ведущих нулей).
+    const padded = sourceOf(
+      pdFilter(903, 'Варіант', 1, '3', [pdCondition('deal', 60, '=', '0901')]),
+    )
+    expect(mapped(mapFilter(only(padded), padded, withLinks())).filter).toEqual({
+      and: [{ field: `custom.${ALPI_IDS.viddil}`, op: 'eq', value: ALPI_IDS.viddil1 }],
+    })
+    // Ссылка на вариант, которого в поле нет (архивный), — по названию «Перший канал» его в
+    // CRM тоже нет: «нет варианта».
+    const missing = mapFilter(
+      only(padded),
+      padded,
+      withLinks({ options: new Map([[`${RENAMED_KEY}:901`, uuid(998)]]) }),
+    )
+    expect(reasons(missing)).toEqual(['no_option'])
+  })
+
+  it('пользователь условия и владелец фильтра — по ссылке `user`, без неё — по email', () => {
+    const source = sourceOf(
+      pdFilter(904, 'Нова Ірина', 5, '1', [
+        pdCondition('deal', 1, '=', 5), // Власник — Pipedrive 5, email в CRM другой
+        pdCondition('deal', 1, '!=', 1), // Олена — по email
+      ]),
+    )
+    const result = mapped(mapFilter(only(source), source, withLinks()))
+    expect(result.ownerId).toBe('u-iryna')
+    expect(result.filter).toEqual({
+      and: [
+        { field: 'owner', op: 'eq', value: 'u-iryna' },
+        { field: 'owner', op: 'neq', value: 'u-olena' },
+      ],
+    })
+    expect(result.linkedConditions).toBe(1)
+    // Без ссылки email Pipedrive 5 в проекте не найден: ни владельца, ни пользователя условия.
+    expect(reasons(mapFilter(only(source), source, alpiTarget()))).toEqual(['no_user', 'no_user'])
+    // Ссылка на того, кто не участник проекта, участника не даёт.
+    const stranger = withLinks({ users: new Map([['5', 'u-stranger']]) })
+    expect(reasons(mapFilter(only(source), source, stranger))).toEqual(['no_user', 'no_user'])
+  })
+})

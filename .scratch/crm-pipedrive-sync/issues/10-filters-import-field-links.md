@@ -1,7 +1,8 @@
 # Перенос фильтров Pipedrive сопоставляет поля по ссылкам синхронизации
 
 Type: task
-Status: open
+Status: claimed 2026-12-13T19:46Z
+Branch: crm-pipedrive-sync/10
 Blocked by: 08
 Source: решение владельца 2026-12-04 (поля 1:1, ADR 0008); .scratch/crm-pipedrive-sync/spec.md («Расхождения с прежними документами»); после `crm-filters/09`, `22`, `29` (перенос фильтров и его таблица сопоставления)
 
@@ -22,9 +23,13 @@ Source: решение владельца 2026-12-04 (поля 1:1, ADR 0008); .
 ## Done when
 
 - [ ] Тест: поле со ссылкой синхронизации и другим названием, чем в таблице, сопоставлено по ссылке; поле без ссылки — по таблице, как раньше.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-filters/map.test.ts apps/api/src/pipedrive-filters/import.test.ts` exit 0 · mac - · 767e820cf90aa05e3a96ae3b8add1f1e8c819260
 - [ ] Тест: вариант списка — по ссылке `<ключ>:<id варианта>`.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-filters/map.test.ts` exit 0 · mac - · 767e820cf90aa05e3a96ae3b8add1f1e8c819260
 - [ ] Тест: пользователь условия — по ссылке `user`.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-filters/map.test.ts apps/api/src/pipedrive-filters/import.test.ts` exit 0 · mac - · 767e820cf90aa05e3a96ae3b8add1f1e8c819260
 - [ ] Прежние тесты `apps/api/src/pipedrive-filters/` проходят.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-filters/ apps/api/src/cli/pipedrive-filters.test.ts` exit 0 · mac - · 767e820cf90aa05e3a96ae3b8add1f1e8c819260
 - [ ] `pnpm verify` зелёный.
 
 ## Результат
