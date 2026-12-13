@@ -5,6 +5,7 @@ import { z } from 'zod'
 import type { PipedriveSyncClient } from '../pipedrive-filters/client.ts'
 import { withSyncProject } from './context.ts'
 import {
+  currentProject,
   findLinked,
   link,
   linkedIds,
@@ -48,9 +49,6 @@ export const PIPELINE_CODE_TAKEN = 'PIPELINE_CODE_TAKEN'
 export const TASK_TYPE_NAME_TAKEN = 'TASK_TYPE_NAME_TAKEN'
 
 const OWN_ISSUE_CODES = [DELETED_IN_USE, PIPELINE_CODE_TAKEN, TASK_TYPE_NAME_TAKEN]
-
-/** Проект транзакции: запись идёт в него (политика RLS требует того же). */
-const currentProject = sql<string>`nullif(current_setting('app.project_id', true), '')::uuid`
 
 /** Длина названий: воронка, этап, группа и причина, тип задачи — 80 (0008, 0036), товар — 200. */
 const NAME_MAX = 80

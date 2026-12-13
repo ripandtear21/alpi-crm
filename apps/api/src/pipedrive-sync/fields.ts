@@ -13,7 +13,14 @@ import {
 import { type Kysely, sql, type Transaction } from 'kysely'
 import type { PipedriveSyncClient } from '../pipedrive-filters/client.ts'
 import { withSyncProject } from './context.ts'
-import { findLinked, link, linkedIds, type PipedriveIssue, raiseIssue } from './links.ts'
+import {
+  currentProject,
+  findLinked,
+  link,
+  linkedIds,
+  type PipedriveIssue,
+  raiseIssue,
+} from './links.ts'
 
 // Поля 1:1 как в Pipedrive (тикет crm-pipedrive-sync/08; ADR 0008; spec.md, «Поля в проект»).
 //
@@ -76,6 +83,11 @@ export const FIELD_DELETED = 'FIELD_DELETED'
  * вида уходят в `pipedrive_unmapped`.
  */
 export const FIELD_TYPE_CHANGED = 'FIELD_TYPE_CHANGED'
+
+/** Ключ `pipedrive_unmapped.data` для значений пользовательских полей (mapCustomValues). */
+export const CUSTOM_FIELDS_KEY = 'custom_fields'
+/** Ключ `pipedrive_unmapped.data` для стандартных полей, которые не легли в CRM (тикеты 09, 11). */
+export const STANDARD_FIELDS_KEY = 'standard_fields'
 
 /** Путь описаний полей сущности CRM в API v2. */
 const PD_FIELD_PATHS: Record<FieldEntity, string> = {
@@ -570,7 +582,7 @@ export async function mapCustomValues(
     }
   }
 
-  await writeUnmapped(trx, entity, String(pdId), unmapped)
+  await writeUnmappedSection(trx, entity, String(pdId), CUSTOM_FIELDS_KEY, unmapped)
   return { custom, unmappedFields }
 }
 
@@ -613,23 +625,26 @@ async function convert(
   return result.ok ? result.value : null
 }
 
-/** Текущий проект транзакции (политика RLS `pipedrive_unmapped` требует того же). */
-const currentProject = sql<string>`nullif(current_setting('app.project_id', true), '')::uuid`
-
-/** `pipedrive_unmapped.data.custom_fields` записи: заменяет целиком; пусто — убирает ключ. */
-async function writeUnmapped(
+/**
+ * Раздел `key` (CUSTOM_FIELDS_KEY, STANDARD_FIELDS_KEY) в `pipedrive_unmapped.data` записи
+ * Pipedrive `pdId` сущности `entity` в проекте транзакции: заменяет его целиком, другие разделы
+ * не трогает; пусто — убирает раздел. Пишется в транзакции записи копии, рядом с её ссылкой:
+ * очистка корзины стирает строки без живой ссылки (тикет 28).
+ */
+export async function writeUnmappedSection(
   trx: Transaction<Database>,
   entity: FieldEntity,
   pdId: string,
+  key: string,
   unmapped: Record<string, unknown>,
 ): Promise<void> {
   if (Object.keys(unmapped).length === 0) {
     await trx
       .updateTable('pipedrive_unmapped')
-      .set({ data: sql`data - 'custom_fields'`, updated_at: sql`now()` })
+      .set({ data: sql`data - ${key}::text`, updated_at: sql`now()` })
       .where('entity_type', '=', entity)
       .where('entity_id', '=', pdId)
-      .where(sql<boolean>`data ? 'custom_fields'`)
+      .where(sql<boolean>`data ? ${key}::text`)
       .execute()
     return
   }
@@ -639,7 +654,7 @@ async function writeUnmapped(
       project_id: currentProject,
       entity_type: entity,
       entity_id: pdId,
-      data: JSON.stringify({ custom_fields: unmapped }),
+      data: JSON.stringify({ [key]: unmapped }),
     })
     .onConflict((oc) =>
       oc.columns(['project_id', 'entity_type', 'entity_id']).doUpdateSet({

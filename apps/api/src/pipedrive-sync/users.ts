@@ -11,6 +11,7 @@ import {
 } from '../members/service.ts'
 import type { PipedriveClient } from '../pipedrive-filters/client.ts'
 import { inSavepoint, sqlState } from '../roles/roles.ts'
+import type { PendingIssues } from './issues.ts'
 import {
   findLinked,
   link,
@@ -316,4 +317,92 @@ export async function ensureMember(
   }
   await link(trx, 'user', user.userId, user.pipedriveId)
   return { userId: user.userId, issue: problem }
+}
+
+/**
+ * Владелец копии в проекте транзакции. `ownerId`: id учётной записи; null — без владельца;
+ * undefined — владельца не менять (Kysely пропускает undefined в `set` и `values`: у новой
+ * копии владельца нет, у прежней остаётся прежний). `blocked` — копию не писать.
+ */
+export interface EnsuredOwner {
+  ownerId: string | null | undefined
+  blocked: boolean
+}
+
+/**
+ * Владелец копии в проекте `projectId` (транзакция записи): участник, соответствующий
+ * ответственному Pipedrive `ownerPipedriveId` (null — копия без владельца). Проблемы — в
+ * `issues`, их открывает и закрывает вызывающий после транзакции (issues.ts).
+ *
+ * - `addMember: true` — участие можно завести (сделка — в проекте своей воронки; организация и
+ *   контакт — в проектах своих сделок или в проекте по умолчанию): ensureMember. Пользователя
+ *   нельзя сопоставить — UNKNOWN_USER (блокирующая), `blocked`: копия не пишется, прежняя версия
+ *   с прежним владельцем остаётся. Сопоставлен — его проектные UNKNOWN_USER и
+ *   MEMBER_NOT_DISABLED закрываются.
+ * - `addMember: false` (ProjectTarget, contacts.ts) — участие не заводится и проблем нет:
+ *   владелец — только уже существующий участник этого пользователя, иначе null. Ответственного
+ *   нельзя сопоставить (нет учётной записи, ссылка пользователя ведёт на другую учётную запись) —
+ *   `ownerId` undefined: несопоставимый ответственный прежнего владельца не стирает.
+ */
+export async function ensureOwner(
+  trx: Transaction<Database>,
+  projectId: string,
+  ownerPipedriveId: number | null,
+  users: ReadonlyMap<number, SyncedUser>,
+  issues: Pick<PendingIssues, 'raise' | 'resolve'>,
+  options: { addMember: true },
+): Promise<{ ownerId: string | null; blocked: boolean }>
+export async function ensureOwner(
+  trx: Transaction<Database>,
+  projectId: string,
+  ownerPipedriveId: number | null,
+  users: ReadonlyMap<number, SyncedUser>,
+  issues: Pick<PendingIssues, 'raise' | 'resolve'>,
+  options: { addMember: boolean },
+): Promise<EnsuredOwner>
+export async function ensureOwner(
+  trx: Transaction<Database>,
+  projectId: string,
+  ownerPipedriveId: number | null,
+  users: ReadonlyMap<number, SyncedUser>,
+  issues: Pick<PendingIssues, 'raise' | 'resolve'>,
+  { addMember }: { addMember: boolean },
+): Promise<EnsuredOwner> {
+  if (ownerPipedriveId === null) return { ownerId: null, blocked: false }
+  const user = users.get(ownerPipedriveId)
+  if (!addMember) {
+    if (!user) return { ownerId: undefined, blocked: false }
+    // Ссылка пользователя в проекте ведёт на другую учётную запись — тот же конфликт, что
+    // ensureMember называет UNKNOWN_USER: владельца не меняем.
+    const linked = await findLinked(trx, USER_ENTITY, ownerPipedriveId)
+    if (linked !== null && linked !== user.userId) return { ownerId: undefined, blocked: false }
+    const member = await trx
+      .selectFrom('project_member')
+      .select('user_id')
+      .where('project_id', '=', projectId)
+      .where('user_id', '=', user.userId)
+      .executeTakeFirst()
+    return { ownerId: member ? user.userId : null, blocked: false }
+  }
+  if (!user) {
+    // upsertUser не сопоставил пользователя (нет email) — проблема аккаунта.
+    issues.raise.push({
+      entity: USER_ENTITY,
+      pipedriveId: ownerPipedriveId,
+      projectId: null,
+      code: 'UNKNOWN_USER',
+      blocking: true,
+    })
+    return { ownerId: null, blocked: true }
+  }
+  const member = await ensureMember(trx, projectId, user)
+  if (member.issue) issues.raise.push(member.issue)
+  if (member.userId === null) return { ownerId: null, blocked: true }
+  const key = { entity: USER_ENTITY, pipedriveId: ownerPipedriveId, projectId }
+  issues.resolve.push({ ...key, code: 'UNKNOWN_USER' })
+  // Участие отключено или пользователь снова активен — проблема больше не о чем.
+  if (member.issue?.code !== 'MEMBER_NOT_DISABLED') {
+    issues.resolve.push({ ...key, code: 'MEMBER_NOT_DISABLED' })
+  }
+  return { ownerId: member.userId, blocked: false }
 }

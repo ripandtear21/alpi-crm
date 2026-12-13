@@ -1,21 +1,34 @@
-import { type Database, withProject } from '@alpi/db'
+import type { Database } from '@alpi/db'
 import { normalizeEmail, normalizePhone } from '@alpi/shared'
 import { type Kysely, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
-import { pipedriveIds } from '../contacts/contacts.ts'
 import { applySourceTimes, withSyncProject } from './context.ts'
-import { mapCustomValues, type PdField, raiseUnmappedFields } from './fields.ts'
 import {
-  findLinked,
-  PIPEDRIVE_SOURCE,
-  type PipedriveIssue,
-  type PipedriveIssueKey,
-  raiseIssue,
-  relink,
-  resolveIssue,
-} from './links.ts'
+  mapCustomValues,
+  type PdField,
+  STANDARD_FIELDS_KEY,
+  writeUnmappedSection,
+} from './fields.ts'
+import { flushIssues, newIssues, PENDING_LINK, type PendingIssues } from './issues.ts'
+import { findLinked, relink } from './links.ts'
+import {
+  idOrNull,
+  isNewer,
+  optionalIdSchema,
+  parse,
+  pdTimes,
+  pipedriveIdSchema,
+  timeSchema,
+} from './pd-schema.ts'
 import { listRoutes } from './routes.ts'
-import { ensureMember, type SyncedUser } from './users.ts'
+import {
+  linkedCopies,
+  mergeLinkedCopies,
+  trashRow,
+  unlinkAbsorbed,
+  unlinkMerged,
+} from './trash-links.ts'
+import { ensureOwner, type SyncedUser } from './users.ts'
 
 // Организации и контакты из Pipedrive (тикет crm-pipedrive-sync/09; spec.md, «Запись»; ADR 0001,
 // 0008).
@@ -36,24 +49,18 @@ import { ensureMember, type SyncedUser } from './users.ts'
 //   существующая копия), владелец — только уже существующий участник, иначе копия без
 //   владельца; несопоставимый ответственный там прежнего владельца не меняет (ProjectTarget).
 // - Удаление перенесённого id Pipedrive (проигравшего при объединении) снимает только его
-//   ссылку; удаление основного id кладёт копию в корзину (unlinkMerged).
+//   ссылку; удаление основного id кладёт копию в корзину (unlinkMerged, trash-links.ts).
 // - Запись идёт мимо HTTP и сервиса контактов: без событий CRM (`webhook_event`), без журнала
 //   (`change_log`) и без поиска дублей — пометку «возможный дубль» ставит только приём
 //   регистраций. Время — из Pipedrive (`applySourceTimes`).
 // - Чему нет места в CRM (телефон или email, который не разбирается; имя или адрес длиннее
 //   предела), — в `pipedrive_unmapped` записи под ключом STANDARD_FIELDS_KEY; значения
 //   пользовательских полей — там же под `custom_fields` (mapCustomValues, fields.ts).
-// - Проблемы поднимаются после транзакции записи, своими транзакциями (links.ts): без имён,
+// - Проблемы поднимаются после транзакции записи, своими транзакциями (issues.ts): без имён,
 //   телефонов и email — только id и код.
 
 /** Код проекта по умолчанию: сюда идут записи без сделок (решение владельца по В8). */
 export const DEFAULT_PROJECT_CODE = 'alpi'
-
-/** Ключ `pipedrive_unmapped.data` для стандартных полей, которые не легли в CRM. */
-export const STANDARD_FIELDS_KEY = 'standard_fields'
-
-/** Проблема: связанной записи (организации контакта) ещё нет в проекте. */
-export const PENDING_LINK = 'PENDING_LINK'
 
 /** Сущность CRM, которую пишет этот модуль (`external_link.entity_type`, имя таблицы). */
 export type PartyEntity = 'organization' | 'contact'
@@ -69,86 +76,49 @@ const ORGANIZATION_NAME_MAX = 200
 const PERSON_NAME_MAX = 100
 const ADDRESS_MAX = 500
 
-// Записи Pipedrive v2: только нужные поля, остальное отбрасывается.
-const pipedriveId = z.number().int().positive()
-/** id пользователя: 0 и null у Pipedrive — «нет». */
-const userId = z.number().int().nonnegative().nullish()
-const time = z.string().nullish()
+// Записи Pipedrive v2: только нужные поля, остальное отбрасывается (схемы id и времени —
+// pd-schema.ts; id пользователя 0 и null у Pipedrive — «нет»).
 const text = z.string().nullish()
 const valueList = z
   .array(z.object({ value: z.string().nullish(), primary: z.boolean().nullish() }))
   .nullish()
 
 const organizationSchema = z.object({
-  id: pipedriveId,
+  id: pipedriveIdSchema,
   name: text,
-  owner_id: userId,
+  owner_id: optionalIdSchema,
   address: z.union([z.string(), z.object({ value: text, formatted_address: text })]).nullish(),
-  add_time: time,
-  update_time: time,
+  add_time: timeSchema,
+  update_time: timeSchema,
   is_deleted: z.boolean().nullish(),
 })
 
 const personSchema = z.object({
-  id: pipedriveId,
+  id: pipedriveIdSchema,
   name: text,
   first_name: text,
   last_name: text,
-  owner_id: userId,
-  org_id: pipedriveId.nullish(),
+  owner_id: optionalIdSchema,
+  org_id: pipedriveIdSchema.nullish(),
   phones: valueList,
   emails: valueList,
-  add_time: time,
-  update_time: time,
+  add_time: timeSchema,
+  update_time: timeSchema,
   is_deleted: z.boolean().nullish(),
 })
 
 const dealSchema = z.object({
-  pipeline_id: pipedriveId,
-  person_id: pipedriveId.nullish(),
-  org_id: pipedriveId.nullish(),
+  pipeline_id: pipedriveIdSchema,
+  person_id: pipedriveIdSchema.nullish(),
+  org_id: pipedriveIdSchema.nullish(),
   is_deleted: z.boolean().nullish(),
 })
 
 const personOrgSchema = z.object({
-  id: pipedriveId,
-  org_id: pipedriveId.nullish(),
+  id: pipedriveIdSchema,
+  org_id: pipedriveIdSchema.nullish(),
   is_deleted: z.boolean().nullish(),
 })
-
-/** Разбирает запись Pipedrive; не той формы — ошибка с сущностью и путём, без данных. */
-function parse<T>(schema: z.ZodType<T>, entity: string, raw: unknown): T {
-  const parsed = schema.safeParse(raw)
-  if (!parsed.success) {
-    throw new Error(
-      `Pipedrive ${entity}: запись не той формы (${parsed.error.issues[0]?.path.join('.')})`,
-    )
-  }
-  return parsed.data
-}
-
-/** Время Pipedrive: v2 — RFC 3339; v1 и без зоны — UTC. Не разбирается — null. */
-export function pdTime(value: string | null | undefined): Date | null {
-  if (!value) return null
-  const trimmed = value.trim()
-  const withZone = /(Z|[+-]\d{2}:?\d{2})$/i.test(trimmed)
-    ? trimmed
-    : `${trimmed.replace(' ', 'T')}Z`
-  const date = new Date(withZone)
-  return Number.isNaN(date.getTime()) ? null : date
-}
-
-/** Время создания и изменения записи; без `update_time` и `add_time` сравнивать нечего. */
-function times(
-  entity: string,
-  id: number,
-  add: string | null | undefined,
-  upd: string | null | undefined,
-) {
-  const updatedAt = pdTime(upd) ?? pdTime(add)
-  if (!updatedAt) throw new Error(`Pipedrive ${entity} ${id}: нет update_time`)
-  return { createdAt: pdTime(add) ?? updatedAt, updatedAt }
-}
 
 /** Строка без пробелов по краям, не длиннее `max`; пустая — null. Длиннее — `overflow`. */
 function fit(
@@ -188,8 +158,6 @@ export interface PdPerson extends PartyBase {
   organizationPipedriveId: number | null
 }
 
-const ownerOf = (id: number | null | undefined) => (id ? id : null)
-
 /** Организация Pipedrive v2 (`/api/v2/organizations`) в вид CRM. */
 export function toOrganization(raw: unknown): PdOrganization {
   const pd = parse(organizationSchema, 'organization', raw)
@@ -206,8 +174,8 @@ export function toOrganization(raw: unknown): PdOrganization {
     pipedriveId: pd.id,
     name: name.value ?? `Pipedrive ${pd.id}`,
     address: address.value,
-    ownerPipedriveId: ownerOf(pd.owner_id),
-    ...times('organization', pd.id, pd.add_time, pd.update_time),
+    ownerPipedriveId: idOrNull(pd.owner_id),
+    ...pdTimes('organization', pd.id, pd.add_time, pd.update_time),
     deleted: pd.is_deleted === true,
     unmapped,
   }
@@ -262,8 +230,8 @@ export function toPerson(raw: unknown): PdPerson {
     phones: phones.values,
     emails: emails.values,
     organizationPipedriveId: pd.org_id ?? null,
-    ownerPipedriveId: ownerOf(pd.owner_id),
-    ...times('person', pd.id, pd.add_time, pd.update_time),
+    ownerPipedriveId: idOrNull(pd.owner_id),
+    ...pdTimes('person', pd.id, pd.add_time, pd.update_time),
     deleted: pd.is_deleted === true,
     unmapped,
   }
@@ -319,25 +287,6 @@ export async function defaultProjectId(db: Kysely<Database>): Promise<string> {
     .executeTakeFirst()
   if (!row) throw new Error(`нет проекта по умолчанию «${DEFAULT_PROJECT_CODE}»`)
   return row.id
-}
-
-/**
- * Копии записи Pipedrive `pipedriveId` по проектам: проект → id записи CRM по ссылке (запись
- * могла уйти из базы очисткой корзины — ссылка остаётся). Ссылки под RLS, поэтому каждый
- * проект читается в своей транзакции.
- */
-export async function linkedCopies(
-  db: Kysely<Database>,
-  entity: PartyEntity,
-  pipedriveId: number,
-): Promise<Map<string, string>> {
-  const projects = await db.selectFrom('project').select('id').orderBy('id').execute()
-  const copies = new Map<string, string>()
-  for (const { id } of projects) {
-    const linked = await withProject(db, id, (trx) => findLinked(trx, entity, pipedriveId))
-    if (linked !== null) copies.set(id, linked)
-  }
-  return copies
 }
 
 /**
@@ -453,119 +402,6 @@ export interface PartyWrite {
   outcome: PartyOutcome
 }
 
-/** Проблемы прохода записи: открыть и закрыть после транзакции. */
-interface PendingIssues {
-  raise: PipedriveIssue[]
-  resolve: PipedriveIssueKey[]
-  unmappedFields: string[]
-}
-
-const newIssues = (): PendingIssues => ({ raise: [], resolve: [], unmappedFields: [] })
-
-async function flushIssues(
-  db: Kysely<Database>,
-  projectId: string,
-  entity: PartyEntity,
-  issues: PendingIssues,
-): Promise<void> {
-  for (const key of issues.resolve) await resolveIssue(db, key)
-  for (const issue of issues.raise) await raiseIssue(db, issue)
-  await raiseUnmappedFields(db, projectId, entity, issues.unmappedFields)
-}
-
-/**
- * Владелец копии в проекте транзакции: участник, соответствующий ответственному Pipedrive.
- * `blocked` — пользователя нельзя сопоставить (UNKNOWN_USER): копию не писать.
- * `addMember: false` (ProjectTarget) — участие не заводится и проблем нет: владелец — только
- * уже существующий участник этого пользователя, иначе копия без владельца. Ответственного
- * нельзя сопоставить (нет учётной записи, конфликт ссылки) — `ownerId` undefined: прежний
- * владелец копии остаётся (у новой копии — без владельца).
- */
-async function resolveOwner(
-  trx: Transaction<Database>,
-  projectId: string,
-  ownerPipedriveId: number | null,
-  users: ReadonlyMap<number, SyncedUser>,
-  issues: PendingIssues,
-  addMember: boolean,
-): Promise<{ ownerId: string | null | undefined; blocked: boolean }> {
-  if (ownerPipedriveId === null) return { ownerId: null, blocked: false }
-  const user = users.get(ownerPipedriveId)
-  if (!addMember) {
-    if (!user) return { ownerId: undefined, blocked: false }
-    // Ссылка пользователя в проекте ведёт на другую учётную запись — тот же конфликт, что
-    // ensureMember называет UNKNOWN_USER: владельца не меняем.
-    const linked = await findLinked(trx, 'user', ownerPipedriveId)
-    if (linked !== null && linked !== user.userId) return { ownerId: undefined, blocked: false }
-    const member = await trx
-      .selectFrom('project_member')
-      .select('user_id')
-      .where('project_id', '=', projectId)
-      .where('user_id', '=', user.userId)
-      .executeTakeFirst()
-    return { ownerId: member ? user.userId : null, blocked: false }
-  }
-  if (!user) {
-    // upsertUser не сопоставил пользователя (нет email) — проблема аккаунта.
-    issues.raise.push({
-      entity: 'user',
-      pipedriveId: ownerPipedriveId,
-      projectId: null,
-      code: 'UNKNOWN_USER',
-      blocking: true,
-    })
-    return { ownerId: null, blocked: true }
-  }
-  const member = await ensureMember(trx, projectId, user)
-  if (member.issue) issues.raise.push(member.issue)
-  if (member.userId === null) return { ownerId: null, blocked: true }
-  const key = { entity: 'user', pipedriveId: ownerPipedriveId, projectId }
-  issues.resolve.push({ ...key, code: 'UNKNOWN_USER' })
-  // Участие отключено или пользователь снова активен — проблема больше не о чем.
-  if (member.issue?.code !== 'MEMBER_NOT_DISABLED') {
-    issues.resolve.push({ ...key, code: 'MEMBER_NOT_DISABLED' })
-  }
-  return { ownerId: member.userId, blocked: false }
-}
-
-/** Текущий проект транзакции (политика RLS `pipedrive_unmapped` требует того же). */
-const currentProject = sql<string>`nullif(current_setting('app.project_id', true), '')::uuid`
-
-/** `pipedrive_unmapped.data[STANDARD_FIELDS_KEY]` записи: заменяет целиком; пусто — убирает. */
-async function writeStandardUnmapped(
-  trx: Transaction<Database>,
-  entity: PartyEntity,
-  pipedriveId: number,
-  unmapped: Record<string, unknown>,
-): Promise<void> {
-  const entityId = String(pipedriveId)
-  if (Object.keys(unmapped).length === 0) {
-    await trx
-      .updateTable('pipedrive_unmapped')
-      .set({ data: sql`data - ${STANDARD_FIELDS_KEY}::text`, updated_at: sql`now()` })
-      .where('entity_type', '=', entity)
-      .where('entity_id', '=', entityId)
-      .where(sql<boolean>`data ? ${STANDARD_FIELDS_KEY}::text`)
-      .execute()
-    return
-  }
-  await trx
-    .insertInto('pipedrive_unmapped')
-    .values({
-      project_id: currentProject,
-      entity_type: entity,
-      entity_id: entityId,
-      data: JSON.stringify({ [STANDARD_FIELDS_KEY]: unmapped }),
-    })
-    .onConflict((oc) =>
-      oc.columns(['project_id', 'entity_type', 'entity_id']).doUpdateSet({
-        data: sql`pipedrive_unmapped.data || excluded.data`,
-        updated_at: sql`now()`,
-      }),
-    )
-    .execute()
-}
-
 /** Копия по ссылке: строка или null (ссылки нет или запись стёрта очисткой корзины). */
 async function linkedRow(trx: Transaction<Database>, entity: PartyEntity, pipedriveId: number) {
   const linkedId = await findLinked(trx, entity, pipedriveId)
@@ -593,34 +429,6 @@ async function linkedRow(trx: Transaction<Database>, entity: PartyEntity, pipedr
   return { linkedId, row: row ?? null }
 }
 
-/** Другие id Pipedrive копии `id` (после объединения у неё их несколько). */
-async function otherPipedriveIds(
-  trx: Transaction<Database>,
-  entity: PartyEntity,
-  id: string,
-  pipedriveId: number,
-): Promise<string[]> {
-  const rows = await trx
-    .selectFrom('external_link')
-    .select('external_id')
-    .where('entity_type', '=', entity)
-    .where('source', '=', PIPEDRIVE_SOURCE)
-    .where('entity_id', '=', id)
-    .where('external_id', '<>', String(pipedriveId))
-    .execute()
-  return rows.map((r) => r.external_id)
-}
-
-/** Снимает ссылку id Pipedrive в проекте транзакции; копия остаётся. */
-async function unlink(trx: Transaction<Database>, entity: PartyEntity, pipedriveId: number) {
-  await trx
-    .deleteFrom('external_link')
-    .where('entity_type', '=', entity)
-    .where('source', '=', PIPEDRIVE_SOURCE)
-    .where('external_id', '=', String(pipedriveId))
-    .execute()
-}
-
 /** Проблема PENDING_LINK персоны в проекте больше не о чем (персона удалена или слита). */
 function resolvePending(
   issues: PendingIssues,
@@ -631,65 +439,6 @@ function resolvePending(
   if (entity !== 'contact') return
   issues.resolve.push({ entity: ISSUE_ENTITY.contact, pipedriveId, projectId, code: PENDING_LINK })
 }
-
-/**
- * id Pipedrive удалён. Если он не основной id копии (перенесённый: проигравший при объединении),
- * снимается только его ссылка — копию держит основной id. Основной — тот, чей номер показывает
- * карточка (`pipedriveIds`, тикет 03: самая ранняя ссылка, затем меньший номер); его удаление
- * кладёт копию в корзину, перенесённые ссылки её не спасают (их снимает `unlinkAbsorbed`).
- * Возвращает, снята ли только ссылка.
- */
-async function unlinkMerged(
-  trx: Transaction<Database>,
-  entity: PartyEntity,
-  id: string,
-  pipedriveId: number,
-): Promise<boolean> {
-  const primary = (await pipedriveIds(trx, entity, [id])).get(id)
-  if (primary === undefined || primary === pipedriveId) return false
-  await unlink(trx, entity, pipedriveId)
-  return true
-}
-
-/**
- * Удалён основной id копии: снимаются ссылки перенесённых в неё id. Иначе после восстановления
- * основного id в Pipedrive сверка удаления проигравшего нашла бы ту же копию по старой ссылке.
- */
-async function unlinkAbsorbed(
-  trx: Transaction<Database>,
-  entity: PartyEntity,
-  id: string,
-  pipedriveId: number,
-) {
-  await trx
-    .deleteFrom('external_link')
-    .where('entity_type', '=', entity)
-    .where('source', '=', PIPEDRIVE_SOURCE)
-    .where('entity_id', '=', id)
-    .where('external_id', '<>', String(pipedriveId))
-    .execute()
-}
-
-/** Копия — в корзину (без автора: удалила синхронизация). Уже в корзине — без изменений. */
-async function trashRow(trx: Transaction<Database>, entity: PartyEntity, id: string) {
-  const result =
-    entity === 'contact'
-      ? await trx
-          .updateTable('contact')
-          .set({ deleted_at: sql`now()`, deleted_by: null })
-          .where('id', '=', id)
-          .where('deleted_at', 'is', null)
-          .executeTakeFirst()
-      : await trx
-          .updateTable('organization')
-          .set({ deleted_at: sql`now()`, deleted_by: null })
-          .where('id', '=', id)
-          .where('deleted_at', 'is', null)
-          .executeTakeFirst()
-  return Number(result.numUpdatedRows) > 0
-}
-
-const isNewer = (pd: Date, stored: Date | string) => pd.getTime() > new Date(stored).getTime()
 
 /** Итог записи в одном проекте. */
 type CopyWrite = Omit<PartyWrite, 'projectId'>
@@ -736,7 +485,9 @@ async function fillMissingOwner(
 ): Promise<void> {
   if (row.deleted_at !== null || row.owner_id !== null) return
   if (!target.addOwnerMember || pd.ownerPipedriveId === null) return
-  const owner = await resolveOwner(trx, target.projectId, pd.ownerPipedriveId, users, issues, true)
+  const owner = await ensureOwner(trx, target.projectId, pd.ownerPipedriveId, users, issues, {
+    addMember: true,
+  })
   if (!owner.ownerId) return
   if (entity === 'contact') {
     await trx
@@ -777,14 +528,11 @@ export async function upsertOrganization(
         await fillMissingOwner(trx, 'organization', target, row, pd, ctx.users, issues)
         return { id: row.id, outcome: 'unchanged' }
       }
-      const owner = await resolveOwner(
-        trx,
-        projectId,
-        pd.ownerPipedriveId,
-        ctx.users,
-        issues,
-        addOwnerMember,
-      )
+      // Несопоставимый ответственный без права на участие — `ownerId` undefined: Kysely
+      // пропускает его, прежний владелец копии остаётся.
+      const owner = await ensureOwner(trx, projectId, pd.ownerPipedriveId, ctx.users, issues, {
+        addMember: addOwnerMember,
+      })
       if (owner.blocked) return { id: row?.id ?? null, outcome: 'blocked' }
       const mapped = await mapCustomValues(trx, 'organization', raw, ctx.fields)
       issues.unmappedFields.push(...mapped.unmappedFields)
@@ -812,7 +560,13 @@ export async function upsertOrganization(
         // Ссылки нет — создаётся; ведёт на стёртую очисткой корзины запись — переводится.
         await relink(trx, 'organization', id, pd.pipedriveId)
       }
-      await writeStandardUnmapped(trx, 'organization', pd.pipedriveId, pd.unmapped)
+      await writeUnmappedSection(
+        trx,
+        'organization',
+        String(pd.pipedriveId),
+        STANDARD_FIELDS_KEY,
+        pd.unmapped,
+      )
       await applySourceTimes(trx, 'organization', id, {
         created_at: pd.createdAt,
         updated_at: pd.updatedAt,
@@ -922,14 +676,11 @@ export async function upsertContact(
         }
         return { id: row.id, outcome: 'unchanged' }
       }
-      const owner = await resolveOwner(
-        trx,
-        projectId,
-        pd.ownerPipedriveId,
-        ctx.users,
-        issues,
-        addOwnerMember,
-      )
+      // Несопоставимый ответственный без права на участие — `ownerId` undefined: Kysely
+      // пропускает его, прежний владелец копии остаётся.
+      const owner = await ensureOwner(trx, projectId, pd.ownerPipedriveId, ctx.users, issues, {
+        addMember: addOwnerMember,
+      })
       if (owner.blocked) return { id: row?.id ?? null, outcome: 'blocked' }
       const organizationId = await contactOrganization(trx, projectId, pd, issues)
       const mapped = await mapCustomValues(trx, 'contact', raw, ctx.fields)
@@ -960,7 +711,13 @@ export async function upsertContact(
         await relink(trx, 'contact', id, pd.pipedriveId)
       }
       await replaceKeys(trx, projectId, id, pd)
-      await writeStandardUnmapped(trx, 'contact', pd.pipedriveId, pd.unmapped)
+      await writeUnmappedSection(
+        trx,
+        'contact',
+        String(pd.pipedriveId),
+        STANDARD_FIELDS_KEY,
+        pd.unmapped,
+      )
       await applySourceTimes(trx, 'contact', id, {
         created_at: pd.createdAt,
         updated_at: pd.updatedAt,
@@ -1015,44 +772,27 @@ export async function mergeLinked(
   loserPipedriveId: number,
   winnerPipedriveId: number,
 ): Promise<void> {
-  if (loserPipedriveId === winnerPipedriveId) return
-  for (const projectId of (await linkedCopies(db, entity, loserPipedriveId)).keys()) {
-    const issues = newIssues()
-    resolvePending(issues, entity, loserPipedriveId, projectId)
-    await withSyncProject(db, projectId, async (trx) => {
-      const { row: loser } = await linkedRow(trx, entity, loserPipedriveId)
-      const { row: winner } = await linkedRow(trx, entity, winnerPipedriveId)
-      if (winner && loser && winner.id !== loser.id) {
-        const absorbed = await otherPipedriveIds(trx, entity, loser.id, loserPipedriveId)
-        for (const pdId of [String(loserPipedriveId), ...absorbed]) {
-          await relink(trx, entity, winner.id, pdId)
-        }
-        if (entity === 'organization') {
-          await trx
-            .updateTable('contact')
-            .set({ organization_id: winner.id })
-            .where('organization_id', '=', loser.id)
-            .execute()
-        }
-        await trashRow(trx, entity, loser.id)
-      } else if (winner && !loser) {
-        // Копию проигравшей уже стёрла очистка корзины: ссылка — победителю.
-        await relink(trx, entity, winner.id, loserPipedriveId)
-      } else if (loser && !winner) {
-        await relink(trx, entity, loser.id, winnerPipedriveId)
-        // Основным id копии становится победитель: его номер в карточке (pipedriveIds) и его
-        // удаление кладёт копию в корзину. Ссылки проигравшей (и слитых в неё раньше) — позже
-        // ссылки победителя: `clock_timestamp()` позже `now()` вставки, как в relink (links.ts).
+  await mergeLinkedCopies(
+    db,
+    {
+      entity,
+      row: async (trx, pipedriveId) => (await linkedRow(trx, entity, pipedriveId)).row,
+      beforeTrash: async (trx, loser, winner) => {
+        if (entity !== 'organization') return
         await trx
-          .updateTable('external_link')
-          .set({ created_at: sql`clock_timestamp()`, updated_at: sql`clock_timestamp()` })
-          .where('entity_type', '=', entity)
-          .where('source', '=', PIPEDRIVE_SOURCE)
-          .where('entity_id', '=', loser.id)
-          .where('external_id', '<>', String(winnerPipedriveId))
+          .updateTable('contact')
+          .set({ organization_id: winner.id })
+          .where('organization_id', '=', loser.id)
           .execute()
-      }
-    })
-    await flushIssues(db, projectId, entity, issues)
-  }
+      },
+      // Проблемы — своими транзакциями, после транзакции проекта со ссылкой проигравшей.
+      afterProject: async (projectId) => {
+        const issues = newIssues()
+        resolvePending(issues, entity, loserPipedriveId, projectId)
+        await flushIssues(db, projectId, entity, issues)
+      },
+    },
+    loserPipedriveId,
+    winnerPipedriveId,
+  )
 }

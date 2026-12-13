@@ -7,17 +7,22 @@ import {
   mergeLinked,
   type PartySyncContext,
   type ProjectTarget,
-  pdTime,
   projectsOf,
   projectTargets,
-  STANDARD_FIELDS_KEY,
   toPerson,
   trashLinked,
   upsertContact,
   upsertOrganization,
 } from './contacts.ts'
-import { fetchPdFields, filledFieldKeys, type PdField, syncProjectFields } from './fields.ts'
+import {
+  fetchPdFields,
+  filledFieldKeys,
+  type PdField,
+  STANDARD_FIELDS_KEY,
+  syncProjectFields,
+} from './fields.ts'
 import { raiseIssue } from './links.ts'
+import { pdTime } from './pd-schema.ts'
 import { type SyncDatabase, startSyncDatabase } from './test-db.ts'
 import { type SyncedUser, upsertUser } from './users.ts'
 
