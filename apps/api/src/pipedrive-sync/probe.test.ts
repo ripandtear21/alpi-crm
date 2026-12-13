@@ -6,6 +6,7 @@ import {
   probePipedrive,
   probeSummary,
   renderProbeReport,
+  withoutIds,
 } from './probe.ts'
 import { FAKE_PERSONAL, FAKE_TOKEN, FIELD_KEYS, fakePipedrive } from './probe-fake.ts'
 
@@ -120,9 +121,10 @@ describe('пробный прогон', () => {
     expect(result.users).toEqual({ active: 1, disabled: 1 })
     expect(result.deals).toMatchObject({
       withProducts: 2,
+      participantsAbove0: 8,
       participantsAbove1: 1,
+      followersAbove0: 8,
       followersAbove1: 1,
-      countsKnown: true,
     })
     expect(report).toContain('Комментарии заметок: не посчитано')
     expect(report).toContain('- Лиды: активные 2, архивные 1')
@@ -307,7 +309,7 @@ describe('пробный прогон', () => {
       if (path !== '/api/v2/deals' && path !== '/api/v2/deals/archived') return undefined
       return editData(await real(), (deals) => deals.map(({ products_count: _, ...rest }) => rest))
     })
-    expect(result.deals).toMatchObject({ countsKnown: true, productsCounted: false })
+    expect(result.deals).toMatchObject({ withProducts: null, participantsAbove1: 1 })
     expect(result.packages?.find((p) => p.name === 'Пакет')).toMatchObject({
       dealsWithValue: 2,
       dealsWithValueAndProducts: null,
@@ -373,6 +375,106 @@ describe('пробный прогон', () => {
     expect(result.deals?.withoutContact).toBe(2)
     expect(result.deals?.withoutContactOpen).toBe(1)
   })
+
+  it('нет participants_count и followers_count у части сделок — каждое пишет «не посчитано», а не 0', async () => {
+    const { result, report, summary } = await probeWith(async (path, real) => {
+      if (path === '/api/v2/deals') {
+        return editData(await real(), (deals) =>
+          deals.map(({ participants_count: _, ...rest }) => rest),
+        )
+      }
+      if (path !== '/api/v2/deals/archived') return undefined
+      return editData(await real(), (deals) => deals.map(({ followers_count: _, ...rest }) => rest))
+    })
+    expect(result.deals).toMatchObject({
+      withProducts: 2,
+      participantsAbove0: null,
+      participantsAbove1: null,
+      followersAbove0: null,
+      followersAbove1: null,
+    })
+    expect(report).toContain('- Сделки с товарами (`products_count > 0`): 2')
+    expect(report).toContain(
+      '- Сделки с участниками: `participants_count > 0` — не посчитано, `> 1` (кроме основного контакта) — не посчитано',
+    )
+    expect(report).toContain(
+      '- Сделки с подписчиками: `followers_count > 0` — не посчитано, `> 1` (кроме ответственного) — не посчитано',
+    )
+    expect(summary.join('\n')).toContain(
+      'С товарами: 2; с участниками сверх основного: не посчитано; с подписчиками сверх одного: не посчитано',
+    )
+  })
+
+  it('шаг «товары каталога» не прошёл — каталог и варианты «Пакета» без товара: «не посчитано»', async () => {
+    const { result, report, summary } = await probeWith(async (path) =>
+      path === '/api/v2/products' ? new Response('{}', { status: 404 }) : undefined,
+    )
+    expect(result.products).toEqual({ names: null, notVariants: null })
+    expect(result.packages?.find((p) => p.name === 'Пакет')?.variantsWithoutProduct).toBeNull()
+    expect(report).toContain('- варианты, которых нет среди товаров каталога: не посчитано')
+    expect(report).toContain(
+      '## Товары каталога\n\n- всего: не посчитано\n- названия: не посчитано',
+    )
+    expect(report).toContain('- товары, которых нет среди вариантов полей «Пакет»: не посчитано')
+    const text = summary.join('\n')
+    expect(text).toContain('товары каталога не посчитано')
+    expect(text).toMatch(/«Пакет»: .*вариантов без товара не посчитано/)
+  })
+
+  it('шаг «файлы» не прошёл — связь картинок с файлами: «не посчитано», а не 0', async () => {
+    const { result, report } = await probeWith(async (path) =>
+      path === '/v1/files' ? new Response('{}', { status: 404 }) : undefined,
+    )
+    expect(result.notes).toMatchObject({
+      withImg: 3,
+      withImgAndNoteFile: null,
+      imagesMatchingFileId: null,
+    })
+    expect(report).toContain(
+      '- из них с файлом в `/v1/files`, привязанным к заметке (`note_id`): не посчитано',
+    )
+    expect(report).toContain(
+      '- картинок, в адресе которых есть id файла из `/v1/files`: не посчитано',
+    )
+  })
+
+  it('шаг «поля» не прошёл — разделов полей контактов и организаций нет', async () => {
+    const { result, report } = await probeWith(async (path) =>
+      path === '/api/v2/personFields' ? new Response('{}', { status: 404 }) : undefined,
+    )
+    expect(result.persons?.total).toBe(3)
+    expect(result.personFields).toBeUndefined()
+    expect(result.organizationFields).toBeUndefined()
+    expect(report).not.toContain('## Поля контактов')
+    expect(report).not.toContain('## Поля организаций')
+  })
+
+  it('номер записи из пути ошибки не попадает в отчёт и итог', async () => {
+    const { result, report, summary } = await probeWith(async (path) =>
+      path === '/v1/deals/1001/changelog' ? new Response('{}', { status: 500 }) : undefined,
+    )
+    expect(result.skipped).toEqual([
+      {
+        stage: 'changelog сделок',
+        reason: 'Pipedrive ответил 500 на GET /v1/deals/{id}/changelog',
+      },
+    ])
+    expect(`${report}\n${summary.join('\n')}`).not.toContain('1001')
+  })
+})
+
+describe('текст ошибки без номеров', () => {
+  it('числа в пути — {id}, остальные числа остаются', () => {
+    expect(withoutIds('Pipedrive ответил 404 на GET /v1/deals/1234/changelog')).toBe(
+      'Pipedrive ответил 404 на GET /v1/deals/{id}/changelog',
+    )
+    expect(withoutIds('израсходовано 30 из 50, GET /v1/files/77 стоит 20')).toBe(
+      'израсходовано 30 из 50, GET /v1/files/{id} стоит 20',
+    )
+    expect(withoutIds('Pipedrive ответил 404 на GET /api/v2/deals/archived')).toBe(
+      'Pipedrive ответил 404 на GET /api/v2/deals/archived',
+    )
+  })
 })
 
 describe('адреса картинок', () => {
@@ -384,6 +486,13 @@ describe('адреса картинок', () => {
     })
     expect(classifyImageUrl('https://img.example.net/Olga%20Ivanova/selfie.JPG').pattern).toBe(
       'https://img.example.net/{…}/{…}.jpg',
+    )
+    // Расширение — только из списка расширений картинок: `.kim` — часть имени, а не расширение.
+    expect(classifyImageUrl('https://img.example.net/photos/olga.kim').pattern).toBe(
+      'https://img.example.net/photos/{…}',
+    )
+    expect(classifyImageUrl('https://img.example.net/a/b.webp').pattern).toBe(
+      'https://img.example.net/{…}/{…}.webp',
     )
     expect(classifyImageUrl('cid:abc@mail').kind).toBe('вложение письма')
     expect(classifyImageUrl('/relative/olga.png').kind).toBe('не адрес')

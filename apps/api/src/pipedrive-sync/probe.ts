@@ -79,7 +79,8 @@ export interface PackageStat {
   dealsWithValueAndProducts: number | null
   /** Сделок, где среди товаров есть товар с названием варианта поля; `null` — не посчитано. */
   dealsWithMatchingProduct: number | null
-  variantsWithoutProduct: string[]
+  /** `null` — не посчитано: шаг «товары каталога» не прошёл. */
+  variantsWithoutProduct: string[] | null
 }
 
 export interface ImagePattern {
@@ -123,14 +124,15 @@ export interface ProbeResult {
     lostWithoutReason: number
     unknownOwnerDeals: number
     unknownOwners: number
-    withProducts: number
-    participantsAbove0: number
-    participantsAbove1: number
-    followersAbove0: number
-    followersAbove1: number
-    countsKnown: boolean
-    /** `products_count` пришёл у каждой сделки: иначе «с товарами» — не посчитано, а не 0. */
-    productsCounted: boolean
+    /**
+     * Сделок с товарами, участниками, подписчиками; `null` — не посчитано: Pipedrive прислал
+     * `products_count`, `participants_count` или `followers_count` не у каждой сделки.
+     */
+    withProducts: number | null
+    participantsAbove0: number | null
+    participantsAbove1: number | null
+    followersAbove0: number | null
+    followersAbove1: number | null
     customKeysSeen: number
   }
   dealFields?: FieldStat[]
@@ -138,7 +140,8 @@ export interface ProbeResult {
   organizationFields?: FieldStat[]
   keyFields?: KeyFieldStat[]
   packages?: PackageStat[]
-  products?: { names: string[]; notVariants: string[] }
+  /** `null` — не посчитано: `names` — шаг «товары каталога» не прошёл, `notVariants` — он или «поля». */
+  products?: { names: string[] | null; notVariants: string[] | null }
   changelog?: ChangelogSample[]
   persons?: { total: number; deleted: number; unknownOwners: number; customKeysSeen: number }
   organizations?: { total: number; deleted: number; unknownOwners: number; customKeysSeen: number }
@@ -149,8 +152,9 @@ export interface ProbeResult {
     total: number
     withImg: number
     images: ImagePattern[]
-    withImgAndNoteFile: number
-    imagesMatchingFileId: number
+    /** `null` — не посчитано: шаг «файлы» не прошёл. */
+    withImgAndNoteFile: number | null
+    imagesMatchingFileId: number | null
   }
   limits: LimitHeader[]
   budget: PipedriveBudget | null
@@ -216,10 +220,11 @@ export async function probePipedrive(options: ProbeOptions): Promise<ProbeResult
   } catch (error) {
     if (!(error instanceof PipedriveError)) throw error
     // Текст ошибок клиента — метод, путь и код ответа, без тела и без токена.
+    const message = withoutIds(error.message)
     result.stopped =
       error instanceof PipedriveBudgetExceeded
-        ? `${error.message}. Предел прогона — --max-tokens ${options.maxTokens}; отчёт неполный`
-        : error.message
+        ? `${message}. Предел прогона — --max-tokens ${options.maxTokens}; отчёт неполный`
+        : message
   }
   result.limits = recorder.headers()
   result.budget = client.budget()
@@ -249,7 +254,7 @@ async function collect(
         throw error
       }
       if (!(error instanceof PipedriveError)) throw error
-      result.skipped.push({ stage: name, reason: error.message })
+      result.skipped.push({ stage: name, reason: withoutIds(error.message) })
       return false
     }
   }
@@ -288,7 +293,7 @@ async function collect(
   })
 
   const catalog = new Map<number, string>()
-  await stage('товары каталога', async () => {
+  const catalogRead = await stage('товары каталога', async () => {
     for (const p of await readCursor(client, '/api/v2/products')) {
       const pid = id(p.id)
       if (pid !== null) catalog.set(pid, text(p.name))
@@ -305,8 +310,9 @@ async function collect(
   const dealIdsByYear = new Map<string, number[]>()
   const pairs = new Map<string, number>()
   const unknownOwners = new Set<number>()
-  /** Сделок без `products_count`: хоть одна — числа «с товарами» неизвестны, а не 0. */
-  let productsMissing = 0
+  /** Сделок без `products_count`, `participants_count`, `followers_count`: хоть одна — число неизвестно, а не 0. */
+  const missing = { products: 0, participants: 0, followers: 0 }
+  const above = { products0: 0, participants0: 0, participants1: 0, followers0: 0, followers1: 0 }
 
   const addDeal = (d: Rec, archived: boolean) => {
     const dealId = id(d.id)
@@ -345,13 +351,18 @@ async function collect(
     const products = numberOrNull(d.products_count)
     const participants = numberOrNull(d.participants_count)
     const followers = numberOrNull(d.followers_count)
-    if (products !== null || participants !== null || followers !== null) deals.countsKnown = true
-    if (products === null) productsMissing++
-    if ((products ?? 0) > 0) deals.withProducts++
-    if ((participants ?? 0) > 0) deals.participantsAbove0++
-    if ((participants ?? 0) > 1) deals.participantsAbove1++
-    if ((followers ?? 0) > 0) deals.followersAbove0++
-    if ((followers ?? 0) > 1) deals.followersAbove1++
+    if (products === null) missing.products++
+    else if (products > 0) above.products0++
+    if (participants === null) missing.participants++
+    else {
+      if (participants > 0) above.participants0++
+      if (participants > 1) above.participants1++
+    }
+    if (followers === null) missing.followers++
+    else {
+      if (followers > 0) above.followers0++
+      if (followers > 1) above.followers1++
+    }
 
     const custom = rec(d.custom_fields)
     dealCounter.add(custom, pipeline)
@@ -394,7 +405,12 @@ async function collect(
     stat.deals += count
     deals.openPairs.set(pipeline, stat)
   }
-  deals.productsCounted = productsMissing === 0
+  const known = (field: keyof typeof missing, n: number) => (missing[field] === 0 ? n : null)
+  deals.withProducts = known('products', above.products0)
+  deals.participantsAbove0 = known('participants', above.participants0)
+  deals.participantsAbove1 = known('participants', above.participants1)
+  deals.followersAbove0 = known('followers', above.followers0)
+  deals.followersAbove1 = known('followers', above.followers1)
   // Шаг «сделки» или «поля» не прошёл целиком — числа неполные: в отчёт они не идут (шаг уже в
   // разделе «Не посчитано»), а не выдаются за настоящие нули.
   const dealNumbersKnown = dealsRead && fieldsRead
@@ -455,18 +471,21 @@ async function collect(
           name: field.name,
           key: field.code,
           dealsWithValue: stat.withValue,
-          dealsWithValueAndProducts: deals.productsCounted ? stat.candidates.size : null,
-          dealsWithMatchingProduct: deals.productsCounted ? matching : null,
-          variantsWithoutProduct: [...field.options.values()].filter(
-            (label) => !catalogNames.has(normalize(label)),
-          ),
+          dealsWithValueAndProducts: deals.withProducts !== null ? stat.candidates.size : null,
+          dealsWithMatchingProduct: deals.withProducts !== null ? matching : null,
+          variantsWithoutProduct: catalogRead
+            ? [...field.options.values()].filter((label) => !catalogNames.has(normalize(label)))
+            : null,
         }
       })
     })
   const variantNames = new Set(packageFields.flatMap((f) => [...f.options.values()].map(normalize)))
   result.products = {
-    names: [...catalog.values()],
-    notVariants: [...catalog.values()].filter((name) => !variantNames.has(normalize(name))),
+    names: catalogRead ? [...catalog.values()] : null,
+    notVariants:
+      catalogRead && fieldsRead
+        ? [...catalog.values()].filter((name) => !variantNames.has(normalize(name)))
+        : null,
   }
 
   if (dealsRead)
@@ -497,8 +516,9 @@ async function collect(
     })
 
   await stage('контакты', async () => {
+    // Шаг «поля» не прошёл — полей контактов и организаций в отчёте нет (а не пустой список).
     result.persons = await countPeople(client, '/api/v2/persons', personFields, userIds, (s) => {
-      result.personFields = s
+      if (fieldsRead) result.personFields = s
     })
   })
   await stage('организации', async () => {
@@ -508,7 +528,7 @@ async function collect(
       orgFields,
       userIds,
       (s) => {
-        result.organizationFields = s
+        if (fieldsRead) result.organizationFields = s
       },
     )
   })
@@ -536,7 +556,7 @@ async function collect(
 
   const fileIds = new Set<number>()
   const notesWithFile = new Set<number>()
-  await stage('файлы', async () => {
+  const filesRead = await stage('файлы', async () => {
     const stat = { total: 0, totalBytes: 0, withNote: 0, inline: 0 }
     for (const f of list(await client.getAll('/v1/files'))) {
       stat.total++
@@ -590,8 +610,8 @@ async function collect(
       images: [...patterns.values()]
         .map(({ kind, pattern, images, notes }) => ({ kind, pattern, images, notes }))
         .sort((a, b) => b.images - a.images),
-      withImgAndNoteFile,
-      imagesMatchingFileId,
+      withImgAndNoteFile: filesRead ? withImgAndNoteFile : null,
+      imagesMatchingFileId: filesRead ? imagesMatchingFileId : null,
     }
   })
 }
@@ -663,13 +683,11 @@ function newDealStats(): NonNullable<ProbeResult['deals']> {
     lostWithoutReason: 0,
     unknownOwnerDeals: 0,
     unknownOwners: 0,
-    withProducts: 0,
-    participantsAbove0: 0,
-    participantsAbove1: 0,
-    followersAbove0: 0,
-    followersAbove1: 0,
-    countsKnown: false,
-    productsCounted: false,
+    withProducts: null,
+    participantsAbove0: null,
+    participantsAbove1: null,
+    followersAbove0: null,
+    followersAbove1: null,
     customKeysSeen: 0,
   }
 }
@@ -746,6 +764,9 @@ export function imageSources(html: string): string[] {
   }
   return sources
 }
+
+/** Расширения картинок, которые показываются у последнего сегмента; иное (`olga.kim`) — `{…}`. */
+const IMAGE_EXTENSION = /\.(png|jpe?g|gif|webp|svg|bmp|heic|tiff?)$/i
 
 /** Сегменты пути, которые показываются как есть: служебные слова, не id и не имена. */
 const KNOWN_SEGMENTS = new Set([
@@ -827,7 +848,7 @@ export function classifyImageUrl(src: string): {
       return '{число}'
     }
     if (KNOWN_SEGMENTS.has(segment.toLowerCase())) return segment.toLowerCase()
-    const ext = index === segments.length - 1 ? /\.([a-z0-9]{2,5})$/i.exec(segment)?.[1] : undefined
+    const ext = index === segments.length - 1 ? IMAGE_EXTENSION.exec(segment)?.[1] : undefined
     return ext ? `{…}.${ext.toLowerCase()}` : '{…}'
   })
   return {
@@ -906,20 +927,15 @@ export function renderProbeReport(result: ProbeResult): string {
     )
 
     lines.push('## Товары, участники и подписчики сделок', '')
-    if (d.countsKnown) {
-      lines.push(
-        `- Сделки с товарами (\`products_count > 0\`): ${d.productsCounted ? d.withProducts : 'не посчитано — `products_count` пришёл не у всех сделок'}`,
-      )
-      lines.push(
-        `- Сделки с участниками: \`participants_count > 0\` — ${d.participantsAbove0}, \`> 1\` (кроме основного контакта) — ${d.participantsAbove1}`,
-      )
-      lines.push(
-        `- Сделки с подписчиками: \`followers_count > 0\` — ${d.followersAbove0}, \`> 1\` (кроме ответственного) — ${d.followersAbove1}`,
-      )
-    } else {
-      lines.push(
-        '- не посчитано: Pipedrive не прислал `products_count`, `participants_count`, `followers_count`',
-      )
+    lines.push(`- Сделки с товарами (\`products_count > 0\`): ${counted(d.withProducts)}`)
+    lines.push(
+      `- Сделки с участниками: \`participants_count > 0\` — ${counted(d.participantsAbove0)}, \`> 1\` (кроме основного контакта) — ${counted(d.participantsAbove1)}`,
+    )
+    lines.push(
+      `- Сделки с подписчиками: \`followers_count > 0\` — ${counted(d.followersAbove0)}, \`> 1\` (кроме ответственного) — ${counted(d.followersAbove1)}`,
+    )
+    if ([d.withProducts, d.participantsAbove0, d.followersAbove0].includes(null)) {
+      lines.push('- «не посчитано» — Pipedrive прислал это поле не у каждой сделки')
     }
     lines.push(
       '- Комментарии заметок: не посчитано — Pipedrive отдаёт их только запросом на каждую заметку',
@@ -1001,17 +1017,18 @@ export function renderProbeReport(result: ProbeResult): string {
         `- из них уже с товаром этого пакета: ${p.dealsWithMatchingProduct ?? 'не посчитано'}`,
       )
       lines.push(
-        `- варианты, которых нет среди товаров каталога: ${p.variantsWithoutProduct.length ? p.variantsWithoutProduct.map(cell).join(', ') : 'нет'}`,
+        `- варианты, которых нет среди товаров каталога: ${names(p.variantsWithoutProduct, 'нет')}`,
         '',
       )
     }
   }
   if (result.products) {
+    const { names: products, notVariants } = result.products
     lines.push('## Товары каталога', '')
-    lines.push(`- всего: ${result.products.names.length}`)
-    lines.push(`- названия: ${result.products.names.map(cell).join(', ') || '—'}`)
+    lines.push(`- всего: ${counted(products?.length ?? null)}`)
+    lines.push(`- названия: ${names(products, '—')}`)
     lines.push(
-      `- товары, которых нет среди вариантов полей «Пакет»: ${result.products.notVariants.map(cell).join(', ') || 'нет'}`,
+      `- товары, которых нет среди вариантов полей «Пакет»: ${names(notVariants, 'нет')}`,
       '',
     )
   }
@@ -1060,10 +1077,10 @@ export function renderProbeReport(result: ProbeResult): string {
     lines.push('## Картинки в заметках', '')
     lines.push(`- заметок с \`<img\`: ${n.withImg}`)
     lines.push(
-      `- из них с файлом в \`/v1/files\`, привязанным к заметке (\`note_id\`): ${n.withImgAndNoteFile}`,
+      `- из них с файлом в \`/v1/files\`, привязанным к заметке (\`note_id\`): ${counted(n.withImgAndNoteFile)}`,
     )
     lines.push(
-      `- картинок, в адресе которых есть id файла из \`/v1/files\`: ${n.imagesMatchingFileId}`,
+      `- картинок, в адресе которых есть id файла из \`/v1/files\`: ${counted(n.imagesMatchingFileId)}`,
       '',
     )
     if (n.images.length) {
@@ -1134,11 +1151,9 @@ export function probeSummary(result: ProbeResult): string[] {
       `Без контакта: ${d.withoutContact} (открытых ${d.withoutContactOpen}); пары «контакт и воронка» с ≥ 2 открытыми: ${pairs} (сделок ${pairDeals}); проигранные без причины: ${d.lostWithoutReason}; ответственный не найден: ${d.unknownOwnerDeals}`,
     )
     lines.push(`Валюты: ${formatCounts(d.currencies)}`)
-    if (d.countsKnown) {
-      lines.push(
-        `С товарами: ${d.productsCounted ? d.withProducts : 'не посчитано'}; с участниками сверх основного: ${d.participantsAbove1}; с подписчиками сверх одного: ${d.followersAbove1}`,
-      )
-    }
+    lines.push(
+      `С товарами: ${counted(d.withProducts)}; с участниками сверх основного: ${counted(d.participantsAbove1)}; с подписчиками сверх одного: ${counted(d.followersAbove1)}`,
+    )
   }
   const records: string[] = []
   if (result.persons) records.push(`контакты ${result.persons.total}`)
@@ -1155,7 +1170,9 @@ export function probeSummary(result: ProbeResult): string[] {
   if (result.leads) {
     records.push(`лиды ${result.leads.active ?? '?'} (архивные ${result.leads.archived ?? '?'})`)
   }
-  if (result.products) records.push(`товары каталога ${result.products.names.length}`)
+  if (result.products) {
+    records.push(`товары каталога ${counted(result.products.names?.length ?? null)}`)
+  }
   if (records.length) lines.push(`Записи: ${records.join(', ')}`)
   if (result.users) {
     lines.push(
@@ -1170,7 +1187,7 @@ export function probeSummary(result: ProbeResult): string[] {
   }
   for (const p of result.packages ?? []) {
     lines.push(
-      `«${p.name}»: сделок ${p.dealsWithValue}, с товарами ${p.dealsWithValueAndProducts ?? 'не посчитано'}, уже с товаром пакета ${p.dealsWithMatchingProduct ?? 'не посчитано'}; вариантов без товара ${p.variantsWithoutProduct.length}`,
+      `«${p.name}»: сделок ${p.dealsWithValue}, с товарами ${p.dealsWithValueAndProducts ?? 'не посчитано'}, уже с товаром пакета ${p.dealsWithMatchingProduct ?? 'не посчитано'}; вариантов без товара ${counted(p.variantsWithoutProduct?.length ?? null)}`,
     )
   }
   if (result.changelog?.length) {
@@ -1227,6 +1244,25 @@ function text(value: unknown): string {
 
 function numberOrNull(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+/** Число или «не посчитано» (`null` — шаг не прошёл или Pipedrive не прислал поле). */
+function counted(value: number | null): string {
+  return value === null ? 'не посчитано' : String(value)
+}
+
+/** Названия через запятую; пустой список — `empty`, `null` — «не посчитано». */
+function names(list: string[] | null, empty: string): string {
+  if (list === null) return 'не посчитано'
+  return list.map(cell).join(', ') || empty
+}
+
+/**
+ * Текст ошибки клиента без чисел в пути: `GET /v1/deals/1234/changelog` →
+ * `GET /v1/deals/{id}/changelog` — номер сделки не попадает в отчёт и итог.
+ */
+export function withoutIds(message: string): string {
+  return message.replace(/\/\d+(?=[/?\s:,.;)]|$)/g, '/{id}')
 }
 
 /** id: число, строка из цифр или объект `{ value }` / `{ id }` (так бывает в v1). */
