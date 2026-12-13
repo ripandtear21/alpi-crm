@@ -183,3 +183,41 @@ Code: `apps/api/src/pipedrive-sync/fields.ts:636-650` · key lines: 641, 642, 64
 3. Что будет в `pipedrive_unmapped` после повтора записи, у которой все значения легли в CRM?
    - Ответ: ключ `custom_fields` убирается из строки, а другие ключи, которые пишут другие тикеты, остаются.
    - Строки: `apps/api/src/pipedrive-sync/fields.ts:626-634`
+
+## 9. Что нашёл review и что осталось
+
+> VERIFIED
+>
+> Act on пункт прошлого вердикта (комментарий 7662672067) исправлен: при смене типа в Pipedrive тип поля в CRM остаётся прежним, проход не падает.
+>
+> Act on: ничего.
+>
+> Consider:
+> - `apps/api/src/pipedrive-sync/fields.ts:338`, `:570-572` — проблема `FIELD_TYPE_CHANGED` открывается и не закрывается, если тип в Pipedrive вернут обратно (так же, как `FIELD_DELETED`). Значения нового вида дают ещё и `UNMAPPED_FIELD` по тому же ключу — на одно поле две проблемы. Закрытие проблем — тикет 16 (опрос изменений).
+>
+> Noted:
+> - `apps/api/src/pipedrive-sync/fields.ts:262-263`, `:325-327` — тип связанного поля берётся из CRM, варианты заводятся только по нему; `:559-564` — при несовпадении типов значение уходит в `pipedrive_unmapped`.
+> - Обратный случай (single_option → varchar в Pipedrive) проверен тестом `apps/api/src/pipedrive-sync/fields.test.ts:571-630`: варианты сохраняются, значение не пишется как id варианта.
+> - Связанное поле с ставшим неподдержанным типом теперь даёт `FIELD_TYPE_CHANGED`, а не `UNMAPPED_FIELD`; название и позиция продолжают обновляться — согласуется с Code story.
+> - В «Результате» тикета записаны решения: видимость по воронкам, единая группа «Pipedrive» (подтвердить владельцу), смена типа не переносится.
+>
+> Проверено: vitest по 2 файлам (39 тестов) exit 0, `pnpm lint` exit 0, `pnpm typecheck` exit 0, story-check exit 0, два мутанта на новой проверке типа — красные.
+> Не удалось проверить: третий мутант исполнителя не повторялся.
+>
+> Review depth: low
+> Review tokens: 51739
+>
+> Could not verify: третий мутант исполнителя не повторялся; вид составных значений v2 на живом Pipedrive (тикет 23)
+
+Code: `apps/api/src/pipedrive-sync/fields.ts:338-338` · key lines: 338
+
+```ts
+  for (const key of report.retyped) await raiseIssue(db, issue(key, FIELD_TYPE_CHANGED))
+```
+
+Code: `apps/api/src/pipedrive-sync/fields.ts:262-263` · key lines: 262
+
+```ts
+      const type = existing ? (existing.type as FieldType) : pdType
+      if (existing && pdType !== type) report.retyped.push(pd.key)
+```

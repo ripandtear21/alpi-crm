@@ -229,3 +229,80 @@ export function MirrorBanner({ api }: { api: MirrorApi }) {
 3. Почему регистрация с неверным ключом в проект в зеркале получает 401, а не 409?
    - Ответ: флаг проекта читается только после проверки ключа источника — проект известен лишь из источника, и ответ не выдаёт режим проекта тому, у кого нет ключа.
    - Строки: `apps/api/src/intake/auth.ts:102-124`
+
+## 11. Что нашёл review и что осталось
+
+> VERIFIED
+>
+> Act on: ничего.
+>
+> Consider:
+> - Пункт 1: ключ API получает 409 на сделку, контакт и задачу, а на файл, массовую операцию и восстановление из корзины — 403 `API_KEY_NOT_ALLOWED`. Эти маршруты закрыты ключу и вне зеркала (`apps/api/src/middleware/mirror-mode.test.ts:603`), запись не происходит (`:388`, снимок базы). Отклонение допустимо.
+> - Пункт 5: тест перебирает все маршруты Hono из `createApp(...).routes` (`mirror-mode.test.ts:115`), а не только OpenAPI — шире заказанного; обработчиков `.all()`/`.mount()` вне перебора нет, кроме 404 в `apps/api/src/intake/auth.ts:162`.
+> - `mirror-mode.test.ts:441` — GET проверен на 29 путях, без `/v1/registrations`, `/v1/notifications`, `/v1/view-settings`, `/v1/search`, `/audit`, `/v1/merges`; слой не трогает GET/HEAD/OPTIONS (`mirror-mode.ts:55`).
+> - `apps/api/src/projects/projects.ts:82` — [low] JSDoc `currentProjectRoutes` остался над новым `interface CurrentProject`.
+>
+> Noted:
+> - Обход не найден: слой после `projectContext` и до `idempotency()` (`apps/api/src/app.ts:322`); выше пишут только `/auth/*`, `/me/preferences`, `/projects`, `/system-audit`. Переопределения метода нет; путь `/v1/%64eals/:id` закрыт.
+> - Приём регистраций: отказ после проверки ключа источника (`apps/api/src/intake/auth.ts:102-123`); `last_used_at` обновляется и в зеркале.
+> - Без строки проекта слой закрывает запись (`mirror-mode.ts:99`).
+> - Задачи pg-boss, поставленные до включения зеркала, выполнятся — долг тикета 15.
+>
+> Проверено: vitest по 3 файлам (31 тест) exit 0, `pnpm lint` exit 0, `pnpm typecheck` exit 0, story-check exit 0, мутант PATCH в `READ_METHODS` — 4 теста красные.
+> Не удалось проверить: скриншоты полосы в светлой и тёмной теме; задачи очереди после включения зеркала.
+>
+> Review depth: low
+> Review tokens: 77681
+>
+> Could not verify: скриншоты полосы в светлой и тёмной теме; задачи очереди после включения зеркала
+
+Code: `apps/api/src/middleware/mirror-mode.test.ts:603-603` · key lines: 603
+
+```ts
+    it('ключ API: открытые ключу запросы проходят; файл, массовая операция и корзина закрыты ключу и вне зеркала', async () => {
+```
+
+Code: `apps/api/src/intake/auth.ts:162-162` · key lines: 162
+
+```ts
+      .all('*', (c) => problem(c, 404, 'NOT_FOUND'))
+```
+
+Code: `apps/api/src/projects/projects.ts:82-82` · key lines: 82
+
+```ts
+
+```
+
+Code: `apps/api/src/app.ts:322-322` · key lines: 322
+
+```ts
+      .use('*', mirrorMode())
+```
+
+Code: `apps/api/src/intake/auth.ts:102-123` · key lines: 102
+
+```ts
+    const mirror = await withProject(db, source.projectId, async (trx) => {
+      await trx
+        .updateTable('intake_source')
+        .set({ last_used_at: sql`now()` })
+        .where('id', '=', source.id)
+        .where((eb) =>
+          eb.or([
+            eb('last_used_at', 'is', null),
+            eb('last_used_at', '<', sql<Date>`now() - ${LAST_USED_PRECISION}::interval`),
+          ]),
+        )
+        .execute()
+      const project = await trx
+        .selectFrom('project')
+        .select('pipedrive_mirror')
+        .where('id', '=', source.projectId)
+        .executeTakeFirst()
+      return project?.pipedrive_mirror !== false
+    })
+    // Проект в зеркале Pipedrive (тикет crm-pipedrive-sync/04, ADR 0008): регистрации до дня
+    // перехода идут в Pipedrive — отказ до обработчика, строки во входящих нет.
+    if (mirror) return problem(c, 409, 'PROJECT_MIRROR_READ_ONLY')
+```

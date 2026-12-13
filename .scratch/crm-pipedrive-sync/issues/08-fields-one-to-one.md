@@ -1,7 +1,8 @@
 # Поля 1:1 как в Pipedrive, в том числе поля «Франча»
 
 Type: task
-Status: claimed 2026-12-13T00:01Z
+Status: done 2026-12-13T14:07Z
+PR: #323
 Branch: crm-pipedrive-sync/08
 Blocked by: 01, 02
 Source: решения владельца 2026-12-04 (поля 1:1 на время перехода, чистка потом; поля «Франча» завести — сейчас их нет, `packages/db/src/presets/project-preset.ts:142`; ADR 0008); .scratch/crm-pipedrive-sync/spec.md («Подтверждено владельцем 2026-12-04»: поля в проект — только с данными; «Решения при внесении ответов — подтверждены владельцем 2026-12-04»: какие поля — бронь и пакеты); ответ владельца B 2026-12-04 — бронь, оплаты, пакеты — строки товаров сделки, отдельных полей нет (тикет 27); решение владельца 2026-12-04 «как в Pipedrive» — поля платёжной страницы («Страница оплаты», «Дата (страница оплаты)», «Сделка WFP», «Планирует оплату») — обычные поля сделки 1:1, видны в карточке; docs/research/pipedrive-fields-audit.md (строки «Пакет», «Пакет послуг», «Дата брони», «Після броні», «Страница оплаты»); docs/research/pipedrive-sync.md (раздел 4.1, п. 4)
@@ -49,6 +50,7 @@ Source: решения владельца 2026-12-04 (поля 1:1 на врем
 - [ ] Тест `apps/api/src/cli/project-preset.test.ts` проходит без правок (данные пресетов не менялись).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/cli/project-preset.test.ts` exit 0 · mac - · b4f9df9fc7774c8299acc7b9875972d8fbab490e
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/49117679898 · ci - · 2debf1730d994334ca6c3d409a7309b999139708
 
 ## Результат
 
