@@ -1,7 +1,8 @@
 # Пользователи Pipedrive: активные и отключённые, участие в проектах
 
 Type: task
-Status: open 2026-12-13T18:52Z
+Status: done 2026-12-13T19:33Z
+PR: #326
 Risk: high
 Blocked by: 01, 02
 Source: возражение 3 критика (`docs/product/critic/crm-pipedrive-sync-2026-12-04.md`, принято оркестратором 2026-12-04: временный пароль во время зеркала); решение владельца 2026-12-04 (отключённые пользователи переносятся отключёнными; ADR 0008); .scratch/crm-mvp/issues/11-import-readiness.md («Пользователи»); .scratch/crm-pipedrive-sync/spec.md («Запись», «Подтверждено владельцем 2026-12-04»: роль «менеджер»)
@@ -56,6 +57,7 @@ Source: возражение 3 критика (`docs/product/critic/crm-pipedriv
   - evidence: test-run pass · `pnpm vitest run apps/api/src/middleware/mirror-mode.test.ts apps/api/src/pipedrive-sync/users.test.ts apps/api/src/members/members.test.ts apps/web/src/routes/settings/members-page.test.tsx` exit 0 · mac - · d3531dc6
   - evidence: test-run pass · `pnpm vitest run apps/api/src/middleware/mirror-mode.test.ts apps/api/src/pipedrive-sync/users.test.ts apps/api/src/members/members.test.ts apps/web/src/routes/settings/members-page.test.tsx apps/api/src/events/delivery.test.ts` exit 0 · mac - · bd86bc1e
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/49153370126 · ci - · 993c92a8bc92bb4b4ab10752f394be664406a6b5
 
 Проверка: max-review и линза безопасности (`security`) — создание пользователей, участие и роли.
 
