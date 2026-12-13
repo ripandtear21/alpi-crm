@@ -1,7 +1,8 @@
 # Товары сделок
 
 Type: task
-Status: open
+Status: claimed 2026-12-13T22:50Z
+Branch: crm-pipedrive-sync/12
 Blocked by: 11, 29
 Source: решение владельца 2026-12-04 (перенос товаров; ADR 0008); .scratch/crm-pipedrive-sync/spec.md («Запись»); docs/research/pipedrive-sync.md (раздел 2: `GET /api/v2/deals/products?deal_ids=…`, до 100 сделок за запрос)
 
@@ -23,10 +24,31 @@ Source: решение владельца 2026-12-04 (перенос товар�
 ## Done when
 
 - [ ] Тест (поддельный Pipedrive): у сделки два товара — две строки с количеством и ценой; сумма сделки не изменилась.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deal-products.test.ts` exit 0 · mac - · e034c1a1c8062b56d3fbbf2f3acbe2396cb6998d
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deal-products.test.ts` exit 0 · mac - · d38b9808993a40e8166a3540bdafe59e7ef05fc1
 - [ ] Тест: один товар удалён в Pipedrive — строка удалена; повтор без изменений — без изменений.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deal-products.test.ts` exit 0 · mac - · e034c1a1c8062b56d3fbbf2f3acbe2396cb6998d
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deal-products.test.ts` exit 0 · mac - · d38b9808993a40e8166a3540bdafe59e7ef05fc1
 - [ ] Тест: запрос идёт пачкой по 100 сделок, сделки без товаров не запрашиваются.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deal-products.test.ts` exit 0 · mac - · e034c1a1c8062b56d3fbbf2f3acbe2396cb6998d
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deal-products.test.ts` exit 0 · mac - · d38b9808993a40e8166a3540bdafe59e7ef05fc1
 - [ ] Тест: `webhook_event` пуст.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deal-products.test.ts` exit 0 · mac - · e034c1a1c8062b56d3fbbf2f3acbe2396cb6998d
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deal-products.test.ts` exit 0 · mac - · d38b9808993a40e8166a3540bdafe59e7ef05fc1
 - [ ] Тест: строка товара без ссылки `deal_product` (её пишет тикет 27) при повторе не удаляется.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deal-products.test.ts` exit 0 · mac - · e034c1a1c8062b56d3fbbf2f3acbe2396cb6998d
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deal-products.test.ts` exit 0 · mac - · d38b9808993a40e8166a3540bdafe59e7ef05fc1
 - [ ] `pnpm verify` зелёный.
 
 ## Результат
+
+- `apps/api/src/pipedrive-sync/deal-products.ts`: `toDealProduct` (строка `/api/v2/deals/products` в вид CRM), `fetchDealProducts` (пачки по `DEAL_PRODUCTS_BATCH = 100` сделок; спрашиваются только живые сделки с `products_count > 0` или без `products_count`), `writeDealProducts` (запись по ответу `fetchDealProducts` для тех же сделок). Тест — `deal-products.test.ts`.
+- Строки пишутся в проект живой копии сделки (сделки пишет `deals.ts` раньше). Копия в корзине — не копия. Ссылка слитой сделки, которая ведёт на копию победителя, строк не трогает: пишет только основной id копии (`pipedriveIds`). Сделка удалена в Pipedrive — строки не трогаются (уходят со сделкой), проблемы её строк закрываются.
+- Строка CRM — `deal_product` со ссылкой `deal_product` (id строки Pipedrive): товар каталога по ссылке `product`, количество, цена за единицу (`item_price`), `created_at` и `updated_at` — `add_time` и `update_time` Pipedrive (их роль приложения вставляет сама). Сумма сделки не меняется (ADR 0003).
+- Повтор приводит состав к Pipedrive: новые строки добавляются; версия строки Pipedrive старше записанной (`update_time` против `updated_at` строки) ничего не меняет — и у своей сделки, и у другой, где строка уже лежит; количество и цена обновляются, а те же числа в более новой версии сдвигают только `updated_at` строки (иначе опоздавшая версия между ними перезаписала бы строку); товар сменился — строка заменяется под той же ссылкой (товар строки роль приложения не меняет); строка, которой нет в Pipedrive, удаляется вместе со ссылкой. У сделки с `products_count = 0` строки синхронизации удаляются без запроса. Строки без ссылки `deal_product` (ручные и строки тикета 27 со ссылкой `deal_product_field`) не трогаются. Строку, перенесённую Pipedrive к победителю объединения (с той же или более новой версией), синхронизация переносит к копии победителя.
+- Запись раздела `deal_products` в `pipedrive_unmapped` — от версии строки, записанной в CRM: версия, которая строку не записала (старше записанной или товара нет в каталоге), оставляет прежнюю запись.
+- Долг: строка, которую не записали (товара нет в каталоге), не сдвигает своё время, и опоздавшая версия между записанной и незаписанной может её переписать; удаление строки времени Pipedrive не несёт — опоздавший старый ответ может удалить строку, добавленную позже (следующий проход вернёт).
+- Товара нет в каталоге проекта или он в архиве (триггер `deal_product_active` не ставит архивный товар в строку) — `PENDING_LINK` с `entity = deal_product` в проекте сделки, блокирующая: строка не пишется, прежняя строка остаётся. Живой копии сделки нет ни в одном проекте — такая же проблема аккаунта (без проекта). Закрывается, когда все строки сделки записаны, сделка удалена или в проекте больше нет её копии.
+- Решено без владельца, подтвердить: проблема строк ключена id сделки Pipedrive, а не id строки — её исправляют в сделке, и так её можно закрыть, когда строка ушла из сделки.
+- Решено без владельца, подтвердить: скидка, налог, комментарий, вариация, отключённая строка и количество, которое не целое от 1 до 1 000 000, в строку CRM не ложатся (вариации и скидки — вне MVP). Количество округляется вверх, цена вне пределов — 0; исходные значения — в `pipedrive_unmapped` сделки, раздел `deal_products` (`DEAL_PRODUCTS_KEY`, `fields.ts`). Цена строки — до скидки.
+- Для тикета 15: список сделок нужно читать с `include_fields=products_count` (`DEAL_PRODUCTS_INCLUDE_FIELDS`), иначе за товарами спрашиваются все сделки. Записи `change_log`, `webhook_event` нет (тест).

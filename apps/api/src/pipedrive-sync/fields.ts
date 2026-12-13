@@ -89,6 +89,11 @@ export const FIELD_TYPE_CHANGED = 'FIELD_TYPE_CHANGED'
 export const CUSTOM_FIELDS_KEY = 'custom_fields'
 /** Ключ `pipedrive_unmapped.data` для стандартных полей, которые не легли в CRM (тикеты 09, 11). */
 export const STANDARD_FIELDS_KEY = 'standard_fields'
+/**
+ * Ключ `pipedrive_unmapped.data` сделки для строк её товаров: id строки Pipedrive → то, чему нет
+ * места в строке CRM (скидка, налог, комментарий…; тикет 12, deal-products.ts).
+ */
+export const DEAL_PRODUCTS_KEY = 'deal_products'
 
 /** Путь описаний полей сущности CRM в API v2. */
 const PD_FIELD_PATHS: Record<FieldEntity, string> = {
@@ -627,7 +632,10 @@ async function convert(
 }
 
 /** Разделы `pipedrive_unmapped.data`: только эти ключи, имя раздела не приходит извне. */
-export type UnmappedSection = typeof CUSTOM_FIELDS_KEY | typeof STANDARD_FIELDS_KEY
+export type UnmappedSection =
+  | typeof CUSTOM_FIELDS_KEY
+  | typeof STANDARD_FIELDS_KEY
+  | typeof DEAL_PRODUCTS_KEY
 
 /**
  * Раздел `key` в `pipedrive_unmapped.data` записи Pipedrive `pdId` типа `entity` (тип ссылки,
