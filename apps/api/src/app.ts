@@ -42,6 +42,7 @@ import { memberTransferRoutes } from './members/transfer.ts'
 import { contactMergeRoutes } from './merge/contacts.ts'
 import { dealMergeRoutes, mergesRoutes } from './merge/deals.ts'
 import { apiKeyAuth } from './middleware/api-key.ts'
+import { mirrorMode } from './middleware/mirror-mode.ts'
 import type { PermissionsEnv } from './middleware/permissions.ts'
 import { projectContext } from './middleware/project-context.ts'
 import { notificationsRoutes } from './notifications/routes.ts'
@@ -315,6 +316,10 @@ export function createApp({
       .route('/projects', projectsRoutes(db))
       .route('/system-audit', systemAuditRoutes(db))
       .use('*', projectContext(db))
+      // Режим зеркала Pipedrive (тикет crm-pipedrive-sync/04, ADR 0008): запись в разделы данных
+      // проекта в зеркале — 409 PROJECT_MIRROR_READ_ONLY; до Idempotency-Key и всех разделов
+      // проекта ниже, включая /v1/bulk-jobs, /v1/history, /v1/members и /v1/inbound.
+      .use('*', mirrorMode())
       .route('/project', currentProjectRoutes())
       .route('/roles', rolesRoutes())
       .route('/members', membersRoutes({ auth, openDeals }))
