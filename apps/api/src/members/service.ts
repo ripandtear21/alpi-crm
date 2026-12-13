@@ -174,7 +174,7 @@ export async function checkTeamLeads(db: Kysely<Database>): Promise<void> {
  * пароль. Нет — учётную запись завела синхронизация с Pipedrive, и в CRM она ни разу не входила:
  * все другие пути (Better Auth, createMember, create-owner) создают её сразу с паролем.
  */
-export function hasPassword(userIdColumn: string) {
+function hasPassword(userIdColumn: string) {
   return sql<boolean>`exists (select 1 from account where account.user_id = ${sql.ref(userIdColumn)})`
 }
 

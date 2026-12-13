@@ -11,7 +11,14 @@ import {
 } from '../members/service.ts'
 import type { PipedriveClient } from '../pipedrive-filters/client.ts'
 import { inSavepoint, sqlState } from '../roles/roles.ts'
-import { findLinked, link, type PipedriveIssue, raiseIssue, resolveIssue } from './links.ts'
+import {
+  findLinked,
+  link,
+  PIPEDRIVE_SOURCE,
+  type PipedriveIssue,
+  raiseIssue,
+  resolveIssue,
+} from './links.ts'
 
 // Пользователи Pipedrive (тикет crm-pipedrive-sync/06; spec.md, «Запись»; ADR 0008).
 //
@@ -117,7 +124,7 @@ async function linkedToOtherPipedriveUser(
       .select('id')
       .where('project_id', '=', id)
       .where('entity_type', '=', 'user')
-      .where('source', '=', 'pipedrive')
+      .where('source', '=', PIPEDRIVE_SOURCE)
       .where((eb) =>
         eb.or([
           eb.and([eb('entity_id', '=', userId), eb('external_id', '<>', externalId)]),
@@ -240,7 +247,7 @@ export async function ensureMember(
     .select('id')
     .where('project_id', '=', projectId)
     .where('entity_type', '=', 'user')
-    .where('source', '=', 'pipedrive')
+    .where('source', '=', PIPEDRIVE_SOURCE)
     .where('entity_id', '=', user.userId)
     .where('external_id', '<>', String(user.pipedriveId))
     .executeTakeFirst()
