@@ -1,0 +1,160 @@
+import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { basename, dirname, join, resolve } from 'node:path'
+import { describe, expect, it } from 'vitest'
+import { FAKE_PERSONAL, FAKE_TOKEN, fakePipedrive } from '../pipedrive-sync/probe-fake.ts'
+import { archiveDir, DEFAULT_ARCHIVE_DIR, runPipedriveSyncCli } from './pipedrive-sync.ts'
+
+// `pnpm pipedrive-sync probe` (тикет crm-pipedrive-sync/05): только GET, отчёт в папку архива,
+// итог в выводе; токен только из PIPEDRIVE_API_TOKEN и нигде не появляется. Сеть не ходит:
+// fetch подменён, Pipedrive выдуман.
+
+const NOW = new Date('2026-12-13T09:00:00Z')
+
+async function run(args: string[], env?: Record<string, string>) {
+  const archive = mkdtempSync(join(tmpdir(), 'pipedrive-sync-'))
+  const fake = fakePipedrive()
+  const lines: string[] = []
+  const errors: string[] = []
+  const exit = await runPipedriveSyncCli(args, {
+    env: env ?? { PIPEDRIVE_API_TOKEN: FAKE_TOKEN, PIPEDRIVE_SYNC_ARCHIVE_DIR: archive },
+    cwd: archive,
+    out: { log: (m) => lines.push(m), error: (m) => errors.push(m) },
+    fetch: fake.fetch,
+    now: () => NOW,
+    sleep: async () => {},
+  })
+  return { exit, lines, errors, archive, fake, output: [...lines, ...errors].join('\n') }
+}
+
+describe('pipedrive-sync probe', () => {
+  it('пишет отчёт probe-<дата>.md с правами только владельцу и печатает итог', async () => {
+    const { exit, lines, archive, output } = await run(['probe'])
+    expect(exit).toBe(0)
+    const file = join(archive, 'probe-2026-12-13.md')
+    expect(statSync(file).mode & 0o777).toBe(0o600)
+    const report = readFileSync(file, 'utf8')
+    expect(report).toContain('# Пробный прогон Pipedrive — 2026-12-13')
+    expect(lines).toContain(`Отчёт: ${file}`)
+    expect(output).toContain(
+      'Сделки: 8 (открытые 3, выигранные 1, проигранные 1, удалённые 1, архивные 2)',
+    )
+    expect(output).toContain('пары «контакт и воронка» с ≥ 2 открытыми: 1 (сделок 2)')
+    expect(output).toContain('Без контакта: 1')
+    expect(output).toContain('Валюты: UAH 4, EUR 2, USD 1, PLN 1')
+    expect(output).toContain('заметки 4 (с картинками 3)')
+    expect(output).toContain('changelog (8 сделок): самая ранняя запись 2019-03-02')
+  })
+
+  it('в отчёте и выводе нет персональных данных из Pipedrive и нет токена', async () => {
+    const { archive, output } = await run(['probe'])
+    const report = readFileSync(join(archive, 'probe-2026-12-13.md'), 'utf8')
+    for (const text of [report, output]) {
+      for (const value of [...FAKE_PERSONAL, FAKE_TOKEN]) expect(text).not.toContain(value)
+    }
+  })
+
+  it('делает только GET-запросы', async () => {
+    const { fake } = await run(['probe'])
+    expect(fake.requests.length).toBeGreaterThan(10)
+    expect(fake.requests.every((r) => r.method === 'GET')).toBe(true)
+  })
+
+  it('при --max-tokens 50 останавливается с понятным сообщением и кодом 1', async () => {
+    const { exit, errors, fake, archive } = await run(['probe', '--max-tokens', '50'])
+    expect(exit).toBe(1)
+    expect(errors.join('\n')).toMatch(
+      /Пробный прогон остановлен: Бюджет токенов Pipedrive исчерпан: .*--max-tokens 50; отчёт неполный/,
+    )
+    expect(fake.requests.length).toBeLessThanOrEqual(5)
+    expect(readFileSync(join(archive, 'probe-2026-12-13.md'), 'utf8')).toContain('## Не посчитано')
+  })
+
+  it('без PIPEDRIVE_API_TOKEN — код 1, сообщение, где задать токен, и ни одного запроса', async () => {
+    const archive = mkdtempSync(join(tmpdir(), 'pipedrive-sync-'))
+    const { exit, errors, fake } = await run(['probe'], { PIPEDRIVE_SYNC_ARCHIVE_DIR: archive })
+    expect(exit).toBe(1)
+    expect(errors.join('\n')).toMatch(/PIPEDRIVE_API_TOKEN/)
+    expect(errors.join('\n')).toMatch(/docs\/setup\/pipedrive-sync\.md/)
+    expect(fake.requests).toHaveLength(0)
+    expect(readdirSync(archive)).toEqual([])
+  })
+
+  it('токен из пробелов — как отсутствующий', async () => {
+    const { exit, fake } = await run(['probe'], { PIPEDRIVE_API_TOKEN: '   ' })
+    expect(exit).toBe(1)
+    expect(fake.requests).toHaveLength(0)
+  })
+
+  it('отказ Pipedrive (401) — код 1, текст без токена', async () => {
+    const archive = mkdtempSync(join(tmpdir(), 'pipedrive-sync-'))
+    const errors: string[] = []
+    const exit = await runPipedriveSyncCli(['probe'], {
+      env: { PIPEDRIVE_API_TOKEN: FAKE_TOKEN, PIPEDRIVE_SYNC_ARCHIVE_DIR: archive },
+      cwd: archive,
+      out: { log: () => {}, error: (m) => errors.push(m) },
+      fetch: (async () => new Response('{}', { status: 401 })) as typeof fetch,
+      sleep: async () => {},
+    })
+    expect(exit).toBe(1)
+    expect(errors.join('\n')).toMatch(/401.*PIPEDRIVE_API_TOKEN/)
+    expect(errors.join('\n')).not.toContain(FAKE_TOKEN)
+  })
+
+  it('дневной лимит Pipedrive (429, ждать часы) — код 1, отчёт неполный, дальше ни одного запроса', async () => {
+    const archive = mkdtempSync(join(tmpdir(), 'pipedrive-sync-'))
+    const fake = fakePipedrive()
+    const errors: string[] = []
+    const exit = await runPipedriveSyncCli(['probe'], {
+      env: { PIPEDRIVE_API_TOKEN: FAKE_TOKEN, PIPEDRIVE_SYNC_ARCHIVE_DIR: archive },
+      cwd: archive,
+      out: { log: () => {}, error: (m) => errors.push(m) },
+      fetch: (async (input: string | URL | Request, init?: RequestInit) =>
+        new URL(String(input)).pathname === '/api/v2/activities'
+          ? new Response('{}', { status: 429, headers: { 'retry-after': '7200' } })
+          : fake.fetch(input, init)) as typeof fetch,
+      now: () => NOW,
+      sleep: async () => {},
+    })
+    expect(exit).toBe(1)
+    expect(errors.join('\n')).toMatch(
+      /Пробный прогон остановлен: .*429 на GET \/api\/v2\/activities: исчерпан дневной лимит/,
+    )
+    expect(fake.requests.some((r) => r.url.pathname.startsWith('/v1/leads'))).toBe(false)
+    const report = readFileSync(join(archive, 'probe-2026-12-13.md'), 'utf8')
+    expect(report).toMatch(/- остановлено: .*дневной лимит/)
+  })
+
+  it('неверные аргументы — код 2, аргумент не повторяется в выводе', async () => {
+    for (const args of [
+      [],
+      ['nope'],
+      ['probe', '--max-tokens', '0'],
+      ['probe', '--max-tokens', 'abc'],
+      ['probe', `--token=${FAKE_TOKEN}`],
+      ['probe', 'extra'],
+    ]) {
+      const { exit, output, fake } = await run(args)
+      expect(exit, args.join(' ')).toBe(2)
+      expect(output).not.toContain(FAKE_TOKEN)
+      expect(fake.requests).toHaveLength(0)
+    }
+  })
+})
+
+describe('папка архива', () => {
+  it('по умолчанию — .pipedrive-sync/ в корне репозитория', () => {
+    expect(archiveDir({}, '/anywhere')).toBe(DEFAULT_ARCHIVE_DIR)
+    expect(basename(DEFAULT_ARCHIVE_DIR)).toBe('.pipedrive-sync')
+    expect(existsSync(join(dirname(DEFAULT_ARCHIVE_DIR), 'pnpm-workspace.yaml'))).toBe(true)
+    const gitignore = readFileSync(join(dirname(DEFAULT_ARCHIVE_DIR), '.gitignore'), 'utf8')
+    expect(gitignore.split('\n')).toContain('.pipedrive-sync/')
+  })
+
+  it('PIPEDRIVE_SYNC_ARCHIVE_DIR — относительный путь считается от папки запуска', () => {
+    expect(archiveDir({ PIPEDRIVE_SYNC_ARCHIVE_DIR: 'arch' }, '/home/u')).toBe(
+      resolve('/home/u', 'arch'),
+    )
+    expect(archiveDir({ PIPEDRIVE_SYNC_ARCHIVE_DIR: '/abs/a' }, '/home/u')).toBe(resolve('/abs/a'))
+  })
+})

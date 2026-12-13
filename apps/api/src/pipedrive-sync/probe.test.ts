@@ -1,0 +1,552 @@
+import { describe, expect, it } from 'vitest'
+import {
+  classifyImageUrl,
+  imageSources,
+  pickChangelogDeals,
+  probePipedrive,
+  probeSummary,
+  renderProbeReport,
+  withoutIds,
+} from './probe.ts'
+import { FAKE_PERSONAL, FAKE_TOKEN, FIELD_KEYS, fakePipedrive } from './probe-fake.ts'
+
+// Пробный прогон (тикет crm-pipedrive-sync/05) на поддельном Pipedrive: сеть не ходит, данные
+// выдуманы, токен выдуман.
+
+const NOW = new Date('2026-12-13T09:00:00Z')
+const noSleep = async () => {}
+
+async function probe(maxTokens = 100_000) {
+  const fake = fakePipedrive()
+  const result = await probePipedrive({
+    token: FAKE_TOKEN,
+    maxTokens,
+    now: NOW,
+    fetch: fake.fetch,
+    sleep: noSleep,
+  })
+  const report = renderProbeReport(result)
+  return { fake, result, report, summary: probeSummary(result) }
+}
+
+/** Ответ подделки по пути — свой: `handler` получает путь и ответ подделки, `undefined` — как есть. */
+type Override = (path: string, real: () => Promise<Response>) => Promise<Response | undefined>
+
+async function probeWith(override: Override) {
+  const fake = fakePipedrive()
+  const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const real = () => fake.fetch(input, init)
+    return (await override(new URL(String(input)).pathname, real)) ?? real()
+  }) as typeof globalThis.fetch
+  const result = await probePipedrive({
+    token: FAKE_TOKEN,
+    maxTokens: 100_000,
+    now: NOW,
+    fetch,
+    sleep: noSleep,
+  })
+  return { fake, result, report: renderProbeReport(result), summary: probeSummary(result) }
+}
+
+/** Ответ подделки с изменённым `data`. */
+async function editData(res: Response, edit: (data: Array<Record<string, unknown>>) => unknown) {
+  const body = (await res.json()) as { data: Array<Record<string, unknown>> }
+  return new Response(JSON.stringify({ ...body, data: edit(body.data) }), {
+    status: res.status,
+    headers: res.headers,
+  })
+}
+
+const v1List = (data: unknown[]) =>
+  new Response(
+    JSON.stringify({
+      success: true,
+      data,
+      additional_data: { pagination: { more_items_in_collection: false } },
+    }),
+    { status: 200, headers: { 'content-type': 'application/json' } },
+  )
+
+describe('пробный прогон', () => {
+  it('считает сделки по воронкам и статусам, с архивными и удалёнными', async () => {
+    const { result, report } = await probe()
+    expect(result.stopped).toBeNull()
+    expect(result.skipped).toEqual([])
+    expect(result.deals?.total).toBe(8)
+    expect(result.deals?.byPipeline.get('1')).toEqual({
+      open: 2,
+      won: 0,
+      lost: 1,
+      deleted: 1,
+      archived: 0,
+    })
+    expect(result.deals?.byPipeline.get('2')).toEqual({
+      open: 1,
+      won: 1,
+      lost: 0,
+      deleted: 0,
+      archived: 2,
+    })
+    expect(report).toContain('| ALPI продажі | 2 | 0 | 1 | 1 | 0 | 4 |')
+    expect(report).toContain('| Франч воронка | 1 | 1 | 0 | 0 | 2 | 4 |')
+    expect(report).toContain('| **Всего** | 3 | 1 | 1 | 1 | 2 | 8 |')
+    expect(report).toContain('| ALPI продажі | 1 | 2 | Новий, Оплата |')
+  })
+
+  it('находит нарушения правил CRM: без контакта, пары, валюты, без причины, чужие ответственные', async () => {
+    const { result, report } = await probe()
+    const d = result.deals
+    expect(d?.withoutContact).toBe(1)
+    expect(d?.withoutContactOpen).toBe(1)
+    expect(d?.openPairs.get('1')).toEqual({ pairs: 1, deals: 2 })
+    expect(d?.openPairs.has('2')).toBe(false)
+    expect(Object.fromEntries(d?.currencies ?? [])).toEqual({ UAH: 4, EUR: 2, USD: 1, PLN: 1 })
+    expect(d?.lostWithoutReason).toBe(1)
+    expect(d?.unknownOwnerDeals).toBe(1)
+    expect(report).toContain('Сделки без контакта: 1 (из них открытых 1)')
+    expect(report).toContain('с двумя и больше открытыми сделками: 1 (сделок в них 2)')
+    expect(report).toContain('Валюты сделок — вопрос В13: UAH 4, EUR 2, USD 1, PLN 1')
+    expect(report).toContain('Проигранные без причины: 1')
+    expect(result.persons?.unknownOwners).toBe(1)
+  })
+
+  it('считает записи: контакты, организации, задачи, лиды, файлы, заметки, товары, участники', async () => {
+    const { result, report } = await probe()
+    expect(result.persons).toMatchObject({ total: 3, deleted: 1 })
+    expect(result.organizations).toMatchObject({ total: 1 })
+    expect(result.activities).toEqual({ done: 2, undone: 1, deleted: 0 })
+    expect(result.leads).toEqual({ active: 2, archived: 1 })
+    expect(result.files).toEqual({ total: 2, totalBytes: 3048, withNote: 1, inline: 1 })
+    expect(result.notes?.total).toBe(4)
+    expect(result.users).toEqual({ active: 1, disabled: 1 })
+    expect(result.deals).toMatchObject({
+      withProducts: 2,
+      participantsAbove0: 8,
+      participantsAbove1: 1,
+      followersAbove0: 8,
+      followersAbove1: 1,
+    })
+    expect(report).toContain('Комментарии заметок: не посчитано')
+    expect(report).toContain('- Лиды: активные 2, архивные 1')
+  })
+
+  it('считает заполненность полей по воронкам и поля брони, пакетов и оплаты', async () => {
+    const { result, report } = await probe()
+    const city = result.dealFields?.find((f) => f.name === 'Місто клієнта')
+    // Пустая строка у второй сделки — не значение.
+    expect(Object.fromEntries(city?.nonEmpty ?? [])).toEqual({ '1': 1 })
+    expect(result.dealFields?.some((f) => f.name === 'Назва')).toBe(false)
+    expect(report).toContain('| Пакет | enum | 2 | 0 | 0 | 2 |')
+    expect(report).toContain('| Сделка WFP | varchar | 0 | 1 | 0 | 1 |')
+    expect(report).toContain('| Другий телефон | phone | 1 |')
+    expect(report).toContain('| Тип франшизи | enum | 1 |')
+
+    const found = Object.fromEntries(
+      (result.keyFields ?? []).map((k) => [k.name, k.matches.map((m) => m.nonEmpty)]),
+    )
+    expect(found).toEqual({
+      Пакет: [2],
+      'Пакет послуг': [1],
+      'Дата брони': [1],
+      'Після броні': [0],
+      'Страница оплаты': [0],
+      'Дата (страница оплаты)': [],
+      'Сделка WFP': [1],
+      'Планирует оплату': [],
+    })
+    expect(report).toContain(
+      `| Пакет | пакет (товар) | да | \`${FIELD_KEYS.package}\` | enum | 2 |`,
+    )
+    expect(report).toContain('| Планирует оплату | оплата (поле 1:1) | нет | — | — | — |')
+
+    const pkg = result.packages?.find((p) => p.name === 'Пакет')
+    expect(pkg).toEqual({
+      name: 'Пакет',
+      key: FIELD_KEYS.package,
+      dealsWithValue: 2,
+      dealsWithValueAndProducts: 2,
+      dealsWithMatchingProduct: 1,
+      variantsWithoutProduct: ['VIP'],
+    })
+    expect(result.packages?.find((p) => p.name === 'Пакет послуг')).toMatchObject({
+      dealsWithValue: 1,
+      dealsWithValueAndProducts: 0,
+      variantsWithoutProduct: ['Супровід'],
+    })
+    expect(result.products?.notVariants).toEqual(['Бронь'])
+  })
+
+  it('читает начало changelog на сделках разных лет — имена полей без значений', async () => {
+    const { result, report, fake } = await probe()
+    const changelogCalls = fake.requests.filter((r) => r.url.pathname.endsWith('/changelog'))
+    expect(changelogCalls).toHaveLength(8)
+    expect(result.changelog?.map((c) => c.year)).toEqual([
+      '2019',
+      '2020',
+      '2020',
+      '2021',
+      '2023',
+      '2024',
+      '2025',
+      '2026',
+    ])
+    const first = result.changelog?.[0]
+    expect(first).toEqual({
+      year: '2019',
+      entries: 3,
+      earliest: '2019-03-02',
+      fields: ['stage_id', 'status', 'Місто клієнта'],
+      truncated: false,
+    })
+    expect(report).toContain(
+      '| 2019 | 3 | 2019-03-02 | да | да | stage_id, status, Місто клієнта |',
+    )
+  })
+
+  it('считает заметки с картинками по видам адресов и связь с файлами', async () => {
+    const { result, report } = await probe()
+    expect(result.notes).toMatchObject({
+      withImg: 3,
+      withImgAndNoteFile: 1,
+      imagesMatchingFileId: 1,
+    })
+    expect(result.notes?.images.map((p) => [p.kind, p.pattern, p.images])).toEqual(
+      expect.arrayContaining([
+        ['Pipedrive', 'https://alpicompany.pipedrive.com/api/v1/files/{число}/download', 1],
+        ['внешний сайт', 'https://cdn.example.org/photos/{…}/{…}.png', 1],
+        ['встроена в заметку', 'data:image/png', 1],
+      ]),
+    )
+    expect(report).toContain('заметок с `<img`: 3')
+  })
+
+  it('снимает заголовки лимита и расход прогона', async () => {
+    const { result, report, summary, fake } = await probe()
+    const names = result.limits.map((h) => h.name)
+    expect(names).toEqual([
+      'x-daily-requests-left',
+      'x-ratelimit-limit',
+      'x-ratelimit-remaining',
+      'x-ratelimit-reset',
+    ])
+    expect(result.limits[0]).toEqual({
+      name: 'x-daily-requests-left',
+      first: '269990',
+      last: String(270_000 - 10 * fake.requests.length),
+    })
+    expect(result.budget?.spent).toBeGreaterThan(0)
+    expect(report).toContain('по поясу своего сервера')
+    expect(summary.join('\n')).toContain(`Расход прогона: ${result.budget?.spent} токенов`)
+  })
+
+  it('в отчёте и итоге нет имён, телефонов, email, названий сделок и организаций, нет токена', async () => {
+    const { report, summary } = await probe()
+    const text = `${report}\n${summary.join('\n')}`
+    for (const value of [...FAKE_PERSONAL, FAKE_TOKEN]) expect(text).not.toContain(value)
+    expect(text).not.toMatch(/@example\.com/)
+    expect(text).not.toMatch(/\+380/)
+  })
+
+  it('делает только GET', async () => {
+    const { fake } = await probe()
+    expect(fake.requests.length).toBeGreaterThan(10)
+    expect(new Set(fake.requests.map((r) => r.method))).toEqual(new Set(['GET']))
+  })
+
+  it('останавливается на пределе токенов, отчёт помечен неполным', async () => {
+    const { result, report, fake } = await probe(50)
+    expect(result.stopped).toMatch(/--max-tokens 50/)
+    expect(result.budget?.spent).toBeLessThanOrEqual(50)
+    expect(fake.requests.length).toBeLessThanOrEqual(5)
+    expect(report).toContain('## Не посчитано')
+    expect(probeSummary(result)[0]).toMatch(/^Прогон остановлен: .*--max-tokens 50/)
+  })
+
+  it('ошибка одного шага не останавливает прогон: шаг помечен «не посчитано»', async () => {
+    const fake = fakePipedrive()
+    const failing = (async (input: string | URL | Request, init?: RequestInit) => {
+      if (new URL(String(input)).pathname === '/v1/leads/archived') {
+        return new Response('{}', { status: 404 })
+      }
+      return fake.fetch(input, init)
+    }) as typeof fetch
+    const result = await probePipedrive({
+      token: FAKE_TOKEN,
+      maxTokens: 100_000,
+      now: NOW,
+      fetch: failing,
+      sleep: noSleep,
+    })
+    expect(result.stopped).toBeNull()
+    expect(result.leads).toEqual({ active: 2, archived: null })
+    expect(result.skipped).toEqual([
+      { stage: 'архивные лиды', reason: 'Pipedrive ответил 404 на GET /v1/leads/archived' },
+    ])
+    expect(result.notes?.total).toBe(4)
+  })
+
+  it('картинка совпадает с файлом из /v1/files только по id в адресе файла самого Pipedrive', async () => {
+    const { result } = await probeWith(async (path) => {
+      if (path === '/v1/files') {
+        return v1List([1, 100, 2024, 555].map((id) => ({ id, file_size: 10 })))
+      }
+      if (path !== '/v1/notes') return undefined
+      return v1List([
+        // Числа чужого сайта (год, номер, ширина) — не id файлов, хотя такие id есть.
+        { id: 6101, content: '<img src="https://cdn.example.org/images/2024/1/a.png?w=100">' },
+        // Хост с «pipedrive» в имени — не Pipedrive.
+        { id: 6102, content: '<img src="https://pipedrive.example.org/v1/files/100/download">' },
+        // Число в запросе адреса Pipedrive — не id файла.
+        { id: 6103, content: '<img src="https://x.pipedrive.com/api/v1/files/7/download?f=2024">' },
+        { id: 6104, content: '<img src="https://x.pipedrive.com/api/v1/files/555/download">' },
+      ])
+    })
+    expect(result.notes).toMatchObject({ withImg: 4, imagesMatchingFileId: 1 })
+  })
+
+  it('нет products_count у сделок — «с товарами» и раздел «Пакет» пишут «не посчитано», а не 0', async () => {
+    const { result, report, summary } = await probeWith(async (path, real) => {
+      if (path !== '/api/v2/deals' && path !== '/api/v2/deals/archived') return undefined
+      return editData(await real(), (deals) => deals.map(({ products_count: _, ...rest }) => rest))
+    })
+    expect(result.deals).toMatchObject({ withProducts: null, participantsAbove1: 1 })
+    expect(result.packages?.find((p) => p.name === 'Пакет')).toMatchObject({
+      dealsWithValue: 2,
+      dealsWithValueAndProducts: null,
+      dealsWithMatchingProduct: null,
+    })
+    expect(report).toContain('- Сделки с товарами (`products_count > 0`): не посчитано')
+    expect(report).toContain('- из них с товарами: не посчитано')
+    expect(report).toContain('- из них уже с товаром этого пакета: не посчитано')
+    expect(report).not.toContain('- из них с товарами: 0')
+    const text = summary.join('\n')
+    expect(text).toContain('С товарами: не посчитано')
+    expect(text).toContain(
+      '«Пакет»: сделок 2, с товарами не посчитано, уже с товаром пакета не посчитано',
+    )
+  })
+
+  it('дневной лимит (429, ждать часы) останавливает прогон: больше ни одного запроса', async () => {
+    const { result, fake, report } = await probeWith(async (path) => {
+      if (path !== '/v1/leads') return undefined
+      return new Response('{}', { status: 429, headers: { 'retry-after': '7200' } })
+    })
+    expect(result.stopped).toMatch(/429 на GET \/v1\/leads: исчерпан дневной лимит/)
+    expect(result.skipped).toEqual([])
+    // Подделка видит все запросы, кроме подменённого: после лидов — ни заметок, ни файлов.
+    const paths = fake.requests.map((r) => r.url.pathname)
+    expect(paths).toContain('/api/v2/activities')
+    expect(paths.some((p) => p.startsWith('/v1/leads') || p === '/v1/files')).toBe(false)
+    expect(paths.includes('/v1/notes')).toBe(false)
+    expect(result.leads).toEqual({ active: null, archived: null })
+    expect(report).toMatch(/- остановлено: .*дневной лимит/)
+  })
+
+  it('шаг «сделки» не прошёл — сделок, полей, полей брони и changelog в отчёте нет, а не нули', async () => {
+    const { result, report, fake } = await probeWith(async (path) =>
+      path === '/api/v2/deals/archived' ? new Response('{}', { status: 404 }) : undefined,
+    )
+    expect(result.stopped).toBeNull()
+    expect(result.skipped).toEqual([
+      { stage: 'сделки', reason: 'Pipedrive ответил 404 на GET /api/v2/deals/archived' },
+    ])
+    expect(result.deals).toBeUndefined()
+    expect(result.dealFields).toBeUndefined()
+    expect(result.keyFields).toBeUndefined()
+    expect(result.packages).toBeUndefined()
+    expect(result.changelog).toBeUndefined()
+    expect(fake.requests.some((r) => r.url.pathname.endsWith('/changelog'))).toBe(false)
+    expect(report).not.toContain('## Поля брони, пакетов и оплаты')
+    // Остальные шаги идут дальше.
+    expect(result.notes?.total).toBe(4)
+  })
+
+  it('архивные сделки со статусом open — не открытые: не в парах и не в «открытых без контакта»', async () => {
+    const { result } = await probeWith(async (path, real) => {
+      if (path !== '/api/v2/deals/archived') return undefined
+      return editData(await real(), (deals) => {
+        const base = deals.find((d) => d.id === 1008) ?? {}
+        // Вторая архивная открытая сделка того же контакта в той же воронке и одна без контакта.
+        return [...deals, { ...base, id: 1009 }, { ...base, id: 1010, person_id: null }]
+      })
+    })
+    expect(result.deals?.total).toBe(10)
+    expect(result.deals?.openPairs.has('2')).toBe(false)
+    expect(result.deals?.withoutContact).toBe(2)
+    expect(result.deals?.withoutContactOpen).toBe(1)
+  })
+
+  it('нет participants_count и followers_count у части сделок — каждое пишет «не посчитано», а не 0', async () => {
+    const { result, report, summary } = await probeWith(async (path, real) => {
+      if (path === '/api/v2/deals') {
+        return editData(await real(), (deals) =>
+          deals.map(({ participants_count: _, ...rest }) => rest),
+        )
+      }
+      if (path !== '/api/v2/deals/archived') return undefined
+      return editData(await real(), (deals) => deals.map(({ followers_count: _, ...rest }) => rest))
+    })
+    expect(result.deals).toMatchObject({
+      withProducts: 2,
+      participantsAbove0: null,
+      participantsAbove1: null,
+      followersAbove0: null,
+      followersAbove1: null,
+    })
+    expect(report).toContain('- Сделки с товарами (`products_count > 0`): 2')
+    expect(report).toContain(
+      '- Сделки с участниками: `participants_count > 0` — не посчитано, `> 1` (кроме основного контакта) — не посчитано',
+    )
+    expect(report).toContain(
+      '- Сделки с подписчиками: `followers_count > 0` — не посчитано, `> 1` (кроме ответственного) — не посчитано',
+    )
+    expect(summary.join('\n')).toContain(
+      'С товарами: 2; с участниками сверх основного: не посчитано; с подписчиками сверх одного: не посчитано',
+    )
+  })
+
+  it('шаг «товары каталога» не прошёл — каталог и варианты «Пакета» без товара: «не посчитано»', async () => {
+    const { result, report, summary } = await probeWith(async (path) =>
+      path === '/api/v2/products' ? new Response('{}', { status: 404 }) : undefined,
+    )
+    expect(result.products).toEqual({ names: null, notVariants: null })
+    expect(result.packages?.find((p) => p.name === 'Пакет')?.variantsWithoutProduct).toBeNull()
+    expect(report).toContain('- варианты, которых нет среди товаров каталога: не посчитано')
+    expect(report).toContain(
+      '## Товары каталога\n\n- всего: не посчитано\n- названия: не посчитано',
+    )
+    expect(report).toContain('- товары, которых нет среди вариантов полей «Пакет»: не посчитано')
+    const text = summary.join('\n')
+    expect(text).toContain('товары каталога не посчитано')
+    expect(text).toMatch(/«Пакет»: .*вариантов без товара не посчитано/)
+  })
+
+  it('шаг «файлы» не прошёл — связь картинок с файлами: «не посчитано», а не 0', async () => {
+    const { result, report } = await probeWith(async (path) =>
+      path === '/v1/files' ? new Response('{}', { status: 404 }) : undefined,
+    )
+    expect(result.notes).toMatchObject({
+      withImg: 3,
+      withImgAndNoteFile: null,
+      imagesMatchingFileId: null,
+    })
+    expect(report).toContain(
+      '- из них с файлом в `/v1/files`, привязанным к заметке (`note_id`): не посчитано',
+    )
+    expect(report).toContain(
+      '- картинок, в адресе которых есть id файла из `/v1/files`: не посчитано',
+    )
+  })
+
+  it('шаг «поля» не прошёл — разделов полей контактов и организаций нет', async () => {
+    const { result, report } = await probeWith(async (path) =>
+      path === '/api/v2/personFields' ? new Response('{}', { status: 404 }) : undefined,
+    )
+    expect(result.persons?.total).toBe(3)
+    expect(result.personFields).toBeUndefined()
+    expect(result.organizationFields).toBeUndefined()
+    expect(report).not.toContain('## Поля контактов')
+    expect(report).not.toContain('## Поля организаций')
+  })
+
+  it('номер записи из пути ошибки не попадает в отчёт и итог', async () => {
+    const { result, report, summary } = await probeWith(async (path) =>
+      path === '/v1/deals/1001/changelog' ? new Response('{}', { status: 500 }) : undefined,
+    )
+    expect(result.skipped).toEqual([
+      {
+        stage: 'changelog сделок',
+        reason: 'Pipedrive ответил 500 на GET /v1/deals/{id}/changelog',
+      },
+    ])
+    expect(`${report}\n${summary.join('\n')}`).not.toContain('1001')
+  })
+})
+
+describe('текст ошибки без номеров', () => {
+  it('числа в пути — {id}, остальные числа остаются', () => {
+    expect(withoutIds('Pipedrive ответил 404 на GET /v1/deals/1234/changelog')).toBe(
+      'Pipedrive ответил 404 на GET /v1/deals/{id}/changelog',
+    )
+    expect(withoutIds('израсходовано 30 из 50, GET /v1/files/77 стоит 20')).toBe(
+      'израсходовано 30 из 50, GET /v1/files/{id} стоит 20',
+    )
+    expect(withoutIds('Pipedrive ответил 404 на GET /api/v2/deals/archived')).toBe(
+      'Pipedrive ответил 404 на GET /api/v2/deals/archived',
+    )
+  })
+})
+
+describe('адреса картинок', () => {
+  it('оставляет хост и служебные сегменты, id и имена заменяет', () => {
+    expect(classifyImageUrl('https://x.pipedrive.com/api/v1/files/42/download?t=abc')).toEqual({
+      kind: 'Pipedrive',
+      pattern: 'https://x.pipedrive.com/api/v1/files/{число}/download',
+      fileId: 42,
+    })
+    expect(classifyImageUrl('https://img.example.net/Olga%20Ivanova/selfie.JPG').pattern).toBe(
+      'https://img.example.net/{…}/{…}.jpg',
+    )
+    // Расширение — только из списка расширений картинок: `.kim` — часть имени, а не расширение.
+    expect(classifyImageUrl('https://img.example.net/photos/olga.kim').pattern).toBe(
+      'https://img.example.net/photos/{…}',
+    )
+    expect(classifyImageUrl('https://img.example.net/a/b.webp').pattern).toBe(
+      'https://img.example.net/{…}/{…}.webp',
+    )
+    expect(classifyImageUrl('cid:abc@mail').kind).toBe('вложение письма')
+    expect(classifyImageUrl('/relative/olga.png').kind).toBe('не адрес')
+  })
+
+  it('Pipedrive — только домен pipedrive.com и его поддомены; id файла — только число после files', () => {
+    for (const src of [
+      'https://pipedrive.example.org/v1/files/5/download',
+      'https://pipedrive.com.example.org/v1/files/5/download',
+      'https://evilpipedrive.com/v1/files/5/download',
+      'https://cdn.example.org/images/2024/1/a.png?w=100',
+    ]) {
+      expect(classifyImageUrl(src)).toMatchObject({ kind: 'внешний сайт', fileId: null })
+    }
+    expect(classifyImageUrl('https://pipedrive.com/v1/files/5/download')).toMatchObject({
+      kind: 'Pipedrive',
+      fileId: 5,
+    })
+    expect(
+      classifyImageUrl('https://x.pipedrive.com/api/v1/files/7/download?f=2024'),
+    ).toMatchObject({
+      fileId: 7,
+    })
+    expect(classifyImageUrl('https://x.pipedrive.com/img/2024/12/a.png')).toMatchObject({
+      kind: 'Pipedrive',
+      fileId: null,
+    })
+  })
+
+  it('находит src в разных кавычках и регистре', () => {
+    expect(imageSources(`<p>a</p><IMG alt=1 SRC='u1'><img src="u2"/>`)).toEqual(['u1', 'u2'])
+  })
+})
+
+describe('выбор сделок для changelog', () => {
+  it('по одной на год, при многих годах — равномерно, не больше 10', () => {
+    const byYear = new Map<string, number[]>(
+      Array.from({ length: 15 }, (_, i) => [String(2010 + i), [i * 10, i * 10 + 1]]),
+    )
+    const picked = pickChangelogDeals(byYear, 10)
+    expect(picked).toHaveLength(10)
+    expect(new Set(picked.map((p) => p.year)).size).toBe(10)
+    expect(picked[0]?.year).toBe('2010')
+    expect(picked[9]?.year).toBe('2024')
+  })
+
+  it('при немногих годах добирает вторыми сделками года', () => {
+    const picked = pickChangelogDeals(
+      new Map([
+        ['2020', [1, 2, 3]],
+        ['2021', [4]],
+      ]),
+      10,
+    )
+    expect(picked.map((p) => p.dealId).sort()).toEqual([1, 2, 3, 4])
+  })
+})

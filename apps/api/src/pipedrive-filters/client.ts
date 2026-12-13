@@ -110,6 +110,11 @@ export class PipedriveBlocked extends PipedriveError {
   override name = 'PipedriveBlocked'
 }
 
+/** `429` с ожиданием дольше `PIPEDRIVE_MAX_RETRY_WAIT_MS`: исчерпан дневной лимит, ждать часы. */
+export class PipedriveDailyLimit extends PipedriveError {
+  override name = 'PipedriveDailyLimit'
+}
+
 /** Вид запроса для веса: страница списка или один объект. */
 export type RequestKind = 'list' | 'one'
 
@@ -231,7 +236,7 @@ export function createPipedriveClient(options: PipedriveClientOptions): Pipedriv
         await res.body?.cancel()
         const wait = retryWaitMs(res.headers, attempt)
         if (wait > PIPEDRIVE_MAX_RETRY_WAIT_MS) {
-          throw new PipedriveError(
+          throw new PipedriveDailyLimit(
             `Pipedrive ответил 429 на ${what}: исчерпан дневной лимит запросов, повторите после его сброса`,
           )
         }

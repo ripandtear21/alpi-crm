@@ -1,0 +1,1331 @@
+// Пробный прогон по нашему Pipedrive (тикет crm-pipedrive-sync/05; docs/research/pipedrive-sync.md,
+// раздел 5, этап 0): только чтение, только числа. Считает записи, нарушения правил CRM,
+// заполненность полей по воронкам, поля брони, пакетов и оплаты, пользователей, расход бюджета,
+// начало changelog и картинки в заметках. Пороги решений владельца 2026-12-04 (вопросы В1, В3,
+// В5, В11, В12, В13) проверяются этими числами.
+//
+// Персональные данные в отчёт не попадают: из записей берутся только id, коды, статусы, время и
+// признак «поле пустое или нет». Названия — только у воронок, этапов, полей, вариантов полей и
+// товаров каталога. Адрес картинки сводится к хосту и шаблону пути без id и имён. Значения
+// changelog не читаются — только имена полей и время.
+//
+// Клиент — общий клиент Pipedrive (pipedrive-filters/client.ts): только GET, токен в заголовке,
+// предел расхода `maxTokens`. Заголовки лимита снимает обёртка над fetch — клиент хранит только
+// четыре известных.
+
+import {
+  createPipedriveClient,
+  PipedriveBlocked,
+  type PipedriveBudget,
+  PipedriveBudgetExceeded,
+  PipedriveDailyLimit,
+  PipedriveError,
+  type PipedriveSyncClient,
+} from '../pipedrive-filters/client.ts'
+
+/** Предел расхода прогона по умолчанию, токенов (п. 7 тикета). */
+export const DEFAULT_PROBE_MAX_TOKENS = 100_000
+
+/** Поля брони и пакетов — строки товаров (ответ владельца B, тикеты 08 и 27). */
+export const PACKAGE_FIELD_NAMES = ['Пакет', 'Пакет послуг'] as const
+export const BOOKING_FIELD_NAMES = ['Дата брони', 'Після броні'] as const
+/** Поля оплаты — обычные поля 1:1 (решение владельца 2026-12-04, тикет 08). */
+export const PAYMENT_FIELD_NAMES = [
+  'Страница оплаты',
+  'Дата (страница оплаты)',
+  'Сделка WFP',
+  'Планирует оплату',
+] as const
+
+/** Сколько сделок проверить по changelog (п. 6 тикета: 5–10 сделок разных лет). */
+const CHANGELOG_DEALS = 10
+/** Сколько страниц changelog одной сделки читать самое большее. */
+const CHANGELOG_MAX_PAGES = 5
+/** Сколько сделок в одном запросе товаров сделок (`deal_ids`, максимум Pipedrive — 100). */
+const DEAL_PRODUCTS_BATCH = 100
+const DEAL_INCLUDE_FIELDS = 'products_count,participants_count,followers_count'
+
+type Rec = Record<string, unknown>
+type DealColumn = 'open' | 'won' | 'lost' | 'deleted' | 'archived'
+const DEAL_COLUMNS: DealColumn[] = ['open', 'won', 'lost', 'deleted', 'archived']
+
+interface FieldDef {
+  code: string
+  name: string
+  type: string
+  custom: boolean
+  options: Map<number, string>
+}
+
+export interface FieldStat {
+  name: string
+  type: string
+  /** Непустых значений по id воронки (`''` — сделка без воронки); у контактов и организаций — `''`. */
+  nonEmpty: Map<string, number>
+}
+
+export interface KeyFieldStat {
+  name: string
+  group: 'package' | 'booking' | 'payment'
+  /** Найденные поля с этим названием (их может быть и больше одного). */
+  matches: Array<{ key: string; type: string; nonEmpty: number }>
+}
+
+export interface PackageStat {
+  name: string
+  key: string
+  dealsWithValue: number
+  /** `null` — не посчитано: Pipedrive прислал не у всех сделок `products_count`. */
+  dealsWithValueAndProducts: number | null
+  /** Сделок, где среди товаров есть товар с названием варианта поля; `null` — не посчитано. */
+  dealsWithMatchingProduct: number | null
+  /** `null` — не посчитано: шаг «товары каталога» не прошёл. */
+  variantsWithoutProduct: string[] | null
+}
+
+export interface ImagePattern {
+  kind: string
+  pattern: string
+  images: number
+  notes: number
+}
+
+export interface ChangelogSample {
+  year: string
+  entries: number
+  earliest: string | null
+  fields: string[]
+  truncated: boolean
+}
+
+export interface LimitHeader {
+  name: string
+  first: string
+  last: string
+}
+
+export interface ProbeResult {
+  date: string
+  maxTokens: number
+  /** Почему прогон остановлен раньше конца; `null` — дошёл до конца. */
+  stopped: string | null
+  /** Шаги, которые не удались (ответ Pipedrive не тот), — прогон шёл дальше. */
+  skipped: Array<{ stage: string; reason: string }>
+  users?: { active: number; disabled: number }
+  pipelines?: Array<{ id: number; name: string; stages: string[] }>
+  deals?: {
+    total: number
+    byPipeline: Map<string, Record<DealColumn, number>>
+    withoutContact: number
+    withoutContactOpen: number
+    /** Пары «контакт и воронка» с двумя и больше открытыми сделками: по воронке — пар и сделок. */
+    openPairs: Map<string, { pairs: number; deals: number }>
+    currencies: Map<string, number>
+    lostWithoutReason: number
+    unknownOwnerDeals: number
+    unknownOwners: number
+    /**
+     * Сделок с товарами, участниками, подписчиками; `null` — не посчитано: Pipedrive прислал
+     * `products_count`, `participants_count` или `followers_count` не у каждой сделки.
+     */
+    withProducts: number | null
+    participantsAbove0: number | null
+    participantsAbove1: number | null
+    followersAbove0: number | null
+    followersAbove1: number | null
+    customKeysSeen: number
+  }
+  dealFields?: FieldStat[]
+  personFields?: FieldStat[]
+  organizationFields?: FieldStat[]
+  keyFields?: KeyFieldStat[]
+  packages?: PackageStat[]
+  /** `null` — не посчитано: `names` — шаг «товары каталога» не прошёл, `notVariants` — он или «поля». */
+  products?: { names: string[] | null; notVariants: string[] | null }
+  changelog?: ChangelogSample[]
+  persons?: { total: number; deleted: number; unknownOwners: number; customKeysSeen: number }
+  organizations?: { total: number; deleted: number; unknownOwners: number; customKeysSeen: number }
+  activities?: { done: number; undone: number; deleted: number }
+  leads?: { active: number | null; archived: number | null }
+  files?: { total: number; totalBytes: number; withNote: number; inline: number }
+  notes?: {
+    total: number
+    withImg: number
+    images: ImagePattern[]
+    /** `null` — не посчитано: шаг «файлы» не прошёл. */
+    withImgAndNoteFile: number | null
+    imagesMatchingFileId: number | null
+  }
+  limits: LimitHeader[]
+  budget: PipedriveBudget | null
+}
+
+export interface ProbeOptions {
+  token: string
+  maxTokens: number
+  now: Date
+  fetch?: typeof fetch
+  sleep?: (ms: number) => Promise<void>
+  /** Ход прогона: какой шаг идёт (без данных). */
+  log?: (message: string) => void
+}
+
+/** Заголовки лимита: `x-ratelimit-*`, дневной остаток, `retry-after` и подобные. */
+const LIMIT_HEADER = /ratelimit|rate-limit|daily|requests-left|retry-after|quota|token/i
+
+/**
+ * Обёртка над fetch: запоминает первое и последнее значение каждого заголовка лимита. Значение
+ * не числом не показывается — в заголовке может оказаться что угодно.
+ */
+export function recordLimitHeaders(inner: typeof fetch) {
+  const seen = new Map<string, { first: string; last: string }>()
+  const wrapped = (async (input: string | URL | Request, init?: RequestInit) => {
+    const res = await inner(input, init)
+    res.headers.forEach((value, name) => {
+      if (!LIMIT_HEADER.test(name)) return
+      const shown = /^-?\d+(\.\d+)?$/.test(value.trim()) ? value.trim() : '(не число)'
+      const prev = seen.get(name)
+      seen.set(name, { first: prev?.first ?? shown, last: shown })
+    })
+    return res
+  }) as typeof fetch
+  return {
+    fetch: wrapped,
+    headers: (): LimitHeader[] =>
+      [...seen.entries()]
+        .map(([name, v]) => ({ name, ...v }))
+        .sort((a, b) => a.name.localeCompare(b.name)),
+  }
+}
+
+/** Прогон целиком: создаёт клиента с пределом `maxTokens` и собирает числа. */
+export async function probePipedrive(options: ProbeOptions): Promise<ProbeResult> {
+  const recorder = recordLimitHeaders(options.fetch ?? fetch)
+  const client = createPipedriveClient({
+    token: options.token,
+    maxTokens: options.maxTokens,
+    fetch: recorder.fetch,
+    ...(options.sleep ? { sleep: options.sleep } : {}),
+  })
+  const result: ProbeResult = {
+    date: options.now.toISOString().slice(0, 10),
+    maxTokens: options.maxTokens,
+    stopped: null,
+    skipped: [],
+    limits: [],
+    budget: null,
+  }
+  try {
+    await collect(client, result, options.log ?? (() => {}))
+  } catch (error) {
+    if (!(error instanceof PipedriveError)) throw error
+    // Текст ошибок клиента — метод, путь и код ответа, без тела и без токена.
+    const message = withoutIds(error.message)
+    result.stopped =
+      error instanceof PipedriveBudgetExceeded
+        ? `${message}. Предел прогона — --max-tokens ${options.maxTokens}; отчёт неполный`
+        : message
+  }
+  result.limits = recorder.headers()
+  result.budget = client.budget()
+  return result
+}
+
+async function collect(
+  client: PipedriveSyncClient,
+  result: ProbeResult,
+  log: (message: string) => void,
+): Promise<void> {
+  /**
+   * Шаг: ошибка ответа Pipedrive записывается, и прогон идёт дальше; бюджет, блокировка и дневной
+   * лимит — стоп (следующие запросы тоже не пройдут). `true` — шаг прошёл целиком.
+   */
+  async function stage(name: string, fn: () => Promise<void>): Promise<boolean> {
+    log(`Шаг: ${name}`)
+    try {
+      await fn()
+      return true
+    } catch (error) {
+      if (
+        error instanceof PipedriveBudgetExceeded ||
+        error instanceof PipedriveBlocked ||
+        error instanceof PipedriveDailyLimit
+      ) {
+        throw error
+      }
+      if (!(error instanceof PipedriveError)) throw error
+      result.skipped.push({ stage: name, reason: withoutIds(error.message) })
+      return false
+    }
+  }
+
+  // Пользователи — без обёртки: не прочитались (например, 401 — токен не принят) — дальше незачем.
+  log('Шаг: пользователи')
+  const users = list(await client.getAll('/v1/users'))
+  const userIds = new Set(users.map((u) => id(u.id)).filter((v) => v !== null))
+  result.users = {
+    active: users.filter((u) => u.active_flag === true).length,
+    disabled: users.filter((u) => u.active_flag !== true).length,
+  }
+
+  const pipelineNames = new Map<string, string>()
+  await stage('воронки и этапы', async () => {
+    const pipelines = await readCursor(client, '/api/v2/pipelines')
+    const stages = await readCursor(client, '/api/v2/stages')
+    result.pipelines = pipelines.map((p) => {
+      const pid = id(p.id) ?? 0
+      pipelineNames.set(String(pid), text(p.name))
+      return {
+        id: pid,
+        name: text(p.name),
+        stages: stages.filter((s) => id(s.pipeline_id) === pid).map((s) => text(s.name)),
+      }
+    })
+  })
+
+  let dealFields: FieldDef[] = []
+  let personFields: FieldDef[] = []
+  let orgFields: FieldDef[] = []
+  const fieldsRead = await stage('поля', async () => {
+    dealFields = fieldDefs(await readCursor(client, '/api/v2/dealFields'))
+    personFields = fieldDefs(await readCursor(client, '/api/v2/personFields'))
+    orgFields = fieldDefs(await readCursor(client, '/api/v2/organizationFields'))
+  })
+
+  const catalog = new Map<number, string>()
+  const catalogRead = await stage('товары каталога', async () => {
+    for (const p of await readCursor(client, '/api/v2/products')) {
+      const pid = id(p.id)
+      if (pid !== null) catalog.set(pid, text(p.name))
+    }
+  })
+
+  // Сделки: один проход по списку, в памяти — только счётчики и id.
+  const deals = newDealStats()
+  const dealCounter = new FieldCounter(dealFields)
+  const packageFields = PACKAGE_FIELD_NAMES.flatMap((name) => findFields(dealFields, name))
+  const packageDeals = new Map<string, { withValue: number; candidates: Map<number, string[]> }>(
+    packageFields.map((f) => [f.code, { withValue: 0, candidates: new Map() }]),
+  )
+  const dealIdsByYear = new Map<string, number[]>()
+  const pairs = new Map<string, number>()
+  const unknownOwners = new Set<number>()
+  /** Сделок без `products_count`, `participants_count`, `followers_count`: хоть одна — число неизвестно, а не 0. */
+  const missing = { products: 0, participants: 0, followers: 0 }
+  const above = { products0: 0, participants0: 0, participants1: 0, followers0: 0, followers1: 0 }
+
+  const addDeal = (d: Rec, archived: boolean) => {
+    const dealId = id(d.id)
+    const pipeline = String(id(d.pipeline_id) ?? '')
+    const deleted = d.is_deleted === true || d.status === 'deleted'
+    const status = text(d.status)
+    const column: DealColumn = archived
+      ? 'archived'
+      : deleted
+        ? 'deleted'
+        : status === 'won' || status === 'lost'
+          ? status
+          : 'open'
+    deals.total++
+    const row = deals.byPipeline.get(pipeline) ?? emptyRow()
+    row[column]++
+    deals.byPipeline.set(pipeline, row)
+
+    // Архивная сделка — не открытая, даже со статусом open: в CRM она не в работе.
+    const open = status === 'open' && !deleted && !archived
+    const person = id(d.person_id)
+    if (person === null) {
+      deals.withoutContact++
+      if (open) deals.withoutContactOpen++
+    } else if (open) {
+      const pair = `${person}:${pipeline}`
+      pairs.set(pair, (pairs.get(pair) ?? 0) + 1)
+    }
+    inc(deals.currencies, currencyCode(d.currency))
+    if (status === 'lost' && isEmptyValue(d.lost_reason)) deals.lostWithoutReason++
+    const owner = id(d.owner_id)
+    if (owner !== null && !userIds.has(owner)) {
+      deals.unknownOwnerDeals++
+      unknownOwners.add(owner)
+    }
+    const products = numberOrNull(d.products_count)
+    const participants = numberOrNull(d.participants_count)
+    const followers = numberOrNull(d.followers_count)
+    if (products === null) missing.products++
+    else if (products > 0) above.products0++
+    if (participants === null) missing.participants++
+    else {
+      if (participants > 0) above.participants0++
+      if (participants > 1) above.participants1++
+    }
+    if (followers === null) missing.followers++
+    else {
+      if (followers > 0) above.followers0++
+      if (followers > 1) above.followers1++
+    }
+
+    const custom = rec(d.custom_fields)
+    dealCounter.add(custom, pipeline)
+    for (const field of packageFields) {
+      const value = custom[field.code]
+      if (isEmptyValue(value)) continue
+      const stat = packageDeals.get(field.code)
+      if (!stat) continue
+      stat.withValue++
+      if ((products ?? 0) > 0 && dealId !== null) {
+        stat.candidates.set(dealId, optionLabels(value, field.options))
+      }
+    }
+
+    const year = /^(\d{4})-/.exec(text(d.add_time))?.[1]
+    if (year && dealId !== null) {
+      const ids = dealIdsByYear.get(year) ?? []
+      if (ids.length < 3) ids.push(dealId)
+      dealIdsByYear.set(year, ids)
+    }
+  }
+
+  const dealsRead = await stage('сделки', async () => {
+    const query = { status: 'open,won,lost,deleted', include_fields: DEAL_INCLUDE_FIELDS }
+    for await (const page of client.getAllCursor('/api/v2/deals', query)) {
+      for (const d of list(page)) addDeal(d, false)
+    }
+    log('Шаг: архивные сделки')
+    for await (const page of client.getAllCursor('/api/v2/deals/archived', query)) {
+      for (const d of list(page)) addDeal(d, true)
+    }
+  })
+  deals.unknownOwners = unknownOwners.size
+  deals.customKeysSeen = dealCounter.keysSeen.size
+  for (const [pair, count] of pairs) {
+    if (count < 2) continue
+    const pipeline = pair.slice(pair.indexOf(':') + 1)
+    const stat = deals.openPairs.get(pipeline) ?? { pairs: 0, deals: 0 }
+    stat.pairs++
+    stat.deals += count
+    deals.openPairs.set(pipeline, stat)
+  }
+  const known = (field: keyof typeof missing, n: number) => (missing[field] === 0 ? n : null)
+  deals.withProducts = known('products', above.products0)
+  deals.participantsAbove0 = known('participants', above.participants0)
+  deals.participantsAbove1 = known('participants', above.participants1)
+  deals.followersAbove0 = known('followers', above.followers0)
+  deals.followersAbove1 = known('followers', above.followers1)
+  // Шаг «сделки» или «поля» не прошёл целиком — числа неполные: в отчёт они не идут (шаг уже в
+  // разделе «Не посчитано»), а не выдаются за настоящие нули.
+  const dealNumbersKnown = dealsRead && fieldsRead
+  if (dealsRead) result.deals = deals
+  if (dealNumbersKnown) result.dealFields = dealCounter.stats()
+
+  if (dealNumbersKnown)
+    result.keyFields = [
+      ...PACKAGE_FIELD_NAMES.map((name) => keyField(name, 'package')),
+      ...BOOKING_FIELD_NAMES.map((name) => keyField(name, 'booking')),
+      ...PAYMENT_FIELD_NAMES.map((name) => keyField(name, 'payment')),
+    ]
+  function keyField(name: string, group: KeyFieldStat['group']): KeyFieldStat {
+    return {
+      name,
+      group,
+      matches: findFields(dealFields, name).map((f) => ({
+        key: f.code,
+        type: f.type,
+        nonEmpty: dealCounter.total(f.code),
+      })),
+    }
+  }
+
+  if (dealNumbersKnown)
+    await stage('товары сделок с пакетом', async () => {
+      const candidates = new Set<number>()
+      for (const stat of packageDeals.values())
+        for (const dealId of stat.candidates.keys()) candidates.add(dealId)
+      const productNames = new Map<number, Set<string>>()
+      const ids = [...candidates]
+      for (let i = 0; i < ids.length; i += DEAL_PRODUCTS_BATCH) {
+        const batch = ids.slice(i, i + DEAL_PRODUCTS_BATCH)
+        for (const item of await readCursor(client, '/api/v2/deals/products', {
+          deal_ids: batch.join(','),
+        })) {
+          const dealId = id(item.deal_id)
+          if (dealId === null) continue
+          const productId = id(item.product_id)
+          const name = (productId !== null ? catalog.get(productId) : undefined) ?? text(item.name)
+          const names = productNames.get(dealId) ?? new Set<string>()
+          names.add(normalize(name))
+          productNames.set(dealId, names)
+        }
+      }
+      const catalogNames = new Set([...catalog.values()].map(normalize))
+      result.packages = packageFields.map((field) => {
+        const stat = packageDeals.get(field.code) ?? {
+          withValue: 0,
+          candidates: new Map<number, string[]>(),
+        }
+        let matching = 0
+        for (const [dealId, labels] of stat.candidates) {
+          const names = productNames.get(dealId)
+          if (names && labels.some((label) => names.has(normalize(label)))) matching++
+        }
+        return {
+          name: field.name,
+          key: field.code,
+          dealsWithValue: stat.withValue,
+          dealsWithValueAndProducts: deals.withProducts !== null ? stat.candidates.size : null,
+          dealsWithMatchingProduct: deals.withProducts !== null ? matching : null,
+          variantsWithoutProduct: catalogRead
+            ? [...field.options.values()].filter((label) => !catalogNames.has(normalize(label)))
+            : null,
+        }
+      })
+    })
+  const variantNames = new Set(packageFields.flatMap((f) => [...f.options.values()].map(normalize)))
+  result.products = {
+    names: catalogRead ? [...catalog.values()] : null,
+    notVariants:
+      catalogRead && fieldsRead
+        ? [...catalog.values()].filter((name) => !variantNames.has(normalize(name)))
+        : null,
+  }
+
+  if (dealsRead)
+    await stage('changelog сделок', async () => {
+      const fieldNames = new Map(dealFields.map((f) => [f.code, f.name]))
+      const samples: ChangelogSample[] = []
+      for (const { year, dealId } of pickChangelogDeals(dealIdsByYear, CHANGELOG_DEALS)) {
+        let entries = 0
+        let earliest: string | null = null
+        const fields = new Set<string>()
+        let pages = 0
+        let truncated = false
+        for await (const page of client.getAllCursor(`/v1/deals/${dealId}/changelog`)) {
+          for (const entry of list(page)) {
+            entries++
+            const time = /^(\d{4}-\d{2}-\d{2})/.exec(text(entry.time))?.[1] ?? null
+            if (time && (earliest === null || time < earliest)) earliest = time
+            fields.add(changelogFieldName(text(entry.field_key), fieldNames))
+          }
+          if (++pages >= CHANGELOG_MAX_PAGES) {
+            truncated = true
+            break
+          }
+        }
+        samples.push({ year, entries, earliest, fields: [...fields].sort(), truncated })
+      }
+      result.changelog = samples
+    })
+
+  await stage('контакты', async () => {
+    // Шаг «поля» не прошёл — полей контактов и организаций в отчёте нет (а не пустой список).
+    result.persons = await countPeople(client, '/api/v2/persons', personFields, userIds, (s) => {
+      if (fieldsRead) result.personFields = s
+    })
+  })
+  await stage('организации', async () => {
+    result.organizations = await countPeople(
+      client,
+      '/api/v2/organizations',
+      orgFields,
+      userIds,
+      (s) => {
+        if (fieldsRead) result.organizationFields = s
+      },
+    )
+  })
+
+  await stage('задачи', async () => {
+    const stat = { done: 0, undone: 0, deleted: 0 }
+    for await (const page of client.getAllCursor('/api/v2/activities')) {
+      for (const a of list(page)) {
+        if (a.is_deleted === true) stat.deleted++
+        if (a.done === true) stat.done++
+        else stat.undone++
+      }
+    }
+    result.activities = stat
+  })
+
+  result.leads = { active: null, archived: null }
+  const leads = result.leads
+  await stage('лиды', async () => {
+    leads.active = (await client.getAll('/v1/leads')).length
+  })
+  await stage('архивные лиды', async () => {
+    leads.archived = (await client.getAll('/v1/leads/archived')).length
+  })
+
+  const fileIds = new Set<number>()
+  const notesWithFile = new Set<number>()
+  const filesRead = await stage('файлы', async () => {
+    const stat = { total: 0, totalBytes: 0, withNote: 0, inline: 0 }
+    for (const f of list(await client.getAll('/v1/files'))) {
+      stat.total++
+      stat.totalBytes += numberOrNull(f.file_size) ?? 0
+      const fid = id(f.id)
+      if (fid !== null) fileIds.add(fid)
+      const note = id(f.note_id)
+      if (note !== null) {
+        stat.withNote++
+        notesWithFile.add(note)
+      }
+      if (f.inline_flag === true) stat.inline++
+    }
+    result.files = stat
+  })
+
+  await stage('заметки', async () => {
+    // shortcut: getAll держит весь список заметок в памяти (с текстом), пока считает; при
+    // заметках больше ~500 тыс. или нехватке памяти — читать по странице (тикет 14).
+    const notes = list(await client.getAll('/v1/notes'))
+    const patterns = new Map<string, ImagePattern & { noteIds: Set<number> }>()
+    let withImg = 0
+    let withImgAndNoteFile = 0
+    let imagesMatchingFileId = 0
+    for (const note of notes) {
+      const sources = imageSources(text(note.content))
+      if (sources.length === 0) continue
+      withImg++
+      const noteId = id(note.id)
+      if (noteId !== null && notesWithFile.has(noteId)) withImgAndNoteFile++
+      for (const src of sources) {
+        const image = classifyImageUrl(src)
+        if (image.fileId !== null && fileIds.has(image.fileId)) imagesMatchingFileId++
+        const key = `${image.kind}\u0000${image.pattern}`
+        const stat = patterns.get(key) ?? {
+          kind: image.kind,
+          pattern: image.pattern,
+          images: 0,
+          notes: 0,
+          noteIds: new Set<number>(),
+        }
+        stat.images++
+        if (noteId !== null) stat.noteIds.add(noteId)
+        stat.notes = stat.noteIds.size
+        patterns.set(key, stat)
+      }
+    }
+    result.notes = {
+      total: notes.length,
+      withImg,
+      images: [...patterns.values()]
+        .map(({ kind, pattern, images, notes }) => ({ kind, pattern, images, notes }))
+        .sort((a, b) => b.images - a.images),
+      withImgAndNoteFile: filesRead ? withImgAndNoteFile : null,
+      imagesMatchingFileId: filesRead ? imagesMatchingFileId : null,
+    }
+  })
+}
+
+/** Контакты или организации: число, удалённые, неизвестные ответственные, заполненность полей. */
+async function countPeople(
+  client: PipedriveSyncClient,
+  path: string,
+  fields: FieldDef[],
+  userIds: Set<number>,
+  setFields: (stats: FieldStat[]) => void,
+) {
+  const counter = new FieldCounter(fields)
+  const stat = { total: 0, deleted: 0, unknownOwners: 0, customKeysSeen: 0 }
+  for await (const page of client.getAllCursor(path)) {
+    for (const item of list(page)) {
+      stat.total++
+      if (item.is_deleted === true) stat.deleted++
+      const owner = id(item.owner_id)
+      if (owner !== null && !userIds.has(owner)) stat.unknownOwners++
+      counter.add(rec(item.custom_fields), '')
+    }
+  }
+  stat.customKeysSeen = counter.keysSeen.size
+  setFields(counter.stats())
+  return stat
+}
+
+/** Счётчик непустых значений пользовательских полей по воронкам. */
+class FieldCounter {
+  readonly keysSeen = new Set<string>()
+  private readonly counts = new Map<string, Map<string, number>>()
+  private readonly fields: FieldDef[]
+  constructor(fields: FieldDef[]) {
+    this.fields = fields
+  }
+
+  add(custom: Rec, pipeline: string): void {
+    for (const [key, value] of Object.entries(custom)) {
+      this.keysSeen.add(key)
+      if (isEmptyValue(value)) continue
+      const byPipeline = this.counts.get(key) ?? new Map<string, number>()
+      inc(byPipeline, pipeline)
+      this.counts.set(key, byPipeline)
+    }
+  }
+
+  total(code: string): number {
+    let sum = 0
+    for (const n of this.counts.get(code)?.values() ?? []) sum += n
+    return sum
+  }
+
+  stats(): FieldStat[] {
+    return this.fields
+      .filter((f) => f.custom)
+      .map((f) => ({ name: f.name, type: f.type, nonEmpty: this.counts.get(f.code) ?? new Map() }))
+  }
+}
+
+function newDealStats(): NonNullable<ProbeResult['deals']> {
+  return {
+    total: 0,
+    byPipeline: new Map(),
+    withoutContact: 0,
+    withoutContactOpen: 0,
+    openPairs: new Map(),
+    currencies: new Map(),
+    lostWithoutReason: 0,
+    unknownOwnerDeals: 0,
+    unknownOwners: 0,
+    withProducts: null,
+    participantsAbove0: null,
+    participantsAbove1: null,
+    followersAbove0: null,
+    followersAbove1: null,
+    customKeysSeen: 0,
+  }
+}
+
+function emptyRow(): Record<DealColumn, number> {
+  return { open: 0, won: 0, lost: 0, deleted: 0, archived: 0 }
+}
+
+/** Описания полей v2 (`field_code`, `field_name`, `field_type`); v1 (`key`, `name`) — тоже. */
+function fieldDefs(items: Rec[]): FieldDef[] {
+  return items.map((f) => {
+    const code = text(f.field_code ?? f.key)
+    const options = new Map<number, string>()
+    for (const option of list(f.options)) {
+      const oid = id(option.id)
+      if (oid !== null) options.set(oid, text(option.label))
+    }
+    const custom =
+      typeof f.is_custom_field === 'boolean' ? f.is_custom_field : /^[0-9a-f]{40}$/.test(code)
+    return { code, name: text(f.field_name ?? f.name), type: text(f.field_type), custom, options }
+  })
+}
+
+function findFields(fields: FieldDef[], name: string): FieldDef[] {
+  return fields.filter((f) => normalize(f.name) === normalize(name))
+}
+
+/** Названия вариантов значения поля: один id, массив id или строка id через запятую. */
+function optionLabels(value: unknown, options: Map<number, string>): string[] {
+  const ids = Array.isArray(value) ? value : typeof value === 'string' ? value.split(',') : [value]
+  return ids
+    .map((v) => id(v))
+    .filter((v) => v !== null)
+    .map((v) => options.get(v))
+    .filter((v) => v !== undefined)
+}
+
+/** До `count` сделок разных лет: сначала по одной на год (равномерно по годам), потом ещё. */
+export function pickChangelogDeals(
+  byYear: Map<string, number[]>,
+  count: number,
+): Array<{ year: string; dealId: number }> {
+  let years = [...byYear.keys()].sort()
+  if (years.length > count) {
+    const step = (years.length - 1) / (count - 1)
+    years = Array.from({ length: count }, (_, i) => years[Math.round(i * step)] ?? '')
+  }
+  const picked: Array<{ year: string; dealId: number }> = []
+  for (let round = 0; picked.length < count; round++) {
+    let added = false
+    for (const year of years) {
+      const dealId = byYear.get(year)?.[round]
+      if (dealId === undefined || picked.length >= count) continue
+      picked.push({ year, dealId })
+      added = true
+    }
+    if (!added) break
+  }
+  return picked.sort((a, b) => a.year.localeCompare(b.year))
+}
+
+/** Имя поля в changelog: системное — как есть, пользовательское — его название, иное — заглушка. */
+function changelogFieldName(key: string, names: Map<string, string>): string {
+  const name = names.get(key)
+  if (name) return name
+  return /^[a-z_]{1,40}$/.test(key) ? key : '(ключ поля не из списка)'
+}
+
+/** Адреса картинок `<img src>` в HTML заметки. */
+export function imageSources(html: string): string[] {
+  const sources: string[] = []
+  for (const match of html.matchAll(/<img\b[^>]*?\bsrc\s*=\s*(["'])(.*?)\1/gis)) {
+    sources.push(match[2] ?? '')
+  }
+  return sources
+}
+
+/** Расширения картинок, которые показываются у последнего сегмента; иное (`olga.kim`) — `{…}`. */
+const IMAGE_EXTENSION = /\.(png|jpe?g|gif|webp|svg|bmp|heic|tiff?)$/i
+
+/** Сегменты пути, которые показываются как есть: служебные слова, не id и не имена. */
+const KNOWN_SEGMENTS = new Set([
+  'api',
+  'v1',
+  'v2',
+  'files',
+  'file',
+  'download',
+  'downloads',
+  'image',
+  'images',
+  'img',
+  'upload',
+  'uploads',
+  'static',
+  'media',
+  'public',
+  'storage',
+  'attachments',
+  'attachment',
+  'inline',
+  'content',
+  'assets',
+  'preview',
+  'previews',
+  'thumbnail',
+  'thumbnails',
+  'raw',
+  'photos',
+  'photo',
+])
+
+/**
+ * Вид адреса картинки: хост и шаблон пути без id и имён. Служебные сегменты остаются, число —
+ * `{число}`, остальное — `{…}`; у последнего сегмента остаётся расширение. Запрос и фрагмент
+ * отбрасываются. `fileId` — id файла Pipedrive: только у адреса самого Pipedrive (`pipedrive.com`
+ * или его поддомен) и только число сразу после сегмента `files` (`…/files/{id}/download`); любые
+ * другие числа (годы, размеры, параметры запроса, числа на чужих сайтах) с id файлов не сверяются.
+ */
+export function classifyImageUrl(src: string): {
+  kind: string
+  pattern: string
+  fileId: number | null
+} {
+  const trimmed = src.trim()
+  if (/^data:/i.test(trimmed)) {
+    const mime = /^data:([a-z]+\/[a-z0-9.+-]+)/i.exec(trimmed)?.[1]?.toLowerCase() ?? '?'
+    return { kind: 'встроена в заметку', pattern: `data:${mime}`, fileId: null }
+  }
+  if (/^cid:/i.test(trimmed)) return { kind: 'вложение письма', pattern: 'cid:', fileId: null }
+  let url: URL
+  try {
+    url = new URL(trimmed)
+  } catch {
+    return { kind: 'не адрес', pattern: '(относительный или не разобран)', fileId: null }
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+    return { kind: 'не адрес', pattern: `${url.protocol}…`, fileId: null }
+  }
+  const host = url.hostname.toLowerCase()
+  // Только домен pipedrive.com и его поддомены: `pipedrive.example.org` или
+  // `pipedrive.com.example.org` — чужие сайты.
+  const fromPipedrive = /(^|\.)pipedrive\.com$/.test(host)
+  const segments = url.pathname.split('/').filter(Boolean)
+  const decoded = segments.map((segment) => {
+    try {
+      return decodeURIComponent(segment)
+    } catch {
+      return segment
+    }
+  })
+  let fileId: number | null = null
+  const shown = decoded.map((segment, index) => {
+    if (/^\d+$/.test(segment)) {
+      if (fromPipedrive && fileId === null && decoded[index - 1]?.toLowerCase() === 'files') {
+        fileId = Number(segment)
+      }
+      return '{число}'
+    }
+    if (KNOWN_SEGMENTS.has(segment.toLowerCase())) return segment.toLowerCase()
+    const ext = index === segments.length - 1 ? IMAGE_EXTENSION.exec(segment)?.[1] : undefined
+    return ext ? `{…}.${ext.toLowerCase()}` : '{…}'
+  })
+  return {
+    kind: fromPipedrive ? 'Pipedrive' : 'внешний сайт',
+    pattern: `${url.protocol}//${host}/${shown.join('/')}`,
+    fileId,
+  }
+}
+
+// --- Отчёт ---
+
+/** Markdown-отчёт `probe-<дата>.md`: только числа и названия воронок, этапов, полей, товаров. */
+export function renderProbeReport(result: ProbeResult): string {
+  const lines: string[] = []
+  const pipelineName = (pid: string) => {
+    if (pid === '') return '(без воронки)'
+    const p = result.pipelines?.find((x) => String(x.id) === pid)
+    return p ? cell(p.name) : `воронка ${pid} (нет в списке воронок)`
+  }
+  lines.push(`# Пробный прогон Pipedrive — ${result.date}`, '')
+  lines.push(
+    'Только числа, коды и названия воронок, этапов, полей и товаров: без имён, телефонов, email,',
+    'названий сделок и организаций (тикет crm-pipedrive-sync/05).',
+    '',
+  )
+  lines.push('## Итог', '', ...probeSummary(result).map((l) => `- ${l}`), '')
+
+  if (result.users) {
+    lines.push('## Пользователи', '')
+    lines.push(`- активные: ${result.users.active}`, `- отключённые: ${result.users.disabled}`, '')
+  }
+
+  if (result.pipelines) {
+    lines.push('## Воронки и этапы', '', '| Воронка | id | Этапов | Этапы |', '|---|---|---|---|')
+    for (const p of result.pipelines) {
+      lines.push(
+        `| ${cell(p.name)} | ${p.id} | ${p.stages.length} | ${p.stages.map(cell).join(', ')} |`,
+      )
+    }
+    lines.push('')
+  }
+
+  const d = result.deals
+  if (d) {
+    lines.push('## Сделки по воронкам и статусам', '')
+    lines.push(
+      '| Воронка | Открытые | Выигранные | Проигранные | Удалённые (30 дней) | Архивные | Всего |',
+      '|---|---|---|---|---|---|---|',
+    )
+    const totals = emptyRow()
+    for (const [pid, row] of sortedEntries(d.byPipeline)) {
+      for (const c of DEAL_COLUMNS) totals[c] += row[c]
+      lines.push(
+        `| ${pipelineName(pid)} | ${DEAL_COLUMNS.map((c) => row[c]).join(' | ')} | ${sumRow(row)} |`,
+      )
+    }
+    lines.push(`| **Всего** | ${DEAL_COLUMNS.map((c) => totals[c]).join(' | ')} | ${d.total} |`, '')
+
+    lines.push('## Правила CRM', '')
+    lines.push(
+      `- Сделки без контакта: ${d.withoutContact} (из них открытых ${d.withoutContactOpen}) — вопрос В11.`,
+    )
+    const pairsTotal = [...d.openPairs.values()].reduce((s, v) => s + v.pairs, 0)
+    const pairDeals = [...d.openPairs.values()].reduce((s, v) => s + v.deals, 0)
+    lines.push(
+      `- Пары «контакт и воронка» с двумя и больше открытыми сделками: ${pairsTotal} (сделок в них ${pairDeals}) — вопрос В12.`,
+    )
+    for (const [pid, v] of sortedEntries(d.openPairs)) {
+      lines.push(`  - ${pipelineName(pid)}: пар ${v.pairs}, сделок ${v.deals}`)
+    }
+    lines.push(`- Валюты сделок — вопрос В13: ${formatCounts(d.currencies)}`)
+    lines.push(`- Проигранные без причины: ${d.lostWithoutReason}`)
+    lines.push(
+      `- Сделки, чей ответственный не найден среди пользователей: ${d.unknownOwnerDeals} (разных ответственных ${d.unknownOwners})`,
+      '',
+    )
+
+    lines.push('## Товары, участники и подписчики сделок', '')
+    lines.push(`- Сделки с товарами (\`products_count > 0\`): ${counted(d.withProducts)}`)
+    lines.push(
+      `- Сделки с участниками: \`participants_count > 0\` — ${counted(d.participantsAbove0)}, \`> 1\` (кроме основного контакта) — ${counted(d.participantsAbove1)}`,
+    )
+    lines.push(
+      `- Сделки с подписчиками: \`followers_count > 0\` — ${counted(d.followersAbove0)}, \`> 1\` (кроме ответственного) — ${counted(d.followersAbove1)}`,
+    )
+    if ([d.withProducts, d.participantsAbove0, d.followersAbove0].includes(null)) {
+      lines.push('- «не посчитано» — Pipedrive прислал это поле не у каждой сделки')
+    }
+    lines.push(
+      '- Комментарии заметок: не посчитано — Pipedrive отдаёт их только запросом на каждую заметку',
+      '',
+    )
+  }
+
+  if (result.dealFields) {
+    const pipelines = result.pipelines ?? []
+    lines.push('## Поля сделок: непустые значения по воронкам', '')
+    lines.push(
+      `Ключей \`custom_fields\` в ответах списка сделок: ${d?.customKeysSeen ?? 0} из ${result.dealFields.length} пользовательских полей.`,
+      '',
+    )
+    lines.push(
+      `| Поле | Тип | ${pipelines.map((p) => cell(p.name)).join(' | ')}${pipelines.length ? ' | ' : ''}Другие | Всего |`,
+      `|---|---|${pipelines.map(() => '---|').join('')}---|---|`,
+    )
+    for (const f of result.dealFields) {
+      const known = new Set(pipelines.map((p) => String(p.id)))
+      let other = 0
+      let total = 0
+      for (const [pid, n] of f.nonEmpty) {
+        total += n
+        if (!known.has(pid)) other += n
+      }
+      const cols = pipelines.map((p) => f.nonEmpty.get(String(p.id)) ?? 0)
+      lines.push(`| ${cell(f.name)} | ${cell(f.type)} | ${[...cols, other, total].join(' | ')} |`)
+    }
+    lines.push('')
+  }
+  for (const [title, fields, stat] of [
+    ['Поля контактов', result.personFields, result.persons],
+    ['Поля организаций', result.organizationFields, result.organizations],
+  ] as const) {
+    if (!fields) continue
+    lines.push(`## ${title}: непустые значения`, '')
+    lines.push(
+      `Ключей \`custom_fields\` в ответах списка: ${stat?.customKeysSeen ?? 0} из ${fields.length} пользовательских полей.`,
+      '',
+      '| Поле | Тип | Непустых |',
+      '|---|---|---|',
+    )
+    for (const f of fields) {
+      const total = [...f.nonEmpty.values()].reduce((s, n) => s + n, 0)
+      lines.push(`| ${cell(f.name)} | ${cell(f.type)} | ${total} |`)
+    }
+    lines.push('')
+  }
+
+  if (result.keyFields) {
+    lines.push('## Поля брони, пакетов и оплаты', '')
+    lines.push('| Поле | Группа | Найдено | Ключ | Тип | Непустых |', '|---|---|---|---|---|---|')
+    const groups = {
+      package: 'пакет (товар)',
+      booking: 'бронь (товар)',
+      payment: 'оплата (поле 1:1)',
+    }
+    for (const k of result.keyFields) {
+      if (k.matches.length === 0) {
+        lines.push(`| ${cell(k.name)} | ${groups[k.group]} | нет | — | — | — |`)
+      }
+      for (const m of k.matches) {
+        lines.push(
+          `| ${cell(k.name)} | ${groups[k.group]} | да | \`${cell(m.key)}\` | ${cell(m.type)} | ${m.nonEmpty} |`,
+        )
+      }
+    }
+    lines.push('')
+  }
+  if (result.packages) {
+    for (const p of result.packages) {
+      lines.push(`### «${cell(p.name)}» (\`${cell(p.key)}\`)`, '')
+      lines.push(`- сделок со значением: ${p.dealsWithValue}`)
+      lines.push(
+        `- из них с товарами: ${p.dealsWithValueAndProducts ?? 'не посчитано (Pipedrive не прислал `products_count`)'}`,
+      )
+      lines.push(
+        `- из них уже с товаром этого пакета: ${p.dealsWithMatchingProduct ?? 'не посчитано'}`,
+      )
+      lines.push(
+        `- варианты, которых нет среди товаров каталога: ${names(p.variantsWithoutProduct, 'нет')}`,
+        '',
+      )
+    }
+  }
+  if (result.products) {
+    const { names: products, notVariants } = result.products
+    lines.push('## Товары каталога', '')
+    lines.push(`- всего: ${counted(products?.length ?? null)}`)
+    lines.push(`- названия: ${names(products, '—')}`)
+    lines.push(
+      `- товары, которых нет среди вариантов полей «Пакет»: ${names(notVariants, 'нет')}`,
+      '',
+    )
+  }
+
+  lines.push('## Записи', '')
+  const counts: Array<[string, string]> = []
+  if (result.persons) {
+    counts.push([
+      'Контакты',
+      `${result.persons.total} (с пометкой удалённых ${result.persons.deleted}; ответственный не найден среди пользователей — ${result.persons.unknownOwners})`,
+    ])
+  }
+  if (result.organizations) {
+    counts.push([
+      'Организации',
+      `${result.organizations.total} (с пометкой удалённых ${result.organizations.deleted}; ответственный не найден — ${result.organizations.unknownOwners})`,
+    ])
+  }
+  if (result.activities) {
+    const a = result.activities
+    counts.push([
+      'Задачи',
+      `${a.done + a.undone} (выполненные ${a.done}, невыполненные ${a.undone}; с пометкой удалённых ${a.deleted})`,
+    ])
+  }
+  if (result.leads) {
+    counts.push([
+      'Лиды',
+      `активные ${result.leads.active ?? 'не посчитано'}, архивные ${result.leads.archived ?? 'не посчитано'}`,
+    ])
+  }
+  if (result.files) {
+    const f = result.files
+    counts.push([
+      'Файлы',
+      `${f.total}, суммарный размер ${formatBytes(f.totalBytes)} (по списку); привязаны к заметке (\`note_id\`) — ${f.withNote}; встроенные (\`inline_flag\`) — ${f.inline}`,
+    ])
+  }
+  if (result.notes) counts.push(['Заметки', `${result.notes.total}`])
+  if (counts.length === 0) lines.push('- не посчитано')
+  for (const [name, value] of counts) lines.push(`- ${name}: ${value}`)
+  lines.push('')
+
+  if (result.notes) {
+    const n = result.notes
+    lines.push('## Картинки в заметках', '')
+    lines.push(`- заметок с \`<img\`: ${n.withImg}`)
+    lines.push(
+      `- из них с файлом в \`/v1/files\`, привязанным к заметке (\`note_id\`): ${counted(n.withImgAndNoteFile)}`,
+    )
+    lines.push(
+      `- картинок, в адресе которых есть id файла из \`/v1/files\`: ${counted(n.imagesMatchingFileId)}`,
+      '',
+    )
+    if (n.images.length) {
+      lines.push('| Вид | Хост и шаблон пути | Картинок | Заметок |', '|---|---|---|---|')
+      for (const p of n.images)
+        lines.push(`| ${p.kind} | \`${cell(p.pattern)}\` | ${p.images} | ${p.notes} |`)
+      lines.push('')
+    }
+  }
+
+  if (result.changelog) {
+    lines.push('## changelog сделок (без значений)', '')
+    lines.push(
+      '| Год сделки | Записей | Самая ранняя | Есть `stage_id` | Есть `status` | Поля |',
+      '|---|---|---|---|---|---|',
+    )
+    for (const c of result.changelog) {
+      lines.push(
+        `| ${c.year} | ${c.entries}${c.truncated ? '+' : ''} | ${c.earliest ?? '—'} | ${yesNo(c.fields.includes('stage_id'))} | ${yesNo(c.fields.includes('status'))} | ${c.fields.map(cell).join(', ')} |`,
+      )
+    }
+    lines.push('')
+    if (result.changelog.some((c) => c.truncated)) {
+      lines.push(`«+» — прочитано ${CHANGELOG_MAX_PAGES} страниц, дальше не читалось.`, '')
+    }
+  }
+
+  lines.push('## Лимиты и расход', '')
+  if (result.budget) {
+    lines.push(
+      `- израсходовано этим прогоном (оценка клиента по весу запросов): ${result.budget.spent} токенов из предела ${result.maxTokens}`,
+    )
+  }
+  lines.push(
+    '- клиент считает сутки по UTC; Pipedrive сбрасывает дневной бюджет в полночь по поясу своего сервера — сутки могут не совпадать (вопрос к настоящему прогону)',
+  )
+  if (result.limits.length) {
+    lines.push('', '| Заголовок | В первом ответе | В последнем ответе |', '|---|---|---|')
+    for (const h of result.limits) lines.push(`| \`${cell(h.name)}\` | ${h.first} | ${h.last} |`)
+  } else {
+    lines.push('- заголовков лимита в ответах не было')
+  }
+  lines.push('')
+
+  if (result.skipped.length || result.stopped) {
+    lines.push('## Не посчитано', '')
+    for (const s of result.skipped) lines.push(`- ${s.stage}: ${s.reason}`)
+    if (result.stopped) lines.push(`- остановлено: ${result.stopped}`)
+    lines.push('')
+  }
+  return lines.join('\n')
+}
+
+/** Итог отчёта — его печатает команда и его владелец прикладывает к тикету. */
+export function probeSummary(result: ProbeResult): string[] {
+  const lines: string[] = []
+  if (result.stopped) lines.push(`Прогон остановлен: ${result.stopped}`)
+  const d = result.deals
+  if (d) {
+    const t = emptyRow()
+    for (const row of d.byPipeline.values()) for (const c of DEAL_COLUMNS) t[c] += row[c]
+    lines.push(
+      `Сделки: ${d.total} (открытые ${t.open}, выигранные ${t.won}, проигранные ${t.lost}, удалённые ${t.deleted}, архивные ${t.archived}); воронок ${result.pipelines?.length ?? '?'}`,
+    )
+    const pairs = [...d.openPairs.values()].reduce((s, v) => s + v.pairs, 0)
+    const pairDeals = [...d.openPairs.values()].reduce((s, v) => s + v.deals, 0)
+    lines.push(
+      `Без контакта: ${d.withoutContact} (открытых ${d.withoutContactOpen}); пары «контакт и воронка» с ≥ 2 открытыми: ${pairs} (сделок ${pairDeals}); проигранные без причины: ${d.lostWithoutReason}; ответственный не найден: ${d.unknownOwnerDeals}`,
+    )
+    lines.push(`Валюты: ${formatCounts(d.currencies)}`)
+    lines.push(
+      `С товарами: ${counted(d.withProducts)}; с участниками сверх основного: ${counted(d.participantsAbove1)}; с подписчиками сверх одного: ${counted(d.followersAbove1)}`,
+    )
+  }
+  const records: string[] = []
+  if (result.persons) records.push(`контакты ${result.persons.total}`)
+  if (result.organizations) records.push(`организации ${result.organizations.total}`)
+  if (result.activities) {
+    records.push(
+      `задачи ${result.activities.done + result.activities.undone} (выполнено ${result.activities.done})`,
+    )
+  }
+  if (result.notes)
+    records.push(`заметки ${result.notes.total} (с картинками ${result.notes.withImg})`)
+  if (result.files)
+    records.push(`файлы ${result.files.total} (${formatBytes(result.files.totalBytes)})`)
+  if (result.leads) {
+    records.push(`лиды ${result.leads.active ?? '?'} (архивные ${result.leads.archived ?? '?'})`)
+  }
+  if (result.products) {
+    records.push(`товары каталога ${counted(result.products.names?.length ?? null)}`)
+  }
+  if (records.length) lines.push(`Записи: ${records.join(', ')}`)
+  if (result.users) {
+    lines.push(
+      `Пользователи: активные ${result.users.active}, отключённые ${result.users.disabled}`,
+    )
+  }
+  if (result.keyFields) {
+    const missing = result.keyFields.filter((k) => k.matches.length === 0).map((k) => `«${k.name}»`)
+    lines.push(
+      `Поля брони, пакетов и оплаты: не найдены ${missing.length ? missing.join(', ') : '— нет, все найдены'}`,
+    )
+  }
+  for (const p of result.packages ?? []) {
+    lines.push(
+      `«${p.name}»: сделок ${p.dealsWithValue}, с товарами ${p.dealsWithValueAndProducts ?? 'не посчитано'}, уже с товаром пакета ${p.dealsWithMatchingProduct ?? 'не посчитано'}; вариантов без товара ${counted(p.variantsWithoutProduct?.length ?? null)}`,
+    )
+  }
+  if (result.changelog?.length) {
+    const earliest = result.changelog
+      .map((c) => c.earliest)
+      .filter((v) => v !== null)
+      .sort()[0]
+    const n = result.changelog.length
+    const stage = result.changelog.filter((c) => c.fields.includes('stage_id')).length
+    const status = result.changelog.filter((c) => c.fields.includes('status')).length
+    lines.push(
+      `changelog (${n} сделок): самая ранняя запись ${earliest ?? '—'}; stage_id — в ${stage} из ${n}, status — в ${status} из ${n}`,
+    )
+  }
+  if (result.budget) {
+    const limit = result.limits.find((h) => h.name === 'x-ratelimit-limit')
+    const daily = result.limits.find((h) => h.name === 'x-daily-requests-left')
+    lines.push(
+      `Расход прогона: ${result.budget.spent} токенов (оценка клиента)${limit ? `; x-ratelimit-limit ${limit.last}` : ''}${daily ? `; x-daily-requests-left ${daily.first} → ${daily.last}` : ''}`,
+    )
+  }
+  if (result.skipped.length) {
+    lines.push(
+      `Не посчитано: ${result.skipped.map((s) => s.stage).join(', ')} (причины — в отчёте)`,
+    )
+  }
+  return lines
+}
+
+// --- Мелочи ---
+
+/** Курсорный список v2 целиком (для коротких справочников). */
+async function readCursor(
+  client: PipedriveSyncClient,
+  path: string,
+  query?: Record<string, string>,
+): Promise<Rec[]> {
+  const items: Rec[] = []
+  for await (const page of client.getAllCursor(path, query)) items.push(...list(page))
+  return items
+}
+
+function rec(value: unknown): Rec {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Rec) : {}
+}
+
+function list(value: unknown): Rec[] {
+  return Array.isArray(value) ? value.map(rec) : []
+}
+
+function text(value: unknown): string {
+  return typeof value === 'string' ? value : typeof value === 'number' ? String(value) : ''
+}
+
+function numberOrNull(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+/** Число или «не посчитано» (`null` — шаг не прошёл или Pipedrive не прислал поле). */
+function counted(value: number | null): string {
+  return value === null ? 'не посчитано' : String(value)
+}
+
+/** Названия через запятую; пустой список — `empty`, `null` — «не посчитано». */
+function names(list: string[] | null, empty: string): string {
+  if (list === null) return 'не посчитано'
+  return list.map(cell).join(', ') || empty
+}
+
+/**
+ * Текст ошибки клиента без чисел в пути: `GET /v1/deals/1234/changelog` →
+ * `GET /v1/deals/{id}/changelog` — номер сделки не попадает в отчёт и итог.
+ */
+export function withoutIds(message: string): string {
+  return message.replace(/\/\d+(?=[/?\s:,.;)]|$)/g, '/{id}')
+}
+
+/** id: число, строка из цифр или объект `{ value }` / `{ id }` (так бывает в v1). */
+function id(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isInteger(value)) return value
+  if (typeof value === 'string' && /^\d+$/.test(value.trim())) return Number(value.trim())
+  if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
+    const v = value as Rec
+    return id(v.value ?? v.id ?? null)
+  }
+  return null
+}
+
+function isEmptyValue(value: unknown): boolean {
+  if (value === null || value === undefined) return true
+  if (typeof value === 'string') return value.trim() === ''
+  if (Array.isArray(value)) return value.every(isEmptyValue)
+  if (typeof value === 'object') return Object.values(value).every(isEmptyValue)
+  return false
+}
+
+/** Код валюты — только три заглавные буквы; иное не показывается. */
+function currencyCode(value: unknown): string {
+  const code = text(value).trim()
+  if (code === '') return '(пусто)'
+  return /^[A-Z]{3}$/.test(code) ? code : '(не код ISO)'
+}
+
+function normalize(name: string): string {
+  return name.trim().replace(/\s+/g, ' ').toLowerCase()
+}
+
+function inc(map: Map<string, number>, key: string): void {
+  map.set(key, (map.get(key) ?? 0) + 1)
+}
+
+function sumRow(row: Record<DealColumn, number>): number {
+  return DEAL_COLUMNS.reduce((s, c) => s + row[c], 0)
+}
+
+function sortedEntries<V>(map: Map<string, V>): Array<[string, V]> {
+  return [...map.entries()].sort(([a], [b]) => Number(a || Infinity) - Number(b || Infinity))
+}
+
+function formatCounts(map: Map<string, number>): string {
+  const parts = [...map.entries()].sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k} ${n}`)
+  return parts.length ? parts.join(', ') : '—'
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} КБ`
+  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} МБ`
+  return `${(bytes / 1024 ** 3).toFixed(2)} ГБ`
+}
+
+function yesNo(value: boolean): string {
+  return value ? 'да' : 'нет'
+}
+
+/** Текст в ячейке таблицы Markdown: без «|», переносов строк и обратных кавычек. */
+function cell(value: string): string {
+  return value
+    .replace(/[\r\n]+/g, ' ')
+    .replaceAll('|', '\\|')
+    .replaceAll('`', "'")
+}

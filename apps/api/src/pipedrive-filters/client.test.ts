@@ -8,6 +8,7 @@ import {
   PIPEDRIVE_ORIGIN,
   PipedriveBlocked,
   PipedriveBudgetExceeded,
+  PipedriveDailyLimit,
   PipedriveError,
   requestWeight,
 } from './client.ts'
@@ -129,12 +130,19 @@ describe('createPipedriveClient', () => {
   it('429 без конца — ошибка после последней попытки; дневной лимит (ждать часы) — ошибка сразу', async () => {
     const endless = fakeFetch(() => json({}, 429, { 'x-ratelimit-reset': '1' }))
     const client = createPipedriveClient({ token: TOKEN, fetch: endless.fetch, ...fakeClock() })
-    await expect(client.get('/users')).rejects.toThrow(/429/)
+    const endlessError = await client.get('/users').catch((e: unknown) => e)
+    expect((endlessError as Error).message).toMatch(/429/)
+    // Лимит в секунду — не дневной: вызывающий может продолжить позже.
+    expect(endlessError).not.toBeInstanceOf(PipedriveDailyLimit)
     expect(endless.calls).toHaveLength(PIPEDRIVE_MAX_ATTEMPTS)
 
     const daily = fakeFetch(() => json({}, 429, { 'retry-after': '7200' }))
     const dailyClient = createPipedriveClient({ token: TOKEN, fetch: daily.fetch, ...fakeClock() })
-    await expect(dailyClient.get('/users')).rejects.toThrow(/лимит/)
+    const dailyError = await dailyClient.get('/users').catch((e: unknown) => e)
+    // Отдельный класс: пробный прогон и синхронизация останавливаются по нему, не по тексту.
+    expect(dailyError).toBeInstanceOf(PipedriveDailyLimit)
+    expect(dailyError).toBeInstanceOf(PipedriveError)
+    expect((dailyError as Error).message).toMatch(/дневной лимит/)
     expect(daily.calls).toHaveLength(1)
   })
 

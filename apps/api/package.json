@@ -13,6 +13,7 @@
     "typecheck": "tsc -p tsconfig.json",
     "create-owner": "node --env-file-if-exists=../../.env src/cli/create-owner.ts",
     "pipedrive-filters": "node --env-file-if-exists=../../.env src/cli/pipedrive-filters.ts",
+    "pipedrive-sync": "node --env-file-if-exists=../../.env src/cli/pipedrive-sync.ts",
     "project-preset": "node --env-file-if-exists=../../.env src/cli/project-preset.ts",
     "seed": "node --env-file-if-exists=../../.env src/cli/seed.ts"
   },

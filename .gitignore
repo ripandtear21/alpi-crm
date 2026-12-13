@@ -17,3 +17,5 @@ test-results/
 playwright-report/
 # Выгрузка фильтров Pipedrive (pnpm pipedrive-filters export): имена и email сотрудников
 *.pipedrive-export.json
+# Пробный прогон и архив синхронизации с Pipedrive (pnpm pipedrive-sync): отчёты и выгрузки
+.pipedrive-sync/
