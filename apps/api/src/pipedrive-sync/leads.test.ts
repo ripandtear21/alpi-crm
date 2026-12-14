@@ -90,7 +90,7 @@ function person(id: number, extra: Record<string, unknown> = {}) {
 }
 
 /** Персоны без сделок — в ALPI (проект по умолчанию); 905 — ещё и со сделкой ALPI. */
-const persons = [901, 902, 903, 904, 905, 906, 907].map((id) => person(id))
+const persons = [901, 902, 903, 904, 905, 906, 907, 908, 909, 910, 911, 912].map((id) => person(id))
 const organizations = [
   {
     id: 801,
@@ -511,11 +511,66 @@ describe('лиды Pipedrive', () => {
         ?.outcome,
     ).toBe('blocked')
     expect(await linked('lead', unknownOwner)).toBeNull()
+    // Проблема аккаунта (без проекта): пользователь Pipedrive без email.
+    expect(await openIssues(PD_NO_EMAIL, 'user')).toEqual([
+      { code: 'UNKNOWN_USER', project_id: null, blocking: true },
+    ])
 
     // Проблема снимается, когда запись прошла: валюта исправлена в Pipedrive.
     await upsertLead(ctx, lead(currency, { person_id: 903, update_time: T2 }))
     expect(await openIssues(currency)).toEqual([])
     expect((await leadDeal(currency)).currency).toBe('EUR')
+    // У лида появилась персона — NO_CONTACT закрыта; персона пришла в CRM — PENDING_LINK закрыта.
+    expect(
+      (
+        await upsertLead(
+          ctx,
+          lead(noPerson, { person_id: 908, organization_id: 801, update_time: T2 }),
+        )
+      )[0]?.outcome,
+    ).toBe('created')
+    expect(await openIssues(noPerson)).toEqual([])
+    expect(
+      (await upsertLead(ctx, lead(missing, { person_id: 909, update_time: T2 })))[0]?.outcome,
+    ).toBe('created')
+    expect(await openIssues(missing)).toEqual([])
+  })
+
+  it('основная воронка: архивная или допродажная пропускается, удалённый первый этап — следующий живой', async () => {
+    const mainPipeline = (await linked('pipeline', PIPELINE_MAIN)) ?? ''
+    const firstStage = (await linked('stage', 41)) ?? ''
+    const setPipeline = (values: { archived_at?: Date | null; is_upsell?: boolean }) =>
+      sync.owner.updateTable('pipeline').set(values).where('id', '=', mainPipeline).execute()
+    const target = async (id: string, personId: number) => {
+      expect((await upsertLead(ctx, lead(id, { person_id: personId })))[0]?.outcome).toBe('created')
+      const copy = await leadDeal(id)
+      return { pipeline: copy.pipeline_id, stage: copy.stage_id }
+    }
+    const second = {
+      pipeline: await linked('pipeline', PIPELINE_SECOND),
+      stage: await linked('stage', 11),
+    }
+
+    await sync.owner
+      .updateTable('stage')
+      .set({ deleted_at: new Date() })
+      .where('id', '=', firstStage)
+      .execute()
+    expect(await target('0b6e2f7a-bbbb-4c1d-9a00-00000000000b', 910)).toEqual({
+      pipeline: mainPipeline,
+      stage: await linked('stage', 42),
+    })
+    await sync.owner
+      .updateTable('stage')
+      .set({ deleted_at: null })
+      .where('id', '=', firstStage)
+      .execute()
+
+    await setPipeline({ archived_at: new Date() })
+    expect(await target('0b6e2f7a-cccc-4c1d-9a00-00000000000c', 911)).toEqual(second)
+    await setPipeline({ archived_at: null, is_upsell: true })
+    expect(await target('0b6e2f7a-dddd-4c1d-9a00-00000000000d', 912)).toEqual(second)
+    await setPipeline({ is_upsell: false })
   })
 
   it('изоляция: сделка-лид и метка ALPI не видны из «Франча»; проект по умолчанию вне загрузки — outside', async () => {
