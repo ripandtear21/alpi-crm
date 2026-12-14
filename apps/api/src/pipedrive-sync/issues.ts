@@ -1,6 +1,13 @@
 import type { Database } from '@alpi/db'
-import type { Kysely } from 'kysely'
-import { type PipedriveIssue, type PipedriveIssueKey, raiseIssue, resolveIssue } from './links.ts'
+import { type Kysely, sql, type Transaction } from 'kysely'
+import { sqlState } from '../roles/roles.ts'
+import {
+  notNewerThan,
+  type PipedriveIssue,
+  type PipedriveIssueKey,
+  raiseIssue,
+  resolveIssue,
+} from './links.ts'
 
 // Проблемы прохода записи копии (тикет crm-pipedrive-sync/29): запись копии в транзакции
 // проекта собирает, какие проблемы открыть и какие закрыть, а открываются и закрываются они уже
@@ -43,4 +50,77 @@ export async function flushIssues(db: Kysely<Database>, issues: PendingIssues): 
   const version = issues.version ?? null
   for (const key of issues.resolve) await resolveIssue(db, { version, ...key })
   for (const issue of issues.raise) await raiseIssue(db, { version, ...issue })
+}
+
+/**
+ * Свои SQLSTATE триггеров базы об одной записи и проблема, которой отказ виден администратору
+ * (тикет 21): открытая сделка на удалённом этапе (DL001) и причина проигрыша в архиве (DL002) —
+ * 0010_deals; товар в архиве (DP001) — 0011_products. Запись с таким отказом не пишется
+ * (ошибка одной записи, `failed` итога — entities.ts) и поднимает блокирующую проблему в проекте,
+ * куда писалась; удачная запись той же копии проблему закрывает (`resolveRejected`).
+ */
+export const REJECTED_ISSUES = {
+  DL001: 'STAGE_DELETED',
+  DL002: 'LOST_REASON_ARCHIVED',
+  DP001: 'PRODUCT_ARCHIVED',
+} as const
+
+type RejectedState = keyof typeof REJECTED_ISSUES
+
+/** Проблемы отказа триггера у сделки (DL001, DL002). */
+export const DEAL_REJECTED_ISSUES = [REJECTED_ISSUES.DL001, REJECTED_ISSUES.DL002] as const
+/** Проблема отказа триггера у строк товаров сделки (DP001). */
+export const PRODUCT_ARCHIVED = REJECTED_ISSUES.DP001
+/** Сущность проблем строк товаров сделки: `pipedrive_id` у неё — id сделки (deal-products.ts). */
+export const DEAL_PRODUCT_ENTITY = 'deal_product'
+
+/** Код проблемы отказа триггера (REJECTED_ISSUES) по ошибке записи; другая ошибка — null. */
+export function rejectedIssueCode(error: unknown): string | null {
+  const state = sqlState(error)
+  return typeof state === 'string' && Object.hasOwn(REJECTED_ISSUES, state)
+    ? REJECTED_ISSUES[state as RejectedState]
+    : null
+}
+
+/**
+ * Запись копии `fn` (транзакция `withSyncProject`) с проблемой отказа триггера: отказ
+ * (REJECTED_ISSUES) — блокирующая проблема `key` в проекте записи своей транзакцией (запись уже
+ * откатилась), и ошибка идёт дальше — в `failed` итога, как раньше. Другая ошибка — как есть.
+ */
+export async function withRejectedIssue<T>(
+  db: Kysely<Database>,
+  key: Omit<PipedriveIssueKey, 'code'>,
+  fn: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await fn()
+  } catch (error) {
+    const code = rejectedIssueCode(error)
+    if (code !== null) await raiseIssue(db, { ...key, code, blocking: true })
+    throw error
+  }
+}
+
+/**
+ * Закрывает проблемы отказа триггера (REJECTED_ISSUES) копии `pipedriveId` сущности `entity` в
+ * проекте транзакции записи `trx` — после удачной записи, одним запросом в той же транзакции
+ * (откатится запись — останется и проблема). С версией — только проблемы не новее её.
+ */
+export async function resolveRejected(
+  trx: Transaction<Database>,
+  projectId: string,
+  entity: string,
+  pipedriveId: number | string,
+  version: Date | null = null,
+): Promise<void> {
+  await trx
+    .updateTable('pipedrive_issue')
+    .set({ resolved_at: sql`now()` })
+    .where('project_id', '=', projectId)
+    .where('entity', '=', entity)
+    .where('pipedrive_id', '=', String(pipedriveId))
+    .where('code', 'in', Object.values(REJECTED_ISSUES))
+    .where('resolved_at', 'is', null)
+    .where(notNewerThan(version))
+    .execute()
 }

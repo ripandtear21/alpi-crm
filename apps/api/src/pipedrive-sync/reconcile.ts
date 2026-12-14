@@ -69,6 +69,12 @@ import { projectIds } from './trash-links.ts'
 /** Строка `pipedrive_cursor` с итогом сверки. */
 export const RECONCILE_STATE_ENTITY = 'reconcile'
 
+/**
+ * Сколько неудачных записей (сущность, id, код) итог сверки хранит списком; остальные — только
+ * числом (`failedTotal`): строка итога остаётся небольшой при массовом отказе.
+ */
+export const FAILED_IN_REPORT = 200
+
 /** Сколько исчезнувших из Pipedrive записей сущности перечитывать без подозрений. */
 export const SUSPICIOUS_GONE = 200
 
@@ -198,7 +204,7 @@ async function reconcile(
   }
 
   const rows = pipelines ?? (await pipelineRows(ctx))
-  await saveReport(opts.db, startedAt, entities, rows, leads.missing)
+  await saveReport(opts.db, startedAt, entities, rows, leads.missing, failed)
   logUnwritten(opts.log, 'Сверка Pipedrive', entities, failed, '')
   return { status: 'done', entities, pipelines: rows, failed }
 }
@@ -534,8 +540,9 @@ async function openIssueIds(db: Kysely<Database>, def: EntityDef): Promise<Set<n
 
 /**
  * Итог сверки — строка `reconcile` в `pipedrive_cursor` (`backfill_state`: время, числа по
- * сущностям, сделки по воронкам и этапам, лиды, которых нет в списках, — `leadsMissing`),
- * `last_full_at` — у неё и у курсоров сущностей.
+ * сущностям, сделки по воронкам и этапам, лиды, которых нет в списках, — `leadsMissing`,
+ * неудачные записи — `failed`: первые FAILED_IN_REPORT, сущность, id и код, для экрана
+ * администратора тикета 21), `last_full_at` — у неё и у курсоров сущностей.
  */
 async function saveReport(
   db: Kysely<Database>,
@@ -543,7 +550,12 @@ async function saveReport(
   entities: ReconcileEntity[],
   pipelines: PipelineRow[],
   leadsMissing: string[],
+  readFailed: RecordFailure[],
 ): Promise<void> {
+  const failed = [
+    ...readFailed,
+    ...entities.flatMap((e) => e.result.failed.map((f) => ({ entity: e.name, ...f }))),
+  ]
   const state = JSON.stringify({
     at: at.toISOString(),
     entities: entities.map((e) => ({
@@ -554,6 +566,8 @@ async function saveReport(
       outcomes: e.result.outcomes,
       failed: e.result.failed.length,
     })),
+    failed: failed.slice(0, FAILED_IN_REPORT),
+    failedTotal: failed.length,
     pipelines,
     leadsMissing,
   })

@@ -22,10 +22,15 @@ import './settings.css'
 // Разделы — плитками со значком и описанием по всей ширине (тикет crm-pipedrive-look/64).
 // Описание — не часть имени ссылки, а её описание (aria-describedby): имя остаётся названием
 // раздела.
+// Пункт «Синхронізація з Pipedrive» (тикет crm-pipedrive-sync/21) — только администратору проекта
+// (`isAdmin`); экран и API проверяют это сами.
 export function SettingsPage({
   access,
+  isAdmin,
 }: {
   access: (projectId: string) => Promise<ProjectAccess>
+  /** Администратор ли пользователь в проекте: пункт синхронизации — только ему. */
+  isAdmin: (projectId: string) => Promise<boolean>
 }) {
   const { t } = useTranslation('settings')
   const { t: tAudit } = useTranslation('audit')
@@ -45,6 +50,15 @@ export function SettingsPage({
   const integrationsAllowed = rights.data
     ? can(rights.data.permissions, 'integrations', 'view')
     : false
+  // Проба администратора читает участников и роли (право «пользователи и роли»): без этого права
+  // пользователь точно не администратор — пробы нет, и нет лишних запросов с ответом 403.
+  const usersAllowed = rights.data ? can(rights.data.permissions, 'users_roles', 'view') : false
+  const admin = useQuery({
+    queryKey: projectQueryKey(projectId, 'api-keys-admin'),
+    queryFn: () => isAdmin(projectId),
+    retry: false,
+    enabled: projectId !== '' && usersAllowed,
+  })
 
   return (
     <section>
@@ -217,6 +231,21 @@ export function SettingsPage({
                   aria-describedby={describedBy}
                 >
                   {tFields('title')}
+                </Link>
+              )}
+            />
+          )}
+          {admin.data === true && (
+            <Tile
+              icon={<SyncIcon />}
+              text={t('index.pipedriveSync')}
+              link={(describedBy) => (
+                <Link
+                  to="/p/$code/settings/pipedrive-sync"
+                  params={{ code }}
+                  aria-describedby={describedBy}
+                >
+                  {t('pipedriveSync.title')}
                 </Link>
               )}
             />
@@ -421,6 +450,16 @@ function FieldsIcon() {
     <TileIcon>
       <rect x="1.75" y="4.25" width="12.5" height="7.5" rx="1.6" />
       <path d="M5 6.5v3M4.25 6.5h1.5M4.25 9.5h1.5" />
+    </TileIcon>
+  )
+}
+
+/** «Синхронізація з Pipedrive»: две стрелки по кругу. */
+function SyncIcon() {
+  return (
+    <TileIcon>
+      <path d="M13.25 6.5A5.5 5.5 0 0 0 3.1 5M2.75 9.5a5.5 5.5 0 0 0 10.15 1.5" />
+      <path d="M3 2.25V5h2.75M13 13.75V11h-2.75" />
     </TileIcon>
   )
 }

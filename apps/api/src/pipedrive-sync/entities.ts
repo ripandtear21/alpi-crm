@@ -27,6 +27,7 @@ import {
 import { fetchDeals, upsertDeal } from './deals.ts'
 import { fetchDictionaries, syncDictionaries } from './dictionaries.ts'
 import { fetchPdFields, filledFieldKeys, type PdField, syncProjectFields } from './fields.ts'
+import { REJECTED_ISSUES } from './issues.ts'
 import { labelFieldList, syncLabelDictionary, writeDealLabels } from './labels.ts'
 import { fetchArchivedLeads, fetchLeads, leadCustomFields, upsertLead } from './leads.ts'
 import type { PipedriveEntityType } from './links.ts'
@@ -251,12 +252,12 @@ export function createLoadContext(
 }
 
 /**
- * Свои SQLSTATE триггеров базы об одной записи: открытая сделка на удалённом этапе (DL001),
- * причина проигрыша в архиве (DL002) — 0010_deals; товар в архиве (DP001) — 0011_products.
- * Общий P0001 (`raise exception` без кода — права, инварианты проекта) сюда не входит: он не о
- * данных записи и повторился бы на каждой.
+ * Свои SQLSTATE триггеров базы об одной записи (REJECTED_ISSUES, issues.ts): открытая сделка на
+ * удалённом этапе (DL001), причина проигрыша в архиве (DL002), товар в архиве (DP001). Общий
+ * P0001 (`raise exception` без кода — права, инварианты проекта) сюда не входит: он не о данных
+ * записи и повторился бы на каждой.
  */
-const RECORD_TRIGGER_CODES: ReadonlySet<string> = new Set(['DL001', 'DL002', 'DP001'])
+const RECORD_TRIGGER_CODES: ReadonlySet<string> = new Set(Object.keys(REJECTED_ISSUES))
 
 /**
  * Ошибка одной записи, а не загрузки: данные не той формы (разбор pd-schema.ts), отказ

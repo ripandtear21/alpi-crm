@@ -747,6 +747,16 @@ describe('ночная сверка Pipedrive', () => {
       expect(logs.join('\n')).toContain(
         'Сверка Pipedrive: deal по id — не записано 1 (1019 HTTP_500)',
       )
+      // Неудачные записи — и в итоге сверки для экрана администратора (тикет 21, долг 4).
+      const state = await owner
+        .selectFrom('pipedrive_cursor')
+        .select('backfill_state')
+        .where('entity', '=', RECONCILE_STATE_ENTITY)
+        .executeTakeFirstOrThrow()
+      expect(state.backfill_state).toMatchObject({
+        failed: [{ entity: 'deal', id: 1019, code: 'HTTP_500' }],
+        failedTotal: 1,
+      })
     } finally {
       fake.failPath = null
       fake.state.deals.set(1019, saved ?? {})
