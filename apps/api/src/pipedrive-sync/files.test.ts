@@ -684,6 +684,37 @@ describe('файлы Pipedrive: перенос фоном', () => {
     }
   })
 
+  it('сделку CRM убрали в корзину во время скачивания — строки file нет, объекта в хранилище нет', async () => {
+    addFile(5601, { deal_id: 1017, update_time: '2026-12-12 13:00:00' })
+    const dealId = await linked(alpi, 'deal', 1017)
+    expect(dealId).not.toBeNull()
+    onDownload = async (id) => {
+      if (id === 5601) {
+        await owner
+          .updateTable('deal')
+          .set({ deleted_at: new Date() })
+          .where('id', '=', String(dealId))
+          .execute()
+      }
+    }
+    await updateFilesState(app, (s) => ({ ...s, complete: false, start: 0 }))
+    try {
+      const run = await runFiles(options({ now: () => DAY_5 }))
+      expect(run.status).toBe('done')
+      expect(downloads(5601)).toBe(1)
+      expect(await fileOf(5601)).toEqual([])
+      const rows = await owner.selectFrom('file').select('storage_key').execute()
+      expect(storedObjects()).toEqual(rows.map((r) => r.storage_key).sort())
+    } finally {
+      onDownload = null
+      await owner
+        .updateTable('deal')
+        .set({ deleted_at: null })
+        .where('id', '=', String(dealId))
+        .execute()
+    }
+  })
+
   it('новые файлы во время зеркала — через /v1/recents того же задания', async () => {
     await updateFilesState(app, (s) => ({ ...s, complete: true }))
     const late = new Date(DAY_5.getTime() + 60 * 60 * 1000)
