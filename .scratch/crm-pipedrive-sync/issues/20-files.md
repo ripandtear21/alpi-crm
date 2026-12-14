@@ -28,11 +28,17 @@ Source: решение владельца 2026-12-04 (полный перено�
 ## Done when
 
 - [ ] Тест (поддельный Pipedrive и временная папка хранилища): файл сделки скачан, байты совпадают, строка `file` с автором и датой из Pipedrive; ссылка Google Drive — запись без скачивания.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/files.test.ts` exit 0 · mac - · 01caaefb
 - [ ] Тест: имя `../../etc/passwd` не выходит за папку хранилища.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/files.test.ts` exit 0 · mac - · 01caaefb
 - [ ] Тест: предел бюджета — остановка и продолжение со следующего файла; повтор — без дублей и без повторного скачивания.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/files.test.ts` exit 0 · mac - · 01caaefb
 - [ ] Тест: файл больше предела — `FILE_TOO_LARGE`, ссылка вместо файла.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/files.test.ts` exit 0 · mac - · 01caaefb
 - [ ] Тест: картинка заметки Pipedrive скачана — заметка пересобрана, в `note.text` `img` с путём файла CRM того же проекта, `pipedrive_unmapped` для заметки снят; запросов к внешним адресам картинок нет (поддельный `fetch` видит только адреса Pipedrive API).
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/files.test.ts` exit 0 · mac - · 01caaefb
 - [ ] Тест: `deal.updated_at` не сдвинулся на «сейчас»; событий нет.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/files.test.ts` exit 0 · mac - · 01caaefb
 - [ ] `pnpm verify` зелёный.
 
 Проверка: max-review и линза безопасности (`security`) — файлы клиентов на диске, путь файла.
