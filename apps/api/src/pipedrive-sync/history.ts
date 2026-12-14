@@ -636,9 +636,9 @@ function failureCode(error: unknown): string {
 
 /**
  * Столько отказов подряд с кодом «Pipedrive не отвечает» (`PIPEDRIVE_DOWN_CODE`) — и задача
- * проверяет Pipedrive запросом не по сделкам (`pipedriveAnswers`): не ответил и он — Pipedrive
- * лежит или подвис для всех, запуск обрывается без попыток сделкам серии; ответил — виноваты
- * сами сделки, проход идёт дальше.
+ * проверяет тот же метод Pipedrive на заведомо живой сделке (`pipedriveAnswers`): не ответил и
+ * он — changelog Pipedrive лежит или подвис для всех, запуск обрывается без попыток сделкам
+ * серии; ответил — виноваты сами сделки, проход идёт дальше.
  */
 export const HISTORY_FAILURE_STREAK = 5
 /** Коды отказа, общие для всех сделок при сбое Pipedrive: таймаут, ответ не того вида, 5xx. */
@@ -653,14 +653,19 @@ export class PipedriveNotResponding extends PipedriveError {
 }
 
 /**
- * Проверка после серии отказов: отвечает ли Pipedrive на запрос не по сделкам (`GET /users` —
- * его задача и так делает в начале; через бюджет и общий ограничитель клиента). Ответ с кодом
- * не 5xx — жив (true); таймаут, 5xx, ответ не того вида — нет (false). Ошибка, обрывающая проход
- * (остановка расхода, 401, 429, сеть), — бросается.
+ * Проверка после серии отказов: отвечает ли метод changelog Pipedrive — одна страница changelog
+ * сделки `lastGoodDeal`, чей changelog уже отвечал; её нет (первые сделки первого запуска) —
+ * `GET /users`. Через бюджет и общий ограничитель клиента. Ответ с кодом меньше 500 (и 404:
+ * сделку удалили) — жив (true); таймаут, 5xx, ответ не того вида — нет (false). Ошибка,
+ * обрывающая проход (остановка расхода, 401, 429, сеть), — бросается.
  */
-async function pipedriveAnswers(client: HistoryClient): Promise<boolean> {
+async function pipedriveAnswers(
+  client: HistoryClient,
+  lastGoodDeal: number | null,
+): Promise<boolean> {
   try {
-    await client.get('/users')
+    if (lastGoodDeal === null) await client.get('/users')
+    else await client.get(`/deals/${lastGoodDeal}/changelog`, { limit: 1 })
     return true
   } catch (error) {
     if (pipedriveEndsPass(error)) throw error
@@ -845,8 +850,9 @@ export async function runHistory(opts: HistoryJobOptions): Promise<HistoryResult
         break
       }
       let failure: string | null = null
+      let outcome: string | null = null
       try {
-        const outcome = await processDeal(ctx, client, dealId, result)
+        outcome = await processDeal(ctx, client, dealId, result)
         result.deals[outcome] = (result.deals[outcome] ?? 0) + 1
       } catch (error) {
         if (isFatal(error)) throw error
@@ -855,9 +861,15 @@ export async function runHistory(opts: HistoryJobOptions): Promise<HistoryResult
       const key = String(dealId)
       if (failure === null) {
         streak.length = 0
+        // changelog сделки ответил — её changelog проверяет метод после серии отказов.
+        const answered = outcome === 'written' || outcome === 'no_copy'
         await updateState(db, (s) => {
           const { [key]: _written, ...failures } = s.failures
-          return { ...finish(s, null), failures }
+          return {
+            ...finish(s, null),
+            failures,
+            lastGoodDeal: answered ? dealId : s.lastGoodDeal,
+          }
         })
         continue
       }
@@ -879,9 +891,10 @@ export async function runHistory(opts: HistoryJobOptions): Promise<HistoryResult
       }
       streak.push({ id: dealId, before, after: passFrom })
       if (streak.length >= HISTORY_FAILURE_STREAK) {
-        // Серия — только подозрение. Pipedrive отвечает на запрос не по сделкам — виноваты сами
-        // сделки серии: их попытки засчитаны, проход идёт дальше.
-        const answer = await pipedriveAnswers(client).catch((error: unknown) => error)
+        // Серия — только подозрение. Метод changelog отвечает на заведомо живой сделке —
+        // виноваты сами сделки серии: их попытки засчитаны, проход идёт дальше.
+        const { lastGoodDeal } = await historyState(db)
+        const answer = await pipedriveAnswers(client, lastGoodDeal).catch((error: unknown) => error)
         if (answer === true) {
           streak.length = 0
           continue

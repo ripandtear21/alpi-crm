@@ -63,7 +63,14 @@ const failing = new Set<number>()
  * Сделки, на чей changelog Pipedrive не отвечает как надо: 200 не того вида (тот же курсор, не
  * список, не JSON), молчит до таймаута клиента, 502.
  */
-type Broken = 'same-cursor' | 'not-list' | 'not-json' | 'timeout' | 'http-502' | 'http-403'
+type Broken =
+  | 'same-cursor'
+  | 'not-list'
+  | 'not-json'
+  | 'timeout'
+  | 'http-502'
+  | 'http-403'
+  | 'http-404'
 const brokenChangelogs = new Map<number, Broken>()
 /** Так Pipedrive отвечает на changelog всех сделок (null — как обычно). */
 let allBroken: Broken | null = null
@@ -71,6 +78,8 @@ let allBroken: Broken | null = null
 let usersBroken: Broken | null = null
 /** Запросов `GET /v1/users` (в начале запуска и проверочных). */
 let usersRequests = 0
+/** Сделки, чей changelog запрошен проверочным запросом после серии отказов (одна страница). */
+const checkRequests: number[] = []
 /** id сделок, чей changelog запрошен, по порядку. */
 const changelogRequests: number[] = []
 /** Что сделать, когда запрошен changelog сделки (до ответа). */
@@ -87,6 +96,7 @@ function brokenAnswer(broken: Broken | null, init?: RequestInit): Promise<Respon
   }
   if (broken === 'http-502') return Promise.resolve(new Response('{}', { status: 502, headers }))
   if (broken === 'http-403') return Promise.resolve(new Response('{}', { status: 403, headers }))
+  if (broken === 'http-404') return Promise.resolve(new Response('{}', { status: 404, headers }))
   if (broken === 'not-json') {
     return Promise.resolve(new Response('<html>шлюз</html>', { status: 200, headers }))
   }
@@ -102,6 +112,13 @@ const fetchWithChangelog = (async (input: string | URL | Request, init?: Request
   const match = /^\/v1\/deals\/(\d+)\/changelog$/.exec(url.pathname)
   if (!match) return fake.fetch(input, init)
   const id = Number(match[1])
+  // Проверочный запрос задачи после серии отказов — одна страница (limit=1).
+  if (url.searchParams.get('limit') === '1') {
+    checkRequests.push(id)
+    const answer = brokenAnswer(brokenChangelogs.get(id) ?? allBroken, init)
+    if (answer !== null) return answer
+    return new Response(JSON.stringify({ success: true, data: [] }), { status: 200, headers })
+  }
   changelogRequests.push(id)
   await onChangelog?.(id)
   if (failing.has(id)) return new Response('{}', { status: 500 })
@@ -896,9 +913,12 @@ describe('история сделок из changelog Pipedrive', () => {
         .execute()
       for (const id of bad) brokenChangelogs.set(id, 'timeout')
       const night = (n: number) => () => new Date(`${days}${n}T09:00:00Z`)
+      let lastGood: number | null = null
       try {
         for (let n = 1; n <= HISTORY_MAX_ATTEMPTS; n++) {
           changelogRequests.length = 0
+          checkRequests.length = 0
+          usersRequests = 0
           const run = await runHistory(options({ now: night(n) }))
           expect(run.status).toBe('done')
           expect(run.failed.map((f) => f.id).sort()).toEqual([...bad].sort())
@@ -907,9 +927,22 @@ describe('история сделок из changelog Pipedrive', () => {
           expect(state.failures).toEqual(
             Object.fromEntries(bad.map((id) => [String(id), { code: 'PD_TIMEOUT', attempts: n }])),
           )
-          // Первая ночь — весь проход: остальные сделки записаны.
-          if (n === 1) expect(changelogRequests).toHaveLength(50)
           expect(state.done).toBe(state.total - bad.length)
+          if (n === 1) {
+            // Первая ночь — весь проход: остальные сделки записаны. Серия в самом начале первого
+            // запуска (живой сделки ещё нет) проверяется через GET /v1/users.
+            expect(changelogRequests).toHaveLength(50)
+            expect(checkRequests).toEqual([])
+            expect(usersRequests).toBe(bad[0] === 1050 ? 2 : 1)
+            // Дальше проверка — changelog последней живой сделки; она удалена в Pipedrive (404) —
+            // метод всё равно ответил.
+            lastGood = state.lastGoodDeal
+            expect(lastGood).not.toBeNull()
+            if (lastGood !== null) brokenChangelogs.set(lastGood, 'http-404')
+          } else {
+            expect(checkRequests).toEqual([lastGood])
+            expect(usersRequests).toBe(1)
+          }
         }
         changelogRequests.length = 0
         const after = await runHistory(options({ now: night(HISTORY_MAX_ATTEMPTS + 1) }))
@@ -917,6 +950,58 @@ describe('история сделок из changelog Pipedrive', () => {
         expect(changelogRequests).toEqual([])
       } finally {
         for (const id of bad) brokenChangelogs.delete(id)
+        if (lastGood !== null) brokenChangelogs.delete(lastGood)
+        await updateState(app, (s) => ({ ...s, retry: [], failures: {} }))
+      }
+    },
+  )
+
+  it.each([
+    ['502', 'http-502', 'HTTP_502'],
+    ['таймаут', 'timeout', 'PD_TIMEOUT'],
+  ] as const)(
+    'GET /users жив, а changelog всех сделок не отвечает (%s) — проверка бьёт в changelog живой сделки, запуск обрывается без попыток; следующей ночью всё записано',
+    async (_name, kind, code) => {
+      const queued = [1001, 1003, 1005, 1007, 1009, 1011]
+      await updateState(app, (s) => ({
+        ...s,
+        complete: true,
+        retry: queued,
+        inFlight: null,
+        failures: {},
+        lastGoodDeal: 1013,
+      }))
+      allBroken = kind
+      const night = (n: number) => () => new Date(`2026-06-0${n}T09:00:00Z`)
+      try {
+        changelogRequests.length = 0
+        checkRequests.length = 0
+        usersRequests = 0
+        const failure = await runHistory(options({ now: night(1) })).catch((e: unknown) => e)
+        expect(failure).toBeInstanceOf(PipedriveNotResponding)
+        expect(changelogRequests).toEqual(queued.slice(0, HISTORY_FAILURE_STREAK))
+        expect(checkRequests).toEqual([1013])
+        // GET /users — только в начале запуска: он жив, но проверка его не спрашивает.
+        expect(usersRequests).toBe(1)
+        const down = await historyState(app)
+        expect(down.retry).toEqual(queued)
+        expect(down.failures).toEqual({})
+        expect(down.lastRun).toMatchObject({ status: 'error', failed: 0 })
+        expect(String(failure)).toContain(code)
+
+        allBroken = null
+        changelogRequests.length = 0
+        const up = await runHistory(options({ now: night(2) }))
+        expect(up.status).toBe('done')
+        expect(up.failed).toEqual([])
+        expect(changelogRequests).toEqual(queued)
+        expect(await historyState(app)).toMatchObject({
+          retry: [],
+          failures: {},
+          lastGoodDeal: 1011,
+        })
+      } finally {
+        allBroken = null
         await updateState(app, (s) => ({ ...s, retry: [], failures: {} }))
       }
     },

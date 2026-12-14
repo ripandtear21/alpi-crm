@@ -64,6 +64,11 @@ export interface HistoryState {
   done: number
   total: number
   lastRun: HistoryLastRun | null
+  /**
+   * Последняя сделка, чей changelog ответил (записана или без копии): её changelog проверяет
+   * метод после серии отказов. null — ещё ни одной.
+   */
+  lastGoodDeal: number | null
 }
 
 const failureSchema = z.object({ code: z.string(), attempts: z.number().int().positive() })
@@ -91,6 +96,7 @@ const stateSchema = z.object({
     })
     .nullable()
     .catch(null),
+  lastGoodDeal: z.number().int().positive().nullable().catch(null),
 })
 
 const EMPTY_STATE: HistoryState = {
@@ -104,6 +110,7 @@ const EMPTY_STATE: HistoryState = {
   done: 0,
   total: 0,
   lastRun: null,
+  lastGoodDeal: null,
 }
 
 function readState(raw: unknown): HistoryState {
