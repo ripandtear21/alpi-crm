@@ -26,19 +26,27 @@ Source: решения владельца 2026-12-04 (полный перено�
 
 - [ ] Тест (поддельный Pipedrive с двумя воронками, пользователями, полями, 50 сделками, контактами, задачами, заметками, товарами): `load` в два пустых проекта — все сущности на месте, проекты в зеркале; итог совпадает с числами поддельного Pipedrive.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/load.test.ts` exit 0 · mac - · d05258d3
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/load.test.ts` exit 0 · mac - · d4cfa4c0ca5b9aa64b51afd8163e74f859be7cf5
 - [ ] Тест: второй `load` — числа строк во всех таблицах не меняются.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/load.test.ts` exit 0 · mac - · d05258d3
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/load.test.ts` exit 0 · mac - · d4cfa4c0ca5b9aa64b51afd8163e74f859be7cf5
 - [ ] Тест: сделка идёт в списке раньше своего контакта — после прохода досвязывания связана, проблем `PENDING_LINK` нет.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/load.test.ts` exit 0 · mac - · d05258d3
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/load.test.ts` exit 0 · mac - · d4cfa4c0ca5b9aa64b51afd8163e74f859be7cf5
 - [ ] Тест: обрыв после сделок (ошибка поддельного `fetch`) — следующий запуск продолжает с задач и не перечитывает сделки.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/load.test.ts` exit 0 · mac - · d05258d3
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/load.test.ts` exit 0 · mac - · d4cfa4c0ca5b9aa64b51afd8163e74f859be7cf5
 - [ ] Тест: `--dry-run` — в базе ничего не изменилось, отчёт есть.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/load.test.ts` exit 0 · mac - · d05258d3
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/load.test.ts` exit 0 · mac - · d4cfa4c0ca5b9aa64b51afd8163e74f859be7cf5
 - [ ] Тест: архив — файлы `0600`, токена нет; итог без персональных данных.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/load.test.ts` exit 0 · mac - · d05258d3
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/archive.test.ts` exit 0 · mac - · 714fc7f8
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/load.test.ts` exit 0 · mac - · d4cfa4c0ca5b9aa64b51afd8163e74f859be7cf5
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/archive.test.ts` exit 0 · mac - · d4cfa4c0ca5b9aa64b51afd8163e74f859be7cf5
 - [ ] Тест: `webhook_event` пуст после загрузки.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/load.test.ts` exit 0 · mac - · d05258d3
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/load.test.ts` exit 0 · mac - · d4cfa4c0ca5b9aa64b51afd8163e74f859be7cf5
 - [ ] `pnpm verify` зелёный.
 
 Проверка: max-review и линза безопасности (`security`) — архив с персональными данными, полная загрузка.
