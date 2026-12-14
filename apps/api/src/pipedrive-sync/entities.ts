@@ -27,7 +27,7 @@ import {
 import { fetchDeals, upsertDeal } from './deals.ts'
 import { fetchDictionaries, syncDictionaries } from './dictionaries.ts'
 import { fetchPdFields, filledFieldKeys, type PdField, syncProjectFields } from './fields.ts'
-import { fetchDealLabelField, syncLabelDictionary, writeDealLabels } from './labels.ts'
+import { labelFieldList, syncLabelDictionary, writeDealLabels } from './labels.ts'
 import { fetchArchivedLeads, fetchLeads, leadCustomFields, upsertLead } from './leads.ts'
 import type { PipedriveEntityType } from './links.ts'
 import { fetchNotes, upsertNote } from './notes.ts'
@@ -543,11 +543,13 @@ export const ENTITIES: readonly EntityDef[] = [
     cursorList: null,
     issueEntity: null,
     async fetchAll(client) {
+      // Поле меток (тикет 24) — системное поле того же ответа dealFields: второй раз не читается.
+      const dealSystem: unknown[] = []
       return {
-        deal_fields: await fetchPdFields(client, 'deal'),
+        deal_fields: await fetchPdFields(client, 'deal', dealSystem),
         person_fields: await fetchPdFields(client, 'contact'),
         organization_fields: await fetchPdFields(client, 'organization'),
-        deal_labels: await fetchDealLabelField(client),
+        deal_labels: labelFieldList(dealSystem),
       }
     },
     // Описания полей опрос читает целиком раз в час (тикет 16).

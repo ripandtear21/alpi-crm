@@ -7,12 +7,17 @@ import {
 } from '@alpi/shared'
 import { type Kysely, sql, type Transaction } from 'kysely'
 import { MAX_LABELS_PER_DEAL } from '../deals/labels.ts'
-import type { PipedriveSyncClient } from '../pipedrive-filters/client.ts'
 import { withSyncProject } from './context.ts'
 import type { DealWrite } from './deals.ts'
 import { unmappedFieldIssues } from './fields.ts'
-import { flushIssues, newIssues, type PendingIssues } from './issues.ts'
-import { firstAdmin } from './leads.ts'
+import {
+  DEAL_LABEL_LIMIT,
+  flushIssues,
+  newIssues,
+  PENDING_LABEL,
+  type PendingIssues,
+} from './issues.ts'
+import { firstAdmin, LEAD_LABEL_NAME } from './leads.ts'
 import {
   currentProject,
   link,
@@ -29,14 +34,16 @@ import { pdTimes, pipedriveIdSchema } from './pd-schema.ts'
 // Модель меток — crm-pipedrive-look/41 и 42 (0050_deal_labels: deal_label, deal_label_link).
 //
 // - Справочник — варианты системного поля сделки «Мітка» (`/api/v2/dealFields`, ключ `label`;
-//   ключ проверяет пробный прогон, тикет 05, поэтому принимается и `label_ids`). Он читается
-//   вместе с описаниями полей (реестр entities.ts, сущность `field`): при загрузке, сверке и раз
-//   в час при опросе (тикет 16). В каждом проекте маршрута — метка на вариант: то же название,
-//   ближайший из 8 цветов CRM, порядок Pipedrive (1, 2, 3…); ссылка `deal_label` — id варианта.
-//   Пишутся только изменившиеся строки. Вариант удалён в Pipedrive — метка CRM удаляется (связи
-//   со сделками уходят каскадом). Метка CRM с тем же названием без ссылки (например, метка лида,
-//   leads.ts) получает ссылку, а не дубль. Не больше 100 меток в проекте (предел API меток):
-//   варианты сверх предела и варианты, чьё название занято другой меткой, — проблема
+//   ключ проверяет пробный прогон, тикет 05, поэтому принимается и `label_ids`). Он берётся из
+//   того же ответа, что описания пользовательских полей (реестр entities.ts, сущность `field`):
+//   при загрузке, сверке и раз в час при опросе (тикет 16). В каждом проекте маршрута — метка на
+//   вариант: то же название, ближайший из 8 цветов CRM, порядок Pipedrive (1, 2, 3…); ссылка
+//   `deal_label` — id варианта. Пишутся только изменившиеся строки; обмен названиями между
+//   вариантами (А↔Б) проходит через временное название. Вариант удалён в Pipedrive — метка CRM
+//   удаляется (связи со сделками уходят каскадом). Метка CRM с тем же названием без ссылки
+//   получает ссылку, а не дубль; кроме метки лида LEAD_LABEL_NAME (leads.ts, тикет 17: свой цвет
+//   и место последней). Не больше 100 меток в проекте (предел API меток): варианты сверх предела
+//   и варианты, чьё название занято другой меткой (в том числе меткой лида), — проблема
 //   UNMAPPED_FIELD поля `label` (не блокирующая), закрывается, когда всё легло.
 // - Метки на сделке — `label_ids` сделки v2; пишутся сразу после записи сделки (реестр
 //   entities.ts, сущность `deal`), поэтому их подхватывают и загрузка, и опрос, и перечитывание,
@@ -55,11 +62,6 @@ export const LABEL_FIELD_CODES: readonly string[] = ['label', 'label_ids']
 
 /** Ключ поля меток в проблеме UNMAPPED_FIELD (`deal_field`, `label`). */
 export const LABEL_FIELD_KEY = 'label'
-
-/** Проблема: у сделки в Pipedrive больше MAX_LABELS_PER_DEAL меток — в CRM первые по порядку. */
-export const DEAL_LABEL_LIMIT = 'DEAL_LABEL_LIMIT'
-/** Проблема: метки сделки нет в справочнике проекта (или некому быть автором связи). */
-export const PENDING_LABEL = 'PENDING_LABEL'
 
 const LABEL_ISSUE_CODES = [DEAL_LABEL_LIMIT, PENDING_LABEL] as const
 
@@ -105,17 +107,14 @@ export function readLabelField(raw: unknown): PdLabelField | null {
 }
 
 /**
- * Поле меток из `/api/v2/dealFields`: список из одного поля или пустой — поля нет (тогда
+ * Поле меток среди системных полей ответа `/api/v2/dealFields` (их собирает fetchPdFields, тот же
+ * запрос, что у пользовательских полей): список из одного поля или пустой — поля нет (тогда
  * справочник меток не трогается, syncLabelDictionary).
  */
-export async function fetchDealLabelField(
-  client: Pick<PipedriveSyncClient, 'getAllCursor'>,
-): Promise<PdLabelField[]> {
-  for await (const page of client.getAllCursor('/api/v2/dealFields')) {
-    for (const raw of page) {
-      const field = readLabelField(raw)
-      if (field) return [field]
-    }
+export function labelFieldList(system: Iterable<unknown>): PdLabelField[] {
+  for (const raw of system) {
+    const field = readLabelField(raw)
+    if (field) return [field]
   }
   return []
 }
@@ -244,6 +243,63 @@ async function unlinkOption(trx: Transaction<Database>, optionId: string): Promi
     .execute()
 }
 
+/** Метка лида LEAD_LABEL_NAME (leads.ts)? Названия меток уникальны без учёта регистра. */
+const isLeadLabel = (name: string) => name.toLowerCase() === LEAD_LABEL_NAME.toLowerCase()
+
+/** Временное название метки на время обмена названиями: уникально (uuid), не длиннее 50. */
+const swapName = (labelId: string) => `~${labelId}`
+
+/**
+ * Обмен названиями между вариантами Pipedrive (А↔Б, цикл А→Б→В→А): каждое переименование по
+ * ссылке мешает другому, и без этого шага все остались бы с прежними названиями и UNMAPPED_FIELD.
+ * Переименования, которым мешают только такие же переименования (название держит метка, которая
+ * сама переименовывается), освобождают свои названия через временное; дальше основной проход
+ * ставит окончательные. Переименование, упирающееся в метку, которая своё название не отдаёт
+ * (чужая метка, метка лида, переименование, которое само не пройдёт), временного названия не
+ * получает — его заберёт проблема UNMAPPED_FIELD основного прохода.
+ */
+async function freeSwappedNames(
+  trx: Transaction<Database>,
+  field: PdLabelField,
+  links: ReadonlyMap<string, string>,
+  byId: ReadonlyMap<string, LabelRow>,
+  nameOwner: Map<string, string>,
+): Promise<void> {
+  // Метка → новое название (без учёта регистра другое); на одно название — первый вариант.
+  const moves = new Map<string, string>()
+  const claimed = new Set<string>()
+  for (const option of field.options) {
+    const labelId = links.get(String(option.id))
+    const row = labelId === undefined ? undefined : byId.get(labelId)
+    if (!row) continue
+    const key = labelName(option).toLowerCase()
+    if (key === row.name.toLowerCase() || claimed.has(key)) continue
+    claimed.add(key)
+    moves.set(row.id, key)
+  }
+  // Оставить только переименования, чьё название свободно или его держит другое такое же.
+  for (let changed = true; changed; ) {
+    changed = false
+    for (const [id, key] of moves) {
+      const holder = nameOwner.get(key)
+      if (holder !== undefined && holder !== id && !moves.has(holder)) {
+        moves.delete(id)
+        changed = true
+      }
+    }
+  }
+  const wanted = new Set(moves.values())
+  for (const id of moves.keys()) {
+    const row = byId.get(id)
+    if (!row || !wanted.has(row.name.toLowerCase())) continue
+    const temp = swapName(id)
+    await trx.updateTable('deal_label').set({ name: temp }).where('id', '=', id).execute()
+    nameOwner.delete(row.name.toLowerCase())
+    nameOwner.set(temp.toLowerCase(), id)
+    row.name = temp
+  }
+}
+
 /** Справочник меток проекта транзакции по вариантам `field`. */
 async function syncProjectLabels(
   trx: Transaction<Database>,
@@ -291,11 +347,13 @@ async function syncProjectLabels(
       .set({ ...values, updated_at: sql`now()` })
       .where('id', '=', row.id)
       .execute()
-    nameOwner.delete(row.name.toLowerCase())
+    if (nameOwner.get(row.name.toLowerCase()) === row.id) nameOwner.delete(row.name.toLowerCase())
     nameOwner.set(values.name.toLowerCase(), row.id)
     Object.assign(row, values)
     report.updated += 1
   }
+
+  await freeSwappedNames(trx, field, links, byId, nameOwner)
 
   for (const [index, option] of field.options.entries()) {
     const name = labelName(option)
@@ -313,8 +371,9 @@ async function syncProjectLabels(
     }
     if (holder !== undefined) {
       const row = byId.get(holder)
-      // Два варианта Pipedrive с одним названием (без учёта регистра): второму метки нет.
-      if (!row || linkedLabels.has(holder)) {
+      // Два варианта Pipedrive с одним названием (без учёта регистра) — второму метки нет. Метка
+      // лида (leads.ts) ссылку не получает: её цвет и место задаёт тикет 17.
+      if (!row || linkedLabels.has(holder) || isLeadLabel(row.name)) {
         report.unmapped += 1
         continue
       }
@@ -393,8 +452,6 @@ function readDealLabels(raw: unknown): PdDealLabels | null {
   return { pipedriveId: id.data, updatedAt, labelIds }
 }
 
-/** Исходы записи сделки, после которых живой копии в проекте нет. */
-const RETIRED: ReadonlySet<DealWrite['outcome']> = new Set(['trashed', 'skipped', 'unlinked'])
 /** Исходы, после которых в проекте живая копия этой версии или новее. */
 const WRITTEN: ReadonlySet<DealWrite['outcome']> = new Set(['created', 'updated', 'unchanged'])
 
@@ -499,9 +556,10 @@ async function setDealLabels(
 
 /**
  * Метки сделки Pipedrive `raw` после её записи (`writes` — итог upsertDeal, deals.ts): в проекте,
- * где копия записана или не изменилась, — состав меток как в Pipedrive; где копия ушла (корзина,
- * перенос, объединение) — проблемы меток закрываются. Своя транзакция на проект, проблемы —
- * после неё. Возвращает исход `labels`, если связи менялись.
+ * где копия записана или не изменилась, — состав меток как в Pipedrive. Где копия ушла (корзина,
+ * перенос, объединение), проблемы меток закрывает сама сделка: их коды — среди её кодов
+ * (DEAL_ISSUE_CODES, deals.ts), и так же на путях без записи сделки (trashLinked, mergeLinked).
+ * Своя транзакция на проект, проблемы — после неё. Возвращает исход `labels`, если связи менялись.
  */
 export async function writeDealLabels(
   db: Kysely<Database>,
@@ -513,16 +571,7 @@ export async function writeDealLabels(
   const outcomes: string[] = []
   for (const write of writes) {
     const { projectId, id } = write
-    if (projectId === null) continue
-    if (RETIRED.has(write.outcome)) {
-      const issues = newIssues(pd.updatedAt)
-      for (const code of LABEL_ISSUE_CODES) {
-        issues.resolve.push(labelKey(projectId, pd.pipedriveId, code))
-      }
-      await flushIssues(db, issues)
-      continue
-    }
-    if (id === null || !WRITTEN.has(write.outcome)) continue
+    if (projectId === null || id === null || !WRITTEN.has(write.outcome)) continue
     const issues = newIssues(pd.updatedAt)
     const changed = await withSyncProject(db, projectId, (trx) =>
       setDealLabels(trx, projectId, id, pd, issues),

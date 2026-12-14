@@ -13,7 +13,14 @@ import {
   unmappedFieldIssues,
   writeUnmappedSection,
 } from './fields.ts'
-import { flushIssues, newIssues, PENDING_LINK, type PendingIssues } from './issues.ts'
+import {
+  DEAL_LABEL_LIMIT,
+  flushIssues,
+  newIssues,
+  PENDING_LABEL,
+  PENDING_LINK,
+  type PendingIssues,
+} from './issues.ts'
 import {
   findLinked,
   notNewerThan,
@@ -94,8 +101,18 @@ export const UNKNOWN_CURRENCY = 'UNKNOWN_CURRENCY'
 export const NO_ROUTE = 'NO_ROUTE'
 export const NO_CONTACT = 'NO_CONTACT'
 
-/** Проблемы сделки в проекте: закрываются, когда сделка записана, удалена или слита. */
-const DEAL_ISSUE_CODES = [OPEN_DEAL_CONFLICT, UNKNOWN_CURRENCY, NO_CONTACT, PENDING_LINK] as const
+/**
+ * Проблемы сделки в проекте: закрываются, когда сделка записана, удалена или слита. Проблемы меток
+ * (тикет 24) — тоже: запись меток после записи сделки (labels.ts) открывает их снова, если нужно.
+ */
+const DEAL_ISSUE_CODES = [
+  OPEN_DEAL_CONFLICT,
+  UNKNOWN_CURRENCY,
+  NO_CONTACT,
+  PENDING_LINK,
+  DEAL_LABEL_LIMIT,
+  PENDING_LABEL,
+] as const
 
 /** Сущность Pipedrive в проблемах и `pipedrive_unmapped`. */
 const ENTITY = 'deal'

@@ -153,10 +153,14 @@ export function readPdField(raw: unknown): PdField | null {
   return { key, name, type, options, important, pipelines }
 }
 
-/** Пользовательские поля сущности в порядке Pipedrive. */
+/**
+ * Пользовательские поля сущности в порядке Pipedrive. `system` — сюда же кладутся описания
+ * системных полей из того же ответа (поле меток сделки, тикет 24): второй раз список не читается.
+ */
 export async function fetchPdFields(
   client: Pick<PipedriveSyncClient, 'getAllCursor'>,
   entity: FieldEntity,
+  system?: unknown[],
 ): Promise<PdField[]> {
   const fields: PdField[] = []
   for await (const page of client.getAllCursor(PD_FIELD_PATHS[entity], {
@@ -164,6 +168,7 @@ export async function fetchPdFields(
   })) {
     for (const raw of page) {
       const field = readPdField(raw)
+      if (!field) system?.push(raw)
       if (field) fields.push(field)
     }
   }
