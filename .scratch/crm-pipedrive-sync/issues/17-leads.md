@@ -26,13 +26,13 @@ Source: .scratch/crm-pipedrive-sync/spec.md (решение владельца 2
 ## Done when
 
 - [ ] Тест (поддельный Pipedrive): активный лид — открытая сделка на первом этапе с пометкой; архивный — нет.
-  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/leads.test.ts` exit 0 · mac - · a4816819
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/leads.test.ts` exit 0 · mac - · 9315cf3f
 - [ ] Тест: лид превращён в сделку в Pipedrive — одна сделка в CRM, сделка-лид в корзине.
-  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/leads.test.ts` exit 0 · mac - · a4816819
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/leads.test.ts` exit 0 · mac - · 9315cf3f
 - [ ] Тест: контакт с открытой сделкой в той же воронке — `OPEN_DEAL_CONFLICT`, вторая открытая не создана.
-  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/leads.test.ts` exit 0 · mac - · a4816819
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/leads.test.ts` exit 0 · mac - · 9315cf3f
 - [ ] Тест: повтор — без дублей.
-  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/leads.test.ts` exit 0 · mac - · a4816819
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/leads.test.ts` exit 0 · mac - · 9315cf3f
 - [ ] `pnpm verify` зелёный.
 
 ## Результат
