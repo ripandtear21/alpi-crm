@@ -7,15 +7,22 @@ import { startTestDatabase, type TestDatabase } from '@alpi/db/testing'
 import { type Kysely, sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { runPipedriveSyncCli } from '../cli/pipedrive-sync.ts'
-import { createPipedriveClient } from '../pipedrive-filters/client.ts'
+import {
+  createPipedriveClient,
+  PipedriveBlocked,
+  PipedriveError,
+  PipedriveUnavailable,
+} from '../pipedrive-filters/client.ts'
 import { purgeProjectTrash } from '../trash/purge.ts'
 import { TRASH_PURGERS } from '../trash/purgers.ts'
 import { trySyncLock } from './context.ts'
 import { guardRepeatedPages, LOAD_MAX_PAGES } from './entities.ts'
 import { deal, LOAD_TOKEN } from './load-fake.ts'
 import {
+  oneRecord,
   PIPEDRIVE_QUEUES,
   type PollResult,
+  pipedriveEndsPass,
   requestRefresh,
   runPoll,
   runRefresh,
@@ -283,6 +290,38 @@ describe('опрос Pipedrive', () => {
     expect(await runRefresh(options(), { entity: 'task', pipedriveId: 3005 })).toBe('written')
     expect((await copy('task', alpi, 3005))?.subject).toBe('Задача змінена')
     expect(await openIssues('PENDING_LINK')).toEqual([])
+  })
+
+  it('oneRecord: в failed — только ошибка Pipedrive с HTTP-кодом, кроме 401 и 429; остальное обрывает проход (общий предикат с историей сделок)', async () => {
+    const http = (status: number) => new PipedriveError(`Pipedrive ответил ${status} на GET /x`)
+    const ends = [
+      new PipedriveBlocked('блокировка'),
+      new PipedriveUnavailable('Pipedrive недоступен: GET /x'),
+      http(401),
+      http(429),
+    ]
+    for (const error of ends) expect(pipedriveEndsPass(error)).toBe(true)
+    // Без HTTP-кода (не JSON, тот же курсор) предикат не обрывает — это решает вызывающий.
+    const statusless = new PipedriveError('Pipedrive прислал не JSON: GET /x')
+    expect(pipedriveEndsPass(statusless)).toBe(false)
+    expect(pipedriveEndsPass(http(500))).toBe(false)
+    expect(pipedriveEndsPass(new Error('база'))).toBe(false)
+
+    const failed: Parameters<typeof oneRecord>[0] = []
+    for (const error of [...ends, statusless, new Error('база')]) {
+      await expect(
+        oneRecord(failed, 'deal', 1, async () => {
+          throw error
+        }),
+      ).rejects.toBe(error)
+    }
+    expect(failed).toEqual([])
+    expect(
+      await oneRecord(failed, 'deal', 7, async () => {
+        throw http(403)
+      }),
+    ).toBeNull()
+    expect(failed).toEqual([{ entity: 'deal', id: 7, code: 'HTTP_403' }])
   })
 
   it('отказ Pipedrive по одной записи (500) — в итоге и журнале, опрос идёт дальше; строка очереди с сущностью constructor или __proto__ только отмечается', async () => {

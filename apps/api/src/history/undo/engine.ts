@@ -427,14 +427,14 @@ async function planGroup(
       select distinct on (entity_id, field) entity_id, field, before
       from change_log
       where entity_type = ${type} and entity_id in (${inIds})
-        and ${anyOf('operation_id', operationIds)}
+        and ${anyOf('operation_id', operationIds)} and source is null
       order by entity_id, field, ${at('')}, id
     ) f
     join (
       select distinct on (entity_id, field) entity_id, field, after
       from change_log
       where entity_type = ${type} and entity_id in (${inIds})
-        and ${anyOf('operation_id', operationIds)}
+        and ${anyOf('operation_id', operationIds)} and source is null
       order by entity_id, field, ${at('')} desc, id desc
     ) l on l.entity_id = f.entity_id and l.field = f.field
   `.execute(trx)
@@ -457,10 +457,10 @@ async function planGroup(
       select entity_id, field, max(${at('')}) as last_at
       from change_log
       where entity_type = ${type} and entity_id in (${inIds})
-        and ${anyOf('operation_id', operationIds)}
+        and ${anyOf('operation_id', operationIds)} and source is null
       group by entity_id, field
     ) t on t.entity_id = c.entity_id and t.field = c.field
-    where c.entity_type = ${type} and ${at('c.')} >= t.last_at
+    where c.entity_type = ${type} and ${at('c.')} >= t.last_at and c.source is null
       and (c.operation_id is null or not ${anyOf('c.operation_id', operationIds)})
     order by c.entity_id, c.field, ${at('c.')} desc
   `.execute(trx)
@@ -487,7 +487,7 @@ async function planGroup(
           and ${anyOf('h.operation_id', operationIds)}
       where c.entity_type = ${type} and c.entity_id in (${sql.join(createdIds)})
         and (c.operation_id is null or not ${anyOf('c.operation_id', ownIds)})
-        and ${at('c.')} > h.created_at
+        and ${at('c.')} > h.created_at and c.source is null
       order by c.entity_id, ${at('c.')} desc
     `.execute(trx)
     for (const row of rows.rows) edited.set(row.entity_id, row)
@@ -582,7 +582,53 @@ async function planGroup(
       action: values.length > 0 ? { kind: 'revert', values } : { kind: 'none' },
     })
   }
+
+  // Перенесённая история Pipedrive (change_log.source = 'pipedrive'; тикет crm-pipedrive-sync/19,
+  // ADR 0008): прошлое Pipedrive, а не изменение в CRM. Её строки откат не возвращает и не
+  // считает более поздними правками (запросы выше — только source is null); запись, у которой
+  // такие строки есть за время откатываемых операций, получает строку отчёта «не откатывается»
+  // с кодом PIPEDRIVE_HISTORY — только к полям записи (у записи целиком своя строка уже есть).
+  const imported = await pipedriveHistoryIn(trx, type, changedIds, operationIds)
+  for (const plan of plans) {
+    if (imported.has(plan.ref.entityId) && plan.items.every((i) => i.field !== null)) {
+      plan.items.push(
+        item(plan.ref, null, {
+          outcome: 'skipped',
+          reason: 'NOT_UNDOABLE',
+          detail: PIPEDRIVE_HISTORY_DETAIL,
+        }),
+      )
+    }
+  }
   return plans
+}
+
+/** Код строки отчёта отката о перенесённой истории Pipedrive (migrations/0061). */
+export const PIPEDRIVE_HISTORY_DETAIL = 'PIPEDRIVE_HISTORY'
+
+/**
+ * Записи `ids` вида `type` со строками истории Pipedrive (source = 'pipedrive') за время операций
+ * `operationIds`: от начала первой до конца последней (идущая — до «сейчас»).
+ */
+async function pipedriveHistoryIn(
+  trx: Transaction<Database>,
+  type: string,
+  ids: readonly string[],
+  operationIds: readonly string[],
+): Promise<Set<string>> {
+  if (ids.length === 0 || operationIds.length === 0) return new Set()
+  const { rows } = await sql<{ entity_id: string }>`
+    select distinct c.entity_id
+    from change_log c
+    cross join (
+      select min(started_at) as since, max(coalesce(finished_at, now())) as until
+      from history_operation
+      where ${anyOf('id', operationIds)}
+    ) w
+    where c.entity_type = ${type} and c.entity_id in (${sql.join(ids)})
+      and c.source = 'pipedrive' and c.occurred_at between w.since and w.until
+  `.execute(trx)
+  return new Set(rows.map((r) => r.entity_id))
 }
 
 /** План записей `refs` операций `operationIds` порциями по PLAN_BATCH. */
@@ -751,7 +797,9 @@ export async function executePlan(
         code === 'PERMISSION_DENIED'
           ? skipWhole(plan.ref, 'NO_PERMISSION')
           : skipWhole(plan.ref, 'REFUSED', { detail: code })
-      items = [...items.filter((i) => i.outcome === 'skipped'), whole]
+      // Строка записи целиком (перенесённая история Pipedrive) уступает строке отказа: у записи
+      // одна такая строка.
+      items = [...items.filter((i) => i.outcome === 'skipped' && i.field !== null), whole]
     }
   }
   await writeItems(trx, ctx.projectId, ctx.undoId, items)

@@ -67,6 +67,8 @@ const jobs = await startJobs({
           token: env.pipedrive.token,
           pollMinutes: env.pipedrive.pollMinutes,
           reconcileCron: env.pipedrive.reconcileCron,
+          // Доля суток фоновой загрузки истории сделок (тикет crm-pipedrive-sync/19).
+          backgroundShare: env.pipedrive.backgroundShare,
         },
       }
     : {}),

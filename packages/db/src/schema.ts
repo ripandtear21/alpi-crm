@@ -439,6 +439,12 @@ export interface ChangeLogTable {
    * транзакции, как `occurred_at`: по нему откат упорядочивает правки поля. У строк до 0032 — null.
    */
   recorded_at: ColumnType<Date | null, never, never>
+  /**
+   * Откуда строка: 'pipedrive' — перенесена из changelog Pipedrive (migrations/
+   * 0061_pipedrive_deal_history.ts; пишет и заменяет только функция
+   * pipedrive_replace_deal_history), null — своя строка CRM. Роль приложения столбец не пишет.
+   */
+  source: ColumnType<'pipedrive' | null, never, never>
 }
 
 /** Вид операции: массовая операция, изменяющий запрос ключа API, откат. */

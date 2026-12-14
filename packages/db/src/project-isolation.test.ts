@@ -81,6 +81,7 @@ const migrationNames = [
   '0058_view_setting_list_columns',
   '0059_pipedrive_sync_model',
   '0060_pipedrive_issue_version',
+  '0061_pipedrive_deal_history',
 ]
 
 /**
@@ -452,6 +453,7 @@ describe('схема и изоляция проектов', () => {
         const down = await createMigrator(scratch).migrateTo('0021_webhook_events')
         expect(down.error).toBeUndefined()
         expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
+          ['0061_pipedrive_deal_history', 'Down', 'Success'],
           ['0060_pipedrive_issue_version', 'Down', 'Success'],
           ['0059_pipedrive_sync_model', 'Down', 'Success'],
           ['0058_view_setting_list_columns', 'Down', 'Success'],
@@ -540,6 +542,7 @@ describe('схема и изоляция проектов', () => {
           ['0058_view_setting_list_columns', 'Success'],
           ['0059_pipedrive_sync_model', 'Success'],
           ['0060_pipedrive_issue_version', 'Success'],
+          ['0061_pipedrive_deal_history', 'Success'],
         ])
       } finally {
         await scratch.destroy()
@@ -3250,6 +3253,8 @@ describe('схема и изоляция проектов', () => {
         { name: 'pipedrive_account_issue_resolve', ...definer },
         { name: 'pipedrive_account_issues', ...definer },
         { name: 'pipedrive_apply_source_times', ...definer },
+        { name: 'pipedrive_replace_deal_history', ...definer },
+        { name: 'pipedrive_replace_stage_entries', ...definer },
       ])
     })
 
@@ -3344,6 +3349,7 @@ describe('схема и изоляция проектов', () => {
         expect(latest.map((r) => [r.migrationName, r.status])).toEqual([
           ['0059_pipedrive_sync_model', 'Success'],
           ['0060_pipedrive_issue_version', 'Success'],
+          ['0061_pipedrive_deal_history', 'Success'],
         ])
         const { rows } = await sql<{
           pipedrive_mirror: boolean

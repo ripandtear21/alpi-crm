@@ -3,7 +3,7 @@ import type { Kysely, Transaction } from 'kysely'
 import { fromKysely, PgBoss } from 'pg-boss'
 import type { BulkActionRegistry } from '../bulk/registry.ts'
 import { BULK_BATCH_SIZE, type BulkJobMessage, failBulkJob, runBulkJob } from '../bulk/runner.ts'
-import { pollCron } from '../config.ts'
+import { DEFAULT_PIPEDRIVE_BACKGROUND_SHARE, pollCron } from '../config.ts'
 import { scanAllDuplicates, scanDuplicates } from '../duplicates/finder.ts'
 import {
   attachDuplicateQueue,
@@ -30,8 +30,14 @@ import { type InboundReplayMessage, replayInbound } from '../intake/replay.ts'
 import { failInboundReplay } from '../intake/replay-status.ts'
 import { purgeNotifications } from '../notifications/purge.ts'
 import { sendTaskReminders } from '../notifications/reminders.ts'
-import { createPipedriveClient } from '../pipedrive-filters/client.ts'
+import {
+  createPipedriveClient,
+  createRateGate,
+  type PipedriveClientOptions,
+  type PipedriveSyncClient,
+} from '../pipedrive-filters/client.ts'
 import { guardRepeatedPages, LOAD_MAX_PAGES } from '../pipedrive-sync/entities.ts'
+import { HISTORY_CRON, HISTORY_REQUESTS_PER_SECOND, runHistory } from '../pipedrive-sync/history.ts'
 import {
   newFieldCache,
   PIPEDRIVE_QUEUES,
@@ -103,6 +109,9 @@ import { purgeWebhookLog } from './webhook-purge.ts'
 //   ночная полная сверка по PIPEDRIVE_SYNC_RECONCILE_CRON и перечитывание одной записи
 //   (pipedrive-sync/poll.ts, reconcile.ts). Пишут данные проектов зеркала Pipedrive — это и есть
 //   исключение ADR 0008 из правила «задачи по расписанию не меняют сделки».
+// - pipedrive-history — тоже только с токеном (тикет crm-pipedrive-sync/19): ночью история сделок
+//   из changelog Pipedrive в пределах доли суток PIPEDRIVE_SYNC_BACKGROUND_SHARE
+//   (pipedrive-sync/history.ts); сделки не меняет — только их историю и входы в этапы.
 // - Задачи, которые меняют данные проекта по запросу (bulk-job, field-purge, field-retype,
 //   inbound-replay), в проекте зеркала Pipedrive не выполняются (refuseInMirror).
 // Обработчики событий и доставки работают в withProject проекта из задачи.
@@ -229,6 +238,11 @@ export interface PipedriveJobsOptions {
   pollMinutes: number
   /** Расписание ночной сверки (PIPEDRIVE_SYNC_RECONCILE_CRON), по Киеву. */
   reconcileCron: string
+  /**
+   * Доля дневного бюджета Pipedrive на фоновую загрузку истории сделок, %
+   * (PIPEDRIVE_SYNC_BACKGROUND_SHARE; тикет crm-pipedrive-sync/19). Не задана — 50 (В5).
+   */
+  backgroundShare?: number
   /** fetch клиента Pipedrive; по умолчанию глобальный. Тесты подставляют поддельный Pipedrive. */
   fetch?: typeof fetch
   /** Пауза клиента; подменяется в тестах. */
@@ -539,7 +553,8 @@ async function refuseInMirror(db: Kysely<Database>, projectId: string): Promise<
  * опроса и сверки — `exclusive` (одна задача в очереди или в работе: повтор расписания, пока идёт
  * прошлая, не ставится), перечитывания — `stately` с ключом записи. Без проекта в зеркале задачи
  * ничего не читают и не пишут (runPoll, runReconcile). Клиент Pipedrive — новый на каждую задачу
- * (свой счёт расхода, тикет 01); описания полей опрос держит час (FieldCache процесса).
+ * (свой счёт расхода, тикет 01), но порядок запросов и признак `429` у клиентов процесса общие
+ * (pipedriveClients); описания полей опрос держит час (FieldCache процесса).
  */
 async function startPipedriveJobs(
   boss: PgBoss,
@@ -550,20 +565,8 @@ async function startPipedriveJobs(
 ): Promise<void> {
   const log = pd.log ?? ((message: string) => console.log(message))
   const fieldCache = newFieldCache()
-  const sync = () => ({
-    db,
-    client: guardRepeatedPages(
-      createPipedriveClient({
-        token: pd.token,
-        ...(pd.fetch ? { fetch: pd.fetch } : {}),
-        ...(pd.sleep ? { sleep: pd.sleep } : {}),
-        // Сверке нужен весь список заметок v1 (как первичной загрузке).
-        maxPages: LOAD_MAX_PAGES,
-      }),
-    ),
-    now: () => new Date(),
-    log,
-  })
+  const client = pipedriveClients(pd)
+  const sync = () => ({ db, client: client(), now: () => new Date(), log })
   await boss.createQueue(PIPEDRIVE_QUEUES.poll, {
     policy: 'exclusive',
     retryLimit: 0,
@@ -598,10 +601,60 @@ async function startPipedriveJobs(
       )
     }
   })
+  // История сделок (тикет crm-pipedrive-sync/19): ночью, пока не израсходована доля суток; свой
+  // клиент с пределом токенов и половиной общего всплеска — опрос и сверка, идущие одновременно,
+  // получают остальное.
+  await boss.createQueue(PIPEDRIVE_QUEUES.history, {
+    policy: 'exclusive',
+    retryLimit: 0,
+    expireInSeconds: 12 * 60 * 60,
+  })
+  await boss.work(PIPEDRIVE_QUEUES.history, polling, async () => {
+    await runSyncJob(
+      'pipedrive-history',
+      () =>
+        runHistory({
+          db,
+          client: (maxTokens) =>
+            client({ requestsPerSecond: HISTORY_REQUESTS_PER_SECOND, maxTokens }),
+          share: pd.backgroundShare ?? DEFAULT_PIPEDRIVE_BACKGROUND_SHARE,
+          now: () => new Date(),
+          log,
+        }),
+      pd.token,
+      log,
+    )
+  })
   if (schedule) {
     await boss.schedule(PIPEDRIVE_QUEUES.poll, pollCron(pd.pollMinutes), null, { tz: TIMEZONE })
     await boss.schedule(PIPEDRIVE_QUEUES.reconcile, pd.reconcileCron, null, { tz: TIMEZONE })
+    await boss.schedule(PIPEDRIVE_QUEUES.history, HISTORY_CRON, null, { tz: TIMEZONE })
   }
+}
+
+/**
+ * Клиенты Pipedrive задач синхронизации одного токена (тикет crm-pipedrive-sync/19): у каждого
+ * свой счёт расхода, а порядок запросов и признак `429` — общие (createRateGate): опрос, сверка,
+ * перечитывание и история вместе — не больше 10 запросов в секунду, `403` после `429` любого из
+ * них — блокировка для всех. Сверке нужен весь список заметок v1 (как первичной загрузке).
+ */
+export function pipedriveClients(
+  pd: Pick<PipedriveJobsOptions, 'token' | 'fetch' | 'sleep'>,
+): (
+  extra?: Pick<PipedriveClientOptions, 'requestsPerSecond' | 'maxTokens'>,
+) => PipedriveSyncClient {
+  const gate = createRateGate()
+  return (extra = {}) =>
+    guardRepeatedPages(
+      createPipedriveClient({
+        token: pd.token,
+        ...(pd.fetch ? { fetch: pd.fetch } : {}),
+        ...(pd.sleep ? { sleep: pd.sleep } : {}),
+        maxPages: LOAD_MAX_PAGES,
+        gate,
+        ...extra,
+      }),
+    )
 }
 
 /**
