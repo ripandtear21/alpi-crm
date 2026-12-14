@@ -119,41 +119,61 @@ function readState(raw: unknown): HistoryState {
 }
 
 /**
- * Меняет состояние одной транзакцией со строкой под блокировкой: задача и опрос (queueDealHistory)
- * не затирают изменения друг друга. `change` вернул null — без записи.
+ * Меняет `backfill_state` строки `entity` одной транзакцией со строкой под блокировкой: задача и
+ * опрос (queueDealHistory) не затирают изменения друг друга. `read` — разбор сохранённого (нет
+ * строки — null); `change` вернул null — без записи. Общая у истории и файлов (files.ts, тикет 20).
  */
-export async function updateState(
+export async function updateBackfillState<T>(
   db: Kysely<Database>,
-  change: (state: HistoryState) => HistoryState | null,
-): Promise<HistoryState> {
+  entity: string,
+  read: (raw: unknown) => T,
+  change: (state: T) => T | null,
+): Promise<T> {
   return db.transaction().execute(async (trx) => {
     const row = await trx
       .selectFrom('pipedrive_cursor')
       .select('backfill_state')
-      .where('entity', '=', HISTORY_STATE_ENTITY)
+      .where('entity', '=', entity)
       .forUpdate()
       .executeTakeFirst()
-    const state = readState(row?.backfill_state ?? null)
+    const state = read(row?.backfill_state ?? null)
     const next = change(state)
     if (next === null) return state
     const json = JSON.stringify(next)
     await trx
       .insertInto('pipedrive_cursor')
-      .values({ entity: HISTORY_STATE_ENTITY, backfill_state: json })
+      .values({ entity, backfill_state: json })
       .onConflict((oc) => oc.column('entity').doUpdateSet({ backfill_state: json }))
       .execute()
     return next
   })
 }
 
-/** Состояние фоновой загрузки истории (чтение без блокировки). */
-export async function historyState(db: Kysely<Database>): Promise<HistoryState> {
+/** `backfill_state` строки `entity` (чтение без блокировки), разобранное `read`. */
+export async function readBackfillState<T>(
+  db: Kysely<Database>,
+  entity: string,
+  read: (raw: unknown) => T,
+): Promise<T> {
   const row = await db
     .selectFrom('pipedrive_cursor')
     .select('backfill_state')
-    .where('entity', '=', HISTORY_STATE_ENTITY)
+    .where('entity', '=', entity)
     .executeTakeFirst()
-  return readState(row?.backfill_state ?? null)
+  return read(row?.backfill_state ?? null)
+}
+
+/** Меняет состояние истории (updateBackfillState строки HISTORY_STATE_ENTITY). */
+export async function updateState(
+  db: Kysely<Database>,
+  change: (state: HistoryState) => HistoryState | null,
+): Promise<HistoryState> {
+  return updateBackfillState(db, HISTORY_STATE_ENTITY, readState, change)
+}
+
+/** Состояние фоновой загрузки истории (чтение без блокировки). */
+export async function historyState(db: Kysely<Database>): Promise<HistoryState> {
+  return readBackfillState(db, HISTORY_STATE_ENTITY, readState)
 }
 
 /**

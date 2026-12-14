@@ -8,8 +8,11 @@
 // от корня того же хоста.
 //
 // Токен — в заголовке `x-api-token`, не в адресе. Редиректы запрещены: fetch переносит свои
-// заголовки на новый адрес, и токен ушёл бы чужому хосту. В тексте ошибок — метод, путь и код
-// ответа, без тела ответа, без заголовков и без токена.
+// заголовки на новый адрес, и токен ушёл бы чужому хосту. Исключение — скачивание файла
+// (`download`, тикет crm-pipedrive-sync/20): перенаправление разбирает сам клиент, только https и
+// только на хосты pipedrive.com, не больше DOWNLOAD_MAX_REDIRECTS раз; токен уходит только на
+// хост API, на другой хост Pipedrive — без него. В тексте ошибок — метод, путь и код ответа, без
+// тела ответа, без заголовков, без адреса перенаправления и без токена.
 //
 // Лимиты Pipedrive (docs/research/pipedrive-sync.md, раздел 3.1): окно в 2 секунды на токен и
 // дневной бюджет в токенах. Между запросами — пауза 1000 / requestsPerSecond мс (по умолчанию
@@ -34,6 +37,9 @@ export const PIPEDRIVE_MAX_RETRY_WAIT_MS = 60_000
 const PAGE_LIMIT = 500
 /** Предохранитель от бесконечной пагинации start/limit. */
 const MAX_PAGES = 1000
+
+/** Сколько перенаправлений скачивания файла пройти самое большее. */
+export const DOWNLOAD_MAX_REDIRECTS = 3
 
 /** Путь запроса: «/» и сегменты из букв и цифр — без «..», «//», «?», «#» и «@». */
 const SAFE_PATH = /^(\/[A-Za-z0-9]+)+$/
@@ -73,8 +79,31 @@ export interface PipedriveSyncClient extends PipedriveClient {
    * чтения: загрузка не держит весь список в памяти. Курсор в `query` — продолжение с него.
    */
   getAllCursor(path: string, query?: Query): AsyncIterable<unknown[]>
+  /**
+   * Одна страница списка `GET <path>` (`start`/`limit` — в `query`): записи и `start` следующей
+   * страницы; страниц больше нет — `nextStart` null. Фоновый проход продолжает с места остановки.
+   */
+  getPage(path: string, query?: Query): Promise<{ items: unknown[]; nextStart: number | null }>
+  /**
+   * Скачивание файла `GET <path>` (вес 20, повторы на `429`, как у остальных запросов): тело не
+   * читается в память — его читает вызывающий по кускам.
+   */
+  download(path: string): Promise<PipedriveDownload>
   /** Израсходованные токены и последний известный остаток. */
   budget(): PipedriveBudget
+}
+
+/** Ответ скачивания файла: длина из заголовка и тело по кускам. */
+export interface PipedriveDownload {
+  /** `Content-Length`; нет или не число — null. */
+  length: number | null
+  /**
+   * Тело по кускам. Кусок не пришёл за `timeoutMs` — PipedriveTimeout; ответ оборвался —
+   * PipedriveError. Чтение, брошенное на середине, закрывает ответ.
+   */
+  body: AsyncIterable<Uint8Array>
+  /** Закрыть ответ, не читая тела. */
+  cancel(): Promise<void>
 }
 
 export interface PipedriveClientOptions {
@@ -177,6 +206,19 @@ export class PipedriveDailyLimit extends PipedriveError {
   override name = 'PipedriveDailyLimit'
 }
 
+/**
+ * Скачивание перенаправлено не на https-адрес Pipedrive (или перенаправлений больше
+ * DOWNLOAD_MAX_REDIRECTS): запрос туда не ушёл. Отказ по одному файлу, не всего прохода.
+ */
+export class PipedriveRedirect extends PipedriveError {
+  override name = 'PipedriveRedirect'
+}
+
+/** Хост Pipedrive: pipedrive.com и его поддомены (`pipedrive.com.example.org` — чужой). */
+const PIPEDRIVE_HOST = /(^|\.)pipedrive\.com$/i
+
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
+
 /** Вид запроса для веса: страница списка или один объект. */
 export type RequestKind = 'list' | 'one'
 
@@ -257,8 +299,12 @@ export function createPipedriveClient(options: PipedriveClientOptions): Pipedriv
     seen.dailyRemaining = headerNumber(headers, 'x-daily-requests-left') ?? seen.dailyRemaining
   }
 
-  /** Один запрос без повторов: ответ fetch, исключение — только PipedriveError. */
-  async function send(url: URL, what: string): Promise<Response> {
+  /**
+   * Один запрос без повторов: ответ fetch, исключение — только PipedriveError. `file` — скачивание:
+   * перенаправление возвращается ответом (его разбирает `follow`), а не ошибкой; токен — только
+   * хосту API (`base.origin`).
+   */
+  async function send(url: URL, what: string, file = false): Promise<Response> {
     if (lastRequestAt !== null) {
       const wait = lastRequestAt + minIntervalMs - now()
       if (wait > 0) await sleep(wait)
@@ -268,11 +314,13 @@ export function createPipedriveClient(options: PipedriveClientOptions): Pipedriv
     // Таймер setTimeout, а не AbortSignal.timeout: его подменяют поддельные часы теста.
     const timeout = new AbortController()
     const timer = setTimeout(() => timeout.abort(), timeoutMs)
+    const headers: Record<string, string> = { accept: file ? '*/*' : 'application/json' }
+    if (url.origin === base.origin) headers['x-api-token'] = token
     try {
       return await doFetch(url, {
         method: 'GET',
-        headers: { accept: 'application/json', 'x-api-token': token },
-        redirect: 'error',
+        headers,
+        redirect: file ? 'manual' : 'error',
         signal: timeout.signal,
       })
     } catch {
@@ -286,12 +334,48 @@ export function createPipedriveClient(options: PipedriveClientOptions): Pipedriv
     }
   }
 
-  /** Тело ответа `GET <path>` с повторами на `429`. */
-  async function request(
+  /**
+   * Перенаправления скачивания: только https на хост Pipedrive (PIPEDRIVE_HOST), не больше
+   * DOWNLOAD_MAX_REDIRECTS; токен — только хосту API (`send`). Другой адрес — PipedriveRedirect,
+   * запрос туда не уходит.
+   */
+  async function follow(first: Response, from: URL, what: string): Promise<Response> {
+    let res = first
+    let url = from
+    for (let hop = 0; REDIRECT_STATUSES.has(res.status); hop++) {
+      const location = res.headers.get('location')
+      await res.body?.cancel()
+      let next: URL | null = null
+      try {
+        next = location ? new URL(location, url) : null
+      } catch {
+        next = null
+      }
+      if (
+        hop >= DOWNLOAD_MAX_REDIRECTS ||
+        next === null ||
+        next.protocol !== 'https:' ||
+        next.username !== '' ||
+        next.password !== '' ||
+        !PIPEDRIVE_HOST.test(next.hostname)
+      ) {
+        throw new PipedriveRedirect(
+          `Pipedrive перенаправил скачивание не на адрес Pipedrive (${res.status}): ${what}`,
+        )
+      }
+      url = next
+      res = await send(url, what, true)
+    }
+    return res
+  }
+
+  /** Ответ `GET <path>` с кодом 2xx, с повторами на `429`; `file` — скачивание. */
+  async function respond(
     path: string,
     query: Query | undefined,
     kind: RequestKind,
-  ): Promise<Record<string, unknown>> {
+    file = false,
+  ): Promise<Response> {
     if (!SAFE_PATH.test(path)) throw new PipedriveError(`Недопустимый путь запроса к Pipedrive`)
     const url = new URL((VERSIONED_PATH.test(path) ? base.origin : base.href) + path)
     for (const [key, value] of Object.entries(query ?? {})) url.searchParams.set(key, String(value))
@@ -300,7 +384,8 @@ export function createPipedriveClient(options: PipedriveClientOptions): Pipedriv
 
     for (let attempt = 1; ; attempt++) {
       charge(weight, what)
-      const res = await send(url, what)
+      const sent = await send(url, what, file)
+      const res = file ? await follow(sent, url, what) : sent
       remember(res.headers)
       if (res.status === 429) {
         gate.rateLimited = true
@@ -331,20 +416,54 @@ export function createPipedriveClient(options: PipedriveClientOptions): Pipedriv
         )
       }
       gate.rateLimited = false
-      let body: unknown
-      try {
-        body = await res.json()
-      } catch {
-        throw new PipedriveError(`Pipedrive прислал не JSON: ${what}`)
-      }
-      if (
-        typeof body !== 'object' ||
-        body === null ||
-        (body as { success?: unknown }).success !== true
-      ) {
-        throw new PipedriveError(`Pipedrive не подтвердил успех (success ≠ true): ${what}`)
-      }
-      return body as Record<string, unknown>
+      return res
+    }
+  }
+
+  /** Тело ответа `GET <path>` с повторами на `429`. */
+  async function request(
+    path: string,
+    query: Query | undefined,
+    kind: RequestKind,
+  ): Promise<Record<string, unknown>> {
+    const res = await respond(path, query, kind)
+    const what = `GET ${path}`
+    let body: unknown
+    try {
+      body = await res.json()
+    } catch {
+      throw new PipedriveError(`Pipedrive прислал не JSON: ${what}`)
+    }
+    if (
+      typeof body !== 'object' ||
+      body === null ||
+      (body as { success?: unknown }).success !== true
+    ) {
+      throw new PipedriveError(`Pipedrive не подтвердил успех (success ≠ true): ${what}`)
+    }
+    return body as Record<string, unknown>
+  }
+
+  /** Страница списка: записи и `start` следующей (null — страниц больше нет). */
+  function page(
+    path: string,
+    body: Record<string, unknown>,
+    start: number,
+  ): { items: unknown[]; nextStart: number | null } {
+    if (body.data === null || body.data === undefined) return { items: [], nextStart: null }
+    if (!Array.isArray(body.data)) {
+      throw new PipedriveError(`Pipedrive прислал не список: GET ${path}`)
+    }
+    const items = body.data
+    const pagination = (body.additional_data as { pagination?: Record<string, unknown> } | null)
+      ?.pagination
+    if (pagination?.more_items_in_collection !== true || items.length === 0) {
+      return { items, nextStart: null }
+    }
+    const next = pagination.next_start
+    return {
+      items,
+      nextStart: typeof next === 'number' && next > start ? next : start + items.length,
     }
   }
 
@@ -356,21 +475,31 @@ export function createPipedriveClient(options: PipedriveClientOptions): Pipedriv
     async getAll(path, query) {
       const items: unknown[] = []
       let start = 0
-      for (let page = 0; page < maxPages; page++) {
+      for (let n = 0; n < maxPages; n++) {
         const body = await request(path, { ...query, start, limit: PAGE_LIMIT }, 'list')
-        if (body.data === null || body.data === undefined) return items
-        if (!Array.isArray(body.data)) {
-          throw new PipedriveError(`Pipedrive прислал не список: GET ${path}`)
-        }
-        items.push(...body.data)
-        const pagination = (body.additional_data as { pagination?: Record<string, unknown> } | null)
-          ?.pagination
-        if (pagination?.more_items_in_collection !== true) return items
-        const next = pagination.next_start
-        start = typeof next === 'number' && next > start ? next : start + body.data.length
-        if (body.data.length === 0) return items
+        const { items: chunk, nextStart } = page(path, body, start)
+        items.push(...chunk)
+        if (nextStart === null) return items
+        start = nextStart
       }
       throw new PipedriveError(`Слишком много страниц: GET ${path}`)
+    },
+
+    async getPage(path, query) {
+      const start = typeof query?.start === 'number' ? query.start : 0
+      return page(path, await request(path, query, 'list'), start)
+    },
+
+    async download(path) {
+      const res = await respond(path, undefined, 'one', true)
+      const body = res.body
+      return {
+        length: headerNumber(res.headers, 'content-length'),
+        body: readBody(body, timeoutMs, `GET ${path}`),
+        cancel: async () => {
+          await body?.cancel().catch(() => undefined)
+        },
+      }
     },
 
     async *getAllCursor(path, query) {
@@ -413,6 +542,51 @@ function parseBaseUrl(raw: string): { origin: string; href: string } {
     )
   }
   return { origin: url.origin, href: url.origin + url.pathname.replace(/\/+$/, '') }
+}
+
+/**
+ * Тело скачивания по кускам: кусок не пришёл за `timeoutMs` — PipedriveTimeout, ответ оборвался
+ * — PipedriveError (текст ошибки fetch не выводится). Чтение, брошенное раньше конца, закрывает
+ * ответ.
+ */
+async function* readBody(
+  body: ReadableStream<Uint8Array> | null,
+  timeoutMs: number,
+  what: string,
+): AsyncGenerator<Uint8Array, void, undefined> {
+  if (body === null) return
+  const reader = body.getReader()
+  let finished = false
+  try {
+    for (;;) {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const late = new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () =>
+            reject(
+              new PipedriveTimeout(`Pipedrive не прислал данных за ${timeoutMs / 1000} с: ${what}`),
+            ),
+          timeoutMs,
+        )
+      })
+      let chunk: Awaited<ReturnType<typeof reader.read>>
+      try {
+        chunk = await Promise.race([reader.read(), late])
+      } catch (error) {
+        if (error instanceof PipedriveTimeout) throw error
+        throw new PipedriveError(`Ответ Pipedrive оборвался: ${what}`)
+      } finally {
+        clearTimeout(timer)
+      }
+      if (chunk.done) {
+        finished = true
+        return
+      }
+      yield chunk.value
+    }
+  } finally {
+    if (!finished) await reader.cancel().catch(() => undefined)
+  }
 }
 
 function blockedError(): PipedriveBlocked {

@@ -1,15 +1,19 @@
 import { randomBytes } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { type Generated, type Kysely, sql } from 'kysely'
 import { getConstructionPlans } from 'pg-boss'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { NO_BULK_ACTIONS } from '../bulk/registry.ts'
 import { PIPEDRIVE_MAX_ATTEMPTS, PipedriveBlocked } from '../pipedrive-filters/client.ts'
+import { FILES_STATE_ENTITY } from '../pipedrive-sync/files.ts'
 import { HISTORY_CRON } from '../pipedrive-sync/history.ts'
 import { LOAD_TOKEN } from '../pipedrive-sync/load-fake.ts'
 import { PIPEDRIVE_QUEUES } from '../pipedrive-sync/poll.ts'
 import { fakeSyncPipedrive } from '../pipedrive-sync/sync-fake.ts'
 import { addDays, todayIn } from '../rates/dates.ts'
+import { localDiskStorage } from '../storage/storage.ts'
 import { type ApiHarness, startApiHarness } from '../testing/api-harness.ts'
 import { purgeProjectTrash, TRASH_RETENTION_DAYS, type TrashRegistry } from '../trash/purge.ts'
 import { type Jobs, pipedriveClients, QUEUES, startJobs } from './jobs.ts'
@@ -413,6 +417,18 @@ describe('задачи синхронизации Pipedrive (тикет crm-pipe
   let failing = false
   const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     if (failing) throw new Error(`мережа впала: ${LOAD_TOKEN}`)
+    // Список файлов Pipedrive (тикет crm-pipedrive-sync/20) — пустой.
+    if (new URL(String(input)).pathname === '/v1/files') {
+      fake.requests.push({ path: '/v1/files', query: new URL(String(input)).searchParams })
+      return new Response(
+        JSON.stringify({
+          success: true,
+          data: [],
+          additional_data: { pagination: { more_items_in_collection: false } },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }
     return fake.fetch(input, init)
   }) as typeof globalThis.fetch
 
@@ -429,6 +445,7 @@ describe('задачи синхронизации Pipedrive (тикет crm-pipe
         token: LOAD_TOKEN,
         pollMinutes: 5,
         reconcileCron: '0 2 * * *',
+        storage: localDiskStorage(mkdtempSync(join(tmpdir(), 'jobs-pipedrive-files-'))),
         fetch,
         sleep: async () => {},
         log: (m) => logs.push(m),
@@ -531,6 +548,22 @@ describe('задачи синхронизации Pipedrive (тикет crm-pipe
     expect(rows.length).toBeGreaterThan(0)
     for (const row of rows) expect(row.text).not.toContain(LOAD_TOKEN)
     expect(logs.join('\n')).not.toContain(LOAD_TOKEN)
+  })
+
+  it('задача истории после истории переносит файлы (тикет crm-pipedrive-sync/20): список прочитан, ход записан', async () => {
+    fake.mark()
+    const job = await settled(await jobs.boss.send(PIPEDRIVE_QUEUES.history, null))
+    expect(job.state).toBe('completed')
+    const paths = fake.paths()
+    // Сначала история (changelog сделок проекта нет — только пользователи и поля), потом файлы.
+    expect(paths).toContain('/v1/files')
+    expect(paths.lastIndexOf('/v1/files')).toBeGreaterThan(paths.indexOf('/api/v2/dealFields'))
+    const row = await h.owner
+      .selectFrom('pipedrive_cursor')
+      .select('backfill_state')
+      .where('entity', '=', FILES_STATE_ENTITY)
+      .executeTakeFirstOrThrow()
+    expect(row.backfill_state).toMatchObject({ complete: true, done: 0, total: 0 })
   })
 })
 
