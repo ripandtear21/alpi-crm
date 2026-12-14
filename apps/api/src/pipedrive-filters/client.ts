@@ -95,8 +95,8 @@ export interface PipedriveClientOptions {
   timeoutMs?: number
   /**
    * Предел страниц `getAll` (`start`/`limit`); по умолчанию 1000 (500 000 записей). Первичной
-   * загрузке (pipedrive-sync load) нужен весь список — она ставит `Infinity`: `start` растёт с
-   * каждой страницей, по кругу такой обход не идёт.
+   * загрузке (pipedrive-sync load) нужен весь список — она ставит предел выше (LOAD_MAX_PAGES);
+   * `Infinity` — без предела.
    */
   maxPages?: number
 }

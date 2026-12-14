@@ -72,6 +72,12 @@ export const LOAD_STATE_ENTITY = 'load'
 /** Проходов досвязывания самое большее (тикет 15). */
 export const MAX_RELINK_PASSES = 3
 /**
+ * Предел страниц списка v1 (`getAll`, по 500) для загрузки: 5 млн записей — с запасом к оценке
+ * исследования (заметок до 0,5 млн), но конечный: Pipedrive, который всё время отвечает
+ * «есть ещё», не гоняет обход до дневного лимита.
+ */
+export const LOAD_MAX_PAGES = 10_000
+/**
  * Очереди pg-boss, задачи которых меняют данные проекта (jobs/jobs.ts): массовая операция,
  * окончательное удаление и смена типа поля, повтор входящих.
  */
@@ -451,8 +457,11 @@ function putId(sets: IdSets, name: LoadEntity, id: number): void {
  * заново (та же версия досвязывает), а записи, на которые они ссылаются и которых в архиве нет
  * (созданы в Pipedrive, пока шла выгрузка), дочитываются по id, дописываются в архив и пишутся
  * первыми. Записи, которых в Pipedrive нет (404, 410), запоминаются на весь запуск: второй раз
- * не запрашиваются и в итоге считаются по разу. Уже переписанная запись, которой нечего
- * дочитать, второй раз не пишется; некого писать — проходы кончаются.
+ * не запрашиваются и в итоге считаются по разу. Следующий проход — только если этот что-то
+ * дочитал: без новых записей в архиве повторная запись ждущих ничего не досвяжет (проход пишет
+ * сущности в порядке зависимостей), а с ними переписываются все ждущие — и те, чья связанная
+ * запись досвязалась только сейчас (сделка дочитана на проходе 1, её контакт — на проходе 2,
+ * задача сделки — после них).
  */
 async function relink(
   options: LoadOptions,
@@ -470,7 +479,6 @@ async function relink(
     return entry.result
   }
   const notFound: IdSets = new Map()
-  const tried: IdSets = new Map()
   for (let pass = 1; pass <= MAX_RELINK_PASSES; pass++) {
     const pending = await openPendingLinks(options.db, ctx.projects)
     // Карта id → запись — одна на список за проход (проход дописывает списки).
@@ -507,9 +515,9 @@ async function relink(
             }
           }
         }
-        const fetchable = needs.filter(([name, refId]) => !hasId(notFound, name, refId))
-        if (hasId(tried, def.name, id) && fetchable.length === 0) continue
-        for (const [name, refId] of fetchable) putId(missing, name, refId)
+        for (const [name, refId] of needs) {
+          if (!hasId(notFound, name, refId)) putId(missing, name, refId)
+        }
         putId(work, def.name, id)
       }
     }
@@ -517,6 +525,7 @@ async function relink(
     out.passes = pass
     options.log(`Досвязывание, проход ${pass}`)
 
+    const fetchedBefore = out.fetched
     const fetchedIds: IdSets = new Map()
     for (const def of ENTITIES) {
       const ids = missing.get(def.name)
@@ -554,8 +563,8 @@ async function relink(
       const ids = new Set([...(work.get(def.name) ?? []), ...(fetchedIds.get(def.name) ?? [])])
       if (ids.size === 0) continue
       mergeResult(resultOf(def.name), await def.write(ctx, ids))
-      for (const id of ids) putId(tried, def.name, id)
     }
+    if (out.fetched === fetchedBefore) break
   }
   for (const ids of notFound.values()) out.notFound += ids.size
   return out

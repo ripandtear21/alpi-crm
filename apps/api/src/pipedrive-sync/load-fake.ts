@@ -228,6 +228,11 @@ export interface FakeLoadOptions {
   latePersons?: unknown[]
   /** Сделки сверх 50. */
   extraDeals?: unknown[]
+  /** Сделки, которых нет в списке, но которые отдаются по id (созданы во время выгрузки). */
+  lateDeals?: unknown[]
+  /** Задачи и заметки сверх ACTIVITIES и NOTES. */
+  extraActivities?: unknown[]
+  extraNotes?: unknown[]
   /** Путь, на который Pipedrive отвечает 500 (обрыв). */
   failPath?: string
   /**
@@ -253,8 +258,10 @@ export function fakeLoadPipedrive(options: FakeLoadOptions = {}) {
   const byId: Record<string, unknown[]> = {
     persons: [...persons, ...(options.latePersons ?? [])],
     organizations: ORGANIZATIONS,
-    deals,
+    deals: [...deals, ...(options.lateDeals ?? [])],
   }
+  const activities = [...ACTIVITIES, ...(options.extraActivities ?? [])]
+  const notes = [...NOTES, ...(options.extraNotes ?? [])]
   const fetch = (async (input: string | URL | Request) => {
     const url = new URL(String(input))
     const path = url.pathname
@@ -295,7 +302,7 @@ export function fakeLoadPipedrive(options: FakeLoadOptions = {}) {
     const lists: Record<string, () => Response> = {
       '/v1/users': () => ok(USERS),
       '/v1/activityTypes': () => ok(ACTIVITY_TYPES),
-      '/v1/notes': () => (options.notePages ? notePage(options.notePages) : v1List(NOTES)),
+      '/v1/notes': () => (options.notePages ? notePage(options.notePages) : v1List(notes)),
       '/api/v2/pipelines': () => cursorList(PIPELINES),
       '/api/v2/stages': () => cursorList(STAGES),
       '/api/v2/products': () => cursorList(PRODUCTS),
@@ -305,7 +312,7 @@ export function fakeLoadPipedrive(options: FakeLoadOptions = {}) {
       '/api/v2/organizations': () => cursorList(ORGANIZATIONS),
       '/api/v2/persons': () => cursorList(persons),
       '/api/v2/deals/archived': () => cursorList([]),
-      '/api/v2/activities': () => cursorList(ACTIVITIES),
+      '/api/v2/activities': () => cursorList(activities),
     }
     const list = lists[path]
     return list ? list() : new Response('{}', { status: 404 })

@@ -9,8 +9,9 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { runPipedriveSyncCli } from '../cli/pipedrive-sync.ts'
 import { readList } from './archive.ts'
 import { createLoadContext, entityDef } from './entities.ts'
-import { LoadError, withDryRun, withLoadLock } from './load.ts'
+import { LOAD_MAX_PAGES, LoadError, withDryRun, withLoadLock } from './load.ts'
 import {
+  ACTIVITIES,
   DEAL_PRODUCTS,
   DEALS,
   deal,
@@ -414,6 +415,33 @@ describe('pipedrive-sync load', () => {
     expect(linkedDeal).toEqual([{ deal: '1051', contact: '999' }])
   })
 
+  it('во время выгрузки завели персону, сделку, задачу и заметку: сделка — проход 1, персона — проход 2, задача и заметка связаны', async () => {
+    // Сделки 1053 и персоны 996 нет в списках, задача и заметка сделки — есть (выгружены позже).
+    const late = deal(53, {
+      person_id: 996,
+      status: 'open',
+      lost_reason: null,
+      lost_time: null,
+      close_time: null,
+    })
+    const run = await load(
+      [],
+      fakeLoadPipedrive({
+        lateDeals: [late],
+        latePersons: [person(996, { org_id: null })],
+        extraActivities: [{ ...ACTIVITIES[0], id: 3999, deal_id: 1053 }],
+        extraNotes: [{ ...NOTES[1], id: 4999, deal_id: 1053 }],
+      }),
+    )
+    expect(run.errors).toEqual([])
+    expect(run.exit).toBe(0)
+    expect(run.output).toContain('Досвязывание: проходов 2, дочитано 2, не найдено 0')
+    expect(await openIssues('PENDING_LINK')).toEqual([])
+    expect(await linked(alpi, 'deal')).toContain('1053')
+    expect(await linked(alpi, 'task')).toContain('3999')
+    expect(await linked(alpi, 'note')).toContain('4999')
+  })
+
   it('досвязывание: записи нет в Pipedrive (404) — один запрос за запуск, не найдено 1, проход 1', async () => {
     // Персоны 998 нет ни в списке, ни по id: её удалили в Pipedrive, пока шла выгрузка.
     const gone = {
@@ -433,6 +461,33 @@ describe('pipedrive-sync load', () => {
     const byId = run.fake.requests.filter((r) => /^\/api\/v2\/persons\/\d+$/.test(r.path))
     expect(byId.map((r) => r.path)).toEqual(['/api/v2/persons/998'])
     expect(run.output).toContain('Досвязывание: проходов 1, дочитано 0, не найдено 1')
+    expect(await openIssues('PENDING_LINK')).toEqual([
+      { entity: 'deal', pipedrive_id: '1052', project_id: franch },
+    ])
+
+    // Сделка 1054 дочитана на проходе 1, её персона — на 2, проход 3 ничего не дочитал; 998 — один раз.
+    const twoPasses = await load(
+      [],
+      fakeLoadPipedrive({
+        ...gone,
+        lateDeals: [
+          deal(54, {
+            person_id: 995,
+            status: 'open',
+            lost_reason: null,
+            lost_time: null,
+            close_time: null,
+          }),
+        ],
+        latePersons: [person(995, { org_id: null })],
+        extraActivities: [{ ...ACTIVITIES[0], id: 3998, deal_id: 1054 }],
+      }),
+    )
+    expect(twoPasses.errors).toEqual([])
+    expect(twoPasses.exit).toBe(0)
+    const again = twoPasses.fake.requests.filter((r) => /^\/api\/v2\/persons\/\d+$/.test(r.path))
+    expect(again.map((r) => r.path).sort()).toEqual(['/api/v2/persons/995', '/api/v2/persons/998'])
+    expect(twoPasses.output).toContain('Досвязывание: проходов 3, дочитано 2, не найдено 1')
     expect(await openIssues('PENDING_LINK')).toEqual([
       { entity: 'deal', pipedrive_id: '1052', project_id: franch },
     ])
@@ -513,6 +568,15 @@ describe('pipedrive-sync load', () => {
     expect(run.exit).toBe(0)
     expect(run.fake.requests.filter((r) => r.path === '/v1/notes')).toHaveLength(1001)
     expect(run.output).toContain('note: в архиве 1001')
+
+    // Pipedrive, который всё время отвечает «есть ещё», останавливается на LOAD_MAX_PAGES.
+    const endless = await load(
+      ['--dry-run', '--entities', 'note'],
+      fakeLoadPipedrive({ notePages: LOAD_MAX_PAGES + 1 }),
+    )
+    expect(endless.exit).toBe(1)
+    expect(endless.output).toContain('Слишком много страниц: GET /v1/notes')
+    expect(endless.fake.requests.filter((r) => r.path === '/v1/notes')).toHaveLength(LOAD_MAX_PAGES)
   })
 })
 

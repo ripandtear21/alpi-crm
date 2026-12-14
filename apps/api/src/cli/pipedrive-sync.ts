@@ -42,6 +42,7 @@ import {
 } from '../pipedrive-sync/entities.ts'
 import {
   failedRecords,
+  LOAD_MAX_PAGES,
   LoadError,
   type LoadProject,
   loadSummary,
@@ -324,8 +325,8 @@ async function runLoadCommand(
         ...(deps.fetch ? { fetch: deps.fetch } : {}),
         ...(deps.sleep ? { sleep: deps.sleep } : {}),
         now: () => now().getTime(),
-        // Первичной загрузке нужен весь список v1 (заметок до 0,5 млн при пределе 1000 × 500).
-        maxPages: Number.POSITIVE_INFINITY,
+        // Первичной загрузке нужен весь список v1 (заметок до 0,5 млн при пределе по умолчанию 1000 × 500).
+        maxPages: LOAD_MAX_PAGES,
       }),
     )
     const load = (writeDb: Kysely<Database>) =>
