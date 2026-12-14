@@ -1,0 +1,126 @@
+import { describe, expect, it } from 'vitest'
+import { createPipedriveClient, PipedriveError } from '../pipedrive-filters/client.ts'
+import {
+  ENTITIES,
+  entityDef,
+  guardRepeatedPages,
+  LOAD_ENTITIES,
+  maxUpdateTime,
+  recordErrorCode,
+} from './entities.ts'
+
+// Реестр сущностей первичной загрузки (тикет crm-pipedrive-sync/15): порядок зависимостей,
+// защита от зацикливания курсора, разбор ошибок одной записи. Pipedrive — поддельный fetch.
+
+const TOKEN = 'vygadanyi-entities-token-0123456789'
+
+/** Клиент, у которого список `/api/v2/deals` отвечает страницами `pages` по курсорам c1, c2… */
+function client(pages: unknown[][], requests: URL[] = []) {
+  const fetch = (async (input: string | URL | Request) => {
+    const url = new URL(String(input))
+    requests.push(url)
+    const cursor = url.searchParams.get('cursor')
+    const index = cursor ? Number(cursor.slice(1)) : 0
+    const next = index + 1 < pages.length ? `c${index + 1}` : null
+    const body = { success: true, data: pages[index] ?? [], additional_data: { next_cursor: next } }
+    return new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } })
+  }) as typeof globalThis.fetch
+  let now = 0
+  return createPipedriveClient({
+    token: TOKEN,
+    fetch,
+    now: () => now,
+    sleep: async (ms) => {
+      now += ms
+    },
+  })
+}
+
+async function readAll(c: ReturnType<typeof client>) {
+  const items: unknown[] = []
+  for await (const page of guardRepeatedPages(c).getAllCursor('/api/v2/deals')) items.push(...page)
+  return items
+}
+
+describe('реестр сущностей', () => {
+  it('порядок зависимостей: пользователи, справочники, поля, организации, контакты, сделки, товары сделок, задачи, заметки', () => {
+    expect(ENTITIES.map((e) => e.name)).toEqual([...LOAD_ENTITIES])
+    expect(LOAD_ENTITIES).toEqual([
+      'user',
+      'dictionary',
+      'field',
+      'organization',
+      'contact',
+      'deal',
+      'deal_product',
+      'task',
+      'note',
+    ])
+    expect(entityDef('deal').linkTypes).toEqual(['deal'])
+    expect(entityDef('contact').issueEntity).toBe('person')
+    expect(entityDef('task').issueEntity).toBe('activity')
+  })
+
+  it('изменённые с updated_since: v2 — RFC 3339, заметки v1 — «ГГГГ-ММ-ДД ЧЧ:ММ:СС»', async () => {
+    const since = new Date('2026-12-14T08:15:30.123Z')
+    const requests: URL[] = []
+    const c = client([[{ id: 1, update_time: '2026-12-14T09:00:00Z' }]], requests)
+    const ctx = {} as never
+    await entityDef('deal').fetchChanged(c, since, ctx)
+    expect(requests[0]?.searchParams.get('updated_since')).toBe('2026-12-14T08:15:30Z')
+    expect(requests[0]?.searchParams.get('include_fields')).toBe('products_count')
+    requests.length = 0
+    await entityDef('note').fetchChanged(c, since, ctx)
+    expect(requests[0]?.pathname).toBe('/v1/notes')
+    expect(requests[0]?.searchParams.get('updated_since')).toBe('2026-12-14 08:15:30')
+  })
+})
+
+describe('guardRepeatedPages', () => {
+  it('страницы с новыми записями проходят все', async () => {
+    const items = await readAll(
+      client([[{ id: 1 }, { id: 2 }], [{ id: 2 }, { id: 3 }], [{ id: 4 }]]),
+    )
+    expect(items).toHaveLength(5)
+  })
+
+  it('та же страница под другим курсором — остановка с понятной ошибкой, а не круг', async () => {
+    const requests: URL[] = []
+    const page = [{ id: 1 }, { id: 2 }]
+    const pages = Array.from({ length: 50 }, () => page)
+    const error = await readAll(client(pages, requests)).catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(PipedriveError)
+    expect((error as Error).message).toBe(
+      'Pipedrive вернул ту же страницу ещё раз: GET /api/v2/deals — обход остановлен, чтобы не идти по кругу',
+    )
+    expect(requests).toHaveLength(2)
+  })
+})
+
+describe('ошибка одной записи', () => {
+  it('данные не той формы и отказ ограничения базы — код; остальное — null (остановка загрузки)', () => {
+    expect(recordErrorCode(new Error('Pipedrive deal: запись не той формы (stage_id)'))).toBe(
+      'FORMAT',
+    )
+    expect(recordErrorCode(new Error('Pipedrive deal 5: нет update_time'))).toBe('FORMAT')
+    expect(recordErrorCode(Object.assign(new Error('x'), { code: '23505' }))).toBe('23505')
+    expect(recordErrorCode(Object.assign(new Error('x'), { code: '22001' }))).toBe('22001')
+    expect(recordErrorCode(Object.assign(new Error('x'), { code: '57P01' }))).toBeNull()
+    expect(recordErrorCode(Object.assign(new Error('x'), { code: 'ECONNRESET' }))).toBeNull()
+    expect(
+      recordErrorCode(new PipedriveError('Pipedrive ответил 500 на GET /api/v2/deals')),
+    ).toBeNull()
+  })
+
+  it('курсор опроса — наибольший update_time (v1 и v2)', () => {
+    expect(
+      maxUpdateTime([
+        { update_time: '2025-03-01 08:00:00' },
+        { update_time: '2025-05-03T10:45:00Z' },
+        { update_time: null },
+        {},
+      ])?.toISOString(),
+    ).toBe('2025-05-03T10:45:00.000Z')
+    expect(maxUpdateTime([])).toBeNull()
+  })
+})

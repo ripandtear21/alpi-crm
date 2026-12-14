@@ -13,18 +13,52 @@
 // Подкоманда, которая пишет в базу, подключается ролью приложения (DATABASE_URL) и до первой
 // транзакции синхронизации вызывает assertRestrictedRole (как cli/pipedrive-filters.ts):
 // withSyncProject роль сам не проверяет.
+//
+//   pnpm --filter @alpi/api pipedrive-sync load --project alpi=<id> --project franch=<id>
+//     [--entities deal,task] [--dry-run] [--from-archive 2026-12-14]
+//   pnpm --filter @alpi/api pipedrive-sync route set <id воронки> <код проекта> [<код воронки>]
+//   pnpm --filter @alpi/api pipedrive-sync route list
+//
+// load (тикет 15) — первичная загрузка (pipedrive-sync/load.ts): архив в
+// PIPEDRIVE_SYNC_ARCHIVE_DIR/<дата>/, запись, досвязывание, итог `load-<дата>.md` и в вывод.
+// Данные пишет роль приложения (DATABASE_URL); зеркало проектов ставит служебная роль
+// (MIGRATION_DATABASE_URL, как project-preset): без неё load не стартует. route (тикет 07) —
+// маршруты воронок Pipedrive в проекты.
 
 import { realpathSync } from 'node:fs'
 import { chmod, mkdir, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
+import { assertRestrictedRole, createDb, type Database } from '@alpi/db'
+import type { Kysely } from 'kysely'
+import { createPipedriveClient, PipedriveError } from '../pipedrive-filters/client.ts'
+import { ArchiveError, isRunName, writeLoadReport } from '../pipedrive-sync/archive.ts'
+import {
+  guardRepeatedPages,
+  isLoadEntity,
+  LOAD_ENTITIES,
+  type LoadEntity,
+} from '../pipedrive-sync/entities.ts'
+import {
+  failedRecords,
+  LoadError,
+  type LoadProject,
+  loadSummary,
+  parseProjectArg,
+  renderLoadReport,
+  runLoad,
+  withDryRun,
+  withLoadLock,
+} from '../pipedrive-sync/load.ts'
 import {
   DEFAULT_PROBE_MAX_TOKENS,
   probePipedrive,
   probeSummary,
   renderProbeReport,
 } from '../pipedrive-sync/probe.ts'
+import { RouteError, runRouteCommand } from '../pipedrive-sync/routes.ts'
+import { sqlState } from '../roles/roles.ts'
 
 /** Корень репозитория: файл лежит в apps/api/src/cli/. */
 const REPO_ROOT = fileURLToPath(new URL('../../../../', import.meta.url))
@@ -55,6 +89,16 @@ const COMMANDS: Record<string, Command> = {
   probe: {
     usage: `pnpm --filter @alpi/api pipedrive-sync probe [--max-tokens ${DEFAULT_PROBE_MAX_TOKENS}] — токен в переменной окружения PIPEDRIVE_API_TOKEN`,
     run: runProbe,
+  },
+  load: {
+    usage:
+      'pnpm --filter @alpi/api pipedrive-sync load --project <код>=<id проекта> … [--entities <сущность>,…] [--dry-run] [--from-archive <папка архива>] — нужны PIPEDRIVE_API_TOKEN, DATABASE_URL и MIGRATION_DATABASE_URL',
+    run: runLoadCommand,
+  },
+  route: {
+    usage:
+      'pnpm --filter @alpi/api pipedrive-sync route set <id воронки Pipedrive> <код проекта> [<код воронки>] | route list — нужен DATABASE_URL',
+    run: runRoute,
   },
 }
 
@@ -148,6 +192,190 @@ async function runProbe(args: string[], deps: PipedriveSyncCliDeps, out: Output)
       `Пробный прогон не удался: ${redact(error instanceof Error ? error.message : String(error))}`,
     )
     return 1
+  }
+}
+
+/**
+ * Текст ошибки для вывода: свои ошибки (загрузки, архива, Pipedrive) — как есть, ошибка базы —
+ * только SQLSTATE: в тексте базы бывают значения записи (персональные данные).
+ */
+function describeError(error: unknown): string {
+  if (
+    error instanceof LoadError ||
+    error instanceof ArchiveError ||
+    error instanceof PipedriveError
+  ) {
+    return error.message
+  }
+  const code = sqlState(error)
+  if (typeof code === 'string') return `ошибка базы ${code}`
+  return error instanceof Error ? error.message : String(error)
+}
+
+/** Переменная окружения без пробелов по краям или пусто. */
+const envValue = (deps: PipedriveSyncCliDeps, name: string) => deps.env[name]?.trim() ?? ''
+
+/**
+ * `load` — первичная загрузка. Код выхода: 0 — загрузка закончена, все записи записаны;
+ * 1 — нет переменной окружения, загрузка остановлена (продолжится следующим запуском) или есть
+ * записи, которые записать не удалось; 2 — неверные аргументы.
+ */
+async function runLoadCommand(
+  args: string[],
+  deps: PipedriveSyncCliDeps,
+  out: Output,
+): Promise<number> {
+  let values: {
+    project?: string[] | undefined
+    entities?: string | undefined
+    'dry-run'?: boolean | undefined
+    'from-archive'?: string | undefined
+  }
+  try {
+    ;({ values } = parseArgs({
+      args,
+      allowPositionals: false,
+      strict: true,
+      options: {
+        project: { type: 'string', multiple: true },
+        entities: { type: 'string' },
+        'dry-run': { type: 'boolean' },
+        'from-archive': { type: 'string' },
+      },
+    }))
+  } catch {
+    // Текст ошибки parseArgs повторяет аргумент — а им мог оказаться токен.
+    out.error('Неизвестный или неполный аргумент')
+    out.error(USAGE)
+    return 2
+  }
+  let projects: LoadProject[]
+  try {
+    projects = (values.project ?? []).map(parseProjectArg)
+  } catch (error) {
+    out.error(describeError(error))
+    return 2
+  }
+  if (projects.length === 0) {
+    out.error('Нужен хотя бы один --project <код проекта>=<id проекта>')
+    return 2
+  }
+  let entities: LoadEntity[] | undefined
+  if (values.entities !== undefined) {
+    const names = values.entities.split(',').map((n) => n.trim())
+    if (names.length === 0 || !names.every(isLoadEntity)) {
+      out.error(`--entities — через запятую из: ${LOAD_ENTITIES.join(', ')}`)
+      return 2
+    }
+    entities = names as LoadEntity[]
+  }
+  const fromArchive = values['from-archive']
+  if (fromArchive !== undefined && !isRunName(fromArchive)) {
+    out.error(
+      '--from-archive — имя папки запуска внутри PIPEDRIVE_SYNC_ARCHIVE_DIR, например 2026-12-14 или 2026-12-14-2',
+    )
+    return 2
+  }
+
+  const token = envValue(deps, 'PIPEDRIVE_API_TOKEN')
+  if (!token) {
+    out.error(
+      'Не задана переменная окружения PIPEDRIVE_API_TOKEN (токен API Pipedrive): read -rs PIPEDRIVE_API_TOKEN && export PIPEDRIVE_API_TOKEN — инструкция в docs/setup/pipedrive-sync.md',
+    )
+    return 1
+  }
+  const appUrl = envValue(deps, 'DATABASE_URL')
+  if (!appUrl) {
+    out.error('Не задана переменная окружения DATABASE_URL (роль приложения): ею пишутся данные')
+    return 1
+  }
+  const serviceUrl = envValue(deps, 'MIGRATION_DATABASE_URL')
+  if (!serviceUrl) {
+    out.error(
+      'Не задана переменная окружения MIGRATION_DATABASE_URL (служебная роль): ею проекты ставятся в зеркало Pipedrive до первой записи — без неё загрузка не начинается',
+    )
+    return 1
+  }
+  const redact = (text: string) => text.replaceAll(token, '***')
+  const dryRun = values['dry-run'] === true
+  const db = createDb(appUrl)
+  const serviceDb = createDb(serviceUrl)
+  const dir = archiveDir(deps.env, deps.cwd)
+  try {
+    try {
+      await assertRestrictedRole(db)
+    } catch (error) {
+      out.error(
+        `Загрузка не начата: ${redact(describeError(error))} Нужен DATABASE_URL роли приложения, не MIGRATION_DATABASE_URL.`,
+      )
+      return 1
+    }
+    const now = deps.now ?? (() => new Date())
+    const client = guardRepeatedPages(
+      createPipedriveClient({
+        token,
+        ...(deps.fetch ? { fetch: deps.fetch } : {}),
+        ...(deps.sleep ? { sleep: deps.sleep } : {}),
+        now: () => now().getTime(),
+      }),
+    )
+    const load = (writeDb: Kysely<Database>) =>
+      runLoad({
+        db: writeDb,
+        serviceDb,
+        client,
+        archiveRoot: dir,
+        projects,
+        ...(entities ? { entities } : {}),
+        dryRun,
+        ...(fromArchive !== undefined ? { fromArchive } : {}),
+        secret: token,
+        now,
+        log: (message) => out.log(redact(message)),
+      })
+    // --dry-run: та же запись одной транзакцией, которая откатывается (withDryRun).
+    const result = await withLoadLock(serviceDb, () => (dryRun ? withDryRun(db, load) : load(db)))
+    const file = await writeLoadReport(dir, result.run, redact(renderLoadReport(result)))
+    out.log(`Итог: ${redact(file)}`)
+    if (dryRun) out.log('Проверка --dry-run: всё записанное откатилось, зеркало не включалось')
+    for (const line of loadSummary(result)) out.log(`  ${redact(line)}`)
+    const failed = failedRecords(result).length
+    if (failed > 0) {
+      out.error(`Не записано записей: ${failed} — id и коды в итоге`)
+      return 1
+    }
+    return 0
+  } catch (error) {
+    out.error(`Загрузка остановлена: ${redact(describeError(error))}`)
+    out.error('Та же команда ещё раз продолжит загрузку с места остановки.')
+    return 1
+  } finally {
+    await db.destroy()
+    await serviceDb.destroy()
+  }
+}
+
+/** `route set|list` (тикет 07): ролью приложения. Код выхода: 0, 1 — нет базы, 2 — ввод. */
+async function runRoute(args: string[], deps: PipedriveSyncCliDeps, out: Output): Promise<number> {
+  const url = envValue(deps, 'DATABASE_URL')
+  if (!url) {
+    out.error('Не задана переменная окружения DATABASE_URL (роль приложения)')
+    return 1
+  }
+  const db: Kysely<Database> = createDb(url)
+  try {
+    await assertRestrictedRole(db)
+    out.log(await runRouteCommand(db, args))
+    return 0
+  } catch (error) {
+    if (error instanceof RouteError) {
+      out.error(error.message)
+      return 2
+    }
+    out.error(`Маршрут не записан: ${describeError(error)}`)
+    return 1
+  } finally {
+    await db.destroy()
   }
 }
 

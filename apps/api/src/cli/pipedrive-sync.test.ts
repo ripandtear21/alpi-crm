@@ -142,6 +142,54 @@ describe('pipedrive-sync probe', () => {
   })
 })
 
+describe('pipedrive-sync load и route без базы', () => {
+  const ID = '0b6f2f3e-8a51-4a39-9d3c-1b2c3d4e5f60'
+  const env = {
+    PIPEDRIVE_API_TOKEN: FAKE_TOKEN,
+    DATABASE_URL: 'postgres://app@127.0.0.1:1/none',
+    MIGRATION_DATABASE_URL: 'postgres://owner@127.0.0.1:1/none',
+  }
+
+  it('без MIGRATION_DATABASE_URL load не стартует: код 1, понятное сообщение, ни одного запроса', async () => {
+    const { MIGRATION_DATABASE_URL: _, ...rest } = env
+    const { exit, errors, fake } = await run(['load', '--project', `alpi=${ID}`], rest)
+    expect(exit).toBe(1)
+    expect(errors.join('\n')).toContain('Не задана переменная окружения MIGRATION_DATABASE_URL')
+    expect(fake.requests).toHaveLength(0)
+  })
+
+  it('без DATABASE_URL или токена — код 1; токена в выводе нет', async () => {
+    const { DATABASE_URL: _, ...noDb } = env
+    const noDbRun = await run(['load', '--project', `alpi=${ID}`], noDb)
+    expect(noDbRun.exit).toBe(1)
+    expect(noDbRun.output).toContain('DATABASE_URL')
+    const { PIPEDRIVE_API_TOKEN: __, ...noToken } = env
+    const noTokenRun = await run(['load', '--project', `alpi=${ID}`], noToken)
+    expect(noTokenRun.exit).toBe(1)
+    expect(noTokenRun.output).toContain('PIPEDRIVE_API_TOKEN')
+    const routeRun = await run(['route', 'list'], {})
+    expect(routeRun.exit).toBe(1)
+    expect(routeRun.output).toContain('DATABASE_URL')
+  })
+
+  it('неверные аргументы load — код 2 до обращения к базе и Pipedrive', async () => {
+    for (const args of [
+      ['load'],
+      ['load', '--project', 'alpi'],
+      ['load', '--project', 'alpi=не-uuid'],
+      ['load', '--project', `alpi=${ID}`, '--entities', 'deal,nope'],
+      ['load', '--project', `alpi=${ID}`, '--from-archive', '../../etc'],
+      ['load', '--project', `alpi=${ID}`, '--from-archive', '/tmp/2026-12-14'],
+      ['load', '--project', `alpi=${ID}`, `--token=${FAKE_TOKEN}`],
+    ]) {
+      const { exit, output, fake } = await run(args, env)
+      expect(exit, args.join(' ')).toBe(2)
+      expect(output).not.toContain(FAKE_TOKEN)
+      expect(fake.requests).toHaveLength(0)
+    }
+  })
+})
+
 describe('папка архива', () => {
   it('по умолчанию — .pipedrive-sync/ в корне репозитория', () => {
     expect(archiveDir({}, '/anywhere')).toBe(DEFAULT_ARCHIVE_DIR)
