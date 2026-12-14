@@ -68,7 +68,7 @@ Code: `apps/api/src/pipedrive-sync/testing/fake-pipedrive.ts:190-209` · key lin
 
 ## 4. Пункт 3: старое событие не перезаписывает новое
 
-Code: `apps/api/src/pipedrive-sync/acceptance.test.ts:553-567` · key lines: 554, 565, 567
+Code: `apps/api/src/pipedrive-sync/acceptance.test.ts:559-573` · key lines: 560, 571, 573
 ```ts
     // Опоздавшее событие: Pipedrive отдаёт по id прежнюю версию.
     fake.change('deals', 1005, { title: 'Стара версія', update_time: T_OLD })
@@ -145,6 +145,7 @@ Code: `apps/api/src/pipedrive-sync/load.ts:691-702` · key lines: 697, 699, 700
 - `pnpm vitest run apps/api/src/pipedrive-sync/acceptance.test.ts` — exit 0, 15 тестов.
 - `pnpm vitest run` по `contacts`, `load`, `reconcile`, `poll` — exit 0, 108 тестов; по `files`, `history`, `leads`, `cli/pipedrive-sync`, `labels`, `purchases`, `entities`, `users` — exit 0, 151 тест; `jobs.test.ts` вместе со сценарием — exit 0, 33 теста.
 - Три мутанта в копии дерева красные: `deals.ts:751`, `contacts.ts:536`, шаг 2а `load.ts`.
+- После проверки: пункт 1 сверяет и исходные даты контакта и организации (мутант без `created_at` в `applySourceTimes` контакта и организации — пункт 1 красный); `contacts.test.ts` — отдельный тест на ту же версию без права на участие, когда ответственный стал участником позже (мутант `contacts.ts:536` — красный). `acceptance.test.ts` и `contacts.test.ts` — exit 0, 61 тест.
 - `gate fast` — exit 0 (lint и typecheck).
 
 ## Проверить себя
@@ -157,4 +158,4 @@ Code: `apps/api/src/pipedrive-sync/load.ts:691-702` · key lines: 697, 699, 700
    - Строки: `apps/api/src/pipedrive-sync/contacts.ts:533-537`
 3. Почему старая версия сделки 1005 приходит в опрос только через очередь, а не списком?
    - Ответ: список опроса просит `updated_since` от курсора, а у старой версии `update_time` раньше курсора; по id её читает только строка `pipedrive_inbox`.
-   - Строки: `apps/api/src/pipedrive-sync/acceptance.test.ts:553-567`
+   - Строки: `apps/api/src/pipedrive-sync/acceptance.test.ts:559-573`
