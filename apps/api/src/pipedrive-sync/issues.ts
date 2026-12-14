@@ -11,6 +11,14 @@ import { type PipedriveIssue, type PipedriveIssueKey, raiseIssue, resolveIssue }
 export const PENDING_LINK = 'PENDING_LINK'
 
 /**
+ * Проблемы меток сделки (тикет 24, labels.ts): у сделки в Pipedrive больше 20 меток; метки нет в
+ * справочнике проекта. Здесь, а не в labels.ts: сделка (deals.ts) закрывает их вместе со своими,
+ * когда копия ушла в корзину, слита или записана.
+ */
+export const DEAL_LABEL_LIMIT = 'DEAL_LABEL_LIMIT'
+export const PENDING_LABEL = 'PENDING_LABEL'
+
+/**
  * Проблемы прохода записи: открыть и закрыть после транзакции. Проблемы о несопоставленных
  * полях (UNMAPPED_FIELD) вызывающий кладёт в `raise` сам (`unmappedFieldIssues`, fields.ts).
  */

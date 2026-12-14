@@ -27,6 +27,7 @@ import {
 import { fetchDeals, upsertDeal } from './deals.ts'
 import { fetchDictionaries, syncDictionaries } from './dictionaries.ts'
 import { fetchPdFields, filledFieldKeys, type PdField, syncProjectFields } from './fields.ts'
+import { labelFieldList, syncLabelDictionary, writeDealLabels } from './labels.ts'
 import { fetchArchivedLeads, fetchLeads, leadCustomFields, upsertLead } from './leads.ts'
 import type { PipedriveEntityType } from './links.ts'
 import { fetchNotes, upsertNote } from './notes.ts'
@@ -42,6 +43,11 @@ import { fetchUsers, type PipedriveUser, type SyncedUser, upsertUser } from './u
 // updated_since» (для опроса, тикет 16), запись функциями модулей сущностей и тип ссылки
 // external_link. Логику записи модули держат сами (deals.ts, contacts.ts…); реестр только
 // собирает им вход: пользователей, описания полей, указатель воронок, типы задач.
+//
+// - Метки сделок (тикет 24, labels.ts): справочник — варианты системного поля «Мітка», он
+//   читается и пишется вместе с описаниями полей (сущность `field`, список `deal_labels`; опрос
+//   читает их раз в час); метки на сделке пишутся сразу после записи сделки (сущность `deal`),
+//   поэтому их подхватывают загрузка, досвязывание, опрос, перечитывание и сверка.
 //
 // - Запись — только в проекты загрузки (`LoadContext.projects`): копии организации и контакта
 //   пишутся в цели projectTargets, пересечённые с ними; сделка воронки, чей маршрут ведёт в
@@ -522,12 +528,13 @@ export const ENTITIES: readonly EntityDef[] = [
   },
   {
     name: 'field',
-    linkTypes: ['field', 'field_option'],
-    lists: ['deal_fields', 'person_fields', 'organization_fields'],
+    linkTypes: ['field', 'field_option', 'deal_label'],
+    lists: ['deal_fields', 'person_fields', 'organization_fields', 'deal_labels'],
     needs: [
       'deal_fields',
       'person_fields',
       'organization_fields',
+      'deal_labels',
       'deals',
       'persons',
       'organizations',
@@ -536,10 +543,13 @@ export const ENTITIES: readonly EntityDef[] = [
     cursorList: null,
     issueEntity: null,
     async fetchAll(client) {
+      // Поле меток (тикет 24) — системное поле того же ответа dealFields: второй раз не читается.
+      const dealSystem: unknown[] = []
       return {
-        deal_fields: await fetchPdFields(client, 'deal'),
+        deal_fields: await fetchPdFields(client, 'deal', dealSystem),
         person_fields: await fetchPdFields(client, 'contact'),
         organization_fields: await fetchPdFields(client, 'organization'),
+        deal_labels: labelFieldList(dealSystem),
       }
     },
     // Описания полей опрос читает целиком раз в час (тикет 16).
@@ -568,6 +578,15 @@ export const ENTITIES: readonly EntityDef[] = [
           add(result, 'unmapped', report.unmapped.length)
         }
       }
+      // Справочник меток — в проекты маршрутов среди проектов записи.
+      const routed = new Set((await ctx.routes()).values())
+      const labels = await syncLabelDictionary(
+        ctx.db,
+        [...ctx.projects].filter((id) => routed.has(id)).sort(),
+        await ctx.list('deal_labels'),
+      )
+      for (const [outcome, n] of Object.entries(labels))
+        if (n > 0) add(result, `labels_${outcome}`, n)
       return result
     },
   },
@@ -615,7 +634,10 @@ export const ENTITIES: readonly EntityDef[] = [
           // Маршрут в проект вне загрузки — не пишется; без маршрута — NO_ROUTE пишет deals.ts.
           const project = routes.get(idField(raw, 'pipeline_id') ?? 0)
           if (project !== undefined && !ctx.projects.has(project)) return ['outside']
-          return (await upsertDeal(dealCtx, raw)).map((w) => w.outcome)
+          const writes = await upsertDeal(dealCtx, raw)
+          // Метки сделки — сразу после её записи (labels.ts): исход `labels`, если связи менялись.
+          const labels = await writeDealLabels(ctx.db, raw, writes)
+          return [...writes.map((w) => w.outcome), ...labels]
         })
       }
       return result
