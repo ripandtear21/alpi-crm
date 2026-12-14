@@ -9,7 +9,7 @@ Kind: pr · Epic: crm-pipedrive-sync · Ticket: 20 · PR: - · Language: ru
 
 ## 2. Скачивание: путь только из id CRM, предел размера, тип по содержимому
 
-Code: `apps/api/src/pipedrive-sync/files.ts:415-454` · key lines: 422, 427, 434, 453
+Code: `apps/api/src/pipedrive-sync/files.ts:457-498` · key lines: 464, 469, 476, 488, 497
 ```ts
 async function download(
   ctx: FilesContext,
@@ -42,6 +42,8 @@ async function download(
     await ctx.storage.put(key, limited())
   } catch (error) {
     if (error instanceof TooLarge) return 'too_large'
+    // Хранилище отказало до чтения тела (или посреди него) — ответ скачивания закрывается.
+    await answer.cancel()
     throw error
   }
   if (size === 0) {
@@ -49,19 +51,19 @@ async function download(
     return 'empty'
   }
   const contentType =
-    detectContentType(concat(head).subarray(0, SNIFF_BYTES), pd.name) ?? OCTET_STREAM
+    detectContentType(Buffer.concat(head).subarray(0, SNIFF_BYTES), pd.name) ?? OCTET_STREAM
   return { id, key, contentType, size }
 ```
 
-- Что делает: ключ объекта хранилища — `objectKey(<id проекта>, <новый uuid>)`; имя файла из Pipedrive сюда не попадает. Файл больше `MAX_FILE_BYTES` (предел загрузки CRM) отсекается по `Content-Length` до чтения и по прочитанным байтам во время записи; недописанный объект хранилище удаляет само (`storage.ts`, запись во временный файл и переименование). Тип — по первым байтам (`detectContentType` загрузки CRM), заголовку Pipedrive не верим; тип не распознан — `application/octet-stream`.
-- Почему здесь: тикет, п. 2 и п. 5: «размер больше предела загрузки CRM — `FILE_TOO_LARGE`», «имя файла из Pipedrive не попадает в путь на диске (путь — по id CRM)». Почему тип не берётся из ответа Pipedrive, в тикете не записано: это решение реализации (бриф волны: «тип — по содержимому, правила `files.ts`»).
-- Без него: имя `../../etc/passwd` из Pipedrive стало бы путём на диске; `Content-Length`, которого нет или который врёт, пропустил бы файл любого размера. Мутанты «ключ из имени», «без проверки `Content-Length`», «без предела прочитанных байт», «тип не по содержимому» роняют `files.test.ts`.
+- Что делает: ключ объекта хранилища — `objectKey(<id проекта>, <новый uuid>)`; имя файла из Pipedrive сюда не попадает. Файл больше `MAX_FILE_BYTES` (предел загрузки CRM) отсекается по `Content-Length` до чтения и по прочитанным байтам во время записи; недописанный объект хранилище удаляет само (`storage.ts`, запись во временный файл и переименование). Хранилище отказало — ответ скачивания закрывается. Тип — по первым байтам (`detectContentType` загрузки CRM), заголовку Pipedrive не верим; тип не распознан — `application/octet-stream`.
+- Почему здесь: тикет, п. 2 и п. 5: «размер больше предела загрузки CRM — `FILE_TOO_LARGE`», «имя файла из Pipedrive не попадает в путь на диске (путь — по id CRM)». Закрытие ответа при отказе хранилища — круг 1 ревью (линза безопасности). Почему тип не берётся из ответа Pipedrive, в тикете не записано: это решение реализации (бриф волны: «тип — по содержимому, правила `files.ts`»).
+- Без него: имя `../../etc/passwd` из Pipedrive стало бы путём на диске; `Content-Length`, которого нет или который врёт, пропустил бы файл любого размера; при отказе диска соединение с Pipedrive оставалось бы открытым. Мутанты «ключ из имени», «без проверки `Content-Length`», «без предела прочитанных байт», «тип не по содержимому», «ответ не закрыт при отказе хранилища» роняют `files.test.ts`.
 - Требование: [Что сделать, п. 2 и 5](../issues/20-files.md#что-сделать)
 - Риски и пробелы test-ов: что делать с файлами нераспознанного типа — хранить как `application/octet-stream` или отказываться — решено без владельца (выдача всегда вложением, с `nosniff` и `sandbox`).
 
 ## 3. Запись файла — в транзакции синхронизации проекта, к живой записи
 
-Code: `apps/api/src/pipedrive-sync/files.ts:462-501` · key lines: 469, 470, 475, 479, 497
+Code: `apps/api/src/pipedrive-sync/files.ts:506-545` · key lines: 513, 514, 519, 523, 541
 ```ts
 async function writeFile(
   ctx: FilesContext,
@@ -109,11 +111,11 @@ async function writeFile(
 - Почему здесь: тикет, п. 4: «запись — `withSyncProject`: `deal_touch` не сдвигает `updated_at`; событий нет». Повторная проверка зеркала в транзакции — урок ревью тикета 19 (проект может выйти из зеркала, пока идёт ночной запуск).
 - Без него: файл, скачанный, пока сделку убирали в корзину или проект уходил из зеркала, лёг бы в CRM. Мутанты «без проверки зеркала», «без проверки живой записи», «без флага синхронизации» роняют `files.test.ts`; при любом исходе, кроме `downloaded`, объект хранилища удаляется (`transferFile`).
 - Требование: [Что сделать, п. 4](../issues/20-files.md#что-сделать)
-- Риски и пробелы test-ов: автор — участник проекта по пользователю Pipedrive (`authorMember` истории); пользователь не сопоставлен — отказ `UNKNOWN_USER` до скачивания.
+- Риски и пробелы test-ов: объект-сирота в хранилище, если процесс упадёт между записью объекта и фиксацией транзакции, — в новый тикет (круг 1 ревью).
 
 ## 4. Ссылки и файлы больше предела не скачиваются
 
-Code: `apps/api/src/pipedrive-sync/files.ts:522-556` · key lines: 528, 531, 532, 545, 554
+Code: `apps/api/src/pipedrive-sync/files.ts:573-606` · key lines: 581, 582, 595, 604
 ```ts
 export async function transferFile(
   ctx: FilesContext,
@@ -121,7 +123,6 @@ export async function transferFile(
   pd: PdFile,
   target: FileTarget,
 ): Promise<FileOutcome> {
-  if (await alreadyDone(ctx, target, pd.pipedriveId)) return 'exists'
   const linkAs = async (reason: LinkReason): Promise<FileOutcome> =>
     (await writeLink(ctx, target, pd, reason)) ? 'link' : 'no_mirror'
   if (pd.remote !== null) return linkAs('remote')
@@ -152,15 +153,15 @@ export async function transferFile(
 }
 ```
 
-- Что делает: файл уже перенесён — ничего, токены не тратятся. Файл Google Drive (и любой не из хранилища Pipedrive), файл больше предела по списку или по ответу и пустой файл — запись-ссылка в `pipedrive_unmapped` записи CRM (раздел `files`), без строки `file`; больше предела — ещё и проблема `FILE_TOO_LARGE`.
-- Почему здесь: тикет, п. 1 и 2: «файлы Google Drive и другие ссылки — записью-ссылкой без скачивания», «`FILE_TOO_LARGE` (не блокирующая), файл остаётся ссылкой». Где хранить ссылку, в тикете не записано: строка `file` требует ключ хранилища и размер больше нуля, поэтому — `pipedrive_unmapped` (решено без владельца).
-- Без него: повтор скачивал бы уже перенесённые файлы и плодил дубли; ссылка Google Drive уходила бы запросом скачивания. Мутанты «без `alreadyDone`», «без проверки размера из списка», «ссылка скачивается» роняют `files.test.ts`.
+- Что делает: файл Google Drive (и любой не из хранилища Pipedrive), файл больше предела по списку или по ответу и пустой файл — запись-ссылка в `pipedrive_unmapped` записи CRM (раздел `files`), без строки `file`; больше предела — ещё и проблема `FILE_TOO_LARGE`. Перенесён ли файл уже, проверяет вызывающий (`alreadyDone`) до запроса Pipedrive — по ссылке `file` и по записям-ссылкам любой записи проекта.
+- Почему здесь: тикет, п. 1 и 2: «файлы Google Drive и другие ссылки — записью-ссылкой без скачивания», «`FILE_TOO_LARGE` (не блокирующая), файл остаётся ссылкой». Где хранить ссылку, в тикете не записано: строка `file` требует ключ хранилища и размер больше нуля, поэтому — `pipedrive_unmapped` (решено без владельца). Поиск записи-ссылки по всему проекту — круг 1 ревью (вторая запись-ссылка того же файла).
+- Без него: повтор скачивал бы уже перенесённые файлы и плодил дубли; ссылка Google Drive уходила бы запросом скачивания. Мутанты «без `alreadyDone`», «без проверки размера из списка», «ссылка скачивается», «картинка заметки без проверки „уже перенесён“» роняют `files.test.ts`.
 - Требование: [Что сделать, п. 1 и 2](../issues/20-files.md#что-сделать)
 - Риски и пробелы test-ов: проблема `FILE_TOO_LARGE` сама не снимается; переименованный в Pipedrive файл не переименовывается (долг в «Результате» тикета).
 
 ## 5. Токен уходит только на адрес API
 
-Code: `apps/api/src/pipedrive-filters/client.ts:317-323` · key lines: 318, 323
+Code: `apps/api/src/pipedrive-filters/client.ts:336-342` · key lines: 337, 342
 ```ts
     const headers: Record<string, string> = { accept: file ? '*/*' : 'application/json' }
     if (url.origin === base.origin) headers['x-api-token'] = token
@@ -177,9 +178,9 @@ Code: `apps/api/src/pipedrive-filters/client.ts:317-323` · key lines: 318, 323
 - Требование: [Что сделать, п. 2](../issues/20-files.md#что-сделать)
 - Риски и пробелы test-ов: не записано.
 
-## 6. Перенаправления скачивания: только https на хост Pipedrive, не больше трёх
+## 6. Перенаправления скачивания: только https на хосты DOWNLOAD_HOSTS, не больше трёх
 
-Code: `apps/api/src/pipedrive-filters/client.ts:342-370` · key lines: 355, 357, 358, 360, 367
+Code: `apps/api/src/pipedrive-filters/client.ts:361-390` · key lines: 374, 376, 377, 379, 383
 ```ts
   async function follow(first: Response, from: URL, what: string): Promise<Response> {
     let res = first
@@ -199,10 +200,11 @@ Code: `apps/api/src/pipedrive-filters/client.ts:342-370` · key lines: 355, 357,
         next.protocol !== 'https:' ||
         next.username !== '' ||
         next.password !== '' ||
-        !PIPEDRIVE_HOST.test(next.hostname)
+        !downloadHost(next.hostname)
       ) {
         throw new PipedriveRedirect(
-          `Pipedrive перенаправил скачивание не на адрес Pipedrive (${res.status}): ${what}`,
+          `Pipedrive перенаправил скачивание не на разрешённый адрес (${res.status}): ${what}`,
+          next === null || next.hostname === '' ? null : next.hostname,
         )
       }
       url = next
@@ -212,15 +214,49 @@ Code: `apps/api/src/pipedrive-filters/client.ts:342-370` · key lines: 355, 357,
   }
 ```
 
-- Что делает: ответ 301/302/303/307/308 на скачивание проходится вручную: адрес из `location` должен быть https, без логина и пароля, на `pipedrive.com` или его поддомене; переходов — не больше `DOWNLOAD_MAX_REDIRECTS` (3). Иначе — `PipedriveRedirect` (отказ `PD_REDIRECT` по этому файлу), запрос туда не уходит.
-- Почему здесь: бриф волны (безопасность): «редирект не уносит токен на чужой хост». Почему разрешены только хосты Pipedrive, а не любой https, в тикете не записано: это решение реализации.
+- Что делает: ответ 301/302/303/307/308 на скачивание проходится вручную: адрес из `location` должен быть https, без логина и пароля, на хосте из `DOWNLOAD_HOSTS` (сейчас `pipedrive.com`) или его поддомене; переходов — не больше `DOWNLOAD_MAX_REDIRECTS` (3). Иначе — `PipedriveRedirect` с одним именем хоста (без пути и подписи адреса), запрос туда не уходит.
+- Почему здесь: бриф волны (безопасность): «редирект не уносит токен на чужой хост». Список хостов — константа по решению оркестратора в круге 1 ревью (линза безопасности): не ходить на любой хост, а дописать хост хранилища Pipedrive после пробного запуска с настоящим токеном.
 - Без него: ответ Pipedrive мог бы отправить сервер CRM по любому адресу, в том числе по http или во внутреннюю сеть. Мутанты «чужой хост», «http», «без предела переходов» роняют `client.test.ts`.
 - Требование: [Что сделать, п. 2](../issues/20-files.md#что-сделать)
-- Риски и пробелы test-ов: куда на деле перенаправляет `/v1/files/{id}/download` настоящего Pipedrive, не проверено: настоящего токена нет. Перенаправляет на S3 или другой хост — все скачивания получат `PD_REDIRECT`; вопрос владельцу.
+- Риски и пробелы test-ов: куда на деле перенаправляет `/v1/files/{id}/download` настоящего Pipedrive, не проверено: настоящего токена нет. Тест расширения `DOWNLOAD_HOSTS` новым хостом нет — список константный.
 
-## 7. Файлы берут остаток доли суток после истории
+## 7. Перенаправление на чужой хост — остановка переноса и блокирующая проблема
 
-Code: `apps/api/src/pipedrive-sync/files.ts:810-818` · key lines: 815, 818
+Code: `apps/api/src/pipedrive-sync/files.ts:1159-1180` · key lines: 1162, 1164, 1179, 1180
+```ts
+      const redirect = error instanceof PipedriveRedirect ? error : null
+      const host = redirect === null ? null : redirectHostKey(redirect)
+      const stop = isPipedriveStop(error)
+      const blamed = !isFatal(error) && redirect === null
+      await updateFilesState(db, (s) => {
+        const marked = host === null ? s : { ...s, redirectHost: host }
+        const id = s.inFlight
+        if (id === null) return finish(marked, null)
+        const key = String(id)
+        const attempts = (s.failures[key]?.attempts ?? 0) + 1
+        const failures = blamed
+          ? { ...s.failures, [key]: { code: fileFailureCode(error), attempts } }
+          : s.failures
+        const again = (!blamed || attempts < HISTORY_MAX_ATTEMPTS) && !s.retry.includes(id)
+        return { ...finish(marked, null, again ? [id, ...s.retry] : s.retry), failures }
+      })
+      if (host !== null) {
+        // Общий отказ, не одного файла: каждый следующий файл перенаправился бы туда же. Запуск
+        // остановлен без попыток; хост — в блокирующей проблеме: его проверяют и дописывают в
+        // DOWNLOAD_HOSTS (client.ts), если это хранилище Pipedrive.
+        await raiseIssue(db, { ...redirectIssue(host), blocking: true })
+        result.status = 'redirect'
+```
+
+- Что делает: перенаправление не на разрешённый хост — общий отказ: запуск останавливается со статусом `redirect`, попытка файлу не засчитывается, файл возвращается в начало очереди повтора, хост запоминается в состоянии и открывается блокирующая проблема аккаунта `FILES_REDIRECT` (`pipedrive_id` — имя хоста). Первое удачное скачивание её закрывает. Проверка Pipedrive после серии (`pipedriveAnswers`) перенаправление не глотает — оно доходит сюда же.
+- Почему здесь: круг 1 ревью: отказом по каждому файлу перенаправление на хранилище вне `pipedrive.com` за три ночи бросило бы все файлы в отказы и потратило бюджет (решение оркестратора по рекомендации линзы безопасности).
+- Без него: каждый файл получал бы попытку и отказ `PD_REDIRECT`, а администратор не узнал бы хост. Мутанты «перенаправление — отказ по файлу», «проверка глотает перенаправление», «проблема не открывается», «проблема не закрывается» роняют `files.test.ts`.
+- Требование: [Что сделать, п. 2 и 3](../issues/20-files.md#что-сделать)
+- Риски и пробелы test-ов: блокирующая проблема мешает переходу (тикет 22), пока хост не дописан в `DOWNLOAD_HOSTS` и файлы не скачаны.
+
+## 8. Файлы берут остаток доли суток после истории
+
+Code: `apps/api/src/pipedrive-sync/files.ts:863-871` · key lines: 868, 871
 ```ts
   // shortcut: история не вычитает расход файлов тех же суток — она идёт первой в той же задаче
   // (jobs.ts); если задачи разнесут по разным очередям, считать общий расход в одном месте.
@@ -234,36 +270,34 @@ Code: `apps/api/src/pipedrive-sync/files.ts:810-818` · key lines: 815, 818
 ```
 
 - Что делает: разрешённый расход запуска — доля суток (`PIPEDRIVE_SYNC_BACKGROUND_SHARE`) от дневного лимита токенов минус потраченное сегодня историей и файлами. Ничего не осталось — запуск сразу заканчивается со статусом `budget`; клиент получает предел расхода и останавливается на нём посреди прохода, место прохода остаётся в `backfill_state`.
-- Почему здесь: тикет, п. 3: «стоп по доле бюджета (`PIPEDRIVE_SYNC_BACKGROUND_SHARE`, В5)»; файлы идут после истории (тикет 19) в той же задаче.
-- Без него: история и файлы вместе тратили бы двойную долю и съедали лимит опроса. Мутант «расход истории не вычитается» роняет `files.test.ts`.
+- Почему здесь: тикет, п. 3: «стоп по доле бюджета (`PIPEDRIVE_SYNC_BACKGROUND_SHARE`, В5)»; файлы идут после истории (тикет 19) в той же задаче (`jobs.ts`; сбой истории файлы не отменяет).
+- Без него: история и файлы вместе тратили бы двойную долю и съедали лимит опроса. Мутанты «расход истории не вычитается» и «сбой истории отменяет файлы» роняют `files.test.ts` и `jobs.test.ts`.
 - Требование: [Что сделать, п. 3](../issues/20-files.md#что-сделать)
 - Риски и пробелы test-ов: история не вычитает расход файлов тех же суток (`shortcut:` в коде): она идёт первой; если задачи разнесут по разным очередям, общий расход надо считать в одном месте.
 
-## 8. Отказ по одному файлу не останавливает перенос; лежащий Pipedrive — останавливает
+## 9. Отказ по одному файлу не останавливает перенос; лежащий Pipedrive — останавливает без потерь
 
-Code: `apps/api/src/pipedrive-sync/files.ts:878-925` · key lines: 879, 890, 893, 902, 916
+Code: `apps/api/src/pipedrive-sync/files.ts:946-989` · key lines: 947, 955, 959, 968, 979, 983
 ```ts
     } catch (error) {
-      if (isFatal(error)) throw error
-      failure = fileFailureCode(error)
+      if (isFatal(error) || error instanceof PipedriveRedirect) throw error
+      code = fileFailureCode(error)
+      final = error instanceof FileRefused && error.final
     }
-    const code = failure
-    const key = String(id)
     let before: HistoryFailure | undefined
     result.failed.push({ id, code })
     await updateFilesState(db, (s) => {
       before = s.failures[key]
-      return {
-        ...finish(s, null),
-        failures: { ...s.failures, [key]: { code, attempts: (before?.attempts ?? 0) + 1 } },
-      }
+      const attempts = final ? HISTORY_MAX_ATTEMPTS : (before?.attempts ?? 0) + 1
+      const { [key]: _was, ...settled } = s.settled
+      return { ...finish(s, null), settled, failures: { ...s.failures, [key]: { code, attempts } } }
     })
     if (!PIPEDRIVE_DOWN_CODE.test(code)) {
       streak.length = 0
-      return
+      return null
     }
-    streak.push({ id, before, from })
-    if (streak.length < HISTORY_FAILURE_STREAK) return
+    streak.push({ id, before, place: from })
+    if (streak.length < HISTORY_FAILURE_STREAK) return null
     // Серия — только подозрение: скачивание последнего удачного файла отвечает — виноваты сами
     // файлы серии, их попытки засчитаны.
     const { lastGoodFile } = await filesState(db)
@@ -273,107 +307,175 @@ Code: `apps/api/src/pipedrive-sync/files.ts:878-925` · key lines: 879, 890, 893
     }).catch((error: unknown) => error)
     if (answer === true) {
       streak.length = 0
-      return
+      return null
     }
-    const ids = new Set(streak.map((f) => f.id))
-    const passFrom = streak.flatMap((f) => (f.from === undefined ? [] : [f.from]))
+    // Pipedrive не отвечает: попытки серии не засчитаны, файлы серии из повтора — снова в его
+    // начало, место прохода — к странице первого файла серии из прохода (undoStreak).
     await updateFilesState(db, (s) => {
-      const failures = Object.fromEntries(
-        Object.entries(s.failures).filter(([k]) => !ids.has(Number(k))),
-      )
-      for (const f of streak) if (f.before !== undefined) failures[String(f.id)] = f.before
+      const undone = undoStreak(s, streak)
       return {
-        ...finish(s, null),
-        failures,
-        start: passFrom.length === 0 ? s.start : Math.min(...passFrom),
+        ...finish(s, null, undone.retry),
+        failures: undone.failures,
+        start: undone.first?.place ?? s.start,
       }
     })
+    const ids = new Set(streak.map((f) => f.id))
     result.failed = result.failed.filter((f) => !ids.has(f.id))
     if (answer !== false) throw answer
     throw new PipedriveNotResponding(
 ```
 
-- Что делает: ошибка по файлу, кроме остановки расхода, 401, 429, сети и базы (`isFatal` истории), — отказ с кодом и счётчиком попыток в `failures`; запуск идёт дальше, следующий повторяет файл, пока попыток меньше `HISTORY_MAX_ATTEMPTS`. Пять отказов «Pipedrive не отвечает» подряд (таймаут, протокол, 5xx) — проверка скачиванием последнего удачного файла (или `/users`); не ответил и он — попытки серии отменяются, место прохода возвращается, запуск обрывается.
-- Почему здесь: урок ревью тикета 19: одна плохая запись не должна останавливать ночную загрузку каждую ночь, а простой Pipedrive — тратить попытки всех файлов.
-- Без него: один битый файл обрывал бы перенос навсегда, или три ночи простоя Pipedrive выбрасывали бы файлы в отказы. Мутанты «отказ обрывает запуск» и «попытки серии не отменяются» роняют `files.test.ts`.
+- Что делает: ошибка по файлу, кроме остановки расхода, 401, 429, сети, базы и перенаправления, — отказ с кодом и счётчиком попыток в `failures`; окончательный отказ (`NOT_NOTE_FILE`) — сразу с пределом попыток. Запуск идёт дальше, следующий повторяет файл, пока попыток меньше `HISTORY_MAX_ATTEMPTS`. Пять отказов «Pipedrive не отвечает» подряд (таймаут, протокол, 5xx) — проверка скачиванием последнего удачного файла (или `/users`); не ответил и он — общий с историей `undoStreak`: попытки серии отменяются, файлы серии из повтора — снова в начале очереди, место прохода — к странице первого файла серии; запуск обрывается.
+- Почему здесь: урок ревью тикета 19: одна плохая запись не должна останавливать ночную загрузку, а простой Pipedrive — тратить попытки. Общий `undoStreak` — круг 1 ревью: копия в `files.ts` не возвращала в очередь файлы серии из повтора, и они пропадали из обоих списков.
+- Без него: один битый файл обрывал бы перенос навсегда; при простое Pipedrive файлы из очереди повтора терялись бы. Мутанты «отказ обрывает запуск», «попытки серии не отменяются», «отмена без возврата в очередь» (и в истории), «серия при любом коде», «серия не возвращает место прохода» роняют `files.test.ts` и `history.test.ts`.
 - Требование: [Что сделать, п. 3](../issues/20-files.md#что-сделать)
-- Риски и пробелы test-ов: проект, вышедший из зеркала, даёт его файлам отказы `PENDING_LINK`; `no_mirror` не повторяется (долг).
+- Риски и пробелы test-ов: проект, вышедший из зеркала, даёт его файлам отказы `PENDING_LINK` и тратит на них попытки; `no_mirror` не повторяется (долг). Общий механизм попыток для истории и файлов — в новый тикет.
 
-## 9. Картинки заметок — первыми, затем заметка пересобирается
+## 10. Картинка заметки — только файл этой заметки или её проекта
 
-Code: `apps/api/src/pipedrive-sync/files.ts:983-993` · key lines: 985, 989, 991
+Code: `apps/api/src/pipedrive-sync/files.ts:347-358` · key lines: 353, 356, 357
 ```ts
-    // 1. Картинки заметок — раньше остальных: без них заметка неполная.
+async function belongsToNote(
+  ctx: FilesContext,
+  pd: PdFile,
+  projectId: string,
+  pdNoteId: number,
+): Promise<boolean> {
+  if (pd.notePipedriveId === pdNoteId) return true
+  const own = ownRecord(pd)
+  if (own === null) return false
+  const copies = await liveCopies(ctx, own.type, own.pdId)
+  return copies.some((c) => c.projectId === projectId)
+}
+```
+
+- Что делает: картинка из `<img>` заметки принимается к записи заметки, только если файл прикреплён к самой заметке (`note_id`) или его своя запись (сделка, лид, контакт, организация) есть в проекте заметки. Иначе — окончательный отказ `NOT_NOTE_FILE` до скачивания; картинка остаётся в исходном HTML, следующий запуск её не запрашивает.
+- Почему здесь: круг 1 ревью (линза безопасности, воспроизведено): id файлов идут подряд, и `<img>` с id файла сделки «Франча» в заметке ALPI переносил этот файл в ALPI.
+- Без него: любой пользователь Pipedrive, вставив в заметку адрес чужого файла, переносил бы файл клиента другого проекта в свой. Мутанты «любой файл» и «отказ не окончательный» роняют `files.test.ts`.
+- Требование: [Что сделать, п. 6](../issues/20-files.md#что-сделать)
+- Риски и пробелы test-ов: есть ли у вставленных в заметку картинок `note_id` в настоящем Pipedrive, не проверено; поэтому второе условие — своя запись в проекте заметки.
+
+## 11. Картинки заметок — первыми, в каждом проекте заметки; заметка пересобирается один раз
+
+Code: `apps/api/src/pipedrive-sync/files.ts:1080-1101` · key lines: 1083, 1090, 1095, 1099
+```ts
+    // 1. Картинки заметок — раньше остальных: без них заметка неполная. Заметка пересобирается
+    // один раз, после всех своих картинок.
     for (const projectId of [...projects].sort()) {
       for await (const note of pendingNotes(db, projectId)) {
-        const { failures } = await filesState(db)
+        const { failures, settled } = await filesState(db)
+        let ready = false
         for (const fileId of note.fileIds) {
-          if ((failures[String(fileId)]?.attempts ?? 0) >= HISTORY_MAX_ATTEMPTS) continue
-          await attempt(fileId, undefined, () => byId(fileId, note.target))
+          const key = String(fileId)
+          if ((failures[key]?.attempts ?? 0) >= HISTORY_MAX_ATTEMPTS) continue
+          // Pipedrive картинку больше не отдаёт — не запрашивается; исходный HTML остаётся.
+          if (settled[key] === 'deleted' || settled[key] === 'not_found') continue
+          const outcome = await attempt(
+            fileId,
+            undefined,
+            () => noteImage(fileId, note),
+            `${projectId}:${fileId}`,
+          )
+          if (outcome === 'downloaded' || outcome === 'exists') ready = true
         }
-        await rebuildNote(Number(note.pdNoteId))
+        if (ready) await rebuildNote(note.pdNoteId)
       }
     }
 ```
 
-- Что делает: до повтора и прохода списка запуск читает заметки, чей исходный HTML ждёт картинки в `pipedrive_unmapped` (тикет 14), скачивает их файлы к записи заметки в её проекте и пересобирает заметку `convertNote` только по проектам зеркала: в тексте `img` с путём файла CRM, строка `pipedrive_unmapped` снимается, когда все картинки на месте. Внешние адреса картинок не запрашиваются: скачивание идёт только через `/v1/files/{id}/download`.
-- Почему здесь: тикет, п. 6: «картинки заметок скачиваются раньше остальных файлов (их мало, а без них заметка неполная)».
-- Без него: заметки с картинками ждали бы конца прохода всех файлов, а при малой доле суток — недели. Мутанты «первая фаза не выполняется» и «`convertNote` без ограничения проектами зеркала» роняют `files.test.ts`.
+- Что делает: до повтора и прохода списка запуск читает заметки, чей исходный HTML ждёт картинки в `pipedrive_unmapped` (тикет 14), и переносит их файлы к записи заметки в её проекте; заметка в двух проектах зеркала — в оба (запуск помнит пару «проект, файл»). Картинка, которой в Pipedrive больше нет, не запрашивается снова. Потом `convertNote` один раз пересобирает заметку только по проектам зеркала: в тексте `img` с путём файла CRM. Внешние адреса картинок не запрашиваются.
+- Почему здесь: тикет, п. 6: «картинки заметок скачиваются раньше остальных файлов (их мало, а без них заметка неполная)». Пара «проект, файл», пропуск картинок 404 и одна пересборка — круг 1 ревью.
+- Без него: заметки с картинками ждали бы конца прохода всех файлов; заметка во втором проекте осталась бы без картинки навсегда; картинка 404 запрашивалась бы каждую ночь. Мутанты «первая фаза не выполняется», «`convertNote` без проектов зеркала», «пара по id», «картинка 404 каждый запуск» роняют `files.test.ts`.
 - Требование: [Что сделать, п. 6](../issues/20-files.md#что-сделать)
 - Риски и пробелы test-ов: картинка-ссылка или больше предела не показывается, исходный HTML остаётся в `pipedrive_unmapped` — как требует тикет; отдельного теста на картинку больше предела нет.
 
-## 10. Ночная задача: файлы после истории, сбой истории их не отменяет
+## 12. Пересборка заметки снимает только исходный HTML, записи-ссылки остаются
 
-Code: `apps/api/src/jobs/jobs.ts:630-649` · key lines: 633, 642, 646
+Code: `apps/api/src/pipedrive-sync/notes.ts:530-550` · key lines: 542, 547
 ```ts
-    // Файлы (тикет crm-pipedrive-sync/20) — после истории, в той же задаче: доля суток общая, и
-    // файлы берут остаток. Сбой истории файлы не отменяет; ошибка задачи — первая из двух.
-    let failure: unknown = null
-    await runSyncJob('pipedrive-history', () => runHistory(background), pd.token, log).catch(
-      (error: unknown) => {
-        failure = error
-      },
-    )
-    if (pd.storage) {
-      const storage = pd.storage
-      await runSyncJob(
-        'pipedrive-files',
-        () => runFiles({ ...background, storage }),
-        pd.token,
-        log,
-      ).catch((error: unknown) => {
-        failure ??= error
-      })
-    }
-    if (failure !== null) throw failure
+async function writeSourceHtml(
+  trx: Transaction<Database>,
+  pipedriveId: number,
+  content: string,
+  pending: boolean,
+): Promise<boolean> {
+  const pdId = String(pipedriveId)
+  const kept = content.length <= MAX_NOTE_INPUT_LENGTH
+  if (pending && kept) {
+    await writeUnmappedSection(trx, ENTITY, pdId, STANDARD_FIELDS_KEY, { content })
+    return true
+  }
+  await writeUnmappedSection(trx, ENTITY, pdId, STANDARD_FIELDS_KEY, {})
+  await trx
+    .deleteFrom('pipedrive_unmapped')
+    .where('entity_type', '=', ENTITY)
+    .where('entity_id', '=', pdId)
+    .where(sql<boolean>`data = '{}'::jsonb`)
+    .execute()
+  return !pending
+}
 ```
 
-- Что делает: задача pg-boss истории сначала переносит историю, потом файлы; ошибка истории запоминается и не отменяет файлы; задаче возвращается первая ошибка. Без хранилища в настройках файлы не запускаются.
-- Почему здесь: тикет, п. 3: «фоновая задача pg-boss (`jobs.ts`) ночью после истории (тикет 19)».
-- Без него: файлы не переносились бы вовсе или съедали бы долю раньше истории. Мутант «файлы не запускаются» роняет `jobs.test.ts`.
-- Требование: [Что сделать, п. 3](../issues/20-files.md#что-сделать)
+- Что делает: когда картинки заметки на месте (или новая версия заметки без них), из строки заметки в `pipedrive_unmapped` снимается только раздел исходного HTML; строка удаляется, только если в ней ничего не осталось. Записи-ссылки файлов заметки (раздел `files`) остаются.
+- Почему здесь: круг 1 ревью (воспроизведено): перенос файлов кладёт запись-ссылку файла заметки в ту же строку, а пересборка заметки и запись заметки опросом удаляли строку целиком.
+- Без него: ссылка Google Drive файла заметки пропадала бы при первой пересборке или правке заметки. Мутант «удаляет строку целиком» роняет `files.test.ts`.
+- Требование: [Что сделать, п. 1 и 6](../issues/20-files.md#что-сделать)
 - Риски и пробелы test-ов: не записано.
 
-## 11. Что сознательно не меняли
+## 13. Проход списка: страницы с перекрытием, продолжение — на страницу раньше
+
+Code: `apps/api/src/pipedrive-sync/files.ts:1128-1148` · key lines: 1133, 1135, 1148
+```ts
+    // 4. Проход списка от новых к старым. Продолжение — со страницы в работе и одной раньше, и
+    // каждая следующая страница — с перекрытием (`overlap`): удалённые в Pipedrive файлы сдвигают
+    // список вверх, и не пройденные не теряются.
+    const passed = await filesState(db)
+    if (!passed.complete) {
+      let from = Math.max(0, (passed.start ?? 0) - pageSize)
+      for (;;) {
+        await updateFilesState(db, (s) => ({ ...finish(s, null), start: from }))
+        const page = await client.getPage('/v1/files', {
+          start: from,
+          limit: pageSize,
+          sort: 'update_time DESC',
+        })
+        const end = from + page.items.length
+        await updateFilesState(db, (s) => ({ ...s, listed: Math.max(s.listed, end) }))
+        await listedPage(page.items, from)
+        if (page.nextStart === null) {
+          await updateFilesState(db, (s) => ({ ...finish(s, null), complete: true }))
+          break
+        }
+        from = Math.max(from + 1, page.nextStart - overlap)
+```
+
+- Что делает: проход идёт от новых файлов к старым страницами `pageSize` (100). Начало страницы в работе хранится в состоянии; следующий запуск начинает на страницу раньше, а каждая следующая страница в запуске — с перекрытием в полстраницы. Повторно прочитанные файлы второй раз не берутся (`tried`, `alreadyDone`).
+- Почему здесь: тикет, п. 3: «от новых файлов к старым, место остановки — `pipedrive_cursor.backfill_state`». Перекрытие внутри запуска — круг 1 ревью (воспроизведено: удаление файла выше позиции во время запуска пропускало файл на стыке страниц навсегда).
+- Без него: файл, оказавшийся на стыке страниц после удаления в Pipedrive, не переносился бы никогда. Мутанты «без перекрытия» и «продолжение без отката на страницу» роняют `files.test.ts`.
+- Требование: [Что сделать, п. 3](../issues/20-files.md#что-сделать)
+- Риски и пробелы test-ов: удалений больше полстраницы за время одной страницы перекрытие не покрывает; их файлы дочитает следующий запуск только при откате на страницу, то есть не всегда.
+
+## 14. Что сознательно не меняли
 
 - `apps/api/src/files/files.ts` и `apps/api/src/storage/storage.ts` не правились: перенос берёт их предел `MAX_FILE_BYTES`, правила имени (`readFileName`), определение типа и ключ объекта.
-- Общие помощники истории и заметок не переписывались, только открыты для файлов: `isFatal`, `failureCode`, `pipedriveAnswers` (теперь принимает проверочный запрос), `authorMember`, общее состояние `backfill_state`, `convertNote` с необязательным списком проектов. `getAll` клиента переписан поверх общего чтения страницы с тем же поведением.
-- Долг, записанный в «Результате» тикета: удаление и переименование файла в Pipedrive не переносятся; файлы сделки, перенесённой в другой проект, остаются у прежней копии.
+- Общие помощники истории и заметок открыты для файлов без смены поведения: `isFatal`, `failureCode` (новый код `PD_REDIRECT`), `pipedriveAnswers` (принимает проверочный запрос), `authorMember`, общее состояние `backfill_state`, `undoStreak`, `convertNote` с необязательным списком проектов. `getAll` клиента переписан поверх общего чтения страницы с тем же поведением. Задача истории (`jobs.ts`) после истории запускает файлы; сбой истории их не отменяет.
+- Долг, записанный в «Результате» тикета: удаление и переименование файла в Pipedrive не переносятся; файлы сделки, перенесённой в другой проект, остаются у прежней копии; общий механизм попыток истории и файлов — новый тикет.
 
-## 12. Как проверено
+## 15. Как проверено
 
-- `pnpm vitest run` по `files.test.ts`, `client.test.ts`, `jobs.test.ts`, `history.test.ts`, `notes.test.ts`, `status-routes.test.ts`, `poll.test.ts`, `project-isolation.test.ts` — exit 0, 8 файлов, 233 теста.
-- Мутанты в копии дерева: 23 мутанта (ключ из имени, без «уже перенесён», без `Content-Length`, без предела байт, без размера из списка, без зеркала в транзакции, список зеркала не обновляется, попытки серии не отменяются, расход истории не вычитается, тип не по содержимому, без флага синхронизации, без первой фазы, `convertNote` без проектов, ссылка скачивается, без живой записи, отказ обрывает запуск, продолжение без отката на страницу, токен на любой хост, чужой хост, http, без предела переходов, без таймаута куска тела, файлы не запускаются) — каждый роняет свой тест. Мутант «без живой записи» сначала выжил; добавлен тест «сделку убрали в корзину во время скачивания».
+- Круг 1: `pnpm vitest run` по `files.test.ts`, `client.test.ts`, `jobs.test.ts`, `history.test.ts`, `notes.test.ts`, `poll.test.ts`, `reconcile.test.ts`, `status-routes.test.ts`, `storage.test.ts`, `project-isolation.test.ts` — exit 0.
+- Мутанты круга 1 в копии дерева: 22 мутанта (картинка — любой файл, без перекрытия страниц, продолжение без отката на страницу, пересборка удаляет строку, отмена серии без возврата в очередь — в файлах и в истории, перенаправление — отказ по файлу, проверка глотает перенаправление, пара картинки по id, картинка 404 каждый запуск, запись не той формы без отказа, картинка без «уже перенесён», `done` без пройденных, `done` с отказами, серия при любом коде, серия не возвращает место, сбой истории отменяет файлы, ответ не закрыт при отказе хранилища, чужая картинка — не окончательный отказ, исход не запоминается, проблема перенаправления не открывается и не закрывается) — каждый роняет свой тест.
+- Первый круг: 23 мутанта в копии дерева (ключ из имени, без «уже перенесён», без `Content-Length`, без предела байт, без размера из списка, без зеркала в транзакции, без живой записи, без флага синхронизации, токен на любой хост, чужой хост, http, без предела переходов, без таймаута куска тела и другие) — каждый роняет свой тест.
 - `gate fast` — exit 0 (lint и typecheck).
 
 ## Проверить себя
 
 1. Почему имя файла `../../etc/passwd` из Pipedrive не может записать файл вне хранилища?
    - Ответ: путь на диске строится только из id проекта и нового uuid файла CRM (`objectKey`); имя из Pipedrive идёт лишь в столбец `file.name`.
-   - Строки: `apps/api/src/pipedrive-sync/files.ts:415-454`
-2. Почему перенаправление скачивания на чужой хост не уносит токен Pipedrive?
-   - Ответ: клиент не отдаёт перенаправления `fetch`, а проходит их сам: адрес не https или не на `pipedrive.com` — отказ без запроса, а заголовок токена ставится только на адрес самого API.
-   - Строки: `apps/api/src/pipedrive-filters/client.ts:342-370`
-3. Почему файл, скачанный, пока сделку убирали в корзину, не появляется в CRM?
-   - Ответ: транзакция записи заново проверяет живую запись (`deleted_at is null`, `FOR SHARE`) и зеркало проекта; не прошла — строки нет, а объект хранилища удаляется.
-   - Строки: `apps/api/src/pipedrive-sync/files.ts:462-501`
+   - Строки: `apps/api/src/pipedrive-sync/files.ts:457-498`
+2. Почему `<img>` с id файла другого проекта в заметке не переносит этот файл в проект заметки?
+   - Ответ: картинка принимается, только если файл прикреплён к этой заметке или его своя запись есть в проекте заметки; иначе — окончательный отказ до скачивания.
+   - Строки: `apps/api/src/pipedrive-sync/files.ts:347-358`
+3. Что происходит, если Pipedrive перенаправит скачивание на хранилище вне `pipedrive.com`?
+   - Ответ: запрос туда не уходит; перенос останавливается без попыток файлам и открывает блокирующую проблему `FILES_REDIRECT` с именем хоста — хост дописывают в `DOWNLOAD_HOSTS`, если это хранилище Pipedrive.
+   - Строки: `apps/api/src/pipedrive-sync/files.ts:1159-1180`
