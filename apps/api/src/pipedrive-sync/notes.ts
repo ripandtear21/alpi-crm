@@ -9,7 +9,7 @@ import {
 import { type Kysely, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
 import { findNoteImages } from '../notes/images.ts'
-import { MAX_NOTE_INPUT_LENGTH, MAX_NOTE_LENGTH } from '../notes/openapi.ts'
+import { MAX_NOTE_INPUT_LENGTH, MAX_NOTE_LENGTH, MAX_PINNED_NOTES } from '../notes/openapi.ts'
 import type { PipedriveClient, Query } from '../pipedrive-filters/client.ts'
 import { defaultProjectId } from './contacts.ts'
 import { applySourceTimes, withSyncProject } from './context.ts'
@@ -60,14 +60,26 @@ import { ensureOwner, type SyncedUser } from './users.ts'
 //   вернулась в проект, где её копия той же версии в корзине, — копия возвращается. Смена сделки
 //   или контакта — UPDATE копии (права 0026, 0027: id, закрепление и история правок остаются).
 //   Смена организации или автора — у роли приложения нет права их менять: прежняя копия
-//   удаляется и вставляется новая (новый id, без закрепления; триггер note_history_purge стирает
-//   её историю). Версия старше копии в другом проекте ничего не пишет.
+//   удаляется и вставляется новая (новый id; закрепление переносится в новую копию той же
+//   записью; триггер note_history_purge стирает её историю). Версия старше копии в другом
+//   проекте ничего не пишет.
 // - Удаление (`active_flag = false`; списком удалённые не приходят — их находит ночная сверка,
 //   тикет 16, trashLinked): копии в корзину, `updated_at` — время удаления, более старая живая
 //   версия копию не вернёт. Заметки в Pipedrive не объединяются — шагов объединения нет.
 // - Запись — withSyncProject: триггер deal_touch не сдвигает «Час оновлення» сделки; без событий
 //   CRM, без журнала. Проблемы — после транзакции записи (issues.ts), без текста заметки: только
 //   id и код.
+// - Закрепление (тикет 25; столбец note.pinned_at, `crm-pipedrive-look/02`): заметка закреплена,
+//   если в Pipedrive стоит флаг закрепления той записи, к которой она привязана в CRM
+//   (`pinned_to_deal_flag`, у заметки лида — `pinned_to_lead_flag`, `pinned_to_person_flag`,
+//   `pinned_to_organization_flag`); флаги других записей не читаются. Время закрепления —
+//   `update_time` версии, которая закрепила (точного времени Pipedrive не отдаёт); пока заметка
+//   закреплена, новые версии и новая копия (смена организации или автора) время не меняют.
+//   Не больше MAX_PINNED_NOTES живых закреплённых у записи — первые по времени закрепления
+//   (balancePins); остальные не закреплены и ждут с не блокирующей проблемой NOTE_PIN_LIMIT,
+//   а освободилось место (открепили, удалили, увели к другой записи) — его занимает самая ранняя
+//   из ждущих. Заметки CRM без ссылки Pipedrive, закреплённые в CRM, место занимают, но не
+//   вытесняются. Закрепление — update заметки: «Час оновлення» сделки не сдвигается.
 
 /** Сущность Pipedrive в проблемах, ссылках и `pipedrive_unmapped`. */
 const ENTITY = 'note'
@@ -85,8 +97,14 @@ export const NOTE_TEXT_INVALID = 'NOTE_TEXT_INVALID'
  */
 export const NOTE_SOURCE_TOO_LONG = 'NOTE_SOURCE_TOO_LONG'
 
+/**
+ * Заметка закреплена в Pipedrive, но у её записи уже MAX_PINNED_NOTES закреплённых раньше: в
+ * CRM не закреплена, пока не освободится место (balancePins). Не блокирующая.
+ */
+export const NOTE_PIN_LIMIT = 'NOTE_PIN_LIMIT'
+
 /** Проблемы заметки в проекте: закрываются записью заметки или её удалением. */
-const NOTE_ISSUE_CODES = [NOTE_TEXT_INVALID, NOTE_SOURCE_TOO_LONG] as const
+const NOTE_ISSUE_CODES = [NOTE_TEXT_INVALID, NOTE_SOURCE_TOO_LONG, NOTE_PIN_LIMIT] as const
 
 /**
  * Текст заметки, у которой после очистки ничего не осталось, кроме картинок, ещё не перенесённых
@@ -106,6 +124,10 @@ const noteSchema = z.object({
   add_time: timeSchema,
   update_time: timeSchema,
   active_flag: z.boolean().nullish(),
+  pinned_to_deal_flag: z.boolean().nullish(),
+  pinned_to_lead_flag: z.boolean().nullish(),
+  pinned_to_person_flag: z.boolean().nullish(),
+  pinned_to_organization_flag: z.boolean().nullish(),
 })
 
 /** Заметка Pipedrive в виде CRM. */
@@ -121,6 +143,8 @@ export interface PdNote {
   content: string
   /** Удалена в Pipedrive (`active_flag = false`). */
   deleted: boolean
+  /** Флаги закрепления Pipedrive: на сделке, лиде, персоне (контакт), организации. */
+  pinnedTo: { deal: boolean; lead: boolean; contact: boolean; organization: boolean }
   createdAt: Date
   updatedAt: Date
 }
@@ -138,6 +162,12 @@ export function toNote(raw: unknown): PdNote {
     organizationPipedriveId: pd.org_id,
     content: pd.content ?? '',
     deleted: pd.active_flag === false,
+    pinnedTo: {
+      deal: pd.pinned_to_deal_flag === true,
+      lead: pd.pinned_to_lead_flag === true,
+      contact: pd.pinned_to_person_flag === true,
+      organization: pd.pinned_to_organization_flag === true,
+    },
     createdAt,
     updatedAt,
   }
@@ -212,6 +242,7 @@ async function noteRow(trx: Transaction<Database>, pipedriveId: number, lock = f
       'organization_id',
       'author_id',
       'text',
+      'pinned_at',
     ])
     .where('id', '=', id)
     .$if(lock, (qb) => qb.forUpdate())
@@ -259,6 +290,94 @@ async function recordIn(
 
 /** Копия привязана к записи `target`. */
 const attachedTo = (row: NoteRow, target: Target) => row[TARGET_COLUMN[target.kind]] === target.id
+
+/** Запись заметки: её столбец в `note` и id. */
+interface NoteRecord {
+  column: (typeof TARGET_COLUMN)[TargetKind]
+  id: string
+}
+
+/** Запись, к которой привязана копия; ни к чему — null. */
+function recordOf(row: NoteRow): NoteRecord | null {
+  for (const column of Object.values(TARGET_COLUMN)) {
+    const id = row[column]
+    if (id !== null) return { column, id }
+  }
+  return null
+}
+
+/**
+ * Закреплена ли заметка в Pipedrive на записи вида `kind`, к которой она привязана в CRM: у
+ * сделки — флаг сделки, у сделки лида — флаг лида. Флаги других записей не читаются.
+ */
+function pinWanted(pd: PdNote, kind: TargetKind): boolean {
+  if (kind === 'deal') return pd.dealPipedriveId !== null ? pd.pinnedTo.deal : pd.pinnedTo.lead
+  return pd.pinnedTo[kind]
+}
+
+/**
+ * Не больше MAX_PINNED_NOTES живых закреплённых заметок у записи `record` в проекте транзакции.
+ * Кандидаты — закреплённые и ждущие (открыта NOTE_PIN_LIMIT; кроме заметки `ownId`, чьё
+ * закрепление вызывающий только что записал сам). Заметки CRM без ссылки Pipedrive остаются
+ * закреплены и занимают место; из заметок Pipedrive первые по времени закрепления (ждущая —
+ * временем своей версии Pipedrive, `updated_at`) закреплены на оставшиеся места, их
+ * NOTE_PIN_LIMIT закрывается; остальные откреплены и ждут с NOTE_PIN_LIMIT. Счёт — под той же
+ * рекомендательной блокировкой записи, что закрепление в API (apps/api/src/notes/notes.ts,
+ * pinAllowed).
+ */
+async function balancePins(
+  trx: Transaction<Database>,
+  projectId: string,
+  record: NoteRecord,
+  ownId: string | null,
+  issues: PendingIssues,
+): Promise<void> {
+  await sql`select pg_advisory_xact_lock(hashtextextended(${`note_pin:${record.id}`}, 0))`.execute(
+    trx,
+  )
+  const { rows } = await sql<{
+    id: string
+    pinned_at: Date | null
+    updated_at: Date
+    pipedrive_id: string | null
+    waiting: boolean
+  }>`
+    select * from (
+      select n.id, n.pinned_at, n.updated_at, l.external_id as pipedrive_id,
+        n.id is distinct from ${ownId}::uuid and exists (
+          select 1 from pipedrive_issue i
+          where i.project_id = n.project_id and i.entity = ${ENTITY}
+            and i.pipedrive_id = l.external_id and i.code = ${NOTE_PIN_LIMIT}
+            and i.resolved_at is null
+        ) as waiting
+      from note n
+      left join external_link l on l.project_id = n.project_id and l.entity_type = ${ENTITY}
+        and l.source = ${PIPEDRIVE_SOURCE} and l.entity_id = n.id::text
+      where n.project_id = ${projectId} and ${sql.ref(`n.${record.column}`)} = ${record.id}
+        and n.deleted_at is null
+    ) candidate
+    where pinned_at is not null or waiting
+    order by coalesce(pinned_at, updated_at), id
+  `.execute(trx)
+  // Заметки CRM без ссылки Pipedrive (закреплены в CRM) занимают место, но не вытесняются:
+  // проблему им не поставить, и место к ним уже не вернулось бы.
+  let used = rows.filter((row) => row.pipedrive_id === null).length
+  for (const row of rows) {
+    if (row.pipedrive_id === null) continue
+    const key = noteKey(projectId, Number(row.pipedrive_id), NOTE_PIN_LIMIT)
+    const pinned = used < MAX_PINNED_NOTES
+    if (pinned) used += 1
+    if (pinned !== (row.pinned_at !== null)) {
+      await trx
+        .updateTable('note')
+        .set({ pinned_at: pinned ? row.updated_at : null })
+        .where('id', '=', row.id)
+        .execute()
+    }
+    if (!pinned) issues.raise.push({ ...key, blocking: false })
+    else if (row.waiting) issues.resolve.push(key)
+  }
+}
 
 /** Раздел API файла CRM по столбцу его записи (путь картинки заметки). */
 const FILE_RECORD: Record<(typeof TARGET_COLUMN)[TargetKind], NoteImageRecord> = {
@@ -469,16 +588,20 @@ async function retireIn(
   updatedAt: Date | null,
   resolve: boolean,
 ): Promise<Omit<NoteWrite, 'projectId'>> {
+  const issues = newIssues()
   const retired = await withSyncProject(db, projectId, async (trx) => {
     const row = await noteRow(trx, pipedriveId, true)
     const outcome = row ? await retireCopy(trx, row, updatedAt) : 'skipped'
+    // Закреплённая ушла в корзину — её место у записи может занять ждущая.
+    const record = row && outcome === 'trashed' ? recordOf(row) : null
+    if (record) await balancePins(trx, projectId, record, null, issues)
     const newer = row !== null && updatedAt !== null && isNewer(row.updated_at, updatedAt)
     return { id: row?.id ?? null, outcome, newer }
   })
   if (resolve && !retired.newer) {
-    const keys = NOTE_ISSUE_CODES.map((code) => noteKey(projectId, pipedriveId, code))
-    await flushIssues(db, { raise: [], resolve: keys })
+    issues.resolve.push(...NOTE_ISSUE_CODES.map((code) => noteKey(projectId, pipedriveId, code)))
   }
+  await flushIssues(db, issues)
   return { id: retired.id, outcome: retired.outcome }
 }
 
@@ -532,6 +655,10 @@ async function writeNote(
   const author = await ensureOwner(trx, projectId, pd.authorPipedriveId, ctx.users, issues)
   if (author.blocked || author.ownerId === null) return blocked
 
+  // Закрепление — флаг записи заметки в CRM; закреплённая и дальше хранит прежнее время, и в
+  // новой копии тоже (смена организации или автора).
+  const pinnedAt = pinWanted(pd, kind) ? (row?.pinned_at ?? pd.updatedAt) : null
+
   // Сделку и контакт заметки роль приложения меняет сама (0026, 0027); организацию и автора —
   // нет: тогда прежняя копия проекта уступает место новой.
   const inPlace =
@@ -547,6 +674,7 @@ async function writeNote(
       .updateTable('note')
       .set({
         text,
+        pinned_at: pinnedAt,
         ...(kind === 'organization'
           ? {}
           : {
@@ -570,6 +698,7 @@ async function writeNote(
         organization_id: kind === 'organization' ? recordId : null,
         text,
         author_id: author.ownerId,
+        pinned_at: pinnedAt,
       })
       .returning('id')
       .executeTakeFirstOrThrow()
@@ -585,6 +714,15 @@ async function writeNote(
   }
   await applySourceTimes(trx, 'note', id, { created_at: pd.createdAt, updated_at: pd.updatedAt })
   issues.resolve.push(textKey)
+
+  // Предел закреплённых — у записи заметки и у прежней, откуда она ушла (место освободилось).
+  // По порядку id: две записи блокируются всегда в одном порядке.
+  issues.resolve.push(noteKey(projectId, pd.pipedriveId, NOTE_PIN_LIMIT))
+  const records: NoteRecord[] = [{ column: TARGET_COLUMN[kind], id: recordId }]
+  const previous = row ? recordOf(row) : null
+  if (previous && previous.id !== recordId) records.push(previous)
+  records.sort((a, b) => a.id.localeCompare(b.id))
+  for (const record of records) await balancePins(trx, projectId, record, id, issues)
   return { id, outcome, current: true }
 }
 

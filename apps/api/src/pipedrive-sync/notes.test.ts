@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { withProject } from '@alpi/db'
+import { sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { noteTextFromInput } from '../notes/note-text.ts'
 import type { NoteView } from '../notes/notes.ts'
@@ -13,6 +14,7 @@ import {
   chooseProject,
   convertNote,
   fetchNotes,
+  NOTE_PIN_LIMIT,
   NOTE_SOURCE_TOO_LONG,
   NOTE_TEXT_INVALID,
   PENDING_IMAGES_TEXT,
@@ -321,9 +323,25 @@ describe('преобразование', () => {
       leadPipedriveId: null,
       content: '<p>Нотатка 1</p>',
       deleted: false,
+      pinnedTo: { deal: false, lead: false, contact: false, organization: false },
     })
     expect([iso(pd.createdAt), iso(pd.updatedAt)]).toEqual([at(T1), at(T2)])
     expect(toNote(note(2, { active_flag: false })).deleted).toBe(true)
+    // Флаги закрепления Pipedrive (тикет 25); нет флага — не закреплена.
+    const flags = {
+      pinned_to_deal_flag: true,
+      pinned_to_lead_flag: false,
+      pinned_to_person_flag: true,
+      pinned_to_organization_flag: null,
+    }
+    expect(toNote(note(3, flags)).pinnedTo).toEqual({
+      deal: true,
+      lead: false,
+      contact: true,
+      organization: false,
+    })
+    expect(toNote(note(4, { pinned_to_lead_flag: true })).pinnedTo.lead).toBe(true)
+    expect(toNote(note(5, { pinned_to_organization_flag: true })).pinnedTo.organization).toBe(true)
   })
 
   it('запись не той формы — ошибка без текста заметки', () => {
@@ -618,8 +636,11 @@ describe('запись', () => {
       h.owner.selectFrom('change_log').select('id').where('entity_id', '=', old.id).execute()
     const count = await noteCount()
 
-    // Другая сделка — UPDATE той же копии.
-    await upsertNote(ctx(), note(5060, { deal_id: 1010, update_time: T3 }))
+    // Другая сделка — UPDATE той же копии; закреплена и там — время закрепления прежнее.
+    await upsertNote(
+      ctx(),
+      note(5060, { deal_id: 1010, update_time: T3, pinned_to_deal_flag: true }),
+    )
     const toDeal = await noteIn(5060, alpi)
     expect([toDeal.id, toDeal.deal_id, iso(toDeal.pinned_at)]).toEqual([
       old.id,
@@ -941,5 +962,274 @@ describe('запись', () => {
     expect(fromFranch.notes).not.toContain((await noteIn(5001, alpi)).id)
     const res = await admin.api('GET', `/v1/deals/${franchDeal}/notes`, { project: alpi })
     expect(res.status).toBe(404)
+  })
+})
+
+// Закреплённые заметки (тикет crm-pipedrive-sync/25): флаг закрепления записи, к которой заметка
+// привязана в CRM, → note.pinned_at; время — update_time заметки. Не больше 100 у записи.
+describe('закрепление', () => {
+  /** Время закрепления копии заметки в проекте (ISO) или null. */
+  const pinnedAt = async (pipedriveId: number, projectId = alpi) =>
+    iso((await noteIn(pipedriveId, projectId)).pinned_at)
+
+  /** Живые закреплённые заметки сделки. */
+  async function pinnedOf(dealId: string) {
+    const rows = await h.owner
+      .selectFrom('note')
+      .select('id')
+      .where('deal_id', '=', dealId)
+      .where('deleted_at', 'is', null)
+      .where('pinned_at', 'is not', null)
+      .execute()
+    return rows.length
+  }
+
+  it('закреплена на сделке, контакте, организации, лиде — pinned_at = update_time; без флага своей записи — null', async () => {
+    await upsertNote(
+      ctx(),
+      note(5201, { deal_id: 1001, update_time: T3, pinned_to_deal_flag: true }),
+    )
+    await upsertNote(ctx(), note(5202, { person_id: 903, pinned_to_person_flag: true }))
+    await upsertNote(ctx(), note(5203, { org_id: 802, pinned_to_organization_flag: true }))
+    await upsertNote(ctx(), note(5204, { deal_id: 1001 }))
+    // Заметка сделки, закреплённая в Pipedrive только на персоне и организации, — в CRM она у
+    // сделки и там не закреплена; заметка контакта с флагом сделки — тоже.
+    const otherFlags = { pinned_to_person_flag: true, pinned_to_organization_flag: true }
+    await upsertNote(ctx(), note(5205, { deal_id: 1001, person_id: 903, ...otherFlags }))
+    await upsertNote(ctx(), note(5206, { person_id: 903, pinned_to_deal_flag: true }))
+    expect([
+      await pinnedAt(5201),
+      await pinnedAt(5202),
+      await pinnedAt(5203),
+      await pinnedAt(5204),
+      await pinnedAt(5205),
+      await pinnedAt(5206),
+    ]).toEqual([at(T3), at(T2), at(T2), null, null, null])
+
+    // Лид (ссылка `lead` на сделку, тикет 17): закрепление — флаг лида, а не сделки.
+    const dealId = await linkedOrThrow('deal', 1001, alpi)
+    const lead = 'a1b2c3d4-0000-4000-8000-000000000025'
+    await h.owner
+      .insertInto('external_link')
+      .values({
+        project_id: alpi,
+        entity_type: 'lead',
+        entity_id: dealId,
+        source: 'pipedrive',
+        external_id: lead,
+      })
+      .execute()
+    await upsertNote(ctx(), note(5207, { lead_id: lead, pinned_to_lead_flag: true }))
+    await upsertNote(ctx(), note(5208, { lead_id: lead, pinned_to_deal_flag: true }))
+    expect([await pinnedAt(5207), await pinnedAt(5208)]).toEqual([at(T2), null])
+
+    // Пункт приёмки 15: закреплённые заметки сделки отдаёт API — те же, что в Pipedrive.
+    const res = await admin.api('GET', `/v1/deals/${dealId}/notes?pinned=true`, { project: alpi })
+    expect(res.status).toBe(200)
+    const { data } = (await res.json()) as { data: NoteView[] }
+    const onDeal = (await noteIn(5201, alpi)).id
+    expect(data.map((n) => n.id).sort()).toEqual([onDeal, (await noteIn(5207, alpi)).id].sort())
+    expect(data.find((n) => n.id === onDeal)?.pinnedAt).toBe(at(T3))
+  })
+
+  it('открепили в Pipedrive — null, повтор и старая версия ничего не меняют; правка закреплённой — время прежнее', async () => {
+    const pinned = { deal_id: 1001, pinned_to_deal_flag: true }
+    await upsertNote(ctx(), note(5211, { ...pinned, update_time: T2 }))
+    // Новая версия, по-прежнему закреплена: закрепление не сдвигается.
+    await upsertNote(ctx(), note(5211, { ...pinned, update_time: T3, content: '<p>Правка</p>' }))
+    expect(await pinnedAt(5211)).toBe(at(T2))
+
+    const unpinned = note(5211, { deal_id: 1001, update_time: T4 })
+    await upsertNote(ctx(), unpinned)
+    expect(await pinnedAt(5211)).toBeNull()
+    const id = (await noteIn(5211, alpi)).id
+    expect(await upsertNote(ctx(), unpinned)).toEqual([
+      { projectId: alpi, id, outcome: 'unchanged' },
+    ])
+    await upsertNote(ctx(), note(5211, { ...pinned, update_time: T3 }))
+    expect(await pinnedAt(5211)).toBeNull()
+
+    // Закрепили снова — время закрепления — update_time новой версии.
+    await upsertNote(ctx(), note(5211, { ...pinned, update_time: T5 }))
+    expect(await pinnedAt(5211)).toBe(at(T5))
+  })
+
+  it('закрепление и открепление: updated_at сделки не сдвигается, событий и журнала нет', async () => {
+    const dealId = await linkedOrThrow('deal', 1003, franch)
+    const dealTime = async () =>
+      iso(
+        (
+          await h.owner
+            .selectFrom('deal')
+            .select('updated_at')
+            .where('id', '=', dealId)
+            .executeTakeFirstOrThrow()
+        ).updated_at,
+      )
+    const before = await dealTime()
+    const count = async (table: 'webhook_event' | 'change_log') =>
+      (await h.owner.selectFrom(table).select('id').execute()).length
+    const events = await count('webhook_event')
+    const history = await count('change_log')
+    const raw = note(5212, { deal_id: 1003, pinned_to_deal_flag: true, update_time: T2 })
+    await upsertNote(ctx(), raw)
+    expect(await pinnedAt(5212, franch)).toBe(at(T2))
+    await upsertNote(ctx(), { ...raw, pinned_to_deal_flag: false, update_time: T3 })
+    expect(await pinnedAt(5212, franch)).toBeNull()
+    await upsertNote(ctx(), { ...raw, update_time: T4 })
+    expect(await pinnedAt(5212, franch)).toBe(at(T4))
+    expect(await dealTime()).toBe(before)
+    expect(await count('webhook_event')).toBe(events)
+    expect(await count('change_log')).toBe(history)
+  })
+
+  it('смена автора или организации — новая копия, закрепление переходит к ней', async () => {
+    const synced = await upsertUser(h.appDb, {
+      id: 703,
+      email: 'pd-703@example.test',
+      name: 'Менеджер 703',
+      active: true,
+    })
+    if (synced) users.set(synced.pipedriveId, synced)
+
+    await upsertNote(ctx(), note(5220, { deal_id: 1001, pinned_to_deal_flag: true }))
+    const old = await noteIn(5220, alpi)
+    await upsertNote(
+      ctx(),
+      note(5220, { deal_id: 1001, user_id: 703, pinned_to_deal_flag: true, update_time: T3 }),
+    )
+    const byAuthor = await noteIn(5220, alpi)
+    expect([byAuthor.id === old.id, iso(byAuthor.pinned_at)]).toEqual([false, at(T2)])
+
+    await upsertNote(ctx(), note(5221, { person_id: 903, pinned_to_person_flag: true }))
+    const onContact = await noteIn(5221, alpi)
+    await upsertNote(
+      ctx(),
+      note(5221, { org_id: 802, pinned_to_organization_flag: true, update_time: T3 }),
+    )
+    const onOrganization = await noteIn(5221, alpi)
+    expect([onOrganization.id === onContact.id, iso(onOrganization.pinned_at)]).toEqual([
+      false,
+      at(T2),
+    ])
+    // У новой записи не закреплена — не переходит.
+    await upsertNote(ctx(), note(5221, { person_id: 903, update_time: T4 }))
+    expect(await pinnedAt(5221)).toBeNull()
+  })
+
+  it('больше 100 у записи — первые 100 по времени, остальные ждут с не блокирующей проблемой', async () => {
+    const minute = (m: number) =>
+      new Date(Date.UTC(2025, 7, 1, 0, m)).toISOString().replace('T', ' ').slice(0, 19)
+    const dealCtx = { db: h.appDb, users, fields: new Map<string, PdField>() }
+    await upsertDeal(dealCtx, deal(1020, { status: 'won', won_time: '2025-01-02T08:00:00Z' }))
+    const dealId = await linkedOrThrow('deal', 1020, alpi)
+    const pin = (id: number, m: number, extra: Record<string, unknown> = {}) =>
+      upsertNote(
+        ctx(),
+        note(id, { deal_id: 1020, pinned_to_deal_flag: true, update_time: minute(m), ...extra }),
+      )
+    const waiting = [{ code: NOTE_PIN_LIMIT, project_id: alpi, blocking: false }]
+
+    for (let i = 1; i <= 100; i++) await pin(6000 + i, i)
+    expect(await pinnedOf(dealId)).toBe(100)
+
+    // Сто первая, закреплённая позже всех, — ждёт.
+    await pin(6101, 200)
+    expect(await pinnedAt(6101)).toBeNull()
+    expect(await openIssues(6101)).toEqual(waiting)
+    // Закреплённая раньше всех вытесняет самую позднюю из ста.
+    await pin(6102, 0)
+    expect([await pinnedAt(6102), await pinnedAt(6100)]).toEqual([at(minute(0)), null])
+    expect(await openIssues(6100)).toEqual(waiting)
+    await pin(6103, 250)
+    expect(await pinnedOf(dealId)).toBe(100)
+
+    // Открепили одну из ста — место занимает самая ранняя из ждущих, её проблема закрыта.
+    await pin(6050, 300, { pinned_to_deal_flag: false })
+    expect([await pinnedAt(6050), await pinnedAt(6100), await pinnedAt(6101)]).toEqual([
+      null,
+      at(minute(100)),
+      null,
+    ])
+    expect(await openIssues(6100)).toEqual([])
+    expect(await openIssues(6101)).toEqual(waiting)
+
+    // Удалили в Pipedrive — место освобождает корзина.
+    await pin(6001, 400, { active_flag: false })
+    expect(await pinnedAt(6101)).toBe(at(minute(200)))
+    expect(await openIssues(6101)).toEqual([])
+
+    // Заметка ушла к другой сделке — место у прежней освобождается.
+    await pin(6002, 500, { deal_id: 1010 })
+    expect(await pinnedAt(6103)).toBe(at(minute(250)))
+    expect(await openIssues(6103)).toEqual([])
+    expect(await pinnedOf(dealId)).toBe(100)
+
+    // Ждущую открепили в Pipedrive — больше не ждёт: проблема закрыта, место ей не достаётся.
+    await pin(6104, 600)
+    expect(await openIssues(6104)).toEqual(waiting)
+    await pin(6104, 700, { pinned_to_deal_flag: false })
+    expect(await openIssues(6104)).toEqual([])
+    await pin(6003, 800, { pinned_to_deal_flag: false })
+    expect([await pinnedAt(6104), await pinnedOf(dealId)]).toEqual([null, 99])
+
+    // Повтор той же версии — без изменений.
+    const id = (await noteIn(6103, alpi)).id
+    expect(await pin(6103, 250)).toEqual([{ projectId: alpi, id, outcome: 'unchanged' }])
+    expect(await pinnedAt(6103)).toBe(at(minute(250)))
+
+    // Заметка CRM без ссылки Pipedrive, закреплённая в CRM: считается в пределе, но синхронизация
+    // её не открепляет, даже когда заметка Pipedrive закреплена раньше неё.
+    const crmPinned = new Date(at(minute(900)))
+    const crmNote = await h.owner
+      .insertInto('note')
+      .values({
+        project_id: alpi,
+        deal_id: dealId,
+        text: '<p>Закріплена в CRM</p>',
+        author_id: admin.id,
+        pinned_at: crmPinned,
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow()
+    expect(await pinnedOf(dealId)).toBe(100)
+    await pin(6106, 850)
+    expect(iso((await noteById(crmNote.id)).pinned_at)).toBe(crmPinned.toISOString())
+    expect([await pinnedAt(6106), await pinnedOf(dealId)]).toEqual([null, 100])
+    expect(await openIssues(6106)).toEqual(waiting)
+  }, 120_000)
+
+  it('счёт предела — под рекомендательной блокировкой записи, той же, что закрепление в API', async () => {
+    const dealId = await linkedOrThrow('deal', 1001, alpi)
+    // Другая транзакция держит блокировку записи (общую: исключительная запись синхронизации её ждёт).
+    let release = () => {}
+    const released = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let locked = () => {}
+    const lockTaken = new Promise<void>((resolve) => {
+      locked = resolve
+    })
+    const holder = h.owner.transaction().execute(async (trx) => {
+      await sql`select pg_advisory_xact_lock_shared(hashtextextended(${`note_pin:${dealId}`}, 0))`.execute(
+        trx,
+      )
+      locked()
+      await released
+    })
+    await lockTaken
+    let settled = false
+    const write = upsertNote(
+      ctx(),
+      note(5230, { deal_id: 1001, pinned_to_deal_flag: true, update_time: T3 }),
+    ).finally(() => {
+      settled = true
+    })
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    expect(settled).toBe(false)
+    release()
+    await holder
+    await write
+    expect(await pinnedAt(5230)).toBe(at(T3))
   })
 })
