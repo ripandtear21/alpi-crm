@@ -46,11 +46,10 @@ function labelField(options: { id: number; label: string; color?: string }[]): R
   }
 }
 
-const THREE = [
-  { id: 1, label: 'Гаряча', color: 'red' },
-  { id: 2, label: 'Повторна', color: '#3a7bd5' },
-  { id: 3, label: 'Партнер', color: 'brown' },
-]
+const HOT = { id: 1, label: 'Гаряча', color: 'red' }
+const REPEAT = { id: 2, label: 'Повторна', color: '#3a7bd5' }
+const PARTNER = { id: 3, label: 'Партнер', color: 'brown' }
+const THREE = [HOT, REPEAT, PARTNER]
 
 /** Сделка Pipedrive v2 без персоны (контакт-заглушка, тикет 11): ALPI, этап 11, время T1. */
 function deal(id: number, extra: Raw = {}): Raw {
@@ -327,7 +326,7 @@ describe('метки сделок из Pipedrive', () => {
 
   it('переименование и смена цвета в Pipedrive — меняется только эта строка', async () => {
     const before = await labelsIn(alpi)
-    await setLabels([THREE[0], { id: 2, label: 'Повторна покупка', color: 'green' }, THREE[2]])
+    await setLabels([HOT, { id: 2, label: 'Повторна покупка', color: 'green' }, PARTNER])
     const result = await writeFields()
     expect(result.outcomes.labels_updated).toBe(2)
     const after = await labelsIn(alpi)
@@ -439,7 +438,7 @@ describe('метки сделок из Pipedrive', () => {
   })
 
   it('вариант удалён в Pipedrive — метка удалена, связи сняты; поля меток нет в ответе — справочник не трогается', async () => {
-    await setLabels([THREE[0], THREE[2]])
+    await setLabels([HOT, PARTNER])
     const result = await writeFields()
     expect(result.outcomes.labels_deleted).toBeGreaterThanOrEqual(2)
     expect((await labelsIn(franch)).map((l) => l.name)).toEqual(['Гаряча', 'Партнер'])
