@@ -569,15 +569,17 @@ async function nextBatch(
 
 /**
  * Ход прохода для страницы состояния (тикет 21): сделок всего и пройдено (id не меньше `after`, или
- * все после конца прохода) без сделок в отказах (`failures`: история не записана) — по ссылкам
- * проектов зеркала. Оценка: копия сделки в двух проектах считается дважды.
+ * все после конца прохода) без сделок в отказах и в очереди повтора (история не записана или
+ * отстаёт) — по ссылкам проектов зеркала. Оценка: копия сделки в двух проектах считается дважды.
  */
 async function progress(
   db: Kysely<Database>,
   projects: ReadonlySet<string>,
-  state: Pick<HistoryState, 'after' | 'complete' | 'failures'>,
+  state: Pick<HistoryState, 'after' | 'complete' | 'failures' | 'retry'>,
 ): Promise<{ done: number; total: number }> {
-  const failed = Object.keys(state.failures).map(Number).filter(Number.isSafeInteger)
+  const failed = [...Object.keys(state.failures).map(Number), ...state.retry].filter(
+    Number.isSafeInteger,
+  )
   const passed = state.complete ? Number.MIN_SAFE_INTEGER : (state.after ?? Number.MAX_SAFE_INTEGER)
   let done = 0
   let total = 0
@@ -633,16 +635,37 @@ function failureCode(error: unknown): string {
 }
 
 /**
- * Столько отказов подряд с кодом «Pipedrive не отвечает» (`PIPEDRIVE_DOWN_CODE`) — и запуск
- * обрывается: Pipedrive лежит или подвис для всех, сделки серии ни при чём.
+ * Столько отказов подряд с кодом «Pipedrive не отвечает» (`PIPEDRIVE_DOWN_CODE`) — и задача
+ * проверяет Pipedrive запросом не по сделкам (`pipedriveAnswers`): не ответил и он — Pipedrive
+ * лежит или подвис для всех, запуск обрывается без попыток сделкам серии; ответил — виноваты
+ * сами сделки, проход идёт дальше.
  */
 export const HISTORY_FAILURE_STREAK = 5
 /** Коды отказа, общие для всех сделок при сбое Pipedrive: таймаут, ответ не того вида, 5xx. */
 const PIPEDRIVE_DOWN_CODE = /^(PD_TIMEOUT|PD_PROTOCOL|HTTP_5\d\d)$/
 
-/** Запуск оборван серией отказов «Pipedrive не отвечает» (`HISTORY_FAILURE_STREAK` подряд). */
+/**
+ * Запуск оборван серией отказов «Pipedrive не отвечает» (`HISTORY_FAILURE_STREAK` подряд), и
+ * проверочный запрос тоже не прошёл.
+ */
 export class PipedriveNotResponding extends PipedriveError {
   override name = 'PipedriveNotResponding'
+}
+
+/**
+ * Проверка после серии отказов: отвечает ли Pipedrive на запрос не по сделкам (`GET /users` —
+ * его задача и так делает в начале; через бюджет и общий ограничитель клиента). Ответ с кодом
+ * не 5xx — жив (true); таймаут, 5xx, ответ не того вида — нет (false). Ошибка, обрывающая проход
+ * (остановка расхода, 401, 429, сеть), — бросается.
+ */
+async function pipedriveAnswers(client: HistoryClient): Promise<boolean> {
+  try {
+    await client.get('/users')
+    return true
+  } catch (error) {
+    if (pipedriveEndsPass(error)) throw error
+    return !PIPEDRIVE_DOWN_CODE.test(failureCode(error))
+  }
 }
 
 /** Сделка серии отказов: её отказ до запуска и место прохода до неё (undefined — из повтора). */
@@ -856,11 +879,19 @@ export async function runHistory(opts: HistoryJobOptions): Promise<HistoryResult
       }
       streak.push({ id: dealId, before, after: passFrom })
       if (streak.length >= HISTORY_FAILURE_STREAK) {
+        // Серия — только подозрение. Pipedrive отвечает на запрос не по сделкам — виноваты сами
+        // сделки серии: их попытки засчитаны, проход идёт дальше.
+        const answer = await pipedriveAnswers(client).catch((error: unknown) => error)
+        if (answer === true) {
+          streak.length = 0
+          continue
+        }
         await undoStreak(db, streak, finish)
         const ids = new Set(streak.map((d) => d.id))
         result.failed = result.failed.filter((f) => !ids.has(f.id))
+        if (answer !== false) throw answer
         throw new PipedriveNotResponding(
-          `Pipedrive не отвечает: ${streak.length} сделок подряд без ответа (${code}) — запуск остановлен, попытки этих сделок не засчитаны`,
+          `Pipedrive не отвечает: ${streak.length} сделок подряд без ответа (${code}) и проверочный запрос тоже — запуск остановлен, попытки этих сделок не засчитаны`,
         )
       }
     }
