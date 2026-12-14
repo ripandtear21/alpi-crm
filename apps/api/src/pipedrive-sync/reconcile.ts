@@ -13,6 +13,7 @@ import {
   type LoadEntity,
   recordId,
 } from './entities.ts'
+import { queueDealHistory } from './history.ts'
 import { trashLinked as trashLead } from './leads.ts'
 import { PIPEDRIVE_SOURCE } from './links.ts'
 import { pdTime, sameTime } from './pd-schema.ts'
@@ -252,6 +253,8 @@ async function compare(
     records.length,
   )
   entry.rewritten = toWrite.size
+  // История сделок (тикет 19): сделка, записанная заново после своего прохода, — на повтор.
+  if (entity === 'deal') await queueDealHistory(opts.db, toWrite)
 
   // Живые копии, которых нет в полном списке: перечитать по id. Ссылка проигравшей объединения
   // ведёт на копию победителя (mergeLinked) — это копия записи из списка, не исчезнувшая.

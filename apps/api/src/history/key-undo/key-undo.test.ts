@@ -16,6 +16,7 @@ import { type BulkJobMessage, runBulkJob } from '../../bulk/runner.ts'
 import { type ChangeAuthor, recordChanges } from '../../change-log/record.ts'
 import { DEAL_BULK_REGISTRY } from '../../deals/bulk.ts'
 import type { DealView } from '../../deals/store.ts'
+import { withSyncProject } from '../../pipedrive-sync/context.ts'
 import { loadMemberAccess } from '../../roles/access.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../../testing/api-harness.ts'
 import { createApiKey, createRole, type KeyClient } from '../../testing/api-key.ts'
@@ -23,7 +24,12 @@ import { UNDO_REGISTRY } from '../bulk-undo/registry.ts'
 import { bulkOperationId, closeOperation, describeOperation } from '../operation.ts'
 import type { UndoProgress } from '../routes.ts'
 import { HISTORY_UNDO_ACTION, undoBulkAction } from '../undo/action.ts'
-import { planRecords, type UndoStarted, undoContext } from '../undo/engine.ts'
+import {
+  PIPEDRIVE_HISTORY_DETAIL,
+  planRecords,
+  type UndoStarted,
+  undoContext,
+} from '../undo/engine.ts'
 import {
   KEY_UNDO_STATEMENT_TIMEOUT,
   MERGE_ENTITY,
@@ -1918,6 +1924,86 @@ describe('откат изменений ключа API за период', () =>
 
       expect(afterPreview).toBe(KEY_UNDO_STATEMENT_TIMEOUT)
       expect(afterStart).toBe(KEY_UNDO_STATEMENT_TIMEOUT)
+    })
+  })
+
+  describe('перенесённая история Pipedrive (crm-pipedrive-sync/19)', () => {
+    it('откат ключа за период не трогает строки source = pipedrive, не считает их правками после и называет их в отчёте', async () => {
+      const key = await newKey()
+      const [deal] = await seedDeals(1)
+      const dealId = deal ?? ''
+      await h.owner
+        .insertInto('external_link')
+        .values({
+          project_id: projectA,
+          entity_type: 'deal',
+          entity_id: dealId,
+          source: 'pipedrive',
+          external_id: `pd-undo-${++counter}`,
+        })
+        .execute()
+      const from = new Date(Date.now() - 1000)
+      await changeStage(key, dealId, stage(pipelineA, 1))
+      // Время начала операции ключа — с микросекундами (Date их теряет).
+      const op = await sql<{ at: string }>`
+        select to_json(started_at) #>> '{}' as at from history_operation
+        where api_key_id = ${key.id}
+      `.execute(h.owner)
+      const startedAt = op.rows[0]?.at ?? ''
+      // Строки истории Pipedrive: старая смена суммы и смена этапа во время операции ключа,
+      // записанная позже неё (как запишет ночная задача).
+      const planted = [
+        {
+          occurred_at: '2024-03-01T10:00:00.000Z',
+          actor_id: admin.id,
+          field: 'amount',
+          before: null,
+          after: 1000,
+        },
+        {
+          occurred_at: startedAt,
+          actor_id: admin.id,
+          field: 'stageId',
+          before: stage(pipelineA, 0),
+          after: stage(pipelineA, 2),
+        },
+      ]
+      await withSyncProject(h.appDb, projectA, (trx) =>
+        sql`select pipedrive_replace_deal_history(${dealId}::uuid, ${JSON.stringify(planted)}::jsonb)`.execute(
+          trx,
+        ),
+      )
+      const imported = () =>
+        h.owner
+          .selectFrom('change_log')
+          .select(['id', 'field', 'before', 'after', 'occurred_at', 'actor_id', 'operation_id'])
+          .where('entity_type', '=', 'deal')
+          .where('entity_id', '=', dealId)
+          .where('source', '=', 'pipedrive')
+          .orderBy('id')
+          .execute()
+      const beforeUndo = await imported()
+      expect(beforeUndo).toHaveLength(2)
+      const to = after()
+
+      const report = await undoKey(key.id, from, to)
+
+      expect(report.status).toBe('done')
+      expect((await dealRow(dealId)).stage_id).toBe(stage(pipelineA, 0))
+      const items = itemsOf(report.items, dealId)
+      expect(items).toHaveLength(2)
+      expect(items).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ field: 'stageId', outcome: 'reverted', reason: null }),
+          expect.objectContaining({
+            field: null,
+            outcome: 'skipped',
+            reason: 'NOT_UNDOABLE',
+            detail: PIPEDRIVE_HISTORY_DETAIL,
+          }),
+        ]),
+      )
+      expect(await imported()).toEqual(beforeUndo)
     })
   })
 })

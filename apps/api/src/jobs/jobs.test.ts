@@ -4,6 +4,7 @@ import { type Generated, type Kysely, sql } from 'kysely'
 import { getConstructionPlans } from 'pg-boss'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { NO_BULK_ACTIONS } from '../bulk/registry.ts'
+import { HISTORY_CRON, HISTORY_QUEUE } from '../pipedrive-sync/history.ts'
 import { LOAD_TOKEN } from '../pipedrive-sync/load-fake.ts'
 import { PIPEDRIVE_QUEUES } from '../pipedrive-sync/poll.ts'
 import { fakeSyncPipedrive } from '../pipedrive-sync/sync-fake.ts'
@@ -462,16 +463,19 @@ describe('задачи синхронизации Pipedrive (тикет crm-pipe
         .map((s) => ({ name: s.name, cron: s.cron, tz: s.options?.tz }))
         .sort((a, b) => a.name.localeCompare(b.name)),
     ).toEqual([
+      // История сделок из changelog (тикет crm-pipedrive-sync/19) — после ночной сверки.
+      { name: HISTORY_QUEUE, cron: HISTORY_CRON, tz: 'Europe/Kyiv' },
       { name: PIPEDRIVE_QUEUES.poll, cron: '*/5 * * * *', tz: 'Europe/Kyiv' },
       { name: PIPEDRIVE_QUEUES.reconcile, cron: '0 2 * * *', tz: 'Europe/Kyiv' },
     ])
     // Один запуск за раз: повтор, пока ждёт прошлый, не ставится.
     expect((await jobs.boss.getQueue(PIPEDRIVE_QUEUES.poll))?.policy).toBe('exclusive')
     expect((await jobs.boss.getQueue(PIPEDRIVE_QUEUES.reconcile))?.policy).toBe('exclusive')
+    expect((await jobs.boss.getQueue(HISTORY_QUEUE))?.policy).toBe('exclusive')
   })
 
-  it('без проекта в зеркале опрос и сверка завершаются, ничего не прочитав', async () => {
-    for (const queue of [PIPEDRIVE_QUEUES.poll, PIPEDRIVE_QUEUES.reconcile]) {
+  it('без проекта в зеркале опрос, сверка и история завершаются, ничего не прочитав', async () => {
+    for (const queue of [PIPEDRIVE_QUEUES.poll, PIPEDRIVE_QUEUES.reconcile, HISTORY_QUEUE]) {
       const job = await settled(await jobs.boss.send(queue, null))
       expect(job.state).toBe('completed')
     }

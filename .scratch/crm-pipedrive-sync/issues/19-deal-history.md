@@ -1,7 +1,8 @@
 # История сделок из changelog Pipedrive: изменения полей и этапы с исходным временем и автором
 
 Type: task
-Status: open
+Status: claimed 2026-12-14T03:28Z
+Branch: crm-pipedrive-sync/19
 Risk: high
 Blocked by: 16
 Source: решение владельца 2026-12-04 (история изменений сделок переносится, контактов — нет; ADR 0008, отменяет «одно событие „импортировано“» `crm-mvp/11`); .scratch/crm-pipedrive-sync/spec.md («Модель данных», «Лимиты API»; решение владельца 2026-12-04 по вопросу В5 — доля бюджета 50 %); docs/research/pipedrive-sync.md (разделы 2.1, 3.2 — около 4,4 млн токенов, 2–4 ночи); возражение 1 критика (`docs/product/critic/crm-pipedrive-sync-2026-12-04.md`, принято оркестратором 2026-12-04): замена строк `change_log` — функцией `security definer`

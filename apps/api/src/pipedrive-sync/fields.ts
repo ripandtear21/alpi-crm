@@ -557,6 +557,71 @@ function candidate(type: FieldType, raw: unknown): unknown {
 }
 
 /**
+ * Поле CRM, в которое ложится значение поля Pipedrive `key` (ссылка `field` текущего проекта):
+ * `purchase` — поле брони и пакетов (значения — строками товаров, тикет 27); null — пары нет
+ * (нет ссылки или тип в Pipedrive сменился — FIELD_TYPE_CHANGED: значение нового вида в CRM не
+ * пишется).
+ */
+function pairedField(
+  entity: FieldEntity,
+  key: string,
+  fields: ReadonlyMap<string, PdField>,
+  fieldLinks: ReadonlyMap<string, string>,
+  crmFields: ReadonlyMap<string, { code: string; type: string }>,
+): { code: string; type: FieldType } | 'purchase' | null {
+  const pd = fields.get(key)
+  if (pd && isPurchaseField(entity, pd.name)) return 'purchase'
+  const linkedId = fieldLinks.get(key)
+  const crm = linkedId === undefined ? undefined : crmFields.get(linkedId)
+  if (!crm || (pd && crmFieldType(pd.type) !== crm.type)) return null
+  return { code: crm.code, type: crm.type as FieldType }
+}
+
+/** Значение одного поля в виде CRM: код поля и значение (null — пусто, undefined — не ложится). */
+export interface CustomValue {
+  code: string
+  value: FieldValue | null | undefined
+}
+
+/**
+ * Одно значение поля Pipedrive в вид CRM без записи `pipedrive_unmapped` — для истории сделок
+ * (тикет 19: «было → стало» changelog). Ссылки полей и вариантов текущего проекта (транзакция
+ * `trx`) читаются один раз на функцию. null — у поля нет пары в CRM (как у mapCustomValues, и
+ * поля брони и пакетов); `value: null` — пустое значение; `value: undefined` — значение не
+ * ложится в поле CRM (вариант без ссылки, не по правилам типа).
+ */
+export function customValueMapper(
+  trx: Transaction<Database>,
+  entity: FieldEntity,
+  fields: ReadonlyMap<string, PdField>,
+): (key: string, raw: unknown) => Promise<CustomValue | null> {
+  const load = async () => ({
+    fieldLinks: await linkedIds(trx, 'field'),
+    crmFields: new Map(
+      (
+        await trx
+          .selectFrom('field_definition')
+          .select(['id', 'code', 'type'])
+          .where('entity', '=', entity)
+          .execute()
+      ).map((r) => [r.id, r]),
+    ),
+    optionLinks: await linkedIds(trx, 'field_option'),
+  })
+  let links: ReturnType<typeof load> | null = null
+  return async (key, raw) => {
+    links ??= load()
+    const { fieldLinks, crmFields, optionLinks } = await links
+    const crm = pairedField(entity, key, fields, fieldLinks, crmFields)
+    if (crm === null || crm === 'purchase') return null
+    if (isEmpty(raw)) return { code: crm.code, value: null }
+    const options = fields.get(key)?.options ?? []
+    const value = await convert(trx, key, crm.type, raw, optionLinks, options)
+    return { code: crm.code, value: value ?? undefined }
+  }
+}
+
+/**
  * Значения записи Pipedrive v2 (`pdRecord.custom_fields`) в `custom` CRM по ссылкам полей и
  * вариантов текущего проекта (транзакция `withSyncProject`). Чему нет места — в
  * `pipedrive_unmapped` записи (`entity_type` — сущность CRM, `entity_id` — id Pipedrive),
@@ -599,19 +664,14 @@ export async function mapCustomValues(
   const unmapped: Record<string, unknown> = {}
   const unmappedFields: string[] = []
   for (const [key, raw] of values) {
-    const pd = fields.get(key)
-    if (pd && isPurchaseField(entity, pd.name)) {
+    const crm = pairedField(entity, key, fields, fieldLinks, crmFields)
+    if (crm === 'purchase') {
       unmapped[key] = raw
       continue
     }
-    const linkedId = fieldLinks.get(key)
-    const crm = linkedId === undefined ? undefined : crmFields.get(linkedId)
-    // Тип в Pipedrive сменился (FIELD_TYPE_CHANGED) — значение нового вида в CRM не пишется.
-    const sameType = !pd || crmFieldType(pd.type) === crm?.type
-    const value =
-      crm && sameType
-        ? await convert(trx, key, crm.type as FieldType, raw, optionLinks, pd?.options ?? [])
-        : null
+    const value = crm
+      ? await convert(trx, key, crm.type, raw, optionLinks, fields.get(key)?.options ?? [])
+      : null
     if (crm && value !== null) {
       custom[crm.code] = value
     } else {

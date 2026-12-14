@@ -35,8 +35,10 @@ import {
   pipedriveStatus,
   recordId,
 } from './entities.ts'
+import { queueDealHistory } from './history.ts'
 import { PIPEDRIVE_SOURCE } from './links.ts'
 import { fetchNotes, trashLinked as trashNote } from './notes.ts'
+import { pdTime } from './pd-schema.ts'
 import { fetchTasks, trashTask } from './tasks.ts'
 import { projectsWithLink } from './trash-links.ts'
 
@@ -492,6 +494,15 @@ async function poll(opts: SyncOptions, projects: ReadonlySet<string>): Promise<P
     // его не двигают.
     await done('deal', deals, result)
     await done('deal_product', [], products)
+    // История сделок (тикет 19): сделка новее курсора, уже пройденная историей, — на повтор.
+    const since = cursors.get('deal') ?? new Date(0)
+    await queueDealHistory(
+      opts.db,
+      deals.flatMap((raw) => {
+        const at = pdTime(String((raw as { update_time?: unknown }).update_time ?? ''))
+        return at !== null && at > since ? (recordId(raw) ?? []) : []
+      }),
+    )
   }
 
   // Изменённые активные лиды — после контактов, организаций и сделок (entities.ts). Архивные
