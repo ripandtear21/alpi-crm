@@ -1,0 +1,50 @@
+/* Синхронизация с Pipedrive (тикет crm-pipedrive-sync/21): плашки фактов, таблицы с прокруткой в
+   своей обёртке, строки отчёта с разницей подсвечены. */
+.pipedrive-sync {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-4);
+}
+
+.pipedrive-sync > h1,
+.pipedrive-sync h2,
+.pipedrive-sync h3 {
+  margin-bottom: 0;
+}
+
+.pipedrive-sync__facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-3) var(--s-6);
+  margin: 0;
+}
+
+.pipedrive-sync__fact dt {
+  color: var(--ink-2);
+}
+
+.pipedrive-sync__fact dd {
+  margin: 0;
+}
+
+.pipedrive-sync__codes,
+.pipedrive-sync__failed {
+  margin: 0;
+}
+
+.pipedrive-sync__report,
+.pipedrive-sync__issues {
+  min-width: 36rem;
+}
+
+.pipedrive-sync__row--diff > * {
+  background: var(--danger-wash);
+}
+
+.pipedrive-sync__row--diff strong {
+  color: var(--danger);
+}
+
+.pipedrive-sync > .ui-button {
+  align-self: flex-start;
+}

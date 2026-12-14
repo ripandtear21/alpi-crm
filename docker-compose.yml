@@ -50,6 +50,13 @@ services:
       # Ключ шифрования секретов адресов событий (тикет crm-api/06); пусто — адреса событий
       # недоступны. WEBHOOK_ALLOW_INSECURE_URLS сюда не передаётся: она только для тестов.
       WEBHOOK_SECRET_KEY: ${WEBHOOK_SECRET_KEY:-}
+      # Синхронизация с Pipedrive (эпик crm-pipedrive-sync, docs/setup/pipedrive-sync.md): токен —
+      # только из .env сервера или окружения, в репозитории его нет; пусто — опрос и ночная
+      # сверка не ставятся. Пустые настройки — значения по умолчанию (apps/api/src/config.ts).
+      PIPEDRIVE_API_TOKEN: ${PIPEDRIVE_API_TOKEN:-}
+      PIPEDRIVE_SYNC_POLL_MINUTES: ${PIPEDRIVE_SYNC_POLL_MINUTES:-}
+      PIPEDRIVE_SYNC_RECONCILE_CRON: ${PIPEDRIVE_SYNC_RECONCILE_CRON:-}
+      PIPEDRIVE_SYNC_BACKGROUND_SHARE: ${PIPEDRIVE_SYNC_BACKGROUND_SHARE:-}
       # Файлы пользователей — на своём томе: переживают пересборку образа.
       STORAGE_DIR: /data/files
     volumes:

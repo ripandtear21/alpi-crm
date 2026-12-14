@@ -595,7 +595,7 @@ describe('общие правила /api/v1', () => {
   })
 
   describe('описание OpenAPI', () => {
-    it('GET /api/v1/openapi.json без входа — OpenAPI 3.1, проходит валидатор; в нём только маршруты, доступные ключу; /api/v1/docs открывается', async () => {
+    it('GET /api/v1/openapi.json без входа — OpenAPI 3.1, проходит валидатор; маршруты со схемой bearer открыты ключу, со схемой session — закрыты ему; /api/v1/docs открывается', async () => {
       const app = createApp({ auth: h.auth, db: h.appDb })
       const res = await app.request(`${ORIGIN}/v1/openapi.json`)
       expect(res.status).toBe(200)
@@ -613,8 +613,11 @@ describe('общие правила /api/v1', () => {
         bearer: expect.objectContaining({ type: 'http', scheme: 'bearer' }),
         // Приём регистраций по ключу источника (тикет crm-intake/06).
         intakeSourceKey: expect.objectContaining({ type: 'http', scheme: 'bearer' }),
+        // Маршруты только для сессии входа (тикет crm-pipedrive-sync/21): ключу — 403.
+        session: expect.objectContaining({ type: 'apiKey', in: 'cookie' }),
       })
 
+      const sessionOnly: string[] = []
       for (const [path, methods] of Object.entries(doc.paths ?? {})) {
         // Раздел /api/intake (тикеты crm-intake/06 и 08) — со своим сервером, вне приложения /v1.
         if ('servers' in methods) {
@@ -622,14 +625,23 @@ describe('общие правила /api/v1', () => {
           expect(methods.servers).toEqual([{ url: '/api' }])
           continue
         }
-        for (const method of Object.keys(methods)) {
+        for (const [method, operation] of Object.entries(methods)) {
           const honoPath = `/v1${path.replace(/\{([^}]+)\}/g, ':$1')}`
           const first = app.routes.find(
             (r) => r.method === method.toUpperCase() && r.path === honoPath,
           )
-          expect([method, path, first?.handler === apiKeyRoute]).toEqual([method, path, true])
+          // Схема session — только сессия: маршрут без отметки apiKeyRoute, ключу 403.
+          const session =
+            JSON.stringify((operation as { security?: unknown }).security) ===
+            JSON.stringify([{ session: [] }])
+          if (session) sessionOnly.push(`${method} ${path}`)
+          expect([method, path, first?.handler === apiKeyRoute]).toEqual([method, path, !session])
         }
       }
+      expect(sessionOnly.sort()).toEqual([
+        'get /pipedrive-sync/issues',
+        'get /pipedrive-sync/status',
+      ])
 
       // С ключом описание тоже открыто: оно до проверки ключа.
       const withKey = await app.request(`${ORIGIN}/v1/openapi.json`, {

@@ -68,6 +68,11 @@ import { LabelsPage } from './routes/settings/labels-page.tsx'
 import { LostReasonsPage } from './routes/settings/lost-reasons-page.tsx'
 import { createMembersApi, type MembersApi } from './routes/settings/members-api.ts'
 import { MembersPage } from './routes/settings/members-page.tsx'
+import {
+  createPipedriveSyncApi,
+  type PipedriveSyncApi,
+} from './routes/settings/pipedrive-sync-api.ts'
+import { PipedriveSyncPage } from './routes/settings/pipedrive-sync-page.tsx'
 import { createPipelinesApi, type PipelinesApi } from './routes/settings/pipelines-api.ts'
 import { PipelinesPage } from './routes/settings/pipelines-page.tsx'
 import { createProductsApi, type ProductsApi } from './routes/settings/products-api.ts'
@@ -115,6 +120,8 @@ export interface RouterContext {
   webhooks: WebhooksApi
   /** Источники регистраций и журнал входящих в настройках (тикет crm-intake/07). */
   intakeSources: IntakeSourcesApi
+  /** Состояние синхронизации с Pipedrive в настройках (тикет crm-pipedrive-sync/21). */
+  pipedriveSync: PipedriveSyncApi
   /**
    * Предупреждение в шапке об отключённых адресах событий (тикет crm-api/06). Нет — нет и
    * предупреждения: тестам маршрутов оно не нужно, браузеру его передаёт main.tsx.
@@ -562,8 +569,8 @@ const settingsRoute = createRoute({
   getParentRoute: () => projectRoute,
   path: 'settings',
   component: function SettingsRoute() {
-    const { fields } = settingsRoute.useRouteContext()
-    return <SettingsPage access={fields.access} />
+    const { fields, apiKeys } = settingsRoute.useRouteContext()
+    return <SettingsPage access={fields.access} isAdmin={(id) => apiKeys.isAdmin(id)} />
   },
 })
 
@@ -702,6 +709,17 @@ const intakeSourcesRoute = createRoute({
   },
 })
 
+// Налаштування → Синхронізація з Pipedrive (тикет crm-pipedrive-sync/21): только администратору
+// проекта; названия воронок и этапов отчёта — из справочника воронок.
+const pipedriveSyncRoute = createRoute({
+  getParentRoute: () => projectRoute,
+  path: 'settings/pipedrive-sync',
+  component: function PipedriveSyncRoute() {
+    const { pipedriveSync, pipelines } = pipedriveSyncRoute.useRouteContext()
+    return <PipedriveSyncPage api={pipedriveSync} pipelines={(id) => pipelines.list(id)} />
+  },
+})
+
 // Налаштування → Поля (тикет crm-fields/05).
 const fieldsSettingsRoute = createRoute({
   getParentRoute: () => projectRoute,
@@ -811,6 +829,7 @@ const routeTree = rootRoute.addChildren([
       apiKeysRoute,
       webhooksRoute,
       intakeSourcesRoute,
+      pipedriveSyncRoute,
       historyRoute,
       trashRoute,
       dealCardRoute,
@@ -859,6 +878,8 @@ export interface AppRouterOptions {
   webhooks?: WebhooksApi
   /** Только в тестах: подставной клиент экрана «Джерела». В браузере — запросы к API. */
   intakeSources?: IntakeSourcesApi
+  /** Только в тестах: подставной клиент экрана «Синхронізація з Pipedrive». В браузере — запросы к API. */
+  pipedriveSync?: PipedriveSyncApi
   /** Только в тестах: подставной клиент экрана «Задачі». В браузере — запросы к API. */
   tasksScreen?: TasksScreenApi
   /** Только в тестах: подставной клиент календаря «Задачі». В браузере — запросы к API. */
@@ -895,6 +916,7 @@ export function createAppRouter({
   apiKeys = createApiKeysApi(),
   webhooks = createWebhooksApi(),
   intakeSources = createIntakeSourcesApi(),
+  pipedriveSync = createPipedriveSyncApi(),
   webhookAlerts,
   duplicates = createDuplicatesApi(),
   duplicatesCounter,
@@ -922,6 +944,7 @@ export function createAppRouter({
     apiKeys,
     webhooks,
     intakeSources,
+    pipedriveSync,
     webhookAlerts,
     duplicates,
     duplicatesCounter,

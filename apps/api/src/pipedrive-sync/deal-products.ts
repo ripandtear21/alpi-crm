@@ -6,7 +6,16 @@ import { MAX_AMOUNT } from '../deals/store.ts'
 import type { PipedriveSyncClient } from '../pipedrive-filters/client.ts'
 import { withSyncProject } from './context.ts'
 import { DEAL_PRODUCTS_KEY, writeUnmappedSection } from './fields.ts'
-import { flushIssues, newIssues, PENDING_LINK, type PendingIssues } from './issues.ts'
+import {
+  DEAL_PRODUCT_ENTITY,
+  flushIssues,
+  newIssues,
+  PENDING_LINK,
+  type PendingIssues,
+  PRODUCT_ARCHIVED,
+  resolveRejected,
+  withRejectedIssue,
+} from './issues.ts'
 import { findLinked, PIPEDRIVE_SOURCE, type PipedriveIssueKey, relink } from './links.ts'
 import {
   isNewer,
@@ -56,7 +65,7 @@ const DEAL_PRODUCTS_PATH = '/api/v2/deals/products'
 export const DEAL_PRODUCTS_INCLUDE_FIELDS = 'products_count'
 
 /** Сущность проблем; тип ссылки строки. */
-const ENTITY = 'deal_product'
+const ENTITY = DEAL_PRODUCT_ENTITY
 
 /** Количество строки, как у строк API (deals/lines.ts). */
 const MAX_QUANTITY = 1_000_000
@@ -247,7 +256,7 @@ interface ProjectView {
   live: Set<number>
   /** id Pipedrive сделки, у копии которой есть строки со ссылкой `deal_product` или FIELD_LINE. */
   lined: Set<number>
-  /** id Pipedrive сделки с открытой PENDING_LINK строк товаров. */
+  /** id Pipedrive сделки с открытой проблемой строк товаров (PENDING_LINK, PRODUCT_ARCHIVED). */
   issues: Set<number>
 }
 
@@ -306,7 +315,7 @@ async function projectView(trx: Transaction<Database>, ids: number[]): Promise<P
     .selectFrom('pipedrive_issue')
     .select('pipedrive_id')
     .where('entity', '=', ENTITY)
-    .where('code', '=', PENDING_LINK)
+    .where('code', 'in', [PENDING_LINK, PRODUCT_ARCHIVED])
     .where('resolved_at', 'is', null)
     .where('pipedrive_id', 'in', keys)
     .execute()
@@ -395,14 +404,22 @@ async function settleDeal(
     if (live) copies += 1
     if (!live) {
       // Сделки здесь нет (удалена, перенесена, ещё не записана): проблемы её строк здесь — ничьи.
-      if (view.issues.has(pdId)) issues.resolve.push(issueKey(projectId, pdId))
+      if (view.issues.has(pdId)) {
+        issues.resolve.push(issueKey(projectId, pdId))
+        issues.resolve.push({ ...issueKey(projectId, pdId), code: PRODUCT_ARCHIVED })
+      }
       continue
     }
     // Сделка без товаров и без строк синхронизации — писать нечего.
     if (wanted === 0 && !view.lined.has(pdId) && !view.issues.has(pdId)) continue
+    // Отказ триггера (товар в архиве, DP001) — проблема строк сделки в этом проекте (тикет 21);
+    // записанные строки её закрывают (resolveRejected в writeLines).
+    const rejectedKey = { entity: ENTITY, pipedriveId: pdId, projectId }
     writes.push(
-      await withSyncProject(db, projectId, (trx) =>
-        writeLines(trx, projectId, pdId, expected, issues, fieldLines),
+      await withRejectedIssue(db, rejectedKey, () =>
+        withSyncProject(db, projectId, (trx) =>
+          writeLines(trx, projectId, pdId, expected, issues, fieldLines),
+        ),
       ),
     )
   }
@@ -521,6 +538,7 @@ async function writeLines(
           .executeTakeFirst()
   if (!deal || (await pipedriveIds(trx, 'deal', [deal.id])).get(deal.id) !== dealPipedriveId) {
     issues.resolve.push(key)
+    await resolveRejected(trx, projectId, ENTITY, dealPipedriveId)
     return result
   }
 
@@ -631,6 +649,7 @@ async function writeLines(
       result[k] += counts[k]
     }
   }
+  await resolveRejected(trx, projectId, ENTITY, dealPipedriveId)
   if (result.pending > 0) issues.raise.push({ ...key, blocking: true })
   else issues.resolve.push(key)
   return result

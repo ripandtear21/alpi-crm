@@ -184,4 +184,26 @@ describe('docker-compose.yml', () => {
     expect(api).toContain('\n      WEBHOOK_SECRET_KEY: ${WEBHOOK_SECRET_KEY:-}\n')
     expect(api).not.toMatch(/^\s*WEBHOOK_ALLOW_INSECURE_URLS\s*:/m)
   })
+
+  it('сервис api получает токен и настройки синхронизации с Pipedrive из .env, токена в файле нет (тикет crm-pipedrive-sync/21)', () => {
+    const compose = readFileSync(
+      path.resolve(import.meta.dirname, '../../../docker-compose.yml'),
+      'utf8',
+    ).replaceAll('\r\n', '\n')
+    const api = /\n {2}api:\n((?: {4}.*\n|\s*\n)+)/.exec(compose)?.[1] ?? ''
+    for (const name of [
+      'PIPEDRIVE_API_TOKEN',
+      'PIPEDRIVE_SYNC_POLL_MINUTES',
+      'PIPEDRIVE_SYNC_RECONCILE_CRON',
+      'PIPEDRIVE_SYNC_BACKGROUND_SHARE',
+    ]) {
+      // Только подстановка из окружения: значение в файл не попадает.
+      expect(api).toContain(`\n      ${name}: \${${name}:-}\n`)
+    }
+    // Настройки синхронизации, которые читает config.ts, переданы все.
+    const source = readFileSync(path.resolve(import.meta.dirname, 'config.ts'), 'utf8')
+    const read = new Set([...source.matchAll(/env\.(PIPEDRIVE_[A-Z_]+)/g)].map((m) => m[1]))
+    expect(read.size).toBeGreaterThan(0)
+    for (const name of read) expect(api, name).toContain(`      ${name}: `)
+  })
 })

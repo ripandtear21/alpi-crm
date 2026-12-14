@@ -49,6 +49,7 @@ import { notificationsRoutes } from './notifications/routes.ts'
 import { DOCS_CSP, DOCS_HTML, v1Document, validationHook } from './openapi/openapi.ts'
 import { organizationListRoutes } from './organizations/list.ts'
 import { organizationsRoutes } from './organizations/organizations.ts'
+import { pipedriveSyncStatusRoutes } from './pipedrive-sync/status-routes.ts'
 import { pipelinesRoutes } from './pipelines/pipelines.ts'
 import { OPEN_STAGE_DEALS, type StageDealsChecker } from './pipelines/stage-deals.ts'
 import { preferencesRoutes } from './preferences/routes.ts'
@@ -236,6 +237,9 @@ function v1Routes({
       .route('/webhook-endpoints', webhookEndpointsRoutes(webhooks))
       // Источники регистраций и их ключи (тикет crm-intake/03): только по сессии.
       .route('/intake-sources', intakeSourcesRoutes())
+      // Состояние синхронизации с Pipedrive и её проблемы (тикет crm-pipedrive-sync/21): только
+      // сессией администратора проекта; в описании OpenAPI — со схемой `session`.
+      .route('/pipedrive-sync', pipedriveSyncStatusRoutes())
   )
 }
 

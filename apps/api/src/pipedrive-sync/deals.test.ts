@@ -1301,6 +1301,33 @@ describe('запись', () => {
     ])
   })
 
+  it('причина проигрыша в архиве CRM (DL002) — блокирующая LOST_REASON_ARCHIVED в проекте маршрута (тикет 21); записанная версия её закрывает', async () => {
+    const reasonId = await linked('lost_reason', 'Дорого', alpi)
+    if (reasonId === null) throw new Error('нет причины «Дорого»')
+    await sync.owner
+      .updateTable('lost_reason')
+      .set({ archived_at: sql`now()` })
+      .where('id', '=', reasonId)
+      .execute()
+    const lost = { person_id: 924, status: 'lost', lost_reason: 'Дорого', lost_time: T1 }
+    // Ошибка одной записи идёт дальше — в failed итога (entities.ts), как раньше.
+    await expect(upsert(deal(1500, lost))).rejects.toMatchObject({ code: 'DL002' })
+    expect(await copies(1500)).toEqual([])
+    expect(await openIssues(1500)).toEqual([
+      { code: 'LOST_REASON_ARCHIVED', project_id: alpi, blocking: true },
+    ])
+
+    // Причину вернули из архива — следующая версия записана, проблема закрыта.
+    await sync.owner
+      .updateTable('lost_reason')
+      .set({ archived_at: null })
+      .where('id', '=', reasonId)
+      .execute()
+    const [write] = await upsert(deal(1500, { ...lost, update_time: T2 }))
+    expect(write?.outcome).toBe('created')
+    expect(await openIssues(1500)).toEqual([])
+  })
+
   it('исходящих событий нет, журнал пуст; обязательные поля этапа не мешают записи', async () => {
     await sync.owner
       .updateTable('field_definition')

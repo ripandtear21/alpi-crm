@@ -8,9 +8,10 @@ import {
   toDealProduct,
   writeDealProducts,
 } from './deal-products.ts'
-import { type DealSyncContext, mergeLinked, upsertDeal } from './deals.ts'
+import { type DealSyncContext, mergeLinked, trashLinked, upsertDeal } from './deals.ts'
 import { syncDictionaries } from './dictionaries.ts'
 import { DEAL_PRODUCTS_KEY } from './fields.ts'
+import { raiseIssue } from './links.ts'
 import { setRoute } from './routes.ts'
 import { type SyncDatabase, startSyncDatabase } from './test-db.ts'
 
@@ -620,6 +621,80 @@ describe('writeDealProducts', () => {
     expect(await lines(await dealId(1006))).toEqual([])
     expect(await lines(owner)).toEqual(before)
   })
+
+  it('PRODUCT_ARCHIVED (отказ DP001, тикет 21): записанные строки закрывают её в проекте сделки, проект без копии — тоже', async () => {
+    // Отказ DP001 — гонка архивации товара с записью строки (поиск товара архивные пропускает):
+    // открытие проблемы проверяет issues.test.ts, здесь — её закрытие проходом строк.
+    for (const projectId of [alpi, franch]) {
+      await raiseIssue(sync.appDb, {
+        entity: 'deal_product',
+        pipedriveId: 1002,
+        projectId,
+        code: 'PRODUCT_ARCHIVED',
+        blocking: true,
+      })
+    }
+    expect(await openIssues(1002)).toHaveLength(2)
+    await pass([deal(1002, { products_count: 0 })])
+    expect(await openIssues(1002)).toEqual([])
+  })
+
+  it('отказ DP001 при записи строки — открытая блокирующая PRODUCT_ARCHIVED в проекте сделки (тикет 21)', async () => {
+    await upsertDeal(ctx, deal(1800, { products_count: 1 }))
+    pdLines = [line(7801, 1800, PRO)]
+    // Гонка: товар уходит в архив между поиском товара и вставкой строки. Триггер теста идёт
+    // раньше триггера базы (по имени), архивирует товар строки — триггер базы отвечает DP001;
+    // запись откатывается вместе с архивацией.
+    await sql`
+      create function test_archive_race() returns trigger language plpgsql security definer as $$
+      begin
+        update product set archived_at = now() where id = new.product_id;
+        return new;
+      end
+      $$
+    `.execute(sync.owner)
+    await sql`
+      create trigger a_test_archive_race before insert on deal_product
+        for each row execute function test_archive_race()
+    `.execute(sync.owner)
+    try {
+      await expect(pass([deal(1800, { products_count: 1 })])).rejects.toMatchObject({
+        code: 'DP001',
+      })
+    } finally {
+      await sql`drop trigger a_test_archive_race on deal_product`.execute(sync.owner)
+      await sql`drop function test_archive_race()`.execute(sync.owner)
+    }
+    expect(await openIssues(1800)).toEqual([
+      { project_id: alpi, code: 'PRODUCT_ARCHIVED', blocking: true },
+    ])
+    expect(await lines(await dealId(1800))).toEqual([])
+
+    // Гонки больше нет — строка записана, проблема закрыта.
+    const [write] = await pass([deal(1800, { products_count: 1 })])
+    expect(write).toMatchObject({ projectId: alpi, created: 1 })
+    expect(await openIssues(1800)).toEqual([])
+  })
+
+  for (const [way, pdId] of [
+    ['удалена в Pipedrive', 1801],
+    ['слита с другой', 1802],
+  ] as const) {
+    it(`сделка ${way} — её PRODUCT_ARCHIVED закрывается (сверка ушедшую сделку не перечитает)`, async () => {
+      await upsertDeal(ctx, deal(pdId))
+      await raiseIssue(sync.appDb, {
+        entity: 'deal_product',
+        pipedriveId: pdId,
+        projectId: alpi,
+        code: 'PRODUCT_ARCHIVED',
+        blocking: true,
+      })
+      expect(await openIssues(pdId)).toHaveLength(1)
+      if (pdId === 1801) await trashLinked(sync.appDb, pdId)
+      else await mergeLinked(sync.appDb, pdId, 1001)
+      expect(await openIssues(pdId)).toEqual([])
+    })
+  }
 
   it('запись синхронизации не создаёт событий и записей журнала', async () => {
     expect(await sync.owner.selectFrom('webhook_event').select('id').execute()).toEqual([])

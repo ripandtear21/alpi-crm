@@ -15,11 +15,16 @@ import {
 } from './fields.ts'
 import {
   DEAL_LABEL_LIMIT,
+  DEAL_PRODUCT_ENTITY,
+  DEAL_REJECTED_ISSUES,
   flushIssues,
   newIssues,
   PENDING_LABEL,
   PENDING_LINK,
   type PendingIssues,
+  PRODUCT_ARCHIVED,
+  resolveRejected,
+  withRejectedIssue,
 } from './issues.ts'
 import {
   findLinked,
@@ -104,6 +109,7 @@ export const NO_CONTACT = 'NO_CONTACT'
 /**
  * Проблемы сделки в проекте: закрываются, когда сделка записана, удалена или слита. Проблемы меток
  * (тикет 24) — тоже: запись меток после записи сделки (labels.ts) открывает их снова, если нужно.
+ * Отказ триггера (этап удалён, причина проигрыша в архиве — тикет 21) — тоже.
  */
 const DEAL_ISSUE_CODES = [
   OPEN_DEAL_CONFLICT,
@@ -112,6 +118,7 @@ const DEAL_ISSUE_CODES = [
   PENDING_LINK,
   DEAL_LABEL_LIMIT,
   PENDING_LABEL,
+  ...DEAL_REJECTED_ISSUES,
 ] as const
 
 /** Сущность Pipedrive в проблемах и `pipedrive_unmapped`. */
@@ -324,7 +331,8 @@ async function dealRow(trx: Transaction<Database>, pipedriveId: number) {
 type DealRow = NonNullable<Awaited<ReturnType<typeof dealRow>>>
 
 /**
- * Закрывает открытые проблемы сделки (DEAL_ISSUE_CODES) в проекте транзакции; с версией
+ * Закрывает открытые проблемы сделки (DEAL_ISSUE_CODES) и отказ DP001 её строк товаров
+ * (PRODUCT_ARCHIVED) в проекте транзакции; с версией
  * `version` — только проблемы без версии или не новее её (тикет 16): проблему, которую подняла
  * более новая версия, старая не закрывает.
  */
@@ -336,9 +344,15 @@ async function resolveDealIssues(
   await trx
     .updateTable('pipedrive_issue')
     .set({ resolved_at: sql`now()` })
-    .where('entity', '=', ENTITY)
+    .where((eb) =>
+      eb.or([
+        eb.and([eb('entity', '=', ENTITY), eb('code', 'in', [...DEAL_ISSUE_CODES])]),
+        // Отказ DP001 строк товаров (тикет 21): сделка ушла из проекта (удалена, слита,
+        // перенесена) — её строки здесь больше не пишутся, и сверка ушедшую сделку не перечитает.
+        eb.and([eb('entity', '=', DEAL_PRODUCT_ENTITY), eb('code', '=', PRODUCT_ARCHIVED)]),
+      ]),
+    )
     .where('pipedrive_id', '=', String(pipedriveId))
-    .where('code', 'in', [...DEAL_ISSUE_CODES])
     .where('resolved_at', 'is', null)
     .where(notNewerThan(version))
     .execute()
@@ -871,6 +885,7 @@ async function writeDeal(
   })
   if (!resolved.displaced)
     issues.resolve.push(dealKey(projectId, pd.pipedriveId, OPEN_DEAL_CONFLICT))
+  await resolveRejected(trx, projectId, ENTITY, pd.pipedriveId, pd.updatedAt)
   return { id, outcome: row ? 'updated' : 'created', current: true }
 }
 
@@ -920,8 +935,16 @@ export async function upsertDeal(ctx: DealSyncContext, raw: unknown): Promise<De
   // Проблемы прохода — с версией этой записи (тикет 16): старая версия не закроет проблему более
   // новой, заблокированной здесь или в другом проекте.
   const issues = newIssues(pd.updatedAt)
-  const { current, ...write } = await withSyncProject(ctx.db, projectId, (trx) =>
-    writeDeal(trx, ctx, projectId, pd, raw, issues),
+  // Отказ триггера (этап удалён, причина проигрыша в архиве) — проблема в проекте маршрута
+  // (тикет 21); записанная копия её закрывает (resolveRejected в writeDeal).
+  const rejectedKey = {
+    entity: ENTITY,
+    pipedriveId: pd.pipedriveId,
+    projectId,
+    version: pd.updatedAt,
+  }
+  const { current, ...write } = await withRejectedIssue(ctx.db, rejectedKey, () =>
+    withSyncProject(ctx.db, projectId, (trx) => writeDeal(trx, ctx, projectId, pd, raw, issues)),
   )
   await flushIssues(ctx.db, issues)
   const writes: DealWrite[] = [{ projectId, ...write }]
