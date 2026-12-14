@@ -27,11 +27,17 @@ Source: решения владельца 2026-12-04 (синхронизация
 ## Done when
 
 - [ ] Тест (поддельный Pipedrive): изменённая сделка после опроса — в CRM; курсор сдвинулся; второй опрос без изменений не пишет ничего.
+  - evidence: test-run pass · pnpm vitest run apps/api/src/pipedrive-sync/ exit 0 · mac - · 899a17a9
 - [ ] Тест: событие со старым `update_time` после нового — CRM хранит новое.
+  - evidence: test-run pass · pnpm vitest run apps/api/src/pipedrive-sync/ exit 0 · mac - · 899a17a9
 - [ ] Тест: сверка — сделка, удалённая в Pipedrive, в корзине CRM, не стёрта; контакт, объединённый в Pipedrive, — ссылка у победителя, проигравший в корзине; пропущенная опросом запись дописана.
+  - evidence: test-run pass · pnpm vitest run apps/api/src/pipedrive-sync/ exit 0 · mac - · 899a17a9
 - [ ] Тест: строка `pipedrive_inbox` обработана один раз, `processed_at` проставлен.
+  - evidence: test-run pass · pnpm vitest run apps/api/src/pipedrive-sync/ exit 0 · mac - · 899a17a9
 - [ ] Тест: без `PIPEDRIVE_API_TOKEN` или без проекта в зеркале задачи не ставятся; токен не попадает в журнал задач.
+  - evidence: test-run pass · pnpm vitest run apps/api/src/jobs/jobs.test.ts apps/api/src/config.test.ts exit 0 · mac - · 899a17a9
 - [ ] Тест: `PipedriveBlocked` — задача завершается, курсор не сдвинут.
+  - evidence: test-run pass · pnpm vitest run apps/api/src/pipedrive-sync/ exit 0 · mac - · 899a17a9
 - [ ] `pnpm verify` зелёный.
 
 Проверка: max-review и линза безопасности (`security`) — удаления и объединения (потеря данных), токен в окружении.
