@@ -7,6 +7,7 @@ import {
   type PipedriveClient,
   PipedriveError,
   type PipedriveSyncClient,
+  PipedriveUnavailable,
 } from '../pipedrive-filters/client.ts'
 import { sqlState } from '../roles/roles.ts'
 import { withSyncProject } from './context.ts'
@@ -25,7 +26,13 @@ import {
 import { flushIssues, newIssues } from './issues.ts'
 import { findLinked, type PipedriveEntityType } from './links.ts'
 import { pdTime } from './pd-schema.ts'
-import { isPipedriveStop, mirrorProjects, type RecordFailure, readCursors } from './poll.ts'
+import {
+  isPipedriveStop,
+  mirrorProjects,
+  pipedriveEndsPass,
+  type RecordFailure,
+  readCursors,
+} from './poll.ts'
 import { ensureOwner, fetchUsers, type SyncedUser } from './users.ts'
 
 // История сделок из changelog Pipedrive (тикет crm-pipedrive-sync/19; ADR 0008; spec.md, «Модель
@@ -588,15 +595,14 @@ async function progress(
 
 /**
  * Ошибка, после которой запуск не продолжается: остановка расхода (доля, лимит, блокировка
- * Cloudflare), недействительный токен, 429 без конца, сеть до Pipedrive, соединение с базой.
- * Остальное — отказ по одной сделке.
+ * Cloudflare), недействительный токен, 429 без конца, сеть до Pipedrive (`pipedriveEndsPass`),
+ * соединение с базой. Остальное — отказ по одной сделке: и ошибки Pipedrive без HTTP-кода
+ * (таймаут, не JSON, не список, тот же курсор, повтор страниц) — они повторятся на той же
+ * сделке, а не на соседней.
  */
 function isFatal(error: unknown): boolean {
-  if (isPipedriveStop(error)) return true
-  if (error instanceof PipedriveError) {
-    const status = pipedriveStatus(error)
-    return status === null || status === 401 || status === 429
-  }
+  if (pipedriveEndsPass(error)) return true
+  if (error instanceof PipedriveError) return false
   const code = sqlState(error)
   if (typeof code === 'string') {
     // Классы SQLSTATE 08 (соединение), 57P (остановка сервера), 53300 (нет соединений) и коды
@@ -606,10 +612,15 @@ function isFatal(error: unknown): boolean {
   return error instanceof Error && /Connection terminated/i.test(error.message)
 }
 
-/** Код отказа по сделке: HTTP_<код> (Pipedrive), DB_<SQLSTATE> (база), ERROR (другое). */
+/**
+ * Код отказа по сделке: HTTP_<код> (Pipedrive), PD_UNAVAILABLE (сеть до Pipedrive), PD_PROTOCOL
+ * (ответ Pipedrive не того вида), DB_<SQLSTATE> (база), ERROR (другое).
+ */
 function failureCode(error: unknown): string {
   const status = pipedriveStatus(error)
   if (status !== null) return `HTTP_${status}`
+  if (error instanceof PipedriveUnavailable) return 'PD_UNAVAILABLE'
+  if (error instanceof PipedriveError) return 'PD_PROTOCOL'
   const code = sqlState(error)
   return typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code) ? `DB_${code}` : 'ERROR'
 }
@@ -780,16 +791,23 @@ export async function runHistory(opts: HistoryJobOptions): Promise<HistoryResult
       }
     }
   } catch (error) {
-    // Остановка расхода (доля суток, дневной лимит, блокировка) или сбой: сделка в работе — на
-    // повтор.
-    await updateState(db, (s) =>
-      finish(
-        s,
-        null,
-        s.inFlight === null || s.retry.includes(s.inFlight) ? s.retry : [s.inFlight, ...s.retry],
-      ),
-    )
-    if (!isPipedriveStop(error)) {
+    // Остановка расхода (доля суток, дневной лимит, блокировка): сделка в работе — в начало
+    // повтора, попытка не считается. Другой обрыв (401, 429, сеть, база) — тоже в начало, но с
+    // попыткой: сделка, на которой запуск обрывается раз за разом, после HISTORY_MAX_ATTEMPTS
+    // остаётся в отказах, а не первой в очереди каждую ночь.
+    const stop = isPipedriveStop(error)
+    await updateState(db, (s) => {
+      const id = s.inFlight
+      if (id === null) return finish(s, null)
+      const key = String(id)
+      const attempts = (s.failures[key]?.attempts ?? 0) + 1
+      const failures = stop
+        ? s.failures
+        : { ...s.failures, [key]: { code: failureCode(error), attempts } }
+      const again = (stop || attempts < HISTORY_MAX_ATTEMPTS) && !s.retry.includes(id)
+      return { ...finish(s, null, again ? [id, ...s.retry] : s.retry), failures }
+    })
+    if (!stop) {
       await recordRun(db, lastRun('error')).catch(() => undefined)
       throw error
     }

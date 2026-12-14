@@ -8,6 +8,7 @@ import {
   type PagePosition,
 } from '../filters/page.ts'
 import { LOAD_ENTITIES } from './entities.ts'
+import { HISTORY_STATE_ENTITY } from './history-state.ts'
 import { PIPEDRIVE_SOURCE } from './links.ts'
 import { RECONCILE_STATE_ENTITY } from './reconcile.ts'
 
@@ -37,7 +38,7 @@ export const WEBHOOK_SILENT_MS = 24 * 60 * 60 * 1000
  * `{ done, total }` (числа; остальные ключи состояния здесь не читаются). Строки нет или в ней
  * нет обоих чисел — загрузка не начиналась (null).
  */
-export const BACKFILL_ENTITIES = { history: 'deal_history', files: 'file' } as const
+export const BACKFILL_ENTITIES = { history: HISTORY_STATE_ENTITY, files: 'file' } as const
 
 /**
  * Курсоры, по которым считается последний опрос: все сущности опроса, кроме полей — их описания

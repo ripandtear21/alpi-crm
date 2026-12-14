@@ -152,25 +152,33 @@ export async function historyState(db: Kysely<Database>): Promise<HistoryState> 
 /**
  * Точка опроса и сверки (poll.ts, reconcile.ts): сделки `pdDealIds`, записанные заново после
  * своего прохода истории, — в очередь на повтор. Сделка ещё не пройдена (id меньше `after`, проход
- * не закончен) — её история и так прочитается проходом позже. Очередь полна — не ставится.
+ * не закончен) — её история и так прочитается проходом позже. Очередь полна — не ставится, число
+ * не поставленных — в журнал `log`.
  */
 export async function queueDealHistory(
   db: Kysely<Database>,
   pdDealIds: Iterable<number>,
+  log?: (line: string) => void,
 ): Promise<number> {
   const ids = [...new Set(pdDealIds)].filter((id) => Number.isSafeInteger(id) && id > 0)
   if (ids.length === 0) return 0
   let queued = 0
+  let dropped = 0
   await updateState(db, (state) => {
     const { after, complete } = state
     if (after === null && !complete) return null
     const present = new Set(state.retry)
     const room = Math.max(0, HISTORY_RETRY_LIMIT - state.retry.length)
-    const add = ids
-      .filter((id) => (complete || id >= (after ?? 0)) && !present.has(id))
-      .slice(0, room)
+    const due = ids.filter((id) => (complete || id >= (after ?? 0)) && !present.has(id))
+    const add = due.slice(0, room)
     queued = add.length
+    dropped = due.length - add.length
     return add.length === 0 ? null : { ...state, retry: [...state.retry, ...add] }
   })
+  if (dropped > 0) {
+    log?.(
+      `История Pipedrive: очередь повтора полна (${HISTORY_RETRY_LIMIT}) — не поставлено сделок: ${dropped}`,
+    )
+  }
   return queued
 }

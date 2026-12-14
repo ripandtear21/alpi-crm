@@ -6,6 +6,7 @@ import {
   PipedriveBudgetExceeded,
   PipedriveDailyLimit,
   PipedriveError,
+  PipedriveUnavailable,
 } from '../pipedrive-filters/client.ts'
 import { sqlState } from '../roles/roles.ts'
 import type { ArchiveList } from './archive.ts'
@@ -192,8 +193,8 @@ export async function oneRecord<T>(
     return await fn()
   } catch (error) {
     const status = pipedriveStatus(error)
-    // 401 — токен недействителен, 429 — лимит: это не отказ по записи, а остановка прохода.
-    if (isPipedriveStop(error) || status === null || status === 401 || status === 429) throw error
+    // Без HTTP-кода (ошибка формата ответа, база) опрос тоже прерывается: запись догонит сверка.
+    if (pipedriveEndsPass(error) || status === null) throw error
     failed.push({ entity, id, code: `HTTP_${status}` })
     return null
   }
@@ -503,6 +504,7 @@ async function poll(opts: SyncOptions, projects: ReadonlySet<string>): Promise<P
         const at = updateTime(raw)
         return at !== null && at >= since ? (recordId(raw) ?? []) : []
       }),
+      opts.log,
     )
     await done('deal', deals, result)
     await done('deal_product', [], products)
@@ -794,6 +796,17 @@ export function isPipedriveStop(error: unknown): boolean {
     error instanceof PipedriveDailyLimit ||
     error instanceof PipedriveBudgetExceeded
   )
+}
+
+/**
+ * Ошибка Pipedrive, после которой проход не продолжается, чья бы запись ни была в работе:
+ * остановка расхода, 401 (токен недействителен), 429 (лимит не отпустил), запрос не дошёл до
+ * Pipedrive (сеть). Общая для опроса (`oneRecord`) и истории сделок (`history.ts`).
+ */
+export function pipedriveEndsPass(error: unknown): boolean {
+  if (isPipedriveStop(error) || error instanceof PipedriveUnavailable) return true
+  const status = pipedriveStatus(error)
+  return status === 401 || status === 429
 }
 
 /**

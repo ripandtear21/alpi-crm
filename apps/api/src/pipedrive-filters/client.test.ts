@@ -1,5 +1,5 @@
 import { inspect } from 'node:util'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   createPipedriveClient,
   createRateGate,
@@ -11,6 +11,7 @@ import {
   PipedriveBudgetExceeded,
   PipedriveDailyLimit,
   PipedriveError,
+  PipedriveUnavailable,
   requestWeight,
 } from './client.ts'
 
@@ -172,19 +173,23 @@ describe('createPipedriveClient', () => {
     expect(message).not.toMatch(/unauthorized/)
   })
 
-  it('success: false, не JSON и сбой сети — ошибка без токена', async () => {
-    const cases: Array<() => Response> = [
-      () => json({ success: false, error: TOKEN }),
-      () => new Response(`<html>${TOKEN}</html>`, { status: 200 }),
-      () => {
-        throw new TypeError(`fetch failed ${TOKEN}`)
-      },
+  it('success: false, не JSON и сбой сети — ошибка без токена; только сбой сети — PipedriveUnavailable', async () => {
+    const cases: Array<[() => Response, boolean]> = [
+      [() => json({ success: false, error: TOKEN }), false],
+      [() => new Response(`<html>${TOKEN}</html>`, { status: 200 }), false],
+      [
+        () => {
+          throw new TypeError(`fetch failed ${TOKEN}`)
+        },
+        true,
+      ],
     ]
-    for (const answer of cases) {
+    for (const [answer, unavailable] of cases) {
       const { fetch } = fakeFetch(answer)
       const client = createPipedriveClient({ token: TOKEN, fetch, ...fakeClock() })
       const error = await client.get('/users').catch((e: unknown) => e)
       expect(error).toBeInstanceOf(PipedriveError)
+      expect(error instanceof PipedriveUnavailable).toBe(unavailable)
       expect((error as Error).message).not.toContain(TOKEN)
     }
   })
@@ -528,27 +533,48 @@ describe('createPipedriveClient: всплеск и блокировка', () => 
   })
 
   it('общий gate: два клиента одного токена вместе не чаще заданного всплеска; 429 одного, 403 другого — блокировка', async () => {
-    // Настоящие часы: у каждого клиента свой всплеск выше общего (1000 в секунду), общий — 50 в
-    // секунду (промежуток 20 мс); запросы двух клиентов идут вперемешку.
-    const at: number[] = []
-    const { fetch } = fakeFetch(() => {
-      at.push(Date.now())
-      return v1Page([])
-    })
-    const gate = createRateGate(50)
-    const a = createPipedriveClient({ token: TOKEN, fetch, gate, requestsPerSecond: 1000 })
-    const b = createPipedriveClient({ token: TOKEN, fetch, gate, requestsPerSecond: 1000 })
-    await Promise.all(
-      [a, b].map(async (client) => {
-        for (let i = 0; i < 4; i++) await client.get('/users')
-      }),
-    )
-    expect(at).toHaveLength(8)
-    // Таймеры и миллисекунды часов неточны на 1–2 мс; без общего gate промежутки были бы ~1 мс.
-    for (let i = 1; i < at.length; i++) {
-      expect((at[i] ?? 0) - (at[i - 1] ?? 0)).toBeGreaterThanOrEqual(15)
+    // Поддельные таймеры vitest — одни часы для sleep, now и времени запроса; время идёт, только
+    // когда все ждут таймера (у fakeClock sleep сдвигает часы сразу, и для соседнего клиента время
+    // прыгает раньше, чем он проснулся). У каждого клиента свой всплеск выше общего (1000 в
+    // секунду), общий — 10 в секунду (промежуток 100 мс); запросы двух клиентов идут вперемешку.
+    vi.useFakeTimers({ now: 1_000_000 })
+    try {
+      const at: number[] = []
+      const { fetch } = fakeFetch(() => {
+        at.push(Date.now())
+        return v1Page([])
+      })
+      const gate = createRateGate(10)
+      const clock = {
+        sleep: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+        now: () => Date.now(),
+      }
+      const a = createPipedriveClient({
+        token: TOKEN,
+        fetch,
+        gate,
+        requestsPerSecond: 1000,
+        ...clock,
+      })
+      const b = createPipedriveClient({
+        token: TOKEN,
+        fetch,
+        gate,
+        requestsPerSecond: 1000,
+        ...clock,
+      })
+      const run = Promise.all(
+        [a, b].map(async (client) => {
+          for (let i = 0; i < 4; i++) await client.get('/users')
+        }),
+      )
+      await vi.runAllTimersAsync()
+      await run
+      // Без общего gate промежутки были бы 0–1 мс (свой всплеск клиента).
+      expect(at.slice(1).map((t, i) => t - (at[i] ?? 0))).toEqual(Array(7).fill(100))
+    } finally {
+      vi.useRealTimers()
     }
-    expect((at[7] ?? 0) - (at[0] ?? 0)).toBeGreaterThanOrEqual(7 * 20 - 7)
     expect(() => createRateGate(0)).toThrow(PipedriveError)
 
     const shared = createRateGate()

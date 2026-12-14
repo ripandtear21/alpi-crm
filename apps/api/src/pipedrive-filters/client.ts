@@ -149,6 +149,14 @@ export class PipedriveError extends Error {
   override name = 'PipedriveError'
 }
 
+/**
+ * Запрос не дошёл до Pipedrive (сеть, DNS, соединение сброшено): отказ не по записи, а всего
+ * прохода. Таймаут ответа — обычная PipedriveError.
+ */
+export class PipedriveUnavailable extends PipedriveError {
+  override name = 'PipedriveUnavailable'
+}
+
 /** Запрос превысил бы предел `maxTokens` — он не отправлен. */
 export class PipedriveBudgetExceeded extends PipedriveError {
   override name = 'PipedriveBudgetExceeded'
@@ -215,8 +223,8 @@ export function createPipedriveClient(options: PipedriveClientOptions): Pipedriv
    * Последний ответ был `429` (до первого успешного): `403` после него — блокировка. С общим
    * `gate` — признак общий для клиентов токена.
    */
-  const limits: { rateLimited: boolean } = options.gate ?? { rateLimited: false }
-  const gate = options.gate ?? null
+  const gate: Pick<PipedriveRateGate, 'rateLimited'> & Partial<PipedriveRateGate> =
+    options.gate ?? { rateLimited: false }
   let blocked = false
 
   /** Учесть вес запроса перед отправкой; сверх `maxTokens` — ошибка, запрос не уходит. */
@@ -250,7 +258,7 @@ export function createPipedriveClient(options: PipedriveClientOptions): Pipedriv
       const wait = lastRequestAt + minIntervalMs - now()
       if (wait > 0) await sleep(wait)
     }
-    if (gate) await gate.slot(sleep, now)
+    if (gate.slot) await gate.slot(sleep, now)
     lastRequestAt = now()
     // Таймер setTimeout, а не AbortSignal.timeout: его подменяют поддельные часы теста.
     const timeout = new AbortController()
@@ -267,7 +275,7 @@ export function createPipedriveClient(options: PipedriveClientOptions): Pipedriv
       if (timeout.signal.aborted) {
         throw new PipedriveError(`Pipedrive не ответил за ${timeoutMs / 1000} с: ${what}`)
       }
-      throw new PipedriveError(`Pipedrive недоступен: ${what}`)
+      throw new PipedriveUnavailable(`Pipedrive недоступен: ${what}`)
     } finally {
       clearTimeout(timer)
     }
@@ -290,7 +298,7 @@ export function createPipedriveClient(options: PipedriveClientOptions): Pipedriv
       const res = await send(url, what)
       remember(res.headers)
       if (res.status === 429) {
-        limits.rateLimited = true
+        gate.rateLimited = true
         await res.body?.cancel()
         const wait = retryWaitMs(res.headers, attempt)
         if (wait > PIPEDRIVE_MAX_RETRY_WAIT_MS) {
@@ -306,7 +314,7 @@ export function createPipedriveClient(options: PipedriveClientOptions): Pipedriv
         await sleep(wait)
         continue
       }
-      if (res.status === 403 && limits.rateLimited) {
+      if (res.status === 403 && gate.rateLimited) {
         await res.body?.cancel()
         blocked = true
         throw blockedError()
@@ -317,7 +325,7 @@ export function createPipedriveClient(options: PipedriveClientOptions): Pipedriv
           `Pipedrive ответил ${res.status} на ${what}${statusHint(res.status)}`,
         )
       }
-      limits.rateLimited = false
+      gate.rateLimited = false
       let body: unknown
       try {
         body = await res.json()
