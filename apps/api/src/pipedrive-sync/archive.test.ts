@@ -33,7 +33,7 @@ describe('archive', () => {
     for (const bad of ['../2026-12-14', '2026-12-14/..', '/etc', '2026-12-14/../x', 'x']) {
       expect(() => runDir('/archive', bad)).toThrow(ArchiveError)
     }
-    expect(runDir('/archive', '2026-12-14-2')).toBe('/archive/2026-12-14-2')
+    expect(runDir('/archive', '2026-12-14-2')).toBe(join('/archive', '2026-12-14-2'))
   })
 
   it('список: файл 0600 без токена, строки JSON; чтение — те же записи', async () => {
