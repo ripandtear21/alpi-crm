@@ -9,7 +9,7 @@ Kind: pr · Epic: crm-pipedrive-sync · Ticket: 25 · PR: - · Language: ru
 
 ## 2. Какой флаг читается — флаг записи заметки в CRM
 
-Code: `apps/api/src/pipedrive-sync/notes.ts:312-315` · key lines: 313, 314
+Code: `apps/api/src/pipedrive-sync/notes.ts:313-316` · key lines: 314, 315
 ```ts
 function pinWanted(pd: PdNote, kind: TargetKind): boolean {
   if (kind === 'deal') return pd.dealPipedriveId !== null ? pd.pinnedTo.deal : pd.pinnedTo.lead
@@ -25,7 +25,7 @@ function pinWanted(pd: PdNote, kind: TargetKind): boolean {
 
 ## 3. Время закрепления — версия, которая закрепила; новая копия его наследует
 
-Code: `apps/api/src/pipedrive-sync/notes.ts:654-656` · key lines: 656
+Code: `apps/api/src/pipedrive-sync/notes.ts:658-660` · key lines: 660
 ```ts
   // Закрепление — флаг записи заметки в CRM; закреплённая и дальше хранит прежнее время, и в
   // новой копии тоже (смена организации или автора).
@@ -40,18 +40,20 @@ Code: `apps/api/src/pipedrive-sync/notes.ts:654-656` · key lines: 656
 
 ## 4. Предел 100 — первые по времени, остальные ждут с проблемой
 
-Code: `apps/api/src/pipedrive-sync/notes.ts:355-376` · key lines: 356, 357, 364, 365, 368, 373, 374
+Code: `apps/api/src/pipedrive-sync/notes.ts:358-380` · key lines: 359, 360, 364, 366, 368, 369, 373, 377, 378
 ```ts
     ) candidate
     where pinned_at is not null or waiting
     order by coalesce(pinned_at, updated_at), id
   `.execute(trx)
-  for (const [place, row] of rows.entries()) {
-    const key =
-      row.pipedrive_id === null
-        ? null
-        : noteKey(projectId, Number(row.pipedrive_id), NOTE_PIN_LIMIT)
-    const pinned = place < MAX_PINNED_NOTES
+  // Заметки CRM без ссылки Pipedrive (закреплены в CRM) занимают место, но не вытесняются:
+  // проблему им не поставить, и место к ним уже не вернулось бы.
+  let used = rows.filter((row) => row.pipedrive_id === null).length
+  for (const row of rows) {
+    if (row.pipedrive_id === null) continue
+    const key = noteKey(projectId, Number(row.pipedrive_id), NOTE_PIN_LIMIT)
+    const pinned = used < MAX_PINNED_NOTES
+    if (pinned) used += 1
     if (pinned !== (row.pinned_at !== null)) {
       await trx
         .updateTable('note')
@@ -59,22 +61,21 @@ Code: `apps/api/src/pipedrive-sync/notes.ts:355-376` · key lines: 356, 357, 364
         .where('id', '=', row.id)
         .execute()
     }
-    if (key === null) continue
     if (!pinned) issues.raise.push({ ...key, blocking: false })
     else if (row.waiting) issues.resolve.push(key)
   }
 }
 ```
 
-- Что делает: `balancePins` берёт живые заметки записи, которые закреплены или ждут (открыта `NOTE_PIN_LIMIT`), сортирует по времени закрепления (у ждущей — её `updated_at`, время версии Pipedrive) и закрепляет первые `MAX_PINNED_NOTES` (100, та же константа, что у API); остальные открепляет и поднимает им не блокирующую `NOTE_PIN_LIMIT`. Открытая проблема и есть признак «закреплена в Pipedrive, ждёт места»: отдельного столбца нет. Счёт идёт под той же рекомендательной блокировкой записи `note_pin:<id>`, что `pinAllowed` в API.
+- Что делает: `balancePins` берёт живые заметки записи, которые закреплены или ждут (открыта `NOTE_PIN_LIMIT`), и сортирует по времени закрепления (у ждущей — её `updated_at`, время версии Pipedrive). Заметки CRM без ссылки Pipedrive, закреплённые в CRM, сразу занимают места и не вытесняются. Заметки Pipedrive по порядку получают оставшиеся из `MAX_PINNED_NOTES` (100, та же константа, что у API); остальные открепляются и получают не блокирующую `NOTE_PIN_LIMIT`. Открытая проблема и есть признак «закреплена в Pipedrive, ждёт места»: отдельного столбца нет. Счёт идёт под той же рекомендательной блокировкой записи `note_pin:<id>`, что `pinAllowed` в API; тест держит её из другой транзакции и проверяет, что запись синхронизации ждёт.
 - Почему здесь: тикет, п. 2 — «больше 100 закреплённых у записи — первые 100 по времени, проблема не блокирующая». Хранить ожидание в проблеме, а не в новом столбце, — потому что тикет разрешает править только `notes.ts` и тест (миграции в нём нет); решение не записано отдельно, оно в «Результате».
 - Без него: сто первая закреплённая заметка нарушила бы предел API (`PIN_LIMIT_REACHED`), а заметка, вытесненная за предел, не вернулась бы, когда место освободилось.
 - Требование: [Что сделать, п. 2](../issues/25-pinned-notes.md#что-сделать)
-- Риски и пробелы test-ов: проблемы пишутся после коммита своей транзакцией; сбой на этом шаге теряет признак ожидания (долг [low] в «Результате»). При равном времени порядок — по uuid заметки CRM.
+- Риски и пробелы test-ов: проблемы пишутся после коммита своей транзакцией; сбой на этом шаге теряет признак ожидания (долг [low] в «Результате»). При равном времени порядок — по uuid заметки CRM. `writeNote` обновляет свою строку `note` до блокировки записи, чужие — под ней: две одновременные записи синхронизации по одной сделке могут взаимно заблокироваться (долг тикета 16, п. 9, назван в «Результате»).
 
 ## 5. Где пересчитывается предел — запись, уход к другой записи, корзина
 
-Code: `apps/api/src/pipedrive-sync/notes.ts:714-721` · key lines: 716, 718, 719, 721
+Code: `apps/api/src/pipedrive-sync/notes.ts:718-725` · key lines: 720, 722, 723, 725
 ```ts
   // Предел закреплённых — у записи заметки и у прежней, откуда она ушла (место освободилось).
   // По порядку id: две записи блокируются всегда в одном порядке.
@@ -86,7 +87,7 @@ Code: `apps/api/src/pipedrive-sync/notes.ts:714-721` · key lines: 716, 718, 719
   for (const record of records) await balancePins(trx, projectId, record, id, issues)
 ```
 
-- Что делает: после записи заметки предел пересчитывается у её записи и у прежней, если заметка ушла (место там освободилось). Своя `NOTE_PIN_LIMIT` сначала закрывается: `flushIssues` закрывает проблемы раньше, чем открывает, поэтому если заметка оказалась за пределом, `balancePins` откроет её снова. Своя заметка не считается ждущей по старой проблеме (`ownId`): открепили ждущую — она не закрепится. Корзина (`retireIn`, строки 590–593) тоже пересчитывает предел у записи ушедшей заметки.
+- Что делает: после записи заметки предел пересчитывается у её записи и у прежней, если заметка ушла (место там освободилось). Своя `NOTE_PIN_LIMIT` сначала закрывается: `flushIssues` закрывает проблемы раньше, чем открывает, поэтому если заметка оказалась за пределом, `balancePins` откроет её снова. Своя заметка не считается ждущей по старой проблеме (`ownId`): открепили ждущую — она не закрепится. Корзина (`retireIn`, строки 594–597) тоже пересчитывает предел у записи ушедшей заметки.
 - Почему здесь: `writeNote` и `retireIn` — единственные места, где синхронизация меняет живые заметки записи (тикет 14).
 - Без него: место, освобождённое удалением в Pipedrive или переносом заметки к другой сделке, осталось бы пустым, хотя заметки ждут.
 - Требование: [Что сделать, п. 2](../issues/25-pinned-notes.md#что-сделать)
@@ -100,19 +101,19 @@ Code: `apps/api/src/pipedrive-sync/notes.ts:714-721` · key lines: 716, 718, 719
 
 ## 7. Как проверено
 
-- `pnpm vitest run apps/api/src/pipedrive-sync/notes.test.ts` — exit 0, 30 тестов, из них 5 новых в разделе «закрепление» (API-стенд, настоящий PostgreSQL, запись ролью приложения, ответ `GET /v1/deals/:id/notes?pinned=true`).
+- `pnpm vitest run apps/api/src/pipedrive-sync/notes.test.ts` — exit 0, 31 тест, из них 6 новых в разделе «закрепление» (API-стенд, настоящий PostgreSQL, запись ролью приложения, ответ `GET /v1/deals/:id/notes?pinned=true`, блокировка записи из другой транзакции).
 - `pnpm vitest run apps/api/src/pipedrive-sync/load.test.ts apps/api/src/pipedrive-sync/entities.test.ts` — exit 0.
-- 12 мутантов `notes.ts` (флаг лида вместо сделки, флаг персоны, время новой версии вместо прежнего, без пересчёта в корзине и у прежней записи, `<=` вместо `<`, порядок по id, без закрытия проблемы ждущей, блокирующая проблема, без закрытия своей проблемы, без исключения своей заметки, без записи `pinned_at` в UPDATE) — каждый роняет `notes.test.ts`.
+- 12 мутантов `notes.ts` круга 1 (флаг лида вместо сделки, флаг персоны, время новой версии вместо прежнего, без пересчёта в корзине и у прежней записи, `<=` вместо `<`, порядок по id, без закрытия проблемы ждущей, блокирующая проблема, без закрытия своей проблемы, без исключения своей заметки, без записи `pinned_at` в UPDATE) и 5 круга 2 (заметки CRM не считаются в пределе, заметки CRM вытесняются, другой ключ блокировки, общая блокировка вместо исключительной, счёт мест не растёт) — каждый роняет `notes.test.ts`.
 - `gate fast` — exit 0 (lint и typecheck).
 
 ## Проверить себя
 
 1. Заметка ждёт места у сделки со 100 закреплёнными, и её открепили в Pipedrive. Почему она не закрепится, когда место освободится?
    - Ответ: запись новой версии закрывает её `NOTE_PIN_LIMIT`, а `balancePins` не считает свою заметку ждущей по старой проблеме (`ownId`); без открытой проблемы и без `pinned_at` она не кандидат.
-   - Строки: `apps/api/src/pipedrive-sync/notes.ts:714-721`
+   - Строки: `apps/api/src/pipedrive-sync/notes.ts:718-725`
 2. Почему у ждущей заметки, получившей место, время закрепления — её `updated_at`, а не текущее время?
    - Ответ: время закрепления в синхронизации — `update_time` версии Pipedrive, которая закрепила; у ждущей это время её последней версии, оно и лежит в `updated_at`.
-   - Строки: `apps/api/src/pipedrive-sync/notes.ts:355-376`
+   - Строки: `apps/api/src/pipedrive-sync/notes.ts:358-380`
 3. Автор заметки сменился в Pipedrive, заметка закреплена. Что будет с `pinned_at`?
    - Ответ: прежняя копия удаляется и вставляется новая, но `pinnedAt` берётся из прежней строки (`row.pinned_at`) и пишется в INSERT — время закрепления то же.
-   - Строки: `apps/api/src/pipedrive-sync/notes.ts:654-656`
+   - Строки: `apps/api/src/pipedrive-sync/notes.ts:658-660`

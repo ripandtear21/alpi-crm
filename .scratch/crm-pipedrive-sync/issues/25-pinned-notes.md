@@ -21,13 +21,13 @@ Source: решение оркестратора 2026-12-04 — перенос з
 ## Done when
 
 - [ ] Тест (поддельный Pipedrive): заметка, закреплённая на сделке, — `pinned_at` не пуст; на контакте — тоже; незакреплённая — `null`.
-  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/notes.test.ts` exit 0 (закрепление: сделка, контакт, организация, лид, без флага) · mac - · cfbf99851a7cbe3ca7c3dde19e8bd2eb55e7accc
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/notes.test.ts` exit 0 (закрепление: сделка, контакт, организация, лид, без флага) · mac - · 3e81bce5927727f74dbbd40e305d75d65969efbf
 - [ ] Тест: открепили в Pipedrive — после опроса `pinned_at = null`; повтор — без изменений.
-  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/notes.test.ts` exit 0 (открепили — null, повтор unchanged; опрос — через upsertNote) · mac - · cfbf99851a7cbe3ca7c3dde19e8bd2eb55e7accc
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/notes.test.ts` exit 0 (открепили — null, повтор unchanged; опрос — через upsertNote) · mac - · 3e81bce5927727f74dbbd40e305d75d65969efbf
 - [ ] Тест: `deal.updated_at` не сдвинулся, событий нет.
-  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/notes.test.ts` exit 0 (deal.updated_at, webhook_event, change_log) · mac - · cfbf99851a7cbe3ca7c3dde19e8bd2eb55e7accc
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/notes.test.ts` exit 0 (deal.updated_at, webhook_event, change_log) · mac - · 3e81bce5927727f74dbbd40e305d75d65969efbf
 - [ ] Пункт приёмки `spec.md` 15 (закреплённые заметки старой сделки на месте) проходит.
-  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/notes.test.ts` exit 0 (GET /v1/deals/:id/notes?pinned=true отдаёт закреплённые в Pipedrive) · mac - · cfbf99851a7cbe3ca7c3dde19e8bd2eb55e7accc
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/notes.test.ts` exit 0 (GET /v1/deals/:id/notes?pinned=true отдаёт закреплённые в Pipedrive) · mac - · 3e81bce5927727f74dbbd40e305d75d65969efbf
 - [ ] `pnpm verify` зелёный.
 
 ## Результат
