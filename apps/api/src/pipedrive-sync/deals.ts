@@ -1,5 +1,5 @@
 import { type Database, withProject } from '@alpi/db'
-import { type Kysely, sql, type Transaction } from 'kysely'
+import { type Expression, type Kysely, type RawBuilder, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
 import { pipedriveIds } from '../contacts/contacts.ts'
 import { DEAL_CURRENCIES, type DealStatus, MAX_AMOUNT, MAX_TITLE_LENGTH } from '../deals/store.ts'
@@ -244,6 +244,8 @@ export interface DealSyncContext {
   fields: ReadonlyMap<string, PdField>
   /** Сделка без контакта (В11); не задано — NO_CONTACT_MODE. */
   noContact?: NoContactMode
+  /** Проекты синхронизации (зеркала): корзина и перенос копий — только в них; не задано — все. */
+  projects?: ReadonlySet<string>
 }
 
 /**
@@ -517,8 +519,30 @@ async function onTrashedContact(trx: Transaction<Database>, row: DealRow): Promi
 }
 
 /**
- * Другая открытая сделка того же контакта в воронке (индекс deal_one_open_per_contact) и её
- * основной id Pipedrive (undefined — сделка не из Pipedrive).
+ * Сделка `alias` открыта, не в архиве и не в корзине — условие индекса deal_one_open_per_contact:
+ * таких у контакта в воронке не больше одной.
+ */
+export function openLiveDeal(alias: string): RawBuilder<boolean> {
+  return sql<boolean>`(${sql.ref(`${alias}.status`)} = 'open' and ${sql.ref(`${alias}.archived_at`)} is null and ${sql.ref(`${alias}.deleted_at`)} is null)`
+}
+
+/**
+ * У контакта `contact` в воронке и проекте сделки `alias` есть другая открытая сделка
+ * (openLiveDeal) — соперница по индексу deal_one_open_per_contact.
+ */
+export function hasOpenRival(alias: string, contact: Expression<unknown>): RawBuilder<boolean> {
+  return sql<boolean>`exists (
+    select 1 from deal r
+    where r.project_id = ${sql.ref(`${alias}.project_id`)}
+      and r.pipeline_id = ${sql.ref(`${alias}.pipeline_id`)}
+      and r.primary_contact_id = ${contact} and r.id <> ${sql.ref(`${alias}.id`)}
+      and ${openLiveDeal('r')}
+  )`
+}
+
+/**
+ * Другая открытая сделка того же контакта в воронке (openLiveDeal, индекс
+ * deal_one_open_per_contact) и её основной id Pipedrive (undefined — сделка не из Pipedrive).
  */
 export async function openRival(
   trx: Transaction<Database>,
@@ -531,9 +555,7 @@ export async function openRival(
     .select(['id', 'updated_at'])
     .where('pipeline_id', '=', pipelineId)
     .where('primary_contact_id', '=', contactId)
-    .where('status', '=', 'open')
-    .where('archived_at', 'is', null)
-    .where('deleted_at', 'is', null)
+    .where(openLiveDeal('deal'))
   if (selfId !== null) query = query.where('id', '<>', selfId)
   const rival = await query.forUpdate().executeTakeFirst()
   if (!rival) return null
@@ -656,11 +678,11 @@ async function check(
       live && contact !== 'stub' ? await openRival(trx, pipelineId, contact, row?.id ?? null) : null
     // OPEN_DEAL_CONFLICT закрывает только состоявшаяся запись (writeDeal): закрытая здесь, при
     // блокировке позже вытесненная сделка осталась бы в архиве без проверки (displacedByConflict).
-    if (other && !laterThan(pd, other) && displace) {
-      issues.raise.push({ ...key(OPEN_DEAL_CONFLICT), blocking: true })
-      displaced = true
-    } else if (other && !laterThan(pd, other)) {
-      verdict(OPEN_DEAL_CONFLICT, false)
+    if (other && !laterThan(pd, other)) {
+      // Соперница не позже: сделка блокируется, а с `displace` — вытесняется в архив.
+      if (displace) issues.raise.push({ ...key(OPEN_DEAL_CONFLICT), blocking: true })
+      else verdict(OPEN_DEAL_CONFLICT, false)
+      displaced = displace
     } else if (other?.pipedriveId !== undefined) {
       rival = { id: other.id, pipedriveId: other.pipedriveId }
     }
@@ -841,11 +863,11 @@ async function writeDeal(
  * — в корзину во всех проектах с копией. Перенесённая в воронку другого проекта — в новом
  * проекте пишется, в остальных, когда в новом живая копия этой версии, — в корзину, и проблемы
  * сделки там закрываются. Контакты и организации пишутся раньше сделок (spec.md, порядок
- * зависимостей).
+ * зависимостей). Проекты — `ctx.projects` (зеркала; не задано — все).
  */
 export async function upsertDeal(ctx: DealSyncContext, raw: unknown): Promise<DealWrite[]> {
   const pd = toDeal(raw)
-  if (pd.deleted) return deleteDeal(ctx.db, pd)
+  if (pd.deleted) return deleteDeal(ctx.db, pd, ctx.projects)
   const route = await findRoute(ctx.db, pd.pipelinePipedriveId)
   if (!route) {
     await raiseIssue(ctx.db, {
@@ -864,7 +886,7 @@ export async function upsertDeal(ctx: DealSyncContext, raw: unknown): Promise<De
   const others: { projectId: string; copy: boolean; issues: boolean }[] = []
   let own: DealRow | null = null
   let stale = false
-  for (const id of await projectIds(ctx.db)) {
+  for (const id of await projectIds(ctx.db, ctx.projects)) {
     const seen = await withProject(ctx.db, id, async (trx) => ({
       row: await dealRow(trx, pd.pipedriveId),
       issues: id !== projectId && (await hasDealIssues(trx, pd.pipedriveId)),
@@ -903,14 +925,18 @@ export async function upsertDeal(ctx: DealSyncContext, raw: unknown): Promise<De
 }
 
 /**
- * Сделка удалена в Pipedrive (`is_deleted`, `status = deleted`): во всех проектах — retireIn с
- * удалением (копии в корзину, проблемы сделки закрываются и там, где копии нет). Итог — по
- * проектам с копией; копии нигде нет — `skipped` в проекте маршрута.
+ * Сделка удалена в Pipedrive (`is_deleted`, `status = deleted`): во всех проектах (`projects` —
+ * только в них) — retireIn с удалением (копии в корзину, проблемы сделки закрываются и там, где
+ * копии нет). Итог — по проектам с копией; копии нигде нет — `skipped` в проекте маршрута.
  */
-async function deleteDeal(db: Kysely<Database>, pd: PdDeal): Promise<DealWrite[]> {
+async function deleteDeal(
+  db: Kysely<Database>,
+  pd: PdDeal,
+  projects?: ReadonlySet<string>,
+): Promise<DealWrite[]> {
   await resolveIssue(db, dealKey(null, pd.pipedriveId, NO_ROUTE))
   const writes: DealWrite[] = []
-  for (const projectId of await projectIds(db)) {
+  for (const projectId of await projectIds(db, projects)) {
     const retired = await retireIn(db, projectId, pd.pipedriveId, pd.updatedAt, true)
     if (retired.id !== null) writes.push({ projectId, ...retired })
   }

@@ -10,6 +10,7 @@ import {
   setTransactionProject,
 } from '../members/service.ts'
 import type { PipedriveClient } from '../pipedrive-filters/client.ts'
+import { isSystemOwner } from '../projects/projects.ts'
 import { inSavepoint, sqlState } from '../roles/roles.ts'
 import type { PendingIssues } from './issues.ts'
 import {
@@ -166,7 +167,8 @@ export interface UpsertUserOptions {
  * `NEW_USER` (не блокирующая: роль решает администратор).
  *
  * Блокировку (`banned`) синхронизация ставит и снимает только у учётной записи без пароля, не
- * администратора системы (`"user".role = 'admin'`) и без конфликта ссылок (`userLinkState`).
+ * администратора системы (isSystemOwner: `admin` среди ролей через запятую) и без конфликта
+ * ссылок (`userLinkState`).
  * С флагом `memberships` смена блокировки — это и смена состояния пользователя (тикет 16, долг 2;
  * правило ревью круга 1): в той же транзакции участия переключаются (`switchMemberships`), но
  * только у учётной записи, на которую указывает ссылка `user` этого id Pipedrive. Нет смены — нет
@@ -175,6 +177,9 @@ export interface UpsertUserOptions {
  * отключении в Pipedrive не меняются — проблема аккаунта `USER_KEEPS_ACCESS` (не блокирующая:
  * доступ решает администратор); пользователь снова активен — она закрывается.
  */
+/** Исход транзакции upsertUser без смены доступа: участия не переключались. */
+const SAME = { keepsAccess: false, kept: [] as readonly string[] }
+
 export async function upsertUser(
   db: Kysely<Database>,
   pdUser: PipedriveUser,
@@ -207,29 +212,22 @@ export async function upsertUser(
         .returning('id')
         .executeTakeFirst()
       if (inserted) {
-        const synced = { pipedriveId: pdUser.id, userId: inserted.id, created: true }
-        return { synced, keepsAccess: false, kept: [] as string[] }
+        return { synced: { pipedriveId: pdUser.id, userId: inserted.id, created: true }, ...SAME }
       }
       // Учётную запись с этим email успели создать между поиском и вставкой.
       existing = await findExisting()
       if (!existing) throw new Error('учётная запись с этим email пропала в той же транзакции')
     }
     const synced = { pipedriveId: pdUser.id, userId: existing.id, created: false }
-    const { role } = await trx
-      .selectFrom('user')
-      .select('role')
-      .where('id', '=', existing.id)
-      .executeTakeFirstOrThrow()
-    if (existing.hasPassword || role === 'admin') {
-      return { synced, keepsAccess: true, kept: [] as string[] }
-    }
+    if (existing.hasPassword || isSystemOwner(existing))
+      return { synced, ...SAME, keepsAccess: true }
     const ban = banned && !existing.banned
     const unban = !banned && existing.banned && existing.banReason === SYNC_BAN_REASON
-    if (!ban && !unban) return { synced, keepsAccess: false, kept: [] as string[] }
+    if (!ban && !unban) return { synced, ...SAME }
     // Чужую учётную запись (конфликт ссылок, п. 4 тикета 06 — ensureMember вернёт UNKNOWN_USER)
     // не блокирует и не разблокирует.
     const links = await userLinkState(trx, existing.id, pdUser.id)
-    if (links === 'conflict') return { synced, keepsAccess: false, kept: [] as string[] }
+    if (links === 'conflict') return { synced, ...SAME }
     await trx
       .updateTable('user')
       .set({ banned: ban, ban_reason: ban ? SYNC_BAN_REASON : null, updated_at: sql`now()` })

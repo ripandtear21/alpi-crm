@@ -80,8 +80,10 @@ export interface SyncFake {
   state: SyncFakeState
   /** Путь, на который Pipedrive отвечает `429`, а потом `403` (блокировка Cloudflare). */
   blockPath: string | null
-  /** Путь, на который Pipedrive отвечает `500` (отказ по одной записи). */
+  /** Путь, на который Pipedrive отвечает `failStatus` (отказ по одной записи). */
   failPath: string | null
+  /** Код ответа на `failPath`; по умолчанию `500`. */
+  failStatus: number
   /** Пути запросов с начала или с `mark()`. */
   paths(): string[]
   /** Отметка: `paths()` — только запросы после неё. */
@@ -122,7 +124,7 @@ export function fakeSyncPipedrive(): SyncFake {
           : new Response('{}', { status: 403 })
       }
       if (fake.failPath !== null && path === fake.failPath) {
-        return new Response('{}', { status: 500 })
+        return new Response('{}', { status: fake.failStatus })
       }
       const since = query.get('updated_since')
       const changed = (items: Iterable<Raw>) =>
@@ -187,6 +189,7 @@ export function fakeSyncPipedrive(): SyncFake {
     state,
     blockPath: null,
     failPath: null,
+    failStatus: 500,
     paths: () => requests.slice(from).map((r) => r.path),
     mark() {
       from = requests.length

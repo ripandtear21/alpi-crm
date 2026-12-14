@@ -262,6 +262,47 @@ describe('ночная сверка Pipedrive', () => {
     expect((await leadDeal(FAKE_LEAD_ID))?.deleted_at).toBeNull()
   })
 
+  it('сверка, оборвавшаяся до проверки лидов, не оставляет следующей старый список пропавших (тикет 16, ревью круга 2)', async () => {
+    const saved = fake.state.leads.get(FAKE_LEAD_ID)
+    fake.state.leads.delete(FAKE_LEAD_ID)
+    expect(entity(await reconcile(), 'lead').gone.trashed).toBe(0)
+    // Лид вернулся, но следующая сверка оборвалась на чтении задач — до проверки лидов.
+    fake.state.leads.set(FAKE_LEAD_ID, saved ?? {})
+    fake.blockPath = '/api/v2/activities'
+    try {
+      await expect(reconcile()).rejects.toThrow()
+    } finally {
+      fake.blockPath = null
+    }
+    // Лид снова пропал: это первая сверка подряд без него — только запоминается.
+    fake.state.leads.delete(FAKE_LEAD_ID)
+    expect(entity(await reconcile(), 'lead').gone.trashed).toBe(0)
+    expect((await leadDeal(FAKE_LEAD_ID))?.deleted_at).toBeNull()
+    fake.state.leads.set(FAKE_LEAD_ID, saved ?? {})
+    await reconcile()
+    expect((await leadDeal(FAKE_LEAD_ID))?.deleted_at).toBeNull()
+  })
+
+  it('сверка, оборвавшаяся после проверки лидов, свой список пропавших сохраняет: следующая сверка без лида кладёт его в корзину (тикет 16, ревью круга 2)', async () => {
+    const saved = fake.state.leads.get(FAKE_LEAD_ID)
+    fake.state.leads.delete(FAKE_LEAD_ID)
+    // Сделку 1021 удалили в Pipedrive; её перечитывание по id (после лидов) упирается в блокировку.
+    fake.state.deals.delete(1021)
+    fake.blockPath = '/api/v2/deals/1021'
+    try {
+      await expect(reconcile()).rejects.toThrow()
+    } finally {
+      fake.blockPath = null
+    }
+    expect((await leadDeal(FAKE_LEAD_ID))?.deleted_at).toBeNull()
+    expect(entity(await reconcile(), 'lead').gone.trashed).toBe(1)
+    expect((await leadDeal(FAKE_LEAD_ID))?.deleted_at).not.toBeNull()
+    expect((await copy('deal', alpi, 1021))?.deleted_at).not.toBeNull()
+    fake.state.leads.set(FAKE_LEAD_ID, saved ?? {})
+    await reconcile()
+    expect((await leadDeal(FAKE_LEAD_ID))?.deleted_at).toBeNull()
+  })
+
   it('лид, которого нет две сверки подряд, — в корзине; вернулся той же версией — копия из корзины возвращается', async () => {
     const saved = fake.state.leads.get(FAKE_LEAD_ID)
     fake.state.leads.delete(FAKE_LEAD_ID)
@@ -522,6 +563,169 @@ describe('ночная сверка Pipedrive', () => {
     expect(entity(result, 'organization').gone.trashed).toBe(1)
     expect((await copy('organization', alpi, 805))?.deleted_at).not.toBeNull()
     expect((await rowById('organization', orgId))?.deleted_at).toBeNull()
+  })
+
+  it('запись и удаление (active_flag = false) заметки — только в проектах зеркала: копия вне зеркала остаётся живой (тикет 16, ревью круга 2)', async () => {
+    const other = await newProject('other-notes')
+    const { id: orgId } = await owner
+      .insertInto('organization')
+      .values({ project_id: other, name: 'Організація поза дзеркалом' })
+      .returning('id')
+      .executeTakeFirstOrThrow()
+    const author = (await copy('note', alpi, 4005))?.author_id
+    const { id: noteId } = await owner
+      .insertInto('note')
+      .values({
+        project_id: other,
+        organization_id: orgId,
+        text: '<p>Копія поза дзеркалом</p>',
+        author_id: String(author),
+        updated_at: new Date('2020-01-01T00:00:00Z'),
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow()
+    await owner
+      .insertInto('external_link')
+      .values({
+        project_id: other,
+        entity_type: 'note',
+        entity_id: noteId,
+        source: 'pipedrive',
+        external_id: '4005',
+      })
+      .execute()
+    const outside = () =>
+      owner
+        .selectFrom('note')
+        .select(['text', 'deleted_at'])
+        .where('id', '=', noteId)
+        .executeTakeFirst()
+    fake.state.notes.set(4005, {
+      ...fake.state.notes.get(4005),
+      content: '<p>Змінена в Pipedrive</p>',
+      update_time: '2026-01-12 10:00:00',
+    })
+    await reconcile()
+    expect(String((await copy('note', alpi, 4005))?.text)).toContain('Змінена в Pipedrive')
+    expect(await outside()).toEqual({ text: '<p>Копія поза дзеркалом</p>', deleted_at: null })
+
+    fake.state.notes.set(4005, {
+      ...fake.state.notes.get(4005),
+      active_flag: false,
+      update_time: '2026-01-12 11:00:00',
+    })
+    await reconcile()
+    expect((await copy('note', alpi, 4005))?.deleted_at).not.toBeNull()
+    expect((await outside())?.deleted_at).toBeNull()
+  })
+
+  it('запись и удаление (is_deleted) задачи и сделки — только в проектах зеркала: копии вне зеркала остаются живыми (тикет 16, ревью круга 2)', async () => {
+    const other = await newProject('other-deals')
+    const owned = (await copy('deal', alpi, 1009))?.owner_id
+    const { id: roleId } = await owner
+      .selectFrom('role')
+      .select('id')
+      .where('project_id', '=', other)
+      .where('template_key', '=', 'manager')
+      .executeTakeFirstOrThrow()
+    await owner
+      .insertInto('project_member')
+      .values({ project_id: other, user_id: String(owned), role_id: roleId, team_id: null })
+      .execute()
+    const { id: pipelineId } = await owner
+      .insertInto('pipeline')
+      .values({ project_id: other, code: 'outside', name: 'Воронка поза дзеркалом', position: 1 })
+      .returning('id')
+      .executeTakeFirstOrThrow()
+    const { id: stageId } = await owner
+      .insertInto('stage')
+      .values({ project_id: other, pipeline_id: pipelineId, name: 'Новий', position: 1 })
+      .returning('id')
+      .executeTakeFirstOrThrow()
+    const { id: contactId } = await owner
+      .insertInto('contact')
+      .values({ project_id: other, first_name: 'Клієнт поза дзеркалом' })
+      .returning('id')
+      .executeTakeFirstOrThrow()
+    const { id: dealId } = await owner
+      .insertInto('deal')
+      .values({
+        project_id: other,
+        title: 'Угода поза дзеркалом',
+        pipeline_id: pipelineId,
+        stage_id: stageId,
+        primary_contact_id: contactId,
+        owner_id: String(owned),
+        updated_at: new Date('2020-01-01T00:00:00Z'),
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow()
+    const { id: typeId } = await sql<{ id: string }>`
+      insert into task_type (project_id, name, icon)
+      select ${other}, name, icon from task_type where project_id = ${alpi} limit 1
+      returning id
+    `
+      .execute(owner)
+      .then(({ rows }) => rows[0] ?? { id: '' })
+    const { id: taskId } = await owner
+      .insertInto('task')
+      .values({
+        project_id: other,
+        type_id: typeId,
+        subject: 'Задача поза дзеркалом',
+        start_date: '2025-03-10',
+        end_date: '2025-03-10',
+        owner_id: String(owned),
+        deal_id: dealId,
+        created_by: String(owned),
+        updated_at: new Date('2020-01-01T00:00:00Z'),
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow()
+    const outside = async (table: 'deal' | 'task', id: string) =>
+      owner.selectFrom(table).select('deleted_at').where('id', '=', id).executeTakeFirst()
+    const linkOutside = async (entityType: 'deal' | 'task', entityId: string, externalId: string) =>
+      owner
+        .insertInto('external_link')
+        .values({
+          project_id: other,
+          entity_type: entityType,
+          entity_id: entityId,
+          source: 'pipedrive',
+          external_id: externalId,
+        })
+        .execute()
+
+    // Задача вне зеркала — на сделке без ссылки (со ссылкой на ту же сделку проект задачи
+    // неоднозначен, задача ждала бы досвязывания).
+    await linkOutside('task', taskId, '3009')
+
+    fake.state.activities.set(3009, {
+      ...fake.state.activities.get(3009),
+      subject: 'Змінена в Pipedrive',
+      update_time: '2026-01-12T10:00:00Z',
+    })
+    await reconcile()
+    expect((await copy('task', alpi, 3009))?.subject).toBe('Змінена в Pipedrive')
+    expect((await outside('task', taskId))?.deleted_at).toBeNull()
+    fake.state.activities.set(3009, {
+      ...fake.state.activities.get(3009),
+      is_deleted: true,
+      update_time: '2026-01-12T11:00:00Z',
+    })
+    await reconcile()
+    expect((await copy('task', alpi, 3009))?.deleted_at).not.toBeNull()
+    expect((await outside('task', taskId))?.deleted_at).toBeNull()
+
+    await linkOutside('deal', dealId, '1009')
+    setDeal(9, { title: 'Змінена в Pipedrive', update_time: '2026-01-12T10:00:00Z' })
+    await reconcile()
+    expect((await copy('deal', alpi, 1009))?.title).toBe('Змінена в Pipedrive')
+    expect((await outside('deal', dealId))?.deleted_at).toBeNull()
+    setDeal(9, { is_deleted: true, update_time: '2026-01-12T11:00:00Z' })
+    await reconcile()
+    expect((await copy('deal', alpi, 1009))?.deleted_at).not.toBeNull()
+    expect((await outside('deal', dealId))?.deleted_at).toBeNull()
   })
 
   it('отказ Pipedrive по одной записи (500) — в итоге и журнале, сверка идёт дальше', async () => {

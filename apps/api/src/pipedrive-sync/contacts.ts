@@ -3,6 +3,7 @@ import { normalizeEmail, normalizePhone } from '@alpi/shared'
 import { type Kysely, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
 import { applySourceTimes, withSyncProject } from './context.ts'
+import { hasOpenRival, openLiveDeal } from './deals.ts'
 import {
   mapCustomValues,
   type PdField,
@@ -840,24 +841,8 @@ async function moveContactRefs(
     .updateTable('deal as d')
     .set({ primary_contact_id: winner.id })
     .where('d.primary_contact_id', '=', loser.id)
-    .where((eb) =>
-      eb.not(
-        eb.and([
-          eb('d.status', '=', 'open'),
-          eb('d.archived_at', 'is', null),
-          eb('d.deleted_at', 'is', null),
-          eb.exists(
-            eb
-              .selectFrom('deal as o')
-              .select('o.id')
-              .whereRef('o.pipeline_id', '=', 'd.pipeline_id')
-              .where('o.primary_contact_id', '=', winner.id)
-              .where('o.status', '=', 'open')
-              .where('o.archived_at', 'is', null)
-              .where('o.deleted_at', 'is', null),
-          ),
-        ]),
-      ),
+    .where(
+      sql<boolean>`not (${openLiveDeal('d')} and ${hasOpenRival('d', sql`${winner.id}::uuid`)})`,
     )
     .execute()
   await trx

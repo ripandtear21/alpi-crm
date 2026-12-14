@@ -59,7 +59,8 @@ import { projectIds } from './trash-links.ts'
 //   удаление подтверждается двумя сверками подряд: живые копии лидов, которых нет ни в активных,
 //   ни в архивных в этой и в прошлой сверке (`leadsMissing` итога), — в корзину до записи сделок
 //   (сделка из превращённого лида пишется той же сверкой, без OPEN_DEAL_CONFLICT); пропавший
-//   один раз только запоминается. Затем все лиды пишутся по версии: лид, ждавший контакт
+//   один раз только запоминается — сразу, а список прошлой сверки стирается в начале: сверка,
+//   оборвавшаяся до лидов, не оставляет устаревшего списка. Затем все лиды пишутся по версии: лид, ждавший контакт
 //   (PENDING_LINK), дописывается, лид из списка с копией в корзине возвращается (leads.ts).
 // - Итог — числа и суммы сделок по воронкам и этапам в обеих системах (pipeline-report.ts) —
 //   в `pipedrive_cursor.backfill_state` строки `reconcile` для отчёта тикета 21; у курсоров
@@ -147,6 +148,9 @@ async function reconcile(
   // Пользователи, справочники и описания полей — свежие, в контексте (prepareContext); сверка
   // пишет поля по полным спискам.
   const { db, client, now, log } = opts
+  // Список пропавших лидов прошлой сверки забирается и стирается до чтения Pipedrive: сверка,
+  // оборвавшаяся до своей проверки лидов, не оставляет следующей устаревший список.
+  const missingBefore = await takeMissingLeads(db)
   const { ctx } = await prepareContext({ db, client, now, log }, projects, true)
   for (const def of ENTITIES) {
     if (def.name === 'user' || def.name === 'dictionary' || def.name === 'field') continue
@@ -164,7 +168,8 @@ async function reconcile(
   // превращены в сделку), — в корзину до записи сделок: сделка из превращённого лида не
   // упирается в сделку-лид (OPEN_DEAL_CONFLICT) и пишется этой же сверкой.
   const leadRecords = [...(await ctx.list('leads')), ...(await ctx.list('archived_leads'))]
-  const leads = await trashGoneLeads(opts, ctx.projects, leadRecords)
+  const leads = await trashGoneLeads(opts, ctx.projects, leadRecords, missingBefore)
+  await saveMissingLeads(opts.db, leads.missing)
 
   /** Проект живой копии сделки по id Pipedrive (для задач и заметок). */
   const dealProjects = new Map<number, string>()
@@ -310,14 +315,16 @@ async function ownerProjects(
 /**
  * Лиды, удалённые в Pipedrive: живые копии лидов (ссылка `lead`) в проектах зеркала `projects`,
  * которых нет в полных списках `listed` (активные и архивные) ни в этой, ни в прошлой сверке
- * (`leadsMissing` её итога), — в корзину (leads.ts, trashLinked). Пропавший один раз только
- * запоминается (`missing` — в итог этой сверки): неполный список Pipedrive за одну ночь лид в
- * корзину не уводит, а вернувшийся в список лид его копию из корзины возвращает (writeLead).
+ * (`before` — `leadsMissing` прошлой сверки, takeMissingLeads), — в корзину (leads.ts,
+ * trashLinked). Пропавший один раз только запоминается (`missing` — saveMissingLeads): неполный
+ * список Pipedrive за одну ночь лид в корзину не уводит, а вернувшийся в список лид его копию из
+ * корзины возвращает (writeLead).
  */
 async function trashGoneLeads(
   opts: SyncOptions,
   projects: ReadonlySet<string>,
   listed: unknown[],
+  before: ReadonlySet<string>,
 ): Promise<{ trashed: number; missing: string[] }> {
   const present = new Set(listed.map((raw) => String((raw as { id?: unknown } | null)?.id)))
   const missing = new Set<string>()
@@ -347,7 +354,6 @@ async function trashGoneLeads(
   // отсутствию в обоих полных списках две сверки подряд под тем же порогом подозрительно
   // большого числа. when приёмнику вебхука (эпик запуска) понадобится перечитывать лид по id —
   // разрешить «-» в пути клиента и проверять здесь так же по id.
-  const before = await previousMissingLeads(opts.db)
   let trashed = 0
   for (const id of missing) {
     if (!before.has(id)) continue
@@ -356,15 +362,34 @@ async function trashGoneLeads(
   return { trashed, missing: [...missing] }
 }
 
-/** Лиды, которых не было в списках Pipedrive в прошлую сверку (`leadsMissing` её итога). */
-async function previousMissingLeads(db: Kysely<Database>): Promise<Set<string>> {
+/**
+ * Лиды, которых не было в списках Pipedrive в прошлую сверку (`leadsMissing` строки `reconcile`):
+ * прочитать и стереть. Список доверяется только сверке, дошедшей до проверки лидов сразу после
+ * той, что его записала (saveMissingLeads).
+ */
+async function takeMissingLeads(db: Kysely<Database>): Promise<Set<string>> {
   const row = await db
     .selectFrom('pipedrive_cursor')
     .select('backfill_state')
     .where('entity', '=', RECONCILE_STATE_ENTITY)
     .executeTakeFirst()
   const value = row?.backfill_state?.leadsMissing
+  await sql`
+    update pipedrive_cursor set backfill_state = backfill_state - 'leadsMissing'
+    where entity = ${RECONCILE_STATE_ENTITY}
+  `.execute(db)
   return new Set(Array.isArray(value) ? value.filter((v) => typeof v === 'string') : [])
+}
+
+/** Запомнить лиды, которых нет в списках Pipedrive (`leadsMissing`), сразу после проверки. */
+async function saveMissingLeads(db: Kysely<Database>, missing: string[]): Promise<void> {
+  const state = JSON.stringify({ leadsMissing: missing })
+  await sql`
+    insert into pipedrive_cursor (entity, backfill_state)
+    values (${RECONCILE_STATE_ENTITY}, ${state}::jsonb)
+    on conflict (entity) do update set backfill_state =
+      coalesce(pipedrive_cursor.backfill_state, '{}'::jsonb) || excluded.backfill_state
+  `.execute(db)
 }
 
 /** Записать ли запись Pipedrive `raw` заново (см. заголовок модуля). */

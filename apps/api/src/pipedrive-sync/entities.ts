@@ -84,11 +84,20 @@ export type LoadClient = Pick<PipedriveSyncClient, 'get' | 'getAll' | 'getAllCur
 export const LOAD_MAX_PAGES = 10_000
 
 /** Ответ Pipedrive «записи нет» (404, 410; client.ts: «Pipedrive ответил <код> на …»). */
-const NOT_FOUND = /^Pipedrive ответил (404|410) /
+/**
+ * Код ответа Pipedrive из ошибки клиента (`Pipedrive ответил <код> на …`, pipedrive-filters/
+ * client.ts); не ошибка ответа (сеть, остановка расхода, база) — null.
+ */
+export function pipedriveStatus(error: unknown): number | null {
+  if (!(error instanceof PipedriveError)) return null
+  const status = /^Pipedrive ответил (\d{3}) /.exec(error.message)?.[1]
+  return status === undefined ? null : Number(status)
+}
 
 /** Ошибка чтения записи по id — «записи нет в Pipedrive» (удалена). */
 export function isNotFound(error: unknown): boolean {
-  return error instanceof PipedriveError && NOT_FOUND.test(error.message)
+  const status = pipedriveStatus(error)
+  return status === 404 || status === 410
 }
 
 /** Что стало с записями сущности: число по исходу и записи, которые записать не удалось. */
@@ -597,6 +606,7 @@ export const ENTITIES: readonly EntityDef[] = [
         db: ctx.db,
         users: (await ctx.users()).map,
         fields: await ctx.fields('deal'),
+        projects: ctx.projects,
       }
       for (const raw of pick(await ctx.list('deals'), only)) {
         const id = recordId(raw) ?? 0
@@ -753,6 +763,7 @@ export const ENTITIES: readonly EntityDef[] = [
         db: ctx.db,
         users: (await ctx.users()).map,
         taskTypes: taskTypeIds(await ctx.list('activity_types')),
+        projects: ctx.projects,
       }
       for (const raw of pick(await ctx.list('activities'), only)) {
         await recordWrite(result, recordId(raw) ?? 0, async () =>
@@ -784,7 +795,7 @@ export const ENTITIES: readonly EntityDef[] = [
     },
     async write(ctx, only) {
       const result = emptyResult()
-      const noteCtx = { db: ctx.db, users: (await ctx.users()).map }
+      const noteCtx = { db: ctx.db, users: (await ctx.users()).map, projects: ctx.projects }
       for (const raw of pick(await ctx.list('notes'), only)) {
         await recordWrite(result, recordId(raw) ?? 0, async () =>
           (await upsertNote(noteCtx, raw)).map((w) => w.outcome),

@@ -12,7 +12,12 @@ import type { ArchiveList } from './archive.ts'
 import { mergeLinked as mergeParty, trashLinked as trashParty } from './contacts.ts'
 import { trySyncLock } from './context.ts'
 import { fetchDealProducts } from './deal-products.ts'
-import { mergeLinked as mergeDeal, OPEN_DEAL_CONFLICT, trashLinked as trashDeal } from './deals.ts'
+import {
+  hasOpenRival,
+  mergeLinked as mergeDeal,
+  OPEN_DEAL_CONFLICT,
+  trashLinked as trashDeal,
+} from './deals.ts'
 import { syncDictionaries } from './dictionaries.ts'
 import {
   createLoadContext,
@@ -27,6 +32,7 @@ import {
   type LoadEntity,
   maxUpdateTime,
   mergeResult,
+  pipedriveStatus,
   recordId,
 } from './entities.ts'
 import { PIPEDRIVE_SOURCE } from './links.ts'
@@ -166,10 +172,11 @@ export interface RecordFailure {
 }
 
 /**
- * Чтение и запись одной записи `fn`. Отказ Pipedrive по этой записи (не остановка расхода и не
- * 429: 403, 500…) — в `failed`, результат null: проход идёт дальше, запись догонит следующий
- * проход или ночная сверка. Остановка расхода (PipedriveBlocked, дневной лимит, предел токенов),
- * 429 и любая другая ошибка (база, соединение) — дальше: проход прерывается без сдвига курсора.
+ * Чтение и запись одной записи `fn`. Отказ Pipedrive по этой записи (не остановка расхода, не
+ * 401 и не 429: 403, 500…) — в `failed`, результат null: проход идёт дальше, запись догонит
+ * следующий проход или ночная сверка. Остановка расхода (PipedriveBlocked, дневной лимит, предел
+ * токенов), 401 (токен недействителен), 429 и любая другая ошибка (база, соединение) — дальше:
+ * проход прерывается без сдвига курсора.
  */
 export async function oneRecord<T>(
   failed: RecordFailure[],
@@ -180,9 +187,9 @@ export async function oneRecord<T>(
   try {
     return await fn()
   } catch (error) {
-    if (!(error instanceof PipedriveError) || isPipedriveStop(error)) throw error
-    const status = /^Pipedrive ответил (\d{3}) /.exec(error.message)?.[1]
-    if (status === undefined || status === '429') throw error
+    const status = pipedriveStatus(error)
+    // 401 — токен недействителен, 429 — лимит: это не отказ по записи, а остановка прохода.
+    if (isPipedriveStop(error) || status === null || status === 401 || status === 429) throw error
     failed.push({ entity, id, code: `HTTP_${status}` })
     return null
   }
@@ -211,12 +218,6 @@ export function logUnwritten(
     const own = failed.filter((f) => f.entity === entity)
     if (own.length > 0) log(line(`${entity} по id`, own))
   }
-}
-
-/** id победителя объединения (`merged_to_id`) или null. */
-export function mergedTo(raw: unknown): number | null {
-  const value = (raw as { merged_to_id?: unknown } | null)?.merged_to_id
-  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null
 }
 
 /**
@@ -294,7 +295,7 @@ export async function refreshRecord(
     await trashRecord(opts.db, entity, id, ctx.projects)
     return 'trashed'
   }
-  const winner = mergedTo(raw)
+  const winner = idField(raw, 'merged_to_id')
   if (winner !== null && winner !== id) {
     await mergeRecord(opts.db, entity, id, winner, ctx.projects)
     return 'merged'
@@ -596,12 +597,7 @@ async function displacedDeals(
         where i.project_id = ${projectId}::uuid and i.entity = 'deal'
           and i.code = ${OPEN_DEAL_CONFLICT} and i.resolved_at is null
           and d.deleted_at is null
-          and not exists (
-            select 1 from deal r
-            where r.project_id = d.project_id and r.pipeline_id = d.pipeline_id
-              and r.primary_contact_id = d.primary_contact_id and r.id <> d.id
-              and r.status = 'open' and r.archived_at is null and r.deleted_at is null
-          )
+          and not ${hasOpenRival('d', sql.ref('d.primary_contact_id'))}
       `
         .execute(trx)
         .then((result) => result.rows),
@@ -614,7 +610,7 @@ async function displacedDeals(
   const out: unknown[] = []
   for (const id of ids) {
     const raw = await oneRecord(failed, 'deal', id, () => fetchRecord(opts.client, 'deal', id))
-    if (raw !== null && recordId(raw) === id && mergedTo(raw) === null) out.push(raw)
+    if (raw !== null && recordId(raw) === id && idField(raw, 'merged_to_id') === null) out.push(raw)
   }
   return out
 }
@@ -648,7 +644,7 @@ async function addMissingParties(
     if ((await projectsWithLink(ctx.db, entity, id)).includes(project)) return null
     known[entity].add(id)
     const raw = await oneRecord(failed, entity, id, () => fetchRecord(opts.client, entity, id))
-    if (raw === null || recordId(raw) !== id || mergedTo(raw) !== null) return null
+    if (raw === null || recordId(raw) !== id || idField(raw, 'merged_to_id') !== null) return null
     added[entity].push(raw)
     return raw
   }

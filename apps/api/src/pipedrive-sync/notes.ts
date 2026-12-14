@@ -186,6 +186,8 @@ export interface NoteSyncContext {
   db: Kysely<Database>
   /** Пользователи Pipedrive после `upsertUser` (users.ts): id Pipedrive → учётная запись. */
   users: ReadonlyMap<number, SyncedUser>
+  /** Проекты синхронизации (зеркала): корзина и перенос копий — только в них; не задано — все. */
+  projects?: ReadonlySet<string>
 }
 
 /**
@@ -764,12 +766,13 @@ const attached = (pd: PdNote) =>
  * Пишет заметку Pipedrive `raw` (запись `GET /v1/notes`) в проект её записи — своя транзакция
  * `withSyncProject`, затем проблемы. Удалённая (`active_flag = false`) — в корзину во всех
  * проектах с копией. Ушла в другой проект — там пишется, в остальных, когда в новом живая копия
- * этой версии, — в корзину. Сделки, контакты и организации пишутся раньше заметок (spec.md,
+ * этой версии, — в корзину. Проекты — `ctx.projects` (зеркала; не задано — все): копия вне
+ * зеркала не трогается. Сделки, контакты и организации пишутся раньше заметок (spec.md,
  * порядок зависимостей).
  */
 export async function upsertNote(ctx: NoteSyncContext, raw: unknown): Promise<NoteWrite[]> {
   const pd = toNote(raw)
-  if (pd.deleted) return deleteNote(ctx.db, pd.pipedriveId, pd.updatedAt)
+  if (pd.deleted) return deleteNote(ctx.db, pd.pipedriveId, pd.updatedAt, ctx.projects)
   if (!attached(pd)) return [{ projectId: null, id: null, outcome: 'skipped' }]
 
   // Один проход по проектам: копии заметки, её живые записи и открытые проблемы.
@@ -779,7 +782,7 @@ export async function upsertNote(ctx: NoteSyncContext, raw: unknown): Promise<No
     records: Record<TargetKind, string | null>
     issues: boolean
   }[] = []
-  for (const projectId of await projectIds(ctx.db)) {
+  for (const projectId of await projectIds(ctx.db, ctx.projects)) {
     const state = await withProject(ctx.db, projectId, async (trx) => ({
       projectId,
       row: await noteRow(trx, pd.pipedriveId),
@@ -845,6 +848,7 @@ export async function upsertNote(ctx: NoteSyncContext, raw: unknown): Promise<No
 /**
  * Заметка удалена в Pipedrive: во всех проектах копии — в корзину (retireIn), проблемы заметки
  * закрываются и там, где копии нет. Итог — по проектам с копией; копии нигде нет — `skipped`.
+ * `projects` — только эти проекты (опрос и сверка — проекты зеркала).
  */
 async function deleteNote(
   db: Kysely<Database>,

@@ -316,6 +316,31 @@ describe('опрос Pipedrive', () => {
     }
   })
 
+  it('ответ 401 (токен отозван) на запись по id обрывает опрос: курсоры не сдвинуты, строка очереди не отмечена (тикет 16, ревью круга 2)', async () => {
+    await inbox('deal', 1011, 'meta-1011-401')
+    setDeal(15, { title: 'Після 401', update_time: T6 })
+    const before = await cursors()
+    fake.failPath = '/api/v2/deals/1011'
+    fake.failStatus = 401
+    try {
+      await expect(runPoll(options())).rejects.toThrow(/401/)
+      expect(await cursors()).toEqual(before)
+      expect((await copy('deal', alpi, 1015))?.title).not.toBe('Після 401')
+      const pending = await owner
+        .selectFrom('pipedrive_inbox')
+        .select('meta_id')
+        .where('processed_at', 'is', null)
+        .execute()
+      expect(pending).toEqual([{ meta_id: 'meta-1011-401' }])
+    } finally {
+      fake.failPath = null
+      fake.failStatus = 500
+    }
+    // Токен снова принят: следующий опрос дописывает и строку очереди, и сделку.
+    await runPoll(options())
+    expect((await copy('deal', alpi, 1015))?.title).toBe('Після 401')
+  })
+
   it('одна запись синхронизации за раз: пока блокировку держит загрузка, опрос пропускается, перечитывание ждёт (долг 9)', async () => {
     const held = await trySyncLock(owner, async () => {
       fake.mark()

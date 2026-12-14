@@ -302,6 +302,8 @@ export interface TaskSyncContext {
   users: ReadonlyMap<number, SyncedUser>
   /** Ключ типа задачи Pipedrive → id типа (`taskTypeIds`). */
   taskTypes: ReadonlyMap<string, number>
+  /** Проекты синхронизации (зеркала): корзина и перенос копий — только в них; не задано — все. */
+  projects?: ReadonlySet<string>
 }
 
 /**
@@ -668,16 +670,16 @@ async function retireIn(
  * транзакция `withSyncProject`, затем проблемы. Удалённая в Pipedrive — в корзину во всех
  * проектах с копией. Копии в других проектах (сделку перенесли) — в корзину, когда в проекте
  * задачи живая копия этой версии. Сделки, контакты и организации пишутся раньше задач (spec.md,
- * порядок зависимостей).
+ * порядок зависимостей). Проекты — `ctx.projects` (зеркала; не задано — все).
  */
 export async function upsertTask(ctx: TaskSyncContext, raw: unknown): Promise<TaskWrite[]> {
   const pd = toTask(raw)
-  if (pd.deleted) return trashTask(ctx.db, pd.pipedriveId, pd.updatedAt)
+  if (pd.deleted) return trashTask(ctx.db, pd.pipedriveId, pd.updatedAt, ctx.projects)
 
   // Копии задачи и их открытые проблемы по проектам. Копия новее этой версии — версия
   // устаревшая: не пишется нигде.
   const seen: { projectId: string; row: TaskRow | null; issues: boolean }[] = []
-  for (const projectId of await projectIds(ctx.db)) {
+  for (const projectId of await projectIds(ctx.db, ctx.projects)) {
     seen.push(
       await withProject(ctx.db, projectId, async (trx) => ({
         projectId,

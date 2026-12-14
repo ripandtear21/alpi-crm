@@ -827,7 +827,7 @@ describe('смена состояния пользователя в проход
     expect(await states(synced.userId)).toEqual({ a: 'admin', b: 'enabled' })
   })
 
-  it('учётная запись с паролем и администратор системы без участий: участия и сессии не трогаются, проблема USER_KEEPS_ACCESS; снова активен — закрыта', async () => {
+  it('учётная запись с паролем и администратор системы без участий (роль через запятую — isSystemOwner): участия и сессии не трогаются, проблема USER_KEEPS_ACCESS; снова активен — закрыта', async () => {
     const email = `with-password-${randomUUID()}@example.test`
     const member = await crmUser(email)
     const pd = pdUser({ email })
@@ -839,7 +839,7 @@ describe('смена состояния пользователя в проход
     const ownerEmail = `system-owner-${randomUUID()}@example.test`
     await sync.owner
       .insertInto('user')
-      .values({ id: systemOwner, name: 'Власник', email: ownerEmail, role: 'admin' })
+      .values({ id: systemOwner, name: 'Власник', email: ownerEmail, role: 'user,admin' })
       .execute()
     await addSession(systemOwner)
     const ownerPd = pdUser({ email: ownerEmail })
