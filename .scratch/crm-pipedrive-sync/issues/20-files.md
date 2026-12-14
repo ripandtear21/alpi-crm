@@ -1,7 +1,8 @@
 # Файлы Pipedrive: перенос фоном в пределах бюджета
 
 Type: task
-Status: open
+Status: done 2026-12-14T07:03Z
+PR: #365
 Risk: high
 Blocked by: 14, 19
 Source: решение владельца 2026-12-04 (полный перенос, в том числе файлов; ADR 0008); .scratch/crm-pipedrive-sync/spec.md (решения владельца 2026-12-04 по вопросам В3 — сами файлы, В5 — доля бюджета 50 %); docs/research/pipedrive-sync.md (разделы 2 — `GET /v1/files`, скачивание 20 токенов; 3.2 — 0,2–1 млн токенов, 1–2 ночи); после 19 — общий `apps/api/src/jobs/jobs.ts`; после 14 — `convertNote` для картинок заметок; решение владельца 2026-12-04 «как в Pipedrive» — картинки в заметках превью из файлов CRM, без внешних адресов
@@ -52,6 +53,7 @@ Source: решение владельца 2026-12-04 (полный перено�
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/files.test.ts` exit 0 · mac - · 520a7d57
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/files.test.ts` exit 0 · mac - · edcce951
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/49231191993 · ci - · 78c5ada63904103c5ef58d7af8786d408de8fef4
 
 Проверка: max-review и линза безопасности (`security`) — файлы клиентов на диске, путь файла.
 
