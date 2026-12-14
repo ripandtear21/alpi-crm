@@ -31,6 +31,8 @@ const PIPELINE_FRANCH = 2
 const PD_OWNER = 601
 const PD_CREATOR = 604
 const PD_NO_EMAIL = 603
+/** Пользователь Pipedrive, которого upsertUser не видел (нет в users). */
+const PD_UNMATCHED = 699
 
 const CITY_KEY = `c${'7'.padStart(39, '0')}`
 const BUDGET_KEY = `b${'8'.padStart(39, '0')}`
@@ -504,15 +506,16 @@ describe('лиды Pipedrive', () => {
     expect(await openIssues(currency)).toEqual([
       { code: 'UNKNOWN_CURRENCY', project_id: alpi, blocking: true },
     ])
-    // Ответственного нельзя сопоставить — UNKNOWN_USER, лид не пишется.
+    // Ответственного нельзя сопоставить — UNKNOWN_USER, лид не пишется. Пользователя 699 нет
+    // среди сопоставленных и upsertUser его не видел: проблему открывает только запись лида.
     const unknownOwner = '0b6e2f7a-9999-4c1d-9a00-000000000009'
+    expect(await openIssues(PD_UNMATCHED, 'user')).toEqual([])
     expect(
-      (await upsertLead(ctx, lead(unknownOwner, { person_id: 904, owner_id: PD_NO_EMAIL })))[0]
+      (await upsertLead(ctx, lead(unknownOwner, { person_id: 904, owner_id: PD_UNMATCHED })))[0]
         ?.outcome,
     ).toBe('blocked')
     expect(await linked('lead', unknownOwner)).toBeNull()
-    // Проблема аккаунта (без проекта): пользователь Pipedrive без email.
-    expect(await openIssues(PD_NO_EMAIL, 'user')).toEqual([
+    expect(await openIssues(PD_UNMATCHED, 'user')).toEqual([
       { code: 'UNKNOWN_USER', project_id: null, blocking: true },
     ])
 
@@ -530,9 +533,15 @@ describe('лиды Pipedrive', () => {
       )[0]?.outcome,
     ).toBe('created')
     expect(await openIssues(noPerson)).toEqual([])
-    expect(
-      (await upsertLead(ctx, lead(missing, { person_id: 909, update_time: T2 })))[0]?.outcome,
-    ).toBe('created')
+    // Персона 999 пришла в CRM — та же версия лида досвязывается, PENDING_LINK закрыта.
+    const late = person(999)
+    await upsertContact(
+      { db: sync.appDb, users, fields: new Map<string, PdField>() },
+      late,
+      await projectTargets(sync.appDb, 'contact', late.id, indexDeals([], [late])),
+    )
+    expect((await upsertLead(ctx, lead(missing, { person_id: 999 })))[0]?.outcome).toBe('created')
+    expect((await leadDeal(missing)).primary_contact_id).toBe(await linked('contact', 999))
     expect(await openIssues(missing)).toEqual([])
   })
 
