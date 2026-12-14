@@ -11,6 +11,7 @@ import {
   PipedriveBudgetExceeded,
   PipedriveDailyLimit,
   PipedriveError,
+  PipedriveTimeout,
   PipedriveUnavailable,
   requestWeight,
 } from './client.ts'
@@ -192,6 +193,17 @@ describe('createPipedriveClient', () => {
       expect(error instanceof PipedriveUnavailable).toBe(unavailable)
       expect((error as Error).message).not.toContain(TOKEN)
     }
+  })
+
+  it('Pipedrive молчит дольше timeoutMs — PipedriveTimeout, не PipedriveUnavailable', async () => {
+    const fetch = ((_input: string | URL | Request, init?: RequestInit) =>
+      new Promise<Response>((_, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new Error('aborted')))
+      })) as typeof globalThis.fetch
+    const client = createPipedriveClient({ token: TOKEN, fetch, ...fakeClock(), timeoutMs: 10 })
+    const error = await client.get('/users').catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(PipedriveTimeout)
+    expect(error).not.toBeInstanceOf(PipedriveUnavailable)
   })
 
   it('getAll идёт по страницам start/limit до more_items_in_collection = false', async () => {

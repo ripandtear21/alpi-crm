@@ -7,6 +7,7 @@ import {
   type PipedriveClient,
   PipedriveError,
   type PipedriveSyncClient,
+  PipedriveTimeout,
   PipedriveUnavailable,
 } from '../pipedrive-filters/client.ts'
 import { sqlState } from '../roles/roles.ts'
@@ -18,6 +19,7 @@ import { customValueMapper, fetchPdFields, isEmpty, type PdField, pdInt } from '
 import {
   HISTORY_MAX_ATTEMPTS,
   HISTORY_RETRY_LIMIT,
+  type HistoryFailure,
   type HistoryLastRun,
   type HistoryState,
   historyState,
@@ -566,14 +568,17 @@ async function nextBatch(
 }
 
 /**
- * Ход прохода для страницы состояния (тикет 21): сделок всего и пройдено (id не меньше `after`) по
- * ссылкам проектов зеркала — оценка: копия сделки в двух проектах считается дважды.
+ * Ход прохода для страницы состояния (тикет 21): сделок всего и пройдено (id не меньше `after`, или
+ * все после конца прохода) без сделок в отказах (`failures`: история не записана) — по ссылкам
+ * проектов зеркала. Оценка: копия сделки в двух проектах считается дважды.
  */
 async function progress(
   db: Kysely<Database>,
   projects: ReadonlySet<string>,
-  state: Pick<HistoryState, 'after' | 'complete'>,
+  state: Pick<HistoryState, 'after' | 'complete' | 'failures'>,
 ): Promise<{ done: number; total: number }> {
+  const failed = Object.keys(state.failures).map(Number).filter(Number.isSafeInteger)
+  const passed = state.complete ? Number.MIN_SAFE_INTEGER : (state.after ?? Number.MAX_SAFE_INTEGER)
   let done = 0
   let total = 0
   for (const projectId of projects) {
@@ -581,7 +586,7 @@ async function progress(
       dealLinks(trx)
         .select([
           sql<string>`count(*)`.as('total'),
-          sql<string>`count(*) filter (where external_id::bigint >= ${state.after ?? Number.MAX_SAFE_INTEGER})`.as(
+          sql<string>`count(*) filter (where external_id::bigint >= ${passed} and external_id::bigint <> all(${failed}::bigint[]))`.as(
             'done',
           ),
         ])
@@ -590,7 +595,7 @@ async function progress(
     total += Number(row?.total ?? 0)
     done += Number(row?.done ?? 0)
   }
-  return { done: state.complete ? total : Math.min(done, total), total }
+  return { done: Math.min(done, total), total }
 }
 
 /**
@@ -613,16 +618,64 @@ function isFatal(error: unknown): boolean {
 }
 
 /**
- * Код отказа по сделке: HTTP_<код> (Pipedrive), PD_UNAVAILABLE (сеть до Pipedrive), PD_PROTOCOL
- * (ответ Pipedrive не того вида), DB_<SQLSTATE> (база), ERROR (другое).
+ * Код отказа по сделке: HTTP_<код> (Pipedrive), PD_UNAVAILABLE (сеть до Pipedrive), PD_TIMEOUT
+ * (Pipedrive не ответил вовремя), PD_PROTOCOL (ответ Pipedrive не того вида), DB_<SQLSTATE>
+ * (база), ERROR (другое).
  */
 function failureCode(error: unknown): string {
   const status = pipedriveStatus(error)
   if (status !== null) return `HTTP_${status}`
   if (error instanceof PipedriveUnavailable) return 'PD_UNAVAILABLE'
+  if (error instanceof PipedriveTimeout) return 'PD_TIMEOUT'
   if (error instanceof PipedriveError) return 'PD_PROTOCOL'
   const code = sqlState(error)
   return typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code) ? `DB_${code}` : 'ERROR'
+}
+
+/**
+ * Столько отказов подряд с кодом «Pipedrive не отвечает» (`PIPEDRIVE_DOWN_CODE`) — и запуск
+ * обрывается: Pipedrive лежит или подвис для всех, сделки серии ни при чём.
+ */
+export const HISTORY_FAILURE_STREAK = 5
+/** Коды отказа, общие для всех сделок при сбое Pipedrive: таймаут, ответ не того вида, 5xx. */
+const PIPEDRIVE_DOWN_CODE = /^(PD_TIMEOUT|PD_PROTOCOL|HTTP_5\d\d)$/
+
+/** Запуск оборван серией отказов «Pipedrive не отвечает» (`HISTORY_FAILURE_STREAK` подряд). */
+export class PipedriveNotResponding extends PipedriveError {
+  override name = 'PipedriveNotResponding'
+}
+
+/** Сделка серии отказов: её отказ до запуска и место прохода до неё (undefined — из повтора). */
+interface StreakDeal {
+  id: number
+  before: HistoryFailure | undefined
+  after: number | null | undefined
+}
+
+/**
+ * Отмена серии: отказы сделок серии — как до запуска (попытки не засчитаны), место прохода —
+ * до первой сделки серии из прохода, сделки серии из очереди повтора — снова в её начало.
+ */
+async function undoStreak(
+  db: Kysely<Database>,
+  streak: readonly StreakDeal[],
+  finish: (s: HistoryState, inFlight: number | null, retry?: number[]) => HistoryState,
+): Promise<void> {
+  const ids = new Set(streak.map((d) => d.id))
+  const requeue = streak.filter((d) => d.after === undefined).map((d) => d.id)
+  const firstPassed = streak.find((d) => d.after !== undefined)
+  await updateState(db, (s) => {
+    const failures = Object.fromEntries(
+      Object.entries(s.failures).filter(([key]) => !ids.has(Number(key))),
+    )
+    for (const d of streak) if (d.before !== undefined) failures[String(d.id)] = d.before
+    const retry = [...requeue, ...s.retry.filter((id) => !requeue.includes(id))]
+    return {
+      ...finish(s, null, retry),
+      failures,
+      after: firstPassed === undefined ? s.after : (firstPassed.after ?? null),
+    }
+  })
 }
 
 /** Итог запуска и ход прохода (по проектам зеркала на конец запуска) — в состояние. */
@@ -733,12 +786,16 @@ export async function runHistory(opts: HistoryJobOptions): Promise<HistoryResult
       members: new Map(),
     }
     let batch: number[] = []
+    // Подряд идущие отказы «Pipedrive не отвечает» (таймаут, ответ не того вида, 5xx).
+    const streak: StreakDeal[] = []
     for (;;) {
       // Сначала очередь повтора (взятая сделка — `inFlight`: между сделками он пуст), потом проход.
       const state = await updateState(db, (s) =>
         s.retry.length === 0 ? null : finish(s, s.retry[0] ?? null, s.retry.slice(1)),
       )
       let id = state.inFlight
+      // Место прохода до этой сделки (undefined — сделка из очереди повтора).
+      let passFrom: number | null | undefined
       if (id === null) {
         if (state.complete) break
         if (batch.length === 0) {
@@ -748,11 +805,13 @@ export async function runHistory(opts: HistoryJobOptions): Promise<HistoryResult
         }
         const next = batch.shift()
         if (next === undefined) {
-          await updateState(db, (s) => ({ ...finish(s, null), complete: true, done: s.total }))
+          // done/total пересчитает recordRun (без сделок в отказах).
+          await updateState(db, (s) => ({ ...finish(s, null), complete: true }))
           break
         }
         id = next
         await updateState(db, (s) => ({ ...finish(s, next), after: next }))
+        passFrom = state.after
       }
       const dealId = id
       // Проект мог выйти из зеркала за время запуска (переход, тикет 22): список — заново.
@@ -771,40 +830,56 @@ export async function runHistory(opts: HistoryJobOptions): Promise<HistoryResult
         failure = failureCode(error)
       }
       const key = String(dealId)
-      if (failure !== null) {
-        // Отказ по этой сделке — в итоге и на повтор следующим запуском (этот её больше не
-        // берёт), не больше HISTORY_MAX_ATTEMPTS раз.
-        const code = failure
-        result.failed.push({ entity: 'deal', id: dealId, code })
-        await updateState(db, (s) => ({
-          ...finish(s, null),
-          failures: {
-            ...s.failures,
-            [key]: { code, attempts: (s.failures[key]?.attempts ?? 0) + 1 },
-          },
-        }))
-      } else {
+      if (failure === null) {
+        streak.length = 0
         await updateState(db, (s) => {
           const { [key]: _written, ...failures } = s.failures
           return { ...finish(s, null), failures }
         })
+        continue
+      }
+      // Отказ по этой сделке — в итоге и на повтор следующим запуском (этот её больше не
+      // берёт), не больше HISTORY_MAX_ATTEMPTS раз.
+      const code = failure
+      let before: HistoryFailure | undefined
+      result.failed.push({ entity: 'deal', id: dealId, code })
+      await updateState(db, (s) => {
+        before = s.failures[key]
+        return {
+          ...finish(s, null),
+          failures: { ...s.failures, [key]: { code, attempts: (before?.attempts ?? 0) + 1 } },
+        }
+      })
+      if (!PIPEDRIVE_DOWN_CODE.test(code)) {
+        streak.length = 0
+        continue
+      }
+      streak.push({ id: dealId, before, after: passFrom })
+      if (streak.length >= HISTORY_FAILURE_STREAK) {
+        await undoStreak(db, streak, finish)
+        const ids = new Set(streak.map((d) => d.id))
+        result.failed = result.failed.filter((f) => !ids.has(f.id))
+        throw new PipedriveNotResponding(
+          `Pipedrive не отвечает: ${streak.length} сделок подряд без ответа (${code}) — запуск остановлен, попытки этих сделок не засчитаны`,
+        )
       }
     }
   } catch (error) {
-    // Остановка расхода (доля суток, дневной лимит, блокировка): сделка в работе — в начало
-    // повтора, попытка не считается. Другой обрыв (401, 429, сеть, база) — тоже в начало, но с
-    // попыткой: сделка, на которой запуск обрывается раз за разом, после HISTORY_MAX_ATTEMPTS
+    // Сделка в работе — в начало повтора. Попытка ей засчитывается только за неожиданную ошибку
+    // (не остановка расхода, не 401/429, не сеть до Pipedrive, не соединение с базой — в них она
+    // ни при чём): сделка, на которой запуск обрывается раз за разом, после HISTORY_MAX_ATTEMPTS
     // остаётся в отказах, а не первой в очереди каждую ночь.
     const stop = isPipedriveStop(error)
+    const blamed = !isFatal(error)
     await updateState(db, (s) => {
       const id = s.inFlight
       if (id === null) return finish(s, null)
       const key = String(id)
       const attempts = (s.failures[key]?.attempts ?? 0) + 1
-      const failures = stop
-        ? s.failures
-        : { ...s.failures, [key]: { code: failureCode(error), attempts } }
-      const again = (stop || attempts < HISTORY_MAX_ATTEMPTS) && !s.retry.includes(id)
+      const failures = blamed
+        ? { ...s.failures, [key]: { code: failureCode(error), attempts } }
+        : s.failures
+      const again = (!blamed || attempts < HISTORY_MAX_ATTEMPTS) && !s.retry.includes(id)
       return { ...finish(s, null, again ? [id, ...s.retry] : s.retry), failures }
     })
     if (!stop) {

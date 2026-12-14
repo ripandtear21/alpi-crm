@@ -151,10 +151,15 @@ export class PipedriveError extends Error {
 
 /**
  * Запрос не дошёл до Pipedrive (сеть, DNS, соединение сброшено): отказ не по записи, а всего
- * прохода. Таймаут ответа — обычная PipedriveError.
+ * прохода. Таймаут ответа — `PipedriveTimeout`.
  */
 export class PipedriveUnavailable extends PipedriveError {
   override name = 'PipedriveUnavailable'
+}
+
+/** Pipedrive не ответил за `timeoutMs`: запрос ушёл, ответа нет. */
+export class PipedriveTimeout extends PipedriveError {
+  override name = 'PipedriveTimeout'
 }
 
 /** Запрос превысил бы предел `maxTokens` — он не отправлен. */
@@ -273,7 +278,7 @@ export function createPipedriveClient(options: PipedriveClientOptions): Pipedriv
     } catch {
       // Текст ошибки fetch не выводим: в нём может оказаться что угодно из запроса.
       if (timeout.signal.aborted) {
-        throw new PipedriveError(`Pipedrive не ответил за ${timeoutMs / 1000} с: ${what}`)
+        throw new PipedriveTimeout(`Pipedrive не ответил за ${timeoutMs / 1000} с: ${what}`)
       }
       throw new PipedriveUnavailable(`Pipedrive недоступен: ${what}`)
     } finally {
