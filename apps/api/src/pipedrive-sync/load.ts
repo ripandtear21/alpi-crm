@@ -547,6 +547,29 @@ async function relink(
   return out
 }
 
+/** Id Pipedrive организаций, у живых копий которых в проектах загрузки нет владельца. */
+async function organizationsWithoutOwner(
+  db: Kysely<Database>,
+  projects: readonly string[],
+): Promise<Set<number>> {
+  const found = new Set<number>()
+  for (const projectId of projects) {
+    const { rows } = await withProject(db, projectId, (trx) =>
+      sql<{ external_id: string }>`
+        select l.external_id from external_link l
+        join organization o on o.id::text = l.entity_id
+        where l.source = 'pipedrive' and l.entity_type = 'organization'
+          and o.owner_id is null and o.deleted_at is null
+      `.execute(trx),
+    )
+    for (const r of rows) {
+      const id = Number(r.external_id)
+      if (Number.isSafeInteger(id) && id > 0) found.add(id)
+    }
+  }
+  return found
+}
+
 // ─── Итог: сделки по воронкам и этапам, проблемы ─────────────────────────────────────────────
 
 async function openIssues(
@@ -663,6 +686,19 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
     await save()
     entities.push({ name: def.name, records, skipped: false, result })
     ctx.releaseExcept(new Set(order.slice(i + 1).flatMap((later) => later.needs)))
+  }
+
+  // Шаг 2а — владельцы организаций (тикет 23, пункт 18 приёмки): организация пишется раньше
+  // персон и сделок, а участие её ответственному в проекте, куда она попала только через
+  // персон, заводят они. Повтор той же версии ставит владельца копии без него, если
+  // ответственный теперь участник проекта (fillMissingOwner, contacts.ts).
+  const organizations = entities.find((e) => e.name === 'organization')
+  if (organizations) {
+    const ownerless = await organizationsWithoutOwner(db, ids)
+    if (ownerless.size > 0) {
+      const repeat = await entityDef('organization').write(ctx, ownerless)
+      organizations.result.failed.push(...repeat.failed)
+    }
   }
 
   // Шаг 3 — досвязывание.
