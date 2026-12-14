@@ -1,7 +1,8 @@
 # Состояние синхронизации, проблемы и отчёт сверки для администратора
 
 Type: task
-Status: claimed 2026-12-14T03:28Z
+Status: done 2026-12-14T04:37Z
+PR: #361
 Branch: crm-pipedrive-sync/21
 Risk: high
 Blocked by: 16
@@ -45,6 +46,7 @@ Source: .scratch/crm-pipedrive-sync/spec.md («API», «День переход�
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/status-routes.test.ts apps/api/src/http/http.test.ts` exit 0 · mac - · 64977cc06a8a6a2dc2cbc073cf07a4ebc989635a
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/status-routes.test.ts apps/api/src/http/http.test.ts` exit 0 · mac - · 31585f5bf4fae912297d17014453379f35e21b0e
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/49212993399 · ci - · 8813b509f6534b43b107a3bd99eab588905f99b1
 
 Проверка: max-review и линза безопасности (`security`) — видимость проблем между проектами и ролями.
 

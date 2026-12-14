@@ -258,3 +258,35 @@ Code: `docker-compose.yml:53-59` · key lines: 56
 3. Администратор ALPI открывает экран. Увидит ли он строку отчёта воронки без маршрута?
    - Ответ: нет: в отчёт проекта идут только строки, чей маршрут ведёт в этот проект; строки без маршрута — в части аккаунта, только администратору системы.
    - Строки: `apps/api/src/pipedrive-sync/status.ts:260-269`
+
+## 14. Что нашёл review и что осталось
+
+> NARROW: VERIFIED
+>
+> Узкий круг 2 на голове 8813b509. Проверяющий подтвердил все 10 находок круга 1:
+> 1. Валюта на экране — проверка в pipedrive-sync-page.tsx:376, тест .test.tsx:113.
+> 2. Курсор /issues — общий filters/page.ts (status.ts:339), PageQuerySchema (status-routes.ts:175), тест status-routes.test.ts:375.
+> 3. PRODUCT_ARCHIVED закрывается при удалении и объединении (deals.ts:352), тест deal-products.test.ts:679.
+> 4. DP001 под тестом deal-products.test.ts:642; мутант обёртки withRejectedIssue теперь красный.
+> 5. {done,total} с лишними полями — тест status-routes.test.ts:446.
+> 6. Проект вне зеркала не видит таблицы аккаунта (status.ts:183), тест :424.
+> 7. Белый список строк перечислен явно (status-routes.test.ts:285).
+> 8. Проба isAdmin только при праве users_roles:view (settings-page.tsx:55).
+> 9. Упрощения: REJECTED_ISSUES as const, countIssues, Kysely<Database>.
+> 10. Правило OpenAPI названо: .scratch/crm-api/spec.md:65.
+>
+> Снимки экрана (светлая и тёмная тема) со строками USDT и пустой валютой — экран рисуется целиком.
+>
+> Ran:
+> - pnpm lint — 0; pnpm typecheck — 0;
+> - тесты 10 файлов, 178 тестов — 0; соседние тесты веба, 80 тестов — 0;
+> - 6 мутантов — все exit 1;
+> - story-check --head 8813b509 — 0.
+>
+> CI 49212993399 — зелёный.
+
+Code: `.scratch/crm-api/spec.md:65-65` · key lines: 65
+
+```md
+- Описание API (`/api/v1/openapi.json` и страница `/api/v1/docs`) открыто без входа и описывает только маршруты, доступные ключу; данных в нём нет.
+```
