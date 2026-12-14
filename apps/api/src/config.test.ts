@@ -106,6 +106,12 @@ describe('readApiEnv', () => {
     })
     expect(pollCron(10)).toBe('*/10 * * * *')
     expect(pollCron(60)).toBe('0 * * * *')
+    // Пределы полей включительно, списки, диапазоны и шаги (тикет 16, ревью круга 1).
+    for (const cron of ['59 23 31 12 7', '0,30 1-5/2 */2 1-12 0', '0 0 1 1 0']) {
+      expect(
+        readApiEnv({ ...BASE, PIPEDRIVE_SYNC_RECONCILE_CRON: cron }).pipedrive.reconcileCron,
+      ).toBe(cron)
+    }
   })
 
   it('синхронизация Pipedrive: неверные значения — ошибка запуска без значения токена', () => {
@@ -126,6 +132,12 @@ describe('readApiEnv', () => {
       ['PIPEDRIVE_SYNC_POLL_MINUTES', '5m'],
       ['PIPEDRIVE_SYNC_RECONCILE_CRON', '0 2 * *'],
       ['PIPEDRIVE_SYNC_RECONCILE_CRON', '@daily'],
+      ['PIPEDRIVE_SYNC_POLL_MINUTES', '7'],
+      ['PIPEDRIVE_SYNC_RECONCILE_CRON', '0 25 * * *'],
+      ['PIPEDRIVE_SYNC_RECONCILE_CRON', '61 * * * *'],
+      ['PIPEDRIVE_SYNC_RECONCILE_CRON', '*/0 * * * *'],
+      ['PIPEDRIVE_SYNC_RECONCILE_CRON', '0 2 31-1 * *'],
+      ['PIPEDRIVE_SYNC_RECONCILE_CRON', '0 2 * 13 *'],
       ['PIPEDRIVE_SYNC_BACKGROUND_SHARE', '0'],
       ['PIPEDRIVE_SYNC_BACKGROUND_SHARE', '101'],
     ] as const) {

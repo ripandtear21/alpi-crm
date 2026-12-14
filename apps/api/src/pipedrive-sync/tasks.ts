@@ -726,15 +726,17 @@ export async function upsertTask(ctx: TaskSyncContext, raw: unknown): Promise<Ta
  * Задача удалена в Pipedrive (`is_deleted`; тикет 16 — вебхук или ночная сверка): копии во всех
  * проектах — в корзину, проблемы задачи закрываются и там, где копии нет. `updatedAt` — время
  * удаления: копия новее его не трогается, и более старая живая версия копию из корзины не
- * вернёт. Итог — по проектам с копией; копии нигде нет — `skipped`.
+ * вернёт. Итог — по проектам с копией; копии нигде нет — `skipped`. `projects` — только эти
+ * проекты (опрос и сверка — проекты зеркала).
  */
 export async function trashTask(
   db: Kysely<Database>,
   pipedriveId: number,
   updatedAt: Date | null = null,
+  projects?: ReadonlySet<string>,
 ): Promise<TaskWrite[]> {
   const writes: TaskWrite[] = []
-  for (const projectId of await projectIds(db)) {
+  for (const projectId of await projectIds(db, projects)) {
     const retired = await retireIn(db, projectId, pipedriveId, updatedAt, true)
     if (retired.id !== null) writes.push({ projectId, ...retired })
   }

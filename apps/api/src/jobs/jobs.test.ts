@@ -484,13 +484,25 @@ describe('задачи синхронизации Pipedrive (тикет crm-pipe
       .set({ pipedrive_mirror: true })
       .where('id', '=', project)
       .execute()
-    const id = await jobs.boss.send(QUEUES.fieldPurge, {
-      projectId: project,
-      fieldId: '00000000-0000-0000-0000-000000000000',
-    })
-    const job = await settled(id)
-    expect(['retry', 'failed']).toContain(job.state)
-    expect(JSON.stringify(job.output)).toContain('PROJECT_MIRROR_READ_ONLY')
+    // Каждая такая задача (тикет 16, ревью круга 1: проверка была только у field-purge): данные
+    // задачи выдуманные — отказ раньше, чем задача их читает.
+    const none = '00000000-0000-0000-0000-000000000000'
+    for (const queue of [
+      QUEUES.bulk,
+      QUEUES.fieldPurge,
+      QUEUES.fieldRetype,
+      QUEUES.inboundReplay,
+    ]) {
+      const id = await jobs.boss.send(queue, {
+        projectId: project,
+        operationId: none,
+        fieldId: none,
+        runId: none,
+      })
+      const job = await settled(id)
+      expect(['retry', 'failed'], queue).toContain(job.state)
+      expect(JSON.stringify(job.output), queue).toContain('PROJECT_MIRROR_READ_ONLY')
+    }
   })
 
   it('сбой опроса: ошибка задачи и журнал — без токена', async () => {

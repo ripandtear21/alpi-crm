@@ -125,8 +125,40 @@ function readInteger(value: string | undefined, min: number, max: number, fallba
   return n >= min && n <= max ? n : undefined
 }
 
-/** Поле cron: `*`, число, диапазон, шаг и их список (`*\/15`, `1-5`, `0,30`). */
-const CRON_FIELD = /^(\*|\d{1,2}(-\d{1,2})?)(\/\d{1,2})?(,(\*|\d{1,2}(-\d{1,2})?)(\/\d{1,2})?)*$/
+/** Часть поля cron: `*`, число или диапазон, с шагом или без (`*\/15`, `1-5`, `30`). */
+const CRON_PART = /^(?:\*|(\d{1,2})(?:-(\d{1,2}))?)(?:\/(\d{1,2}))?$/
+
+/** Пределы полей cron по порядку: минута, час, день месяца, месяц, день недели (0 и 7 — вс). */
+const CRON_RANGES: readonly (readonly [number, number])[] = [
+  [0, 59],
+  [0, 23],
+  [1, 31],
+  [1, 12],
+  [0, 7],
+]
+
+/**
+ * Поле cron — список частей через запятую (`0,30`); числа — в пределах поля, начало диапазона
+ * не больше конца, шаг от 1 до верхнего предела (`*\/0`, `61`, `25` в часах — ошибка).
+ */
+function validCronField(field: string, [min, max]: readonly [number, number]): boolean {
+  return field.split(',').every((part) => {
+    const match = CRON_PART.exec(part)
+    if (!match) return false
+    const [, from, to, step] = match
+    const within = (value: string | undefined) =>
+      value === undefined || (Number(value) >= min && Number(value) <= max)
+    if (!within(from) || !within(to)) return false
+    if (from !== undefined && to !== undefined && Number(from) > Number(to)) return false
+    return step === undefined || (Number(step) >= 1 && Number(step) <= max)
+  })
+}
+
+/**
+ * Минуты опроса — делители часа: cron `*\/N` срабатывает в минуты, кратные N, и при N, не
+ * делящем 60 (7, 25), последний промежуток часа короче (56 → 0 — 4 минуты вместо 7).
+ */
+const POLL_MINUTES = [1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30, 60]
 
 /**
  * Переменные синхронизации Pipedrive. Ошибки — в `problems`, без значения токена. Пустое
@@ -143,15 +175,20 @@ function readPipedriveSync(env: NodeJS.ProcessEnv, problems: string[]): Pipedriv
     60,
     DEFAULT_PIPEDRIVE_POLL_MINUTES,
   )
-  if (pollMinutes === undefined) {
-    problems.push('PIPEDRIVE_SYNC_POLL_MINUTES: ожидается целое число минут от 1 до 60')
+  if (pollMinutes === undefined || !POLL_MINUTES.includes(pollMinutes)) {
+    problems.push(
+      `PIPEDRIVE_SYNC_POLL_MINUTES: ожидается число минут, на которое делится час: ${POLL_MINUTES.join(', ')}`,
+    )
   }
   const reconcileCron =
     env.PIPEDRIVE_SYNC_RECONCILE_CRON?.trim() || DEFAULT_PIPEDRIVE_RECONCILE_CRON
   const fields = reconcileCron.split(/\s+/)
-  if (fields.length !== 5 || !fields.every((field) => CRON_FIELD.test(field))) {
+  if (
+    fields.length !== CRON_RANGES.length ||
+    !fields.every((field, i) => validCronField(field, CRON_RANGES[i] ?? [0, 0]))
+  ) {
     problems.push(
-      'PIPEDRIVE_SYNC_RECONCILE_CRON: ожидается расписание cron из пяти полей, например 0 2 * * *',
+      'PIPEDRIVE_SYNC_RECONCILE_CRON: ожидается расписание cron из пяти полей в пределах (минута 0–59, час 0–23, день 1–31, месяц 1–12, день недели 0–7), например 0 2 * * *',
     )
   }
   const backgroundShare = readInteger(

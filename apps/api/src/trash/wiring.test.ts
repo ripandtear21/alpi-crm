@@ -24,7 +24,10 @@ vi.mock('../config.ts', () => ({
     storageDir: '/nonexistent/alpi-wiring',
     webhookSecretKey: null,
     webhookAllowInsecureUrls: false,
+    // Синхронизация Pipedrive (тикет crm-pipedrive-sync/16): без токена задачи не ставятся.
+    pipedrive: { token: null, pollMinutes: 10, reconcileCron: '0 2 * * *', backgroundShare: 50 },
   }),
+  pollCron: (minutes: number) => `*/${minutes} * * * *`,
 }))
 vi.mock('@alpi/db', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@alpi/db')>()),

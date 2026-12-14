@@ -23,14 +23,21 @@ import { findLinked, PIPEDRIVE_SOURCE, relink } from './links.ts'
 export type CopyEntity = 'organization' | 'contact' | 'deal'
 
 /**
- * id всех проектов по порядку. Ссылки и проблемы под RLS, поэтому каждый проект читается в
- * своей транзакции.
+ * id всех проектов по порядку (`only` — только из этого набора). Ссылки и проблемы под RLS,
+ * поэтому каждый проект читается в своей транзакции.
+ *
+ * `only` — проекты, где удаление и объединение из Pipedrive кладут в корзину и переносят: опрос и
+ * сверка передают проекты зеркала (тикет 16). Проект вне зеркала (например, после дня перехода)
+ * они не трогают, даже если в нём остались ссылки Pipedrive.
  */
-export async function projectIds(db: Kysely<Database>): Promise<string[]> {
+export async function projectIds(
+  db: Kysely<Database>,
+  only?: ReadonlySet<string>,
+): Promise<string[]> {
   // shortcut: проекты, ссылки и проблемы читаются на каждую запись (по транзакции на проект),
   // when первичная загрузка (тикет 15) упрётся во время — читать ссылки один раз на проход.
   const rows = await db.selectFrom('project').select('id').orderBy('id').execute()
-  return rows.map((r) => r.id)
+  return rows.map((r) => r.id).filter((id) => only === undefined || only.has(id))
 }
 
 /**
@@ -206,17 +213,19 @@ export interface MergeSteps<Row extends { id: string }> {
  * - копии проигравшей нет (её стёрла очистка корзины) — её ссылка переходит победителю;
  * - копии победителя нет — копия проигравшей становится его копией и остаётся живой
  *   (promoteWinner): её сделки и заметки в проекте не теряются.
- * Повтор ничего не меняет: ссылка проигравшей уже ведёт на копию победителя.
+ * Повтор ничего не меняет: ссылка проигравшей уже ведёт на копию победителя. `projects` — только
+ * эти проекты (опрос и сверка — проекты зеркала, projectIds).
  */
 export async function mergeLinkedCopies<Row extends { id: string }>(
   db: Kysely<Database>,
   steps: MergeSteps<Row>,
   loserPipedriveId: number,
   winnerPipedriveId: number,
+  projects?: ReadonlySet<string>,
 ): Promise<void> {
   if (loserPipedriveId === winnerPipedriveId) return
   const { entity } = steps
-  for (const projectId of await projectIds(db)) {
+  for (const projectId of await projectIds(db, projects)) {
     const linked = await withSyncProject(db, projectId, async (trx) => {
       await steps.beforeLinkCheck?.(trx, loserPipedriveId)
       if ((await findLinked(trx, entity, loserPipedriveId)) === null) return false

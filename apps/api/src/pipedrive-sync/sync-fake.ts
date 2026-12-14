@@ -15,6 +15,7 @@ import {
   STAGES,
   USERS,
 } from './load-fake.ts'
+import { pdTime } from './pd-schema.ts'
 
 // Поддельный Pipedrive опроса и сверки (тикет crm-pipedrive-sync/16): изменяемое состояние поверх
 // данных первичной загрузки (load-fake.ts). Списки v2 и v1 понимают `updated_since` (записи с
@@ -36,6 +37,8 @@ export interface SyncFakeState {
   leads: Map<string, Raw>
   /** Ответ по id сверх списков (объединённая запись с `merged_to_id`): `persons/903` → запись. */
   byId: Map<string, Raw>
+  /** Товары каталога (`/api/v2/products`). */
+  products: Raw[]
 }
 
 /** Лид фейка — у персоны 932 без сделок (её копия — в проекте по умолчанию, там же лиды). */
@@ -68,18 +71,8 @@ export function lead(id: string, extra: Record<string, unknown> = {}): Raw {
 const byIdMap = (items: readonly unknown[]) =>
   new Map((items as Raw[]).map((r) => [Number(r.id), { ...r }]))
 
-/** Время `update_time` записи (v2 — RFC 3339, v1 — «ГГГГ-ММ-ДД ЧЧ:ММ:СС» UTC), мс. */
-export function updateMs(raw: Raw): number {
-  const value = String(raw.update_time ?? '')
-  return Date.parse(value.includes('T') ? value : `${value.replace(' ', 'T')}Z`)
-}
-
-/** `updated_since` запроса (v2 и v1), мс; нет — null. */
-function sinceMs(query: URLSearchParams): number | null {
-  const value = query.get('updated_since')
-  if (value === null) return null
-  return Date.parse(value.includes('T') ? value : `${value.replace(' ', 'T')}Z`)
-}
+/** Время Pipedrive (v2 — RFC 3339, v1 — «ГГГГ-ММ-ДД ЧЧ:ММ:СС» UTC), мс; нет — NaN. */
+const ms = (value: unknown) => pdTime(typeof value === 'string' ? value : null)?.getTime() ?? NaN
 
 export interface SyncFake {
   fetch: typeof globalThis.fetch
@@ -87,6 +80,8 @@ export interface SyncFake {
   state: SyncFakeState
   /** Путь, на который Pipedrive отвечает `429`, а потом `403` (блокировка Cloudflare). */
   blockPath: string | null
+  /** Путь, на который Pipedrive отвечает `500` (отказ по одной записи). */
+  failPath: string | null
   /** Пути запросов с начала или с `mark()`. */
   paths(): string[]
   /** Отметка: `paths()` — только запросы после неё. */
@@ -105,6 +100,7 @@ export function fakeSyncPipedrive(): SyncFake {
     notes: byIdMap(NOTES),
     leads: new Map([[FAKE_LEAD_ID, lead(FAKE_LEAD_ID)]]),
     byId: new Map(),
+    products: PRODUCTS.map((p) => ({ ...p })),
   }
   let from = 0
   let limited = false
@@ -125,9 +121,12 @@ export function fakeSyncPipedrive(): SyncFake {
           ? new Response('{}', { status: 429, headers: { 'retry-after': '1' } })
           : new Response('{}', { status: 403 })
       }
-      const since = sinceMs(query)
+      if (fake.failPath !== null && path === fake.failPath) {
+        return new Response('{}', { status: 500 })
+      }
+      const since = query.get('updated_since')
       const changed = (items: Iterable<Raw>) =>
-        [...items].filter((r) => since === null || updateMs(r) >= since)
+        [...items].filter((r) => since === null || ms(r.update_time) >= ms(since))
       const ofDeal = (items: Raw[]) => {
         const dealId = query.get('deal_id')
         return dealId === null ? items : items.filter((r) => r.deal_id === Number(dealId))
@@ -155,11 +154,6 @@ export function fakeSyncPipedrive(): SyncFake {
         const found = lists[kind]?.get(id)
         return found ? ok(found) : new Response('{}', { status: 404 })
       }
-      const lead = /^\/v1\/leads\/([0-9a-f-]{36})$/.exec(path)
-      if (lead) {
-        const found = state.leads.get(lead[1] ?? '')
-        return found ? ok(found) : new Response('{}', { status: 404 })
-      }
       const leads = [...state.leads.values()]
       const lists: Record<string, () => Response> = {
         '/v1/leads': () => v1List(changed(leads.filter((l) => l.is_archived !== true))),
@@ -169,7 +163,7 @@ export function fakeSyncPipedrive(): SyncFake {
         '/v1/notes': () => v1List(ofDeal(changed(state.notes.values()))),
         '/api/v2/pipelines': () => cursorList(PIPELINES),
         '/api/v2/stages': () => cursorList(STAGES),
-        '/api/v2/products': () => cursorList(PRODUCTS),
+        '/api/v2/products': () => cursorList(state.products),
         '/api/v2/dealFields': () => cursorList(DEAL_FIELDS),
         '/api/v2/personFields': () => cursorList(PERSON_FIELDS),
         '/api/v2/organizationFields': () => cursorList([]),
@@ -192,6 +186,7 @@ export function fakeSyncPipedrive(): SyncFake {
     requests,
     state,
     blockPath: null,
+    failPath: null,
     paths: () => requests.slice(from).map((r) => r.path),
     mark() {
       from = requests.length

@@ -17,7 +17,7 @@ export const SYNC_SOURCE = 'pipedrive'
  * одновременно и не блокируют друг друга взаимно (40P01, тикет 16). Имя ключа — прежнее имя
  * блокировки загрузки (тикет 15).
  */
-export const SYNC_LOCK_KEY = 'alpi.pipedrive-sync.load'
+const SYNC_LOCK_KEY = 'alpi.pipedrive-sync.load'
 
 /**
  * Выполняет `fn` под advisory lock синхронизации (SYNC_LOCK_KEY), если его удалось взять сразу;

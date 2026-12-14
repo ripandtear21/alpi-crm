@@ -768,15 +768,18 @@ export async function upsertContact(
  * корзину, ссылка удалённого id остаётся, ссылки перенесённых в копию id снимаются. Не стирает: окончательно запись сотрёт очистка корзины через 30
  * дней (`trash-purge`, apps/api/src/jobs/jobs.ts). Удалён перенесённый id копии (после
  * объединения id проигравшей ведёт на копию победителя) — снимается только его ссылка, копия
- * остаётся живой (unlinkMerged). Возвращает проекты, где копия ушла в корзину.
+ * остаётся живой (unlinkMerged). Возвращает проекты, где копия ушла в корзину. `projects` —
+ * только эти проекты (опрос и сверка — проекты зеркала).
  */
 export async function trashLinked(
   db: Kysely<Database>,
   entity: PartyEntity,
   pipedriveId: number,
+  projects?: ReadonlySet<string>,
 ): Promise<string[]> {
   const trashed: string[] = []
   for (const projectId of await projectsWithLink(db, entity, pipedriveId)) {
+    if (projects !== undefined && !projects.has(projectId)) continue
     const issues = newIssues()
     resolvePending(issues, entity, pipedriveId, projectId)
     const done = await withSyncProject(db, projectId, async (trx) => {
@@ -819,24 +822,85 @@ async function moveContacts(
 }
 
 /**
- * Объединение в Pipedrive (`merged_to_id`; тикет 16): в каждом проекте с копией проигравшей
- * `loserPipedriveId` её ссылки (и id, слитые в неё раньше) переводятся на копию победителя
- * `winnerPipedriveId`, контакты организации-проигравшей — на организацию-победителя, проигравшая —
- * в корзину. Копии победителя в проекте нет — копия проигравшей становится его копией (ссылка
- * победителя на неё) и остаётся живой: её сделки и заметки в проекте не теряются.
+ * Объединение персон: сделки (основной контакт), люди задач и заметки проигравшего контакта — на
+ * контакт-победителя, до корзины проигравшего (тикет 16, ревью круга 1). Pipedrive переносит их
+ * сам, но версия сделки, задачи и заметки при этом может не меняться — опрос и сверка их не
+ * перепишут, и сделка осталась бы на контакте в корзине. Человек задачи, который уже есть у
+ * задачи победителем, не дублируется.
+ */
+async function moveContactRefs(
+  trx: Transaction<Database>,
+  loser: { id: string },
+  winner: { id: string },
+): Promise<void> {
+  // Открытая сделка, у победителя которой уже открытая сделка в той же воронке, не переносится
+  // (deal_one_open_per_contact): её пишет заново ночная сверка — соперницу решает
+  // OPEN_DEAL_CONFLICT (deals.ts, onTrashedContact).
+  await trx
+    .updateTable('deal as d')
+    .set({ primary_contact_id: winner.id })
+    .where('d.primary_contact_id', '=', loser.id)
+    .where((eb) =>
+      eb.not(
+        eb.and([
+          eb('d.status', '=', 'open'),
+          eb('d.archived_at', 'is', null),
+          eb('d.deleted_at', 'is', null),
+          eb.exists(
+            eb
+              .selectFrom('deal as o')
+              .select('o.id')
+              .whereRef('o.pipeline_id', '=', 'd.pipeline_id')
+              .where('o.primary_contact_id', '=', winner.id)
+              .where('o.status', '=', 'open')
+              .where('o.archived_at', 'is', null)
+              .where('o.deleted_at', 'is', null),
+          ),
+        ]),
+      ),
+    )
+    .execute()
+  await trx
+    .insertInto('task_contact')
+    .columns(['project_id', 'task_id', 'contact_id'])
+    .expression((eb) =>
+      eb
+        .selectFrom('task_contact')
+        .select(['project_id', 'task_id', sql<string>`${winner.id}::uuid`.as('contact_id')])
+        .where('contact_id', '=', loser.id),
+    )
+    .onConflict((oc) => oc.doNothing())
+    .execute()
+  await trx.deleteFrom('task_contact').where('contact_id', '=', loser.id).execute()
+  await trx
+    .updateTable('note')
+    .set({ contact_id: winner.id })
+    .where('contact_id', '=', loser.id)
+    .execute()
+}
+
+/**
+ * Объединение в Pipedrive (`merged_to_id`; тикет 16): в каждом проекте (`projects` — только в
+ * них) с копией проигравшей `loserPipedriveId` её ссылки (и id, слитые в неё раньше)
+ * переводятся на копию победителя `winnerPipedriveId`, контакты, сделки и задачи
+ * организации-проигравшей и сделки, люди задач и заметки контакта-проигравшего — на победителя
+ * (moveContacts, moveContactRefs), проигравшая — в корзину. Копии победителя в проекте нет —
+ * копия проигравшей становится его копией (ссылка победителя на неё) и остаётся живой: её сделки
+ * и заметки в проекте не теряются.
  */
 export async function mergeLinked(
   db: Kysely<Database>,
   entity: PartyEntity,
   loserPipedriveId: number,
   winnerPipedriveId: number,
+  projects?: ReadonlySet<string>,
 ): Promise<void> {
   await mergeLinkedCopies(
     db,
     {
       entity,
       row: async (trx, pipedriveId) => (await linkedRow(trx, entity, pipedriveId)).row,
-      beforeTrash: entity === 'organization' ? moveContacts : undefined,
+      beforeTrash: entity === 'organization' ? moveContacts : moveContactRefs,
       // Проблемы — своими транзакциями, после транзакции проекта со ссылкой проигравшей.
       afterProject: async (projectId) => {
         const issues = newIssues()
@@ -846,5 +910,6 @@ export async function mergeLinked(
     },
     loserPipedriveId,
     winnerPipedriveId,
+    projects,
   )
 }

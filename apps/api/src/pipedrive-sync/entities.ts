@@ -76,6 +76,21 @@ export function isLoadEntity(name: string): name is LoadEntity {
 /** Чтение Pipedrive, которое нужно реестру. */
 export type LoadClient = Pick<PipedriveSyncClient, 'get' | 'getAll' | 'getAllCursor'>
 
+/**
+ * Предел страниц списка v1 (`getAll`, по 500) клиента загрузки, опроса и сверки: 5 млн записей —
+ * с запасом к оценке исследования (заметок до 0,5 млн), но конечный: Pipedrive, который всё
+ * время отвечает «есть ещё», не гоняет обход до дневного лимита.
+ */
+export const LOAD_MAX_PAGES = 10_000
+
+/** Ответ Pipedrive «записи нет» (404, 410; client.ts: «Pipedrive ответил <код> на …»). */
+const NOT_FOUND = /^Pipedrive ответил (404|410) /
+
+/** Ошибка чтения записи по id — «записи нет в Pipedrive» (удалена). */
+export function isNotFound(error: unknown): boolean {
+  return error instanceof PipedriveError && NOT_FOUND.test(error.message)
+}
+
 /** Что стало с записями сущности: число по исходу и записи, которые записать не удалось. */
 export interface EntityResult {
   /** Исход записи (`created`, `updated`, `unchanged`, `blocked`…) → число. */
@@ -173,7 +188,7 @@ export function createLoadContext(
     for (const raw of await list('users')) {
       const user: PipedriveUser = archivedUserSchema.parse(raw)
       await recordWrite(result, user.id, async () => {
-        const synced = await upsertUser(db, user)
+        const synced = await upsertUser(db, user, { memberships: true })
         if (synced) map.set(user.id, synced)
         return [synced === null ? 'blocked' : synced.created ? 'created' : 'existing']
       })
@@ -267,7 +282,7 @@ export function recordId(raw: unknown): number | null {
 }
 
 /** Целое id из поля записи или null. */
-function idField(raw: unknown, key: string): number | null {
+export function idField(raw: unknown, key: string): number | null {
   const value = (raw as Record<string, unknown> | null)?.[key]
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null
 }
@@ -363,7 +378,7 @@ export interface EntityDef {
     since: Date,
     ctx: LoadContext,
   ): Promise<Partial<Record<ArchiveList, unknown[]>>>
-  /** Одна запись по id (досвязывание); null — сущность так не читается. */
+  /** Одна запись по id (досвязывание, перечитывание опроса — poll.ts); null — так не читается. */
   fetchOne: ((client: LoadClient, id: number) => Promise<unknown>) | null
   /** Ссылки записи на другие записи (досвязывание). */
   references(raw: unknown): References
@@ -710,7 +725,7 @@ export const ENTITIES: readonly EntityDef[] = [
     fetchChanged: async (client, since) => ({
       activities: await fetchTasks(client, v2Since(since)),
     }),
-    fetchOne: null,
+    fetchOne: (client, id) => client.get(`/api/v2/activities/${id}`),
     references: (raw) => {
       const refs: References = {}
       const deal = idField(raw, 'deal_id')
@@ -756,7 +771,7 @@ export const ENTITIES: readonly EntityDef[] = [
     issueEntity: 'note',
     fetchAll: async (client) => ({ notes: await fetchNotes(client) }),
     fetchChanged: async (client, since) => ({ notes: await fetchNotes(client, v1Since(since)) }),
-    fetchOne: null,
+    fetchOne: (client, id) => client.get(`/v1/notes/${id}`),
     references: (raw) => {
       const refs: References = {}
       const deal = idField(raw, 'deal_id')

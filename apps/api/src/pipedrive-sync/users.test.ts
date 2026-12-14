@@ -718,3 +718,207 @@ describe('upsertUser и ensureMember', () => {
     ).toMatchObject({ userId: null, issue: { code: 'UNKNOWN_USER', projectId: project.id } })
   })
 })
+
+describe('смена состояния пользователя в проходе синхронизации (тикет 16, долг 2)', () => {
+  // Проход синхронизации (entities.ts): upsertUser с флагом memberships. Оба проекта — в зеркале.
+  const pass = async (user: PipedriveUser) => {
+    const synced = await upsertUser(sync.appDb, user, { memberships: true })
+    if (!synced) throw new Error('пользователь не сопоставлен')
+    return synced
+  }
+
+  beforeAll(async () => {
+    await sync.owner
+      .updateTable('project')
+      .set({ pipedrive_mirror: true })
+      .where('id', 'in', [sync.projects.a.id, sync.projects.b.id])
+      .execute()
+  })
+
+  async function addSession(userId: string) {
+    await sync.owner
+      .insertInto('session')
+      .values({
+        id: randomUUID(),
+        token: randomUUID(),
+        expires_at: new Date('2027-06-01T00:00:00Z'),
+        user_id: userId,
+      })
+      .execute()
+  }
+
+  async function sessionsOf(userId: string) {
+    return sync.owner.selectFrom('session').select('id').where('user_id', '=', userId).execute()
+  }
+
+  /** Состояние участия: включено, отключила синхронизация или отключил администратор. */
+  async function state(project: SyncProject, userId: string) {
+    const row = await sync.owner
+      .selectFrom('project_member')
+      .select(['disabled_at', 'disabled_by'])
+      .where('project_id', '=', project.id)
+      .where('user_id', '=', userId)
+      .executeTakeFirst()
+    if (!row) return 'none'
+    if (row.disabled_at === null) return 'enabled'
+    return row.disabled_by === null ? 'sync' : 'admin'
+  }
+
+  const states = async (userId: string) => ({
+    a: await state(sync.projects.a, userId),
+    b: await state(sync.projects.b, userId),
+  })
+
+  /** Участие вне синхронизации: служебной ролью, без ссылки `user`. */
+  async function addMember(project: SyncProject, userId: string, templateKey = 'manager') {
+    await sync.owner
+      .insertInto('project_member')
+      .values({
+        project_id: project.id,
+        user_id: userId,
+        role_id: await roleId(project, templateKey),
+        team_id: null,
+      })
+      .execute()
+  }
+
+  async function setMember(
+    project: SyncProject,
+    userId: string,
+    values: { disabled_at: Date | null; disabled_by: string | null },
+  ) {
+    await sync.owner
+      .updateTable('project_member')
+      .set(values)
+      .where('project_id', '=', project.id)
+      .where('user_id', '=', userId)
+      .execute()
+  }
+
+  it('отключён — участия проектов зеркала отключены, сессии удалены; включённое администратором участие следующий проход и ensureMember не отключают; снова активен — включаются только участия, отключённые синхронизацией', async () => {
+    const pd = pdUser()
+    const synced = await pass(pd)
+    await ensure(sync.projects.a, synced)
+    await ensure(sync.projects.b, synced)
+    await addSession(synced.userId)
+    expect(await states(synced.userId)).toEqual({ a: 'enabled', b: 'enabled' })
+
+    const off = await pass({ ...pd, active: false })
+    expect(await userRow(synced.userId)).toMatchObject({ banned: true })
+    expect(await states(synced.userId)).toEqual({ a: 'sync', b: 'sync' })
+    expect(await sessionsOf(synced.userId)).toEqual([])
+
+    // Администратор включил участие в A: следующий проход и запись с этим ответственным его не
+    // отключают — смены состояния в Pipedrive не было.
+    await setMember(sync.projects.a, synced.userId, { disabled_at: null, disabled_by: null })
+    await pass({ ...pd, active: false })
+    expect(await ensure(sync.projects.a, off)).toEqual({ userId: synced.userId, issue: null })
+    expect(await states(synced.userId)).toEqual({ a: 'enabled', b: 'sync' })
+
+    // Потом администратор сам отключил участие в A — снова активный пользователь получает обратно
+    // только участие, которое отключила синхронизация.
+    const admin = await crmUser(`admin-${randomUUID()}@example.test`)
+    await setMember(sync.projects.a, synced.userId, {
+      disabled_at: new Date(),
+      disabled_by: admin.id,
+    })
+    await pass(pd)
+    expect(await userRow(synced.userId)).toMatchObject({ banned: false, ban_reason: null })
+    expect(await states(synced.userId)).toEqual({ a: 'admin', b: 'enabled' })
+  })
+
+  it('учётная запись с паролем и администратор системы без участий: участия и сессии не трогаются, проблема USER_KEEPS_ACCESS; снова активен — закрыта', async () => {
+    const email = `with-password-${randomUUID()}@example.test`
+    const member = await crmUser(email)
+    const pd = pdUser({ email })
+    const synced = await pass(pd)
+    await ensure(sync.projects.a, synced)
+    await addSession(member.id)
+
+    const systemOwner = `crm-${randomUUID()}`
+    const ownerEmail = `system-owner-${randomUUID()}@example.test`
+    await sync.owner
+      .insertInto('user')
+      .values({ id: systemOwner, name: 'Власник', email: ownerEmail, role: 'admin' })
+      .execute()
+    await addSession(systemOwner)
+    const ownerPd = pdUser({ email: ownerEmail })
+
+    for (const user of [pd, ownerPd]) await pass({ ...user, active: false })
+    expect(await states(member.id)).toEqual({ a: 'enabled', b: 'none' })
+    for (const id of [member.id, systemOwner]) {
+      expect(await userRow(id)).toMatchObject({ banned: false })
+      expect(await sessionsOf(id)).toHaveLength(1)
+    }
+    for (const user of [pd, ownerPd]) {
+      expect(await issuesOf(user.id)).toContainEqual({
+        entity: 'user',
+        project_id: null,
+        code: 'USER_KEEPS_ACCESS',
+        blocking: false,
+        resolved_at: null,
+      })
+    }
+
+    await pass(pd)
+    expect(await issuesOf(pd.id)).toContainEqual(
+      expect.objectContaining({ code: 'USER_KEEPS_ACCESS', resolved_at: expect.any(Date) }),
+    )
+  })
+
+  it('двойник по email: учётная запись связана в A с активным пользователем Pipedrive — отключённый двойник не трогает её участие в B', async () => {
+    const owner = pdUser()
+    const synced = await pass(owner)
+    await ensure(sync.projects.a, synced)
+    await addMember(sync.projects.b, synced.userId)
+    await addSession(synced.userId)
+
+    await pass(pdUser({ email: owner.email, active: false }))
+    expect(await userRow(synced.userId)).toMatchObject({ banned: false })
+    expect(await states(synced.userId)).toEqual({ a: 'enabled', b: 'enabled' })
+    expect(await sessionsOf(synced.userId)).toHaveLength(1)
+  })
+
+  it('без ссылки user этого id Pipedrive — учётная запись блокируется, участия и сессии не трогаются', async () => {
+    const pd = pdUser()
+    const synced = await pass(pd)
+    await addMember(sync.projects.a, synced.userId)
+    await addSession(synced.userId)
+
+    await pass({ ...pd, active: false })
+    expect(await userRow(synced.userId)).toMatchObject({ banned: true })
+    expect(await states(synced.userId)).toEqual({ a: 'enabled', b: 'none' })
+    expect(await sessionsOf(synced.userId)).toHaveLength(1)
+  })
+
+  it('последнего администратора проекта база отключить не даёт — участие и сессии остаются, MEMBER_NOT_DISABLED этого проекта; остальные участия отключены', async () => {
+    const pd = pdUser()
+    const synced = await pass(pd)
+    await ensure(sync.projects.a, synced)
+    nextId += 1
+    const { id } = await sync.owner
+      .insertInto('project')
+      .values({
+        code: `sync-last-admin-${nextId}`,
+        name: 'Один адміністратор',
+        pipedrive_mirror: true,
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow()
+    const project: SyncProject = { id, pipelineId: '', stages: ['', ''] }
+    await addMember(project, synced.userId, 'admin')
+    await addSession(synced.userId)
+
+    await pass({ ...pd, active: false })
+    expect(await state(project, synced.userId)).toBe('enabled')
+    expect(await states(synced.userId)).toEqual({ a: 'sync', b: 'none' })
+    expect(await sessionsOf(synced.userId)).toHaveLength(1)
+    expect(await issuesOf(pd.id)).toContainEqual({
+      entity: 'user',
+      project_id: id,
+      code: 'MEMBER_NOT_DISABLED',
+      blocking: false,
+      resolved_at: null,
+    })
+  })
+})

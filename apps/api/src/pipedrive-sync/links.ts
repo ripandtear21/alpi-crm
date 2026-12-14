@@ -243,7 +243,7 @@ export async function resolveIssue(db: Kysely<Database>, key: PipedriveIssueKey)
       .where('pipedrive_id', '=', pipedriveId)
       .where('code', '=', key.code)
       .where('resolved_at', 'is', null)
-      .$if(version !== null, (qb) => qb.where(notNewerThan(version)))
+      .where(notNewerThan(version))
       .executeTakeFirst(),
   )
   return Number(result.numUpdatedRows)

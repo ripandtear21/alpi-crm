@@ -11,7 +11,7 @@ import { createPipedriveClient } from '../pipedrive-filters/client.ts'
 import { purgeProjectTrash } from '../trash/purge.ts'
 import { TRASH_PURGERS } from '../trash/purgers.ts'
 import { trySyncLock } from './context.ts'
-import { guardRepeatedPages } from './entities.ts'
+import { guardRepeatedPages, LOAD_MAX_PAGES } from './entities.ts'
 import { deal, LOAD_TOKEN } from './load-fake.ts'
 import {
   PIPEDRIVE_QUEUES,
@@ -20,7 +20,6 @@ import {
   runPoll,
   runRefresh,
   runSyncJob,
-  SYNC_MAX_PAGES,
   SyncBusy,
   type SyncOptions,
 } from './poll.ts'
@@ -114,7 +113,7 @@ function options(): SyncOptions {
         fetch: fake.fetch,
         sleep: async () => {},
         now: () => NOW.getTime(),
-        maxPages: SYNC_MAX_PAGES,
+        maxPages: LOAD_MAX_PAGES,
       }),
     ),
     now: () => NOW,
@@ -127,7 +126,7 @@ function setDeal(n: number, extra: Record<string, unknown>) {
   fake.state.deals.set(1000 + n, deal(n, extra))
 }
 
-type Linked = 'deal' | 'task' | 'note' | 'contact' | 'organization'
+type Linked = 'deal' | 'task' | 'note' | 'contact' | 'organization' | 'deal_product'
 
 /** Копия записи Pipedrive в проекте (по ссылке), служебной ролью; нет — null. */
 async function copy(entity: Linked, projectId: string, pipedriveId: number) {
@@ -157,24 +156,34 @@ async function cursors() {
   return rows.map((r) => [r.entity, r.last_update_time && new Date(r.last_update_time).getTime()])
 }
 
-/** Что изменилось в данных CRM: число строк и наибольшее updated_at таблиц записи. */
+/**
+ * Столбцы, которые опрос без изменений меняет законно: `pipedrive_cursor.last_poll_at` — время
+ * последнего опроса сущности.
+ */
+const VOLATILE: Readonly<Record<string, readonly string[]>> = {
+  pipedrive_cursor: ['last_poll_at'],
+}
+
+/**
+ * Что изменилось в базе: каждая таблица схемы public — число строк и md5 всех строк (без
+ * столбцов VOLATILE). Тикет 16, ревью круга 1: справочники пишутся, только когда изменились.
+ */
 async function snapshot() {
+  const { rows: tables } = await sql<{ name: string }>`
+    select table_name as name from information_schema.tables
+    where table_schema = 'public' and table_type = 'BASE TABLE'
+    order by table_name
+  `.execute(owner)
   const out: Record<string, unknown> = {}
-  for (const table of ['deal', 'contact', 'organization', 'task', 'note', 'project_member']) {
-    const { rows } = await sql<{ n: number; at: Date | null }>`
-      select count(*)::int as n, max(updated_at) as at from ${sql.table(table)}
+  for (const { name } of tables) {
+    const skip = sql`${`{${(VOLATILE[name] ?? []).join(',')}}`}::text[]`
+    const { rows } = await sql<{ n: number; hash: string }>`
+      select count(*)::int as n,
+        md5(coalesce(string_agg(r, ',' order by r), '')) as hash
+      from (select (to_jsonb(t) - ${skip})::text as r from ${sql.table(name)} t) s
     `.execute(owner)
-    out[table] = rows[0]
+    out[name] = rows[0]
   }
-  const { rows } = await sql<{ n: number }>`
-    select count(*)::int as n from external_link
-  `.execute(owner)
-  out.external_link = rows[0]?.n
-  const issues = await sql<{ n: number; open: number }>`
-    select count(*)::int as n, count(*) filter (where resolved_at is null)::int as open
-    from pipedrive_issue
-  `.execute(owner)
-  out.pipedrive_issue = issues.rows[0]
   return out
 }
 
@@ -265,6 +274,48 @@ describe('опрос Pipedrive', () => {
     setDeal(5, { title: 'Нова версія', update_time: T5 })
   })
 
+  it('перечитанная задача пишется: типы задач в контексте до очереди и перечитывания', async () => {
+    fake.state.activities.set(3005, {
+      ...fake.state.activities.get(3005),
+      subject: 'Задача змінена',
+      update_time: T5,
+    })
+    expect(await runRefresh(options(), { entity: 'task', pipedriveId: 3005 })).toBe('written')
+    expect((await copy('task', alpi, 3005))?.subject).toBe('Задача змінена')
+    expect(await openIssues('PENDING_LINK')).toEqual([])
+  })
+
+  it('отказ Pipedrive по одной записи (500) — в итоге и журнале, опрос идёт дальше; строка очереди с сущностью constructor или __proto__ только отмечается', async () => {
+    await inbox('deal', 1011, 'meta-1011-fail')
+    await inbox('constructor', 1, 'meta-constructor')
+    await inbox('__proto__', 2, 'meta-proto')
+    setDeal(13, { title: 'Після відмови', update_time: T5 })
+    fake.failPath = '/api/v2/deals/1011'
+    logs.length = 0
+    fake.mark()
+    try {
+      const result = await runPoll(options())
+      expect(result.status).toBe('done')
+      expect(result.inbox).toBe(3)
+      expect(result.failed).toEqual([{ entity: 'deal', id: 1011, code: 'HTTP_500' }])
+      expect(logs.join('\n')).toContain(
+        'Опрос Pipedrive: deal по id — не записано 1 (1011 HTTP_500)',
+      )
+      // Опрос прошёл дальше: изменённая сделка записана.
+      expect((await copy('deal', alpi, 1013))?.title).toBe('Після відмови')
+      expect((await copy('deal', alpi, 1011))?.deleted_at).toBeNull()
+      expect(fake.paths().filter((p) => /constructor|proto/.test(p))).toEqual([])
+      const pending = await owner
+        .selectFrom('pipedrive_inbox')
+        .select('meta_id')
+        .where('processed_at', 'is', null)
+        .execute()
+      expect(pending).toEqual([])
+    } finally {
+      fake.failPath = null
+    }
+  })
+
   it('одна запись синхронизации за раз: пока блокировку держит загрузка, опрос пропускается, перечитывание ждёт (долг 9)', async () => {
     const held = await trySyncLock(owner, async () => {
       fake.mark()
@@ -276,7 +327,7 @@ describe('опрос Pipedrive', () => {
     })
     expect(held).toEqual({
       locked: true,
-      value: { poll: { status: 'busy', inbox: 0, entities: [] }, paths: [] },
+      value: { poll: { status: 'busy', inbox: 0, entities: [], failed: [] }, paths: [] },
     })
     expect(logs.join('\n')).toContain('Опрос Pipedrive пропущен: идёт загрузка')
   })
@@ -329,6 +380,35 @@ describe('опрос Pipedrive', () => {
     expect((await copy('deal', alpi, 1009))?.title).toBe('Після блокування')
     expect(await cursor('deal')).toBe(T6.replace('Z', '.000Z'))
     expect(logs.join('\n')).not.toContain(LOAD_TOKEN)
+  })
+
+  it('PipedriveBlocked на товарах сделок (после записи сделок) — курсор сделок не сдвинут, следующий опрос дописывает строку товара', async () => {
+    const later = '2026-03-20T10:00:00Z'
+    const before = await cursor('deal')
+    setDeal(1, { update_time: later })
+    fake.state.dealProducts.set(7001, {
+      ...fake.state.dealProducts.get(7001),
+      quantity: 7,
+      update_time: later,
+    })
+    fake.blockPath = '/api/v2/deals/products'
+    try {
+      await expect(
+        runSyncJob(
+          'pipedrive-poll',
+          () => runPoll(options()),
+          LOAD_TOKEN,
+          (m) => logs.push(m),
+        ),
+      ).resolves.toBeUndefined()
+      expect(await cursor('deal')).toBe(before)
+      expect(Number((await copy('deal_product', alpi, 7001))?.quantity)).toBe(1)
+    } finally {
+      fake.blockPath = null
+    }
+    await runPoll(options())
+    expect(Number((await copy('deal_product', alpi, 7001))?.quantity)).toBe(7)
+    expect(await cursor('deal')).toBe(later.replace('Z', '.000Z'))
   })
 
   it('другая ошибка задачи — без токена и без DETAIL базы', async () => {
@@ -391,6 +471,12 @@ describe('опрос Pipedrive', () => {
     const conflicts = await openIssues('OPEN_DEAL_CONFLICT')
     expect(conflicts).toEqual([{ pipedrive_id: '1003', project_id: alpi }])
     expect((await copy('deal', alpi, 1003))?.archived_at).not.toBeNull()
+
+    // Пока соперница открыта, опрос вытесненную не перечитывает: запрос по id тратил бы лимит
+    // на каждую такую сделку каждый опрос (тикет 16, ревью круга 1).
+    fake.mark()
+    await runPoll(options())
+    expect(fake.paths()).not.toContain('/api/v2/deals/1003')
 
     // 1033 снова выиграна — 1003 не менялась в Pipedrive, но опрос её перечитывает.
     setDeal(33, { update_time: T9 })

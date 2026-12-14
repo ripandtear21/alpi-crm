@@ -8,8 +8,8 @@ import { type Kysely, sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { runPipedriveSyncCli } from '../cli/pipedrive-sync.ts'
 import { readList } from './archive.ts'
-import { createLoadContext, entityDef } from './entities.ts'
-import { LOAD_MAX_PAGES, LoadError, withDryRun, withLoadLock } from './load.ts'
+import { createLoadContext, entityDef, LOAD_MAX_PAGES } from './entities.ts'
+import { LoadError, withDryRun, withLoadLock } from './load.ts'
 import {
   ACTIVITIES,
   DEAL_PRODUCTS,

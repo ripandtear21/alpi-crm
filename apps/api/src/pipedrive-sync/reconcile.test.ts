@@ -9,10 +9,10 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { runPipedriveSyncCli } from '../cli/pipedrive-sync.ts'
 import { createPipedriveClient } from '../pipedrive-filters/client.ts'
 import { stubContactKey } from './deals.ts'
-import { guardRepeatedPages } from './entities.ts'
+import { guardRepeatedPages, LOAD_MAX_PAGES } from './entities.ts'
 import { raiseIssue } from './links.ts'
 import { deal, LOAD_TOKEN, person } from './load-fake.ts'
-import { SYNC_MAX_PAGES, type SyncOptions } from './poll.ts'
+import type { SyncOptions } from './poll.ts'
 import { RECONCILE_STATE_ENTITY, type ReconcileResult, runReconcile } from './reconcile.ts'
 import { FAKE_LEAD_ID, FAKE_LEAD_PERSON, fakeSyncPipedrive, type SyncFake } from './sync-fake.ts'
 
@@ -98,7 +98,7 @@ function options(): SyncOptions {
         fetch: fake.fetch,
         sleep: async () => {},
         now: () => NOW.getTime(),
-        maxPages: SYNC_MAX_PAGES,
+        maxPages: LOAD_MAX_PAGES,
       }),
     ),
     now: () => NOW,
@@ -139,6 +139,17 @@ async function rowById(table: 'contact' | 'organization', id: unknown) {
     .select(['id', 'deleted_at', 'owner_id'])
     .where('id', '=', String(id))
     .executeTakeFirst()
+}
+
+/** Контакты задачи CRM (task_contact). */
+async function taskContacts(taskId: unknown) {
+  const rows = await owner
+    .selectFrom('task_contact')
+    .select('contact_id')
+    .where('task_id', '=', String(taskId))
+    .orderBy('contact_id')
+    .execute()
+  return rows.map((r) => r.contact_id)
 }
 
 async function snapshot() {
@@ -234,7 +245,36 @@ describe('ночная сверка Pipedrive', () => {
     expect(trashed?.deleted_at).not.toBeNull()
   })
 
-  it('лид, превращённый в сделку: лид в корзине, сделка из него записана той же сверкой (тикет 17)', async () => {
+  it('лид, на одну сверку пропавший из списков Pipedrive (сдвиг страниц), в корзину не уходит (тикет 16, ревью круга 1)', async () => {
+    expect((await leadDeal(FAKE_LEAD_ID))?.deleted_at).toBeNull()
+    const saved = fake.state.leads.get(FAKE_LEAD_ID)
+    fake.state.leads.delete(FAKE_LEAD_ID)
+    const missing = await reconcile()
+    expect(entity(missing, 'lead').gone.trashed).toBe(0)
+    expect((await leadDeal(FAKE_LEAD_ID))?.deleted_at).toBeNull()
+    // Вернулся в список — следующая сверка его не удаляет: отсутствие не подряд.
+    fake.state.leads.set(FAKE_LEAD_ID, saved ?? {})
+    await reconcile()
+    fake.state.leads.delete(FAKE_LEAD_ID)
+    expect(entity(await reconcile(), 'lead').gone.trashed).toBe(0)
+    fake.state.leads.set(FAKE_LEAD_ID, saved ?? {})
+    await reconcile()
+    expect((await leadDeal(FAKE_LEAD_ID))?.deleted_at).toBeNull()
+  })
+
+  it('лид, которого нет две сверки подряд, — в корзине; вернулся той же версией — копия из корзины возвращается', async () => {
+    const saved = fake.state.leads.get(FAKE_LEAD_ID)
+    fake.state.leads.delete(FAKE_LEAD_ID)
+    await reconcile()
+    const second = await reconcile()
+    expect(entity(second, 'lead').gone.trashed).toBe(1)
+    expect((await leadDeal(FAKE_LEAD_ID))?.deleted_at).not.toBeNull()
+    fake.state.leads.set(FAKE_LEAD_ID, saved ?? {})
+    await reconcile()
+    expect((await leadDeal(FAKE_LEAD_ID))?.deleted_at).toBeNull()
+  })
+
+  it('лид, превращённый в сделку: после второй сверки подряд без лида он в корзине, сделка из него открыта (тикет 17)', async () => {
     const before = await leadDeal(FAKE_LEAD_ID)
     expect(before?.deleted_at).toBeNull()
     // Pipedrive удалил лид и создал открытую сделку той же персоны в основной воронке ALPI.
@@ -249,6 +289,9 @@ describe('ночная сверка Pipedrive', () => {
       products_count: 0,
       update_time: T4,
     })
+    // Первая сверка без лида его только запоминает (удаление лида — две сверки подряд).
+    expect(entity(await reconcile(), 'lead').gone.trashed).toBe(0)
+    expect((await leadDeal(FAKE_LEAD_ID))?.deleted_at).toBeNull()
     const result = await reconcile()
     expect(entity(result, 'lead').gone.trashed).toBe(1)
     expect((await leadDeal(FAKE_LEAD_ID))?.deleted_at).not.toBeNull()
@@ -264,24 +307,60 @@ describe('ночная сверка Pipedrive', () => {
     expect(conflicts).toEqual([])
   })
 
-  it('контакт, объединённый в Pipedrive, — ссылка у победителя, проигравший в корзине', async () => {
-    // Персона 913 (сделки 1013, 1043) объединена в 923 (сделка 1023): сделки — у победителя.
+  it('контакт, объединённый в Pipedrive, — ссылка у победителя, проигравший в корзине; сделки, задачи и заметки — у победителя без смены их версии', async () => {
+    // Задача 3019 (сделка 1019, ALPI) — с персоной 913 (строка task_contact).
+    fake.state.activities.set(3019, {
+      ...fake.state.activities.get(3019),
+      person_id: 913,
+      update_time: T4,
+    })
+    await reconcile()
     const loser = await copy('contact', alpi, 913)
     const winner = await copy('contact', alpi, 923)
     expect(loser && winner).toBeTruthy()
+    const task = await copy('task', alpi, 3019)
+    expect(await taskContacts(task?.id)).toEqual([loser?.id])
+    expect((await copy('note', alpi, 4013))?.contact_id).toBe(loser?.id)
+
+    // Персона 913 (открытая сделка 1013, проигранная 1043, заметка 4013, задача 3019)
+    // объединена в 923 (открытая сделка 1023 в той же воронке ALPI). Pipedrive переносит их на
+    // победителя без смены update_time (тикет 16, ревью круга 1).
     const merged = fake.state.persons.get(913)
     fake.state.persons.delete(913)
     fake.state.byId.set('persons/913', { ...merged, merged_to_id: 923 })
-    setDeal(13, { person_id: 923, status: 'won', won_time: T4, close_time: T4, update_time: T4 })
-    setDeal(43, { person_id: 923, update_time: T4 })
+    for (const id of [1013, 1043]) {
+      fake.state.deals.set(id, { ...fake.state.deals.get(id), person_id: 923 })
+    }
+    fake.state.notes.set(4013, { ...fake.state.notes.get(4013), person_id: 923 })
+    fake.state.activities.set(3019, { ...fake.state.activities.get(3019), person_id: 923 })
 
     const result = await reconcile()
     expect(entity(result, 'contact').gone.merged).toBe(1)
+    expect(result.failed).toEqual([])
     expect((await copy('contact', alpi, 913))?.id).toBe(winner?.id)
     expect((await copy('contact', alpi, 923))?.deleted_at).toBeNull()
     expect((await rowById('contact', loser?.id))?.deleted_at).not.toBeNull()
-    expect((await copy('deal', alpi, 1013))?.primary_contact_id).toBe(winner?.id)
+    // Закрытая сделка, задача и заметка переносятся объединением; открытая 1013 упиралась в
+    // открытую 1023 победителя (deal_one_open_per_contact) — её переписала сверка: контакт —
+    // победитель, одна из двух открытых вытеснена по правилу OPEN_DEAL_CONFLICT, не потеряна.
     expect((await copy('deal', alpi, 1043))?.primary_contact_id).toBe(winner?.id)
+    expect((await copy('deal', alpi, 1013))?.primary_contact_id).toBe(winner?.id)
+    expect((await copy('note', alpi, 4013))?.contact_id).toBe(winner?.id)
+    expect(await taskContacts(task?.id)).toEqual([winner?.id])
+    // Заметку и задачу перенесло само объединение (его ждёт и опрос), не перезапись сверки.
+    expect([entity(result, 'note').rewritten, entity(result, 'task').rewritten]).toEqual([0, 0])
+    const open = await Promise.all([1013, 1023].map((id) => copy('deal', alpi, id)))
+    expect(open.map((d) => d?.deleted_at)).toEqual([null, null])
+    expect(open.filter((d) => d?.archived_at === null)).toHaveLength(1)
+    expect((await issue('deal', 1013, 'OPEN_DEAL_CONFLICT'))?.resolved_at).toBeNull()
+    // Следующая сверка той же версии сделку не трогает и не падает.
+    expect(entity(await reconcile(), 'deal').result.failed).toEqual([])
+    // Вытесненная сделка выиграна в Pipedrive — запись снимает её из архива и закрывает проблему.
+    setDeal(13, { person_id: 923, status: 'won', won_time: T4, close_time: T4, update_time: T4 })
+    await reconcile()
+    expect((await copy('deal', alpi, 1013))?.archived_at).toBeNull()
+    expect((await copy('deal', alpi, 1013))?.status).toBe('won')
+    expect((await issue('deal', 1013, 'OPEN_DEAL_CONFLICT'))?.resolved_at).not.toBeNull()
   })
 
   it('запись, пропущенная опросом (update_time раньше курсора), дописана (долг 11)', async () => {
@@ -391,6 +470,106 @@ describe('ночная сверка Pipedrive', () => {
       .execute()
     await reconcile()
     expect((await copy('contact', alpi, 931))?.owner_id).toBe(created?.owner_id)
+  })
+
+  it('сделка, объединённая в Pipedrive: задачи и заметки проигравшей — у победителя без смены их версии', async () => {
+    // Сделка 1003 (ALPI; задача 3003, заметка 4003) объединена в 1033 (ALPI).
+    const loser = await copy('deal', alpi, 1003)
+    const winner = await copy('deal', alpi, 1033)
+    expect(loser && winner).toBeTruthy()
+    expect((await copy('task', alpi, 3003))?.deal_id).toBe(loser?.id)
+    expect((await copy('note', alpi, 4003))?.deal_id).toBe(loser?.id)
+    const merged = fake.state.deals.get(1003)
+    fake.state.deals.delete(1003)
+    fake.state.byId.set('deals/1003', { ...merged, merged_to_id: 1033 })
+    fake.state.activities.set(3003, { ...fake.state.activities.get(3003), deal_id: 1033 })
+    fake.state.notes.set(4003, { ...fake.state.notes.get(4003), deal_id: 1033 })
+
+    const result = await reconcile()
+    expect(entity(result, 'deal').gone.merged).toBe(1)
+    expect(
+      (
+        await owner
+          .selectFrom('deal')
+          .select('deleted_at')
+          .where('id', '=', String(loser?.id))
+          .executeTakeFirst()
+      )?.deleted_at,
+    ).not.toBeNull()
+    expect((await copy('task', alpi, 3003))?.deal_id).toBe(winner?.id)
+    expect((await copy('note', alpi, 4003))?.deal_id).toBe(winner?.id)
+  })
+
+  it('удаление в Pipedrive — корзина только в проектах зеркала: копия в проекте вне зеркала остаётся', async () => {
+    const other = await newProject('other')
+    const { id: orgId } = await owner
+      .insertInto('organization')
+      .values({ project_id: other, name: 'Організація поза дзеркалом' })
+      .returning('id')
+      .executeTakeFirstOrThrow()
+    await owner
+      .insertInto('external_link')
+      .values({
+        project_id: other,
+        entity_type: 'organization',
+        entity_id: orgId,
+        source: 'pipedrive',
+        external_id: '805',
+      })
+      .execute()
+    fake.state.organizations.delete(805)
+    const result = await reconcile()
+    expect(entity(result, 'organization').gone.trashed).toBe(1)
+    expect((await copy('organization', alpi, 805))?.deleted_at).not.toBeNull()
+    expect((await rowById('organization', orgId))?.deleted_at).toBeNull()
+  })
+
+  it('отказ Pipedrive по одной записи (500) — в итоге и журнале, сверка идёт дальше', async () => {
+    const saved = fake.state.deals.get(1019)
+    fake.state.deals.delete(1019)
+    fake.failPath = '/api/v2/deals/1019'
+    fake.state.notes.set(4007, {
+      ...fake.state.notes.get(4007),
+      content: '<p>Після відмови</p>',
+      update_time: '2026-01-11 10:00:00',
+    })
+    try {
+      const result = await reconcile()
+      expect(result.status).toBe('done')
+      expect(result.failed).toEqual([{ entity: 'deal', id: 1019, code: 'HTTP_500' }])
+      expect((await copy('deal', alpi, 1019))?.deleted_at).toBeNull()
+      // Шаги после сделок прошли: заметка записана.
+      expect(String((await copy('note', alpi, 4007))?.text)).toContain('Після відмови')
+      expect(logs.join('\n')).toContain(
+        'Сверка Pipedrive: deal по id — не записано 1 (1019 HTTP_500)',
+      )
+    } finally {
+      fake.failPath = null
+      fake.state.deals.set(1019, saved ?? {})
+    }
+  })
+
+  it('строка товара, ждавшая товар каталога (PENDING_LINK), записывается сверкой, когда товар появился (долг 8)', async () => {
+    fake.state.dealProducts.set(7010, {
+      ...fake.state.dealProducts.get(7001),
+      id: 7010,
+      deal_id: 1005,
+      product_id: 502,
+      update_time: T4,
+    })
+    await reconcile()
+    expect(await copy('deal_product', alpi, 7010)).toBeNull()
+    expect((await issue('deal_product', 1005, 'PENDING_LINK'))?.resolved_at).toBeNull()
+    // Товар появился в каталоге Pipedrive; версии сделки и строки те же.
+    fake.state.products.push({
+      id: 502,
+      name: 'Курс-2',
+      is_deleted: false,
+      prices: [{ currency: 'UAH', price: 500 }],
+    })
+    await reconcile()
+    expect(await copy('deal_product', alpi, 7010)).not.toBeNull()
+    expect((await issue('deal_product', 1005, 'PENDING_LINK'))?.resolved_at).not.toBeNull()
   })
 
   it('токен не попадает в журнал сверки', () => {

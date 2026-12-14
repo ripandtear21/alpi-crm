@@ -11,7 +11,7 @@ import { sqlState } from '../roles/roles.ts'
 import type { ArchiveList } from './archive.ts'
 import { mergeLinked as mergeParty, trashLinked as trashParty } from './contacts.ts'
 import { trySyncLock } from './context.ts'
-import { DEAL_PRODUCTS_INCLUDE_FIELDS, fetchDealProducts } from './deal-products.ts'
+import { fetchDealProducts } from './deal-products.ts'
 import { mergeLinked as mergeDeal, OPEN_DEAL_CONFLICT, trashLinked as trashDeal } from './deals.ts'
 import { syncDictionaries } from './dictionaries.ts'
 import {
@@ -20,6 +20,8 @@ import {
   type EntityResult,
   emptyResult,
   entityDef,
+  idField,
+  isNotFound,
   type LoadClient,
   type LoadContext,
   type LoadEntity,
@@ -27,11 +29,10 @@ import {
   mergeResult,
   recordId,
 } from './entities.ts'
-import { fetchPdFields } from './fields.ts'
+import { PIPEDRIVE_SOURCE } from './links.ts'
 import { fetchNotes, trashLinked as trashNote } from './notes.ts'
 import { fetchTasks, trashTask } from './tasks.ts'
 import { projectsWithLink } from './trash-links.ts'
-import { fetchUsers } from './users.ts'
 
 // Опрос изменений Pipedrive (тикет crm-pipedrive-sync/16; spec.md, «Поток изменений»; ADR 0008)
 // и перечитывание одной записи (очередь pipedrive_inbox и задача pipedrive-refresh — для
@@ -46,16 +47,24 @@ import { fetchUsers } from './users.ts'
 //   `processed_at`), затем по реестру (entities.ts) «изменённые с last_update_time» всех
 //   сущностей с курсором, потом запись по порядку зависимостей. Курсор сущности
 //   (`last_update_time` — наибольший `update_time` прочитанного, не меньше прежнего) сдвигается
-//   только после записи её пачки: сбой (ошибка, PipedriveBlocked) оставляет его на месте.
+//   только после записи её пачки: сбой (ошибка, PipedriveBlocked) оставляет его на месте. Курсор
+//   сделок — после всех чтений, которые от них зависят (товары сделок, задачи и заметки
+//   перенесённых сделок).
 // - Пользователи и справочники (воронки, этапы, типы задач, товары) читаются целиком каждый
-//   опрос — это 5 запросов; поэтому /v1/recents для типов задач не нужен. Описания полей — раз в
-//   час (FieldCache процесса): им запись полей, а между ними — те же описания для значений.
-// - Изменённые сделки дают ещё два прохода: сделки с открытой OPEN_DEAL_CONFLICT (вытесненная
-//   сделка открывается, когда соперницу закрыли, а её версия не меняется) и задачи и заметки
-//   сделок, у которых есть копия в другом проекте (перенос: их update_time в Pipedrive не
-//   меняется). Ночная сверка (reconcile.ts) догоняет остальное.
+//   опрос и каждое перечитывание, до очереди pipedrive_inbox — это 5 запросов; поэтому
+//   /v1/recents для типов задач не нужен. Описания полей — раз в час (FieldCache процесса): им
+//   запись полей, а между ними — те же описания для значений.
+// - Изменённые сделки дают ещё два прохода: вытесненные сделки (открытая OPEN_DEAL_CONFLICT),
+//   у которых в CRM больше нет открытой соперницы (её закрыли или убрали), — вытесненная снова
+//   открывается той же версией; и задачи и заметки сделок, у которых есть копия в другом проекте
+//   (перенос: их update_time в Pipedrive не меняется). Ночная сверка (reconcile.ts) догоняет
+//   остальное.
 // - Записи, которых нет (404, 410), — удаление: копии в корзину; запись с `merged_to_id` —
-//   объединение (mergeLinked). Удалённое синхронизация не стирает (В4).
+//   объединение (mergeLinked). Удалённое синхронизация не стирает (В4). Корзина и объединение —
+//   только в проектах зеркала.
+// - Отказ Pipedrive по одной записи (не 404 и не остановка расхода: 403 без 429, 500) — ошибка
+//   этой записи в итоге (`failed`) и журнале, опрос идёт дальше. Остановка расхода
+//   (PipedriveBlocked, дневной лимит, предел токенов) прерывает проход без сдвига курсора.
 
 /** Очереди pg-boss синхронизации (jobs/jobs.ts). */
 export const PIPEDRIVE_QUEUES = {
@@ -72,14 +81,17 @@ export function isRefreshEntity(name: unknown): name is RefreshEntity {
   return typeof name === 'string' && (REFRESH_ENTITIES as readonly string[]).includes(name)
 }
 
-/** Сущность события вебхука Pipedrive v2 (`meta.entity`) → сущность перечитывания. */
-const INBOX_ENTITIES: Readonly<Record<string, RefreshEntity>> = {
-  organization: 'organization',
-  person: 'contact',
-  deal: 'deal',
-  activity: 'task',
-  note: 'note',
-}
+/**
+ * Сущность события вебхука Pipedrive v2 (`meta.entity`) → сущность перечитывания. Map, а не
+ * объект: строка `constructor` или `__proto__` из очереди не находит здесь ничего.
+ */
+const INBOX_ENTITIES: ReadonlyMap<string, RefreshEntity> = new Map([
+  ['organization', 'organization'],
+  ['person', 'contact'],
+  ['deal', 'deal'],
+  ['activity', 'task'],
+  ['note', 'note'],
+])
 
 /** Список реестра, в котором лежит запись сущности. */
 const LIST_OF: Readonly<Record<RefreshEntity, ArchiveList>> = {
@@ -90,19 +102,11 @@ const LIST_OF: Readonly<Record<RefreshEntity, ArchiveList>> = {
   note: 'notes',
 }
 
-/**
- * Предел страниц списка v1 (`getAll`, по 500) клиента опроса и сверки: сверке нужен весь список
- * заметок — тот же предел, что у первичной загрузки (LOAD_MAX_PAGES, load.ts).
- */
-export const SYNC_MAX_PAGES = 10_000
-
 /** Строк pipedrive_inbox за один опрос самое большее; остальные — следующим. */
 export const INBOX_BATCH = 500
 
 /** Как часто читать описания полей. */
 export const FIELDS_EVERY_MS = 60 * 60 * 1000
-
-const FIELD_LISTS = ['deal_fields', 'person_fields', 'organization_fields'] as const
 
 /** Описания полей между опросами одного процесса: читаются раз в час. */
 export interface FieldCache {
@@ -135,28 +139,77 @@ export async function mirrorProjects(db: Kysely<Database>): Promise<Set<string>>
 
 // ─── Одна запись: перечитать, удалить, объединить ────────────────────────────────────────────
 
-/** Ответ Pipedrive «записи нет» (client.ts: «Pipedrive ответил <код> на …»). */
-const NOT_FOUND = /^Pipedrive ответил (404|410) /
-
-/** Запись Pipedrive по id; нет (404, 410) — null. Другой отказ — ошибка. */
+/**
+ * Запись Pipedrive по id — чтением реестра (`fetchOne`, entities.ts); нет (404, 410) — null.
+ * Другой отказ — ошибка.
+ */
 export async function fetchRecord(
   client: LoadClient,
   entity: RefreshEntity,
   id: number,
 ): Promise<unknown> {
+  const { fetchOne } = entityDef(entity)
+  if (fetchOne === null) throw new Error(`Pipedrive: ${entity} не читается по id`)
   try {
-    if (entity === 'task') return await client.get(`/api/v2/activities/${id}`)
-    if (entity === 'note') return await client.get(`/v1/notes/${id}`)
-    if (entity === 'deal') {
-      return await client.get(`/api/v2/deals/${id}`, {
-        include_fields: DEAL_PRODUCTS_INCLUDE_FIELDS,
-      })
-    }
-    const path = entity === 'contact' ? 'persons' : 'organizations'
-    return await client.get(`/api/v2/${path}/${id}`)
+    return await fetchOne(client, id)
   } catch (error) {
-    if (error instanceof PipedriveError && NOT_FOUND.test(error.message)) return null
+    if (isNotFound(error)) return null
     throw error
+  }
+}
+
+/** Отказ Pipedrive по одной записи: сущность, id и код (`HTTP_<код>`) — без данных записи. */
+export interface RecordFailure {
+  entity: RefreshEntity
+  id: number
+  code: string
+}
+
+/**
+ * Чтение и запись одной записи `fn`. Отказ Pipedrive по этой записи (не остановка расхода и не
+ * 429: 403, 500…) — в `failed`, результат null: проход идёт дальше, запись догонит следующий
+ * проход или ночная сверка. Остановка расхода (PipedriveBlocked, дневной лимит, предел токенов),
+ * 429 и любая другая ошибка (база, соединение) — дальше: проход прерывается без сдвига курсора.
+ */
+export async function oneRecord<T>(
+  failed: RecordFailure[],
+  entity: RefreshEntity,
+  id: number,
+  fn: () => Promise<T>,
+): Promise<T | null> {
+  try {
+    return await fn()
+  } catch (error) {
+    if (!(error instanceof PipedriveError) || isPipedriveStop(error)) throw error
+    const status = /^Pipedrive ответил (\d{3}) /.exec(error.message)?.[1]
+    if (status === undefined || status === '429') throw error
+    failed.push({ entity, id, code: `HTTP_${status}` })
+    return null
+  }
+}
+
+/**
+ * Запись в журнал о незаписанных записях прохода `pass` (опрос, сверка): по сущности — число и
+ * первые 20 id с кодом, без данных записей.
+ */
+export function logUnwritten(
+  log: (message: string) => void,
+  pass: string,
+  entities: readonly { name: string; result: EntityResult }[],
+  failed: readonly RecordFailure[],
+  suffix: string,
+): void {
+  const line = (name: string, list: readonly { id: number | string; code: string }[]) =>
+    `${pass}: ${name} — не записано ${list.length} (${list
+      .slice(0, 20)
+      .map((f) => `${f.id} ${f.code}`)
+      .join(', ')})${suffix}`
+  for (const entry of entities) {
+    if (entry.result.failed.length > 0) log(line(entry.name, entry.result.failed))
+  }
+  for (const entity of REFRESH_ENTITIES) {
+    const own = failed.filter((f) => f.entity === entity)
+    if (own.length > 0) log(line(`${entity} по id`, own))
   }
 }
 
@@ -167,42 +220,43 @@ export function mergedTo(raw: unknown): number | null {
 }
 
 /**
- * Записи Pipedrive нет (удалена; 404, 410): копии во всех проектах — в корзину, не стираются
- * (В4). `at` — время удаления, если известно. Возвращает, сколько копий ушло в корзину.
+ * Записи Pipedrive нет (удалена; 404, 410): копии в проектах `projects` (проекты зеркала) — в
+ * корзину, не стираются (В4). Возвращает, сколько копий ушло в корзину.
  */
-export async function trashRecord(
+async function trashRecord(
   db: Kysely<Database>,
   entity: RefreshEntity,
   id: number,
-  at: Date | null,
+  projects: ReadonlySet<string>,
 ): Promise<number> {
   switch (entity) {
     case 'organization':
     case 'contact':
-      return (await trashParty(db, entity, id)).length
+      return (await trashParty(db, entity, id, projects)).length
     case 'deal':
-      return (await trashDeal(db, id, at)).length
+      return (await trashDeal(db, id, null, projects)).length
     case 'task':
-      return (await trashTask(db, id, at)).filter((w) => w.outcome === 'trashed').length
+      return (await trashTask(db, id, null, projects)).filter((w) => w.outcome === 'trashed').length
     case 'note':
-      return (await trashNote(db, id, at)).length
+      return (await trashNote(db, id, null, projects)).length
   }
 }
 
-/** Объединение в Pipedrive: проигравшая `loser` — в победителя `winner`. */
+/** Объединение в Pipedrive в проектах `projects`: проигравшая `loser` — в победителя `winner`. */
 async function mergeRecord(
   db: Kysely<Database>,
   entity: RefreshEntity,
   loser: number,
   winner: number,
+  projects: ReadonlySet<string>,
 ): Promise<void> {
   if (entity === 'organization' || entity === 'contact') {
-    await mergeParty(db, entity, loser, winner)
+    await mergeParty(db, entity, loser, winner, projects)
   } else if (entity === 'deal') {
-    await mergeDeal(db, loser, winner)
+    await mergeDeal(db, loser, winner, projects)
   } else {
     // Задачи и заметки в CRM не объединяются: проигравшая — как удалённая.
-    await trashRecord(db, entity, loser, null)
+    await trashRecord(db, entity, loser, projects)
   }
 }
 
@@ -226,7 +280,8 @@ export async function writeRecords(
 /**
  * Перечитывает запись по id и пишет её обычным путём: нет в Pipedrive — удаление, объединена
  * (`merged_to_id`) — объединение, иначе запись (удалённая `is_deleted` — тоже удаление, его
- * делает запись модуля сущности с временем удаления).
+ * делает запись модуля сущности с временем удаления). Корзина и объединение — в проектах
+ * контекста (проекты зеркала).
  */
 export async function refreshRecord(
   opts: SyncOptions,
@@ -236,12 +291,12 @@ export async function refreshRecord(
 ): Promise<'trashed' | 'merged' | 'written' | 'skipped'> {
   const raw = await fetchRecord(opts.client, entity, id)
   if (raw === null || raw === undefined) {
-    await trashRecord(opts.db, entity, id, null)
+    await trashRecord(opts.db, entity, id, ctx.projects)
     return 'trashed'
   }
   const winner = mergedTo(raw)
   if (winner !== null && winner !== id) {
-    await mergeRecord(opts.db, entity, id, winner)
+    await mergeRecord(opts.db, entity, id, winner, ctx.projects)
     return 'merged'
   }
   if (recordId(raw) !== id) return 'skipped'
@@ -252,9 +307,11 @@ export async function refreshRecord(
 // ─── Контекст записи ─────────────────────────────────────────────────────────────────────────
 
 /**
- * Контекст записи проектов `projects`: пользователи — из Pipedrive (каждый запуск), описания
- * полей — из FieldCache, если им меньше часа, иначе из Pipedrive. `fieldsFetched` — описания
- * прочитаны сейчас (опрос пишет поля). `completeLists` — в контекст лягут полные списки (сверка).
+ * Контекст записи проектов `projects`: пользователи и справочники (воронки, этапы, типы задач,
+ * товары) — из Pipedrive каждый запуск, до очереди pipedrive_inbox и перечитывания: задаче
+ * нужны типы задач, иначе она ждала бы тип (PENDING_LINK). Описания полей — из FieldCache, если
+ * им меньше часа, иначе из Pipedrive. `fieldsFetched` — описания прочитаны сейчас (опрос пишет
+ * поля). `completeLists` — в контекст лягут полные списки (сверка).
  */
 export async function prepareContext(
   opts: SyncOptions,
@@ -267,26 +324,30 @@ export async function prepareContext(
     const index = ctx.index
     ctx.index = async () => ({ ...(await index()), complete: false })
   }
-  ctx.setList('users', await fetchUsers(opts.client))
+  const put = (lists: Partial<Record<ArchiveList, unknown[]>>) => {
+    for (const [list, items] of Object.entries(lists)) ctx.setList(list as ArchiveList, items ?? [])
+  }
+  put(await entityDef('user').fetchAll(opts.client, ctx))
+  put(await entityDef('dictionary').fetchAll(opts.client, ctx))
+  const fields = entityDef('field')
   const cache = opts.fieldCache ?? newFieldCache()
   const now = opts.now()
   const fresh = cache.at !== null && now.getTime() - cache.at.getTime() < FIELDS_EVERY_MS
   if (!fresh) {
-    cache.lists = {
-      deal_fields: await fetchPdFields(opts.client, 'deal'),
-      person_fields: await fetchPdFields(opts.client, 'contact'),
-      organization_fields: await fetchPdFields(opts.client, 'organization'),
-    }
+    cache.lists = await fields.fetchAll(opts.client, ctx)
     cache.at = now
   }
-  for (const list of FIELD_LISTS) ctx.setList(list, cache.lists[list] ?? [])
+  for (const list of fields.lists) ctx.setList(list, cache.lists[list] ?? [])
   return { ctx, fieldsFetched: !fresh }
 }
 
 // ─── Курсоры ─────────────────────────────────────────────────────────────────────────────────
 
-/** Курсоры опроса: сущность → `last_update_time` (null — записей ещё не было). */
-async function readCursors(db: Kysely<Database>): Promise<Map<string, Date | null>> {
+/**
+ * Курсоры опроса: сущность → `last_update_time` (null — записей ещё не было). Курсора `deal`
+ * нет — первичной загрузки не было.
+ */
+export async function readCursors(db: Kysely<Database>): Promise<Map<string, Date | null>> {
   const rows = await db
     .selectFrom('pipedrive_cursor')
     .select(['entity', 'last_update_time'])
@@ -326,9 +387,16 @@ export interface PollResult {
   /** Обработано строк pipedrive_inbox. */
   inbox: number
   entities: { name: LoadEntity; records: number; result: EntityResult }[]
+  /** Записи, которые не прочитались по id (очередь, вытесненные сделки, контакты сделок). */
+  failed: RecordFailure[]
 }
 
-const skipped = (status: PollResult['status']): PollResult => ({ status, inbox: 0, entities: [] })
+const skipped = (status: PollResult['status']): PollResult => ({
+  status,
+  inbox: 0,
+  entities: [],
+  failed: [],
+})
 
 /** Опрос изменений Pipedrive: очередь pipedrive_inbox, затем изменённые с курсоров. */
 export async function runPoll(opts: SyncOptions): Promise<PollResult> {
@@ -350,7 +418,8 @@ async function poll(opts: SyncOptions, projects: ReadonlySet<string>): Promise<P
     return skipped('no-load')
   }
   const { ctx, fieldsFetched } = await prepareContext(opts, projects)
-  const inbox = await processInbox(opts, ctx)
+  const failed: RecordFailure[] = []
+  const inbox = await processInbox(opts, ctx, failed)
 
   // Сначала все изменённые списки (указатель воронок контактов строится по изменённым сделкам
   // и персонам), потом запись по порядку зависимостей.
@@ -363,14 +432,12 @@ async function poll(opts: SyncOptions, projects: ReadonlySet<string>): Promise<P
     for (const [list, items] of Object.entries(lists)) changed.set(list as ArchiveList, items ?? [])
     polled.add(def.name)
   }
-  const dictionaries = await entityDef('dictionary').fetchAll(opts.client, ctx)
-  for (const [list, items] of Object.entries(dictionaries)) ctx.setList(list as ArchiveList, items)
   for (const [list, items] of changed) ctx.setList(list, items)
   if (polled.has('deal') && polled.has('contact') && polled.has('organization')) {
     // Контакты и организации изменённых сделок, у которых нет копии в проекте маршрута сделки
     // (сделку перенесли в другой проект): их версия не менялась, но без копии там сделка ждала
     // бы досвязывания (PENDING_LINK) до ночной сверки. Курсор они не двигают.
-    await addMissingParties(opts, ctx, projects)
+    await addMissingParties(opts, ctx, failed)
   }
 
   const out: PollResult['entities'] = []
@@ -391,7 +458,7 @@ async function poll(opts: SyncOptions, projects: ReadonlySet<string>): Promise<P
     const deals = await ctx.list('deals')
     const result = await entityDef('deal').write(ctx)
     // Вытесненные сделки (OPEN_DEAL_CONFLICT): их версия не меняется, когда соперницу закрыли.
-    const extra = await displacedDeals(opts, projects, deals)
+    const extra = await displacedDeals(opts, ctx, deals, failed)
     if (extra.length > 0) {
       ctx.setList('deals', [...deals, ...extra])
       mergeResult(
@@ -399,11 +466,9 @@ async function poll(opts: SyncOptions, projects: ReadonlySet<string>): Promise<P
         await entityDef('deal').write(ctx, new Set(extra.map(recordId) as number[])),
       )
     }
-    // Курсор — по изменённым сделкам: перечитанные вытесненные его не двигают.
-    await done('deal', deals, result)
     const all = await ctx.list('deals')
     ctx.setList('deal_products', await fetchDealProducts(opts.client, all))
-    await done('deal_product', [], await entityDef('deal_product').write(ctx))
+    const products = await entityDef('deal_product').write(ctx)
 
     // Задачи и заметки сделок, перенесённых в другой проект: их update_time не меняется.
     const moved = await movedDeals(ctx, all)
@@ -420,6 +485,12 @@ async function poll(opts: SyncOptions, projects: ReadonlySet<string>): Promise<P
       // Курсор — по изменённым: перечитанные записи перенесённых сделок его не двигают.
       changed.set(list, own)
     }
+    // Курсор сделок — после всех чтений, которые от них зависят (товары, задачи и заметки
+    // перенесённых сделок): остановка расхода там (429, 403) оставляет его на месте, и
+    // следующий опрос перечитает эти сделки. Курсор — по изменённым: перечитанные вытесненные
+    // его не двигают.
+    await done('deal', deals, result)
+    await done('deal_product', [], products)
   }
 
   // Изменённые активные лиды — после контактов, организаций и сделок (entities.ts). Архивные
@@ -436,17 +507,8 @@ async function poll(opts: SyncOptions, projects: ReadonlySet<string>): Promise<P
     await done(name, changed.get(LIST_OF[name]) ?? [], result)
   }
 
-  for (const entry of out) {
-    if (entry.result.failed.length > 0) {
-      opts.log(
-        `Опрос Pipedrive: ${entry.name} — не записано ${entry.result.failed.length} (${entry.result.failed
-          .slice(0, 20)
-          .map((f) => `${f.id} ${f.code}`)
-          .join(', ')}); догонит ночная сверка`,
-      )
-    }
-  }
-  return { status: 'done', inbox, entities: out }
+  logUnwritten(opts.log, 'Опрос Pipedrive', out, failed, '; догонит ночная сверка')
+  return { status: 'done', inbox, entities: out, failed }
 }
 
 /** Записи по id, каждая один раз (последняя). */
@@ -507,26 +569,42 @@ async function writeDictionaries(ctx: LoadContext): Promise<EntityResult> {
 }
 
 /**
- * Сделки с открытой OPEN_DEAL_CONFLICT в проектах зеркала, которых нет среди изменённых: их
- * перечитывают по id (вытесненная сделка снова открывается той же версией, если соперницу
- * закрыли, deals.ts). Нет в Pipedrive — пропуск: удаление найдёт сверка.
+ * Вытесненные сделки проектов зеркала (открытая OPEN_DEAL_CONFLICT, копия в CRM убрана в архив),
+ * у которых в CRM больше нет открытой соперницы — открытой сделки того же контакта в той же
+ * воронке, не в архиве и не в корзине: её закрыли или убрали. Только их перечитывают по id
+ * (вытесненная снова открывается той же версией, deals.ts); пока соперница открыта, запроса нет
+ * — иначе каждый опрос тратил бы на них лимит запросов (тикет 16, ревью круга 1). Изменённые
+ * сделки пропускаются: они уже прочитаны. Нет в Pipedrive — пропуск: удаление найдёт сверка.
  */
 async function displacedDeals(
   opts: SyncOptions,
-  projects: ReadonlySet<string>,
+  ctx: LoadContext,
   changed: unknown[],
+  failed: RecordFailure[],
 ): Promise<unknown[]> {
   const seen = new Set(changed.map((raw) => recordId(raw)))
   const ids = new Set<number>()
-  for (const projectId of projects) {
+  for (const projectId of ctx.projects) {
     const rows = await withProject(opts.db, projectId, (trx) =>
-      trx
-        .selectFrom('pipedrive_issue')
-        .select('pipedrive_id')
-        .where('entity', '=', 'deal')
-        .where('code', '=', OPEN_DEAL_CONFLICT)
-        .where('resolved_at', 'is', null)
-        .execute(),
+      sql<{ pipedrive_id: string }>`
+        select distinct i.pipedrive_id
+        from pipedrive_issue i
+        join external_link l
+          on l.project_id = i.project_id and l.entity_type = 'deal'
+          and l.source = ${PIPEDRIVE_SOURCE} and l.external_id = i.pipedrive_id
+        join deal d on d.id = l.entity_id::uuid and d.project_id = l.project_id
+        where i.project_id = ${projectId}::uuid and i.entity = 'deal'
+          and i.code = ${OPEN_DEAL_CONFLICT} and i.resolved_at is null
+          and d.deleted_at is null
+          and not exists (
+            select 1 from deal r
+            where r.project_id = d.project_id and r.pipeline_id = d.pipeline_id
+              and r.primary_contact_id = d.primary_contact_id and r.id <> d.id
+              and r.status = 'open' and r.archived_at is null and r.deleted_at is null
+          )
+      `
+        .execute(trx)
+        .then((result) => result.rows),
     )
     for (const r of rows) {
       const id = Number(r.pipedrive_id)
@@ -535,7 +613,7 @@ async function displacedDeals(
   }
   const out: unknown[] = []
   for (const id of ids) {
-    const raw = await fetchRecord(opts.client, 'deal', id)
+    const raw = await oneRecord(failed, 'deal', id, () => fetchRecord(opts.client, 'deal', id))
     if (raw !== null && recordId(raw) === id && mergedTo(raw) === null) out.push(raw)
   }
   return out
@@ -543,13 +621,13 @@ async function displacedDeals(
 
 /**
  * Дописывает в списки персон и организаций контекста те, на которые ссылаются изменённые сделки
- * (и организации этих персон), если в проекте маршрута сделки у них нет копии. Нет в Pipedrive —
- * пропуск: удаление найдёт сверка.
+ * (и организации этих персон), если в проекте маршрута сделки у них нет копии. Нет в Pipedrive
+ * или отказ по записи (в `failed`) — пропуск: удаление найдёт сверка, отказ — следующий проход.
  */
 async function addMissingParties(
   opts: SyncOptions,
   ctx: LoadContext,
-  projects: ReadonlySet<string>,
+  failed: RecordFailure[],
 ): Promise<void> {
   const routes = await ctx.routes()
   const lists = {
@@ -569,7 +647,7 @@ async function addMissingParties(
     if (id === null || known[entity].has(id)) return null
     if ((await projectsWithLink(ctx.db, entity, id)).includes(project)) return null
     known[entity].add(id)
-    const raw = await fetchRecord(opts.client, entity, id)
+    const raw = await oneRecord(failed, entity, id, () => fetchRecord(opts.client, entity, id))
     if (raw === null || recordId(raw) !== id || mergedTo(raw) !== null) return null
     added[entity].push(raw)
     return raw
@@ -578,23 +656,15 @@ async function addMissingParties(
     const deal = raw as { pipeline_id?: unknown; is_deleted?: unknown }
     if (deal.is_deleted === true) continue
     const project = routes.get(Number(deal.pipeline_id))
-    if (project === undefined || !projects.has(project)) continue
-    const person = await ensure('contact', positiveId(raw, 'person_id'), project)
-    if (person !== null) await ensure('organization', positiveId(person, 'org_id'), project)
-    await ensure('organization', positiveId(raw, 'org_id'), project)
+    if (project === undefined || !ctx.projects.has(project)) continue
+    const person = await ensure('contact', idField(raw, 'person_id'), project)
+    if (person !== null) await ensure('organization', idField(person, 'org_id'), project)
+    await ensure('organization', idField(raw, 'org_id'), project)
   }
   if (added.contact.length > 0) ctx.setList('persons', [...lists.contact, ...added.contact])
   if (added.organization.length > 0) {
     ctx.setList('organizations', [...lists.organization, ...added.organization])
   }
-}
-
-/** Целый id больше нуля из поля записи Pipedrive (`person_id`, `org_id`) или null. */
-function positiveId(raw: unknown, key: string): number | null {
-  const value = (raw as Record<string, unknown> | null)?.[key]
-  const id =
-    typeof value === 'object' && value !== null ? (value as { value?: unknown }).value : value
-  return typeof id === 'number' && Number.isSafeInteger(id) && id > 0 ? id : null
 }
 
 /**
@@ -621,7 +691,11 @@ async function movedDeals(ctx: LoadContext, deals: unknown[]): Promise<number[]>
  * События о лидах (id — uuid) только отмечаются: клиент Pipedrive не пускает путь с uuid
  * (`/v1/leads/<uuid>`); удалённый или превращённый в сделку лид догоняет сверка (reconcile.ts).
  */
-async function processInbox(opts: SyncOptions, ctx: LoadContext): Promise<number> {
+async function processInbox(
+  opts: SyncOptions,
+  ctx: LoadContext,
+  failed: RecordFailure[],
+): Promise<number> {
   const rows = await opts.db
     .selectFrom('pipedrive_inbox')
     .select(['id', 'entity', 'pipedrive_id'])
@@ -632,7 +706,7 @@ async function processInbox(opts: SyncOptions, ctx: LoadContext): Promise<number
     .execute()
   const done = new Set<string>()
   for (const row of rows) {
-    const entity = INBOX_ENTITIES[row.entity]
+    const entity = INBOX_ENTITIES.get(row.entity)
     const id = Number(row.pipedrive_id)
     const key = `${row.entity}:${row.pipedrive_id}`
     // Сущность, которую синхронизация не пишет, или id не того вида — строка просто отмечается.
@@ -640,7 +714,7 @@ async function processInbox(opts: SyncOptions, ctx: LoadContext): Promise<number
       // Повтор события о той же записи в пачке: перечитана один раз.
     } else if (entity !== undefined && Number.isSafeInteger(id) && id > 0) {
       done.add(key)
-      await refreshRecord(opts, ctx, entity, id)
+      await oneRecord(failed, entity, id, () => refreshRecord(opts, ctx, entity, id))
     }
     await opts.db
       .updateTable('pipedrive_inbox')

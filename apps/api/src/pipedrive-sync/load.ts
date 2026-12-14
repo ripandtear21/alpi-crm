@@ -11,7 +11,6 @@ import {
   sql,
 } from 'kysely'
 import { QUEUES } from '../jobs/jobs.ts'
-import { PipedriveError } from '../pipedrive-filters/client.ts'
 import {
   type ArchiveList,
   countList,
@@ -31,6 +30,7 @@ import {
   type EntityResult,
   emptyResult,
   entityDef,
+  isNotFound,
   LOAD_ENTITIES,
   type LoadClient,
   type LoadContext,
@@ -42,8 +42,6 @@ import {
 import { PENDING_LINK } from './issues.ts'
 import { type PipelineRow, pipelineRows } from './pipeline-report.ts'
 import { listRoutes } from './routes.ts'
-
-export type { PipelineRow } from './pipeline-report.ts'
 
 // Первичная загрузка из Pipedrive (тикет crm-pipedrive-sync/15; spec.md, «Первичная загрузка»;
 // ADR 0008): шаг 1 — списки в архив (archive.ts), шаг 2 — запись из архива по реестру
@@ -75,12 +73,6 @@ export type { PipelineRow } from './pipeline-report.ts'
 export const LOAD_STATE_ENTITY = 'load'
 /** Проходов досвязывания самое большее (тикет 15). */
 export const MAX_RELINK_PASSES = 3
-/**
- * Предел страниц списка v1 (`getAll`, по 500) для загрузки: 5 млн записей — с запасом к оценке
- * исследования (заметок до 0,5 млн), но конечный: Pipedrive, который всё время отвечает
- * «есть ещё», не гоняет обход до дневного лимита.
- */
-export const LOAD_MAX_PAGES = 10_000
 /**
  * Очереди pg-boss, задачи которых меняют данные проекта (jobs/jobs.ts): массовая операция,
  * окончательное удаление и смена типа поля, повтор входящих.
@@ -429,9 +421,6 @@ function idList(def: EntityDef): ArchiveList | null {
   return def.name === 'deal_product' ? 'deals' : def.cursorList
 }
 
-/** Ответ Pipedrive «записи нет» в тексте PipedriveError (client.ts: «Pipedrive ответил <код> на …»). */
-const NOT_FOUND = /^Pipedrive ответил (404|410) /
-
 type IdSets = Map<LoadEntity, Set<number>>
 const hasId = (sets: IdSets, name: LoadEntity, id: number) => sets.get(name)?.has(id) === true
 function putId(sets: IdSets, name: LoadEntity, id: number): void {
@@ -527,7 +516,7 @@ async function relink(
         } catch (error) {
           // Нет в Pipedrive (404, 410 — удалена): проблема останется в итоге. Остальное (сбой,
           // лимит, блокировка) — остановка: следующий запуск повторит досвязывание.
-          if (!(error instanceof PipedriveError) || !NOT_FOUND.test(error.message)) throw error
+          if (!isNotFound(error)) throw error
           putId(notFound, def.name, id)
           continue
         }

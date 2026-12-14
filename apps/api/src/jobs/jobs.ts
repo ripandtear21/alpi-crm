@@ -31,7 +31,7 @@ import { failInboundReplay } from '../intake/replay-status.ts'
 import { purgeNotifications } from '../notifications/purge.ts'
 import { sendTaskReminders } from '../notifications/reminders.ts'
 import { createPipedriveClient } from '../pipedrive-filters/client.ts'
-import { guardRepeatedPages } from '../pipedrive-sync/entities.ts'
+import { guardRepeatedPages, LOAD_MAX_PAGES } from '../pipedrive-sync/entities.ts'
 import {
   newFieldCache,
   PIPEDRIVE_QUEUES,
@@ -39,7 +39,6 @@ import {
   runPoll,
   runRefresh,
   runSyncJob,
-  SYNC_MAX_PAGES,
 } from '../pipedrive-sync/poll.ts'
 import { runReconcile } from '../pipedrive-sync/reconcile.ts'
 import { todayIn } from '../rates/dates.ts'
@@ -559,7 +558,7 @@ async function startPipedriveJobs(
         ...(pd.fetch ? { fetch: pd.fetch } : {}),
         ...(pd.sleep ? { sleep: pd.sleep } : {}),
         // Сверке нужен весь список заметок v1 (как первичной загрузке).
-        maxPages: SYNC_MAX_PAGES,
+        maxPages: LOAD_MAX_PAGES,
       }),
     ),
     now: () => new Date(),

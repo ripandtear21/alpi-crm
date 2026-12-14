@@ -44,11 +44,11 @@ import {
   guardRepeatedPages,
   isLoadEntity,
   LOAD_ENTITIES,
+  LOAD_MAX_PAGES,
   type LoadEntity,
 } from '../pipedrive-sync/entities.ts'
 import {
   failedRecords,
-  LOAD_MAX_PAGES,
   LoadError,
   type LoadProject,
   loadSummary,
