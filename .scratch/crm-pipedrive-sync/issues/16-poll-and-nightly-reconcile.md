@@ -1,7 +1,8 @@
 # Опрос изменений и ночная полная сверка: удаления, объединения, очередь перечитывания
 
 Type: task
-Status: claimed 2026-12-14T01:02Z
+Status: done 2026-12-14T03:21Z
+PR: #355
 Branch: crm-pipedrive-sync/16
 Risk: high
 Blocked by: 15
@@ -39,6 +40,7 @@ Source: решения владельца 2026-12-04 (синхронизация
 - [ ] Тест: `PipedriveBlocked` — задача завершается, курсор не сдвинут.
   - evidence: test-run pass · pnpm vitest run apps/api/src/pipedrive-sync/ exit 0 · mac - · 044d34f5
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/49204138419 · ci - · ba7d3ffa5cd87e5e48dacba64b7debf64aabe174
 
 Проверка: max-review и линза безопасности (`security`) — удаления и объединения (потеря данных), токен в окружении.
 
