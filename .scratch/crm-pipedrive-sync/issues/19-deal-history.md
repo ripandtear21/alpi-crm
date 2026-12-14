@@ -1,7 +1,8 @@
 # История сделок из changelog Pipedrive: изменения полей и этапы с исходным временем и автором
 
 Type: task
-Status: claimed 2026-12-14T03:28Z
+Status: done 2026-12-14T05:35Z
+PR: #360
 Branch: crm-pipedrive-sync/19
 Risk: high
 Blocked by: 16
@@ -67,6 +68,7 @@ Source: решение владельца 2026-12-04 (история измен�
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync apps/api/src/jobs apps/api/src/history apps/api/src/pipedrive-filters packages/db/src/project-isolation.test.ts apps/api/src/timeline apps/api/src/deals apps/api/src/filters/stage-history.test.ts apps/api/src/http/http.test.ts` exit 0 · mac - · b3483c9be964948a47d8a31dba0501ea8b7dccca
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync apps/api/src/jobs apps/api/src/history apps/api/src/pipedrive-filters packages/db/src/project-isolation.test.ts apps/api/src/timeline apps/api/src/deals apps/api/src/filters/stage-history.test.ts apps/api/src/http/http.test.ts` exit 0 · mac - · 3b598b5795bb5f7b0411fcfb17ae70c31bed893f
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/49219992608 · ci - · 281472dcf4dc0812e5fc84ad4e0c6bb9e96d196f
 
 Проверка: max-review и линза безопасности (`security`) — функция `security definer`, изоляция проектов.
 
