@@ -99,6 +99,49 @@ export interface PipedriveClientOptions {
    * `Infinity` — без предела.
    */
   maxPages?: number
+  /**
+   * Общий порядок запросов нескольких клиентов одного токена (createRateGate): всплеск — на всех
+   * вместе, признак «последний ответ — 429» — общий. Без него — свой у клиента.
+   */
+  gate?: PipedriveRateGate
+}
+
+/**
+ * Общие для клиентов одного токена в процессе (задачи синхронизации, тикет crm-pipedrive-sync/19)
+ * всплеск и признак `429`: окно лимита Pipedrive — на токен, а не на клиента. `403` после `429`,
+ * полученного любым из клиентов, — блокировка Cloudflare и для остальных.
+ */
+export interface PipedriveRateGate {
+  /** Дождаться очереди на запрос: не чаще `requestsPerSecond` всех клиентов вместе. */
+  slot(sleep: (ms: number) => Promise<void>, now: () => number): Promise<void>
+  /** Последний ответ (любому клиенту) был `429` — до первого успешного. */
+  rateLimited: boolean
+}
+
+export function createRateGate(
+  requestsPerSecond = PIPEDRIVE_REQUESTS_PER_SECOND,
+): PipedriveRateGate {
+  if (!Number.isFinite(requestsPerSecond) || requestsPerSecond <= 0) {
+    throw new PipedriveError('requestsPerSecond — положительное число')
+  }
+  const interval = 1000 / requestsPerSecond
+  let last: number | null = null
+  // Очередь ожидающих: каждый следующий ждёт предыдущего, поэтому два клиента не выходят разом.
+  let tail: Promise<void> = Promise.resolve()
+  return {
+    rateLimited: false,
+    slot(sleep, now) {
+      const mine = tail.then(async () => {
+        if (last !== null) {
+          const wait = last + interval - now()
+          if (wait > 0) await sleep(wait)
+        }
+        last = now()
+      })
+      tail = mine.catch(() => undefined)
+      return mine
+    },
+  }
 }
 
 /** Ошибка обращения к Pipedrive: метод, путь и код ответа — без тела ответа и без токена. */
@@ -168,8 +211,12 @@ export function createPipedriveClient(options: PipedriveClientOptions): Pipedriv
     resetSeconds: null as number | null,
     dailyRemaining: null as number | null,
   }
-  /** Последний ответ был `429` (до первого успешного): `403` после него — блокировка. */
-  let rateLimited = false
+  /**
+   * Последний ответ был `429` (до первого успешного): `403` после него — блокировка. С общим
+   * `gate` — признак общий для клиентов токена.
+   */
+  const limits: { rateLimited: boolean } = options.gate ?? { rateLimited: false }
+  const gate = options.gate ?? null
   let blocked = false
 
   /** Учесть вес запроса перед отправкой; сверх `maxTokens` — ошибка, запрос не уходит. */
@@ -203,6 +250,7 @@ export function createPipedriveClient(options: PipedriveClientOptions): Pipedriv
       const wait = lastRequestAt + minIntervalMs - now()
       if (wait > 0) await sleep(wait)
     }
+    if (gate) await gate.slot(sleep, now)
     lastRequestAt = now()
     // Таймер setTimeout, а не AbortSignal.timeout: его подменяют поддельные часы теста.
     const timeout = new AbortController()
@@ -242,7 +290,7 @@ export function createPipedriveClient(options: PipedriveClientOptions): Pipedriv
       const res = await send(url, what)
       remember(res.headers)
       if (res.status === 429) {
-        rateLimited = true
+        limits.rateLimited = true
         await res.body?.cancel()
         const wait = retryWaitMs(res.headers, attempt)
         if (wait > PIPEDRIVE_MAX_RETRY_WAIT_MS) {
@@ -258,7 +306,7 @@ export function createPipedriveClient(options: PipedriveClientOptions): Pipedriv
         await sleep(wait)
         continue
       }
-      if (res.status === 403 && rateLimited) {
+      if (res.status === 403 && limits.rateLimited) {
         await res.body?.cancel()
         blocked = true
         throw blockedError()
@@ -269,7 +317,7 @@ export function createPipedriveClient(options: PipedriveClientOptions): Pipedriv
           `Pipedrive ответил ${res.status} на ${what}${statusHint(res.status)}`,
         )
       }
-      rateLimited = false
+      limits.rateLimited = false
       let body: unknown
       try {
         body = await res.json()

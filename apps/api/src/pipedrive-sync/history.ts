@@ -2,22 +2,30 @@ import { type Database, withProject } from '@alpi/db'
 import { type Kysely, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
 import { pipedriveIds } from '../contacts/contacts.ts'
-import type { PipedriveClient, PipedriveSyncClient } from '../pipedrive-filters/client.ts'
+import { MAX_AMOUNT, MAX_TITLE_LENGTH } from '../deals/store.ts'
+import {
+  type PipedriveClient,
+  PipedriveError,
+  type PipedriveSyncClient,
+} from '../pipedrive-filters/client.ts'
+import { sqlState } from '../roles/roles.ts'
 import { withSyncProject } from './context.ts'
 import { calendarDate } from './deals.ts'
 import { lostReasonId } from './dictionaries.ts'
-import { isNotFound } from './entities.ts'
-import { customValueMapper, fetchPdFields, type PdField } from './fields.ts'
+import { isNotFound, pipedriveStatus } from './entities.ts'
+import { customValueMapper, fetchPdFields, isEmpty, type PdField, pdInt } from './fields.ts'
+import {
+  HISTORY_MAX_ATTEMPTS,
+  HISTORY_RETRY_LIMIT,
+  type HistoryLastRun,
+  type HistoryState,
+  historyState,
+  updateState,
+} from './history-state.ts'
 import { flushIssues, newIssues } from './issues.ts'
 import { findLinked, type PipedriveEntityType } from './links.ts'
 import { pdTime } from './pd-schema.ts'
-import {
-  isPipedriveStop,
-  mirrorProjects,
-  oneRecord,
-  type RecordFailure,
-  readCursors,
-} from './poll.ts'
+import { isPipedriveStop, mirrorProjects, type RecordFailure, readCursors } from './poll.ts'
 import { ensureOwner, fetchUsers, type SyncedUser } from './users.ts'
 
 // История сделок из changelog Pipedrive (тикет crm-pipedrive-sync/19; ADR 0008; spec.md, «Модель
@@ -26,33 +34,33 @@ import { ensureOwner, fetchUsers, type SyncedUser } from './users.ts'
 // - По сделке — `GET /v1/deals/{id}/changelog` (курсор, 20 токенов за страницу). Строка changelog
 //   → строка change_log сделки: поле — код поля CRM (системное — SYSTEM_FIELDS, пользовательское —
 //   `custom.<код>` по ссылке `field`, fields.ts), значения — как их пишет CRM (id этапов,
-//   контактов, вариантов CRM), время и автор — из Pipedrive. Автор — участник проекта сделки
-//   (ensureOwner/ensureMember, users.ts; отключённый в Pipedrive — отключённым участником).
-//   Поля без пары и значения, которым нет места в CRM, пропускаются и считаются в итоге.
+//   контактов, вариантов CRM; сумма и название — по правилам toDeal), время и автор — из
+//   Pipedrive. Автор — участник проекта сделки (ensureOwner/ensureMember, users.ts; отключённый в
+//   Pipedrive — отключённым участником). Поля без пары и значения, которым нет места в CRM,
+//   пропускаются и считаются в итоге.
 // - Пишется только функциями базы pipedrive_replace_deal_history и
 //   pipedrive_replace_stage_entries (миграция 0061): замена, а не добавление — повтор даёт те же
-//   строки. Входы в этапы — смены stage_id (первый этап — со временем создания сделки) и текущий
-//   этап; по ним работают условия фильтра «етап — був» и «увійшов на етап» (crm-filters/15).
-// - Только проекты зеркала (`project.pipedrive_mirror`), только копия, для которой этот id
-//   Pipedrive основной (`pipedriveIds`, тикет 03): после объединения в Pipedrive историю копии
-//   пишет её основной id, а не id проигравшей.
-// - Фоновая задача (jobs.ts, HISTORY_QUEUE) ночью: сделки от новых к старым (по id Pipedrive),
-//   место остановки — `pipedrive_cursor.backfill_state` строки HISTORY_STATE_ENTITY. Предел —
+//   строки. Входы в этапы — каждая сопоставленная сторона смены stage_id (первый этап — со
+//   временем создания сделки) и текущий этап; по ним работают условия фильтра «етап — був» и
+//   «увійшов на етап» (crm-filters/15).
+// - Только проекты зеркала (`project.pipedrive_mirror`; список — заново перед каждой сделкой,
+//   функции базы тоже отказывают вне зеркала), только копия, для которой этот id Pipedrive
+//   основной (`pipedriveIds`, тикет 03): после объединения в Pipedrive историю копии пишет её
+//   основной id, а не id проигравшей.
+// - Фоновая задача (jobs.ts, PIPEDRIVE_QUEUES.history) ночью: сделки от новых к старым (по id
+//   Pipedrive), место остановки — `pipedrive_cursor.backfill_state` (history-state.ts). Предел —
 //   доля дневного бюджета (PIPEDRIVE_SYNC_BACKGROUND_SHARE): клиент Pipedrive задачи получает
 //   предел токенов на сегодня, запрос сверх него не уходит (PipedriveBudgetExceeded), задача
 //   кончается и продолжает со следующей сделки при следующем запуске. Сделка, которую опрос или
-//   сверка записали заново после её прохода (её update_time в Pipedrive новее), ставится в
-//   очередь на повтор (queueDealHistory — точка в poll.ts и reconcile.ts).
-// - Задача не берёт блокировку записи синхронизации (trySyncLock, context.ts): опрос и сверка
-//   всегда идут первыми и не пропускаются из-за неё. Запись одной сделки — своя транзакция, в
-//   которой функция базы блокирует строку сделки до замены (запись этой сделки опросом ждёт её,
-//   и наоборот); участия авторов заводятся раньше, своими транзакциями.
-
-/** Строка `pipedrive_cursor` с состоянием фоновой загрузки истории. */
-export const HISTORY_STATE_ENTITY = 'deal_history'
-
-/** Очередь pg-boss фоновой загрузки истории (jobs.ts). */
-export const HISTORY_QUEUE = 'pipedrive-history'
+//   сверка записали заново после её прохода, ставится в очередь на повтор (queueDealHistory).
+// - Отказ по одной сделке (ответ Pipedrive, ошибка базы) — в итоге с кодом и на повтор следующим
+//   запуском, не больше HISTORY_MAX_ATTEMPTS раз; запуск идёт дальше. Запуск обрывается только
+//   остановкой расхода, недействительным токеном, сетью и потерей соединения с базой.
+// - Задача не берёт блокировку записи синхронизации (trySyncLock, context.ts): опрос и сверка не
+//   пропускаются из-за неё. Запросы всех задач одного токена идут через общий порядок
+//   (createRateGate, jobs.ts): вместе — не больше 10 в секунду, у задачи истории своих — не больше
+//   HISTORY_REQUESTS_PER_SECOND. Запись одной сделки — своя транзакция, в которой функция базы
+//   блокирует строку сделки до замены; участия авторов заводятся раньше, своими транзакциями.
 
 /** Запуск ночью по Киеву: после ночной сверки (02:00) и очистки корзины (03:00). */
 export const HISTORY_CRON = '30 3 * * *'
@@ -63,7 +71,10 @@ export const HISTORY_CRON = '30 3 * * *'
  */
 export const DAILY_TOKENS = 2_700_000
 
-/** Запросов в секунду у клиента задачи: вдвое меньше опроса — опрос и сверка идут первыми. */
+/**
+ * Запросов в секунду у клиента задачи: половина общего всплеска токена (createRateGate) — опрос
+ * и сверка, идущие одновременно, получают остальное.
+ */
 export const HISTORY_REQUESTS_PER_SECOND = 5
 
 /** Строк за вызов функции базы самое большее (миграция 0061, MAX_ROWS). */
@@ -94,9 +105,26 @@ const entrySchema = z.object({
   actor_user_id: z.unknown().optional(),
 })
 
+/** Без символа U+0000: в jsonb его нет (22P05), в старых значениях Pipedrive встречается. */
+function clean(value: unknown): unknown {
+  if (typeof value === 'string') return value.replaceAll('\u0000', '')
+  if (Array.isArray(value)) return value.map(clean)
+  if (value !== null && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, clean(v)]))
+  }
+  return value
+}
+
+/** Положительный id Pipedrive или null. */
+function positiveId(raw: unknown): number | null {
+  const id = pdInt(raw)
+  return id !== null && id > 0 ? id : null
+}
+
 /**
  * changelog сделки `dealId` по курсору; не той формы и без времени — пропускаются (`bad`).
- * Больше CHANGELOG_MAX_PAGES страниц — `truncated`. 404/410 — ошибка клиента (isNotFound).
+ * Страниц больше CHANGELOG_MAX_PAGES — читаются первые, `truncated`. 404/410 — ошибка клиента
+ * (isNotFound).
  */
 export async function fetchChangelog(
   client: Pick<PipedriveSyncClient, 'getAllCursor'>,
@@ -106,6 +134,9 @@ export async function fetchChangelog(
   let bad = 0
   let pages = 0
   for await (const page of client.getAllCursor(`/v1/deals/${dealId}/changelog`)) {
+    // Пришла страница сверх предела — значит, их больше: она не читается.
+    if (pages >= CHANGELOG_MAX_PAGES) return { entries, bad, truncated: true }
+    pages++
     for (const raw of page) {
       const parsed = entrySchema.safeParse(raw)
       const at = parsed.success ? pdTime(parsed.data.time) : null
@@ -115,13 +146,12 @@ export async function fetchChangelog(
       }
       entries.push({
         key: parsed.data.field_key,
-        before: parsed.data.old_value ?? null,
-        after: parsed.data.new_value ?? null,
+        before: clean(parsed.data.old_value ?? null),
+        after: clean(parsed.data.new_value ?? null),
         at,
-        actor: intOf(parsed.data.actor_user_id),
+        actor: positiveId(parsed.data.actor_user_id),
       })
     }
-    if (++pages >= CHANGELOG_MAX_PAGES) return { entries, bad, truncated: true }
   }
   return { entries, bad, truncated: false }
 }
@@ -135,39 +165,32 @@ interface MapContext {
   trx: Transaction<Database>
   /** Пользователи Pipedrive → учётные записи CRM. */
   users: ReadonlyMap<number, SyncedUser>
-}
-
-const empty = (raw: unknown) =>
-  raw === null || raw === undefined || (typeof raw === 'string' && raw.trim() === '')
-
-/** Целое id Pipedrive из числа или десятичной строки; иначе null. */
-function intOf(raw: unknown): number | null {
-  const n = typeof raw === 'string' && /^\d+$/.test(raw.trim()) ? Number(raw) : raw
-  return typeof n === 'number' && Number.isSafeInteger(n) && n > 0 ? n : null
+  /** id сделки Pipedrive: пустое название — `Pipedrive <id>`, как у toDeal. */
+  pdDealId: number
 }
 
 const text: Convert = (raw) =>
-  empty(raw) ? null : typeof raw === 'string' || typeof raw === 'number' ? String(raw) : undefined
+  isEmpty(raw) ? null : typeof raw === 'string' || typeof raw === 'number' ? String(raw) : undefined
 
 /** id записи CRM по ссылке `type` в проекте транзакции. */
 const linked =
   (type: PipedriveEntityType): Convert =>
   async (raw, m) => {
-    if (empty(raw)) return null
-    const id = intOf(raw)
+    if (isEmpty(raw)) return null
+    const id = positiveId(raw)
     return id === null ? undefined : ((await findLinked(m.trx, type, id)) ?? undefined)
   }
 
 /** Время Pipedrive → ISO, как `wonAt` и `lostAt` в API. */
 const time: Convert = (raw) => {
-  if (empty(raw)) return null
+  if (isEmpty(raw)) return null
   const at = typeof raw === 'string' ? pdTime(raw) : null
   return at === null ? undefined : at.toISOString()
 }
 
 const owner: Convert = (raw, m) => {
-  if (empty(raw)) return null
-  const id = intOf(raw)
+  if (isEmpty(raw)) return null
+  const id = positiveId(raw)
   return id === null ? undefined : (m.users.get(id)?.userId ?? undefined)
 }
 
@@ -177,14 +200,24 @@ const owner: Convert = (raw, m) => {
  * `visible_to`…) пары не имеют.
  */
 const SYSTEM_FIELDS: Readonly<Record<string, { field: string; value: Convert }>> = {
-  title: { field: 'title', value: text },
+  title: {
+    field: 'title',
+    // Как toDeal (deals.ts): пусто — `Pipedrive <id>`, длиннее MAX_TITLE_LENGTH — обрезано.
+    value: (raw, m) => {
+      if (!isEmpty(raw) && typeof raw !== 'string' && typeof raw !== 'number') return undefined
+      const title = isEmpty(raw) ? `Pipedrive ${m.pdDealId}` : String(raw).trim()
+      return title.length > MAX_TITLE_LENGTH ? title.slice(0, MAX_TITLE_LENGTH).trimEnd() : title
+    },
+  },
   value: {
     field: 'amount',
-    // Как toDeal (deals.ts): пусто — 0, копейки округляются.
+    // Как toDeal (deals.ts): пусто — 0, копейки округляются, меньше 0 или больше MAX_AMOUNT — 0.
     value: (raw) => {
-      if (empty(raw)) return 0
-      const n = typeof raw === 'number' ? raw : Number(raw)
-      return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : undefined
+      if (isEmpty(raw)) return 0
+      const n = typeof raw === 'number' ? raw : typeof raw === 'string' ? Number(raw) : Number.NaN
+      if (Number.isNaN(n)) return undefined
+      const amount = Math.round(n * 100) / 100
+      return Number.isFinite(amount) && amount >= 0 && amount <= MAX_AMOUNT ? amount : 0
     },
   },
   currency: { field: 'currency', value: text },
@@ -200,14 +233,14 @@ const SYSTEM_FIELDS: Readonly<Record<string, { field: string; value: Convert }>>
   org_id: { field: 'organizationId', value: linked('organization') },
   expected_close_date: {
     field: 'expectedCloseDate',
-    value: (raw) => (empty(raw) ? null : (calendarDate(String(raw)) ?? undefined)),
+    value: (raw) => (isEmpty(raw) ? null : (calendarDate(String(raw)) ?? undefined)),
   },
   won_time: { field: 'wonAt', value: time },
   lost_time: { field: 'lostAt', value: time },
   lost_reason: {
     field: 'lostReasonId',
     value: async (raw, m) =>
-      empty(raw) ? null : ((await lostReasonId(m.trx, String(raw))) ?? undefined),
+      isEmpty(raw) ? null : ((await lostReasonId(m.trx, String(raw))) ?? undefined),
   },
 }
 
@@ -254,7 +287,8 @@ export async function mapChangelog(
   // По времени; одно время — в порядке ответа.
   const ordered = [...entries].sort((a, b) => a.at.getTime() - b.at.getTime())
   const rows: HistoryRow[] = []
-  const stages: { before: string | null; after: string; at: string }[] = []
+  /** Смены этапа: сопоставленные стороны (несопоставленная — null). */
+  const stages: { before: string | null; after: string | null; at: string }[] = []
   for (const entry of ordered) {
     let field: string
     let before: unknown
@@ -275,6 +309,16 @@ export async function mapChangelog(
       before = was.value
       after = now.value
     }
+    const at = entry.at.toISOString()
+    // Входы в этапы — по каждой стороне отдельно: этап, удалённый в Pipedrive или из воронки
+    // другого проекта, не выбрасывает вход в сопоставленный этап другой стороны.
+    if (field === 'stageId' && before !== after) {
+      stages.push({
+        before: typeof before === 'string' ? before : null,
+        after: typeof after === 'string' ? after : null,
+        at,
+      })
+    }
     if (before === undefined || after === undefined) {
       skip('unmapped_value')
       continue
@@ -283,7 +327,6 @@ export async function mapChangelog(
       skip('same_value')
       continue
     }
-    const at = entry.at.toISOString()
     rows.push({
       occurred_at: at,
       actor_id: entry.actor === null ? null : (actors.get(entry.actor) ?? null),
@@ -291,17 +334,12 @@ export async function mapChangelog(
       before,
       after,
     })
-    if (field === 'stageId' && typeof after === 'string') {
-      stages.push({ before: typeof before === 'string' ? before : null, after, at })
-    }
   }
   // Первый этап — до первой смены, со временем создания сделки; затем каждая смена.
   const entriesOut: StageEntry[] = []
-  const first = stages[0]
-  if (first?.before) {
-    entriesOut.push({ stage_id: first.before, entered_at: deal.createdAt.toISOString() })
-  }
-  for (const s of stages) entriesOut.push({ stage_id: s.after, entered_at: s.at })
+  const first = stages[0]?.before
+  if (first) entriesOut.push({ stage_id: first, entered_at: deal.createdAt.toISOString() })
+  for (const s of stages) if (s.after) entriesOut.push({ stage_id: s.after, entered_at: s.at })
   // Больше предела функции — остаются самые новые.
   if (rows.length > HISTORY_MAX_ROWS) skip('truncated', rows.length - HISTORY_MAX_ROWS)
   return {
@@ -313,21 +351,28 @@ export async function mapChangelog(
 
 // ─── Запись истории сделки ───────────────────────────────────────────────────────────────────
 
-/** Пользователи Pipedrive → учётные записи CRM по email (их заводит проход пользователей). */
+/**
+ * Пользователи Pipedrive → учётные записи CRM по email без учёта регистра, как lockAccount (их
+ * заводит проход пользователей).
+ */
 export async function syncedUsers(
   db: Kysely<Database>,
   client: PipedriveClient,
 ): Promise<Map<number, SyncedUser>> {
   const users = await fetchUsers(client)
-  const emails = users.flatMap((u) => (u.email === null ? [] : [u.email]))
+  const emails = users.flatMap((u) => (u.email === null ? [] : [u.email.toLowerCase()]))
   const accounts =
     emails.length === 0
       ? []
-      : await db.selectFrom('user').select(['id', 'email']).where('email', 'in', emails).execute()
+      : await db
+          .selectFrom('user')
+          .select(['id', sql<string>`lower(email)`.as('email')])
+          .where(sql<string>`lower(email)`, 'in', emails)
+          .execute()
   const byEmail = new Map(accounts.map((a) => [a.email, a.id]))
   const map = new Map<number, SyncedUser>()
   for (const u of users) {
-    const userId = u.email === null ? undefined : byEmail.get(u.email)
+    const userId = u.email === null ? undefined : byEmail.get(u.email.toLowerCase())
     if (userId) map.set(u.id, { pipedriveId: u.id, userId, active: u.active, created: false })
   }
   return map
@@ -336,7 +381,7 @@ export async function syncedUsers(
 /** Что нужно записи истории на весь запуск. */
 export interface HistoryContext {
   db: Kysely<Database>
-  /** Проекты зеркала: история пишется только в них. */
+  /** Проекты зеркала: история пишется только в них (задача обновляет перед каждой сделкой). */
   projects: ReadonlySet<string>
   users: ReadonlyMap<number, SyncedUser>
   /** Описания пользовательских полей сделок. */
@@ -368,25 +413,15 @@ async function member(
   return ownerId
 }
 
-/** Итог записи истории одной сделки по проектам. */
-export interface DealHistoryWrite {
+/** Копия сделки в проекте зеркала. */
+export interface DealCopy {
   projectId: string
   dealId: string
-  rows: number
-  entries: number
-  skipped: MappedHistory['skipped']
 }
 
-/**
- * История сделки Pipedrive `pdDealId` из `changelog` — во все копии проектов зеркала, для которых
- * этот id основной. Копии нет — пустой список.
- */
-export async function writeDealHistory(
-  ctx: HistoryContext,
-  pdDealId: number,
-  entries: readonly ChangelogEntry[],
-): Promise<DealHistoryWrite[]> {
-  const copies: { projectId: string; dealId: string }[] = []
+/** Копии сделки Pipedrive `pdDealId` в проектах зеркала, для которых этот id основной. */
+export async function dealCopies(ctx: HistoryContext, pdDealId: number): Promise<DealCopy[]> {
+  const copies: DealCopy[] = []
   for (const projectId of [...ctx.projects].sort()) {
     const dealId = await withProject(ctx.db, projectId, async (trx) => {
       const id = await findLinked(trx, 'deal', pdDealId)
@@ -396,6 +431,25 @@ export async function writeDealHistory(
     })
     if (dealId !== null) copies.push({ projectId, dealId })
   }
+  return copies
+}
+
+/** Итог записи истории одной сделки по проектам. */
+export interface DealHistoryWrite {
+  projectId: string
+  dealId: string
+  rows: number
+  entries: number
+  skipped: MappedHistory['skipped']
+}
+
+/** История сделки Pipedrive `pdDealId` из `changelog` — в копии `copies` (dealCopies). */
+export async function writeDealHistory(
+  ctx: HistoryContext,
+  pdDealId: number,
+  copies: readonly DealCopy[],
+  entries: readonly ChangelogEntry[],
+): Promise<DealHistoryWrite[]> {
   const authors = [...new Set(entries.flatMap((e) => (e.actor === null ? [] : [e.actor])))]
   const out: DealHistoryWrite[] = []
   for (const { projectId, dealId } of copies) {
@@ -409,7 +463,7 @@ export async function writeDealHistory(
         .executeTakeFirst()
       if (!deal) return null
       const mapped = await mapChangelog(
-        { trx, users: ctx.users },
+        { trx, users: ctx.users, pdDealId },
         ctx.fields,
         { createdAt: new Date(deal.created_at) },
         entries,
@@ -435,109 +489,6 @@ export async function writeDealHistory(
   return out
 }
 
-// ─── Состояние фоновой загрузки ──────────────────────────────────────────────────────────────
-
-/** `pipedrive_cursor.backfill_state` строки HISTORY_STATE_ENTITY. */
-export interface HistoryState {
-  /**
-   * Наименьший id Pipedrive, до которого дошёл проход (от новых к старым): сделки с id не меньше
-   * — пройдены или в работе. null — проход не начинался.
-   */
-  after: number | null
-  /** Проход дошёл до самой старой сделки: пройдены все. */
-  complete: boolean
-  /** Сделки на повтор (id Pipedrive): записаны заново после своего прохода или не дописаны. */
-  retry: number[]
-  /** Отказ Pipedrive по сделке (403, 500) в этом запуске — в `retry` следующего запуска. */
-  failed: number[]
-  /** Сделка в работе: оборванная запись (остановка, падение процесса) — снова в `retry`. */
-  inFlight: number | null
-  /** Сутки (UTC, ГГГГ-ММ-ДД) и израсходованные за них токены задачи. */
-  day: string | null
-  spent: number
-}
-
-const stateSchema = z.object({
-  after: z.number().int().positive().nullable().catch(null),
-  complete: z.boolean().catch(false),
-  retry: z.array(z.number().int().positive()).catch([]),
-  failed: z.array(z.number().int().positive()).catch([]),
-  inFlight: z.number().int().positive().nullable().catch(null),
-  day: z.string().nullable().catch(null),
-  spent: z.number().nonnegative().catch(0),
-})
-
-const EMPTY_STATE: HistoryState = {
-  after: null,
-  complete: false,
-  retry: [],
-  failed: [],
-  inFlight: null,
-  day: null,
-  spent: 0,
-}
-
-function readState(raw: unknown): HistoryState {
-  if (raw === null || typeof raw !== 'object') return { ...EMPTY_STATE }
-  return stateSchema.parse({ ...EMPTY_STATE, ...raw })
-}
-
-/**
- * Меняет состояние одной транзакцией со строкой под блокировкой: задача и опрос (queueDealHistory)
- * не затирают изменения друг друга. `change` вернул null — без записи.
- */
-async function updateState(
-  db: Kysely<Database>,
-  change: (state: HistoryState) => HistoryState | null,
-): Promise<HistoryState> {
-  return db.transaction().execute(async (trx) => {
-    const row = await trx
-      .selectFrom('pipedrive_cursor')
-      .select('backfill_state')
-      .where('entity', '=', HISTORY_STATE_ENTITY)
-      .forUpdate()
-      .executeTakeFirst()
-    const state = readState(row?.backfill_state ?? null)
-    const next = change(state)
-    if (next === null) return state
-    const json = JSON.stringify(next)
-    await trx
-      .insertInto('pipedrive_cursor')
-      .values({ entity: HISTORY_STATE_ENTITY, backfill_state: json })
-      .onConflict((oc) => oc.column('entity').doUpdateSet({ backfill_state: json }))
-      .execute()
-    return next
-  })
-}
-
-/** Состояние фоновой загрузки истории (для отчёта и тестов). */
-export async function historyState(db: Kysely<Database>): Promise<HistoryState> {
-  return updateState(db, () => null)
-}
-
-/**
- * Точка опроса и сверки (poll.ts, reconcile.ts): сделки `pdDealIds`, записанные заново после
- * своего прохода истории, — в очередь на повтор. Сделка ещё не пройдена — её история и так
- * прочитается проходом позже.
- */
-export async function queueDealHistory(
-  db: Kysely<Database>,
-  pdDealIds: Iterable<number>,
-): Promise<number> {
-  const ids = [...new Set(pdDealIds)].filter((id) => Number.isSafeInteger(id) && id > 0)
-  if (ids.length === 0) return 0
-  let queued = 0
-  await updateState(db, (state) => {
-    const { after, complete } = state
-    if (after === null && !complete) return null
-    const present = new Set(state.retry)
-    const add = ids.filter((id) => (complete || id >= (after ?? 0)) && !present.has(id))
-    queued = add.length
-    return add.length === 0 ? null : { ...state, retry: [...state.retry, ...add] }
-  })
-  return queued
-}
-
 // ─── Фоновая задача ──────────────────────────────────────────────────────────────────────────
 
 /** Клиент задачи: чтение Pipedrive и счёт расхода. */
@@ -560,12 +511,12 @@ export interface HistoryResult {
   /**
    * `done` — пройдены все сделки и очередь повтора; `budget` — израсходована доля суток (или
    * Pipedrive остановил расход), продолжение — следующим запуском; `no-mirror` — проектов в
-   * зеркале нет; `no-load` — первичной загрузки не было.
+   * зеркале нет (или не осталось); `no-load` — первичной загрузки не было.
    */
   status: 'done' | 'budget' | 'no-mirror' | 'no-load'
   /** Исходы по сделкам: `written`, `no_copy`, `not_found`. */
   deals: Record<string, number>
-  /** Сделки, которые Pipedrive не отдал (403, 500): повтор — следующим запуском. */
+  /** Сделки, которые не удалось записать (HTTP_…, DB_…, ERROR): повтор — следующим запуском. */
   failed: RecordFailure[]
   /** Записано строк истории и входов в этапы (по всем копиям). */
   rows: number
@@ -578,9 +529,17 @@ export interface HistoryResult {
 
 const utcDay = (at: Date) => at.toISOString().slice(0, 10)
 
+/** Условие «ссылка на сделку Pipedrive с числовым id». */
+const dealLinks = (trx: Transaction<Database>) =>
+  trx
+    .selectFrom('external_link')
+    .where('entity_type', '=', 'deal')
+    .where('source', '=', 'pipedrive')
+    .where('external_id', '~', '^[1-9][0-9]{0,15}$')
+
 /**
- * Следующая сделка прохода — наибольший id Pipedrive сделок проектов зеркала меньше `after`;
- * сделок не осталось — null.
+ * Следующая порция прохода — до PASS_BATCH наибольших id Pipedrive сделок проектов зеркала меньше
+ * `after` (от новых к старым); сделок не осталось — пустой список.
  */
 async function nextBatch(
   db: Kysely<Database>,
@@ -590,18 +549,105 @@ async function nextBatch(
   const ids = new Set<number>()
   for (const projectId of projects) {
     const rows = await withProject(db, projectId, (trx) => {
-      let query = trx
-        .selectFrom('external_link')
-        .select(sql<string>`external_id::bigint`.as('id'))
-        .where('entity_type', '=', 'deal')
-        .where('source', '=', 'pipedrive')
-        .where('external_id', '~', '^[1-9][0-9]{0,15}$')
+      let query = dealLinks(trx).select(sql<string>`external_id::bigint`.as('id'))
       if (after !== null) query = query.where(sql<boolean>`external_id::bigint < ${after}`)
       return query.orderBy(sql`external_id::bigint`, 'desc').limit(PASS_BATCH).execute()
     })
     for (const r of rows) ids.add(Number(r.id))
   }
   return [...ids].sort((a, b) => b - a).slice(0, PASS_BATCH)
+}
+
+/**
+ * Ход прохода для страницы состояния (тикет 21): сделок всего и пройдено (id не меньше `after`) по
+ * ссылкам проектов зеркала — оценка: копия сделки в двух проектах считается дважды.
+ */
+async function progress(
+  db: Kysely<Database>,
+  projects: ReadonlySet<string>,
+  state: Pick<HistoryState, 'after' | 'complete'>,
+): Promise<{ done: number; total: number }> {
+  let done = 0
+  let total = 0
+  for (const projectId of projects) {
+    const row = await withProject(db, projectId, (trx) =>
+      dealLinks(trx)
+        .select([
+          sql<string>`count(*)`.as('total'),
+          sql<string>`count(*) filter (where external_id::bigint >= ${state.after ?? Number.MAX_SAFE_INTEGER})`.as(
+            'done',
+          ),
+        ])
+        .executeTakeFirst(),
+    )
+    total += Number(row?.total ?? 0)
+    done += Number(row?.done ?? 0)
+  }
+  return { done: state.complete ? total : Math.min(done, total), total }
+}
+
+/**
+ * Ошибка, после которой запуск не продолжается: остановка расхода (доля, лимит, блокировка
+ * Cloudflare), недействительный токен, 429 без конца, сеть до Pipedrive, соединение с базой.
+ * Остальное — отказ по одной сделке.
+ */
+function isFatal(error: unknown): boolean {
+  if (isPipedriveStop(error)) return true
+  if (error instanceof PipedriveError) {
+    const status = pipedriveStatus(error)
+    return status === null || status === 401 || status === 429
+  }
+  const code = sqlState(error)
+  if (typeof code === 'string') {
+    // Классы SQLSTATE 08 (соединение), 57P (остановка сервера), 53300 (нет соединений) и коды
+    // сокета Node (ECONNRESET…).
+    return /^(08|57P)/.test(code) || code === '53300' || /^E[A-Z]+$/.test(code)
+  }
+  return error instanceof Error && /Connection terminated/i.test(error.message)
+}
+
+/** Код отказа по сделке: HTTP_<код> (Pipedrive), DB_<SQLSTATE> (база), ERROR (другое). */
+function failureCode(error: unknown): string {
+  const status = pipedriveStatus(error)
+  if (status !== null) return `HTTP_${status}`
+  const code = sqlState(error)
+  return typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code) ? `DB_${code}` : 'ERROR'
+}
+
+/** Итог запуска и ход прохода (по проектам зеркала на конец запуска) — в состояние. */
+async function recordRun(db: Kysely<Database>, run: HistoryLastRun): Promise<void> {
+  const counts = await progress(db, await mirrorProjects(db), await historyState(db))
+  await updateState(db, (s) => ({ ...s, ...counts, lastRun: run }))
+}
+
+/** Сделка `dealId`: копии, changelog и запись. Исход — `written`, `no_copy` или `not_found`. */
+async function processDeal(
+  ctx: HistoryContext,
+  client: HistoryClient,
+  dealId: number,
+  result: HistoryResult,
+): Promise<string> {
+  // Копии — до запроса: сделка без копии в зеркале не стоит токенов.
+  const copies = await dealCopies(ctx, dealId)
+  if (copies.length === 0) return 'no_copy'
+  let read: Awaited<ReturnType<typeof fetchChangelog>>
+  try {
+    read = await fetchChangelog(client, dealId)
+  } catch (error) {
+    if (isNotFound(error)) return 'not_found'
+    throw error
+  }
+  if (read.bad > 0) result.skipped.bad_entry = (result.skipped.bad_entry ?? 0) + read.bad
+  if (read.truncated) result.skipped.truncated = (result.skipped.truncated ?? 0) + 1
+  const written = await writeDealHistory(ctx, dealId, copies, read.entries)
+  for (const w of written) {
+    result.rows += w.rows
+    result.entries += w.entries
+    for (const [reason, n] of Object.entries(w.skipped) as [SkipReason, number][]) {
+      result.skipped[reason] = (result.skipped[reason] ?? 0) + n
+    }
+  }
+  return written.length === 0 ? 'no_copy' : 'written'
 }
 
 /**
@@ -626,15 +672,22 @@ export async function runHistory(opts: HistoryJobOptions): Promise<HistoryResult
     return { ...result, status: 'no-load' }
   }
   const day = utcDay(opts.now())
-  // Оборванная прошлым запуском сделка и не прочитанные им — снова в очередь повтора.
-  const start = await updateState(db, (s) => ({
-    ...s,
-    retry: [...new Set([...(s.inFlight === null ? [] : [s.inFlight]), ...s.retry, ...s.failed])],
-    failed: [],
-    inFlight: null,
-    day,
-    spent: s.day === day ? s.spent : 0,
-  }))
+  // Оборванная прошлым запуском сделка и не записанные им (меньше HISTORY_MAX_ATTEMPTS попыток) —
+  // снова в очередь повтора.
+  const begun = await updateState(db, (s) => {
+    const again = Object.entries(s.failures)
+      .filter(([, f]) => f.attempts < HISTORY_MAX_ATTEMPTS)
+      .map(([id]) => Number(id))
+    return {
+      ...s,
+      retry: [...new Set([...(s.inFlight === null ? [] : [s.inFlight]), ...s.retry, ...again])],
+      inFlight: null,
+      day,
+      spent: s.day === day ? s.spent : 0,
+    }
+  })
+  const counted = await progress(db, projects, begun)
+  const start = await updateState(db, (s) => ({ ...s, ...counted }))
   const allowance =
     Math.floor(((opts.dailyTokens ?? DAILY_TOKENS) * opts.share) / 100) - start.spent
   if (allowance <= 0) {
@@ -643,17 +696,23 @@ export async function runHistory(opts: HistoryJobOptions): Promise<HistoryResult
   }
   const client = opts.client(allowance)
   const spent = () => client.budget().spent
-  const add = (outcome: string) => {
-    result.deals[outcome] = (result.deals[outcome] ?? 0) + 1
-  }
   const finish = (s: HistoryState, inFlight: number | null, retry = s.retry): HistoryState => ({
     ...s,
-    retry,
+    retry: retry.slice(0, HISTORY_RETRY_LIMIT),
     inFlight,
     spent: start.spent + spent(),
   })
+  const lastRun = (status: string): HistoryLastRun => ({
+    at: opts.now().toISOString(),
+    status,
+    deals: result.deals,
+    failed: result.failed.length,
+    rows: result.rows,
+    entries: result.entries,
+    skipped: result.skipped,
+    spent: spent(),
+  })
 
-  let current: number | null = null
   try {
     const ctx: HistoryContext = {
       db,
@@ -671,64 +730,78 @@ export async function runHistory(opts: HistoryJobOptions): Promise<HistoryResult
       let id = state.inFlight
       if (id === null) {
         if (state.complete) break
-        if (batch.length === 0) batch = await nextBatch(db, projects, state.after)
+        if (batch.length === 0) {
+          batch = await nextBatch(db, ctx.projects, state.after)
+          const counts = await progress(db, ctx.projects, state)
+          await updateState(db, (s) => ({ ...s, ...counts }))
+        }
         const next = batch.shift()
         if (next === undefined) {
-          await updateState(db, (s) => ({ ...finish(s, null), complete: true }))
+          await updateState(db, (s) => ({ ...finish(s, null), complete: true, done: s.total }))
           break
         }
         id = next
         await updateState(db, (s) => ({ ...finish(s, next), after: next }))
       }
-      current = id
       const dealId = id
-      const outcome = await oneRecord(result.failed, 'deal', dealId, async () => {
-        let read: Awaited<ReturnType<typeof fetchChangelog>>
-        try {
-          read = await fetchChangelog(client, dealId)
-        } catch (error) {
-          if (isNotFound(error)) return 'not_found'
-          throw error
-        }
-        if (read.bad > 0) result.skipped.bad_entry = (result.skipped.bad_entry ?? 0) + read.bad
-        if (read.truncated) result.skipped.truncated = (result.skipped.truncated ?? 0) + 1
-        const written = await writeDealHistory(ctx, dealId, read.entries)
-        for (const w of written) {
-          result.rows += w.rows
-          result.entries += w.entries
-          for (const [reason, n] of Object.entries(w.skipped) as [SkipReason, number][]) {
-            result.skipped[reason] = (result.skipped[reason] ?? 0) + n
-          }
-        }
-        return written.length === 0 ? 'no_copy' : 'written'
-      })
-      current = null
-      if (outcome === null) {
-        // Отказ Pipedrive по этой сделке (403, 500) — на повтор следующим запуском (`failed`
-        // переходит в `retry` в начале запуска: этот запуск её больше не берёт).
+      // Проект мог выйти из зеркала за время запуска (переход, тикет 22): список — заново.
+      ctx.projects = await mirrorProjects(db)
+      if (ctx.projects.size === 0) {
+        await updateState(db, (s) => finish(s, null, [dealId, ...s.retry]))
+        result.status = 'no-mirror'
+        break
+      }
+      let failure: string | null = null
+      try {
+        const outcome = await processDeal(ctx, client, dealId, result)
+        result.deals[outcome] = (result.deals[outcome] ?? 0) + 1
+      } catch (error) {
+        if (isFatal(error)) throw error
+        failure = failureCode(error)
+      }
+      const key = String(dealId)
+      if (failure !== null) {
+        // Отказ по этой сделке — в итоге и на повтор следующим запуском (этот её больше не
+        // берёт), не больше HISTORY_MAX_ATTEMPTS раз.
+        const code = failure
+        result.failed.push({ entity: 'deal', id: dealId, code })
         await updateState(db, (s) => ({
           ...finish(s, null),
-          failed: s.failed.includes(dealId) ? s.failed : [...s.failed, dealId],
+          failures: {
+            ...s.failures,
+            [key]: { code, attempts: (s.failures[key]?.attempts ?? 0) + 1 },
+          },
         }))
       } else {
-        add(outcome)
-        await updateState(db, (s) => finish(s, null))
+        await updateState(db, (s) => {
+          const { [key]: _written, ...failures } = s.failures
+          return { ...finish(s, null), failures }
+        })
       }
     }
   } catch (error) {
     // Остановка расхода (доля суток, дневной лимит, блокировка) или сбой: сделка в работе — на
     // повтор.
-    const stop = isPipedriveStop(error)
-    const id = current
     await updateState(db, (s) =>
-      finish(s, null, id === null || s.retry.includes(id) ? s.retry : [id, ...s.retry]),
+      finish(
+        s,
+        null,
+        s.inFlight === null || s.retry.includes(s.inFlight) ? s.retry : [s.inFlight, ...s.retry],
+      ),
     )
-    if (!stop) throw error
+    if (!isPipedriveStop(error)) {
+      await recordRun(db, lastRun('error')).catch(() => undefined)
+      throw error
+    }
     result.status = 'budget'
     log(
       `История Pipedrive: остановлено — ${error instanceof Error ? error.name : 'стоп'}; продолжение следующим запуском`,
     )
   }
   result.spent = spent()
+  await recordRun(db, lastRun(result.status))
+  log(
+    `История Pipedrive: ${result.status}; сделки ${JSON.stringify(result.deals)}, отказов ${result.failed.length}, строк ${result.rows}, входов в этапы ${result.entries}, пропущено ${JSON.stringify(result.skipped)}, токенов ${result.spent}`,
+  )
   return result
 }

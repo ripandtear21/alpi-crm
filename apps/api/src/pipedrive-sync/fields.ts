@@ -176,7 +176,7 @@ export async function fetchPdFields(
 }
 
 /** Пустое значение Pipedrive: null, пробелы, пустой список, объект без непустых частей. */
-function isEmpty(value: unknown): boolean {
+export function isEmpty(value: unknown): boolean {
   if (value === null || value === undefined) return true
   if (typeof value === 'string') return value.trim() === ''
   if (Array.isArray(value)) return value.length === 0
@@ -514,7 +514,7 @@ export interface MappedCustom {
 }
 
 /** Целое из числа или десятичной строки (id Pipedrive); иначе null. */
-function pdInt(value: unknown): number | null {
+export function pdInt(value: unknown): number | null {
   if (isObject(value)) return pdInt(value.id ?? value.value)
   const n = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value
   return typeof n === 'number' && Number.isSafeInteger(n) ? n : null

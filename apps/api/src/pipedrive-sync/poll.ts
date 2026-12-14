@@ -34,11 +34,11 @@ import {
   mergeResult,
   pipedriveStatus,
   recordId,
+  updateTime,
 } from './entities.ts'
-import { queueDealHistory } from './history.ts'
+import { queueDealHistory } from './history-state.ts'
 import { PIPEDRIVE_SOURCE } from './links.ts'
 import { fetchNotes, trashLinked as trashNote } from './notes.ts'
-import { pdTime } from './pd-schema.ts'
 import { fetchTasks, trashTask } from './tasks.ts'
 import { projectsWithLink } from './trash-links.ts'
 
@@ -79,6 +79,8 @@ export const PIPEDRIVE_QUEUES = {
   poll: 'pipedrive-poll',
   reconcile: 'pipedrive-reconcile',
   refresh: 'pipedrive-refresh',
+  /** История сделок из changelog (history.ts, тикет crm-pipedrive-sync/19). */
+  history: 'pipedrive-history',
 } as const
 
 /** Сущности, которые перечитываются по одной записи. */
@@ -492,17 +494,18 @@ async function poll(opts: SyncOptions, projects: ReadonlySet<string>): Promise<P
     // перенесённых сделок): остановка расхода там (429, 403) оставляет его на месте, и
     // следующий опрос перечитает эти сделки. Курсор — по изменённым: перечитанные вытесненные
     // его не двигают.
-    await done('deal', deals, result)
-    await done('deal_product', [], products)
-    // История сделок (тикет 19): сделка новее курсора, уже пройденная историей, — на повтор.
+    // История сделок (тикет 19): сделка не старше курсора, уже пройденная историей, — на повтор;
+    // до сохранения курсора: падение между ними не теряет постановку (опрос перечитает сделки).
     const since = cursors.get('deal') ?? new Date(0)
     await queueDealHistory(
       opts.db,
       deals.flatMap((raw) => {
-        const at = pdTime(String((raw as { update_time?: unknown }).update_time ?? ''))
-        return at !== null && at > since ? (recordId(raw) ?? []) : []
+        const at = updateTime(raw)
+        return at !== null && at >= since ? (recordId(raw) ?? []) : []
       }),
     )
+    await done('deal', deals, result)
+    await done('deal_product', [], products)
   }
 
   // Изменённые активные лиды — после контактов, организаций и сделок (entities.ts). Архивные

@@ -18,7 +18,8 @@ import { type Kysely, sql } from 'kysely'
 // - Требования к обеим (spec.md): search_path = pg_catalog, pg_temp и таблицы со схемой, как у
 //   deal_stage_entry_record (0043); работают только при app.sync_source = 'pipedrive'
 //   (withSyncProject) — иначе ошибка; проект — только из app.project_id, пустой — ошибка;
-//   сделка p_deal_id должна быть в этом проекте и связана в нём с Pipedrive (external_link,
+//   проект должен быть в зеркале (project.pipedrive_mirror): вышедший из него ведёт CRM, и
+//   замена стёрла бы входы в этапы, записанные после перехода; сделка p_deal_id должна быть в этом проекте и связана в нём с Pipedrive (external_link,
 //   source = 'pipedrive'), иначе ошибка без изменений; не больше MAX_ROWS строк за вызов; автор
 //   строки истории — участник этого проекта (в том числе отключённый: отключённые в Pipedrive
 //   пользователи остаются авторами истории, ADR 0008). Флаг синхронизации защитой не является
@@ -50,6 +51,14 @@ const GUARDS = sql.raw(`
       v_project := nullif(current_setting('app.project_id', true), '')::uuid;
       if v_project is null then
         raise exception 'проект не выставлен' using errcode = 'insufficient_privilege';
+      end if;
+      -- Проект, вышедший из зеркала (переход, тикет 22), ведёт CRM: его историю и входы в этапы
+      -- Pipedrive больше не переписывает.
+      if not exists (
+        select from public.project p where p.id = v_project and p.pipedrive_mirror
+      ) then
+        raise exception 'проект % не в зеркале Pipedrive', v_project
+          using errcode = 'insufficient_privilege';
       end if;
       if p_items is null or jsonb_typeof(p_items) <> 'array' then
         raise exception 'ожидается массив строк' using errcode = 'invalid_parameter_value';

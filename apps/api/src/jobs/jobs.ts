@@ -30,14 +30,14 @@ import { type InboundReplayMessage, replayInbound } from '../intake/replay.ts'
 import { failInboundReplay } from '../intake/replay-status.ts'
 import { purgeNotifications } from '../notifications/purge.ts'
 import { sendTaskReminders } from '../notifications/reminders.ts'
-import { createPipedriveClient } from '../pipedrive-filters/client.ts'
-import { guardRepeatedPages, LOAD_MAX_PAGES } from '../pipedrive-sync/entities.ts'
 import {
-  HISTORY_CRON,
-  HISTORY_QUEUE,
-  HISTORY_REQUESTS_PER_SECOND,
-  runHistory,
-} from '../pipedrive-sync/history.ts'
+  createPipedriveClient,
+  createRateGate,
+  type PipedriveClientOptions,
+  type PipedriveSyncClient,
+} from '../pipedrive-filters/client.ts'
+import { guardRepeatedPages, LOAD_MAX_PAGES } from '../pipedrive-sync/entities.ts'
+import { HISTORY_CRON, HISTORY_REQUESTS_PER_SECOND, runHistory } from '../pipedrive-sync/history.ts'
 import {
   newFieldCache,
   PIPEDRIVE_QUEUES,
@@ -553,7 +553,8 @@ async function refuseInMirror(db: Kysely<Database>, projectId: string): Promise<
  * опроса и сверки — `exclusive` (одна задача в очереди или в работе: повтор расписания, пока идёт
  * прошлая, не ставится), перечитывания — `stately` с ключом записи. Без проекта в зеркале задачи
  * ничего не читают и не пишут (runPoll, runReconcile). Клиент Pipedrive — новый на каждую задачу
- * (свой счёт расхода, тикет 01); описания полей опрос держит час (FieldCache процесса).
+ * (свой счёт расхода, тикет 01), но порядок запросов и признак `429` у клиентов процесса общие
+ * (pipedriveClients); описания полей опрос держит час (FieldCache процесса).
  */
 async function startPipedriveJobs(
   boss: PgBoss,
@@ -564,20 +565,8 @@ async function startPipedriveJobs(
 ): Promise<void> {
   const log = pd.log ?? ((message: string) => console.log(message))
   const fieldCache = newFieldCache()
-  const sync = () => ({
-    db,
-    client: guardRepeatedPages(
-      createPipedriveClient({
-        token: pd.token,
-        ...(pd.fetch ? { fetch: pd.fetch } : {}),
-        ...(pd.sleep ? { sleep: pd.sleep } : {}),
-        // Сверке нужен весь список заметок v1 (как первичной загрузке).
-        maxPages: LOAD_MAX_PAGES,
-      }),
-    ),
-    now: () => new Date(),
-    log,
-  })
+  const client = pipedriveClients(pd)
+  const sync = () => ({ db, client: client(), now: () => new Date(), log })
   await boss.createQueue(PIPEDRIVE_QUEUES.poll, {
     policy: 'exclusive',
     retryLimit: 0,
@@ -613,28 +602,21 @@ async function startPipedriveJobs(
     }
   })
   // История сделок (тикет crm-pipedrive-sync/19): ночью, пока не израсходована доля суток; свой
-  // клиент с пределом токенов и вдвое меньшей частотой — опрос и сверка идут первыми.
-  await boss.createQueue(HISTORY_QUEUE, {
+  // клиент с пределом токенов и половиной общего всплеска — опрос и сверка, идущие одновременно,
+  // получают остальное.
+  await boss.createQueue(PIPEDRIVE_QUEUES.history, {
     policy: 'exclusive',
     retryLimit: 0,
     expireInSeconds: 12 * 60 * 60,
   })
-  await boss.work(HISTORY_QUEUE, polling, async () => {
+  await boss.work(PIPEDRIVE_QUEUES.history, polling, async () => {
     await runSyncJob(
       'pipedrive-history',
       () =>
         runHistory({
           db,
           client: (maxTokens) =>
-            guardRepeatedPages(
-              createPipedriveClient({
-                token: pd.token,
-                ...(pd.fetch ? { fetch: pd.fetch } : {}),
-                ...(pd.sleep ? { sleep: pd.sleep } : {}),
-                requestsPerSecond: HISTORY_REQUESTS_PER_SECOND,
-                maxTokens,
-              }),
-            ),
+            client({ requestsPerSecond: HISTORY_REQUESTS_PER_SECOND, maxTokens }),
           share: pd.backgroundShare ?? DEFAULT_PIPEDRIVE_BACKGROUND_SHARE,
           now: () => new Date(),
           log,
@@ -646,8 +628,33 @@ async function startPipedriveJobs(
   if (schedule) {
     await boss.schedule(PIPEDRIVE_QUEUES.poll, pollCron(pd.pollMinutes), null, { tz: TIMEZONE })
     await boss.schedule(PIPEDRIVE_QUEUES.reconcile, pd.reconcileCron, null, { tz: TIMEZONE })
-    await boss.schedule(HISTORY_QUEUE, HISTORY_CRON, null, { tz: TIMEZONE })
+    await boss.schedule(PIPEDRIVE_QUEUES.history, HISTORY_CRON, null, { tz: TIMEZONE })
   }
+}
+
+/**
+ * Клиенты Pipedrive задач синхронизации одного токена (тикет crm-pipedrive-sync/19): у каждого
+ * свой счёт расхода, а порядок запросов и признак `429` — общие (createRateGate): опрос, сверка,
+ * перечитывание и история вместе — не больше 10 запросов в секунду, `403` после `429` любого из
+ * них — блокировка для всех. Сверке нужен весь список заметок v1 (как первичной загрузке).
+ */
+export function pipedriveClients(
+  pd: Pick<PipedriveJobsOptions, 'token' | 'fetch' | 'sleep'>,
+): (
+  extra?: Pick<PipedriveClientOptions, 'requestsPerSecond' | 'maxTokens'>,
+) => PipedriveSyncClient {
+  const gate = createRateGate()
+  return (extra = {}) =>
+    guardRepeatedPages(
+      createPipedriveClient({
+        token: pd.token,
+        ...(pd.fetch ? { fetch: pd.fetch } : {}),
+        ...(pd.sleep ? { sleep: pd.sleep } : {}),
+        maxPages: LOAD_MAX_PAGES,
+        gate,
+        ...extra,
+      }),
+    )
 }
 
 /**

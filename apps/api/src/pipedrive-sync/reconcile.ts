@@ -12,11 +12,12 @@ import {
   type LoadContext,
   type LoadEntity,
   recordId,
+  updateTime,
 } from './entities.ts'
-import { queueDealHistory } from './history.ts'
+import { queueDealHistory } from './history-state.ts'
 import { trashLinked as trashLead } from './leads.ts'
 import { PIPEDRIVE_SOURCE } from './links.ts'
-import { pdTime, sameTime } from './pd-schema.ts'
+import { sameTime } from './pd-schema.ts'
 import { type PipelineRow, pipelineRows } from './pipeline-report.ts'
 import {
   isRefreshEntity,
@@ -413,8 +414,8 @@ function needsWrite(
   if (hasIssue) return true
   const live = copies.filter((c) => c.live)
   if (live.length === 0) return true
-  const record = raw as { update_time?: unknown; owner_id?: unknown; deal_id?: unknown }
-  const time = typeof record.update_time === 'string' ? pdTime(record.update_time) : null
+  const record = raw as { owner_id?: unknown; deal_id?: unknown }
+  const time = updateTime(raw)
   if (time && live.some((c) => c.updatedAt === null || !sameTime(time, c.updatedAt))) return true
   if (
     (entity === 'contact' || entity === 'organization') &&

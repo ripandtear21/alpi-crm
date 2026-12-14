@@ -309,12 +309,17 @@ function pick(records: readonly unknown[], only?: ReadonlySet<number>): unknown[
   return only ? records.filter((raw) => only.has(recordId(raw) ?? 0)) : [...records]
 }
 
+/** `update_time` записи Pipedrive; нет или не время — null. */
+export function updateTime(raw: unknown): Date | null {
+  const value = (raw as { update_time?: unknown } | null)?.update_time
+  return typeof value === 'string' ? pdTime(value) : null
+}
+
 /** Наибольший `update_time` записей; нет ни одного — null. */
 export function maxUpdateTime(records: Iterable<unknown>): Date | null {
   let max: Date | null = null
   for (const raw of records) {
-    const value = (raw as { update_time?: unknown } | null)?.update_time
-    const time = typeof value === 'string' ? pdTime(value) : null
+    const time = updateTime(raw)
     if (time && (!max || time > max)) max = time
   }
   return max

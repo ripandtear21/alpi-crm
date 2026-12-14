@@ -2,6 +2,7 @@ import { inspect } from 'node:util'
 import { describe, expect, it } from 'vitest'
 import {
   createPipedriveClient,
+  createRateGate,
   PIPEDRIVE_API_URL,
   PIPEDRIVE_MAX_ATTEMPTS,
   PIPEDRIVE_MIN_INTERVAL_MS,
@@ -524,6 +525,52 @@ describe('createPipedriveClient: всплеск и блокировка', () => 
       PipedriveBlocked,
     )
     expect(calls).toHaveLength(2)
+  })
+
+  it('общий gate: два клиента одного токена вместе не чаще заданного всплеска; 429 одного, 403 другого — блокировка', async () => {
+    // Настоящие часы: у каждого клиента свой всплеск выше общего (1000 в секунду), общий — 50 в
+    // секунду (промежуток 20 мс); запросы двух клиентов идут вперемешку.
+    const at: number[] = []
+    const { fetch } = fakeFetch(() => {
+      at.push(Date.now())
+      return v1Page([])
+    })
+    const gate = createRateGate(50)
+    const a = createPipedriveClient({ token: TOKEN, fetch, gate, requestsPerSecond: 1000 })
+    const b = createPipedriveClient({ token: TOKEN, fetch, gate, requestsPerSecond: 1000 })
+    await Promise.all(
+      [a, b].map(async (client) => {
+        for (let i = 0; i < 4; i++) await client.get('/users')
+      }),
+    )
+    expect(at).toHaveLength(8)
+    // Таймеры и миллисекунды часов неточны на 1–2 мс; без общего gate промежутки были бы ~1 мс.
+    for (let i = 1; i < at.length; i++) {
+      expect((at[i] ?? 0) - (at[i - 1] ?? 0)).toBeGreaterThanOrEqual(15)
+    }
+    expect((at[7] ?? 0) - (at[0] ?? 0)).toBeGreaterThanOrEqual(7 * 20 - 7)
+    expect(() => createRateGate(0)).toThrow(PipedriveError)
+
+    const shared = createRateGate()
+    const first = fakeFetch(() => json({}, 429, { 'x-ratelimit-reset': '1' }))
+    const limited = createPipedriveClient({
+      token: TOKEN,
+      fetch: first.fetch,
+      gate: shared,
+      ...fakeClock(),
+    })
+    await expect(limited.get('/users')).rejects.toThrow(/429/)
+    const second = fakeFetch(() => json({}, 403))
+    const other = createPipedriveClient({
+      token: TOKEN,
+      fetch: second.fetch,
+      gate: shared,
+      ...fakeClock(),
+    })
+    await expect(other.get('/users')).rejects.toBeInstanceOf(PipedriveBlocked)
+    // Без общего gate тот же 403 — обычный отказ доступа.
+    const alone = createPipedriveClient({ token: TOKEN, fetch: second.fetch, ...fakeClock() })
+    await expect(alone.get('/users')).rejects.not.toBeInstanceOf(PipedriveBlocked)
   })
 
   it('403 без предшествующего 429 — обычная ошибка доступа, не блокировка', async () => {

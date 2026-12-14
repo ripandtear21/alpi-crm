@@ -8,18 +8,26 @@ import { parseFilter } from '@alpi/shared'
 import { type Kysely, sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { runPipedriveSyncCli } from '../cli/pipedrive-sync.ts'
+import { MAX_TITLE_LENGTH } from '../deals/store.ts'
 import { compileFilter } from '../filters/compile.ts'
-import { createPipedriveClient } from '../pipedrive-filters/client.ts'
+import { createPipedriveClient, type PipedriveClient } from '../pipedrive-filters/client.ts'
 import { withSyncProject } from './context.ts'
 import { guardRepeatedPages } from './entities.ts'
 import {
+  fetchChangelog,
   HISTORY_MAX_ROWS,
-  HISTORY_STATE_ENTITY,
   type HistoryJobOptions,
+  runHistory,
+  syncedUsers,
+} from './history.ts'
+import {
+  HISTORY_MAX_ATTEMPTS,
+  HISTORY_RETRY_LIMIT,
+  HISTORY_STATE_ENTITY,
   historyState,
   queueDealHistory,
-  runHistory,
-} from './history.ts'
+  updateState,
+} from './history-state.ts'
 import { CITY_KEY, deal, LOAD_TOKEN } from './load-fake.ts'
 import { runPoll } from './poll.ts'
 import { runReconcile } from './reconcile.ts'
@@ -51,6 +59,8 @@ const changelogs = new Map<number, unknown[]>()
 const failing = new Set<number>()
 /** id сделок, чей changelog запрошен, по порядку. */
 const changelogRequests: number[] = []
+/** Что сделать, когда запрошен changelog сделки (до ответа). */
+let onChangelog: ((id: number) => Promise<void>) | null = null
 
 const fetchWithChangelog = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input))
@@ -58,6 +68,7 @@ const fetchWithChangelog = (async (input: string | URL | Request, init?: Request
   if (!match) return fake.fetch(input, init)
   const id = Number(match[1])
   changelogRequests.push(id)
+  await onChangelog?.(id)
   if (failing.has(id)) return new Response('{}', { status: 500 })
   return new Response(
     JSON.stringify({
@@ -371,8 +382,17 @@ describe('история сделок из changelog Pipedrive', () => {
     // Фильтр «Етап — був „12“» находит сделку, которая сейчас на этапе 11.
     expect(await stageWas(alpi, stage12)).toContain(dealA)
 
+    // Ход и итог запуска — для страницы состояния (тикет 21): пройдены все 50 сделок.
     const state = await historyState(app)
-    expect(state).toMatchObject({ after: 1001, complete: true, retry: [], inFlight: null })
+    expect(state).toMatchObject({
+      after: 1001,
+      complete: true,
+      retry: [],
+      inFlight: null,
+      done: 50,
+      total: 50,
+      lastRun: expect.objectContaining({ status: 'done', deals: { written: 50 }, failed: 0 }),
+    })
   })
 
   it('повтор по той же сделке — те же строки без дублей; свои строки CRM не тронуты', async () => {
@@ -409,17 +429,29 @@ describe('история сделок из changelog Pipedrive', () => {
 
   it('опрос и сверка ставят на повтор только сделки, уже пройденные историей и изменённые позже', async () => {
     // Состояние: проход прошёл всё — сделка 1003, изменённая в Pipedrive, в очереди повтора.
-    fake.state.deals.set(1003, deal(3, { title: 'Змінена', update_time: '2026-01-10T10:00:00Z' }))
-    const poll = await runPoll({
-      db: app,
-      client: guardRepeatedPages(
-        createPipedriveClient({ token: LOAD_TOKEN, fetch: fake.fetch, sleep: async () => {} }),
-      ),
-      now: () => NOW,
-      log: (m) => logs.push(m),
-    })
-    expect(poll.status).toBe('done')
+    // Курсор сделок — после времени загрузки: опрос видит только изменённые позже.
+    await owner
+      .updateTable('pipedrive_cursor')
+      .set({ last_update_time: '2025-12-01T00:00:00Z' })
+      .where('entity', '=', 'deal')
+      .execute()
+    const changed = '2026-01-10T10:00:00Z'
+    fake.state.deals.set(1003, deal(3, { title: 'Змінена', update_time: changed }))
+    const runPollNow = () =>
+      runPoll({
+        db: app,
+        client: guardRepeatedPages(
+          createPipedriveClient({ token: LOAD_TOKEN, fetch: fake.fetch, sleep: async () => {} }),
+        ),
+        now: () => NOW,
+        log: (m) => logs.push(m),
+      })
+    expect((await runPollNow()).status).toBe('done')
     expect((await historyState(app)).retry).toEqual([1003])
+    // Сделка, изменённая в ту же секунду, что курсор (после прошлого опроса), — тоже на повтор.
+    fake.state.deals.set(1007, deal(7, { title: 'Та ж секунда', update_time: changed }))
+    expect((await runPollNow()).status).toBe('done')
+    expect((await historyState(app)).retry).toEqual([1003, 1007])
 
     // Сверка: у сделки 1002 время изменения в Pipedrive другое, но старше курсора опроса (опрос
     // её не видит) — переписана сверкой и тоже на повтор.
@@ -436,12 +468,24 @@ describe('история сделок из changelog Pipedrive', () => {
       log: (m) => logs.push(m),
     })
     expect(reconcile.status).toBe('done')
-    expect((await historyState(app)).retry).toEqual([1003, 1002])
+    expect((await historyState(app)).retry).toEqual([1003, 1007, 1002])
 
     // Проход не начинался — опрос ничего не ставит (история прочитается проходом).
     await owner.deleteFrom('pipedrive_cursor').where('entity', '=', HISTORY_STATE_ENTITY).execute()
     expect(await queueDealHistory(app, [1003])).toBe(0)
     expect(await historyState(app)).toMatchObject({ after: null, retry: [] })
+
+    // Проход идёт (дошёл до 1048, не закончен): ставится только пройденная 1049, а 1047 проход
+    // прочитает сам.
+    await updateState(app, (s) => ({ ...s, after: 1048, complete: false, retry: [] }))
+    expect(await queueDealHistory(app, [1049, 1047])).toBe(1)
+    expect((await historyState(app)).retry).toEqual([1049])
+
+    // Очередь не длиннее HISTORY_RETRY_LIMIT: лишние не ставятся.
+    await updateState(app, (s) => ({ ...s, complete: true, retry: [] }))
+    const many = Array.from({ length: HISTORY_RETRY_LIMIT + 5 }, (_, i) => 100_000 + i)
+    expect(await queueDealHistory(app, many)).toBe(HISTORY_RETRY_LIMIT)
+    expect((await historyState(app)).retry).toHaveLength(HISTORY_RETRY_LIMIT)
   })
 
   it('предел доли суток: задача останавливается и при следующем запуске продолжает со следующей сделки', async () => {
@@ -454,12 +498,16 @@ describe('история сделок из changelog Pipedrive', () => {
     expect(first.spent).toBe(80)
     expect(changelogRequests).toEqual([1050, 1049, 1048])
     // Сделка, на которой кончилась доля, — первая в очереди повтора.
+    // Пройдено — сделки с id не меньше места остановки (1050…1047; 1047 — на повторе).
     expect(await historyState(app)).toMatchObject({
       after: 1047,
       retry: [1047],
       inFlight: null,
       day: '2026-12-14',
       spent: 80,
+      done: 4,
+      total: 50,
+      lastRun: expect.objectContaining({ status: 'budget', spent: 80 }),
     })
 
     // Тот же день — доля уже израсходована: ни одного запроса.
@@ -490,14 +538,192 @@ describe('история сделок из changelog Pipedrive', () => {
     expect(result.status).toBe('done')
     expect(result.failed).toEqual([{ entity: 'deal', id: 1049, code: 'HTTP_500' }])
     expect(changelogRequests.slice(0, 3)).toEqual([1050, 1049, 1048])
-    expect((await historyState(app)).failed).toEqual([1049])
+    expect((await historyState(app)).failures).toEqual({
+      '1049': { code: 'HTTP_500', attempts: 1 },
+    })
 
     failing.delete(1049)
     changelogRequests.length = 0
     const retry = await runHistory(options())
     expect(retry.deals).toEqual({ written: 1 })
     expect(changelogRequests).toEqual([1049])
-    expect(await historyState(app)).toMatchObject({ failed: [], retry: [] })
+    expect(await historyState(app)).toMatchObject({ failures: {}, retry: [] })
+  })
+
+  it('смена этапа с несопоставленной стороной не рвёт цепочку входов; сумма, название и U+0000 — по правилам сделки', async () => {
+    const d5 = await linked(alpi, 'deal', 1005)
+    const s11 = await linked(alpi, 'stage', 11)
+    const s12 = await linked(alpi, 'stage', 12)
+    const long = `${'Д'.repeat(MAX_TITLE_LENGTH - 1)} хвіст`
+    const at = (day: string) => `2025-${day} 10:00:00`
+    changelogs.set(1005, [
+      // Этапа 99 в CRM нет (удалён в Pipedrive): стороны 12 и 11 — свои входы.
+      {
+        field_key: 'stage_id',
+        old_value: 12,
+        new_value: 99,
+        time: at('03-10'),
+        actor_user_id: null,
+      },
+      {
+        field_key: 'stage_id',
+        old_value: 99,
+        new_value: 11,
+        time: at('04-10'),
+        actor_user_id: null,
+      },
+      // Сумма больше MAX_AMOUNT — 0, как у сделки (toDeal); пустое название — «Pipedrive <id>»,
+      // длинное — обрезано; U+0000 в старом значении (jsonb его не принимает) — убран.
+      {
+        field_key: 'value',
+        old_value: '50',
+        new_value: '1e15',
+        time: at('04-11'),
+        actor_user_id: null,
+      },
+      {
+        field_key: 'title',
+        old_value: '',
+        new_value: long,
+        time: at('04-12'),
+        actor_user_id: null,
+      },
+      {
+        field_key: 'currency',
+        old_value: 'U\u0000AH',
+        new_value: 'EUR',
+        time: at('04-13'),
+        actor_user_id: null,
+      },
+    ])
+    expect(await stageWas(alpi, s12)).not.toContain(d5)
+    expect(await queueDealHistory(app, [1005])).toBe(1)
+
+    const result = await runHistory(options())
+    expect(result.failed).toEqual([])
+    expect(result.skipped).toEqual({ unmapped_value: 2 })
+    expect(await stageEntries(d5)).toEqual([
+      { stageId: s12, at: '2025-03-01T08:00:00.000Z' },
+      { stageId: s11, at: '2025-04-10T10:00:00.000Z' },
+    ])
+    expect(await stageWas(alpi, s12)).toContain(d5)
+    const rows = (await historyOf(d5)).filter((r) => r.source === 'pipedrive')
+    expect(rows.map((r) => [r.field, r.before, r.after])).toEqual([
+      ['amount', 50, 0],
+      ['title', 'Pipedrive 1005', long.slice(0, MAX_TITLE_LENGTH).trimEnd()],
+      ['currency', 'UAH', 'EUR'],
+    ])
+  })
+
+  it('ошибка базы по одной сделке — в итоге с кодом DB_…, запуск идёт дальше; после HISTORY_MAX_ATTEMPTS запусков сделка не повторяется', async () => {
+    const poison = await linked(franch, 'deal', 1030)
+    const d3 = await linked(alpi, 'deal', 1003)
+    await sql`
+      create function history_poison() returns trigger language plpgsql as $$
+      begin
+        if new.entity_id = ${sql.lit(poison)}::uuid then raise exception 'отравлено'; end if;
+        return new;
+      end $$
+    `.execute(owner)
+    await sql`
+      create trigger history_poison before insert on change_log
+      for each row execute function history_poison()
+    `.execute(owner)
+    const value = (before: string, after: string) => [
+      { field_key: 'value', old_value: before, new_value: after, time: '2025-04-20 12:00:00' },
+    ]
+    changelogs.set(1030, value('1', '2'))
+    changelogs.set(1003, value('30', '31'))
+    const day = (n: number) => new Date(`2026-12-2${n}T09:00:00Z`)
+    try {
+      expect(await queueDealHistory(app, [1030, 1003])).toBe(2)
+      const failure = [{ entity: 'deal', id: 1030, code: 'DB_P0001' }]
+      for (let n = 1; n <= HISTORY_MAX_ATTEMPTS; n++) {
+        changelogRequests.length = 0
+        const run = await runHistory(options({ now: () => day(n) }))
+        expect(run.status).toBe('done')
+        expect(run.failed).toEqual(failure)
+        expect(changelogRequests[0]).toBe(1030)
+        expect((await historyState(app)).failures).toEqual({
+          '1030': { code: 'DB_P0001', attempts: n },
+        })
+        // Следующая сделка очереди записана в том же запуске.
+        if (n === 1) {
+          expect(run.deals).toEqual({ written: 1 })
+          expect(
+            (await historyOf(d3)).some((r) => r.source === 'pipedrive' && r.after === 31),
+          ).toBe(true)
+        }
+      }
+      // Попытки исчерпаны: сделка больше не запрашивается.
+      changelogRequests.length = 0
+      const after = await runHistory(options({ now: () => day(HISTORY_MAX_ATTEMPTS + 1) }))
+      expect(after.failed).toEqual([])
+      expect(changelogRequests).toEqual([])
+    } finally {
+      await sql`drop trigger history_poison on change_log`.execute(owner)
+      await sql`drop function history_poison()`.execute(owner)
+    }
+  })
+
+  it('проект вышел из зеркала во время запуска — его сделки больше не пишутся, функция отказывает', async () => {
+    const before = { history: await historyOf(dealA), entries: await stageEntries(dealA) }
+    changelogs.set(1001, [
+      { field_key: 'stage_id', old_value: 11, new_value: 12, time: '2025-05-01 10:00:00' },
+    ])
+    const mirror = (on: boolean) =>
+      owner.updateTable('project').set({ pipedrive_mirror: on }).where('id', '=', alpi).execute()
+    // Переход (тикет 22): проект ALPI выходит из зеркала, пока задача читает changelog 1001.
+    onChangelog = async (id) => {
+      if (id === 1001) await mirror(false)
+    }
+    try {
+      expect(await queueDealHistory(app, [1001, 1003])).toBe(2)
+      changelogRequests.length = 0
+      const result = await runHistory(options({ now: () => new Date('2026-12-30T09:00:00Z') }))
+      expect(result.failed).toEqual([{ entity: 'deal', id: 1001, code: 'DB_42501' }])
+      // 1003 — тоже сделка ALPI: копии в зеркале нет, changelog не запрашивается.
+      expect(result.deals).toEqual({ no_copy: 1 })
+      expect(changelogRequests).toEqual([1001])
+      expect(await historyOf(dealA)).toEqual(before.history)
+      expect(await stageEntries(dealA)).toEqual(before.entries)
+    } finally {
+      onChangelog = null
+      await mirror(true)
+      await owner
+        .deleteFrom('pipedrive_cursor')
+        .where('entity', '=', HISTORY_STATE_ENTITY)
+        .execute()
+    }
+  })
+
+  it('changelog — не больше 100 страниц (ровно 100 — не обрезан); автор по email без учёта регистра', async () => {
+    const pages = (n: number) =>
+      ({
+        async *getAllCursor() {
+          for (let i = 0; i < n; i++) {
+            yield [
+              { field_key: 'title', old_value: 'а', new_value: 'б', time: '2025-01-01 00:00:00' },
+            ]
+          }
+        },
+      }) as unknown as Parameters<typeof fetchChangelog>[0]
+    expect(await fetchChangelog(pages(100), 1)).toMatchObject({ truncated: false, bad: 0 })
+    const over = await fetchChangelog(pages(101), 1)
+    expect(over.truncated).toBe(true)
+    expect(over.entries).toHaveLength(100)
+
+    const id = randomUUID()
+    await owner
+      .insertInto('user')
+      .values({ id, name: 'Автор', email: 'Avtor.Mixed@Example.test' })
+      .execute()
+    const client = {
+      get: async () => [
+        { id: 777, email: 'avtor.mixed@example.test', name: 'Автор', active_flag: true },
+      ],
+    } as unknown as PipedriveClient
+    expect((await syncedUsers(app, client)).get(777)?.userId).toBe(id)
   })
 })
 
@@ -557,6 +783,20 @@ describe('функции истории Pipedrive в базе (миграция 
         return replaceHistory(trx, dealA, [])
       }),
     ).rejects.toThrow(/проект не выставлен/)
+    // Проект вне зеркала (после перехода) — обе функции отказывают.
+    const mirror = (on: boolean) =>
+      owner.updateTable('project').set({ pipedrive_mirror: on }).where('id', '=', alpi).execute()
+    await mirror(false)
+    try {
+      await expect(
+        withSyncProject(app, alpi, (trx) => replaceHistory(trx, dealA, [])),
+      ).rejects.toThrow(/не в зеркале Pipedrive/)
+      await expect(
+        withSyncProject(app, alpi, (trx) => replaceEntries(trx, dealA, [])),
+      ).rejects.toThrow(/не в зеркале Pipedrive/)
+    } finally {
+      await mirror(true)
+    }
     expect(await counts(dealA)).toEqual(before)
   })
 

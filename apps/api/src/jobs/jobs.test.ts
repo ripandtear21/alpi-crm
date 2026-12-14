@@ -4,14 +4,15 @@ import { type Generated, type Kysely, sql } from 'kysely'
 import { getConstructionPlans } from 'pg-boss'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { NO_BULK_ACTIONS } from '../bulk/registry.ts'
-import { HISTORY_CRON, HISTORY_QUEUE } from '../pipedrive-sync/history.ts'
+import { PIPEDRIVE_MAX_ATTEMPTS, PipedriveBlocked } from '../pipedrive-filters/client.ts'
+import { HISTORY_CRON } from '../pipedrive-sync/history.ts'
 import { LOAD_TOKEN } from '../pipedrive-sync/load-fake.ts'
 import { PIPEDRIVE_QUEUES } from '../pipedrive-sync/poll.ts'
 import { fakeSyncPipedrive } from '../pipedrive-sync/sync-fake.ts'
 import { addDays, todayIn } from '../rates/dates.ts'
 import { type ApiHarness, startApiHarness } from '../testing/api-harness.ts'
 import { purgeProjectTrash, TRASH_RETENTION_DAYS, type TrashRegistry } from '../trash/purge.ts'
-import { type Jobs, QUEUES, startJobs } from './jobs.ts'
+import { type Jobs, pipedriveClients, QUEUES, startJobs } from './jobs.ts'
 
 // Фоновые задачи по расписанию (тикет crm-deals/04) на настоящем PostgreSQL: pg-boss ходит
 // ролью приложения в схему pgboss из миграции 0007. Корзина — на тестовой таблице trash_probe.
@@ -464,18 +465,22 @@ describe('задачи синхронизации Pipedrive (тикет crm-pipe
         .sort((a, b) => a.name.localeCompare(b.name)),
     ).toEqual([
       // История сделок из changelog (тикет crm-pipedrive-sync/19) — после ночной сверки.
-      { name: HISTORY_QUEUE, cron: HISTORY_CRON, tz: 'Europe/Kyiv' },
+      { name: PIPEDRIVE_QUEUES.history, cron: HISTORY_CRON, tz: 'Europe/Kyiv' },
       { name: PIPEDRIVE_QUEUES.poll, cron: '*/5 * * * *', tz: 'Europe/Kyiv' },
       { name: PIPEDRIVE_QUEUES.reconcile, cron: '0 2 * * *', tz: 'Europe/Kyiv' },
     ])
     // Один запуск за раз: повтор, пока ждёт прошлый, не ставится.
     expect((await jobs.boss.getQueue(PIPEDRIVE_QUEUES.poll))?.policy).toBe('exclusive')
     expect((await jobs.boss.getQueue(PIPEDRIVE_QUEUES.reconcile))?.policy).toBe('exclusive')
-    expect((await jobs.boss.getQueue(HISTORY_QUEUE))?.policy).toBe('exclusive')
+    expect((await jobs.boss.getQueue(PIPEDRIVE_QUEUES.history))?.policy).toBe('exclusive')
   })
 
   it('без проекта в зеркале опрос, сверка и история завершаются, ничего не прочитав', async () => {
-    for (const queue of [PIPEDRIVE_QUEUES.poll, PIPEDRIVE_QUEUES.reconcile, HISTORY_QUEUE]) {
+    for (const queue of [
+      PIPEDRIVE_QUEUES.poll,
+      PIPEDRIVE_QUEUES.reconcile,
+      PIPEDRIVE_QUEUES.history,
+    ]) {
       const job = await settled(await jobs.boss.send(queue, null))
       expect(job.state).toBe('completed')
     }
@@ -526,5 +531,22 @@ describe('задачи синхронизации Pipedrive (тикет crm-pipe
     expect(rows.length).toBeGreaterThan(0)
     for (const row of rows) expect(row.text).not.toContain(LOAD_TOKEN)
     expect(logs.join('\n')).not.toContain(LOAD_TOKEN)
+  })
+})
+
+describe('клиенты Pipedrive задач синхронизации (тикет crm-pipedrive-sync/19)', () => {
+  it('общий признак 429: 403 клиенту истории после 429 клиента опроса — блокировка Cloudflare', async () => {
+    let n = 0
+    const fetch = (async () => {
+      n += 1
+      return n <= PIPEDRIVE_MAX_ATTEMPTS
+        ? new Response('{}', { status: 429, headers: { 'x-ratelimit-reset': '1' } })
+        : new Response('{}', { status: 403 })
+    }) as typeof globalThis.fetch
+    const client = pipedriveClients({ token: LOAD_TOKEN, fetch, sleep: async () => {} })
+    await expect(client().get('/users')).rejects.toThrow(/429/)
+    await expect(
+      client({ requestsPerSecond: 5, maxTokens: 100 }).get('/users'),
+    ).rejects.toBeInstanceOf(PipedriveBlocked)
   })
 })

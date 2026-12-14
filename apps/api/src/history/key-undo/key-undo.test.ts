@@ -1968,11 +1968,19 @@ describe('откат изменений ключа API за период', () =>
           after: stage(pipelineA, 2),
         },
       ]
+      // Историю пишет только проект зеркала; откат — уже после перехода (проект вне зеркала).
+      const mirror = (on: boolean) =>
+        h.owner
+          .updateTable('project')
+          .set({ pipedrive_mirror: on })
+          .where('id', '=', projectA)
+          .execute()
+      await mirror(true)
       await withSyncProject(h.appDb, projectA, (trx) =>
         sql`select pipedrive_replace_deal_history(${dealId}::uuid, ${JSON.stringify(planted)}::jsonb)`.execute(
           trx,
         ),
-      )
+      ).finally(() => mirror(false))
       const imported = () =>
         h.owner
           .selectFrom('change_log')
