@@ -172,3 +172,17 @@ Code: `apps/api/src/pipedrive-sync/entities.ts:595-609` · key lines: 595, 596, 
 3. Почему у сущности `lead` в реестре `issueEntity: null`, хотя лид может ждать контакт?
    - Ответ: досвязывание первичной загрузки ищет записи по числовым id, а id лида — uuid; ждущий лид допишет опрос или сверка.
    - Строки: `apps/api/src/pipedrive-sync/entities.ts:595-609`
+
+## 9. Что нашёл review и что осталось
+
+> NARROW: VERIFIED
+>
+> Узкий круг (86d129fa..1eb46b08): дельта — только `apps/api/src/pipedrive-sync/leads.test.ts` и файл тикета (хэши evidence a4816819 → 9315cf3f); `leads.ts` и `users.ts` не менялись.
+>
+> - UNKNOWN_USER: тест берёт пользователя 699 (`PD_UNMATCHED`, `leads.test.ts:34`), до записи лида открытых проблем нет (`:512`); мутант `users.ts:342-348` (без открытия проблемы в `ensureOwner`) красный.
+> - PENDING_LINK: персона 999 приходит в CRM через `upsertContact`, сделка-лид получает её контакт (`leads.test.ts:536-545`); мутант `leads.ts:411` (без закрытия PENDING_LINK) красный.
+>
+> Act on: ничего.
+>
+> Проверено: `pnpm lint` exit 0, `pnpm typecheck` exit 0, `pnpm vitest run apps/api/src/pipedrive-sync/leads.test.ts` exit 0 (10/10), оба мутанта exit 1, `story-check --head 1eb46b08` exit 0, evidence-коммит 9315cf3f в ветке, `apps/` после него не менялся.
+> Не удалось проверить: полный `pnpm test` локально — только CI по правилу владельца.

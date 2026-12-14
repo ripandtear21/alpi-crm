@@ -1,7 +1,8 @@
 # Лиды Pipedrive (Leads Inbox)
 
 Type: task
-Status: claimed 2026-12-14T01:02Z
+Status: done 2026-12-14T01:36Z
+PR: #352
 Branch: crm-pipedrive-sync/17
 Blocked by: 15
 Source: .scratch/crm-pipedrive-sync/spec.md (решение владельца 2026-12-04 по вопросу В2 — лиды, вариант а; около 9,7 тыс.; «Решения при внесении ответов — подтверждены владельцем 2026-12-04» — воронка лидов); метка «Лід з Pipedrive» — модель меток `crm-pipedrive-look/41`, `42` (к началу этого эпика в `main`); docs/research/pipedrive-sync.md (раздел 2, «Лиды»; раздел 6, вопрос 7); GLOSSARY.md («Сделка»: отдельной сущности «лид» нет)
@@ -34,6 +35,7 @@ Source: .scratch/crm-pipedrive-sync/spec.md (решение владельца 2
 - [ ] Тест: повтор — без дублей.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/leads.test.ts` exit 0 · mac - · 9315cf3f
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/49192322684 · ci - · 1eb46b088ab93baf0112ed7b31163997a2ec7e60
 
 ## Результат
 
