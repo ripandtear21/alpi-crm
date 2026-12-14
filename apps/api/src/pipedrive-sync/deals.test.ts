@@ -17,6 +17,7 @@ import {
 } from './deals.ts'
 import { NO_LOST_REASON, PIPEDRIVE_LOST_REASON_GROUP, syncDictionaries } from './dictionaries.ts'
 import { fetchPdFields, filledFieldKeys, type PdField, syncProjectFields } from './fields.ts'
+import { raiseIssue } from './links.ts'
 import { setRoute } from './routes.ts'
 import { type SyncDatabase, startSyncDatabase } from './test-db.ts'
 import { type SyncedUser, upsertUser } from './users.ts'
@@ -1126,6 +1127,41 @@ describe('запись', () => {
     expect(await openIssues(1301)).toEqual([
       { code: 'UNKNOWN_CURRENCY', project_id: franch, blocking: true },
     ])
+  })
+
+  it('версия у проблемы (тикет 16): опоздавшая записанная версия T2 не закрывает проблему версии T3 в другом проекте', async () => {
+    const won = { person_id: 905, status: 'won', won_time: T1 }
+    await upsert(deal(1400, won))
+    // T3 — перенос во «Франч» с PLN: запись там заблокирована, копии нет.
+    const pln = { ...won, currency: 'PLN', pipeline_id: PIPELINE_FRANCH, stage_id: 21 }
+    const [blocked] = await upsert(deal(1400, { ...pln, update_time: T3 }))
+    expect(blocked?.outcome).toBe('blocked')
+    // Опоздавшая T2 (ALPI) записывается — она новее копии T1, — но проблему T3 не закрывает.
+    const [late] = await upsert(deal(1400, { ...won, title: 'Пізня', update_time: T2 }))
+    expect(late?.outcome).toBe('updated')
+    expect(await openIssues(1400)).toEqual([
+      { code: 'UNKNOWN_CURRENCY', project_id: franch, blocking: true },
+    ])
+    // Валюту исправили в Pipedrive — версия T4 записана во «Франч» и закрывает проблему.
+    await upsert(deal(1400, { ...pln, currency: 'UAH', update_time: T4 }))
+    expect(await openIssues(1400)).toEqual([])
+  })
+
+  it('версия у проблемы (тикет 16): повтор версии без записи закрывает проблему не новее себя в проекте без копии', async () => {
+    const won = { person_id: 905, status: 'won', won_time: T1 }
+    await upsert(deal(1401, { ...won, update_time: T2 }))
+    // Проблема старой версии T1 во «Франче» осталась открытой (сбой закрытия после коммита).
+    await raiseIssue(sync.appDb, {
+      entity: 'deal',
+      pipedriveId: 1401,
+      projectId: franch,
+      code: 'UNKNOWN_CURRENCY',
+      blocking: true,
+      version: new Date(T1),
+    })
+    const [replay] = await upsert(deal(1401, { ...won, update_time: T2 }))
+    expect(replay?.outcome).toBe('unchanged')
+    expect(await openIssues(1401)).toEqual([])
   })
 
   it('mergeLinked закрывает проблемы проигравшей и в проекте без её копии', async () => {

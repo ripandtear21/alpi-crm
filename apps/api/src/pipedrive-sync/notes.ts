@@ -599,7 +599,10 @@ async function retireIn(
     return { id: row?.id ?? null, outcome, newer }
   })
   if (resolve && !retired.newer) {
-    issues.resolve.push(...NOTE_ISSUE_CODES.map((code) => noteKey(projectId, pipedriveId, code)))
+    // Только проблемы не новее этой версии (тикет 16): проблему более новой версии, которую не
+    // записали, повтор этой не закрывает. Проблемы закреплённых (balancePins) — без версии.
+    const keys = NOTE_ISSUE_CODES.map((code) => noteKey(projectId, pipedriveId, code))
+    await flushIssues(db, { raise: [], resolve: keys, version: updatedAt })
   }
   await flushIssues(db, issues)
   return { id: retired.id, outcome: retired.outcome }
@@ -818,7 +821,7 @@ export async function upsertNote(ctx: NoteSyncContext, raw: unknown): Promise<No
   )
 
   // Запись заметки нашлась — связь есть (writeNote поднимет проблему снова, если она пропала).
-  const issues = newIssues()
+  const issues = newIssues(pd.updatedAt)
   issues.resolve.push(noteKey(null, pd.pipedriveId, PENDING_LINK))
   const { current, ...write } = await withSyncProject(ctx.db, projectId, (trx) =>
     writeNote(trx, ctx, projectId, pd, kind, comeBack, issues),
@@ -828,12 +831,13 @@ export async function upsertNote(ctx: NoteSyncContext, raw: unknown): Promise<No
   if (!current) return writes
 
   // В проекте заметки живая копия этой версии — копии в других проектах в корзину, и при повторе
-  // той же версии (прерванный перенос доделывается). Проблемы других проектов закрывает только
-  // состоявшаяся запись: повтор без записи не закрывает проблемы более новой версии.
-  const written = write.outcome === 'created' || write.outcome === 'updated'
+  // той же версии (прерванный перенос доделывается). Проблемы других проектов закрывает и повтор
+  // без записи, но только не новее этой версии (тикет 16): сбой закрытия после коммита (долг
+  // тикета 14) доделывает следующий проход той же версии — ночная сверка, — а проблему более
+  // новой версии повтор не закрывает.
   for (const other of others) {
-    if (other.row === null && !(written && other.issues)) continue
-    const retired = await retireIn(ctx.db, other.projectId, pd.pipedriveId, pd.updatedAt, written)
+    if (other.row === null && !other.issues) continue
+    const retired = await retireIn(ctx.db, other.projectId, pd.pipedriveId, pd.updatedAt, true)
     if (retired.id !== null) writes.push({ projectId: other.projectId, ...retired })
   }
   return writes

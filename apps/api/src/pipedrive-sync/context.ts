@@ -12,6 +12,40 @@ import { type Kysely, sql, type Transaction } from 'kysely'
 export const SYNC_SOURCE = 'pipedrive'
 
 /**
+ * Ключ advisory lock записи синхронизации: его держат загрузка (load.ts), опрос (poll.ts),
+ * ночная сверка (reconcile.ts) и перечитывание записи. Записи синхронизации не идут
+ * одновременно и не блокируют друг друга взаимно (40P01, тикет 16). Имя ключа — прежнее имя
+ * блокировки загрузки (тикет 15).
+ */
+export const SYNC_LOCK_KEY = 'alpi.pipedrive-sync.load'
+
+/**
+ * Выполняет `fn` под advisory lock синхронизации (SYNC_LOCK_KEY), если его удалось взять сразу;
+ * занят — `{ locked: false }` без вызова `fn`. Блокировка сессии — на отдельном соединении `db`
+ * на всё время `fn`. Advisory lock доступен любой роли, поэтому опрос под ролью приложения и
+ * загрузка под служебной ролью исключают друг друга. Снять блокировку не удалось (соединение
+ * оборвалось — она ушла вместе с сессией) — результат или ошибка `fn` остаются как есть.
+ */
+export async function trySyncLock<T>(
+  db: Kysely<Database>,
+  fn: () => Promise<T>,
+): Promise<{ locked: true; value: T } | { locked: false }> {
+  return db.connection().execute(async (conn) => {
+    const { rows } = await sql<{ locked: boolean }>`
+      select pg_try_advisory_lock(hashtext(${SYNC_LOCK_KEY})) as locked
+    `.execute(conn)
+    if (rows[0]?.locked !== true) return { locked: false }
+    try {
+      return { locked: true, value: await fn() }
+    } finally {
+      await sql`select pg_advisory_unlock(hashtext(${SYNC_LOCK_KEY}))`
+        .execute(conn)
+        .catch(() => undefined)
+    }
+  })
+}
+
+/**
  * Выполняет `fn` в транзакции проекта `projectId` (`withProject`) с `app.sync_source =
  * 'pipedrive'`. Настройка локальна для транзакции: после неё соединение возвращается в пул без
  * проекта и без флага.

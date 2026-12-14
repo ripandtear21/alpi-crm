@@ -60,6 +60,16 @@ const jobs = await startJobs({
   // Корзина через 30 дней — trash/purgers.ts: заметки и файлы с объектами хранилища (тикет
   // crm-history/02), сделки, контакты и организации (тикет 12).
   trashPurgers: trashPurgers(storage),
+  // Опрос и ночная сверка Pipedrive (тикет crm-pipedrive-sync/16) — только с токеном.
+  ...(env.pipedrive.token
+    ? {
+        pipedrive: {
+          token: env.pipedrive.token,
+          pollMinutes: env.pipedrive.pollMinutes,
+          reconcileCron: env.pipedrive.reconcileCron,
+        },
+      }
+    : {}),
 })
 const app = createApp({
   auth,

@@ -14,7 +14,14 @@ import {
   writeUnmappedSection,
 } from './fields.ts'
 import { flushIssues, newIssues, PENDING_LINK, type PendingIssues } from './issues.ts'
-import { findLinked, PIPEDRIVE_SOURCE, raiseIssue, relink, resolveIssue } from './links.ts'
+import {
+  findLinked,
+  notNewerThan,
+  PIPEDRIVE_SOURCE,
+  raiseIssue,
+  relink,
+  resolveIssue,
+} from './links.ts'
 import {
   isNewer,
   optionalIdSchema,
@@ -298,13 +305,14 @@ async function dealRow(trx: Transaction<Database>, pipedriveId: number) {
 type DealRow = NonNullable<Awaited<ReturnType<typeof dealRow>>>
 
 /**
- * Закрывает открытые проблемы сделки (DEAL_ISSUE_CODES) в проекте транзакции; с
- * `onlyNonBlocking` — только не блокирующие.
+ * Закрывает открытые проблемы сделки (DEAL_ISSUE_CODES) в проекте транзакции; с версией
+ * `version` — только проблемы без версии или не новее её (тикет 16): проблему, которую подняла
+ * более новая версия, старая не закрывает.
  */
 async function resolveDealIssues(
   trx: Transaction<Database>,
   pipedriveId: number | string,
-  onlyNonBlocking = false,
+  version: Date | null = null,
 ) {
   await trx
     .updateTable('pipedrive_issue')
@@ -313,7 +321,7 @@ async function resolveDealIssues(
     .where('pipedrive_id', '=', String(pipedriveId))
     .where('code', 'in', [...DEAL_ISSUE_CODES])
     .where('resolved_at', 'is', null)
-    .$if(onlyNonBlocking, (qb) => qb.where('blocking', '=', false))
+    .where(notNewerThan(version))
     .execute()
 }
 
@@ -362,10 +370,10 @@ async function retireCopy(
 /**
  * Сделка уходит из проекта `projectId` (retireCopy) — своя транзакция. С `resolve` проблемы
  * сделки там закрываются, и когда копии нет (сделку там так и не записали); не закрываются, если
- * копия новее версии `updatedAt` — сделка там жива, проблемы её. Без `resolve` копия, ушедшая в
- * корзину сейчас (перенос не был доделан), закрывает только не блокирующие проблемы: их оставляет
- * лишь состоявшаяся запись копии, а её версия не новее этой. Блокирующую могла поднять более
- * новая версия, которую не записали.
+ * копия новее версии `updatedAt` — сделка там жива, проблемы её. Без `resolve` их закрывает
+ * только копия, ушедшая в корзину сейчас (перенос не был доделан). Закрываются только проблемы
+ * не новее `updatedAt` (версия у проблемы — тикет 16): проблему более новой версии, которую не
+ * записали, повтор этой не закрывает.
  */
 async function retireIn(
   db: Kysely<Database>,
@@ -379,8 +387,9 @@ async function retireIn(
     const row = await dealRow(trx, pipedriveId)
     const outcome = row ? await retireCopy(trx, row, pipedriveId, updatedAt, deletion) : 'skipped'
     const newer = row !== null && updatedAt !== null && isNewer(row.updated_at, updatedAt)
-    if (resolve && !newer) await resolveDealIssues(trx, pipedriveId)
-    else if (outcome === 'trashed') await resolveDealIssues(trx, pipedriveId, true)
+    if ((resolve || outcome === 'trashed') && !newer) {
+      await resolveDealIssues(trx, pipedriveId, updatedAt)
+    }
     return { id: row?.id ?? null, outcome }
   })
 }
@@ -695,9 +704,12 @@ async function writeDeal(
       .set({ archived_at: sql`now()` })
       .where('id', '=', resolved.rival.id)
       .execute()
+    // Без версии: это проблема соперницы, и закрыть её должна любая её запись, а не версия не
+    // старее этой сделки.
     issues.raise.push({
       ...dealKey(projectId, resolved.rival.pipedriveId, OPEN_DEAL_CONFLICT),
       blocking: true,
+      version: null,
     })
   }
 
@@ -796,10 +808,14 @@ export async function upsertDeal(ctx: DealSyncContext, raw: unknown): Promise<De
   if (pd.deleted) return deleteDeal(ctx.db, pd)
   const route = await findRoute(ctx.db, pd.pipelinePipedriveId)
   if (!route) {
-    await raiseIssue(ctx.db, { ...dealKey(null, pd.pipedriveId, NO_ROUTE), blocking: true })
+    await raiseIssue(ctx.db, {
+      ...dealKey(null, pd.pipedriveId, NO_ROUTE),
+      blocking: true,
+      version: pd.updatedAt,
+    })
     return [{ projectId: null, id: null, outcome: 'blocked' }]
   }
-  await resolveIssue(ctx.db, dealKey(null, pd.pipedriveId, NO_ROUTE))
+  await resolveIssue(ctx.db, { ...dealKey(null, pd.pipedriveId, NO_ROUTE), version: pd.updatedAt })
   const { projectId } = route
 
   // Один проход по проектам: копии сделки и её открытые проблемы. Копия в другом проекте новее
@@ -822,7 +838,9 @@ export async function upsertDeal(ctx: DealSyncContext, raw: unknown): Promise<De
   }
   if (stale) return [{ projectId, id: own?.id ?? null, outcome: 'unchanged' }]
 
-  const issues = newIssues()
+  // Проблемы прохода — с версией этой записи (тикет 16): старая версия не закроет проблему более
+  // новой, заблокированной здесь или в другом проекте.
+  const issues = newIssues(pd.updatedAt)
   const { current, ...write } = await withSyncProject(ctx.db, projectId, (trx) =>
     writeDeal(trx, ctx, projectId, pd, raw, issues),
   )
@@ -831,22 +849,20 @@ export async function upsertDeal(ctx: DealSyncContext, raw: unknown): Promise<De
   if (!current) return writes
 
   // В проекте маршрута живая копия этой версии — копии в других проектах в корзину, и при
-  // повторе той же версии (прерванный перенос доделывается: копия, убранная в корзину сейчас,
-  // закрывает свои не блокирующие проблемы). Остальные проблемы других проектов закрывает
-  // только состоявшаяся запись (`written`): повтор версии без записи не закрывает проблемы
-  // более новой версии, заблокированной там. Опоздавшая записанная версия
-  // их закроет — у проблемы нет версии сделки (долг тикета 16). Проект без копии и без
-  // открытых проблем сделки не трогается.
-  const written = write.outcome === 'created' || write.outcome === 'updated'
+  // повторе той же версии (прерванный перенос доделывается). Проблемы других проектов
+  // закрываются и повтором версии без записи (`unchanged`, в том числе там, где копии нет), но
+  // только не новее этой версии: проблему более новой версии, заблокированной там, не закрывает
+  // ни повтор, ни опоздавшая записанная версия (долги (а), (б), (г) тикета 11). Проект без копии
+  // и без открытых проблем сделки не трогается.
   for (const other of others) {
-    if (!other.copy && !(written && other.issues)) continue
+    if (!other.copy && !other.issues) continue
     const retired = await retireIn(
       ctx.db,
       other.projectId,
       pd.pipedriveId,
       pd.updatedAt,
       false,
-      written,
+      true,
     )
     if (retired.id !== null) writes.push({ projectId: other.projectId, ...retired })
   }

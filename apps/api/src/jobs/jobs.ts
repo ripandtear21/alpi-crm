@@ -3,6 +3,7 @@ import type { Kysely, Transaction } from 'kysely'
 import { fromKysely, PgBoss } from 'pg-boss'
 import type { BulkActionRegistry } from '../bulk/registry.ts'
 import { BULK_BATCH_SIZE, type BulkJobMessage, failBulkJob, runBulkJob } from '../bulk/runner.ts'
+import { pollCron } from '../config.ts'
 import { scanAllDuplicates, scanDuplicates } from '../duplicates/finder.ts'
 import {
   attachDuplicateQueue,
@@ -29,6 +30,18 @@ import { type InboundReplayMessage, replayInbound } from '../intake/replay.ts'
 import { failInboundReplay } from '../intake/replay-status.ts'
 import { purgeNotifications } from '../notifications/purge.ts'
 import { sendTaskReminders } from '../notifications/reminders.ts'
+import { createPipedriveClient } from '../pipedrive-filters/client.ts'
+import { guardRepeatedPages } from '../pipedrive-sync/entities.ts'
+import {
+  newFieldCache,
+  PIPEDRIVE_QUEUES,
+  type RefreshMessage,
+  runPoll,
+  runRefresh,
+  runSyncJob,
+  SYNC_MAX_PAGES,
+} from '../pipedrive-sync/poll.ts'
+import { runReconcile } from '../pipedrive-sync/reconcile.ts'
 import { todayIn } from '../rates/dates.ts'
 import { loadNbuRates } from '../rates/load.ts'
 import { purgeTrash, type TrashRegistry } from '../trash/purge.ts'
@@ -86,6 +99,13 @@ import { purgeWebhookLog } from './webhook-purge.ts'
 //   (notifications/reminders.ts, тикет crm-tasks/11), проекты по одному, каждый в withProject;
 // - notification-purge — ежедневно: уведомления колокольчика старше 30 дней
 //   (notifications/purge.ts).
+// - pipedrive-poll, pipedrive-reconcile, pipedrive-refresh — только с PIPEDRIVE_API_TOKEN (тикет
+//   crm-pipedrive-sync/16): опрос изменений Pipedrive каждые PIPEDRIVE_SYNC_POLL_MINUTES минут,
+//   ночная полная сверка по PIPEDRIVE_SYNC_RECONCILE_CRON и перечитывание одной записи
+//   (pipedrive-sync/poll.ts, reconcile.ts). Пишут данные проектов зеркала Pipedrive — это и есть
+//   исключение ADR 0008 из правила «задачи по расписанию не меняют сделки».
+// - Задачи, которые меняют данные проекта по запросу (bulk-job, field-purge, field-retype,
+//   inbound-replay), в проекте зеркала Pipedrive не выполняются (refuseInMirror).
 // Обработчики событий и доставки работают в withProject проекта из задачи.
 // Задачи по расписанию трогают только корзину, журнал входов, ответы Idempotency-Key, журнал
 // доставки, журнал входящих, пары дублей, курсы НБУ и уведомления и никогда не меняют сделки
@@ -196,6 +216,26 @@ export interface JobsOptions {
    * сеть в тестах не ходит.
    */
   ratesFetch?: typeof fetch
+  /**
+   * Синхронизация с Pipedrive (тикет crm-pipedrive-sync/16). Не задана (нет PIPEDRIVE_API_TOKEN) —
+   * очередей опроса, сверки и перечитывания нет и расписания тоже.
+   */
+  pipedrive?: PipedriveJobsOptions
+}
+
+export interface PipedriveJobsOptions {
+  /** Токен API Pipedrive: только в клиент, в журнал и ошибки задач не попадает. */
+  token: string
+  /** Опрос каждые N минут (PIPEDRIVE_SYNC_POLL_MINUTES). */
+  pollMinutes: number
+  /** Расписание ночной сверки (PIPEDRIVE_SYNC_RECONCILE_CRON), по Киеву. */
+  reconcileCron: string
+  /** fetch клиента Pipedrive; по умолчанию глобальный. Тесты подставляют поддельный Pipedrive. */
+  fetch?: typeof fetch
+  /** Пауза клиента; подменяется в тестах. */
+  sleep?: (ms: number) => Promise<void>
+  /** Журнал задач; по умолчанию console. Строки — без токена. */
+  log?: (message: string) => void
 }
 
 export interface Jobs {
@@ -294,6 +334,7 @@ export async function startJobs(options: JobsOptions): Promise<Jobs> {
 
   await boss.work<BulkJobMessage>(QUEUES.bulk, polling, async (batch) => {
     for (const job of batch) {
+      await refuseInMirror(options.db, job.data.projectId)
       await runBulkJob(options.db, options.bulkActions, job.data, {
         batchSize: options.bulkBatchSize ?? BULK_BATCH_SIZE,
         signal: job.signal,
@@ -318,11 +359,13 @@ export async function startJobs(options: JobsOptions): Promise<Jobs> {
   })
   await boss.work<FieldPurgeMessage>(QUEUES.fieldPurge, polling, async (batch) => {
     for (const job of batch) {
+      await refuseInMirror(options.db, job.data.projectId)
       await purgeField(options.db, job.data, options.fieldPurgeBatchSize ?? FIELD_PURGE_BATCH_SIZE)
     }
   })
   await boss.work<FieldRetypeMessage>(QUEUES.fieldRetype, polling, async (batch) => {
     for (const job of batch) {
+      await refuseInMirror(options.db, job.data.projectId)
       await retypeField(
         options.db,
         job.data,
@@ -369,6 +412,7 @@ export async function startJobs(options: JobsOptions): Promise<Jobs> {
   })
   await boss.work<InboundReplayMessage>(QUEUES.inboundReplay, polling, async (batch) => {
     for (const job of batch) {
+      await refuseInMirror(options.db, job.data.projectId)
       await replayInbound(options.db, job.data)
     }
   })
@@ -404,6 +448,8 @@ export async function startJobs(options: JobsOptions): Promise<Jobs> {
   for (const message of await pendingFieldIndexes(options.db)) {
     await boss.send(QUEUES.fieldIndex, message, { singletonKey: message.fieldId })
   }
+  if (options.pipedrive)
+    await startPipedriveJobs(boss, options.db, options.pipedrive, polling, schedule)
   if (schedule) {
     await boss.schedule(QUEUES.trashPurge, TRASH_PURGE_CRON, null, { tz: TIMEZONE })
     await boss.schedule(QUEUES.signInPurge, SIGN_IN_PURGE_CRON, null, { tz: TIMEZONE })
@@ -460,6 +506,102 @@ export async function startJobs(options: JobsOptions): Promise<Jobs> {
         detachDuplicateQueue(boss)
       }
     },
+  }
+}
+
+/** Задача данных проекта, который в зеркале Pipedrive: не выполняется. */
+export class ProjectInMirror extends Error {
+  override name = 'ProjectInMirror'
+}
+
+/**
+ * Гонка включения зеркала (тикет crm-pipedrive-sync/16; долг тикета 15): запрос проверил флаг
+ * зеркала до его включения, а задачу поставил после того, как загрузка посчитала очередь. Поэтому
+ * задача, которая меняет данные проекта (массовая операция, удаление и смена типа поля, повтор
+ * входящих), сама проверяет флаг перед работой: проект в зеркале — ошибка PROJECT_MIRROR_READ_ONLY
+ * (pg-boss повторяет, потом очередь мёртвых задач помечает операцию неудавшейся). Задачу, которая
+ * уже шла, когда зеркало включили, загрузка видит в очереди (`active`) и не начинает запись.
+ */
+async function refuseInMirror(db: Kysely<Database>, projectId: string): Promise<void> {
+  const row = await db
+    .selectFrom('project')
+    .select('pipedrive_mirror')
+    .where('id', '=', projectId)
+    .executeTakeFirst()
+  if (row?.pipedrive_mirror === true) {
+    throw new ProjectInMirror(
+      `PROJECT_MIRROR_READ_ONLY: проект ${projectId} в зеркале Pipedrive — задача не выполняется`,
+    )
+  }
+}
+
+/**
+ * Опрос, ночная сверка и перечитывание записи Pipedrive (тикет crm-pipedrive-sync/16). Очереди
+ * опроса и сверки — `exclusive` (одна задача в очереди или в работе: повтор расписания, пока идёт
+ * прошлая, не ставится), перечитывания — `stately` с ключом записи. Без проекта в зеркале задачи
+ * ничего не читают и не пишут (runPoll, runReconcile). Клиент Pipedrive — новый на каждую задачу
+ * (свой счёт расхода, тикет 01); описания полей опрос держит час (FieldCache процесса).
+ */
+async function startPipedriveJobs(
+  boss: PgBoss,
+  db: Kysely<Database>,
+  pd: PipedriveJobsOptions,
+  polling: { pollingIntervalSeconds?: number },
+  schedule: boolean,
+): Promise<void> {
+  const log = pd.log ?? ((message: string) => console.log(message))
+  const fieldCache = newFieldCache()
+  const sync = () => ({
+    db,
+    client: guardRepeatedPages(
+      createPipedriveClient({
+        token: pd.token,
+        ...(pd.fetch ? { fetch: pd.fetch } : {}),
+        ...(pd.sleep ? { sleep: pd.sleep } : {}),
+        // Сверке нужен весь список заметок v1 (как первичной загрузке).
+        maxPages: SYNC_MAX_PAGES,
+      }),
+    ),
+    now: () => new Date(),
+    log,
+  })
+  await boss.createQueue(PIPEDRIVE_QUEUES.poll, {
+    policy: 'exclusive',
+    retryLimit: 0,
+    expireInSeconds: 60 * 60,
+  })
+  await boss.createQueue(PIPEDRIVE_QUEUES.reconcile, {
+    policy: 'exclusive',
+    retryLimit: 1,
+    retryDelay: 30 * 60,
+    expireInSeconds: 6 * 60 * 60,
+  })
+  // Перечитывание ждёт, пока идёт опрос или сверка (SyncBusy): повторы с растущей паузой.
+  await boss.createQueue(PIPEDRIVE_QUEUES.refresh, {
+    policy: 'stately',
+    retryLimit: 10,
+    retryDelay: 60,
+    retryBackoff: true,
+  })
+  await boss.work(PIPEDRIVE_QUEUES.poll, polling, async () => {
+    await runSyncJob('pipedrive-poll', () => runPoll({ ...sync(), fieldCache }), pd.token, log)
+  })
+  await boss.work(PIPEDRIVE_QUEUES.reconcile, polling, async () => {
+    await runSyncJob('pipedrive-reconcile', () => runReconcile(sync()), pd.token, log)
+  })
+  await boss.work<RefreshMessage>(PIPEDRIVE_QUEUES.refresh, polling, async (batch) => {
+    for (const job of batch) {
+      await runSyncJob(
+        'pipedrive-refresh',
+        () => runRefresh({ ...sync(), fieldCache }, job.data),
+        pd.token,
+        log,
+      )
+    }
+  })
+  if (schedule) {
+    await boss.schedule(PIPEDRIVE_QUEUES.poll, pollCron(pd.pollMinutes), null, { tz: TIMEZONE })
+    await boss.schedule(PIPEDRIVE_QUEUES.reconcile, pd.reconcileCron, null, { tz: TIMEZONE })
   }
 }
 

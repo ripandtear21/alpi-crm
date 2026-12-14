@@ -1,0 +1,399 @@
+import { randomBytes } from 'node:crypto'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createDb, type Database, migrateToLatest } from '@alpi/db'
+import { startTestDatabase, type TestDatabase } from '@alpi/db/testing'
+import { type Kysely, sql } from 'kysely'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { runPipedriveSyncCli } from '../cli/pipedrive-sync.ts'
+import { createPipedriveClient } from '../pipedrive-filters/client.ts'
+import { stubContactKey } from './deals.ts'
+import { guardRepeatedPages } from './entities.ts'
+import { raiseIssue } from './links.ts'
+import { deal, LOAD_TOKEN, person } from './load-fake.ts'
+import { SYNC_MAX_PAGES, type SyncOptions } from './poll.ts'
+import { RECONCILE_STATE_ENTITY, type ReconcileResult, runReconcile } from './reconcile.ts'
+import { FAKE_LEAD_ID, FAKE_LEAD_PERSON, fakeSyncPipedrive, type SyncFake } from './sync-fake.ts'
+
+// Ночная полная сверка Pipedrive и CRM (тикет crm-pipedrive-sync/16): настоящий PostgreSQL,
+// первичная загрузка командой `pipedrive-sync load`, затем сверки ролью приложения против
+// изменяемого поддельного Pipedrive (sync-fake.ts). Данные выдуманные. Тесты идут по порядку и
+// продолжают состояние базы и фейка.
+
+const NOW = new Date('2026-12-14T02:00:00Z')
+const T4 = '2026-01-10T10:00:00Z'
+const T5 = '2026-02-10T10:00:00Z'
+
+let testDb: TestDatabase
+let owner: Kysely<Database>
+let app: Kysely<Database>
+let ownerUrl: string
+let appUrl: string
+let archive: string
+let alpi: string
+let franch: string
+let fake: SyncFake
+const logs: string[] = []
+
+async function newProject(code: string): Promise<string> {
+  const { id } = await owner
+    .insertInto('project')
+    .values({ code, name: code })
+    .returning('id')
+    .executeTakeFirstOrThrow()
+  return id
+}
+
+beforeAll(async () => {
+  testDb = await startTestDatabase()
+  ownerUrl = testDb.connectionString
+  owner = createDb(ownerUrl)
+  await migrateToLatest(owner)
+  const password = randomBytes(16).toString('hex')
+  await sql`create role reconcile_app login password ${sql.lit(password)} in role alpi_app`.execute(
+    owner,
+  )
+  const url = new URL(ownerUrl)
+  url.username = 'reconcile_app'
+  url.password = password
+  appUrl = url.href
+  app = createDb(appUrl)
+  archive = mkdtempSync(join(tmpdir(), 'pipedrive-reconcile-'))
+  alpi = await newProject('alpi')
+  franch = await newProject('franch')
+  fake = fakeSyncPipedrive()
+})
+
+afterAll(async () => {
+  await app?.destroy()
+  await owner?.destroy()
+  await testDb?.stop()
+})
+
+async function cli(args: string[]) {
+  const lines: string[] = []
+  const exit = await runPipedriveSyncCli(args, {
+    env: {
+      PIPEDRIVE_API_TOKEN: LOAD_TOKEN,
+      DATABASE_URL: appUrl,
+      MIGRATION_DATABASE_URL: ownerUrl,
+      PIPEDRIVE_SYNC_ARCHIVE_DIR: archive,
+    },
+    cwd: archive,
+    out: { log: (m) => lines.push(m), error: (m) => lines.push(m) },
+    fetch: fake.fetch,
+    now: () => NOW,
+    sleep: async () => {},
+  })
+  return { exit, output: lines.join('\n') }
+}
+
+function options(): SyncOptions {
+  return {
+    db: app,
+    client: guardRepeatedPages(
+      createPipedriveClient({
+        token: LOAD_TOKEN,
+        fetch: fake.fetch,
+        sleep: async () => {},
+        now: () => NOW.getTime(),
+        maxPages: SYNC_MAX_PAGES,
+      }),
+    ),
+    now: () => NOW,
+    log: (m) => logs.push(m),
+  }
+}
+
+const reconcile = () => runReconcile(options())
+
+function setDeal(n: number, extra: Record<string, unknown>) {
+  fake.state.deals.set(1000 + n, deal(n, extra))
+}
+
+type Linked = 'deal' | 'task' | 'note' | 'contact' | 'organization' | 'deal_product'
+
+/** Копия записи Pipedrive в проекте (по ссылке), служебной ролью; нет — null. */
+async function copy(entity: Linked, projectId: string, pipedriveId: number | string) {
+  const { rows } = await sql<Record<string, unknown>>`
+    select t.* from external_link l join ${sql.table(entity)} t on t.id::text = l.entity_id
+    where l.project_id = ${projectId} and l.entity_type = ${entity} and l.source = 'pipedrive'
+      and l.external_id = ${String(pipedriveId)}
+  `.execute(owner)
+  return rows[0] ?? null
+}
+
+/** Сделка-лид (ссылка `lead`) в проекте ALPI; нет — null. */
+async function leadDeal(leadId: string) {
+  const { rows } = await sql<{ id: string; deleted_at: Date | null }>`
+    select d.id, d.deleted_at from external_link l join deal d on d.id::text = l.entity_id
+    where l.project_id = ${alpi} and l.entity_type = 'lead' and l.external_id = ${leadId}
+  `.execute(owner)
+  return rows[0] ?? null
+}
+
+async function rowById(table: 'contact' | 'organization', id: unknown) {
+  return owner
+    .selectFrom(table)
+    .select(['id', 'deleted_at', 'owner_id'])
+    .where('id', '=', String(id))
+    .executeTakeFirst()
+}
+
+async function snapshot() {
+  const out: Record<string, unknown> = {}
+  for (const table of ['deal', 'contact', 'organization', 'task', 'note', 'deal_product']) {
+    const { rows } = await sql<{ n: number; at: Date | null }>`
+      select count(*)::int as n, max(updated_at) as at from ${sql.table(table)}
+    `.execute(owner)
+    out[table] = rows[0]
+  }
+  const { rows } = await sql<{ n: number }>`select count(*)::int as n from external_link`.execute(
+    owner,
+  )
+  out.external_link = rows[0]?.n
+  return out
+}
+
+function entity(result: ReconcileResult, name: string) {
+  const found = result.entities.find((e) => e.name === name)
+  if (!found) throw new Error(`нет сущности ${name} в итоге сверки`)
+  return found
+}
+
+async function issue(entityName: string, pipedriveId: number, code: string) {
+  return owner
+    .selectFrom('pipedrive_issue')
+    .select(['resolved_at', 'source_time'])
+    .where('entity', '=', entityName)
+    .where('pipedrive_id', '=', String(pipedriveId))
+    .where('code', '=', code)
+    .executeTakeFirst()
+}
+
+describe('ночная сверка Pipedrive', () => {
+  it('без проекта в зеркале сверка ничего не читает', async () => {
+    expect((await cli(['route', 'set', '1', 'alpi'])).exit).toBe(0)
+    expect((await cli(['route', 'set', '2', 'franch'])).exit).toBe(0)
+    fake.mark()
+    expect((await reconcile()).status).toBe('no-mirror')
+    expect(fake.paths()).toEqual([])
+  })
+
+  it('после загрузки повторная сверка ничего не пишет; итог сохранён для отчёта', async () => {
+    const load = await cli(['load', '--project', `alpi=${alpi}`, '--project', `franch=${franch}`])
+    expect(load.exit, load.output).toBe(0)
+    expect((await reconcile()).status).toBe('done')
+    const before = await snapshot()
+    const second = await reconcile()
+    expect(second.status).toBe('done')
+    expect(await snapshot()).toEqual(before)
+    expect(second.entities.map((e) => [e.name, e.rewritten])).toEqual([
+      ['user', 0],
+      ['dictionary', 0],
+      ['field', 0],
+      ['organization', 0],
+      ['contact', 0],
+      ['deal', 0],
+      ['lead', 0],
+      ['deal_product', 0],
+      ['task', 0],
+      ['note', 0],
+    ])
+
+    const state = await owner
+      .selectFrom('pipedrive_cursor')
+      .select(['backfill_state', 'last_full_at'])
+      .where('entity', '=', RECONCILE_STATE_ENTITY)
+      .executeTakeFirstOrThrow()
+    expect(new Date(state.last_full_at ?? 0).toISOString()).toBe(NOW.toISOString())
+    const saved = state.backfill_state as { at: string; pipelines: unknown[]; entities: unknown[] }
+    expect(saved.at).toBe(NOW.toISOString())
+    expect(saved.pipelines.length).toBeGreaterThan(0)
+    expect(saved.entities).toHaveLength(second.entities.length)
+    // Без персональных данных: только числа, коды и id.
+    expect(JSON.stringify(saved)).not.toMatch(/Особа-Тест|Угода|example\.test/)
+    const dealCursor = await owner
+      .selectFrom('pipedrive_cursor')
+      .select('last_full_at')
+      .where('entity', '=', 'deal')
+      .executeTakeFirstOrThrow()
+    expect(new Date(dealCursor.last_full_at ?? 0).toISOString()).toBe(NOW.toISOString())
+  })
+
+  it('сделка, удалённая в Pipedrive, — в корзине CRM, не стёрта', async () => {
+    fake.state.deals.delete(1011)
+    fake.state.activities.delete(3011)
+    fake.mark()
+    const result = await reconcile()
+    expect(fake.paths()).toContain('/api/v2/deals/1011')
+    expect(entity(result, 'deal').gone.trashed).toBe(1)
+    const trashed = await copy('deal', alpi, 1011)
+    expect(trashed).not.toBeNull()
+    expect(trashed?.deleted_at).not.toBeNull()
+  })
+
+  it('лид, превращённый в сделку: лид в корзине, сделка из него записана той же сверкой (тикет 17)', async () => {
+    const before = await leadDeal(FAKE_LEAD_ID)
+    expect(before?.deleted_at).toBeNull()
+    // Pipedrive удалил лид и создал открытую сделку той же персоны в основной воронке ALPI.
+    fake.state.leads.delete(FAKE_LEAD_ID)
+    setDeal(61, {
+      person_id: FAKE_LEAD_PERSON,
+      status: 'open',
+      stage_id: 11,
+      lost_time: null,
+      close_time: null,
+      lost_reason: null,
+      products_count: 0,
+      update_time: T4,
+    })
+    const result = await reconcile()
+    expect(entity(result, 'lead').gone.trashed).toBe(1)
+    expect((await leadDeal(FAKE_LEAD_ID))?.deleted_at).not.toBeNull()
+    const converted = await copy('deal', alpi, 1061)
+    expect(converted?.deleted_at).toBeNull()
+    expect(converted?.archived_at).toBeNull()
+    const conflicts = await owner
+      .selectFrom('pipedrive_issue')
+      .select('pipedrive_id')
+      .where('code', '=', 'OPEN_DEAL_CONFLICT')
+      .where('resolved_at', 'is', null)
+      .execute()
+    expect(conflicts).toEqual([])
+  })
+
+  it('контакт, объединённый в Pipedrive, — ссылка у победителя, проигравший в корзине', async () => {
+    // Персона 913 (сделки 1013, 1043) объединена в 923 (сделка 1023): сделки — у победителя.
+    const loser = await copy('contact', alpi, 913)
+    const winner = await copy('contact', alpi, 923)
+    expect(loser && winner).toBeTruthy()
+    const merged = fake.state.persons.get(913)
+    fake.state.persons.delete(913)
+    fake.state.byId.set('persons/913', { ...merged, merged_to_id: 923 })
+    setDeal(13, { person_id: 923, status: 'won', won_time: T4, close_time: T4, update_time: T4 })
+    setDeal(43, { person_id: 923, update_time: T4 })
+
+    const result = await reconcile()
+    expect(entity(result, 'contact').gone.merged).toBe(1)
+    expect((await copy('contact', alpi, 913))?.id).toBe(winner?.id)
+    expect((await copy('contact', alpi, 923))?.deleted_at).toBeNull()
+    expect((await rowById('contact', loser?.id))?.deleted_at).not.toBeNull()
+    expect((await copy('deal', alpi, 1013))?.primary_contact_id).toBe(winner?.id)
+    expect((await copy('deal', alpi, 1043))?.primary_contact_id).toBe(winner?.id)
+  })
+
+  it('запись, пропущенная опросом (update_time раньше курсора), дописана (долг 11)', async () => {
+    setDeal(15, { title: 'Пропущена опитуванням', update_time: '2025-04-03T00:00:00Z' })
+    const result = await reconcile()
+    expect(entity(result, 'deal').rewritten).toBe(1)
+    expect((await copy('deal', alpi, 1015))?.title).toBe('Пропущена опитуванням')
+  })
+
+  it('ссылки-заглушки no-person: сверка не трогает (долг 5)', async () => {
+    setDeal(51, { person_id: null, update_time: T4 })
+    await reconcile()
+    const stub = await copy('contact', alpi, stubContactKey(1051))
+    expect(stub?.deleted_at).toBeNull()
+    fake.mark()
+    const result = await reconcile()
+    expect(fake.paths().filter((p) => /\/persons\/[^0-9]/.test(p) || /NaN/.test(p))).toEqual([])
+    expect(entity(result, 'contact').gone).toEqual({
+      trashed: 0,
+      merged: 0,
+      written: 0,
+      skipped: 0,
+    })
+    expect((await copy('contact', alpi, stubContactKey(1051)))?.deleted_at).toBeNull()
+  })
+
+  it('строка товара, удалённая в Pipedrive без смены версии сделки, удалена и в CRM (долг 8)', async () => {
+    expect(await copy('deal_product', franch, 7002)).not.toBeNull()
+    fake.state.dealProducts.delete(7002)
+    await reconcile()
+    expect(await copy('deal_product', franch, 7002)).toBeNull()
+    expect(await copy('deal_product', alpi, 7001)).not.toBeNull()
+  })
+
+  it('проблема заметки в другом проекте, оставшаяся после сбоя, закрывается версией не новее (долг 12)', async () => {
+    // Заметка 4005 — в ALPI (сделка 1005). Во «Франче» осталась проблема её же версии (сбой
+    // закрытия после коммита, тикет 14) и проблема более новой версии.
+    const version = new Date('2025-05-03T10:45:00Z')
+    await raiseIssue(app, {
+      entity: 'note',
+      pipedriveId: 4005,
+      projectId: franch,
+      code: 'NOTE_TEXT_INVALID',
+      blocking: true,
+      version,
+    })
+    await raiseIssue(app, {
+      entity: 'note',
+      pipedriveId: 4005,
+      projectId: franch,
+      code: 'NOTE_SOURCE_TOO_LONG',
+      blocking: false,
+      version: new Date(T5),
+    })
+    await reconcile()
+    expect((await issue('note', 4005, 'NOTE_TEXT_INVALID'))?.resolved_at).not.toBeNull()
+    expect((await issue('note', 4005, 'NOTE_SOURCE_TOO_LONG'))?.resolved_at).toBeNull()
+  })
+
+  it('организация, объединённая в Pipedrive: сделки, задачи и заметки — у победителя (долг 6)', async () => {
+    // Сделка 1017, задача 3017 и новая заметка 4016 — у организации 801.
+    setDeal(17, { org_id: 801, update_time: T4 })
+    fake.state.activities.set(3017, {
+      ...fake.state.activities.get(3017),
+      org_id: 801,
+      update_time: T4,
+    })
+    fake.state.notes.set(4016, {
+      ...fake.state.notes.get(4002),
+      id: 4016,
+      deal_id: null,
+      person_id: null,
+      org_id: 801,
+      content: '<p>Нотатка організації</p>',
+      update_time: '2026-01-10 10:00:00',
+    })
+    await reconcile()
+    const loser = await copy('organization', alpi, 801)
+    const winner = await copy('organization', alpi, 803)
+    expect((await copy('deal', alpi, 1017))?.organization_id).toBe(loser?.id)
+    expect((await copy('task', alpi, 3017))?.organization_id).toBe(loser?.id)
+    expect((await copy('note', alpi, 4016))?.organization_id).toBe(loser?.id)
+
+    // 801 объединена в 803; версии сделки, задачи и заметки в Pipedrive не меняются.
+    const merged = fake.state.organizations.get(801)
+    fake.state.organizations.delete(801)
+    fake.state.byId.set('organizations/801', { ...merged, merged_to_id: 803 })
+    const result = await reconcile()
+    expect(entity(result, 'organization').gone.merged).toBe(1)
+    expect((await rowById('organization', loser?.id))?.deleted_at).not.toBeNull()
+    expect((await copy('deal', alpi, 1017))?.organization_id).toBe(winner?.id)
+    expect((await copy('task', alpi, 3017))?.organization_id).toBe(winner?.id)
+    expect((await copy('note', alpi, 4016))?.organization_id).toBe(winner?.id)
+    expect((await copy('contact', alpi, 901))?.organization_id).toBe(winner?.id)
+  })
+
+  it('контакт без сделок, чья единственная копия в проекте по умолчанию, получает ответственного (долг 7)', async () => {
+    fake.state.persons.set(931, person(931, { update_time: T4 }))
+    await reconcile()
+    const created = await copy('contact', alpi, 931)
+    expect(created?.owner_id).not.toBeNull()
+    // Копия без ответственного (записана раньше без права на участие) — сверка его ставит.
+    await owner
+      .updateTable('contact')
+      .set({ owner_id: null })
+      .where('id', '=', String(created?.id))
+      .execute()
+    await reconcile()
+    expect((await copy('contact', alpi, 931))?.owner_id).toBe(created?.owner_id)
+  })
+
+  it('токен не попадает в журнал сверки', () => {
+    expect(logs.join('\n')).not.toContain(LOAD_TOKEN)
+  })
+})

@@ -246,6 +246,11 @@ export interface DealIndex {
   organizations: Map<number, Set<number>>
   /** id организации → id её персон. */
   organizationPersons: Map<number, Set<number>>
+  /**
+   * Указатель построен по всем сделкам и персонам Pipedrive (загрузка, ночная сверка), а не по
+   * изменённым (опрос, тикет 16). Не задан — неполный.
+   */
+  complete?: boolean
 }
 
 function add(map: Map<number, Set<number>>, key: number, value: number) {
@@ -347,7 +352,10 @@ export async function projectTargets(
     if (entity === 'organization') {
       for (const person of index.organizationPersons.get(pipedriveId) ?? []) {
         const viaPerson = viaDeals(index.persons.get(person))
-        // Персона без сделок — в проекте по умолчанию, и её организация — там же.
+        // Персона без сделок — в проекте по умолчанию, и её организация — там же. По неполному
+        // указателю опроса (тикет 16) «без сделок» не знаем: сделки персоны могли не попасть в
+        // выборку изменённых — копия организации в проекте по умолчанию не заводится.
+        if (viaPerson.size === 0 && index.complete === false) continue
         for (const projectId of viaPerson.size > 0 ? viaPerson : [await defaultProject()]) {
           put(projectId, false)
         }
@@ -357,6 +365,19 @@ export async function projectTargets(
   // Проект по умолчанию даёт право на участие, только когда запись больше никуда не попала: если
   // он уже в списке через персону или старую копию, участие там не заводится.
   if (targets.size === 0) put(await defaultProject(), true)
+  // Контакт без сделок (по полному указателю — загрузка, ночная сверка), чья единственная копия —
+  // в проекте по умолчанию: он туда и попал бы, будь копии нет, поэтому право на участие там же
+  // (тикет 16, долг тикета 09). По неполному указателю опроса — нет: сделки контакта могли не
+  // попасть в выборку изменённых.
+  if (
+    entity === 'contact' &&
+    index?.complete === true &&
+    (index.persons.get(pipedriveId)?.size ?? 0) === 0 &&
+    targets.size === 1 &&
+    targets.has(await defaultProject())
+  ) {
+    put(await defaultProject(), true)
+  }
   return [...targets]
     .map(([projectId, addOwnerMember]) => ({ projectId, addOwnerMember }))
     .sort((a, b) => (a.projectId < b.projectId ? -1 : a.projectId > b.projectId ? 1 : 0))
@@ -538,7 +559,7 @@ export async function upsertOrganization(
   const writes: PartyWrite[] = []
   for (const target of targets) {
     const { projectId } = target
-    const issues = newIssues()
+    const issues = newIssues(pd.updatedAt)
     const write = await withSyncProject(ctx.db, projectId, async (trx): Promise<CopyWrite> => {
       const { row } = await linkedRow(trx, 'organization', pd.pipedriveId)
       if (pd.deleted) {
@@ -673,7 +694,7 @@ export async function upsertContact(
   const writes: PartyWrite[] = []
   for (const target of targets) {
     const { projectId } = target
-    const issues = newIssues()
+    const issues = newIssues(pd.updatedAt)
     const write = await withSyncProject(ctx.db, projectId, async (trx): Promise<CopyWrite> => {
       const { row } = await linkedRow(trx, 'contact', pd.pipedriveId)
       if (pd.deleted) return deletedInPipedrive(trx, 'contact', projectId, pd, row, issues)
@@ -768,7 +789,13 @@ export async function trashLinked(
   return trashed
 }
 
-/** Объединение организаций: контакты проигравшей — на организацию-победителя (до её корзины). */
+/**
+ * Объединение организаций: контакты, сделки и задачи проигравшей — на организацию-победителя (до
+ * её корзины; тикет 16, долг тикета 09). Pipedrive переносит их сам, но версия записи при этом
+ * может не меняться — тогда опрос их не перечитает. Заметки так не переводятся (у роли
+ * приложения нет права менять `note.organization_id`): заметку на организации в корзине ночная
+ * сверка перечитывает, и запись заметки переносит её (reconcile.ts).
+ */
 async function moveContacts(
   trx: Transaction<Database>,
   loser: { id: string },
@@ -776,6 +803,16 @@ async function moveContacts(
 ): Promise<void> {
   await trx
     .updateTable('contact')
+    .set({ organization_id: winner.id })
+    .where('organization_id', '=', loser.id)
+    .execute()
+  await trx
+    .updateTable('deal')
+    .set({ organization_id: winner.id })
+    .where('organization_id', '=', loser.id)
+    .execute()
+  await trx
+    .updateTable('task')
     .set({ organization_id: winner.id })
     .where('organization_id', '=', loser.id)
     .execute()

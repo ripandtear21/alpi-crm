@@ -181,7 +181,11 @@ export function createLoadContext(
     return { map, result }
   })
   const fieldMaps = new Map<FieldEntity, Promise<ReadonlyMap<string, PdField>>>()
-  const index = once(async () => indexDeals(await list('deals'), await list('persons')))
+  // Указатель по полным спискам (архив загрузки, сверка); опрос помечает свой неполным (poll.ts).
+  const index = once(async () => ({
+    ...indexDeals(await list('deals'), await list('persons')),
+    complete: true,
+  }))
   const routes = once(async () => {
     const all: PipedriveRoute[] = await listRoutes(db)
     return new Map(all.map((r) => [r.pipedrivePipelineId, r.projectId]))

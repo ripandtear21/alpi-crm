@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { readApiEnv } from './config.ts'
+import { pollCron, readApiEnv } from './config.ts'
 
 const BASE = {
   DATABASE_URL: 'postgres://alpi_api:x@localhost:5432/alpi_crm',
@@ -70,6 +70,78 @@ describe('readApiEnv', () => {
       expect(() => readApiEnv({ ...BASE, WEBHOOK_SECRET_KEY: bad })).toThrow(
         /WEBHOOK_SECRET_KEY: ожидается base64 от 32 байт/,
       )
+    }
+  })
+
+  it('синхронизация Pipedrive (тикет crm-pipedrive-sync/16): все переменные необязательные, пустые — по умолчанию', () => {
+    const defaults = {
+      token: null,
+      pollMinutes: 10,
+      reconcileCron: '0 2 * * *',
+      backgroundShare: 50,
+    }
+    expect(readApiEnv(BASE).pipedrive).toEqual(defaults)
+    expect(
+      readApiEnv({
+        ...BASE,
+        PIPEDRIVE_API_TOKEN: '',
+        PIPEDRIVE_SYNC_POLL_MINUTES: '',
+        PIPEDRIVE_SYNC_RECONCILE_CRON: '',
+        PIPEDRIVE_SYNC_BACKGROUND_SHARE: '',
+      }).pipedrive,
+    ).toEqual(defaults)
+    expect(
+      readApiEnv({
+        ...BASE,
+        PIPEDRIVE_API_TOKEN: 'vygadanyi-token-0123456789',
+        PIPEDRIVE_SYNC_POLL_MINUTES: '15',
+        PIPEDRIVE_SYNC_RECONCILE_CRON: '30 1 * * 1-5',
+        PIPEDRIVE_SYNC_BACKGROUND_SHARE: '30',
+      }).pipedrive,
+    ).toEqual({
+      token: 'vygadanyi-token-0123456789',
+      pollMinutes: 15,
+      reconcileCron: '30 1 * * 1-5',
+      backgroundShare: 30,
+    })
+    expect(pollCron(10)).toBe('*/10 * * * *')
+    expect(pollCron(60)).toBe('0 * * * *')
+  })
+
+  it('синхронизация Pipedrive: неверные значения — ошибка запуска без значения токена', () => {
+    const bad = 'vygadanyi token z probilom'
+    const error = (() => {
+      try {
+        readApiEnv({ ...BASE, PIPEDRIVE_API_TOKEN: bad })
+      } catch (e) {
+        return (e as Error).message
+      }
+      return ''
+    })()
+    expect(error).toContain('PIPEDRIVE_API_TOKEN')
+    expect(error).not.toContain(bad)
+    for (const [name, value] of [
+      ['PIPEDRIVE_SYNC_POLL_MINUTES', '0'],
+      ['PIPEDRIVE_SYNC_POLL_MINUTES', '61'],
+      ['PIPEDRIVE_SYNC_POLL_MINUTES', '5m'],
+      ['PIPEDRIVE_SYNC_RECONCILE_CRON', '0 2 * *'],
+      ['PIPEDRIVE_SYNC_RECONCILE_CRON', '@daily'],
+      ['PIPEDRIVE_SYNC_BACKGROUND_SHARE', '0'],
+      ['PIPEDRIVE_SYNC_BACKGROUND_SHARE', '101'],
+    ] as const) {
+      expect(() => readApiEnv({ ...BASE, [name]: value }), `${name}=${value}`).toThrow(name)
+    }
+  })
+
+  it('.env.example: переменные синхронизации Pipedrive — пустые', () => {
+    const example = readFileSync(path.resolve(import.meta.dirname, '../../../.env.example'), 'utf8')
+    for (const name of [
+      'PIPEDRIVE_API_TOKEN',
+      'PIPEDRIVE_SYNC_POLL_MINUTES',
+      'PIPEDRIVE_SYNC_RECONCILE_CRON',
+      'PIPEDRIVE_SYNC_BACKGROUND_SHARE',
+    ]) {
+      expect(example).toMatch(new RegExp(`^${name}=$`, 'm'))
     }
   })
 

@@ -255,7 +255,7 @@ describe('проблемы синхронизации', () => {
 
     // Функция аккаунта внутри withProject(A) пишет строку без проекта, а не строку A.
     await withProject(sync.appDb, a.id, (trx) =>
-      sql`select pipedrive_account_issue_raise('deal', '303', 'NO_ROUTE', true)`.execute(trx),
+      sql`select pipedrive_account_issue_raise('deal', '303', 'NO_ROUTE', true, null)`.execute(trx),
     )
     await raiseIssue(sync.appDb, { ...key, projectId: null, blocking: true })
     const both = await issuesOf('303')

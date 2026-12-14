@@ -80,6 +80,7 @@ const migrationNames = [
   '0057_note_html',
   '0058_view_setting_list_columns',
   '0059_pipedrive_sync_model',
+  '0060_pipedrive_issue_version',
 ]
 
 /**
@@ -451,6 +452,7 @@ describe('схема и изоляция проектов', () => {
         const down = await createMigrator(scratch).migrateTo('0021_webhook_events')
         expect(down.error).toBeUndefined()
         expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
+          ['0060_pipedrive_issue_version', 'Down', 'Success'],
           ['0059_pipedrive_sync_model', 'Down', 'Success'],
           ['0058_view_setting_list_columns', 'Down', 'Success'],
           ['0057_note_html', 'Down', 'Success'],
@@ -537,6 +539,7 @@ describe('схема и изоляция проектов', () => {
           ['0057_note_html', 'Success'],
           ['0058_view_setting_list_columns', 'Success'],
           ['0059_pipedrive_sync_model', 'Success'],
+          ['0060_pipedrive_issue_version', 'Success'],
         ])
       } finally {
         await scratch.destroy()
@@ -3127,6 +3130,51 @@ describe('схема и изоляция проектов', () => {
       expect(inside.rows).toEqual(expected)
     })
 
+    it('версия проблемы (source_time, миграция 0060): B не меняет версию проблемы A; функции аккаунта закрывают только не новее версии', async () => {
+      const changed = await withProject(app, projectB, (trx) =>
+        sql`update pipedrive_issue set source_time = now() where id = ${idOf(issues, projectA)}`.execute(
+          trx,
+        ),
+      )
+      expect(changed.numAffectedRows).toBe(0n)
+      const row = await owner
+        .selectFrom('pipedrive_issue')
+        .select('source_time')
+        .where('id', '=', idOf(issues, projectA))
+        .executeTakeFirstOrThrow()
+      expect(row.source_time).toBeNull()
+
+      const newer = '2026-05-01T00:00:00Z'
+      const older = '2026-04-01T00:00:00Z'
+      await sql`select pipedrive_account_issue_raise('deal', '11', 'NO_ROUTE', true, ${newer}::timestamptz)`.execute(
+        app,
+      )
+      // Повтор старой версией хранит самую новую.
+      await sql`select pipedrive_account_issue_raise('deal', '11', 'NO_ROUTE', true, ${older}::timestamptz)`.execute(
+        app,
+      )
+      const stored = async () =>
+        owner
+          .selectFrom('pipedrive_issue')
+          .select(['source_time', 'resolved_at'])
+          .where('project_id', 'is', null)
+          .where('pipedrive_id', '=', '11')
+          .executeTakeFirstOrThrow()
+      expect(new Date((await stored()).source_time ?? 0).toISOString()).toBe(
+        new Date(newer).toISOString(),
+      )
+      const notClosed = await sql<{ n: number }>`
+        select pipedrive_account_issue_resolve('deal', '11', 'NO_ROUTE', ${older}::timestamptz) as n
+      `.execute(app)
+      expect(notClosed.rows[0]?.n).toBe(0)
+      expect((await stored()).resolved_at).toBeNull()
+      const closed = await sql<{ n: number }>`
+        select pipedrive_account_issue_resolve('deal', '11', 'NO_ROUTE', ${newer}::timestamptz) as n
+      `.execute(app)
+      expect(closed.rows[0]?.n).toBe(1)
+      expect((await stored()).resolved_at).not.toBeNull()
+    })
+
     it('проблема — только id и код: имя или телефон в pipedrive_id и code база не пускает', async () => {
       for (const values of [
         { pipedrive_id: 'Іван Петренко', code: 'NO_CONTACT' },
@@ -3295,6 +3343,7 @@ describe('схема и изоляция проектов', () => {
         const latest = await migrateToLatest(scratch)
         expect(latest.map((r) => [r.migrationName, r.status])).toEqual([
           ['0059_pipedrive_sync_model', 'Success'],
+          ['0060_pipedrive_issue_version', 'Success'],
         ])
         const { rows } = await sql<{
           pipedrive_mirror: boolean

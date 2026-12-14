@@ -700,7 +700,7 @@ export async function upsertTask(ctx: TaskSyncContext, raw: unknown): Promise<Ta
   const liveElsewhere = seen.some(
     (s) => s.projectId !== projectId && s.row !== null && s.row.deleted_at === null,
   )
-  const issues = newIssues()
+  const issues = newIssues(pd.updatedAt)
   const { current, ...write } = await withSyncProject(ctx.db, projectId, (trx) =>
     writeTask(trx, ctx, projectId, pd, liveElsewhere, issues),
   )

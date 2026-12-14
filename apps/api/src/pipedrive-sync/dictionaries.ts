@@ -570,6 +570,11 @@ export interface DictionariesInput extends DictionariesSource {
    * по пустоте не трогается (опрос, тикет 16).
    */
   deals?: Iterable<unknown>
+  /**
+   * `deals` — не все сделки, а только изменённые (опрос, тикет 16): из них — только тексты причин
+   * проигрыша, архив воронок по пустоте не трогается. По умолчанию — все.
+   */
+  dealsComplete?: boolean
   /** Проекты, куда идёт каталог товаров; не задано — все проекты маршрутов. */
   productProjectIds?: ReadonlySet<string>
 }
@@ -614,7 +619,7 @@ export async function syncDictionaries(
         routes: own,
         pipelines,
         stages,
-        ...(projectDeals
+        ...(projectDeals && input.dealsComplete !== false
           ? { pipelinesWithDeals: new Set(projectDeals.map((d) => d.pipeline_id)) }
           : {}),
       })
