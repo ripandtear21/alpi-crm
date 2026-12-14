@@ -37,6 +37,7 @@ import {
   type PipedriveSyncClient,
 } from '../pipedrive-filters/client.ts'
 import { guardRepeatedPages, LOAD_MAX_PAGES } from '../pipedrive-sync/entities.ts'
+import { runFiles } from '../pipedrive-sync/files.ts'
 import { HISTORY_CRON, HISTORY_REQUESTS_PER_SECOND, runHistory } from '../pipedrive-sync/history.ts'
 import {
   newFieldCache,
@@ -49,6 +50,7 @@ import {
 import { runReconcile } from '../pipedrive-sync/reconcile.ts'
 import { todayIn } from '../rates/dates.ts'
 import { loadNbuRates } from '../rates/load.ts'
+import type { FileStorage } from '../storage/storage.ts'
 import { purgeTrash, type TrashRegistry } from '../trash/purge.ts'
 import {
   buildFieldIndex,
@@ -111,7 +113,9 @@ import { purgeWebhookLog } from './webhook-purge.ts'
 //   исключение ADR 0008 из правила «задачи по расписанию не меняют сделки».
 // - pipedrive-history — тоже только с токеном (тикет crm-pipedrive-sync/19): ночью история сделок
 //   из changelog Pipedrive в пределах доли суток PIPEDRIVE_SYNC_BACKGROUND_SHARE
-//   (pipedrive-sync/history.ts); сделки не меняет — только их историю и входы в этапы.
+//   (pipedrive-sync/history.ts); сделки не меняет — только их историю и входы в этапы. В той же
+//   задаче после истории — файлы Pipedrive в хранилище CRM на остаток доли (pipedrive-sync/
+//   files.ts, тикет crm-pipedrive-sync/20): сделки не меняет, только их файлы.
 // - Задачи, которые меняют данные проекта по запросу (bulk-job, field-purge, field-retype,
 //   inbound-replay), в проекте зеркала Pipedrive не выполняются (refuseInMirror).
 // Обработчики событий и доставки работают в withProject проекта из задачи.
@@ -243,6 +247,11 @@ export interface PipedriveJobsOptions {
    * (PIPEDRIVE_SYNC_BACKGROUND_SHARE; тикет crm-pipedrive-sync/19). Не задана — 50 (В5).
    */
   backgroundShare?: number
+  /**
+   * Хранилище содержимого файлов — то же, что у маршрутов файлов: перенос файлов Pipedrive
+   * (тикет crm-pipedrive-sync/20) кладёт в него скачанное. Не задано — файлы не переносятся.
+   */
+  storage?: FileStorage
   /** fetch клиента Pipedrive; по умолчанию глобальный. Тесты подставляют поддельный Pipedrive. */
   fetch?: typeof fetch
   /** Пауза клиента; подменяется в тестах. */
@@ -610,20 +619,34 @@ async function startPipedriveJobs(
     expireInSeconds: 12 * 60 * 60,
   })
   await boss.work(PIPEDRIVE_QUEUES.history, polling, async () => {
-    await runSyncJob(
-      'pipedrive-history',
-      () =>
-        runHistory({
-          db,
-          client: (maxTokens) =>
-            client({ requestsPerSecond: HISTORY_REQUESTS_PER_SECOND, maxTokens }),
-          share: pd.backgroundShare ?? DEFAULT_PIPEDRIVE_BACKGROUND_SHARE,
-          now: () => new Date(),
-          log,
-        }),
-      pd.token,
+    const background = {
+      db,
+      client: (maxTokens: number) =>
+        client({ requestsPerSecond: HISTORY_REQUESTS_PER_SECOND, maxTokens }),
+      share: pd.backgroundShare ?? DEFAULT_PIPEDRIVE_BACKGROUND_SHARE,
+      now: () => new Date(),
       log,
+    }
+    // Файлы (тикет crm-pipedrive-sync/20) — после истории, в той же задаче: доля суток общая, и
+    // файлы берут остаток. Сбой истории файлы не отменяет; ошибка задачи — первая из двух.
+    let failure: unknown = null
+    await runSyncJob('pipedrive-history', () => runHistory(background), pd.token, log).catch(
+      (error: unknown) => {
+        failure = error
+      },
     )
+    if (pd.storage) {
+      const storage = pd.storage
+      await runSyncJob(
+        'pipedrive-files',
+        () => runFiles({ ...background, storage }),
+        pd.token,
+        log,
+      ).catch((error: unknown) => {
+        failure ??= error
+      })
+    }
+    if (failure !== null) throw failure
   })
   if (schedule) {
     await boss.schedule(PIPEDRIVE_QUEUES.poll, pollCron(pd.pollMinutes), null, { tz: TIMEZONE })

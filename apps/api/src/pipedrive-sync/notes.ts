@@ -229,8 +229,11 @@ interface Target {
   id: string
 }
 
-/** Копия заметки проекта транзакции по ссылке (запись могла уйти из базы очисткой корзины). */
-async function noteRow(trx: Transaction<Database>, pipedriveId: number, lock = false) {
+/**
+ * Копия заметки проекта транзакции по ссылке (запись могла уйти из базы очисткой корзины). Её
+ * запись читает и перенос файлов (files.ts, тикет 20).
+ */
+export async function noteRow(trx: Transaction<Database>, pipedriveId: number, lock = false) {
   const id = await findLinked(trx, 'note', pipedriveId)
   if (id === null) return null
   const row = await trx
@@ -255,7 +258,7 @@ async function noteRow(trx: Transaction<Database>, pipedriveId: number, lock = f
 type NoteRow = NonNullable<Awaited<ReturnType<typeof noteRow>>>
 
 /** Живая (не в корзине) запись проекта транзакции по ссылке Pipedrive; нет — null. */
-async function liveRecord(
+export async function liveRecord(
   trx: Transaction<Database>,
   linkType: 'deal' | 'lead' | 'contact' | 'organization',
   pipedriveId: number | string,
@@ -453,13 +456,11 @@ function mapImgTags(html: string, fn: (attributes: string) => string): string {
 }
 
 /**
- * HTML заметки Pipedrive, где адреса файлов Pipedrive в `src` тегов `img` заменены путями файлов
- * CRM; `pending` — какой-то файл ещё не перенесён (его адрес остался, очистка удалит картинку).
+ * id файлов Pipedrive из адресов `src` тегов `img` HTML заметки (те же, что заменяет
+ * withCrmImages): какие файлы перенести, чтобы картинки встали (тикет 20, files.ts). Сами адреса
+ * никуда не запрашиваются.
  */
-async function withCrmImages(
-  trx: Transaction<Database>,
-  content: string,
-): Promise<{ html: string; pending: boolean }> {
+export function noteImageFileIds(content: string): number[] {
   const fileIds = new Set<number>()
   mapImgTags(content, (tag) => {
     for (const match of tag.matchAll(SRC_URL)) {
@@ -468,7 +469,18 @@ async function withCrmImages(
     }
     return tag
   })
-  const sources = await crmFileSources(trx, [...fileIds])
+  return [...fileIds]
+}
+
+/**
+ * HTML заметки Pipedrive, где адреса файлов Pipedrive в `src` тегов `img` заменены путями файлов
+ * CRM; `pending` — какой-то файл ещё не перенесён (его адрес остался, очистка удалит картинку).
+ */
+async function withCrmImages(
+  trx: Transaction<Database>,
+  content: string,
+): Promise<{ html: string; pending: boolean }> {
+  const sources = await crmFileSources(trx, noteImageFileIds(content))
   let pending = false
   const html = mapImgTags(content, (tag) =>
     tag.replace(SRC_URL, (whole, prefix: string, url: string) => {
@@ -508,10 +520,12 @@ async function noteText(
 }
 
 /**
- * Исходный HTML заметки в `pipedrive_unmapped`, пока картинки ждут перенос (`pending`), иначе
- * строки заметки нет (других разделов у заметки нет). Не длиннее MAX_NOTE_INPUT_LENGTH: длиннее
- * — не сохраняется, возвращает false (NOTE_SOURCE_TOO_LONG). В транзакции записи копии, рядом с
- * её ссылкой (очистка корзины стирает строки без живой ссылки, тикет 28).
+ * Исходный HTML заметки в разделе STANDARD_FIELDS_KEY её строки `pipedrive_unmapped`, пока
+ * картинки ждут перенос (`pending`), иначе раздел снимается. Другие разделы строки остаются:
+ * записи-ссылки файлов заметки (раздел `files`, перенос файлов — тикет 20); строка удаляется, только
+ * когда пуста. Не длиннее MAX_NOTE_INPUT_LENGTH: длиннее — не сохраняется, возвращает false
+ * (NOTE_SOURCE_TOO_LONG). В транзакции записи копии, рядом с её ссылкой (очистка корзины стирает
+ * строки без живой ссылки, тикет 28).
  */
 async function writeSourceHtml(
   trx: Transaction<Database>,
@@ -525,10 +539,12 @@ async function writeSourceHtml(
     await writeUnmappedSection(trx, ENTITY, pdId, STANDARD_FIELDS_KEY, { content })
     return true
   }
+  await writeUnmappedSection(trx, ENTITY, pdId, STANDARD_FIELDS_KEY, {})
   await trx
     .deleteFrom('pipedrive_unmapped')
     .where('entity_type', '=', ENTITY)
     .where('entity_id', '=', pdId)
+    .where(sql<boolean>`data = '{}'::jsonb`)
     .execute()
   return !pending
 }
@@ -887,11 +903,16 @@ export async function trashLinked(
  * `pipedrive_unmapped` (тикет 20 — после переноса файла): в каждом проекте с живой копией текст
  * строится заново из исходного HTML с текущими ссылками `file`; все картинки на месте — строка
  * `pipedrive_unmapped` снимается. Время копии (`updated_at` Pipedrive) не меняется. Своя
- * транзакция `withSyncProject` на проект.
+ * транзакция `withSyncProject` на проект. `projects` — только эти проекты (перенос файлов —
+ * проекты зеркала); не задано — все.
  */
-export async function convertNote(db: Kysely<Database>, pipedriveId: number): Promise<NoteWrite[]> {
+export async function convertNote(
+  db: Kysely<Database>,
+  pipedriveId: number,
+  projects?: ReadonlySet<string>,
+): Promise<NoteWrite[]> {
   const writes: NoteWrite[] = []
-  for (const projectId of await projectIds(db)) {
+  for (const projectId of await projectIds(db, projects)) {
     const write = await withSyncProject(db, projectId, async (trx) => {
       const row = await noteRow(trx, pipedriveId, true)
       if (row === null || row.deleted_at !== null) return null

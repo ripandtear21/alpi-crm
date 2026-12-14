@@ -6,6 +6,7 @@ import { MAX_AMOUNT, MAX_TITLE_LENGTH } from '../deals/store.ts'
 import {
   type PipedriveClient,
   PipedriveError,
+  PipedriveRedirect,
   type PipedriveSyncClient,
   PipedriveTimeout,
   PipedriveUnavailable,
@@ -23,7 +24,10 @@ import {
   type HistoryLastRun,
   type HistoryState,
   historyState,
+  type StreakEntry,
+  undoStreak,
   updateState,
+  utcDay,
 } from './history-state.ts'
 import { flushIssues, newIssues } from './issues.ts'
 import { findLinked, type PipedriveEntityType } from './links.ts'
@@ -401,10 +405,11 @@ export interface HistoryContext {
 
 /**
  * Участник проекта `projectId` для автора Pipedrive `pdUserId` (ensureOwner — ensureMember и
- * его проблемы) — своей транзакцией, раньше записи истории; на запуск — один раз.
+ * его проблемы) — своей транзакцией, раньше записи истории; на запуск — один раз. Общий с
+ * переносом файлов (автор файла, files.ts, тикет 20).
  */
-async function member(
-  ctx: HistoryContext,
+export async function authorMember(
+  ctx: Pick<HistoryContext, 'db' | 'users' | 'members'>,
   projectId: string,
   pdUserId: number,
 ): Promise<string | null> {
@@ -463,7 +468,8 @@ export async function writeDealHistory(
   const out: DealHistoryWrite[] = []
   for (const { projectId, dealId } of copies) {
     const actors = new Map<number, string | null>()
-    for (const pdUserId of authors) actors.set(pdUserId, await member(ctx, projectId, pdUserId))
+    for (const pdUserId of authors)
+      actors.set(pdUserId, await authorMember(ctx, projectId, pdUserId))
     const written = await withSyncProject(ctx.db, projectId, async (trx) => {
       const deal = await trx
         .selectFrom('deal')
@@ -536,8 +542,6 @@ export interface HistoryResult {
   spent: number
 }
 
-const utcDay = (at: Date) => at.toISOString().slice(0, 10)
-
 /** Условие «ссылка на сделку Pipedrive с числовым id». */
 const dealLinks = (trx: Transaction<Database>) =>
   trx
@@ -605,9 +609,9 @@ async function progress(
  * Cloudflare), недействительный токен, 429 без конца, сеть до Pipedrive (`pipedriveEndsPass`),
  * соединение с базой. Остальное — отказ по одной сделке: и ошибки Pipedrive без HTTP-кода
  * (таймаут, не JSON, не список, тот же курсор, повтор страниц) — они повторятся на той же
- * сделке, а не на соседней.
+ * сделке, а не на соседней. Общая с переносом файлов (files.ts, тикет 20).
  */
-function isFatal(error: unknown): boolean {
+export function isFatal(error: unknown): boolean {
   if (pipedriveEndsPass(error)) return true
   if (error instanceof PipedriveError) return false
   const code = sqlState(error)
@@ -621,14 +625,16 @@ function isFatal(error: unknown): boolean {
 
 /**
  * Код отказа по сделке: HTTP_<код> (Pipedrive), PD_UNAVAILABLE (сеть до Pipedrive), PD_TIMEOUT
- * (Pipedrive не ответил вовремя), PD_PROTOCOL (ответ Pipedrive не того вида), DB_<SQLSTATE>
- * (база), ERROR (другое).
+ * (Pipedrive не ответил вовремя), PD_REDIRECT (скачивание перенаправлено не на разрешённый хост),
+ * PD_PROTOCOL (ответ Pipedrive не того вида), DB_<SQLSTATE>
+ * (база), ERROR (другое). Общий с переносом файлов (files.ts, тикет 20).
  */
-function failureCode(error: unknown): string {
+export function failureCode(error: unknown): string {
   const status = pipedriveStatus(error)
   if (status !== null) return `HTTP_${status}`
   if (error instanceof PipedriveUnavailable) return 'PD_UNAVAILABLE'
   if (error instanceof PipedriveTimeout) return 'PD_TIMEOUT'
+  if (error instanceof PipedriveRedirect) return 'PD_REDIRECT'
   if (error instanceof PipedriveError) return 'PD_PROTOCOL'
   const code = sqlState(error)
   return typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code) ? `DB_${code}` : 'ERROR'
@@ -641,8 +647,11 @@ function failureCode(error: unknown): string {
  * серии; ответил — виноваты сами сделки, проход идёт дальше.
  */
 export const HISTORY_FAILURE_STREAK = 5
-/** Коды отказа, общие для всех сделок при сбое Pipedrive: таймаут, ответ не того вида, 5xx. */
-const PIPEDRIVE_DOWN_CODE = /^(PD_TIMEOUT|PD_PROTOCOL|HTTP_5\d\d)$/
+/**
+ * Коды отказа, общие для всех сделок (и файлов, files.ts) при сбое Pipedrive: таймаут, ответ не
+ * того вида, 5xx.
+ */
+export const PIPEDRIVE_DOWN_CODE = /^(PD_TIMEOUT|PD_PROTOCOL|HTTP_5\d\d)$/
 
 /**
  * Запуск оборван серией отказов «Pipedrive не отвечает» (`HISTORY_FAILURE_STREAK` подряд), и
@@ -653,55 +662,39 @@ export class PipedriveNotResponding extends PipedriveError {
 }
 
 /**
- * Проверка после серии отказов: отвечает ли метод changelog Pipedrive — одна страница changelog
- * сделки `lastGoodDeal`, чей changelog уже отвечал; её нет (первые сделки первого запуска) —
- * `GET /users`. Через бюджет и общий ограничитель клиента. Ответ с кодом меньше 500 (и 404:
- * сделку удалили) — жив (true); таймаут, 5xx, ответ не того вида — нет (false). Ошибка,
- * обрывающая проход (остановка расхода, 401, 429, сеть), — бросается.
+ * Проверка после серии отказов: отвечает ли метод Pipedrive — запрос `probe` (история: одна
+ * страница changelog сделки `lastGoodDeal`, чей changelog уже отвечал, а её нет — первые сделки
+ * первого запуска — `GET /users`; файлы — files.ts). Через бюджет и общий ограничитель клиента.
+ * Ответ с кодом меньше 500 (и 404: запись удалили) — жив (true); таймаут, 5xx, ответ не того вида
+ * — нет (false). Ошибка, обрывающая проход (остановка расхода, 401, 429, сеть), и перенаправление
+ * скачивания не на разрешённый хост (PipedriveRedirect: свой общий отказ, не «Pipedrive не
+ * отвечает») — бросаются.
  */
-async function pipedriveAnswers(
-  client: HistoryClient,
-  lastGoodDeal: number | null,
-): Promise<boolean> {
+export async function pipedriveAnswers(probe: () => Promise<unknown>): Promise<boolean> {
   try {
-    if (lastGoodDeal === null) await client.get('/users')
-    else await client.get(`/deals/${lastGoodDeal}/changelog`, { limit: 1 })
+    await probe()
     return true
   } catch (error) {
-    if (pipedriveEndsPass(error)) throw error
+    if (pipedriveEndsPass(error) || error instanceof PipedriveRedirect) throw error
     return !PIPEDRIVE_DOWN_CODE.test(failureCode(error))
   }
 }
 
-/** Сделка серии отказов: её отказ до запуска и место прохода до неё (undefined — из повтора). */
-interface StreakDeal {
-  id: number
-  before: HistoryFailure | undefined
-  after: number | null | undefined
-}
-
 /**
- * Отмена серии: отказы сделок серии — как до запуска (попытки не засчитаны), место прохода —
- * до первой сделки серии из прохода, сделки серии из очереди повтора — снова в её начало.
+ * Отмена серии (undoStreak, history-state.ts): отказы сделок серии — как до запуска, сделки из
+ * очереди повтора — снова в её начало, место прохода (`after`) — до первой сделки серии из прохода.
  */
-async function undoStreak(
+async function undoDealStreak(
   db: Kysely<Database>,
-  streak: readonly StreakDeal[],
+  streak: readonly StreakEntry<number | null>[],
   finish: (s: HistoryState, inFlight: number | null, retry?: number[]) => HistoryState,
 ): Promise<void> {
-  const ids = new Set(streak.map((d) => d.id))
-  const requeue = streak.filter((d) => d.after === undefined).map((d) => d.id)
-  const firstPassed = streak.find((d) => d.after !== undefined)
   await updateState(db, (s) => {
-    const failures = Object.fromEntries(
-      Object.entries(s.failures).filter(([key]) => !ids.has(Number(key))),
-    )
-    for (const d of streak) if (d.before !== undefined) failures[String(d.id)] = d.before
-    const retry = [...requeue, ...s.retry.filter((id) => !requeue.includes(id))]
+    const undone = undoStreak(s, streak)
     return {
-      ...finish(s, null, retry),
-      failures,
-      after: firstPassed === undefined ? s.after : (firstPassed.after ?? null),
+      ...finish(s, null, undone.retry),
+      failures: undone.failures,
+      after: undone.first === undefined ? s.after : (undone.first.place ?? null),
     }
   })
 }
@@ -815,7 +808,7 @@ export async function runHistory(opts: HistoryJobOptions): Promise<HistoryResult
     }
     let batch: number[] = []
     // Подряд идущие отказы «Pipedrive не отвечает» (таймаут, ответ не того вида, 5xx).
-    const streak: StreakDeal[] = []
+    const streak: StreakEntry<number | null>[] = []
     for (;;) {
       // Сначала очередь повтора (взятая сделка — `inFlight`: между сделками он пуст), потом проход.
       const state = await updateState(db, (s) =>
@@ -889,17 +882,21 @@ export async function runHistory(opts: HistoryJobOptions): Promise<HistoryResult
         streak.length = 0
         continue
       }
-      streak.push({ id: dealId, before, after: passFrom })
+      streak.push({ id: dealId, before, place: passFrom })
       if (streak.length >= HISTORY_FAILURE_STREAK) {
         // Серия — только подозрение. Метод changelog отвечает на заведомо живой сделке —
         // виноваты сами сделки серии: их попытки засчитаны, проход идёт дальше.
         const { lastGoodDeal } = await historyState(db)
-        const answer = await pipedriveAnswers(client, lastGoodDeal).catch((error: unknown) => error)
+        const answer = await pipedriveAnswers(() =>
+          lastGoodDeal === null
+            ? client.get('/users')
+            : client.get(`/deals/${lastGoodDeal}/changelog`, { limit: 1 }),
+        ).catch((error: unknown) => error)
         if (answer === true) {
           streak.length = 0
           continue
         }
-        await undoStreak(db, streak, finish)
+        await undoDealStreak(db, streak, finish)
         const ids = new Set(streak.map((d) => d.id))
         result.failed = result.failed.filter((f) => !ids.has(f.id))
         if (answer !== false) throw answer

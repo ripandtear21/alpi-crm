@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   createPipedriveClient,
   createRateGate,
+  DOWNLOAD_MAX_REDIRECTS,
   PIPEDRIVE_API_URL,
   PIPEDRIVE_MAX_ATTEMPTS,
   PIPEDRIVE_MIN_INTERVAL_MS,
@@ -11,6 +12,7 @@ import {
   PipedriveBudgetExceeded,
   PipedriveDailyLimit,
   PipedriveError,
+  PipedriveRedirect,
   PipedriveTimeout,
   PipedriveUnavailable,
   requestWeight,
@@ -700,3 +702,129 @@ async function collect<T>(pages: AsyncIterable<T>): Promise<T[]> {
   for await (const page of pages) out.push(page)
   return out
 }
+
+describe('createPipedriveClient: страница списка и скачивание файла (тикет crm-pipedrive-sync/20)', () => {
+  const bytes = (n: number) => new Uint8Array(n).fill(7)
+
+  async function readAll(body: AsyncIterable<Uint8Array>): Promise<number> {
+    let size = 0
+    for await (const chunk of body) size += chunk.byteLength
+    return size
+  }
+
+  const redirect = (location: string) => new Response(null, { status: 302, headers: { location } })
+
+  it('getPage: одна страница и start следующей; последняя — nextStart null', async () => {
+    const { fetch, calls } = fakeFetch((url) =>
+      url.searchParams.get('start') === '0'
+        ? json({
+            success: true,
+            data: [{ id: 1 }, { id: 2 }],
+            additional_data: { pagination: { more_items_in_collection: true, next_start: 2 } },
+          })
+        : v1Page([{ id: 3 }]),
+    )
+    const client = createPipedriveClient({ token: TOKEN, fetch, ...fakeClock() })
+    expect(await client.getPage('/v1/files', { start: 0, limit: 2 })).toEqual({
+      items: [{ id: 1 }, { id: 2 }],
+      nextStart: 2,
+    })
+    expect(await client.getPage('/v1/files', { start: 2, limit: 2 })).toEqual({
+      items: [{ id: 3 }],
+      nextStart: null,
+    })
+    expect(calls.map((c) => new URL(c.url).searchParams.get('start'))).toEqual(['0', '2'])
+    // Страница списка v1 — 20 токенов.
+    expect(client.budget().spent).toBe(40)
+  })
+
+  it('download: тело по кускам, Content-Length, токен в заголовке, вес 20', async () => {
+    const { fetch, calls } = fakeFetch(
+      () => new Response(bytes(10), { status: 200, headers: { 'content-length': '10' } }),
+    )
+    const client = createPipedriveClient({ token: TOKEN, fetch, ...fakeClock() })
+    const file = await client.download('/v1/files/7/download')
+    expect(file.length).toBe(10)
+    expect(await readAll(file.body)).toBe(10)
+    expect(calls[0]?.headers.get('x-api-token')).toBe(TOKEN)
+    expect(calls[0]?.url).toBe(`${PIPEDRIVE_ORIGIN}/v1/files/7/download`)
+    expect(calls[0]?.redirect).toBe('manual')
+    expect(client.budget().spent).toBe(20)
+  })
+
+  it('download: перенаправление на другой хост Pipedrive — без токена', async () => {
+    const { fetch, calls } = fakeFetch((url) =>
+      url.hostname === 'api.pipedrive.com'
+        ? redirect('https://files.pipedrive.com/s3/vygadanyi?sig=1')
+        : new Response(bytes(5), { status: 200 }),
+    )
+    const client = createPipedriveClient({ token: TOKEN, fetch, ...fakeClock() })
+    expect(await readAll((await client.download('/v1/files/7/download')).body)).toBe(5)
+    expect(calls.map((c) => [new URL(c.url).hostname, c.headers.get('x-api-token')])).toEqual([
+      ['api.pipedrive.com', TOKEN],
+      ['files.pipedrive.com', null],
+    ])
+  })
+
+  it('download: перенаправление на чужой хост, не https, с логином или больше трёх раз — отказ, запроса туда нет', async () => {
+    for (const [location, host] of [
+      ['https://evil.example/steal?X-Amz-Signature=abc', 'evil.example'],
+      ['https://pipedrive.com.evil.example/x', 'pipedrive.com.evil.example'],
+      ['http://files.pipedrive.com/x', 'files.pipedrive.com'],
+      ['https://user:pass@files.pipedrive.com/x', 'files.pipedrive.com'],
+      ['javascript:alert(1)', null],
+      ['', null],
+    ] as const) {
+      const { fetch, calls } = fakeFetch(() => redirect(location))
+      const client = createPipedriveClient({ token: TOKEN, fetch, ...fakeClock() })
+      const error = await client.download('/v1/files/7/download').catch((e: unknown) => e)
+      expect(error, location).toBeInstanceOf(PipedriveRedirect)
+      // Только имя хоста — без пути и подписи адреса.
+      expect((error as PipedriveRedirect).host, location).toBe(host)
+      expect(String(error), location).not.toContain('Signature')
+      expect(String(error), location).not.toContain(TOKEN)
+      expect(String(error), location).not.toContain('evil')
+      expect(
+        calls.map((c) => new URL(c.url).hostname),
+        location,
+      ).toEqual(['api.pipedrive.com'])
+    }
+
+    let hops = 0
+    const { fetch, calls } = fakeFetch(() => redirect(`https://files.pipedrive.com/hop${++hops}`))
+    const client = createPipedriveClient({ token: TOKEN, fetch, ...fakeClock() })
+    await expect(client.download('/v1/files/7/download')).rejects.toBeInstanceOf(PipedriveRedirect)
+    expect(calls).toHaveLength(1 + DOWNLOAD_MAX_REDIRECTS)
+  })
+
+  it('download: кусок не пришёл за timeoutMs — PipedriveTimeout, ответ закрыт (поддельные таймеры)', async () => {
+    vi.useFakeTimers()
+    try {
+      let cancelled = false
+      const stalled = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(bytes(3))
+        },
+        cancel() {
+          cancelled = true
+        },
+      })
+      const { fetch } = fakeFetch(() => new Response(stalled, { status: 200 }))
+      const client = createPipedriveClient({
+        token: TOKEN,
+        fetch,
+        timeoutMs: 5_000,
+        ...fakeClock(),
+      })
+      const file = await client.download('/v1/files/7/download')
+      const read = readAll(file.body).catch((e: unknown) => e)
+      await vi.advanceTimersByTimeAsync(4_999)
+      expect(cancelled).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(await read).toBeInstanceOf(PipedriveTimeout)
+      expect(cancelled).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})

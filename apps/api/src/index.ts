@@ -69,6 +69,8 @@ const jobs = await startJobs({
           reconcileCron: env.pipedrive.reconcileCron,
           // Доля суток фоновой загрузки истории сделок (тикет crm-pipedrive-sync/19).
           backgroundShare: env.pipedrive.backgroundShare,
+          // Файлы Pipedrive — в то же хранилище, что у маршрутов файлов (тикет 20).
+          storage,
         },
       }
     : {}),

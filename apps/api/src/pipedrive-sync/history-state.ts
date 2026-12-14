@@ -71,7 +71,47 @@ export interface HistoryState {
   lastGoodDeal: number | null
 }
 
-const failureSchema = z.object({ code: z.string(), attempts: z.number().int().positive() })
+/** Отказ в `failures` состояния (история и файлы, files.ts). */
+export const failureSchema = z.object({ code: z.string(), attempts: z.number().int().positive() })
+
+/** Сутки UTC (ГГГГ-ММ-ДД) — сутки расхода фоновых задач. */
+export const utcDay = (at: Date) => at.toISOString().slice(0, 10)
+
+/**
+ * Запись серии отказов «Pipedrive не отвечает»: id, её отказ до запуска и место прохода до неё
+ * (`place`); undefined — запись из очереди повтора, не из прохода.
+ */
+export interface StreakEntry<P> {
+  id: number
+  before: HistoryFailure | undefined
+  place: P | undefined
+}
+
+/**
+ * Отмена серии (история и файлы): отказы записей серии — как до запуска (попытки не засчитаны),
+ * записи серии из очереди повтора — снова в её начало, `first` — первая запись серии из прохода
+ * (её `place` — куда вернуть место прохода; undefined — все из повтора).
+ */
+export function undoStreak<P>(
+  state: { retry: readonly number[]; failures: Readonly<Record<string, HistoryFailure>> },
+  streak: readonly StreakEntry<P>[],
+): {
+  retry: number[]
+  failures: Record<string, HistoryFailure>
+  first: StreakEntry<P> | undefined
+} {
+  const ids = new Set(streak.map((e) => e.id))
+  const requeue = streak.filter((e) => e.place === undefined).map((e) => e.id)
+  const failures = Object.fromEntries(
+    Object.entries(state.failures).filter(([key]) => !ids.has(Number(key))),
+  )
+  for (const e of streak) if (e.before !== undefined) failures[String(e.id)] = e.before
+  return {
+    retry: [...requeue, ...state.retry.filter((id) => !requeue.includes(id))],
+    failures,
+    first: streak.find((e) => e.place !== undefined),
+  }
+}
 
 const stateSchema = z.object({
   after: z.number().int().positive().nullable().catch(null),
@@ -119,41 +159,61 @@ function readState(raw: unknown): HistoryState {
 }
 
 /**
- * Меняет состояние одной транзакцией со строкой под блокировкой: задача и опрос (queueDealHistory)
- * не затирают изменения друг друга. `change` вернул null — без записи.
+ * Меняет `backfill_state` строки `entity` одной транзакцией со строкой под блокировкой: задача и
+ * опрос (queueDealHistory) не затирают изменения друг друга. `read` — разбор сохранённого (нет
+ * строки — null); `change` вернул null — без записи. Общая у истории и файлов (files.ts, тикет 20).
  */
-export async function updateState(
+export async function updateBackfillState<T>(
   db: Kysely<Database>,
-  change: (state: HistoryState) => HistoryState | null,
-): Promise<HistoryState> {
+  entity: string,
+  read: (raw: unknown) => T,
+  change: (state: T) => T | null,
+): Promise<T> {
   return db.transaction().execute(async (trx) => {
     const row = await trx
       .selectFrom('pipedrive_cursor')
       .select('backfill_state')
-      .where('entity', '=', HISTORY_STATE_ENTITY)
+      .where('entity', '=', entity)
       .forUpdate()
       .executeTakeFirst()
-    const state = readState(row?.backfill_state ?? null)
+    const state = read(row?.backfill_state ?? null)
     const next = change(state)
     if (next === null) return state
     const json = JSON.stringify(next)
     await trx
       .insertInto('pipedrive_cursor')
-      .values({ entity: HISTORY_STATE_ENTITY, backfill_state: json })
+      .values({ entity, backfill_state: json })
       .onConflict((oc) => oc.column('entity').doUpdateSet({ backfill_state: json }))
       .execute()
     return next
   })
 }
 
-/** Состояние фоновой загрузки истории (чтение без блокировки). */
-export async function historyState(db: Kysely<Database>): Promise<HistoryState> {
+/** `backfill_state` строки `entity` (чтение без блокировки), разобранное `read`. */
+export async function readBackfillState<T>(
+  db: Kysely<Database>,
+  entity: string,
+  read: (raw: unknown) => T,
+): Promise<T> {
   const row = await db
     .selectFrom('pipedrive_cursor')
     .select('backfill_state')
-    .where('entity', '=', HISTORY_STATE_ENTITY)
+    .where('entity', '=', entity)
     .executeTakeFirst()
-  return readState(row?.backfill_state ?? null)
+  return read(row?.backfill_state ?? null)
+}
+
+/** Меняет состояние истории (updateBackfillState строки HISTORY_STATE_ENTITY). */
+export async function updateState(
+  db: Kysely<Database>,
+  change: (state: HistoryState) => HistoryState | null,
+): Promise<HistoryState> {
+  return updateBackfillState(db, HISTORY_STATE_ENTITY, readState, change)
+}
+
+/** Состояние фоновой загрузки истории (чтение без блокировки). */
+export async function historyState(db: Kysely<Database>): Promise<HistoryState> {
+  return readBackfillState(db, HISTORY_STATE_ENTITY, readState)
 }
 
 /**
