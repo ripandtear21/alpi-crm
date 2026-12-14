@@ -514,9 +514,12 @@ async function ownerIn(
 }
 
 /**
- * Та же версия Pipedrive, но копия без владельца, а в этом проекте участие уже можно завести
- * (у записи появились здесь свои сделки): владелец ставится, `updated_at` не меняется. Копия в
- * корзине не трогается: участие ради записи, которую удалили, не заводится.
+ * Та же версия Pipedrive, но копия без владельца: владелец ставится, `updated_at` не меняется.
+ * Где участие можно завести (у записи появились здесь свои сделки) — ensureOwner; где нельзя —
+ * только уже существующий участник (existingOwner): загрузка пишет организацию раньше сделок и
+ * персон, которые заводят участие её ответственному в проекте (тикет 23, пункт 18 приёмки), и
+ * повтор той же версии ставит владельца, когда он уже участник. Копия в корзине не трогается:
+ * участие ради записи, которую удалили, не заводится.
  */
 async function fillMissingOwner(
   trx: Transaction<Database>,
@@ -527,20 +530,17 @@ async function fillMissingOwner(
   users: ReadonlyMap<number, SyncedUser>,
   issues: PendingIssues,
 ): Promise<void> {
-  if (row.deleted_at !== null || row.owner_id !== null) return
-  if (!target.addOwnerMember || pd.ownerPipedriveId === null) return
-  const owner = await ensureOwner(trx, target.projectId, pd.ownerPipedriveId, users, issues)
-  if (!owner.ownerId) return
+  if (row.deleted_at !== null || row.owner_id !== null || pd.ownerPipedriveId === null) return
+  const ownerId = target.addOwnerMember
+    ? (await ensureOwner(trx, target.projectId, pd.ownerPipedriveId, users, issues)).ownerId
+    : await existingOwner(trx, target.projectId, pd.ownerPipedriveId, users)
+  if (!ownerId) return
   if (entity === 'contact') {
-    await trx
-      .updateTable('contact')
-      .set({ owner_id: owner.ownerId })
-      .where('id', '=', row.id)
-      .execute()
+    await trx.updateTable('contact').set({ owner_id: ownerId }).where('id', '=', row.id).execute()
   } else {
     await trx
       .updateTable('organization')
-      .set({ owner_id: owner.ownerId })
+      .set({ owner_id: ownerId })
       .where('id', '=', row.id)
       .execute()
   }
