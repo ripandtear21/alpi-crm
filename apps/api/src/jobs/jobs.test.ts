@@ -4,6 +4,9 @@ import { type Generated, type Kysely, sql } from 'kysely'
 import { getConstructionPlans } from 'pg-boss'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { NO_BULK_ACTIONS } from '../bulk/registry.ts'
+import { LOAD_TOKEN } from '../pipedrive-sync/load-fake.ts'
+import { PIPEDRIVE_QUEUES } from '../pipedrive-sync/poll.ts'
+import { fakeSyncPipedrive } from '../pipedrive-sync/sync-fake.ts'
 import { addDays, todayIn } from '../rates/dates.ts'
 import { type ApiHarness, startApiHarness } from '../testing/api-harness.ts'
 import { purgeProjectTrash, TRASH_RETENTION_DAYS, type TrashRegistry } from '../trash/purge.ts'
@@ -389,5 +392,135 @@ describe('фоновые задачи по расписанию', () => {
       ).rejects.toThrow(/permission denied/)
       await expect(sql`delete from audit_log`.execute(h.appDb)).rejects.toThrow(/permission denied/)
     })
+  })
+
+  it('без токена Pipedrive очередей и расписания синхронизации нет (тикет crm-pipedrive-sync/16)', async () => {
+    for (const name of Object.values(PIPEDRIVE_QUEUES)) {
+      expect(await jobs.boss.getQueue(name)).toBeNull()
+    }
+  })
+})
+
+describe('задачи синхронизации Pipedrive (тикет crm-pipedrive-sync/16)', () => {
+  let h: ApiHarness
+  let jobs: Jobs
+  let project: string
+  const fake = fakeSyncPipedrive()
+  const logs: string[] = []
+  /** Pipedrive, у которого первый же запрос падает с ошибкой, несущей токен. */
+  let failing = false
+  const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    if (failing) throw new Error(`мережа впала: ${LOAD_TOKEN}`)
+    return fake.fetch(input, init)
+  }) as typeof globalThis.fetch
+
+  beforeAll(async () => {
+    h = await startApiHarness('alpi_test_jobs_pipedrive')
+    jobs = await startJobs({
+      connectionString: h.appUrl,
+      db: h.appDb,
+      bulkActions: NO_BULK_ACTIONS,
+      trashPurgers: new Map(),
+      pollingIntervalSeconds: 0.5,
+      ratesFetch: nbuFetch,
+      pipedrive: {
+        token: LOAD_TOKEN,
+        pollMinutes: 5,
+        reconcileCron: '0 2 * * *',
+        fetch,
+        sleep: async () => {},
+        log: (m) => logs.push(m),
+      },
+    })
+    const owner = await h.signIn('owner')
+    project = (await h.createProject(owner, 'Дзеркало')).id
+  })
+
+  afterAll(async () => {
+    await jobs?.stop()
+    await h?.stop()
+  })
+
+  /** Ждёт, пока задача pg-boss выйдет из created/active; её состояние и output. */
+  async function settled(id: string | null) {
+    for (let i = 0; i < 100; i += 1) {
+      const { rows } = await sql<{ state: string; output: unknown; data: unknown }>`
+        select state, output, data from pgboss.job where id = ${id}
+      `.execute(h.owner)
+      const job = rows[0]
+      if (job && !['created', 'active'].includes(job.state)) return job
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    }
+    throw new Error('задача pg-boss не завершилась')
+  }
+
+  it('с токеном — опрос каждые N минут и ночная сверка по Киеву', async () => {
+    const schedules = await jobs.boss.getSchedules()
+    expect(
+      schedules
+        .filter((s) => s.name.startsWith('pipedrive-'))
+        .map((s) => ({ name: s.name, cron: s.cron, tz: s.options?.tz }))
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    ).toEqual([
+      { name: PIPEDRIVE_QUEUES.poll, cron: '*/5 * * * *', tz: 'Europe/Kyiv' },
+      { name: PIPEDRIVE_QUEUES.reconcile, cron: '0 2 * * *', tz: 'Europe/Kyiv' },
+    ])
+    // Один запуск за раз: повтор, пока ждёт прошлый, не ставится.
+    expect((await jobs.boss.getQueue(PIPEDRIVE_QUEUES.poll))?.policy).toBe('exclusive')
+    expect((await jobs.boss.getQueue(PIPEDRIVE_QUEUES.reconcile))?.policy).toBe('exclusive')
+  })
+
+  it('без проекта в зеркале опрос и сверка завершаются, ничего не прочитав', async () => {
+    for (const queue of [PIPEDRIVE_QUEUES.poll, PIPEDRIVE_QUEUES.reconcile]) {
+      const job = await settled(await jobs.boss.send(queue, null))
+      expect(job.state).toBe('completed')
+    }
+    expect(fake.requests).toEqual([])
+  })
+
+  it('задача, которая меняет данные проекта, в проекте зеркала не выполняется (долг 10)', async () => {
+    await h.owner
+      .updateTable('project')
+      .set({ pipedrive_mirror: true })
+      .where('id', '=', project)
+      .execute()
+    // Каждая такая задача (тикет 16, ревью круга 1: проверка была только у field-purge): данные
+    // задачи выдуманные — отказ раньше, чем задача их читает.
+    const none = '00000000-0000-0000-0000-000000000000'
+    for (const queue of [
+      QUEUES.bulk,
+      QUEUES.fieldPurge,
+      QUEUES.fieldRetype,
+      QUEUES.inboundReplay,
+    ]) {
+      const id = await jobs.boss.send(queue, {
+        projectId: project,
+        operationId: none,
+        fieldId: none,
+        runId: none,
+      })
+      const job = await settled(id)
+      expect(['retry', 'failed'], queue).toContain(job.state)
+      expect(JSON.stringify(job.output), queue).toContain('PROJECT_MIRROR_READ_ONLY')
+    }
+  })
+
+  it('сбой опроса: ошибка задачи и журнал — без токена', async () => {
+    // Проект в зеркале и курсор загрузки есть: опрос идёт в Pipedrive и падает.
+    await h.owner.insertInto('pipedrive_cursor').values({ entity: 'deal' }).execute()
+    failing = true
+    const job = await settled(await jobs.boss.send(PIPEDRIVE_QUEUES.poll, null))
+    failing = false
+    expect(job.state).toBe('failed')
+    const stored = JSON.stringify(job)
+    expect(stored).toContain('pipedrive-poll')
+    expect(stored).not.toContain(LOAD_TOKEN)
+    const { rows } = await sql<{ text: string }>`
+      select coalesce(data::text, '') || coalesce(output::text, '') as text
+      from pgboss.job where name like 'pipedrive-%'
+    `.execute(h.owner)
+    expect(rows.length).toBeGreaterThan(0)
+    for (const row of rows) expect(row.text).not.toContain(LOAD_TOKEN)
+    expect(logs.join('\n')).not.toContain(LOAD_TOKEN)
   })
 })

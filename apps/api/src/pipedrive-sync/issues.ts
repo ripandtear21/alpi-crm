@@ -17,12 +17,22 @@ export const PENDING_LINK = 'PENDING_LINK'
 export interface PendingIssues {
   raise: PipedriveIssue[]
   resolve: PipedriveIssueKey[]
+  /**
+   * Версия записи Pipedrive прохода (`update_time`; тикет 16): проблемы без своей `version`
+   * открываются и закрываются с ней — старая версия не закрывает проблему более новой.
+   */
+  version?: Date | null
 }
 
-export const newIssues = (): PendingIssues => ({ raise: [], resolve: [] })
+export const newIssues = (version: Date | null = null): PendingIssues => ({
+  raise: [],
+  resolve: [],
+  version,
+})
 
 /** Проблемы прохода записи — после транзакции записи: сначала закрываются, потом открываются. */
 export async function flushIssues(db: Kysely<Database>, issues: PendingIssues): Promise<void> {
-  for (const key of issues.resolve) await resolveIssue(db, key)
-  for (const issue of issues.raise) await raiseIssue(db, issue)
+  const version = issues.version ?? null
+  for (const key of issues.resolve) await resolveIssue(db, { version, ...key })
+  for (const issue of issues.raise) await raiseIssue(db, { version, ...issue })
 }

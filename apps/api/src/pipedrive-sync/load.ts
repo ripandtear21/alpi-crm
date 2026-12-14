@@ -11,7 +11,6 @@ import {
   sql,
 } from 'kysely'
 import { QUEUES } from '../jobs/jobs.ts'
-import { PipedriveError } from '../pipedrive-filters/client.ts'
 import {
   type ArchiveList,
   countList,
@@ -23,6 +22,7 @@ import {
   writeList,
 } from './archive.ts'
 import { DEFAULT_PROJECT_CODE, defaultProjectId as findDefaultProject } from './contacts.ts'
+import { trySyncLock } from './context.ts'
 import {
   createLoadContext,
   ENTITIES,
@@ -30,6 +30,7 @@ import {
   type EntityResult,
   emptyResult,
   entityDef,
+  isNotFound,
   LOAD_ENTITIES,
   type LoadClient,
   type LoadContext,
@@ -39,6 +40,7 @@ import {
   recordId,
 } from './entities.ts'
 import { PENDING_LINK } from './issues.ts'
+import { type PipelineRow, pipelineRows } from './pipeline-report.ts'
 import { listRoutes } from './routes.ts'
 
 // Первичная загрузка из Pipedrive (тикет crm-pipedrive-sync/15; spec.md, «Первичная загрузка»;
@@ -71,12 +73,6 @@ import { listRoutes } from './routes.ts'
 export const LOAD_STATE_ENTITY = 'load'
 /** Проходов досвязывания самое большее (тикет 15). */
 export const MAX_RELINK_PASSES = 3
-/**
- * Предел страниц списка v1 (`getAll`, по 500) для загрузки: 5 млн записей — с запасом к оценке
- * исследования (заметок до 0,5 млн), но конечный: Pipedrive, который всё время отвечает
- * «есть ещё», не гоняет обход до дневного лимита.
- */
-export const LOAD_MAX_PAGES = 10_000
 /**
  * Очереди pg-boss, задачи которых меняют данные проекта (jobs/jobs.ts): массовая операция,
  * окончательное удаление и смена типа поля, повтор входящих.
@@ -116,15 +112,6 @@ export interface LoadOptions {
   secret: string
   now: () => Date
   log(message: string): void
-}
-
-/** Сделки одного этапа и валюты: число и сумма (в копейках/центах). */
-export interface PipelineRow {
-  pipelineId: number | null
-  stageId: number
-  currency: string
-  pipedrive: { count: number; cents: number }
-  crm: { count: number; cents: number }
 }
 
 export interface LoadResult {
@@ -260,21 +247,14 @@ export async function withLoadLock<T>(
   serviceDb: Kysely<Database>,
   fn: () => Promise<T>,
 ): Promise<T> {
-  return serviceDb.connection().execute(async (conn) => {
-    const { rows } = await sql<{ locked: boolean }>`
-      select pg_try_advisory_lock(hashtext('alpi.pipedrive-sync.load')) as locked
-    `.execute(conn)
-    if (rows[0]?.locked !== true) {
-      throw new LoadError('Загрузка уже идёт в другом процессе: дождитесь её конца')
-    }
-    try {
-      return await fn()
-    } finally {
-      await sql`select pg_advisory_unlock(hashtext('alpi.pipedrive-sync.load'))`
-        .execute(conn)
-        .catch(() => undefined)
-    }
-  })
+  // Тот же ключ берут опрос и ночная сверка (тикет 16): загрузка не идёт одновременно с ними.
+  const run = await trySyncLock(serviceDb, fn)
+  if (!run.locked) {
+    throw new LoadError(
+      'Загрузка уже идёт в другом процессе (или идёт опрос, сверка Pipedrive): дождитесь её конца',
+    )
+  }
+  return run.value
 }
 
 // ─── Проверки до записи ──────────────────────────────────────────────────────────────────────
@@ -441,9 +421,6 @@ function idList(def: EntityDef): ArchiveList | null {
   return def.name === 'deal_product' ? 'deals' : def.cursorList
 }
 
-/** Ответ Pipedrive «записи нет» в тексте PipedriveError (client.ts: «Pipedrive ответил <код> на …»). */
-const NOT_FOUND = /^Pipedrive ответил (404|410) /
-
 type IdSets = Map<LoadEntity, Set<number>>
 const hasId = (sets: IdSets, name: LoadEntity, id: number) => sets.get(name)?.has(id) === true
 function putId(sets: IdSets, name: LoadEntity, id: number): void {
@@ -539,7 +516,7 @@ async function relink(
         } catch (error) {
           // Нет в Pipedrive (404, 410 — удалена): проблема останется в итоге. Остальное (сбой,
           // лимит, блокировка) — остановка: следующий запуск повторит досвязывание.
-          if (!(error instanceof PipedriveError) || !NOT_FOUND.test(error.message)) throw error
+          if (!isNotFound(error)) throw error
           putId(notFound, def.name, id)
           continue
         }
@@ -571,85 +548,6 @@ async function relink(
 }
 
 // ─── Итог: сделки по воронкам и этапам, проблемы ─────────────────────────────────────────────
-
-const cents = (value: unknown) => {
-  const n = typeof value === 'number' ? value : Number(value)
-  return Number.isFinite(n) ? Math.round(n * 100) : 0
-}
-
-async function pipelineRows(ctx: LoadContext): Promise<PipelineRow[]> {
-  const stagePipeline = new Map<number, number>()
-  for (const raw of await ctx.list('stages')) {
-    const stage = raw as { id?: unknown; pipeline_id?: unknown }
-    if (typeof stage.id === 'number' && typeof stage.pipeline_id === 'number') {
-      stagePipeline.set(stage.id, stage.pipeline_id)
-    }
-  }
-  const rows = new Map<string, PipelineRow>()
-  const row = (stageId: number, currency: string, pipelineId: number | null) => {
-    const key = `${stageId}:${currency}`
-    let r = rows.get(key)
-    if (!r) {
-      r = {
-        pipelineId: pipelineId ?? stagePipeline.get(stageId) ?? null,
-        stageId,
-        currency,
-        pipedrive: { count: 0, cents: 0 },
-        crm: { count: 0, cents: 0 },
-      }
-      rows.set(key, r)
-    }
-    return r
-  }
-  // Pipedrive: живые сделки архива (открытые и архивные списки; повтор id — последний).
-  const deals = new Map<number, Record<string, unknown>>()
-  for (const raw of await ctx.list('deals')) {
-    const id = recordId(raw)
-    if (id) deals.set(id, raw as Record<string, unknown>)
-  }
-  for (const deal of deals.values()) {
-    if (deal.is_deleted === true || deal.status === 'deleted') continue
-    if (typeof deal.stage_id !== 'number') continue
-    const currency = typeof deal.currency === 'string' ? deal.currency.trim() : ''
-    const r = row(
-      deal.stage_id,
-      currency,
-      typeof deal.pipeline_id === 'number' ? deal.pipeline_id : null,
-    )
-    r.pipedrive.count += 1
-    r.pipedrive.cents += cents(deal.value)
-  }
-  // CRM: живые сделки со ссылкой Pipedrive (и архивные) по этапу Pipedrive.
-  for (const projectId of ctx.projects) {
-    const { rows: found } = await withProject(ctx.db, projectId, (trx) =>
-      sql<{ stage: string; currency: string; n: number; total: string }>`
-        select s.external_id as stage, d.currency, count(*)::int as n,
-          coalesce(sum(d.amount), 0)::text as total
-        from deal d
-        join external_link s on s.project_id = d.project_id and s.entity_type = 'stage'
-          and s.source = 'pipedrive' and s.entity_id = d.stage_id::text
-        where d.deleted_at is null
-          and exists (
-            select 1 from external_link l
-            where l.project_id = d.project_id and l.entity_type = 'deal'
-              and l.source = 'pipedrive' and l.entity_id = d.id::text
-          )
-        group by 1, 2
-      `.execute(trx),
-    )
-    for (const f of found) {
-      const r = row(Number(f.stage), f.currency, null)
-      r.crm.count += f.n
-      r.crm.cents += cents(f.total)
-    }
-  }
-  return [...rows.values()].sort(
-    (a, b) =>
-      (a.pipelineId ?? 0) - (b.pipelineId ?? 0) ||
-      a.stageId - b.stageId ||
-      a.currency.localeCompare(b.currency),
-  )
-}
 
 async function openIssues(
   db: Kysely<Database>,

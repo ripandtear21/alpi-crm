@@ -312,6 +312,15 @@ async function syncPipelines(pass: ProjectPass, input: PipelinesInput) {
           updated_at: sql`now()`,
         })
         .where('id', '=', pipelineId)
+        // Только изменившаяся строка (тикет 16): опрос и сверка читают справочники каждый раз.
+        .where((eb) =>
+          eb.or([
+            eb('code', 'is distinct from', route.pipelineCode),
+            eb('name', 'is distinct from', name),
+            eb('position', 'is distinct from', position),
+            ...(archived === undefined ? [] : [archivedChanged(archived)]),
+          ]),
+        )
         .execute()
     }
     pipelines += 1
@@ -346,6 +355,14 @@ async function syncPipelines(pass: ProjectPass, input: PipelinesInput) {
           .updateTable('stage')
           .set({ ...values, deleted_at: null, updated_at: sql`now()` })
           .where('id', '=', stageId)
+          .where((eb) =>
+            eb.or([
+              eb('name', 'is distinct from', values.name),
+              eb('position', 'is distinct from', values.position),
+              eb('rotting_days', 'is distinct from', values.rotting_days),
+              eb('deleted_at', 'is not', null),
+            ]),
+          )
           .execute()
       }
       stages += 1
@@ -513,10 +530,24 @@ async function syncTaskTypes(pass: ProjectPass, types: PdActivityType[]) {
         archived_at: archived ? sql`coalesce(archived_at, now())` : null,
       })
       .where('id', '=', id)
+      .where((eb) =>
+        eb.or([
+          eb('name', 'is distinct from', name),
+          eb('icon', 'is distinct from', icon),
+          eb('sort', 'is distinct from', type.order_nr ?? 0),
+          archivedChanged(archived),
+        ]),
+      )
       .execute()
   }
   return types.length
 }
+
+/**
+ * Архив строки справочника должен смениться: `archived` — строке место в архиве, а
+ * `archived_at` пуст, или наоборот. Опрос и сверка пишут только изменившиеся строки (тикет 16).
+ */
+const archivedChanged = (archived: boolean) => sql<boolean>`(archived_at is null) = ${archived}`
 
 /** Цены товара Pipedrive в столбцы CRM: EUR, UAH, USD; другие валюты не переносятся. */
 function productPrices(product: PdProduct) {
@@ -557,6 +588,15 @@ async function syncProducts(trx: Transaction<Database>, products: PdProduct[]) {
           updated_at: sql`now()`,
         })
         .where('id', '=', id)
+        .where((eb) =>
+          eb.or([
+            eb('name', 'is distinct from', values.name),
+            sql<boolean>`(price_eur, price_uah, price_usd) is distinct from
+              (${values.price_eur}::numeric, ${values.price_uah}::numeric,
+                ${values.price_usd}::numeric)`,
+            archivedChanged(archived),
+          ]),
+        )
         .execute()
     }
   }
@@ -570,6 +610,11 @@ export interface DictionariesInput extends DictionariesSource {
    * по пустоте не трогается (опрос, тикет 16).
    */
   deals?: Iterable<unknown>
+  /**
+   * `deals` — не все сделки, а только изменённые (опрос, тикет 16): из них — только тексты причин
+   * проигрыша, архив воронок по пустоте не трогается. По умолчанию — все.
+   */
+  dealsComplete?: boolean
   /** Проекты, куда идёт каталог товаров; не задано — все проекты маршрутов. */
   productProjectIds?: ReadonlySet<string>
 }
@@ -614,7 +659,7 @@ export async function syncDictionaries(
         routes: own,
         pipelines,
         stages,
-        ...(projectDeals
+        ...(projectDeals && input.dealsComplete !== false
           ? { pipelinesWithDeals: new Set(projectDeals.map((d) => d.pipeline_id)) }
           : {}),
       })

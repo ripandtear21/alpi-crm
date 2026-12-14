@@ -302,6 +302,8 @@ export interface TaskSyncContext {
   users: ReadonlyMap<number, SyncedUser>
   /** Ключ типа задачи Pipedrive → id типа (`taskTypeIds`). */
   taskTypes: ReadonlyMap<string, number>
+  /** Проекты синхронизации (зеркала): корзина и перенос копий — только в них; не задано — все. */
+  projects?: ReadonlySet<string>
 }
 
 /**
@@ -668,16 +670,16 @@ async function retireIn(
  * транзакция `withSyncProject`, затем проблемы. Удалённая в Pipedrive — в корзину во всех
  * проектах с копией. Копии в других проектах (сделку перенесли) — в корзину, когда в проекте
  * задачи живая копия этой версии. Сделки, контакты и организации пишутся раньше задач (spec.md,
- * порядок зависимостей).
+ * порядок зависимостей). Проекты — `ctx.projects` (зеркала; не задано — все).
  */
 export async function upsertTask(ctx: TaskSyncContext, raw: unknown): Promise<TaskWrite[]> {
   const pd = toTask(raw)
-  if (pd.deleted) return trashTask(ctx.db, pd.pipedriveId, pd.updatedAt)
+  if (pd.deleted) return trashTask(ctx.db, pd.pipedriveId, pd.updatedAt, ctx.projects)
 
   // Копии задачи и их открытые проблемы по проектам. Копия новее этой версии — версия
   // устаревшая: не пишется нигде.
   const seen: { projectId: string; row: TaskRow | null; issues: boolean }[] = []
-  for (const projectId of await projectIds(ctx.db)) {
+  for (const projectId of await projectIds(ctx.db, ctx.projects)) {
     seen.push(
       await withProject(ctx.db, projectId, async (trx) => ({
         projectId,
@@ -700,7 +702,7 @@ export async function upsertTask(ctx: TaskSyncContext, raw: unknown): Promise<Ta
   const liveElsewhere = seen.some(
     (s) => s.projectId !== projectId && s.row !== null && s.row.deleted_at === null,
   )
-  const issues = newIssues()
+  const issues = newIssues(pd.updatedAt)
   const { current, ...write } = await withSyncProject(ctx.db, projectId, (trx) =>
     writeTask(trx, ctx, projectId, pd, liveElsewhere, issues),
   )
@@ -726,15 +728,17 @@ export async function upsertTask(ctx: TaskSyncContext, raw: unknown): Promise<Ta
  * Задача удалена в Pipedrive (`is_deleted`; тикет 16 — вебхук или ночная сверка): копии во всех
  * проектах — в корзину, проблемы задачи закрываются и там, где копии нет. `updatedAt` — время
  * удаления: копия новее его не трогается, и более старая живая версия копию из корзины не
- * вернёт. Итог — по проектам с копией; копии нигде нет — `skipped`.
+ * вернёт. Итог — по проектам с копией; копии нигде нет — `skipped`. `projects` — только эти
+ * проекты (опрос и сверка — проекты зеркала).
  */
 export async function trashTask(
   db: Kysely<Database>,
   pipedriveId: number,
   updatedAt: Date | null = null,
+  projects?: ReadonlySet<string>,
 ): Promise<TaskWrite[]> {
   const writes: TaskWrite[] = []
-  for (const projectId of await projectIds(db)) {
+  for (const projectId of await projectIds(db, projects)) {
     const retired = await retireIn(db, projectId, pipedriveId, updatedAt, true)
     if (retired.id !== null) writes.push({ projectId, ...retired })
   }

@@ -342,7 +342,11 @@ async function resolveLeadIssues(trx: Transaction<Database>, pipedriveId: string
 
 /**
  * Лид `pd` в проекте `projectId` (транзакция `withSyncProject`). Проверки — до первой записи:
- * заблокированный лид ничего не меняет (и участие ответственному не заводит).
+ * заблокированный лид ничего не меняет (и участие ответственному не заводит). Активный лид той же
+ * версии возвращает копию из корзины (тикет 16, ревью круга 1): лид, которого есть в списке, не
+ * остаётся в корзине — сверка кладёт лид в корзину по отсутствию в списках, без перечитывания по
+ * id, и вернувшийся в список лид той же версии иначе остался бы там. Более старая версия копию
+ * из корзины не возвращает.
  */
 async function writeLead(
   trx: Transaction<Database>,
@@ -354,7 +358,8 @@ async function writeLead(
 ): Promise<Omit<LeadWrite, 'projectId'>> {
   const key = (code: string) => leadKey(projectId, pd.pipedriveId, code)
   const row = await leadRow(trx, pd.pipedriveId)
-  if (row && !isNewer(pd.updatedAt, row.updated_at)) {
+  const comeBack = row?.deleted_at != null && sameTime(pd.updatedAt, row.updated_at)
+  if (row && !isNewer(pd.updatedAt, row.updated_at) && !comeBack) {
     // Та же версия, а организации в проекте раньше не было (PENDING_LINK) — досвязать, как у
     // сделки: только живой копии и только той же версией.
     if (
@@ -550,16 +555,18 @@ export async function upsertLead(ctx: LeadSyncContext, raw: unknown): Promise<Le
  * закрываются. Не стирает: сделку сотрёт очистка корзины. `updatedAt` — время удаления в
  * Pipedrive: копия новее его не трогается. Сделку, в которую превратили лид, пишет deals.ts;
  * если её запись раньше упёрлась в сделку-лид (OPEN_DEAL_CONFLICT), её повтор после этой функции
- * проходит. Возвращает проекты, где копия ушла в корзину.
+ * проходит. Возвращает проекты, где копия ушла в корзину. `projects` — только эти проекты
+ * (сверка — проекты зеркала).
  */
 export async function trashLinked(
   db: Kysely<Database>,
   pipedriveId: string,
   updatedAt: Date | null = null,
+  projects?: ReadonlySet<string>,
 ): Promise<string[]> {
   const id = parse(leadIdSchema, ENTITY, pipedriveId)
   const trashed: string[] = []
-  for (const projectId of await projectIds(db)) {
+  for (const projectId of await projectIds(db, projects)) {
     const retired = await retireIn(db, projectId, id, updatedAt)
     if (retired.outcome === 'trashed') trashed.push(projectId)
   }

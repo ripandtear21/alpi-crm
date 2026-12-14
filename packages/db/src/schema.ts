@@ -1459,6 +1459,11 @@ export interface PipedriveIssueTable {
   first_seen_at: Timestamp
   last_seen_at: Timestamp
   resolved_at: Date | string | null
+  /**
+   * `update_time` записи Pipedrive, версия которой подняла проблему (0060); закрывает её только
+   * версия не старше. null — без версии.
+   */
+  source_time: Date | string | null
 }
 
 /** Значение Pipedrive, которому нет места в CRM. RLS по проекту. */

@@ -76,6 +76,30 @@ export function isLoadEntity(name: string): name is LoadEntity {
 /** Чтение Pipedrive, которое нужно реестру. */
 export type LoadClient = Pick<PipedriveSyncClient, 'get' | 'getAll' | 'getAllCursor'>
 
+/**
+ * Предел страниц списка v1 (`getAll`, по 500) клиента загрузки, опроса и сверки: 5 млн записей —
+ * с запасом к оценке исследования (заметок до 0,5 млн), но конечный: Pipedrive, который всё
+ * время отвечает «есть ещё», не гоняет обход до дневного лимита.
+ */
+export const LOAD_MAX_PAGES = 10_000
+
+/** Ответ Pipedrive «записи нет» (404, 410; client.ts: «Pipedrive ответил <код> на …»). */
+/**
+ * Код ответа Pipedrive из ошибки клиента (`Pipedrive ответил <код> на …`, pipedrive-filters/
+ * client.ts); не ошибка ответа (сеть, остановка расхода, база) — null.
+ */
+export function pipedriveStatus(error: unknown): number | null {
+  if (!(error instanceof PipedriveError)) return null
+  const status = /^Pipedrive ответил (\d{3}) /.exec(error.message)?.[1]
+  return status === undefined ? null : Number(status)
+}
+
+/** Ошибка чтения записи по id — «записи нет в Pipedrive» (удалена). */
+export function isNotFound(error: unknown): boolean {
+  const status = pipedriveStatus(error)
+  return status === 404 || status === 410
+}
+
 /** Что стало с записями сущности: число по исходу и записи, которые записать не удалось. */
 export interface EntityResult {
   /** Исход записи (`created`, `updated`, `unchanged`, `blocked`…) → число. */
@@ -173,7 +197,7 @@ export function createLoadContext(
     for (const raw of await list('users')) {
       const user: PipedriveUser = archivedUserSchema.parse(raw)
       await recordWrite(result, user.id, async () => {
-        const synced = await upsertUser(db, user)
+        const synced = await upsertUser(db, user, { memberships: true })
         if (synced) map.set(user.id, synced)
         return [synced === null ? 'blocked' : synced.created ? 'created' : 'existing']
       })
@@ -181,7 +205,11 @@ export function createLoadContext(
     return { map, result }
   })
   const fieldMaps = new Map<FieldEntity, Promise<ReadonlyMap<string, PdField>>>()
-  const index = once(async () => indexDeals(await list('deals'), await list('persons')))
+  // Указатель по полным спискам (архив загрузки, сверка); опрос помечает свой неполным (poll.ts).
+  const index = once(async () => ({
+    ...indexDeals(await list('deals'), await list('persons')),
+    complete: true,
+  }))
   const routes = once(async () => {
     const all: PipedriveRoute[] = await listRoutes(db)
     return new Map(all.map((r) => [r.pipedrivePipelineId, r.projectId]))
@@ -263,7 +291,7 @@ export function recordId(raw: unknown): number | null {
 }
 
 /** Целое id из поля записи или null. */
-function idField(raw: unknown, key: string): number | null {
+export function idField(raw: unknown, key: string): number | null {
   const value = (raw as Record<string, unknown> | null)?.[key]
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null
 }
@@ -359,7 +387,7 @@ export interface EntityDef {
     since: Date,
     ctx: LoadContext,
   ): Promise<Partial<Record<ArchiveList, unknown[]>>>
-  /** Одна запись по id (досвязывание); null — сущность так не читается. */
+  /** Одна запись по id (досвязывание, перечитывание опроса — poll.ts); null — так не читается. */
   fetchOne: ((client: LoadClient, id: number) => Promise<unknown>) | null
   /** Ссылки записи на другие записи (досвязывание). */
   references(raw: unknown): References
@@ -578,6 +606,7 @@ export const ENTITIES: readonly EntityDef[] = [
         db: ctx.db,
         users: (await ctx.users()).map,
         fields: await ctx.fields('deal'),
+        projects: ctx.projects,
       }
       for (const raw of pick(await ctx.list('deals'), only)) {
         const id = recordId(raw) ?? 0
@@ -706,7 +735,7 @@ export const ENTITIES: readonly EntityDef[] = [
     fetchChanged: async (client, since) => ({
       activities: await fetchTasks(client, v2Since(since)),
     }),
-    fetchOne: null,
+    fetchOne: (client, id) => client.get(`/api/v2/activities/${id}`),
     references: (raw) => {
       const refs: References = {}
       const deal = idField(raw, 'deal_id')
@@ -734,6 +763,7 @@ export const ENTITIES: readonly EntityDef[] = [
         db: ctx.db,
         users: (await ctx.users()).map,
         taskTypes: taskTypeIds(await ctx.list('activity_types')),
+        projects: ctx.projects,
       }
       for (const raw of pick(await ctx.list('activities'), only)) {
         await recordWrite(result, recordId(raw) ?? 0, async () =>
@@ -752,7 +782,7 @@ export const ENTITIES: readonly EntityDef[] = [
     issueEntity: 'note',
     fetchAll: async (client) => ({ notes: await fetchNotes(client) }),
     fetchChanged: async (client, since) => ({ notes: await fetchNotes(client, v1Since(since)) }),
-    fetchOne: null,
+    fetchOne: (client, id) => client.get(`/v1/notes/${id}`),
     references: (raw) => {
       const refs: References = {}
       const deal = idField(raw, 'deal_id')
@@ -765,7 +795,7 @@ export const ENTITIES: readonly EntityDef[] = [
     },
     async write(ctx, only) {
       const result = emptyResult()
-      const noteCtx = { db: ctx.db, users: (await ctx.users()).map }
+      const noteCtx = { db: ctx.db, users: (await ctx.users()).map, projects: ctx.projects }
       for (const raw of pick(await ctx.list('notes'), only)) {
         await recordWrite(result, recordId(raw) ?? 0, async () =>
           (await upsertNote(noteCtx, raw)).map((w) => w.outcome),

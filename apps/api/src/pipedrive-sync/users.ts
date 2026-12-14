@@ -10,6 +10,7 @@ import {
   setTransactionProject,
 } from '../members/service.ts'
 import type { PipedriveClient } from '../pipedrive-filters/client.ts'
+import { isSystemOwner } from '../projects/projects.ts'
 import { inSavepoint, sqlState } from '../roles/roles.ts'
 import type { PendingIssues } from './issues.ts'
 import {
@@ -39,6 +40,12 @@ import {
 //   временным паролем новое участие создаётся отключённым, с проблемой MEMBER_NEEDS_REVIEW:
 //   доступ решает администратор проекта. Отключение в Pipedrive отключает участие; обратно синхронизация его не включает —
 //   это решает администратор.
+// - Проход синхронизации (тикет 16, upsertUser с `memberships`): учётная запись, которую
+//   синхронизация блокирует или разблокирует, — это и смена состояния пользователя. Отключён —
+//   участия во всех проектах зеркала отключаются, без включённых участий удаляются сессии;
+//   снова активен — участия, отключённые синхронизацией, включаются обратно. Только при смене и
+//   только у учётной записи по ссылке `user` этого id Pipedrive; учётная запись с паролем и
+//   администратор системы — проблема USER_KEEPS_ACCESS, доступ решает администратор.
 // - Учётную запись (`"user"`) все блокируют первой (FOR NO KEY UPDATE) и читают пароль уже после
 //   блокировки (lockAccount, members/service.ts): выдача пароля, блокировка синхронизацией и
 //   новое участие идут по очереди.
@@ -104,42 +111,53 @@ export async function fetchUsers(client: PipedriveClient): Promise<PipedriveUser
 }
 
 /**
- * Связана ли учётная запись `userId` хоть в одном проекте с другим id Pipedrive, или id
- * `pipedriveId` — с другой учётной записью: тот же конфликт, что ensureMember видит в одном
- * проекте. Ссылки `external_link` живут в проектах (RLS по app.project_id), поэтому транзакция
- * по очереди переключается на каждый проект (как deniedInOtherProjects в members/service.ts), а
- * после проверки снимает проект: дальше она меняет только `"user"`, у которого RLS нет.
+ * Ссылки `user` учётной записи `userId` и id `pipedriveId` во всех проектах:
+ * - `conflict` — учётная запись хоть в одном проекте связана с другим id Pipedrive, или id
+ *   `pipedriveId` — с другой учётной записью (тот же конфликт, что ensureMember видит в одном
+ *   проекте; email в Pipedrive сменили на чужой);
+ * - `linked` — конфликта нет, и хоть в одном проекте ссылка id `pipedriveId` указывает на `userId`;
+ * - `none` — ссылок нет.
+ *
+ * Ссылки `external_link` живут в проектах (RLS по app.project_id), поэтому транзакция по очереди
+ * переключается на каждый проект (как deniedInOtherProjects в members/service.ts), а после
+ * проверки снимает проект.
  */
-async function linkedToOtherPipedriveUser(
+async function userLinkState(
   trx: Transaction<Database>,
   userId: string,
   pipedriveId: number,
-): Promise<boolean> {
+): Promise<'conflict' | 'linked' | 'none'> {
   const externalId = String(pipedriveId)
   const projects = await trx.selectFrom('project').select('id').orderBy('id').execute()
-  let conflict = false
+  let state: 'conflict' | 'linked' | 'none' = 'none'
   for (const { id } of projects) {
     await setTransactionProject(trx, id)
-    const row = await trx
+    const rows = await trx
       .selectFrom('external_link')
-      .select('id')
+      .select(['entity_id', 'external_id'])
       .where('project_id', '=', id)
       .where('entity_type', '=', 'user')
       .where('source', '=', PIPEDRIVE_SOURCE)
-      .where((eb) =>
-        eb.or([
-          eb.and([eb('entity_id', '=', userId), eb('external_id', '<>', externalId)]),
-          eb.and([eb('external_id', '=', externalId), eb('entity_id', '<>', userId)]),
-        ]),
-      )
-      .executeTakeFirst()
-    if (row) {
-      conflict = true
+      .where((eb) => eb.or([eb('entity_id', '=', userId), eb('external_id', '=', externalId)]))
+      .execute()
+    if (rows.some((row) => row.entity_id !== userId || row.external_id !== externalId)) {
+      state = 'conflict'
       break
     }
+    if (rows.length > 0) state = 'linked'
   }
   await setTransactionProject(trx, '')
-  return conflict
+  return state
+}
+
+/** Проход синхронизации (загрузка, опрос, сверка — entities.ts), а не отдельный вызов. */
+export interface UpsertUserOptions {
+  /**
+   * Смена состояния пользователя в Pipedrive меняет и участия его учётной записи
+   * (`switchMemberships`). Без флага upsertUser участий не трогает: участие заводит и отключает
+   * ensureMember, когда пользователь нужен записи (тикет 06).
+   */
+  memberships?: boolean
 }
 
 /**
@@ -147,10 +165,25 @@ async function linkedToOtherPipedriveUser(
  * меняются), нет — создаётся без пароля. Без email — проблема аккаунта `UNKNOWN_USER`
  * (блокирующая для записей пользователя) и null. Новый активный пользователь — проблема
  * `NEW_USER` (не блокирующая: роль решает администратор).
+ *
+ * Блокировку (`banned`) синхронизация ставит и снимает только у учётной записи без пароля, не
+ * администратора системы (isSystemOwner: `admin` среди ролей через запятую) и без конфликта
+ * ссылок (`userLinkState`).
+ * С флагом `memberships` смена блокировки — это и смена состояния пользователя (тикет 16, долг 2;
+ * правило ревью круга 1): в той же транзакции участия переключаются (`switchMemberships`), но
+ * только у учётной записи, на которую указывает ссылка `user` этого id Pipedrive. Нет смены — нет
+ * и обхода проектов: участие, которое администратор включил после отключения синхронизацией,
+ * следующий проход не трогает. Учётная запись с паролем или администратор системы при
+ * отключении в Pipedrive не меняются — проблема аккаунта `USER_KEEPS_ACCESS` (не блокирующая:
+ * доступ решает администратор); пользователь снова активен — она закрывается.
  */
+/** Исход транзакции upsertUser без смены доступа: участия не переключались. */
+const SAME = { keepsAccess: false, kept: [] as readonly string[] }
+
 export async function upsertUser(
   db: Kysely<Database>,
   pdUser: PipedriveUser,
+  options: UpsertUserOptions = {},
 ): Promise<SyncedUser | null> {
   const key = { entity: USER_ENTITY, pipedriveId: pdUser.id, projectId: null }
   const { email } = pdUser
@@ -158,7 +191,7 @@ export async function upsertUser(
     await raiseIssue(db, { ...key, code: 'UNKNOWN_USER', blocking: true })
     return null
   }
-  const synced = await db.transaction().execute(async (trx) => {
+  const outcome = await db.transaction().execute(async (trx) => {
     const banned = !pdUser.active
     // Строка блокируется: временный пароль (members/service.ts) блокирует её же, а пароль
     // lockAccount читает уже после блокировки — пароль не появится между проверкой account и
@@ -179,39 +212,129 @@ export async function upsertUser(
         .returning('id')
         .executeTakeFirst()
       if (inserted) {
-        return { pipedriveId: pdUser.id, userId: inserted.id, active: pdUser.active, created: true }
+        return { synced: { pipedriveId: pdUser.id, userId: inserted.id, created: true }, ...SAME }
       }
       // Учётную запись с этим email успели создать между поиском и вставкой.
       existing = await findExisting()
       if (!existing) throw new Error('учётная запись с этим email пропала в той же транзакции')
     }
+    const synced = { pipedriveId: pdUser.id, userId: existing.id, created: false }
+    if (existing.hasPassword || isSystemOwner(existing))
+      return { synced, ...SAME, keepsAccess: true }
     const ban = banned && !existing.banned
     const unban = !banned && existing.banned && existing.banReason === SYNC_BAN_REASON
-    // Блокировку синхронизация меняет только у учётной записи без пароля и только если та не
-    // связана с другим пользователем Pipedrive: при таком конфликте (п. 4 тикета) ensureMember
-    // вернёт UNKNOWN_USER, а чужую учётную запись блокировать или разблокировать нельзя.
-    if (
-      !existing.hasPassword &&
-      (ban || unban) &&
-      !(await linkedToOtherPipedriveUser(trx, existing.id, pdUser.id))
-    ) {
-      await trx
-        .updateTable('user')
-        .set({
-          banned: ban,
-          ban_reason: ban ? SYNC_BAN_REASON : null,
-          updated_at: sql`now()`,
-        })
-        .where('id', '=', existing.id)
-        .execute()
-    }
-    return { pipedriveId: pdUser.id, userId: existing.id, active: pdUser.active, created: false }
+    if (!ban && !unban) return { synced, ...SAME }
+    // Чужую учётную запись (конфликт ссылок, п. 4 тикета 06 — ensureMember вернёт UNKNOWN_USER)
+    // не блокирует и не разблокирует.
+    const links = await userLinkState(trx, existing.id, pdUser.id)
+    if (links === 'conflict') return { synced, ...SAME }
+    await trx
+      .updateTable('user')
+      .set({ banned: ban, ban_reason: ban ? SYNC_BAN_REASON : null, updated_at: sql`now()` })
+      .where('id', '=', existing.id)
+      .execute()
+    const kept =
+      options.memberships && links === 'linked'
+        ? await switchMemberships(trx, existing.id, ban)
+        : []
+    return { synced, keepsAccess: false, kept }
   })
+  const synced: SyncedUser = { ...outcome.synced, active: pdUser.active }
   await resolveIssue(db, { ...key, code: 'UNKNOWN_USER' })
   if (synced.created && synced.active) {
     await raiseIssue(db, { ...key, code: 'NEW_USER', blocking: false })
   }
+  if (options.memberships && outcome.keepsAccess) {
+    const issue = { ...key, code: 'USER_KEEPS_ACCESS' }
+    if (synced.active) await resolveIssue(db, issue)
+    else await raiseIssue(db, { ...issue, blocking: false })
+  }
+  for (const projectId of outcome.kept) {
+    await raiseIssue(db, { ...key, projectId, code: 'MEMBER_NOT_DISABLED', blocking: false })
+  }
   return synced
+}
+
+/**
+ * Участия учётной записи `userId` при смене состояния пользователя в Pipedrive (тикет 16, долг 2;
+ * ADR 0008 — отключённые переносятся отключёнными). `trx` держит строку `"user"` (lockAccount):
+ * порядок «сначала `"user"`, потом участие» — как у ensureMember и выдачи пароля.
+ *
+ * - Отключён (`disable`): включённые участия во всех проектах зеркала отключаются
+ *   (`disabled_by` null — отключила синхронизация). Отключить не дала база (тимлид, последний
+ *   администратор) — участие остаётся, id проекта возвращается для `MEMBER_NOT_DISABLED`.
+ *   Включённых участий не осталось ни в одном проекте — сессии учётной записи удаляются.
+ * - Снова активен: участия проектов зеркала, отключённые синхронизацией (`disabled_by` null; у
+ *   отключённого администратором проекта там его id), включаются обратно. У такой учётной
+ *   записи нет пароля (иначе блокировки нет), поэтому отключённое участие «на проверку»
+ *   (`MEMBER_NEEDS_REVIEW`, только с временным паролем) сюда не попадает.
+ */
+async function switchMemberships(
+  trx: Transaction<Database>,
+  userId: string,
+  disable: boolean,
+): Promise<string[]> {
+  const projects = await trx
+    .selectFrom('project')
+    .select(['id', 'pipedrive_mirror'])
+    .orderBy('id')
+    .execute()
+  const kept: string[] = []
+  let enabledLeft = false
+  for (const project of projects) {
+    await setTransactionProject(trx, project.id)
+    const members = () =>
+      trx
+        .updateTable('project_member')
+        .where('project_id', '=', project.id)
+        .where('user_id', '=', userId)
+    if (!disable) {
+      if (project.pipedrive_mirror) {
+        await members()
+          .set({ disabled_at: null, updated_at: sql`now()` })
+          .where('disabled_at', 'is not', null)
+          .where('disabled_by', 'is', null)
+          .execute()
+      }
+      continue
+    }
+    if (project.pipedrive_mirror) {
+      try {
+        await inSavepoint(trx, () =>
+          members()
+            .set({ disabled_at: sql`now()`, disabled_by: null, updated_at: sql`now()` })
+            .where('disabled_at', 'is', null)
+            .execute(),
+        )
+      } catch (error) {
+        const state = sqlState(error)
+        if (state !== MEMBER_IS_TEAM_LEAD && state !== LAST_ADMIN) throw error
+        kept.push(project.id)
+      }
+    }
+    const enabled = await trx
+      .selectFrom('project_member')
+      .select('id')
+      .where('project_id', '=', project.id)
+      .where('user_id', '=', userId)
+      .where('disabled_at', 'is', null)
+      .executeTakeFirst()
+    if (enabled) enabledLeft = true
+  }
+  await setTransactionProject(trx, '')
+  if (disable && !enabledLeft)
+    await trx.deleteFrom('session').where('user_id', '=', userId).execute()
+  return kept
+}
+
+/** Учётную запись пользователя заблокировала синхронизация (`SYNC_BAN_REASON`). */
+async function bannedBySync(trx: Transaction<Database>, user: SyncedUser): Promise<boolean> {
+  const row = await trx
+    .selectFrom('user')
+    .select(['banned', 'ban_reason'])
+    .where('id', '=', user.userId)
+    .executeTakeFirst()
+  return row?.banned === true && row.ban_reason === SYNC_BAN_REASON
 }
 
 /**
@@ -229,7 +352,10 @@ export async function upsertUser(
  *   пароль — участие включённое (spec.md: активный — включённое).
  * - Участие есть — роль и команда не меняются; отключён в Pipedrive — участие отключается,
  *   обратно не включается. Отключить не дала база (тимлид, последний администратор) — участие
- *   остаётся, проблема `MEMBER_NOT_DISABLED` (не блокирующая): решает администратор.
+ *   остаётся, проблема `MEMBER_NOT_DISABLED` (не блокирующая): решает администратор. Учётную
+ *   запись, которую заблокировала синхронизация, ensureMember не отключает: её участия
+ *   переключила смена состояния (`switchMemberships`), и включённое теперь участие включил
+ *   администратор (тикет 16, правило ревью круга 1).
  */
 export async function ensureMember(
   trx: Transaction<Database>,
@@ -299,7 +425,7 @@ export async function ensureMember(
         .execute()
     }
   }
-  if (member && !user.active && member.disabled_at === null) {
+  if (member && !user.active && member.disabled_at === null && !(await bannedBySync(trx, user))) {
     try {
       await inSavepoint(trx, () =>
         trx
@@ -337,6 +463,8 @@ export async function ensureOwner(
 ): Promise<{ ownerId: string | null; blocked: boolean }> {
   if (ownerPipedriveId === null) return { ownerId: null, blocked: false }
   const user = users.get(ownerPipedriveId)
+  // Проблемы пользователя — без версии записи (version: null; тикет 16): их закрывает любая
+  // запись, где пользователь сопоставлен, а не только запись не старее той, что их подняла.
   if (!user) {
     // upsertUser не сопоставил пользователя (нет email) — проблема аккаунта.
     issues.raise.push({
@@ -345,13 +473,14 @@ export async function ensureOwner(
       projectId: null,
       code: 'UNKNOWN_USER',
       blocking: true,
+      version: null,
     })
     return { ownerId: null, blocked: true }
   }
   const member = await ensureMember(trx, projectId, user)
-  if (member.issue) issues.raise.push(member.issue)
+  if (member.issue) issues.raise.push({ ...member.issue, version: null })
   if (member.userId === null) return { ownerId: null, blocked: true }
-  const key = { entity: USER_ENTITY, pipedriveId: ownerPipedriveId, projectId }
+  const key = { entity: USER_ENTITY, pipedriveId: ownerPipedriveId, projectId, version: null }
   issues.resolve.push({ ...key, code: 'UNKNOWN_USER' })
   // Участие отключено или пользователь снова активен — проблема больше не о чем.
   if (member.issue?.code !== 'MEMBER_NOT_DISABLED') {

@@ -627,6 +627,35 @@ describe('смена типа поля в Pipedrive', () => {
       [status]: 'Будь-що',
     })
   })
+
+  it('FIELD_TYPE_CHANGED закрывается, когда тип вернулся; FIELD_DELETED — когда поле снова есть (тикет 16)', async () => {
+    const project = await newProject('Повернення поля')
+    const channel = newKey()
+    const gone = newKey()
+    const first = [
+      field('Канал', 'varchar', { key: channel }),
+      field('Тимчасове', 'varchar', { key: gone }),
+    ]
+    await sync(project, first, [channel, gone])
+    // Тип сменили, второе поле удалили — проблемы открыты.
+    await sync(
+      project,
+      [field('Канал', 'enum', { key: channel, options: [{ id: 1, label: 'А' }] })],
+      [channel],
+    )
+    expect(await issues(project.id, channel)).toEqual([
+      { entity: 'deal_field', code: FIELD_TYPE_CHANGED, blocking: false },
+    ])
+    expect(await issues(project.id, gone)).toEqual([
+      { entity: 'deal_field', code: FIELD_DELETED, blocking: false },
+    ])
+    // Тип вернули, поле восстановили — проблемы закрыты.
+    const report = await sync(project, first, [channel, gone])
+    expect(report.retyped).toEqual([])
+    expect(report.deleted).toEqual([])
+    expect(await issues(project.id, channel)).toEqual([])
+    expect(await issues(project.id, gone)).toEqual([])
+  })
 })
 
 describe('поля брони и пакетов', () => {

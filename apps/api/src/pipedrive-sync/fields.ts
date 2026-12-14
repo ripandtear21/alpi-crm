@@ -21,6 +21,7 @@ import {
   type PipedriveEntityType,
   type PipedriveIssue,
   raiseIssue,
+  resolveIssue,
 } from './links.ts'
 
 // Поля 1:1 как в Pipedrive (тикет crm-pipedrive-sync/08; ADR 0008; spec.md, «Поля в проект»).
@@ -240,6 +241,7 @@ export async function syncProjectFields(
     retyped: [],
     unmapped: [],
   }
+  let open: { pipedrive_id: string; code: string }[] = []
   await withSyncProject(db, projectId, async (trx) => {
     const fieldLinks = await linkedIds(trx, 'field')
     const linkedIdsSet = [...fieldLinks.values()]
@@ -342,6 +344,13 @@ export async function syncProjectFields(
     for (const [key, id] of fieldLinks) {
       if (!seen.has(key) && crmById.has(id)) report.deleted.push(key)
     }
+    open = await trx
+      .selectFrom('pipedrive_issue')
+      .select(['pipedrive_id', 'code'])
+      .where('entity', '=', ISSUE_ENTITY[entity])
+      .where('code', 'in', [FIELD_DELETED, FIELD_TYPE_CHANGED])
+      .where('resolved_at', 'is', null)
+      .execute()
   })
 
   const issue = (key: string, code: string): PipedriveIssue => ({
@@ -354,6 +363,21 @@ export async function syncProjectFields(
   for (const key of report.unmapped) await raiseIssue(db, issue(key, UNMAPPED_FIELD))
   for (const key of report.deleted) await raiseIssue(db, issue(key, FIELD_DELETED))
   for (const key of report.retyped) await raiseIssue(db, issue(key, FIELD_TYPE_CHANGED))
+  // Проблема, которой в этом проходе нет, закрывается (тикет 16): поле снова есть в Pipedrive,
+  // вернулось к прежнему типу, или сопоставление снято (ссылки или поля CRM больше нет).
+  const still = new Set([
+    ...report.deleted.map((key) => `${FIELD_DELETED}:${key}`),
+    ...report.retyped.map((key) => `${FIELD_TYPE_CHANGED}:${key}`),
+  ])
+  for (const row of open) {
+    if (still.has(`${row.code}:${row.pipedrive_id}`)) continue
+    await resolveIssue(db, {
+      entity: ISSUE_ENTITY[entity],
+      pipedriveId: row.pipedrive_id,
+      projectId,
+      code: row.code,
+    })
+  }
   return report
 }
 

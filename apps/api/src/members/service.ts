@@ -186,6 +186,8 @@ export interface LockedAccount {
   hasPassword: boolean
   /** Временный пароль ещё не сменён (`must_change_password`). */
   mustChangePassword: boolean
+  /** Роль плагина admin Better Auth (роли через запятую; `isSystemOwner`). */
+  role: string | null
 }
 
 /**
@@ -225,6 +227,7 @@ export async function lockAccount(
       'u.banned',
       'u.ban_reason',
       'u.must_change_password',
+      'u.role',
       hasPassword('u.id').as('has_password'),
     ])
     .where('u.id', '=', locked.id)
@@ -235,6 +238,7 @@ export async function lockAccount(
     banReason: row.ban_reason,
     hasPassword: Boolean(row.has_password),
     mustChangePassword: row.must_change_password,
+    role: row.role,
   }
 }
 

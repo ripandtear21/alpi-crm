@@ -186,6 +186,8 @@ export interface NoteSyncContext {
   db: Kysely<Database>
   /** Пользователи Pipedrive после `upsertUser` (users.ts): id Pipedrive → учётная запись. */
   users: ReadonlyMap<number, SyncedUser>
+  /** Проекты синхронизации (зеркала): корзина и перенос копий — только в них; не задано — все. */
+  projects?: ReadonlySet<string>
 }
 
 /**
@@ -578,15 +580,14 @@ async function retireCopy(
 }
 
 /**
- * Заметка уходит из проекта `projectId` — своя транзакция. С `resolve` её проблемы там
- * закрываются после транзакции (и когда копии нет), если копия не новее версии `updatedAt`.
+ * Заметка уходит из проекта `projectId` — своя транзакция. Её проблемы там закрываются после
+ * транзакции (и когда копии нет), если копия не новее версии `updatedAt`.
  */
 async function retireIn(
   db: Kysely<Database>,
   projectId: string,
   pipedriveId: number,
   updatedAt: Date | null,
-  resolve: boolean,
 ): Promise<Omit<NoteWrite, 'projectId'>> {
   const issues = newIssues()
   const retired = await withSyncProject(db, projectId, async (trx) => {
@@ -598,8 +599,11 @@ async function retireIn(
     const newer = row !== null && updatedAt !== null && isNewer(row.updated_at, updatedAt)
     return { id: row?.id ?? null, outcome, newer }
   })
-  if (resolve && !retired.newer) {
-    issues.resolve.push(...NOTE_ISSUE_CODES.map((code) => noteKey(projectId, pipedriveId, code)))
+  if (!retired.newer) {
+    // Только проблемы не новее этой версии (тикет 16): проблему более новой версии, которую не
+    // записали, повтор этой не закрывает. Проблемы закреплённых (balancePins) — без версии.
+    const keys = NOTE_ISSUE_CODES.map((code) => noteKey(projectId, pipedriveId, code))
+    await flushIssues(db, { raise: [], resolve: keys, version: updatedAt })
   }
   await flushIssues(db, issues)
   return { id: retired.id, outcome: retired.outcome }
@@ -762,12 +766,13 @@ const attached = (pd: PdNote) =>
  * Пишет заметку Pipedrive `raw` (запись `GET /v1/notes`) в проект её записи — своя транзакция
  * `withSyncProject`, затем проблемы. Удалённая (`active_flag = false`) — в корзину во всех
  * проектах с копией. Ушла в другой проект — там пишется, в остальных, когда в новом живая копия
- * этой версии, — в корзину. Сделки, контакты и организации пишутся раньше заметок (spec.md,
+ * этой версии, — в корзину. Проекты — `ctx.projects` (зеркала; не задано — все): копия вне
+ * зеркала не трогается. Сделки, контакты и организации пишутся раньше заметок (spec.md,
  * порядок зависимостей).
  */
 export async function upsertNote(ctx: NoteSyncContext, raw: unknown): Promise<NoteWrite[]> {
   const pd = toNote(raw)
-  if (pd.deleted) return deleteNote(ctx.db, pd.pipedriveId, pd.updatedAt)
+  if (pd.deleted) return deleteNote(ctx.db, pd.pipedriveId, pd.updatedAt, ctx.projects)
   if (!attached(pd)) return [{ projectId: null, id: null, outcome: 'skipped' }]
 
   // Один проход по проектам: копии заметки, её живые записи и открытые проблемы.
@@ -777,7 +782,7 @@ export async function upsertNote(ctx: NoteSyncContext, raw: unknown): Promise<No
     records: Record<TargetKind, string | null>
     issues: boolean
   }[] = []
-  for (const projectId of await projectIds(ctx.db)) {
+  for (const projectId of await projectIds(ctx.db, ctx.projects)) {
     const state = await withProject(ctx.db, projectId, async (trx) => ({
       projectId,
       row: await noteRow(trx, pd.pipedriveId),
@@ -818,7 +823,7 @@ export async function upsertNote(ctx: NoteSyncContext, raw: unknown): Promise<No
   )
 
   // Запись заметки нашлась — связь есть (writeNote поднимет проблему снова, если она пропала).
-  const issues = newIssues()
+  const issues = newIssues(pd.updatedAt)
   issues.resolve.push(noteKey(null, pd.pipedriveId, PENDING_LINK))
   const { current, ...write } = await withSyncProject(ctx.db, projectId, (trx) =>
     writeNote(trx, ctx, projectId, pd, kind, comeBack, issues),
@@ -828,12 +833,13 @@ export async function upsertNote(ctx: NoteSyncContext, raw: unknown): Promise<No
   if (!current) return writes
 
   // В проекте заметки живая копия этой версии — копии в других проектах в корзину, и при повторе
-  // той же версии (прерванный перенос доделывается). Проблемы других проектов закрывает только
-  // состоявшаяся запись: повтор без записи не закрывает проблемы более новой версии.
-  const written = write.outcome === 'created' || write.outcome === 'updated'
+  // той же версии (прерванный перенос доделывается). Проблемы других проектов закрывает и повтор
+  // без записи, но только не новее этой версии (тикет 16): сбой закрытия после коммита (долг
+  // тикета 14) доделывает следующий проход той же версии — ночная сверка, — а проблему более
+  // новой версии повтор не закрывает.
   for (const other of others) {
-    if (other.row === null && !(written && other.issues)) continue
-    const retired = await retireIn(ctx.db, other.projectId, pd.pipedriveId, pd.updatedAt, written)
+    if (other.row === null && !other.issues) continue
+    const retired = await retireIn(ctx.db, other.projectId, pd.pipedriveId, pd.updatedAt)
     if (retired.id !== null) writes.push({ projectId: other.projectId, ...retired })
   }
   return writes
@@ -842,16 +848,18 @@ export async function upsertNote(ctx: NoteSyncContext, raw: unknown): Promise<No
 /**
  * Заметка удалена в Pipedrive: во всех проектах копии — в корзину (retireIn), проблемы заметки
  * закрываются и там, где копии нет. Итог — по проектам с копией; копии нигде нет — `skipped`.
+ * `projects` — только эти проекты (опрос и сверка — проекты зеркала).
  */
 async function deleteNote(
   db: Kysely<Database>,
   pipedriveId: number,
   updatedAt: Date | null,
+  projects?: ReadonlySet<string>,
 ): Promise<NoteWrite[]> {
   await flushIssues(db, { raise: [], resolve: [noteKey(null, pipedriveId, PENDING_LINK)] })
   const writes: NoteWrite[] = []
-  for (const projectId of await projectIds(db)) {
-    const retired = await retireIn(db, projectId, pipedriveId, updatedAt, true)
+  for (const projectId of await projectIds(db, projects)) {
+    const retired = await retireIn(db, projectId, pipedriveId, updatedAt)
     if (retired.id !== null) writes.push({ projectId, ...retired })
   }
   return writes.length > 0 ? writes : [{ projectId: null, id: null, outcome: 'skipped' }]
@@ -861,14 +869,16 @@ async function deleteNote(
  * Удаление заметки в Pipedrive без её записи (тикет 16: ночная сверка по набору id — удалённые
  * заметки списком не приходят): копии во всех проектах — в корзину, ссылка остаётся, проблемы
  * заметки закрываются. `updatedAt` — время удаления, если известно: копия новее его не
- * трогается. Возвращает проекты, где копия ушла в корзину.
+ * трогается. Возвращает проекты, где копия ушла в корзину. `projects` — только эти проекты
+ * (опрос и сверка — проекты зеркала).
  */
 export async function trashLinked(
   db: Kysely<Database>,
   pipedriveId: number,
   updatedAt: Date | null = null,
+  projects?: ReadonlySet<string>,
 ): Promise<string[]> {
-  const writes = await deleteNote(db, pipedriveId, updatedAt)
+  const writes = await deleteNote(db, pipedriveId, updatedAt, projects)
   return writes.flatMap((w) => (w.outcome === 'trashed' && w.projectId ? [w.projectId] : []))
 }
 

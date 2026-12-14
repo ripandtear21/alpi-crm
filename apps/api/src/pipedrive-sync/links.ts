@@ -1,5 +1,5 @@
 import { type Database, withProject } from '@alpi/db'
-import { type Kysely, sql, type Transaction } from 'kysely'
+import { type ExpressionBuilder, type Kysely, sql, type Transaction } from 'kysely'
 
 // Сопоставление id Pipedrive с записями CRM и проблемы синхронизации (тикет
 // crm-pipedrive-sync/02; spec.md, «Модель данных»). Одна точка для всех тикетов записи.
@@ -164,6 +164,12 @@ export interface PipedriveIssueKey {
   projectId: string | null
   /** `NO_ROUTE`, `UNKNOWN_USER`, `PENDING_LINK`… — заглавные латинские буквы, цифры и `_`. */
   code: string
+  /**
+   * Версия записи Pipedrive (`update_time`; тикет 16, миграция 0060). У открытия — версия, которая
+   * подняла проблему (хранится самая новая); у закрытия — закрываются только проблемы без версии
+   * или не новее её. Не задана — закрывается любая (удаление, объединение).
+   */
+  version?: Date | null
 }
 
 export interface PipedriveIssue extends PipedriveIssueKey {
@@ -179,10 +185,11 @@ export interface PipedriveIssue extends PipedriveIssueKey {
 export async function raiseIssue(db: Kysely<Database>, issue: PipedriveIssue): Promise<void> {
   const pipedriveId = String(issue.pipedriveId)
   const { projectId } = issue
+  const version = issue.version ?? null
   if (projectId === null) {
     await sql`
       select pipedrive_account_issue_raise(${issue.entity}, ${pipedriveId}, ${issue.code},
-        ${issue.blocking})
+        ${issue.blocking}, ${version}::timestamptz)
     `.execute(db)
     return
   }
@@ -195,24 +202,35 @@ export async function raiseIssue(db: Kysely<Database>, issue: PipedriveIssue): P
         pipedrive_id: pipedriveId,
         code: issue.code,
         blocking: issue.blocking,
+        source_time: version,
       })
       .onConflict((oc) =>
         oc
           .columns(['entity', 'pipedrive_id', 'code', 'project_id'])
           .where('resolved_at', 'is', null)
-          .doUpdateSet({ last_seen_at: sql`now()`, blocking: issue.blocking }),
+          .doUpdateSet({
+            last_seen_at: sql`now()`,
+            blocking: issue.blocking,
+            // Самая новая версия: опоздавшая старая её не понижает (greatest пропускает null).
+            source_time: sql`greatest(pipedrive_issue.source_time, excluded.source_time)`,
+          }),
       )
       .execute(),
   )
 }
 
-/** Закрывает открытую проблему (`resolved_at`). Возвращает число закрытых строк (0 или 1). */
+/**
+ * Закрывает открытую проблему (`resolved_at`); с версией `key.version` — только проблему без
+ * версии или не новее её. Возвращает число закрытых строк (0 или 1).
+ */
 export async function resolveIssue(db: Kysely<Database>, key: PipedriveIssueKey): Promise<number> {
   const pipedriveId = String(key.pipedriveId)
   const { projectId } = key
+  const version = key.version ?? null
   if (projectId === null) {
     const { rows } = await sql<{ resolved: number }>`
-      select pipedrive_account_issue_resolve(${key.entity}, ${pipedriveId}, ${key.code}) as resolved
+      select pipedrive_account_issue_resolve(${key.entity}, ${pipedriveId}, ${key.code},
+        ${version}::timestamptz) as resolved
     `.execute(db)
     return rows[0]?.resolved ?? 0
   }
@@ -225,7 +243,19 @@ export async function resolveIssue(db: Kysely<Database>, key: PipedriveIssueKey)
       .where('pipedrive_id', '=', pipedriveId)
       .where('code', '=', key.code)
       .where('resolved_at', 'is', null)
+      .where(notNewerThan(version))
       .executeTakeFirst(),
   )
   return Number(result.numUpdatedRows)
+}
+
+/**
+ * Отбор проблем, которые версия `version` может закрыть: без версии или не новее её. Для
+ * закрытия проблем пачкой внутри транзакции записи (deals.ts).
+ */
+export function notNewerThan(version: Date | null) {
+  return (eb: ExpressionBuilder<Database, 'pipedrive_issue'>) =>
+    version === null
+      ? eb.lit(true)
+      : eb.or([eb('source_time', 'is', null), eb('source_time', '<=', version)])
 }

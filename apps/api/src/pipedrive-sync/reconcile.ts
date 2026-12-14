@@ -1,0 +1,572 @@
+import { type Database, withProject } from '@alpi/db'
+import { type Kysely, type RawBuilder, sql } from 'kysely'
+import type { ArchiveList } from './archive.ts'
+import { trySyncLock } from './context.ts'
+import {
+  ENTITIES,
+  type EntityDef,
+  type EntityResult,
+  emptyResult,
+  entityDef,
+  LOAD_ENTITIES,
+  type LoadContext,
+  type LoadEntity,
+  recordId,
+} from './entities.ts'
+import { trashLinked as trashLead } from './leads.ts'
+import { PIPEDRIVE_SOURCE } from './links.ts'
+import { pdTime, sameTime } from './pd-schema.ts'
+import { type PipelineRow, pipelineRows } from './pipeline-report.ts'
+import {
+  isRefreshEntity,
+  logUnwritten,
+  mirrorProjects,
+  oneRecord,
+  prepareContext,
+  type RecordFailure,
+  type RefreshEntity,
+  readCursors,
+  refreshRecord,
+  type SyncOptions,
+} from './poll.ts'
+import { projectIds } from './trash-links.ts'
+
+// Ночная полная сверка Pipedrive и CRM (тикет crm-pipedrive-sync/16; spec.md, «Поток
+// изменений», «Конфликты»; решение владельца по В4 — удалённое в Pipedrive в корзину CRM).
+//
+// - Полные списки всех сущностей реестра (entities.ts) против ссылок CRM (external_link) во всех
+//   проектах. Запись, корзина и объединение — обычным путём модулей сущностей, только проекты
+//   зеркала. Списки, которые следующим шагам не нужны, отпускаются (releaseExcept, как загрузка).
+// - Записываются заново: записи без живой копии в CRM (пропущенные опросом, стёртые очисткой
+//   корзины — ссылка ведёт в никуда, запись создаётся заново), с другим `update_time` (запись
+//   изменилась во время выгрузки загрузки или не записалась из-за ошибки одной записи, долг
+//   тикета 15), с открытой проблемой (досвязывание, вытесненная сделка, сбой закрытия проблемы
+//   после коммита — долг тикета 14), копии контакта или организации без владельца при
+//   ответственном в Pipedrive (тикет 09), задачи и заметки не в проекте своей сделки (перенос
+//   сделки) или на записи в корзине (объединение организации, контакта, сделки), сделки на
+//   контакте в корзине (объединение персон, которое не смогло перенести открытую сделку).
+// - Живой копии в CRM нет записи в Pipedrive — запись перечитывается по id: нет (404, 410) —
+//   копии в корзину (не стираются), `merged_to_id` — объединение, есть — запись. Удаление без
+//   подтверждения по id не делается: неполный список Pipedrive не уводит CRM в корзину.
+//   Подозрительно много таких записей (больше SUSPICIOUS_GONE и пятой части живых копий) — шаг
+//   удаления сущности пропускается с записью в журнал. Отказ Pipedrive по одной записи (403 без
+//   429, 500) — в `failed` и журнал, сверка идёт дальше.
+// - Ссылки не числом (контакт-заглушка сделки без персоны `no-person:<id сделки>`, тикет 11) —
+//   не записи Pipedrive: сверка их не трогает.
+// - Товары сделок пишутся по всем сделкам: удаление строки товара и строка, которую не
+//   записали (товара не было в каталоге), догоняются (долг тикета 12).
+// - Лиды (тикет 17): лид по id не перечитывается (клиент не пускает путь с uuid), поэтому
+//   удаление подтверждается двумя сверками подряд: живые копии лидов, которых нет ни в активных,
+//   ни в архивных в этой и в прошлой сверке (`leadsMissing` итога), — в корзину до записи сделок
+//   (сделка из превращённого лида пишется той же сверкой, без OPEN_DEAL_CONFLICT); пропавший
+//   один раз только запоминается — сразу, а список прошлой сверки стирается в начале: сверка,
+//   оборвавшаяся до лидов, не оставляет устаревшего списка. Затем все лиды пишутся по версии: лид, ждавший контакт
+//   (PENDING_LINK), дописывается, лид из списка с копией в корзине возвращается (leads.ts).
+// - Итог — числа и суммы сделок по воронкам и этапам в обеих системах (pipeline-report.ts) —
+//   в `pipedrive_cursor.backfill_state` строки `reconcile` для отчёта тикета 21; у курсоров
+//   сущностей — `last_full_at`.
+
+/** Строка `pipedrive_cursor` с итогом сверки. */
+export const RECONCILE_STATE_ENTITY = 'reconcile'
+
+/** Сколько исчезнувших из Pipedrive записей сущности перечитывать без подозрений. */
+export const SUSPICIOUS_GONE = 200
+
+/** Копия записи Pipedrive в проекте CRM. */
+interface Copy {
+  projectId: string
+  /** id записи CRM, на которую ведёт ссылка. */
+  entityId: string
+  /** Строка есть и не в корзине. */
+  live: boolean
+  updatedAt: Date | null
+  /** Копия контакта или организации без владельца. */
+  ownerMissing: boolean
+  /**
+   * Задача или заметка на записи (сделке, контакте, организации) в корзине; сделка на контакте
+   * в корзине.
+   */
+  attachedTrashed: boolean
+}
+
+export interface ReconcileEntity {
+  name: LoadEntity
+  /** Записей в полном списке Pipedrive. */
+  records: number
+  /** Записаны заново. */
+  rewritten: number
+  /** Живые копии без записи в Pipedrive: перечитаны по id. */
+  gone: { trashed: number; merged: number; written: number; skipped: number }
+  result: EntityResult
+}
+
+export interface ReconcileResult {
+  /** Как у опроса (PollResult): `done`, `no-mirror`, `no-load`, `busy`. */
+  status: 'done' | 'no-mirror' | 'no-load' | 'busy'
+  entities: ReconcileEntity[]
+  pipelines: PipelineRow[]
+  /** Записи, которые не прочитались по id (отказ Pipedrive по одной записи). */
+  failed: RecordFailure[]
+}
+
+const skipped = (status: ReconcileResult['status']): ReconcileResult => ({
+  status,
+  entities: [],
+  pipelines: [],
+  failed: [],
+})
+
+const report = (name: LoadEntity, result: EntityResult, records = 0): ReconcileEntity => ({
+  name,
+  records,
+  rewritten: 0,
+  gone: { trashed: 0, merged: 0, written: 0, skipped: 0 },
+  result,
+})
+
+/** Ночная полная сверка. */
+export async function runReconcile(opts: SyncOptions): Promise<ReconcileResult> {
+  const projects = await mirrorProjects(opts.db)
+  if (projects.size === 0) return skipped('no-mirror')
+  const run = await trySyncLock(opts.db, () => reconcile(opts, projects))
+  if (!run.locked) {
+    opts.log('Сверка Pipedrive пропущена: идёт загрузка, опрос или другая сверка')
+    return skipped('busy')
+  }
+  return run.value
+}
+
+async function reconcile(
+  opts: SyncOptions,
+  projects: ReadonlySet<string>,
+): Promise<ReconcileResult> {
+  const startedAt = opts.now()
+  if (!(await readCursors(opts.db)).has('deal')) {
+    opts.log('Сверка Pipedrive пропущена: первичной загрузки не было (pipedrive-sync load)')
+    return skipped('no-load')
+  }
+  // Пользователи, справочники и описания полей — свежие, в контексте (prepareContext); сверка
+  // пишет поля по полным спискам.
+  const { db, client, now, log } = opts
+  // Список пропавших лидов прошлой сверки забирается и стирается до чтения Pipedrive: сверка,
+  // оборвавшаяся до своей проверки лидов, не оставляет следующей устаревший список.
+  const missingBefore = await takeMissingLeads(db)
+  const { ctx } = await prepareContext({ db, client, now, log }, projects, true)
+  for (const def of ENTITIES) {
+    if (def.name === 'user' || def.name === 'dictionary' || def.name === 'field') continue
+    const lists = await def.fetchAll(opts.client, ctx)
+    for (const [list, items] of Object.entries(lists)) ctx.setList(list as ArchiveList, items ?? [])
+  }
+
+  const failed: RecordFailure[] = []
+  const entities: ReconcileEntity[] = []
+  entities.push(report('user', (await ctx.users()).result, (await ctx.list('users')).length))
+  entities.push(report('dictionary', await entityDef('dictionary').write(ctx)))
+  entities.push(report('field', await entityDef('field').write(ctx)))
+
+  // Лиды, которых нет ни в активных, ни в архивных две сверки подряд (удалены, в том числе
+  // превращены в сделку), — в корзину до записи сделок: сделка из превращённого лида не
+  // упирается в сделку-лид (OPEN_DEAL_CONFLICT) и пишется этой же сверкой.
+  const leadRecords = [...(await ctx.list('leads')), ...(await ctx.list('archived_leads'))]
+  const leads = await trashGoneLeads(opts, ctx.projects, leadRecords, missingBefore)
+  await saveMissingLeads(opts.db, leads.missing)
+
+  /** Проект живой копии сделки по id Pipedrive (для задач и заметок). */
+  const dealProjects = new Map<number, string>()
+  let pipelines: PipelineRow[] | null = null
+  for (const [i, def] of ENTITIES.entries()) {
+    if (def.name === 'deal_product') {
+      // Товары — по всем сделкам: удаление строки и незаписанная строка догоняются.
+      const deals = await ctx.list('deals')
+      entities.push(report('deal_product', await def.write(ctx), deals.length))
+      // Итог по воронкам — после записи всех сделок (и сделок-лидов) с товарами.
+      pipelines = await pipelineRows(ctx)
+    } else if (def.name === 'lead') {
+      // Лиды — все (запись по версии): лид, ждавший контакт (PENDING_LINK; досвязывание
+      // загрузки лиды не повторяет — id лида uuid), дописывается.
+      const entry = report('lead', await def.write(ctx), leadRecords.length)
+      entry.gone.trashed = leads.trashed
+      entities.push(entry)
+    } else if (isRefreshEntity(def.name) && def.cursorList !== null) {
+      const list = def.cursorList
+      entities.push(await compare(opts, ctx, def, def.name, list, dealProjects, failed))
+    }
+    // Списки, которые следующим шагам не нужны, — отпустить; воронки и этапы — до итога.
+    const keep = new Set(ENTITIES.slice(i + 1).flatMap((later) => later.needs))
+    if (pipelines === null) for (const list of ['stages', 'deals'] as const) keep.add(list)
+    ctx.releaseExcept(keep)
+  }
+
+  const rows = pipelines ?? (await pipelineRows(ctx))
+  await saveReport(opts.db, startedAt, entities, rows, leads.missing)
+  logUnwritten(opts.log, 'Сверка Pipedrive', entities, failed, '')
+  return { status: 'done', entities, pipelines: rows, failed }
+}
+
+/**
+ * Сверка записей сущности `entity` по копиям CRM: записать заново те, что требуют (needsWrite),
+ * и перечитать по id живые копии, которых нет в полном списке Pipedrive.
+ */
+async function compare(
+  opts: SyncOptions,
+  ctx: LoadContext,
+  def: EntityDef,
+  entity: RefreshEntity,
+  list: ArchiveList,
+  dealProjects: Map<number, string>,
+  failed: RecordFailure[],
+): Promise<ReconcileEntity> {
+  const records = await ctx.list(list)
+  // Перечитывание сделки заменяет и список товаров: следующему шагу нужен полный.
+  const dealProducts = entity === 'deal' ? await ctx.list('deal_products') : []
+  const copies = await crmCopies(opts.db, entity)
+  if (entity === 'deal') {
+    for (const [id, found] of copies) {
+      const live = found.find((c) => c.live)
+      if (live) dealProjects.set(id, live.projectId)
+    }
+  }
+  const issues = await openIssueIds(opts.db, def)
+  const pd = new Map<number, unknown>()
+  for (const raw of records) {
+    const id = recordId(raw)
+    if (id !== null) pd.set(id, raw)
+  }
+  const owners = await ownerProjects(ctx, entity)
+  const toWrite = new Set<number>()
+  for (const [id, raw] of pd) {
+    const found = copies.get(id) ?? []
+    if (needsWrite(entity, raw, found, issues.has(id), dealProjects, owners(id, found))) {
+      toWrite.add(id)
+    }
+  }
+  const entry = report(
+    def.name,
+    toWrite.size > 0 ? await def.write(ctx, toWrite) : emptyResult(),
+    records.length,
+  )
+  entry.rewritten = toWrite.size
+
+  // Живые копии, которых нет в полном списке: перечитать по id. Ссылка проигравшей объединения
+  // ведёт на копию победителя (mergeLinked) — это копия записи из списка, не исчезнувшая.
+  const listed = new Set<string>()
+  for (const [id, found] of copies) {
+    if (!pd.has(id)) continue
+    for (const c of found) if (c.live) listed.add(`${c.projectId}:${c.entityId}`)
+  }
+  const gone = [...copies]
+    .filter(
+      ([id, found]) =>
+        !pd.has(id) && found.some((c) => c.live && !listed.has(`${c.projectId}:${c.entityId}`)),
+    )
+    .map(([id]) => id)
+  const liveCount = [...copies.values()].filter((found) => found.some((c) => c.live)).length
+  if (gone.length > SUSPICIOUS_GONE && gone.length > liveCount / 5) {
+    opts.log(
+      `Сверка Pipedrive: ${def.name} — ${gone.length} живых копий нет в списке Pipedrive (из ${liveCount}); удаление пропущено, проверьте список`,
+    )
+    return entry
+  }
+  for (const id of gone) {
+    const outcome = await oneRecord(failed, entity, id, () => refreshRecord(opts, ctx, entity, id))
+    if (outcome !== null) entry.gone[outcome] += 1
+  }
+  // Перечитывание заменило список сущности одной записью: следующим шагам нужен полный.
+  if (gone.length > 0) {
+    ctx.setList(list, records)
+    if (entity === 'deal') ctx.setList('deal_products', dealProducts)
+  }
+  return entry
+}
+
+/**
+ * Проекты, где запись контакта или организации ставит владельца копии (право на участие,
+ * contacts.ts): проекты маршрутов её сделок по полному указателю, а у контакта без сделок с
+ * единственной копией в проекте по умолчанию — он (долг тикета 09). В остальных проектах копия
+ * без владельца — норма, перезапись её не меняет.
+ */
+async function ownerProjects(
+  ctx: LoadContext,
+  entity: RefreshEntity,
+): Promise<(id: number, copies: Copy[]) => ReadonlySet<string>> {
+  if (entity !== 'contact' && entity !== 'organization') return () => new Set()
+  const index = await ctx.index()
+  const routes = await ctx.routes()
+  const defaultProject = await ctx.defaultProject()
+  return (id, copies) => {
+    const pipelines = entity === 'contact' ? index.persons.get(id) : index.organizations.get(id)
+    const projects = new Set<string>()
+    for (const pipeline of pipelines ?? []) {
+      const project = routes.get(pipeline)
+      if (project !== undefined) projects.add(project)
+    }
+    if (
+      entity === 'contact' &&
+      projects.size === 0 &&
+      copies.length === 1 &&
+      copies[0]?.projectId === defaultProject
+    ) {
+      projects.add(defaultProject)
+    }
+    return projects
+  }
+}
+
+/**
+ * Лиды, удалённые в Pipedrive: живые копии лидов (ссылка `lead`) в проектах зеркала `projects`,
+ * которых нет в полных списках `listed` (активные и архивные) ни в этой, ни в прошлой сверке
+ * (`before` — `leadsMissing` прошлой сверки, takeMissingLeads), — в корзину (leads.ts,
+ * trashLinked). Пропавший один раз только запоминается (`missing` — saveMissingLeads): неполный
+ * список Pipedrive за одну ночь лид в корзину не уводит, а вернувшийся в список лид его копию из
+ * корзины возвращает (writeLead).
+ */
+async function trashGoneLeads(
+  opts: SyncOptions,
+  projects: ReadonlySet<string>,
+  listed: unknown[],
+  before: ReadonlySet<string>,
+): Promise<{ trashed: number; missing: string[] }> {
+  const present = new Set(listed.map((raw) => String((raw as { id?: unknown } | null)?.id)))
+  const missing = new Set<string>()
+  for (const projectId of projects) {
+    const rows = await withProject(opts.db, projectId, (trx) =>
+      trx
+        .selectFrom('external_link')
+        .innerJoin('deal', (join) =>
+          join.on(sql`deal.id::text`, '=', sql.ref('external_link.entity_id')),
+        )
+        .select('external_link.external_id')
+        .where('external_link.entity_type', '=', 'lead')
+        .where('external_link.source', '=', PIPEDRIVE_SOURCE)
+        .where('deal.deleted_at', 'is', null)
+        .execute(),
+    )
+    for (const r of rows) if (!present.has(r.external_id)) missing.add(r.external_id)
+  }
+  if (missing.size > SUSPICIOUS_GONE && missing.size > present.size / 5) {
+    opts.log(
+      `Сверка Pipedrive: lead — ${missing.size} живых копий нет в списке Pipedrive; удаление пропущено, проверьте список`,
+    )
+    return { trashed: 0, missing: [] }
+  }
+  // shortcut: лид не перечитывается по id, как остальные записи, — клиент Pipedrive не пускает
+  // путь с uuid (`/v1/leads/<uuid>`, SAFE_PATH в pipedrive-filters/client.ts); удаление — по
+  // отсутствию в обоих полных списках две сверки подряд под тем же порогом подозрительно
+  // большого числа. when приёмнику вебхука (эпик запуска) понадобится перечитывать лид по id —
+  // разрешить «-» в пути клиента и проверять здесь так же по id.
+  let trashed = 0
+  for (const id of missing) {
+    if (!before.has(id)) continue
+    if ((await trashLead(opts.db, id, null, projects)).length > 0) trashed += 1
+  }
+  return { trashed, missing: [...missing] }
+}
+
+/**
+ * Лиды, которых не было в списках Pipedrive в прошлую сверку (`leadsMissing` строки `reconcile`):
+ * прочитать и стереть. Список доверяется только сверке, дошедшей до проверки лидов сразу после
+ * той, что его записала (saveMissingLeads).
+ */
+async function takeMissingLeads(db: Kysely<Database>): Promise<Set<string>> {
+  const row = await db
+    .selectFrom('pipedrive_cursor')
+    .select('backfill_state')
+    .where('entity', '=', RECONCILE_STATE_ENTITY)
+    .executeTakeFirst()
+  const value = row?.backfill_state?.leadsMissing
+  await sql`
+    update pipedrive_cursor set backfill_state = backfill_state - 'leadsMissing'
+    where entity = ${RECONCILE_STATE_ENTITY}
+  `.execute(db)
+  return new Set(Array.isArray(value) ? value.filter((v) => typeof v === 'string') : [])
+}
+
+/** Запомнить лиды, которых нет в списках Pipedrive (`leadsMissing`), сразу после проверки. */
+async function saveMissingLeads(db: Kysely<Database>, missing: string[]): Promise<void> {
+  const state = JSON.stringify({ leadsMissing: missing })
+  await sql`
+    insert into pipedrive_cursor (entity, backfill_state)
+    values (${RECONCILE_STATE_ENTITY}, ${state}::jsonb)
+    on conflict (entity) do update set backfill_state =
+      coalesce(pipedrive_cursor.backfill_state, '{}'::jsonb) || excluded.backfill_state
+  `.execute(db)
+}
+
+/** Записать ли запись Pipedrive `raw` заново (см. заголовок модуля). */
+function needsWrite(
+  entity: RefreshEntity,
+  raw: unknown,
+  copies: Copy[],
+  hasIssue: boolean,
+  dealProjects: ReadonlyMap<number, string>,
+  ownerProjects: ReadonlySet<string>,
+): boolean {
+  if (hasIssue) return true
+  const live = copies.filter((c) => c.live)
+  if (live.length === 0) return true
+  const record = raw as { update_time?: unknown; owner_id?: unknown; deal_id?: unknown }
+  const time = typeof record.update_time === 'string' ? pdTime(record.update_time) : null
+  if (time && live.some((c) => c.updatedAt === null || !sameTime(time, c.updatedAt))) return true
+  if (
+    (entity === 'contact' || entity === 'organization') &&
+    typeof record.owner_id === 'number' &&
+    record.owner_id > 0 &&
+    live.some((c) => c.ownerMissing && ownerProjects.has(c.projectId))
+  ) {
+    return true
+  }
+  if (live.some((c) => c.attachedTrashed)) return true
+  if (entity === 'task' || entity === 'note') {
+    const dealProject =
+      typeof record.deal_id === 'number' ? dealProjects.get(record.deal_id) : undefined
+    if (dealProject !== undefined && live.some((c) => c.projectId !== dealProject)) return true
+  }
+  return false
+}
+
+/** Признаки копии, свои у таблицы сущности. */
+function copyColumns(entity: RefreshEntity): {
+  owner: RawBuilder<boolean>
+  attached: RawBuilder<boolean>
+} {
+  const trashed = (table: 'deal' | 'contact' | 'organization', column: string) =>
+    sql<boolean>`exists (
+      select 1 from ${sql.table(table)} r
+      where r.id = ${sql.ref(`t.${column}`)} and r.deleted_at is not null
+    )`
+  switch (entity) {
+    case 'organization':
+    case 'contact':
+      return { owner: sql<boolean>`t.owner_id is null`, attached: sql<boolean>`false` }
+    case 'deal':
+      // Сделка на контакте в корзине: объединение персон не перенесло открытую сделку
+      // (deal_one_open_per_contact) — запись той же версии ставит контакт-победителя (deals.ts).
+      return { owner: sql<boolean>`false`, attached: trashed('contact', 'primary_contact_id') }
+    case 'task':
+      return {
+        owner: sql<boolean>`false`,
+        attached: sql<boolean>`(${trashed('deal', 'deal_id')} or ${trashed('organization', 'organization_id')})`,
+      }
+    case 'note':
+      return {
+        owner: sql<boolean>`false`,
+        attached: sql<boolean>`(${trashed('deal', 'deal_id')} or ${trashed('contact', 'contact_id')} or ${trashed('organization', 'organization_id')})`,
+      }
+  }
+}
+
+/**
+ * Копии записей Pipedrive сущности `entity` во всех проектах: id Pipedrive → копии. Ссылка без
+ * строки (стёрла очистка корзины) — копия не живая. Ссылки не числом (заглушки `no-person:`) —
+ * не записи Pipedrive, пропускаются.
+ */
+async function crmCopies(
+  db: Kysely<Database>,
+  entity: RefreshEntity,
+): Promise<Map<number, Copy[]>> {
+  const copies = new Map<number, Copy[]>()
+  const { owner, attached } = copyColumns(entity)
+  for (const projectId of await projectIds(db)) {
+    const { rows } = await withProject(db, projectId, (trx) =>
+      sql<{
+        external_id: string
+        entity_id: string
+        exists: boolean
+        live: boolean
+        updated_at: Date | null
+        owner_missing: boolean
+        attached_trashed: boolean
+      }>`
+        select l.external_id, l.entity_id, t.id is not null as exists,
+          (t.id is not null and t.deleted_at is null) as live, t.updated_at,
+          coalesce(${owner}, false) as owner_missing,
+          coalesce(${attached}, false) as attached_trashed
+        from external_link l
+        left join ${sql.table(entity)} t on t.id::text = l.entity_id
+        where l.entity_type = ${entity} and l.source = ${PIPEDRIVE_SOURCE}
+          and l.external_id ~ '^[0-9]{1,15}$'
+      `.execute(trx),
+    )
+    for (const row of rows) {
+      const id = Number(row.external_id)
+      const list = copies.get(id) ?? []
+      list.push({
+        projectId,
+        entityId: row.entity_id,
+        live: row.live,
+        updatedAt: row.updated_at === null ? null : new Date(row.updated_at),
+        ownerMissing: row.exists && row.owner_missing,
+        attachedTrashed: row.exists && row.attached_trashed,
+      })
+      copies.set(id, list)
+    }
+  }
+  return copies
+}
+
+/** id Pipedrive записей сущности с открытой проблемой — в любом проекте и без проекта. */
+async function openIssueIds(db: Kysely<Database>, def: EntityDef): Promise<Set<number>> {
+  const ids = new Set<number>()
+  if (def.issueEntity === null) return ids
+  const entity = def.issueEntity
+  const put = (value: string) => {
+    const id = Number(value)
+    if (Number.isSafeInteger(id) && id > 0) ids.add(id)
+  }
+  for (const projectId of await projectIds(db)) {
+    const rows = await withProject(db, projectId, (trx) =>
+      trx
+        .selectFrom('pipedrive_issue')
+        .select('pipedrive_id')
+        .where('entity', '=', entity)
+        .where('resolved_at', 'is', null)
+        .execute(),
+    )
+    for (const r of rows) put(r.pipedrive_id)
+  }
+  const { rows } = await sql<{ pipedrive_id: string }>`
+    select pipedrive_id from pipedrive_account_issues()
+    where entity = ${entity} and resolved_at is null
+  `.execute(db)
+  for (const r of rows) put(r.pipedrive_id)
+  return ids
+}
+
+/**
+ * Итог сверки — строка `reconcile` в `pipedrive_cursor` (`backfill_state`: время, числа по
+ * сущностям, сделки по воронкам и этапам, лиды, которых нет в списках, — `leadsMissing`),
+ * `last_full_at` — у неё и у курсоров сущностей.
+ */
+async function saveReport(
+  db: Kysely<Database>,
+  at: Date,
+  entities: ReconcileEntity[],
+  pipelines: PipelineRow[],
+  leadsMissing: string[],
+): Promise<void> {
+  const state = JSON.stringify({
+    at: at.toISOString(),
+    entities: entities.map((e) => ({
+      name: e.name,
+      records: e.records,
+      rewritten: e.rewritten,
+      gone: e.gone,
+      outcomes: e.result.outcomes,
+      failed: e.result.failed.length,
+    })),
+    pipelines,
+    leadsMissing,
+  })
+  await db
+    .insertInto('pipedrive_cursor')
+    .values({ entity: RECONCILE_STATE_ENTITY, last_full_at: at, backfill_state: state })
+    .onConflict((oc) =>
+      oc.column('entity').doUpdateSet({ last_full_at: at, backfill_state: state }),
+    )
+    .execute()
+  await db
+    .updateTable('pipedrive_cursor')
+    .set({ last_full_at: at })
+    .where('entity', 'in', [...LOAD_ENTITIES])
+    .execute()
+}
