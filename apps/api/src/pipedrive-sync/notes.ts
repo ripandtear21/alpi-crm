@@ -78,7 +78,8 @@ import { ensureOwner, type SyncedUser } from './users.ts'
 //   Не больше MAX_PINNED_NOTES живых закреплённых у записи — первые по времени закрепления
 //   (balancePins); остальные не закреплены и ждут с не блокирующей проблемой NOTE_PIN_LIMIT,
 //   а освободилось место (открепили, удалили, увели к другой записи) — его занимает самая ранняя
-//   из ждущих. Закрепление — update заметки: «Час оновлення» сделки не сдвигается.
+//   из ждущих. Заметки CRM без ссылки Pipedrive, закреплённые в CRM, место занимают, но не
+//   вытесняются. Закрепление — update заметки: «Час оновлення» сделки не сдвигается.
 
 /** Сущность Pipedrive в проблемах, ссылках и `pipedrive_unmapped`. */
 const ENTITY = 'note'
@@ -317,10 +318,12 @@ function pinWanted(pd: PdNote, kind: TargetKind): boolean {
 /**
  * Не больше MAX_PINNED_NOTES живых закреплённых заметок у записи `record` в проекте транзакции.
  * Кандидаты — закреплённые и ждущие (открыта NOTE_PIN_LIMIT; кроме заметки `ownId`, чьё
- * закрепление вызывающий только что записал сам). Первые MAX_PINNED_NOTES по времени закрепления
- * закреплены (ждущая — временем своей версии Pipedrive, `updated_at`), их NOTE_PIN_LIMIT
- * закрывается; остальные откреплены и ждут с NOTE_PIN_LIMIT. Счёт — под той же рекомендательной
- * блокировкой записи, что закрепление в API (apps/api/src/notes/notes.ts, pinAllowed).
+ * закрепление вызывающий только что записал сам). Заметки CRM без ссылки Pipedrive остаются
+ * закреплены и занимают место; из заметок Pipedrive первые по времени закрепления (ждущая —
+ * временем своей версии Pipedrive, `updated_at`) закреплены на оставшиеся места, их
+ * NOTE_PIN_LIMIT закрывается; остальные откреплены и ждут с NOTE_PIN_LIMIT. Счёт — под той же
+ * рекомендательной блокировкой записи, что закрепление в API (apps/api/src/notes/notes.ts,
+ * pinAllowed).
  */
 async function balancePins(
   trx: Transaction<Database>,
@@ -356,12 +359,14 @@ async function balancePins(
     where pinned_at is not null or waiting
     order by coalesce(pinned_at, updated_at), id
   `.execute(trx)
-  for (const [place, row] of rows.entries()) {
-    const key =
-      row.pipedrive_id === null
-        ? null
-        : noteKey(projectId, Number(row.pipedrive_id), NOTE_PIN_LIMIT)
-    const pinned = place < MAX_PINNED_NOTES
+  // Заметки CRM без ссылки Pipedrive (закреплены в CRM) занимают место, но не вытесняются:
+  // проблему им не поставить, и место к ним уже не вернулось бы.
+  let used = rows.filter((row) => row.pipedrive_id === null).length
+  for (const row of rows) {
+    if (row.pipedrive_id === null) continue
+    const key = noteKey(projectId, Number(row.pipedrive_id), NOTE_PIN_LIMIT)
+    const pinned = used < MAX_PINNED_NOTES
+    if (pinned) used += 1
     if (pinned !== (row.pinned_at !== null)) {
       await trx
         .updateTable('note')
@@ -369,7 +374,6 @@ async function balancePins(
         .where('id', '=', row.id)
         .execute()
     }
-    if (key === null) continue
     if (!pinned) issues.raise.push({ ...key, blocking: false })
     else if (row.waiting) issues.resolve.push(key)
   }

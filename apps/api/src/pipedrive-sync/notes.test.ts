@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { withProject } from '@alpi/db'
+import { sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { noteTextFromInput } from '../notes/note-text.ts'
 import type { NoteView } from '../notes/notes.ts'
@@ -1176,5 +1177,59 @@ describe('закрепление', () => {
     const id = (await noteIn(6103, alpi)).id
     expect(await pin(6103, 250)).toEqual([{ projectId: alpi, id, outcome: 'unchanged' }])
     expect(await pinnedAt(6103)).toBe(at(minute(250)))
+
+    // Заметка CRM без ссылки Pipedrive, закреплённая в CRM: считается в пределе, но синхронизация
+    // её не открепляет, даже когда заметка Pipedrive закреплена раньше неё.
+    const crmPinned = new Date(at(minute(900)))
+    const crmNote = await h.owner
+      .insertInto('note')
+      .values({
+        project_id: alpi,
+        deal_id: dealId,
+        text: '<p>Закріплена в CRM</p>',
+        author_id: admin.id,
+        pinned_at: crmPinned,
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow()
+    expect(await pinnedOf(dealId)).toBe(100)
+    await pin(6106, 850)
+    expect(iso((await noteById(crmNote.id)).pinned_at)).toBe(crmPinned.toISOString())
+    expect([await pinnedAt(6106), await pinnedOf(dealId)]).toEqual([null, 100])
+    expect(await openIssues(6106)).toEqual(waiting)
   }, 120_000)
+
+  it('счёт предела — под рекомендательной блокировкой записи, той же, что закрепление в API', async () => {
+    const dealId = await linkedOrThrow('deal', 1001, alpi)
+    // Другая транзакция держит блокировку записи (общую: исключительная запись синхронизации её ждёт).
+    let release = () => {}
+    const released = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let locked = () => {}
+    const lockTaken = new Promise<void>((resolve) => {
+      locked = resolve
+    })
+    const holder = h.owner.transaction().execute(async (trx) => {
+      await sql`select pg_advisory_xact_lock_shared(hashtextextended(${`note_pin:${dealId}`}, 0))`.execute(
+        trx,
+      )
+      locked()
+      await released
+    })
+    await lockTaken
+    let settled = false
+    const write = upsertNote(
+      ctx(),
+      note(5230, { deal_id: 1001, pinned_to_deal_flag: true, update_time: T3 }),
+    ).finally(() => {
+      settled = true
+    })
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    expect(settled).toBe(false)
+    release()
+    await holder
+    await write
+    expect(await pinnedAt(5230)).toBe(at(T3))
+  })
 })
