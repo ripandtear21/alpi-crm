@@ -30,7 +30,7 @@ import {
   pipedriveAnswers,
   syncedUsers,
 } from './history.ts'
-import { HISTORY_MAX_ATTEMPTS, updateState, utcDay } from './history-state.ts'
+import { updateState, utcDay } from './history-state.ts'
 import { LOAD_TOKEN, NOTES } from './load-fake.ts'
 import { upsertNote } from './notes.ts'
 import { fakeSyncPipedrive, type SyncFake } from './sync-fake.ts'
@@ -701,7 +701,7 @@ describe('файлы Pipedrive: перенос фоном', () => {
     }
   })
 
-  it('сделку CRM убрали в корзину во время скачивания — строки file нет, объекта в хранилище нет', async () => {
+  it('сделку CRM убрали в корзину во время скачивания — строки file нет, объекта в хранилище нет; сделку вернули — файл переносится', async () => {
     addFile(5601, { deal_id: 1017, update_time: '2026-12-12 13:00:00' })
     const dealId = await linked(alpi, 'deal', 1017)
     expect(dealId).not.toBeNull()
@@ -722,6 +722,20 @@ describe('файлы Pipedrive: перенос фоном', () => {
       expect(await fileOf(5601)).toEqual([])
       const rows = await owner.selectFrom('file').select('storage_key').execute()
       expect(storedObjects()).toEqual(rows.map((r) => r.storage_key).sort())
+      // Не «пройден»: отказ PENDING_LINK и повтор, как у файла без копии записи.
+      const state = await filesState(app)
+      expect(state.settled['5601']).toBeUndefined()
+      expect(state.failures['5601']).toEqual({ code: 'PENDING_LINK', attempts: 1 })
+      // Сделку вернули из корзины — следующий запуск переносит файл.
+      onDownload = null
+      await owner
+        .updateTable('deal')
+        .set({ deleted_at: null })
+        .where('id', '=', String(dealId))
+        .execute()
+      await runFiles(options({ now: () => DAY_5 }))
+      expect(await fileOf(5601)).toHaveLength(1)
+      expect((await filesState(app)).failures['5601']).toBeUndefined()
     } finally {
       onDownload = null
       await owner
@@ -882,10 +896,10 @@ describe('файлы Pipedrive: доработка круга 1', () => {
     expect(run.status).toBe('done')
     expect(await projectsOf(5011)).toEqual([franch])
     expect(downloads(5011)).toBe(before)
-    expect((await filesState(app)).failures['5011']).toEqual({
-      code: 'NOT_NOTE_FILE',
-      attempts: HISTORY_MAX_ATTEMPTS,
-    })
+    expect(run.files.not_note_file).toBe(1)
+    const state = await filesState(app)
+    expect(state.foreignImages).toEqual([`${alpi}:5011`])
+    expect(state.failures['5011']).toBeUndefined()
     expect(await projectsOf(7951)).toEqual([alpi])
     // Следующий запуск чужую картинку не запрашивает.
     const asked = gets(5011)
@@ -919,6 +933,56 @@ describe('файлы Pipedrive: доработка круга 1', () => {
     const run = await runFiles(options({ now: () => DAY_6 }))
     expect(run.status).toBe('done')
     expect(await projectsOf(7901)).toEqual([alpi, franch].sort())
+  })
+
+  it('картинка заметки с id файла другой сделки того же проекта — не к записи заметки, без скачивания; та сделка получает свой файл', async () => {
+    // Заметка 4007 (сделка 1007, ALPI): картинка — файл 7952 сделки 1001 той же ALPI. Сделки
+    // проекта видны по охвату владельца: файл 1001 не должен стать файлом 1007.
+    addFile(
+      7952,
+      { deal_id: 1001, file_name: 'dogovir.png', update_time: '2020-01-01 00:00:00' },
+      PNG,
+    )
+    await pendingNote(alpi, 4007, [7952])
+    await fresh({ complete: true })
+    const run = await runFiles(options({ now: () => DAY_6 }))
+    expect(run.files.not_note_file).toBe(1)
+    expect(downloads(7952)).toBe(0)
+    expect(await fileOf(7952)).toEqual([])
+    expect((await filesState(app)).foreignImages).toContain(`${alpi}:7952`)
+    // Проход переносит файл к своей сделке 1001.
+    await fresh({ complete: false, start: 0 })
+    await runFiles(options({ now: () => DAY_6 }))
+    const [file] = await fileOf(7952)
+    expect(file?.deal_id).toBe(await linked(alpi, 'deal', 1001))
+  })
+
+  it('картинка, чужая для копии заметки в одном проекте, переносится в копию другого проекта (отказ — по паре проект:id)', async () => {
+    // Копия заметки 4002 в ALPI — у сделки 1001 (тест выше), во «Франче» — у сделки 1002.
+    // Картинка 7960 — файл сделки 1001: своя для ALPI, чужая для «Франча». «Франч» решается
+    // первым — его отказ не закрывает картинку для ALPI.
+    addFile(7960, { deal_id: 1001, file_name: 'plan.png', update_time: '2020-01-01 00:00:00' }, PNG)
+    await pendingNote(franch, 4002, [7960])
+    await fresh({ complete: true })
+    await runFiles(options({ now: () => DAY_6 }))
+    expect(await fileOf(7960)).toEqual([])
+    await pendingNote(alpi, 4002, [7960])
+    await fresh({ complete: true })
+    await runFiles(options({ now: () => DAY_6 }))
+    expect(await projectsOf(7960)).toEqual([alpi])
+    const state = await filesState(app)
+    expect(state.foreignImages).toContain(`${franch}:7960`)
+    expect(state.foreignImages).not.toContain(`${alpi}:7960`)
+    expect(state.failures['7960']).toBeUndefined()
+    // Заметка ALPI пересобрана: исходный HTML снят.
+    const row = await owner
+      .selectFrom('pipedrive_unmapped')
+      .select('data')
+      .where('project_id', '=', alpi)
+      .where('entity_type', '=', 'note')
+      .where('entity_id', '=', '4002')
+      .executeTakeFirst()
+    expect((row?.data as Record<string, unknown> | undefined)?.standard_fields).toBeUndefined()
   })
 
   it('запись-ссылка файла заметки переживает пересборку заметки и запись заметки опросом', async () => {
@@ -1186,6 +1250,23 @@ describe('файлы Pipedrive: доработка круга 1', () => {
     // Отказ в done не входит, в total — входит.
     expect(state.done).toBe(passed.done + 1)
     expect(state.total).toBe(state.done + 1)
+  })
+
+  it('файл, перенесённый и потом удалённый в Pipedrive, в done считается один раз', async () => {
+    const since = '2027-01-02T00:00:00.000Z'
+    addFile(7991, { deal_id: 1009, update_time: '2027-01-02 08:00:00' })
+    await fresh({ complete: true, since })
+    await runFiles(options({ now: () => DAY_6 }))
+    expect(await fileOf(7991)).toHaveLength(1)
+    const before = (await filesState(app)).done
+    const file = pdFiles.get(7991)
+    if (file) pdFiles.set(7991, { ...file, active_flag: false })
+    await fresh({ complete: true, since })
+    const run = await runFiles(options({ now: () => DAY_6 }))
+    expect(run.files.deleted).toBe(1)
+    const state = await filesState(app)
+    expect(state.settled['7991']).toBe('deleted')
+    expect(state.done).toBe(before)
   })
 
   it('хранилище отказало до чтения тела — ответ скачивания закрыт, отказ по файлу', async () => {
