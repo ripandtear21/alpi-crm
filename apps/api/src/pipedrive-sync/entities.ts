@@ -27,6 +27,7 @@ import {
 import { fetchDeals, upsertDeal } from './deals.ts'
 import { fetchDictionaries, syncDictionaries } from './dictionaries.ts'
 import { fetchPdFields, filledFieldKeys, type PdField, syncProjectFields } from './fields.ts'
+import { fetchArchivedLeads, fetchLeads, leadCustomFields, upsertLead } from './leads.ts'
 import type { PipedriveEntityType } from './links.ts'
 import { fetchNotes, upsertNote } from './notes.ts'
 import { pdTime, pipedriveIdSchema } from './pd-schema.ts'
@@ -35,8 +36,8 @@ import { fetchTasks, taskTypeIds, upsertTask } from './tasks.ts'
 import { fetchUsers, type PipedriveUser, type SyncedUser, upsertUser } from './users.ts'
 
 // Реестр сущностей Pipedrive (тикет crm-pipedrive-sync/15; spec.md, «Запись» — порядок
-// зависимостей): пользователи → справочники → поля → организации → контакты → сделки → товары
-// сделок → задачи → заметки. У каждой сущности — списки архива, «полный список» и «изменённые с
+// зависимостей): пользователи → справочники → поля → организации → контакты → сделки → лиды
+// (тикет 17) → товары сделок → задачи → заметки. У каждой сущности — списки архива, «полный список» и «изменённые с
 // updated_since» (для опроса, тикет 16), запись функциями модулей сущностей и тип ссылки
 // external_link. Логику записи модули держат сами (deals.ts, contacts.ts…); реестр только
 // собирает им вход: пользователей, описания полей, указатель воронок, типы задач.
@@ -60,6 +61,7 @@ export const LOAD_ENTITIES = [
   'organization',
   'contact',
   'deal',
+  'lead',
   'deal_product',
   'task',
   'note',
@@ -78,8 +80,8 @@ export type LoadClient = Pick<PipedriveSyncClient, 'get' | 'getAll' | 'getAllCur
 export interface EntityResult {
   /** Исход записи (`created`, `updated`, `unchanged`, `blocked`…) → число. */
   outcomes: Record<string, number>
-  /** id Pipedrive и код ошибки (SQLSTATE или FORMAT) — без данных записи. */
-  failed: { id: number; code: string }[]
+  /** id Pipedrive (у лида — uuid) и код ошибки (SQLSTATE или FORMAT) — без данных записи. */
+  failed: { id: number | string; code: string }[]
 }
 
 export const emptyResult = (): EntityResult => ({ outcomes: {}, failed: [] })
@@ -243,7 +245,7 @@ export function recordErrorCode(error: unknown): string | null {
 /** Пишет одну запись `fn`; исходы — в `result`, ошибка одной записи — в `failed`. */
 async function recordWrite(
   result: EntityResult,
-  id: number,
+  id: number | string,
   fn: () => Promise<string[]>,
 ): Promise<void> {
   try {
@@ -500,6 +502,7 @@ export const ENTITIES: readonly EntityDef[] = [
       'deals',
       'persons',
       'organizations',
+      'leads',
     ],
     cursorList: null,
     issueEntity: null,
@@ -583,6 +586,52 @@ export const ENTITIES: readonly EntityDef[] = [
           const project = routes.get(idField(raw, 'pipeline_id') ?? 0)
           if (project !== undefined && !ctx.projects.has(project)) return ['outside']
           return (await upsertDeal(dealCtx, raw)).map((w) => w.outcome)
+        })
+      }
+      return result
+    },
+  },
+  {
+    name: 'lead',
+    linkTypes: ['lead'],
+    lists: ['leads', 'archived_leads'],
+    needs: ['users', 'deal_fields', 'leads', 'archived_leads'],
+    cursorList: 'leads',
+    // Досвязывание (load.ts) ведёт записи по числовым id, а id лида — uuid: лид, ждущий
+    // контакт (PENDING_LINK), допишет опрос или сверка (тикет 16).
+    issueEntity: null,
+    fetchAll: async (client) => ({
+      leads: await fetchLeads(client),
+      archived_leads: await fetchArchivedLeads(client),
+    }),
+    // Архивные — без updated_since: их опрос не читает, лид, ушедший в архив, догоняет сверка
+    // (полный список, тикет 16).
+    fetchChanged: async (client, since) => ({ leads: await fetchLeads(client, v2Since(since)) }),
+    fetchOne: null,
+    references: (raw) => {
+      const refs: References = {}
+      const person = idField(raw, 'person_id')
+      const org = idField(raw, 'organization_id')
+      if (person) refs.contact = [person]
+      if (org) refs.organization = [org]
+      return refs
+    },
+    async write(ctx, only) {
+      const result = emptyResult()
+      if (only) return result
+      const projectId = await ctx.defaultProject()
+      const leadCtx = {
+        db: ctx.db,
+        users: (await ctx.users()).map,
+        fields: await ctx.fields('deal'),
+        projectId,
+      }
+      for (const raw of [...(await ctx.list('leads')), ...(await ctx.list('archived_leads'))]) {
+        const id = (raw as { id?: unknown } | null)?.id
+        await recordWrite(result, typeof id === 'string' ? id : 0, async () => {
+          // Лиды — в проекте по умолчанию; он вне загрузки — не пишутся.
+          if (!ctx.projects.has(projectId)) return ['outside']
+          return (await upsertLead(leadCtx, raw)).map((w) => w.outcome)
         })
       }
       return result
@@ -737,7 +786,7 @@ export function entityDef(name: LoadEntity): EntityDef {
 /**
  * Заполненность полей по проектам (тикет 08 — «поле заводится в проекте, где у него есть
  * значения»): ключи `<проект>:<сущность CRM>` → ключи полей с непустыми значениями. Сделка — в
- * проекте маршрута своей воронки; персона и организация — в проектах их сделок (организация —
+ * проекте маршрута своей воронки, активный лид — в проекте по умолчанию; персона и организация — в проектах их сделок (организация —
  * ещё и персон), без сделок — в проекте по умолчанию, как projectTargets (contacts.ts) без
  * старых копий: на первичной загрузке их нет.
  */
@@ -761,6 +810,11 @@ async function filledByProject(ctx: LoadContext): Promise<Map<string, Set<string
   for (const raw of await ctx.list('deals')) {
     const project = routes.get(idField(raw, 'pipeline_id') ?? 0)
     if (project) fill(project, 'deal', raw)
+  }
+  // Лиды — сделки проекта по умолчанию (тикет 17); их поля — поля сделок.
+  const dealFields = await ctx.fields('deal')
+  for (const raw of await ctx.list('leads')) {
+    fill(fallback, 'deal', { custom_fields: leadCustomFields(raw, dealFields) })
   }
   const personProjects = (id: number) => {
     const own = viaDeals(index.persons.get(id))

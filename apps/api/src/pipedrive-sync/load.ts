@@ -799,7 +799,7 @@ function outcomes(result: EntityResult): string {
 /** Записи, которые записать не удалось: сущность, id Pipedrive, код. */
 export function failedRecords(
   result: LoadResult,
-): { entity: LoadEntity; id: number; code: string }[] {
+): { entity: LoadEntity; id: number | string; code: string }[] {
   return [
     ...result.entities.flatMap((e) => e.result.failed.map((f) => ({ entity: e.name, ...f }))),
     ...result.relink.entities.flatMap((e) =>

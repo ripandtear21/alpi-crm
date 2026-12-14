@@ -533,16 +533,19 @@ function candidate(type: FieldType, raw: unknown): unknown {
  * `pipedrive_unmapped` записи (`entity_type` — сущность CRM, `entity_id` — id Pipedrive),
  * ключ `custom_fields` строки заменяется целиком. `fields` — описания полей сущности (ключ →
  * поле): по ним узнаются поля брони и пакетов. Проблемы UNMAPPED_FIELD поднимает вызывающий
- * после своей транзакции (`raiseUnmappedFields`). Пользуются тикеты 09 и 11.
+ * после своей транзакции (`raiseUnmappedFields`). Пользуются тикеты 09 и 11. `unmappedAs` —
+ * запись `pipedrive_unmapped`, когда она не `entity` с числовым id записи (лид — тип ссылки
+ * `lead` и id-uuid, тикет 17).
  */
 export async function mapCustomValues(
   trx: Transaction<Database>,
   entity: FieldEntity,
   pdRecord: unknown,
   fields: ReadonlyMap<string, PdField>,
+  unmappedAs?: { entityType: PipedriveEntityType; id: string },
 ): Promise<MappedCustom> {
   const pdId = isObject(pdRecord) ? pdInt(pdRecord.id) : null
-  if (pdId === null) throw new Error('запись Pipedrive без id')
+  if (pdId === null && !unmappedAs) throw new Error('запись Pipedrive без id')
   const values = Object.entries(customFieldsOf(pdRecord)).filter(([, v]) => !isEmpty(v))
 
   // shortcut: ссылки полей и вариантов читаются на каждую запись (три запроса), when первичная
@@ -588,7 +591,13 @@ export async function mapCustomValues(
     }
   }
 
-  await writeUnmappedSection(trx, entity, String(pdId), CUSTOM_FIELDS_KEY, unmapped)
+  await writeUnmappedSection(
+    trx,
+    unmappedAs?.entityType ?? entity,
+    unmappedAs?.id ?? String(pdId),
+    CUSTOM_FIELDS_KEY,
+    unmapped,
+  )
   return { custom, unmappedFields }
 }
 

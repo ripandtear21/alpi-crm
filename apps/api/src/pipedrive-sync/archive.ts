@@ -33,6 +33,9 @@ export const ARCHIVE_LISTS = [
   'organizations',
   'persons',
   'deals',
+  // Лиды (тикет 17): активные пишутся сделками, архивные остаются только здесь.
+  'leads',
+  'archived_leads',
   'deal_products',
   'activities',
   'notes',
