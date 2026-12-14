@@ -40,6 +40,9 @@ import { projectIds } from './trash-links.ts'
 //   DEAL_PRODUCTS_KEY.
 // - Запись — `withSyncProject`, мимо HTTP и сервиса строк (deals/lines.ts): без событий CRM, без
 //   журнала, без блокировки зеркала.
+// - Строки из полей брони и пакетов (тикет 27, purchases.ts — FieldLines) пишутся здесь же, в
+//   транзакции копии сделки после строк Pipedrive: та же копия, та же блокировка сделки, та же
+//   проблема PENDING_LINK строк сделки и то же досвязывание и сверка.
 
 /** Сделок в одном запросе `/api/v2/deals/products` (исследование, раздел 2). */
 export const DEAL_PRODUCTS_BATCH = 100
@@ -212,11 +215,37 @@ export interface DealProductsWrite {
   pending: number
 }
 
+/** Число строк по исходу записи. */
+export type LineCounts = Pick<
+  DealProductsWrite,
+  'created' | 'updated' | 'deleted' | 'unchanged' | 'pending'
+>
+
+/** Тип ссылки строки товара из поля брони или пакета (тикет 27). */
+export const FIELD_LINE = 'deal_product_field'
+
+/**
+ * Строки товаров сделки из её полей (бронь и пакеты, тикет 27, purchases.ts). Пишутся в
+ * транзакции копии сделки после строк Pipedrive (`writeLines`): копия, блокировка сделки и
+ * проблема PENDING_LINK строк — общие.
+ */
+export interface FieldLines {
+  /** Сколько строк из полей у версии сделки Pipedrive (0 — ни одной). */
+  count(dealPipedriveId: number): number
+  /** Строки копии `dealId` в проекте транзакции приводятся к полям сделки. */
+  write(
+    trx: Transaction<Database>,
+    projectId: string,
+    dealId: string,
+    dealPipedriveId: number,
+  ): Promise<LineCounts>
+}
+
 /** Что известно о сделках пачки в одном проекте до записи. */
 interface ProjectView {
   /** id Pipedrive сделки с живой копией в проекте. */
   live: Set<number>
-  /** id Pipedrive сделки, у копии которой есть строки со ссылкой `deal_product`. */
+  /** id Pipedrive сделки, у копии которой есть строки со ссылкой `deal_product` или FIELD_LINE. */
   lined: Set<number>
   /** id Pipedrive сделки с открытой PENDING_LINK строк товаров. */
   issues: Set<number>
@@ -259,7 +288,7 @@ async function projectView(trx: Transaction<Database>, ids: number[]): Promise<P
                 exists(
                   selectFrom('external_link')
                     .select('id')
-                    .where('entity_type', '=', ENTITY)
+                    .where('entity_type', 'in', [ENTITY, FIELD_LINE])
                     .where('source', '=', PIPEDRIVE_SOURCE)
                     .where(sql<boolean>`external_link.entity_id = deal_product.id::text`),
                 ),
@@ -304,12 +333,14 @@ const issueKey = (projectId: string | null, dealPipedriveId: number): PipedriveI
  * Пишет строки товаров сделок `rawDeals` (записи `/api/v2/deals`, `/api/v2/deals/archived`) из
  * `rawItems` — ответа `fetchDealProducts` по тем же сделкам: у сделки с `products_count > 0` (или
  * без него) строки, которых нет в `rawItems`, удаляются. Каждая сделка — своя транзакция
- * `withSyncProject` в проекте её живой копии, затем проблемы.
+ * `withSyncProject` в проекте её живой копии, затем проблемы. `fieldLines` — строки из полей
+ * брони и пакетов тех же сделок (тикет 27); не задано — строки FIELD_LINE не трогаются.
  */
 export async function writeDealProducts(
   db: Kysely<Database>,
   rawDeals: Iterable<unknown>,
   rawItems: Iterable<unknown>,
+  fieldLines?: FieldLines,
 ): Promise<DealProductsWrite[]> {
   const deals = [...uniqueDeals(rawDeals).values()]
   const items = new Map<number, PdDealProduct[]>()
@@ -330,7 +361,14 @@ export async function writeDealProducts(
     for (const deal of batch) {
       const expected = deal.productsCount === 0 ? [] : (items.get(deal.pipedriveId) ?? [])
       writes.push(
-        ...(await settleDeal(db, deal, expected, views, accountIssues.has(deal.pipedriveId))),
+        ...(await settleDeal(
+          db,
+          deal,
+          expected,
+          views,
+          accountIssues.has(deal.pipedriveId),
+          fieldLines,
+        )),
       )
     }
   }
@@ -344,10 +382,13 @@ async function settleDeal(
   expected: PdDealProduct[],
   views: ReadonlyMap<string, ProjectView>,
   accountIssue: boolean,
+  fieldLines: FieldLines | undefined,
 ): Promise<DealProductsWrite[]> {
   const pdId = deal.pipedriveId
   const issues = newIssues()
   const writes: DealProductsWrite[] = []
+  const fromFields = deal.deleted ? 0 : (fieldLines?.count(pdId) ?? 0)
+  const wanted = expected.length + fromFields
   let copies = 0
   for (const [projectId, view] of views) {
     const live = !deal.deleted && view.live.has(pdId)
@@ -358,16 +399,16 @@ async function settleDeal(
       continue
     }
     // Сделка без товаров и без строк синхронизации — писать нечего.
-    if (expected.length === 0 && !view.lined.has(pdId) && !view.issues.has(pdId)) continue
+    if (wanted === 0 && !view.lined.has(pdId) && !view.issues.has(pdId)) continue
     writes.push(
       await withSyncProject(db, projectId, (trx) =>
-        writeLines(trx, projectId, pdId, expected, issues),
+        writeLines(trx, projectId, pdId, expected, issues, fieldLines),
       ),
     )
   }
-  if (copies === 0 && !deal.deleted && expected.length > 0) {
+  if (copies === 0 && !deal.deleted && wanted > 0) {
     issues.raise.push({ ...issueKey(null, pdId), blocking: true })
-    writes.push({ ...emptyWrite(pdId, null), pending: expected.length })
+    writes.push({ ...emptyWrite(pdId, null), pending: wanted })
   } else if (accountIssue) {
     issues.resolve.push(issueKey(null, pdId))
   }
@@ -462,6 +503,7 @@ async function writeLines(
   dealPipedriveId: number,
   expected: PdDealProduct[],
   issues: PendingIssues,
+  fieldLines?: FieldLines,
 ): Promise<DealProductsWrite> {
   const result = emptyWrite(dealPipedriveId, projectId)
   const key = issueKey(projectId, dealPipedriveId)
@@ -582,6 +624,13 @@ async function writeLines(
   }
 
   await writeUnmappedSection(trx, 'deal', String(dealPipedriveId), DEAL_PRODUCTS_KEY, unmapped)
+  // Строки из полей — после строк Pipedrive: дубль товара строки Pipedrive не создаётся.
+  if (fieldLines) {
+    const counts = await fieldLines.write(trx, projectId, deal.id, dealPipedriveId)
+    for (const k of ['created', 'updated', 'deleted', 'unchanged', 'pending'] as const) {
+      result[k] += counts[k]
+    }
+  }
   if (result.pending > 0) issues.raise.push({ ...key, blocking: true })
   else issues.resolve.push(key)
   return result

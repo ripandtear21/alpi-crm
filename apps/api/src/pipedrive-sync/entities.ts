@@ -31,13 +31,14 @@ import { fetchArchivedLeads, fetchLeads, leadCustomFields, upsertLead } from './
 import type { PipedriveEntityType } from './links.ts'
 import { fetchNotes, upsertNote } from './notes.ts'
 import { pdTime, pipedriveIdSchema } from './pd-schema.ts'
+import { purchaseLines } from './purchases.ts'
 import { listRoutes, type PipedriveRoute } from './routes.ts'
 import { fetchTasks, taskTypeIds, upsertTask } from './tasks.ts'
 import { fetchUsers, type PipedriveUser, type SyncedUser, upsertUser } from './users.ts'
 
 // Реестр сущностей Pipedrive (тикет crm-pipedrive-sync/15; spec.md, «Запись» — порядок
 // зависимостей): пользователи → справочники → поля → организации → контакты → сделки → лиды
-// (тикет 17) → товары сделок → задачи → заметки. У каждой сущности — списки архива, «полный список» и «изменённые с
+// (тикет 17) → товары сделок (с бронью и пакетами из полей, тикет 27) → задачи → заметки. У каждой сущности — списки архива, «полный список» и «изменённые с
 // updated_since» (для опроса, тикет 16), запись функциями модулей сущностей и тип ссылки
 // external_link. Логику записи модули держат сами (deals.ts, contacts.ts…); реестр только
 // собирает им вход: пользователей, описания полей, указатель воронок, типы задач.
@@ -668,9 +669,11 @@ export const ENTITIES: readonly EntityDef[] = [
   },
   {
     name: 'deal_product',
-    linkTypes: ['deal_product'],
+    // Строки товаров Pipedrive (тикет 12) и строки из полей брони и пакетов (тикет 27,
+    // purchases.ts) — одной записью: опрос, перечитывание и сверка товаров сделок пишут и их.
+    linkTypes: ['deal_product', 'deal_product_field'],
     lists: ['deal_products'],
-    needs: ['deals', 'deal_products'],
+    needs: ['deals', 'deal_products', 'deal_fields'],
     cursorList: 'deal_products',
     issueEntity: 'deal_product',
     fetchAll: async (client, ctx) => ({
@@ -706,16 +709,19 @@ export const ENTITIES: readonly EntityDef[] = [
           add(result, 'pending', w.pending)
         }
       }
+      const fields = await ctx.fields('deal')
+      const write = (batch: unknown[]) =>
+        writeDealProducts(ctx.db, batch, itemsOf(batch), purchaseLines(batch, fields))
       for (let i = 0; i < deals.length; i += DEAL_PRODUCTS_BATCH) {
         const batch = deals.slice(i, i + DEAL_PRODUCTS_BATCH)
         try {
-          count(await writeDealProducts(ctx.db, batch, itemsOf(batch)))
+          count(await write(batch))
         } catch (error) {
           if (recordErrorCode(error) === null) throw error
           // Ошибка одной сделки пачки — пачка ещё раз по одной сделке: в failed только она.
           for (const deal of batch) {
             await recordWrite(result, recordId(deal) ?? 0, async () => {
-              count(await writeDealProducts(ctx.db, [deal], itemsOf([deal])))
+              count(await write([deal]))
               return []
             })
           }
