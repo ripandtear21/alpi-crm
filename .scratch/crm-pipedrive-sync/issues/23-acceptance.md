@@ -20,7 +20,9 @@ Source: .scratch/crm-pipedrive-sync/spec.md («Приёмка владельце
 ## Done when
 
 - [ ] Автотест пунктов 1–6 и 13–18 проходит (метки, закреплённые и форматированные заметки с картинками из файлов CRM, настройки вида, бронь и пакеты строками товаров, поля оплаты полями сделки, владелец организации).
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/acceptance.test.ts` exit 0 (15 passed) · mac - · 42946a9f
 - [ ] Тест красный на мутанте: если `upsertDeal` не сравнивает `update_time`, пункт 3 падает (проверено один раз, результат в «Результат»).
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/acceptance.test.ts` exit 1 on mutant deals.ts:751 isNewer replaced by false (item 3 red, 14 passed) · mac - · 42946a9f
 - [ ] Ручная приёмка владельца, пункт 8 (пробный прогон своим токеном, отчёт без персональных данных).
 - [ ] Ручная приёмка владельца, пункт 9 (`load` в локальную базу, сверка чисел и сумм по воронкам и этапам с Pipedrive).
 - [ ] Ручная приёмка владельца, пункты 10–12 (номер сделки, история старой сделки, менеджер с временным паролем смотрит CRM в режиме зеркала).
