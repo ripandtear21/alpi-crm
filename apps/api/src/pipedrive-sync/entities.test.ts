@@ -46,7 +46,7 @@ async function readAll(c: ReturnType<typeof client>) {
 }
 
 describe('реестр сущностей', () => {
-  it('порядок зависимостей: пользователи, справочники, поля, организации, контакты, сделки, товары сделок, задачи, заметки', () => {
+  it('порядок зависимостей: пользователи, справочники, поля, организации, контакты, сделки, лиды, товары сделок, задачи, заметки', () => {
     expect(ENTITIES.map((e) => e.name)).toEqual([...LOAD_ENTITIES])
     expect(LOAD_ENTITIES).toEqual([
       'user',
@@ -55,6 +55,7 @@ describe('реестр сущностей', () => {
       'organization',
       'contact',
       'deal',
+      'lead',
       'deal_product',
       'task',
       'note',
@@ -76,6 +77,22 @@ describe('реестр сущностей', () => {
     await entityDef('note').fetchChanged(c, since, ctx)
     expect(requests[0]?.pathname).toBe('/v1/notes')
     expect(requests[0]?.searchParams.get('updated_since')).toBe('2026-12-14 08:15:30')
+    // Лиды: только активные, updated_since — RFC 3339; архивные опрос не читает.
+    requests.length = 0
+    await entityDef('lead').fetchChanged(c, since, ctx)
+    expect(requests.map((r) => r.pathname)).toEqual(['/v1/leads'])
+    expect(requests[0]?.searchParams.get('updated_since')).toBe('2026-12-14T08:15:30Z')
+  })
+
+  it('лиды: после сделок, ссылка lead, оба списка в архив', async () => {
+    const lead = entityDef('lead')
+    expect(lead.linkTypes).toEqual(['lead'])
+    expect(lead.lists).toEqual(['leads', 'archived_leads'])
+    expect(lead.cursorList).toBe('leads')
+    const requests: URL[] = []
+    const lists = await lead.fetchAll(client([[{ id: 'a1' }]], requests), {} as never)
+    expect(requests.map((r) => r.pathname)).toEqual(['/v1/leads', '/v1/leads/archived'])
+    expect(lists).toEqual({ leads: [{ id: 'a1' }], archived_leads: [{ id: 'a1' }] })
   })
 })
 

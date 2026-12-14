@@ -152,7 +152,7 @@ export interface PdDeal {
 }
 
 /** Дата `YYYY-MM-DD`, которая существует; иначе null. */
-function calendarDate(value: string | null | undefined): string | null {
+export function calendarDate(value: string | null | undefined): string | null {
   const date = (value ?? '').trim().slice(0, 10)
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null
   const parsed = new Date(`${date}T00:00:00Z`)
@@ -441,7 +441,7 @@ async function trashStubContact(trx: Transaction<Database>, contactId: string | 
  * контактов (contacts/scope.ts), а очистка корзины её бы не стёрла. Вернуть копию из корзины —
  * дело записи контакта или организации (тикет 09).
  */
-async function linkedParty(
+export async function linkedParty(
   trx: Transaction<Database>,
   entity: 'contact' | 'organization',
   pipedriveId: number,
@@ -496,7 +496,7 @@ async function displacedByConflict(trx: Transaction<Database>, row: DealRow, pd:
  * Другая открытая сделка того же контакта в воронке (индекс deal_one_open_per_contact) и её
  * основной id Pipedrive (undefined — сделка не из Pipedrive).
  */
-async function openRival(
+export async function openRival(
   trx: Transaction<Database>,
   pipelineId: string,
   contactId: string,
