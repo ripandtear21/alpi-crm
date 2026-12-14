@@ -334,7 +334,7 @@ export function hasOpenRival(alias: string, contact: Expression<unknown>): RawBu
 ## 14. Как проверено
 
 - `pnpm vitest run apps/api/src/pipedrive-sync/ apps/api/src/cli/pipedrive-sync.test.ts apps/api/src/config.test.ts apps/api/src/deals/pipedrive-id.test.ts apps/api/src/jobs/jobs.test.ts apps/api/src/members/members.test.ts apps/api/src/middleware/mirror-mode.test.ts apps/api/src/pipedrive-filters/ apps/api/src/search/search.test.ts apps/api/src/trash/ packages/db/src/project-isolation.test.ts` — exit 0, 40 файлов, 714 тестов (круг 2).
-- Мутанты в копии дерева по каждой находке ревью — все красные; один сначала выжил (перенос заметки объединением персон: заметку переписывала и сверка) — тест проверяет, что задачу и заметку перенесло объединение, а не перезапись. Круг 2: 17 мутантов, все красные; сначала выжили «список пропавших лидов только в итоге» и проекты на пути сделок и задач (тест был только на заметки) — дописаны тесты «сверка, оборвавшаяся после проверки лидов…» и «запись и удаление (is_deleted) задачи и сделки…».
+- Мутанты в копии дерева по каждой находке ревью — все красные; один сначала выжил (перенос заметки объединением персон: заметку переписывала и сверка) — тест проверяет, что задачу и заметку перенесло объединение, а не перезапись. Круг 2: 15 мутантов, все красные; сначала выжили «список пропавших лидов только в итоге» и проекты на пути сделок и задач (тест был только на заметки) — дописаны тесты «сверка, оборвавшаяся после проверки лидов…» и «запись и удаление (is_deleted) задачи и сделки…».
 - `pnpm lint` — exit 0; `pnpm typecheck` — exit 0; `gate fast` — exit 0.
 
 ## Проверить себя
