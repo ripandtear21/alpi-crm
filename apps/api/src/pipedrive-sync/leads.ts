@@ -276,7 +276,7 @@ export async function mainStage(
 }
 
 /** Первый (самый ранний) действующий администратор проекта транзакции; нет — null. */
-async function firstAdmin(trx: Transaction<Database>): Promise<string | null> {
+export async function firstAdmin(trx: Transaction<Database>): Promise<string | null> {
   const row = await trx
     .selectFrom('project_member as m')
     .innerJoin('role as r', 'r.id', 'm.role_id')

@@ -1,0 +1,534 @@
+import type { Database } from '@alpi/db'
+import {
+  DEAL_LABEL_COLORS,
+  type DealLabelColor,
+  MAX_DEAL_LABEL_NAME_LENGTH,
+  MAX_DEAL_LABELS_PER_PROJECT,
+} from '@alpi/shared'
+import { type Kysely, sql, type Transaction } from 'kysely'
+import { MAX_LABELS_PER_DEAL } from '../deals/labels.ts'
+import type { PipedriveSyncClient } from '../pipedrive-filters/client.ts'
+import { withSyncProject } from './context.ts'
+import type { DealWrite } from './deals.ts'
+import { unmappedFieldIssues } from './fields.ts'
+import { flushIssues, newIssues, type PendingIssues } from './issues.ts'
+import { firstAdmin } from './leads.ts'
+import {
+  currentProject,
+  link,
+  linkedIds,
+  PIPEDRIVE_SOURCE,
+  type PipedriveIssueKey,
+  raiseIssue,
+  resolveIssue,
+} from './links.ts'
+import { pdTimes, pipedriveIdSchema } from './pd-schema.ts'
+
+// Метки сделок из Pipedrive (тикет crm-pipedrive-sync/24; spec.md, «Метки, закреплённые заметки,
+// личные настройки вида»; решение владельца 2026-12-04 — «всё как в Pipedrive, настройки 1:1»).
+// Модель меток — crm-pipedrive-look/41 и 42 (0050_deal_labels: deal_label, deal_label_link).
+//
+// - Справочник — варианты системного поля сделки «Мітка» (`/api/v2/dealFields`, ключ `label`;
+//   ключ проверяет пробный прогон, тикет 05, поэтому принимается и `label_ids`). Он читается
+//   вместе с описаниями полей (реестр entities.ts, сущность `field`): при загрузке, сверке и раз
+//   в час при опросе (тикет 16). В каждом проекте маршрута — метка на вариант: то же название,
+//   ближайший из 8 цветов CRM, порядок Pipedrive (1, 2, 3…); ссылка `deal_label` — id варианта.
+//   Пишутся только изменившиеся строки. Вариант удалён в Pipedrive — метка CRM удаляется (связи
+//   со сделками уходят каскадом). Метка CRM с тем же названием без ссылки (например, метка лида,
+//   leads.ts) получает ссылку, а не дубль. Не больше 100 меток в проекте (предел API меток):
+//   варианты сверх предела и варианты, чьё название занято другой меткой, — проблема
+//   UNMAPPED_FIELD поля `label` (не блокирующая), закрывается, когда всё легло.
+// - Метки на сделке — `label_ids` сделки v2; пишутся сразу после записи сделки (реестр
+//   entities.ts, сущность `deal`), поэтому их подхватывают и загрузка, и опрос, и перечитывание,
+//   и сверка. Состав приводится к Pipedrive: недостающие ставятся, лишние снимаются. Больше 20 —
+//   первые 20 по порядку справочника и проблема DEAL_LABEL_LIMIT (не блокирующая). Метки нет в
+//   справочнике проекта (вариант появился позже часового чтения описаний, лёг вне предела) —
+//   проблема PENDING_LABEL (не блокирующая): ночная сверка перепишет сделку с открытой
+//   проблемой уже со свежим справочником. Версия — как у сделки: метки пишет версия не старше
+//   `deal.updated_at`.
+// - Автор связи (у связи он обязателен) — ответственный сделки, без него — первый
+//   администратор проекта (как метка лида). Событий CRM (`webhook_event`) и строк `change_log`
+//   нет: запись мимо HTTP и сервиса сделок, как у самой сделки (deals.ts).
+
+/** Ключ системного поля меток в `/api/v2/dealFields`. */
+export const LABEL_FIELD_CODES: readonly string[] = ['label', 'label_ids']
+
+/** Ключ поля меток в проблеме UNMAPPED_FIELD (`deal_field`, `label`). */
+export const LABEL_FIELD_KEY = 'label'
+
+/** Проблема: у сделки в Pipedrive больше MAX_LABELS_PER_DEAL меток — в CRM первые по порядку. */
+export const DEAL_LABEL_LIMIT = 'DEAL_LABEL_LIMIT'
+/** Проблема: метки сделки нет в справочнике проекта (или некому быть автором связи). */
+export const PENDING_LABEL = 'PENDING_LABEL'
+
+const LABEL_ISSUE_CODES = [DEAL_LABEL_LIMIT, PENDING_LABEL] as const
+
+/** Вариант метки Pipedrive. */
+export interface PdLabelOption {
+  id: number
+  label: string
+  color: string | null
+}
+
+/** Поле меток в архиве (список `deal_labels`): только ключ и варианты. */
+export interface PdLabelField {
+  field_code: string
+  options: PdLabelOption[]
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** Варианты поля меток; вариант не той формы пропускается (как варианты полей, fields.ts). */
+function readOptions(value: unknown): PdLabelOption[] {
+  if (!Array.isArray(value)) return []
+  return value.flatMap((o: unknown) =>
+    isObject(o) && pipedriveIdSchema.safeParse(o.id).success && typeof o.label === 'string'
+      ? [
+          {
+            id: o.id as number,
+            label: o.label,
+            color: typeof o.color === 'string' ? o.color : null,
+          },
+        ]
+      : [],
+  )
+}
+
+/** Поле меток из описания поля `/api/v2/dealFields` (или из архива); не оно — null. */
+export function readLabelField(raw: unknown): PdLabelField | null {
+  if (!isObject(raw)) return null
+  const code = raw.field_code
+  if (typeof code !== 'string' || !LABEL_FIELD_CODES.includes(code)) return null
+  return { field_code: code, options: readOptions(raw.options) }
+}
+
+/**
+ * Поле меток из `/api/v2/dealFields`: список из одного поля или пустой — поля нет (тогда
+ * справочник меток не трогается, syncLabelDictionary).
+ */
+export async function fetchDealLabelField(
+  client: Pick<PipedriveSyncClient, 'getAllCursor'>,
+): Promise<PdLabelField[]> {
+  for await (const page of client.getAllCursor('/api/v2/dealFields')) {
+    for (const raw of page) {
+      const field = readLabelField(raw)
+      if (field) return [field]
+    }
+  }
+  return []
+}
+
+// ─── Цвет и название ─────────────────────────────────────────────────────────────────────────
+
+/** Опорные цвета CRM (RGB) для выбора ближайшего к цвету Pipedrive, заданному кодом. */
+const COLOR_RGB: Readonly<Record<DealLabelColor, readonly [number, number, number]>> = {
+  green: [8, 167, 66],
+  blue: [49, 122, 226],
+  red: [249, 72, 57],
+  yellow: [255, 204, 0],
+  orange: [255, 138, 0],
+  purple: [155, 81, 224],
+  pink: [232, 67, 147],
+  gray: [143, 151, 158],
+}
+
+/** Имена цветов Pipedrive, которых нет среди 8 цветов CRM, → ближайший цвет CRM. */
+const COLOR_ALIASES: ReadonlyMap<string, DealLabelColor> = new Map([
+  ['grey', 'gray'],
+  ['dark-gray', 'gray'],
+  ['dark-grey', 'gray'],
+  ['light-gray', 'gray'],
+  ['light-grey', 'gray'],
+  ['silver', 'gray'],
+  ['black', 'gray'],
+  ['white', 'gray'],
+  ['brown', 'orange'],
+  ['amber', 'orange'],
+  ['gold', 'yellow'],
+  ['lime', 'green'],
+  ['olive', 'green'],
+  ['dark-green', 'green'],
+  ['light-green', 'green'],
+  ['teal', 'blue'],
+  ['turquoise', 'blue'],
+  ['cyan', 'blue'],
+  ['aqua', 'blue'],
+  ['navy', 'blue'],
+  ['sky', 'blue'],
+  ['light-blue', 'blue'],
+  ['dark-blue', 'blue'],
+  ['violet', 'purple'],
+  ['lilac', 'purple'],
+  ['magenta', 'pink'],
+  ['fuchsia', 'pink'],
+  ['rose', 'pink'],
+  ['crimson', 'red'],
+  ['dark-red', 'red'],
+])
+
+/** Цвет по коду `#rgb` / `#rrggbb` (решётка необязательна); не код — null. */
+function rgbOf(value: string): [number, number, number] | null {
+  const hex = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/.exec(value)?.[1]
+  if (!hex) return null
+  const full = hex.length === 3 ? [...hex].map((c) => c + c).join('') : hex
+  return [0, 2, 4].map((i) => Number.parseInt(full.slice(i, i + 2), 16)) as [number, number, number]
+}
+
+/**
+ * Ближайший из 8 цветов CRM (DEAL_LABEL_COLORS) к цвету варианта Pipedrive: то же имя, имя-синоним
+ * (COLOR_ALIASES) или ближайший по RGB к коду цвета; ничего из этого — серый.
+ */
+export function nearestLabelColor(color: string | null | undefined): DealLabelColor {
+  const key = (color ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_]+/g, '-')
+  const named = DEAL_LABEL_COLORS.find((c) => c === key) ?? COLOR_ALIASES.get(key)
+  if (named) return named
+  const rgb = rgbOf(key)
+  if (!rgb) return 'gray'
+  let best: DealLabelColor = 'gray'
+  let bestDistance = Number.POSITIVE_INFINITY
+  for (const candidate of DEAL_LABEL_COLORS) {
+    const ref = COLOR_RGB[candidate]
+    const distance = ref.reduce((sum, v, i) => sum + (v - (rgb[i] ?? 0)) ** 2, 0)
+    if (distance < bestDistance) {
+      best = candidate
+      bestDistance = distance
+    }
+  }
+  return best
+}
+
+/** Название метки по правилам CRM (1–50 знаков без пробелов по краям); пустое — `Pipedrive <id>`. */
+export function labelName(option: Pick<PdLabelOption, 'id' | 'label'>): string {
+  const trimmed = option.label.trim()
+  return (trimmed === '' ? `Pipedrive ${option.id}` : trimmed)
+    .slice(0, MAX_DEAL_LABEL_NAME_LENGTH)
+    .trimEnd()
+}
+
+// ─── Справочник ──────────────────────────────────────────────────────────────────────────────
+
+export interface LabelDictionaryReport {
+  created: number
+  updated: number
+  deleted: number
+  /** Вариантов, которым не нашлось метки (предел 100, название занято). */
+  unmapped: number
+}
+
+const emptyReport = (): LabelDictionaryReport => ({
+  created: 0,
+  updated: 0,
+  deleted: 0,
+  unmapped: 0,
+})
+
+interface LabelRow {
+  id: string
+  name: string
+  color: string
+  position: number
+}
+
+/** Снимает ссылку варианта `optionId` в проекте транзакции. */
+async function unlinkOption(trx: Transaction<Database>, optionId: string): Promise<void> {
+  await trx
+    .deleteFrom('external_link')
+    .where('entity_type', '=', 'deal_label')
+    .where('source', '=', PIPEDRIVE_SOURCE)
+    .where('external_id', '=', optionId)
+    .execute()
+}
+
+/** Справочник меток проекта транзакции по вариантам `field`. */
+async function syncProjectLabels(
+  trx: Transaction<Database>,
+  projectId: string,
+  field: PdLabelField,
+): Promise<LabelDictionaryReport> {
+  const report = emptyReport()
+  // Та же блокировка, что у создания метки в API (deal-labels.ts): предел 100 считается без гонки.
+  await sql`select pg_advisory_xact_lock(hashtextextended(${`deal_label:${projectId}`}, 0))`.execute(
+    trx,
+  )
+  const links = await linkedIds(trx, 'deal_label')
+  const rows = await trx
+    .selectFrom('deal_label')
+    .select(['id', 'name', 'color', 'position'])
+    .execute()
+  const byId = new Map<string, LabelRow>(rows.map((r) => [r.id, r]))
+  const options = new Set(field.options.map((o) => String(o.id)))
+
+  // Вариант удалён в Pipedrive — метка удаляется (связи со сделками — каскадом); ссылка на метку,
+  // которой уже нет, снимается.
+  for (const [optionId, labelId] of links) {
+    if (options.has(optionId) && byId.has(labelId)) continue
+    if (byId.has(labelId)) {
+      await trx.deleteFrom('deal_label').where('id', '=', labelId).execute()
+      byId.delete(labelId)
+      report.deleted += 1
+    }
+    await unlinkOption(trx, optionId)
+    links.delete(optionId)
+  }
+
+  const nameOwner = new Map([...byId.values()].map((r) => [r.name.toLowerCase(), r.id]))
+  const linkedLabels = new Set(links.values())
+  const update = async (row: LabelRow, values: Omit<LabelRow, 'id'>) => {
+    if (
+      row.name === values.name &&
+      row.color === values.color &&
+      row.position === values.position
+    ) {
+      return
+    }
+    await trx
+      .updateTable('deal_label')
+      .set({ ...values, updated_at: sql`now()` })
+      .where('id', '=', row.id)
+      .execute()
+    nameOwner.delete(row.name.toLowerCase())
+    nameOwner.set(values.name.toLowerCase(), row.id)
+    Object.assign(row, values)
+    report.updated += 1
+  }
+
+  for (const [index, option] of field.options.entries()) {
+    const name = labelName(option)
+    const color = nearestLabelColor(option.color)
+    const position = index + 1
+    const holder = nameOwner.get(name.toLowerCase())
+    const labelId = links.get(String(option.id))
+    const own = labelId === undefined ? undefined : byId.get(labelId)
+    if (own) {
+      // Название занято другой меткой — прежнее название остаётся, проблема поля.
+      const free = holder === undefined || holder === own.id
+      if (!free) report.unmapped += 1
+      await update(own, { name: free ? name : own.name, color, position })
+      continue
+    }
+    if (holder !== undefined) {
+      const row = byId.get(holder)
+      // Два варианта Pipedrive с одним названием (без учёта регистра): второму метки нет.
+      if (!row || linkedLabels.has(holder)) {
+        report.unmapped += 1
+        continue
+      }
+      // Метка CRM с тем же названием без ссылки — получает ссылку, а не дубль.
+      await link(trx, 'deal_label', holder, option.id)
+      linkedLabels.add(holder)
+      await update(row, { name, color, position })
+      continue
+    }
+    if (byId.size >= MAX_DEAL_LABELS_PER_PROJECT) {
+      report.unmapped += 1
+      continue
+    }
+    const row = await trx
+      .insertInto('deal_label')
+      .values({ project_id: currentProject, name, color, position, created_by: null })
+      .returning(['id', 'name', 'color', 'position'])
+      .executeTakeFirstOrThrow()
+    await link(trx, 'deal_label', row.id, option.id)
+    byId.set(row.id, row)
+    nameOwner.set(name.toLowerCase(), row.id)
+    linkedLabels.add(row.id)
+    report.created += 1
+  }
+  return report
+}
+
+/**
+ * Справочник меток в проектах `projectIds` (проекты маршрутов загрузки, опроса или сверки) по
+ * списку `deal_labels` (fetchDealLabelField). Список пуст — поля меток нет в ответе Pipedrive:
+ * справочник не трогается. Каждый проект — своя транзакция `withSyncProject`, затем проблема
+ * UNMAPPED_FIELD поля `label`: открывается, если вариант не лёг, иначе закрывается.
+ */
+export async function syncLabelDictionary(
+  db: Kysely<Database>,
+  projectIds: Iterable<string>,
+  list: readonly unknown[],
+): Promise<LabelDictionaryReport> {
+  const total = emptyReport()
+  const field = list.map(readLabelField).find((f) => f !== null)
+  if (!field) return total
+  for (const projectId of projectIds) {
+    const report = await withSyncProject(db, projectId, (trx) =>
+      syncProjectLabels(trx, projectId, field),
+    )
+    const [issue] = unmappedFieldIssues(projectId, 'deal', [LABEL_FIELD_KEY])
+    if (issue && report.unmapped > 0) await raiseIssue(db, issue)
+    else if (issue) await resolveIssue(db, issue)
+    total.created += report.created
+    total.updated += report.updated
+    total.deleted += report.deleted
+    total.unmapped += report.unmapped
+  }
+  return total
+}
+
+// ─── Метки на сделке ─────────────────────────────────────────────────────────────────────────
+
+/** Метки сделки Pipedrive v2: id, версия и `label_ids` (каждый id — один раз). */
+interface PdDealLabels {
+  pipedriveId: number
+  updatedAt: Date
+  labelIds: number[]
+}
+
+function readDealLabels(raw: unknown): PdDealLabels | null {
+  if (!isObject(raw)) return null
+  const id = pipedriveIdSchema.safeParse(raw.id)
+  if (!id.success) return null
+  const time = (value: unknown) => (typeof value === 'string' ? value : null)
+  const { updatedAt } = pdTimes('deal', id.data, time(raw.add_time), time(raw.update_time))
+  const ids = Array.isArray(raw.label_ids) ? raw.label_ids : []
+  const labelIds = [
+    ...new Set(ids.filter((v): v is number => pipedriveIdSchema.safeParse(v).success)),
+  ]
+  return { pipedriveId: id.data, updatedAt, labelIds }
+}
+
+/** Исходы записи сделки, после которых живой копии в проекте нет. */
+const RETIRED: ReadonlySet<DealWrite['outcome']> = new Set(['trashed', 'skipped', 'unlinked'])
+/** Исходы, после которых в проекте живая копия этой версии или новее. */
+const WRITTEN: ReadonlySet<DealWrite['outcome']> = new Set(['created', 'updated', 'unchanged'])
+
+const labelKey = (projectId: string, pipedriveId: number, code: string): PipedriveIssueKey => ({
+  entity: 'deal',
+  pipedriveId,
+  projectId,
+  code,
+})
+
+/**
+ * Метки сделки `dealId` проекта транзакции — к составу Pipedrive. Возвращает, менялись ли связи.
+ * Сделки нет или она в корзине — проблемы меток закрываются; копия новее версии — не трогается.
+ */
+async function setDealLabels(
+  trx: Transaction<Database>,
+  projectId: string,
+  dealId: string,
+  pd: PdDealLabels,
+  issues: PendingIssues,
+): Promise<boolean> {
+  const key = (code: string) => labelKey(projectId, pd.pipedriveId, code)
+  const deal = await trx
+    .selectFrom('deal')
+    .select(['id', 'updated_at', 'deleted_at', 'owner_id'])
+    .where('id', '=', dealId)
+    .forUpdate()
+    .executeTakeFirst()
+  if (!deal || deal.deleted_at !== null) {
+    for (const code of LABEL_ISSUE_CODES) issues.resolve.push(key(code))
+    return false
+  }
+  // Более новая версия сделки уже в CRM: её метки и её проблемы.
+  if (new Date(deal.updated_at).getTime() > pd.updatedAt.getTime()) return false
+
+  const links = await linkedIds(trx, 'deal_label')
+  const wanted = new Set<string>()
+  let pending = false
+  for (const id of pd.labelIds) {
+    const labelId = links.get(String(id))
+    if (labelId === undefined) pending = true
+    else wanted.add(labelId)
+  }
+  const ordered =
+    wanted.size === 0
+      ? []
+      : await trx
+          .selectFrom('deal_label')
+          .select('id')
+          .where('id', 'in', [...wanted])
+          .orderBy('position')
+          .orderBy('id')
+          .execute()
+  if (ordered.length < wanted.size) pending = true
+  const keep = new Set(ordered.slice(0, MAX_LABELS_PER_DEAL).map((r) => r.id))
+
+  const current = await trx
+    .selectFrom('deal_label_link')
+    .select('label_id')
+    .where('deal_id', '=', deal.id)
+    .execute()
+  const present = new Set(current.map((r) => r.label_id))
+  const remove = [...present].filter((id) => !keep.has(id))
+  const add = [...keep].filter((id) => !present.has(id))
+  if (remove.length > 0) {
+    await trx
+      .deleteFrom('deal_label_link')
+      .where('deal_id', '=', deal.id)
+      .where('label_id', 'in', remove)
+      .execute()
+  }
+  let added = false
+  if (add.length > 0) {
+    const author = deal.owner_id ?? (await firstAdmin(trx))
+    if (author === null) {
+      pending = true
+    } else {
+      await trx
+        .insertInto('deal_label_link')
+        .values(
+          add.map((labelId) => ({
+            project_id: currentProject,
+            deal_id: deal.id,
+            label_id: labelId,
+            created_by: author,
+          })),
+        )
+        .onConflict((oc) => oc.columns(['deal_id', 'label_id']).doNothing())
+        .execute()
+      added = true
+    }
+  }
+
+  const flag = (code: string, on: boolean) => {
+    if (on) issues.raise.push({ ...key(code), blocking: false })
+    else issues.resolve.push(key(code))
+  }
+  flag(DEAL_LABEL_LIMIT, ordered.length > MAX_LABELS_PER_DEAL)
+  flag(PENDING_LABEL, pending)
+  return added || remove.length > 0
+}
+
+/**
+ * Метки сделки Pipedrive `raw` после её записи (`writes` — итог upsertDeal, deals.ts): в проекте,
+ * где копия записана или не изменилась, — состав меток как в Pipedrive; где копия ушла (корзина,
+ * перенос, объединение) — проблемы меток закрываются. Своя транзакция на проект, проблемы —
+ * после неё. Возвращает исход `labels`, если связи менялись.
+ */
+export async function writeDealLabels(
+  db: Kysely<Database>,
+  raw: unknown,
+  writes: readonly DealWrite[],
+): Promise<string[]> {
+  const pd = readDealLabels(raw)
+  if (!pd) return []
+  const outcomes: string[] = []
+  for (const write of writes) {
+    const { projectId, id } = write
+    if (projectId === null) continue
+    if (RETIRED.has(write.outcome)) {
+      const issues = newIssues(pd.updatedAt)
+      for (const code of LABEL_ISSUE_CODES) {
+        issues.resolve.push(labelKey(projectId, pd.pipedriveId, code))
+      }
+      await flushIssues(db, issues)
+      continue
+    }
+    if (id === null || !WRITTEN.has(write.outcome)) continue
+    const issues = newIssues(pd.updatedAt)
+    const changed = await withSyncProject(db, projectId, (trx) =>
+      setDealLabels(trx, projectId, id, pd, issues),
+    )
+    await flushIssues(db, issues)
+    if (changed) outcomes.push('labels')
+  }
+  return outcomes
+}

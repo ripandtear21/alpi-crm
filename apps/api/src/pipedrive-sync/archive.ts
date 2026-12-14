@@ -30,6 +30,8 @@ export const ARCHIVE_LISTS = [
   'deal_fields',
   'person_fields',
   'organization_fields',
+  // Поле меток сделок (тикет 24): варианты системного поля «Мітка» — справочник меток.
+  'deal_labels',
   'organizations',
   'persons',
   'deals',
