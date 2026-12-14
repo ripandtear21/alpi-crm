@@ -1,7 +1,8 @@
 # Бронь и пакеты из полей Pipedrive — строками товаров сделки
 
 Type: task
-Status: open
+Status: done 2026-12-14T03:48Z
+PR: #358
 Blocked by: 08, 12, 15
 Source: ответ владельца B 2026-12-04 — бронь, оплаты, пакеты — отдельные покупки (товары, строки товаров) внутри сделки, отдельных полей для них не нужно; .scratch/crm-pipedrive-sync/spec.md (решение 6 с исключением B; «Решения при внесении ответов — подтверждены владельцем 2026-12-04» — какие поля и товар без цены); решения владельца 2026-12-04 «как в Pipedrive»: поля платёжной страницы — обычные поля сделки 1:1 (тикет 08), время «Брони» — дата брони из Pipedrive; docs/research/pipedrive-fields-audit.md («Пакет» — 26 вариантов, «Пакет послуг» — «Объединить → товары в сделке», «Дата брони», «Після броні»); docs/setup/alpi-start-fields.md («Пакет» — товар в сделке, не список); ADR 0003 (строки товаров сумму сделки не меняют)
 
@@ -43,6 +44,7 @@ Source: ответ владельца B 2026-12-04 — бронь, оплаты,
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/purchases.test.ts` exit 0 · mac - · 44d1900e750f4364a2781ee3319ca89b791b89e9
 - [ ] Пункт приёмки `spec.md` 17 проходит.
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/49207239584 · ci - · 1b08a1e16c01dce9663468768dcb40eb2f05c52c
 
 ## Результат
 
