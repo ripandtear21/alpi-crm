@@ -21,15 +21,28 @@ import {
   syncedUsers,
 } from './history.ts'
 import {
+  failureSchema,
   HISTORY_MAX_ATTEMPTS,
+  HISTORY_RETRY_LIMIT,
   type HistoryFailure,
   historyState,
   readBackfillState,
+  type StreakEntry,
+  undoStreak,
   updateBackfillState,
+  utcDay,
 } from './history-state.ts'
 import { flushIssues, newIssues } from './issues.ts'
-import { currentProject, findLinked, link, PIPEDRIVE_SOURCE } from './links.ts'
-import { chooseProject, convertNote, liveRecord, noteImageFileIds } from './notes.ts'
+import {
+  currentProject,
+  findLinked,
+  link,
+  PIPEDRIVE_SOURCE,
+  type PipedriveIssueKey,
+  raiseIssue,
+  resolveIssue,
+} from './links.ts'
+import { chooseProject, convertNote, liveRecord, noteImageFileIds, noteRow } from './notes.ts'
 import { optionalIdSchema, pdTime, pipedriveIdSchema, timeSchema } from './pd-schema.ts'
 import { isPipedriveStop, mirrorProjects, readCursors } from './poll.ts'
 import type { SyncedUser } from './users.ts'
@@ -52,8 +65,10 @@ import type { SyncedUser } from './users.ts'
 // - Путь на диске — только ключ хранилища `<id проекта>/<id файла CRM>` (objectKey); имя из
 //   Pipedrive в путь не попадает.
 // - Скачивание — только `GET /v1/files/{id}/download` клиентом с токеном в заголовке (client.ts:
-//   перенаправление — только на https-адрес Pipedrive, токен — только хосту API). Адреса из
-//   данных (картинки заметок, ссылки Google Drive) не запрашиваются.
+//   перенаправление — только на https-хост из DOWNLOAD_HOSTS, токен — только хосту API). Адреса
+//   из данных (картинки заметок, ссылки Google Drive) не запрашиваются. Перенаправление на другой
+//   хост — общий отказ: запуск останавливается без попыток, блокирующая проблема FILES_REDIRECT
+//   называет хост.
 // - Предел — MAX_FILE_BYTES загрузки CRM: размер из списка, Content-Length или прочитанные байты
 //   больше — не блокирующая проблема FILE_TOO_LARGE, файл остаётся записью-ссылкой. Тело идёт
 //   потоком в хранилище; превышение обрывает поток, недописанный объект хранилище удаляет.
@@ -66,18 +81,22 @@ import type { SyncedUser } from './users.ts'
 //   зеркала проекта ещё раз: проект, вышедший из зеркала за время запуска, записей не получает.
 // - Картинки заметок — раньше остальных файлов: заметки, чей исходный HTML ждёт перенос картинок
 //   (`pipedrive_unmapped`, тикет 14), — файлы из адресов их `img` (noteImageFileIds), к записи
-//   заметки в её проекте; затем заметка пересобирается (convertNote). Картинка-ссылка или
-//   FILE_TOO_LARGE — исходный HTML остаётся.
+//   заметки в её проекте (заметка в двух проектах — в оба); затем заметка пересобирается
+//   (convertNote) один раз. Принимается только файл этой заметки (`note_id`) или файл, чья своя
+//   запись есть в проекте заметки (belongsToNote): id чужого файла в `<img>` не переносит его в
+//   другой проект. Картинка-ссылка или FILE_TOO_LARGE — исходный HTML остаётся; картинка, которой
+//   в Pipedrive больше нет, не запрашивается снова.
 // - Фоновая задача (jobs.ts, после истории сделок в той же задаче): картинки заметок → повтор
 //   отказов → новые и изменённые файлы с прошлого запуска (`/v1/recents?items=file`) → проход
-//   списка от новых к старым (`sort=update_time DESC`, по FILES_PAGE), место — в
+//   списка от новых к старым (`sort=update_time DESC`, по FILES_PAGE, страницы с перекрытием в
+//   полстраницы, продолжение — на страницу раньше), место — в
 //   `pipedrive_cursor.backfill_state` строки FILES_STATE_ENTITY. Предел — доля суток
 //   (PIPEDRIVE_SYNC_BACKGROUND_SHARE) за вычетом расхода истории тех же суток.
 // - Отказ по файлу (ответ Pipedrive, база, автор не сопоставлен) — в `failures` с кодом и числом
 //   попыток, повтор следующим запуском, не больше HISTORY_MAX_ATTEMPTS. Обрыв запуска — только
 //   остановка расхода, 401, 429, сеть, база (isFatal) и серия отказов «Pipedrive не отвечает»
 //   (HISTORY_FAILURE_STREAK подряд и проверочное скачивание последнего удачного файла не прошло):
-//   попытки серии не засчитываются.
+//   попытки серии не засчитываются (undoStreak, общий с историей, history-state.ts).
 
 /** Строка `pipedrive_cursor` с состоянием переноса файлов (её `{done, total}` читает status.ts). */
 export const FILES_STATE_ENTITY = 'file'
@@ -91,14 +110,19 @@ export const FILES_KEY = 'files'
 /** Не блокирующая проблема: файл больше предела загрузки CRM, остался записью-ссылкой. */
 export const FILE_TOO_LARGE = 'FILE_TOO_LARGE'
 
+/**
+ * Блокирующая проблема аккаунта: скачивание перенаправлено на хост не из DOWNLOAD_HOSTS
+ * (client.ts). `pipedrive_id` проблемы — имя этого хоста (без пути и подписи адреса): его
+ * дописывают в DOWNLOAD_HOSTS, если это хранилище Pipedrive. Закрывается первым удачным
+ * скачиванием.
+ */
+export const FILES_REDIRECT = 'FILES_REDIRECT'
+
 /** Тип, когда содержимое не из разрешённых загрузкой CRM: отдаётся только вложением. */
 export const OCTET_STREAM = 'application/octet-stream'
 
 /** Длиннее — адрес внешнего файла в запись-ссылку не пишется. */
 const MAX_URL_LENGTH = 2000
-
-/** Длина очереди повтора самое большее. */
-const FILES_RETRY_LIMIT = 1000
 
 /** Заметок, ждущих картинки, за одно чтение базы. */
 const NOTES_BATCH = 200
@@ -222,9 +246,12 @@ export interface FilesContext {
 export class FileRefused extends Error {
   override name = 'FileRefused'
   readonly reason: string
-  constructor(reason: string) {
+  /** Отказ окончательный: попыток сразу HISTORY_MAX_ATTEMPTS, файл не повторяется. */
+  readonly final: boolean
+  constructor(reason: string, final = false) {
     super(`файл Pipedrive не записан: ${reason}`)
     this.reason = reason
+    this.final = final
   }
 }
 
@@ -242,19 +269,17 @@ async function liveCopies(
   return copies
 }
 
+/** Столбцы записи заметки (`note`): к чему она привязана. */
+type NoteRecordColumns = Record<TargetColumn, string | null>
+
 /** Живая заметка Pipedrive `pdNoteId` в проектах зеркала: проект и её запись. */
 async function noteTarget(ctx: FilesContext, pdNoteId: number): Promise<FileTarget | null> {
   for (const projectId of [...ctx.projects].sort()) {
-    const { rows } = await withProject(ctx.db, projectId, (trx) =>
-      sql<{ deal_id: string | null; contact_id: string | null; organization_id: string | null }>`
-        select n.deal_id, n.contact_id, n.organization_id
-        from external_link l
-        join note n on n.id::text = l.entity_id and n.project_id = l.project_id
-        where l.entity_type = 'note' and l.source = ${PIPEDRIVE_SOURCE}
-          and l.external_id = ${String(pdNoteId)} and n.deleted_at is null
-      `.execute(trx),
-    )
-    const target = rows[0] ? recordOfNote(projectId, rows[0], String(pdNoteId)) : null
+    const row = await withProject(ctx.db, projectId, (trx) => noteRow(trx, pdNoteId))
+    const target =
+      row !== null && row.deleted_at === null
+        ? recordOfNote(projectId, row, String(pdNoteId))
+        : null
     if (target) return target
   }
   return null
@@ -263,45 +288,73 @@ async function noteTarget(ctx: FilesContext, pdNoteId: number): Promise<FileTarg
 /** Запись заметки (сделка, контакт или организация) как запись файла. */
 function recordOfNote(
   projectId: string,
-  row: { deal_id: string | null; contact_id: string | null; organization_id: string | null },
+  row: NoteRecordColumns,
   pdNoteId: string,
 ): FileTarget | null {
-  const column = (['deal_id', 'contact_id', 'organization_id'] as const).find(
-    (c) => row[c] !== null,
-  )
-  if (column === undefined) return null
-  return {
-    projectId,
-    column,
-    recordId: row[column] ?? '',
-    parent: { type: 'note', pdId: pdNoteId },
+  for (const column of ['deal_id', 'contact_id', 'organization_id'] as const) {
+    const recordId = row[column]
+    if (recordId !== null) {
+      return { projectId, column, recordId, parent: { type: 'note', pdId: pdNoteId } }
+    }
   }
+  return null
+}
+
+/**
+ * Своя запись файла `pd` (не заметка): сделка, сделка лида, контакт, организация — первая ссылка,
+ * что есть у файла; нет ни одной — null.
+ */
+function ownRecord(
+  pd: PdFile,
+): { type: Exclude<ParentType, 'note'>; column: TargetColumn; pdId: number | string } | null {
+  const refs = [
+    { type: 'deal', column: 'deal_id', pdId: pd.dealPipedriveId },
+    { type: 'lead', column: 'deal_id', pdId: pd.leadPipedriveId },
+    { type: 'contact', column: 'contact_id', pdId: pd.personPipedriveId },
+    { type: 'organization', column: 'organization_id', pdId: pd.organizationPipedriveId },
+  ] as const
+  for (const ref of refs) if (ref.pdId !== null) return { ...ref, pdId: ref.pdId }
+  return null
 }
 
 /**
  * Запись CRM файла `pd`: сделка, сделка лида, контакт, организация — первая ссылка, что есть у
- * файла, решает (её копии нет — PENDING_LINK); без них — запись заметки; ни к чему — null.
+ * файла, решает (её копии нет — PENDING_LINK); без них — запись заметки; ни к чему (только задача
+ * или товар) — null.
  */
 export async function fileTarget(ctx: FilesContext, pd: PdFile): Promise<FileTarget | null> {
-  const refs: [Exclude<ParentType, 'note'>, TargetColumn, number | string | null][] = [
-    ['deal', 'deal_id', pd.dealPipedriveId],
-    ['lead', 'deal_id', pd.leadPipedriveId],
-    ['contact', 'contact_id', pd.personPipedriveId],
-    ['organization', 'organization_id', pd.organizationPipedriveId],
-  ]
-  for (const [type, column, pdId] of refs) {
-    if (pdId === null) continue
-    const copies = await liveCopies(ctx, type, pdId)
+  const own = ownRecord(pd)
+  if (own !== null) {
+    const copies = await liveCopies(ctx, own.type, own.pdId)
     const projectId = await chooseProject(
       ctx.db,
       copies.map((c) => c.projectId),
     )
     const copy = copies.find((c) => c.projectId === projectId)
     if (!copy) throw new FileRefused('PENDING_LINK')
-    return { ...copy, column, parent: { type, pdId: String(pdId) } }
+    return { ...copy, column: own.column, parent: { type: own.type, pdId: String(own.pdId) } }
   }
   if (pd.notePipedriveId !== null) return noteTarget(ctx, pd.notePipedriveId)
   return null
+}
+
+/**
+ * Картинка заметки `pdNoteId` проекта `projectId` — действительно файл этой заметки или её
+ * проекта: файл прикреплён к самой заметке (`note_id`), или его своя запись (сделка, контакт,
+ * организация) есть в проекте заметки. Иначе id в `<img>` указывает на чужой файл (например,
+ * другого проекта): к записи заметки он не переносится.
+ */
+async function belongsToNote(
+  ctx: FilesContext,
+  pd: PdFile,
+  projectId: string,
+  pdNoteId: number,
+): Promise<boolean> {
+  if (pd.notePipedriveId === pdNoteId) return true
+  const own = ownRecord(pd)
+  if (own === null) return false
+  const copies = await liveCopies(ctx, own.type, own.pdId)
+  return copies.some((c) => c.projectId === projectId)
 }
 
 // ─── Запись ──────────────────────────────────────────────────────────────────────────────────
@@ -317,21 +370,20 @@ async function inMirror(trx: Transaction<Database>, projectId: string): Promise<
 }
 
 /**
- * Файл Pipedrive `pdFileId` уже перенесён в проект записи `target`: есть ссылка `file` (файл мог
- * уйти в корзину или быть удалён в CRM — заново не скачивается) или запись-ссылка у записи.
+ * Файл Pipedrive `pdFileId` уже перенесён в проект `projectId`: есть ссылка `file` (файл мог уйти
+ * в корзину или быть удалён в CRM — заново не скачивается) или запись-ссылка у любой записи
+ * проекта (файл сделки, он же картинка заметки, — одна запись-ссылка, не две).
  */
 async function alreadyDone(
   ctx: FilesContext,
-  target: FileTarget,
+  projectId: string,
   pdFileId: number,
 ): Promise<boolean> {
-  return withProject(ctx.db, target.projectId, async (trx) => {
+  return withProject(ctx.db, projectId, async (trx) => {
     if ((await findLinked(trx, 'file', pdFileId)) !== null) return true
     const row = await trx
       .selectFrom('pipedrive_unmapped')
       .select('id')
-      .where('entity_type', '=', target.parent.type)
-      .where('entity_id', '=', target.parent.pdId)
       .where(sql<boolean>`data -> ${FILES_KEY}::text ? ${String(pdFileId)}::text`)
       .executeTakeFirst()
     return row !== undefined
@@ -389,16 +441,6 @@ async function writeLink(
 
 class TooLarge extends Error {}
 
-function concat(chunks: readonly Uint8Array[]): Uint8Array {
-  const out = new Uint8Array(chunks.reduce((n, c) => n + c.byteLength, 0))
-  let offset = 0
-  for (const chunk of chunks) {
-    out.set(chunk, offset)
-    offset += chunk.byteLength
-  }
-  return out
-}
-
 /** Объект в хранилище: id файла CRM, ключ, тип по содержимому и размер. */
 interface Stored {
   id: string
@@ -443,6 +485,8 @@ async function download(
     await ctx.storage.put(key, limited())
   } catch (error) {
     if (error instanceof TooLarge) return 'too_large'
+    // Хранилище отказало до чтения тела (или посреди него) — ответ скачивания закрывается.
+    await answer.cancel()
     throw error
   }
   if (size === 0) {
@@ -450,7 +494,7 @@ async function download(
     return 'empty'
   }
   const contentType =
-    detectContentType(concat(head).subarray(0, SNIFF_BYTES), pd.name) ?? OCTET_STREAM
+    detectContentType(Buffer.concat(head).subarray(0, SNIFF_BYTES), pd.name) ?? OCTET_STREAM
   return { id, key, contentType, size }
 }
 
@@ -514,10 +558,17 @@ export type FileOutcome =
   | 'not_found'
   | 'no_mirror'
 
+/** Исходы без переноса, после которых файл не повторяется (FilesState.settled). */
+type SettledOutcome = Extract<FileOutcome, 'deleted' | 'not_found' | 'no_target'>
+
+const isSettled = (outcome: FileOutcome): outcome is SettledOutcome =>
+  outcome === 'deleted' || outcome === 'not_found' || outcome === 'no_target'
+
 /**
- * Перенос файла `pd` к записи `target`: уже перенесён — ничего; внешний, больше предела или пустой
- * — запись-ссылка; иначе скачивание и запись. Автор не сопоставлен — FileRefused UNKNOWN_USER (до
- * скачивания: токены не тратятся).
+ * Перенос файла `pd` к записи `target`: внешний, больше предела или пустой — запись-ссылка; иначе
+ * скачивание и запись. Уже перенесён ли файл (alreadyDone), проверяет вызывающий — до запроса
+ * Pipedrive; транзакция записи проверяет ссылку ещё раз. Автор не сопоставлен — FileRefused
+ * UNKNOWN_USER (до скачивания: токены не тратятся).
  */
 export async function transferFile(
   ctx: FilesContext,
@@ -525,7 +576,6 @@ export async function transferFile(
   pd: PdFile,
   target: FileTarget,
 ): Promise<FileOutcome> {
-  if (await alreadyDone(ctx, target, pd.pipedriveId)) return 'exists'
   const linkAs = async (reason: LinkReason): Promise<FileOutcome> =>
     (await writeLink(ctx, target, pd, reason)) ? 'link' : 'no_mirror'
   if (pd.remote !== null) return linkAs('remote')
@@ -585,15 +635,25 @@ export interface FilesState {
   /** Сутки (UTC) и израсходованные за них токены задачи. */
   day: string | null
   spent: number
-  /** Перенесено (скачано или записано ссылкой) в проектах зеркала и всего (status.ts). */
+  /**
+   * Файлы, пройденные без переноса и без отказа (id → исход): удалены в Pipedrive (`deleted`),
+   * Pipedrive их больше не отдаёт (`not_found`), не к чему привязать (`no_target`). Входят в
+   * `done`; картинки заметок `deleted` и `not_found` больше не запрашиваются. Перенос файла позже
+   * (восстановлен в Pipedrive) снимает его отсюда.
+   */
+  settled: Record<string, SettledOutcome>
+  /**
+   * Обработано в проектах зеркала и всего (status.ts): `done` — перенесённые (скачанные и
+   * записи-ссылки) и `settled`; `total` — не меньше прочитанного списка и `done` с отказами.
+   */
   done: number
   total: number
   lastRun: FilesLastRun | null
   /** Последний скачанный файл: его скачивание проверяет Pipedrive после серии отказов. */
   lastGoodFile: number | null
+  /** Хост открытой проблемы FILES_REDIRECT (закрывается удачным скачиванием); нет — null. */
+  redirectHost: string | null
 }
-
-const failureSchema = z.object({ code: z.string(), attempts: z.number().int().positive() })
 
 const stateSchema = z.object({
   start: z.number().int().nonnegative().nullable().catch(null),
@@ -605,6 +665,7 @@ const stateSchema = z.object({
   inFlight: z.number().int().positive().nullable().catch(null),
   day: z.string().nullable().catch(null),
   spent: z.number().nonnegative().catch(0),
+  settled: z.record(z.string(), z.enum(['deleted', 'not_found', 'no_target'])).catch({}),
   done: z.number().int().nonnegative().catch(0),
   total: z.number().int().nonnegative().catch(0),
   lastRun: z
@@ -618,27 +679,12 @@ const stateSchema = z.object({
     .nullable()
     .catch(null),
   lastGoodFile: z.number().int().positive().nullable().catch(null),
+  redirectHost: z.string().nullable().catch(null),
 })
 
-const EMPTY_STATE: FilesState = {
-  start: null,
-  complete: false,
-  listed: 0,
-  since: null,
-  retry: [],
-  failures: {},
-  inFlight: null,
-  day: null,
-  spent: 0,
-  done: 0,
-  total: 0,
-  lastRun: null,
-  lastGoodFile: null,
-}
-
+/** Разбор сохранённого состояния: поле не того вида или его нет — значение по умолчанию (`.catch`). */
 function readState(raw: unknown): FilesState {
-  if (raw === null || typeof raw !== 'object') return { ...EMPTY_STATE }
-  return stateSchema.parse({ ...EMPTY_STATE, ...raw })
+  return stateSchema.parse(raw !== null && typeof raw === 'object' ? raw : {})
 }
 
 /** Состояние переноса файлов (чтение без блокировки). */
@@ -696,6 +742,8 @@ export interface FilesJobOptions {
   share: number
   /** Дневной бюджет токенов; по умолчанию DAILY_TOKENS. */
   dailyTokens?: number
+  /** Файлов на страницу списков; по умолчанию FILES_PAGE (тесты — меньше). */
+  pageSize?: number
   now: () => Date
   log: (message: string) => void
 }
@@ -703,58 +751,58 @@ export interface FilesJobOptions {
 export interface FilesResult {
   /**
    * `done` — пройдены картинки заметок, повтор, новые файлы и весь список; `budget` — доля суток
-   * израсходована (или Pipedrive остановил расход); `no-mirror` — проектов в зеркале нет;
-   * `no-load` — первичной загрузки не было.
+   * израсходована (или Pipedrive остановил расход); `redirect` — скачивание перенаправлено на хост
+   * не из DOWNLOAD_HOSTS: перенос остановлен, открыта проблема FILES_REDIRECT; `no-mirror` —
+   * проектов в зеркале нет; `no-load` — первичной загрузки не было.
    */
-  status: 'done' | 'budget' | 'no-mirror' | 'no-load'
-  /** Исходы по файлам (FileOutcome) и `bad` — запись списка не той формы. */
+  status: 'done' | 'budget' | 'redirect' | 'no-mirror' | 'no-load'
+  /** Исходы по файлам (FileOutcome) и `bad` — запись списка не той формы и без id. */
   files: Record<string, number>
   /** Файлы, которые не удалось перенести: id Pipedrive и код. */
   failed: { id: number; code: string }[]
   spent: number
 }
 
-const utcDay = (at: Date) => at.toISOString().slice(0, 10)
-
 /** `since_timestamp` `/v1/recents` — «ГГГГ-ММ-ДД ЧЧ:ММ:СС» UTC. */
 const recentsSince = (iso: string) => new Date(iso).toISOString().slice(0, 19).replace('T', ' ')
 
-/** Код отказа по файлу: свой (FileRefused), перенаправление не на Pipedrive, общий с историей. */
+/** Код отказа по файлу: свой (FileRefused) или общий с историей (failureCode). */
 function fileFailureCode(error: unknown): string {
-  if (error instanceof FileRefused) return error.reason
-  if (error instanceof PipedriveRedirect) return 'PD_REDIRECT'
-  return failureCode(error)
+  return error instanceof FileRefused ? error.reason : failureCode(error)
 }
 
 /** Проектов в зеркале не осталось за время запуска. */
 class MirrorGone extends Error {}
 
-/** Файл серии отказов: отказ до запуска и начало страницы прохода (undefined — не из прохода). */
-interface StreakFile {
-  id: number
-  before: HistoryFailure | undefined
-  from: number | undefined
+/** Хост перенаправления как `pipedrive_id` проблемы: буквы, цифры и `_:.-`, до 200 символов. */
+function redirectHostKey(error: PipedriveRedirect): string {
+  return (error.host ?? '').replace(/[^0-9A-Za-z_:.-]/g, '_').slice(0, 200) || 'unknown'
+}
+
+/** Проблема аккаунта FILES_REDIRECT хоста `host`. */
+const redirectIssue = (host: string): PipedriveIssueKey => ({
+  entity: 'file',
+  pipedriveId: host,
+  projectId: null,
+  code: FILES_REDIRECT,
+})
+
+/** Заметка, чей исходный HTML ждёт картинки: id заметки Pipedrive, её запись, id файлов картинок. */
+interface PendingNote {
+  pdNoteId: number
+  target: FileTarget
+  fileIds: number[]
 }
 
 /**
  * Заметки проекта `projectId`, чей исходный HTML ждёт картинки (`pipedrive_unmapped`, тикет 14),
- * с живой копией: id заметки Pipedrive, её запись и id файлов картинок. Порциями по NOTES_BATCH.
+ * с живой копией. Порциями по NOTES_BATCH.
  */
-async function* pendingNotes(
-  db: Kysely<Database>,
-  projectId: string,
-): AsyncGenerator<{ pdNoteId: string; target: FileTarget; fileIds: number[] }> {
+async function* pendingNotes(db: Kysely<Database>, projectId: string): AsyncGenerator<PendingNote> {
   let after: string | null = null
   for (;;) {
     const { rows } = await withProject(db, projectId, (trx) =>
-      sql<{
-        id: string
-        note: string
-        deal_id: string | null
-        contact_id: string | null
-        organization_id: string | null
-        content: string | null
-      }>`
+      sql<NoteRecordColumns & { id: string; note: string; content: string | null }>`
         select u.id, l.external_id as note, n.deal_id, n.contact_id, n.organization_id,
           u.data -> ${STANDARD_FIELDS_KEY}::text ->> 'content' as content
         from pipedrive_unmapped u
@@ -771,7 +819,7 @@ async function* pendingNotes(
     for (const row of rows) {
       const target = recordOfNote(projectId, row, row.note)
       if (target === null || row.content === null) continue
-      yield { pdNoteId: row.note, target, fileIds: noteImageFileIds(row.content) }
+      yield { pdNoteId: Number(row.note), target, fileIds: noteImageFileIds(row.content) }
     }
     if (rows.length < NOTES_BATCH) return
     after = rows[rows.length - 1]?.id ?? null
@@ -785,6 +833,11 @@ async function* pendingNotes(
  */
 export async function runFiles(opts: FilesJobOptions): Promise<FilesResult> {
   const { db, log } = opts
+  const pageSize = opts.pageSize ?? FILES_PAGE
+  // Перекрытие страниц прохода: удалённые в Pipedrive за время запуска файлы сдвигают список
+  // вверх, и файлы на стыке страниц читаются второй раз, а не пропускаются (второй раз их не берёт
+  // `tried`). Меньше страницы — проход идёт вперёд.
+  const overlap = Math.floor(pageSize / 2)
   const result: FilesResult = { status: 'done', files: {}, failed: [], spent: 0 }
   const projects = await mirrorProjects(db)
   if (projects.size === 0) return { ...result, status: 'no-mirror' }
@@ -821,7 +874,7 @@ export async function runFiles(opts: FilesJobOptions): Promise<FilesResult> {
   const spent = () => client.budget().spent
   const finish = (s: FilesState, inFlight: number | null, retry = s.retry): FilesState => ({
     ...s,
-    retry: retry.slice(0, FILES_RETRY_LIMIT),
+    retry: retry.slice(0, HISTORY_RETRY_LIMIT),
     inFlight,
     spent: start.spent + spent(),
   })
@@ -832,24 +885,29 @@ export async function runFiles(opts: FilesJobOptions): Promise<FilesResult> {
     users: new Map(),
     members: new Map(),
   }
-  /** Файлы, которые этот запуск уже брал: второй раз за запуск не берутся. */
-  const tried = new Set<number>()
-  const streak: StreakFile[] = []
+  /**
+   * Что этот запуск уже брал: картинка заметки — пара `<проект>:<id>` (заметка может быть в двух
+   * проектах зеркала), остальное — id файла. Второй раз за запуск не берётся.
+   */
+  const tried = new Set<string>()
+  const streak: StreakEntry<number>[] = []
   const count = (outcome: string) => {
     result.files[outcome] = (result.files[outcome] ?? 0) + 1
   }
 
   /**
-   * Один файл `id`: `fn` переносит его. Отказ — в `failures` (и серия «Pipedrive не отвечает»);
-   * ошибка, обрывающая запуск, — дальше. `from` — начало страницы прохода.
+   * Один файл `id`: `fn` переносит его; исход — или null, если файл уже брали или отказ. Отказ —
+   * в `failures` (и серия «Pipedrive не отвечает»); ошибка, обрывающая запуск (и перенаправление
+   * не на разрешённый хост), — дальше. `from` — начало страницы прохода.
    */
   async function attempt(
     id: number,
     from: number | undefined,
     fn: () => Promise<FileOutcome>,
-  ): Promise<void> {
-    if (tried.has(id)) return
-    tried.add(id)
+    triedKey = String(id),
+  ): Promise<FileOutcome | null> {
+    if (tried.has(triedKey)) return null
+    tried.add(triedKey)
     // Проект мог выйти из зеркала за время запуска (переход, тикет 22): список — заново.
     ctx.projects = await mirrorProjects(db)
     if (ctx.projects.size === 0) throw new MirrorGone()
@@ -860,42 +918,50 @@ export async function runFiles(opts: FilesJobOptions): Promise<FilesResult> {
         s.retry.filter((r) => r !== id),
       ),
     )
-    let failure: string | null = null
+    const key = String(id)
+    let code: string
+    let final = false
     try {
       const outcome = await fn()
       count(outcome)
-      const key = String(id)
       streak.length = 0
+      const closed: { host: string | null } = { host: null }
       await updateFilesState(db, (s) => {
         const { [key]: _done, ...failures } = s.failures
+        const { [key]: _was, ...settled } = s.settled
+        if (isSettled(outcome)) settled[key] = outcome
+        const downloaded = outcome === 'downloaded'
+        if (downloaded) closed.host = s.redirectHost
         return {
           ...finish(s, null),
           failures,
-          lastGoodFile: outcome === 'downloaded' ? id : s.lastGoodFile,
+          settled,
+          lastGoodFile: downloaded ? id : s.lastGoodFile,
+          redirectHost: downloaded ? null : s.redirectHost,
         }
       })
-      return
+      // Скачивание снова идёт: хост дописан в DOWNLOAD_HOSTS — проблема перенаправления закрыта.
+      if (closed.host !== null) await resolveIssue(db, redirectIssue(closed.host))
+      return outcome
     } catch (error) {
-      if (isFatal(error)) throw error
-      failure = fileFailureCode(error)
+      if (isFatal(error) || error instanceof PipedriveRedirect) throw error
+      code = fileFailureCode(error)
+      final = error instanceof FileRefused && error.final
     }
-    const code = failure
-    const key = String(id)
     let before: HistoryFailure | undefined
     result.failed.push({ id, code })
     await updateFilesState(db, (s) => {
       before = s.failures[key]
-      return {
-        ...finish(s, null),
-        failures: { ...s.failures, [key]: { code, attempts: (before?.attempts ?? 0) + 1 } },
-      }
+      const attempts = final ? HISTORY_MAX_ATTEMPTS : (before?.attempts ?? 0) + 1
+      const { [key]: _was, ...settled } = s.settled
+      return { ...finish(s, null), settled, failures: { ...s.failures, [key]: { code, attempts } } }
     })
     if (!PIPEDRIVE_DOWN_CODE.test(code)) {
       streak.length = 0
-      return
+      return null
     }
-    streak.push({ id, before, from })
-    if (streak.length < HISTORY_FAILURE_STREAK) return
+    streak.push({ id, before, place: from })
+    if (streak.length < HISTORY_FAILURE_STREAK) return null
     // Серия — только подозрение: скачивание последнего удачного файла отвечает — виноваты сами
     // файлы серии, их попытки засчитаны.
     const { lastGoodFile } = await filesState(db)
@@ -905,21 +971,19 @@ export async function runFiles(opts: FilesJobOptions): Promise<FilesResult> {
     }).catch((error: unknown) => error)
     if (answer === true) {
       streak.length = 0
-      return
+      return null
     }
-    const ids = new Set(streak.map((f) => f.id))
-    const passFrom = streak.flatMap((f) => (f.from === undefined ? [] : [f.from]))
+    // Pipedrive не отвечает: попытки серии не засчитаны, файлы серии из повтора — снова в его
+    // начало, место прохода — к странице первого файла серии из прохода (undoStreak).
     await updateFilesState(db, (s) => {
-      const failures = Object.fromEntries(
-        Object.entries(s.failures).filter(([k]) => !ids.has(Number(k))),
-      )
-      for (const f of streak) if (f.before !== undefined) failures[String(f.id)] = f.before
+      const undone = undoStreak(s, streak)
       return {
-        ...finish(s, null),
-        failures,
-        start: passFrom.length === 0 ? s.start : Math.min(...passFrom),
+        ...finish(s, null, undone.retry),
+        failures: undone.failures,
+        start: undone.first?.place ?? s.start,
       }
     })
+    const ids = new Set(streak.map((f) => f.id))
     result.failed = result.failed.filter((f) => !ids.has(f.id))
     if (answer !== false) throw answer
     throw new PipedriveNotResponding(
@@ -927,26 +991,49 @@ export async function runFiles(opts: FilesJobOptions): Promise<FilesResult> {
     )
   }
 
-  /** Файл по id: `GET /v1/files/{id}`, затем перенос к его записи (или к `target`). */
-  async function byId(id: number, target: FileTarget | null): Promise<FileOutcome> {
-    if (target !== null && (await alreadyDone(ctx, target, id))) return 'exists'
+  /** Файл по id (`GET /v1/files/{id}`); Pipedrive его не отдаёт — null. */
+  async function fetchFile(id: number): Promise<PdFile | null> {
     let raw: unknown
     try {
       raw = await client.get(`/v1/files/${id}`)
     } catch (error) {
-      if (isNotFound(error)) return 'not_found'
+      if (isNotFound(error)) return null
       throw error
     }
     const pd = toPdFile(raw)
-    if (pd === null) throw new FileRefused('PD_PROTOCOL')
-    return listed(pd, target)
+    if (pd === null) throw new FileRefused('PD_BAD_RECORD')
+    return pd
   }
 
-  /** Файл из списка: удалённый — пропуск; запись — `target` или по данным файла. */
-  async function listed(pd: PdFile, target: FileTarget | null): Promise<FileOutcome> {
+  /** Повтор: файл по id — к своей записи. */
+  async function byId(id: number): Promise<FileOutcome> {
+    const pd = await fetchFile(id)
+    return pd === null ? 'not_found' : listed(pd)
+  }
+
+  /**
+   * Картинка заметки `note`: файл этой заметки или её проекта (belongsToNote) — к записи заметки
+   * в её проекте; чужой — окончательный отказ NOT_NOTE_FILE до скачивания. Уже перенесён в проект
+   * заметки — без запроса Pipedrive.
+   */
+  async function noteImage(id: number, note: PendingNote): Promise<FileOutcome> {
+    const { projectId } = note.target
+    if (await alreadyDone(ctx, projectId, id)) return 'exists'
+    const pd = await fetchFile(id)
+    if (pd === null) return 'not_found'
     if (pd.deleted) return 'deleted'
-    const where = target ?? (await fileTarget(ctx, pd))
+    if (!(await belongsToNote(ctx, pd, projectId, note.pdNoteId))) {
+      throw new FileRefused('NOT_NOTE_FILE', true)
+    }
+    return transferFile(ctx, client, pd, note.target)
+  }
+
+  /** Файл из списка или по id: удалённый — пропуск; иначе к своей записи. */
+  async function listed(pd: PdFile): Promise<FileOutcome> {
+    if (pd.deleted) return 'deleted'
+    const where = await fileTarget(ctx, pd)
     if (where === null) return 'no_target'
+    if (await alreadyDone(ctx, where.projectId, pd.pipedriveId)) return 'exists'
     const outcome = await transferFile(ctx, client, pd, where)
     if (outcome === 'downloaded' && pd.notePipedriveId !== null) {
       await rebuildNote(pd.notePipedriveId)
@@ -965,35 +1052,56 @@ export async function runFiles(opts: FilesJobOptions): Promise<FilesResult> {
     }
   }
 
-  /** Записи списка (`/v1/files` или данные `/v1/recents`): по одной. */
+  /**
+   * Записи списка (`/v1/files` или данные `/v1/recents`): по одной. Запись не той формы с id —
+   * отказ PD_BAD_RECORD (повтор читает файл по id); без id — только в итоге (`bad`).
+   */
   async function listedPage(items: readonly unknown[], from: number | undefined): Promise<void> {
     for (const raw of items) {
       const pd = toPdFile(raw)
-      if (pd === null) {
+      if (pd !== null) {
+        await attempt(pd.pipedriveId, from, () => listed(pd))
+        continue
+      }
+      const id = pipedriveIdSchema.safeParse((raw as { id?: unknown } | null)?.id)
+      if (!id.success) {
         count('bad')
         continue
       }
-      await attempt(pd.pipedriveId, from, () => listed(pd, null))
+      await attempt(id.data, from, async () => {
+        throw new FileRefused('PD_BAD_RECORD')
+      })
     }
   }
 
   try {
     ctx.users = await syncedUsers(db, client)
 
-    // 1. Картинки заметок — раньше остальных: без них заметка неполная.
+    // 1. Картинки заметок — раньше остальных: без них заметка неполная. Заметка пересобирается
+    // один раз, после всех своих картинок.
     for (const projectId of [...projects].sort()) {
       for await (const note of pendingNotes(db, projectId)) {
-        const { failures } = await filesState(db)
+        const { failures, settled } = await filesState(db)
+        let ready = false
         for (const fileId of note.fileIds) {
-          if ((failures[String(fileId)]?.attempts ?? 0) >= HISTORY_MAX_ATTEMPTS) continue
-          await attempt(fileId, undefined, () => byId(fileId, note.target))
+          const key = String(fileId)
+          if ((failures[key]?.attempts ?? 0) >= HISTORY_MAX_ATTEMPTS) continue
+          // Pipedrive картинку больше не отдаёт — не запрашивается; исходный HTML остаётся.
+          if (settled[key] === 'deleted' || settled[key] === 'not_found') continue
+          const outcome = await attempt(
+            fileId,
+            undefined,
+            () => noteImage(fileId, note),
+            `${projectId}:${fileId}`,
+          )
+          if (outcome === 'downloaded' || outcome === 'exists') ready = true
         }
-        await rebuildNote(Number(note.pdNoteId))
+        if (ready) await rebuildNote(note.pdNoteId)
       }
     }
 
     // 2. Повтор: оборванные и не перенесённые прошлыми запусками.
-    for (const id of start.retry) await attempt(id, undefined, () => byId(id, null))
+    for (const id of start.retry) await attempt(id, undefined, () => byId(id))
 
     // 3. Новые и изменённые файлы с прошлого запуска; первый запуск — всё старое пройдёт проход.
     if (start.since !== null) {
@@ -1003,7 +1111,7 @@ export async function runFiles(opts: FilesJobOptions): Promise<FilesResult> {
           since_timestamp: recentsSince(start.since),
           items: 'file',
           start: from,
-          limit: FILES_PAGE,
+          limit: pageSize,
         })
         const files = page.items.flatMap((item) => {
           const recent = item as { item?: unknown; data?: unknown } | null
@@ -1017,16 +1125,17 @@ export async function runFiles(opts: FilesJobOptions): Promise<FilesResult> {
     const since = new Date(runAt.getTime() - RECENTS_MARGIN_MS).toISOString()
     await updateFilesState(db, (s) => ({ ...finish(s, null), since }))
 
-    // 4. Проход списка от новых к старым. Продолжение — со страницы в работе и одной раньше:
-    // удалённые в Pipedrive файлы сдвигают список вверх, и не пройденные не теряются.
+    // 4. Проход списка от новых к старым. Продолжение — со страницы в работе и одной раньше, и
+    // каждая следующая страница — с перекрытием (`overlap`): удалённые в Pipedrive файлы сдвигают
+    // список вверх, и не пройденные не теряются.
     const passed = await filesState(db)
     if (!passed.complete) {
-      let from = Math.max(0, (passed.start ?? 0) - FILES_PAGE)
+      let from = Math.max(0, (passed.start ?? 0) - pageSize)
       for (;;) {
         await updateFilesState(db, (s) => ({ ...finish(s, null), start: from }))
         const page = await client.getPage('/v1/files', {
           start: from,
-          limit: FILES_PAGE,
+          limit: pageSize,
           sort: 'update_time DESC',
         })
         const end = from + page.items.length
@@ -1036,7 +1145,7 @@ export async function runFiles(opts: FilesJobOptions): Promise<FilesResult> {
           await updateFilesState(db, (s) => ({ ...finish(s, null), complete: true }))
           break
         }
-        from = page.nextStart
+        from = Math.max(from + 1, page.nextStart - overlap)
       }
     }
   } catch (error) {
@@ -1044,29 +1153,43 @@ export async function runFiles(opts: FilesJobOptions): Promise<FilesResult> {
       result.status = 'no-mirror'
     } else {
       // Файл в работе — в начало повтора. Попытка засчитывается только за неожиданную ошибку
-      // (не остановка расхода, не 401/429, не сеть, не база): файл, на котором запуск
-      // обрывается раз за разом, после HISTORY_MAX_ATTEMPTS остаётся в отказах.
+      // (не остановка расхода, не 401/429, не сеть, не база, не перенаправление на чужой хост —
+      // в них файл ни при чём): файл, на котором запуск обрывается раз за разом, после
+      // HISTORY_MAX_ATTEMPTS остаётся в отказах.
+      const redirect = error instanceof PipedriveRedirect ? error : null
+      const host = redirect === null ? null : redirectHostKey(redirect)
       const stop = isPipedriveStop(error)
-      const blamed = !isFatal(error)
+      const blamed = !isFatal(error) && redirect === null
       await updateFilesState(db, (s) => {
+        const marked = host === null ? s : { ...s, redirectHost: host }
         const id = s.inFlight
-        if (id === null) return finish(s, null)
+        if (id === null) return finish(marked, null)
         const key = String(id)
         const attempts = (s.failures[key]?.attempts ?? 0) + 1
         const failures = blamed
           ? { ...s.failures, [key]: { code: fileFailureCode(error), attempts } }
           : s.failures
         const again = (!blamed || attempts < HISTORY_MAX_ATTEMPTS) && !s.retry.includes(id)
-        return { ...finish(s, null, again ? [id, ...s.retry] : s.retry), failures }
+        return { ...finish(marked, null, again ? [id, ...s.retry] : s.retry), failures }
       })
-      if (!stop) {
+      if (host !== null) {
+        // Общий отказ, не одного файла: каждый следующий файл перенаправился бы туда же. Запуск
+        // остановлен без попыток; хост — в блокирующей проблеме: его проверяют и дописывают в
+        // DOWNLOAD_HOSTS (client.ts), если это хранилище Pipedrive.
+        await raiseIssue(db, { ...redirectIssue(host), blocking: true })
+        result.status = 'redirect'
+        log(
+          `Файлы Pipedrive: остановлено — скачивание перенаправлено на хост вне DOWNLOAD_HOSTS (${host}); проблема ${FILES_REDIRECT}`,
+        )
+      } else if (!stop) {
         await recordRun(db, opts, result, spent(), 'error').catch(() => undefined)
         throw error
+      } else {
+        result.status = 'budget'
+        log(
+          `Файлы Pipedrive: остановлено — ${error instanceof Error ? error.name : 'стоп'}; продолжение следующим запуском`,
+        )
       }
-      result.status = 'budget'
-      log(
-        `Файлы Pipedrive: остановлено — ${error instanceof Error ? error.name : 'стоп'}; продолжение следующим запуском`,
-      )
     }
   }
   result.spent = spent()
@@ -1077,7 +1200,12 @@ export async function runFiles(opts: FilesJobOptions): Promise<FilesResult> {
   return result
 }
 
-/** Итог запуска и ход переноса (по проектам зеркала на конец запуска) — в состояние. */
+/**
+ * Итог запуска и ход переноса (по проектам зеркала на конец запуска) — в состояние. `done` —
+ * перенесённые (transferred) и пройденные без переноса (`settled`), без отказов; `total` — не
+ * меньше прочитанного списка и `done` с отказами: законченный проход без отказов даёт
+ * `done = total`.
+ */
 async function recordRun(
   db: Kysely<Database>,
   opts: FilesJobOptions,
@@ -1085,7 +1213,7 @@ async function recordRun(
   spent: number,
   status: string,
 ): Promise<void> {
-  const done = await transferred(db, await mirrorProjects(db))
+  const moved = await transferred(db, await mirrorProjects(db))
   const run: FilesLastRun = {
     at: opts.now().toISOString(),
     status,
@@ -1093,10 +1221,13 @@ async function recordRun(
     failed: result.failed.length,
     spent,
   }
-  await updateFilesState(db, (s) => ({
-    ...s,
-    done,
-    total: Math.max(s.listed, done + Object.keys(s.failures).length),
-    lastRun: run,
-  }))
+  await updateFilesState(db, (s) => {
+    const done = moved + Object.keys(s.settled).length
+    return {
+      ...s,
+      done,
+      total: Math.max(s.listed, done + Object.keys(s.failures).length),
+      lastRun: run,
+    }
+  })
 }

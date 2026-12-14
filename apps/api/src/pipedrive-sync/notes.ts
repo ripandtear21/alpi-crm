@@ -229,8 +229,11 @@ interface Target {
   id: string
 }
 
-/** Копия заметки проекта транзакции по ссылке (запись могла уйти из базы очисткой корзины). */
-async function noteRow(trx: Transaction<Database>, pipedriveId: number, lock = false) {
+/**
+ * Копия заметки проекта транзакции по ссылке (запись могла уйти из базы очисткой корзины). Её
+ * запись читает и перенос файлов (files.ts, тикет 20).
+ */
+export async function noteRow(trx: Transaction<Database>, pipedriveId: number, lock = false) {
   const id = await findLinked(trx, 'note', pipedriveId)
   if (id === null) return null
   const row = await trx
@@ -517,10 +520,12 @@ async function noteText(
 }
 
 /**
- * Исходный HTML заметки в `pipedrive_unmapped`, пока картинки ждут перенос (`pending`), иначе
- * строки заметки нет (других разделов у заметки нет). Не длиннее MAX_NOTE_INPUT_LENGTH: длиннее
- * — не сохраняется, возвращает false (NOTE_SOURCE_TOO_LONG). В транзакции записи копии, рядом с
- * её ссылкой (очистка корзины стирает строки без живой ссылки, тикет 28).
+ * Исходный HTML заметки в разделе STANDARD_FIELDS_KEY её строки `pipedrive_unmapped`, пока
+ * картинки ждут перенос (`pending`), иначе раздел снимается. Другие разделы строки остаются:
+ * записи-ссылки файлов заметки (раздел `files`, перенос файлов — тикет 20); строка удаляется, только
+ * когда пуста. Не длиннее MAX_NOTE_INPUT_LENGTH: длиннее — не сохраняется, возвращает false
+ * (NOTE_SOURCE_TOO_LONG). В транзакции записи копии, рядом с её ссылкой (очистка корзины стирает
+ * строки без живой ссылки, тикет 28).
  */
 async function writeSourceHtml(
   trx: Transaction<Database>,
@@ -534,10 +539,12 @@ async function writeSourceHtml(
     await writeUnmappedSection(trx, ENTITY, pdId, STANDARD_FIELDS_KEY, { content })
     return true
   }
+  await writeUnmappedSection(trx, ENTITY, pdId, STANDARD_FIELDS_KEY, {})
   await trx
     .deleteFrom('pipedrive_unmapped')
     .where('entity_type', '=', ENTITY)
     .where('entity_id', '=', pdId)
+    .where(sql<boolean>`data = '{}'::jsonb`)
     .execute()
   return !pending
 }

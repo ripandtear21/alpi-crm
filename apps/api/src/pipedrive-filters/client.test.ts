@@ -767,18 +767,21 @@ describe('createPipedriveClient: страница списка и скачива
   })
 
   it('download: перенаправление на чужой хост, не https, с логином или больше трёх раз — отказ, запроса туда нет', async () => {
-    for (const location of [
-      'https://evil.example/steal',
-      'https://pipedrive.com.evil.example/x',
-      'http://files.pipedrive.com/x',
-      'https://user:pass@files.pipedrive.com/x',
-      'javascript:alert(1)',
-      '',
-    ]) {
+    for (const [location, host] of [
+      ['https://evil.example/steal?X-Amz-Signature=abc', 'evil.example'],
+      ['https://pipedrive.com.evil.example/x', 'pipedrive.com.evil.example'],
+      ['http://files.pipedrive.com/x', 'files.pipedrive.com'],
+      ['https://user:pass@files.pipedrive.com/x', 'files.pipedrive.com'],
+      ['javascript:alert(1)', null],
+      ['', null],
+    ] as const) {
       const { fetch, calls } = fakeFetch(() => redirect(location))
       const client = createPipedriveClient({ token: TOKEN, fetch, ...fakeClock() })
       const error = await client.download('/v1/files/7/download').catch((e: unknown) => e)
       expect(error, location).toBeInstanceOf(PipedriveRedirect)
+      // Только имя хоста — без пути и подписи адреса.
+      expect((error as PipedriveRedirect).host, location).toBe(host)
+      expect(String(error), location).not.toContain('Signature')
       expect(String(error), location).not.toContain(TOKEN)
       expect(String(error), location).not.toContain('evil')
       expect(

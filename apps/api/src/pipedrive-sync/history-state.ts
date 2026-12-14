@@ -71,7 +71,47 @@ export interface HistoryState {
   lastGoodDeal: number | null
 }
 
-const failureSchema = z.object({ code: z.string(), attempts: z.number().int().positive() })
+/** Отказ в `failures` состояния (история и файлы, files.ts). */
+export const failureSchema = z.object({ code: z.string(), attempts: z.number().int().positive() })
+
+/** Сутки UTC (ГГГГ-ММ-ДД) — сутки расхода фоновых задач. */
+export const utcDay = (at: Date) => at.toISOString().slice(0, 10)
+
+/**
+ * Запись серии отказов «Pipedrive не отвечает»: id, её отказ до запуска и место прохода до неё
+ * (`place`); undefined — запись из очереди повтора, не из прохода.
+ */
+export interface StreakEntry<P> {
+  id: number
+  before: HistoryFailure | undefined
+  place: P | undefined
+}
+
+/**
+ * Отмена серии (история и файлы): отказы записей серии — как до запуска (попытки не засчитаны),
+ * записи серии из очереди повтора — снова в её начало, `first` — первая запись серии из прохода
+ * (её `place` — куда вернуть место прохода; undefined — все из повтора).
+ */
+export function undoStreak<P>(
+  state: { retry: readonly number[]; failures: Readonly<Record<string, HistoryFailure>> },
+  streak: readonly StreakEntry<P>[],
+): {
+  retry: number[]
+  failures: Record<string, HistoryFailure>
+  first: StreakEntry<P> | undefined
+} {
+  const ids = new Set(streak.map((e) => e.id))
+  const requeue = streak.filter((e) => e.place === undefined).map((e) => e.id)
+  const failures = Object.fromEntries(
+    Object.entries(state.failures).filter(([key]) => !ids.has(Number(key))),
+  )
+  for (const e of streak) if (e.before !== undefined) failures[String(e.id)] = e.before
+  return {
+    retry: [...requeue, ...state.retry.filter((id) => !requeue.includes(id))],
+    failures,
+    first: streak.find((e) => e.place !== undefined),
+  }
+}
 
 const stateSchema = z.object({
   after: z.number().int().positive().nullable().catch(null),

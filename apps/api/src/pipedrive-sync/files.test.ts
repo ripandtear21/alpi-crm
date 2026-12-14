@@ -8,13 +8,14 @@ import { type Kysely, sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { runPipedriveSyncCli } from '../cli/pipedrive-sync.ts'
 import { MAX_FILE_BYTES } from '../files/files.ts'
-import { createPipedriveClient } from '../pipedrive-filters/client.ts'
+import { createPipedriveClient, PipedriveRedirect } from '../pipedrive-filters/client.ts'
 import { localDiskStorage } from '../storage/storage.ts'
 import { guardRepeatedPages } from './entities.ts'
 import {
   FILE_TOO_LARGE,
   FILES_KEY,
   FILES_PAGE,
+  FILES_REDIRECT,
   FILES_STATE_ENTITY,
   type FilesJobOptions,
   filesState,
@@ -22,9 +23,16 @@ import {
   runFiles,
   updateFilesState,
 } from './files.ts'
-import { HISTORY_FAILURE_STREAK, PipedriveNotResponding } from './history.ts'
-import { updateState } from './history-state.ts'
+import {
+  failureCode,
+  HISTORY_FAILURE_STREAK,
+  PipedriveNotResponding,
+  pipedriveAnswers,
+  syncedUsers,
+} from './history.ts'
+import { HISTORY_MAX_ATTEMPTS, updateState, utcDay } from './history-state.ts'
 import { LOAD_TOKEN, NOTES } from './load-fake.ts'
+import { upsertNote } from './notes.ts'
 import { fakeSyncPipedrive, type SyncFake } from './sync-fake.ts'
 
 // Файлы Pipedrive (тикет crm-pipedrive-sync/20): настоящий PostgreSQL, первичная загрузка командой
@@ -64,6 +72,9 @@ const declaredLength = new Map<number, number>()
 const declaredType = new Map<number, string>()
 /** Скачивание этих файлов отвечает этим кодом. */
 const failingDownloads = new Map<number, number>()
+/** Скачивание этих файлов перенаправляется на хост не из DOWNLOAD_HOSTS (подписанный адрес). */
+const redirecting = new Set<number>()
+const REDIRECT_HOST = 'pipedrive-files.s3.amazonaws.com'
 /** Что сделать, когда запрошено скачивание файла (до ответа). */
 let onDownload: ((id: number) => Promise<void>) | null = null
 /** Что сделать при любом запросе (до ответа). */
@@ -120,6 +131,12 @@ async function download(id: number): Promise<Response> {
   await onDownload?.(id)
   const failing = failingDownloads.get(id)
   if (failing !== undefined) return new Response('{}', { status: failing })
+  if (redirecting.has(id)) {
+    return new Response(null, {
+      status: 302,
+      headers: { location: `https://${REDIRECT_HOST}/f/${id}?X-Amz-Signature=vygadana` },
+    })
+  }
   const content = contents.get(id)
   if (content === undefined) return new Response('{}', { status: 404 })
   const extra: Record<string, string> = {}
@@ -815,4 +832,398 @@ describe('файлы Pipedrive: перенос фоном', () => {
   })
 })
 
-const utcDay = (at: Date) => at.toISOString().slice(0, 10)
+// ─── Доработка круга 1 ревью (тикет 20) ──────────────────────────────────────────────────────
+
+const DAY_6 = new Date('2026-12-19T09:00:00Z')
+
+/** Исходный HTML заметки `pdNoteId` проекта ждёт картинки-файлы `fileIds` (как после тикета 14). */
+async function pendingNote(projectId: string, pdNoteId: number, fileIds: number[]) {
+  const imgs = fileIds
+    .map((id) => `<img src="https://alpi.pipedrive.com/api/v1/files/${id}/download">`)
+    .join('')
+  const data = JSON.stringify({ standard_fields: { content: `<p>Фото</p>${imgs}` } })
+  await sql`
+    insert into pipedrive_unmapped (project_id, entity_type, entity_id, data)
+    values (${projectId}, 'note', ${String(pdNoteId)}, ${data}::jsonb)
+    on conflict (project_id, entity_type, entity_id)
+      do update set data = pipedrive_unmapped.data || excluded.data
+  `.execute(owner)
+}
+
+/** Состояние перед тестом: без `/v1/recents`, без отказов и очереди повтора. */
+const fresh = (extra: Partial<Awaited<ReturnType<typeof filesState>>> = {}) =>
+  updateFilesState(app, (s) => ({ ...s, since: null, failures: {}, retry: [], ...extra }))
+
+/** Запросы `GET /v1/files/{id}`. */
+const gets = (id: number) => seen.filter((r) => r.path === `/v1/files/${id}`).length
+
+/** Проекты строк `file` файла Pipedrive. */
+const projectsOf = async (pdId: number) => (await fileOf(pdId)).map((f) => f.project_id).sort()
+
+describe('файлы Pipedrive: доработка круга 1', () => {
+  it('перенаправление — свой код PD_REDIRECT; проверка Pipedrive после серии его не глотает', async () => {
+    const redirect = new PipedriveRedirect('перенаправлено', REDIRECT_HOST)
+    expect(failureCode(redirect)).toBe('PD_REDIRECT')
+    await expect(
+      pipedriveAnswers(async () => {
+        throw redirect
+      }),
+    ).rejects.toBe(redirect)
+  })
+
+  it('картинка заметки с id файла чужого проекта — не переносится в проект заметки, без скачивания; файл своей записи в проекте заметки — переносится', async () => {
+    // Заметка 4007 (сделка 1007, ALPI): картинка — файл 5011 сделки «Франча» и файл 7951 сделки
+    // 1007 (без note_id).
+    addFile(7951, { deal_id: 1007, file_name: 'foto.png' }, PNG)
+    await pendingNote(alpi, 4007, [5011, 7951])
+    await fresh({ complete: true })
+    const before = downloads(5011)
+    const run = await runFiles(options({ now: () => DAY_6 }))
+    expect(run.status).toBe('done')
+    expect(await projectsOf(5011)).toEqual([franch])
+    expect(downloads(5011)).toBe(before)
+    expect((await filesState(app)).failures['5011']).toEqual({
+      code: 'NOT_NOTE_FILE',
+      attempts: HISTORY_MAX_ATTEMPTS,
+    })
+    expect(await projectsOf(7951)).toEqual([alpi])
+    // Следующий запуск чужую картинку не запрашивает.
+    const asked = gets(5011)
+    await runFiles(options({ now: () => DAY_6 }))
+    expect(gets(5011)).toBe(asked)
+  })
+
+  it('картинка заметки, которая есть в двух проектах зеркала, — в обоих', async () => {
+    // Копия заметки 4002 (сделка 1002, «Франч») — ещё и в ALPI, у сделки 1001.
+    const franchNote = (await linked(franch, 'note', 4002)) ?? ''
+    const alpiDeal = (await linked(alpi, 'deal', 1001)) ?? ''
+    const { rows } = await sql<{ id: string }>`
+      insert into note (project_id, text, author_id, deal_id)
+      select ${alpi}, text, author_id, ${alpiDeal} from note where id = ${franchNote}
+      returning id
+    `.execute(owner)
+    await owner
+      .insertInto('external_link')
+      .values({
+        project_id: alpi,
+        entity_type: 'note',
+        entity_id: rows[0]?.id ?? '',
+        source: 'pipedrive',
+        external_id: '4002',
+      })
+      .execute()
+    addFile(7901, { deal_id: null, note_id: 4002, file_name: 'skhema.png' }, PNG)
+    await pendingNote(alpi, 4002, [7901])
+    await pendingNote(franch, 4002, [7901])
+    await fresh({ complete: true })
+    const run = await runFiles(options({ now: () => DAY_6 }))
+    expect(run.status).toBe('done')
+    expect(await projectsOf(7901)).toEqual([alpi, franch].sort())
+  })
+
+  it('запись-ссылка файла заметки переживает пересборку заметки и запись заметки опросом', async () => {
+    pdFiles.set(
+      7301,
+      pdFile(7301, {
+        deal_id: null,
+        note_id: 4003,
+        remote_location: 'googledocs',
+        url: 'https://docs.google.com/document/d/zamitka/edit',
+        file_size: 0,
+      }),
+    )
+    await fresh({ complete: true, retry: [7301] })
+    await runFiles(options({ now: () => DAY_6 }))
+    expect(await linksOf(alpi, 'note', 4003)).toMatchObject({ '7301': { reason: 'remote' } })
+
+    // Заметка снова ждёт картинку (уже перенесённую) — пересборка снимает только исходный HTML.
+    await pendingNote(alpi, 4003, [NOTE_IMAGE_FILE])
+    await fresh({ complete: true })
+    await runFiles(options({ now: () => DAY_6 }))
+    const row = await owner
+      .selectFrom('pipedrive_unmapped')
+      .select('data')
+      .where('project_id', '=', alpi)
+      .where('entity_type', '=', 'note')
+      .where('entity_id', '=', '4003')
+      .executeTakeFirstOrThrow()
+    expect(Object.keys(row.data as object)).toEqual([FILES_KEY])
+    expect(await linksOf(alpi, 'note', 4003)).toMatchObject({ '7301': { reason: 'remote' } })
+
+    // Опрос записывает новую версию заметки без картинок — запись-ссылка остаётся.
+    const users = await syncedUsers(app, options().client(1000))
+    const raw = {
+      ...fake.state.notes.get(4003),
+      content: '<p>Нова версія</p>',
+      update_time: '2026-12-19 08:30:00',
+    }
+    await upsertNote({ db: app, users, projects: new Set([alpi, franch]) }, raw)
+    expect(await linksOf(alpi, 'note', 4003)).toMatchObject({ '7301': { reason: 'remote' } })
+  })
+
+  it('файл уже записан ссылкой у сделки — картинка той же заметки проекта: без запроса и без второй записи-ссылки', async () => {
+    pdFiles.set(
+      7961,
+      pdFile(7961, {
+        deal_id: 1009,
+        remote_location: 'googledocs',
+        url: 'https://docs.google.com/document/d/ugoda/edit',
+        file_size: 0,
+      }),
+    )
+    await fresh({ complete: true, retry: [7961] })
+    await runFiles(options({ now: () => DAY_6 }))
+    expect(await linksOf(alpi, 'deal', 1009)).toMatchObject({ '7961': { reason: 'remote' } })
+    const asked = gets(7961)
+    await pendingNote(alpi, 4009, [7961])
+    await fresh({ complete: true })
+    await runFiles(options({ now: () => DAY_6 }))
+    expect(gets(7961)).toBe(asked)
+    expect(await linksOf(alpi, 'note', 4009)).toBeNull()
+  })
+
+  it('картинки заметки нет в Pipedrive (404) — запрос один раз, дальше не повторяется; исходный HTML остаётся', async () => {
+    await pendingNote(alpi, 4005, [9999])
+    await fresh({ complete: true })
+    await runFiles(options({ now: () => DAY_6 }))
+    expect(gets(9999)).toBe(1)
+    expect((await filesState(app)).settled['9999']).toBe('not_found')
+    await runFiles(options({ now: () => DAY_6 }))
+    expect(gets(9999)).toBe(1)
+    const row = await owner
+      .selectFrom('pipedrive_unmapped')
+      .select('id')
+      .where('project_id', '=', alpi)
+      .where('entity_type', '=', 'note')
+      .where('entity_id', '=', '4005')
+      .execute()
+    expect(row).toHaveLength(1)
+  })
+
+  it('серия «Pipedrive не отвечает» из очереди повтора — файлы снова в начале очереди, попытки не засчитаны', async () => {
+    const ids = Array.from({ length: HISTORY_FAILURE_STREAK }, (_, i) => 7201 + i)
+    for (const id of ids) addFile(id, { deal_id: 1009 })
+    const { lastGoodFile } = await filesState(app)
+    expect(lastGoodFile).not.toBeNull()
+    for (const id of [...ids, lastGoodFile ?? 0]) failingDownloads.set(id, 502)
+    await fresh({ complete: true, retry: ids })
+    try {
+      const error = await runFiles(options({ now: () => DAY_6 })).catch((e: unknown) => e)
+      expect(error).toBeInstanceOf(PipedriveNotResponding)
+      const state = await filesState(app)
+      expect(state.retry.slice(0, ids.length)).toEqual(ids)
+      for (const id of ids) expect(state.failures[String(id)], String(id)).toBeUndefined()
+    } finally {
+      for (const id of [...ids, lastGoodFile ?? 0]) failingDownloads.delete(id)
+    }
+    const run = await runFiles(options({ now: () => DAY_6 }))
+    expect(run.status).toBe('done')
+    for (const id of ids) expect(await fileOf(id), String(id)).toHaveLength(1)
+  })
+
+  it('отказы не «Pipedrive не отвечает» (403) подряд — не серия: без проверки, попытки засчитаны', async () => {
+    const ids = Array.from({ length: HISTORY_FAILURE_STREAK }, (_, i) => 7601 + i)
+    for (const id of ids) {
+      addFile(id, { deal_id: 1009 })
+      failingDownloads.set(id, 403)
+    }
+    await fresh({ complete: true, retry: ids })
+    const { lastGoodFile } = await filesState(app)
+    const probes = downloads(lastGoodFile ?? 0)
+    try {
+      const run = await runFiles(options({ now: () => DAY_6 }))
+      expect(run.status).toBe('done')
+      expect(downloads(lastGoodFile ?? 0)).toBe(probes)
+      const state = await filesState(app)
+      for (const id of ids) {
+        expect(state.failures[String(id)], String(id)).toEqual({ code: 'HTTP_403', attempts: 1 })
+      }
+    } finally {
+      for (const id of ids) failingDownloads.delete(id)
+    }
+  })
+
+  it('скачивание перенаправлено на хост не из DOWNLOAD_HOSTS — запуск остановлен без попыток, блокирующая проблема с хостом; хост разрешён — проблема закрыта', async () => {
+    const ids = [7801, 7802, 7803, 7804, 7805, 7806]
+    for (const id of ids) {
+      addFile(id, { deal_id: 1009 })
+      redirecting.add(id)
+    }
+    await fresh({ complete: true, retry: ids })
+    const run = await runFiles(options({ now: () => DAY_6 })).finally(() => redirecting.clear())
+    expect(run.status).toBe('redirect')
+    expect(run.failed.filter((f) => ids.includes(f.id))).toEqual([])
+    expect(ids.map(downloads)).toEqual([1, 0, 0, 0, 0, 0])
+    const state = await filesState(app)
+    expect(state.retry.slice(0, ids.length)).toEqual(ids)
+    for (const id of ids) expect(state.failures[String(id)], String(id)).toBeUndefined()
+    expect(state.redirectHost).toBe(REDIRECT_HOST)
+    const issue = () =>
+      owner
+        .selectFrom('pipedrive_issue')
+        .select(['pipedrive_id', 'blocking', 'project_id', 'resolved_at'])
+        .where('code', '=', FILES_REDIRECT)
+        .execute()
+    expect(await issue()).toEqual([
+      { pipedrive_id: REDIRECT_HOST, blocking: true, project_id: null, resolved_at: null },
+    ])
+    expect(logs.join('\n')).not.toContain('Signature')
+
+    // Хост дописан в DOWNLOAD_HOSTS (здесь — перенаправления больше нет): всё скачано, проблема закрыта.
+    redirecting.clear()
+    const again = await runFiles(options({ now: () => DAY_6 }))
+    expect(again.status).toBe('done')
+    for (const id of ids) expect(await fileOf(id), String(id)).toHaveLength(1)
+    expect((await issue())[0]?.resolved_at).not.toBeNull()
+    expect((await filesState(app)).redirectHost).toBeNull()
+  })
+
+  it('удаление в Pipedrive во время прохода — файл на стыке страниц не пропущен (страницы с перекрытием)', async () => {
+    const ids = Array.from({ length: 10 }, (_, i) => 7001 + i)
+    for (const [i, id] of ids.entries()) {
+      addFile(id, { deal_id: 1001, update_time: `2026-12-19 07:${String(59 - i)}:00` })
+    }
+    onDownload = async (id) => {
+      const first = pdFiles.get(7001)
+      if (id === 7003 && first) pdFiles.set(7001, { ...first, active_flag: false })
+    }
+    await fresh({ complete: false, start: 0 })
+    try {
+      const run = await runFiles(options({ now: () => DAY_6, pageSize: 4 }))
+      expect(run.status).toBe('done')
+    } finally {
+      onDownload = null
+    }
+    for (const id of ids.slice(1)) expect(await fileOf(id), String(id)).toHaveLength(1)
+  })
+
+  it('продолжение прохода — со страницы раньше: удаления между запусками не пропускают файлы', async () => {
+    for (let id = 7001; id <= 7010; id++) {
+      const file = pdFiles.get(id)
+      if (file) pdFiles.set(id, { ...file, active_flag: false })
+    }
+    const ids = Array.from({ length: 10 }, (_, i) => 7101 + i)
+    for (const [i, id] of ids.entries()) {
+      addFile(id, { deal_id: 1001, update_time: `2026-12-19 06:${String(59 - i)}:00` })
+    }
+    // Первый запуск обрывается сетью на пятом файле (страница с позиции 2).
+    let broken = false
+    onDownload = async (id) => {
+      if (id === 7105 && !broken) {
+        broken = true
+        throw new Error('мережа впала')
+      }
+    }
+    await fresh({ complete: false, start: 0 })
+    try {
+      await runFiles(options({ now: () => DAY_6, pageSize: 4 })).catch(() => undefined)
+    } finally {
+      onDownload = null
+    }
+    expect((await filesState(app)).start).toBe(2)
+    // Между запусками в Pipedrive удалены четыре самых новых файла: список сдвинулся на 4.
+    for (const id of ids.slice(0, 4)) {
+      const file = pdFiles.get(id)
+      if (file) pdFiles.set(id, { ...file, active_flag: false })
+    }
+    await updateFilesState(app, (s) => ({ ...s, since: null }))
+    const run = await runFiles(options({ now: () => DAY_6, pageSize: 4 }))
+    expect(run.status).toBe('done')
+    for (const id of ids.slice(4)) expect(await fileOf(id), String(id)).toHaveLength(1)
+  })
+
+  it('серия «Pipedrive не отвечает» в проходе — место прохода возвращается к странице первого файла серии', async () => {
+    const ids = Array.from({ length: 9 }, (_, i) => 7701 + i)
+    for (const [i, id] of ids.entries()) {
+      addFile(id, { deal_id: 1001, update_time: `2026-12-19 08:${String(10 + 9 - i)}:00` })
+    }
+    // 7705…7709 отвечают 502; проверка — скачивание 7704 (последнего удачного) — тоже.
+    for (const id of ids.slice(4)) failingDownloads.set(id, 502)
+    onDownload = async (id) => {
+      if (id === 7705) failingDownloads.set(7704, 502)
+    }
+    await fresh({ complete: false, start: 0 })
+    try {
+      const error = await runFiles(options({ now: () => DAY_6, pageSize: 4 })).catch(
+        (e: unknown) => e,
+      )
+      expect(error).toBeInstanceOf(PipedriveNotResponding)
+      const state = await filesState(app)
+      expect(state.start).toBe(2)
+      for (const id of ids.slice(4)) expect(state.failures[String(id)], String(id)).toBeUndefined()
+    } finally {
+      onDownload = null
+      for (const id of ids.slice(3)) failingDownloads.delete(id)
+    }
+  })
+
+  it('законченный проход без отказов — done = total (и файлы, которые некуда записать); отказ в done не входит', async () => {
+    await fresh({ complete: false, start: 0 })
+    await runFiles(options({ now: () => DAY_6 }))
+    const passed = await filesState(app)
+    expect(passed.failures).toEqual({})
+    // Файл только задачи: в CRM его не к чему привязать — пройден, в done.
+    addFile(7971, { deal_id: null, activity_id: 5 })
+    await fresh({ complete: false, start: 0 })
+    const run = await runFiles(options({ now: () => DAY_6 }))
+    expect(run.status).toBe('done')
+    let state = await filesState(app)
+    expect(state.failures).toEqual({})
+    expect(state.settled['7971']).toBe('no_target')
+    expect(state.done).toBe(passed.done + 1)
+    expect(state.done).toBe(state.total)
+
+    addFile(7972, { deal_id: 1009 })
+    failingDownloads.set(7972, 403)
+    await fresh({ complete: false, start: 0 })
+    try {
+      await runFiles(options({ now: () => DAY_6 }))
+    } finally {
+      failingDownloads.delete(7972)
+    }
+    state = await filesState(app)
+    expect(Object.keys(state.failures)).toEqual(['7972'])
+    // Отказ в done не входит, в total — входит.
+    expect(state.done).toBe(passed.done + 1)
+    expect(state.total).toBe(state.done + 1)
+  })
+
+  it('хранилище отказало до чтения тела — ответ скачивания закрыт, отказ по файлу', async () => {
+    let cancelled = false
+    addFile(7981, { deal_id: 1009 })
+    contents.set(
+      7981,
+      () =>
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            controller.enqueue(pdfBytes(7981))
+          },
+          cancel() {
+            cancelled = true
+          },
+        }),
+    )
+    await fresh({ complete: true, retry: [7981] })
+    const storage = {
+      ...localDiskStorage(storageRoot),
+      put: async () => {
+        throw new Error('диск заповнений')
+      },
+    }
+    const run = await runFiles(options({ now: () => DAY_6, storage }))
+    expect(run.failed).toContainEqual({ id: 7981, code: 'ERROR' })
+    expect(cancelled).toBe(true)
+  })
+
+  it('запись списка не той формы с id — отказ PD_BAD_RECORD в failures', async () => {
+    pdFiles.set(7991, { ...pdFile(7991), file_name: 12345, update_time: '2026-12-19 08:50:00' })
+    await fresh({ complete: false, start: 0 })
+    const run = await runFiles(options({ now: () => DAY_6 }))
+    expect(run.failed).toContainEqual({ id: 7991, code: 'PD_BAD_RECORD' })
+    expect((await filesState(app)).failures['7991']).toEqual({
+      code: 'PD_BAD_RECORD',
+      attempts: 1,
+    })
+    expect(run.files.bad ?? 0).toBe(0)
+  })
+})

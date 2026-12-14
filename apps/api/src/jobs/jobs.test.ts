@@ -415,8 +415,14 @@ describe('задачи синхронизации Pipedrive (тикет crm-pipe
   const logs: string[] = []
   /** Pipedrive, у которого первый же запрос падает с ошибкой, несущей токен. */
   let failing = false
+  /** Поля сделок отвечают 500 — история падает в самом начале. */
+  let historyFails = false
   const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     if (failing) throw new Error(`мережа впала: ${LOAD_TOKEN}`)
+    if (historyFails && new URL(String(input)).pathname === '/api/v2/dealFields') {
+      fake.requests.push({ path: '/api/v2/dealFields', query: new URL(String(input)).searchParams })
+      return new Response('{}', { status: 500 })
+    }
     // Список файлов Pipedrive (тикет crm-pipedrive-sync/20) — пустой.
     if (new URL(String(input)).pathname === '/v1/files') {
       fake.requests.push({ path: '/v1/files', query: new URL(String(input)).searchParams })
@@ -564,6 +570,26 @@ describe('задачи синхронизации Pipedrive (тикет crm-pipe
       .where('entity', '=', FILES_STATE_ENTITY)
       .executeTakeFirstOrThrow()
     expect(row.backfill_state).toMatchObject({ complete: true, done: 0, total: 0 })
+  })
+
+  it('сбой истории не отменяет файлы (тикет crm-pipedrive-sync/20): файлы прочитаны, задача — с ошибкой истории', async () => {
+    await h.owner
+      .updateTable('pipedrive_cursor')
+      .set({ backfill_state: JSON.stringify({ complete: false, start: 0 }) })
+      .where('entity', '=', FILES_STATE_ENTITY)
+      .execute()
+    historyFails = true
+    fake.mark()
+    try {
+      const job = await settled(await jobs.boss.send(PIPEDRIVE_QUEUES.history, null))
+      expect(job.state).toBe('failed')
+      expect(JSON.stringify(job.output)).toContain('500')
+    } finally {
+      historyFails = false
+    }
+    const paths = fake.paths()
+    expect(paths).toContain('/api/v2/dealFields')
+    expect(paths.lastIndexOf('/v1/files')).toBeGreaterThan(paths.indexOf('/api/v2/dealFields'))
   })
 })
 

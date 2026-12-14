@@ -10,8 +10,8 @@
 // Токен — в заголовке `x-api-token`, не в адресе. Редиректы запрещены: fetch переносит свои
 // заголовки на новый адрес, и токен ушёл бы чужому хосту. Исключение — скачивание файла
 // (`download`, тикет crm-pipedrive-sync/20): перенаправление разбирает сам клиент, только https и
-// только на хосты pipedrive.com, не больше DOWNLOAD_MAX_REDIRECTS раз; токен уходит только на
-// хост API, на другой хост Pipedrive — без него. В тексте ошибок — метод, путь и код ответа, без
+// только на хосты DOWNLOAD_HOSTS (pipedrive.com), не больше DOWNLOAD_MAX_REDIRECTS раз; токен
+// уходит только на хост API, на другой разрешённый хост — без него. В тексте ошибок — метод, путь и код ответа, без
 // тела ответа, без заголовков, без адреса перенаправления и без токена.
 //
 // Лимиты Pipedrive (docs/research/pipedrive-sync.md, раздел 3.1): окно в 2 секунды на токен и
@@ -207,15 +207,34 @@ export class PipedriveDailyLimit extends PipedriveError {
 }
 
 /**
- * Скачивание перенаправлено не на https-адрес Pipedrive (или перенаправлений больше
- * DOWNLOAD_MAX_REDIRECTS): запрос туда не ушёл. Отказ по одному файлу, не всего прохода.
+ * Скачивание перенаправлено не на https-адрес из DOWNLOAD_HOSTS (или перенаправлений больше
+ * DOWNLOAD_MAX_REDIRECTS): запрос туда не ушёл. Общий отказ, не одного файла: перенос файлов
+ * останавливается (files.ts). `host` — только имя хоста перенаправления (без пути и подписи
+ * адреса); адреса нет или он не разбирается — null.
  */
 export class PipedriveRedirect extends PipedriveError {
   override name = 'PipedriveRedirect'
+  readonly host: string | null
+  constructor(message: string, host: string | null) {
+    super(message)
+    this.host = host
+  }
 }
 
-/** Хост Pipedrive: pipedrive.com и его поддомены (`pipedrive.com.example.org` — чужой). */
-const PIPEDRIVE_HOST = /(^|\.)pipedrive\.com$/i
+/**
+ * Хосты, на которые клиент проходит перенаправление скачивания файла: сам хост и его поддомены
+ * (`pipedrive.com.example.org` — чужой). Только https и без логина в адресе. Куда перенаправляет
+ * настоящий `/v1/files/{id}/download`, не проверено без настоящего токена: хост хранилища
+ * Pipedrive (например, S3) дописывается сюда после пробного запуска (проблема FILES_REDIRECT
+ * называет его). Любой хост не разрешается: сервер CRM не должен ходить по адресу из ответа.
+ */
+export const DOWNLOAD_HOSTS: readonly string[] = ['pipedrive.com']
+
+/** Хост из DOWNLOAD_HOSTS или его поддомен. */
+function downloadHost(hostname: string): boolean {
+  const host = hostname.toLowerCase()
+  return DOWNLOAD_HOSTS.some((h) => host === h || host.endsWith(`.${h}`))
+}
 
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
 
@@ -335,9 +354,9 @@ export function createPipedriveClient(options: PipedriveClientOptions): Pipedriv
   }
 
   /**
-   * Перенаправления скачивания: только https на хост Pipedrive (PIPEDRIVE_HOST), не больше
-   * DOWNLOAD_MAX_REDIRECTS; токен — только хосту API (`send`). Другой адрес — PipedriveRedirect,
-   * запрос туда не уходит.
+   * Перенаправления скачивания: только https на хост из DOWNLOAD_HOSTS, не больше
+   * DOWNLOAD_MAX_REDIRECTS; токен — только хосту API (`send`). Другой адрес — PipedriveRedirect
+   * с именем его хоста, запрос туда не уходит.
    */
   async function follow(first: Response, from: URL, what: string): Promise<Response> {
     let res = first
@@ -357,10 +376,11 @@ export function createPipedriveClient(options: PipedriveClientOptions): Pipedriv
         next.protocol !== 'https:' ||
         next.username !== '' ||
         next.password !== '' ||
-        !PIPEDRIVE_HOST.test(next.hostname)
+        !downloadHost(next.hostname)
       ) {
         throw new PipedriveRedirect(
-          `Pipedrive перенаправил скачивание не на адрес Pipedrive (${res.status}): ${what}`,
+          `Pipedrive перенаправил скачивание не на разрешённый адрес (${res.status}): ${what}`,
+          next === null || next.hostname === '' ? null : next.hostname,
         )
       }
       url = next
