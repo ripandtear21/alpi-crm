@@ -1,7 +1,8 @@
 # Закреплённые заметки из Pipedrive
 
 Type: task
-Status: claimed 2026-12-14T01:04Z
+Status: done 2026-12-14T01:47Z
+PR: #350
 Branch: crm-pipedrive-sync/25
 Blocked by: 14, 15
 Source: решение оркестратора 2026-12-04 — перенос закреплённых заметок передан сюда из эпиков `crm-integrations-api` и `crm-pipedrive-look`; модель — `crm-pipedrive-look/02` (столбец `note.pinned_at`; бывший `crm-integrations-api/10`, перенесён в `crm-pipedrive-look` по новому порядку эпиков — решение владельца 2026-12-04), формат заметок — `crm-pipedrive-look/45` (ответ владельца C); после `crm-pipedrive-look/02` и `crm-pipedrive-look/45` (номера другого эпика — здесь, а не в `Blocked by`); .scratch/crm-pipedrive-sync/spec.md («Метки, закреплённые заметки, личные настройки вида»; вопрос В14 — заменён новым порядком эпиков)
@@ -29,6 +30,7 @@ Source: решение оркестратора 2026-12-04 — перенос з
 - [ ] Пункт приёмки `spec.md` 15 (закреплённые заметки старой сделки на месте) проходит.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/notes.test.ts` exit 0 (GET /v1/deals/:id/notes?pinned=true отдаёт закреплённые в Pipedrive) · mac - · 3e81bce5927727f74dbbd40e305d75d65969efbf
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/49193470681 · ci - · 53bff416c1de4ab8f1c92c93e6baa02a2d61df0a
 
 ## Результат
 
