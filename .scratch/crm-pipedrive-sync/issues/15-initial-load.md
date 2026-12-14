@@ -1,7 +1,8 @@
 # Первичная загрузка: архив, запись по порядку зависимостей, продолжение после обрыва
 
 Type: task
-Status: claimed 2026-12-13T23:46Z
+Status: done 2026-12-14T00:56Z
+PR: #347
 Branch: crm-pipedrive-sync/15
 Risk: high
 Blocked by: 05, 12, 13, 14
@@ -56,6 +57,7 @@ Source: решения владельца 2026-12-04 (полный перено�
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/load.test.ts` exit 0 · mac - · d4cfa4c0ca5b9aa64b51afd8163e74f859be7cf5
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/load.test.ts` exit 0 · mac - · a102e3b5ee2fa54898238c42ead5aa14d0ce4dab
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/49187752811 · ci - · b55df0e7702a8a9f909c4bdb53d6a0891e839d96
 
 Проверка: max-review и линза безопасности (`security`) — архив с персональными данными, полная загрузка.
 
