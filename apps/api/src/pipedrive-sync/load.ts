@@ -14,6 +14,7 @@ import { QUEUES } from '../jobs/jobs.ts'
 import { PipedriveError } from '../pipedrive-filters/client.ts'
 import {
   type ArchiveList,
+  countList,
   createRun,
   hasList,
   isRunName,
@@ -25,6 +26,7 @@ import { DEFAULT_PROJECT_CODE, defaultProjectId as findDefaultProject } from './
 import {
   createLoadContext,
   ENTITIES,
+  type EntityDef,
   type EntityResult,
   emptyResult,
   entityDef,
@@ -33,6 +35,7 @@ import {
   type LoadContext,
   type LoadEntity,
   maxUpdateTime,
+  mergeResult,
   recordId,
 } from './entities.ts'
 import { PENDING_LINK } from './issues.ts'
@@ -44,18 +47,21 @@ import { listRoutes } from './routes.ts'
 // персональных данных.
 //
 // - Проекты загрузки задаёт владелец (`--project <код>=<id>`); загрузка не начинается, если
-//   маршрут воронки или проект по умолчанию (ALPI) ведёт в проект не из их числа: туда
-//   синхронизация писала бы мимо зеркала.
-// - До первой записи проекты загрузки ставятся в зеркало (`setPipedriveMirror`, служебная роль):
-//   API отказывает в изменениях (тикет 04). Задачи pg-boss, которые меняют данные проекта и
-//   поставлены до зеркала (массовая операция, удаление и смена типа поля, повтор входящих), API
-//   уже не остановит: пока такая задача в очереди или идёт, загрузка не начинается (зеркало
-//   остаётся включённым — новых таких задач не будет).
+//   маршрут воронки, проект по умолчанию (ALPI) или ссылка Pipedrive (external_link) — в
+//   проекте не из их числа: туда синхронизация писала бы мимо зеркала (задачи и заметки идут в
+//   проект живой копии своей записи, tasks.ts и notes.ts).
+// - После выгрузки архива и до первой записи проекты загрузки ставятся в зеркало
+//   (`setPipedriveMirror`, служебная роль): API отказывает в изменениях (тикет 04). Ошибка
+//   выгрузки (опечатка в `--from-archive`, токен, лимит) зеркало не включает. Задачи pg-boss,
+//   которые меняют данные проекта и поставлены до зеркала (массовая операция, удаление и смена
+//   типа поля, повтор входящих), API уже не остановит: пока такая задача в очереди или идёт,
+//   запись не начинается (зеркало остаётся включённым — новых таких задач не будет).
 // - Состояние запуска — строка `pipedrive_cursor` с entity = 'load': папка архива и записанные
 //   сущности. Оборванная загрузка (ошибка Pipedrive, базы, процесс убит) продолжается со
 //   следующего запуска: списки, которые уже в архиве, не перечитываются из Pipedrive, записанные
-//   сущности не пишутся заново. После записи сущности — её курсор опроса (`last_update_time` —
-//   наибольший `update_time` архива, `last_full_at` — время запуска).
+//   сущности не пишутся заново и их списки не читаются. После записи сущности — её курсор опроса
+//   (`last_update_time` — наибольший `update_time` архива, `last_full_at` — время запуска).
+// - Список архива держится в памяти, пока он нужен сущностям впереди (EntityDef.needs).
 // - `--dry-run` — та же запись одной транзакцией роли приложения, которая в конце откатывается
 //   (createDryRunDb): в базе не остаётся ничего, зеркало не включается (флаг ставит служебная
 //   роль своей транзакцией — его не откатить; запись синхронизации флаг не проверяет).
@@ -120,7 +126,7 @@ export interface LoadResult {
   dryRun: boolean
   /** Продолжена оборванная загрузка (или --from-archive той же папки). */
   resumed: boolean
-  projects: (LoadProject & { mirror: boolean })[]
+  projects: LoadProject[]
   archived: { list: ArchiveList; count: number; fetched: boolean }[]
   entities: { name: LoadEntity; records: number; skipped: boolean; result: EntityResult }[]
   relink: {
@@ -240,7 +246,9 @@ export async function withDryRun<T>(
 
 /**
  * Выполняет `fn` под advisory lock служебной роли: вторая загрузка в это время не начинается.
- * Блокировка сессии — на отдельном соединении, на время всей загрузки.
+ * Блокировка сессии — на отдельном соединении, на время всей загрузки. Снять её не удалось
+ * (соединение оборвалось за часы загрузки — блокировка снята вместе с сессией) — результат или
+ * ошибка `fn` остаются как есть.
  */
 export async function withLoadLock<T>(
   serviceDb: Kysely<Database>,
@@ -256,7 +264,9 @@ export async function withLoadLock<T>(
     try {
       return await fn()
     } finally {
-      await sql`select pg_advisory_unlock(hashtext('alpi.pipedrive-sync.load'))`.execute(conn)
+      await sql`select pg_advisory_unlock(hashtext('alpi.pipedrive-sync.load'))`
+        .execute(conn)
+        .catch(() => undefined)
     }
   })
 }
@@ -265,12 +275,16 @@ export async function withLoadLock<T>(
 
 /**
  * Проекты загрузки: каждый есть и у него этот код; есть маршруты, и все они ведут в проекты
- * загрузки; проект по умолчанию — среди них.
+ * загрузки; проект по умолчанию — среди них; ссылок Pipedrive вне них нет (служебная роль видит
+ * все проекты).
  */
-async function checkProjects(db: Kysely<Database>, projects: LoadProject[]): Promise<void> {
+async function checkProjects(
+  db: Kysely<Database>,
+  serviceDb: Kysely<Database>,
+  projects: LoadProject[],
+): Promise<void> {
   if (projects.length === 0) throw new LoadError('Нужен хотя бы один --project <код>=<id проекта>')
   const ids = new Set(projects.map((p) => p.id))
-  if (ids.size !== projects.length) throw new LoadError('Проект в --project указан дважды')
   const rows = await db
     .selectFrom('project')
     .select(['id', 'code'])
@@ -309,6 +323,22 @@ async function checkProjects(db: Kysely<Database>, projects: LoadProject[]): Pro
       `Проект по умолчанию «${DEFAULT_PROJECT_CODE}» (контакты без сделок, задачи и заметки двух проектов) должен быть среди --project`,
     )
   }
+  // Задачи и заметки идут в проект живой копии своей сделки, контакта или организации, где бы
+  // она ни была (tasks.ts, notes.ts): копия вне загрузки увела бы их мимо зеркала.
+  const linked = await serviceDb
+    .selectFrom('external_link')
+    .innerJoin('project', 'project.id', 'external_link.project_id')
+    .select('project.code')
+    .distinct()
+    .where('external_link.source', '=', 'pipedrive')
+    .where('external_link.project_id', 'not in', [...ids])
+    .orderBy('project.code')
+    .execute()
+  if (linked.length > 0) {
+    throw new LoadError(
+      `В проектах не из --project есть записи из Pipedrive (${linked.map((r) => `«${r.code}»`).join(', ')}): загрузка писала бы туда задачи и заметки мимо зеркала — добавьте эти проекты в --project`,
+    )
+  }
 }
 
 /** Задачи pg-boss проектов `ids`, которые меняют данные и ещё не закончились. */
@@ -343,21 +373,12 @@ async function readState(db: Kysely<Database>): Promise<LoadState | null> {
   return { run: state.run, written }
 }
 
-async function saveState(db: Kysely<Database>, state: LoadState | null, at?: Date): Promise<void> {
+async function saveState(db: Kysely<Database>, state: LoadState | null): Promise<void> {
   const backfill = state === null ? null : JSON.stringify(state)
   await db
     .insertInto('pipedrive_cursor')
-    .values({
-      entity: LOAD_STATE_ENTITY,
-      backfill_state: backfill,
-      ...(at ? { last_full_at: at } : {}),
-    })
-    .onConflict((oc) =>
-      oc.column('entity').doUpdateSet({
-        backfill_state: backfill,
-        ...(at ? { last_full_at: at } : {}),
-      }),
-    )
+    .values({ entity: LOAD_STATE_ENTITY, backfill_state: backfill })
+    .onConflict((oc) => oc.column('entity').doUpdateSet({ backfill_state: backfill }))
     .execute()
 }
 
@@ -410,29 +431,28 @@ async function openPendingLinks(
 }
 
 /** Список, в котором ищутся записи сущности по id досвязывания (товары сделок — по сделке). */
-function idList(name: LoadEntity): ArchiveList {
-  const def = entityDef(name)
-  return name === 'deal_product' ? 'deals' : (def.cursorList ?? def.lists[0] ?? 'users')
+function idList(def: EntityDef): ArchiveList | null {
+  return def.name === 'deal_product' ? 'deals' : def.cursorList
 }
 
 /** Ответ Pipedrive «записи нет» в тексте PipedriveError (client.ts: «Pipedrive ответил <код> на …»). */
 const NOT_FOUND = /^Pipedrive ответил (404|410) /
 
-/** Сущности, которые досвязывание умеет дочитать из Pipedrive по id, в порядке зависимостей. */
-const FETCHABLE: readonly LoadEntity[] = ['organization', 'contact', 'deal']
-
-function mergeInto(target: EntityResult, source: EntityResult): void {
-  for (const [k, v] of Object.entries(source.outcomes)) {
-    target.outcomes[k] = (target.outcomes[k] ?? 0) + v
-  }
-  target.failed.push(...source.failed)
+type IdSets = Map<LoadEntity, Set<number>>
+const hasId = (sets: IdSets, name: LoadEntity, id: number) => sets.get(name)?.has(id) === true
+function putId(sets: IdSets, name: LoadEntity, id: number): void {
+  const set = sets.get(name) ?? new Set<number>()
+  set.add(id)
+  sets.set(name, set)
 }
 
 /**
  * Шаг 3 — до MAX_RELINK_PASSES проходов: записи с открытой PENDING_LINK пишутся из архива
  * заново (та же версия досвязывает), а записи, на которые они ссылаются и которых в архиве нет
  * (созданы в Pipedrive, пока шла выгрузка), дочитываются по id, дописываются в архив и пишутся
- * первыми.
+ * первыми. Записи, которых в Pipedrive нет (404, 410), запоминаются на весь запуск: второй раз
+ * не запрашиваются и в итоге считаются по разу. Уже переписанная запись, которой нечего
+ * дочитать, второй раз не пишется; некого писать — проходы кончаются.
  */
 async function relink(
   options: LoadOptions,
@@ -449,49 +469,59 @@ async function relink(
     }
     return entry.result
   }
+  const notFound: IdSets = new Map()
+  const tried: IdSets = new Map()
   for (let pass = 1; pass <= MAX_RELINK_PASSES; pass++) {
     const pending = await openPendingLinks(options.db, ctx.projects)
-    const work = new Map<LoadEntity, Set<number>>()
+    // Карта id → запись — одна на список за проход (проход дописывает списки).
+    const maps = new Map<ArchiveList, Map<number | null, unknown>>()
+    const archived = async (list: ArchiveList) => {
+      let map = maps.get(list)
+      if (!map) {
+        map = new Map((await ctx.list(list)).map((raw) => [recordId(raw), raw]))
+        maps.set(list, map)
+      }
+      return map
+    }
+    const work: IdSets = new Map()
+    const missing: IdSets = new Map()
     for (const def of ENTITIES) {
       const ids = def.issueEntity ? pending.get(def.issueEntity) : undefined
-      if (entities.has(def.name) && ids && ids.size > 0) work.set(def.name, new Set(ids))
+      const list = idList(def)
+      if (!entities.has(def.name) || !ids || list === null) continue
+      const records = await archived(list)
+      for (const id of ids) {
+        const raw = records.get(id)
+        const needs: [LoadEntity, number][] = []
+        if (raw === undefined) {
+          // Строк товаров ждёт сделка, которой нет в архиве: дочитать сделку.
+          if (def.name === 'deal_product') needs.push(['deal', id])
+        } else {
+          for (const [ref, refIds] of Object.entries(def.references(raw))) {
+            const refDef = entityDef(ref as LoadEntity)
+            const refList = idList(refDef)
+            if (!entities.has(refDef.name) || refList === null) continue
+            const known = await archived(refList)
+            for (const refId of refIds ?? []) {
+              if (!known.has(refId)) needs.push([refDef.name, refId])
+            }
+          }
+        }
+        const fetchable = needs.filter(([name, refId]) => !hasId(notFound, name, refId))
+        if (hasId(tried, def.name, id) && fetchable.length === 0) continue
+        for (const [name, refId] of fetchable) putId(missing, name, refId)
+        putId(work, def.name, id)
+      }
     }
     if (work.size === 0) break
     out.passes = pass
     options.log(`Досвязывание, проход ${pass}`)
 
-    const archived = async (name: LoadEntity) =>
-      new Map((await ctx.list(idList(name))).map((raw) => [recordId(raw), raw]))
-    const missing = new Map<LoadEntity, Set<number>>()
-    const need = (name: LoadEntity, id: number) => {
-      const set = missing.get(name) ?? new Set<number>()
-      set.add(id)
-      missing.set(name, set)
-    }
-    for (const [name, ids] of work) {
-      const records = await archived(name)
-      for (const id of ids) {
-        const raw = records.get(id)
-        if (raw === undefined) {
-          // Строк товаров ждёт сделка, которой нет в архиве: дочитать сделку.
-          if (name === 'deal_product') need('deal', id)
-          continue
-        }
-        for (const [ref, refIds] of Object.entries(entityDef(name).references(raw))) {
-          const refName = ref as LoadEntity
-          if (!entities.has(refName)) continue
-          const known = await archived(refName)
-          for (const refId of refIds ?? []) if (!known.has(refId)) need(refName, refId)
-        }
-      }
-    }
-
-    const fetchedIds = new Map<LoadEntity, Set<number>>()
-    for (const name of FETCHABLE) {
-      const ids = missing.get(name)
-      const def = entityDef(name)
-      if (!ids || !def.fetchOne) continue
-      const list = idList(name)
+    const fetchedIds: IdSets = new Map()
+    for (const def of ENTITIES) {
+      const ids = missing.get(def.name)
+      const list = idList(def)
+      if (!ids || !def.fetchOne || list === null) continue
       const added: unknown[] = []
       for (const id of ids) {
         let raw: unknown
@@ -501,17 +531,15 @@ async function relink(
           // Нет в Pipedrive (404, 410 — удалена): проблема останется в итоге. Остальное (сбой,
           // лимит, блокировка) — остановка: следующий запуск повторит досвязывание.
           if (!(error instanceof PipedriveError) || !NOT_FOUND.test(error.message)) throw error
-          out.notFound += 1
+          putId(notFound, def.name, id)
           continue
         }
         if (recordId(raw) !== id) {
-          out.notFound += 1
+          putId(notFound, def.name, id)
           continue
         }
         added.push(raw)
-        const set = fetchedIds.get(name) ?? new Set<number>()
-        set.add(id)
-        fetchedIds.set(name, set)
+        putId(fetchedIds, def.name, id)
       }
       if (added.length > 0) {
         const items = [...(await ctx.list(list)), ...added]
@@ -525,9 +553,11 @@ async function relink(
       if (!entities.has(def.name)) continue
       const ids = new Set([...(work.get(def.name) ?? []), ...(fetchedIds.get(def.name) ?? [])])
       if (ids.size === 0) continue
-      mergeInto(resultOf(def.name), await def.write(ctx, ids))
+      mergeResult(resultOf(def.name), await def.write(ctx, ids))
+      for (const id of ids) putId(tried, def.name, id)
     }
   }
+  for (const ids of notFound.values()) out.notFound += ids.size
   return out
 }
 
@@ -644,18 +674,8 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
   const startedAt = options.now()
   const requested = new Set(options.entities ?? LOAD_ENTITIES)
   const { db } = options
-  await checkProjects(db, options.projects)
+  await checkProjects(db, options.serviceDb, options.projects)
   const ids = options.projects.map((p) => p.id)
-
-  if (!options.dryRun) {
-    for (const id of ids) await setPipedriveMirror(options.serviceDb, id, true)
-  }
-  const pendingJobs = await countPendingJobs(options.serviceDb, ids)
-  if (pendingJobs > 0 && !options.dryRun) {
-    throw new LoadError(
-      `В очереди ${pendingJobs} фоновых задач проектов, которые меняют данные (массовые операции, удаление или смена типа поля, повтор входящих). Зеркало уже включено, новых таких задач не будет: дождитесь их конца и запустите load снова`,
-    )
-  }
 
   const root = options.archiveRoot
   const state = await readState(db)
@@ -683,7 +703,9 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
   // Шаг 1 — архив: недостающие списки, нужные выбранным сущностям.
   const needed = new Set<ArchiveList>()
   for (const def of ENTITIES) if (requested.has(def.name)) for (const l of def.needs) needed.add(l)
+  // Выгруженный список не держится в памяти: запись прочитает его из архива, когда он нужен.
   const archived: LoadResult['archived'] = []
+  const counts = new Map<ArchiveList, number>()
   for (const def of ENTITIES) {
     const lists = def.lists.filter((l) => needed.has(l))
     const missing: ArchiveList[] = []
@@ -694,20 +716,34 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
       for (const l of missing) {
         const items = fetched[l] ?? []
         await writeList(root, run, l, items, options.secret)
-        ctx.setList(l, items)
+        counts.set(l, items.length)
       }
     }
     for (const l of lists) {
-      archived.push({ list: l, count: (await ctx.list(l)).length, fetched: missing.includes(l) })
+      const count = counts.get(l) ?? (await countList(root, run, l))
+      counts.set(l, count)
+      archived.push({ list: l, count, fetched: missing.includes(l) })
     }
   }
+  ctx.releaseExcept(new Set())
 
-  // Шаг 2 — запись по порядку зависимостей; записанное в прошлом запуске не повторяется.
+  // Зеркало — после выгрузки и до первой записи: ошибка выгрузки проекты не закрывает.
+  if (!options.dryRun) {
+    for (const id of ids) await setPipedriveMirror(options.serviceDb, id, true)
+  }
+  const pendingJobs = await countPendingJobs(options.serviceDb, ids)
+  if (pendingJobs > 0 && !options.dryRun) {
+    throw new LoadError(
+      `В очереди ${pendingJobs} фоновых задач проектов, которые меняют данные (массовые операции, удаление или смена типа поля, повтор входящих). Зеркало уже включено, новых таких задач не будет: дождитесь их конца и запустите load снова — архив выгружен, повтор продолжит с записи`,
+    )
+  }
+
+  // Шаг 2 — запись по порядку зависимостей; записанное в прошлом запуске не повторяется, его
+  // списки не читаются.
   const entities: LoadResult['entities'] = []
-  for (const def of ENTITIES) {
-    if (!requested.has(def.name)) continue
-    let records = 0
-    for (const l of def.lists) records += (await ctx.list(l)).length
+  const order = ENTITIES.filter((def) => requested.has(def.name))
+  for (const [i, def] of order.entries()) {
+    const records = def.lists.reduce((sum, l) => sum + (counts.get(l) ?? 0), 0)
     if (written.has(def.name)) {
       entities.push({ name: def.name, records, skipped: true, result: emptyResult() })
       continue
@@ -719,17 +755,18 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
     written.add(def.name)
     await save()
     entities.push({ name: def.name, records, skipped: false, result })
+    ctx.releaseExcept(new Set(order.slice(i + 1).flatMap((later) => later.needs)))
   }
 
   // Шаг 3 — досвязывание.
   const relinked = await relink(options, ctx, run, requested)
 
-  await saveState(db, null, options.now())
+  await saveState(db, null)
   return {
     run,
     dryRun: options.dryRun,
     resumed,
-    projects: options.projects.map((p) => ({ ...p, mirror: !options.dryRun })),
+    projects: options.projects,
     archived,
     entities,
     relink: relinked,
@@ -774,7 +811,7 @@ export function renderLoadReport(result: LoadResult): string {
       ? 'Режим: проверка `--dry-run` — всё записанное откатилось, зеркало не включалось.'
       : 'Режим: запись.',
     `Продолжение прерванной загрузки: ${result.resumed ? 'да' : 'нет'}.`,
-    `Проекты: ${result.projects.map((p) => `${p.code} (зеркало ${p.mirror ? 'включено' : 'не включалось'})`).join(', ')}.`,
+    `Проекты: ${result.projects.map((p) => p.code).join(', ')}; зеркало ${result.dryRun ? 'не включалось' : 'включено'}.`,
   ]
   if (result.pendingJobs > 0) {
     lines.push(

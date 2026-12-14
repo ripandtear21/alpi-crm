@@ -1,13 +1,23 @@
-import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   ArchiveError,
+  countList,
   createRun,
   hasList,
   readList,
   runDir,
+  runExists,
   writeList,
   writeLoadReport,
 } from './archive.ts'
@@ -71,6 +81,39 @@ describe('archive', () => {
     const error = await readList(dir, run, 'users').catch((e: unknown) => e)
     expect(error).toBeInstanceOf(ArchiveError)
     expect((error as Error).message).toBe(`Архив ${run}/users.jsonl: строка 2 — не JSON`)
+  })
+
+  it('открытая папка архива или папка запуска-ссылка — ошибка, архив туда не пишется', async () => {
+    const dir = root()
+    await createRun(dir, NOW)
+    chmodSync(dir, 0o755)
+    await expect(createRun(dir, NOW)).rejects.toThrow(ArchiveError)
+    await expect(runExists(dir, '2026-12-14')).rejects.toThrow(ArchiveError)
+    await expect(writeLoadReport(dir, '2026-12-14', 'x')).rejects.toThrow(ArchiveError)
+    chmodSync(dir, 0o700)
+    expect(await runExists(dir, '2026-12-14')).toBe(true)
+    expect(await runExists(dir, '2026-12-15')).toBe(false)
+
+    // Папка запуска — символическая ссылка на открытый каталог.
+    const elsewhere = mkdtempSync(join(tmpdir(), 'pipedrive-elsewhere-'))
+    symlinkSync(elsewhere, join(dir, '2026-12-15'))
+    await expect(runExists(dir, '2026-12-15')).rejects.toThrow(ArchiveError)
+    // На месте папки запуска — файл, хоть и закрытый.
+    writeFileSync(join(dir, '2026-12-16'), '', { mode: 0o600 })
+    await expect(runExists(dir, '2026-12-16')).rejects.toThrow(ArchiveError)
+  })
+
+  it('временный файл-ссылка прошлого запуска удаляется: запись не идёт по ссылке', async () => {
+    const dir = root()
+    const run = await createRun(dir, NOW)
+    const target = join(mkdtempSync(join(tmpdir(), 'pipedrive-target-')), 'victim.txt')
+    writeFileSync(target, 'чуже')
+    symlinkSync(target, join(dir, run, '.users.jsonl.tmp'))
+    await writeList(dir, run, 'users', [{ id: 1 }], SECRET)
+    expect(readFileSync(target, 'utf8')).toBe('чуже')
+    expect(await readList(dir, run, 'users')).toEqual([{ id: 1 }])
+    expect(await countList(dir, run, 'users')).toBe(1)
+    expect(await countList(dir, run, 'notes')).toBe(0)
   })
 
   it('итог не перезаписывает прежний: load-<папка>.md, затем .2.md; права 0600', async () => {

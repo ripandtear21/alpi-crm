@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { mkdtempSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createDb, type Database, migrateToLatest, withProject } from '@alpi/db'
@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { runPipedriveSyncCli } from '../cli/pipedrive-sync.ts'
 import { readList } from './archive.ts'
 import { createLoadContext, entityDef } from './entities.ts'
-import { withDryRun } from './load.ts'
+import { LoadError, withDryRun, withLoadLock } from './load.ts'
 import {
   DEAL_PRODUCTS,
   DEALS,
@@ -37,7 +37,7 @@ let archive: string
 let alpi: string
 let franch: string
 let other: string
-/** Контакт проекта «other» со ссылкой на персону 930: загрузка в него не пишет. */
+/** Контакт проекта «other» (не из --project); ссылку Pipedrive ему даёт один тест. */
 let otherContact: string
 
 async function newProject(code: string): Promise<string> {
@@ -66,28 +66,12 @@ beforeAll(async () => {
   alpi = await newProject('alpi')
   franch = await newProject('franch')
   other = await newProject('other')
-  // Копия старше версии Pipedrive: запись в «other» её бы обновила.
   const contact = await owner
     .insertInto('contact')
-    .values({
-      project_id: other,
-      first_name: 'Своя',
-      last_name: 'Копія',
-      updated_at: '2020-01-01T00:00:00Z',
-    })
+    .values({ project_id: other, first_name: 'Своя', last_name: 'Копія' })
     .returning('id')
     .executeTakeFirstOrThrow()
   otherContact = contact.id
-  await owner
-    .insertInto('external_link')
-    .values({
-      project_id: other,
-      entity_type: 'contact',
-      entity_id: otherContact,
-      source: 'pipedrive',
-      external_id: '930',
-    })
-    .execute()
 })
 
 afterAll(async () => {
@@ -189,6 +173,45 @@ describe('pipedrive-sync load', () => {
     await owner.deleteFrom('pipedrive_route').where('pipedrive_pipeline_id', '=', 3).execute()
   })
 
+  it('ссылка Pipedrive в проекте не из --project — загрузка не начинается: задачи и заметки ушли бы туда', async () => {
+    // Копия персоны 930 в «other»: задача или заметка этой персоны без сделки пошла бы в «other».
+    await owner
+      .insertInto('external_link')
+      .values({
+        project_id: other,
+        entity_type: 'contact',
+        entity_id: otherContact,
+        source: 'pipedrive',
+        external_id: '930',
+      })
+      .execute()
+    const run = await load()
+    expect(run.exit).toBe(1)
+    expect(run.output).toContain('В проектах не из --project есть записи из Pipedrive («other»)')
+    expect(run.fake.requests).toHaveLength(0)
+    expect(await mirror(alpi)).toBe(false)
+    await owner.deleteFrom('external_link').where('project_id', '=', other).execute()
+  })
+
+  it('--from-archive с опечаткой — ошибка до записи, зеркало не включено, запросов нет', async () => {
+    const run = await load(['--from-archive', '2030-01-01'])
+    expect(run.exit).toBe(1)
+    expect(run.output).toContain('Папки архива «2030-01-01» нет')
+    expect(run.fake.requests).toHaveLength(0)
+    expect(await mirror(alpi)).toBe(false)
+    expect(await mirror(franch)).toBe(false)
+  })
+
+  it('выгрузка оборвалась — зеркало не включено', async () => {
+    const run = await load([], fakeLoadPipedrive({ failPath: '/v1/users' }))
+    expect(run.exit).toBe(1)
+    expect(run.output).toContain('Pipedrive ответил 500 на GET /users')
+    expect(await mirror(alpi)).toBe(false)
+    // Дальше тесты начинают с чистого архива: папка этого запуска и его состояние убираются.
+    await owner.deleteFrom('pipedrive_cursor').where('entity', '=', 'load').execute()
+    rmSync(join(archive, '2026-12-14'), { recursive: true })
+  })
+
   it('--dry-run: в базе ничего не изменилось, зеркало не включено, итог есть', async () => {
     const before = await rowCounts()
     const run = await load(['--dry-run'])
@@ -249,14 +272,10 @@ describe('pipedrive-sync load', () => {
     expect(untyped).toEqual([])
     expect(await openIssues('PENDING_LINK')).toEqual([])
 
-    // Проект не из --project не тронут, хотя у него есть копия персоны 930 (долг тикета 15).
-    const kept = await owner
-      .selectFrom('contact')
-      .select(['first_name', 'last_name'])
-      .where('id', '=', otherContact)
-      .executeTakeFirstOrThrow()
-    expect(kept).toEqual({ first_name: 'Своя', last_name: 'Копія' })
-    expect(await linked(other, 'contact')).toEqual(['930'])
+    // Проект не из --project не тронут.
+    for (const type of ['organization', 'contact', 'deal', 'task', 'note']) {
+      expect(await linked(other, type)).toEqual([])
+    }
 
     // Итог: числа Pipedrive и CRM совпадают по каждой воронке, этапу и валюте.
     expect(run.output).toContain('Сделки: Pipedrive 50, CRM 50')
@@ -395,7 +414,31 @@ describe('pipedrive-sync load', () => {
     expect(linkedDeal).toEqual([{ deal: '1051', contact: '999' }])
   })
 
-  it('задача pg-boss проекта в очереди — загрузка не начинается, ни одного запроса', async () => {
+  it('досвязывание: записи нет в Pipedrive (404) — один запрос за запуск, не найдено 1, проход 1', async () => {
+    // Персоны 998 нет ни в списке, ни по id: её удалили в Pipedrive, пока шла выгрузка.
+    const gone = {
+      extraDeals: [
+        deal(52, {
+          person_id: 998,
+          status: 'open',
+          lost_reason: null,
+          lost_time: null,
+          close_time: null,
+        }),
+      ],
+    }
+    const run = await load([], fakeLoadPipedrive(gone))
+    expect(run.errors).toEqual([])
+    expect(run.exit).toBe(0)
+    const byId = run.fake.requests.filter((r) => /^\/api\/v2\/persons\/\d+$/.test(r.path))
+    expect(byId.map((r) => r.path)).toEqual(['/api/v2/persons/998'])
+    expect(run.output).toContain('Досвязывание: проходов 1, дочитано 0, не найдено 1')
+    expect(await openIssues('PENDING_LINK')).toEqual([
+      { entity: 'deal', pipedrive_id: '1052', project_id: franch },
+    ])
+  })
+
+  it('задача pg-boss проекта в очереди — запись не начинается, архив остаётся для повтора', async () => {
     await sql`select pgboss.create_queue('bulk-job', '{"policy":"standard"}'::jsonb)`.execute(owner)
     const { id } = (await owner
       .insertInto('pgboss.job' as never)
@@ -405,14 +448,18 @@ describe('pipedrive-sync load', () => {
       } as never)
       .returning('id' as never)
       .executeTakeFirstOrThrow()) as { id: string }
+    const before = await rowCounts()
     const run = await load()
     expect(run.exit).toBe(1)
     expect(run.output).toContain('В очереди 1 фоновых задач проектов')
-    expect(run.fake.requests).toHaveLength(0)
-    // Законченная задача загрузке не мешает.
+    expect(run.output).not.toContain('Запись: user')
+    expect(await rowCounts()).toEqual(before)
+    // Законченная задача загрузке не мешает; повтор продолжает с записи — архив уже выгружен.
     await sql`update pgboss.job set state = 'completed' where id = ${id}`.execute(owner)
     const after = await load(['--dry-run'])
     expect(after.exit).toBe(0)
+    expect(after.output).toContain('Продолжение загрузки')
+    expect(after.fake.requests).toHaveLength(0)
   })
 
   it('--from-archive: пишет из папки архива без запросов к спискам; путь вне архива — код 2', async () => {
@@ -456,6 +503,17 @@ describe('pipedrive-sync load', () => {
     )
     expect(rows.find((r) => r.entity === 'load')?.backfill_state).toBeNull()
   })
+
+  it('заметок больше 1000 страниц v1 — список выгружен целиком, предел клиента не останавливает', async () => {
+    const run = await load(
+      ['--dry-run', '--entities', 'note'],
+      fakeLoadPipedrive({ notePages: 1001 }),
+    )
+    expect(run.errors).toEqual([])
+    expect(run.exit).toBe(0)
+    expect(run.fake.requests.filter((r) => r.path === '/v1/notes')).toHaveLength(1001)
+    expect(run.output).toContain('note: в архиве 1001')
+  })
 })
 
 describe('запись только в проекты загрузки и --dry-run изнутри', () => {
@@ -476,6 +534,49 @@ describe('запись только в проекты загрузки и --dry-
     )
     expect(result.outcomes.outside).toBe(DEALS.filter((d) => d.pipeline_id === 2).length)
     expect(result.outcomes.unchanged).toBe(DEALS.filter((d) => d.pipeline_id === 1).length)
+  })
+
+  it('копия контакта в проекте вне загрузки не пишется (outside)', async () => {
+    // Только ALPI — проект загрузки; чётные персоны живут во «Франче» (их сделки там).
+    const result = await withDryRun(appDb, (dry) =>
+      entityDef('contact').write(
+        createLoadContext(dry, new Set([alpi]), (name) => readList(archive, '2026-12-14-2', name)),
+      ),
+    )
+    expect(result.outcomes.outside).toBe(PERSONS.filter((p) => p.id % 2 === 0).length)
+    expect(result.failed).toEqual([])
+  })
+
+  it('соединение блокировки оборвалось за время загрузки — результат и ошибка загрузки не теряются', async () => {
+    const killLock = () =>
+      sql`
+        select pg_terminate_backend(pid) from pg_locks
+        where locktype = 'advisory' and granted and pid <> pg_backend_pid()
+      `.execute(owner)
+    // Каждая загрузка — свой процесс CLI и своё подключение служебной роли.
+    const withService = async <T>(fn: (serviceDb: Kysely<Database>) => Promise<T>) => {
+      const serviceDb = createDb(ownerUrl)
+      try {
+        return await fn(serviceDb)
+      } finally {
+        await serviceDb.destroy()
+      }
+    }
+    const done = await withService((serviceDb) =>
+      withLoadLock(serviceDb, async () => {
+        await killLock()
+        return 'итог'
+      }),
+    )
+    expect(done).toBe('итог')
+    const failed = await withService((serviceDb) =>
+      withLoadLock(serviceDb, async () => {
+        await killLock()
+        throw new LoadError('исходная ошибка')
+      }),
+    ).catch((error: unknown) => error)
+    expect(failed).toBeInstanceOf(LoadError)
+    expect((failed as Error).message).toBe('исходная ошибка')
   })
 
   it('--dry-run: после транзакции модуля проект и флаг синхронизации сброшены, всё откатывается', async () => {

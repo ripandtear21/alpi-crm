@@ -1,6 +1,9 @@
+import type { Database } from '@alpi/db'
+import type { Kysely } from 'kysely'
 import { describe, expect, it } from 'vitest'
 import { createPipedriveClient, PipedriveError } from '../pipedrive-filters/client.ts'
 import {
+  createLoadContext,
   ENTITIES,
   entityDef,
   guardRepeatedPages,
@@ -105,6 +108,12 @@ describe('ошибка одной записи', () => {
     expect(recordErrorCode(new Error('Pipedrive deal 5: нет update_time'))).toBe('FORMAT')
     expect(recordErrorCode(Object.assign(new Error('x'), { code: '23505' }))).toBe('23505')
     expect(recordErrorCode(Object.assign(new Error('x'), { code: '22001' }))).toBe('22001')
+    // Триггеры о данных одной записи: этап удалён, причина или товар в архиве.
+    for (const code of ['DL001', 'DL002', 'DP001']) {
+      expect(recordErrorCode(Object.assign(new Error('x'), { code }))).toBe(code)
+    }
+    // raise exception без своего кода (права, инварианты проекта) — не об одной записи.
+    expect(recordErrorCode(Object.assign(new Error('x'), { code: 'P0001' }))).toBeNull()
     expect(recordErrorCode(Object.assign(new Error('x'), { code: '57P01' }))).toBeNull()
     expect(recordErrorCode(Object.assign(new Error('x'), { code: 'ECONNRESET' }))).toBeNull()
     expect(
@@ -122,5 +131,21 @@ describe('ошибка одной записи', () => {
       ])?.toISOString(),
     ).toBe('2025-05-03T10:45:00.000Z')
     expect(maxUpdateTime([])).toBeNull()
+  })
+})
+
+describe('контекст записи', () => {
+  it('releaseExcept: отпущенный список читается из архива заново, оставленный — нет', async () => {
+    const reads: string[] = []
+    const ctx = createLoadContext({} as Kysely<Database>, new Set(), async (name) => {
+      reads.push(name)
+      return [{ id: reads.length }]
+    })
+    await ctx.list('deals')
+    await ctx.list('notes')
+    ctx.releaseExcept(new Set(['deals']))
+    await ctx.list('deals')
+    expect(await ctx.list('notes')).toEqual([{ id: 3 }])
+    expect(reads).toEqual(['deals', 'notes', 'notes'])
   })
 })

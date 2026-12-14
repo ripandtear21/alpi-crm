@@ -43,11 +43,14 @@ import { fetchUsers, type PipedriveUser, type SyncedUser, upsertUser } from './u
 //
 // - Запись — только в проекты загрузки (`LoadContext.projects`): копии организации и контакта
 //   пишутся в цели projectTargets, пересечённые с ними; сделка воронки, чей маршрут ведёт в
-//   другой проект, не пишется («outside»). load.ts к тому же не начинает загрузку, если маршрут
-//   или проект по умолчанию вне проектов загрузки.
-// - Ошибка записи одной записи (данные не той формы, отказ ограничения базы — SQLSTATE 22, 23)
-//   не останавливает загрузку: запись — в `failed` (id и код, без данных). Любая другая ошибка
-//   (соединение, Pipedrive) останавливает: следующий запуск продолжит с этой сущности.
+//   другой проект, не пишется («outside»). Задачи и заметки выбирают проект по живым копиям
+//   своих сделок, контактов и организаций (tasks.ts, notes.ts) среди всех проектов, поэтому
+//   load.ts не начинает загрузку, если маршрут, проект по умолчанию или хоть одна ссылка
+//   Pipedrive (external_link) — вне проектов загрузки.
+// - Ошибка записи одной записи (данные не той формы, отказ ограничения базы — SQLSTATE 22, 23,
+//   отказ триггера о данных записи — RECORD_TRIGGER_CODES) не останавливает загрузку: запись — в
+//   `failed` (id и код, без данных). Любая другая ошибка (соединение, Pipedrive, права)
+//   останавливает: следующий запуск продолжит с этой сущности.
 
 /** Сущности первичной загрузки в порядке зависимостей. */
 export const LOAD_ENTITIES = [
@@ -85,15 +88,23 @@ function add(result: EntityResult, outcome: string, n = 1): void {
   result.outcomes[outcome] = (result.outcomes[outcome] ?? 0) + n
 }
 
+/** Добавляет исходы и ошибки `source` к `target`. */
+export function mergeResult(target: EntityResult, source: EntityResult): void {
+  for (const [outcome, n] of Object.entries(source.outcomes)) add(target, outcome, n)
+  target.failed.push(...source.failed)
+}
+
 /** Вход записи: проекты загрузки, списки архива и общее, посчитанное один раз на запуск. */
 export interface LoadContext {
   db: Kysely<Database>
   /** Проекты загрузки: запись — только в них. */
   projects: ReadonlySet<string>
-  /** Список архива (пустой, если его нет). */
+  /** Список архива (пустой, если его нет); читается при первом обращении. */
   list(name: ArchiveList): Promise<unknown[]>
   /** Заменить список (досвязывание дописало записи): сбрасывает указатель воронок. */
   setList(name: ArchiveList, items: unknown[]): void
+  /** Не держать списки, кроме `keep`: следующее обращение прочитает список из архива заново. */
+  releaseExcept(keep: ReadonlySet<ArchiveList>): void
   /** Пользователи Pipedrive после upsertUser — один проход на запуск. */
   users(): Promise<{ map: ReadonlyMap<number, SyncedUser>; result: EntityResult }>
   /** Описания пользовательских полей сущности CRM: ключ → поле. */
@@ -138,8 +149,9 @@ export function createLoadContext(
   projects: ReadonlySet<string>,
   read: (name: ArchiveList) => Promise<unknown[] | null>,
 ): LoadContext {
-  // shortcut: списки архива держатся в памяти целиком (модули сущностей принимают массивы),
-  // when на настоящих объёмах загрузке не хватит памяти — читать архив построчно пачками.
+  // shortcut: нужные сущности списки архива держатся в памяти целиком (модули сущностей
+  // принимают массивы; записанные load.ts отпускает — releaseExcept), when на настоящих объёмах
+  // загрузке не хватит памяти — читать архив построчно пачками.
   const lists = new Map<ArchiveList, unknown[]>()
   const once = <T>(fn: () => Promise<T>) => {
     let value: Promise<T> | undefined
@@ -181,6 +193,9 @@ export function createLoadContext(
       lists.set(name, items)
       index.reset()
     },
+    releaseExcept(keep) {
+      for (const name of [...lists.keys()]) if (!keep.has(name)) lists.delete(name)
+    },
     users: users.get,
     fields(entity) {
       let fields = fieldMaps.get(entity)
@@ -199,13 +214,23 @@ export function createLoadContext(
 }
 
 /**
- * Ошибка одной записи, а не загрузки: данные не той формы (разбор pd-schema.ts) или отказ
- * ограничения базы (SQLSTATE классов 22 и 23). Её код — для итога; текста ошибки в итоге нет:
- * в DETAIL базы бывают значения записи.
+ * Свои SQLSTATE триггеров базы об одной записи: открытая сделка на удалённом этапе (DL001),
+ * причина проигрыша в архиве (DL002) — 0010_deals; товар в архиве (DP001) — 0011_products.
+ * Общий P0001 (`raise exception` без кода — права, инварианты проекта) сюда не входит: он не о
+ * данных записи и повторился бы на каждой.
+ */
+const RECORD_TRIGGER_CODES: ReadonlySet<string> = new Set(['DL001', 'DL002', 'DP001'])
+
+/**
+ * Ошибка одной записи, а не загрузки: данные не той формы (разбор pd-schema.ts), отказ
+ * ограничения базы (SQLSTATE классов 22 и 23) или триггера о данных записи
+ * (RECORD_TRIGGER_CODES). Её код — для итога; текста ошибки в итоге нет: в DETAIL базы бывают
+ * значения записи.
  */
 export function recordErrorCode(error: unknown): string | null {
   const code = sqlState(error)
   if (typeof code === 'string' && /^(22|23)[0-9A-Z]{3}$/.test(code)) return code
+  if (typeof code === 'string' && RECORD_TRIGGER_CODES.has(code)) return code
   if (
     error instanceof Error &&
     /^Pipedrive .*(запись не той формы|нет update_time)/.test(error.message)
@@ -232,8 +257,7 @@ async function recordWrite(
 
 /** id записи Pipedrive (число от 1) или null. */
 export function recordId(raw: unknown): number | null {
-  const id = (raw as { id?: unknown } | null)?.id
-  return typeof id === 'number' && Number.isSafeInteger(id) && id > 0 ? id : null
+  return idField(raw, 'id')
 }
 
 /** Целое id из поля записи или null. */
@@ -355,12 +379,11 @@ function partyEntity(
   path: string,
 ): EntityDef {
   const upsert = entity === 'organization' ? upsertOrganization : upsertContact
-  const fieldList: ArchiveList = entity === 'organization' ? 'organization_fields' : 'person_fields'
   return {
     name: entity,
     linkTypes: [entity],
     lists: [list],
-    needs: ['users', fieldList, 'organizations', 'persons', 'deals'],
+    needs: ['users', FIELD_LISTS[entity], 'organizations', 'persons', 'deals'],
     cursorList: list,
     issueEntity: entity === 'organization' ? 'organization' : 'person',
     fetchAll: async (client) => ({ [list]: await allPages(client, path) }),

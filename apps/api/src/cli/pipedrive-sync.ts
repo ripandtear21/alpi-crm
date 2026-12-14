@@ -60,6 +60,10 @@ import {
 import { RouteError, runRouteCommand } from '../pipedrive-sync/routes.ts'
 import { sqlState } from '../roles/roles.ts'
 
+/** Нет токена: где его задать (probe и load). */
+const TOKEN_MISSING =
+  'Не задана переменная окружения PIPEDRIVE_API_TOKEN (токен API Pipedrive). Задайте её в терминале перед запуском: read -rs PIPEDRIVE_API_TOKEN && export PIPEDRIVE_API_TOKEN — инструкция в docs/setup/pipedrive-sync.md'
+
 /** Корень репозитория: файл лежит в apps/api/src/cli/. */
 const REPO_ROOT = fileURLToPath(new URL('../../../../', import.meta.url))
 /** Папка архива по умолчанию — в .gitignore. */
@@ -155,9 +159,7 @@ async function runProbe(args: string[], deps: PipedriveSyncCliDeps, out: Output)
 
   const token = deps.env.PIPEDRIVE_API_TOKEN?.trim() ?? ''
   if (!token) {
-    out.error(
-      'Не задана переменная окружения PIPEDRIVE_API_TOKEN (токен API Pipedrive). Задайте её в терминале перед запуском: read -rs PIPEDRIVE_API_TOKEN && export PIPEDRIVE_API_TOKEN — инструкция в docs/setup/pipedrive-sync.md',
-    )
+    out.error(TOKEN_MISSING)
     return 1
   }
   // Предохранитель: какой бы текст ни пришёл, токена в выводе и в отчёте не будет.
@@ -260,14 +262,21 @@ async function runLoadCommand(
     out.error('Нужен хотя бы один --project <код проекта>=<id проекта>')
     return 2
   }
+  if (
+    new Set(projects.map((p) => p.id)).size !== projects.length ||
+    new Set(projects.map((p) => p.code)).size !== projects.length
+  ) {
+    out.error('Проект в --project указан дважды')
+    return 2
+  }
   let entities: LoadEntity[] | undefined
   if (values.entities !== undefined) {
     const names = values.entities.split(',').map((n) => n.trim())
-    if (names.length === 0 || !names.every(isLoadEntity)) {
+    if (!names.every(isLoadEntity)) {
       out.error(`--entities — через запятую из: ${LOAD_ENTITIES.join(', ')}`)
       return 2
     }
-    entities = names as LoadEntity[]
+    entities = names
   }
   const fromArchive = values['from-archive']
   if (fromArchive !== undefined && !isRunName(fromArchive)) {
@@ -279,9 +288,7 @@ async function runLoadCommand(
 
   const token = envValue(deps, 'PIPEDRIVE_API_TOKEN')
   if (!token) {
-    out.error(
-      'Не задана переменная окружения PIPEDRIVE_API_TOKEN (токен API Pipedrive): read -rs PIPEDRIVE_API_TOKEN && export PIPEDRIVE_API_TOKEN — инструкция в docs/setup/pipedrive-sync.md',
-    )
+    out.error(TOKEN_MISSING)
     return 1
   }
   const appUrl = envValue(deps, 'DATABASE_URL')
@@ -317,6 +324,8 @@ async function runLoadCommand(
         ...(deps.fetch ? { fetch: deps.fetch } : {}),
         ...(deps.sleep ? { sleep: deps.sleep } : {}),
         now: () => now().getTime(),
+        // Первичной загрузке нужен весь список v1 (заметок до 0,5 млн при пределе 1000 × 500).
+        maxPages: Number.POSITIVE_INFINITY,
       }),
     )
     const load = (writeDb: Kysely<Database>) =>

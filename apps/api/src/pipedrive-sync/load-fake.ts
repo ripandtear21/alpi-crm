@@ -230,6 +230,11 @@ export interface FakeLoadOptions {
   extraDeals?: unknown[]
   /** Путь, на который Pipedrive отвечает 500 (обрыв). */
   failPath?: string
+  /**
+   * Заметки — столько страниц `start`/`limit` по одной заметке, ни к чему не привязанной (вместо
+   * NOTES): список длиннее предела страниц клиента по умолчанию.
+   */
+  notePages?: number
 }
 
 export interface FakeRequest {
@@ -280,10 +285,17 @@ export function fakeLoadPipedrive(options: FakeLoadOptions = {}) {
       const found = byId[one[1] ?? '']?.find((r) => (r as { id: number }).id === Number(one[2]))
       return found ? ok(found) : new Response('{}', { status: 404 })
     }
+    const notePage = (pages: number) => {
+      const start = Number(url.searchParams.get('start') ?? 0)
+      const note = { ...NOTES[1], id: 6001 + start, deal_id: null, person_id: null }
+      return ok([note], {
+        pagination: { more_items_in_collection: start + 1 < pages, next_start: start + 1 },
+      })
+    }
     const lists: Record<string, () => Response> = {
       '/v1/users': () => ok(USERS),
       '/v1/activityTypes': () => ok(ACTIVITY_TYPES),
-      '/v1/notes': () => v1List(NOTES),
+      '/v1/notes': () => (options.notePages ? notePage(options.notePages) : v1List(NOTES)),
       '/api/v2/pipelines': () => cursorList(PIPELINES),
       '/api/v2/stages': () => cursorList(STAGES),
       '/api/v2/products': () => cursorList(PRODUCTS),

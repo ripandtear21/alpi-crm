@@ -93,6 +93,12 @@ export interface PipedriveClientOptions {
   /** Текущее время, мс; подменяется в тестах. */
   now?: () => number
   timeoutMs?: number
+  /**
+   * Предел страниц `getAll` (`start`/`limit`); по умолчанию 1000 (500 000 записей). Первичной
+   * загрузке (pipedrive-sync load) нужен весь список — она ставит `Infinity`: `start` растёт с
+   * каждой страницей, по кругу такой обход не идёт.
+   */
+  maxPages?: number
 }
 
 /** Ошибка обращения к Pipedrive: метод, путь и код ответа — без тела ответа и без токена. */
@@ -147,6 +153,10 @@ export function createPipedriveClient(options: PipedriveClientOptions): Pipedriv
   const sleep = options.sleep ?? realSleep
   const now = options.now ?? Date.now
   const timeoutMs = options.timeoutMs ?? PIPEDRIVE_TIMEOUT_MS
+  const maxPages = options.maxPages ?? MAX_PAGES
+  if (Number.isNaN(maxPages) || maxPages < 1) {
+    throw new PipedriveError('maxPages — число страниц от 1')
+  }
   let lastRequestAt: number | null = null
 
   let spent = 0
@@ -285,7 +295,7 @@ export function createPipedriveClient(options: PipedriveClientOptions): Pipedriv
     async getAll(path, query) {
       const items: unknown[] = []
       let start = 0
-      for (let page = 0; page < MAX_PAGES; page++) {
+      for (let page = 0; page < maxPages; page++) {
         const body = await request(path, { ...query, start, limit: PAGE_LIMIT }, 'list')
         if (body.data === null || body.data === undefined) return items
         if (!Array.isArray(body.data)) {

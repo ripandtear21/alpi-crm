@@ -1,7 +1,9 @@
 import { createReadStream, createWriteStream } from 'node:fs'
-import { chmod, mkdir, rename, stat, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
+import { Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
 
 // Архив первичной загрузки (тикет crm-pipedrive-sync/15; spec.md, «Первичная загрузка»): шаг 1 —
 // списки Pipedrive как пришли из API, по файлу `<список>.jsonl` на список (одна запись — одна
@@ -15,6 +17,8 @@ import { createInterface } from 'node:readline'
 //   и следующий запуск выгружает список заново.
 // - Папка запуска называется по дате (`2026-12-14`, второй запуск того же дня — `2026-12-14-2`)
 //   и задаётся только именем этого вида: путь из аргументов не выходит из папки архива.
+// - Папка архива и папка запуска — каталоги (не символические ссылки) текущего пользователя без
+//   прав группы и остальных; иначе — ArchiveError, и в них ничего не пишется.
 
 /** Списки архива в порядке выгрузки. */
 export const ARCHIVE_LISTS = [
@@ -69,19 +73,73 @@ function listFile(root: string, run: string, list: ArchiveList): string {
   return join(runDir(root, run), `${list}.jsonl`)
 }
 
-async function exists(path: string): Promise<boolean> {
+const errorCode = (error: unknown) => (error as { code?: unknown } | null)?.code
+
+/** Сведения о пути без перехода по символической ссылке; пути нет — null. */
+async function lstatOrNull(path: string) {
   try {
-    await stat(path)
-    return true
+    return await lstat(path)
   } catch (error) {
-    if ((error as { code?: unknown }).code === 'ENOENT') return false
+    if (errorCode(error) === 'ENOENT') return null
     throw error
   }
 }
 
-/** Есть ли папка запуска `run`. */
+/**
+ * Папка `path` есть и закрыта: каталог, не символическая ссылка, владелец — текущий
+ * пользователь, у группы и остальных прав нет. Нет папки — false; не такая — ArchiveError
+ * (`what` — какая папка, без пути: в нём бывает имя пользователя). Без `getuid` (Windows)
+ * владелец и права не проверяются.
+ */
+async function privateDirExists(path: string, what: string): Promise<boolean> {
+  const info = await lstatOrNull(path)
+  if (info === null) return false
+  const uid = process.getuid?.()
+  // lstat: символическая ссылка — не каталог, даже если ведёт в каталог.
+  if (
+    !info.isDirectory() ||
+    (uid !== undefined && (info.uid !== uid || (info.mode & 0o077) !== 0))
+  ) {
+    throw new ArchiveError(
+      `${what}: нужен каталог (не ссылка) текущего пользователя с правами 0700 — архив не пишется в открытую папку`,
+    )
+  }
+  return true
+}
+
+const ROOT_WHAT = 'Папка архива PIPEDRIVE_SYNC_ARCHIVE_DIR'
+
+/** Папка архива: создаётся с правами 0700, если её нет; есть — проверяется. */
+async function ensureRoot(root: string): Promise<void> {
+  await mkdir(root, { recursive: true, mode: ARCHIVE_DIR_MODE })
+  await privateDirExists(root, ROOT_WHAT)
+}
+
+/** Есть ли папка запуска `run` (и закрыта ли она и папка архива). */
 export async function runExists(root: string, run: string): Promise<boolean> {
-  return exists(runDir(root, run))
+  const dir = runDir(root, run)
+  if (!(await privateDirExists(root, ROOT_WHAT))) return false
+  return privateDirExists(dir, `Папка архива ${run}`)
+}
+
+/**
+ * Первое свободное имя `name(1)`, `name(2)`…: `create` создаёт его и отказывает с EEXIST, если
+ * оно занято. Все заняты — null.
+ */
+async function createFirstFree(
+  name: (n: number) => string,
+  create: (candidate: string) => Promise<void>,
+): Promise<string | null> {
+  for (let n = 1; n <= MAX_RUNS_PER_DAY; n++) {
+    const candidate = name(n)
+    try {
+      await create(candidate)
+      return candidate
+    } catch (error) {
+      if (errorCode(error) !== 'EEXIST') throw error
+    }
+  }
+  return null
 }
 
 /**
@@ -89,31 +147,29 @@ export async function runExists(root: string, run: string): Promise<boolean> {
  * Прежние архивы не перезаписываются. Папка архива создаётся с правами 0700, если её нет.
  */
 export async function createRun(root: string, now: Date): Promise<string> {
-  await mkdir(root, { recursive: true, mode: ARCHIVE_DIR_MODE })
+  await ensureRoot(root)
   const date = now.toISOString().slice(0, 10)
-  for (let n = 1; n <= MAX_RUNS_PER_DAY; n++) {
-    const name = n === 1 ? date : `${date}-${n}`
-    try {
-      await mkdir(join(root, name), { mode: ARCHIVE_DIR_MODE })
-    } catch (error) {
-      if ((error as { code?: unknown }).code === 'EEXIST') continue
-      throw error
-    }
-    // mode у mkdir урезает umask; права ставятся явно.
-    await chmod(join(root, name), ARCHIVE_DIR_MODE)
-    return name
-  }
-  throw new ArchiveError(`За ${date} уже ${MAX_RUNS_PER_DAY} папок архива`)
+  const name = await createFirstFree(
+    (n) => (n === 1 ? date : `${date}-${n}`),
+    async (candidate) => {
+      await mkdir(join(root, candidate), { mode: ARCHIVE_DIR_MODE })
+      // mode у mkdir урезает umask; права ставятся явно.
+      await chmod(join(root, candidate), ARCHIVE_DIR_MODE)
+    },
+  )
+  if (name === null) throw new ArchiveError(`За ${date} уже ${MAX_RUNS_PER_DAY} папок архива`)
+  return name
 }
 
 /** Выгружен ли список `list` в запуске `run` (файл есть только целым). */
 export async function hasList(root: string, run: string, list: ArchiveList): Promise<boolean> {
-  return exists(listFile(root, run, list))
+  return (await lstatOrNull(listFile(root, run, list)))?.isFile() === true
 }
 
 /**
  * Пишет список целиком: строки JSON во временный файл 0600, затем переименование. Строка с
- * `secret` (токен API) пишется с `***` вместо него.
+ * `secret` (токен API) пишется с `***` вместо него. Временный файл прошлого запуска удаляется,
+ * новый создаётся только новым (`wx`): по символической ссылке запись не идёт.
  */
 export async function writeList(
   root: string,
@@ -124,26 +180,41 @@ export async function writeList(
 ): Promise<void> {
   const file = listFile(root, run, list)
   const tmp = join(runDir(root, run), `.${list}.jsonl.tmp`)
-  const out = createWriteStream(tmp, { flags: 'w', mode: ARCHIVE_FILE_MODE })
-  const finished = new Promise<void>((resolve, reject) => {
-    out.on('finish', resolve)
-    out.on('error', reject)
-  })
-  for (const item of items) {
-    let line = JSON.stringify(item ?? null)
-    if (secret && line.includes(secret)) line = line.replaceAll(secret, '***')
-    if (!out.write(`${line}\n`)) {
-      await new Promise<void>((resolve, reject) => {
-        out.once('drain', resolve)
-        out.once('error', reject)
-      })
+  function* lines() {
+    for (const item of items) {
+      const line = JSON.stringify(item ?? null)
+      yield `${secret && line.includes(secret) ? line.replaceAll(secret, '***') : line}\n`
     }
   }
-  out.end()
-  await finished
-  // mode у createWriteStream действует только при создании и урезается umask.
+  await rm(tmp, { force: true })
+  await pipeline(
+    Readable.from(lines()),
+    createWriteStream(tmp, { flags: 'wx', mode: ARCHIVE_FILE_MODE }),
+  )
+  // mode у createWriteStream урезается umask.
   await chmod(tmp, ARCHIVE_FILE_MODE)
   await rename(tmp, file)
+}
+
+/** Строки файла списка с номерами, пустые пропущены; файла нет — null. */
+async function listLines(
+  root: string,
+  run: string,
+  list: ArchiveList,
+): Promise<AsyncIterable<[number, string]> | null> {
+  const file = listFile(root, run, list)
+  if (!(await hasList(root, run, list))) return null
+  const lines = createInterface({
+    input: createReadStream(file),
+    crlfDelay: Number.POSITIVE_INFINITY,
+  })
+  return (async function* () {
+    let n = 0
+    for await (const line of lines) {
+      n += 1
+      if (line.trim() !== '') yield [n, line] as [number, string]
+    }
+  })()
 }
 
 /** Список из архива; файла нет — null. Строка не JSON — ошибка с номером строки, без текста. */
@@ -152,17 +223,10 @@ export async function readList(
   run: string,
   list: ArchiveList,
 ): Promise<unknown[] | null> {
-  const file = listFile(root, run, list)
-  if (!(await exists(file))) return null
+  const lines = await listLines(root, run, list)
+  if (lines === null) return null
   const items: unknown[] = []
-  const lines = createInterface({
-    input: createReadStream(file),
-    crlfDelay: Number.POSITIVE_INFINITY,
-  })
-  let n = 0
-  for await (const line of lines) {
-    n += 1
-    if (line.trim() === '') continue
+  for await (const [n, line] of lines) {
     try {
       items.push(JSON.parse(line))
     } catch {
@@ -172,6 +236,14 @@ export async function readList(
   return items
 }
 
+/** Число записей списка — без чтения его в память; файла нет — 0. */
+export async function countList(root: string, run: string, list: ArchiveList): Promise<number> {
+  const lines = await listLines(root, run, list)
+  let count = 0
+  if (lines !== null) for await (const _ of lines) count += 1
+  return count
+}
+
 /**
  * Пишет итог загрузки из папки `run` в папку архива с правами 0600: `load-<папка>.md`, а если
  * он уже есть (продолжение, повтор `--from-archive`) — `load-<папка>.2.md`, `.3`…: прежние итоги
@@ -179,18 +251,15 @@ export async function readList(
  */
 export async function writeLoadReport(root: string, run: string, text: string): Promise<string> {
   if (!isRunName(run)) throw new ArchiveError('Недопустимое имя папки запуска')
-  await mkdir(root, { recursive: true, mode: ARCHIVE_DIR_MODE })
-  for (let n = 1; n <= MAX_RUNS_PER_DAY; n++) {
-    const file = join(root, n === 1 ? `load-${run}.md` : `load-${run}.${n}.md`)
-    try {
-      await writeFile(file, text, { mode: ARCHIVE_FILE_MODE, flag: 'wx' })
-    } catch (error) {
-      if ((error as { code?: unknown }).code === 'EEXIST') continue
-      throw error
-    }
-    // mode у writeFile урезает umask; права ставятся явно.
-    await chmod(file, ARCHIVE_FILE_MODE)
-    return file
-  }
-  throw new ArchiveError(`Итогов папки ${run} уже ${MAX_RUNS_PER_DAY}`)
+  await ensureRoot(root)
+  const file = await createFirstFree(
+    (n) => join(root, n === 1 ? `load-${run}.md` : `load-${run}.${n}.md`),
+    async (candidate) => {
+      await writeFile(candidate, text, { mode: ARCHIVE_FILE_MODE, flag: 'wx' })
+      // mode у writeFile урезает umask; права ставятся явно.
+      await chmod(candidate, ARCHIVE_FILE_MODE)
+    },
+  )
+  if (file === null) throw new ArchiveError(`Итогов папки ${run} уже ${MAX_RUNS_PER_DAY}`)
+  return file
 }

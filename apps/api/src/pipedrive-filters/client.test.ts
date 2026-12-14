@@ -226,6 +226,50 @@ describe('createPipedriveClient', () => {
     ).rejects.toBeInstanceOf(PipedriveError)
   })
 
+  it('getAll: предел страниц — 1000 по умолчанию, maxPages меняет его; Infinity — без предела', async () => {
+    // Каждая страница — одна запись, и записи не кончаются до страницы `last`.
+    const pages = (last: number) =>
+      fakeFetch((url) => {
+        const start = Number(url.searchParams.get('start'))
+        return json({
+          success: true,
+          data: [{ id: start + 1 }],
+          additional_data: {
+            pagination: { more_items_in_collection: start + 1 < last, next_start: start + 1 },
+          },
+        })
+      })
+    const capped = pages(3)
+    await expect(
+      createPipedriveClient({
+        token: TOKEN,
+        fetch: capped.fetch,
+        maxPages: 2,
+        ...fakeClock(),
+      }).getAll('/v1/notes'),
+    ).rejects.toThrow('Слишком много страниц: GET /v1/notes')
+    expect(capped.calls).toHaveLength(2)
+
+    const byDefault = pages(1001)
+    await expect(
+      createPipedriveClient({ token: TOKEN, fetch: byDefault.fetch, ...fakeClock() }).getAll(
+        '/v1/notes',
+      ),
+    ).rejects.toThrow('Слишком много страниц')
+    expect(byDefault.calls).toHaveLength(1000)
+
+    const unlimited = pages(1001)
+    const all = await createPipedriveClient({
+      token: TOKEN,
+      fetch: unlimited.fetch,
+      maxPages: Number.POSITIVE_INFINITY,
+      ...fakeClock(),
+    }).getAll('/v1/notes')
+    expect(all).toHaveLength(1001)
+
+    expect(() => createPipedriveClient({ token: TOKEN, maxPages: 0 })).toThrow(PipedriveError)
+  })
+
   it('пустой токен не принимается', () => {
     expect(() => createPipedriveClient({ token: '  ' })).toThrow(PipedriveError)
   })

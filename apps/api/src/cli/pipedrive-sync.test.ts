@@ -181,6 +181,8 @@ describe('pipedrive-sync load и route без базы', () => {
       ['load', '--project', `alpi=${ID}`, '--from-archive', '../../etc'],
       ['load', '--project', `alpi=${ID}`, '--from-archive', '/tmp/2026-12-14'],
       ['load', '--project', `alpi=${ID}`, `--token=${FAKE_TOKEN}`],
+      ['load', '--project', `alpi=${ID}`, '--project', `alpi=${ID}`],
+      ['load', '--project', `alpi=${ID}`, '--project', `franch=${ID.toUpperCase()}`],
     ]) {
       const { exit, output, fake } = await run(args, env)
       expect(exit, args.join(' ')).toBe(2)
