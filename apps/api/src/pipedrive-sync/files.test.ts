@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, relative } from 'node:path'
+import { join, relative, sep } from 'node:path'
 import { createDb, type Database, migrateToLatest, withProject } from '@alpi/db'
 import { startTestDatabase, type TestDatabase } from '@alpi/db/testing'
 import { type Kysely, sql } from 'kysely'
@@ -234,14 +234,14 @@ async function linksOf(projectId: string, type: string, pdId: number | string) {
 /** Запросы скачивания файла `id`. */
 const downloads = (id: number) => seen.filter((r) => r.path === `/v1/files/${id}/download`).length
 
-/** Все объекты хранилища: пути от его корня. */
+/** Все объекты хранилища: пути от его корня, через `/` — как ключ объекта (и на Windows). */
 function storedObjects(): string[] {
   const out: string[] = []
   const walk = (dir: string) => {
     for (const name of readdirSync(dir)) {
       const full = join(dir, name)
       if (statSync(full).isDirectory()) walk(full)
-      else out.push(relative(storageRoot, full))
+      else out.push(relative(storageRoot, full).split(sep).join('/'))
     }
   }
   walk(storageRoot)
