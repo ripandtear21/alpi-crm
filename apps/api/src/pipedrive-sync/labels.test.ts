@@ -2,6 +2,7 @@ import { withProject } from '@alpi/db'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createPipedriveClient } from '../pipedrive-filters/client.ts'
 import type { ArchiveList } from './archive.ts'
+import { indexDeals, projectTargets, upsertContact } from './contacts.ts'
 import { mergeLinked, trashLinked } from './deals.ts'
 import { createLoadContext, type EntityResult, entityDef, type LoadContext } from './entities.ts'
 import { UNMAPPED_FIELD } from './fields.ts'
@@ -75,6 +76,42 @@ function deal(id: number, extra: Raw = {}): Raw {
     label_ids: [],
     ...extra,
   }
+}
+
+/** Персона лида — без сделок: её копия в проекте по умолчанию (ALPI), там же лиды. */
+const LEAD_PERSON = {
+  id: 932,
+  name: 'Особа-Тест 932',
+  first_name: 'Особа-Тест',
+  last_name: '932',
+  owner_id: PD_OWNER,
+  org_id: null,
+  phones: [],
+  emails: [],
+  add_time: T1,
+  update_time: T1,
+  is_deleted: false,
+  custom_fields: {},
+}
+
+/** Лид Pipedrive (`/v1/leads`) персоны LEAD_PERSON. */
+const LEAD = {
+  id: '5f1d2c3b-0a1b-4c2d-8e3f-000000000024',
+  title: 'Лід з міткою',
+  owner_id: PD_OWNER,
+  creator_id: PD_OWNER,
+  person_id: LEAD_PERSON.id,
+  organization_id: null,
+  value: null,
+  expected_close_date: null,
+  is_archived: false,
+  was_seen: true,
+  label_ids: [],
+  source_name: 'Leadbooster',
+  origin: 'API',
+  channel: null,
+  add_time: T1,
+  update_time: T1,
 }
 
 /** Ответы поддельного Pipedrive: путь → записи (списки v2 — одной страницей по курсору). */
@@ -183,6 +220,30 @@ async function dealLabels(pipedriveId: number, projectId = alpi) {
     .execute()
 }
 
+/** Ссылка варианта Pipedrive `optionId` на метку проекта. */
+async function linkOf(projectId: string, optionId: string) {
+  return sync.owner
+    .selectFrom('external_link')
+    .select('entity_id')
+    .where('project_id', '=', projectId)
+    .where('entity_type', '=', 'deal_label')
+    .where('external_id', '=', optionId)
+    .executeTakeFirst()
+}
+
+/** Название метки проекта, связанной с вариантом `optionId`. */
+async function nameOf(projectId: string, optionId: string) {
+  const link = await linkOf(projectId, optionId)
+  return (await labelsIn(projectId)).find((l) => l.id === link?.entity_id)?.name
+}
+
+const isLeadLabel = (name: string) => name.toLowerCase() === LEAD_LABEL_NAME.toLowerCase()
+
+/** Проблемы UNMAPPED_FIELD поля меток — проекты по порядку. */
+async function unmappedIn() {
+  return (await openIssues(UNMAPPED_FIELD)).map((i) => i.project_id).sort()
+}
+
 async function openIssues(code: string) {
   return sync.owner
     .selectFrom('pipedrive_issue')
@@ -209,11 +270,6 @@ beforeAll(async () => {
   await sync.owner
     .insertInto('project_member')
     .values({ project_id: franch, user_id: sync.userId, role_id: adminRole.id, team_id: null })
-    .execute()
-  // Метка ALPI, заведённая до переноса (метка лида, leads.ts), — без ссылки Pipedrive.
-  await sync.owner
-    .insertInto('deal_label')
-    .values({ project_id: alpi, name: LEAD_LABEL_NAME, color: 'blue', position: 1 })
     .execute()
 
   // Реестр, как загрузка: пользователи, справочники, поля — из поддельного Pipedrive.
@@ -280,11 +336,12 @@ describe('метки сделок из Pipedrive', () => {
 
   it('три варианта — три метки в каждом проекте маршрута с теми же названиями и порядком; у сделки две метки — две связи', async () => {
     const fields = await writeFields()
-    // По три новые в каждом проекте; метка лида ALPI остаётся без ссылки (название другое).
+    // По три новые в каждом проекте.
     expect(fields.outcomes.labels_created).toBe(6)
     for (const projectId of [alpi, franch]) {
-      const own = (await labelsIn(projectId)).filter((l) => l.name !== LEAD_LABEL_NAME)
-      expect(own.map((l) => [l.name, l.color, l.position, l.created_by])).toEqual([
+      expect(
+        (await labelsIn(projectId)).map((l) => [l.name, l.color, l.position, l.created_by]),
+      ).toEqual([
         ['Гаряча', 'red', 1, null],
         ['Повторна', 'blue', 2, null],
         ['Партнер', 'orange', 3, null],
@@ -318,6 +375,72 @@ describe('метки сделок из Pipedrive', () => {
     expect(again.outcomes).toEqual({ unchanged: 1 })
     expect(await labelsIn(alpi)).toEqual(before)
     expect(await sync.owner.selectFrom('deal_label_link').selectAll().execute()).toEqual(links)
+  })
+
+  it('справочник записан раньше лида: варианту с названием метки лида метки нет, проблема UNMAPPED_FIELD; лид заводит свою метку, удаление варианта её не трогает', async () => {
+    // Метки лида нет ни в одном проекте (её заводит запись лида, leads.ts); при загрузке
+    // справочник пишется раньше лидов.
+    for (const projectId of [alpi, franch]) {
+      expect((await labelsIn(projectId)).some((l) => isLeadLabel(l.name))).toBe(false)
+    }
+    await setLabels([...THREE, { id: 4, label: LEAD_LABEL_NAME, color: 'yellow' }])
+    await writeFields()
+    for (const projectId of [alpi, franch]) {
+      expect((await labelsIn(projectId)).map((l) => l.name)).toEqual([
+        'Гаряча',
+        'Повторна',
+        'Партнер',
+      ])
+      expect(await linkOf(projectId, '4')).toBeUndefined()
+    }
+    expect(await unmappedIn()).toEqual([alpi, franch].sort())
+
+    // Лид (проект по умолчанию — ALPI): метку заводит запись лида — синей, последней, без ссылки.
+    // Воронка ALPI загрузкой без сделок заведена архивной (dictionaries.ts) — лиду нужна живая.
+    await sync.owner
+      .updateTable('pipeline')
+      .set({ archived_at: null })
+      .where('project_id', '=', alpi)
+      .where('code', '=', `pd-${PIPELINE_ALPI}`)
+      .execute()
+    const partyCtx = { db: sync.appDb, users: (await ctx.users()).map, fields: new Map() }
+    const index = indexDeals([], [LEAD_PERSON])
+    await upsertContact(
+      partyCtx,
+      LEAD_PERSON,
+      await projectTargets(sync.appDb, 'contact', LEAD_PERSON.id, index),
+    )
+    ctx.setList('leads', [LEAD])
+    expect((await entityDef('lead').write(ctx)).outcomes).toEqual({ created: 1 })
+    const leadLabel = (await labelsIn(alpi)).filter((l) => isLeadLabel(l.name))
+    expect(leadLabel.map((l) => [l.name, l.color, l.position])).toEqual([
+      [LEAD_LABEL_NAME, 'blue', 4],
+    ])
+    expect(await linkOf(alpi, '4')).toBeUndefined()
+    const leadLinks = () =>
+      sync.owner
+        .selectFrom('deal_label_link')
+        .select('deal_id')
+        .where('label_id', '=', leadLabel[0]?.id ?? '')
+        .execute()
+    expect(await leadLinks()).toHaveLength(1)
+
+    // Связанный вариант переименован в название метки лида — прежнее название и в проекте, где
+    // метки лида нет («Франч»).
+    await setLabels([{ ...HOT, label: LEAD_LABEL_NAME }, REPEAT, PARTNER])
+    await writeFields()
+    for (const projectId of [alpi, franch]) {
+      expect(await nameOf(projectId, '1')).toBe('Гаряча')
+    }
+    expect((await labelsIn(franch)).some((l) => isLeadLabel(l.name))).toBe(false)
+    expect(await unmappedIn()).toEqual([alpi, franch].sort())
+
+    // Вариант 4 удалён в Pipedrive — метка лида и её связь с лидом на месте; проблема закрыта.
+    await setLabels(THREE)
+    expect((await writeFields()).outcomes).not.toHaveProperty('labels_deleted')
+    expect((await labelsIn(alpi)).filter((l) => isLeadLabel(l.name))).toEqual(leadLabel)
+    expect(await leadLinks()).toHaveLength(1)
+    expect(await unmappedIn()).toEqual([])
   })
 
   it('переименование и смена цвета в Pipedrive — меняется только эта строка', async () => {
@@ -358,19 +481,53 @@ describe('метки сделок из Pipedrive', () => {
     )
   })
 
+  it('обмен названиями и новый вариант с одним из этих названий раньше в списке — новому метки нет, временных названий нет', async () => {
+    const renamed = { id: 2, label: 'Повторна покупка', color: 'green' }
+    await setLabels([
+      HOT,
+      renamed,
+      PARTNER,
+      { id: 301, label: 'Варіант 1' },
+      { id: 302, label: 'Варіант 2' },
+    ])
+    await writeFields()
+    // 301 и 302 обменялись названиями; новый вариант 999 «Варіант 1» стоит раньше 302.
+    await setLabels([
+      HOT,
+      renamed,
+      PARTNER,
+      { id: 301, label: 'Варіант 2' },
+      { id: 999, label: 'Варіант 1' },
+      { id: 302, label: 'Варіант 1' },
+    ])
+    await writeFields()
+    for (const projectId of [alpi, franch]) {
+      expect((await labelsIn(projectId)).some((l) => l.name.startsWith('~'))).toBe(false)
+      expect(await nameOf(projectId, '301')).toBe('Варіант 2')
+      expect(await nameOf(projectId, '302')).toBe('Варіант 1')
+      expect(await linkOf(projectId, '999')).toBeUndefined()
+    }
+    expect(await unmappedIn()).toEqual([alpi, franch].sort())
+
+    await setLabels([HOT, renamed, PARTNER])
+    await writeFields()
+    expect(await unmappedIn()).toEqual([])
+  })
+
   it('цепочка переименований упирается в метку лида — временных названий нет, прежние названия и проблема UNMAPPED_FIELD', async () => {
-    const before = await labelsIn(alpi)
-    // Вариант 2 берёт название метки лида, вариант 1 — прежнее название варианта 2.
+    const before = await Promise.all([alpi, franch].map((p) => labelsIn(p)))
+    const names = (labels: { id: string; name: string }[]) => labels.map((l) => [l.id, l.name])
+    // Вариант 2 берёт название метки лида, вариант 1 — прежнее название варианта 2. В ALPI метка
+    // лида есть, во «Франче» — нет: в обоих проектах названия прежние.
     await setLabels([
       { ...HOT, label: 'Повторна покупка' },
       { id: 2, label: LEAD_LABEL_NAME, color: 'green' },
       PARTNER,
     ])
     await writeFields()
-    expect((await labelsIn(alpi)).map((l) => [l.id, l.name])).toEqual(
-      before.map((l) => [l.id, l.name]),
-    )
-    expect((await openIssues(UNMAPPED_FIELD)).map((i) => i.project_id)).toEqual([alpi])
+    const after = await Promise.all([alpi, franch].map((p) => labelsIn(p)))
+    expect(after.map(names)).toEqual(before.map(names))
+    expect(await unmappedIn()).toEqual([alpi, franch].sort())
 
     await setLabels([HOT, { id: 2, label: 'Повторна покупка', color: 'green' }, PARTNER])
     await writeFields()
@@ -407,26 +564,29 @@ describe('метки сделок из Pipedrive', () => {
 
     await setLabels([...THREE, { id: 4, label: 'лід з pipedrive', color: 'yellow' }])
     await writeFields()
-    const linkOf = (projectId: string, optionId: string) =>
-      sync.owner
-        .selectFrom('external_link')
-        .select('entity_id')
-        .where('project_id', '=', projectId)
-        .where('entity_type', '=', 'deal_label')
-        .where('external_id', '=', optionId)
-        .executeTakeFirst()
     expect((await linkOf(franch, '3'))?.entity_id).toBe(partner?.id)
     expect((await labelsIn(franch)).filter((l) => l.name === 'Партнер')).toHaveLength(1)
 
-    // Метка лида ALPI (тикет 17) остаётся как была и без ссылки; вариант — проблема поля.
-    const leads = (await labelsIn(alpi)).filter((l) => l.name.toLowerCase() === 'лід з pipedrive')
-    expect(leads.map((l) => [l.name, l.color, l.position])).toEqual([[LEAD_LABEL_NAME, 'blue', 1]])
-    expect(await linkOf(alpi, '4')).toBeUndefined()
-    expect(await openIssues(UNMAPPED_FIELD)).toEqual([
-      { project_id: alpi, entity: 'deal_field', pipedrive_id: LABEL_FIELD_KEY, blocking: false },
-    ])
-    // Во «Франче» метки лида нет — вариант 4 лёг своей меткой.
-    expect((await labelsIn(franch)).map((l) => l.name)).toContain('лід з pipedrive')
+    // Метка лида ALPI (тикет 17) остаётся как была и без ссылки; во «Франче» её нет и вариант
+    // её не заводит. В обоих проектах вариант 4 — проблема поля.
+    const leads = (await labelsIn(alpi)).filter((l) => isLeadLabel(l.name))
+    expect(leads.map((l) => [l.name, l.color, l.position])).toEqual([[LEAD_LABEL_NAME, 'blue', 4]])
+    expect((await labelsIn(franch)).some((l) => isLeadLabel(l.name))).toBe(false)
+    for (const projectId of [alpi, franch]) {
+      expect(await linkOf(projectId, '4')).toBeUndefined()
+    }
+    const issues = await openIssues(UNMAPPED_FIELD)
+    expect(issues).toHaveLength(2)
+    expect(issues).toEqual(
+      expect.arrayContaining(
+        [alpi, franch].map((projectId) => ({
+          project_id: projectId,
+          entity: 'deal_field',
+          pipedrive_id: LABEL_FIELD_KEY,
+          blocking: false,
+        })),
+      ),
+    )
   })
 
   it('метки, которой ещё нет в справочнике, — PENDING_LABEL; справочник обновлён, повтор сделки — метка стоит, проблема закрыта', async () => {

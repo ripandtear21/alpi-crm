@@ -41,9 +41,11 @@ import { pdTimes, pipedriveIdSchema } from './pd-schema.ts'
 //   `deal_label` — id варианта. Пишутся только изменившиеся строки; обмен названиями между
 //   вариантами (А↔Б) проходит через временное название. Вариант удалён в Pipedrive — метка CRM
 //   удаляется (связи со сделками уходят каскадом). Метка CRM с тем же названием без ссылки
-//   получает ссылку, а не дубль; кроме метки лида LEAD_LABEL_NAME (leads.ts, тикет 17: свой цвет
-//   и место последней). Не больше 100 меток в проекте (предел API меток): варианты сверх предела
-//   и варианты, чьё название занято другой меткой (в том числе меткой лида), — проблема
+//   получает ссылку, а не дубль. Название метки лида LEAD_LABEL_NAME (leads.ts, тикет 17: свой
+//   цвет и место последней) синхронизация не берёт никогда: такую метку не заводит, не связывает
+//   и в неё не переименовывает — есть метка лида в проекте или ещё нет (справочник пишется
+//   раньше лидов). Не больше 100 меток в проекте (предел API меток): варианты сверх предела,
+//   варианты с названием метки лида и варианты, чьё название занято другой меткой, — проблема
 //   UNMAPPED_FIELD поля `label` (не блокирующая), закрывается, когда всё легло.
 // - Метки на сделке — `label_ids` сделки v2; пишутся сразу после записи сделки (реестр
 //   entities.ts, сущность `deal`), поэтому их подхватывают и загрузка, и опрос, и перечитывание,
@@ -255,8 +257,13 @@ const swapName = (labelId: string) => `~${labelId}`
  * Переименования, которым мешают только такие же переименования (название держит метка, которая
  * сама переименовывается), освобождают свои названия через временное; дальше основной проход
  * ставит окончательные. Переименование, упирающееся в метку, которая своё название не отдаёт
- * (чужая метка, метка лида, переименование, которое само не пройдёт), временного названия не
- * получает — его заберёт проблема UNMAPPED_FIELD основного прохода.
+ * (чужая метка, метка лида, переименование, которое само не пройдёт), и переименование в
+ * название метки лида временного названия не получают — их заберёт проблема UNMAPPED_FIELD
+ * основного прохода.
+ *
+ * Возвращает названия (без учёта регистра), закреплённые за оставшимися переименованиями: метка →
+ * своё новое название. Основной проход отдаёт такое название только ей — иначе вариант, стоящий в
+ * списке раньше, занял бы его, и метка осталась бы с временным названием навсегда.
  */
 async function freeSwappedNames(
   trx: Transaction<Database>,
@@ -264,7 +271,7 @@ async function freeSwappedNames(
   links: ReadonlyMap<string, string>,
   byId: ReadonlyMap<string, LabelRow>,
   nameOwner: Map<string, string>,
-): Promise<void> {
+): Promise<ReadonlyMap<string, string>> {
   // Метка → новое название (без учёта регистра другое); на одно название — первый вариант.
   const moves = new Map<string, string>()
   const claimed = new Set<string>()
@@ -273,7 +280,7 @@ async function freeSwappedNames(
     const row = labelId === undefined ? undefined : byId.get(labelId)
     if (!row) continue
     const key = labelName(option).toLowerCase()
-    if (key === row.name.toLowerCase() || claimed.has(key)) continue
+    if (key === row.name.toLowerCase() || claimed.has(key) || isLeadLabel(key)) continue
     claimed.add(key)
     moves.set(row.id, key)
   }
@@ -298,6 +305,7 @@ async function freeSwappedNames(
     nameOwner.set(temp.toLowerCase(), id)
     row.name = temp
   }
+  return new Map([...moves].map(([id, key]) => [key, id]))
 }
 
 /** Справочник меток проекта транзакции по вариантам `field`. */
@@ -353,27 +361,36 @@ async function syncProjectLabels(
     report.updated += 1
   }
 
-  await freeSwappedNames(trx, field, links, byId, nameOwner)
+  const reserved = await freeSwappedNames(trx, field, links, byId, nameOwner)
 
   for (const [index, option] of field.options.entries()) {
     const name = labelName(option)
+    const key = name.toLowerCase()
     const color = nearestLabelColor(option.color)
     const position = index + 1
-    const holder = nameOwner.get(name.toLowerCase())
+    const holder = nameOwner.get(key)
+    // Название закреплено за переименованием другой метки (обмен названиями) — не для этого варианта.
+    const taken = reserved.has(key) && reserved.get(key) !== links.get(String(option.id))
     const labelId = links.get(String(option.id))
     const own = labelId === undefined ? undefined : byId.get(labelId)
     if (own) {
-      // Название занято другой меткой — прежнее название остаётся, проблема поля.
-      const free = holder === undefined || holder === own.id
+      // Название занято другой меткой, закреплено за переименованием другой или это название
+      // метки лида — прежнее название остаётся, проблема поля.
+      const free = !isLeadLabel(name) && !taken && (holder === undefined || holder === own.id)
       if (!free) report.unmapped += 1
       await update(own, { name: free ? name : own.name, color, position })
       continue
     }
+    // Метки с названием метки лида синхронизация не заводит и не связывает: её заводит запись лида
+    // (leads.ts, тикет 17) — своим цветом и последней. Справочник пишется раньше лидов.
+    if (isLeadLabel(name) || taken) {
+      report.unmapped += 1
+      continue
+    }
     if (holder !== undefined) {
       const row = byId.get(holder)
-      // Два варианта Pipedrive с одним названием (без учёта регистра) — второму метки нет. Метка
-      // лида (leads.ts) ссылку не получает: её цвет и место задаёт тикет 17.
-      if (!row || linkedLabels.has(holder) || isLeadLabel(row.name)) {
+      // Два варианта Pipedrive с одним названием (без учёта регистра) — второму метки нет.
+      if (!row || linkedLabels.has(holder)) {
         report.unmapped += 1
         continue
       }
