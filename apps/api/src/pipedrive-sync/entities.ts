@@ -1,0 +1,782 @@
+import type { Database } from '@alpi/db'
+import type { FieldEntity } from '@alpi/shared'
+import type { Kysely } from 'kysely'
+import { z } from 'zod'
+import {
+  PipedriveError,
+  type PipedriveSyncClient,
+  type Query,
+} from '../pipedrive-filters/client.ts'
+import { sqlState } from '../roles/roles.ts'
+import type { ArchiveList } from './archive.ts'
+import {
+  type DealIndex,
+  defaultProjectId,
+  indexDeals,
+  type PartySyncContext,
+  projectTargets,
+  upsertContact,
+  upsertOrganization,
+} from './contacts.ts'
+import {
+  DEAL_PRODUCTS_BATCH,
+  DEAL_PRODUCTS_INCLUDE_FIELDS,
+  fetchDealProducts,
+  writeDealProducts,
+} from './deal-products.ts'
+import { fetchDeals, upsertDeal } from './deals.ts'
+import { fetchDictionaries, syncDictionaries } from './dictionaries.ts'
+import { fetchPdFields, filledFieldKeys, type PdField, syncProjectFields } from './fields.ts'
+import type { PipedriveEntityType } from './links.ts'
+import { fetchNotes, upsertNote } from './notes.ts'
+import { pdTime, pipedriveIdSchema } from './pd-schema.ts'
+import { listRoutes, type PipedriveRoute } from './routes.ts'
+import { fetchTasks, taskTypeIds, upsertTask } from './tasks.ts'
+import { fetchUsers, type PipedriveUser, type SyncedUser, upsertUser } from './users.ts'
+
+// Реестр сущностей Pipedrive (тикет crm-pipedrive-sync/15; spec.md, «Запись» — порядок
+// зависимостей): пользователи → справочники → поля → организации → контакты → сделки → товары
+// сделок → задачи → заметки. У каждой сущности — списки архива, «полный список» и «изменённые с
+// updated_since» (для опроса, тикет 16), запись функциями модулей сущностей и тип ссылки
+// external_link. Логику записи модули держат сами (deals.ts, contacts.ts…); реестр только
+// собирает им вход: пользователей, описания полей, указатель воронок, типы задач.
+//
+// - Запись — только в проекты загрузки (`LoadContext.projects`): копии организации и контакта
+//   пишутся в цели projectTargets, пересечённые с ними; сделка воронки, чей маршрут ведёт в
+//   другой проект, не пишется («outside»). Задачи и заметки выбирают проект по живым копиям
+//   своих сделок, контактов и организаций (tasks.ts, notes.ts) среди всех проектов, поэтому
+//   load.ts не начинает загрузку, если маршрут, проект по умолчанию или хоть одна ссылка
+//   Pipedrive (external_link) — вне проектов загрузки.
+// - Ошибка записи одной записи (данные не той формы, отказ ограничения базы — SQLSTATE 22, 23,
+//   отказ триггера о данных записи — RECORD_TRIGGER_CODES) не останавливает загрузку: запись — в
+//   `failed` (id и код, без данных). Любая другая ошибка (соединение, Pipedrive, права)
+//   останавливает: следующий запуск продолжит с этой сущности.
+
+/** Сущности первичной загрузки в порядке зависимостей. */
+export const LOAD_ENTITIES = [
+  'user',
+  'dictionary',
+  'field',
+  'organization',
+  'contact',
+  'deal',
+  'deal_product',
+  'task',
+  'note',
+] as const
+
+export type LoadEntity = (typeof LOAD_ENTITIES)[number]
+
+export function isLoadEntity(name: string): name is LoadEntity {
+  return (LOAD_ENTITIES as readonly string[]).includes(name)
+}
+
+/** Чтение Pipedrive, которое нужно реестру. */
+export type LoadClient = Pick<PipedriveSyncClient, 'get' | 'getAll' | 'getAllCursor'>
+
+/** Что стало с записями сущности: число по исходу и записи, которые записать не удалось. */
+export interface EntityResult {
+  /** Исход записи (`created`, `updated`, `unchanged`, `blocked`…) → число. */
+  outcomes: Record<string, number>
+  /** id Pipedrive и код ошибки (SQLSTATE или FORMAT) — без данных записи. */
+  failed: { id: number; code: string }[]
+}
+
+export const emptyResult = (): EntityResult => ({ outcomes: {}, failed: [] })
+
+function add(result: EntityResult, outcome: string, n = 1): void {
+  result.outcomes[outcome] = (result.outcomes[outcome] ?? 0) + n
+}
+
+/** Добавляет исходы и ошибки `source` к `target`. */
+export function mergeResult(target: EntityResult, source: EntityResult): void {
+  for (const [outcome, n] of Object.entries(source.outcomes)) add(target, outcome, n)
+  target.failed.push(...source.failed)
+}
+
+/** Вход записи: проекты загрузки, списки архива и общее, посчитанное один раз на запуск. */
+export interface LoadContext {
+  db: Kysely<Database>
+  /** Проекты загрузки: запись — только в них. */
+  projects: ReadonlySet<string>
+  /** Список архива (пустой, если его нет); читается при первом обращении. */
+  list(name: ArchiveList): Promise<unknown[]>
+  /** Заменить список (досвязывание дописало записи): сбрасывает указатель воронок. */
+  setList(name: ArchiveList, items: unknown[]): void
+  /** Не держать списки, кроме `keep`: следующее обращение прочитает список из архива заново. */
+  releaseExcept(keep: ReadonlySet<ArchiveList>): void
+  /** Пользователи Pipedrive после upsertUser — один проход на запуск. */
+  users(): Promise<{ map: ReadonlyMap<number, SyncedUser>; result: EntityResult }>
+  /** Описания пользовательских полей сущности CRM: ключ → поле. */
+  fields(entity: FieldEntity): Promise<ReadonlyMap<string, PdField>>
+  /** Воронки сделок персон и организаций (из архива). */
+  index(): Promise<DealIndex>
+  /** Маршруты воронок: id воронки Pipedrive → проект. */
+  routes(): Promise<ReadonlyMap<number, string>>
+  /** Проект по умолчанию (ALPI, решение владельца по В8). */
+  defaultProject(): Promise<string>
+}
+
+// Пользователь и описание поля в архиве — уже разобранные (fetchUsers, fetchPdFields): при
+// чтении проверяется только форма.
+const archivedUserSchema = z.object({
+  id: pipedriveIdSchema,
+  email: z.string().nullable(),
+  name: z.string(),
+  active: z.boolean(),
+})
+const archivedFieldSchema = z.object({
+  key: z.string(),
+  name: z.string(),
+  type: z.string(),
+  options: z.array(z.object({ id: z.number(), label: z.string() })),
+  important: z.boolean(),
+  pipelines: z.union([z.literal('all'), z.array(z.number())]),
+})
+
+const FIELD_LISTS: Record<FieldEntity, ArchiveList> = {
+  deal: 'deal_fields',
+  contact: 'person_fields',
+  organization: 'organization_fields',
+}
+
+/**
+ * Контекст записи: списки из `read` (архив), всё общее считается при первом обращении. `db` —
+ * роль приложения (или транзакция --dry-run, load.ts).
+ */
+export function createLoadContext(
+  db: Kysely<Database>,
+  projects: ReadonlySet<string>,
+  read: (name: ArchiveList) => Promise<unknown[] | null>,
+): LoadContext {
+  // shortcut: нужные сущности списки архива держатся в памяти целиком (модули сущностей
+  // принимают массивы; записанные load.ts отпускает — releaseExcept), when на настоящих объёмах
+  // загрузке не хватит памяти — читать архив построчно пачками.
+  const lists = new Map<ArchiveList, unknown[]>()
+  const once = <T>(fn: () => Promise<T>) => {
+    let value: Promise<T> | undefined
+    return { get: () => (value ??= fn()), reset: () => (value = undefined) }
+  }
+  const list = async (name: ArchiveList) => {
+    let items = lists.get(name)
+    if (!items) {
+      items = (await read(name)) ?? []
+      lists.set(name, items)
+    }
+    return items
+  }
+  const users = once(async () => {
+    const result = emptyResult()
+    const map = new Map<number, SyncedUser>()
+    for (const raw of await list('users')) {
+      const user: PipedriveUser = archivedUserSchema.parse(raw)
+      await recordWrite(result, user.id, async () => {
+        const synced = await upsertUser(db, user)
+        if (synced) map.set(user.id, synced)
+        return [synced === null ? 'blocked' : synced.created ? 'created' : 'existing']
+      })
+    }
+    return { map, result }
+  })
+  const fieldMaps = new Map<FieldEntity, Promise<ReadonlyMap<string, PdField>>>()
+  const index = once(async () => indexDeals(await list('deals'), await list('persons')))
+  const routes = once(async () => {
+    const all: PipedriveRoute[] = await listRoutes(db)
+    return new Map(all.map((r) => [r.pipedrivePipelineId, r.projectId]))
+  })
+  const defaultProject = once(() => defaultProjectId(db))
+  return {
+    db,
+    projects,
+    list,
+    setList(name, items) {
+      lists.set(name, items)
+      index.reset()
+    },
+    releaseExcept(keep) {
+      for (const name of [...lists.keys()]) if (!keep.has(name)) lists.delete(name)
+    },
+    users: users.get,
+    fields(entity) {
+      let fields = fieldMaps.get(entity)
+      if (!fields) {
+        fields = list(FIELD_LISTS[entity]).then(
+          (raw) => new Map(raw.map((f) => archivedFieldSchema.parse(f)).map((f) => [f.key, f])),
+        )
+        fieldMaps.set(entity, fields)
+      }
+      return fields
+    },
+    index: index.get,
+    routes: routes.get,
+    defaultProject: defaultProject.get,
+  }
+}
+
+/**
+ * Свои SQLSTATE триггеров базы об одной записи: открытая сделка на удалённом этапе (DL001),
+ * причина проигрыша в архиве (DL002) — 0010_deals; товар в архиве (DP001) — 0011_products.
+ * Общий P0001 (`raise exception` без кода — права, инварианты проекта) сюда не входит: он не о
+ * данных записи и повторился бы на каждой.
+ */
+const RECORD_TRIGGER_CODES: ReadonlySet<string> = new Set(['DL001', 'DL002', 'DP001'])
+
+/**
+ * Ошибка одной записи, а не загрузки: данные не той формы (разбор pd-schema.ts), отказ
+ * ограничения базы (SQLSTATE классов 22 и 23) или триггера о данных записи
+ * (RECORD_TRIGGER_CODES). Её код — для итога; текста ошибки в итоге нет: в DETAIL базы бывают
+ * значения записи.
+ */
+export function recordErrorCode(error: unknown): string | null {
+  const code = sqlState(error)
+  if (typeof code === 'string' && /^(22|23)[0-9A-Z]{3}$/.test(code)) return code
+  if (typeof code === 'string' && RECORD_TRIGGER_CODES.has(code)) return code
+  if (
+    error instanceof Error &&
+    /^Pipedrive .*(запись не той формы|нет update_time)/.test(error.message)
+  ) {
+    return 'FORMAT'
+  }
+  return null
+}
+
+/** Пишет одну запись `fn`; исходы — в `result`, ошибка одной записи — в `failed`. */
+async function recordWrite(
+  result: EntityResult,
+  id: number,
+  fn: () => Promise<string[]>,
+): Promise<void> {
+  try {
+    for (const outcome of await fn()) add(result, outcome)
+  } catch (error) {
+    const code = recordErrorCode(error)
+    if (code === null) throw error
+    result.failed.push({ id, code })
+  }
+}
+
+/** id записи Pipedrive (число от 1) или null. */
+export function recordId(raw: unknown): number | null {
+  return idField(raw, 'id')
+}
+
+/** Целое id из поля записи или null. */
+function idField(raw: unknown, key: string): number | null {
+  const value = (raw as Record<string, unknown> | null)?.[key]
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null
+}
+
+/** Записи списка, отобранные по id (`only` — досвязывание), каждая один раз. */
+function pick(records: readonly unknown[], only?: ReadonlySet<number>): unknown[] {
+  return only ? records.filter((raw) => only.has(recordId(raw) ?? 0)) : [...records]
+}
+
+/** Наибольший `update_time` записей; нет ни одного — null. */
+export function maxUpdateTime(records: Iterable<unknown>): Date | null {
+  let max: Date | null = null
+  for (const raw of records) {
+    const value = (raw as { update_time?: unknown } | null)?.update_time
+    const time = typeof value === 'string' ? pdTime(value) : null
+    if (time && (!max || time > max)) max = time
+  }
+  return max
+}
+
+/** Все страницы списка v2 по курсору в один массив. */
+async function allPages(
+  client: Pick<PipedriveSyncClient, 'getAllCursor'>,
+  path: string,
+  query?: Query,
+): Promise<unknown[]> {
+  const items: unknown[] = []
+  for await (const page of client.getAllCursor(path, query)) items.push(...page)
+  return items
+}
+
+/** `updated_since` v2 — RFC 3339 (UTC). */
+const v2Since = (since: Date): Query => ({
+  updated_since: since.toISOString().replace(/\.\d{3}Z$/, 'Z'),
+})
+/** `updated_since` v1 — «ГГГГ-ММ-ДД ЧЧ:ММ:СС» UTC. */
+const v1Since = (since: Date): Query => ({
+  updated_since: since.toISOString().slice(0, 19).replace('T', ' '),
+})
+
+/**
+ * Защита от зацикливания списка по курсору (долг тикета 15): страница, все записи которой уже
+ * пришли раньше в этом же списке, — Pipedrive водит по кругу (тот же курсор клиент ловит сам,
+ * client.ts, а круг из разных курсоров — нет). Остановка с понятной ошибкой, а не бесконечный
+ * обход.
+ */
+export function guardRepeatedPages<C extends Pick<PipedriveSyncClient, 'getAllCursor'>>(
+  client: C,
+): C {
+  return {
+    ...client,
+    async *getAllCursor(path: string, query?: Query) {
+      const seen = new Set<string>()
+      for await (const page of client.getAllCursor(path, query)) {
+        const keys = page.map((raw) => {
+          const item = raw as { id?: unknown; field_code?: unknown } | null
+          const key = item?.id ?? item?.field_code
+          return typeof key === 'number' || typeof key === 'string' ? String(key) : null
+        })
+        if (page.length > 0 && keys.every((key) => key !== null && seen.has(key))) {
+          throw new PipedriveError(
+            `Pipedrive вернул ту же страницу ещё раз: GET ${path} — обход остановлен, чтобы не идти по кругу`,
+          )
+        }
+        for (const key of keys) if (key !== null) seen.add(key)
+        yield page
+      }
+    },
+  }
+}
+
+/** Ссылки записи на другие записи Pipedrive (для досвязывания): сущность → id. */
+export type References = Partial<Record<'organization' | 'contact' | 'deal', number[]>>
+
+/** Сущность реестра. */
+export interface EntityDef {
+  name: LoadEntity
+  /** Тип ссылки external_link записей сущности. */
+  linkTypes: readonly PipedriveEntityType[]
+  /** Списки архива, которые сущность выгружает. */
+  lists: readonly ArchiveList[]
+  /** Списки, нужные её записи (свои и чужие). */
+  needs: readonly ArchiveList[]
+  /** Список, по `update_time` которого ставится курсор опроса; null — курсора нет. */
+  cursorList: ArchiveList | null
+  /** `pipedrive_issue.entity` её проблем PENDING_LINK; null — досвязывания нет. */
+  issueEntity: string | null
+  /** Полный список. `ctx` — уже выгруженные списки (товарам сделок нужны сделки). */
+  fetchAll(client: LoadClient, ctx: LoadContext): Promise<Partial<Record<ArchiveList, unknown[]>>>
+  /** Изменённые с `since` (опрос, тикет 16); сущность без `updated_since` — полный список. */
+  fetchChanged(
+    client: LoadClient,
+    since: Date,
+    ctx: LoadContext,
+  ): Promise<Partial<Record<ArchiveList, unknown[]>>>
+  /** Одна запись по id (досвязывание); null — сущность так не читается. */
+  fetchOne: ((client: LoadClient, id: number) => Promise<unknown>) | null
+  /** Ссылки записи на другие записи (досвязывание). */
+  references(raw: unknown): References
+  /** Пишет записи из архива; `only` — только эти id Pipedrive (досвязывание). */
+  write(ctx: LoadContext, only?: ReadonlySet<number>): Promise<EntityResult>
+}
+
+const noRefs = (): References => ({})
+
+/** Цели копии организации или контакта — только проекты загрузки (долг тикета 15). */
+async function partyTargets(ctx: LoadContext, entity: 'organization' | 'contact', id: number) {
+  const targets = await projectTargets(ctx.db, entity, id, await ctx.index())
+  return targets.filter((t) => ctx.projects.has(t.projectId))
+}
+
+function partyEntity(
+  entity: 'organization' | 'contact',
+  list: 'organizations' | 'persons',
+  path: string,
+): EntityDef {
+  const upsert = entity === 'organization' ? upsertOrganization : upsertContact
+  return {
+    name: entity,
+    linkTypes: [entity],
+    lists: [list],
+    needs: ['users', FIELD_LISTS[entity], 'organizations', 'persons', 'deals'],
+    cursorList: list,
+    issueEntity: entity === 'organization' ? 'organization' : 'person',
+    fetchAll: async (client) => ({ [list]: await allPages(client, path) }),
+    fetchChanged: async (client, since) => ({
+      [list]: await allPages(client, path, v2Since(since)),
+    }),
+    fetchOne: (client, id) => client.get(`${path}/${id}`),
+    references: (raw) => {
+      const org = entity === 'contact' ? idField(raw, 'org_id') : null
+      return org ? { organization: [org] } : {}
+    },
+    async write(ctx, only) {
+      const result = emptyResult()
+      const partyCtx: PartySyncContext = {
+        db: ctx.db,
+        users: (await ctx.users()).map,
+        fields: await ctx.fields(entity),
+      }
+      for (const raw of pick(await ctx.list(list), only)) {
+        const id = recordId(raw) ?? 0
+        await recordWrite(result, id, async () => {
+          const targets = await partyTargets(ctx, entity, id)
+          if (targets.length === 0) return ['outside']
+          return (await upsert(partyCtx, raw, targets)).map((w) => w.outcome)
+        })
+      }
+      return result
+    },
+  }
+}
+
+/** Реестр в порядке зависимостей. */
+export const ENTITIES: readonly EntityDef[] = [
+  {
+    name: 'user',
+    linkTypes: ['user'],
+    lists: ['users'],
+    needs: ['users'],
+    cursorList: null,
+    issueEntity: null,
+    fetchAll: async (client) => ({ users: await fetchUsers(client) }),
+    // Список пользователей короткий и без updated_since: читается целиком.
+    fetchChanged: async (client) => ({ users: await fetchUsers(client) }),
+    fetchOne: null,
+    references: noRefs,
+    write: async (ctx) => (await ctx.users()).result,
+  },
+  {
+    name: 'dictionary',
+    linkTypes: ['pipeline', 'stage', 'lost_reason', 'task_type', 'product'],
+    lists: ['pipelines', 'stages', 'activity_types', 'products'],
+    needs: ['pipelines', 'stages', 'activity_types', 'products', 'deals'],
+    cursorList: null,
+    issueEntity: null,
+    async fetchAll(client) {
+      const source = await fetchDictionaries(client)
+      return {
+        pipelines: source.pipelines,
+        stages: source.stages,
+        activity_types: source.activityTypes,
+        products: source.products,
+      }
+    },
+    // Справочники короткие: опрос читает их целиком (типы задач — ещё /v1/recents, тикет 16).
+    fetchChanged(client, _since, ctx) {
+      return this.fetchAll(client, ctx)
+    },
+    fetchOne: null,
+    references: noRefs,
+    async write(ctx) {
+      const deals = await ctx.list('deals')
+      const routes = await ctx.routes()
+      // Каталог товаров — в проекты, где у сделок есть товары (тикет 07 оставил выбор тикету
+      // 15): products_count > 0, а без него (список прочитан без include_fields) — тоже.
+      const productProjectIds = new Set<string>()
+      for (const raw of deals) {
+        const deal = raw as {
+          pipeline_id?: unknown
+          products_count?: unknown
+          is_deleted?: unknown
+        }
+        if (deal.is_deleted === true || deal.products_count === 0) continue
+        const project = routes.get(Number(deal.pipeline_id))
+        if (project) productProjectIds.add(project)
+      }
+      const reports = await syncDictionaries(ctx.db, {
+        pipelines: await ctx.list('pipelines'),
+        stages: await ctx.list('stages'),
+        activityTypes: await ctx.list('activity_types'),
+        products: await ctx.list('products'),
+        deals,
+        productProjectIds,
+      })
+      const result = emptyResult()
+      for (const r of reports) {
+        add(result, 'pipelines', r.pipelines)
+        add(result, 'stages', r.stages)
+        add(result, 'lost_reasons', r.lostReasons)
+        add(result, 'task_types', r.taskTypes)
+        add(result, 'products', r.products)
+        add(result, 'issues', r.issues.length)
+      }
+      return result
+    },
+  },
+  {
+    name: 'field',
+    linkTypes: ['field', 'field_option'],
+    lists: ['deal_fields', 'person_fields', 'organization_fields'],
+    needs: [
+      'deal_fields',
+      'person_fields',
+      'organization_fields',
+      'deals',
+      'persons',
+      'organizations',
+    ],
+    cursorList: null,
+    issueEntity: null,
+    async fetchAll(client) {
+      return {
+        deal_fields: await fetchPdFields(client, 'deal'),
+        person_fields: await fetchPdFields(client, 'contact'),
+        organization_fields: await fetchPdFields(client, 'organization'),
+      }
+    },
+    // Описания полей опрос читает целиком раз в час (тикет 16).
+    fetchChanged(client, _since, ctx) {
+      return this.fetchAll(client, ctx)
+    },
+    fetchOne: null,
+    references: noRefs,
+    async write(ctx) {
+      const result = emptyResult()
+      const filled = await filledByProject(ctx)
+      for (const projectId of [...ctx.projects].sort()) {
+        for (const entity of ['deal', 'contact', 'organization'] as const) {
+          const report = await syncProjectFields(
+            ctx.db,
+            projectId,
+            entity,
+            [...(await ctx.fields(entity)).values()],
+            filled.get(`${projectId}:${entity}`) ?? new Set(),
+          )
+          add(result, 'created', report.created.length)
+          add(result, 'renamed', report.renamed.length)
+          add(result, 'options_added', report.optionsAdded.length)
+          add(result, 'deleted', report.deleted.length)
+          add(result, 'retyped', report.retyped.length)
+          add(result, 'unmapped', report.unmapped.length)
+        }
+      }
+      return result
+    },
+  },
+  partyEntity('organization', 'organizations', '/api/v2/organizations'),
+  partyEntity('contact', 'persons', '/api/v2/persons'),
+  {
+    name: 'deal',
+    linkTypes: ['deal'],
+    lists: ['deals'],
+    needs: ['users', 'deal_fields', 'deals'],
+    cursorList: 'deals',
+    issueEntity: 'deal',
+    // include_fields=products_count: без него за товарами спрашиваются все сделки (тикет 12).
+    fetchAll: async (client) => ({
+      deals: await fetchDeals(client, { include_fields: DEAL_PRODUCTS_INCLUDE_FIELDS }),
+    }),
+    fetchChanged: async (client, since) => ({
+      deals: await fetchDeals(client, {
+        include_fields: DEAL_PRODUCTS_INCLUDE_FIELDS,
+        ...v2Since(since),
+      }),
+    }),
+    fetchOne: (client, id) =>
+      client.get(`/api/v2/deals/${id}`, { include_fields: DEAL_PRODUCTS_INCLUDE_FIELDS }),
+    references: (raw) => {
+      const refs: References = {}
+      const person = idField(raw, 'person_id')
+      const org = idField(raw, 'org_id')
+      if (person) refs.contact = [person]
+      if (org) refs.organization = [org]
+      return refs
+    },
+    async write(ctx, only) {
+      const result = emptyResult()
+      const routes = await ctx.routes()
+      const dealCtx = {
+        db: ctx.db,
+        users: (await ctx.users()).map,
+        fields: await ctx.fields('deal'),
+      }
+      for (const raw of pick(await ctx.list('deals'), only)) {
+        const id = recordId(raw) ?? 0
+        await recordWrite(result, id, async () => {
+          // Маршрут в проект вне загрузки — не пишется; без маршрута — NO_ROUTE пишет deals.ts.
+          const project = routes.get(idField(raw, 'pipeline_id') ?? 0)
+          if (project !== undefined && !ctx.projects.has(project)) return ['outside']
+          return (await upsertDeal(dealCtx, raw)).map((w) => w.outcome)
+        })
+      }
+      return result
+    },
+  },
+  {
+    name: 'deal_product',
+    linkTypes: ['deal_product'],
+    lists: ['deal_products'],
+    needs: ['deals', 'deal_products'],
+    cursorList: 'deal_products',
+    issueEntity: 'deal_product',
+    fetchAll: async (client, ctx) => ({
+      deal_products: await fetchDealProducts(client, await ctx.list('deals')),
+    }),
+    async fetchChanged(client, since) {
+      const deals = await fetchDeals(client, {
+        include_fields: DEAL_PRODUCTS_INCLUDE_FIELDS,
+        ...v2Since(since),
+      })
+      return { deal_products: await fetchDealProducts(client, deals) }
+    },
+    fetchOne: null,
+    // Проблема строк товаров ключена id сделки: досвязывание дочитывает сделку.
+    references: (raw) => {
+      const id = recordId(raw)
+      return id ? { deal: [id] } : {}
+    },
+    async write(ctx, only) {
+      const result = emptyResult()
+      const deals = pick(await ctx.list('deals'), only)
+      const items = await ctx.list('deal_products')
+      const itemsOf = (batch: unknown[]) => {
+        const ids = new Set(batch.map((d) => recordId(d)))
+        return items.filter((item) => ids.has(idField(item, 'deal_id')))
+      }
+      const count = (writes: Awaited<ReturnType<typeof writeDealProducts>>) => {
+        for (const w of writes) {
+          add(result, 'created', w.created)
+          add(result, 'updated', w.updated)
+          add(result, 'deleted', w.deleted)
+          add(result, 'unchanged', w.unchanged)
+          add(result, 'pending', w.pending)
+        }
+      }
+      for (let i = 0; i < deals.length; i += DEAL_PRODUCTS_BATCH) {
+        const batch = deals.slice(i, i + DEAL_PRODUCTS_BATCH)
+        try {
+          count(await writeDealProducts(ctx.db, batch, itemsOf(batch)))
+        } catch (error) {
+          if (recordErrorCode(error) === null) throw error
+          // Ошибка одной сделки пачки — пачка ещё раз по одной сделке: в failed только она.
+          for (const deal of batch) {
+            await recordWrite(result, recordId(deal) ?? 0, async () => {
+              count(await writeDealProducts(ctx.db, [deal], itemsOf([deal])))
+              return []
+            })
+          }
+        }
+      }
+      return result
+    },
+  },
+  {
+    name: 'task',
+    linkTypes: ['task'],
+    lists: ['activities'],
+    needs: ['users', 'activity_types', 'activities'],
+    cursorList: 'activities',
+    issueEntity: 'activity',
+    fetchAll: async (client) => ({ activities: await fetchTasks(client) }),
+    fetchChanged: async (client, since) => ({
+      activities: await fetchTasks(client, v2Since(since)),
+    }),
+    fetchOne: null,
+    references: (raw) => {
+      const refs: References = {}
+      const deal = idField(raw, 'deal_id')
+      const org = idField(raw, 'org_id')
+      const persons = new Set<number>()
+      const person = idField(raw, 'person_id')
+      if (person) persons.add(person)
+      const participants = (raw as { participants?: unknown } | null)?.participants
+      if (Array.isArray(participants)) {
+        for (const p of participants) {
+          const id = idField(p, 'person_id')
+          if (id) persons.add(id)
+        }
+      }
+      if (deal) refs.deal = [deal]
+      if (org) refs.organization = [org]
+      if (persons.size > 0) refs.contact = [...persons]
+      return refs
+    },
+    async write(ctx, only) {
+      const result = emptyResult()
+      // Задача называет тип ключом key_string, а ссылка типа — по id (долг тикета 15): ключи —
+      // из того же ответа /v1/activityTypes, что записал справочник.
+      const taskCtx = {
+        db: ctx.db,
+        users: (await ctx.users()).map,
+        taskTypes: taskTypeIds(await ctx.list('activity_types')),
+      }
+      for (const raw of pick(await ctx.list('activities'), only)) {
+        await recordWrite(result, recordId(raw) ?? 0, async () =>
+          (await upsertTask(taskCtx, raw)).map((w) => w.outcome),
+        )
+      }
+      return result
+    },
+  },
+  {
+    name: 'note',
+    linkTypes: ['note'],
+    lists: ['notes'],
+    needs: ['users', 'notes'],
+    cursorList: 'notes',
+    issueEntity: 'note',
+    fetchAll: async (client) => ({ notes: await fetchNotes(client) }),
+    fetchChanged: async (client, since) => ({ notes: await fetchNotes(client, v1Since(since)) }),
+    fetchOne: null,
+    references: (raw) => {
+      const refs: References = {}
+      const deal = idField(raw, 'deal_id')
+      const person = idField(raw, 'person_id')
+      const org = idField(raw, 'org_id')
+      if (deal) refs.deal = [deal]
+      if (person) refs.contact = [person]
+      if (org) refs.organization = [org]
+      return refs
+    },
+    async write(ctx, only) {
+      const result = emptyResult()
+      const noteCtx = { db: ctx.db, users: (await ctx.users()).map }
+      for (const raw of pick(await ctx.list('notes'), only)) {
+        await recordWrite(result, recordId(raw) ?? 0, async () =>
+          (await upsertNote(noteCtx, raw)).map((w) => w.outcome),
+        )
+      }
+      return result
+    },
+  },
+]
+
+/** Сущность реестра по имени. */
+export function entityDef(name: LoadEntity): EntityDef {
+  const def = ENTITIES.find((e) => e.name === name)
+  if (!def) throw new Error(`нет сущности ${name}`)
+  return def
+}
+
+/**
+ * Заполненность полей по проектам (тикет 08 — «поле заводится в проекте, где у него есть
+ * значения»): ключи `<проект>:<сущность CRM>` → ключи полей с непустыми значениями. Сделка — в
+ * проекте маршрута своей воронки; персона и организация — в проектах их сделок (организация —
+ * ещё и персон), без сделок — в проекте по умолчанию, как projectTargets (contacts.ts) без
+ * старых копий: на первичной загрузке их нет.
+ */
+async function filledByProject(ctx: LoadContext): Promise<Map<string, Set<string>>> {
+  const routes = await ctx.routes()
+  const index = await ctx.index()
+  const fallback = await ctx.defaultProject()
+  const filled = new Map<string, Set<string>>()
+  const fill = (projectId: string, entity: FieldEntity, record: unknown) => {
+    const key = `${projectId}:${entity}`
+    filled.set(key, filledFieldKeys([record], filled.get(key)))
+  }
+  const viaDeals = (pipelines: ReadonlySet<number> | undefined) => {
+    const found = new Set<string>()
+    for (const pipeline of pipelines ?? []) {
+      const project = routes.get(pipeline)
+      if (project) found.add(project)
+    }
+    return found
+  }
+  for (const raw of await ctx.list('deals')) {
+    const project = routes.get(idField(raw, 'pipeline_id') ?? 0)
+    if (project) fill(project, 'deal', raw)
+  }
+  const personProjects = (id: number) => {
+    const own = viaDeals(index.persons.get(id))
+    return own.size > 0 ? own : new Set([fallback])
+  }
+  for (const raw of await ctx.list('persons')) {
+    for (const project of personProjects(recordId(raw) ?? 0)) fill(project, 'contact', raw)
+  }
+  for (const raw of await ctx.list('organizations')) {
+    const id = recordId(raw) ?? 0
+    const projects = viaDeals(index.organizations.get(id))
+    for (const person of index.organizationPersons.get(id) ?? []) {
+      for (const project of personProjects(person)) projects.add(project)
+    }
+    if (projects.size === 0) projects.add(fallback)
+    for (const project of projects) fill(project, 'organization', raw)
+  }
+  return filled
+}
