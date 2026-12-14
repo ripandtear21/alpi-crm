@@ -1,7 +1,8 @@
 # Метки сделок из Pipedrive
 
 Type: task
-Status: claimed 2026-12-14T03:28Z
+Status: done 2026-12-14T04:22Z
+PR: #357
 Branch: crm-pipedrive-sync/24
 Blocked by: 11, 15
 Source: решение оркестратора 2026-12-04 — перенос меток передан сюда из эпиков `crm-integrations-api` и `crm-pipedrive-look`; модель и API меток — `crm-pipedrive-look/41` (таблицы `deal_label`, `deal_label_link`, `/v1/deal-labels`) и `crm-pipedrive-look/42` (метки на сделке) — бывшие `crm-integrations-api/06` и `07`, перенесены в `crm-pipedrive-look` по новому порядку эпиков (решение владельца 2026-12-04); после `crm-pipedrive-look/41` и `crm-pipedrive-look/42` (номера другого эпика — здесь, а не в `Blocked by`: `epic-status` их не разбирает); решение владельца 2026-12-04 (всё как в Pipedrive, настройки 1:1); .scratch/crm-pipedrive-sync/spec.md («Метки, закреплённые заметки, личные настройки вида»; вопрос В14 — заменён новым порядком эпиков)
@@ -33,6 +34,7 @@ Source: решение оркестратора 2026-12-04 — перенос м
 - [ ] Пункт приёмки `spec.md` 14 (метки старой сделки на месте) проходит.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/labels.test.ts` exit 0 · mac - · 65f68d01
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/49211202230 · ci - · 4525c3a4d8134e2f03d90d6268e20409340b9abc
 
 ## Результат
 
