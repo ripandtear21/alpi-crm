@@ -297,8 +297,14 @@ describe('приёмка: весь путь на поддельном Pipedrive'
     expect(oldDeal).toMatchObject({ status: 'won', owner_id: vlasnyk, created_by: tvorets })
     expect(iso(oldDeal?.created_at)).toBe('2025-03-01T08:00:00.000Z')
     expect(iso(oldDeal?.won_at)).toBe('2025-04-02T09:30:00.000Z')
-    expect(await copy('contact', alpi, 901)).toMatchObject({ owner_id: vlasnyk })
-    expect(await copy('organization', alpi, 801)).toMatchObject({ owner_id: vlasnyk })
+    // Контакт и организация — с владельцем и исходными датами Pipedrive (add_time, update_time).
+    for (const party of [await copy('contact', alpi, 901), await copy('organization', alpi, 801)]) {
+      expect(party).toMatchObject({ owner_id: vlasnyk })
+      expect([iso(party?.created_at), iso(party?.updated_at)]).toEqual([
+        '2025-03-01T08:00:00.000Z',
+        '2025-04-02T09:30:00.000Z',
+      ])
+    }
     const task = await copy('task', alpi, 3001)
     expect(iso(task?.created_at)).toBe('2025-03-01T08:00:00.000Z')
     expect(task).toMatchObject({ created_by: tvorets, owner_id: vlasnyk })

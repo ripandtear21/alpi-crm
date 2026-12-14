@@ -58,6 +58,8 @@ const PD_LINK_CONFLICT = 509
 const PD_TRASHED_OWNER = 510
 /** Учётная запись, на которую ведёт чужая ссылка PD_LINK_CONFLICT. */
 const PD_LINK_OTHER = 511
+/** Ответственный организации без права на участие, ставший участником после её записи. */
+const PD_MEMBER_LATER = 512
 
 const SOURCE_KEY = `c${'1'.padStart(39, '0')}`
 const ORG_KIND_KEY = `c${'2'.padStart(39, '0')}`
@@ -987,6 +989,25 @@ describe('запись', () => {
     expect(write?.outcome).toBe('unchanged')
     expect((await organizationRow(await copyIn('organization', 1132, alpi))).owner_id).toBeNull()
     expect(await memberDisabled(alpi, synced.userId)).toBeUndefined()
+  })
+
+  it('та же версия без права на участие: ответственный стал участником позже — владелец ставится, updated_at прежний (тикет 23)', async () => {
+    const synced = await syncUser(PD_MEMBER_LATER)
+    const raw = record('organization', 1135, { owner_id: PD_MEMBER_LATER })
+    const noRight = [{ projectId: alpi, addOwnerMember: false }]
+    await writeTo('organization', raw, noRight)
+    const id = await copyIn('organization', 1135, alpi)
+    const before = await organizationRow(id)
+    expect(before.owner_id).toBeNull()
+    // Участие заводит другая запись — как сделки и персоны после организаций в загрузке.
+    await writeTo('contact', record('contact', 1136, { owner_id: PD_MEMBER_LATER }), targets(alpi))
+    expect(await memberDisabled(alpi, synced.userId)).toBe(false)
+
+    const [write] = await writeTo('organization', raw, noRight)
+    expect(write?.outcome).toBe('unchanged')
+    const after = await organizationRow(id)
+    expect(after.owner_id).toBe(synced.userId)
+    expect(new Date(after.updated_at).toISOString()).toBe(new Date(before.updated_at).toISOString())
   })
 
   it('та же версия: копия в корзине владельца не получает, участие не заводится', async () => {
