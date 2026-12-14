@@ -24,6 +24,12 @@
 // Данные пишет роль приложения (DATABASE_URL); зеркало проектов ставит служебная роль
 // (MIGRATION_DATABASE_URL, как project-preset): без неё load не стартует. route (тикет 07) —
 // маршруты воронок Pipedrive в проекты.
+//
+//   pnpm --filter @alpi/api pipedrive-sync view-settings [--dry-run]
+//
+// view-settings (тикет 26) — разовый шаг после load (pipedrive-sync/view-settings.ts): язык и
+// формат пользователям, настройки вида владельцу токена; уже заданное в CRM не перезаписывается.
+// Итог и «не перенесено» — в вывод.
 
 import { realpathSync } from 'node:fs'
 import { chmod, mkdir, writeFile } from 'node:fs/promises'
@@ -59,6 +65,7 @@ import {
   renderProbeReport,
 } from '../pipedrive-sync/probe.ts'
 import { RouteError, runRouteCommand } from '../pipedrive-sync/routes.ts'
+import { runViewSettings, viewSettingsSummary } from '../pipedrive-sync/view-settings.ts'
 import { sqlState } from '../roles/roles.ts'
 
 /** Нет токена: где его задать (probe и load). */
@@ -104,6 +111,11 @@ const COMMANDS: Record<string, Command> = {
     usage:
       'pnpm --filter @alpi/api pipedrive-sync route set <id воронки Pipedrive> <код проекта> [<код воронки>] | route list — нужен DATABASE_URL',
     run: runRoute,
+  },
+  'view-settings': {
+    usage:
+      'pnpm --filter @alpi/api pipedrive-sync view-settings [--dry-run] — после load; нужны PIPEDRIVE_API_TOKEN и DATABASE_URL',
+    run: runViewSettingsCommand,
   },
 }
 
@@ -383,6 +395,63 @@ async function runRoute(args: string[], deps: PipedriveSyncCliDeps, out: Output)
       return 2
     }
     out.error(`Маршрут не записан: ${describeError(error)}`)
+    return 1
+  } finally {
+    await db.destroy()
+  }
+}
+
+/**
+ * `view-settings [--dry-run]` (тикет 26): ролью приложения. Код выхода: 0 — готово; 1 — нет
+ * переменной окружения, Pipedrive или база отказали; 2 — неверные аргументы.
+ */
+async function runViewSettingsCommand(
+  args: string[],
+  deps: PipedriveSyncCliDeps,
+  out: Output,
+): Promise<number> {
+  let values: { 'dry-run'?: boolean | undefined }
+  try {
+    ;({ values } = parseArgs({
+      args,
+      allowPositionals: false,
+      strict: true,
+      options: { 'dry-run': { type: 'boolean' } },
+    }))
+  } catch {
+    // Текст ошибки parseArgs повторяет аргумент — а им мог оказаться токен.
+    out.error('Неизвестный или неполный аргумент')
+    out.error(USAGE)
+    return 2
+  }
+  const token = envValue(deps, 'PIPEDRIVE_API_TOKEN')
+  if (!token) {
+    out.error(TOKEN_MISSING)
+    return 1
+  }
+  const url = envValue(deps, 'DATABASE_URL')
+  if (!url) {
+    out.error('Не задана переменная окружения DATABASE_URL (роль приложения): ею пишутся настройки')
+    return 1
+  }
+  const redact = (text: string) => text.replaceAll(token, '***')
+  const dryRun = values['dry-run'] === true
+  const db = createDb(url)
+  try {
+    await assertRestrictedRole(db)
+    const now = deps.now ?? (() => new Date())
+    const client = createPipedriveClient({
+      token,
+      ...(deps.fetch ? { fetch: deps.fetch } : {}),
+      ...(deps.sleep ? { sleep: deps.sleep } : {}),
+      now: () => now().getTime(),
+    })
+    const result = await runViewSettings({ db, client, dryRun })
+    if (dryRun) out.log('Проверка --dry-run: всё записанное откатилось')
+    for (const line of viewSettingsSummary(result)) out.log(redact(line))
+    return 0
+  } catch (error) {
+    out.error(`Настройки не перенесены: ${redact(describeError(error))}`)
     return 1
   } finally {
     await db.destroy()

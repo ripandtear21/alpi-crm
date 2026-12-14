@@ -192,6 +192,46 @@ describe('pipedrive-sync load и route без базы', () => {
   })
 })
 
+// `view-settings` (тикет 26): запись и --dry-run на базе — pipedrive-sync/view-settings.test.ts.
+describe('pipedrive-sync view-settings без базы', () => {
+  const env = { PIPEDRIVE_API_TOKEN: FAKE_TOKEN, DATABASE_URL: 'postgres://app@127.0.0.1:1/none' }
+
+  it('команда есть в списке команд', async () => {
+    const { exit, errors } = await run([], env)
+    expect(exit).toBe(2)
+    expect(errors.join('\n')).toContain('view-settings')
+  })
+
+  it('неверные аргументы — код 2, аргумент не повторяется, ни одного запроса', async () => {
+    for (const args of [
+      ['view-settings', '--project', 'alpi'],
+      ['view-settings', 'extra'],
+      ['view-settings', `--token=${FAKE_TOKEN}`],
+    ]) {
+      const { exit, output, fake } = await run(args, env)
+      expect(exit, args.join(' ')).toBe(2)
+      expect(output).not.toContain(FAKE_TOKEN)
+      expect(fake.requests).toHaveLength(0)
+    }
+  })
+
+  it('без токена или DATABASE_URL — код 1 и понятное сообщение; база недоступна — код 1 до Pipedrive', async () => {
+    const { PIPEDRIVE_API_TOKEN: _, ...noToken } = env
+    const noTokenRun = await run(['view-settings'], noToken)
+    expect(noTokenRun.exit).toBe(1)
+    expect(noTokenRun.output).toContain('PIPEDRIVE_API_TOKEN')
+    const { DATABASE_URL: __, ...noDb } = env
+    const noDbRun = await run(['view-settings', '--dry-run'], noDb)
+    expect(noDbRun.exit).toBe(1)
+    expect(noDbRun.output).toContain('DATABASE_URL')
+    const downRun = await run(['view-settings'], env)
+    expect(downRun.exit).toBe(1)
+    expect(downRun.errors.join('\n')).toContain('Настройки не перенесены')
+    expect(downRun.output).not.toContain(FAKE_TOKEN)
+    for (const r of [noTokenRun, noDbRun, downRun]) expect(r.fake.requests).toHaveLength(0)
+  })
+})
+
 describe('папка архива', () => {
   it('по умолчанию — .pipedrive-sync/ в корне репозитория', () => {
     expect(archiveDir({}, '/anywhere')).toBe(DEFAULT_ARCHIVE_DIR)
