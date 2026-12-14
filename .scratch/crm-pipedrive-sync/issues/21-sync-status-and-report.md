@@ -27,18 +27,23 @@ Source: .scratch/crm-pipedrive-sync/spec.md («API», «День переход�
 - [ ] Тест API: администратор проекта видит состояние и проблемы своего проекта; менеджер — `403`; ключ API — `403`; проблемы проекта B из контекста A не видны.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/status-routes.test.ts` exit 0 · mac - · 6cb82c06b846c961f7e230f61516609eb7d8e15d
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/status-routes.test.ts` exit 0 · mac - · 64977cc06a8a6a2dc2cbc073cf07a4ebc989635a
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/status-routes.test.ts` exit 0 · mac - · 31585f5bf4fae912297d17014453379f35e21b0e
 - [ ] Тест: отчёт сверки показывает разницу по этапу, где в CRM на одну сделку меньше, и пустую разницу, когда числа и суммы совпадают.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/status-routes.test.ts` exit 0 · mac - · 6cb82c06b846c961f7e230f61516609eb7d8e15d
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/status-routes.test.ts` exit 0 · mac - · 64977cc06a8a6a2dc2cbc073cf07a4ebc989635a
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/status-routes.test.ts` exit 0 · mac - · 31585f5bf4fae912297d17014453379f35e21b0e
 - [ ] Тест: в ответах нет имён, телефонов, email и названий записей — только id, коды и числа.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/status-routes.test.ts` exit 0 · mac - · 6cb82c06b846c961f7e230f61516609eb7d8e15d
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/status-routes.test.ts` exit 0 · mac - · 64977cc06a8a6a2dc2cbc073cf07a4ebc989635a
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/status-routes.test.ts` exit 0 · mac - · 31585f5bf4fae912297d17014453379f35e21b0e
 - [ ] Тест интерфейса: экран показывает разницу и блокирующие проблемы; предупреждение «опроса не было больше часа».
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/settings/pipedrive-sync-page.test.tsx` exit 0 · mac - · 6cb82c06b846c961f7e230f61516609eb7d8e15d
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/settings/pipedrive-sync-page.test.tsx` exit 0 · mac - · 64977cc06a8a6a2dc2cbc073cf07a4ebc989635a
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/settings/pipedrive-sync-page.test.tsx` exit 0 · mac - · 31585f5bf4fae912297d17014453379f35e21b0e
 - [ ] `GET /v1/openapi.json` описывает оба маршрута.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/status-routes.test.ts apps/api/src/http/http.test.ts` exit 0 · mac - · 6cb82c06b846c961f7e230f61516609eb7d8e15d
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/status-routes.test.ts apps/api/src/http/http.test.ts` exit 0 · mac - · 64977cc06a8a6a2dc2cbc073cf07a4ebc989635a
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/status-routes.test.ts apps/api/src/http/http.test.ts` exit 0 · mac - · 31585f5bf4fae912297d17014453379f35e21b0e
 - [ ] `pnpm verify` зелёный.
 
 Проверка: max-review и линза безопасности (`security`) — видимость проблем между проектами и ролями.

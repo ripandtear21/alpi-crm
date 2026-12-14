@@ -115,7 +115,7 @@ Code: `apps/api/src/pipedrive-sync/status.ts:183-194` · key lines: 183, 184
 
 ## 6. Отказ триггера — блокирующая проблема в проекте записи
 
-Code: `apps/api/src/pipedrive-sync/issues.ts:82-94` · key lines: 90, 91, 92
+Code: `apps/api/src/pipedrive-sync/issues.ts:90-102` · key lines: 98, 99, 100
 ```ts
 export async function withRejectedIssue<T>(
   db: Kysely<Database>,
@@ -132,7 +132,7 @@ export async function withRejectedIssue<T>(
 }
 ```
 
-- Что делает: запись сделки (`deals.ts:941`) и строк товаров (`deal-products.ts`) обёрнута так, что отказ триггера DL001, DL002 или DP001 заводит блокирующую проблему (`STAGE_DELETED`, `LOST_REASON_ARCHIVED`, `PRODUCT_ARCHIVED`) в проекте маршрута своей транзакцией — запись к этому моменту уже откатилась — и пробрасывает ошибку дальше в `failed`, как раньше. Удачная запись закрывает такую проблему в своей же транзакции (`resolveRejected`, с версией — только не новее).
+- Что делает: запись сделки (`deals.ts:946`) и строк товаров (`deal-products.ts`) обёрнута так, что отказ триггера DL001, DL002 или DP001 заводит блокирующую проблему (`STAGE_DELETED`, `LOST_REASON_ARCHIVED`, `PRODUCT_ARCHIVED`) в проекте маршрута своей транзакцией — запись к этому моменту уже откатилась — и пробрасывает ошибку дальше в `failed`, как раньше. Удачная запись закрывает такую проблему в своей же транзакции (`resolveRejected`, с версией — только не новее).
 - Почему здесь: долг 1 общего брифа волны 9 — «DL002 и DP001 видны только в итоге загрузки, без pipedrive_issue». Правка общих `deals.ts` и `deal-products.ts` — минимальная, названа в «Результате».
 - Без него: сделка с архивной причиной проигрыша не попадала бы в CRM, а среди блокирующих проблем дня перехода её бы не было.
 - Требование: [Результат, долг 1](../issues/21-sync-status-and-report.md#результат)
@@ -140,7 +140,7 @@ export async function withRejectedIssue<T>(
 
 ## 7. Ушедшая сделка закрывает и отказ её строк товаров
 
-Code: `apps/api/src/pipedrive-sync/deals.ts:339-353` · key lines: 347
+Code: `apps/api/src/pipedrive-sync/deals.ts:344-358` · key lines: 352
 ```ts
   await trx
     .updateTable('pipedrive_issue')
@@ -243,7 +243,7 @@ Code: `docker-compose.yml:53-59` · key lines: 56
 
 - `pnpm vitest run apps/api/src/pipedrive-sync/status-routes.test.ts` — exit 0, 13 тестов (настоящий PostgreSQL, API ролью приложения).
 - `pnpm vitest run apps/web/src/routes/settings/pipedrive-sync-page.test.tsx` — exit 0, 11 тестов.
-- Круг 1 доработки: `pnpm vitest run apps/api/src/pipedrive-sync apps/api/src/deals/deals.test.ts apps/api/src/deals/labels.test.ts apps/api/src/deals/api-key.test.ts apps/api/src/merge/deal-merge.test.ts apps/api/src/http/http.test.ts apps/api/src/api-keys/api-keys.test.ts apps/api/src/contacts/api-key.test.ts apps/api/src/intake apps/api/src/filters apps/api/src/config.test.ts apps/web/src/routes/settings apps/web/src/layout/app-layout.test.tsx apps/web/src/i18n/i18n.test.ts apps/web/src/format` — exit 0, 67 файлов, 1127 тестов.
+- Круг 1 доработки: `pnpm vitest run apps/api/src/pipedrive-sync apps/api/src/deals/deals.test.ts apps/api/src/deals/labels.test.ts apps/api/src/deals/api-key.test.ts apps/api/src/merge/deal-merge.test.ts apps/api/src/http/http.test.ts apps/api/src/api-keys/api-keys.test.ts apps/api/src/contacts/api-key.test.ts apps/api/src/intake apps/api/src/filters apps/api/src/config.test.ts apps/web/src/routes/settings apps/web/src/layout/app-layout.test.tsx apps/web/src/i18n/i18n.test.ts apps/web/src/format` — exit 0, 68 файлов, 1148 тестов (после перебазирования на main с тикетом 24).
 - 16 мутантов первого круга и 9 мутантов круга 1 (валюта, дата курсора, предел страницы, закрытие `PRODUCT_ARCHIVED`, заведение DP001, разбор хода загрузки, проект вне зеркала, явный список строк, проба администратора) в копии дерева — каждый роняет тест.
 - `gate fast` — exit 0 (lint и typecheck).
 
@@ -254,7 +254,7 @@ Code: `docker-compose.yml:53-59` · key lines: 56
    - Строки: `apps/api/src/pipedrive-sync/status-routes.ts:146-158`
 2. Сделка не записалась из-за архивной причины проигрыша. Что закроет её проблему, и почему не закрытие той же функцией после ошибки?
    - Ответ: удачная запись этой или более новой версии — `resolveRejected` в транзакции записи; проблема заводится после отката, а закрывать её может только состоявшаяся запись.
-   - Строки: `apps/api/src/pipedrive-sync/issues.ts:82-94`
+   - Строки: `apps/api/src/pipedrive-sync/issues.ts:90-102`
 3. Администратор ALPI открывает экран. Увидит ли он строку отчёта воронки без маршрута?
    - Ответ: нет: в отчёт проекта идут только строки, чей маршрут ведёт в этот проект; строки без маршрута — в части аккаунта, только администратору системы.
    - Строки: `apps/api/src/pipedrive-sync/status.ts:260-269`
