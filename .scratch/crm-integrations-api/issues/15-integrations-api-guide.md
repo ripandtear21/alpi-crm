@@ -25,8 +25,11 @@ Source: решение владельца 2026-12-04 (эпик crm-integrations-
 ## Done when
 
 - [ ] Каждый вызов из раздела 2.1 каталога есть в таблице: с запросом CRM или с пометкой «нет в CRM — почему» (сверка списком в «Результат»).
+  - evidence: commit pass · crm-integrations-api/15: шпаргалка переезда сервисов с Pipedrive на API CRM · - - · 3d3c827cda8e0bb39cc4b8731afe845ba80e6ed9
 - [ ] Каждый пример `curl` из рецептов выполнен на `pnpm seed` локально ключом с ролью «все»; ответы совпадают с описанием (команды и коды ответа — в «Результат»).
+  - evidence: test-run pass · `node run.mjs docs/setup/integrations-api.md` (82 примера curl на локальном сиде) exit 0 · mac - · 3d3c827cda8e0bb39cc4b8731afe845ba80e6ed9
 - [ ] В документе нет адресов наших серверов, ключей, email и телефонов (`grep` по шаблонам из «Результат»).
+  - evidence: test-run pass · `zsh -f grep.sh docs/setup/integrations-api.md` (0 совпадений) exit 0 · mac - · 3d3c827cda8e0bb39cc4b8731afe845ba80e6ed9
 
 ## Результат
 
