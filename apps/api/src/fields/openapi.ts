@@ -87,7 +87,8 @@ const FieldSchema = z
       description: 'Ускорение «часто фильтруют»; null — поле не отмечено',
     }),
     indexError: z.string().nullable().openapi({
-      description: 'Текст ошибки при `indexState` = `failed`',
+      description:
+        'Ключу API — всегда null: текст ошибки при `indexState` = `failed` видит только сессия',
     }),
   })
   .openapi('Field')

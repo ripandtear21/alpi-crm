@@ -839,6 +839,15 @@ async function deleteField(c: Ctx, deps: FieldsDeps) {
   return c.json<FieldDefinitionSummary>(await fieldSummary(db, row.id), 202)
 }
 
+/**
+ * Описание поля для автора запроса. Текст ошибки индекса — внутренняя ошибка базы как есть
+ * (jobs/field-index.ts): его видит только пользователь, ключу API — null, а сам сбой он видит по
+ * indexState (тикет crm-integrations-api/01).
+ */
+function fieldFor(c: Ctx, field: FieldDefinitionSummary): FieldDefinitionSummary {
+  return c.get('actor').type === 'user' ? field : { ...field, indexError: null }
+}
+
 async function readField(c: Ctx) {
   const id = c.req.param('id') ?? ''
   if (!UUID.test(id)) return fail(c, notFound())
@@ -851,7 +860,7 @@ async function readField(c: Ctx) {
   const access = c.get('access') as MemberAccess | undefined
   if (access && !fieldVisible(access.permissions, field)) return fail(c, notFound())
   if (!permissions) return fail(c, refuse(403, 'PERMISSION_DENIED'))
-  return c.json<FieldDefinitionSummary>(field)
+  return c.json<FieldDefinitionSummary>(fieldFor(c, field))
 }
 
 async function lockOptionField(c: Ctx): Promise<FieldRow | FieldsRefusal> {
@@ -997,9 +1006,8 @@ export function fieldsRoutes(deps: FieldsDeps) {
       includeArchived: includeArchived === 'true',
     })
     // Поля скрытых от роли групп не отдаются (тикет 03).
-    return typed(
-      c.json<FieldDefinitionSummary[]>(fields.filter((f) => fieldVisible(permissions, f))),
-    )
+    const visible = fields.filter((f) => fieldVisible(permissions, f))
+    return typed(c.json<FieldDefinitionSummary[]>(visible.map((f) => fieldFor(c, f))))
   })
   app.openapi(getFieldRoute, async (c) => typed(await readField(c)))
   return (

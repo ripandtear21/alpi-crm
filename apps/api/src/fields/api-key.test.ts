@@ -49,6 +49,7 @@ describe('описания полей по ключу API', () => {
   let dealsOnly: KeyClient
   /** Не видит контактов, и группа полей контакта у роли скрыта. */
   let noContacts: KeyClient
+  let noContactsRole: string
   /** Ключ проекта B со всеми правами. */
   let keyB: KeyClient
 
@@ -139,13 +140,15 @@ describe('описания полей по ключу API', () => {
         p.standalone = []
       }),
     )
-    noContacts = await key(
+    noContactsRole = await createRole(
+      h,
       projectA,
       permissions((p) => {
         p.actions.contacts = []
         p.fieldGroups = { [hiddenGroup.contact.id]: 'hidden' }
       }),
     )
+    noContacts = await createApiKey(h, admin, projectA, noContactsRole)
     keyB = await key(projectB, permissions())
   })
 
@@ -212,8 +215,46 @@ describe('описания полей по ключу API', () => {
       ).toEqual(archivedField)
     })
 
+    it('сбой построения индекса: ключ видит indexState «failed» без текста ошибки, сессия — с текстом', async () => {
+      // Свой проект: поле с ошибкой не должно попасть в списки других тестов.
+      const project = (await h.createProject(admin, 'Проєкт зі збоєм')).id
+      const key = await createApiKey(h, admin, project, await createRole(h, project, permissions()))
+      const group = await createGroup('deal', 'Відкрита', project)
+      const { id } = await createField(group, 'budget', { isFrequentlyFiltered: true }, project)
+      // Так ставит ошибку фоновая задача (jobs/field-index.ts): текст базы как есть.
+      const indexError = 'insert into "custom_value" violates check constraint "custom_value_kind"'
+      await h.owner
+        .updateTable('field_definition')
+        .set({ index_state: 'failed', index_error: indexError })
+        .where('id', '=', id)
+        .execute()
+
+      for (const path of [
+        `/fields/${id}`,
+        '/fields?entity=deal',
+        '/fields?entity=deal&includeArchived=true',
+      ]) {
+        const session = await json(await asAdmin('GET', path, undefined, project))
+        const [seen] = [session].flat() as FieldDefinitionSummary[]
+        expect({ path, ...seen }).toMatchObject({ path, id, indexState: 'failed', indexError })
+
+        const res = await key.api('GET', `/v1${path}`)
+        const text = await res.text()
+        expect(text).not.toContain('custom_value')
+        // Остальное — ровно то же, что у сессии.
+        const expected = { ...seen, indexError: null }
+        expect({ path, body: JSON.parse(text) }).toEqual({
+          path,
+          body: Array.isArray(session) ? [expected] : expected,
+        })
+      }
+    })
+
     it('неверный запрос — 400 с путём к параметру, одинаково ключу и сессии', async () => {
       for (const [path, field] of [
+        ['/fields?entity=deal&entity=contact', 'entity'],
+        ['/fields?entity=deal&includeArchived=true&includeArchived=true', 'includeArchived'],
+        ['/field-groups?entity=deal&entity=contact', 'entity'],
         ['/fields', 'entity'],
         ['/fields?entity=lead', 'entity'],
         ['/fields?entity=lead&includeArchived=1', 'entity'],
@@ -281,13 +322,28 @@ describe('описания полей по ключу API', () => {
       ).toEqual(hiddenField.deal)
     })
 
-    it('скрытая группа сущности, которую роль не видит, — тоже 404, а не 403', async () => {
-      expect(
-        await refusal(await noContacts.api('GET', `/v1/fields/${hiddenField.contact.id}`)),
-      ).toEqual(NOT_FOUND)
-      expect(
-        await refusal(await noContacts.api('GET', `/v1/fields/${openField.contact.id}`)),
-      ).toEqual(DENIED)
+    it('скрытая группа сущности, которую роль не видит, — тоже 404, а не 403, ключу и сессии', async () => {
+      const member = await h.signIn()
+      await h.addMember(projectA, member.id)
+      await h.owner
+        .updateTable('project_member')
+        .set({ role_id: noContactsRole })
+        .where('project_id', '=', projectA)
+        .where('user_id', '=', member.id)
+        .execute()
+      for (const [who, read] of [
+        ['ключ', (id: string) => noContacts.api('GET', `/v1/fields/${id}`)],
+        ['сессия', (id: string) => member.api('GET', `/v1/fields/${id}`, { project: projectA })],
+      ] as const) {
+        expect({ who, ...(await refusal(await read(hiddenField.contact.id))) }).toEqual({
+          who,
+          ...NOT_FOUND,
+        })
+        expect({ who, ...(await refusal(await read(openField.contact.id))) }).toEqual({
+          who,
+          ...DENIED,
+        })
+      }
     })
 
     it('id не в формате UUID — 404', async () => {
