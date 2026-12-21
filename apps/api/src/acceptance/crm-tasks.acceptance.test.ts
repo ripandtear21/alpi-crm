@@ -260,8 +260,9 @@ describe('приёмка crm-tasks: задачи от карточки до ко
 
   /**
    * Сделки менеджера `ownerId` воронки ALPI (её канбан смотрит шаг 3) с каждой из четырёх меток
-   * глазами администратора; null — какой-то
-   * метки нет или у просроченных сделок больше одной задачи не позже сегодня.
+   * глазами администратора; null — какой-то метки нет или у каждой просроченной сделки есть ещё
+   * одна задача не позже послезавтра: шаг 3 ставит задачу на послезавтра и ждёт, что ближайшей
+   * станет она.
    */
   async function seedDealsOf(ownerId: string): Promise<SeedDeals | null> {
     const of = async (state: NextTaskState) =>
@@ -283,9 +284,9 @@ describe('приёмка crm-tasks: задачи от карточки до ко
     if (!none[0] || !future[0] || !todayDeal) return null
     for (const deal of overdue) {
       const open = await tasks(admin, { deal: deal.id })
-      const due = open.filter((t) => t.startDate <= today)
-      const only = due[0]
-      if (due.length === 1 && only && only.ownerId === ownerId) {
+      const near = open.filter((t) => t.startDate <= addDays(today, 2))
+      const only = near[0]
+      if (near.length === 1 && only && only.ownerId === ownerId) {
         return {
           none: none[0],
           future: future[0],
