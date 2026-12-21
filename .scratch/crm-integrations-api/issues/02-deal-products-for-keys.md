@@ -29,19 +29,56 @@ Source: решение владельца 2026-12-04 (эпик crm-integrations-
 - `apps/api/src/deals/lines.ts`, `apps/api/src/deals/lines-openapi.ts` — новое (схема строки с `createdAt`; если ответ сделки берёт её из `apps/api/src/deals/openapi.ts` и без правки этого файла не обойтись — 02 идёт после 04, отметить в «Результат»)
 - `apps/api/src/deals/lines-api-key.test.ts` — новое, по образцу `apps/api/src/deals/api-key.test.ts`
 - `apps/web/src/routes/settings/products-api.ts`, `fake-products-api.ts` — только если экран настроек передаёт `includeArchived`
+- `apps/api/src/deals/openapi.ts`, `apps/api/src/deals/store.ts` — `createdAt` у строки товара (бриф)
+- `apps/web/src/components/filter-menu/filter-menu-api.ts`, `apps/web/src/routes/deals/$dealId/deal-card-api.ts`, `apps/api/src/deals/api-key.test.ts` — вне первого перечня, разрешены по ранней проверке
 
 ## Done when
 
 - [ ] Тест ключом на embedded PostgreSQL: ключ с «товары: смотреть» читает каталог без архивных и с `includeArchived=true`; без права — `403`; `POST /v1/products` ключом — `403 API_KEY_NOT_ALLOWED`.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/products apps/api/src/deals apps/api/src/middleware/mirror-mode.test.ts apps/web/src/routes/settings/products apps/web/src/routes/deals apps/web/src/components/filter-menu` exit 0 · mac - · d956de29fec6e325cca95d361de5fea7848efcce
 - [ ] Тест ключом: добавить строку с ценой из каталога и своей ценой, изменить количество, удалить; сумма сделки не меняется; история сделки пишет автора-ключ; архивный товар — `422 PRODUCT_ARCHIVED`.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/products apps/api/src/deals apps/api/src/middleware/mirror-mode.test.ts apps/web/src/routes/settings/products apps/web/src/routes/deals apps/web/src/components/filter-menu` exit 0 · mac - · d956de29fec6e325cca95d361de5fea7848efcce
 - [ ] Тест прав: ключ без «сделки: изменять» — `403`; ключ с охватом «свои» на сделке менеджера — `404`, как в `api-key.test.ts`.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/products apps/api/src/deals apps/api/src/middleware/mirror-mode.test.ts apps/web/src/routes/settings/products apps/web/src/routes/deals apps/web/src/components/filter-menu` exit 0 · mac - · d956de29fec6e325cca95d361de5fea7848efcce
 - [ ] Тест повтора: `POST` строки с тем же `Idempotency-Key` не создаёт вторую строку, ответ с `Idempotent-Replayed: true`.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/products apps/api/src/deals apps/api/src/middleware/mirror-mode.test.ts apps/web/src/routes/settings/products apps/web/src/routes/deals apps/web/src/components/filter-menu` exit 0 · mac - · d956de29fec6e325cca95d361de5fea7848efcce
 - [ ] Тест изоляции: товар и сделка проекта A ключом проекта B — `404`; товар проекта A в строку сделки проекта B не добавляется.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/products apps/api/src/deals apps/api/src/middleware/mirror-mode.test.ts apps/web/src/routes/settings/products apps/web/src/routes/deals apps/web/src/components/filter-menu` exit 0 · mac - · d956de29fec6e325cca95d361de5fea7848efcce
 - [ ] Тест ключом: бронь и пакет — две строки товаров сделки («Бронь» и товар пакета) с `createdAt`; пользовательские поля сделки не меняются, новых полей нет.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/products apps/api/src/deals apps/api/src/middleware/mirror-mode.test.ts apps/web/src/routes/settings/products apps/web/src/routes/deals apps/web/src/components/filter-menu` exit 0 · mac - · d956de29fec6e325cca95d361de5fea7848efcce
 - [ ] Экран «Товари» и блок товаров карточки сделки работают как раньше (их тесты проходят).
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/products apps/api/src/deals apps/api/src/middleware/mirror-mode.test.ts apps/web/src/routes/settings/products apps/web/src/routes/deals apps/web/src/components/filter-menu` exit 0 · mac - · d956de29fec6e325cca95d361de5fea7848efcce
 - [ ] `GET /v1/openapi.json` описывает пять маршрутов.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/products apps/api/src/deals apps/api/src/middleware/mirror-mode.test.ts apps/web/src/routes/settings/products apps/web/src/routes/deals apps/web/src/components/filter-menu` exit 0 · mac - · d956de29fec6e325cca95d361de5fea7848efcce
 - [ ] `pnpm verify` зелёный (CI).
 
 Проверка: max-review и линза безопасности (`security`) — запись данных ключом, охват изменения сделки.
 
 ## Результат
+
+- Ключ API читает каталог: `GET /v1/products` и `GET /v1/products/{id}`, право «товары: смотреть». Создание и изменение товара — только сессия (`apps/api/src/products/products.ts`, `openapi.ts`).
+- Ключ добавляет, меняет и удаляет строки товаров сделки: `POST /v1/deals/{id}/products`, `PUT` и `DELETE /v1/deals/{id}/products/{lineId}` (`apps/api/src/deals/lines-openapi.ts`). Логика, права и коды — прежние, из `lines.ts`: одна функция для сессии и ключа. Сумма сделки не меняется; `apply-products-total` ключу закрыт.
+- У строки товара в ответе сделки есть `createdAt` — `deal_product.created_at`. Изменение строки его не сдвигает. Он же попал в снимки поля `products` в истории сделки; у старых записей истории его нет.
+- `POST` поддерживает `Idempotency-Key`: повтор и два одновременных запроса дают одну строку.
+- В проекте-зеркале Pipedrive изменение строк ключом — `409 PROJECT_MIRROR_READ_ONLY`, как у остальных записей сделки. Код для этого не менялся.
+- Строка, добавленная ключом, учтена в операции истории (`history_operation_created`) — по этой записи откат ключа за период находит созданное ключом. Изменение и удаление строк ключом этот откат не возвращает: поля `products` он не знает.
+
+Умолчание каталога:
+
+- `GET /v1/products` без параметра больше не отдаёт архивные товары — ни ключу, ни сессии, как велит тикет. Экран «Товари», карточка сделки и условия фильтра теперь передают `includeArchived=true` и получают то же, что раньше. Карточку пришлось править тоже: у неё с экраном «Товари» общий кэш, и короткий список скрыл бы там архив.
+- Вкладка со старым клиентом, открытая во время выкладки, не увидит архивных товаров до перезагрузки.
+
+Файлы сверх первого «Where in code»: `apps/api/src/deals/openapi.ts` (`createdAt` в схеме строки, экспорт примера сделки; 02 шёл после 04), `apps/api/src/deals/store.ts` (`createdAt` в ответе) и три файла, разрешённые по ранней проверке, — `filter-menu-api.ts`, `deal-card-api.ts`, `deals/api-key.test.ts`.
+
+Изменённые ожидания прежних тестов:
+
+- `deals/lines.test.ts` — в строке товара появился `createdAt`.
+- `products/products.test.ts` — архивный товар в списке только с `includeArchived=true`.
+- `deals/api-key.test.ts` — три маршрута строк товаров убраны из закрытых ключу; в перечне открытых `/products` пропускается, как `/notes`: эти маршруты проверяет `lines-api-key.test.ts`.
+
+Решено без владельца, подтвердить: право «товары: смотреть» для добавления строки не требуется, достаточно «сделки: изменять». Роль без доступа к каталогу, зная id товара, добавит строку и увидит в ответе название и цену товара. Для сессии так было и раньше, тикет велит оставить права прежними; тест закрепляет это и для ключа.
+
+Расхождения тикета с кодом:
+
+- Неверный `includeArchived` отвечает `400 INVALID_INPUT` с `details.path`, как в тикете 01; неверное тело строки — `400 INVALID_DEAL`, как у остальных маршрутов сделок.
+- Номера строк в тикете устарели.
