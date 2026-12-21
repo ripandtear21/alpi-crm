@@ -1,14 +1,15 @@
 import type { Database } from '@alpi/db'
 import type { FieldEntity, FieldGroupSummary } from '@alpi/shared'
-import { Hono } from 'hono'
+import { OpenAPIHono } from '@hono/zod-openapi'
 import { type Kysely, sql } from 'kysely'
 import { recordInRequest } from '../audit/record.ts'
-import { type Ctx, fail, readBody, refuse, UUID } from '../contacts/http.ts'
+import { type Ctx, fail, readBody, refusalHook, refuse, typed, UUID } from '../contacts/http.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { readIds, reorder } from '../pipelines/directory.ts'
 import { inSavepoint, sqlState } from '../roles/roles.ts'
 import { groupVisible } from './access.ts'
 import { entityReader, invalid, isFieldEntity, notFound, readNames, unknownKey } from './common.ts'
+import { listFieldGroupsRoute } from './openapi.ts'
 
 // Группы полей (тикет crm-fields/01): `/api/v1/field-groups?entity=deal|contact|organization`.
 // Группа принадлежит одной сущности (решено без владельца, подтвердить). Читает каждый с правом
@@ -229,17 +230,19 @@ async function deleteGroup(c: Ctx) {
 
 /** Маршруты групп полей: `/api/v1/field-groups`. */
 export function fieldGroupsRoutes() {
+  // Список открыт и ключу API — `openapi()` с keyRoute (openapi.ts); изменение — только сессии:
+  // ключ получает 403 API_KEY_NOT_ALLOWED (тикет crm-integrations-api/01).
+  const app = new OpenAPIHono<PermissionsEnv>({ defaultHook: refusalHook('INVALID_INPUT') })
+  app.openapi(listFieldGroupsRoute, async (c) => {
+    const { entity } = c.req.valid('query')
+    const permissions = await entityReader(c, entity)
+    if (!permissions) return typed(fail(c, refuse(403, 'PERMISSION_DENIED')))
+    // Скрытые от роли группы не отдаются (тикет 03).
+    const groups = await listGroups(c.get('db'), entity)
+    return typed(c.json<FieldGroupSummary[]>(groups.filter((g) => groupVisible(permissions, g))))
+  })
   return (
-    new Hono<PermissionsEnv>()
-      .get('/', async (c) => {
-        const entity = c.req.query('entity')
-        if (!isFieldEntity(entity)) return fail(c, invalid('entity'))
-        const permissions = await entityReader(c, entity)
-        if (!permissions) return fail(c, refuse(403, 'PERMISSION_DENIED'))
-        // Скрытые от роли группы не отдаются (тикет 03).
-        const groups = await listGroups(c.get('db'), entity)
-        return c.json<FieldGroupSummary[]>(groups.filter((g) => groupVisible(permissions, g)))
-      })
+    app
       .post('/', requirePermission('fields', 'create'), createGroup)
       // /order — до /:id: иначе «order» читался бы как id группы.
       .put('/order', requirePermission('fields', 'edit'), reorderGroups)
