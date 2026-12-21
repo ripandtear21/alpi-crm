@@ -1,7 +1,8 @@
 # Шпаргалка переезда сервисов: каждый вызов Pipedrive → запрос CRM
 
 Type: task
-Status: claimed 2026-12-21T23:00Z
+Status: done 2026-12-21T23:38Z
+PR: #382
 Branch: crm-integrations-api/15
 Blocked by: 01, 02, 03, 04, 05, 12, 16
 Source: решение владельца 2026-12-04 (эпик crm-integrations-api, пункт 5 — сервисы перепишут под CRM отдельно, без слоя совместимости); .scratch/crm-integrations-api/spec.md («Покрытие интеграций», «API по пробелам»); docs/research/integrations/catalogue.md (2.1 — все вызовы Pipedrive, 3.4 — общий клиент, 4 — поля, 5.2 — порядок переключения); рецепты меток, закрепления и заметок с форматированием — после `crm-pipedrive-look/41`, `/42`, `/44`, `/02`, `/45`; записи по id Pipedrive — после `crm-pipedrive-sync/03`; после эпиков `crm-pipedrive-look` и `crm-pipedrive-sync` (новый порядок эпиков, решение владельца 2026-12-04; номера другого эпика в Blocked by не читаются); решения владельца 2026-12-04: бронь, оплаты, пакеты — строки товаров; заметки — HTML как в Pipedrive
@@ -27,15 +28,18 @@ Source: решение владельца 2026-12-04 (эпик crm-integrations-
 - [ ] Каждый вызов из раздела 2.1 каталога есть в таблице: с запросом CRM или с пометкой «нет в CRM — почему» (сверка списком в «Результат»).
   - evidence: commit pass · crm-integrations-api/15: шпаргалка переезда сервисов с Pipedrive на API CRM · - - · 3d3c827cda8e0bb39cc4b8731afe845ba80e6ed9
   - evidence: commit pass · crm-integrations-api/15: уточнены повторы, приём по email и выгрузка сделок · - - · 9dd8d1680eec7dd5857e7dfed83de7316bc5b50a
+  - evidence: review pass · PR #382 · - - · bfc9fe747950adf8f466b704c3851901be840ba8
 - [ ] Каждый пример `curl` из рецептов выполнен на `pnpm seed` локально ключом с ролью «все»; ответы совпадают с описанием (команды и коды ответа — в «Результат»).
   - evidence: test-run pass · `node run.mjs docs/setup/integrations-api.md` (82 примера curl на локальном сиде) exit 0 · mac - · 3d3c827cda8e0bb39cc4b8731afe845ba80e6ed9
   - evidence: test-run pass · `node run.mjs docs/setup/integrations-api.md` (85 примеров curl на локальном сиде) exit 0 · mac - · 9dd8d1680eec7dd5857e7dfed83de7316bc5b50a
   - evidence: test-run pass · `node run.mjs docs/setup/integrations-api.md` (85 примеров curl на локальном сиде, итоговый текст) exit 0 · mac - · cfb7aef102c246aff0100e8be554119af7f9a15f
+  - evidence: review pass · PR #382 · - - · bfc9fe747950adf8f466b704c3851901be840ba8
 - [ ] В документе нет адресов наших серверов, ключей, email и телефонов (`grep` по шаблонам из «Результат»).
   - evidence: test-run pass · `zsh -f grep.sh docs/setup/integrations-api.md` (0 совпадений) exit 0 · mac - · 3d3c827cda8e0bb39cc4b8731afe845ba80e6ed9
   - evidence: test-run pass · `zsh -f grep.sh docs/setup/integrations-api.md` (0 совпадений) exit 0 · mac - · 9dd8d1680eec7dd5857e7dfed83de7316bc5b50a
   - evidence: test-run pass · `zsh -f grep.sh docs/setup/integrations-api.md` (0 совпадений, итоговый текст) exit 0 · mac - · cfb7aef102c246aff0100e8be554119af7f9a15f
   - evidence: test-run pass · `zsh -f grep.sh docs/setup/integrations-api.md` (0 совпадений, текст после третьей проверки) exit 0 · mac - · ae4a49d0e46424d52f31aa9019019f97097289c9
+  - evidence: review pass · PR #382 · - - · bfc9fe747950adf8f466b704c3851901be840ba8
 
 ## Результат
 
