@@ -2,6 +2,8 @@
 
 Снимок 2026-12-04, сделан с наших серверов только чтением; приватные данные убраны.
 
+Чем заменить каждый вызов Pipedrive из раздела 2.1 — шпаргалка [docs/setup/integrations-api.md](../../setup/integrations-api.md).
+
 Осмотрены два сервера: сервер A (сервисы Pipedrive) и сервер B (сервисы «Франча»). Значения ключей не открывались. Подробности по каждому сервису лежат в отчётах групп в той же папке: [webhooks-leads.md](webhooks-leads.md), [sites-forms.md](sites-forms.md), [payments.md](payments.md), [calls-webinars-bots.md](calls-webinars-bots.md), [analytics-kwiga.md](analytics-kwiga.md), [franch-server.md](franch-server.md).
 
 alpi-crm сверялся по `origin/main` (коммит `0ac62f1`, 04.12.2026). Источники: код `apps/api/src/**`, `packages/shared/src/**`, `packages/db/src/schema.ts`, спецификации `.scratch/crm-api/spec.md`, `.scratch/crm-intake/spec.md`, `.scratch/crm-build/map.md`, `docs/setup/alpi-start-fields.md`. Ключу API открыты только маршруты, объявленные через `keyRoute` (`apps/api/src/openapi/openapi.ts`). Остальные отвечают ключу 403 `API_KEY_NOT_ALLOWED` (`apps/api/src/middleware/api-key.ts`). Все пути ниже даны без префикса `/api`, как в коде: снаружи это `/api/v1/...`.
