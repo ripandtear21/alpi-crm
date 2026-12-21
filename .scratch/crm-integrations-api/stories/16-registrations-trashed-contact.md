@@ -67,3 +67,35 @@ const PERSONAL_DATA_RULE =
 2. Почему регистрация контакта из корзины остаётся в списке, а не пропадает из него?
    - Ответ: набор видимых контактов решает только, показать ли персональные поля; строки уже отобраны раньше, по сделке.
    - Строки: `apps/api/src/registrations/registrations.ts:182-188`
+
+## 6. Что нашёл review и что осталось
+
+> VERIFIED
+>
+> Тикет crm-integrations-api/16, проверена голова d195753a; голова PR 652f6597 — слияние свежего main, пять файлов тикета те же.
+> - Девять персональных полей контакта из корзины пусты в списке за период, по id и в списке сделки, ключом и сессией; список самого контакта — 404.
+> - После восстановления данные возвращаются, соседние регистрации не затронуты, запросов к базе не прибавилось.
+> - Слитый контакт и контакт вне охвата ведут себя как раньше, `contacts/scope.ts` не менялся.
+>
+> Проверено: `trashed-contact` — 0 (6), `registrations` — 0 (12), `period` — 0 (27), gate fast — 0, story-check — 0; три мутанта красные.
+>
+> CI: прогон 50917967713 на 652f6597 — зелёный.
+>
+> Could not verify: число запросов проверено по коду, счётчиком не измерялось.
+> Consider: none
+> Noted: два места вне тикета, предложения отдельных тикетов: `apps/api/src/filters/compile.ts:785` — фильтром `registration.pageUrl` подбирается адрес страницы контакта из корзины; `apps/api/src/intake/process.ts:252` — имя, а у формы без имени телефон или email остаются в названии сделки.
+> Dismissed: none
+> Review depth: low — default: the profile has no review.depth.wave, scale 2026-12
+> Review tokens: 94062
+
+Code: `apps/api/src/filters/compile.ts:785-785` · key lines: 785
+
+```ts
+function registrationContactScopeSql(viewer: FilterViewer): RawBuilder<SqlBool> {
+```
+
+Code: `apps/api/src/intake/process.ts:252-252` · key lines: 252
+
+```ts
+async function dealTitle(
+```
