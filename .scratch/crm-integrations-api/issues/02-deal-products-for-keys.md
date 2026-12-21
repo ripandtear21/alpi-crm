@@ -1,7 +1,8 @@
 # Строки товаров сделки и каталог товаров ключу API
 
 Type: task
-Status: claimed 2026-12-21T22:08Z
+Status: done 2026-12-21T22:59Z
+PR: #377
 Branch: crm-integrations-api/02
 Risk: high
 Blocked by: —
@@ -38,21 +39,30 @@ Source: решение владельца 2026-12-04 (эпик crm-integrations-
 
 - [ ] Тест ключом на embedded PostgreSQL: ключ с «товары: смотреть» читает каталог без архивных и с `includeArchived=true`; без права — `403`; `POST /v1/products` ключом — `403 API_KEY_NOT_ALLOWED`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/products apps/api/src/deals apps/api/src/middleware/mirror-mode.test.ts apps/web/src/routes/settings/products apps/web/src/routes/deals apps/web/src/components/filter-menu` exit 0 · mac - · d956de29fec6e325cca95d361de5fea7848efcce
+  - evidence: review pass · PR #377 · - - · 434b27c20bcc124974a993e0e6d597d04e901c08
 - [ ] Тест ключом: добавить строку с ценой из каталога и своей ценой, изменить количество, удалить; сумма сделки не меняется; история сделки пишет автора-ключ; архивный товар — `422 PRODUCT_ARCHIVED`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/products apps/api/src/deals apps/api/src/middleware/mirror-mode.test.ts apps/web/src/routes/settings/products apps/web/src/routes/deals apps/web/src/components/filter-menu` exit 0 · mac - · d956de29fec6e325cca95d361de5fea7848efcce
+  - evidence: review pass · PR #377 · - - · 434b27c20bcc124974a993e0e6d597d04e901c08
 - [ ] Тест прав: ключ без «сделки: изменять» — `403`; ключ с охватом «свои» на сделке менеджера — `404`, как в `api-key.test.ts`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/products apps/api/src/deals apps/api/src/middleware/mirror-mode.test.ts apps/web/src/routes/settings/products apps/web/src/routes/deals apps/web/src/components/filter-menu` exit 0 · mac - · d956de29fec6e325cca95d361de5fea7848efcce
+  - evidence: review pass · PR #377 · - - · 434b27c20bcc124974a993e0e6d597d04e901c08
 - [ ] Тест повтора: `POST` строки с тем же `Idempotency-Key` не создаёт вторую строку, ответ с `Idempotent-Replayed: true`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/products apps/api/src/deals apps/api/src/middleware/mirror-mode.test.ts apps/web/src/routes/settings/products apps/web/src/routes/deals apps/web/src/components/filter-menu` exit 0 · mac - · d956de29fec6e325cca95d361de5fea7848efcce
+  - evidence: review pass · PR #377 · - - · 434b27c20bcc124974a993e0e6d597d04e901c08
 - [ ] Тест изоляции: товар и сделка проекта A ключом проекта B — `404`; товар проекта A в строку сделки проекта B не добавляется.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/products apps/api/src/deals apps/api/src/middleware/mirror-mode.test.ts apps/web/src/routes/settings/products apps/web/src/routes/deals apps/web/src/components/filter-menu` exit 0 · mac - · d956de29fec6e325cca95d361de5fea7848efcce
+  - evidence: review pass · PR #377 · - - · 434b27c20bcc124974a993e0e6d597d04e901c08
 - [ ] Тест ключом: бронь и пакет — две строки товаров сделки («Бронь» и товар пакета) с `createdAt`; пользовательские поля сделки не меняются, новых полей нет.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/products apps/api/src/deals apps/api/src/middleware/mirror-mode.test.ts apps/web/src/routes/settings/products apps/web/src/routes/deals apps/web/src/components/filter-menu` exit 0 · mac - · d956de29fec6e325cca95d361de5fea7848efcce
+  - evidence: review pass · PR #377 · - - · 434b27c20bcc124974a993e0e6d597d04e901c08
 - [ ] Экран «Товари» и блок товаров карточки сделки работают как раньше (их тесты проходят).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/products apps/api/src/deals apps/api/src/middleware/mirror-mode.test.ts apps/web/src/routes/settings/products apps/web/src/routes/deals apps/web/src/components/filter-menu` exit 0 · mac - · d956de29fec6e325cca95d361de5fea7848efcce
+  - evidence: review pass · PR #377 · - - · 434b27c20bcc124974a993e0e6d597d04e901c08
 - [ ] `GET /v1/openapi.json` описывает пять маршрутов.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/products apps/api/src/deals apps/api/src/middleware/mirror-mode.test.ts apps/web/src/routes/settings/products apps/web/src/routes/deals apps/web/src/components/filter-menu` exit 0 · mac - · d956de29fec6e325cca95d361de5fea7848efcce
+  - evidence: review pass · PR #377 · - - · 434b27c20bcc124974a993e0e6d597d04e901c08
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/50919039812 · ci - · 434b27c20bcc124974a993e0e6d597d04e901c08
 
 Проверка: max-review и линза безопасности (`security`) — запись данных ключом, охват изменения сделки.
 

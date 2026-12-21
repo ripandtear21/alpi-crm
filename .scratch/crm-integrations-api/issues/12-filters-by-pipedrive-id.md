@@ -1,7 +1,8 @@
 # Найти сохранённый фильтр по id Pipedrive: pipedrive_id в /v1/filters
 
 Type: task
-Status: claimed 2026-12-21T21:00Z
+Status: done 2026-12-21T22:58Z
+PR: #370
 Branch: crm-integrations-api/12
 Blocked by: —
 Source: решение владельца 2026-12-04 (эпик crm-integrations-api, пункт 2 — поиск по id Pipedrive); решение агента по возражению 2 критика, подтверждено владельцем 2026-12-04: поиск записей по id Pipedrive — в `crm-pipedrive-sync`, здесь — только фильтр (spec.md, «Решения владельца», пункт 3); .scratch/crm-integrations-api/spec.md («API по пробелам», 12); docs/research/integrations/catalogue.md (3.2 — `GET /deals?filter_id=`, фильтры 735, 101073, 420, 253; 5.2 пункт 0); после `crm-filters/09` (перенос фильтров заполняет `saved_filter.source_pipedrive_id`) — номер другого эпика в Blocked by не читается; после эпиков `crm-pipedrive-look` и `crm-pipedrive-sync` (новый порядок эпиков, решение владельца 2026-12-04: `crm-filters` → `crm-pipedrive-look` → `crm-pipedrive-sync` → этот эпик)
@@ -20,15 +21,21 @@ Source: решение владельца 2026-12-04 (эпик crm-integrations-
 
 - [ ] Тест на embedded PostgreSQL: перенесённый фильтр с `source_pipedrive_id = 735` находится по `pipedrive_id=735` сессией и ключом; в ответе существующее `sourcePipedriveId: 735`; нового поля `pipedriveId` в ответе нет.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/saved-filters` exit 0 · mac - · 44a9347a56c5f5f99fdd7ba5bee0df41c887aa8e
+  - evidence: review pass · PR #370 · - - · 5a15d9f8183cd1346382d77e6fc19ebe41a2aa38
 - [ ] Тест видимости: личный фильтр другого пользователя с этим id не находится (пустой список).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/saved-filters` exit 0 · mac - · 44a9347a56c5f5f99fdd7ba5bee0df41c887aa8e
+  - evidence: review pass · PR #370 · - - · 5a15d9f8183cd1346382d77e6fc19ebe41a2aa38
 - [ ] Тест изоляции: фильтр проекта A с id 735 ключом проекта B не находится; у B свой фильтр с тем же id находится.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/saved-filters` exit 0 · mac - · 44a9347a56c5f5f99fdd7ba5bee0df41c887aa8e
+  - evidence: review pass · PR #370 · - - · 5a15d9f8183cd1346382d77e6fc19ebe41a2aa38
 - [ ] `pipedrive_id=abc` — `400`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/saved-filters` exit 0 · mac - · 44a9347a56c5f5f99fdd7ba5bee0df41c887aa8e
+  - evidence: review pass · PR #370 · - - · 5a15d9f8183cd1346382d77e6fc19ebe41a2aa38
 - [ ] `GET /v1/openapi.json` описывает параметр `pipedrive_id`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/saved-filters` exit 0 · mac - · 44a9347a56c5f5f99fdd7ba5bee0df41c887aa8e
+  - evidence: review pass · PR #370 · - - · 5a15d9f8183cd1346382d77e6fc19ebe41a2aa38
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/50916579851 · ci - · 5a15d9f8183cd1346382d77e6fc19ebe41a2aa38
 
 Проверка: линза безопасности (`security`) — видимость фильтров.
 
