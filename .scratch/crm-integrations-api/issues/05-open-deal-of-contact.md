@@ -30,6 +30,7 @@ Source: решение владельца 2026-12-04 (эпик crm-integrations-
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals apps/api/src/http apps/api/src/export` exit 0; код ответа — INVALID_DEAL, как у остальных параметров сделок (см. «Результат») · mac - · 75f7368b76590c475727f7c868321b5032717601
 - [ ] `GET /v1/openapi.json` описывает `primary_contact` и схему `details` у `409 OPEN_DEAL_EXISTS`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals apps/api/src/http apps/api/src/export` exit 0 · mac - · 75f7368b76590c475727f7c868321b5032717601
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/open-deal.test.ts` exit 0 · mac - · edf49c93f602d3cea64a9863789409b9005ebbc1
 - [ ] `pnpm verify` зелёный (CI).
 
 Проверка: линза безопасности (`security`) — охват сделок при поиске по контакту.
