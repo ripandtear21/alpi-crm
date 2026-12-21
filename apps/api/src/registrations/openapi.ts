@@ -1,4 +1,5 @@
 import { z } from '@hono/zod-openapi'
+import { encodePageCursor } from '../filters/page.ts'
 import { requirePermission } from '../middleware/permissions.ts'
 import {
   IdSchema,
@@ -21,6 +22,9 @@ const EXAMPLE_IDS = {
   contact: '2e7c9a4b-5f1d-4c8e-a3b6-8d0f1e2c7a95',
   deal: '3f6b2c1e-8a4d-4e7f-9b21-5c0d7e9a1b42',
 } as const
+
+/** Сортировка выдачи за период (часть курсора): в порядке прихода. */
+export const PERIOD_SORT = 'createdAt:asc'
 
 const text = (description: string) => z.string().nullable().openapi({ description })
 
@@ -137,11 +141,18 @@ const pageResponse = {
 
 /**
  * Момент ISO 8601 с поясом (`Z` или `±HH:MM`). Год по UTC — 1–9999: другой `timestamptz` не
- * примет, и запрос упал бы с 500.
+ * примет, и запрос упал бы с 500. Пояса дальше ±15:59 он тоже не примет, поэтому в запрос идёт
+ * момент, приведённый к UTC (selectPeriod).
  */
 const MomentSchema = z.iso.datetime({ offset: true }).refine((value) => {
   const year = new Date(value).getUTCFullYear()
   return year >= 1 && year <= 9999
+})
+
+/** Курсор из описания: порядок выдачи — часть курсора, пример списков «новые сверху» дал бы 400. */
+const PERIOD_CURSOR_EXAMPLE = encodePageCursor(PERIOD_SORT, {
+  v: '2026-11-04T10:20:00.000000Z',
+  id: EXAMPLE_IDS.registration,
 })
 
 /** Параметры списка за период: `[from, to)` по времени прихода, источник, курсор. */
@@ -159,6 +170,7 @@ export const RegistrationListQuerySchema = PageQuerySchema.extend({
     description: 'Источник регистраций (`sourceId`)',
     example: EXAMPLE_IDS.source,
   }),
+  cursor: PageQuerySchema.shape.cursor.openapi({ example: PERIOD_CURSOR_EXAMPLE }),
 }).refine(
   ({ from, to }) => from === undefined || to === undefined || !(Date.parse(from) >= Date.parse(to)),
   { path: ['from'] },
@@ -172,7 +184,7 @@ export const listRegistrationsRoute = keyRoute({
   tags: ['Регистрации'],
   summary: 'Регистрации за период',
   description:
-    'Регистрации, пришедшие в CRM в промежутке `[from, to)`, в порядке прихода (`createdAt`, затем `id`); курсорная выдача, новые встают в конец. Видны регистрации сделок в охвате чтения роли, без сделки — только с охватом «все». Имя, телефон, email, адрес страницы и referrer — null, а `extra` — пустой объект, если контакт вне охвата чтения контактов или у роли нет права «контакты: смотреть».\n\n**Регулярная выгрузка.** `createdAt` — начало приёма, а видна регистрация после его конца, поэтому она может появиться в выдаче позже соседних с большим `createdAt`: ушедший вперёд курсор её пропустит. Чтобы ничего не потерять, начинайте каждую следующую выгрузку с запасом — `from` на несколько минут раньше последнего полученного `createdAt` — и отбрасывайте уже полученные по `id`.',
+    'Регистрации, пришедшие в CRM в промежутке `[from, to)`, в порядке прихода (`createdAt`, затем `id`); курсорная выдача, новые обычно встают в конец. Видны регистрации сделок в охвате чтения роли, без сделки — только с охватом «все». Имя, телефон, email, адрес страницы и referrer — null, а `extra` — пустой объект, если контакт вне охвата чтения контактов или у роли нет права «контакты: смотреть».\n\n**Регулярная выгрузка.** На последней странице `next_cursor` — null, следующую выгрузку начинают с `from`. `createdAt` — начало приёма, а видна регистрация после его конца, поэтому она может появиться в выдаче позже соседних с большим `createdAt`: ушедший вперёд курсор её пропустит. Начинайте следующую выгрузку с запасом — `from` на 10 минут раньше последнего полученного `createdAt` — и отбрасывайте уже полученные по `id`. Предела длительности приёма нет, поэтому для полной уверенности раз в сутки перечитывайте прошедшие сутки целиком.',
   middleware: [view],
   request: { query: RegistrationListQuerySchema },
   responses: {

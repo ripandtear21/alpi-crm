@@ -276,6 +276,10 @@ describe('регистрации за период', () => {
       const local = `${day.from.slice(0, 10)}T03:00:00+02:00`
       expect(ids(await list(byKey(full), { from: local, to: day.at(61) }))).toEqual([a])
 
+      // Пояс дальше ±15:59 PostgreSQL не принимает — момент всё равно тот же, а не 500.
+      const far = `${new Date(Date.parse(day.from) + 23 * 3_600_000).toISOString().slice(0, 19)}+23:00`
+      expect(ids(await list(byKey(full), { from: far, to: day.at(61) }))).toEqual([a])
+
       // Время в ответе — до миллисекунд, в базе — точнее: строка не выпадает из своего же from.
       const [, rowB] = (await list(byKey(full), { from: day.from })).data
       expect(ids(await list(byKey(full), { from: rowB?.createdAt ?? '' }))).toEqual([b, c])
@@ -522,12 +526,19 @@ describe('регистрации за период', () => {
       })
       expect(plan).toContain('Index Scan using registration_created_idx')
       expect(plan).not.toContain('Sort')
+      // Проект — первое условие индекса, а не фильтр по строкам всех проектов.
+      expect(plan).toContain('Index Cond: ((project_id =')
       if (position) expect(plan).toMatch(/Index Cond: .*ROW\(created_at, id\) > ROW\(/)
     }
   })
 
   it('GET /v1/openapi.json описывает маршрут, его параметры и страницу Registration', async () => {
-    type Parameter = { name: string; in: string; required?: boolean; schema: { format?: string } }
+    type Parameter = {
+      name: string
+      in: string
+      required?: boolean
+      schema: { format?: string; example?: string }
+    }
     const doc = await json<{
       paths: Record<
         string,
@@ -545,6 +556,9 @@ describe('регистрации за период', () => {
       ['source', 'query', false, 'uuid'],
       ['to', 'query', false, 'date-time'],
     ])
+    // Курсор из описания — для этой выдачи, а не для списков «новые сверху».
+    const example = operation?.parameters.find((p) => p.name === 'cursor')?.schema.example ?? ''
+    await list(byKey(full), { cursor: example })
     expect(JSON.stringify(operation?.responses['200'])).toContain(
       '#/components/schemas/Registration',
     )
