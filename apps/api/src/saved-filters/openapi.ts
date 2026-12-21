@@ -148,6 +148,16 @@ const ListQuerySchema = z.object({
     description: 'Поиск по названию (без учёта регистра)',
     example: 'воронк',
   }),
+  // Верхнюю границу проверяет обработчик (routes.ts): у схемы — только цифры, как у PipedriveIdQuery.
+  pipedrive_id: z
+    .string()
+    .regex(/^\d{1,16}$/)
+    .optional()
+    .openapi({
+      description:
+        'id фильтра в Pipedrive (`sourcePipedriveId` в ответе): 0 или 1 видимый фильтр сущности `type`; вместе с `q` — через «І». Значение — целое число от 1 до 2^31 − 1, иначе 400. Ищутся только фильтры своего проекта',
+      example: '735',
+    }),
 })
 
 const CreateBodySchema = z.strictObject({
