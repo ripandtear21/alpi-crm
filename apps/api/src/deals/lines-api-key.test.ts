@@ -489,6 +489,13 @@ describe('строки товаров сделки по ключу API', () => {
         entry(added.products, changed.products),
         entry([], added.products),
       ])
+      // Строка записана созданной этой операцией ключа: откат ключа за период её удалит.
+      const created = await h.owner
+        .selectFrom('history_operation_created')
+        .select('entity_type')
+        .where('entity_id', '=', lineId)
+        .execute()
+      expect(created).toEqual([{ entity_type: 'deal_product' }])
     })
   })
 
