@@ -145,6 +145,8 @@ export interface DealProductView {
   unitPrice: number
   /** Количество × цена за единицу. */
   total: number
+  /** Когда строку добавили; у брони — дата брони (тикет crm-integrations-api/02). */
+  createdAt: string
 }
 
 /** Сделка в ответах API. */
@@ -449,7 +451,15 @@ export async function dealViews(viewer: FieldViewer, rows: DealRow[]): Promise<D
   const lines = await db
     .selectFrom('deal_product as l')
     .innerJoin('product as p', 'p.id', 'l.product_id')
-    .select(['l.id', 'l.deal_id', 'l.product_id', 'p.name', 'l.quantity', 'l.unit_price'])
+    .select([
+      'l.id',
+      'l.deal_id',
+      'l.product_id',
+      'p.name',
+      'l.quantity',
+      'l.unit_price',
+      'l.created_at',
+    ])
     .select(sql<string>`l.quantity * l.unit_price`.as('total'))
     .select(sql<string>`sum(l.quantity * l.unit_price) over (partition by l.deal_id)`.as('sum'))
     .where('l.deal_id', 'in', ids)
@@ -468,6 +478,7 @@ export async function dealViews(viewer: FieldViewer, rows: DealRow[]): Promise<D
         quantity: line.quantity,
         unitPrice: Number(line.unit_price),
         total: Number(line.total),
+        createdAt: iso(line.created_at),
       },
     ])
     totals.set(line.deal_id, Number(line.sum))

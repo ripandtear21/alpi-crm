@@ -295,7 +295,7 @@ export function createDealCardApi(
     createContact: (projectId, input) => send(projectId, 'POST', '/v1/contacts', input),
     organization: (projectId, organizationId) =>
       send(projectId, 'GET', `/v1/organizations/${encodeURIComponent(organizationId)}`),
-    products: (projectId) => send(projectId, 'GET', '/v1/products'),
+    products: (projectId) => send(projectId, 'GET', '/v1/products?includeArchived=true'),
     members: (projectId) => send(projectId, 'GET', '/members'),
   }
 }

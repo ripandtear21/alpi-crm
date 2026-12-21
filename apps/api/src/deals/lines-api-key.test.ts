@@ -51,6 +51,8 @@ describe('строки товаров сделки по ключу API', () => {
   let viewOnly: KeyClient
   let own: KeyClient
   let readAll: KeyClient
+  /** Меняет сделки, но каталога не видит: без «товари: бачити». */
+  let noProducts: KeyClient
   /** Ключи со всеми правами проекта B и проекта в зеркале. */
   let keyB: KeyClient
   let keyMirror: KeyClient
@@ -218,6 +220,12 @@ describe('строки товаров сделки по ключу API', () => {
       projectA,
       permissions((p) => {
         p.scopes.deals = { read: 'all', write: 'own' }
+      }),
+    )
+    noProducts = await key(
+      projectA,
+      permissions((p) => {
+        p.actions.products = []
       }),
     )
     keyB = await key(projectB, permissions())
@@ -433,6 +441,18 @@ describe('строки товаров сделки по ключу API', () => {
       expect(await linesOf(queue)).toHaveLength(1)
     })
 
+    it('без «товари: бачити», но с «сделки: изменять»: каталог закрыт — 403, строка добавляется — 201', async () => {
+      const id = await seedDeal()
+      expect(await refusal(await noProducts.api('GET', '/v1/products'))).toEqual(
+        refused(403, 'PERMISSION_DENIED'),
+      )
+      const deal = await json<DealView>(
+        await add(noProducts, id, { productId: course.id, quantity: 1 }),
+        201,
+      )
+      expect(deal.products).toEqual([expect.objectContaining({ productId: course.id })])
+    })
+
     it('видит все сделки, меняет «свои»: сделка менеджера — 403, строки прежние', async () => {
       const id = await seedDeal({ owner: manager.id })
       const lineId = await seedLine(id, course.id)
@@ -441,6 +461,34 @@ describe('строки товаров сделки по ключу API', () => {
       expect((await readDeal(readAll, id)).products).toHaveLength(1)
       expect(await changeEach(readAll, id, lineId, course.id)).toEqual([denied, denied, denied])
       expect(await linesOf(id)).toEqual(before)
+    })
+  })
+
+  describe('история сделки', () => {
+    it('снимки products «было → стало» — строки ответа вместе с createdAt; у изменённой строки он прежний', async () => {
+      const id = await seedDeal()
+      const added = await json<DealView>(
+        await add(full, id, { productId: booking.id, quantity: 1 }),
+        201,
+      )
+      const lineId = added.products[0]?.id ?? ''
+      const changed = await json<DealView>(await update(full, id, lineId, { quantity: 2 }))
+      expect((await remove(full, id, lineId)).status).toBe(204)
+
+      const line = { ...added.products[0], createdAt: expect.stringMatching(ISO) }
+      expect(changed.products).toEqual([
+        { ...line, quantity: 2, total: 4200, createdAt: added.products[0]?.createdAt },
+      ])
+      const history = await json<Record<string, unknown>[]>(
+        await asAdmin('GET', `/deals/${id}/history`),
+      )
+      const entry = (before: unknown, after: unknown) =>
+        expect.objectContaining({ field: 'products', actorApiKeyId: full.id, before, after })
+      expect(history).toEqual([
+        entry(changed.products, []),
+        entry(added.products, changed.products),
+        entry([], added.products),
+      ])
     })
   })
 

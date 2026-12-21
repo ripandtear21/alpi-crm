@@ -48,7 +48,7 @@ export function createProductsApi(
   }
 
   return {
-    list: (projectId) => send(projectId, 'GET', '/products'),
+    list: (projectId) => send(projectId, 'GET', '/products?includeArchived=true'),
     create: (projectId, input) => send(projectId, 'POST', '/products', input),
     update: (projectId, productId, change) =>
       send(projectId, 'PUT', `/products/${productId}`, change),

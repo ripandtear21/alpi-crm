@@ -784,9 +784,8 @@ describe('запросы сделок по ключу API', () => {
       expect(contact.created_by).toBeNull()
     })
 
-    it('удаление, восстановление, «взять в работу», допродажа, участники, строки товаров, история и PUT — 403 API_KEY_NOT_ALLOWED', async () => {
+    it('удаление, восстановление, «взять в работу», допродажа, участники, история и PUT — 403 API_KEY_NOT_ALLOWED', async () => {
       const deal = await seedDeal({ status: 'won' })
-      const lineId = randomUUID()
       const contactId = await createContact()
       const closed: ['GET' | 'POST' | 'PUT' | 'DELETE', string][] = [
         ['DELETE', `/v1/deals/${deal}`],
@@ -797,9 +796,6 @@ describe('запросы сделок по ключу API', () => {
         ['POST', `/v1/deals/${deal}/participants`],
         ['PUT', `/v1/deals/${deal}/participants/${contactId}`],
         ['DELETE', `/v1/deals/${deal}/participants/${contactId}`],
-        ['POST', `/v1/deals/${deal}/products`],
-        ['PUT', `/v1/deals/${deal}/products/${lineId}`],
-        ['DELETE', `/v1/deals/${deal}/products/${lineId}`],
         ['POST', `/v1/deals/${deal}/apply-products-total`],
         ['GET', `/v1/deals/${deal}/history`],
         ['GET', `/v1/deals/${deal}/timeline`],
@@ -1166,11 +1162,13 @@ describe('запросы сделок по ключу API', () => {
       const routes: string[] = []
       for (const [path, methods] of Object.entries(doc.paths)) {
         // Заметки сделки открыл тикет crm-api/04: их проверяет contacts/api-key.test.ts;
-        // регистрации сделки (тикет crm-intake/09) — registrations/registrations.test.ts.
+        // регистрации сделки (тикет crm-intake/09) — registrations/registrations.test.ts;
+        // строки товаров (тикет crm-integrations-api/02) — lines-api-key.test.ts.
         if (
           !path.startsWith('/deals') ||
           path.includes('/notes') ||
-          path.includes('/registrations')
+          path.includes('/registrations') ||
+          path.includes('/products')
         )
           continue
         for (const [method, operation] of Object.entries(methods)) {

@@ -106,7 +106,7 @@ export interface FilterMenuApi {
   dealOwners(projectId: string): Promise<FavoriteTarget[]>
   /** Команды проекта (`GET /v1/teams`). */
   teams(projectId: string): Promise<FavoriteTarget[]>
-  /** Товары каталога, с архивными (`GET /v1/products`). */
+  /** Товары каталога, с архивными (`GET /v1/products?includeArchived=true`). */
   products(projectId: string): Promise<DirectoryItem[]>
   /** Типы задач, с архивными (`GET /v1/task-types?archived=true`). */
   taskTypes(projectId: string): Promise<DirectoryItem[]>
@@ -203,7 +203,9 @@ export function createFilterMenuApi(
     teams: async (projectId) =>
       (await json<TeamSummary[]>(projectId, 'GET', '/teams')).map(({ id, name }) => ({ id, name })),
     products: async (projectId) =>
-      (await json<DirectoryItem[]>(projectId, 'GET', '/products')).map(directoryItem),
+      (await json<DirectoryItem[]>(projectId, 'GET', '/products?includeArchived=true')).map(
+        directoryItem,
+      ),
     taskTypes: async (projectId) =>
       (await json<DirectoryItem[]>(projectId, 'GET', '/task-types?archived=true')).map(
         directoryItem,

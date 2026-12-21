@@ -56,6 +56,11 @@ import {
 } from './labels.ts'
 import { addLine, productsTotalChange, removeLine, updateLine } from './lines.ts'
 import {
+  addDealProductRoute,
+  deleteDealProductRoute,
+  updateDealProductRoute,
+} from './lines-openapi.ts'
+import {
   archiveRoute,
   createDealRoute,
   dealInputHook,
@@ -1492,16 +1497,26 @@ export function dealsRoutes({
     )
     return outcome.ok ? c.body(null, 204) : fail(c, outcome)
   })
-  app.post('/:id/products', edit, async (c) =>
-    respond(c, await addLine(c, await dealContext(c), c.req.param('id')), 201),
+  // Строки товаров — и ключу API (тикет crm-integrations-api/02, deals/lines-openapi.ts).
+  const lineId = (c: Ctx) => c.req.param('lineId') ?? ''
+  app.openapi(
+    addDealProductRoute,
+    async (c) => typed(respond(c, await addLine(c, await dealContext(c), id(c)), 201)),
+    dealInputHook,
   )
-  app.put('/:id/products/:lineId', edit, async (c) =>
-    respond(c, await updateLine(c, await dealContext(c), c.req.param('id'), c.req.param('lineId'))),
+  app.openapi(
+    updateDealProductRoute,
+    async (c) => typed(respond(c, await updateLine(c, await dealContext(c), id(c), lineId(c)))),
+    dealInputHook,
   )
-  app.delete('/:id/products/:lineId', edit, async (c) => {
-    const outcome = await removeLine(await dealContext(c), c.req.param('id'), c.req.param('lineId'))
-    return outcome.ok ? c.body(null, 204) : fail(c, outcome)
-  })
+  app.openapi(
+    deleteDealProductRoute,
+    async (c) => {
+      const outcome = await removeLine(await dealContext(c), id(c), lineId(c))
+      return typed(outcome.ok ? c.body(null, 204) : fail(c, outcome))
+    },
+    dealInputHook,
+  )
   app.post('/:id/apply-products-total', edit, async (c) => {
     const ctx = await dealContext(c)
     return respond(
