@@ -203,6 +203,7 @@ describe('строки товаров в сделке', () => {
           quantity: 2,
           unitPrice: 100,
           total: 200,
+          createdAt: expect.any(String),
         },
       ])
       expect(second).toMatchObject({ amount: 777, productsTotal: 250.5 })

@@ -1,7 +1,8 @@
 # Строки товаров сделки и каталог товаров ключу API
 
 Type: task
-Status: open
+Status: claimed 2026-12-21T22:08Z
+Branch: crm-integrations-api/02
 Risk: high
 Blocked by: —
 Source: решение владельца 2026-12-04 (эпик crm-integrations-api, пункт 2 — строки товаров сделки, чтение и запись; пункт 8 — бронь, оплаты, пакеты — строки товаров, полей нет); .scratch/crm-integrations-api/spec.md («API по пробелам», 02); docs/research/integrations/catalogue.md (3.2 — `POST /deals/{id}/products`, «Пакет»; 5.1 риск 5); docs/research/integrations/payments.md (paymentwebpage, franch-wayforpay); docs/setup/alpi-start-fields.md («Пакет» — товар); после эпика `crm-filters` (spec.md, первый абзац); после эпиков `crm-pipedrive-look` и `crm-pipedrive-sync` (новый порядок эпиков, решение владельца 2026-12-04: `crm-filters` → `crm-pipedrive-look` → `crm-pipedrive-sync` → этот эпик)
