@@ -146,15 +146,20 @@ export async function findVisibleFilter(
   return (row as SavedFilterRow | undefined) ?? null
 }
 
+/** Наибольший `source_pipedrive_id`: столбец — integer, большее значение база не принимает. */
+export const SOURCE_PIPEDRIVE_ID_MAX = 2 ** 31 - 1
+
 /**
  * Видимые смотрящему фильтры сущности `entity` по названию (стартовые — наравне со всеми); `q` —
- * поиск по названию без учёта регистра (% и _ — буквально); не больше SAVED_FILTERS_LIST_LIMIT.
+ * поиск по названию без учёта регистра (% и _ — буквально); `pipedriveId` — только перенесённый
+ * фильтр с этим id Pipedrive (не больше SOURCE_PIPEDRIVE_ID_MAX); не больше
+ * SAVED_FILTERS_LIST_LIMIT.
  */
 export async function listVisibleFilters(
   db: Kysely<Database>,
   viewer: SavedFilterViewer,
   entity: ConditionEntity,
-  q?: string,
+  { q, pipedriveId }: { q?: string | undefined; pipedriveId?: number | undefined } = {},
 ): Promise<SavedFilterRow[]> {
   const text = q?.trim() ?? ''
   let query = db
@@ -163,6 +168,7 @@ export async function listVisibleFilters(
     .where('entity', '=', entity)
     .where((eb) => visibleTo(eb, viewer))
   if (text !== '') query = query.where('name', 'ilike', likePattern(text))
+  if (pipedriveId !== undefined) query = query.where('source_pipedrive_id', '=', pipedriveId)
   return (await query
     .orderBy('name')
     .orderBy('id')

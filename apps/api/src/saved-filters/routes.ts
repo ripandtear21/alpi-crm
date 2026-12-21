@@ -9,6 +9,7 @@ import {
 } from '@alpi/shared'
 import { OpenAPIHono } from '@hono/zod-openapi'
 import { sql } from 'kysely'
+import { readPipedriveId } from '../contacts/contacts.ts'
 import { type Ctx, fail, ok, readBody, refusalHook, refuse, typed, UUID } from '../contacts/http.ts'
 import { dealOwners } from '../deals/board.ts'
 import { dealContext } from '../deals/store.ts'
@@ -37,7 +38,12 @@ import {
   readableFilter,
   updateFilter,
 } from './service.ts'
-import { listVisibleFilters, SAVED_FILTER_COLUMNS, type SavedFilterRow } from './store.ts'
+import {
+  listVisibleFilters,
+  SAVED_FILTER_COLUMNS,
+  type SavedFilterRow,
+  SOURCE_PIPEDRIVE_ID_MAX,
+} from './store.ts'
 
 // Маршруты сохранённых фильтров (тикет crm-filters/04; .scratch/crm-filters/spec.md, «API»):
 // - `/v1/filters` — список, один, создание, изменение, удаление: сессией и ключом API
@@ -100,11 +106,22 @@ export function filtersRoutes() {
   app.openapi(
     listFiltersRoute,
     async (c) => {
-      const query = c.req.valid('query') as { type: SavedFilterType; q?: string }
+      const { type, q, pipedrive_id } = c.req.valid('query') as {
+        type: SavedFilterType
+        q?: string
+        pipedrive_id?: string
+      }
+      const pipedriveId = readPipedriveId(pipedrive_id)
+      if (
+        pipedriveId === null ||
+        (pipedriveId !== undefined && pipedriveId > SOURCE_PIPEDRIVE_ID_MAX)
+      ) {
+        return typed(fail(c, invalid('pipedrive_id')))
+      }
       return typed(
         await withRequest(c, async (req) => {
-          if (!canViewList(req, query.type)) return fail(c, refuse(403, 'PERMISSION_DENIED'))
-          const rows = await listVisibleFilters(c.get('db'), req.viewer, query.type, query.q)
+          if (!canViewList(req, type)) return fail(c, refuse(403, 'PERMISSION_DENIED'))
+          const rows = await listVisibleFilters(c.get('db'), req.viewer, type, { q, pipedriveId })
           return c.json(await filterResponses(req, rows))
         }),
       )
