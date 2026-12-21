@@ -1,7 +1,8 @@
 # Телефоны и email основного контакта в списке сделок: include=contact
 
 Type: task
-Status: claimed 2026-12-21T21:34Z
+Status: done 2026-12-21T22:15Z
+PR: #374
 Branch: crm-integrations-api/04
 Risk: high
 Blocked by: 05
@@ -24,17 +25,24 @@ Source: решение владельца 2026-12-04 (эпик crm-integrations-
 
 - [ ] Тест на embedded PostgreSQL: у сделки контакт с двумя телефонами и email — в строке оба телефона, основной первым, и email.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals apps/api/src/export apps/api/src/http apps/api/src/openapi` exit 0 · mac - · 67a1998bf4080e5546654d92932e6e17d3b4917c
+  - evidence: review pass · PR #374 · - - · 229f24e55a7398fb1bcc4558bc92c89f79811af6
 - [ ] Тест охвата: ключ с охватом контактов «свои» получает `contact: null` у контакта вне охвата; роль без «контакты: смотреть» — `null` у всех строк.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals apps/api/src/export apps/api/src/http apps/api/src/openapi` exit 0 · mac - · 67a1998bf4080e5546654d92932e6e17d3b4917c
+  - evidence: review pass · PR #374 · - - · 229f24e55a7398fb1bcc4558bc92c89f79811af6
 - [ ] Тест: страница из 200 сделок делает постоянное число запросов к базе (счётчик запросов в тесте не зависит от числа строк).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals apps/api/src/export apps/api/src/http apps/api/src/openapi` exit 0 · mac - · 67a1998bf4080e5546654d92932e6e17d3b4917c
+  - evidence: review pass · PR #374 · - - · 229f24e55a7398fb1bcc4558bc92c89f79811af6
 - [ ] Тест изоляции: ключ проекта B не получает контактов проекта A.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals apps/api/src/export apps/api/src/http apps/api/src/openapi` exit 0 · mac - · 67a1998bf4080e5546654d92932e6e17d3b4917c
+  - evidence: review pass · PR #374 · - - · 229f24e55a7398fb1bcc4558bc92c89f79811af6
 - [ ] Без `include` ответ совпадает с прежним (снимок прежнего теста списка проходит).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals apps/api/src/export apps/api/src/http apps/api/src/openapi` exit 0 · mac - · 67a1998bf4080e5546654d92932e6e17d3b4917c
+  - evidence: review pass · PR #374 · - - · 229f24e55a7398fb1bcc4558bc92c89f79811af6
 - [ ] `GET /v1/openapi.json` описывает `include` и поле `contact`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals apps/api/src/export apps/api/src/http apps/api/src/openapi` exit 0 · mac - · 67a1998bf4080e5546654d92932e6e17d3b4917c
+  - evidence: review pass · PR #374 · - - · 229f24e55a7398fb1bcc4558bc92c89f79811af6
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/50906526982 · ci - · 229f24e55a7398fb1bcc4558bc92c89f79811af6
 
 Проверка: max-review и линза безопасности (`security`) — персональные данные в списке, охват контактов.
 
