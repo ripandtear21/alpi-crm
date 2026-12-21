@@ -1,7 +1,8 @@
 # Регистрации за период: GET /v1/registrations с курсором
 
 Type: task
-Status: claimed 2026-12-21T21:00Z
+Status: done 2026-12-21T22:33Z
+PR: #372
 Branch: crm-integrations-api/03
 Risk: high
 Blocked by: —
@@ -29,17 +30,24 @@ Source: решение владельца 2026-12-04 (эпик crm-integrations-
 
 - [ ] Тест на embedded PostgreSQL: 120 регистраций за три дня — выдача за сутки по 50 на страницу проходит все строки суток ровно один раз в порядке прихода; регистрация, пришедшая после первой страницы, попадает в конец выдачи.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/registrations` exit 0 · mac - · 58d2b66c33e36b083a6242e6aaf90920f88bc0c9
+  - evidence: review pass · PR #372 · - - · 7786cd624cad328f4f2fc83b0ea2695eafbae048
 - [ ] Тест охвата: ключ с охватом сделок «свои» видит только регистрации сделок общей очереди; регистрация без сделки — только с охватом «все»; роль без «контакты: смотреть» получает `name`, `phone`, `email`, `pageUrl`, `referrer` — `null`, `extra` — `{}`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/registrations` exit 0 · mac - · 58d2b66c33e36b083a6242e6aaf90920f88bc0c9
+  - evidence: review pass · PR #372 · - - · 7786cd624cad328f4f2fc83b0ea2695eafbae048
 - [ ] Тест изоляции: регистрации проекта A ключом проекта B не видны.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/registrations` exit 0 · mac - · 58d2b66c33e36b083a6242e6aaf90920f88bc0c9
+  - evidence: review pass · PR #372 · - - · 7786cd624cad328f4f2fc83b0ea2695eafbae048
 - [ ] `from` позже `to`, неверный `cursor`, `limit=500` — `400` с `path`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/registrations` exit 0 · mac - · 58d2b66c33e36b083a6242e6aaf90920f88bc0c9
+  - evidence: review pass · PR #372 · - - · 7786cd624cad328f4f2fc83b0ea2695eafbae048
 - [ ] План запроса на 10 000 регистраций использует новый индекс (`explain` в тесте или в «Результат»).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/registrations` exit 0 · mac - · 58d2b66c33e36b083a6242e6aaf90920f88bc0c9
+  - evidence: review pass · PR #372 · - - · 7786cd624cad328f4f2fc83b0ea2695eafbae048
 - [ ] `GET /v1/openapi.json` описывает маршрут.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/registrations` exit 0 · mac - · 58d2b66c33e36b083a6242e6aaf90920f88bc0c9
+  - evidence: review pass · PR #372 · - - · 7786cd624cad328f4f2fc83b0ea2695eafbae048
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/50913666200 · ci - · 7786cd624cad328f4f2fc83b0ea2695eafbae048
 
 Проверка: max-review и линза безопасности (`security`) — выгрузка персональных данных ключом, охват.
 
