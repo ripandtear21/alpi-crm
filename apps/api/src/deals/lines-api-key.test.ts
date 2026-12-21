@@ -470,8 +470,8 @@ describe('строки товаров сделки по ключу API', () => {
       const answers = await Promise.all([send(), send()])
       expect(answers.map((res) => res.status)).toEqual([201, 201])
       expect(answers.map((res) => res.headers.get('Idempotent-Replayed')).sort()).toEqual([
-        'true',
         null,
+        'true',
       ])
       expect(await linesOf(id)).toHaveLength(1)
     })
