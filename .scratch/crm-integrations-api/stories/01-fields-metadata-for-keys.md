@@ -9,7 +9,7 @@ Kind: pr · Epic: crm-integrations-api · Ticket: 01 · PR: - · Language: ru
 
 ## 2. Чтение открыто ключу, изменение — нет
 
-Code: `apps/api/src/fields/fields.ts:988-1004` · key lines: 990, 994, 1001, 1004
+Code: `apps/api/src/fields/fields.ts:997-1012` · key lines: 999, 1003, 1009, 1012
 ```ts
   // Чтение открыто и ключу API — `openapi()` с keyRoute (openapi.ts); изменение — только сессии:
   // ключ получает 403 API_KEY_NOT_ALLOWED (тикет crm-integrations-api/01).
@@ -23,9 +23,8 @@ Code: `apps/api/src/fields/fields.ts:988-1004` · key lines: 990, 994, 1001, 100
       includeArchived: includeArchived === 'true',
     })
     // Поля скрытых от роли групп не отдаются (тикет 03).
-    return typed(
-      c.json<FieldDefinitionSummary[]>(fields.filter((f) => fieldVisible(permissions, f))),
-    )
+    const visible = fields.filter((f) => fieldVisible(permissions, f))
+    return typed(c.json<FieldDefinitionSummary[]>(visible.map((f) => fieldFor(c, f))))
   })
   app.openapi(getFieldRoute, async (c) => typed(await readField(c)))
 ```
@@ -33,11 +32,11 @@ Code: `apps/api/src/fields/fields.ts:988-1004` · key lines: 990, 994, 1001, 100
 - Почему здесь: тикет называет `fields.ts` и `groups.ts` и велит сделать `fieldsRoutes` приложением `OpenAPIHono`, как `dealsRoutes`.
 - Без него: ключ получает 403 `API_KEY_NOT_ALLOWED` на чтение. Без `refusalHook` ответ 400 потерял бы `details`, и сессия получала бы не тот же ответ, что раньше.
 - Требование: [Что сделать, пункты 1, 3 и 4](../issues/01-fields-metadata-for-keys.md#что-сделать)
-- Риски и пробелы test-ов: параметр, переданный дважды (`?entity=deal&entity=contact`), теперь 400, раньше бралось первое значение; теста на это нет. Мутанты «скрытые поля в списке», «`POST /v1/fields` открыт ключу», «`POST …/options` открыт ключу» — тест красный.
+- Риски и пробелы test-ов: параметр, переданный дважды (`?entity=deal&entity=contact`), теперь 400, раньше бралось первое значение; тест проверяет это ключом и сессией. Мутанты «скрытые поля в списке», «`POST /v1/fields` открыт ключу», «`POST …/options` открыт ключу» — тест красный.
 
 ## 3. Скрытое поле не выдаёт себя
 
-Code: `apps/api/src/fields/fields.ts:842-855` · key lines: 846, 852, 853
+Code: `apps/api/src/fields/fields.ts:851-864` · key lines: 855, 861, 862
 ```ts
 async function readField(c: Ctx) {
   const id = c.req.param('id') ?? ''
@@ -51,18 +50,37 @@ async function readField(c: Ctx) {
   const access = c.get('access') as MemberAccess | undefined
   if (access && !fieldVisible(access.permissions, field)) return fail(c, notFound())
   if (!permissions) return fail(c, refuse(403, 'PERMISSION_DENIED'))
-  return c.json<FieldDefinitionSummary>(field)
+  return c.json<FieldDefinitionSummary>(fieldFor(c, field))
 }
 ```
 - Что делает: поле скрытой группы по id отвечает тем же 404, что несуществующее, и проверяется это раньше права на сущность. Поле открытой группы без права «смотреть» сущность — по-прежнему 403.
 - Почему здесь: тикет требует, чтобы скрытое поле отвечало как несуществующее. Раньше первым шёл отказ 403: роль без права на контакты по разнице 403 и 404 узнавала, что скрытое поле контакта есть.
 - Без него: ключ перебором id отличал бы скрытое поле от несуществующего.
 - Требование: [Что сделать, пункты 1 и 2](../issues/01-fields-metadata-for-keys.md#что-сделать)
-- Риски и пробелы test-ов: правило действует и для сессии: в этом одном случае она вместо 403 получает 404. Мутанты «без проверки группы», «403 раньше 404» и «без 403» — тест красный.
+- Риски и пробелы test-ов: правило действует и для сессии: в этом одном случае она вместо 403 получает 404, и тест проверяет это ключом и сессией. Мутанты «без проверки группы», «403 раньше 404» и «без 403» — тест красный.
 
-## 4. Описание для интегратора
+## 4. Текст внутренней ошибки ключу не отдаётся
 
-Code: `apps/api/src/fields/openapi.ts:164-176` · key lines: 170, 171
+Code: `apps/api/src/fields/fields.ts:842-849` · key lines: 848
+```ts
+/**
+ * Описание поля для автора запроса. Текст ошибки индекса — внутренняя ошибка базы как есть
+ * (jobs/field-index.ts): его видит только пользователь, ключу API — null, а сам сбой он видит по
+ * indexState (тикет crm-integrations-api/01).
+ */
+function fieldFor(c: Ctx, field: FieldDefinitionSummary): FieldDefinitionSummary {
+  return c.get('actor').type === 'user' ? field : { ...field, indexError: null }
+}
+```
+- Что делает: через эту функцию проходят оба ответа с полями, открытые ключу, — список и одно поле. Пользователь получает описание как есть, ключ — с `indexError: null`; `indexState` остаётся, и `failed` ключ видит.
+- Почему здесь: находка проверки PR. Фоновая задача пишет в `index_error` текст ошибки базы без разбора; сам текст нужен конструктору полей, поэтому задача не менялась, а скрывает его ответ ключу.
+- Без него: интеграция видела бы имя таблицы и ограничения, а в редком случае — значение чужой записи. API обещает только добавлять поля, поэтому убрать текст после выпуска было бы нельзя.
+- Требование: [Что сделать, пункт 1](../issues/01-fields-metadata-for-keys.md#что-сделать)
+- Риски и пробелы test-ов: новый маршрут, который отдаст поле ключу, должен вызвать `fieldFor` сам — общая проверка этого не держит. Мутанты «ключу отдаётся текст», «список без `fieldFor`», «одно поле без `fieldFor`» и «сессии тоже null» — тест красный.
+
+## 5. Описание для интегратора
+
+Code: `apps/api/src/fields/openapi.ts:165-177` · key lines: 171, 172
 ```ts
 export const getFieldRoute = keyRoute({
   method: 'get',
@@ -84,22 +102,22 @@ export const getFieldRoute = keyRoute({
 - Требование: [Done when](../issues/01-fields-metadata-for-keys.md#done-when)
 - Риски и пробелы test-ов: схема ответа только описывает ответ: сервер с ней ответ не сверяет, новое свойство `FieldDefinitionSummary` нужно дописать сюда вручную. Тест проверяет список маршрутов, параметры и наличие примеров.
 
-## 5. Что сознательно не меняли
+## 6. Что сознательно не меняли
 
-Код отказа — `NOT_FOUND`, а не `FIELD_NOT_FOUND` из тикета. Кода `FIELD_NOT_FOUND` в приложении нет, все маршруты полей отвечают `NOT_FOUND`, а спецификация эпика новых кодов не заводит. Состав ответа тоже прежний: ключ получает ровно то, что экран настроек полей.
+Код отказа — `NOT_FOUND`, а не `FIELD_NOT_FOUND` из тикета. Кода `FIELD_NOT_FOUND` в приложении нет, все маршруты полей отвечают `NOT_FOUND`, а спецификация эпика новых кодов не заводит. Состав ответа тоже прежний: ключ получает то же, что экран настроек полей, кроме текста `indexError`.
 
-## 6. Как проверено
+## 7. Как проверено
 
-`pnpm vitest run apps/api/src/fields` — exit 0, прежние тесты полей без изменений. `gate fast` (lint и typecheck) — exit 0. До правки кода новые тесты чтения были красными: ключ получал 403 `API_KEY_NOT_ALLOWED`. Восемь мутантов в копии дерева — все красные.
+`pnpm vitest run apps/api/src/fields` — exit 0, прежние тесты полей без изменений. `gate fast` (lint и typecheck) — exit 0. До правки кода новые тесты чтения были красными: ключ получал 403 `API_KEY_NOT_ALLOWED`. Тест на `indexError` до правки тоже был красным. Мутанты в копии дерева — восемь в первом раунде и пять после проверки — все красные.
 
 ## Проверить себя
 
 1. Почему проверка скрытой группы стоит раньше отказа «нет права смотреть»?
    - Ответ: иначе роль, которая не видит сущность, на скрытое поле получала бы 403, а на несуществующее — 404, и по разнице узнавала бы, что поле есть.
-   - Строки: `apps/api/src/fields/fields.ts:842-855`
+   - Строки: `apps/api/src/fields/fields.ts:851-864`
 2. Что удержит ключ с полными правами от изменения поля?
    - Ответ: у маршрутов изменения нет отметки `keyRoute`, поэтому запрос ключа отклоняется до обработчика при любой роли — 403 `API_KEY_NOT_ALLOWED`.
-   - Строки: `apps/api/src/fields/fields.ts:988-1004`
+   - Строки: `apps/api/src/fields/fields.ts:997-1012`
 3. Почему у маршрутов полей нет права в `middleware`, как у воронок?
    - Ответ: нужное право зависит от сущности, а она приходит в запросе или известна только после чтения поля; её проверяет `entityReader` в обработчике.
-   - Строки: `apps/api/src/fields/fields.ts:988-1004`
+   - Строки: `apps/api/src/fields/fields.ts:997-1012`

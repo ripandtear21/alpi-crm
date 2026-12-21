@@ -26,21 +26,26 @@ Source: решение владельца 2026-12-04 (эпик crm-integrations-
 
 - [ ] Тест ключом на embedded PostgreSQL: ключ с правом «сделки: смотреть» получает поля сделок с кодами, типами и вариантами; поля скрытой группы нет ни в списке, ни по `GET /v1/fields/{id}` (`404`); ключ без права — `403`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/fields` exit 0 · mac - · d7c276fe7a4b435a01f7d242cbf75786fd74d6b3
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/fields` exit 0 · mac - · f76907879532c5db8ddfb372919bb908eb2be1b0
 - [ ] Тест: `POST /v1/fields` и `POST /v1/fields/{id}/options` ключом — `403 API_KEY_NOT_ALLOWED`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/fields/api-key.test.ts` exit 0 · mac - · d7c276fe7a4b435a01f7d242cbf75786fd74d6b3
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/fields` exit 0 · mac - · f76907879532c5db8ddfb372919bb908eb2be1b0
 - [ ] Тест изоляции: поле проекта A по ключу проекта B — `404`, в списке его нет.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/fields/api-key.test.ts` exit 0 · mac - · d7c276fe7a4b435a01f7d242cbf75786fd74d6b3
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/fields` exit 0 · mac - · f76907879532c5db8ddfb372919bb908eb2be1b0
 - [ ] Прежние тесты полей (`apps/api/src/fields/fields.test.ts`, `access.test.ts`) проходят без изменений ожиданий.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/fields` exit 0 · mac - · d7c276fe7a4b435a01f7d242cbf75786fd74d6b3
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/fields` exit 0 · mac - · f76907879532c5db8ddfb372919bb908eb2be1b0
 - [ ] `GET /v1/openapi.json` описывает три маршрута.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/fields/api-key.test.ts` exit 0 · mac - · d7c276fe7a4b435a01f7d242cbf75786fd74d6b3
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/fields` exit 0 · mac - · f76907879532c5db8ddfb372919bb908eb2be1b0
 - [ ] `pnpm verify` зелёный (CI).
 
 Проверка: линза безопасности (`security`) — скрытые группы полей для роли ключа.
 
 ## Результат
 
-- Ключ API читает `GET /v1/fields`, `GET /v1/fields/{id}` и `GET /v1/field-groups`: маршруты объявлены через `keyRoute` (`apps/api/src/fields/openapi.ts`) и есть в `/v1/openapi.json`. Ответ — тот же, что у сессии. Маршрут `GET /v1/fields/{id}` уже был, только для сессии.
+- Ключ API читает `GET /v1/fields`, `GET /v1/fields/{id}` и `GET /v1/field-groups`: маршруты объявлены через `keyRoute` (`apps/api/src/fields/openapi.ts`) и есть в `/v1/openapi.json`. Ответ — тот же, что у сессии, кроме `indexError`: ключу он всегда `null`, потому что это текст внутренней ошибки базы; сам сбой ключ видит по `indexState` = `failed` (находка проверки PR). Маршрут `GET /v1/fields/{id}` уже был, только для сессии.
 - Изменение полей, вариантов и групп — только сессией: все 13 изменяющих запросов ключом со всеми правами отвечают `403 API_KEY_NOT_ALLOWED`.
 - Расхождение с тикетом: код отказа — `404 NOT_FOUND`, а не `FIELD_NOT_FOUND`. Такого кода в приложении нет, все маршруты полей отвечают `NOT_FOUND`, а спецификация эпика новых кодов не заводит (там он ошибочно назван прежним). Решено без владельца, подтвердить: оставить `NOT_FOUND`; шпаргалке по API (тикет 15) писать его же.
 - Решено без владельца, подтвердить: поле скрытой группы по id отвечает `404` и тогда, когда роль не видит саму сущность. Раньше был `403`, и он выдавал, что поле есть. То же получает и сессия; на экран настроек полей это не влияет — скрытых полей он не запрашивает.
