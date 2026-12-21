@@ -36,7 +36,7 @@ export const RegistrationViewSchema = z
     minutes: z.number().int().nullable().openapi({ description: 'Минут просмотрено' }),
     extra: z.record(z.string(), z.unknown()).nullable().openapi({
       description:
-        'Остальные ключи просмотра, как прислала платформа; null и у контакта вне охвата чтения контактов',
+        'Остальные ключи просмотра, как прислала платформа; null и у контакта в корзине или вне охвата чтения контактов',
     }),
     updatedAt: IsoTimeSchema.openapi({ description: 'Когда просмотр обновлён последний раз' }),
   })
@@ -57,16 +57,18 @@ export const RegistrationSchema = z
     registeredAt: IsoTimeSchema.nullable().openapi({
       description: 'Время регистрации, как прислал источник',
     }),
-    name: text('Имя из формы; null и у контакта вне охвата чтения контактов роли'),
-    phone: text('Телефон в E.164; null — не прислан, не разобран или контакт вне охвата'),
+    name: text('Имя из формы; null и у контакта в корзине или вне охвата чтения контактов роли'),
+    phone: text(
+      'Телефон в E.164; null — не прислан, не разобран, контакт в корзине или вне охвата',
+    ),
     phoneRaw: text('Телефон, как прислан, если не разобран'),
     dialCode: text('Код страны из формы'),
-    email: text('Email из формы; null и у контакта вне охвата'),
+    email: text('Email из формы; null и у контакта в корзине или вне охвата'),
     form: text('Форма'),
     webinar: text('Вебинар'),
     planName: text('Тариф'),
-    pageUrl: text('Адрес страницы формы; null и у контакта вне охвата'),
-    referrer: text('referrer; null и у контакта вне охвата'),
+    pageUrl: text('Адрес страницы формы; null и у контакта в корзине или вне охвата'),
+    referrer: text('referrer; null и у контакта в корзине или вне охвата'),
     utmSource: text('utm_source'),
     utmMedium: text('utm_medium'),
     utmCampaign: text('utm_campaign'),
@@ -82,7 +84,7 @@ export const RegistrationSchema = z
     userAgent: text('user_agent'),
     extra: z.record(z.string(), z.unknown()).openapi({
       description:
-        'Остальные ключи тела, как прислал источник; пустой объект у контакта вне охвата чтения контактов',
+        'Остальные ключи тела, как прислал источник; пустой объект у контакта в корзине или вне охвата чтения контактов',
     }),
     view: RegistrationViewSchema.nullable().openapi({
       description: 'Просмотр вебинара; null — данных о просмотре нет',
@@ -128,6 +130,10 @@ const REGISTRATION_EXAMPLE = {
 }
 
 const view = requirePermission('deals', 'view')
+
+/** Когда персональные данные регистрации пусты (registrations.ts, visibleContacts). */
+const PERSONAL_DATA_RULE =
+  'Имя, телефон (и `phoneRaw`, `dialCode`), email, адрес страницы, referrer и `view.extra` — null, а `extra` — пустой объект, если контакт в корзине (при любом охвате, пока его не восстановят), вне охвата чтения контактов или у роли нет права «контакты: смотреть».'
 
 const pageResponse = {
   200: {
@@ -183,8 +189,7 @@ export const listRegistrationsRoute = keyRoute({
   path: '/registrations',
   tags: ['Регистрации'],
   summary: 'Регистрации за период',
-  description:
-    'Регистрации, пришедшие в CRM в промежутке `[from, to)`, в порядке прихода (`createdAt`, затем `id`); курсорная выдача, новые обычно встают в конец. Видны регистрации сделок в охвате чтения роли, без сделки — только с охватом «все». Имя, телефон (и `phoneRaw`, `dialCode`), email, адрес страницы, referrer и `view.extra` — null, а `extra` — пустой объект, если контакт вне охвата чтения контактов или у роли нет права «контакты: смотреть».\n\nНа последней странице `next_cursor` — null. Чтобы снизить риск пропуска, следующую выгрузку начинайте с `from` на 10 минут раньше последнего полученного `createdAt` и отбрасывайте повторы по `id`: регистрация видна после конца приёма и может встать раньше уже полученных.',
+  description: `Регистрации, пришедшие в CRM в промежутке \`[from, to)\`, в порядке прихода (\`createdAt\`, затем \`id\`); курсорная выдача, новые обычно встают в конец. Видны регистрации сделок в охвате чтения роли, без сделки — только с охватом «все». ${PERSONAL_DATA_RULE}\n\nНа последней странице \`next_cursor\` — null. Чтобы снизить риск пропуска, следующую выгрузку начинайте с \`from\` на 10 минут раньше последнего полученного \`createdAt\` и отбрасывайте повторы по \`id\`: регистрация видна после конца приёма и может встать раньше уже полученных.`,
   middleware: [view],
   request: { query: RegistrationListQuerySchema },
   responses: {
@@ -197,8 +202,7 @@ export const getRegistrationRoute = keyRoute({
   path: '/registrations/{id}',
   tags: ['Регистрации'],
   summary: 'Регистрация',
-  description:
-    'Регистрация видна тому, кто видит её сделку (право «сделки: смотреть» и охват чтения); иначе 404, как несуществующая. Регистрация без сделки (сделку удалили окончательно) видна только с охватом «все». Имя, телефон (и `phoneRaw`, `dialCode`), email, адрес страницы, referrer и `view.extra` — null, а `extra` — пустой объект, если контакт вне охвата чтения контактов или у роли нет права «контакты: смотреть».',
+  description: `Регистрация видна тому, кто видит её сделку (право «сделки: смотреть» и охват чтения); иначе 404, как несуществующая. Регистрация без сделки (сделку удалили окончательно) видна только с охватом «все». ${PERSONAL_DATA_RULE}`,
   middleware: [view],
   request: { params: pathParams({ id: EXAMPLE_IDS.registration }) },
   responses: {
@@ -214,8 +218,7 @@ export const dealRegistrationsRoute = keyRoute({
   path: '/deals/{id}/registrations',
   tags: ['Регистрации'],
   summary: 'Регистрации сделки',
-  description:
-    'Новые сверху; курсорная выдача. Сделка вне охвата чтения или слитая с другой — 404: регистрации слитой сделки — у оставшейся.',
+  description: `Новые сверху; курсорная выдача. Сделка вне охвата чтения или слитая с другой — 404: регистрации слитой сделки — у оставшейся. ${PERSONAL_DATA_RULE}`,
   middleware: [view],
   request: { params: pathParams({ id: EXAMPLE_IDS.deal }), query: PageQuerySchema },
   responses: pageResponse,
@@ -227,7 +230,7 @@ export const contactRegistrationsRoute = keyRoute({
   tags: ['Регистрации'],
   summary: 'Регистрации контакта',
   description:
-    'Регистрации по всем сделкам контакта, видимым роли; новые сверху; курсорная выдача. Нужны права «контакты: смотреть» и «сделки: смотреть»; контакт вне охвата чтения — 404.',
+    'Регистрации по всем сделкам контакта, видимым роли; новые сверху; курсорная выдача. Нужны права «контакты: смотреть» и «сделки: смотреть»; контакт в корзине или вне охвата чтения — 404.',
   middleware: [requirePermission('contacts', 'view'), view],
   request: { params: pathParams({ id: EXAMPLE_IDS.contact }), query: PageQuerySchema },
   responses: pageResponse,
