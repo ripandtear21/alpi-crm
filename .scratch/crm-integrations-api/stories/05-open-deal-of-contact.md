@@ -74,3 +74,29 @@ const OpenDealExistsSchema = ProblemSchema.extend({
 2. Почему ответ 409 описан вариантом из двух схем, а не одной `OpenDealExistsProblem`?
    - Ответ: 409 у тех же запросов бывает и по другой причине, например при повторе с тем же `Idempotency-Key`, пока первый запрос ещё выполняется. Одна узкая схема обещала бы неправду.
    - Строки: `apps/api/src/deals/openapi.ts:436-442`
+
+## 6. Что нашёл review и что осталось
+
+> VERIFIED
+>
+> Тикет crm-integrations-api/05, голова d4f33a80. Круг 2 проверял только правку текста (92485ac2..d4f33a80), код подтверждён в круге 1.
+> - Code story: «Без него» и шаг 1 говорят верно, что было в описании 409 до изменения.
+> - `apps/api/src/deals/openapi.ts:430`: повторять запрос после 409 без `details` — с новым `Idempotency-Key`; с прежним вернётся сохранённый 409.
+>
+> Проверено: open-deal.test.ts — 0 (10 тестов), gate fast — 0, story-check — 0. Круг 1: 268 тестов модулей deals, http, export — 0, три мутанта красные.
+>
+> Принятые отступления от тикета: код `INVALID_DEAL` вместо `INVALID_INPUT` (единый код сделок); `primary_contact` работает и у `/deals/count`, который уже открыт ключу (crm-filters/37).
+>
+> Could not verify: 409 без `details` вживую — нужна гонка двух запросов, проверено чтением кода.
+> Consider: none
+> Noted: канбан, агрегаты, итоги и выгрузка с `primary_contact` проверены разовой пробой, постоянного теста нет.
+> Dismissed: none
+> Review depth: low — default: the profile has no review.depth.wave, scale 2026-12
+> Review tokens: 129446
+> CI: прогон 50902818672 на d4f33a80 — зелёный.
+
+Code: `apps/api/src/deals/openapi.ts:430-430` · key lines: 430
+
+```ts
+        'Ровно одно из `dealId` и `managerName`. Нет вовсе — мешающую сделку закрыли, пока выполнялся запрос: его можно повторить с новым `Idempotency-Key` (с прежним вернётся сохранённый ответ 409)',
+```
