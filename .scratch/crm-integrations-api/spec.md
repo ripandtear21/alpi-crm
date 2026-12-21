@@ -124,7 +124,7 @@ Critic: docs/product/critic/crm-integrations-api-2026-12-04.md — Split; отв
 ### 01. Метаданные полей ключу
 
 - `GET /v1/fields?entity=deal|contact|organization[&includeArchived=true]` — массив полей, как у сессии сейчас (`FieldDefinitionSummary`): `id`, `code`, `nameUk`, `nameRu`, `type`, `groupId`, `pipelines`, `required`, `archivedAt`, `options` (у каждого варианта `id` — uuid, подписи, позиция, отметка архива). Поля групп, скрытых от роли ключа, не отдаются.
-- `GET /v1/fields/{id}` — одно поле. Скрытое от роли — `404 FIELD_NOT_FOUND`, как несуществующее.
+- `GET /v1/fields/{id}` — одно поле. Скрытое от роли — `404 NOT_FOUND`, как несуществующее.
 - `GET /v1/field-groups?entity=` — группы полей с тем же правилом.
 - Право — «смотреть» свою сущность (`entityReader`, как сейчас). Менять поля и варианты ключом нельзя: маршруты изменения остаются только для сессии.
 - Системные поля (название, сумма, этап…) в этот список не входят: их описывает схема сделки в OpenAPI.
@@ -198,7 +198,7 @@ Critic: docs/product/critic/crm-integrations-api-2026-12-04.md — Split; отв
 
 ## Ошибки
 
-RFC 9457 с `code` (`apps/api/src/http/problem.ts`). Новых кодов этот эпик не заводит. Коды меток и закреплений заводит `crm-pipedrive-look` (41, 42, 02): `LABEL_NOT_FOUND` (404), `LABEL_NAME_TAKEN` (409), `LABEL_LIMIT_REACHED` (422 — 100 меток в проекте), `DEAL_LABEL_LIMIT_REACHED` (422 — 20 меток у сделки), `PIN_LIMIT_REACHED` (422 — 100 закреплённых на запись); шпаргалка (тикет 15) их описывает. Прежние: `FIELD_NOT_FOUND` (404), `PRODUCT_NOT_FOUND`, `LINE_NOT_FOUND`, `NOTE_NOT_FOUND`, `DEAL_NOT_FOUND` (404), `PRODUCT_ARCHIVED`, `PRICE_REQUIRED` (422), `OPEN_DEAL_EXISTS` (409), `INVALID_INPUT` (400, с `path`), `PERMISSION_DENIED` (403), `API_KEY_NOT_ALLOWED` (403 — маршрут только для сессии).
+RFC 9457 с `code` (`apps/api/src/http/problem.ts`). Новых кодов этот эпик не заводит. Коды меток и закреплений заводит `crm-pipedrive-look` (41, 42, 02): `LABEL_NOT_FOUND` (404), `LABEL_NAME_TAKEN` (409), `LABEL_LIMIT_REACHED` (422 — 100 меток в проекте), `DEAL_LABEL_LIMIT_REACHED` (422 — 20 меток у сделки), `PIN_LIMIT_REACHED` (422 — 100 закреплённых на запись); шпаргалка (тикет 15) их описывает. Прежние: `NOT_FOUND` (404), `PRODUCT_NOT_FOUND`, `LINE_NOT_FOUND`, `NOTE_NOT_FOUND`, `DEAL_NOT_FOUND` (404), `PRODUCT_ARCHIVED`, `PRICE_REQUIRED` (422), `OPEN_DEAL_EXISTS` (409), `INVALID_INPUT` (400, с `path`), `PERMISSION_DENIED` (403), `API_KEY_NOT_ALLOWED` (403 — маршрут только для сессии).
 
 ## Общие правила для всех тикетов
 
@@ -238,7 +238,8 @@ RFC 9457 с `code` (`apps/api/src/http/problem.ts`). Новых кодов эт�
 |---|---|
 | 1 | 01 метаданные полей ключу; 05 открытая сделка контакта (`primary_contact`); 12 фильтр по id Pipedrive |
 | 2 | 02 строки товаров и каталог ключу (бронь, оплаты, пакеты); 03 регистрации за период; 04 контакт в строке списка сделок |
-| 3 | 14 приёмка; 15 шпаргалка «вызов Pipedrive → запрос CRM» |
+| 3 | 16 регистрации контакта из корзины без персональных данных (ответ владельца 2026-12-21) |
+| 4 | 14 приёмка; 15 шпаргалка «вызов Pipedrive → запрос CRM» |
 
 Тикеты одной волны не делят файлов. В каждой волне не больше одной миграции; во всём эпике миграция одна — у 03.
 

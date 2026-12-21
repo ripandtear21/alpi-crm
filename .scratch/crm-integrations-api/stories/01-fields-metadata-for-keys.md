@@ -121,3 +121,30 @@ export const getFieldRoute = keyRoute({
 3. Почему у маршрутов полей нет права в `middleware`, как у воронок?
    - Ответ: нужное право зависит от сущности, а она приходит в запросе или известна только после чтения поля; её проверяет `entityReader` в обработчике.
    - Строки: `apps/api/src/fields/fields.ts:997-1012`
+
+## 8. Что нашёл review и что осталось
+
+> VERIFIED
+>
+> Тикет crm-integrations-api/01, голова 8d643c3f. Круг 2 проверял доработку (edbfa854..8d643c3f).
+> - `indexError` для ключа API — `null` в списке полей и в одном поле, `indexState` остаётся; сессия видит текст (`apps/api/src/fields/fields.ts:847-849`, `:863`, `:1010`). Мутант «ключу отдаётся текст» красный. Другого пути к тексту у ключа нет.
+> - Добавлены тесты сессией: 404 на поле скрытой группы, 400 на повторный параметр.
+>
+> Проверено: тесты модулей fields и openapi — 0 (80 тестов), gate fast — 0, story-check — 0. Круг 1: скрытое поле неотличимо от несуществующего, 13 изменяющих маршрутов ключу закрыты, изоляция проектов.
+>
+> Принятые отступления от тикета: код `NOT_FOUND` вместо `FIELD_NOT_FOUND` (такого кода нет); 404 вместо 403 для поля скрытой группы у роли, не видящей сущность.
+>
+> Consider: none
+> Noted: `spec.md:127` и `:201` называют несуществующий `FIELD_NOT_FOUND` — исправить до шпаргалки (тикет 15).
+> Dismissed: none
+> Review depth: low — default: the profile has no review.depth.wave, scale 2026-12
+> Review tokens: 132150
+> CI: прогон 50903351085 на 8d643c3f — зелёный.
+
+Code: `apps/api/src/fields/fields.ts:847-849` · key lines: 847
+
+```ts
+function fieldFor(c: Ctx, field: FieldDefinitionSummary): FieldDefinitionSummary {
+  return c.get('actor').type === 'user' ? field : { ...field, indexError: null }
+}
+```
