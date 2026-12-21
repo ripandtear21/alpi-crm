@@ -10,6 +10,7 @@ import {
   type DealRow,
   type DealView,
   dealView,
+  MAX_AMOUNT,
   type Result,
   writableDeal,
 } from './store.ts'
@@ -18,8 +19,6 @@ import {
 // владельца 13.0.4): `/v1/deals/:id/products` и «підставити» — `/v1/deals/:id/apply-products-total`.
 //
 // - Права — «сделки: изменять» и сделка в охвате изменения (как участники, writableDeal).
-// - Добавить, изменить и удалить строку может и ключ API (lines-openapi.ts, тикет
-//   crm-integrations-api/02); «підставити» — только сессия.
 // - Строки сумму сделки не меняют. Ответ сделки несёт «сума по товарах» (store.ts, dealViews);
 //   «підставити» — отдельное действие, оно записывает эту сумму в сумму сделки и в историю
 //   (deals.ts, changeDeal). Ничего не пересчитывается само (ADR 0003): смена валюты сделки цены
@@ -30,8 +29,6 @@ import {
 
 /** Наибольшее количество в строке. */
 export const MAX_QUANTITY = 1_000_000
-/** numeric(14, 2) суммы сделки: до триллиона без копейки. */
-const MAX_AMOUNT = 999_999_999_999.99
 
 const invalid = (path: string) => refuse(400, 'INVALID_DEAL', { path })
 

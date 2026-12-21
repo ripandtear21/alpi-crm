@@ -267,7 +267,7 @@ describe('откат изменений ключа API за период', () =>
 
   /**
    * Запрос ключа `apiKeyId` как операция проекта A (описание до первой записи, закрытие после) —
-   * для того, что ключу в API пока закрыто (файлы, строки товаров, слияния).
+   * для того, что ключу в API закрыто (файлы, слияния), и строк товаров без записи в истории.
    */
   async function keyOperation(
     apiKeyId: string,
@@ -774,7 +774,8 @@ describe('откат изменений ключа API за период', () =>
       let lineId = ''
       const from = new Date(Date.now() - 1000)
       const note = await addNote(key, dealId ?? '')
-      // Файлы и строки товаров ключу пока закрыты: созданное ключом — подготовленные строки.
+      // Файлы ключу закрыты, поэтому файл — подготовленная строка; строка товаров — тоже, без
+      // истории сделки. Строка настоящим запросом ключа — в тестах ниже.
       await keyOperation(key.id, async (trx) => {
         await trx
           .insertInto('file')
@@ -827,6 +828,84 @@ describe('откат изменений ключа API за период', () =>
         .where('operation_id', '=', report.id)
         .execute()
       expect(history).toEqual([{ field: 'products', actor_id: admin.id }])
+    })
+
+    /** Строка товара, добавленная ключом через API в сделку, которой до него не было в периоде. */
+    async function keyLine(key: KeyClient) {
+      const [dealId = ''] = await seedDeals(1)
+      const product = await h.owner
+        .insertInto('product')
+        .values({ project_id: projectA, name: `Бронь ${++counter}`, price_eur: 10 })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      const add = async (who: KeyClient | SignedInUser) => {
+        const deal = await json<DealView>(
+          await who.call(app, 'POST', `/v1/deals/${dealId}/products`, {
+            project: projectA,
+            body: { productId: product.id, quantity: 1 },
+          }),
+          201,
+        )
+        return deal.products.at(-1)?.id ?? ''
+      }
+      return { dealId, lineId: await add(key), add }
+    }
+
+    const linesOf = async (dealId: string) =>
+      (
+        await h.owner
+          .selectFrom('deal_product')
+          .select('id')
+          .where('deal_id', '=', dealId)
+          .execute()
+      ).map((line) => line.id)
+
+    it('строка товаров, добавленная ключом через API, удалена; удаление самим откатом — не правка после: products — «не відкочується», как в предпросмотре', async () => {
+      const key = await newKey()
+      const from = new Date(Date.now() - 1000)
+      const { dealId, lineId } = await keyLine(key)
+      const to = after()
+      const counts = await preview(key.id, from, to)
+
+      const report = await undoKey(key.id, from, to)
+
+      expect(await linesOf(dealId)).toEqual([])
+      expect(itemsOf(report.items, lineId)).toEqual([
+        expect.objectContaining({ field: null, outcome: 'reverted', reason: null }),
+      ])
+      expect(itemsOf(report.items, dealId)).toEqual([
+        expect.objectContaining({
+          field: 'products',
+          outcome: 'skipped',
+          reason: 'NOT_UNDOABLE',
+          laterEdit: null,
+        }),
+      ])
+      expect(counts.skipped).toMatchObject({ NOT_UNDOABLE: 1, CHANGED_AFTER: 0 })
+      expect(report.counts).toEqual(counts)
+    })
+
+    it('после ключа строки сделки менял другой пользователь: строка ключа осталась, products — «змінено після» с этим пользователем, как в предпросмотре', async () => {
+      const key = await newKey()
+      const editor = await h.signIn('user')
+      await h.addMember(projectA, editor.id, 'admin')
+      const from = new Date(Date.now() - 1000)
+      const { dealId, lineId, add } = await keyLine(key)
+      const humanLine = await add(editor)
+      const to = after()
+      const counts = await preview(key.id, from, to)
+
+      const report = await undoKey(key.id, from, to)
+
+      expect((await linesOf(dealId)).sort()).toEqual([lineId, humanLine].sort())
+      const laterEdit = expect.objectContaining({ actorId: editor.id, apiKeyId: null })
+      expect(itemsOf(report.items, lineId)).toEqual([
+        expect.objectContaining({ field: null, reason: 'CHANGED_AFTER_CREATE', laterEdit }),
+      ])
+      expect(itemsOf(report.items, dealId)).toEqual([
+        expect.objectContaining({ field: 'products', reason: 'CHANGED_AFTER', laterEdit }),
+      ])
+      expect(report.counts).toEqual(counts)
     })
 
     it('строку товаров ключа человек потом менял (строки товаров сделки) — «змінено після створення», строка осталась', async () => {
@@ -888,7 +967,7 @@ describe('откат изменений ключа API за период', () =>
       const from = new Date(Date.now() - 1000)
       const keyDealId = await keyDeal(key)
       const lines: Record<string, string> = {}
-      // Строки товаров ключу пока закрыты: созданное ключом — подготовленные строки.
+      // Строки товаров — подготовленные, одной операцией ключа и без истории сделки.
       await keyOperation(key.id, async (trx) => {
         for (const dealId of [byOtherKey ?? '', byBulk ?? '', keyDealId]) {
           const line = await trx

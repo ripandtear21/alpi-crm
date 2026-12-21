@@ -31,6 +31,8 @@ Source: решение владельца 2026-12-04 (эпик crm-integrations-
 - `apps/web/src/routes/settings/products-api.ts`, `fake-products-api.ts` — только если экран настроек передаёт `includeArchived`
 - `apps/api/src/deals/openapi.ts`, `apps/api/src/deals/store.ts` — `createdAt` у строки товара (бриф)
 - `apps/web/src/components/filter-menu/filter-menu-api.ts`, `apps/web/src/routes/deals/$dealId/deal-card-api.ts`, `apps/api/src/deals/api-key.test.ts` — вне первого перечня, разрешены по ранней проверке
+- `apps/web/src/routes/settings/products-api.test.ts` — новое; `apps/api/src/deals/lines.test.ts`
+- `apps/api/src/history/undo/engine.ts`, `apps/api/src/history/key-undo/key-undo.test.ts`, `apps/web/src/locales/uk/history.json`, `apps/web/src/locales/ru/history.json` — доработка после ревью: откат строки, добавленной ключом
 
 ## Done when
 
@@ -63,16 +65,24 @@ Source: решение владельца 2026-12-04 (эпик crm-integrations-
 - В проекте-зеркале Pipedrive изменение строк ключом — `409 PROJECT_MIRROR_READ_ONLY`, как у остальных записей сделки. Код для этого не менялся.
 - Строка, добавленная ключом, учтена в операции истории (`history_operation_created`) — по этой записи откат ключа за период находит созданное ключом. Изменение и удаление строк ключом этот откат не возвращает: поля `products` он не знает.
 
+Откат ключа за период (доработка после ревью, `apps/api/src/history/undo/engine.ts`):
+
+- Ошибка: откат удалял строку, добавленную ключом, и сам писал `products` в историю сделки. Потом он принимал эту запись за чужую позднюю правку, и отчёт показывал «змінено після» с самим администратором, хотя предпросмотр обещал «не відкочується».
+- Теперь поздней правкой не считаются записи самого отката, и причины в отчёте и предпросмотре совпадают. Правка другого пользователя по-прежнему даёт «змінено після». Оба случая — в `apps/api/src/history/key-undo/key-undo.test.ts`, строку добавляет настоящий `POST` ключом.
+- У поля `products` в отчёте отката есть подпись: «товари» и «товары» (`history.json`, uk и ru), со строчной буквы, как соседние.
+
 Умолчание каталога:
 
 - `GET /v1/products` без параметра больше не отдаёт архивные товары — ни ключу, ни сессии, как велит тикет. Экран «Товари», карточка сделки и условия фильтра теперь передают `includeArchived=true` и получают то же, что раньше. Карточку пришлось править тоже: у неё с экраном «Товари» общий кэш, и короткий список скрыл бы там архив.
 - Вкладка со старым клиентом, открытая во время выкладки, не увидит архивных товаров до перезагрузки.
 
+Тест адресов запроса каталога у трёх клиентов — новый `apps/web/src/routes/settings/products-api.test.ts`.
+
 Файлы сверх первого «Where in code»: `apps/api/src/deals/openapi.ts` (`createdAt` в схеме строки, экспорт примера сделки; 02 шёл после 04), `apps/api/src/deals/store.ts` (`createdAt` в ответе) и три файла, разрешённые по ранней проверке, — `filter-menu-api.ts`, `deal-card-api.ts`, `deals/api-key.test.ts`.
 
 Изменённые ожидания прежних тестов:
 
-- `deals/lines.test.ts` — в строке товара появился `createdAt`.
+- `deals/lines.test.ts` — в строке товара появился `createdAt`; проверки неверного тела убраны: те же шесть есть в `lines-api-key.test.ts`, там их проходят и ключ, и сессия.
 - `products/products.test.ts` — архивный товар в списке только с `includeArchived=true`.
 - `deals/api-key.test.ts` — три маршрута строк товаров убраны из закрытых ключу; в перечне открытых `/products` пропускается, как `/notes`: эти маршруты проверяет `lines-api-key.test.ts`.
 

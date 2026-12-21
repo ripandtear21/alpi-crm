@@ -14,7 +14,7 @@ import {
   startApiHarness,
 } from '../testing/api-harness.ts'
 import { createApiKey, createRole, type KeyClient } from '../testing/api-key.ts'
-import { pathError, problemFields } from '../testing/problem.ts'
+import { pathError, problemOf } from '../testing/problem.ts'
 import type { DealView } from './store.ts'
 
 // Строки товаров сделки по ключу API (тикет crm-integrations-api/02) на настоящем PostgreSQL, API
@@ -66,7 +66,7 @@ describe('строки товаров сделки по ключу API', () => {
 
   /** Отказ целиком: статус и тело без общей части. */
   async function refusal(res: Response) {
-    return { status: res.status, body: problemFields(await res.json(), res.status) }
+    return { status: res.status, body: await problemOf(res) }
   }
   const refused = (status: number, code: string) => ({ status, body: { code } })
 

@@ -3,7 +3,7 @@ import { fullPermissions, type ProductSummary, type RolePermissions } from '@alp
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
 import { createApiKey, createRole, type KeyClient } from '../testing/api-key.ts'
-import { pathError, problemFields } from '../testing/problem.ts'
+import { pathError, problemOf } from '../testing/problem.ts'
 
 // Каталог товаров по ключу API (тикет crm-integrations-api/02) на настоящем PostgreSQL, API ходит
 // ролью приложения: чтение с архивными и без, право роли, изоляция проектов, закрытые для ключа
@@ -44,7 +44,7 @@ describe('каталог товаров по ключу API', () => {
 
   /** Отказ целиком: статус и тело без общей части. */
   async function refusal(res: Response) {
-    return { status: res.status, body: problemFields(await res.json(), res.status) }
+    return { status: res.status, body: await problemOf(res) }
   }
 
   const NOT_FOUND = { status: 404, body: { code: 'PRODUCT_NOT_FOUND' } }

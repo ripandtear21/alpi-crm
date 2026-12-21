@@ -35,7 +35,9 @@ const DEAL_WITH_LINE = {
 }
 
 const Quantity = z.number().int().min(1).max(MAX_QUANTITY)
-const UnitPrice = z.number().min(0).max(MAX_AMOUNT)
+const UnitPrice = z.number().min(0).max(MAX_AMOUNT).openapi({
+  description: 'Цена за единицу в валюте сделки, не больше двух знаков после запятой',
+})
 
 const edit = requirePermission('deals', 'edit')
 const DealParams = pathParams({ id: EXAMPLE_IDS.deal })
@@ -55,7 +57,7 @@ export const addDealProductRoute = keyRoute({
     'Бронь, оплата или пакет — строка с товаром из каталога `GET /v1/products`; время добавления ' +
     '— `createdAt` строки. Каждый запрос добавляет новую строку, даже с тем же товаром: повтор ' +
     'без дубля — только с `Idempotency-Key`. Товара нет в проекте — 404 PRODUCT_NOT_FOUND, товар ' +
-    'в архиве — 422 PRODUCT_ARCHIVED, нет ни `unitPrice`, ни цены каталога в валюте сделки — ' +
+    'в архиве — 422 PRODUCT_ARCHIVED. Без `unitPrice` — цена каталога в валюте сделки, нет и её — ' +
     `422 PRICE_REQUIRED. ${LINE_RULES}`,
   middleware: [edit],
   request: {
@@ -64,10 +66,7 @@ export const addDealProductRoute = keyRoute({
       z.strictObject({
         productId: IdSchema,
         quantity: Quantity,
-        unitPrice: UnitPrice.optional().openapi({
-          description:
-            'Цена за единицу в валюте сделки, не больше двух знаков после запятой; по умолчанию — из каталога',
-        }),
+        unitPrice: UnitPrice.optional(),
       }),
       { productId: EXAMPLE_IDS.product, quantity: 1 },
     ),
@@ -94,9 +93,7 @@ export const updateDealProductRoute = keyRoute({
     ...jsonBody(
       z.strictObject({
         quantity: Quantity.optional(),
-        unitPrice: UnitPrice.optional().openapi({
-          description: 'Цена за единицу в валюте сделки, не больше двух знаков после запятой',
-        }),
+        unitPrice: UnitPrice.optional(),
       }),
       { quantity: 1, unitPrice: 2100 },
     ),

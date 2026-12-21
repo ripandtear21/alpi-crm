@@ -33,8 +33,6 @@ import { getProductRoute, listProductsRoute } from './openapi.ts'
 // - Товар не удаляется, а уходит в архив: архивный не ставится в новую строку сделки
 //   (deals/lines.ts), старые строки с ним остаются. Список отдаёт архивные, с отметкой, только
 //   с `?includeArchived=true`.
-// - Чтение открыто и ключу API (openapi.ts, тикет crm-integrations-api/02); создание и
-//   изменение — только сессии: ключ получает 403 API_KEY_NOT_ALLOWED.
 
 /** numeric(14, 2): до триллиона без копейки. */
 const MAX_PRICE = 999_999_999_999.99
@@ -97,7 +95,7 @@ function readPrices(value: unknown): Result<Partial<ProductPrices>> {
 }
 
 /** Что меняет запрос: столбцы товара. `create` — название обязательно, архива нет. */
-function readProductBody(
+function readProduct(
   body: Record<string, unknown> | null,
   create: boolean,
 ): Result<UpdateObject<Database, 'product'>> {
@@ -129,7 +127,7 @@ function readProductBody(
 }
 
 async function createProduct(c: Ctx): Promise<Result<ProductSummary>> {
-  const set = readProductBody(await readBody(c), true)
+  const set = readProduct(await readBody(c), true)
   if (!set.ok) return set
   const db = c.get('db')
   const { id } = await db
@@ -141,11 +139,11 @@ async function createProduct(c: Ctx): Promise<Result<ProductSummary>> {
     })
     .returning('id')
     .executeTakeFirstOrThrow()
-  return ok(productSummary(await selectProducts(db).where('id', '=', id).executeTakeFirstOrThrow()))
+  return findProduct(c, id)
 }
 
 async function updateProduct(c: Ctx, id: string): Promise<Result<ProductSummary>> {
-  const set = readProductBody(await readBody(c), false)
+  const set = readProduct(await readBody(c), false)
   if (!set.ok) return set
   if (!UUID.test(id)) return refuse(404, 'PRODUCT_NOT_FOUND')
   const db = c.get('db')
@@ -155,11 +153,11 @@ async function updateProduct(c: Ctx, id: string): Promise<Result<ProductSummary>
     .where('id', '=', id)
     .executeTakeFirst()
   if (updated.numUpdatedRows === 0n) return refuse(404, 'PRODUCT_NOT_FOUND')
-  return ok(productSummary(await selectProducts(db).where('id', '=', id).executeTakeFirstOrThrow()))
+  return findProduct(c, id)
 }
 
 /** Один товар каталога, в том числе архивный. */
-async function readProduct(c: Ctx, id: string): Promise<Result<ProductSummary>> {
+async function findProduct(c: Ctx, id: string): Promise<Result<ProductSummary>> {
   const row = UUID.test(id)
     ? await selectProducts(c.get('db')).where('id', '=', id).executeTakeFirst()
     : undefined
@@ -180,7 +178,7 @@ export function productsRoutes() {
     return typed(c.json<ProductSummary[]>(rows.map(productSummary)))
   })
   app.openapi(getProductRoute, async (c) =>
-    typed(respond(c, await readProduct(c, c.req.param('id') ?? ''))),
+    typed(respond(c, await findProduct(c, c.req.param('id') ?? ''))),
   )
   return app
     .post('/', requirePermission('products', 'create'), async (c) =>
