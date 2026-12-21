@@ -17,12 +17,13 @@ import {
   hasOptions,
   typeChangeWithValues,
 } from '@alpi/shared'
-import { Hono } from 'hono'
+import { OpenAPIHono } from '@hono/zod-openapi'
 import { type Kysely, sql } from 'kysely'
 import { recordInRequest } from '../audit/record.ts'
-import { type Ctx, fail, readBody, refuse, UUID } from '../contacts/http.ts'
+import { type Ctx, fail, readBody, refusalHook, refuse, typed, UUID } from '../contacts/http.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { isoOrNull, readIds, reorder } from '../pipelines/directory.ts'
+import type { MemberAccess } from '../roles/access.ts'
 import { inSavepoint, sqlState } from '../roles/roles.ts'
 import { fieldVisible } from './access.ts'
 import {
@@ -30,11 +31,11 @@ import {
   type FieldsDeps,
   type FieldsRefusal,
   invalid,
-  isFieldEntity,
   notFound,
   readNames,
   unknownKey,
 } from './common.ts'
+import { getFieldRoute, listFieldsRoute } from './openapi.ts'
 
 // Описания пользовательских полей и варианты списков (тикет crm-fields/01; spec.md MVP, раздел
 // 3.3): `/api/v1/fields?entity=deal|contact|organization`, `/api/v1/fields/:id/options`.
@@ -844,9 +845,12 @@ async function readField(c: Ctx) {
   const [field] = await loadFields(c.get('db'), { ids: [id], includeArchived: true })
   if (!field) return fail(c, notFound())
   const permissions = await entityReader(c, field.entity)
+  // Поле скрытой группы — как несуществующее: ответ не выдаёт, что оно есть (тикет 03). Проверка
+  // до 403 «нет права смотреть»: иначе 403 выдал бы скрытое поле роли, которая не видит и саму
+  // сущность. Роль запроса entityReader оставил в `access`; нет её — нет и участия (403).
+  const access = c.get('access') as MemberAccess | undefined
+  if (access && !fieldVisible(access.permissions, field)) return fail(c, notFound())
   if (!permissions) return fail(c, refuse(403, 'PERMISSION_DENIED'))
-  // Поле скрытой группы — как несуществующее: ответ не выдаёт, что оно есть (тикет 03).
-  if (!fieldVisible(permissions, field)) return fail(c, notFound())
   return c.json<FieldDefinitionSummary>(field)
 }
 
@@ -981,28 +985,28 @@ async function reorderOptions(c: Ctx) {
 
 /** Маршруты описаний полей и вариантов: `/api/v1/fields`. */
 export function fieldsRoutes(deps: FieldsDeps) {
+  // Чтение открыто и ключу API — `openapi()` с keyRoute (openapi.ts); изменение — только сессии:
+  // ключ получает 403 API_KEY_NOT_ALLOWED (тикет crm-integrations-api/01).
+  const app = new OpenAPIHono<PermissionsEnv>({ defaultHook: refusalHook('INVALID_INPUT') })
+  app.openapi(listFieldsRoute, async (c) => {
+    const { entity, includeArchived } = c.req.valid('query')
+    const permissions = await entityReader(c, entity)
+    if (!permissions) return typed(fail(c, refuse(403, 'PERMISSION_DENIED')))
+    const fields = await loadFields(c.get('db'), {
+      entity,
+      includeArchived: includeArchived === 'true',
+    })
+    // Поля скрытых от роли групп не отдаются (тикет 03).
+    return typed(
+      c.json<FieldDefinitionSummary[]>(fields.filter((f) => fieldVisible(permissions, f))),
+    )
+  })
+  app.openapi(getFieldRoute, async (c) => typed(await readField(c)))
   return (
-    new Hono<PermissionsEnv>()
-      .get('/', async (c) => {
-        const entity = c.req.query('entity')
-        if (!isFieldEntity(entity)) return fail(c, invalid('entity'))
-        const archived = c.req.query('includeArchived')
-        if (archived !== undefined && archived !== 'true' && archived !== 'false') {
-          return fail(c, invalid('includeArchived'))
-        }
-        const permissions = await entityReader(c, entity)
-        if (!permissions) return fail(c, refuse(403, 'PERMISSION_DENIED'))
-        const fields = await loadFields(c.get('db'), {
-          entity,
-          includeArchived: archived === 'true',
-        })
-        // Поля скрытых от роли групп не отдаются (тикет 03).
-        return c.json<FieldDefinitionSummary[]>(fields.filter((f) => fieldVisible(permissions, f)))
-      })
+    app
       .post('/', requirePermission('fields', 'create'), (c) => createField(c, deps))
       // /order — до /:id: иначе «order» читался бы как id поля.
       .put('/order', requirePermission('fields', 'edit'), reorderFields)
-      .get('/:id', readField)
       .put('/:id', requirePermission('fields', 'edit'), (c) => updateField(c, deps))
       .post('/:id/archive', requirePermission('fields', 'edit'), (c) => archiveField(c, deps, true))
       .post('/:id/restore', requirePermission('fields', 'edit'), (c) =>
