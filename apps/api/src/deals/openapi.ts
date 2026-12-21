@@ -1,4 +1,4 @@
-import { NEXT_TASK_STATES } from '@alpi/shared'
+import { NEXT_TASK_STATES, PROBLEM_CONTENT_TYPE } from '@alpi/shared'
 import type { Hook } from '@hono/zod-openapi'
 import { z } from '@hono/zod-openapi'
 import { fail, refuse } from '../contacts/http.ts'
@@ -8,7 +8,13 @@ import {
   UnavailableConditionsSchema,
 } from '../contacts/openapi.ts'
 import { requirePermission } from '../middleware/permissions.ts'
-import { keyRoute, PageQuerySchema, pageSchema } from '../openapi/openapi.ts'
+import {
+  ERROR_RESPONSES,
+  keyRoute,
+  PageQuerySchema,
+  ProblemSchema,
+  pageSchema,
+} from '../openapi/openapi.ts'
 import { ARCHIVED_FILTERS, STATUS_FILTERS } from './board.ts'
 import { MAX_LABELS_PER_DEAL } from './labels.ts'
 import {
@@ -314,6 +320,10 @@ const ListQuerySchema = PageQuerySchema.extend({
   pipeline: Id.optional().openapi({ description: 'Воронка' }),
   stage: Id.optional().openapi({ description: 'Этап' }),
   contact: Id.optional().openapi({ description: 'Контакт: основной или участник' }),
+  primary_contact: Id.optional().openapi({
+    description:
+      'Основной контакт: сделки, где человек только участник, не попадают. Вместе с `contact` — оба условия',
+  }),
   organization: Id.optional().openapi({ description: 'Организация' }),
   status: z.enum(STATUS_FILTERS).optional().openapi({
     description:
@@ -400,6 +410,63 @@ const dealResponse = (description: string) => ({
   200: { description, content: json(DealSchema, DEAL_EXAMPLE) },
 })
 
+const OpenDealExistsSchema = ProblemSchema.extend({
+  code: z.literal('OPEN_DEAL_EXISTS'),
+  details: z
+    .union([
+      z.strictObject({
+        dealId: Id.openapi({ description: 'Мешающая открытая сделка: она видна ключу' }),
+      }),
+      z.strictObject({
+        managerName: z.string().openapi({
+          description:
+            'Имя ответственного мешающей сделки: она вне охвата чтения роли ключа, её id не отдаётся',
+        }),
+      }),
+    ])
+    .optional()
+    .openapi({
+      description:
+        'Ровно одно из `dealId` и `managerName`. Нет вовсе — мешающую сделку закрыли, пока выполнялся запрос: его можно повторить',
+    }),
+}).openapi('OpenDealExistsProblem', {
+  description: 'У человека уже есть открытая сделка в этой воронке',
+})
+
+/** Ответ 409 действий, которые могли бы дать вторую открытую сделку (store.ts, openDealExists). */
+const OPEN_DEAL_CONFLICT = {
+  409: {
+    description: `${ERROR_RESPONSES[409].description}. OPEN_DEAL_EXISTS — у человека уже есть открытая сделка в этой воронке: \`details.dealId\`, если она видна ключу, иначе только \`details.managerName\``,
+    content: {
+      [PROBLEM_CONTENT_TYPE]: {
+        schema: z.union([OpenDealExistsSchema, ProblemSchema]),
+        examples: {
+          visible: {
+            summary: 'Мешающая сделка видна ключу',
+            value: {
+              type: 'about:blank',
+              title: 'Conflict',
+              status: 409,
+              code: 'OPEN_DEAL_EXISTS',
+              details: { dealId: EXAMPLE_IDS.deal },
+            },
+          },
+          outOfScope: {
+            summary: 'Мешающая сделка вне охвата ключа',
+            value: {
+              type: 'about:blank',
+              title: 'Conflict',
+              status: 409,
+              code: 'OPEN_DEAL_EXISTS',
+              details: { managerName: 'Тестовий Менеджер' },
+            },
+          },
+        },
+      },
+    },
+  },
+}
+
 /** Действие над сделкой: POST /deals/{id}/<name>; ответ — сделка после действия. */
 function action(
   name: string,
@@ -408,6 +475,7 @@ function action(
   schema: z.ZodType,
   example: unknown,
   required: boolean,
+  conflict: Partial<typeof OPEN_DEAL_CONFLICT> = {},
 ) {
   return keyRoute({
     method: 'post',
@@ -417,7 +485,7 @@ function action(
     description,
     middleware: [edit],
     request: { params: IdParams, ...body(schema, example, required) },
-    responses: dealResponse('Сделка после действия'),
+    responses: { ...dealResponse('Сделка после действия'), ...conflict },
   })
 }
 
@@ -427,7 +495,7 @@ export const listDealsRoute = keyRoute({
   tags: ['Сделки'],
   summary: 'Список сделок',
   description:
-    'Сделки в охвате чтения роли ключа: охват «свои» или «команда» у ключа — только сделки общей очереди. Курсорная выдача. Сохранённый фильтр — `filter_id` (как `GET /v1/deals?filter_id=` Pipedrive): невидимый ключу — 404 FILTER_NOT_FOUND, другой сущности — 422 FILTER_TYPE_MISMATCH.',
+    'Сделки в охвате чтения роли ключа: охват «свои» или «команда» у ключа — только сделки общей очереди. Курсорная выдача. Сохранённый фильтр — `filter_id` (как `GET /v1/deals?filter_id=` Pipedrive): невидимый ключу — 404 FILTER_NOT_FOUND, другой сущности — 422 FILTER_TYPE_MISMATCH.\n\nОткрытая сделка контакта в воронке: `GET /v1/contacts?phone=` (или `email=`) → `GET /v1/deals?primary_contact=<id контакта>&pipeline=<id воронки>&status=open` — не больше одной строки: открытая сделка у человека в воронке одна (архивные не считаются). Пустая страница — открытой сделки нет или она вне охвата чтения роли ключа; во втором случае `POST /v1/deals` ответит 409 OPEN_DEAL_EXISTS с `details.managerName`.',
   middleware: [view],
   request: { query: ListQuerySchema },
   responses: {
@@ -503,7 +571,10 @@ export const createDealRoute = keyRoute({
     },
     true,
   ),
-  responses: { 201: { description: 'Сделка создана', content: json(DealSchema, DEAL_EXAMPLE) } },
+  responses: {
+    201: { description: 'Сделка создана', content: json(DealSchema, DEAL_EXAMPLE) },
+    ...OPEN_DEAL_CONFLICT,
+  },
 })
 
 export const patchDealRoute = keyRoute({
@@ -619,6 +690,7 @@ export const reopenRoute = action(
   z.strictObject({}),
   {},
   false,
+  OPEN_DEAL_CONFLICT,
 )
 
 export const archiveRoute = action(
@@ -637,13 +709,15 @@ export const unarchiveRoute = action(
   z.strictObject({}),
   {},
   false,
+  OPEN_DEAL_CONFLICT,
 )
 
 export const moveRoute = action(
   'move',
   'Перенести в другую воронку',
-  'Воронка своего проекта, её этап (по умолчанию первый). Обязательные поля этапа — 422 со списком в `errors`; вторая открытая сделка человека в новой воронке — 409.',
+  'Воронка своего проекта, её этап (по умолчанию первый). Обязательные поля этапа — 422 со списком в `errors`; вторая открытая сделка человека в новой воронке — 409 OPEN_DEAL_EXISTS.',
   z.strictObject({ pipelineId: Id, stageId: Id.optional(), custom: Custom.optional() }),
   { pipelineId: EXAMPLE_IDS.otherPipeline },
   true,
+  OPEN_DEAL_CONFLICT,
 )

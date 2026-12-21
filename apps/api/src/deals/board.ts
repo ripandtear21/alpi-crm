@@ -60,6 +60,8 @@ import {
 //   stage=<uuid>       этап (необязательно);
 //   owner=me|none|<id> ответственный: я, без ответственного (общая очередь), участник;
 //   contact=<uuid>     контакт — основной или участник сделки (карточка контакта, тикет 14);
+//   primary_contact=<uuid> только основной контакт (тикет crm-integrations-api/05): так сервис
+//                      находит открытую сделку человека в воронке; с contact= — оба условия;
 //   organization=<uuid> организация сделки (карточка организации, тикет 14);
 //   status=open|won|lost|any   по умолчанию у ключа API any — все, кроме удалённых, как в
 //                      Pipedrive (тикет crm-filters/37); у сессии open, а с условием по статусу
@@ -242,6 +244,8 @@ export interface DealFilters {
   ownerId?: string | null
   /** Контакт — основной или участник сделки. */
   contactId?: string
+  /** Только основной контакт сделки (`primary_contact`, тикет crm-integrations-api/05). */
+  primaryContactId?: string
   organizationId?: string
   /**
    * Сделка со ссылкой Pipedrive с этим id (`pipedrive_id`, тикет crm-pipedrive-sync/03): 0 или 1
@@ -318,6 +322,8 @@ async function readFilters(c: Ctx, ctx: DealContext): Promise<Result<DealFilters
   if (!stage.ok) return stage
   const contact = readUuidParam(c, 'contact')
   if (!contact.ok) return contact
+  const primaryContact = readUuidParam(c, 'primary_contact')
+  if (!primaryContact.ok) return primaryContact
   const organization = readUuidParam(c, 'organization')
   if (!organization.ok) return organization
   // Сделка по id Pipedrive (тикет crm-pipedrive-sync/03): номер ищет одну сделку, какой бы она
@@ -364,6 +370,7 @@ async function readFilters(c: Ctx, ctx: DealContext): Promise<Result<DealFilters
   if (pipeline.value !== undefined) filters.pipelineId = pipeline.value
   if (stage.value !== undefined) filters.stageId = stage.value
   if (contact.value !== undefined) filters.contactId = contact.value
+  if (primaryContact.value !== undefined) filters.primaryContactId = primaryContact.value
   if (organization.value !== undefined) filters.organizationId = organization.value
   if (pipedriveId !== undefined) filters.pipedriveId = pipedriveId
   if (owner !== undefined) {
@@ -409,6 +416,9 @@ export function dealsWhere(
         ),
       ]),
     )
+  }
+  if (filters.primaryContactId !== undefined) {
+    conditions.push(eb('deal.primary_contact_id', '=', filters.primaryContactId))
   }
   if (filters.organizationId !== undefined) {
     conditions.push(eb('deal.organization_id', '=', filters.organizationId))
