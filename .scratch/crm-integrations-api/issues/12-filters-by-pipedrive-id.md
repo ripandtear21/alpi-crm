@@ -1,7 +1,8 @@
 # Найти сохранённый фильтр по id Pipedrive: pipedrive_id в /v1/filters
 
 Type: task
-Status: open
+Status: claimed 2026-12-21T21:00Z
+Branch: crm-integrations-api/12
 Blocked by: —
 Source: решение владельца 2026-12-04 (эпик crm-integrations-api, пункт 2 — поиск по id Pipedrive); решение агента по возражению 2 критика, подтверждено владельцем 2026-12-04: поиск записей по id Pipedrive — в `crm-pipedrive-sync`, здесь — только фильтр (spec.md, «Решения владельца», пункт 3); .scratch/crm-integrations-api/spec.md («API по пробелам», 12); docs/research/integrations/catalogue.md (3.2 — `GET /deals?filter_id=`, фильтры 735, 101073, 420, 253; 5.2 пункт 0); после `crm-filters/09` (перенос фильтров заполняет `saved_filter.source_pipedrive_id`) — номер другого эпика в Blocked by не читается; после эпиков `crm-pipedrive-look` и `crm-pipedrive-sync` (новый порядок эпиков, решение владельца 2026-12-04: `crm-filters` → `crm-pipedrive-look` → `crm-pipedrive-sync` → этот эпик)
 
