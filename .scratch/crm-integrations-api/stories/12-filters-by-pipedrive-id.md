@@ -89,3 +89,33 @@ Code: `apps/api/src/saved-filters/routes.ts:109-127` · key lines: 114, 116, 117
 2. Почему одной готовой проверки `readPipedriveId` здесь мало?
    - Ответ: она допускает числа до 2^53 − 1, а столбец `source_pipedrive_id` — `integer`; число больше 2^31 − 1 дошло бы до базы и вернулось ошибкой 500.
    - Строки: `apps/api/src/saved-filters/routes.ts:114-120`
+
+## 6. Что нашёл review и что осталось
+
+> VERIFIED
+>
+> Тикет crm-integrations-api/12, голова 92363bcf.
+> - Перенесённый фильтр находится по `pipedrive_id` сессией и ключом API, в ответе прежнее `sourcePipedriveId`.
+> - Отбор стоит поверх видимости (`apps/api/src/saved-filters/store.ts:169-171`): чужой личный фильтр не находят ни коллега, ни администратор, ни ключ; фильтр чужого проекта ключом не находится. Невидимый фильтр неотличим от несуществующего: пустой список.
+> - Неверные значения, повтор параметра и числа больше 2^31 − 1 — 400 с path `pipedrive_id`; 2147483647 — пустой список.
+>
+> Проверено: тесты модуля saved-filters — 0 (64), gate fast — 0, story-check — 0; два мутанта (видимость снята, граница 2^53 − 1) — красные.
+>
+> Принятое отступление от тикета: код `INVALID_FILTER` вместо `INVALID_INPUT` — им маршрут уже отвечает на неверные `type` и `q`.
+>
+> CI: прогон 50916579851 на 5a15d9f8 (слияние свежего main, код тикета прежний) — зелёный.
+>
+> Could not verify: изоляцию проектов мутантом не проверяли, только тестом.
+> Consider: none
+> Noted: повтор параметра проверен разовой пробой, постоянного теста нет.
+> Dismissed: none
+> Review depth: low — default: the profile has no review.depth.wave, scale 2026-12
+> Review tokens: 79091
+
+Code: `apps/api/src/saved-filters/store.ts:169-171` · key lines: 169
+
+```ts
+    .where((eb) => visibleTo(eb, viewer))
+  if (text !== '') query = query.where('name', 'ilike', likePattern(text))
+  if (pipedriveId !== undefined) query = query.where('source_pipedrive_id', '=', pipedriveId)
+```
