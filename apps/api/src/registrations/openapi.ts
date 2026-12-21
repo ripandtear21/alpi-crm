@@ -135,6 +135,51 @@ const pageResponse = {
   },
 }
 
+/**
+ * Момент ISO 8601 с поясом (`Z` или `±HH:MM`). Год по UTC — 1–9999: другой `timestamptz` не
+ * примет, и запрос упал бы с 500.
+ */
+const MomentSchema = z.iso.datetime({ offset: true }).refine((value) => {
+  const year = new Date(value).getUTCFullYear()
+  return year >= 1 && year <= 9999
+})
+
+/** Параметры списка за период: `[from, to)` по времени прихода, источник, курсор. */
+export const RegistrationListQuerySchema = PageQuerySchema.extend({
+  from: MomentSchema.optional().openapi({
+    description:
+      'Начало периода (включительно) по времени прихода в CRM (`createdAt`), до миллисекунд',
+    example: '2026-11-04T00:00:00Z',
+  }),
+  to: MomentSchema.optional().openapi({
+    description: 'Конец периода (не включается); позже `from`',
+    example: '2026-11-05T00:00:00Z',
+  }),
+  source: IdSchema.optional().openapi({
+    description: 'Источник регистраций (`sourceId`)',
+    example: EXAMPLE_IDS.source,
+  }),
+}).refine(
+  ({ from, to }) => from === undefined || to === undefined || !(Date.parse(from) >= Date.parse(to)),
+  { path: ['from'] },
+)
+
+export type RegistrationListQuery = z.infer<typeof RegistrationListQuerySchema>
+
+export const listRegistrationsRoute = keyRoute({
+  method: 'get',
+  path: '/registrations',
+  tags: ['Регистрации'],
+  summary: 'Регистрации за период',
+  description:
+    'Регистрации, пришедшие в CRM в промежутке `[from, to)`, в порядке прихода (`createdAt`, затем `id`); курсорная выдача, новые встают в конец. Видны регистрации сделок в охвате чтения роли, без сделки — только с охватом «все». Имя, телефон, email, адрес страницы и referrer — null, а `extra` — пустой объект, если контакт вне охвата чтения контактов или у роли нет права «контакты: смотреть».\n\n**Регулярная выгрузка.** `createdAt` — начало приёма, а видна регистрация после его конца, поэтому она может появиться в выдаче позже соседних с большим `createdAt`: ушедший вперёд курсор её пропустит. Чтобы ничего не потерять, начинайте каждую следующую выгрузку с запасом — `from` на несколько минут раньше последнего полученного `createdAt` — и отбрасывайте уже полученные по `id`.',
+  middleware: [view],
+  request: { query: RegistrationListQuerySchema },
+  responses: {
+    200: { ...pageResponse[200], description: 'Страница регистраций в порядке прихода' },
+  },
+})
+
 export const getRegistrationRoute = keyRoute({
   method: 'get',
   path: '/registrations/{id}',

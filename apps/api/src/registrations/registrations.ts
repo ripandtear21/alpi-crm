@@ -9,13 +9,19 @@ import {
   type Outcome,
   ok,
   readLimit,
+  refusalHook,
   refuse,
   typed,
   UUID,
 } from '../contacts/http.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
 import { dealInScope } from '../deals/scope.ts'
-import { decodePageCursor, encodePageCursor, isoMicros } from '../filters/page.ts'
+import {
+  decodePageCursor,
+  encodePageCursor,
+  isoMicros,
+  type PagePosition,
+} from '../filters/page.ts'
 import type { PermissionsEnv } from '../middleware/permissions.ts'
 import { validationHook } from '../openapi/openapi.ts'
 import { requestViewer, type Viewer } from '../roles/scope.ts'
@@ -24,6 +30,8 @@ import {
   contactRegistrationsRoute,
   dealRegistrationsRoute,
   getRegistrationRoute,
+  listRegistrationsRoute,
+  type RegistrationListQuery,
   type RegistrationSchema,
 } from './openapi.ts'
 
@@ -52,7 +60,8 @@ type Result<T> = Outcome<T, RegistrationsErrorCode>
 /** Сортировка выдачи: новые сверху (время прихода в CRM, затем id). */
 const REGISTRATIONS_SORT = 'createdAt:desc'
 
-interface Reader {
+/** Кто читает регистрации: транзакция проекта, смотрящий и охваты его роли. */
+export interface Reader {
   db: Kysely<Database>
   viewer: Viewer
   dealScope: Scope
@@ -215,11 +224,36 @@ async function recordRegistrations(
   })
 }
 
+/** Регистрации периода `query` в охвате читателя, в порядке прихода, после позиции `after`. */
+export function selectPeriod(
+  _reader: Reader,
+  _query: Pick<RegistrationListQuery, 'from' | 'to' | 'source'>,
+  _after?: PagePosition,
+): ReturnType<typeof selectVisible> {
+  throw new Error('not implemented')
+}
+
+/** Страница регистраций за период (`GET /v1/registrations`), в порядке прихода. */
+async function listRegistrations(
+  c: Ctx,
+  query: RegistrationListQuery,
+): Promise<Result<Page<RegistrationView>>> {
+  const reader = await readerOf(c)
+  await selectPeriod(reader, query).execute()
+  throw new Error('not implemented')
+}
+
 /** Маршруты регистраций; монтируются на `/v1` (пути — полные: `/registrations/{id}`, …). */
 export function registrationsRoutes() {
   const respond = <T>(c: Ctx, outcome: Result<T>) =>
     typed(outcome.ok ? c.json(outcome.value as object, 200) : fail(c, outcome))
   const app = new OpenAPIHono<PermissionsEnv>()
+  app.openapi(
+    listRegistrationsRoute,
+    async (c) =>
+      respond(c, await listRegistrations(c, c.req.valid('query') as RegistrationListQuery)),
+    refusalHook('INVALID_INPUT'),
+  )
   app.openapi(
     getRegistrationRoute,
     async (c) => respond(c, await getRegistration(c, c.req.param('id') ?? '')),
