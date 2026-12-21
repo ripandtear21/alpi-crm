@@ -72,7 +72,7 @@ const EXAMPLE_IDS = {
   label: 'b6e1d3a9-4c7f-4e2a-9d8b-1f5c0a7e3b26',
 } as const
 
-const DEAL_EXAMPLE = {
+export const DEAL_EXAMPLE = {
   id: EXAMPLE_IDS.deal,
   title: 'Курс «Англійська B1» — Тестова Олена',
   pipelineId: EXAMPLE_IDS.pipeline,
@@ -219,6 +219,10 @@ export const DealSchema = z
         quantity: z.number(),
         unitPrice: z.number(),
         total: z.number(),
+        createdAt: IsoTime.openapi({
+          description:
+            'Когда строку добавили; у брони это и есть дата брони. Изменение строки его не сдвигает',
+        }),
       }),
     ),
     productsTotal: z.number(),

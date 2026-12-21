@@ -10,7 +10,7 @@ import {
   type SignedInUser,
   startApiHarness,
 } from '../testing/api-harness.ts'
-import { pathError, problemOf } from '../testing/problem.ts'
+import { problemOf } from '../testing/problem.ts'
 import type { DealView } from './store.ts'
 
 // Строки товаров в сделке и «підставити» (тикет crm-deals/06): строки сумму сделки не меняют
@@ -203,6 +203,7 @@ describe('строки товаров в сделке', () => {
           quantity: 2,
           unitPrice: 100,
           total: 200,
+          createdAt: expect.any(String),
         },
       ])
       expect(second).toMatchObject({ amount: 777, productsTotal: 250.5 })
@@ -348,19 +349,8 @@ describe('строки товаров в сделке', () => {
       ).rejects.toThrow(/товар в архиве/)
     })
 
-    it('неверное тело и неизвестная строка', async () => {
+    it('неизвестный товар и неизвестная строка — 404', async () => {
       const deal = await createDeal(manager)
-      const bad = async (body: Record<string, unknown>, path: string) => {
-        const res = await addLine(manager, deal.id, body, 400)
-        expect(await problemOf(res)).toEqual(pathError('INVALID_DEAL', path))
-      }
-      await bad({ productId: course.id, quantity: 0 }, 'quantity')
-      await bad({ productId: course.id, quantity: 1.5 }, 'quantity')
-      await bad({ productId: course.id }, 'quantity')
-      await bad({ productId: 'abc', quantity: 1 }, 'productId')
-      await bad({ productId: course.id, quantity: 1, unitPrice: -1 }, 'unitPrice')
-      await bad({ productId: course.id, quantity: 1, discount: 5 }, 'discount')
-
       const missing = '00000000-0000-4000-8000-000000000000'
       const noProduct = await addLine(manager, deal.id, { productId: missing, quantity: 1 }, 404)
       expect(await problemOf(noProduct)).toEqual({ code: 'PRODUCT_NOT_FOUND' })

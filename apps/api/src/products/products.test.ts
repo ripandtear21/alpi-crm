@@ -124,13 +124,18 @@ describe('каталог товаров', () => {
     await expectStatus(await call(admin, 'PUT', `/v1/products/${product.id}`, {}), 400)
   })
 
-  it('архивирует и возвращает из архива; архивный остаётся в списке с отметкой', async () => {
+  it('архивирует и возвращает из архива; архивный — в списке только с includeArchived=true, с отметкой', async () => {
     const product = await createProduct({ name: 'Старий курс', prices: { EUR: 1 } })
     const archived = await call(admin, 'PUT', `/v1/products/${product.id}`, { archived: true })
     await expectStatus(archived, 200)
     const archivedAt = ((await archived.json()) as ProductSummary).archivedAt
     expect(archivedAt).not.toBeNull()
-    expect((await list(admin)).find((p) => p.id === product.id)?.archivedAt).toBe(archivedAt)
+    const all = await call(admin, 'GET', '/v1/products?includeArchived=true')
+    await expectStatus(all, 200)
+    expect(
+      ((await all.json()) as ProductSummary[]).find((p) => p.id === product.id)?.archivedAt,
+    ).toBe(archivedAt)
+    expect((await list(admin)).map((p) => p.id)).not.toContain(product.id)
 
     const back = await call(admin, 'PUT', `/v1/products/${product.id}`, { archived: false })
     await expectStatus(back, 200)

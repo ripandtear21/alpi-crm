@@ -7,7 +7,7 @@ import {
   type ProductSummary,
   type ProductsErrorCode,
 } from '@alpi/shared'
-import { Hono } from 'hono'
+import { OpenAPIHono } from '@hono/zod-openapi'
 import { type Kysely, sql, type UpdateObject } from 'kysely'
 import {
   type Ctx,
@@ -15,11 +15,14 @@ import {
   type Outcome,
   ok,
   readBody,
+  refusalHook,
   refuse,
   requiredText,
+  typed,
   UUID,
 } from '../contacts/http.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
+import { getProductRoute, listProductsRoute } from './openapi.ts'
 
 // Каталог товаров проекта (тикет crm-deals/06; spec.md MVP, раздел 3.2 — `product`):
 // `/v1/products` (снаружи — /api/v1/products).
@@ -28,7 +31,8 @@ import { type PermissionsEnv, requirePermission } from '../middleware/permission
 //   создать — `create`, изменить название, цены и архив — `edit`.
 // - Цены в EUR, UAH и USD, любая может быть пустой. Без вариаций и скидок.
 // - Товар не удаляется, а уходит в архив: архивный не ставится в новую строку сделки
-//   (deals/lines.ts), старые строки с ним остаются. Список отдаёт и архивные — с отметкой.
+//   (deals/lines.ts), старые строки с ним остаются. Список отдаёт архивные, с отметкой, только
+//   с `?includeArchived=true`.
 
 /** numeric(14, 2): до триллиона без копейки. */
 const MAX_PRICE = 999_999_999_999.99
@@ -135,7 +139,7 @@ async function createProduct(c: Ctx): Promise<Result<ProductSummary>> {
     })
     .returning('id')
     .executeTakeFirstOrThrow()
-  return ok(productSummary(await selectProducts(db).where('id', '=', id).executeTakeFirstOrThrow()))
+  return findProduct(c, id)
 }
 
 async function updateProduct(c: Ctx, id: string): Promise<Result<ProductSummary>> {
@@ -149,18 +153,34 @@ async function updateProduct(c: Ctx, id: string): Promise<Result<ProductSummary>
     .where('id', '=', id)
     .executeTakeFirst()
   if (updated.numUpdatedRows === 0n) return refuse(404, 'PRODUCT_NOT_FOUND')
-  return ok(productSummary(await selectProducts(db).where('id', '=', id).executeTakeFirstOrThrow()))
+  return findProduct(c, id)
+}
+
+/** Один товар каталога, в том числе архивный. */
+async function findProduct(c: Ctx, id: string): Promise<Result<ProductSummary>> {
+  const row = UUID.test(id)
+    ? await selectProducts(c.get('db')).where('id', '=', id).executeTakeFirst()
+    : undefined
+  return row ? ok(productSummary(row)) : refuse(404, 'PRODUCT_NOT_FOUND')
 }
 
 /** Маршруты каталога товаров: `/v1/products`. */
 export function productsRoutes() {
   const respond = <T>(c: Ctx, outcome: Result<T>, status: 200 | 201 = 200) =>
     outcome.ok ? c.json(outcome.value as object, status) : fail(c, outcome)
-  return new Hono<PermissionsEnv>()
-    .get('/', requirePermission('products', 'view'), async (c) => {
-      const rows = await selectProducts(c.get('db')).orderBy('name').orderBy('id').execute()
-      return c.json<ProductSummary[]>(rows.map(productSummary))
-    })
+  const app = new OpenAPIHono<PermissionsEnv>({ defaultHook: refusalHook('INVALID_INPUT') })
+  app.openapi(listProductsRoute, async (c) => {
+    let query = selectProducts(c.get('db'))
+    if (c.req.valid('query').includeArchived !== 'true') {
+      query = query.where('archived_at', 'is', null)
+    }
+    const rows = await query.orderBy('name').orderBy('id').execute()
+    return typed(c.json<ProductSummary[]>(rows.map(productSummary)))
+  })
+  app.openapi(getProductRoute, async (c) =>
+    typed(respond(c, await findProduct(c, c.req.param('id') ?? ''))),
+  )
+  return app
     .post('/', requirePermission('products', 'create'), async (c) =>
       respond(c, await createProduct(c), 201),
     )

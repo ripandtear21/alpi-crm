@@ -10,6 +10,7 @@ import {
   type DealRow,
   type DealView,
   dealView,
+  MAX_AMOUNT,
   type Result,
   writableDeal,
 } from './store.ts'
@@ -27,9 +28,7 @@ import {
 // - Каждое изменение строк пишется в историю сделки полем products: «было → стало» всем списком.
 
 /** Наибольшее количество в строке. */
-const MAX_QUANTITY = 1_000_000
-/** numeric(14, 2) суммы сделки: до триллиона без копейки. */
-const MAX_AMOUNT = 999_999_999_999.99
+export const MAX_QUANTITY = 1_000_000
 
 const invalid = (path: string) => refuse(400, 'INVALID_DEAL', { path })
 

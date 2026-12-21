@@ -31,9 +31,9 @@ import { countItems, type PlannedItem, writeItems } from './report.ts'
 // - Какие записи — из history_operation_record откатываемых операций (не из change_log:
 //   окончательное удаление стирает историю записи, а затронутое остаётся).
 // - Поле возвращается к `before` первой строки истории откатываемых операций, если после их
-//   последней строки по этому полю нет строк других операций или ручных правок; иначе —
-//   CHANGED_AFTER с автором и временем самой поздней такой строки (по истории, а не сравнением
-//   значений — решено без владельца, подтвердить).
+//   последней строки по этому полю нет строк других операций или ручных правок (строки самого
+//   отката — не чужие); иначе — CHANGED_AFTER с автором и временем самой поздней такой строки (по
+//   истории, а не сравнением значений — решено без владельца, подтвердить).
 // - Запись целиком: нет строки — PURGED, а удалённая окончательно самими откатываемыми операциями
 //   (строка истории `deleted` заметки ключа, записанная до тикета 12) — NOT_UNDOABLE; вне прав — NO_PERMISSION; слита —
 //   MERGED; в корзине не из-за откатываемых операций — TRASHED_AFTER. Созданная операцией — в
@@ -447,6 +447,10 @@ async function planGroup(
     if (row.settled) settled.add(`${row.entity_id}/${row.field}`)
   }
 
+  // Свои правки — откатываемых операций и самого отката: удаление строки товаров откатом пишет
+  // строку `products` в историю сделки раньше, чем доходит очередь самой сделки (ENTITY_ORDER).
+  const ownIds = [...operationIds, ctx.undoId]
+
   // Поле → самая поздняя строка другой операции или ручной правки не раньше последней строки
   // откатываемых операций (одна транзакция — одна операция, поэтому равное время — тоже чужое).
   const later = await sql<LaterRow>`
@@ -461,7 +465,7 @@ async function planGroup(
       group by entity_id, field
     ) t on t.entity_id = c.entity_id and t.field = c.field
     where c.entity_type = ${type} and ${at('c.')} >= t.last_at and c.source is null
-      and (c.operation_id is null or not ${anyOf('c.operation_id', operationIds)})
+      and (c.operation_id is null or not ${anyOf('c.operation_id', ownIds)})
     order by c.entity_id, c.field, ${at('c.')} desc
   `.execute(trx)
   const conflicts = new Map<string, Map<string, LaterRow>>()
@@ -471,11 +475,9 @@ async function planGroup(
     conflicts.set(row.entity_id, fields)
   }
 
-  // Созданное: самая поздняя правка после создания от любого автора, кроме откатываемых операций
-  // и самого отката (строка `products`, которую пишет удаление строки товаров откатом, — не
-  // правка сделки). «После» — по времени вставки строки правки: created_at — начало транзакции
-  // создания, а правка из транзакции, начатой раньше создания, записана всё равно после него.
-  const ownIds = [...operationIds, ctx.undoId]
+  // Созданное: самая поздняя правка после создания от любого автора, кроме своих (ownIds).
+  // «После» — по времени вставки строки правки: created_at — начало транзакции создания, а правка
+  // из транзакции, начатой раньше создания, записана всё равно после него.
   const edited = new Map<string, LaterRow>()
   if (createdIds.length > 0) {
     const rows = await sql<LaterRow>`
