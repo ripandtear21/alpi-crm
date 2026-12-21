@@ -130,6 +130,7 @@ export async function up(db: Kysely<unknown>): Promise<void> {
 ## 8. Как проверено
 
 - `pnpm vitest run apps/api/src/registrations` — exit 0, 2 файла, 39 тестов; прежний `registrations.test.ts` не менялся.
+- `pnpm vitest run packages/db/src/project-isolation.test.ts` — exit 0: миграция 0062 применяется, откатывается и применяется заново.
 - `gate fast` — exit 0 (lint и typecheck).
 - 20 мутантов в копии дерева. 19 красные сразу. «Порядок без id» выжил: порядок давал сам индекс. Тест дополнен чтением без индексов, и мутант стал красным.
 

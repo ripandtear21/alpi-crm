@@ -22,22 +22,23 @@ Source: решение владельца 2026-12-04 (эпик crm-integrations-
 
 - новая миграция в `packages/db/migrations/` (только индекс)
 - `apps/api/src/registrations/**`
+- `packages/db/src/project-isolation.test.ts` — новая миграция в списках миграций
 - тесты рядом; тест ключом — по образцу `apps/api/src/deals/api-key.test.ts`
 
 ## Done when
 
 - [ ] Тест на embedded PostgreSQL: 120 регистраций за три дня — выдача за сутки по 50 на страницу проходит все строки суток ровно один раз в порядке прихода; регистрация, пришедшая после первой страницы, попадает в конец выдачи.
-  - evidence: test-run pass · `pnpm vitest run apps/api/src/registrations` exit 0 · mac - · bcea11550680ac715fe20ca589d0220fdb40941d
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/registrations` exit 0 · mac - · 58d2b66c33e36b083a6242e6aaf90920f88bc0c9
 - [ ] Тест охвата: ключ с охватом сделок «свои» видит только регистрации сделок общей очереди; регистрация без сделки — только с охватом «все»; роль без «контакты: смотреть» получает `name`, `phone`, `email`, `pageUrl`, `referrer` — `null`, `extra` — `{}`.
-  - evidence: test-run pass · `pnpm vitest run apps/api/src/registrations` exit 0 · mac - · bcea11550680ac715fe20ca589d0220fdb40941d
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/registrations` exit 0 · mac - · 58d2b66c33e36b083a6242e6aaf90920f88bc0c9
 - [ ] Тест изоляции: регистрации проекта A ключом проекта B не видны.
-  - evidence: test-run pass · `pnpm vitest run apps/api/src/registrations` exit 0 · mac - · bcea11550680ac715fe20ca589d0220fdb40941d
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/registrations` exit 0 · mac - · 58d2b66c33e36b083a6242e6aaf90920f88bc0c9
 - [ ] `from` позже `to`, неверный `cursor`, `limit=500` — `400` с `path`.
-  - evidence: test-run pass · `pnpm vitest run apps/api/src/registrations` exit 0 · mac - · bcea11550680ac715fe20ca589d0220fdb40941d
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/registrations` exit 0 · mac - · 58d2b66c33e36b083a6242e6aaf90920f88bc0c9
 - [ ] План запроса на 10 000 регистраций использует новый индекс (`explain` в тесте или в «Результат»).
-  - evidence: test-run pass · `pnpm vitest run apps/api/src/registrations` exit 0 · mac - · bcea11550680ac715fe20ca589d0220fdb40941d
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/registrations` exit 0 · mac - · 58d2b66c33e36b083a6242e6aaf90920f88bc0c9
 - [ ] `GET /v1/openapi.json` описывает маршрут.
-  - evidence: test-run pass · `pnpm vitest run apps/api/src/registrations` exit 0 · mac - · bcea11550680ac715fe20ca589d0220fdb40941d
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/registrations` exit 0 · mac - · 58d2b66c33e36b083a6242e6aaf90920f88bc0c9
 - [ ] `pnpm verify` зелёный (CI).
 
 Проверка: max-review и линза безопасности (`security`) — выгрузка персональных данных ключом, охват.
