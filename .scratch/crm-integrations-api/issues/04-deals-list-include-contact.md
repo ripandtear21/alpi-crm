@@ -1,7 +1,8 @@
 # Телефоны и email основного контакта в списке сделок: include=contact
 
 Type: task
-Status: open
+Status: claimed 2026-12-21T21:34Z
+Branch: crm-integrations-api/04
 Risk: high
 Blocked by: 05
 Source: решение владельца 2026-12-04 (эпик crm-integrations-api, пункт 2 — телефон контакта в списке сделок); .scratch/crm-integrations-api/spec.md («API по пробелам», 04); docs/research/integrations/catalogue.md (3.2 — «Телефон и имя контакта в списке сделок»); docs/research/integrations/calls-webinars-bots.md (auto-call-alpi берёт телефоны из ответа списка); после 05 — оба правят `apps/api/src/deals/board.ts` и `openapi.ts`; после эпиков `crm-pipedrive-look` и `crm-pipedrive-sync` (новый порядок эпиков, решение владельца 2026-12-04: `crm-filters` → `crm-pipedrive-look` → `crm-pipedrive-sync` → этот эпик)
