@@ -245,7 +245,7 @@ async function recordRegistrations(
   return ok(await pageOf(reader, query, limit, REGISTRATIONS_SORT))
 }
 
-/** Регистрации периода `period` в охвате читателя, в порядке прихода, после позиции `after`. */
+/** Регистрации за `[from, to)` в охвате читателя, в порядке прихода, после позиции `after`. */
 export function selectPeriod(
   reader: Reader,
   { from, to, source }: Pick<RegistrationListQuery, 'from' | 'to' | 'source'>,

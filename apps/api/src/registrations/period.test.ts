@@ -7,7 +7,7 @@ import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/
 import { createApiKey, createRole, type KeyClient } from '../testing/api-key.ts'
 import { pathError, problemOf } from '../testing/problem.ts'
 import { RegistrationSchema } from './openapi.ts'
-import { type RegistrationView, selectPeriod } from './registrations.ts'
+import { type Reader, type RegistrationView, selectPeriod } from './registrations.ts'
 
 // `GET /v1/registrations` (тикет crm-integrations-api/03) сессией и ключом API на настоящем
 // PostgreSQL; API ходит ролью приложения, регистрации пишутся служебным подключением. Период и
@@ -22,6 +22,14 @@ function permissions(change: (p: RolePermissions) => void = () => {}): RolePermi
 }
 
 type Client = (path: string) => Promise<Response>
+
+/** Читатель-ключ с охватом сделок `dealScope` — для проверок самого запроса. */
+const readerFor = (db: Reader['db'], dealScope: Reader['dealScope']): Reader => ({
+  db,
+  viewer: { userId: null, teamUserIds: [] },
+  dealScope,
+  contactScope: null,
+})
 
 describe('регистрации за период', () => {
   let h: ApiHarness
@@ -249,15 +257,22 @@ describe('регистрации за период', () => {
       const micros = ['.123001Z', '.123002Z', '.123500Z', '.123999Z']
       const expected: string[] = []
       for (const part of micros) expected.push(await register(deal, `${second}${part}`))
-      // И четыре строки одного момента: порядок между ними — по id.
+      // И восемь строк одного момента: порядок между ними — по id.
       const same: string[] = []
-      for (let i = 0; i < 4; i++) same.push(await register(deal, `${second}.124000Z`))
+      for (let i = 0; i < 8; i++) same.push(await register(deal, `${second}.124000Z`))
       expected.push(...same.sort())
 
       for (const limit of ['1', '2', '3']) {
         const pages = await walk(byKey(full), { from: day.from, to: day.to, limit })
         expect(pages.flat(), `limit=${limit}`).toEqual(expected)
       }
+      // Порядок по id задаёт сам запрос, а не индекс, который выбрал планировщик.
+      const rows = await withProject(h.appDb, projectA, async (db) => {
+        await sql`set local enable_indexscan = off`.execute(db)
+        await sql`set local enable_bitmapscan = off`.execute(db)
+        return selectPeriod(readerFor(db, 'all'), { from: day.from, to: day.to }).execute()
+      })
+      expect(rows.map((r) => r.id)).toEqual(expected)
     })
 
     it('оба края необязательны; пояс в значении учитывается; createdAt строки годится как from', async () => {
@@ -512,12 +527,7 @@ describe('регистрации за период', () => {
       // Ролью приложения и в контексте проекта: в плане участвует условие row-level security.
       const plan = await withProject(h.appDb, projectA, async (db) => {
         const query = selectPeriod(
-          {
-            db,
-            viewer: { userId: null, teamUserIds: [] },
-            dealScope: 'own',
-            contactScope: null,
-          },
+          readerFor(db, 'own'),
           { from: day.from, to: day.to },
           position,
         ).limit(51)
