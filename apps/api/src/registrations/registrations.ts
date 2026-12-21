@@ -9,13 +9,21 @@ import {
   type Outcome,
   ok,
   readLimit,
+  refusalHook,
   refuse,
   typed,
   UUID,
 } from '../contacts/http.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
 import { dealInScope } from '../deals/scope.ts'
-import { decodePageCursor, encodePageCursor, isoMicros } from '../filters/page.ts'
+import {
+  afterPosition,
+  decodePageCursor,
+  encodePageCursor,
+  isoMicros,
+  type PagePosition,
+  timeKey,
+} from '../filters/page.ts'
 import type { PermissionsEnv } from '../middleware/permissions.ts'
 import { validationHook } from '../openapi/openapi.ts'
 import { requestViewer, type Viewer } from '../roles/scope.ts'
@@ -24,11 +32,15 @@ import {
   contactRegistrationsRoute,
   dealRegistrationsRoute,
   getRegistrationRoute,
+  listRegistrationsRoute,
+  PERIOD_SORT,
+  type RegistrationListQuery,
   type RegistrationSchema,
 } from './openapi.ts'
 
 // Чтение регистраций (тикет crm-intake/09): `/v1/registrations/:id`, `/v1/deals/:id/registrations`
-// и `/v1/contacts/:id/registrations`; открыты ключу API и карточкам apps/web.
+// и `/v1/contacts/:id/registrations`; открыты ключу API и карточкам apps/web. Выгрузка за период —
+// `/v1/registrations` (тикет crm-integrations-api/03) — по тем же правилам видимости.
 //
 // - Регистрация видна тому, кто видит её сделку: право «сделки: смотреть» (на маршруте) и сделка
 //   в охвате чтения, не в корзине и не слитая; иначе 404, как несуществующая (решено без
@@ -42,6 +54,10 @@ import {
 //   это адрес страницы и referrer (в строке запроса бывают email и телефон) и `extra` — пустой
 //   объект: туда попадают неизвестные ключи и поля не той формы (телефон массивом); так же
 //   скрыты лишние ключи просмотра вебинара (`view.extra` — null).
+// - Выгрузка за период — в порядке прихода (created_at, id), курсор — до микросекунд. created_at —
+//   начало транзакции приёма, а видна строка после её фиксации: зафиксированную позже соседней с
+//   большим created_at курсор, уже прошедший соседнюю, пропустит. Поэтому описание маршрута велит
+//   начинать следующую выгрузку с запасом по `from` и отбрасывать повторы по id.
 // - Чужой проект: запросы идут в транзакции проекта, RLS отдаёт только его строки.
 
 export type RegistrationView = z.infer<typeof RegistrationSchema>
@@ -49,10 +65,11 @@ export type RegistrationView = z.infer<typeof RegistrationSchema>
 type RegistrationsErrorCode = EntityErrorCode | 'REGISTRATION_NOT_FOUND' | 'INVALID_INPUT'
 type Result<T> = Outcome<T, RegistrationsErrorCode>
 
-/** Сортировка выдачи: новые сверху (время прихода в CRM, затем id). */
+/** Сортировка регистраций сделки и контакта: новые сверху (время прихода в CRM, затем id). */
 const REGISTRATIONS_SORT = 'createdAt:desc'
 
-interface Reader {
+/** Кто читает регистрации: транзакция проекта, смотрящий и охваты его роли. */
+export interface Reader {
   db: Kysely<Database>
   viewer: Viewer
   dealScope: Scope
@@ -173,6 +190,35 @@ async function getRegistration(c: Ctx, id: string): Promise<Result<RegistrationV
 }
 
 /**
+ * Позиция из `?cursor=` для сортировки `sort`: undefined — курсора нет, null — не тот. Год 0
+ * проходит проверку формы курсора, но `timestamptz` его не примет: ответ был бы 500.
+ */
+function readCursor(raw: string | undefined, sort: string): PagePosition | null | undefined {
+  if (raw === undefined) return undefined
+  const position = decodePageCursor(raw, sort, 'timestamptz')
+  return position && !position.v.startsWith('0000') ? position : null
+}
+
+/** Страница из `limit` строк упорядоченного запроса `query` и курсор следующей. */
+async function pageOf(
+  reader: Reader,
+  query: ReturnType<typeof selectVisible>,
+  limit: number,
+  sort: string,
+): Promise<Page<RegistrationView>> {
+  const rows = await query.limit(limit + 1).execute()
+  const page = rows.slice(0, limit)
+  const last = page.at(-1)
+  return {
+    data: await toViews(reader, page),
+    next_cursor:
+      rows.length > limit && last
+        ? encodePageCursor(sort, { v: last.cursor_at, id: last.id })
+        : null,
+  }
+}
+
+/**
  * Страница регистраций записи `type` с id `id` (сделка или контакт в охвате чтения), новые
  * сверху.
  */
@@ -184,12 +230,8 @@ async function recordRegistrations(
   // Форму `limit` уже проверила схема маршрута (PageQuerySchema); курсор разбирается здесь.
   const limit = readLimit(c.req.query('limit'))
   if (limit === undefined) return refuse(400, 'INVALID_INPUT', { path: 'limit' })
-  const rawCursor = c.req.query('cursor')
-  const cursor =
-    rawCursor === undefined
-      ? undefined
-      : decodePageCursor(rawCursor, REGISTRATIONS_SORT, 'timestamptz')
-  if (rawCursor !== undefined && !cursor) return refuse(400, 'INVALID_INPUT', { path: 'cursor' })
+  const cursor = readCursor(c.req.query('cursor'), REGISTRATIONS_SORT)
+  if (cursor === null) return refuse(400, 'INVALID_INPUT', { path: 'cursor' })
   const entity = await entityFor(c, type, id, 'read')
   if (!entity.ok) return entity
   const reader = await readerOf(c)
@@ -197,22 +239,37 @@ async function recordRegistrations(
     .where(type === 'deal' ? 'r.deal_id' : 'r.contact_id', '=', entity.value.id)
     .orderBy('r.created_at', 'desc')
     .orderBy('r.id', 'desc')
-    .limit(limit + 1)
   if (cursor) {
-    query = query.where(
-      sql<SqlBool>`(r.created_at, r.id) < (${cursor.v}::timestamptz, ${cursor.id}::uuid)`,
-    )
+    query = query.where(afterPosition(timeKey('r.created_at'), 'desc', 'r.id', cursor))
   }
-  const rows = await query.execute()
-  const page = rows.slice(0, limit)
-  const last = page.at(-1)
-  return ok({
-    data: await toViews(reader, page),
-    next_cursor:
-      rows.length > limit && last
-        ? encodePageCursor(REGISTRATIONS_SORT, { v: last.cursor_at, id: last.id })
-        : null,
-  })
+  return ok(await pageOf(reader, query, limit, REGISTRATIONS_SORT))
+}
+
+/** Регистрации за `[from, to)` в охвате читателя, в порядке прихода, после позиции `after`. */
+export function selectPeriod(
+  reader: Reader,
+  { from, to, source }: Pick<RegistrationListQuery, 'from' | 'to' | 'source'>,
+  after?: PagePosition,
+) {
+  // К UTC через Date: пояс дальше ±15:59 схема пропускает, а timestamptz — нет.
+  const moment = (value: string) => sql`${new Date(value).toISOString()}::timestamptz`
+  let query = selectVisible(reader).orderBy('r.created_at').orderBy('r.id')
+  if (from !== undefined) query = query.where(sql<SqlBool>`r.created_at >= ${moment(from)}`)
+  if (to !== undefined) query = query.where(sql<SqlBool>`r.created_at < ${moment(to)}`)
+  if (source !== undefined) query = query.where('r.intake_source_id', '=', source)
+  if (after) query = query.where(afterPosition(timeKey('r.created_at'), 'asc', 'r.id', after))
+  return query
+}
+
+/** Страница регистраций за период (`GET /v1/registrations`), в порядке прихода. */
+async function listRegistrations(
+  c: Ctx,
+  query: RegistrationListQuery,
+): Promise<Result<Page<RegistrationView>>> {
+  const cursor = readCursor(query.cursor, PERIOD_SORT)
+  if (cursor === null) return refuse(400, 'INVALID_INPUT', { path: 'cursor' })
+  const reader = await readerOf(c)
+  return ok(await pageOf(reader, selectPeriod(reader, query, cursor), query.limit, PERIOD_SORT))
 }
 
 /** Маршруты регистраций; монтируются на `/v1` (пути — полные: `/registrations/{id}`, …). */
@@ -220,6 +277,12 @@ export function registrationsRoutes() {
   const respond = <T>(c: Ctx, outcome: Result<T>) =>
     typed(outcome.ok ? c.json(outcome.value as object, 200) : fail(c, outcome))
   const app = new OpenAPIHono<PermissionsEnv>()
+  app.openapi(
+    listRegistrationsRoute,
+    async (c) =>
+      respond(c, await listRegistrations(c, c.req.valid('query') as RegistrationListQuery)),
+    refusalHook('INVALID_INPUT'),
+  )
   app.openapi(
     getRegistrationRoute,
     async (c) => respond(c, await getRegistration(c, c.req.param('id') ?? '')),
