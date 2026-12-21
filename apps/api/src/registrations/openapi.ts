@@ -1,4 +1,5 @@
 import { z } from '@hono/zod-openapi'
+import { encodePageCursor } from '../filters/page.ts'
 import { requirePermission } from '../middleware/permissions.ts'
 import {
   IdSchema,
@@ -21,6 +22,9 @@ const EXAMPLE_IDS = {
   contact: '2e7c9a4b-5f1d-4c8e-a3b6-8d0f1e2c7a95',
   deal: '3f6b2c1e-8a4d-4e7f-9b21-5c0d7e9a1b42',
 } as const
+
+/** Сортировка выдачи за период (часть курсора): в порядке прихода. */
+export const PERIOD_SORT = 'createdAt:asc'
 
 const text = (description: string) => z.string().nullable().openapi({ description })
 
@@ -135,13 +139,66 @@ const pageResponse = {
   },
 }
 
+/**
+ * Момент ISO 8601 с поясом (`Z` или `±HH:MM`). Год по UTC — 1–9999: другой `timestamptz` не
+ * примет, и запрос упал бы с 500. Пояса дальше ±15:59 он тоже не примет, поэтому в запрос идёт
+ * момент, приведённый к UTC (selectPeriod).
+ */
+const MomentSchema = z.iso.datetime({ offset: true }).refine((value) => {
+  const year = new Date(value).getUTCFullYear()
+  return year >= 1 && year <= 9999
+})
+
+/** Курсор из описания: порядок выдачи — часть курсора, пример списков «новые сверху» дал бы 400. */
+const PERIOD_CURSOR_EXAMPLE = encodePageCursor(PERIOD_SORT, {
+  v: '2026-11-04T10:20:00.000000Z',
+  id: EXAMPLE_IDS.registration,
+})
+
+/** Параметры списка за период: `[from, to)` по времени прихода, источник, курсор. */
+const RegistrationListQuerySchema = PageQuerySchema.extend({
+  from: MomentSchema.optional().openapi({
+    description:
+      'Начало периода (включительно) по времени прихода в CRM (`createdAt`), до миллисекунд',
+    example: '2026-11-04T00:00:00Z',
+  }),
+  to: MomentSchema.optional().openapi({
+    description: 'Конец периода (не включается); позже `from`',
+    example: '2026-11-05T00:00:00Z',
+  }),
+  source: IdSchema.optional().openapi({
+    description: 'Источник регистраций (`sourceId`)',
+    example: EXAMPLE_IDS.source,
+  }),
+  cursor: PageQuerySchema.shape.cursor.openapi({ example: PERIOD_CURSOR_EXAMPLE }),
+}).refine(
+  ({ from, to }) => from === undefined || to === undefined || !(Date.parse(from) >= Date.parse(to)),
+  { path: ['from'] },
+)
+
+export type RegistrationListQuery = z.infer<typeof RegistrationListQuerySchema>
+
+export const listRegistrationsRoute = keyRoute({
+  method: 'get',
+  path: '/registrations',
+  tags: ['Регистрации'],
+  summary: 'Регистрации за период',
+  description:
+    'Регистрации, пришедшие в CRM в промежутке `[from, to)`, в порядке прихода (`createdAt`, затем `id`); курсорная выдача, новые обычно встают в конец. Видны регистрации сделок в охвате чтения роли, без сделки — только с охватом «все». Имя, телефон (и `phoneRaw`, `dialCode`), email, адрес страницы, referrer и `view.extra` — null, а `extra` — пустой объект, если контакт вне охвата чтения контактов или у роли нет права «контакты: смотреть».\n\nНа последней странице `next_cursor` — null. Чтобы снизить риск пропуска, следующую выгрузку начинайте с `from` на 10 минут раньше последнего полученного `createdAt` и отбрасывайте повторы по `id`: регистрация видна после конца приёма и может встать раньше уже полученных.',
+  middleware: [view],
+  request: { query: RegistrationListQuerySchema },
+  responses: {
+    200: { ...pageResponse[200], description: 'Страница регистраций в порядке прихода' },
+  },
+})
+
 export const getRegistrationRoute = keyRoute({
   method: 'get',
   path: '/registrations/{id}',
   tags: ['Регистрации'],
   summary: 'Регистрация',
   description:
-    'Регистрация видна тому, кто видит её сделку (право «сделки: смотреть» и охват чтения); иначе 404, как несуществующая. Регистрация без сделки (сделку удалили окончательно) видна только с охватом «все». Имя, телефон, email, адрес страницы и referrer — null, а `extra` — пустой объект, если контакт вне охвата чтения контактов.',
+    'Регистрация видна тому, кто видит её сделку (право «сделки: смотреть» и охват чтения); иначе 404, как несуществующая. Регистрация без сделки (сделку удалили окончательно) видна только с охватом «все». Имя, телефон (и `phoneRaw`, `dialCode`), email, адрес страницы, referrer и `view.extra` — null, а `extra` — пустой объект, если контакт вне охвата чтения контактов или у роли нет права «контакты: смотреть».',
   middleware: [view],
   request: { params: pathParams({ id: EXAMPLE_IDS.registration }) },
   responses: {
