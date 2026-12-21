@@ -15,7 +15,7 @@ import {
   ProblemSchema,
   pageSchema,
 } from '../openapi/openapi.ts'
-import { ARCHIVED_FILTERS, STATUS_FILTERS } from './board.ts'
+import { ARCHIVED_FILTERS, DEAL_INCLUDES, STATUS_FILTERS } from './board.ts'
 import { MAX_LABELS_PER_DEAL } from './labels.ts'
 import {
   DATE,
@@ -313,6 +313,30 @@ const BoardDealSchema = z
       description:
         'Колонки `organization.custom.<код>`: значения пользовательских полей организации сделки по коду — только запрошенные в `columns`; `{}` — организации нет',
     }),
+    contact: z
+      .object({
+        id: Id,
+        name: z.string(),
+        phones: z.array(
+          z.object({ phone: z.string().openapi({ description: 'E.164' }), isPrimary: z.boolean() }),
+        ),
+        emails: z.array(z.object({ email: z.string(), isPrimary: z.boolean() })),
+      })
+      .nullable()
+      .optional()
+      .openapi({
+        description:
+          'Основной контакт сделки со всеми телефонами и email, основные — первыми. Есть, только с `include=contact`; null — у роли нет права смотреть контакты, контакт вне её охвата контактов, в корзине или слит с другим',
+        example: {
+          id: EXAMPLE_IDS.contact,
+          name: 'Олена Тестова',
+          phones: [
+            { phone: '+380670000001', isPrimary: true },
+            { phone: '+380500000001', isPrimary: false },
+          ],
+          emails: [{ email: 'olena@example.com', isPrimary: true }],
+        },
+      }),
   })
   .openapi('DealListItem')
 
@@ -347,6 +371,10 @@ const ListQuerySchema = PageQuerySchema.extend({
   columns: z.string().optional().openapi({
     description:
       'Колонки списка через запятую, как у выгрузки: значения полей основного контакта и организации сделки отдаются только для перечисленных — `contact.phone`, `contact.email`, `organization.address`, `organization.website`, `contact.custom.<код>`, `organization.custom.<код>` (свойства contactPhone, contactEmail, contactCustom, organizationAddress, organizationWebsite, organizationCustom). Остальные свойства сделки отдаются всегда. Незнакомая колонка — 400; поле, которого роль не видит (скрытая группа, архив, нет права смотреть контакты или организации), — 422 CUSTOM_FIELD_UNKNOWN. Сортировки по этим колонкам нет',
+  }),
+  include: z.enum(DEAL_INCLUDES).optional().openapi({
+    description:
+      '`contact` — у каждой сделки поле `contact`: основной контакт со всеми телефонами и email. Без параметра поля нет; другое значение — 400',
   }),
   sort: z.string().optional().openapi({
     description:
@@ -509,8 +537,13 @@ export const listDealsRoute = keyRoute({
   },
 })
 
-/** Параметры счётчика — те же, что у выдачи, без страницы, курсора и колонок. */
-const CountQuerySchema = ListQuerySchema.omit({ limit: true, cursor: true, columns: true })
+/** Параметры счётчика — те же, что у выдачи, без страницы, курсора, колонок и include. */
+const CountQuerySchema = ListQuerySchema.omit({
+  limit: true,
+  cursor: true,
+  columns: true,
+  include: true,
+})
 
 const ListCountSchema = z
   .object({
