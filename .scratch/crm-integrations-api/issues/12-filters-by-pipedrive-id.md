@@ -19,12 +19,23 @@ Source: решение владельца 2026-12-04 (эпик crm-integrations-
 ## Done when
 
 - [ ] Тест на embedded PostgreSQL: перенесённый фильтр с `source_pipedrive_id = 735` находится по `pipedrive_id=735` сессией и ключом; в ответе существующее `sourcePipedriveId: 735`; нового поля `pipedriveId` в ответе нет.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/saved-filters` exit 0 · mac - · 44a9347a56c5f5f99fdd7ba5bee0df41c887aa8e
 - [ ] Тест видимости: личный фильтр другого пользователя с этим id не находится (пустой список).
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/saved-filters` exit 0 · mac - · 44a9347a56c5f5f99fdd7ba5bee0df41c887aa8e
 - [ ] Тест изоляции: фильтр проекта A с id 735 ключом проекта B не находится; у B свой фильтр с тем же id находится.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/saved-filters` exit 0 · mac - · 44a9347a56c5f5f99fdd7ba5bee0df41c887aa8e
 - [ ] `pipedrive_id=abc` — `400`.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/saved-filters` exit 0 · mac - · 44a9347a56c5f5f99fdd7ba5bee0df41c887aa8e
 - [ ] `GET /v1/openapi.json` описывает параметр `pipedrive_id`.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/saved-filters` exit 0 · mac - · 44a9347a56c5f5f99fdd7ba5bee0df41c887aa8e
 - [ ] `pnpm verify` зелёный (CI).
 
 Проверка: линза безопасности (`security`) — видимость фильтров.
 
 ## Результат
+
+- `GET /v1/filters?type=…&pipedrive_id=…` отдаёт 0 или 1 видимый смотрящему фильтр с этим `source_pipedrive_id` (уникальный индекс `saved_filter_pipedrive_once` — по проекту, сущности и id). Отбор добавлен к прежнему запросу `listVisibleFilters` (`apps/api/src/saved-filters/store.ts`), условие видимости не менялось. `type` по-прежнему обязателен; тот же id у фильтра другой сущности под чужим `type` не находится.
+- Значение разбирает готовая `readPipedriveId` (`apps/api/src/contacts/contacts.ts`). Граница сверху своя — 2^31 − 1 (`SOURCE_PIPEDRIVE_ID_MAX`): столбец `source_pipedrive_id` — `integer`, а у сделок, контактов и организаций id хранится текстом и допускается до 2^53 − 1. Большее число — `400`, а не ошибка базы.
+- Нового поля в ответе нет: `sourcePipedriveId` уже описан в `openapi.ts` и заполняется в `service.ts` (номера строк в пункте 2 устарели).
+- Тесты — `apps/api/src/saved-filters/pipedrive-id.test.ts`; прежние тесты модуля не менялись.
+- Решено без владельца, подтвердить: код отказа — `400 INVALID_FILTER` с `path: pipedrive_id`, а не `INVALID_INPUT`, как в пункте 1. Этим кодом `/v1/filters` уже отвечает на неверные `type` и `q`; второй код у одного маршрута усложнил бы разбор ошибок клиенту. У сделок, контактов и организаций отказ `pipedrive_id` тоже идёт кодом своего маршрута.
