@@ -35,6 +35,7 @@ Source: решение владельца 2026-12-04 (эпик crm-integrations-
   - evidence: test-run pass · `zsh -f grep.sh docs/setup/integrations-api.md` (0 совпадений) exit 0 · mac - · 3d3c827cda8e0bb39cc4b8731afe845ba80e6ed9
   - evidence: test-run pass · `zsh -f grep.sh docs/setup/integrations-api.md` (0 совпадений) exit 0 · mac - · 9dd8d1680eec7dd5857e7dfed83de7316bc5b50a
   - evidence: test-run pass · `zsh -f grep.sh docs/setup/integrations-api.md` (0 совпадений, итоговый текст) exit 0 · mac - · cfb7aef102c246aff0100e8be554119af7f9a15f
+  - evidence: test-run pass · `zsh -f grep.sh docs/setup/integrations-api.md` (0 совпадений, текст после третьей проверки) exit 0 · mac - · ae4a49d0e46424d52f31aa9019019f97097289c9
 
 ## Результат
 
