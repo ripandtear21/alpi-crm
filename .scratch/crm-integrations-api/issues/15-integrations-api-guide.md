@@ -2,7 +2,7 @@
 
 Type: task
 Status: open
-Blocked by: 01, 02, 03, 04, 05, 12
+Blocked by: 01, 02, 03, 04, 05, 12, 16
 Source: решение владельца 2026-12-04 (эпик crm-integrations-api, пункт 5 — сервисы перепишут под CRM отдельно, без слоя совместимости); .scratch/crm-integrations-api/spec.md («Покрытие интеграций», «API по пробелам»); docs/research/integrations/catalogue.md (2.1 — все вызовы Pipedrive, 3.4 — общий клиент, 4 — поля, 5.2 — порядок переключения); рецепты меток, закрепления и заметок с форматированием — после `crm-pipedrive-look/41`, `/42`, `/44`, `/02`, `/45`; записи по id Pipedrive — после `crm-pipedrive-sync/03`; после эпиков `crm-pipedrive-look` и `crm-pipedrive-sync` (новый порядок эпиков, решение владельца 2026-12-04; номера другого эпика в Blocked by не читаются); решения владельца 2026-12-04: бронь, оплаты, пакеты — строки товаров; заметки — HTML как в Pipedrive
 
 ## Что сделать

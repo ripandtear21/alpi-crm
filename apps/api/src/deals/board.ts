@@ -60,6 +60,8 @@ import {
 //   stage=<uuid>       этап (необязательно);
 //   owner=me|none|<id> ответственный: я, без ответственного (общая очередь), участник;
 //   contact=<uuid>     контакт — основной или участник сделки (карточка контакта, тикет 14);
+//   primary_contact=<uuid> только основной контакт (тикет crm-integrations-api/05): так сервис
+//                      находит открытую сделку человека в воронке; с contact= — оба условия;
 //   organization=<uuid> организация сделки (карточка организации, тикет 14);
 //   status=open|won|lost|any   по умолчанию у ключа API any — все, кроме удалённых, как в
 //                      Pipedrive (тикет crm-filters/37); у сессии open, а с условием по статусу
@@ -93,7 +95,9 @@ import {
 //                      `organization.website`, `contact.custom.<id|код>`,
 //                      `organization.custom.<id|код>`) отдаются только для перечисленных — тем же
 //                      запросом контактов и организаций страницы, что имена (тикет
-//                      crm-pipedrive-look/16). Незнакомая колонка — 400.
+//                      crm-pipedrive-look/16). Незнакомая колонка — 400;
+//   include=contact    основной контакт строки со всеми телефонами и email — `contact` (тикет
+//                      crm-integrations-api/04). Только у списка: канбан и счётчик пропускают.
 // Условие, сортировка или колонка по пользовательскому полю, которого пользователь не видит
 // (скрытая группа, архив, неизвестный код), — 422 CUSTOM_FIELD_UNKNOWN (filters/custom.ts).
 // Ответ — { data: BoardDeal[], next_cursor: string | null } (тикет crm-api/02); null — конец.
@@ -118,6 +122,15 @@ import {
 // очередь. Сделки в корзине не показываются никогда. Дополнительное условие WHERE
 // (`DealCondition`) принимают listDealsPage и pipelineAggregates — точка, куда построитель
 // фильтров списка (тикет 12) подключает свои условия.
+
+/** Основной контакт строки (`include=contact`): основной телефон и email — первыми. */
+export interface DealContact {
+  id: string
+  name: string
+  /** E.164. */
+  phones: { phone: string; isPrimary: boolean }[]
+  emails: { email: string; isPrimary: boolean }[]
+}
 
 /** Карточка сделки на канбане. */
 export interface BoardDeal {
@@ -189,6 +202,12 @@ export interface BoardDeal {
   organizationWebsite?: string | null
   /** Свои поля организации по коду — только запрошенные `organization.custom.<id>`. */
   organizationCustom?: CustomValues
+  /**
+   * Основной контакт — только с `include=contact` (тикет crm-integrations-api/04). null — у роли
+   * нет права «контакти: дивитись», контакт вне её охвата контактов, в корзине или слит (карточка
+   * такого контакта — 404).
+   */
+  contact?: DealContact | null
 }
 
 /** Страница выдачи `/api/v1` (packages/shared, Page). */
@@ -233,6 +252,8 @@ export type DealCondition = (eb: ExpressionBuilder<Database, 'deal'>) => Express
 
 export const STATUS_FILTERS = ['open', 'won', 'lost', 'any'] as const
 export const ARCHIVED_FILTERS = ['false', 'true', 'any'] as const
+/** Значения `include=` списка. */
+export const DEAL_INCLUDES = ['contact'] as const
 
 /** Фильтры выдачи и агрегатов из параметров запроса. */
 export interface DealFilters {
@@ -242,6 +263,8 @@ export interface DealFilters {
   ownerId?: string | null
   /** Контакт — основной или участник сделки. */
   contactId?: string
+  /** Только основной контакт сделки (`primary_contact`, тикет crm-integrations-api/05). */
+  primaryContactId?: string
   organizationId?: string
   /**
    * Сделка со ссылкой Pipedrive с этим id (`pipedrive_id`, тикет crm-pipedrive-sync/03): 0 или 1
@@ -318,6 +341,8 @@ async function readFilters(c: Ctx, ctx: DealContext): Promise<Result<DealFilters
   if (!stage.ok) return stage
   const contact = readUuidParam(c, 'contact')
   if (!contact.ok) return contact
+  const primaryContact = readUuidParam(c, 'primary_contact')
+  if (!primaryContact.ok) return primaryContact
   const organization = readUuidParam(c, 'organization')
   if (!organization.ok) return organization
   // Сделка по id Pipedrive (тикет crm-pipedrive-sync/03): номер ищет одну сделку, какой бы она
@@ -364,6 +389,7 @@ async function readFilters(c: Ctx, ctx: DealContext): Promise<Result<DealFilters
   if (pipeline.value !== undefined) filters.pipelineId = pipeline.value
   if (stage.value !== undefined) filters.stageId = stage.value
   if (contact.value !== undefined) filters.contactId = contact.value
+  if (primaryContact.value !== undefined) filters.primaryContactId = primaryContact.value
   if (organization.value !== undefined) filters.organizationId = organization.value
   if (pipedriveId !== undefined) filters.pipedriveId = pipedriveId
   if (owner !== undefined) {
@@ -409,6 +435,9 @@ export function dealsWhere(
         ),
       ]),
     )
+  }
+  if (filters.primaryContactId !== undefined) {
+    conditions.push(eb('deal.primary_contact_id', '=', filters.primaryContactId))
   }
   if (filters.organizationId !== undefined) {
     conditions.push(eb('deal.organization_id', '=', filters.organizationId))
@@ -738,6 +767,38 @@ const firstOf = (table: 'contact_phone' | 'contact_email', column: 'phone' | 'em
     where x.contact_id = contact.id order by x.is_primary desc, x.${sql.ref(column)} limit 1)`
 
 /**
+ * Все телефоны и email контактов `contactIds` — двумя запросами на страницу; порядок — как в
+ * карточке контакта: основной первым, дальше по алфавиту. Право и охват проверяет вызывающий.
+ */
+async function contactKeys(db: DealContext['db'], contactIds: readonly string[]) {
+  const byContact = new Map<string, Pick<DealContact, 'phones' | 'emails'>>(
+    contactIds.map((id) => [id, { phones: [], emails: [] }]),
+  )
+  if (contactIds.length === 0) return byContact
+  const phones = await db
+    .selectFrom('contact_phone')
+    .select(['contact_id', 'phone', 'is_primary'])
+    .where('contact_id', 'in', contactIds)
+    .orderBy('is_primary', 'desc')
+    .orderBy('phone')
+    .execute()
+  for (const { contact_id, phone, is_primary } of phones) {
+    byContact.get(contact_id)?.phones.push({ phone, isPrimary: is_primary })
+  }
+  const emails = await db
+    .selectFrom('contact_email')
+    .select(['contact_id', 'email', 'is_primary'])
+    .where('contact_id', 'in', contactIds)
+    .orderBy('is_primary', 'desc')
+    .orderBy('email')
+    .execute()
+  for (const { contact_id, email, is_primary } of emails) {
+    byContact.get(contact_id)?.emails.push({ email, isPrimary: is_primary })
+  }
+  return byContact
+}
+
+/**
  * Страница сделок по `filters` после курсора `cursor`, `limit` штук, в порядке `sort` (по
  * умолчанию — канбана), с дополнительным условием `extra`.
  */
@@ -751,6 +812,7 @@ export async function listDealsPage(
     sort = DEFAULT_DEAL_SORT,
     customCodes,
     columns = [],
+    includeContact = false,
   }: {
     cursor?: Cursor
     limit: number
@@ -764,6 +826,8 @@ export async function listDealsPage(
      * значения (тикет crm-pipedrive-look/16); нет — без них.
      */
     columns?: readonly string[]
+    /** Отдавать `contact` — основной контакт с телефонами и email (`include=contact`). */
+    includeContact?: boolean
   },
 ): Promise<DealsPage> {
   const key = dealSortKey(sort, ctx, filters.custom)
@@ -843,7 +907,7 @@ export async function listDealsPage(
       : (
           await ctx.db
             .selectFrom('contact')
-            .select(['contact.id', 'contact.first_name', 'contact.last_name'])
+            .select(['contact.id', 'contact.first_name', 'contact.last_name', 'contact.deleted_at'])
             .$if(contactDetails, (qb) =>
               qb.select([
                 'contact.custom',
@@ -863,9 +927,24 @@ export async function listDealsPage(
             phone: row.phone ?? null,
             email: row.email ?? null,
             custom: row.custom,
+            inTrash: row.deleted_at !== null,
           },
         ]),
   )
+  // include=contact: право — до запроса телефонов, охват — уже в `contacts`; контакт в корзине
+  // не отдаётся, как в его карточке (сделку на нём может оставить перенос из Pipedrive).
+  const keys =
+    includeContact && can(ctx.permissions, 'contacts', 'view')
+      ? await contactKeys(
+          ctx.db,
+          [...contacts].flatMap(([id, contact]) => (contact.inTrash ? [] : [id])),
+        )
+      : new Map<string, Pick<DealContact, 'phones' | 'emails'>>()
+  const contactOf = (id: string): DealContact | null => {
+    const contact = contacts.get(id)
+    const found = keys.get(id)
+    return contact && found ? { id, name: contact.name, ...found } : null
+  }
   // Организации охвата нет; организация в корзине — без имени, как удалённая.
   const organizationIds = [
     ...new Set(page.flatMap((row) => (row.organization_id ? [row.organization_id] : []))),
@@ -960,6 +1039,7 @@ export async function listDealsPage(
       labelIds: labels.get(row.id) ?? [],
       pipedriveId: pipedrive.get(row.id) ?? null,
       ...relatedOf(row.primary_contact_id, row.organization_id),
+      ...(includeContact ? { contact: contactOf(row.primary_contact_id) } : {}),
     })),
     next_cursor: nextCursor,
   }
@@ -1031,9 +1111,17 @@ export async function listDeals(
   const query = await readDealsQuery(c, ctx)
   if (!query.ok) return query
   const { filters, ...page } = query.value
+  const include = c.req.query('include')
+  if (include !== undefined && !DEAL_INCLUDES.some((value) => value === include)) {
+    return invalid('include')
+  }
   const view = c.req.query('view')
-  if (view === undefined)
-    return ok(withUnavailable(await listDealsPage(ctx, filters, page), filters))
+  if (view === undefined) {
+    const includeContact = include === 'contact'
+    return ok(
+      withUnavailable(await listDealsPage(ctx, filters, { ...page, includeContact }), filters),
+    )
+  }
   if (view !== 'kanban' || filters.pipelineId === undefined) return invalid('view')
   const card = await loadCardFields(ctx.db, filters.pipelineId)
   const customCodes = card.map((f) => f.code)
