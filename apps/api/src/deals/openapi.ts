@@ -427,7 +427,7 @@ const OpenDealExistsSchema = ProblemSchema.extend({
     .optional()
     .openapi({
       description:
-        'Ровно одно из `dealId` и `managerName`. Нет вовсе — мешающую сделку закрыли, пока выполнялся запрос: его можно повторить',
+        'Ровно одно из `dealId` и `managerName`. Нет вовсе — мешающую сделку закрыли, пока выполнялся запрос: его можно повторить с новым `Idempotency-Key` (с прежним вернётся сохранённый ответ 409)',
     }),
 }).openapi('OpenDealExistsProblem', {
   description: 'У человека уже есть открытая сделка в этой воронке',
