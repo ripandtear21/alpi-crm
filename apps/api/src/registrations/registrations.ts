@@ -54,6 +54,9 @@ import {
 //   это адрес страницы и referrer (в строке запроса бывают email и телефон) и `extra` — пустой
 //   объект: туда попадают неизвестные ключи и поля не той формы (телефон массивом); так же
 //   скрыты лишние ключи просмотра вебинара (`view.extra` — null).
+// - Те же поля закрыты у контакта в корзине, при любом охвате, пока его не восстановят (тикет
+//   crm-integrations-api/16). Имя, телефон и email — решение владельца 2026-12-21; остальные —
+//   решено без владельца, подтвердить.
 // - Выгрузка за период — в порядке прихода (created_at, id), курсор — до микросекунд. created_at —
 //   начало транзакции приёма, а видна строка после её фиксации: зафиксированную позже соседней с
 //   большим created_at курсор, уже прошедший соседнюю, пропустит. Поэтому описание маршрута велит
@@ -106,7 +109,10 @@ function selectVisible({ db, dealScope, viewer }: Reader) {
 
 type Row = Awaited<ReturnType<ReturnType<typeof selectVisible>['executeTakeFirstOrThrow']>>
 
-/** Контакты из `ids`, которые читатель видит: им — имя, телефон и email регистрации. */
+/**
+ * Контакты из `ids`, которые читатель видит: им — персональные данные регистрации. Корзину
+ * contactScopePredicate не отсекает (по нему же ищут саму корзину), поэтому условие — здесь.
+ */
 async function visibleContacts(reader: Reader, ids: string[]): Promise<Set<string>> {
   const { contactScope } = reader
   if (contactScope === null || ids.length === 0) return new Set()
@@ -114,6 +120,7 @@ async function visibleContacts(reader: Reader, ids: string[]): Promise<Set<strin
     .selectFrom('contact')
     .select('id')
     .where('id', 'in', [...new Set(ids)])
+    .where('deleted_at', 'is', null)
     .where((eb) => contactScopePredicate(eb, contactScope, reader.viewer))
     .execute()
   return new Set(rows.map((row) => row.id))
