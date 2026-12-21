@@ -145,3 +145,61 @@ export async function up(db: Kysely<unknown>): Promise<void> {
 3. Ключ с охватом «свои» запросил 50 строк, а в периоде большинство сделок чужие. Почему страница полная?
    - Ответ: охват стоит в условии запроса, и `limit` считает уже видимые строки.
    - Строки: `apps/api/src/registrations/registrations.ts:92-105`
+
+## 9. Что нашёл review и что осталось
+
+> NARROW: VERIFIED
+>
+> Тикет crm-integrations-api/03, голова 3fbf5749. Узкая проверка последней правки (f260de60..3fbf5749): слияние свежего main, описания двух маршрутов, снятый export; код выборки, тесты и миграция не менялись.
+> - Описания совпадают с кодом: закрыты имя, phone, phoneRaw, dialCode, email, адрес страницы, referrer, view.extra и extra (`apps/api/src/registrations/registrations.ts:136-169`).
+> - Совет для выгрузки (from на 10 минут раньше, повторы по id) обещает только снизить риск пропуска.
+>
+> Проверено: тесты модуля registrations — 0 (39), gate fast — 0, story-check — 0. Полное ревью — в комментарии MAX-REVIEW.
+>
+> Could not verify: две одновременные транзакции приёма — пропуск поздней строки проверен вставкой задним числом.
+> CI: прогон 50913666200 на 7786cd62 (код тикета прежний, из main пришла правка теста #375) — зелёный.
+>
+> Consider: none
+> Noted: none
+> Dismissed: none
+> Review depth: low — default: the profile has no review.depth.wave, scale 2026-12
+> Review tokens: 121862
+
+Code: `apps/api/src/registrations/registrations.ts:136-169` · key lines: 136
+
+```ts
+    name: person(row.name),
+    phone: person(row.phone),
+    phoneRaw: person(row.phone_raw),
+    dialCode: person(row.dial_code),
+    email: person(row.email),
+    form: row.form,
+    webinar: row.webinar,
+    planName: row.plan_name,
+    pageUrl: person(row.page_url),
+    referrer: person(row.referrer),
+    utmSource: row.utm_source,
+    utmMedium: row.utm_medium,
+    utmCampaign: row.utm_campaign,
+    utmTerm: row.utm_term,
+    utmContent: row.utm_content,
+    adId: row.ad_id,
+    gclid: row.gclid,
+    gbraid: row.gbraid,
+    wbraid: row.wbraid,
+    fbclid: row.fbclid,
+    fbp: row.fbp,
+    fbc: row.fbc,
+    userAgent: row.user_agent,
+    extra: contactVisible ? row.extra : {},
+    // Просмотр вебинара (тикет crm-intake/08, миграция 0030): null view_updated_at — просмотра не
+    // было. Лишние ключи платформы (view_extra) скрыты вне охвата контактов, как `extra`.
+    view:
+      row.view_updated_at === null
+        ? null
+        : {
+            startedAt: iso(row.view_started_at),
+            finishedAt: iso(row.view_finished_at),
+            minutes: row.view_minutes,
+            extra: contactVisible ? row.view_extra : null,
+```
