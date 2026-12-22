@@ -407,6 +407,26 @@ describe('сделки', () => {
       }
     })
 
+    it('сумма меньше копейки — 400, а не 0,00; ноль, копейка и погрешность 0.1 + 0.2 — приняты', async () => {
+      const contact = await createContact(admin, 'Копійки')
+      const base = { pipelineId: dirA.main.id, contactId: contact.id }
+      const tiny = { amount: 0.000000001 }
+      const created = await call(admin, 'POST', '/v1/deals', { title: 'Т', ...base, ...tiny })
+      expect(created.status).toBe(400)
+      expect(await problemOf(created)).toEqual(pathError('INVALID_DEAL', 'amount'))
+
+      const deal = await createDeal(admin, { ...base, amount: 0.1 + 0.2 })
+      expect(deal.amount).toBe(0.3)
+      const path = `/v1/deals/${deal.id}`
+      const refused = await call(admin, 'PATCH', path, tiny)
+      expect(refused.status).toBe(400)
+      expect(await problemOf(refused)).toEqual(pathError('INVALID_DEAL', 'amount'))
+      for (const amount of [0, 0.01]) {
+        const view = await json<DealView>(await call(admin, 'PATCH', path, { amount }))
+        expect(view.amount).toBe(amount)
+      }
+    })
+
     it('в архивную воронку и на удалённый этап — нельзя', async () => {
       const pipeline = await createPipeline(projectA, ['a1', 'a2'])
       const contact = await createContact(admin, 'Архів')

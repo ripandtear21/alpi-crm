@@ -10,7 +10,7 @@ import {
   type SignedInUser,
   startApiHarness,
 } from '../testing/api-harness.ts'
-import { problemOf } from '../testing/problem.ts'
+import { pathError, problemOf } from '../testing/problem.ts'
 import type { DealView } from './store.ts'
 
 // Строки товаров в сделке и «підставити» (тикет crm-deals/06): строки сумму сделки не меняют
@@ -289,6 +289,22 @@ describe('строки товаров в сделке', () => {
         await addLine(manager, deal.id, { productId: euroOnly.id, quantity: 2, unitPrice: 8.25 }),
       )
       expect(view.products[0]).toMatchObject({ unitPrice: 8.25, total: 16.5 })
+    })
+
+    it('введённая цена меньше копейки — 400, а не 0,00; ноль, копейка и погрешность 0.1 + 0.2 — приняты', async () => {
+      const deal = await createDeal(manager)
+      const line = { productId: course.id, quantity: 1 }
+      const refused = await addLine(manager, deal.id, { ...line, unitPrice: 0.000000001 }, 400)
+      expect(await problemOf(refused)).toEqual(pathError('INVALID_DEAL', 'unitPrice'))
+
+      for (const [unitPrice, written] of [
+        [0, 0],
+        [0.01, 0.01],
+        [0.1 + 0.2, 0.3],
+      ] as const) {
+        const view = await json<DealView>(await addLine(manager, deal.id, { ...line, unitPrice }))
+        expect(view.products.at(-1)?.unitPrice).toBe(written)
+      }
     })
 
     it('введённая цена важнее каталожной', async () => {

@@ -103,34 +103,45 @@ describe('выбор меню → одно дерево', () => {
 })
 
 describe('видимости при сохранении', () => {
+  /** Видимости не администратора проекта (`isAdmin: false`) с этими правами и командой. */
+  const ofMember = (permissions: RolePermissions, teamId: string | null) =>
+    allowedVisibilities({ permissions, teamId, isAdmin: false })
+  const ofAdmin = (permissions: RolePermissions, teamId: string | null) =>
+    allowedVisibilities({ permissions, teamId, isAdmin: true })
+
   it('без права «общие фильтры» — только «Тільки я», даже в команде', () => {
-    expect(allowedVisibilities(permissions(false, 'all'), TEAM_ID)).toEqual(['personal'])
-    expect(allowedVisibilities(permissions(false, 'team'), TEAM_ID)).toEqual(['personal'])
+    expect(ofMember(permissions(false, 'all'), TEAM_ID)).toEqual(['personal'])
+    expect(ofMember(permissions(false, 'team'), TEAM_ID)).toEqual(['personal'])
   })
 
   it('тимлид: право и своя команда, охват сделок «команда» — «Моя команда», без «Увесь проєкт» (crm-filters/31)', () => {
-    expect(allowedVisibilities(permissions(true, 'team'), TEAM_ID)).toEqual(['personal', 'team'])
+    expect(ofMember(permissions(true, 'team'), TEAM_ID)).toEqual(['personal', 'team'])
   })
 
   it('с правом без своей команды — без «Моя команда»', () => {
-    expect(allowedVisibilities(permissions(true, 'team'), null)).toEqual(['personal'])
+    expect(ofMember(permissions(true, 'team'), null)).toEqual(['personal'])
   })
 
   it('руководитель: право и охват сделок «все», но не администратор — без «Увесь проєкт» (crm-filters/41)', () => {
     const head = ROLE_TEMPLATES.find((t) => t.key === 'head')?.permissions as RolePermissions
     expect(head.scopes.deals.read).toBe('all')
-    expect(allowedVisibilities(head, null)).toEqual(['personal'])
-    expect(allowedVisibilities(head, TEAM_ID)).toEqual(['personal', 'team'])
+    expect(ofMember(head, null)).toEqual(['personal'])
+    expect(ofMember(head, TEAM_ID)).toEqual(['personal', 'team'])
     // Почти все права, но без одного отдельного — тоже не администратор.
     const almost: RolePermissions = {
       ...fullPermissions(),
       standalone: ['export', 'shared_filters'],
     }
-    expect(allowedVisibilities(almost, null)).toEqual(['personal'])
+    expect(ofMember(almost, null)).toEqual(['personal'])
+  })
+
+  it('роль со всеми правами, но не администратор — без «Увесь проєкт» (crm-filters/42)', () => {
+    expect(ofMember(fullPermissions(), null)).toEqual(['personal'])
+    expect(ofMember(fullPermissions(), TEAM_ID)).toEqual(['personal', 'team'])
   })
 
   it('администратор (все права) — «Увесь проєкт», с командой — и «Моя команда»', () => {
-    expect(allowedVisibilities(fullPermissions(), null)).toEqual(['personal', 'project'])
-    expect(allowedVisibilities(fullPermissions(), TEAM_ID)).toEqual(['personal', 'team', 'project'])
+    expect(ofAdmin(fullPermissions(), null)).toEqual(['personal', 'project'])
+    expect(ofAdmin(fullPermissions(), TEAM_ID)).toEqual(['personal', 'team', 'project'])
   })
 })

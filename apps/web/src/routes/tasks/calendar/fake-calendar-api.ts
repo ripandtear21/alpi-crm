@@ -24,7 +24,12 @@ export function fakeTaskCalendarApi(
     list: (projectId, query) => screen.list(projectId, query),
     filterOwners: (projectId) => screen.filterOwners(projectId),
     async access() {
-      return { userId, teamId: null, permissions: structuredClone(api.permissions) }
+      return {
+        userId,
+        teamId: null,
+        isAdmin: false,
+        permissions: structuredClone(api.permissions),
+      }
     },
   }
   return api
