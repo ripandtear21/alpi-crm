@@ -213,6 +213,7 @@ export function DealCardScreen({
     reasons: reasons.data ?? [],
     ownerName: (ownerId) => ownerName(ownerId),
     loadProducts: () => api.products(projectId),
+    records: { api, projectId, permissions: access.data?.permissions },
   })
 
   const refresh = () => {

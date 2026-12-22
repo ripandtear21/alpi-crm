@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { useFormat } from '../../format/format-provider.tsx'
 import { Button } from '../../ui/button.tsx'
 import { Dialog } from '../../ui/dialog.tsx'
+import { useCustomFieldName } from './custom-field-name.ts'
 import { type MergeRecord, mergeErrorCode, type UndoSkip } from './merge-api.tsx'
 import './merge.css'
 
@@ -32,15 +33,33 @@ export function useMergeErrorText(ns: MergeTexts) {
   }
 }
 
-/** Подпись пропуска в итоге отката; `fieldName` — название заполнявшегося поля записи. */
-function useSkipText(ns: MergeTexts, fieldName: (field: string) => string) {
+const CUSTOM = 'custom.'
+
+/**
+ * Что откат не вернул. Своё поле — названием из настроек проекта, код — только если поля больше
+ * нет (тикет crm-pipedrive-look/75); описания полей запрашиваются, только если такой пропуск есть.
+ */
+function SkippedList({
+  ns,
+  projectId,
+  skipped,
+  fieldName,
+}: {
+  ns: MergeTexts
+  projectId: string
+  skipped: readonly UndoSkip[]
+  fieldName: (field: string) => string
+}) {
   const { t } = useTranslation(ns)
-  return (skip: UndoSkip): string => {
+  const customName = useCustomFieldName(projectId, ns === 'contact-card' ? 'contact' : 'deal', {
+    enabled: skipped.some((skip) => skip.field?.startsWith(CUSTOM)),
+  })
+  const text = (skip: UndoSkip): string => {
     if (skip.kind === 'field') {
       const field = skip.field ?? ''
-      const name = field.startsWith('custom.')
-        ? t('merge.customField', { code: field.slice('custom.'.length) })
-        : fieldName(field)
+      const code = field.startsWith(CUSTOM) ? field.slice(CUSTOM.length) : null
+      const name =
+        code === null ? fieldName(field) : (customName(code) ?? t('merge.customField', { code }))
       return t('merge.undo.fieldChanged', { field: name })
     }
     const what = t(`merge.undo.kinds.${skip.kind}`, { defaultValue: skip.kind })
@@ -48,6 +67,15 @@ function useSkipText(ns: MergeTexts, fieldName: (field: string) => string) {
       ? t('merge.undo.gone', { what })
       : t('merge.undo.changed', { what })
   }
+  return (
+    <ul className="merge-preview__list" aria-label={t('merge.undo.skippedTitle')}>
+      {skipped.map((skip, index) => (
+        // Пропуски не имеют своего id: порядок итога не меняется.
+        // biome-ignore lint/suspicious/noArrayIndexKey: список не переставляется
+        <li key={index}>{text(skip)}</li>
+      ))}
+    </ul>
+  )
 }
 
 /** Имя слитой записи в текстах: контакт — `{{name}}`, сделка — `{{title}}`. */
@@ -61,6 +89,7 @@ interface UndoOutcome {
 /** Подтверждение отката и его итог. */
 export function UndoDialog<Result extends UndoOutcome>({
   ns,
+  projectId,
   undo,
   mergedName,
   doneName,
@@ -69,6 +98,7 @@ export function UndoDialog<Result extends UndoOutcome>({
   onUndone,
 }: {
   ns: MergeTexts
+  projectId: string
   /** Откат на сервере. */
   undo: () => Promise<Result>
   /** Имя слитой записи для текста подтверждения; null — неизвестно (журнал). */
@@ -82,7 +112,6 @@ export function UndoDialog<Result extends UndoOutcome>({
   onUndone: (result: Result) => void
 }) {
   const { t } = useTranslation(ns)
-  const skipText = useSkipText(ns, fieldName)
   const errorText = useMergeErrorText(ns)
   const [sending, setSending] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -118,13 +147,12 @@ export function UndoDialog<Result extends UndoOutcome>({
         {result.skipped.length > 0 && (
           <>
             <p>{t('merge.undo.skippedTitle')}</p>
-            <ul className="merge-preview__list" aria-label={t('merge.undo.skippedTitle')}>
-              {result.skipped.map((skip, index) => (
-                // Пропуски не имеют своего id: порядок итога не меняется.
-                // biome-ignore lint/suspicious/noArrayIndexKey: список не переставляется
-                <li key={index}>{skipText(skip)}</li>
-              ))}
-            </ul>
+            <SkippedList
+              ns={ns}
+              projectId={projectId}
+              skipped={result.skipped}
+              fieldName={fieldName}
+            />
           </>
         )}
       </Dialog>
