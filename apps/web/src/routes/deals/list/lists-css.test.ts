@@ -15,11 +15,12 @@ function stylesheet(relative: string): string {
 }
 
 const css = stylesheet('./lists.css')
+const inlineCell = stylesheet('./inline-cell.css')
 const tokens = stylesheet('../../../styles/tokens.css')
 
-/** Тело правила с селектором ровно `selector` (пробелы схлопнуты). */
-function body(selector: string): string {
-  const found = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].find(
+/** Тело правила с селектором ровно `selector` (пробелы схлопнуты) в файле `source`. */
+function body(selector: string, source = css): string {
+  const found = [...source.matchAll(/([^{}]+)\{([^{}]*)\}/g)].find(
     (match) => (match[1] ?? '').replace(/\s+/g, ' ').trim() === selector,
   )
   expect(found, selector).toBeDefined()
@@ -41,5 +42,23 @@ describe('панель списков: раскладка', () => {
 
   it('видимый заголовок в первой строке — без своего отступа, строка не выше контролов', () => {
     expect(body('.list-toolbar h1')).toContain('margin: 0;')
+  })
+})
+
+// Тикет crm-pipedrive-look/73: ширину таблицы, наведение и кольцо фокуса меряли в браузере.
+describe('ячейка списка', () => {
+  it('место под карандаш занято всегда; 24 px — только с мышью, на сенсорном экране размер кнопки прежний', () => {
+    expect(body('.list-cell__edit', inlineCell)).toContain('opacity: 0;')
+    expect(inlineCell).not.toMatch(/position:\s*absolute|display:\s*none/)
+    const mouse = /@media not \(pointer: coarse\) \{\s*([^{}]+)\{([^{}]*)\}/.exec(inlineCell)
+    expect(mouse?.[1]?.trim()).toBe('.list-cell > .list-cell__edit.ui-button')
+    expect(mouse?.[2]).toContain('min-width: 24px;')
+  })
+
+  it('кольцо фокуса ссылки — внутри: ячейка обрезает всё, что за её краем', () => {
+    expect(body('.list-cell__value', inlineCell)).toContain('overflow: hidden;')
+    expect(body('.list-table td a:focus-visible')).toContain(
+      'outline-offset: calc(-1 * var(--focus-w));',
+    )
   })
 })

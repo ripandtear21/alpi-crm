@@ -19,6 +19,7 @@ import {
   useProjectCode,
 } from '../../components/project-switcher/current-project.tsx'
 import { useFormat } from '../../format/format-provider.tsx'
+import { PhoneLink } from '../../ui/phone-number.tsx'
 import { relatedFilterOptions, useConditionDirectories } from '../deals/list/filter-options.ts'
 import { type ListColumnDef, ListView } from '../deals/list/list-view.tsx'
 import type { ContactRow, ListsApi } from '../deals/list/lists-api.ts'
@@ -114,8 +115,11 @@ function ContactsListBody({
         </Link>
       ),
     },
-    phone: { key: 'phone', cell: (row) => row.phone ?? '' },
-    email: { key: 'email', cell: (row) => row.email ?? '' },
+    phone: { key: 'phone', cell: (row) => (row.phone ? <PhoneLink value={row.phone} /> : '') },
+    email: {
+      key: 'email',
+      cell: (row) => (row.email ? <a href={`mailto:${row.email}`}>{row.email}</a> : ''),
+    },
     organization: {
       key: 'organization',
       cell: (row) =>
