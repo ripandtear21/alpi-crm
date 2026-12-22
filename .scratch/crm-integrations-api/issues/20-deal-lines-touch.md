@@ -1,7 +1,8 @@
 # Строки товаров сдвигают время изменения сделки
 
 Type: task
-Status: claimed 2026-12-22T00:46Z
+Status: done 2026-12-22T01:12Z
+PR: #389
 Branch: crm-integrations-api/20
 Blocked by: 19
 Source: ответ владельца 2026-12-22 «Да, принять все» (передан сессией worfy master) на вопрос 6 финального отчёта эпика; находка тикета 15 (PR #382)
@@ -33,18 +34,25 @@ Source: ответ владельца 2026-12-22 «Да, принять все»
 
 - [ ] Тест на embedded PostgreSQL ключом и сессией: `POST`, `PUT` и `DELETE` строки сдвигают `updatedAt` сделки; выгрузка по `updatedAt` после оплаты строкой отдаёт сделку.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/lines-touch.test.ts` exit 0 · mac - · f384cc3a0b1afe367ab19ed1de08ff569bf0bf2e
+  - evidence: review pass · PR #389 · - - · 7fcbefe0d4b6cdb1561448122cbc93dcda025289
 - [ ] Тест: повтор с тем же `Idempotency-Key` и отказ `updatedAt` не сдвигают.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/lines-touch.test.ts` exit 0 · mac - · f384cc3a0b1afe367ab19ed1de08ff569bf0bf2e
+  - evidence: review pass · PR #389 · - - · 7fcbefe0d4b6cdb1561448122cbc93dcda025289
 - [ ] Тест: перенос строк товаров из Pipedrive `updated_at` сделки не меняет.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/lines-touch.test.ts` exit 0 · mac - · f384cc3a0b1afe367ab19ed1de08ff569bf0bf2e
+  - evidence: review pass · PR #389 · - - · 7fcbefe0d4b6cdb1561448122cbc93dcda025289
 - [ ] Тест: откат ключа за период, который удалил строку, сдвигает `updatedAt`; отчёт отката прежний.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/lines-touch.test.ts` exit 0 · mac - · f384cc3a0b1afe367ab19ed1de08ff569bf0bf2e
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/lines-touch.test.ts -t "откат ключа"` 15 раз подряд, весь файл 3 раза, exit 0 · mac - · c41dc5cf3826e0ae5b454de33e9ff60d3b428f51
+  - evidence: review pass · PR #389 · - - · 7fcbefe0d4b6cdb1561448122cbc93dcda025289
 - [ ] В `docs/setup/integrations-api.md` нет предупреждений о строках товаров, перечень верен.
   - evidence: commit pass · crm-integrations-api/20: строка товара сдвигает время изменения сделки · - - · f384cc3a0b1afe367ab19ed1de08ff569bf0bf2e
+  - evidence: review pass · PR #389 · - - · 7fcbefe0d4b6cdb1561448122cbc93dcda025289
 - [ ] Прежние тесты модулей `deals`, `history`, `merge`, `pipedrive-sync` (строки товаров) проходят; изменённое ожидание названо в «Результате».
   - evidence: test-run pass · `pnpm vitest run <файл>` по одному файлу: deals, history, merge, registrations, deal-products, purchases, cli/seed exit 0 · mac - · f384cc3a0b1afe367ab19ed1de08ff569bf0bf2e
+  - evidence: review pass · PR #389 · - - · 7fcbefe0d4b6cdb1561448122cbc93dcda025289
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/50941441709 · ci - · 7fcbefe0d4b6cdb1561448122cbc93dcda025289
 
 ## Результат
 

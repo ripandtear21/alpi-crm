@@ -1,7 +1,8 @@
 # Приём заявок: телефон и email не попадают в название новой сделки
 
 Type: task
-Status: claimed 2026-12-22T00:31Z
+Status: done 2026-12-22T01:12Z
+PR: #386
 Branch: crm-integrations-api/18
 Blocked by: 16
 Source: ответ владельца 2026-12-22 «Да, принять все» (передан сессией worfy master) на вопрос 2 отчёта по волне 1 эпика; находка проверки тикета 16 (PR #379)
@@ -27,22 +28,29 @@ Source: ответ владельца 2026-12-22 «Да, принять все»
 - [ ] Тест на embedded PostgreSQL: заявка без имени с телефоном и email — название «Без імені · <форма>», в нём нет ни телефона, ни email; имя контакта прежнее.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/intake/deal-title.test.ts` exit 0 · mac - · 046d31a189652f4fc90b97cdf9ec8682a0b5d0aa
   - evidence: test-run pass · `pnpm vitest run apps/api/src/intake/deal-title.test.ts` exit 0 · mac - · 6d6fce583988e68c71d1e45da1f182a82e1804e5
+  - evidence: review pass · PR #386 · - - · d633183cbc418e67d5bcc42d1e687dc8fe8c3750
 - [ ] Тест: заявка только с email — то же.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/intake/deal-title.test.ts` exit 0 · mac - · 046d31a189652f4fc90b97cdf9ec8682a0b5d0aa
   - evidence: test-run pass · `pnpm vitest run apps/api/src/intake/deal-title.test.ts` exit 0 · mac - · 6d6fce583988e68c71d1e45da1f182a82e1804e5
+  - evidence: review pass · PR #386 · - - · d633183cbc418e67d5bcc42d1e687dc8fe8c3750
 - [ ] Тест: заявка без имени и без формы — «Без імені · <источник>».
   - evidence: test-run pass · `pnpm vitest run apps/api/src/intake/deal-title.test.ts` exit 0 · mac - · 046d31a189652f4fc90b97cdf9ec8682a0b5d0aa
   - evidence: test-run pass · `pnpm vitest run apps/api/src/intake/deal-title.test.ts` exit 0 · mac - · 6d6fce583988e68c71d1e45da1f182a82e1804e5
+  - evidence: review pass · PR #386 · - - · d633183cbc418e67d5bcc42d1e687dc8fe8c3750
 - [ ] Тест: заявка без имени на найденный контакт, у которого вместо имени телефон, — «Без імені · …»; на найденный контакт с именем — его имя.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/intake/deal-title.test.ts` exit 0 · mac - · 046d31a189652f4fc90b97cdf9ec8682a0b5d0aa
   - evidence: test-run pass · `pnpm vitest run apps/api/src/intake/deal-title.test.ts` exit 0 · mac - · 6d6fce583988e68c71d1e45da1f182a82e1804e5
+  - evidence: review pass · PR #386 · - - · d633183cbc418e67d5bcc42d1e687dc8fe8c3750
 - [ ] Тест: заявка с именем — «<имя> · <форма>», как раньше.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/intake/deal-title.test.ts` exit 0 · mac - · 046d31a189652f4fc90b97cdf9ec8682a0b5d0aa
   - evidence: test-run pass · `pnpm vitest run apps/api/src/intake/deal-title.test.ts` exit 0 · mac - · 6d6fce583988e68c71d1e45da1f182a82e1804e5
+  - evidence: review pass · PR #386 · - - · d633183cbc418e67d5bcc42d1e687dc8fe8c3750
 - [ ] Прежние тесты модуля `intake` проходят; изменённое ожидание названо в «Результате».
   - evidence: test-run pass · `pnpm vitest run` по одному файлу: registrations, webinar-views, journal, replay-status, intake-sources модуля intake, все exit 0 · mac - · 046d31a189652f4fc90b97cdf9ec8682a0b5d0aa
   - evidence: test-run pass · `pnpm vitest run` по одному файлу: registrations, webinar-views, journal, replay-status, intake-sources модуля intake, все exit 0 · mac - · 6d6fce583988e68c71d1e45da1f182a82e1804e5
+  - evidence: review pass · PR #386 · - - · d633183cbc418e67d5bcc42d1e687dc8fe8c3750
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/50939977713 · ci - · d633183cbc418e67d5bcc42d1e687dc8fe8c3750
 
 Проверка: линза безопасности (`security`) — персональные данные в названии.
 
