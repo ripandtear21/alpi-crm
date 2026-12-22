@@ -1,7 +1,8 @@
 # Список сделок: телефон и email контакта из корзины закрыты в имени и в своих полях
 
 Type: task
-Status: claimed 2026-12-22T12:42Z
+Status: done 2026-12-22T15:39Z
+PR: #399
 Branch: crm-integrations-api/22
 Blocked by: 21
 Source: вопрос 1 отчёта от 2026-12-22, «Осталось открытым» тикета 17; рекомендация управляющей сессии worfy master от 2026-12-22, взята по умолчанию: владелец отдельно не отвечал и может изменить
@@ -29,16 +30,21 @@ Source: вопрос 1 отчёта от 2026-12-22, «Осталось откр
 - [ ] Тест сессией и ключом с охватом «все»: контакт из корзины с телефоном вместо имени — «Без імені» в списке, канбане и CSV, в тексте ответа номера нет; у контакта с обычным именем имя на месте.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/trashed-contact-name.test.ts` exit 0 · mac - · cd846bc973edacf18e52f7c8a464e4e523512b65
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/trashed-contact-name.test.ts` exit 0 · mac - · 016bc3bc99c26d11e5f45e717d26ce57b998cea4
+  - evidence: review pass · PR #399 · - - · e7d1c12f8a3678ccc0a9e2ba27b4007d6815d7f4
 - [ ] Тест: свои поля типов «телефон» и «email» контакта из корзины пусты, поле другого типа на месте; у живого контакта всё видно.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/trashed-contact-name.test.ts` exit 0 · mac - · cd846bc973edacf18e52f7c8a464e4e523512b65
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/trashed-contact-name.test.ts` exit 0 · mac - · 016bc3bc99c26d11e5f45e717d26ce57b998cea4
+  - evidence: review pass · PR #399 · - - · e7d1c12f8a3678ccc0a9e2ba27b4007d6815d7f4
 - [ ] Тест: сортировка по контакту с постраничным чтением — раскодированный курсор закрытого имени не содержит, строки не теряются и не повторяются.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/trashed-contact-name.test.ts` exit 0 · mac - · cd846bc973edacf18e52f7c8a464e4e523512b65
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/trashed-contact-name.test.ts` exit 0 · mac - · 016bc3bc99c26d11e5f45e717d26ce57b998cea4
+  - evidence: review pass · PR #399 · - - · e7d1c12f8a3678ccc0a9e2ba27b4007d6815d7f4
 - [ ] Тест: после восстановления контакта имя и поля снова видны.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/trashed-contact-name.test.ts` exit 0 · mac - · cd846bc973edacf18e52f7c8a464e4e523512b65
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/trashed-contact-name.test.ts` exit 0 · mac - · 016bc3bc99c26d11e5f45e717d26ce57b998cea4
+  - evidence: review pass · PR #399 · - - · e7d1c12f8a3678ccc0a9e2ba27b4007d6815d7f4
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51092848905 · ci - · e7d1c12f8a3678ccc0a9e2ba27b4007d6815d7f4
 
 Проверка: линза безопасности (`security`) — персональные данные удалённых людей.
 
