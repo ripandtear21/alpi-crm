@@ -240,7 +240,7 @@ describe('пункт в настройках проекта', () => {
         </QueryClientProvider>
       </I18nextProvider>,
     )
-    await screen.findByRole('link', { name: 'Ролі та права' })
+    await screen.findByRole('link', { name: 'Історія операцій' })
     return apiKeys
   }
 

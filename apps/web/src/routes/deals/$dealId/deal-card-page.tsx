@@ -1,7 +1,6 @@
 import {
   can,
   type LostReasonGroupSummary,
-  type MemberSummary,
   type PipelineSummary,
   type RolePermissions,
 } from '@alpi/shared'
@@ -9,6 +8,12 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useDescribeCustomChange } from '../../../components/custom-fields/custom-change.tsx'
+import type { FieldMember } from '../../../components/custom-fields/field-editor.tsx'
+import {
+  useAllMembers,
+  useDealOwners,
+  useOwnerName,
+} from '../../../components/custom-fields/project-members.ts'
 import {
   projectQueryKey,
   useCurrentProject,
@@ -64,8 +69,13 @@ export interface DealCardModel {
   contactHidden: boolean
   pipelines: PipelineSummary[]
   reasons: LostReasonGroupSummary[]
-  /** Участники проекта; null — список недоступен (нет права «пользователи и роли»). */
-  members: MemberSummary[] | null
+  /**
+   * Люди для имён и поля «користувач»: все участники, а без права «користувачі і ролі» — те же,
+   * что в `owners`; null — список недоступен.
+   */
+  members: FieldMember[] | null
+  /** Кому можно передать сделку — как в ячейке списка сделок; null — список недоступен. */
+  owners: FieldMember[] | null
   /** Имя ответственного или нейтральная подпись. */
   ownerName: (ownerId: string | null) => string
   /**
@@ -172,12 +182,19 @@ export function DealCardScreen({
     queryFn: () => api.lostReasons(projectId),
     retry: false,
   })
-  // Список участников проекта — только с правом «пользователи и роли»; без него имена чужих
-  // ответственных не показываются (ждёт решения владельца, см. результат тикета).
-  const members = useQuery({
-    queryKey: projectQueryKey(projectId, 'members'),
-    queryFn: () => api.members(projectId),
-    retry: false,
+  // Люди (тикет crm-pipedrive-look/68): кому передать сделку — `/v1/deals/owners`, как у ячейки
+  // «Відповідальний» списка; имена — оттуда же, а с правом «користувачі і ролі» — из всех
+  // участников. Ответственного нет ни там, ни там (отключён) — имя из строки списка сделок.
+  const allMembers = useAllMembers(api, projectId, access.data?.permissions)
+  const owners = useDealOwners(api, projectId)
+  const members = allMembers.members ?? owners.members
+  const listedOwnerName = useOwnerName({
+    projectId,
+    entity: 'deals',
+    ownerId: deal.data?.ownerId ?? null,
+    userId: user.id,
+    known: { members, settled: allMembers.settled && owners.settled },
+    load: (ownerId) => api.ownerName(projectId, ownerId),
   })
 
   const action = useMutation({
@@ -190,7 +207,7 @@ export function DealCardScreen({
     onSettled: () =>
       queryClient.invalidateQueries({ queryKey: timelineQueryKey(projectId, 'deals', dealId) }),
   })
-  const describeCustom = useDescribeCustomChange(projectId, 'deal')
+  const describeCustom = useDescribeCustomChange(projectId, 'deal', access.data?.permissions)
   const describeChange = useDescribeChange({
     pipelines: pipelines.data ?? [],
     reasons: reasons.data ?? [],
@@ -211,7 +228,11 @@ export function DealCardScreen({
   function ownerName(ownerId: string | null): string {
     if (ownerId === null) return t('owner.queue')
     if (ownerId === user.id) return user.name
-    return members.data?.find((member) => member.userId === ownerId)?.name ?? t('owner.hidden')
+    return (
+      members?.find((member) => member.userId === ownerId)?.name ??
+      (ownerId === deal.data?.ownerId ? listedOwnerName : null) ??
+      t('owner.hidden')
+    )
   }
 
   if (deal.isError) {
@@ -256,7 +277,8 @@ export function DealCardScreen({
     contactHidden: contact.isError,
     pipelines: pipelines.data,
     reasons: reasons.data ?? [],
-    members: members.data ?? null,
+    members,
+    owners: owners.members,
     ownerName,
     act: (run) =>
       action.mutateAsync(run).then(

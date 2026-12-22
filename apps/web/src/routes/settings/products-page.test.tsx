@@ -8,6 +8,7 @@ import { createI18n, type Language } from '../../i18n/index.ts'
 import { createAppRouter } from '../../router.tsx'
 import { fakeAuthApi } from '../auth/fake-auth-api.ts'
 import { type FakeProductsApi, fakeProductsApi } from './fake-products-api.ts'
+import { fakeFieldsApi } from './fields/fake-fields-api.ts'
 
 // Экран «Настройки → Товари» в настоящем дереве маршрутов (вошедший пользователь, подставные API).
 
@@ -21,6 +22,7 @@ async function renderAt(
     auth: fakeAuthApi(),
     projects: fakeProjectsApi(),
     products: api,
+    fields: fakeFieldsApi(),
     queryClient,
   })
   render(
@@ -123,7 +125,7 @@ describe('экран товаров', () => {
 
   it('по-русски; ссылка из настроек', async () => {
     await renderAt('/settings', { language: 'ru' })
-    fireEvent.click(screen.getByRole('link', { name: 'Товары' }))
+    fireEvent.click(await screen.findByRole('link', { name: 'Товары' }))
     expect(await screen.findByRole('heading', { level: 1, name: 'Товары' })).toBeTruthy()
     expect(await screen.findByRole('form', { name: 'Новый товар' })).toBeTruthy()
   })

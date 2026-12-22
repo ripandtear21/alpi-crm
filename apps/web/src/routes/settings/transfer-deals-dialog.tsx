@@ -35,6 +35,8 @@ export function TransferDealsDialog({
   member,
   members,
   errorText,
+  canDisable,
+  canUndo,
   onClose,
   onDisabled,
 }: {
@@ -46,6 +48,10 @@ export function TransferDealsDialog({
   members: MemberSummary[]
   /** Текст отказа API — тот же, что у экрана участников. */
   errorText: (error: unknown) => string
+  /** Право отключить участника после передачи. */
+  canDisable: boolean
+  /** Право откатить свою массовую операцию (apps/api/src/history/undo/engine.ts, mayUndo). */
+  canUndo: boolean
   onClose: () => void
   /** Участник `userId` отключён после передачи. */
   onDisabled: (userId: string) => void
@@ -116,7 +122,8 @@ export function TransferDealsDialog({
     )
   }
   const undoable =
-    finished(progress) && progress !== undefined && progress.processed > progress.failed
+    canUndo && finished(progress) && progress !== undefined && progress.processed > progress.failed
+  const disableOffered = canDisable && progress?.status === 'done'
   return (
     <Dialog
       // Открыт всё время, пока смонтирован: экран участников монтирует диалог на участника.
@@ -161,9 +168,9 @@ export function TransferDealsDialog({
           ) : (
             <Progress job={progress} />
           )}
-          {(progress?.status === 'done' || undoable) && (
+          {(disableOffered || undoable) && (
             <>
-              {progress?.status === 'done' && (
+              {disableOffered && (
                 <Button
                   size="sm"
                   type="button"

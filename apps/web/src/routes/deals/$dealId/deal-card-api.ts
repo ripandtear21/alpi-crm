@@ -1,10 +1,11 @@
 import type {
   LostReasonGroupSummary,
-  MemberSummary,
+  Page,
   PipelineSummary,
   ProductSummary,
   ProjectAccess,
 } from '@alpi/shared'
+import type { MembersSource } from '../../../components/custom-fields/project-members.ts'
 import { projectHeaders } from '../../../components/project-switcher/projects-api.ts'
 import type { LoseInput } from '../deals-api.ts'
 
@@ -149,7 +150,7 @@ export class DealCardApiError extends Error {
   }
 }
 
-export interface DealCardApi {
+export interface DealCardApi extends MembersSource {
   /** Права пользователя в текущем проекте. */
   access(projectId: string): Promise<ProjectAccess>
   deal(projectId: string, dealId: string): Promise<DealCard>
@@ -211,8 +212,11 @@ export interface DealCardApi {
   createContact(projectId: string, input: NewContactInput): Promise<ContactCard>
   organization(projectId: string, organizationId: string): Promise<OrganizationCard>
   products(projectId: string): Promise<ProductSummary[]>
-  /** Участники проекта — только с правом «пользователи і ролі: бачити», иначе 403. */
-  members(projectId: string): Promise<MemberSummary[]>
+  /**
+   * Имя ответственного из списка сделок: строка сделки, где он ответственный, в охвате
+   * пользователя (любой статус, и в архиве). Такой сделки нет — null.
+   */
+  ownerName(projectId: string, ownerId: string): Promise<string | null>
 }
 
 export function createDealCardApi(
@@ -299,5 +303,20 @@ export function createDealCardApi(
       send(projectId, 'GET', `/v1/organizations/${encodeURIComponent(organizationId)}`),
     products: (projectId) => send(projectId, 'GET', '/v1/products?includeArchived=true'),
     members: (projectId) => send(projectId, 'GET', '/members'),
+    owners: (projectId) => send(projectId, 'GET', '/v1/deals/owners'),
+    ownerName: async (projectId, ownerId) => {
+      const query = new URLSearchParams({
+        owner: ownerId,
+        status: 'any',
+        archived: 'any',
+        limit: '1',
+      })
+      const page = await send<Page<{ ownerName: string | null }>>(
+        projectId,
+        'GET',
+        `/v1/deals?${query}`,
+      )
+      return page.data[0]?.ownerName ?? null
+    },
   }
 }

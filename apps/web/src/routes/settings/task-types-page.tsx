@@ -17,13 +17,14 @@ import {
   RenameForm,
 } from './directory-controls.tsx'
 import { RolesApiError } from './roles-api.ts'
+import { RightsFailed, useSectionRights } from './section-rights.tsx'
 import type { TaskTypeChange, TaskTypeSummary, TaskTypesApi } from './task-types-api.ts'
 import './task-types.css'
 
 // Налаштування → Типи задач (тикет crm-tasks/02): список со значком, перестановка кнопками,
 // добавление, переименование, выбор значка из набора, архив и возврат. Типы не удаляются:
 // архивный не предлагается для новых задач, но остаётся у старых. Читать — право «задачі:
-// бачити», менять — «воронки та етапи», как причины проигрыша.
+// бачити», менять — «воронки та етапи», как причины проигрыша: без него — список без кнопок.
 // Список — компактная таблица, как в Pipedrive (тикет crm-tasks/15): одна строка на тип —
 // значок, название, «↑ ↓» и «В архів».
 
@@ -63,6 +64,8 @@ function TaskTypesEditor({ api, projectId }: { api: TaskTypesApi; projectId: str
   const queryClient = useQueryClient()
   const key = projectQueryKey(projectId, 'task-types')
   const types = useQuery({ queryKey: key, queryFn: () => api.list(projectId), retry: false })
+  const rights = useSectionRights(projectId, api.access)
+  const allowed = rights.actions('pipelines')
   const [notice, setNotice] = useState<Notice>(null)
 
   const change = useMutation({
@@ -72,7 +75,7 @@ function TaskTypesEditor({ api, projectId }: { api: TaskTypesApi; projectId: str
     onSettled: () => queryClient.invalidateQueries({ queryKey: key }),
   })
 
-  if (types.isPending) return <p>{t('taskTypes.loading')}</p>
+  if (types.isPending || (rights.pending && !types.isError)) return <p>{t('taskTypes.loading')}</p>
   if (types.isError) {
     const denied = types.error instanceof RolesApiError && types.error.status === 403
     return (
@@ -100,6 +103,7 @@ function TaskTypesEditor({ api, projectId }: { api: TaskTypesApi; projectId: str
     <section className="directory">
       <h1>{t('taskTypes.title')}</h1>
       <p className="directory__hint">{t('taskTypes.hint')}</p>
+      <RightsFailed rights={rights} />
       <NoticeLine notice={notice} />
       {types.data.length === 0 && <p>{t('taskTypes.empty')}</p>}
       {types.data.length > 0 && (
@@ -109,7 +113,7 @@ function TaskTypesEditor({ api, projectId }: { api: TaskTypesApi; projectId: str
               <tr>
                 <th scope="col">{t('taskTypes.icon')}</th>
                 <th scope="col">{t('taskTypes.name')}</th>
-                <th scope="col">{t('taskTypes.actions')}</th>
+                {allowed.edit && <th scope="col">{t('taskTypes.actions')}</th>}
               </tr>
             </thead>
             <tbody>
@@ -119,6 +123,7 @@ function TaskTypesEditor({ api, projectId }: { api: TaskTypesApi; projectId: str
                   type={type}
                   index={index}
                   count={types.data.length}
+                  editable={allowed.edit}
                   pending={change.isPending}
                   onChange={(value) => run(() => api.update(projectId, type.id, value))}
                   onMove={(delta) => run(() => api.reorder(projectId, moved(ids, index, delta)))}
@@ -128,10 +133,12 @@ function TaskTypesEditor({ api, projectId }: { api: TaskTypesApi; projectId: str
           </table>
         </div>
       )}
-      <CreateForm
-        pending={change.isPending}
-        onCreate={(name, icon) => run(() => api.create(projectId, { name, icon }))}
-      />
+      {allowed.create && (
+        <CreateForm
+          pending={change.isPending}
+          onCreate={(name, icon) => run(() => api.create(projectId, { name, icon }))}
+        />
+      )}
     </section>
   )
 }
@@ -175,6 +182,7 @@ function TypeRow({
   type,
   index,
   count,
+  editable,
   pending,
   onChange,
   onMove,
@@ -182,6 +190,7 @@ function TypeRow({
   type: TaskTypeSummary
   index: number
   count: number
+  editable: boolean
   pending: boolean
   onChange: (change: TaskTypeChange) => void
   onMove: (delta: -1 | 1) => void
@@ -193,40 +202,50 @@ function TypeRow({
       <td>
         <span className="task-types__icon">
           <TaskTypeIcon icon={type.icon} />
-          <IconSelect
-            label={t('taskTypes.iconOf', { name: type.name })}
-            value={type.icon}
-            disabled={pending}
-            onChange={(icon) => onChange({ icon })}
-          />
+          {editable ? (
+            <IconSelect
+              label={t('taskTypes.iconOf', { name: type.name })}
+              value={type.icon}
+              disabled={pending}
+              onChange={(icon) => onChange({ icon })}
+            />
+          ) : (
+            t(`taskTypes.icons.${type.icon}`)
+          )}
         </span>
       </td>
       <td className="task-types__name">
-        <RenameForm
-          label={t('taskTypes.nameOf', { name: type.name })}
-          value={type.name}
-          submitLabel={t('taskTypes.rename')}
-          pending={pending}
-          onSubmit={(name) => onChange({ name })}
-        />
+        {editable ? (
+          <RenameForm
+            label={t('taskTypes.nameOf', { name: type.name })}
+            value={type.name}
+            submitLabel={t('taskTypes.rename')}
+            pending={pending}
+            onSubmit={(name) => onChange({ name })}
+          />
+        ) : (
+          type.name
+        )}{' '}
         {archived && <span className="directory__mark">{t('directory.archivedMark')}</span>}
       </td>
-      <td>
-        <span className="task-types__actions">
-          <OrderButtons
-            name={type.name}
-            index={index}
-            count={count}
-            pending={pending}
-            onMove={onMove}
-          />
-          <ArchiveButton
-            archived={archived}
-            pending={pending}
-            onChange={(value) => onChange({ archived: value })}
-          />
-        </span>
-      </td>
+      {editable && (
+        <td>
+          <span className="task-types__actions">
+            <OrderButtons
+              name={type.name}
+              index={index}
+              count={count}
+              pending={pending}
+              onMove={onMove}
+            />
+            <ArchiveButton
+              archived={archived}
+              pending={pending}
+              onChange={(value) => onChange({ archived: value })}
+            />
+          </span>
+        </td>
+      )}
     </tr>
   )
 }

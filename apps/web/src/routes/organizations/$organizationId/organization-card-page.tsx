@@ -131,7 +131,11 @@ function OrganizationCardScreen({
     enabled: organization.isSuccess,
     retry: false,
   })
-  const describeCustom = useDescribeCustomChange(projectId, 'organization')
+  const describeCustom = useDescribeCustomChange(
+    projectId,
+    'organization',
+    access.data?.permissions,
+  )
 
   if (organization.isError) {
     const status = organization.error instanceof ContactsApiError ? organization.error.status : 0
@@ -183,6 +187,8 @@ function OrganizationCardScreen({
         <div className="record-card__actions">
           <OwnerField
             projectId={projectId}
+            entity="organization"
+            permissions={access.data.permissions}
             ownerId={record.ownerId ?? null}
             user={{ userId: user.id, name: user.name, disabled: false }}
             canEdit={rights.organizationEdit}
@@ -275,6 +281,7 @@ function OrganizationCardScreen({
             id={organizationId}
             currentUserId={user.id}
             currentUserName={user.name}
+            permissions={access.data.permissions}
             canWrite={rights.organizationEdit}
             canDeleteOthers={rights.organizationDelete}
             describeChange={describeCustom}
@@ -297,6 +304,7 @@ function OrganizationCardScreen({
           projectId={projectId}
           contact={null}
           organization={record}
+          permissions={access.data.permissions}
           canCreateOrganization={rights.organizationCreate}
           onClose={() => setDialog(null)}
           onSaved={() => {

@@ -28,6 +28,7 @@ import {
   useCurrentProject,
 } from '../../components/project-switcher/current-project.tsx'
 import { type RoleInput, type RolesApi, RolesApiError } from './roles-api.ts'
+import { RightsFailed, useSectionRights } from './section-rights.tsx'
 import './roles.css'
 import './settings.css'
 import { Button } from '../../ui/button.tsx'
@@ -35,7 +36,8 @@ import { Button } from '../../ui/button.tsx'
 // Настройки → роли: список ролей проекта и редактор прав роли — таблица «часть системы ×
 // действие», охват для частей с ответственным, отдельные права, доступ к группам полей
 // (тикет crm-fields/03). Роль «администратор» — только для чтения: её не меняет и API (база
-// отклоняет); к группам полей у неё всегда «изменять».
+// отклоняет); к группам полей у неё всегда «изменять». Без права менять роли («користувачі та
+// ролі») редактор только показывает права, кнопок нет.
 
 /** Права пустой новой роли: ничего не разрешено, охват «свои». */
 function emptyPermissions(): RolePermissions {
@@ -120,12 +122,14 @@ function FieldGroupsSection({
   groups,
   permissions,
   isAdmin,
+  readOnly,
   failed,
   onChange,
 }: {
   groups: FieldGroupSummary[] | undefined
   permissions: RolePermissions
   isAdmin: boolean
+  readOnly: boolean
   failed: boolean
   onChange: (groupId: string, access: FieldGroupAccess) => void
 }) {
@@ -177,6 +181,7 @@ function FieldGroupsSection({
                             className="ui-select ui-select--sm"
                             aria-label={t('roles.fieldGroupLabel', { name })}
                             value={access}
+                            disabled={readOnly}
                             onChange={(event) =>
                               onChange(group.id, event.target.value as FieldGroupAccess)
                             }
@@ -269,6 +274,8 @@ function RolesEditor({ api, projectId }: { api: RolesApi; projectId: string }) {
     queryFn: () => api.fieldGroups(projectId),
     retry: false,
   })
+  const rights = useSectionRights(projectId, api.access)
+  const allowed = rights.actions('users_roles')
   const [draft, setDraft] = useState<Draft | null>(null)
   const [message, setMessage] = useState<string | null>(null)
 
@@ -305,7 +312,7 @@ function RolesEditor({ api, projectId }: { api: RolesApi; projectId: string }) {
     onError: (error) => setMessage(errorText(error)),
   })
 
-  if (roles.isPending) {
+  if (roles.isPending || (rights.pending && !roles.isError)) {
     return <p>{t('roles.loading')}</p>
   }
   if (roles.isError) {
@@ -320,8 +327,11 @@ function RolesEditor({ api, projectId }: { api: RolesApi; projectId: string }) {
     )
   }
 
+  // Новая роль — право «создавать», сохранённая — «изменять»; роль администратора не меняется.
+  const readOnly =
+    shown === null || shown.isAdmin || !(shown.id === null ? allowed.create : allowed.edit)
   const edit = (change: (p: RolePermissions) => RolePermissions) => {
-    if (!shown || shown.isAdmin) return
+    if (!shown || readOnly) return
     setDraft({ ...shown, permissions: change(shown.permissions) })
     setMessage(null)
   }
@@ -329,13 +339,13 @@ function RolesEditor({ api, projectId }: { api: RolesApi; projectId: string }) {
     setDraft(draftOf(role))
     setMessage(null)
   }
-  const readOnly = shown?.isAdmin ?? true
   const actionLabel = (action: Action) => t(`roles.actions.${action}`)
   const resourceLabel = (resource: Resource) => t(`roles.resources.${resource}`)
 
   return (
     <section className="roles">
       <h1>{t('roles.title')}</h1>
+      <RightsFailed rights={rights} />
       <div className="roles__layout">
         <div className="roles__list">
           <ul aria-label={t('roles.listLabel')}>
@@ -355,16 +365,18 @@ function RolesEditor({ api, projectId }: { api: RolesApi; projectId: string }) {
               </li>
             ))}
           </ul>
-          <Button
-            size="sm"
-            type="button"
-            onClick={() => {
-              setDraft(newDraft('', emptyPermissions()))
-              setMessage(null)
-            }}
-          >
-            {t('roles.new')}
-          </Button>
+          {allowed.create && (
+            <Button
+              size="sm"
+              type="button"
+              onClick={() => {
+                setDraft(newDraft('', emptyPermissions()))
+                setMessage(null)
+              }}
+            >
+              {t('roles.new')}
+            </Button>
+          )}
         </div>
 
         {shown && (
@@ -376,7 +388,7 @@ function RolesEditor({ api, projectId }: { api: RolesApi; projectId: string }) {
               if (!readOnly) save.mutate(shown)
             }}
           >
-            {readOnly && <p className="roles__note">{t('roles.adminReadOnly')}</p>}
+            {shown.isAdmin && <p className="roles__note">{t('roles.adminReadOnly')}</p>}
             <label>
               {t('roles.name')}{' '}
               <input
@@ -479,6 +491,7 @@ function RolesEditor({ api, projectId }: { api: RolesApi; projectId: string }) {
               groups={fieldGroups.data}
               permissions={shown.permissions}
               isAdmin={shown.isAdmin}
+              readOnly={readOnly}
               failed={fieldGroups.isError}
               onChange={(groupId, access) => edit((p) => setFieldGroup(p, groupId, access))}
             />
@@ -490,7 +503,7 @@ function RolesEditor({ api, projectId }: { api: RolesApi; projectId: string }) {
                 </Button>
               )}
               {/* Копия любой роли, и администратора тоже, — новая своя роль. */}
-              {shown.id !== null && (
+              {allowed.create && shown.id !== null && (
                 <Button
                   size="sm"
                   type="button"
@@ -502,7 +515,7 @@ function RolesEditor({ api, projectId }: { api: RolesApi; projectId: string }) {
                   {t('roles.copy')}
                 </Button>
               )}
-              {!readOnly && shown.id !== null && (
+              {allowed.delete && !shown.isAdmin && shown.id !== null && (
                 <Button
                   size="sm"
                   variant="danger"

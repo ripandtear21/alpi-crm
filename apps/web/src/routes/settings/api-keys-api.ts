@@ -9,7 +9,7 @@ import type {
 } from '@alpi/shared'
 import { projectHeaders } from '../../components/project-switcher/projects-api.ts'
 import { HistoryApiError } from './history/history-api.tsx'
-import { RolesApiError } from './roles-api.ts'
+import { projectAccess, RolesApiError } from './roles-api.ts'
 
 // Запросы ключей API проекта (apps/api/src/api-keys/routes.ts): `/api/v1/api-keys`, в
 // контексте проекта, по сессии. Роли для выбора — `/api/roles`. Отказ — RolesApiError с кодом
@@ -29,6 +29,8 @@ export interface KeyUndoPeriod {
 }
 
 export interface ApiKeysApi {
+  /** Свои права в проекте: по ним экран показывает кнопки (section-rights.tsx). */
+  access(projectId: string): Promise<ProjectAccess>
   list(projectId: string): Promise<ApiKeySummary[]>
   roles(projectId: string): Promise<RoleSummary[]>
   create(projectId: string, input: ApiKeyCreateInput): Promise<ApiKeyWithSecret>
@@ -71,6 +73,7 @@ export function createApiKeysApi(
   }
 
   return {
+    access: projectAccess(fetchImpl),
     list: (projectId) => send(projectId, 'GET', '/v1/api-keys'),
     roles: (projectId) => send(projectId, 'GET', '/roles'),
     create: (projectId, input) => send(projectId, 'POST', '/v1/api-keys', input),

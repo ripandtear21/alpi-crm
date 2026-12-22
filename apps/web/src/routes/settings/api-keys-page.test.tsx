@@ -9,6 +9,7 @@ import { createI18n, type Language } from '../../i18n/index.ts'
 import { createAppRouter } from '../../router.tsx'
 import { fakeAuthApi } from '../auth/fake-auth-api.ts'
 import { type FakeApiKeysApi, fakeApiKeysApi } from './fake-api-keys-api.ts'
+import { fakeFieldsApi } from './fields/fake-fields-api.ts'
 import { type FakeHistoryApi, fakeHistoryApi } from './history/fake-history-api.ts'
 import { HistoryApiProvider } from './history/history-api.tsx'
 
@@ -31,6 +32,7 @@ async function renderAt(
     auth: fakeAuthApi(),
     projects: fakeProjectsApi(),
     apiKeys: api,
+    fields: fakeFieldsApi(),
     queryClient,
   })
   render(
@@ -64,7 +66,7 @@ function stubClipboard() {
 describe('экран ключей API', () => {
   it('в настройках есть пункт «Ключі API»; список — роль, начало секрета, срок, последний запрос', async () => {
     await renderAt('/settings')
-    expect(screen.getByRole('link', { name: 'Ключі API' })).toBeTruthy()
+    expect(await screen.findByRole('link', { name: 'Ключі API' })).toBeTruthy()
 
     await renderAt('/settings/api-keys')
     const card = await screen.findByRole('article', { name: 'n8n' })
