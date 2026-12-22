@@ -1,7 +1,8 @@
 # «Взять в работу»: сделка не остаётся на участнике, которого в этот момент отключили
 
 Type: task
-Status: claimed 2026-12-22T19:54Z
+Status: done 2026-12-22T21:30Z
+PR: #425
 Branch: crm-pipedrive-look-80-take-deal-race
 Blocked by: 78
 Source: находка при проверке crm-pipedrive-look/78 (PR #421), 2026-12-22; решение агента-оркестратора в рамках поручения управляющей сессии, не решение владельца: владелец может изменить
@@ -22,7 +23,9 @@ Source: находка при проверке crm-pipedrive-look/78 (PR #421), 
 
 - [ ] Тест с параллельными запросами, оба порядка.
   - evidence: test-run pass · `pnpm vitest run` по одному файлу: apps/api/src/deals/own-transfer.test.ts, apps/api/src/intake/registrations.test.ts, --maxWorkers 1 --testTimeout 60000, exit 0, пять прогонов · mac - · 1b296dacebb70d20876662873f947f8cdfac6e4a
+  - evidence: review pass · PR #425 · - - · cd6f506c4b4478ff0f58625730bb96a0b270b305
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51164338995 · ci - · cd6f506c4b4478ff0f58625730bb96a0b270b305
 
 Проверка: линза правильности (`correctness`).
 
