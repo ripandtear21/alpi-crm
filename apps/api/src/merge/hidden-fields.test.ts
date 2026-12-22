@@ -81,10 +81,23 @@ describe('поля скрытых групп в ответах слияния', 
     [OPEN[entity]]: 'Сайт',
   })
 
-  /** Пара записей: у слитой заполнены все три поля, у оставшейся — ни одного; слил `user`. */
-  async function mergedPair(entity: MergeEntity, user: SignedInUser) {
+  /** Группы полей каждого вида записи: скрытая от `limited` и открытая. */
+  const groups = {} as Record<MergeEntity, { hidden: string; open: string }>
+
+  /** Новое текстовое поле в группе `groupId`; ответ — id поля. */
+  async function addField(groupId: string, code: string): Promise<string> {
+    const body = { groupId, nameUk: `Поле ${code}`, code, type: 'text' }
+    return JSON.parse(await send(admin, 'POST', '/v1/fields', body, 201)).id
+  }
+
+  /** Пара записей: у слитой заполнены поля `custom`, у оставшейся — ни одного; слил `user`. */
+  async function mergedPair(
+    entity: MergeEntity,
+    user: SignedInUser,
+    custom: Record<string, string> = valuesOf(entity),
+  ) {
     const survivor = await create(entity)
-    const merged = await create(entity, valuesOf(entity))
+    const merged = await create(entity, custom)
     const body = { [MERGED_ID[entity]]: merged }
     const path = `/v1/${ROUTE[entity]}/${survivor}`
     const preview = await send(user, 'POST', `${path}/merge/preview`, body)
@@ -120,10 +133,9 @@ describe('поля скрытых групп в ответах слияния', 
       const hidden = await group('Закрита')
       const open = await group('Відкрита')
       for (const code of [...HIDDEN, OPEN[entity]]) {
-        const groupId = code === OPEN[entity] ? open : hidden
-        const body = { groupId, nameUk: `Поле ${code}`, code, type: 'text' }
-        await send(admin, 'POST', '/v1/fields', body, 201)
+        await addField(code === OPEN[entity] ? open : hidden, code)
       }
+      groups[entity] = { hidden, open }
       permissions.fieldGroups[hidden] = 'hidden'
     }
     const roleId = await createRole(h, project, permissions)
@@ -197,6 +209,49 @@ describe('поля скрытых групп в ответах слияния', 
       await change(entity, survivor, { [HIDDEN[0]]: 'Секрет 3' })
       const { skipped } = await undo(admin, mergeId)
       expect(skipped).toEqual([skippedField(HIDDEN[0], 'Секрет 1')])
+    })
+
+    it('откат: поле, убранное в архив, показано по праву на группу', async () => {
+      const hidden = 'taiemne_arkhivne'
+      const open = `vidkryte_arkhivne_${entity}`
+      const ids = [
+        await addField(groups[entity].hidden, hidden),
+        await addField(groups[entity].open, open),
+      ]
+      const values = { [hidden]: 'Секрет 1', [open]: 'Сайт' }
+      const forAdmin = await mergedPair(entity, admin, values)
+      const forLimited = await mergedPair(entity, admin, values)
+      for (const { survivor } of [forAdmin, forLimited]) {
+        await change(entity, survivor, { [hidden]: 'Секрет 3', [open]: 'Дзвінок' })
+      }
+      for (const id of ids) await send(admin, 'POST', `/v1/fields/${id}/archive`)
+
+      // Порядок строк ответа здесь не важен.
+      const full = (await undo(admin, forAdmin.mergeId)).skipped
+      expect(full).toHaveLength(2)
+      expect(new Set(full)).toEqual(
+        new Set([skippedField(hidden, 'Секрет 1'), skippedField(open, 'Сайт')]),
+      )
+      const { text, skipped } = await undo(limited, forLimited.mergeId)
+      expect(text).not.toMatch(SECRET)
+      expect(skipped).toEqual([skippedField(open, 'Сайт'), HIDDEN_ROW])
+    })
+
+    it('откат: описания поля больше нет — группа неизвестна, и поле закрыто от всех', async () => {
+      const code = 'taiemne_vydalene'
+      const id = await addField(groups[entity].hidden, code)
+      const { survivor, mergeId } = await mergedPair(entity, admin, { [code]: 'Секрет 1' })
+      await change(entity, survivor, { [code]: 'Секрет 3' })
+      // Окончательное удаление база разрешает только через 30 дней после архивирования.
+      const archivedAt = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000)
+      await h.owner
+        .updateTable('field_definition')
+        .set({ archived_at: archivedAt, purge_requested_at: new Date() })
+        .where('id', '=', id)
+        .execute()
+      await h.owner.deleteFrom('field_definition').where('id', '=', id).execute()
+      const { skipped } = await undo(admin, mergeId)
+      expect(skipped).toEqual([HIDDEN_ROW])
     })
   })
 })

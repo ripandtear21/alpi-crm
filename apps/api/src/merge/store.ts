@@ -5,6 +5,7 @@ import { requestAuthor } from '../api-keys/actor.ts'
 import { diffFields, type FieldChange } from '../change-log/record.ts'
 import { type Ctx, type Outcome, ok, type Refusal, refuse, UUID } from '../contacts/http.ts'
 import { enqueueDuplicateScan } from '../duplicates/queue.ts'
+import { visibleHistoryFields } from '../fields/access.ts'
 import { visibleCustom } from '../fields/values.ts'
 import { sqlState } from '../roles/roles.ts'
 import { requestViewer } from '../roles/scope.ts'
@@ -84,44 +85,36 @@ export function readMergedId(
 const customCode = (item: MovedItem) => (item.field ?? '').slice('custom.'.length)
 const isCustom = (item: MovedItem) => item.field?.startsWith('custom.') ?? false
 
-/** `items` без пользовательских полей, которых роль не видит (fields/values.ts, visibleCustom). */
-async function withoutHidden<Item extends MovedItem>(
-  ctx: MergeContext,
-  entity: MergeEntity,
-  items: readonly Item[],
-): Promise<Item[]> {
-  const [visible = {}] = await visibleCustom(ctx, entity, [
-    Object.fromEntries(items.filter(isCustom).map((item) => [customCode(item), item.value])),
-  ])
-  return items.filter((item) => !isCustom(item) || Object.hasOwn(visible, customCode(item)))
-}
-
 /**
  * Заполняемые поля для предпросмотра: пользовательские поля скрытых от роли групп в него не
  * попадают (но переходят).
  */
-export const previewFields = (
+export async function previewFields(
   ctx: MergeContext,
   entity: MergeEntity,
   items: readonly MovedItem[],
-): Promise<MovedItem[]> =>
-  withoutHidden(
-    ctx,
-    entity,
-    items.filter((item) => item.kind === 'field'),
-  )
+): Promise<MovedItem[]> {
+  const fields = items.filter((item) => item.kind === 'field')
+  const [visible = {}] = await visibleCustom(ctx, entity, [
+    Object.fromEntries(fields.filter(isCustom).map((item) => [customCode(item), item.value])),
+  ])
+  return fields.filter((item) => !isCustom(item) || Object.hasOwn(visible, customCode(item)))
+}
 
 /**
- * Невернувшееся для ответа отката (тикет crm-integrations-api/29): поля, которых нет и в
- * предпросмотре, — одной строкой `hidden_field` без кода, значения и числа полей. Журнал проекта
- * пишет `skips` целиком.
+ * Невернувшееся для ответа отката (тикет crm-integrations-api/29): пользовательские поля, на
+ * группу которых у роли нет права, — одной строкой `hidden_field` без кода, значения и числа
+ * полей. Правило — как у истории записи (fields/access.ts, visibleHistoryFields): поле в архиве
+ * остаётся с кодом, а у удалённого группу не узнать, и оно закрыто. Журнал проекта пишет `skips`
+ * целиком.
  */
 export async function visibleSkips(
   ctx: MergeContext,
   entity: MergeEntity,
   skips: readonly UndoSkip[],
 ): Promise<UndoSkip[]> {
-  const visible = await withoutHidden(ctx, entity, skips)
+  const allowed = new Set<string | null>(await visibleHistoryFields(ctx, entity))
+  const visible = skips.filter((skip) => !isCustom(skip) || allowed.has(skip.field))
   return visible.length === skips.length
     ? visible
     : [...visible, skipped(moved('hidden_field', {}), 'changed')]
