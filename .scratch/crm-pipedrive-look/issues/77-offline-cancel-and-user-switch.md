@@ -1,7 +1,8 @@
 # Форма организации без сети отменяется; экран прежнего пользователя не виден после смены
 
 Type: task
-Status: claimed 2026-12-22T18:12Z
+Status: done 2026-12-22T19:35Z
+PR: #420
 Branch: crm-pipedrive-look-77-offline-and-user-switch
 Blocked by: —
 Source: предложение из итогового отчёта 2026-12-22; поручение управляющей сессии worfy master от 2026-12-22 по умолчанию, не решение владельца: владелец может изменить
@@ -24,13 +25,17 @@ Source: предложение из итогового отчёта 2026-12-22; 
 - [ ] Тест: сети нет — ошибка, отмена работает, после появления сети запрос не ушёл.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/$dealId/deal-card-offline.test.tsx --maxWorkers 1 --testTimeout 60000` exit 0 (6 тестов, пять прогонов подряд) · mac - · 7e1d866acedadd85e8ce81130b5df1b67918363b
   - evidence: test-run pass · `pnpm vitest run <файл> --maxWorkers 1 --testTimeout 60000` exit 0, пять прогонов подряд: deal-card-offline.test.tsx (11 тестов), tasks-page.test.tsx (56), notifications-bell.test.tsx (7), labels-page.test.tsx (18) · mac - · 24bc2e7703062b69d69ee0433901ce0c64cab825
+  - evidence: review pass · PR #420 · - - · edf81156e3aa350a71ad6e53676cb36170186928
 - [ ] Тест: ответы о сессии и проектах задержаны или отказаны — имени прежнего пользователя на экране нет.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/user-switch.test.tsx --maxWorkers 1 --testTimeout 60000` exit 0 (13 тестов, пять прогонов подряд) · mac - · 7e1d866acedadd85e8ce81130b5df1b67918363b
   - evidence: test-run pass · `pnpm vitest run apps/web/src/user-switch.test.tsx --maxWorkers 1 --testTimeout 60000` exit 0 (13 тестов) · mac - · 24bc2e7703062b69d69ee0433901ce0c64cab825
+  - evidence: review pass · PR #420 · - - · edf81156e3aa350a71ad6e53676cb36170186928
 - [ ] Прежние тесты `session-cache.test.tsx` проходят без изменения ожиданий.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/session-cache.test.tsx --maxWorkers 1 --testTimeout 60000` exit 0 (14 тестов, файл не менялся) · mac - · 7e1d866acedadd85e8ce81130b5df1b67918363b
   - evidence: test-run pass · `pnpm vitest run apps/web/src/session-cache.test.tsx --maxWorkers 1 --testTimeout 60000` exit 0 (14 тестов, файл не менялся) · mac - · 24bc2e7703062b69d69ee0433901ce0c64cab825
+  - evidence: review pass · PR #420 · - - · edf81156e3aa350a71ad6e53676cb36170186928
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51141551688 · ci - · edf81156e3aa350a71ad6e53676cb36170186928
 
 Проверка: линза правильности (`correctness`).
 

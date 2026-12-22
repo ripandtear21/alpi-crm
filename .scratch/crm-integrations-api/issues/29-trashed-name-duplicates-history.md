@@ -1,7 +1,8 @@
 # «Дублі» и история операций: имя контакта из корзины закрыто так же, как в списке сделок
 
 Type: task
-Status: claimed 2026-12-22T18:06Z
+Status: done 2026-12-22T19:35Z
+PR: #419
 Branch: crm-integrations-api-29-trashed-name
 Blocked by: —
 Source: предложение из итогового отчёта 2026-12-22; поручение управляющей сессии worfy master от 2026-12-22 по умолчанию, не решение владельца: владелец может изменить
@@ -28,9 +29,12 @@ Source: предложение из итогового отчёта 2026-12-22; 
 
 - [ ] Тесты на оба места: контакт в корзине с телефоном и с email в имени, обычное имя, живой контакт; сессией и, где маршрут открыт, ключом.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/contacts/shown-name.test.ts` exit 0 · mac - · 79a1b5bfed252a46d7a3636a74685fd64957e2cf
+  - evidence: review pass · PR #419 · - - · bdddc791b726eaeca25e7fd902f5deda6fda4dea
 - [ ] Перечень проверенных мест — в «Результате».
   - evidence: commit pass · crm-integrations-api/29: имя контакта из корзины и поля скрытых групп закрыты в «Дублях», отчёте отката и слияниях · - - · 79a1b5bfed252a46d7a3636a74685fd64957e2cf
+  - evidence: review pass · PR #419 · - - · bdddc791b726eaeca25e7fd902f5deda6fda4dea
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51140258532 · ci - · bdddc791b726eaeca25e7fd902f5deda6fda4dea
 - [ ] Тест на пункт 5 для контактов и сделок: без права на группу полей в ответе отмены нет ни кода, ни значения её полей, но сказано, что вернулось не всё; с правом — ответ прежний.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/merge/hidden-fields.test.ts` exit 0 · mac - · 79a1b5bfed252a46d7a3636a74685fd64957e2cf
   - evidence: test-run pass · `pnpm vitest run apps/api/src/merge/hidden-fields.test.ts` exit 0 · mac - · 701899cbfd54949393014b84892e487b47366479
