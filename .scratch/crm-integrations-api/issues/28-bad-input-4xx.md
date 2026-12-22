@@ -1,7 +1,8 @@
 # Неверные даты, символ с кодом 0 и слишком мелкие деньги — понятный отказ, а не 500
 
 Type: task
-Status: claimed 2026-12-22T17:41Z
+Status: done 2026-12-22T19:35Z
+PR: #416
 Branch: crm-integrations-api-28-bad-input-4xx
 Blocked by: —
 Source: предложение из итогового отчёта 2026-12-22; поручение управляющей сессии worfy master от 2026-12-22 по умолчанию, не решение владельца: владелец может изменить
@@ -28,11 +29,14 @@ Source: предложение из итогового отчёта 2026-12-22; 
   - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/bad-dates.test.ts`, то же с nul-input, values, filters/index — exit 0 · mac - · 3bfb32aaab8614a46ee59a7f8514ed19cf03046a
   - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/bad-dates.test.ts`, то же с nul-input, values, filters/index, condition-row — exit 0 · mac - · eea20c401d6fe2d80e7828f5fc3004cade33cfea
   - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/bad-dates.test.ts`, то же с nul-input, key-undo, purchases — exit 0 · mac - · 3e1724ca309ed807681c9a98c2374c12aa81362b
+  - evidence: review pass · PR #416 · - - · 752158c189629667ec3d0f3fad40aa31dedac6a2
 - [ ] Перечень маршрутов, проверенных на символ с кодом 0, — в «Результате».
   - evidence: test-run pass · `pnpm vitest run apps/api/src/http/nul-input.test.ts` exit 0 · mac - · 3bfb32aaab8614a46ee59a7f8514ed19cf03046a
   - evidence: test-run pass · `pnpm vitest run apps/api/src/http/nul-input.test.ts` exit 0 · mac - · eea20c401d6fe2d80e7828f5fc3004cade33cfea
   - evidence: test-run pass · `pnpm vitest run apps/api/src/http/nul-input.test.ts` exit 0 · mac - · 3e1724ca309ed807681c9a98c2374c12aa81362b
+  - evidence: review pass · PR #416 · - - · 752158c189629667ec3d0f3fad40aa31dedac6a2
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51138922363 · ci - · 752158c189629667ec3d0f3fad40aa31dedac6a2
 
 Проверка: линза правильности (`correctness`).
 

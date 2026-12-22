@@ -1,7 +1,8 @@
 # Тесты: временная база повторяет запуск на другом порту, если порт заняли
 
 Type: task
-Status: claimed 2026-12-22T17:40Z
+Status: done 2026-12-22T19:35Z
+PR: #415
 Branch: crm-build-20-test-db-port-race
 Blocked by: —
 Source: предложение из итогового отчёта 2026-12-22; поручение управляющей сессии worfy master от 2026-12-22 по умолчанию, не решение владельца: владелец может изменить
@@ -23,9 +24,12 @@ Source: предложение из итогового отчёта 2026-12-22; 
 
 - [ ] Тест: первый порт занят настоящим сокетом — база запускается на другом.
   - evidence: test-run pass · `pnpm vitest run packages/db/src/testing/start-failure.test.ts` exit 0 (6 tests; мутанты этого правила красные) · mac - · 7bb2829338d21945c72a604660febfe687e7bcaa
+  - evidence: review pass · PR #415 · - - · 14b0b7b58e337733fc155344515800278e447bd3
 - [ ] Тест: другая ошибка запуска — одна попытка; заданный порт занят — ошибка, как раньше.
   - evidence: test-run pass · `pnpm vitest run packages/db/src/testing/start-failure.test.ts` exit 0 (6 tests; мутанты этого правила красные) · mac - · 7bb2829338d21945c72a604660febfe687e7bcaa
+  - evidence: review pass · PR #415 · - - · 14b0b7b58e337733fc155344515800278e447bd3
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51133416680 · ci - · 14b0b7b58e337733fc155344515800278e447bd3
 
 Проверка: линза правильности (`correctness`).
 
