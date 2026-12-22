@@ -35,6 +35,7 @@ Source: поручение управляющей сессии worfy master от
 - [ ] Тесты интерфейса: состав меню для своей и чужой сделки, поведение после ухода сделки из охвата.
   - evidence: test-run pass · `pnpm vitest run` по одному файлу: deal-owner, deal-card-page, deal-panel, inline-cell, --maxWorkers 1 --testTimeout 60000, exit 0 · mac - · 7045b2155088f37ae9cc54923daa8beb1af5b540
 - [ ] Скриншоты меню менеджера, светлая и тёмная тема.
+  - evidence: screenshot pass · Playwright 1440 px на стенде e2e из ветки, light и dark: меню менеджера в карточке, панели канбана и ячейке списка, экран после передачи (в отчёте исполнителя) · mac dev · 7045b2155088f37ae9cc54923daa8beb1af5b540
 - [ ] `pnpm verify` зелёный (CI).
 
 Проверка: линза правильности (`correctness`), затем max-review (`Risk: high`: меняются права на сервере).
