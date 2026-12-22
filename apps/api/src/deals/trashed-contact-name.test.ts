@@ -9,6 +9,9 @@ import type { BoardDeal, DealsPage } from './board.ts'
 // контакту и её курсор закрытое имя не выдают. Контакт удаляется и восстанавливается настоящими
 // маршрутами, а сделка с ним остаётся живой, как после переноса из Pipedrive: основной контакт
 // ставится служебным подключением. Телефоны и email — выдуманные.
+//
+// Порядок разных имён задаёт локаль базы, поэтому тесты сортировки его не ждут. Место «Без імені»
+// показывает живой контакт с таким именем: закрытые стоят вместе с ним, между собой — по id.
 
 type Client = (path: string) => Promise<Response>
 type Direction = 'asc' | 'desc'
@@ -116,6 +119,26 @@ describe('имя и свои поля контакта из корзины в с
     return { rows, cursors, text }
   }
 
+  /**
+   * Сортировка по контакту в обе стороны страницами по `limit`: каждая сделка из `deals` ровно
+   * один раз, обратный порядок — зеркало прямого, значение курсора — имя, показанное у последней
+   * строки страницы. При `limit` 1 так проверено значение сортировки каждой строки: последней
+   * строке прямого порядка курсора нет, но в обратном она первая. Возвращает прямой порядок.
+   */
+  async function sorted(client: Client, pipeline: string, deals: readonly string[], limit = 1) {
+    const asc = await pages(client, pipeline, 'asc', limit)
+    const desc = await pages(client, pipeline, 'desc', limit)
+    expect(asc.rows.map((row) => row.id).sort()).toEqual([...deals].sort())
+    expect(desc.rows.map((row) => row.id)).toEqual(asc.rows.map((row) => row.id).reverse())
+    for (const { rows, cursors } of [asc, desc]) {
+      const lastRows = rows.filter((_, i) => (i + 1) % limit === 0 && i + 1 < rows.length)
+      expect(cursors.map(decoded)).toEqual(
+        lastRows.map((row) => expect.objectContaining({ v: row.contactName, id: row.id })),
+      )
+    }
+    return { rows: asc.rows, text: asc.text + desc.text }
+  }
+
   beforeAll(async () => {
     h = await startApiHarness('alpi_test_deals_trashed_contact_name')
     admin = await h.signIn('owner')
@@ -212,54 +235,44 @@ describe('имя и свои поля контакта из корзины в с
     }
   })
 
-  it('сортировка по контакту: страницы без пропусков и повторов, закрытого имени в курсоре нет', async () => {
-    const seeds: ContactSeed[] = [
+  it('сортировка по контакту: закрытые имена вместе на месте «Без імені», курсор их не несёт, страницы без пропусков и повторов', async () => {
+    const { pipeline, deals } = await scenario([
       { first: '+380670000301', trashed: true },
       { first: 'Анна' },
       { first: 'zahid302@example.com', trashed: true },
+      { first: NAMELESS },
       { first: 'Віра', trashed: true },
       { first: 'Яна +380670000303', trashed: true },
       { first: 'Галина' },
-    ]
-    const { pipeline, deals } = await scenario(seeds)
-    const id = (index: number) => deals[index] as string
-    // Закрытые стоят по показанному «Без імені» — между «Анна» и «Віра», между собой по id.
-    const closed = [id(0), id(2), id(4)].sort()
-    const asc = [id(1), ...closed, id(3), id(5)]
+    ])
+    const nameless = [0, 2, 3, 5].map((index) => deals[index]).sort()
     for (const [name, client] of clients) {
-      for (const direction of ['asc', 'desc'] as const) {
-        const expected = direction === 'asc' ? asc : [...asc].reverse()
-        for (const limit of [1, 2, 50]) {
-          const message = `${name} ${direction} ${limit}`
-          const { rows, cursors, text } = await pages(client, pipeline, direction, limit)
-          expect(
-            rows.map((row) => row.id),
-            message,
-          ).toEqual(expected)
-          expect(cursors.length, message).toBe(Math.ceil(seeds.length / limit) - 1)
-          for (const cursor of cursors) {
-            // Значение курсора — то же имя, что показано у последней строки страницы.
-            const { v, id: last } = decoded(cursor)
-            expect(v, message).toBe(rows.find((row) => row.id === last)?.contactName)
-          }
-          expect(text, message).not.toMatch(/38067|zahid302/)
-        }
+      for (const limit of [1, 2, 50]) {
+        const { rows, text } = await sorted(client, pipeline, deals, limit)
+        const ids = rows.map((row) => row.id)
+        const from = ids.findIndex((id) => nameless.includes(id))
+        expect(ids.slice(from, from + nameless.length), `${name} ${limit}`).toEqual(nameless)
+        expect(text, `${name} ${limit}`).not.toMatch(/38067|zahid302/)
       }
     }
   })
 
   it('курсор с любым значением не подбирает закрытое имя; прежний курсор с ним работает', async () => {
-    const { pipeline, deals } = await scenario([{ first: '+380670000401', trashed: true }])
+    const { pipeline, deals } = await scenario([
+      { first: '+380670000401', trashed: true },
+      { first: NAMELESS },
+    ])
     const none = '00000000-0000-0000-0000-000000000000'
-    // Перебор «имя больше значения?»: ответ зависит только от «Без імені».
+    // Перебор «имя больше значения?»: закрытое имя отвечает так же, как живое «Без імені», и
+    // соседние номера не различает.
+    const answers = new Map<string, number>()
     for (const v of ['+', '+380670000400', '+380670000401', '+380670000402', '5', 'А']) {
       const cursor = encoded({ s: 'contact:asc', v, id: none })
       const page = await list(session, `${pipeline}&sort=contact:asc&cursor=${cursor}`)
-      expect(
-        page.data.map((row) => row.id),
-        v,
-      ).toEqual(deals)
+      expect([0, deals.length], v).toContain(page.data.length)
+      answers.set(v, page.data.length)
     }
+    expect(answers.get('+380670000402')).toBe(answers.get('+380670000400'))
   })
 
   it('всякое имя, которое закрывает hasPhoneOrEmail, закрыто и в курсоре сортировки', async () => {
@@ -280,44 +293,33 @@ describe('имя и свои поля контакта из корзины в с
       '1@2@3.4',
     ]
     for (const name of names) expect(hasPhoneOrEmail(name), name).toBe(true)
-    const { pipeline } = await scenario([
-      ...names.map((first) => ({ first, trashed: true })),
-      { first: 'Яна' },
-    ])
-    const { rows, cursors } = await pages(session, pipeline, 'asc', 1)
-    expect(rows.map((row) => row.contactName)).toEqual([...names.map(() => NAMELESS), 'Яна'])
-    expect(cursors.map((cursor) => decoded(cursor).v)).toEqual(names.map(() => NAMELESS))
+    const { pipeline, deals } = await scenario(names.map((first) => ({ first, trashed: true })))
+    const { rows } = await sorted(session, pipeline, deals)
+    expect(rows.map((row) => row.contactName)).toEqual(names.map(() => NAMELESS))
   })
 
   it('обычное имя из корзины с цифрами стоит по самому себе', async () => {
-    const { pipeline } = await scenario([
-      { first: 'ТОВ Вигадка 12345678', trashed: true },
-      { first: 'Анна @anna', trashed: true },
-      { first: 'Яна' },
-    ])
-    const { rows, cursors } = await pages(session, pipeline, 'asc', 1)
-    const names = ['Анна @anna', 'ТОВ Вигадка 12345678', 'Яна']
-    expect(rows.map((row) => row.contactName)).toEqual(names)
-    expect(cursors.map((cursor) => decoded(cursor).v)).toEqual(names.slice(0, 2))
+    const names = ['ТОВ Вигадка 12345678', 'Анна @anna']
+    const { pipeline, deals } = await scenario(names.map((first) => ({ first, trashed: true })))
+    const { rows } = await sorted(session, pipeline, deals)
+    expect(rows.map((row) => row.contactName).sort()).toEqual([...names].sort())
   })
 
-  it('после восстановления контакта имя, свои поля и место в сортировке прежние', async () => {
+  it('после восстановления контакта имя, свои поля и значение сортировки прежние', async () => {
     const custom = { dod_tel: '+380500000601', dod_email: 'dod601@example.com', misto: 'Львів' }
+    const first = 'Яна +380670000601'
     const { pipeline, contacts, deals } = await scenario([
-      { first: 'Яна +380670000601', custom, trashed: true },
-      { first: 'Віра' },
+      { first, custom, trashed: true },
+      { first: NAMELESS },
     ])
-    const order = async () =>
-      (await pages(session, pipeline, 'asc', 1)).rows.map((row) => deals.indexOf(row.id))
-    expect(await order()).toEqual([0, 1])
+    const names = async () =>
+      (await sorted(session, pipeline, deals)).rows.map((row) => row.contactName).sort()
+    expect(await names()).toEqual([NAMELESS, NAMELESS])
     await read(await admin.api('POST', `/v1/contacts/${contacts[0]}/restore`, { project }))
-    expect(await order()).toEqual([1, 0])
+    expect(await names()).toEqual([NAMELESS, first].sort())
     for (const [name, client] of clients) {
       const page = await list(client, `${pipeline}&sort=title:asc&columns=title,${CUSTOM}`)
-      expect(page.data[0], name).toMatchObject({
-        contactName: 'Яна +380670000601',
-        contactCustom: custom,
-      })
+      expect(page.data[0], name).toMatchObject({ contactName: first, contactCustom: custom })
     }
   })
 
