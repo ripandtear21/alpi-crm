@@ -954,6 +954,11 @@ export interface IdempotencyRecordTable {
   response_status: number | null
   response_content_type: string | null
   response_body: string | null
+  /**
+   * Права автора на момент первого запроса (0063_idempotency_author_access): читаются объектом,
+   * пишутся строкой JSON. null — ответ с ошибкой или запись до миграции.
+   */
+  author_access: ColumnType<unknown, string | null | undefined, string | null>
   created_at: Timestamp
 }
 

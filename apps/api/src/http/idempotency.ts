@@ -5,13 +5,17 @@ import {
   IDEMPOTENCY_KEY_MAX_LENGTH,
   IDEMPOTENCY_RETENTION_HOURS,
   IDEMPOTENT_REPLAYED_HEADER,
+  parseRolePermissions,
 } from '@alpi/shared'
 import type { Context } from 'hono'
 import { createMiddleware } from 'hono/factory'
 import type { ContentfulStatusCode } from 'hono/utils/http-status'
 import { type Kysely, sql } from 'kysely'
+import { loadFieldGroupRefs } from '../fields/access.ts'
 import { isFileUpload } from '../files/files.ts'
-import type { ProjectEnv } from '../middleware/project-context.ts'
+import { type PermissionsEnv, requestAccess } from '../middleware/permissions.ts'
+import type { MemberAccess } from '../roles/access.ts'
+import { grantsBeyondOwn } from '../roles/guard.ts'
 import { sqlState } from '../roles/roles.ts'
 import { problem } from './problem.ts'
 
@@ -28,6 +32,20 @@ import { problem } from './problem.ts'
 // - Повтор в течение 24 часов — сохранённые код и тело ответа с заголовком
 //   `Idempotent-Replayed: true`; обработчик не вызывается, ничего не меняется. Старше 24 часов
 //   запись не действует (и её удаляет ночная задача, jobs/idempotency-purge.ts).
+// - Права (тикет crm-integrations-api/23). Со строкой ответа 2xx хранятся права автора на начало
+//   первого запроса (author_access): признак администратора или права роли — действия, охваты
+//   чтения и изменения, отдельные права, доступ к группам полей. Повтор отдаёт ответ, только
+//   если у автора сейчас есть всё это (keepsAccess); роль другая, а прав не меньше — отдаёт.
+//   Меньше — 403 PERMISSION_DENIED без Idempotent-Replayed и без данных ответа; обработчик не
+//   вызывается, строка остаётся, и с возвращёнными правами повтор снова отдаёт ответ. Записи 2xx
+//   без прав (до миграции 0063) или с правами не по каталогу — всегда 403: чем располагал автор,
+//   не известно, а выполнить запрос второй раз нельзя.
+//   Ответы 4xx повторяются без проверки: полей записей в них нет, самое большее — id мешающей
+//   записи и имя ответственного (OPEN_DEAL_EXISTS, CONTACT_EXISTS, CONTACT_OUT_OF_SCOPE).
+//   Другой запрос с тем же значением — 422 до проверки прав: в ответе только код, а значение
+//   занял сам автор; 403 здесь читался бы как отказ новому запросу.
+//   Не проверяется: запись ушла из охвата автора без смены прав роли (сделку передали, автора
+//   перевели в другую команду, поле перенесли в скрытую группу).
 // - Строка вставляется до обработчика той же транзакцией проекта, что изменение, и получает
 //   ответ после него. Второй одинаковый запрос, пришедший, пока первый идёт, ждёт на вставке
 //   (уникальный индекс) конца первой транзакции и получает её ответ; дольше WAIT_FOR_FIRST —
@@ -48,6 +66,9 @@ const LOCK_NOT_AVAILABLE = '55P03'
 
 /** Статусы, у ответа с которыми не бывает тела. */
 const NULL_BODY_STATUSES = new Set([204, 205, 304])
+
+/** Права автора в `author_access`: у администратора — только признак, у него все права. */
+type SavedAccess = { isAdmin: true } | { isAdmin: false; permissions: unknown }
 
 interface Scope {
   project_id: string
@@ -89,6 +110,35 @@ function withoutFields(body: string, fields: readonly string[]): string | null {
   )
 }
 
+/** Права автора для записи; роль не называется: её права меняют, не меняя саму роль. */
+function describeAccess({ isAdmin, permissions }: MemberAccess): string {
+  const saved: SavedAccess = isAdmin ? { isAdmin } : { isAdmin, permissions }
+  return JSON.stringify(saved)
+}
+
+/**
+ * Есть ли у автора сейчас все права, сохранённые с первым запросом. Сравнение — то же, что у
+ * выдачи ролей (roles/guard.ts). Сохранённых прав нет или они не по каталогу — нет.
+ */
+async function keepsAccess(c: Context<PermissionsEnv>, saved: unknown): Promise<boolean> {
+  const access = await requestAccess(c)
+  const before = saved as Partial<SavedAccess> | null
+  if (!access || typeof before?.isAdmin !== 'boolean') return false
+  if (before.isAdmin) return access.isAdmin
+  const parsed = parseRolePermissions((before as { permissions?: unknown }).permissions)
+  if (!parsed.ok) return false
+  if (access.isAdmin) return true
+  // Группа без записи у обеих ролей доступна по действиям с её сущностью — их сравнение ниже
+  // уже учитывает; читать из базы нужно только группы, о которых есть запись.
+  const groups = await loadFieldGroupRefs(c.var.db, [
+    ...new Set([
+      ...Object.keys(parsed.permissions.fieldGroups),
+      ...Object.keys(access.permissions.fieldGroups),
+    ]),
+  ])
+  return !grantsBeyondOwn(access.permissions, null, parsed.permissions, groups)
+}
+
 /**
  * Вставляет строку запроса без ответа; ждёт, если такую же вставляет параллельная транзакция.
  * id строки — вставлена (запрос новый), null — уже есть, 'timeout' — первый не закончился.
@@ -125,7 +175,7 @@ async function claim(
  * проекта и автор запроса).
  */
 export function idempotency() {
-  return createMiddleware<ProjectEnv>(async (c, next) => {
+  return createMiddleware<PermissionsEnv>(async (c, next) => {
     const key = c.req.header(IDEMPOTENCY_KEY_HEADER)
     if (key === undefined || !METHODS.has(c.req.method) || isFileUpload(c.req.method, c.req.path)) {
       return next()
@@ -171,13 +221,23 @@ export function idempotency() {
         .where('author_type', '=', scope.author_type)
         .where('author_id', '=', scope.author_id)
         .where('key', '=', scope.key)
-        .select(['fingerprint', 'response_status', 'response_content_type', 'response_body'])
+        .select([
+          'fingerprint',
+          'response_status',
+          'response_content_type',
+          'response_body',
+          'author_access',
+        ])
         .executeTakeFirst()
       if (saved && saved.fingerprint !== fingerprint) {
         return problem(c, 422, 'IDEMPOTENCY_KEY_REUSED')
       }
       if (!saved || saved.response_status === null) {
         return problem(c, 409, 'IDEMPOTENCY_IN_PROGRESS')
+      }
+      // Роль читается здесь, после ожидания первого запроса: за это время права могли забрать.
+      if (saved.response_status < 400 && !(await keepsAccess(c, saved.author_access))) {
+        return problem(c, 403, 'PERMISSION_DENIED')
       }
       const status = saved.response_status as ContentfulStatusCode
       const headers: Record<string, string> = { [IDEMPOTENT_REPLAYED_HEADER]: 'true' }
@@ -187,6 +247,9 @@ export function idempotency() {
         : c.body(saved.response_body ?? '', status, headers)
     }
 
+    // Права на начало запроса. Роль остаётся в контексте, и requirePermission маршрута её не
+    // перечитывает: маршрут с проверкой прав новых запросов к базе не получает.
+    const access = await requestAccess(c)
     await next()
     // Ошибка обработчика: projectContext откатит транзакцию вместе со строкой.
     if (c.error) return
@@ -203,6 +266,7 @@ export function idempotency() {
         response_status: res.status,
         response_content_type: res.headers.get('content-type'),
         response_body: omitted ? withoutFields(body, omitted) : body,
+        author_access: access && res.status < 400 ? describeAccess(access) : null,
       })
       .where('id', '=', claimed)
       .execute()
