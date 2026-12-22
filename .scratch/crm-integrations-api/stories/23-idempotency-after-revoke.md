@@ -119,7 +119,7 @@ Code: `apps/api/src/http/idempotency-access.test.ts:507-518` · key lines: 510, 
 
 ## 8. Как проверено
 
-- `pnpm vitest run apps/api/src/http/idempotency-access.test.ts` — exit 0, 15 тестов, пять прогонов подряд; до правки падали.
+- `pnpm vitest run apps/api/src/http/idempotency-access.test.ts` — exit 0, 15 тестов, пять прогонов подряд; до правки по делу падали 13.
 - `pnpm vitest run packages/db/src/project-isolation.test.ts` и 17 файлов тестов `apps/api`, где есть повтор запросов, ключи и роли, по одному — exit 0, ожидания прежние.
 - 13 мутантов в копии дерева красные.
 - `gate fast` — exit 0.
