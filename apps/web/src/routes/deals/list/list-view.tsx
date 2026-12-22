@@ -43,16 +43,17 @@ import { useFormat } from '../../../format/format-provider.tsx'
 import { Button } from '../../../ui/button.tsx'
 import { Checkbox } from '../../../ui/checkbox.tsx'
 import { cx } from '../../../ui/cx.ts'
+import { EmailLink } from '../../../ui/email-link.tsx'
 import { Notice, Skeleton, useAutoHide } from '../../../ui/feedback.tsx'
 import { Select } from '../../../ui/field.tsx'
 import { Menu } from '../../../ui/menu.tsx'
 import { PhoneLink } from '../../../ui/phone-number.tsx'
+import { customCell } from './custom-cell.tsx'
 import {
   customColumn,
   customColumnSortable,
   customFieldName,
   customFieldOf,
-  formatCustomValue,
   liveFields,
   relatedColumn,
 } from './custom-values.ts'
@@ -155,8 +156,7 @@ const DEAL_RELATED_CELLS: Record<
   },
   'contact.email': {
     label: 'column.contacts.email',
-    cell: (row) =>
-      row.contactEmail ? <a href={`mailto:${row.contactEmail}`}>{row.contactEmail}</a> : '',
+    cell: (row) => (row.contactEmail ? <EmailLink value={row.contactEmail} /> : ''),
   },
   'organization.address': {
     label: 'column.organizations.address',
@@ -392,7 +392,7 @@ export function ListView<E extends FilterEntity>({
       key: customColumn(field),
       numeric: field.type === 'number' || field.type === 'money',
       cell: (row) =>
-        formatCustomValue(
+        customCell(
           field,
           (row as { custom?: Record<string, unknown> }).custom?.[field.code],
           format,
@@ -422,8 +422,7 @@ export function ListView<E extends FilterEntity>({
         record: field.via,
         label: relatedLabel(field.via, customFieldName(field, i18n.language)),
         numeric: field.type === 'number' || field.type === 'money',
-        cell: (row) =>
-          formatCustomValue(field, (row as unknown as DealRow)[values]?.[field.code], format),
+        cell: (row) => customCell(field, (row as unknown as DealRow)[values]?.[field.code], format),
       }
     }
   }
