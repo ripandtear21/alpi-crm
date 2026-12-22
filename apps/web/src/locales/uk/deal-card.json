@@ -116,14 +116,25 @@
     "createdAt": "Створена",
     "mergedDealId": "Об'єднано з угодою",
     "mergedIntoId": "Об'єднано в угоду",
-    "labels": "Мітки"
+    "labels": "Мітки",
+    "products": "Товари"
   },
   "changes": {
     "unknown": "(видалено)",
     "record": "інший запис",
     "deal": "інша угода",
     "fromMerged": "зі злитої угоди",
-    "deletedLabel": "видалена мітка"
+    "deletedLabel": "видалена мітка",
+    "products": {
+      "added": "додано",
+      "removed": "прибрано",
+      "changed": "змінено",
+      "quantity": "кількість",
+      "price": "ціна",
+      "more": "ще {{n}}",
+      "unknown": "невідомий товар",
+      "same": "рядки не змінилися"
+    }
   },
   "contact": {
     "title": "Контакт",

@@ -1,5 +1,5 @@
 import type { Database } from '@alpi/db'
-import { can, hasStandalone } from '@alpi/shared'
+import { can, hasPhoneOrEmail, hasStandalone, NAMELESS } from '@alpi/shared'
 import { OpenAPIHono } from '@hono/zod-openapi'
 import { Hono } from 'hono'
 import { sql, type UpdateObject } from 'kysely'
@@ -672,10 +672,12 @@ async function createUpsell(
   const contact = await liveContact(ctx, source.primary_contact_id, 'any')
   if (!contact.ok) return contact
   const name = [contact.value.firstName, contact.value.lastName].filter(Boolean).join(' ')
+  // Телефон и email в название не попадают (тикет crm-integrations-api/21).
+  const who = hasPhoneOrEmail(name) ? NAMELESS : name
   return insertDeal(
     ctx,
     {
-      title: title ?? `${name} — допродаж`.slice(0, MAX_TITLE_LENGTH),
+      title: title ?? `${who} — допродаж`.slice(0, MAX_TITLE_LENGTH),
       pipelineId: target,
       stageId,
       contactId: source.primary_contact_id,
