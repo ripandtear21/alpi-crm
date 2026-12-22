@@ -130,7 +130,12 @@ function LabelsEditor({
   const change = useMutation({
     mutationFn: (action: () => Promise<unknown>) => action(),
     // Справочник читают канбан, карточки и фильтры: сброс кэша обновит и их.
-    onSettled: () => queryClient.invalidateQueries({ queryKey: dealLabelsQueryKey(projectId) }),
+    // Успех ждёт новый список, отказ — нет: без связи его запрос повторяется несколько секунд, и
+    // сообщение об отказе появилось бы только потом.
+    onSettled: (_value, error) => {
+      const reread = queryClient.invalidateQueries({ queryKey: dealLabelsQueryKey(projectId) })
+      return error ? undefined : reread
+    },
   })
 
   /**

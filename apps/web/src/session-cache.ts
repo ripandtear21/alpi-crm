@@ -10,6 +10,11 @@ import type { AuthApi, Session } from './routes/auth/auth-api.ts'
 // Другому пользователю — новый QueryClient, прежний очищается: его запросы отменены, а правка,
 // которая ещё идёт, допишет ответ в прежний кэш, а не в новый. Тот же человек вошёл снова — кэш
 // остаётся.
+//
+// Экраны прежнего снимаются раньше, чем придёт новый кэш (тикет crm-pipedrive-look/77): `viewer`
+// меняется, как только вкладка узнала о другом человеке, — до запроса проектов, а по записи другой
+// вкладки и до запроса сессии. Каркас рисует экраны только тому, чей это `viewer`; отказ запроса
+// его не возвращает.
 
 const USER_KEY = 'alpi.session.user'
 
@@ -27,13 +32,44 @@ export interface OpenSession {
 export interface SessionCache {
   /** Прочитать сессию и отдать кэш её пользователя. */
   open(): Promise<OpenSession>
+  /** Другая вкладка сообщила о другом человеке: кто это, скажет следующий `open`. */
+  leave(): void
+  /** Кому показывать экраны: id; null — вошёл другой, кто — ещё неизвестно; undefined — сессию не читали. */
+  viewer(): string | null | undefined
+  /** Следить за `viewer`. Возвращает отписку. */
+  subscribe(listener: () => void): () => void
 }
 
 export function createSessionCache(auth: AuthApi, initial: QueryClient): SessionCache {
+  // Правка без сети не ждёт её, а сразу получает отказ (тикет crm-pipedrive-look/77): по умолчанию
+  // TanStack Query отложил бы запрос и отправил сам, когда сеть появится, — уже без человека.
+  // Новому пользователю настройка переходит вместе с остальными.
+  const defaults = initial.getDefaultOptions()
+  initial.setDefaultOptions({
+    ...defaults,
+    mutations: { networkMode: 'always', ...defaults.mutations },
+  })
   let queryClient = initial
   let cacheKey = 0
   let asked = 0
+  let viewer: string | null | undefined
+  const listeners = new Set<() => void>()
+  const show = (next: string | null) => {
+    if (next === viewer) return
+    viewer = next
+    for (const listener of listeners) listener()
+  }
   return {
+    viewer: () => viewer,
+    subscribe(listener) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    leave() {
+      // Ответ о сессии, спрошенный раньше, — о прежнем человеке: экраны он не вернёт.
+      asked += 1
+      show(null)
+    },
     async open() {
       asked += 1
       const request = asked
@@ -50,6 +86,7 @@ export function createSessionCache(auth: AuthApi, initial: QueryClient): Session
         }
         cacheUsers.set(queryClient, userId)
         storeUser(userId)
+        show(userId)
       }
       return { session, queryClient, cacheKey }
     },

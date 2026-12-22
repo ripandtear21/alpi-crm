@@ -580,7 +580,13 @@ export function TasksPage({
         }
         checked={task.doneAt !== null}
         disabled={task.doneAt !== null || completeTask.isPending}
-        onChange={() => completeTask.mutate({ taskId: task.id, result: null })}
+        onChange={() => {
+          setNotice(null)
+          completeTask.mutate(
+            { taskId: task.id, result: null },
+            { onError: (error) => setNotice({ kind: 'alert', text: errorText(error) }) },
+          )
+        }}
       />
     ),
     subject: (task) => {
