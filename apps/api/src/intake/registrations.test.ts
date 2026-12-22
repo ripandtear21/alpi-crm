@@ -297,9 +297,7 @@ describe('приём регистраций', () => {
       const phone = fakePhone()
       const byPhone = await accepted(await register({ event_id: eventId(), phone }))
       expect((await contactRow(byPhone.contact_id ?? '')).first_name).toBe(formatPhone(phone))
-      expect((await dealRow(byPhone.deal_id ?? '')).title).toBe(
-        `${formatPhone(phone)} · ${source.source.name}`,
-      )
+      expect((await dealRow(byPhone.deal_id ?? '')).title).toBe(`Без імені · ${source.source.name}`)
       const email = fakeEmail()
       const byEmail = await accepted(await register({ event_id: eventId(), email }))
       expect((await contactRow(byEmail.contact_id ?? '')).first_name).toBe(email)

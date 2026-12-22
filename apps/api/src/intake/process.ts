@@ -66,6 +66,47 @@ function keyName(phone: string | null, email: string | null): string {
   return (phone === null ? (email ?? '') : formatPhone(phone)).slice(0, MAX_NAME_LENGTH)
 }
 
+/** Имя поставлено из одного из телефонов или email контакта (keyName), а не введено. */
+function isKeyName(name: string, keys: { phones: string[]; emails: string[] }): boolean {
+  return (
+    keys.phones.some((phone) => keyName(phone, null) === name) ||
+    keys.emails.some((email) => keyName(null, email) === name)
+  )
+}
+
+/** Вместо имени в названии сделки: данные CRM, поэтому по-украински, как сид. */
+const NAMELESS = 'Без імені'
+
+// Email и телефон внутри имени. Имя из заявки — до 2000 знаков от кого угодно, поэтому время
+// проверки линейное: класс знаков не содержит того, с чего выражение начинается («@», «+», цифра).
+const EMAIL_IN_NAME = /[^\s@]@[^\s@]+\./
+/**
+ * Телефон — от 7 цифр после «+» или от 9 без него. Между цифрами — что угодно, кроме букв, «+»,
+ * «,», «:» и «;»: сюда входят все разделители, которые принимает normalizePhone («ー» по Unicode —
+ * буква, поэтому отдельно). Считаются цифры, а не normalizePhone: номер другой страны без «+» и
+ * номер с опечаткой — тоже персональные данные. Короче — год или код ЄДРПОУ, это не телефон.
+ */
+const PLUS_PHONE_IN_NAME = /[+＋](?:(?:ー|[^\p{L}\p{Nd}+＋,:;])*\p{Nd}){7}/u
+const PHONE_IN_NAME = /\p{Nd}(?:(?:ー|[^\p{L}\p{Nd}+＋,:;])*\p{Nd}){8}/u
+/** Дата дд.мм.рррр или рррр-мм-дд (1900–2099): рядом со временем цифр в ней как в телефоне. */
+const DATE_IN_NAME =
+  /(?<!\d)(?:(?:0[1-9]|[12]\d|3[01])\.(?:0[1-9]|1[0-2])\.(?:19|20)\d\d|(?:19|20)\d\d-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01]))(?!\d)/g
+
+/**
+ * Есть ли в имени телефон или email, кто бы их туда ни вписал: приём прежней заявки (телефон с
+ * тех пор мог смениться) или сам человек.
+ *
+ * shortcut: имя контакта, обрезанное до 100 знаков посреди email или телефона, по остатку может
+ * не узнаться; переделать, если такие имена останутся в названиях.
+ */
+function hasKeys(name: string): boolean {
+  return (
+    EMAIL_IN_NAME.test(name) ||
+    PLUS_PHONE_IN_NAME.test(name) ||
+    PHONE_IN_NAME.test(name.replace(DATE_IN_NAME, ','))
+  )
+}
+
 /**
  * Повтор `event_id`: id прежней регистрации. Контакт удалён окончательно (с ним и регистрация) —
  * все id null; удалена только сделка — регистрация и контакт на месте, deal_id null. Любой
@@ -148,12 +189,7 @@ async function fillContact(
     possibleDuplicate: row.possible_duplicate,
     emails: keys.emails,
   }
-  const named =
-    row.last_name !== null ||
-    !(
-      keys.phones.some((phone) => keyName(phone, null) === row.first_name) ||
-      keys.emails.some((email) => keyName(null, email) === row.first_name)
-    )
+  const named = row.last_name !== null || !isKeyName(row.first_name, keys)
   const name = reg.text.name?.slice(0, MAX_NAME_LENGTH) ?? null
   const firstName = !named && name !== null ? name : row.first_name
 
@@ -248,16 +284,32 @@ async function memberByEmail(trx: Kysely<Database>, email: string): Promise<stri
   return row?.id ?? null
 }
 
-/** Название новой сделки: «<имя или телефон> · <форма>», без формы — «… · <источник>». */
+/**
+ * Название новой сделки: «<имя> · <форма>», без формы — «… · <источник>». Телефон и email в него
+ * не попадают (тикет crm-integrations-api/18): контакт сменят или удалят, а название останется.
+ * У контакта нет имени — имя из заявки, нет и там — «Без імені». Имя, в котором есть телефон или
+ * email, именем не считается целиком: вырезать из него — значит угадывать, где кончается номер.
+ */
 async function dealTitle(
   trx: Kysely<Database>,
   source: IntakeSource,
   contact: ContactRow,
-  form: string | null,
+  text: ParsedRegistration['text'],
 ): Promise<string> {
-  const who = [contact.first_name, contact.last_name].filter(Boolean).join(' ')
+  const keys = await contactKeys(trx, contact.id)
+  const name = [contact.first_name, contact.last_name]
+    .filter((part) => part && !isKeyName(part, keys))
+    .join(' ')
+  // Имя из заявки проверяется целиком, а у контакта оно обрезано: по остатку email не узнать.
+  const typed = text.name?.slice(0, MAX_NAME_LENGTH) ?? ''
+  const typedIsName = typed !== '' && !hasKeys(text.name ?? '')
+  // Имя-телефон (isKeyName) из name уже убрано: осталась фамилия, проверять полное имя незачем.
+  const whole = typedIsName || contact.first_name !== typed || isKeyName(typed, keys)
+  let who = NAMELESS
+  if (name !== '' && !hasKeys(name) && whole) who = name
+  else if (typedIsName) who = typed
   const what =
-    form ??
+    text.form ??
     (
       await trx
         .selectFrom('intake_source')
@@ -293,7 +345,7 @@ async function resolveDeal(
     }
   }
   const ownerId = reg.ownerEmail === null ? null : await memberByEmail(trx, reg.ownerEmail)
-  const title = await dealTitle(trx, source, contact, reg.text.form)
+  const title = await dealTitle(trx, source, contact, reg.text)
   try {
     const { id } = await inSavepoint(trx, () =>
       insertDealRow(author, { title, placement: place.value, contactId: contact.id, ownerId }),
