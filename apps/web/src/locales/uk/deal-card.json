@@ -342,8 +342,10 @@
         "deal_product": "Рядок товарів",
         "deal_participant": "Учасник",
         "primary_participant": "Контакт другої угоди",
+        "deal_label": "Мітка",
         "note": "Нотатка",
-        "file": "Файл"
+        "file": "Файл",
+        "registration": "Реєстрація"
       }
     }
   }
