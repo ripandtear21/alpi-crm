@@ -32,12 +32,13 @@ import type {
   SettingsStage,
 } from './pipelines-api.ts'
 import { RolesApiError } from './roles-api.ts'
+import { type AllowedActions, RightsFailed, useSectionRights } from './section-rights.tsx'
 
 // Настройки → Воронки (тикет crm-deals/02): воронки проекта и их этапы — создать, переименовать,
 // сменить код и отметку «воронка допродажу», переставить кнопками, отправить воронку в архив,
 // удалить этап (после подтверждения; этап с открытыми сделками API не удалит). Смотреть может
-// каждый с правом «сделки: смотреть», менять — право «воронки и этапы»: отказ API показывается
-// сообщением. У каждой воронки — до 3 полей сделки на карточке канбана (тикет crm-fields/07).
+// каждый с правом «сделки: смотреть», менять — право «воронки и этапы»: форм и кнопок без него
+// нет (тикет crm-pipedrive-look/72), отказ API показывается сообщением. У каждой воронки — до 3 полей сделки на карточке канбана (тикет crm-fields/07).
 // У этапа — срок неактивности «Неактивна (днів)» с переключателем «вимкнено», как в Pipedrive
 // (тикет crm-filters/14): по нему канбан помечает застоявшиеся сделки. Этапы — таблицей с одной
 // строкой заголовков, «Видалити етап» — значком в конце строки (тикет crm-pipedrive-look/64).
@@ -67,6 +68,8 @@ function PipelinesEditor({ api, projectId }: { api: PipelinesApi; projectId: str
     queryFn: () => api.dealFields(projectId),
     retry: false,
   })
+  const rights = useSectionRights(projectId, api.access)
+  const allowed = rights.actions('pipelines')
   const [notice, setNotice] = useState<Notice>(null)
 
   const change = useMutation({
@@ -77,7 +80,8 @@ function PipelinesEditor({ api, projectId }: { api: PipelinesApi; projectId: str
     onSettled: () => queryClient.invalidateQueries({ queryKey: key }),
   })
 
-  if (pipelines.isPending) return <p>{t('pipelines.loading')}</p>
+  if (pipelines.isPending || (rights.pending && !pipelines.isError))
+    return <p>{t('pipelines.loading')}</p>
   if (pipelines.isError) {
     const denied = pipelines.error instanceof RolesApiError && pipelines.error.status === 403
     return (
@@ -104,6 +108,7 @@ function PipelinesEditor({ api, projectId }: { api: PipelinesApi; projectId: str
   return (
     <section className="directory">
       <h1>{t('pipelines.title')}</h1>
+      <RightsFailed rights={rights} />
       <NoticeLine notice={notice} />
       {pipelines.data.length === 0 && <p>{t('pipelines.empty')}</p>}
       {pipelines.data.map((pipeline, index) => (
@@ -112,6 +117,7 @@ function PipelinesEditor({ api, projectId }: { api: PipelinesApi; projectId: str
           pipeline={pipeline}
           index={index}
           count={pipelines.data.length}
+          allowed={allowed}
           pending={change.isPending}
           onMove={(delta) => run(() => api.reorder(projectId, moved(ids, index, delta)))}
           onChange={(value) => run(() => api.update(projectId, pipeline.id, value))}
@@ -132,14 +138,17 @@ function PipelinesEditor({ api, projectId }: { api: PipelinesApi; projectId: str
               projectId={projectId}
               pipeline={pipeline}
               fields={dealFields.data ?? []}
+              editable={allowed.edit}
             />
           }
         />
       ))}
-      <CreatePipelineForm
-        pending={change.isPending}
-        onCreate={(input) => run(() => api.create(projectId, input))}
-      />
+      {allowed.create && (
+        <CreatePipelineForm
+          pending={change.isPending}
+          onCreate={(input) => run(() => api.create(projectId, input))}
+        />
+      )}
     </section>
   )
 }
@@ -148,6 +157,7 @@ function PipelineCard({
   pipeline,
   index,
   count,
+  allowed,
   pending,
   onMove,
   onChange,
@@ -161,6 +171,7 @@ function PipelineCard({
   pipeline: SettingsPipeline
   index: number
   count: number
+  allowed: AllowedActions
   pending: boolean
   onMove: (delta: -1 | 1) => void
   onChange: (change: PipelineChange) => void
@@ -188,26 +199,30 @@ function PipelineCard({
           {archived && ` · ${t('directory.archivedMark')}`}
         </span>
       </h2>
-      <PipelineSettings
-        key={`${pipeline.name}|${pipeline.code}|${pipeline.isUpsell}`}
-        pipeline={pipeline}
-        pending={pending}
-        onChange={onChange}
-      />
-      <div className="directory__row">
-        <OrderButtons
-          name={pipeline.name}
-          index={index}
-          count={count}
-          pending={pending}
-          onMove={onMove}
-        />
-        <ArchiveButton
-          archived={archived}
-          pending={pending}
-          onChange={(value) => onChange({ archived: value })}
-        />
-      </div>
+      {allowed.edit && (
+        <>
+          <PipelineSettings
+            key={`${pipeline.name}|${pipeline.code}|${pipeline.isUpsell}`}
+            pipeline={pipeline}
+            pending={pending}
+            onChange={onChange}
+          />
+          <div className="directory__row">
+            <OrderButtons
+              name={pipeline.name}
+              index={index}
+              count={count}
+              pending={pending}
+              onMove={onMove}
+            />
+            <ArchiveButton
+              archived={archived}
+              pending={pending}
+              onChange={(value) => onChange({ archived: value })}
+            />
+          </div>
+        </>
+      )}
       {pipeline.stages.length === 0 ? (
         <p className="directory__hint">{t('pipelines.noStages')}</p>
       ) : (
@@ -220,8 +235,8 @@ function PipelineCard({
                 <th scope="col">{t('pipelines.columns.number')}</th>
                 <th scope="col">{t('pipelines.name')}</th>
                 <th scope="col">{t('pipelines.rotting.days')}</th>
-                <th scope="col">{t('pipelines.columns.order')}</th>
-                <th scope="col">{t('pipelines.columns.actions')}</th>
+                {allowed.edit && <th scope="col">{t('pipelines.columns.order')}</th>}
+                {allowed.delete && <th scope="col">{t('pipelines.columns.actions')}</th>}
               </tr>
             </thead>
             <tbody>
@@ -231,6 +246,7 @@ function PipelineCard({
                   stage={stage}
                   index={stageIndex}
                   count={pipeline.stages.length}
+                  allowed={allowed}
                   pending={pending}
                   onRename={(name) => onRenameStage(stage.id, name)}
                   onRotting={(days) => onStageRotting(stage.id, days)}
@@ -242,11 +258,13 @@ function PipelineCard({
           </table>
         </div>
       )}
-      <AddForm
-        label={t('pipelines.newStageOf', { name: pipeline.name })}
-        pending={pending}
-        onAdd={onAddStage}
-      />
+      {allowed.create && (
+        <AddForm
+          label={t('pipelines.newStageOf', { name: pipeline.name })}
+          pending={pending}
+          onAdd={onAddStage}
+        />
+      )}
       {cardFields}
     </article>
   )
@@ -318,6 +336,7 @@ function StageRow({
   stage,
   index,
   count,
+  allowed,
   pending,
   onRename,
   onRotting,
@@ -327,6 +346,7 @@ function StageRow({
   stage: SettingsStage
   index: number
   count: number
+  allowed: AllowedActions
   pending: boolean
   onRename: (name: string) => void
   onRotting: (rottingDays: number | null) => void
@@ -341,51 +361,63 @@ function StageRow({
       <tr>
         <td className="directory__number">{index + 1}</td>
         <td>
-          <RenameForm
-            label={t('pipelines.stageName', { name: stage.name })}
-            value={stage.name}
-            submitLabel={t('pipelines.rename')}
-            pending={pending}
-            onSubmit={onRename}
-          />
+          {allowed.edit ? (
+            <RenameForm
+              label={t('pipelines.stageName', { name: stage.name })}
+              value={stage.name}
+              submitLabel={t('pipelines.rename')}
+              pending={pending}
+              onSubmit={onRename}
+            />
+          ) : (
+            stage.name
+          )}
         </td>
         <td>
-          <StageRottingForm
-            key={String(stage.rottingDays)}
-            stage={stage}
-            pending={pending}
-            onSave={onRotting}
-          />
+          {allowed.edit ? (
+            <StageRottingForm
+              key={String(stage.rottingDays)}
+              stage={stage}
+              pending={pending}
+              onSave={onRotting}
+            />
+          ) : (
+            (stage.rottingDays ?? t('pipelines.rotting.off'))
+          )}
         </td>
-        <td>
-          <OrderButtons
-            name={stage.name}
-            index={index}
-            count={count}
-            pending={pending}
-            onMove={onMove}
-          />
-        </td>
-        <td>
-          <Button
-            size="sm"
-            icon
-            type="button"
-            aria-label={remove}
-            title={remove}
-            aria-expanded={confirming}
-            disabled={pending}
-            onClick={() => setConfirming(true)}
-          >
-            <TrashIcon />
-          </Button>
-        </td>
+        {allowed.edit && (
+          <td>
+            <OrderButtons
+              name={stage.name}
+              index={index}
+              count={count}
+              pending={pending}
+              onMove={onMove}
+            />
+          </td>
+        )}
+        {allowed.delete && (
+          <td>
+            <Button
+              size="sm"
+              icon
+              type="button"
+              aria-label={remove}
+              title={remove}
+              aria-expanded={confirming}
+              disabled={pending}
+              onClick={() => setConfirming(true)}
+            >
+              <TrashIcon />
+            </Button>
+          </td>
+        )}
       </tr>
       {confirming && (
         // Подтверждение — строкой под этапом, чтобы не раздвигать колонки таблицы.
         <tr className="directory__confirm">
           <td />
-          <td colSpan={4}>
+          <td colSpan={allowed.edit ? 4 : 3}>
             <div className="directory__row">
               <span className="directory__hint">{t('pipelines.deleteHint')}</span>
               <Button
@@ -551,18 +583,20 @@ function shownInPipeline(field: FieldDefinitionSummary, pipelineId: string): boo
 /**
  * Поля на карточке канбана воронки (тикет crm-fields/07): до трёх полей сделки, видимых в этой
  * воронке, по порядку. Четвёртое API не примет (422); поле, которое скрыто или убрано в архив,
- * с карточки пропадает само.
+ * с карточки пропадает само. Без права менять воронки — названия полей текстом.
  */
 function CardFieldsForm({
   api,
   projectId,
   pipeline,
   fields,
+  editable,
 }: {
   api: PipelinesApi
   projectId: string
   pipeline: PipelineSummary
   fields: readonly FieldDefinitionSummary[]
+  editable: boolean
 }) {
   const { t, i18n } = useTranslation('settings')
   const queryClient = useQueryClient()
@@ -577,13 +611,26 @@ function CardFieldsForm({
   })
   const eligible = fields.filter((field) => shownInPipeline(field, pipeline.id))
   if (current.isPending || current.isError || eligible.length === 0) return null
+  const language = i18n.language === 'ru' ? 'ru' : 'uk'
+  if (!editable) {
+    const names = current.data.fieldIds.flatMap((id) => {
+      const field = eligible.find((item) => item.id === id)
+      return field ? [fieldName(field, language)] : []
+    })
+    if (names.length === 0) return null
+    return (
+      <p className="directory__hint">
+        {t('pipelines.cardFields.title')}: {names.join(', ')}
+      </p>
+    )
+  }
   return (
     <CardFieldSlots
       key={current.data.fieldIds.join('|')}
       pipeline={pipeline}
       eligible={eligible}
       initial={current.data.fieldIds}
-      language={i18n.language === 'ru' ? 'ru' : 'uk'}
+      language={language}
       title={t('pipelines.cardFields.title')}
       notice={notice}
       onNotice={setNotice}

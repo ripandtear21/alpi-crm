@@ -9,6 +9,7 @@ import { createI18n, type Language } from '../../i18n/index.ts'
 import { createAppRouter } from '../../router.tsx'
 import { fakeAuthApi } from '../auth/fake-auth-api.ts'
 import { type FakePipelinesApi, fakePipelinesApi } from './fake-pipelines-api.ts'
+import { fakeFieldsApi } from './fields/fake-fields-api.ts'
 
 // Экраны «Настройки → Воронки» и «Настройки → Причины проигрыша» в настоящем дереве маршрутов
 // (вошедший пользователь, подставные API).
@@ -26,6 +27,7 @@ async function renderAt(
     auth: fakeAuthApi(),
     projects: fakeProjectsApi(),
     pipelines: api,
+    fields: fakeFieldsApi(),
     queryClient,
   })
   render(

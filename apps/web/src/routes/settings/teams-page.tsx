@@ -9,13 +9,16 @@ import {
 import type { MembersApi } from './members-api.ts'
 import { useApiErrorText } from './members-page.tsx'
 import { RolesApiError } from './roles-api.ts'
+import { RightsFailed, useSectionRights } from './section-rights.tsx'
 import './members.css'
 import './settings.css'
 import { Button } from '../../ui/button.tsx'
 
 // Настройки → команды: создать команду с тимлидом, переименовать, сменить тимлида, добавить и
 // убрать участников. Тимлид один и сам состоит в команде, участник — не больше чем в одной
-// команде (держит база); перевод участника из другой команды уводит его оттуда.
+// команде (держит база); перевод участника из другой команды уводит его оттуда. Меняет команды
+// только администратор проекта (checkTeamChange в apps/api/src/roles/guard.ts): остальные с правом
+// «користувачі та ролі» видят состав без кнопок.
 
 export function TeamsPage({ api }: { api: MembersApi }) {
   const { t } = useTranslation('settings')
@@ -47,6 +50,7 @@ function TeamsEditor({ api, projectId }: { api: MembersApi; projectId: string })
     queryFn: () => api.listTeams(projectId),
     retry: false,
   })
+  const rights = useSectionRights(projectId, api.access)
   const [message, setMessage] = useState<string | null>(null)
 
   const change = useMutation({
@@ -59,9 +63,11 @@ function TeamsEditor({ api, projectId }: { api: MembersApi; projectId: string })
     onError: (error) => setMessage(errorText(error)),
   })
 
-  if (members.isPending || teams.isPending) return <p>{t('members.loading')}</p>
+  const error = members.error ?? teams.error
+  if (members.isPending || teams.isPending || (rights.pending && error === null)) {
+    return <p>{t('members.loading')}</p>
+  }
   if (members.isError || teams.isError) {
-    const error = members.error ?? teams.error
     const denied = error instanceof RolesApiError && error.status === 403
     return (
       <section>
@@ -87,6 +93,7 @@ function TeamsEditor({ api, projectId }: { api: MembersApi; projectId: string })
   return (
     <section className="members">
       <h1>{t('teams.title')}</h1>
+      <RightsFailed rights={rights} />
       {message && (
         <p className="ui-notice" role="status">
           {message}
@@ -100,6 +107,7 @@ function TeamsEditor({ api, projectId }: { api: MembersApi; projectId: string })
           members={active}
           nameOf={nameOf}
           isDisabled={(userId) => members.data.some((m) => m.userId === userId && m.disabled)}
+          editable={rights.isAdmin}
           pending={change.isPending}
           onRename={(name) => run(() => api.updateTeam(projectId, team.id, { name }))}
           onLead={(leadUserId) => run(() => api.updateTeam(projectId, team.id, { leadUserId }))}
@@ -108,13 +116,15 @@ function TeamsEditor({ api, projectId }: { api: MembersApi; projectId: string })
           onDelete={() => run(() => api.removeTeam(projectId, team.id))}
         />
       ))}
-      <CreateTeamForm
-        members={active}
-        teams={teams.data}
-        nameOf={nameOf}
-        pending={change.isPending}
-        onCreate={(input) => run(() => api.createTeam(projectId, input))}
-      />
+      {rights.isAdmin && (
+        <CreateTeamForm
+          members={active}
+          teams={teams.data}
+          nameOf={nameOf}
+          pending={change.isPending}
+          onCreate={(input) => run(() => api.createTeam(projectId, input))}
+        />
+      )}
     </section>
   )
 }
@@ -124,6 +134,7 @@ function TeamCard({
   members,
   nameOf,
   isDisabled,
+  editable,
   pending,
   onRename,
   onLead,
@@ -135,6 +146,7 @@ function TeamCard({
   members: MemberSummary[]
   nameOf: (userId: string) => string
   isDisabled: (userId: string) => boolean
+  editable: boolean
   pending: boolean
   onRename: (name: string) => void
   onLead: (userId: string) => void
@@ -149,46 +161,52 @@ function TeamCard({
 
   return (
     <article className="members__team" aria-label={team.name}>
-      <form
-        onSubmit={(event: FormEvent) => {
-          event.preventDefault()
-          if (name.trim() !== '' && name.trim() !== team.name) onRename(name.trim())
-        }}
-      >
-        <label>
-          {t('teams.name')}{' '}
-          <input
-            className="ui-input ui-input--sm"
-            value={name}
-            maxLength={60}
-            required
-            onChange={(event) => setName(event.target.value)}
-          />
-        </label>{' '}
-        <Button size="sm" type="submit" disabled={pending}>
-          {t('teams.rename')}
-        </Button>
-      </form>
-      <label>
-        {t('teams.lead')}{' '}
-        <select
-          className="ui-select ui-select--sm"
-          aria-label={t('teams.leadOf', { name: team.name })}
-          value={team.leadUserId}
-          disabled={pending}
-          onChange={(event) => onLead(event.target.value)}
-        >
-          {/* Тимлид может быть уже отключён на экране пользователей — он всё равно в списке. */}
-          {!members.some((m) => m.userId === team.leadUserId) && (
-            <option value={team.leadUserId}>{nameOf(team.leadUserId)}</option>
-          )}
-          {members.map((m) => (
-            <option key={m.userId} value={m.userId}>
-              {m.name || m.email}
-            </option>
-          ))}
-        </select>
-      </label>
+      {editable ? (
+        <>
+          <form
+            onSubmit={(event: FormEvent) => {
+              event.preventDefault()
+              if (name.trim() !== '' && name.trim() !== team.name) onRename(name.trim())
+            }}
+          >
+            <label>
+              {t('teams.name')}{' '}
+              <input
+                className="ui-input ui-input--sm"
+                value={name}
+                maxLength={60}
+                required
+                onChange={(event) => setName(event.target.value)}
+              />
+            </label>{' '}
+            <Button size="sm" type="submit" disabled={pending}>
+              {t('teams.rename')}
+            </Button>
+          </form>
+          <label>
+            {t('teams.lead')}{' '}
+            <select
+              className="ui-select ui-select--sm"
+              aria-label={t('teams.leadOf', { name: team.name })}
+              value={team.leadUserId}
+              disabled={pending}
+              onChange={(event) => onLead(event.target.value)}
+            >
+              {/* Тимлид может быть уже отключён на экране пользователей — он всё равно в списке. */}
+              {!members.some((m) => m.userId === team.leadUserId) && (
+                <option value={team.leadUserId}>{nameOf(team.leadUserId)}</option>
+              )}
+              {members.map((m) => (
+                <option key={m.userId} value={m.userId}>
+                  {m.name || m.email}
+                </option>
+              ))}
+            </select>
+          </label>
+        </>
+      ) : (
+        <h2>{team.name}</h2>
+      )}
       <ul aria-label={t('teams.membersOf', { name: team.name })}>
         {team.memberUserIds.map((userId) => (
           <li key={userId}>
@@ -200,46 +218,57 @@ function TeamCard({
             {userId === team.leadUserId ? (
               <span className="members__hint"> — {t('teams.leadMark')}</span>
             ) : (
-              <>
-                {' '}
-                <Button size="sm" type="button" disabled={pending} onClick={() => onRemove(userId)}>
-                  {t('teams.remove', { name: nameOf(userId) })}
-                </Button>
-              </>
+              editable && (
+                <>
+                  {' '}
+                  <Button
+                    size="sm"
+                    type="button"
+                    disabled={pending}
+                    onClick={() => onRemove(userId)}
+                  >
+                    {t('teams.remove', { name: nameOf(userId) })}
+                  </Button>
+                </>
+              )
             )}
           </li>
         ))}
       </ul>
-      <label>
-        {t('teams.addMember')}{' '}
-        <select
-          className="ui-select ui-select--sm"
-          aria-label={t('teams.addMemberTo', { name: team.name })}
-          value={toAdd}
-          onChange={(event) => setToAdd(event.target.value)}
-        >
-          <option value="">—</option>
-          {outside.map((m) => (
-            <option key={m.userId} value={m.userId}>
-              {m.name || m.email}
-            </option>
-          ))}
-        </select>
-      </label>{' '}
-      <Button
-        size="sm"
-        type="button"
-        disabled={pending || toAdd === ''}
-        onClick={() => {
-          onAdd(toAdd)
-          setToAdd('')
-        }}
-      >
-        {t('teams.add')}
-      </Button>{' '}
-      <Button size="sm" variant="danger" type="button" disabled={pending} onClick={onDelete}>
-        {t('teams.delete', { name: team.name })}
-      </Button>
+      {editable && (
+        <>
+          <label>
+            {t('teams.addMember')}{' '}
+            <select
+              className="ui-select ui-select--sm"
+              aria-label={t('teams.addMemberTo', { name: team.name })}
+              value={toAdd}
+              onChange={(event) => setToAdd(event.target.value)}
+            >
+              <option value="">—</option>
+              {outside.map((m) => (
+                <option key={m.userId} value={m.userId}>
+                  {m.name || m.email}
+                </option>
+              ))}
+            </select>
+          </label>{' '}
+          <Button
+            size="sm"
+            type="button"
+            disabled={pending || toAdd === ''}
+            onClick={() => {
+              onAdd(toAdd)
+              setToAdd('')
+            }}
+          >
+            {t('teams.add')}
+          </Button>{' '}
+          <Button size="sm" variant="danger" type="button" disabled={pending} onClick={onDelete}>
+            {t('teams.delete', { name: team.name })}
+          </Button>
+        </>
+      )}
     </article>
   )
 }

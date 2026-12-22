@@ -1,4 +1,4 @@
-import { can, type ProjectAccess } from '@alpi/shared'
+import type { ProjectAccess } from '@alpi/shared'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { type ReactNode, useId } from 'react'
@@ -10,15 +10,16 @@ import {
 } from '../../components/project-switcher/current-project.tsx'
 import { fieldsSettingsAllowed } from './fields/fields-data.ts'
 import { labelsSettingsAllowed } from './labels-page.tsx'
+import { RightsFailed, useSectionRights } from './section-rights.tsx'
 import './settings.css'
 
 // Настройки проекта: роли, пользователи, команды, журнал действий, история операций (тикет
 // crm-history/07), воронки, причины проигрыша, метки сделок (тикет crm-pipedrive-look/25), типы
 // задач (тикет crm-tasks/02), товары, поля, ключи API, вебхуки и источники регистраций; остальные
-// подразделы придут со своими тикетами. Пункт «Мітки» — только с правом «воронки», пункт «Поля» —
-// только с правом «поля» (тикет crm-fields/05), пункты «Вебхуки»
-// (тикет crm-api/07) и «Джерела» (тикет crm-intake/07) — с правом «інтеграції: дивитися»: права
-// пользователя — `GET /project/access`.
+// подразделы придут со своими тикетами.
+// Плитка видна, если пользователь может открыть раздел (тикет crm-pipedrive-look/72): условие — то
+// же право, что проверяет маршрут чтения раздела в apps/api; права — `GET /project/access`.
+// «Історія операцій» открыта каждому участнику: сервер отдаёт ему его собственные операции.
 // Разделы — плитками со значком и описанием по всей ширине (тикет crm-pipedrive-look/64).
 // Описание — не часть имени ссылки, а её описание (aria-describedby): имя остаётся названием
 // раздела.
@@ -39,20 +40,15 @@ export function SettingsPage({
   const { t: tSources } = useTranslation('intake-sources')
   const code = useProjectCode()
   const projectId = useCurrentProject().current?.id ?? ''
-  const rights = useQuery({
-    queryKey: projectQueryKey(projectId, 'access'),
-    queryFn: () => access(projectId),
-    retry: false,
-    enabled: projectId !== '',
-  })
-  const fieldsAllowed = rights.data ? fieldsSettingsAllowed(rights.data.permissions) : false
-  const labelsAllowed = rights.data ? labelsSettingsAllowed(rights.data.permissions) : false
-  const integrationsAllowed = rights.data
-    ? can(rights.data.permissions, 'integrations', 'view')
-    : false
+  const rights = useSectionRights(projectId, access)
+  const fieldsAllowed = rights.permissions ? fieldsSettingsAllowed(rights.permissions) : false
+  const labelsAllowed = rights.permissions ? labelsSettingsAllowed(rights.permissions) : false
+  const integrationsAllowed = rights.can('integrations', 'view')
+  // Воронки и причины проигрыша читает каждый, кто видит сделки: без права менять — без кнопок.
+  const dealsAllowed = rights.can('deals', 'view')
   // Проба администратора читает участников и роли (право «пользователи и роли»): без этого права
   // пользователь точно не администратор — пробы нет, и нет лишних запросов с ответом 403.
-  const usersAllowed = rights.data ? can(rights.data.permissions, 'users_roles', 'view') : false
+  const usersAllowed = rights.can('users_roles', 'view')
   const admin = useQuery({
     queryKey: projectQueryKey(projectId, 'api-keys-admin'),
     queryFn: () => isAdmin(projectId),
@@ -63,26 +59,31 @@ export function SettingsPage({
   return (
     <section>
       <h1>{t('title')}</h1>
+      <RightsFailed rights={rights} />
       <nav aria-label={t('sectionsLabel')}>
         <ul className="settings-index">
-          <Tile
-            icon={<RolesIcon />}
-            text={t('index.roles')}
-            link={(describedBy) => (
-              <Link to="/p/$code/settings/roles" params={{ code }} aria-describedby={describedBy}>
-                {t('roles.title')}
-              </Link>
-            )}
-          />
-          <Tile
-            icon={<AuditIcon />}
-            text={t('index.audit')}
-            link={(describedBy) => (
-              <Link to="/p/$code/settings/audit" params={{ code }} aria-describedby={describedBy}>
-                {tAudit('title')}
-              </Link>
-            )}
-          />
+          {usersAllowed && (
+            <Tile
+              icon={<RolesIcon />}
+              text={t('index.roles')}
+              link={(describedBy) => (
+                <Link to="/p/$code/settings/roles" params={{ code }} aria-describedby={describedBy}>
+                  {t('roles.title')}
+                </Link>
+              )}
+            />
+          )}
+          {rights.has('project_settings') && (
+            <Tile
+              icon={<AuditIcon />}
+              text={t('index.audit')}
+              link={(describedBy) => (
+                <Link to="/p/$code/settings/audit" params={{ code }} aria-describedby={describedBy}>
+                  {tAudit('title')}
+                </Link>
+              )}
+            />
+          )}
           <Tile
             icon={<HistoryIcon />}
             text={t('index.history')}
@@ -92,50 +93,58 @@ export function SettingsPage({
               </Link>
             )}
           />
-          <Tile
-            icon={<UsersIcon />}
-            text={t('index.users')}
-            link={(describedBy) => (
-              <Link to="/p/$code/settings/users" params={{ code }} aria-describedby={describedBy}>
-                {t('members.title')}
-              </Link>
-            )}
-          />
-          <Tile
-            icon={<TeamsIcon />}
-            text={t('index.teams')}
-            link={(describedBy) => (
-              <Link to="/p/$code/settings/teams" params={{ code }} aria-describedby={describedBy}>
-                {t('teams.title')}
-              </Link>
-            )}
-          />
-          <Tile
-            icon={<PipelinesIcon />}
-            text={t('index.pipelines')}
-            link={(describedBy) => (
-              <Link
-                to="/p/$code/settings/pipelines"
-                params={{ code }}
-                aria-describedby={describedBy}
-              >
-                {t('pipelines.title')}
-              </Link>
-            )}
-          />
-          <Tile
-            icon={<LostReasonsIcon />}
-            text={t('index.lostReasons')}
-            link={(describedBy) => (
-              <Link
-                to="/p/$code/settings/lost-reasons"
-                params={{ code }}
-                aria-describedby={describedBy}
-              >
-                {t('lostReasons.title')}
-              </Link>
-            )}
-          />
+          {usersAllowed && (
+            <Tile
+              icon={<UsersIcon />}
+              text={t('index.users')}
+              link={(describedBy) => (
+                <Link to="/p/$code/settings/users" params={{ code }} aria-describedby={describedBy}>
+                  {t('members.title')}
+                </Link>
+              )}
+            />
+          )}
+          {usersAllowed && (
+            <Tile
+              icon={<TeamsIcon />}
+              text={t('index.teams')}
+              link={(describedBy) => (
+                <Link to="/p/$code/settings/teams" params={{ code }} aria-describedby={describedBy}>
+                  {t('teams.title')}
+                </Link>
+              )}
+            />
+          )}
+          {dealsAllowed && (
+            <Tile
+              icon={<PipelinesIcon />}
+              text={t('index.pipelines')}
+              link={(describedBy) => (
+                <Link
+                  to="/p/$code/settings/pipelines"
+                  params={{ code }}
+                  aria-describedby={describedBy}
+                >
+                  {t('pipelines.title')}
+                </Link>
+              )}
+            />
+          )}
+          {dealsAllowed && (
+            <Tile
+              icon={<LostReasonsIcon />}
+              text={t('index.lostReasons')}
+              link={(describedBy) => (
+                <Link
+                  to="/p/$code/settings/lost-reasons"
+                  params={{ code }}
+                  aria-describedby={describedBy}
+                >
+                  {t('lostReasons.title')}
+                </Link>
+              )}
+            />
+          )}
           {labelsAllowed && (
             <Tile
               icon={<LabelsIcon />}
@@ -151,45 +160,51 @@ export function SettingsPage({
               )}
             />
           )}
-          <Tile
-            icon={<TaskTypesIcon />}
-            text={t('index.taskTypes')}
-            link={(describedBy) => (
-              <Link
-                to="/p/$code/settings/task-types"
-                params={{ code }}
-                aria-describedby={describedBy}
-              >
-                {t('taskTypes.title')}
-              </Link>
-            )}
-          />
-          <Tile
-            icon={<ProductsIcon />}
-            text={t('index.products')}
-            link={(describedBy) => (
-              <Link
-                to="/p/$code/settings/products"
-                params={{ code }}
-                aria-describedby={describedBy}
-              >
-                {t('products.title')}
-              </Link>
-            )}
-          />
-          <Tile
-            icon={<ApiKeysIcon />}
-            text={t('index.apiKeys')}
-            link={(describedBy) => (
-              <Link
-                to="/p/$code/settings/api-keys"
-                params={{ code }}
-                aria-describedby={describedBy}
-              >
-                {t('apiKeys.title')}
-              </Link>
-            )}
-          />
+          {rights.can('tasks', 'view') && (
+            <Tile
+              icon={<TaskTypesIcon />}
+              text={t('index.taskTypes')}
+              link={(describedBy) => (
+                <Link
+                  to="/p/$code/settings/task-types"
+                  params={{ code }}
+                  aria-describedby={describedBy}
+                >
+                  {t('taskTypes.title')}
+                </Link>
+              )}
+            />
+          )}
+          {rights.can('products', 'view') && (
+            <Tile
+              icon={<ProductsIcon />}
+              text={t('index.products')}
+              link={(describedBy) => (
+                <Link
+                  to="/p/$code/settings/products"
+                  params={{ code }}
+                  aria-describedby={describedBy}
+                >
+                  {t('products.title')}
+                </Link>
+              )}
+            />
+          )}
+          {integrationsAllowed && (
+            <Tile
+              icon={<ApiKeysIcon />}
+              text={t('index.apiKeys')}
+              link={(describedBy) => (
+                <Link
+                  to="/p/$code/settings/api-keys"
+                  params={{ code }}
+                  aria-describedby={describedBy}
+                >
+                  {t('apiKeys.title')}
+                </Link>
+              )}
+            />
+          )}
           {integrationsAllowed && (
             <Tile
               icon={<WebhooksIcon />}
@@ -250,15 +265,17 @@ export function SettingsPage({
               )}
             />
           )}
-          <Tile
-            icon={<TrashIcon />}
-            text={t('index.trash')}
-            link={(describedBy) => (
-              <Link to="/p/$code/settings/trash" params={{ code }} aria-describedby={describedBy}>
-                {tLists('trash.title')}
-              </Link>
-            )}
-          />
+          {rights.can('trash', 'view') && (
+            <Tile
+              icon={<TrashIcon />}
+              text={t('index.trash')}
+              link={(describedBy) => (
+                <Link to="/p/$code/settings/trash" params={{ code }} aria-describedby={describedBy}>
+                  {tLists('trash.title')}
+                </Link>
+              )}
+            />
+          )}
         </ul>
       </nav>
     </section>
