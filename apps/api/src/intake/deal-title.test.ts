@@ -1,4 +1,9 @@
-import { formatPhone, type IntakeSourceWithKey, type RegistrationAccepted } from '@alpi/shared'
+import {
+  formatPhone,
+  type IntakeSourceWithKey,
+  normalizePhone,
+  type RegistrationAccepted,
+} from '@alpi/shared'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import {
   type ApiHarness,
@@ -136,29 +141,97 @@ describe('название новой сделки приёма заявок', (
       '380677654321',
       '48 601 234 567',
       '+371 2123 4567',
+      '+290 12345',
+      '67 765 43 21',
       'Olena.Vyhadana@Example.com',
       '<olena@example.com>',
       'olena@example.com, 067 765 43 21',
+      // Рядом с настоящим именем: название всё равно «Без імені», имя видно у контакта.
+      'Олена Вигадана 067 765 43 21',
+      'Олена olena@example.com Вигадана',
+      'Група 22.12.2026 10:30, 067 765 43 21',
+      '067 765 43 21 2026-12-22',
     ])('«%s» — «Без імені»; в имени контакта — как прислано', async (name) => {
       const made = await register({ ...person(), name, form: FORM })
       expect(made.title).toBe(`Без імені · ${FORM}`)
       expect(made.firstName).toBe(name)
     })
 
-    it.each([
-      ['Олена Вигадана 067 765 43 21', 'Олена Вигадана'],
-      ['Олена olena@example.com Вигадана', 'Олена Вигадана'],
-    ])('рядом с именем: «%s» — остаётся имя', async (name, left) => {
-      const made = await register({ ...person(), name, form: FORM })
-      expect(made.title).toBe(`${left} · ${FORM}`)
-      expect(made.firstName).toBe(name)
+    it('любой разделитель, который принимает normalizePhone, — «Без імені»', async () => {
+      // Все такие знаки, коды Unicode: дефисы, тире, минус, точки, «/», пробелы, скобки, волнистые тире.
+      const codes =
+        '20 28 29 2d 2e 2f 5b 5d a0 ad 200b 2010 2011 2012 2013 2014 2015 2053 2060 2212 223c 3000 30fc ff08 ff09 ff0d ff0e ff0f ff3b ff3d'
+      const leaked: string[] = []
+      for (const code of codes.split(' ')) {
+        const s = String.fromCharCode(Number.parseInt(code, 16))
+        const name = `067${s}765${s}43${s}21`
+        expect(normalizePhone(name), code).toBe('+380677654321')
+        const { title } = await register({ ...person(), name, form: FORM })
+        if (title !== `Без імені · ${FORM}`) leaked.push(code)
+      }
+      expect(leaked).toEqual([])
     })
+
+    it('email или телефон на границе 100 знаков имени контакта — «Без імені», обрезка его не прячет', async () => {
+      for (const [length, tail] of [
+        [85, 'olena@example.com'],
+        [88, 'olena@example.com'],
+        [92, '067 765 43 21'],
+      ] as const) {
+        const { phone, email } = person()
+        const name = `${'я'.repeat(length)} ${tail}`
+        const made = await register({ phone, email, name, form: FORM })
+        expect(made.title, `${length} ${tail}`).toBe(`Без імені · ${FORM}`)
+        expect(made.firstName).toBe(name.slice(0, 100))
+      }
+    })
+
+    it('длинное имя без телефона и email обрезается до 100 знаков, как у контакта', async () => {
+      const made = await register({ ...person(), name: 'я'.repeat(150), form: FORM })
+      expect(made.title).toBe(`${'я'.repeat(100)} · ${FORM}`)
+    })
+
+    it('имя предельной длины из любых знаков не задерживает приём', async () => {
+      // Кубический перебор занимал на первой строке около 6 с, линейный — доли миллисекунды.
+      // Порог щедрый: заявка целиком идёт десятки миллисекунд и на занятой машине.
+      const names = [
+        `${'0'.repeat(100)}${'@'.repeat(1900)}`,
+        ...[
+          '@',
+          '.',
+          '0',
+          ' ',
+          '+',
+          '(',
+          ')',
+          '-',
+          'a',
+          'a@',
+          'a.',
+          '@.',
+          '0 ',
+          '+0',
+          '(0',
+          '0@.',
+          '+ ',
+        ].map((part) => `z${part.repeat(2000)}`.slice(0, 1999).concat('z')),
+      ]
+      for (const name of names) {
+        const started = performance.now()
+        await register({ ...person(), name, form: FORM })
+        expect(performance.now() - started, `${name.slice(0, 6)}…`).toBeLessThan(2000)
+      }
+    }, 60_000)
   })
 
   it.each([
     'Іван 2',
     'Олена 1985',
     'Група 22.12.2026',
+    'Група 22.12.2026 10:30',
+    'Група 5 22.12.2026 10.30-12.30',
+    'Іван 2026-12-22 18:00',
+    'Потік 01.12.2026 - 22.12.2026',
     'ТОВ 12345678',
     'M@ria',
     "О'Коннор-Мар’яненко (мол.)  +1",
@@ -214,6 +287,12 @@ describe('название новой сделки приёма заявок', (
       const { phone } = person()
       await createContact({ firstName: formatPhone(phone), lastName: 'Вигадана', phones: [phone] })
       expect((await register({ phone, form: FORM })).title).toBe(`Вигадана · ${FORM}`)
+    })
+
+    it('прежний телефон поделён между именем и фамилией — «Без імені»', async () => {
+      const { phone } = person()
+      await createContact({ firstName: '+380', lastName: '67 765 43 21', phones: [phone] })
+      expect((await register({ phone, form: FORM })).title).toBe(`Без імені · ${FORM}`)
     })
 
     it('с именем — его имя, а не имя из заявки', async () => {
