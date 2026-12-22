@@ -4,7 +4,7 @@ import {
   type PipelineSummary,
   type RolePermissions,
 } from '@alpi/shared'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { onlineManager, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useDescribeCustomChange } from '../../../components/custom-fields/custom-change.tsx'
@@ -198,7 +198,12 @@ export function DealCardScreen({
   })
 
   const action = useMutation({
-    mutationFn: (run: () => Promise<DealCard | undefined>) => run(),
+    // Без сети — отказ сразу, запрос не отправляется (тикет crm-pipedrive-look/77). Ждать сеть
+    // правке не даёт networkMode каркаса (session-cache.ts).
+    mutationFn: async (run: () => Promise<DealCard | undefined>) => {
+      if (!onlineManager.isOnline()) throw new DealCardApiError(0, 'OFFLINE')
+      return run()
+    },
     onSuccess: (changed) => {
       if (changed) queryClient.setQueryData(dealKey, changed)
       else queryClient.invalidateQueries({ queryKey: dealKey })

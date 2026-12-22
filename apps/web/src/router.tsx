@@ -11,7 +11,8 @@ import {
   useRouter,
   useRouterState,
 } from '@tanstack/react-router'
-import { useEffect } from 'react'
+import { useEffect, useSyncExternalStore } from 'react'
+import { flushSync } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { type ContactsApi, createContactsApi } from './components/contact-form/contacts-api.ts'
 import {
@@ -96,6 +97,7 @@ import { TasksPage } from './routes/tasks/tasks-page.tsx'
 import { createTasksScreenApi, type TasksScreenApi } from './routes/tasks/tasks-screen-api.ts'
 import type { TasksSearch } from './routes/tasks/tasks-selection.ts'
 import { createSessionCache, type SessionCache, watchOtherUser } from './session-cache.ts'
+import { Skeleton } from './ui/feedback.tsx'
 import { ToastProvider } from './ui/toast.tsx'
 
 export interface RouterContext {
@@ -223,11 +225,21 @@ function AppShell() {
     webhookAlerts,
     duplicatesCounter,
     preferences,
+    sessionCache,
   } = appRoute.useRouteContext()
   const router = useRouter()
   const userId = session.user.id
-  // В другой вкладке вошёл другой человек: перечитать сессию — и экраны с кэшем станут его.
-  useEffect(() => watchOtherUser(userId, () => void router.invalidate()), [userId, router])
+  const viewer = useSyncExternalStore(sessionCache.subscribe, sessionCache.viewer)
+  // В другой вкладке вошёл другой человек: сначала снять экраны прежнего (flushSync — до запросов),
+  // потом перечитать сессию — и экраны с кэшем станут его.
+  useEffect(
+    () =>
+      watchOtherUser(userId, () => {
+        flushSync(() => sessionCache.leave())
+        void router.invalidate()
+      }),
+    [userId, router, sessionCache],
+  )
   // Код проекта — из адреса (`/p/<код>/…`); шапке он нужен так же, как экрану.
   const code = useRouterState({
     select: (state) =>
@@ -241,6 +253,15 @@ function AppShell() {
   // тот, кто свой не выбирал; моменты времени экранов — в его часовом поясе (тикет 48).
   const project = projects.find((candidate) => candidate.code === code)
   const projectId = project?.id
+  // Вошёл другой человек, а его проектов ещё нет: ни экрана, ни шапки, ни окон и меню прежнего
+  // (тикет crm-pipedrive-look/77) — их дерево снято вместе с введённым.
+  if (viewer !== undefined && viewer !== userId) {
+    return (
+      <main className="app-layout__main">
+        <Skeleton />
+      </main>
+    )
+  }
   // Кэш — вошедшего пользователя (session-cache.ts). Сменился кэш — каркас рисуется заново:
   // в состоянии экранов тоже данные прежнего пользователя.
   return (
