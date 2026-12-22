@@ -1,3 +1,5 @@
+import type { ProjectAccess } from '@alpi/shared'
+import { accessOf } from './fake-access.ts'
 import { RolesApiError } from './roles-api.ts'
 import type { TaskTypeSummary, TaskTypesApi } from './task-types-api.ts'
 
@@ -18,7 +20,13 @@ function fakeId(): string {
 }
 
 /** Три типа: «Звонок 📞», «Встреча ✅» и архивный «Дожим». */
-export function fakeTaskTypesApi({ deny = false }: { deny?: boolean } = {}): FakeTaskTypesApi {
+export function fakeTaskTypesApi({
+  deny = false,
+  access = accessOf('admin'),
+}: {
+  deny?: boolean
+  access?: ProjectAccess
+} = {}): FakeTaskTypesApi {
   function failIfAsked() {
     const code = api.failNextWith
     if (code) {
@@ -43,6 +51,7 @@ export function fakeTaskTypesApi({ deny = false }: { deny?: boolean } = {}): Fak
   }
 
   const api: FakeTaskTypesApi = {
+    access: async () => structuredClone(access),
     types: [
       { id: fakeId(), name: 'Звонок 📞', icon: 'call', position: 1, archivedAt: null },
       { id: fakeId(), name: 'Встреча ✅', icon: 'meeting', position: 2, archivedAt: null },

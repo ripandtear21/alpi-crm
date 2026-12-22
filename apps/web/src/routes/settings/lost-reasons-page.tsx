@@ -19,10 +19,12 @@ import {
 } from './directory-controls.tsx'
 import type { DirectoryChange, PipelinesApi } from './pipelines-api.ts'
 import { RolesApiError } from './roles-api.ts'
+import { type AllowedActions, RightsFailed, useSectionRights } from './section-rights.tsx'
 
 // Настройки → Причины проигрыша (тикет crm-deals/02): группы и причины — создать,
 // переименовать, переставить кнопками, отправить в архив и вернуть. Причины не удаляются:
-// архивная не предлагается при проигрыше, но остаётся у старых сделок. Права — как у воронок.
+// архивная не предлагается при проигрыше, но остаётся у старых сделок. Права — как у воронок:
+// без права «воронки и этапы» — список без форм и кнопок.
 
 export function LostReasonsPage({ api }: { api: PipelinesApi }) {
   const { t } = useTranslation('settings')
@@ -48,6 +50,8 @@ function LostReasonsEditor({ api, projectId }: { api: PipelinesApi; projectId: s
     queryFn: () => api.listLostReasons(projectId),
     retry: false,
   })
+  const rights = useSectionRights(projectId, api.access)
+  const allowed = rights.actions('pipelines')
   const [notice, setNotice] = useState<Notice>(null)
 
   const change = useMutation({
@@ -57,7 +61,8 @@ function LostReasonsEditor({ api, projectId }: { api: PipelinesApi; projectId: s
     onSettled: () => queryClient.invalidateQueries({ queryKey: key }),
   })
 
-  if (groups.isPending) return <p>{t('lostReasons.loading')}</p>
+  if (groups.isPending || (rights.pending && !groups.isError))
+    return <p>{t('lostReasons.loading')}</p>
   if (groups.isError) {
     const denied = groups.error instanceof RolesApiError && groups.error.status === 403
     return (
@@ -85,6 +90,7 @@ function LostReasonsEditor({ api, projectId }: { api: PipelinesApi; projectId: s
     <section className="directory">
       <h1>{t('lostReasons.title')}</h1>
       <p className="directory__hint">{t('lostReasons.hint')}</p>
+      <RightsFailed rights={rights} />
       <NoticeLine notice={notice} />
       {groups.data.length === 0 && <p>{t('lostReasons.empty')}</p>}
       {groups.data.map((group, index) => (
@@ -93,6 +99,7 @@ function LostReasonsEditor({ api, projectId }: { api: PipelinesApi; projectId: s
           group={group}
           index={index}
           count={groups.data.length}
+          allowed={allowed}
           pending={change.isPending}
           onMove={(delta) => run(() => api.reorderGroups(projectId, moved(ids, index, delta)))}
           onChange={(value) => run(() => api.updateGroup(projectId, group.id, value))}
@@ -105,10 +112,12 @@ function LostReasonsEditor({ api, projectId }: { api: PipelinesApi; projectId: s
           }
         />
       ))}
-      <CreateGroupForm
-        pending={change.isPending}
-        onCreate={(name) => run(() => api.createGroup(projectId, name))}
-      />
+      {allowed.create && (
+        <CreateGroupForm
+          pending={change.isPending}
+          onCreate={(name) => run(() => api.createGroup(projectId, name))}
+        />
+      )}
     </section>
   )
 }
@@ -117,6 +126,7 @@ function GroupCard({
   group,
   index,
   count,
+  allowed,
   pending,
   onMove,
   onChange,
@@ -127,6 +137,7 @@ function GroupCard({
   group: LostReasonGroupSummary
   index: number
   count: number
+  allowed: AllowedActions
   pending: boolean
   onMove: (delta: -1 | 1) => void
   onChange: (change: DirectoryChange) => void
@@ -146,28 +157,30 @@ function GroupCard({
         {group.name}
         {archived && <span className="directory__mark"> · {t('directory.archivedMark')}</span>}
       </h2>
-      <div className="directory__row">
-        <RenameForm
-          key={group.name}
-          label={t('lostReasons.groupNameOf', { name: group.name })}
-          value={group.name}
-          submitLabel={t('lostReasons.rename')}
-          pending={pending}
-          onSubmit={(name) => onChange({ name })}
-        />
-        <OrderButtons
-          name={group.name}
-          index={index}
-          count={count}
-          pending={pending}
-          onMove={onMove}
-        />
-        <ArchiveButton
-          archived={archived}
-          pending={pending}
-          onChange={(value) => onChange({ archived: value })}
-        />
-      </div>
+      {allowed.edit && (
+        <div className="directory__row">
+          <RenameForm
+            key={group.name}
+            label={t('lostReasons.groupNameOf', { name: group.name })}
+            value={group.name}
+            submitLabel={t('lostReasons.rename')}
+            pending={pending}
+            onSubmit={(name) => onChange({ name })}
+          />
+          <OrderButtons
+            name={group.name}
+            index={index}
+            count={count}
+            pending={pending}
+            onMove={onMove}
+          />
+          <ArchiveButton
+            archived={archived}
+            pending={pending}
+            onChange={(value) => onChange({ archived: value })}
+          />
+        </div>
+      )}
       {group.reasons.length === 0 && (
         <p className="directory__hint">{t('lostReasons.noReasons')}</p>
       )}
@@ -178,17 +191,20 @@ function GroupCard({
             reason={reason}
             index={reasonIndex}
             count={group.reasons.length}
+            editable={allowed.edit}
             pending={pending}
             onChange={(value) => onChangeReason(reason.id, value)}
             onMove={(delta) => onReorderReasons(moved(reasonIds, reasonIndex, delta))}
           />
         ))}
       </ol>
-      <AddForm
-        label={t('lostReasons.newReasonOf', { name: group.name })}
-        pending={pending}
-        onAdd={onAddReason}
-      />
+      {allowed.create && (
+        <AddForm
+          label={t('lostReasons.newReasonOf', { name: group.name })}
+          pending={pending}
+          onAdd={onAddReason}
+        />
+      )}
     </article>
   )
 }
@@ -197,6 +213,7 @@ function ReasonRow({
   reason,
   index,
   count,
+  editable,
   pending,
   onChange,
   onMove,
@@ -204,12 +221,21 @@ function ReasonRow({
   reason: LostReasonSummary
   index: number
   count: number
+  editable: boolean
   pending: boolean
   onChange: (change: DirectoryChange) => void
   onMove: (delta: -1 | 1) => void
 }) {
   const { t } = useTranslation('settings')
   const archived = reason.archivedAt !== null
+  if (!editable) {
+    return (
+      <li className={archived ? 'directory__card--archived' : undefined}>
+        <span>{reason.name}</span>
+        {archived && <span className="directory__mark">{t('directory.archivedMark')}</span>}
+      </li>
+    )
+  }
   return (
     <li className={archived ? 'directory__card--archived' : undefined}>
       <RenameForm

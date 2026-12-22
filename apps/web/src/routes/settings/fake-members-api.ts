@@ -1,4 +1,11 @@
-import type { BulkJobProgress, MemberListEntry, MemberSummary, TeamSummary } from '@alpi/shared'
+import type {
+  BulkJobProgress,
+  MemberListEntry,
+  MemberSummary,
+  ProjectAccess,
+  TeamSummary,
+} from '@alpi/shared'
+import { accessOf } from './fake-access.ts'
 import { type MembersApi, MembersApiError } from './members-api.ts'
 import { RolesApiError } from './roles-api.ts'
 
@@ -21,9 +28,14 @@ export interface FakeMembersApi extends MembersApi {
   jobs: Map<string, BulkJobProgress>
 }
 
-export function fakeMembersApi(): FakeMembersApi {
+export function fakeMembersApi({
+  access = accessOf('admin'),
+}: {
+  access?: ProjectAccess
+} = {}): FakeMembersApi {
   let nextId = 1
   const api: FakeMembersApi = {
+    access: async () => structuredClone(access),
     calls: [],
     failNextWith: null,
     members: [

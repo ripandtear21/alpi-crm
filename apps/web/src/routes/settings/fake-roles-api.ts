@@ -1,4 +1,10 @@
-import { type FieldGroupSummary, ROLE_TEMPLATES, type RoleSummary } from '@alpi/shared'
+import {
+  type FieldGroupSummary,
+  type ProjectAccess,
+  ROLE_TEMPLATES,
+  type RoleSummary,
+} from '@alpi/shared'
+import { accessOf } from './fake-access.ts'
 import { type RoleInput, type RolesApi, RolesApiError } from './roles-api.ts'
 
 // Подставной клиент ролей для тестов: роли-шаблоны нового проекта в памяти, вызовы
@@ -18,8 +24,10 @@ function fakeId(n: number): string {
 export function fakeRolesApi({
   deny = false,
   fieldGroups = [],
+  access = accessOf('admin'),
 }: {
   deny?: boolean
+  access?: ProjectAccess
   fieldGroups?: FieldGroupSummary[]
 } = {}): FakeRolesApi {
   let roles: RoleSummary[] = ROLE_TEMPLATES.map((template, index) => ({
@@ -41,6 +49,7 @@ export function fakeRolesApi({
   }
 
   const api: FakeRolesApi = {
+    access: async () => structuredClone(access),
     calls: [],
     failNextWith: null,
     async list() {

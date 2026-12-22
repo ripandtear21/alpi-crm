@@ -1,10 +1,12 @@
 import {
   type ApiKeySummary,
   type ApiKeyWithSecret,
+  type ProjectAccess,
   ROLE_TEMPLATES,
   type RoleSummary,
 } from '@alpi/shared'
 import type { ApiKeysApi, KeyUndoPeriod } from './api-keys-api.ts'
+import { accessOf } from './fake-access.ts'
 import type { FakeHistoryApi } from './history/fake-history-api.ts'
 import { HistoryApiError } from './history/history-api.tsx'
 import { RolesApiError } from './roles-api.ts'
@@ -56,7 +58,9 @@ export function fakeApiKeysApi({
   deny = false,
   admin = true,
   history,
+  access = accessOf('admin'),
 }: {
+  access?: ProjectAccess
   deny?: boolean
   admin?: boolean
   history?: FakeHistoryApi
@@ -90,6 +94,7 @@ export function fakeApiKeysApi({
   }
 
   const api: FakeApiKeysApi = {
+    access: async () => structuredClone(access),
     keys: [
       {
         id: fakeId(),

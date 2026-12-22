@@ -3,7 +3,9 @@ import {
   KANBAN_CARD_FIELDS_LIMIT,
   type LostReasonGroupSummary,
   type LostReasonSummary,
+  type ProjectAccess,
 } from '@alpi/shared'
+import { accessOf } from './fake-access.ts'
 import type { PipelinesApi, SettingsPipeline, SettingsStage } from './pipelines-api.ts'
 import { RolesApiError } from './roles-api.ts'
 
@@ -49,7 +51,13 @@ function stage(pipelineId: string, name: string, position: number): SettingsStag
 }
 
 /** Проект с воронкой «ALPI» из трёх этапов и группой причин «Якість ліда». */
-export function fakePipelinesApi({ deny = false }: { deny?: boolean } = {}): FakePipelinesApi {
+export function fakePipelinesApi({
+  deny = false,
+  access = accessOf('admin'),
+}: {
+  deny?: boolean
+  access?: ProjectAccess
+} = {}): FakePipelinesApi {
   const alpiId = fakeId()
   const groupId = fakeId()
   const reason = (name: string, position: number): LostReasonSummary => ({
@@ -81,6 +89,7 @@ export function fakePipelinesApi({ deny = false }: { deny?: boolean } = {}): Fak
   }
 
   const api: FakePipelinesApi = {
+    access: async () => structuredClone(access),
     dealFieldList: [],
     cardFieldIds: {},
     pipelines: [

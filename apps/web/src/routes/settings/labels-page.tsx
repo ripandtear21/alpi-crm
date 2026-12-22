@@ -41,9 +41,15 @@ import './labels.css'
 // без него — «немає доступу». Кнопки — по действиям: создать, изменить, удалить. Каждое
 // действие проверяет и сервер.
 
-/** Экран открывается по праву «воронки» — любому действию, которое меняет справочник. */
+/**
+ * Экран открывается по праву «воронки» — любому действию, которое меняет справочник; сам список
+ * сервер отдаёт по праву «сделки: смотреть».
+ */
 export function labelsSettingsAllowed(permissions: RolePermissions): boolean {
-  return ACTIONS.some((action) => action !== 'view' && can(permissions, 'pipelines', action))
+  return (
+    can(permissions, 'deals', 'view') &&
+    ACTIONS.some((action) => action !== 'view' && can(permissions, 'pipelines', action))
+  )
 }
 
 export function LabelsPage({ access }: { access: (projectId: string) => Promise<ProjectAccess> }) {
