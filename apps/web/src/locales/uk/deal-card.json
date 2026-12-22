@@ -345,7 +345,8 @@
         "deal_label": "Мітка",
         "note": "Нотатка",
         "file": "Файл",
-        "registration": "Реєстрація"
+        "registration": "Реєстрація",
+        "hidden_field": "Недоступне поле"
       }
     }
   }
