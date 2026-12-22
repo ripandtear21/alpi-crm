@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { I18nextProvider } from 'react-i18next'
 import { beforeEach, describe, expect, it } from 'vitest'
@@ -261,6 +261,23 @@ describe('календарь «Задачі»: виды', () => {
     week.scrollTop = 0
     await userEvent.click(screen.getByRole('button', { name: 'Сьогодні' }))
     expect(week.scrollTop).toBe(8 * 40)
+  })
+
+  it('телефон повернули: неделя листается вбок только на узком экране, часы снова с 8:00', async () => {
+    // Начинаем с широкого окна: happy-dom не шлёт первое событие change, если запрос уже совпадал
+    // при подписке (так же — в layout/app-layout.test.tsx).
+    renderPage()
+    await day('понеділок, 7 грудня 2026')
+    const sideways = () => document.querySelector('.tasks-calendar__week--sideways')
+    const hours = () => document.querySelector('.tasks-calendar__scroll') as HTMLElement
+    act(() => setViewportWidth(390))
+    expect(sideways()?.scrollTop).toBe(8 * 40)
+    expect(viewButton('Тиждень').getAttribute('aria-pressed')).toBe('true')
+    // В узкой неделе часы сами не прокручиваются: браузер держит их scrollTop на нуле.
+    hours().scrollTop = 0
+    act(() => setViewportWidth(844))
+    expect(sideways()).toBeNull()
+    expect(hours().scrollTop).toBe(8 * 40)
   })
 
   it('стрелки листают неделю, «Сьогодні» возвращает; «День» — один день', async () => {

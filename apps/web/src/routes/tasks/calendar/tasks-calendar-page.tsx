@@ -466,7 +466,12 @@ export function TasksCalendarPage({
               )
             })}
           </div>
-          <div className="tasks-calendar__scroll" key={`${view}:${from}`} ref={scrollToWorkday}>
+          {/* Телефон повернули: прокрутка переходит от недели к часам — открыть её с 8:00 заново. */}
+          <div
+            className="tasks-calendar__scroll"
+            key={`${view}:${from}:${sideways}`}
+            ref={scrollToWorkday}
+          >
             {days.map((date, index) => (
               <section
                 key={date}
