@@ -36,7 +36,7 @@ function diffLines(before: Line[], after: Line[]): LineChange[] {
 
 ## 3. Длинный список: пять строк и «ще N»
 
-Code: `apps/web/src/routes/deals/$dealId/deal-products-change.tsx:182-189` · key lines: 183, 186
+Code: `apps/web/src/routes/deals/$dealId/deal-products-change.tsx:188-195` · key lines: 189, 192
 ```tsx
       <ul className="timeline__change-list">
         {shown.map((change) => (
@@ -53,31 +53,34 @@ Code: `apps/web/src/routes/deals/$dealId/deal-products-change.tsx:182-189` · ke
 - Требование: [Что сделать](../issues/26-timeline-products.md#что-сделать)
 - Риски и пробелы test-ов: раскрыть скрытые строки нельзя. Вид длинного списка проверен на снимке с подставленной записью, а не настоящим слиянием.
 
-## 4. Валюта на момент изменения
+## 4. Валюта до и после изменения
 
-Code: `apps/web/src/routes/deals/$dealId/deal-changes.tsx:173-187` · key lines: 178, 182, 184
+Code: `apps/web/src/routes/deals/$dealId/deal-changes.tsx:174-191` · key lines: 179, 184, 187, 188
 ```tsx
-export function currencyAt(
+export function currenciesAt(
   item: TimelineItem,
   items: readonly TimelineItem[],
   current: string | null,
-): string | null {
-  if (item.change && mergedFrom(item.change) !== null) return null
-  let currency = current
+): ChangeCurrencies {
+  if (item.change && mergedFrom(item.change) !== null) return { before: null, after: null }
+  let before = current
+  let after = current
   for (const { occurredAt, change } of items) {
     // Записи — новые сверху, время — ISO в UTC: строки сравниваются как время.
-    if (occurredAt <= item.occurredAt) break
+    if (occurredAt < item.occurredAt) break
     if (change?.field !== 'currency' || mergedFrom(change) !== null) continue
-    if (typeof change.before === 'string') currency = change.before
+    if (typeof change.before !== 'string') continue
+    before = change.before
+    if (occurredAt > item.occurredAt) after = change.before
   }
-  return currency
+  return { before, after }
 }
 ```
-- Что делает: идёт от нынешней валюты сделки назад по более новым сменам валюты и находит ту, что была при изменении товаров. У изменения слитой сделки возвращает `null`, и цена показывается без знака валюты.
+- Что делает: идёт от нынешней валюты сделки назад по сменам валюты и находит ту, что была при изменении товаров. Смена с тем же временем — часть того же действия (слияние или его откат): она отделяет валюту цен «было» от валюты цен «стало». У изменения слитой сделки обе — `null`, и цена показывается без знака валюты.
 - Почему здесь: в истории у цены валюты нет, а тикет просит цену с валютой сделки. Лента грузится от новых записей к старым, поэтому все более новые смены валюты уже загружены.
-- Без него: после смены валюты сделки старая запись «100 ₴» читалась бы как «100 €», хотя цены строк не пересчитываются.
+- Без него: после смены валюты сделки старая запись «100 ₴» читалась бы как «100 €», хотя цены строк не пересчитываются. А откат слияния, вернувший сделку из USD в EUR, показал бы убранный товар по 15 € вместо 15 $.
 - Требование: [Что сделать](../issues/26-timeline-products.md#что-сделать)
-- Риски и пробелы test-ов: смена валюты тем же действием, что и товары (слияние), считается уже учтённой; строки оставшейся сделки, которые были до такого слияния, в этой записи не меняются и не показываются.
+- Риски и пробелы test-ов: если запись о валюте с тем же временем попала на следующую, ещё не загруженную страницу ленты, цены «было» до нажатия «Показати ще» стоят в новой валюте; теста на это нет.
 
 ## 5. Незнакомое поле с объектом
 
@@ -111,6 +114,8 @@ export function rawValue(value: unknown): string {
 
 Новые тесты красные до правки. Тесты ленты, пользовательских полей, переводов и карточек сделки, контакта и организации — exit 0 (302 теста); новые прогнаны пять раз. Восемь мутантов в копии дерева красные. `gate fast` — exit 0.
 
+После ревью добавлены тесты на слияние со сменой валюты и его откат и на десять email контакта; оба красные до правки. Изменённые файлы тестов прогнаны по одному, новые тесты — пять раз, exit 0.
+
 На локальном стенде e2e с данными сида товар добавлен, изменён и убран через интерфейс, запись в ленте снята в светлой и тёмной теме.
 
 ## Проверить себя
@@ -120,4 +125,4 @@ export function rawValue(value: unknown): string {
    - Строки: `apps/web/src/routes/deals/$dealId/deal-products-change.tsx:55-64`
 2. Сделку перевели из гривны в евро. В какой валюте лента покажет цену товара, добавленного до этого?
    - Ответ: в гривне. От нынешней валюты функция идёт назад и берёт значение «до» у каждой более новой смены валюты.
-   - Строки: `apps/web/src/routes/deals/$dealId/deal-changes.tsx:179-186`
+   - Строки: `apps/web/src/routes/deals/$dealId/deal-changes.tsx:180-190`
