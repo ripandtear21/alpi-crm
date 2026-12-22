@@ -60,11 +60,30 @@ describe('rejectNul', () => {
     }
   })
 
-  it('тело формы: %00 — 400, прочее проходит', async () => {
-    const form = 'application/x-www-form-urlencoded'
-    expect((await post('/raw', 'email=a%00b', form)).status).toBe(400)
-    const good = await post('/raw', 'email=a%2500b', form)
-    expect([good.status, await good.text()]).toEqual([200, 'email=a%2500b'])
+  it('форма входа: символ 0 в разобранных полях — 400 с именем поля, прочее проходит', async () => {
+    const login = '/auth/sign-in/email'
+    for (const type of [
+      'application/x-www-form-urlencoded',
+      'Application/X-WWW-Form-Urlencoded; charset=utf-8',
+    ]) {
+      for (const [body, path] of [
+        ['email=a%00b', 'email'],
+        // Сырой байт 0, без записи %00.
+        [`x=1&email=a${NUL}b`, 'email'],
+        ['email%00=a', 'email\u0000'],
+        // Верный JSON-текст в кавычках, а вход читает его как форму.
+        ['"&email=a%00b&x="', 'email'],
+        [`{"a":"&email=a%00b&x="}`, 'email'],
+      ] as const) {
+        const res = await post(login, body, type)
+        expect(res.status, body).toBe(400)
+        expect(await problemOf(res), body).toEqual(pathError('INVALID_INPUT', path))
+      }
+      const good = await post(login, 'email=a%2500b', type)
+      expect([good.status, await good.text()]).toEqual([200, 'email=a%2500b'])
+    }
+    // Тот же текст в JSON — просто текст.
+    expect((await post(login, '"&email=a%00b&x="')).status).toBe(200)
   })
 
   it('адрес: %00 в параметре, в его имени и в пути — 400, %2500 проходит', async () => {
@@ -306,6 +325,25 @@ describe('символ с кодом 0 в маршрутах', () => {
     }
     expect(await statuses(`a${NUL}@example.com`)).toEqual([400, 400])
     expect(await statuses('a@example.com')).toEqual([401, 401])
+  })
+
+  it('вход: форма с сырым байтом 0 и форма, похожая на JSON, — 400, а не ошибка базы', async () => {
+    const signIn = async (body: string, type = 'application/x-www-form-urlencoded') =>
+      (
+        await h.app.request(`${ORIGIN}/auth/sign-in/email`, {
+          method: 'POST',
+          headers: {
+            origin: ORIGIN,
+            'x-forwarded-for': h.browser().ip,
+            'content-type': type,
+          },
+          body,
+        })
+      ).status
+    const password = 'password=Vygadanyi-parol-1'
+    expect(await signIn(`email=a${NUL}b@example.com&${password}`)).toBe(400)
+    expect(await signIn(`"&email=a%00b@example.com&${password}&x="`)).toBe(400)
+    expect(await signIn(`"&email=ab@example.com&${password}&x="`)).toBe(401)
   })
 
   it('без входа ответ прежний — 401, а не 400', async () => {

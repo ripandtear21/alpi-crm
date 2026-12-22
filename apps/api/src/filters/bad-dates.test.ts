@@ -249,6 +249,31 @@ describe('неверные даты', () => {
     expect(await res.json()).toMatchObject({ custom: good })
   })
 
+  it('старое значение с годом 0000: неизменённое не мешает другой правке, новое — 422', async () => {
+    const old = { due: '0000-01-01', period: { from: '0000-01-01', to: '2026-01-01' } }
+    await h.owner
+      .updateTable('deal')
+      .set({ custom: JSON.stringify(old) })
+      .where('id', '=', deal)
+      .execute()
+    const cost = { amount: 5, currency: 'UAH' }
+    // Ключи периода — в другом порядке: значение то же.
+    const same = { due: old.due, period: { to: old.period.to, from: old.period.from } }
+    const res = await send('PATCH', `/v1/deals/${deal}`, { custom: { ...same, cost } })
+    expect(res.status).toBe(200)
+    expect(await res.json()).toMatchObject({ custom: { ...old, cost } })
+    for (const custom of [
+      { due: '0000-01-02' },
+      { period: { from: '0000-01-01', to: '2026-01-02' } },
+      // Прежнее значение другого поля — не прежнее значение этого.
+      { due: old.period.from.replace('01-01', '03-01') },
+    ]) {
+      const bad = await send('PATCH', `/v1/deals/${deal}`, { custom })
+      expect(bad.status, JSON.stringify(custom)).toBe(422)
+    }
+    expect((await send('PATCH', `/v1/deals/${deal}`, { custom: { due: null } })).status).toBe(200)
+  })
+
   it('задача: год 0000 в датах — 400', async () => {
     const task = (startDate: string) =>
       send('POST', '/v1/tasks', { subject: 'Дзвінок', typeId: taskType, startDate })

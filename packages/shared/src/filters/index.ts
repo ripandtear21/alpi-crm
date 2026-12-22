@@ -511,6 +511,15 @@ const ISO_TIME = /^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|
 const MAX_OFFSET_HOURS = 15
 const MAX_USER_ID = 100
 
+/** Точная дата условия по системному полю: момент ISO 8601 с поясом, который примет база. */
+export function isFilterMoment(value: unknown): value is string {
+  const parts = typeof value === 'string' ? ISO_TIME.exec(value) : null
+  if (typeof value !== 'string' || !parts) return false
+  // Date переносит 30 февраля на март и принимает любой пояс; база ответила бы ошибкой.
+  if (!isCalendarDay(parts[1]) || Number(parts[2] ?? 0) > MAX_OFFSET_HOURS) return false
+  return !Number.isNaN(new Date(value).getTime())
+}
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -553,13 +562,8 @@ function readScalar(spec: FilterFieldSpec, value: unknown): string | number | bo
         value <= FILTER_LIMITS.number
         ? value
         : null
-    case 'date': {
-      const parts = typeof value === 'string' ? ISO_TIME.exec(value) : null
-      if (typeof value !== 'string' || !parts) return null
-      // Date переносит 30 февраля на март и принимает любой пояс; база ответила бы ошибкой.
-      if (!isCalendarDay(parts[1]) || Number(parts[2] ?? 0) > MAX_OFFSET_HOURS) return null
-      return Number.isNaN(new Date(value).getTime()) ? null : value
-    }
+    case 'date':
+      return isFilterMoment(value) ? value : null
     case 'text': {
       if (typeof value !== 'string') return null
       const text = value.trim()

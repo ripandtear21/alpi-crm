@@ -3,6 +3,7 @@ import {
   type ApiKeySummary,
   type ApiKeysErrorCode,
   type ApiKeyWithSecret,
+  isCalendarDay,
   MAX_API_KEY_NAME_LENGTH,
   type RoleTemplateKey,
   type UndoCounts,
@@ -143,7 +144,9 @@ function roleById(db: Kysely<Database>, id: string) {
 /** Срок действия: ISO 8601 в будущем; null или нет — бессрочный; иначе undefined. */
 function readExpiresAt(value: unknown): Date | null | undefined {
   if (value === undefined || value === null) return null
-  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T/.test(value)) return undefined
+  if (typeof value !== 'string' || value[10] !== 'T') return undefined
+  // Date молча сделал бы из 30 февраля 2 марта.
+  if (!isCalendarDay(value.slice(0, 10))) return undefined
   const date = new Date(value)
   return Number.isFinite(date.getTime()) && date.getTime() > Date.now() ? date : undefined
 }

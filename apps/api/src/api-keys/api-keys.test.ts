@@ -784,6 +784,12 @@ describe('ключи API', () => {
       expect(
         (await post({ name: 'Ок', roleId: head, expiresAt: '2000-01-01T00:00:00Z' })).status,
       ).toBe(400)
+      // Дня нет в календаре (тикет crm-integrations-api/28): Date молча взял бы 2 марта.
+      const noDay = await post({ name: 'Ок', roleId: head, expiresAt: '2999-02-30T00:00:00Z' })
+      expect(noDay.status).toBe(400)
+      expect(await problemOf(noDay)).toMatchObject({ details: { path: 'expiresAt' } })
+      const lastDay = { name: `До ${randomInt(1e9)}`, roleId: head }
+      expect((await post({ ...lastDay, expiresAt: '2999-02-28T00:00:00Z' })).status).toBe(201)
 
       const name = `Унікальний ${randomInt(1e9)}`
       const first = await post({ name, roleId: head })

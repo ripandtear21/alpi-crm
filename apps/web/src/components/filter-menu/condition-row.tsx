@@ -13,6 +13,7 @@ import {
   type FilterValue,
   fieldName,
   findCustomField,
+  isFilterMoment,
   isOwnDealField,
   isRelativeDate,
   operatorsOf,
@@ -286,11 +287,13 @@ function modeOf(value: unknown, pending: string | null, fallback: string): strin
     : `moment:${value.relative}`
 }
 
-/** Дата ISO → значение поля type="date" в часовом поясе браузера. */
+/**
+ * Дата ISO → значение поля type="date" в часовом поясе браузера. Дата, которую фильтр не примет
+ * (30 февраля в сохранённом раньше фильтре), — пустое поле: Date показал бы другой день.
+ */
 function toDateInput(value: unknown): string {
-  if (typeof value !== 'string') return ''
+  if (!isFilterMoment(value)) return ''
   const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return ''
   const pad = (n: number) => String(n).padStart(2, '0')
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
 }

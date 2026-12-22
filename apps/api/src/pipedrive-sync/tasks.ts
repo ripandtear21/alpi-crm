@@ -1,5 +1,5 @@
 import { type Database, withProject } from '@alpi/db'
-import { noteToPlainText, TASK_PRIORITIES, type TaskPriority } from '@alpi/shared'
+import { isCalendarDay, noteToPlainText, TASK_PRIORITIES, type TaskPriority } from '@alpi/shared'
 import { type Kysely, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
 import type { PipedriveSyncClient, Query } from '../pipedrive-filters/client.ts'
@@ -128,9 +128,7 @@ export interface PdTask {
 /** Дата `YYYY-MM-DD`, которая существует; иначе null. */
 function calendarDate(value: string): string | null {
   const date = value.trim().slice(0, 10)
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null
-  const parsed = new Date(`${date}T00:00:00Z`)
-  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().startsWith(date) ? date : null
+  return isCalendarDay(date) ? date : null
 }
 
 /** Время `HH:MM` или `HH:MM:SS` в `HH:MM:SS`; иначе null. */

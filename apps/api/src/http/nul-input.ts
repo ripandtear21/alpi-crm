@@ -1,6 +1,7 @@
 import { hasNul } from '@alpi/shared'
 import type { Context } from 'hono'
 import { createMiddleware } from 'hono/factory'
+import { AUTH_BASE_PATH } from '../auth/auth.ts'
 import { isFileUpload } from '../files/files.ts'
 import { problem } from './problem.ts'
 
@@ -8,8 +9,9 @@ import { problem } from './problem.ts'
 // ни в jsonb: строка с ним, дошедшая до базы, — ошибка 500. Поэтому он отклоняется здесь, одним
 // местом для всех маршрутов после проверки входа: 400 INVALID_INPUT с путём до разбора маршрутом.
 //
-// - Проверяются путь и параметры адреса (`%00`) и тело: значения и ключи JSON на любой глубине,
-//   поля формы (её принимает вход, `/auth/sign-in/email`).
+// - Проверяются путь и параметры адреса (`%00`) и тело: значения и ключи JSON на любой глубине.
+//   Форму читает только Better Auth (вход, `/auth/sign-in/email`): у его маршрутов проверяются и
+//   разобранные поля формы — имена и значения. Остальные маршруты читают JSON при любом типе.
 // - Тело не меняется и читается копией: маршрут и Better Auth прочтут его как раньше. Не JSON —
 //   не наша ошибка: ответит маршрут.
 // - Не проверяется загрузка файла: в содержимом нулевые байты законны, а имя файла очищает
@@ -18,14 +20,18 @@ import { problem } from './problem.ts'
 // - Строки внутри строк отсюда не видны: JSON параметра `filter` проверяет parseFilter
 //   (packages/shared/src/filters), курсор — validCursorValue (filters/page.ts).
 
+/** Имя первого параметра адреса или поля формы с символом 0; null — его нет. */
+function nulInParams(params: URLSearchParams): string | null {
+  for (const [name, value] of params) {
+    if (hasNul(name) || hasNul(value)) return name
+  }
+  return null
+}
+
 /** Параметр адреса с символом 0; '' — он в пути; null — адрес чистый. */
 function nulInUrl(url: string): string | null {
   // Другой записи этого символа в адресе нет: `%2500` — текст «%00».
-  if (!url.includes('%00')) return null
-  for (const [name, value] of new URL(url).searchParams) {
-    if (hasNul(name) || hasNul(value)) return name
-  }
-  return ''
+  return url.includes('%00') ? (nulInParams(new URL(url).searchParams) ?? '') : null
 }
 
 /** Значение внутри тела и дорога к нему: путь собирается, только если символ нашёлся. */
@@ -63,15 +69,22 @@ function nulInJson(body: unknown): string | null {
 async function nulInBody(c: Context): Promise<string | null> {
   if (c.req.method === 'GET' || c.req.method === 'HEAD') return null
   const text = await c.req.raw.clone().text()
-  const type = c.req.header('content-type')?.toLowerCase() ?? ''
-  const inForm = type.startsWith('application/x-www-form-urlencoded') && text.includes('%00')
+  // Поля разбираются так же, как их разберёт Better Auth: по тексту не видно ни сырого байта 0, ни
+  // того, что тело, похожее на JSON, прочтут как форму.
+  if (c.req.path.startsWith(`${AUTH_BASE_PATH}/`)) {
+    const type = c.req.header('content-type')?.toLowerCase() ?? ''
+    const field = type.includes('application/x-www-form-urlencoded')
+      ? nulInParams(new URLSearchParams(text))
+      : null
+    if (field !== null) return field
+  }
   // В JSON у символа одна запись — `\u0000`: сырой байт 0 внутри строки разбор не пропускает.
-  if (!inForm && !text.includes('\\u0000')) return null
-  // Сначала JSON при любом Content-Type: маршруты его не проверяют, а у curl по умолчанию — форма.
+  if (!text.includes('\\u0000')) return null
+  // JSON — при любом Content-Type: маршруты его не проверяют, а у curl по умолчанию — форма.
   try {
     return nulInJson(JSON.parse(text))
   } catch {
-    return inForm ? '' : null
+    return null
   }
 }
 

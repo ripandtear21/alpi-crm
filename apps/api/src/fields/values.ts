@@ -151,6 +151,9 @@ export async function prepareCustom(
     const field = byCode.get(code)
     if (!field) continue
     const previous = current[code] ?? null
+    // Значение не меняют — проверять нечего: проверки могли стать строже, чем при его записи
+    // (год 0000, тикет crm-integrations-api/28), и старое значение не должно мешать другой правке.
+    if (canonical(previous) === canonical(input[code])) continue
     const result = normalizeFieldValue(
       {
         type: field.type as FieldType,
