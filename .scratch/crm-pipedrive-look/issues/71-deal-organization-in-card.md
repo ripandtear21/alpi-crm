@@ -22,6 +22,7 @@ Source: проверка готовности MVP 2026-12-22 (`.scratch/crm-buil
 
 - [ ] Тест: выбрать, сменить и снять организацию в карточке; без права изменения строка не правится.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/$dealId/deal-organization.test.tsx --maxWorkers 1 --testTimeout 60000` exit 0 (17 тестов, пять прогонов подряд) · mac - · 83b59b52cc62fe6e55b63a111b42a289d59e2091
+  - evidence: test-run pass · `pnpm vitest run <файл> --maxWorkers 1 --testTimeout 60000` exit 0, пять прогонов подряд: deal-organization.test.tsx (19 тестов), record-fields.test.tsx (18) · mac - · 46cacde376b2dcfa522f2f37f11db6af244acf11
 - [ ] Скриншот карточки до и после выбора.
   - evidence: screenshot pass · Playwright на стенде e2e/support/stack.ts, данные сида: карточка до и после выбора, поиск, правка в «Підсумку», 1440 px светлая и тёмная, 390 px светлая · mac dev · 83b59b52cc62fe6e55b63a111b42a289d59e2091
 - [ ] `pnpm verify` зелёный (CI).
