@@ -85,7 +85,11 @@ const RATE_LIMIT_HEADERS = {
 export const ERROR_RESPONSES = {
   400: { description: 'Запрос не прошёл проверку', content: problemContent },
   401: { description: 'Ключ неизвестен, отозван или истёк', content: problemContent },
-  403: { description: 'Роли ключа не хватает прав', content: problemContent },
+  403: {
+    description:
+      'Роли ключа не хватает прав (в том числе повтор с Idempotency-Key, если прав стало меньше, чем при первом запросе)',
+    content: problemContent,
+  },
   404: { description: 'Записи нет или она вне охвата роли', content: problemContent },
   409: {
     description:
@@ -173,7 +177,7 @@ const IdempotencyHeadersSchema = z.object({
     .max(IDEMPOTENCY_KEY_MAX_LENGTH)
     .optional()
     .openapi({
-      description: `Повтор с тем же значением в течение ${IDEMPOTENCY_RETENTION_HOURS} часов возвращает сохранённый ответ с заголовком ${IDEMPOTENT_REPLAYED_HEADER}: true`,
+      description: `Повтор с тем же значением в течение ${IDEMPOTENCY_RETENTION_HOURS} часов возвращает сохранённый ответ с заголовком ${IDEMPOTENT_REPLAYED_HEADER}: true. Ответ 2xx — только если у роли сейчас не меньше прав, чем при первом запросе, иначе 403 PERMISSION_DENIED`,
       example: '6f1c2a4e-0b7d-4a51-9f3e-2c8d5b7a9e10',
     }),
 })
@@ -225,7 +229,7 @@ const DESCRIPTION = `API Alpi CRM для внешней автоматизаци
 - **Формат** — JSON, \`application/json; charset=utf-8\`; время — ISO 8601 в UTC. В \`/api/v1\` изменения только добавляют поля и маршруты.
 - **Ошибки** — RFC 9457 (\`application/problem+json\`): \`type\`, \`title\`, \`status\`, \`code\` (машинный код), \`errors\` (ошибки полей: \`field\` — путь в теле, \`code\`, \`message\`). Ответ 500 подробностей не раскрывает: \`code: INTERNAL\`.
 - **Списки** — курсорные: \`?limit=\` (1–${PAGE_LIMIT_MAX}, по умолчанию ${PAGE_LIMIT_DEFAULT}) и \`?cursor=\`; ответ \`{ "data": [...], "next_cursor": "…" | null }\`. Курсор непрозрачный; неверный курсор — 400.
-- **Повтор без дублей** — заголовок \`${IDEMPOTENCY_KEY_HEADER}\` (1–${IDEMPOTENCY_KEY_MAX_LENGTH} символов) у \`POST\` и \`PATCH\`. Повтор с тем же значением и тем же запросом в течение ${IDEMPOTENCY_RETENTION_HOURS} часов возвращает сохранённый ответ с \`${IDEMPOTENT_REPLAYED_HEADER}: true\`; то же значение с другим запросом — 422 \`IDEMPOTENCY_KEY_REUSED\`; запрос ещё выполняется — 409 \`IDEMPOTENCY_IN_PROGRESS\`. Ответы 5xx не сохраняются.
+- **Повтор без дублей** — заголовок \`${IDEMPOTENCY_KEY_HEADER}\` (1–${IDEMPOTENCY_KEY_MAX_LENGTH} символов) у \`POST\` и \`PATCH\`. Повтор с тем же значением и тем же запросом в течение ${IDEMPOTENCY_RETENTION_HOURS} часов возвращает сохранённый ответ с \`${IDEMPOTENT_REPLAYED_HEADER}: true\`; то же значение с другим запросом — 422 \`IDEMPOTENCY_KEY_REUSED\`; запрос ещё выполняется — 409 \`IDEMPOTENCY_IN_PROGRESS\`. Ответы 5xx не сохраняются. Сохранённый ответ 2xx отдаётся, только если у роли сейчас не меньше прав, чем при первом запросе; меньше — 403 \`PERMISSION_DENIED\` без \`${IDEMPOTENT_REPLAYED_HEADER}\` и без данных ответа, запрос заново не выполняется. Первый настоящий отказ тоже приходит без этого заголовка, поэтому на 403 \`PERMISSION_DENIED\` повторите запрос ещё раз с тем же значением. Снова 403 с \`${IDEMPOTENT_REPLAYED_HEADER}: true\` — сохранённый отказ, запрос не выполнялся: поправьте роль и возьмите новое значение. Снова 403 без заголовка — запрос уже выполнен: верните роли права и повторите с прежним значением, новое создаст запись второй раз.
 - **Лимит** — ${API_KEY_RATE_LIMIT} запросов в минуту на ключ; сверх — 429 \`RATE_LIMITED\` с \`Retry-After\`. В каждом ответе — \`RateLimit-Limit\`, \`RateLimit-Remaining\`, \`RateLimit-Reset\`.
 - **События** — CRM отправляет на адрес автоматизации события о сделках и контактах (раздел \`webhooks\`). В теле — тип, время и \`data\`: id события, проекта и записи, факты изменения и автор (\`actor\`: пользователь, ключ API или источник регистраций — \`intake_source\`, только тип и id). Событие от запроса вашего ключа называет автором этот ключ — по нему автоматизация пропускает свои же изменения.`
 
