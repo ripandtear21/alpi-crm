@@ -70,3 +70,154 @@ describe('поиск с подсказками', () => {
     expect(input.getAttribute('aria-expanded')).toBe('false')
   })
 })
+
+/** Поле в форме; варианты известны заранее, даже когда текста нет. */
+function KnownOptionsDemo({
+  openOnFocus,
+  options = PEOPLE,
+  onSelect = () => {},
+  onSubmit = () => {},
+}: {
+  openOnFocus?: boolean
+  options?: ComboboxOption[]
+  onSelect?: (option: ComboboxOption) => void
+  onSubmit?: () => void
+}) {
+  const [query, setQuery] = useState('')
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault()
+        onSubmit()
+      }}
+    >
+      <button type="button">До поля</button>
+      <Combobox
+        label="Контакт"
+        value={query}
+        onValueChange={setQuery}
+        options={options.filter((p) => p.label.toLowerCase().includes(query.toLowerCase()))}
+        onSelect={(option) => {
+          setQuery(option.label)
+          onSelect(option)
+        }}
+        {...(openOnFocus === undefined ? {} : { openOnFocus })}
+      />
+      <button type="submit">Сохранить</button>
+    </form>
+  )
+}
+
+const field = () => screen.getByRole('combobox', { name: 'Контакт' })
+const shown = () => screen.queryAllByRole('option').map((option) => option.id)
+
+describe('список открывается без ввода (openOnFocus)', () => {
+  it('без openOnFocus пустое поле списка не открывает: ни щелчком, ни фокусом, ни стрелкой', async () => {
+    const user = userEvent.setup()
+    render(<KnownOptionsDemo />)
+    await user.click(field())
+    await user.keyboard('{ArrowDown}')
+    expect(screen.queryByRole('listbox')).toBeNull()
+    expect(field().getAttribute('aria-expanded')).toBe('false')
+    expect(field().getAttribute('aria-activedescendant')).toBeNull()
+  })
+
+  it('фокус с клавиатуры открывает все варианты, ни один не выделен; Tab дальше закрывает', async () => {
+    const user = userEvent.setup()
+    render(<KnownOptionsDemo openOnFocus />)
+    await user.tab()
+    expect(screen.queryByRole('listbox')).toBeNull()
+    await user.tab()
+    expect(document.activeElement).toBe(field())
+    const list = screen.getByRole('listbox', { name: 'Контакт' })
+    expect(shown()).toHaveLength(PEOPLE.length)
+    expect(field().getAttribute('aria-expanded')).toBe('true')
+    expect(field().getAttribute('aria-controls')).toBe(list.id)
+    expect(field().getAttribute('aria-activedescendant')).toBeNull()
+    await user.tab()
+    expect(screen.queryByRole('listbox')).toBeNull()
+  })
+
+  it('после Esc список снова открывают щелчок и стрелка вниз', async () => {
+    const user = userEvent.setup()
+    render(<KnownOptionsDemo openOnFocus />)
+    await user.click(field())
+    expect(shown()).toHaveLength(PEOPLE.length)
+    await user.keyboard('{Escape}')
+    expect(shown()).toEqual([])
+    await user.click(field())
+    expect(shown()).toHaveLength(PEOPLE.length)
+    await user.keyboard('{Escape}{ArrowDown}')
+    expect(field().getAttribute('aria-activedescendant')).toBe(shown()[0])
+  })
+
+  it('возврат фокуса открывает список без старого выделения', async () => {
+    const user = userEvent.setup()
+    render(<KnownOptionsDemo openOnFocus />)
+    await user.click(field())
+    await user.keyboard('{ArrowDown}{ArrowDown}')
+    expect(field().getAttribute('aria-activedescendant')).toBe(shown()[1])
+    await user.tab()
+    await user.tab({ shift: true })
+    expect(shown()).toHaveLength(PEOPLE.length)
+    expect(field().getAttribute('aria-activedescendant')).toBeNull()
+  })
+
+  it('Enter при открытом списке форму не отправляет: выбирает выделенный; при закрытом — отправляет', async () => {
+    const user = userEvent.setup()
+    const onSelect = vi.fn()
+    const onSubmit = vi.fn()
+    render(<KnownOptionsDemo openOnFocus onSelect={onSelect} onSubmit={onSubmit} />)
+    await user.click(field())
+    await user.keyboard('{Enter}')
+    expect(onSelect).not.toHaveBeenCalled()
+    await user.keyboard('{ArrowDown}{Enter}')
+    expect(onSelect).toHaveBeenCalledWith(PEOPLE[0])
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(screen.queryByRole('listbox')).toBeNull()
+    await user.keyboard('{Enter}')
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+  })
+
+  it('нажатие на отступ списка не закрывает его и не забирает фокус', async () => {
+    const user = userEvent.setup()
+    render(<KnownOptionsDemo openOnFocus />)
+    await user.click(field())
+    await user.click(screen.getByRole('listbox'))
+    expect(document.activeElement).toBe(field())
+    expect(shown()).toHaveLength(PEOPLE.length)
+  })
+
+  it('вариантов нет — пустое поле ничего не открывает', async () => {
+    const user = userEvent.setup()
+    render(<KnownOptionsDemo openOnFocus options={[]} />)
+    await user.click(field())
+    await user.keyboard('{ArrowDown}')
+    expect(screen.queryByRole('listbox')).toBeNull()
+    expect(field().getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it('стрелка докручивает длинный список до выделенного варианта', async () => {
+    const scrolled: { id: string; options: unknown }[] = []
+    // Подменяем на время теста и запоминаем, что прокрутили.
+    const original = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView')
+    Element.prototype.scrollIntoView = function (this: Element, options?: unknown) {
+      scrolled.push({ id: this.id, options })
+    }
+    try {
+      const user = userEvent.setup()
+      render(<KnownOptionsDemo openOnFocus />)
+      await user.click(field())
+      expect(scrolled).toEqual([])
+      await user.keyboard('{ArrowDown}{ArrowDown}')
+      const [first, second] = shown()
+      expect(scrolled).toEqual([
+        { id: first, options: { block: 'nearest' } },
+        { id: second, options: { block: 'nearest' } },
+      ])
+    } finally {
+      if (original) Object.defineProperty(Element.prototype, 'scrollIntoView', original)
+      else Reflect.deleteProperty(Element.prototype, 'scrollIntoView')
+    }
+  })
+})

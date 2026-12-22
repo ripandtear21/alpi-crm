@@ -14,7 +14,9 @@ import './kanban.css'
 // (архивные причины и группы не предлагаются), в порядке справочника. Если введённого текста
 // в списке нет — пункт «Інша причина: <текст>»: причина свободным вводом уходит как
 // `lostReasonText` (тикет 23). Комментарий необязателен. Без выбранной причины кнопка
-// недоступна и запрос не уходит — как и API, который без причины отвечает 422.
+// недоступна и запрос не уходит — как и API, который без причины отвечает 422. Справочник
+// загружен целиком, поэтому список открывается сразу, без ввода текста; ввод его сужает
+// (тикет crm-pipedrive-look/69).
 
 /** Пределы API (apps/api/src/deals/store.ts): свободная причина и комментарий. */
 const MAX_REASON_TEXT_LENGTH = 200
@@ -63,7 +65,8 @@ export function LostDialog({
   const all = reasonOptions(groups ?? [])
 
   const text = query.trim()
-  const words = normalize(query).split(/\s+/).filter(Boolean)
+  // Текст выбранной причины — не поиск: список, открытый снова, показывает все причины.
+  const words = choice === null ? normalize(query).split(/\s+/).filter(Boolean) : []
   const found = all.filter((option) => {
     const label = normalize(option.label)
     return words.every((word) => label.includes(word))
@@ -134,6 +137,7 @@ export function LostDialog({
             }}
             options={options}
             onSelect={select}
+            openOnFocus
             placeholder={t('lost.choose')}
             emptyText={
               text.length > MAX_REASON_TEXT_LENGTH
