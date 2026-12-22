@@ -1,7 +1,8 @@
 # Списки: свои поля «телефон» и «email» — в том же виде и со ссылками, как стандартные
 
 Type: task
-Status: open
+Status: claimed 2026-12-22T17:54Z
+Branch: crm-pipedrive-look-76-custom-phone-email-lists
 Blocked by: —
 Source: предложение из итогового отчёта 2026-12-22; поручение управляющей сессии worfy master от 2026-12-22 по умолчанию, не решение владельца: владелец может изменить
 
