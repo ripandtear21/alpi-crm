@@ -6,7 +6,8 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router'
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { useState } from 'react'
 import { I18nextProvider } from 'react-i18next'
 import { describe, expect, it } from 'vitest'
 import { DealLabelsApiProvider } from '../../../components/deal-labels/deal-labels-api.tsx'
@@ -15,12 +16,17 @@ import {
   type FakeDealLabelsApi,
   fakeDealLabelsApi,
 } from '../../../components/deal-labels/fake-deal-labels-api.ts'
-import { CurrentProjectProvider } from '../../../components/project-switcher/current-project.tsx'
+import {
+  CurrentProjectProvider,
+  projectQueryKey,
+} from '../../../components/project-switcher/current-project.tsx'
 import { PROJECT_ALPI } from '../../../components/project-switcher/fake-projects-api.ts'
+import type { RecordNameSource } from '../../../components/timeline/record-name.tsx'
 import type { TimelineItem } from '../../../components/timeline/timeline-api.ts'
 import { createI18n, type Language } from '../../../i18n/index.ts'
 import { apiHistoryFields } from '../../../test/api-history-fields.ts'
 import { currenciesAt, useDescribeChange } from './deal-changes.tsx'
+import { accessOf } from './fake-deal-card-api.ts'
 
 // Строка «було → стало» в ленте сделки для поля `labels` (тикет crm-pipedrive-look/43): API
 // пишет изменение меток списками id (apps/api/src/deals/labels.ts), лента показывает названия
@@ -41,6 +47,16 @@ type LoadProducts = () => Promise<ProductSummary[]>
 
 type Currencies = ReturnType<typeof currenciesAt>
 
+/** Организации и контакты, которых у пользователя нет: API отвечает 404. */
+const NO_RECORDS: RecordNameSource = {
+  api: {
+    organization: () => Promise.reject(new Error('404')),
+    contact: () => Promise.reject(new Error('404')),
+  },
+  projectId: PROJECT_ALPI.id,
+  permissions: accessOf('admin').permissions,
+}
+
 function Row({
   change,
   loadProducts,
@@ -55,8 +71,42 @@ function Row({
     reasons: [],
     ownerName: () => '—',
     loadProducts,
+    records: NO_RECORDS,
   })
   return <div data-testid="change">{describe(change, currencies)}</div>
+}
+
+/** Строки истории: `changes` сразу, `later` — после «ще», как следующая страница ленты. */
+function Rows({
+  records,
+  changes,
+  later,
+}: {
+  records: RecordNameSource
+  changes: Change[]
+  later: Change[]
+}) {
+  const [more, setMore] = useState(false)
+  const describeChange = useDescribeChange({
+    pipelines: [],
+    reasons: [],
+    ownerName: () => '—',
+    loadProducts: async () => [],
+    records,
+  })
+  return (
+    <>
+      <ol>
+        {[...changes, ...(more ? later : [])].map((change, index) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: строки не переставляются
+          <li key={index}>{describeChange(change, { before: null, after: null })}</li>
+        ))}
+      </ol>
+      <button type="button" onClick={() => setMore(true)}>
+        ще
+      </button>
+    </>
+  )
 }
 
 function setup(
@@ -179,6 +229,205 @@ describe('история сделки: подписи полей', () => {
       }
     },
   )
+})
+
+// Тикет crm-pipedrive-look/75: название — только той записи, которую API отдаёт этому
+// пользователю (GET /v1/organizations/:id, GET /v1/contacts/:id); иначе прежнее «інший запис».
+describe('история сделки: организация и основной контакт', () => {
+  const STUDIO = '00000000-0000-4000-9900-000000000001'
+  const SCHOOL = '00000000-0000-4000-9900-000000000002'
+  const GONE = '00000000-0000-4000-9900-0000000000ff'
+  const IRYNA = '00000000-0000-4000-9950-000000000001'
+  const PHONE = '00000000-0000-4000-9950-000000000002'
+  const EMAIL = '00000000-0000-4000-9950-000000000003'
+  const organization = (before: unknown, after: unknown): Change => ({
+    field: 'organizationId',
+    before,
+    after,
+  })
+  const contact = (before: unknown, after: unknown): Change => ({
+    field: 'primaryContactId',
+    before,
+    after,
+  })
+
+  /** Клиент записей; `asked` — что запросили, по порядку. */
+  function fakeRecords(more: Partial<RecordNameSource['api']> = {}) {
+    const asked: string[] = []
+    const organizations: Record<string, string> = {
+      [STUDIO]: 'Студія Вигадана',
+      [SCHOOL]: 'Школа Вигадана',
+    }
+    const contacts: Record<string, { firstName: string; lastName: string | null }> = {
+      [IRYNA]: { firstName: 'Ірина', lastName: 'Вигадана' },
+      [PHONE]: { firstName: '+380 50', lastName: '123 45 67' },
+      [EMAIL]: { firstName: 'iryna@example.com', lastName: null },
+    }
+    const answer = async <T,>(found: T | undefined): Promise<T> => {
+      // Как у сети: ответ позже открытия карточки, а не в ту же миллисекунду.
+      await new Promise((done) => setTimeout(done, 5))
+      if (found === undefined) throw new Error('404')
+      return found
+    }
+    const api: RecordNameSource['api'] = {
+      organization: (_projectId, id) => {
+        asked.push(id)
+        const name = organizations[id]
+        return more.organization?.(_projectId, id) ?? answer(name ? { name } : undefined)
+      },
+      contact: (_projectId, id) => {
+        asked.push(id)
+        return more.contact?.(_projectId, id) ?? answer(contacts[id])
+      },
+    }
+    return { api, asked, organizations }
+  }
+
+  function show(
+    changes: Change[],
+    {
+      api,
+      later = [],
+      permissions = accessOf('admin').permissions,
+      language = 'uk',
+      cache = new QueryClient(),
+    }: {
+      api: RecordNameSource['api']
+      later?: Change[]
+      permissions?: RecordNameSource['permissions']
+      language?: Language
+      cache?: QueryClient
+    },
+  ) {
+    const records = { api, projectId: PROJECT_ALPI.id, permissions }
+    render(
+      <I18nextProvider i18n={createI18n(language)}>
+        <QueryClientProvider client={cache}>
+          <Rows records={records} changes={changes} later={later} />
+        </QueryClientProvider>
+      </I18nextProvider>,
+    )
+    return cache
+  }
+  const lines = () => screen.getAllByRole('listitem').map((item) => item.textContent)
+  const expectLines = (expected: string[]) => waitFor(() => expect(lines()).toEqual(expected))
+  /** Все запросы завершены: названий больше не прибавится. */
+  const settled = (cache: QueryClient) => waitFor(() => expect(cache.isFetching()).toBe(0))
+
+  it('видимая организация — названием, удалённая или закрытая — «інший запис»', async () => {
+    const { api } = fakeRecords()
+    const cache = show([organization(null, STUDIO), organization(STUDIO, GONE)], { api })
+    await expectLines([
+      'Організація: — → Студія Вигадана',
+      'Організація: Студія Вигадана → інший запис',
+    ])
+    await settled(cache)
+    expect(lines()[1]).toBe('Організація: Студія Вигадана → інший запис')
+  })
+
+  it('основной контакт — именем; с телефоном или email вместо имени — «Без імені»', async () => {
+    const { api } = fakeRecords()
+    show([contact(GONE, IRYNA), contact(IRYNA, PHONE), contact(PHONE, EMAIL)], { api })
+    await expectLines([
+      'Контакт: інший запис → Ірина Вигадана',
+      'Контакт: Ірина Вигадана → Без імені',
+      'Контакт: Без імені → Без імені',
+    ])
+  })
+
+  it('по-русски нейтральный текст — «другая запись»', async () => {
+    const { api } = fakeRecords()
+    show([organization(GONE, STUDIO)], { api, language: 'ru' })
+    await expectLines(['Организация: другая запись → Студія Вигадана'])
+  })
+
+  it('запросов не больше, чем разных организаций, — и у строк, появившихся позже', async () => {
+    const { api, asked } = fakeRecords()
+    const cache = show(
+      [organization(null, STUDIO), organization(STUDIO, SCHOOL), organization(SCHOOL, GONE)],
+      { api, later: [organization(GONE, STUDIO), organization(SCHOOL, null)] },
+    )
+    await expectLines([
+      'Організація: — → Студія Вигадана',
+      'Організація: Студія Вигадана → Школа Вигадана',
+      'Організація: Школа Вигадана → інший запис',
+    ])
+    await settled(cache)
+    fireEvent.click(screen.getByRole('button', { name: 'ще' }))
+    // Ответ уже есть: название сразу, без нейтрального текста на время запроса.
+    expect(lines().slice(3)).toEqual([
+      'Організація: інший запис → Студія Вигадана',
+      'Організація: Школа Вигадана → —',
+    ])
+    await settled(cache)
+    expect(asked.toSorted()).toEqual([STUDIO, SCHOOL, GONE])
+  })
+
+  it('строк об организации и контакте нет — запросов нет', async () => {
+    const { api, asked } = fakeRecords()
+    show([{ field: 'title', before: 'Стара', after: 'Нова' }, organization(null, null)], { api })
+    await expectLines(['Назва: Стара → Нова', 'Організація: — → —'])
+    expect(asked).toEqual([])
+  })
+
+  it('без права «бачити» названия нет, и запроса нет', async () => {
+    const { api, asked } = fakeRecords()
+    const { permissions } = accessOf('admin')
+    permissions.actions.organizations = []
+    permissions.actions.contacts = []
+    show([organization(null, STUDIO), contact(IRYNA, PHONE)], { api, permissions })
+    await expectLines(['Організація: — → інший запис', 'Контакт: інший запис → інший запис'])
+    expect(asked).toEqual([])
+  })
+
+  describe('в кэше — название, полученное до открытия карточки', () => {
+    const key = projectQueryKey(PROJECT_ALPI.id, 'organization', STUDIO)
+
+    function showStale(later: Change[] = []) {
+      let resolve: (record: { name: string }) => void = () => {}
+      let reject: (error: Error) => void = () => {}
+      const { api, asked } = fakeRecords({
+        organization: () =>
+          new Promise((done, fail) => {
+            resolve = done
+            reject = fail
+          }),
+      })
+      const cache = new QueryClient()
+      cache.setQueryData(key, { name: 'Стара назва' }, { updatedAt: Date.now() - 60_000 })
+      show([organization(null, STUDIO)], { api, cache, later })
+      return { asked, cache, resolve: () => resolve, reject: () => reject }
+    }
+
+    it('до ответа — «інший запис», после — название из ответа', async () => {
+      const { cache, resolve } = showStale()
+      await waitFor(() => expect(cache.isFetching({ queryKey: key })).toBe(1))
+      expect(lines()).toEqual(['Організація: — → інший запис'])
+      resolve()({ name: 'Нова назва' })
+      await expectLines(['Організація: — → Нова назва'])
+    })
+
+    it('отказ — прежнего названия нет ни в этой строке, ни в появившейся позже', async () => {
+      const { asked, cache, reject } = showStale([organization(STUDIO, null)])
+      await waitFor(() => expect(cache.isFetching({ queryKey: key })).toBe(1))
+      reject()(new Error('403'))
+      await waitFor(() => expect(cache.getQueryState(key)?.status).toBe('error'))
+      expect(cache.getQueryData(key)).toEqual({ name: 'Стара назва' })
+      await settled(cache)
+      fireEvent.click(screen.getByRole('button', { name: 'ще' }))
+      expect(lines()).toEqual(['Організація: — → інший запис', 'Організація: інший запис → —'])
+      expect(asked).toEqual([STUDIO])
+    })
+  })
+
+  it('организацию закрыли после показа — после перечитывания названия нет', async () => {
+    const { api, organizations } = fakeRecords()
+    const cache = show([organization(null, STUDIO)], { api })
+    await expectLines(['Організація: — → Студія Вигадана'])
+    delete organizations[STUDIO]
+    void cache.invalidateQueries()
+    await expectLines(['Організація: — → інший запис'])
+  })
 })
 
 // Поле `products` (тикет crm-integrations-api/26): API пишет «было → стало» всем списком строк
