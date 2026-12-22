@@ -14,6 +14,7 @@ import { problemOf } from '../testing/problem.ts'
 import type { DealOwner } from './board.ts'
 import { assignDeals } from './bulk.ts'
 import type { DealView } from './store.ts'
+import { transferDeals } from './transfer.ts'
 
 // Ответственный передаёт свою сделку (тикет crm-pipedrive-look/78): любому действующему участнику
 // проекта, без права «передача сделок» и без проверки охвата нового ответственного. Чужая сделка,
@@ -604,6 +605,31 @@ describe('ответственный передаёт свою сделку', ()
         code: 'HAS_OPEN_DEALS',
         details: { count: 2 },
       })
+    })
+
+    // Получателя отключили после запуска операции: её порция проверяет его ещё раз.
+    it.each([
+      ['массовая передача', assignDeals, () => ({ ownerId: disabled.id })],
+      [
+        'передача всех сделок сотрудника',
+        transferDeals,
+        () => ({ fromUserId: manager.id, toUserId: disabled.id }),
+      ],
+    ] as const)('%s: получатель уже отключён — отказ по этой сделке', async (_, action, params) => {
+      const deal = await dealOf(manager.id)
+      const applied = withProject(h.appDb, project, async (trx) => {
+        const access = await loadMemberAccess(trx, admin.id)
+        if (!access) throw new Error('администратор не участник проекта')
+        await action.apply(trx, deal.id, {
+          bulkJobId: randomUUID(),
+          initiatorId: admin.id,
+          access,
+          viewer: { userId: admin.id, teamUserIds: [] },
+          params: params(),
+        })
+      })
+      await expect(applied).rejects.toMatchObject({ code: 'OWNER_NOT_MEMBER' })
+      expect(await ownerOf(deal.id)).toBe(manager.id)
     })
 
     it('вместе с массовой передачей и отключением: взаимной блокировки нет', async () => {
