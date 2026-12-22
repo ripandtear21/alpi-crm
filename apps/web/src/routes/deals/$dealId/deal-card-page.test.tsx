@@ -1757,6 +1757,32 @@ describe('карточка сделки: слияние (тикет crm-intake/0
     ])
   })
 
+  it('слияние сменило валюту сделки, откат вернул: товар добавлен и убран по цене в валюте слитой (тикет crm-integrations-api/26)', async () => {
+    const line = { id: 'line-1', productId: 'product-1', name: 'Курс', quantity: 1, unitPrice: 15 }
+    // Записи одного действия — с одним временем; их порядок между собой случаен (по id).
+    const at = (id: string, day: string, change: TimelineItem['change']): TimelineItem => ({
+      kind: 'change',
+      id: `00000000-0000-4000-9300-1000000002${id}`,
+      occurredAt: `2026-11-${day}T10:00:00.000Z`,
+      actorId: USER_ID,
+      actorName: 'Власник',
+      change,
+    })
+    await renderCard({
+      timeline: fakeTimelineApi([
+        at('01', '08', { field: 'currency', before: 'EUR', after: 'USD' }),
+        at('02', '08', { field: 'products', before: [], after: [line] }),
+        at('03', '09', { field: 'products', before: [line], after: [] }),
+        at('04', '09', { field: 'currency', before: 'USD', after: 'EUR' }),
+      ]),
+    })
+    const texts = within(await historyList())
+      .getAllByRole('listitem')
+      .map((row) => row.querySelector('.timeline__change')?.textContent?.replaceAll(' ', ' '))
+      .filter((text) => text?.startsWith('Товари'))
+    expect(texts).toEqual(['Товари: прибрано Курс, 1 × 15 $', 'Товари: додано Курс, 1 × 15 $'])
+  })
+
   it('изменение отката в ленте — автор «кто откатил» и пометка «скасування операції» со ссылкой (тикет crm-history/07)', async () => {
     const undone: TimelineItem = {
       kind: 'change',

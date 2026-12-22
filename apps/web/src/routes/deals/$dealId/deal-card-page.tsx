@@ -24,7 +24,7 @@ import {
   type DealCardApi,
   DealCardApiError,
 } from './deal-card-api.ts'
-import { currencyAt, useDescribeChange, withMergedMark } from './deal-changes.tsx'
+import { currenciesAt, useDescribeChange, withMergedMark } from './deal-changes.tsx'
 import { DealHeader } from './deal-header.tsx'
 import { type DealRights, dealRights } from './deal-rights.ts'
 import { DealSidebar } from './deal-sidebar.tsx'
@@ -298,7 +298,7 @@ export function DealCardScreen({
               withMergedMark(
                 change,
                 describeCustom(change) ??
-                  describeChange(change, currencyAt(item, items, deal.data.currency)),
+                  describeChange(change, currenciesAt(item, items, deal.data.currency)),
               )
             }
             focus={

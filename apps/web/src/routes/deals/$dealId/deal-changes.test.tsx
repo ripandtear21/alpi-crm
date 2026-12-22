@@ -19,7 +19,7 @@ import { CurrentProjectProvider } from '../../../components/project-switcher/cur
 import { PROJECT_ALPI } from '../../../components/project-switcher/fake-projects-api.ts'
 import type { TimelineItem } from '../../../components/timeline/timeline-api.ts'
 import { createI18n, type Language } from '../../../i18n/index.ts'
-import { currencyAt, useDescribeChange } from './deal-changes.tsx'
+import { currenciesAt, useDescribeChange } from './deal-changes.tsx'
 
 // Строка «було → стало» в ленте сделки для поля `labels` (тикет crm-pipedrive-look/43): API
 // пишет изменение меток списками id (apps/api/src/deals/labels.ts), лента показывает названия
@@ -38,14 +38,24 @@ const DELETED_ID = '00000000-0000-4000-9600-0000000000ff'
 
 type LoadProducts = () => Promise<ProductSummary[]>
 
-function Row({ change, loadProducts }: { change: Change; loadProducts: LoadProducts }) {
+type Currencies = ReturnType<typeof currenciesAt>
+
+function Row({
+  change,
+  loadProducts,
+  currencies,
+}: {
+  change: Change
+  loadProducts: LoadProducts
+  currencies: Currencies
+}) {
   const describe = useDescribeChange({
     pipelines: [],
     reasons: [],
     ownerName: () => '—',
     loadProducts,
   })
-  return <div data-testid="change">{describe(change, 'EUR')}</div>
+  return <div data-testid="change">{describe(change, currencies)}</div>
 }
 
 function setup(
@@ -54,13 +64,19 @@ function setup(
     labels = fakeDealLabelsApi({ labels: [VIP, MEETING] }),
     language = 'uk',
     loadProducts = async () => [],
-  }: { labels?: FakeDealLabelsApi; language?: Language; loadProducts?: LoadProducts } = {},
+    currencies = { before: 'EUR', after: 'EUR' },
+  }: {
+    labels?: FakeDealLabelsApi
+    language?: Language
+    loadProducts?: LoadProducts
+    currencies?: Currencies
+  } = {},
 ) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const rootRoute = createRootRoute({
     component: () => (
       <CurrentProjectProvider projects={[PROJECT_ALPI]} code="alpi" queryClient={queryClient}>
-        <Row change={change} loadProducts={loadProducts} />
+        <Row change={change} loadProducts={loadProducts} currencies={currencies} />
       </CurrentProjectProvider>
     ),
   })
@@ -167,6 +183,18 @@ describe('история сделки: изменение товаров', () =>
   it('количество и цена сразу, по-русски', async () => {
     setup(products([line(1)], [line(1, { quantity: 2, unitPrice: 90 })]), { language: 'ru' })
     await expectText('Товары: изменено Курс 1: количество 1 → 2, цена 100 € → 90 €')
+  })
+
+  it('валюта сменилась тем же действием — у каждой цены своя', async () => {
+    setup(products([line(1), line(2)], [line(1, { unitPrice: 90 }), line(3)]), {
+      currencies: { before: 'USD', after: 'EUR' },
+    })
+    await row()
+    expect(items()).toEqual([
+      'додано Курс 3, 1 × 100 €',
+      'прибрано Курс 2, 1 × 100 $',
+      'змінено Курс 1: ціна 100 $ → 90 €',
+    ])
   })
 
   it('две строки одного товара различаются по id строки', async () => {
@@ -281,24 +309,33 @@ describe('валюта цен в истории сделки', () => {
     change: { field, before, after: null, ...more } as Change,
   })
   const item = change(5, 'products', [])
+  const both = (currency: string | null) => ({ before: currency, after: currency })
 
   it('валюту не меняли — валюта сделки', () => {
-    expect(currencyAt(item, [change(6, 'title', 'x'), item], 'EUR')).toBe('EUR')
+    expect(currenciesAt(item, [change(6, 'title', 'x'), item], 'EUR')).toEqual(both('EUR'))
   })
 
   it('валюту меняли позже — та, что была при изменении товаров', () => {
     const items = [change(8, 'currency', 'USD'), change(7, 'currency', 'UAH'), item]
-    expect(currencyAt(item, items, 'EUR')).toBe('UAH')
+    expect(currenciesAt(item, items, 'EUR')).toEqual(both('UAH'))
   })
 
-  it('более ранняя смена и смена тем же действием не влияют', () => {
-    const items = [change(5, 'currency', 'UAH'), item, change(4, 'currency', 'USD')]
-    expect(currencyAt(item, items, 'EUR')).toBe('EUR')
+  it('более ранняя смена не влияет', () => {
+    expect(currenciesAt(item, [item, change(4, 'currency', 'USD')], 'EUR')).toEqual(both('EUR'))
+  })
+
+  it('смена тем же действием: «было» — прежняя валюта, «стало» — новая, в любом порядке записей', () => {
+    const same = change(5, 'currency', 'USD')
+    const later = change(7, 'currency', 'UAH')
+    const expected = { before: 'USD', after: 'UAH' }
+    expect(currenciesAt(item, [later, same, item], 'EUR')).toEqual(expected)
+    expect(currenciesAt(item, [later, item, same], 'EUR')).toEqual(expected)
   })
 
   it('у слитой сделки валюта неизвестна; её смены валюты к этой сделке не относятся', () => {
     const merged = { mergedDealId: 'other' }
-    expect(currencyAt(change(5, 'products', [], merged), [], 'EUR')).toBeNull()
-    expect(currencyAt(item, [change(6, 'currency', 'UAH', merged), item], 'EUR')).toBe('EUR')
+    expect(currenciesAt(change(5, 'products', [], merged), [], 'EUR')).toEqual(both(null))
+    const items = [change(6, 'currency', 'UAH', merged), item, change(5, 'currency', 'USD', merged)]
+    expect(currenciesAt(item, items, 'EUR')).toEqual(both('EUR'))
   })
 })

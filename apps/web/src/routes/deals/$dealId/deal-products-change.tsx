@@ -69,16 +69,21 @@ function diffLines(before: Line[], after: Line[]): LineChange[] {
   ]
 }
 
+/** Валюта цен «было» и «стало»; null — неизвестна, цена показывается без валюты. */
+export interface ChangeCurrencies {
+  before: string | null
+  after: string | null
+}
+
 export function ProductsChange({
   before,
   after,
-  currency,
+  currencies,
   loadProducts,
 }: {
   before: unknown
   after: unknown
-  /** Валюта цен; null — неизвестна, цена показывается без валюты. */
-  currency: string | null
+  currencies: ChangeCurrencies
   /** Каталог проекта: запрашивается, только если в истории нет названия товара. */
   loadProducts: () => Promise<ProductSummary[]>
 }) {
@@ -101,7 +106,7 @@ export function ProductsChange({
   })
 
   const number = (value: number | null) => (value === null ? '—' : format.formatNumber(value))
-  const money = (value: number | null) =>
+  const money = (value: number | null, currency: string | null) =>
     value === null || currency === null ? number(value) : format.formatMoney(value, currency)
   const name = (line: Line): string => {
     if (line.name !== null) return line.name
@@ -120,9 +125,10 @@ export function ProductsChange({
       </>
     )
     if (!before || !after) {
+      const currency = after ? currencies.after : currencies.before
       const parts = [
         ...(line.quantity === null ? [] : [number(line.quantity)]),
-        ...(line.unitPrice === null ? [] : [money(line.unitPrice)]),
+        ...(line.unitPrice === null ? [] : [money(line.unitPrice, currency)]),
       ]
       return (
         <>
@@ -145,8 +151,8 @@ export function ProductsChange({
         {quantity && price && ', '}
         {price && (
           <>
-            {t('changes.products.price')} <b>{money(before.unitPrice)}</b> →{' '}
-            <b>{money(after.unitPrice)}</b>
+            {t('changes.products.price')} <b>{money(before.unitPrice, currencies.before)}</b> →{' '}
+            <b>{money(after.unitPrice, currencies.after)}</b>
           </>
         )}
       </>

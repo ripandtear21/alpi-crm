@@ -7,7 +7,7 @@ import { useCurrentProject } from '../../../components/project-switcher/current-
 import { rawValue } from '../../../components/timeline/raw-value.ts'
 import type { TimelineItem } from '../../../components/timeline/timeline-api.ts'
 import { useFormat } from '../../../format/format-provider.tsx'
-import { ProductsChange } from './deal-products-change.tsx'
+import { type ChangeCurrencies, ProductsChange } from './deal-products-change.tsx'
 
 // Строка «було → стало» в ленте сделки: поле — подписью карточки, id этапа, воронки, причины и
 // ответственного — названиями, даты и суммы — по языку интерфейса. Поле, которого карточка не
@@ -62,7 +62,7 @@ export function useDescribeChange({
   ownerName: (ownerId: string | null) => string
   /** Каталог товаров проекта: нужен, только если в истории нет названия товара. */
   loadProducts: () => Promise<ProductSummary[]>
-}): (change: Change, currency: string | null) => ReactNode {
+}): (change: Change, currencies: ChangeCurrencies) => ReactNode {
   const { t } = useTranslation('deal-card')
   const format = useFormat()
   const stages = new Map(
@@ -109,7 +109,7 @@ export function useDescribeChange({
     }
   }
 
-  return (change, currency) => {
+  return (change, currencies) => {
     if (change.field === 'labels') {
       return (
         <>
@@ -123,7 +123,7 @@ export function useDescribeChange({
         <ProductsChange
           before={change.before}
           after={change.after}
-          currency={currency}
+          currencies={currencies}
           loadProducts={loadProducts}
         />
       )
@@ -165,25 +165,29 @@ function mergedFrom(change: Change): string | null {
 }
 
 /**
- * Валюта сделки во время записи `item`: цены строк товаров в истории — без валюты, а валюту
+ * Валюта сделки до и после записи `item`: цены строк товаров в истории — без валюты, а валюту
  * сделки могли потом сменить (цены строк при этом не пересчитываются). От нынешней валюты
- * `current` — назад по более новым сменам валюты; смена тем же действием (слияние) уже учтена в
- * ценах. У изменения слитой сделки — null: её валюты лента не знает.
+ * `current` — назад по более новым сменам валюты. Слияние и его откат меняют валюту тем же
+ * действием, что и товары (у записей одно время): тогда «было» — в прежней валюте, «стало» — в
+ * новой. У изменения слитой сделки — null: её валюты лента не знает.
  */
-export function currencyAt(
+export function currenciesAt(
   item: TimelineItem,
   items: readonly TimelineItem[],
   current: string | null,
-): string | null {
-  if (item.change && mergedFrom(item.change) !== null) return null
-  let currency = current
+): ChangeCurrencies {
+  if (item.change && mergedFrom(item.change) !== null) return { before: null, after: null }
+  let before = current
+  let after = current
   for (const { occurredAt, change } of items) {
     // Записи — новые сверху, время — ISO в UTC: строки сравниваются как время.
-    if (occurredAt <= item.occurredAt) break
+    if (occurredAt < item.occurredAt) break
     if (change?.field !== 'currency' || mergedFrom(change) !== null) continue
-    if (typeof change.before === 'string') currency = change.before
+    if (typeof change.before !== 'string') continue
+    before = change.before
+    if (occurredAt > item.occurredAt) after = change.before
   }
-  return currency
+  return { before, after }
 }
 
 /** Строка изменения с пометкой «зі злитої угоди», если изменение — слитой сделки. */

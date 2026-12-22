@@ -97,6 +97,25 @@ describe('Журнал змін без описания экрана', () => {
     ])
   })
 
+  it('известные поля не обрезаются: десять email и телефонов, длинные название и адрес', async () => {
+    const numbers = Array.from({ length: 10 }, (_, n) => n)
+    const emails = numbers.map((n) => `duzhe.dovha.adresa.kontaktu.${n}@example.com`)
+    const phones = numbers.map((n) => `не номер, а довгий коментар ${n}`)
+    const long = 'щ'.repeat(500)
+    const rows = await renderHistory([
+      change(1, 'emails', [], emails),
+      change(2, 'phones', [], phones),
+      change(3, 'name', null, long),
+      change(4, 'address', null, long),
+    ])
+    expect(rows).toEqual([
+      `Адреса: — → ${long}`,
+      `Назва: — → ${long}`,
+      `Телефони: — → ${phones.join(', ')}`,
+      `Email: — → ${emails.join(', ')}`,
+    ])
+  })
+
   // Телефоны — как в карточке контакта: formatPhone из @alpi/shared (тикет crm-build/18).
   // Строка, которая не разбирается как номер, показывается как есть.
   it('телефоны — в международном виде, как в карточке; не номер — как есть', async () => {

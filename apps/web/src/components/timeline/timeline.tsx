@@ -572,6 +572,9 @@ function RawChange({ field, before, after }: NonNullable<TimelineItem['change']>
         // Как в карточке контакта; не номер — как есть. Номер внутри не переносится.
         if (Array.isArray(value) && value.length === 0) return '—'
         return <PhoneList values={(Array.isArray(value) ? value : [value]).map(rawValue)} />
+      case 'emails':
+        // Список целиком: rawValue обрезает длинные списки.
+        return Array.isArray(value) ? value.map(rawValue).join(', ') || '—' : rawValue(value)
       case 'language':
         return value === 'uk' || value === 'ru' ? t(`values.languages.${value}`) : rawValue(value)
       case 'organizationId':
