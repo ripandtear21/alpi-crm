@@ -21,6 +21,7 @@ Source: находка при проверке crm-pipedrive-look/78 (PR #421), 
 ## Done when
 
 - [ ] Тест с параллельными запросами, оба порядка.
+  - evidence: test-run pass · `pnpm vitest run` по одному файлу: apps/api/src/deals/own-transfer.test.ts, apps/api/src/intake/registrations.test.ts, --maxWorkers 1 --testTimeout 60000, exit 0, пять прогонов · mac - · 1b296dacebb70d20876662873f947f8cdfac6e4a
 - [ ] `pnpm verify` зелёный (CI).
 
 Проверка: линза правильности (`correctness`).
