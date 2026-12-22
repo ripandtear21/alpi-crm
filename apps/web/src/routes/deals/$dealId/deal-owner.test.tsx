@@ -1,4 +1,4 @@
-import { parseFilter } from '@alpi/shared'
+import { type MemberSummary, parseFilter } from '@alpi/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -82,6 +82,17 @@ function teamlead(ownerId: string | null, role: 'teamlead' | 'admin' = 'teamlead
   api.ownerList = TEAM
   return api
 }
+
+/** Участник для ответа `/members`. */
+const memberOf = (person: { id: string; name: string }, disabled = false): MemberSummary => ({
+  userId: person.id,
+  email: `${person.id}@example.com`,
+  name: person.name,
+  roleId: 'role-1',
+  teamId: null,
+  acceptsNewDeals: true,
+  disabled,
+})
 
 const ownerButton = (name: string) =>
   screen.findByRole('button', { name: `${name} — змінити відповідального` })
@@ -199,15 +210,9 @@ describe('ответственный сделки без права «корис
 describe('ответственный сделки с правом «користувачі і ролі»', () => {
   it('администратор: имена — из `/members`, вместе с отключёнными; отключённому не передать', async () => {
     const api = teamlead(GONE_USER_ID, 'admin')
-    api.memberList = [...TEAM, { id: GONE_USER_ID, name: 'Колишня Учасниця' }].map((person) => ({
-      userId: person.id,
-      email: `${person.id}@example.test`,
-      name: person.name,
-      roleId: 'role-1',
-      teamId: null,
-      acceptsNewDeals: true,
-      disabled: person.id === GONE_USER_ID,
-    }))
+    api.memberList = [...TEAM, { id: GONE_USER_ID, name: 'Колишня Учасниця' }].map((person) =>
+      memberOf(person, person.id === GONE_USER_ID),
+    )
     const { members, ownerName } = await renderCard(api)
     const { items } = await openOwners('Колишня Учасниця')
     expect(items).toEqual([
@@ -219,6 +224,23 @@ describe('ответственный сделки с правом «корист
     ])
     expect(members).toHaveBeenCalled()
     expect(ownerName).not.toHaveBeenCalled()
+  })
+
+  it('охват сделок «команда»: участник вне охвата виден в `/members`, но передать ему нельзя', async () => {
+    const api = teamlead(OTHER_USER_ID)
+    api.me.permissions.actions.users_roles = ['view']
+    api.memberList = [...TEAM, { id: 'user-5', name: 'Чужа Вигадана' }].map((person) =>
+      memberOf(person),
+    )
+    const { members } = await renderCard(api)
+    await waitFor(() => expect(members).toHaveBeenCalled())
+    const { items } = await openOwners('Олена Коваль')
+    expect(items.map(([label]) => label)).toEqual([
+      'Власник',
+      'Богдана Вигадана',
+      'Олена Коваль',
+      'Загальна черга',
+    ])
   })
 })
 
