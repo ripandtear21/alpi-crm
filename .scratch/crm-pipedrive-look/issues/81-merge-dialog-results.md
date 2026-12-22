@@ -1,7 +1,8 @@
 # «Об'єднати з…»: результаты поиска видны целиком, стрелка вниз прокручивает список
 
 Type: task
-Status: claimed 2026-12-22T20:24Z
+Status: done 2026-12-22T23:47Z
+PR: #426
 Branch: crm-pipedrive-look-81-merge-dialog-results
 Blocked by: 70
 Source: находка повторного прогона готовности (crm-build/17), 2026-12-22; решение агента-оркестратора в рамках поручения управляющей сессии, не решение владельца: владелец может изменить
@@ -26,13 +27,17 @@ Source: находка повторного прогона готовности 
 - [ ] Снимки обоих окон с открытым списком, 1440 px и 390 px: видно несколько строк, подвал их не закрывает.
   - evidence: screenshot pass · Playwright на стенде e2e/support/stack.ts: оба окна, 1440 и 390 px, до и после; видно пять строк, подвал их не закрывает · mac dev · 50db5127a39598a4b7557631bff3e5efe7745edf
   - evidence: screenshot pass · после доработки, Playwright на стенде e2e/support/stack.ts: оба окна, 1440 и 390 px; видно пять строк, подвал их не закрывает · mac dev · 5ab8d55e1718610000d0a34c72009b1b3091a960
+  - evidence: review pass · PR #426 · - - · 7c09af7aef0e25258d1a627901bd320a7aeb4509
 - [ ] Тест: выделенная стрелкой строка видна целиком (в браузере, не только в DOM).
   - evidence: test-run pass · `pnpm exec playwright test --project crm-pipedrive-look -g "тикет crm-pipedrive-look/81"` exit 0 · mac - · 50db5127a39598a4b7557631bff3e5efe7745edf
   - evidence: test-run pass · `pnpm exec playwright test --project crm-pipedrive-look -g "тикет crm-pipedrive-look/81"` exit 0, 2 passed, пять прогонов · mac - · 5ab8d55e1718610000d0a34c72009b1b3091a960
+  - evidence: review pass · PR #426 · - - · 7c09af7aef0e25258d1a627901bd320a7aeb4509
 - [ ] Тест: строк с нулём нет, ненулевые остались.
   - evidence: test-run pass · `pnpm vitest run <файл> --maxWorkers 1 --testTimeout 60000` exit 0: contact-card-page, deal-card-page · mac - · 50db5127a39598a4b7557631bff3e5efe7745edf
   - evidence: test-run pass · `pnpm vitest run <файл> --maxWorkers 1 --testTimeout 60000` exit 0: contact-card-page, deal-card-page · mac - · 5ab8d55e1718610000d0a34c72009b1b3091a960
+  - evidence: review pass · PR #426 · - - · 7c09af7aef0e25258d1a627901bd320a7aeb4509
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51184403181 · ci - · 7c09af7aef0e25258d1a627901bd320a7aeb4509
 
 Проверка: линза правильности (`correctness`).
 
