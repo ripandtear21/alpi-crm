@@ -21,6 +21,7 @@ Source: проверка готовности MVP 2026-12-22 (`.scratch/crm-buil
 ## Done when
 
 - [ ] Тест: набор плиток и кнопок для менеджера, тимлида и администратора.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/settings/settings-rights.test.tsx --maxWorkers 1 --testTimeout 60000` exit 0, пять прогонов подряд · mac - · 535e3992f173f9d4b61ce3b6454fbbbf2280f77f
 - [ ] Скриншот «Налаштувань» под менеджером.
 - [ ] `pnpm verify` зелёный (CI).
 
