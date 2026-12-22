@@ -141,3 +141,35 @@ Code: `apps/web/src/components/contact-form/contact-form.tsx:403-404` · key lin
 3. Что увидит человек, если у второй сделки есть только регистрация?
    - Ответ: счётчиков и полей нет, поэтому нет и заголовка «Що перейде». Останется пояснение про заполненные поля; «ничего не перейдёт» окно не скажет, потому что регистрация перейдёт.
    - Строки: `apps/web/src/routes/deals/$dealId/merge/merge-deal-dialog.tsx:194-198`
+
+## 11. Что нашёл review и что осталось
+
+> VERIFIED
+>
+> Тикет crm-pipedrive-look/81, проверена голова b22fe5ee (второй круг).
+> - Окна слияния: видно пять результатов, стрелки держат строку на виду, строк с нулём нет, метки показаны, неверной строки «Нічого, крім…» нет.
+> - «Новий контакт»: при вводе с задержкой ответа тело окна не сдвигается, «+ Email» при открытом списке срабатывает с первого раза.
+> - Невидимое место под список щелчков не ловит, вне окон его нет, после выбора исчезает.
+>
+> Проверено: combobox, deal-card-page, contact-card-page, lost-dialog — 0; мутант красный; сценарий в Chromium — 0; story-check — 0.
+>
+> CI: прогон 51184403181 на 7c09af7a — зелёный.
+>
+> Could not verify: Safari, настоящие телефоны.
+> Consider: none
+> Noted: `apps/web/src/components/task-form/link-field.tsx:104`, `apps/web/src/components/note-form/quick-note-dialog.tsx:211` [low] — после пустого ответа следующая буква сразу показывает «Нічого не знайдено», раньше было не лучше; «Новий контакт» не сообщает об ошибке поиска организации; в тикете остались строки evidence на коммит до перебазирования.
+> Dismissed: none
+> Review depth: low — default: the profile has no review.depth.wave, scale 2026-12
+> Review tokens: 389710
+
+Code: `apps/web/src/components/task-form/link-field.tsx:104-104` · key lines: 104
+
+```tsx
+          {...(found ? { emptyText: t('form.searchEmpty') } : {})}
+```
+
+Code: `apps/web/src/components/note-form/quick-note-dialog.tsx:211-211` · key lines: 211
+
+```tsx
+              {...(found ? { emptyText: t('layout:quickAdd.note.searchEmpty') } : {})}
+```
