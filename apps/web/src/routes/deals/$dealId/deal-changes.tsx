@@ -5,6 +5,7 @@ import { useDealLabels } from '../../../components/deal-labels/deal-labels-api.t
 import '../../../components/merge/merge.css'
 import { useCurrentProject } from '../../../components/project-switcher/current-project.tsx'
 import { rawValue } from '../../../components/timeline/raw-value.ts'
+import { type RecordNameSource, useRecordNames } from '../../../components/timeline/record-name.tsx'
 import type { TimelineItem } from '../../../components/timeline/timeline-api.ts'
 import { useFormat } from '../../../format/format-provider.tsx'
 import { type ChangeCurrencies, ProductsChange } from './deal-products-change.tsx'
@@ -22,6 +23,9 @@ import { type ChangeCurrencies, ProductsChange } from './deal-products-change.ts
 // меток (LabelNames), строки других полей его не ждут.
 //
 // Товары (тикет crm-integrations-api/26) — разницей строк: deal-products-change.tsx.
+//
+// Организация и основной контакт (тикет crm-pipedrive-look/75) — названием, если запись открыта
+// тому, кто смотрит (components/timeline/record-name.tsx); иначе «інший запис».
 
 type Change = NonNullable<TimelineItem['change']>
 
@@ -59,15 +63,19 @@ export function useDescribeChange({
   reasons,
   ownerName,
   loadProducts,
+  records,
 }: {
   pipelines: PipelineSummary[]
   reasons: LostReasonGroupSummary[]
   ownerName: (ownerId: string | null) => string
   /** Каталог товаров проекта: нужен, только если в истории нет названия товара. */
   loadProducts: () => Promise<ProductSummary[]>
+  /** Откуда названия организаций и имена контактов. */
+  records: RecordNameSource
 }): (change: Change, currencies: ChangeCurrencies) => ReactNode {
   const { t } = useTranslation('deal-card')
   const format = useFormat()
+  const recordName = useRecordNames(records)
   const stages = new Map(
     pipelines.flatMap((pipeline) => pipeline.stages.map((stage) => [stage.id, stage.name])),
   )
@@ -76,7 +84,7 @@ export function useDescribeChange({
     reasons.flatMap((group) => group.reasons.map((reason) => [reason.id, reason.name])),
   )
 
-  function value(field: KnownField, raw: unknown): string {
+  function value(field: KnownField, raw: unknown): ReactNode {
     if (raw === null || raw === undefined || raw === '') return '—'
     const text = rawValue(raw)
     switch (field) {
@@ -102,8 +110,9 @@ export function useDescribeChange({
       case 'participants':
         return String(Array.isArray(raw) ? raw.length : text)
       case 'primaryContactId':
+        return recordName('contact', text, t('changes.record'))
       case 'organizationId':
-        return t('changes.record')
+        return recordName('organization', text, t('changes.record'))
       case 'mergedDealId':
       case 'mergedIntoId':
       case 'notDuplicateOf':
