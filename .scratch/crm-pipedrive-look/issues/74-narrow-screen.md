@@ -1,7 +1,8 @@
 # Экран 390 px: шапка, неделя календаря и фильтры канбана
 
 Type: task
-Status: open
+Status: claimed 2026-12-22T22:24Z
+Branch: crm-pipedrive-look-74-narrow-screen
 Blocked by: —
 Source: проверка готовности MVP 2026-12-22 (`.scratch/crm-build/mvp-checklist.md`, № 10, после запуска); заведён по поручению управляющей сессии, владелец ещё не разбирал
 

@@ -6,6 +6,7 @@ import { projectHeaders } from '../components/project-switcher/projects-api.ts'
 import { TaskDialog } from '../components/task-form/task-dialog.tsx'
 import { useFormat } from '../format/format-provider.tsx'
 import { Select } from '../ui/field.tsx'
+import { usePopupInViewport } from '../ui/menu.tsx'
 import './notifications-bell.css'
 
 // Колокольчик в шапке (тикет crm-tasks/11): число непрочитанных (перечитывается раз в 30 с),
@@ -164,6 +165,9 @@ export function NotificationsBell({
   const [failure, setFailure] = useState<'readFailed' | 'minutesFailed' | null>(null)
   const rootRef = useRef<HTMLDivElement>(null)
   const buttonRef = useRef<HTMLButtonElement>(null)
+  const panelRef = useRef<HTMLDivElement>(null)
+  // На телефоне список шире места слева от колокольчика: без сдвига его край уходил за экран.
+  usePopupInViewport(open, panelRef)
   const panelId = useId()
   const badgeId = useId()
   const selectId = useId()
@@ -275,6 +279,7 @@ export function NotificationsBell({
       )}
       {open && (
         <div
+          ref={panelRef}
           id={panelId}
           role="dialog"
           aria-label={t('notifications.label')}

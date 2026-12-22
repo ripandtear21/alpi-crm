@@ -151,3 +151,58 @@
   border: 0;
   border-radius: 0;
 }
+
+/*
+ * Неделя на телефоне (тикет crm-pipedrive-look/74): день — 140 px, на 390 px видно два дня и край
+ * третьего, остальные листаются вбок. Прокрутка в обе стороны — у всей сетки; шапка дней прилипает
+ * сверху, подписи часов и «Весь день» — слева. Класс ставит страница: только телефон и только неделя.
+ */
+.tasks-calendar__week--sideways {
+  max-height: 75dvh;
+  overflow: auto;
+}
+
+.tasks-calendar__week--sideways > :is(.tasks-calendar__head, .tasks-calendar__scroll) {
+  grid-template-columns: var(--hours-width, 44px) repeat(var(--days), 140px);
+  width: max-content;
+  max-height: none;
+  overflow: visible;
+}
+
+.tasks-calendar__week--sideways > .tasks-calendar__head {
+  position: sticky;
+  z-index: 3;
+  top: 0;
+  background: var(--surface);
+}
+
+.tasks-calendar__week--sideways .tasks-calendar__all-day-label {
+  position: sticky;
+  z-index: 1;
+  left: 0;
+  background: var(--surface);
+}
+
+/* Угол над «Весь день»: без него названия дней видны слева от своей колонки. */
+.tasks-calendar__week--sideways .tasks-calendar__all-day-label::before {
+  content: "";
+  position: absolute;
+  right: 0;
+  bottom: 100%;
+  left: 0;
+  height: 3rem;
+  background: var(--surface);
+}
+
+/* Подписи часов лежат внутри первого дня и прилипали бы только в его пределах. */
+.tasks-calendar__week--sideways .tasks-calendar__hours:first-child,
+.tasks-calendar__week--sideways .tasks-calendar__hours:first-child .day-column__grid {
+  display: contents;
+}
+
+.tasks-calendar__week--sideways .day-column__hours {
+  position: sticky;
+  z-index: 2;
+  left: 0;
+  background: var(--surface);
+}

@@ -1,8 +1,10 @@
+import type { Locator } from '@playwright/test'
 import { dealIdOf, expect, signIn, test } from './support/app.ts'
 import { seedUser } from './support/env.ts'
 
 // Шаги 2–3 сценария приёмки на ширине 375 px: канбан — вкладками этапов, перетаскивания нет,
 // этап меняется из меню карточки. Свой контакт и своя сделка — с основным сценарием не пересекаются.
+// Второй тест — раскладка на 390 px (тикет crm-pipedrive-look/74): данных не меняет.
 
 const DEAL_TITLE = 'Приймання з телефона: курс для Олени'
 
@@ -50,4 +52,66 @@ test('Телефон 375 px: сделка с новым контактом и с
   await page.reload()
   await stages.getByRole('tab', { name: /^Передано в роботу/ }).click()
   await expect(panel.locator(`a[href$="/deals/${dealId}"]`)).toBeVisible()
+})
+
+test('Телефон 390 px: шапка в строку, фильтры канбана в строку, календарь днём и неделя вбок', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await signIn(page, seedUser('seed.admin@example.com'))
+
+  const box = async (locator: Locator) => {
+    const found = await locator.boundingBox()
+    if (!found) throw new Error('элемент не виден')
+    return found
+  }
+  /** Страница не едет вбок. */
+  const fits = () =>
+    expect
+      .poll(() => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth))
+      .toBeLessThanOrEqual(0)
+
+  // «Контакти» — длинное название раздела: с ним колокольчик и аватар уходили на вторую строку.
+  await page.goto('/p/alpi/contacts')
+  const header = page.getByRole('banner')
+  await expect(header.getByRole('link', { name: /^Дублів: / })).toBeVisible()
+  const bell = header.getByRole('button', { name: 'Сповіщення' })
+  const centers = await Promise.all(
+    [
+      header.getByRole('button', { name: 'Відкрити меню' }),
+      header.getByText('Контакти', { exact: true }),
+      bell,
+      header.locator('.app-header__avatar button'),
+    ].map(async (item) => {
+      const { y, height } = await box(item)
+      return y + height / 2
+    }),
+  )
+  expect(Math.max(...centers) - Math.min(...centers)).toBeLessThanOrEqual(2)
+  await bell.tap()
+  const notices = await box(page.getByRole('dialog', { name: 'Сповіщення' }))
+  expect(notices.x).toBeGreaterThanOrEqual(0)
+  expect(notices.x + notices.width).toBeLessThanOrEqual(390)
+  await fits()
+
+  await page.goto('/p/alpi/deals')
+  await expect(page.getByRole('toolbar', { name: 'Закріплені фільтри' })).toBeVisible()
+  // Три строки по 44 px и два промежутка по 8 px.
+  expect((await box(page.locator('.kanban-toolbar'))).height).toBeLessThanOrEqual(150)
+  await page.getByRole('button', { name: /^Ще: / }).tap()
+  await expect(page.getByRole('button', { name: 'Додати умову' })).toBeVisible()
+  await fits()
+
+  await page.goto('/p/alpi/tasks/calendar')
+  const views = page.getByRole('group', { name: 'Вигляд календаря' })
+  await expect(views.getByRole('button', { name: 'День' })).toHaveAttribute('aria-pressed', 'true')
+  await views.getByRole('button', { name: 'Тиждень' }).tap()
+  const days = page.locator('.tasks-calendar__day')
+  await expect(days).toHaveCount(7)
+  expect((await box(days.first())).width).toBeGreaterThanOrEqual(120)
+  await days.last().scrollIntoViewIfNeeded()
+  // Подписи часов прилипли слева: видны и у последнего дня недели.
+  const week = await box(page.locator('.tasks-calendar__week'))
+  expect((await box(page.locator('.day-column__hours'))).x).toBeCloseTo(week.x + 1, 0)
+  await fits()
 })
