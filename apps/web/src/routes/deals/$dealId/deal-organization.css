@@ -1,0 +1,42 @@
+/* Организация сделки в «Підсумку» и «Заповніть» (тикет crm-pipedrive-look/71). Карандаш — как у
+   строки «Заповніть» (.deal-card__fill-edit, deal-card.css): виден при наведении на строку и при
+   фокусе, на сенсорном экране — всегда. */
+
+.deal-organization {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-1);
+  max-width: 100%;
+}
+
+.deal-card__row:hover .deal-organization__edit {
+  opacity: 1;
+}
+
+.deal-organization__form {
+  display: grid;
+  gap: var(--s-2);
+  width: 100%;
+}
+
+.deal-organization__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-1);
+}
+
+/* Имя поля «Значення» нужно читалке: на экране подпись уже есть слева, в строке «Організація». */
+.deal-organization__form .ui-field__label > span {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Выбранная организация — под полем, не под его рамкой фокуса. */
+.deal-organization__form .condition-values__item {
+  display: grid;
+  gap: var(--s-2);
+}

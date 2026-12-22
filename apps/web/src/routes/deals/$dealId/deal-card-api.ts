@@ -118,6 +118,8 @@ export interface DealChange {
   /** null — в общую очередь. */
   ownerId?: string | null
   primaryContactId?: string
+  /** null — снять организацию; организация контакта не меняется (тикет crm-pipedrive-look/71). */
+  organizationId?: string | null
 }
 
 export interface NewContactInput {

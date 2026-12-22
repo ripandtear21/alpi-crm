@@ -559,6 +559,8 @@ function OrganizationRow({
     enabled: organizationId !== null,
     retry: false,
   })
+  // Доступ закрыли или запись удалили: название из прежнего ответа в кэше не показываем.
+  const organizationName = (!organization.isError && organization.data?.name) || '…'
   const [chosen, setChosen] = useState<{ id: string; name: string } | null>(null)
   const [search, setSearch] = useState('')
   const searchText = search.trim()
@@ -609,7 +611,7 @@ function OrganizationRow({
           <Empty />
         ) : (
           <Link to="/p/$code/organizations/$organizationId" params={{ code, organizationId }}>
-            {organization.data?.name ?? '…'}
+            {organizationName}
           </Link>
         )
       }
@@ -618,11 +620,7 @@ function OrganizationRow({
       edit={{
         ...edit,
         open: () => {
-          setChosen(
-            organizationId === null
-              ? null
-              : { id: organizationId, name: organization.data?.name ?? '…' },
-          )
+          setChosen(organizationId === null ? null : { id: organizationId, name: organizationName })
           setSearch('')
           edit.open()
         },
