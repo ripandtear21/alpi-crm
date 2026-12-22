@@ -373,8 +373,8 @@ export function ListView<E extends FilterEntity>({
   const permissions = access.data?.permissions
   const canExport = permissions ? hasStandalone(permissions, 'export') : false
   // «Моя команда» — по своей команде из GET /project/access (тикет crm-filters/31).
-  const visibilities: readonly SavedFilterVisibility[] = permissions
-    ? allowedVisibilities(permissions, access.data?.teamId ?? null)
+  const visibilities: readonly SavedFilterVisibility[] = access.data
+    ? allowedVisibilities(access.data)
     : ['personal']
   const users = new Map(
     (options.owner ?? options.createdBy ?? []).map((u) => [u.value, u.label] as const),

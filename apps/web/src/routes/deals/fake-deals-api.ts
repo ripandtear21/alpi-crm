@@ -241,7 +241,7 @@ export function fakeDealsApi(deals: BoardDeal[] = []): FakeDealsApi {
     failSettings: null,
     customFields: [],
     contactCustomFields: [],
-    me: { userId: FAKE_ME.id, teamId: null, permissions: fullPermissions() },
+    me: { userId: FAKE_ME.id, teamId: null, isAdmin: true, permissions: fullPermissions() },
     cardFieldIds: {},
     calls: [],
     failNext: null,

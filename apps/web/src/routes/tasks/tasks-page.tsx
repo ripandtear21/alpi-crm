@@ -62,7 +62,7 @@ import {
   type SaveFilterRequest,
 } from '../deals/list/filter-editor.tsx'
 import { taskFilterOptions, useConditionDirectories } from '../deals/list/filter-options.ts'
-import { type ListMenuState, listScope } from '../deals/list/list-selection.ts'
+import { type ListMenuState, listScope, previewTree } from '../deals/list/list-selection.ts'
 import {
   DEFAULT_TASK_COLUMNS,
   SORTABLE_TASK_COLUMNS,
@@ -299,10 +299,11 @@ export function TasksPage({
   })
   // Чипы типов — один выбор на список и календарь (тикет crm-pipedrive-look/67).
   const { types, choose: chooseTypes } = useTaskTypeChoice(userId, projectId, taskTypes.data)
+  // Отбор панели, который остаётся при любом фильтре: чипы типов, галочка и быстрый фильтр. Один на
+  // список и «Попередній перегляд» редактора (тикет crm-filters/42).
+  const toolbarQuery = { types, withDone, ...quickQuery(quick, range) }
   const query: TasksScreenQuery = {
-    types,
-    withDone,
-    ...quickQuery(quick, range),
+    ...toolbarQuery,
     ...(scope.filterId === undefined ? {} : { filterId: scope.filterId }),
     ...(conditionCount(scope.filter) === 0 ? {} : { filter: scope.filter }),
     ...(doneByFilter ? { doneByFilter } : {}),
@@ -345,7 +346,7 @@ export function TasksPage({
   })
   // «Моя команда» — по своей команде из GET /project/access (тикет crm-filters/31).
   const visibilities: readonly SavedFilterVisibility[] = access.data
-    ? allowedVisibilities(access.data.permissions, access.data.teamId)
+    ? allowedVisibilities(access.data)
     : ['personal']
   const canCreate = access.data !== undefined && can(access.data.permissions, 'tasks', 'create')
 
@@ -430,15 +431,17 @@ export function TasksPage({
   }
 
   /**
-   * «Попередній перегляд» редактора: задачи по условиям редактора, мимо выдачи экрана. Выполненные
-   * — по галочке «Показати виконані», как у списка: снята — только открытые, отмечена — все;
-   * условие по `done` в редакторе — решает фильтр (тикет crm-filters/39). Счётчика задач у API
-   * нет — число — длина ответа (до MAX_SCREEN_TASKS, дальше с «≈»), строки — первые PREVIEW_ROWS.
+   * «Попередній перегляд» редактора — то, что список покажет после «Застосувати» или «Зберегти»:
+   * условия редактора, быстрые условия меню и отбор панели (тикет crm-filters/42). Владельца и
+   * команду меню фильтр заменяет, и в предпросмотр они не идут — как у сделок (previewTree).
+   * Выполненные — по галочке «Показати виконані»; условие по `done` — решает фильтр (тикет
+   * crm-filters/39). Счётчика задач у API нет — число — длина ответа (до MAX_SCREEN_TASKS, дальше
+   * с «≈»), строки — первые PREVIEW_ROWS.
    */
-  async function previewFilter(filter: FilterGroup): Promise<FilterPreview> {
+  async function previewFilter(conditions: FilterGroup): Promise<FilterPreview> {
+    const filter = previewTree(menu, conditions)
     const found = await api.list(projectId, {
-      types: [],
-      withDone,
+      ...toolbarQuery,
       filter,
       ...(mentionsField(filter, 'done') ? { doneByFilter: true } : {}),
     })

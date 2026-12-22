@@ -685,9 +685,8 @@ function BoardView({
     ...nextTask.options,
   }
   // «Моя команда» — по своей команде из GET /project/access (тикет crm-filters/31).
-  const permissions = access.data?.permissions
-  const visibilities: readonly SavedFilterVisibility[] = permissions
-    ? allowedVisibilities(permissions, access.data?.teamId ?? null)
+  const visibilities: readonly SavedFilterVisibility[] = access.data
+    ? allowedVisibilities(access.data)
     : ['personal']
   const total = aggregates.data?.stages.reduce((sum, stage) => sum + stage.count, 0)
   const unsaved = conditionCount(menu.tree)

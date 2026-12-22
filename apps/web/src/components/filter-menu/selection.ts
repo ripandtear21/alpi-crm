@@ -1,15 +1,10 @@
 import {
-  ACTIONS,
-  can,
   type FilterCondition,
   type FilterGroup,
   type FilterNode,
   hasStandalone,
-  RESOURCES,
-  type RolePermissions,
+  type ProjectAccess,
   type SavedFilterVisibility,
-  SCOPED_RESOURCES,
-  STANDALONE_PERMISSIONS,
 } from '@alpi/shared'
 
 // Значение меню «Фільтр» (тикет crm-filters/07; .scratch/crm-filters/spec.md, «Меню «Фільтр»»):
@@ -93,38 +88,22 @@ export function selectionTree(
 }
 
 /**
- * Администратор ли роль: сервер отдаёт администратору все права (fullPermissions,
- * apps/api/src/roles/access.ts), а признака «администратор» в `GET /project/access` нет.
- * shortcut: роль, которой вручную включили все права, сочтётся администратором — форма предложит
- * ей «Увесь проєкт», а сервер ответит 403; переделать, когда `GET /project/access` отдаст признак
- * администратора.
- */
-function hasAllPermissions(permissions: RolePermissions): boolean {
-  return (
-    STANDALONE_PERMISSIONS.every((p) => hasStandalone(permissions, p)) &&
-    SCOPED_RESOURCES.every((r) => {
-      const scope = permissions.scopes[r]
-      return scope.read === 'all' && scope.write === 'all'
-    }) &&
-    RESOURCES.every((r) => ACTIONS.every((a) => can(permissions, r, a)))
-  )
-}
-
-/**
  * Видимости, с которыми пользователь может сохранить фильтр (как проверяет API,
  * apps/api/src/saved-filters/service.ts): «Тільки я» — всегда; «Моя команда» — с правом «общие
  * фильтры» и своей командой (`teamId` из `GET /project/access`; тикет crm-filters/31 — список
  * команд проекта менеджеру и тимлиду не отдаётся); «Увесь проєкт» — только администратору
- * (тикет crm-filters/41, решение владельца 2026-12-05).
+ * (`isAdmin` оттуда же: все права можно включить и обычной роли, сервер ей откажет; тикеты
+ * crm-filters/41 и 42, решение владельца 2026-12-05).
  */
-export function allowedVisibilities(
-  permissions: RolePermissions,
-  teamId: string | null,
-): SavedFilterVisibility[] {
+export function allowedVisibilities({
+  permissions,
+  teamId,
+  isAdmin,
+}: Pick<ProjectAccess, 'permissions' | 'teamId' | 'isAdmin'>): SavedFilterVisibility[] {
   if (!hasStandalone(permissions, 'shared_filters')) return ['personal']
   return [
     'personal',
     ...(teamId !== null ? (['team'] as const) : []),
-    ...(hasAllPermissions(permissions) ? (['project'] as const) : []),
+    ...(isAdmin ? (['project'] as const) : []),
   ]
 }
