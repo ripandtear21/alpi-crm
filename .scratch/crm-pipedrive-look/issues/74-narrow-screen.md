@@ -24,7 +24,9 @@ Source: проверка готовности MVP 2026-12-22 (`.scratch/crm-buil
 ## Done when
 
 - [ ] Скриншоты трёх экранов на 390 и 1440 px, светлая и тёмная тема.
+  - evidence: screenshot pass · Playwright, 390 и 1440 px, light и dark, uk и ru: канбан, шапка с колокольчиком, календарь — до и после (листы в отчёте исполнителя) · mac dev · 98755e24b6a5c4a9866725f43ee58d1d295ee039
 - [ ] Прежние тесты экранов проходят.
+  - evidence: test-run pass · `pnpm vitest run` по одному файлу: tasks-calendar-page, kanban-page, kanban-css, app-header, app-layout, app-layout-css, notifications-bell, i18n, deal-card-css, tasks-page-css, page-toolbar-css, filter-menu-css, timeline-css, lists-css, --maxWorkers 1 --testTimeout 60000, exit 0; `playwright test --project phone-375 --no-deps -g "Телефон 390"` три прогона, exit 0 · mac - · 98755e24b6a5c4a9866725f43ee58d1d295ee039
 - [ ] `pnpm verify` зелёный (CI).
 
 Проверка: линза правильности (`correctness`), по скриншотам — вид.
