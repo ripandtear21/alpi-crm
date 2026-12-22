@@ -486,6 +486,7 @@ export function ListView<E extends FilterEntity>({
     owners: people.data ?? [],
     columnLabel,
     onFailed: (text) => setNotice({ kind: 'alert', text }),
+    onTransferred: (text) => setNotice({ kind: 'status', text, autoHide: true }),
   })
   // Правка в ячейке списков контактов и организаций (тикет crm-pipedrive-look/18).
   const recordInline = useRecordInlineEdit({

@@ -249,7 +249,8 @@ describe('карточка сделки: организация (тикет crm-
     save(form)
     await waitFor(async () => expect(await toFillCount()).toBe('2'))
     expect(card.sent).toEqual([{ organizationId: null }])
-    expect((await summaryRow()).textContent).toContain('Не вказано')
+    // Форма закрывается, когда правка закончена, — позже новой сделки в карточке.
+    await waitFor(async () => expect((await summaryRow()).textContent).toContain('Не вказано'))
     expect(
       within(await block('Заповніть')).getByRole('button', { name: 'Заповнити «Організація»' }),
     ).toBeTruthy()
@@ -419,7 +420,7 @@ describe('карточка сделки: организация (тикет crm-
     )
     save(form)
     await waitFor(() => expect(card.sent).toEqual([{ organizationId: null }]))
-    expect((await summaryRow()).textContent).toContain('Не вказано')
+    await waitFor(async () => expect((await summaryRow()).textContent).toContain('Не вказано'))
   })
 
   it('коллега сменил организацию, пока форма открыта: «Зберегти» без своего выбора её не возвращает', async () => {
