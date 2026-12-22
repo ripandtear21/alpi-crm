@@ -84,3 +84,35 @@ Code: `packages/db/src/testing/index.ts:98-100` · key lines: 100
 2. Чем опасен порт, занятый только на IPv4, если сервер слушает `localhost`?
    - Ответ: сервер запускался на `::1` и считался готовым, а тесты подключались на `127.0.0.1` к чужому процессу. Ошибки запуска не было, и повторять было нечего.
    - Строки: `packages/db/src/testing/index.ts:98-100`
+
+## 7. Что нашёл review и что осталось
+
+> VERIFIED
+>
+> Тикет crm-build/20, проверена голова 0960d3d9.
+> - Повтор бывает только при занятом порте, не больше трёх раз; другая ошибка и заданный порт — одна попытка.
+> - Папки и процессы неудачных попыток не остаются, журналы попыток есть в ошибке.
+> - Таймауты и состав проверок не ослаблены; все потребители тестовой базы подключаются на 127.0.0.1.
+>
+> Проверено: start-failure.test.ts — 0 (6 тестов), те же тесты на прежнем коде красные, два мутанта красные, story-check — 0, CI на этой голове зелёный.
+>
+> CI: прогон 51133416680 на 14b0b7b5 — зелёный.
+>
+> Could not verify: Windows и русский LANG на Linux.
+> Consider: `packages/db/src/testing/index.ts:43` [low] — если повтор сорвался до запуска сервера, журнал прежней попытки остаётся только в предупреждении, не в ошибке.
+> Noted: `packages/db/src/testing/index.ts:73` [low] — порт, занятый только через Unix-сокет, повтора не вызывает, как и раньше.
+> Dismissed: none
+> Review depth: low — default: the profile has no review.depth.wave, scale 2026-12
+> Review tokens: 92492
+
+Code: `packages/db/src/testing/index.ts:43-43` · key lines: 43
+
+```ts
+    const port = options.port ?? (await findPort())
+```
+
+Code: `packages/db/src/testing/index.ts:73-73` · key lines: 73
+
+```ts
+function isPortBusy(log: string[], port: number): boolean {
+```

@@ -1,7 +1,8 @@
 # Списки: свои поля «телефон» и «email» — в том же виде и со ссылками, как стандартные
 
 Type: task
-Status: claimed 2026-12-22T17:54Z
+Status: done 2026-12-22T19:35Z
+PR: #418
 Branch: crm-pipedrive-look-76-custom-phone-email-lists
 Blocked by: —
 Source: предложение из итогового отчёта 2026-12-22; поручение управляющей сессии worfy master от 2026-12-22 по умолчанию, не решение владельца: владелец может изменить
@@ -23,9 +24,12 @@ Source: предложение из итогового отчёта 2026-12-22; 
 
 - [ ] Тесты вида, ссылки и правки для обоих типов в каждом списке.
   - evidence: test-run pass · `pnpm vitest run` по одному файлу: custom-phone-email, phone-number, lists, inline-cell, custom-fields, filter-columns, contacts-list-page, organizations-list-page, tasks-page, --maxWorkers 1 --testTimeout 60000, exit 0 · mac dev · c9575db79e5586236e11899cf5cabf7ad006b659
+  - evidence: review pass · PR #418 · - - · b15a4a2e581b0407ba5c6161fbc7317701dcaf43
 - [ ] Скриншот списка с такими колонками, светлая и тёмная тема.
   - evidence: screenshot pass · Playwright 1440 и 390 px, light и dark: deals, contacts, organizations, наведение и фокус (в отчёте исполнителя) · mac dev · c9575db79e5586236e11899cf5cabf7ad006b659
+  - evidence: review pass · PR #418 · - - · b15a4a2e581b0407ba5c6161fbc7317701dcaf43
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51135635864 · ci - · b15a4a2e581b0407ba5c6161fbc7317701dcaf43
 
 Проверка: линза правильности (`correctness`).
 

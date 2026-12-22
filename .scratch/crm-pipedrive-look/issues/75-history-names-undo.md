@@ -1,7 +1,8 @@
 # История сделки: название организации; итог отмены слияния — названия полей вместо кодов
 
 Type: task
-Status: claimed 2026-12-22T17:41Z
+Status: done 2026-12-22T19:35Z
+PR: #414
 Branch: crm-pipedrive-look-75-history-names-undo
 Blocked by: —
 Source: предложение из итогового отчёта 2026-12-22; поручение управляющей сессии worfy master от 2026-12-22 по умолчанию, не решение владельца: владелец может изменить
@@ -23,11 +24,15 @@ Source: предложение из итогового отчёта 2026-12-22; 
 
 - [ ] Тесты: название видно; отказ, удалённая организация и старый кэш — нейтральный текст; запросов не больше, чем разных организаций.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/$dealId/deal-changes.test.tsx --maxWorkers 1 --testTimeout 60000`, то же для `deal-card-page.test.tsx` и `apps/web/src/routes/contacts/$contactId/contact-card-page.test.tsx` exit 0 · mac - · 96f86109ac6c9755f50fe6ed87a1edd24af0527a
+  - evidence: review pass · PR #414 · - - · 8adcc41d41f459fe7f8347cf78932ee0f93b041d
 - [ ] Тесты итога отмены: своё поле и владелец с подписями.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/$dealId/deal-card-page.test.tsx --maxWorkers 1 --testTimeout 60000`, то же для `apps/web/src/routes/contacts/$contactId/contact-card-page.test.tsx` exit 0 · mac - · 96f86109ac6c9755f50fe6ed87a1edd24af0527a
+  - evidence: review pass · PR #414 · - - · 8adcc41d41f459fe7f8347cf78932ee0f93b041d
 - [ ] Скриншоты истории сделки и итога отмены, светлая и тёмная тема.
   - evidence: screenshot pass · стенд e2e, данные сида: история сделки, итог отмены слияния сделок и контактов, светлая и тёмная тема · mac dev · 96f86109ac6c9755f50fe6ed87a1edd24af0527a
+  - evidence: review pass · PR #414 · - - · 8adcc41d41f459fe7f8347cf78932ee0f93b041d
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51130418768 · ci - · 8adcc41d41f459fe7f8347cf78932ee0f93b041d
 
 Проверка: линза правильности (`correctness`).
 
