@@ -32,8 +32,11 @@ Source: ответ владельца 2026-12-22 («да все» на вопр�
 ## Done when
 
 - [ ] Тесты на каждый путь пункта 2, очередь, чужие и выполненные задачи, отмену массовой передачи, число уведомлений.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/transfer-tasks.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · d8830c857c949e0e5b62cd7ef942c077d206617a
 - [ ] Тест с параллельными запросами: передача и правка задачи, передача и отключение участника.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/transfer-tasks.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · d8830c857c949e0e5b62cd7ef942c077d206617a
 - [ ] Обновлены места спецификаций и тикета 78, где сказано, что задачи остаются у прежнего ответственного.
+  - evidence: commit pass · crm-pipedrive-look/85: тест «виконано» без повтора, спецификации и «Результат» · - - · d8830c857c949e0e5b62cd7ef942c077d206617a
 - [ ] `pnpm verify` зелёный (CI).
 
 Проверка: линза правильности (`correctness`).
