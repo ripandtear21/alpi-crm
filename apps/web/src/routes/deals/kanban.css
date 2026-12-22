@@ -194,6 +194,19 @@
   gap: var(--s-4);
 }
 
+/* Окно «Позначити як програну»: список причин открывается сразу и целиком лежит в теле окна — тело
+ * обрезает всё, что ниже его края (.ui-dialog__body). Пять строк помещаются над подвалом при этой
+ * высоте комментария; на низком экране строк меньше: 300px — шапка, поле и подвал окна с полями. */
+.lost-dialog .ui-popup {
+  max-height: min(
+    calc(var(--popup-row) * 5 + 12px),
+    max(calc(100dvh - 300px), calc(var(--popup-row) * 2))
+  );
+}
+.lost-dialog .ui-textarea {
+  min-height: 136px;
+}
+
 .kanban-form__pair {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 110px;
