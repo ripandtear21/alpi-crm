@@ -334,7 +334,7 @@ describe('ответственный передаёт свою сделку (т�
     fireEvent.click(await ownerButton('Власник'))
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Дарина Стороння' }))
     await waitFor(() =>
-      expect(document.querySelector('.deal-card__owner-name')?.textContent).not.toBe('Власник'),
+      expect(document.querySelector('.deal-card__owner-name')?.textContent).toBe('Інший менеджер'),
     )
     expect(screen.queryByRole('alert')).toBeNull()
     api.deal = read
@@ -365,7 +365,7 @@ describe('ответственный передаёт свою сделку (т�
     fireEvent.click(await ownerButton('Власник'))
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Олена Коваль' }))
     await waitFor(() =>
-      expect(document.querySelector('.deal-card__owner-name')?.textContent).not.toBe('Власник'),
+      expect(document.querySelector('.deal-card__owner-name')?.textContent).toBe('Інший менеджер'),
     )
     expect(screen.queryByText('Угоду передано')).toBeNull()
   })
