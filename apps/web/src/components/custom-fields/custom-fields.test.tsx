@@ -435,6 +435,18 @@ describe('правка на месте', () => {
     expect(api.saves).toEqual([])
   })
 
+  it('деньги меньше копейки — текст про два знака, запрос не уходит', async () => {
+    const target = field('money', { nameUk: 'Вартість' })
+    const { api } = renderGroups({ fields: [target] })
+    const form = await openEditor('Вартість')
+    change(within(form).getByLabelText('Вартість'), '0,000000001')
+    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
+    expect((await within(form.parentElement as HTMLElement).findByRole('alert')).textContent).toBe(
+      'Не більше двох знаків після коми.',
+    )
+    expect(api.saves).toEqual([])
+  })
+
   it('пустое значение убирает поле: в запросе null', async () => {
     const target = field('text', { nameUk: 'Місто' })
     const { api, store } = renderGroups({ fields: [target], custom: { f_text: 'Київ' } })

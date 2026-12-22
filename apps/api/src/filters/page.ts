@@ -1,5 +1,5 @@
 import type { Database } from '@alpi/db'
-import { EXACT_COUNT_LIMIT, type ListCount, type SortDirection } from '@alpi/shared'
+import { EXACT_COUNT_LIMIT, hasNul, type ListCount, type SortDirection } from '@alpi/shared'
 import { type Kysely, type RawBuilder, type SelectQueryBuilder, type SqlBool, sql } from 'kysely'
 
 // Постраничная выдача списков с сортировкой по колонке (тикет crm-deals/12): курсор — значение
@@ -74,7 +74,7 @@ export function validCursorValue(cast: SortCast, value: string): boolean {
     case 'numeric':
       return NUMBER.test(value)
     case 'text':
-      return value.length <= MAX_TEXT
+      return value.length <= MAX_TEXT && !hasNul(value)
     case 'float8':
       return FLOAT.test(value)
   }

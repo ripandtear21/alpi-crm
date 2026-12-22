@@ -370,6 +370,26 @@ describe('бронь и пакеты из полей Pipedrive', () => {
     ])
   })
 
+  it('«Дата брони» с годом 0000 — строки по дате нет, значение в pipedrive_unmapped, проход идёт дальше', async () => {
+    const bad = [
+      deal(1090, { [BOOKING_DATE]: '0000-01-01' }),
+      deal(1091, { [BOOKING_DATE]: '0000-01-01', [AFTER_BOOKING]: YES }),
+    ]
+    const results = await pass([...bad, deal(1092, { [BOOKING_DATE]: '2026-05-10' })])
+    expect(results.get('deal_product')).toMatchObject({ failed: [] })
+    expect(await lines(1090)).toEqual([])
+    // «Після броні» = «Так»: бронь есть, время — изменения сделки.
+    expect(await lines(1091)).toMatchObject([{ product: 'Бронь', createdAt: new Date(T1) }])
+    expect(await lines(1092)).toHaveLength(1)
+    const kept = await sync.owner
+      .selectFrom('pipedrive_unmapped')
+      .select('data')
+      .where('entity_type', '=', 'deal')
+      .where('entity_id', '=', '1090')
+      .executeTakeFirstOrThrow()
+    expect(kept.data).toMatchObject({ custom_fields: { [BOOKING_DATE]: '0000-01-01' } })
+  })
+
   it('у сделки уже есть товар «PRO» из Pipedrive — вторая строка «PRO» не создана', async () => {
     expect(await lines(1005)).toMatchObject([
       { product: 'PRO', price: '4500.00', linkType: 'deal_product', link: '7001' },
