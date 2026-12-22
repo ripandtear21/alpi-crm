@@ -22,7 +22,9 @@ Source: предложение из итогового отчёта 2026-12-22; 
 ## Done when
 
 - [ ] Тест: первый порт занят настоящим сокетом — база запускается на другом.
+  - evidence: test-run pass · `pnpm vitest run packages/db/src/testing/start-failure.test.ts` exit 0 (6 tests; мутанты этого правила красные) · mac - · 7bb2829338d21945c72a604660febfe687e7bcaa
 - [ ] Тест: другая ошибка запуска — одна попытка; заданный порт занят — ошибка, как раньше.
+  - evidence: test-run pass · `pnpm vitest run packages/db/src/testing/start-failure.test.ts` exit 0 (6 tests; мутанты этого правила красные) · mac - · 7bb2829338d21945c72a604660febfe687e7bcaa
 - [ ] `pnpm verify` зелёный (CI).
 
 Проверка: линза правильности (`correctness`).
