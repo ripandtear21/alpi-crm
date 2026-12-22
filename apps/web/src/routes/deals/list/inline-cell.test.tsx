@@ -357,7 +357,7 @@ describe('правка в ячейке списка сделок (тикет crm
     fireEvent.change(input, { target: { value: '+380501112233' } })
     fireEvent.keyDown(input, { key: 'Enter' })
 
-    await waitFor(async () => expect(text(await rowOf('Альфа'))).toContain('+380501112233'))
+    await waitFor(async () => expect(text(await rowOf('Альфа'))).toContain('+380 50 111 2233'))
     expect(updates(api, 'updateRelated')).toEqual([
       {
         method: 'updateRelated',

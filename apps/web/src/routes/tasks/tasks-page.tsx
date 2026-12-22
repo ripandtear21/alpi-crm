@@ -2,6 +2,7 @@ import {
   can,
   EMPTY_FILTER,
   type FilterGroup,
+  formatPhone,
   mentionsField,
   type SavedFilterResponse,
   type SavedFilterVisibility,
@@ -55,6 +56,7 @@ import { Checkbox } from '../../ui/checkbox.tsx'
 import { cx } from '../../ui/cx.ts'
 import { Notice, useAutoHide } from '../../ui/feedback.tsx'
 import { Field, Input } from '../../ui/field.tsx'
+import { PhoneLink } from '../../ui/phone-number.tsx'
 import {
   conditionCount,
   FilterEditor,
@@ -624,11 +626,7 @@ export function TasksPage({
         : '',
     contactPhone: (task) =>
       task.contactPhone
-        ? clip(
-            task.contactPhone,
-            undefined,
-            <a href={`tel:${task.contactPhone}`}>{task.contactPhone}</a>,
-          )
+        ? clip(formatPhone(task.contactPhone), undefined, <PhoneLink value={task.contactPhone} />)
         : '',
     organization: (task) =>
       clip(task.organizationId ? linkName('organization', task.organizationId) : ''),

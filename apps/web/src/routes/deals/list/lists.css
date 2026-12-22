@@ -73,6 +73,23 @@
   white-space: nowrap;
 }
 
+/* Между колонками списка — 20 px, а не 24: колонок в списках больше, чем в других таблицах, и
+   контакты с колонками по умолчанию помещаются на 1440 px рядом с полосой шестерёнки (тикет
+   crm-pipedrive-look/73). Поля у краёв таблицы — в ui.css и column-panel.css. */
+.ui-table.list-table :is(td, th) {
+  padding-right: 10px;
+}
+
+.ui-table.list-table :is(td, th):not(:first-child) {
+  padding-left: 10px;
+}
+
+/* Кольцо фокуса ссылки — внутрь: значение ячейки обрезается по своему краю (.list-cell__value,
+   .tasks-clip), и внешнее кольцо видно не целиком (тикет crm-pipedrive-look/73). */
+.list-table td a:focus-visible {
+  outline-offset: calc(-1 * var(--focus-w));
+}
+
 /* Ячейка правки в строке таблицы (inline-cell.css) — не выше строки текста с рамкой: строка
    таблицы остаётся не выше 36 px (тикет crm-pipedrive-look/59). На сенсорном экране цель
    нажатия прежняя — 44 px. */

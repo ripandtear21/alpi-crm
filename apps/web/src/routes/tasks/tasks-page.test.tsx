@@ -1232,7 +1232,7 @@ describe('экран «Задачі»: колонки Pipedrive и выделе�
     renderPage()
     await shownSubjects()
     const phone = await cellOf('Дзвінок Ользі', 'Телефон контакту')
-    expect(within(phone).getByRole('link', { name: '+380670000001' }).getAttribute('href')).toBe(
+    expect(within(phone).getByRole('link', { name: '+380 67 000 0001' }).getAttribute('href')).toBe(
       'tel:+380670000001',
     )
     const email = await cellOf('Дзвінок Ользі', 'Email контакту')
@@ -1253,7 +1253,7 @@ describe('экран «Задачі»: колонки Pipedrive и выделе�
     renderPage()
     await shownSubjects()
     const phone = await cellOf('Дзвінок двом', 'Телефон контакту')
-    expect(within(phone).getByRole('link', { name: '+380670000001' })).toBeTruthy()
+    expect(within(phone).getByRole('link', { name: '+380 67 000 0001' })).toBeTruthy()
     const email = await cellOf('Дзвінок двом', 'Email контакту')
     expect(within(email).getByRole('link', { name: 'olha@example.com' })).toBeTruthy()
   }, 15_000)

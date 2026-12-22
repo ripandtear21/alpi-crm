@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { I18nextProvider } from 'react-i18next'
@@ -267,5 +270,24 @@ describe('шестерёнка в шапке таблицы', () => {
     ).toBeTruthy()
     await userEvent.click(gear)
     expect(onOpen).toHaveBeenCalledTimes(1)
+  })
+
+  // Тикет crm-pipedrive-look/73. happy-dom страницу не раскладывает, поэтому проверяются правила
+  // файла; что заголовки не закрыты при любой прокрутке, видно на скриншотах тикета.
+  it('стоит в своей полосе справа от области прокрутки, а не поверх заголовков', () => {
+    const css = readFileSync(
+      resolve(dirname(fileURLToPath(import.meta.url)), 'column-panel.css'),
+      'utf8',
+    ).replace(/\/\*[\s\S]*?\*\//g, '')
+    const body = (selector: string) =>
+      [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].find(
+        (match) => (match[1] ?? '').replace(/\s+/g, ' ').trim() === selector,
+      )?.[2] ?? ''
+    // Таблица сжимается до ширины экрана (minmax(0, …)) и прокручивается в своей колонке сетки.
+    expect(body('.column-frame')).toContain('display: grid;')
+    expect(body('.column-frame')).toContain('grid-template-columns: minmax(0, 1fr) auto;')
+    expect(body('.column-frame > .ui-table-wrap')).toContain('grid-area: 1 / 1;')
+    expect(body('.column-frame > .column-frame__gear.ui-button')).toContain('grid-area: 1 / 2;')
+    expect(body('.column-frame > .column-frame__gear.ui-button')).not.toContain('position:')
   })
 })

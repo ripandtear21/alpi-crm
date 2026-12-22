@@ -1273,7 +1273,7 @@ describe('список сделок', () => {
       await table()
       // Пока колонки нет, её значения не просят.
       expect(requestedColumns(api)).toEqual([])
-      expect(screen.queryByRole('link', { name: '+380671112233' })).toBeNull()
+      expect(screen.queryByRole('link', { name: '+380 67 111 2233' })).toBeNull()
 
       await addColumn('Контакт', 'Телефон (Контакт)')
 
@@ -1282,7 +1282,7 @@ describe('список сделок', () => {
       expect(header.querySelector('svg[aria-hidden="true"]')).not.toBeNull()
       // Сортировки по колонке контакта нет.
       expect(header.getAttribute('aria-sort')).toBeNull()
-      const link = await within(await table()).findByRole('link', { name: '+380671112233' })
+      const link = await within(await table()).findByRole('link', { name: '+380 67 111 2233' })
       expect(link.getAttribute('href')).toBe('tel:+380671112233')
       expect(requestedColumns(api)).toEqual(['contact.phone'])
       await waitFor(() => expect(api.savedColumns.deals).toContain('contact.phone'))
@@ -1343,7 +1343,7 @@ describe('список сделок', () => {
         `organization.custom.${ORG_FIELD}`,
       ]
       await renderAt('/deals/list', api)
-      await within(await table()).findByRole('link', { name: '+380671112233' })
+      await within(await table()).findByRole('link', { name: '+380 67 111 2233' })
       await exportFromMenu()
       await waitFor(() => expect(api.calls.some((c) => c.method === 'exportCsv')).toBe(true))
       expect(api.calls.find((c) => c.method === 'exportCsv')?.value).toMatchObject({
@@ -1380,7 +1380,7 @@ describe('список сделок', () => {
     it('поля сделки не загрузились (500) — таблица есть, колонки контакта со значениями', async () => {
       const api = await renderWithFailingFields({ deal: new ListsApiError(500, '') })
       const list = await table()
-      expect(await within(list).findByRole('link', { name: '+380671112233' })).toBeTruthy()
+      expect(await within(list).findByRole('link', { name: '+380 67 111 2233' })).toBeTruthy()
       expect(await within(list).findByText('Київ')).toBeTruthy()
       expect(requestedColumns(api)).toEqual(['contact.phone', `contact.custom.${CONTACT_FIELD}`])
     }, 15_000)
@@ -1391,7 +1391,7 @@ describe('список сделок', () => {
         organization: new ListsApiError(500, ''),
       })
       const list = await table()
-      expect(await within(list).findByRole('link', { name: '+380671112233' })).toBeTruthy()
+      expect(await within(list).findByRole('link', { name: '+380 67 111 2233' })).toBeTruthy()
       expect(screen.getByRole('columnheader', { name: 'Телефон (Контакт)' })).toBeTruthy()
       expect(screen.queryByRole('columnheader', { name: 'Місто (Контакт)' })).toBeNull()
       expect(requestedColumns(api)).toEqual(['contact.phone'])

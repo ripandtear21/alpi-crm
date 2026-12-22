@@ -4,10 +4,13 @@
 .list-cell {
   display: flex;
   align-items: center;
-  gap: var(--s-1);
+  gap: 2px;
   min-height: var(--touch-min);
-  margin: calc(-1 * var(--s-1));
-  padding: 0 var(--s-1);
+  /* Слева — ещё и на рамку: текст на оси заголовка. Справа карандаш заходит в поле своей же
+     ячейки таблицы (10 px, lists.css): до соседней колонки остаётся место и для кольца фокуса. */
+  margin: calc(-1 * var(--s-1)) calc(-1 * var(--s-2)) calc(-1 * var(--s-1))
+    calc(-1 * var(--s-1) - 1px);
+  padding: 0 2px 0 var(--s-1);
   border: 1px solid transparent;
   border-radius: var(--r-control);
   cursor: pointer;
@@ -33,6 +36,17 @@
 .list-cell__edit {
   flex: none;
   opacity: 0;
+}
+
+/* Место под карандаш занято всегда, чтобы при наведении ничего не прыгало. С мышью кнопка —
+   24 × 24 px: иначе в каждой изменяемой колонке пустует лишнее, и контакты с колонками по
+   умолчанию не помещаются на 1440 px (тикет crm-pipedrive-look/73). На сенсорном экране размер
+   прежний. */
+@media not (pointer: coarse) {
+  .list-cell > .list-cell__edit.ui-button {
+    min-width: 24px;
+    padding-inline: var(--s-1);
+  }
 }
 
 .list-cell:hover .list-cell__edit,
