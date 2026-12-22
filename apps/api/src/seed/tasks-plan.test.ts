@@ -125,10 +125,57 @@ describe('план задач seed', () => {
     }
   })
 
+  it('состав задач не зависит от часа: по всем суткам Киева меняются только даты и время', () => {
+    // Всё, кроме даты, времени и момента выполнения: их план считает от «сейчас».
+    const stable = (at: Date) =>
+      buildSeedPlan({ scale: 0.05, now: at }).projects.map((p) => ({
+        code: p.code,
+        tasks: p.tasks.tasks.map((t) => ({
+          key: t.key,
+          typeName: t.typeName,
+          subject: t.subject,
+          priority: t.priority,
+          busy: t.busy,
+          note: t.note,
+          ownerKey: t.ownerKey,
+          dealKey: t.dealKey,
+          organizationKey: t.organizationKey,
+          contactKeys: t.contactKeys,
+          result: t.done?.result ?? null,
+        })),
+      }))
+    const expected = stable(now)
+    expect(expected.map((p) => p.code)).toEqual(['alpi', 'franch'])
+    for (const p of expected) expect(p.tasks.length).toBeGreaterThan(20)
+    // Среда 2 декабря по Киеву: с 00:00 до 23:59:58. Слоты на сегодня — с шагом полчаса и
+    // сдвигаются на первой минуте после :00 и :30, поэтому каждая граница — с обеих сторон.
+    const midnight = Date.parse('2026-12-01T22:00:00Z')
+    for (let half = 0; half < 48; half++) {
+      for (const seconds of [0, 58, 62, 30 * 60 - 2]) {
+        const at = new Date(midnight + (half * 30 * 60 + seconds) * 1000)
+        expect(stable(at), at.toISOString()).toEqual(expected)
+      }
+    }
+  })
+
   it('поздний вечер: задача на сегодня не уходит за полночь, через 20 минут — на завтра', () => {
     // 23:50 по Киеву.
     const late = new Date('2026-12-02T21:50:00Z')
     const t = buildSeedPlan({ scale: 0.05, now: late }).projects[0]?.tasks.tasks ?? []
+    // Задачи сделок, которые днём стоят сегодня со временем, — на день: до полуночи не успеть.
+    const day = buildSeedPlan({ scale: 0.05, now }).projects[0]?.tasks.tasks ?? []
+    const timedToday = day.filter(
+      (x) => x.dealKey && !x.key.includes('focus') && x.startDate === '2026-12-02' && x.startTime,
+    )
+    expect(timedToday.length).toBeGreaterThan(0)
+    for (const { key } of timedToday) {
+      expect(t.find((x) => x.key === key)).toMatchObject({
+        startDate: '2026-12-02',
+        startTime: null,
+        endDate: '2026-12-02',
+        endTime: null,
+      })
+    }
     for (const task of t) {
       if (task.startTime !== null && task.endDate === task.startDate) {
         expect(task.endTime && task.endTime >= task.startTime).toBe(true)
