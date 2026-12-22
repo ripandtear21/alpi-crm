@@ -47,7 +47,7 @@ export type FieldValueProblem =
   | 'scheme'
   /** Сумма меньше нуля или больше предела; интервал «с» позже «по». */
   | 'range'
-  /** Больше двух знаков после запятой. */
+  /** Больше двух знаков после запятой, в том числе сумма меньше копейки. */
   | 'precision'
   /** Валюта не из списка. */
   | 'currency'
@@ -96,8 +96,12 @@ const HTTP_URL = /^https?:\/\/[^\s/?#@]+(?:[/?#]\S*)?$/i
 /** Любая другая схема (`javascript:`, `ftp:`, `mailto:`…) — не ссылка для этого поля. */
 const URL_SCHEME = /^[a-z][a-z0-9+.-]*:/i
 
-function isDate(value: unknown): value is string {
-  if (typeof value !== 'string' || !DATE.test(value)) return false
+/**
+ * День `ГГГГ-ММ-ДД`, который есть в календаре. Года 0000 у PostgreSQL нет, а для Date он обычный:
+ * такой день — не дата (тикет crm-integrations-api/28).
+ */
+export function isCalendarDay(value: unknown): value is string {
+  if (typeof value !== 'string' || !DATE.test(value) || value.startsWith('0000')) return false
   const date = new Date(`${value}T00:00:00Z`)
   return !Number.isNaN(date.getTime()) && date.toISOString().startsWith(value)
 }
@@ -126,6 +130,8 @@ function money(raw: unknown): FieldValueResult {
   if (amount < 0 || amount > FIELD_MONEY_MAX_AMOUNT) return bad('range')
   const cents = Math.round(amount * 100)
   if (Math.abs(cents - amount * 100) > 1e-6) return bad('precision')
+  // Меньше копейки, но не ноль: допуск выше пропустил бы её, и сохранился бы 0.
+  if (cents === 0 && amount > 0) return bad('precision')
   const known = FIELD_MONEY_CURRENCIES.find((c) => c === currency)
   if (known === undefined) return bad('currency')
   return good({ amount: cents / 100, currency: known })
@@ -134,7 +140,7 @@ function money(raw: unknown): FieldValueResult {
 function dateRange(raw: unknown): FieldValueResult {
   if (!isPlainObject(raw) || !hasExactKeys(raw, ['from', 'to'])) return bad('type')
   const { from, to } = raw
-  if (!isDate(from) || !isDate(to)) return bad('format')
+  if (!isCalendarDay(from) || !isCalendarDay(to)) return bad('format')
   return from <= to ? good({ from, to }) : bad('range')
 }
 
@@ -189,7 +195,7 @@ export function normalizeFieldValue(
       return money(raw)
     case 'date':
       if (typeof raw !== 'string') return bad('type')
-      return isDate(raw) ? good(raw) : bad('format')
+      return isCalendarDay(raw) ? good(raw) : bad('format')
     case 'time':
       if (typeof raw !== 'string') return bad('type')
       return TIME.test(raw) ? good(raw) : bad('format')

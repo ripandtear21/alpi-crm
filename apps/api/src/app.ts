@@ -29,6 +29,7 @@ import { UNDO_REGISTRY } from './history/bulk-undo/registry.ts'
 import { historyRoutes } from './history/routes.ts'
 import type { UndoRegistry } from './history/undo/registry.ts'
 import { idempotency } from './http/idempotency.ts'
+import { rejectNul } from './http/nul-input.ts'
 import { problem } from './http/problem.ts'
 import { createRateLimiter, type RateLimitOptions } from './http/rate-limit.ts'
 import { intakeRoutes } from './intake/auth.ts'
@@ -304,6 +305,9 @@ export function createApp({
       // Запрос с ключом API: ключ и маршрут проверены здесь, сессия (cookie) не читается.
       .use('*', apiKeyAuth(db, auth, createRateLimiter(rateLimit)))
       .use('*', (c, next) => (c.get('apiKey') ? next() : sessionGuard(c, next)))
+      // Символ с кодом 0 в адресе или теле — 400 до Better Auth и до базы (http/nul-input.ts);
+      // после проверки входа: без неё ответ прежний, 401.
+      .use('*', rejectNul())
       .on(['GET', 'POST'], `${AUTH_BASE_PATH}/*`, (c) => auth.handler(c.req.raw))
       .get('/me', (c) => {
         const { user } = c.get('session')

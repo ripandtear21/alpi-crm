@@ -1748,6 +1748,21 @@ describe('откат изменений ключа API за период', () =>
           await problem(await admin.call(app, 'POST', path, { project: projectA, body }), 400),
         ).toBe('INVALID_PERIOD' satisfies UndoErrorCode)
       }
+      // Дня нет в календаре (тикет crm-integrations-api/28): Date молча взял бы 2 марта, и откат
+      // захватил бы лишние дни. Отказ — и у предпросмотра, и у запуска.
+      for (const url of [path, `/v1/api-keys/${key.id}/undo`]) {
+        for (const [body, field] of [
+          [{ from: '2026-02-30T00:00:00Z', to: to.toISOString() }, 'from'],
+          [{ from: from.toISOString(), to: '2999-02-30T00:00:00+02:00' }, 'to'],
+        ] as const) {
+          const res = await admin.call(app, 'POST', url, { project: projectA, body })
+          expect(res.status, field).toBe(400)
+          expect(await res.json()).toMatchObject({
+            code: 'INVALID_PERIOD' satisfies UndoErrorCode,
+            details: { path: field },
+          })
+        }
+      }
       const longAgo = new Date(Date.now() - 31 * 24 * 3_600_000)
       expect(
         await problem(

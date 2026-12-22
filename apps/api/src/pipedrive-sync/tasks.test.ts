@@ -400,6 +400,9 @@ describe('преобразование', () => {
     expect(odd.typeKey).toBeNull()
     // Выполнена без времени выполнения — время изменения.
     expect(iso(odd.doneAt)).toBe(at(T2))
+    // Года 0000 у PostgreSQL нет (тикет crm-integrations-api/28).
+    const zero = toTask(activity(4, { due_date: '0000-01-01' }))
+    expect([zero.dueDate, zero.unmapped]).toEqual([null, { due_date: '0000-01-01' }])
     expect(toTask(activity(2, { subject: '   ' })).subject).toBeNull()
     expect(toTask(activity(3, { owner_id: 0 })).ownerPipedriveId).toBeNull()
   })
@@ -797,6 +800,14 @@ describe('запись', () => {
     expect((await taskIn(5008, franch)).deleted_at).not.toBeNull()
     // Состоявшаяся запись закрывает и блокирующую.
     expect(await openIssues(5008)).toEqual([])
+  })
+
+  it('срок с годом 0000 — задача пишется на день создания, проход идёт дальше', async () => {
+    const writes = [
+      ...(await upsertTask(ctx, activity(5090, { person_id: 903, due_date: '0000-01-01' }))),
+      ...(await upsertTask(ctx, activity(5091, { person_id: 903 }))),
+    ]
+    expect(writes.map((w) => w.outcome)).toEqual(['created', 'created'])
   })
 
   it('копия в другом проекте новее версии — версия устаревшая, ничего не пишется', async () => {
