@@ -11,6 +11,16 @@
   white-space: nowrap;
 }
 
+/* Пальцем: вид, «Сьогодні» и стрелки — 44 px. Чипы панели 30 px (tasks-page.css) малы для листания
+   дней с телефона (тикет crm-pipedrive-look/74). */
+@media (pointer: coarse) {
+  .tasks-calendar .tasks-toolbar .tasks-period .ui-button {
+    min-width: var(--touch-min);
+    height: var(--touch-min);
+    min-height: var(--touch-min);
+  }
+}
+
 .tasks-calendar__loading {
   margin: 0 0 var(--s-2);
   color: var(--ink-3);

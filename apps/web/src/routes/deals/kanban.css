@@ -233,6 +233,11 @@
     flex-wrap: nowrap;
   }
 
+  /* Сжимаются только закреплённые: иначе «Ще» сжимается вместе с ними и ложится поверх чипа. */
+  .kanban-toolbar .page-toolbar__start:has(> .pinned-filters-bar) + .page-toolbar__end {
+    flex: none;
+  }
+
   .kanban-toolbar .page-toolbar__start > .pinned-filters-bar {
     flex: 1 1 0;
     grid-template-columns: minmax(0, 1fr);

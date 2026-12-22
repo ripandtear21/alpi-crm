@@ -109,6 +109,15 @@
   line-height: 24px;
 }
 
+/* Касанием — 44 px, как весь интерфейс: рядом в 24 px нажатие попадало в карточку. Строка не
+   растёт: метка задачи и «⋯» в ней уже такой высоты (тикет crm-pipedrive-look/74). */
+@media (pointer: coarse) {
+  .kanban-card .deal-card__take {
+    height: var(--touch-min);
+    line-height: var(--touch-min);
+  }
+}
+
 /* Строка суммы: сумма слева, у сделки без ответственного справа — плашка «без відповідального». */
 .kanban-card .deal-card__money {
   display: flex;
