@@ -1312,17 +1312,23 @@ export async function dealTotals(
 // ---- Ответственные --------------------------------------------------------------------------
 
 /**
- * `GET /v1/deals/owners`: действующие участники проекта, чьи сделки пользователь видит по
- * охвату (свои — только он сам, команда — его команда, все — все), по имени.
+ * `GET /v1/deals/owners`: действующие участники проекта по имени. `filter` (без параметра) — чьи
+ * сделки пользователь видит по охвату (свои — только он сам, команда — его команда, все — все).
+ * `write` — кому он может передать **свою** сделку: всем (deals.ts, resolveOwner; тикет
+ * crm-pipedrive-look/78); без права «сделки: изменять» — никому.
  */
-export async function dealOwners(ctx: DealContext): Promise<DealOwner[]> {
-  return ctx.db
+export async function dealOwners(
+  ctx: DealContext,
+  mode: 'filter' | 'write' = 'filter',
+): Promise<DealOwner[]> {
+  if (mode === 'write' && !can(ctx.permissions, 'deals', 'edit')) return []
+  let query = ctx.db
     .selectFrom('project_member as m')
     .innerJoin('user as u', 'u.id', 'm.user_id')
     .select(['u.id', 'u.name'])
     .where('m.disabled_at', 'is', null)
-    .where(ownerInScope(sql.ref('m.user_id'), ctx.scope.read, ctx.viewer))
-    .orderBy('u.name')
-    .orderBy('u.id')
-    .execute()
+  if (mode === 'filter') {
+    query = query.where(ownerInScope(sql.ref('m.user_id'), ctx.scope.read, ctx.viewer))
+  }
+  return query.orderBy('u.name').orderBy('u.id').execute()
 }

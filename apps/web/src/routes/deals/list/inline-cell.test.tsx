@@ -12,7 +12,11 @@ import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, it } from 'vitest'
 import { axeViolations } from '../../../components/filter-menu/axe.ts'
 import { MENU_ORGANIZATION } from '../../../components/filter-menu/fake-filter-menu-api.ts'
-import { fakeProjectsApi } from '../../../components/project-switcher/fake-projects-api.ts'
+import { projectQueryKey } from '../../../components/project-switcher/current-project.tsx'
+import {
+  fakeProjectsApi,
+  PROJECT_ALPI,
+} from '../../../components/project-switcher/fake-projects-api.ts'
 import { createI18n } from '../../../i18n/index.ts'
 import { createAppRouter } from '../../../router.tsx'
 import { fakeAuthApi } from '../../auth/fake-auth-api.ts'
@@ -23,6 +27,7 @@ import {
   fakeListsApi,
   fakeOrganizationRow,
   LIST_COLLEAGUE,
+  LIST_ME,
   LIST_STAGE_CALL,
 } from './fake-lists-api.ts'
 import { ListsApiError } from './lists-api.ts'
@@ -84,6 +89,7 @@ async function renderList(api: FakeListsApi) {
     </I18nextProvider>,
   )
   await screen.findByRole('heading', { level: 1 })
+  return queryClient
 }
 
 const table = () => screen.findByRole('table', { name: /за фільтром/ })
@@ -199,6 +205,93 @@ describe('правка в ячейке списка сделок (тикет crm
       { method: 'updateDeal', entity: deal.id, value: { custom: { note: 'Тепла' } } },
       { method: 'updateDeal', entity: deal.id, value: { ownerId: LIST_COLLEAGUE.id } },
     ])
+  })
+
+  /** Права без «передачи сделок»; охват изменения — все. */
+  const withoutTransfer = () => {
+    const permissions = fullPermissions()
+    permissions.standalone = permissions.standalone.filter((p) => p !== 'transfer_deals')
+    return permissions
+  }
+  const optionsOf = async (title: string) => {
+    const owner = within(await rowOf(title)).getByRole('combobox', { name: 'Відповідальний' })
+    return within(owner)
+      .getAllByRole('option')
+      .map((option) => option.textContent)
+  }
+
+  it('менеджер передаёт свою сделку: в ячейке — все участники, строка уходит, сообщение без ошибки', async () => {
+    const { api, deal } = setup({ permissions: withoutTransfer() })
+    api.ownerList = [LIST_ME]
+    const update = api.updateDeal.bind(api)
+    api.updateDeal = async (...args) => {
+      await update(...args)
+      api.rows.deals = api.rows.deals.filter((row) => row.ownerId === LIST_ME.id)
+    }
+    const queryClient = await renderList(api)
+    // Эти экраны открывали раньше: «назад» не должно показать их прежние данные.
+    const seen = [
+      projectQueryKey(PROJECT_ALPI.id, 'deal', deal.id),
+      projectQueryKey(PROJECT_ALPI.id, 'contact', 'contact-1'),
+      projectQueryKey(PROJECT_ALPI.id, 'timeline', 'deals', deal.id, 'all'),
+      projectQueryKey(PROJECT_ALPI.id, 'registrations', 'deal', deal.id),
+      projectQueryKey(PROJECT_ALPI.id, 'contact-deals', 'contact-1'),
+      projectQueryKey(PROJECT_ALPI.id, 'lists', 'contacts', 'rows'),
+    ]
+    for (const queryKey of seen) queryClient.setQueryData(queryKey, 'прежние данные')
+    fireEvent.click(await pencil('Альфа', 'Відповідальний'))
+    // Без общей очереди: в неё сервер без «передачи сделок» не вернёт.
+    await waitFor(async () =>
+      expect(await optionsOf('Альфа')).toEqual([LIST_ME.name, LIST_COLLEAGUE.name]),
+    )
+    const owner = within(await rowOf('Альфа')).getByRole('combobox', { name: 'Відповідальний' })
+    fireEvent.change(owner, { target: { value: LIST_COLLEAGUE.id } })
+    fireEvent.keyDown(owner, { key: 'Enter' })
+    expect(
+      await screen.findByText('Угоду «Альфа» передано. Новий відповідальний — Остап Тестовий.'),
+    ).toBeTruthy()
+    expect(seen.filter((queryKey) => queryClient.getQueryData(queryKey) !== undefined)).toEqual([])
+    expect(screen.queryByRole('row', { name: /Альфа/ })).toBeNull()
+    expect(screen.getByRole('row', { name: /Бета/ })).toBeTruthy()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(updates(api)).toEqual([
+      { method: 'updateDeal', entity: deal.id, value: { ownerId: LIST_COLLEAGUE.id } },
+    ])
+  })
+
+  it('чужая сделка: без «передачи сделок» не передаётся, с ним — только людям в охвате', async () => {
+    const foreign = { ownerId: LIST_COLLEAGUE.id, ownerName: LIST_COLLEAGUE.name }
+    const { api, deal } = setup({ permissions: withoutTransfer() })
+    Object.assign(deal, foreign)
+    await renderList(api)
+    await pencil('Альфа', 'Сума')
+    expect(
+      within(await rowOf('Альфа')).queryByRole('button', { name: 'Змінити «Відповідальний»' }),
+    ).toBeNull()
+    cleanup()
+
+    const lead = setup()
+    Object.assign(lead.deal, foreign)
+    lead.api.ownerList = [LIST_COLLEAGUE]
+    await renderList(lead.api)
+    fireEvent.click(await pencil('Альфа', 'Відповідальний'))
+    expect(await optionsOf('Альфа')).toEqual(['Без відповідального', LIST_COLLEAGUE.name])
+  })
+
+  it('массового меню у менеджера нет, «Власники» фильтра прежние', async () => {
+    const permissions = withoutTransfer()
+    permissions.standalone = permissions.standalone.filter((p) => p !== 'bulk_operations')
+    const { api } = setup({ permissions })
+    api.ownerList = [LIST_ME]
+    await renderList(api)
+    await pencil('Альфа', 'Відповідальний')
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Вибрати «Альфа»' }))
+    expect(screen.queryByRole('button', { name: 'Масова дія' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /^Фільтр: / }))
+    const popup = await screen.findByRole('dialog', { name: 'Фільтр' })
+    fireEvent.click(within(popup).getByRole('tab', { name: 'Власники' }))
+    expect(await within(popup).findByRole('menuitemradio', { name: LIST_ME.name })).toBeTruthy()
+    expect(within(popup).queryByRole('menuitemradio', { name: LIST_COLLEAGUE.name })).toBeNull()
   })
 
   it('Escape отменяет: запроса нет, прежнее значение, фокус — на карандаше', async () => {

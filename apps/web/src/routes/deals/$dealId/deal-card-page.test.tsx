@@ -259,7 +259,9 @@ describe('карточка сделки: статусы', () => {
 
     await screen.findByText('Програно: Дорого')
     expect(api.calls).toEqual(['lose'])
-    expect(screen.queryByRole('dialog')).toBeNull()
+    // Карточка показывает новую сделку чуть раньше, чем правка заканчивается и окно закрывается
+    // (тикет crm-pipedrive-look/77).
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(screen.getByRole('button', { name: 'Відкрити знову' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Програно' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Виграно' })).toBeNull()
@@ -520,9 +522,9 @@ async function noteMenu(note: HTMLElement): Promise<(string | null)[]> {
 }
 
 describe('карточка сделки: права', () => {
-  it('менеджер без «передачи сделок» и без права удалять не видит этих кнопок', async () => {
+  it('менеджер без права удалять не видит этих кнопок; свою сделку передать может (тикет crm-pipedrive-look/78)', async () => {
     await renderCard({ api: fakeDealCardApi({ role: 'manager' }) })
-    expect(screen.queryByRole('button', { name: /змінити відповідального/ })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Власник — змінити відповідального' })).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Інші дії з угодою' }))
     const menu = await screen.findByRole('menu')
     expect(
@@ -1316,7 +1318,10 @@ describe('карточка сделки: блок «Контакт» — все 
 
     await waitFor(() => expect(api.deals[0]?.primaryContactId).toBe(PARTICIPANT_ID))
     expect(await within(block).findByRole('link', { name: 'Петро Мельник' })).toBeTruthy()
-    expect(within(block).queryByRole('combobox', { name: 'Знайти контакт' })).toBeNull()
+    // Поиск закрывается, когда правка закончена, — позже нового контакта.
+    await waitFor(() =>
+      expect(within(block).queryByRole('combobox', { name: 'Знайти контакт' })).toBeNull(),
+    )
   })
 
   // Находка проверки PR #224: новый основной контакт уже в кэше — заглушки загрузки нет, и без
@@ -2524,9 +2529,17 @@ describe('карточка сделки: шапка в одну строку и 
   })
 
   it('без права передачи — имя и подпись без меню', async () => {
-    await renderCard({ api: fakeDealCardApi({ role: 'manager' }) })
+    // Чужая сделка: свою менеджер передаёт и без «передачи сделок» (deal-owner.test.tsx).
+    const api = fakeDealCardApi({
+      role: 'manager',
+      deals: [sampleDeal({ ownerId: OTHER_USER_ID })],
+    })
+    api.ownerNames = { [OTHER_USER_ID]: 'Олена Коваль' }
+    await renderCard({ api })
     const row = headRow()
-    expect(row.querySelector('.deal-card__owner-name')?.textContent).toBe('Власник')
+    await waitFor(() =>
+      expect(row.querySelector('.deal-card__owner-name')?.textContent).toBe('Олена Коваль'),
+    )
     expect(row.querySelector('.deal-card__owner [aria-haspopup="menu"]')).toBeNull()
   })
 

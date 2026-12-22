@@ -607,13 +607,11 @@ describe('сделки', () => {
       await expectStatus(await act(readAll, deal.id, 'win'), 403)
     })
 
+    // Свою сделку ответственный передаёт без «передачи сделок»: own-transfer.test.ts (тикет
+    // crm-pipedrive-look/78).
     it('смена ответственного: без «передачи сделок» — 403; тимлид — только в своей команде', async () => {
       const contact = await createContact(managerA1, 'Передача')
       const deal = await createDeal(managerA1, { pipelineId: dirA.main.id, contactId: contact.id })
-      await expectStatus(
-        await call(managerA1, 'PUT', `/v1/deals/${deal.id}`, { ownerId: managerA2.id }),
-        403,
-      )
       // В общую очередь — тоже передача.
       await expectStatus(
         await call(managerA1, 'PUT', `/v1/deals/${deal.id}`, { ownerId: null }),

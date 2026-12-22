@@ -1,7 +1,7 @@
 import { type MemberSummary, parseFilter } from '@alpi/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
 import { describe, expect, it, vi } from 'vitest'
 import {
@@ -13,6 +13,7 @@ import {
   fieldDef,
   fieldGroup,
 } from '../../../components/custom-fields/fake-custom-fields-api.ts'
+import { projectQueryKey } from '../../../components/project-switcher/current-project.tsx'
 import {
   fakeProjectsApi,
   PROJECT_ALPI,
@@ -20,7 +21,7 @@ import {
 } from '../../../components/project-switcher/fake-projects-api.ts'
 import { fakeTimelineApi } from '../../../components/timeline/fake-timeline-api.ts'
 import type { TimelineItem } from '../../../components/timeline/timeline-api.ts'
-import { createI18n } from '../../../i18n/index.ts'
+import { createI18n, type Language } from '../../../i18n/index.ts'
 import { createAppRouter } from '../../../router.tsx'
 import { fakeAuthApi } from '../../auth/fake-auth-api.ts'
 import { fakeDealsApi } from '../fake-deals-api.ts'
@@ -49,23 +50,29 @@ const TEAM = [
 
 async function renderCard(
   api: FakeDealCardApi,
-  { fields = fakeCustomFieldsApi({ members: null }), items = [] as TimelineItem[] } = {},
+  {
+    fields = fakeCustomFieldsApi({ members: null }),
+    items = [] as TimelineItem[],
+    language = 'uk' as Language,
+  } = {},
 ) {
   const members = vi.spyOn(api, 'members')
   const fieldMembers = vi.spyOn(fields, 'members')
   const ownerName = vi.spyOn(api, 'ownerName')
   const queryClient = new QueryClient()
+  const timeline = fakeTimelineApi(items)
+  const timelineItems = vi.spyOn(timeline, 'page')
   const router = createAppRouter({
     history: createMemoryHistory({ initialEntries: [`/p/alpi/deals/${DEAL_ID}`] }),
     auth: fakeAuthApi(),
     projects: fakeProjectsApi(),
     deals: fakeDealsApi(),
     dealCard: api,
-    timeline: fakeTimelineApi(items),
+    timeline,
     queryClient,
   })
   render(
-    <I18nextProvider i18n={createI18n('uk')}>
+    <I18nextProvider i18n={createI18n(language)}>
       <QueryClientProvider client={queryClient}>
         <CustomFieldsApiProvider api={fields}>
           <RouterProvider router={router} />
@@ -74,10 +81,10 @@ async function renderCard(
     </I18nextProvider>,
   )
   await screen.findByRole('heading', { level: 1 })
-  return { router, members, fieldMembers, ownerName }
+  return { router, members, fieldMembers, ownerName, queryClient, items: timelineItems }
 }
 
-function teamlead(ownerId: string | null, role: 'teamlead' | 'admin' = 'teamlead') {
+function teamlead(ownerId: string | null, role: 'teamlead' | 'admin' | 'manager' = 'teamlead') {
   const api = fakeDealCardApi({ role, deals: [sampleDeal({ ownerId })] })
   api.ownerList = TEAM
   return api
@@ -207,6 +214,262 @@ describe('ответственный сделки без права «корис
   })
 })
 
+describe('ответственный передаёт свою сделку (тикет crm-pipedrive-look/78)', () => {
+  const OUTSIDER = { id: 'user-7', name: 'Дарина Стороння' }
+
+  /** Менеджер: `/v1/deals/owners` отдаёт только его, передать свою можно всем. */
+  function manager(ownerId: string | null = USER_ID) {
+    const api = teamlead(ownerId, 'manager')
+    api.ownerList = [{ id: USER_ID, name: 'Власник' }]
+    api.transferList = [...TEAM, OUTSIDER]
+    return api
+  }
+
+  /** Как API: сделка с другим ответственным уходит из охвата — перечитать её нельзя. */
+  function leavesScope(api: FakeDealCardApi) {
+    const update = api.update.bind(api)
+    api.update = async (...args) => {
+      const changed = await update(...args)
+      api.deals = api.deals.filter((deal) => deal.ownerId === USER_ID)
+      return changed
+    }
+    return api
+  }
+
+  /** Контакты, чьи данные есть в кэше. */
+  const cachedContacts = (queryClient: QueryClient) =>
+    queryClient
+      .getQueriesData({ queryKey: projectQueryKey(PROJECT_ALPI.id, 'contact') })
+      .filter(([, data]) => data !== undefined)
+
+  it('менеджер: в меню своей сделки — все действующие участники, без общей очереди', async () => {
+    await renderCard(manager())
+    await waitFor(async () => {
+      const { menu, items } = await openOwners('Власник')
+      fireEvent.keyDown(menu, { key: 'Escape' })
+      expect(items).toEqual([
+        ['Власник', 'true'],
+        ['Богдана Вигадана', null],
+        ['Олена Коваль', null],
+        ['Дарина Стороння', null],
+      ])
+    })
+  })
+
+  it('менеджер: у чужой сделки и у сделки общей очереди меню нет, список участников не запрошен', async () => {
+    for (const ownerId of [OTHER_USER_ID, null]) {
+      const api = manager(ownerId)
+      // Охват изменения «все» без «передачи сделок»: править можно, передать — нет.
+      api.me.permissions.scopes.deals = { read: 'all', write: 'all' }
+      const everyone = vi.spyOn(api, 'transferOwners')
+      await renderCard(api)
+      expect(screen.queryByRole('button', { name: /змінити відповідального/ })).toBeNull()
+      expect(everyone).not.toHaveBeenCalled()
+      cleanup()
+    }
+  })
+
+  it('без права «угоди: змінювати» меню нет и у своей сделки', async () => {
+    const api = manager()
+    api.me.permissions.actions.deals = ['view']
+    await renderCard(api)
+    expect(screen.queryByRole('button', { name: /змінити відповідального/ })).toBeNull()
+  })
+
+  it('тимлид: свою — всем и в очередь, сделку подчинённого — только команде', async () => {
+    const own = teamlead(USER_ID)
+    own.transferList = [...TEAM, OUTSIDER]
+    await renderCard(own)
+    await waitFor(async () => {
+      const { menu, items } = await openOwners('Власник')
+      fireEvent.keyDown(menu, { key: 'Escape' })
+      const labels = items.map(([label]) => label)
+      expect(labels).toEqual([...TEAM.map((o) => o.name), OUTSIDER.name, 'Загальна черга'])
+    })
+    cleanup()
+    const mates = teamlead(OTHER_USER_ID)
+    mates.transferList = [...TEAM, OUTSIDER]
+    await renderCard(mates)
+    const { items } = await openOwners('Олена Коваль')
+    expect(items.map(([label]) => label)).toEqual([...TEAM.map((o) => o.name), 'Загальна черга'])
+  })
+
+  it.each([
+    [
+      'uk',
+      'Угоду передано',
+      'Новий відповідальний — Дарина Стороння. Угода більше не входить до доступних вам, тому картку закрито.',
+      'До угод',
+    ],
+    [
+      'ru',
+      'Сделка передана',
+      'Новый ответственный — Дарина Стороння. Сделка больше не входит в доступные вам, поэтому карточка закрыта.',
+      'К сделкам',
+    ],
+  ] as const)(
+    'сделка ушла из охвата (%s): сообщение вместо карточки, без ошибки и данных в кэше',
+    async (language, title, text, back) => {
+      const api = leavesScope(manager())
+      const { queryClient } = await renderCard(api, { language })
+      await waitFor(() => expect(cachedContacts(queryClient)).toHaveLength(2))
+      // Экраны, открытые раньше: «назад» не должно показать их прежние данные.
+      const seen = [
+        projectQueryKey(PROJECT_ALPI.id, 'lists', 'contacts', 'rows'),
+        projectQueryKey(PROJECT_ALPI.id, 'contact-deals', 'contact-1'),
+        projectQueryKey(PROJECT_ALPI.id, 'organization-deals', 'organization-1'),
+        projectQueryKey(PROJECT_ALPI.id, 'timeline', 'contacts', 'contact-1', 'all'),
+      ]
+      for (const queryKey of seen) queryClient.setQueryData(queryKey, 'прежние данные')
+      fireEvent.click(await screen.findByRole('button', { name: /^Власник — / }))
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Дарина Стороння' }))
+      const heading = await screen.findByRole('heading', { level: 1, name: title })
+      expect(screen.getByText(text)).toBeTruthy()
+      expect(document.activeElement).toBe(heading)
+      await waitFor(() =>
+        expect(
+          queryClient.getQueryData(projectQueryKey(PROJECT_ALPI.id, 'deal', DEAL_ID)),
+        ).toBeUndefined(),
+      )
+      // Контакты — и основной, и участники.
+      expect(cachedContacts(queryClient)).toEqual([])
+      expect(seen.filter((queryKey) => queryClient.getQueryData(queryKey) !== undefined)).toEqual(
+        [],
+      )
+      expect(screen.getByRole('heading', { level: 1, name: title })).toBeTruthy()
+      expect(screen.queryByRole('alert')).toBeNull()
+      expect(document.body.textContent).not.toContain('Ірина Мельник')
+      fireEvent.click(screen.getByRole('link', { name: back }))
+      await waitFor(() => expect(screen.queryByText(text)).toBeNull())
+    },
+  )
+
+  it('после передачи перечитать не удалось: карточка открыта; следующий ответ 404 — то же сообщение', async () => {
+    const api = leavesScope(manager())
+    const read = api.deal.bind(api)
+    const { queryClient } = await renderCard(api)
+    api.deal = async () => {
+      throw new TypeError('Failed to fetch')
+    }
+    fireEvent.click(await ownerButton('Власник'))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Дарина Стороння' }))
+    await waitFor(() =>
+      expect(document.querySelector('.deal-card__owner-name')?.textContent).toBe('Інший менеджер'),
+    )
+    expect(screen.queryByRole('alert')).toBeNull()
+    api.deal = read
+    await queryClient.invalidateQueries({
+      queryKey: projectQueryKey(PROJECT_ALPI.id, 'deal', DEAL_ID),
+    })
+    expect(await screen.findByRole('heading', { level: 1, name: 'Угоду передано' })).toBeTruthy()
+    expect(document.body.textContent).not.toContain('Ірина Мельник')
+    await waitFor(() =>
+      expect(
+        queryClient.getQueryData(projectQueryKey(PROJECT_ALPI.id, 'deal', DEAL_ID)),
+      ).toBeUndefined(),
+    )
+    expect(cachedContacts(queryClient)).toEqual([])
+    expect(screen.getByRole('heading', { level: 1, name: 'Угоду передано' })).toBeTruthy()
+  })
+
+  /** Передана, но перечитать сделку не удалось: карточка открыта. Возвращает чтение сделки. */
+  async function handOverUnread(api: FakeDealCardApi) {
+    const read = api.deal.bind(api)
+    const { queryClient } = await renderCard(api)
+    api.deal = async () => {
+      throw new TypeError('Failed to fetch')
+    }
+    fireEvent.click(await ownerButton('Власник'))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Дарина Стороння' }))
+    await waitFor(() =>
+      expect(document.querySelector('.deal-card__owner-name')?.textContent).toBe('Інший менеджер'),
+    )
+    api.deal = read
+    return () =>
+      queryClient.invalidateQueries({
+        queryKey: projectQueryKey(PROJECT_ALPI.id, 'deal', DEAL_ID),
+      })
+  }
+
+  it('перечитать не удалось, потом сделка прочитана: следующий 404 — уже не «передано»', async () => {
+    const api = manager()
+    const reread = await handOverUnread(api)
+    // Сделка видна и после передачи; потом она исчезла по другой причине.
+    await reread()
+    api.deals = []
+    await reread()
+    expect(await screen.findByRole('heading', { level: 1, name: 'Немає доступу' })).toBeTruthy()
+    expect(screen.queryByText('Угоду передано')).toBeNull()
+  })
+
+  const MERGED = {
+    merged_into_id: '00000000-0000-4000-9200-000000000002',
+    merge_id: null,
+    undo_until: null,
+  }
+
+  it('перечитать не удалось, потом сделку слили: сообщение о слиянии, а не о передаче', async () => {
+    const api = manager()
+    const reread = await handOverUnread(api)
+    api.mergedInto[DEAL_ID] = MERGED
+    await reread()
+    expect(await screen.findByText("Цю угоду об'єднано з іншою:")).toBeTruthy()
+    expect(screen.queryByText('Угоду передано')).toBeNull()
+  })
+
+  it('сделку слили сразу после передачи: сообщение о слиянии, а не о передаче', async () => {
+    const api = manager()
+    const update = api.update.bind(api)
+    api.update = async (...args) => {
+      const changed = await update(...args)
+      api.mergedInto[DEAL_ID] = MERGED
+      return changed
+    }
+    await renderCard(api)
+    fireEvent.click(await ownerButton('Власник'))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Дарина Стороння' }))
+    expect(await screen.findByText("Цю угоду об'єднано з іншою:")).toBeTruthy()
+    expect(screen.queryByText('Угоду передано')).toBeNull()
+  })
+
+  it('действие закончилось, лента и сделка больше не запрашиваются: 404 на них не приходит', async () => {
+    const api = leavesScope(manager())
+    const read = vi.spyOn(api, 'deal')
+    const { items } = await renderCard(api)
+    const before = read.mock.calls.length
+    items.mockClear()
+    fireEvent.click(await ownerButton('Власник'))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Дарина Стороння' }))
+    await screen.findByRole('heading', { level: 1, name: 'Угоду передано' })
+    await new Promise((done) => setTimeout(done, 50))
+    // Одно перечитывание — проверка, видна ли ещё сделка.
+    expect(read.mock.calls.length - before).toBe(1)
+    expect(items).not.toHaveBeenCalled()
+  })
+
+  it('сделка осталась в охвате — карточка с новым ответственным', async () => {
+    await renderCard(manager())
+    fireEvent.click(await ownerButton('Власник'))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Олена Коваль' }))
+    await waitFor(() =>
+      expect(document.querySelector('.deal-card__owner-name')?.textContent).toBe('Інший менеджер'),
+    )
+    expect(screen.queryByText('Угоду передано')).toBeNull()
+  })
+
+  it('сделку уже передали другому: отказ — под шапкой, сообщения о передаче нет', async () => {
+    const api = manager()
+    api.update = async () => {
+      throw new DealCardApiError(404, 'DEAL_NOT_FOUND')
+    }
+    await renderCard(api)
+    fireEvent.click(await ownerButton('Власник'))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Олена Коваль' }))
+    expect((await screen.findByRole('alert')).textContent).toBe('Угоду не знайдено.')
+    expect(screen.queryByText('Угоду передано')).toBeNull()
+  })
+})
+
 describe('ответственный сделки с правом «користувачі і ролі»', () => {
   it('администратор: имена — из `/members`, вместе с отключёнными; отключённому не передать', async () => {
     const api = teamlead(GONE_USER_ID, 'admin')
@@ -304,6 +567,9 @@ describe('запросы имён и кандидатов', () => {
     const api = createDealCardApi(fetchImpl)
     expect(await api.owners(PROJECT_ALPI.id)).toEqual(TEAM)
     expect(await api.ownerName(PROJECT_ALPI.id, OTHER_USER_ID)).toBe('Олена Коваль')
+    // Кому передать свою сделку — отдельный список, фильтры его не берут.
+    expect(await api.transferOwners(PROJECT_ALPI.id)).toEqual(TEAM)
+    expect(`${urls[2]?.pathname}${urls[2]?.search}`).toBe('/api/v1/deals/owners?for=write')
     expect(urls[0]?.pathname).toBe('/api/v1/deals/owners')
     expect(urls[1]?.pathname).toBe('/api/v1/deals')
     // Любой статус и архив: карточка открывает и закрытые, и архивные сделки.
