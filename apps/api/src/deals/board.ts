@@ -2,9 +2,11 @@ import type { Database } from '@alpi/db'
 import {
   can,
   type FilterGroup,
+  hasPhoneOrEmail,
   type ListCount,
   type ListSort,
   mentionsField,
+  NAMELESS,
   type Page,
   parseColumns,
   parseCustomRef,
@@ -145,7 +147,10 @@ export interface BoardDeal {
   ownerName: string | null
   status: DealStatus
   primaryContactId: string
-  /** «Ім'я Прізвище» основного контакта; null — контакт вне охвата контактов пользователя. */
+  /**
+   * «Ім'я Прізвище» основного контакта; null — контакт вне охвата контактов пользователя. У
+   * контакта в корзине имя с телефоном или email — «Без імені» (тикет crm-integrations-api/22).
+   */
   contactName: string | null
   stageChangedAt: string
   // Колонки списка (тикет 12).
@@ -190,7 +195,7 @@ export interface BoardDeal {
   // только когда его колонку просит `columns=`. Контакт вне охвата контактов роли или без права
   // «контакти: дивитись» (организация — без права «організації: дивитись», сделка без
   // организации) — null и `{}`, как у `contactName`. Контакт в корзине — телефон и email null
-  // (тикет crm-integrations-api/17); его имя и свои поля по-прежнему отдаются.
+  // (тикет crm-integrations-api/17), своих полей этих типов нет (тикет 22), другие отдаются.
   /** Основной телефон контакта (`contact.phone`); нет основного — первый по алфавиту. */
   contactPhone?: string | null
   /** Основной email контакта (`contact.email`). */
@@ -512,6 +517,25 @@ const taskCount = (done: RawBuilder<unknown>) =>
     and t.deleted_at is null and ${done})::numeric`
 
 /**
+ * Имя `name` строки `contact` для сортировки: у контакта в корзине имя с телефоном или email —
+ * «Без імені», как в ответе. Иначе закрытое имя выдали бы курсор страницы и порядок строк.
+ * Условие шире hasPhoneOrEmail (packages/shared): «@» с точкой дальше или столько цифр, сколько
+ * нужно телефону, — любое имя, закрытое в ответе, закрыто и здесь. Правило сравнения
+ * pg_unicode_fast — чтобы `\d` значило цифры любой письменности, как `\p{Nd}` в JavaScript.
+ *
+ * shortcut: имя из корзины, где такие цифры — не телефон (дата со временем), в ответе остаётся, а
+ * в порядке стоит на месте «Без імені»; переделать, если на такой порядок пожалуются.
+ */
+const sortableContactName = (name: RawBuilder<string>) => sql<string>`case
+  when contact.deleted_at is not null and (
+    ${name} ~ '@[^@]+[.]'
+    or regexp_count(${name} collate pg_unicode_fast, '\\d')
+      >= case when ${name} ~ '[+＋]' then 7 else 9 end
+  ) then ${NAMELESS}
+  else ${name}
+end`
+
+/**
  * Колонки сортировки сделок → выражения (белый список, имя из запроса в SQL не идёт). Имя
  * ответственного, организации, воронки, причины — по связанной строке; этап — по порядку
  * воронки, затем этапа в ней; статус — открыта, выиграна, проиграна; задачи — не в корзине,
@@ -537,7 +561,9 @@ const DEAL_SORT_SPECS: Record<Exclude<SortableColumn<'deals'>, 'nextTask'>, Deal
       const name = ctx.db
         .selectFrom('contact')
         .select(
-          sql<string>`concat_ws(' ', contact.first_name, nullif(contact.last_name, ''))`.as('name'),
+          sortableContactName(
+            sql`concat_ws(' ', contact.first_name, nullif(contact.last_name, ''))`,
+          ).as('name'),
         )
         .where(sql<SqlBool>`contact.id = deal.primary_contact_id`)
         .where((eb) => contactScopePredicate(eb, ctx.permissions.scopes.contacts.read, ctx.viewer))
@@ -921,17 +947,23 @@ export async function listDealsPage(
               contactScopePredicate(eb, ctx.permissions.scopes.contacts.read, ctx.viewer),
             )
             .execute()
-        ).map((row) => [
-          row.id,
-          {
-            name: [row.first_name, row.last_name].filter(Boolean).join(' '),
+        ).map((row) => {
+          const name = [row.first_name, row.last_name].filter(Boolean).join(' ')
+          const inTrash = row.deleted_at !== null
+          const contact = {
+            // Телефон или email вместо имени закрыты у контакта в корзине, как и сами колонки;
+            // то же правило у сортировки (sortableContactName).
+            name: inTrash && hasPhoneOrEmail(name) ? NAMELESS : name,
             phone: row.phone ?? null,
             email: row.email ?? null,
             custom: row.custom,
-            inTrash: row.deleted_at !== null,
-          },
-        ]),
+            inTrash,
+          }
+          return [row.id, contact]
+        }),
   )
+  // Свои поля контакта в корзине — без типов «телефон» и «email».
+  const trashedCustom = want.contactCustom?.filter((f) => f.type !== 'phone' && f.type !== 'email')
   // include=contact: право — до запроса телефонов, охват — уже в `contacts`; контакт в корзине
   // не отдаётся, как в его карточке (сделку на нём может оставить перенос из Pipedrive).
   const keys =
@@ -974,7 +1006,12 @@ export async function listDealsPage(
       ...(want.contactPhone ? { contactPhone: keysOf?.phone ?? null } : {}),
       ...(want.contactEmail ? { contactEmail: keysOf?.email ?? null } : {}),
       ...(want.contactCustom
-        ? { contactCustom: pickCustom(contact?.custom, want.contactCustom) }
+        ? {
+            contactCustom: pickCustom(
+              contact?.custom,
+              (contact?.inTrash ? trashedCustom : want.contactCustom) ?? [],
+            ),
+          }
         : {}),
       ...(want.organizationAddress ? { organizationAddress: organization?.address ?? null } : {}),
       ...(want.organizationWebsite ? { organizationWebsite: organization?.website ?? null } : {}),

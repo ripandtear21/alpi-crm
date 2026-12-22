@@ -265,7 +265,8 @@ const BoardDealSchema = z
     status: z.enum(DEAL_STATUSES),
     primaryContactId: Id,
     contactName: z.string().nullable().openapi({
-      description: 'null — контакт вне охвата контактов роли',
+      description:
+        'Имя и фамилия основного контакта; у контакта в корзине имя, в котором есть телефон или email, — «Без імені». null — контакт вне охвата контактов роли',
     }),
     stageChangedAt: IsoTime,
     organizationId: Id.nullable(),
@@ -304,7 +305,7 @@ const BoardDealSchema = z
     }),
     contactCustom: z.record(z.string(), z.unknown()).optional().openapi({
       description:
-        'Колонки `contact.custom.<код>`: значения пользовательских полей основного контакта по коду — только запрошенные в `columns`. Есть, когда запрошено хоть одно; `{}` — контакт вне охвата контактов роли',
+        'Колонки `contact.custom.<код>`: значения пользовательских полей основного контакта по коду — только запрошенные в `columns`. Есть, когда запрошено хоть одно; `{}` — контакт вне охвата контактов роли. У контакта в корзине полей типов «телефон» и «email» нет',
     }),
     organizationAddress: z.string().nullable().optional().openapi({
       description:
