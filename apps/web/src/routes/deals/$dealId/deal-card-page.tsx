@@ -4,7 +4,7 @@ import {
   type PipelineSummary,
   type RolePermissions,
 } from '@alpi/shared'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { notifyManager, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useDescribeCustomChange } from '../../../components/custom-fields/custom-change.tsx'
@@ -125,6 +125,9 @@ export function DealCardPage({
   )
 }
 
+/** Сделки нет: удалена, вне охвата или не существовала. */
+const isMissing = (error: unknown) => error instanceof DealCardApiError && error.status === 404
+
 /** Экран сделки без маршрута: страница `/deals/<id>` и боковая панель канбана (тикет crm-pipedrive-look/09). */
 export interface DealCardScreenProps {
   api: DealCardApi
@@ -165,12 +168,15 @@ export function DealCardScreen({
     heading.focus()
   })
   const dealKey = projectQueryKey(projectId, 'deal', dealId)
-  /** Кому передали сделку, которая после этого ушла из охвата; null — карточка открыта. */
-  const [handedTo, setHandedTo] = useState<string | null>(null)
+  /**
+   * Кому передали сделку. `gone` — она ушла из охвата (перечитывание ответило 404); нет — на
+   * перечитывание ответа не было, это покажет следующее. null — не передавали или она видна.
+   */
+  const [handed, setHanded] = useState<{ to: string; gone: boolean } | null>(null)
   const deal = useQuery({
     queryKey: dealKey,
     queryFn: () => api.deal(projectId, dealId),
-    enabled: handedTo === null,
+    enabled: !handed?.gone,
     retry: false,
   })
   const primaryContactId = deal.data?.primaryContactId
@@ -213,14 +219,34 @@ export function DealCardScreen({
   })
 
   const action = useMutation({
-    mutationFn: (run: () => Promise<DealCard | undefined>) => run(),
-    onSuccess: (changed) => {
-      if (changed) queryClient.setQueryData(dealKey, changed)
-      else queryClient.invalidateQueries({ queryKey: dealKey })
-      onChange?.()
+    // Запрос уходит всегда: признак браузера «сети нет» бывает неверным. Он только объясняет отказ,
+    // когда сервер не ответил (тикет crm-pipedrive-look/77). Ждать сеть правке не даёт networkMode
+    // каркаса (session-cache.ts).
+    mutationFn: async (run: () => Promise<DealCard | undefined>) => {
+      try {
+        return await run()
+      } catch (error) {
+        if (error instanceof DealCardApiError || window.navigator.onLine) throw error
+        throw new DealCardApiError(0, 'OFFLINE')
+      }
     },
-    onSettled: () =>
-      queryClient.invalidateQueries({ queryKey: timelineQueryKey(projectId, 'deals', dealId) }),
+    // Правка закончена, когда карточка показывает новую сделку: иначе закрытая форма на миг
+    // показала бы прежнее значение. Ответ без сделки (снят участник, строка товара) — новая сделка
+    // перечитывается; о новых данных кэш сообщает карточке не сразу, а через notifyManager.
+    onSuccess: async (changed) => {
+      if (changed) queryClient.setQueryData(dealKey, changed)
+      const reread = changed ? undefined : queryClient.invalidateQueries({ queryKey: dealKey })
+      onChange?.()
+      await reread
+      await new Promise<void>((done) => notifyManager.schedule(done))
+    },
+    // Ленту правка не ждёт: без связи её запросы повторяются несколько секунд, и всё это время не
+    // было бы ни отказа, ни отмены.
+    onSettled: () => {
+      void queryClient.invalidateQueries({
+        queryKey: timelineQueryKey(projectId, 'deals', dealId),
+      })
+    },
   })
   const describeCustom = useDescribeCustomChange(projectId, 'deal', access.data?.permissions)
   const describeChange = useDescribeChange({
@@ -251,7 +277,7 @@ export function DealCardScreen({
     )
   }
 
-  if (handedTo !== null) return <HandedOverNotice name={handedTo} />
+  if (handed && (handed.gone || isMissing(deal.error))) return <HandedOverNotice name={handed.to} />
   if (deal.isError) {
     const failure = deal.error instanceof DealCardApiError ? deal.error : null
     if (failure?.status === 404 && failure.code === 'DEAL_MERGED') {
@@ -294,11 +320,13 @@ export function DealCardScreen({
     const failure = await act(async () => {
       const changed = await api.update(projectId, dealId, { ownerId })
       // Видна ли ещё сделка, знает сервер: состава команд у клиента нет.
-      gone = await api.deal(projectId, dealId).then(
-        () => false,
-        (error) => error instanceof DealCardApiError && error.status === 404,
-      )
-      if (gone) setHandedTo(name)
+      try {
+        await api.deal(projectId, dealId)
+        setHanded(null)
+      } catch (error) {
+        gone = isMissing(error)
+        setHanded({ to: name, gone })
+      }
       return changed
     })
     if (gone) dropDealCache(queryClient, projectId, dealId, primaryContactId)

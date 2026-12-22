@@ -60,13 +60,15 @@ async function renderCard(
   const fieldMembers = vi.spyOn(fields, 'members')
   const ownerName = vi.spyOn(api, 'ownerName')
   const queryClient = new QueryClient()
+  const timeline = fakeTimelineApi(items)
+  const timelineItems = vi.spyOn(timeline, 'page')
   const router = createAppRouter({
     history: createMemoryHistory({ initialEntries: [`/p/alpi/deals/${DEAL_ID}`] }),
     auth: fakeAuthApi(),
     projects: fakeProjectsApi(),
     deals: fakeDealsApi(),
     dealCard: api,
-    timeline: fakeTimelineApi(items),
+    timeline,
     queryClient,
   })
   render(
@@ -79,7 +81,7 @@ async function renderCard(
     </I18nextProvider>,
   )
   await screen.findByRole('heading', { level: 1 })
-  return { router, members, fieldMembers, ownerName, queryClient }
+  return { router, members, fieldMembers, ownerName, queryClient, items: timelineItems }
 }
 
 function teamlead(ownerId: string | null, role: 'teamlead' | 'admin' | 'manager' = 'teamlead') {
@@ -321,6 +323,42 @@ describe('ответственный передаёт свою сделку (т�
       await waitFor(() => expect(screen.queryByText(text)).toBeNull())
     },
   )
+
+  it('после передачи перечитать не удалось: карточка открыта; следующий ответ 404 — то же сообщение', async () => {
+    const api = leavesScope(manager())
+    const read = api.deal.bind(api)
+    const { queryClient } = await renderCard(api)
+    api.deal = async () => {
+      throw new TypeError('Failed to fetch')
+    }
+    fireEvent.click(await ownerButton('Власник'))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Дарина Стороння' }))
+    await waitFor(() =>
+      expect(document.querySelector('.deal-card__owner-name')?.textContent).not.toBe('Власник'),
+    )
+    expect(screen.queryByRole('alert')).toBeNull()
+    api.deal = read
+    await queryClient.invalidateQueries({
+      queryKey: projectQueryKey(PROJECT_ALPI.id, 'deal', DEAL_ID),
+    })
+    expect(await screen.findByRole('heading', { level: 1, name: 'Угоду передано' })).toBeTruthy()
+    expect(document.body.textContent).not.toContain('Ірина Мельник')
+  })
+
+  it('действие закончилось, лента и сделка больше не запрашиваются: 404 на них не приходит', async () => {
+    const api = leavesScope(manager())
+    const read = vi.spyOn(api, 'deal')
+    const { items } = await renderCard(api)
+    const before = read.mock.calls.length
+    items.mockClear()
+    fireEvent.click(await ownerButton('Власник'))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Дарина Стороння' }))
+    await screen.findByRole('heading', { level: 1, name: 'Угоду передано' })
+    await new Promise((done) => setTimeout(done, 50))
+    // Одно перечитывание — проверка, видна ли ещё сделка.
+    expect(read.mock.calls.length - before).toBe(1)
+    expect(items).not.toHaveBeenCalled()
+  })
 
   it('сделка осталась в охвате — карточка с новым ответственным', async () => {
     await renderCard(manager())
