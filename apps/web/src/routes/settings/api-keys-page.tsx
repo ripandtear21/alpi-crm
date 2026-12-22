@@ -25,13 +25,15 @@ import { HistoryApiError, MERGE_SECTION_ENTITY } from './history/history-api.tsx
 import { UndoDialog, useFormatWhen } from './history/undo-dialog.tsx'
 import { RolesApiError } from './roles-api.ts'
 import { useRoleName } from './roles-page.tsx'
+import { RightsFailed, useSectionRights } from './section-rights.tsx'
 import './api-keys.css'
 
 // Налаштування → Ключі API (тикет crm-api/01): ключи доступа внешней автоматизации к проекту.
 // Список (название, роль, первые символы секрета, кто и когда создал, срок, последний запрос,
 // отозван ли); создание — название, роль и срок по желанию; секрет показывается один раз в
 // окне с кнопкой «скопіювати»; перевыпуск и отзыв — с подтверждением. Секрет живёт только в
-// состоянии окна и пропадает, когда окно закрыли.
+// состоянии окна и пропадает, когда окно закрыли. Создать, перевыпустить и отозвать — своё действие
+// права «інтеграції» и ещё «користувачі та ролі: змінювати»: ключ выдаёт роль. Без них — только список.
 // «Скасувати зміни за період…» (тикет crm-history/09) — у каждого ключа, и у отозванного, только
 // администратору проекта: окно периода «з — по» (начало не раньше UNDO_WINDOW_DAYS дней назад, по
 // умолчанию — последний час) делает предпросмотр, дальше — общее окно отката тикета 07 с
@@ -79,6 +81,9 @@ function ApiKeysEditor({ api, projectId }: { api: ApiKeysApi; projectId: string 
   const queryClient = useQueryClient()
   const key = projectQueryKey(projectId, 'api-keys')
   const keys = useQuery({ queryKey: key, queryFn: () => api.list(projectId), retry: false })
+  const rights = useSectionRights(projectId, api.access)
+  const grantsRole = rights.can('users_roles', 'edit')
+  const integrations = rights.actions('integrations')
   const [notice, setNotice] = useState<Notice>(null)
   const [creating, setCreating] = useState(false)
   const [confirm, setConfirm] = useState<Confirm>(null)
@@ -106,7 +111,7 @@ function ApiKeysEditor({ api, projectId }: { api: ApiKeysApi; projectId: string 
     )
   }
 
-  if (keys.isPending) return <p>{t('apiKeys.loading')}</p>
+  if (keys.isPending || (rights.pending && !keys.isError)) return <p>{t('apiKeys.loading')}</p>
   if (keys.isError) {
     const denied = keys.error instanceof RolesApiError && keys.error.status === 403
     return (
@@ -135,20 +140,27 @@ function ApiKeysEditor({ api, projectId }: { api: ApiKeysApi; projectId: string 
     <section className="directory api-keys">
       <h1>{t('apiKeys.title')}</h1>
       <p className="directory__hint">{t('apiKeys.hint')}</p>
+      <RightsFailed rights={rights} />
       <NoticeLine notice={notice} />
-      <div className="directory__row">
-        <Button variant="primary" onClick={() => setCreating(true)}>
-          {t('apiKeys.create')}
-        </Button>
-      </div>
+      {grantsRole && integrations.create && (
+        <div className="directory__row">
+          <Button variant="primary" onClick={() => setCreating(true)}>
+            {t('apiKeys.create')}
+          </Button>
+        </div>
+      )}
       {keys.data.length === 0 && <p>{t('apiKeys.empty')}</p>}
       {keys.data.map((item) => (
         <ApiKeyCard
           key={item.id}
           apiKey={item}
           pending={change.isPending}
-          onReissue={() => setConfirm({ action: 'reissue', key: item })}
-          onRevoke={() => setConfirm({ action: 'revoke', key: item })}
+          {...(grantsRole && integrations.edit
+            ? { onReissue: () => setConfirm({ action: 'reissue', key: item }) }
+            : {})}
+          {...(grantsRole && integrations.delete
+            ? { onRevoke: () => setConfirm({ action: 'revoke', key: item }) }
+            : {})}
           {...(admin.data === true ? { onUndo: () => setUndoing(item) } : {})}
         />
       ))}
@@ -208,8 +220,9 @@ function ApiKeyCard({
 }: {
   apiKey: ApiKeySummary
   pending: boolean
-  onReissue: () => void
-  onRevoke: () => void
+  /** Перевыпуск и отзыв; нет — кнопки нет (нет права). */
+  onReissue?: () => void
+  onRevoke?: () => void
   /** Откат изменений ключа за период; нет — кнопки нет (не администратор). */
   onUndo?: () => void
 }) {
@@ -255,17 +268,17 @@ function ApiKeyCard({
           </>
         )}
       </dl>
-      {(!revoked || onUndo) && (
+      {((!revoked && (onReissue || onRevoke)) || onUndo) && (
         <div className="directory__row">
-          {!revoked && (
-            <>
-              <Button size="sm" disabled={pending} onClick={onReissue}>
-                {t('apiKeys.reissue')}
-              </Button>
-              <Button size="sm" variant="danger" disabled={pending} onClick={onRevoke}>
-                {t('apiKeys.revoke')}
-              </Button>
-            </>
+          {!revoked && onReissue && (
+            <Button size="sm" disabled={pending} onClick={onReissue}>
+              {t('apiKeys.reissue')}
+            </Button>
+          )}
+          {!revoked && onRevoke && (
+            <Button size="sm" variant="danger" disabled={pending} onClick={onRevoke}>
+              {t('apiKeys.revoke')}
+            </Button>
           )}
           {onUndo && (
             <Button size="sm" onClick={onUndo}>

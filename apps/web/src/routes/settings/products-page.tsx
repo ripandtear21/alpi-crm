@@ -12,15 +12,17 @@ import {
   projectQueryKey,
   useCurrentProject,
 } from '../../components/project-switcher/current-project.tsx'
+import { useFormat } from '../../format/format-provider.tsx'
 import { Button } from '../../ui/button.tsx'
 import { ArchiveButton, type Notice, NoticeLine } from './directory-controls.tsx'
 import type { ProductChange, ProductInput, ProductsApi } from './products-api.ts'
 import { RolesApiError } from './roles-api.ts'
+import { RightsFailed, useSectionRights } from './section-rights.tsx'
 
 // Настройки → Товари (тикет crm-deals/06): каталог проекта — название и цены в EUR, UAH и USD
 // (любая может быть пустой), создать, изменить, отправить в архив и вернуть. Товары не
 // удаляются: архивный не добавляется в новые строки сделок, но остаётся в старых. Смотреть —
-// право «товари: бачити», менять — «створювати» и «змінювати».
+// право «товари: бачити», менять — «створювати» и «змінювати»: без них — названия и цены текстом.
 
 export function ProductsPage({ api }: { api: ProductsApi }) {
   const { t } = useTranslation('settings')
@@ -54,6 +56,8 @@ function ProductsEditor({ api, projectId }: { api: ProductsApi; projectId: strin
     queryFn: () => api.list(projectId),
     retry: false,
   })
+  const rights = useSectionRights(projectId, api.access)
+  const allowed = rights.actions('products')
   const [notice, setNotice] = useState<Notice>(null)
 
   const change = useMutation({
@@ -63,7 +67,8 @@ function ProductsEditor({ api, projectId }: { api: ProductsApi; projectId: strin
     onSettled: () => queryClient.invalidateQueries({ queryKey: key }),
   })
 
-  if (products.isPending) return <p>{t('products.loading')}</p>
+  if (products.isPending || (rights.pending && !products.isError))
+    return <p>{t('products.loading')}</p>
   if (products.isError) {
     const denied = products.error instanceof RolesApiError && products.error.status === 403
     return (
@@ -91,6 +96,7 @@ function ProductsEditor({ api, projectId }: { api: ProductsApi; projectId: strin
     <section className="directory">
       <h1>{t('products.title')}</h1>
       <p className="directory__hint">{t('products.hint')}</p>
+      <RightsFailed rights={rights} />
       <NoticeLine notice={notice} />
       {products.data.length === 0 && <p>{t('products.empty')}</p>}
       {products.data.map((product) => (
@@ -98,30 +104,35 @@ function ProductsEditor({ api, projectId }: { api: ProductsApi; projectId: strin
           // Новое название или цены с сервера — поля формы заново.
           key={`${product.id}|${product.name}|${JSON.stringify(product.prices)}`}
           product={product}
+          editable={allowed.edit}
           pending={change.isPending}
           onChange={(value) => update(product.id, value)}
         />
       ))}
-      <article className="directory__card">
-        <h2>{t('products.new')}</h2>
-        <ProductForm
-          label={t('products.new')}
-          submitLabel={t('products.create')}
-          pending={change.isPending}
-          onSubmit={(input) => run(() => api.create(projectId, input))}
-          resetOnSuccess
-        />
-      </article>
+      {allowed.create && (
+        <article className="directory__card">
+          <h2>{t('products.new')}</h2>
+          <ProductForm
+            label={t('products.new')}
+            submitLabel={t('products.create')}
+            pending={change.isPending}
+            onSubmit={(input) => run(() => api.create(projectId, input))}
+            resetOnSuccess
+          />
+        </article>
+      )}
     </section>
   )
 }
 
 function ProductCard({
   product,
+  editable,
   pending,
   onChange,
 }: {
   product: ProductSummary
+  editable: boolean
   pending: boolean
   onChange: (change: ProductChange) => Promise<boolean>
 }) {
@@ -136,22 +147,38 @@ function ProductCard({
         {product.name}
         {archived && <span className="directory__mark"> · {t('directory.archivedMark')}</span>}
       </h2>
-      <ProductForm
-        label={t('products.editOf', { name: product.name })}
-        product={product}
-        submitLabel={t('directory.save')}
-        pending={pending}
-        onSubmit={onChange}
-      />
-      <div className="directory__row">
-        <ArchiveButton
-          archived={archived}
-          pending={pending}
-          onChange={(value) => onChange({ archived: value })}
-        />
-      </div>
+      {editable ? (
+        <>
+          <ProductForm
+            label={t('products.editOf', { name: product.name })}
+            product={product}
+            submitLabel={t('directory.save')}
+            pending={pending}
+            onSubmit={onChange}
+          />
+          <div className="directory__row">
+            <ArchiveButton
+              archived={archived}
+              pending={pending}
+              onChange={(value) => onChange({ archived: value })}
+            />
+          </div>
+        </>
+      ) : (
+        <Prices prices={product.prices} />
+      )}
     </article>
   )
+}
+
+/** Цены текстом — тому, кто товар не меняет; валюты без цены не показываются. */
+function Prices({ prices }: { prices: ProductPrices }) {
+  const format = useFormat()
+  const texts = PRODUCT_CURRENCIES.flatMap((currency) => {
+    const price = prices[currency]
+    return price === null ? [] : [format.formatMoney(price, currency)]
+  })
+  return texts.length === 0 ? null : <p>{texts.join(' · ')}</p>
 }
 
 /** Цена из поля: пусто — цены нет (null); иначе число (поле type="number" не пропустит текст). */

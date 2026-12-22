@@ -1,4 +1,5 @@
-import type { ProductSummary } from '@alpi/shared'
+import type { ProductSummary, ProjectAccess } from '@alpi/shared'
+import { accessOf } from './fake-access.ts'
 import type { ProductsApi } from './products-api.ts'
 import { RolesApiError } from './roles-api.ts'
 
@@ -18,7 +19,13 @@ function fakeId(): string {
 }
 
 /** Каталог из двух товаров: «Курс» с ценами в EUR и UAH и «Вебінар» только в EUR. */
-export function fakeProductsApi({ deny = false }: { deny?: boolean } = {}): FakeProductsApi {
+export function fakeProductsApi({
+  deny = false,
+  access = accessOf('admin'),
+}: {
+  deny?: boolean
+  access?: ProjectAccess
+} = {}): FakeProductsApi {
   function failIfAsked() {
     const code = api.failNextWith
     if (code) {
@@ -34,6 +41,7 @@ export function fakeProductsApi({ deny = false }: { deny?: boolean } = {}): Fake
   }
 
   const api: FakeProductsApi = {
+    access: async () => structuredClone(access),
     products: [
       {
         id: fakeId(),

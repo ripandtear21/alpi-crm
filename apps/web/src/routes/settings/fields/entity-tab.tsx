@@ -70,6 +70,8 @@ export function EntityTab({
   const mayCreate = can(permissions, 'fields', 'create')
   const mayEdit = can(permissions, 'fields', 'edit')
   const mayDelete = can(permissions, 'fields', 'delete')
+  // Доступ к группе — запись в роли: его меняет право на роли, а не на поля.
+  const mayGrant = mayEdit && can(permissions, 'users_roles', 'edit')
   const groupList = groups.data
   const allFields = fields.data
 
@@ -115,7 +117,7 @@ export function EntityTab({
               fields={allFields.filter((f) => f.groupId === group.id)}
               pipelineNames={new Map((pipelines.data ?? []).map((p) => [p.id, p.name]))}
               pending={pending}
-              rights={{ create: mayCreate, edit: mayEdit, delete: mayDelete }}
+              rights={{ create: mayCreate, edit: mayEdit, delete: mayDelete, grant: mayGrant }}
               onMoveGroup={(delta) =>
                 run(() =>
                   api.reorderGroups(
@@ -211,7 +213,7 @@ function GroupCard({
   fields: FieldDefinitionSummary[]
   pipelineNames: Map<string, string>
   pending: boolean
-  rights: { create: boolean; edit: boolean; delete: boolean }
+  rights: { create: boolean; edit: boolean; delete: boolean; grant: boolean }
   onMoveGroup: (delta: -1 | 1) => void
   onMoveField: (ids: string[]) => void
   onOpen: (opened: Opened) => void
@@ -257,7 +259,7 @@ function GroupCard({
             {t('group.rename')}
           </Button>
         )}
-        {rights.edit && (
+        {rights.grant && (
           <Button
             type="button"
             size="sm"
