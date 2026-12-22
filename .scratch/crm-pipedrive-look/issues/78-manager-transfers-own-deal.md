@@ -1,7 +1,8 @@
 # Ответственный передаёт свою сделку любому активному участнику проекта
 
 Type: task
-Status: claimed 2026-12-22T18:48Z
+Status: done 2026-12-22T20:17Z
+PR: #421
 Branch: crm-pipedrive-look-78-transfer-own-deal
 Risk: high
 Blocked by: crm-integrations-api/28
@@ -28,18 +29,24 @@ Source: поручение управляющей сессии worfy master от
 
 - [ ] Тесты сервера: менеджер передал свою сделку участнику вне своего охвата; чужая сделка — отказ, как раньше; общая очередь и снятие ответственного — отказ, как раньше; отключённый и чужой проекту — отказ; тимлид передал свою сделку вне команды, а сделку подчинённого — нет; роль без права менять сделки — отказ; ключ API — как раньше.
   - evidence: test-run pass · `pnpm vitest run` по одному файлу: apps/api/src/deals/own-transfer.test.ts, deals.test.ts, api-key.test.ts, --maxWorkers 1 --testTimeout 60000, exit 0 · mac - · 7045b2155088f37ae9cc54923daa8beb1af5b540
+  - evidence: review pass · PR #421 · - - · 03917dccdc182ddd2c41fe1bcbe15dccfd1171cd
 - [ ] Тест одновременной передачи: прежний ответственный не меняет уже переданную сделку.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/own-transfer.test.ts --maxWorkers 1 --testTimeout 60000`, раздел «одновременная передача», exit 0 · mac - · 7045b2155088f37ae9cc54923daa8beb1af5b540
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/own-transfer.test.ts --maxWorkers 1 --testTimeout 60000`, гонка с отключением нового ответственного (оба порядка) и с массовой передачей, exit 0 · mac - · 5456c5eac8ccda661ff69ed05287f700dfac34d7
+  - evidence: review pass · PR #421 · - - · 03917dccdc182ddd2c41fe1bcbe15dccfd1171cd
 - [ ] Массовая передача менеджеру по-прежнему закрыта.
   - evidence: test-run pass · `pnpm vitest run` по одному файлу: apps/api/src/deals/own-transfer.test.ts, apps/web/src/routes/deals/list/inline-cell.test.tsx, --maxWorkers 1 --testTimeout 60000, exit 0 · mac - · 7045b2155088f37ae9cc54923daa8beb1af5b540
+  - evidence: review pass · PR #421 · - - · 03917dccdc182ddd2c41fe1bcbe15dccfd1171cd
 - [ ] Тесты интерфейса: состав меню для своей и чужой сделки, поведение после ухода сделки из охвата.
   - evidence: test-run pass · `pnpm vitest run` по одному файлу: deal-owner, deal-card-page, deal-panel, inline-cell, --maxWorkers 1 --testTimeout 60000, exit 0 · mac - · 7045b2155088f37ae9cc54923daa8beb1af5b540
   - evidence: test-run pass · `pnpm vitest run` по одному файлу: deal-owner, inline-cell (очистка кэша, слияние вместо передачи), deal-card-page, deal-organization, deal-panel, deal-card-offline, --maxWorkers 1 --testTimeout 60000, exit 0 · mac - · 5456c5eac8ccda661ff69ed05287f700dfac34d7
+  - evidence: review pass · PR #421 · - - · 03917dccdc182ddd2c41fe1bcbe15dccfd1171cd
 - [ ] Скриншоты меню менеджера, светлая и тёмная тема.
   - evidence: screenshot pass · Playwright 1440 px на стенде e2e из ветки, light и dark: меню менеджера в карточке, панели канбана и ячейке списка, экран после передачи (в отчёте исполнителя) · mac dev · 7045b2155088f37ae9cc54923daa8beb1af5b540
   - evidence: screenshot pass · Playwright 1440 px, ячейка списка с открытым списком, light и dark: список открыт стилем из скрипта съёмки (appearance: base-select), пункты настоящие (в отчёте исполнителя) · mac dev · 48ff56ee188272533de9dc437443fbb92e14bad6
+  - evidence: review pass · PR #421 · - - · 03917dccdc182ddd2c41fe1bcbe15dccfd1171cd
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51153480813 · ci - · 03917dccdc182ddd2c41fe1bcbe15dccfd1171cd
 
 Проверка: линза правильности (`correctness`), затем max-review (`Risk: high`: меняются права на сервере).
 

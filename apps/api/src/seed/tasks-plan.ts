@@ -5,8 +5,9 @@ import type { PlannedContact, PlannedDeal, ProjectPlan } from './plan.ts'
 import type { Random } from './random.ts'
 
 // Задачи эпика crm-tasks для pnpm seed (тикет crm-tasks/12) — чистая функция от плана проекта,
-// генератора с зерном и «сейчас»: при тех же зерне и дате — те же задачи. Пишет tasks-store.ts
-// прямой вставкой служебной ролью, как сделки (store.ts), без событий.
+// генератора с зерном и «сейчас»: при тех же зерне и дате — те же задачи в любой час, от часа
+// зависят только их дата и время. Пишет tasks-store.ts прямой вставкой служебной ролью, как
+// сделки (store.ts), без событий.
 //
 // - У ~70 % открытых сделок — 1–3 невыполненные задачи стартовых типов (22 типа владельца,
 //   task-types/starter.ts). Первая задача сделки задаёт метку «следующая задача»: просрочена,
@@ -119,6 +120,14 @@ function timed(date: IsoDate, start: number, duration: number): Slot {
   return { startDate: date, startTime: hhmm(start), endDate: date, endTime: hhmm(start + duration) }
 }
 
+/**
+ * Слот, который заканчивается после 23:59 того же дня, — задача на день: поздно вечером время
+ * позже «сейчас» до полуночи не помещается.
+ */
+function fitDay(slot: Slot): Slot {
+  return slot.endTime !== null && slot.endTime > '23:59' ? allDay(slot.startDate) : slot
+}
+
 /** Слот рабочего дня: 9:00–18:30 с шагом 30 минут, 15–60 минут. */
 function workSlot(random: Random, date: IsoDate): Slot {
   if (random.chance(0.3)) return allDay(date)
@@ -153,8 +162,10 @@ export function addTasks(plan: ProjectPlan, random: Random, profile: TasksProfil
       key,
       typeName: type.name,
       subject: about ? `${type.name} — ${about}` : type.name,
-      ...slot,
+      ...fitDay(slot),
       priority: random.pick([null, null, 'low', 'medium', 'high'] as const),
+      // По слоту до fitDay: иначе число обращений к генератору зависело бы от часа запуска, и
+      // повторный seed вечером создавал бы задачи с другими ключами.
       busy: slot.startTime === null && random.chance(0.5) ? 'free' : 'busy',
       note: random.chance(0.2) ? random.pick(NOTES) : null,
       ...links,
@@ -183,11 +194,11 @@ export function addTasks(plan: ProjectPlan, random: Random, profile: TasksProfil
       return random.chance(0.2) ? allDay(addDays(start, -1), 2) : workSlot(random, start)
     }
     if (state === 1) {
-      // Сегодня: со временем позже «сейчас» (иначе задача уже просрочена) или на день.
+      // Сегодня: со временем позже «сейчас» (иначе задача уже просрочена) или на день. Время
+      // может уйти за полночь — такую задачу `task` ставит на день (fitDay).
       const start = (Math.ceil((nowMinutes + 30) / 30) + random.int(0, 4)) * 30
       const duration = random.pick([15, 30, 60])
-      if (random.chance(0.35) || start + duration > 23 * 60 + 59) return allDay(today)
-      return timed(today, start, duration)
+      return random.chance(0.35) ? allDay(today) : timed(today, start, duration)
     }
     const start = addDays(today, random.int(1, 14))
     return random.chance(0.2) ? allDay(start, random.int(2, 4)) : workSlot(random, start)
@@ -304,7 +315,9 @@ export function addTasks(plan: ProjectPlan, random: Random, profile: TasksProfil
       false,
       call,
     )
-    // Неделя с понедельника: прошедшие дни — выполненные, сегодня и дальше — открытые.
+    // Неделя с понедельника: прошедшие дни — выполненные, сегодня и дальше — открытые. У
+    // выполненных случайных чисел больше, поэтому от дня недели (не от часа) зависят задачи
+    // проекта, который план заполняет следующим тем же генератором.
     const weekday = (new Date(`${today}T00:00:00Z`).getUTCDay() + 6) % 7
     const monday = addDays(today, -weekday)
     let n = 0
