@@ -171,7 +171,9 @@ describe('карточка контакта: телефоны', () => {
     fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
 
     const details = await screen.findByRole('complementary', { name: 'Дані контакту' })
-    expect(await within(details).findByRole('link', { name: '+380 67 123 4567' })).toBeTruthy()
+    const phone = await within(details).findByRole('link', { name: '+380 67 123 4567' })
+    // Номер не переносится посередине строки (тикет crm-build/19).
+    expect(phone.querySelector('.whitespace-nowrap')?.textContent).toBe('+380 67 123 4567')
     expect(api.contacts[0]?.phones).toEqual(['+380671234567'])
     expect(screen.queryByRole('form', { name: 'Телефон' })).toBeNull()
   })
@@ -454,6 +456,17 @@ describe('карточка контакта: слияние (тикет crm-inta
     return dialog
   }
 
+  it('подсказка с телефоном в поиске второго контакта — номер без переноса', async () => {
+    const found = { ...other(), phones: ['+380671234567'] }
+    await renderCard({ api: fakeContactsApi({ contacts: [sampleContact(), found] }) })
+    await chooseMore("Об'єднати з…")
+    const dialog = await screen.findByRole('dialog', { name: "Об'єднати контакти" })
+    const search = within(dialog).getByRole('combobox', { name: "З яким контактом об'єднати" })
+    fireEvent.change(search, { target: { value: 'Олег' } })
+    const option = await within(dialog).findByRole('option', { name: /Олег Коваль/ })
+    expect(option.querySelector('.whitespace-nowrap')?.textContent).toBe('+380 67 123 4567')
+  })
+
   it("«Об'єднати з…»: направление, «Поміняти місцями», предпросмотр со сделками вне доступа", async () => {
     const api = fakeContactsApi({ contacts: [sampleContact(), other()] })
     const merges = fakeMergesApi({
@@ -471,7 +484,10 @@ describe('карточка контакта: слияние (тикет crm-inta
       await within(dialog).findByText('Угод поза вашим доступом: 1. Вони теж перейдуть.'),
     ).toBeTruthy()
     expect(within(dialog).getByText('Угоди, де контакт основний: 2')).toBeTruthy()
-    expect(within(dialog).getByText('Телефон +380 67 123 4567 (не основний)')).toBeTruthy()
+    // Номер — свой элемент без переноса внутри строки (тикет crm-build/19).
+    const phone = within(dialog).getByText('+380 67 123 4567')
+    expect(phone.className).toBe('whitespace-nowrap')
+    expect(phone.closest('li')?.textContent).toBe('Телефон +380 67 123 4567 (не основний)')
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Поміняти місцями' }))
     await waitFor(() => expect(sides()).toEqual(['Олег Коваль', 'Ірина Мельник']))

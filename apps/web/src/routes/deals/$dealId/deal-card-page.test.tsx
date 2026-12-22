@@ -412,7 +412,10 @@ describe('карточка сделки: контакт и участники', 
     fireEvent.change(screen.getByRole('combobox', { name: 'Знайти контакт' }), {
       target: { value: 'Оксана' },
     })
-    fireEvent.mouseDown(await screen.findByRole('option', { name: /Оксана Бондар/ }))
+    const option = await screen.findByRole('option', { name: /Оксана Бондар/ })
+    // Номер в подсказке не переносится посередине строки (тикет crm-build/19).
+    expect(option.querySelector('.whitespace-nowrap')?.textContent).toBe('+380671112233')
+    fireEvent.mouseDown(option)
     await screen.findByText('Оксана Бондар')
     expect(api.deals[0]?.participants).toEqual([
       { contactId: '00000000-0000-4000-9200-0000000000c2', role: 'Платник' },
@@ -869,6 +872,31 @@ describe('карточка сделки: пользовательские пол
         'Зручний час: Ранок → Вечір',
       ),
     )
+  })
+
+  // Тикет crm-build/19: номер в узкой колонке ленты не рвётся по пробелам.
+  it('поле «телефон» в ленте — номер в элементе без переноса; пустое — прочерк', async () => {
+    const api = fakeDealCardApi()
+    const fields = withFields(api, {
+      fields: [
+        fieldDef({ groupId: GROUP.id, code: 'spare', nameUk: 'Запасний номер', type: 'phone' }),
+      ],
+    })
+    const timeline = fakeTimelineApi([
+      {
+        kind: 'change',
+        id: '00000000-0000-4000-9300-200000000002',
+        occurredAt: '2026-11-06T10:00:00.000Z',
+        actorId: USER_ID,
+        actorName: 'Власник',
+        change: { field: 'custom.spare', before: null, after: '+380706000010' },
+      },
+    ])
+    await renderCard({ api, fields, timeline })
+    const history = await historyList()
+    const row = await within(history).findByText(/^Запасний номер:/)
+    expect(row.textContent).toBe('Запасний номер: — → +380 70 600 0010')
+    expect(row.querySelector('.whitespace-nowrap')?.textContent).toBe('+380 70 600 0010')
   })
 })
 

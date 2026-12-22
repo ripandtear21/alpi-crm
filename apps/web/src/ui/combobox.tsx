@@ -1,7 +1,7 @@
-import { type KeyboardEvent, useId, useState } from 'react'
+import { type KeyboardEvent, type ReactNode, useId, useState } from 'react'
 import { cx } from './cx.ts'
 
-export type ComboboxOption = { id: string; label: string; hint?: string }
+export type ComboboxOption = { id: string; label: string; hint?: ReactNode }
 
 type ComboboxProps = {
   label: string

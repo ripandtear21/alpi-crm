@@ -134,6 +134,42 @@ describe('экран «Дублі»', () => {
     expect(within(deals).getByText('Архів')).toBeTruthy()
   })
 
+  // Тикет crm-build/19: номер целиком на одной строке, перенос — между номерами и email.
+  it('телефоны записи — в элементах без переноса, в группе и в окне слияния', async () => {
+    const records = [
+      { ...contact(1, 'Олена', '2026-01-01T00:00:00.000Z'), emails: ['olena@example.com'] },
+      contact(2, 'Олена', '2025-06-01T00:00:00.000Z', ['+380671234567', '+380501112233']),
+    ]
+    const pair: DuplicateGroup = {
+      ...THREE,
+      recordIds: [ID(1), ID(2)],
+      reasons: ['phone'],
+      pairs: [{ aId: ID(1), bId: ID(2), reasons: ['phone'] }],
+      records,
+    }
+    await renderAt('/duplicates', { api: createFakeDuplicatesApi([pair]) })
+    const shown = (root: HTMLElement) =>
+      [...root.querySelectorAll('.duplicates__meta')].map((meta) => ({
+        text: meta.textContent,
+        phones: [...meta.querySelectorAll('.whitespace-nowrap')].map((n) => n.textContent),
+      }))
+    const group = await screen.findByRole('article', { name: 'Група схожих записів: 2' })
+    expect(shown(group).slice(0, 2)).toEqual([
+      { text: '+380671234567 · olena@example.com', phones: ['+380671234567'] },
+      { text: '+380671234567 · +380501112233', phones: ['+380671234567', '+380501112233'] },
+    ])
+
+    fireEvent.click(within(group).getAllByRole('button', { name: /^Об'єднати/ })[0] as HTMLElement)
+    const dialog = await screen.findByRole('dialog', { name: "Об'єднати записи" })
+    const kept = shown(dialog).slice(0, 2)
+    expect(kept.map((record) => record.phones)).toEqual([
+      ['+380671234567'],
+      ['+380671234567', '+380501112233'],
+    ])
+    expect(kept[0]?.text).toMatch(/ · \+380671234567 · olena@example\.com$/)
+    expect(kept[1]?.text).toMatch(/ · \+380671234567 · \+380501112233$/)
+  })
+
   it('контакт сделки вне охвата — без имени, как на доске', async () => {
     const hidden: DuplicateGroup = {
       ...DEALS,
