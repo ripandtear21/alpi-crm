@@ -26,8 +26,11 @@ Source: решение владельца 2026-12-02 по находке рев�
 ## Done when
 
 - [ ] Тест журнала: каждый номер изменения `phones` — отдельный элемент с `whitespace-nowrap`, номера разделены запятой вне этих элементов; тест красный на мутанте без класса.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/components/timeline/timeline.test.tsx` exit 0 (4 tests; на мутанте без класса — 1 failed) · mac - · 237fad5279a792e63f178d87a945cf4bcaa7b052
 - [ ] Тест карточки контакта (или общего компонента показа номера, если он появится): номер — в элементе с `whitespace-nowrap`.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/contacts/$contactId/contact-card-page.test.tsx` exit 0 (42 tests); `pnpm vitest run apps/web/src/ui/phone-number.test.tsx` exit 0 (5 tests) · mac - · 237fad5279a792e63f178d87a945cf4bcaa7b052
 - [ ] Скриншот «Журнал змін» в узкой колонке (ширина окна 1024 px, светлая и тёмная тема): номер на одной строке.
+  - evidence: screenshot pass · Playwright page.screenshot, окно 1024 px, локальный стенд e2e (данные сида, сборка клиента ветки): /tmp/wave-cia-1/impl-crm-build-19/journal-1024-{light,dark}.png; каждый номер ленты — на одной строке · mac dev · 237fad5279a792e63f178d87a945cf4bcaa7b052
 - [ ] `pnpm verify` зелёный.
 
 ## Результат
