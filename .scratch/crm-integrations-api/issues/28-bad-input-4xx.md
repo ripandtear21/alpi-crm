@@ -27,9 +27,11 @@ Source: предложение из итогового отчёта 2026-12-22; 
 - [ ] Тесты: каждый случай отвечает 4xx, прежние верные значения приняты; сохранённый раньше фильтр с такой датой не роняет список.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/bad-dates.test.ts`, то же с nul-input, values, filters/index — exit 0 · mac - · 3bfb32aaab8614a46ee59a7f8514ed19cf03046a
   - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/bad-dates.test.ts`, то же с nul-input, values, filters/index, condition-row — exit 0 · mac - · eea20c401d6fe2d80e7828f5fc3004cade33cfea
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/bad-dates.test.ts`, то же с nul-input, key-undo, purchases — exit 0 · mac - · 3e1724ca309ed807681c9a98c2374c12aa81362b
 - [ ] Перечень маршрутов, проверенных на символ с кодом 0, — в «Результате».
   - evidence: test-run pass · `pnpm vitest run apps/api/src/http/nul-input.test.ts` exit 0 · mac - · 3bfb32aaab8614a46ee59a7f8514ed19cf03046a
   - evidence: test-run pass · `pnpm vitest run apps/api/src/http/nul-input.test.ts` exit 0 · mac - · eea20c401d6fe2d80e7828f5fc3004cade33cfea
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/http/nul-input.test.ts` exit 0 · mac - · 3e1724ca309ed807681c9a98c2374c12aa81362b
 - [ ] `pnpm verify` зелёный (CI).
 
 Проверка: линза правильности (`correctness`).
@@ -45,8 +47,8 @@ Source: предложение из итогового отчёта 2026-12-22; 
 - `expectedCloseDate` с годом 0000 — `400` (был 500).
 - Свои поля «дата» и «період» — `422`, причина `format`. Раньше год 0000 сохранялся: значение лежит текстом, базу оно не роняло.
 - Условия фильтра по этим полям — `400`. Раньше год 0000 давал 200 и сравнивался как текст.
-- Неизменённое старое значение с годом 0000 правке других полей не мешает: `prepareCustom` (`apps/api/src/fields/values.ts`) сначала сравнивает с прежним значением. Новое плохое значение — `422`.
-- Срок ключа API «30 февраля» — `400`. Раньше он молча становился 2 марта.
+- Неизменённое старое значение с годом 0000 правке других полей не мешает: `prepareCustom` (`apps/api/src/fields/values.ts`) сначала сравнивает с прежним значением. Новое плохое значение — `422`, в том числе число вне диапазона (`1e999`) в пустом поле.
+- Срок ключа API и период отката его изменений: «30 февраля» — `400` с путём (`expiresAt`, `from`, `to`). Раньше оно молча становилось 2 марта, и откат захватывал лишние дни.
 - Даты задач отвечали `400` и до тикета (исправлено в тикете 24), теперь это закреплено тестом.
 
 **Символ с кодом 0.** Одно место — `rejectNul` (`apps/api/src/http/nul-input.ts`), оно стоит в `app.ts` после проверки входа и до всех маршрутов. Проверяет путь и параметры адреса (`%00`), значения и ключи JSON на любой глубине. Форму читает только Better Auth (вход), поэтому у маршрутов `/auth/` с типом формы проверяются и разобранные поля — имена и значения: сырой байт 0 и форма, похожая на JSON, тоже отклоняются. Ответ — `400 INVALID_INPUT` с `details.path`; символ в ключе — путь объекта с этим ключом. Текст `\u0000` шестью знаками и `%2500` проходят, тело маршрут получает без изменений.
@@ -69,10 +71,10 @@ Source: предложение из итогового отчёта 2026-12-22; 
 
 **Приём заявок** символ с кодом 0 по-прежнему убирает и заявку принимает: он стоит до `rejectNul`, тест есть. Проверку значений своих полей он не использует.
 
-**Перенос из Pipedrive.** Дата с годом 0000 в своём поле ложится в `pipedrive_unmapped`, остальные поля записи переносятся. Сумму перенос округляет до проверки, новый отказ её не касается. Год 0000 в ожидаемой дате сделки и лида и в сроке задачи — запись переносится без даты, исходное значение в `pipedrive_unmapped`; раньше такая запись не записывалась. Папки `packages/apps`, названной в поручении, в репозитории нет: приём и перенос — в `apps/api/src/intake` и `apps/api/src/pipedrive-sync`.
+**Перенос из Pipedrive.** Дата с годом 0000 в своём поле ложится в `pipedrive_unmapped`, остальные поля записи переносятся. Сумму перенос округляет до проверки, новый отказ её не касается. Год 0000 в ожидаемой дате сделки и лида и в сроке задачи — запись переносится без даты, исходное значение в `pipedrive_unmapped`; раньше такая запись не записывалась. «Дата брони» с годом 0000 — строки «Бронь» по дате нет, значение тоже в `pipedrive_unmapped`; раньше товары такой сделки не записывались. Папки `packages/apps`, названной в поручении, в репозитории нет: приём и перенос — в `apps/api/src/intake` и `apps/api/src/pipedrive-sync`.
 
 **Описание API.** Правило про символ с кодом 0 — в общем разделе «Ошибки» OpenAPI (`apps/api/src/openapi/openapi.ts`). В `docs/setup/integrations-api.md` — оно же, даты, путь `filter_id.and.0.value` и причина `precision`.
 
-**Вне списка «Where in code»:** `apps/api/src/app.ts` (подключение), `apps/api/src/filters/page.ts` (курсор), `apps/api/src/contacts/list.ts` (путь к условию сохранённого фильтра), `packages/shared/src/filters/custom.ts`, `packages/shared/src/nul.ts`, описание API и руководство. По замечаниям проверки PR — ещё `apps/api/src/fields/values.ts`, `apps/web/src/components/filter-menu/condition-row.tsx`, `apps/api/src/pipedrive-sync/deals.ts` и `tasks.ts`, `apps/api/src/api-keys/routes.ts`.
+**Вне списка «Where in code»:** `apps/api/src/app.ts` (подключение), `apps/api/src/filters/page.ts` (курсор), `apps/api/src/contacts/list.ts` (путь к условию сохранённого фильтра), `packages/shared/src/filters/custom.ts`, `packages/shared/src/nul.ts`, описание API и руководство. По замечаниям проверки PR — ещё `apps/api/src/fields/values.ts`, `apps/web/src/components/filter-menu/condition-row.tsx`, `apps/api/src/pipedrive-sync/deals.ts`, `tasks.ts` и `purchases.ts`, `apps/api/src/api-keys/routes.ts`.
 
 **Прежние тесты** проходят, ни одно ожидание не изменилось. Мутанты в копии дерева — 31, все красные.
