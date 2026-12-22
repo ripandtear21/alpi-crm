@@ -99,6 +99,9 @@ export function OrganizationForm({ card, onClose }: { card: DealCardModel; onClo
       onClose()
       return
     }
+    // Кнопка «Зберегти» на время запроса недоступна и теряет фокус — он остаётся в форме, иначе
+    // Escape закрыл бы панель сделки на канбане.
+    input?.focus()
     setSaving(true)
     setError(null)
     const failure = await card.act(() => api.update(projectId, deal.id, { organizationId: chosen }))
@@ -112,12 +115,17 @@ export function OrganizationForm({ card, onClose }: { card: DealCardModel; onClo
     if (failure instanceof DealCardApiError && failure.code === 'DEAL_NOT_FOUND') card.refresh()
   }
 
+  // Запрос уже ушёл: отмена не остановила бы его, а отказ никто не увидел бы.
+  const cancel = () => {
+    if (!saving) onClose()
+  }
+
   // Открытый список закрывается своим Escape и отмечает его; следующий закрывает правку, а не
   // панель сделки на канбане (deal-panel.tsx пропускает обработанный).
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.key !== 'Escape' || event.defaultPrevented) return
     event.preventDefault()
-    onClose()
+    cancel()
   }
 
   const label = t('fields.organizationId')
@@ -138,6 +146,7 @@ export function OrganizationForm({ card, onClose }: { card: DealCardModel; onClo
           multiple={false}
           disabled={false}
           onChange={(value) => {
+            if (saving) return
             setError(null)
             setChosen(typeof value === 'string' ? value : null)
             // Кнопка «×» исчезает вместе с фокусом — он остаётся в форме.
@@ -149,7 +158,7 @@ export function OrganizationForm({ card, onClose }: { card: DealCardModel; onClo
         <Button type="submit" size="sm" variant="primary" busy={saving}>
           {t('save')}
         </Button>
-        <Button size="sm" variant="quiet" onClick={onClose}>
+        <Button size="sm" variant="quiet" disabled={saving} onClick={cancel}>
           {t('cancel')}
         </Button>
       </span>

@@ -362,6 +362,52 @@ describe('карточка сделки: организация (тикет crm-
     expect(await within(await summary()).findByRole('link', { name: NEW_NAME })).toBeTruthy()
   })
 
+  it('пока правка сохраняется, отменить её и сменить выбор нельзя; отказ виден в той же форме', async () => {
+    const api = fakeDealCardApi()
+    let refuse: (error: Error) => void = () => {}
+    api.update = () =>
+      new Promise((_resolve, reject) => {
+        refuse = reject
+      })
+    const card = await renderCard({ api })
+    const form = await openInSummary()
+    await pick(form, 'школа', NEW_NAME)
+    const button = within(form).getByRole('button', { name: 'Зберегти' })
+    button.focus()
+    fireEvent.click(button)
+    await waitFor(() => expect(form.getAttribute('aria-busy')).toBe('true'))
+    // Кнопка недоступна, фокус — в поиске: Escape попадает в форму, а не в панель канбана.
+    expect(document.activeElement).toBe(searchField(form))
+    expect(fireEvent.keyDown(searchField(form), { key: 'Escape' })).toBe(false)
+    const cancel = within(form).getByRole('button', { name: 'Скасувати' })
+    expect((cancel as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(within(form).getByRole('button', { name: `Прибрати «${NEW_NAME}»` }))
+    expect(within(form).getByText(NEW_NAME)).toBeTruthy()
+    expect(within(await summary()).getByRole('form', { name: 'Організація' })).toBe(form)
+
+    refuse(new DealCardApiError(403, 'PERMISSION_DENIED'))
+    expect((await within(form).findByRole('alert')).textContent).toBe('Немає права на цю дію.')
+    expect(card.sent).toEqual([{ organizationId: NEW_ID }])
+    // Запрос закончился — отмена снова работает.
+    fireEvent.keyDown(searchField(form), { key: 'Escape' })
+    expect(within(await summary()).queryByRole('form')).toBeNull()
+  })
+
+  it('доступ к организации закрыли при открытой карточке: название из кэша скрыто', async () => {
+    const card = await renderCard()
+    expect(await within(await summaryRow()).findByRole('link', { name: OLD_NAME })).toBeTruthy()
+    const denied = async () => {
+      throw new DealCardApiError(403, 'PERMISSION_DENIED')
+    }
+    card.api.organization = denied
+    card.contacts.organization = denied
+    card.refetch()
+    await within(await summaryRow()).findByText('Організація поза вашим доступом.')
+    expect(within(await summaryRow()).queryByRole('link')).toBeNull()
+    // И в блоке «Контакт»: у него та же организация.
+    await waitFor(() => expect(document.body.textContent).not.toContain(OLD_NAME))
+  })
+
   it('организация сделки удалена: названия нет, её можно снять', async () => {
     const api = fakeDealCardApi()
     api.organizations = []

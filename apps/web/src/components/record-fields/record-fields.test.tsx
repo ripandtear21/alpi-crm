@@ -12,7 +12,11 @@ import { useState } from 'react'
 import { I18nextProvider } from 'react-i18next'
 import { describe, expect, it } from 'vitest'
 import { createI18n } from '../../i18n/index.ts'
-import type { ContactInput, ContactRecord } from '../contact-form/contacts-api.ts'
+import {
+  type ContactInput,
+  type ContactRecord,
+  ContactsApiError,
+} from '../contact-form/contacts-api.ts'
 import {
   CONTACT_ID,
   type FakeContactsApi,
@@ -117,7 +121,7 @@ function setup({
       </QueryClientProvider>
     </I18nextProvider>,
   )
-  return { api, fields, inputs, user: userEvent.setup() }
+  return { api, fields, inputs, queryClient, user: userEvent.setup() }
 }
 
 const pencil = (field: string) => screen.findByRole('button', { name: `Змінити «${field}»` })
@@ -135,6 +139,19 @@ describe('поля контакта: правка на месте', () => {
     expect((await pencil("Ім'я")).textContent).toContain('Олена')
     expect(inputs).toEqual([{ firstName: 'Олена' }])
     expect(api.contacts[0]?.firstName).toBe('Олена')
+  })
+
+  it('доступ к организации закрыли: название из кэша скрыто и в строке, и в правке', async () => {
+    const { api, queryClient, user } = setup()
+    await screen.findByRole('link', { name: 'ТОВ Вигадана' })
+    api.organization = async () => {
+      throw new ContactsApiError(403, 'PERMISSION_DENIED')
+    }
+    void queryClient.invalidateQueries()
+    await waitFor(() => expect(screen.queryByText('ТОВ Вигадана')).toBeNull())
+    await user.click(await pencil('Організація'))
+    await screen.findByRole('form', { name: 'Організація' })
+    expect(screen.queryByText('ТОВ Вигадана')).toBeNull()
   })
 
   it('пустое имя не уходит: ошибка у поля', async () => {
