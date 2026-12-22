@@ -30,7 +30,9 @@ function useFieldName() {
         ? t('side.language')
         : field === 'organizationId'
           ? t('side.organization')
-          : t('merge.customField', { code: field })
+          : field === 'ownerId'
+            ? t('merge.owner')
+            : t('merge.customField', { code: field })
 }
 
 /** Подтверждение отката и его итог. */
@@ -53,6 +55,7 @@ export function UndoMergeDialog({
   return (
     <UndoDialog
       ns="contact-card"
+      projectId={projectId}
       undo={() => merges.undo(projectId, mergeId)}
       mergedName={mergedName}
       doneName={(result) => contactName(result.mergedContact)}
