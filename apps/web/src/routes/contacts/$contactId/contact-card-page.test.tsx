@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url'
 import type { MemberSummary } from '@alpi/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -1130,6 +1130,74 @@ describe('карточка контакта: владелец без права 
       ]),
     )
     expect(members).not.toHaveBeenCalled()
+  })
+})
+
+// Право могли отнять, пока карточка открыта: сервер отказал — прежний ответ больше не показан.
+// Пока фоновый запрос идёт, а отказа не было, показан прежний ответ: подпись не мигает.
+describe('карточка контакта: сервер отказал после ответа', () => {
+  const refetch = (queryClient: QueryClient) =>
+    act(async () => {
+      void queryClient.invalidateQueries()
+    })
+
+  async function openMenu(name: string) {
+    fireEvent.click(await ownerButton(name))
+    return menuItems(await screen.findByRole('menu')).map(([label]) => label)
+  }
+
+  it('список людей без права «користувачі і ролі» и имя вне списка', async () => {
+    const api = fakeContactsApi({
+      access: accessOf('manager'),
+      contacts: [sampleContact({ ownerId: 'user-2' })],
+    })
+    const fields = fakeCustomFieldsApi({ members: null })
+    fields.ownerList = [
+      { id: 'user-1', name: 'Власник' },
+      { id: 'user-3', name: 'Богдана Вигадана' },
+    ]
+    fields.ownerNames = { 'contact:user-2': 'Арсен Тестовий' }
+    const { queryClient } = await renderCard({ api, fields })
+    const all = ['Власник', 'Богдана Вигадана', 'Арсен Тестовий', 'Без власника']
+    expect(await openMenu('Арсен Тестовий')).toEqual(all)
+
+    const refusals: ((error: Error) => void)[] = []
+    const pending = () => new Promise<never>((_, reject) => refusals.push(reject))
+    vi.spyOn(fields, 'owners').mockImplementation(pending)
+    vi.spyOn(fields, 'ownerName').mockImplementation(pending)
+    await refetch(queryClient)
+    await waitFor(() => expect(refusals).toHaveLength(2))
+    expect(menuItems(screen.getByRole('menu')).map(([label]) => label)).toEqual(all)
+
+    await act(async () => {
+      for (const refuse of refusals) refuse(new Error('403'))
+    })
+    expect(await ownerButton('Інший менеджер')).toBeTruthy()
+    expect(menuItems(screen.getByRole('menu')).map(([label]) => label)).toEqual([
+      'Власник',
+      'Інший менеджер',
+      'Без власника',
+    ])
+
+    // Повторный запрос после отказа прежнего ответа не возвращает.
+    await refetch(queryClient)
+    expect(await ownerButton('Інший менеджер')).toBeTruthy()
+  })
+
+  it('все участники — с правом «користувачі і ролі»', async () => {
+    const api = fakeContactsApi({ contacts: [sampleContact({ ownerId: 'user-2' })] })
+    const fields = fakeCustomFieldsApi({ members: MEMBERS })
+    const { queryClient } = await renderCard({ api, fields })
+    expect(await openMenu('Арсен Тестовий')).toContain('Богдана Вигадана')
+
+    fields.memberList = null
+    await refetch(queryClient)
+    expect(await ownerButton('Інший менеджер')).toBeTruthy()
+    expect(menuItems(screen.getByRole('menu')).map(([label]) => label)).toEqual([
+      'Власник',
+      'Інший менеджер',
+      'Без власника',
+    ])
   })
 })
 

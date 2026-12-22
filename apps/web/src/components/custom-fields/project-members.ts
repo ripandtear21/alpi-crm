@@ -28,7 +28,11 @@ export interface MembersSource {
 
 type Permissions = RolePermissions | null | undefined
 
-/** Люди проекта: null — списка нет (грузится, отказ, нет права); `settled` — ждать нечего. */
+/**
+ * Люди проекта: null — списка нет (грузится, отказ, нет права); `settled` — ждать нечего. Сервер
+ * отказал после ответа (право отняли) — прежний список тоже null; фоновый запрос без отказа его
+ * не прячет.
+ */
 export interface ProjectMembers {
   members: FieldMember[] | null
   settled: boolean
@@ -50,9 +54,9 @@ export function useDealOwners(
     retry: false,
   })
   return {
-    members:
-      owners.data?.map((owner) => ({ userId: owner.id, name: owner.name, disabled: false })) ??
-      null,
+    members: owners.isSuccess
+      ? owners.data.map((owner) => ({ userId: owner.id, name: owner.name, disabled: false }))
+      : null,
     settled: !owners.isPending,
   }
 }
@@ -73,7 +77,7 @@ export function useAllMembers(
     retry: false,
   })
   if (!allowed) return { members: null, settled: permissions != null }
-  return { members: members.data ?? null, settled: !members.isPending }
+  return { members: members.isSuccess ? members.data : null, settled: !members.isPending }
 }
 
 /**
@@ -96,7 +100,7 @@ export function useProjectMembers(
 /**
  * Имя ответственного, которого нет среди известных людей. `load` берёт его из строки списка
  * записей (`ownerName`): сервер отдаёт её, только если такую запись пользователь видит. null —
- * имя уже известно, ещё грузится или его нет; тогда карточка показывает нейтральную подпись.
+ * имя уже известно, ещё грузится, его нет или сервер отказал; тогда карточка показывает нейтральную подпись.
  */
 export function useOwnerName({
   projectId,
@@ -125,5 +129,5 @@ export function useOwnerName({
     enabled: unknown,
     retry: false,
   })
-  return found.data ?? null
+  return found.isSuccess ? found.data : null
 }
