@@ -567,6 +567,29 @@ describe('экран «Задачі»: действия', () => {
     await waitFor(async () => expect(await shownSubjects()).not.toContain('Недільна задача'))
   })
 
+  it('галочка «виконано»: отказ виден сообщением, задача остаётся; повтор сообщение убирает (тикет crm-pipedrive-look/77)', async () => {
+    renderPage()
+    await shownSubjects()
+    const complete = tasks.complete
+    // Без сети fetch браузера отклоняется сразу.
+    tasks.complete = async () => {
+      throw new TypeError('Failed to fetch')
+    }
+    const check = () =>
+      screen.getByRole('checkbox', { name: 'Позначити «Недільна задача» виконаною' })
+    await userEvent.click(check())
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      'Не вдалося зберегти задачу. Спробуйте ще раз.',
+    )
+    expect(await shownSubjects()).toContain('Недільна задача')
+    expect((check() as HTMLInputElement).checked).toBe(false)
+
+    tasks.complete = complete
+    await userEvent.click(check())
+    await waitFor(async () => expect(await shownSubjects()).not.toContain('Недільна задача'))
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
   it('клик по теме открывает окно задачи', async () => {
     renderPage()
     await shownSubjects()

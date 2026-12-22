@@ -298,6 +298,22 @@ describe('экран меток сделок', () => {
     )
   })
 
+  it('связи нет: отказ виден сразу, а не после повторов запроса списка (тикет crm-pipedrive-look/77)', async () => {
+    const api = await renderAt('/settings/labels')
+    const hot = await row('Гаряча')
+    const refused = async (): Promise<never> => {
+      throw new TypeError('Failed to fetch')
+    }
+    api.update = refused
+    api.list = refused
+    const name = within(hot).getByRole('textbox', { name: 'Назва мітки «Гаряча»' })
+    fireEvent.change(name, { target: { value: 'Тепла' } })
+    fireEvent.click(within(hot).getByRole('button', { name: 'Перейменувати' }))
+    expect((await screen.findByRole('alert', {}, { timeout: 700 })).textContent).toBe(
+      'Не вдалося зберегти мітку. Спробуйте ще раз.',
+    )
+  })
+
   it('русский интерфейс', async () => {
     await renderAt('/settings/labels', { language: 'ru' })
     expect(await screen.findByRole('heading', { level: 1, name: 'Метки' })).toBeTruthy()

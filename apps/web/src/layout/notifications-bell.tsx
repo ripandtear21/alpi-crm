@@ -160,6 +160,8 @@ export function NotificationsBell({
   const queryClient = useQueryClient()
   const [open, setOpen] = useState(false)
   const [taskId, setTaskId] = useState<string | null>(null)
+  /** Какая правка не удалась: строка в списке до следующей правки или закрытия списка. */
+  const [failure, setFailure] = useState<'readFailed' | 'minutesFailed' | null>(null)
   const rootRef = useRef<HTMLDivElement>(null)
   const buttonRef = useRef<HTMLButtonElement>(null)
   const panelId = useId()
@@ -189,22 +191,30 @@ export function NotificationsBell({
   })
   const markRead = useMutation({
     mutationFn: (ids?: readonly string[]) => api.markRead(projectId, ids),
+    onMutate: () => setFailure(null),
+    onError: () => setFailure('readFailed'),
     onSettled: () => queryClient.invalidateQueries({ queryKey: key }),
   })
   const saveMinutes = useMutation({
     mutationFn: (minutes: ReminderMinutes) => api.saveReminderMinutes(projectId, minutes),
+    onMutate: () => setFailure(null),
+    onError: () => setFailure('minutesFailed'),
     onSuccess: (minutes) => queryClient.setQueryData([...key, 'settings'], minutes),
   })
 
   // Клик вне колокольчика и Esc закрывают список; Esc возвращает фокус на кнопку.
   useEffect(() => {
     if (!open) return
+    const close = () => {
+      setOpen(false)
+      setFailure(null)
+    }
     const onPointerDown = (event: PointerEvent) => {
-      if (!rootRef.current?.contains(event.target as Node)) setOpen(false)
+      if (!rootRef.current?.contains(event.target as Node)) close()
     }
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key !== 'Escape') return
-      setOpen(false)
+      close()
       buttonRef.current?.focus()
     }
     document.addEventListener('pointerdown', onPointerDown)
@@ -243,7 +253,10 @@ export function NotificationsBell({
         aria-expanded={open}
         aria-controls={panelId}
         aria-describedby={count > 0 ? badgeId : undefined}
-        onClick={() => setOpen((value) => !value)}
+        onClick={() => {
+          if (open) setFailure(null)
+          setOpen(!open)
+        }}
       >
         <BellIcon />
       </button>
@@ -278,6 +291,11 @@ export function NotificationsBell({
               {t('notifications.markAllRead')}
             </button>
           </div>
+          {failure && (
+            <p className="notifications__note" role="alert">
+              {t(`notifications.${failure}`)}
+            </p>
+          )}
           {settings.data !== undefined && (
             <div className="notifications__settings">
               <label htmlFor={selectId}>{t('notifications.remindBefore')}</label>

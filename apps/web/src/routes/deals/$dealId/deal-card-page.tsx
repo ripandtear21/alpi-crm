@@ -4,7 +4,7 @@ import {
   type PipelineSummary,
   type RolePermissions,
 } from '@alpi/shared'
-import { onlineManager, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { notifyManager, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useDescribeCustomChange } from '../../../components/custom-fields/custom-change.tsx'
@@ -198,19 +198,34 @@ export function DealCardScreen({
   })
 
   const action = useMutation({
-    // Без сети — отказ сразу, запрос не отправляется (тикет crm-pipedrive-look/77). Ждать сеть
-    // правке не даёт networkMode каркаса (session-cache.ts).
+    // Запрос уходит всегда: признак браузера «сети нет» бывает неверным. Он только объясняет отказ,
+    // когда сервер не ответил (тикет crm-pipedrive-look/77). Ждать сеть правке не даёт networkMode
+    // каркаса (session-cache.ts).
     mutationFn: async (run: () => Promise<DealCard | undefined>) => {
-      if (!onlineManager.isOnline()) throw new DealCardApiError(0, 'OFFLINE')
-      return run()
+      try {
+        return await run()
+      } catch (error) {
+        if (error instanceof DealCardApiError || window.navigator.onLine) throw error
+        throw new DealCardApiError(0, 'OFFLINE')
+      }
     },
-    onSuccess: (changed) => {
+    // Правка закончена, когда карточка показывает новую сделку: иначе закрытая форма на миг
+    // показала бы прежнее значение. Ответ без сделки (снят участник, строка товара) — новая сделка
+    // перечитывается; о новых данных кэш сообщает карточке не сразу, а через notifyManager.
+    onSuccess: async (changed) => {
       if (changed) queryClient.setQueryData(dealKey, changed)
-      else queryClient.invalidateQueries({ queryKey: dealKey })
+      const reread = changed ? undefined : queryClient.invalidateQueries({ queryKey: dealKey })
       onChange?.()
+      await reread
+      await new Promise<void>((done) => notifyManager.schedule(done))
     },
-    onSettled: () =>
-      queryClient.invalidateQueries({ queryKey: timelineQueryKey(projectId, 'deals', dealId) }),
+    // Ленту правка не ждёт: без связи её запросы повторяются несколько секунд, и всё это время не
+    // было бы ни отказа, ни отмены.
+    onSettled: () => {
+      void queryClient.invalidateQueries({
+        queryKey: timelineQueryKey(projectId, 'deals', dealId),
+      })
+    },
   })
   const describeCustom = useDescribeCustomChange(projectId, 'deal', access.data?.permissions)
   const describeChange = useDescribeChange({

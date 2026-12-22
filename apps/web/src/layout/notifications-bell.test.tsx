@@ -255,6 +255,57 @@ describe('колокольчик', () => {
     await waitFor(() => expect(again.value).toBe('5'))
   })
 
+  it('отказ «прочитано» и времени напоминания виден строкой; закрыли список — строки нет (тикет crm-pipedrive-look/77)', async () => {
+    const task = fakeTask({ subject: 'Зустріч з клієнтом' })
+    const tasks = fakeTasksApi()
+    tasks.tasks.push(task)
+    const server = fakeServer([
+      item({
+        id: 'n-1',
+        task: { id: task.id, subject: task.subject, startDate: '2026-12-10', startTime: null },
+      }),
+    ])
+    const answer = server.fetchImpl
+    let refused = true
+    // Чтение отвечает, правки обрываются: связь пропала на время отправки.
+    server.fetchImpl = async (input, init) => {
+      if (refused && (init?.method ?? 'GET') !== 'GET') throw new TypeError('Failed to fetch')
+      return answer(input, init)
+    }
+    renderBell(server, tasks)
+    await screen.findByText('1')
+    fireEvent.click(bell())
+    const panel = await screen.findByRole('dialog', { name: 'Сповіщення' })
+    const readAll = within(panel).getByRole('button', { name: 'Позначити все прочитаним' })
+    fireEvent.click(readAll)
+    const READ_FAILED = 'Не вдалося позначити прочитаним. Спробуйте ще раз.'
+    expect((await within(panel).findByRole('alert')).textContent).toBe(READ_FAILED)
+
+    const select = (await within(panel).findByRole('combobox')) as HTMLSelectElement
+    fireEvent.change(select, { target: { value: '5' } })
+    await waitFor(() =>
+      expect(within(panel).getByRole('alert').textContent).toBe(
+        'Не вдалося зберегти час нагадування. Спробуйте ще раз.',
+      ),
+    )
+    expect(select.value).toBe('15')
+
+    fireEvent.click(bell())
+    fireEvent.click(bell())
+    expect(screen.queryByRole('alert')).toBeNull()
+
+    // Задача закрывает список раньше отказа: строка ждёт следующего открытия.
+    fireEvent.click(await screen.findByRole('button', { name: /Зустріч з клієнтом/ }))
+    await screen.findByRole('dialog', { name: 'Змінити задачу' })
+    fireEvent.click(bell())
+    expect((await screen.findByRole('alert')).textContent).toBe(READ_FAILED)
+
+    refused = false
+    fireEvent.click(screen.getByRole('button', { name: 'Позначити все прочитаним' }))
+    await waitFor(() => expect(screen.queryByText('1')).toBeNull())
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
   it('число непрочитанных перечитывается раз в 30 секунд', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const server = fakeServer([item({ id: 'n-1', task: null, count: 2 })])
