@@ -1,7 +1,8 @@
 # Списки: телефон с пробелами и ссылкой, шестерёнка не закрывает заголовок
 
 Type: task
-Status: claimed 2026-12-22T16:14Z
+Status: done 2026-12-22T17:12Z
+PR: #408
 Branch: crm-pipedrive-look/73
 Blocked by: —
 Source: проверка готовности MVP 2026-12-22 (`.scratch/crm-build/mvp-checklist.md`, № 8 и 9, после запуска); заведён по поручению управляющей сессии, владелец ещё не разбирал
@@ -24,10 +25,13 @@ Source: проверка готовности MVP 2026-12-22 (`.scratch/crm-buil
 - [ ] Тест: вид и ссылка телефона в списке контактов, сделок и задач.
   - evidence: test-run pass · `pnpm vitest run` по файлам contacts-list-page, lists, inline-cell, tasks-page, phone-number, column-panel, --maxWorkers 1 --testTimeout 60000, exit 0 · mac dev · a7e6037a6da35b2cbb891800096ffd7aa5e2fa5e
   - evidence: test-run pass · `pnpm vitest run` по одному файлу: lists-css, lists, inline-cell, contacts-list-page, column-panel, tasks-page, phone-number, --maxWorkers 1 --testTimeout 60000, exit 0 · mac dev · 949fc3f81278ed15f61775535b38e34834b49cf8
+  - evidence: review pass · PR #408 · - - · b28f9126397eb6dfd59f1cdc901dc01b7d69d145
 - [ ] Скриншоты списков на 1440 px, последняя колонка, светлая и тёмная тема.
   - evidence: screenshot pass · Playwright 1440 и 390 px, light и dark, начало и конец прокрутки: contacts, deals, organizations, tasks (в отчёте исполнителя) · mac dev · a7e6037a6da35b2cbb891800096ffd7aa5e2fa5e
   - evidence: screenshot pass · Playwright 1440 px, light и dark: contacts, deals, organizations, tasks на сборках origin/main и ветки, наведение и фокус (в отчёте исполнителя) · mac dev · 949fc3f81278ed15f61775535b38e34834b49cf8
+  - evidence: review pass · PR #408 · - - · b28f9126397eb6dfd59f1cdc901dc01b7d69d145
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51117927530 · ci - · b28f9126397eb6dfd59f1cdc901dc01b7d69d145
 
 Проверка: линза правильности (`correctness`), по скриншотам — вид.
 

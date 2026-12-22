@@ -1,7 +1,8 @@
 # Настройки: менеджер не видит закрытых разделов и активных кнопок, которые сервер отклонит
 
 Type: task
-Status: claimed 2026-12-22T16:04Z
+Status: done 2026-12-22T17:12Z
+PR: #406
 Branch: crm-pipedrive-look/72
 Blocked by: —
 Source: проверка готовности MVP 2026-12-22 (`.scratch/crm-build/mvp-checklist.md`, № 5, после запуска); заведён по поручению управляющей сессии, владелец ещё не разбирал
@@ -22,9 +23,12 @@ Source: проверка готовности MVP 2026-12-22 (`.scratch/crm-buil
 
 - [ ] Тест: набор плиток и кнопок для менеджера, тимлида и администратора.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/settings/settings-rights.test.tsx --maxWorkers 1 --testTimeout 60000` exit 0, пять прогонов подряд · mac - · 535e3992f173f9d4b61ce3b6454fbbbf2280f77f
+  - evidence: review pass · PR #406 · - - · 8c9b940b38ce527c2099d17fe0aae7259a2df7eb
 - [ ] Скриншот «Налаштувань» под менеджером.
   - evidence: screenshot pass · manager-1440-index.png, manager-1440-dark-index.png, manager-390-index.png: пять плиток, стенд e2e, данные сида · mac dev · acb56c5123f7488c6526d35844e4ac8c3b48224a
+  - evidence: review pass · PR #406 · - - · 8c9b940b38ce527c2099d17fe0aae7259a2df7eb
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51112059569 · ci - · 8c9b940b38ce527c2099d17fe0aae7259a2df7eb
 
 Проверка: линза правильности (`correctness`), по скриншотам — вид.
 
