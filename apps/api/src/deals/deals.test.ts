@@ -1419,6 +1419,37 @@ describe('сделки', () => {
       )
       expect(elsewhere).toMatchObject({ pipelineId: dirA.other.id, title: 'Курс 2' })
     })
+
+    // Телефон и email контакта в название не попадают (тикет crm-integrations-api/21).
+    it.each([
+      ['+380 67 765 4321', null],
+      ['olena@example.com', null],
+      ['Олена 067 765 43 21', null],
+      // Телефон поделён между именем и фамилией.
+      ['+380', '67 765 43 21'],
+    ])(
+      'в имени контакта телефон или email («%s», «%s») — «Без імені — допродаж»',
+      async (firstName, lastName) => {
+        const contact = await createContact(admin, firstName, projectA, lastName)
+        const source = await createDeal(admin, { pipelineId: dirA.main.id, contactId: contact.id })
+        await expectStatus(await act(admin, source.id, 'win'), 200)
+        const created = await json<DealView>(
+          await expectStatus(await act(admin, source.id, 'upsell'), 201),
+        )
+        expect(created.title).toBe('Без імені — допродаж')
+        expect(created.primaryContactId).toBe(contact.id)
+
+        // Название из запроса не проверяется и не меняется.
+        const title = `${firstName} — курс`
+        const named = await json<DealView>(
+          await expectStatus(
+            await act(admin, source.id, 'upsell', { pipelineId: dirA.other.id, title }),
+            201,
+          ),
+        )
+        expect(named.title).toBe(title)
+      },
+    )
   })
 
   describe('допродажа: права', () => {
