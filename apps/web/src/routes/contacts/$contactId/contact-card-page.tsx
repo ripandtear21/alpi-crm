@@ -330,6 +330,7 @@ function ContactCardScreen({
             id={contactId}
             currentUserId={user.id}
             currentUserName={user.name}
+            permissions={access.data.permissions}
             canWrite={rights.contactEdit}
             canDeleteOthers={rights.contactDelete}
             describeChange={(change) => describeCustom(change) ?? describeOrganization(change)}

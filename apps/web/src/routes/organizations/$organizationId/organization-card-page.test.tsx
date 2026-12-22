@@ -410,7 +410,23 @@ describe('карточка организации: владелец в шапк�
     fields.ownerList = [{ id: 'user-1', name: 'Власник' }]
     fields.ownerNames = { 'organization:user-2': 'Арсен Тестовий' }
     const members = vi.spyOn(fields, 'members')
-    await renderCard({ api: withOwner('user-2', accessOf('manager')), fields })
+    const timeline = fakeTimelineApi([
+      {
+        kind: 'change',
+        id: '00000000-0000-4000-9300-700000000001',
+        occurredAt: '2026-11-06T10:00:00.000Z',
+        actorId: 'user-1',
+        actorName: 'Власник',
+        change: { field: 'ownerId', before: 'user-9', after: 'user-2' },
+      },
+    ])
+    await renderCard({ api: withOwner('user-2', accessOf('manager')), fields, timeline })
+    const history = await screen.findByRole('list', { name: 'Історія' })
+    await waitFor(() =>
+      expect(history.querySelector('.timeline__change')?.textContent).toBe(
+        'Власник: інший менеджер → Арсен Тестовий',
+      ),
+    )
     fireEvent.click(await ownerButton('Арсен Тестовий'))
     const menu = await screen.findByRole('menu')
     expect(

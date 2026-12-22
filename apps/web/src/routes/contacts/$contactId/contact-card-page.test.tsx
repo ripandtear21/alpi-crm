@@ -1107,6 +1107,30 @@ describe('карточка контакта: владелец без права 
     expect(owners).not.toHaveBeenCalled()
     expect(members).not.toHaveBeenCalled()
   })
+
+  it('смена владельца в «Історії»: имена — из тех же источников, `/members` не запрашивается', async () => {
+    const { api, fields, members } = limited('manager', ['user-1', 'user-3'])
+    fields.ownerNames = { 'contact:user-2': 'Арсен Тестовий' }
+    const row = (n: number, before: string, after: string) => ({
+      kind: 'change' as const,
+      id: `00000000-0000-4000-9300-70000000000${n}`,
+      occurredAt: `2026-11-0${n}T10:00:00.000Z`,
+      actorId: 'user-1',
+      actorName: 'Власник',
+      change: { field: 'ownerId', before, after },
+    })
+    const timeline = fakeTimelineApi([row(1, 'user-9', 'user-3'), row(2, 'user-3', 'user-2')])
+    await renderCard({ api, fields, timeline })
+    const list = await screen.findByRole('list', { name: 'Історія' })
+    await waitFor(() =>
+      expect([...list.querySelectorAll('.timeline__change')].map((r) => r.textContent)).toEqual([
+        'Власник: Богдана Вигадана → Арсен Тестовий',
+        // Имени user-9 сервер этому пользователю не отдаёт.
+        'Власник: інший менеджер → Богдана Вигадана',
+      ]),
+    )
+    expect(members).not.toHaveBeenCalled()
+  })
 })
 
 // Шапка (тикет crm-pipedrive-look/56): одна строка на оси заголовка, одна главная кнопка,

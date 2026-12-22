@@ -1,4 +1,4 @@
-import { isNoteEmpty, noteImageSrc } from '@alpi/shared'
+import { isNoteEmpty, noteImageSrc, type RolePermissions } from '@alpi/shared'
 import {
   type QueryKey,
   useInfiniteQuery,
@@ -30,6 +30,7 @@ import { Menu, type MenuItem } from '../../ui/menu.tsx'
 import { PhoneList } from '../../ui/phone-number.tsx'
 import { Tabs } from '../../ui/tabs.tsx'
 import { useCustomFieldsApi } from '../custom-fields/custom-fields-api.tsx'
+import { useOwnerName, useProjectMembers } from '../custom-fields/project-members.ts'
 import { NoteEditor, type NoteImages } from '../note-editor/note-editor.tsx'
 import { NoteHtml } from '../note-editor/note-html.tsx'
 import { projectQueryKey, useProjectCode } from '../project-switcher/current-project.tsx'
@@ -138,6 +139,8 @@ export interface TimelineProps {
   currentUserId: string
   /** Имя вошедшего: владелец в истории, когда список участников закрыт (OwnerName). */
   currentUserName?: string
+  /** Права роли: от них зависит источник имён владельцев в истории (project-members.ts). */
+  permissions?: RolePermissions
   /** Можно менять запись: добавлять заметки и файлы, менять и удалять свои. */
   canWrite: boolean
   /** Право «удалять» эту часть системы: чужие заметки и файлы. */
@@ -458,6 +461,8 @@ function TimelineRow(
               <RawChange
                 change={item.change}
                 projectId={props.projectId}
+                entity={props.entity}
+                permissions={props.permissions}
                 currentUser={{ id: currentUserId, name: props.currentUserName }}
               />
             )}
@@ -566,6 +571,8 @@ const isKnown = (field: string): field is KnownField =>
 
 interface ChangeContext {
   projectId: string
+  entity: TimelineEntity
+  permissions: RolePermissions | undefined
   currentUser: { id: string; name: string | undefined }
 }
 
@@ -619,22 +626,37 @@ function RawChange({
 }
 
 /**
- * Владелец контакта или организации в истории (тикет crm-pipedrive-look/70): имя — из списка
- * участников, как у «Власника» в шапке (тот же ключ запроса). Список закрыт или участника в нём
- * нет — «інший менеджер», своё имя известно и без списка.
+ * Владелец контакта или организации в истории (тикеты crm-pipedrive-look/70 и 68): имя — оттуда же,
+ * откуда у «Власника» в шапке (те же ключи запросов). Сервер имени не отдаёт — «інший менеджер»,
+ * своё имя известно и без списка.
  */
-function OwnerName({ projectId, currentUser, id }: ChangeContext & { id: string }) {
+function OwnerName({
+  projectId,
+  entity,
+  permissions,
+  currentUser,
+  id,
+}: ChangeContext & { id: string }) {
   const { t } = useTranslation('timeline')
   const api = useCustomFieldsApi()
-  const members = useQuery({
-    queryKey: projectQueryKey(projectId, 'members'),
-    queryFn: () => api.members(projectId),
-    retry: false,
+  const people = useProjectMembers(api, projectId, permissions)
+  const listedName = useOwnerName({
+    projectId,
+    entity,
+    ownerId: id,
+    userId: currentUser.id,
+    known: people,
+    // У сделки свой текст смены ответственного (deal-changes.tsx).
+    load: async (ownerId) =>
+      entity === 'deals'
+        ? null
+        : api.ownerName(projectId, entity === 'contacts' ? 'contact' : 'organization', ownerId),
   })
-  const name = members.data?.find((member) => member.userId === id)?.name
+  const name = people.members?.find((member) => member.userId === id)?.name
   if (name !== undefined) return name
   if (id === currentUser.id && currentUser.name !== undefined) return currentUser.name
-  return members.isPending ? '…' : t('values.owner')
+  if (permissions && !people.settled) return '…'
+  return listedName ?? t('values.owner')
 }
 
 /**

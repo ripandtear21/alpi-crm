@@ -281,6 +281,7 @@ function OrganizationCardScreen({
             id={organizationId}
             currentUserId={user.id}
             currentUserName={user.name}
+            permissions={access.data.permissions}
             canWrite={rights.organizationEdit}
             canDeleteOthers={rights.organizationDelete}
             describeChange={describeCustom}
