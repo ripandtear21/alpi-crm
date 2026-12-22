@@ -552,6 +552,18 @@ describe('открытые задачи идут за сделкой', () => {
         expect(await dealOwner(deals[0] ?? '')).toBe(third.id)
         expect(await owners(...tasks)).toEqual([third.id])
       })
+
+      it('одну сделку отмена пропускает: её задачи не уходят вместе с другой сделкой', async () => {
+        const { user, deals, tasks } = await leaving(2)
+        const job = await startAssign(head, deals, to.id)
+        await run(job)
+        // Сделка ушла в общую очередь, задача осталась у нового ответственного.
+        await json(await give(head, deals[1] ?? '', null))
+        await undo(admin, job)
+        expect(await dealOwner(deals[0] ?? '')).toBe(user.id)
+        expect(await dealOwner(deals[1] ?? '')).toBeNull()
+        expect(await owners(...tasks)).toEqual([user.id, to.id])
+      })
     })
 
     it('отмена изменений ключа возвращает сделку, но не задачи', async () => {

@@ -88,6 +88,6 @@ Source: ответ владельца 2026-12-22 («да все» на вопр�
 
 ### Проверка
 
-- `apps/api/src/deals/transfer-tasks.test.ts` — 29 тестов: каждый путь, очередь, чужие и выполненные задачи, отмена, число уведомлений, параллельные запросы. До кода 22 из 27 тогдашних были красными.
+- `apps/api/src/deals/transfer-tasks.test.ts` — 30 тестов: каждый путь, очередь, чужие и выполненные задачи, отмена, число уведомлений, параллельные запросы. До кода 22 из 27 тогдашних были красными.
 - Ожидание изменено в одном прежнем тесте: `apps/api/src/deals/own-transfer.test.ts`, что видят новый и прежний ответственный после передачи.
 - Вне списка файлов тикета изменены: `apps/api/src/bulk/runner.ts` (уведомление в конце операции), `apps/api/src/history/undo/{action,engine}.ts` (блокировки отмены и числа отчёта), `apps/web/src/routes/deals/$dealId/deal-card-page.tsx`, `apps/web/src/routes/deals/list/{inline-cell,deals-list-page}.tsx`. `apps/web/src/routes/tasks/tasks-page.tsx` менять не понадобилось.
