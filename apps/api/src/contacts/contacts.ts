@@ -57,6 +57,7 @@ import {
   typed,
   UUID,
 } from './http.ts'
+import { keysOfContact, keysOfContacts, plainKeys } from './keys.ts'
 import {
   contactListRows,
   type FilterIdErrorCode,
@@ -460,29 +461,7 @@ export async function contactViews(
               .execute()
           ).map((row) => row.id),
         )
-  const phones = await db
-    .selectFrom('contact_phone')
-    .select(['contact_id', 'phone as key'])
-    .where('contact_id', 'in', ids)
-    .orderBy('is_primary', 'desc')
-    .orderBy('phone')
-    .execute()
-  const emails = await db
-    .selectFrom('contact_email')
-    .select(['contact_id', 'email as key'])
-    .where('contact_id', 'in', ids)
-    .orderBy('is_primary', 'desc')
-    .orderBy('email')
-    .execute()
-  const group = (list: { contact_id: string; key: string }[]) => {
-    const byContact = new Map<string, string[]>()
-    for (const { contact_id, key } of list) {
-      byContact.set(contact_id, [...(byContact.get(contact_id) ?? []), key])
-    }
-    return byContact
-  }
-  const phonesOf = group(phones)
-  const emailsOf = group(emails)
+  const keys = await keysOfContacts(db, ids)
   const custom = await visibleCustom(
     viewer,
     'contact',
@@ -500,8 +479,7 @@ export async function contactViews(
       row.possible_duplicate_of !== null && visibleDuplicates.has(row.possible_duplicate_of)
         ? row.possible_duplicate_of
         : null,
-    phones: phonesOf.get(row.id) ?? [],
-    emails: emailsOf.get(row.id) ?? [],
+    ...plainKeys(keys.get(row.id)),
     custom: custom[index] ?? {},
     ownerId: row.owner_id,
     pipedriveId: pipedrive.get(row.id) ?? null,
@@ -562,21 +540,8 @@ export async function lockContactKeys(
 
 /** Блокировки ключей (lockContactKeys) по записанным телефонам и email контакта `id`. */
 async function lockStoredKeys(ctx: Pick<ChangeAuthor, 'db' | 'projectId'>, id: string) {
-  const phones = await ctx.db
-    .selectFrom('contact_phone')
-    .select('phone')
-    .where('contact_id', '=', id)
-    .execute()
-  const emails = await ctx.db
-    .selectFrom('contact_email')
-    .select('email')
-    .where('contact_id', '=', id)
-    .execute()
-  await lockContactKeys(
-    ctx,
-    phones.map((row) => row.phone),
-    emails.map((row) => row.email),
-  )
+  const { phones, emails } = await keysOfContact(ctx.db, id)
+  await lockContactKeys(ctx, phones, emails)
 }
 
 /**
