@@ -623,16 +623,20 @@ describe('открытые задачи идут за сделкой', () => {
         const deal = await dealOf(from.id)
         const [task, open] = [await taskOf(deal, from.id), await taskOf(deal, from.id)]
         let completing: Promise<Response> | undefined
-        let giving: Promise<Response> | undefined
+        let giving: Promise<unknown> | undefined
         await h.owner.transaction().execute(async (trx) => {
           await sql`lock table task in share mode`.execute(trx)
           completing = complete(task)
           await lockWaiters(1)
-          giving = give(from, deal, to.id)
+          // Порцией, а не запросом: запрос повторил бы взаимную блокировку, и её не было бы видно.
+          giving = withProject(h.appDb, project, async (moving) => {
+            const ctx = { ...(await portion(moving, head)), params: { ownerId: to.id } }
+            await assignDeals.apply(moving, deal, ctx)
+          })
           await lockWaiters(2)
         })
         await json((await completing) as Response)
-        await json((await giving) as Response)
+        await giving
         expect(await owners(task, open)).toEqual([from.id, to.id])
       },
     )
