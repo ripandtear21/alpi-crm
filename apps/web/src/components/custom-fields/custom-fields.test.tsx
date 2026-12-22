@@ -10,7 +10,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
 import { I18nextProvider } from 'react-i18next'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createI18n } from '../../i18n/index.ts'
 import { axeViolations } from '../filter-menu/axe.ts'
 import { CustomFieldGroups, FILLED_ONLY_KEY } from './custom-field-groups.tsx'
@@ -372,6 +372,36 @@ describe('показ значений', () => {
       'Олена Коваль',
       'Петро Бондар (відключений)',
     ])
+  })
+
+  // Тикет crm-pipedrive-look/68: без права «користувачі і ролі» люди — из `/v1/deals/owners`.
+  it('без права «користувачі і ролі»: выбор — охват сделок; уже выбранный вне его не теряется', async () => {
+    const user = field('user')
+    const permissions = fullPermissions()
+    permissions.actions.users_roles = []
+    const { api } = renderGroups({ fields: [user], custom: { f_user: 'user-3' }, permissions })
+    const members = vi.spyOn(api, 'members')
+    const form = await openEditor(user.nameUk)
+    const select = within(form).getByLabelText(user.nameUk) as HTMLSelectElement
+    await waitFor(() =>
+      expect([...select.options].map((item) => item.textContent)).toEqual([
+        '—',
+        'Власник',
+        'Олена Коваль',
+        'Користувач',
+      ]),
+    )
+    expect(select.value).toBe('user-3')
+    await save(form)
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(api.saves).toEqual([])
+
+    const again = await openEditor(user.nameUk)
+    change(within(again).getByLabelText(user.nameUk), 'user-2')
+    await save(again)
+    await waitFor(() => expect(rowOf(user.code).textContent).toContain('Олена Коваль'))
+    expect(api.saves.map((item) => item.custom)).toEqual([{ f_user: 'user-2' }])
+    expect(members).not.toHaveBeenCalled()
   })
 })
 

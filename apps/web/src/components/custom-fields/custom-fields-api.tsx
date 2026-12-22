@@ -2,10 +2,12 @@ import type {
   FieldDefinitionSummary,
   FieldEntity,
   FieldGroupSummary,
-  MemberSummary,
+  FilterGroup,
+  Page,
 } from '@alpi/shared'
 import { createContext, type ReactNode, use } from 'react'
 import { projectHeaders } from '../project-switcher/projects-api.ts'
+import type { MembersSource } from './project-members.ts'
 
 // Запросы пользовательских полей для карточек (тикет crm-fields/06): группы и описания полей
 // сущности (`/api/v1/field-groups`, `/api/v1/fields` — тикеты 01 и 03: скрытые от роли группы и
@@ -39,13 +41,20 @@ export class CustomFieldsApiError extends Error {
   }
 }
 
-export interface CustomFieldsApi {
+export interface CustomFieldsApi extends MembersSource {
   /** Группы сущности по порядку, без скрытых от роли. */
   groups(projectId: string, entity: FieldEntity): Promise<FieldGroupSummary[]>
   /** Описания полей сущности вместе с архивными: лента показывает и их изменения. */
   fields(projectId: string, entity: FieldEntity): Promise<FieldDefinitionSummary[]>
-  /** Участники проекта — только с правом «пользователи і ролі: бачити», иначе 403. */
-  members(projectId: string): Promise<MemberSummary[]>
+  /**
+   * Имя владельца из списка контактов или организаций: строка записи, где он владелец, в охвате
+   * пользователя. Такой записи нет — null.
+   */
+  ownerName(
+    projectId: string,
+    entity: 'contact' | 'organization',
+    ownerId: string,
+  ): Promise<string | null>
   /**
    * Меняет значения записи: только переданные коды, null — убрать. Ответ — запись целиком,
    * как её отдаёт API сущности (в ней новый `custom`).
@@ -103,6 +112,16 @@ export function createCustomFieldsApi(
         `/v1/fields?${new URLSearchParams({ entity, includeArchived: 'true' })}`,
       ),
     members: (projectId) => send(projectId, 'GET', '/members'),
+    owners: (projectId) => send(projectId, 'GET', '/v1/deals/owners'),
+    ownerName: async (projectId, entity, ownerId) => {
+      const filter: FilterGroup = { and: [{ field: 'owner', op: 'eq', value: ownerId }] }
+      const page = await send<Page<{ ownerName: string | null }>>(
+        projectId,
+        'GET',
+        `/v1/${ENTITY_PATH[entity]}/list?${new URLSearchParams({ filter: JSON.stringify(filter), limit: '1' })}`,
+      )
+      return page.data[0]?.ownerName ?? null
+    },
     save: (projectId, entity, recordId, custom) =>
       send(projectId, 'PUT', `/v1/${ENTITY_PATH[entity]}/${encodeURIComponent(recordId)}`, {
         custom,

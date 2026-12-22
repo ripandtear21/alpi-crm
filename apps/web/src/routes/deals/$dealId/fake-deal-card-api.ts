@@ -7,6 +7,7 @@ import {
   ROLE_TEMPLATES,
   type RoleTemplateKey,
 } from '@alpi/shared'
+import type { ProjectOwner } from '../../../components/custom-fields/project-members.ts'
 import {
   type ContactCard,
   type DealCard,
@@ -50,6 +51,13 @@ export interface FakeDealCardApi extends DealCardApi {
   catalogue: ProductSummary[]
   /** null — список участников проекта отвечает 403 (нет права «пользователи и роли»). */
   memberList: MemberSummary[] | null
+  /**
+   * Кому можно передать сделку (`/v1/deals/owners`). undefined — сам пользователь и действующие
+   * участники `memberList`; null — запрос отвечает 403.
+   */
+  ownerList?: ProjectOwner[] | null
+  /** Имена ответственных в строках списка сделок (`ownerName`): id → имя. */
+  ownerNames: Record<string, string>
   me: ProjectAccess
   calls: string[]
   /**
@@ -271,6 +279,7 @@ export function fakeDealCardApi({
       },
     ],
     memberList: null,
+    ownerNames: {},
     me: accessOf(role),
     calls: [],
     required: {},
@@ -490,6 +499,18 @@ export function fakeDealCardApi({
     async members() {
       if (api.memberList === null) throw new DealCardApiError(403, 'PERMISSION_DENIED')
       return structuredClone(api.memberList)
+    },
+    async owners() {
+      if (api.ownerList === null) throw new DealCardApiError(403, 'PERMISSION_DENIED')
+      if (api.ownerList) return structuredClone(api.ownerList)
+      const others = (api.memberList ?? []).filter((m) => !m.disabled && m.userId !== USER_ID)
+      return [
+        { id: USER_ID, name: 'Власник' },
+        ...others.map((m) => ({ id: m.userId, name: m.name })),
+      ]
+    },
+    async ownerName(_projectId, ownerId) {
+      return api.ownerNames[ownerId] ?? null
     },
   }
   return api

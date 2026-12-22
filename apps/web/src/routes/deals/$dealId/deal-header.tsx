@@ -333,13 +333,12 @@ function Owner({
   const { t } = useTranslation('deal-card')
   const { deal, rights, api, projectId } = card
   const name = card.ownerName(deal.ownerId)
-  // Кому можно передать: участники проекта, если список доступен, иначе только себе.
-  const candidates = (card.members ?? [])
-    .filter((member) => !member.disabled)
-    .map((member) => ({ id: member.userId, name: member.name }))
-  if (!candidates.some((candidate) => candidate.id === card.user.id)) {
-    candidates.unshift({ id: card.user.id, name: card.user.name })
-  }
+  // Кому можно передать — ровно те, кого предлагает ячейка «Відповідальний» списка сделок (тикет
+  // crm-pipedrive-look/68); списка нет (грузится или отказ) — только себе. Нынешний
+  // ответственный вне списка (отключён) остаётся пунктом, но не выбирается.
+  const candidates = card.owners?.map((member) => ({ id: member.userId, name: member.name })) ?? [
+    { id: card.user.id, name: card.user.name },
+  ]
   if (deal.ownerId !== null && !candidates.some((candidate) => candidate.id === deal.ownerId)) {
     candidates.push({ id: deal.ownerId, name })
   }

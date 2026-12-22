@@ -24,8 +24,9 @@ import {
   ContactsApiError,
 } from '../contact-form/contacts-api.ts'
 import { CustomFieldGroups } from '../custom-fields/custom-field-groups.tsx'
-import { customOf, useCustomFieldsApi } from '../custom-fields/custom-fields-api.tsx'
+import { customOf, ENTITY_PATH, useCustomFieldsApi } from '../custom-fields/custom-fields-api.tsx'
 import type { FieldMember } from '../custom-fields/field-editor.tsx'
+import { useOwnerName, useProjectMembers } from '../custom-fields/project-members.ts'
 import { projectQueryKey, useProjectCode } from '../project-switcher/current-project.tsx'
 import '../contact-form/record-card.css'
 import './record-fields.css'
@@ -653,6 +654,9 @@ function OrganizationRow({
 /** «Власник» записи (тикет crm-pipedrive-look/46): контакт и организация. */
 export interface OwnerFieldProps {
   projectId: string
+  entity: 'contact' | 'organization'
+  /** Права роли: от них зависит, откуда брать людей. */
+  permissions: RolePermissions
   /** Владелец записи; null — нет. */
   ownerId: string | null
   /** Вошедший пользователь: его имя известно и без списка участников. */
@@ -670,26 +674,37 @@ const NO_OWNER = 'no-owner'
  * Владелец записи в шапке страницы контакта и организации, как в Pipedrive (тикет
  * crm-pipedrive-look/56): «Власник: имя ▾». С правом изменять запись — меню: действующие
  * участники проекта и «Без власника», выбор сохраняется сразу, без окна. Без права — та же
- * надпись без «▾», только чтение. Список участников — `/members` (право «користувачі і ролі:
- * бачити»); без него — только вошедший пользователь и текущий владелец («Інший менеджер»).
+ * надпись без «▾», только чтение. Люди — по праву роли (useProjectMembers, тикет 68): все
+ * участники или действующие в охвате сделок. Имя владельца вне этого списка — из строки списка
+ * контактов или организаций; сервер его не отдал — «Інший менеджер».
  */
-export function OwnerField({ projectId, ownerId, user, canEdit, save }: OwnerFieldProps) {
+export function OwnerField({
+  projectId,
+  entity,
+  permissions,
+  ownerId,
+  user,
+  canEdit,
+  save,
+}: OwnerFieldProps) {
   const { t } = useTranslation('contact-card')
   const fieldsApi = useCustomFieldsApi()
   const contactError = useContactError()
   const [error, setError] = useState<FormError | null>(null)
-  // Тот же список и ключ, что у карточки сделки: без права «користувачі і ролі» — 403, и тогда
-  // известны только вошедший пользователь и id текущего владельца.
-  const members = useQuery({
-    queryKey: projectQueryKey(projectId, 'members'),
-    queryFn: () => fieldsApi.members(projectId),
-    retry: false,
+  const people = useProjectMembers(fieldsApi, projectId, permissions)
+  const listedName = useOwnerName({
+    projectId,
+    entity: ENTITY_PATH[entity],
+    ownerId,
+    userId: user.userId,
+    known: people,
+    load: (id) => fieldsApi.ownerName(projectId, entity, id),
   })
   const nameOf = (id: string) =>
-    members.data?.find((member) => member.userId === id)?.name ??
-    (id === user.userId ? user.name : t('side.ownerHidden'))
-  const choices: { id: string; name: string }[] = members.data
-    ? members.data.filter((m) => !m.disabled).map((m) => ({ id: m.userId, name: m.name }))
+    people.members?.find((member) => member.userId === id)?.name ??
+    (id === user.userId ? user.name : (listedName ?? t('side.ownerHidden')))
+  const choices: { id: string; name: string }[] = people.members
+    ? people.members.filter((m) => !m.disabled).map((m) => ({ id: m.userId, name: m.name }))
     : user.disabled
       ? []
       : [{ id: user.userId, name: user.name }]

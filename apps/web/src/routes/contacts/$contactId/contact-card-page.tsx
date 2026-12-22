@@ -152,7 +152,7 @@ function ContactCardScreen({
     enabled: dialog === 'deal',
     retry: false,
   })
-  const describeCustom = useDescribeCustomChange(projectId, 'contact')
+  const describeCustom = useDescribeCustomChange(projectId, 'contact', access.data?.permissions)
   const describeOrganization = useDescribeOrganizationChange({
     api,
     projectId,
@@ -244,6 +244,8 @@ function ContactCardScreen({
         <div className="record-card__actions">
           <OwnerField
             projectId={projectId}
+            entity="contact"
+            permissions={access.data.permissions}
             ownerId={record.ownerId ?? null}
             user={{ userId: user.id, name: user.name, disabled: false }}
             canEdit={rights.contactEdit}

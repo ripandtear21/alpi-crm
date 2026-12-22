@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   ContactsApiError,
   type OrganizationRecord,
@@ -1044,6 +1044,68 @@ describe('карточка контакта: владелец в шапке (т�
     fireEvent.click(await ownerButton('Арсен Тестовий'))
     await screen.findByRole('menu')
     expect(await axeViolations(await pageHead())).toEqual([])
+  })
+})
+
+// Без права «користувачі і ролі» (тикет crm-pipedrive-look/68): люди — из `/v1/deals/owners`,
+// имя владельца, которого там нет, — из строки списка контактов; `/members` не запрашивается.
+describe('карточка контакта: владелец без права «користувачі і ролі»', () => {
+  function limited(role: 'manager' | 'teamlead', owners: string[]) {
+    const api = fakeContactsApi({
+      access: accessOf(role),
+      contacts: [sampleContact({ ownerId: 'user-2' })],
+    })
+    const fields = fakeCustomFieldsApi({ members: null })
+    fields.ownerList = MEMBERS.filter((m) => owners.includes(m.userId)).map((m) => ({
+      id: m.userId,
+      name: m.name,
+    }))
+    return { api, fields, members: vi.spyOn(fields, 'members') }
+  }
+
+  it('менеджер видит имя владельца вне охвата сделок; выбрать может только себя', async () => {
+    const { api, fields, members } = limited('manager', ['user-1'])
+    fields.ownerNames = { 'contact:user-2': 'Арсен Тестовий' }
+    await renderCard({ api, fields })
+    fireEvent.click(await ownerButton('Арсен Тестовий'))
+    const menu = await screen.findByRole('menu')
+    expect(menuItems(menu)).toEqual([
+      ['Власник', null],
+      ['Арсен Тестовий', 'true'],
+      ['Без власника', null],
+    ])
+    fireEvent.click(within(menu).getByRole('menuitem', { name: 'Власник' }))
+    await waitFor(() => expect(api.contacts[0]?.ownerId).toBe('user-1'))
+    expect(members).not.toHaveBeenCalled()
+  })
+
+  it('тимлид выбирает владельца среди своей команды', async () => {
+    const { api, fields, members } = limited('teamlead', ['user-1', 'user-2', 'user-3'])
+    const ownerName = vi.spyOn(fields, 'ownerName')
+    await renderCard({ api, fields })
+    fireEvent.click(await ownerButton('Арсен Тестовий'))
+    const menu = await screen.findByRole('menu')
+    expect(menuItems(menu)).toEqual([
+      ['Власник', null],
+      ['Арсен Тестовий', 'true'],
+      ['Богдана Вигадана', null],
+      ['Без власника', null],
+    ])
+    fireEvent.click(within(menu).getByRole('menuitem', { name: 'Богдана Вигадана' }))
+    await waitFor(() => expect(api.contacts[0]?.ownerId).toBe('user-3'))
+    expect(ownerName).not.toHaveBeenCalled()
+    expect(members).not.toHaveBeenCalled()
+  })
+
+  it('без права смотреть сделки список людей не запрашивается; имя — из списка контактов', async () => {
+    const { api, fields, members } = limited('manager', [])
+    api.me.permissions.actions.deals = []
+    fields.ownerNames = { 'contact:user-2': 'Арсен Тестовий' }
+    const owners = vi.spyOn(fields, 'owners')
+    await renderCard({ api, fields })
+    expect(await ownerButton('Арсен Тестовий')).toBeTruthy()
+    expect(owners).not.toHaveBeenCalled()
+    expect(members).not.toHaveBeenCalled()
   })
 })
 

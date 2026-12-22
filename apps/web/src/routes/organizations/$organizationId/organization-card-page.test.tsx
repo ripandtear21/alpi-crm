@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   CONTACT_ID,
   type FakeContactsApi,
@@ -231,6 +231,33 @@ describe('карточка организации: контакты и сдел�
     fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
     await waitFor(() => expect(api.calls).toEqual(['createContact']))
   })
+
+  // Тикет crm-pipedrive-look/68: `/members` без права «користувачі і ролі» не запрашивается.
+  it('новый контакт: менеджеру поле «користувач» предлагает людей его охвата', async () => {
+    const group = fieldGroup({ entity: 'contact' })
+    const fields = fakeCustomFieldsApi({
+      members: null,
+      groups: [group],
+      fields: [
+        fieldDef({
+          groupId: group.id,
+          entity: 'contact',
+          code: 'curator',
+          nameUk: 'Куратор',
+          type: 'user',
+          required: { mode: 'always' },
+        }),
+      ],
+    })
+    fields.ownerList = [{ id: 'user-1', name: 'Власник' }]
+    const members = vi.spyOn(fields, 'members')
+    await renderCard({ api: fakeContactsApi({ access: accessOf('manager') }), fields })
+    fireEvent.click(screen.getByRole('button', { name: '+ Новий контакт' }))
+    const form = await screen.findByRole('form', { name: 'Новий контакт' })
+    const curator = await within(form).findByRole('combobox', { name: 'Куратор' })
+    expect(await within(curator).findByRole('option', { name: 'Власник' })).toBeTruthy()
+    expect(members).not.toHaveBeenCalled()
+  })
 })
 
 describe('карточка организации: удаление', () => {
@@ -376,6 +403,26 @@ describe('карточка организации: владелец в шапк�
     expect(await within(head).findByText('Богдана Вигадана')).toBeTruthy()
     expect(head.querySelector('.record-card__owner')?.textContent).toBe('Власник: Богдана Вигадана')
     expect(within(head).queryByRole('button', { name: /^Власник:/ })).toBeNull()
+  })
+
+  it('менеджер без права «користувачі і ролі»: имя — из списка организаций, `/members` не запрашивается', async () => {
+    const fields = fakeCustomFieldsApi({ members: null })
+    fields.ownerList = [{ id: 'user-1', name: 'Власник' }]
+    fields.ownerNames = { 'organization:user-2': 'Арсен Тестовий' }
+    const members = vi.spyOn(fields, 'members')
+    await renderCard({ api: withOwner('user-2', accessOf('manager')), fields })
+    fireEvent.click(await ownerButton('Арсен Тестовий'))
+    const menu = await screen.findByRole('menu')
+    expect(
+      within(menu)
+        .getAllByRole('menuitem')
+        .map((item) => [item.textContent, item.getAttribute('aria-disabled')]),
+    ).toEqual([
+      ['Власник', null],
+      ['Арсен Тестовий', 'true'],
+      ['Без власника', null],
+    ])
+    expect(members).not.toHaveBeenCalled()
   })
 
   it('axe: шапка с открытым меню владельца — без нарушений', async () => {
