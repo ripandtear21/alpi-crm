@@ -1,7 +1,8 @@
 # `pnpm seed`: повторный запуск вечером не добавляет лишних задач
 
 Type: task
-Status: claimed 2026-12-22T19:41Z
+Status: done 2026-12-22T20:17Z
+PR: #423
 Branch: crm-build-21-seed-tasks-time
 Blocked by: —
 Source: находка при проверке crm-pipedrive-look/78 (PR #421), 2026-12-22; решение агента-оркестратора в рамках поручения управляющей сессии, не решение владельца: владелец может изменить
@@ -26,7 +27,9 @@ Source: находка при проверке crm-pipedrive-look/78 (PR #421), 
 
 - [ ] Тест: ключи задач одинаковы для моментов по всем суткам, в том числе вокруг половины часа поздним вечером.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/seed/tasks-plan.test.ts` exit 0 (7 tests, 5 прогонов; на прежнем коде новый тест красный) · mac - · db8108bf65e542496312510cb5a88b2f58970dca
+  - evidence: review pass · PR #423 · - - · c9de20259b6d289bc8a71b72c3bcd8788395dbbe
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51155897017 · ci - · c9de20259b6d289bc8a71b72c3bcd8788395dbbe
 
 Проверка: линза правильности (`correctness`).
 
