@@ -53,6 +53,7 @@ import {
   dealValueEditors,
   type ValueEditor,
 } from '../$dealId/deal-sidebar.tsx'
+import { dropDealCache } from '../$dealId/handed-over.tsx'
 import { customColumn, relatedColumn } from './custom-values.ts'
 import {
   type ContactRow,
@@ -472,7 +473,11 @@ export function useDealInlineEdit({
         ),
         save: async (draft) => {
           const ownerId = asText(draft) === '' ? null : asText(draft)
-          await updateDeal(row, { ownerId })
+          await api.updateDeal(projectId, row.id, { ownerId })
+          // Своя сделка могла уйти из охвата: открытая раньше карточка перечитается, а не
+          // покажет по «назад» прежние данные.
+          if (rights.transferToAnyone) dropDealCache(queryClient, projectId, row.id)
+          await refresh()
           const name = choices.find((owner) => owner.id === ownerId)?.name
           if (rights.transferToAnyone && name !== undefined) {
             onTransferred(t('inline.transferred', { title: row.title, name }))

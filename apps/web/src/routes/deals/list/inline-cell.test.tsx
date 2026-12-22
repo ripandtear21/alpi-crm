@@ -12,7 +12,11 @@ import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, it } from 'vitest'
 import { axeViolations } from '../../../components/filter-menu/axe.ts'
 import { MENU_ORGANIZATION } from '../../../components/filter-menu/fake-filter-menu-api.ts'
-import { fakeProjectsApi } from '../../../components/project-switcher/fake-projects-api.ts'
+import { projectQueryKey } from '../../../components/project-switcher/current-project.tsx'
+import {
+  fakeProjectsApi,
+  PROJECT_ALPI,
+} from '../../../components/project-switcher/fake-projects-api.ts'
 import { createI18n } from '../../../i18n/index.ts'
 import { createAppRouter } from '../../../router.tsx'
 import { fakeAuthApi } from '../../auth/fake-auth-api.ts'
@@ -85,6 +89,7 @@ async function renderList(api: FakeListsApi) {
     </I18nextProvider>,
   )
   await screen.findByRole('heading', { level: 1 })
+  return queryClient
 }
 
 const table = () => screen.findByRole('table', { name: /за фільтром/ })
@@ -223,7 +228,14 @@ describe('правка в ячейке списка сделок (тикет crm
       await update(...args)
       api.rows.deals = api.rows.deals.filter((row) => row.ownerId === LIST_ME.id)
     }
-    await renderList(api)
+    const queryClient = await renderList(api)
+    // Карточку этой сделки и её контакт открывали раньше: «назад» не должно их показать.
+    const seen = [
+      projectQueryKey(PROJECT_ALPI.id, 'deal', deal.id),
+      projectQueryKey(PROJECT_ALPI.id, 'contact', 'contact-1'),
+      projectQueryKey(PROJECT_ALPI.id, 'lists', 'contacts', 'rows'),
+    ]
+    for (const queryKey of seen) queryClient.setQueryData(queryKey, 'прежние данные')
     fireEvent.click(await pencil('Альфа', 'Відповідальний'))
     // Без общей очереди: в неё сервер без «передачи сделок» не вернёт.
     await waitFor(async () =>
@@ -235,6 +247,7 @@ describe('правка в ячейке списка сделок (тикет crm
     expect(
       await screen.findByText('Угоду «Альфа» передано. Новий відповідальний — Остап Тестовий.'),
     ).toBeTruthy()
+    for (const queryKey of seen) expect(queryClient.getQueryData(queryKey)).toBeUndefined()
     expect(screen.queryByRole('row', { name: /Альфа/ })).toBeNull()
     expect(screen.getByRole('row', { name: /Бета/ })).toBeTruthy()
     expect(screen.queryByRole('alert')).toBeNull()

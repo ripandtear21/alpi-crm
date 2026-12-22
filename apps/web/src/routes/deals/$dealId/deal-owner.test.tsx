@@ -236,6 +236,12 @@ describe('ответственный передаёт свою сделку (т�
     return api
   }
 
+  /** Контакты, чьи данные есть в кэше. */
+  const cachedContacts = (queryClient: QueryClient) =>
+    queryClient
+      .getQueriesData({ queryKey: projectQueryKey(PROJECT_ALPI.id, 'contact') })
+      .filter(([, data]) => data !== undefined)
+
   it('менеджер: в меню своей сделки — все действующие участники, без общей очереди', async () => {
     await renderCard(manager())
     await waitFor(async () => {
@@ -306,6 +312,9 @@ describe('ответственный передаёт свою сделку (т�
     async (language, title, text, back) => {
       const api = leavesScope(manager())
       const { queryClient } = await renderCard(api, { language })
+      await waitFor(() => expect(cachedContacts(queryClient)).toHaveLength(2))
+      const contacts = projectQueryKey(PROJECT_ALPI.id, 'lists', 'contacts', 'rows')
+      queryClient.setQueryData(contacts, 'строки списка контактов')
       fireEvent.click(await screen.findByRole('button', { name: /^Власник — / }))
       fireEvent.click(await screen.findByRole('menuitem', { name: 'Дарина Стороння' }))
       const heading = await screen.findByRole('heading', { level: 1, name: title })
@@ -316,6 +325,9 @@ describe('ответственный передаёт свою сделку (т�
           queryClient.getQueryData(projectQueryKey(PROJECT_ALPI.id, 'deal', DEAL_ID)),
         ).toBeUndefined(),
       )
+      // Контакты — и основной, и участники; список контактов тоже перечитается.
+      expect(cachedContacts(queryClient)).toEqual([])
+      expect(queryClient.getQueryData(contacts)).toBeUndefined()
       expect(screen.getByRole('heading', { level: 1, name: title })).toBeTruthy()
       expect(screen.queryByRole('alert')).toBeNull()
       expect(document.body.textContent).not.toContain('Ірина Мельник')
@@ -343,6 +355,13 @@ describe('ответственный передаёт свою сделку (т�
     })
     expect(await screen.findByRole('heading', { level: 1, name: 'Угоду передано' })).toBeTruthy()
     expect(document.body.textContent).not.toContain('Ірина Мельник')
+    await waitFor(() =>
+      expect(
+        queryClient.getQueryData(projectQueryKey(PROJECT_ALPI.id, 'deal', DEAL_ID)),
+      ).toBeUndefined(),
+    )
+    expect(cachedContacts(queryClient)).toEqual([])
+    expect(screen.getByRole('heading', { level: 1, name: 'Угоду передано' })).toBeTruthy()
   })
 
   it('действие закончилось, лента и сделка больше не запрашиваются: 404 на них не приходит', async () => {

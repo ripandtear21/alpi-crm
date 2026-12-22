@@ -12,25 +12,21 @@ import { timelineQueryKey } from '../../../components/timeline/timeline.tsx'
 // вместо карточки — сообщение, что передача прошла, а не экран «немає доступу».
 
 /**
- * Забыть ответы о сделке, которая больше не видна: сама сделка, её лента и контакт, а с ними
- * закрытые сейчас канбан и списки — иначе «назад» на миг показал бы её строку.
+ * Забыть ответы о сделке, которая больше не видна: сама сделка, её лента и карточки контактов, а
+ * с ними закрытые сейчас канбан и списки — иначе «назад» на миг показал бы прежние данные.
+ * Контакты — все: участников сделки ячейка списка не знает, а лишние просто перечитаются.
  */
-export function dropDealCache(
-  queryClient: QueryClient,
-  projectId: string,
-  dealId: string,
-  contactId: string | undefined,
-) {
+export function dropDealCache(queryClient: QueryClient, projectId: string, dealId: string) {
   for (const queryKey of [
     projectQueryKey(projectId, 'deal', dealId),
     timelineQueryKey(projectId, 'deals', dealId),
-    projectQueryKey(projectId, 'contact', contactId),
+    projectQueryKey(projectId, 'contact'),
   ]) {
     queryClient.removeQueries({ queryKey })
   }
   for (const queryKey of [
     projectQueryKey(projectId, 'deals'),
-    projectQueryKey(projectId, 'lists', 'deals'),
+    projectQueryKey(projectId, 'lists'),
   ]) {
     queryClient.removeQueries({ queryKey, type: 'inactive' })
   }

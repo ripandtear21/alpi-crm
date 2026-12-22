@@ -1,7 +1,9 @@
-import { randomInt } from 'node:crypto'
+import { randomInt, randomUUID } from 'node:crypto'
+import { withProject } from '@alpi/db'
 import type { TeamSummary } from '@alpi/shared'
 import { sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { loadMemberAccess } from '../roles/access.ts'
 import {
   type ApiHarness,
   type Method,
@@ -10,6 +12,7 @@ import {
 } from '../testing/api-harness.ts'
 import { problemOf } from '../testing/problem.ts'
 import type { DealOwner } from './board.ts'
+import { assignDeals } from './bulk.ts'
 import type { DealView } from './store.ts'
 
 // Ответственный передаёт свою сделку (тикет crm-pipedrive-look/78): любому действующему участнику
@@ -372,16 +375,16 @@ describe('ответственный передаёт свою сделку', ()
   })
 
   describe('одновременная передача', () => {
-    /** Ждёт, пока запрос ждёт блокировку строки, — не дольше 10 секунд. */
-    async function lockWaiter() {
+    /** Ждёт, пока блокировку ждут `count` запросов, — не дольше 10 секунд. */
+    async function lockWaiters(count = 1) {
       const deadline = Date.now() + 10_000
       for (;;) {
         const { rows } = await sql<{ waiting: number }>`
           select count(*)::int as waiting from pg_stat_activity
           where datname = current_database() and wait_event_type = 'Lock'
         `.execute(h.owner)
-        if ((rows[0]?.waiting ?? 0) >= 1) return
-        if (Date.now() > deadline) throw new Error('запрос не дошёл до блокировки строки')
+        if ((rows[0]?.waiting ?? 0) >= count) return
+        if (Date.now() > deadline) throw new Error('запрос не дошёл до блокировки')
         await new Promise((resolve) => setTimeout(resolve, 10))
       }
     }
@@ -396,7 +399,7 @@ describe('ответственный передаёт свою сделку', ()
           .where('id', '=', dealId)
           .execute()
         answer = request()
-        await lockWaiter()
+        await lockWaiters()
       })
       return answer as Promise<Response>
     }
@@ -419,6 +422,112 @@ describe('ответственный передаёт свою сделку', ()
         }
       },
     )
+
+    // Отключение нового ответственного в ту же секунду (HAS_OPEN_DEALS: у отключённого участника
+    // открытых сделок нет). Порядок запросов задаёт блокировка таблицы, а не случай.
+    const disable = (userId: string) => call(admin, 'POST', `/members/${userId}/disable`)
+    const added: string[] = []
+    async function newManager() {
+      const user = await h.signIn()
+      await h.addMember(project, user.id, 'manager')
+      added.push(user.id)
+      return user
+    }
+    // Списки людей ниже ждут только участников из beforeAll.
+    afterAll(async () => {
+      await h.owner
+        .updateTable('project_member')
+        .set({ disabled_at: new Date() })
+        .where('user_id', 'in', added)
+        .execute()
+    })
+    const isDisabled = async (userId: string) =>
+      (
+        await h.owner
+          .selectFrom('project_member')
+          .select('disabled_at')
+          .where('project_id', '=', project)
+          .where('user_id', '=', userId)
+          .executeTakeFirstOrThrow()
+      ).disabled_at !== null
+
+    it.each(PATHS)(
+      'участника отключают раньше (%s /v1/deals/:id%s): передача ждёт и отвечает 422',
+      async (...path) => {
+        const leaving = await newManager()
+        const deal = await dealOf(manager.id)
+        let disabling: Promise<Response> | undefined
+        let giving: Promise<Response> | undefined
+        await h.owner.transaction().execute(async (trx) => {
+          // Отключение записано, но не закончено: ждёт журнал.
+          await sql`lock table audit_log in share mode`.execute(trx)
+          disabling = disable(leaving.id)
+          await lockWaiters(1)
+          giving = give(manager, deal.id, leaving.id, path)
+          await lockWaiters(2)
+        })
+        expect((await disabling)?.status).toBe(200)
+        expect(await refusal((await giving) as Response)).toEqual([422, 'OWNER_NOT_MEMBER'])
+        expect(await ownerOf(deal.id)).toBe(manager.id)
+      },
+    )
+
+    it.each(PATHS)(
+      'участнику передают раньше (%s /v1/deals/:id%s): отключение ждёт и видит сделку',
+      async (...path) => {
+        const receiver = await newManager()
+        const deal = await dealOf(manager.id)
+        let disabling: Promise<Response> | undefined
+        let giving: Promise<Response> | undefined
+        await h.owner.transaction().execute(async (trx) => {
+          // Участник проверен, запись сделки ждёт таблицу; строку сделки прочитать можно.
+          await sql`lock table deal in share mode`.execute(trx)
+          giving = give(manager, deal.id, receiver.id, path)
+          await lockWaiters(1)
+          disabling = disable(receiver.id)
+          // Не ждёт передачу — успеет закончиться: тогда ответ 200, а не 409.
+          await Promise.race([lockWaiters(2), disabling])
+        })
+        expect((await giving)?.status).toBe(200)
+        expect(await json((await disabling) as Response, 409)).toEqual({
+          code: 'HAS_OPEN_DEALS',
+          details: { count: 1 },
+        })
+        expect(await isDisabled(receiver.id)).toBe(false)
+        expect(await ownerOf(deal.id)).toBe(receiver.id)
+      },
+    )
+
+    it('вместе с массовой передачей и отключением: взаимной блокировки нет', async () => {
+      const receiver = await newManager()
+      const first = await dealOf(manager.id)
+      const second = await dealOf(manager.id)
+      let disabling: Promise<Response> | undefined
+      await withProject(h.appDb, project, async (trx) => {
+        // Порция массовой передачи: каждая запись — «сделка, потом участник».
+        const access = await loadMemberAccess(trx, admin.id)
+        if (!access) throw new Error('администратор не участник проекта')
+        const ctx = {
+          bulkJobId: randomUUID(),
+          initiatorId: admin.id,
+          access,
+          viewer: { userId: admin.id, teamUserIds: [] },
+          params: { ownerId: receiver.id },
+        }
+        await assignDeals.apply(trx, first.id, ctx)
+        disabling = disable(receiver.id)
+        await lockWaiters(1)
+        // Отключение уже ждёт порцию, а одиночная передача его не ждёт. Ждала бы она, держа
+        // вторую сделку, — порция, дойдя до этой сделки, замкнула бы круг (40P01).
+        const res = await give(manager, second.id, receiver.id)
+        expect(res.status).toBe(200)
+        await assignDeals.apply(trx, second.id, ctx)
+      })
+      expect(await json((await disabling) as Response, 409)).toEqual({
+        code: 'HAS_OPEN_DEALS',
+        details: { count: 2 },
+      })
+    })
   })
 
   describe('GET /v1/deals/owners', () => {

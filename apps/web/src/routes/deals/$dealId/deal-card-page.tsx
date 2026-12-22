@@ -277,7 +277,16 @@ export function DealCardScreen({
     )
   }
 
-  if (handed && (handed.gone || isMissing(deal.error))) return <HandedOverNotice name={handed.to} />
+  // Уход показало следующее чтение: прежние данные из кэша убираются и тогда. Эффект — после всех
+  // запросов экрана: запрос, чей эффект идёт позже, тут же загрузил бы убранный контакт снова.
+  const goneLater = handed !== null && !handed.gone && isMissing(deal.error)
+  useEffect(() => {
+    if (!goneLater) return
+    setHanded((last) => last && { ...last, gone: true })
+    dropDealCache(queryClient, projectId, dealId)
+  }, [goneLater, queryClient, projectId, dealId])
+
+  if (handed && (handed.gone || goneLater)) return <HandedOverNotice name={handed.to} />
   if (deal.isError) {
     const failure = deal.error instanceof DealCardApiError ? deal.error : null
     if (failure?.status === 404 && failure.code === 'DEAL_MERGED') {
@@ -329,7 +338,7 @@ export function DealCardScreen({
       }
       return changed
     })
-    if (gone) dropDealCache(queryClient, projectId, dealId, primaryContactId)
+    if (gone) dropDealCache(queryClient, projectId, dealId)
     return failure
   }
 

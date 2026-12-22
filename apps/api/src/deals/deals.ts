@@ -368,11 +368,15 @@ async function resolveOwner(
     }
   }
   if (requested === null) return ok(null)
+  // FOR SHARE, как у массовой передачи (bulk.ts, transfer.ts): отключение участника (FOR UPDATE)
+  // ждёт конца транзакции и видит эту сделку, а уже отключённый — отказ. Порядок тот же, что у
+  // них: сделка, потом участник; отключение сделок не блокирует.
   const member = await ctx.db
     .selectFrom('project_member')
     .select('user_id')
     .where('user_id', '=', requested)
     .where('disabled_at', 'is', null)
+    .forShare()
     .executeTakeFirst()
   return member ? ok(requested) : refuse(422, 'OWNER_NOT_MEMBER')
 }
