@@ -6,11 +6,15 @@ import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { ContactsApiError } from '../../../components/contact-form/contacts-api.ts'
+import {
+  ContactsApiError,
+  type OrganizationRecord,
+} from '../../../components/contact-form/contacts-api.ts'
 import {
   CONTACT_ID,
   type FakeContactsApi,
   fakeContactsApi,
+  ORGANIZATION_ID,
   OTHER_CONTACT_ID,
   PIPELINE_ID,
   STAGE_DECISION,
@@ -26,7 +30,11 @@ import {
   fieldGroup,
 } from '../../../components/custom-fields/fake-custom-fields-api.ts'
 import { axeViolations } from '../../../components/filter-menu/axe.ts'
-import { fakeProjectsApi } from '../../../components/project-switcher/fake-projects-api.ts'
+import { projectQueryKey } from '../../../components/project-switcher/current-project.tsx'
+import {
+  fakeProjectsApi,
+  PROJECT_ALPI,
+} from '../../../components/project-switcher/fake-projects-api.ts'
 import {
   type FakeTasksApi,
   fakeTask,
@@ -40,6 +48,7 @@ import {
 import { createI18n } from '../../../i18n/index.ts'
 import { createAppRouter } from '../../../router.tsx'
 import { fakeAuthApi } from '../../auth/fake-auth-api.ts'
+import { accessOf } from '../../deals/$dealId/fake-deal-card-api.ts'
 import {
   type FakeRegistrationsApi,
   fakeRegistrationsApi,
@@ -62,6 +71,7 @@ async function renderCard({
   registrations = fakeRegistrationsApi(),
   timeline = fakeTimelineApi(),
   tasks = fakeTasksApi(),
+  queryClient = new QueryClient(),
 }: {
   api?: FakeContactsApi
   kanban?: FakeDealsApi
@@ -76,8 +86,9 @@ async function renderCard({
   timeline?: FakeTimelineApi
   /** Задачи (тикет crm-tasks/06): клиент задач «Фокуса» и окна задачи. */
   tasks?: FakeTasksApi
+  /** Кэш запросов: тест кладёт в него ответ, полученный до открытия карточки. */
+  queryClient?: QueryClient
 } = {}) {
-  const queryClient = new QueryClient()
   const router = createAppRouter({
     history: createMemoryHistory({ initialEntries: [`/p/alpi/contacts/${contactId}`] }),
     auth: fakeAuthApi(),
@@ -103,7 +114,7 @@ async function renderCard({
     </I18nextProvider>,
   )
   await screen.findByRole('heading', { level: 1 })
-  return { api, kanban, router, merges }
+  return { api, kanban, router, merges, queryClient }
 }
 
 /** CSS страницы из файлов: happy-dom считает каскад, но не раскладку. */
@@ -442,6 +453,120 @@ describe('карточка контакта: пользовательские п
   })
 })
 
+// Тикет crm-pipedrive-look/70: название — только той организации, которую API отдаёт этому
+// пользователю (GET /v1/organizations/:id); иначе прежнее «інша організація».
+describe('карточка контакта: смена организации в истории', () => {
+  const CLOSED_ID = '00000000-0000-4000-9400-0000000000d9'
+
+  /** Карточка со строкой истории «before → after»; `asked` — организации, которые запросили. */
+  async function renderChange(
+    api: FakeContactsApi,
+    before: string | null,
+    after: string | null,
+    cache = new QueryClient(),
+  ) {
+    const asked: string[] = []
+    const { organization } = api
+    api.organization = (projectId, id) => {
+      asked.push(id)
+      return organization(projectId, id)
+    }
+    const timeline = fakeTimelineApi([
+      {
+        kind: 'change',
+        id: '00000000-0000-4000-9300-700000000001',
+        occurredAt: '2026-11-06T10:00:00.000Z',
+        actorId: 'user-1',
+        actorName: 'Власник',
+        change: { field: 'organizationId', before, after },
+      },
+    ])
+    const { queryClient } = await renderCard({ api, timeline, queryClient: cache })
+    const list = await screen.findByRole('list', { name: 'Історія' })
+    const row = () => list.querySelector('.timeline__change')?.textContent
+    return { row, asked, queryClient }
+  }
+
+  it('видимая организация — названием, удалённая или закрытая — «інша організація»', async () => {
+    const api = fakeContactsApi()
+    const { row } = await renderChange(api, CLOSED_ID, ORGANIZATION_ID)
+    await waitFor(() => expect(row()).toBe('Організація: інша організація → ТОВ Вигадана'))
+  })
+
+  it('организации не было — прочерк', async () => {
+    const { row } = await renderChange(fakeContactsApi(), null, ORGANIZATION_ID)
+    await waitFor(() => expect(row()).toBe('Організація: — → ТОВ Вигадана'))
+  })
+
+  it('без права «організації: бачити» названия нет, и лента его не запрашивает', async () => {
+    const access = accessOf('admin')
+    access.isAdmin = false
+    access.permissions.actions.organizations = []
+    const api = fakeContactsApi({
+      access,
+      contacts: [sampleContact({ organizationId: null })],
+    })
+    const { row, asked } = await renderChange(api, null, ORGANIZATION_ID)
+    await waitFor(() => expect(row()).toBe('Організація: — → інша організація'))
+    expect(asked).toEqual([])
+  })
+
+  it('организацию закрыли после показа — перечитанная лента названия не держит', async () => {
+    const api = fakeContactsApi({ contacts: [sampleContact({ organizationId: null })] })
+    const { row, asked, queryClient } = await renderChange(api, null, ORGANIZATION_ID)
+    await waitFor(() => expect(row()).toBe('Організація: — → ТОВ Вигадана'))
+    api.organizations = []
+    void queryClient.invalidateQueries({
+      predicate: ({ queryKey }) => queryKey.includes('organization'),
+    })
+    await waitFor(() => expect(row()).toBe('Організація: — → інша організація'))
+    expect(asked).toEqual([ORGANIZATION_ID, ORGANIZATION_ID])
+  })
+
+  // Выход из учётной записи кэш не чистит: в нём может лежать название, открытое другому.
+  describe('в кэше — название, полученное до открытия карточки', () => {
+    const STALE = 'Стара назва'
+
+    /** Карточка, у которой ответ об организации приходит, когда скажет тест. */
+    async function renderStale() {
+      let resolve: (record: OrganizationRecord) => void = () => {}
+      let reject: (error: Error) => void = () => {}
+      const answer = new Promise<OrganizationRecord>((done, fail) => {
+        resolve = done
+        reject = fail
+      })
+      const api = fakeContactsApi({ contacts: [sampleContact({ organizationId: null })] })
+      const [organization] = api.organizations as [OrganizationRecord]
+      api.organization = () => answer
+      const cache = new QueryClient()
+      const key = projectQueryKey(PROJECT_ALPI.id, 'organization', ORGANIZATION_ID)
+      cache.setQueryData(key, { ...organization, name: STALE })
+      const { row } = await renderChange(api, null, ORGANIZATION_ID, cache)
+      return { row, cache, key, resolve, reject }
+    }
+
+    it('ответа ещё нет — «інша організація», после ответа — название из него', async () => {
+      const { row, cache, key, resolve } = await renderStale()
+      await waitFor(() => expect(cache.isFetching({ queryKey: key })).toBe(1))
+      expect(row()).toBe('Організація: — → інша організація')
+      resolve({ id: ORGANIZATION_ID, name: 'Нова назва', address: null, website: null })
+      await waitFor(() => expect(row()).toBe('Організація: — → Нова назва'))
+    })
+
+    it('повторный запрос отказан — названия нет ни до ответа, ни после', async () => {
+      const { row, cache, key, reject } = await renderStale()
+      await waitFor(() => expect(cache.isFetching({ queryKey: key })).toBe(1))
+      expect(row()).toBe('Організація: — → інша організація')
+      reject(new ContactsApiError(403, 'PERMISSION_DENIED'))
+      await waitFor(() => expect(cache.getQueryState(key)?.status).toBe('error'))
+      // Старый ответ в кэше остался — на экран он не попадает.
+      expect(cache.getQueryData<OrganizationRecord>(key)?.name).toBe(STALE)
+      await waitFor(() => expect(cache.isFetching({ queryKey: key })).toBe(0))
+      expect(row()).toBe('Організація: — → інша організація')
+    })
+  })
+})
+
 describe('карточка контакта: слияние (тикет crm-intake/01)', () => {
   const other = () =>
     sampleContact({ id: OTHER_CONTACT_ID, firstName: 'Олег', lastName: 'Коваль', emails: [] })
@@ -465,6 +590,41 @@ describe('карточка контакта: слияние (тикет crm-inta
     fireEvent.change(search, { target: { value: 'Олег' } })
     const option = await within(dialog).findByRole('option', { name: /Олег Коваль/ })
     expect(option.querySelector('.whitespace-nowrap')?.textContent).toBe('+380 67 123 4567')
+  })
+
+  // Тикет crm-pipedrive-look/70: вместо названия поля стоял его код.
+  it('поля в предпросмотре — названиями; код — только если поля больше нет', async () => {
+    const api = fakeContactsApi({ contacts: [sampleContact(), other()] })
+    const merges = fakeMergesApi({
+      contacts: () => api.contacts,
+      preview: {
+        fields: [
+          { field: 'ownerId', value: OTHER_CONTACT_ID },
+          { field: 'custom.hobby', value: 'Шахи' },
+          { field: 'custom.gone', value: 'x' },
+        ],
+      },
+    })
+    const fields = fakeCustomFieldsApi({
+      fields: [fieldDef({ entity: 'contact', groupId: 'g-1', code: 'hobby', nameUk: 'Хобі' })],
+    })
+    await renderCard({ api, merges, fields })
+    const dialog = await chooseOther()
+    const preview = await within(dialog).findByRole('region', {
+      name: 'Що перейде до контакту, який залишиться',
+    })
+    await waitFor(() =>
+      expect(
+        within(preview)
+          .getAllByRole('listitem')
+          .slice(0, 3)
+          .map((item) => item.textContent),
+      ).toEqual([
+        'Заповниться порожнє поле — Власник',
+        'Заповниться порожнє поле — Хобі',
+        'Заповниться порожнє поле — поле «gone»',
+      ]),
+    )
   })
 
   it("«Об'єднати з…»: направление, «Поміняти місцями», предпросмотр со сделками вне доступа", async () => {

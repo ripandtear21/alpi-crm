@@ -102,6 +102,8 @@
     "stageId": "Етап",
     "status": "Статус",
     "lostReasonId": "Причина програшу",
+    "lostReasonText": "Інша причина програшу",
+    "lostComment": "Коментар до програшу",
     "amount": "Сума",
     "currency": "Валюта",
     "ownerId": "Відповідальний",
@@ -116,6 +118,7 @@
     "createdAt": "Створена",
     "mergedDealId": "Об'єднано з угодою",
     "mergedIntoId": "Об'єднано в угоду",
+    "notDuplicateOf": "Не дубль угоди",
     "labels": "Мітки",
     "products": "Товари"
   },

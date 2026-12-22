@@ -11,7 +11,7 @@ import { type ChangeCurrencies, ProductsChange } from './deal-products-change.ts
 
 // Строка «було → стало» в ленте сделки: поле — подписью карточки, id этапа, воронки, причины и
 // ответственного — названиями, даты и суммы — по языку интерфейса. Поле, которого карточка не
-// знает, показывается как есть.
+// знает, показывается как есть; что все поля истории из API здесь есть, держит deal-changes.test.tsx.
 //
 // Изменения сделки, слитой в эту (тикет crm-intake/02), лента оставшейся показывает с пометкой
 // «зі злитої угоди»: API отдаёт их с `change.mergedDealId`.
@@ -31,6 +31,8 @@ const KNOWN_FIELDS = [
   'stageId',
   'status',
   'lostReasonId',
+  'lostReasonText',
+  'lostComment',
   'amount',
   'currency',
   'ownerId',
@@ -44,6 +46,7 @@ const KNOWN_FIELDS = [
   'participants',
   'mergedDealId',
   'mergedIntoId',
+  'notDuplicateOf',
   'labels',
 ] as const
 type KnownField = (typeof KNOWN_FIELDS)[number]
@@ -103,6 +106,7 @@ export function useDescribeChange({
         return t('changes.record')
       case 'mergedDealId':
       case 'mergedIntoId':
+      case 'notDuplicateOf':
         return t('changes.deal')
       default:
         return text

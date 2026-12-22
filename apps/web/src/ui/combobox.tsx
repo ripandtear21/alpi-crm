@@ -1,4 +1,4 @@
-import { type KeyboardEvent, type ReactNode, useId, useState } from 'react'
+import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { cx } from './cx.ts'
 
 export type ComboboxOption = { id: string; label: string; hint?: ReactNode }
@@ -15,6 +15,11 @@ type ComboboxProps = {
   emptyText?: string
   /** Подпись видна (по умолчанию) или только для читалки — например, поиск в шапке. */
   hideLabel?: boolean
+  /**
+   * Варианты известны заранее (справочник): список открывается и без текста — щелчком, фокусом
+   * с клавиатуры, стрелкой. Полю с поиском на сервере не включать: без запроса показать нечего.
+   */
+  openOnFocus?: boolean
   className?: string
 }
 
@@ -31,16 +36,33 @@ export function Combobox({
   placeholder,
   emptyText,
   hideLabel = false,
+  openOnFocus = false,
   className,
 }: ComboboxProps) {
   const [open, setOpen] = useState(false)
   const [active, setActive] = useState(-1)
+  // Фокус потерял документ (другое окно или вкладка), а не поле: оно осталось activeElement.
+  const documentLeft = useRef(false)
   const baseId = useId()
   const listId = `${baseId}-list`
   const optionId = (index: number) => `${baseId}-option-${index}`
 
-  const showList = open && value.trim() !== ''
+  const showList = open && (value.trim() !== '' || (openOnFocus && options.length > 0))
   const activeOption = showList ? options[active] : undefined
+  const activeId = openOnFocus && activeOption ? optionId(active) : undefined
+
+  // Фокус остаётся в поле, поэтому длинный список браузер сам к выделенному варианту не
+  // докручивает. `?.` — в тестах без раскладки scrollIntoView может не быть.
+  useEffect(() => {
+    if (activeId) document.getElementById(activeId)?.scrollIntoView?.({ block: 'nearest' })
+  }, [activeId])
+
+  /** Список без ввода: открывается с начала, без выделения, оставшегося с прошлого раза. */
+  function openAll() {
+    if (!openOnFocus || showList) return
+    setOpen(true)
+    setActive(-1)
+  }
 
   function choose(option: ComboboxOption) {
     setOpen(false)
@@ -60,6 +82,11 @@ export function Combobox({
     if (event.key === 'Enter' && activeOption) {
       event.preventDefault()
       choose(activeOption)
+      return
+    }
+    if (event.key === 'Enter' && openOnFocus && showList) {
+      // Список открыт, но ничего не выделено: Enter относится к списку, форму не отправляет.
+      event.preventDefault()
       return
     }
     if (event.key === 'Escape' && showList) {
@@ -90,11 +117,30 @@ export function Combobox({
             setActive(-1)
           }}
           onKeyDown={onKeyDown}
-          onBlur={() => setOpen(false)}
+          onFocus={() => {
+            // Фокус вернул браузер вместе с окном, а не пользователь: список закрыл бы соседние поля.
+            if (!documentLeft.current) openAll()
+          }}
+          // Поле уже в фокусе, а список закрыт (Esc, выбор) — щелчок открывает его снова.
+          onClick={openAll}
+          onBlur={(event) => {
+            documentLeft.current = document.activeElement === event.currentTarget
+            setOpen(false)
+          }}
         />
       </label>
       {showList && options.length > 0 && (
-        <div id={listId} role="listbox" aria-label={label} className="ui-popup">
+        <div
+          id={listId}
+          role="listbox"
+          aria-label={label}
+          className="ui-popup"
+          // Без tabindex прокручиваемый список — сам остановка Tab: фокус ушёл бы на него, а он
+          // по blur поля исчезает.
+          tabIndex={openOnFocus ? -1 : undefined}
+          // Нажатие на отступ или полосу прокрутки списка не забирает фокус у поля и не закрывает список.
+          onMouseDown={openOnFocus ? (event) => event.preventDefault() : undefined}
+        >
           {options.map((option, index) => (
             <div
               key={option.id}

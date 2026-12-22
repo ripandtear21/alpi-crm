@@ -1,7 +1,10 @@
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import type { LostReasonGroupSummary } from '@alpi/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
 import { I18nextProvider } from 'react-i18next'
 import { describe, expect, it, vi } from 'vitest'
@@ -220,6 +223,96 @@ describe('окно «Позначити як програну»', () => {
     expect(offered(dialog)).toEqual(['Гроші | Дорого'])
   })
 
+  // Все действующие причины без ввода текста (тикет crm-pipedrive-look/69).
+  const ALL_REASONS = [
+    'Якість ліда | Не актуально',
+    'Якість ліда | Не відповідає',
+    'Гроші | Дорого',
+  ]
+
+  it('щелчок по пустому полю показывает все действующие причины; ввод сужает, очистка возвращает все', async () => {
+    const user = userEvent.setup()
+    const { dialog } = renderDialog()
+    expect(offered(dialog)).toEqual([])
+    const field = within(dialog).getByRole('combobox', { name: 'Причина програшу' })
+    await user.click(field)
+    expect(offered(dialog)).toEqual(ALL_REASONS)
+    await user.type(field, 'відпов')
+    expect(offered(dialog)).toEqual(['Якість ліда | Не відповідає', 'Інша причина: відпов'])
+    await user.clear(field)
+    expect(offered(dialog)).toEqual(ALL_REASONS)
+  })
+
+  it('только клавиатура: фокус открывает список, стрелка и Enter выбирают причину, форма не уходит', async () => {
+    const user = userEvent.setup()
+    const { dialog, onSubmit } = renderDialog()
+    const field = within(dialog).getByRole('combobox', { name: 'Причина програшу' })
+    within(dialog).getByRole('button', { name: 'Закрити' }).focus()
+    await user.tab()
+    expect(document.activeElement).toBe(field)
+    expect(offered(dialog)).toEqual(ALL_REASONS)
+    await user.keyboard('{ArrowDown}{ArrowDown}{Enter}')
+    expect((field as HTMLInputElement).value).toBe('Якість ліда | Не відповідає')
+    expect(offered(dialog)).toEqual([])
+    expect(onSubmit).not.toHaveBeenCalled()
+    fireEvent.click(submitButton(dialog))
+    expect(onSubmit).toHaveBeenCalledWith({ lostReasonId: NO_ANSWER })
+  })
+
+  it('причина уже выбрана: список снова показывает все, Enter без выделения форму не отправляет', async () => {
+    const user = userEvent.setup()
+    const { dialog, onSubmit } = renderDialog()
+    const field = within(dialog).getByRole('combobox', { name: 'Причина програшу' })
+    await user.click(field)
+    await user.keyboard('{ArrowDown}{Enter}')
+    await user.click(field)
+    expect(offered(dialog)).toEqual(ALL_REASONS)
+    await user.keyboard('{Enter}')
+    expect(onSubmit).not.toHaveBeenCalled()
+    // Выбор на месте, пока не выбран другой пункт.
+    expect(submitButton(dialog).disabled).toBe(false)
+    await user.click(within(dialog).getByRole('option', { name: 'Гроші | Дорого' }))
+    fireEvent.click(submitButton(dialog))
+    expect(onSubmit).toHaveBeenCalledWith({ lostReasonId: EXPENSIVE })
+  })
+
+  it('причина выбрана, менеджер ушёл в другое окно и вернулся: список не закрывает комментарий', async () => {
+    const user = userEvent.setup()
+    const { dialog } = renderDialog()
+    const field = within(dialog).getByRole('combobox', { name: 'Причина програшу' })
+    await user.click(field)
+    await user.keyboard('{ArrowDown}{Enter}')
+    // Фокус потерял документ, а не поле.
+    fireEvent.blur(field)
+    expect(document.activeElement).toBe(field)
+    fireEvent.focus(field)
+    expect(offered(dialog)).toEqual([])
+    expect((field as HTMLInputElement).value).toBe('Якість ліда | Не актуально')
+  })
+
+  it('Esc закрывает список, но не окно; второй Esc закрывает окно', async () => {
+    const user = userEvent.setup()
+    const { dialog, onClose } = renderDialog()
+    await user.click(within(dialog).getByRole('combobox', { name: 'Причина програшу' }))
+    await user.keyboard('{Escape}')
+    expect(offered(dialog)).toEqual([])
+    expect(onClose).not.toHaveBeenCalled()
+    await user.keyboard('{Escape}')
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('причин в проекте нет — пустое поле ничего не открывает, Esc закрывает окно', async () => {
+    const user = userEvent.setup()
+    const { dialog, onClose } = renderDialog({ groups: [] })
+    const field = within(dialog).getByRole('combobox', { name: 'Причина програшу' })
+    await user.click(field)
+    await user.keyboard('{ArrowDown}')
+    expect(field.getAttribute('aria-expanded')).toBe('false')
+    expect(within(dialog).queryByRole('status')).toBeNull()
+    await user.keyboard('{Escape}')
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
   it('справочник пуст — свободная причина всё равно доступна', () => {
     const { dialog, onSubmit } = renderDialog({ groups: [] })
     type(dialog, 'Інше')
@@ -249,7 +342,26 @@ describe('окно «Позначити як програну»', () => {
     expect(await axeViolations(dialog)).toEqual([])
     type(dialog, 'якість')
     expect(await axeViolations(dialog)).toEqual([])
+    type(dialog, '')
+    fireEvent.keyDown(within(dialog).getByRole('combobox'), { key: 'ArrowDown' })
+    expect(offered(dialog)).toEqual(ALL_REASONS)
+    expect(await axeViolations(dialog)).toEqual([])
   })
+})
+
+// Тело окна обрезает всё ниже своего края. happy-dom раскладку не считает, поэтому проверяются
+// правила файла; само место списка на экране — скриншоты тикета crm-pipedrive-look/69.
+it('список причин ограничен пятью строками и высотой экрана, под ним — место поля комментария', () => {
+  const css = readFileSync(
+    fileURLToPath(import.meta.url).replace(/lost-dialog\.test\.tsx$/, 'kanban.css'),
+    'utf8',
+  )
+  const rule = (selector: string) =>
+    css.split(`\n${selector} {`)[1]?.split('}')[0]?.replace(/\s+/g, ' ')
+  expect(rule('.lost-dialog .ui-popup')).toContain(
+    'max-height: min( calc(var(--popup-row) * 5 + 12px), max(calc(100dvh - 300px), calc(var(--popup-row) * 2)) );',
+  )
+  expect(rule('.lost-dialog .ui-textarea')).toContain('min-height: 136px;')
 })
 
 function providers(children: ReactNode, cards: FakeDealCardApi) {
@@ -309,7 +421,27 @@ async function anatomy(dialog: HTMLElement) {
   }
 }
 
-describe('одно окно на канбане и в карточке сделки', () => {
+describe('одно окно на канбане и в карточке сделки', { timeout: 20_000 }, () => {
+  it('на канбане и в карточке щелчок по пустому полю сразу показывает причины', async () => {
+    const user = userEvent.setup()
+    const deal = fakeDeal({ title: 'Програшна' })
+    renderAt('/p/alpi/deals', fakeDealCardApi(), fakeDealsApi([deal]))
+    const card = await screen.findByRole('article', { name: 'Програшна' }, { timeout: 5000 })
+    fireEvent.dragStart(card)
+    fireEvent.drop(screen.getByText('Програно'))
+    const onBoard = await screen.findByRole('dialog', { name: 'Позначити як програну' })
+    await user.click(await within(onBoard).findByRole('combobox', { name: 'Причина програшу' }))
+    expect(offered(onBoard)).toEqual(['Якість ліда | Дорого'])
+    cleanup()
+
+    renderAt(`/p/alpi/deals/${DEAL_ID}`)
+    await screen.findByRole('heading', { level: 1 }, { timeout: 5000 })
+    await user.click(screen.getByRole('button', { name: 'Програно' }))
+    const inCard = await screen.findByRole('dialog', { name: 'Позначити як програну' })
+    await user.click(await within(inCard).findByRole('combobox', { name: 'Причина програшу' }))
+    expect(offered(inCard)).toEqual(['Гроші | Дорого'])
+  })
+
   it('канбан и карточка открывают одно и то же окно; из карточки свободная причина и комментарий доходят до шапки', async () => {
     const deal = fakeDeal({ title: 'Програшна' })
     renderAt('/p/alpi/deals', fakeDealCardApi(), fakeDealsApi([deal]))

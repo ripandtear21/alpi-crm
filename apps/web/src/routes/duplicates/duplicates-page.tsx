@@ -425,6 +425,7 @@ function MergeDialog({
   const [error, setError] = useState<string | null>(null)
   const others = group.records.filter((record) => record.id !== survivorId)
   const keepOf = (id: string) => keep[id] ?? []
+  const started = done.length > 0
   const previews = useQueries({
     queries: others.map((record) => ({
       queryKey: [
@@ -436,6 +437,8 @@ function MergeDialog({
         keepOf(record.id),
       ],
       queryFn: () => api.preview(projectId, group.type, survivorId, record.id, keepOf(record.id)),
+      // После первого слияния предпросмотр не показывается, а о слитой паре API ответил бы 404.
+      enabled: !started,
       retry: false,
     })),
   })
@@ -447,11 +450,18 @@ function MergeDialog({
     const record = group.records.find((r) => r.id === id)
     return record ? recordName(record) : id
   }
-  const refresh = () => queryClient.invalidateQueries({ queryKey: duplicatesQueryKey(projectId) })
+  const root = duplicatesQueryKey(projectId)
+  /** Группы и счётчик заново; `previews: false` — без предпросмотров этого окна. */
+  const refresh = ({ previews }: { previews: boolean }) =>
+    queryClient.invalidateQueries({
+      queryKey: root,
+      predicate: ({ queryKey }) => previews || queryKey[root.length] !== 'preview',
+    })
 
   async function confirm() {
     setBusy(true)
     setError(null)
+    let merged = false
     try {
       // По одному: каждое слияние — своё действие со своим откатом.
       for (const record of others) {
@@ -463,13 +473,15 @@ function MergeDialog({
           record.id,
           keepOf(record.id),
         )
+        merged = true
         setDone((list) => [...list, { mergedId: record.id, mergeId, undone: false }])
       }
     } catch (failure) {
       setError(errorText(failure))
     } finally {
       setBusy(false)
-      await refresh()
+      // Здесь `started` ещё прежний: окно перерисуется позже, и `enabled` слитую пару не удержит.
+      await refresh({ previews: !merged })
     }
   }
 
@@ -485,11 +497,10 @@ function MergeDialog({
       setError(errorText(failure))
     } finally {
       setBusy(false)
-      await refresh()
+      await refresh({ previews: false })
     }
   }
 
-  const started = done.length > 0
   return (
     <Dialog
       open
