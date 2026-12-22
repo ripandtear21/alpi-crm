@@ -206,6 +206,7 @@ function ContactsListBody({
           api={contactsApi}
           projectId={projectId}
           contact={null}
+          permissions={access.data?.permissions ?? null}
           canCreateOrganization={rights?.organizationCreate ?? false}
           onClose={() => setCreating(false)}
           onSaved={(contact) => {

@@ -11,6 +11,7 @@ import {
   useRouter,
   useRouterState,
 } from '@tanstack/react-router'
+import { useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 import { type ContactsApi, createContactsApi } from './components/contact-form/contacts-api.ts'
 import {
@@ -94,6 +95,7 @@ import { TasksCalendarPage } from './routes/tasks/calendar/tasks-calendar-page.t
 import { TasksPage } from './routes/tasks/tasks-page.tsx'
 import { createTasksScreenApi, type TasksScreenApi } from './routes/tasks/tasks-screen-api.ts'
 import type { TasksSearch } from './routes/tasks/tasks-selection.ts'
+import { createSessionCache, type SessionCache, watchOtherUser } from './session-cache.ts'
 import { ToastProvider } from './ui/toast.tsx'
 
 export interface RouterContext {
@@ -143,8 +145,8 @@ export interface RouterContext {
   tasksScreen: TasksScreenApi
   /** Календарь «Задачі»: день, неделя, месяц, перетаскивание (тикет crm-tasks/10). */
   taskCalendar: TaskCalendarApi
-  /** Кэш TanStack Query приложения: тот же, что в QueryClientProvider (main.tsx). */
-  queryClient: QueryClient
+  /** Сессия и кэш TanStack Query её пользователя; экраны берут `queryClient` у appRoute. */
+  sessionCache: SessionCache
 }
 
 const rootRoute = createRootRouteWithContext<RouterContext>()({
@@ -196,25 +198,36 @@ const appRoute = createRoute({
   getParentRoute: () => rootRoute,
   id: 'app',
   beforeLoad: async ({ context }) => {
-    const session = await context.auth.getSession()
+    const { session, queryClient, cacheKey } = await context.sessionCache.open()
     if (!session) throw redirect({ to: '/sign-in' })
     if (session.user.mustChangePassword) throw redirect({ to: '/change-password' })
     if (!session.user.twoFactorEnabled) throw redirect({ to: '/two-factor-setup' })
     if (!session.session.twoFactorVerified) throw redirect({ to: '/sign-in' })
-    // Проекты пользователя — для переключателя в шапке. В ключе id пользователя: после
-    // выхода и входа другим пользователем в той же вкладке чужой список не покажется.
-    const projects = await context.queryClient.ensureQueryData({
+    // Проекты пользователя — для переключателя в шапке.
+    const projects = await queryClient.ensureQueryData({
       queryKey: ['projects', session.user.id],
       queryFn: () => context.projects.list(),
     })
-    return { session, projects }
+    return { session, projects, queryClient, cacheKey }
   },
   component: AppShell,
 })
 
 function AppShell() {
-  const { session, projects, queryClient, search, webhookAlerts, duplicatesCounter, preferences } =
-    appRoute.useRouteContext()
+  const {
+    session,
+    projects,
+    queryClient,
+    cacheKey,
+    search,
+    webhookAlerts,
+    duplicatesCounter,
+    preferences,
+  } = appRoute.useRouteContext()
+  const router = useRouter()
+  const userId = session.user.id
+  // В другой вкладке вошёл другой человек: перечитать сессию — и экраны с кэшем станут его.
+  useEffect(() => watchOtherUser(userId, () => void router.invalidate()), [userId, router])
   // Код проекта — из адреса (`/p/<код>/…`); шапке он нужен так же, как экрану.
   const code = useRouterState({
     select: (state) =>
@@ -228,13 +241,13 @@ function AppShell() {
   // тот, кто свой не выбирал; моменты времени экранов — в его часовом поясе (тикет 48).
   const project = projects.find((candidate) => candidate.code === code)
   const projectId = project?.id
-  // Провайдер кэша — тот же клиент, что в main.tsx: каркас (строка поиска) работает и там,
-  // где выше провайдера нет (тесты маршрутов).
+  // Кэш — вошедшего пользователя (session-cache.ts). Сменился кэш — каркас рисуется заново:
+  // в состоянии экранов тоже данные прежнего пользователя.
   return (
-    <QueryClientProvider client={queryClient}>
+    <QueryClientProvider key={cacheKey} client={queryClient}>
       <FormatProvider
         api={preferences}
-        userId={session.user.id}
+        userId={userId}
         projectId={projectId}
         timeZone={project?.timezone}
       >
@@ -892,7 +905,7 @@ export interface AppRouterOptions {
   duplicatesCounter?: DuplicatesApi
   /** Личные настройки; в тестах маршрутов — нет (формат по умолчанию). */
   preferences?: PreferencesApi
-  /** В браузере — кэш из main.tsx; в тестах — новый на каждый роутер. */
+  /** Кэш первого вошедшего: в браузере — из main.tsx; в тестах — новый на каждый роутер. */
   queryClient?: QueryClient
 }
 
@@ -951,7 +964,7 @@ export function createAppRouter({
     preferences,
     tasksScreen,
     taskCalendar,
-    queryClient,
+    sessionCache: createSessionCache(auth, queryClient),
   }
   const options = { routeTree, context, parseSearch, stringifySearch }
   return createRouter(history ? { ...options, history } : options)

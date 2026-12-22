@@ -1,4 +1,4 @@
-import { formatPhone, normalizeEmail, normalizePhone } from '@alpi/shared'
+import { formatPhone, normalizeEmail, normalizePhone, type RolePermissions } from '@alpi/shared'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { type FormEvent, useId, useRef, useState } from 'react'
@@ -7,9 +7,10 @@ import { Button } from '../../ui/button.tsx'
 import { Combobox, type ComboboxOption } from '../../ui/combobox.tsx'
 import { Dialog } from '../../ui/dialog.tsx'
 import { Field, Input, Select } from '../../ui/field.tsx'
-import { fieldsQueryKey, membersQueryKey } from '../custom-fields/custom-field-groups.tsx'
+import { fieldsQueryKey } from '../custom-fields/custom-field-groups.tsx'
 import { useCustomFieldsApi } from '../custom-fields/custom-fields-api.tsx'
 import type { FieldDraft } from '../custom-fields/field-values.ts'
+import { useProjectMembers } from '../custom-fields/project-members.ts'
 import {
   collectRequired,
   type RequiredFieldProblem,
@@ -126,6 +127,7 @@ export function ContactFormDialog({
   projectId,
   contact,
   organization = null,
+  permissions,
   canCreateOrganization,
   onClose,
   onSaved,
@@ -134,6 +136,8 @@ export function ContactFormDialog({
   projectId: string
   contact: ContactRecord | null
   organization?: OrganizationRecord | null
+  /** Права роли: по ним — люди для поля «користувач»; null — ещё не загружены. */
+  permissions: RolePermissions | null
   canCreateOrganization: boolean
   onClose: () => void
   onSaved: (contact: ContactRecord) => void
@@ -184,12 +188,12 @@ export function ContactFormDialog({
     retry: false,
   })
   const required = contact === null ? requiredAlways(fieldDefinitions.data ?? []) : []
-  const members = useQuery({
-    queryKey: membersQueryKey(projectId),
-    queryFn: () => fieldsApi.members(projectId),
-    enabled: required.some((field) => field.type === 'user'),
-    retry: false,
-  })
+  const { members } = useProjectMembers(
+    fieldsApi,
+    projectId,
+    permissions,
+    required.some((field) => field.type === 'user'),
+  )
   const [edited, setEdited] = useState<Record<string, FieldDraft>>({})
   const drafts = { ...requiredDrafts(required), ...edited }
   const [problems, setProblems] = useState<Record<string, RequiredFieldProblem>>({})
@@ -404,7 +408,7 @@ export function ContactFormDialog({
           drafts={drafts}
           onDraft={(code, draft) => setEdited((current) => ({ ...current, [code]: draft }))}
           problems={problems}
-          members={members.data ?? []}
+          members={members ?? []}
         />
         <FormErrorNotice error={error} onOpenExisting={onClose} />
       </form>

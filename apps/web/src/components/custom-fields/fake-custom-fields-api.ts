@@ -10,6 +10,7 @@ import {
   CustomFieldsApiError,
   type CustomValues,
 } from './custom-fields-api.tsx'
+import type { ProjectOwner } from './project-members.ts'
 
 // Подставной клиент пользовательских полей для тестов: группы, описания и участники в памяти;
 // правка проверяет значение той же normalizeFieldValue, что и сервер (422 CUSTOM_FIELD_INVALID
@@ -63,6 +64,13 @@ export interface FakeCustomFieldsApi extends CustomFieldsApi {
   fieldList: FieldDefinitionSummary[]
   /** null — список участников отвечает 403 (нет права «пользователи и роли»). */
   memberList: MemberSummary[] | null
+  /**
+   * Действующие участники в охвате сделок (`/v1/deals/owners`). undefined — действующие из
+   * `memberList`; null — запрос отвечает 403.
+   */
+  ownerList?: ProjectOwner[] | null
+  /** Имена владельцев в строках списков контактов и организаций: `<entity>:<id>` → имя. */
+  ownerNames: Record<string, string>
   saves: { entity: FieldEntity; id: string; custom: CustomValues }[]
   failNext: CustomFieldsApiError | null
 }
@@ -83,6 +91,7 @@ export function fakeCustomFieldsApi({
     groupList: groups,
     fieldList: fields,
     memberList: members,
+    ownerNames: {},
     saves: [],
     failNext: null,
     groups: async (_projectId, entity) =>
@@ -93,6 +102,15 @@ export function fakeCustomFieldsApi({
       if (api.memberList === null) throw new CustomFieldsApiError(403, 'PERMISSION_DENIED')
       return structuredClone(api.memberList)
     },
+    owners: async () => {
+      if (api.ownerList) return structuredClone(api.ownerList)
+      if (api.ownerList === null || api.memberList === null) {
+        throw new CustomFieldsApiError(403, 'PERMISSION_DENIED')
+      }
+      return api.memberList.filter((m) => !m.disabled).map((m) => ({ id: m.userId, name: m.name }))
+    },
+    ownerName: async (_projectId, entity, ownerId) =>
+      api.ownerNames[`${entity}:${ownerId}`] ?? null,
     save: async <T>(_projectId: string, entity: FieldEntity, id: string, custom: CustomValues) => {
       api.saves.push({ entity, id, custom: structuredClone(custom) })
       const failure = api.failNext
