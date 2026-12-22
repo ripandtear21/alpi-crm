@@ -109,6 +109,23 @@ describe('каталог товаров', () => {
     await bad({ name: 'Товар', color: 'red' }, 'color')
   })
 
+  it('цена меньше копейки — 400, а не 0,00; ноль, копейка и погрешность 0.1 + 0.2 — приняты', async () => {
+    for (const EUR of [0.000000001, 1e-300]) {
+      const res = await call(admin, 'POST', '/v1/products', { name: 'Товар', prices: { EUR } })
+      await expectStatus(res, 400)
+      expect(await problemOf(res)).toEqual(pathError('INVALID_PRODUCT', 'prices.EUR'))
+    }
+    const product = await createProduct({
+      name: 'Копійки',
+      prices: { EUR: 0, UAH: 0.01, USD: 0.1 + 0.2 },
+    })
+    expect(product.prices).toEqual({ EUR: 0, UAH: 0.01, USD: 0.3 })
+    const changed = await call(admin, 'PUT', `/v1/products/${product.id}`, {
+      prices: { UAH: 0.000000001 },
+    })
+    await expectStatus(changed, 400)
+  })
+
   it('изменяет название и цены; цены, которых нет в запросе, не меняются', async () => {
     const product = await createProduct({ name: 'Вебінар', prices: { EUR: 10, UAH: 400 } })
     const res = await call(admin, 'PUT', `/v1/products/${product.id}`, {

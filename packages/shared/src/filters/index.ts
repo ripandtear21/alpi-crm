@@ -545,6 +545,8 @@ function readScalar(spec: FilterFieldSpec, value: unknown): string | number | bo
         : null
     case 'date': {
       if (typeof value !== 'string' || !ISO_TIME.test(value)) return null
+      // Года 0000 у PostgreSQL нет: условие с ним было бы ошибкой базы.
+      if (value.startsWith('0000')) return null
       return Number.isNaN(new Date(value).getTime()) ? null : value
     }
     case 'text': {
