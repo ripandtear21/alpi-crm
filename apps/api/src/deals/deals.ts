@@ -1,5 +1,5 @@
 import type { Database } from '@alpi/db'
-import { can, hasPhoneOrEmail, hasStandalone, NAMELESS } from '@alpi/shared'
+import { can, hasPhoneOrEmail, hasStandalone, isCalendarDay, NAMELESS } from '@alpi/shared'
 import { OpenAPIHono } from '@hono/zod-openapi'
 import { Hono } from 'hono'
 import { sql, type UpdateObject } from 'kysely'
@@ -85,7 +85,6 @@ import {
   type StageTarget,
 } from './stage-requirements.ts'
 import {
-  DATE,
   DEAL_CURRENCIES,
   DEFAULT_CURRENCY,
   type DealContext,
@@ -155,9 +154,7 @@ function readUuid(value: unknown): string | undefined {
 
 function readDate(value: unknown): string | null | undefined {
   if (value === null) return null
-  if (typeof value !== 'string' || !DATE.test(value)) return undefined
-  const date = new Date(`${value}T00:00:00Z`)
-  return !Number.isNaN(date.getTime()) && date.toISOString().startsWith(value) ? value : undefined
+  return isCalendarDay(value) ? value : undefined
 }
 
 function readCurrency(value: unknown): DealCurrency | undefined {

@@ -136,6 +136,23 @@ describe('строка условия: раскладка как в Pipedrive', 
     )
   })
 
+  // Тикет crm-integrations-api/28: фильтр мог быть сохранён до проверки дат.
+  it.each(['2026-02-30T00:00:00Z', '0000-05-05T00:00:00Z', '2026-03-10T12:00:00+23:00'])(
+    'дата, которую фильтр не принимает (%s), — пустое поле, а не другой день',
+    (at) => {
+      const shown = (condition: Parameters<typeof renderRow>[0]) => {
+        const { row } = renderRow(condition)
+        const input = row.querySelector<HTMLInputElement>('input[type="date"]')
+        cleanup()
+        return input?.value
+      }
+      expect(shown({ field: 'createdAt', op: 'gt', value: at })).toBe('')
+      expect(shown({ field: 'stageEntered', op: 'gt', value: { stage: STAGE_NEW, at } })).toBe('')
+      const good = '2026-03-10T12:00:00Z'
+      expect(shown({ field: 'createdAt', op: 'gt', value: good })).toBe('2026-03-10')
+    },
+  )
+
   it('удаление условия — кнопкой «Видалити умову»', () => {
     const { row, onRemove } = renderRow({ field: 'title', op: 'contains' })
     fireEvent.click(within(row).getByRole('button', { name: 'Видалити умову' }))

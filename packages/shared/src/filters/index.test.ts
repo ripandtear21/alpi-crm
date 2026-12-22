@@ -287,6 +287,43 @@ describe('операторы системных полей (таблица spec.
     expect(parse('0001-01-01T00:00:00+05:00')).toMatchObject({ ok: true })
   })
 
+  it('день вне календаря и пояс дальше ±15:59 — ошибка значения; крайние верные — подходят', () => {
+    const parse = (value: string) =>
+      parseFilter('deals', { and: [{ field: 'createdAt', op: 'gt', value }] })
+    for (const value of [
+      '2026-02-30T00:00:00Z',
+      '2026-02-29T00:00:00Z',
+      '2026-04-31T00:00:00Z',
+      '2026-13-01T00:00:00Z',
+      '2026-01-01T25:00:00Z',
+      '2026-01-01T00:00:00+16:00',
+      '2026-01-01T00:00:00-23:00',
+    ]) {
+      expect(parse(value), value).toMatchObject({ ok: false, error: { path: '.and.0.value' } })
+    }
+    for (const value of [
+      '2028-02-29T00:00:00Z',
+      '2026-01-01T00:00Z',
+      '2026-01-01T00:00:00+15:59',
+      '2026-01-01T00:00:00.123456-15:59',
+    ]) {
+      expect(parse(value), value).toMatchObject({ ok: true })
+    }
+  })
+
+  it('символ с кодом 0 в тексте и в id пользователя — ошибка значения', () => {
+    const nul = String.fromCharCode(0)
+    for (const [field, value] of [
+      ['title', `а${nul}б`],
+      ['owner', `user${nul}`],
+    ]) {
+      expect(parseFilter('deals', { and: [{ field, op: 'eq', value }] }), field).toMatchObject({
+        ok: false,
+        error: { path: '.and.0.value' },
+      })
+    }
+  })
+
   it('текст: значение без пробелов по краям, %, _ и \\ сохраняются как есть', () => {
     expect(
       parseFilter('deals', {

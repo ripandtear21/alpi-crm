@@ -1,4 +1,6 @@
 import { FIELD_ENTITIES, type FieldEntity, type FieldType } from '../fields/index.ts'
+import { isCalendarDay } from '../fields/values.ts'
+import { hasNul } from '../nul.ts'
 import { normalizeEmail, normalizePhone } from '../phone.ts'
 import type { ConditionEntity, FilterEntity, FilterOperator } from './index.ts'
 import { FILTER_LIMITS } from './limits.ts'
@@ -210,15 +212,8 @@ export function customSortable(type: FieldType): boolean {
   return type !== 'multi_option'
 }
 
-const DATE = /^\d{4}-\d{2}-\d{2}$/
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/
 const MAX_USER_ID = 100
-
-function isDate(value: unknown): value is string {
-  if (typeof value !== 'string' || !DATE.test(value)) return false
-  const date = new Date(`${value}T00:00:00Z`)
-  return !Number.isNaN(date.getTime()) && date.toISOString().startsWith(value)
-}
 
 /** Одиночное значение условия по полю `type` с оператором `op`: null — не годится. */
 function readCustomScalar(
@@ -226,6 +221,8 @@ function readCustomScalar(
   op: FilterOperator,
   value: unknown,
 ): string | number | boolean | null {
+  // Символ с кодом 0 база не примет ни в тексте, ни в id пользователя.
+  if (typeof value === 'string' && hasNul(value)) return null
   if (TEXT_TYPES.includes(type)) {
     if (typeof value !== 'string') return null
     const text = value.trim()
@@ -247,7 +244,7 @@ function readCustomScalar(
         : null
     case 'date':
     case 'date_range':
-      return isDate(value) ? value : null
+      return isCalendarDay(value) ? value : null
     case 'time':
       return typeof value === 'string' && TIME.test(value) ? value : null
     case 'single_option':
@@ -289,7 +286,7 @@ export function readCustomValue(
       : { ok: false, message: 'ожидается id команды' }
   }
   if (op === 'includes') {
-    return isDate(value) ? { ok: true, value } : { ok: false, message: 'ожидается дата' }
+    return isCalendarDay(value) ? { ok: true, value } : { ok: false, message: 'ожидается дата' }
   }
   const optionSet = type === 'multi_option' && OPTION_SET_OPERATORS.includes(op)
   if (op === 'in' || op === 'not_in' || optionSet) {
