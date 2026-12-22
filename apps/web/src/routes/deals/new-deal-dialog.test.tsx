@@ -249,6 +249,74 @@ describe('окно «Нова угода»: организация, дата з�
   })
 })
 
+// Телефон и email контакта в предложенное название не попадают (тикет crm-integrations-api/21).
+describe('окно «Нова угода»: предложенное название', { timeout: 20_000 }, () => {
+  const titleField = (form: HTMLElement) =>
+    within(form).getByRole('textbox', { name: 'Назва' }) as HTMLInputElement
+
+  /** Контакт из поиска; его имя — `firstName`, фамилии по умолчанию нет. */
+  async function chooseNamed(firstName: string, lastName: string | null = null) {
+    const api = fakeDealsApi()
+    api.contacts = [
+      {
+        id: '00000000-0000-4000-9400-000000000009',
+        firstName,
+        lastName,
+        phones: ['+380677654321'],
+        organizationId: null,
+      },
+    ]
+    const { form } = await openDialog({ api })
+    fireEvent.change(within(form).getByRole('combobox', { name: 'Контакт' }), {
+      target: { value: firstName },
+    })
+    fireEvent.mouseDown(
+      await within(form).findByRole('option', { name: (text) => text.startsWith(firstName) }),
+    )
+    return { api, form }
+  }
+
+  it.each(['+380 67 765 4321', 'olena@example.com', 'Олена 067 765 43 21'])(
+    'у контакта вместо имени «%s» — «Без імені — », так сделка и создаётся',
+    async (firstName) => {
+      const { api, form } = await chooseNamed(firstName)
+      expect(titleField(form).value).toBe('Без імені — ')
+      submit()
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      expect(api.calls[0]?.value).toMatchObject({ title: 'Без імені —' })
+    },
+  )
+
+  it('телефон поделён между именем и фамилией — «Без імені — »', async () => {
+    const { form } = await chooseNamed('+380', '67 765 43 21')
+    expect(titleField(form).value).toBe('Без імені — ')
+  })
+
+  it('у обычного контакта — его имя', async () => {
+    const { form } = await chooseNamed('Олена 1985')
+    expect(titleField(form).value).toBe('Олена 1985 — ')
+  })
+
+  it('новый контакт с телефоном в поле имени — «Без імені — »', async () => {
+    const { form } = await openDialog()
+    fireEvent.click(within(form).getByRole('button', { name: 'Новий контакт' }))
+    fireEvent.change(within(form).getByRole('textbox', { name: "Ім'я" }), {
+      target: { value: '067 765 43 21' },
+    })
+    expect(titleField(form).value).toBe('Без імені — ')
+  })
+
+  it('введённое человеком название остаётся, даже с телефоном', async () => {
+    const { api, form } = await openDialog()
+    fireEvent.change(titleField(form), { target: { value: 'Дзвінок 067 765 43 21' } })
+    await chooseMarko(form)
+    expect(titleField(form).value).toBe('Дзвінок 067 765 43 21')
+    submit()
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(api.calls[0]?.value).toMatchObject({ title: 'Дзвінок 067 765 43 21' })
+  })
+})
+
 // Тикет crm-pipedrive-look/58: поля окна на одной сетке — «Новий контакт» справа в строке
 // подписи «Контакт», метки — закрытым выбором, все поля обычной высоты.
 describe('окно «Нова угода»: одна сетка полей', { timeout: 20_000 }, () => {
