@@ -77,6 +77,26 @@ describe('Журнал змін без описания экрана', () => {
     expect(rows).toEqual(['somethingNew: a → b', 'Объединён в контакт: — → другой контакт'])
   })
 
+  // Тикет crm-integrations-api/26: значение-объект или список — словами, а не «[object Object]».
+  it('объект или список в поле — без «[object Object]»; длинное значение обрезано', async () => {
+    const rows = await renderHistory([
+      change(1, 'budget', null, { amount: 100, currency: 'EUR' }),
+      change(2, 'tags', ['a', 'b'], []),
+      change(3, 'items', [{ code: 'x' }, { code: 'y', sizes: [1, 2] }], {}),
+      change(4, 'big', null, [{ text: 'щ'.repeat(500) }]),
+      change(5, 'name', { uk: 'Назва' }, 'Нова'),
+      change(6, 'emails', null, [{ value: 'a@example.com' }]),
+    ])
+    expect(rows).toEqual([
+      'Email: — → value: a@example.com',
+      'Назва: uk: Назва → Нова',
+      `big: — → text: ${'щ'.repeat(194)}…`,
+      'items: code: x; code: y, sizes: 1, 2 → —',
+      'tags: a, b → —',
+      'budget: — → amount: 100, currency: EUR',
+    ])
+  })
+
   // Телефоны — как в карточке контакта: formatPhone из @alpi/shared (тикет crm-build/18).
   // Строка, которая не разбирается как номер, показывается как есть.
   it('телефоны — в международном виде, как в карточке; не номер — как есть', async () => {

@@ -116,14 +116,25 @@
     "createdAt": "Сделка создана",
     "mergedDealId": "Объединена со сделкой",
     "mergedIntoId": "Объединена в сделку",
-    "labels": "Метки"
+    "labels": "Метки",
+    "products": "Товары"
   },
   "changes": {
     "unknown": "(удалено)",
     "record": "другая запись",
     "deal": "другая сделка",
     "fromMerged": "из слитой сделки",
-    "deletedLabel": "удалённая метка"
+    "deletedLabel": "удалённая метка",
+    "products": {
+      "added": "добавлено",
+      "removed": "убрано",
+      "changed": "изменено",
+      "quantity": "количество",
+      "price": "цена",
+      "more": "ещё {{n}}",
+      "unknown": "неизвестный товар",
+      "same": "строки не изменились"
+    }
   },
   "contact": {
     "title": "Контакт",

@@ -24,7 +24,7 @@ import {
   type DealCardApi,
   DealCardApiError,
 } from './deal-card-api.ts'
-import { useDescribeChange, withMergedMark } from './deal-changes.tsx'
+import { currencyAt, useDescribeChange, withMergedMark } from './deal-changes.tsx'
 import { DealHeader } from './deal-header.tsx'
 import { type DealRights, dealRights } from './deal-rights.ts'
 import { DealSidebar } from './deal-sidebar.tsx'
@@ -195,6 +195,7 @@ export function DealCardScreen({
     pipelines: pipelines.data ?? [],
     reasons: reasons.data ?? [],
     ownerName: (ownerId) => ownerName(ownerId),
+    loadProducts: () => api.products(projectId),
   })
 
   const refresh = () => {
@@ -293,8 +294,12 @@ export function DealCardScreen({
             currentUserId={user.id}
             canWrite={model.rights.edit}
             canDeleteOthers={model.rights.remove}
-            describeChange={(change) =>
-              withMergedMark(change, describeCustom(change) ?? describeChange(change))
+            describeChange={(change, item, items) =>
+              withMergedMark(
+                change,
+                describeCustom(change) ??
+                  describeChange(change, currencyAt(item, items, deal.data.currency)),
+              )
             }
             focus={
               <Focus
