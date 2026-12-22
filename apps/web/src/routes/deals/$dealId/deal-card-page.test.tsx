@@ -1663,6 +1663,48 @@ describe('карточка сделки: слияние (тикет crm-intake/0
     )
   })
 
+  // Тикет crm-pipedrive-look/70: вместо названия поля стоял его код.
+  it('своё поле в предпросмотре — названием из настроек; код — только если поля больше нет', async () => {
+    const api = twoDeals()
+    const merges = fakeDealMergesApi({
+      cards: api,
+      preview: {
+        fields: [
+          { field: 'custom.barrier', value: 'Ціна' },
+          { field: 'custom.archived', value: 'x' },
+          { field: 'custom.gone', value: 'x' },
+        ],
+      },
+    })
+    const fields = fakeCustomFieldsApi({
+      fields: [
+        fieldDef({ groupId: 'g-1', code: 'barrier', nameUk: 'Що заважає купити' }),
+        fieldDef({
+          groupId: 'g-1',
+          code: 'archived',
+          nameUk: 'Старе поле',
+          archivedAt: '2026-11-01T10:00:00.000Z',
+        }),
+      ],
+    })
+    await renderCard({ api, merges, fields })
+    const preview = await within(await openMergeDialog()).findByRole('region', {
+      name: 'Що перейде',
+    })
+    await waitFor(() =>
+      expect(
+        within(preview)
+          .getAllByRole('listitem')
+          .slice(0, 3)
+          .map((item) => item.textContent),
+      ).toEqual([
+        'Заповниться: Що заважає купити',
+        'Заповниться: Старе поле',
+        'Заповниться: Поле gone',
+      ]),
+    )
+  })
+
   it('слияние, где остаётся вторая сделка, ведёт в её карточку', async () => {
     const api = twoDeals()
     const { merges } = await renderCard({ api })

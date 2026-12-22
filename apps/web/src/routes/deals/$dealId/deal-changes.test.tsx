@@ -19,6 +19,7 @@ import { CurrentProjectProvider } from '../../../components/project-switcher/cur
 import { PROJECT_ALPI } from '../../../components/project-switcher/fake-projects-api.ts'
 import type { TimelineItem } from '../../../components/timeline/timeline-api.ts'
 import { createI18n, type Language } from '../../../i18n/index.ts'
+import { apiHistoryFields } from '../../../test/api-history-fields.ts'
 import { currenciesAt, useDescribeChange } from './deal-changes.tsx'
 
 // Строка «було → стало» в ленте сделки для поля `labels` (тикет crm-pipedrive-look/43): API
@@ -137,6 +138,47 @@ describe('история сделки: изменение меток', () => {
     await expectRow('Назва: Стара → Нова')
     expect(labels.calls.filter((call) => call.method === 'list')).toEqual([])
   })
+})
+
+// Тикет crm-pipedrive-look/70: у проигрыша со своей причиной и комментарием были технические имена.
+describe('история сделки: подписи полей', () => {
+  it('своя причина проигрыша и комментарий — с подписями', async () => {
+    setup({ field: 'lostReasonText', before: null, after: 'Обрали інший курс' })
+    await expectRow('Інша причина програшу: — → Обрали інший курс')
+    cleanup()
+    setup({ field: 'lostComment', before: 'Передзвонити', after: 'Повернеться навесні' })
+    await expectRow('Коментар до програшу: Передзвонити → Повернеться навесні')
+  })
+
+  it('«Не дубль» сделки — подпись и «інша угода» вместо id', async () => {
+    setup({ field: 'notDuplicateOf', before: null, after: DELETED_ID })
+    await expectRow('Не дубль угоди: — → інша угода')
+  })
+
+  it('по-русски', async () => {
+    setup({ field: 'lostReasonText', before: null, after: 'Другой курс' }, { language: 'ru' })
+    await expectRow('Другая причина проигрыша: — → Другой курс')
+    cleanup()
+    setup({ field: 'lostComment', before: null, after: 'Весной' }, { language: 'ru' })
+    await expectRow('Комментарий к проигрышу: — → Весной')
+    cleanup()
+    setup({ field: 'notDuplicateOf', before: DELETED_ID, after: null }, { language: 'ru' })
+    await expectRow('Не дубль сделки: другая сделка → —')
+  })
+
+  // Список полей — из исходников API: новое поле истории без подписи роняет этот тест.
+  it.each(apiHistoryFields().deal)(
+    'поле %s, которое пишет API, — не техническим именем',
+    async (field) => {
+      for (const language of ['uk', 'ru'] as const) {
+        setup({ field, before: null, after: null }, { language })
+        const text = (await row()).textContent ?? ''
+        expect(text).toMatch(/^[А-ЯІЇЄҐ]/)
+        expect(text).not.toContain(field)
+        cleanup()
+      }
+    },
+  )
 })
 
 // Поле `products` (тикет crm-integrations-api/26): API пишет «было → стало» всем списком строк

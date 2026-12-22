@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 import { contactName } from '../../../components/contact-form/contact-form.tsx'
 import type { ContactRecord, ContactsApi } from '../../../components/contact-form/contacts-api.ts'
+import { useCustomFieldName } from '../../../components/merge/custom-field-name.ts'
 import { useMergeErrorText } from '../../../components/merge/undo-merge.tsx'
 import { projectQueryKey } from '../../../components/project-switcher/current-project.tsx'
 import { useFormat } from '../../../format/format-provider.tsx'
@@ -28,17 +29,20 @@ import '../../../components/merge/merge.css'
 // сделка контакта, который остаётся), «Поміняти». На пару без права на сделки — объяснение, и
 // «Об'єднати» недоступна: API ответил бы 403 MERGE_DEAL_FORBIDDEN.
 
-/** Подпись поля, которое заполнит слияние. */
-function useFieldLabel() {
+/** Подпись поля, которое заполнит слияние; своё поле — названием из настроек проекта. */
+function useFieldLabel(projectId: string) {
   const { t } = useTranslation('contact-card')
+  const customName = useCustomFieldName(projectId, 'contact')
   return (field: string, value: unknown): string => {
     if (field === 'lastName') return `${t('form.lastName')}: ${String(value)}`
     if (field === 'language') {
       return `${t('side.language')}: ${t(`languages.${String(value)}`, { defaultValue: String(value) })}`
     }
     if (field === 'organizationId') return t('side.organization')
-    const code = field.startsWith('custom.') ? field.slice('custom.'.length) : field
-    return t('merge.customField', { code })
+    if (field === 'ownerId') return t('merge.owner')
+    const custom = field.startsWith('custom.')
+    const code = custom ? field.slice('custom.'.length) : field
+    return (custom ? customName(code) : null) ?? t('merge.customField', { code })
   }
 }
 
@@ -188,7 +192,7 @@ export function MergeContactDialog({
                 pairs={preview.data.dealPairs}
                 onSwap={(pair) => setKeep((value) => swapDealPair(value, pair))}
               />
-              <PreviewDetails preview={preview.data} />
+              <PreviewDetails projectId={projectId} preview={preview.data} />
             </>
           )}
           <p className="record-card__muted">{t('merge.undoHint')}</p>
@@ -203,9 +207,9 @@ export function MergeContactDialog({
   )
 }
 
-function PreviewDetails({ preview }: { preview: MergePreview }) {
+function PreviewDetails({ projectId, preview }: { projectId: string; preview: MergePreview }) {
   const { t } = useTranslation('contact-card')
-  const label = useFieldLabel()
+  const label = useFieldLabel(projectId)
   const counts = [
     t('merge.deals', { count: preview.deals }),
     t('merge.participations', { count: preview.participations }),
