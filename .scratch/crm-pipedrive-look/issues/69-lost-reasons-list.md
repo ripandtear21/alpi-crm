@@ -1,7 +1,8 @@
 # Окно «Програно»: список причин открывается сразу, без ввода текста
 
 Type: task
-Status: claimed 2026-12-22T14:20Z
+Status: done 2026-12-22T16:19Z
+PR: #401
 Branch: crm-pipedrive-look/69
 Blocked by: —
 Source: проверка готовности MVP 2026-12-22 (`.scratch/crm-build/mvp-checklist.md`, № 2, предложено считать блокирующим запуск); заведён по поручению управляющей сессии, владелец ещё не разбирал
@@ -24,11 +25,15 @@ Source: проверка готовности MVP 2026-12-22 (`.scratch/crm-buil
 - [ ] Тест: щелчок по пустому полю показывает все действующие причины; ввод сужает; выбор с клавиатуры работает.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/ui/combobox.test.tsx apps/web/src/routes/deals/lost-dialog.test.tsx` exit 0 · mac - · 09620085b79e4364d33e668bb433e3a414e712ae
   - evidence: test-run pass · `pnpm vitest run apps/web/src/ui/combobox.test.tsx apps/web/src/routes/deals/lost-dialog.test.tsx --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 093c4ee21b105b5f34abf23dfd91543861a86bee
+  - evidence: review pass · PR #401 · - - · 9d89f04fe50deb4c011e5bf2a4a6ecd490adadda
 - [ ] Прежние тесты всех экранов с этим компонентом проходят.
   - evidence: test-run pass · `pnpm vitest run <файл> --testTimeout 60000 --maxWorkers 1` exit 0: dialog, record-picker, task-form, note-form, record-fields, contact-form, organization-card-page, contacts, new-deal-dialog, kanban-page, deal-card-page, duplicates-page · mac - · 09620085b79e4364d33e668bb433e3a414e712ae
+  - evidence: review pass · PR #401 · - - · 9d89f04fe50deb4c011e5bf2a4a6ecd490adadda
 - [ ] Скриншот окна, светлая и тёмная тема.
   - evidence: screenshot pass · Playwright на стенде e2e/support/stack.ts: окно с открытым списком, светлая и тёмная тема, 1440 и 390 px; список целиком внутри тела окна · mac dev · 09620085b79e4364d33e668bb433e3a414e712ae
+  - evidence: review pass · PR #401 · - - · 9d89f04fe50deb4c011e5bf2a4a6ecd490adadda
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51102608279 · ci - · 9d89f04fe50deb4c011e5bf2a4a6ecd490adadda
 
 Проверка: линза правильности (`correctness`), по скриншотам — вид.
 
