@@ -23,7 +23,7 @@
 /* Полоса узкая, и поле последней колонки у линии меньше обычного: ширину таблицы забирает почти
    только сама кнопка. */
 .column-frame .ui-table :is(td, th):last-child {
-  padding-right: var(--s-2);
+  padding-right: 10px;
 }
 
 .column-frame > .column-frame__gear.ui-button {
