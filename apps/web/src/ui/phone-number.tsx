@@ -1,4 +1,4 @@
-import { formatPhone } from '@alpi/shared'
+import { formatPhone, normalizePhone } from '@alpi/shared'
 import { type ClipboardEvent, Fragment } from 'react'
 
 /**
@@ -10,8 +10,17 @@ export function PhoneNumber({ value, raw = false }: { value: string; raw?: boole
 }
 
 /**
+ * Вся строка — номер телефона. normalizePhone находит номер и внутри текста («0671234567 доб. 12»,
+ * «javascript:0671234567»), поэтому лишние знаки проверяются отдельно.
+ */
+export function isPhone(value: string): boolean {
+  return /^[\d\s+().-]+$/.test(value) && normalizePhone(value) !== null
+}
+
+/**
  * Телефон в ячейке списка (тикет crm-pipedrive-look/73): вид — как в карточке, ссылка `tel:` — с
- * номером, как он хранится. Пробелы — только вид: выделенный целиком номер копируется без них.
+ * номером из базы, без пробелов. Пробелы — только вид: выделенный целиком номер копируется так,
+ * как хранится.
  *
  * shortcut: выделение, которое захватило и соседние ячейки, копирует браузер — номер с пробелами;
  * переделать, если строки списка начнут копировать в таблицы.
@@ -23,7 +32,7 @@ export function PhoneLink({ value }: { value: string }) {
     event.clipboardData.setData('text/plain', value)
   }
   return (
-    <a href={`tel:${value}`} onCopy={copyStored}>
+    <a href={`tel:${normalizePhone(value) ?? value}`} onCopy={copyStored}>
       <PhoneNumber value={value} />
     </a>
   )
