@@ -80,9 +80,9 @@ const CAST_ARRAY: Record<Cast, (values: readonly unknown[]) => RawBuilder<unknow
  * следующей задачи сделки, тикет crm-tasks/07) или от пояса проекта. `via` — поле связанной
  * записи сделки (задачи или строки товара, тикет crm-filters/03): условие проверяется по её
  * строкам (relatedExists); `inTaskScope` — только по задачам в охвате чтения задач того, кто
- * смотрит (taskScopeSql); `inContactScope` — только по регистрациям, чей контакт в охвате чтения
- * контактов того, кто смотрит (registrationContactScopeSql). `lines` — своё условие целиком
- * (товар сделки, вход на этап).
+ * смотрит (taskScopeSql); `inContactScope` — только по регистрациям, чей контакт не в корзине и в
+ * охвате чтения контактов того, кто смотрит (registrationContactScopeSql). `lines` — своё условие
+ * целиком (товар сделки, вход на этап).
  */
 type FieldSql =
   | {
@@ -495,10 +495,10 @@ const FIELD_SQL: { [E in ConditionEntity]: Record<string, FieldSql> } = {
       via: 'registration',
     },
     'registration.form': { column: ref('r.form'), cast: 'text', via: 'registration' },
-    // Адрес страницы — только у регистраций с контактом в охвате (inContactScope): в строке
-    // запроса бывают email и телефон, и /v1/registrations отдаёт его только при видимом контакте
-    // (registrations/registrations.ts, toView); перебор «URL містить …» по счётчику списка
-    // восстановил бы их у чужого клиента.
+    // Адрес страницы — только у регистраций с контактом в охвате и не в корзине (inContactScope):
+    // в строке запроса бывают email и телефон, и /v1/registrations отдаёт его только при видимом
+    // контакте (registrations/registrations.ts, toView); перебор «URL містить …» по счётчику
+    // списка восстановил бы их у чужого или удалённого клиента.
     'registration.pageUrl': {
       column: ref('r.page_url'),
       cast: 'text',
@@ -517,7 +517,8 @@ const FIELD_SQL: { [E in ConditionEntity]: Record<string, FieldSql> } = {
   // FIELD_SQL их списков в подзапросе (relatedRecordCondition); задачи и товары — строки
   // LIST_RELATED_ROWS (тикет crm-filters/22). Регистрации сделок `deal.registration.*` (тикет
   // crm-filters/34) — тем же путём: строки `registration.*` фильтра сделок по сделкам в охвате
-  // сделок, адрес страницы — ещё и только с контактом регистрации в охвате контактов.
+  // сделок, адрес страницы — ещё и только с контактом регистрации в охвате контактов и не в
+  // корзине.
   contacts: {
     name: {
       column: sql`concat_ws(' ', contact.first_name, contact.last_name)`,
@@ -593,7 +594,8 @@ export interface FilterViewer {
    *   проверяются только по задачам в этом охвате;
    * - контактов (contacts/scope.ts, `permissions.scopes.contacts.read`): условия `contact.*`
    *   смотрят основной контакт сделки (тикет crm-filters/16) или людей задачи (тикет 17), только
-   *   если контакт в этом охвате, и `registration.pageUrl` — только регистрации с контактом в нём;
+   *   если контакт в этом охвате, и `registration.pageUrl` — только регистрации с контактом в нём
+   *   (контакт в корзине не смотрит ни одно из этих условий);
    *   условия `organization.*` — только с правом смотреть организации;
    * - сделок (deals/scope.ts): условия `deal.*` фильтра задач смотрят сделку задачи, только если
    *   она в этом охвате и роль может смотреть сделки (тикет crm-filters/17).
@@ -778,14 +780,15 @@ function contactScopeSql(viewer: FilterViewer): RawBuilder<SqlBool> {
 }
 
 /**
- * Контакт регистрации `r` — в охвате чтения контактов того, кто смотрит, и роль может смотреть
- * контакты (contactScopeSql): так /v1/registrations решает, отдавать ли адрес страницы
- * (registrations/registrations.ts, visibleContacts). Регистрация без контакта — вне охвата.
+ * Контакт регистрации `r` — не в корзине, в охвате чтения контактов того, кто смотрит, и роль
+ * может смотреть контакты (contactScopeSql): так /v1/registrations решает, отдавать ли адрес
+ * страницы (registrations/registrations.ts, visibleContacts). Корзину contactScopeSql не
+ * отсекает, поэтому условие — здесь. Регистрация без контакта — вне охвата.
  */
 function registrationContactScopeSql(viewer: FilterViewer): RawBuilder<SqlBool> {
   return sql<SqlBool>`exists (select 1 from contact
     where contact.project_id = r.project_id and contact.id = r.contact_id
-      and ${contactScopeSql(viewer)})`
+      and contact.deleted_at is null and ${contactScopeSql(viewer)})`
 }
 
 /**
