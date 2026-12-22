@@ -33,6 +33,7 @@ Source: предложение из итогового отчёта 2026-12-22; 
 - [ ] `pnpm verify` зелёный (CI).
 - [ ] Тест на пункт 5 для контактов и сделок: без права на группу полей в ответе отмены нет ни кода, ни значения её полей, но сказано, что вернулось не всё; с правом — ответ прежний.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/merge/hidden-fields.test.ts` exit 0 · mac - · 79a1b5bfed252a46d7a3636a74685fd64957e2cf
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/merge/hidden-fields.test.ts` exit 0 · mac - · 701899cbfd54949393014b84892e487b47366479
 
 Проверка: линза правильности (`correctness`).
 
