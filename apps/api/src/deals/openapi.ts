@@ -283,7 +283,8 @@ const BoardDealSchema = z
     }),
     updatedAt: IsoTime.openapi({
       description:
-        '«Час оновлення»: последняя активность — правка, заметка, файл, выполненная задача',
+        '«Час оновлення»: последняя активность — правка, метка, строка товара, заметка, файл, ' +
+        'выполненная задача',
     }),
     rottenSince: IsoTime.nullable().openapi({
       description:

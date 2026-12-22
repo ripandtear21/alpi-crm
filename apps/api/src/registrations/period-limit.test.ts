@@ -277,6 +277,13 @@ describe('предел периода регистраций', () => {
     expect((await key.api('GET', '/v1/registrations')).status).toBe(200)
   })
 
+  it('решает охват чтения: читает «все», меняет «свои» — период любой', async () => {
+    const p = fullPermissions()
+    p.scopes.deals = { read: 'all', write: 'own' }
+    const key = await createApiKey(h, admin, project, await createRole(h, project, p))
+    expect((await key.api('GET', '/v1/registrations')).status).toBe(200)
+  })
+
   it('отказ — до запроса регистраций: таблица заблокирована, а ответ приходит', async () => {
     await h.owner.transaction().execute(async (trx) => {
       await sql`lock table registration in access exclusive mode`.execute(trx)

@@ -26,6 +26,10 @@ import {
 // - Цена новой строки — введённая, иначе из каталога в валюте сделки; нет и её — 422.
 // - Архивный товар в новую строку — 422; старые строки с ним остаются и меняются.
 // - Каждое изменение строк пишется в историю сделки полем products: «было → стало» всем списком.
+// - Оно же сдвигает «Час оновлення» сделки (`updated_at`, тикет crm-integrations-api/20), как
+//   заметка, файл и выполненная задача (триггер deal_touch, 0040) и метка (labels.ts). Здесь, а не
+//   триггером: не нужна миграция, и виден запрос, который ничего не изменил, — он время не
+//   сдвигает. Перенос из Pipedrive пишет строки мимо этого файла: время там — из Pipedrive.
 
 /** Наибольшее количество в строке. */
 export const MAX_QUANTITY = 1_000_000
@@ -67,7 +71,7 @@ async function readLine(
   return ok(line)
 }
 
-/** Изменение строк сделки: «было → стало» всем списком (поле products). */
+/** Изменение строк сделки: «Час оновлення» и история «было → стало» всем списком (поле products). */
 async function changeLines(
   ctx: DealContext,
   id: string,
@@ -79,8 +83,16 @@ async function changeLines(
   const changed = await change(found.value)
   if (!changed.ok) return changed
   const after = await dealView(ctx, found.value)
-  await recordChanges(ctx, { type: 'deal', id }, diffFields(before, after, ['products']))
-  return ok(after)
+  const changes = diffFields(before, after, ['products'])
+  if (changes.length === 0) return ok(after)
+  const { updated_at } = await ctx.db
+    .updateTable('deal')
+    .set({ updated_at: sql`now()` })
+    .where('id', '=', found.value.id)
+    .returning('updated_at')
+    .executeTakeFirstOrThrow()
+  await recordChanges(ctx, { type: 'deal', id }, changes)
+  return ok({ ...after, updatedAt: new Date(updated_at).toISOString() })
 }
 
 export async function addLine(c: Ctx, ctx: DealContext, id: string): Promise<Result<DealView>> {
