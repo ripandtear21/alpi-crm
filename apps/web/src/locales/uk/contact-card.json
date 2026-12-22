@@ -151,7 +151,8 @@
         "note": "Нотатка",
         "file": "Файл",
         "registration": "Реєстрація",
-        "possible_duplicate": "Позначка «можливий дубль»"
+        "possible_duplicate": "Позначка «можливий дубль»",
+        "hidden_field": "Недоступне поле"
       }
     },
     "errors": {

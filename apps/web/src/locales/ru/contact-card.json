@@ -151,7 +151,8 @@
         "note": "Заметка",
         "file": "Файл",
         "registration": "Регистрация",
-        "possible_duplicate": "Отметка «возможный дубль»"
+        "possible_duplicate": "Отметка «возможный дубль»",
+        "hidden_field": "Недоступное поле"
       }
     },
     "errors": {

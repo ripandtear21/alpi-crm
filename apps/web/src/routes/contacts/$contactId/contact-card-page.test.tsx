@@ -826,6 +826,49 @@ describe('карточка контакта: слияние (тикет crm-inta
     )
   })
 
+  // Тикет crm-integrations-api/29: вместо полей, которых роль не видит, сервер отдаёт одну строку.
+  it('итог отмены: недоступное поле — подписью, без кода и без запроса списка полей', async () => {
+    const api = fakeContactsApi({ contacts: [sampleContact(), other()] })
+    const merges = fakeMergesApi({ contacts: () => api.contacts })
+    merges.merges.push(
+      sampleMerge({
+        survivorId: CONTACT_ID,
+        mergedId: OTHER_CONTACT_ID,
+        mergedContact: { id: OTHER_CONTACT_ID, firstName: 'Олег', lastName: 'Коваль' },
+      }),
+    )
+    merges.skipped = [
+      { kind: 'hidden_field', itemId: null, field: null, value: null, reason: 'changed' },
+    ]
+    const fields = fakeCustomFieldsApi({
+      fields: [fieldDef({ entity: 'contact', groupId: 'g-1', code: 'hobby', nameUk: 'Хобі' })],
+    })
+    // Запросы карточки — до отмены; считаются только те, что начались с неё.
+    let asked = 0
+    const undo = merges.undo
+    merges.undo = async (...args) => {
+      const list = fields.fields
+      fields.fields = (...params) => {
+        asked += 1
+        return list(...params)
+      }
+      return undo(...args)
+    }
+    await renderCard({ api, merges, fields })
+    const block = await screen.findByRole('region', { name: "Об'єднання" })
+    fireEvent.click(within(block).getByRole('button', { name: "Скасувати об'єднання" }))
+    const confirm = await screen.findByRole('dialog', { name: "Скасувати об'єднання?" })
+    fireEvent.click(within(confirm).getByRole('button', { name: "Скасувати об'єднання" }))
+    const done = await screen.findByRole('dialog', { name: "Об'єднання скасовано" })
+    expect(
+      within(within(done).getByRole('list', { name: 'Не повернуто:' }))
+        .getAllByRole('listitem')
+        .map((li) => li.textContent),
+    ).toEqual(["Недоступне поле: змінено після об'єднання"])
+    expect(document.body.textContent).not.toContain('hidden_field')
+    expect(asked).toBe(0)
+  })
+
   it('после отката слияния регистрации контакта перечитываются (тикет crm-intake/09)', async () => {
     const api = fakeContactsApi({ contacts: [sampleContact(), other()] })
     const merges = fakeMergesApi({ contacts: () => api.contacts })

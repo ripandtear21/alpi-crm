@@ -13,6 +13,7 @@ import { requestAuthor } from '../api-keys/actor.ts'
 import { type FieldChange, recordChanges } from '../change-log/record.ts'
 import { type Ctx, fail, type Outcome, ok, readBody, refuse, UUID } from '../contacts/http.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
+import { shownName } from '../contacts/shown-name.ts'
 import { dealInScope } from '../deals/scope.ts'
 import { type PermissionsEnv, requestAccess } from '../middleware/permissions.ts'
 import { requestViewer, type Viewer } from '../roles/scope.ts'
@@ -193,8 +194,9 @@ async function contactRecords(
 
 /**
  * Сделки группы. Имя основного контакта — только если контакт в охвате чтения контактов
- * пользователя (`contactsRead`; охват контактов бывает уже охвата сделок), иначе null — как
- * на доске сделок (deals/board.ts).
+ * пользователя (`contactsRead`; охват контактов бывает уже охвата сделок), иначе null; телефон
+ * или email в имени контакта из корзины закрыт (contacts/shown-name.ts) — как на доске сделок
+ * (deals/board.ts).
  */
 async function dealRecords(
   db: Kysely<Database>,
@@ -228,11 +230,11 @@ async function dealRecords(
       : (
           await db
             .selectFrom('contact')
-            .select(['id', 'first_name', 'last_name'])
+            .select(['id', 'first_name', 'last_name', 'deleted_at'])
             .where('id', 'in', contactIds)
             .where((eb) => contactScopePredicate(eb, contactsRead, viewer))
             .execute()
-        ).map((row) => [row.id, [row.first_name, row.last_name].filter(Boolean).join(' ')]),
+        ).map((row) => [row.id, shownName(row)]),
   )
   return rows.map((row) => ({
     id: row.id,
