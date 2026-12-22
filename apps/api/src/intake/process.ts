@@ -1,6 +1,8 @@
 import type { Database } from '@alpi/db'
 import {
   formatPhone,
+  hasPhoneOrEmail,
+  NAMELESS,
   type ParsedRegistration,
   type RegistrationAccepted,
   type RegistrationWarning,
@@ -71,39 +73,6 @@ function isKeyName(name: string, keys: { phones: string[]; emails: string[] }): 
   return (
     keys.phones.some((phone) => keyName(phone, null) === name) ||
     keys.emails.some((email) => keyName(null, email) === name)
-  )
-}
-
-/** Вместо имени в названии сделки: данные CRM, поэтому по-украински, как сид. */
-const NAMELESS = 'Без імені'
-
-// Email и телефон внутри имени. Имя из заявки — до 2000 знаков от кого угодно, поэтому время
-// проверки линейное: класс знаков не содержит того, с чего выражение начинается («@», «+», цифра).
-const EMAIL_IN_NAME = /[^\s@]@[^\s@]+\./
-/**
- * Телефон — от 7 цифр после «+» или от 9 без него. Между цифрами — что угодно, кроме букв, «+»,
- * «,», «:» и «;»: сюда входят все разделители, которые принимает normalizePhone («ー» по Unicode —
- * буква, поэтому отдельно). Считаются цифры, а не normalizePhone: номер другой страны без «+» и
- * номер с опечаткой — тоже персональные данные. Короче — год или код ЄДРПОУ, это не телефон.
- */
-const PLUS_PHONE_IN_NAME = /[+＋](?:(?:ー|[^\p{L}\p{Nd}+＋,:;])*\p{Nd}){7}/u
-const PHONE_IN_NAME = /\p{Nd}(?:(?:ー|[^\p{L}\p{Nd}+＋,:;])*\p{Nd}){8}/u
-/** Дата дд.мм.рррр или рррр-мм-дд (1900–2099): рядом со временем цифр в ней как в телефоне. */
-const DATE_IN_NAME =
-  /(?<!\d)(?:(?:0[1-9]|[12]\d|3[01])\.(?:0[1-9]|1[0-2])\.(?:19|20)\d\d|(?:19|20)\d\d-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01]))(?!\d)/g
-
-/**
- * Есть ли в имени телефон или email, кто бы их туда ни вписал: приём прежней заявки (телефон с
- * тех пор мог смениться) или сам человек.
- *
- * shortcut: имя контакта, обрезанное до 100 знаков посреди email или телефона, по остатку может
- * не узнаться; переделать, если такие имена останутся в названиях.
- */
-function hasKeys(name: string): boolean {
-  return (
-    EMAIL_IN_NAME.test(name) ||
-    PLUS_PHONE_IN_NAME.test(name) ||
-    PHONE_IN_NAME.test(name.replace(DATE_IN_NAME, ','))
   )
 }
 
@@ -302,11 +271,11 @@ async function dealTitle(
     .join(' ')
   // Имя из заявки проверяется целиком, а у контакта оно обрезано: по остатку email не узнать.
   const typed = text.name?.slice(0, MAX_NAME_LENGTH) ?? ''
-  const typedIsName = typed !== '' && !hasKeys(text.name ?? '')
+  const typedIsName = typed !== '' && !hasPhoneOrEmail(text.name ?? '')
   // Имя-телефон (isKeyName) из name уже убрано: осталась фамилия, проверять полное имя незачем.
   const whole = typedIsName || contact.first_name !== typed || isKeyName(typed, keys)
   let who = NAMELESS
-  if (name !== '' && !hasKeys(name) && whole) who = name
+  if (name !== '' && !hasPhoneOrEmail(name) && whole) who = name
   else if (typedIsName) who = typed
   const what =
     text.form ??

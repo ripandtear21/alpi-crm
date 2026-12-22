@@ -1,3 +1,4 @@
+import { hasPhoneOrEmail, NAMELESS } from '@alpi/shared'
 import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { type FormEvent, useState } from 'react'
@@ -84,13 +85,16 @@ export function UpsellDialog({ card, onClose }: { card: DealCardModel; onClose: 
   const drafts = { ...requiredDrafts(required), ...edited }
   const [problems, setProblems] = useState<Record<string, RequiredFieldProblem>>({})
   // Как название допродажи по умолчанию в API: «Ім'я Прізвище — допродаж»; пока контакт
-  // не загружен — по названию сделки. Введённое пользователем не подменяется.
+  // не загружен — по названию сделки. Введённое пользователем не подменяется. Телефон и email в
+  // название не попадают (тикет crm-integrations-api/21): в старых сделках они бывают и в названии.
   const [typed, setTitle] = useState<string | null>(null)
+  const who = card.contact ? contactName(card.contact) : card.deal.title
   const title =
     typed ??
-    t('upsell.defaultTitle', {
-      title: card.contact ? contactName(card.contact) : card.deal.title,
-    }).slice(0, MAX_TITLE_LENGTH)
+    t('upsell.defaultTitle', { title: hasPhoneOrEmail(who) ? NAMELESS : who }).slice(
+      0,
+      MAX_TITLE_LENGTH,
+    )
   const [error, setError] = useState<unknown>(null)
 
   const submit = async (event: FormEvent) => {

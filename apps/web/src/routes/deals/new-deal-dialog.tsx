@@ -1,4 +1,4 @@
-import { can, type PipelineSummary } from '@alpi/shared'
+import { can, hasPhoneOrEmail, NAMELESS, type PipelineSummary } from '@alpi/shared'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { type FormEvent, type ReactNode, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -247,8 +247,9 @@ export function NewDealDialog({
     : chosen
       ? contactName(chosen)
       : ''
-  // Пока пользователь сам не правил название, оно следует за контактом.
-  const titleValue = title ?? (name ? `${name} — ` : '')
+  // Пока пользователь сам не правил название, оно следует за контактом; телефон и email из имени
+  // в него не попадают (тикет crm-integrations-api/21).
+  const titleValue = title ?? (name ? `${hasPhoneOrEmail(name) ? NAMELESS : name} — ` : '')
   const ownerOptions = owners.some((o) => o.id === userId)
     ? owners
     : [{ id: userId, name: '' }, ...owners]
