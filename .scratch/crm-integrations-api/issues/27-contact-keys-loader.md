@@ -1,7 +1,8 @@
 # Один общий загрузчик телефонов и email контактов
 
 Type: task
-Status: claimed 2026-12-22T15:53Z
+Status: done 2026-12-22T16:19Z
+PR: #404
 Branch: crm-integrations-api/27
 Blocked by: 21, 22
 Source: предложение из отчёта волны 2026-12-21; рекомендация управляющей сессии worfy master от 2026-12-22, взята по умолчанию: владелец отдельно не отвечал и может изменить
@@ -21,9 +22,12 @@ Source: предложение из отчёта волны 2026-12-21; реко
 ## Done when
 
 - [ ] Прежние тесты `contacts`, `deals`, `intake`, `duplicates` проходят без изменения ожиданий.
+  - evidence: review pass · PR #404 · - - · 07c740b0fc7befca4e6c9e20682d9650e04c6953
 - [ ] Кода стало меньше; оставшиеся чтения `contact_phone` и `contact_email` перечислены в «Результате» с причиной.
   - evidence: commit pass · crm-integrations-api/27: телефоны и email контактов читает одна функция (contacts/keys.ts) · - - · 6576155b4d32327079621783d320b3f26a4304bb
+  - evidence: review pass · PR #404 · - - · 07c740b0fc7befca4e6c9e20682d9650e04c6953
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51106428174 · ci - · 07c740b0fc7befca4e6c9e20682d9650e04c6953
 
 Проверка: линза правильности (`correctness`).
 

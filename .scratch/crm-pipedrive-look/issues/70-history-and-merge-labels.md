@@ -1,7 +1,8 @@
 # История и слияние: подписи вместо технических имён, лишний запрос в «Дублях»
 
 Type: task
-Status: open
+Status: done 2026-12-22T16:19Z
+PR: #402
 Blocked by: —
 Source: проверка готовности MVP 2026-12-22 (`.scratch/crm-build/mvp-checklist.md`, № 3 (предложено считать блокирующим запуск), 6, 7, 11); заведён по поручению управляющей сессии, владелец ещё не разбирал
 
@@ -26,12 +27,16 @@ Source: проверка готовности MVP 2026-12-22 (`.scratch/crm-buil
 - [ ] Тест ленты: у проигрыша с причиной и комментарием подписи есть, технических имён нет.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/$dealId/deal-changes.test.tsx --testTimeout 60000` exit 0 · mac - · 7029e0e6ddd99174e4cf3da128aca23b2d17ce68
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/$dealId/deal-changes.test.tsx --maxWorkers 1 --testTimeout 60000`, то же для `apps/web/src/components/timeline/timeline.test.tsx` exit 0 · mac - · fa1653c11ae7f8f7878095d3ed16894f2a07b665
+  - evidence: review pass · PR #402 · - - · 63c4c69e4ad8b514c40f44e838399c0f35271bde
 - [ ] Тест окна слияния: показано название своего поля.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/$dealId/deal-card-page.test.tsx --testTimeout 60000`, то же для `apps/web/src/routes/contacts/$contactId/contact-card-page.test.tsx` exit 0 · mac - · 7029e0e6ddd99174e4cf3da128aca23b2d17ce68
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/contacts/$contactId/contact-card-page.test.tsx --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · fa1653c11ae7f8f7878095d3ed16894f2a07b665
+  - evidence: review pass · PR #402 · - - · 63c4c69e4ad8b514c40f44e838399c0f35271bde
 - [ ] Тест «Дублів»: после слияния нет запроса с ответом 404.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/duplicates/duplicates-page.test.tsx --testTimeout 60000` exit 0 · mac - · 7029e0e6ddd99174e4cf3da128aca23b2d17ce68
+  - evidence: review pass · PR #402 · - - · 63c4c69e4ad8b514c40f44e838399c0f35271bde
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51104056943 · ci - · 63c4c69e4ad8b514c40f44e838399c0f35271bde
 
 Проверка: линза правильности (`correctness`), по скриншотам — вид.
 
