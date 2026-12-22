@@ -24,7 +24,7 @@ const TEXT = { type: 'string', maxLength: MAX_REGISTRATION_TEXT_LENGTH } as cons
 const TEXT_DESCRIPTIONS: Record<keyof typeof REGISTRATION_TEXT_FIELDS, string> = {
   name: 'Имя целиком — в имя контакта',
   dial_code: 'Код страны: номер без «+» получает его',
-  form: 'Форма: идёт в название новой сделки «<имя или телефон> · <форма>»',
+  form: 'Форма: идёт в название новой сделки «<имя> · <форма>»; без имени — «Без імені · <форма>», телефон и email в название не попадают',
   webinar: 'Вебинар',
   plan_name: 'Тариф (planName)',
   page_url: 'Адрес страницы',
