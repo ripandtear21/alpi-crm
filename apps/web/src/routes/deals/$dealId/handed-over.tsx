@@ -6,6 +6,7 @@ import {
   projectQueryKey,
   useProjectCode,
 } from '../../../components/project-switcher/current-project.tsx'
+import { tasksQueryKey } from '../../../components/task-form/tasks-api-context.tsx'
 import { timelineQueryKey } from '../../../components/timeline/timeline.tsx'
 import { registrationsQueryKey } from './registrations/registrations.tsx'
 
@@ -36,6 +37,23 @@ export function dropDealCache(queryClient: QueryClient, projectId: string, dealI
   ]) {
     queryClient.removeQueries({ queryKey, type: 'inactive' })
   }
+}
+
+/**
+ * Сменился ответственный сделки: её открытые задачи — уже у нового (тикет crm-pipedrive-look/85).
+ * Список и счётчик «Задач», календарь, задачи «Фокуса» закрытых карточек и подписи сделок задач
+ * забываются: из кэша они на миг показали бы ушедшую задачу, а подпись её сделки спросила бы
+ * сервер и получила 404. Открытое сейчас перечитывается.
+ */
+export function dropMovedTasks(queryClient: QueryClient, projectId: string) {
+  for (const queryKey of [
+    tasksQueryKey(projectId),
+    projectQueryKey(projectId, 'task-link-name'),
+    projectQueryKey(projectId, 'timeline'),
+  ]) {
+    queryClient.removeQueries({ queryKey, type: 'inactive' })
+  }
+  void queryClient.invalidateQueries({ queryKey: tasksQueryKey(projectId) })
 }
 
 /** Сообщение на месте карточки: на странице сделки и в боковой панели канбана. */

@@ -237,6 +237,9 @@ describe('правка в ячейке списка сделок (тикет crm
       projectQueryKey(PROJECT_ALPI.id, 'registrations', 'deal', deal.id),
       projectQueryKey(PROJECT_ALPI.id, 'contact-deals', 'contact-1'),
       projectQueryKey(PROJECT_ALPI.id, 'lists', 'contacts', 'rows'),
+      // Открытые задачи сделки ушли с ней (тикет crm-pipedrive-look/85).
+      projectQueryKey(PROJECT_ALPI.id, 'tasks', 'screen', {}),
+      projectQueryKey(PROJECT_ALPI.id, 'task-link-name', 'deal', deal.id),
     ]
     for (const queryKey of seen) queryClient.setQueryData(queryKey, 'прежние данные')
     fireEvent.click(await pencil('Альфа', 'Відповідальний'))

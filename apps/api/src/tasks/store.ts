@@ -5,7 +5,7 @@ import { requestAuthor } from '../api-keys/actor.ts'
 import type { ChangeAuthor } from '../change-log/record.ts'
 import { type Ctx, type Outcome, ok, refuse, UUID } from '../contacts/http.ts'
 import { requestViewer, type Viewer } from '../roles/scope.ts'
-import { taskInScope, taskOwnerAllowed } from './scope.ts'
+import { taskInScope, taskOwnerAllowed, taskWritePredicate } from './scope.ts'
 
 // Задачи в базе (тикет crm-tasks/04): контекст запроса, чтение строки в охвате, ответ API.
 // Маршруты и правила действий — tasks.ts, список и ответственные — list.ts.
@@ -217,6 +217,33 @@ export async function writableTask(
   }
   if (!taskInScope(ctx, row, 'write')) return refuse(403, 'PERMISSION_DENIED')
   return ok(row)
+}
+
+/**
+ * Сделки задач `ids`, которые вызывающий может менять, — под блокировкой до строк самих задач:
+ * «виконано» сдвигает «час оновлення» сделки (триггер deal_touch, migrations/0040), а порядок
+ * общий — сделка, потом задача (deal-transfer.ts). Режим — тот же, что у триггера.
+ * shortcut: задачу привязали к другой сделке, пока ждали прежнюю, — новая блокируется уже после
+ * задачи; переделать, если в журнале появятся взаимные блокировки «виконано» (40P01).
+ */
+export async function lockDealsOfTasks(ctx: TaskContext, ids: readonly string[]): Promise<void> {
+  await ctx.db
+    .selectFrom('deal')
+    .select('id')
+    .where('id', 'in', (eb) =>
+      eb
+        .selectFrom('task')
+        .select('task.deal_id')
+        .where('task.id', 'in', [...ids])
+        .where('task.project_id', '=', ctx.projectId)
+        .where('task.done_at', 'is', null)
+        .where('task.deleted_at', 'is', null)
+        .where(taskWritePredicate(ctx))
+        .$narrowType<{ deal_id: string }>(),
+    )
+    .orderBy('id')
+    .forNoKeyUpdate()
+    .execute()
 }
 
 /** Поля задачи, изменения которых пишутся в историю, — по порядку (tasks.ts, bulk.ts). */
