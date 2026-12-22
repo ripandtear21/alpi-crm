@@ -1,7 +1,8 @@
 # Список сделок: телефон, email и адрес страницы контакта из корзины закрыты
 
 Type: task
-Status: claimed 2026-12-22T00:36Z
+Status: done 2026-12-22T01:12Z
+PR: #387
 Branch: crm-integrations-api/17
 Blocked by: 16
 Source: ответ владельца 2026-12-22 «Да, принять все» (передан сессией worfy master) на вопросы 1 и 4 отчёта по волне 1 эпика; находки проверки тикетов 04 и 16 (PR #374, #379)
@@ -30,17 +31,24 @@ Source: ответ владельца 2026-12-22 «Да, принять все»
 
 - [ ] Тест на embedded PostgreSQL сессией и ключом с охватом «все»: живая сделка, основной контакт в корзине — `contactPhone` и `contactEmail` равны `null`, в тексте ответа нет телефона и email; у соседней сделки с обычным контактом данные есть.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/trashed-contact-columns.test.ts` exit 0 · mac - · f0930b42bd83c9f10e04b60f7b2ed64f39ce255b
+  - evidence: review pass · PR #387 · - - · e4710ac80b306feb9642954fe88eb6532b2ca632
 - [ ] Тест: выгрузка списка сделок не отдаёт телефон и email контакта из корзины; на колонки `contact.phone` и `contact.email` отвечает 400, как раньше.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/trashed-contact-columns.test.ts` exit 0 · mac - · f0930b42bd83c9f10e04b60f7b2ed64f39ce255b
+  - evidence: review pass · PR #387 · - - · e4710ac80b306feb9642954fe88eb6532b2ca632
 - [ ] Тест: `registration.pageUrl contains …` не находит сделку по регистрации контакта из корзины; то же для `deal.registration.pageUrl` в фильтре контактов или организаций.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/trashed-contact.test.ts` exit 0 · mac - · f0930b42bd83c9f10e04b60f7b2ed64f39ce255b
+  - evidence: review pass · PR #387 · - - · e4710ac80b306feb9642954fe88eb6532b2ca632
 - [ ] Тест: условия `contact.phone` и `contact.email` не находят сделку по данным контакта из корзины.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/trashed-contact.test.ts` exit 0 · mac - · f0930b42bd83c9f10e04b60f7b2ed64f39ce255b
+  - evidence: review pass · PR #387 · - - · e4710ac80b306feb9642954fe88eb6532b2ca632
 - [ ] Тест: после восстановления контакта колонки и фильтры снова работают.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/trashed-contact-columns.test.ts`, `pnpm vitest run apps/api/src/filters/trashed-contact.test.ts` exit 0 · mac - · f0930b42bd83c9f10e04b60f7b2ed64f39ce255b
+  - evidence: review pass · PR #387 · - - · e4710ac80b306feb9642954fe88eb6532b2ca632
 - [ ] Прежние тесты модулей `deals`, `filters`, `export` проходят; изменённое ожидание названо в «Результате».
   - evidence: test-run pass · `pnpm vitest run <file>` по одному файлу: 18 файлов apps/api/src/deals, 11 файлов apps/api/src/filters, exit 0 · mac - · f0930b42bd83c9f10e04b60f7b2ed64f39ce255b
+  - evidence: review pass · PR #387 · - - · e4710ac80b306feb9642954fe88eb6532b2ca632
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/50938213964 · ci - · e4710ac80b306feb9642954fe88eb6532b2ca632
 
 Проверка: линза безопасности (`security`) — персональные данные удалённых людей.
 
@@ -65,6 +73,9 @@ Source: ответ владельца 2026-12-22 «Да, принять все»
 **Осталось открытым: другие данные контакта из корзины.** Владелец их не разбирал, поведение не менялось:
 
 - имя: `contactName` в списке, канбане и выгрузке, сортировка `contact`. **У контакта без имени это его телефон или email:** если заявка пришла без имени, приём заявок записывает в имя телефон, а без телефона — email (`keyName`, `apps/api/src/intake/process.ts`). Поэтому у такого контакта из корзины телефон или email по-прежнему видны через имя;
-- свои поля контакта: колонки `contact.custom.<код>` (`contactCustom`). Среди них бывают поля типа «телефон» и «email», и их значения список по-прежнему показывает.
+- свои поля контакта: колонки `contact.custom.<код>` (`contactCustom`). Среди них бывают поля типа «телефон» и «email», и их значения список по-прежнему показывает;
+- название сделки (`title`): в старых сделках от приёма заявок в нём бывает телефон или email контакта. Новые сделки закрывает тикет 18, старые не трогаем (решение владельца 2026-12-22).
+
+Попутно поправлена строка в `docs/adr/0007-otnositelnye-daty-v-filtrakh.md`.
 
 **Вопрос владельцу:** закрывать ли у контакта из корзины имя (хотя бы когда вместо него телефон или email) и свои поля типа «телефон» и «email»?
