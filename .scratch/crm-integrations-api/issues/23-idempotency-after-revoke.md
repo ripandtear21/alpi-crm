@@ -1,7 +1,8 @@
 # Повтор по Idempotency-Key не отдаёт сохранённый ответ, если прав больше нет
 
 Type: task
-Status: claimed 2026-12-22T11:45Z
+Status: done 2026-12-22T13:20Z
+PR: #394
 Branch: crm-integrations-api/23
 Risk: high
 Blocked by: —
@@ -32,14 +33,19 @@ Source: предложение из отчёта волны 2026-12-21 (пров
 
 - [ ] Тест ключом и сессией: `POST` прошёл, право забрали — повтор даёт 403, в теле нет данных первого ответа, вторая запись не создана.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/http/idempotency-access.test.ts` exit 0 · mac - · 6a6838de3c33f7ca66e64d8c578317c42a802c7c
+  - evidence: review pass · PR #394 · - - · 8efaf67c793e47fc9338dacf1c3ff5aeeb6ddb5e
 - [ ] Тест: охват сузили с «все» до «свои» — 403; права не менялись или расширены — сохранённый ответ с `Idempotent-Replayed: true`; право вернули — снова сохранённый ответ.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/http/idempotency-access.test.ts` exit 0 · mac - · 6a6838de3c33f7ca66e64d8c578317c42a802c7c
+  - evidence: review pass · PR #394 · - - · 8efaf67c793e47fc9338dacf1c3ff5aeeb6ddb5e
 - [ ] Тест: запись без сохранённых прав (до миграции) не приводит ко второму выполнению и не отдаёт данные роли без прав.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/http/idempotency-access.test.ts` exit 0 · mac - · 6a6838de3c33f7ca66e64d8c578317c42a802c7c
+  - evidence: review pass · PR #394 · - - · 8efaf67c793e47fc9338dacf1c3ff5aeeb6ddb5e
 - [ ] Тест изоляции: запись другого проекта и другого автора не видна, row-level security таблицы прежняя.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/http/idempotency-access.test.ts` exit 0 · mac - · 6a6838de3c33f7ca66e64d8c578317c42a802c7c
   - evidence: test-run pass · `pnpm vitest run packages/db/src/project-isolation.test.ts` exit 0 · mac - · 6a6838de3c33f7ca66e64d8c578317c42a802c7c
+  - evidence: review pass · PR #394 · - - · 8efaf67c793e47fc9338dacf1c3ff5aeeb6ddb5e
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51055645359 · ci - · 8efaf67c793e47fc9338dacf1c3ff5aeeb6ddb5e
 
 Проверка: max-review и линза безопасности (`security`) — права и сохранённые ответы.
 

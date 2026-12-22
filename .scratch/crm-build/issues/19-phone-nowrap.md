@@ -1,7 +1,8 @@
 # Номер телефона не переносится посередине строки
 
 Type: task
-Status: claimed 2026-12-22T11:45Z
+Status: done 2026-12-22T13:20Z
+PR: #392
 Branch: crm-build/19
 Blocked by: None — can start immediately
 Source: решение владельца 2026-12-02 по находке ревью PR #82 (`apps/web/src/components/timeline/timeline.tsx:373` — в узкой колонке «Журнал змін» номер `+380 70 600 0010` может разорваться посередине)
@@ -27,11 +28,15 @@ Source: решение владельца 2026-12-02 по находке рев�
 
 - [ ] Тест журнала: каждый номер изменения `phones` — отдельный элемент с `whitespace-nowrap`, номера разделены запятой вне этих элементов; тест красный на мутанте без класса.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/timeline/timeline.test.tsx` exit 0 (4 tests; на мутанте без класса — 1 failed) · mac - · 237fad5279a792e63f178d87a945cf4bcaa7b052
+  - evidence: review pass · PR #392 · - - · b3279e7a9030a6dfcf7337437ffeef9b63c9c62d
 - [ ] Тест карточки контакта (или общего компонента показа номера, если он появится): номер — в элементе с `whitespace-nowrap`.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/contacts/$contactId/contact-card-page.test.tsx` exit 0 (42 tests); `pnpm vitest run apps/web/src/ui/phone-number.test.tsx` exit 0 (5 tests) · mac - · 237fad5279a792e63f178d87a945cf4bcaa7b052
+  - evidence: review pass · PR #392 · - - · b3279e7a9030a6dfcf7337437ffeef9b63c9c62d
 - [ ] Скриншот «Журнал змін» в узкой колонке (ширина окна 1024 px, светлая и тёмная тема): номер на одной строке.
   - evidence: screenshot pass · Playwright page.screenshot, окно 1024 px, локальный стенд e2e (данные сида, сборка клиента ветки): /tmp/wave-cia-1/impl-crm-build-19/journal-1024-{light,dark}.png; каждый номер ленты — на одной строке · mac dev · 237fad5279a792e63f178d87a945cf4bcaa7b052
+  - evidence: review pass · PR #392 · - - · b3279e7a9030a6dfcf7337437ffeef9b63c9c62d
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51051197846 · ci - · b3279e7a9030a6dfcf7337437ffeef9b63c9c62d
 
 ## Результат
 
