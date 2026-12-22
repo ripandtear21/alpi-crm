@@ -313,8 +313,14 @@ describe('ответственный передаёт свою сделку (т�
       const api = leavesScope(manager())
       const { queryClient } = await renderCard(api, { language })
       await waitFor(() => expect(cachedContacts(queryClient)).toHaveLength(2))
-      const contacts = projectQueryKey(PROJECT_ALPI.id, 'lists', 'contacts', 'rows')
-      queryClient.setQueryData(contacts, 'строки списка контактов')
+      // Экраны, открытые раньше: «назад» не должно показать их прежние данные.
+      const seen = [
+        projectQueryKey(PROJECT_ALPI.id, 'lists', 'contacts', 'rows'),
+        projectQueryKey(PROJECT_ALPI.id, 'contact-deals', 'contact-1'),
+        projectQueryKey(PROJECT_ALPI.id, 'organization-deals', 'organization-1'),
+        projectQueryKey(PROJECT_ALPI.id, 'timeline', 'contacts', 'contact-1', 'all'),
+      ]
+      for (const queryKey of seen) queryClient.setQueryData(queryKey, 'прежние данные')
       fireEvent.click(await screen.findByRole('button', { name: /^Власник — / }))
       fireEvent.click(await screen.findByRole('menuitem', { name: 'Дарина Стороння' }))
       const heading = await screen.findByRole('heading', { level: 1, name: title })
@@ -325,9 +331,11 @@ describe('ответственный передаёт свою сделку (т�
           queryClient.getQueryData(projectQueryKey(PROJECT_ALPI.id, 'deal', DEAL_ID)),
         ).toBeUndefined(),
       )
-      // Контакты — и основной, и участники; список контактов тоже перечитается.
+      // Контакты — и основной, и участники.
       expect(cachedContacts(queryClient)).toEqual([])
-      expect(queryClient.getQueryData(contacts)).toBeUndefined()
+      expect(seen.filter((queryKey) => queryClient.getQueryData(queryKey) !== undefined)).toEqual(
+        [],
+      )
       expect(screen.getByRole('heading', { level: 1, name: title })).toBeTruthy()
       expect(screen.queryByRole('alert')).toBeNull()
       expect(document.body.textContent).not.toContain('Ірина Мельник')
@@ -362,6 +370,66 @@ describe('ответственный передаёт свою сделку (т�
     )
     expect(cachedContacts(queryClient)).toEqual([])
     expect(screen.getByRole('heading', { level: 1, name: 'Угоду передано' })).toBeTruthy()
+  })
+
+  /** Передана, но перечитать сделку не удалось: карточка открыта. Возвращает чтение сделки. */
+  async function handOverUnread(api: FakeDealCardApi) {
+    const read = api.deal.bind(api)
+    const { queryClient } = await renderCard(api)
+    api.deal = async () => {
+      throw new TypeError('Failed to fetch')
+    }
+    fireEvent.click(await ownerButton('Власник'))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Дарина Стороння' }))
+    await waitFor(() =>
+      expect(document.querySelector('.deal-card__owner-name')?.textContent).toBe('Інший менеджер'),
+    )
+    api.deal = read
+    return () =>
+      queryClient.invalidateQueries({
+        queryKey: projectQueryKey(PROJECT_ALPI.id, 'deal', DEAL_ID),
+      })
+  }
+
+  it('перечитать не удалось, потом сделка прочитана: следующий 404 — уже не «передано»', async () => {
+    const api = manager()
+    const reread = await handOverUnread(api)
+    // Сделка видна и после передачи; потом она исчезла по другой причине.
+    await reread()
+    api.deals = []
+    await reread()
+    expect(await screen.findByRole('heading', { level: 1, name: 'Немає доступу' })).toBeTruthy()
+    expect(screen.queryByText('Угоду передано')).toBeNull()
+  })
+
+  const MERGED = {
+    merged_into_id: '00000000-0000-4000-9200-000000000002',
+    merge_id: null,
+    undo_until: null,
+  }
+
+  it('перечитать не удалось, потом сделку слили: сообщение о слиянии, а не о передаче', async () => {
+    const api = manager()
+    const reread = await handOverUnread(api)
+    api.mergedInto[DEAL_ID] = MERGED
+    await reread()
+    expect(await screen.findByText("Цю угоду об'єднано з іншою:")).toBeTruthy()
+    expect(screen.queryByText('Угоду передано')).toBeNull()
+  })
+
+  it('сделку слили сразу после передачи: сообщение о слиянии, а не о передаче', async () => {
+    const api = manager()
+    const update = api.update.bind(api)
+    api.update = async (...args) => {
+      const changed = await update(...args)
+      api.mergedInto[DEAL_ID] = MERGED
+      return changed
+    }
+    await renderCard(api)
+    fireEvent.click(await ownerButton('Власник'))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Дарина Стороння' }))
+    expect(await screen.findByText("Цю угоду об'єднано з іншою:")).toBeTruthy()
+    expect(screen.queryByText('Угоду передано')).toBeNull()
   })
 
   it('действие закончилось, лента и сделка больше не запрашиваются: 404 на них не приходит', async () => {

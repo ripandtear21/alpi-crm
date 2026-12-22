@@ -229,10 +229,13 @@ describe('правка в ячейке списка сделок (тикет crm
       api.rows.deals = api.rows.deals.filter((row) => row.ownerId === LIST_ME.id)
     }
     const queryClient = await renderList(api)
-    // Карточку этой сделки и её контакт открывали раньше: «назад» не должно их показать.
+    // Эти экраны открывали раньше: «назад» не должно показать их прежние данные.
     const seen = [
       projectQueryKey(PROJECT_ALPI.id, 'deal', deal.id),
       projectQueryKey(PROJECT_ALPI.id, 'contact', 'contact-1'),
+      projectQueryKey(PROJECT_ALPI.id, 'timeline', 'deals', deal.id, 'all'),
+      projectQueryKey(PROJECT_ALPI.id, 'registrations', 'deal', deal.id),
+      projectQueryKey(PROJECT_ALPI.id, 'contact-deals', 'contact-1'),
       projectQueryKey(PROJECT_ALPI.id, 'lists', 'contacts', 'rows'),
     ]
     for (const queryKey of seen) queryClient.setQueryData(queryKey, 'прежние данные')
@@ -247,7 +250,7 @@ describe('правка в ячейке списка сделок (тикет crm
     expect(
       await screen.findByText('Угоду «Альфа» передано. Новий відповідальний — Остап Тестовий.'),
     ).toBeTruthy()
-    for (const queryKey of seen) expect(queryClient.getQueryData(queryKey)).toBeUndefined()
+    expect(seen.filter((queryKey) => queryClient.getQueryData(queryKey) !== undefined)).toEqual([])
     expect(screen.queryByRole('row', { name: /Альфа/ })).toBeNull()
     expect(screen.getByRole('row', { name: /Бета/ })).toBeTruthy()
     expect(screen.queryByRole('alert')).toBeNull()

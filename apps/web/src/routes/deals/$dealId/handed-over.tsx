@@ -7,20 +7,26 @@ import {
   useProjectCode,
 } from '../../../components/project-switcher/current-project.tsx'
 import { timelineQueryKey } from '../../../components/timeline/timeline.tsx'
+import { registrationsQueryKey } from './registrations/registrations.tsx'
 
 // Ответственный передал свою сделку, и она ушла из его охвата (тикет crm-pipedrive-look/78):
 // вместо карточки — сообщение, что передача прошла, а не экран «немає доступу».
 
 /**
- * Забыть ответы о сделке, которая больше не видна: сама сделка, её лента и карточки контактов, а
- * с ними закрытые сейчас канбан и списки — иначе «назад» на миг показал бы прежние данные.
- * Контакты — все: участников сделки ячейка списка не знает, а лишние просто перечитаются.
+ * Забыть ответы о сделке, которая больше не видна: сама сделка, её лента и регистрации, карточки
+ * контактов с их лентами и сделками, сделки организаций, а с ними закрытые сейчас канбан и
+ * списки — иначе «назад» на миг показал бы прежние данные. Контакты и организации — все:
+ * участников сделки ячейка списка не знает, а лишние просто перечитаются.
  */
 export function dropDealCache(queryClient: QueryClient, projectId: string, dealId: string) {
   for (const queryKey of [
     projectQueryKey(projectId, 'deal', dealId),
     timelineQueryKey(projectId, 'deals', dealId),
+    registrationsQueryKey(projectId, { kind: 'deal', id: dealId }),
     projectQueryKey(projectId, 'contact'),
+    projectQueryKey(projectId, 'contact-deals'),
+    projectQueryKey(projectId, 'timeline', 'contacts'),
+    projectQueryKey(projectId, 'organization-deals'),
   ]) {
     queryClient.removeQueries({ queryKey })
   }

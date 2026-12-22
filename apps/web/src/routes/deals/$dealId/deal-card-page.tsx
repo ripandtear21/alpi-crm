@@ -125,8 +125,13 @@ export function DealCardPage({
   )
 }
 
+/** Сделку слили с другой: 404 с кодом DEAL_MERGED. */
+const isMerged = (error: unknown) =>
+  error instanceof DealCardApiError && error.status === 404 && error.code === 'DEAL_MERGED'
+
 /** Сделки нет: удалена, вне охвата или не существовала. */
-const isMissing = (error: unknown) => error instanceof DealCardApiError && error.status === 404
+const isMissing = (error: unknown) =>
+  error instanceof DealCardApiError && error.status === 404 && !isMerged(error)
 
 /** Экран сделки без маршрута: страница `/deals/<id>` и боковая панель канбана (тикет crm-pipedrive-look/09). */
 export interface DealCardScreenProps {
@@ -170,9 +175,11 @@ export function DealCardScreen({
   const dealKey = projectQueryKey(projectId, 'deal', dealId)
   /**
    * Кому передали сделку. `gone` — она ушла из охвата (перечитывание ответило 404); нет — на
-   * перечитывание ответа не было, это покажет следующее. null — не передавали или она видна.
+   * перечитывание ответа не было, это покажет следующее: `reads` — сколько раз сделка к тому
+   * времени менялась в кэше. null — не передавали или она видна.
    */
-  const [handed, setHanded] = useState<{ to: string; gone: boolean } | null>(null)
+  const [handed, setHanded] = useState<{ to: string; gone: boolean; reads: number } | null>(null)
+  const dealReads = () => queryClient.getQueryState(dealKey)?.dataUpdateCount ?? 0
   const deal = useQuery({
     queryKey: dealKey,
     queryFn: () => api.deal(projectId, dealId),
@@ -279,7 +286,9 @@ export function DealCardScreen({
 
   // Уход показало следующее чтение: прежние данные из кэша убираются и тогда. Эффект — после всех
   // запросов экрана: запрос, чей эффект идёт позже, тут же загрузил бы убранный контакт снова.
-  const goneLater = handed !== null && !handed.gone && isMissing(deal.error)
+  // Сделку успели прочитать — после передачи она видна, и такой 404 уже не о передаче.
+  const goneLater =
+    handed !== null && !handed.gone && isMissing(deal.error) && handed.reads === dealReads()
   useEffect(() => {
     if (!goneLater) return
     setHanded((last) => last && { ...last, gone: true })
@@ -289,12 +298,12 @@ export function DealCardScreen({
   if (handed && (handed.gone || goneLater)) return <HandedOverNotice name={handed.to} />
   if (deal.isError) {
     const failure = deal.error instanceof DealCardApiError ? deal.error : null
-    if (failure?.status === 404 && failure.code === 'DEAL_MERGED') {
+    if (isMerged(failure)) {
       return (
         <MergedDealNotice
           api={api}
           projectId={projectId}
-          details={failure.details ?? {}}
+          details={failure?.details ?? {}}
           canUndo={access.data ? can(access.data.permissions, 'deals', 'edit') : false}
           onUndone={refresh}
         />
@@ -326,6 +335,7 @@ export function DealCardScreen({
 
   async function transfer(ownerId: string | null, name: string) {
     let gone = false
+    let unread = false
     const failure = await act(async () => {
       const changed = await api.update(projectId, dealId, { ownerId })
       // Видна ли ещё сделка, знает сервер: состава команд у клиента нет.
@@ -334,11 +344,16 @@ export function DealCardScreen({
         setHanded(null)
       } catch (error) {
         gone = isMissing(error)
-        setHanded({ to: name, gone })
+        unread = !gone && !isMerged(error)
+        setHanded(gone ? { to: name, gone, reads: 0 } : null)
+        // Сделку тут же слили: сообщение о слиянии покажет перечитывание (ответ без сделки).
+        if (isMerged(error)) return undefined
       }
       return changed
     })
     if (gone) dropDealCache(queryClient, projectId, dealId)
+    // После правки: новую сделку в кэш кладёт она сама, это ещё не чтение.
+    if (unread) setHanded({ to: name, gone: false, reads: dealReads() })
     return failure
   }
 

@@ -259,7 +259,9 @@ describe('карточка сделки: статусы', () => {
 
     await screen.findByText('Програно: Дорого')
     expect(api.calls).toEqual(['lose'])
-    expect(screen.queryByRole('dialog')).toBeNull()
+    // Карточка показывает новую сделку чуть раньше, чем правка заканчивается и окно закрывается
+    // (тикет crm-pipedrive-look/77).
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(screen.getByRole('button', { name: 'Відкрити знову' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Програно' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Виграно' })).toBeNull()
@@ -1316,7 +1318,10 @@ describe('карточка сделки: блок «Контакт» — все 
 
     await waitFor(() => expect(api.deals[0]?.primaryContactId).toBe(PARTICIPANT_ID))
     expect(await within(block).findByRole('link', { name: 'Петро Мельник' })).toBeTruthy()
-    expect(within(block).queryByRole('combobox', { name: 'Знайти контакт' })).toBeNull()
+    // Поиск закрывается, когда правка закончена, — позже нового контакта.
+    await waitFor(() =>
+      expect(within(block).queryByRole('combobox', { name: 'Знайти контакт' })).toBeNull(),
+    )
   })
 
   // Находка проверки PR #224: новый основной контакт уже в кэше — заглушки загрузки нет, и без
