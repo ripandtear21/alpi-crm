@@ -49,6 +49,7 @@ export function UndoDealMergeDialog({
   return (
     <UndoDialog
       ns="deal-card"
+      projectId={projectId}
       undo={() => merges.undo(projectId, mergeId)}
       mergedName={mergedTitle}
       doneName={(result) => result.mergedDeal.title}

@@ -786,6 +786,46 @@ describe('карточка контакта: слияние (тикет crm-inta
     expect(merges.calls).toContain(`undo ${merges.merges[0]?.id}`)
   })
 
+  // Тикет crm-pipedrive-look/75: итог отмены называл своё поле кодом, владельца — `ownerId`.
+  it('итог отмены: владелец и своё поле — с подписями, код — только если поля больше нет', async () => {
+    const api = fakeContactsApi({ contacts: [sampleContact(), other()] })
+    const merges = fakeMergesApi({ contacts: () => api.contacts })
+    merges.merges.push(
+      sampleMerge({
+        survivorId: CONTACT_ID,
+        mergedId: OTHER_CONTACT_ID,
+        mergedContact: { id: OTHER_CONTACT_ID, firstName: 'Олег', lastName: 'Коваль' },
+      }),
+    )
+    merges.skipped = [
+      ...['lastName', 'language', 'organizationId', 'ownerId', 'custom.hobby', 'custom.gone'].map(
+        (field) => ({ kind: 'field', itemId: null, field, value: 'x', reason: 'changed' as const }),
+      ),
+      { kind: 'registration', itemId: 'r-1', field: null, value: null, reason: 'gone' },
+    ]
+    const fields = fakeCustomFieldsApi({
+      fields: [fieldDef({ entity: 'contact', groupId: 'g-1', code: 'hobby', nameUk: 'Хобі' })],
+    })
+    await renderCard({ api, merges, fields })
+    const block = await screen.findByRole('region', { name: "Об'єднання" })
+    fireEvent.click(within(block).getByRole('button', { name: "Скасувати об'єднання" }))
+    const confirm = await screen.findByRole('dialog', { name: "Скасувати об'єднання?" })
+    fireEvent.click(within(confirm).getByRole('button', { name: "Скасувати об'єднання" }))
+    const done = await screen.findByRole('dialog', { name: "Об'єднання скасовано" })
+    await waitFor(() =>
+      expect(
+        within(within(done).getByRole('list', { name: 'Не повернуто:' }))
+          .getAllByRole('listitem')
+          .map((li) => li.textContent),
+      ).toEqual([
+        ...['Прізвище', 'Мова спілкування', 'Організація', 'Власник', 'Хобі', 'поле «gone»'].map(
+          (name) => `${name}: змінили після об'єднання — не чіпали`,
+        ),
+        'Реєстрація: видалено остаточно',
+      ]),
+    )
+  })
+
   it('после отката слияния регистрации контакта перечитываются (тикет crm-intake/09)', async () => {
     const api = fakeContactsApi({ contacts: [sampleContact(), other()] })
     const merges = fakeMergesApi({ contacts: () => api.contacts })

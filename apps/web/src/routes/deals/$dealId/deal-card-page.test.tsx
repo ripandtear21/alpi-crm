@@ -55,6 +55,7 @@ import {
   DEAL_ID,
   type FakeDealCardApi,
   fakeDealCardApi,
+  ORGANIZATION_ID,
   OTHER_USER_ID,
   PARTICIPANT_ID,
   PIPELINE_ID,
@@ -1574,6 +1575,47 @@ describe('карточка сделки: метки в «Підсумку» (т�
   })
 })
 
+// Тикет crm-pipedrive-look/75: правила названий — в deal-changes.test.tsx, здесь — что карточка
+// отдаёт ленте свой клиент и права.
+describe('карточка сделки: организация и контакт в истории', () => {
+  const change = (n: number, field: string, before: unknown, after: unknown): TimelineItem => ({
+    kind: 'change',
+    id: `00000000-0000-4000-9300-75000000000${n}`,
+    occurredAt: `2026-11-0${n}T10:00:00.000Z`,
+    actorId: USER_ID,
+    actorName: 'Власник',
+    change: { field, before, after },
+  })
+  const rows = async () =>
+    [...(await historyList()).querySelectorAll('.timeline__change')].map((row) => row.textContent)
+  const timeline = () =>
+    fakeTimelineApi([
+      change(2, 'primaryContactId', PARTICIPANT_ID, CONTACT_ID),
+      change(1, 'organizationId', null, ORGANIZATION_ID),
+    ])
+
+  it('показаны названием и именем', async () => {
+    await renderCard({ timeline: timeline() })
+    await waitFor(async () =>
+      expect((await rows()).toSorted()).toEqual([
+        'Контакт: Петро Мельник → Ірина Мельник',
+        'Організація: — → Студія Мельник',
+      ]),
+    )
+  })
+
+  it('без права на организации и контакты — «інший запис»', async () => {
+    const api = fakeDealCardApi()
+    api.me.permissions.actions.organizations = []
+    api.me.permissions.actions.contacts = []
+    await renderCard({ api, timeline: timeline() })
+    expect((await rows()).toSorted()).toEqual([
+      'Контакт: інший запис → інший запис',
+      'Організація: — → інший запис',
+    ])
+  })
+})
+
 describe('карточка сделки: слияние (тикет crm-intake/02)', () => {
   const SECOND_ID = '00000000-0000-4000-9200-0000000000b2'
   const SECOND = 'Петро — консультація'
@@ -1703,6 +1745,109 @@ describe('карточка сделки: слияние (тикет crm-intake/0
         'Заповниться: Поле gone',
       ]),
     )
+  })
+
+  const barrier = () =>
+    fakeCustomFieldsApi({
+      fields: [fieldDef({ groupId: 'g-1', code: 'barrier', nameUk: 'Що заважає купити' })],
+    })
+  const changed = (field: string) => ({
+    kind: 'field',
+    itemId: null,
+    field,
+    value: 'x',
+    reason: 'changed' as const,
+  })
+
+  /** Откат, который не вернул `skipped`: пункты итога; `onUndo` — пока он идёт. */
+  async function undoSkipped(
+    skipped: FakeDealMergesApi['skipped'],
+    {
+      fields = barrier(),
+      onUndo = () => {},
+    }: { fields?: FakeCustomFieldsApi; onUndo?: () => void } = {},
+  ) {
+    const api = twoDeals()
+    const merges = fakeDealMergesApi({ cards: api })
+    merges.merges.push(
+      sampleDealMerge({
+        survivorId: DEAL_ID,
+        mergedId: SECOND_ID,
+        mergedDeal: { id: SECOND_ID, title: SECOND },
+      }),
+    )
+    merges.skipped = skipped
+    const undo = merges.undo
+    merges.undo = async (...args) => {
+      onUndo()
+      return undo(...args)
+    }
+    await renderCard({ api, merges, fields })
+    const list = await screen.findByRole('region', { name: "Об'єднані угоди" })
+    fireEvent.click(within(list).getByRole('button', { name: "Скасувати об'єднання" }))
+    const confirm = await screen.findByRole('dialog', { name: "Скасувати об'єднання?" })
+    fireEvent.click(within(confirm).getByRole('button', { name: "Скасувати об'єднання" }))
+    const done = await screen.findByRole('dialog', { name: "Об'єднання скасовано" })
+    return () =>
+      within(within(done).getByRole('list', { name: 'Не повернулося:' }))
+        .getAllByRole('listitem')
+        .map((item) => item.textContent)
+  }
+
+  // Тикет crm-pipedrive-look/75: итог отмены называл своё поле кодом.
+  it('итог отмены: своё поле — названием, код — только если поля больше нет; остальное с подписями', async () => {
+    const items = await undoSkipped([
+      ...['organizationId', 'expectedCloseDate', 'amount', 'custom.barrier', 'custom.gone'].map(
+        changed,
+      ),
+      { kind: 'deal_label', itemId: 'l-1', field: null, value: null, reason: 'gone' },
+      { kind: 'registration', itemId: 'r-1', field: null, value: null, reason: 'changed' },
+    ])
+    const kept = "змінено після об'єднання, залишено як є"
+    await waitFor(() =>
+      expect(items()).toEqual([
+        `Організація — ${kept}`,
+        `Дата закриття — ${kept}`,
+        `Сума — ${kept}`,
+        `Що заважає купити — ${kept}`,
+        `Поле gone — ${kept}`,
+        'Мітка — видалено',
+        "Реєстрація — змінено після об'єднання",
+      ]),
+    )
+  })
+
+  it('итог отмены: список полей отказан — код, прежнего названия из кэша нет', async () => {
+    const fields = barrier()
+    const items = await undoSkipped([changed('custom.barrier')], {
+      fields,
+      // Карточка список уже получила; пока шёл откат, его закрыли.
+      onUndo: () => {
+        fields.fields = async () => {
+          throw new CustomFieldsApiError(403, 'PERMISSION_DENIED')
+        }
+      },
+    })
+    await waitFor(() =>
+      expect(items()).toEqual(["Поле barrier — змінено після об'єднання, залишено як є"]),
+    )
+  })
+
+  it('итог отмены без своих полей их список не запрашивает', async () => {
+    const fields = barrier()
+    let asked = 0
+    const items = await undoSkipped([changed('amount')], {
+      fields,
+      onUndo: () => {
+        const list = fields.fields
+        fields.fields = (...args) => {
+          asked += 1
+          return list(...args)
+        }
+      },
+    })
+    expect(items()).toEqual(["Сума — змінено після об'єднання, залишено як є"])
+    expect(asked).toBe(0)
   })
 
   it('слияние, где остаётся вторая сделка, ведёт в её карточку', async () => {

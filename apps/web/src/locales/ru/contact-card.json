@@ -150,6 +150,7 @@
         "survivor_participant": "Участие в сделке",
         "note": "Заметка",
         "file": "Файл",
+        "registration": "Регистрация",
         "possible_duplicate": "Отметка «возможный дубль»"
       }
     },

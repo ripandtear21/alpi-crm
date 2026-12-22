@@ -342,8 +342,10 @@
         "deal_product": "Строка товаров",
         "deal_participant": "Участник",
         "primary_participant": "Контакт второй сделки",
+        "deal_label": "Метка",
         "note": "Заметка",
-        "file": "Файл"
+        "file": "Файл",
+        "registration": "Регистрация"
       }
     }
   }

@@ -156,7 +156,7 @@ function ContactCardScreen({
   const describeOrganization = useDescribeOrganizationChange({
     api,
     projectId,
-    canView: access.data ? can(access.data.permissions, 'organizations', 'view') : false,
+    permissions: access.data?.permissions,
   })
 
   const refreshAll = () => {
