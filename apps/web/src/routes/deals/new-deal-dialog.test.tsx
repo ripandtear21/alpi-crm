@@ -249,21 +249,19 @@ describe('окно «Нова угода»: организация, дата з�
   })
 })
 
-// Тикет crm-pipedrive-look/58: поля окна на одной сетке — «Новий контакт» справа в строке
-// подписи «Контакт», метки — закрытым выбором, все поля обычной высоты.
 // Телефон и email контакта в предложенное название не попадают (тикет crm-integrations-api/21).
 describe('окно «Нова угода»: предложенное название', { timeout: 20_000 }, () => {
   const titleField = (form: HTMLElement) =>
     within(form).getByRole('textbox', { name: 'Назва' }) as HTMLInputElement
 
-  /** Контакт из поиска; его имя — `firstName`, фамилии нет. */
-  async function chooseNamed(firstName: string) {
+  /** Контакт из поиска; его имя — `firstName`, фамилии по умолчанию нет. */
+  async function chooseNamed(firstName: string, lastName: string | null = null) {
     const api = fakeDealsApi()
     api.contacts = [
       {
         id: '00000000-0000-4000-9400-000000000009',
         firstName,
-        lastName: null,
+        lastName,
         phones: ['+380677654321'],
         organizationId: null,
       },
@@ -288,6 +286,11 @@ describe('окно «Нова угода»: предложенное назва�
       expect(api.calls[0]?.value).toMatchObject({ title: 'Без імені —' })
     },
   )
+
+  it('телефон поделён между именем и фамилией — «Без імені — »', async () => {
+    const { form } = await chooseNamed('+380', '67 765 43 21')
+    expect(titleField(form).value).toBe('Без імені — ')
+  })
 
   it('у обычного контакта — его имя', async () => {
     const { form } = await chooseNamed('Олена 1985')
@@ -314,6 +317,8 @@ describe('окно «Нова угода»: предложенное назва�
   })
 })
 
+// Тикет crm-pipedrive-look/58: поля окна на одной сетке — «Новий контакт» справа в строке
+// подписи «Контакт», метки — закрытым выбором, все поля обычной высоты.
 describe('окно «Нова угода»: одна сетка полей', { timeout: 20_000 }, () => {
   it('«Новий контакт» — в строке подписи «Контакт» и открывает поля нового контакта, как раньше', async () => {
     const { api, form } = await openDialog()

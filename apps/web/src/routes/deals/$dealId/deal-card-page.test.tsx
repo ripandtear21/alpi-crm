@@ -640,18 +640,19 @@ describe('карточка сделки: допродажа', () => {
 
   // Телефон и email в предложенное название не попадают (тикет crm-integrations-api/21).
   it.each([
-    ['у контакта вместо имени телефон', '+380 67 765 4321'],
-    ['у контакта вместо имени email', 'olena@example.com'],
+    ['у контакта вместо имени телефон', '+380 67 765 4321', null],
+    ['у контакта вместо имени email', 'olena@example.com', null],
+    ['телефон поделён между именем и фамилией', '+380', '67 765 43 21'],
     // Контакт вне доступа: название берётся из сделки, а в старой сделке приёма в нём телефон.
-    ['контакта не видно, телефон в названии сделки', null],
+    ['контакта не видно, телефон в названии сделки', null, null],
   ])(
     '%s — предложено «Без імені — допродаж», введённое название остаётся',
-    async (_, firstName) => {
+    async (_, firstName, lastName) => {
       const deal = sampleDeal({ status: 'won', title: '+380 67 765 4321 · Вебінар' })
       const api = fakeDealCardApi({ deals: [deal] })
       api.contacts = api.contacts.flatMap((contact) => {
         if (contact.id !== CONTACT_ID) return [contact]
-        return firstName === null ? [] : [{ ...contact, firstName, lastName: null }]
+        return firstName === null ? [] : [{ ...contact, firstName, lastName }]
       })
       await renderCard({ api })
       fireEvent.click(screen.getByRole('button', { name: 'Створити допродаж' }))
