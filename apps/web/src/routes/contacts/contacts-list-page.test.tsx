@@ -244,7 +244,7 @@ describe('колонки списка контактов', () => {
       'Ірина Мельник',
       'ТОВ Вигадка',
       'iryna@example.test',
-      '+380671234567',
+      '+380 67 123 4567',
       '2',
       '3',
       '08.12.2026',
@@ -254,7 +254,7 @@ describe('колонки списка контактов', () => {
       'Павло Безвласний',
       '',
       '',
-      '+380671234567',
+      '+380 67 123 4567',
       '0',
       '0',
       '',
@@ -279,6 +279,32 @@ describe('колонки списка контактов', () => {
       .filter((td) => !within(td).queryByRole('checkbox'))
     // Пятая и шестая ячейки — «Закриті угоди» и «Відкриті угоди», остальные — слева.
     expect(row.map(numeric)).toEqual([false, false, false, false, true, true, false, false])
+  })
+
+  // Тикет crm-pipedrive-look/73: телефон — как в карточке, ссылки — как в сделках и задачах.
+  it('телефон и email — ссылки tel: и mailto:; номер по группам, нестандартный — как есть, пустые — без ссылки', async () => {
+    await renderContacts(fullPermissions(), [
+      fakeContactRow({ firstName: 'Ірина', lastName: null, email: 'iryna@example.com' }),
+      fakeContactRow({ firstName: 'Павло', lastName: null, phone: '112' }),
+      fakeContactRow({ firstName: 'Закритий', lastName: null, phone: null, email: null }),
+    ])
+    const table = await screen.findByRole('table', { name: /за фільтром/ })
+    await within(table).findByRole('link', { name: 'Ірина' })
+    /** Ссылки строки: текст и адрес, без ссылки на карточку. */
+    const links = (name: string) => {
+      const row = within(table).getByRole('link', { name }).closest('tr') as HTMLElement
+      return within(row)
+        .getAllByRole('link')
+        .filter((link) => link.textContent !== name)
+        .map((link) => [link.textContent, link.getAttribute('href')])
+    }
+    expect(links('Ірина')).toEqual([
+      ['iryna@example.com', 'mailto:iryna@example.com'],
+      ['+380 67 123 4567', 'tel:+380671234567'],
+    ])
+    expect(links('Павло')).toEqual([['112', 'tel:112']])
+    expect(links('Закритий')).toEqual([])
+    expect(cells(table, 'Закритий').slice(2, 4)).toEqual(['', ''])
   })
 
   it('таблица с новыми колонками — без нарушений axe', async () => {
@@ -430,10 +456,34 @@ describe('правка в ячейке списка контактов', () => {
     fireEvent.change(input, { target: { value: '+380509998877' } })
     fireEvent.keyDown(input, { key: 'Enter' })
 
-    await waitFor(async () => expect((await row()).textContent).toContain('+380509998877'))
+    await waitFor(async () => expect((await row()).textContent).toContain('+380 50 999 8877'))
     expect(contacts.calls).toEqual([`updateContact:${CONTACT_ID}`])
     expect(sent).toEqual([{ phones: ['+380509998877', '+380501112233'] }])
     expect(within(await row()).queryByRole('textbox')).toBeNull()
+  })
+
+  // Тикет crm-pipedrive-look/73: ссылка внутри ячейки не открывает правку и не выбирает строку.
+  it('щелчок по ссылке телефона и email — не правка и не выбор строки; мимо ссылки — правка исходного номера', async () => {
+    await renderEditable()
+    await pencil('Телефон')
+    // Переход по tel: и mailto: в тесте не нужен.
+    const stay = (event: Event) => event.preventDefault()
+    document.addEventListener('click', stay)
+    try {
+      for (const name of ['+380 67 123 4567', 'iryna@example.test']) {
+        fireEvent.click(within(await row()).getByRole('link', { name }))
+        expect(within(await row()).queryByRole('textbox'), name).toBeNull()
+      }
+    } finally {
+      document.removeEventListener('click', stay)
+    }
+    for (const box of within(await row()).queryAllByRole('checkbox')) {
+      expect((box as HTMLInputElement).checked).toBe(false)
+    }
+    const link = within(await row()).getByRole('link', { name: '+380 67 123 4567' })
+    fireEvent.click(link.closest('.list-cell') as HTMLElement)
+    const input = within(await row()).getByRole('textbox', { name: 'Телефон' })
+    expect((input as HTMLInputElement).value).toBe('+380671234567')
   })
 
   it('дубль телефона: текст отказа API в live-области, в ячейке — прежний номер', async () => {
@@ -447,7 +497,7 @@ describe('правка в ячейке списка контактов', () => {
     expect(alert.textContent).toContain('Телефон')
     expect(alert.textContent).toContain('Контакт з цим телефоном уже є')
     expect(within(await row()).queryByRole('textbox')).toBeNull()
-    expect((await row()).textContent).toContain('+380671234567')
+    expect((await row()).textContent).toContain('+380 67 123 4567')
     expect(contacts.calls).toEqual([])
   })
 
@@ -538,7 +588,7 @@ describe('правка в ячейке списка контактов', () => {
     expect(await screen.findByRole('button', { name: '+ Людина' })).toBeTruthy()
     expect(await pencils()).toEqual([])
     // Ссылка на контакт и значения на месте — строка та же, только без правки.
-    expect((await row()).textContent).toContain('+380671234567')
+    expect((await row()).textContent).toContain('+380 67 123 4567')
   })
 
   it('таблица с карандашами и с открытой правкой имени — без нарушений axe', async () => {

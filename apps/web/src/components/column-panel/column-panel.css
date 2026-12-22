@@ -1,21 +1,35 @@
 /* Панель «Налаштування стовпців» и шестерёнка в шапке таблицы (тикет crm-pipedrive-look/15). */
 
-/* Шестерёнка — поверх правого края шапки таблицы; не уезжает при прокрутке таблицы вбок. */
+/* Шестерёнка — на высоте шапки, в своей полосе справа от области прокрутки таблицы: не уезжает
+   вбок и ни при какой прокрутке не закрывает заголовок (тикет crm-pipedrive-look/73). Карточка
+   (фон, углы, тень) — у рамки: таблица и полоса — одно целое, между ними линия. */
 .column-frame {
-  position: relative;
-}
-
-.column-frame__gear {
-  position: absolute;
-  top: 5px;
-  right: 6px;
-  z-index: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  border-radius: var(--r-panel);
   background: var(--surface);
+  box-shadow: var(--shadow);
 }
 
-/* Последний заголовок не уходит под шестерёнку. */
-.column-frame .ui-table thead th:last-child {
-  padding-right: 44px;
+.column-frame > .ui-table-wrap {
+  grid-area: 1 / 1;
+  border-inline-end: 1px solid var(--line);
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+  box-shadow: none;
+}
+
+/* Полоса узкая, и поле последней колонки у линии меньше обычного: ширину таблицы забирает почти
+   только сама кнопка. */
+.column-frame .ui-table :is(td, th):last-child {
+  padding-right: var(--s-2);
+}
+
+.column-frame > .column-frame__gear.ui-button {
+  grid-area: 1 / 2;
+  margin: 5px 3px 0;
+  padding-inline: var(--s-1);
 }
 
 /* Панель непрозрачная с первого кадра: въезжает справа без нарастания прозрачности, сквозь неё

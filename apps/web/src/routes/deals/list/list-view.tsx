@@ -46,6 +46,7 @@ import { cx } from '../../../ui/cx.ts'
 import { Notice, Skeleton, useAutoHide } from '../../../ui/feedback.tsx'
 import { Select } from '../../../ui/field.tsx'
 import { Menu } from '../../../ui/menu.tsx'
+import { PhoneLink } from '../../../ui/phone-number.tsx'
 import {
   customColumn,
   customColumnSortable,
@@ -150,8 +151,7 @@ const DEAL_RELATED_CELLS: Record<
 > = {
   'contact.phone': {
     label: 'column.contacts.phone',
-    cell: (row) =>
-      row.contactPhone ? <a href={`tel:${row.contactPhone}`}>{row.contactPhone}</a> : '',
+    cell: (row) => (row.contactPhone ? <PhoneLink value={row.contactPhone} /> : ''),
   },
   'contact.email': {
     label: 'column.contacts.email',
