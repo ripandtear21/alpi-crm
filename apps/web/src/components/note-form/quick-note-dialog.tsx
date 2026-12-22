@@ -75,14 +75,15 @@ export function QuickNoteDialog({
   const queryClient = useQueryClient()
   const formId = useId()
   const [query, setQuery] = useState('')
-  const [found, setFound] = useState<QuickNoteRecord[]>([])
+  /** null — ответа ещё нет: «ничего не найдено» говорить рано. */
+  const [found, setFound] = useState<QuickNoteRecord[] | null>(null)
   const [record, setRecord] = useState<QuickNoteRecord | null>(null)
   const [text, setText] = useState('')
 
   useEffect(() => {
     const value = query.trim()
     if (value.length < SEARCH_MIN_LENGTH) {
-      setFound([])
+      setFound(null)
       return
     }
     const controller = new AbortController()
@@ -92,7 +93,7 @@ export function QuickNoteDialog({
           if (!controller.signal.aborted) setFound(recordsOf(results, entities))
         },
         () => {
-          if (!controller.signal.aborted) setFound([])
+          if (!controller.signal.aborted) setFound(null)
         },
       )
     }, SEARCH_DELAY_MS)
@@ -134,17 +135,17 @@ export function QuickNoteDialog({
   }
 
   const kindName = (entity: TimelineEntity) => t(`layout:quickAdd.note.kinds.${entity}`)
-  const options: ComboboxOption[] = found.map((item) => ({
+  const options: ComboboxOption[] = (found ?? []).map((item) => ({
     id: `${item.entity}:${item.id}`,
     label: item.name,
     hint: kindName(item.entity),
   }))
   const pick = (option: ComboboxOption) => {
-    const chosen = found.find((item) => `${item.entity}:${item.id}` === option.id)
+    const chosen = found?.find((item) => `${item.entity}:${item.id}` === option.id)
     if (!chosen) return
     setRecord(chosen)
     setQuery('')
-    setFound([])
+    setFound(null)
   }
 
   const error =
@@ -207,9 +208,7 @@ export function QuickNoteDialog({
               onValueChange={setQuery}
               options={options}
               onSelect={pick}
-              {...(query.trim().length >= SEARCH_MIN_LENGTH
-                ? { emptyText: t('layout:quickAdd.note.searchEmpty') }
-                : {})}
+              {...(found ? { emptyText: t('layout:quickAdd.note.searchEmpty') } : {})}
             />
           )}
         </fieldset>

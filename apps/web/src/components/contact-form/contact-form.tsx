@@ -400,7 +400,7 @@ export function ContactFormDialog({
             options={organizationOptions}
             onSelect={(option) => void chooseOrganization(option)}
             placeholder={t('form.organizationPlaceholder')}
-            emptyText={t('form.noOrganizations')}
+            {...(suggestions.isSuccess ? { emptyText: t('form.noOrganizations') } : {})}
           />
         )}
         <RequiredFieldInputs

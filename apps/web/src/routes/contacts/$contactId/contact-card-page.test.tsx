@@ -592,6 +592,52 @@ describe('карточка контакта: слияние (тикет crm-inta
     expect(option.querySelector('.whitespace-nowrap')?.textContent).toBe('+380 67 123 4567')
   })
 
+  // Тикет crm-pipedrive-look/81: строки «Нотатки: 0», «Файли: 0» не показываем.
+  it.each([
+    [
+      'все ненулевые — на месте',
+      { deals: 1, participations: 2, notes: 5, files: 3 },
+      ['Угоди, де контакт основний: 1', 'Участь в угодах: 2', 'Нотатки: 5', 'Файли: 3'],
+    ],
+    ['нули пропущены', { notes: 1 }, ['Нотатки: 1']],
+    ['только телефон', { phones: ['+380671234567'] }, ['Телефон +380 67 123 4567 (не основний)']],
+    ['только email', { emails: ['o@example.com'] }, ['Email o@example.com (не основний)']],
+    [
+      'только поле',
+      { fields: [{ field: 'ownerId', value: OTHER_CONTACT_ID }] },
+      ['Заповниться порожнє поле — Власник'],
+    ],
+    [
+      'снимется только метка дубля',
+      { duplicateMarkCleared: true },
+      ['Позначка «можливий дубль» між ними зніметься'],
+    ],
+  ])('предпросмотр без строк с нулём: %s', async (_name, preview, lines) => {
+    const api = fakeContactsApi({ contacts: [sampleContact(), other()] })
+    await renderCard({ api, merges: fakeMergesApi({ contacts: () => api.contacts, preview }) })
+    const dialog = await chooseOther()
+    const block = await within(dialog).findByRole('region', {
+      name: 'Що перейде до контакту, який залишиться',
+    })
+    expect(
+      within(block)
+        .getAllByRole('listitem')
+        .map((item) => item.textContent),
+    ).toEqual(lines)
+  })
+
+  // Строк нет — это ещё не «ничего не перейдёт»: регистраций и закрытых от роли полей в ответе нет.
+  it('предпросмотр без единой строки: ни заголовка, ни «нічого не перейде»; сделки вне доступа названы', async () => {
+    const api = fakeContactsApi({ contacts: [sampleContact(), other()] })
+    const merges = fakeMergesApi({ contacts: () => api.contacts, preview: { dealsOutOfScope: 1 } })
+    await renderCard({ api, merges })
+    const dialog = await chooseOther()
+    await within(dialog).findByText('Угод поза вашим доступом: 1. Вони теж перейдуть.')
+    expect(within(dialog).queryByRole('heading', { name: /Що перейде/ })).toBeNull()
+    expect(within(dialog).queryByRole('region', { name: /Що перейде/ })).toBeNull()
+    expect(within(dialog).queryByText(/нічого/i)).toBeNull()
+  })
+
   // Тикет crm-pipedrive-look/70: вместо названия поля стоял его код.
   it('поля в предпросмотре — названиями; код — только если поля больше нет', async () => {
     const api = fakeContactsApi({ contacts: [sampleContact(), other()] })

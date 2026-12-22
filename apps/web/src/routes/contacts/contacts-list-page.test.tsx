@@ -115,6 +115,27 @@ describe('«+ Людина» в списке контактов', () => {
     await within(table).findByRole('link', { name: 'Остап Вигаданий' })
   })
 
+  // Тикет crm-pipedrive-look/81: на каждой букве список сменялся словами «ничего не найдено».
+  it('поиск организации: «Нічого не знайдено» — только после ответа сервера', async () => {
+    const full = fullPermissions()
+    const { contacts } = await renderContacts({
+      ...full,
+      actions: { ...full.actions, organizations: [] },
+    })
+    let answer = () => {}
+    contacts.searchOrganizations = () =>
+      new Promise((resolve) => {
+        answer = () => resolve([])
+      })
+    fireEvent.click(await screen.findByRole('button', { name: '+ Людина' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Новий контакт' })
+    fill(dialog, 'Знайти організацію', 'Щось')
+    await new Promise((done) => setTimeout(done, 50))
+    expect(within(dialog).queryByText('Нічого не знайдено')).toBeNull()
+    answer()
+    expect(await within(dialog).findByText('Нічого не знайдено')).toBeTruthy()
+  })
+
   it('дубль телефона — предупреждение со ссылкой на существующий контакт, как в форме', async () => {
     const { contacts } = await renderContacts()
     fireEvent.click(await screen.findByRole('button', { name: '+ Людина' }))

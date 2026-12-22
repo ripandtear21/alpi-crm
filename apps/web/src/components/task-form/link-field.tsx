@@ -32,12 +32,13 @@ export function LinkField({
   const { t } = useTranslation('tasks')
   const api = useTasksApi()
   const [query, setQuery] = useState('')
-  const [found, setFound] = useState<TaskLinkRef[]>([])
+  /** null — ответа ещё нет: «ничего не найдено» говорить рано. */
+  const [found, setFound] = useState<TaskLinkRef[] | null>(null)
 
   useEffect(() => {
     const text = query.trim()
     if (text.length < SEARCH_MIN_LENGTH) {
-      setFound([])
+      setFound(null)
       return
     }
     let stale = false
@@ -47,7 +48,7 @@ export function LinkField({
           if (!stale) setFound(result)
         },
         () => {
-          if (!stale) setFound([])
+          if (!stale) setFound(null)
         },
       )
     }, SEARCH_DELAY_MS)
@@ -58,13 +59,13 @@ export function LinkField({
   }, [api, projectId, kind, query])
 
   const chosen = new Set(items.map((item) => item.id))
-  const options: ComboboxOption[] = found
+  const options: ComboboxOption[] = (found ?? [])
     .filter((item) => !chosen.has(item.id))
     .map((item) => ({ id: item.id, label: item.name ?? t('form.hidden') }))
 
   const pick = (option: ComboboxOption) => {
     setQuery('')
-    setFound([])
+    setFound(null)
     const item = { id: option.id, name: option.label }
     onChange(multiple ? [...items, item] : [item])
   }
@@ -100,9 +101,7 @@ export function LinkField({
           onValueChange={setQuery}
           options={options}
           onSelect={pick}
-          {...(query.trim().length >= SEARCH_MIN_LENGTH
-            ? { emptyText: t('form.searchEmpty') }
-            : {})}
+          {...(found ? { emptyText: t('form.searchEmpty') } : {})}
         />
       )}
     </fieldset>

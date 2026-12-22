@@ -77,6 +77,7 @@ export function fakeDealMergesApi({
         products: 0,
         convertedProducts: 0,
         participants: 0,
+        labels: 0,
         primaryContactId: null,
         notes: 0,
         files: 0,
