@@ -249,6 +249,13 @@ RFC 9457 с `code` (`apps/api/src/http/problem.ts`). Новых кодов эт�
 - Волна 2: 02 — `apps/api/src/products/**`, `apps/api/src/deals/deals.ts` (только маршруты строк товаров), `apps/api/src/deals/lines.ts`, `apps/api/src/deals/lines-openapi.ts` (новое; схема строки с `createdAt`), при необходимости `apps/web/src/routes/settings/products-api.ts` и `fake-products-api.ts` (`includeArchived`); 03 — новая миграция (индекс), `apps/api/src/registrations/**`; 04 — `apps/api/src/deals/board.ts`, `apps/api/src/deals/openapi.ts`. Миграция — только у 03. 02 не правит `deals/openapi.ts`: схему строки он задаёт в `lines-openapi.ts`, а `deals/openapi.ts` её импортирует — если для `createdAt` в ответе сделки нужна правка `deals/openapi.ts`, 02 идёт после 04 (решает исполнитель 02 по коду, отмечает в «Результат»).
 - Волна 3: 14 — `apps/api/src/acceptance/crm-integrations-api.acceptance.test.ts` (новое); 15 — `docs/setup/integrations-api.md` (новое), строка-ссылка в `docs/research/integrations/catalogue.md` и в этом spec.md.
 
+Мелкие доработки 21–27 (рекомендации управляющей сессии от 2026-12-22, взяты по умолчанию: владелец отдельно не отвечал и может изменить):
+
+- Волна 7: 21 (название без телефона и email в допродаже и окне сделки), 23 (Idempotency-Key после отзыва прав; миграция — только здесь); рядом идёт `crm-build/19`.
+- Волна 8: 22 (после 21), 24, 25, 26 (после `crm-build/19`); рядом идёт `crm-filters/42`.
+- Волна 9: 27 (после 21 и 22).
+- Не заведено, вопрос владельцу: предел числа строк товаров в сделке.
+
 ## Приёмка владельцем
 
 Сценарий, который тикет 14 превращает в автотест, а владелец проходит руками на `pnpm seed`. Вызовы — `curl` или узел HTTP Request в n8n с заголовком `Authorization: Bearer alpi_…`. Ключ создаётся в «Налаштування → Ключі API» с ролью, у которой охват сделок и контактов «все». Пункты 6 и 7 проверяют ключом API, который сделал `crm-pipedrive-look` (41, 42, 44, 02, 45).
