@@ -1,7 +1,8 @@
 # Лента сделки: изменение товаров показано словами, а не «[object Object]»
 
 Type: task
-Status: claimed 2026-12-22T12:06Z
+Status: done 2026-12-22T13:20Z
+PR: #395
 Branch: crm-integrations-api/26
 Blocked by: —
 Source: предложение из отчёта волны 2026-12-21; рекомендация управляющей сессии worfy master от 2026-12-22, взята по умолчанию: владелец отдельно не отвечал и может изменить
@@ -28,8 +29,11 @@ Source: предложение из отчёта волны 2026-12-21; реко
 - [ ] Тест ленты: добавление, удаление и изменение строки показаны словами; «[object Object]» нет ни у товаров, ни у неизвестного поля с объектом.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/$dealId/deal-changes.test.tsx apps/web/src/components/timeline/timeline.test.tsx` exit 0 (28 tests; до правки новые тесты красные) · mac dev · 1f13be14ca355dcdec83d60f1d333744c51e197d
   - evidence: test-run pass · `pnpm vitest run` по одному файлу: deal-changes.test.tsx (25 tests), timeline.test.tsx (6 tests), deal-card-page.test.tsx (97 tests) exit 0 после правок ревью · mac dev · a304194c1a5e37185397bd7cf825cd8c39dd42fc
+  - evidence: review pass · PR #395 · - - · a765c717c77c8a7b6d89995ee3ff36cbf8100028
 - [ ] Скриншот карточки сделки с изменением товаров, светлая и тёмная тема.
+  - evidence: review pass · PR #395 · - - · a765c717c77c8a7b6d89995ee3ff36cbf8100028
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51060232364 · ci - · a765c717c77c8a7b6d89995ee3ff36cbf8100028
 
 Проверка: линза правильности (`correctness`), по скриншотам — вид ленты.
 

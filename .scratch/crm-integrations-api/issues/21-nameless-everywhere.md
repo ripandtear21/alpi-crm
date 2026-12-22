@@ -1,7 +1,8 @@
 # «Без імені» вместо телефона и email: допродажа без названия и окно новой сделки
 
 Type: task
-Status: claimed 2026-12-22T11:45Z
+Status: done 2026-12-22T13:20Z
+PR: #393
 Branch: crm-integrations-api/21
 Blocked by: —
 Source: вопрос 2 отчёта от 2026-12-22 по тикету 18; рекомендация управляющей сессии worfy master от 2026-12-22, взята по умолчанию: владелец отдельно не отвечал и может изменить
@@ -29,12 +30,16 @@ Source: вопрос 2 отчёта от 2026-12-22 по тикету 18; рек
 
 - [ ] Тест допродажи без названия: имя — телефон; имя — email; имя с номером рядом («Олена 067 …») — «Без імені — допродаж»; обычное имя — прежнее название; название из запроса не тронуто.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/deals.test.ts` exit 0 · mac - · 6b8a45bcf7a7e971f6c88845122676fcd9afc025
+  - evidence: review pass · PR #393 · - - · 4a9e03dc6069973656ddbecebe235a1cef14bd20
 - [ ] Тест окна новой сделки: у контакта с телефоном вместо имени предложено «Без імені — », у обычного — имя; введённое человеком название остаётся.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/new-deal-dialog.test.tsx` exit 0 · mac - · 6b8a45bcf7a7e971f6c88845122676fcd9afc025
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/new-deal-dialog.test.tsx` exit 0 · mac - · 2f87287bb624910a39b9d386106dfc81554a8dbf
+  - evidence: review pass · PR #393 · - - · 4a9e03dc6069973656ddbecebe235a1cef14bd20
 - [ ] Прежние тесты приёма заявок (`deal-title.test.ts`, `registrations.test.ts`) проходят без изменения ожиданий.
   - evidence: test-run pass · `pnpm vitest run` по одному файлу: apps/api/src/intake/deal-title.test.ts и registrations.test.ts, оба exit 0 · mac - · 6b8a45bcf7a7e971f6c88845122676fcd9afc025
+  - evidence: review pass · PR #393 · - - · 4a9e03dc6069973656ddbecebe235a1cef14bd20
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51058909872 · ci - · 4a9e03dc6069973656ddbecebe235a1cef14bd20
 
 Проверка: линза безопасности (`security`) — персональные данные в названиях.
 

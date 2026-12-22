@@ -1,7 +1,8 @@
 # Описание видимости фильтра проекта в API и быстрые фильтры в предпросмотре задач
 
 Type: task
-Status: claimed 2026-12-22T12:42Z
+Status: done 2026-12-22T13:21Z
+PR: #398
 Branch: crm-filters/42
 Blocked by: None — can start immediately
 Risk: —
@@ -28,9 +29,12 @@ Source: находки проверяющих crm-filters/41 (PR #216) и crm-fi
 - [ ] Тест меню: роль со всеми правами, но не администратор — «Увесь проєкт» нет; администратор — есть.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/list-menu.test.tsx` exit 0 · mac - · c8a30c69db330975f8fdd08958792ddb2d9afbe8
   - evidence: test-run pass · `pnpm vitest run apps/web/src/components/filter-menu/selection.test.ts` exit 0 · mac - · c8a30c69db330975f8fdd08958792ddb2d9afbe8
+  - evidence: review pass · PR #398 · - - · d4fd85dc0bf3160dc0c96e76eb7e8d3503951c69
 - [ ] Тест экрана задач: при «Власники: Я» число предпросмотра равно числу списка.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/tasks/tasks-page.test.tsx` exit 0 · mac - · c8a30c69db330975f8fdd08958792ddb2d9afbe8
+  - evidence: review pass · PR #398 · - - · d4fd85dc0bf3160dc0c96e76eb7e8d3503951c69
 - [ ] `pnpm verify` зелёный.
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51064554471 · ci - · d4fd85dc0bf3160dc0c96e76eb7e8d3503951c69
 
 ## Результат
 

@@ -1,7 +1,8 @@
 # Точные описания: phoneRaw, маршруты синхронизации в OpenAPI, шапка теста задач, индекс миграции 0062
 
 Type: task
-Status: claimed 2026-12-22T12:35Z
+Status: done 2026-12-22T13:20Z
+PR: #396
 Branch: crm-integrations-api/25
 Blocked by: —
 Source: четыре предложения из отчётов 2026-12-21; рекомендация управляющей сессии worfy master от 2026-12-22, взята по умолчанию: владелец отдельно не отвечал и может изменить
@@ -26,11 +27,15 @@ Source: четыре предложения из отчётов 2026-12-21; ре
 
 - [ ] Тест OpenAPI: маршруты синхронизации в описании не обещают доступ ключу.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/status-routes.test.ts` exit 0 · mac - · d8fa83a8b1d4cf0900256ce4a6239b48db078049
+  - evidence: review pass · PR #396 · - - · e5c5f81c0811ae4f237db47989be03c60a8c8cfa
 - [ ] Описание `phoneRaw` совпадает с кодом и с руководством.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/registrations/registrations.test.ts` exit 0 · mac - · d8fa83a8b1d4cf0900256ce4a6239b48db078049
+  - evidence: review pass · PR #396 · - - · e5c5f81c0811ae4f237db47989be03c60a8c8cfa
 - [ ] Приёмочный тест задач проходит, его проверки не изменены.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/acceptance/crm-tasks.acceptance.test.ts` exit 0 · mac - · d8fa83a8b1d4cf0900256ce4a6239b48db078049
+  - evidence: review pass · PR #396 · - - · e5c5f81c0811ae4f237db47989be03c60a8c8cfa
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51061246257 · ci - · e5c5f81c0811ae4f237db47989be03c60a8c8cfa
 
 Проверка: линза правильности (`correctness`).
 

@@ -1,7 +1,8 @@
 # Курсор с годом 0000 даёт 400, а не 500; цена меньше копейки не превращается в 0,00
 
 Type: task
-Status: claimed 2026-12-22T12:29Z
+Status: done 2026-12-22T13:21Z
+PR: #397
 Branch: crm-integrations-api/24
 Blocked by: —
 Source: два предложения из отчёта волны 2026-12-21; рекомендация управляющей сессии worfy master от 2026-12-22, взята по умолчанию: владелец отдельно не отвечал и может изменить
@@ -27,9 +28,12 @@ Source: два предложения из отчёта волны 2026-12-21; �
 
 - [ ] Тест: курсор с годом 0000 даёт 400 в списке сделок, заметках контакта, ленте и в каждом другом маршруте, где был 500; настоящий курсор работает.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/cursor-year.test.ts` 5 раз подряд, exit 0 · mac - · 2ecf8ef038b01ca2f4783bfaa2c471543f16e050
+  - evidence: review pass · PR #397 · - - · f6799fb7ddb9de96c7b8922518fb82e7203ff6d6
 - [ ] Тест: цена строки и товара 0,000000001 — 400, 0 и 0,01 — приняты, 0.1 + 0.2 — принята.
   - evidence: test-run pass · `pnpm vitest run <файл>`: products/products.test.ts, deals/lines.test.ts, deals/deals.test.ts exit 0 · mac - · 2ecf8ef038b01ca2f4783bfaa2c471543f16e050
+  - evidence: review pass · PR #397 · - - · f6799fb7ddb9de96c7b8922518fb82e7203ff6d6
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51062441619 · ci - · f6799fb7ddb9de96c7b8922518fb82e7203ff6d6
 
 Проверка: линза правильности (`correctness`).
 
