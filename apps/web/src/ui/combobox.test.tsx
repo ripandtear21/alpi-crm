@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
@@ -161,6 +161,45 @@ describe('список открывается без ввода (openOnFocus)', 
     await user.tab({ shift: true })
     expect(shown()).toHaveLength(PEOPLE.length)
     expect(field().getAttribute('aria-activedescendant')).toBeNull()
+  })
+
+  // Прокручиваемый список без tabindex браузер сам делает остановкой Tab: по Tab фокус уходил на
+  // список, список исчезал, и фокус терялся. Раскладки в happy-dom нет — закрепляем атрибут.
+  it('список — не остановка Tab; у поля с поиском на сервере атрибута нет', async () => {
+    const user = userEvent.setup()
+    const { unmount } = render(<KnownOptionsDemo openOnFocus />)
+    await user.click(field())
+    expect(screen.getByRole('listbox').getAttribute('tabindex')).toBe('-1')
+    unmount()
+    render(<SearchDemo onSelect={vi.fn()} />)
+    await user.type(field(), 'о')
+    expect(screen.getByRole('listbox').getAttribute('tabindex')).toBeNull()
+  })
+
+  it('возврат в окно браузера список не открывает; щелчок, стрелка и Tab после него — открывают', async () => {
+    const user = userEvent.setup()
+    render(<KnownOptionsDemo openOnFocus />)
+    // Фокус потерял документ: событие blur пришло, но поле осталось document.activeElement.
+    const leaveAndReturn = () => {
+      fireEvent.blur(field())
+      expect(document.activeElement).toBe(field())
+      expect(shown()).toEqual([])
+      fireEvent.focus(field())
+    }
+    await user.click(field())
+    expect(shown()).toHaveLength(PEOPLE.length)
+    leaveAndReturn()
+    expect(shown()).toEqual([])
+    await user.click(field())
+    expect(shown()).toHaveLength(PEOPLE.length)
+    leaveAndReturn()
+    await user.keyboard('{ArrowDown}')
+    expect(field().getAttribute('aria-activedescendant')).toBe(shown()[0])
+    leaveAndReturn()
+    expect(shown()).toEqual([])
+    await user.tab()
+    await user.tab({ shift: true })
+    expect(shown()).toHaveLength(PEOPLE.length)
   })
 
   it('Enter при открытом списке форму не отправляет: выбирает выделенный; при закрытом — отправляет', async () => {

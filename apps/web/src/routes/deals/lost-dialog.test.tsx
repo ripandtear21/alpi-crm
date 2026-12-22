@@ -276,6 +276,20 @@ describe('окно «Позначити як програну»', () => {
     expect(onSubmit).toHaveBeenCalledWith({ lostReasonId: EXPENSIVE })
   })
 
+  it('причина выбрана, менеджер ушёл в другое окно и вернулся: список не закрывает комментарий', async () => {
+    const user = userEvent.setup()
+    const { dialog } = renderDialog()
+    const field = within(dialog).getByRole('combobox', { name: 'Причина програшу' })
+    await user.click(field)
+    await user.keyboard('{ArrowDown}{Enter}')
+    // Фокус потерял документ, а не поле.
+    fireEvent.blur(field)
+    expect(document.activeElement).toBe(field)
+    fireEvent.focus(field)
+    expect(offered(dialog)).toEqual([])
+    expect((field as HTMLInputElement).value).toBe('Якість ліда | Не актуально')
+  })
+
   it('Esc закрывает список, но не окно; второй Esc закрывает окно', async () => {
     const user = userEvent.setup()
     const { dialog, onClose } = renderDialog()

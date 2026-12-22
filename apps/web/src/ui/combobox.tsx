@@ -1,4 +1,4 @@
-import { type KeyboardEvent, type ReactNode, useEffect, useId, useState } from 'react'
+import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { cx } from './cx.ts'
 
 export type ComboboxOption = { id: string; label: string; hint?: ReactNode }
@@ -41,6 +41,8 @@ export function Combobox({
 }: ComboboxProps) {
   const [open, setOpen] = useState(false)
   const [active, setActive] = useState(-1)
+  // Фокус потерял документ (другое окно или вкладка), а не поле: оно осталось activeElement.
+  const documentLeft = useRef(false)
   const baseId = useId()
   const listId = `${baseId}-list`
   const optionId = (index: number) => `${baseId}-option-${index}`
@@ -115,10 +117,16 @@ export function Combobox({
             setActive(-1)
           }}
           onKeyDown={onKeyDown}
-          onFocus={openAll}
+          onFocus={() => {
+            // Фокус вернул браузер вместе с окном, а не пользователь: список закрыл бы соседние поля.
+            if (!documentLeft.current) openAll()
+          }}
           // Поле уже в фокусе, а список закрыт (Esc, выбор) — щелчок открывает его снова.
           onClick={openAll}
-          onBlur={() => setOpen(false)}
+          onBlur={(event) => {
+            documentLeft.current = document.activeElement === event.currentTarget
+            setOpen(false)
+          }}
         />
       </label>
       {showList && options.length > 0 && (
@@ -127,6 +135,9 @@ export function Combobox({
           role="listbox"
           aria-label={label}
           className="ui-popup"
+          // Без tabindex прокручиваемый список — сам остановка Tab: фокус ушёл бы на него, а он
+          // по blur поля исчезает.
+          tabIndex={openOnFocus ? -1 : undefined}
           // Нажатие на отступ или полосу прокрутки списка не забирает фокус у поля и не закрывает список.
           onMouseDown={openOnFocus ? (event) => event.preventDefault() : undefined}
         >
