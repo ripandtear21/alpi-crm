@@ -4,6 +4,7 @@ import type { BulkAction } from '../bulk/registry.ts'
 import { BulkRecordError } from '../bulk/registry.ts'
 import { type ChangeAuthor, recordChanges } from '../change-log/record.ts'
 import { emitDealChanges } from '../events/deal-events.ts'
+import { lockActiveMember } from '../members/active-member.ts'
 import { dealInScope, ownerAllowed } from './scope.ts'
 
 // Передача открытых сделок участника одному менеджеру или в общую очередь (тикет crm-deals/09;
@@ -128,19 +129,8 @@ export const transferDeals: BulkAction = {
     ) {
       return
     }
-    if (toUserId !== null) {
-      // FOR SHARE: отключение получателя (FOR UPDATE его участия) ждёт конца порции и потом
-      // увидит переданные ему сделки; уже отключённый — ошибка этой записи.
-      const recipient = await trx
-        .selectFrom('project_member')
-        .select('user_id')
-        .where('user_id', '=', toUserId)
-        .where('disabled_at', 'is', null)
-        .forShare()
-        .executeTakeFirst()
-      if (!recipient) {
-        throw new BulkRecordError('OWNER_NOT_MEMBER', 'получатель не участник проекта')
-      }
+    if (toUserId !== null && !(await lockActiveMember(trx, toUserId))) {
+      throw new BulkRecordError('OWNER_NOT_MEMBER', 'получатель не участник проекта')
     }
     await trx
       .updateTable('deal')

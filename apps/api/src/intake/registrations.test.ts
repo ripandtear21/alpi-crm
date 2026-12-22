@@ -174,12 +174,12 @@ describe('приём регистраций', () => {
     )
 
   /** Ждёт, пока чей-то запрос к базе встанет в ожидание блокировки строки. */
-  async function waitForLockWait() {
+  async function waitForLockWait(count = 1) {
     for (let i = 0; i < 400; i++) {
       const { rows } = await sql<{ n: number }>`
         select count(*)::int as n from pg_stat_activity where wait_event_type = 'Lock'
       `.execute(h.owner)
-      if ((rows[0]?.n ?? 0) > 0) return
+      if ((rows[0]?.n ?? 0) >= count) return
       await new Promise((resolve) => setTimeout(resolve, 25))
     }
     throw new Error('запрос не дошёл до ожидания блокировки')
@@ -686,6 +686,101 @@ describe('приём регистраций', () => {
       )
       expect(off.warnings).toEqual(['OWNER_NOT_FOUND'])
       expect((await dealRow(off.deal_id ?? '')).owner_id).toBeNull()
+    })
+
+    // Тикет crm-pipedrive-look/80: открытая сделка не остаётся на участнике, которого отключают в
+    // ту же секунду. Порядок запросов задаёт блокировка таблицы, а не случай.
+    describe('ответственного по owner_email отключают одновременно с приёмом', () => {
+      const disable = (userId: string) =>
+        admin.api('POST', `/members/${userId}/disable`, { project: projectA })
+
+      it('отключили раньше — сделка без ответственного и OWNER_NOT_FOUND', async () => {
+        const leaving = await h.signIn()
+        await h.addMember(projectA, leaving.id, 'manager')
+        let disabling: Promise<Response> | undefined
+        let pending: Promise<Response> | undefined
+        await h.owner.transaction().execute(async (trx) => {
+          await sql`lock table audit_log in share mode`.execute(trx)
+          disabling = disable(leaving.id)
+          await waitForLockWait(1)
+          pending = register({
+            event_id: eventId(),
+            phone: fakePhone(),
+            owner_email: leaving.email,
+          })
+          await waitForLockWait(2)
+        })
+        expect((await disabling)?.status).toBe(200)
+        const answer = await accepted(await (pending as Promise<Response>))
+        expect([answer.deal_created, answer.warnings]).toEqual([true, ['OWNER_NOT_FOUND']])
+        expect((await dealRow(answer.deal_id ?? '')).owner_id).toBeNull()
+      })
+
+      it('приняли раньше — отключение ждёт и отвечает HAS_OPEN_DEALS', async () => {
+        const receiver = await h.signIn()
+        await h.addMember(projectA, receiver.id, 'manager')
+        let disabling: Promise<Response> | undefined
+        let pending: Promise<Response> | undefined
+        await h.owner.transaction().execute(async (trx) => {
+          // Участник проверен, вставка сделки ждёт таблицу.
+          await sql`lock table deal in share mode`.execute(trx)
+          pending = register({
+            event_id: eventId(),
+            phone: fakePhone(),
+            owner_email: receiver.email,
+          })
+          await waitForLockWait(1)
+          disabling = disable(receiver.id)
+          await Promise.race([waitForLockWait(2), disabling])
+        })
+        const answer = await accepted(await (pending as Promise<Response>))
+        expect((await dealRow(answer.deal_id ?? '')).owner_id).toBe(receiver.id)
+        const refused = (await disabling) as Response
+        expect(refused.status).toBe(409)
+        expect(await refused.json()).toEqual({ code: 'HAS_OPEN_DEALS', details: { count: 1 } })
+      })
+
+      it('сделку контакта в это время вернули из архива и держат: взаимной блокировки нет', async () => {
+        const receiver = await h.signIn()
+        await h.addMember(projectA, receiver.id, 'manager')
+        const phone = fakePhone()
+        const contact = await createContact({ phones: [phone] })
+        const deal = await createDeal(contact.id)
+        const archive = (at: Date | null) => ({ archived_at: at })
+        await h.owner
+          .updateTable('deal')
+          .set(archive(new Date()))
+          .where('id', '=', deal.id)
+          .execute()
+        let holding: Promise<unknown> | undefined
+        let pending: Promise<Response> | undefined
+        await h.owner.transaction().execute(async (first) => {
+          await first.updateTable('deal').set(archive(null)).where('id', '=', deal.id).execute()
+          // Следующая в очереди за сделкой транзакция блокирует её, а потом участника.
+          holding = h.owner.transaction().execute(async (trx) => {
+            await trx
+              .selectFrom('deal')
+              .select('id')
+              .where('id', '=', deal.id)
+              .forUpdate()
+              .execute()
+            await waitForLockWait(1)
+            await trx
+              .selectFrom('project_member')
+              .select('id')
+              .where('user_id', '=', receiver.id)
+              .forUpdate()
+              .execute()
+          })
+          await waitForLockWait(1)
+          // Вставка новой сделки ждёт первую транзакцию и получает отказ «одна открытая сделка».
+          pending = register({ event_id: eventId(), phone, owner_email: receiver.email })
+          await waitForLockWait(2)
+        })
+        await holding
+        const answer = await accepted(await (pending as Promise<Response>))
+        expect([answer.deal_id, answer.deal_created]).toEqual([deal.id, false])
+      })
     })
 
     it('воронка источника без этапов — 422, ничего не записано, строка журнала с ошибкой есть', async () => {

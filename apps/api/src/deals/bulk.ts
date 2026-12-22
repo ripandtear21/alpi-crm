@@ -11,6 +11,7 @@ import { type ChangeAuthor, type FieldChange, recordChanges } from '../change-lo
 import { emitDealChanges } from '../events/deal-events.ts'
 import { anyMissing, missingRequired } from '../fields/requirements.ts'
 import { catalogFor, loadFilterCatalog } from '../filters/custom.ts'
+import { lockActiveMember } from '../members/active-member.ts'
 import { dealsWhere } from './board.ts'
 import { dealInScope, ownerAllowed } from './scope.ts'
 
@@ -278,16 +279,8 @@ export const assignDeals: BulkAction = {
     if (owner === undefined) throw new Error('массовая передача: неверные параметры')
     const deal = await lockDeal(trx, id)
     if (deal.owner_id === owner) return
-    if (owner !== null) {
-      // FOR SHARE: отключение участника ждёт конца порции; уже отключённый — ошибка записи.
-      const member = await trx
-        .selectFrom('project_member')
-        .select('user_id')
-        .where('user_id', '=', owner)
-        .where('disabled_at', 'is', null)
-        .forShare()
-        .executeTakeFirst()
-      if (!member) throw new BulkRecordError('OWNER_NOT_MEMBER', 'получатель не участник проекта')
+    if (owner !== null && !(await lockActiveMember(trx, owner))) {
+      throw new BulkRecordError('OWNER_NOT_MEMBER', 'получатель не участник проекта')
     }
     await trx
       .updateTable('deal')

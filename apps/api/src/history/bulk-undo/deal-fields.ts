@@ -5,6 +5,7 @@ import type { ChangeAuthor, FieldChange } from '../../change-log/record.ts'
 import { recordChanges } from '../../change-log/record.ts'
 import { ownerAllowed } from '../../deals/scope.ts'
 import { emitDealChanges } from '../../events/deal-events.ts'
+import { lockActiveMember } from '../../members/active-member.ts'
 import {
   type UndoContext,
   type UndoFieldValue,
@@ -115,16 +116,8 @@ async function revertOwner(
   if (!ownerAllowed(value, permissions.scopes.deals.write, ctx.viewer)) {
     throw new UndoRefusal('PERMISSION_DENIED')
   }
-  if (value !== null) {
-    // FOR SHARE: отключение участника ждёт конца порции.
-    const member = await trx
-      .selectFrom('project_member')
-      .select('user_id')
-      .where('user_id', '=', value)
-      .where('disabled_at', 'is', null)
-      .forShare()
-      .executeTakeFirst()
-    if (!member) throw new UndoRefusal('OWNER_NOT_MEMBER')
+  if (value !== null && !(await lockActiveMember(trx, value))) {
+    throw new UndoRefusal('OWNER_NOT_MEMBER')
   }
   return {
     next: { ...deal, owner_id: value },
