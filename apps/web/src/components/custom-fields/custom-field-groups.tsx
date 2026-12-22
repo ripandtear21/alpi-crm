@@ -25,6 +25,7 @@ import {
   isEmptyFieldValue,
   problemKey,
 } from './field-values.ts'
+import { useProjectMembers } from './project-members.ts'
 import { useSaveErrorText } from './save-error.ts'
 import './custom-fields.css'
 
@@ -51,8 +52,6 @@ export const fieldsQueryKey = (projectId: string, entity: FieldEntity) =>
   projectQueryKey(projectId, 'fields', entity)
 export const fieldGroupsQueryKey = (projectId: string, entity: FieldEntity) =>
   projectQueryKey(projectId, 'field-groups', entity)
-/** Тот же ключ, что у списка участников в карточке сделки: ответ один и тот же. */
-export const membersQueryKey = (projectId: string) => projectQueryKey(projectId, 'members')
 
 /** Ключ localStorage со свёрнутыми группами пользователя. */
 export const COLLAPSED_GROUPS_KEY = 'alpi.fieldGroups.collapsed.'
@@ -206,12 +205,12 @@ export function CustomFieldGroups<T extends object>(props: CustomFieldGroupsProp
   const shown = present.filter((field) =>
     matches ? matches(fieldName(field, locale)) : !filledOnly || filled(field),
   )
-  const members = useQuery({
-    queryKey: membersQueryKey(projectId),
-    queryFn: () => api.members(projectId),
-    enabled: shown.some((field) => field.type === 'user'),
-    retry: false,
-  })
+  const { members } = useProjectMembers(
+    api,
+    projectId,
+    permissions,
+    shown.some((field) => field.type === 'user'),
+  )
 
   if (groups.isError || fields.isError) {
     return (
@@ -263,7 +262,7 @@ export function CustomFieldGroups<T extends object>(props: CustomFieldGroupsProp
           total={total}
           collapsed={collapsed.has(group.id)}
           onToggle={() => toggle(group.id)}
-          members={members.data ?? null}
+          members={members}
         />
       ))}
     </div>
@@ -304,8 +303,7 @@ function FieldGroupBlock<T extends object>({
     })
     props.onSaved(saved)
   }
-  // Без списка участников (нет права «пользователи и роли») в поле «пользователь» можно выбрать
-  // только себя — и оставить уже выбранного.
+  // Без списка людей в поле «пользователь» можно выбрать только себя — и оставить уже выбранного.
   const choosable = members ?? [props.user]
   return (
     <section className="custom-fields__group" aria-label={name}>
@@ -400,6 +398,17 @@ function CustomFieldRow({
   const shown = pending ? pending.value : value
   const attention = field.isImportant && isEmptyFieldValue(shown)
 
+  // Уже выбранный, которого в списке нет (список без права «користувачі і ролі» — только охват),
+  // остаётся вариантом с нейтральной подписью: правка не теряет его и не отклоняет.
+  const kept =
+    field.type === 'user' &&
+    typeof value === 'string' &&
+    !isEmptyFieldValue(value) &&
+    !choosable.some((member) => member.userId === value)
+  const options = kept
+    ? [...choosable, { userId: value, name: t('value.hiddenUser'), disabled: false }]
+    : choosable
+
   const open = () => {
     setError(null)
     setDraft(initialDraft(field.type, value))
@@ -409,7 +418,7 @@ function CustomFieldRow({
     event.preventDefault()
     if (draft === null) return
     const users = members
-      ? new Map(members.map((member) => [member.userId, { disabled: member.disabled }]))
+      ? new Map(options.map((member) => [member.userId, { disabled: member.disabled }]))
       : undefined
     const checked = checkDraft(
       field,
@@ -444,7 +453,7 @@ function CustomFieldRow({
           draft={draft}
           onDraft={setDraft}
           value={value}
-          members={choosable}
+          members={options}
           invalid={error !== null}
           autoFocus
         />

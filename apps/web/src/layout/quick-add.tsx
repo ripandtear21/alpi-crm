@@ -301,6 +301,7 @@ function QuickAddDialog({
           api={contactsApi}
           projectId={projectId}
           contact={null}
+          permissions={permissions}
           canCreateOrganization={can(permissions, 'organizations', 'create')}
           onClose={onClose}
           onSaved={(contact) => {

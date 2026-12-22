@@ -11,7 +11,7 @@ import {
   type OrganizationInput,
   type OrganizationRecord,
 } from '../contact-form/contacts-api.ts'
-import { fieldsQueryKey, membersQueryKey } from '../custom-fields/custom-field-groups.tsx'
+import { fieldsQueryKey } from '../custom-fields/custom-field-groups.tsx'
 import { type CustomValues, useCustomFieldsApi } from '../custom-fields/custom-fields-api.tsx'
 import { FieldEditor, useFieldLocale } from '../custom-fields/field-editor.tsx'
 import {
@@ -20,6 +20,7 @@ import {
   isEmptyFieldValue,
   problemKey,
 } from '../custom-fields/field-values.ts'
+import { useProjectMembers } from '../custom-fields/project-members.ts'
 import {
   collectRequired,
   type RequiredFieldProblem,
@@ -93,12 +94,12 @@ export function OrganizationDialog({
   })
   const required = requiredAlways(definitions.data ?? [])
   const important = importantFields(definitions.data ?? [], required, permissions)
-  const members = useQuery({
-    queryKey: membersQueryKey(projectId),
-    queryFn: () => fieldsApi.members(projectId),
-    enabled: [...required, ...important].some((field) => field.type === 'user'),
-    retry: false,
-  })
+  const { members } = useProjectMembers(
+    fieldsApi,
+    projectId,
+    permissions,
+    [...required, ...important].some((field) => field.type === 'user'),
+  )
   const [edited, setEdited] = useState<Record<string, FieldDraft>>({})
   const drafts = { ...requiredDrafts([...required, ...important]), ...edited }
   const [problems, setProblems] = useState<Record<string, RequiredFieldProblem>>({})
@@ -207,7 +208,7 @@ export function OrganizationDialog({
           drafts={drafts}
           onDraft={onDraft}
           problems={problems}
-          members={members.data ?? []}
+          members={members ?? []}
         />
         {important.map((field) => {
           const label = fieldName(field, locale)
@@ -228,7 +229,7 @@ export function OrganizationDialog({
                 draft={drafts[field.code] ?? ''}
                 onDraft={(draft) => onDraft(field.code, draft)}
                 value={undefined}
-                members={members.data ?? []}
+                members={members ?? []}
                 invalid={problem !== undefined}
               />
             </Field>

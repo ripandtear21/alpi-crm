@@ -3,6 +3,7 @@ import { cleanup, render, screen, waitFor, within } from '@testing-library/react
 import { I18nextProvider } from 'react-i18next'
 import { describe, expect, it } from 'vitest'
 import { createI18n, type Language } from '../../i18n/index.ts'
+import { accessOf } from '../../routes/deals/$dealId/fake-deal-card-api.ts'
 import { apiHistoryFields } from '../../test/api-history-fields.ts'
 import { CustomFieldsApiProvider } from '../custom-fields/custom-fields-api.tsx'
 import {
@@ -46,6 +47,7 @@ async function renderHistory(
             id="00000000-0000-4000-9300-000000000001"
             currentUserId="user-1"
             currentUserName="Власник"
+            permissions={accessOf('admin').permissions}
             canWrite={false}
             canDeleteOthers={false}
           />
