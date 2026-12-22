@@ -36,6 +36,7 @@ import {
   PERIOD_SORT,
   type RegistrationListQuery,
   type RegistrationSchema,
+  SCOPED_PERIOD_DAYS,
 } from './openapi.ts'
 
 // Чтение регистраций (тикет crm-intake/09): `/v1/registrations/:id`, `/v1/deals/:id/registrations`
@@ -56,11 +57,14 @@ import {
 //   скрыты лишние ключи просмотра вебинара (`view.extra` — null).
 // - Те же поля закрыты у контакта в корзине, при любом охвате, пока его не восстановят (тикет
 //   crm-integrations-api/16). Имя, телефон и email — решение владельца 2026-12-21; остальные —
-//   решено без владельца, подтвердить.
+//   подтверждено владельцем 2026-12-22.
 // - Выгрузка за период — в порядке прихода (created_at, id), курсор — до микросекунд. created_at —
 //   начало транзакции приёма, а видна строка после её фиксации: зафиксированную позже соседней с
 //   большим created_at курсор, уже прошедший соседнюю, пропустит. Поэтому описание маршрута велит
 //   начинать следующую выгрузку с запасом по `from` и отбрасывать повторы по id.
+// - С охватом сделок уже «все» выгрузка перебирает и строки, которые роль не видит, поэтому период
+//   ограничен (periodAllowed, тикет crm-integrations-api/19). Охват контактов строк не скрывает и
+//   периода не ограничивает.
 // - Чужой проект: запросы идут в транзакции проекта, RLS отдаёт только его строки.
 
 export type RegistrationView = z.infer<typeof RegistrationSchema>
@@ -268,6 +272,17 @@ export function selectPeriod(
   return query
 }
 
+/**
+ * Период допустим для охвата чтения сделок: «все» — любой; уже — `from` обязателен, и до `to`
+ * (без него — до текущего момента) не больше SCOPED_PERIOD_DAYS суток по 24 часа.
+ */
+function periodAllowed(scope: Scope, { from, to }: RegistrationListQuery): boolean {
+  if (scope === 'all') return true
+  if (from === undefined) return false
+  const end = to === undefined ? Date.now() : Date.parse(to)
+  return end - Date.parse(from) <= SCOPED_PERIOD_DAYS * 86_400_000
+}
+
 /** Страница регистраций за период (`GET /v1/registrations`), в порядке прихода. */
 async function listRegistrations(
   c: Ctx,
@@ -275,6 +290,9 @@ async function listRegistrations(
 ): Promise<Result<Page<RegistrationView>>> {
   const cursor = readCursor(query.cursor, PERIOD_SORT)
   if (cursor === null) return refuse(400, 'INVALID_INPUT', { path: 'cursor' })
+  if (!periodAllowed(c.get('access').permissions.scopes.deals.read, query)) {
+    return refuse(400, 'INVALID_INPUT', { path: 'from' })
+  }
   const reader = await readerOf(c)
   return ok(await pageOf(reader, selectPeriod(reader, query, cursor), query.limit, PERIOD_SORT))
 }
