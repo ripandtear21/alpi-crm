@@ -32,6 +32,8 @@ describe('неверные даты', () => {
   let project: string
   let stage: string
   let deal: string
+  let pipeline: string
+  let option: string
   let taskType: string
 
   const send = (method: 'GET' | 'POST' | 'PUT' | 'PATCH', path: string, body?: unknown) =>
@@ -48,16 +50,20 @@ describe('неверные даты', () => {
     h = await startApiHarness('alpi_test_bad_dates')
     admin = await h.signIn('owner')
     project = (await h.createProject(admin, 'Дати')).id
-    const pipeline = await created('/v1/pipelines', { code: 'main', name: 'Воронка' })
+    pipeline = await created('/v1/pipelines', { code: 'main', name: 'Воронка' })
     stage = await created(`/v1/pipelines/${pipeline}/stages`, { name: 'Новий лід' })
     const group = await created('/v1/field-groups', { entity: 'deal', nameUk: 'Група' })
     for (const [code, type] of [
       ['due', 'date'],
       ['period', 'date_range'],
       ['cost', 'money'],
+      ['places', 'number'],
     ]) {
       await created('/v1/fields', { groupId: group, nameUk: code, code, type })
     }
+    const tags = { groupId: group, nameUk: 'tags', code: 'tags', type: 'multi_option' }
+    const res = await send('POST', '/v1/fields', { ...tags, options: [{ nameUk: 'Перший' }] })
+    option = ((await res.json()) as { options: { id: string }[] }).options[0]?.id ?? ''
     taskType = await created('/v1/task-types', { name: 'Дзвінок клієнту' })
     deal = await created('/v1/deals', {
       title: 'Угода',
@@ -272,6 +278,50 @@ describe('неверные даты', () => {
       expect(bad.status, JSON.stringify(custom)).toBe(422)
     }
     expect((await send('PATCH', `/v1/deals/${deal}`, { custom: { due: null } })).status).toBe(200)
+  })
+
+  it('число вне диапазона (1e999) в своём поле — 422 type: и в пустом, и в заполненном', async () => {
+    // JSON.parse читает 1e999 как Infinity; JSON.stringify такое число не запишет.
+    const { rawJSON } = JSON as unknown as { rawJSON(text: string): unknown }
+    const huge = rawJSON('1e999')
+    const BAD_VALUES = [
+      { places: huge },
+      { places: rawJSON('-1e999') },
+      { due: huge },
+      { cost: { amount: huge, currency: 'UAH' } },
+      { period: { from: huge, to: '2026-01-01' } },
+      { tags: [huge] },
+      { tags: [option, huge] },
+    ]
+    const title = 'Число'
+    const contact = { firstName: 'Ірина', lastName: 'Вигадана' }
+    const good = {
+      places: 5,
+      due: '2026-01-01',
+      cost: { amount: 5, currency: 'UAH' },
+      period: { from: '2025-01-01', to: '2026-01-01' },
+      tags: [option],
+    }
+    const empty = await created('/v1/deals', { title, pipelineId: pipeline, contact })
+    const full = await created('/v1/deals', { title, pipelineId: pipeline, contact, custom: good })
+    for (const custom of BAD_VALUES) {
+      for (const res of [
+        await send('PATCH', `/v1/deals/${empty}`, { custom }),
+        await send('PATCH', `/v1/deals/${full}`, { custom }),
+        await send('POST', '/v1/deals', { title, pipelineId: pipeline, contact, custom }),
+      ]) {
+        expect(res.status, JSON.stringify(custom)).toBe(422)
+        expect(await problemOf(res)).toMatchObject({
+          code: 'CUSTOM_FIELD_INVALID',
+          details: { field: Object.keys(custom)[0] },
+        })
+      }
+    }
+    expect(await (await send('GET', `/v1/deals/${full}`)).json()).toMatchObject({ custom: good })
+    // Пустое в пустом поле — по-прежнему не ошибка.
+    expect((await send('PATCH', `/v1/deals/${empty}`, { custom: { places: null } })).status).toBe(
+      200,
+    )
   })
 
   it('задача: год 0000 в датах — 400', async () => {

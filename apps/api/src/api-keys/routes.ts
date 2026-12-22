@@ -306,15 +306,23 @@ export interface ApiKeyUndoDeps {
  */
 const ZONED_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?(Z|[+-]\d{2}:\d{2})$/
 
-/** Период отката из тела `{ from, to }`: время ISO 8601 с часовым поясом; иначе null. */
-function readPeriod(body: Record<string, unknown> | null): { from: Date; to: Date } | null {
-  if (!body || Object.keys(body).some((key) => key !== 'from' && key !== 'to')) return null
-  const time = (value: unknown) =>
-    typeof value === 'string' && ZONED_TIME.test(value) ? new Date(value) : null
+/**
+ * Период отката из тела `{ from, to }`: время ISO 8601 с часовым поясом, день есть в календаре
+ * (30 февраля Date молча сделал бы 2 марта). Иначе — путь неверного места тела.
+ */
+function readPeriod(body: Record<string, unknown> | null): { from: Date; to: Date } | string {
+  if (!body) return ''
+  const extra = Object.keys(body).find((key) => key !== 'from' && key !== 'to')
+  if (extra !== undefined) return extra
+  const time = (value: unknown) => {
+    if (typeof value !== 'string' || !ZONED_TIME.test(value)) return null
+    const date = new Date(value)
+    return isCalendarDay(value.slice(0, 10)) && !Number.isNaN(date.getTime()) ? date : null
+  }
   const from = time(body.from)
+  if (!from) return 'from'
   const to = time(body.to)
-  if (!from || !to || Number.isNaN(from.getTime()) || Number.isNaN(to.getTime())) return null
-  return { from, to }
+  return to ? { from, to } : 'to'
 }
 
 /**
@@ -330,7 +338,8 @@ export function apiKeyUndoRoutes({ undo, enqueue, maxOperations }: ApiKeyUndoDep
   const refused = (c: Ctx, failure: UndoFailure) =>
     problem(c, failure.status, failure.code, failure.details ? { details: failure.details } : {})
   const options = { maxOperations }
-  const invalidPeriod = (c: Ctx) => problem(c, 400, 'INVALID_PERIOD' satisfies UndoErrorCode)
+  const invalidPeriod = (c: Ctx, path: string) =>
+    problem(c, 400, 'INVALID_PERIOD' satisfies UndoErrorCode, { details: { path } })
   /** Кто откатывает: пользователь по сессии (ключ сюда не доходит). */
   const userOf = (c: Ctx) => {
     const actor = c.get('actor')
@@ -340,7 +349,7 @@ export function apiKeyUndoRoutes({ undo, enqueue, maxOperations }: ApiKeyUndoDep
   return new Hono<PermissionsEnv>()
     .post('/:id/undo/preview', async (c) => {
       const period = readPeriod(await readBody(c))
-      if (!period) return invalidPeriod(c)
+      if (typeof period === 'string') return invalidPeriod(c, period)
       const db = c.get('db')
       // Предпросмотр делает транзакцию только на чтение: в точке сохранения, чтобы после него
       // запрос мог дописать своё (строку Idempotency-Key, http/idempotency.ts).
@@ -360,7 +369,7 @@ export function apiKeyUndoRoutes({ undo, enqueue, maxOperations }: ApiKeyUndoDep
     })
     .post('/:id/undo', async (c) => {
       const period = readPeriod(await readBody(c))
-      if (!period) return invalidPeriod(c)
+      if (typeof period === 'string') return invalidPeriod(c, period)
       const result = await startKeyUndo(
         c.get('db'),
         undo,

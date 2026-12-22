@@ -1,4 +1,5 @@
 import type { Database } from '@alpi/db'
+import { isCalendarDay } from '@alpi/shared'
 import { sql, type Transaction } from 'kysely'
 import { z } from 'zod'
 import { FIELD_LINE, type FieldLines, type LineCounts } from './deal-products.ts'
@@ -105,9 +106,7 @@ function dayOf(value: unknown): string | null {
   const text = textOf(value)
   if (typeof text !== 'string') return null
   const day = /^(\d{4}-\d{2}-\d{2})/.exec(text.trim())?.[1]
-  if (!day) return null
-  const date = new Date(`${day}T00:00:00Z`)
-  return !Number.isNaN(date.getTime()) && date.toISOString().startsWith(day) ? day : null
+  return isCalendarDay(day) ? day : null
 }
 
 /** Значение «Після броні» — «Так» (вариант с этим названием, текст или да/нет). */
