@@ -1,7 +1,6 @@
-import { formatPhone } from '@alpi/shared'
 import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
-import { useTranslation } from 'react-i18next'
+import { Trans, useTranslation } from 'react-i18next'
 import { contactName } from '../../../components/contact-form/contact-form.tsx'
 import type { ContactRecord, ContactsApi } from '../../../components/contact-form/contacts-api.ts'
 import { useMergeErrorText } from '../../../components/merge/undo-merge.tsx'
@@ -10,6 +9,7 @@ import { useFormat } from '../../../format/format-provider.tsx'
 import { Button } from '../../../ui/button.tsx'
 import { Combobox } from '../../../ui/combobox.tsx'
 import { Dialog } from '../../../ui/dialog.tsx'
+import { PhoneNumber } from '../../../ui/phone-number.tsx'
 import {
   type DealPairPreview,
   type MergePairDeal,
@@ -133,7 +133,7 @@ export function MergeContactDialog({
             .map((c) => ({
               id: c.id,
               label: contactName(c),
-              ...(c.phones[0] ? { hint: formatPhone(c.phones[0]) } : {}),
+              ...(c.phones[0] ? { hint: <PhoneNumber value={c.phones[0]} /> } : {}),
             }))}
           onSelect={(option) => {
             setChosen(suggestions.data?.find((c) => c.id === option.id) ?? null)
@@ -220,7 +220,13 @@ function PreviewDetails({ preview }: { preview: MergePreview }) {
           <li key={item.field}>{t('merge.fills', { field: label(item.field, item.value) })}</li>
         ))}
         {preview.phones.map((phone) => (
-          <li key={phone}>{t('merge.phone', { phone: formatPhone(phone) })}</li>
+          <li key={phone}>
+            <Trans
+              t={t}
+              i18nKey="merge.phone"
+              components={{ phone: <PhoneNumber value={phone} /> }}
+            />
+          </li>
         ))}
         {preview.emails.map((email) => (
           <li key={email}>{t('merge.email', { email })}</li>

@@ -142,9 +142,21 @@ describe('карточка организации: контакты и сдел�
     const contacts = await screen.findByRole('list', { name: 'Контакти' })
     const link = within(contacts).getByRole('link', { name: 'Ірина Мельник' })
     expect(link.getAttribute('href')).toBe(`/p/alpi/contacts/${CONTACT_ID}`)
-    expect(within(contacts).getByText('+380 67 123 4567')).toBeTruthy()
+    // Номер не переносится посередине строки (тикет crm-build/19).
+    expect(within(contacts).getByText('+380 67 123 4567').className).toBe('whitespace-nowrap')
     const deals = await screen.findByRole('list', { name: 'Угоди' })
     expect(within(deals).getByRole('link', { name: 'Ірина — курс' })).toBeTruthy()
+  })
+
+  it('подсказка с телефоном в поиске контакта — номер без переноса', async () => {
+    const api = fakeContactsApi({
+      contacts: [sampleContact({ organizationId: null, phones: ['+380671234567'] })],
+    })
+    await renderCard({ api })
+    const search = await screen.findByRole('combobox', { name: 'Додати існуючий контакт' })
+    fireEvent.change(search, { target: { value: 'Ірина' } })
+    const option = await screen.findByRole('option', { name: /Ірина Мельник/ })
+    expect(option.querySelector('.whitespace-nowrap')?.textContent).toBe('+380 67 123 4567')
   })
 
   it('убрать контакт из организации и добавить существующий', async () => {

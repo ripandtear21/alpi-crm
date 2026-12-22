@@ -305,6 +305,8 @@ describe('показ значений', () => {
     })
     const phone = await screen.findByRole('link', { name: '+380 67 123 4567' })
     expect(phone.getAttribute('href')).toBe('tel:+380671234567')
+    // Номер не переносится посередине строки (тикет crm-build/19).
+    expect(phone.querySelector('.whitespace-nowrap')?.textContent).toBe('+380 67 123 4567')
     expect(screen.getByRole('link', { name: 'ira@example.com' }).getAttribute('href')).toBe(
       'mailto:ira@example.com',
     )
