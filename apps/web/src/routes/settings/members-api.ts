@@ -3,11 +3,12 @@ import type {
   CreatedMemberResponse,
   MemberListEntry,
   MemberSummary,
+  ProjectAccess,
   TeamSummary,
   TransferDealsRequest,
 } from '@alpi/shared'
 import { projectHeaders } from '../../components/project-switcher/projects-api.ts'
-import { RolesApiError } from './roles-api.ts'
+import { projectAccess, RolesApiError } from './roles-api.ts'
 
 // Запросы участников и команд проекта к API (apps/api/src/members, apps/api/src/teams). Все — в
 // контексте проекта. Отказ — RolesApiError с кодом ответа, как у API ролей: экраны разбирают
@@ -30,6 +31,8 @@ export interface NewMemberInput {
 }
 
 export interface MembersApi {
+  /** Свои права в проекте: по ним экран показывает кнопки (section-rights.tsx). */
+  access(projectId: string): Promise<ProjectAccess>
   list(projectId: string): Promise<MemberListEntry[]>
   /** Добавить существующую учётную запись по email. */
   addExisting(projectId: string, input: NewMemberInput): Promise<MemberSummary>
@@ -103,6 +106,7 @@ export function createMembersApi(
   const member = (userId: string) => `/members/${encodeURIComponent(userId)}`
 
   return {
+    access: projectAccess(fetchImpl),
     list: (projectId) => send(projectId, 'GET', '/members'),
     addExisting: (projectId, input) => send(projectId, 'POST', '/members', input),
     create: (projectId, input) => send(projectId, 'POST', '/members/new', input),

@@ -1,6 +1,6 @@
-import type { TaskTypeIcon } from '@alpi/shared'
+import type { ProjectAccess, TaskTypeIcon } from '@alpi/shared'
 import { projectHeaders } from '../../components/project-switcher/projects-api.ts'
-import { RolesApiError } from './roles-api.ts'
+import { projectAccess, RolesApiError } from './roles-api.ts'
 
 // Запросы типов задач к API (apps/api/src/task-types/task-types.ts, тикет crm-tasks/02):
 // `/api/v1/task-types`, все — в контексте проекта. Отказ — RolesApiError с кодом ответа, как у
@@ -29,6 +29,8 @@ export interface TaskTypeChange {
 }
 
 export interface TaskTypesApi {
+  /** Свои права в проекте: по ним экран показывает кнопки (section-rights.tsx). */
+  access(projectId: string): Promise<ProjectAccess>
   /** Все типы проекта по порядку, вместе с архивными. */
   list(projectId: string): Promise<TaskTypeSummary[]>
   create(projectId: string, input: TaskTypeInput): Promise<TaskTypeSummary>
@@ -62,6 +64,7 @@ export function createTaskTypesApi(
   }
 
   return {
+    access: projectAccess(fetchImpl),
     list: (projectId) => send(projectId, 'GET', '?archived=true'),
     create: (projectId, input) => send(projectId, 'POST', '', input),
     update: (projectId, typeId, change) => send(projectId, 'PATCH', `/${typeId}`, change),

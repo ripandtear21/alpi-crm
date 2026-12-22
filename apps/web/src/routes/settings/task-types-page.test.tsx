@@ -8,6 +8,7 @@ import { createI18n, type Language } from '../../i18n/index.ts'
 import { createAppRouter } from '../../router.tsx'
 import { fakeAuthApi } from '../auth/fake-auth-api.ts'
 import { type FakeTaskTypesApi, fakeTaskTypesApi } from './fake-task-types-api.ts'
+import { fakeFieldsApi } from './fields/fake-fields-api.ts'
 
 // Экран «Налаштування → Типи задач» (тикет crm-tasks/02) в настоящем дереве маршрутов
 // (вошедший пользователь, подставные API).
@@ -25,6 +26,7 @@ async function renderAt(
     auth: fakeAuthApi(),
     projects: fakeProjectsApi(),
     taskTypes: api,
+    fields: fakeFieldsApi(),
     queryClient,
   })
   render(
@@ -179,7 +181,7 @@ describe('экран типов задач', () => {
 
   it('по-русски; ссылка из настроек', async () => {
     await renderAt('/settings', { language: 'ru' })
-    fireEvent.click(screen.getByRole('link', { name: 'Типы задач' }))
+    fireEvent.click(await screen.findByRole('link', { name: 'Типы задач' }))
     expect(await screen.findByRole('heading', { level: 1, name: 'Типы задач' })).toBeTruthy()
     const form = await screen.findByRole('form', { name: 'Новый тип' })
     expect(within(form).getByRole('option', { name: 'Звонок' })).toBeTruthy()

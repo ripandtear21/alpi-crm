@@ -1,6 +1,7 @@
 import {
   FIELD_ENTITIES,
   type FieldGroupSummary,
+  type ProjectAccess,
   type RolePermissions,
   type RoleSummary,
 } from '@alpi/shared'
@@ -15,6 +16,8 @@ export interface RoleInput {
 }
 
 export interface RolesApi {
+  /** Свои права в проекте: по ним экран показывает кнопки (section-rights.tsx). */
+  access(projectId: string): Promise<ProjectAccess>
   list(projectId: string): Promise<RoleSummary[]>
   create(projectId: string, input: RoleInput): Promise<RoleSummary>
   update(projectId: string, roleId: string, input: RoleInput): Promise<RoleSummary>
@@ -35,6 +38,18 @@ export class RolesApiError extends Error {
     super(`API ролей ответил ${status} ${code}`)
     this.status = status
     this.code = code
+  }
+}
+
+/** Запрос своих прав в проекте — один и тот же у всех клиентов настроек. */
+export function projectAccess(fetchImpl: typeof fetch) {
+  return async (projectId: string): Promise<ProjectAccess> => {
+    const res = await fetchImpl('/api/project/access', {
+      headers: projectHeaders(projectId),
+      credentials: 'same-origin',
+    })
+    if (!res.ok) throw new RolesApiError(res.status, '')
+    return (await res.json()) as ProjectAccess
   }
 }
 
@@ -61,6 +76,7 @@ export function createRolesApi(fetchImpl: typeof fetch = (...args) => fetch(...a
   }
 
   return {
+    access: projectAccess(fetchImpl),
     list: (projectId) => send(projectId, 'GET', '/roles'),
     create: (projectId, input) => send(projectId, 'POST', '/roles', input),
     update: (projectId, roleId, input) => send(projectId, 'PUT', `/roles/${roleId}`, input),

@@ -4,10 +4,11 @@ import type {
   LostReasonGroupSummary,
   LostReasonSummary,
   PipelineSummary,
+  ProjectAccess,
   StageSummary,
 } from '@alpi/shared'
 import { projectHeaders } from '../../components/project-switcher/projects-api.ts'
-import { RolesApiError } from './roles-api.ts'
+import { projectAccess, RolesApiError } from './roles-api.ts'
 
 // Запросы воронок, этапов и причин проигрыша к API (apps/api/src/pipelines/pipelines.ts,
 // apps/api/src/lost-reasons/lost-reasons.ts): `/api/v1/...`, все — в контексте проекта.
@@ -46,6 +47,8 @@ export interface DirectoryChange {
 }
 
 export interface PipelinesApi {
+  /** Свои права в проекте: по ним экран показывает кнопки (section-rights.tsx). */
+  access(projectId: string): Promise<ProjectAccess>
   list(projectId: string): Promise<SettingsPipeline[]>
   create(projectId: string, input: PipelineInput): Promise<SettingsPipeline>
   update(projectId: string, pipelineId: string, change: PipelineChange): Promise<SettingsPipeline>
@@ -118,6 +121,7 @@ export function createPipelinesApi(
 
   const stages = (pipelineId: string) => `/pipelines/${pipelineId}/stages`
   return {
+    access: projectAccess(fetchImpl),
     list: (projectId) => send(projectId, 'GET', '/pipelines'),
     create: (projectId, input) => send(projectId, 'POST', '/pipelines', input),
     update: (projectId, pipelineId, change) =>

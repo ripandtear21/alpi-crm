@@ -1,6 +1,6 @@
-import type { ProductPrices, ProductSummary } from '@alpi/shared'
+import type { ProductPrices, ProductSummary, ProjectAccess } from '@alpi/shared'
 import { projectHeaders } from '../../components/project-switcher/projects-api.ts'
-import { RolesApiError } from './roles-api.ts'
+import { projectAccess, RolesApiError } from './roles-api.ts'
 
 // Запросы каталога товаров к API (apps/api/src/products/products.ts): `/api/v1/products`, в
 // контексте проекта. Отказ — RolesApiError с кодом ответа, как у остальных экранов настроек.
@@ -18,6 +18,8 @@ export interface ProductChange {
 }
 
 export interface ProductsApi {
+  /** Свои права в проекте: по ним экран показывает кнопки (section-rights.tsx). */
+  access(projectId: string): Promise<ProjectAccess>
   list(projectId: string): Promise<ProductSummary[]>
   create(projectId: string, input: ProductInput): Promise<ProductSummary>
   update(projectId: string, productId: string, change: ProductChange): Promise<ProductSummary>
@@ -48,6 +50,7 @@ export function createProductsApi(
   }
 
   return {
+    access: projectAccess(fetchImpl),
     list: (projectId) => send(projectId, 'GET', '/products?includeArchived=true'),
     create: (projectId, input) => send(projectId, 'POST', '/products', input),
     update: (projectId, productId, change) =>
