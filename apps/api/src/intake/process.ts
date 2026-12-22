@@ -22,6 +22,7 @@ import { finishNewDeal, insertDealRow, placement } from '../deals/deals.ts'
 import { MAX_TITLE_LENGTH } from '../deals/store.ts'
 import { enqueueDuplicateScan } from '../duplicates/queue.ts'
 import { emitEvent } from '../events/emit.ts'
+import { lockActiveMember } from '../members/active-member.ts'
 import { inSavepoint, sqlState } from '../roles/roles.ts'
 import type { IntakeSource } from './auth.ts'
 
@@ -42,7 +43,7 @@ import type { IntakeSource } from './auth.ts'
 //    транзакцией: регистрация могла создать вторую открытую сделку в воронке.
 // Порядок блокировок — ключи, контакт, сделка: тот же «контакт, потом сделка», что у слияния и
 // отката контактов и сделок (тикет crm-intake/12; deals/store.ts, lockDeals — основные контакты
-// FOR SHARE до сделок), так что приём с ними не сцепляется.
+// FOR SHARE до сделок), так что приём с ними не сцепляется. Ответственный новой сделки — последним.
 // Обязательные поля «всегда» приём не проверяет (решено без владельца — подтвердить).
 
 /** Итог обработки: принята, повтор или отказ (откатывает всю обработку). */
@@ -223,16 +224,18 @@ function lockOpenDeal(trx: Kysely<Database>, contactId: string, pipelineId: stri
     .executeTakeFirst()
 }
 
-/** Действующий участник проекта с email `email` (нижний регистр); нет — null. */
+/**
+ * Действующий участник проекта с email `email` (нижний регистр), заблокированный от отключения
+ * до конца транзакции (lockActiveMember); нет — null.
+ */
 async function memberByEmail(trx: Kysely<Database>, email: string): Promise<string | null> {
   const row = await trx
     .selectFrom('user as u')
     .innerJoin('project_member as m', 'm.user_id', 'u.id')
     .select('u.id')
     .where(sql<string>`lower(u.email)`, '=', email)
-    .where('m.disabled_at', 'is', null)
     .executeTakeFirst()
-  return row?.id ?? null
+  return row && (await lockActiveMember(trx, row.id)) ? row.id : null
 }
 
 /**
@@ -295,12 +298,15 @@ async function resolveDeal(
         place.code === 'PIPELINE_HAS_NO_STAGES' ? 'PIPELINE_HAS_NO_STAGES' : 'PIPELINE_ARCHIVED',
     }
   }
-  const ownerId = reg.ownerEmail === null ? null : await memberByEmail(trx, reg.ownerEmail)
   const title = await dealTitle(trx, source, contact, reg.text)
   try {
-    const { id } = await inSavepoint(trx, () =>
-      insertDealRow(author, { title, placement: place.value, contactId: contact.id, ownerId }),
-    )
+    // Участник блокируется внутри точки сохранения: отказ «одна открытая сделка» снимает и эту
+    // блокировку, и чужая сделка ниже ждётся без неё — порядок «сделка, потом участник» цел.
+    const { id, ownerId } = await inSavepoint(trx, async () => {
+      const ownerId = reg.ownerEmail === null ? null : await memberByEmail(trx, reg.ownerEmail)
+      const deal = { title, placement: place.value, contactId: contact.id, ownerId }
+      return { ...(await insertDealRow(author, deal)), ownerId }
+    })
     if (reg.ownerGiven && ownerId === null) warnings.push('OWNER_NOT_FOUND')
     await finishNewDeal(author, id)
     return { ok: true, id, created: true }

@@ -14,6 +14,7 @@ import { problemOf } from '../testing/problem.ts'
 import type { DealOwner } from './board.ts'
 import { assignDeals } from './bulk.ts'
 import type { DealView } from './store.ts'
+import { transferDeals } from './transfer.ts'
 
 // Ответственный передаёт свою сделку (тикет crm-pipedrive-look/78): любому действующему участнику
 // проекта, без права «передача сделок» и без проверки охвата нового ответственного. Чужая сделка,
@@ -497,6 +498,139 @@ describe('ответственный передаёт свою сделку', ()
         expect(await ownerOf(deal.id)).toBe(receiver.id)
       },
     )
+
+    // Участник получает сделку сам (тикет crm-pipedrive-look/80): `prepare` готовит данные, а
+    // возвращает запрос, после которого открытая сделка — его.
+    const GAINS: [string, (user: SignedInUser) => Promise<() => Promise<Response>>][] = [
+      [
+        '«взять в работу»',
+        async (user) => {
+          const queued = await dealOf(null)
+          return () => call(user, 'POST', `/v1/deals/${queued.id}/take`)
+        },
+      ],
+      [
+        'создание',
+        async (user) => () =>
+          call(user, 'POST', '/v1/deals', {
+            title: 'Моя угода',
+            pipelineId: pipeline,
+            contact: { firstName: 'Ірина', lastName: 'Вигадана' },
+          }),
+      ],
+      [
+        'допродажа',
+        async (user) => {
+          const won = await dealOf(user.id)
+          await json(await call(admin, 'POST', `/v1/deals/${won.id}/win`))
+          return () => call(user, 'POST', `/v1/deals/${won.id}/upsell`, { pipelineId: pipeline })
+        },
+      ],
+    ]
+    const openDealsOfUser = async (userId: string) =>
+      (
+        await h.owner
+          .selectFrom('deal')
+          .select('id')
+          .where('owner_id', '=', userId)
+          .where('status', '=', 'open')
+          .execute()
+      ).length
+
+    it.each(GAINS)('%s: участника отключают раньше — отказ 422, сделки нет', async (_, prepare) => {
+      const leaving = await newManager()
+      const gain = await prepare(leaving)
+      let disabling: Promise<Response> | undefined
+      let gaining: Promise<Response> | undefined
+      await h.owner.transaction().execute(async (trx) => {
+        await sql`lock table audit_log in share mode`.execute(trx)
+        disabling = disable(leaving.id)
+        await lockWaiters(1)
+        gaining = gain()
+        await lockWaiters(2)
+      })
+      expect((await disabling)?.status).toBe(200)
+      expect(await refusal((await gaining) as Response)).toEqual([422, 'OWNER_NOT_MEMBER'])
+      expect(await openDealsOfUser(leaving.id)).toBe(0)
+    })
+
+    it.each(GAINS)(
+      '%s: сделку получают раньше — отключение ждёт и видит её',
+      async (_, prepare) => {
+        const taker = await newManager()
+        const gain = await prepare(taker)
+        let disabling: Promise<Response> | undefined
+        let gaining: Promise<Response> | undefined
+        await h.owner.transaction().execute(async (trx) => {
+          await sql`lock table deal in share mode`.execute(trx)
+          gaining = gain()
+          await lockWaiters(1)
+          disabling = disable(taker.id)
+          await Promise.race([lockWaiters(2), disabling])
+        })
+        expect([200, 201]).toContain((await gaining)?.status)
+        expect(await json((await disabling) as Response, 409)).toEqual({
+          code: 'HAS_OPEN_DEALS',
+          details: { count: 1 },
+        })
+        expect(await isDisabled(taker.id)).toBe(false)
+        expect(await openDealsOfUser(taker.id)).toBe(1)
+      },
+    )
+
+    it('«взять в работу» вместе с массовой передачей и отключением: взаимной блокировки нет', async () => {
+      const taker = await newManager()
+      const first = await dealOf(manager.id)
+      const queued = await dealOf(null)
+      let disabling: Promise<Response> | undefined
+      await withProject(h.appDb, project, async (trx) => {
+        const access = await loadMemberAccess(trx, admin.id)
+        if (!access) throw new Error('администратор не участник проекта')
+        const ctx = {
+          bulkJobId: randomUUID(),
+          initiatorId: admin.id,
+          access,
+          viewer: { userId: admin.id, teamUserIds: [] },
+          params: { ownerId: taker.id },
+        }
+        await assignDeals.apply(trx, first.id, ctx)
+        disabling = disable(taker.id)
+        await lockWaiters(1)
+        // Отключение уже ждёт порцию, а «взять в работу» не ждёт ни его, ни порцию.
+        const res = await call(taker, 'POST', `/v1/deals/${queued.id}/take`)
+        expect(res.status).toBe(200)
+        await assignDeals.apply(trx, queued.id, ctx)
+      })
+      expect(await json((await disabling) as Response, 409)).toEqual({
+        code: 'HAS_OPEN_DEALS',
+        details: { count: 2 },
+      })
+    })
+
+    // Получателя отключили после запуска операции: её порция проверяет его ещё раз.
+    it.each([
+      ['массовая передача', assignDeals, () => ({ ownerId: disabled.id })],
+      [
+        'передача всех сделок сотрудника',
+        transferDeals,
+        () => ({ fromUserId: manager.id, toUserId: disabled.id }),
+      ],
+    ] as const)('%s: получатель уже отключён — отказ по этой сделке', async (_, action, params) => {
+      const deal = await dealOf(manager.id)
+      const applied = withProject(h.appDb, project, async (trx) => {
+        const access = await loadMemberAccess(trx, admin.id)
+        if (!access) throw new Error('администратор не участник проекта')
+        await action.apply(trx, deal.id, {
+          bulkJobId: randomUUID(),
+          initiatorId: admin.id,
+          access,
+          viewer: { userId: admin.id, teamUserIds: [] },
+          params: params(),
+        })
+      })
+      await expect(applied).rejects.toMatchObject({ code: 'OWNER_NOT_MEMBER' })
+      expect(await ownerOf(deal.id)).toBe(manager.id)
+    })
 
     it('вместе с массовой передачей и отключением: взаимной блокировки нет', async () => {
       const receiver = await newManager()

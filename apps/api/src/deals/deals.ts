@@ -43,6 +43,7 @@ import {
   prepareCustom,
   readCustomInput,
 } from '../fields/values.ts'
+import { lockActiveMember } from '../members/active-member.ts'
 import { mergedRefusal } from '../merge/merged.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { readPrice } from '../products/products.ts'
@@ -368,17 +369,9 @@ async function resolveOwner(
     }
   }
   if (requested === null) return ok(null)
-  // FOR SHARE, как у массовой передачи (bulk.ts, transfer.ts): отключение участника (FOR UPDATE)
-  // ждёт конца транзакции и видит эту сделку, а уже отключённый — отказ. Порядок тот же, что у
-  // них: сделка, потом участник; отключение сделок не блокирует.
-  const member = await ctx.db
-    .selectFrom('project_member')
-    .select('user_id')
-    .where('user_id', '=', requested)
-    .where('disabled_at', 'is', null)
-    .forShare()
-    .executeTakeFirst()
-  return member ? ok(requested) : refuse(422, 'OWNER_NOT_MEMBER')
+  return (await lockActiveMember(ctx.db, requested))
+    ? ok(requested)
+    : refuse(422, 'OWNER_NOT_MEMBER')
 }
 
 // ---- Изменение и история --------------------------------------------------------------------
@@ -1047,22 +1040,23 @@ async function moveDeal(
 }
 
 /**
- * «Взять в работу»: ответственный — сам пользователь, только если его ещё нет. Одним условным
- * UPDATE: из двух одновременных запросов второй ждёт строку, не находит пустого
- * ответственного и получает 409.
+ * «Взять в работу»: ответственный — сам пользователь, только если его ещё нет. Сделка общей
+ * очереди блокируется до конца транзакции: из двух одновременных запросов второй ждёт строку, не
+ * находит пустого ответственного и получает 409. Потом — участник (тикет crm-pipedrive-look/80):
+ * того, кого отключили, пока запрос шёл, ответственным не сделать.
  */
 async function takeDeal(ctx: DealContext, id: string): Promise<Result<DealView>> {
   if (!UUID.test(id)) return refuse(404, 'DEAL_NOT_FOUND')
-  const taken = await ctx.db
-    .updateTable('deal')
-    .set({ owner_id: ctx.actorId, updated_at: sql`now()` })
+  const queued = await ctx.db
+    .selectFrom('deal')
+    .select('id')
     .where('id', '=', id)
     .where('owner_id', 'is', null)
     .where('deleted_at', 'is', null)
     .where('merged_into_id', 'is', null)
-    .returning('id')
+    .forUpdate()
     .executeTakeFirst()
-  if (!taken) {
+  if (!queued) {
     // Сделку только что взял другой — и она ушла из охвата «свои»: всё равно 409, а не 404,
     // иначе проигравший в гонке решит, что сделки нет. Ответ без данных сделки.
     const row = await ctx.db
@@ -1074,6 +1068,13 @@ async function takeDeal(ctx: DealContext, id: string): Promise<Result<DealView>>
       .executeTakeFirst()
     return row ? refuse(409, 'DEAL_ALREADY_TAKEN') : refuse(404, 'DEAL_NOT_FOUND')
   }
+  const owner = await resolveOwner(ctx, ctx.actorId, null)
+  if (!owner.ok) return owner
+  await ctx.db
+    .updateTable('deal')
+    .set({ owner_id: owner.value, updated_at: sql`now()` })
+    .where('id', '=', id)
+    .execute()
   await recordChanges(ctx, { type: 'deal', id }, [
     { field: 'ownerId', before: null, after: ctx.actorId },
   ])
