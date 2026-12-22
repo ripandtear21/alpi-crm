@@ -1,7 +1,8 @@
 # Карточка сделки: выбрать и сменить организацию
 
 Type: task
-Status: open
+Status: claimed 2026-12-22T16:39Z
+Branch: crm-pipedrive-look/71
 Blocked by: —
 Source: проверка готовности MVP 2026-12-22 (`.scratch/crm-build/mvp-checklist.md`, № 4, предложено считать блокирующим для «Франча»); заведён по поручению управляющей сессии, владелец ещё не разбирал
 

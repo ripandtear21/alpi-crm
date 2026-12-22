@@ -11,6 +11,7 @@ import { Link } from '@tanstack/react-router'
 import {
   type FormEvent,
   type ReactNode,
+  type Ref,
   useCallback,
   useEffect,
   useId,
@@ -66,6 +67,7 @@ import {
 } from './deal-card-api.ts'
 import type { DealCardModel } from './deal-card-page.tsx'
 import { ActionError, useCardErrorText } from './deal-errors.tsx'
+import { OrganizationForm, SummaryOrganization, useOrganizationEdit } from './deal-organization.tsx'
 import { DealSummaryLabels } from './deal-summary-labels.tsx'
 import { DealMerges } from './merge/undo-deal-merge.tsx'
 import { Registrations } from './registrations/registrations.tsx'
@@ -125,7 +127,7 @@ export function DealSidebar({ card }: { card: DealCardModel }) {
         <Summary
           card={card}
           contact={card.contact}
-          organizationName={organization.data?.name ?? null}
+          organization={<SummaryOrganization card={card} organization={organization} />}
           matches={matches}
         />
       </Block>
@@ -316,16 +318,15 @@ function ToFill({
   const contactFields = useEmptyImportant('contact', card, contact)
   const organizationFields = useEmptyImportant('organization', card, organization)
 
-  // Поле «Організація» сделки в «Деталях» не правится — и здесь без карандаша.
-  const standard: { label: string; editor?: ValueEditor }[] = []
+  const standard: { label: string; editor: ValueEditor }[] = []
   if (deal.amount === 0) standard.push({ label: t('fields.amount'), editor: editors.amount })
   if (deal.expectedCloseDate === null) {
     standard.push({ label: t('fields.expectedCloseDate'), editor: editors.expectedCloseDate })
   }
-  if (deal.organizationId === null) standard.push({ label: t('fields.organizationId') })
+  const noOrganization = deal.organizationId === null
 
-  const total =
-    standard.length + dealFields.length + contactFields.length + organizationFields.length
+  const dealTotal = standard.length + (noOrganization ? 1 : 0) + dealFields.length
+  const total = dealTotal + contactFields.length + organizationFields.length
   if (total === 0) return null
   const members = card.members ?? [{ userId: card.user.id, name: card.user.name, disabled: false }]
   const rows = (
@@ -350,11 +351,12 @@ function ToFill({
 
   return (
     <Block title={t('toFill.title')} count={total}>
-      {standard.length + dealFields.length > 0 && (
+      {dealTotal > 0 && (
         <dl className="deal-card__fill">
           {standard.map(({ label, editor }) => (
             <StandardFillRow key={label} label={label} editor={rights.edit ? editor : undefined} />
           ))}
+          {noOrganization && <OrganizationFillRow card={card} />}
           {rows('deal', deal, dealFields, rights.edit, (saved) => card.replace(saved as DealCard))}
         </dl>
       )}
@@ -414,16 +416,19 @@ function FillGroup({
 
 /**
  * Строка «Заповніть»: оранжевая точка, подпись и «—», карандаш (виден при наведении и фокусе).
- * `form` — открытая правка вместо «—» и карандаша; `onEdit` не задан — карандаша нет.
+ * `form` — открытая правка вместо «—» и карандаша; `onEdit` не задан — карандаша нет; `editRef` —
+ * карандаш, если правка возвращает на него фокус.
  */
 function FillRow({
   label,
   onEdit,
+  editRef,
   form,
   error,
 }: {
   label: string
   onEdit?: (() => void) | undefined
+  editRef?: Ref<HTMLButtonElement>
   form?: ReactNode
   error?: ReactNode
 }) {
@@ -440,6 +445,7 @@ function FillRow({
             <span className="deal-card__empty">—</span>
             {onEdit && (
               <button
+                ref={editRef}
                 type="button"
                 className="deal-card__fill-edit"
                 aria-label={t('toFill.edit', { field: label })}
@@ -464,6 +470,20 @@ function StandardFillRow({ label, editor }: { label: string; editor: ValueEditor
       label={label}
       onEdit={editor ? () => setOpen(true) : undefined}
       form={open && editor ? <ValueForm editor={editor} onClose={() => setOpen(false)} /> : null}
+    />
+  )
+}
+
+/** Пустая «Організація» сделки: поиск и сохранение — те же, что в «Підсумку». */
+function OrganizationFillRow({ card }: { card: DealCardModel }) {
+  const { t } = useTranslation('deal-card')
+  const edit = useOrganizationEdit(card)
+  return (
+    <FillRow
+      label={t('fields.organizationId')}
+      onEdit={edit.canEdit ? edit.start : undefined}
+      editRef={edit.pencilRef}
+      form={edit.open ? <OrganizationForm card={card} onClose={edit.close} /> : null}
     />
   )
 }
@@ -580,12 +600,13 @@ function CustomFillRow({
 function Summary({
   card,
   contact,
-  organizationName,
+  organization,
   matches,
 }: {
   card: DealCardModel
   contact: ContactCard | null
-  organizationName: string | null
+  /** Строка «Організація»: значение с правкой. */
+  organization: ReactNode
   matches: (label: string) => boolean
 }) {
   const { t } = useTranslation('deal-card')
@@ -604,7 +625,7 @@ function Summary({
       </>,
     ],
     [t('summary.productsTotal'), money(deal.productsTotal)],
-    [t('fields.organizationId'), organizationName ?? empty],
+    [t('fields.organizationId'), organization],
     [
       t('fields.primaryContactId'),
       <>
