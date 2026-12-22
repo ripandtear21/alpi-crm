@@ -1,7 +1,8 @@
 # Новая сделка: название без тире в конце, если его не дописали
 
 Type: task
-Status: open
+Status: claimed 2026-12-22T18:01Z
+Branch: crm-pipedrive-look-79-deal-title-no-dash
 Blocked by: —
 Source: поручение управляющей сессии worfy master от 2026-12-22 по рекомендациям агента, не решение владельца: владелец может изменить
 
