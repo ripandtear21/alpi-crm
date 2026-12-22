@@ -830,4 +830,51 @@ test.describe
         )
         .toBe(320)
     })
+
+    test("Окна «Об'єднати з…» контакта и сделки, 1440 и 390 px: пять строк найденного видны сразу, выделенная стрелкой — целиком (тикет crm-pipedrive-look/81)", async () => {
+      const text = `${TAG} злиття`
+      const ids: string[] = []
+      for (let i = 1; i <= 8; i++) ids.push((await newDeal(`${text} ${i}`)).id)
+      const query = new URLSearchParams({ q: text, limit: '10' })
+      const contacts = await json<{ id: string }[]>(
+        await manager.request.get(`/api/v1/contacts?${query}`, { headers: headers() }),
+      )
+      expect(contacts.length).toBeGreaterThanOrEqual(8)
+
+      // Видимость — в браузере: ratio считает и то, что обрезало тело окна. Не 1 — из-за
+      // дробных пикселей.
+      const seen = (row: Locator) => expect(row).toBeInViewport({ ratio: 0.98 })
+      const windows = [
+        [`/p/alpi/contacts/${contacts[0]?.id}`, 'Інші дії з контактом', "Об'єднати контакти"],
+        [`/p/alpi/deals/${ids[0]}`, 'Інші дії з угодою', "Об'єднати угоди"],
+      ] as const
+      const wide = manager.viewportSize() ?? { width: 1440, height: 900 }
+      try {
+        for (const viewport of [wide, { width: 390, height: 844 }]) {
+          await manager.setViewportSize(viewport)
+          for (const [address, menu, title] of windows) {
+            await manager.goto(address)
+            await manager.getByRole('button', { name: menu }).click()
+            await manager.getByRole('menuitem', { name: "Об'єднати з…" }).click()
+            const dialog = manager.getByRole('dialog', { name: title })
+            await dialog.getByRole('combobox').fill(text)
+            const rows = dialog.getByRole('option')
+            // Поиск нечёткий: строк не меньше семи, прочие сделки сценария — ниже.
+            await expect(rows.nth(6)).toBeAttached()
+            for (let i = 0; i < 5; i++) await seen(rows.nth(i))
+            const steps = [
+              ...[0, 1, 2, 3, 4, 5, 6].map((row) => ['ArrowDown', row] as const),
+              ...[5, 4, 3, 2, 1, 0].map((row) => ['ArrowUp', row] as const),
+            ]
+            for (const [key, row] of steps) {
+              await manager.keyboard.press(key)
+              await expect(rows.nth(row)).toHaveAttribute('aria-selected', 'true')
+              await seen(rows.nth(row))
+            }
+          }
+        }
+      } finally {
+        await manager.setViewportSize(wide)
+      }
+    })
   })

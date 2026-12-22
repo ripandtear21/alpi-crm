@@ -1,4 +1,12 @@
-import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react'
+import {
+  type KeyboardEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from 'react'
 import { cx } from './cx.ts'
 
 export type ComboboxOption = { id: string; label: string; hint?: ReactNode }
@@ -43,16 +51,33 @@ export function Combobox({
   const [active, setActive] = useState(-1)
   // Фокус потерял документ (другое окно или вкладка), а не поле: оно осталось activeElement.
   const documentLeft = useRef(false)
+  const root = useRef<HTMLDivElement>(null)
   const baseId = useId()
   const listId = `${baseId}-list`
   const optionId = (index: number) => `${baseId}-option-${index}`
 
   const showList = open && (value.trim() !== '' || (openOnFocus && options.length > 0))
   const activeOption = showList ? options[active] : undefined
-  const activeId = openOnFocus && activeOption ? optionId(active) : undefined
+  const activeId = activeOption ? optionId(active) : undefined
+  /** Сколько строк в открытом списке: 0 — виден только emptyText, -1 — на экране ничего. */
+  const shownRows = showList && (options.length > 0 || emptyText) ? options.length : -1
 
-  // Фокус остаётся в поле, поэтому длинный список браузер сам к выделенному варианту не
-  // докручивает. `?.` — в тестах без раскладки scrollIntoView может не быть.
+  // Список внизу тела окна уходит под подвал (тикет crm-pipedrive-look/81): прокручиваем тело так,
+  // чтобы он был виден, а если не помещаются оба — чтобы осталось видно поле. Только в окне:
+  // страницу под полем открытие списка не двигает. `?.` — в тестах без раскладки scrollIntoView
+  // может не быть.
+  const reveal = useCallback(() => {
+    if (!root.current?.closest('dialog')) return
+    for (const part of ['.ui-popup', 'input']) {
+      root.current.querySelector(part)?.scrollIntoView?.({ block: 'nearest' })
+    }
+  }, [])
+  useEffect(() => {
+    if (shownRows >= 0) reveal()
+  }, [shownRows, reveal])
+
+  // Фокус остаётся в поле, поэтому к выделенному варианту браузер сам не докручивает ни длинный
+  // список, ни тело окна.
   useEffect(() => {
     if (activeId) document.getElementById(activeId)?.scrollIntoView?.({ block: 'nearest' })
   }, [activeId])
@@ -97,7 +122,9 @@ export function Combobox({
   }
 
   return (
-    <div className={cx('ui-combobox', className)}>
+    // Пока идёт анимация появления (.ui-popup, palette-in), список меньше своей высоты, и тело
+    // окна не докручивается до его низа — поэтому ещё раз в её конце.
+    <div ref={root} className={cx('ui-combobox', className)} onAnimationEnd={reveal}>
       <label className="ui-field__label">
         <span className={hideLabel ? 'vh' : undefined}>{label}</span>
         <input
@@ -137,9 +164,9 @@ export function Combobox({
           className="ui-popup"
           // Без tabindex прокручиваемый список — сам остановка Tab: фокус ушёл бы на него, а он
           // по blur поля исчезает.
-          tabIndex={openOnFocus ? -1 : undefined}
+          tabIndex={-1}
           // Нажатие на отступ или полосу прокрутки списка не забирает фокус у поля и не закрывает список.
-          onMouseDown={openOnFocus ? (event) => event.preventDefault() : undefined}
+          onMouseDown={(event) => event.preventDefault()}
         >
           {options.map((option, index) => (
             <div

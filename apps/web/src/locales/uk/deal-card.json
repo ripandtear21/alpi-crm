@@ -283,6 +283,7 @@
     "another": "Обрати іншу",
     "previewLoading": "Рахуємо, що перейде…",
     "previewTitle": "Що перейде",
+    "nothing": "Нічого, крім самої угоди",
     "fills": "Заповниться: {{field}}",
     "customField": "Поле {{code}}",
     "products_one": "{{count}} рядок товарів",

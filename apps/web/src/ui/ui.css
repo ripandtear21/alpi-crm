@@ -577,6 +577,26 @@
   gap: var(--s-4);
   padding: 18px var(--s-5);
 }
+/* Список под полем поиска в окне: тело обрезает всё, что ниже его края, поэтому список вместе с
+ * полем должен помещаться в тело — тогда Combobox прокручивает тело до него. Невысокое окно
+ * задаёт меньше строк (--popup-rows); на низком экране их меньше в любом окне: 300px — шапка,
+ * поле и подвал окна с полями. Строка — та же, что у .ui-popup: окну высота списка нужна и для
+ * места под него (merge.css). */
+.ui-dialog {
+  --popup-row: 36px;
+  --dialog-list-h: min(
+    calc(var(--popup-row) * var(--popup-rows, 8) + 12px),
+    max(calc(100dvh - 300px), calc(var(--popup-row) * 2))
+  );
+}
+@media (pointer: coarse) {
+  .ui-dialog {
+    --popup-row: var(--touch-min);
+  }
+}
+.ui-dialog .ui-combobox .ui-popup {
+  max-height: var(--dialog-list-h);
+}
 .ui-dialog__foot {
   flex: none;
   display: flex;

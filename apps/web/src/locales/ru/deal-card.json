@@ -283,6 +283,7 @@
     "another": "Выбрать другую",
     "previewLoading": "Считаем, что перейдёт…",
     "previewTitle": "Что перейдёт",
+    "nothing": "Ничего, кроме самой сделки",
     "fills": "Заполнится: {{field}}",
     "customField": "Поле {{code}}",
     "products_one": "{{count}} строка товаров",

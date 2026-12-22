@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Combobox, type ComboboxOption } from './combobox.tsx'
 
 // Выдуманные контакты для теста.
@@ -165,7 +165,7 @@ describe('список открывается без ввода (openOnFocus)', 
 
   // Прокручиваемый список без tabindex браузер сам делает остановкой Tab: по Tab фокус уходил на
   // список, список исчезал, и фокус терялся. Раскладки в happy-dom нет — закрепляем атрибут.
-  it('список — не остановка Tab; у поля с поиском на сервере атрибута нет', async () => {
+  it('список — не остановка Tab, у поля с поиском на сервере тоже', async () => {
     const user = userEvent.setup()
     const { unmount } = render(<KnownOptionsDemo openOnFocus />)
     await user.click(field())
@@ -173,7 +173,7 @@ describe('список открывается без ввода (openOnFocus)', 
     unmount()
     render(<SearchDemo onSelect={vi.fn()} />)
     await user.type(field(), 'о')
-    expect(screen.getByRole('listbox').getAttribute('tabindex')).toBeNull()
+    expect(screen.getByRole('listbox').getAttribute('tabindex')).toBe('-1')
   })
 
   it('возврат в окно браузера список не открывает; щелчок, стрелка и Tab после него — открывают', async () => {
@@ -218,14 +218,17 @@ describe('список открывается без ввода (openOnFocus)', 
     expect(onSubmit).toHaveBeenCalledTimes(1)
   })
 
-  it('нажатие на отступ списка не закрывает его и не забирает фокус', async () => {
-    const user = userEvent.setup()
-    render(<KnownOptionsDemo openOnFocus />)
-    await user.click(field())
-    await user.click(screen.getByRole('listbox'))
-    expect(document.activeElement).toBe(field())
-    expect(shown()).toHaveLength(PEOPLE.length)
-  })
+  it.each([true, false])(
+    'нажатие на отступ списка не закрывает его и не забирает фокус (openOnFocus: %s)',
+    async (openOnFocus) => {
+      const user = userEvent.setup()
+      render(<KnownOptionsDemo openOnFocus={openOnFocus} />)
+      await user.type(field(), 'а')
+      await user.click(screen.getByRole('listbox'))
+      expect(document.activeElement).toBe(field())
+      expect(shown()).toHaveLength(PEOPLE.length)
+    },
+  )
 
   it('вариантов нет — пустое поле ничего не открывает', async () => {
     const user = userEvent.setup()
@@ -235,28 +238,54 @@ describe('список открывается без ввода (openOnFocus)', 
     expect(screen.queryByRole('listbox')).toBeNull()
     expect(field().getAttribute('aria-expanded')).toBe('false')
   })
+})
 
-  it('стрелка докручивает длинный список до выделенного варианта', async () => {
-    const scrolled: { id: string; options: unknown }[] = []
-    // Подменяем на время теста и запоминаем, что прокрутили.
-    const original = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView')
+// Раскладки в happy-dom нет: закрепляем, что и в каком порядке прокручено. Видимость строк в
+// настоящем браузере — e2e/crm-pipedrive-look-acceptance.spec.ts (тикет crm-pipedrive-look/81).
+describe('прокрутка к списку и к выделенному варианту', () => {
+  let scrolled: Element[] = []
+  const original = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView')
+  beforeEach(() => {
+    scrolled = []
     Element.prototype.scrollIntoView = function (this: Element, options?: unknown) {
-      scrolled.push({ id: this.id, options })
+      expect(options).toEqual({ block: 'nearest' })
+      scrolled.push(this)
     }
-    try {
+  })
+  afterEach(() => {
+    if (original) Object.defineProperty(Element.prototype, 'scrollIntoView', original)
+    else Reflect.deleteProperty(Element.prototype, 'scrollIntoView')
+  })
+  const option = (index: number) => screen.getAllByRole('option')[index]
+
+  it.each([true, false])(
+    'стрелка докручивает до выделенного варианта (openOnFocus: %s)',
+    async (openOnFocus) => {
       const user = userEvent.setup()
-      render(<KnownOptionsDemo openOnFocus />)
-      await user.click(field())
+      render(<KnownOptionsDemo openOnFocus={openOnFocus} />)
+      await user.type(field(), 'а')
+      // Вне окна открытие списка страницу не двигает.
       expect(scrolled).toEqual([])
-      await user.keyboard('{ArrowDown}{ArrowDown}')
-      const [first, second] = shown()
-      expect(scrolled).toEqual([
-        { id: first, options: { block: 'nearest' } },
-        { id: second, options: { block: 'nearest' } },
-      ])
-    } finally {
-      if (original) Object.defineProperty(Element.prototype, 'scrollIntoView', original)
-      else Reflect.deleteProperty(Element.prototype, 'scrollIntoView')
-    }
+      await user.keyboard('{ArrowDown}{ArrowDown}{ArrowUp}')
+      expect(scrolled).toEqual([option(0), option(1), option(0)])
+    },
+  )
+
+  it('в окне открытый список и его поле прокручиваются в видимую часть, и ещё раз — после анимации', async () => {
+    const user = userEvent.setup()
+    render(
+      <dialog open>
+        <SearchDemo onSelect={vi.fn()} />
+      </dialog>,
+    )
+    await user.type(field(), 'о')
+    const list = screen.getByRole('listbox')
+    expect(scrolled).toEqual([list, field()])
+    fireEvent.animationEnd(list)
+    expect(scrolled).toEqual([list, field(), list, field()])
+    // Совпадений нет: текст «ничего не найдено» тоже не остаётся под подвалом.
+    scrolled = []
+    await user.type(field(), 'щщ')
+    expect(scrolled).toEqual([screen.getByRole('status'), field()])
   })
 })

@@ -1658,13 +1658,7 @@ describe('карточка сделки: слияние (тикет crm-intake/0
       within(preview)
         .getAllByRole('listitem')
         .map((item) => item.textContent),
-    ).toEqual([
-      'Заповниться: Сума: 300\u00a0€',
-      '0 рядків товарів',
-      '0 учасників',
-      '2 нотатки',
-      '0 файлів',
-    ])
+    ).toEqual(['Заповниться: Сума: 300\u00a0€', '2 нотатки'])
     expect(within(preview).getByRole('status').textContent).toBe(
       '1 рядок товарів отримає ціну товару в EUR.',
     )
@@ -1708,6 +1702,36 @@ describe('карточка сделки: слияние (тикет crm-intake/0
     await waitFor(() =>
       expect(screen.queryByRole('region', { name: "Об'єднані угоди" })).toBeNull(),
     )
+  })
+
+  // Тикет crm-pipedrive-look/81: строки «0 учасників», «0 файлів» не показываем.
+  it.each([
+    [
+      'все ненулевые — на месте',
+      { products: 1, participants: 2, notes: 5, files: 3 },
+      ['1 рядок товарів', '2 учасники', '5 нотаток', '3 файли'],
+    ],
+    ['переходить нечему — сказано словами', {}, ['Нічого, крім самої угоди']],
+    [
+      'только основной контакт',
+      { primaryContactId: 'c-9' },
+      ['Контакт другої угоди стане учасником'],
+    ],
+    [
+      'только поле',
+      { fields: [{ field: 'amount', value: { amount: 300, currency: 'EUR' } }] },
+      ['Заповниться: Сума: 300\u00a0€'],
+    ],
+  ])('предпросмотр без строк с нулём: %s', async (_name, preview, lines) => {
+    const api = twoDeals()
+    await renderCard({ api, merges: fakeDealMergesApi({ cards: api, preview }) })
+    const dialog = await openMergeDialog()
+    const block = await within(dialog).findByRole('region', { name: 'Що перейде' })
+    expect(
+      within(block)
+        .getAllByRole('listitem')
+        .map((item) => item.textContent),
+    ).toEqual(lines)
   })
 
   // Тикет crm-pipedrive-look/70: вместо названия поля стоял его код.
