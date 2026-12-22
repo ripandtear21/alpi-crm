@@ -7,7 +7,9 @@ import type { TimelineItem } from '../../../components/timeline/timeline-api.ts'
 
 // Смена организации в ленте контакта (тикет crm-pipedrive-look/70): в истории лежат id, название
 // берётся запросом самой организации (`GET /v1/organizations/:id`) — с правами того, кто
-// смотрит. Организация в корзине, удалённая или закрытая — «інша організація», без названия.
+// смотрит. Организация в корзине, удалённая или закрытая — «інша організація», без названия; то же —
+// пока этот экран не получил ответ: в кэше может лежать название, открытое раньше или другому
+// пользователю этой вкладки.
 
 type Change = NonNullable<TimelineItem['change']>
 
@@ -43,9 +45,10 @@ function OrganizationName({ api, projectId, canView, id }: OrganizationSource & 
     queryFn: () => api.organization(projectId, id),
     enabled: canView,
     retry: false,
+    refetchOnMount: 'always',
   })
-  if (!canView) return t('values.organization')
-  if (organization.isPending) return '…'
-  // По isSuccess, а не по data: после отказа (организацию удалили) в кэше остаётся старый ответ.
-  return organization.isSuccess ? organization.data.name : t('values.organization')
+  // isFetchedAfterMount: ответ получен после появления строки, а не взят из кэша. isSuccess: после
+  // отказа (организацию удалили) в data остаётся старый ответ.
+  const known = canView && organization.isFetchedAfterMount && organization.isSuccess
+  return known ? organization.data.name : t('values.organization')
 }

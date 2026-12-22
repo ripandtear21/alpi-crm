@@ -10,6 +10,9 @@ import { fileURLToPath } from 'node:url'
 // diffFields(…, ['…']) в файлах, которые зовут recordChanges, и поля переноса истории Pipedrive.
 // Поля относятся к видам записей, для которых файл пишет историю. Пользовательские поля
 // (`custom.<код>`) подписывает описание поля (custom-change.tsx) — их здесь нет.
+//
+// Поля не должны теряться молча: список, который разбор не может прочитать целиком, файл из
+// WRITERS без вызовов recordChanges и пропавшее поле из REQUIRED — ошибка, а не короткий список.
 
 export type HistoryEntity = 'deal' | 'contact' | 'organization'
 const ENTITIES: readonly HistoryEntity[] = ['deal', 'contact', 'organization']
@@ -27,6 +30,42 @@ const LOGGED_FIELDS_OF: Record<HistoryEntity, string> = {
 /** Перенос истории сделок Pipedrive пишет функцией базы, а не recordChanges. */
 const PIPEDRIVE_HISTORY = 'pipedrive-sync/history.ts'
 
+/** Файлы, которые пишут историю сделок, контактов и организаций: без recordChanges — ошибка. */
+const WRITERS = [
+  'contacts/contacts.ts',
+  'deals/bulk.ts',
+  'deals/deals.ts',
+  'deals/dependents.ts',
+  'deals/labels.ts',
+  'deals/lines.ts',
+  'deals/transfer.ts',
+  'duplicates/routes.ts',
+  'fields/values.ts',
+  'history/bulk-undo/deal-fields.ts',
+  'intake/process.ts',
+  'merge/contact-registry.ts',
+  'merge/contacts.ts',
+  'merge/deal-core.ts',
+  'organizations/organizations.ts',
+  'trash/purgers.ts',
+]
+
+/** Поля, которые API точно пишет: нет хотя бы одного — разбор разошёлся с исходниками. */
+const REQUIRED: Record<HistoryEntity, readonly string[]> = {
+  deal: [
+    'title',
+    'lostComment',
+    'lostReasonText',
+    'products',
+    'labels',
+    'mergedDealId',
+    'mergedIntoId',
+    'notDuplicateOf',
+  ],
+  contact: ['firstName', 'organizationId', 'ownerId', 'mergedContactId', 'notDuplicateOf'],
+  organization: ['name', 'ownerId', 'deletedAt'],
+}
+
 /** Имена из тех же файлов, которых в истории вида записи не бывает. */
 const NOT_WRITTEN: Partial<Record<HistoryEntity, readonly string[]>> = {
   deal: [
@@ -42,7 +81,15 @@ const source = (file: string) =>
     .replace(/\/\*[\s\S]*?\*\//g, '')
     .replace(/^\s*\/\/.*$/gm, '')
 
-const quoted = (text: string) => [...text.matchAll(/'(\w+)'/g)].map((match) => match[1] ?? '')
+/** Имена из списка `'a', 'b'`; пустой список, «...» и всё, кроме строк, — ошибка. */
+function namesOf(list: string, where: string): string[] {
+  const names = [...list.matchAll(/'(\w+)'/g)].map((match) => match[1] ?? '')
+  const rest = list.replace(/'\w+'/g, '').replace(/[\s,]/g, '')
+  if (names.length === 0 || rest !== '') {
+    throw new Error(`${where}: список полей истории не прочитан целиком: [${list.trim()}]`)
+  }
+  return names
+}
 
 /** Аргументы каждого вызова `name(` в тексте — до парной закрывающей скобки. */
 function callsOf(text: string, name: string): string[] {
@@ -87,10 +134,16 @@ export function apiHistoryFields(): Record<HistoryEntity, string[]> {
   for (const entity of ENTITIES) {
     const list = texts.get(LOGGED_FIELDS_OF[entity])?.match(/\bLOGGED_FIELDS = \[([^\]]*)\]/)?.[1]
     if (list === undefined) throw new Error(`нет LOGGED_FIELDS в ${LOGGED_FIELDS_OF[entity]}`)
-    for (const field of quoted(list)) found[entity].add(field)
+    for (const field of namesOf(list, LOGGED_FIELDS_OF[entity])) found[entity].add(field)
+  }
+  for (const file of [...WRITERS, PIPEDRIVE_HISTORY]) {
+    if (!texts.has(file)) throw new Error(`нет файла ${file}, который пишет историю`)
   }
   for (const [file, text] of texts) {
     const calls = file === 'change-log/record.ts' ? [] : callsOf(text, 'recordChanges')
+    if (calls.length === 0 && WRITERS.includes(file)) {
+      throw new Error(`${file}: нет вызовов recordChanges`)
+    }
     const entities = new Set<HistoryEntity>(file === PIPEDRIVE_HISTORY ? ['deal'] : [])
     for (const call of calls) {
       const type = call.match(/\btype: '(\w+)'/)?.[1]
@@ -98,12 +151,18 @@ export function apiHistoryFields(): Record<HistoryEntity, string[]> {
       for (const entity of ENTITIES) if (!type || type === entity) entities.add(entity)
     }
     if (entities.size === 0) continue
-    const compared = callsOf(text, 'diffFields').flatMap((call) =>
-      quoted(call.match(/\[([^\]]*)\]\s*,?\s*$/)?.[1] ?? ''),
-    )
+    const compared = callsOf(text, 'diffFields').flatMap((call) => {
+      // Третий аргумент — LOGGED_FIELDS (прочитан выше) или список на месте.
+      if (/\bLOGGED_FIELDS\s*,?\s*$/.test(call)) return []
+      return namesOf(call.match(/\[([^\]]*)\]\s*,?\s*$/)?.[1] ?? '', `${file}, diffFields`)
+    })
     for (const entity of entities) {
       for (const field of [...rowFields(text), ...compared]) found[entity].add(field)
     }
+  }
+  for (const entity of ENTITIES) {
+    const lost = REQUIRED[entity].filter((field) => !found[entity].has(field))
+    if (lost.length > 0) throw new Error(`история ${entity}: не найдены поля ${lost.join(', ')}`)
   }
   const listOf = (entity: HistoryEntity) =>
     [...found[entity]].filter((field) => !NOT_WRITTEN[entity]?.includes(field)).sort()
