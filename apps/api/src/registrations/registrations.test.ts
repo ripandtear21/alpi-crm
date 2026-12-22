@@ -2,6 +2,7 @@ import {
   fullPermissions,
   type IntakeSourceWithKey,
   type Page,
+  parseRegistration,
   type RegistrationAccepted,
   type RolePermissions,
   type WebinarViewAccepted,
@@ -688,6 +689,29 @@ describe('регистрации в API', () => {
       expect(Object.keys(doc.components.schemas.RegistrationView?.properties ?? {}).sort()).toEqual(
         ['extra', 'finishedAt', 'minutes', 'startedAt', 'updatedAt'],
       )
+    })
+
+    it('пример регистрации в OpenAPI: phoneRaw заполнен и у разобранного номера — как его пишет приём', async () => {
+      type Content = Record<string, { example?: { data: RegistrationView[] } }>
+      const doc = await json<{
+        paths: Record<string, { get: { responses: Record<string, { content?: Content }> } }>
+      }>(await full.api('GET', '/v1/openapi.json'))
+      const example =
+        doc.paths['/registrations']?.get.responses['200']?.content?.['application/json']?.example
+          ?.data[0]
+      if (!example) throw new Error('в описании нет примера регистрации')
+      // Тело, которое прислал бы источник: приём должен получить из него телефоны примера.
+      const parsed = parseRegistration({
+        event_id: example.eventId,
+        phone: example.phoneRaw,
+        dial_code: example.dialCode,
+        email: example.email,
+      })
+      expect(parsed).toMatchObject({
+        ok: true,
+        value: { phone: example.phone, phoneRaw: example.phoneRaw },
+      })
+      expect(example.phoneRaw).not.toBeNull()
     })
   })
 })

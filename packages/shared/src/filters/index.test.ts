@@ -278,6 +278,15 @@ describe('операторы системных полей (таблица spec.
     }
   })
 
+  it('момент с годом 0000 (его нет у PostgreSQL) — ошибка значения; год 0001 — подходит', () => {
+    const parse = (value: string) =>
+      parseFilter('deals', { and: [{ field: 'createdAt', op: 'gt', value }] })
+    for (const value of ['0000-01-01T00:00:00Z', '0000-12-31T23:59:59-05:00']) {
+      expect(parse(value), value).toMatchObject({ ok: false, error: { path: '.and.0.value' } })
+    }
+    expect(parse('0001-01-01T00:00:00+05:00')).toMatchObject({ ok: true })
+  })
+
   it('текст: значение без пробелов по краям, %, _ и \\ сохраняются как есть', () => {
     expect(
       parseFilter('deals', {

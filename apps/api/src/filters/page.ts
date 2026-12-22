@@ -54,20 +54,23 @@ const NUMBER = /^\d{1,14}(?:\.\d{1,2})?$/
 const FLOAT = /^(?:-?Infinity|-?\d+(?:\.\d+)?(?:e[+-]\d+)?)$/
 const MAX_TEXT = 400
 
+/**
+ * Время `value` (ISO 8601 UTC) существует и подходит PostgreSQL. Года 0000 у него нет: для Date
+ * это обычный год, а база ответила бы ошибкой. Годы 0001–9999 он принимает все.
+ */
+function existingTime(value: string): boolean {
+  if (value.startsWith('0000')) return false
+  const date = new Date(value)
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 19) === value.slice(0, 19)
+}
+
 /** Значение курсора подходит к типу колонки (иначе база ответила бы ошибкой, а не 400). */
 export function validCursorValue(cast: SortCast, value: string): boolean {
   switch (cast) {
-    case 'timestamptz': {
-      if (!TIME.test(value)) return false
-      const date = new Date(value)
-      return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 19) === value.slice(0, 19)
-    }
-    case 'timestamp': {
-      if (!LOCAL_TIME.test(value)) return false
-      if (value.endsWith('infinity')) return true
-      const date = new Date(`${value}Z`)
-      return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 19) === value.slice(0, 19)
-    }
+    case 'timestamptz':
+      return TIME.test(value) && existingTime(value)
+    case 'timestamp':
+      return LOCAL_TIME.test(value) && (value.endsWith('infinity') || existingTime(`${value}Z`))
     case 'numeric':
       return NUMBER.test(value)
     case 'text':

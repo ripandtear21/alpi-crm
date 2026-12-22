@@ -1,11 +1,13 @@
-import type { LostReasonGroupSummary, PipelineSummary } from '@alpi/shared'
+import type { LostReasonGroupSummary, PipelineSummary, ProductSummary } from '@alpi/shared'
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useDealLabels } from '../../../components/deal-labels/deal-labels-api.tsx'
 import '../../../components/merge/merge.css'
 import { useCurrentProject } from '../../../components/project-switcher/current-project.tsx'
+import { rawValue } from '../../../components/timeline/raw-value.ts'
 import type { TimelineItem } from '../../../components/timeline/timeline-api.ts'
 import { useFormat } from '../../../format/format-provider.tsx'
+import { type ChangeCurrencies, ProductsChange } from './deal-products-change.tsx'
 
 // Строка «було → стало» в ленте сделки: поле — подписью карточки, id этапа, воронки, причины и
 // ответственного — названиями, даты и суммы — по языку интерфейса. Поле, которого карточка не
@@ -18,6 +20,8 @@ import { useFormat } from '../../../format/format-provider.tsx'
 // справочника (apps/api/src/deals/labels.ts), лента показывает названия из справочника проекта;
 // id, которого в справочнике уже нет, — «видалена мітка». Справочник запрашивает только строка
 // меток (LabelNames), строки других полей его не ждут.
+//
+// Товары (тикет crm-integrations-api/26) — разницей строк: deal-products-change.tsx.
 
 type Change = NonNullable<TimelineItem['change']>
 
@@ -51,11 +55,14 @@ export function useDescribeChange({
   pipelines,
   reasons,
   ownerName,
+  loadProducts,
 }: {
   pipelines: PipelineSummary[]
   reasons: LostReasonGroupSummary[]
   ownerName: (ownerId: string | null) => string
-}): (change: Change) => ReactNode {
+  /** Каталог товаров проекта: нужен, только если в истории нет названия товара. */
+  loadProducts: () => Promise<ProductSummary[]>
+}): (change: Change, currencies: ChangeCurrencies) => ReactNode {
   const { t } = useTranslation('deal-card')
   const format = useFormat()
   const stages = new Map(
@@ -68,7 +75,7 @@ export function useDescribeChange({
 
   function value(field: KnownField, raw: unknown): string {
     if (raw === null || raw === undefined || raw === '') return '—'
-    const text = String(raw)
+    const text = rawValue(raw)
     switch (field) {
       case 'pipelineId':
         return pipelineNames.get(text) ?? t('changes.unknown')
@@ -102,7 +109,7 @@ export function useDescribeChange({
     }
   }
 
-  return (change) => {
+  return (change, currencies) => {
     if (change.field === 'labels') {
       return (
         <>
@@ -111,11 +118,20 @@ export function useDescribeChange({
         </>
       )
     }
+    if (change.field === 'products') {
+      return (
+        <ProductsChange
+          before={change.before}
+          after={change.after}
+          currencies={currencies}
+          loadProducts={loadProducts}
+        />
+      )
+    }
     if (!isKnown(change.field)) {
       return (
         <>
-          {change.field}: <b>{String(change.before ?? '—')}</b> →{' '}
-          <b>{String(change.after ?? '—')}</b>
+          {change.field}: <b>{rawValue(change.before)}</b> → <b>{rawValue(change.after)}</b>
         </>
       )
     }
@@ -133,7 +149,7 @@ function LabelNames({ value }: { value: unknown }) {
   const { t } = useTranslation('deal-card')
   const projectId = useCurrentProject().current?.id ?? ''
   const labels = useDealLabels(projectId)
-  if (!Array.isArray(value)) return <b>{String(value ?? '—')}</b>
+  if (!Array.isArray(value)) return <b>{rawValue(value)}</b>
   if (value.length === 0) return <b>—</b>
   // Пока справочник не пришёл, ни названий, ни «видалена мітка»: id людям не показываются.
   if (!labels.data) return <b>…</b>
@@ -146,6 +162,32 @@ function mergedFrom(change: Change): string | null {
   // Поле ленты сделки (apps/api/src/timeline/timeline.ts); общий тип ленты его не описывает.
   const id = (change as Change & { mergedDealId?: unknown }).mergedDealId
   return typeof id === 'string' ? id : null
+}
+
+/**
+ * Валюта сделки до и после записи `item`: цены строк товаров в истории — без валюты, а валюту
+ * сделки могли потом сменить (цены строк при этом не пересчитываются). От нынешней валюты
+ * `current` — назад по более новым сменам валюты. Слияние и его откат меняют валюту тем же
+ * действием, что и товары (у записей одно время): тогда «было» — в прежней валюте, «стало» — в
+ * новой. У изменения слитой сделки — null: её валюты лента не знает.
+ */
+export function currenciesAt(
+  item: TimelineItem,
+  items: readonly TimelineItem[],
+  current: string | null,
+): ChangeCurrencies {
+  if (item.change && mergedFrom(item.change) !== null) return { before: null, after: null }
+  let before = current
+  let after = current
+  for (const { occurredAt, change } of items) {
+    // Записи — новые сверху, время — ISO в UTC: строки сравниваются как время.
+    if (occurredAt < item.occurredAt) break
+    if (change?.field !== 'currency' || mergedFrom(change) !== null) continue
+    if (typeof change.before !== 'string') continue
+    before = change.before
+    if (occurredAt > item.occurredAt) after = change.before
+  }
+  return { before, after }
 }
 
 /** Строка изменения с пометкой «зі злитої угоди», если изменение — слитой сделки. */

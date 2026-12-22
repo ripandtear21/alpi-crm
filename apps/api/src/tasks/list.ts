@@ -113,8 +113,9 @@ const START_KEY: SortKey = {
   cast: 'timestamptz',
 }
 
-/** Существующий день YYYY-MM-DD (схема проверяет только вид). */
+/** Существующий день YYYY-MM-DD (схема проверяет только вид); года 0000 у PostgreSQL нет. */
 export function realDate(value: string): boolean {
+  if (value.startsWith('0000')) return false
   const date = new Date(`${value}T00:00:00Z`)
   return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value
 }

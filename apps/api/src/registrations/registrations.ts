@@ -200,14 +200,10 @@ async function getRegistration(c: Ctx, id: string): Promise<Result<RegistrationV
   return view ? ok(view) : refuse(404, 'REGISTRATION_NOT_FOUND')
 }
 
-/**
- * Позиция из `?cursor=` для сортировки `sort`: undefined — курсора нет, null — не тот. Год 0
- * проходит проверку формы курсора, но `timestamptz` его не примет: ответ был бы 500.
- */
+/** Позиция из `?cursor=` для сортировки `sort`: undefined — курсора нет, null — не тот. */
 function readCursor(raw: string | undefined, sort: string): PagePosition | null | undefined {
   if (raw === undefined) return undefined
-  const position = decodePageCursor(raw, sort, 'timestamptz')
-  return position && !position.v.startsWith('0000') ? position : null
+  return decodePageCursor(raw, sort, 'timestamptz') ?? null
 }
 
 /** Страница из `limit` строк упорядоченного запроса `query` и курсор следующей. */

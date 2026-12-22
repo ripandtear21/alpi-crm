@@ -2,6 +2,7 @@ import { PAGE_LIMIT_DEFAULT, PAGE_LIMIT_MAX } from '@alpi/shared'
 import { Hono } from 'hono'
 import { sql } from 'kysely'
 import { type Ctx, fail, type Outcome, ok, readBody, refuse, UUID } from '../contacts/http.ts'
+import { validCursorValue } from '../filters/page.ts'
 import { type PermissionsEnv, requestAccess } from '../middleware/permissions.ts'
 import { requestViewer } from '../roles/scope.ts'
 import { taskReadPredicate } from '../tasks/scope.ts'
@@ -95,7 +96,6 @@ interface Cursor {
   id: string
 }
 
-const CURSOR_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/
 const CURSOR_AT_SQL = sql<string>`to_char(n.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`
 
 const encodeCursor = (cursor: Cursor) =>
@@ -103,7 +103,7 @@ const encodeCursor = (cursor: Cursor) =>
 
 function decodeCursor(value: string): Cursor | null {
   const [at = '', id = ''] = Buffer.from(value, 'base64url').toString().split('|')
-  return CURSOR_AT.test(at) && UUID.test(id) ? { at, id } : null
+  return validCursorValue('timestamptz', at) && UUID.test(id) ? { at, id } : null
 }
 
 /**

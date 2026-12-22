@@ -1753,6 +1753,63 @@ describe('карточка сделки: слияние (тикет crm-intake/0
     expect(marks).toHaveLength(1)
     expect(marks[0]?.parentElement?.textContent).toContain('Назва: Стара → Нова (зі злитої угоди)')
   })
+
+  it('изменение товаров в ленте — словами, цены в валюте на тот момент (тикет crm-integrations-api/26)', async () => {
+    const line = { id: 'line-1', productId: 'product-1', name: 'Курс', quantity: 1, unitPrice: 100 }
+    const at = (day: string, change: Record<string, unknown>): TimelineItem => ({
+      kind: 'change',
+      id: `00000000-0000-4000-9300-1000000001${day}`,
+      occurredAt: `2026-11-${day}T10:00:00.000Z`,
+      actorId: USER_ID,
+      actorName: 'Власник',
+      change: change as unknown as NonNullable<TimelineItem['change']>,
+    })
+    await renderCard({
+      timeline: fakeTimelineApi([
+        at('06', { field: 'products', before: [], after: [line] }),
+        at('07', { field: 'currency', before: 'UAH', after: 'EUR' }),
+        at('08', { field: 'products', before: [line], after: [{ ...line, unitPrice: 90 }] }),
+        at('09', { field: 'products', before: [line], after: [], mergedDealId: SECOND_ID }),
+      ]),
+    })
+    const texts = within(await historyList())
+      .getAllByRole('listitem')
+      .map((row) => row.querySelector('.timeline__change')?.textContent?.replaceAll(' ', ' '))
+    expect(texts).toEqual([
+      'Товари: прибрано Курс, 1 × 100 (зі злитої угоди)',
+      'Товари: змінено Курс: ціна 100 € → 90 €',
+      'Валюта: UAH → EUR',
+      'Товари: додано Курс, 1 × 100 ₴',
+    ])
+  })
+
+  it('слияние сменило валюту сделки, откат вернул: товар добавлен и убран по цене в валюте слитой (тикет crm-integrations-api/26)', async () => {
+    const line = { id: 'line-1', productId: 'product-1', name: 'Курс', quantity: 1, unitPrice: 15 }
+    // Записи одного действия — с одним временем; их порядок между собой случаен (по id).
+    type Change = NonNullable<TimelineItem['change']>
+    const at = (id: string, day: string, change: Change): TimelineItem => ({
+      kind: 'change',
+      id: `00000000-0000-4000-9300-1000000002${id}`,
+      occurredAt: `2026-11-${day}T10:00:00.000Z`,
+      actorId: USER_ID,
+      actorName: 'Власник',
+      change,
+    })
+    await renderCard({
+      timeline: fakeTimelineApi([
+        at('01', '08', { field: 'currency', before: 'EUR', after: 'USD' }),
+        at('02', '08', { field: 'products', before: [], after: [line] }),
+        at('03', '09', { field: 'products', before: [line], after: [] }),
+        at('04', '09', { field: 'currency', before: 'USD', after: 'EUR' }),
+      ]),
+    })
+    const texts = within(await historyList())
+      .getAllByRole('listitem')
+      .map((row) => row.querySelector('.timeline__change')?.textContent?.replaceAll(' ', ' '))
+      .filter((text) => text?.startsWith('Товари'))
+    expect(texts).toEqual(['Товари: прибрано Курс, 1 × 15 $', 'Товари: додано Курс, 1 × 15 $'])
+  })
+
   it('изменение отката в ленте — автор «кто откатил» и пометка «скасування операції» со ссылкой (тикет crm-history/07)', async () => {
     const undone: TimelineItem = {
       kind: 'change',
