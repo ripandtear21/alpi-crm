@@ -90,10 +90,10 @@ Code: `apps/web/src/routes/deals/$dealId/deal-dialogs.tsx:91-97` · key lines: 9
 
 - `pnpm vitest run packages/shared/src/contact-name.test.ts` — exit 0, 20 тестов.
 - `pnpm vitest run apps/api/src/deals/deals.test.ts` — exit 0, 54 теста; до правки падали 4 новых.
-- `pnpm vitest run apps/web/src/routes/deals/new-deal-dialog.test.tsx` — exit 0, 18 тестов.
-- `pnpm vitest run 'apps/web/src/routes/deals/$dealId/deal-card-page.test.tsx'` — exit 0, 97 тестов; до правки падали 3 новых.
+- `pnpm vitest run apps/web/src/routes/deals/new-deal-dialog.test.tsx` — exit 0, 19 тестов.
+- `pnpm vitest run 'apps/web/src/routes/deals/$dealId/deal-card-page.test.tsx'` — exit 0, 99 тестов; до правки падали 3 новых, случай с телефоном, поделённым между именем и фамилией, добавлен после проверки.
 - Эти четыре файла прогнаны по пять раз подряд. Прежние тесты `intake` и `deals`, канбана, списка сделок и карточки контакта — по одному файлу, exit 0.
-- Восемь мутантов в копии дерева — все красные.
+- Десять мутантов в копии дерева — все красные, среди них «проверяется только имя» для API и обоих окон.
 - `gate fast` — exit 0.
 
 ## Проверить себя

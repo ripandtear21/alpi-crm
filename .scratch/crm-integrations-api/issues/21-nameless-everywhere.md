@@ -31,6 +31,7 @@ Source: вопрос 2 отчёта от 2026-12-22 по тикету 18; рек
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/deals.test.ts` exit 0 · mac - · 6b8a45bcf7a7e971f6c88845122676fcd9afc025
 - [ ] Тест окна новой сделки: у контакта с телефоном вместо имени предложено «Без імені — », у обычного — имя; введённое человеком название остаётся.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/new-deal-dialog.test.tsx` exit 0 · mac - · 6b8a45bcf7a7e971f6c88845122676fcd9afc025
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/new-deal-dialog.test.tsx` exit 0 · mac - · 2f87287bb624910a39b9d386106dfc81554a8dbf
 - [ ] Прежние тесты приёма заявок (`deal-title.test.ts`, `registrations.test.ts`) проходят без изменения ожиданий.
   - evidence: test-run pass · `pnpm vitest run` по одному файлу: apps/api/src/intake/deal-title.test.ts и registrations.test.ts, оба exit 0 · mac - · 6b8a45bcf7a7e971f6c88845122676fcd9afc025
 - [ ] `pnpm verify` зелёный (CI).
