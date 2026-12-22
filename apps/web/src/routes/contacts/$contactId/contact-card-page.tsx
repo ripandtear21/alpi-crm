@@ -41,6 +41,7 @@ import type { DealsApi } from '../../deals/deals-api.ts'
 import { NewDealDialog } from '../../deals/new-deal-dialog.tsx'
 import { MergeContactDialog } from '../merge/merge-dialog.tsx'
 import { ContactMerges, MergedContactNotice } from '../merge/undo-merge.tsx'
+import { useDescribeOrganizationChange } from './contact-changes.tsx'
 import '../../../components/contact-form/record-card.css'
 
 // Карточка контакта (тикет crm-deals/14; spec.md MVP, раздел 5.2): шапка с именем, пометкой
@@ -152,6 +153,11 @@ function ContactCardScreen({
     retry: false,
   })
   const describeCustom = useDescribeCustomChange(projectId, 'contact')
+  const describeOrganization = useDescribeOrganizationChange({
+    api,
+    projectId,
+    canView: access.data ? can(access.data.permissions, 'organizations', 'view') : false,
+  })
 
   const refreshAll = () => {
     for (const key of [
@@ -321,9 +327,10 @@ function ContactCardScreen({
             entity="contacts"
             id={contactId}
             currentUserId={user.id}
+            currentUserName={user.name}
             canWrite={rights.contactEdit}
             canDeleteOthers={rights.contactDelete}
-            describeChange={describeCustom}
+            describeChange={(change) => describeCustom(change) ?? describeOrganization(change)}
             focus={
               <Focus
                 api={timeline}

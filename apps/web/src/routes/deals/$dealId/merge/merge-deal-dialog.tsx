@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useCustomFieldName } from '../../../../components/merge/custom-field-name.ts'
 import { useMergeErrorText } from '../../../../components/merge/undo-merge.tsx'
 import { projectQueryKey } from '../../../../components/project-switcher/current-project.tsx'
 import { useFormat } from '../../../../format/format-provider.tsx'
@@ -19,10 +20,11 @@ import '../../../../components/merge/merge.css'
 /** Одна сделка в выборе направления: из карточки — DealCard, из поиска — DealHit. */
 type DealSide = Pick<DealCard, 'id' | 'title'>
 
-/** Подпись поля, которое заполнит слияние. */
-function useFieldLabel() {
+/** Подпись поля, которое заполнит слияние; своё поле — названием из настроек проекта. */
+function useFieldLabel(projectId: string) {
   const { t } = useTranslation('deal-card')
   const format = useFormat()
+  const customName = useCustomFieldName(projectId, 'deal')
   return (field: string, value: unknown): string => {
     if (field === 'amount') {
       const { amount, currency } = (value ?? {}) as { amount?: number; currency?: string }
@@ -37,8 +39,9 @@ function useFieldLabel() {
       return `${t('fields.expectedCloseDate')}: ${format.formatDate(value)}`
     }
     if (field === 'organizationId') return t('fields.organizationId')
-    const code = field.startsWith('custom.') ? field.slice('custom.'.length) : field
-    return t('merge.customField', { code })
+    const custom = field.startsWith('custom.')
+    const code = custom ? field.slice('custom.'.length) : field
+    return (custom ? customName(code) : null) ?? t('merge.customField', { code })
   }
 }
 
@@ -168,7 +171,7 @@ export function MergeDealDialog({
               {errorText(preview.error)}
             </p>
           )}
-          {preview.isSuccess && <PreviewDetails preview={preview.data} />}
+          {preview.isSuccess && <PreviewDetails projectId={projectId} preview={preview.data} />}
           <p className="deal-card__stub">{t('merge.undoHint')}</p>
         </>
       )}
@@ -181,9 +184,9 @@ export function MergeDealDialog({
   )
 }
 
-function PreviewDetails({ preview }: { preview: DealMergePreview }) {
+function PreviewDetails({ projectId, preview }: { projectId: string; preview: DealMergePreview }) {
   const { t } = useTranslation('deal-card')
-  const label = useFieldLabel()
+  const label = useFieldLabel(projectId)
   const counts = [
     t('merge.products', { count: preview.products }),
     t('merge.participants', { count: preview.participants }),

@@ -216,6 +216,53 @@ describe('экран «Дублі»', () => {
     )
   })
 
+  // Тикет crm-pipedrive-look/70: предпросмотр уже слитой пары API отвечает 404 CONTACT_MERGED.
+  it('после слияния, отката и закрытия окна предпросмотр слитой пары не запрашивается', async () => {
+    const api = await renderAt('/duplicates')
+    const group = await screen.findByRole('article', { name: 'Група схожих записів: 3' })
+    fireEvent.click(within(group).getByRole('button', { name: "Об'єднати всі (3)" }))
+    const dialog = await screen.findByRole('dialog', { name: "Об'єднати записи" })
+    await within(dialog).findAllByText('угоди: 2')
+    const previews = () => api.calls.filter((call) => call.startsWith('preview'))
+    expect(previews()).toHaveLength(2)
+
+    const undoButtons = () =>
+      within(dialog).getAllByRole('button', {
+        name: "Скасувати об'єднання",
+      }) as HTMLButtonElement[]
+    fireEvent.click(within(dialog).getByRole('button', { name: "Об'єднати (2)" }))
+    // Кнопки отката доступны, когда слияния закончились и группы перечитаны.
+    await waitFor(() => expect(undoButtons().map((b) => b.disabled)).toEqual([false, false]))
+    expect(previews()).toHaveLength(2)
+
+    fireEvent.click(undoButtons()[1] as HTMLButtonElement)
+    await waitFor(() => expect(undoButtons().map((b) => b.disabled)).toEqual([false]))
+    expect(previews()).toHaveLength(2)
+
+    fireEvent.click(
+      within(dialog).getAllByRole('button', { name: 'Закрити' }).at(-1) as HTMLElement,
+    )
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    // Список групп после закрытия перечитан: лишние запросы ушли бы вместе с ним.
+    await waitFor(() =>
+      expect(screen.queryByRole('article', { name: 'Група схожих записів: 3' })).toBeNull(),
+    )
+    expect(previews()).toHaveLength(2)
+  })
+
+  it('отказ в слиянии: ни одна пара не слита — предпросмотр перечитывается', async () => {
+    const api = await renderAt('/duplicates')
+    const group = await screen.findByRole('article', { name: 'Група схожих записів: 3' })
+    fireEvent.click(within(group).getByRole('button', { name: "Об'єднати всі (3)" }))
+    const dialog = await screen.findByRole('dialog', { name: "Об'єднати записи" })
+    await within(dialog).findAllByText('угоди: 2')
+    const previews = () => api.calls.filter((call) => call.startsWith('preview'))
+    api.failNext('MERGE_RETRY')
+    fireEvent.click(within(dialog).getByRole('button', { name: "Об'єднати (2)" }))
+    await within(dialog).findByRole('alert')
+    await waitFor(() => expect(previews()).toHaveLength(4))
+  })
+
   it('конфликтующие сделки: блок пар, «Поміняти» — keep_deal_ids в предпросмотре и слиянии', async () => {
     const dealOf = (id: string, title: string) => ({ id, title, amount: 100, currency: 'UAH' })
     // Остаётся контакт 2 (самый старый); у контактов 1 и 2 открытые сделки в одной воронке.

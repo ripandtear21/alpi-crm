@@ -29,6 +29,7 @@ import { Field, Input } from '../../ui/field.tsx'
 import { Menu, type MenuItem } from '../../ui/menu.tsx'
 import { PhoneList } from '../../ui/phone-number.tsx'
 import { Tabs } from '../../ui/tabs.tsx'
+import { useCustomFieldsApi } from '../custom-fields/custom-fields-api.tsx'
 import { NoteEditor, type NoteImages } from '../note-editor/note-editor.tsx'
 import { NoteHtml } from '../note-editor/note-html.tsx'
 import { projectQueryKey, useProjectCode } from '../project-switcher/current-project.tsx'
@@ -135,6 +136,8 @@ export interface TimelineProps {
   entity: TimelineEntity
   id: string
   currentUserId: string
+  /** Имя вошедшего: владелец в истории, когда список участников закрыт (OwnerName). */
+  currentUserName?: string
   /** Можно менять запись: добавлять заметки и файлы, менять и удалять свои. */
   canWrite: boolean
   /** Право «удалять» эту часть системы: чужие заметки и файлы. */
@@ -451,7 +454,13 @@ function TimelineRow(
         {item.kind === 'change' && item.change && (
           // div, а не p: описание изменения может быть списком (товары сделки).
           <div className="timeline__change">
-            {props.describeChange?.(item.change, item, items) ?? <RawChange {...item.change} />}
+            {props.describeChange?.(item.change, item, items) ?? (
+              <RawChange
+                change={item.change}
+                projectId={props.projectId}
+                currentUser={{ id: currentUserId, name: props.currentUserName }}
+              />
+            )}
           </div>
         )}
         {item.kind === 'task' && item.task && <TaskBody task={item.task} />}
@@ -530,7 +539,8 @@ function UndoMark({ operation }: { operation: TimelineOperation }) {
 
 // Поля контакта и организации, которые пишет API (LOGGED_FIELDS в apps/api/src/contacts и
 // organizations, слияние и дубли), — подписью и значением по-человечески; у сделки свой текст
-// (deal-changes.tsx). Поле, которого лента не знает, показывается как есть.
+// (deal-changes.tsx). Поле, которого лента не знает, показывается как есть; что все поля истории из
+// API здесь есть, держит timeline.test.tsx.
 const KNOWN_FIELDS = [
   'firstName',
   'lastName',
@@ -547,13 +557,22 @@ const KNOWN_FIELDS = [
   'mergedContactId',
   'mergedIntoId',
   'notDuplicateOf',
+  'ownerId',
 ] as const
 type KnownField = (typeof KNOWN_FIELDS)[number]
 
 const isKnown = (field: string): field is KnownField =>
   KNOWN_FIELDS.some((known) => known === field)
 
-function RawChange({ field, before, after }: NonNullable<TimelineItem['change']>) {
+interface ChangeContext {
+  projectId: string
+  currentUser: { id: string; name: string | undefined }
+}
+
+function RawChange({
+  change: { field, before, after },
+  ...context
+}: ChangeContext & { change: NonNullable<TimelineItem['change']> }) {
   const { t } = useTranslation('timeline')
   const format = useFormat()
   if (!isKnown(field)) {
@@ -579,6 +598,8 @@ function RawChange({ field, before, after }: NonNullable<TimelineItem['change']>
         return value === 'uk' || value === 'ru' ? t(`values.languages.${value}`) : rawValue(value)
       case 'organizationId':
         return t('values.organization')
+      case 'ownerId':
+        return <OwnerName {...context} id={rawValue(value)} />
       case 'mergedContactId':
       case 'mergedIntoId':
       case 'notDuplicateOf':
@@ -595,6 +616,25 @@ function RawChange({ field, before, after }: NonNullable<TimelineItem['change']>
       {t(`fields.${field}`)}: <b>{shown(before)}</b> → <b>{shown(after)}</b>
     </>
   )
+}
+
+/**
+ * Владелец контакта или организации в истории (тикет crm-pipedrive-look/70): имя — из списка
+ * участников, как у «Власника» в шапке (тот же ключ запроса). Список закрыт или участника в нём
+ * нет — «інший менеджер», своё имя известно и без списка.
+ */
+function OwnerName({ projectId, currentUser, id }: ChangeContext & { id: string }) {
+  const { t } = useTranslation('timeline')
+  const api = useCustomFieldsApi()
+  const members = useQuery({
+    queryKey: projectQueryKey(projectId, 'members'),
+    queryFn: () => api.members(projectId),
+    retry: false,
+  })
+  const name = members.data?.find((member) => member.userId === id)?.name
+  if (name !== undefined) return name
+  if (id === currentUser.id && currentUser.name !== undefined) return currentUser.name
+  return members.isPending ? '…' : t('values.owner')
 }
 
 /**

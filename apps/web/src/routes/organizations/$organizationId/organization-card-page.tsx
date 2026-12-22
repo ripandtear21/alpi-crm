@@ -274,6 +274,7 @@ function OrganizationCardScreen({
             entity="organizations"
             id={organizationId}
             currentUserId={user.id}
+            currentUserName={user.name}
             canWrite={rights.organizationEdit}
             canDeleteOthers={rights.organizationDelete}
             describeChange={describeCustom}

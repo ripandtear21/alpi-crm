@@ -59,6 +59,7 @@
     "lastName": "Прізвище",
     "language": "Мова спілкування",
     "organizationId": "Організація",
+    "ownerId": "Власник",
     "possibleDuplicate": "Можливий дубль",
     "phones": "Телефони",
     "emails": "Email",
@@ -76,6 +77,7 @@
     "no": "ні",
     "contact": "інший контакт",
     "organization": "інша організація",
+    "owner": "інший менеджер",
     "languages": {
       "uk": "Українська",
       "ru": "Російська"
