@@ -346,7 +346,8 @@
         "deal_label": "Метка",
         "note": "Заметка",
         "file": "Файл",
-        "registration": "Регистрация"
+        "registration": "Регистрация",
+        "hidden_field": "Недоступное поле"
       }
     }
   }

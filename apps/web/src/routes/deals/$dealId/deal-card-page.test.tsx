@@ -1850,6 +1850,28 @@ describe('карточка сделки: слияние (тикет crm-intake/0
     expect(asked).toBe(0)
   })
 
+  // Тикет crm-integrations-api/29: вместо полей, которых роль не видит, сервер отдаёт одну строку.
+  it('итог отмены: недоступное поле — подписью, без кода и без запроса списка полей', async () => {
+    const fields = barrier()
+    let asked = 0
+    const items = await undoSkipped(
+      [{ kind: 'hidden_field', itemId: null, field: null, value: null, reason: 'changed' }],
+      {
+        fields,
+        onUndo: () => {
+          const list = fields.fields
+          fields.fields = (...args) => {
+            asked += 1
+            return list(...args)
+          }
+        },
+      },
+    )
+    expect(items()).toEqual(["Недоступне поле — змінено після об'єднання"])
+    expect(document.body.textContent).not.toContain('hidden_field')
+    expect(asked).toBe(0)
+  })
+
   it('слияние, где остаётся вторая сделка, ведёт в её карточку', async () => {
     const api = twoDeals()
     const { merges } = await renderCard({ api })

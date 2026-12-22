@@ -26,6 +26,7 @@ import {
   CREATED_BY_RULE,
   contactScopePredicate,
 } from '../contacts/scope.ts'
+import { shownNameParts } from '../contacts/shown-name.ts'
 import { dealInScope, ownerAllowed } from '../deals/scope.ts'
 import { type DealView, dealViews, lockDeals, reloadDeal } from '../deals/store.ts'
 import { emitEvent } from '../events/emit.ts'
@@ -65,6 +66,7 @@ import {
   type Snapshot,
   undoableMerges,
   undoRefusal,
+  visibleSkips,
 } from './store.ts'
 
 // Слияние контактов с откатом (тикет crm-intake/01; пункты 23, 25, 26, 29, 36; ADR 0005).
@@ -630,7 +632,7 @@ async function contactMerges(ctx: MergeContext, id: string): Promise<Result<Cont
       ? []
       : await ctx.db
           .selectFrom('contact')
-          .select(['id', 'first_name', 'last_name'])
+          .select(['id', 'first_name', 'last_name', 'deleted_at'])
           .where(
             'id',
             'in',
@@ -642,16 +644,7 @@ async function contactMerges(ctx: MergeContext, id: string): Promise<Result<Cont
     views.flatMap((view) => {
       const merged = byId.get(view.mergedId)
       if (!merged) return []
-      return [
-        {
-          ...view,
-          mergedContact: {
-            id: merged.id,
-            firstName: merged.first_name,
-            lastName: merged.last_name,
-          },
-        },
-      ]
+      return [{ ...view, mergedContact: { id: merged.id, ...shownNameParts(merged) } }]
     }),
   )
 }
@@ -662,7 +655,10 @@ export interface UndoResult {
   merge: MergeView
   contact: ContactView
   mergedContact: ContactView
-  /** Что не вернулось: удалено окончательно (`gone`) или изменено после слияния (`changed`). */
+  /**
+   * Что не вернулось: удалено окончательно (`gone`) или изменено после слияния (`changed`); поля,
+   * которых роль не видит, — без кода и значения (merge/store.ts, visibleSkips).
+   */
   skipped: UndoSkip[]
 }
 
@@ -751,7 +747,7 @@ async function undoMerge(ctx: MergeContext, id: string): Promise<Result<UndoResu
     }
   }
   const nested = await nestedMerges(ctx.db, record.id)
-  return atomically(ctx.db, () => undoLocked(ctx, record, items, nested))
+  return atomically(ctx.db, () => undoLocked(ctx, record, merged, items, nested))
 }
 
 /**
@@ -796,6 +792,7 @@ function participationKey(pair: MergePair, item: MovedItem): string | null {
 async function undoLocked(
   ctx: MergeContext,
   record: MergeRow,
+  merged: ContactRow,
   items: readonly MovedItem[],
   nested: readonly MergeRow[],
 ): Promise<UndoResult> {
@@ -849,7 +846,24 @@ async function undoLocked(
   })
   const [merge] = await mergeViews(ctx.db, [undone])
   if (!merge) throw new Error('слияние пропало в той же транзакции')
-  return { merge, contact: survivorAfter.view, mergedContact: mergedAfter.view, skipped }
+  const shown = await visibleSkips(ctx, 'contact', skipped)
+  if (merged.deleted_at === null) {
+    return { merge, contact: survivorAfter.view, mergedContact: mergedAfter.view, skipped: shown }
+  }
+  // Слитого, пока он был скрыт, удалили в Pipedrive: он вернулся в корзину, и его карточка
+  // отвечает 404. Персональных данных нет и здесь (тикет crm-integrations-api/29).
+  return {
+    merge,
+    contact: survivorAfter.view,
+    mergedContact: {
+      ...mergedAfter.view,
+      ...shownNameParts(merged),
+      phones: [],
+      emails: [],
+      custom: {},
+    },
+    skipped: shown.map((skip) => ({ ...skip, value: null })),
+  }
 }
 
 // ---- Маршруты --------------------------------------------------------------------------------
