@@ -1,7 +1,8 @@
 # Список сделок: телефон, email и адрес страницы контакта из корзины закрыты
 
 Type: task
-Status: open
+Status: claimed 2026-12-22T00:36Z
+Branch: crm-integrations-api/17
 Blocked by: 16
 Source: ответ владельца 2026-12-22 «Да, принять все» (передан сессией worfy master) на вопросы 1 и 4 отчёта по волне 1 эпика; находки проверки тикетов 04 и 16 (PR #374, #379)
 
@@ -28,13 +29,42 @@ Source: ответ владельца 2026-12-22 «Да, принять все»
 ## Done when
 
 - [ ] Тест на embedded PostgreSQL сессией и ключом с охватом «все»: живая сделка, основной контакт в корзине — `contactPhone` и `contactEmail` равны `null`, в тексте ответа нет телефона и email; у соседней сделки с обычным контактом данные есть.
-- [ ] Тест: выгрузка списка сделок с теми же колонками — ячейки пусты.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/trashed-contact-columns.test.ts` exit 0 · mac - · f0930b42bd83c9f10e04b60f7b2ed64f39ce255b
+- [ ] Тест: выгрузка списка сделок не отдаёт телефон и email контакта из корзины; на колонки `contact.phone` и `contact.email` отвечает 400, как раньше.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/trashed-contact-columns.test.ts` exit 0 · mac - · f0930b42bd83c9f10e04b60f7b2ed64f39ce255b
 - [ ] Тест: `registration.pageUrl contains …` не находит сделку по регистрации контакта из корзины; то же для `deal.registration.pageUrl` в фильтре контактов или организаций.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/trashed-contact.test.ts` exit 0 · mac - · f0930b42bd83c9f10e04b60f7b2ed64f39ce255b
 - [ ] Тест: условия `contact.phone` и `contact.email` не находят сделку по данным контакта из корзины.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/trashed-contact.test.ts` exit 0 · mac - · f0930b42bd83c9f10e04b60f7b2ed64f39ce255b
 - [ ] Тест: после восстановления контакта колонки и фильтры снова работают.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/trashed-contact-columns.test.ts`, `pnpm vitest run apps/api/src/filters/trashed-contact.test.ts` exit 0 · mac - · f0930b42bd83c9f10e04b60f7b2ed64f39ce255b
 - [ ] Прежние тесты модулей `deals`, `filters`, `export` проходят; изменённое ожидание названо в «Результате».
+  - evidence: test-run pass · `pnpm vitest run <file>` по одному файлу: 18 файлов apps/api/src/deals, 11 файлов apps/api/src/filters, exit 0 · mac - · f0930b42bd83c9f10e04b60f7b2ed64f39ce255b
 - [ ] `pnpm verify` зелёный (CI).
 
 Проверка: линза безопасности (`security`) — персональные данные удалённых людей.
 
 ## Результат
+
+**Сделано.**
+
+- **Колонки.** `contactPhone` и `contactEmail` в `GET /v1/deals?columns=…` равны null, если основной контакт сделки в корзине: у сессии и у ключа, при охвате контактов «все» и «свои», в списке и в канбане (`view=kanban`). Признак корзины уже читался тем же запросом для `include=contact`, новых запросов к базе нет (`apps/api/src/deals/board.ts`, `relatedOf`).
+- **Адрес страницы.** `registration.pageUrl` не проверяет регистрации контакта из корзины. То же у `deal.registration.pageUrl` в фильтрах контактов и организаций: код общий. Условие стоит в `registrationContactScopeSql` (`apps/api/src/filters/compile.ts`) и совпадает с `visibleContacts` регистраций. `contactScopeSql` и `contactScopePredicate` не менялись.
+- **«Порожньо» и «не …» у адреса страницы** ведут себя как у контакта вне охвата. «Порожньо» находит сделку, если открытых адресов у неё нет, и закрытый адрес не отличается от пустого. «Не дорівнює» и «не містить» её не находят.
+- После восстановления контакта колонки и фильтры работают как до удаления. В базе ничего не стирается.
+- OpenAPI называет корзину среди причин null у обоих полей.
+- Ожидания прежних тестов не менялись.
+
+**Расхождения тикета с кодом.**
+
+- **Колонок телефона и email у выгрузки нет.** `GET /v1/deals/export.csv?columns=contact.phone` отвечает 400: так решено в тикете crm-pipedrive-look/16 (`readColumns`, `apps/api/src/export/csv.ts`). Это прежнее поведение, тикет его не менял. Пункт 2 «Done when» сначала ждал пустых ячеек, оркестратор исправил его формулировку. Тест проверяет, что обе колонки получают 400, а в файле с колонками по умолчанию телефона и email контакта из корзины нет.
+- **Условий `contact.phone` и `contact.email` в фильтре нет**, такой фильтр отвечает 400. Подбирать можно было бы только через свои поля контакта типа «телефон» и «email» (`contact.custom.<код>`), но условия `contact.*` не смотрели контакт из корзины и раньше. Такая сделка не подходит ни одному оператору, и «порожньо», и «не дорівнює» тоже, как сделка с контактом вне охвата. Код не менялся, поведение закреплено тестом.
+
+**Проверено и закрытия не требует.** Поиска по тексту у списка сделок нет, а общий поиск (`apps/api/src/search/search.ts`) контакты из корзины не находит. Сортировки по телефону и email нет. Колонки контакта в списке задач (`apps/api/src/tasks/list.ts`) корзину уже учитывают.
+
+**Осталось открытым: другие данные контакта из корзины.** Владелец их не разбирал, поведение не менялось:
+
+- имя: `contactName` в списке, канбане и выгрузке, сортировка `contact`. **У контакта без имени это его телефон или email:** если заявка пришла без имени, приём заявок записывает в имя телефон, а без телефона — email (`keyName`, `apps/api/src/intake/process.ts`). Поэтому у такого контакта из корзины телефон или email по-прежнему видны через имя;
+- свои поля контакта: колонки `contact.custom.<код>` (`contactCustom`). Среди них бывают поля типа «телефон» и «email», и их значения список по-прежнему показывает.
+
+**Вопрос владельцу:** закрывать ли у контакта из корзины имя (хотя бы когда вместо него телефон или email) и свои поля типа «телефон» и «email»?

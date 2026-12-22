@@ -189,7 +189,8 @@ export interface BoardDeal {
   // Колонки полей основного контакта и организации (тикет crm-pipedrive-look/16): свойство есть,
   // только когда его колонку просит `columns=`. Контакт вне охвата контактов роли или без права
   // «контакти: дивитись» (организация — без права «організації: дивитись», сделка без
-  // организации) — null и `{}`, как у `contactName`.
+  // организации) — null и `{}`, как у `contactName`. Контакт в корзине — телефон и email null
+  // (тикет crm-integrations-api/17); его имя и свои поля по-прежнему отдаются.
   /** Основной телефон контакта (`contact.phone`); нет основного — первый по алфавиту. */
   contactPhone?: string | null
   /** Основной email контакта (`contact.email`). */
@@ -967,9 +968,11 @@ export async function listDealsPage(
     const contact = contactDetails ? contacts.get(contactId) : undefined
     const organization =
       organizationDetails && organizationId !== null ? organizations.get(organizationId) : undefined
+    // Телефон и email контакта в корзине закрыты, как в `contact` (include=contact).
+    const keysOf = contact?.inTrash ? undefined : contact
     return {
-      ...(want.contactPhone ? { contactPhone: contact?.phone ?? null } : {}),
-      ...(want.contactEmail ? { contactEmail: contact?.email ?? null } : {}),
+      ...(want.contactPhone ? { contactPhone: keysOf?.phone ?? null } : {}),
+      ...(want.contactEmail ? { contactEmail: keysOf?.email ?? null } : {}),
       ...(want.contactCustom
         ? { contactCustom: pickCustom(contact?.custom, want.contactCustom) }
         : {}),
