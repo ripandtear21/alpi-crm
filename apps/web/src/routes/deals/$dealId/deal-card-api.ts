@@ -5,7 +5,10 @@ import type {
   ProductSummary,
   ProjectAccess,
 } from '@alpi/shared'
-import type { MembersSource } from '../../../components/custom-fields/project-members.ts'
+import type {
+  MembersSource,
+  ProjectOwner,
+} from '../../../components/custom-fields/project-members.ts'
 import { projectHeaders } from '../../../components/project-switcher/projects-api.ts'
 import type { LoseInput } from '../deals-api.ts'
 
@@ -151,6 +154,11 @@ export class DealCardApiError extends Error {
 }
 
 export interface DealCardApi extends MembersSource {
+  /**
+   * Кому ответственный может передать свою сделку: все действующие участники
+   * (`GET /v1/deals/owners?for=write`, тикет crm-pipedrive-look/78).
+   */
+  transferOwners(projectId: string): Promise<ProjectOwner[]>
   /** Права пользователя в текущем проекте. */
   access(projectId: string): Promise<ProjectAccess>
   deal(projectId: string, dealId: string): Promise<DealCard>
@@ -304,6 +312,7 @@ export function createDealCardApi(
     products: (projectId) => send(projectId, 'GET', '/v1/products?includeArchived=true'),
     members: (projectId) => send(projectId, 'GET', '/members'),
     owners: (projectId) => send(projectId, 'GET', '/v1/deals/owners'),
+    transferOwners: (projectId) => send(projectId, 'GET', '/v1/deals/owners?for=write'),
     ownerName: async (projectId, ownerId) => {
       const query = new URLSearchParams({
         owner: ownerId,

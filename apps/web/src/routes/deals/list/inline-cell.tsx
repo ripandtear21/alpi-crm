@@ -37,6 +37,7 @@ import {
   initialDraft,
   problemKey,
 } from '../../../components/custom-fields/field-values.ts'
+import { useTransferOwners } from '../../../components/custom-fields/project-members.ts'
 import { readRequiredFieldsMissing } from '../../../components/custom-fields/required-fields.ts'
 import { RequiredFieldsDialog } from '../../../components/custom-fields/required-fields-form.tsx'
 import { LabelPicker } from '../../../components/deal-labels/label-picker.tsx'
@@ -326,6 +327,7 @@ export function useDealInlineEdit({
   owners,
   columnLabel,
   onFailed,
+  onTransferred,
 }: {
   /** Только список сделок: у контактов и организаций — своя правка (тикет 18). */
   enabled: boolean
@@ -338,12 +340,17 @@ export function useDealInlineEdit({
   /** Свои поля основного контакта и организации — колонки тикета 16. */
   relatedFields: readonly (RelatedFieldDefinition & { via: 'contact' | 'organization' })[]
   pipelines: readonly PipelineSummary[]
-  /** Кому можно передать сделку (`/deals/owners`); они же — участники для поля «користувач». */
+  /**
+   * Кому можно передать чужую сделку (`/deals/owners`); они же — участники для поля
+   * «користувач». Свою — всем действующим участникам (useTransferOwners).
+   */
   owners: readonly ListOwner[]
   /** Подпись колонки — подпись редактора. */
   columnLabel: (key: string) => string
   /** Текст отказа — в live-область списка. */
   onFailed: (text: string) => void
+  /** Свою сделку передали: текст — в ту же область. Строка могла уйти из списка вместе с охватом. */
+  onTransferred: (text: string) => void
 }): DealInlineEdit {
   const { t } = useTranslation('lists')
   const locale = useFieldLocale()
@@ -355,6 +362,12 @@ export function useDealInlineEdit({
     name: owner.name,
     disabled: false,
   }))
+
+  const anyone = useTransferOwners(
+    api,
+    projectId,
+    enabled && access !== undefined && can(access.permissions, 'deals', 'edit'),
+  )
 
   /** После сохранения: строка, счётчик и итог списка, канбан и карточка — заново с сервера. */
   const refresh = () =>
@@ -433,10 +446,12 @@ export function useDealInlineEdit({
 
     if (key === 'owner') {
       if (!rights.transfer) return null
+      // Списка всех участников нет (грузится или отказ) — люди в охвате: им свою передать можно тоже.
+      const people = rights.transferToAnyone ? (anyone ?? owners) : owners
       const choices =
-        owners.some((owner) => owner.id === row.ownerId) || row.ownerId === null
-          ? owners
-          : [...owners, { id: row.ownerId, name: row.ownerName ?? row.ownerId }]
+        people.some((owner) => owner.id === row.ownerId) || row.ownerId === null
+          ? people
+          : [...people, { id: row.ownerId, name: row.ownerName ?? row.ownerId }]
       return {
         initial: row.ownerId ?? '',
         input: (draft, set) => (
@@ -446,7 +461,8 @@ export function useDealInlineEdit({
             value={asText(draft)}
             onChange={(e) => set(e.target.value)}
           >
-            <option value="">{t('queue')}</option>
+            {/* В очередь — только с правом «передача сделок», даже свою (сервер). */}
+            {rights.release && <option value="">{t('queue')}</option>}
             {choices.map((owner) => (
               <option key={owner.id} value={owner.id}>
                 {owner.name}
@@ -454,7 +470,14 @@ export function useDealInlineEdit({
             ))}
           </Select>
         ),
-        save: (draft) => updateDeal(row, { ownerId: asText(draft) === '' ? null : asText(draft) }),
+        save: async (draft) => {
+          const ownerId = asText(draft) === '' ? null : asText(draft)
+          await updateDeal(row, { ownerId })
+          const name = choices.find((owner) => owner.id === ownerId)?.name
+          if (rights.transferToAnyone && name !== undefined) {
+            onTransferred(t('inline.transferred', { title: row.title, name }))
+          }
+        },
       }
     }
 

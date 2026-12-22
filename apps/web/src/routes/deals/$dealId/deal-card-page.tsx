@@ -5,7 +5,7 @@ import {
   type RolePermissions,
 } from '@alpi/shared'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useDescribeCustomChange } from '../../../components/custom-fields/custom-change.tsx'
 import type { FieldMember } from '../../../components/custom-fields/field-editor.tsx'
@@ -13,6 +13,7 @@ import {
   useAllMembers,
   useDealOwners,
   useOwnerName,
+  useTransferOwners,
 } from '../../../components/custom-fields/project-members.ts'
 import {
   projectQueryKey,
@@ -33,6 +34,7 @@ import { currenciesAt, useDescribeChange, withMergedMark } from './deal-changes.
 import { DealHeader } from './deal-header.tsx'
 import { type DealRights, dealRights } from './deal-rights.ts'
 import { DealSidebar } from './deal-sidebar.tsx'
+import { dropDealCache, HandedOverNotice } from './handed-over.tsx'
 import { MergedDealNotice } from './merge/undo-deal-merge.tsx'
 import { registrationsQueryKey } from './registrations/registrations.tsx'
 import './deal-card.css'
@@ -74,8 +76,11 @@ export interface DealCardModel {
    * что в `owners`; null — список недоступен.
    */
   members: FieldMember[] | null
-  /** Кому можно передать сделку — как в ячейке списка сделок; null — список недоступен. */
-  owners: FieldMember[] | null
+  /**
+   * Кому можно передать сделку — как в ячейке списка сделок: свою — всем действующим участникам,
+   * остальные — людям в охвате; null — список недоступен.
+   */
+  owners: { id: string; name: string }[] | null
   /** Имя ответственного или нейтральная подпись. */
   ownerName: (ownerId: string | null) => string
   /**
@@ -83,6 +88,11 @@ export interface DealCardModel {
    * Возвращает отказ API или null.
    */
   act: (action: () => Promise<DealCard | undefined>) => Promise<unknown>
+  /**
+   * Сменить ответственного (`null` — в общую очередь); `name` — его имя. Сделка ушла из охвата —
+   * вместо карточки сообщение (handed-over.tsx). Возвращает отказ API или null, как `act`.
+   */
+  transfer: (ownerId: string | null, name: string) => Promise<unknown>
   /** Сделка из ответа правки пользовательского поля: в кэш, лента перечитывается. */
   replace: (changed: DealCard) => void
   /** Перечитать сделку и ленту: после слияния и отката. */
@@ -155,9 +165,12 @@ export function DealCardScreen({
     heading.focus()
   })
   const dealKey = projectQueryKey(projectId, 'deal', dealId)
+  /** Кому передали сделку, которая после этого ушла из охвата; null — карточка открыта. */
+  const [handedTo, setHandedTo] = useState<string | null>(null)
   const deal = useQuery({
     queryKey: dealKey,
     queryFn: () => api.deal(projectId, dealId),
+    enabled: handedTo === null,
     retry: false,
   })
   const primaryContactId = deal.data?.primaryContactId
@@ -187,6 +200,8 @@ export function DealCardScreen({
   // участников. Ответственного нет ни там, ни там (отключён) — имя из строки списка сделок.
   const allMembers = useAllMembers(api, projectId, access.data?.permissions)
   const owners = useDealOwners(api, projectId)
+  const rights = access.data && deal.data ? dealRights(access.data, deal.data) : null
+  const anyone = useTransferOwners(api, projectId, rights?.transferToAnyone ?? false)
   const members = allMembers.members ?? owners.members
   const listedOwnerName = useOwnerName({
     projectId,
@@ -236,6 +251,7 @@ export function DealCardScreen({
     )
   }
 
+  if (handedTo !== null) return <HandedOverNotice name={handedTo} />
   if (deal.isError) {
     const failure = deal.error instanceof DealCardApiError ? deal.error : null
     if (failure?.status === 404 && failure.code === 'DEAL_MERGED') {
@@ -263,15 +279,37 @@ export function DealCardScreen({
       </p>
     )
   }
-  if (deal.isPending || access.isPending || pipelines.isPending) {
+  if (deal.isPending || access.isPending || pipelines.isPending || !rights) {
     return <Skeleton lines={5} label={t('loading')} />
+  }
+
+  const act = (run: () => Promise<DealCard | undefined>): Promise<unknown> =>
+    action.mutateAsync(run).then(
+      () => null,
+      (error: unknown) => error,
+    )
+
+  async function transfer(ownerId: string | null, name: string) {
+    let gone = false
+    const failure = await act(async () => {
+      const changed = await api.update(projectId, dealId, { ownerId })
+      // Видна ли ещё сделка, знает сервер: состава команд у клиента нет.
+      gone = await api.deal(projectId, dealId).then(
+        () => false,
+        (error) => error instanceof DealCardApiError && error.status === 404,
+      )
+      if (gone) setHandedTo(name)
+      return changed
+    })
+    if (gone) dropDealCache(queryClient, projectId, dealId, primaryContactId)
+    return failure
   }
 
   const model: DealCardModel = {
     api,
     projectId,
     deal: deal.data,
-    rights: dealRights(access.data, deal.data),
+    rights,
     permissions: access.data.permissions,
     user,
     contact: contact.data ?? null,
@@ -279,13 +317,10 @@ export function DealCardScreen({
     pipelines: pipelines.data,
     reasons: reasons.data ?? [],
     members,
-    owners: owners.members,
+    owners: anyone ?? owners.members?.map(({ userId, name }) => ({ id: userId, name })) ?? null,
     ownerName,
-    act: (run) =>
-      action.mutateAsync(run).then(
-        () => null,
-        (error: unknown) => error,
-      ),
+    act,
+    transfer,
     replace: (changed) => {
       queryClient.setQueryData(dealKey, changed)
       onChange?.()

@@ -118,8 +118,9 @@ import {
 // - Контакт привязывается к сделке (основным, участником, в допродаже) только из охвата
 //   изменения контактов: своя сделка сама делает контакт «своим» (contacts/scope.ts).
 // - Ответственный: себя на новую сделку или на сделку очереди («взять в работу») ставит каждый;
-//   любая другая смена ответственного (в том числе в очередь) — право «передача сделок»
-//   (`transfer_deals`), новый ответственный — в охвате изменения пользователя.
+//   свою сделку ответственный передаёт любому действующему участнику проекта (тикет
+//   crm-pipedrive-look/78); любая другая смена ответственного (в том числе в очередь) — право
+//   «передача сделок» (`transfer_deals`), новый ответственный — в охвате изменения пользователя.
 // - Каждое действие меняет ровно названные в нём поля (ADR 0003): смена этапа не выигрывает
 //   сделку, выигрыш не двигает этап, сумму никто не пересчитывает.
 // - События (тикет crm-api/05, events/deal-events.ts) пишутся той же транзакцией сразу после
@@ -339,9 +340,14 @@ async function organizationExists(ctx: DealContext, id: string): Promise<boolean
 
 /**
  * Новый ответственный `requested` вместо `current` (undefined — сделка создаётся). Себя на
- * новую сделку или вместо пустого — без особого права («взять в работу»); иначе — право
+ * новую сделку или вместо пустого — без особого права («взять в работу»). Свою сделку — другому
+ * участнику тоже без него и без охвата: так может передать каждый, кто вправе её менять, как в
+ * Pipedrive (тикет crm-pipedrive-look/78); снять себя в очередь — уже нет. Иначе — право
  * «передача сделок» и новый ответственный в охвате изменения (очередь — всегда). Ответственный
  * — действующий участник проекта.
+ *
+ * `current` — из строки, заблокированной до конца транзакции (writableDeal): сделка, которую
+ * только что передали другому, — уже не своя.
  */
 async function resolveOwner(
   ctx: DealContext,
@@ -353,7 +359,9 @@ async function resolveOwner(
   // ответственного — сделка ключа по умолчанию встаёт в общую очередь, это никого не назначает.
   // Любое назначение, смена или снятие ответственного ключом — через «передачу сделок».
   const takesForSelf = requested === ctx.actorId && (current === undefined || current === null)
-  if (!takesForSelf) {
+  // current !== null: у ключа и у сделки очереди null одинаковый, а своей она от этого не станет.
+  const givesOwn = requested !== null && current !== null && current === ctx.actorId
+  if (!takesForSelf && !givesOwn) {
     if (!hasStandalone(ctx.permissions, 'transfer_deals')) return refuse(403, 'PERMISSION_DENIED')
     if (!ownerAllowed(requested, ctx.scope.write, ctx.viewer)) {
       return refuse(403, 'PERMISSION_DENIED')
@@ -982,8 +990,8 @@ function setArchived(ctx: DealContext, id: string, archived: boolean) {
 
 /**
  * Сменить ответственного (тикет crm-api/03): `ownerId` — участник проекта или null (общая
- * очередь). Правила — resolveOwner, как у `PUT`: себя на сделку очереди — без особого права,
- * остальное — «передача сделок». Меняется только ответственный.
+ * очередь). Правила — resolveOwner, как у `PUT`: себя на сделку очереди и свою сделку другому
+ * участнику — без особого права, остальное — «передача сделок». Меняется только ответственный.
  */
 async function assignOwner(c: Ctx, ctx: DealContext, id: string): Promise<Result<DealView>> {
   const body = await readBody(c)
@@ -1366,7 +1374,11 @@ export function dealsRoutes({
     async (c) => typed(respond(c, await listDeals(c, await dealContext(c)))),
     dealInputHook,
   )
-  app.get('/owners', view, async (c) => respond(c, ok(await dealOwners(await dealContext(c)))))
+  app.get('/owners', view, async (c) => {
+    const mode = c.req.query('for') ?? 'filter'
+    if (mode !== 'filter' && mode !== 'write') return fail(c, invalid('for'))
+    return respond(c, ok(await dealOwners(await dealContext(c), mode)))
+  })
   app.openapi(
     getDealRoute,
     async (c) => {

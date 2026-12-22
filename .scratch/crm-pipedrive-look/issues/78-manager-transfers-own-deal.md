@@ -1,7 +1,8 @@
 # Ответственный передаёт свою сделку любому активному участнику проекта
 
 Type: task
-Status: open
+Status: claimed 2026-12-22T18:48Z
+Branch: crm-pipedrive-look-78-transfer-own-deal
 Risk: high
 Blocked by: crm-integrations-api/28
 Source: поручение управляющей сессии worfy master от 2026-12-22 по рекомендациям агента, не решение владельца: владелец может изменить

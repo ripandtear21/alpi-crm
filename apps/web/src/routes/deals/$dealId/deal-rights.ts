@@ -9,8 +9,15 @@ import type { DealCard } from './deal-card-api.ts'
 export interface DealRights {
   /** Менять поля, этап, статус, участников, товары, заметки и файлы. */
   edit: boolean
-  /** Сменить ответственного (право «передача сделок»). */
+  /** Сменить ответственного: свою сделку — всегда, чужую — с правом «передача сделок». */
   transfer: boolean
+  /**
+   * Передать любому действующему участнику проекта, а не только людям в охвате: своя сделка
+   * (тикет crm-pipedrive-look/78).
+   */
+  transferToAnyone: boolean
+  /** Снять ответственного, вернуть сделку в общую очередь (право «передача сделок»). */
+  release: boolean
   /** Взять сделку общей очереди в работу. */
   take: boolean
   /** Удалить сделку в корзину; удалить чужие заметки и файлы. */
@@ -31,9 +38,13 @@ export function dealRights(
   // лишнюю сервер отклонит ответом 403.
   const inScope = deal.ownerId === null || deal.ownerId === userId || scope !== 'own'
   const edit = can(permissions, 'deals', 'edit') && inScope
+  const own = edit && deal.ownerId === userId
+  const release = edit && hasStandalone(permissions, 'transfer_deals')
   return {
     edit,
-    transfer: edit && hasStandalone(permissions, 'transfer_deals'),
+    transfer: own || release,
+    transferToAnyone: own,
+    release,
     take: edit && deal.ownerId === null,
     remove: can(permissions, 'deals', 'delete') && inScope,
     upsell: can(permissions, 'deals', 'create') && deal.status === 'won',

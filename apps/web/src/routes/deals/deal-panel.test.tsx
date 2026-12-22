@@ -348,6 +348,32 @@ describe('боковая панель сделки на канбане (тике
     expect(arrow(panel, 'Наступна угода').disabled).toBe(false)
   })
 
+  it('передали свою сделку, она ушла из охвата: карточки в колонке нет, в панели — сообщение (тикет 78)', async () => {
+    const { board, card, router } = await renderBoard()
+    const id = idOf(board, 'Друга')
+    card.transferList = [{ id: 'user-7', name: 'Дарина Стороння' }]
+    const update = card.update.bind(card)
+    card.update = async (...args) => {
+      const changed = await update(...args)
+      card.deals = card.deals.filter((deal) => deal.id !== id)
+      board.deals = board.deals.filter((deal) => deal.id !== id)
+      return changed
+    }
+    const panel = await openPanel('Друга')
+    fireEvent.click(await within(panel).findByRole('button', { name: /змінити відповідального/ }))
+    fireEvent.click(await within(panel).findByRole('menuitem', { name: 'Дарина Стороння' }))
+    expect(
+      await within(panel).findByRole('heading', { level: 1, name: 'Угоду передано' }),
+    ).toBeTruthy()
+    await waitFor(() => expect(screen.queryByRole('article', { name: 'Друга' })).toBeNull())
+    await cardIn('Новий лід', 'Перша')
+    expect(screen.queryByRole('alert')).toBeNull()
+    // «До угод» закрывает панель: остаётся канбан без сделки в адресе.
+    fireEvent.click(within(panel).getByRole('link', { name: 'До угод' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(router.state.location.search).not.toHaveProperty('deal')
+  })
+
   it('ссылка с ?deal=<id> открывает канбан с панелью; «назад» после открытия закрывает панель', async () => {
     const board = fakeDealsApi(deals())
     const id = idOf(board, 'Третя')
