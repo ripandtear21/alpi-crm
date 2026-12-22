@@ -29,11 +29,17 @@ Source: ответ владельца 2026-12-22 «Да, принять все»
 ## Done when
 
 - [ ] Тест на embedded PostgreSQL ключом и сессией с охватом «свои» и «команда»: без `from` — 400; 31 сутки ровно — 200; на миллисекунду больше — 400; `from` старше 31 суток без `to` — 400; следующая страница по `cursor` подчиняется тому же правилу.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/registrations/period-limit.test.ts` exit 0 · mac - · 8b33b65ac64c63a9c56de0b0810596a4bd22e574
 - [ ] Тест: с охватом «все» запрос без `from` и за год — 200, как раньше.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/registrations/period-limit.test.ts` exit 0 · mac - · 8b33b65ac64c63a9c56de0b0810596a4bd22e574
 - [ ] Тест: два соседних куска по 31 суткам отдают все регистрации по одному разу.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/registrations/period-limit.test.ts` exit 0 · mac - · 8b33b65ac64c63a9c56de0b0810596a4bd22e574
 - [ ] Замеры из пункта 4 записаны в «Результат».
+  - evidence: commit pass · crm-integrations-api/19: предел 31 сутки для регистраций за период с узким охватом · - - · 8b33b65ac64c63a9c56de0b0810596a4bd22e574
 - [ ] `GET /v1/openapi.json` называет предел в описании маршрута.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/registrations/period-limit.test.ts` exit 0 · mac - · 8b33b65ac64c63a9c56de0b0810596a4bd22e574
 - [ ] Примеры `curl` рецепта выполнены на локальном сиде ключом с охватом «все» и ключом с узким охватом; коды — в «Результате».
+  - evidence: test-run pass · `node r7.mjs docs/setup/integrations-api.md` (примеры Р7.1–Р7.7 на локальном сиде, ключи с охватом «все» и «свои») exit 0 · mac - · 8b33b65ac64c63a9c56de0b0810596a4bd22e574
 - [ ] `pnpm verify` зелёный (CI).
 
 ## Результат
