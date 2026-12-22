@@ -289,6 +289,13 @@ describe('название новой сделки приёма заявок', (
       expect((await register({ phone, form: FORM })).title).toBe(`Вигадана · ${FORM}`)
     })
 
+    it('то же, а в заявке вместо имени тот же телефон — в названии фамилия', async () => {
+      const { phone } = person()
+      const name = formatPhone(phone)
+      await createContact({ firstName: name, lastName: 'Вигадана', phones: [phone] })
+      expect((await register({ phone, name, form: FORM })).title).toBe(`Вигадана · ${FORM}`)
+    })
+
     it('прежний телефон поделён между именем и фамилией — «Без імені»', async () => {
       const { phone } = person()
       await createContact({ firstName: '+380', lastName: '67 765 43 21', phones: [phone] })

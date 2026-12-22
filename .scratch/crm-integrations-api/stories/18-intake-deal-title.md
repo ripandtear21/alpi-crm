@@ -46,7 +46,7 @@ function hasKeys(name: string): boolean {
 
 ## 4. Из чего складывается название
 
-Code: `apps/api/src/intake/process.ts:299-308` · key lines: 301, 305, 307
+Code: `apps/api/src/intake/process.ts:299-310` · key lines: 301, 305, 307, 309
 ```ts
   const keys = await contactKeys(trx, contact.id)
   const name = [contact.first_name, contact.last_name]
@@ -55,8 +55,10 @@ Code: `apps/api/src/intake/process.ts:299-308` · key lines: 301, 305, 307
   // Имя из заявки проверяется целиком, а у контакта оно обрезано: по остатку email не узнать.
   const typed = text.name?.slice(0, MAX_NAME_LENGTH) ?? ''
   const typedIsName = typed !== '' && !hasKeys(text.name ?? '')
+  // Имя-телефон (isKeyName) из name уже убрано: осталась фамилия, проверять полное имя незачем.
+  const whole = typedIsName || contact.first_name !== typed || isKeyName(typed, keys)
   let who = NAMELESS
-  if (name !== '' && !hasKeys(name) && (typedIsName || contact.first_name !== typed)) who = name
+  if (name !== '' && !hasKeys(name) && whole) who = name
   else if (typedIsName) who = typed
 ```
 
@@ -87,7 +89,7 @@ Code: `apps/api/src/openapi/intake.ts:27-27` · key lines: 27
 
 ## 7. Как проверено
 
-- `pnpm vitest run apps/api/src/intake/deal-title.test.ts` — exit 0, 42 теста; на коде до доработки падали 10.
+- `pnpm vitest run apps/api/src/intake/deal-title.test.ts` — exit 0, 43 теста; на коде до доработки падали 10, на коде без `isKeyName(typed, keys)` — один, с потерянной фамилией.
 - `pnpm vitest run apps/api/src/intake/registrations.test.ts` — exit 0, 30 тестов; изменено одно ожидание: телефон в названии стал «Без імені».
 - Остальные четыре файла тестов модуля `intake` — exit 0 без изменений.
 - `pnpm vitest run apps/api/src/http/http.test.ts` (документ OpenAPI) — exit 0.
@@ -101,7 +103,7 @@ Code: `apps/api/src/openapi/intake.ts:27-27` · key lines: 27
    - Строки: `apps/api/src/intake/process.ts:70-75`
 2. Почему имя из заявки проверяют целиком, хотя в название идут только первые 100 знаков?
    - Ответ: обрезанный посреди домена email уже не похож на email, и его кусок прошёл бы в название.
-   - Строки: `apps/api/src/intake/process.ts:303-307`
+   - Строки: `apps/api/src/intake/process.ts:303-309`
 3. Почему перед счётом цифр из имени убирают даты?
    - Ответ: в «22.12.2026 10:30» до двоеточия десять цифр, столько же, сколько в номере, и группа с датой стала бы «Без імені».
    - Строки: `apps/api/src/intake/process.ts:91-93`

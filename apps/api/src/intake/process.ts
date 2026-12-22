@@ -303,8 +303,10 @@ async function dealTitle(
   // Имя из заявки проверяется целиком, а у контакта оно обрезано: по остатку email не узнать.
   const typed = text.name?.slice(0, MAX_NAME_LENGTH) ?? ''
   const typedIsName = typed !== '' && !hasKeys(text.name ?? '')
+  // Имя-телефон (isKeyName) из name уже убрано: осталась фамилия, проверять полное имя незачем.
+  const whole = typedIsName || contact.first_name !== typed || isKeyName(typed, keys)
   let who = NAMELESS
-  if (name !== '' && !hasKeys(name) && (typedIsName || contact.first_name !== typed)) who = name
+  if (name !== '' && !hasKeys(name) && whole) who = name
   else if (typedIsName) who = typed
   const what =
     text.form ??
