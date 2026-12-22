@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { createDb, type Database, migrateToLatest } from '@alpi/db'
 import { startTestDatabase, type TestDatabase } from '@alpi/db/testing'
 import {
+  fullPermissions,
   PROJECT_HEADER,
   type ProjectAccess,
   type ProjectSummary,
@@ -375,7 +376,7 @@ describe('проекты и контекст проекта', () => {
       const inA = await both.api('GET', '/project/access', { project: projectA.id })
       expect(inA.status).toBe(200)
       const accessA = (await inA.json()) as ProjectAccess
-      expect(Object.keys(accessA).sort()).toEqual(['permissions', 'teamId', 'userId'])
+      expect(Object.keys(accessA).sort()).toEqual(['isAdmin', 'permissions', 'teamId', 'userId'])
       expect(accessA.userId).toBe(both.id)
       expect(accessA.teamId).toBeNull()
       // Менеджер: без «передачи сделок» и без удаления сделок.
@@ -398,6 +399,44 @@ describe('проекты и контекст проекта', () => {
         headers: { origin: ORIGIN, [PROJECT_HEADER]: projectA.id },
       })
       expect(anonymous.status).toBe(401)
+    })
+
+    it('/project/access отдаёт признак администратора — по роли текущего проекта, а не по набору прав (crm-filters/42)', async () => {
+      const accessOf = async (user: typeof both, projectId: string) => {
+        const res = await user.api('GET', '/project/access', { project: projectId })
+        expect(res.status).toBe(200)
+        return (await res.json()) as ProjectAccess
+      }
+      // Один пользователь: администратор в A, в B — роль, которой вручную включили все права.
+      const mixed = await signedInUser()
+      await addMember(projectA.id, mixed.id, 'admin')
+      const everything = await owner
+        .insertInto('role')
+        .values({
+          project_id: projectB.id,
+          name: 'Усі права',
+          permissions: JSON.stringify(fullPermissions()),
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      await owner
+        .insertInto('project_member')
+        .values({ project_id: projectB.id, user_id: mixed.id, role_id: everything.id })
+        .execute()
+
+      try {
+        const inA = await accessOf(mixed, projectA.id)
+        const inB = await accessOf(mixed, projectB.id)
+        expect(inA.isAdmin).toBe(true)
+        expect(inB.isAdmin).toBe(false)
+        expect(inB.permissions).toEqual(inA.permissions)
+      } finally {
+        // Другие тесты считают участников проектов.
+        await owner.deleteFrom('project_member').where('user_id', '=', mixed.id).execute()
+      }
+
+      expect((await accessOf(both, projectA.id)).isAdmin).toBe(false)
+      expect((await accessOf(both, projectB.id)).isAdmin).toBe(false)
     })
 
     it('/project/access отдаёт команду пользователя в текущем проекте; команда другого проекта не возвращается (crm-filters/31)', async () => {

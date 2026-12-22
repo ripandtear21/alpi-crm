@@ -1,4 +1,9 @@
-import { ROLE_TEMPLATES, type RolePermissions, type RoleTemplateKey } from '@alpi/shared'
+import {
+  fullPermissions,
+  ROLE_TEMPLATES,
+  type RolePermissions,
+  type RoleTemplateKey,
+} from '@alpi/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -497,6 +502,17 @@ describe('список сделок: «Видимість» окна фильт�
     const manager = fakeListsApi({ deals: [fakeDealRow()] }, role('manager'))
     manager.teamId = LIST_TEAM
     expect(await newFilterVisibilities(manager)).toEqual(['Особистий'])
+  }, 20_000)
+
+  it('роль со всеми правами, но не администратор — «Загальний фільтр» нет; администратор — есть (crm-filters/42)', async () => {
+    const member = fakeListsApi({ deals: [fakeDealRow()] }, fullPermissions())
+    expect(member.isAdmin).toBe(false)
+    expect(await newFilterVisibilities(member)).toEqual(['Особистий', 'Команда'])
+    cleanup()
+
+    const admin = fakeListsApi({ deals: [fakeDealRow()] })
+    expect(admin.isAdmin).toBe(true)
+    expect(await newFilterVisibilities(admin)).toEqual(['Особистий', 'Команда', 'Загальний фільтр'])
   }, 20_000)
 
   it('тимлид сохраняет стартовый фильтр проекта из редактора без ошибки: видимость прежняя, название и условия новые', async () => {

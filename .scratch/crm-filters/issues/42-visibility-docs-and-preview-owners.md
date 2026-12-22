@@ -1,7 +1,8 @@
 # Описание видимости фильтра проекта в API и быстрые фильтры в предпросмотре задач
 
 Type: task
-Status: open
+Status: claimed 2026-12-22T12:42Z
+Branch: crm-filters/42
 Blocked by: None — can start immediately
 Risk: —
 Source: находки проверяющих crm-filters/41 (PR #216) и crm-filters/39 (PR #218), 2026-12-05

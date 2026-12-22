@@ -1090,6 +1090,90 @@ describe('экран «Задачі»: «Попередній перегляд»
   })
 })
 
+describe('экран «Задачі»: «Попередній перегляд» и отбор панели (тикет crm-filters/42)', () => {
+  /** «+ Новий фільтр» с условием «Тип = `type`». */
+  async function openEditor(type: string) {
+    await userEvent.click(await screen.findByRole('button', { name: /^Фільтр: / }))
+    const popup = await screen.findByRole('dialog', { name: 'Фільтр' })
+    await userEvent.click(within(popup).getByRole('button', { name: '+ Новий фільтр' }))
+    const editor = await screen.findByRole('dialog', { name: 'Новий фільтр' })
+    await userEvent.click(
+      within(editor).getAllByRole('button', { name: 'Додати умову' })[0] as HTMLElement,
+    )
+    await userEvent.selectOptions(
+      within(editor).getByRole('combobox', { name: "Об'єкт" }),
+      objectOf('tasks', 'type'),
+    )
+    await userEvent.selectOptions(within(editor).getByRole('combobox', { name: 'Поле' }), 'type')
+    await userEvent.selectOptions(within(editor).getByRole('combobox', { name: 'Значення' }), type)
+    return editor
+  }
+
+  /** Число и темы предпросмотра. */
+  async function preview(editor: HTMLElement) {
+    await userEvent.click(within(editor).getByRole('button', { name: 'Попередній перегляд' }))
+    const region = await within(editor).findByRole('region', { name: 'Попередній перегляд' })
+    const count = await within(region).findByText(/^\d+ задач/)
+    const subjects = within(region)
+      .getAllByRole('row')
+      .slice(1)
+      .map((row) => within(row).getAllByRole('cell')[0]?.textContent ?? '')
+    return { count: count.textContent ?? '', subjects }
+  }
+
+  /** Счётчик списка — тот же текст, что число предпросмотра. */
+  const listCount = () => document.querySelector('.tasks-count')?.textContent
+
+  it('«Власники: Я» и период: число предпросмотра равно числу списка после «Застосувати» и после «Зберегти»', async () => {
+    renderPage()
+    await shownSubjects()
+    await userEvent.click(quick('Сьогодні'))
+    await expectSubjects(['Сьогоднішній дзвінок', 'Кілька днів'])
+    expect(screen.getByRole('button', { name: 'Фільтр: Я' })).toBeTruthy()
+
+    // Сегодняшние звонки: фильтр заменит «Я» меню, период останется — с задачей Олени.
+    const expected = ['Сьогоднішній дзвінок', 'Кілька днів', 'Задача Олени']
+    const editor = await openEditor('Дзвінок')
+    const shown = await preview(editor)
+    expect(shown.count).toBe('3 задачі')
+    expect([...shown.subjects].sort()).toEqual([...expected].sort())
+    await userEvent.click(within(editor).getByRole('button', { name: 'Застосувати' }))
+    await expectSubjects(expected)
+    await waitFor(() => expect(listCount()).toBe(shown.count))
+
+    // Снова «Я» и «Зберегти»: фильтр — пункт меню, число то же.
+    await choose('Власники', 'Я')
+    await expectSubjects(['Сьогоднішній дзвінок', 'Кілька днів'])
+    const again = await openEditor('Дзвінок')
+    expect((await preview(again)).count).toBe(shown.count)
+    await userEvent.type(within(again).getByLabelText('Назва фільтра'), 'Дзвінки')
+    await userEvent.click(within(again).getByRole('button', { name: 'Зберегти' }))
+    expect(await screen.findByRole('button', { name: 'Фільтр: Дзвінки' })).toBeTruthy()
+    await expectSubjects(expected)
+    await waitFor(() => expect(listCount()).toBe(shown.count))
+  })
+
+  it('чип типа, «Прострочено» и быстрое условие идут в предпросмотр так же, как в список', async () => {
+    const mine = JSON.stringify([{ field: 'owner', op: 'eq', value: 'me' }])
+    renderPage({ search: { owner: 'all', q: mine } })
+    await shownSubjects()
+    await userEvent.click(typeChip('Дзвінок'))
+    await userEvent.click(quick('Прострочено'))
+    await expectSubjects(['Вчорашній дзвінок'])
+
+    const editor = await openEditor('Дзвінок')
+    expect(await preview(editor)).toEqual({ count: '1 задача', subjects: ['Вчорашній дзвінок'] })
+    const asked = screenApi.calls.list.at(-1) as TasksScreenQuery
+    await userEvent.click(within(editor).getByRole('button', { name: 'Застосувати' }))
+    await waitFor(() => expect(screenApi.calls.list.at(-1)).not.toBe(asked))
+    await expectSubjects(['Вчорашній дзвінок'])
+    // Один и тот же запрос: период, просрочка, типы, `done` и дерево условий.
+    expect(screenQueryParams(screenApi.calls.list.at(-1) as TasksScreenQuery).toString()).toBe(
+      screenQueryParams(asked).toString(),
+    )
+  })
+})
+
 describe('экран «Задачі»: колонки Pipedrive и выделение строк (тикет crm-pipedrive-look/36)', () => {
   /** Подписи столбцов таблицы задач по порядку (без столбца выбора строк). */
   async function headers(): Promise<string[]> {

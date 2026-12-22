@@ -32,7 +32,12 @@ function fakeFetch(role: RoleTemplateKey, alerts: WebhookAlert[]) {
   return vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input)
     if (url === '/api/project/access') {
-      return Response.json({ userId: 'u1', permissions: permissionsOf(role) })
+      return Response.json({
+        userId: 'u1',
+        teamId: null,
+        isAdmin: role === 'admin',
+        permissions: permissionsOf(role),
+      })
     }
     if (url === '/api/v1/webhook-endpoints/alerts') return Response.json(alerts)
     return new Response(null, { status: 404 })

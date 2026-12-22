@@ -102,9 +102,9 @@ export function currentProjectRoutes() {
           .executeTakeFirstOrThrow()
         return c.json<CurrentProject>({ ...project, pipedriveMirror: pipedrive_mirror })
       })
-      // Права самого пользователя в текущем проекте (роль участника) и его команда: интерфейс
-      // прячет по ним кнопки, на которые нет права. Только свои права и только этого проекта —
-      // сервер всё равно проверяет каждый запрос сам.
+      // Права самого пользователя в текущем проекте (роль участника), его команда и признак
+      // администратора: интерфейс прячет по ним кнопки, на которые нет права. Только свои права и
+      // только этого проекта — сервер всё равно проверяет каждый запрос сам.
       .get('/access', async (c) => {
         const userId = c.get('session').user.id
         const access = await loadMemberAccess(c.get('db'), userId)
@@ -121,6 +121,7 @@ export function currentProjectRoutes() {
         return c.json<ProjectAccess>({
           userId,
           teamId: member?.team_id ?? null,
+          isAdmin: access.isAdmin,
           permissions: access.permissions,
         })
       })

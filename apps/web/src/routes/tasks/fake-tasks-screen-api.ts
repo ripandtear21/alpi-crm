@@ -233,7 +233,12 @@ export function fakeTasksScreenApi(
       return structuredClone(options.pipelines ?? [])
     },
     async access() {
-      return { userId: context.me, teamId: null, permissions: structuredClone(api.permissions) }
+      return {
+        userId: context.me,
+        teamId: null,
+        isAdmin: false,
+        permissions: structuredClone(api.permissions),
+      }
     },
     async columns() {
       return api.savedColumns === null ? null : [...api.savedColumns]

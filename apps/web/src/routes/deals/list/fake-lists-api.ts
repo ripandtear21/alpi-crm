@@ -184,6 +184,11 @@ export interface FakeListsApi extends ListsApi {
   permissions: RolePermissions
   /** Своя команда в ответе `GET /project/access` (тикет crm-filters/31); null — без команды. */
   teamId: string | null
+  /**
+   * Администратор ли пользователь в ответе `GET /project/access`. По умолчанию — да, а с правами,
+   * заданными тестом, — нет: так выглядит обычная роль, и со всеми правами тоже.
+   */
+  isAdmin: boolean
   /** Размер страницы списка (курсор — смещение). */
   pageSize: number
   /** Сколько записей массовая операция обрабатывает за один опрос. */
@@ -379,7 +384,7 @@ export function matchesFilter(
 
 export function fakeListsApi(
   initial: Partial<FakeListsApi['rows']> = {},
-  permissions: RolePermissions = fullPermissions(),
+  permissions?: RolePermissions,
 ): FakeListsApi {
   const jobs = new Map<string, BulkJob & { ids: string[]; params: Record<string, unknown> }>()
   /** Дерево выдачи: `filter` и условия сохранённого фильтра `filterId` через «І», как у API. */
@@ -419,15 +424,21 @@ export function fakeListsApi(
     columnSaves: [],
     failColumns: null,
     failColumnSaves: null,
-    permissions,
+    permissions: permissions ?? fullPermissions(),
     teamId: LIST_TEAM,
+    isAdmin: permissions === undefined,
     pageSize: 50,
     bulkStep: 1000,
     failNext: null,
     stageRequirements: {},
 
     async access() {
-      return { userId: LIST_ME.id, teamId: api.teamId, permissions: api.permissions }
+      return {
+        userId: LIST_ME.id,
+        teamId: api.teamId,
+        isAdmin: api.isAdmin,
+        permissions: api.permissions,
+      }
     },
     async pipelines() {
       return PIPELINES

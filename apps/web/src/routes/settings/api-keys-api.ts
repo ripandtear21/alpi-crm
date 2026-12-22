@@ -77,7 +77,7 @@ export function createApiKeysApi(
     reissue: (projectId, keyId) => send(projectId, 'POST', `/v1/api-keys/${keyId}/reissue`),
     revoke: (projectId, keyId) => send(projectId, 'POST', `/v1/api-keys/${keyId}/revoke`),
     async isAdmin(projectId) {
-      // Признак «администратор» API отдаёт только у роли (`GET /roles`): своя роль — по своей
+      // Признак «администратор» — у своей роли (`GET /roles`), а своя роль — по своей
       // строке в списке участников. Оба списка — право «пользователи и роли», которое у
       // администратора есть всегда; отказ 403 значит «не администратор». Кнопку прячет экран,
       // проверяет каждый запрос всё равно сервер (403 UNDO_FORBIDDEN).
