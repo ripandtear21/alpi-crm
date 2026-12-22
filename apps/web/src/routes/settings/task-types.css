@@ -17,6 +17,16 @@
   width: 100%;
 }
 
+/* Без права менять типы колонки действий нет: значок и название — на одной оси, длинное название
+   переносится, а не уходит за край экрана. */
+.task-types__icon {
+  vertical-align: middle;
+}
+
+.task-types__name:last-child {
+  white-space: normal;
+}
+
 .task-types__name > .directory__rename {
   display: inline-flex;
   flex-wrap: nowrap;
@@ -35,7 +45,8 @@
   color: var(--ink-3);
 }
 
-/* Действия — у правого края строки, как в Pipedrive. */
-.task-types :is(th, td):last-child {
+/* Действия — у правого края строки, как в Pipedrive. Именно третья колонка: без права менять типы
+   последней становится название. */
+.task-types :is(th, td):nth-child(3) {
   text-align: right;
 }
