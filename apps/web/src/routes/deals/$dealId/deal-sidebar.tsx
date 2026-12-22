@@ -56,6 +56,7 @@ import { Button } from '../../../ui/button.tsx'
 import { Combobox, type ComboboxOption } from '../../../ui/combobox.tsx'
 import { Input, Select } from '../../../ui/field.tsx'
 import { Menu } from '../../../ui/menu.tsx'
+import { PhoneNumber } from '../../../ui/phone-number.tsx'
 import {
   type ContactCard,
   DEAL_CURRENCIES,
@@ -83,7 +84,8 @@ export const contactName = (contact: ContactCard) =>
   [contact.firstName, contact.lastName].filter(Boolean).join(' ')
 
 function contactOption(contact: ContactCard): ComboboxOption {
-  const hint = contact.phones[0] ?? contact.emails[0]
+  const phone = contact.phones[0]
+  const hint = phone ? <PhoneNumber value={phone} raw /> : contact.emails[0]
   return hint
     ? { id: contact.id, label: contactName(contact), hint }
     : { id: contact.id, label: contactName(contact) }

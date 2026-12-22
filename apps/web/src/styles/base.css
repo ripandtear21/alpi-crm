@@ -108,6 +108,11 @@ a:focus-visible {
   color: var(--ink-3);
   letter-spacing: -0.005em;
 }
+/* Номер телефона (ui/phone-number.tsx) не рвётся посередине строки: решение владельца
+ * 2026-12-02, тикет crm-build/19. Tailwind в проекте нет, класс объявлен здесь. */
+.whitespace-nowrap {
+  white-space: nowrap;
+}
 kbd {
   font: 500 var(--fs-label) var(--ff-meta);
   padding: 2px 6px;

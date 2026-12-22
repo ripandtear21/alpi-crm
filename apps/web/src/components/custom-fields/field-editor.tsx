@@ -12,6 +12,7 @@ import { useFormat } from '../../format/format-provider.tsx'
 import { Badge } from '../../ui/badge.tsx'
 import { Checkbox } from '../../ui/checkbox.tsx'
 import { Input, Select, Textarea } from '../../ui/field.tsx'
+import { PhoneNumber } from '../../ui/phone-number.tsx'
 import {
   type FieldDraft,
   isEmptyFieldValue,
@@ -130,7 +131,11 @@ export function FieldValueView({
   const text = format(field, value, members)
   switch (field.type) {
     case 'phone':
-      return <a href={`tel:${String(value)}`}>{text}</a>
+      return (
+        <a href={`tel:${String(value)}`}>
+          <PhoneNumber value={String(value)} />
+        </a>
+      )
     case 'email':
       return <a href={`mailto:${String(value)}`}>{text}</a>
     case 'url': {

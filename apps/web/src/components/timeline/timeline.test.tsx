@@ -89,4 +89,28 @@ describe('Журнал змін без описания экрана', () => {
       'Телефони: — → +380 70 600 0010',
     ])
   })
+
+  // Тикет crm-build/19: в узкой колонке номер не рвётся по пробелам; перенос — между номерами.
+  it('каждый телефон — отдельный элемент без переноса, запятая между ними', async () => {
+    await renderHistory([
+      change(1, 'phones', ['+380706000010', 'не номер'], ['+48601234567', '+380501112233']),
+    ])
+    const values = [...document.querySelectorAll('.timeline__change b')]
+    expect(
+      values.map((value) => [...value.children].map((n) => [n.className, n.textContent])),
+    ).toEqual([
+      [
+        ['whitespace-nowrap', '+380 70 600 0010'],
+        ['whitespace-nowrap', 'не номер'],
+      ],
+      [
+        ['whitespace-nowrap', '+48 601 234 567'],
+        ['whitespace-nowrap', '+380 50 111 2233'],
+      ],
+    ])
+    expect(values.map((value) => value.textContent)).toEqual([
+      '+380 70 600 0010, не номер',
+      '+48 601 234 567, +380 50 111 2233',
+    ])
+  })
 })

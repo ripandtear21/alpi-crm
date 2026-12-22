@@ -1,6 +1,7 @@
 import { type FieldEntity, fieldName } from '@alpi/shared'
 import { useQuery } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
+import { PhoneNumber } from '../../ui/phone-number.tsx'
 import type { TimelineItem } from '../timeline/timeline-api.ts'
 import { fieldsQueryKey, membersQueryKey } from './custom-field-groups.tsx'
 import { useCustomFieldsApi } from './custom-fields-api.tsx'
@@ -45,10 +46,15 @@ export function useDescribeCustomChange(
     const field = fields.data?.find((item) => item.code === code)
     if (!field) return null
     const memberList = members.data ?? null
+    const shown = (value: unknown) =>
+      field.type === 'phone' && typeof value === 'string' && value !== '' ? (
+        <PhoneNumber value={value} />
+      ) : (
+        format(field, value, memberList)
+      )
     return (
       <>
-        {fieldName(field, locale)}: <b>{format(field, change.before, memberList)}</b> →{' '}
-        <b>{format(field, change.after, memberList)}</b>
+        {fieldName(field, locale)}: <b>{shown(change.before)}</b> → <b>{shown(change.after)}</b>
       </>
     )
   }

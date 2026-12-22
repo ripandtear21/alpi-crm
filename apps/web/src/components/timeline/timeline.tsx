@@ -1,4 +1,4 @@
-import { formatPhone, isNoteEmpty, noteImageSrc } from '@alpi/shared'
+import { isNoteEmpty, noteImageSrc } from '@alpi/shared'
 import {
   type QueryKey,
   useInfiniteQuery,
@@ -27,6 +27,7 @@ import { cx } from '../../ui/cx.ts'
 import { Progress } from '../../ui/feedback.tsx'
 import { Field, Input } from '../../ui/field.tsx'
 import { Menu, type MenuItem } from '../../ui/menu.tsx'
+import { PhoneList } from '../../ui/phone-number.tsx'
 import { Tabs } from '../../ui/tabs.tsx'
 import { NoteEditor, type NoteImages } from '../note-editor/note-editor.tsx'
 import { NoteHtml } from '../note-editor/note-html.tsx'
@@ -550,16 +551,15 @@ function RawChange({ field, before, after }: NonNullable<TimelineItem['change']>
       </>
     )
   }
-  const shown = (value: unknown): string => {
+  const shown = (value: unknown): ReactNode => {
     if (value === null || value === undefined || value === '') return '—'
     switch (field) {
       case 'possibleDuplicate':
         return value ? t('values.yes') : t('values.no')
       case 'phones':
-        // Как в карточке контакта: formatPhone; не номер он возвращает как есть.
-        return Array.isArray(value)
-          ? value.map((phone) => formatPhone(String(phone))).join(', ') || '—'
-          : formatPhone(String(value))
+        // Как в карточке контакта; не номер — как есть. Номер внутри не переносится.
+        if (Array.isArray(value) && value.length === 0) return '—'
+        return <PhoneList values={(Array.isArray(value) ? value : [value]).map(String)} />
       case 'emails':
         return Array.isArray(value) ? value.join(', ') || '—' : String(value)
       case 'language':

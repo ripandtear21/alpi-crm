@@ -5,7 +5,7 @@ import {
   useQueryClient,
 } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { useState } from 'react'
+import { Fragment, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useCurrentProject } from '../../components/project-switcher/current-project.tsx'
 import { useFormat } from '../../format/format-provider.tsx'
@@ -15,6 +15,7 @@ import { Badge } from '../../ui/badge.tsx'
 import { Button } from '../../ui/button.tsx'
 import { Dialog } from '../../ui/dialog.tsx'
 import { EmptyState, Notice, Skeleton } from '../../ui/feedback.tsx'
+import { PhoneNumber } from '../../ui/phone-number.tsx'
 import { Tabs } from '../../ui/tabs.tsx'
 import { DealPairs, swapDealPair } from '../contacts/merge/merge-dialog.tsx'
 import type { DealPairPreview } from '../contacts/merge/merges-api.tsx'
@@ -172,6 +173,18 @@ function GroupList({
   )
 }
 
+const hasKeys = (record: DuplicateContact) => record.phones.length + record.emails.length > 0
+
+/** Телефоны и email контакта через « · »; номер внутри не переносится (тикет crm-build/19). */
+function RecordKeys({ record }: { record: DuplicateContact }) {
+  return [...record.phones, ...record.emails].map((key, index) => (
+    <Fragment key={key}>
+      {index > 0 && ' · '}
+      {index < record.phones.length ? <PhoneNumber value={key} raw /> : key}
+    </Fragment>
+  ))
+}
+
 function RecordLine({ record, code }: { record: GroupRecord; code: string }) {
   const { t } = useTranslation('duplicates')
   if (isContact(record)) {
@@ -181,7 +194,7 @@ function RecordLine({ record, code }: { record: GroupRecord; code: string }) {
           {recordName(record)}
         </Link>
         <span className="duplicates__meta">
-          {[...record.phones, ...record.emails].join(' · ') || t('record.noKeys')}
+          {hasKeys(record) ? <RecordKeys record={record} /> : t('record.noKeys')}
         </span>
       </>
     )
@@ -517,8 +530,12 @@ function MergeDialog({
                     {t('merge.created', {
                       date: format.formatDate(record.createdAt),
                     })}
-                    {isContact(record) &&
-                      [...record.phones, ...record.emails].map((key) => ` · ${key}`).join('')}
+                    {isContact(record) && hasKeys(record) && (
+                      <>
+                        {' · '}
+                        <RecordKeys record={record} />
+                      </>
+                    )}
                   </span>
                 </span>
               </label>
