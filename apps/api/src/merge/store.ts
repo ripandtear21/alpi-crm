@@ -14,6 +14,9 @@ import {
   type MergeEntity,
   type MergePair,
   type MovedItem,
+  moved,
+  skipped,
+  type UndoSkip,
 } from './registry.ts'
 
 // Запись слияния и перешедшее (таблицы merge_record и merge_moved_item, migrations/0026_merge.ts)
@@ -81,20 +84,47 @@ export function readMergedId(
 const customCode = (item: MovedItem) => (item.field ?? '').slice('custom.'.length)
 const isCustom = (item: MovedItem) => item.field?.startsWith('custom.') ?? false
 
+/** `items` без пользовательских полей, которых роль не видит (fields/values.ts, visibleCustom). */
+async function withoutHidden<Item extends MovedItem>(
+  ctx: MergeContext,
+  entity: MergeEntity,
+  items: readonly Item[],
+): Promise<Item[]> {
+  const [visible = {}] = await visibleCustom(ctx, entity, [
+    Object.fromEntries(items.filter(isCustom).map((item) => [customCode(item), item.value])),
+  ])
+  return items.filter((item) => !isCustom(item) || Object.hasOwn(visible, customCode(item)))
+}
+
 /**
  * Заполняемые поля для предпросмотра: пользовательские поля скрытых от роли групп в него не
  * попадают (но переходят).
  */
-export async function previewFields(
+export const previewFields = (
   ctx: MergeContext,
   entity: MergeEntity,
   items: readonly MovedItem[],
-): Promise<MovedItem[]> {
-  const fields = items.filter((item) => item.kind === 'field')
-  const [visible = {}] = await visibleCustom(ctx, entity, [
-    Object.fromEntries(fields.filter(isCustom).map((item) => [customCode(item), item.value])),
-  ])
-  return fields.filter((item) => !isCustom(item) || Object.hasOwn(visible, customCode(item)))
+): Promise<MovedItem[]> =>
+  withoutHidden(
+    ctx,
+    entity,
+    items.filter((item) => item.kind === 'field'),
+  )
+
+/**
+ * Невернувшееся для ответа отката (тикет crm-integrations-api/29): поля, которых нет и в
+ * предпросмотре, — одной строкой `hidden_field` без кода, значения и числа полей. Журнал проекта
+ * пишет `skips` целиком.
+ */
+export async function visibleSkips(
+  ctx: MergeContext,
+  entity: MergeEntity,
+  skips: readonly UndoSkip[],
+): Promise<UndoSkip[]> {
+  const visible = await withoutHidden(ctx, entity, skips)
+  return visible.length === skips.length
+    ? visible
+    : [...visible, skipped(moved('hidden_field', {}), 'changed')]
 }
 
 /** Состояние записи для истории: ответ API и все пользовательские поля (без фильтра роли). */

@@ -28,6 +28,7 @@ import {
   movedItems,
   type Snapshot,
   undoRefusal,
+  visibleSkips,
 } from './store.ts'
 
 // Ядро слияния сделок и его отката (тикет crm-intake/02): проверки пары, слияние, откат. Общее
@@ -229,7 +230,10 @@ export interface DealUndoResult {
   merge: MergeView
   deal: DealView
   mergedDeal: DealView
-  /** Что не вернулось: удалено (`gone`) или изменено после слияния (`changed`). */
+  /**
+   * Что не вернулось: удалено (`gone`) или изменено после слияния (`changed`); поля, которых роль
+   * не видит, — без кода и значения (merge/store.ts, visibleSkips).
+   */
   skipped: UndoSkip[]
 }
 
@@ -363,5 +367,10 @@ export async function undoDealMerge(
   })
   const [merge] = await mergeViews(ctx.db, [undone])
   if (!merge) throw new Error('слияние пропало в той же транзакции')
-  return ok({ merge, deal: survivorAfter.view, mergedDeal: mergedAfter.view, skipped })
+  return ok({
+    merge,
+    deal: survivorAfter.view,
+    mergedDeal: mergedAfter.view,
+    skipped: await visibleSkips(ctx, 'deal', skipped),
+  })
 }

@@ -2,6 +2,7 @@ import { can } from '@alpi/shared'
 import { sql } from 'kysely'
 import type { Ctx } from '../contacts/http.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
+import { shownName } from '../contacts/shown-name.ts'
 import { dealInScope } from '../deals/scope.ts'
 import { requestAccess } from '../middleware/permissions.ts'
 import { requestViewer } from '../roles/scope.ts'
@@ -10,9 +11,10 @@ import { requestViewer } from '../roles/scope.ts'
 // и фамилия, организация — название. Название получает только запись, которую автор запроса
 // видит сам, по тем же правилам, что корзина (trash/routes.ts): право «смотреть» её часть
 // системы и охват чтения; слитая сделка и слитый контакт скрыты. Запись в корзине в охвате —
-// с названием, как в списке корзины. Удалённая окончательно, вне охвата и другие виды записей
-// (заметка, файл, товар сделки) — без названия: клиент показывает начало id, и отчёт чужого
-// отката (его видит администратор) не выдаёт больше, чем карточки.
+// с названием, но телефон или email в имени контакта из корзины закрыт, как в списке сделок
+// (contacts/shown-name.ts, тикет crm-integrations-api/29). Удалённая окончательно, вне охвата и
+// другие виды записей (заметка, файл, товар сделки) — без названия: клиент показывает начало id,
+// и отчёт чужого отката (его видит администратор) не выдаёт больше, чем карточки.
 
 /** Ключ записи в карте названий. */
 export const titleKey = (entityType: string, entityId: string) => `${entityType}:${entityId}`
@@ -55,12 +57,11 @@ export async function recordTitles(
       ...(
         await db
           .selectFrom('contact')
-          .select('id')
-          .select(sql<string>`concat_ws(' ', contact.first_name, contact.last_name)`.as('title'))
+          .select(['id', 'first_name', 'last_name', 'deleted_at'])
           .where('id', 'in', contacts)
           .where((eb) => contactScopePredicate(eb, permissions.scopes.contacts.read, viewer))
           .execute()
-      ).map((row) => ({ id: titleKey('contact', row.id), title: row.title })),
+      ).map((row) => ({ id: titleKey('contact', row.id), title: shownName(row) })),
     )
   }
   if (organizations.length > 0 && can(permissions, 'organizations', 'view')) {

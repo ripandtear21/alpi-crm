@@ -50,7 +50,10 @@ export interface MovedItem {
 /** Почему перешедшее не вернулось: удалено окончательно или изменено после слияния. */
 export type UndoSkipReason = 'gone' | 'changed'
 
-/** Что откат не вернул — показывается в итоге отката. */
+/**
+ * Что откат не вернул — показывается в итоге отката. В ответе API вместо своих полей, которых
+ * роль не видит, — одна строка вида `hidden_field` (merge/store.ts, visibleSkips).
+ */
 export interface UndoSkip extends MovedItem {
   reason: UndoSkipReason
 }
