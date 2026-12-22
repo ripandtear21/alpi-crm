@@ -1,7 +1,8 @@
 # Строки товаров сдвигают время изменения сделки
 
 Type: task
-Status: open
+Status: claimed 2026-12-22T00:46Z
+Branch: crm-integrations-api/20
 Blocked by: 19
 Source: ответ владельца 2026-12-22 «Да, принять все» (передан сессией worfy master) на вопрос 6 финального отчёта эпика; находка тикета 15 (PR #382)
 
@@ -27,11 +28,33 @@ Source: ответ владельца 2026-12-22 «Да, принять все»
 ## Done when
 
 - [ ] Тест на embedded PostgreSQL ключом и сессией: `POST`, `PUT` и `DELETE` строки сдвигают `updatedAt` сделки; выгрузка по `updatedAt` после оплаты строкой отдаёт сделку.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/lines-touch.test.ts` exit 0 · mac - · f384cc3a0b1afe367ab19ed1de08ff569bf0bf2e
 - [ ] Тест: повтор с тем же `Idempotency-Key` и отказ `updatedAt` не сдвигают.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/lines-touch.test.ts` exit 0 · mac - · f384cc3a0b1afe367ab19ed1de08ff569bf0bf2e
 - [ ] Тест: перенос строк товаров из Pipedrive `updated_at` сделки не меняет.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/lines-touch.test.ts` exit 0 · mac - · f384cc3a0b1afe367ab19ed1de08ff569bf0bf2e
 - [ ] Тест: откат ключа за период, который удалил строку, сдвигает `updatedAt`; отчёт отката прежний.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/lines-touch.test.ts` exit 0 · mac - · f384cc3a0b1afe367ab19ed1de08ff569bf0bf2e
 - [ ] В `docs/setup/integrations-api.md` нет предупреждений о строках товаров, перечень верен.
+  - evidence: commit pass · crm-integrations-api/20: строка товара сдвигает время изменения сделки · - - · f384cc3a0b1afe367ab19ed1de08ff569bf0bf2e
 - [ ] Прежние тесты модулей `deals`, `history`, `merge`, `pipedrive-sync` (строки товаров) проходят; изменённое ожидание названо в «Результате».
+  - evidence: test-run pass · `pnpm vitest run <файл>` по одному файлу: deals, history, merge, registrations, deal-products, purchases, cli/seed exit 0 · mac - · f384cc3a0b1afe367ab19ed1de08ff569bf0bf2e
 - [ ] `pnpm verify` зелёный (CI).
 
 ## Результат
+
+**Сделано.** Добавление, изменение и удаление строки товара сдвигают `updated_at` сделки. Правка одна — `changeLines` в `apps/api/src/deals/lines.ts`, без миграции. Ответ `POST` и `PUT` несёт уже новое время.
+
+- **Все пути через `changeLines`.** Маршруты строк (`apps/api/src/deals/deals.ts`) зовут `addLine`, `updateLine` и `removeLine` для сессии и ключа. Откат ключа за период удаляет строку той же `removeLine` (`apps/api/src/history/key-undo/parts.ts`), поэтому `history/**` править не пришлось. Добавлять строки откат не умеет: поле `products` он отмечает «не відкочується», как и раньше.
+- **Мимо `changeLines`** в `deal_product` пишут перенос из Pipedrive, seed и слияние сделок. Они ведут себя как раньше.
+- **Не сдвигают:** отказы 404, 409 и 422, повтор с тем же `Idempotency-Key` и `PUT` с прежними значениями. События `deal.updated` нет, в истории — только `products`.
+- **Руководство** (`docs/setup/integrations-api.md`): предупреждения убраны из рецепта 2 и таблицы «чего нет», в рецепте 7 строки товаров перешли в перечень того, что сдвигает.
+- **Прежние тесты** проходят, ни одно ожидание не изменилось.
+
+**Что ещё меняется вместе с временем.** От `updated_at` считаются застоявшиеся сделки, условие «Час оновлення» и сортировка по нему. Теперь правка строки товара поднимает сделку в такой сортировке и снимает отметку «застоялась», как заметка.
+
+**Комментарии, которые остались без строк товаров.** Файлы вне списка тикета, и бриф запретил их трогать: `apps/api/src/deals/openapi.ts` (описание `updatedAt` в OpenAPI) и `apps/api/src/deals/board.ts` (комментарий у `updatedAt`). ADR 0003, дополнение 2026-12-03, тоже перечисляет только заметку, файл и задачу. Комментарий миграции `0040_deal_touch.ts` описывает её триггеры и верен.
+
+**Дополнительно, из проверки тикета 19.** В `apps/api/src/registrations/period-limit.test.ts` добавлен читатель с правами на сделки `{ read: 'all', write: 'own' }`: запрос без `from` даёт 200. Код маршрута не менялся. Если взять охват изменения вместо охвата чтения, тест красный.
+
+**Мутанты** в копии дерева, все четыре красные: сдвиг и без изменений; ответ со старым временем; триггер на `deal_product` вместо кода (падает и тест переноса из Pipedrive); охват изменения вместо чтения у регистраций.
