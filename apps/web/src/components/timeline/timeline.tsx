@@ -33,6 +33,7 @@ import { NoteEditor, type NoteImages } from '../note-editor/note-editor.tsx'
 import { NoteHtml } from '../note-editor/note-html.tsx'
 import { projectQueryKey, useProjectCode } from '../project-switcher/current-project.tsx'
 import { TaskForm } from '../task-form/task-form.tsx'
+import { rawValue } from './raw-value.ts'
 import {
   MAX_FILE_BYTES,
   MAX_PINNED_NOTES,
@@ -140,9 +141,14 @@ export interface TimelineProps {
   canDeleteOthers: boolean
   /**
    * Текст изменения поля записи; без него или если он вернул null — «поле: было → стало»
-   * подписями ленты (RawChange), незнакомое поле — как есть.
+   * подписями ленты (RawChange), незнакомое поле — как есть. `items` — загруженные записи ленты,
+   * новые сверху: все записи новее `item` в них есть.
    */
-  describeChange?: (change: NonNullable<TimelineItem['change']>) => ReactNode
+  describeChange?: (
+    change: NonNullable<TimelineItem['change']>,
+    item: TimelineItem,
+    items: readonly TimelineItem[],
+  ) => ReactNode
   /** Блок между панелью ввода и историей («Фокус» карточки). */
   focus?: ReactNode
 }
@@ -393,6 +399,7 @@ function History(
           <TimelineRow
             key={`${item.kind}-${item.id}`}
             item={item}
+            items={items}
             pinned={item.kind === 'note' && pinnedIds.has(item.id)}
             {...props}
           />
@@ -415,11 +422,16 @@ function History(
 const ICONS: Record<TimelineKind, string> = { note: '✎', file: '⎙', change: '↻', task: '✓' }
 
 function TimelineRow(
-  props: TimelineProps & { item: TimelineItem; pinned: boolean; onChanged: () => void },
+  props: TimelineProps & {
+    item: TimelineItem
+    items: readonly TimelineItem[]
+    pinned: boolean
+    onChanged: () => void
+  },
 ) {
   const { t } = useTranslation('timeline')
   const format = useFormat()
-  const { item, pinned, currentUserId, canWrite, canDeleteOthers } = props
+  const { item, items, pinned, currentUserId, canWrite, canDeleteOthers } = props
   const when = format.formatDateTime(item.occurredAt)
   const own = item.actorId !== null && item.actorId === currentUserId
   // Своё меняет и удаляет тот, кто может менять запись; чужое удаляет право «удалять».
@@ -437,9 +449,10 @@ function TimelineRow(
           <FileBody {...props} file={item.file} canDelete={canDelete} />
         )}
         {item.kind === 'change' && item.change && (
-          <p className="timeline__change">
-            {props.describeChange?.(item.change) ?? <RawChange {...item.change} />}
-          </p>
+          // div, а не p: описание изменения может быть списком (товары сделки).
+          <div className="timeline__change">
+            {props.describeChange?.(item.change, item, items) ?? <RawChange {...item.change} />}
+          </div>
         )}
         {item.kind === 'task' && item.task && <TaskBody task={item.task} />}
         {item.kind === 'change' && item.change?.operation?.kind === 'undo' && (
@@ -543,11 +556,10 @@ const isKnown = (field: string): field is KnownField =>
 function RawChange({ field, before, after }: NonNullable<TimelineItem['change']>) {
   const { t } = useTranslation('timeline')
   const format = useFormat()
-  const raw = (value: unknown) => (value === null || value === undefined ? '—' : String(value))
   if (!isKnown(field)) {
     return (
       <>
-        {field}: <b>{raw(before)}</b> → <b>{raw(after)}</b>
+        {field}: <b>{rawValue(before)}</b> → <b>{rawValue(after)}</b>
       </>
     )
   }
@@ -559,11 +571,12 @@ function RawChange({ field, before, after }: NonNullable<TimelineItem['change']>
       case 'phones':
         // Как в карточке контакта; не номер — как есть. Номер внутри не переносится.
         if (Array.isArray(value) && value.length === 0) return '—'
-        return <PhoneList values={(Array.isArray(value) ? value : [value]).map(String)} />
+        return <PhoneList values={(Array.isArray(value) ? value : [value]).map(rawValue)} />
       case 'emails':
-        return Array.isArray(value) ? value.join(', ') || '—' : String(value)
+        // Список целиком: rawValue обрезает длинные списки.
+        return Array.isArray(value) ? value.map(rawValue).join(', ') || '—' : rawValue(value)
       case 'language':
-        return value === 'uk' || value === 'ru' ? t(`values.languages.${value}`) : String(value)
+        return value === 'uk' || value === 'ru' ? t(`values.languages.${value}`) : rawValue(value)
       case 'organizationId':
         return t('values.organization')
       case 'mergedContactId':
@@ -574,7 +587,7 @@ function RawChange({ field, before, after }: NonNullable<TimelineItem['change']>
       case 'deletedAt':
         return format.formatDateTime(String(value))
       default:
-        return String(value)
+        return rawValue(value)
     }
   }
   return (

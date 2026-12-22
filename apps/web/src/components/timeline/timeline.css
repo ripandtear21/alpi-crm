@@ -138,6 +138,12 @@
   overflow-wrap: anywhere;
 }
 
+/* Несколько изменений в одной записи: товары сделки (тикет crm-integrations-api/26). */
+.timeline__change-list {
+  margin: 0;
+  padding-left: var(--s-4);
+}
+
 /* Пометка изменения отката (тикет crm-history/07): ссылка на «Історію операцій». */
 .timeline__undo {
   margin: 0 0 var(--s-2);
