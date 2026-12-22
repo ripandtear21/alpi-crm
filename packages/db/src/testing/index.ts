@@ -39,6 +39,11 @@ export async function startTestDatabase(
     user,
     password,
     authMethod: 'scram-sha-256',
+    // Кодировка и правила строк — одни при любом LANG. Без флагов initdb берёт их из локали: без
+    // LANG база получалась SQL_ASCII, где нет правила сравнения pg_unicode_fast (deals/board.ts),
+    // а lower() не меняет кириллицу. Поставщик builtin — сам PostgreSQL, поэтому его C.UTF-8 есть
+    // и там, где такой локали нет у системы (Windows).
+    initdbFlags: ['--encoding=UTF8', '--locale-provider=builtin', '--builtin-locale=C.UTF-8'],
     // Папку удаляет наш removeDir с повторами: при persistent: false её удаляет сама
     // библиотека внутри pg.stop() без повторов, и на Windows тесты падали на EBUSY.
     persistent: true,
