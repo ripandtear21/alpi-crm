@@ -9,13 +9,20 @@ Kind: pr · Epic: crm-pipedrive-sync · Ticket: 30 · PR: - · Language: ru
 
 ## 2. База, которая переживает остановку
 
-Code: `packages/db/src/testing/persistent.ts:54-59` · key lines: 57, 58, 60, 61, 64
+Code: `packages/db/src/testing/persistent.ts:54-66` · key lines: 57, 58, 60, 62
 ```ts
   if (!(await exists(dataDir))) {
     const fresh = `${path.resolve(dataDir)}.new`
     await rm(fresh, { recursive: true, force: true })
     await server(fresh).initialise()
     await rename(fresh, dataDir)
+  }
+  const pg = server(dataDir)
+  try {
+    await pg.start()
+  } catch (error) {
+    // Сервер завершился сам, не приняв соединений: причина — в его выводе.
+    throw new Error('PostgreSQL не запустился', { cause: error })
   }
 ```
 
@@ -132,7 +139,7 @@ Code: `apps/api/src/cli/local-stand-server.ts:141-143` · key lines: 143
 
 ## 8. Токен живёт только в памяти команды load
 
-Code: `apps/api/src/cli/local-stand.ts:219-230` · key lines: 219, 221, 222, 224
+Code: `apps/api/src/cli/local-stand.ts:219-230` · key lines: 219, 221, 222, 223, 224
 ```ts
   return runPipedriveSyncCli([command, ...projects, ...args], {
     env: {
@@ -175,14 +182,20 @@ export async function deleteStand(dir: string): Promise<void> {
 - Требование: [Что сделать, п. 7](../issues/30-local-stand.md#что-сделать)
 - Риски и пробелы test-ов: чужая папка, ссылка, домашняя папка, работающий стенд и чужой файл внутри — отказ, есть в `local-stand-dir.test.ts`.
 
-## 10. Что намеренно не изменено
+## 10. Что сознательно не меняли
 
 Загрузчик `pipedrive-sync` не тронут. Замер на поддельном Pipedrive нашёл в нём два ограничения, они описаны в [«Результате»](../issues/30-local-stand.md#результат): `--dry-run` замедляется с объёмом, а списки сделок и контактов держатся в памяти целиком. Стенд e2e ведёт себя как раньше: его сервер страниц переехал в `stand-web.ts`, а API слушает 127.0.0.1.
 - Требование: [Что сделать, п. 6](../issues/30-local-stand.md#что-сделать)
 
 ## 11. Как проверено
 
-@@CHECKED@@
+- `gate fast` (lint и typecheck) — exit 0.
+- `pnpm vitest run apps/api/src/cli/local-stand.test.ts` — exit 0, 16 тестов, пять прогонов; `local-stand-dir.test.ts` — exit 0, 13 тестов, пять прогонов.
+- `start-failure.test.ts` и `test-database.test.ts` (packages/db), `pipedrive-sync.test.ts` — exit 0: общий код вынесен без смены поведения.
+- 16 мутантов в копии дерева (права, git, ссылка, домашняя папка, облако, признак стенда, замок, чужие файлы, окружение, адрес API и другие) — все красные.
+- Прогон от пустой папки в `/tmp` на поддельном Pipedrive (у стенда внешняя сеть закрыта): `up`, `owner`, `route`, короткая проверка, `load`, вход с 2FA, 110 сделок в двух проектах, Ctrl+C, снова `up` с теми же данными, `delete` — код выхода 0. Полная `--dry-run` — отдельно, на 0,25 % и 1 % объёма. Пароль и токен введены на псевдотерминале, на экране их не было.
+- Стенд e2e один раз поднят и отвечает; сценарии Playwright — в CI.
+- Настоящий Pipedrive не запрашивался.
 - Требование: [Done when](../issues/30-local-stand.md#done-when)
 
 ## Проверить себя
