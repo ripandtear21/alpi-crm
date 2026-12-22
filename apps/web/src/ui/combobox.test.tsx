@@ -271,21 +271,28 @@ describe('прокрутка к списку и к выделенному вар
     },
   )
 
-  it('в окне открытый список и его поле прокручиваются в видимую часть, и ещё раз — после анимации', async () => {
+  it('в окне место под список прокручивается в видимую часть один раз и остаётся после закрытия', async () => {
     const user = userEvent.setup()
-    render(
+    const { container } = render(
       <dialog open>
         <SearchDemo onSelect={vi.fn()} />
       </dialog>,
     )
+    const room = () => container.querySelector('.ui-combobox__room')
+    // Пока список не открывали, лишней прокрутки в окне нет.
+    expect(room()).toBeNull()
     await user.type(field(), 'о')
-    const list = screen.getByRole('listbox')
-    expect(scrolled).toEqual([list, field()])
-    fireEvent.animationEnd(list)
-    expect(scrolled).toEqual([list, field(), list, field()])
-    // Совпадений нет: текст «ничего не найдено» тоже не остаётся под подвалом.
-    scrolled = []
-    await user.type(field(), 'щщ')
-    expect(scrolled).toEqual([screen.getByRole('status'), field()])
+    expect(shown()).toHaveLength(2)
+    expect(scrolled).toEqual([room(), field()])
+    // Строк стало меньше, потом ни одной — тело окна больше не двигается.
+    await user.type(field(), 'л')
+    expect(shown()).toHaveLength(1)
+    await user.type(field(), 'щ')
+    expect(shown()).toHaveLength(0)
+    expect(scrolled).toHaveLength(2)
+    // Поле потеряло фокус по нажатию рядом: место держится, соседняя кнопка не уезжает.
+    fireEvent.blur(field())
+    expect(room()).not.toBeNull()
+    expect(scrolled).toHaveLength(2)
   })
 })

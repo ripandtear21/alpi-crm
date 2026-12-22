@@ -186,13 +186,16 @@ export function MergeDealDialog({
 }
 
 /** Что считается числом; строка с нулём не показывается (тикет crm-pipedrive-look/81). */
-const COUNT_KEYS = ['products', 'participants', 'notes', 'files'] as const
+const COUNT_KEYS = ['products', 'participants', 'labels', 'notes', 'files'] as const
 
 function PreviewDetails({ projectId, preview }: { projectId: string; preview: DealMergePreview }) {
   const { t } = useTranslation('deal-card')
   const label = useFieldLabel(projectId)
   const counts = COUNT_KEYS.filter((key) => preview[key] > 0)
-  const nothing = counts.length + preview.fields.length === 0 && preview.primaryContactId === null
+  const known = counts.length + preview.fields.length > 0 || preview.primaryContactId !== null
+  // Без единой строки — без заголовка, но и без «ничего не перейдёт»: регистрации и поля, закрытые
+  // от роли, переходят, а в предпросмотре API их нет.
+  if (!known) return <p>{t('merge.keepsFields')}</p>
   // Валюта оставшейся после слияния: пустая сумма берёт сумму и валюту второй сделки.
   const amount = preview.fields.find((item) => item.field === 'amount')?.value as
     | { currency?: string }
@@ -209,7 +212,6 @@ function PreviewDetails({ projectId, preview }: { projectId: string; preview: De
           <li key={key}>{t(`merge.${key}`, { count: preview[key] })}</li>
         ))}
         {preview.primaryContactId !== null && <li>{t('merge.primaryContact')}</li>}
-        {nothing && <li>{t('merge.nothing')}</li>}
       </ul>
       {preview.convertedProducts > 0 && (
         <p className="ui-notice" role="status">

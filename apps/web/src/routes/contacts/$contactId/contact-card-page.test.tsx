@@ -607,7 +607,6 @@ describe('карточка контакта: слияние (тикет crm-inta
       { fields: [{ field: 'ownerId', value: OTHER_CONTACT_ID }] },
       ['Заповниться порожнє поле — Власник'],
     ],
-    ['переходить нечему — сказано словами', {}, ['Нічого, крім самого контакту']],
     [
       'снимется только метка дубля',
       { duplicateMarkCleared: true },
@@ -625,6 +624,18 @@ describe('карточка контакта: слияние (тикет crm-inta
         .getAllByRole('listitem')
         .map((item) => item.textContent),
     ).toEqual(lines)
+  })
+
+  // Строк нет — это ещё не «ничего не перейдёт»: регистраций и закрытых от роли полей в ответе нет.
+  it('предпросмотр без единой строки: ни заголовка, ни «нічого не перейде»; сделки вне доступа названы', async () => {
+    const api = fakeContactsApi({ contacts: [sampleContact(), other()] })
+    const merges = fakeMergesApi({ contacts: () => api.contacts, preview: { dealsOutOfScope: 1 } })
+    await renderCard({ api, merges })
+    const dialog = await chooseOther()
+    await within(dialog).findByText('Угод поза вашим доступом: 1. Вони теж перейдуть.')
+    expect(within(dialog).queryByRole('heading', { name: /Що перейде/ })).toBeNull()
+    expect(within(dialog).queryByRole('region', { name: /Що перейде/ })).toBeNull()
+    expect(within(dialog).queryByText(/нічого/i)).toBeNull()
   })
 
   // Тикет crm-pipedrive-look/70: вместо названия поля стоял его код.

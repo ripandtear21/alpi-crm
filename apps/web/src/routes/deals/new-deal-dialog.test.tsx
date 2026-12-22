@@ -138,6 +138,30 @@ describe('окно «Нова угода»: организация, дата з�
     expect(await within(card).findByRole('img', { name: 'Гарячий клієнт, VIP' })).toBeTruthy()
   })
 
+  // Тикет crm-pipedrive-look/81: до ответа сервера «ничего не найдено» — неправда.
+  it.each(['Контакт', 'Організація'])(
+    'поле «%s»: «Нічого не знайдено» — только после ответа сервера',
+    async (label) => {
+      const api = fakeDealsApi()
+      api.me.permissions.actions.organizations = []
+      const { form } = await openDialog({ api })
+      let answer = () => {}
+      const search = () =>
+        new Promise<never[]>((resolve) => {
+          answer = () => resolve([])
+        })
+      api.searchContacts = search
+      api.searchOrganizations = search
+      fireEvent.change(within(form).getByRole('combobox', { name: label }), {
+        target: { value: 'Щось' },
+      })
+      await new Promise((done) => setTimeout(done, 50))
+      expect(within(form).queryByText('Нічого не знайдено')).toBeNull()
+      answer()
+      expect(await within(form).findByText('Нічого не знайдено')).toBeTruthy()
+    },
+  )
+
   it('новая организация создаётся из поиска и уходит в POST; пустые поля не отправляются', async () => {
     const { api, form } = await openDialog()
     fireEvent.click(within(form).getByRole('button', { name: 'Новий контакт' }))

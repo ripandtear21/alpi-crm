@@ -877,4 +877,90 @@ test.describe
         await manager.setViewportSize(wide)
       }
     })
+
+    test('«Новий контакт», поиск организации: тело окна не прыгает на буквах, «+ Email» при открытом списке срабатывает с первого раза — мышью и касанием (тикет crm-pipedrive-look/81)', async ({
+      browser,
+      baseURL,
+    }) => {
+      const text = `Орг ${randomBytes(3).toString('hex')}`
+      for (let i = 1; i <= 6; i++) {
+        await json(
+          await admin.request.post('/api/v1/organizations', {
+            headers: headers(),
+            data: { name: `${text} ${i}` },
+          }),
+          201,
+        )
+      }
+      for (const touch of [false, true]) {
+        const context = await browser.newContext({
+          ...(baseURL ? { baseURL } : {}),
+          locale: 'uk-UA',
+          storageState: await managerContext.storageState(),
+          viewport: touch ? { width: 390, height: 844 } : { width: 1440, height: 900 },
+          hasTouch: touch,
+        })
+        try {
+          const page = await context.newPage()
+          // Ответ сервера идёт дольше, чем человек набирает букву.
+          await page.route(/\/v1\/organizations\?/, async (route) => {
+            await new Promise((done) => setTimeout(done, 250))
+            await route.continue()
+          })
+          await page.goto('/p/alpi/tasks')
+          await expect(page.getByRole('heading', { name: 'Задачі', level: 1 })).toBeVisible()
+          // Клавиша действует, когда кнопка «+» с правами роли уже на экране.
+          await expect(
+            page.getByRole('banner').getByRole('button', { name: 'Швидке додавання' }),
+          ).toBeVisible()
+          await page.locator('body').press('p')
+          const dialog = page.getByRole('dialog', { name: 'Новий контакт' })
+          const field = dialog.getByRole('combobox', { name: 'Знайти організацію' })
+          await expect(field).toBeVisible()
+          await field.focus()
+          await page.keyboard.type(text.slice(0, 1))
+          const rows = dialog.getByRole('listbox').getByRole('option')
+          await expect(rows.first()).toBeInViewport()
+
+          // Прокрутка тела в каждом кадре, пока печатают дальше.
+          const body = dialog.locator('.ui-dialog__body')
+          await body.evaluate((element) => {
+            const tops: number[] = []
+            Object.assign(window, { tops })
+            const frame = () => {
+              tops.push(Math.round(element.scrollTop))
+              requestAnimationFrame(frame)
+            }
+            frame()
+          })
+          for (const letter of text.slice(1)) {
+            await page.keyboard.type(letter)
+            await page.waitForTimeout(350)
+          }
+          await expect(rows.filter({ hasText: text })).not.toHaveCount(0)
+          await expect(rows.nth(5)).toBeInViewport({ ratio: 0.98 })
+          const tops = await page.evaluate(() => (window as unknown as { tops: number[] }).tops)
+          expect.soft([...new Set(tops)]).toHaveLength(1)
+
+          const emails = dialog.locator('input[type="email"]')
+          await expect(emails).toHaveCount(1)
+          const add = dialog.getByRole('button', { name: '+ Email' })
+          await expect(add).toBeInViewport({ ratio: 0.5 })
+          const box = await add.boundingBox()
+          if (!box) throw new Error('«+ Email» не видна')
+          const [x, y] = [box.x + box.width / 2, box.y + box.height / 2]
+          if (touch) await page.touchscreen.tap(x, y)
+          else {
+            await page.mouse.move(x, y)
+            await page.mouse.down()
+            await page.waitForTimeout(80)
+            await page.mouse.up()
+          }
+          await expect(emails).toHaveCount(2)
+          await expect(dialog.getByRole('listbox')).toHaveCount(0)
+        } finally {
+          await context.close()
+        }
+      }
+    })
   })

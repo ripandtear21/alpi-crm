@@ -1,12 +1,4 @@
-import {
-  type KeyboardEvent,
-  type ReactNode,
-  useCallback,
-  useEffect,
-  useId,
-  useRef,
-  useState,
-} from 'react'
+import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { cx } from './cx.ts'
 
 export type ComboboxOption = { id: string; label: string; hint?: ReactNode }
@@ -59,22 +51,22 @@ export function Combobox({
   const showList = open && (value.trim() !== '' || (openOnFocus && options.length > 0))
   const activeOption = showList ? options[active] : undefined
   const activeId = activeOption ? optionId(active) : undefined
-  /** Сколько строк в открытом списке: 0 — виден только emptyText, -1 — на экране ничего. */
-  const shownRows = showList && (options.length > 0 || emptyText) ? options.length : -1
+  // Место под список в теле окна (.ui-combobox__room) — с первого открытия и до конца жизни поля.
+  // Высота списка меняется на каждой букве, а по нажатию рядом он исчезает: без постоянного места
+  // тело окна прокручивалось бы туда и обратно и уводило кнопку из-под пальца до отпускания.
+  const [roomKept, setRoomKept] = useState(false)
+  if (showList && !roomKept) setRoomKept(true)
 
-  // Список внизу тела окна уходит под подвал (тикет crm-pipedrive-look/81): прокручиваем тело так,
-  // чтобы он был виден, а если не помещаются оба — чтобы осталось видно поле. Только в окне:
-  // страницу под полем открытие списка не двигает. `?.` — в тестах без раскладки scrollIntoView
-  // может не быть.
-  const reveal = useCallback(() => {
-    if (!root.current?.closest('dialog')) return
-    for (const part of ['.ui-popup', 'input']) {
+  // Список внизу тела окна уходит под подвал (тикет crm-pipedrive-look/81): при открытии один раз
+  // прокручиваем тело к месту под него, а если не помещаются оба — чтобы осталось видно поле.
+  // Только в окне: страницу под полем открытие списка не двигает. `?.` — в тестах без раскладки
+  // scrollIntoView может не быть.
+  useEffect(() => {
+    if (!showList || !root.current?.closest('dialog')) return
+    for (const part of ['.ui-combobox__room', 'input']) {
       root.current.querySelector(part)?.scrollIntoView?.({ block: 'nearest' })
     }
-  }, [])
-  useEffect(() => {
-    if (shownRows >= 0) reveal()
-  }, [shownRows, reveal])
+  }, [showList])
 
   // Фокус остаётся в поле, поэтому к выделенному варианту браузер сам не докручивает ни длинный
   // список, ни тело окна.
@@ -122,9 +114,8 @@ export function Combobox({
   }
 
   return (
-    // Пока идёт анимация появления (.ui-popup, palette-in), список меньше своей высоты, и тело
-    // окна не докручивается до его низа — поэтому ещё раз в её конце.
-    <div ref={root} className={cx('ui-combobox', className)} onAnimationEnd={reveal}>
+    <div ref={root} className={cx('ui-combobox', className)}>
+      {roomKept && <div className="ui-combobox__room" aria-hidden="true" />}
       <label className="ui-field__label">
         <span className={hideLabel ? 'vh' : undefined}>{label}</span>
         <input

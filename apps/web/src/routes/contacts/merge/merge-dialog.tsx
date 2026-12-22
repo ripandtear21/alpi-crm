@@ -215,9 +215,22 @@ function PreviewDetails({ projectId, preview }: { projectId: string; preview: Me
   const { t } = useTranslation('contact-card')
   const label = useFieldLabel(projectId)
   const counts = COUNT_KEYS.filter((key) => preview[key] > 0)
-  const nothing =
-    counts.length + preview.fields.length + preview.phones.length + preview.emails.length === 0 &&
-    !preview.duplicateMarkCleared
+  const known =
+    counts.length + preview.fields.length + preview.phones.length + preview.emails.length > 0 ||
+    preview.duplicateMarkCleared
+  const notes = (
+    <>
+      {preview.dealsOutOfScope > 0 && (
+        <p className="ui-notice" role="status">
+          {t('merge.outOfScope', { count: preview.dealsOutOfScope })}
+        </p>
+      )}
+      <p>{t('merge.keepsFields')}</p>
+    </>
+  )
+  // Без единой строки — без заголовка, но и без «ничего не перейдёт»: регистрации и поля, закрытые
+  // от роли, переходят, а в предпросмотре API их нет.
+  if (!known) return notes
   return (
     <section className="merge-preview" aria-label={t('merge.previewTitle')}>
       <h3 className="merge-preview__title">{t('merge.previewTitle')}</h3>
@@ -241,14 +254,8 @@ function PreviewDetails({ projectId, preview }: { projectId: string; preview: Me
           <li key={key}>{t(`merge.${key}`, { count: preview[key] })}</li>
         ))}
         {preview.duplicateMarkCleared && <li>{t('merge.duplicateCleared')}</li>}
-        {nothing && <li>{t('merge.nothing')}</li>}
       </ul>
-      {preview.dealsOutOfScope > 0 && (
-        <p className="ui-notice" role="status">
-          {t('merge.outOfScope', { count: preview.dealsOutOfScope })}
-        </p>
-      )}
-      <p>{t('merge.keepsFields')}</p>
+      {notes}
     </section>
   )
 }
