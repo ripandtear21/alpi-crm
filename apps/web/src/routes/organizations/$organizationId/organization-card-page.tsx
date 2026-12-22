@@ -1,4 +1,3 @@
-import { formatPhone } from '@alpi/shared'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { type FormEvent, useState } from 'react'
@@ -37,6 +36,7 @@ import { Dialog } from '../../../ui/dialog.tsx'
 import { Skeleton } from '../../../ui/feedback.tsx'
 import { Field, Input } from '../../../ui/field.tsx'
 import { Menu, type MenuItem } from '../../../ui/menu.tsx'
+import { PhoneNumber } from '../../../ui/phone-number.tsx'
 import '../../../components/contact-form/record-card.css'
 
 // Карточка организации (тикет crm-deals/14; spec.md MVP, раздел 5.2): название, адрес, сайт
@@ -471,7 +471,9 @@ function OrganizationContacts({
                   {contactName(contact)}
                 </Link>
                 {contact.phones[0] && (
-                  <span className="record-card__item-meta">{formatPhone(contact.phones[0])}</span>
+                  <span className="record-card__item-meta">
+                    <PhoneNumber value={contact.phones[0]} />
+                  </span>
                 )}
               </span>
               {rights.contactEdit && (
@@ -498,7 +500,7 @@ function OrganizationContacts({
             .map((contact) => ({
               id: contact.id,
               label: contactName(contact),
-              ...(contact.phones[0] ? { hint: formatPhone(contact.phones[0]) } : {}),
+              ...(contact.phones[0] ? { hint: <PhoneNumber value={contact.phones[0]} /> } : {}),
             }))}
           onSelect={(option) => {
             setSearch('')

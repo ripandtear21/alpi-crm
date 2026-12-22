@@ -13,6 +13,7 @@ import { Button } from '../../ui/button.tsx'
 import { Combobox, type ComboboxOption } from '../../ui/combobox.tsx'
 import { Field, Input, Select } from '../../ui/field.tsx'
 import { Menu, type MenuItem } from '../../ui/menu.tsx'
+import { PhoneNumber } from '../../ui/phone-number.tsx'
 import { FormErrorNotice, useContactError } from '../contact-form/contact-form.tsx'
 import {
   CONTACT_LANGUAGES,
@@ -396,7 +397,7 @@ function KeysRow({ contact, canEdit, save, field }: RowProps & { field: 'phones'
         {values.map((value, index) => (
           <span key={value} className="record-field__item">
             <a href={phone ? `tel:${value}` : `mailto:${value}`} title={shown[index]}>
-              {shown[index]}
+              {phone ? <PhoneNumber value={value} /> : value}
             </a>
             {index === 0 && values.length > 1 && (
               <span className="record-card__muted">{t('side.primary')}</span>
