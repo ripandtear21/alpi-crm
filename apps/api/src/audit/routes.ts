@@ -11,6 +11,7 @@ import {
 import { Hono } from 'hono'
 import { type Kysely, sql } from 'kysely'
 import type { AccessEnv } from '../auth/access-guard.ts'
+import { validCursorValue } from '../filters/page.ts'
 import { type PermissionsEnv, requireStandalone } from '../middleware/permissions.ts'
 
 // Просмотр журнала (тикет crm-foundation/07).
@@ -26,14 +27,13 @@ const DEFAULT_LIMIT = 50
 const MAX_LIMIT = 100
 const MAX_ACTOR_LENGTH = 100
 
-/** Время записи в курсоре — с микросекундами, в UTC: Date JavaScript теряет микросекунды. */
-const CURSOR_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 /** SQLSTATE insufficient_privilege: system_audit_events отказала не-владельцу. */
 const INSUFFICIENT_PRIVILEGE = '42501'
 
 interface Cursor {
+  /** Время записи с микросекундами, в UTC: Date JavaScript теряет микросекунды. */
   at: string
   id: string
 }
@@ -44,7 +44,7 @@ function encodeCursor(cursor: Cursor): string {
 
 function decodeCursor(value: string): Cursor | null {
   const [at = '', id = ''] = Buffer.from(value, 'base64url').toString().split('|')
-  return CURSOR_AT.test(at) && UUID.test(id) ? { at, id } : null
+  return validCursorValue('timestamptz', at) && UUID.test(id) ? { at, id } : null
 }
 
 /** Строка журнала с автором — общая форма для обоих журналов. */

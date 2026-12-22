@@ -48,12 +48,15 @@ type Result<T> = Outcome<T, ProductsErrorCode>
 
 const invalid = (path: string) => refuse(400, 'INVALID_PRODUCT', { path })
 
-/** Цена с копейками, не меньше нуля; иначе undefined. */
+/** Цена или сумма сделки с копейками, не меньше нуля; иначе undefined. */
 export function readPrice(value: unknown): number | undefined {
   if (typeof value !== 'number' || !Number.isFinite(value)) return undefined
   if (value < 0 || value > MAX_PRICE) return undefined
-  // Не больше двух знаков после запятой.
-  return Math.abs(Math.round(value * 100) - value * 100) < 1e-6 ? value : undefined
+  const cents = Math.round(value * 100)
+  // Меньше копейки, но не ноль: допуск ниже пропустил бы её, а база записала бы 0,00.
+  if (cents === 0 && value > 0) return undefined
+  // Не больше двух знаков после запятой; допуск — на погрешность вида 0.1 + 0.2.
+  return Math.abs(cents - value * 100) < 1e-6 ? value : undefined
 }
 
 function selectProducts(db: Kysely<Database>) {

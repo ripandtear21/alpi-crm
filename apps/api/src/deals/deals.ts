@@ -45,6 +45,7 @@ import {
 } from '../fields/values.ts'
 import { mergedRefusal } from '../merge/merged.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
+import { readPrice } from '../products/products.ts'
 import { inSavepoint, sqlState } from '../roles/roles.ts'
 import { dealAggregates, dealOwners, listDeals, projectToday } from './board.ts'
 import {
@@ -98,7 +99,6 @@ import {
   LOGGED_FIELDS,
   lockDealChains,
   lockDealContacts,
-  MAX_AMOUNT,
   MAX_LOST_COMMENT_LENGTH,
   MAX_LOST_REASON_TEXT_LENGTH,
   MAX_TITLE_LENGTH,
@@ -153,13 +153,6 @@ function readUuid(value: unknown): string | undefined {
   return typeof value === 'string' && UUID.test(value) ? value.toLowerCase() : undefined
 }
 
-function readAmount(value: unknown): number | undefined {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined
-  if (value < 0 || value > MAX_AMOUNT) return undefined
-  // Не больше двух знаков после запятой.
-  return Math.abs(Math.round(value * 100) - value * 100) < 1e-6 ? value : undefined
-}
-
 function readDate(value: unknown): string | null | undefined {
   if (value === null) return null
   if (typeof value !== 'string' || !DATE.test(value)) return undefined
@@ -203,7 +196,7 @@ function readFields(body: Record<string, unknown>): Result<DealFields> {
     fields.title = title
   }
   if (body.amount !== undefined) {
-    const amount = readAmount(body.amount)
+    const amount = readPrice(body.amount)
     if (amount === undefined) return invalid('amount')
     fields.amount = amount
   }
