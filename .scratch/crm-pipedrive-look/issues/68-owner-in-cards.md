@@ -1,7 +1,8 @@
 # Карточки сделки, контакта и организации: имя ответственного и передача сделки команде
 
 Type: task
-Status: claimed 2026-12-22T15:44Z
+Status: done 2026-12-22T17:12Z
+PR: #407
 Branch: crm-pipedrive-look/68
 Blocked by: —
 Source: проверка готовности MVP 2026-12-22 (`.scratch/crm-build/mvp-checklist.md`, № 1, предложено считать блокирующим запуск); заведён по поручению управляющей сессии, владелец ещё не разбирал
@@ -25,14 +26,18 @@ Source: проверка готовности MVP 2026-12-22 (`.scratch/crm-buil
 
 - [ ] Тест: тимлид видит в карточке имя ответственного своей команды и передаёт сделку другому участнику; кандидаты те же, что в ячейке списка.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/$dealId/deal-owner.test.tsx apps/web/src/routes/deals/$dealId/deal-card-page.test.tsx apps/api/src/deals/owner-names.test.ts` exit 0 · mac - · 6ef8cc4044418a256a144485a7fb752dfb450568
+  - evidence: review pass · PR #407 · - - · f9b4efba7fe619733dbf97ee0b538140f994c98f
 - [ ] Тест: менеджер видит имя владельца контакта; `GET /members` без права не запрашивается.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/contacts/$contactId/contact-card-page.test.tsx apps/web/src/routes/organizations/$organizationId/organization-card-page.test.tsx apps/web/src/components/custom-fields/custom-fields.test.tsx` exit 0 · mac - · 6ef8cc4044418a256a144485a7fb752dfb450568
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/contacts/$contactId/contact-card-page.test.tsx apps/web/src/routes/organizations/$organizationId/organization-card-page.test.tsx apps/web/src/components/timeline/timeline.test.tsx` exit 0 · mac - · b8534b54a1d9db23cb6258462cfcc55ae6eb678a
   - evidence: test-run pass · `pnpm vitest run apps/web/src/session-cache.test.tsx apps/web/src/routes/contacts/$contactId/contact-card-page.test.tsx apps/web/src/routes/organizations/$organizationId/organization-card-page.test.tsx apps/web/src/components/timeline/timeline.test.tsx` exit 0 · mac - · 3fb24e8e706af5476226b58a8d67411afac22732
+  - evidence: review pass · PR #407 · - - · f9b4efba7fe619733dbf97ee0b538140f994c98f
 - [ ] Скриншоты карточки под тимлидом и менеджером.
   - evidence: screenshot pass · Playwright 1440x900, сборка ветки на стенде e2e с данными сида, светлая и тёмная темы: тимлид — карточка сделки, меню передачи, после передачи; менеджер — карточка контакта с чужим владельцем и карточка сделки; ответов 4xx и ошибок консоли нет · mac dev · 6ef8cc4044418a256a144485a7fb752dfb450568
   - evidence: screenshot pass · Playwright 1440x900, светлая тема, сборка ветки на стенде e2e с данными сида: тимлид — карточка сделки, меню, после передачи; менеджер — контакт со сменой владельца в истории и сделка; запросов /members, ответов 4xx и ошибок консоли нет · mac dev · b8534b54a1d9db23cb6258462cfcc55ae6eb678a
+  - evidence: review pass · PR #407 · - - · f9b4efba7fe619733dbf97ee0b538140f994c98f
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51114309695 · ci - · f9b4efba7fe619733dbf97ee0b538140f994c98f
 
 Проверка: линза правильности (`correctness`), по скриншотам — вид.
 
