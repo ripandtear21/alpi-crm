@@ -104,7 +104,10 @@ test('Телефон 390 px: шапка в строку, фильтры канб
 
   await page.goto('/p/alpi/tasks/calendar')
   const views = page.getByRole('group', { name: 'Вигляд календаря' })
-  await expect(views.getByRole('button', { name: 'День' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(views.getByRole('button', { name: 'День', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  )
   await views.getByRole('button', { name: 'Тиждень' }).tap()
   const days = page.locator('.tasks-calendar__day')
   await expect(days).toHaveCount(7)
