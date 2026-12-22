@@ -1,7 +1,8 @@
 # Приём заявок: телефон и email не попадают в название новой сделки
 
 Type: task
-Status: open
+Status: claimed 2026-12-22T00:31Z
+Branch: crm-integrations-api/18
 Blocked by: 16
 Source: ответ владельца 2026-12-22 «Да, принять все» (передан сессией worfy master) на вопрос 2 отчёта по волне 1 эпика; находка проверки тикета 16 (PR #379)
 

@@ -1,0 +1,226 @@
+import { formatPhone, type IntakeSourceWithKey, type RegistrationAccepted } from '@alpi/shared'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import {
+  type ApiHarness,
+  ORIGIN,
+  type SignedInUser,
+  startApiHarness,
+} from '../testing/api-harness.ts'
+
+// Название новой сделки приёма заявок (тикет crm-integrations-api/18): телефон и email в него не
+// попадают, имя контакта при этом не меняется. Источник шлёт запрос своим ключом, строки читает
+// служебное подключение. Имена, телефоны и email — выдуманные.
+
+const FORM = 'Вебінар з продажів'
+const SOURCE = 'Лендінг осені'
+
+describe('название новой сделки приёма заявок', () => {
+  let h: ApiHarness
+  let admin: SignedInUser
+  let project: string
+  let key: string
+  let counter = 0
+
+  /** Новый человек: телефон и email, которых в базе ещё нет. */
+  function person() {
+    const n = ++counter
+    return { phone: `+38067${1_000_000 + n}`, email: `person-${n}@example.com` }
+  }
+
+  /** Заявка создаёт сделку; ответ — её название и имя контакта. */
+  async function register(body: Record<string, unknown>) {
+    const res = await h.app.request(`${ORIGIN}/intake/registrations`, {
+      method: 'POST',
+      headers: {
+        origin: ORIGIN,
+        authorization: `Bearer ${key}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ event_id: `title-${++counter}`, ...body }),
+    })
+    const text = await res.text()
+    expect(res.status, text).toBe(201)
+    const answer = JSON.parse(text) as RegistrationAccepted
+    expect(answer.deal_created).toBe(true)
+    const deal = await h.owner
+      .selectFrom('deal')
+      .select('title')
+      .where('id', '=', answer.deal_id ?? '')
+      .executeTakeFirstOrThrow()
+    const contact = await h.owner
+      .selectFrom('contact')
+      .select(['id', 'first_name'])
+      .where('id', '=', answer.contact_id ?? '')
+      .executeTakeFirstOrThrow()
+    return { title: deal.title, contactId: contact.id, firstName: contact.first_name }
+  }
+
+  /** Контакт, который завели до заявки. */
+  async function createContact(body: Record<string, unknown>): Promise<string> {
+    const res = await admin.api('POST', '/v1/contacts', { project, body })
+    const text = await res.text()
+    expect(res.status, text).toBe(201)
+    return (JSON.parse(text) as { id: string }).id
+  }
+
+  beforeAll(async () => {
+    h = await startApiHarness('alpi_test_intake_deal_title')
+    admin = await h.signIn('owner')
+    project = (await h.createProject(admin, 'Назви угод')).id
+    const pipeline = await h.owner
+      .insertInto('pipeline')
+      .values({ project_id: project, code: 'titles', name: 'Заявки', position: 100 })
+      .returning('id')
+      .executeTakeFirstOrThrow()
+    await h.owner
+      .insertInto('stage')
+      .values({ project_id: project, pipeline_id: pipeline.id, name: 'Нова', position: 1 })
+      .execute()
+    const res = await admin.api('POST', '/v1/intake-sources', {
+      project,
+      body: { name: SOURCE, pipelineId: pipeline.id },
+    })
+    expect(res.status).toBe(201)
+    key = ((await res.json()) as IntakeSourceWithKey).key
+  })
+
+  afterAll(async () => {
+    await h?.stop()
+  })
+
+  describe('новый контакт', () => {
+    it('без имени, с телефоном и email — «Без імені · <форма>»; имя контакта — телефон', async () => {
+      const { phone, email } = person()
+      const made = await register({ phone, email, form: FORM })
+      expect(made.title).toBe(`Без імені · ${FORM}`)
+      expect(made.firstName).toBe(formatPhone(phone))
+    })
+
+    it('только email — «Без імені · <форма>»; имя контакта — email', async () => {
+      const { email } = person()
+      const made = await register({ email, form: FORM })
+      expect(made.title).toBe(`Без імені · ${FORM}`)
+      expect(made.firstName).toBe(email)
+    })
+
+    it('email длиннее имени контакта: обрезанный до 100 знаков, в название он тоже не попадает', async () => {
+      // Обрезка приходится на середину домена, до первой точки: на email остаток уже не похож.
+      const email = `${'a'.repeat(60)}@${'b'.repeat(60)}.example.com`
+      const made = await register({ email, form: FORM })
+      expect(made.firstName).toBe(email.slice(0, 100))
+      expect(made.title).toBe(`Без імені · ${FORM}`)
+
+      // Тот же email человек вписал и в поле имени.
+      const twice = `z${email}`
+      const typed = await register({ email: twice, name: twice, form: FORM })
+      expect(typed.firstName).toBe(twice.slice(0, 100))
+      expect(typed.title).toBe(`Без імені · ${FORM}`)
+    })
+
+    it('без имени и без формы — «Без імені · <источник>»', async () => {
+      const { phone } = person()
+      expect((await register({ phone })).title).toBe(`Без імені · ${SOURCE}`)
+    })
+
+    it('с именем — «<имя> · <форма>»', async () => {
+      const made = await register({ ...person(), name: 'Олена Вигадана', form: FORM })
+      expect(made.title).toBe(`Олена Вигадана · ${FORM}`)
+    })
+  })
+
+  describe('телефон или email в поле имени формы', () => {
+    it.each([
+      '067 765 43 21',
+      '0677654321',
+      '+38 (067) 765-43-21',
+      '380677654321',
+      '48 601 234 567',
+      '+371 2123 4567',
+      'Olena.Vyhadana@Example.com',
+      '<olena@example.com>',
+      'olena@example.com, 067 765 43 21',
+    ])('«%s» — «Без імені»; в имени контакта — как прислано', async (name) => {
+      const made = await register({ ...person(), name, form: FORM })
+      expect(made.title).toBe(`Без імені · ${FORM}`)
+      expect(made.firstName).toBe(name)
+    })
+
+    it.each([
+      ['Олена Вигадана 067 765 43 21', 'Олена Вигадана'],
+      ['Олена olena@example.com Вигадана', 'Олена Вигадана'],
+    ])('рядом с именем: «%s» — остаётся имя', async (name, left) => {
+      const made = await register({ ...person(), name, form: FORM })
+      expect(made.title).toBe(`${left} · ${FORM}`)
+      expect(made.firstName).toBe(name)
+    })
+  })
+
+  it.each([
+    'Іван 2',
+    'Олена 1985',
+    'Група 22.12.2026',
+    'ТОВ 12345678',
+    'M@ria',
+    "О'Коннор-Мар’яненко (мол.)  +1",
+    '★ Zoë ★',
+    '—',
+  ])('обычное имя с цифрами или знаками «%s» не меняется', async (name) => {
+    expect((await register({ ...person(), name, form: FORM })).title).toBe(`${name} · ${FORM}`)
+  })
+
+  describe('найденный контакт', () => {
+    it('вместо имени телефон или email — «Без імені»; имя контакта прежнее', async () => {
+      const byPhone = person()
+      const phoneName = formatPhone(byPhone.phone)
+      const first = await createContact({ firstName: phoneName, phones: [byPhone.phone] })
+      const made = await register({ phone: byPhone.phone, form: FORM })
+      expect(made).toEqual({
+        title: `Без імені · ${FORM}`,
+        contactId: first,
+        firstName: phoneName,
+      })
+
+      const { email } = person()
+      const second = await createContact({ firstName: email, emails: [email] })
+      expect(await register({ email, form: FORM })).toEqual({
+        title: `Без імені · ${FORM}`,
+        contactId: second,
+        firstName: email,
+      })
+    })
+
+    it('вместо имени прежний телефон или email, у контакта уже другие — тоже «Без імені»', async () => {
+      for (const old of [formatPhone(person().phone), person().email]) {
+        const { phone } = person()
+        const id = await createContact({ firstName: old, phones: [phone] })
+        expect(await register({ phone, form: FORM })).toEqual({
+          title: `Без імені · ${FORM}`,
+          contactId: id,
+          firstName: old,
+        })
+      }
+    })
+
+    it('вместо имени прежний телефон, а в заявке есть имя — в названии имя из заявки', async () => {
+      const { phone } = person()
+      const old = formatPhone(person().phone)
+      await createContact({ firstName: old, phones: [phone] })
+      const made = await register({ phone, name: 'Олена', form: FORM })
+      expect(made.title).toBe(`Олена · ${FORM}`)
+      expect(made.firstName).toBe(old)
+    })
+
+    it('вместо имени телефон, но есть фамилия — в названии фамилия', async () => {
+      const { phone } = person()
+      await createContact({ firstName: formatPhone(phone), lastName: 'Вигадана', phones: [phone] })
+      expect((await register({ phone, form: FORM })).title).toBe(`Вигадана · ${FORM}`)
+    })
+
+    it('с именем — его имя, а не имя из заявки', async () => {
+      const { phone } = person()
+      await createContact({ firstName: 'Олена', lastName: 'Вигадана', phones: [phone] })
+      const made = await register({ phone, name: 'Інше Ім’я', form: FORM })
+      expect(made.title).toBe(`Олена Вигадана · ${FORM}`)
+    })
+  })
+})

@@ -66,6 +66,40 @@ function keyName(phone: string | null, email: string | null): string {
   return (phone === null ? (email ?? '') : formatPhone(phone)).slice(0, MAX_NAME_LENGTH)
 }
 
+/** Имя поставлено из одного из телефонов или email контакта (keyName), а не введено. */
+function isKeyName(name: string, keys: { phones: string[]; emails: string[] }): boolean {
+  return (
+    keys.phones.some((phone) => keyName(phone, null) === name) ||
+    keys.emails.some((email) => keyName(null, email) === name)
+  )
+}
+
+/** Вместо имени в названии сделки: данные CRM, поэтому по-украински, как сид. */
+const NAMELESS = 'Без імені'
+
+/** Email внутри имени: «что-то@домен.зона», без скобок и знаков препинания вокруг. */
+const EMAIL_IN_NAME = /[^\s<>(),;:"]+@[^\s<>(),;:"]+\.[^\s<>(),;:"]+/g
+/**
+ * Телефон внутри имени: от 7 цифр после «+» или от 9 без него, между цифрами — пробелы, скобки,
+ * точки, дефисы и «/». Считаются цифры, а не normalizePhone: номер другой страны без «+» и номер
+ * с опечаткой — тоже персональные данные. Короче — год, дата или код ЄДРПОУ, это не телефон.
+ */
+const PHONE_IN_NAME = /\+[\s(]*\d(?:[\s().\-–—/]*\d){6,}|\(?\d(?:[\s().\-–—/]*\d){8,}/g
+
+/**
+ * Имя для названия сделки: без телефонов и email, кто бы их туда ни вписал — приём прежней
+ * заявки (телефон с тех пор мог смениться) или сам человек. Имя без них возвращается как есть;
+ * кроме них ничего не было — null.
+ *
+ * shortcut: email, обрезанный до 100 знаков раньше точки домена, узнаёт только isKeyName, пока
+ * он у контакта есть; переделать, если такие имена останутся в названиях после смены email.
+ */
+function nameWithoutKeys(name: string): string | null {
+  const cut = name.replace(EMAIL_IN_NAME, ' ').replace(PHONE_IN_NAME, ' ')
+  if (cut === name) return name || null
+  return /[\p{L}\p{N}]/u.test(cut) ? cut.replace(/\s+/g, ' ').trim() : null
+}
+
 /**
  * Повтор `event_id`: id прежней регистрации. Контакт удалён окончательно (с ним и регистрация) —
  * все id null; удалена только сделка — регистрация и контакт на месте, deal_id null. Любой
@@ -148,12 +182,7 @@ async function fillContact(
     possibleDuplicate: row.possible_duplicate,
     emails: keys.emails,
   }
-  const named =
-    row.last_name !== null ||
-    !(
-      keys.phones.some((phone) => keyName(phone, null) === row.first_name) ||
-      keys.emails.some((email) => keyName(null, email) === row.first_name)
-    )
+  const named = row.last_name !== null || !isKeyName(row.first_name, keys)
   const name = reg.text.name?.slice(0, MAX_NAME_LENGTH) ?? null
   const firstName = !named && name !== null ? name : row.first_name
 
@@ -248,16 +277,26 @@ async function memberByEmail(trx: Kysely<Database>, email: string): Promise<stri
   return row?.id ?? null
 }
 
-/** Название новой сделки: «<имя или телефон> · <форма>», без формы — «… · <источник>». */
+/**
+ * Название новой сделки: «<имя> · <форма>», без формы — «… · <источник>». Телефон и email в него
+ * не попадают (тикет crm-integrations-api/18): контакт сменят или удалят, а название останется.
+ * У контакта нет имени — имя из заявки, нет и там — «Без імені».
+ */
 async function dealTitle(
   trx: Kysely<Database>,
   source: IntakeSource,
   contact: ContactRow,
-  form: string | null,
+  text: ParsedRegistration['text'],
 ): Promise<string> {
-  const who = [contact.first_name, contact.last_name].filter(Boolean).join(' ')
+  const keys = await contactKeys(trx, contact.id)
+  const name = [contact.first_name, contact.last_name]
+    .filter((part) => part && !isKeyName(part, keys))
+    .join(' ')
+  // Имя из заявки обрезается после разбора: обрезанный email уже не похож на email.
+  const who =
+    nameWithoutKeys(name) ?? nameWithoutKeys(text.name ?? '')?.slice(0, MAX_NAME_LENGTH) ?? NAMELESS
   const what =
-    form ??
+    text.form ??
     (
       await trx
         .selectFrom('intake_source')
@@ -293,7 +332,7 @@ async function resolveDeal(
     }
   }
   const ownerId = reg.ownerEmail === null ? null : await memberByEmail(trx, reg.ownerEmail)
-  const title = await dealTitle(trx, source, contact, reg.text.form)
+  const title = await dealTitle(trx, source, contact, reg.text)
   try {
     const { id } = await inSavepoint(trx, () =>
       insertDealRow(author, { title, placement: place.value, contactId: contact.id, ownerId }),
