@@ -16,6 +16,7 @@ import {
   markedDuplicate,
   replaceContactKeys,
 } from '../contacts/contacts.ts'
+import { keysOfContact } from '../contacts/keys.ts'
 import { findContactMatch, findEmailContact } from '../contacts/match.ts'
 import { finishNewDeal, insertDealRow, placement } from '../deals/deals.ts'
 import { MAX_TITLE_LENGTH } from '../deals/store.ts'
@@ -121,25 +122,6 @@ function lockLiveContact(trx: Kysely<Database>, id: string) {
     .executeTakeFirst()
 }
 
-/** Телефоны и email контакта; основной — первым. */
-async function contactKeys(trx: Kysely<Database>, id: string) {
-  const phones = await trx
-    .selectFrom('contact_phone')
-    .select('phone')
-    .where('contact_id', '=', id)
-    .orderBy('is_primary', 'desc')
-    .orderBy('phone')
-    .execute()
-  const emails = await trx
-    .selectFrom('contact_email')
-    .select('email')
-    .where('contact_id', '=', id)
-    .orderBy('is_primary', 'desc')
-    .orderBy('email')
-    .execute()
-  return { phones: phones.map((r) => r.phone), emails: emails.map((r) => r.email) }
-}
-
 /**
  * Найденный контакт дополняется (пункт 15): имя — если оно поставлено из телефона или email
  * (такое считается пустым, решено без владельца — подтвердить); email — если его нет ни у кого;
@@ -152,7 +134,7 @@ async function fillContact(
   reg: ParsedRegistration,
 ): Promise<void> {
   const trx = author.db
-  const keys = await contactKeys(trx, row.id)
+  const keys = await keysOfContact(trx, row.id)
   const before = {
     firstName: row.first_name,
     possibleDuplicate: row.possible_duplicate,
@@ -265,7 +247,7 @@ async function dealTitle(
   contact: ContactRow,
   text: ParsedRegistration['text'],
 ): Promise<string> {
-  const keys = await contactKeys(trx, contact.id)
+  const keys = await keysOfContact(trx, contact.id)
   const name = [contact.first_name, contact.last_name]
     .filter((part) => part && !isKeyName(part, keys))
     .join(' ')
