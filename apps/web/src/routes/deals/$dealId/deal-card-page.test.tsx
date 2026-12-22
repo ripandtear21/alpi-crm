@@ -1760,7 +1760,8 @@ describe('карточка сделки: слияние (тикет crm-intake/0
   it('слияние сменило валюту сделки, откат вернул: товар добавлен и убран по цене в валюте слитой (тикет crm-integrations-api/26)', async () => {
     const line = { id: 'line-1', productId: 'product-1', name: 'Курс', quantity: 1, unitPrice: 15 }
     // Записи одного действия — с одним временем; их порядок между собой случаен (по id).
-    const at = (id: string, day: string, change: TimelineItem['change']): TimelineItem => ({
+    type Change = NonNullable<TimelineItem['change']>
+    const at = (id: string, day: string, change: Change): TimelineItem => ({
       kind: 'change',
       id: `00000000-0000-4000-9300-1000000002${id}`,
       occurredAt: `2026-11-${day}T10:00:00.000Z`,
