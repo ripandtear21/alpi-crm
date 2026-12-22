@@ -70,6 +70,8 @@
 // контактов, организаций и задач — `deal.labels`. Метки — строки deal_label_link
 // (packages/db/migrations/0050_deal_labels.ts), SQL — apps/api/src/filters/compile.ts.
 
+import { isCalendarDay } from '../fields/values.ts'
+import { hasNul } from '../nul.ts'
 import { TASK_BUSY_VALUES, TASK_PRIORITIES, TASK_RESULTS } from '../tasks/index.ts'
 import {
   CUSTOM_FIELD_VIAS,
@@ -503,7 +505,10 @@ export type FilterParseResult =
   | { ok: false; error: FilterError }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:\d{2})$/
+/** Момент ISO 8601 с поясом; группы — день и часы пояса. */
+const ISO_TIME = /^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-](\d{2}):\d{2})$/
+/** Пояса дальше ±15:59 PostgreSQL не принимает, хотя Date их разбирает. */
+const MAX_OFFSET_HOURS = 15
 const MAX_USER_ID = 100
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -533,7 +538,12 @@ function readScalar(spec: FilterFieldSpec, value: unknown): string | number | bo
       // У id_set — один элемент списка значения (метка сделки).
       return typeof value === 'string' && UUID.test(value) ? value.toLowerCase() : null
     case 'user':
-      return typeof value === 'string' && value !== '' && value.length <= MAX_USER_ID ? value : null
+      return typeof value === 'string' &&
+        value !== '' &&
+        value.length <= MAX_USER_ID &&
+        !hasNul(value)
+        ? value
+        : null
     case 'enum':
       return typeof value === 'string' && (spec.values ?? []).includes(value) ? value : null
     case 'number':
@@ -544,15 +554,16 @@ function readScalar(spec: FilterFieldSpec, value: unknown): string | number | bo
         ? value
         : null
     case 'date': {
-      if (typeof value !== 'string' || !ISO_TIME.test(value)) return null
-      // Года 0000 у PostgreSQL нет: условие с ним было бы ошибкой базы.
-      if (value.startsWith('0000')) return null
+      const parts = typeof value === 'string' ? ISO_TIME.exec(value) : null
+      if (typeof value !== 'string' || !parts) return null
+      // Date переносит 30 февраля на март и принимает любой пояс; база ответила бы ошибкой.
+      if (!isCalendarDay(parts[1]) || Number(parts[2] ?? 0) > MAX_OFFSET_HOURS) return null
       return Number.isNaN(new Date(value).getTime()) ? null : value
     }
     case 'text': {
       if (typeof value !== 'string') return null
       const text = value.trim()
-      return text !== '' && text.length <= FILTER_LIMITS.text ? text : null
+      return text !== '' && text.length <= FILTER_LIMITS.text && !hasNul(text) ? text : null
     }
     case 'boolean':
       return typeof value === 'boolean' ? value : null

@@ -112,7 +112,8 @@ export async function readFilterId<C extends string>(
 
 /**
  * Условия сохранённого фильтра `row` для автора запроса: без полей вне каталога `custom`
- * (их число — `unavailableConditions`), заново проверенные parseFilter; «я» без `me` — 400.
+ * (их число — `unavailableConditions`), заново проверенные parseFilter; «я» без `me` — 400. У
+ * отказа по условию путь — `filter_id.and.0.value`, как у `filter`.
  */
 export function savedListFilter<C extends string>(
   entity: ConditionEntity,
@@ -122,9 +123,13 @@ export function savedListFilter<C extends string>(
   invalid: (path: string, message?: string) => Refusal<C>,
 ): Outcome<SavedListFilter, C> {
   const applied = withoutUnavailable(row.filter as FilterGroup, custom)
-  // Фильтр проверен при сохранении, но поля и их варианты с тех пор могли измениться.
+  // Фильтр проверен при сохранении, но поля, их варианты и сами проверки с тех пор могли измениться.
   const parsed = parseFilter(entity, applied.filter, custom)
-  if (!parsed.ok) return invalid('filter_id', parsed.error.message)
+  if (!parsed.ok) {
+    // Без недоступных условий номера в пути уже не те, что в сохранённом фильтре.
+    const path = applied.removed === 0 ? parsed.error.path : ''
+    return invalid(`filter_id${path}`, parsed.error.message)
+  }
   if (!me && pathOfMe(entity, parsed.filter, custom) !== null) {
     return invalid('filter_id', 'значения «я» у ключа API нет')
   }
