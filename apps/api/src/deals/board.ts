@@ -23,6 +23,7 @@ import {
   readPipedriveId,
 } from '../contacts/contacts.ts'
 import { type Ctx, type Outcome, ok, readLimit, refuse, UUID } from '../contacts/http.ts'
+import { type ContactKeyRows, keysOfContacts } from '../contacts/keys.ts'
 import { bothFilters, readFilterId, savedListFilter, withUnavailable } from '../contacts/list.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
 import { type CustomValues, visibleCustom } from '../fields/values.ts'
@@ -796,38 +797,6 @@ const firstOf = (table: 'contact_phone' | 'contact_email', column: 'phone' | 'em
     where x.contact_id = contact.id order by x.is_primary desc, x.${sql.ref(column)} limit 1)`
 
 /**
- * Все телефоны и email контактов `contactIds` — двумя запросами на страницу; порядок — как в
- * карточке контакта: основной первым, дальше по алфавиту. Право и охват проверяет вызывающий.
- */
-async function contactKeys(db: DealContext['db'], contactIds: readonly string[]) {
-  const byContact = new Map<string, Pick<DealContact, 'phones' | 'emails'>>(
-    contactIds.map((id) => [id, { phones: [], emails: [] }]),
-  )
-  if (contactIds.length === 0) return byContact
-  const phones = await db
-    .selectFrom('contact_phone')
-    .select(['contact_id', 'phone', 'is_primary'])
-    .where('contact_id', 'in', contactIds)
-    .orderBy('is_primary', 'desc')
-    .orderBy('phone')
-    .execute()
-  for (const { contact_id, phone, is_primary } of phones) {
-    byContact.get(contact_id)?.phones.push({ phone, isPrimary: is_primary })
-  }
-  const emails = await db
-    .selectFrom('contact_email')
-    .select(['contact_id', 'email', 'is_primary'])
-    .where('contact_id', 'in', contactIds)
-    .orderBy('is_primary', 'desc')
-    .orderBy('email')
-    .execute()
-  for (const { contact_id, email, is_primary } of emails) {
-    byContact.get(contact_id)?.emails.push({ email, isPrimary: is_primary })
-  }
-  return byContact
-}
-
-/**
  * Страница сделок по `filters` после курсора `cursor`, `limit` штук, в порядке `sort` (по
  * умолчанию — канбана), с дополнительным условием `extra`.
  */
@@ -970,11 +939,11 @@ export async function listDealsPage(
   // не отдаётся, как в его карточке (сделку на нём может оставить перенос из Pipedrive).
   const keys =
     includeContact && can(ctx.permissions, 'contacts', 'view')
-      ? await contactKeys(
+      ? await keysOfContacts(
           ctx.db,
           [...contacts].flatMap(([id, contact]) => (contact.inTrash ? [] : [id])),
         )
-      : new Map<string, Pick<DealContact, 'phones' | 'emails'>>()
+      : new Map<string, ContactKeyRows>()
   const contactOf = (id: string): DealContact | null => {
     const contact = contacts.get(id)
     const found = keys.get(id)
